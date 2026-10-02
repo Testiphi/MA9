@@ -1,0 +1,11 @@
+# 05BA GitHub集成测试修复
+
+原check37002279423（源码b27b8e6）maa-checker/install成功，Agent1043测试1error1failure。Linux缺ctypes.WinDLL使无create的patch报错；ON非D旧fixture只裸D、缺05AX实际控件白tile/几何，真实门禁正确拒绝。只测试窄修mock create=True和复用top_navigation_tile的完整ROI，不改业务门禁。
+
+根一次本地全Agent又见observation真实R帧旧WAIT断言失效，当前正确规划jump_D并在成功回执后新fid规划swipe_origin。只更新该case，保留同像素新frameID调用方信任与offline executableFalse边界，无skip/删测试。
+
+定向prepare10/observation71及无WinDLL模拟1均exit0；最终根CI同命令Agent1043tests48.902s OK/skip1/exit0。原本地实帧case真执行，GitHub少截图的49skip仍属既有边界，不假称GitHub这些图已测。
+
+源码分支commit7bf17691869515864904d396d7add0c86ae27177已推送，只有两测试文件16insert/8delete。GitHub新check37003050700、install37003050648最终均success（含maa-checker/Agent/schema）。main aa9b462原文档check/install均success；业务未合main，05AZ实机仍用户延后。收口后不再重复同版全量。
+
+证据MA9-evidence/20261002-05BA-ci原Agent日志、implementation两定向/模拟日志、local-agent-suite-final.log。凭据仅内部请求未打印/存储。没有设备/MFA/DLL加载/业务改动/重打包；当前05AZ既有包仍原签名历史快照，可继续用户测试。

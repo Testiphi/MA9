@@ -1,0 +1,11 @@
+# 05BA GitHub CI集成测试窄修
+
+用户反馈run fail，原分支b27b8e6 check37002279423在Agent测试失败：1043tests，1failure/1error。Install及maa-checker成功。失败一为Linux缺ctypes.WinDLL的mock属性，另一为ON非D导航集成fixture被实际门禁拦下。证据MA9-evidence/20261002-05BA-ci/agent-test.log。
+
+单Sol low owner /root/ci_prepare_fixture先只test_global_garage_mfa_prepare.py。确认fixture失效原因后修跨平台mock/真实可通过门禁的合成控件，不去业务门禁、不删有效case、不skip掩盖失败。其他fixture如需改必须先登记。
+
+根全Agent1043本地实跑另见observation实帧case test_replayed_duplicate_file_with_new_frame_ids_is_caller_trusted line638旧WAIT与新ACTION冲突（CI因本地截图缺失跳过此case）。登记扩owns仅test_global_garage_prepare_observation.py这一case，查现阶段并保持callertrusted重放测试目的，若业务错误先报告，不改planner。窄修后定向及根集成再验证，不忽略本地失败。
+
+定向验证及无WinDLL模拟；根随后一次CI同等完整Agent suite因真实集成失败有必要，不重复设备/六采样/其他全量。准备/parser/native/05AZ包只读，新实机延后保持，不操作设备/DLL加载。
+
+修复在原codex/garage-filter-mfa精确commit/push，GitHubcheck实际确认；main仅总控文档，待测业务不合main。私有截图/日志/凭据不纳入提交，无memory改动。

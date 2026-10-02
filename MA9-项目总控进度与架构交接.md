@@ -1,7 +1,7 @@
 # MA9 项目总控进度与架构交接
 
 > **最新交接：2026-09-30，切换总控至GPT-6.1 Sol。** 推荐中档/Standard，用户自行新开对话选择；旧文“唯一Astra总控”已被这次明确换模意图覆盖，不是禁止Sol接手的规则。本文仍为主要进度账本。
-> **当前停点（2026-10-02 05AZ品牌型号窄修离线交付待实机）**：OFF非D两次5input/7.82s与6.02s ready，ON已D4input/3.78s无nav ready，ON非D两次有限hint+右swipe最终双新D ready；真实回执/后效顺序/源额度正常、request/binding清理。仅当前手机/双controller模式和已测位置，不代表全部起点/冻结。准备冻结，不重复六采样；05AU独立相邻两页入口已离线交付，12+4定向绿、23源/389包hash吻合，仅一次前滑/采集16帧/全任务30秒，repair1实机12.21s/6帧/1前滑 collected，双页新车型+Camaro重叠成立，4唯一车型、7未决卡片观察；下一识别覆盖率，不扩全库、不push，见76。
+> **当前停点（2026-10-02 05BA GitHubCI修复全绿，05AZ实机延后）**：OFF非D两次5input/7.82s与6.02s ready，ON已D4input/3.78s无nav ready，ON非D两次有限hint+右swipe最终双新D ready；真实回执/后效顺序/源额度正常、request/binding清理。仅当前手机/双controller模式和已测位置，不代表全部起点/冻结。准备冻结，不重复六采样；05AU独立相邻两页入口已离线交付，12+4定向绿、23源/389包hash吻合，仅一次前滑/采集16帧/全任务30秒，repair1实机12.21s/6帧/1前滑 collected，双页新车型+Camaro重叠成立，4唯一车型、7未决卡片观察；下一识别覆盖率，不扩全库、不push，见76。
 > **低成本恢复顺序**：只先读本页顶部速览与第四十五至四十七节，再核对实际Git和指定源码；第三十六至四十四节按需查实机证据。第一至四十四节保留历史，不要整篇重读或重派结束任务。本次已核对根/lane HEAD、变更清单、六文件SHA与构建manifest，未重跑测试、未联网重验Git远端、未启动设备、未提交/推送。
 
 ## 最新状态速览（本对话前面已核验，本次未重测）
@@ -1886,3 +1886,13 @@ Luna顺序05AV新包完成，builder4/编译/schema exit0，根复核24source/38
 用户先提交目前进度、实测晚点做。源码/测试/构建说明留codex/garage-filter-mfa做本地checkpoint，总控账本/合同/编排在main单独文档提交；不推送、不把待测业务合main，不启动测试/设备或旧全量。05AZ新包离线通过，用户尚未新实机，不记新两页6/全库PASS。下次从05AZ包一次任务继续。截图/配置/.workbuddy/原OCR日志/MA9-evidence及DLL/exe保留本地不stage，不删除。
 
 86节源码checkpoint已完成：codex/garage-filter-mfa b27b8e68e7507ffff315e7ad884280b6198951e7，24个精确源码/测试/构建说明文件，lane收尾clean，diff --cached --check通过。总控文档随后单独本地commit，截图/配置/.workbuddy及MA9-evidence未纳入，05AZ实机继续延后。
+
+## 八十七、GitHub开发分支CI两处集成测试失败（2026-10-02）
+
+用户github抛run fail，总控通过GitHubAPI实核check37002279423/b27b8e6：maa-checker成功、install成功，Agent1043test失败1error1/skip49。错误为Linux无ctypes.WinDLL而patch无create；失败为ON非D导航旧裸D合成fixture未满足05AX白tile控件几何，reportblocked/top_d_button_not_confirmed。不是打包失败或Node弃用warning，main文档check当前另在跑。完整日志只存MA9-evidence/20261002-05BA-ci，凭据未输出。
+
+单Sol low owner /root/ci_prepare_fixture仅test_global_garage_mfa_prepare.py修create mock与复用executor有效控件fixture，不去业务门禁/删有效test/skip。合同05BA-ci-repair-contract.md；定向及Linux属性缺失模拟后，根一次CI同命令完整Agent集成检查针对实质失败，再精确commit/push原源码分支验远端CI。05AZ实机延后继续，不合待测业务main，不设备/重包/全库/memory。
+
+87节修复验证：Linux mock create=True及完整白Dfixture两修通过prepare10和缺WinDLL模拟；根全Agent另捕真实R重放旧WAIT断言，改新jump_D成功receipt后samepixels/newfid swipe_origin，保留callertrusted及offlineFalse。observation71真帧suite绿。最终根1043tests48.902s OK/skip1/exit0，只有两test文件16插/8删，无业务或包变更。commit7bf17691869515864904d396d7add0c86ae27177已推开发分支，远端同SHA；新check37003050700的maa-checker及原失败Agent步骤success，install37003050648success，schema阶段当前待终态。main原aa9b462两workflow均success。未合业务main、05AZ用户实机仍延后。
+
+87节远端终态收口：check37003050700（7bf1769源码分支）与install37003050648均completed/success，资源/Agent/JSONschema全绿；main aa9b462两workflow亦success。只有两测试文件修复，业务/05AZ包不变，待测业务未合main。终态见05BA-ci-repair-report/state；不再同版重复全量。根总控文档记录本次CI收口，本轮不额外推main文档触发新全量，05AZ新实机继续用户晚点做。

@@ -1,3 +1,5 @@
+最新覆盖：05BA CI修复已推源码分支7bf1769（仅两test），GitHubcheck37003050700/install37003050648最终success；main aa9b462亦全绿。Linux WinDLL mock/完整白Dfixture/旧R导航期望已修，本地1043tests OK/skip1；不再复跑全量或改业务。05AZ原包实机用户延后、未业务合main。根本次CI文档本地维护不额外推main触发CI。账本87/state.global_garage_CI_repair/05BA-ci-repair-report。
+
 最新停点：用户要求本地提交进度并延后05AZ实测。源码checkpoint在codex/garage-filter-mfa、总控文档main单独提交，不推送/合待测代码/启动设备或测试。下一仍05AZ-brand-model/package/MA9-preview一次用户任务，不能记新实机PASS。账本86/state.brand_model_identity_task.local_checkpoint。
 
 最新覆盖：05AZ低brand+完整型号独立证据新包离线交付，69parser/24实帧绿、builder4绿，24源389包hash吻合。新05AZ-brand-model/package/MA9-preview待用户一次两页，旧DO06E不回填、confidence cap品牌、全局.7/.88/.05不放宽、裁切保护不变，无新增OCR。旧05AX原brand已有DODCE低分，总控严格y>338查询误报已更正。账本85/state.brand_model_task/05AZ-delivery-report。

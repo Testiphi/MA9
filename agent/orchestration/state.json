@@ -1,5 +1,26 @@
 {
   "version": 1,
+  "global_garage_CI_repair": {
+    "date": "2026-10-02",
+    "phase": "05BA_test_only_repair_pushed_remote_check_and_install_success_closeout",
+    "remote": {"repair_sha": "7bf17691869515864904d396d7add0c86ae27177", "check_run": "https://github.com/Testiphi/MA9/actions/runs/37003050700", "check": "success", "Agent_step": "success", "maa_checker": "success", "schema": "success", "install_run": "https://github.com/Testiphi/MA9/actions/runs/37003050648", "install": "success", "main_original_check_and_install": "success"},
+    "repair_commit": "7bf1769",
+    "final_local_integration": {"ran": 1043, "elapsed_seconds": 48.902, "failures": 0, "errors": 0, "skips": 1, "exit": 0},
+    "directed": {"prepare_tests": 10, "observation_tests": 71, "linux_missing_WinDLL_test": 1, "all_exit": 0},
+    "business_source_changed": false,
+    "package_rebuilt": false,
+    "authority": "usergithub抛run fail",
+    "failed_run": "https://github.com/Testiphi/MA9/actions/runs/37002279423",
+    "failed_sha": "b27b8e68e7507ffff315e7ad884280b6198951e7",
+    "test_result": {"ran": 1043, "failures": 1, "errors": 1, "skips": 49},
+    "owner": "/root/ci_prepare_fixture gpt-6.1-sol low",
+    "owns": ["agent/tests/test_global_garage_mfa_prepare.py", "agent/tests/test_global_garage_prepare_observation.py one stale stage expectation"],
+    "first_local_integration": {"ran": 1043, "elapsed_seconds": 28.055, "failures": 1, "errors": 0, "skips": 1, "new_failure": "observation repeated-file callertrusted case line638 expectedWAIT gotACTION; real-frame case skipped on GitHub"},
+    "contract": "agent/orchestration/05BA-ci-repair-contract.md",
+    "evidence": "MA9-evidence/20261002-05BA-ci",
+    "next": "CI repaired closeout; latest05AZ user device test deferred, reuse unchanged package; no newCI/fulltests or source merge until new reason",
+    "latest05AZ_device_test_still_deferred": true
+  },
   "global_garage_brand_model_identity_task": {
     "date": "2026-10-02",
     "phase": "05AZ_offline_pass_local_checkpoint_user_live_test_deferred",
