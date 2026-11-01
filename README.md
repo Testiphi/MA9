@@ -2,7 +2,7 @@
 
 English · [简体中文](README.zh-CN.md)
 
-MA9 is an automation project for the Chinese version of Asphalt 9, built on [MaaFramework](https://github.com/MaaXYZ/MaaFramework). Development has mainly used the MuMu emulator. The project remains in public testing. Existing multiplayer loop tasks remain available, while further multiplayer development is currently paused. Duel garage and allocation work is being reviewed offline.
+MA9 is an automation project for the Chinese version of Asphalt 9, built on [MaaFramework](https://github.com/MaaXYZ/MaaFramework). Development has mainly used the MuMu emulator. The project remains in public testing. Existing multiplayer loop tasks remain available, while further multiplayer development is currently paused. The implemented features are now grouped into one experimental package; Duel allocation remains offline only.
 
 ## Download
 
@@ -37,6 +37,14 @@ Before starting, it checks TouchDrive. In the race it uses a general double-tap 
 The Duel qualifying five-car page has defense setup tasks. The GUI can preview a weak defense plan or configure the five owned cars with the lowest current performance rating from a selected class (D/C/B/A/S/R). If the class has fewer than five cars, it fills from lower classes without reusing a car. It leaves an existing five-car defense intact and can resume at the first expanded empty slot. The vehicle scan uses multiple OCR frames; failed quick positioning falls back to a full scan with bounded retries. Setup stops on the five-car page and does not press “开始”. For a first use, run “生成五车弱防方案（预演）” and check its results before configuring cars.
 
 The highlight at the top of a vehicle list indicates list position. A rank icon in vehicle details indicates entry requirements. Neither establishes the player's current rank; if a Gold car is unavailable because of rank, the task returns to the series home screen to check again.
+
+## Unified test package (experimental)
+
+One MFAAvalonia package now carries the implemented tasks instead of producing one package per development stage. It includes the multiplayer loop, Duel five-car defense preview/configuration, read-only state recognition, user-garage scan and export, personal-strategy select-only, and bounded Duel detail-evidence tasks.
+
+Live checks passed for the runtime self-check, read-only selection diagnostics, personal-strategy select-only (it stops at the vehicle detail and does not start a race), and a garage scan that exported 292 names from 526 saved frames. The multiplayer loop and five-car defense were not re-tested in this build because the test account could not lose points and the Duel group had already started; they remain live-tested features from earlier packages. The 96-segment garage coverage task has three stable offline test failures and is marked “do not run live”.
+
+Some tasks are intentionally bound to an account, a Duel week, or the package's absolute path, and refuse to run when the scene or directory changes. Read-only and offline tasks are labeled in each task description. A personal package contains your garage profile and account label; do not share it.
 
 ## Offline Duel review and allocation
 
