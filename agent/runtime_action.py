@@ -543,3 +543,46 @@ class DuelGarageRemainderAction(CustomAction):
                         and item.get("kind") in ("click", "swipe")
                         and item.get("class") in ("B", "C", "D")
                         for item in report["input_attempts"]))
+
+
+@AgentServer.custom_action("ma9_td_race_run")
+class TDRaceRunAction(CustomAction):
+    """Run one TouchDrive race using Strategy Format v2 + multi-touch adapter."""
+
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        from ma9_agent.td_hud_reader import TDHudReader, resolve_progress_template_path
+        from ma9_agent.td_race_adapter import resolve_track_strategy_from_params, run_td_strategy_race
+
+        root = find_project_root()
+        params = json.loads(argv.custom_action_param or "{}")
+        if not isinstance(params, dict):
+            params = {}
+        try:
+            config = RuntimeConfig.load(root)
+            source = params.get("strategy_source")
+            catalog = config.load_race_strategies(source)
+            strategy_doc = resolve_track_strategy_from_params(catalog, params)
+            wait_for_icons = bool(params.get("wait_for_icons", False))
+            tpl_path = resolve_progress_template_path(root)
+            hud_reader = TDHudReader(tpl_path, detect_icons=wait_for_icons)
+            summary = run_td_strategy_race(
+                context,
+                strategy_doc,
+                hud_reader=hud_reader,
+                wait_for_icons=wait_for_icons,
+                max_duration_s=float(params.get("max_duration_s", 150.0)),
+                start_timeout_s=float(params.get("start_timeout_s", 25.0)),
+                post_race_missing_s=float(params.get("post_race_missing_s", 2.5)),
+            )
+        except Exception as error:
+            print(
+                json.dumps({"event": "ma9_td_race_error", "error": str(error)}, ensure_ascii=False),
+                flush=True,
+            )
+            return False
+
+        print(
+            json.dumps({"event": "ma9_td_race_run", **summary.to_dict()}, ensure_ascii=False),
+            flush=True,
+        )
+        return summary.status == "finished_race"

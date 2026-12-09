@@ -1,0 +1,326 @@
+"""Offline unit tests for MA9's MaaFramework multi-touch Strategy v2 race adapter."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+import unittest
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "agent"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from ma9_agent.race_controller import ActionKind, ScreenState, TDControlCommand
+from ma9_agent.race_strategy_schema import RaceStrategyCatalog, STRATEGY_V2_SCHEMA_VERSION
+from ma9_agent.td_hud_reader import TDHudReader
+from ma9_agent.td_race_adapter import (
+    CONTACT_BRAKE,
+    CONTACT_NITRO,
+    CONTACT_ROUTE,
+    MaaTDTouchActuator,
+    default_race_screen_classifier,
+    resolve_track_strategy_from_params,
+    run_td_strategy_race,
+)
+from test_td_hud_reader import _paint_nitro_bar, _paint_td_icons, _render_progress_frame
+
+
+class FakeJob:
+    def __init__(self, result=None, succeeded: bool = True) -> None:
+        self._result = result
+        self.succeeded = succeeded
+
+    def wait(self) -> "FakeJob":
+        return self
+
+    def get(self, wait: bool = True):
+        del wait
+        return self._result
+
+
+class FakeController:
+    """In-memory mock of MaaFramework Controller multi-touch & screencap APIs."""
+
+    def __init__(self, frames: list[np.ndarray] | None = None) -> None:
+        self.frames = list(frames or [])
+        self.frame_idx = 0
+        self.events: list[tuple] = []
+
+    def post_screencap(self) -> FakeJob:
+        if not self.frames:
+            raise RuntimeError("no frames queued")
+        idx = min(self.frame_idx, len(self.frames) - 1)
+        self.frame_idx += 1
+        return FakeJob(self.frames[idx])
+
+    def post_touch_down(self, x: int, y: int, contact: int = 0, pressure: int = 1) -> FakeJob:
+        self.events.append(("touch_down", x, y, contact, pressure))
+        return FakeJob()
+
+    def post_touch_up(self, contact: int = 0) -> FakeJob:
+        self.events.append(("touch_up", contact))
+        return FakeJob()
+
+    def post_click(self, x: int, y: int, contact: int = 0, pressure: int = 1) -> FakeJob:
+        self.events.append(("click", x, y, contact, pressure))
+        return FakeJob()
+
+    def post_swipe(
+        self,
+        x1: int,
+        y1: int,
+        x2: int,
+        y2: int,
+        duration: int,
+        contact: int = 0,
+        pressure: int = 1,
+    ) -> FakeJob:
+        self.events.append(("swipe", x1, y1, x2, y2, duration, contact, pressure))
+        return FakeJob()
+
+
+class FakeClock:
+    def __init__(self, step_s: float = 0.20) -> None:
+        self.now = 0.0
+        self.step_s = step_s
+        self.sleeps: list[float] = []
+
+    def monotonic(self) -> float:
+        val = self.now
+        self.now += self.step_s
+        return val
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+class FakeContext:
+    def __init__(
+        self,
+        controller: FakeController,
+        *,
+        recognition_hits: dict[int, str] | None = None,
+        stopping: bool = False,
+    ) -> None:
+        self.tasker = SimpleNamespace(controller=controller, stopping=stopping)
+        self.recognition_hits = dict(recognition_hits or {})
+        self._controller = controller
+
+    def run_recognition(self, node_name: str, frame: np.ndarray):
+        del frame
+        idx = max(0, self._controller.frame_idx - 1)
+        hit_node = self.recognition_hits.get(idx)
+        return SimpleNamespace(hit=(hit_node == node_name))
+
+
+class MaaTDTouchActuatorTest(unittest.TestCase):
+    def test_contact_isolation_edge_triggered_drift_and_release_all(self) -> None:
+        ctrl = FakeController()
+        sleeps: list[float] = []
+        act = MaaTDTouchActuator(ctrl, sleep=sleeps.append)
+
+        # Hold drift (contact=1) + simultaneous swipe_left (contact=3)
+        act.apply(TDControlCommand(drift_cmd="hold", route_cmd="swipe_left"))
+        # Second hold tick must NOT emit duplicate touch_down
+        act.apply(TDControlCommand(drift_cmd="hold", nitro_cmd="none"))
+        # Release drift (contact=1) + exit SW double_tap (contact=2)
+        act.apply(TDControlCommand(drift_cmd="release", nitro_cmd="double_tap"))
+
+        self.assertEqual(
+            ctrl.events,
+            [
+                ("touch_down", 198, 545, CONTACT_BRAKE, 1),
+                ("swipe", 760, 360, 460, 360, 140, CONTACT_ROUTE, 1),
+                ("touch_up", CONTACT_BRAKE),
+                ("click", 1082, 545, CONTACT_NITRO, 1),
+                ("click", 1082, 545, CONTACT_NITRO, 1),
+            ],
+        )
+        self.assertFalse(act.drift_held)
+        self.assertEqual(act.touch_counts["drift_down"], 1)
+        self.assertEqual(act.touch_counts["drift_up"], 1)
+        self.assertEqual(act.touch_counts["route_swipe_left"], 1)
+        self.assertEqual(act.touch_counts["nitro_double_tap"], 1)
+
+        # 360°, tap_cut, swipe_right, route tap
+        act.apply(TDControlCommand(drift_cmd="double_tap_360", route_cmd="swipe_right"))
+        act.apply(TDControlCommand(drift_cmd="tap_cut", route_cmd="tap", route_target=(640, 127)))
+        self.assertEqual(act.touch_counts["double_tap_360"], 1)
+        self.assertEqual(act.touch_counts["tap_cut"], 1)
+        self.assertEqual(act.touch_counts["route_swipe_right"], 1)
+        self.assertEqual(act.touch_counts["route_tap"], 1)
+
+        # Interrupt releases held drift immediately
+        act.apply(TDControlCommand(drift_cmd="hold"))
+        self.assertTrue(act.drift_held)
+        act.apply(TDControlCommand(interrupt=ActionKind.CLOSE_AD))
+        self.assertFalse(act.drift_held)
+        self.assertEqual(ctrl.events[-1], ("touch_up", CONTACT_BRAKE))
+
+
+class TDRaceAdapterLoopTest(unittest.TestCase):
+    def _sample_strategy(self) -> dict:
+        return {
+            "schema_version": STRATEGY_V2_SCHEMA_VERSION,
+            "city": "沙漠高速",
+            "track": "桥间争霸",
+            "aliases": ["桥间测试"],
+            "status": "verified_live",
+            "nitro_policy": {
+                "auto_sw": True,
+                "auto_perfect_blue": True,
+                "sw_suppress_ranges": [],
+                "blue_suppress_ranges": [],
+                "fallback_nitro_interval_ms": 5000,
+                "min_nitro_for_fallback": 0.40,
+            },
+            "actions": [
+                {"id": "launch", "progress_gte": 2, "not_after": 8, "action": "nitro_yellow"},
+                {"id": "fork_l", "progress_gte": 10, "not_after": 16, "action": "swipe_left"},
+                {
+                    "id": "corner",
+                    "progress_gte": 18,
+                    "not_after": 24,
+                    "action": "hold_drift",
+                    "until_progress_gte": 24,
+                    "max_duration_ms": 2000,
+                    "exit_nitro": "sw",
+                },
+            ],
+        }
+
+    def test_full_race_loop_fires_actions_and_exits_cleanly_on_result(self) -> None:
+        frames = [
+            _render_progress_frame(None),  # 0: loading
+            _paint_nitro_bar(_render_progress_frame(2), fill_ratio=0.45, fill_rgb=(245, 200, 30)),  # 1: launch
+            _render_progress_frame(6),                                                              # 2: monotonic step
+            _paint_td_icons(_render_progress_frame(10), (563, 640, 717), selected_idx=2),           # 3: swipe_left
+            _render_progress_frame(14),                                                             # 4: monotonic step
+            _render_progress_frame(18),                                                             # 5: hold_drift start
+            _render_progress_frame(21),                                                             # 6: still drifting
+            _paint_nitro_bar(_render_progress_frame(24), fill_ratio=1.0, fill_rgb=(245, 210, 40), pink_border=True),  # 7: release + exit SW
+            _render_progress_frame(None),                                                           # 8: result screen
+        ]
+        ctrl = FakeController(frames)
+        ctx = FakeContext(ctrl, recognition_hits={8: "多人结算_成绩继续"})
+        clock = FakeClock(step_s=0.15)
+        hud_reader = TDHudReader(detect_icons=True)
+
+        summary = run_td_strategy_race(
+            ctx,
+            self._sample_strategy(),
+            hud_reader=hud_reader,
+            wait_for_icons=True,
+            tick_interval_s=0.0,
+            monotonic=clock.monotonic,
+            sleep=clock.sleep,
+        )
+
+        self.assertEqual(summary.status, "finished_race")
+        self.assertEqual(summary.stop_reason, "screen:result")
+        self.assertEqual(summary.strategy_track, "沙漠高速/桥间争霸")
+        self.assertEqual(summary.fired_actions, 3)
+        self.assertEqual(summary.missed_actions, 0)
+        self.assertEqual(summary.accepted_progress, 24)
+        self.assertEqual(summary.touch_counts["drift_down"], 1)
+        self.assertEqual(summary.touch_counts["drift_up"], 1)
+        self.assertEqual(summary.touch_counts["route_swipe_left"], 1)
+        self.assertGreaterEqual(summary.touch_counts["nitro_tap"], 1)
+        self.assertGreaterEqual(summary.touch_counts["nitro_double_tap"], 1)
+
+    def test_releases_held_drift_on_interrupt_or_capture_exception(self) -> None:
+        # 1. Advertisement popup appears mid-drift -> releases contact=1 and returns interrupt
+        # (Two confirming frames at 18% satisfy large_jump_confirm_thresh=6 from 0%)
+        frames = [
+            _render_progress_frame(18),    # 0: pending jump confirm
+            _render_progress_frame(18),    # 1: confirmed -> starts hold_drift
+            _render_progress_frame(None),  # 2: ad interrupts mid-drift
+        ]
+        ctrl = FakeController(frames)
+        ctx = FakeContext(ctrl, recognition_hits={2: "多人结算_关闭广告"})
+        clock = FakeClock(step_s=0.2)
+        summary = run_td_strategy_race(
+            ctx,
+            self._sample_strategy(),
+            tick_interval_s=0.0,
+            monotonic=clock.monotonic,
+            sleep=clock.sleep,
+        )
+        self.assertEqual(summary.status, "interrupt")
+        self.assertEqual(summary.stop_reason, "screen:advertisement")
+        self.assertEqual(summary.touch_counts["drift_down"], 1)
+        self.assertEqual(summary.touch_counts["drift_up"], 1)
+
+        # 2. Capture raises mid-drift -> finally still emits post_touch_up(contact=1)
+        ctrl2 = FakeController([_render_progress_frame(18)])
+        ctx2 = FakeContext(ctrl2)
+        calls = {"n": 0}
+
+        def flaky_capture(_ctx):
+            calls["n"] += 1
+            if calls["n"] <= 2:
+                return _render_progress_frame(18)
+            raise RuntimeError("adb disconnected")
+
+        with self.assertRaises(RuntimeError):
+            run_td_strategy_race(
+                ctx2,
+                self._sample_strategy(),
+                capture_fn=flaky_capture,
+                tick_interval_s=0.0,
+                monotonic=FakeClock().monotonic,
+                sleep=lambda _: None,
+            )
+        self.assertEqual(ctrl2.events[0], ("touch_down", 198, 545, CONTACT_BRAKE, 1))
+        self.assertEqual(ctrl2.events[-1], ("touch_up", CONTACT_BRAKE))
+
+    def test_start_timeout_post_race_hud_absence_and_param_resolution(self) -> None:
+        # Start timeout when only blank screens appear
+        ctrl = FakeController([_render_progress_frame(None)])
+        ctx = FakeContext(ctrl)
+        clock = FakeClock(step_s=5.0)
+        summary = run_td_strategy_race(
+            ctx,
+            None,
+            start_timeout_s=10.0,
+            tick_interval_s=0.0,
+            monotonic=clock.monotonic,
+            sleep=clock.sleep,
+        )
+        self.assertEqual(summary.status, "start_timeout")
+        self.assertEqual(summary.stop_reason, "race_hud_not_detected")
+
+        # Post-race finish when HUD vanishes after racing
+        frames = [_render_progress_frame(5), _render_progress_frame(None), _render_progress_frame(None)]
+        ctrl2 = FakeController(frames)
+        ctx2 = FakeContext(ctrl2)
+        clock2 = FakeClock(step_s=2.0)
+        summary2 = run_td_strategy_race(
+            ctx2,
+            None,
+            post_race_missing_s=2.5,
+            tick_interval_s=0.0,
+            monotonic=clock2.monotonic,
+            sleep=clock2.sleep,
+        )
+        self.assertEqual(summary2.status, "finished_race")
+        self.assertEqual(summary2.stop_reason, "hud_absent_after_race")
+
+        # default_race_screen_classifier checks priority order cleanly
+        ctx_ad = FakeContext(FakeController([_render_progress_frame(None)]), recognition_hits={0: "多人结算_关闭广告"})
+        self.assertEqual(default_race_screen_classifier(ctx_ad, _render_progress_frame(None)), ScreenState.ADVERTISEMENT)
+
+        # resolve_track_strategy_from_params supports aliases and allowed_statuses
+        cat = RaceStrategyCatalog.from_payload(self._sample_strategy())
+        doc = resolve_track_strategy_from_params(cat, {"city": "沙漠高速", "track": "桥间测试"})
+        self.assertIsNotNone(doc)
+        self.assertEqual(doc["track"], "桥间争霸")
+        self.assertIsNone(resolve_track_strategy_from_params(cat, {"city": "沙漠高速", "track": "桥间测试", "allowed_statuses": ["scouted"]}))
+
+
+if __name__ == "__main__":
+    unittest.main()

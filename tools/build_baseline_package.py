@@ -232,6 +232,7 @@ SHARED_DATA_FILES = (
     "data/generated/champion_rotation.json",
     "data/generated/duel_auto_candidates.json",
     "data/generated/duel_mea_strategy.json",
+    "data/generated/td_progress_digits.npz",
     "data/sources/multiplayer_tracks.json",
 )
 
@@ -772,6 +773,7 @@ def validate_package(out: Path, work: Path) -> dict:
         "data/generated/champion_rotation.json",
         "data/generated/duel_auto_candidates.json",
         "data/generated/duel_mea_strategy.json",
+        "data/generated/td_progress_digits.npz",
         "data/sources/multiplayer_tracks.json",
         MARKER,
         *REQUIRED_RUNTIME_MARKERS,
@@ -922,6 +924,10 @@ def main(argv=None) -> int:
         "ma9_agent.mea_map_layout",
         "--hidden-import",
         "ma9_agent.mea_strategy",
+        "--hidden-import",
+        "ma9_agent.td_hud_reader",
+        "--hidden-import",
+        "ma9_agent.td_race_adapter",
     ]
     for file in sorted((shadow / "maa").rglob("*")):
         if not file.is_file():
