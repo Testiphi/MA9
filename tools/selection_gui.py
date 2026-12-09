@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import argparse
 import os
 import sys
 import tkinter as tk
@@ -83,17 +84,27 @@ def project_root() -> Path:
 
 
 class SelectionWindow(tk.Tk):
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, *, personal_garage_path: Path | None = None,
+                 draft_path: Path | None = None):
         super().__init__()
         self.title("MA9 多人选车顺序")
         self.geometry("800x660")
         self.minsize(650, 480)
-        self.editor = SelectionEditor(root)
+        self.editor = SelectionEditor(root, personal_garage_path=personal_garage_path,
+                                      draft_path=draft_path)
+        if self.editor.personal_source is not None:
+            self.title(f"MA9 选车顺序草稿 · {self.editor.personal_source['account_label']}")
         self.rank = tk.StringVar(value=self._current_rank(root))
         self.query = tk.StringVar()
         self.status = tk.StringVar(value="每个段位包含该段位及以下所有已确认拥有的车辆；排在前面的车优先使用。")
         self.visible_ids: list[str] = []
         self.dirty = False
+
+        if self.editor.personal_source is not None:
+            self._build_personal_ui()
+            self.protocol("WM_DELETE_WINDOW", self.close)
+            self.refresh()
+            return
 
         heading = ttk.Frame(self, padding=12)
         heading.pack(fill="x")
@@ -125,11 +136,82 @@ class SelectionWindow(tk.Tk):
         ttk.Button(buttons, text="恢复本段位默认顺序", command=self.reset).pack(fill="x", pady=3)
         ttk.Button(buttons, text="保存", command=self.save).pack(fill="x", pady=14)
         ttk.Separator(buttons).pack(fill="x", pady=5)
-        ttk.Button(buttons, text="从起点定位测试", command=lambda: self.location_test("start")).pack(fill="x", pady=3)
-        ttk.Button(buttons, text="从终点定位测试", command=lambda: self.location_test("end")).pack(fill="x", pady=3)
+        test_state = "disabled" if self.editor.personal_source is not None else "normal"
+        ttk.Button(buttons, text="从起点定位测试", state=test_state, command=lambda: self.location_test("start")).pack(fill="x", pady=3)
+        ttk.Button(buttons, text="从终点定位测试", state=test_state, command=lambda: self.location_test("end")).pack(fill="x", pady=3)
 
         ttk.Label(self, textvariable=self.status, wraplength=760, padding=(12, 0, 12, 12)).pack(fill="x")
         self.protocol("WM_DELETE_WINDOW", self.close)
+        self.refresh()
+
+    def _build_personal_ui(self) -> None:
+        """MAA-style navigation, content cards and explicit local draft status."""
+        self.geometry("1080x760")
+        self.minsize(980, 680)
+        self.configure(background="#f3f5f9")
+        style = ttk.Style(self)
+        style.theme_use("clam")
+        style.configure("Draft.TFrame", background="#f3f5f9")
+        style.configure("Card.TFrame", background="white")
+        style.configure("Card.TLabel", background="white", foreground="#253247", font=("Microsoft YaHei UI", 10))
+        style.configure("Title.TLabel", background="white", foreground="#18263b", font=("Microsoft YaHei UI", 17, "bold"))
+        style.configure("Accent.TButton", background="#3769ce", foreground="white", padding=(14, 10))
+        style.map("Accent.TButton", background=[("active", "#2858b8")])
+        style.configure("TButton", padding=(10, 7), font=("Microsoft YaHei UI", 10))
+        shell = ttk.Frame(self, style="Draft.TFrame", padding=18)
+        shell.pack(fill="both", expand=True)
+        sidebar = ttk.Frame(shell, style="Card.TFrame", padding=18, width=180)
+        sidebar.pack(side="left", fill="y", padx=(0, 16))
+        ttk.Label(sidebar, text="MA9", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(sidebar, text="个人选车顺序", style="Card.TLabel").pack(anchor="w", pady=(3, 20))
+        for league in LEAGUES:
+            count = len(self.editor.strategy["priorities"][league])
+            ttk.Button(sidebar, text=f"{league}     {count}",
+                       command=lambda value=league: self._choose_rank(value)).pack(fill="x", pady=3)
+        ttk.Label(sidebar, text="离线草稿\n未激活配置", style="Card.TLabel").pack(side="bottom", anchor="w", pady=12)
+        content = ttk.Frame(shell, style="Draft.TFrame")
+        content.pack(side="left", fill="both", expand=True)
+        header = ttk.Frame(content, style="Card.TFrame", padding=18)
+        header.pack(fill="x", pady=(0, 14))
+        ttk.Label(header, text=self.editor.personal_source["account_label"], style="Title.TLabel").pack(anchor="w")
+        ttk.Label(header, text=f"{len(self.editor.garage['vehicles'])} 辆已拥有 · 原个人文件只读 · 排序仅保存到本地草稿",
+                  style="Card.TLabel").pack(anchor="w", pady=(7, 0))
+        card = ttk.Frame(content, style="Card.TFrame", padding=18)
+        card.pack(fill="both", expand=True)
+        self.section = ttk.Label(card, text="车辆优先顺序", style="Card.TLabel")
+        self.section.pack(anchor="w")
+        ttk.Label(card, text="按当前段位及以下联赛展示；实时燃油、星级与参赛资格需另行确认。",
+                  style="Card.TLabel").pack(anchor="w", pady=(5, 12))
+        search = ttk.Frame(card, style="Card.TFrame")
+        search.pack(fill="x", pady=(0, 12))
+        ttk.Label(search, text="查找车辆", style="Card.TLabel").pack(side="left", padx=(0, 12))
+        entry = ttk.Entry(search, textvariable=self.query)
+        entry.pack(side="left", fill="x", expand=True)
+        self.query.trace_add("write", lambda *_: self.refresh())
+        table = ttk.Frame(card, style="Card.TFrame")
+        table.pack(fill="both", expand=True)
+        self.listbox = tk.Listbox(table, font=("Microsoft YaHei UI", 11), background="white",
+                                 foreground="#253247", selectbackground="#e2ebff", selectforeground="#163b78",
+                                 borderwidth=0, highlightthickness=1, highlightbackground="#e2e6ef",
+                                 activestyle="none", exportselection=False)
+        self.listbox.pack(side="left", fill="both", expand=True)
+        scroll = ttk.Scrollbar(table, command=self.listbox.yview)
+        scroll.pack(side="left", fill="y")
+        self.listbox.configure(yscrollcommand=scroll.set)
+        self.listbox.bind("<Control-Up>", lambda _: self.move("up"))
+        self.listbox.bind("<Control-Down>", lambda _: self.move("down"))
+        actions = ttk.Frame(card, style="Card.TFrame")
+        actions.pack(fill="x", pady=(14, 0))
+        for label, direction in [("置顶", "top"), ("上移", "up"), ("下移", "down"), ("置底", "bottom")]:
+            ttk.Button(actions, text=label, command=lambda d=direction: self.move(d)).pack(side="left", padx=(0, 6))
+        ttk.Button(actions, text="恢复默认", command=self.reset).pack(side="left")
+        ttk.Button(actions, text="保存草稿", style="Accent.TButton", command=self.save).pack(side="right")
+        footer = ttk.Frame(content, style="Card.TFrame", padding=14)
+        footer.pack(fill="x", pady=(14, 0))
+        ttk.Label(footer, textvariable=self.status, style="Card.TLabel", wraplength=760).pack(anchor="w")
+
+    def _choose_rank(self, league: str) -> None:
+        self.rank.set(league)
         self.refresh()
 
     @staticmethod
@@ -142,6 +224,8 @@ class SelectionWindow(tk.Tk):
 
     def refresh(self, selected_id: str | None = None) -> None:
         rank = self.rank.get()
+        if hasattr(self, "section"):
+            self.section.configure(text=f"{rank} · 车辆优先顺序")
         query = self.query.get().casefold().strip()
         self.visible_ids = [vehicle_id for vehicle_id in self.editor.strategy["priorities"][rank]
                             if query in self.editor.vehicles[vehicle_id]["title"].casefold()]
@@ -155,7 +239,8 @@ class SelectionWindow(tk.Tk):
             self.listbox.selection_set(position)
             self.listbox.see(position)
         suffix = "（查找时请先清空搜索框再排序）" if query else ""
-        self.status.set(f"{rank}：{len(self.editor.strategy['priorities'][rank])} 辆可用；当前显示 {len(self.visible_ids)} 辆{suffix}")
+        scope = "草稿，不代表实时参赛资格；" if self.editor.personal_source is not None else ""
+        self.status.set(f"{scope}{rank}：{len(self.editor.strategy['priorities'][rank])} 辆可用；当前显示 {len(self.visible_ids)} 辆{suffix}")
 
     def move(self, direction: str) -> None:
         if self.query.get().strip():
@@ -184,7 +269,8 @@ class SelectionWindow(tk.Tk):
             messagebox.showerror("保存失败", str(error), parent=self)
             return
         self.dirty = False
-        self.status.set("已保存。下一局多人选车会读取新顺序。")
+        self.status.set(f"已保存隔离草稿：{self.editor.path}；未激活选车配置。"
+                        if self.editor.personal_source is not None else "已保存。下一局多人选车会读取新顺序。")
 
     def location_test(self, direction: str) -> None:
         selected = self.listbox.curselection()
@@ -210,8 +296,15 @@ class SelectionWindow(tk.Tk):
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--personal-garage", type=Path)
+    parser.add_argument("--draft", type=Path)
+    args = parser.parse_args()
+    if (args.personal_garage is None) != (args.draft is None):
+        parser.error("--personal-garage and --draft must be supplied together")
     try:
-        window = SelectionWindow(project_root())
+        window = SelectionWindow(project_root(), personal_garage_path=args.personal_garage,
+                                 draft_path=args.draft)
     except (OSError, KeyError, ValueError) as error:
         app = tk.Tk()
         app.withdraw()

@@ -544,7 +544,8 @@ def _card_row(vehicle: dict[str, Any], catalog: list[dict[str, Any]],
 def read_visible_cards(image: np.ndarray, ocr: list[dict[str, Any]],
                        catalog: list[dict[str, Any]],
                        retry_ocr: Callable[[tuple[int, int, int, int]], list[dict[str, Any]]] | None = None,
-                       identity_observations: list[dict[str, Any]] | None = None
+                       identity_observations: list[dict[str, Any]] | None = None,
+                       section_identity: bool = False
                        ) -> list[dict[str, Any]]:
     """Return fully visible cards only; incomplete OCR fields remain None.
 
@@ -552,6 +553,12 @@ def read_visible_cards(image: np.ndarray, ocr: list[dict[str, Any]],
     accepting a generic fuzzy match to one member of that family.
     """
     frame = normalize(image)
+    section = None
+    if section_identity:
+        from .duel_section_class import section_evidence
+        boxes = [[left, top, CARD_WIDTH, CARD_HEIGHT] for top in ROW_TOPS
+                 for left, group in _name_bands(ocr, top)]
+        section = section_evidence(frame, ocr, boxes)
     result = []
     for top in ROW_TOPS:
         for left, group in _name_bands(ocr, top):
@@ -562,6 +569,13 @@ def read_visible_cards(image: np.ndarray, ocr: list[dict[str, Any]],
             vehicle = _duel_identity(group, catalog)
             ambiguous = vehicle is not None and _prefix_of_longer_title(
                 _key(vehicle["title"]), catalog)
+            independent = None
+            if ambiguous and section is not None:
+                from .duel_section_class import resolve_section_prefix
+                independent = resolve_section_prefix(vehicle, group, catalog, section,
+                                                     [left, top, CARD_WIDTH, CARD_HEIGHT])
+                if independent is not None:
+                    ambiguous = False
             if identity_observations is not None and (vehicle is None or ambiguous):
                 key = _key(vehicle["title"]) if vehicle is not None else None
                 identity_observations.append({
@@ -594,6 +608,9 @@ def read_visible_cards(image: np.ndarray, ocr: list[dict[str, Any]],
                 performance = (current, None) if current is not None else None
             stars_lit, star_slots = _stars(frame, left, top)
             row = _card_row(vehicle, catalog, left, top)
+            if independent is not None:
+                row['prefix_of_longer_title'] = False
+                row['section_identity'] = independent
             # The identity text this reading was made from, in the order the OCR
             # reported it. Retained for diagnostics, not as a repetition-based
             # proof that a name has finished revealing.

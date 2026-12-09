@@ -10,9 +10,9 @@ Three explicit substitutions exist, each recorded where it is used:
 
 * ``loop.SOURCE`` is set to ``fake`` for every case, so no offline run can be
   reported as real device input;
-* ``loop.observe`` is replaced only for the two planner events real pixels
-  cannot synthesise at all (a foreign session id, a page that has left the
-  garage flow) and for the stale-frame provenance case;
+* ``loop.observe`` is replaced for planner identity/page/stale-frame cases
+  and incomplete anchor diagnostics. The stability visual counterexample
+  itself uses the real adapter and translated synthetic pixels;
 * ``loop.plan`` is replaced by a proxy whose ``step`` forges one decision, used
   only by :class:`ForgedDecisionTest` to prove the driver refuses a forged
   authorisation/action instead of executing it.
@@ -23,6 +23,7 @@ make itself pass.
 from __future__ import annotations
 
 import json
+import copy
 import sys
 import types
 import unittest
@@ -102,30 +103,168 @@ def blank_frame(value=50):
     return np.full(NATIVE, value, dtype=np.uint8)
 
 
+def translated_d_frame(offset):
+    """Translate actual list pixels only; keep the garage header unchanged."""
+    image = list_frame()
+    image[225:640] = cv2.warpAffine(image[225:640],
+        np.float32([[1, 0, offset], [0, 1, 0]]), (1280, 415),
+        borderValue=(18, 18, 18))
+    return image
+
+
+class DOriginStabilityTest(unittest.TestCase):
+    def test_six_pixel_stable_pair_keeps_two_frame_confirmation(self):
+        frames, texts = on_chain()
+        report = Harness(frames[:4] + [translated_d_frame(-3), translated_d_frame(3)], texts).run()
+        self.assertEqual(report['status'], loop.RUN_READY)
+        self.assertEqual(report['frames_captured'], 6)
+        self.assertEqual(report['d_confirm_frames'], [5, 6])
+        pair = report['frames'][-1]['d_start_stability']
+        self.assertTrue(pair['pair_stable'])
+        self.assertEqual(max(pair['delta_px']), 6)
+        self.assertEqual(pair['previous_frame_id'], 5)
+        self.assertEqual(report['intents_issued'], EXPECTED_ON)
+
+    def test_missing_or_malformed_anchor_never_falls_back_to_raw_true(self):
+        for field in ('markers', 'first_column', 'divider', 'diagnostic_frame_id'):
+            def incomplete(image, items, *, session_id, frame_id):
+                result = adapter.observe(image, items, session_id=session_id, frame_id=frame_id)
+                if frame_id < 5:
+                    return result
+                diagnostics = copy.deepcopy(result.diagnostics)
+                if field == 'diagnostic_frame_id':
+                    diagnostics['frame_id'] = True
+                else:
+                    diagnostics['at_d_start'].pop(field)
+                return replace(result, diagnostics=diagnostics)
+            with self.subTest(field=field):
+                frames, texts = on_chain()
+                report = Harness(frames, texts).run(patches={'observe': incomplete})
+                self.assertEqual(report['status'], loop.RUN_BLOCKED)
+                self.assertEqual(report['reason'], 'event_budget_exhausted')
+                self.assertEqual(report['intents_issued'], EXPECTED_ON)
+                self.assertEqual(report['d_confirm_frames'], [])
+                self.assertTrue(report['frames'][-1]['raw_at_d_start'])
+                self.assertIsNone(report['frames'][-1]['at_d_start'])
+
+    def test_false_and_unknown_clear_candidates_without_stability_navigation(self):
+        for middle, extra in ((list_frame(card_x=0, badge_letter=None), [plan.JUMP_D_SECTION]),
+                              (list_frame(dots=False), [])):
+            with self.subTest(extra=extra):
+                frames, texts = on_chain()
+                report = Harness(frames[:4] + [list_frame(), middle, list_frame(), list_frame()],
+                                 texts[:4] + [[], [], [], []]).run()
+                self.assertEqual(report['status'], loop.RUN_READY)
+                self.assertEqual(report['intents_issued'], EXPECTED_ON + extra)
+                self.assertEqual(report['d_confirm_frames'], [7, 8])
+                self.assertEqual(report['frames'][6]['d_start_stability']['reason'], 'first_complete_candidate')
+
+    def test_stale_frame_reset_cannot_complete_a_pending_planner_true(self):
+        stability = loop._DStartStability()
+        state, _ = plan.start(SID, 0)
+        state = replace(state, phase='await_two_d_start_frames', last_frame_id=4)
+        def feed(fid, sample_id=None):
+            nonlocal state
+            result = adapter.observe(list_frame(), [], session_id=SID, frame_id=fid)
+            effective, evidence = stability.adapt(result.observation, result.diagnostics,
+                state=state, session_id=SID, frame_id=fid if sample_id is None else sample_id)
+            state, decision = plan.step(state, effective, .5)
+            return decision, evidence
+        first, _ = feed(5)
+        self.assertEqual(first.kind, plan.WAIT)
+        ignored, _ = feed(5, sample_id=6)
+        self.assertEqual(ignored.reason, 'stale_frame_ignored')
+        self.assertEqual(state.consecutive_d_start, 1)
+        reset, evidence = feed(7)
+        self.assertEqual(reset.kind, plan.WAIT)
+        self.assertEqual(evidence['reason'], 'confirmation_cache_reset')
+        self.assertEqual(state.consecutive_d_start, 0)
+        self.assertEqual(feed(8)[0].kind, plan.WAIT)
+        self.assertEqual(feed(9)[0].kind, plan.READY)
+
+    def test_foreign_session_and_invalid_frame_type_are_not_repaired(self):
+        for sid, fid in (('other-session', 5), (SID, True)):
+            with self.subTest(sid=sid, fid=fid):
+                stability = loop._DStartStability()
+                state, _ = plan.start(SID, 0)
+                state = replace(state, phase='await_two_d_start_frames', last_frame_id=4)
+                result = adapter.observe(list_frame(), [], session_id=SID, frame_id=5)
+                malformed = replace(result.observation, session_id=sid, frame_id=fid)
+                effective, _ = stability.adapt(malformed, result.diagnostics,
+                    state=state, session_id=SID, frame_id=5)
+                self.assertEqual(effective.session_id, sid)
+                self.assertIs(effective.frame_id, fid)
+                _, decision = plan.step(state, effective, .5)
+                self.assertEqual(decision.kind, plan.BLOCKED)
+                self.assertIsNone(stability.previous)
+
+    def test_cancel_and_deadline_while_waiting_for_stability_stop_without_extra_input(self):
+        for outcome in ('cancel', 'deadline'):
+            frames, texts = on_chain()
+            harness = Harness(frames[:4] + [translated_d_frame(-10), translated_d_frame(10)] * 2,
+                              texts[:4] + [[], []] * 2)
+            original = harness.capture
+            def capture():
+                image = original()
+                if harness.capture_index == 7:
+                    if outcome == 'cancel':
+                        harness.cancel()
+                    else:
+                        harness.clock.warp(30)
+                return image
+            harness.capture = capture
+            with self.subTest(outcome=outcome):
+                report = harness.run()
+                self.assertNotEqual(report['status'], loop.RUN_READY)
+                self.assertEqual(report['intents_issued'], EXPECTED_ON)
+                self.assertEqual(report['frames'][-1]['d_start_stability']['reason'], 'anchor_moving')
+                self.assertEqual(report['navigation_diagnostic']['confirmation_frames'], [])
+                self.assertEqual(report['navigation_diagnostic']['last_visual_state'], 'visual_start')
+                self.assertEqual(report['navigation_diagnostic']['last_effective_state'], 'effective_unknown')
+                self.assertEqual(report['navigation_diagnostic']['last_stability_reason'], 'anchor_moving')
+
+    def test_two_raw_true_frames_moving_twenty_pixels_cannot_finish_confirmation(self):
+        first, moved = translated_d_frame(-10), translated_d_frame(10)
+        raw = [adapter.observe(image, [], session_id=SID, frame_id=index + 5)
+               for index, image in enumerate((first, moved))]
+        self.assertTrue(all(value.observation.at_d_start is True for value in raw))
+        self.assertEqual([value.diagnostics['at_d_start']['first_column']['leftmost']
+                          for value in raw], [209, 229])
+        frames, texts = on_chain()
+        report = Harness(frames[:4] + [first, moved, moved, moved],
+                         texts[:4] + [[], [], [], []]).run()
+        print(json.dumps({'visual_counterexample_raw': [True, True],
+                          'first_lefts': [209, 229], 'loop_status': report['status'],
+                          'frames_captured': report['frames_captured']}))
+        self.assertEqual(report['status'], loop.RUN_READY)
+        self.assertEqual(report['frames_captured'], 8)
+        self.assertEqual(report['frames'][5]['raw_at_d_start'], True)
+        self.assertIsNone(report['frames'][5]['at_d_start'])
+        self.assertEqual(report['frames'][5]['d_start_stability']['reason'], 'anchor_moving')
+        self.assertEqual(report['d_confirm_frames'], [7, 8])
+        self.assertEqual(report['intents_issued'], EXPECTED_ON)
+
+
 def off_chain():
     """Initial OFF: garage list, panel(off), panel(on), list, panel(on), D, D."""
     frames = [list_frame(), panel_frame(), panel_frame(checked="owned"),
-              list_frame(card_x=120), panel_frame(checked="owned"),
+              list_frame(), panel_frame(checked="owned"),
               list_frame(), list_frame()]
     texts = [[], PANEL_OCR, PANEL_OCR, [], PANEL_OCR, [], []]
     return frames, texts
 
 
 def on_chain():
-    """Initial ON: garage list, panel(on), panel(off), list, panel(off),
-    panel(on), list, panel(on), D, D."""
-    frames = [list_frame(), panel_frame(checked="owned"), panel_frame(),
-              list_frame(card_x=120), panel_frame(),
-              panel_frame(checked="owned"), list_frame(card_x=120),
+    """Initial ON: list, selected panel, committed D, verify panel, D, D."""
+    frames = [list_frame(), panel_frame(checked="owned"), list_frame(),
               panel_frame(checked="owned"), list_frame(), list_frame()]
-    texts = [[], PANEL_OCR, PANEL_OCR, [], PANEL_OCR, PANEL_OCR, [], PANEL_OCR, [], []]
+    texts = [[], PANEL_OCR, [], PANEL_OCR, [], []]
     return frames, texts
 
 
 EXPECTED_OFF = [plan.OPEN_FILTER, plan.TOGGLE_OWNED, plan.APPLY_FILTER,
                 plan.OPEN_FILTER, plan.APPLY_FILTER]
-EXPECTED_ON = [plan.OPEN_FILTER, plan.TOGGLE_OWNED, plan.APPLY_FILTER,
-               plan.OPEN_FILTER, plan.TOGGLE_OWNED, plan.APPLY_FILTER,
+EXPECTED_ON = [plan.OPEN_FILTER, plan.APPLY_FILTER,
                plan.OPEN_FILTER, plan.APPLY_FILTER]
 
 
@@ -371,6 +510,37 @@ def reasons_of(report):
 class OfflineChainTest(unittest.TestCase):
     """The two complete chains, driven only by real synthetic frames."""
 
+    def test_on_c_unknown_shortcut_still_non_start_then_swipe_and_two_fresh_d(self):
+        c = list_frame(card_x=30, badge_letter="C")
+        frames = [c, panel_frame(checked="owned"), c, panel_frame(checked="owned"),
+                  blank_frame(), c, c, blank_frame(), list_frame(), list_frame()]
+        harness = Harness(frames, [[], PANEL_OCR, [], PANEL_OCR, [], [], [], [], [], []])
+        report = harness.run()
+        self.assertEqual(report["status"], loop.RUN_READY)
+        self.assertEqual(intents_of(harness), EXPECTED_ON + [plan.JUMP_D_SECTION, plan.SWIPE_TO_ORIGIN])
+        self.assertEqual(report["d_confirm_frames"], [9, 10])
+        for attempt in report["input_attempts"]:
+            next_frames = [f for f in report["frames"] if f["frame_id"] > attempt["frame_id"]]
+            self.assertTrue(next_frames)
+            self.assertLess(attempt["completed_at"], next_frames[0]["capture_started_at"])
+
+    def test_navigation_other_page_stops_and_foreign_receipt_never_confirms(self):
+        c = list_frame(card_x=30, badge_letter="C")
+        prefix = [c, panel_frame(checked="owned"), c, panel_frame(checked="owned"), c]
+        texts = [[], PANEL_OCR, [], PANEL_OCR, [], []]
+        other = c.copy()
+        other[86:142, 100:1216] = 18  # positive home/other, not an unknown transition
+        harness = Harness(prefix + [other], texts)
+        report = harness.run()
+        self.assertEqual(report["reason"], "page_left_garage_flow")
+        self.assertEqual(intents_of(harness), EXPECTED_ON + [plan.JUMP_D_SECTION])
+        harness = Harness(prefix + [list_frame()], texts,
+                          steps=[{}, {}, {}, {}, {"receipt_session_id": "foreign"}])
+        report = harness.run()
+        self.assertEqual(report["status"], loop.RUN_BLOCKED)
+        self.assertNotEqual(report["reason"], "d_start_stable_two_frames")
+        self.assertEqual(len(harness.executor.calls), 5)
+
     def test_initial_off_chain_five_inputs_then_ready(self):
         frames, texts = off_chain()
         harness = Harness(frames, texts)
@@ -390,18 +560,18 @@ class OfflineChainTest(unittest.TestCase):
         self.assertFalse(report["live_executed"])
         self.assertFalse(report["starts_race"])
 
-    def test_initial_on_chain_eight_inputs_then_ready(self):
+    def test_initial_on_chain_four_inputs_then_ready(self):
         frames, texts = on_chain()
         harness = Harness(frames, texts)
         report = harness.run()
 
         self.assertEqual(report["status"], loop.RUN_READY)
         self.assertEqual(intents_of(harness), EXPECTED_ON)
-        self.assertEqual(action_ids_of(harness), [1, 2, 3, 4, 5, 6, 7, 8])
-        self.assertEqual(report["input_attempt_count"], 8)
-        self.assertEqual(report["frames_captured"], 10)
+        self.assertEqual(action_ids_of(harness), [1, 2, 3, 4])
+        self.assertEqual(report["input_attempt_count"], 4)
+        self.assertEqual(report["frames_captured"], 6)
         self.assertEqual(report["planner_terminal"]["consecutive_d_start"], 2)
-        self.assertEqual(report["d_confirm_frames"], [9, 10])
+        self.assertEqual(report["d_confirm_frames"], [5, 6])
 
     def test_factory_is_called_once_with_the_session_deadline(self):
         frames, texts = off_chain()
@@ -506,6 +676,107 @@ class OfflineChainTest(unittest.TestCase):
         json.dumps(report["input_attempts"], ensure_ascii=False)
 
 
+class OriginDiagnosticTest(unittest.TestCase):
+    """Controlled synthetic images; no real D-tail/account coverage is claimed."""
+    def chain(self, ending, **kwargs):
+        non_start = list_frame(card_x=30)
+        frames = [non_start, panel_frame(checked="owned"), non_start,
+                  panel_frame(checked="owned")] + ending
+        texts = [[], PANEL_OCR, [], PANEL_OCR] + [[] for _ in ending]
+        return Harness(frames, texts, **kwargs)
+
+    def test_synthetic_twelve_swipes_can_finish_only_on_two_new_start_frames(self):
+        harness = self.chain([list_frame(card_x=30)] * 13 + [list_frame(), list_frame()])
+        report = harness.run()
+        self.assertEqual(report["status"], loop.RUN_READY)
+        self.assertEqual(report["events_used"], 36)
+        diagnostic = report["navigation_diagnostic"]
+        self.assertEqual(diagnostic["category"], "ready")
+        self.assertEqual(diagnostic["counts"][plan.SWIPE_TO_ORIGIN],
+                         {"reserved": 12, "limit": 12, "remaining": 0,
+                          "attempted": 12, "issued": 12, "issued_unknown": 0, "succeeded": 12})
+        self.assertEqual([frame["frame_id"] for frame in diagnostic["confirmation_frames"]], [18, 19])
+        attempts = report["navigation_attempts"]
+        self.assertEqual(len(attempts), 13)
+        self.assertEqual([frame["frame_id"] for frame in attempts[-1]["after_frames"]], [18, 19])
+        for attempt in attempts:
+            self.assertFalse(attempt["before_frame"]["at_d_start"])
+            self.assertEqual(attempt["before_frame"]["d_start_diagnostic"]["reasons"],
+                             ["list_scrolled_left_of_start"])
+            self.assertTrue(all(frame["frame_id"] > attempt["before_frame"]["frame_id"]
+                and frame["capture_started_at"] > attempt["outcome"]["completed_at"]
+                for frame in attempt["after_frames"]))
+        self.assertNotIn(plan.TOGGLE_OWNED, intents_of(harness))
+
+    def test_synthetic_twelve_no_displacement_receipts_still_non_start_exhausts(self):
+        report = self.chain([list_frame(card_x=30)] * 14).run()
+        self.assertEqual(report["reason"], "navigation_budget_exhausted")
+        diagnostic = report["navigation_diagnostic"]
+        self.assertEqual(diagnostic["category"], "navigation_budget_exhausted")
+        self.assertEqual(diagnostic["last_visual_state"], "visual_non_start")
+        self.assertEqual(diagnostic["counts"][plan.SWIPE_TO_ORIGIN]["succeeded"], 12)
+        self.assertEqual(diagnostic["confirmation_frames"], [])
+        self.assertEqual(len(report["navigation_attempts"]), 13)
+
+    def test_synthetic_unknown_marker_waits_and_budget_classification_retains_visual_reason(self):
+        unknown = list_frame(badge_letter=None)
+        for boundary in ("event", "time"):
+            with self.subTest(boundary=boundary):
+                # The jump is real to the fake executor; all subsequent samples are unknown.
+                harness = self.chain([list_frame(card_x=30), unknown, unknown],
+                    capture_offsets=[0] * 6 + ([30] if boundary == "time" else []))
+                report = harness.run()
+                diagnostic = report["navigation_diagnostic"]
+                self.assertEqual(diagnostic["category"], boundary + "_budget_exhausted")
+                self.assertEqual(diagnostic["last_visual_state"], "visual_unknown")
+                self.assertEqual(diagnostic["last_observation"]["d_start_diagnostic"]["reasons"],
+                                 ["d_marker_missing"])
+                self.assertEqual(diagnostic["counts"][plan.SWIPE_TO_ORIGIN]["reserved"], 0)
+                self.assertEqual(diagnostic["counts"][plan.JUMP_D_SECTION]["succeeded"], 1)
+                self.assertTrue(report["navigation_attempts"][0]["after_frames"])
+
+    def test_navigation_executor_raise_keeps_unknown_issue_and_empty_after(self):
+        report = self.chain([list_frame(card_x=30)],
+            steps=[{}] * 4 + [{"raise": RuntimeError("synthetic_executor_raise")}]).run()
+        self.assertEqual(report["status"], loop.RUN_INDETERMINATE)
+        self.assertEqual(report["reason"], "executor_raised:RuntimeError")
+        counts = report["navigation_diagnostic"]["counts"][plan.JUMP_D_SECTION]
+        self.assertEqual(counts["attempted"], 1)
+        self.assertEqual(counts["issued_unknown"], 1)
+        self.assertEqual(counts["issued"], 0)
+        self.assertEqual(counts["succeeded"], 0)
+        attempt = report["navigation_attempts"][0]
+        self.assertIsNone(attempt["outcome"]["issued"])
+        self.assertEqual(attempt["after_frames"], [])
+
+    def test_one_visual_start_then_budget_stop_is_not_double_confirmation(self):
+        report = self.chain([list_frame()], capture_offsets=[0] * 5 + [30]).run()
+        self.assertEqual(report["reason"], "time_budget_exhausted")
+        diagnostic = report["navigation_diagnostic"]
+        self.assertEqual(diagnostic["last_visual_state"], "visual_start")
+        self.assertEqual(diagnostic["category"], "time_budget_exhausted")
+        self.assertEqual(diagnostic["confirmation_frames"], [])
+        self.assertEqual(report["planner_terminal"]["consecutive_d_start"], 1)
+        self.assertNotEqual(report["status"], loop.RUN_READY)
+
+    def test_navigation_failed_or_unissued_has_no_after_and_counts_do_not_claim_success(self):
+        for status in ("failed", "blocked"):
+            with self.subTest(status=status):
+                harness = self.chain([list_frame(card_x=30)],
+                    steps=[{}] * 4 + [{"status": status, "reason": "synthetic_navigation_" + status}])
+                report = harness.run()
+                diagnostic = report["navigation_diagnostic"]
+                self.assertEqual(diagnostic["category"], "action_outcome_failure")
+                self.assertEqual(report["reason"], "action_failed" if status == "failed"
+                                 else "synthetic_navigation_blocked")
+                counts = diagnostic["counts"][plan.JUMP_D_SECTION]
+                self.assertEqual(counts["reserved"], 1)
+                self.assertEqual(counts["attempted"], 1)
+                self.assertEqual(counts["issued"], int(status == "failed"))
+                self.assertEqual(counts["succeeded"], 0)
+                self.assertEqual(report["navigation_attempts"][0]["after_frames"], [])
+                self.assertEqual(report["navigation_attempts"][0]["after_state"], "no_fresh_observation")
+
 # --------------------------------------------------------------------------- #
 # 2. waiting pages, foreign evidence and control conflicts
 # --------------------------------------------------------------------------- #
@@ -518,6 +789,8 @@ class WaitingAndConflictTest(unittest.TestCase):
         self.assertEqual(report["reason"], "event_budget_exhausted")
         self.assertEqual(report["events_used"], 64)
         self.assertEqual(report["frames_captured"], 64)
+        self.assertEqual(report["navigation_diagnostic"]["category"], "not_reached")
+        self.assertEqual(report["navigation_diagnostic"]["last_visual_state"], "not_reached")
         self.assertEqual(report["input_attempt_count"], 0)
         self.assertEqual(harness.executor.calls, [])
         self.assertIn("awaiting_garage_list_observation", reasons_of(report))
@@ -573,23 +846,18 @@ class WaitingAndConflictTest(unittest.TestCase):
         self.assertEqual(report["reason"], "foreign_session")
         self.assertEqual(report["input_attempt_count"], 0)
 
-    def test_owned_prior_conflict_blocks_without_a_new_input(self):
-        # initial ON is committed to OFF, then the reopened panel already shows
-        # ON where the planner expects the off commit to have landed.
-        frames = [list_frame(), panel_frame(checked="owned"), panel_frame(),
-                  list_frame(card_x=120), panel_frame(checked="owned")]
-        texts = [[], PANEL_OCR, PANEL_OCR, [], PANEL_OCR]
-        harness = Harness(frames, texts)
+    def test_initial_on_commit_not_persisted_blocks_without_closing(self):
+        frames = [list_frame(), panel_frame(checked="owned"), list_frame(), panel_frame()]
+        harness = Harness(frames, [[], PANEL_OCR, [], PANEL_OCR])
         report = harness.run()
-
         self.assertEqual(report["status"], loop.RUN_BLOCKED)
-        self.assertEqual(report["reason"], "owned_filter_state_unexpected")
-        self.assertEqual(intents_of(harness), EXPECTED_ON[:3] + [plan.OPEN_FILTER])
-        self.assertEqual(len(harness.executor.calls), 4)
+        self.assertEqual(report["reason"], "owned_filter_verify_failed")
+        self.assertEqual(intents_of(harness), EXPECTED_ON[:3])
+        self.assertEqual(len(harness.executor.calls), 3)
 
     def test_verify_reopening_off_blocks(self):
         frames = [list_frame(), panel_frame(), panel_frame(checked="owned"),
-                  list_frame(card_x=120), panel_frame()]
+                  list_frame(), panel_frame()]
         texts = [[], PANEL_OCR, PANEL_OCR, [], PANEL_OCR]
         harness = Harness(frames, texts)
         report = harness.run()
@@ -1048,6 +1316,89 @@ class EntryPointTest(unittest.TestCase):
         self.assertTrue(all(entry["source"] == loop.SOURCE_FAKE
                             for entry in report["input_attempts"]))
         self.assertFalse(report["device_io_by_this_module"])
+
+
+class SlowObservationFreshnessTest(unittest.TestCase):
+    def slow_ocr(self, harness, indices, seconds=3.7):
+        original = harness.ocr
+
+        def delayed(image):
+            index = harness.ocr_index
+            result = original(image)
+            if index in indices:
+                harness.clock.warp(seconds)
+            return result
+
+        harness.ocr = delayed
+
+    def test_cold_panel_is_resampled_before_creating_any_toggle_action(self):
+        frames, texts = on_chain()
+        # Expired OFF must not donate a toggle to the next fresh ON panel.
+        harness = Harness(frames[:1] + [panel_frame()] + frames[1:],
+                          texts[:1] + [PANEL_OCR] + texts[1:])
+        self.slow_ocr(harness, {1})
+        report = harness.run()
+        self.assertEqual(report['status'], loop.RUN_READY)
+        self.assertEqual(report['intents_issued'], EXPECTED_ON)
+        self.assertNotIn(2, [call['frame_id'] for call in harness.executor.calls])
+        stale = report['frames'][1]
+        self.assertEqual(stale['raw_observation']['owned_filter'], plan.OFF)
+        self.assertEqual(stale['owned_filter'], plan.UNKNOWN_FILTER)
+        self.assertEqual(stale['page'], plan.UNKNOWN_PAGE)
+        self.assertTrue(stale['freshness']['evidence_withheld'])
+        self.assertAlmostEqual(stale['freshness']['ocr_seconds'], 3.7)
+        self.assertEqual(len(harness.factory.calls), 1)
+        self.assertEqual(report['budget']['deadline'], 30.0)
+        self.assertEqual(report['events_used'], 11)
+
+    def test_exact_executor_age_boundary_withholds_but_fresh_frame_does_not(self):
+        for age, withheld in ((3.0, True), (2.999, False)):
+            frames, texts = on_chain()
+            harness = Harness(frames[:2] + frames[1:], texts[:2] + texts[1:])
+            self.slow_ocr(harness, {1}, age)
+            report = harness.run()
+            with self.subTest(age=age):
+                self.assertEqual(report['status'], loop.RUN_READY)
+                self.assertEqual(report['frames'][1]['freshness']['evidence_withheld'], withheld)
+                self.assertEqual(2 in [c['frame_id'] for c in harness.executor.calls], not withheld)
+
+    def test_expired_d_confirmation_needs_two_new_fresh_frames(self):
+        frames, texts = on_chain()
+        harness = Harness(frames + [list_frame(), list_frame()], texts + [[], []])
+        self.slow_ocr(harness, {5})
+        report = harness.run()
+        self.assertEqual(report['status'], loop.RUN_READY)
+        self.assertEqual(report['d_confirm_frames'], [7, 8])
+        self.assertTrue(report['frames'][5]['raw_at_d_start'])
+        self.assertIsNone(report['frames'][5]['at_d_start'])
+        self.assertEqual(report['intents_issued'], EXPECTED_ON)
+
+    def test_repeated_slow_samples_do_not_extend_time_budget(self):
+        harness = Harness([panel_frame()], [PANEL_OCR])
+        self.slow_ocr(harness, set(range(100)))
+        report = harness.run()
+        self.assertEqual(report['status'], loop.RUN_BLOCKED)
+        self.assertEqual(report['reason'], 'time_budget_exhausted')
+        self.assertEqual(report['intents_issued'], [])
+        self.assertLess(report['frames_captured'], 10)
+        self.assertEqual(report['budget']['deadline'], 30.0)
+        self.assertLessEqual(report['events_used'], plan.MAX_EVENTS)
+
+    def test_cold_frame_does_not_mask_leaving_the_garage(self):
+        harness = Harness([blank_frame()], [[]])
+        self.slow_ocr(harness, {0})
+        report = harness.run(patches={'observe': fake_observe(plan.OTHER_PAGE)})
+        self.assertEqual(report['reason'], 'page_left_garage_flow')
+        self.assertEqual(report['intents_issued'], [])
+
+    def test_executor_frame_stale_outcome_still_stops_without_resampling(self):
+        frames, texts = off_chain()
+        harness = Harness(frames, texts, steps=[{'status': 'blocked', 'reason': 'frame_stale',
+                                               'issued': False, 'no_receipt': True}])
+        report = harness.run()
+        self.assertEqual(report['reason'], 'frame_stale')
+        self.assertEqual(report['frames_captured'], 1)
+        self.assertEqual(len(harness.executor.calls), 1)
 
 
 if __name__ == "__main__":

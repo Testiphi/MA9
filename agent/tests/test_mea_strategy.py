@@ -1,0 +1,190 @@
+"""Offline unit tests for MA9's built-in Gauntlet selection & BO5 matchup strategy."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "agent"))
+
+from ma9_agent import mea_strategy as ms
+
+
+STRATEGY_PATH = ROOT / "data/generated/duel_mea_strategy.json"
+REF_REPO_ENV = os.environ.get("MA9_STRATEGY_REF_REPO", "").strip()
+REF_REPO = Path(REF_REPO_ENV) if REF_REPO_ENV else None
+
+
+class MEAStrategyUnitTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.doc = ms.load_mea_strategy(STRATEGY_PATH)
+        cls.planner = ms.MEAStrategyPlanner(cls.doc)
+        cls.five_tracks = [
+            ("沙漠高速", "桥间争霸"),
+            ("沙漠高速", "隧道冲刺"),
+            ("古老斗技场", "偏僻小道"),
+            ("冰火岛", "地心探险"),
+            ("明珠港口", "双环岛"),
+        ]
+        cls.owned_nicks = {
+            "r兔", "f5r", "肥龙", "杰哥", "21c", "c2", "9x8", "杰皇", "恶魔", "玻璃",
+            "f5", "杰弟", "杰孙", "黑龙", "猫头鹰", "塞纳", "英灵殿", "sf90", "狼崽",
+            "速尾", "秋王", "白龙", "奇美拉", "r鹰", "万达",
+        }
+
+    def test_snapshot_integrity_354_cars_and_83_tracks(self) -> None:
+        self.assertEqual(len(self.doc["cars"]), 354)
+        self.assertEqual(len(self.doc["tracks"]), 83)
+        # Verify newly synced CN cars resolve cleanly in both directions
+        r_owl_id = self.planner.resolve_to_vehicle_id("r鹰")
+        self.assertIsNotNone(r_owl_id)
+        self.assertEqual(self.planner.cars_by_id[r_owl_id]["title"], "Aspark Owl SP600")
+        self.assertEqual(self.planner.resolve_to_nickname(r_owl_id), "r鹰")
+
+    def test_star_penalty_and_interpolation(self) -> None:
+        pts = [{"stars": 3, "time": 25.0}, {"stars": 6, "time": 22.0}]
+        self.assertEqual(ms.get_star_adjusted_score(pts, 6), 22.0)
+        self.assertEqual(ms.get_star_adjusted_score(pts, 4), 24.0)
+        self.assertGreater(ms.get_star_adjusted_score([{"stars": 6, "time": 22.0}], 4), 22.0)
+        self.assertLess(ms.get_star_adjusted_score([{"stars": 4, "time": 24.0}], 6), 24.0)
+
+    def test_parse_opponent_time_formats(self) -> None:
+        self.assertEqual(ms.parse_opponent_time("00:24.016"), 24.016)
+        self.assertEqual(ms.parse_opponent_time("01:02.345"), 62.345)
+        self.assertEqual(ms.parse_opponent_time("24.50秒"), 24.5)
+        self.assertEqual(ms.parse_opponent_time("0：22.100s"), 22.1)
+        self.assertIsNone(ms.parse_opponent_time("00:65.000"))
+        self.assertIsNone(ms.parse_opponent_time(-1))
+        self.assertIsNone(ms.parse_opponent_time(""))
+
+    def test_plan_lineup_accepts_ma9_vehicle_ids_and_enforces_mutual_exclusion(self) -> None:
+        owned_vids = {
+            vid for nick in self.owned_nicks
+            if (vid := self.planner.resolve_to_vehicle_id(nick)) is not None
+        }
+        res = self.planner.plan_lineup(self.five_tracks, "五区", owned_vids, tier="高手", limit=3)
+        self.assertTrue(res["complete"])
+        self.assertTrue(res["plans"])
+        first = res["plans"][0]
+        assigned_vids = [s["vehicle_id"] for s in first["slots"]]
+        self.assertEqual(len(set(assigned_vids)), 5)
+        self.assertTrue(all(v in owned_vids for v in assigned_vids))
+        self.assertIsNotNone(first["total_time"])
+
+    def test_bo5_matchup_early_win_and_residual_s4(self) -> None:
+        # 3 wins already secured -> early_win_ready=True, pending slots discarded
+        early = self.planner.plan_bo5_matchup(
+            self.five_tracks, "五区", self.owned_nicks,
+            [22.1, 22.8, 19.2, 22.5, 27.5],
+            slot_outcomes=["win", "win", "win", "pending", "pending"],
+            round_used_cars=["c2", "9x8", "r兔"],
+            slot_used_cars=["c2", "9x8", "r兔", None, None],
+            tier="高手",
+        )
+        self.assertTrue(early["early_win_ready"])
+        self.assertEqual(early["need_wins"], 0)
+        self.assertEqual(early["plans"][0]["discarded"], [False, False, False, True, True])
+        self.assertIsNone(early["plans"][0]["recommended_next_slot"])
+
+        # 2 wins + 1 loss -> need_wins=1, round_used_cars never reused in remaining slots
+        mid = self.planner.plan_bo5_matchup(
+            self.five_tracks, "五区", self.owned_nicks,
+            [22.1, 22.8, 19.2, 22.5, 27.5],
+            slot_outcomes=["win", "loss", "win", "pending", "pending"],
+            round_used_cars=["c2", "9x8", "r兔"],
+            slot_used_cars=["c2", "9x8", "r兔", None, None],
+            tier="高手",
+        )
+        self.assertFalse(mid["early_win_ready"])
+        self.assertEqual(mid["need_wins"], 1)
+        plan0 = mid["plans"][0]
+        self.assertTrue(plan0["reaches_win_target"])
+        for slot in plan0["slots"][3:]:
+            if slot["nickname"]:
+                self.assertNotIn(slot["nickname"], {"c2", "9x8", "r兔"})
+        self.assertIn(plan0["recommended_next_slot"], (4, 5))
+
+    def test_bo5_jump_anomaly_auto_discarded(self) -> None:
+        # Slot 1 opponent time 17.00s is way below normal theory limit -> suspected_jump / beyond_normal_limit
+        res = self.planner.plan_bo5_matchup(
+            self.five_tracks, "五区", self.owned_nicks,
+            [17.00, 22.50, 19.30, 17.50, 27.50],
+            tier="理论",
+        )
+        self.assertIn(res["diagnostics"][0]["anomaly"], ("suspected_jump", "beyond_normal_limit"))
+        self.assertTrue(res["plans"][0]["discarded"][0])
+        self.assertTrue(res["plans"][0]["reaches_win_target"])
+
+    def test_td_auto_first_rejects_low_nitro_theory_only_bolide_on_tunnel_sprint(self) -> None:
+        # Low-nitro theory-only cars (e.g. Bugatti Bolide, nitro=40.76 < 48) underperform
+        # in TouchDrive on 沙漠高速/隧道冲刺; 9x8 (自动+高手) must be preferred and
+        # Bolide must NOT be admitted through the 理论兜底 gate when only Bolide is owned.
+        bolide_meta = self.planner.cars_by_nick["玻璃"]
+        self.assertLess(float(bolide_meta["nitro"]), 48.0)
+
+        only_bolide = self.planner.plan_td_auto_first(
+            [("沙漠高速", "隧道冲刺")], "五区", {"玻璃"},
+        )
+        self.assertIsNone(only_bolide["plans"][0]["slots"][0]["vehicle_id"])
+
+        with_9x8 = self.planner.plan_td_auto_first(
+            [("沙漠高速", "隧道冲刺")], "五区", {"玻璃", "9x8"},
+            opponent_times=[26.0],
+            td_live_scores={("沙漠高速", "隧道冲刺"): {"9x8": 24.749}},
+        )
+        slot0 = with_9x8["plans"][0]["slots"][0]
+        self.assertEqual(slot0["nickname"], "9x8")
+        self.assertEqual(slot0["time"], 24.749)
+        self.assertEqual(slot0["tier_source"], "td_live")
+        self.assertGreater(slot0["margin"], 1.2)
+
+    def test_node_parity_when_ref_repo_configured(self) -> None:
+        if REF_REPO is None or not REF_REPO.is_dir() or shutil.which("node") is None:
+            self.skipTest("optional reference repo or node not configured")
+        node_code = (
+            "const path=require('path'),fs=require('fs');"
+            "const repo=process.argv[1];"
+            "const cars=JSON.parse(fs.readFileSync(path.join(repo,'cars.json'),'utf8'));"
+            "const data=JSON.parse(fs.readFileSync(path.join(repo,'gauntlet_data.json'),'utf8'));"
+            "const core=require(path.join(repo,'selection_core.js'));"
+            "const alloc=require(path.join(repo,'allocator.js'));"
+            "const ctx=core.createSelectionCore({cars,data,server:'cn'});"
+            "const p=JSON.parse(fs.readFileSync(0,'utf8'));"
+            "const maps=p.tracks.map(([big,small])=>({big,small}));"
+            "const owned=new Set(p.owned);"
+            "const cands=ctx.prepareMapCandidates({maps,zone:'zone5',tier:'高手',starsMap:p.stars,ocMap:{},scStates:{}},true);"
+            "const trackObjs=maps.map(m=>data.tracks.find(t=>t['大地图']===m.big&&t['小地图']===m.small));"
+            "const bo5=alloc.generateMatchupSchemes(cands,owned,p.opp,{zone:'zone5',tier:'高手',limit:3,"
+            "tracks:trackObjs.map((t,i)=>({big:maps[i].big,small:maps[i].small,trackData:t}))});"
+            "console.log(JSON.stringify(bo5.schemes.map(s=>({a:s.assignment,d:s.discarded,m:s.margins,w:s.winCount}))));"
+        )
+        payload = {
+            "tracks": self.five_tracks,
+            "owned": sorted(self.owned_nicks),
+            "stars": {"c2": 4, "21c": 5},
+            "opp": [22.10, 22.80, 19.20, 22.50, 27.50],
+        }
+        proc = subprocess.run(
+            ["node", "-e", node_code, str(REF_REPO)],
+            input=json.dumps(payload), text=True, capture_output=True, encoding="utf-8", check=True,
+        )
+        js_schemes = json.loads(proc.stdout)
+        py_res = self.planner.plan_bo5_matchup(
+            self.five_tracks, "五区", self.owned_nicks, payload["opp"],
+            tier="高手", stars_map=payload["stars"], limit=3,
+        )
+        py_schemes = [
+            {"a": s["assignment"], "d": s["discarded"], "m": s["margins"], "w": s["win_count"]}
+            for s in py_res["schemes"]
+        ]
+        self.assertEqual(py_schemes, js_schemes)
+
+
+if __name__ == "__main__":
+    unittest.main()

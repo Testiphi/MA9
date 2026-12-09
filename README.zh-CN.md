@@ -2,7 +2,7 @@
 
 [English](README.md) · 简体中文
 
-MA9 是基于 [MaaFramework](https://github.com/MaaXYZ/MaaFramework) 的《狂野飙车 9》国服自动化脚本，主要在 MuMu 模拟器上开发。项目仍处于公开测试阶段。现有多人循环任务仍可使用，但多人功能的进一步开发目前暂停；已实现功能已整合为一份实验包，擂台配车仍只做离线预览。
+MA9 是基于 [MaaFramework](https://github.com/MaaXYZ/MaaFramework) 的《狂野飙车 9》国服自动化脚本，主要在 MuMu 模拟器上开发。项目仍处于公开测试阶段。现有多人循环任务仍可使用，但多人功能的进一步开发目前暂停；仓库已收拢为干净的主线基线包结构，擂台五图识图布局解析与排阵/BO5 对阵策略已作为离线验证模块内置，擂台局内与日常流程自动化仍在持续推进。
 
 ## 下载
 
@@ -38,24 +38,35 @@ MA9 是基于 [MaaFramework](https://github.com/MaaXYZ/MaaFramework) 的《狂�
 
 列表顶部高亮表示位置，车辆详情中的段位图标表示参赛要求，两者都不是玩家当前段位的证据。黄金车因段位限制不可用时，任务会返回系列赛首页重新确认。
 
-## 统一测试包（实验）
+## 精简基线包
 
-现在用一份 MFAAvalonia 包承载已实现任务，不再为每个开发阶段单独出包。包内包含多人循环、擂台五车弱防预演/配置、只读状态识别、用户车库扫描与导出、个人策略仅选车，以及受限的擂台详情补证任务。
+清理历史阶段的一次性探针、账号绑定补证与废弃实验任务后，现在以一份干净、可移植的 MFAAvalonia 基线包承载主线功能。通过 `agent/ma9_baseline_main.py` 与 `tools/build_baseline_package.py` 构建，包含 11 项任务与 24 个可移植选项：
 
-本次实机通过：运行时自检、只读选车诊断、个人策略仅选车（停在车辆详情，不开赛）、车库扫描并从 526 张保存图导出 292 个名称。多人循环和五车弱防因测试账号处于不能掉分的段位、擂台已进组，没有在本包重测，仍是之前包已实机验证的能力。96 段车库连续覆盖有 3 项稳定的离线测试失败，任务说明已标“暂缓实机”。
+- 运行时数据自检
+- 多人循环（3 局试跑、20 局循环、单局、英文切中文、应用重启设置、车库外观弹窗关闭）
+- 用户车库扫描与导出
+- 擂台五车弱防预演与配置
+- 账号被其他设备顶号后重进擂台
 
-部分任务会绑定账号、当周擂台或包的绝对路径，场景或目录变化时会拒绝运行；只读和离线任务都在任务说明中标注。个人包会包含你的车库和账号标签，不要外发。
+基线包不包含个人车库缓存、账号标签、截图、日志或本机绝对路径，本地构建输出位于 `dist/MA9-baseline`。
 
-## 擂台离线复核与配车
+## 擂台识图布局与内置配车策略
 
-开发用工具可对保存的擂台车库画面复核车型与星条，将 MutualExclusionAllocator 的数据和已审核逻辑同步为有版本的本地快照，支持快照回退与帕累托配车预览。当前离线配车预览采用普通档（Normal）。这个选择不会扩大游戏自动操作能力；离线配车尚未接入执行，也没有完整的用户端车库图形界面。这些开发用工具不代表公开测试包已包含该功能。用法和边界见[分配器同步与离线配车](docs/zh_cn/develop/duel_allocator_sync.md)。
+MA9 内置 354 辆国服车辆目录（`data/generated/vehicle_catalog.json`）以及覆盖 83 条赛道 × 2 个赛区 × 4 档（`理论` / `高手` / `普通` / `自动`）的擂台策略数据快照（`data/generated/duel_mea_strategy.json`）。
+
+核心能力由两个纯 Python 模块提供并已完成离线单元测试：
+
+- `agent/ma9_agent/mea_map_layout.py`：无状态擂台五图、对手成绩与槽位胜负 OCR 布局解析器。
+- `agent/ma9_agent/mea_strategy.py`：支持星级折算、帕累托与排序互斥五槽排阵、BO5 对阵 Maximin 求解（含提前获胜、残局已用车状态、跳台异常自动弃图）以及面向 TouchDrive 的自动优先筛选。
+
+上述策略与解析模块目前处于离线完备、待接实机执行阶段；擂台选车动作优化、局内操作策略与完整日常闭环仍在开发中。历史设计与边界背景可参考[擂台离线配车说明](docs/zh_cn/develop/duel_allocator_sync.md)。
 
 ## 测试版范围与限制
 
 - 自动段位切换目前覆盖白金、黄金、白银；遇到其他段位、未知页面、无法确认的状态、恢复次数耗尽或无可用车辆时会停止。
 - 测试包不含开发者的个人车库、排序、截图或日志。多人循环先使用内置推荐顺序和游戏内“仅拥有”筛选。20 局是局数上限，不是 60 分钟计时器。
 - “账号被其他设备登录：立即顶回并重进擂台”会核对顶号提示，点击右上角 ×，再从主页进入擂台；自定义等待时间尚未加入。
-- 赛道加载识别只有初步素材，未实现逐赛道百分比操作；局内氮气仍是通用兜底。擂台进攻选车策略仍在开发。
+- 赛道加载识别只有初步素材，未实现逐赛道百分比操作；局内氮气仍是通用兜底。擂台进攻实机选车仍在开发。
 - 列表 OCR 减少逐车模板需求，但模拟器滑动、滚动车名和详情状态仍需验证。离线识别、分支与格式检查不能代替实际点击和长时间运行测试。
 
 ## 开发与本地打包
@@ -71,7 +82,7 @@ MA9 是基于 [MaaFramework](https://github.com/MaaXYZ/MaaFramework) 的《狂�
 
 不要用旧的静态 `prepare_multiplayer_loop.py` 覆盖动态循环。推荐源重新匹配后先人工审核，再使用 `approve_champion_rotation.py` 保存审核快照。多人循环结合 Pipeline 与 Python Agent；账号策略按已拥有车辆和审核顺序生成。可用 `tools/selection_gui.py` 打开独立排序窗口，发行包中对应 `ma9-selection.exe`。保存后的顺序在下一次多人选车时读取，优先车不可用则进入倒序兜底。开发细节见[选车策略](docs/zh_cn/develop/selection_strategy.md)和[多人运行时改造](docs/zh_cn/develop/runtime_refactor.md)。
 
-本地 Windows x64 打包流程会把 MFAAvalonia、MaaFramework、独立 Agent 和选车排序程序放进同一目录。运行 `.\tools\prepare_release_deps.ps1` 后，可用 `.\tools\build_windows_package.ps1` 组装；也可在本地构建 Agent 后运行 `tools/prepare_portable_preview.py --zip`，在 `build/portable/` 生成清理过的试用包。这些命令说明本地构建方法，不表示新的离线配车工具已进入公开发布包。
+本地 Windows x64 打包流程会把 MFAAvalonia、MaaFramework、独立 Agent 和选车排序程序放进同一目录。运行 `.\tools\prepare_release_deps.ps1` 后，可用 `.\tools\build_windows_package.ps1` 组装发布包；也可直接运行 `tools/build_baseline_package.py` 从主线仓库构出干净的独立基线包（输出至 `dist/MA9-baseline`），或在本地构建 Agent 后运行 `tools/prepare_portable_preview.py --zip` 在 `build/portable/` 生成清理过的试用包。
 
 | 目录 | 内容 |
 | --- | --- |
@@ -79,8 +90,8 @@ MA9 是基于 [MaaFramework](https://github.com/MaaXYZ/MaaFramework) 的《狂�
 | `assets/resource/image/navigation/` | 识别用裁剪模板 |
 | `captures/` | 原始截图与离线识别检查结果 |
 | `data/sources/` | 车辆 CSV、推荐源文档及人工修正 |
-| `data/generated/` | 车辆目录、已审核推荐快照和生成清单 |
-| `tools/` | 数据导入、素材整理、任务生成和检查脚本 |
+| `data/generated/` | 车辆目录、擂台策略快照、已审核推荐快照和生成清单 |
+| `tools/` | 数据导入、素材整理、基线构包、任务生成和检查脚本 |
 
 账号策略初始优先使用 `data/sources/各级别霸主.docx` 中人工审核的“自动霸主”和“自动挡/脚本”车辆，再追加已确认拥有的兼容车辆；用户可在 GUI 中重排。当前多人循环使用 `data/generated/champion_rotation.json` 审核快照，不再使用旧 Excel 序列。
 
@@ -93,7 +104,7 @@ MA9 是基于 [MaaFramework](https://github.com/MaaXYZ/MaaFramework) 的《狂�
 - [未满星车辆安全选车](docs/zh_cn/develop/blueprint_safe_selection.md)
 - [倒序选车兜底](docs/zh_cn/develop/reverse_fallback.md)
 - [擂台离线识别清单](docs/zh_cn/develop/duel_offline_recognition.md)
-- [分配器同步与离线配车](docs/zh_cn/develop/duel_allocator_sync.md)
+- [擂台离线配车说明](docs/zh_cn/develop/duel_allocator_sync.md)
 - [数据目录说明](data/README.md)
 - [框架开发指南](docs/zh_cn/develop/how_to_develop.md)
 

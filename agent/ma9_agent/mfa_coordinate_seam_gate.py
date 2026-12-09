@@ -87,10 +87,10 @@ __all__ = ["validate_seam_snapshot"]
 # requires editing this file, which is the reviewable act the contract wants.
 # Hashes are the *this-round root* ``deps/bin`` implementations.
 
-FRAMEWORK_SHA256 = "d4503d525561a7be46d7b2a5e64f3288f5b3ba7aaefaf36ab44f7ce4c04cffae"
-ADB_CONTROL_UNIT_SHA256 = "c452078257b121048c8f3ebd6c35c609e421e81438a29385058f4ebdab0cfe94"
-AGENT_SERVER_SHA256 = "6eaf82fcce4d23e048cd94372615cf02a3fc0739c0db80653467b3036effdc1a"
-FRAMEWORK_VERSION = "v5.13.0"
+FRAMEWORK_SHA256 = "600c5383aeb7e9e42a1aa13a3fa6f79bfeace786a515daa9461725538cfa42a8"
+ADB_CONTROL_UNIT_SHA256 = "9cfd07c645d09c43067298e0372814dbca4b1410432cab6e140ab5d5cbc2a158"
+AGENT_SERVER_SHA256 = "bb942283569cbc1e2b5c0fafac1125b3fdf1c9cc3a7ae698c1dd8cb88d381936"
+FRAMEWORK_VERSION = "v5.13.0+ma9-focus-atomic"
 
 CONTROLLER_TYPE = "adb"
 SCREENCAP_METHODS = 64

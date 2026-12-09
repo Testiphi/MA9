@@ -17,7 +17,12 @@ def _inside(root: Path, relative: str) -> Path:
 
 
 def load_slot_test(root: Path, *, choose: bool = False) -> tuple[SlotSelectionRequest, list[dict], set[str]]:
-    """Validate all local inputs before any capture; never read garage.json.
+    request, catalog, owned, _ = _load_slot_test(root, choose=choose)
+    return request, catalog, owned
+
+
+def _load_slot_test(root: Path, *, choose: bool = False):
+    """Validate all local inputs before any capture; no config garage activation.
 
     A portable marker alone is not account authentication. The request explicitly
     binds its absolute runtime_root and a user-confirmed account label. The user
@@ -53,7 +58,12 @@ def load_slot_test(root: Path, *, choose: bool = False) -> tuple[SlotSelectionRe
         raise ValueError("target_id must be a vehicle id")
     if not isinstance(owned, list) or not all(isinstance(x, str) and x for x in owned) or target not in owned:
         raise ValueError("target must be explicitly confirmed owned by this test account")
-    catalog = json.loads(_inside(root, "data/generated/vehicle_catalog.json").read_text(encoding="utf-8-sig"))
+    binding_audit = None
+    if "garage_source" in config:
+        from .duel_garage_binding import load_bound_inputs
+        catalog, _, binding_audit = load_bound_inputs(root, config)
+    else:
+        catalog = json.loads(_inside(root, "data/generated/vehicle_catalog.json").read_text(encoding="utf-8-sig"))
     if not isinstance(catalog, dict) or catalog.get("schema_version") != 1 or not isinstance(catalog.get("vehicles"), list):
         raise ValueError("invalid isolated vehicle catalog")
     vehicles = catalog["vehicles"]
@@ -63,7 +73,7 @@ def load_slot_test(root: Path, *, choose: bool = False) -> tuple[SlotSelectionRe
     request = SlotSelectionRequest(expected_slot=slot, target_id=target,
                                    vehicle_class=matches[0].get("class"),
                                    account_key=key, choose=choose)
-    return request, vehicles, set(owned)
+    return request, vehicles, set(owned), binding_audit
 
 
 def run_slot_test(context, root: Path, *, choose: bool = False) -> tuple[dict, Path]:
@@ -71,7 +81,7 @@ def run_slot_test(context, root: Path, *, choose: bool = False) -> tuple[dict, P
     if type(choose) is not bool:
         raise ValueError("choose must be boolean")
     root = root.resolve()
-    request, catalog, owned = load_slot_test(root, choose=choose)
+    request, catalog, owned, binding_audit = _load_slot_test(root, choose=choose)
     # Validate the output path before device-facing code too, including symlinks.
     destination = _inside(root, f"debug/duel-slot-test-{uuid4().hex}.json")
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -81,5 +91,8 @@ def run_slot_test(context, root: Path, *, choose: bool = False) -> tuple[dict, P
                   account_identity_basis="user_confirmed_label_not_visual_authentication",
                   ownership_basis="explicit_test_request_not_main_garage",
                   report_file=str(destination))
+    if binding_audit is not None:
+        report.update(ownership_basis="pinned_cumulative_only_owned_scan",
+                      garage_source=binding_audit)
     destination.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return report, destination

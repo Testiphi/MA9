@@ -1,0 +1,480 @@
+{
+  "status": "verified",
+  "maps_verified": true,
+  "stable": true,
+  "expanded_slot": 3,
+  "page_title": "资格赛",
+  "tracks": [
+    {
+      "slot": 1,
+      "big": "大桥海湾",
+      "small": "水滨",
+      "observed": [
+        "大桥海湾",
+        "水滨"
+      ],
+      "confidence": 1.0,
+      "margin": null,
+      "runner_up": null,
+      "runner_up_confidence": null,
+      "big_box": [
+        88,
+        220,
+        62,
+        20
+      ],
+      "small_box": [
+        105,
+        237,
+        29,
+        15
+      ],
+      "big_center_x": 119.0,
+      "small_center_x": 119.5,
+      "cell": {
+        "slot": 1,
+        "left": 60,
+        "right": 173,
+        "expanded": false
+      }
+    },
+    {
+      "slot": 2,
+      "big": "西部牧场",
+      "small": "龙卷风",
+      "observed": [
+        "西部牧场",
+        "龙卷风！"
+      ],
+      "confidence": 0.857,
+      "margin": null,
+      "runner_up": null,
+      "runner_up_confidence": null,
+      "big_box": [
+        203,
+        221,
+        60,
+        19
+      ],
+      "small_box": [
+        206,
+        235,
+        48,
+        17
+      ],
+      "big_center_x": 233.0,
+      "small_center_x": 230.0,
+      "cell": {
+        "slot": 2,
+        "left": 174,
+        "right": 287,
+        "expanded": false
+      }
+    },
+    {
+      "slot": 3,
+      "big": "极昼之地",
+      "small": "飞向未来",
+      "observed": [
+        "极昼之地",
+        "飞向未来"
+      ],
+      "confidence": 1.0,
+      "margin": null,
+      "runner_up": null,
+      "runner_up_confidence": null,
+      "big_box": [
+        428,
+        217,
+        112,
+        31
+      ],
+      "small_box": [
+        456,
+        246,
+        65,
+        22
+      ],
+      "big_center_x": 484.0,
+      "small_center_x": 488.5,
+      "cell": {
+        "slot": 3,
+        "left": 284,
+        "right": 1015,
+        "expanded": true
+      }
+    },
+    {
+      "slot": 4,
+      "big": "沙漠高速",
+      "small": "发夹弯冲刺",
+      "observed": [
+        "沙漠高速",
+        "发夹弯冲刺"
+      ],
+      "confidence": 1.0,
+      "margin": null,
+      "runner_up": null,
+      "runner_up_confidence": null,
+      "big_box": [
+        1041,
+        221,
+        61,
+        17
+      ],
+      "small_box": [
+        1039,
+        232,
+        65,
+        20
+      ],
+      "big_center_x": 1071.5,
+      "small_center_x": 1071.5,
+      "cell": {
+        "slot": 4,
+        "left": 1016,
+        "right": 1129,
+        "expanded": false
+      }
+    },
+    {
+      "slot": 5,
+      "big": "冰火岛",
+      "small": "穿越地心",
+      "observed": [
+        "冰火岛",
+        "穿越地心"
+      ],
+      "confidence": 1.0,
+      "margin": null,
+      "runner_up": null,
+      "runner_up_confidence": null,
+      "big_box": [
+        1161,
+        221,
+        48,
+        19
+      ],
+      "small_box": [
+        1159,
+        233,
+        52,
+        19
+      ],
+      "big_center_x": 1185.0,
+      "small_center_x": 1185.0,
+      "cell": {
+        "slot": 5,
+        "left": 1130,
+        "right": 1243,
+        "expanded": false
+      }
+    }
+  ],
+  "reason": "stable_lineup_maps_verified",
+  "samples": 2,
+  "errors": [],
+  "error_count": 0,
+  "budget": {
+    "attempts": 120,
+    "timeout": 30.0,
+    "interval": 0.3,
+    "max_recorded_errors": 10
+  },
+  "elapsed_seconds": 3.32,
+  "latest": {
+    "status": "verified",
+    "maps_verified": true,
+    "expanded_slot": 3,
+    "page_title": "资格赛",
+    "tracks": [
+      {
+        "slot": 1,
+        "big": "大桥海湾",
+        "small": "水滨",
+        "observed": [
+          "大桥海湾",
+          "水滨"
+        ],
+        "confidence": 1.0,
+        "margin": null,
+        "runner_up": null,
+        "runner_up_confidence": null,
+        "big_box": [
+          88,
+          220,
+          62,
+          20
+        ],
+        "small_box": [
+          105,
+          237,
+          29,
+          15
+        ],
+        "big_center_x": 119.0,
+        "small_center_x": 119.5,
+        "cell": {
+          "slot": 1,
+          "left": 60,
+          "right": 173,
+          "expanded": false
+        }
+      },
+      {
+        "slot": 2,
+        "big": "西部牧场",
+        "small": "龙卷风",
+        "observed": [
+          "西部牧场",
+          "龙卷风！"
+        ],
+        "confidence": 0.857,
+        "margin": null,
+        "runner_up": null,
+        "runner_up_confidence": null,
+        "big_box": [
+          203,
+          221,
+          60,
+          19
+        ],
+        "small_box": [
+          206,
+          235,
+          48,
+          17
+        ],
+        "big_center_x": 233.0,
+        "small_center_x": 230.0,
+        "cell": {
+          "slot": 2,
+          "left": 174,
+          "right": 287,
+          "expanded": false
+        }
+      },
+      {
+        "slot": 3,
+        "big": "极昼之地",
+        "small": "飞向未来",
+        "observed": [
+          "极昼之地",
+          "飞向未来"
+        ],
+        "confidence": 1.0,
+        "margin": null,
+        "runner_up": null,
+        "runner_up_confidence": null,
+        "big_box": [
+          428,
+          217,
+          112,
+          31
+        ],
+        "small_box": [
+          456,
+          246,
+          65,
+          22
+        ],
+        "big_center_x": 484.0,
+        "small_center_x": 488.5,
+        "cell": {
+          "slot": 3,
+          "left": 284,
+          "right": 1015,
+          "expanded": true
+        }
+      },
+      {
+        "slot": 4,
+        "big": "沙漠高速",
+        "small": "发夹弯冲刺",
+        "observed": [
+          "沙漠高速",
+          "发夹弯冲刺"
+        ],
+        "confidence": 1.0,
+        "margin": null,
+        "runner_up": null,
+        "runner_up_confidence": null,
+        "big_box": [
+          1041,
+          221,
+          61,
+          17
+        ],
+        "small_box": [
+          1039,
+          232,
+          65,
+          20
+        ],
+        "big_center_x": 1071.5,
+        "small_center_x": 1071.5,
+        "cell": {
+          "slot": 4,
+          "left": 1016,
+          "right": 1129,
+          "expanded": false
+        }
+      },
+      {
+        "slot": 5,
+        "big": "冰火岛",
+        "small": "穿越地心",
+        "observed": [
+          "冰火岛",
+          "穿越地心"
+        ],
+        "confidence": 1.0,
+        "margin": null,
+        "runner_up": null,
+        "runner_up_confidence": null,
+        "big_box": [
+          1161,
+          221,
+          48,
+          19
+        ],
+        "small_box": [
+          1159,
+          233,
+          52,
+          19
+        ],
+        "big_center_x": 1185.0,
+        "small_center_x": 1185.0,
+        "cell": {
+          "slot": 5,
+          "left": 1130,
+          "right": 1243,
+          "expanded": false
+        }
+      }
+    ],
+    "reason": "lineup_maps_verified",
+    "evidence": {
+      "reference_tracks": 83,
+      "row_top_range": [
+        200,
+        275
+      ],
+      "map_roi": [
+        55,
+        165,
+        1190,
+        160
+      ],
+      "observer": {
+        "page": "duel_lineup",
+        "reason": "verified",
+        "page_title": "资格赛",
+        "slot_verified": true,
+        "verification_basis": "geometry_and_title",
+        "title_guard_passed": true,
+        "title_region": [
+          62,
+          86,
+          110,
+          52
+        ],
+        "title_conflicts": [],
+        "size": [
+          1280,
+          720
+        ],
+        "panel": {
+          "left": 284,
+          "right": 1015
+        },
+        "slot_from_panel": 3,
+        "slot_from_button": 3,
+        "cells": [
+          {
+            "slot": 1,
+            "left": 60,
+            "right": 173,
+            "expanded": false
+          },
+          {
+            "slot": 2,
+            "left": 174,
+            "right": 287,
+            "expanded": false
+          },
+          {
+            "slot": 3,
+            "left": 284,
+            "right": 1015,
+            "expanded": true
+          },
+          {
+            "slot": 4,
+            "left": 1016,
+            "right": 1129,
+            "expanded": false
+          },
+          {
+            "slot": 5,
+            "left": 1130,
+            "right": 1243,
+            "expanded": false
+          }
+        ]
+      },
+      "cells": [
+        {
+          "slot": 1,
+          "left": 60,
+          "right": 173,
+          "expanded": false
+        },
+        {
+          "slot": 2,
+          "left": 174,
+          "right": 287,
+          "expanded": false
+        },
+        {
+          "slot": 3,
+          "left": 284,
+          "right": 1015,
+          "expanded": true
+        },
+        {
+          "slot": 4,
+          "left": 1016,
+          "right": 1129,
+          "expanded": false
+        },
+        {
+          "slot": 5,
+          "left": 1130,
+          "right": 1243,
+          "expanded": false
+        }
+      ],
+      "map_rows": 10,
+      "malformed_rows": 1,
+      "duplicate_rows": 0,
+      "slots_present": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "slots_missing": [],
+      "rejected_tracks": [],
+      "observed_groups": 5
+    },
+    "read_only": true,
+    "selection_attempted": false,
+    "starts_race": false
+  },
+  "read_only": true,
+  "selection_attempted": false,
+  "starts_race": false
+}

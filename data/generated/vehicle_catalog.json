@@ -249,6 +249,12 @@
       "league": "白银"
     },
     {
+      "id": "car_499a982ef38d78bc",
+      "title": "Mazda RX-7 Spirit R",
+      "class": "C",
+      "league": "白银"
+    },
+    {
       "id": "car_ffe42a78bb854d9a",
       "title": "Jaguar XKR-S GT",
       "class": "C",
@@ -606,7 +612,7 @@
       "id": "car_ab1d758c2b54cd18",
       "title": "Porsche Panamera Turbo S",
       "class": "C",
-      "league": "黄金"
+      "league": "白银"
     },
     {
       "id": "car_32a110aa2c73b696",
@@ -753,6 +759,12 @@
       "league": "白金"
     },
     {
+      "id": "car_255c3c13352f767a",
+      "title": "Audi R8 Coupe V10 Performance Quattro",
+      "class": "C",
+      "league": "黄金"
+    },
+    {
       "id": "car_6cf4d7c2fe770bc3",
       "title": "LEGO Technic Chevrolet Corvette Stingray",
       "class": "B",
@@ -801,6 +813,12 @@
       "league": "黄金"
     },
     {
+      "id": "car_9aa5daa9e1280878",
+      "title": "Art Machines Aella-60",
+      "class": "C",
+      "league": "黄金"
+    },
+    {
       "id": "car_7ac5fadb42c90364",
       "title": "Lamborghini Aventador SV Coupe",
       "class": "A",
@@ -816,7 +834,7 @@
       "id": "car_83f14b01602fbaf7",
       "title": "Aston Martin One77",
       "class": "B",
-      "league": "白金"
+      "league": "黄金"
     },
     {
       "id": "car_845959b93be124bd",
@@ -918,6 +936,12 @@
       "id": "car_369779c66294f7b1",
       "title": "VLF Force 1 V10",
       "class": "A",
+      "league": "白金"
+    },
+    {
+      "id": "car_7f5cfe8041f58a69",
+      "title": "Lucid Air Sapphire",
+      "class": "B",
       "league": "白金"
     },
     {
@@ -1065,10 +1089,16 @@
       "league": "白金"
     },
     {
+      "id": "car_c3f42b5b76553d72",
+      "title": "Toyota Supra RZ Mark IV",
+      "class": "B",
+      "league": "翡翠"
+    },
+    {
       "id": "car_1e6b093254376c0e",
       "title": "Lamborghini SC63",
       "class": "B",
-      "league": "白金"
+      "league": "黄金"
     },
     {
       "id": "car_54ab7c0c06e85f2c",
@@ -1299,6 +1329,12 @@
       "league": "精英"
     },
     {
+      "id": "car_0b7583c5a4264f85",
+      "title": "Bentley Speed 8",
+      "class": "A",
+      "league": "钻石"
+    },
+    {
       "id": "car_93842ead7881d175",
       "title": "Aston Martin Victor",
       "class": "A",
@@ -1314,7 +1350,7 @@
       "id": "car_21776566af640c4b",
       "title": "Pagani Huayra R",
       "class": "A",
-      "league": "翡翠"
+      "league": "白金"
     },
     {
       "id": "car_cb9081d6524bec97",
@@ -1425,6 +1461,12 @@
       "league": "钻石"
     },
     {
+      "id": "car_8591e5c691a5291c",
+      "title": "Porsche 718 Cayman Pac-Man Edition",
+      "class": "B",
+      "league": "翡翠"
+    },
+    {
       "id": "car_b6224eae7be82f80",
       "title": "Trion Nemesis",
       "class": "S",
@@ -1467,6 +1509,12 @@
       "league": "翡翠"
     },
     {
+      "id": "car_1d4b97ac47a56610",
+      "title": "Ginetta Akula",
+      "class": "A",
+      "league": "钻石"
+    },
+    {
       "id": "car_2565ea1abb5303f8",
       "title": "Zenvo Aurora Agil",
       "class": "A",
@@ -1497,6 +1545,12 @@
       "league": "精英"
     },
     {
+      "id": "car_6ae9b62c60688e68",
+      "title": "Audi R18 E-tron Quattro 2012",
+      "class": "S",
+      "league": "精英"
+    },
+    {
       "id": "car_d7b0a9d746fac55c",
       "title": "Lotus Evija",
       "class": "S",
@@ -1512,6 +1566,12 @@
       "id": "car_a300cff262f93ba1",
       "title": "Vision 1789",
       "class": "S",
+      "league": "钻石"
+    },
+    {
+      "id": "car_c03732105ba04ecb",
+      "title": "Toyota GT-One Road Version",
+      "class": "A",
       "league": "钻石"
     },
     {
@@ -1659,6 +1719,12 @@
       "league": "宗师"
     },
     {
+      "id": "car_a0a1597678389dba",
+      "title": "Dodge Challenger Halloween Edition",
+      "class": "S",
+      "league": "精英"
+    },
+    {
       "id": "car_69ef4f53bc5732c6",
       "title": "Mercedes-Benz Vision One-Eleven",
       "class": "A",
@@ -1668,13 +1734,13 @@
       "id": "car_20b01075d7b8c75b",
       "title": "Faraday Future FFZERO1",
       "class": "S",
-      "league": "精英"
+      "league": "钻石"
     },
     {
       "id": "car_592b5418dd49680c",
       "title": "Automobili Pininfarina B95",
       "class": "A",
-      "league": "钻石"
+      "league": "白金"
     },
     {
       "id": "car_8b3001d24bece7a7",
@@ -1693,6 +1759,12 @@
       "title": "Porsche GT3 RS 2023",
       "class": "S",
       "league": "精英"
+    },
+    {
+      "id": "car_59f5e5715bfeeeef",
+      "title": "Nissan Skyline GT-R R34",
+      "class": "A",
+      "league": "钻石"
     },
     {
       "id": "car_ccbad34496bff8ca",
@@ -1854,6 +1926,12 @@
       "id": "car_26d3f9e237eb35ab",
       "title": "Raesr Aglaia",
       "class": "S",
+      "league": "传奇"
+    },
+    {
+      "id": "car_55c450ffcad1e196",
+      "title": "Audi R8 LMP1 2000",
+      "class": "S",
       "league": "宗师"
     },
     {
@@ -1895,6 +1973,18 @@
     {
       "id": "car_3e7887fa344cc631",
       "title": "Nilu27 Nilu",
+      "class": "S",
+      "league": "宗师"
+    },
+    {
+      "id": "car_a3b3089bc55c3c24",
+      "title": "TVR Cerbera Speed 12",
+      "class": "S",
+      "league": "宗师"
+    },
+    {
+      "id": "car_3fd45e910571a8a8",
+      "title": "Tushek Aeon E",
       "class": "S",
       "league": "宗师"
     },
@@ -1995,6 +2085,12 @@
       "league": "传奇"
     },
     {
+      "id": "car_2adfd8f21f66957e",
+      "title": "Koenigsegg Chimera",
+      "class": "R",
+      "league": "传奇"
+    },
+    {
       "id": "car_596574cbe9e12553",
       "title": "Bugatti Chiron Super Sport 300+",
       "class": "R",
@@ -2003,6 +2099,12 @@
     {
       "id": "car_d64a2fe90e3e24c7",
       "title": "Rimac Nevera R",
+      "class": "R",
+      "league": "传奇"
+    },
+    {
+      "id": "car_14e44fdbf8cb35c6",
+      "title": "Aspark Owl SP600",
       "class": "R",
       "league": "传奇"
     },
@@ -2022,12 +2124,6 @@
       "id": "car_63b10b854c8a7611",
       "title": "Bugatti Tourbillon",
       "class": "R",
-      "league": "传奇"
-    },
-    {
-      "id": "car_3fd45e910571a8a8",
-      "title": "Tushek Aeon E",
-      "class": "S",
       "league": "传奇"
     }
   ]

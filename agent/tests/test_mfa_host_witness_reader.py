@@ -25,6 +25,8 @@ import hashlib
 import inspect
 import json
 import os
+import ntpath
+import posixpath
 import shutil
 import sys
 import tempfile
@@ -42,10 +44,10 @@ from ma9_agent import mfa_host_witness_reader as reader_mod  # noqa: E402
 # contract literals, restated here on purpose (see module docstring)
 
 CONTRACT = {
-    "framework_sha256": "d4503d525561a7be46d7b2a5e64f3288f5b3ba7aaefaf36ab44f7ce4c04cffae",
-    "adb_control_unit_sha256": "c452078257b121048c8f3ebd6c35c609e421e81438a29385058f4ebdab0cfe94",
-    "agent_server_sha256": "6eaf82fcce4d23e048cd94372615cf02a3fc0739c0db80653467b3036effdc1a",
-    "version": "v5.13.0",
+    "framework_sha256": "600c5383aeb7e9e42a1aa13a3fa6f79bfeace786a515daa9461725538cfa42a8",
+    "adb_control_unit_sha256": "9cfd07c645d09c43067298e0372814dbca4b1410432cab6e140ab5d5cbc2a158",
+    "agent_server_sha256": "bb942283569cbc1e2b5c0fafac1125b3fdf1c9cc3a7ae698c1dd8cb88d381936",
+    "version": "v5.13.0+ma9-focus-atomic",
     "machine": "AMD64",
     "controller_type": "adb",
     "screencap_methods": 64,
@@ -139,18 +141,18 @@ CONTRACT = {
     "library_fields": ("path", "sha256", "version"),
     "library_roles": ("host_framework", "host_adb_control_unit", "agent_server"),
     "library_role_sha256": {
-        "host_framework": "d4503d525561a7be46d7b2a5e64f3288f5b3ba7aaefaf36ab44f7ce4c04cffae",
-        "host_adb_control_unit": "c452078257b121048c8f3ebd6c35c609e421e81438a29385058f4ebdab0cfe94",
-        "agent_server": "6eaf82fcce4d23e048cd94372615cf02a3fc0739c0db80653467b3036effdc1a",
+        "host_framework": "600c5383aeb7e9e42a1aa13a3fa6f79bfeace786a515daa9461725538cfa42a8",
+        "host_adb_control_unit": "9cfd07c645d09c43067298e0372814dbca4b1410432cab6e140ab5d5cbc2a158",
+        "agent_server": "bb942283569cbc1e2b5c0fafac1125b3fdf1c9cc3a7ae698c1dd8cb88d381936",
     },
     # v1.1: all four host roles are pinned; Utils / AgentClient stay provenance-only
-    "utils_sha256": "f52c67116dbfb3449b1b2889e47ad19636faa0aaf29389464e0b4df1189731e5",
-    "agent_client_sha256": "785564d809e93247a49e444695541ea1e09e3b635346c9b9176d15be0c920766",
+    "utils_sha256": "a6aa9889cdf384d6fb33d562d2e3cc5c2330cbb89eeb800586933c49ab88771f",
+    "agent_client_sha256": "ef4276599f1972080f958308200b5cc541c1f6cc5932baba3013912b83c4d307",
     "host_module_role_sha256": {
-        "framework": "d4503d525561a7be46d7b2a5e64f3288f5b3ba7aaefaf36ab44f7ce4c04cffae",
-        "adb_control_unit": "c452078257b121048c8f3ebd6c35c609e421e81438a29385058f4ebdab0cfe94",
-        "utils": "f52c67116dbfb3449b1b2889e47ad19636faa0aaf29389464e0b4df1189731e5",
-        "agent_client": "785564d809e93247a49e444695541ea1e09e3b635346c9b9176d15be0c920766",
+        "framework": "600c5383aeb7e9e42a1aa13a3fa6f79bfeace786a515daa9461725538cfa42a8",
+        "adb_control_unit": "9cfd07c645d09c43067298e0372814dbca4b1410432cab6e140ab5d5cbc2a158",
+        "utils": "a6aa9889cdf384d6fb33d562d2e3cc5c2330cbb89eeb800586933c49ab88771f",
+        "agent_client": "ef4276599f1972080f958308200b5cc541c1f6cc5932baba3013912b83c4d307",
     },
     "uint64_max": "18446744073709551615",
     "allowed_import_roots": frozenset(
@@ -377,13 +379,13 @@ class WitnessFixture:
                 {
                     "role": "utils",
                     "path": "E:/pkg/native/MaaUtils.dll",
-                    "sha256": "f52c67116dbfb3449b1b2889e47ad19636faa0aaf29389464e0b4df1189731e5",
+                    "sha256": "a6aa9889cdf384d6fb33d562d2e3cc5c2330cbb89eeb800586933c49ab88771f",
                     "machine": CONTRACT["machine"],
                 },
                 {
                     "role": "agent_client",
                     "path": "E:/pkg/native/MaaAgentClient.dll",
-                    "sha256": "785564d809e93247a49e444695541ea1e09e3b635346c9b9176d15be0c920766",
+                    "sha256": "ef4276599f1972080f958308200b5cc541c1f6cc5932baba3013912b83c4d307",
                     "machine": CONTRACT["machine"],
                 },
             ],
@@ -1066,6 +1068,85 @@ class TestCollectedSnapshot(_ReaderTestCase):
 
 
 class TestInstanceRecords(_ReaderTestCase):
+    def test_stock_framework_and_agent_server_cannot_satisfy_local_cohort(self):
+        payload = self.fx.instance()
+        next(entry for entry in payload["modules"] if entry["role"] == "framework")["sha256"] = "d4503d525561a7be46d7b2a5e64f3288f5b3ba7aaefaf36ab44f7ce4c04cffae"
+        self.fx.write_json(self.fx.instance_path, payload)
+        self.assertBlocked(self.consume(), "instance_module_identity_mismatch")
+        self.fx.instance(write=True)
+        self.assertBlocked(self.consume(evidence=_agent_evidence(sha256="6eaf82fcce4d23e048cd94372615cf02a3fc0739c0db80653467b3036effdc1a")), "agent_server_evidence_identity_mismatch")
+        self.assertBlocked(self.consume(evidence=_agent_evidence(version="v5.13.0")), "agent_server_evidence_identity_mismatch")
+
+    def test_05bk_windows_plugin_parent_case_equivalence(self):
+        root = r"E:\MA9\MA9-evidence\20261003-05BK-progress-marker\package\MA9-preview\runtimes\win-x64\native\plugins"
+        plugin = r"E:\ma9\ma9-evidence\20261003-05bk-progress-marker\package\ma9-preview\runtimes\win-x64\native\plugins\host_witness.dll"
+        payload = self.fx.instance(plugin_path=plugin)
+        # Pure lexical Windows comparison using the exact failed path spellings;
+        # no reads from the original package and no case-sensitive POSIX widening.
+        with mock.patch.object(reader_mod.os, "path", ntpath):
+            reader = reader_mod.WitnessReader(root, monotonic=self.clock.monotonic, sleep=self.clock.sleep)
+            with mock.patch.object(reader, "_read_json_file", return_value=("ok", payload, None)):
+                result = reader._read_instance({"dir": root + r"\witness\host", "name": "host"}, self.deadline)
+        self.assertIsNone(result["reason"])
+
+    def test_case_equivalent_plugin_path_preserves_full_identity_checks(self):
+        self.fx.instance(write=True, plugin_path=self.fx.plugin_path.swapcase())
+        if os.name != "nt":
+            self.assertBlocked(self.consume(), "instance_field_invalid")
+            return
+        self.assertCollected(self.consume())
+        for overrides, reason in (({"plugin_sha256": "ab" * 32}, "instance_identity_mismatch"),
+                                  ({"host_pid": HOST_PID + 1}, "instance_identity_mismatch"),
+                                  ({"host_nonce": HOST_NONCE_OTHER}, "instance_identity_mismatch")):
+            with self.subTest(overrides=overrides):
+                self.fx.instance(write=True, plugin_path=self.fx.plugin_path.swapcase(), **overrides)
+                self.assertBlocked(self.consume(), reason)
+
+    def test_platform_path_containment_case_drive_unc_and_directory_boundaries(self):
+        cases = [
+            (ntpath, r"E:\Package\Plugins", r"e:\package\plugins\witness\frame.bgr", True),
+            (ntpath, r"E:\Package\Plugins", r"e:\package\plugins", True),
+            (ntpath, r"E:\Package\Plugins", r"e:\package\plugins-sibling\frame.bgr", False),
+            (ntpath, r"E:\Package\Plugins", r"e:\package\plugins\..\outside\frame.bgr", False),
+            (ntpath, r"E:\Package\Plugins", r"F:\Package\Plugins\frame.bgr", False),
+            (ntpath, r"\\Server\Share\Package\Plugins", r"\\server\share\package\plugins\frame.bgr", True),
+            (ntpath, r"\\Server\Share\Package\Plugins", r"\\server\other\package\plugins\frame.bgr", False),
+            (ntpath, r"\\Server\Share\Package\Plugins", r"\\other\share\package\plugins\frame.bgr", False),
+            (posixpath, "/Package/Plugins", "/Package/Plugins/frame.bgr", True),
+            (posixpath, "/Package/Plugins", "/package/plugins/frame.bgr", False),
+            (posixpath, "/Package/Plugins", "/Package/Plugins-sibling/frame.bgr", False),
+        ]
+        for platform_path, root, target, expected in cases:
+            with self.subTest(root=root, target=target), mock.patch.object(reader_mod.os, "path", platform_path):
+                self.assertEqual(reader_mod._inside(root, target), expected)
+
+    def test_plugin_parent_case_normalization_does_not_accept_other_locations(self):
+        root = r"E:\Package\Plugins"
+        for plugin in (r"E:\Package\Plugins-sibling\host_witness.dll",
+                       r"E:\Package\Plugins\..\elsewhere\host_witness.dll",
+                       r"F:\Package\Plugins\host_witness.dll",
+                       r"Plugins\host_witness.dll"):
+            with self.subTest(plugin=plugin), mock.patch.object(reader_mod.os, "path", ntpath):
+                reader = reader_mod.WitnessReader(root, monotonic=self.clock.monotonic, sleep=self.clock.sleep)
+                with mock.patch.object(reader, "_read_json_file", return_value=("ok", self.fx.instance(plugin_path=plugin), None)):
+                    result = reader._read_instance({"dir": root + r"\witness\host", "name": "host"}, self.deadline)
+                self.assertEqual(result["reason"], "instance_field_invalid")
+
+    def test_case_equivalent_paths_do_not_bypass_existing_link_rejection(self):
+        # Preserve the existing islink/reparse-facing rejection without making
+        # an actual symlink/junction or claiming coverage of all reparse kinds.
+        instance_dir = self.fx.instance_dir.swapcase() if os.name == "nt" else self.fx.instance_dir
+        record_path = os.path.join(instance_dir, "instance.json")
+        fake_link_stat = mock.MagicMock(st_mode=0o120777)
+        with mock.patch.object(reader_mod.os.path, "islink", return_value=True), \
+             mock.patch.object(reader_mod.os, "lstat", return_value=fake_link_stat), \
+             mock.patch("builtins.open") as opened:
+            status, _, _ = self.reader._read_json_file(record_path, self.deadline)
+            self.assertEqual(status, "missing")
+            result = self.reader._read_frame(instance_dir, f"{CTRL_ID}.frame.bgr", self.deadline)
+            self.assertEqual(result["reason"], "witness_frame_not_regular_file")
+            opened.assert_not_called()
+
     def test_missing_witness_directory(self):
         shutil.rmtree(self.fx.witness_dir)
         result = self.consume(deadline=self.short_deadline)

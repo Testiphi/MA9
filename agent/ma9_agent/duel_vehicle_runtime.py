@@ -77,6 +77,14 @@ class _CardReadings(list):
         self.identity_observations = observations
 
 
+def _context_flag(context: Any, name: str, default: Any = None) -> Any:
+    """Read an optional feature flag/hook without failing strict proxy contexts."""
+    try:
+        return getattr(context, name, default)
+    except PermissionError:
+        return default
+
+
 def _visible(context: Any, frame: np.ndarray, catalog: list[dict[str, Any]]
              ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Read one frame: the fully visible cards and the clipped right-edge card.
@@ -87,10 +95,16 @@ def _visible(context: Any, frame: np.ndarray, catalog: list[dict[str, Any]]
     """
     words = _ocr(context, frame, (0, 120, 1280, 500))
     observations: list[dict[str, Any]] = []
+    options = {}
+    if _context_flag(context, 'enable_section_identity', False) is True:
+        options['section_identity'] = True
     cards = read_visible_cards(frame, words, catalog,
                                retry_ocr=lambda roi: _ocr(context, frame, roi),
-                               identity_observations=observations)
+                               identity_observations=observations, **options)
     clipped = read_clipped_candidate(words, catalog)
+    recorder = _context_flag(context, 'record_list_evidence', None)
+    if callable(recorder):
+        recorder(frame, words, cards, observations)
     return _CardReadings(cards, observations), ([clipped] if clipped is not None else [])
 
 
@@ -121,6 +135,11 @@ def _identity_gate(cards: list[dict[str, Any]], state: dict[str, Any],
         history.append({**note, "capture": capture})
         if not any(same_box(note["card"], debt["card"]) for debt in pending):
             pending.append({**note, "previous": None})
+    # A new section-assisted identity still owes two consecutive unique reads.
+    for card in readings:
+        if card.get('section_identity') and not any(same_box(card['card'], debt['card']) for debt in pending):
+            pending.append(dict(reason='section_identity_requires_two_frames',card=list(card['card']),
+                                candidate_ids=[card['vehicle']['id']],previous=None))
     remaining = []
     for debt in pending:
         candidates = [card for card in readings
@@ -175,6 +194,33 @@ def _target_read(cards: list[dict[str, Any]], target_id: str | None
     return (matches[0] if len(matches) == 1 else None), bool(matches)
 
 
+class _TargetOnlyCards(list):
+    """A current target receipt, explicitly NOT a stable page or swipe permission."""
+    def __init__(self, cards, confirmation):
+        super().__init__(cards)
+        self.target_confirmation = confirmation
+
+
+def _target_debts_disjoint(target, debts, target_id):
+    """Unknown candidates, target candidates or overlapping regions still veto."""
+    if target.get('prefix_of_longer_title') or target.get('inventory_only') or target.get('clipped'):
+        return False
+    box=target.get('card', [])
+    if len(box)!=4 or len(target.get('target', []))!=2:
+        return False
+    x,y,w,h=box
+    for debt in debts:
+        ids=debt.get('candidate_ids')
+        other=debt.get('card', [])
+        if not ids or target_id in ids or len(other)!=4:
+            return False
+        a,b,c,d=other
+        margin=TARGET_GEOMETRY_TOLERANCE
+        if not (a+c+margin<x or x+w+margin<a or b+d+margin<y or y+h+margin<b):
+            return False
+    return True
+
+
 def _same_target_card(first: dict[str, Any], second: dict[str, Any],
                       tolerance: int = TARGET_GEOMETRY_TOLERANCE) -> bool:
     """Whether two readings describe the same, unmoved target card.
@@ -185,6 +231,12 @@ def _same_target_card(first: dict[str, Any], second: dict[str, Any],
     """
     if first["class"] != second["class"]:
         return False
+    a,b=first.get('section_identity'),second.get('section_identity')
+    if a is not None or b is not None:
+        if a is None or b is None or a['value']!=b['value']:
+            return False
+        if any(abs(x-y)>tolerance for x,y in zip(a['marker_box'],b['marker_box'])):
+            return False
     return all(abs(before - after) <= tolerance
                for before, after in zip([*first["card"], *first["target"]],
                                         [*second["card"], *second["target"]]))
@@ -368,6 +420,23 @@ def _sample_visible(context: Any, catalog: list[dict[str, Any]], *,
         # authorised to swipe past it.
         target_stable = (target_card is not None and previous_target is not None
                          and _same_target_card(previous_target, target_card))
+        capture = _context_flag(context, 'current_frame', None)
+        previous_capture = identity_state.get('target_previous_capture')
+        identity_state['target_previous_capture'] = capture
+        if (_context_flag(context, 'enable_target_only_confirmation', False) is True
+                and identity_state['identity_pending'] and target_stable
+                and type(previous_capture) is int and type(capture) is int and capture!=previous_capture
+                and _target_debts_disjoint(previous_target,[],target_id)
+                and _target_debts_disjoint(target_card,identity_state['identity_pending'],target_id)):
+            from copy import deepcopy
+            confirmation=dict(kind='target_only',page_stable=False,allows_swipe=False,
+                              target_id=target_id,previous_capture=previous_capture,capture=capture,
+                              target=deepcopy(target_card),unresolved_identities=[
+                                  {k:deepcopy(v) for k,v in debt.items() if k!='previous'}
+                                  for debt in identity_state['identity_pending']])
+            if target_state is not None:
+                target_state[0]=target_card
+            return frame,_TargetOnlyCards(cards,confirmation),False,clipped
         if not identity_state["identity_pending"] and (target_stable or (
                 fingerprint == previous and len(cards) >= 4
                 and not target_claimed and not claimed)):
@@ -487,7 +556,7 @@ def _stable_sample_visible(context: Any, catalog: list[dict[str, Any]], *,
         context, catalog, attempts=attempts, interval=interval,
         target_id=target_id, target_state=state, identity_state=identity)
     identity_evidence()
-    if frame is None or stable:
+    if frame is None or stable or isinstance(cards, _TargetOnlyCards):
         return frame, cards, stable, clipped
     seen = any(row["vehicle"]["id"] == target_id for row in cards)
     time.sleep(interval)
@@ -570,7 +639,7 @@ def _identity_evidence(evidence: list[dict[str, Any]], words: list[dict[str, Any
     return fresh
 
 
-def _detail(context: Any, expected_id: str, catalog: list[dict[str, Any]]) -> dict[str, Any]:
+def _detail(context: Any, expected_id: str, catalog: list[dict[str, Any]], *, evidence_sink=None) -> dict[str, Any]:
     """Verify one detail page, with a bounded multi-frame name read.
 
     The detail title scrolls horizontally as well: the recorded frames read
@@ -588,9 +657,15 @@ def _detail(context: Any, expected_id: str, catalog: list[dict[str, Any]]) -> di
         time.sleep(DETAIL_INTERVAL)
         frame = _frame(context)
         words = _ocr(context, frame, (160, 76, 300, 110))
+        def emit(result=None, **extra):
+            if evidence_sink is not None:
+                from copy import deepcopy
+                evidence_sink(frame.copy(), deepcopy({"attempt": _, "title_words": words,
+                    "identity_words": evidence, "result": result, **extra}))
         if _selection_title(context, frame):
             evidence.clear()
             name_frames = 0
+            emit(selection_page=True)
             continue
         if _identity_evidence(evidence, words):
             name_frames += 1
@@ -611,16 +686,23 @@ def _detail(context: Any, expected_id: str, catalog: list[dict[str, Any]]) -> di
                         "performance": rating, "stars_lit": stars_lit,
                         "star_slots": star_slots}
             if occupied:
+                emit(verified, lower_words=lower, button_check="not_run_occupied")
                 return verified
             if _select_button_ready(context, frame):
                 verified["select_available"] = True
+                emit(verified, lower_words=lower, button_check="template_and_colour_passed")
                 return verified
+            emit(verified, lower_words=lower, button_check="template_or_colour_not_ready")
             last_verified = verified
         elif observed and (observed["confidence"] >= .95
                            or observed.get("identity_basis") == "rolling_fragment"):
             # A unique rolling reading of another car is evidence of the wrong
             # page, not an unclear one: it keeps the bounded retry.
-            return {"status": "wrong_detail", "detail_vehicle": observed}
+            wrong = {"status": "wrong_detail", "detail_vehicle": observed}
+            emit(wrong)
+            return wrong
+        else:
+            emit()
     if last_verified is not None:
         return {**last_verified, "select_wait_timed_out": True}
     return {"status": "detail_not_verified"}
@@ -732,7 +814,7 @@ def _try_target(context: Any, card: dict[str, Any], page: int,
                 expected_performance: int | None,
                 expected_stars: int | None,
                 verify_list_detail_rating: bool = True,
-                attempts: int = 2) -> dict[str, Any]:
+                attempts: int = 2, terminal_on_failure: bool = False) -> dict[str, Any]:
     """Reacquire a card after a moving list opens a neighbouring detail."""
     if card.get("inventory_only") or card.get("prefix_of_longer_title"):
         return _result("target_temporarily_unreadable", page, vehicles)
@@ -745,6 +827,8 @@ def _try_target(context: Any, card: dict[str, Any], page: int,
             expected_stars=expected_stars,
             verify_list_detail_rating=verify_list_detail_rating)
         last["target_attempts"] = attempt + 1
+        if terminal_on_failure:
+            return last
         if last["status"] not in RETRYABLE_TARGET_STATUSES:
             return last
         if not _click(context, 32, 25):
@@ -890,6 +974,22 @@ def scan(context: Any, vehicle_class: str, catalog: list[dict[str, Any]], *,
         page_notes.clear()
         if frame is None:
             return finish("selection_lost", page - 1, list(found.values()))
+        if isinstance(cards, _TargetOnlyCards):
+            # Terminal target-only branch: never enters inventory, edge or swipe code.
+            confirmation=cards.target_confirmation
+            target,_claimed=_target_read(cards,target_id)
+            unexpected={row['class'] for row in cards}-{vehicle_class}-lower_classes
+            if (choose or target is None or target['class']!=vehicle_class or unexpected
+                    or not _target_debts_disjoint(target,unresolved_identities,target_id)):
+                return finish('target_only_refused',page,list(found.values()),target_confirmation=confirmation)
+            outcome=_try_target(context,target,page,list(found.values()),target_id,catalog,
+                                choose=False,expected_performance=expected_performance,
+                                expected_stars=expected_stars,verify_list_detail_rating=verify_list_detail_rating,
+                                attempts=1,terminal_on_failure=True)
+            outcome.update(target_confirmation=confirmation,identity_observations=list(identity_observations),
+                           unresolved_identities=list(unresolved_identities),page_stable=False,
+                           target_only=True,fast_forward_swipes=fast_forward,edge_repositions=edge_repositions)
+            return outcome
         if not stable:
             # A target scan that read its car but never confirmed it lands here
             # too: nothing is opened and no page swipe is authorised on an

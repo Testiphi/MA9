@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "agent"))
 
 from ma9_agent.garage_profile import (load_profile, merge_owned_survey,  # noqa: E402
-                                      owned_vehicle_ids, save_profile, set_owned)
+                                      merge_user_garage, owned_vehicle_ids, save_profile, set_owned)
 
 
 def catalog() -> tuple[dict[str, dict], dict[str, dict]]:
@@ -26,11 +26,30 @@ def main() -> None:
     commands = parser.add_subparsers(dest="command", required=True)
     imported = commands.add_parser("import-scan")
     imported.add_argument("survey_dir", type=Path)
+    accumulated = commands.add_parser("import-user-scan", help="accumulate an already exported user scan")
+    accumulated.add_argument("source_root", type=Path)
+    accumulated.add_argument("scan_id")
+    accumulated.add_argument("--account-label", required=True)
     manual = commands.add_parser("set-owned")
     manual.add_argument("vehicle", help="catalog ID or full catalog title")
     manual.add_argument("state", choices=("yes", "no", "unknown"))
     args = parser.parse_args()
 
+    if args.command == "import-user-scan" and not any(
+            arg == "--profile" or arg.startswith("--profile=") for arg in sys.argv[1:]):
+        parser.error("import-user-scan requires an explicit --profile destination outside config")
+    if args.command == "import-user-scan":
+        target = args.profile.resolve()
+        if (target.is_relative_to(ROOT / "config")
+                or target.is_relative_to(args.source_root.resolve() / "config")
+                or target.is_relative_to(args.source_root.resolve() / "output/user-garage" / args.scan_id)):
+            parser.error("cumulative output must not activate config")
+        profile = load_profile(target)
+        merge_user_garage(profile, args.source_root, args.scan_id, args.account_label)
+        save_profile(target, profile)
+        print(json.dumps({"profile": str(target), "owned": len(owned_vehicle_ids(profile)),
+                          "scans": len(profile["scan_sources"]), "complete": False}, ensure_ascii=False))
+        return
     by_id, by_title = catalog()
     profile = load_profile(args.profile)
     if args.command == "import-scan":

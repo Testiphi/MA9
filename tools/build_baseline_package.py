@@ -1,0 +1,1011 @@
+"""Build a clean, portable MA9 baseline package directly from the main repo.
+
+This builder is 100% self-contained: it depends ONLY on the main repository
+source tree and ``deps/runtime-bundle/`` (containing the pinned native
+MaaFramework DLL cohort, ``host_witness.dll``, MFAAvalonia skeleton, OCR
+models including ``english_v4``, and ``ma9-selection.exe``). It has ZERO
+references to ``MA9-evidence/`` or ``MA9-worktrees/``.
+
+Output (default: ``dist/MA9-baseline``):
+- 11 production/utility tasks (all 10 one-off test/evidence/probe tasks removed)
+- 24 portable options (all 6 hardcoded account confirmations removed)
+- 18 active runtime pipeline files (14 dead test/boilerplate pipelines removed)
+- Zero personal garage caches, zero hardcoded account labels, zero path pins
+"""
+from __future__ import annotations
+
+import argparse
+import ast
+import hashlib
+import importlib.util
+import json
+import os
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import sysconfig
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_BUNDLE = ROOT / "deps/runtime-bundle"
+DEFAULT_OUTPUT = ROOT / "dist/MA9-baseline"
+DEFAULT_WORK = ROOT / "build/baseline-work"
+
+AGENT_ENTRY = "agent/ma9_baseline_main.py"
+MANIFEST = "baseline_manifest.json"
+CATALOG = "data/generated/vehicle_catalog.json"
+
+MARKER = ".ma9-root"
+REQUIRED_RUNTIME_MARKERS = (
+    ".ma9-portable-root",
+    ".ma9-global-garage-coverage-root",
+    ".ma9-global-garage-prepare-root",
+)
+
+FRAMEWORK_VERSION = "v5.13.0+ma9-focus-atomic"
+COHORT_PINS = {
+    "framework": ("MaaFramework.dll", "600c5383aeb7e9e42a1aa13a3fa6f79bfeace786a515daa9461725538cfa42a8"),
+    "adb_control_unit": ("MaaAdbControlUnit.dll", "9cfd07c645d09c43067298e0372814dbca4b1410432cab6e140ab5d5cbc2a158"),
+    "utils": ("MaaUtils.dll", "a6aa9889cdf384d6fb33d562d2e3cc5c2330cbb89eeb800586933c49ab88771f"),
+    "agent_client": ("MaaAgentClient.dll", "ef4276599f1972080f958308200b5cc541c1f6cc5932baba3013912b83c4d307"),
+    "agent_server": ("MaaAgentServer.dll", "bb942283569cbc1e2b5c0fafac1125b3fdf1c9cc3a7ae698c1dd8cb88d381936"),
+    "toolkit": ("MaaToolkit.dll", "b753db4bf408571a9ece741f6bb9cf31351aa36a29d590d88c1cc6316be443cd"),
+}
+WITNESS_SHA = "2ec18377f79c61d92e668ed4f112df2edeff490437d042d98114694c260dc7df"
+COHORT_RECEIPT_SHA = "64fc6a1a3418dfd61b28a29d38f1bf58eb434db4c89416bf966be276f176dbbc"
+ENGLISH_OCR_PINS = {
+    "rec.onnx": "af88197ae6ab9f391e59f3f26ad8a6851c1cbbebb91d37834fb7bc21f779a8d7",
+    "det.onnx": "8c3b7ee97913a7942b8565669dc9acbe8846fbbaf4b63e1d7fdb339005574a33",
+    "keys.txt": "f27a6aa993c9cb67a588e7ea9aea90bb96b8e51dec6ce98bd7e76c104c1829fe",
+}
+TOP_FILES = (
+    "MFAAvalonia.exe",
+    "MFAAvalonia.dll",
+    "MFAAvalonia.deps.json",
+    "MFAAvalonia.runtimeconfig.json",
+    "libloader.dll",
+    "LICENSE",
+    "NOTICE",
+    "appsettings.json",
+    "ma9-selection.exe",
+)
+AGENT_BIN_RE = re.compile(
+    r"(?:LICENSE|README\.md|maatouch/universal/maatouch"
+    r"|minitouch/(?:arm64-v8a|armeabi|armeabi-v7a|x86|x86_64)/minitouch"
+    r"|minicap/(?:arm64-v8a|armeabi-v7a|x86|x86_64)/(?:bin/minicap(?:-nopie)?|lib/android-[0-9]+/minicap(?:-nopie|\.so)?))"
+)
+
+DEFENSE_OPTION = "对决防守车辆等级"
+
+TASKS: list[tuple[str, str, bool, list[str] | None, str]] = [
+    (
+        "多人循环试跑（3 局，自动段位）",
+        "多人循环3局_入口",
+        True,
+        None,
+        "已实机验证的多人循环。3 局上限，自动识别白金/黄金/白银段位。",
+    ),
+    (
+        "多人循环试跑（20 局，自动段位）",
+        "多人循环20局_入口",
+        False,
+        None,
+        "同上，20 局上限；局数不是计时器。",
+    ),
+    (
+        "多人运行时数据自检（Agent）",
+        "多人运行时_数据自检",
+        True,
+        None,
+        "只读校验运行时数据、目录与 Agent 连通性，不操作游戏。",
+    ),
+    (
+        "擂台：五车弱防生成方案（预演，不选车）",
+        "对决_防守自动规划入口",
+        False,
+        [DEFENSE_OPTION],
+        "只生成五车弱防方案，不进入选车、不开始比赛。",
+    ),
+    (
+        "擂台：五车弱防配置五车（不开始比赛）",
+        "对决_防守自动配置入口",
+        False,
+        [DEFENSE_OPTION],
+        "按选定等级配置五辆当前性能分最低的已拥有车辆，停在五车页。",
+    ),
+    (
+        "车库：自动扫描并识别导出",
+        "用户车库_自动扫描识别并导出",
+        False,
+        ["用户车库扫描账号"],
+        "扫描已拥有车辆，正常到尾后识别保存图并导出个人车库文件。",
+    ),
+    (
+        "车库：处理已保存扫描并导出",
+        "用户车库_处理保存扫描并导出",
+        False,
+        ["用户车库处理方式"],
+        "离线处理已保存的扫描原图并导出车库文件；部分保存图不认证到尾。",
+    ),
+    (
+        "车库：累计已导出车库",
+        "用户车库_累计已导出车库",
+        False,
+        ["用户车库累计来源"],
+        "只累计同账号已导出的可靠正项，不重新扫描。",
+    ),
+    (
+        "确保简体中文（英文自动切换）",
+        "语言切换_入口",
+        False,
+        None,
+        "界面语言确认与自动切换为简体中文。",
+    ),
+    (
+        "通用弹窗（广告关闭/连接重试/返回主页）",
+        "通用弹窗_入口",
+        False,
+        None,
+        "处理广告弹窗、连接错误重试和返回主页。",
+    ),
+    (
+        "账号被顶：立即顶回并重进擂台",
+        "通用_账号被顶_立即重进",
+        False,
+        None,
+        "确认顶号提示后关闭弹窗并从主页重进擂台。",
+    ),
+]
+
+REMOVED_TEST_TASKS = [
+    "擂台：核验当前首页赛区（隔离会话）",
+    "擂台：当前五图第 3 槽选杰皇（仅选车，未实机）",
+    "补证①读取当前首页赛区（只读）",
+    "补证②绑定当前五图与第 2 槽（只读）",
+    "补证③定位 21C 并补证（不提交选车）",
+    "车库：连续覆盖探索（最多 96 段）",
+    "车库：原图连续取证（最多 300 滑）",
+    "识别当前选车或详情状态（只读）",
+    "识别列表可见车辆（只读）",
+    "个人策略：仅选车验证（离线，未实机）",
+]
+
+VERBATIM_PIPELINES = (
+    "multiplayer_loop.json",
+    "multiplayer_loop_3_白金.json",
+    "multiplayer_loop_3_黄金.json",
+    "multiplayer_loop_3_白银.json",
+    "multiplayer_loop_20_白金.json",
+    "multiplayer_loop_20_黄金.json",
+    "multiplayer_loop_20_白银.json",
+    "multiplayer_navigation.json",
+    "reverse_fallback.json",
+    "vehicle_controls.json",
+    "duel_navigation.json",
+    "duel_defense.json",
+    "duel_slot_navigation.json",
+    "language_switch.json",
+    "account_conflict.json",
+)
+
+TRIMMED_PIPELINES = {
+    "duel_runtime.json": ("对决_防守自动规划入口", "对决_防守自动配置入口"),
+    "runtime_agent.json": ("多人运行时_数据自检", "多人运行时_车辆详情通用"),
+}
+
+USER_GARAGE_PIPELINE = {
+    "用户车库_自动扫描识别并导出": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "ma9_user_garage_scan",
+        "custom_action_param": {"account_label": ""},
+    },
+    "用户车库_处理保存扫描并导出": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "ma9_user_garage_export",
+        "custom_action_param": {
+            "account_label": "",
+            "mode": "partial_saved_prefix",
+            "selection": "latest",
+            "source_mode": "current_package",
+            "confirmed_end": False,
+        },
+    },
+    "用户车库_累计已导出车库": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "ma9_user_garage_accumulate",
+        "custom_action_param": {
+            "account_label": "",
+            "source_mode": "current_package",
+            "selection": "latest",
+        },
+    },
+}
+
+SHARED_DATA_FILES = (
+    "data/multiplayer_profile.json",
+    "data/generated/vehicle_catalog.json",
+    "data/generated/champion_rotation.json",
+    "data/generated/duel_auto_candidates.json",
+    "data/generated/duel_mea_strategy.json",
+    "data/sources/multiplayer_tracks.json",
+)
+
+
+def read_json(path: Path):
+    return json.loads(Path(path).read_text(encoding="utf-8-sig"))
+
+
+def write_json(path: Path, value) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def sha(path: Path) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def verify_pe(path: Path, expected: str) -> None:
+    if path.is_symlink():
+        raise ValueError(f"symlink binary: {path}")
+    data = path.read_bytes()
+    offset = struct.unpack_from("<I", data, 0x3C)[0]
+    if (
+        data[:2] != b"MZ"
+        or data[offset : offset + 4] != b"PE\0\0"
+        or struct.unpack_from("<H", data, offset + 4)[0] != 0x8664
+    ):
+        raise ValueError(f"not AMD64 PE: {path}")
+    if sha(path) != expected:
+        raise ValueError(f"pin mismatch: {path}")
+
+
+def verify_delivered_cohort(root: Path) -> dict[str, list[str]]:
+    by_name = {name.lower(): digest for name, digest in COHORT_PINS.values()}
+    delivered: dict[str, list[str]] = {name: [] for name in by_name}
+    for file in root.rglob("*"):
+        if file.name.lower() in by_name:
+            verify_pe(file, by_name[file.name.lower()])
+            delivered[file.name.lower()].append(file.relative_to(root).as_posix())
+    for name, paths in delivered.items():
+        if not paths:
+            raise ValueError(f"missing cohort DLL: {name}")
+    return delivered
+
+
+def create_sdk_shadow(source: Path, destination: Path, cohort_dir: Path) -> dict:
+    if destination.exists():
+        raise FileExistsError(f"refuse to overwrite SDK shadow: {destination}")
+    if source.is_symlink() or any(file.is_symlink() for file in source.rglob("*")):
+        raise ValueError("SDK binding symlink")
+    shutil.copytree(source, destination / "maa", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    binary_dir = destination / "maa/bin"
+    for name, digest in COHORT_PINS.values():
+        shutil.copy2(cohort_dir / name, binary_dir / name)
+        verify_pe(binary_dir / name, digest)
+    copies = verify_delivered_cohort(destination)
+    source_hashes = {
+        file.relative_to(source).as_posix(): sha(file)
+        for file in source.rglob("*.py")
+        if "__pycache__" not in file.parts
+    }
+    for name, digest in source_hashes.items():
+        if sha(destination / "maa" / name) != digest:
+            raise ValueError(f"SDK binding copy mismatch: {name}")
+    return {
+        "installed_binding_source": str(source),
+        "shadow": str(destination),
+        "binding_source_sha256": source_hashes,
+        "cohort_copies": copies,
+    }
+
+
+def select_sdk_shadow(destination: Path) -> str:
+    if any(name == "maa" or name.startswith("maa.") for name in sys.modules):
+        raise ValueError("SDK imported before shadow selection")
+    sys.path.insert(0, str(destination))
+    os.environ["PYTHONPATH"] = str(destination) + os.pathsep + str(ROOT / "agent")
+    spec = importlib.util.find_spec("maa")
+    expected = (destination / "maa/__init__.py").resolve()
+    if spec is None or spec.origin is None or Path(spec.origin).resolve() != expected:
+        raise ValueError("PyInstaller SDK binding is not the frozen shadow")
+    return str(expected)
+
+
+def verify_analysis_sdk_sources(toc: Path, destination: Path) -> dict[str, str]:
+    data = ast.literal_eval(toc.read_text(encoding="utf-8"))
+    origins: dict[str, str] = {}
+
+    def visit(value):
+        if isinstance(value, (list, tuple)):
+            if (
+                len(value) == 3
+                and isinstance(value[0], str)
+                and (value[0] == "maa" or value[0].startswith("maa."))
+                and value[2] in ("PYMODULE", "PYSOURCE")
+            ):
+                source = Path(value[1]).resolve()
+                try:
+                    source.relative_to((destination / "maa").resolve())
+                except ValueError as exc:
+                    raise ValueError(f"non-shadow SDK Analysis module: {value[0]}: {source}") from exc
+                origins[value[0]] = str(source)
+            for item in value:
+                visit(item)
+        elif isinstance(value, dict):
+            for item in value.values():
+                visit(item)
+
+    visit(data)
+    if "maa" not in origins:
+        raise ValueError("missing maa Analysis source evidence")
+    return origins
+
+
+def copy_tree(source: Path, destination: Path, *, extensions=None, exclude_names=()) -> None:
+    excluded = {name.lower() for name in exclude_names}
+    skip_dirs = {"plugins", "witness", "config", "debug", "logs", "usercaptures"}
+    for file in source.rglob("*"):
+        if skip_dirs.intersection(part.lower() for part in file.relative_to(source).parts):
+            continue
+        if file.is_symlink():
+            raise ValueError(f"symlink source: {file}")
+        if file.name.lower() in excluded:
+            continue
+        if file.is_file() and (extensions is None or file.suffix.lower() in extensions):
+            target = destination / file.relative_to(source)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(file, target)
+
+
+def copy_agent_binaries(source: Path, target: Path) -> None:
+    for file in source.rglob("*"):
+        if file.is_file() and AGENT_BIN_RE.fullmatch(file.relative_to(source).as_posix()):
+            if file.is_symlink():
+                raise ValueError(f"symlink source: {file}")
+            dst = target / file.relative_to(source)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(file, dst)
+
+
+def build_options() -> dict:
+    account_input = {
+        "name": "account_label",
+        "label": "账号标签",
+        "default": "",
+        "pipeline_type": "string",
+        "verify": r"^\S(?:.*\S)?$",
+        "pattern_msg": "请填写账号标签",
+    }
+    source_root_input = {
+        "name": "source_root",
+        "label": "来源包目录（MA9 目录）",
+        "default": "",
+        "pipeline_type": "string",
+        "verify": r"^\S(?:.*\S)?$",
+        "pattern_msg": "请选择原扫描所属 MA9 包目录",
+    }
+    scan_id_input = {
+        "name": "scan_id",
+        "label": "扫描编号（32位小写十六进制）",
+        "default": "",
+        "pipeline_type": "string",
+        "verify": r"^[0-9a-f]{32}$",
+        "pattern_msg": "请填写日志中的32位扫描编号，不能填序号1",
+    }
+
+    options: dict = {
+        "用户车库扫描账号": {
+            "type": "input",
+            "label": "账号标签",
+            "description": "为自己的车库填写标签；正常结束后会识别本次保存图并导出文件。",
+            "inputs": [account_input],
+            "pipeline_override": {
+                "用户车库_自动扫描识别并导出": {
+                    "custom_action_param": {"account_label": "{account_label}"}
+                }
+            },
+        },
+        "用户车库处理方式": {
+            "type": "select",
+            "label": "处理方式",
+            "description": "部分保存图处理保留原扫描取消或未知动作状态，不表示已到尾。",
+            "default_case": "处理可靠保存图（部分车库）",
+            "cases": [
+                {"name": "处理可靠保存图（部分车库）", "option": ["来源_partial_saved_prefix"]},
+                {"name": "正常结束且我已确认到尾", "option": ["来源_normal_confirmed"]},
+            ],
+        },
+    }
+
+    for mode, confirmed_end in (("partial_saved_prefix", False), ("normal_confirmed", True)):
+        options[f"来源_{mode}"] = {
+            "type": "select",
+            "label": "扫描来源",
+            "default_case": "本包扫描",
+            "cases": [
+                {"name": "本包扫描", "option": [f"记录_{mode}_current_package"]},
+                {"name": "指定来源包（复用旧扫描）", "option": [f"记录_{mode}_specified_package"]},
+            ],
+        }
+        for source_mode in ("current_package", "specified_package"):
+            options[f"记录_{mode}_{source_mode}"] = {
+                "type": "select",
+                "label": "扫描记录",
+                "default_case": "该账号最新扫描",
+                "cases": [
+                    {"name": "该账号最新扫描", "option": [f"参数_{mode}_{source_mode}_latest"]},
+                    {"name": "指定扫描编号", "option": [f"参数_{mode}_{source_mode}_specified"]},
+                ],
+            }
+            for selection in ("latest", "specified"):
+                inputs = [account_input]
+                param: dict = {
+                    "account_label": "{account_label}",
+                    "mode": mode,
+                    "selection": selection,
+                    "source_mode": source_mode,
+                    "confirmed_end": confirmed_end,
+                }
+                if source_mode == "specified_package":
+                    inputs.append(source_root_input)
+                    param["source_root"] = "{source_root}"
+                if selection == "specified":
+                    inputs.append(scan_id_input)
+                    param["scan_id"] = "{scan_id}"
+                options[f"参数_{mode}_{source_mode}_{selection}"] = {
+                    "type": "input",
+                    "label": "要处理的车库",
+                    "description": "填写原扫描使用的账号标签。最新扫描由程序定位，无需填写扫描编号。",
+                    "inputs": inputs,
+                    "pipeline_override": {
+                        "用户车库_处理保存扫描并导出": {"custom_action_param": param}
+                    },
+                }
+
+    options["用户车库累计来源"] = {
+        "type": "select",
+        "label": "已导出车库来源",
+        "description": "只累计同账号已导出的可靠正项和原来源，不重新识别或扫描；账号标签是用户声明，累计不认证全库完整。",
+        "default_case": "本包扫描",
+        "cases": [
+            {"name": "本包扫描", "option": ["累计记录_current_package"]},
+            {"name": "指定来源包（复用旧扫描）", "option": ["累计记录_specified_package"]},
+        ],
+    }
+    for source_mode in ("current_package", "specified_package"):
+        options[f"累计记录_{source_mode}"] = {
+            "type": "select",
+            "label": "已导出扫描记录",
+            "default_case": "该账号最新扫描",
+            "cases": [
+                {"name": "该账号最新扫描", "option": [f"累计参数_{source_mode}_latest"]},
+                {"name": "指定扫描编号", "option": [f"累计参数_{source_mode}_specified"]},
+            ],
+        }
+        for selection in ("latest", "specified"):
+            inputs = [account_input]
+            param = {
+                "account_label": "{account_label}",
+                "selection": selection,
+                "source_mode": source_mode,
+            }
+            if source_mode == "specified_package":
+                inputs.append(source_root_input)
+                param["source_root"] = "{source_root}"
+            if selection == "specified":
+                inputs.append(scan_id_input)
+                param["scan_id"] = "{scan_id}"
+            options[f"累计参数_{source_mode}_{selection}"] = {
+                "type": "input",
+                "label": "要累计的已导出车库",
+                "inputs": inputs,
+                "pipeline_override": {
+                    "用户车库_累计已导出车库": {"custom_action_param": param}
+                },
+            }
+
+    defense_cases = [
+        {
+            "name": label,
+            "pipeline_override": {
+                "对决_防守自动规划入口": {
+                    "custom_action_param": {
+                        "class": cls,
+                        "mode": "plan",
+                        "strategy": "weakest_current",
+                        "max_pages": 25,
+                    }
+                },
+                "对决_防守自动配置入口": {
+                    "custom_action_param": {
+                        "class": cls,
+                        "mode": "apply",
+                        "strategy": "weakest_current",
+                        "max_pages": 25,
+                    }
+                },
+            },
+        }
+        for cls, label in (
+            ("D", "D 级（默认）"),
+            ("C", "C 级"),
+            ("B", "B 级"),
+            ("A", "A 级"),
+            ("S", "S 级"),
+            ("R", "R 级"),
+        )
+    ]
+    options[DEFENSE_OPTION] = {"type": "select", "cases": defense_cases}
+    return options
+
+
+def write_interface(out: Path, options: dict) -> None:
+    write_json(
+        out / "interface.json",
+        {
+            "interface_version": 2,
+            "name": "MA9 成品基线包",
+            "version": "v0.1.0-baseline",
+            "description": (
+                "剔除历史单次测试/补证/探索探针后的干净主包基线。包含多人循环、擂台五车弱防、"
+                "个人车库扫描导出与通用恢复工具；不含个人车库缓存、账号绑定或绝对路径钉位，可作为后续擂台开发的干净起点。"
+            ),
+            "controller": [{"name": "安卓端", "type": "Adb", "display_short_side": 720}],
+            "resource": [{"name": "官服", "path": ["./resource"]}],
+            "agent": {"child_exec": "./agent/ma9-agent/ma9-agent.exe", "child_args": []},
+            "task": [
+                {
+                    "name": name,
+                    "entry": entry,
+                    "default_check": default,
+                    **({"option": list(option)} if option else {}),
+                    "description": description,
+                }
+                for name, entry, default, option, description in TASKS
+            ],
+            "option": options,
+        },
+    )
+
+
+def copy_pipelines(out: Path) -> None:
+    src_dir = ROOT / "assets/resource/pipeline"
+    dst_dir = out / "resource/pipeline"
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    for name in VERBATIM_PIPELINES:
+        shutil.copy2(src_dir / name, dst_dir / name)
+    for name, kept_nodes in TRIMMED_PIPELINES.items():
+        data = read_json(src_dir / name)
+        write_json(dst_dir / name, {key: data[key] for key in kept_nodes})
+    write_json(dst_dir / "user_garage.json", USER_GARAGE_PIPELINE)
+
+
+def write_coverage_manifest(out: Path) -> None:
+    sources: dict[str, str] = {}
+    compiled: dict[str, str] = {}
+    for path in sorted((ROOT / "agent/ma9_agent").glob("*.py")):
+        digest = sha(path)
+        sources[path.relative_to(ROOT).as_posix()] = digest
+        name = "ma9_agent" if path.name == "__init__.py" else "ma9_agent." + path.stem
+        compiled[name] = digest
+    for path in sorted((ROOT / "agent").glob("*.py")):
+        digest = sha(path)
+        sources[path.relative_to(ROOT).as_posix()] = digest
+        if path.name != "__init__.py":
+            compiled[path.stem] = digest
+    write_json(
+        out / "global_garage_coverage_manifest.json",
+        {
+            "schema_version": 1,
+            "version": "v0.1.0-baseline",
+            "entry": "用户车库_自动扫描识别并导出",
+            "action": "ma9_user_garage_scan",
+            "marker": ".ma9-global-garage-coverage-root",
+            "starts_race": False,
+            "purpose": "baseline_package_runtime_screen_source_manifest",
+            "source_sha256": sources,
+            "compiled_source_modules": compiled,
+        },
+    )
+
+
+def write_markers(out: Path) -> None:
+    (out / MARKER).write_text("ma9-baseline-0.1.0\n", encoding="utf-8")
+    for name in REQUIRED_RUNTIME_MARKERS:
+        (out / name).write_text("runtime root marker\n", encoding="utf-8")
+
+
+def assemble(out: Path, bundle: Path, work: Path) -> None:
+    cohort_dir = bundle / "native-cohort"
+    skel = bundle / "mfa-skeleton"
+    pin_names = [name for name, _ in COHORT_PINS.values()]
+
+    for name in TOP_FILES:
+        shutil.copy2(skel / name, out / name)
+    copy_tree(
+        skel / "libs",
+        out / "libs",
+        extensions={".dll", ".json", ".pak", ".dat", ".bin"},
+        exclude_names=pin_names,
+    )
+    copy_agent_binaries(skel / "libs/MaaAgentBinary", out / "libs/MaaAgentBinary")
+    copy_tree(
+        skel / "runtimes/win-x64/native",
+        out / "runtimes/win-x64/native",
+        extensions={".dll"},
+        exclude_names=pin_names,
+    )
+    native = out / "runtimes/win-x64/native"
+    for name in pin_names:
+        shutil.copy2(cohort_dir / name, native / name)
+    (native / "plugins").mkdir(parents=True, exist_ok=True)
+    shutil.copy2(cohort_dir / "host_witness.dll", native / "plugins/host_witness.dll")
+
+    shutil.copytree(skel / "resource/model", out / "resource/model")
+    shutil.copytree(ROOT / "assets/resource/image", out / "resource/image")
+
+    for rel in SHARED_DATA_FILES:
+        dst = out / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / rel, dst)
+
+    (out / "config").mkdir(parents=True, exist_ok=True)
+    for name in ("config.json", "maa_option.json"):
+        shutil.copy2(skel / "config" / name, out / "config" / name)
+
+    (out / "output").mkdir(parents=True, exist_ok=True)
+    shutil.copytree(work / "dist/ma9-agent", out / "agent/ma9-agent")
+
+
+def probe_registered_actions(out: Path, work: Path) -> set[str]:
+    script = work / "probe_baseline_actions.py"
+    script.write_text(
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        "repo = Path(sys.argv[1])\n"
+        "package = Path(sys.argv[2])\n"
+        "sys.path.insert(0, str(repo / 'agent'))\n"
+        "import ma9_baseline_main  # noqa: F401\n"
+        "from maa.agent.agent_server import AgentServer\n"
+        "print('ACTIONS ' + json.dumps(sorted(AgentServer._custom_action_holder.keys())))\n"
+        "from ma9_agent.runtime_config import RuntimeConfig\n"
+        "cfg = RuntimeConfig.load(package)\n"
+        "print('CONFIG ' + json.dumps(cfg.summary(), ensure_ascii=False))\n"
+        "manifest = json.loads((package / 'global_garage_coverage_manifest.json').read_text(encoding='utf-8'))\n"
+        "assert manifest['compiled_source_modules']['ma9_agent.global_garage_screen'] == manifest['source_sha256']['agent/ma9_agent/global_garage_screen.py']\n"
+        "from ma9_agent import mea_map_layout, mea_strategy\n"
+        "planner = mea_strategy.MEAStrategyPlanner.from_file(package / 'data/generated/duel_mea_strategy.json')\n"
+        "assert len(planner.doc['cars']) >= 354 and len(planner.doc['tracks']) == 83\n"
+        "print('RUNTIME ok')\n",
+        encoding="utf-8",
+    )
+    result = subprocess.run(
+        [sys.executable, "-X", "utf8", "-B", str(script), str(ROOT), str(out)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    if result.returncode != 0:
+        raise ValueError(f"baseline action probe failed: {result.stderr[-1200:]}")
+    if "RUNTIME ok" not in result.stdout:
+        raise ValueError(f"runtime data check failed: {result.stdout[-800:]}")
+    for line in result.stdout.splitlines():
+        if line.startswith("ACTIONS "):
+            return set(json.loads(line[len("ACTIONS "):]))
+    raise ValueError("baseline action probe returned no actions")
+
+
+def validate_schemas(out: Path) -> None:
+    from jsonschema import validators
+    from referencing import Registry, Resource
+
+    registry = Registry()
+    for path in (ROOT / "deps/tools").glob("*.schema.json"):
+        registry = registry.with_resource(path.as_uri(), Resource.from_contents(read_json(path)))
+    interface_schema = ROOT / "deps/tools/interface.schema.json"
+    schema = read_json(interface_schema)
+    schema["$id"] = interface_schema.as_uri()
+    validators.validator_for(schema)(schema, registry=registry).validate(
+        read_json(out / "interface.json")
+    )
+    pipeline_schema = ROOT / "deps/tools/pipeline.schema.json"
+    p_schema = read_json(pipeline_schema)
+    p_schema["$id"] = pipeline_schema.as_uri()
+    p_validator = validators.validator_for(p_schema)(p_schema, registry=registry)
+    for name in ("duel_runtime.json", "runtime_agent.json", "user_garage.json"):
+        p_validator.validate(read_json(out / "resource/pipeline" / name))
+
+
+def validate_package(out: Path, work: Path) -> dict:
+    validate_schemas(out)
+    pipeline_dir = out / "resource/pipeline"
+    nodes: dict[str, tuple[str, dict]] = {}
+    referenced_actions: set[str] = set()
+    pipeline_files = sorted(pipeline_dir.glob("*.json"))
+    for path in pipeline_files:
+        for name, node in read_json(path).items():
+            if name in nodes:
+                raise ValueError(f"duplicate pipeline entry: {name} ({path.name})")
+            nodes[name] = (path.name, node)
+            if isinstance(node, dict) and node.get("custom_action"):
+                referenced_actions.add(node["custom_action"])
+
+    dangling: list[tuple[str, str, str]] = []
+    for name, (fname, node) in nodes.items():
+        if not isinstance(node, dict):
+            continue
+        for key in ("next", "interrupt", "on_error"):
+            val = node.get(key)
+            targets = [val] if isinstance(val, str) else (val if isinstance(val, list) else [])
+            for item in targets:
+                target = item if isinstance(item, str) else (item.get("name") if isinstance(item, dict) else None)
+                if target and target not in nodes:
+                    dangling.append((fname, name, target))
+    if dangling:
+        raise ValueError(f"dangling pipeline references ({len(dangling)}): {dangling[:5]}")
+
+    interface = read_json(out / "interface.json")
+    for task in interface["task"]:
+        if task["entry"] not in nodes:
+            raise ValueError(f"interface entry absent from pipelines: {task['entry']}")
+        for opt in task.get("option", []):
+            if opt not in interface["option"]:
+                raise ValueError(f"missing option referenced by task: {opt}")
+
+    registered = probe_registered_actions(out, work)
+    missing_actions = referenced_actions - registered
+    if missing_actions:
+        raise ValueError(f"custom actions not registered: {sorted(missing_actions)}")
+
+    for relative in (
+        "agent/ma9-agent/ma9-agent.exe",
+        "global_garage_coverage_manifest.json",
+        "ma9-selection.exe",
+        "MFAAvalonia.exe",
+        CATALOG,
+        "data/multiplayer_profile.json",
+        "data/generated/champion_rotation.json",
+        "data/generated/duel_auto_candidates.json",
+        "data/generated/duel_mea_strategy.json",
+        "data/sources/multiplayer_tracks.json",
+        MARKER,
+        *REQUIRED_RUNTIME_MARKERS,
+        "resource/model/ocr/det.onnx",
+        "resource/model/ocr/rec.onnx",
+        "resource/model/ocr/keys.txt",
+    ):
+        if not (out / relative).is_file():
+            raise ValueError(f"missing package file: {relative}")
+
+    eng_dir = out / "resource/model/ocr/english_v4"
+    for fname, digest in ENGLISH_OCR_PINS.items():
+        if not (eng_dir / fname).is_file() or sha(eng_dir / fname) != digest:
+            raise ValueError(f"english_v4 OCR model mismatch: {fname}")
+
+    for name, digest in COHORT_PINS.values():
+        verify_pe(out / "runtimes/win-x64/native" / name, digest)
+        verify_pe(out / "agent/ma9-agent/_internal/maa/bin" / name, digest)
+    verify_pe(out / "runtimes/win-x64/native/plugins/host_witness.dll", WITNESS_SHA)
+    verify_delivered_cohort(out)
+
+    for rel in (
+        "debug",
+        "logs",
+        "detail-evidence-request.json",
+        "arena-validation-request.json",
+        "data/personal",
+        "data/evidence-inputs",
+        "config/garage.json",
+    ):
+        if (out / rel).exists():
+            raise ValueError(f"forbidden artifact leaked into baseline: {rel}")
+    if any((out / "output").iterdir()):
+        raise ValueError("output directory must start empty in clean baseline")
+
+    for check_path in [out / "interface.json", *(out / "config").glob("*.json"), *pipeline_files]:
+        text = check_path.read_text(encoding="utf-8")
+        if "account_key" in text and "default" not in text and check_path.name == "interface.json":
+            raise ValueError(f"personal account key leaked into {check_path.name}")
+        if "E:\\" in text or "E:/" in text or "C:\\Users\\" in text:
+            raise ValueError(f"absolute Windows path leaked into {check_path.name}")
+
+    return {
+        "tasks": len(interface["task"]),
+        "options": len(interface["option"]),
+        "pipeline_files": len(pipeline_files),
+        "pipeline_entries": len(nodes),
+        "referenced_custom_actions": sorted(referenced_actions),
+        "registered_custom_actions": len(registered),
+    }
+
+
+def file_hashes(root: Path) -> dict[str, str]:
+    return {
+        file.relative_to(root).as_posix(): sha(file)
+        for file in sorted(root.rglob("*"))
+        if file.is_file()
+    }
+
+
+def preflight(bundle: Path, work: Path) -> Path:
+    for module in ("PyInstaller", "cv2", "jsonschema"):
+        if importlib.util.find_spec(module) is None:
+            raise ValueError("missing_build_dependency:" + module)
+    source = Path(sysconfig.get_paths()["purelib"]) / "maa"
+    if not (source / "__init__.py").is_file():
+        raise ValueError("installed_sdk_bindings_missing")
+
+    cohort_dir = bundle / "native-cohort"
+    for name, digest in COHORT_PINS.values():
+        verify_pe(cohort_dir / name, digest)
+    verify_pe(cohort_dir / "host_witness.dll", WITNESS_SHA)
+    if sha(cohort_dir / "fullreceipt.json") != COHORT_RECEIPT_SHA:
+        raise ValueError("cohort receipt SHA mismatch")
+
+    skel = bundle / "mfa-skeleton"
+    if not (skel / "MFAAvalonia.exe").is_file():
+        raise ValueError(f"missing runtime skeleton: {skel}")
+    for fname, digest in ENGLISH_OCR_PINS.items():
+        if sha(skel / "resource/model/ocr/english_v4" / fname) != digest:
+            raise ValueError(f"bundle english_v4 mismatch: {fname}")
+
+    if not (ROOT / AGENT_ENTRY).is_file():
+        raise ValueError(f"missing agent entry: {ROOT / AGENT_ENTRY}")
+    for rel in SHARED_DATA_FILES:
+        if not (ROOT / rel).is_file():
+            raise ValueError(f"missing data file: {ROOT / rel}")
+    if shutil.disk_usage(work.parent).free < 2 * 1024**3:
+        raise ValueError("insufficient_build_disk")
+    return source
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description="Build the clean MA9 baseline package from main repo.")
+    parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
+    parser.add_argument("--work", type=Path, default=DEFAULT_WORK)
+    parser.add_argument("--bundle", type=Path, default=DEFAULT_BUNDLE)
+    parser.add_argument("--force", action="store_true")
+    parser.add_argument("--keep-work", action="store_true", help="keep PyInstaller staging dir after build")
+    args = parser.parse_args(argv)
+
+    out = args.output.resolve()
+    work = args.work.resolve()
+    bundle = args.bundle.resolve()
+
+    if out.exists():
+        if not args.force:
+            raise FileExistsError(f"refuse to overwrite without --force: {out}")
+        shutil.rmtree(out)
+
+    source = preflight(bundle, work)
+    original_sdk = {
+        file.relative_to(source).as_posix(): sha(file)
+        for file in source.rglob("*.py")
+        if "__pycache__" not in file.parts
+    }
+
+    if work.exists():
+        shutil.rmtree(work)
+    work.mkdir(parents=True, exist_ok=True)
+    for name in ("TMP", "TEMP", "TMPDIR", "PYINSTALLER_CONFIG_DIR"):
+        directory = work / "tmp" / name.lower()
+        directory.mkdir(parents=True, exist_ok=True)
+        os.environ[name] = str(directory)
+
+    shadow = work / "sdk-shadow"
+    receipt = create_sdk_shadow(source, shadow, bundle / "native-cohort")
+    receipt["analysis_binding_origin"] = select_sdk_shadow(shadow)
+    write_json(work / "sdk-shadow-receipt.json", receipt)
+
+    pyi_args = [
+        "--noconfirm",
+        "--clean",
+        "--onedir",
+        "--name",
+        "ma9-agent",
+        "--paths",
+        str(shadow),
+        "--paths",
+        str(ROOT / "agent"),
+        "--distpath",
+        str(work / "dist"),
+        "--workpath",
+        str(work / "work"),
+        "--specpath",
+        str(work / "spec"),
+        "--hidden-import",
+        "ma9_agent.mea_map_layout",
+        "--hidden-import",
+        "ma9_agent.mea_strategy",
+    ]
+    for file in sorted((shadow / "maa").rglob("*")):
+        if not file.is_file():
+            continue
+        relative = file.relative_to(shadow)
+        if file.suffix == ".py":
+            parts = list(relative.with_suffix("").parts)
+            if parts[-1] == "__init__":
+                parts.pop()
+            pyi_args.extend(["--hidden-import", ".".join(parts)])
+        elif file.suffix.lower() == ".dll":
+            pyi_args.extend(["--add-binary", f"{file}{os.pathsep}{relative.parent.as_posix()}"])
+        else:
+            pyi_args.extend(["--add-data", f"{file}{os.pathsep}{relative.parent.as_posix()}"])
+    pyi_args.append(str(ROOT / AGENT_ENTRY))
+
+    from PyInstaller.__main__ import run
+
+    run(pyi_args)
+    receipt["analysis_module_origins"] = verify_analysis_sdk_sources(
+        work / "work/ma9-agent/Analysis-00.toc", shadow
+    )
+    write_json(work / "sdk-shadow-receipt.json", receipt)
+    verify_delivered_cohort(work / "dist/ma9-agent")
+
+    out.mkdir(parents=True)
+    assemble(out, bundle, work)
+    copy_pipelines(out)
+    write_interface(out, build_options())
+    write_coverage_manifest(out)
+    write_markers(out)
+    summary = validate_package(out, work)
+
+    if {
+        file.relative_to(source).as_posix(): sha(file)
+        for file in source.rglob("*.py")
+        if "__pycache__" not in file.parts
+    } != original_sdk:
+        raise ValueError("installed_sdk_changed")
+
+    sources = sorted(
+        set(
+            [AGENT_ENTRY, "tools/build_baseline_package.py"]
+            + [p.relative_to(ROOT).as_posix() for p in (ROOT / "agent/ma9_agent").glob("*.py")]
+            + ["agent/runtime_action.py"]
+        )
+    )
+    manifest = {
+        "schema_version": 1,
+        "purpose": "clean_production_baseline_package",
+        "version": "v0.1.0-baseline",
+        "framework_version": FRAMEWORK_VERSION,
+        "standalone_root_build": True,
+        "package_marker": MARKER,
+        "runtime_markers": list(REQUIRED_RUNTIME_MARKERS),
+        "removed_test_tasks": REMOVED_TEST_TASKS,
+        "portable": True,
+        "personal_data_included": False,
+        "absolute_path_pins": False,
+        "installed_sdk_unchanged": True,
+        **summary,
+        "source_sha256": {name: sha(ROOT / name) for name in sources},
+        "files": file_hashes(out),
+    }
+    write_json(out / MANIFEST, manifest)
+
+    if not args.keep_work:
+        shutil.rmtree(work)
+
+    total_bytes = sum(f.stat().st_size for f in out.rglob("*") if f.is_file())
+    print(
+        json.dumps(
+            {
+                "package": str(out),
+                "manifest": str(out / MANIFEST),
+                "total_files": len(manifest["files"]),
+                "total_mb": round(total_bytes / 1024 / 1024, 2),
+                **summary,
+            },
+            ensure_ascii=False,
+        )
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

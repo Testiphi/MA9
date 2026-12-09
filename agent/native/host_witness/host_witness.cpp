@@ -99,13 +99,14 @@ std::string dirname_of(const std::string& path)
     return path.substr(0, p);
 }
 
-bool read_whole_file_w(const std::wstring& path, std::vector<uint8_t>& out)
+bool read_whole_file_w(const std::wstring& path, std::vector<uint8_t>& out,
+                       LONGLONG max_bytes = 256LL * 1024 * 1024)
 {
     HANDLE h = ::CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) return false;
     LARGE_INTEGER sz {};
-    if (!::GetFileSizeEx(h, &sz) || sz.QuadPart <= 0 || sz.QuadPart > (LONGLONG)(256LL * 1024 * 1024)) {
+    if (!::GetFileSizeEx(h, &sz) || sz.QuadPart <= 0 || sz.QuadPart > max_bytes) {
         ::CloseHandle(h);
         return false;
     }
@@ -312,7 +313,8 @@ public:
     bool read_file(const std::string& path, std::string& out, std::string& reason) override
     {
         std::vector<uint8_t> bytes;
-        if (!read_whole_file_w(utf8_to_wide(path), bytes)) {
+        // Fs reads only small activation/binding metadata, never module images.
+        if (!read_whole_file_w(utf8_to_wide(path), bytes, 16384)) {
             reason = "read_failed";
             return false;
         }
@@ -484,10 +486,10 @@ private:
 // states that the packaging step binds the authoritative manifest; a prototype
 // cannot self-authorize, so a mismatch is a hard stop rather than a warning.
 // ===========================================================================
-constexpr const char* kPinFrameworkSha = "d4503d525561a7be46d7b2a5e64f3288f5b3ba7aaefaf36ab44f7ce4c04cffae";
-constexpr const char* kPinAdbSha = "c452078257b121048c8f3ebd6c35c609e421e81438a29385058f4ebdab0cfe94";
-constexpr const char* kPinUtilsSha = "f52c67116dbfb3449b1b2889e47ad19636faa0aaf29389464e0b4df1189731e5";
-constexpr const char* kPinClientSha = "785564d809e93247a49e444695541ea1e09e3b635346c9b9176d15be0c920766";
+constexpr const char* kPinFrameworkSha = "600c5383aeb7e9e42a1aa13a3fa6f79bfeace786a515daa9461725538cfa42a8";
+constexpr const char* kPinAdbSha = "9cfd07c645d09c43067298e0372814dbca4b1410432cab6e140ab5d5cbc2a158";
+constexpr const char* kPinUtilsSha = "a6aa9889cdf384d6fb33d562d2e3cc5c2330cbb89eeb800586933c49ab88771f";
+constexpr const char* kPinClientSha = "ef4276599f1972080f958308200b5cc541c1f6cc5932baba3013912b83c4d307";
 
 // ===========================================================================
 // plugin state -- lazily constructed on the first event, never in DllMain
@@ -499,6 +501,7 @@ struct PluginState
     bool permanent_fail = false;
     uint64_t last_attempt_qpc = 0;
     uint64_t freq = 0;
+    std::wstring activation_path;
 
     std::unique_ptr<WinClock> clock;
     std::unique_ptr<WinModuleProbe> probe;
@@ -512,6 +515,23 @@ struct PluginState
         std::lock_guard<std::mutex> lock(m);
         if (ready) return true;
         if (permanent_fail) return false;
+
+        if (activation_path.empty()) {
+            wchar_t path[MAX_PATH * 4] = {};
+            DWORD length = ::GetModuleFileNameW(g_self_module, path,
+                                               (DWORD)(sizeof(path) / sizeof(path[0])));
+            if (!length || length >= sizeof(path) / sizeof(path[0])) return false;
+            activation_path = utf8_to_wide(dirname_of(wide_to_utf8(std::wstring(path, length)))
+                                           + "/witness/active_request.json");
+        }
+        DWORD attributes = ::GetFileAttributesW(activation_path.c_str());
+        if (attributes == INVALID_FILE_ATTRIBUTES) {
+            // Absence must not consume the retry instant: the first callback
+            // after an atomic activation write gets an immediate attempt.
+            if (::GetLastError() == ERROR_FILE_NOT_FOUND || ::GetLastError() == ERROR_PATH_NOT_FOUND)
+                last_attempt_qpc = 0;
+            return false;
+        }
 
         if (freq == 0) {
             LARGE_INTEGER f {};

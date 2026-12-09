@@ -8,10 +8,11 @@ means unowned in the garage, but it cannot be selected by an account strategy.
 from __future__ import annotations
 
 import json
+import hashlib
 from pathlib import Path
 from typing import Any
 
-from .garage_profile import owned_vehicle_ids
+from .garage_profile import owned_vehicle_ids, load_user_garage_scan
 from .models import League
 
 
@@ -101,3 +102,55 @@ def planned_vehicles(current: str, catalog: dict[str, Any], rotation: dict[str, 
     ids = (strategy["priorities"][current] if strategy is not None
            else default_priorities(rotation)[current])
     return [indexed[vehicle_id].copy() for vehicle_id in ids]
+
+
+def load_personal_strategy(path: Path, *, account_label: str, expected_sha256: str,
+                           catalog: dict[str, Any], rotation: dict[str, Any]) -> dict[str, Any]:
+    """Explicit read-only KW draft adapter; never activates or certifies execution."""
+    path = Path(path)
+    if not path.is_absolute() or not isinstance(account_label, str) or not account_label.strip():
+        raise ValueError("personal strategy requires an absolute path and explicit account label")
+    raw = path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != expected_sha256:
+        raise ValueError("personal strategy SHA mismatch")
+    snapshot = json.loads(raw)
+    binding = snapshot.get("personal_garage_source")
+    if (not isinstance(binding, dict) or set(binding) != {
+            "path", "account_label", "scan_id", "input_sha256", "execution_certified"}
+            or not isinstance(binding["path"], str)
+            or binding["account_label"] != account_label or binding["execution_certified"] is not False):
+        raise ValueError("invalid personal strategy account/source binding")
+    source = Path(binding["path"])
+    pins = binding["input_sha256"]
+    if not source.is_absolute() or not isinstance(pins, dict) or len(pins) != 4:
+        raise ValueError("personal strategy requires four explicit input pins")
+    required = {str(source), str(source.parent / "scan-session.json"),
+                str(source.parent / "effective-catalog.json")}
+    if not required <= set(pins):
+        raise ValueError("personal garage/session/catalog pins missing")
+    rotation_path = Path(next(iter(set(pins) - required)))
+    if not rotation_path.is_absolute() or rotation_path.name != "champion_rotation.json":
+        raise ValueError("invalid pinned personal rotation path")
+
+    def check_inputs():
+        for filename, digest in pins.items():
+            if not Path(filename).is_absolute() or hashlib.sha256(Path(filename).read_bytes()).hexdigest() != digest:
+                raise ValueError("personal strategy input SHA mismatch")
+
+    check_inputs()
+    view = load_user_garage_scan(source)
+    garage = view["profile"]
+    pinned_rotation = json.loads(rotation_path.read_bytes())
+    if (garage.get("account_label") != account_label or garage.get("scan_id") != binding["scan_id"]
+            or view["catalog"] != catalog or pinned_rotation != rotation
+            or rotation.get("status") != "approved"):
+        raise ValueError("personal strategy account/scan/runtime catalog or rotation mismatch")
+    strategy = load_strategy(path, view["catalog"], pinned_rotation, garage)
+    if strategy != snapshot:
+        raise ValueError("personal strategy changed while reading")
+    check_inputs()
+    if path.read_bytes() != raw:
+        raise ValueError("personal strategy changed while reading")
+    return {"strategy": strategy, "catalog": view["catalog"], "rotation": pinned_rotation,
+            "garage": garage, "source_binding": binding, "strategy_path": str(path),
+            "strategy_sha256": expected_sha256, "execution_certified": False}

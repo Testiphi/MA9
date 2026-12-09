@@ -83,8 +83,10 @@ changes to accommodate a test.
 from __future__ import annotations
 
 import hashlib
+import copy
 import math
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from types import MappingProxyType
 from typing import Any
 
@@ -96,6 +98,7 @@ from . import global_garage_prepare_plan as plan
 #: function; the offline driver tests may substitute this module attribute for
 #: the two planner events real pixels cannot produce, and record doing so.
 from .global_garage_prepare_observation import observe
+from .global_garage_prepare_executor import MAX_FRAME_AGE_S
 
 SOURCE_MFA_CONTEXT = "mfa_context"
 SOURCE_FAKE = "fake"
@@ -127,7 +130,8 @@ OUTCOME_STATUSES = ("succeeded", "failed", "blocked", "timeout", "cancelled",
 OUTCOME_KEYS = ("status", "reason", "session_id", "action_id", "intent", "issued",
                 "job_id", "job_status", "submitted_at", "completed_at", "receipt",
                 "pre_frame_id")
-ALLOWED_INTENTS = (plan.OPEN_FILTER, plan.TOGGLE_OWNED, plan.APPLY_FILTER)
+ALLOWED_INTENTS = (plan.OPEN_FILTER, plan.TOGGLE_OWNED, plan.APPLY_FILTER,
+                   plan.JUMP_D_SECTION, plan.SWIPE_TO_ORIGIN)
 #: Outcome statuses that stop the session without a further step or capture.
 STOPPING_OUTCOMES = (RUN_BLOCKED, RUN_TIMEOUT, RUN_CANCELLED, RUN_INDETERMINATE)
 #: Outcome statuses whose issued job may be left unconfirmed for audit.
@@ -178,6 +182,93 @@ def _observation_fields(observed: Any) -> dict[str, Any]:
     }
 
 
+class _DStartStability:
+    """Same-frame visual anchors may withhold True, never authorize navigation."""
+    TOLERANCE_PX = 6
+
+    def __init__(self):
+        self.previous = None
+
+    def reset(self):
+        self.previous = None
+
+    @staticmethod
+    def _anchor(diagnostic):
+        if not isinstance(diagnostic, Mapping):
+            return None
+        d = diagnostic.get("at_d_start")
+        if not isinstance(d, Mapping) or d.get("value") is not True:
+            return None
+        markers, column, divider = d.get("markers"), d.get("first_column"), d.get("divider")
+        if (not isinstance(markers, list) or len(markers) != 1
+                or not isinstance(markers[0], Mapping) or markers[0].get("letter") != "D"
+                or not isinstance(column, Mapping) or not isinstance(divider, Mapping)
+                or divider.get("ok") is not True or column.get("aligned") is not True
+                or column.get("first_cards_full") is not True or column.get("clipped_left") is not False):
+            return None
+        box, rows = markers[0].get("box"), column.get("row_lefts")
+        if (not isinstance(box, (list, tuple)) or len(box) != 4
+                or not all(_plain_int(v) and v >= 0 for v in box)
+                or box[2] <= 0 or box[3] <= 0 or not isinstance(rows, Mapping)):
+            return None
+        lefts = []
+        for row in ("0", "1"):
+            values = rows.get(row)
+            if (not isinstance(values, list) or not values
+                    or not all(_plain_int(v) and v >= 0 for v in values)
+                    or values != sorted(values)):
+                return None
+            lefts.append(values[0])
+        if (not _plain_int(column.get("leftmost"))
+                or column["leftmost"] != min(lefts)):
+            return None
+        return tuple(box) + tuple(lefts)
+
+    def adapt(self, observation, diagnostic, *, state, session_id, frame_id):
+        raw = observation.at_d_start
+        evidence = {"raw_at_d_start": raw, "effective_at_d_start": raw,
+                    "session_id": session_id, "frame_id": frame_id,
+                    "tolerance_px": self.TOLERANCE_PX, "previous_frame_id": None,
+                    "anchor": None, "previous_anchor": None, "delta_px": None,
+                    "pair_stable": False}
+        def finish(value, reason):
+            evidence.update(effective_at_d_start=value, reason=reason)
+            return replace(observation, at_d_start=value), evidence
+        if state.phase != "await_two_d_start_frames":
+            self.reset()
+            return finish(raw, "outside_confirmation_phase")
+        if raw is not True or observation.page != plan.GARAGE_LIST:
+            self.reset()
+            return finish(raw, "raw_non_start" if raw is False else "raw_unknown")
+        if (observation.session_id != session_id or observation.frame_id != frame_id
+                or not _plain_int(frame_id) or frame_id <= state.last_frame_id):
+            self.reset()
+            return finish(None, "observation_not_fresh_or_same_session")
+        anchor = self._anchor(diagnostic)
+        if (anchor is None or diagnostic.get("session_id") != session_id
+                or not _plain_int(diagnostic.get("frame_id"))
+                or diagnostic.get("frame_id") != frame_id):
+            self.reset()
+            return finish(None, "anchor_missing_or_unbound")
+        previous = self.previous
+        self.previous = {"session_id": session_id, "frame_id": frame_id, "anchor": anchor}
+        evidence["anchor"] = list(anchor)
+        if previous is None:
+            # A stale observation is ignored by planner, so its counter might
+            # survive cache reset. Withhold once rather than editing State.
+            return finish(None if state.consecutive_d_start else True,
+                          "confirmation_cache_reset" if state.consecutive_d_start else "first_complete_candidate")
+        evidence.update(previous_frame_id=previous["frame_id"],
+                        previous_session_id=previous["session_id"],
+                        previous_anchor=list(previous["anchor"]))
+        if previous["session_id"] != session_id or frame_id != previous["frame_id"] + 1:
+            return finish(None, "nonconsecutive_frame_or_session")
+        delta = [abs(a - b) for a, b in zip(anchor, previous["anchor"])]
+        stable = all(value <= self.TOLERANCE_PX for value in delta)
+        evidence.update(delta_px=delta, pair_stable=stable)
+        return finish(True if stable else None, "anchor_stable" if stable else "anchor_moving")
+
+
 class _PrepareRun:
     """One bounded session.  Never constructed with device/SDK capabilities."""
 
@@ -209,6 +300,7 @@ class _PrepareRun:
         self.last_seen: float | None = None
         self.last_receipt_completed_at: float | None = None
         self._seq = 0
+        self._d_stability = _DStartStability()
 
     # -- clock / cancellation --------------------------------------------- #
     def _clock(self, stage: str) -> float:
@@ -341,18 +433,18 @@ class _PrepareRun:
         self.samples_taken += 1
         digest = _pixel_sha256(frame)
 
-        self._guard("before_ocr")
+        ocr_started_at = self._guard("before_ocr")
         try:
             items = self._ocr(frame)
         except _Halt:
             raise
         except Exception as exc:  # noqa: BLE001 - reported, never hidden
             raise _Halt(RUN_FAILED, f"ocr_error:{type(exc).__name__}") from exc
-        self._guard("after_ocr")
+        ocr_completed_at = self._guard("after_ocr")
         if not isinstance(items, list):
             raise _Halt(RUN_FAILED, "invalid_ocr_result")
 
-        self._guard("before_observe")
+        observe_started_at = self._guard("before_observe")
         try:
             observed = observe(frame, items, session_id=self.session_id,
                                frame_id=frame_id)
@@ -360,9 +452,36 @@ class _PrepareRun:
             raise
         except Exception as exc:  # noqa: BLE001 - reported, never hidden
             raise _Halt(RUN_FAILED, f"observe_error:{type(exc).__name__}") from exc
-        self._guard("after_observe")
+        observe_completed_at = self._guard("after_observe")
 
-        fields = _observation_fields(observed)
+        raw_fields = _observation_fields(observed)
+        observation = observed.observation
+        age = observe_completed_at - capture_started_at
+        # Slow OCR can consume a frame's lifetime before any action exists.
+        # Withhold its evidence, then use the planner's normal WAIT/sample path.
+        # Keep the real frame identity and count this observation against the
+        # original event/time budgets. Never retry an executor outcome.
+        stale = age >= MAX_FRAME_AGE_S
+        withheld = (stale and isinstance(observation, plan.Observation)
+                    and observation.session_id == self.session_id
+                    and type(observation.frame_id) is int and observation.frame_id == frame_id
+                    and observation.page in (plan.GARAGE_LIST, plan.FILTER_PANEL, plan.UNKNOWN_PAGE)
+                    and observation.owned_filter in (plan.ON, plan.OFF, plan.UNKNOWN_FILTER)
+                    and (observation.other_filters_clear is None or type(observation.other_filters_clear) is bool)
+                    and (observation.at_d_start is None or type(observation.at_d_start) is bool))
+        if withheld:
+            observation = replace(observation, page=plan.UNKNOWN_PAGE,
+                owned_filter=plan.UNKNOWN_FILTER, other_filters_clear=None, at_d_start=None)
+            self._d_stability.reset()
+        freshness = {"age_seconds": age, "max_age_seconds": MAX_FRAME_AGE_S,
+                     "evidence_withheld": withheld,
+                     "ocr_seconds": ocr_completed_at - ocr_started_at,
+                     "observe_seconds": observe_completed_at - observe_started_at}
+        # Reuse this frame's diagnostics only to withhold unstable start True.
+        effective, stability = self._d_stability.adapt(observation,
+            observed.diagnostics, state=state, session_id=self.session_id, frame_id=frame_id)
+        fields = _observation_fields(replace(observed, observation=effective))
+        d_diagnostic = copy.deepcopy(getattr(observed, "diagnostics", {}).get("at_d_start", {}))
         sample = MappingProxyType({
             "session_id": self.session_id,
             "frame_id": frame_id,
@@ -370,20 +489,25 @@ class _PrepareRun:
             "captured_at": captured_at,
             "image": frame,
             "ocr": items,
-            "observed": observed,
+            "observed": replace(observed, observation=effective),
             "source": self.source,
         })
         self._emit("sample", monotonic=captured_at, phase=state.phase,
                    reason="captured", frame_id=frame_id, action_id=None,
                    capture_started_at=capture_started_at, captured_at=captured_at,
                    pixel_sha256=digest, frame_shape=[int(v) for v in frame.shape],
-                   ocr_items=len(items), **fields)
+                   ocr_items=len(items), raw_at_d_start=raw_fields["at_d_start"],
+                   raw_observation=raw_fields, freshness=freshness,
+                   d_start_stability=stability, d_start_diagnostic=d_diagnostic, **fields)
         self.frames.append({
             "frame_id": frame_id, "capture_started_at": capture_started_at,
             "captured_at": captured_at, "pixel_sha256": digest,
             "page": fields["page"], "owned_filter": fields["owned_filter"],
             "other_filters_clear": fields["other_filters_clear"],
             "at_d_start": fields["at_d_start"], "source": self.source,
+            "raw_at_d_start": raw_fields["at_d_start"], "d_start_stability": stability,
+            "raw_observation": raw_fields, "freshness": freshness,
+            "phase": state.phase, "d_start_diagnostic": d_diagnostic,
         })
         return sample
 
@@ -478,6 +602,7 @@ class _PrepareRun:
     def _dispatch(self, state: plan.State, decision: plan.Decision,
                   sample: Mapping[str, Any] | None
                   ) -> tuple[plan.State, plan.Decision]:
+        self._d_stability.reset()
         if sample is None:
             raise _Halt(RUN_BLOCKED, "action_without_sample")
         self._guard("before_dispatch")
@@ -543,7 +668,7 @@ class _PrepareRun:
                        submitted_at=outcome["submitted_at"],
                        completed_at=outcome["completed_at"],
                        receipt_ok=(None if receipt is None else bool(receipt.ok)),
-                       completion_source=completion_source,
+                       completion_source=completion_source, effective_completed_at=float(completion),
                        reason=outcome["reason"])
         self._emit("receipt", monotonic=self.last_seen, phase=state.phase,
                    reason=outcome["reason"], frame_id=sample["frame_id"],
@@ -611,6 +736,7 @@ class _PrepareRun:
         return MappingProxyType(self._report(status, reason))
 
     def _finalize(self, status: str, reason: str) -> tuple[str, str]:
+        self._d_stability.reset()
         try:
             self._emit("stop", monotonic=self.last_seen,
                        phase=(self.plan_state.phase if self.plan_state else None),
@@ -622,12 +748,78 @@ class _PrepareRun:
             return halt.status, halt.reason
         return status, reason
 
+    def _navigation_report(self, status: str, reason: str) -> dict[str, Any]:
+        """Bounded retrospective diagnostics, with no authority over planner/input."""
+        navigation = []
+        for index, attempt in enumerate(self.input_attempts):
+            if attempt["intent"] not in (plan.JUMP_D_SECTION, plan.SWIPE_TO_ORIGIN):
+                continue
+            before = next((frame for frame in self.frames if frame["frame_id"] == attempt["frame_id"]), None)
+            next_input = (self.input_attempts[index + 1]["frame_id"]
+                          if index + 1 < len(self.input_attempts) else self.frame_id)
+            completion = attempt.get("effective_completed_at")
+            after = [copy.deepcopy(frame) for frame in self.frames
+                     if attempt["frame_id"] < frame["frame_id"] <= next_input
+                     and completion is not None and frame["capture_started_at"] > completion]
+            navigation.append({"attempt_index": len(navigation) + 1,
+                "action_id": attempt["action_id"], "intent": attempt["intent"],
+                "before_frame": copy.deepcopy(before), "outcome": dict(attempt),
+                "after_frames": after,
+                "after_state": "fresh_observations" if after else "no_fresh_observation"})
+        d_frames = [frame for frame in self.frames if frame.get("phase") == "await_two_d_start_frames"]
+        reached = bool(d_frames or navigation)
+        last = copy.deepcopy(d_frames[-1]) if d_frames else None
+        visual = ("not_reached" if not reached else "no_observation" if last is None
+                  else "visual_start" if last["raw_at_d_start"] is True
+                  else "visual_non_start" if last["raw_at_d_start"] is False else "visual_unknown")
+        effective = ("not_reached" if not reached else "no_observation" if last is None
+                     else "effective_start" if last["at_d_start"] is True
+                     else "effective_non_start" if last["at_d_start"] is False else "effective_unknown")
+        if not reached:
+            category = "not_reached"
+        elif status == RUN_READY:
+            category = "ready"
+        elif reason == "navigation_budget_exhausted":
+            category = "navigation_budget_exhausted"
+        elif "time_budget" in reason or "deadline" in reason:
+            category = "time_budget_exhausted"
+        elif reason == "event_budget_exhausted":
+            category = "event_budget_exhausted"
+        elif navigation and navigation[-1]["outcome"].get("status") != "succeeded":
+            category = "action_outcome_failure"
+        else:
+            category = "other_failure"
+        planner = self.plan_state
+        counts = {}
+        for intent, reserved, limit in (
+            (plan.JUMP_D_SECTION, planner.d_jumps_used if planner else 0, plan.MAX_D_JUMPS),
+            (plan.SWIPE_TO_ORIGIN, planner.origin_swipes_used if planner else 0, plan.MAX_ORIGIN_SWIPES)):
+            attempts = [entry["outcome"] for entry in navigation if entry["intent"] == intent]
+            counts[intent] = {"reserved": reserved, "limit": limit, "remaining": limit - reserved,
+                "attempted": len(attempts), "issued": sum(entry.get("issued") is True for entry in attempts),
+                "issued_unknown": sum(entry.get("issued") is None for entry in attempts),
+                "succeeded": sum(entry.get("issued") is True and entry.get("status") == "succeeded" for entry in attempts)}
+        return {"navigation_attempts": navigation, "navigation_diagnostic": {
+            "diagnostic_only": True, "stage_reached": reached, "category": category,
+            "stop_reason": reason, "last_visual_state": visual, "last_observation": last,
+            "last_effective_state": effective,
+            "last_stability_reason": last["d_start_stability"]["reason"] if last else None,
+            "counts": counts, "events_used": planner.events_used if planner else 0,
+            "event_limit": plan.MAX_EVENTS,
+            "remaining_events": plan.MAX_EVENTS - (planner.events_used if planner else 0),
+            "deadline": self.deadline, "last_seen_at": self.last_seen,
+            "remaining_seconds": None if self.deadline is None or self.last_seen is None
+                                  else max(0.0, self.deadline - self.last_seen),
+            "confirmation_frames": [copy.deepcopy(frame) for frame in self.frames[-2:]]
+                                   if status == RUN_READY else []}}
+
     def _report(self, status: str, reason: str) -> dict[str, Any]:
         planner = self.plan_state
         issued = sum(1 for entry in self.input_attempts if entry.get("issued") is True)
         d_frames = [entry["frame_id"] for entry in self.frames
-                    if entry["at_d_start"] is True]
+                    if entry["phase"] == "await_two_d_start_frames" and entry["at_d_start"] is True]
         return {
+            **self._navigation_report(status, reason),
             "session_id": self.session_id,
             "status": status,
             "reason": reason,
@@ -656,7 +848,7 @@ class _PrepareRun:
                 "pending_intent": (planner.pending_intent if planner else None),
                 "consecutive_d_start": (planner.consecutive_d_start if planner else 0),
             },
-            "ready_basis": ("two_independent_captures_at_d_start"
+            "ready_basis": ("two_fresh_visual_d_start_frames_with_stable_anchors"
                             if status == RUN_READY else None),
             "d_confirm_frames": d_frames[-2:],
             "frames": [dict(entry) for entry in self.frames],

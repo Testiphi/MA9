@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .garage_profile import load_profile
-from .selection_strategy import load_strategy
+from .selection_strategy import load_strategy, load_personal_strategy
 
 
 @dataclass(frozen=True, slots=True)
@@ -18,10 +18,16 @@ class RuntimeConfig:
     rotation: dict[str, Any]
     tracks: dict[str, Any]
     selection_strategy: dict[str, Any] | None = None
+    personal_selection: dict[str, Any] | None = None
 
     @classmethod
-    def load(cls, project_root: str | Path) -> "RuntimeConfig":
+    def load(cls, project_root: str | Path, *, personal_strategy_path: Path | None = None,
+             personal_account_label: str | None = None,
+             personal_strategy_sha256: str | None = None) -> "RuntimeConfig":
         root = Path(project_root).resolve()
+        personal_args = (personal_strategy_path, personal_account_label, personal_strategy_sha256)
+        if any(value is not None for value in personal_args) and not all(value is not None for value in personal_args):
+            raise ValueError("personal offline strategy requires path, account and SHA together")
 
         def read(relative: str) -> dict[str, Any]:
             path = root / relative
@@ -42,12 +48,18 @@ class RuntimeConfig:
             raise ValueError("track source contains no tracks")
         strategy_path = root / "config/selection_strategy.json"
         strategy = None
-        if strategy_path.is_file():
+        personal = None
+        if personal_strategy_path is not None:
+            personal = load_personal_strategy(personal_strategy_path,
+                account_label=personal_account_label, expected_sha256=personal_strategy_sha256,
+                catalog=read("data/generated/vehicle_catalog.json"), rotation=rotation)
+            strategy = personal["strategy"]
+        elif strategy_path.is_file():
             catalog = read("data/generated/vehicle_catalog.json")
             garage_path = root / "config/garage.json"
             garage = load_profile(garage_path) if garage_path.is_file() else None
             strategy = load_strategy(strategy_path, catalog, rotation, garage)
-        return cls(root, profile, rotation, tracks, strategy)
+        return cls(root, profile, rotation, tracks, strategy, personal)
 
     def summary(self) -> dict[str, Any]:
         return {
@@ -56,7 +68,8 @@ class RuntimeConfig:
             "rotation_groups": len(self.rotation["groups"]),
             "vehicles": sum(len(group.get("vehicles", [])) for group in self.rotation["groups"]),
             "tracks": len(self.tracks["tracks"]),
-            "selection_source": "account" if self.selection_strategy is not None else "approved_rotation",
+            "selection_source": ("personal_offline" if self.personal_selection is not None else
+                                 "account" if self.selection_strategy is not None else "approved_rotation"),
             "current_priority_count": (len(self.selection_strategy["priorities"][self.profile["current_league"]])
                                        if self.selection_strategy is not None else None),
         }

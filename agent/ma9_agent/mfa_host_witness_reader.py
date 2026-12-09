@@ -113,16 +113,16 @@ __all__ = ["WitnessReader", "make_capture_request"]
 # NOT caller parameters, NOT read from JSON / GUI / env: changing an identity
 # requires editing this file, which is the reviewable act the contract wants.
 
-FRAMEWORK_SHA256 = "d4503d525561a7be46d7b2a5e64f3288f5b3ba7aaefaf36ab44f7ce4c04cffae"
-ADB_CONTROL_UNIT_SHA256 = "c452078257b121048c8f3ebd6c35c609e421e81438a29385058f4ebdab0cfe94"
-AGENT_SERVER_SHA256 = "6eaf82fcce4d23e048cd94372615cf02a3fc0739c0db80653467b3036effdc1a"
+FRAMEWORK_SHA256 = "600c5383aeb7e9e42a1aa13a3fa6f79bfeace786a515daa9461725538cfa42a8"
+ADB_CONTROL_UNIT_SHA256 = "9cfd07c645d09c43067298e0372814dbca4b1410432cab6e140ab5d5cbc2a158"
+AGENT_SERVER_SHA256 = "bb942283569cbc1e2b5c0fafac1125b3fdf1c9cc3a7ae698c1dd8cb88d381936"
 # v1.1: the two *host auxiliary* roles are pinned too (05AN-witness-protocol-v1.1
 # and 05AN-NP-delivery-triage §3).  They stay provenance-only evidence -- the
 # seam gate's ``libraries`` map keeps exactly its three signed roles and the
 # snapshot keeps its nine keys.
-UTILS_SHA256 = "f52c67116dbfb3449b1b2889e47ad19636faa0aaf29389464e0b4df1189731e5"
-AGENT_CLIENT_SHA256 = "785564d809e93247a49e444695541ea1e09e3b635346c9b9176d15be0c920766"
-FRAMEWORK_VERSION = "v5.13.0"
+UTILS_SHA256 = "a6aa9889cdf384d6fb33d562d2e3cc5c2330cbb89eeb800586933c49ab88771f"
+AGENT_CLIENT_SHA256 = "ef4276599f1972080f958308200b5cc541c1f6cc5932baba3013912b83c4d307"
+FRAMEWORK_VERSION = "v5.13.0+ma9-focus-atomic"
 MODULE_MACHINE = "AMD64"
 
 CONTROLLER_TYPE = "adb"
@@ -494,7 +494,10 @@ def _normalise_root(root):
 
 def _inside(root, path) -> bool:
     """Lexical containment check: ``path`` normalises to ``root`` or below."""
-    target = os.path.normpath(os.path.abspath(path))
+    # Use this platform's path identity: Windows ignores case; POSIX does not.
+    # commonpath still enforces complete directory components and drive/share.
+    root = os.path.normcase(os.path.normpath(root))
+    target = os.path.normcase(os.path.normpath(os.path.abspath(path)))
     if target == root:
         return True
     try:
@@ -654,6 +657,9 @@ class WitnessReader:
         self._sleep = sleep
         # (host_nonce, ctrl_id) pairs already handed out by this reader.
         self._consumed = set()
+        # Only parsing is reused. Every budget pass still reads current bytes;
+        # stat/mtime identity never substitutes for the current event contents.
+        self._budget_parse_cache = {}
 
     # -- public ------------------------------------------------------------ #
 
@@ -920,7 +926,7 @@ class WitnessReader:
     def _past(self, deadline) -> bool:
         return self._monotonic() >= deadline
 
-    def _read_json_file(self, path, deadline):
+    def _read_json_file(self, path, deadline, *, parse_cache=None):
         """Bounded read + strict parse.  Never follows a reparse point.
 
         Returns ``(status, payload, raw)`` with ``status`` in ``ok`` /
@@ -930,7 +936,14 @@ class WitnessReader:
         """
         if self._past(deadline):
             raise _DeadlineExceeded()
-        if os.path.islink(path) or not os.path.isfile(path):
+        try:
+            metadata = os.lstat(path)
+        except OSError:
+            return "missing", None, None
+        # One fresh non-following metadata query replaces islink + isfile.
+        # POSIX file-type bits are also provided by Windows os.lstat; regular
+        # files pass, while symlinks, junction directories and other types do not.
+        if metadata.st_mode & 0o170000 != 0o100000:
             return "missing", None, None
         try:
             with open(path, "rb") as handle:
@@ -941,6 +954,10 @@ class WitnessReader:
             raise _DeadlineExceeded()
         if len(raw) > MAX_JSON_BYTES:
             return "too_large", None, raw
+        if parse_cache is not None:
+            cached = parse_cache.get(path)
+            if cached is not None and cached[0] == raw:
+                return "ok", cached[1], raw
         try:
             text = raw.decode("utf-8")
         except UnicodeDecodeError:
@@ -953,6 +970,8 @@ class WitnessReader:
             return "invalid", None, raw
         if not isinstance(payload, Mapping):
             return "invalid", None, raw
+        if parse_cache is not None:
+            parse_cache[path] = (raw, payload)
         return "ok", payload, raw
 
     def _read_active_request(self, witness_dir, deadline):
@@ -1052,7 +1071,7 @@ class WitnessReader:
         # The witness directory is derived from the plugin's real path, so the
         # record must point at a plugin directly inside the controlled root.
         plugin_parent = os.path.normpath(os.path.dirname(os.path.normpath(payload["plugin_path"])))
-        if plugin_parent != self._root:
+        if os.path.normcase(plugin_parent) != os.path.normcase(self._root):
             return {"reason": R_INSTANCE_FIELD_INVALID, "provenance": provenance}
         if not _is_sha256(payload["plugin_sha256"]):
             return {"reason": R_INSTANCE_FIELD_INVALID, "provenance": provenance}
@@ -1340,7 +1359,8 @@ class WitnessReader:
         names.sort()
         matches = 0
         for name in names:
-            status, payload, _raw = self._read_json_file(os.path.join(instance_dir, name), deadline)
+            status, payload, _raw = self._read_json_file(
+                os.path.join(instance_dir, name), deadline, parse_cache=self._budget_parse_cache)
             if status != "ok" or payload.get("request_id") != expected["request_id"]:
                 continue
             matches += 1

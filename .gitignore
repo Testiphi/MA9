@@ -463,3 +463,12 @@ maafw*.log
 # public repository; offline parser tests use them only when present locally.
 captures/duel_account_kicked.png
 captures/duel_selection_live/
+captures/global_garage/
+
+# Local workstation recovery, scratch, and raw offline dataset archives
+.acl-recovery/
+.scratch-*/
+.workbuddy/
+MA9-datasets/
+MA9-evidence/
+registry_backup/

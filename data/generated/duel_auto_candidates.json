@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "source": "MutualExclusionAllocator/repo/gauntlet_data.json",
-  "source_sha256": "70bdd433c04d94fe8913aa09334e3e9896c6b9808a23daf58b3affb866cebf53",
+  "source": "ma9-gauntlet-strategy-data",
+  "source_sha256": "3bce324938a91ec0b6320d6e4f15d50aeb0b055de36026955a0afe9723b54414",
   "candidate_tier": "自动",
   "tracks": [
     {
@@ -1399,7 +1399,7 @@
     },
     {
       "big": "海港博物馆",
-      "small": "飞跃城市",
+      "small": "飞越城市",
       "zones": {
         "五区": [
           "car_d64a2fe90e3e24c7",
