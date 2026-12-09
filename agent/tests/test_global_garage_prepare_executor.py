@@ -68,7 +68,7 @@ def _resolve_root() -> Path | None:
 ROOT = _resolve_root()
 CAPTURES = (ROOT / "captures" / "global_garage") if ROOT else None
 REPLAY = (ROOT / REPLAY_RELATIVE) if ROOT else None
-HAVE_CAPTURES = bool(CAPTURES and CAPTURES.is_dir())
+HAVE_CAPTURES = bool(CAPTURES and CAPTURES.is_dir() and any(CAPTURES.glob("*.png")))
 HAVE_REPLAY = bool(REPLAY and REPLAY.is_file())
 
 SID = "sess-exec"

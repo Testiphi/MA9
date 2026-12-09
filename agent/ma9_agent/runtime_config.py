@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .garage_profile import load_profile
+from .race_strategy_schema import RaceStrategyCatalog, load_race_strategies
 from .selection_strategy import load_strategy, load_personal_strategy
 
 
@@ -73,3 +74,17 @@ class RuntimeConfig:
             "current_priority_count": (len(self.selection_strategy["priorities"][self.profile["current_league"]])
                                        if self.selection_strategy is not None else None),
         }
+
+    def load_race_strategies(self, source: str | Path | None = None) -> RaceStrategyCatalog:
+        """Load optional v2/v1 race strategies from an explicit path or default project locations."""
+        if source is not None:
+            return load_race_strategies(source)
+        for rel in (
+            "data/generated/gauntlet_strategies_v2.json",
+            "config/race_strategies",
+            "config/gauntlet_strategies_v2.json",
+        ):
+            candidate = self.project_root / rel
+            if candidate.exists():
+                return load_race_strategies(candidate)
+        return RaceStrategyCatalog()

@@ -76,7 +76,7 @@ def _captures_dir() -> Path:
 
 CAPTURES = _captures_dir()
 SID = "sess-obs"
-HAVE_CAPTURES = CAPTURES.is_dir()
+HAVE_CAPTURES = bool(CAPTURES.is_dir() and any(CAPTURES.glob("*.png")))
 
 
 def imread_unicode(path: Path) -> np.ndarray:
