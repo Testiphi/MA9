@@ -232,6 +232,7 @@ SHARED_DATA_FILES = (
     "data/generated/champion_rotation.json",
     "data/generated/duel_auto_candidates.json",
     "data/generated/duel_mea_strategy.json",
+    "data/generated/gauntlet_strategies_v2.json",
     "data/generated/td_progress_digits.npz",
     "data/sources/multiplayer_tracks.json",
 )
