@@ -233,6 +233,8 @@ SHARED_DATA_FILES = (
     "data/generated/duel_auto_candidates.json",
     "data/generated/duel_mea_strategy.json",
     "data/generated/gauntlet_strategies_v2.json",
+    "data/generated/multiplayer_strategies_v2.json",
+    "data/generated/all_261_strategies_v2.json",
     "data/generated/td_progress_digits.npz",
     "data/sources/multiplayer_tracks.json",
 )
@@ -933,6 +935,14 @@ def main(argv=None) -> int:
         "ma9_agent.currency_guard",
         "--hidden-import",
         "ma9_agent.common_popups",
+        "--hidden-import",
+        "ma9_agent.gauntlet_daily_fsm",
+        "--hidden-import",
+        "ma9_agent.gauntlet_runtime_hooks",
+        "--hidden-import",
+        "ma9_agent.track_recognizer",
+        "--hidden-import",
+        "ma9_agent.mp_runtime",
     ]
     for file in sorted((shadow / "maa").rglob("*")):
         if not file.is_file():

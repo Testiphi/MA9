@@ -40,5 +40,41 @@
             }
         ],
         "action": "DoNothing"
+    },
+    "多人_新闭环_试跑1局_不开局": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "ma9_mp_loop_run",
+        "custom_action_param": {
+            "max_rounds": 1,
+            "allow_start_race": false,
+            "strategy_source": "all_261",
+            "allowed_statuses": ["scouted", "verified_live"]
+        },
+        "timeout": 180000
+    },
+    "多人_新闭环_实机1局": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "ma9_mp_loop_run",
+        "custom_action_param": {
+            "max_rounds": 1,
+            "allow_start_race": true,
+            "strategy_source": "all_261",
+            "allowed_statuses": ["scouted", "verified_live"]
+        },
+        "timeout": 300000
+    },
+    "多人_新闭环_实机3局": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "ma9_mp_loop_run",
+        "custom_action_param": {
+            "max_rounds": 3,
+            "allow_start_race": true,
+            "strategy_source": "all_261",
+            "allowed_statuses": ["scouted", "verified_live"]
+        },
+        "timeout": 900000
     }
 }

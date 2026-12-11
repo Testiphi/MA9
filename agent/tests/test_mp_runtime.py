@@ -1,0 +1,374 @@
+"""Offline unit tests for all-9-league Multiplayer status reading and smart car selection."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import sys
+import unittest
+
+import cv2
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from ma9_agent.models import League
+from ma9_agent.runtime_config import RuntimeConfig
+from ma9_agent.mp_runtime import (
+    MP_DETAIL_PLAY_BTN_ROI_720P,
+    MP_DETAIL_TD_OFF_ROI_720P,
+    MP_DETAIL_TD_ON_ROI_720P,
+    MP_OWNED_TOGGLE_ROI_720P,
+    MPCardVisual,
+    filter_cards_left_of_divider,
+    find_league_dividers,
+    infer_league_from_rating,
+    is_blueprint_modal_open,
+    is_owned_filter_enabled_visual,
+    parse_league_from_text,
+    read_mp_detail_status,
+    read_mp_lobby_status,
+    run_mp_repeatable_loop,
+    scan_mp_viewport,
+    select_mp_car_smart,
+)
+from ma9_agent.vehicle_screen import LEAGUE_CENTERS
+
+
+ROOT = Path(__file__).resolve().parents[2]
+CAPTURES = ROOT / "captures"
+
+
+def _read_img(path: Path) -> np.ndarray:
+    return cv2.imdecode(np.fromfile(str(path), dtype=np.uint8), cv2.IMREAD_COLOR)
+
+
+def _make_detail_frame(*, play_lit: bool = True, td_on: bool = True) -> np.ndarray:
+    frame = np.full((720, 1280, 3), (40, 20, 15), dtype=np.uint8)
+    if play_lit:
+        x, y, w, h = MP_DETAIL_PLAY_BTN_ROI_720P
+        frame[y : y + h, x : x + w] = (18, 250, 195)  # lime green BGR
+    if td_on:
+        x, y, w, h = MP_DETAIL_TD_ON_ROI_720P
+        frame[y : y + h, x : x + w] = (18, 250, 195)
+    else:
+        x, y, w, h = MP_DETAIL_TD_OFF_ROI_720P
+        frame[y : y + h, x : x + w] = (18, 250, 195)
+    return frame
+
+
+def _make_list_frame(league: League, *, owned_on: bool = True, with_card: bool = True, has_oil: bool = True) -> np.ndarray:
+    frame = np.full((720, 1280, 3), (45, 20, 10), dtype=np.uint8)
+    # Selected league pink underline at y=132
+    lx = LEAGUE_CENTERS[int(league)]
+    frame[130:135, lx - 15 : lx + 16] = (100, 18, 251)
+    # Owned toggle tile
+    ox, oy, ow, oh = MP_OWNED_TOGGLE_ROI_720P
+    frame[oy : oy + oh, ox : ox + ow] = (45, 20, 10) if owned_on else (245, 245, 245)
+    if with_card:
+        # One full card at (410, 195, 454, 227)
+        x, y, w, h = 410, 195, 454, 227
+        frame[y : y + h, x : x + w] = (32, 171, 233)  # gold-maxed card BGR
+        if has_oil:
+            frame[y + 185 : y + 215, x + 10 : x + 85] = (18, 250, 195)
+        else:
+            frame[y + 185 : y + 215, x + 10 : x + 85] = (60, 40, 180)
+    return frame
+
+
+class _FakeJob:
+    succeeded = True
+
+    def wait(self) -> "_FakeJob":
+        return self
+
+
+class _FakeController:
+    def __init__(self, on_action=None) -> None:
+        self.actions: list[tuple] = []
+        self._on_action = on_action
+
+    def post_click(self, x: int, y: int) -> _FakeJob:
+        self.actions.append(("click", x, y))
+        if self._on_action:
+            self._on_action("click", x, y)
+        return _FakeJob()
+
+    def post_swipe(self, x1: int, y1: int, x2: int, y2: int, dur: int) -> _FakeJob:
+        self.actions.append(("swipe", x1, y1, x2, y2, dur))
+        if self._on_action:
+            self._on_action("swipe", x1, y1, x2, y2)
+        return _FakeJob()
+
+
+class _FakeContext:
+    def __init__(self, controller: _FakeController) -> None:
+        self.tasker = type("Tasker", (), {"controller": controller})()
+
+
+class MPRuntimeTest(unittest.TestCase):
+    def test_all_nine_leagues_text_and_rating_parsers(self) -> None:
+        cases = (
+            ("青铜联赛", League.BRONZE),
+            ("SILVER", League.SILVER),
+            ("黄金", League.GOLD),
+            ("铂金", League.PLATINUM),
+            ("翡翠", League.EMERALD),
+            ("EMERALD", League.EMERALD),
+            ("钻石", League.DIAMOND),
+            ("精英", League.ELITE),
+            ("宗师", League.MASTER),
+            ("GRANDMASTER", League.MASTER),
+            ("传奇", League.LEGEND),
+        )
+        for text, expected in cases:
+            with self.subTest(text=text):
+                self.assertEqual(parse_league_from_text(text), expected)
+
+        self.assertEqual(infer_league_from_rating(1504), League.EMERALD)
+        self.assertEqual(infer_league_from_rating(1350), League.PLATINUM)
+        self.assertEqual(infer_league_from_rating(2450), League.LEGEND)
+        self.assertIsNone(infer_league_from_rating(100))
+
+    def test_read_mp_lobby_status_emerald(self) -> None:
+        ocr = [
+            {"text": "经典系列赛", "confidence": 0.99, "box": [70, 120, 200, 40]},
+            {"text": "翡翠", "confidence": 0.95, "box": [72, 305, 45, 25]},
+            {"text": "1,504", "confidence": 0.99, "box": [125, 290, 95, 38]},
+            {"text": "我的评级分", "confidence": 0.99, "box": [125, 330, 110, 22]},
+            {"text": "13,222", "confidence": 0.99, "box": [80, 555, 110, 35]},
+            {"text": "247", "confidence": 0.99, "box": [315, 555, 70, 35]},
+            {"text": "排行榜", "confidence": 0.99, "box": [140, 635, 90, 30]},
+            {"text": "里程碑", "confidence": 0.99, "box": [370, 635, 90, 30]},
+            {"text": "奖励", "confidence": 0.99, "box": [600, 635, 80, 30]},
+        ]
+        st = read_mp_lobby_status(ocr)
+        self.assertTrue(st.on_intro_screen)
+        self.assertEqual(st.league, League.EMERALD)
+        self.assertEqual(st.rating, 1504)
+        self.assertEqual(st.rank_position, 13222)
+        self.assertEqual(st.milestone_score, 247)
+
+    def test_read_mp_detail_status_playable_td_and_star_up_guard(self) -> None:
+        # 1. Playable with TD ON and 4/4 fuel
+        d1 = read_mp_detail_status(
+            _make_detail_frame(play_lit=True, td_on=True),
+            [
+                {"text": "4/4", "confidence": 0.99, "box": [510, 650, 60, 28]},
+                {"text": "开始", "confidence": 0.99, "box": [1080, 640, 60, 30]},
+            ],
+        )
+        self.assertTrue(d1.playable)
+        self.assertTrue(d1.touchdrive_on)
+        self.assertEqual((d1.fuel_cur, d1.fuel_max), (4, 4))
+        self.assertFalse(d1.blocked_by_star_up_or_unlock)
+
+        # 2. Star-Up / Unlock button MUST be blocked even when green button is lit!
+        d2 = read_mp_detail_status(
+            _make_detail_frame(play_lit=True, td_on=True),
+            [
+                {"text": "4/4", "confidence": 0.99, "box": [510, 650, 60, 28]},
+                {"text": "升星", "confidence": 0.99, "box": [1080, 640, 60, 30]},
+            ],
+        )
+        self.assertFalse(d2.playable)
+        self.assertTrue(d2.blocked_by_star_up_or_unlock)
+
+        # 3. 0/4 fuel is not playable
+        d3 = read_mp_detail_status(
+            _make_detail_frame(play_lit=True, td_on=False),
+            [
+                {"text": "0/4", "confidence": 0.99, "box": [510, 650, 60, 28]},
+                {"text": "开始", "confidence": 0.99, "box": [1080, 640, 60, 30]},
+            ],
+        )
+        self.assertFalse(d3.playable)
+        self.assertFalse(d3.touchdrive_on)
+
+        # 4. Mid-fade "开始" button over blue 3D garage background must NOT be falsely blocked
+        mid_fade = _make_detail_frame(play_lit=False, td_on=True)
+        mid_fade[622:678, 1000:1210] = (230, 120, 20)  # vivid blue garage behind fading button
+        d4 = read_mp_detail_status(
+            mid_fade,
+            [
+                {"text": "3/4", "confidence": 0.99, "box": [510, 650, 60, 28]},
+                {"text": "开始", "confidence": 0.99, "box": [1080, 640, 60, 30]},
+            ],
+        )
+        self.assertFalse(d4.blocked_by_star_up_or_unlock)
+        self.assertFalse(d4.playable)  # waits for lime button to finish lighting up
+
+        # 5. Non-PLAY price / dense blue-token button MUST still be hard-blocked
+        d5_price = read_mp_detail_status(
+            _make_detail_frame(play_lit=False, td_on=True),
+            [
+                {"text": "0/4", "confidence": 0.99, "box": [510, 650, 60, 28]},
+                {"text": "10", "confidence": 0.99, "box": [1080, 640, 60, 30]},
+            ],
+        )
+        self.assertTrue(d5_price.blocked_by_star_up_or_unlock)
+        self.assertEqual(d5_price.blocked_reason, "currency_guard:price_on_play_button")
+
+        d5_blue = read_mp_detail_status(mid_fade, [])
+        self.assertTrue(d5_blue.blocked_by_star_up_or_unlock)
+        self.assertEqual(d5_blue.blocked_reason, "currency_guard:blue_token_on_play_button")
+
+    def test_viewport_scanner_owned_toggle_and_divider_filter(self) -> None:
+        f_on = _make_list_frame(League.EMERALD, owned_on=True, with_card=True, has_oil=True)
+        self.assertTrue(is_owned_filter_enabled_visual(f_on, bgr=True))
+        f_off = _make_list_frame(League.EMERALD, owned_on=False, with_card=True, has_oil=False)
+        self.assertFalse(is_owned_filter_enabled_visual(f_off, bgr=True))
+
+        vp = scan_mp_viewport(
+            f_on,
+            ocr_words=[{"text": "4,375", "confidence": 0.98, "box": [430, 235, 80, 25]}],
+            bgr=True,
+        )
+        self.assertEqual(vp["selected_league"], "翡翠")
+        self.assertEqual(len(vp["cards"]), 1)
+        c = vp["cards"][0]
+        self.assertEqual(c.fuel_status, "HAS_OIL")
+        self.assertTrue(c.gold_max)
+        self.assertEqual(c.rating, 4375)
+
+        # Divider filtering excludes cards to the right of a league divider
+        c_left = MPCardVisual(0, (100, 195, 450, 227), True, "HAS_OIL", 1000, True, False, 6, 6, 4375, (235, 320))
+        c_right = MPCardVisual(0, (700, 195, 450, 227), True, "HAS_OIL", 1000, True, False, 6, 6, 4500, (835, 320))
+        kept = filter_cards_left_of_divider([c_left, c_right], [600])
+        self.assertEqual(len(kept), 1)
+        self.assertEqual(kept[0].rating, 4375)
+
+    def test_smart_selector_skips_star_up_enables_td_and_never_starts_race(self) -> None:
+        state = {"screen": "list", "td_on": False, "clicks": 0}
+
+        def on_action(kind, *args):
+            if kind == "click":
+                x, y = args
+                if y == 106:  # league tab click
+                    state["screen"] = "list"
+                elif (x, y) == (854, 668):  # TD ON toggle
+                    state["td_on"] = True
+                elif (x, y) == (40, 30):  # back to list
+                    state["screen"] = "list"
+                elif y >= 195:  # tapped a car card
+                    state["clicks"] += 1
+                    state["screen"] = "detail"
+            elif kind == "swipe":
+                state["screen"] = "list"
+
+        ctrl = _FakeController(on_action=on_action)
+        ctx = _FakeContext(ctrl)
+
+        def fake_cap(_ctx):
+            if state["screen"] == "detail":
+                return _make_detail_frame(play_lit=True, td_on=state["td_on"])
+            return _make_list_frame(League.EMERALD, owned_on=True, with_card=True, has_oil=True)
+
+        def fake_ocr(_ctx, _frame, _roi):
+            if state["screen"] == "detail":
+                # First opened car is blocked by Star-Up; second is playable!
+                btn = "升星" if state["clicks"] == 1 else "开始"
+                return [
+                    {"text": "4/4", "confidence": 0.99, "box": [510, 650, 60, 28]},
+                    {"text": btn, "confidence": 0.99, "box": [1080, 640, 60, 30]},
+                ]
+            return [{"text": "4,375", "confidence": 0.98, "box": [430, 235, 80, 25]}]
+
+        res = select_mp_car_smart(
+            ctx,
+            League.EMERALD,
+            ensure_owned_filter=True,
+            auto_enable_td=True,
+            max_pages_per_league=3,
+            capture_fn=fake_cap,
+            ocr_fn=fake_ocr,
+            sleep=lambda _s: None,
+        )
+        self.assertEqual(res["status"], "selected_ready")
+        self.assertFalse(res["starts_race"])
+        self.assertEqual(res["star_up_skips"], 1)
+        self.assertTrue(res["detail"]["touchdrive_on"])
+        # Confirm Start Race button was NEVER clicked
+        self.assertFalse(any(a[0] == "click" and a[1] >= 980 and a[2] >= 615 for a in ctrl.actions))
+
+    def test_real_detail_captures_td_and_fuel(self) -> None:
+        td_on_img = CAPTURES / "多人游戏_车辆详情_Ferrari J50_可开始_TouchDrive开.png"
+        td_off_img = CAPTURES / "多人游戏_车辆详情_Ferrari J50_可开始_TouchDrive关.png"
+        if td_on_img.is_file():
+            d = read_mp_detail_status(_read_img(td_on_img), bgr=True)
+            self.assertTrue(d.play_button_lit)
+            self.assertTrue(d.touchdrive_on)
+        if td_off_img.is_file():
+            d = read_mp_detail_status(_read_img(td_off_img), bgr=True)
+            self.assertTrue(d.play_button_lit)
+            self.assertFalse(d.touchdrive_on)
+
+    def test_blueprint_modal_detector(self) -> None:
+        # Synthetic blueprint modal: no league underline + pink top-right close X
+        modal = np.full((720, 1280, 3), (50, 25, 10), dtype=np.uint8)
+        modal[50:115, 1145:1210] = (90, 20, 235)  # pink triangle BGR
+        modal[70:95, 1170:1185] = (255, 255, 255)  # white X strokes
+        self.assertTrue(is_blueprint_modal_open(modal, bgr=True))
+        # Real car list with league underline is never misclassified as blueprint modal
+        self.assertFalse(is_blueprint_modal_open(_make_list_frame(League.EMERALD), bgr=True))
+
+    def test_runtime_config_named_strategy_shortcuts_and_mp_loop_dry_run(self) -> None:
+        cfg = RuntimeConfig.load(ROOT)
+        self.assertEqual(cfg.load_race_strategies("gauntlet").total_tracks, 83)
+        self.assertEqual(cfg.load_race_strategies("multiplayer").total_tracks, 178)
+        cat_all = cfg.load_race_strategies("all_261")
+        self.assertEqual(cat_all.total_tracks, 261)
+
+        # Dry-run loop reads Emerald intro -> enters car list -> selects car -> stops without starting race
+        state = {"screen": "intro"}
+
+        def on_action(kind, *args):
+            if kind == "click":
+                x, y = args
+                if state["screen"] == "intro" and (x, y) == (1110, 650):
+                    state["screen"] = "list"
+                elif state["screen"] == "list" and y >= 195:
+                    state["screen"] = "detail"
+
+        ctrl = _FakeController(on_action=on_action)
+        ctx = _FakeContext(ctrl)
+
+        def fake_cap(_ctx):
+            if state["screen"] == "detail":
+                return _make_detail_frame(play_lit=True, td_on=True)
+            if state["screen"] == "list":
+                return _make_list_frame(League.EMERALD, owned_on=True, with_card=True, has_oil=True)
+            return np.zeros((720, 1280, 3), dtype=np.uint8)
+
+        def fake_ocr(_ctx, _frame, _roi):
+            if state["screen"] == "intro":
+                return [
+                    {"text": "翡翠", "confidence": 0.96, "box": [72, 305, 45, 25]},
+                    {"text": "1,504", "confidence": 0.99, "box": [125, 290, 95, 38]},
+                    {"text": "排行榜", "confidence": 0.99, "box": [140, 635, 90, 30]},
+                    {"text": "里程碑", "confidence": 0.99, "box": [370, 635, 90, 30]},
+                ]
+            if state["screen"] == "detail":
+                return [
+                    {"text": "4/4", "confidence": 0.99, "box": [510, 650, 60, 28]},
+                    {"text": "开始", "confidence": 0.99, "box": [1080, 640, 60, 30]},
+                ]
+            return [{"text": "4,432", "confidence": 0.98, "box": [430, 235, 80, 25]}]
+
+        res = run_mp_repeatable_loop(
+            ctx,
+            ROOT,
+            cat_all,
+            max_rounds=1,
+            allow_start_race=False,
+            capture_fn=fake_cap,
+            ocr_fn=fake_ocr,
+            sleep=lambda _s: None,
+        )
+        self.assertEqual(res["status"], "dry_run_ready")
+        self.assertFalse(res["starts_race"])
+        self.assertEqual(res["rounds"][0]["league"], "翡翠")
+        self.assertEqual(res["rounds"][0]["selection"]["card"]["rating"], 4432)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -552,24 +552,68 @@ class TDRaceRunAction(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         from ma9_agent.td_hud_reader import TDHudReader, resolve_progress_template_path
         from ma9_agent.td_race_adapter import resolve_track_strategy_from_params, run_td_strategy_race
+        from ma9_agent.track_recognizer import (
+            TrackRecognizer,
+            load_multiplayer_extra_tracks,
+            recognize_mp_track_before_race,
+            record_unmatched_mp_track,
+        )
 
         root = find_project_root()
         params = json.loads(argv.custom_action_param or "{}")
         if not isinstance(params, dict):
             params = {}
+        recognized_track: dict[str, Any] | None = None
         try:
             config = RuntimeConfig.load(root)
+            auto_detect = bool(params.get("auto_detect_track", False))
             source = params.get("strategy_source")
+            if source is None and (auto_detect or bool(params.get("multiplayer_mode", False))):
+                source = "all_261"
             catalog = config.load_race_strategies(source)
-            strategy_doc = resolve_track_strategy_from_params(catalog, params)
             wait_for_icons = bool(params.get("wait_for_icons", False))
+            enable_aerial_guard = bool(params.get("enable_aerial_guard", True))
+            smart_drive_fallback = bool(params.get("smart_drive_fallback", True))
+
+            if (
+                auto_detect
+                and not params.get("city")
+                and not params.get("track")
+                and not params.get("strategy_doc")
+            ):
+                extra = load_multiplayer_extra_tracks(root / "data/sources/multiplayer_tracks.json")
+                recognizer = TrackRecognizer(catalog, extra_tracks=extra)
+                rec = recognize_mp_track_before_race(
+                    context,
+                    recognizer,
+                    timeout_s=float(params.get("track_detect_timeout_s", 18.0)),
+                )
+                recognized_track = rec.to_dict()
+                allowed_raw = params.get("allowed_statuses")
+                allowed = tuple(allowed_raw) if allowed_raw is not None else ("scouted", "verified_live")
+                if rec.matched and rec.city and rec.track:
+                    strategy_doc = catalog.get(rec.city, rec.track, allowed_statuses=allowed)
+                else:
+                    strategy_doc = None
+                if strategy_doc is None and (rec.city or rec.raw_text):
+                    record_unmatched_mp_track(root / "debug/mp_unmatched_tracks.jsonl", rec)
+            else:
+                strategy_doc = resolve_track_strategy_from_params(catalog, params)
+
             tpl_path = resolve_progress_template_path(root)
-            hud_reader = TDHudReader(tpl_path, detect_icons=wait_for_icons)
+            hud_reader = TDHudReader(
+                tpl_path,
+                detect_icons=wait_for_icons or enable_aerial_guard or smart_drive_fallback,
+                detect_minimap=smart_drive_fallback,
+            )
             summary = run_td_strategy_race(
                 context,
                 strategy_doc,
                 hud_reader=hud_reader,
                 wait_for_icons=wait_for_icons,
+                enable_aerial_guard=enable_aerial_guard,
+                smart_drive_fallback=smart_drive_fallback,
+                progress_stall_fallback_s=float(params.get("progress_stall_fallback_s", 9.0)),
                 max_duration_s=float(params.get("max_duration_s", 150.0)),
                 start_timeout_s=float(params.get("start_timeout_s", 25.0)),
                 post_race_missing_s=float(params.get("post_race_missing_s", 2.5)),
@@ -581,10 +625,10 @@ class TDRaceRunAction(CustomAction):
             )
             return False
 
-        print(
-            json.dumps({"event": "ma9_td_race_run", **summary.to_dict()}, ensure_ascii=False),
-            flush=True,
-        )
+        payload = {"event": "ma9_td_race_run", **summary.to_dict()}
+        if recognized_track is not None:
+            payload["recognized_track"] = recognized_track
+        print(json.dumps(payload, ensure_ascii=False), flush=True)
         return summary.status == "finished_race"
 
 
@@ -649,3 +693,318 @@ class PopupDismissSafeAction(CustomAction):
         destination.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         print(json.dumps(report, ensure_ascii=False), flush=True)
         return (not outcome.aborted) and (outcome.handoff_kind is None)
+
+
+@AgentServer.custom_action("ma9_gauntlet_daily_diagnose")
+class GauntletDailyDiagnoseAction(CustomAction):
+    """Read-only Gauntlet daily screen classification & next-step advice without input."""
+
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        from ma9_agent.gauntlet_daily_fsm import (
+            GauntletDailyMode,
+            GauntletDailyPolicy,
+            GauntletDailyStateMachine,
+            GauntletScreenState,
+            observe_gauntlet_screen,
+        )
+
+        root = find_project_root()
+        params = json.loads(argv.custom_action_param or "{}")
+        if not isinstance(params, dict):
+            params = {}
+        config = RuntimeConfig.load(root)
+        strategy_data = json.loads((root / "data/generated/duel_mea_strategy.json").read_text(encoding="utf-8"))
+        catalog = config.load_race_strategies(params.get("strategy_source"))
+        frame = frame_of(context)
+        words = ocr_roi(context, frame, (0, 0, 1280, 720))
+        obs = observe_gauntlet_screen(words, frame=frame, strategy_data=strategy_data, bgr=True)
+        mode_raw = str(params.get("mode", GauntletDailyMode.OBSERVE_ONLY.value))
+        policy = GauntletDailyPolicy(
+            mode=GauntletDailyMode(mode_raw),
+            allow_coin_refresh=bool(params.get("allow_coin_refresh", False)),
+            allow_start_race=False,
+            allow_submit_qualification=False,
+        )
+        fsm = GauntletDailyStateMachine(policy, strategy_catalog=catalog)
+        decision = fsm.decide(obs, frame=frame, bgr=True)
+        report = {
+            "event": "ma9_gauntlet_daily_diagnose",
+            "read_only": True,
+            "starts_race": False,
+            "observation": obs.to_dict(),
+            "decision": decision.to_dict(),
+        }
+        destination = root / "debug/gauntlet_daily_diagnose.json"
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        print(json.dumps(report, ensure_ascii=False), flush=True)
+        return obs.screen is not GauntletScreenState.UNKNOWN
+
+
+@AgentServer.custom_action("ma9_gauntlet_daily_run")
+class GauntletDailyRunAction(CustomAction):
+    """Run the bounded Gauntlet daily state machine (defaults to observe_only & no race start)."""
+
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        from ma9_agent.gauntlet_daily_fsm import (
+            GauntletDailyMode,
+            GauntletDailyPolicy,
+            run_gauntlet_daily_loop,
+        )
+        from ma9_agent.gauntlet_runtime_hooks import build_default_gauntlet_hooks
+
+        root = find_project_root()
+        params = json.loads(argv.custom_action_param or "{}")
+        if not isinstance(params, dict):
+            params = {}
+        config = RuntimeConfig.load(root)
+        strategy_data = json.loads((root / "data/generated/duel_mea_strategy.json").read_text(encoding="utf-8"))
+        catalog = config.load_race_strategies(params.get("strategy_source"))
+        allowed_statuses = params.get("allowed_strategy_statuses")
+        allowed_tuple = tuple(allowed_statuses) if allowed_statuses is not None else ("verified_live",)
+        mode = GauntletDailyMode(str(params.get("mode", GauntletDailyMode.OBSERVE_ONLY.value)))
+        policy = GauntletDailyPolicy(
+            mode=mode,
+            target_gloves=int(params.get("target_gloves", 22)),
+            prefer_revenge=bool(params.get("prefer_revenge", True)),
+            prefer_sandbagger=bool(params.get("prefer_sandbagger", True)),
+            allow_coin_refresh=bool(params.get("allow_coin_refresh", False)),
+            max_coin_refresh_cost=int(params.get("max_coin_refresh_cost", 200_000)),
+            daily_coin_refresh_limit=int(params.get("daily_coin_refresh_limit", 5)),
+            control_score_after_3_wins=bool(params.get("control_score_after_3_wins", False)),
+            allow_start_race=bool(params.get("allow_start_race", False)),
+            allow_submit_qualification=bool(params.get("allow_submit_qualification", False)),
+            snipe_submit_now=bool(params.get("snipe_submit_now", False)),
+            submit_improved_defense=bool(params.get("submit_improved_defense", False)),
+            allow_strategy_statuses=allowed_tuple,
+            max_steps=int(params.get("max_steps", 40)),
+        )
+        bind_hooks = bool(params.get("bind_runtime_hooks", mode is not GauntletDailyMode.OBSERVE_ONLY))
+        hooks = (
+            build_default_gauntlet_hooks(
+                root,
+                strategy_data=strategy_data,
+                strategy_catalog=catalog,
+                vehicle_class=str(params.get("defense_class", "D")),
+                zone_default=str(params.get("zone", "五区")),
+                allow_auto_select_fallback=bool(params.get("allow_auto_select_fallback", False)),
+                allowed_strategy_statuses=allowed_tuple,
+                wait_for_icons=bool(params.get("wait_for_icons", False)),
+                enable_aerial_guard=bool(params.get("enable_aerial_guard", True)),
+                smart_drive_fallback=bool(params.get("smart_drive_fallback", True)),
+            )
+            if bind_hooks
+            else None
+        )
+        summary = run_gauntlet_daily_loop(
+            context,
+            policy,
+            strategy_data=strategy_data,
+            strategy_catalog=catalog,
+            defense_setup_hook=hooks["defense_setup_hook"] if hooks else None,
+            attack_lineup_hook=hooks["attack_lineup_hook"] if hooks else None,
+            race_runner_hook=hooks["race_runner_hook"] if hooks else None,
+        )
+        report = {
+            "event": "ma9_gauntlet_daily_run",
+            "hooks_bound": hooks is not None,
+            **summary.to_dict(),
+        }
+        if hooks is not None:
+            report["attack_hook"] = hooks["attack_state"].to_dict()
+            report["race_summaries"] = list(hooks["race_state"].summaries)
+        destination = root / "debug/gauntlet_daily_run.json"
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        print(json.dumps(report, ensure_ascii=False), flush=True)
+        return summary.status in {
+            "stop_daily_done",
+            "stop_no_tickets",
+            "stop_hold_qualified",
+            "stop_dry_run_ready",
+        }
+
+
+@AgentServer.custom_action("ma9_mp_track_recognize")
+class MPTrackRecognizeAction(CustomAction):
+    """Read-only Multiplayer pre-race track banner recognition without game input."""
+
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        from ma9_agent.track_recognizer import (
+            MP_BANNER_FULL_ROI_720P,
+            MP_SEARCH_STATUS_ROI_720P,
+            TrackRecognizer,
+            detect_mp_match_phase,
+            detect_mp_track_from_ocr,
+            is_mp_track_banner_lit,
+            load_multiplayer_extra_tracks,
+            recognize_mp_track_before_race,
+        )
+
+        root = find_project_root()
+        params = json.loads(argv.custom_action_param or "{}")
+        if not isinstance(params, dict):
+            params = {}
+        config = RuntimeConfig.load(root)
+        catalog = config.load_race_strategies(params.get("strategy_source") or "all_261")
+        extra = load_multiplayer_extra_tracks(root / "data/sources/multiplayer_tracks.json")
+        recognizer = TrackRecognizer(catalog, extra_tracks=extra)
+
+        poll_timeout = float(params.get("poll_timeout_s", 0.0))
+        if poll_timeout > 0:
+            result = recognize_mp_track_before_race(
+                context,
+                recognizer,
+                timeout_s=poll_timeout,
+                poll_interval_s=float(params.get("poll_interval_s", 0.3)),
+            )
+            phase = "track_banner_ready" if result.matched else result.method
+        else:
+            frame = frame_of(context)
+            lit = is_mp_track_banner_lit(frame, bgr=True)
+            banner_words = ocr_roi(context, frame, MP_BANNER_FULL_ROI_720P)
+            status_words = () if lit else ocr_roi(context, frame, MP_SEARCH_STATUS_ROI_720P)
+            phase = detect_mp_match_phase([*banner_words, *status_words], frame=frame, bgr=True)
+            result = detect_mp_track_from_ocr(banner_words, recognizer, frame=frame, bgr=True)
+
+        report = {
+            "event": "ma9_mp_track_recognize",
+            "read_only": True,
+            "phase": phase,
+            "recognition": result.to_dict(),
+        }
+        destination = root / "debug/mp_track_recognize_live.json"
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        print(json.dumps(report, ensure_ascii=False), flush=True)
+        return result.matched
+
+
+@AgentServer.custom_action("ma9_mp_status_diagnose")
+class MPStatusDiagnoseAction(CustomAction):
+    """Read-only Multiplayer status inspector across all 9 leagues (intro, car list, detail)."""
+
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        from ma9_agent.mp_runtime import (
+            is_owned_filter_enabled_visual,
+            read_mp_detail_status,
+            read_mp_lobby_status,
+            scan_mp_viewport,
+        )
+
+        root = find_project_root()
+        frame = frame_of(context)
+        words = ocr_roi(context, frame, (0, 0, 1280, 720))
+        lobby = read_mp_lobby_status(words)
+        vp = scan_mp_viewport(frame, ocr_words=words, bgr=True)
+        detail = read_mp_detail_status(frame, words, bgr=True)
+        owned_on = is_owned_filter_enabled_visual(frame, bgr=True)
+
+        if lobby.on_intro_screen:
+            screen_kind = "classic_intro"
+        elif vp["selected_league_enum"] is not None:
+            screen_kind = "car_list"
+        elif detail.play_button_lit or detail.fuel_cur is not None or detail.touchdrive_on is not None:
+            screen_kind = "car_detail"
+        else:
+            screen_kind = "unknown"
+
+        report = {
+            "event": "ma9_mp_status_diagnose",
+            "read_only": True,
+            "starts_race": False,
+            "screen_kind": screen_kind,
+            "lobby": lobby.to_dict(),
+            "viewport": {
+                "selected_league": vp["selected_league"],
+                "owned_filter_enabled": owned_on,
+                "dividers": vp["dividers"],
+                "card_count": len(vp["cards"]),
+                "cards": [c.to_dict() for c in vp["cards"]],
+            },
+            "detail": detail.to_dict(),
+        }
+        destination = root / "debug/mp_status_diagnose_live.json"
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        print(json.dumps(report, ensure_ascii=False), flush=True)
+        return screen_kind != "unknown"
+
+
+@AgentServer.custom_action("ma9_mp_smart_select")
+class MPSmartSelectAction(CustomAction):
+    """Smart all-9-league Multiplayer car selector (stops at verified detail screen, never starts race)."""
+
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        from ma9_agent.models import League
+        from ma9_agent.mp_runtime import select_mp_car_smart
+        from ma9_agent.vehicle_screen import selected_league
+
+        root = find_project_root()
+        params = json.loads(argv.custom_action_param or "{}")
+        if not isinstance(params, dict):
+            params = {}
+        league_param = params.get("player_league")
+        if league_param:
+            player_league = League.from_label(str(league_param))
+        else:
+            detected = selected_league(frame_of(context))
+            player_league = detected if detected is not None else League.BRONZE
+
+        result = select_mp_car_smart(
+            context,
+            player_league,
+            ensure_owned_filter=bool(params.get("ensure_owned_filter", True)),
+            auto_enable_td=bool(params.get("auto_enable_td", True)),
+            require_verified_fuel=bool(params.get("require_verified_fuel", False)),
+            max_pages_per_league=int(params.get("max_pages_per_league", 8)),
+        )
+        report = {"event": "ma9_mp_smart_select", **result}
+        destination = root / "debug/mp_smart_select_live.json"
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        print(json.dumps(report, ensure_ascii=False), flush=True)
+        return result.get("status") == "selected_ready"
+
+
+@AgentServer.custom_action("ma9_mp_loop_run")
+class MPLoopRunAction(CustomAction):
+    """Repeatable all-9-league Multiplayer loop using the 261-track Strategy v2 bundle."""
+
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        from ma9_agent.models import League
+        from ma9_agent.mp_runtime import run_mp_repeatable_loop
+
+        root = find_project_root()
+        params = json.loads(argv.custom_action_param or "{}")
+        if not isinstance(params, dict):
+            params = {}
+        config = RuntimeConfig.load(root)
+        catalog = config.load_race_strategies(params.get("strategy_source") or "all_261")
+        league_param = params.get("player_league")
+        league_override = League.from_label(str(league_param)) if league_param else None
+        allowed_raw = params.get("allowed_statuses")
+        allowed = tuple(allowed_raw) if allowed_raw is not None else ("scouted", "verified_live")
+
+        result = run_mp_repeatable_loop(
+            context,
+            root,
+            catalog,
+            max_rounds=int(params.get("max_rounds", 1)),
+            allow_start_race=bool(params.get("allow_start_race", False)),
+            allowed_statuses=allowed,
+            player_league_override=league_override,
+            ensure_owned_filter=bool(params.get("ensure_owned_filter", True)),
+            auto_enable_td=bool(params.get("auto_enable_td", True)),
+            wait_for_icons=bool(params.get("wait_for_icons", False)),
+            enable_aerial_guard=bool(params.get("enable_aerial_guard", True)),
+            smart_drive_fallback=bool(params.get("smart_drive_fallback", True)),
+            track_detect_timeout_s=float(params.get("track_detect_timeout_s", 20.0)),
+            max_race_duration_s=float(params.get("max_race_duration_s", 165.0)),
+        )
+        report = {"event": "ma9_mp_loop_run", **result}
+        destination = root / "debug/mp_loop_run_live.json"
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        print(json.dumps(report, ensure_ascii=False), flush=True)
+        return result.get("status") in {"completed", "dry_run_ready"}

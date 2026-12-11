@@ -76,8 +76,29 @@ class RuntimeConfig:
         }
 
     def load_race_strategies(self, source: str | Path | None = None) -> RaceStrategyCatalog:
-        """Load optional v2/v1 race strategies from an explicit path or default project locations."""
+        """Load optional v2/v1 race strategies from a named bundle, path, or default Gauntlet bundle.
+
+        Named shortcuts:
+          - ``"all"`` / ``"all_261"`` -> ``data/generated/all_261_strategies_v2.json`` (261 tracks)
+          - ``"multiplayer"`` / ``"mp"`` -> ``data/generated/multiplayer_strategies_v2.json`` (178 tracks)
+          - ``"gauntlet"`` -> ``data/generated/gauntlet_strategies_v2.json`` (83 tracks)
+        """
+        named = {
+            "all": "data/generated/all_261_strategies_v2.json",
+            "all_261": "data/generated/all_261_strategies_v2.json",
+            "multiplayer": "data/generated/multiplayer_strategies_v2.json",
+            "mp": "data/generated/multiplayer_strategies_v2.json",
+            "gauntlet": "data/generated/gauntlet_strategies_v2.json",
+        }
         if source is not None:
+            key = str(source).strip().lower()
+            if key in named:
+                candidate = self.project_root / named[key]
+                if candidate.exists():
+                    return load_race_strategies(candidate)
+            p = Path(source)
+            if not p.is_absolute() and (self.project_root / p).exists():
+                return load_race_strategies(self.project_root / p)
             return load_race_strategies(source)
         for rel in (
             "data/generated/gauntlet_strategies_v2.json",

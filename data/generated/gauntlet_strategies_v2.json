@@ -2,16 +2,6 @@
   "schema_version": 2,
   "format": "ma9_td_gauntlet_strategy_bundle_v2",
   "total_tracks": 83,
-  "status_counts": {
-    "scouted": 55,
-    "verified_live": 28
-  },
-  "aliases": {
-    "海港博物馆/飞越城市": [
-      "海港博物馆",
-      "飞跃城市"
-    ]
-  },
   "tracks": {
     "冰火岛": {
       "地心之外": {
