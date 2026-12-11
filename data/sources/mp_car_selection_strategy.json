@@ -1,0 +1,116 @@
+{
+  "schema_version": 1,
+  "description": "User-customizable Classic Multiplayer car priority order per league, with full-star reverse fallback.",
+  "fallback_mode": "full_star_reverse",
+  "allow_lower_league_fallback": true,
+  "zero_swipe_fast_reuse": true,
+  "leagues": {
+    "青铜": [
+      "E1400",
+      "004C",
+      "EVO37",
+      "GR SUPRA RACING",
+      "IONIQ 5 N",
+      "ELECTRIC R"
+    ],
+    "白银": [
+      "SP3",
+      "BLACK SERIES",
+      "HURACAN STO",
+      "MC20 GT2",
+      "D8",
+      "CIEN CONCEPT"
+    ],
+    "黄金": [
+      "PANAMERA TURBO S",
+      "DBS 770",
+      "HURACAN STERRATO",
+      "Z GT4",
+      "BOHEMA",
+      "296 GTB",
+      "P900",
+      "DS E-TENSE",
+      "VIPER GTS"
+    ],
+    "白金": [
+      "DBS SUPERLEGGERA",
+      "INVENCIBLE",
+      "GT BY CITROEN",
+      "SC63",
+      "SLR",
+      "ZONDA R",
+      "BERLINETTA",
+      "ENZO"
+    ],
+    "翡翠": [
+      "E-R9",
+      "REVUELTO",
+      "SPEIRLING",
+      "PANTHER",
+      "LEGO REVUELTO",
+      "SESTO ELEMENTO",
+      "SABRE",
+      "HURACAN EVO SPYDER",
+      "ZONDA CINQUE",
+      "SOLUS GT"
+    ],
+    "钻石": [
+      "919 STREET",
+      "VALHALLA",
+      "AMG ONE",
+      "ONE-ELEVEN",
+      "499P",
+      "9X8",
+      "B95",
+      "M600",
+      "650S GT3",
+      "CONCEPT ONE"
+    ],
+    "精英": [
+      "LC750",
+      "S7",
+      "TS900",
+      "FP1",
+      "TS1 GT",
+      "N VISION 74",
+      "CONCEPT S",
+      "SF90",
+      "BATTISTA",
+      "CHIRON PUR SPORT"
+    ],
+    "宗师": [
+      "MISTRAL",
+      "GEMERA",
+      "NEVERA",
+      "21C",
+      "SPEEDTAIL",
+      "CCXR",
+      "CENTODIECI",
+      "AERO TT",
+      "LA VOITURE NOIRE",
+      "ONE:1"
+    ],
+    "传奇": [
+      "JESKO ABSOLUT",
+      "BOLIDE",
+      "DEVEL SIXTEEN",
+      "VENOM F5",
+      "CC850",
+      "AURORA TUR",
+      "TUATARA"
+    ]
+  },
+  "name_aliases": {
+    "SUPERLESGGERA": "SUPERLEGGERA",
+    "GT BY CITOEN": "GT BY CITROEN",
+    "CHINQUE": "CINQUE",
+    "ZONDA CHINQUE": "ZONDA CINQUE",
+    "6502 GT3": "650S GT3",
+    "LYKSN NRON": "LYKAN NEON",
+    "LONIQ 5 N": "IONIQ 5 N",
+    "MACH-E1400": "E1400",
+    "SPÉIRLING": "SPEIRLING",
+    "CITROËN": "CITROEN",
+    "HURACÁN": "HURACAN"
+  }
+}

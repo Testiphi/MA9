@@ -77,6 +77,8 @@ from .mp_runtime import (
     infer_league_from_rating,
     is_blueprint_modal_open,
     is_owned_filter_enabled_visual,
+    load_mp_car_selection_strategy,
+    match_priority_car_index,
     no_inertia_swipe,
     parse_league_from_text,
     read_mp_detail_status,
@@ -84,6 +86,14 @@ from .mp_runtime import (
     run_mp_repeatable_loop,
     scan_mp_viewport,
     select_mp_car_smart,
+)
+from .mp_stats import (
+    MPSessionStats,
+    RaceTapeRecord,
+    append_race_tape,
+    parse_settlement_rewards,
+    parse_top_bar_currencies,
+    upload_race_tape,
 )
 from .race_controller import (
     ActionKind,

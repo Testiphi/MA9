@@ -369,6 +369,76 @@ class MPRuntimeTest(unittest.TestCase):
         self.assertEqual(res["rounds"][0]["league"], "翡翠")
         self.assertEqual(res["rounds"][0]["selection"]["card"]["rating"], 4432)
 
+    def test_custom_priority_strategy_full_star_fallback_and_session_stats(self) -> None:
+        from ma9_agent.mp_runtime import load_mp_car_selection_strategy, match_priority_car_index
+        from ma9_agent.mp_stats import (
+            MPSessionStats,
+            RaceTapeRecord,
+            parse_settlement_rewards,
+            parse_top_bar_currencies,
+            upload_race_tape,
+        )
+
+        strat = load_mp_car_selection_strategy(ROOT)
+        self.assertEqual(strat["fallback_mode"], "full_star_reverse")
+        emerald = strat["leagues"]["翡翠"]
+        aliases = strat["name_aliases"]
+        # Priority matching with accents, typos, and Lego isolation
+        self.assertEqual(match_priority_car_index("LOTUS E-R9", emerald, aliases=aliases), 0)
+        self.assertEqual(match_priority_car_index("LAMBORGHINI REVUELTO", emerald, aliases=aliases), 1)
+        self.assertEqual(match_priority_car_index("MCMURTRY SPÉIRLING", emerald, aliases=aliases), 2)
+        self.assertEqual(match_priority_car_index("LEGO TECHNIC LAMBORGHINI REVUELTO", emerald, aliases=aliases), 4)
+        self.assertEqual(
+            match_priority_car_index("PAGANI ZONDA CHINQUE", emerald, aliases=aliases),
+            8,
+        )
+
+        # Sorting: Priority car > Full-star reverse > Non-full-star reverse
+        c_prio = MPCardVisual(0, (100, 195, 450, 227), True, "HAS_OIL", 1000, False, False, 5, 6, 4050, (230, 320), priority_index=1)
+        c_full = MPCardVisual(0, (700, 195, 450, 227), True, "HAS_OIL", 1000, True, False, 6, 6, 4432, (830, 320), priority_index=None)
+        c_part = MPCardVisual(0, (700, 432, 450, 227), True, "HAS_OIL", 1000, False, False, 4, 6, 4500, (830, 557), priority_index=None)
+        ordered = sorted([c_part, c_full, c_prio], key=lambda c: c.rank_sort_key(), reverse=True)
+        self.assertEqual(ordered, [c_prio, c_full, c_part])
+
+        # Currency + settlement stats + opt-in race tape upload (disabled by default)
+        cur = parse_top_bar_currencies([
+            {"text": "31,199+", "box": [700, 18, 95, 32]},
+            {"text": "8,732,980+", "box": [860, 18, 130, 32]},
+        ])
+        self.assertEqual(cur, {"blue_tokens": 31199, "coins": 8732980})
+        rew = parse_settlement_rewards([
+            {"text": "第4", "box": [50, 55, 80, 40]},
+            {"text": "你的用时 01:21:899", "box": [240, 110, 220, 28]},
+            {"text": "总金币", "box": [62, 467, 140, 45]},
+            {"text": "2,760", "box": [90, 535, 110, 38]},
+        ])
+        self.assertEqual(rew, {"coins_earned": 2760, "finish_rank": 4, "race_time": "01:21:899"})
+
+        stats = MPSessionStats()
+        stats.observe_currencies(coins=8723320, blue_tokens=31199)
+        stats.observe_currencies(coins=8732980, blue_tokens=31199)
+        stats.observe_rating(1423)
+        stats.observe_rating(1451)
+        stats.record_match_result(completed=True, car_label="REVUELTO", track_key="樱花港/工业革命", strategy_matched=True, settlement_coins=2760, finish_rank=4)
+        self.assertEqual(stats.coins_earned_best, 9660)
+        self.assertEqual(stats.blue_tokens_spent, 0)
+        self.assertEqual(stats.rating_delta, 28)
+
+        tape = RaceTapeRecord(1, "2026-12-12T03:00:00", "classic_mp", "翡翠", 4375, 6, True, "樱花港", "工业革命", True, "scouted", 99, 12, 0, 81.9, 4, "01:21:899", {"nitro_tap": 3}, "finished_race")
+        self.assertEqual(upload_race_tape(None, tape), {"uploaded": False, "reason": "disabled", "count": 0})
+
+    def test_mp_car_list_league_rejects_post_race_confetti_false_positive(self) -> None:
+        from ma9_agent.mp_runtime import mp_car_list_league
+
+        # Simulate bright 3D post-race result screen with stray pink confetti at Diamond tab (x=837, y=132)
+        # AND bottom-right neon-lime "继续" button -> MUST return None!
+        img = np.full((720, 1280, 3), (180, 175, 170), dtype=np.uint8)
+        img[130:136, 825:850] = (90, 20, 240)  # stray pink confetti pixel under Diamond tab
+        img[615:690, 980:1240] = (40, 240, 195)  # neon-lime 继续 button
+        self.assertIsNone(mp_car_list_league(img, bgr=True))
+        # Valid dark-navy Car List still returns League.EMERALD cleanly
+        self.assertEqual(mp_car_list_league(_make_list_frame(League.EMERALD), bgr=True), League.EMERALD)
+
 
 if __name__ == "__main__":
     unittest.main()

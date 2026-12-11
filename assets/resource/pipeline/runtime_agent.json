@@ -65,6 +65,18 @@
         },
         "timeout": 300000
     },
+    "多人_新闭环_实机2局": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "ma9_mp_loop_run",
+        "custom_action_param": {
+            "max_rounds": 2,
+            "allow_start_race": true,
+            "strategy_source": "all_261",
+            "allowed_statuses": ["scouted", "verified_live"]
+        },
+        "timeout": 600000
+    },
     "多人_新闭环_实机3局": {
         "recognition": "DirectHit",
         "action": "Custom",
@@ -76,5 +88,29 @@
             "allowed_statuses": ["scouted", "verified_live"]
         },
         "timeout": 900000
+    },
+    "多人_新闭环_实机5局": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "ma9_mp_loop_run",
+        "custom_action_param": {
+            "max_rounds": 5,
+            "allow_start_race": true,
+            "strategy_source": "all_261",
+            "allowed_statuses": ["scouted", "verified_live"]
+        },
+        "timeout": 1500000
+    },
+    "多人_新闭环_实机10局": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "ma9_mp_loop_run",
+        "custom_action_param": {
+            "max_rounds": 10,
+            "allow_start_race": true,
+            "strategy_source": "all_261",
+            "allowed_statuses": ["scouted", "verified_live"]
+        },
+        "timeout": 3000000
     }
 }

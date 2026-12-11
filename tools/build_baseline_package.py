@@ -236,6 +236,7 @@ SHARED_DATA_FILES = (
     "data/generated/multiplayer_strategies_v2.json",
     "data/generated/all_261_strategies_v2.json",
     "data/generated/td_progress_digits.npz",
+    "data/sources/mp_car_selection_strategy.json",
     "data/sources/multiplayer_tracks.json",
 )
 
@@ -777,7 +778,8 @@ def validate_package(out: Path, work: Path) -> dict:
         "data/generated/duel_auto_candidates.json",
         "data/generated/duel_mea_strategy.json",
         "data/generated/td_progress_digits.npz",
-        "data/sources/multiplayer_tracks.json",
+        "data/sources/mp_car_selection_strategy.json",
+    "data/sources/multiplayer_tracks.json",
         MARKER,
         *REQUIRED_RUNTIME_MARKERS,
         "resource/model/ocr/det.onnx",
@@ -943,6 +945,7 @@ def main(argv=None) -> int:
         "ma9_agent.track_recognizer",
         "--hidden-import",
         "ma9_agent.mp_runtime",
+        "ma9_agent.mp_stats",
     ]
     for file in sorted((shadow / "maa").rglob("*")):
         if not file.is_file():

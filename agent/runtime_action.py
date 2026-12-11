@@ -999,8 +999,8 @@ class MPLoopRunAction(CustomAction):
             wait_for_icons=bool(params.get("wait_for_icons", False)),
             enable_aerial_guard=bool(params.get("enable_aerial_guard", True)),
             smart_drive_fallback=bool(params.get("smart_drive_fallback", True)),
-            track_detect_timeout_s=float(params.get("track_detect_timeout_s", 20.0)),
-            max_race_duration_s=float(params.get("max_race_duration_s", 165.0)),
+            track_detect_timeout_s=float(params.get("track_detect_timeout_s", 55.0)),
+            max_race_duration_s=float(params.get("max_race_duration_s", 220.0)),
         )
         report = {"event": "ma9_mp_loop_run", **result}
         destination = root / "debug/mp_loop_run_live.json"
