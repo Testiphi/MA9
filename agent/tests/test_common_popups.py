@@ -370,13 +370,22 @@ class MergedGauntletStrategiesBundleTest(unittest.TestCase):
             {"text": "交易价格：", "confidence": 0.96, "box": [1015, 495, 70, 20]},
             {"text": "确认", "confidence": 0.99, "box": [610, 590, 60, 36]},
         ]
-        det = classify_common_popup(ocr, allow_settlement=True)
+        det = classify_common_popup(ocr, frame=_frame_with_pink_close_x(930, 250), allow_settlement=True)
         self.assertIsNotNone(det)
         assert det is not None
         self.assertEqual(det.kind, CommonPopupKind.SETTLEMENT_CONTINUE)
         self.assertEqual(det.action, PopupActionKind.CHECK_AND_CONFIRM)
         self.assertEqual(det.checkbox_target, (590, 410))
         self.assertEqual(det.target, (640, 608))
+        # OCR noise like "x2$" or "円" on 动态奖励 must never falsely trigger FORBIDDEN_PURCHASE
+        det_noisy = classify_common_popup(
+            ocr + [{"text": "x2$", "confidence": 0.90, "box": [720, 310, 45, 28]}],
+            frame=_frame_with_pink_close_x(930, 250),
+            allow_settlement=True,
+        )
+        assert det_noisy is not None
+        self.assertEqual(det_noisy.kind, CommonPopupKind.SETTLEMENT_CONTINUE)
+        self.assertEqual(det_noisy.checkbox_target, (590, 410))
         # Custom picker hook overrides default selection cleanly
         det_custom = classify_common_popup(
             ocr,
@@ -385,6 +394,65 @@ class MergedGauntletStrategiesBundleTest(unittest.TestCase):
         )
         assert det_custom is not None
         self.assertEqual(det_custom.checkbox_target, (1050, 410))
+
+    def test_hall_of_fame_reward_with_blue_token_card_clicks_continue(self) -> None:
+        ocr = [
+            {"text": "名人堂", "confidence": 0.99, "box": [170, 45, 110, 35]},
+            {"text": "狂野之星组", "confidence": 0.99, "box": [170, 82, 180, 35]},
+            {"text": "金币", "confidence": 0.99, "box": [310, 235, 50, 25]},
+            {"text": "88,000", "confidence": 0.99, "box": [220, 465, 95, 32]},
+            {"text": "蓝币", "confidence": 0.99, "box": [710, 235, 50, 25]},
+            {"text": "28", "confidence": 0.99, "box": [640, 465, 45, 32]},
+            {"text": "继续", "confidence": 0.99, "box": [1110, 645, 80, 38]},
+        ]
+        det = classify_common_popup(ocr, frame=_frame_with_pink_close_x(930, 250), allow_settlement=True)
+        self.assertIsNotNone(det)
+        assert det is not None
+        self.assertEqual(det.kind, CommonPopupKind.SETTLEMENT_CONTINUE)
+        self.assertEqual(det.reason, "settlement_congrats_free_rewards")
+        self.assertEqual(det.target, (1150, 664))
+
+    def test_league_demotion_and_promotion_modal_clicks_center_confirm(self) -> None:
+        ocr = [
+            {"text": "你已降级！", "confidence": 0.99, "box": [560, 165, 160, 40]},
+            {"text": "继续比赛，获得更高评级分", "confidence": 0.98, "box": [490, 430, 300, 30]},
+            {"text": "并升入更高联赛！", "confidence": 0.98, "box": [540, 460, 200, 30]},
+            {"text": "确定", "confidence": 0.99, "box": [605, 508, 70, 36]},
+        ]
+        det = classify_common_popup(ocr, frame=_frame_with_pink_close_x(930, 250), allow_settlement=True)
+        self.assertIsNotNone(det)
+        assert det is not None
+        self.assertEqual(det.kind, CommonPopupKind.SETTLEMENT_CONTINUE)
+        self.assertEqual(det.reason, "settlement_league_rank_change_confirm")
+        self.assertEqual(det.target, (640, 526))
+
+    def test_server_error_popup_provides_close_x_target(self) -> None:
+        ocr = [
+            {"text": "服务器错误", "confidence": 0.99, "box": [190, 230, 160, 40]},
+            {"text": "无法在服务器上执行操作(3)", "confidence": 0.99, "box": [490, 385, 300, 36]},
+            {"text": "X", "confidence": 0.92, "box": [1072, 224, 38, 36]},
+        ]
+        det = classify_common_popup(ocr, allow_settlement=True)
+        self.assertIsNotNone(det)
+        assert det is not None
+        self.assertEqual(det.kind, CommonPopupKind.SERVER_ERROR)
+        self.assertEqual(det.action, PopupActionKind.HANDOFF_CALLER)
+        self.assertEqual(det.target, (1091, 242))
+
+    def test_league_season_rewards_showcase_with_pass_box_label_clicks_continue(self) -> None:
+        ocr = [
+            {"text": "翡翠联赛", "confidence": 0.99, "box": [230, 50, 200, 45]},
+            {"text": "赛季完赛奖励", "confidence": 0.99, "box": [230, 110, 180, 35]},
+            {"text": "奖励通行证箱", "confidence": 0.98, "box": [790, 465, 130, 28]},
+            {"text": "保持该联赛级别以在赛季结束时获得超凡奖励！", "confidence": 0.97, "box": [60, 640, 420, 30]},
+            {"text": "继续", "confidence": 0.99, "box": [1100, 635, 70, 38]},
+        ]
+        det = classify_common_popup(ocr, frame=_frame_with_pink_close_x(930, 250), allow_settlement=True)
+        self.assertIsNotNone(det)
+        assert det is not None
+        self.assertEqual(det.kind, CommonPopupKind.SETTLEMENT_CONTINUE)
+        self.assertEqual(det.reason, "settlement_congrats_free_rewards")
+        self.assertEqual(det.target, (1135, 654))
 
     def test_bright_lobby_with_blue_toast_not_misclassified_as_purchase(self) -> None:
         # Simulate bright top bar (normal Classic Series Intro screen) + blue pixels in right_btn ROI

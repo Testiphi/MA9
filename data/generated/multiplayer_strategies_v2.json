@@ -1432,7 +1432,8 @@
         "city": "冰火岛",
         "track": "COASTAL ICE",
         "aliases": [
-          "coastalice"
+          "coastalice",
+          "海岸冰川"
         ],
         "en_route_name": "COASTAL ICE",
         "city_asset": "ARCTIC_TRACK",
@@ -9758,7 +9759,8 @@
         "city": "大桥海湾",
         "track": "TUNNEL JAM",
         "aliases": [
-          "tunneljam"
+          "tunneljam",
+          "拥堵隧道"
         ],
         "en_route_name": "TUNNEL JAM",
         "city_asset": "SANFRANCISCO_TRACK",
@@ -18966,7 +18968,8 @@
         "city": "摩登城市",
         "track": "UPTOWN",
         "aliases": [
-          "uptown"
+          "uptown",
+          "上城区"
         ],
         "en_route_name": "UPTOWN",
         "city_asset": "NEWYORK_TRACK",
@@ -21958,7 +21961,8 @@
         "city": "旷野飙车",
         "track": "VINEYARD TOWNSCAPE",
         "aliases": [
-          "vineyardtownscape"
+          "vineyardtownscape",
+          "庄园景观"
         ],
         "en_route_name": "VINEYARD TOWNSCAPE",
         "city_asset": "TUSCANY_TRACK",
@@ -26737,7 +26741,8 @@
         "city": "樱花港",
         "track": "INDUSTRIAL REVOLUTION",
         "aliases": [
-          "industrialrevolution"
+          "industrialrevolution",
+          "工业革命"
         ],
         "en_route_name": "INDUSTRIAL REVOLUTION",
         "city_asset": "OSAKA_TRACK",
@@ -27950,7 +27955,8 @@
         "track": "NANIWA TOUR",
         "aliases": [
           "INDUSTRIAL TOUR",
-          "industrialtour"
+          "industrialtour",
+          "工业之旅"
         ],
         "en_route_name": "NANIWA TOUR",
         "city_asset": "OSAKA_TRACK",
@@ -31559,7 +31565,8 @@
         "city": "沙漠高速",
         "track": "DESERT DRIFT",
         "aliases": [
-          "desertdrift"
+          "desertdrift",
+          "沙漠漂移"
         ],
         "en_route_name": "DESERT DRIFT",
         "city_asset": "NEVADA_TRACK",
@@ -32354,7 +32361,8 @@
         "city": "沙漠高速",
         "track": "LONG RUN",
         "aliases": [
-          "longrun"
+          "longrun",
+          "长路漫漫"
         ],
         "en_route_name": "LONG RUN",
         "city_asset": "NEVADA_TRACK",
@@ -32881,7 +32889,8 @@
         "city": "沙漠高速",
         "track": "THE CURVE",
         "aliases": [
-          "thecurve"
+          "thecurve",
+          "弯道争霸"
         ],
         "en_route_name": "THE CURVE",
         "city_asset": "NEVADA_TRACK",
@@ -33138,7 +33147,8 @@
         "city": "沙漠高速",
         "track": "THE NARROWS",
         "aliases": [
-          "thenarrows"
+          "thenarrows",
+          "狭路争霸"
         ],
         "en_route_name": "THE NARROWS",
         "city_asset": "NEVADA_TRACK",
@@ -34916,7 +34926,8 @@
         "city": "海港博物馆",
         "track": "PACIFIC TO PYRAMID",
         "aliases": [
-          "pacifictopyramid"
+          "pacifictopyramid",
+          "环海金塔"
         ],
         "en_route_name": "PACIFIC TO PYRAMID",
         "city_asset": "LEVEL20_TRACK",
@@ -35245,7 +35256,8 @@
         "track": "SAN DIEGO HARBOR RUN",
         "aliases": [
           "HARBOR MUSEUM RUN",
-          "sandiegoharborrun"
+          "sandiegoharborrun",
+          "港湾疾驰"
         ],
         "en_route_name": "SAN DIEGO HARBOR RUN",
         "city_asset": "LEVEL20_TRACK",
@@ -39093,7 +39105,8 @@
         "track": "AUCKLAND TRACK",
         "aliases": [
           "RACING TRACK",
-          "racingtrack"
+          "racingtrack",
+          "狂野赛道"
         ],
         "en_route_name": "AUCKLAND TRACK",
         "city_asset": "CIRCUIT_TRACK",

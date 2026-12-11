@@ -319,6 +319,7 @@ def run_td_strategy_race(
 
     t0 = monotonic()
     race_started = False
+    consecutive_pixel_hud = 0
     last_hud_seen_t = t0
     last_progress_advance_t = t0
     last_progress_seen = -1
@@ -349,7 +350,15 @@ def run_td_strategy_race(
             pixel_hud_alive = bool(getattr(reading, "hud_liveness", None) and reading.hud_liveness.alive)
             if pixel_hud_alive:
                 hud_liveness_hits += 1
-            has_live_hud = has_live_progress or pixel_hud_alive
+                consecutive_pixel_hud += 1
+            else:
+                consecutive_pixel_hud = 0
+            # Guard against 1-frame 3D flyover pixel false positives before race starts:
+            # pixel-only HUD requires 3 consecutive live ticks to start the race; explicit
+            # ScreenState.RACE or real progress digits start immediately.
+            has_live_hud = has_live_progress or (
+                pixel_hud_alive and (race_started or consecutive_pixel_hud >= 3)
+            )
 
             if reading.progress_accepted_now and reading.accepted_progress > last_progress_seen:
                 last_progress_seen = reading.accepted_progress
@@ -414,7 +423,12 @@ def run_td_strategy_race(
                     stop_status = "start_timeout"
                     stop_reason = "race_hud_not_detected"
                     break
-                if race_started and (now - last_hud_seen_t) >= post_race_missing_s:
+                missing_thresh = (
+                    max(post_race_missing_s, 10.0)
+                    if (last_progress_seen == 0 and hud_liveness_hits < 5)
+                    else post_race_missing_s
+                )
+                if race_started and (now - last_hud_seen_t) >= missing_thresh:
                     stop_status = "finished_race"
                     stop_reason = "hud_absent_after_race"
                     break

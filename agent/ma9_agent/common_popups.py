@@ -476,10 +476,10 @@ def find_modal_pink_close_x(frame: np.ndarray, *, bgr: bool = True) -> tuple[int
         area = int(stats[idx, cv2.CC_STAT_AREA])
         bw = int(stats[idx, cv2.CC_STAT_WIDTH])
         bh = int(stats[idx, cv2.CC_STAT_HEIGHT])
-        if area < 24 or bw < 14 or bh < 14 or bw > 95 or bh > 95:
+        if area < 24 or bw < 14 or bh < 14 or bw > 160 or bh > 110:
             continue
         aspect = max(bw, bh) / max(1, min(bw, bh))
-        if aspect > 2.2:
+        if aspect > 2.8:
             continue
         cx = x0 + int(round(float(centroids[idx][0])))
         cy = y0 + int(round(float(centroids[idx][1])))
@@ -792,25 +792,49 @@ def classify_common_popup(
         k in merged
         for k in ("购买", "确认购买", "消耗蓝币", "点券", "CONFIRM PURCHASE", "PURCHASE", "SPEND")
     )
-    if is_race_settlement:
-        close_x_pt = None
     # Normal bright-top-bar screens (lobby / intro / car list) with no modal overlay and no spend
     # keywords must not trigger visual-only blue-token or bare-number false positives (e.g. from a
     # blue Season Pass toast or blue 3D garage reflection overlapping right_btn ROI).
-    has_explicit_spend_kw = any(
+    has_spend_action_kw = any(
         k in merged
         for k in (
             "PURCHASE", "VOUCHER", "BLUE COIN", "USING BLUE", "SPEND", "SKIP FOR",
-            "购买", "点券", "蓝币", "消耗", "确认购买",
+            "购买", "点券", "消耗", "确认购买", "礼包", "购买通行证", "购买赛季通行证", "立即购买",
         )
     )
+    is_free_reward_showcase = any(
+        k in merged
+        for k in (
+            "恭喜",
+            "获得了这些奖励",
+            "名人堂",
+            "狂野之星",
+            "里程碑奖励",
+            "段位奖励",
+            "赛季完赛奖励",
+            "保持该联赛级别",
+            "CONGRATULATIONS",
+            "HALL OF FAME",
+            "SEASON FINISH REWARDS",
+        )
+    ) and not has_spend_action_kw and not any(
+        k in merged for k in ("CANCEL", "取消", "是否消耗", "CONFIRM PURCHASE")
+    )
+    is_non_closeable_settlement = (
+        is_race_settlement
+        or is_free_reward_showcase
+        or any(k in merged for k in ("动态奖励", "从这组奖励中选一个", "你已降级", "你已升级", "DEMOTED", "PROMOTED"))
+    )
+    if is_non_closeable_settlement:
+        close_x_pt = None
+    has_explicit_spend_kw = has_spend_action_kw or ("蓝币" in merged and not is_free_reward_showcase)
     non_modal_normal_screen = (
         frame is not None
         and not top_bar_dimmed
         and not vis_spend
         and not has_explicit_spend_kw
     )
-    if (not is_race_settlement) and (not non_modal_normal_screen) and (
+    if (not is_non_closeable_settlement) and (not non_modal_normal_screen) and (
         vis_spend or title_txt or body_txt or left_txt or right_txt
     ):
         # Exclude refill modals (handled separately below)
@@ -968,7 +992,7 @@ def classify_common_popup(
             category=PopupCategory.SYSTEM_CRITICAL,
             action=PopupActionKind.HANDOFF_CALLER,
             reason="server_or_match_error_popup",
-            target=close_x_pt,
+            target=close_x_pt or _find_word_center(reliable, ("X", "×", "确定", "重试", "RETRY", "OK")) or (1091, 241),
             observed_text=observed_tuple,
         )
 
@@ -986,9 +1010,18 @@ def classify_common_popup(
 
     # 7. IN_RACE_PAUSE_MENU
     pause_vis = is_in_race_pause_menu_visual(frame, bgr=bgr) if frame is not None else False
-    has_resume = "RESUME" in merged or "继续比赛" in merged or "恢复游戏" in merged
+    has_resume = (
+        "RESUME" in merged
+        or "继续比赛" in merged
+        or "恢复游戏" in merged
+        or "返回游戏" in merged
+    )
     has_pause_sibling = any(
-        k in merged for k in ("QUIT", "CAMERA", "CONTROLS", "SOUND", "退出比赛", "视角", "操控", "声音")
+        k in merged
+        for k in (
+            "QUIT", "CAMERA", "CONTROLS", "SOUND",
+            "游戏菜单", "退出比赛", "视角", "镜头", "操控", "操作", "声音",
+        )
     )
     if (has_resume and has_pause_sibling) or (pause_vis and has_resume):
         return PopupDetection(
@@ -996,7 +1029,7 @@ def classify_common_popup(
             category=PopupCategory.INTERRUPTION,
             action=PopupActionKind.CLICK_TARGET,
             reason="in_race_pause_menu_detected",
-            target=_find_word_center(reliable, ("RESUME", "继续比赛", "恢复游戏"))
+            target=_find_word_center(reliable, ("RESUME", "返回游戏", "继续比赛", "恢复游戏"))
             or POPUP_COORDS_720P["pause_resume"],
             observed_text=observed_tuple,
         )
@@ -1236,6 +1269,37 @@ def classify_common_popup(
                 observed_text=observed_tuple,
                 metadata={"dynamic_reward_candidates": candidates},
             )
+        # 22-1. Multiplayer league demotion / promotion modal ("你已降级!" / "你已升级!" / "PROMOTED" / "DEMOTED")
+        if (
+            any(
+                k in merged
+                for k in (
+                    "你已降级",
+                    "你已升级",
+                    "已降级",
+                    "已晋级",
+                    "升入更高联赛",
+                    "DEMOTED",
+                    "PROMOTED",
+                    "LEAGUE PROMOTION",
+                    "LEAGUE DEMOTION",
+                )
+            )
+            and not has_spend_action_kw
+        ):
+            ok_pt = _find_word_center(
+                reliable,
+                ("确定", "确认", "继续", "OK", "CONTINUE"),
+                roi=(460, 460, 360, 140),
+            ) or (640, 526)
+            return PopupDetection(
+                kind=CommonPopupKind.SETTLEMENT_CONTINUE,
+                category=PopupCategory.REWARD_SETTLEMENT,
+                action=PopupActionKind.CLICK_TARGET,
+                reason="settlement_league_rank_change_confirm",
+                target=ok_pt,
+                observed_text=observed_tuple,
+            )
         # 22a. Post-race ad-multiplier / rating-loss "错失机会 / MISS OUT" safe skip button
         miss_pt = _find_word_center(
             reliable,
@@ -1251,14 +1315,12 @@ def classify_common_popup(
                 target=miss_pt,
                 observed_text=observed_tuple,
             )
-        # 22b. Free reward showcase ("恭喜！你获得了这些奖励 / 继续") — safe even if a reward is blue tokens
-        if (
-            ("恭喜" in merged or "获得了这些奖励" in merged or "CONGRATULATIONS" in merged)
-            and not has_explicit_spend_kw
-        ):
+        # 22b. Free reward showcase ("恭喜！你获得了这些奖励" / "名人堂 狂野之星组" + "继续")
+        # Safe even when one of the awarded cards is free blue tokens ("蓝币 28").
+        if is_free_reward_showcase:
             congrats_pt = _find_word_center(
                 reliable,
-                ("CONTINUE", "NEXT", "继续", "下一步", "确定"),
+                ("CONTINUE", "NEXT", "CLAIM", "继续", "下一步", "确定", "领取"),
                 roi=(860, 580, 420, 140),
             )
             if congrats_pt is not None:
