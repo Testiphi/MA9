@@ -339,6 +339,77 @@ class DismissCommonPopupsRuntimeTest(unittest.TestCase):
 
 
 class MergedGauntletStrategiesBundleTest(unittest.TestCase):
+    def test_settlement_rating_loss_screen_not_misclassified_as_purchase(self) -> None:
+        ocr = [
+            {"text": "比赛奖励", "confidence": 0.99, "box": [284, 51, 157, 50]},
+            {"text": "你的用时01:41:365", "confidence": 0.95, "box": [242, 113, 242, 27]},
+            {"text": "总金币", "confidence": 0.99, "box": [62, 467, 142, 57]},
+            {"text": "1,450", "confidence": 0.99, "box": [522, 516, 110, 42]},
+            {"text": "1,464", "confidence": 0.99, "box": [694, 518, 106, 39]},
+            {"text": "观看广告", "confidence": 0.98, "box": [966, 514, 130, 33]},
+            {"text": "错失机会", "confidence": 0.99, "box": [1010, 635, 110, 35]},
+        ]
+        det = classify_common_popup(ocr, allow_settlement=False)
+        self.assertIsNone(det)
+        # With allow_settlement=True AND a pink "?" XP-info icon at (1205, 103), must click 错失机会, NEVER the pink "?"!
+        img_with_q = _frame_with_pink_close_x(1205, 103)
+        det_settle = classify_common_popup(ocr, frame=img_with_q, allow_settlement=True)
+        self.assertIsNotNone(det_settle)
+        assert det_settle is not None
+        self.assertEqual(det_settle.kind, CommonPopupKind.SETTLEMENT_CONTINUE)
+        self.assertEqual(det_settle.reason, "settlement_miss_out_skip_ad")
+        self.assertEqual(det_settle.target, (1065, 652))
+
+    def test_dynamic_reward_pick_one_prefers_non_trade_card_and_confirms(self) -> None:
+        ocr = [
+            {"text": "动态奖励", "confidence": 0.99, "box": [60, 80, 140, 40]},
+            {"text": "从这组奖励中选一个", "confidence": 0.99, "box": [520, 210, 240, 35]},
+            {"text": "交易价格：", "confidence": 0.96, "box": [95, 495, 70, 20]},
+            {"text": "交易价格：", "confidence": 0.96, "box": [325, 495, 70, 20]},
+            {"text": "交易价格：", "confidence": 0.96, "box": [785, 495, 70, 20]},
+            {"text": "交易价格：", "confidence": 0.96, "box": [1015, 495, 70, 20]},
+            {"text": "确认", "confidence": 0.99, "box": [610, 590, 60, 36]},
+        ]
+        det = classify_common_popup(ocr, allow_settlement=True)
+        self.assertIsNotNone(det)
+        assert det is not None
+        self.assertEqual(det.kind, CommonPopupKind.SETTLEMENT_CONTINUE)
+        self.assertEqual(det.action, PopupActionKind.CHECK_AND_CONFIRM)
+        self.assertEqual(det.checkbox_target, (590, 410))
+        self.assertEqual(det.target, (640, 608))
+        # Custom picker hook overrides default selection cleanly
+        det_custom = classify_common_popup(
+            ocr,
+            allow_settlement=True,
+            dynamic_reward_picker=lambda cands: 4 if len(cands) == 5 else 0,
+        )
+        assert det_custom is not None
+        self.assertEqual(det_custom.checkbox_target, (1050, 410))
+
+    def test_bright_lobby_with_blue_toast_not_misclassified_as_purchase(self) -> None:
+        # Simulate bright top bar (normal Classic Series Intro screen) + blue pixels in right_btn ROI
+        img = _blank_bgr()
+        for x, y in ((38, 29), (144, 29), (1249, 29)):
+            img[y - 10 : y + 10, x - 10 : x + 10] = (230, 225, 220)
+        # Vivid blue pixels inside right_btn ROI (640..1024, 468..612) -> BGR (230, 120, 20)
+        img[500:540, 740:820] = (230, 120, 20)
+        ocr = [
+            {"text": "经典系列赛", "confidence": 0.99, "box": [70, 110, 200, 45]},
+            {"text": "翡翠", "confidence": 0.99, "box": [860, 180, 120, 45]},
+            {"text": "205点传奇点数就能达到下", "confidence": 0.96, "box": [680, 500, 260, 35]},
+        ]
+        det = classify_common_popup(ocr, frame=img, allow_settlement=False)
+        self.assertIsNone(det)
+
+    def test_waiting_for_players_flyover_not_misclassified_as_popup(self) -> None:
+        img = _frame_with_pink_close_x(1211, 248)
+        img[500:540, 740:820] = (230, 120, 20)
+        ocr = [
+            {"text": "正在等待其他玩家...", "confidence": 0.99, "box": [480, 620, 320, 35]},
+            {"text": "旷野飙车", "confidence": 0.98, "box": [120, 90, 160, 40]},
+        ]
+        self.assertIsNone(classify_common_popup(ocr, frame=img, allow_settlement=True))
+
     def test_merged_gauntlet_strategies_v2_covers_all_83_mea_tracks(self) -> None:
         cfg = RuntimeConfig.load(ROOT)
         cat = cfg.load_race_strategies()

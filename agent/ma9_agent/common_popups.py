@@ -38,6 +38,7 @@ from .currency_guard import (
     is_safe_settlement_button,
 )
 from .selection_runtime import frame_of, ocr_roi
+from .td_hud_reader import is_race_hud_alive
 
 
 class CommonPopupKind(str, Enum):
@@ -443,15 +444,19 @@ def _find_word_center(
 # Pure-NumPy visual detectors on canonical 1280x720 frames
 # ---------------------------------------------------------------------------
 
-def find_modal_pink_close_x(frame: np.ndarray, *, bgr: bool = True) -> tuple[int, int] | None:
-    """Locate a pink/red modal close-X button in the upper-right on a dimmed backdrop."""
+def is_modal_top_bar_dimmed(frame: np.ndarray, *, bgr: bool = True) -> bool:
+    """Return True when the top navigation bar is dimmed by a foreground modal overlay."""
     rgb = _normalize_frame_720p_rgb(frame, bgr=bgr)
-
-    # Require dimmed top bar so we never trigger on normal lobby/garage screens
     top_pts = ((38, 29), (144, 29), (624, 29), (1249, 29))
     dim_cnt = sum(1 for x, y in top_pts if int(rgb[y, x].max()) <= 105)
-    if dim_cnt < 3:
+    return dim_cnt >= 3
+
+
+def find_modal_pink_close_x(frame: np.ndarray, *, bgr: bool = True) -> tuple[int, int] | None:
+    """Locate a pink/red modal close-X button in the upper-right on a dimmed backdrop."""
+    if not is_modal_top_bar_dimmed(frame, bgr=bgr):
         return None
+    rgb = _normalize_frame_720p_rgb(frame, bgr=bgr)
 
     # Scan upper-right modal close-X zone (806..1260, 73..334)
     x0, x1 = 806, 1260
@@ -626,6 +631,78 @@ def _is_concurrent_login_text(merged: str) -> bool:
     return False
 
 
+DYNAMIC_REWARD_CARD_XS_720P: tuple[int, ...] = (130, 360, 590, 820, 1050)
+DYNAMIC_REWARD_CARD_Y_720P: int = 410
+
+
+def pick_dynamic_reward_card(
+    ocr_words: Iterable[Mapping[str, Any]],
+    frame: np.ndarray | None = None,
+    *,
+    bgr: bool = True,
+    custom_picker: Callable[[list[dict[str, Any]]], int | None] | None = None,
+) -> tuple[tuple[int, int], list[dict[str, Any]]]:
+    """Choose a card on the '动态奖励 / 从这组奖励中选一个' screen.
+
+    Default rule: leftmost card WITHOUT a red trade-coin badge ('交易价格' / pink-red pill);
+    if every card converts to trade coins, falls back to the leftmost card.
+    ``custom_picker(candidates)`` may return a 0-based card index to override selection.
+    """
+    reliable = [
+        row for row in (ocr_words or ())
+        if isinstance(row, Mapping) and str(row.get("text", "")).strip()
+    ]
+    trade_xs: list[float] = []
+    for row in reliable:
+        t_u = _norm_text(row.get("text"))
+        if "交易价格" in t_u or "TRADE" in t_u:
+            c = _box_center(row.get("box"))
+            if c is not None:
+                trade_xs.append(c[0])
+
+    rgb = _normalize_frame_720p_rgb(frame, bgr=bgr) if frame is not None else None
+    candidates: list[dict[str, Any]] = []
+    for idx, cx in enumerate(DYNAMIC_REWARD_CARD_XS_720P):
+        red_px = 0
+        if rgb is not None:
+            patch = rgb[490:525, max(0, cx - 45) : min(1280, cx + 45)].astype(np.int16)
+            r, g, b = patch[:, :, 0], patch[:, :, 1], patch[:, :, 2]
+            red_px = int(np.sum((r >= 175) & (g <= 65) & (b >= 30) & (b <= 125) & ((r - g) >= 110)))
+        ocr_trade = any(abs(cx - tx) <= 95 for tx in trade_xs)
+        card_texts = [
+            str(row.get("text", "")).strip()
+            for row in reliable
+            if (c := _box_center(row.get("box"))) is not None
+            and abs(c[0] - cx) <= 95
+            and 270 <= c[1] <= 530
+        ]
+        candidates.append(
+            {
+                "index": idx,
+                "center": (cx, DYNAMIC_REWARD_CARD_Y_720P),
+                "has_red_trade_badge": bool(ocr_trade or red_px >= 80),
+                "red_badge_px": red_px,
+                "texts": card_texts,
+            }
+        )
+
+    chosen_idx: int | None = None
+    if callable(custom_picker):
+        try:
+            res = custom_picker(candidates)
+            if isinstance(res, int) and 0 <= res < len(candidates):
+                chosen_idx = res
+        except Exception:
+            chosen_idx = None
+
+    if chosen_idx is None:
+        chosen_idx = next(
+            (c["index"] for c in candidates if not c["has_red_trade_badge"]),
+            0,
+        )
+    return candidates[chosen_idx]["center"], candidates
+
+
 def classify_common_popup(
     ocr_words: list[dict[str, Any]],
     *,
@@ -636,6 +713,7 @@ def classify_common_popup(
     allow_settlement: bool = False,
     allow_free_refill: bool = False,
     allow_watch_ad: bool = False,
+    dynamic_reward_picker: Callable[[list[dict[str, Any]]], int | None] | None = None,
 ) -> PopupDetection | None:
     """Classify the highest-priority popup visible in ``ocr_words`` and/or ``frame``.
 
@@ -650,7 +728,12 @@ def classify_common_popup(
     observed_tuple = tuple(str(row["text"]).strip() for row in reliable)
     merged = _norm_text(" ".join(observed_tuple))
 
-    close_x_pt = find_modal_pink_close_x(frame, bgr=bgr) if frame is not None else None
+    hud_alive = bool(frame is not None and is_race_hud_alive(frame, bgr=bgr).alive)
+    close_x_pt = (
+        None
+        if hud_alive
+        else (find_modal_pink_close_x(frame, bgr=bgr) if frame is not None else None)
+    )
 
     # 1. CONCURRENT_LOGIN (highest priority; reuses MA9's account_conflict_from_ocr)
     conflict = account_conflict_from_ocr(reliable)
@@ -664,6 +747,20 @@ def classify_common_popup(
             observed_text=observed_tuple,
             metadata={"account_conflict": conflict},
         )
+
+    # Never classify/click non-critical popups during active race or pre-race matchmaking/flyover
+    if hud_alive or any(
+        k in merged
+        for k in (
+            "正在等待其他玩家",
+            "WAITING FOR OTHER PLAYERS",
+            "正在载入比赛",
+            "LOADING RACE",
+            "寻找对手",
+            "SEARCHING FOR OPPONENTS",
+        )
+    ):
+        return None
 
     # 2. FORBIDDEN_PURCHASE (always evaluated before any confirm / generic close-X)
     title_txt = _join_roi_text(reliable, PURCHASE_MODAL_ROIS_720P["title"])
@@ -684,7 +781,38 @@ def classify_common_popup(
             left_txt = "CANCEL" if "CANCEL" in merged else "取消"
 
     vis_spend = is_forbidden_purchase_visual(frame, bgr=bgr) if frame is not None else False
-    if vis_spend or title_txt or body_txt or left_txt or right_txt:
+    top_bar_dimmed = is_modal_top_bar_dimmed(frame, bgr=bgr) if frame is not None else True
+    # Post-race settlement screens (e.g. "比赛奖励 / 你的用时 / 总金币 / 错失机会") have no lobby top
+    # bar and contain a pink "?" XP-info icon at top-right (1205, 103) — never treat that "?" as a
+    # modal close-X and never misclassify numeric ratings as purchase prices.
+    is_race_settlement = any(
+        k in merged
+        for k in ("比赛奖励", "你的用时", "总金币", "错失机会", "RACE REWARDS", "YOUR TIME", "MISS OUT")
+    ) and not any(
+        k in merged
+        for k in ("购买", "确认购买", "消耗蓝币", "点券", "CONFIRM PURCHASE", "PURCHASE", "SPEND")
+    )
+    if is_race_settlement:
+        close_x_pt = None
+    # Normal bright-top-bar screens (lobby / intro / car list) with no modal overlay and no spend
+    # keywords must not trigger visual-only blue-token or bare-number false positives (e.g. from a
+    # blue Season Pass toast or blue 3D garage reflection overlapping right_btn ROI).
+    has_explicit_spend_kw = any(
+        k in merged
+        for k in (
+            "PURCHASE", "VOUCHER", "BLUE COIN", "USING BLUE", "SPEND", "SKIP FOR",
+            "购买", "点券", "蓝币", "消耗", "确认购买",
+        )
+    )
+    non_modal_normal_screen = (
+        frame is not None
+        and not top_bar_dimmed
+        and not vis_spend
+        and not has_explicit_spend_kw
+    )
+    if (not is_race_settlement) and (not non_modal_normal_screen) and (
+        vis_spend or title_txt or body_txt or left_txt or right_txt
+    ):
         # Exclude refill modals (handled separately below)
         header_u = _norm_text(title_txt or _join_roi_text(reliable, REFILL_MODAL_ROIS_720P["header"]))
         is_refill_header = any(
@@ -692,13 +820,20 @@ def classify_common_popup(
             for k in ("REFILL", "FAST FORWARD", "补充门票", "补充油量", "加满油", "加速加油")
         )
         if not is_refill_header:
+            has_modal_or_price_cue = bool(
+                vis_spend
+                or close_x_pt is not None
+                or has_explicit_spend_kw
+                or any(k in _norm_text(left_txt) for k in ("CANCEL", "NO", "CLOSE", "取消", "关闭"))
+                or bool(re.search(r"\d+", right_txt))
+            )
             verdict = evaluate_purchase_popup(
                 title_txt,
                 body_txt,
                 left_txt,
                 right_txt,
                 visual_hit=vis_spend,
-                frame=frame,
+                frame=frame if (has_modal_or_price_cue and (vis_spend or top_bar_dimmed)) else None,
                 bgr=bgr,
             )
             if not verdict.allowed:
@@ -1074,30 +1209,91 @@ def classify_common_popup(
         )
 
     # 22. SETTLEMENT_CONTINUE (only when explicitly requested by caller)
-    if allow_settlement and merged and is_safe_settlement_button(merged):
-        if any(k in merged for k in ("TAP TO CONTINUE", "TAP ANYWHERE", "点击任意位置继续", "点击屏幕继续")):
+    if allow_settlement and merged:
+        # 22-0. Multiplayer milestone "动态奖励 / 从这组奖励中选一个" (pick one card then tap 确认)
+        if (
+            ("动态奖励" in merged or "从这组奖励中选一个" in merged or "DYNAMIC REWARD" in merged)
+            and not has_explicit_spend_kw
+        ):
+            chosen_pt, candidates = pick_dynamic_reward_card(
+                reliable,
+                frame=frame,
+                bgr=bgr,
+                custom_picker=dynamic_reward_picker,
+            )
+            confirm_pt = _find_word_center(
+                reliable,
+                ("确认", "CONFIRM", "CLAIM", "领取"),
+                roi=(450, 540, 380, 140),
+            ) or (640, 608)
             return PopupDetection(
                 kind=CommonPopupKind.SETTLEMENT_CONTINUE,
                 category=PopupCategory.REWARD_SETTLEMENT,
-                action=PopupActionKind.CLICK_TARGET,
-                reason="fullscreen_settlement_tap_continue",
-                target=POPUP_COORDS_720P["settlement_tap_center"],
+                action=PopupActionKind.CHECK_AND_CONFIRM,
+                reason="settlement_dynamic_reward_pick_one",
+                target=confirm_pt,
+                checkbox_target=chosen_pt,
                 observed_text=observed_tuple,
+                metadata={"dynamic_reward_candidates": candidates},
             )
-        next_pt = _find_word_center(
+        # 22a. Post-race ad-multiplier / rating-loss "错失机会 / MISS OUT" safe skip button
+        miss_pt = _find_word_center(
             reliable,
-            ("NEXT", "CONTINUE", "CLAIM", "下一步", "继续", "领取"),
-            roi=(860, 580, 420, 140),
+            ("错失机会", "MISS OUT", "NO THANKS"),
+            roi=(840, 580, 430, 140),
         )
-        if next_pt is not None:
+        if miss_pt is not None and not has_explicit_spend_kw:
             return PopupDetection(
                 kind=CommonPopupKind.SETTLEMENT_CONTINUE,
                 category=PopupCategory.REWARD_SETTLEMENT,
                 action=PopupActionKind.CLICK_TARGET,
-                reason="bottom_right_settlement_continue",
-                target=next_pt,
+                reason="settlement_miss_out_skip_ad",
+                target=miss_pt,
                 observed_text=observed_tuple,
             )
+        # 22b. Free reward showcase ("恭喜！你获得了这些奖励 / 继续") — safe even if a reward is blue tokens
+        if (
+            ("恭喜" in merged or "获得了这些奖励" in merged or "CONGRATULATIONS" in merged)
+            and not has_explicit_spend_kw
+        ):
+            congrats_pt = _find_word_center(
+                reliable,
+                ("CONTINUE", "NEXT", "继续", "下一步", "确定"),
+                roi=(860, 580, 420, 140),
+            )
+            if congrats_pt is not None:
+                return PopupDetection(
+                    kind=CommonPopupKind.SETTLEMENT_CONTINUE,
+                    category=PopupCategory.REWARD_SETTLEMENT,
+                    action=PopupActionKind.CLICK_TARGET,
+                    reason="settlement_congrats_free_rewards",
+                    target=congrats_pt,
+                    observed_text=observed_tuple,
+                )
+        if is_safe_settlement_button(merged):
+            if any(k in merged for k in ("TAP TO CONTINUE", "TAP ANYWHERE", "点击任意位置继续", "点击屏幕继续")):
+                return PopupDetection(
+                    kind=CommonPopupKind.SETTLEMENT_CONTINUE,
+                    category=PopupCategory.REWARD_SETTLEMENT,
+                    action=PopupActionKind.CLICK_TARGET,
+                    reason="fullscreen_settlement_tap_continue",
+                    target=POPUP_COORDS_720P["settlement_tap_center"],
+                    observed_text=observed_tuple,
+                )
+            next_pt = _find_word_center(
+                reliable,
+                ("NEXT", "CONTINUE", "CLAIM", "下一步", "继续", "领取"),
+                roi=(860, 580, 420, 140),
+            )
+            if next_pt is not None:
+                return PopupDetection(
+                    kind=CommonPopupKind.SETTLEMENT_CONTINUE,
+                    category=PopupCategory.REWARD_SETTLEMENT,
+                    action=PopupActionKind.CLICK_TARGET,
+                    reason="bottom_right_settlement_continue",
+                    target=next_pt,
+                    observed_text=observed_tuple,
+                )
 
     return None
 
@@ -1145,6 +1341,7 @@ def dismiss_common_popups(
     allow_settlement: bool = False,
     allow_free_refill: bool = False,
     allow_watch_ad: bool = False,
+    dynamic_reward_picker: Callable[[list[dict[str, Any]]], int | None] | None = None,
     capture_fn: Callable[[Any], np.ndarray] = frame_of,
     ocr_fn: Callable[[Any, np.ndarray, tuple[int, int, int, int]], list[dict[str, Any]]] = ocr_roi,
     sleep: Callable[[float], None] = time.sleep,
@@ -1155,7 +1352,6 @@ def dismiss_common_popups(
     purchase prompt) or ``HANDOFF_CALLER`` (e.g., concurrent login or server
     error) so callers can enforce their own recovery boundaries.
     """
-    controller = context.tasker.controller
     handled = 0
     detections: list[dict[str, Any]] = []
 
@@ -1170,6 +1366,7 @@ def dismiss_common_popups(
             allow_settlement=allow_settlement,
             allow_free_refill=allow_free_refill,
             allow_watch_ad=allow_watch_ad,
+            dynamic_reward_picker=dynamic_reward_picker,
         )
         if det is None:
             return PopupDismissOutcome(
@@ -1209,7 +1406,7 @@ def dismiss_common_popups(
                     stop_reason="missing_click_target",
                     detections=detections,
                 )
-            ok = _wait_job(controller.post_click(int(det.target[0]), int(det.target[1])))
+            ok = _wait_job(context.tasker.controller.post_click(int(det.target[0]), int(det.target[1])))
             if not ok:
                 return PopupDismissOutcome(
                     handled_count=handled,
@@ -1224,10 +1421,10 @@ def dismiss_common_popups(
 
         if det.action is PopupActionKind.CHECK_AND_CONFIRM:
             if det.checkbox_target is not None:
-                _wait_job(controller.post_click(int(det.checkbox_target[0]), int(det.checkbox_target[1])))
+                _wait_job(context.tasker.controller.post_click(int(det.checkbox_target[0]), int(det.checkbox_target[1])))
                 sleep(0.35)
             if det.target is not None:
-                ok = _wait_job(controller.post_click(int(det.target[0]), int(det.target[1])))
+                ok = _wait_job(context.tasker.controller.post_click(int(det.target[0]), int(det.target[1])))
                 if not ok:
                     return PopupDismissOutcome(
                         handled_count=handled,
@@ -1248,14 +1445,21 @@ def dismiss_common_popups(
             cur_frame = frame
             for step in range(max(1, int(carousel_max_swipes))):
                 if is_season_carousel_confirm_lit(cur_frame, bgr=True):
-                    _wait_job(controller.post_click(int(confirm_xy[0]), int(confirm_xy[1])))
+                    _wait_job(context.tasker.controller.post_click(int(confirm_xy[0]), int(confirm_xy[1])))
                     sleep(0.8)
                     confirmed = True
                     break
                 if step > 0 and not is_season_carousel_visual(cur_frame, bgr=True):
                     confirmed = True
                     break
-                _wait_job(controller.post_swipe(x1, y1, x2, y2, 220))
+                if hasattr(context, "run_action_direct"):
+                    from maa.pipeline import JActionType, JSwipe
+                    context.run_action_direct(
+                        JActionType.Swipe,
+                        JSwipe(begin=(x1, y1, 1, 1), end=[(x2, y2, 1, 1)], duration=[220]),
+                    )
+                else:
+                    _wait_job(context.tasker.controller.post_swipe(x1, y1, x2, y2, 220))
                 sleep(0.45)
                 cur_frame = capture_fn(context)
             handled += 1

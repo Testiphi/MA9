@@ -554,6 +554,145 @@ class TDRouteIconDetector:
 
 
 # ---------------------------------------------------------------------------
+# Sub-millisecond 3-way pixel HUD liveness & minimap curve lookahead
+# ---------------------------------------------------------------------------
+
+# Minimap player-arrow red rim offsets & symmetric tilt pairs (1280x720 scaled)
+_MM_PLAYER_X_720P = 136
+_MM_PLAYER_Y_720P = 238
+_MM_RIM6_720P: tuple[tuple[int, int], ...] = (
+    (-10, -7), (10, -7), (12, 5), (0, 8), (-6, 9), (12, 0),
+)
+_MM_PAIRS10_720P: tuple[tuple[int, int, int], ...] = (
+    (1, 6, 4), (1, 3, 3), (1, 9, 3), (-1, 10, -2), (-1, 8, -4),
+    (1, 8, 6), (-1, 11, 1), (1, 3, -7), (1, 5, 1), (1, 4, 6),
+)
+_MM_SAMPLE_YS_720P: tuple[int, ...] = (217, 204, 190, 177)
+
+
+@dataclass(frozen=True, slots=True)
+class HudLivenessReading:
+    """Fast 3-cue pixel HUD presence check (pause bars, pink badge, minimap rim)."""
+
+    alive: bool
+    pause_hit: bool
+    pink_hits: int
+    minimap_rim_hits: int
+
+
+def is_race_hud_alive(frame: np.ndarray, *, bgr: bool = True) -> HudLivenessReading:
+    """Sub-millisecond 3-way pixel check verifying an active race HUD on 16:9 frames."""
+    top_band = _crop_roi_720p_rgb(frame, 0, 260, 0, 1280, bgr=bgr).astype(np.int16)
+
+    # Cue 1: Top-left pause icon two bright white bars with darker center gap
+    p0 = top_band[53, 51]
+    p1 = top_band[53, 71]
+    p2 = top_band[53, 60]
+    min_bar = int(min(p0.min(), p1.min()))
+    pause_hit = min_bar >= 205 and int(p2.max()) <= (min_bar - 40)
+
+    # Cue 2: Top-right pink speed/position accent badge
+    pink_pts = ((1071, 98), (1071, 127), (1255, 98), (1255, 127))
+    pink_hits = 0
+    for x, y in pink_pts:
+        r, g, b = int(top_band[y, x, 0]), int(top_band[y, x, 1]), int(top_band[y, x, 2])
+        if r >= 190 and g <= 65 and 50 <= b <= 150:
+            pink_hits += 1
+
+    # Cue 3: Minimap player arrow red rim
+    rim_hits = 0
+    for dx, dy in _MM_RIM6_720P:
+        px = _MM_PLAYER_X_720P + dx
+        py = _MM_PLAYER_Y_720P + dy
+        r, g, b = int(top_band[py, px, 0]), int(top_band[py, px, 1]), int(top_band[py, px, 2])
+        if r >= 185 and g <= 75 and (r - b) >= 75:
+            rim_hits += 1
+
+    alive = pause_hit or (pink_hits >= 3) or (rim_hits >= 4)
+    return HudLivenessReading(
+        alive=alive,
+        pause_hit=pause_hit,
+        pink_hits=pink_hits,
+        minimap_rim_hits=rim_hits,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class MinimapCurveReading:
+    """Pure-NumPy minimap arrow tilt & 4-row lookahead sharp-curve detector."""
+
+    valid: bool
+    rim_hits: int
+    tilt_score: float
+    sharp_road: bool
+    road_dxs: tuple[int, int, int, int] = (0, 0, 0, 0)
+
+
+def read_minimap_curve(frame: np.ndarray, *, bgr: bool = True) -> MinimapCurveReading:
+    """Estimate curve tilt and sharp upcoming turns from the top-left race minimap."""
+    mm = _crop_roi_720p_rgb(frame, 170, 255, 45, 230, bgr=bgr).astype(np.int16)
+    px0 = _MM_PLAYER_X_720P - 45
+    py0 = _MM_PLAYER_Y_720P - 170
+
+    rim_hits = 0
+    for dx, dy in _MM_RIM6_720P:
+        p = mm[py0 + dy, px0 + dx]
+        if int(p[0]) >= 185 and int(p[1]) <= 75 and (int(p[0]) - int(p[2])) >= 75:
+            rim_hits += 1
+    valid = rim_hits >= 4
+
+    tilt_sum = 0
+    for sgn, dx, dy in _MM_PAIRS10_720P:
+        g_r = int(mm[py0 + dy, px0 + dx, 1])
+        g_l = int(mm[py0 + dy, px0 - dx, 1])
+        tilt_sum += sgn * (g_r - g_l)
+    tilt_score = round(tilt_sum / 25.5, 2)
+
+    row_xs = list(range(5, 180, 10))
+    dxs = [0, 0, 0, 0]
+    prev_x = px0
+    for ri, gy in enumerate(_MM_SAMPLE_YS_720P):
+        ly = gy - 170
+        bright_cnt = 0
+        scores: list[int] = []
+        for lx in row_xs:
+            r, g, b = int(mm[ly, lx, 0]), int(mm[ly, lx, 1]), int(mm[ly, lx, 2])
+            mn = min(r, g, b)
+            mx = max(r, g, b)
+            sat = mx - mn
+            if mn >= 150:
+                bright_cnt += 1
+            scores.append(mn - max(0, sat - 25) * 2)
+        if bright_cnt >= 10:
+            dxs[ri] = 0
+            continue
+        win_half = 30 if ri == 0 else 43
+        med = sorted(scores)[len(scores) // 2]
+        best_v = -999
+        best_x = prev_x
+        for lx, sc in zip(row_xs, scores):
+            if abs(lx - prev_x) > win_half:
+                continue
+            if sc > best_v:
+                best_v = sc
+                best_x = lx
+        if best_v >= med + 28 and best_v >= 85:
+            dxs[ri] = int(best_x - px0)
+            prev_x = best_x
+        else:
+            dxs[ri] = 0
+
+    sharp_road = (dxs[1] * dxs[2] > 0) and (abs(dxs[1]) >= 28) and (abs(dxs[2]) >= 46)
+    return MinimapCurveReading(
+        valid=valid,
+        rim_hits=rim_hits,
+        tilt_score=tilt_score,
+        sharp_road=sharp_road,
+        road_dxs=(dxs[0], dxs[1], dxs[2], dxs[3]),
+    )
+
+
+# ---------------------------------------------------------------------------
 # Unified HUD reader -> StrategyV2Controller adapter
 # ---------------------------------------------------------------------------
 
@@ -567,16 +706,19 @@ class TDHudFrameReading:
     icons: list[TDRouteIcon]
     selected_icon_idx: int
     hud_snapshot: TDHudSnapshot
+    hud_liveness: HudLivenessReading = field(default_factory=lambda: HudLivenessReading(True, False, 0, 0))
+    minimap: MinimapCurveReading | None = None
 
 
 class TDHudReader:
-    """Combines zero-OCR progress tracking, 14px nitro bar detection, and optional route icons."""
+    """Combines zero-OCR progress tracking, 14px nitro bar detection, HUD liveness, and optional icons/minimap."""
 
     def __init__(
         self,
         template_npz: str | Path | None = None,
         *,
         detect_icons: bool = False,
+        detect_minimap: bool = False,
         max_jump: int = MAX_PROGRESS_JUMP,
         min_progress_confidence: float = 0.62,
         large_jump_confirm_thresh: int = 6,
@@ -589,6 +731,7 @@ class TDHudReader:
             large_jump_confirm_thresh=large_jump_confirm_thresh,
         )
         self.detect_icons = bool(detect_icons)
+        self.detect_minimap = bool(detect_minimap)
         self.icon_detector = TDRouteIconDetector() if self.detect_icons else None
 
     def reset(self) -> None:
@@ -597,10 +740,12 @@ class TDHudReader:
     def read_frame(self, frame: np.ndarray, t_s: float, *, bgr: bool = True) -> TDHudFrameReading:
         accepted, res, accepted_now = self.progress_tracker.update(frame, t_s, bgr=bgr)
         nitro = read_nitro_bar(frame, bgr=bgr)
+        liveness = is_race_hud_alive(frame, bgr=bgr)
         icons: list[TDRouteIcon] = []
         sel_idx = -1
         if self.icon_detector is not None:
             icons, sel_idx = self.icon_detector.detect(frame, bgr=bgr)
+        minimap = read_minimap_curve(frame, bgr=bgr) if self.detect_minimap else None
 
         hud = TDHudSnapshot(
             nitro_fill=nitro.nitro_fill,
@@ -609,6 +754,11 @@ class TDHudReader:
             in_perfect_blue_zone=nitro.in_perfect_blue_zone,
             icon_count=len(icons),
             selected_icon_idx=sel_idx,
+            hud_alive=liveness.alive or (res.raw_progress is not None),
+            minimap_valid=bool(minimap.valid) if minimap is not None else False,
+            minimap_tilt=float(minimap.tilt_score) if minimap is not None else 0.0,
+            minimap_sharp_road=bool(minimap.sharp_road) if minimap is not None else False,
+            icon_kinds=tuple(ic.kind for ic in icons),
         )
         progress_for_ctrl = accepted if self.progress_tracker.has_valid_read else None
         return TDHudFrameReading(
@@ -620,6 +770,8 @@ class TDHudReader:
             icons=icons,
             selected_icon_idx=sel_idx,
             hud_snapshot=hud,
+            hud_liveness=liveness,
+            minimap=minimap,
         )
 
     def step_controller(

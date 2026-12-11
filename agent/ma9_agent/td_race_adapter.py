@@ -71,6 +71,7 @@ class MaaTDTouchActuator:
         self,
         controller: Any,
         *,
+        context: Any = None,
         sleep: Callable[[float], None] = time.sleep,
         swipe_duration_ms: int = DEFAULT_SWIPE_DURATION_MS,
         double_tap_gap_s: float = DEFAULT_DOUBLE_TAP_GAP_S,
@@ -78,6 +79,8 @@ class MaaTDTouchActuator:
         coords: Mapping[str, tuple[int, int]] = TD_TOUCH_COORDS_720P,
     ) -> None:
         self.controller = controller
+        self._context = context
+        self._use_direct = context is not None and callable(getattr(context, "run_action_direct", None))
         self._sleep = sleep
         self.swipe_duration_ms = int(swipe_duration_ms)
         self.double_tap_gap_s = float(double_tap_gap_s)
@@ -96,9 +99,63 @@ class MaaTDTouchActuator:
             "route_tap": 0,
         }
 
+    def _click(self, x: int, y: int, *, contact: int) -> None:
+        if self._use_direct:
+            from maa.pipeline import JActionType, JClick
+
+            self._context.run_action_direct(
+                JActionType.Click,
+                JClick(target=(int(x), int(y), 1, 1), contact=int(contact), pressure=1),
+            )
+            return
+        _wait_job(self.controller.post_click(int(x), int(y), contact=contact))
+
+    def _touch_down(self, x: int, y: int, *, contact: int) -> None:
+        if self._use_direct:
+            from maa.pipeline import JActionType, JTouch
+
+            self._context.run_action_direct(
+                JActionType.TouchDown,
+                JTouch(contact=int(contact), target=(int(x), int(y), 1, 1), pressure=1),
+            )
+            return
+        _wait_job(self.controller.post_touch_down(int(x), int(y), contact=contact))
+
+    def _touch_up(self, *, contact: int) -> None:
+        if self._use_direct:
+            from maa.pipeline import JActionType, JTouchUp
+
+            self._context.run_action_direct(
+                JActionType.TouchUp,
+                JTouchUp(contact=int(contact)),
+            )
+            return
+        _wait_job(self.controller.post_touch_up(contact=contact))
+
+    def _swipe(self, x1: int, y1: int, x2: int, y2: int, *, contact: int) -> None:
+        if self._use_direct:
+            from maa.pipeline import JActionType, JSwipe
+
+            self._context.run_action_direct(
+                JActionType.Swipe,
+                JSwipe(
+                    begin=(int(x1), int(y1), 1, 1),
+                    end=[(int(x2), int(y2), 1, 1)],
+                    duration=[int(self.swipe_duration_ms)],
+                    contact=int(contact),
+                    pressure=1,
+                ),
+            )
+            return
+        _wait_job(
+            self.controller.post_swipe(
+                int(x1), int(y1), int(x2), int(y2), self.swipe_duration_ms, contact=contact
+            )
+        )
+
     def _release_drift_if_held(self) -> None:
         if self.drift_held:
-            _wait_job(self.controller.post_touch_up(contact=CONTACT_BRAKE))
+            self._touch_up(contact=CONTACT_BRAKE)
             self.drift_held = False
             self.touch_counts["drift_up"] += 1
 
@@ -118,56 +175,48 @@ class MaaTDTouchActuator:
         # 1. Drift / brake channel (contact=1)
         if cmd.drift_cmd == "hold":
             if not self.drift_held:
-                _wait_job(self.controller.post_touch_down(bx, by, contact=CONTACT_BRAKE))
+                self._touch_down(bx, by, contact=CONTACT_BRAKE)
                 self.drift_held = True
                 self.touch_counts["drift_down"] += 1
         elif cmd.drift_cmd == "release":
             self._release_drift_if_held()
         elif cmd.drift_cmd == "double_tap_360":
             self._release_drift_if_held()
-            _wait_job(self.controller.post_click(bx, by, contact=CONTACT_BRAKE))
+            self._click(bx, by, contact=CONTACT_BRAKE)
             self._sleep(self.double_tap_gap_s)
-            _wait_job(self.controller.post_click(bx, by, contact=CONTACT_BRAKE))
+            self._click(bx, by, contact=CONTACT_BRAKE)
             self.touch_counts["double_tap_360"] += 1
         elif cmd.drift_cmd == "tap_cut":
             self._release_drift_if_held()
-            _wait_job(self.controller.post_touch_down(bx, by, contact=CONTACT_BRAKE))
+            self._touch_down(bx, by, contact=CONTACT_BRAKE)
             self._sleep(self.nitro_cut_hold_s)
-            _wait_job(self.controller.post_touch_up(contact=CONTACT_BRAKE))
+            self._touch_up(contact=CONTACT_BRAKE)
             self.touch_counts["tap_cut"] += 1
 
         # 2. Nitro channel (contact=2)
         if cmd.nitro_cmd == "tap_1":
-            _wait_job(self.controller.post_click(nx, ny, contact=CONTACT_NITRO))
+            self._click(nx, ny, contact=CONTACT_NITRO)
             self.touch_counts["nitro_tap"] += 1
         elif cmd.nitro_cmd == "double_tap":
-            _wait_job(self.controller.post_click(nx, ny, contact=CONTACT_NITRO))
+            self._click(nx, ny, contact=CONTACT_NITRO)
             self._sleep(self.double_tap_gap_s)
-            _wait_job(self.controller.post_click(nx, ny, contact=CONTACT_NITRO))
+            self._click(nx, ny, contact=CONTACT_NITRO)
             self.touch_counts["nitro_double_tap"] += 1
 
         # 3. Route channel (contact=3)
         if cmd.route_cmd == "swipe_left":
             x1, y1 = self.coords["swipe_left_from"]
             x2, y2 = self.coords["swipe_left_to"]
-            _wait_job(
-                self.controller.post_swipe(
-                    x1, y1, x2, y2, self.swipe_duration_ms, contact=CONTACT_ROUTE
-                )
-            )
+            self._swipe(x1, y1, x2, y2, contact=CONTACT_ROUTE)
             self.touch_counts["route_swipe_left"] += 1
         elif cmd.route_cmd == "swipe_right":
             x1, y1 = self.coords["swipe_right_from"]
             x2, y2 = self.coords["swipe_right_to"]
-            _wait_job(
-                self.controller.post_swipe(
-                    x1, y1, x2, y2, self.swipe_duration_ms, contact=CONTACT_ROUTE
-                )
-            )
+            self._swipe(x1, y1, x2, y2, contact=CONTACT_ROUTE)
             self.touch_counts["route_swipe_right"] += 1
         elif cmd.route_cmd == "tap" and cmd.route_target is not None:
             tx, ty = cmd.route_target
-            _wait_job(self.controller.post_click(int(tx), int(ty), contact=CONTACT_ROUTE))
+            self._click(int(tx), int(ty), contact=CONTACT_ROUTE)
             self.touch_counts["route_tap"] += 1
 
 
@@ -199,6 +248,8 @@ class TDRaceRunSummary:
     missed_actions: int
     elapsed_s: float
     touch_counts: dict[str, int] = field(default_factory=dict)
+    hud_liveness_hits: int = 0
+    fallback_takeover_triggered: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -213,6 +264,8 @@ class TDRaceRunSummary:
             "missed_actions": self.missed_actions,
             "elapsed_s": round(self.elapsed_s, 3),
             "touch_counts": dict(self.touch_counts),
+            "hud_liveness_hits": self.hud_liveness_hits,
+            "fallback_takeover_triggered": self.fallback_takeover_triggered,
         }
 
 
@@ -222,6 +275,9 @@ def run_td_strategy_race(
     *,
     hud_reader: TDHudReader | None = None,
     wait_for_icons: bool = False,
+    enable_aerial_guard: bool = False,
+    smart_drive_fallback: bool = False,
+    progress_stall_fallback_s: float = 9.0,
     max_duration_s: float = 150.0,
     start_timeout_s: float = 25.0,
     post_race_missing_s: float = 2.5,
@@ -237,10 +293,22 @@ def run_td_strategy_race(
     Never clicks post-race/ad settlement buttons directly; instead releases all
     held contacts and exits cleanly so the caller's Pipeline handles settlement.
     """
-    reader = hud_reader if hud_reader is not None else TDHudReader(detect_icons=wait_for_icons)
+    reader = (
+        hud_reader
+        if hud_reader is not None
+        else TDHudReader(
+            detect_icons=wait_for_icons or enable_aerial_guard or smart_drive_fallback,
+            detect_minimap=smart_drive_fallback,
+        )
+    )
     reader.reset()
-    controller = StrategyV2Controller(strategy_doc, wait_for_icons=wait_for_icons)
-    actuator = MaaTDTouchActuator(context.tasker.controller, sleep=sleep)
+    controller = StrategyV2Controller(
+        strategy_doc,
+        wait_for_icons=wait_for_icons,
+        enable_aerial_guard=enable_aerial_guard,
+        smart_drive_fallback=smart_drive_fallback,
+    )
+    actuator = MaaTDTouchActuator(context.tasker.controller, context=context, sleep=sleep)
 
     track_label = (
         f"{controller.doc['city']}/{controller.doc['track']}"
@@ -252,9 +320,12 @@ def run_td_strategy_race(
     t0 = monotonic()
     race_started = False
     last_hud_seen_t = t0
+    last_progress_advance_t = t0
+    last_progress_seen = -1
     last_screen_probe_t = -10.0
     last_screen = ScreenState.UNKNOWN
     ticks = 0
+    hud_liveness_hits = 0
     stop_status = "max_duration"
     stop_reason = "max_duration_exceeded"
 
@@ -275,27 +346,42 @@ def run_td_strategy_race(
             ticks += 1
             reading: TDHudFrameReading = reader.read_frame(frame, elapsed, bgr=True)
             has_live_progress = reading.progress_result.raw_progress is not None
+            pixel_hud_alive = bool(getattr(reading, "hud_liveness", None) and reading.hud_liveness.alive)
+            if pixel_hud_alive:
+                hud_liveness_hits += 1
+            has_live_hud = has_live_progress or pixel_hud_alive
 
-            # Fast path during active racing when progress digits are live;
-            # probe screen recognition before race start, whenever digits vanish,
+            if reading.progress_accepted_now and reading.accepted_progress > last_progress_seen:
+                last_progress_seen = reading.accepted_progress
+                last_progress_advance_t = now
+
+            # Fast path during active racing when progress digits or pixel HUD are live;
+            # probe screen recognition before race start, whenever HUD vanishes,
             # or periodically to catch sudden ads/connection popups.
             need_screen_probe = (
                 not race_started
-                or not has_live_progress
+                or not has_live_hud
                 or (elapsed - last_screen_probe_t) >= interrupt_check_interval_s
             )
             if need_screen_probe:
                 last_screen_probe_t = elapsed
                 screen = screen_classifier(context, frame)
-                if screen is ScreenState.UNKNOWN and has_live_progress:
+                if screen is ScreenState.UNKNOWN and has_live_hud:
                     screen = ScreenState.RACE
             else:
                 screen = ScreenState.RACE
             last_screen = screen
 
-            if screen is ScreenState.RACE or has_live_progress:
+            if screen is ScreenState.RACE or has_live_hud:
                 race_started = True
                 last_hud_seen_t = now
+                if (
+                    smart_drive_fallback
+                    and controller.doc is not None
+                    and not controller.smart_drive_takeover_active
+                    and (now - last_progress_advance_t) >= progress_stall_fallback_s
+                ):
+                    controller.activate_smart_drive_takeover()
                 cmd = controller.step(
                     elapsed,
                     reading.progress_for_controller,
@@ -354,6 +440,8 @@ def run_td_strategy_race(
         missed_actions=stats["missed_actions"],
         elapsed_s=monotonic() - t0,
         touch_counts=dict(actuator.touch_counts),
+        hud_liveness_hits=hud_liveness_hits,
+        fallback_takeover_triggered=controller.smart_drive_takeover_active,
     )
 
 

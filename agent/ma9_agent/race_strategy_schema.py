@@ -75,6 +75,9 @@ STRATEGY_TABLE_SCHEMA = {
 STRATEGY_V2_SCHEMA_VERSION = 2
 STRATEGY_V2_BUNDLE_FORMAT = "ma9_td_gauntlet_strategy_bundle_v2"
 DEFAULT_BLUE_FALLBACK_MS = 480
+# Recommended conservative blue-nitro timing for live emulator runs when a
+# track strategy leaves blue_fallback_ms unset.
+RECOMMENDED_BLUE_FALLBACK_MS = 650
 DEFAULT_MAX_DRIFT_MS = 1400
 DEFAULT_POST_360_DELAY_MS = 320
 DEFAULT_ALLOWED_LIVE_STATUSES = ("verified_live",)

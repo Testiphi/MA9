@@ -153,6 +153,17 @@ TD_TOUCH_COORDS_720P: dict[str, tuple[int, int]] = {
 }
 
 
+TD_ROUTE_ICON_PRIORITY: dict[str, int] = {
+    "barrel_roll": 5,
+    "flat_ramp": 4,
+    "nitro_bottle": 3,
+    "straight_arrow": 1,
+    "left_arrow": 1,
+    "right_arrow": 1,
+    "unknown": 0,
+}
+
+
 @dataclass(frozen=True, slots=True)
 class TDHudSnapshot:
     """Minimal HUD observation consumed by StrategyV2Controller (zero vision deps)."""
@@ -163,6 +174,11 @@ class TDHudSnapshot:
     in_perfect_blue_zone: bool = False
     icon_count: int = 0               # visible TouchDrive route icon count (0..3)
     selected_icon_idx: int = -1       # currently highlighted route icon index (-1 when none)
+    hud_alive: bool = True            # fast 3-way pixel HUD liveness flag
+    minimap_valid: bool = False       # minimap player arrow detected
+    minimap_tilt: float = 0.0         # signed arrow tilt score for curve detection
+    minimap_sharp_road: bool = False  # lookahead sharp turn detected on minimap
+    icon_kinds: tuple[str, ...] = ()  # per-slot classified TD icon kinds (e.g. barrel_roll, flat_ramp)
 
 
 @dataclass
@@ -192,6 +208,8 @@ class StrategyV2Controller:
         *,
         wait_for_icons: bool = False,
         max_progress_jump: int = 25,
+        enable_aerial_guard: bool = False,
+        smart_drive_fallback: bool = False,
     ) -> None:
         from .race_strategy_schema import NitroPolicyV2, validate_track_strategy_v2
 
@@ -208,6 +226,8 @@ class StrategyV2Controller:
 
         self.wait_for_icons = bool(wait_for_icons)
         self.max_progress_jump = int(max_progress_jump)
+        self.enable_aerial_guard = bool(enable_aerial_guard)
+        self.smart_drive_fallback = bool(smart_drive_fallback)
         self.reset()
 
     def reset(self) -> None:
@@ -226,7 +246,22 @@ class StrategyV2Controller:
         self._blue_expire_t: float = -1.0
         self._last_nitro_t: float = -10.0
         self._verify_route: tuple[str, float, int, int, str] | None = None
+        # Aerial ramp guard & visual smart-drive fallback state
+        self.smart_drive_takeover_active: bool = False
+        self._prev_had_icons: bool = False
+        self._pending_ramp_kind: str = ""
+        self._drift_lock_until_t: float = -1.0
+        self._aerial_nitro_until_t: float = -1.0
+        self._smart_curve_streak: int = 0
+        self._smart_straight_streak: int = 0
+        self._smart_drift_active: bool = False
+        self._last_smart_swipe_t: float = -10.0
         self.events_log: list[dict[str, Any]] = []
+
+    def activate_smart_drive_takeover(self) -> None:
+        """Switch into visual smart-drive takeover (e.g., when race progress stalls)."""
+        self.smart_drive_takeover_active = True
+        self.enable_aerial_guard = True
 
     def _emit_nitro_kind(
         self,
@@ -313,14 +348,15 @@ class StrategyV2Controller:
             )
 
         hud_state = hud if hud is not None else TDHudSnapshot()
+        smart_mode = (self.doc is None and self.smart_drive_fallback) or self.smart_drive_takeover_active
         if progress is None:
-            if self.actions:
+            if self.actions and not smart_mode:
                 return TDControlCommand(
                     drift_cmd="hold" if self.drift_active else "release",
                     reasons=["guard:no_progress"],
                     source="guard:no_progress",
                 )
-            # Empty/fallback-only controller can still run nitro_policy micro-rules
+            # Empty/fallback-only or smart-drive-takeover controller runs visual/nitro rules
             cur_progress = self.accepted_progress
         elif not progress_is_acceptable(self.accepted_progress, progress, max_jump=self.max_progress_jump):
             return TDControlCommand(
@@ -333,7 +369,55 @@ class StrategyV2Controller:
             self.has_accepted_progress = True
             cur_progress = progress
 
-        cmd = TDControlCommand(source="strategy_v2" if self.doc is not None else "fallback")
+        cmd = TDControlCommand(
+            source=(
+                "smart_drive_takeover"
+                if self.smart_drive_takeover_active
+                else ("strategy_v2" if self.doc is not None else ("smart_drive" if smart_mode else "fallback"))
+            )
+        )
+
+        # 0. Aerial ramp guard: detect selected ramp/barrel launch -> stop drift & burst aerial nitro
+        if self.enable_aerial_guard or smart_mode:
+            if hud_state.icon_count >= 2 and hud_state.icon_kinds:
+                self._prev_had_icons = True
+                sel_i = hud_state.selected_icon_idx
+                if 0 <= sel_i < len(hud_state.icon_kinds):
+                    sel_kind = hud_state.icon_kinds[sel_i]
+                    if sel_kind in ("barrel_roll", "flat_ramp"):
+                        self._pending_ramp_kind = sel_kind
+                    else:
+                        self._pending_ramp_kind = ""
+            elif self._prev_had_icons:
+                self._prev_had_icons = False
+                if self._pending_ramp_kind:
+                    is_barrel = self._pending_ramp_kind == "barrel_roll"
+                    self._pending_ramp_kind = ""
+                    if self.drift_active or self._smart_drift_active:
+                        self.drift_active = False
+                        self._smart_drift_active = False
+                        cmd.drift_cmd = "release"
+                        cmd.reasons.append("aerial_release_drift")
+                    self._drift_lock_until_t = t_s + (3.0 if is_barrel else 2.6)
+                    self._aerial_nitro_until_t = t_s + (2.8 if is_barrel else 2.4)
+                    self._smart_curve_streak = 0
+                    self._smart_straight_streak = 0
+                    cmd.reasons.append("aerial_barrel_launch" if is_barrel else "aerial_ramp_launch")
+
+            if t_s < self._aerial_nitro_until_t:
+                if self.drift_active or self._smart_drift_active:
+                    self.drift_active = False
+                    self._smart_drift_active = False
+                    cmd.drift_cmd = "release"
+                if (
+                    cmd.nitro_cmd == "none"
+                    and hud_state.nitro_stage not in ("purple_sw", "orange")
+                    and (t_s - self._last_nitro_t) >= 0.32
+                ):
+                    cmd.nitro_cmd = "double_tap"
+                    self._last_nitro_t = t_s
+                    self._blue_expire_t = -1.0
+                    cmd.reasons.append("aerial_nitro_burst")
 
         # 1. Check active hold_drift release (progress threshold, max_duration_ms, or sw_ready)
         if self.drift_active:
@@ -423,15 +507,18 @@ class StrategyV2Controller:
                 cmd.route_target = (int(pt["target"][0]), int(pt["target"][1]))
                 cmd.reasons.append(f"{aid}:tap@{cmd.route_target}")
             elif act == TDActionKind.HOLD_DRIFT.value:
-                self.drift_active = True
-                self._drift_start_t = t_s
-                self._drift_until_p = pt.get("until_progress_gte")
-                max_ms = int(pt.get("max_duration_ms", DEFAULT_MAX_DRIFT_MS))
-                self._drift_deadline_s = t_s + max_ms / 1000.0
-                self._drift_exit_nitro = str(pt.get("exit_nitro", "none"))
-                self._blue_expire_t = -1.0
-                cmd.drift_cmd = "hold"
-                cmd.reasons.append(f"{aid}:hold_drift")
+                if t_s < self._drift_lock_until_t:
+                    cmd.reasons.append(f"{aid}:hold_drift_suppressed_aerial")
+                else:
+                    self.drift_active = True
+                    self._drift_start_t = t_s
+                    self._drift_until_p = pt.get("until_progress_gte")
+                    max_ms = int(pt.get("max_duration_ms", DEFAULT_MAX_DRIFT_MS))
+                    self._drift_deadline_s = t_s + max_ms / 1000.0
+                    self._drift_exit_nitro = str(pt.get("exit_nitro", "none"))
+                    self._blue_expire_t = -1.0
+                    cmd.drift_cmd = "hold"
+                    cmd.reasons.append(f"{aid}:hold_drift")
             elif act == TDActionKind.DOUBLE_TAP_360.value:
                 self.drift_active = False
                 self._blue_expire_t = -1.0
@@ -507,8 +594,69 @@ class StrategyV2Controller:
                     self._blue_expire_t = -1.0
                     cmd.reasons.append("nitro_blue_lock_fallback")
 
+        # 4b. Visual smart-drive fallback (priority route icon pick + minimap curve drift)
+        if smart_mode:
+            if (
+                cmd.route_cmd == "none"
+                and hud_state.icon_count >= 2
+                and len(hud_state.icon_kinds) == hud_state.icon_count
+                and 0 <= hud_state.selected_icon_idx < hud_state.icon_count
+                and (t_s - self._last_smart_swipe_t) >= 0.30
+            ):
+                prios = [TD_ROUTE_ICON_PRIORITY.get(k, 0) for k in hud_state.icon_kinds]
+                best_prio = max(prios)
+                cur_idx = hud_state.selected_icon_idx
+                best_idx = cur_idx if prios[cur_idx] == best_prio else prios.index(best_prio)
+                if best_idx < cur_idx:
+                    cmd.route_cmd = "swipe_left"
+                    self._last_smart_swipe_t = t_s
+                    cmd.reasons.append(f"smart_icon_left:{hud_state.icon_kinds[best_idx]}")
+                elif best_idx > cur_idx:
+                    cmd.route_cmd = "swipe_right"
+                    self._last_smart_swipe_t = t_s
+                    cmd.reasons.append(f"smart_icon_right:{hud_state.icon_kinds[best_idx]}")
+
+            if hud_state.minimap_valid and t_s >= self._drift_lock_until_t and not self.drift_active:
+                abs_tilt = abs(hud_state.minimap_tilt)
+                enter_weak = abs_tilt >= 22.0
+                enter_strong = (abs_tilt >= 28.0) or hud_state.minimap_sharp_road
+                hold_curve = (abs_tilt >= 12.0) or hud_state.minimap_sharp_road
+                if not self._smart_drift_active:
+                    if enter_strong or enter_weak:
+                        self._smart_curve_streak += 1
+                        self._smart_straight_streak = 0
+                        allow_drift = (hud_state.nitro_stage != "purple_sw") or (abs_tilt >= 38.0)
+                        if allow_drift and (enter_strong or self._smart_curve_streak >= 2):
+                            self._smart_drift_active = True
+                            self._drift_start_t = t_s
+                            self._smart_curve_streak = 0
+                            cmd.drift_cmd = "hold"
+                            cmd.reasons.append("smart_minimap_drift_enter")
+                    else:
+                        self._smart_curve_streak = 0
+                else:
+                    if hold_curve and (t_s - self._drift_start_t) < 3.2:
+                        self._smart_straight_streak = 0
+                        cmd.drift_cmd = "hold"
+                    else:
+                        self._smart_straight_streak += 1
+                        if self._smart_straight_streak >= 2 or (t_s - self._drift_start_t) >= 3.2:
+                            self._smart_drift_active = False
+                            self._smart_straight_streak = 0
+                            self._smart_curve_streak = 0
+                            cmd.drift_cmd = "release"
+                            if cmd.nitro_cmd == "none":
+                                cmd.nitro_cmd = "double_tap"
+                                self._last_nitro_t = t_s
+                                cmd.reasons.append("smart_minimap_drift_exit_nitro")
+                            else:
+                                cmd.reasons.append("smart_minimap_drift_exit")
+                        else:
+                            cmd.drift_cmd = "hold"
+
         # 5. Lightweight nitro-bar micro-rules when idle
-        if not self.drift_active and cmd.nitro_cmd == "none" and (cur_progress >= 1 or t_s >= 1.80):
+        any_drift_active = self.drift_active or self._smart_drift_active
+        if not any_drift_active and cmd.nitro_cmd == "none" and (cur_progress >= 1 or t_s >= 1.80):
             sw_blocked = progress_in_ranges(cur_progress, self.policy.sw_suppress_ranges)
             blue_blocked = progress_in_ranges(cur_progress, self.policy.blue_suppress_ranges)
             if (
