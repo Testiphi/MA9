@@ -1,0 +1,361 @@
+"""Offline unit tests for common popup enumeration, classifier, dismisser, and merged Gauntlet strategies."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import sys
+import unittest
+from types import SimpleNamespace
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "agent"))
+
+from ma9_agent.common_popups import (
+    CommonPopupKind,
+    POPUP_CATALOG,
+    POPUP_COORDS_720P,
+    POPUP_PRIORITY_ORDER,
+    PopupActionKind,
+    classify_common_popup,
+    dismiss_common_popups,
+    find_modal_pink_close_x,
+    is_in_race_pause_menu_visual,
+    is_season_carousel_confirm_lit,
+    is_season_carousel_visual,
+    is_syndicate_hazard_full_visual,
+    is_yellow_promo_visual,
+)
+from ma9_agent.mea_strategy import MEAStrategyPlanner
+from ma9_agent.runtime_config import RuntimeConfig
+
+
+def _word(text: str, box: tuple[int, int, int, int] = (400, 300, 200, 40), conf: float = 0.96) -> dict:
+    return {"text": text, "box": list(box), "confidence": conf}
+
+
+def _blank_bgr() -> np.ndarray:
+    return np.zeros((720, 1280, 3), dtype=np.uint8)
+
+
+def _frame_with_pink_close_x(cx: int = 1090, cy: int = 210) -> np.ndarray:
+    img = _blank_bgr()
+    # Dimmed top bar (<= 105) already satisfied by zeros
+    # Pink close-X square ~36x36 -> RGB(230, 40, 90) -> BGR(90, 40, 230)
+    img[cy - 18 : cy + 18, cx - 18 : cx + 18] = (90, 40, 230)
+    return img
+
+
+def _frame_yellow_promo() -> np.ndarray:
+    img = _blank_bgr()
+    # Dark side bars at (77,336) and (1200,336) -> already black
+    # Bright yellow promo corners RGB(245,215,30) -> BGR(30,215,245)
+    for x, y in ((192, 96), (1103, 96), (192, 614), (1103, 614)):
+        img[y - 20 : y + 20, x - 20 : x + 20] = (30, 215, 245)
+    # Red X at (1079,117) RGB(220,45,60) -> BGR(60,45,220)
+    img[95:140, 1058:1102] = (60, 45, 220)
+    return img
+
+
+def _frame_season_carousel(*, confirm_lit: bool = False) -> np.ndarray:
+    img = _blank_bgr()
+    # Top dark navy RGB(15, 35, 65) -> BGR(65, 35, 15)
+    img[0:60, :] = (65, 35, 15)
+    # Bottom pager background RGB(12, 30, 60) -> BGR(60, 30, 12)
+    img[600:670, 420:860] = (60, 30, 12)
+    # 5 pager dots at y=620 spaced by 48px: 1 bright + 4 dim
+    dot_xs = (520, 568, 616, 664, 712)
+    for idx, cx in enumerate(dot_xs):
+        bgr = (225, 220, 215) if idx == (4 if confirm_lit else 0) else (100, 75, 70)
+        img[615:626, cx - 5 : cx + 6] = bgr
+    if confirm_lit:
+        # Lime confirm button RGB(195, 240, 40) -> BGR(40, 240, 195)
+        img[495:555, 960:1165] = (40, 240, 195)
+    return img
+
+
+def _frame_syndicate_hazard_full() -> np.ndarray:
+    img = _blank_bgr()
+    img[255:285, 250:280] = (40, 145, 230)  # orange shield RGB(230,145,40)
+    img[185:215, 1005:1035] = (40, 40, 210)  # red close bg RGB(210,40,40)
+    return img
+
+
+def _frame_in_race_pause_menu() -> np.ndarray:
+    img = _blank_bgr()
+    img[:, :] = (50, 35, 25)  # dark navy background
+    for y in (216, 317, 422, 528, 634):
+        img[y - 12 : y + 12, 970:1220] = (245, 245, 245)
+    return img
+
+
+class _FakeJob:
+    def __init__(self, succeeded: bool = True) -> None:
+        self.succeeded = succeeded
+
+    def wait(self) -> "_FakeJob":
+        return self
+
+
+class _FakeController:
+    def __init__(self) -> None:
+        self.clicks: list[tuple[int, int]] = []
+        self.swipes: list[tuple[int, int, int, int, int]] = []
+
+    def post_click(self, x: int, y: int) -> _FakeJob:
+        self.clicks.append((int(x), int(y)))
+        return _FakeJob(True)
+
+    def post_swipe(self, x1: int, y1: int, x2: int, y2: int, duration: int) -> _FakeJob:
+        self.swipes.append((int(x1), int(y1), int(x2), int(y2), int(duration)))
+        return _FakeJob(True)
+
+
+class CommonPopupCatalogTest(unittest.TestCase):
+    def test_catalog_covers_every_enum_member_and_is_strictly_ordered(self) -> None:
+        self.assertEqual(set(POPUP_CATALOG.keys()), set(CommonPopupKind))
+        self.assertEqual(len(POPUP_PRIORITY_ORDER), len(CommonPopupKind))
+        priorities = [POPUP_CATALOG[k].priority for k in POPUP_PRIORITY_ORDER]
+        self.assertEqual(priorities, sorted(priorities))
+        self.assertEqual(len(priorities), len(set(priorities)))
+        # Concurrent login & forbidden purchase must be top-2 priority
+        self.assertEqual(POPUP_PRIORITY_ORDER[0], CommonPopupKind.CONCURRENT_LOGIN)
+        self.assertEqual(POPUP_PRIORITY_ORDER[1], CommonPopupKind.FORBIDDEN_PURCHASE)
+
+
+class CommonPopupClassifierTest(unittest.TestCase):
+    def test_concurrent_login_preempts_generic_close_x(self) -> None:
+        frame = _frame_with_pink_close_x()
+        words = [
+            _word("并行存取行为", (300, 210, 260, 40)),
+            _word("该账号已在另一台设备登录", (300, 360, 420, 40)),
+        ]
+        det = classify_common_popup(words, frame=frame)
+        self.assertIsNotNone(det)
+        assert det is not None
+        self.assertEqual(det.kind, CommonPopupKind.CONCURRENT_LOGIN)
+        self.assertEqual(det.action, PopupActionKind.HANDOFF_CALLER)
+
+    def test_forbidden_purchase_cancel_close_x_and_abort_safe(self) -> None:
+        # With Cancel button -> CLICK_TARGET on Cancel
+        words_cancel = [
+            _word("确认购买", (400, 175, 200, 40)),
+            _word("是否消耗 50 蓝币", (400, 280, 260, 40)),
+            _word("取消", (380, 535, 100, 40)),
+            _word("50", (800, 535, 80, 40)),
+        ]
+        det = classify_common_popup(words_cancel)
+        assert det is not None
+        self.assertEqual(det.kind, CommonPopupKind.FORBIDDEN_PURCHASE)
+        self.assertEqual(det.action, PopupActionKind.CLICK_TARGET)
+        self.assertEqual(det.target, (430, 555))
+
+        # Without Cancel button but with pink close X -> CLICK_CLOSE_X
+        words_no_cancel = [
+            _word("PURCHASE", (400, 175, 200, 40)),
+            _word("SPEND 100 TOKENS", (400, 280, 260, 40)),
+            _word("100", (800, 535, 80, 40)),
+        ]
+        det_x = classify_common_popup(words_no_cancel, frame=_frame_with_pink_close_x(1090, 200))
+        assert det_x is not None
+        self.assertEqual(det_x.kind, CommonPopupKind.FORBIDDEN_PURCHASE)
+        self.assertEqual(det_x.action, PopupActionKind.CLICK_CLOSE_X)
+        self.assertIsNotNone(det_x.target)
+
+        # Without Cancel and without close X -> ABORT_SAFE
+        det_abort = classify_common_popup(words_no_cancel, frame=_blank_bgr())
+        assert det_abort is not None
+        self.assertEqual(det_abort.kind, CommonPopupKind.FORBIDDEN_PURCHASE)
+        self.assertEqual(det_abort.action, PopupActionKind.ABORT_SAFE)
+
+    def test_refill_modal_default_close_vs_opt_in_free(self) -> None:
+        words = [
+            _word("补充门票", (500, 160, 180, 40)),
+            _word("免费补充", (360, 480, 150, 40)),
+            _word("观看广告", (720, 480, 150, 40)),
+        ]
+        det_default = classify_common_popup(words, allow_free_refill=False)
+        assert det_default is not None
+        self.assertEqual(det_default.kind, CommonPopupKind.REFILL_MODAL)
+        self.assertEqual(det_default.action, PopupActionKind.CLICK_CLOSE_X)
+
+        det_free = classify_common_popup(words, allow_free_refill=True)
+        assert det_free is not None
+        self.assertEqual(det_free.kind, CommonPopupKind.REFILL_MODAL)
+        self.assertEqual(det_free.action, PopupActionKind.CLICK_TARGET)
+        self.assertEqual(det_free.target, POPUP_COORDS_720P["refill_ticket_left"])
+
+    def test_visual_popups_and_common_text_families(self) -> None:
+        # Pink close X
+        pt = find_modal_pink_close_x(_frame_with_pink_close_x(1088, 204))
+        self.assertIsNotNone(pt)
+        assert pt is not None
+        self.assertAlmostEqual(pt[0], 1088, delta=3)
+        self.assertAlmostEqual(pt[1], 204, delta=3)
+
+        # Yellow promo
+        self.assertTrue(is_yellow_promo_visual(_frame_yellow_promo()))
+        det_y = classify_common_popup([], frame=_frame_yellow_promo())
+        assert det_y is not None
+        self.assertEqual(det_y.kind, CommonPopupKind.YELLOW_PROMO_POPUP)
+
+        # Syndicate hazard full
+        self.assertTrue(is_syndicate_hazard_full_visual(_frame_syndicate_hazard_full()))
+        det_h = classify_common_popup([], frame=_frame_syndicate_hazard_full())
+        assert det_h is not None
+        self.assertEqual(det_h.kind, CommonPopupKind.SYNDICATE_HAZARD_FULL)
+
+        # Season update carousel
+        self.assertTrue(is_season_carousel_visual(_frame_season_carousel(confirm_lit=False)))
+        self.assertFalse(is_season_carousel_confirm_lit(_frame_season_carousel(confirm_lit=False)))
+        self.assertTrue(is_season_carousel_confirm_lit(_frame_season_carousel(confirm_lit=True)))
+        det_c = classify_common_popup([], frame=_frame_season_carousel(confirm_lit=False))
+        assert det_c is not None
+        self.assertEqual(det_c.kind, CommonPopupKind.SEASON_UPDATE_CAROUSEL)
+        self.assertEqual(det_c.action, PopupActionKind.SWIPE_TO_END_AND_CONFIRM)
+
+        # In-race pause menu
+        self.assertTrue(is_in_race_pause_menu_visual(_frame_in_race_pause_menu()))
+        det_p = classify_common_popup(
+            [_word("继续比赛", (1020, 205, 160, 40)), _word("退出比赛", (1020, 615, 160, 40))],
+            frame=_frame_in_race_pause_menu(),
+        )
+        assert det_p is not None
+        self.assertEqual(det_p.kind, CommonPopupKind.IN_RACE_PAUSE_MENU)
+
+        # Representative OCR-driven popups
+        cases = [
+            ([_word("欢迎来到擂台赛")], CommonPopupKind.GAUNTLET_WELCOME_GUIDE),
+            ([_word("稍后查看", (280, 500, 120, 40))], CommonPopupKind.CHECK_IT_LATER_UNLOCK),
+            ([_word("活动已结束"), _word("领取", (600, 630, 80, 40))], CommonPopupKind.EVENT_ENDED_CONVERT),
+            ([_word("欢迎加入俱乐部"), _word("确定", (1080, 610, 80, 40))], CommonPopupKind.WELCOME_CLUB),
+            ([_word("俱乐部里程碑"), _word("稍后领取", (400, 580, 120, 40))], CommonPopupKind.CLUB_MILESTONE),
+            ([_word("不再提示", (180, 630, 120, 40)), _word("知道了", (1100, 630, 100, 40))],
+             CommonPopupKind.GAMEPLAY_MECHANIC_TIP),
+            ([_word("连接已断开"), _word("继续", (1020, 635, 100, 40))], CommonPopupKind.DISCONNECTED_RESULT),
+            ([_word("服务器错误"), _word("无法在服务器上执行")], CommonPopupKind.SERVER_ERROR),
+            ([_word("网络连接失败"), _word("重试", (600, 500, 100, 40))], CommonPopupKind.CONNECTION_ERROR),
+        ]
+        for words, expected_kind in cases:
+            det = classify_common_popup(words)
+            self.assertIsNotNone(det, f"expected {expected_kind}")
+            assert det is not None
+            self.assertEqual(det.kind, expected_kind)
+
+    def test_settlement_requires_opt_in_and_blocks_spend_words(self) -> None:
+        words = [_word("点击任意位置继续", (460, 640, 320, 40))]
+        self.assertIsNone(classify_common_popup(words, allow_settlement=False))
+        det = classify_common_popup(words, allow_settlement=True)
+        assert det is not None
+        self.assertEqual(det.kind, CommonPopupKind.SETTLEMENT_CONTINUE)
+
+        # Spend word in settlement must not be clicked
+        bad_words = [_word("购买礼包 继续", (960, 640, 220, 40))]
+        self.assertIsNone(classify_common_popup(bad_words, allow_settlement=True))
+
+
+class DismissCommonPopupsRuntimeTest(unittest.TestCase):
+    def _make_context(self) -> tuple[SimpleNamespace, _FakeController]:
+        ctrl = _FakeController()
+        ctx = SimpleNamespace(tasker=SimpleNamespace(controller=ctrl))
+        return ctx, ctrl
+
+    def test_multi_popup_chain_and_checkbox_confirm(self) -> None:
+        ctx, ctrl = self._make_context()
+        frames = [
+            _frame_yellow_promo(),
+            _blank_bgr(),
+            _blank_bgr(),
+        ]
+        words_seq = [
+            [],
+            [_word("不再提示", (200, 640, 120, 40)), _word("知道了", (1100, 640, 100, 40))],
+            [],
+        ]
+        idx = {"n": 0}
+
+        def capture(_ctx):
+            f = frames[min(idx["n"], len(frames) - 1)]
+            return f
+
+        def ocr(_ctx, _frame, _roi):
+            w = words_seq[min(idx["n"], len(words_seq) - 1)]
+            idx["n"] += 1
+            return w
+
+        outcome = dismiss_common_popups(ctx, max_rounds=4, capture_fn=capture, ocr_fn=ocr, sleep=lambda _s: None)
+        self.assertFalse(outcome.aborted)
+        self.assertIsNone(outcome.handoff_kind)
+        self.assertEqual(outcome.handled_count, 2)
+        self.assertEqual(outcome.stop_reason, "dismissed_all")
+        # 1 click on yellow promo X + 2 clicks (checkbox + confirm) on mechanic tip
+        self.assertEqual(len(ctrl.clicks), 3)
+
+    def test_carousel_swipes_until_confirm_lit(self) -> None:
+        ctx, ctrl = self._make_context()
+        frames = [
+            _frame_season_carousel(confirm_lit=False),
+            _frame_season_carousel(confirm_lit=False),
+            _frame_season_carousel(confirm_lit=True),
+            _blank_bgr(),
+        ]
+        f_idx = {"n": 0}
+
+        def capture(_ctx):
+            i = min(f_idx["n"], len(frames) - 1)
+            f_idx["n"] += 1
+            return frames[i]
+
+        outcome = dismiss_common_popups(
+            ctx, max_rounds=3, carousel_max_swipes=6, capture_fn=capture, ocr_fn=lambda *_: [], sleep=lambda _s: None
+        )
+        self.assertFalse(outcome.aborted)
+        self.assertEqual(outcome.handled_count, 1)
+        self.assertEqual(len(ctrl.swipes), 2)
+        self.assertEqual(ctrl.clicks, [POPUP_COORDS_720P["carousel_confirm"]])
+
+    def test_abort_safe_and_handoff_never_click(self) -> None:
+        ctx, ctrl = self._make_context()
+        out_abort = dismiss_common_popups(
+            ctx,
+            capture_fn=lambda _c: _blank_bgr(),
+            ocr_fn=lambda *_: [_word("PURCHASE", (400, 175, 180, 40)), _word("100", (800, 535, 80, 40))],
+            sleep=lambda _s: None,
+        )
+        self.assertTrue(out_abort.aborted)
+        self.assertEqual(out_abort.handoff_kind, CommonPopupKind.FORBIDDEN_PURCHASE.value)
+        self.assertEqual(ctrl.clicks, [])
+
+        out_handoff = dismiss_common_popups(
+            ctx,
+            capture_fn=lambda _c: _frame_with_pink_close_x(),
+            ocr_fn=lambda *_: [_word("并行存取行为"), _word("另一台设备登录")],
+            sleep=lambda _s: None,
+        )
+        self.assertFalse(out_handoff.aborted)
+        self.assertEqual(out_handoff.handoff_kind, CommonPopupKind.CONCURRENT_LOGIN.value)
+        self.assertEqual(ctrl.clicks, [])
+
+
+class MergedGauntletStrategiesBundleTest(unittest.TestCase):
+    def test_merged_gauntlet_strategies_v2_covers_all_83_mea_tracks(self) -> None:
+        cfg = RuntimeConfig.load(ROOT)
+        cat = cfg.load_race_strategies()
+        self.assertEqual(cat.source_format, "v2_bundle")
+        self.assertEqual(cat.total_tracks, 83)
+        counts = cat.status_counts()
+        self.assertEqual(counts.get("verified_live", 0) + counts.get("scouted", 0), 83)
+
+        planner = MEAStrategyPlanner.from_file(ROOT / "data/generated/duel_mea_strategy.json")
+        for track in planner.doc["tracks"]:
+            resolved = cat.resolve_pair(track["big"], track["small"])
+            self.assertIsNotNone(resolved, f"missing v2 strategy for {track['big']}/{track['small']}")
+            doc = cat.get(track["big"], track["small"], allowed_statuses=("verified_live", "scouted"))
+            self.assertIsNotNone(doc)
+            assert doc is not None
+            self.assertTrue(len(doc["actions"]) > 0, f"empty actions for {track['big']}/{track['small']}")
+
+
+if __name__ == "__main__":
+    unittest.main()

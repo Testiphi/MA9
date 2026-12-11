@@ -929,6 +929,10 @@ def main(argv=None) -> int:
         "ma9_agent.td_hud_reader",
         "--hidden-import",
         "ma9_agent.td_race_adapter",
+        "--hidden-import",
+        "ma9_agent.currency_guard",
+        "--hidden-import",
+        "ma9_agent.common_popups",
     ]
     for file in sorted((shadow / "maa").rglob("*")):
         if not file.is_file():

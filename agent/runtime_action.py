@@ -586,3 +586,66 @@ class TDRaceRunAction(CustomAction):
             flush=True,
         )
         return summary.status == "finished_race"
+
+
+@AgentServer.custom_action("ma9_popup_diagnose")
+class PopupDiagnoseAction(CustomAction):
+    """Read-only common-popup & spending-guard classifier without input."""
+
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        from ma9_agent.common_popups import classify_common_popup
+
+        root = find_project_root()
+        params = json.loads(argv.custom_action_param or "{}")
+        if not isinstance(params, dict):
+            params = {}
+        frame = frame_of(context)
+        words = ocr_roi(context, frame, (0, 0, 1280, 720))
+        detection = classify_common_popup(
+            words,
+            frame=frame,
+            bgr=True,
+            allow_generic_close_x=bool(params.get("allow_generic_close_x", True)),
+            allow_settlement=bool(params.get("allow_settlement", False)),
+            allow_free_refill=bool(params.get("allow_free_refill", False)),
+            allow_watch_ad=bool(params.get("allow_watch_ad", False)),
+        )
+        report = {
+            "event": "ma9_popup_diagnose",
+            "detected": detection is not None,
+            "detection": detection.to_dict() if detection is not None else None,
+            "read_only": True,
+        }
+        destination = root / "debug/popup_diagnose_live.json"
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        print(json.dumps(report, ensure_ascii=False), flush=True)
+        return detection is not None
+
+
+@AgentServer.custom_action("ma9_popup_dismiss_safe")
+class PopupDismissSafeAction(CustomAction):
+    """Safely dismiss recurring popups while enforcing the hard currency guard."""
+
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        from ma9_agent.common_popups import dismiss_common_popups
+
+        root = find_project_root()
+        params = json.loads(argv.custom_action_param or "{}")
+        if not isinstance(params, dict):
+            params = {}
+        outcome = dismiss_common_popups(
+            context,
+            max_rounds=int(params.get("max_rounds", 3)),
+            carousel_max_swipes=int(params.get("carousel_max_swipes", 12)),
+            allow_generic_close_x=bool(params.get("allow_generic_close_x", True)),
+            allow_settlement=bool(params.get("allow_settlement", False)),
+            allow_free_refill=bool(params.get("allow_free_refill", False)),
+            allow_watch_ad=bool(params.get("allow_watch_ad", False)),
+        )
+        report = {"event": "ma9_popup_dismiss_safe", **outcome.to_dict()}
+        destination = root / "debug/popup_dismiss_live.json"
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        print(json.dumps(report, ensure_ascii=False), flush=True)
+        return (not outcome.aborted) and (outcome.handoff_kind is None)
