@@ -62,6 +62,29 @@ class HomeZoneTest(unittest.TestCase):
                     zone.read_stable_home_zone(object(), **args)
                 capture.assert_not_called()
 
+    def test_weekend_four_card_layout_and_alignment(self):
+        # Weekend 4-card layout: classic shifts left (x≈145), weekend series at card 3,
+        # Duel card shifts right to card 4 (x≈1031, zone at x≈1030).
+        rows_4 = [
+            dict(text="世界系列赛", confidence=.995, box=[155, 443, 112, 24]),
+            dict(text="周末系列赛", confidence=.990, box=[728, 443, 112, 24]),
+            dict(text="对决", confidence=.996, box=[1031, 392, 72, 42]),
+            dict(text="赛区 V", confidence=.997, box=[1032, 434, 68, 26]),
+        ]
+        reading = zone.observe_home_zone(frame(), ocr=rows_4)
+        self.assertTrue(reading["zone_verified"])
+        self.assertEqual(reading["selected_zone"], "五区")
+        self.assertEqual(reading["evidence"]["layout_mode"], "4_card")
+        self.assertGreaterEqual(reading["evidence"]["duel_card_center"][0], 1030)
+
+        # Zone label horizontally misaligned with Duel card must be rejected
+        misaligned = [
+            dict(text="世界系列赛", confidence=.995, box=[155, 443, 112, 24]),
+            dict(text="对决", confidence=.996, box=[1031, 392, 72, 42]),
+            dict(text="赛区 V", confidence=.997, box=[860, 434, 68, 26]),
+        ]
+        self.assertFalse(zone.observe_home_zone(frame(), ocr=misaligned)["zone_verified"])
+
 
 if __name__ == "__main__":
     unittest.main()

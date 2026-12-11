@@ -40,6 +40,20 @@
         "all_of": [
             {
                 "recognition": "TemplateMatch",
+                "template": [
+                    "navigation/multiplayer/classic_card.png",
+                    "navigation/multiplayer/classic_card_platinum.png"
+                ],
+                "roi": [
+                    90,
+                    385,
+                    390,
+                    95
+                ],
+                "threshold": 0.82
+            },
+            {
+                "recognition": "TemplateMatch",
                 "template": "navigation/home/multiplayer/selected.png",
                 "roi": [
                     755,
@@ -48,27 +62,11 @@
                     72
                 ],
                 "threshold": 0.9
-            },
-            {
-                "recognition": "TemplateMatch",
-                "template": [
-                    "navigation/multiplayer/classic_card.png",
-                    "navigation/multiplayer/classic_card_platinum.png"
-                ],
-                "roi": [
-                    250,
-                    390,
-                    220,
-                    85
-                ],
-                "threshold": 0.9
             }
         ],
+        "box_index": 0,
         "action": "Click",
-        "target": [
-            350,
-            350
-        ],
+        "target": true,
         "max_hit": 1,
         "post_delay": 500,
         "timeout": 60000,

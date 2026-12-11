@@ -48,6 +48,17 @@
         "all_of": [
             {
                 "recognition": "TemplateMatch",
+                "template": "navigation/duel/home_duel_title.png",
+                "roi": [
+                    860,
+                    380,
+                    270,
+                    65
+                ],
+                "threshold": 0.85
+            },
+            {
+                "recognition": "TemplateMatch",
                 "template": "navigation/home/multiplayer/selected.png",
                 "roi": [
                     755,
@@ -56,24 +67,11 @@
                     72
                 ],
                 "threshold": 0.9
-            },
-            {
-                "recognition": "TemplateMatch",
-                "template": "navigation/duel/home_duel_title.png",
-                "roi": [
-                    880,
-                    380,
-                    105,
-                    65
-                ],
-                "threshold": 0.9
             }
         ],
+        "box_index": 0,
         "action": "Click",
-        "target": [
-            930,
-            330
-        ],
+        "target": true,
         "max_hit": 1,
         "post_delay": 800,
         "timeout": 60000,

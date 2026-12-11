@@ -120,6 +120,40 @@ def _stars(frame: np.ndarray, left: int, top: int) -> tuple[int | None, int | No
     return (lit, slots) if slots >= 4 else (None, None)
 
 
+def is_duel_card_assigned_purple(
+    frame: np.ndarray,
+    left: int,
+    top: int,
+    *,
+    card_width: int = CARD_WIDTH,
+    bgr: bool = True,
+) -> bool:
+    """Detect the purple 'assigned to another slot' banner along a Duel card's top strip.
+
+    Samples 4 points across the top banner (``y = top + 12``) in a 1280x720 frame.
+    Returns True when at least 3 of 4 points match the purple banner signature.
+    """
+    if not isinstance(frame, np.ndarray) or frame.ndim != 3 or frame.shape[2] < 3:
+        return False
+    height, width = frame.shape[:2]
+    y = int(top) + 12
+    if not (0 <= y < height):
+        return False
+    hits = 0
+    for frac in (0.35, 0.48, 0.62, 0.75):
+        x = int(round(left + card_width * frac))
+        if not (0 <= x < width):
+            continue
+        px = frame[y, x]
+        if bgr:
+            r, g, b = int(px[2]), int(px[1]), int(px[0])
+        else:
+            r, g, b = int(px[0]), int(px[1]), int(px[2])
+        if r >= 55 and b >= 85 and (r - g) >= 18 and (b - g) >= 35:
+            hits += 1
+    return hits >= 3
+
+
 def _inside(item: dict[str, Any], box: tuple[int, int, int, int]) -> bool:
     x, y, width, height = item["box"]
     center_x, center_y = x + width / 2, y + height / 2

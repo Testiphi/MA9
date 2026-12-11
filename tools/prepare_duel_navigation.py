@@ -19,7 +19,9 @@ RESTART_CONFIRM = "多人游戏_对决_资格赛_中断_重开确认.png"
 RESTART_READY = "多人游戏_对决_资格赛_重开后_第1赛道未选车.png"
 SPECS = {
     # Keep text-only crops: the rank badge and season timer change over time.
-    "home_duel_title": (HOME, (891, 391, 963, 433), [880, 380, 105, 65]),
+    # Widen home_duel_title ROI across x=860..1130 so both weekday 3-card (x≈891)
+    # and weekend 4-card (x≈1031) layouts match cleanly.
+    "home_duel_title": (HOME, (891, 391, 963, 433), [860, 380, 270, 65]),
     "qualifier_title": (QUALIFIER, (300, 151, 393, 190), [285, 140, 125, 65]),
     "qualifier_button": (QUALIFIER, (1042, 650, 1155, 705), [1025, 640, 145, 75]),
     # The five zero results are verified separately before spending one ticket.
@@ -31,12 +33,12 @@ SPECS = {
 }
 
 
-def template(key, roi=None):
+def template(key, roi=None, threshold=0.9):
     return {
         "recognition": "TemplateMatch",
         "template": f"navigation/duel/{key}.png",
         "roi": roi or SPECS[key][2],
-        "threshold": 0.9,
+        "threshold": threshold,
     }
 
 
@@ -67,8 +69,9 @@ def main():
         },
         "对决_切换多人标签": switch,
         "对决_点击首页卡片": {
-            "recognition": "And", "all_of": [selected, template("home_duel_title")],
-            "action": "Click", "target": [930, 330], "max_hit": 1,
+            "recognition": "And", "all_of": [template("home_duel_title", threshold=0.85), selected],
+            "box_index": 0,
+            "action": "Click", "target": True, "max_hit": 1,
             "post_delay": 800, "timeout": 60000,
             "next": [*interrupted_states, *defense_states, "对决_点击资格赛"],
         },

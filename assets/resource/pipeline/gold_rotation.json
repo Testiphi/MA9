@@ -40,6 +40,20 @@
         "all_of": [
             {
                 "recognition": "TemplateMatch",
+                "template": [
+                    "navigation/multiplayer/classic_card.png",
+                    "navigation/multiplayer/classic_card_platinum.png"
+                ],
+                "roi": [
+                    90,
+                    385,
+                    390,
+                    95
+                ],
+                "threshold": 0.82
+            },
+            {
+                "recognition": "TemplateMatch",
                 "template": "navigation/home/multiplayer/selected.png",
                 "roi": [
                     755,
@@ -48,24 +62,10 @@
                     72
                 ],
                 "threshold": 0.9
-            },
-            {
-                "recognition": "TemplateMatch",
-                "template": "navigation/multiplayer/classic_card.png",
-                "roi": [
-                    250,
-                    390,
-                    220,
-                    85
-                ],
-                "threshold": 0.9
             }
         ],
         "action": "Click",
-        "target": [
-            350,
-            350
-        ],
+        "target": true,
         "max_hit": 1,
         "post_delay": 500,
         "timeout": 60000,
@@ -73,7 +73,8 @@
             "黄金轮换_car_0b8e7401c0eec455_多人准备_仅拥有已开启",
             "黄金轮换_car_0b8e7401c0eec455_多人准备_开启仅拥有",
             "黄金轮换_car_0b8e7401c0eec455_多人准备_介绍页开始"
-        ]
+        ],
+        "box_index": 0
     },
     "黄金轮换_car_0b8e7401c0eec455_多人准备_介绍页开始": {
         "recognition": "And",
@@ -1063,6 +1064,20 @@
         "all_of": [
             {
                 "recognition": "TemplateMatch",
+                "template": [
+                    "navigation/multiplayer/classic_card.png",
+                    "navigation/multiplayer/classic_card_platinum.png"
+                ],
+                "roi": [
+                    90,
+                    385,
+                    390,
+                    95
+                ],
+                "threshold": 0.82
+            },
+            {
+                "recognition": "TemplateMatch",
                 "template": "navigation/home/multiplayer/selected.png",
                 "roi": [
                     755,
@@ -1071,24 +1086,10 @@
                     72
                 ],
                 "threshold": 0.9
-            },
-            {
-                "recognition": "TemplateMatch",
-                "template": "navigation/multiplayer/classic_card.png",
-                "roi": [
-                    250,
-                    390,
-                    220,
-                    85
-                ],
-                "threshold": 0.9
             }
         ],
         "action": "Click",
-        "target": [
-            350,
-            350
-        ],
+        "target": true,
         "max_hit": 1,
         "post_delay": 500,
         "timeout": 60000,
@@ -1096,7 +1097,8 @@
             "黄金轮换_car_6b48d9fbc6ee3891_多人准备_仅拥有已开启",
             "黄金轮换_car_6b48d9fbc6ee3891_多人准备_开启仅拥有",
             "黄金轮换_car_6b48d9fbc6ee3891_多人准备_介绍页开始"
-        ]
+        ],
+        "box_index": 0
     },
     "黄金轮换_car_6b48d9fbc6ee3891_多人准备_介绍页开始": {
         "recognition": "And",
@@ -2088,6 +2090,20 @@
         "all_of": [
             {
                 "recognition": "TemplateMatch",
+                "template": [
+                    "navigation/multiplayer/classic_card.png",
+                    "navigation/multiplayer/classic_card_platinum.png"
+                ],
+                "roi": [
+                    90,
+                    385,
+                    390,
+                    95
+                ],
+                "threshold": 0.82
+            },
+            {
+                "recognition": "TemplateMatch",
                 "template": "navigation/home/multiplayer/selected.png",
                 "roi": [
                     755,
@@ -2096,24 +2112,10 @@
                     72
                 ],
                 "threshold": 0.9
-            },
-            {
-                "recognition": "TemplateMatch",
-                "template": "navigation/multiplayer/classic_card.png",
-                "roi": [
-                    250,
-                    390,
-                    220,
-                    85
-                ],
-                "threshold": 0.9
             }
         ],
         "action": "Click",
-        "target": [
-            350,
-            350
-        ],
+        "target": true,
         "max_hit": 1,
         "post_delay": 500,
         "timeout": 60000,
@@ -2121,7 +2123,8 @@
             "黄金轮换_car_120875dd73062282_多人准备_仅拥有已开启",
             "黄金轮换_car_120875dd73062282_多人准备_开启仅拥有",
             "黄金轮换_car_120875dd73062282_多人准备_介绍页开始"
-        ]
+        ],
+        "box_index": 0
     },
     "黄金轮换_car_120875dd73062282_多人准备_介绍页开始": {
         "recognition": "And",
@@ -3111,6 +3114,20 @@
         "all_of": [
             {
                 "recognition": "TemplateMatch",
+                "template": [
+                    "navigation/multiplayer/classic_card.png",
+                    "navigation/multiplayer/classic_card_platinum.png"
+                ],
+                "roi": [
+                    90,
+                    385,
+                    390,
+                    95
+                ],
+                "threshold": 0.82
+            },
+            {
+                "recognition": "TemplateMatch",
                 "template": "navigation/home/multiplayer/selected.png",
                 "roi": [
                     755,
@@ -3119,24 +3136,10 @@
                     72
                 ],
                 "threshold": 0.9
-            },
-            {
-                "recognition": "TemplateMatch",
-                "template": "navigation/multiplayer/classic_card.png",
-                "roi": [
-                    250,
-                    390,
-                    220,
-                    85
-                ],
-                "threshold": 0.9
             }
         ],
         "action": "Click",
-        "target": [
-            350,
-            350
-        ],
+        "target": true,
         "max_hit": 1,
         "post_delay": 500,
         "timeout": 60000,
@@ -3144,7 +3147,8 @@
             "黄金轮换_car_abe38a0a1422faf2_多人准备_仅拥有已开启",
             "黄金轮换_car_abe38a0a1422faf2_多人准备_开启仅拥有",
             "黄金轮换_car_abe38a0a1422faf2_多人准备_介绍页开始"
-        ]
+        ],
+        "box_index": 0
     },
     "黄金轮换_car_abe38a0a1422faf2_多人准备_介绍页开始": {
         "recognition": "And",
@@ -4134,6 +4138,20 @@
         "all_of": [
             {
                 "recognition": "TemplateMatch",
+                "template": [
+                    "navigation/multiplayer/classic_card.png",
+                    "navigation/multiplayer/classic_card_platinum.png"
+                ],
+                "roi": [
+                    90,
+                    385,
+                    390,
+                    95
+                ],
+                "threshold": 0.82
+            },
+            {
+                "recognition": "TemplateMatch",
                 "template": "navigation/home/multiplayer/selected.png",
                 "roi": [
                     755,
@@ -4142,24 +4160,10 @@
                     72
                 ],
                 "threshold": 0.9
-            },
-            {
-                "recognition": "TemplateMatch",
-                "template": "navigation/multiplayer/classic_card.png",
-                "roi": [
-                    250,
-                    390,
-                    220,
-                    85
-                ],
-                "threshold": 0.9
             }
         ],
         "action": "Click",
-        "target": [
-            350,
-            350
-        ],
+        "target": true,
         "max_hit": 1,
         "post_delay": 500,
         "timeout": 60000,
@@ -4167,7 +4171,8 @@
             "黄金轮换_car_d5938de67517194d_多人准备_仅拥有已开启",
             "黄金轮换_car_d5938de67517194d_多人准备_开启仅拥有",
             "黄金轮换_car_d5938de67517194d_多人准备_介绍页开始"
-        ]
+        ],
+        "box_index": 0
     },
     "黄金轮换_car_d5938de67517194d_多人准备_介绍页开始": {
         "recognition": "And",
@@ -5157,6 +5162,20 @@
         "all_of": [
             {
                 "recognition": "TemplateMatch",
+                "template": [
+                    "navigation/multiplayer/classic_card.png",
+                    "navigation/multiplayer/classic_card_platinum.png"
+                ],
+                "roi": [
+                    90,
+                    385,
+                    390,
+                    95
+                ],
+                "threshold": 0.82
+            },
+            {
+                "recognition": "TemplateMatch",
                 "template": "navigation/home/multiplayer/selected.png",
                 "roi": [
                     755,
@@ -5165,24 +5184,10 @@
                     72
                 ],
                 "threshold": 0.9
-            },
-            {
-                "recognition": "TemplateMatch",
-                "template": "navigation/multiplayer/classic_card.png",
-                "roi": [
-                    250,
-                    390,
-                    220,
-                    85
-                ],
-                "threshold": 0.9
             }
         ],
         "action": "Click",
-        "target": [
-            350,
-            350
-        ],
+        "target": true,
         "max_hit": 1,
         "post_delay": 500,
         "timeout": 60000,
@@ -5190,7 +5195,8 @@
             "黄金轮换_car_18950b51fd913bee_多人准备_仅拥有已开启",
             "黄金轮换_car_18950b51fd913bee_多人准备_开启仅拥有",
             "黄金轮换_car_18950b51fd913bee_多人准备_介绍页开始"
-        ]
+        ],
+        "box_index": 0
     },
     "黄金轮换_car_18950b51fd913bee_多人准备_介绍页开始": {
         "recognition": "And",
@@ -6180,6 +6186,20 @@
         "all_of": [
             {
                 "recognition": "TemplateMatch",
+                "template": [
+                    "navigation/multiplayer/classic_card.png",
+                    "navigation/multiplayer/classic_card_platinum.png"
+                ],
+                "roi": [
+                    90,
+                    385,
+                    390,
+                    95
+                ],
+                "threshold": 0.82
+            },
+            {
+                "recognition": "TemplateMatch",
                 "template": "navigation/home/multiplayer/selected.png",
                 "roi": [
                     755,
@@ -6188,24 +6208,10 @@
                     72
                 ],
                 "threshold": 0.9
-            },
-            {
-                "recognition": "TemplateMatch",
-                "template": "navigation/multiplayer/classic_card.png",
-                "roi": [
-                    250,
-                    390,
-                    220,
-                    85
-                ],
-                "threshold": 0.9
             }
         ],
         "action": "Click",
-        "target": [
-            350,
-            350
-        ],
+        "target": true,
         "max_hit": 1,
         "post_delay": 500,
         "timeout": 60000,
@@ -6213,7 +6219,8 @@
             "黄金轮换_car_d711970ead8502df_多人准备_仅拥有已开启",
             "黄金轮换_car_d711970ead8502df_多人准备_开启仅拥有",
             "黄金轮换_car_d711970ead8502df_多人准备_介绍页开始"
-        ]
+        ],
+        "box_index": 0
     },
     "黄金轮换_car_d711970ead8502df_多人准备_介绍页开始": {
         "recognition": "And",
@@ -7203,6 +7210,20 @@
         "all_of": [
             {
                 "recognition": "TemplateMatch",
+                "template": [
+                    "navigation/multiplayer/classic_card.png",
+                    "navigation/multiplayer/classic_card_platinum.png"
+                ],
+                "roi": [
+                    90,
+                    385,
+                    390,
+                    95
+                ],
+                "threshold": 0.82
+            },
+            {
+                "recognition": "TemplateMatch",
                 "template": "navigation/home/multiplayer/selected.png",
                 "roi": [
                     755,
@@ -7211,24 +7232,10 @@
                     72
                 ],
                 "threshold": 0.9
-            },
-            {
-                "recognition": "TemplateMatch",
-                "template": "navigation/multiplayer/classic_card.png",
-                "roi": [
-                    250,
-                    390,
-                    220,
-                    85
-                ],
-                "threshold": 0.9
             }
         ],
         "action": "Click",
-        "target": [
-            350,
-            350
-        ],
+        "target": true,
         "max_hit": 1,
         "post_delay": 500,
         "timeout": 60000,
@@ -7236,7 +7243,8 @@
             "黄金轮换_car_3ac6edf946988969_多人准备_仅拥有已开启",
             "黄金轮换_car_3ac6edf946988969_多人准备_开启仅拥有",
             "黄金轮换_car_3ac6edf946988969_多人准备_介绍页开始"
-        ]
+        ],
+        "box_index": 0
     },
     "黄金轮换_car_3ac6edf946988969_多人准备_介绍页开始": {
         "recognition": "And",
@@ -8226,6 +8234,20 @@
         "all_of": [
             {
                 "recognition": "TemplateMatch",
+                "template": [
+                    "navigation/multiplayer/classic_card.png",
+                    "navigation/multiplayer/classic_card_platinum.png"
+                ],
+                "roi": [
+                    90,
+                    385,
+                    390,
+                    95
+                ],
+                "threshold": 0.82
+            },
+            {
+                "recognition": "TemplateMatch",
                 "template": "navigation/home/multiplayer/selected.png",
                 "roi": [
                     755,
@@ -8234,24 +8256,10 @@
                     72
                 ],
                 "threshold": 0.9
-            },
-            {
-                "recognition": "TemplateMatch",
-                "template": "navigation/multiplayer/classic_card.png",
-                "roi": [
-                    250,
-                    390,
-                    220,
-                    85
-                ],
-                "threshold": 0.9
             }
         ],
         "action": "Click",
-        "target": [
-            350,
-            350
-        ],
+        "target": true,
         "max_hit": 1,
         "post_delay": 500,
         "timeout": 60000,
@@ -8259,7 +8267,8 @@
             "黄金轮换_car_09d38baa2cf18a02_多人准备_仅拥有已开启",
             "黄金轮换_car_09d38baa2cf18a02_多人准备_开启仅拥有",
             "黄金轮换_car_09d38baa2cf18a02_多人准备_介绍页开始"
-        ]
+        ],
+        "box_index": 0
     },
     "黄金轮换_car_09d38baa2cf18a02_多人准备_介绍页开始": {
         "recognition": "And",
@@ -9249,6 +9258,20 @@
         "all_of": [
             {
                 "recognition": "TemplateMatch",
+                "template": [
+                    "navigation/multiplayer/classic_card.png",
+                    "navigation/multiplayer/classic_card_platinum.png"
+                ],
+                "roi": [
+                    90,
+                    385,
+                    390,
+                    95
+                ],
+                "threshold": 0.82
+            },
+            {
+                "recognition": "TemplateMatch",
                 "template": "navigation/home/multiplayer/selected.png",
                 "roi": [
                     755,
@@ -9257,24 +9280,10 @@
                     72
                 ],
                 "threshold": 0.9
-            },
-            {
-                "recognition": "TemplateMatch",
-                "template": "navigation/multiplayer/classic_card.png",
-                "roi": [
-                    250,
-                    390,
-                    220,
-                    85
-                ],
-                "threshold": 0.9
             }
         ],
         "action": "Click",
-        "target": [
-            350,
-            350
-        ],
+        "target": true,
         "max_hit": 1,
         "post_delay": 500,
         "timeout": 60000,
@@ -9282,7 +9291,8 @@
             "黄金轮换_car_ab1d758c2b54cd18_多人准备_仅拥有已开启",
             "黄金轮换_car_ab1d758c2b54cd18_多人准备_开启仅拥有",
             "黄金轮换_car_ab1d758c2b54cd18_多人准备_介绍页开始"
-        ]
+        ],
+        "box_index": 0
     },
     "黄金轮换_car_ab1d758c2b54cd18_多人准备_介绍页开始": {
         "recognition": "And",
@@ -10274,6 +10284,20 @@
         "all_of": [
             {
                 "recognition": "TemplateMatch",
+                "template": [
+                    "navigation/multiplayer/classic_card.png",
+                    "navigation/multiplayer/classic_card_platinum.png"
+                ],
+                "roi": [
+                    90,
+                    385,
+                    390,
+                    95
+                ],
+                "threshold": 0.82
+            },
+            {
+                "recognition": "TemplateMatch",
                 "template": "navigation/home/multiplayer/selected.png",
                 "roi": [
                     755,
@@ -10282,24 +10306,10 @@
                     72
                 ],
                 "threshold": 0.9
-            },
-            {
-                "recognition": "TemplateMatch",
-                "template": "navigation/multiplayer/classic_card.png",
-                "roi": [
-                    250,
-                    390,
-                    220,
-                    85
-                ],
-                "threshold": 0.9
             }
         ],
         "action": "Click",
-        "target": [
-            350,
-            350
-        ],
+        "target": true,
         "max_hit": 1,
         "post_delay": 500,
         "timeout": 60000,
@@ -10307,7 +10317,8 @@
             "黄金轮换_car_663ddea67d1bbda0_多人准备_仅拥有已开启",
             "黄金轮换_car_663ddea67d1bbda0_多人准备_开启仅拥有",
             "黄金轮换_car_663ddea67d1bbda0_多人准备_介绍页开始"
-        ]
+        ],
+        "box_index": 0
     },
     "黄金轮换_car_663ddea67d1bbda0_多人准备_介绍页开始": {
         "recognition": "And",
@@ -11297,6 +11308,20 @@
         "all_of": [
             {
                 "recognition": "TemplateMatch",
+                "template": [
+                    "navigation/multiplayer/classic_card.png",
+                    "navigation/multiplayer/classic_card_platinum.png"
+                ],
+                "roi": [
+                    90,
+                    385,
+                    390,
+                    95
+                ],
+                "threshold": 0.82
+            },
+            {
+                "recognition": "TemplateMatch",
                 "template": "navigation/home/multiplayer/selected.png",
                 "roi": [
                     755,
@@ -11305,24 +11330,10 @@
                     72
                 ],
                 "threshold": 0.9
-            },
-            {
-                "recognition": "TemplateMatch",
-                "template": "navigation/multiplayer/classic_card.png",
-                "roi": [
-                    250,
-                    390,
-                    220,
-                    85
-                ],
-                "threshold": 0.9
             }
         ],
         "action": "Click",
-        "target": [
-            350,
-            350
-        ],
+        "target": true,
         "max_hit": 1,
         "post_delay": 500,
         "timeout": 60000,
@@ -11330,7 +11341,8 @@
             "黄金轮换_car_341eef6c944c9c13_多人准备_仅拥有已开启",
             "黄金轮换_car_341eef6c944c9c13_多人准备_开启仅拥有",
             "黄金轮换_car_341eef6c944c9c13_多人准备_介绍页开始"
-        ]
+        ],
+        "box_index": 0
     },
     "黄金轮换_car_341eef6c944c9c13_多人准备_介绍页开始": {
         "recognition": "And",
@@ -12320,6 +12332,20 @@
         "all_of": [
             {
                 "recognition": "TemplateMatch",
+                "template": [
+                    "navigation/multiplayer/classic_card.png",
+                    "navigation/multiplayer/classic_card_platinum.png"
+                ],
+                "roi": [
+                    90,
+                    385,
+                    390,
+                    95
+                ],
+                "threshold": 0.82
+            },
+            {
+                "recognition": "TemplateMatch",
                 "template": "navigation/home/multiplayer/selected.png",
                 "roi": [
                     755,
@@ -12328,24 +12354,10 @@
                     72
                 ],
                 "threshold": 0.9
-            },
-            {
-                "recognition": "TemplateMatch",
-                "template": "navigation/multiplayer/classic_card.png",
-                "roi": [
-                    250,
-                    390,
-                    220,
-                    85
-                ],
-                "threshold": 0.9
             }
         ],
         "action": "Click",
-        "target": [
-            350,
-            350
-        ],
+        "target": true,
         "max_hit": 1,
         "post_delay": 500,
         "timeout": 60000,
@@ -12353,7 +12365,8 @@
             "黄金轮换_car_b1dd012bbcb6e34c_多人准备_仅拥有已开启",
             "黄金轮换_car_b1dd012bbcb6e34c_多人准备_开启仅拥有",
             "黄金轮换_car_b1dd012bbcb6e34c_多人准备_介绍页开始"
-        ]
+        ],
+        "box_index": 0
     },
     "黄金轮换_car_b1dd012bbcb6e34c_多人准备_介绍页开始": {
         "recognition": "And",

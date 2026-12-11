@@ -53,8 +53,96 @@ def detect_cards(image: np.ndarray) -> list[tuple[int, int, int, int]]:
     return sorted(boxes, key=lambda box: (box[1], box[0]))
 
 
+CAR_BRAND_ALIAS_GROUPS: tuple[tuple[str, ...], ...] = (
+    ("scuderiacameronglickenhaus", "glickenhaus", "scg"),
+    ("dsautomobiles", "ds"),
+    ("mercedesbenz", "mercedesamg"),
+    ("automobilipininfarina", "pininfarina"),
+    ("fvfrangivento", "fv"),
+    ("infernoautomobili", "inferno"),
+    ("spaniagta", "gta"),
+    ("artmachinesbyjannarelly", "jannarelly"),
+    ("bxr", "bailey"),
+    ("acura", "honda"),
+)
+
+OCR_VEHICLE_KEY_FIXES: dict[str, str] = {
+    "proqor1": "pragar1",
+    "progor1": "pragar1",
+    "hyundailoniq5n": "hyundaiioniq5n",
+}
+
+
 def _key(value: str) -> str:
     return re.sub(r"[^a-z0-9]", "", unicodedata.normalize("NFKC", value).casefold())
+
+
+def normalize_vehicle_key(value: str) -> str:
+    """Accent- and trademark-stripped alphanumeric key for vehicle name matching."""
+    cleaned = re.sub(r"[™®©]", "", value)
+    decomposed = "".join(
+        ch for ch in unicodedata.normalize("NFKD", cleaned)
+        if unicodedata.category(ch) != "Mn"
+    )
+    return re.sub(r"[^a-z0-9]", "", unicodedata.normalize("NFKC", decomposed).casefold())
+
+
+def _brand_alias_variants(key: str) -> tuple[str, ...]:
+    """Return canonical key plus equivalent manufacturer-prefix variants."""
+    if not key:
+        return ()
+    variants: list[str] = [key]
+    for group in CAR_BRAND_ALIAS_GROUPS:
+        for prefix in sorted(group, key=len, reverse=True):
+            if key.startswith(prefix) and len(key) > len(prefix):
+                rest = key[len(prefix):]
+                for alt in group:
+                    if alt != prefix:
+                        candidate = alt + rest
+                        if candidate not in variants:
+                            variants.append(candidate)
+                return tuple(variants)
+    return tuple(variants)
+
+
+def is_lego_technic_title(title: str) -> bool:
+    """Return True if a catalog title represents a LEGO Technic twin car."""
+    k = _key(title)
+    return "lego" in k or "technic" in k
+
+
+def is_lego_technic_card(
+    ocr: list[dict[str, Any]],
+    card_box: tuple[int, int, int, int],
+    *,
+    min_confidence: float = 0.65,
+) -> bool:
+    """Detect whether a vehicle card carries the LEGO Technic badge in its upper band."""
+    x, y, width, height = card_box
+    badge_roi = (x, y, width, max(1, int(round(height * 0.55))))
+    for item in ocr:
+        if item.get("confidence", 0.0) < min_confidence:
+            continue
+        if not _inside(item, badge_roi):
+            continue
+        tok = _key(str(item.get("text", "")))
+        if "lego" in tok or "technic" in tok:
+            return True
+    return False
+
+
+def filter_catalog_for_lego(
+    catalog: list[dict[str, Any]],
+    card_is_lego: bool | None,
+) -> list[dict[str, Any]]:
+    """Filter catalog to LEGO Technic or non-LEGO cars when the card badge state is known."""
+    if card_is_lego is True:
+        filtered = [car for car in catalog if is_lego_technic_title(car["title"])]
+        return filtered or catalog
+    if card_is_lego is False:
+        filtered = [car for car in catalog if not is_lego_technic_title(car["title"])]
+        return filtered or catalog
+    return catalog
 
 
 def match_vehicle(ocr: list[dict[str, Any]], catalog: list[dict[str, Any]],
@@ -62,10 +150,32 @@ def match_vehicle(ocr: list[dict[str, Any]], catalog: list[dict[str, Any]],
     parts = [item["text"] for item in sorted(ocr, key=lambda item: item["box"][1])
              if item["confidence"] >= .7 and re.search(r"[A-Za-z0-9]", item["text"])]
     observed = _key(" ".join(parts))
-    observed = {"proqor1": "pragar1", "progor1": "pragar1"}.get(observed, observed)
+    observed = OCR_VEHICLE_KEY_FIXES.get(observed, observed)
     if not observed or not catalog:
         return None
-    scored = sorted(((SequenceMatcher(None, observed, _key(car["title"])).ratio(), car)
+    observed_ascii = OCR_VEHICLE_KEY_FIXES.get(
+        normalize_vehicle_key(" ".join(parts)),
+        normalize_vehicle_key(" ".join(parts)),
+    )
+    variants = _brand_alias_variants(observed)
+    def _best_ratio(title: str) -> float:
+        target_key = _key(title)
+        best = SequenceMatcher(None, observed, target_key).ratio()
+        if best < 1.0:
+            if len(variants) > 1:
+                for alt in variants[1:]:
+                    r = SequenceMatcher(None, alt, target_key).ratio()
+                    if r > best:
+                        best = r
+            target_ascii = normalize_vehicle_key(title)
+            if observed_ascii != observed or target_ascii != target_key:
+                for alt in _brand_alias_variants(observed_ascii):
+                    r = SequenceMatcher(None, alt, target_ascii).ratio()
+                    if r > best:
+                        best = r
+        return best
+
+    scored = sorted(((_best_ratio(car["title"]), car)
                      for car in catalog), key=lambda pair: pair[0], reverse=True)
     score, car = scored[0]
     second = scored[1][0] if len(scored) > 1 else 0.0
@@ -76,7 +186,7 @@ def match_vehicle(ocr: list[dict[str, Any]], catalog: list[dict[str, Any]],
         if league is None or len(observed) < 6:
             return None
         matches = [row for row in catalog if row["league"] == league.label
-                   and _key(row["title"]).startswith(observed)]
+                   and any(_key(row["title"]).startswith(v) for v in variants)]
         if len(matches) == 1:
             car, score = matches[0], .8
         else:
@@ -121,10 +231,14 @@ def read_page(image: np.ndarray, ocr: list[dict[str, Any]],
         fuel_roi = (x + 8, y + 177, 90, 48)
         names = [item for item in ocr if _inside(item, name_roi)]
         fuels = [item for item in ocr if _inside(item, fuel_roi)]
-        vehicle = match_vehicle(names, catalog, league)
+        card_catalog = filter_catalog_for_lego(
+            catalog,
+            True if is_lego_technic_card(ocr, (x, y, width, height)) else None,
+        )
+        vehicle = match_vehicle(names, card_catalog, league)
         fuel = parse_fuel(fuels)
         if retry_ocr is not None and (vehicle is None or vehicle["confidence"] < .98):
-            local = match_vehicle(retry_ocr(name_roi), catalog, league)
+            local = match_vehicle(retry_ocr(name_roi), card_catalog, league)
             if local is not None and (vehicle is None or local["confidence"] >= .9):
                 vehicle = local
         if fuel is None and retry_ocr is not None:

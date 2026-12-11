@@ -1,0 +1,736 @@
+"""Bilingual (CN + EN) track-name normalizer, noise filter, and Multiplayer banner recognizer.
+
+Calibrated directly on MA9's real 1280x720 Multiplayer captures:
+  - ``captures/多人游戏_匹配中.png``
+  - ``captures/多人游戏_赛道加载_神山垭口_坠落.png``
+  - ``captures/多人游戏_赛道加载_沙漠高速_沙漠狂奔.png``
+
+Key capabilities:
+  1. Sub-millisecond pixel detector ``is_mp_track_banner_lit(frame)`` verifying
+     the 2-white + 1-pink pre-race track banner (``(126,72)``, ``(126,110)``
+     white + ``(126,149)`` pink ``RGB(255,0,84)``).
+  2. Match/loading phase classifier ``detect_mp_match_phase`` distinguishing
+     ``searching_players``, ``track_banner_ready``, ``loading_race``, and
+     ``waiting_players``.
+  3. Three-layer bilingual track matching (``TrackRecognizer``):
+       - 40+ CN/EN non-track UI/league/timestamp/lap noise rejection
+       - 21 CN + 56 EN leading region header stripping & city mapping
+       - Exact, alias/hotfix, two-line OCR stitching, and ambiguity-guarded
+         fuzzy matching across all 83 Strategy v2 tracks + custom tracks
+       - Graceful recognition of valid Multiplayer-only tracks (known city +
+         clean track line not yet in the 83-track Gauntlet bundle) so the race
+         adapter can log them and smoothly activate ``smart_drive_fallback``.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from difflib import SequenceMatcher
+import json
+from pathlib import Path
+import re
+import time
+import unicodedata
+from typing import Any, Callable, Iterable, Mapping
+
+import cv2
+import numpy as np
+
+from .race_strategy_schema import DEFAULT_ALLOWED_LIVE_STATUSES, RaceStrategyCatalog
+from .selection_runtime import frame_of, ocr_roi
+from .td_hud_reader import is_race_hud_alive
+
+
+# Calibrated 1280x720 Multiplayer track banner ROIs (verified on real captures)
+MP_BANNER_FULL_ROI_720P: tuple[int, int, int, int] = (115, 50, 540, 115)
+MP_BANNER_CITY_ROI_720P: tuple[int, int, int, int] = (115, 50, 420, 44)
+MP_BANNER_TRACK_ROI_720P: tuple[int, int, int, int] = (115, 90, 520, 45)
+MP_SPECIAL_BANNER_ROI_720P: tuple[int, int, int, int] = (10, 113, 816, 174)
+MP_SEARCH_STATUS_ROI_720P: tuple[int, int, int, int] = (360, 520, 900, 190)
+
+# Calibrated 3-point banner lit probe at x=126 (1280x720)
+MP_BANNER_WHITE_PTS_720P: tuple[tuple[int, int], tuple[int, int]] = ((126, 72), (126, 110))
+MP_BANNER_PINK_PT_720P: tuple[int, int] = (126, 149)
+
+
+# Canonical CN city names -> EN region headers (all 22 cities verified against all_261_strategies_v2.json)
+CN_CITY_TO_EN_HEADERS: dict[str, tuple[str, ...]] = {
+    "冰火岛": ("FIRE ICE LAND", "FIRE & ICE LAND", "FROZEN WILDERNESS", "GREENLAND"),
+    "凌空之巅": ("WINDY CITY", "THE WINDY CITY", "CHICAGO"),
+    "古老斗技场": ("COLOSSEUM CITY", "ROME"),
+    "大桥海湾": ("BRIDGE BAY", "SAN FRANCISCO"),
+    "季风秘境": ("MONSOON REALM", "INDIA"),
+    "富士山": ("MOUNT FUJI", "MT FUJI", "FUJI"),
+    "摩登城市": ("THE MODERN CITY", "MODERN CITY", "BIG APPLE", "NEW YORK"),
+    "旷野飙车": ("TUSCANY",),
+    "明珠港口": ("PORT PEARL", "SHANGHAI"),
+    "极昼之地": ("LAND OF MIDNIGHT SUN", "NORWAY"),
+    "樱花港": ("SAKURA PORT", "OSAKA"),
+    "沙漠迷雾": ("DESERT MYSTERY", "NILE VALLEY", "CAIRO"),
+    "沙漠高速": ("DESERT FREEWAY", "NEVADA"),
+    "海港博物馆": ("HARBOUR MUSEUM", "HARBOR MUSEUM", "SAN DIEGO HARBOR", "SAN DIEGO HARBOUR"),
+    "热带天堂": ("TROPICAL PARADISE", "THE CARIBBEAN", "CARIBBEAN"),
+    "狂野赛车场": ("RACING CIRCUIT", "AUCKLAND"),
+    "狮城": ("LION CITY", "SINGAPORE"),
+    "神山垭口": ("MOUNTAIN PASS", "HIMALAYAS", "THE HIMALAYAS"),
+    "花都疾驰": ("CITY OF LIGHTS", "PARIS"),
+    "西部牧场": ("RANCHVILLE", "U S MIDWEST", "US MIDWEST"),
+    "雄鹰之城": ("CITY OF EAGLES", "LA BOCA REGION", "BUENOS AIRES"),
+    "高地穿梭": ("HIGHLANDS", "SCOTLAND"),
+}
+
+EN_HEADER_TO_CN_CITY: dict[str, str] = {
+    hdr: city
+    for city, hdrs in CN_CITY_TO_EN_HEADERS.items()
+    for hdr in hdrs
+}
+
+ALL_REGION_HEADERS_DESC: tuple[str, ...] = tuple(
+    sorted(
+        {*CN_CITY_TO_EN_HEADERS.keys(), *EN_HEADER_TO_CN_CITY.keys()},
+        key=len,
+        reverse=True,
+    )
+)
+
+# Noise rejection patterns (bilingual CN + EN)
+_TIMESTAMP_RE = re.compile(r"\d{1,2}\s*:\s*\d{2}")
+_ORDINAL_RE = re.compile(r"\b\d+\s*(?:ST|ND|RD|TH)\b", re.IGNORECASE)
+_LAP_EN_RE = re.compile(r"^\s*(?:[I1-9]|ONE|TWO|THREE)\s*LAPS?\b|LAP\s*[\(\[]\s*S\s*[\)\]]|LAPIS\)", re.IGNORECASE)
+_LAP_CN_RE = re.compile(r"^(?:第?\s*[1-9一二三]\s*圈|圈数[:：]?\s*\d+)$")
+_EN_LEAGUE_RE = re.compile(
+    r"^(?:PRO|BRONZE|SILVER|GOLD|PLATINUM|EMERALD|MASTER|LEGEND|DIAMOND|UNRANKED)(?:\s+(?:I{1,3}|IV|V|\d+))?$"
+)
+_EN_CLUB_TITLE_RE = re.compile(r"^(?:SOVEREIGN|MARSHAL|GUARDIAN|HERALD|WARDEN)\s+(?:OF\b|[A-Z]$)")
+_EN_CLASS_CUP_RE = re.compile(r"^CLASS\s+[SABCDR]\s+CUP$")
+_EN_SINGLE_BTN_RE = re.compile(r"^(?:ST|ND|RD|TH|NEXT|CLAIM|PLAY|SKIP|RACE|CLUB|SHOP|STORE|NITRO|DRIFT|VS|CLASSIC)$")
+_EN_SELECTION_RE = re.compile(
+    r"^(?:[A-Z]{1,2}\s+)?SELECTION$|\b(?:S?ELECT\s+YOUR\s+CAR|YOUR\s+CAR\s+FOR\s+THIS\s+RACE|FOR\s+THIS\s+RACE)\b"
+)
+_EN_UI_NOISE_RE = re.compile(
+    r"\b(?:YOUR TIME|BEST TIME|RACE TIME|TOTAL TIME|RESULTS|REWARDS|MILESTONES|LEADERBOARD|"
+    r"SEARCHING|OPPONENTS|PLAYERS|FRESH BLOOD|WAITING|LOADING|GARAGE|MULTIPLAYER|"
+    r"WEEKEND SERIES|GHOST SERIES|CLASSIC SERIES|LIMITED SERIES|TRIAL CHALLENGE|"
+    r"DAILY EVENTS|SEASONAL EVENTS|SPECIAL EVENTS|SOLO EVENT|CAR HUNT|CAREER|STARWAY|"
+    r"GRAND PRIX|GAUNTLET|DRIVE SYNDICATE|LEGEND PASS|PRIME PASS|PRIME BOX|FREE PACK|"
+    r"AUTO CLAIM|TOUCHDRIVE|SHOCKWAVE|MISS OUT|CONTINUE|POSITION|RANK|LEAGUE|DIVISION)\b"
+)
+_CN_UI_NOISE_TOKENS: tuple[str, ...] = (
+    "正在搜索",
+    "搜索玩家",
+    "寻找玩家",
+    "正在载入",
+    "载入比赛",
+    "等待其他玩家",
+    "寻找对手",
+    "经典系列赛",
+    "世界系列赛",
+    "周末系列赛",
+    "多人游戏",
+    "每日赛事",
+    "赛季赛事",
+    "特殊赛事",
+    "选择车辆",
+    "车辆选择",
+    "仅拥有",
+    "性能分",
+    "排名",
+    "黄金联赛",
+    "白金联赛",
+    "白银联赛",
+    "青铜联赛",
+    "传奇联赛",
+    "宗师联赛",
+    "名次",
+    "奖励",
+    "里程碑",
+    "排行榜",
+    "资格赛",
+)
+# Standalone short CN UI buttons (exact match only, so track names like "漂移回响" are never rejected)
+_CN_EXACT_NOISE_LABELS: frozenset[str] = frozenset(
+    {"氮气", "漂移", "继续", "下一步", "领取", "商店", "车库", "对决", "经典"}
+)
+
+
+def normalize_track_text(text: str | None) -> str:
+    """Normalize CN or EN track OCR text while preserving CJK chars, alphanumerics, and ``#``."""
+    if not text:
+        return ""
+    s = unicodedata.normalize("NFKC", str(text)).upper().strip()
+    s = re.sub(r"[^A-Z0-9#\u4e00-\u9fff]+", " ", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _compact_key(text: str) -> str:
+    return re.sub(r"\s+", "", normalize_track_text(text))
+
+
+def is_region_header_name(text: str | None) -> bool:
+    """Return True if ``text`` is purely a known CN city or EN region header."""
+    norm = normalize_track_text(text)
+    if not norm:
+        return False
+    return norm in CN_CITY_TO_EN_HEADERS or norm in EN_HEADER_TO_CN_CITY
+
+
+def canonical_city_of(region_text: str | None) -> str | None:
+    """Resolve a CN city or EN region header to MA9's canonical CN city name."""
+    norm = normalize_track_text(region_text)
+    if not norm:
+        return None
+    if norm in CN_CITY_TO_EN_HEADERS:
+        return norm
+    return EN_HEADER_TO_CN_CITY.get(norm)
+
+
+def strip_leading_region_header(text: str | None) -> tuple[str, str] | None:
+    """If ``text`` starts with a known CN/EN region header + track tail, return ``(canonical_city, rest)``."""
+    norm = normalize_track_text(text)
+    if not norm:
+        return None
+    for hdr in ALL_REGION_HEADERS_DESC:
+        if norm == hdr:
+            continue
+        if norm.startswith(hdr + " "):
+            rest = norm[len(hdr) + 1 :].strip()
+            city = canonical_city_of(hdr)
+            if rest and city:
+                return city, rest
+        # For CJK city headers OCR sometimes omits whitespace: e.g. "神山垭口坠落"
+        if hdr in CN_CITY_TO_EN_HEADERS and norm.startswith(hdr) and len(norm) > len(hdr):
+            rest = norm[len(hdr) :].strip()
+            if rest:
+                return hdr, rest
+    return None
+
+
+def is_non_track_noise_text(text: str | None) -> bool:
+    """Reject timestamps, lap counts, league names, ratings, and ~40 CN/EN UI strings."""
+    if text is None:
+        return True
+    raw = unicodedata.normalize("NFKC", str(text)).strip()
+    if not raw:
+        return True
+    upper = raw.upper()
+    if _TIMESTAMP_RE.search(upper):
+        return True
+    if _ORDINAL_RE.search(upper):
+        return True
+    if _LAP_EN_RE.search(upper) or _LAP_CN_RE.match(raw):
+        return True
+    if re.fullmatch(r"[\d,.\s]+", raw):
+        return True
+
+    norm = normalize_track_text(raw)
+    if not norm:
+        return True
+    has_cjk = bool(re.search(r"[\u4e00-\u9fff]", norm))
+    if has_cjk:
+        cjk_chars = re.findall(r"[\u4e00-\u9fff]", norm)
+        if len(cjk_chars) < 2:
+            return True
+        if norm in _CN_EXACT_NOISE_LABELS:
+            return True
+        if any(tok in norm for tok in _CN_UI_NOISE_TOKENS):
+            return True
+        return False
+
+    # Pure Latin/ASCII noise checks
+    if len(norm) < 4:
+        return True
+    if len(re.sub(r"[^A-Z]", "", norm)) < 3:
+        return True
+    if norm in ("UNKNOWN", "AR SELECTION", "CAR SELECTION"):
+        return True
+    if _EN_SELECTION_RE.search(norm):
+        return True
+    if _EN_CLUB_TITLE_RE.match(norm):
+        return True
+    if _EN_LEAGUE_RE.match(norm):
+        return True
+    if _EN_CLASS_CUP_RE.match(norm):
+        return True
+    if _EN_SINGLE_BTN_RE.match(norm):
+        return True
+    if _EN_UI_NOISE_RE.search(norm):
+        return True
+    return False
+
+
+def _normalize_frame_720p_rgb(frame: np.ndarray, *, bgr: bool = True) -> np.ndarray:
+    arr = np.asarray(frame)
+    if arr.ndim != 3 or arr.shape[2] < 3:
+        raise ValueError(f"expected HxWx3 image frame, got shape={arr.shape}")
+    h, w = arr.shape[:2]
+    if (w, h) != (1280, 720):
+        arr = cv2.resize(arr[:, :, :3], (1280, 720), interpolation=cv2.INTER_LINEAR)
+    else:
+        arr = arr[:, :, :3]
+    return arr[:, :, ::-1] if bgr else arr
+
+
+def is_mp_track_banner_lit(frame: np.ndarray, *, bgr: bool = True) -> bool:
+    """Return True when the pre-race Multiplayer track banner (2 white + 1 pink) is visible.
+
+    Calibrated directly on MA9 1280x720 captures:
+      - ``(126, 72)`` & ``(126, 110)``: pure white city/track bars (``min(RGB) >= 220``)
+      - ``(126, 149)``: hot pink lap bar ``RGB(255, 0, 84)`` (``R >= 195, G <= 95, 45 <= B <= 145``)
+    """
+    rgb = _normalize_frame_720p_rgb(frame, bgr=bgr)
+    w1 = rgb[MP_BANNER_WHITE_PTS_720P[0][1], MP_BANNER_WHITE_PTS_720P[0][0]]
+    w2 = rgb[MP_BANNER_WHITE_PTS_720P[1][1], MP_BANNER_WHITE_PTS_720P[1][0]]
+    pk = rgb[MP_BANNER_PINK_PT_720P[1], MP_BANNER_PINK_PT_720P[0]]
+    white_ok = int(w1.min()) >= 220 and int(w2.min()) >= 220
+    pink_ok = int(pk[0]) >= 195 and int(pk[1]) <= 95 and 45 <= int(pk[2]) <= 145
+    return white_ok and pink_ok
+
+
+def detect_mp_match_phase(
+    ocr_words: Iterable[Mapping[str, Any]] = (),
+    *,
+    frame: np.ndarray | None = None,
+    bgr: bool = True,
+) -> str:
+    """Classify the pre-race Multiplayer matching/loading phase."""
+    if frame is not None and is_race_hud_alive(frame, bgr=bgr).alive:
+        return "in_race_hud"
+    if frame is not None and is_mp_track_banner_lit(frame, bgr=bgr):
+        return "track_banner_ready"
+    merged = " ".join(str(r.get("text", "")).strip() for r in ocr_words if isinstance(r, Mapping)).upper()
+    if any(k in merged for k in ("正在搜索", "搜索玩家", "寻找玩家", "SEARCHING", "OTHER PLAYERS AND LOCATION")):
+        return "searching_players"
+    if any(k in merged for k in ("等待其他玩家", "WAITING FOR OTHER PLAYERS")):
+        return "waiting_players"
+    if any(k in merged for k in ("正在载入", "载入比赛", "LOADING RACE")):
+        return "loading_race"
+    return "unknown"
+
+
+@dataclass(frozen=True, slots=True)
+class TrackRecognitionResult:
+    """Structured output of bilingual track recognition."""
+
+    matched: bool
+    city: str | None
+    track: str | None
+    method: str
+    confidence: float
+    raw_text: str | None
+    in_strategy_catalog: bool = False
+    strategy_status: str | None = None
+    banner_lit: bool | None = None
+    observed_lines: tuple[str, ...] = ()
+
+    @property
+    def canonical_key(self) -> str | None:
+        if self.city and self.track:
+            return f"{self.city}/{self.track}"
+        return None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "matched": self.matched,
+            "city": self.city,
+            "track": self.track,
+            "canonical_key": self.canonical_key,
+            "method": self.method,
+            "confidence": round(float(self.confidence), 3),
+            "raw_text": self.raw_text,
+            "in_strategy_catalog": self.in_strategy_catalog,
+            "strategy_status": self.strategy_status,
+            "banner_lit": self.banner_lit,
+            "observed_lines": list(self.observed_lines),
+        }
+
+
+class TrackRecognizer:
+    """Bilingual CN/EN track recognizer backed by MA9's Strategy v2 catalog + alias layer."""
+
+    def __init__(
+        self,
+        strategy_catalog: RaceStrategyCatalog | None = None,
+        *,
+        extra_tracks: Iterable[tuple[str, str]] = (),
+        custom_aliases: Mapping[str, tuple[str, str]] | None = None,
+    ) -> None:
+        self.catalog = strategy_catalog or RaceStrategyCatalog()
+        self._pairs: set[tuple[str, str]] = set()
+        self._by_compact_full: dict[str, tuple[str, str]] = {}
+        self._by_compact_track: dict[str, list[tuple[str, str]]] = {}
+        self._by_en_route: dict[str, list[tuple[str, str]]] = {}
+        self._custom_aliases: dict[str, tuple[str, str]] = {}
+
+        # Index all tracks from RaceStrategyCatalog (83 Gauntlet tracks with CN + EN + aliases)
+        for city, city_map in self.catalog.bundle.get("tracks", {}).items():
+            for track, doc in city_map.items():
+                self._register_pair(
+                    city,
+                    track,
+                    en_name=doc.get("en_route_name"),
+                    aliases=doc.get("aliases", ()),
+                )
+
+        # Index extra tracks (e.g. multiplayer_tracks.json)
+        for city, track in extra_tracks:
+            if city and track:
+                self._register_pair(city, track)
+
+        if custom_aliases:
+            self.apply_custom_aliases(custom_aliases)
+
+    def _register_pair(
+        self,
+        city: str,
+        track: str,
+        *,
+        en_name: str | None = None,
+        aliases: Iterable[str] = (),
+    ) -> None:
+        pair = (city, track)
+        self._pairs.add(pair)
+        self._by_compact_full[_compact_key(f"{city} {track}")] = pair
+        self._by_compact_track.setdefault(_compact_key(track), []).append(pair)
+        for alt in aliases:
+            if alt:
+                self._by_compact_full[_compact_key(f"{city} {alt}")] = pair
+                self._by_compact_track.setdefault(_compact_key(alt), []).append(pair)
+        if en_name:
+            en_c = _compact_key(en_name)
+            if en_c:
+                self._by_en_route.setdefault(en_c, []).append(pair)
+                for hdr in CN_CITY_TO_EN_HEADERS.get(city, ()):
+                    self._by_compact_full[_compact_key(f"{hdr} {en_name}")] = pair
+
+    def apply_custom_aliases(self, aliases: Mapping[str, tuple[str, str]]) -> int:
+        """Install hotfix/user alias overrides mapping normalized raw text -> ``(city, track)``."""
+        count = 0
+        for raw, pair in aliases.items():
+            norm = normalize_track_text(raw)
+            if norm and isinstance(pair, (tuple, list)) and len(pair) == 2:
+                self._custom_aliases[norm] = (str(pair[0]), str(pair[1]))
+                count += 1
+        return count
+
+    def _enrich(
+        self,
+        pair: tuple[str, str],
+        *,
+        method: str,
+        confidence: float,
+        raw_text: str,
+        banner_lit: bool | None = None,
+        observed_lines: tuple[str, ...] = (),
+    ) -> TrackRecognitionResult:
+        city, track = pair
+        doc = self.catalog.get(city, track, allowed_statuses=None)
+        return TrackRecognitionResult(
+            matched=True,
+            city=city,
+            track=track,
+            method=method,
+            confidence=confidence,
+            raw_text=raw_text,
+            in_strategy_catalog=doc is not None,
+            strategy_status=doc.get("status") if doc is not None else None,
+            banner_lit=banner_lit,
+            observed_lines=observed_lines,
+        )
+
+    def match_text(
+        self,
+        raw_text: str | None,
+        *,
+        city_hint: str | None = None,
+        banner_lit: bool | None = None,
+        observed_lines: tuple[str, ...] = (),
+    ) -> TrackRecognitionResult | None:
+        """Match a single normalized line (or ``city + track`` pair) against the catalog."""
+        norm = normalize_track_text(raw_text)
+        if not norm or is_region_header_name(norm) or is_non_track_noise_text(raw_text):
+            return None
+
+        resolved_city_hint = canonical_city_of(city_hint) if city_hint else None
+
+        # 1. Custom/hotfix alias layer (exact or safe substring >= 4 chars)
+        if norm in self._custom_aliases:
+            return self._enrich(
+                self._custom_aliases[norm],
+                method="custom_alias_exact",
+                confidence=1.0,
+                raw_text=str(raw_text).strip(),
+                banner_lit=banner_lit,
+                observed_lines=observed_lines,
+            )
+        for ak, target in self._custom_aliases.items():
+            if len(ak) >= 4 and (ak in norm or norm in ak):
+                return self._enrich(
+                    target,
+                    method="custom_alias_sub",
+                    confidence=0.95,
+                    raw_text=str(raw_text).strip(),
+                    banner_lit=banner_lit,
+                    observed_lines=observed_lines,
+                )
+
+        # 2. Exact full (city + track) or EN (header + route) match
+        comp = _compact_key(norm)
+        if comp in self._by_compact_full:
+            return self._enrich(
+                self._by_compact_full[comp],
+                method="exact_full",
+                confidence=1.0,
+                raw_text=str(raw_text).strip(),
+                banner_lit=banner_lit,
+                observed_lines=observed_lines,
+            )
+
+        # 3. Exact leaf track name (CN or EN), disambiguated by city_hint if needed.
+        # Checked BEFORE stripping leading region headers so real track names that
+        # begin with a city word (e.g. "PARIS OF THE EAST" in Shanghai/明珠港口)
+        # are never mis-stripped into another city.
+        for table, tag in ((self._by_compact_track, "exact_cn_leaf"), (self._by_en_route, "exact_en_leaf")):
+            cands = list(dict.fromkeys(table.get(comp, ())))
+            if resolved_city_hint:
+                filtered = [p for p in cands if p[0] == resolved_city_hint]
+                if len(filtered) == 1:
+                    return self._enrich(
+                        filtered[0],
+                        method=f"{tag}_with_city",
+                        confidence=1.0,
+                        raw_text=str(raw_text).strip(),
+                        banner_lit=banner_lit,
+                        observed_lines=observed_lines,
+                    )
+            if len(cands) == 1:
+                return self._enrich(
+                    cands[0],
+                    method=tag,
+                    confidence=0.98,
+                    raw_text=str(raw_text).strip(),
+                    banner_lit=banner_lit,
+                    observed_lines=observed_lines,
+                )
+
+        # 4. Strip leading CN/EN region header and match tail recursively with city hint
+        stripped = strip_leading_region_header(norm)
+        if stripped is not None:
+            hdr_city, rest = stripped
+            if not is_region_header_name(rest) and not is_non_track_noise_text(rest):
+                sub = self.match_text(
+                    rest,
+                    city_hint=hdr_city,
+                    banner_lit=banner_lit,
+                    observed_lines=observed_lines,
+                )
+                if sub is not None:
+                    return sub
+                # Known CN city + clean non-noise track name not yet in Gauntlet 83 catalog
+                return self._enrich(
+                    (hdr_city, rest),
+                    method="known_city_unlisted_track",
+                    confidence=0.85,
+                    raw_text=str(raw_text).strip(),
+                    banner_lit=banner_lit,
+                    observed_lines=observed_lines,
+                )
+
+        # 5. Bounded fuzzy match (SequenceMatcher with strict ambiguity margin)
+        pool: list[tuple[str, tuple[str, str]]] = []
+        for k, cands in self._by_compact_track.items():
+            for p in dict.fromkeys(cands):
+                if resolved_city_hint is None or p[0] == resolved_city_hint:
+                    pool.append((k, p))
+        for k, cands in self._by_en_route.items():
+            for p in dict.fromkeys(cands):
+                if resolved_city_hint is None or p[0] == resolved_city_hint:
+                    pool.append((k, p))
+
+        if pool and len(comp) >= 2:
+            scored = sorted(
+                ((SequenceMatcher(None, comp, key, autojunk=False).ratio(), pair) for key, pair in pool),
+                key=lambda item: item[0],
+                reverse=True,
+            )
+            best_score, best_pair = scored[0]
+            second_score = next((sc for sc, p in scored[1:] if p != best_pair), 0.0)
+            min_thresh = 0.78 if re.search(r"[\u4e00-\u9fff]", comp) else 0.82
+            if best_score >= min_thresh and (best_score - second_score) >= 0.08:
+                return self._enrich(
+                    best_pair,
+                    method="fuzzy_unique",
+                    confidence=best_score,
+                    raw_text=str(raw_text).strip(),
+                    banner_lit=banner_lit,
+                    observed_lines=observed_lines,
+                )
+
+        # 6. Known city hint + clean non-noise track line (e.g. MP-only track "神山垭口" + "坠落")
+        if resolved_city_hint is not None:
+            return self._enrich(
+                (resolved_city_hint, str(raw_text).strip()),
+                method="known_city_unlisted_track",
+                confidence=0.85,
+                raw_text=str(raw_text).strip(),
+                banner_lit=banner_lit,
+                observed_lines=observed_lines,
+            )
+
+        return None
+
+    def recognize_from_lines(
+        self,
+        lines: Iterable[str],
+        *,
+        banner_lit: bool | None = None,
+    ) -> TrackRecognitionResult:
+        """Recognize track from ordered OCR lines (region header tracking + two-line stitching)."""
+        cleaned = [str(ln).strip() for ln in lines if str(ln or "").strip()]
+        observed_tuple = tuple(cleaned)
+        city_hint: str | None = None
+        first_non_noise: str | None = None
+
+        # Pass 1: find any region header first so it informs all candidate lines
+        for ln in cleaned:
+            if is_region_header_name(ln):
+                city_hint = canonical_city_of(ln)
+                break
+
+        # Pass 2: match single lines, then adjacent two-line stitches
+        for idx, ln in enumerate(cleaned):
+            if is_region_header_name(ln) or is_non_track_noise_text(ln):
+                continue
+            if first_non_noise is None:
+                first_non_noise = ln
+            hit = self.match_text(ln, city_hint=city_hint, banner_lit=banner_lit, observed_lines=observed_tuple)
+            if hit is not None:
+                return hit
+            if idx + 1 < len(cleaned):
+                nxt = cleaned[idx + 1]
+                if not is_region_header_name(nxt) and not is_non_track_noise_text(nxt):
+                    pair_hit = self.match_text(
+                        f"{ln} {nxt}",
+                        city_hint=city_hint,
+                        banner_lit=banner_lit,
+                        observed_lines=observed_tuple,
+                    )
+                    if pair_hit is not None:
+                        return pair_hit
+
+        return TrackRecognitionResult(
+            matched=False,
+            city=city_hint,
+            track=None,
+            method="unmatched",
+            confidence=0.0,
+            raw_text=first_non_noise,
+            banner_lit=banner_lit,
+            observed_lines=observed_tuple,
+        )
+
+
+def load_multiplayer_extra_tracks(path: str | Path) -> list[tuple[str, str]]:
+    """Load ``(region, layout)`` pairs from ``data/sources/multiplayer_tracks.json``."""
+    p = Path(path)
+    if not p.is_file():
+        return []
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    pairs: list[tuple[str, str]] = []
+    for item in data.get("tracks", ()):
+        if not isinstance(item, Mapping):
+            continue
+        city = str(item.get("region") or item.get("city") or "").strip()
+        track = str(item.get("layout") or item.get("track") or "").strip()
+        if city and track:
+            pairs.append((city, track))
+    return pairs
+
+
+def record_unmatched_mp_track(
+    log_path: str | Path,
+    result: TrackRecognitionResult,
+) -> Path:
+    """Append an unmatched/unlisted CN track reading to JSONL for later alias backfill."""
+    p = Path(log_path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    entry = {
+        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "city": result.city,
+        "ocr_track": result.track or result.raw_text,
+        "raw_text": result.raw_text,
+        "method": result.method,
+        "in_strategy_catalog": result.in_strategy_catalog,
+        "observed_lines": list(result.observed_lines),
+    }
+    with p.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    return p
+
+
+def detect_mp_track_from_ocr(
+    ocr_words: Iterable[Mapping[str, Any]],
+    recognizer: TrackRecognizer,
+    *,
+    frame: np.ndarray | None = None,
+    bgr: bool = True,
+    min_confidence: float = 0.55,
+) -> TrackRecognitionResult:
+    """Sort Multiplayer banner OCR rows top-to-bottom and recognize the active track."""
+    banner_lit = is_mp_track_banner_lit(frame, bgr=bgr) if frame is not None else None
+    rows = [
+        r for r in (ocr_words or ())
+        if isinstance(r, Mapping)
+        and str(r.get("text", "")).strip()
+        and float(r.get("confidence", 1.0)) >= min_confidence
+    ]
+    rows.sort(key=lambda r: (float(r["box"][1]) if isinstance(r.get("box"), (list, tuple)) and len(r["box"]) == 4 else 0.0))
+    return recognizer.recognize_from_lines([str(r["text"]) for r in rows], banner_lit=banner_lit)
+
+
+def recognize_mp_track_before_race(
+    context: Any,
+    recognizer: TrackRecognizer,
+    *,
+    timeout_s: float = 12.0,
+    poll_interval_s: float = 0.3,
+    capture_fn: Callable[[Any], np.ndarray] = frame_of,
+    ocr_fn: Callable[[Any, np.ndarray, tuple[int, int, int, int]], list[dict[str, Any]]] = ocr_roi,
+    monotonic: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> TrackRecognitionResult:
+    """Poll Multiplayer pre-race screen until track is recognized, race HUD starts, or timeout."""
+    deadline = monotonic() + max(0.5, float(timeout_s))
+    last_result = TrackRecognitionResult(
+        matched=False, city=None, track=None, method="timeout", confidence=0.0, raw_text=None
+    )
+
+    while True:
+        frame = capture_fn(context)
+        if is_race_hud_alive(frame, bgr=True).alive:
+            return TrackRecognitionResult(
+                matched=last_result.matched,
+                city=last_result.city,
+                track=last_result.track,
+                method=last_result.method if last_result.matched else "race_hud_started",
+                confidence=last_result.confidence,
+                raw_text=last_result.raw_text,
+                in_strategy_catalog=last_result.in_strategy_catalog,
+                strategy_status=last_result.strategy_status,
+                banner_lit=False,
+                observed_lines=last_result.observed_lines,
+            )
+
+        lit = is_mp_track_banner_lit(frame, bgr=True)
+        if lit:
+            words = ocr_fn(context, frame, MP_BANNER_FULL_ROI_720P)
+            res = detect_mp_track_from_ocr(words, recognizer, frame=frame, bgr=True)
+            last_result = res
+            if res.matched:
+                return res
+
+        if monotonic() >= deadline:
+            return last_result
+        sleep(poll_interval_s)

@@ -5,9 +5,36 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass
 from enum import Enum
-from typing import Iterable, Mapping, Sequence
+from typing import Any, Iterable, Mapping, Sequence
+
+import numpy as np
 
 from .models import League, VehicleObservation
+
+
+_PIXEL_FP_XS = (0.18, 0.48, 0.78)
+_PIXEL_FP_YS = (0.36, 0.70)
+
+
+def pixel_fingerprint_2x3(frame: np.ndarray, *, bgr: bool = True) -> tuple[int, ...]:
+    """Compute a 2x3 quantized RGB page signature for OCR-empty stall detection."""
+    if not isinstance(frame, np.ndarray) or frame.ndim != 3 or frame.shape[2] < 3:
+        raise ValueError("expected an HxWx3 image frame for pixel_fingerprint_2x3")
+    height, width = frame.shape[:2]
+    if height <= 0 or width <= 0:
+        raise ValueError("empty image frame")
+    sig: list[int] = []
+    for fy in _PIXEL_FP_YS:
+        y = min(height - 1, max(0, int(round(height * fy))))
+        for fx in _PIXEL_FP_XS:
+            x = min(width - 1, max(0, int(round(width * fx))))
+            px = frame[y, x]
+            if bgr:
+                r, g, b = int(px[2]), int(px[1]), int(px[0])
+            else:
+                r, g, b = int(px[0]), int(px[1]), int(px[2])
+            sig.extend((r // 16, g // 16, b // 16))
+    return tuple(sig)
 
 
 class SelectionStatus(str, Enum):
@@ -42,10 +69,20 @@ class PageTracker:
     def fingerprint(observations: Iterable[VehicleObservation]) -> tuple[str, ...]:
         return tuple(item.page_identity for item in observations if item.page_identity)
 
-    def observe(self, observations: Iterable[VehicleObservation]) -> SelectionStatus | None:
+    def observe(
+        self,
+        observations: Iterable[VehicleObservation],
+        *,
+        frame: Any = None,
+        bgr: bool = True,
+    ) -> SelectionStatus | None:
         current = self.fingerprint(observations)
         if not current:
-            return None
+            if frame is not None and isinstance(frame, np.ndarray) and frame.ndim == 3:
+                px = pixel_fingerprint_2x3(frame, bgr=bgr)
+                current = ("__px2x3__", ",".join(str(v) for v in px))
+            else:
+                return None
         if self._first is None:
             self._first = current
         elif current != self._first:
@@ -72,9 +109,16 @@ class PageTracker:
 
 
 class VehicleSelector:
-    def __init__(self, current_league: League, priority: Sequence[str]) -> None:
+    def __init__(
+        self,
+        current_league: League,
+        priority: Sequence[str],
+        *,
+        require_verified_fuel: bool = False,
+    ) -> None:
         self.current_league = current_league
         self._priority = {vehicle_id: index for index, vehicle_id in enumerate(priority)}
+        self.require_verified_fuel = bool(require_verified_fuel)
 
     @classmethod
     def from_rotation(cls, current_league: League, groups: Sequence[dict],
@@ -108,6 +152,8 @@ class VehicleSelector:
             reasons.append("not_unlocked")
         if item.fuel is not None and item.fuel <= 0:
             reasons.append("no_fuel")
+        elif self.require_verified_fuel and item.fuel is None:
+            reasons.append("fuel_unknown")
         if not item.fully_visible:
             reasons.append("partially_visible")
         if not item.can_start:

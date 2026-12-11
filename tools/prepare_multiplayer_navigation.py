@@ -9,8 +9,10 @@ ROOT = Path(__file__).resolve().parents[1]
 IMAGE_ROOT = ROOT / "assets/resource/image"
 PAGE_LOAD_TIMEOUT_MS = 60000
 SPECS = {
-    "classic_card": ("多人游戏_主页选中_无奖励.png", (264, 401, 448, 466), [250, 390, 220, 85]),
-    "classic_card_platinum": ("多人游戏_主页选中_白金.png", (264, 401, 448, 466), [250, 390, 220, 85]),
+    # Widen classic_card ROI across x=90..480 so both weekday 3-card (x≈264) and
+    # weekend 4-card (x≈122, with Weekend Series inserted) layouts match cleanly.
+    "classic_card": ("多人游戏_主页选中_无奖励.png", (264, 401, 448, 466), [90, 385, 390, 95]),
+    "classic_card_platinum": ("多人游戏_主页选中_白金.png", (264, 401, 448, 466), [90, 385, 390, 95]),
     "classic_start": ("多人游戏_经典系列赛_首页_黄金.png", (1091, 638, 1151, 665), [1070, 625, 100, 50]),
     "selection_title": ("多人游戏_选车_青铜起点_仅拥有关闭.png", (100, 83, 230, 113), [90, 75, 150, 45]),
     "selection_tools": ("多人游戏_选车_青铜起点_仅拥有关闭.png", (1045, 83, 1093, 131), [1040, 78, 60, 60]),
@@ -33,8 +35,11 @@ def main():
                  if key == "league_icons" else
                  ["navigation/multiplayer/classic_card.png", "navigation/multiplayer/classic_card_platinum.png"]
                  if key == "classic_card" else f"navigation/multiplayer/{key}.png")
+        # Classic Series card tints with current league color (e.g. Emerald teal ~0.897);
+        # 0.82 matches all 9 leagues while keeping >0.53 margin above max negative (0.282).
+        threshold = 0.82 if key == "classic_card" else 0.9
         return {"recognition": "TemplateMatch", "template": paths,
-                "roi": SPECS[key][2], "threshold": 0.9}
+                "roi": SPECS[key][2], "threshold": threshold}
 
     def selection(key):
         return {"recognition": "And", "all_of": [template("selection_title"), template("selection_tools"), template(key)]}
@@ -54,8 +59,9 @@ def main():
         },
         "多人准备_切换多人标签": switch,
         "多人准备_点击经典系列赛": {
-            "recognition": "And", "all_of": [selected, template("classic_card")],
-            "action": "Click", "target": [350, 350], "max_hit": 1,
+            "recognition": "And", "all_of": [template("classic_card"), selected],
+            "box_index": 0,
+            "action": "Click", "target": True, "max_hit": 1,
             "post_delay": 500, "timeout": PAGE_LOAD_TIMEOUT_MS,
             "next": ["多人准备_仅拥有已开启", "多人准备_开启仅拥有", "多人准备_介绍页开始"],
         },
@@ -94,7 +100,7 @@ def main():
         cases[source.name] = None
     for source in (ROOT / "captures").glob("*_主页*.png"):
         cases[source.name] = ("多人准备_点击经典系列赛"
-                              if source.name in {"多人游戏_主页选中_无奖励.png", "多人游戏_主页选中_白金.png"}
+                              if source.name in {"多人游戏_主页选中_无奖励.png", "多人游戏_主页选中_白金.png", "多人游戏_对决_主页卡片.png"}
                               else "多人准备_切换多人标签")
     report = []
     for source, expected in cases.items():
