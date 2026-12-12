@@ -890,7 +890,12 @@ def classify_common_popup(
     )
     compact = merged.replace(" ", "")
     if allow_settlement and "级别" in compact and "现已解锁" in compact:
-        target = None if vis_spend else _pass_unlock_target(frame, compact, close_x_pt, bgr=bgr)
+        # A free reward name is sometimes "蓝币". Only exclude that exact
+        # isolated label inside the left reward artwork, never the button area.
+        pass_text = "".join(_norm_text(str(w["text"])).replace(" ", "") for w in reliable
+                            if not (_norm_text(str(w["text"])) == "蓝币"
+                                    and _in_roi(w, (140, 210, 470, 55))))
+        target = None if vis_spend else _pass_unlock_target(frame, pass_text, close_x_pt, bgr=bgr)
         return PopupDetection(
             kind=CommonPopupKind.FORBIDDEN_PURCHASE, category=PopupCategory.CURRENCY_SAFETY,
             action=PopupActionKind.ABORT_SAFE, target=target,

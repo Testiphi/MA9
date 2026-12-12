@@ -261,6 +261,7 @@ USER_GARAGE_PIPELINE = {
 
 SHARED_DATA_FILES = (
     "tools/mp_car_planner.html",
+    "data/sources/国服_a9mmgj_top.csv",
     "data/multiplayer_profile.json",
     "data/generated/vehicle_catalog.json",
     "data/generated/champion_rotation.json",
@@ -636,7 +637,7 @@ def _build_mp_universal_options() -> dict:
         "多人_星级限制": {
             "type": "select",
             "label": "车辆星级",
-            "description": "对推荐车和兜底车同时生效。跟随车单时默认至少 3 星，距满星最多差 1 星。选车时无法确认星级会换车。",
+            "description": "对推荐车和兜底车同时生效。跟随车单时最多缺 1 星且性能分至少为满改分的 90%。选车时无法确认星级会换车。",
             "default_case": "跟随车单",
             "cases": [
                 {"name": "跟随车单"},
@@ -645,7 +646,7 @@ def _build_mp_universal_options() -> dict:
                         "多人_配置_星级限制": {"attach": {"min_stars": floor, "max_missing_stars": gap}}
                     }} for label, floor, gap in (
                         ("只用满星", 3, 0), ("最多差 1 星", 3, 1),
-                        ("至少 4 星", 4, 5), ("至少 5 星", 5, 5),
+                        ("至少 4 星", 4, 1), ("至少 5 星", 5, 1),
                     )
                 ],
                 {"name": "自定义", "option": ["多人_星级数值"]},
@@ -659,7 +660,7 @@ def _build_mp_universal_options() -> dict:
                 {"name": "min_stars", "label": "最低星级", "default": "3", "pipeline_type": "int",
                  "verify": "^[1-6]$", "pattern_msg": "输入 1 至 6"},
                 {"name": "max_missing_stars", "label": "最多缺星", "default": "1", "pipeline_type": "int",
-                 "verify": "^[0-5]$", "pattern_msg": "输入 0 至 5"},
+                 "verify": "^[01]$", "pattern_msg": "输入 0 或 1"},
             ],
             "pipeline_override": {"多人_配置_星级限制": {"attach": {
                 "min_stars": "{min_stars}", "max_missing_stars": "{max_missing_stars}"}}},

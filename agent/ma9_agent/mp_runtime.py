@@ -20,6 +20,7 @@ from __future__ import annotations
 from .ma9_log import log as event_log
 
 from dataclasses import dataclass, field
+import csv
 import json
 from pathlib import Path
 import re
@@ -1220,6 +1221,47 @@ def anchor_league_right_end(
     return {"anchored": True, "via_next_tab": False, "league": target_league.label}
 
 
+def max_rank_catalog(root: Path):
+    """Use the CN full-upgrade score, never the current star tier's slash denominator."""
+    with (root / "data/sources/国服_a9mmgj_top.csv").open(encoding="utf-8-sig", newline="") as fh:
+        return [(_norm_car_key(r["title"]), int(r["score"]), len(r["stars_symbol"]))
+                for r in csv.DictReader(fh)]
+
+
+def performance_gate(catalog, title, rating, strength, *, list_only=False):
+    key = _norm_car_key(title)
+    matches = [item for item in catalog if key and item[0] == key]
+    if not matches and len(key) >= 5:
+        matches = [item for item in catalog if item[0].endswith(" " + key)
+                   and ("LEGO" in item[0]) == ("LEGO" in key)]
+    if len(matches) != 1:
+        return dict(reason="unknown_max_rank")
+    name, maximum, stars = matches[0]
+    evidence = dict(model=name, max_rank=maximum, min_rank=(9 * maximum + 9) // 10, rating=rating)
+    if not list_only and stars and strength["total"] != stars:
+        return dict(evidence, reason="star_cap_mismatch")
+    if not list_only and strength["lit"] < strength["total"] - 1:
+        return dict(evidence, reason="below_star_floor")
+    if not rating or rating > maximum:
+        return dict(evidence, reason="rating_unverified")
+    return dict(evidence, ratio=round(rating / maximum, 5),
+                reason="below_rank_floor" if rating * 10 < 9 * maximum else None)
+
+
+def detail_identity(words):
+    names, ratings = [], set()
+    for word in words:
+        x, y, w, h = word.get("box") or (0, 0, 0, 0)
+        text = unicodedata.normalize("NFKC", str(word.get("text", "")))
+        if 840 < x + w / 2 < 1050 and 108 < y + h / 2 < 175 and word.get("confidence", 1) >= .65:
+            value = _parse_comma_int(text.split("/")[0], lo=500, hi=6000)
+            if value:
+                ratings.add(value)
+        if 150 < x + w / 2 < 480 and 100 < y + h / 2 < 164 and word.get("confidence", 1) >= .65:
+            names.append((y + h / 2, x, text))
+    return names, next(iter(ratings)) if len(ratings) == 1 else None
+
+
 def detail_star_check(frame: np.ndarray, strategy: Mapping[str, Any]) -> dict[str, Any]:
     """Read the detail nameplate. The list's animated star strip is not authoritative."""
     frame = normalize(frame)
@@ -1233,7 +1275,7 @@ def detail_star_check(frame: np.ndarray, strategy: Mapping[str, Any]) -> dict[st
     lit = pattern.count("L")
     slots = lit + pattern.count("G")
     minimum = max(1, min(6, int(strategy.get("min_stars", 3))))
-    missing = max(0, min(5, int(strategy.get("max_missing_stars", 1))))
+    missing = max(0, min(1, int(strategy.get("max_missing_stars", 1))))
     required = max(minimum, slots - missing)
     if slots < 3 or not re.fullmatch("L*G*-*", pattern):
         reason = "stars_unverified"
@@ -1271,6 +1313,7 @@ def select_mp_car_smart(
     auto_enable_td: bool = True,
     require_verified_fuel: bool = False,
     max_pages_per_league: int = 8,
+    rank_catalog=None,
     selection_strategy: Mapping[str, Any] | None = None,
     capture_fn: Callable[[Any], np.ndarray] = frame_of,
     ocr_fn: Callable[[Any, np.ndarray, tuple[int, int, int, int]], list[dict[str, Any]]] = ocr_roi,
@@ -1345,6 +1388,20 @@ def select_mp_car_smart(
     attempts: list[dict[str, Any]] = []
     star_up_skips = 0
 
+    def eligible_card(card, league, page):
+        # Negative prefilter only. Never authorize a race on list OCR.
+        if card.fuel_status != "HAS_OIL":
+            return False
+        if rank_catalog and card.vehicle_title and card.rating:
+            info = performance_gate(rank_catalog, card.vehicle_title, card.rating,
+                                    {"lit": card.stars_lit, "total": card.stars_total}, list_only=True)
+            if info["reason"] == "below_rank_floor":
+                attempts.append(dict(league=league, page=page, card=card.to_dict(),
+                                     strength=dict(reason="below_rank_floor", source="list"),
+                                     performance=info))
+                return False
+        return True
+
     def _try_card(
         card: MPCardVisual,
         league_label: str,
@@ -1412,6 +1469,26 @@ def select_mp_car_smart(
             if strength is None:
                 strength = {**previous, "reason": "stars_unverified"}
         strong = bool(strength and not strength["reason"])
+        performance = None
+        if det.playable and strong and rank_catalog is not None:
+            for _ in range(3):
+                if _is_stopping(context):
+                    return "stopped"
+                fresh = capture_fn(context)
+                full_words = ocr_fn(context, fresh, (0, 0, 1280, 720))
+                if classify_common_popup(full_words, frame=fresh, allow_settlement=True):
+                    return dict(status="detail_popup_guard", starts_race=False, attempts=attempts)
+                names, rank = detail_identity(full_words)
+                title = " ".join(t for _, _, t in sorted(names))
+                performance = performance_gate(rank_catalog, title, rank, strength)
+                if performance["reason"] == "unknown_max_rank" and rank and card.rating == rank:
+                    performance = performance_gate(rank_catalog, card.vehicle_title, rank, strength)
+                if performance["reason"] not in ("unknown_max_rank", "rating_unverified"):
+                    break
+                sleep(0.2)
+            if performance["reason"]:
+                strong = False
+                strength = dict(strength, reason=performance["reason"])
         if det.playable and strong and auto_enable_td and det.touchdrive_on is False:
             det = ensure_touchdrive_on_detail(
                 context,
@@ -1427,6 +1504,7 @@ def select_mp_car_smart(
                 "card": card.to_dict(),
                 "detail": det.to_dict(),
                 "strength": strength,
+                "performance": performance,
             }
         )
         if det.playable and strong:
@@ -1438,6 +1516,7 @@ def select_mp_car_smart(
                 "card": card.to_dict(),
                 "detail": det.to_dict(),
                 "strength": strength,
+                "performance": performance,
                 "star_up_skips": star_up_skips,
                 "attempts": attempts,
             }
@@ -1479,7 +1558,7 @@ def select_mp_car_smart(
         )
         cards0 = filter_cards_left_of_divider(vp0["cards"], vp0["dividers"])
         fast_candidates = sorted(
-            (c for c in cards0 if c.fuel_status == "HAS_OIL" and (c.priority_index is not None or c.is_full_star)),
+            (c for c in cards0 if eligible_card(c, player_league.label, -1) and (c.priority_index is not None or c.is_full_star)),
             key=lambda c: c.rank_sort_key(),
             reverse=True,
         )
@@ -1532,7 +1611,7 @@ def select_mp_car_smart(
                 cards = vp["cards"]
                 if page == 0 and anchor.get("via_next_tab"):
                     cards = filter_cards_left_of_divider(cards, vp["dividers"])
-                candidates = sorted((c for c in cards if c.fuel_status == "HAS_OIL"
+                candidates = sorted((c for c in cards if eligible_card(c, target.label, page)
                                      and c.priority_index is not None and c.priority_index not in rejected),
                                     key=lambda c: c.rank_sort_key(), reverse=True)
                 seen.update(c.priority_index for c in candidates)
@@ -1625,7 +1704,7 @@ def select_mp_car_smart(
                 cards = filter_cards_left_of_divider(cards, vp["dividers"])
 
             oil_cards = sorted(
-                (c for c in cards if c.fuel_status == "HAS_OIL"),
+                (c for c in cards if eligible_card(c, target_league.label, page)),
                 key=lambda c: c.rank_sort_key(),
                 reverse=True,
             )
@@ -1684,10 +1763,10 @@ def _enter_car_list_from_intro(
         return False, capture_fn(context)
     frame = capture_fn(context)
     # Intro and the live Start button share coordinates. Never repeat on colour alone.
-    for _ in range(30):
+    for _ in range(60):
         if _is_stopping(context):
             return False, frame
-        sleep(0.50)
+        sleep(0.25)
         frame = capture_fn(context)
         if selected_league(frame) is not None:
             return True, frame
@@ -1837,15 +1916,7 @@ def _verify_detail(frame, words, selection):
     detail = read_mp_detail_status(frame, words, require_verified_fuel=True)
     previous = selection["detail"]
     card = selection["card"]
-    rating = None
-    names = []
-    for word in words:
-        x, y, w, h = word.get("box") or (0, 0, 0, 0)
-        text = str(word.get("text", ""))
-        if 880 < x + w / 2 < 1050 and 108 < y + h / 2 < 175:
-            rating = _parse_comma_int(text.split("/")[0], lo=500, hi=6000) or rating
-        if 150 < x + w / 2 < 600 and 100 < y + h / 2 < 164 and word.get("confidence", 1) >= 0.65:
-            names.append((y + h / 2, x, text))
+    names, rating = detail_identity(words)
     name = _norm_car_key(" ".join(t for _, _, t in sorted(names)))
     before = _norm_car_key(card.get("vehicle_title"))
     def key(text):
@@ -1980,6 +2051,7 @@ def run_mp_repeatable_loop(
         zero_swipe_fast_reuse=zero_swipe_fast_reuse,
         allow_lower_league_fallback=allow_lower_league_fallback,
     )
+    ranks = max_rank_catalog(root)
     reward_picker = build_dynamic_reward_picker(
         dynamic_reward_mode,
         dynamic_reward_slot,
@@ -2006,14 +2078,20 @@ def run_mp_repeatable_loop(
         if _is_stopping(context):
             raise _MPStop
 
+    last_read = None
     def checked_capture(ctx):
+        nonlocal last_read
+        last_read = None
         check()
         frame = capture(ctx)
         check()
         return frame
 
     def checked_ocr(ctx, frame, roi):
+        nonlocal last_read
         check()
+        if recognize is ocr_roi and last_read and last_read[0] is frame and last_read[1] == roi:
+            return last_read[2]
         node = _MP_OCR_NODES.get(roi)
         if recognize is ocr_roi and node and hasattr(ctx, "run_recognition"):
             detail = ctx.run_recognition(node, frame)
@@ -2022,6 +2100,7 @@ def run_mp_repeatable_loop(
         else:
             words = recognize(ctx, frame, roi)
         check()
+        last_read = (frame, roi, words)
         return words
 
     io = dict(capture_fn=checked_capture, ocr_fn=checked_ocr, sleep=sleep)
@@ -2131,7 +2210,8 @@ def run_mp_repeatable_loop(
                             row["network_target"] = point
                             return "network_error"
                     return "stopped_popup_guard"
-                frame = checked_capture(context)
+                # The popup classifier just read this clean frame. Never reuse it after a tap.
+                frame = last_read[0] if recognize is ocr_roi and last_read and last_read[1] == full else checked_capture(context)
                 transitioning = transitioning or bool(pop.handled_count)
                 if not transitioning or selected_league(frame) is not None:
                     break
@@ -2224,7 +2304,7 @@ def run_mp_repeatable_loop(
         nonlocal errors
         candidate = None
         for _ in range(30):
-            sleep(0.60)
+            sleep(0.60 if candidate else 0.32)
             frame = checked_capture(context)
             if is_race_hud_alive(frame, bgr=True).alive:
                 candidate = None
@@ -2356,6 +2436,18 @@ def run_mp_repeatable_loop(
             same_car = evidence["title_match"] or (
                 evidence["rating"] is not None and evidence["rating"] == sel["card"].get("rating")
             )
+            if not failure:
+                performance = sel["performance"]
+                if not evidence["rating"] and index < 3:
+                    sleep(0.2)
+                    continue
+                if evidence["rating"] != performance["rating"]:
+                    return "rating_changed", frame, words
+                names, _ = detail_identity(words)
+                current = performance_gate(ranks, " ".join(t for _, _, t in sorted(names)), evidence["rating"], strength)
+                if current.get("model") and current["model"] != performance["model"]:
+                    return "vehicle_changed", frame, words
+                evidence["performance"] = performance
             if (failure != "unsafe_detail" or not same_car or evidence["blocked_reason"]
                     or evidence["touchdrive_on"] is not True or (label and label not in _DETAIL_PLAY_TOKENS)
                     or not evidence["fuel_cur"] or evidence["fuel_cur"] != sel["detail"]["fuel_cur"]
@@ -2375,14 +2467,14 @@ def run_mp_repeatable_loop(
             league = League.from_label(row["player_league"])
         row["league"] = league.label
         start = time.monotonic()
-        sel = select_mp_car_smart(context, league, ensure_owned_filter=ensure_owned_filter,
+        sel = select_mp_car_smart(context, league, rank_catalog=ranks, ensure_owned_filter=ensure_owned_filter,
                                   auto_enable_td=auto_enable_td, require_verified_fuel=allow_start_race,
                                   selection_strategy=car_strategy, **io)
         row["selection"] = {k: v for k, v in sel.items() if k != "attempts"}
         row["selection"]["elapsed_s"] = round(time.monotonic() - start, 2)
         row["selection"]["strength_skips"] = [
             dict(league=item["league"], rating=item["card"].get("rating"),
-                 priority_index=item["card"].get("priority_index"), **item["strength"])
+                 priority_index=item["card"].get("priority_index"), performance=item.get("performance"), **item["strength"])
             for item in sel.get("attempts", []) if (item.get("strength") or {}).get("reason")
         ]
         check()
@@ -2392,8 +2484,9 @@ def run_mp_repeatable_loop(
             return "selection_failed:" + sel["status"]
         row["lower_league_fallback"] = sel["league"] != league.label
         strength = sel["strength"]
-        log(f"第 {stats.matches_completed + 1}/{target} 局选车完成，{sel['league']}，"
-            f"{strength['lit']}/{strength['total']} 星，性能分 {sel['card'].get('rating') or '待复核'}")
+        performance = sel["performance"]
+        log(f"第 {stats.matches_completed + 1}/{target} 局，{sel['league']}，"
+            f"{strength['lit']}/{strength['total']} 星，性能分 {performance['rating']}/{performance['max_rank']}")
         check()
         failure, frame, words = detail_check(sel, "detail_check")
         if failure == "stopped_popup_guard":

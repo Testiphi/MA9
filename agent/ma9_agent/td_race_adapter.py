@@ -467,7 +467,13 @@ def run_td_strategy_race(
                 or not has_live_hud
                 or (elapsed - last_screen_probe_t) >= interrupt_check_interval_s
             )
-            if need_screen_probe:
+            # Loading scenes have no driving inputs. Keep reading HUD every tick,
+            # throttle only the ten-template RPC chain before the first HUD.
+            if (not race_started and not has_live_hud and not pixel_hud_alive
+                    and screen_classifier is default_race_screen_classifier
+                    and elapsed - last_screen_probe_t < 0.35):
+                screen = ScreenState.UNKNOWN
+            elif need_screen_probe:
                 last_screen_probe_t = elapsed
                 screen = screen_classifier(context, frame)
                 if screen is ScreenState.UNKNOWN and has_live_hud:

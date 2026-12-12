@@ -71,7 +71,8 @@ class Reliability(IsolatedMPTest):
             if frame is DETAIL:
                 return [{"text": "4/4", "box": [510, 650, 60, 28]},
                         {"text": "开始", "box": [1080, 640, 60, 30]},
-                        {"text": "3,229", "box": [950, 120, 80, 24]}]
+                        {"text": "3,229", "box": [950, 120, 80, 24]},
+                        {"text": "Jaguar XJR-15", "box": [170, 110, 150, 22]}]
             if network:
                 return words("网络连接失败") + [dict(text="重试", box=[565, 540, 80, 40])]
             return []
@@ -710,3 +711,24 @@ class Reliability(IsolatedMPTest):
                 else:
                     self.assertFalse(ctrl.actions)
                     self.assertEqual(out["status"], "stopped" if mode=="stop" else "ordered_relocation_failed")
+
+    def test_max_rank_threshold_and_unknown(self):
+        cat = mp.max_rank_catalog(ROOT)
+        self.assertEqual(len(cat),354)
+        stars = {"lit":4,"total":5}
+        self.assertEqual(mp.performance_gate(cat, "Lamborghini SC63", 3642, stars)["reason"], "below_rank_floor")
+        self.assertEqual(mp.performance_gate(cat, "Lamborghini SC63", 3655, stars)["reason"], "below_rank_floor")
+        self.assertIsNone(mp.performance_gate(cat, "Lamborghini SC63", 3656, stars)["reason"])
+        self.assertIsNone(mp.performance_gate([("TEST",4000,5)],"TEST",3600,stars)["reason"])
+        self.assertEqual(mp.performance_gate(cat,"Unknown",4200,stars)["reason"],"unknown_max_rank")
+        self.assertEqual(mp.performance_gate(cat,"Lamborghini SC63",4000,dict(lit=3,total=5))["reason"],"below_star_floor")
+
+    def test_pass_token_only_on_reward_card(self):
+        import cv2
+        from ma9_agent.common_popups import PASS_UNLOCK_CHECK
+        img = cv2.imdecode(np.fromfile(ROOT / "captures/多人游戏_结算_通行证升级.png", np.uint8), 1)
+        for y in (227, 535):
+            det = classify_common_popup(words("级别","50","现已解锁") + [dict(text="蓝币",box=[318,y,48,19])],
+                                          frame=img,allow_settlement=True)
+            self.assertEqual(det.reason==PASS_UNLOCK_CHECK, y==227)
+            self.assertEqual(det.action,PopupActionKind.ABORT_SAFE)

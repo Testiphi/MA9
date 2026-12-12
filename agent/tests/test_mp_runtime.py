@@ -366,6 +366,8 @@ class MPRuntimeTest(IsolatedMPTest):
                 ]
             if state["screen"] == "detail":
                 return [
+                    {"text": "LEGO Technic Bugatti Chiron Pur Sport", "box":[170,110,210,22]},
+                    {"text":"4,432", "box":[950,120,80,24]},
                     {"text": "4/4", "confidence": 0.99, "box": [510, 650, 60, 28]},
                     {"text": "开始", "confidence": 0.99, "box": [1080, 640, 60, 30]},
                 ]
@@ -813,6 +815,7 @@ class TestMPNavOwnedFilterAndStopGuards(IsolatedMPTest):
         emerald_list = _make_list_frame(League.EMERALD, owned_on=True, with_card=True, has_oil=True)
         intro_frame = np.full((720, 1280, 3), (30, 30, 30), dtype=np.uint8)
         detail = _make_detail_frame(play_lit=True, td_on=True)
+        detail[92:101,295:304] = (45,200,250)
 
         state = {"screen": "bronze_list", "back_tapped": False}
 
@@ -847,6 +850,8 @@ class TestMPNavOwnedFilterAndStopGuards(IsolatedMPTest):
                 ]
             if img is detail:
                 return [
+                    {"text": "VANDA ELECTRICS DENDROBIUM", "box":[170,110,210,22]},
+                    {"text":"4,124", "box":[950,120,80,24]},
                     {"text": "开始", "box": [1070, 635, 90, 35], "confidence": 0.99},
                     {"text": "4/4", "box": [540, 645, 70, 30], "confidence": 0.99},
                 ]
@@ -880,6 +885,7 @@ class TestMPNavOwnedFilterAndStopGuards(IsolatedMPTest):
         intro_frame = np.full((720, 1280, 3), (30, 30, 30), dtype=np.uint8)
         plat_list = _make_list_frame(League.PLATINUM, owned_on=True, with_card=True, has_oil=True)
         detail = _make_detail_frame(play_lit=True, td_on=True)
+        detail[92:101,295:304] = (45,200,250)
 
         state = {"screen": "home", "visited_intro": False}
 
@@ -927,6 +933,8 @@ class TestMPNavOwnedFilterAndStopGuards(IsolatedMPTest):
                 ]
             if img is detail:
                 return [
+                    {"text": "HURACAN EVO SPYDER", "box":[170,110,210,22]},
+                    {"text":"4,108", "box":[950,120,80,24]},
                     {"text": "开始", "box": [1070, 635, 90, 35], "confidence": 0.99},
                     {"text": "5/5", "box": [540, 645, 70, 30], "confidence": 0.99},
                 ]

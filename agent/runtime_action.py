@@ -978,7 +978,7 @@ class MPSmartSelectAction(CustomAction):
 
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         from ma9_agent.models import League
-        from ma9_agent.mp_runtime import load_mp_car_selection_strategy, select_mp_car_smart, selected_league
+        from ma9_agent.mp_runtime import load_mp_car_selection_strategy, max_rank_catalog, select_mp_car_smart, selected_league
 
         root = find_project_root()
         params = json.loads(argv.custom_action_param or "{}")
@@ -1001,7 +1001,7 @@ class MPSmartSelectAction(CustomAction):
             auto_enable_td=bool(params.get("auto_enable_td", True)),
             require_verified_fuel=bool(params.get("require_verified_fuel", False)),
             max_pages_per_league=int(params.get("max_pages_per_league", 8)),
-            selection_strategy=load_mp_car_selection_strategy(root),
+            selection_strategy=load_mp_car_selection_strategy(root), rank_catalog=max_rank_catalog(root),
         )
         report = {"event": "ma9_mp_smart_select", **result}
         destination = root / "debug/mp_smart_select_live.json"
