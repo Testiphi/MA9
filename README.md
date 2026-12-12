@@ -6,7 +6,7 @@ MA9 is an automation suite for the Chinese version of *Asphalt 9* (*Asphalt Lege
 
 Classic Multiplayer supports all nine leagues and ships with 178 Multiplayer and 83 Gauntlet TouchDrive v2 strategies. Features include car priorities, dynamic rewards, target stops and local session reports. Validation across all leagues, ten consecutive completed cycles and endurance testing remain open. See the [Multiplayer validation record](docs/mp-reliability-20261212.md).
 
-**December 12 retest**  The current build completed five consecutive cycles with no intervention or recovery. Three races used track strategies and two used visual fallback. Fifteen balance checkpoints showed no observed decrease. See the [car planner and offline experiments](docs/mp-data-and-garage-20261212.md).
+**December 12 progress**  A previous build completed five consecutive cycles. The higher car qualification thresholds passed a separate three-race run. The current version also limits repeated visual route switches. [Validation](docs/mp-reliability-20261212.md) · [Car planner and data experiments](docs/mp-data-and-garage-20261212.md) · [Packaging and dashboard](docs/ma9-packaging.md)
 
 ---
 
@@ -20,7 +20,7 @@ Classic Multiplayer supports all nine leagues and ships with 178 Multiplayer and
 - **Fast Smart Car Selection & Custom Priority Lists**:
   - Ships with a 9-league priority strategy (`data/sources/mp_car_selection_strategy.json`). Users can enter quick inline priority cars directly in the GUI or place persistent overrides at `config/mp_car_selection_strategy.json`.
   - Features 0-swipe fast viewport reuse, full-star reverse fallback, automatic "Owned Only" & TouchDrive verification, lower-league fallback, and strict blocking of Star-Up / Unlock / Blueprint / Blue-Token Refill prompts.
-  - The detail screen must show at least three stars and at most one unlit slot by default. This applies to priority cars, same-screen reuse and lower-league fallback. Configure `min_stars` and `max_missing_stars` in the priority file. Unreadable and weak cars are skipped. Stars are checked again before Start.
+  - Cars may have at most one missing star and must reach 90% of their fully upgraded CN rating. Detail and pre-start checks remain mandatory. The optional 跨页按车单查找 mode searches up to eight pages per league and rechecks priority candidates before tapping.
 - **Target Auto-Stop Rules**: Stop by round count (`1 / 3 / 5 / 10 / 20 / 50 / 999 continuous / custom`) or automatically upon reaching a target **league, rating, milestone score, leaderboard rank (≤ target), or combined league/rank rule**.
 - **23-Class Common Popup Dismisser & Dynamic Reward Picker**:
   - Safely handles promos, season carousels, mechanic tips, disconnect results, CN in-race pause menus, free Hall-of-Fame / season rewards, promotion/demotion prompts, and "Miss Out" prompts.
@@ -48,7 +48,7 @@ Download the Windows x64 release package (`MA9-baseline`) from [GitHub Releases]
 ### 2. Emulator Preparation
 1. Install **MuMu Player** (MuMu 12 / v5+ recommended) and enable **ADB debugging** in emulator settings.
 2. Sign in to *Asphalt 9* (CN), set the game language to **Simplified Chinese**, and close third-party overlays covering the game window.
-3. Use a 16:9 landscape resolution (e.g., `1280×720` or `1600×900`; controller short side is scaled to 720).
+3. Use a 16:9 landscape resolution (e.g., `1280×720` or `1600×900`; controller short side is scaled to 720). Garage scans require native MuMu 1600×900 or 1920×1080 using EmulatorExtras.
 4. Start from the game home screen or Classic World Series intro page.
 
 ### 3. First Run
