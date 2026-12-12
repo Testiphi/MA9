@@ -2303,17 +2303,19 @@ def _attempt_self_heal_to_mp(
     return False
 
 
-# Two pulse phases of the red double-down symbol, with a dark border.
+# Pulse phases of the red double-down symbol, with a dark border.
 # Keep the gap between the chevrons and the missing vertical stem.
 _LOSS_MASKS = tuple(np.array([[int(c) for c in f"{row:016b}"] for row in rows], np.uint8)
                     for rows in (
     (0, 0, 0x300c, 0x381c, 0x3c3c, 0x1e7c, 0x0ff8, 0x07f0, 0x17e4, 0x3bcc,
      0x3d9c, 0x3e3c, 0x1f78, 0x0ff8, 0x07f0, 0x03e0, 0x01c0, 0, 0),
     (0, 4, 0x300c, 0x381c, 0x3e3c, 0x1f7c, 0x1ff8, 0x0ff0, 0x07e0, 0x13e0,
-     0x198c, 0x1e3c, 0x0e38, 0x0770, 0x03e0, 0x0180, 0, 0, 0)))
+     0x198c, 0x1e3c, 0x0e38, 0x0770, 0x03e0, 0x0180, 0, 0, 0),
+    (0, 0, 0, 0, 0, 0, 0x0620, 0x03c0, 0x11c4, 0x388c,
+     0x3c1c, 0x3e3c, 0x1f78, 0x0ff8, 0x07f0, 0x03e0, 0x01c0, 0, 0)))
 
 
-def _verified_loss_result(frame, words, before):
+def _verified_loss_result(frame, words, before, *, repeat=False):
     """Disambiguate a red double chevron read as yen inside the score line only."""
     if type(before) is not int or frame.shape != (720, 1280, 3):
         return None
@@ -2330,7 +2332,8 @@ def _verified_loss_result(frame, words, before):
             labels.add("time")
         if text == "继续" and 1010 <= x <= 1050 and 620 <= y <= 646:
             labels.add("continue")
-        match = re.fullmatch(r"评级分[：:]([1-4],?\d{3})[￥¥]([1-9]\d?)", text)
+        separator = r"[￥¥]?" if repeat else r"[￥¥]"
+        match = re.fullmatch(r"评级分[：:]([1-4],?\d{3})" + separator + r"([1-9]\d?)", text)
         if match and 162 <= x <= 183 and 558 <= y <= 574 and 365 <= x+width <= 405 and height <= 38:
             after, loss = int(match[1].replace(",", "")), int(match[2])
             if after + loss != before or score is not None:
@@ -2349,6 +2352,10 @@ def _verified_loss_result(frame, words, before):
     if blue > 55 or green < 215 or red < 155:
         return None
     i, after, loss = score
+    for j, w in enumerate(words):
+        if j != i and re.search(r"[$¥￥€£]|购买|支付|充值|点券|消耗|蓝币|补油|加油|取消|BUY|PAY|SPEND|CANCEL",
+                                str(w.get("text", "")).upper()):
+            return None
     normalized = list(words)
     normalized[i] = {**words[i], "text": f"评级分：{after}下降{loss}"}
     det = classify_common_popup(normalized, frame=frame, allow_settlement=True)
@@ -2358,6 +2365,23 @@ def _verified_loss_result(frame, words, before):
             or not (1020 <= det.target[0] <= 1100 and 630 <= det.target[1] <= 680)):
         return None
     return det, after, loss
+
+
+def _finish_identity(words):
+    """Require the player's placement and clock, not the winner's at the top."""
+    ranks, times = [], []
+    for word in words:
+        if len(word.get("box") or []) != 4 or word.get("confidence", 0) < .90:
+            continue
+        x, y, _, _ = word["box"]
+        text = word["text"].strip()
+        if 24 <= x <= 75 and 590 <= y <= 645 and re.fullmatch(r"第[1-8]", text):
+            ranks.append(text)
+        if 260 <= x <= 305 and 632 <= y <= 665 and re.fullmatch(r"\d\d:[0-5]\d[.:]\d{3}", text):
+            times.append(text)
+    if len(ranks) == len(times) == 1:
+        return ranks[0], times[0]
+    return None
 
 
 def _clipped_card_match(words, selection, catalog):
@@ -3127,17 +3151,31 @@ def run_mp_repeatable_loop(
             if passive and det:
                 row["popup_outcome"] = det.to_dict()
                 return "stopped_popup_guard"
-            if (det and det.reason == "reward_spend_overlay" and row["result_confirmed"]
-                    and row["race_finished"] and row["race_summary"].get("stop_reason") == "screen:result"):
+            if det and det.reason == "reward_spend_overlay" and row["race_finished"]:
+                summary = row["race_summary"]
+                confirmed = row["result_confirmed"] and summary.get("stop_reason") == "screen:result"
+                # The HUD can vanish at the finish line before the results UI
+                # renders. Only the settlement OCR below may confirm a result.
+                identity = _finish_identity(words) if (
+                    row["entered"] and summary.get("stop_reason") == "hud_absent_after_race"
+                    and (summary.get("accepted_progress") or 0) >= 99) else None
                 before = (row.get("lobby") or {}).get("rating")
-                first = _verified_loss_result(frame, words, before)
+                first = _verified_loss_result(frame, words, before) if confirmed or identity else None
                 if first:
                     sleep(.25)
                     second_frame = checked_capture(context)
                     second_words = checked_ocr(context, second_frame, full)
-                    second = _verified_loss_result(second_frame, second_words, before)
+                    second = _verified_loss_result(second_frame, second_words, before, repeat=True)
                     if (second and first[1:] == second[1:]
+                            and (confirmed or _finish_identity(second_words) == identity)
                             and not is_race_hud_alive(second_frame, bgr=True).alive):
+                        last = checked_capture(context)
+                        if (not _verified_loss_result(last, second_words, before, repeat=True)
+                                or mp_navigation_blocked(last)
+                                or cv2.absdiff(last[567:690, 40:440], second_frame[567:690, 40:440]).mean() > 5
+                                or cv2.absdiff(last[610:680, 910:1180], second_frame[610:680, 910:1180]).mean() > 2):
+                            row["popup_outcome"] = det.to_dict()
+                            return "stopped_popup_guard"
                         frame, words, det = second_frame, second_words, second[0]
                         event("rating_loss_verified", before=before, after=second[1], loss=second[2])
             if det:

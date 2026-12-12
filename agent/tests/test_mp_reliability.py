@@ -177,7 +177,16 @@ class Reliability(IsolatedMPTest):
                 self.assertEqual(self.ctrl.actions[-1], ("click", 1040, 640))
                 self.assertEqual(out["completed_rounds"], int(mode == "fade"))
 
+    def test_late_standings_after_hud_loss_require_two_matching_results(self):
+        for mode in ("late", "changed", "early", "other_price", "wrong_rating"):
+            with self.subTest(mode=mode):
+                out = self.simulate(["unknown"], late_loss=mode, intro_base=1805)
+                self.assertEqual(out["status"], "completed" if mode == "late" else "stopped_popup_guard")
+                self.assertEqual(self.ctrl.actions.count(("click", 1060, 648)), int(mode == "late"))
+                self.assertEqual(out["stats"]["start_operations"], 1)
+
     def simulate(self, results, *, target=1, fail_click=False, stop_at=None, network=False, real_runner=False,
+                 late_loss=None,
                  reward_exit=None,
                  refill=None,
                  loading=None,
@@ -193,6 +202,10 @@ class Reliability(IsolatedMPTest):
         if match_error:
             detail[18:43, 648:673] = INTRO[18:43, 648:673]
         def click(kind, x, y):
+            if state["screen"] is state.get("loss"):
+                self.assertEqual((x, y), (1060, 648))
+                state["screen"] = INTRO
+                return
             if refill and state["screen"] is refill_page:
                 self.assertEqual((x, y), (1039, 183))
                 state["screen"] = INTRO
@@ -232,6 +245,20 @@ class Reliability(IsolatedMPTest):
         self.ctrl = ctrl
         self.ctx = ctx
         def ocr(_, frame, roi):
+            if frame is state.get("loss"):
+                repeated = state.get("loss_read")
+                state["loss_read"] = True
+                score = "评级分：1,77035" if repeated else "评级分：1,770¥35"
+                if late_loss == "wrong_rating":
+                    score = "评级分：1,769¥35"
+                clock = "01:54.499" if repeated and late_loss == "changed" else "01:54.498"
+                result = [dict(text=t, confidence=.99, box=b) for t,b in (
+                    ("第4", [37,603,161,94]), ("你的排名", [45,569,101,27]),
+                    (score, [172,569,217,26]), ("你的用时", [281,618,91,27]),
+                    (clock, [282,644,162,32]), ("继续", [1032,632,57,32]))]
+                if late_loss == "other_price" and repeated:
+                    result.append(dict(text="¥35", confidence=.2))
+                return result
             if refill and frame is refill_page:
                 return refill_words if roi[1] == 0 else []
             if refill and frame is LIST and not state.get("refill_closed"):
@@ -317,6 +344,10 @@ class Reliability(IsolatedMPTest):
             outcome = results[state["idx"]]
             state["idx"] += 1
             state["screen"] = BLANK if outcome == "timeout" else INTRO
+            if late_loss:
+                state["screen"] = state["loss"] = BLANK.copy()
+                state["loss"][610:680,910:1180] = (20,245,190)
+                state["loss"][573:592,335:351,2] = mp._LOSS_MASKS[-1] * 185
             if outcome == "carousel":
                 from test_common_popups import _frame_season_carousel
                 state["screen"] = state["carousel"] = _frame_season_carousel(confirm_lit=True)
@@ -328,7 +359,7 @@ class Reliability(IsolatedMPTest):
                 ctx.run_recognition = lambda *_: SimpleNamespace(
                     hit=True, best_result=SimpleNamespace(score=.98, box=[1061, 99, 39, 39]))
             return dict(status={"max": "max_duration", "stop": "stopped"}.get(outcome, "finished_race"),
-                        race_started=outcome != "no_entry", accepted_progress=99,
+                        race_started=outcome != "no_entry", accepted_progress=85 if late_loss == "early" else 99,
                         stop_reason="hud_absent_after_race" if outcome in ("unknown", "max", "daily_ad_unknown")
                         else "screen:result",
                         fired_actions=1, control_events=[[123, 44, "N1", 50, "S", ""]])
