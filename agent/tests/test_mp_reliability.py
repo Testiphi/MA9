@@ -737,6 +737,47 @@ class Reliability(IsolatedMPTest):
         ocr[2]["text"] = "4,262/4,372"
         self.assertFalse(mp._clipped_card_match(ocr, selection, catalog))
 
+    def test_unreadable_card_requires_new_selection_and_never_loops(self):
+        real = mp.select_mp_car_smart
+        for persistent in (False, True):
+            calls = []
+
+            def select(*args, **kwargs):
+                sel = real(*args, **kwargs)
+                if not calls or persistent:
+                    sel["card"].update(vehicle_title="AMROI DCU GARBLED", rating=3229)
+                calls.append(sel)
+                return sel
+
+            with patch.object(mp, "select_mp_car_smart", side_effect=select):
+                out = self.simulate(["ok"])
+            self.assertEqual(len(calls), 2)
+            self.assertTrue(out["rounds"][0]["reselect_unreadable_card"])
+            self.assertFalse(out["rounds"][0]["start_attempted"])
+            self.assertEqual(out["status"], "vehicle_changed" if persistent else "completed")
+            self.assertEqual(out["stats"]["start_operations"], int(not persistent))
+
+    def test_499p_repeated_detail_zero_requires_exact_unique_card_and_rank(self):
+        title = "FERRARI 499P MODIFICATA"
+        catalog = mp.max_rank_catalog(ROOT)
+        selection = dict(card=dict(vehicle_title=title, rating=4520),
+                         initial_detail_title="FERRARI 499P M0DIFICATA",
+                         performance=mp.performance_gate(catalog, title, 4520))
+        ocr = [{"text": "FERRARI", "box": [173, 108, 95, 23]},
+               {"text": "499P M0DIFICATA", "box": [173, 133, 228, 27]},
+               {"text": "4,520/4,572", "box": [858, 112, 120, 30]}]
+        match = mp._repeated_detail_zero_match
+        self.assertTrue(match(ocr, selection, catalog))
+        for variant in ("LEGO " + title, title + " SE", selection["initial_detail_title"]):
+            self.assertFalse(match(ocr, selection, catalog + [(variant, 4572, 6)]))
+        for change in (dict(initial_detail_title=title), dict(card=dict(vehicle_title=title, rating=4519)),
+                       dict(card=dict(vehicle_title="499P MODIFICATA", rating=4520))):
+            self.assertFalse(match(ocr, dict(selection, **change), catalog))
+        for i, text in ((0, "FERRAR1"), (1, "490P M0DIFICATA"), (2, "4,521")):
+            other = [dict(item) for item in ocr]
+            other[i]["text"] = text
+            self.assertFalse(match(other, selection, catalog))
+
     def test_valhalla_scrolling_pair_requires_unique_overlap_brand_and_rank(self):
         title = "ASTON MARTIN VALHALLA CONCEPT CAR"
         catalog = mp.max_rank_catalog(ROOT)

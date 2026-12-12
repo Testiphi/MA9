@@ -2378,6 +2378,28 @@ def _clipped_card_match(words, selection, catalog):
     return matches == [title]
 
 
+def _repeated_detail_zero_match(words, selection, catalog):
+    """Only a repeated zero embedded in a word on an otherwise exact nameplate."""
+    names, rating = detail_identity(words)
+    card, expected = selection["card"], selection["performance"]
+    if (len(names) != 2 or not rating or rating != card.get("rating")
+            or rating != expected["rating"] or expected.get("reason")):
+        return False
+    (by, _, brand), (my, _, model) = sorted(names)
+    brand, model = _norm_car_key(brand), _norm_car_key(model)
+    if (not (105 <= by < 132 <= my <= 162) or not brand or len(model) < 8
+            or brand + " " + model != selection.get("initial_detail_title")):
+        return False
+    corrected, count = re.subn(r"(?<=[A-Z])0(?=[A-Z])", "O", model)
+    title = brand + " " + corrected
+    if count != 1 or title != expected["model"] or title != _norm_car_key(card.get("vehicle_title")):
+        return False
+    # Reject competing variants, including entries whose digits are intentional.
+    key = corrected.replace("0", "O").replace(" ", "")
+    matches = [t for t, _, _ in catalog if key in t.replace("0", "O").replace(" ", "")]
+    return matches == [title]
+
+
 def _missing_card_rank_match(words, selection, catalog):
     """Require the exact, unique model on the card and two full detail reads."""
     card, expected = selection["card"], selection["performance"]
@@ -2894,6 +2916,9 @@ def run_mp_repeatable_loop(
             frame = checked_capture(context)
             frame = _return_via_home(context, root, frame, **io)
             check()
+        elif len(rounds) > 1 and rounds[-2].get("reselect_unreadable_card"):
+            frame = _return_via_home(context, root, frame, **io)
+            check()
         if mp_navigation_blocked(frame):
             return "race_in_progress"
         if selected_league(frame) is None:
@@ -3227,6 +3252,9 @@ def run_mp_repeatable_loop(
             if failure == "vehicle_changed" and _clipped_card_match(words, sel, ranks):
                 evidence.update(title_match=True, clipped_card_match=True)
                 failure = None
+            if failure == "vehicle_changed" and _repeated_detail_zero_match(words, sel, ranks):
+                evidence.update(title_match=True, repeated_detail_zero=True)
+                failure = None
             if failure == "vehicle_changed":
                 fragment = _scroll_fragment(words, sel, ranks)
                 if _scroll_pair(previous, fragment):
@@ -3441,6 +3469,17 @@ def run_mp_repeatable_loop(
             if failure and failure != "vehicle_unverified":
                 return failure
             return "dry_run_ready"
+        if failure == "vehicle_changed" and not errors and pending_rejection is None:
+            # A noisy card is not evidence for Start. Discard the selection and
+            # allow one full lobby/list scan only if the detail itself is stable.
+            names, rank = detail_identity(words)
+            name = _norm_car_key(" ".join(t for _, _, t in sorted(names)))
+            card = sel["card"]
+            if (name == sel.get("initial_detail_title") == performance["model"]
+                    and rank == performance["rating"] == card.get("rating")
+                    and performance_gate(ranks, card.get("vehicle_title"), rank)["reason"] == "unknown_max_rank"
+                    and errors < budget and len(rounds) < max_attempts):
+                row["reselect_unreadable_card"] = True
         if failure:
             return failure
         # Confirm the balance once more before Start, then verify a fresh frame.
@@ -3700,6 +3739,11 @@ def run_mp_repeatable_loop(
                 stats.selection_failures += 1
             if status == "completed":
                 errors = 0
+            elif status == "vehicle_changed" and row.get("reselect_unreadable_card") and not row["start_attempted"]:
+                errors += 1
+                retry = True
+                event("reselect_unreadable_card")
+                check()
             elif (status == "match_rejected" and errors < budget and stats.start_operations < target
                   and len(rounds) < max_attempts):
                 errors += 1
