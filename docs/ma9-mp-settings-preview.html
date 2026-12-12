@@ -1,0 +1,952 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';script-src 'unsafe-inline';connect-src 'none';base-uri 'none'">
+<title>MA9 · 经典多人设置对照</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#162b41;--line:#dfe6ed;--green:#006954;--dim:#536b80;--tint:#e1f6ef;--w:382px}
+body{margin:0;color:var(--ink);font:14px/1.5 "Microsoft YaHei UI",sans-serif;background:#edf2f7}
+main{max-width:1050px;margin:auto;padding:14px}
+header,nav,.row,.bar,footer,.entry,.modes,.heading{display:flex;align-items:center;gap:8px}
+header{justify-content:space-between;color:white;background:#10283f;padding:12px 18px;border-radius:13px}
+header strong{font:bold italic 21px Arial;color:#7cedce;margin-right:12px}h1,h2,p{margin:0}h1{font-size:17px}h2{font-size:16px}
+header small{color:#d0e0ef}small,.hint{color:var(--dim);font-size:12px}
+button,select,input{border:1px solid #cdd9e4;background:white;border-radius:8px;font:inherit;color:inherit;min-width:0;min-height:32px;padding:5px 9px}
+button,select{cursor:pointer}button:hover{border-color:#158371}button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid #149a80}
+button[aria-pressed=true],.primary{background:var(--green);color:white;border-color:transparent}
+button:disabled{opacity:.55;cursor:default}
+nav{margin:12px 0;flex-wrap:wrap;justify-content:center}
+nav select{margin-left:12px}
+.panels{display:grid;grid-template-columns:repeat(2,minmax(0,var(--w)));gap:24px;justify-content:center}
+.heading{justify-content:space-between;margin:0 3px 7px}
+.tag{background:#dfe7ef;color:#486178;border-radius:6px;padding:2px 8px;font-size:12px}
+#newCount{background:#d1efe6;color:#04624e}
+article{display:flex;flex-direction:column;overflow:hidden;background:white;border-radius:13px;border:1px solid #dae3ed;box-shadow:0 5px 18px #25395608;height:clamp(390px,calc(100dvh - 199px),680px)}
+.scroll{overflow-y:auto;min-height:0;flex:1;padding:12px 14px;scrollbar-width:thin}
+.row{justify-content:space-between;min-height:42px}
+.row span{flex:0 1 36%;overflow-wrap:anywhere}
+.row select,.row input:not([type=checkbox]){flex:1;width:0;max-width:65%;font-size:13px}
+.row input[type=checkbox]{width:18px;accent-color:var(--green)}
+#old .row{display:block;border-bottom:1px solid var(--line);padding:7px 0}
+#old .row span{display:block;margin:0 0 5px}
+#old .row input:not([type=checkbox]),#old .row select{max-width:100%;width:100%}
+.modes{background:#eef3f6;border-radius:10px;padding:4px;margin-bottom:7px}
+.modes button{flex:1;border:none;background:transparent;padding:6px}
+.modes button[aria-pressed=true]{background:white;box-shadow:0 1px 5px #192a4221;color:var(--green);font-weight:bold}
+.modes button.live[aria-pressed=true]{color:#a84612}
+.notice{background:#fff3db;color:#83420e;font-size:12px;border-radius:8px;padding:7px 10px;margin:6px 0}
+.hint{margin:4px 0 7px}
+.entry{border:0;border-top:1px solid var(--line);border-radius:0;width:100%;text-align:left;padding:7px 1px;justify-content:space-between}
+.entry small{flex:1;text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.entry:hover{background:#f4fbf9}.entry i{font:22px Arial;color:#6d8193}
+.entry.changed small{color:var(--green);font-weight:600}
+footer{flex-wrap:wrap;padding:10px 14px;justify-content:space-between;border-top:1px solid var(--line);background:#f8fafc;font-size:13px}
+footer span{flex:1;min-width:100px;overflow-wrap:anywhere}
+.bar{justify-content:space-between;margin:0 0 10px}
+.back{border:none;color:var(--green);padding:0}
+ol{padding-left:26px}li{padding:4px}
+.bottom{text-align:center;margin:10px auto 0;color:var(--dim);font-size:12px}
+@media(max-width:760px){.panels{grid-template-columns:minmax(0,var(--w));gap:16px}section:last-child{grid-row:1}header{flex-wrap:wrap}main{padding:8px}nav select{margin-left:0}article{height:525px}}
+</style>
+<main>
+<header><h1><strong>MA9</strong>经典多人 · 设置对照</h1><small>交互样稿　 /　不连接模拟器，不写入配置</small></header>
+<nav id="scenarios"><button>首次预演</button><button>日常 10 局</button><button>冲段换车</button><button>复杂设置</button>
+<select id="width" aria-label="面板宽度"><option value="382">382 px</option><option value="320">320 px</option><option value="450">450 px</option></select></nav>
+<div class="panels">
+<section><div class="heading"><h2>G32 选项结构</h2><span class="tag" id="oldCount"></span></div>
+<article><div class="scroll" id="old"></div><footer><span id="oldNote"></span></footer></article></section>
+<section><div class="heading"><h2>建议版 · 经典多人</h2><span class="tag" id="newCount"></span></div>
+<article><div class="scroll" id="next"></div><footer id="summary"></footer></article></section>
+</div>
+<div class="bottom">两侧联动。左侧按分发包的选项依赖模拟，控件尺寸仅供比较。切换场景会重置样稿。</div>
+</main>
+<script>
+const {spec,base}={
+ "spec": {
+  "运行模式": {
+   "type": "select",
+   "label": "运行模式",
+   "value": "仅选车预演",
+   "verify": null,
+   "placeholder": null,
+   "options": [
+    {
+     "name": "仅选车预演",
+     "label": "仅选车预演",
+     "children": []
+    },
+    {
+     "name": "实机自动开赛",
+     "label": "实机自动开赛",
+     "children": [
+      "运行局数",
+      "达标停止",
+      "赛道策略",
+      "动态奖励"
+     ]
+    }
+   ]
+  },
+  "运行局数": {
+   "type": "select",
+   "label": "运行局数",
+   "value": "1 局（单局验证）",
+   "verify": null,
+   "placeholder": null,
+   "options": [
+    {
+     "name": "1 局（单局验证）",
+     "label": "1 局（单局验证）",
+     "children": []
+    },
+    {
+     "name": "3 局（快速试跑）",
+     "label": "3 局（快速试跑）",
+     "children": []
+    },
+    {
+     "name": "5 局",
+     "label": "5 局",
+     "children": []
+    },
+    {
+     "name": "10 局（推荐）",
+     "label": "10 局",
+     "children": []
+    },
+    {
+     "name": "20 局",
+     "label": "20 局",
+     "children": []
+    },
+    {
+     "name": "50 局",
+     "label": "50 局",
+     "children": []
+    },
+    {
+     "name": "持续挂机（999 局）",
+     "label": "持续挂机（999 局）",
+     "children": []
+    },
+    {
+     "name": "自定义局数",
+     "label": "自定义局数",
+     "children": [
+      "自定义局数"
+     ]
+    }
+   ]
+  },
+  "自定义局数": {
+   "type": "input",
+   "label": "自定义局数",
+   "value": "15",
+   "verify": "^[1-9]\\d{0,3}$",
+   "placeholder": "目标局数",
+   "options": []
+  },
+  "达标停止": {
+   "type": "select",
+   "label": "达标自动停止",
+   "value": "仅按局数",
+   "verify": null,
+   "placeholder": null,
+   "options": [
+    {
+     "name": "仅按局数",
+     "label": "仅按局数",
+     "children": []
+    },
+    {
+     "name": "目标段位",
+     "label": "目标段位",
+     "children": [
+      "目标段位"
+     ]
+    },
+    {
+     "name": "目标评级分",
+     "label": "目标评级分",
+     "children": [
+      "目标评级分"
+     ]
+    },
+    {
+     "name": "目标里程碑分",
+     "label": "目标里程碑分",
+     "children": [
+      "目标里程碑"
+     ]
+    },
+    {
+     "name": "目标排名(≤)",
+     "label": "目标排名(≤)",
+     "children": [
+      "目标排名"
+     ]
+    },
+    {
+     "name": "段位或排名",
+     "label": "段位或排名",
+     "children": [
+      "目标段位",
+      "目标排名"
+     ]
+    },
+    {
+     "name": "段位且排名",
+     "label": "段位且排名",
+     "children": [
+      "目标段位",
+      "目标排名"
+     ]
+    }
+   ]
+  },
+  "目标段位": {
+   "type": "select",
+   "label": "目标停止段位",
+   "value": "传奇",
+   "verify": null,
+   "placeholder": null,
+   "options": [
+    {
+     "name": "青铜",
+     "label": "青铜",
+     "children": []
+    },
+    {
+     "name": "白银",
+     "label": "白银",
+     "children": []
+    },
+    {
+     "name": "黄金",
+     "label": "黄金",
+     "children": []
+    },
+    {
+     "name": "白金",
+     "label": "白金",
+     "children": []
+    },
+    {
+     "name": "翡翠",
+     "label": "翡翠",
+     "children": []
+    },
+    {
+     "name": "钻石",
+     "label": "钻石",
+     "children": []
+    },
+    {
+     "name": "精英",
+     "label": "精英",
+     "children": []
+    },
+    {
+     "name": "宗师",
+     "label": "宗师",
+     "children": []
+    },
+    {
+     "name": "传奇",
+     "label": "传奇",
+     "children": []
+    }
+   ]
+  },
+  "目标评级分": {
+   "type": "input",
+   "label": "目标评级分",
+   "value": "1900",
+   "verify": "^[1-9]\\d{2,3}$",
+   "placeholder": "评级分下限",
+   "options": []
+  },
+  "目标里程碑": {
+   "type": "input",
+   "label": "目标系列赛里程碑分",
+   "value": "30000",
+   "verify": "^[1-9]\\d{1,5}$",
+   "placeholder": "里程碑分下限",
+   "options": []
+  },
+  "目标排名": {
+   "type": "input",
+   "label": "目标排行榜名次",
+   "value": "500",
+   "verify": "^[1-9]\\d{0,5}$",
+   "placeholder": "排行榜名次上限",
+   "options": []
+  },
+  "用油方式": {
+   "type": "select",
+   "label": "用油方式",
+   "value": "跟随车单",
+   "verify": null,
+   "placeholder": null,
+   "options": [
+    {
+     "name": "跟随车单",
+     "label": "跟随车单",
+     "children": []
+    },
+    {
+     "name": "按原选车方案",
+     "label": "按原选车方案",
+     "children": []
+    },
+    {
+     "name": "先用完一辆再换",
+     "label": "先用完一辆再换",
+     "children": []
+    },
+    {
+     "name": "每局换下一辆",
+     "label": "每局换下一辆",
+     "children": []
+    }
+   ]
+  },
+  "选车方案": {
+   "type": "select",
+   "label": "选车方案",
+   "value": "智能优先选车",
+   "verify": null,
+   "placeholder": null,
+   "options": [
+    {
+     "name": "智能优先选车",
+     "label": "智能优先选车",
+     "children": []
+    },
+    {
+     "name": "性能分倒序",
+     "label": "性能分倒序",
+     "children": []
+    },
+    {
+     "name": "跨页按车单查找",
+     "label": "跨页按车单查找",
+     "children": []
+    },
+    {
+     "name": "自定义优先车",
+     "label": "自定义优先车",
+     "children": [
+      "自定义车单"
+     ]
+    }
+   ]
+  },
+  "自定义车单": {
+   "type": "input",
+   "label": "自定义优先车单",
+   "value": "",
+   "verify": "^\\S(?:.*\\S)?$",
+   "placeholder": "优先车型（逗号分隔）",
+   "options": []
+  },
+  "赛道策略": {
+   "type": "select",
+   "label": "赛道跑法策略",
+   "value": "261 图全量策略",
+   "verify": null,
+   "placeholder": null,
+   "options": [
+    {
+     "name": "261 图全量策略",
+     "label": "261 图全量策略",
+     "children": []
+    },
+    {
+     "name": "仅实机认证策略",
+     "label": "仅实机认证策略",
+     "children": []
+    },
+    {
+     "name": "纯视觉氮气兜底",
+     "label": "纯视觉氮气兜底",
+     "children": []
+    }
+   ]
+  },
+  "动态奖励": {
+   "type": "select",
+   "label": "动态奖励选卡",
+   "value": "避红币最左卡",
+   "verify": null,
+   "placeholder": null,
+   "options": [
+    {
+     "name": "避红币最左卡",
+     "label": "避红币最左卡",
+     "children": []
+    },
+    {
+     "name": "按车型名优先",
+     "label": "按车型名优先",
+     "children": [
+      "动态奖励车名"
+     ]
+    },
+    {
+     "name": "固定最左侧",
+     "label": "固定最左侧",
+     "children": []
+    },
+    {
+     "name": "指定卡位(1~5)",
+     "label": "指定卡位(1~5)",
+     "children": [
+      "动态奖励卡位"
+     ]
+    }
+   ]
+  },
+  "动态奖励车名": {
+   "type": "input",
+   "label": "优先领奖车型名",
+   "value": "",
+   "verify": "^\\S(?:.*\\S)?$",
+   "placeholder": "目标车型（逗号分隔）",
+   "options": []
+  },
+  "动态奖励卡位": {
+   "type": "select",
+   "label": "指定动态奖励卡位",
+   "value": "第 1 张（最左）",
+   "verify": null,
+   "placeholder": null,
+   "options": [
+    {
+     "name": "第 1 张（最左）",
+     "label": "第 1 张（最左）",
+     "children": []
+    },
+    {
+     "name": "第 2 张",
+     "label": "第 2 张",
+     "children": []
+    },
+    {
+     "name": "第 3 张",
+     "label": "第 3 张",
+     "children": []
+    },
+    {
+     "name": "第 4 张",
+     "label": "第 4 张",
+     "children": []
+    },
+    {
+     "name": "第 5 张（最右）",
+     "label": "第 5 张（最右）",
+     "children": []
+    }
+   ]
+  },
+  "高级设置": {
+   "type": "switch",
+   "label": "展开高级设置",
+   "value": "No",
+   "verify": null,
+   "placeholder": null,
+   "options": [
+    {
+     "name": "No",
+     "label": "收起（使用推荐默认值）",
+     "children": []
+    },
+    {
+     "name": "Yes",
+     "label": "展开高级选项",
+     "children": [
+      "段位锁定",
+      "同屏快选",
+      "低段位兜底",
+      "仅拥有筛选",
+      "自动TD",
+      "空中防误触",
+      "视觉智能兜底",
+      "异常自愈上限",
+      "跑图磁带"
+     ]
+    }
+   ]
+  },
+  "段位锁定": {
+   "type": "select",
+   "label": "段位识别方式",
+   "value": "自动识别(全9段)",
+   "verify": null,
+   "placeholder": null,
+   "options": [
+    {
+     "name": "自动识别(全9段)",
+     "label": "自动识别(全9段)",
+     "children": []
+    },
+    {
+     "name": "锁定：青铜",
+     "label": "锁定：青铜",
+     "children": []
+    },
+    {
+     "name": "锁定：白银",
+     "label": "锁定：白银",
+     "children": []
+    },
+    {
+     "name": "锁定：黄金",
+     "label": "锁定：黄金",
+     "children": []
+    },
+    {
+     "name": "锁定：白金",
+     "label": "锁定：白金",
+     "children": []
+    },
+    {
+     "name": "锁定：翡翠",
+     "label": "锁定：翡翠",
+     "children": []
+    },
+    {
+     "name": "锁定：钻石",
+     "label": "锁定：钻石",
+     "children": []
+    },
+    {
+     "name": "锁定：精英",
+     "label": "锁定：精英",
+     "children": []
+    },
+    {
+     "name": "锁定：宗师",
+     "label": "锁定：宗师",
+     "children": []
+    },
+    {
+     "name": "锁定：传奇",
+     "label": "锁定：传奇",
+     "children": []
+    }
+   ]
+  },
+  "同屏快选": {
+   "type": "switch",
+   "label": "同屏 0 滑快速复用",
+   "value": "Yes",
+   "verify": null,
+   "placeholder": null,
+   "options": [
+    {
+     "name": "Yes",
+     "label": "开启",
+     "children": []
+    },
+    {
+     "name": "No",
+     "label": "关闭",
+     "children": []
+    }
+   ]
+  },
+  "低段位兜底": {
+   "type": "switch",
+   "label": "允许跨低段位兜底选车",
+   "value": "Yes",
+   "verify": null,
+   "placeholder": null,
+   "options": [
+    {
+     "name": "Yes",
+     "label": "开启",
+     "children": []
+    },
+    {
+     "name": "No",
+     "label": "关闭",
+     "children": []
+    }
+   ]
+  },
+  "仅拥有筛选": {
+   "type": "switch",
+   "label": "自动开启「仅拥有」筛选",
+   "value": "Yes",
+   "verify": null,
+   "placeholder": null,
+   "options": [
+    {
+     "name": "Yes",
+     "label": "开启",
+     "children": []
+    },
+    {
+     "name": "No",
+     "label": "关闭",
+     "children": []
+    }
+   ]
+  },
+  "自动TD": {
+   "type": "switch",
+   "label": "自动开启 TouchDrive",
+   "value": "Yes",
+   "verify": null,
+   "placeholder": null,
+   "options": [
+    {
+     "name": "Yes",
+     "label": "开启",
+     "children": []
+    },
+    {
+     "name": "No",
+     "label": "关闭",
+     "children": []
+    }
+   ]
+  },
+  "空中防误触": {
+   "type": "switch",
+   "label": "空中/跳跃防误触守卫",
+   "value": "Yes",
+   "verify": null,
+   "placeholder": null,
+   "options": [
+    {
+     "name": "Yes",
+     "label": "开启",
+     "children": []
+    },
+    {
+     "name": "No",
+     "label": "关闭",
+     "children": []
+    }
+   ]
+  },
+  "视觉智能兜底": {
+   "type": "switch",
+   "label": "未命中策略时视觉智能氮气",
+   "value": "Yes",
+   "verify": null,
+   "placeholder": null,
+   "options": [
+    {
+     "name": "Yes",
+     "label": "开启",
+     "children": []
+    },
+    {
+     "name": "No",
+     "label": "关闭",
+     "children": []
+    }
+   ]
+  },
+  "异常自愈上限": {
+   "type": "select",
+   "label": "异常自愈重启上限",
+   "value": "3 次（推荐）",
+   "verify": null,
+   "placeholder": null,
+   "options": [
+    {
+     "name": "3 次（推荐）",
+     "label": "3 次（推荐）",
+     "children": []
+    },
+    {
+     "name": "0 次（遇错即停）",
+     "label": "0 次（遇错即停）",
+     "children": []
+    },
+    {
+     "name": "1 次",
+     "label": "1 次",
+     "children": []
+    },
+    {
+     "name": "5 次",
+     "label": "5 次",
+     "children": []
+    },
+    {
+     "name": "10 次（长挂容错）",
+     "label": "10 次（长挂容错）",
+     "children": []
+    }
+   ]
+  },
+  "跑图磁带": {
+   "type": "select",
+   "label": "跑图磁带(v2)",
+   "value": "仅本地记录",
+   "verify": null,
+   "placeholder": null,
+   "options": [
+    {
+     "name": "仅本地记录",
+     "label": "仅本地记录",
+     "children": []
+    },
+    {
+     "name": "关闭记录",
+     "label": "关闭记录",
+     "children": []
+    },
+    {
+     "name": "本地+HTTPS上传",
+     "label": "本地+HTTPS上传",
+     "children": [
+      "磁带上传地址"
+     ]
+    }
+   ]
+  },
+  "磁带上传地址": {
+   "type": "input",
+   "label": "自定义上传接口（HTTPS）",
+   "value": "",
+   "verify": "^https://\\S+$",
+   "placeholder": "上传接口 URL",
+   "options": []
+  }
+ },
+ "base": {
+  "青铜": [
+   "E1400",
+   "004C",
+   "EVO37",
+   "GR SUPRA RACING",
+   "IONIQ 5 N",
+   "ELECTRIC R"
+  ],
+  "白银": [
+   "SP3",
+   "BLACK SERIES",
+   "HURACAN STO",
+   "MC20 GT2",
+   "D8",
+   "CIEN CONCEPT"
+  ],
+  "黄金": [
+   "PANAMERA TURBO S",
+   "DBS 770",
+   "HURACAN STERRATO",
+   "Z GT4",
+   "BOHEMA",
+   "296 GTB",
+   "P900",
+   "DS E-TENSE",
+   "VIPER GTS"
+  ],
+  "白金": [
+   "DBS SUPERLEGGERA",
+   "INVENCIBLE",
+   "GT BY CITROEN",
+   "SC63",
+   "SLR",
+   "ZONDA R",
+   "BERLINETTA",
+   "ENZO"
+  ],
+  "翡翠": [
+   "E-R9",
+   "REVUELTO",
+   "SPEIRLING",
+   "PANTHER",
+   "LEGO REVUELTO",
+   "SESTO ELEMENTO",
+   "SABRE",
+   "HURACAN EVO SPYDER",
+   "ZONDA CINQUE",
+   "SOLUS GT"
+  ],
+  "钻石": [
+   "919 STREET",
+   "VALHALLA",
+   "AMG ONE",
+   "ONE-ELEVEN",
+   "499P",
+   "9X8",
+   "B95",
+   "M600",
+   "650S GT3",
+   "CONCEPT ONE"
+  ],
+  "精英": [
+   "LC750",
+   "S7",
+   "TS900",
+   "FP1",
+   "TS1 GT",
+   "N VISION 74",
+   "CONCEPT S",
+   "SF90",
+   "BATTISTA",
+   "CHIRON PUR SPORT"
+  ],
+  "宗师": [
+   "MISTRAL",
+   "GEMERA",
+   "NEVERA",
+   "21C",
+   "SPEEDTAIL",
+   "CCXR",
+   "CENTODIECI",
+   "AERO TT",
+   "LA VOITURE NOIRE",
+   "ONE:1"
+  ],
+  "传奇": [
+   "JESKO ABSOLUT",
+   "BOLIDE",
+   "DEVEL SIXTEEN",
+   "VENOM F5",
+   "CC850",
+   "AURORA TUR",
+   "TUATARA"
+  ]
+ }
+};
+const $=id=>document.getElementById(id),node=(tag,text='',cls='')=>{const n=document.createElement(tag);n.textContent=text;n.className=cls;return n};
+const btn=(text,action,cls)=>{const b=node('button',text,cls);b.onclick=action;return b};
+const groups={
+ '停止条件':['达标停止'],
+ '选车细节':['段位锁定','同屏快选','低段位兜底','仅拥有筛选','自动TD'],
+ '跑法与重试':['赛道策略','空中防误触','视觉智能兜底','异常自愈上限'],
+ '奖励与记录':['动态奖励','跑图磁带']
+};
+const names={运行局数:'局数上限',达标停止:'提前停止',目标段位:'目标段位',目标评级分:'评级分',目标里程碑:'里程碑分',目标排名:'排名上限',选车方案:'选车',用油方式:'用油',段位锁定:'比赛段位',同屏快选:'同屏快选',低段位兜底:'低段位兜底',仅拥有筛选:'仅看已拥有',自动TD:'自动开启 TD',赛道策略:'赛道跑法',空中防误触:'空中防误触',视觉智能兜底:'视觉氮气兜底',异常自愈上限:'重试上限',跑图磁带:'跑图记录',动态奖励:'动态选卡',动态奖励卡位:'卡位',动态奖励车名:'奖励车名',磁带上传地址:'上传地址',自定义车单:'优先车名'};
+const defaults=Object.fromEntries(Object.entries(spec).map(([k,v])=>[k,v.value]));
+const advanced=spec.高级设置.options.find(o=>o.name==='Yes').children;
+let state,view='',scenario=0;
+const live=()=>state.运行模式==='实机自动开赛';
+const value=k=>state[k];
+const child=k=>spec[k].options.find(o=>o.name===value(k))?.children||[];
+const tree=keys=>keys.flatMap(k=>[k,...tree(child(k))]);
+const compact=s=>s.replace(/（[^）]*）/g,'').replace(/\(全9段\)/,'').replace('持续挂机','999 局').replace('实机自动开赛','自动开赛').replace('仅选车预演','仅预演').replace('261 图全量策略','全量策略').replace('仅本地记录','仅本地');
+function set(k,v,refresh=true){
+ state[k]=v;
+ if(k==='高级设置'&&v==='No')for(const key of advanced)state[key]=defaults[key];
+ if(advanced.includes(k))state.高级设置=advanced.some(key=>state[key]!==defaults[key])?'Yes':'No';
+ if(k==='选车方案'&&v==='性能分倒序'&&rotate())state.用油方式='按原选车方案';
+ if(k==='运行模式'||(k==='选车方案'&&v==='性能分倒序'&&view==='当前车单'))view='';
+ if(refresh)draw();
+}
+const rotate=()=>['先用完一辆再换','每局换下一辆'].includes(state.用油方式);
+function field(k,old=false){
+ const def=spec[k],label=node('label','','row');
+ label.append(node('span',old?def.label:names[k]||def.label));
+ let input=node(def.options.length&&!(!old&&def.type==='switch')?'select':'input');
+ input.dataset.key=k;
+ if(input.tagName==='SELECT'){
+  for(const o of def.options){
+   const item=new Option(old?o.label:compact(o.label),o.name);
+   item.disabled=k==='用油方式'&&state.选车方案==='性能分倒序'&&['先用完一辆再换','每局换下一辆'].includes(o.name);
+   input.add(item);
+  }
+  input.value=state[k];input.onchange=()=>set(k,input.value);
+ }else if(def.type==='switch'){
+  input.type='checkbox';input.checked=state[k]==='Yes';input.onchange=()=>set(k,input.checked?'Yes':'No');
+ }else{
+  input.value=state[k];input.placeholder=def.placeholder;
+  input.oninput=()=>{set(k,input.value,false);for(const other of document.querySelectorAll('[data-key="'+k+'"]'))if(other!==input)other.value=input.value;footer()};
+ }
+ label.append(input);return label;
+}
+function openPage(k){view=k;draw();$('next').scrollTop=0}
+function entry(k,summary,changed=false){
+ const b=btn('',()=>openPage(k),'entry'+(changed?' changed':''));
+ b.append(node('b',k),node('small',summary),node('i','›'));b.title=summary;return b
+}
+function stop(){
+ const s=state.达标停止,rank='前 '+state.目标排名,league=state.目标段位;
+ return ({目标段位:league,目标评级分:state.目标评级分+' 评级',目标里程碑分:state.目标里程碑+' 里程碑分','目标排名(≤)':rank,段位或排名:league+' 或 '+rank,段位且排名:league+' 且 '+rank})[s]||'仅按局数'
+}
+const rounds=()=>state.运行局数==='自定义局数'?state.自定义局数+' 局':compact(state.运行局数);
+function footer(){
+ const active=tree(['运行模式','选车方案','用油方式','高级设置']);
+ const invalid=active.find(k=>spec[k].verify&&!new RegExp(spec[k].verify).test(state[k]));
+ const text=live()?rounds()+' · '+stop():'仅选车，停在详情页';
+ $('summary').replaceChildren(node('span',invalid?'请检查'+spec[invalid].label:text));
+ if(view)$('summary').append(btn('返回设置',()=>openPage(''),'primary'));
+ else $('summary').append(node('small','仅演示'));
+}
+function draw(){
+ const old=$('old'),right=$('next'),keys=tree(['运行模式','选车方案','用油方式','高级设置']);
+ old.replaceChildren(...keys.map(k=>field(k,true)));
+ $('oldCount').textContent=keys.length+' 个设置项';
+ $('oldNote').textContent=state.高级设置==='Yes'?'关闭高级设置将恢复推荐默认值':'高级设置一次展开 9 项';
+ right.replaceChildren();
+ const level=state.段位锁定.startsWith('锁定')?state.段位锁定.split('：')[1]:'翡翠';
+ if(view){
+  const bar=node('div','','bar');
+  bar.append(btn('‹ 返回',()=>openPage(''),'back'),node('h2',view));right.append(bar);
+  if(view==='当前车单'){
+   const list=node('ol');
+   for(const name of base[level])list.append(node('li',name));
+   right.append(node('p','内置车单 · '+level+' · '+base[level].length+' 项'),node('p','示例段位。完整车单在独立页面 MA9-我的车单.html 中编辑。','hint'),list);
+  }else{
+   const keys=groups[view];
+   for(const k of tree(keys)){
+    right.append(field(k));
+    if(k==='同屏快选'&&(rotate()||state.选车方案==='跨页按车单查找')){
+     right.lastChild.querySelector('input').disabled=true;
+     right.append(node('p','当前按车单跨页查找，同屏快选暂停使用。','hint'))
+    }
+   }
+   if(view==='停止条件')right.append(node('p','最多跑 '+rounds()+'。达到提前停止条件就结束。','hint'));
+   if(view==='奖励与记录')right.append(node('p','G32 的动态选卡仅检查前五个固定位置。车贴自选还在离线预演，不能保证自动领取指定图案。','notice'),node('p','样稿不保存地址，也不会上传数据。','hint'));
+   if(view==='选车细节')right.append(node('p','性能分须超过国服满星满改分的 90%。详情页仍检查燃油与驾驶设置。','hint'));
+   right.append(btn('恢复本组默认值',()=>{for(const k of keys)set(k,defaults[k],false);draw()}))
+  }
+ }else{
+  const modes=node('div','','modes');
+  for(const o of spec.运行模式.options){
+   const b=btn(compact(o.name),()=>set('运行模式',o.name),o.name==='实机自动开赛'?'live':'');
+   b.setAttribute('aria-pressed',state.运行模式===o.name);modes.append(b)
+  }
+  right.append(modes);
+  if(live()){
+   right.append(node('p','正式运行会消耗燃油并影响评级。','notice'));
+   for(const k of tree(['运行局数']))right.append(field(k));
+   right.append(entry('停止条件',stop(),stop()!=='仅按局数'));
+  }else right.append(node('p','先检查车型、油量和自动驾驶。预演不会开赛。','hint'));
+  for(const k of tree(['选车方案','用油方式']))right.append(field(k));
+  if(state.选车方案!=='性能分倒序'){
+   right.append(entry('当前车单',state.选车方案==='自定义优先车'?'临时优先 + 内置车单':level+'示例 · '+base[level].length+' 项 · '+base[level].slice(0,2).join(' / ')))
+  }
+  if(rotate())right.append(node('p','轮换按车单跨页查找，仅在结算成功后调整顺序。','hint'));
+  for(const k of ['选车细节',...(live()?['跑法与重试','奖励与记录']:[])]){
+   const changes=groups[k].filter(x=>state[x]!==defaults[x]);
+   let summary=k==='选车细节'?'自动识别 · 同屏快选':k==='跑法与重试'?'全量策略 · 重试 3 次':'避红币最左卡 · 仅本地';
+   if(rotate()||state.选车方案==='跨页按车单查找')if(k==='选车细节')summary='自动识别 · 跨页查找';
+   if(changes.length)summary=changes.map(x=>spec[x].type==='switch'?names[x]+(state[x]==='Yes'?'开':'关'):compact(state[x])).join(' · ');
+   right.append(entry(k,summary,changes.length>0))
+  }
+ }
+ $('newCount').textContent=view?'分组内设置':(1+right.querySelectorAll('.row').length+(live()?1:0))+' 个常用项';
+ footer();
+}
+const scenarios=[{}, {运行模式:'实机自动开赛',运行局数:'10 局（推荐）'},
+ {运行模式:'实机自动开赛',运行局数:'20 局',达标停止:'段位或排名',目标段位:'宗师',用油方式:'每局换下一辆',选车方案:'跨页按车单查找'},
+ {运行模式:'实机自动开赛',运行局数:'自定义局数',达标停止:'段位且排名',目标段位:'精英',目标排名:'300',选车方案:'自定义优先车',自定义车单:'SC18, REVUELTO',动态奖励:'按车型名优先',动态奖励车名:'MC12',高级设置:'Yes',段位锁定:'锁定：翡翠',异常自愈上限:'1 次',跑图磁带:'关闭记录'}];
+function example(i){
+ scenario=i;view='';state={...defaults,...scenarios[i]};
+ document.querySelectorAll('nav button').forEach((b,j)=>b.setAttribute('aria-pressed',i===j));
+ draw();$('old').scrollTop=$('next').scrollTop=0;
+}
+document.querySelectorAll('nav button').forEach((b,i)=>b.onclick=()=>example(i));
+$('width').onchange=()=>document.documentElement.style.setProperty('--w',$('width').value+'px');
+example(0);
+</script></html>
