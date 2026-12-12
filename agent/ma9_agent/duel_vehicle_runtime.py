@@ -777,6 +777,11 @@ def _finish_target(context: Any, card: dict[str, Any], page: int,
         if expected_stars is not None and detail["stars_lit"] != expected_stars:
             result["status"] = "stars_mismatch"
             return result
+        if choose and verify_list_detail_rating and expected_performance is not None:
+            for field in ("stars_lit", "star_slots"):
+                if card.get(field) is not None and card[field] != detail.get(field):
+                    result["status"] = "stars_mismatch"
+                    return result
     if not choose or detail["status"] != "detail_verified":
         return result
     if detail["occupied_elsewhere"]:

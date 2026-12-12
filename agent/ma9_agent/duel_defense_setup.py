@@ -9,7 +9,7 @@ from typing import Any
 
 from .account_conflict import account_conflict_from_ocr
 from .duel_map_screen import read_five_tracks
-from .duel_selection import plan_live_weak_defense
+from .duel_selection import duel_limits, duel_strength, plan_live_weak_defense
 from .duel_vehicle_runtime import (CLASS_ORDER, CLASS_X, assign_visible,
                                    scan as scan_duel_vehicles)
 from .mp_control import stopping, wait_or_stop
@@ -136,13 +136,19 @@ def _clear_recovery_navigation_hits(context: Any) -> str | None:
 
 
 def _record_assignment(progress: dict[str, Any], slot: dict[str, Any],
-                       selection: dict[str, Any]) -> None:
+                       selection: dict[str, Any], limits: dict) -> None:
+    observed = {"vehicle": {"title": slot["vehicle"]}, "class": slot["class"],
+                "performance": [selection.get("performance"), slot["strength"]["tier_limit"]],
+                "stars_lit": selection.get("stars_lit"), "star_slots": selection.get("star_slots")}
     progress["assigned"].append({
         "slot": slot["slot"],
         "vehicle_id": slot["vehicle_id"],
         "vehicle": slot["vehicle"],
         "class": slot["class"],
         "performance": selection.get("performance"),
+        "stars_lit": selection.get("stars_lit"),
+        "star_slots": selection.get("star_slots"),
+        "strength": duel_strength(observed, limits),
     })
     progress["status"] = "assigning"
 
@@ -298,7 +304,9 @@ def run_defense_setup(context: Any, root: Path, raw_params: dict[str, Any], *,
         if (not scan.get("scan_complete")
                 or scan.get("status") != "class_ladder_complete"):
             raise RuntimeError(f"{vehicle_class}-class scan stopped at {scan.get('status')}")
-        plan = plan_live_weak_defense(tracks, scan, vehicle_class=vehicle_class, preferred_ids=preferred)
+        limits = duel_limits(root)
+        plan = plan_live_weak_defense(tracks, scan, vehicle_class=vehicle_class,
+                                      preferred_ids=preferred, limits=limits)
         progress["strategy"] = plan["strategy"] if preferred else params["strategy"]
         _write(plan_path, plan)
         progress["plan"] = plan
@@ -350,7 +358,7 @@ def run_defense_setup(context: Any, root: Path, raw_params: dict[str, Any], *,
         _write(tracks_path, observed)
         if _map_order(observed) != _map_order(tracks):
             raise RuntimeError(f"slot {start_slot} map order changed")
-        _record_assignment(progress, first, selection)
+        _record_assignment(progress, first, selection, limits)
         _write(progress_path, progress)
 
         for slot in plan["slots"][start_slot:]:
@@ -375,7 +383,7 @@ def run_defense_setup(context: Any, root: Path, raw_params: dict[str, Any], *,
             _write(tracks_path, observed)
             if _map_order(observed) != _map_order(tracks):
                 raise RuntimeError(f"slot {index} map order changed")
-            _record_assignment(progress, slot, selection)
+            _record_assignment(progress, slot, selection, limits)
             _write(progress_path, progress)
         progress["status"] = "five_assigned"
         _write(progress_path, progress)

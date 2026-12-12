@@ -118,6 +118,8 @@ def merge_class(profile: dict[str, Any], vehicle_class: str,
             entry["ownership_status"] = "provisional"
         entry["last_seen_at"] = observed_at
         observation = {
+            "performance": card.get("performance"),
+            "strength": card.get("strength"),
             "stars_lit": card.get("stars_lit"),
             "star_slots": card.get("star_slots"),
             "source": ("duel_selection_list_confirming_capture"

@@ -12,6 +12,50 @@ ZONES = ("五区", "四区")
 CLASS_ORDER = ("R", "S", "A", "B", "C", "D")
 
 
+def duel_limits(root: Path) -> dict:
+    """Use only unique CN catalog titles. A card's denominator is tier-specific."""
+    path = root / "data/sources/国服_a9mmgj_top.csv"
+    if not path.is_file():
+        return {}
+    limits = {}
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        for row in csv.DictReader(stream):
+            key = row["title"]
+            limits[key] = None if key in limits else (
+                int(row["score"]), row["stars_symbol"].count("★") or None, row["class"])
+    return limits
+
+
+def duel_strength(card, limits, *, rating=None):
+    """Report observed upgrades without assigning hypothetical equivalent stars."""
+    vehicle = card["vehicle"]
+    bound = limits.get(vehicle.get("title"))
+    raw = card.get("performance") or []
+    current = rating if rating is not None else raw[0] if raw else None
+    tier = raw[1] if len(raw) > 1 else None
+    lit, slots = card.get("stars_lit"), card.get("star_slots")
+    result = dict(current=current, tier_limit=tier, stars_lit=lit, star_slots=slots,
+                  full_rank=None, full_stars=None, gap_to_full=None, gap_to_tier=None)
+    if not bound or bound[2] != card["class"]:
+        return dict(result, status="catalog_unknown")
+    top, cap, _ = bound
+    result.update(full_rank=top, full_stars=cap)
+    if type(current) is not int or not 100 <= current <= top:
+        return dict(result, status="rating_unverified")
+    result["gap_to_full"] = top - current
+    if tier is not None:
+        if type(tier) is not int or not current <= tier <= top:
+            return dict(result, status="tier_conflict")
+        result["gap_to_tier"] = tier - current
+    if not cap or type(lit) is not int or type(slots) is not int:
+        return dict(result, status="stars_unverified")
+    if slots != cap or not 1 <= lit <= slots:
+        return dict(result, status="stars_conflict")
+    if lit == cap:
+        return dict(result, status="full_rank" if current == top else "full_stars_below_max")
+    return dict(result, status="partial_stars")
+
+
 def _repair_descending_ratings(cards: list[dict[str, Any]]) -> list[int] | None:
     """Recover a clipped leading thousands digit using the UI's sort order.
 
@@ -201,7 +245,7 @@ def plan_weak_defense(
 
 def plan_live_weak_defense(
     tracks: dict[str, Any], scan: dict[str, Any], *, vehicle_class: str = "D",
-    preferred_ids: tuple[str, ...] = (),
+    preferred_ids: tuple[str, ...] = (), limits=None,
 ) -> dict[str, Any]:
     """Pair five defense maps with the weakest distinct cars seen in-game.
 
@@ -272,6 +316,8 @@ def plan_live_weak_defense(
              "scan_page": card.get("page"),
              "rating_repaired": rating != card["performance"][0],
              "stars_lit": card.get("stars_lit"),
+             "star_slots": card.get("star_slots"),
+             "strength": duel_strength(card, limits or {}, rating=rating),
              "requires_detail_verification": True}
             for index, (track, card, rating) in enumerate(
                 zip(tracks["tracks"], weakest, ratings), 1)

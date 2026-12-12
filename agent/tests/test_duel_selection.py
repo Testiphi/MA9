@@ -6,10 +6,24 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from ma9_agent.duel_selection import plan_live_weak_defense
+from ma9_agent.duel_selection import duel_limits, duel_strength, plan_live_weak_defense
 
 
 class DuelLiveDefenseSelectionTest(unittest.TestCase):
+    def test_strength_uses_observed_rank_and_separate_limits(self):
+        limits = duel_limits(Path(__file__).resolve().parents[2])
+        car = {"vehicle": {"title": "Lamborghini SC18"}, "class": "A",
+               "stars_lit": 4, "star_slots": 6, "performance": [3672, 3672]}
+        partial = duel_strength(car, limits)
+        self.assertEqual((partial["gap_to_full"], partial["gap_to_tier"]), (407, 0))
+        self.assertEqual(partial["status"], "partial_stars")
+        full = duel_strength(dict(car, stars_lit=6, performance=[3400,4079]), limits)
+        self.assertEqual(full["status"], "full_stars_below_max")
+        self.assertEqual(full["gap_to_tier"], 679)
+        self.assertEqual(duel_strength(dict(car, star_slots=5), limits)["status"], "stars_conflict")
+        self.assertEqual(duel_strength(dict(car, stars_lit=None), limits)["status"], "stars_unverified")
+        self.assertEqual(duel_strength(dict(car, performance=[3672,3000]), limits)["status"], "tier_conflict")
+
     def test_repairs_clipped_rating_among_weakest_cars(self) -> None:
         tracks = {"complete": True, "tracks": [
             {"big": "Map", "small": str(index)} for index in range(1, 6)]}

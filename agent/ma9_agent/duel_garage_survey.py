@@ -17,6 +17,7 @@ import cv2
 from maa.pipeline import JRecognitionType
 
 from .duel_garage_profile import CLASSES, atomic_json, load_profile, merge_class, timestamp
+from .duel_selection import duel_limits, duel_strength
 from .duel_vehicle_runtime import CLASS_X, EDGE_REPOSITION_SWIPE, scan, _stable_sample_visible
 
 
@@ -322,8 +323,17 @@ def _review_text(report: dict[str, Any], profile: dict[str, Any]) -> str:
                if latest and latest.get("stars_lit") is not None else "无读数")
         ownership = ("手工记录" if entry.get("ownership_source") == "manual"
                      else "列表可见，拥有待核验")
+        strength = (latest or {}).get("strength") or {}
+        rank = f"{strength.get('current') or '未知'} / {strength.get('full_rank') or '未知'}"
+        gap = strength.get("gap_to_tier")
+        note = f"本星级还差 {gap} 分，" if gap is not None else ""
+        if strength.get("status") == "full_stars_below_max":
+            note += f"满星距满改还差 {strength['gap_to_full']} 分，"
+        elif strength.get("status") in ("tier_conflict", "stars_conflict", "rating_unverified"):
+            note += "读数待复核，"
         lines.append(f"- {entry['class']} {entry['title']} ({vehicle_id})：{ownership}；"
                      f"列表原始星级 {raw}（未确认）；"
+                     f"当前分 / 国服满改分 {rank}，{note}"
                      f"证据 {latest.get('evidence') if latest else '既有档案'}")
     lines += ["", "## 待复核", "", "- 核验 EVO37 左缘/侧栏及每类可见范围。",
               "- 核验擂台可选列表是否严格等于此账号拥有车辆。",
@@ -350,6 +360,7 @@ def _run_garage_survey(context: Any, root: Path, scope_classes: tuple[str, ...],
     root = Path(root).absolute()
     request, catalog, profile_path = load_survey(root)
     by_id = {row["id"]: row for row in catalog}
+    limits = duel_limits(root)
     run_id = uuid4().hex
     run_dir = _safe(root, f"debug/duel-garage-{run_id}")
     lock = _safe(root, "config/.duel-garage-scan.lock")
@@ -394,6 +405,9 @@ def _run_garage_survey(context: Any, root: Path, scope_classes: tuple[str, ...],
                     proxy.active_class = vehicle_class
                     result = scan_fn(proxy, vehicle_class, catalog, target_id=None,
                                      choose=False, max_pages=request["max_pages"])
+                    for card in result.get("vehicles", []):
+                        vehicle = by_id[card["vehicle"]["id"]]
+                        card["strength"] = duel_strength(dict(card, vehicle=vehicle), limits)
                     observed_at = timestamp()
                     checkpoint = f"debug/duel-garage-{run_id}/checkpoint-{vehicle_class}.json"
                     atomic_json(run_dir / f"checkpoint-{vehicle_class}.json", result)
