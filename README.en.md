@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · [Published builds](https://github.com/Testiphi/MA9/releases)
 
-MA9 automates Classic Multiplayer in the Chinese edition of Asphalt 9 on Windows with MuMu Player. It also includes a garage scanner, a car priority editor and tools for setting up a five-car Gauntlet defense. This guide describes the G50 candidate. Check the release notes for the build you downloaded.
+MA9 automates Classic Multiplayer in the Chinese edition of Asphalt 9 on Windows with MuMu Player. It also includes a garage scanner, a car priority editor and tools for setting up a five-car Gauntlet defense. This guide describes the G56 candidate. Check the release notes for the build you downloaded.
 
 ## First run
 
@@ -25,7 +25,7 @@ The built-in strategy works without a garage scan. To customize it, open `MA9-�
 - After an unexpected exit, confirm the original game account and return to the Classic Series introduction. **继续日常 · 确认同一账号** only resumes eligible ten-race daily sessions with matching local records and no unresolved race.
 - Keep `debug/sessions/` locally. Redact personal information before sharing log excerpts. Race recordings stay local by default.
 
-G50 passed offline tests and a live car-selection preview. Closing a refill dialog and switching cars still need live verification. A clean ten-race run on G50 is pending. See the [G50 validation notes](docs/ma9-refill-g50.md).
+G56 [completed ten consecutive Diamond races](docs/ma9-mp-g54-live.md) without manual input, including automatic switches after fuel ran out. Live refill dialogs and other leagues still need separate verification.
 
 ## Development
 
