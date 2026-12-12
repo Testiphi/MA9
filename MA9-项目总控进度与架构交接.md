@@ -7,7 +7,7 @@
 | 用途 | 入口与说明 |
 | --- | --- |
 | 主线源码 | 全部收拢至根仓库 `main`，历史工作树已移除，非主线的一次性阶段脚本已移出主干。 |
-| 精简基线包 | 入口 `agent/ma9_baseline_main.py`，构包脚本 `tools/build_baseline_package.py`（输出 `dist/MA9-baseline`）。包含 12 项任务、49 个配置选项、31 个注册动作与 20 份激活 Pipeline；不含个人车库、账号标签、日志或本机绝对路径。 |
+| 精简基线包 | 入口 `agent/ma9_baseline_main.py`，构包脚本 `tools/build_baseline_package.py`（输出 `dist/MA9-baseline`）。包含 12 项任务、51 个配置选项、31 个注册动作与 20 份激活 Pipeline；不含个人车库、账号标签、日志或本机绝对路径。 |
 | 车辆目录与擂台策略 | `data/generated/vehicle_catalog.json`（354 辆国服车辆）、`data/generated/duel_mea_strategy.json`（83 条赛道 × 2 赛区 × 4 档策略数据）、`agent/ma9_agent/mea_map_layout.py`（五图/对手成绩/胜负 OCR 布局解析）、`agent/ma9_agent/mea_strategy.py`（帕累托/排序排阵、星级折算、BO5 Maximin 对阵求解与 TouchDrive 自动优先筛选）。 |
 | 既有能力复用 | 个人车库扫描与导出（`user_garage_mfa.py` / `user_garage_processing.py`）、多人循环与动态段位识别、擂台五车弱防预演/配置、顶号恢复均保留在基线包内。能力矩阵见 [capabilities.md](agent/orchestration/handoff/capabilities.md)。 |
 

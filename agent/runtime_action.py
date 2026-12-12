@@ -1021,6 +1021,7 @@ MP_UNIVERSAL_CONFIG_NODES: tuple[str, ...] = (
     "多人_配置_目标里程碑",
     "多人_配置_目标排名",
     "多人_配置_选车方案",
+    "多人_配置_星级限制",
     "多人_配置_自定义车单",
     "多人_配置_赛道策略",
     "多人_配置_动态奖励",
@@ -1093,7 +1094,7 @@ class MPLoopRunAction(CustomAction):
 
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         from ma9_agent.models import League
-        from ma9_agent.mp_runtime import run_mp_repeatable_loop
+        from ma9_agent.mp_runtime import load_mp_car_selection_strategy, run_mp_repeatable_loop
 
         root = find_project_root()
         params = resolve_mp_loop_params(context, argv.custom_action_param)
@@ -1104,6 +1105,14 @@ class MPLoopRunAction(CustomAction):
         allowed_raw = params.get("allowed_statuses")
         allowed = tuple(allowed_raw) if allowed_raw is not None else ("scouted", "verified_live")
 
+        strategy = load_mp_car_selection_strategy(root)
+        for key, low, high in (("min_stars", 1, 6), ("max_missing_stars", 0, 5)):
+            if key in params:
+                value = _optional_int(params[key])
+                if value is None or not low <= value <= high:
+                    print("[多人] 星级限制输入无效，已停止", flush=True)
+                    return False
+                strategy[key] = value
         result = run_mp_repeatable_loop(
             context,
             root,
@@ -1121,6 +1130,7 @@ class MPLoopRunAction(CustomAction):
             track_detect_timeout_s=float(params.get("track_detect_timeout_s", 55.0)),
             max_race_duration_s=float(params.get("max_race_duration_s", 220.0)),
             max_consecutive_errors=max(0, int(params.get("max_consecutive_errors", 3))),
+            selection_strategy=strategy,
             car_selection_mode=str(params.get("car_selection_mode", "smart_priority")),
             custom_priority_cars=params.get("custom_priority_cars"),
             zero_swipe_fast_reuse=_optional_bool(params.get("zero_swipe_fast_reuse")),

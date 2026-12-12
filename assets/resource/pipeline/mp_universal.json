@@ -1,4 +1,5 @@
 {
+    "MPReadEntryToken": {"recognition": "OCR", "roi": [686, 12, 106, 36], "only_rec": true, "action": "DoNothing"},
     "MPReadFull": {"recognition": "OCR", "roi": [0, 0, 1280, 720], "action": "DoNothing"},
     "MPReadDetail": {"recognition": "OCR", "roi": [450, 580, 810, 130], "action": "DoNothing"},
     "MPReadCurrency": {"recognition": "OCR", "roi": [590, 0, 450, 65], "action": "DoNothing"},
@@ -9,8 +10,8 @@
         "action": "Custom",
         "custom_action": "ma9_mp_loop_run",
         "custom_action_param": {
-            "max_rounds": 10,
-            "allow_start_race": true,
+            "max_rounds": 1,
+            "allow_start_race": false,
             "strategy_source": "all_261",
             "allowed_statuses": ["scouted", "verified_live"],
             "use_track_strategy": true,
@@ -82,6 +83,7 @@
         "action": "DoNothing",
         "attach": {}
     },
+    "多人_配置_星级限制": {"recognition": "DirectHit", "action": "DoNothing", "attach": {}},
     "多人_配置_选车方案": {
         "recognition": "DirectHit",
         "action": "DoNothing",

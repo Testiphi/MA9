@@ -372,6 +372,7 @@ class Reliability(IsolatedMPTest):
                 seen.append(evidence)
                 if len(seen) == 1:
                     evidence["play_button_lit"] = False
+                    evidence["play_button_text"] = None
                     return reason, evidence
                 return issue, evidence
             with patch.object(mp, "_verify_detail", side_effect=probe):
@@ -519,3 +520,70 @@ class Reliability(IsolatedMPTest):
         self.assertEqual(out["stats"]["results_confirmed"], 1)
         self.assertFalse(out["rounds"][0]["returned"])
         self.assertEqual(out["completed_rounds"], 0)
+
+    def test_distributed_profiles_and_safe_defaults(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("mp_builder", ROOT / "tools/build_baseline_package.py")
+        builder = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(builder)
+        work = self.outputs["stats_path"].parent
+        builder.write_interface(work, builder.build_options())
+        interface = json.loads((work / "interface.json").read_bytes())
+        self.assertEqual(len(interface["task"]), 12)
+        groups = {group["name"] for group in interface["group"]}
+        self.assertTrue(all(task["group"][0] in groups for task in interface["task"]))
+        options = interface["option"]
+        common = interface["preset"][0]["task"]
+        self.assertEqual(len(common), 12)
+        self.assertEqual([t["name"] for t in common if t["enabled"]], [interface["task"][0]["name"]])
+        for profile in interface["preset"]:
+            for task in profile["task"]:
+                self.assertIn(task["name"], [item["name"] for item in interface["task"]])
+                for key, value in task.get("option", {}).items():
+                    self.assertIn(value, [case["name"] for case in options[key]["cases"]])
+        self.assertEqual(options["多人_运行模式"]["default_case"], "仅选车预演")
+        self.assertEqual(options["多人_运行局数"]["default_case"], "1 局（单局验证）")
+        pipeline = json.loads((ROOT / "assets/resource/pipeline/mp_universal.json").read_bytes())
+        defaults = pipeline["多人_通用循环入口"]["custom_action_param"]
+        self.assertFalse(defaults["allow_start_race"])
+        self.assertFalse(defaults["upload_race_tape_enabled"])
+        import runtime_action
+        star = options["多人_星级限制"]["cases"][1]["pipeline_override"]
+        ctx = type("Config", (), {"get_node_data": staticmethod(star.get)})()
+        params = runtime_action.resolve_mp_loop_params(ctx, "{}")
+        self.assertEqual(params["max_missing_stars"], 0)
+        self.assertEqual(params["min_stars"], 3)
+
+    def test_start_from_detail_waits_through_blank_transition(self):
+        queue = [DETAIL] * 4
+        def transition(*args):
+            queue[:] = [BLANK, BLANK, LIST, LIST]
+        ctrl = _FakeController(on_action=transition)
+        ctx = _FakeContext(ctrl)
+        def capture(_):
+            return queue.pop(0) if len(queue) > 1 else queue[0]
+        def ocr(_, frame, roi):
+            if frame is DETAIL:
+                return [{"text": "4/4", "box": [510, 650, 60, 28]},
+                        {"text": "开始", "box": [1080, 640, 60, 30]}]
+            return []
+        out = mp.run_mp_repeatable_loop(ctx, ROOT, self.cat, **self.outputs,
+            capture_fn=capture, ocr_fn=ocr, sleep=lambda _: None, emit_gui_log=False)
+        self.assertEqual(out["rounds"][0]["initial_list_league"], "青铜")
+        self.assertEqual(ctrl.actions, [("click", 40, 30), ("click", 40, 30)])
+        self.assertEqual(out["stats"]["start_operations"], 0)
+
+    def test_marquee_must_later_match(self):
+        real = mp._verify_detail
+        for persistent in (False, True):
+            calls = []
+            def verify(*args):
+                issue, evidence = real(*args)
+                calls.append(1)
+                if persistent or len(calls) == 1:
+                    return "vehicle_changed", evidence
+                return issue, evidence
+            with patch.object(mp, "_verify_detail", side_effect=verify):
+                out = self.simulate(["ok"])
+            self.assertEqual(out["status"], "vehicle_changed" if persistent else "completed")
+            self.assertEqual(out["stats"]["start_operations"], int(not persistent))

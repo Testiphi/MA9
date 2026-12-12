@@ -54,14 +54,14 @@ Download the Windows x64 release package (`MA9-baseline`) from [GitHub Releases]
 ### 3. First Run
 1. Launch `MFAAvalonia.exe` from the extracted folder.
 2. Confirm Resource = **`官服`**, Controller = **`安卓端`**, select your running MuMu instance, and wait until the log reports connected.
-3. **`经典多人模式（全 9 段位自动循环）`** is checked by default on the left:
-   - **Safe dry-run first**: Set **运行模式** to **`仅选车预演`** and click **开始任务** — MA9 selects an eligible car, ensures TouchDrive is ON, and stops cleanly on the vehicle detail screen without starting a race.
-   - **Live racing** uses fuel and changes your rating. Start with one race and check the settlement and report before scheduling a longer run.
-   - Toggle **`展开高级设置`** at the bottom of Task Settings whenever you want league locking, fine-grained driving/selection switches, retry limits, or Race Tape v2 settings.
+3. Open **常用任务**. Choose tasks on the left, edit settings in the center and review the live view and log on the right. Only **经典多人** is checked initially. **仅选车预演** selects a car and stops on its detail page for fuel, star and TouchDrive checks.
+4. **车辆星级** supports the priority file, full stars, one missing star, a four- or five-star minimum, or a custom minimum and maximum gap. With a minimum of four and a gap of one, 4/6 is skipped while 4/5 and 5/6 qualify.
+5. **实机自动开赛** reveals the round limit, target stops, route strategy and reward preferences. The live default is one race. Racing uses fuel and can change your rating. **展开高级设置** includes league locking, lower-league fallback, driving controls, retries and tapes.
+6. Use **满星车预演** for a full-star preview or **多人自检** for diagnostics. The plus button creates a separate configuration. Check enabled tasks, mode and limits when switching or importing profiles. Automatic version checks are disabled in the local distribution because it has no registered update channel.
 
 ### 4. Customizing Car Priority
 - **Quick inline override**: Set **选车方案** to **`自定义优先车`** and enter comma-separated English model keywords (e.g., `E-R9, REVUELTO, SPEIRLING, PANTHER`).
-- **Persistent 9-league config**: Copy `data/sources/mp_car_selection_strategy.json` to `config/mp_car_selection_strategy.json` and edit your per-league rankings; `config/` takes precedence and survives package updates.
+- **Persistent 9-league config**: Copy `data/sources/mp_car_selection_strategy.json` to `config/mp_car_selection_strategy.json` and edit your per-league rankings; `config/` takes precedence for local overrides. Keep your previous package when upgrading and migrate your own priority file as needed.
 
 ### 5. Bug Reports & Logs
 Keep the package’s `debug/` directory locally. Redact account details, screenshots and custom endpoints before sharing diagnostics.

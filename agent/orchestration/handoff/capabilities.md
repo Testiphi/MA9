@@ -6,7 +6,7 @@
 
 | 模块能力 | 入口与调用方式 | 当前范围与边界 |
 |---|---|---|
-| 精简基线入口与构包 | `agent/ma9_baseline_main.py`、`tools/build_baseline_package.py` | 12 项任务 / 49 选项 / 31 注册动作 / 20 Pipeline，输出 `dist/MA9-baseline`，无个人账号与本机路径绑定 |
+| 精简基线入口与构包 | `agent/ma9_baseline_main.py`、`tools/build_baseline_package.py` | 12 项任务 / 51 选项 / 31 注册动作 / 20 Pipeline，输出 `dist/MA9-baseline`，无个人账号与本机路径绑定 |
 | 个人车库扫描与读取 | `user_garage_mfa.py`、`user_garage_processing.py`、`garage_profile.py load_user_garage_scan(path)` | 全库滑动采样、帧识别、去重导出与读取；不含详情星级/油量认证 |
 | 擂台五图与对手布局解析 | `mea_map_layout.py parse_ma9_gauntlet_screen` / `extract_attack_snapshot` | 无状态 OCR 布局解析：支持资格赛/挑战页五图、对手成绩与槽位胜负状态 |
 | 擂台排阵与 BO5 对阵策略 | `mea_strategy.py MEAStrategyPlanner`（`plan_lineup`、`plan_bo5_matchup`、`plan_td_auto_first`） | 354 车目录 + 83 赛道 × 2 赛区 × 4 档；支持星级折算、帕累托/排序互斥排阵、BO5 Maximin 求解（提前胜/残局/跳台弃图）及 TouchDrive 自动优先门限；离线单测完备，待接实机执行 |

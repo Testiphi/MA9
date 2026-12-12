@@ -1801,6 +1801,7 @@ class _MPStop(Exception):
 
 # Static OCR nodes avoid cloning the 92k-entry package pipeline for every read.
 _MP_OCR_NODES = {
+    (686, 12, 106, 36): "MPReadEntryToken",
     (0, 0, 1280, 720): "MPReadFull",
     (450, 580, 810, 130): "MPReadDetail",
     (590, 0, 450, 65): "MPReadCurrency",
@@ -1997,7 +1998,7 @@ def run_mp_repeatable_loop(
         if len(rounds) == 1 and recognize is ocr_roi:
             # Model initialization and full-screen OCR are both synchronous. Split
             # them with a Stop checkpoint and retain this first sample for audit.
-            first = checked_ocr(context, frame, (590, 0, 450, 65))
+            first = checked_ocr(context, frame, (686, 12, 106, 36))
             event("entry_sample", **parse_top_bar_currencies(first, frame=frame))
             frame = checked_capture(context)
         if selected_league(frame) is None:
@@ -2052,8 +2053,18 @@ def run_mp_repeatable_loop(
                 if detail.touchdrive_on is not None and detail.fuel_cur is not None:
                     if not _tap(context, *MP_DETAIL_BACK_TAP_720P):
                         return "detail_back_failed"
-                    sleep(0.85)
-                    frame = checked_capture(context)
+                    for _ in range(10):
+                        sleep(0.35)
+                        frame = checked_capture(context)
+                        if selected_league(frame) is not None:
+                            break
+                        probe = checked_ocr(context, frame, full)
+                        if classify_common_popup(probe, frame=frame, allow_settlement=True):
+                            return "stopped_popup_guard"
+                        if read_mp_lobby_status(probe).on_intro_screen:
+                            break
+                    else:
+                        return "detail_back_timeout"
                     continue
                 frame, words, lobby = _navigate_home_to_classic_intro(context, words, **io)
                 if not lobby.on_intro_screen:
@@ -2192,7 +2203,7 @@ def run_mp_repeatable_loop(
 
     def detail_check(sel, key):
         # During the button's pulse even a readable PLAY can be dark. Observe
-        # again without clicking. Never retry a guard, identity or fuel conflict.
+        # again without clicking. Do not retry a guard, rating or fuel conflict.
         for index in range(4):
             frame = checked_capture(context)
             words = checked_ocr(context, frame, full)
@@ -2206,10 +2217,22 @@ def run_mp_repeatable_loop(
             evidence["strength"] = strength
             if strength["reason"] or strength != sel.get("strength"):
                 return strength["reason"] or "stars_changed", frame, words
-            if (failure != "unsafe_detail" or evidence["play_button_lit"]
-                    or evidence["blocked_reason"] or evidence["touchdrive_on"] is not True
-                    or (evidence["play_button_text"] or "").upper() not in _DETAIL_PLAY_TOKENS
-                    or not evidence["fuel_cur"] or index == 3):
+            # A scrolling nameplate can start halfway through the model.
+            # Require a fresh match, with no contradictory performance rating.
+            if failure in ("vehicle_changed", "vehicle_unverified") and index < 3:
+                event("identity_retry", stage=key, reason=failure)
+                sleep(0.4)
+                continue
+            # A pulsing button may temporarily lose both lime pixels and
+            # OCR. Only observe again on the same vehicle, never tap here.
+            label = (evidence["play_button_text"] or "").upper()
+            same_car = evidence["title_match"] or (
+                evidence["rating"] is not None and evidence["rating"] == sel["card"].get("rating")
+            )
+            if (failure != "unsafe_detail" or not same_car or evidence["blocked_reason"]
+                    or evidence["touchdrive_on"] is not True or (label and label not in _DETAIL_PLAY_TOKENS)
+                    or not evidence["fuel_cur"] or evidence["fuel_cur"] != sel["detail"]["fuel_cur"]
+                    or index == 3):
                 return failure, frame, words
             event("play_unlit", stage=key)
             sleep(0.20)
@@ -2413,7 +2436,22 @@ def run_mp_repeatable_loop(
             out["stop_reason"] = rounds[-1]["stop_reason"]
         event("finish", status=status, completed=stats.matches_completed)
         persist("summary", atomic_json, session / "summary.json", out)
-        log(f"任务结束 {status}，闭环 {stats.matches_completed}/{target}，{stats.format_summary_line()}")
+        label = {
+            "completed": "任务完成", "dry_run_ready": "选车预演就绪，未开赛",
+            "stopped_target_reached": "达标停止", "stopped": "已停止",
+            "unsafe_detail": "车辆详情不满足开赛条件", "vehicle_changed": "车型复核不一致",
+            "rating_changed": "性能分变化", "fuel_changed": "油量变化",
+            "stars_changed": "星级发生变化", "stars_unverified": "无法确认星级",
+            "entry_unconfirmed": "未能确认入赛，请检查游戏画面",
+            "stopped_popup_guard": "遇到需人工处理的弹窗", "settlement_timeout": "结算返回超时",
+            "result_unknown": "比赛结果未确认", "selection_failed:no_playable_car_found": "没有符合条件的车辆",
+        }.get(status, f"运行中止（{status}）")
+        if allow_start_race:
+            log(f"{label}，闭环 {stats.matches_completed}/{target}，{stats.format_summary_line()}")
+        elif status == "dry_run_ready":
+            log(label)
+        else:
+            log(f"预演未完成，未开赛。{label}")
         return out
 
     event("begin", target=target, live=allow_start_race)

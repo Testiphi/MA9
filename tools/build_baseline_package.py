@@ -80,14 +80,25 @@ AGENT_BIN_RE = re.compile(
 DEFENSE_OPTION = "对决防守车辆等级"
 
 MP_UNIVERSAL_OPTIONS: list[str] = [
-    "多人_运行模式",
-    "多人_运行局数",
-    "多人_达标停止",
-    "多人_选车方案",
-    "多人_赛道策略",
-    "多人_动态奖励",
-    "多人_高级设置",
+    "多人_运行模式", "多人_选车方案", "多人_星级限制", "多人_高级设置",
 ]
+
+# Preserve task names and case IDs for saved client configurations.
+TASK_DISPLAY = {
+    "多人_通用循环入口": ("多人", "经典多人"),
+    "多人运行时_状态只读诊断": ("多人", "查看段位与车辆"),
+    "多人运行时_赛道横幅识别": ("诊断", "识别赛道横幅"),
+    "多人运行时_数据自检": ("诊断", "检查运行环境"),
+    "对决_防守自动规划入口": ("擂台", "预览防守阵容"),
+    "对决_防守自动配置入口": ("擂台", "配置五车防守"),
+    "用户车库_自动扫描识别并导出": ("车库", "扫描并导出"),
+    "用户车库_处理保存扫描并导出": ("车库", "处理已有扫描"),
+    "用户车库_累计已导出车库": ("车库", "合并车库记录"),
+    "语言切换_入口": ("工具", "切换简体中文"),
+    "通用弹窗_入口": ("工具", "处理弹窗"),
+    "通用_账号被顶_立即重进": ("工具", "顶号后重进擂台"),
+}
+
 
 TASKS: list[tuple[str, str, bool, list[str] | None, str]] = [
     (
@@ -96,9 +107,8 @@ TASKS: list[tuple[str, str, bool, list[str] | None, str]] = [
         True,
         MP_UNIVERSAL_OPTIONS,
         (
-            "全 9 段位（青铜~传奇）通用多人循环：内置 261 图 TD 策略包、智能优先选车与满星倒序兜底、"
-            "达标自动停止（段位/评级分/里程碑/排名）、动态奖励无红币优先选卡、异常自愈重启、实时统计战报"
-            "与全程蓝币零消费硬守卫。"
+            "首次使用先预演，停在车辆详情页核对星级、燃油与 TouchDrive。"
+            "切到实机自动开赛后会使用燃油并影响评级。遇到消费或未确认结果会停止。"
         ),
     ),
     (
@@ -439,10 +449,11 @@ def _build_mp_universal_options() -> dict:
                 "首次使用可先选「仅选车预演」，自动进入选车页并停在车辆详情页验证选车与 TouchDrive，"
                 "确认无误后再切回「实机自动开赛」。全程开启蓝币零消费硬守卫。"
             ),
-            "default_case": "实机自动开赛",
+            "default_case": "仅选车预演",
             "cases": [
                 {
                     "name": "实机自动开赛",
+                    "option": ["多人_运行局数", "多人_达标停止", "多人_赛道策略", "多人_动态奖励"],
                     "pipeline_override": {"多人_配置_运行模式": {"attach": {"allow_start_race": True}}},
                 },
                 {
@@ -455,11 +466,12 @@ def _build_mp_universal_options() -> dict:
         "多人_运行局数": {
             "type": "select",
             "label": "运行局数",
-            "description": "本轮目标完成局数；选「持续挂机」会一直跑到手动停止或命中下方的达标停止条件。",
-            "default_case": "10 局（推荐）",
+            "description": "每局需完成结算并返回。开赛次数不超过所选上限，结果不明时停止。",
+            "default_case": "1 局（单局验证）",
             "cases": [
                 {
                     "name": "10 局（推荐）",
+                    "label": "10 局",
                     "pipeline_override": {"多人_配置_运行局数": {"attach": {"max_rounds": 10}}},
                 },
                 {
@@ -620,6 +632,37 @@ def _build_mp_universal_options() -> dict:
                 "多人_配置_目标排名": {"attach": {"stop_target_rank": "{stop_target_rank}"}}
             },
         },
+        "多人_星级限制": {
+            "type": "select",
+            "label": "车辆星级",
+            "description": "对推荐车和兜底车同时生效。跟随车单时默认至少 3 星，距满星最多差 1 星。选车时无法确认星级会换车。",
+            "default_case": "跟随车单",
+            "cases": [
+                {"name": "跟随车单"},
+                *[
+                    {"name": label, "pipeline_override": {
+                        "多人_配置_星级限制": {"attach": {"min_stars": floor, "max_missing_stars": gap}}
+                    }} for label, floor, gap in (
+                        ("只用满星", 3, 0), ("最多差 1 星", 3, 1),
+                        ("至少 4 星", 4, 5), ("至少 5 星", 5, 5),
+                    )
+                ],
+                {"name": "自定义", "option": ["多人_星级数值"]},
+            ],
+        },
+        "多人_星级数值": {
+            "type": "input",
+            "label": "自定义星级",
+            "description": "两个条件同时满足才会选入。允许缺星数设为 0 表示只用满星。",
+            "inputs": [
+                {"name": "min_stars", "label": "最低星级", "default": "3", "pipeline_type": "int",
+                 "verify": "^[1-6]$", "pattern_msg": "输入 1 至 6"},
+                {"name": "max_missing_stars", "label": "最多缺星", "default": "1", "pipeline_type": "int",
+                 "verify": "^[0-5]$", "pattern_msg": "输入 0 至 5"},
+            ],
+            "pipeline_override": {"多人_配置_星级限制": {"attach": {
+                "min_stars": "{min_stars}", "max_missing_stars": "{max_missing_stars}"}}},
+        },
         "多人_选车方案": {
             "type": "select",
             "label": "选车方案",
@@ -637,6 +680,7 @@ def _build_mp_universal_options() -> dict:
                 },
                 {
                     "name": "仅满星倒序",
+                    "label": "满星优先倒序",
                     "pipeline_override": {
                         "多人_配置_选车方案": {"attach": {"car_selection_mode": "full_star_reverse"}}
                     },
@@ -785,7 +829,7 @@ def _build_mp_universal_options() -> dict:
         "多人_高级设置": {
             "type": "switch",
             "label": "展开高级设置",
-            "description": "默认参数已针对长时无人值守稳定挂机调优；开启后可微调段位锁定、选车/局内辅助开关、异常自愈上限与跑图磁带。",
+            "description": "调整段位、选车范围、驾驶辅助、重试上限和本地记录。关闭后使用默认值。",
             "default_case": "No",
             "cases": [
                 {"name": "No", "label": "收起（使用推荐默认值）"},
@@ -899,9 +943,7 @@ def _build_mp_universal_options() -> dict:
             "type": "select",
             "label": "跑图磁带(v2)",
             "description": (
-                "采用 ma9-race-tape-v2 稀疏磁带格式（含赛道、车型/性能分/星级、跑法指纹、成绩用时与名次、"
-                "每 2% 进度分段氮气曲线及关键动作跳变事件，单局 gzip 仅 ~0.6~1 KB；不含账号/UID/隐私），"
-                "默认仅存本地 debug/race_tapes/mp_tapes.jsonl，绝不自动联网。"
+                "默认只保存在本机。记录车辆性能、星级、识别到的赛道、用时、进度和控制动作。"
             ),
             "default_case": "仅本地记录",
             "cases": [
@@ -1134,6 +1176,11 @@ def build_options() -> dict:
         )
     ]
     options[DEFENSE_OPTION] = {"type": "select", "cases": defense_cases}
+    modes = options["多人_运行模式"]
+    modes["cases"].sort(key=lambda case: case["name"] != modes["default_case"])
+    options["多人_运行局数"]["cases"].sort(
+        key=lambda case: case["pipeline_override"]["多人_配置_运行局数"]["attach"].get("max_rounds", 10000)
+    )
     return options
 
 
@@ -1144,10 +1191,20 @@ def write_interface(out: Path, options: dict) -> None:
             "interface_version": 2,
             "name": "MA9 成品基线包",
             "version": "v0.1.0-baseline",
-            "description": (
-                "剔除历史单次测试/补证/探索探针后的干净主包基线。包含多人循环、擂台五车弱防、"
-                "个人车库扫描导出与通用恢复工具；不含个人车库缓存、账号绑定或绝对路径钉位，可作为后续擂台开发的干净起点。"
-            ),
+            "title": "MA9 · 狂野飙车助手",
+            "description": "选择任务并调整右侧设置。经典多人默认仅预演，开赛前请核对运行模式和局数。",
+            "group": [{"name": name, "default_expand": name == "多人"}
+                      for name in ("多人", "擂台", "车库", "诊断", "工具")],
+            "preset": [
+                {"name": "常用任务", "task": [
+                    {"name": name, "enabled": checked,
+                     **({"option": {"多人_运行模式": "仅选车预演"}} if checked else {})}
+                    for name, entry, checked, _, _ in TASKS
+                ]},
+                {"name": "满星车预演", "task": [{"name": TASKS[0][0],
+                    "option": {"多人_运行模式": "仅选车预演", "多人_星级限制": "只用满星"}}]},
+                {"name": "多人自检", "task": [{"name": TASKS[3][0]}, {"name": TASKS[1][0]}]},
+            ],
             "controller": [{"name": "安卓端", "type": "Adb", "display_short_side": 720}],
             "resource": [{"name": "官服", "path": ["./resource"]}],
             "agent": {"child_exec": "./agent/ma9-agent/ma9-agent.exe", "child_args": []},
@@ -1155,6 +1212,8 @@ def write_interface(out: Path, options: dict) -> None:
                 {
                     "name": name,
                     "entry": entry,
+                    "label": TASK_DISPLAY[entry][1],
+                    "group": [TASK_DISPLAY[entry][0]],
                     "default_check": default,
                     **({"option": list(option)} if option else {}),
                     "description": description,
@@ -1251,6 +1310,17 @@ def assemble(out: Path, bundle: Path, work: Path) -> None:
     for name in ("config.json", "maa_option.json"):
         shutil.copy2(skel / "config" / name, out / "config" / name)
 
+    config_path = out / "config/config.json"
+    ui = read_json(config_path)
+    # This distribution has no MirrorChyan registration. Keep manual updates available.
+    ui["EnableCheckVersion"] = False
+    for key in ("UI.MainWindow.PositionX", "UI.MainWindow.PositionY"):
+        ui.pop(key, None)
+    for card in ui["UI.DashboardCardGrid.Layout.TaskQueueView"]:
+        col, width = {"task_list": (0, 3), "settings": (3, 5), "task_desc": (3, 5),
+                      "log": (8, 4), "live_view": (8, 4)}[card["Id"]]
+        card.update(Col=col, ColSpan=width, ExpandedColSpan=width)
+    write_json(config_path, ui)
     (out / "output").mkdir(parents=True, exist_ok=True)
     shutil.copytree(work / "dist/ma9-agent", out / "agent/ma9-agent")
 
