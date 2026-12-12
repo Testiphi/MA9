@@ -12,6 +12,6 @@
 | 擂台排阵与 BO5 对阵策略 | `mea_strategy.py MEAStrategyPlanner`（`plan_lineup`、`plan_bo5_matchup`、`plan_td_auto_first`） | 354 车目录 + 83 赛道 × 2 赛区 × 4 档；支持星级折算、帕累托/排序互斥排阵、BO5 Maximin 求解（提前胜/残局/跳台弃图）及 TouchDrive 自动优先门限；离线单测完备，待接实机执行 |
 | 当前赛区与五图只读 | `duel_home_zone.py read_stable_home_zone`、`duel_lineup_maps.py read_stable_lineup_maps` | 双帧稳定读取赛区与资格赛五图/展开槽 |
 | 擂台单槽进入与车辆扫描 | `duel_slot_entry.py`、`duel_slot_selection.py`、`duel_vehicle_runtime.py` | 资格赛防守弱防配置已验证；进攻/按策略五槽自动选车与同槽返回闭环开发中 |
-| 多人循环运行时 | `runtime_action.py`、`mp_runtime.py`、`mp_control.py`、`common_popups.py` | 九段位选车、详情星级检查、段位复核、受限恢复、停止与消费保护。界面版迟到奖励已实测，星级稳定修订版在第 2 局通行证购买弹窗处停止。历史完整任务最长 5 局，逐段位与十局验收未完成。 |
+| 多人循环运行时 | `runtime_action.py`、`mp_runtime.py`、`mp_control.py`、`common_popups.py` | 九段位选车、详情星级检查、段位复核、受限恢复、停止与消费保护。第三轮实测 5/5 闭环，含升段与延迟奖励。混合通行证页单独预演只点关闭。历史完整任务最长 5 局，逐段位与十局验收未完成。 |
 | 多人观测与策略 | `mp_stats.py`、`track_recognizer.py`、`td_race_adapter.py` | 分会话闭环、蓝币余额快照、动作事件与 v2 磁带。详见[验收记录](../../../docs/mp-reliability-20261212.md)。 |
 | 顶号恢复 | `account_conflict.py` | 识别异地登录提示并重进擂台 |

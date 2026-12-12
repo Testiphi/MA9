@@ -6,7 +6,7 @@ MA9 is an automation suite for the Chinese version of *Asphalt 9* (*Asphalt Lege
 
 Classic Multiplayer supports all nine leagues and ships with 178 Multiplayer and 83 Gauntlet TouchDrive v2 strategies. Features include car priorities, dynamic rewards, target stops and local session reports. Validation across all leagues, ten consecutive completed cycles and endurance testing remain open. See the [Multiplayer validation record](docs/mp-reliability-20261212.md).
 
-**December 12 validation**  The profile build completed the one- and three-race runs. After the star stability fix, the five-race run stopped at a season pass offer during the second settlement. One cycle was confirmed. Five consecutive cycles remain unverified on this build.
+**December 12 retest**  The current build completed five consecutive cycles with no intervention or recovery. Three races used track strategies and two used visual fallback. Fifteen balance checkpoints showed no observed decrease. See the [car planner and offline experiments](docs/mp-data-and-garage-20261212.md).
 
 ---
 
@@ -72,7 +72,7 @@ Keep the package’s `debug/` directory locally. Redact account details, screens
 ---
 
 ## Current Scope & Known Boundaries
-- The longest successful historical task completed five consecutive cycles. A ten-race run stopped during its final settlement. Historical evidence covers Bronze, Platinum and Emerald. Of 178 Multiplayer strategies, 53 have Chinese primary names and 67 have a Chinese name or alias. The files mark zero Multiplayer and 28 Gauntlet strategies as `verified_live`.
+- The longest successful historical task completed five consecutive cycles. A ten-race run stopped during its final settlement. Historical evidence covers Bronze, Platinum and Emerald. Of 178 Multiplayer strategies, 53 have Chinese primary names and 167 have a Chinese name or alias. The files mark zero Multiplayer and 28 Gauntlet strategies as `verified_live`.
 - **Special MP / Weekend Series**: Weekend 4-card hub layout is supported for navigating to Classic Series; automated rotation into Special/Weekend series will follow in a later release.
 - **Gauntlet (Duel)**: 5-car weak defense setup is ready for live use; full attack/daily Gauntlet automation is offline-verified and will be enabled for staged live testing after broader Multiplayer testing stabilizes.
 

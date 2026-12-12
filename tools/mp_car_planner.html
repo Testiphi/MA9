@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>MA9 · 多人选车顺序</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#162534;background:#f3f6f8;font:15px/1.6 "Segoe UI","Microsoft YaHei",sans-serif}
+main{max-width:1180px;margin:auto;padding:24px}header,nav,.bar,.item,.opts,footer{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+header{justify-content:space-between;background:#122639;color:white;padding:22px 28px;border-radius:16px}
+.brand{color:#8ef1d2;letter-spacing:3px;font-size:12px;font-weight:700}h1,h2,p{margin:0}h1{font-size:26px}h2{font-size:17px}
+button,input,select{font:inherit;border:1px solid #cbd8e1;border-radius:8px;background:white;color:#1c3548;padding:7px 13px;min-height:38px}
+button{cursor:pointer;font-weight:600}button:hover:not(:disabled){background:#e3f8f1;color:#10594b}button:focus-visible,input:focus-visible{outline:3px solid #69bfaf}
+button:disabled{opacity:.4;cursor:default}button.primary{background:#76eed1;border-color:#76eed1;color:#102f3e;padding:10px 23px}
+nav{margin:18px 0;gap:6px}nav button{flex:1}button[aria-pressed=true]{background:#183e5b;color:white;border-color:#183e5b}
+.grid{display:grid;grid-template-columns:1fr 1.1fr;gap:16px}section,.opts{padding:18px;background:#fff;border-radius:14px;border:1px solid #dfe7ee;min-width:0}
+.bar{justify-content:space-between;margin:0 0 12px}.bar small,small,footer{color:#54697a;font-size:13px}input[type=search]{flex:1;min-width:120px}
+input[type=checkbox]{min-height:auto;accent-color:#146357}label{display:flex;align-items:center;gap:6px}
+.list{height:400px;overflow:auto;padding-right:4px}.item{min-height:61px;padding:9px 2px;gap:7px;border-bottom:1px solid #e8edf0;flex-wrap:nowrap}
+.item b{font-size:14px;overflow-wrap:anywhere;flex:1}.item button{font-size:13px;padding:3px 10px;min-height:32px}
+.tag{display:inline-block;min-width:28px;text-align:center;background:#e7eef5;color:#264b67;border-radius:6px;padding:2px 5px;font-weight:700}
+.order .item:first-child .tag{background:#b8f8e7;color:#0e5847}.opts{margin-top:16px;gap:20px}footer{padding:12px 4px;justify-content:space-between}
+#status{font-weight:600;color:#116355}.muted{font-size:13px;color:#527087;margin:8px 0}
+@media(max-width:840px){main{padding:12px}.grid{grid-template-columns:1fr}.list{height:300px}nav button{flex:1 0 17%}.opts{gap:10px}}
+</style>
+<main>
+<header><div><div class="brand">MA9　/　CLASSIC MP</div><h1>多人选车顺序</h1></div><button class="primary" id="save">导出九段位车单 ↓</button></header>
+<nav id="leagues" aria-label="选择段位"></nav>
+<div class="grid"><section>
+<div class="bar"><h2>选择车辆</h2><small id="coverage"></small></div>
+<div class="bar"><input type="search" id="query" placeholder="搜索车名或品牌" aria-label="搜索车辆"><label><input type="checkbox" id="owned">只看扫描确认</label></div>
+<div id="cars" class="list"></div><p class="muted" id="note"></p></section>
+<section><div class="bar"><h2 id="heading"></h2><button id="reset">还原本段</button></div>
+<div class="bar"><input type="search" id="keyword" placeholder="添加自定义关键词，如 SC63" aria-label="车型关键词"><button id="add">置顶</button></div>
+<div class="list order" id="priority"></div>
+<p class="muted">仅对当前可见候选排序。无油、低星或未通过安全检查的车会跳过。</p></section></div>
+<div class="opts"><strong>全局条件</strong><label>最低星级<select id="minimum"></select></label><label>最多缺星<select id="gap"></select></label>
+<label><input id="quick" type="checkbox">同屏快选</label><label><input id="lower" type="checkbox">允许低段位兜底</label></div>
+<footer><p>保存到分发包的 <code>config/mp_car_selection_strategy.json</code>。先备份旧车单，再做仅选车预演。</p>
+<span id="status" role="status"></span></footer>
+</main>
+<script>
+"use strict";
+const boot=/*BOOT*/null;
+const el=id=>document.getElementById(id);
+const config=structuredClone(boot.base);
+const names=Object.keys(config.leagues);
+let league=names.includes("翡翠")?"翡翠":names[0];
+const norm=s=>s.normalize("NFKD").toUpperCase().replace(/[^A-Z0-9]/g,"");
+const say=s=>el("status").textContent=s;
+function make(tag,txt,cls){
+ const n=document.createElement(tag); n.textContent=txt; if(cls)n.className=cls; return n;
+}
+function btn(label,callback,hint,disabled=false){
+ const b=make("button",label); b.onclick=callback;b.disabled=disabled;b.title=hint;b.setAttribute("aria-label",hint);return b;
+}
+function pin(title){
+ title=title.trim();
+ if(!norm(title))return say("请填写英文车名或车型代码");
+ const list=config.leagues[league].filter(t=>norm(t)!==norm(title));
+ config.leagues[league]=[title,...list]; el("keyword").value="";draw();el("priority").scrollTop=0;
+ say(title+" 已置顶");
+}
+function move(i,j){
+ const list=config.leagues[league];
+ const [s]=list.splice(i,1);if(j!==null)list.splice(j,0,s);
+ draw();say(j===null?"已移除 "+s:"已移动到第 "+(j+1)+" 位");
+}
+function draw(){
+ el("leagues").replaceChildren(...names.map(l=>{
+  const b=btn(l,()=>{league=l;el("query").value="";draw();say("");el("priority").scrollTop=el("cars").scrollTop=0},l);
+  b.setAttribute("aria-pressed",String(l===league));return b;
+ }));
+ const all=boot.cars.filter(c=>c.league===league);
+ const matches=all.filter(c=>(!el("owned").checked||c.confirmed)&&norm(c.title).includes(norm(el("query").value)));
+ el("coverage").textContent=matches.length+" / "+all.length+" 辆";
+ el("cars").replaceChildren(...matches.map(c=>{
+  const line=make("div","","item");
+  line.append(make("span",c.grade,"tag"),make("b",c.title),make("small",c.confirmed?"已确认":""),btn("置顶",()=>pin(c.title),"置顶 "+c.title));
+  return line;
+ }));
+ if(!matches.length)el("cars").append(make("p","暂无匹配，试试其他关键词或取消筛选。","muted"));
+ el("heading").textContent=league+" · 优先顺序";
+ const list=config.leagues[league];
+ el("priority").replaceChildren(...list.map((s,i)=>{
+  const line=make("div","","item");line.append(make("span",String(i+1),"tag"),make("b",s),
+    btn("↑",()=>move(i,i-1),"上移 "+s,i===0),btn("↓",()=>move(i,i+1),"下移 "+s,i===list.length-1),
+    btn("移除",()=>move(i,null),"移除 "+s));
+  return line;
+ }));
+ if(!list.length)el("priority").append(make("p","本段使用满星优先倒序兜底。","muted"));
+}
+el("owned").checked=boot.hasScan;el("owned").disabled=!boot.hasScan;
+el("note").textContent=boot.hasScan?"只显示该次扫描确认的正项。未列出不代表未拥有，车库不证明当前油量和星级。":"当前是公开车型目录，未载入个人车库。";
+for(const [id,first,value] of [["minimum",1,config.min_stars],["gap",0,config.max_missing_stars]]){
+ for(let n=first;n<first+6;n++)el(id).append(new Option(n+" 星",n));el(id).value=value;
+}
+el("quick").checked=config.zero_swipe_fast_reuse;el("lower").checked=config.allow_lower_league_fallback;
+el("owned").onchange=el("query").oninput=draw;
+el("reset").onclick=()=>{config.leagues[league]=[...boot.base.leagues[league]];draw();say("已还原"+league+"段位")};
+el("add").onclick=()=>pin(el("keyword").value);
+el("keyword").onkeydown=e=>{if(e.key==="Enter"&&!e.isComposing)pin(e.target.value)};
+el("save").onclick=()=>{
+ config.min_stars=Number(el("minimum").value);config.max_missing_stars=Number(el("gap").value);
+ config.zero_swipe_fast_reuse=el("quick").checked;config.allow_lower_league_fallback=el("lower").checked;
+ const link=document.createElement("a");link.download="mp_car_selection_strategy.json";
+ const url=URL.createObjectURL(new Blob([JSON.stringify(config,null,2)],{type:"application/json"}));link.href=url;link.click();
+ setTimeout(()=>URL.revokeObjectURL(url),1000);say("已生成车单，需放入 config 文件夹");
+};
+draw();
+</script></html>
