@@ -303,6 +303,7 @@ def generate_pareto_schemes(
     owned_set: Iterable[str],
     max_schemes_limit: int = 20,
     no_car_priority: int = 99,
+    *, check_cancelled: Callable[[], None] | None = None,
 ) -> list[dict[str, Any]]:
     n = len(map_candidates)
     if n == 0:
@@ -346,6 +347,8 @@ def generate_pareto_schemes(
 
     def backtrack(idx: int) -> None:
         nonlocal pareto_front
+        if check_cancelled is not None:
+            check_cancelled()
         if idx == n:
             for existing in pareto_front:
                 if dominates(existing["vector"], cur_vector):
@@ -398,6 +401,7 @@ def generate_ranked_schemes(
     no_car_priority: int = 99,
     *,
     allow_partial_timed: bool = False,
+    check_cancelled: Callable[[], None] | None = None,
 ) -> list[dict[str, Any]]:
     n = len(map_candidates)
     if not n or limit <= 0:
@@ -476,6 +480,8 @@ def generate_ranked_schemes(
             frontier.append(nxt)
 
         for choices in options:
+            if check_cancelled is not None:
+                check_cancelled()
             if not choices:
                 continue
             for mask in range(full - 1, -1, -1):
@@ -817,6 +823,7 @@ def generate_matchup_schemes(
     oc_map: Mapping[str, bool] | None = None,
     diagnostics_override: list[dict[str, Any]] | None = None,
     decimals: int = 2,
+    check_cancelled: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """Exact port of MEA's BO5 田忌赛马 (Maximin safety-margin) solver."""
     n = len(map_candidates)
@@ -1064,7 +1071,8 @@ def generate_matchup_schemes(
         active_slots = [i for i in range(n) if not played_flags[i] and not manual_discards[i]]
         sub_cands = [effective_candidates[i] for i in active_slots]
         raw_schemes = (
-            generate_pareto_schemes(sub_cands, available_owned, limit, no_car_priority)
+            generate_pareto_schemes(sub_cands, available_owned, limit, no_car_priority,
+                                    check_cancelled=check_cancelled)
             if active_slots
             else [{"assignment": [], "vector": []}]
         )
@@ -1130,7 +1138,8 @@ def generate_matchup_schemes(
         sub_cands = [effective_candidates[i] for i in active_slots]
         raw_schemes = (
             generate_ranked_schemes(
-                sub_cands, available_owned, limit, no_car_priority, allow_partial_timed=True
+                sub_cands, available_owned, limit, no_car_priority, allow_partial_timed=True,
+                check_cancelled=check_cancelled
             )
             if active_slots
             else [{"assignment": [], "vector": []}]
@@ -1305,6 +1314,8 @@ def generate_matchup_schemes(
         current: list[dict[str, Any] | None] = [None] * k
 
         def dfs(idx: int) -> None:
+            if check_cancelled is not None:
+                check_cancelled()
             if idx == k:
                 collector.append(evaluate_selection(current.copy()))
                 return
@@ -1810,6 +1821,7 @@ class MEAStrategyPlanner:
         min_theory_nitro: float = DEFAULT_TD_MIN_THEORY_NITRO,
         min_theory_handling: float = DEFAULT_TD_MIN_THEORY_HANDLING,
         limit: int = 5,
+        check_cancelled: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         """TouchDrive-safe hybrid Gauntlet planner with empirical vehicle gates.
 
@@ -1833,6 +1845,8 @@ class MEAStrategyPlanner:
         slot_sources: list[dict[str, str]] = []
 
         for pair in tracks:
+            if check_cancelled is not None:
+                check_cancelled()
             t_obj = self.tracks_by_pair.get(pair) if pair else None
             track_meta.append({"big": pair[0], "small": pair[1], "track_data": t_obj} if pair else None)
             if t_obj is None:
@@ -1948,6 +1962,7 @@ class MEAStrategyPlanner:
                 round_used_cars=self.normalize_owned_nicknames(round_used_cars or ()),
                 slot_used_cars=[self.resolve_to_nickname(c) for c in (slot_used_cars or ())],
                 tracks=track_meta,
+                check_cancelled=check_cancelled,
             )
             plans = []
             for sch in raw["schemes"]:
@@ -1988,7 +2003,8 @@ class MEAStrategyPlanner:
                 "requires_live_vehicle_and_fuel_verification": True,
             }
 
-        raw_schemes = generate_pareto_schemes(candidates, owned_nicks, max_schemes_limit=limit)
+        raw_schemes = generate_pareto_schemes(candidates, owned_nicks, max_schemes_limit=limit,
+                                              check_cancelled=check_cancelled)
         plans = []
         for sch in raw_schemes:
             slots = [

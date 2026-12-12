@@ -13,8 +13,8 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "agent"))
 
+from attack_replay import AttackReplay
 from ma9_agent.gauntlet_daily_fsm import (
-    GAUNTLET_COORDS_720P,
     GauntletActionKind,
     GauntletDailyMode,
     GauntletDailyPolicy,
@@ -23,8 +23,6 @@ from ma9_agent.gauntlet_daily_fsm import (
     run_gauntlet_daily_loop,
 )
 from ma9_agent.gauntlet_runtime_hooks import (
-    ATTACK_SELECT_BTN_X_720P,
-    ATTACK_SLOT_CLICK_X_720P,
     AttackLineupHookState,
     TDRaceHookState,
     make_attack_lineup_hook,
@@ -143,13 +141,13 @@ class GauntletRuntimeHooksTest(unittest.TestCase):
 
     def test_stop_after_expand_prevents_select_and_scan(self):
         obs = observe_gauntlet_screen(_challenge_5map_ocr(ready=False), strategy_data=self.strategy_data)
-        ctrl = _FakeController()
-        ctx = SimpleNamespace(tasker=SimpleNamespace(controller=ctrl, stopping=False))
+        ctx = ctrl = AttackReplay(self.vehicle_catalog, slot=2)
         state = AttackLineupHookState()
         hook = make_attack_lineup_hook(
             planner=self.planner, vehicle_catalog=self.vehicle_catalog, owned_ids=self.all_owned_ids,
-            sleep=lambda _: setattr(ctx.tasker, "stopping", True), state=state,
-            scan_fn=lambda *a, **kw: self.fail("unexpected scan"))
+            **ctx.options(), state=state,
+        )
+        ctrl.hook = lambda event: setattr(ctx.tasker, "stopping", True) if event == "click" else None
         self.assertFalse(hook(ctx, obs, None))
         self.assertEqual(state.failed_reason, "stopped")
         self.assertEqual(len(ctrl.clicks), 1)
@@ -157,16 +155,9 @@ class GauntletRuntimeHooksTest(unittest.TestCase):
         self.assertEqual(len(ctrl.clicks), 1)
 
     def test_attack_lineup_hook_plans_and_assigns_5_mutually_exclusive_cars(self) -> None:
-        ctrl = _FakeController()
-        ctx = SimpleNamespace(tasker=SimpleNamespace(controller=ctrl, stopping=False))
+        ctx = ctrl = AttackReplay(self.vehicle_catalog, slot=1)
         obs = observe_gauntlet_screen(_challenge_5map_ocr(ready=False), strategy_data=self.strategy_data)
         self.assertEqual(obs.screen, GauntletScreenState.ATTACK_SQUAD)
-
-        scan_calls: list[dict] = []
-
-        def fake_scan(_ctx, v_class, _catalog, *, target_id, choose, max_pages):
-            scan_calls.append({"class": v_class, "target_id": target_id, "choose": choose, "max_pages": max_pages})
-            return {"status": "assigned", "vehicle_id": target_id}
 
         state = AttackLineupHookState()
         hook = make_attack_lineup_hook(
@@ -174,8 +165,7 @@ class GauntletRuntimeHooksTest(unittest.TestCase):
             vehicle_catalog=self.vehicle_catalog,
             owned_ids=self.all_owned_ids,
             strategy_catalog=self.strategy_catalog,
-            scan_fn=fake_scan,
-            sleep=lambda _s: None,
+            **ctx.options(),
             state=state,
         )
         ok = hook(ctx, obs, None)  # type: ignore[arg-type]
@@ -183,13 +173,18 @@ class GauntletRuntimeHooksTest(unittest.TestCase):
         self.assertEqual(len(state.assigned_slots), 5)
         assigned_vids = [item["vehicle_id"] for item in state.assigned_slots]
         self.assertEqual(len(set(assigned_vids)), 5)  # strictly mutually exclusive
-        self.assertTrue(all(call["choose"] is True for call in scan_calls))
-        # Verify expand + select clicks were issued for slots 1..5
-        self.assertEqual(len(ctrl.clicks), 10)
-        self.assertEqual(ctrl.clicks[0][0], ATTACK_SLOT_CLICK_X_720P[0])
-        self.assertEqual(ctrl.clicks[1][0], ATTACK_SELECT_BTN_X_720P[0])
+        self.assertEqual(len(ctrl.scans), 5)
+        self.assertTrue(all(c["choose"] and c["verify_list_detail_rating"] for c in ctrl.scans))
+        self.assertEqual(len(ctrl.clicks), 9)  # slot 1 is already expanded
+        self.assertEqual(ctrl.unexpected, [])
+        for slot, row in enumerate(state.slot_reports, 1):
+            self.assertEqual(row["before"]["expanded_slot"], slot)
+            self.assertEqual(row["after"]["expanded_slot"], slot)
+            self.assertEqual(row["after"]["vehicle_id"], assigned_vids[slot-1])
+            self.assertEqual(row["after"]["button_label"], "更换车辆")
+            self.assertEqual(row["after"]["consecutive"], 2)
 
-    def test_attack_lineup_hook_empty_garage_respects_fallback_flag(self) -> None:
+    def test_attack_empty_garage_cannot_bypass_verification_with_legacy_flag(self):
         ctrl = _FakeController()
         ctx = SimpleNamespace(tasker=SimpleNamespace(controller=ctrl, stopping=False))
         obs = observe_gauntlet_screen(_challenge_5map_ocr(ready=False), strategy_data=self.strategy_data)
@@ -216,13 +211,12 @@ class GauntletRuntimeHooksTest(unittest.TestCase):
             sleep=lambda _s: None,
             state=state_fb,
         )
-        self.assertTrue(hook_fb(ctx, obs, None))  # type: ignore[arg-type]
-        self.assertTrue(state_fb.used_auto_select_fallback)
-        self.assertEqual(ctrl.clicks, [GAUNTLET_COORDS_720P["qual_auto_select"]])
+        self.assertFalse(hook_fb(ctx, obs, None))  # type: ignore[arg-type]
+        self.assertFalse(state_fb.used_auto_select_fallback)
+        self.assertEqual(ctrl.clicks, [])
 
     def test_full_bo5_loop_wires_lineup_and_v2_race_hooks_with_control_score(self) -> None:
-        ctrl = _FakeController()
-        ctx = SimpleNamespace(tasker=SimpleNamespace(controller=ctrl, stopping=False))
+        ctx = ctrl = AttackReplay(self.vehicle_catalog, slot=1)
 
         race_invocations: list[dict] = []
 
@@ -250,8 +244,7 @@ class GauntletRuntimeHooksTest(unittest.TestCase):
             vehicle_catalog=self.vehicle_catalog,
             owned_ids=self.all_owned_ids,
             strategy_catalog=self.strategy_catalog,
-            scan_fn=lambda *_a, **kw: {"status": "assigned", "vehicle_id": kw["target_id"]},
-            sleep=lambda _s: None,
+            **ctx.options(),
         )
         race_state = TDRaceHookState()
         race_hook = make_td_race_runner_hook(

@@ -4,8 +4,7 @@ Connects the three execution boundaries of the Gauntlet daily state machine:
   1. ``make_defense_setup_hook`` -> ``duel_defense_setup.run_defense_setup``
      (live-verified 5-car weak defense setup, never starts a race on its own).
   2. ``make_attack_lineup_hook`` -> ``MEAStrategyPlanner.plan_td_auto_first`` +
-     5-slot sequential assignment via ``duel_vehicle_runtime.scan`` (with
-     optional opt-in ``自动选车`` fallback when no personal garage is present).
+     guarded challenge slot assignment and independent same-slot readback.
   3. ``make_td_race_runner_hook`` -> ``td_race_adapter.run_td_strategy_race``
      bound to MA9's 83-track Strategy v2 catalog (``gauntlet_strategies_v2.json``),
      tracking BO5 race index and respecting ``control_score_idle`` after 3 wins.
@@ -23,16 +22,16 @@ import time
 from typing import Any, Callable, Iterable, Mapping
 
 from .duel_defense_setup import run_defense_setup
-from .duel_lineup_slot import observe_lineup_slot
-from .duel_vehicle_runtime import scan as scan_duel_vehicles
+from .duel_attack_lineup import AttackSlotRunner, LineupBlocked
+from .duel_vehicle_runtime import CLASS_X, scan as scan_duel_vehicles
 from .garage_profile import load_profile, owned_vehicle_ids
 from .gauntlet_daily_fsm import (
-    GAUNTLET_COORDS_720P,
+    GauntletScreenState,
     GauntletActionKind,
     GauntletObservation,
     GauntletStepDecision,
 )
-from .mp_control import cancellable_sleep, click, stopping
+from .mp_control import stopping
 from .mea_strategy import MEAStrategyPlanner
 from .race_strategy_schema import DEFAULT_ALLOWED_LIVE_STATUSES, RaceStrategyCatalog
 from .selection_runtime import frame_of, ocr_roi
@@ -40,7 +39,7 @@ from .td_hud_reader import TDHudReader, resolve_progress_template_path
 from .td_race_adapter import TDRaceRunSummary, run_td_strategy_race
 
 
-# Canonical 1280x720 attack-slot strip coordinates (calibrated to 114px slot pitch)
+# Legacy geometry references only. Actions use the observed cell and button.
 ATTACK_SLOT_CLICK_X_720P: tuple[int, ...] = (120, 846, 960, 1074, 1188)
 ATTACK_SLOT_CLICK_Y_720P = 394
 ATTACK_SELECT_BTN_X_720P: tuple[int, ...] = (600, 712, 827, 941, 1056)
@@ -92,9 +91,14 @@ class AttackLineupHookState:
     assigned_slots: list[dict[str, Any]] = field(default_factory=list)
     failed_reason: str | None = None
     used_auto_select_fallback: bool = False
+    slot_reports: list[dict[str, Any]] = field(default_factory=list)
+    guard: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
+            "slot_reports": list(self.slot_reports),
+            "guard": self.guard,
+            "starts_race": False,
             "assigned_count": len(self.assigned_slots),
             "assigned_slots": list(self.assigned_slots),
             "failed_reason": self.failed_reason,
@@ -104,7 +108,8 @@ class AttackLineupHookState:
 
 def preview_attack_lineup(obs: GauntletObservation, *, planner: MEAStrategyPlanner,
                           vehicle_catalog: list[dict[str, Any]], owned_ids: Iterable[str],
-                          zone_default: str = "五区", td_live_scores=None) -> dict[str, Any]:
+                          zone_default: str = "五区", td_live_scores=None,
+                          check_cancelled: Callable[[], None] | None = None) -> dict[str, Any]:
     """Plan without a controller. Validate all pending targets before any slot is opened."""
     snap = obs.attack_snapshot or {}
     tracks = snap.get("tracks") or []
@@ -119,23 +124,36 @@ def preview_attack_lineup(obs: GauntletObservation, *, planner: MEAStrategyPlann
     if not all(isinstance(t, (tuple, list)) and len(t) == 2 and all(t) for t in tracks):
         return fail("unresolved_track")
     outcomes = snap.get("slot_outcomes") or ["pending"] * 5
-    if len(outcomes) != 5:
+    if len(outcomes) != 5 or any(o not in ("win", "loss", "pending") for o in outcomes):
         return fail("invalid_slot_outcomes")
+    if "pending" not in outcomes or outcomes.count("win") >= 3:
+        return fail("no_pending_slots")
+    reserved = set(snap.get("round_used_cars") or ())
+    slot_used = snap.get("slot_used_cars") or [None] * 5
+    if len(slot_used) != 5:
+        return fail("invalid_used_slots")
+    reserved.update(car for car in slot_used if car)
     if not owned:
         return fail("no_owned_garage_profile")
     plan = planner.plan_td_auto_first(
-        list(tracks), obs.selected_zone or zone_default, owned,
+        [tuple(t) for t in tracks], obs.selected_zone or zone_default, owned - reserved,
         opponent_times=snap.get("opponent_times"), slot_outcomes=snap.get("slot_outcomes"),
+        round_used_cars=reserved, slot_used_cars=slot_used, check_cancelled=check_cancelled,
         td_live_scores=td_live_scores, limit=3,
     )
     result["plan"] = plan
     if not plan.get("plans"):
         return fail("no_feasible_attack_plan")
     slots = plan["plans"][0].get("slots") or []
-    if [s.get("slot") for s in slots] != [1, 2, 3, 4, 5]:
+    if (any(type(s.get("slot")) is not int for s in slots)
+            or [s.get("slot") for s in slots] != [1, 2, 3, 4, 5]):
         return fail("invalid_slot_order")
     classes = {r["id"]: r.get("class") for r in vehicle_catalog if r.get("id")}
-    targets, seen = [], set()
+    if len(classes) != len(vehicle_catalog):
+        return fail("ambiguous_catalog")
+    reserved.update(s["vehicle_id"] for s in slots
+                    if s.get("outcome") in ("win", "loss") and s.get("vehicle_id"))
+    targets, seen = [], set(reserved)
     for entry, track, observed in zip(slots, tracks, outcomes):
         n = entry["slot"]
         if entry.get("track") != {"big": track[0], "small": track[1]}:
@@ -146,7 +164,7 @@ def preview_attack_lineup(obs: GauntletObservation, *, planner: MEAStrategyPlann
         if outcome in ("win", "loss"):
             continue
         vid = entry.get("vehicle_id")
-        if outcome != "pending" or not vid or vid not in owned or not classes.get(vid):
+        if outcome != "pending" or not vid or vid not in owned or classes.get(vid) not in CLASS_X:
             return fail(f"slot_{n}_unavailable_vehicle")
         if vid in seen:
             return fail(f"slot_{n}_duplicate_vehicle")
@@ -166,14 +184,23 @@ def make_attack_lineup_hook(
     zone_default: str = "五区",
     max_pages: int = 25,
     allow_auto_select_fallback: bool = False,
-    verify_slot_geometry: bool = False,
+    verify_slot_geometry: bool = True,
+    evidence_dir: Path | None = None,
     scan_fn: Callable[..., dict[str, Any]] = scan_duel_vehicles,
     capture_fn: Callable[[Any], Any] = frame_of,
     ocr_fn: Callable[[Any, Any, tuple[int, int, int, int]], list[dict[str, Any]]] = ocr_roi,
     sleep: Callable[[float], None] = time.sleep,
     state: AttackLineupHookState | None = None,
 ) -> Callable[[Any, GauntletObservation, GauntletStepDecision], bool]:
-    """Build an ``attack_lineup_hook`` fusing MEA TD-first planning & Duel vehicle assignment."""
+    """Bind the verified challenge path. Legacy switches cannot bypass proof.
+
+    A game-generated lineup cannot be credited as five verified assignments.
+    Missing plans therefore stop before input even if an older caller requested
+    automatic selection. Geometry is mandatory for all callers.
+    """
+    del allow_auto_select_fallback, verify_slot_geometry
+    if type(max_pages) is not int or not 1 <= max_pages <= 50:
+        raise ValueError("max_pages must be 1..50")
     hook_state = state if state is not None else AttackLineupHookState()
     owned_set = set(owned_ids)
     td_live_scores = (
@@ -189,111 +216,52 @@ def make_attack_lineup_hook(
         hook_state.used_auto_select_fallback = False
 
         hook_state.last_plan = None
-        wait = cancellable_sleep(context, sleep)
+        hook_state.guard = None
+        runner = AttackSlotRunner(
+            context, catalog=vehicle_catalog, owned=owned_set, scan_fn=scan_fn,
+            capture_fn=capture_fn, ocr_fn=ocr_fn, sleep=sleep, max_pages=max_pages,
+            evidence_dir=evidence_dir)
+        hook_state.slot_reports = runner.trace
+        try:
+            runner.check()
+            if obs.screen is not GauntletScreenState.ATTACK_SQUAD or obs.popup is not None:
+                runner.block("not_attack_squad")
+            if obs.tickets_cur is not None and obs.tickets_cur <= 0:
+                runner.block("no_tickets")
+            # The solver can visit thousands of branches. Poll the native
+            # tasker at most once per 40 ms while it is computing.
+            next_poll = 0.0
+            def check_planning():
+                nonlocal next_poll
+                now = time.monotonic()
+                if now >= next_poll:
+                    runner.check()
+                    next_poll = now + .04
 
-        def stopped():
+            preview = preview_attack_lineup(obs, planner=planner, vehicle_catalog=vehicle_catalog,
+                                            owned_ids=owned_set, zone_default=zone_default,
+                                            td_live_scores=td_live_scores, check_cancelled=check_planning)
+            hook_state.last_plan = preview["plan"]
+            runner.check()
+            if preview["failed_reason"]:
+                runner.block(preview["failed_reason"])
+            for target in preview["targets"]:
+                runner.check()
+                runner.assign(target)
+                runner.check()
+                hook_state.assigned_slots.append({
+                    "slot": target["slot"], "vehicle_id": target["vehicle_id"],
+                    "vehicle_class": target["vehicle_class"], "track": target["track"],
+                    "status": runner.trace[-1]["status"],
+                })
+            return True
+        except Exception as exc:
+            reason = str(exc) if isinstance(exc, LineupBlocked) else f"lineup_error:{type(exc).__name__}"
             if stopping(context):
-                hook_state.failed_reason = "stopped"
-                return True
-            return False
-
-        if stopped():
-            return False
-        preview = preview_attack_lineup(obs, planner=planner, vehicle_catalog=vehicle_catalog,
-                                        owned_ids=owned_set, zone_default=zone_default,
-                                        td_live_scores=td_live_scores)
-        hook_state.last_plan = preview["plan"]
-        if stopped():
-            return False
-        reason = preview["failed_reason"]
-        if reason:
-            if allow_auto_select_fallback and reason in {
-                "missing_five_track_snapshot", "no_owned_garage_profile", "no_feasible_attack_plan"
-            }:
-                ok = click(context, *GAUNTLET_COORDS_720P["qual_auto_select"])
-                wait(0.8)
-                hook_state.used_auto_select_fallback = ok
-                if not ok:
-                    hook_state.failed_reason = "auto_select_click_failed"
-                return not stopped() and ok
+                reason = "stopped"
             hook_state.failed_reason = reason
+            hook_state.guard = runner.evidence(reason)
             return False
-
-        for slot_entry in preview["targets"]:
-            if stopped():
-                return False
-            slot_no = slot_entry["slot"]
-            vid = slot_entry["vehicle_id"]
-            v_class = slot_entry["vehicle_class"]
-
-            # 1. Expand target slot column (slot 1..5)
-            idx0 = slot_no - 1
-            if not click(context, ATTACK_SLOT_CLICK_X_720P[idx0], ATTACK_SLOT_CLICK_Y_720P):
-                hook_state.failed_reason = f"slot_{slot_no}_expand_click_failed"
-                return False
-            wait(0.45)
-            if stopped():
-                return False
-
-            # 2. Optional calibrated slot geometry check (duel_lineup_slot)
-            select_xy = (ATTACK_SELECT_BTN_X_720P[idx0], ATTACK_SELECT_BTN_Y_720P)
-            if verify_slot_geometry:
-                frame = capture_fn(context)
-                if stopped():
-                    return False
-                title_ocr = ocr_fn(context, frame, (62, 86, 110, 52))
-                if stopped():
-                    return False
-                slot_obs = observe_lineup_slot(frame, ocr=title_ocr)
-                if (
-                    slot_obs.get("slot_verified") is not True
-                    or slot_obs.get("expanded_slot") != slot_no
-                    or slot_obs.get("page_title") != "挑战"
-                ):
-                    hook_state.failed_reason = f"slot_{slot_no}_geometry_not_verified"
-                    return False
-                btn_box = (slot_obs.get("evidence") or {}).get("button", {}).get("box")
-                if isinstance(btn_box, (list, tuple)) and len(btn_box) >= 4:
-                    select_xy = (
-                        int(round(btn_box[0] + btn_box[2] / 2.0)),
-                        int(round(btn_box[1] + btn_box[3] / 2.0)),
-                    )
-
-            # 3. Click the slot's green "选择车辆" button to enter Duel vehicle selection
-            if not click(context, *select_xy):
-                hook_state.failed_reason = f"slot_{slot_no}_enter_garage_click_failed"
-                return False
-            wait(0.8)
-            if stopped():
-                return False
-
-            # 4. Run MA9's bounded Duel vehicle locator with choose=True
-            scan_res = scan_fn(
-                context,
-                v_class,
-                vehicle_catalog,
-                target_id=vid,
-                choose=True,
-                max_pages=int(max_pages),
-            )
-            if stopped():
-                return False
-            if scan_res.get("status") != "assigned":
-                hook_state.failed_reason = f"slot_{slot_no}_assign_failed:{scan_res.get('status')}"
-                return False
-
-            hook_state.assigned_slots.append({
-                "slot": slot_no,
-                "vehicle_id": vid,
-                "vehicle_class": v_class,
-                "track": slot_entry.get("track"),
-                "status": "assigned",
-            })
-            wait(0.6)
-            if stopped():
-                return False
-
-        return True
 
     return _hook
 
@@ -437,6 +405,7 @@ def build_default_gauntlet_hooks(
             zone_default=zone_default,
             allow_auto_select_fallback=allow_auto_select_fallback,
             state=attack_state,
+            evidence_dir=root / "debug" / "gauntlet-guards",
         ),
         "race_runner_hook": make_td_race_runner_hook(
             root=root,

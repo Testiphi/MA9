@@ -1,4 +1,4 @@
-"""Thin single-slot adapter for the Duel defence test route.
+"""Shared single-slot checks, defaulting to the Duel defence test route.
 
 This module wires three existing pieces together for exactly one already-open
 lineup slot:
@@ -16,9 +16,8 @@ Scope limits (deliberately small - no plugin/state-machine framework):
 
 * the caller has already opened the required qualifying lineup page; there is
   no home-screen navigation, no five-slot loop and no map-name recognition;
-* only the defence test page (``资格赛``) is accepted.  The attack sibling title
-  ``挑战`` is refused as ``unsupported_environment`` so an existing attack slot-1
-  sample can never be treated as a successful defence entry;
+* defence accepts only ``资格赛``. The attack caller explicitly binds its own
+  guarded observation and scanner for ``挑战``; a sample never switches modes;
 * the default mode only locates the target's detail (``choose=False``); it never
   clicks the select button, never claims an assignment and never starts a race
   (``starts_race`` is always ``False``);
@@ -65,12 +64,10 @@ __all__ = [
     "STATUS_ASSIGNMENT_UNVERIFIED",
 ]
 
-#: The only lineup title this adapter is allowed to act in (defence test route).
+#: The only lineup title accepted by the default defence route.
 DEFENSE_PAGE_TITLE = "资格赛"
-#: The attack sibling lineup title; seen on a lineup page this version must
-#: refuse rather than reuse an attack slot-1 sample.  Both values must stay in
-#: step with the observer's ``LINEUP_TITLES`` (a test locks them together).
-UNSUPPORTED_PAGE_TITLE = "挑战"
+ATTACK_PAGE_TITLE = "挑战"
+UNSUPPORTED_PAGE_TITLE = ATTACK_PAGE_TITLE  # compatibility for defence callers
 
 #: Internal helper outcome when two consecutive samples agreed.
 STABLE = "stable"
@@ -127,12 +124,12 @@ class SlotSelectionRequest:
     max_pages: int = 25
 
 
-def _confirmed(report: dict[str, Any]) -> bool:
-    """True only for a defence lineup frame verified by geometry *and* title."""
+def _confirmed(report: dict[str, Any], page_title: str) -> bool:
+    """Require geometry and the caller's explicit page title together."""
     return (report.get("slot_verified") is True
             and report.get("title_guard_passed") is True
             and report.get("verification_basis") == BASIS_GEOMETRY_AND_TITLE
-            and report.get("page_title") == DEFENSE_PAGE_TITLE)
+            and report.get("page_title") == page_title)
 
 
 def _signature(report: dict[str, Any]) -> tuple[Any, ...] | None:
@@ -146,7 +143,8 @@ def _signature(report: dict[str, Any]) -> tuple[Any, ...] | None:
     if not isinstance(box, (list, tuple)) or len(box) < 4:
         return None
     return (report.get("page_title"), report.get("expanded_slot"),
-            panel.get("left"), panel.get("right"), tuple(box[:4]))
+            panel.get("left"), panel.get("right"), tuple(box[:4]),
+            evidence.get("button_label"), evidence.get("vehicle_id"))
 
 
 def _slot_evidence(report: dict[str, Any], samples: int) -> dict[str, Any]:
@@ -159,16 +157,19 @@ def _slot_evidence(report: dict[str, Any], samples: int) -> dict[str, Any]:
         "title_guard_passed": report.get("title_guard_passed"),
         "panel": evidence.get("panel"),
         "button": evidence.get("button"),
+        **{k: evidence[k] for k in ("cells", "button_label", "vehicle_id") if k in evidence},
         "consecutive": MIN_SAMPLES_FOR_STABLE,
         "samples": samples,
     }
 
 
 def observe_stable_lineup_slot(context: Any, *, attempts: int = MAX_SAMPLES,
-                               interval: float = SAMPLE_INTERVAL) -> dict[str, Any]:
+                               interval: float = SAMPLE_INTERVAL,
+                               page_title: str = DEFENSE_PAGE_TITLE,
+                               sample_fn=None, wait_fn=None) -> dict[str, Any]:
     """Observe the open lineup page until two consecutive frames agree.
 
-    Each sample independently calls the public :func:`frame_of` and then
+    By default each sample independently calls the public :func:`frame_of` and then
     :func:`ocr_roi` on that same frame with ``LINEUP_TITLE_ROI``, and hands the
     result to the real :func:`observe_lineup_slot`.  The expected slot is never
     passed to the observer, and no title is fabricated.
@@ -176,14 +177,16 @@ def observe_stable_lineup_slot(context: Any, *, attempts: int = MAX_SAMPLES,
     A slot is returned only when two consecutive samples are identical in
     ``page_title``, ``expanded_slot``, panel left/right and button box **and**
     every sample is ``slot_verified`` with ``title_guard_passed`` on a
-    ``geometry_and_title`` basis for the defence title.  Anything invalid or
-    changing resets the run; a ``geometry_only`` frame never qualifies.  A
-    verified ``挑战`` frame returns ``unsupported_environment`` immediately.
+    ``geometry_and_title`` basis for the requested title. A verified sibling
+    page is refused. The attack sampler additionally checks the button label
+    and vehicle identity. Safety and stop exceptions must propagate immediately.
 
     Returns a small dict: ``status`` (``stable``/``lineup_unstable``/
     ``unsupported_environment``), ``slot``, ``page_title``, image-free
     ``evidence`` (only for ``stable``), ``samples`` and ``reason``.
     """
+    if page_title not in (DEFENSE_PAGE_TITLE, ATTACK_PAGE_TITLE):
+        raise ValueError("unknown lineup title")
     previous: tuple[Any, ...] | None = None
     streak = 0
     samples = 0
@@ -191,19 +194,25 @@ def observe_stable_lineup_slot(context: Any, *, attempts: int = MAX_SAMPLES,
     for index in range(attempts):
         samples += 1
         try:
-            frame = frame_of(context)
-            rows = ocr_roi(context, frame, LINEUP_TITLE_ROI)
-            report = observe_lineup_slot(frame, ocr=rows)
+            if sample_fn is None:
+                frame = frame_of(context)
+                rows = ocr_roi(context, frame, LINEUP_TITLE_ROI)
+                report = observe_lineup_slot(frame, ocr=rows)
+            else:
+                report = sample_fn()
         except Exception as error:  # a failed read is only an invalid sample
+            if sample_fn is not None:
+                raise
             previous, streak = None, 0
             last_reason = f"sample_error:{type(error).__name__}"
         else:
             if (report.get("slot_verified") is True
-                    and report.get("page_title") == UNSUPPORTED_PAGE_TITLE):
+                    and report.get("page_title") != page_title):
                 return {"status": STATUS_UNSUPPORTED, "slot": None,
-                        "page_title": UNSUPPORTED_PAGE_TITLE, "evidence": None,
-                        "samples": samples, "reason": "attack_page_title"}
-            signature = _signature(report) if _confirmed(report) else None
+                        "page_title": report.get("page_title"), "evidence": None,
+                        "samples": samples, "reason": ("attack_page_title" if page_title == DEFENSE_PAGE_TITLE
+                                                       else "defense_page_title")}
+            signature = _signature(report) if _confirmed(report, page_title) else None
             if signature is None:
                 previous, streak = None, 0
                 last_reason = report.get("reason") or "not_confirmed"
@@ -217,7 +226,7 @@ def observe_stable_lineup_slot(context: Any, *, attempts: int = MAX_SAMPLES,
             else:
                 previous, streak = signature, 1
         if index + 1 < attempts:
-            time.sleep(interval)
+            (wait_fn or time.sleep)(interval)
     return {"status": STATUS_LINEUP_UNSTABLE, "slot": None, "page_title": None,
             "evidence": None, "samples": samples, "reason": last_reason}
 
@@ -313,10 +322,12 @@ def _finalize(report: dict[str, Any], status: str, reason: str, *,
 
 def select_vehicle_for_slot(context: Any, request: SlotSelectionRequest,
                             enter_selection: Any, *, catalog: list[dict[str, Any]],
-                            confirmed_owned_ids: Iterable[str]) -> dict[str, Any]:
-    """Run the single-slot defence flow and return a traceable report.
+                            confirmed_owned_ids: Iterable[str], observe_fn=None,
+                            scan_fn=None) -> dict[str, Any]:
+    """Run a single-slot selection and return a traceable report.
 
-    Order of operations, all on the already-open qualifying lineup page:
+    Default to the qualifier. The attack adapter binds both observations and
+    its guarded scanner for the already-open challenge page.
 
     1. validate ``request`` against ``catalog`` and ``confirmed_owned_ids``
        (``ValueError`` before any capture, entry or scan);
@@ -360,7 +371,7 @@ def select_vehicle_for_slot(context: Any, request: SlotSelectionRequest,
         "scan_report": None,
     }
 
-    before = observe_stable_lineup_slot(context)
+    before = observe_fn(False) if observe_fn else observe_stable_lineup_slot(context)
     report["before"] = before["evidence"]
     if before["status"] == STATUS_UNSUPPORTED:
         return _finalize(report, STATUS_UNSUPPORTED, before["reason"])
@@ -385,7 +396,7 @@ def select_vehicle_for_slot(context: Any, request: SlotSelectionRequest,
     # possibility is reported from here on, never hidden.
     report["selection_attempted"] = request.choose
     try:
-        scan_report = scan(context, request.vehicle_class, catalog,
+        scan_report = (scan_fn or scan)(context, request.vehicle_class, catalog,
                            target_id=request.target_id, choose=request.choose,
                            max_pages=request.max_pages,
                            expected_performance=request.expected_performance,
@@ -409,7 +420,7 @@ def select_vehicle_for_slot(context: Any, request: SlotSelectionRequest,
                   else "assignment_not_confirmed")
         return _finalize(report, STATUS_ASSIGNMENT_UNVERIFIED, reason)
 
-    after = observe_stable_lineup_slot(context)
+    after = observe_fn(True) if observe_fn else observe_stable_lineup_slot(context)
     report["after"] = after["evidence"]
     if after["status"] != STABLE:
         return _finalize(report, STATUS_ASSIGNMENT_UNVERIFIED,

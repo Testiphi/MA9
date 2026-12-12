@@ -2,18 +2,19 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import time
-from typing import Any
+from typing import Any, Callable
 
 import cv2
 import numpy as np
 from maa.pipeline import JRecognitionType, JTemplateMatch
 
 from .duel_lineup_slot import observe_lineup_slot
-from .duel_vehicle_screen import (_current_rating, read_clipped_candidate,
+from .duel_vehicle_screen import (_current_rating, is_duel_card_assigned_purple, read_clipped_candidate,
                                   read_visible_cards, rolling_identity)
 from .mp_control import stopping, wait_or_stop
-from .selection_runtime import _click, _frame, _ocr
+from .selection_runtime import _click, frame_of, ocr_roi
 from .vehicle_screen import match_vehicle
 
 
@@ -52,6 +53,34 @@ LINEUP_IDENTITY_BAND = (200, 258)
 #: track name) ends at least 461 px left of the panel edge on every measured
 #: slot, and the neighbouring collapsed cells start 19-30 px right of it.
 LINEUP_IDENTITY_SPAN = 340
+
+
+@dataclass(frozen=True)
+class GuardedDuelScan:
+    """Route every attack scan sample through the same popup and Stop gates."""
+
+    source: Any
+    capture: Callable[[], np.ndarray]
+    recognize: Callable[[np.ndarray, tuple[int, int, int, int]], list[dict]]
+
+    @property
+    def tasker(self):
+        return self.source.tasker
+
+    def run_recognition_direct(self, *args):
+        if stopping(self):
+            raise RuntimeError("stopped")
+        return self.source.run_recognition_direct(*args)
+
+
+def _frame(context):
+    return context.capture() if isinstance(context, GuardedDuelScan) else frame_of(context)
+
+
+def _ocr(context, frame, roi):
+    if isinstance(context, GuardedDuelScan):
+        return context.recognize(frame, roi)
+    return ocr_roi(context, frame, roi)
 
 
 def _selection_title(context: Any, frame: np.ndarray) -> bool:
@@ -619,7 +648,13 @@ def _select_button_ready(context: Any, frame: np.ndarray) -> bool:
             frame)
     except Exception:
         return False
-    return bool(detail and detail.hit and _active_select_button(frame))
+    if not (detail and detail.hit and _active_select_button(frame)):
+        return False
+    if isinstance(context, GuardedDuelScan):
+        labels = {row["text"].strip() for row in _ocr(context, frame, SELECT_BUTTON_ROI)
+                  if row.get("confidence", 0) >= .90}
+        return labels == {"选择"}
+    return True
 
 
 def _identity_evidence(evidence: list[dict[str, Any]], words: list[dict[str, Any]]) -> bool:
@@ -746,6 +781,24 @@ def _finish_target(context: Any, card: dict[str, Any], page: int,
                    verify_list_detail_rating: bool = True) -> dict[str, Any]:
     if card.get("prefix_of_longer_title") or card.get("inventory_only"):
         return _result("target_temporarily_unreadable", page, vehicles)
+    guarded = isinstance(context, GuardedDuelScan)
+    if guarded:
+        # OCR can take longer than the animation. Never use its old click
+        # coordinate without finding the same complete card on a fresh frame.
+        fresh = _frame(context)
+        if not _selection_title(context, fresh):
+            return _result("selection_lost", page, vehicles)
+        cards, _ = _visible(context, fresh, catalog)
+        current, _ = _target_read(cards, target_id)
+        if (current is None or not _target_debts_disjoint(
+                current, getattr(cards, "identity_observations", []), target_id)
+                or not _same_target_card(card, current)
+                or current.get("performance") != card.get("performance")
+                or not current.get("performance")):
+            return _result("card_changed", page, vehicles)
+        if is_duel_card_assigned_purple(fresh, *current["card"][:2]):
+            return _result("occupied_elsewhere", page, vehicles)
+        card = current
     if stopping(context) or not _click(context, *card["target"]):
         return _result("card_click_failed", page, vehicles)
     detail = _detail(context, target_id, catalog)
@@ -777,7 +830,7 @@ def _finish_target(context: Any, card: dict[str, Any], page: int,
         if expected_stars is not None and detail["stars_lit"] != expected_stars:
             result["status"] = "stars_mismatch"
             return result
-        if choose and verify_list_detail_rating and expected_performance is not None:
+        if choose and verify_list_detail_rating and (expected_performance is not None or guarded):
             for field in ("stars_lit", "star_slots"):
                 if card.get(field) is not None and card[field] != detail.get(field):
                     result["status"] = "stars_mismatch"
@@ -790,6 +843,17 @@ def _finish_target(context: Any, card: dict[str, Any], page: int,
     if not detail["select_available"]:
         result["status"] = "select_unavailable"
         return result
+    if guarded:
+        # Require independent live detail and button observations before input.
+        fresh = _detail(context, target_id, catalog)
+        if (not detail.get("performance") or fresh["status"] != "detail_verified"
+                or fresh.get("occupied_elsewhere") is not False
+                or fresh.get("select_available") is not True
+                or any(fresh.get(k) != detail.get(k) for k in ("performance", "stars_lit", "star_slots"))
+                or any(d["detail_vehicle"].get("confidence", 0) < .95 for d in (fresh, detail))):
+            result["status"] = "detail_changed"
+            return result
+        result["detail_rechecked"] = True
     if stopping(context) or not _click(context, 1139, 658):
         result["status"] = "select_click_failed"
         return result
@@ -833,7 +897,7 @@ def _try_target(context: Any, card: dict[str, Any], page: int,
             expected_stars=expected_stars,
             verify_list_detail_rating=verify_list_detail_rating)
         last["target_attempts"] = attempt + 1
-        if terminal_on_failure:
+        if terminal_on_failure or isinstance(context, GuardedDuelScan):
             return last
         if last["status"] not in RETRYABLE_TARGET_STATUSES:
             return last
