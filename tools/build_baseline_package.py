@@ -203,16 +203,12 @@ REMOVED_TEST_TASKS = [
     "个人策略：仅选车验证（离线，未实机）",
 ]
 
+# The six generated league loops and their 3/20-race dispatcher belong
+# only to assets/interface.json. Loading them into every GUI task makes
+# direct OCR pay the cost of a 92k-node graph on each invocation.
 VERBATIM_PIPELINES = (
     "mp_universal.json",
     "race_screens.json",
-    "multiplayer_loop.json",
-    "multiplayer_loop_3_白金.json",
-    "multiplayer_loop_3_黄金.json",
-    "multiplayer_loop_3_白银.json",
-    "multiplayer_loop_20_白金.json",
-    "multiplayer_loop_20_黄金.json",
-    "multiplayer_loop_20_白银.json",
     "multiplayer_navigation.json",
     "reverse_fallback.json",
     "vehicle_controls.json",
