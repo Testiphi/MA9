@@ -711,6 +711,84 @@ def pick_dynamic_reward_card(
 PASS_UNLOCK_CHECK = "season_pass_unlock_needs_verification"
 DAILY_AD_CHECK = "daily_offer_needs_verified_x"
 
+_REFILL_HEADERS = {"补充油量", "加满油", "加速加油", "立即加油", "补充门票",
+                   "REFILLFUEL", "FASTFORWARD", "REFILLTICKETS", "REFILLTICKET"}
+
+
+def _refill_cross(frame):
+    """Find one white X on a pink square. Never substitute a static coordinate."""
+    if (frame is None or frame.shape != (720, 1280, 3) or not is_modal_top_bar_dimmed(frame)
+            or is_forbidden_purchase_visual(frame) or mp_navigation_blocked(frame)):
+        return None
+    patch = frame[95:300, 900:1240]
+    mask = cv2.inRange(patch, (35, 0, 185), (155, 75, 255))
+    _, _, stats, _ = cv2.connectedComponentsWithStats(mask)
+    points = []
+    for x, y, w, h, area in stats[1:]:
+        if not (32 <= w <= 60 and 32 <= h <= 60 and abs(w-h) <= 4 and area >= w*h*.62):
+            continue
+        square = cv2.resize(patch[y:y+h, x:x+w], (32, 32))
+        white = square.min(axis=2) > 180
+        yy, xx = np.where(white)
+        if not (70 <= len(xx) <= 245 and np.trace(white) >= 15 and np.trace(white[:, ::-1]) >= 15
+                and np.mean(np.minimum(abs(xx-yy), abs(xx+yy-31)) <= 3) > .94):
+            continue
+        points.append((int(900+x+w//2), int(95+y+h//2)))
+    if len(points) == 1 and 995 <= points[0][0] <= 1195 and 140 <= points[0][1] <= 235:
+        return points[0]
+    return None
+
+
+def _refill_proof(frame, words):
+    headers = []
+    for word in words:
+        text = _norm_text(word.get("text", "")).replace(" ", "")
+        if re.search(r"确认|确定|取消|是否|购买|支付|充值|点券|消耗|花费|使用蓝币|价格|元|￥|¥|\$|€|£|"
+                     r"CONFIRM|CANCEL|BUY|PAY|SPEND|PURCHASE|VOUCHER|CNY|USD", text):
+            return None
+        if text in _REFILL_HEADERS and _in_roi(word, REFILL_MODAL_ROIS_720P["header"]):
+            if word.get("confidence", 0) < .90:
+                return None
+            headers.append(text)
+    point = _refill_cross(frame) if len(headers) == 1 else None
+    return (headers[0], point) if point else None
+
+
+def close_verified_refill(context, frame, words, *, capture_fn, ocr_fn, sleep):
+    """Only dismiss a verified refill selector. No refill, ad, cancel or purchase input."""
+    proof = _refill_proof(frame, words)
+    if not proof or stopping(context):
+        return "refill_unverified"
+    sleep(.2)
+    if stopping(context):
+        return "tasker_stopping"
+    second = capture_fn(context)
+    if stopping(context):
+        return "tasker_stopping"
+    read = ocr_fn(context, second, (0, 0, 1280, 720))
+    det = classify_common_popup(read, frame=second, allow_settlement=True)
+    if (stopping(context) or not det or det.kind != CommonPopupKind.REFILL_MODAL
+            or _refill_proof(second, read) != proof):
+        return "refill_changed"
+    fresh = capture_fn(context)
+    x, y = proof[1]
+    if (stopping(context) or _refill_cross(fresh) != (x, y)
+            or cv2.absdiff(fresh[115:590, 200:1210], second[115:590, 200:1210]).mean() > 2
+            or cv2.absdiff(fresh[y-30:y+30, x-30:x+30], second[y-30:y+30, x-30:x+30]).mean() > 1):
+        return "refill_changed"
+    if stopping(context) or not click(context, x, y):
+        return "refill_close_failed"
+    sleep(.8)
+    if stopping(context):
+        return "tasker_stopping"
+    after = capture_fn(context)
+    if stopping(context) or _refill_cross(after) or mp_navigation_blocked(after):
+        return "refill_close_unconfirmed"
+    observed = ocr_fn(context, after, (0, 0, 1280, 720))
+    if stopping(context) or classify_common_popup(observed, frame=after, allow_settlement=True):
+        return "refill_close_unconfirmed"
+    return None
+
 
 def _daily_ad_layout(frame):
     """Only the observed full-size yellow campaign, never a payment sheet."""
@@ -1024,7 +1102,7 @@ def classify_common_popup(
         header_u = _norm_text(title_txt or _join_roi_text(reliable, REFILL_MODAL_ROIS_720P["header"]))
         is_refill_header = any(
             k in header_u
-            for k in ("REFILL", "FAST FORWARD", "补充门票", "补充油量", "加满油", "加速加油")
+            for k in ("REFILL", "FAST FORWARD", "补充门票", "补充油量", "加满油", "加速加油", "立即加油")
         )
         if not is_refill_header:
             has_modal_or_price_cue = bool(
@@ -1084,7 +1162,7 @@ def classify_common_popup(
     # 3. REFILL_MODAL (Fast Forward / Refill Tickets / Refill Fuel)
     if any(
         k in merged
-        for k in ("FAST FORWARD", "REFILL TICKET", "REFILL FUEL", "补充门票", "补充油量", "加速加油", "立即加油")
+        for k in ("FAST FORWARD", "REFILL TICKET", "REFILL FUEL", "补充门票", "补充油量", "加速加油", "立即加油", "加满油")
     ):
         r_left = _join_roi_text(reliable, REFILL_MODAL_ROIS_720P["ticket_left_btn"])
         r_right = _join_roi_text(reliable, REFILL_MODAL_ROIS_720P["ticket_right_btn"])
@@ -1118,17 +1196,13 @@ def classify_common_popup(
                 currency_verdict=verdict,
                 observed_text=observed_tuple,
             )
-        dismiss_pt = close_x_pt or (
-            POPUP_COORDS_720P["fast_forward_close_x"]
-            if ("FAST FORWARD" in merged or "加速加油" in merged)
-            else POPUP_COORDS_720P["refill_close_x"]
-        )
+        proof = _refill_proof(frame, raw_words) if bgr else None
         return PopupDetection(
             kind=CommonPopupKind.REFILL_MODAL,
             category=PopupCategory.CURRENCY_SAFETY,
             action=PopupActionKind.CLICK_CLOSE_X,
             reason=verdict.reason,
-            target=dismiss_pt,
+            target=proof[1] if proof else None,
             currency_verdict=verdict,
             observed_text=observed_tuple,
         )
@@ -1716,7 +1790,16 @@ def dismiss_common_popups(
             handled += 1
             continue
 
-        if stop_on_spend and det.kind in (CommonPopupKind.FORBIDDEN_PURCHASE, CommonPopupKind.REFILL_MODAL):
+        if det.kind == CommonPopupKind.REFILL_MODAL and (stop_on_spend or det.action == PopupActionKind.CLICK_CLOSE_X):
+            if any(d.get("refill_close") for d in detections[:-1]):
+                return PopupDismissOutcome(handled, True, det.kind.value, "refill_repeated", detections)
+            reason = close_verified_refill(context, frame, words, capture_fn=capture_fn, ocr_fn=ocr_fn, sleep=sleep)
+            detections[-1]["refill_close"] = reason or "verified_x_only"
+            if reason:
+                return PopupDismissOutcome(handled, True, det.kind.value, reason, detections)
+            handled += 1
+            continue
+        if stop_on_spend and det.kind == CommonPopupKind.FORBIDDEN_PURCHASE:
             event_log("CGD", 1, "blocked", kind=det.kind.value)
             return PopupDismissOutcome(handled, True, det.kind.value, "spend_guard", detections)
 

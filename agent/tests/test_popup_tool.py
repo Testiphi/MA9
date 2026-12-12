@@ -11,7 +11,64 @@ from ma9_agent import common_popups as popups
 from test_mp_runtime import ROOT, _FakeContext, _FakeController
 
 
+def refill_fixture(label="补充油量", x=1020):
+    data = (ROOT / "assets/resource/image/navigation/loop/server_close.png").read_bytes()
+    cross = cv2.imdecode(np.frombuffer(data, np.uint8), 1)
+    frame = np.zeros((720, 1280, 3), np.uint8)
+    frame[163:163+cross.shape[0], x:x+cross.shape[1]] = cross
+    words = [dict(text=label, confidence=.99, box=[510, 155, 240, 42]),
+             dict(text="观看广告", confidence=.99, box=[670, 470, 190, 53])]
+    return frame, words
+
+
 class PopupToolTest(unittest.TestCase):
+    def test_refill_only_observed_cross_not_a_button_or_fallback(self):
+        for label in ("补充油量", "加速加油", "补充门票", "REFILL FUEL", "FAST FORWARD"):
+            with self.subTest(label=label):
+                page, words = refill_fixture(label, x=1120)
+                ctrl = _FakeController()
+                ctx = _FakeContext(ctrl)
+                ctx.run_recognition = lambda k, _: SimpleNamespace(hit=k == "通用弹窗_已到主页")
+                report = run_popup_tool(ctx, capture_fn=lambda _: np.zeros_like(page) if ctrl.actions else page,
+                                        ocr_fn=lambda *_: [] if ctrl.actions else words, sleep=lambda _: None)
+                self.assertTrue(report["success"], report)
+                self.assertEqual(ctrl.actions, [("click", 1139, 183)])
+
+    def test_refill_close_stays_fail_closed(self):
+        for mode in ("missing", "solid", "double", "weak", "move", "stop", "stuck", "price",
+                     "支付", "确定", "消耗蓝币", "点券", "购买", "异地登录", "取消", "header"):
+            with self.subTest(mode=mode):
+                page, words = refill_fixture()
+                ctrl = _FakeController()
+                ctx = _FakeContext(ctrl)
+                if mode == "missing":
+                    page[:] = 0
+                elif mode == "solid":
+                    page[163:204, 1020:1059] = (85, 0, 255)
+                elif mode == "double":
+                    page += refill_fixture(x=1120)[0]
+                elif mode == "weak":
+                    words[0]["confidence"] = .6
+                elif mode == "header":
+                    words[0]["box"][1] = 470
+                elif mode not in ("move", "stop", "stuck", "price"):
+                    words.append(dict(text=mode, confidence=.99))
+                frames = iter([page, page, refill_fixture(x=1120)[0] if mode == "move" else page, page])
+                reads = []
+                def read(*_):
+                    reads.append(1)
+                    if len(reads) > 1:
+                        if mode == "stop":
+                            ctx.tasker.stopping = True
+                        if mode == "price":
+                            return words + [dict(text="￥6", confidence=.1)]
+                    return words
+                outcome = popups.dismiss_common_popups(
+                    ctx, stop_on_spend=True, max_rounds=1, capture_fn=lambda _: next(frames),
+                    ocr_fn=read, sleep=lambda _: None)
+                self.assertEqual(outcome.handled_count, 0)
+                self.assertEqual(ctrl.actions, [("click", 1039, 183)] if mode == "stuck" else [])
+
     def test_daily_offer_only_verified_cross_and_no_fallback(self):
         data = (ROOT / "captures/每日超能礼包广告.png").read_bytes()
         frame = cv2.imdecode(np.frombuffer(data, np.uint8), 1)

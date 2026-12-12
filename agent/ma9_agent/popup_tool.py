@@ -85,8 +85,10 @@ def run_popup_tool(context, *, capture_fn=frame_of, ocr_fn=ocr_roi, sleep=time.s
             retries += 1
         elif det:
             if det.kind in (Kind.CONCURRENT_LOGIN, Kind.DISCONNECTED_RESULT, Kind.IN_RACE_PAUSE_MENU,
-                            Kind.SETTLEMENT_CONTINUE, Kind.REFILL_MODAL):
+                            Kind.SETTLEMENT_CONTINUE):
                 return finish(det.kind.value)
+            if det.kind == Kind.REFILL_MODAL and det.kind.value in history:
+                return finish("refill_repeated")
             if det.action == PopupActionKind.ABORT_SAFE and det.reason not in (PASS_UNLOCK_CHECK, DAILY_AD_CHECK):
                 return finish("spend_guard")
             out = dismiss_common_popups(context, max_rounds=1, stop_on_spend=True, allow_settlement=True,

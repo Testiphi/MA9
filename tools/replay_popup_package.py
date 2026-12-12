@@ -33,10 +33,27 @@ CASES = {
     "多人游戏_赛道加载_神山垭口_坠落": ("race_in_progress", None),
     "多人游戏_赛道加载_沙漠高速_沙漠狂奔": ("race_in_progress", None),
     "多人游戏_结算_奖励": ("settlement_continue", None),
+    "synthetic_refill": ("home", (1039, 183)),
+    "synthetic_refill_confirm": ("popup_changed_or_blocked", None),
+    "synthetic_refill_missing_x": ("popup_changed_or_blocked", None),
 }
 
 
 def load(name):
+    if name.startswith("synthetic_refill"):
+        # No device capture is available for these dialogs. Use real X artwork
+        # but keep the mocked layout separate from the historical samples.
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        frame[155:570, 220:1059] = (62, 34, 16)
+        for text, pos in [("REFILL FUEL", (490, 196)), ("WATCH AD", (335, 512)),
+                          ("CONFIRM" if name.endswith("_confirm") else "25", (700, 512))]:
+            cv2.putText(frame, text, pos, cv2.FONT_HERSHEY_SIMPLEX, 1.4,
+                        (255, 255, 255), 3, cv2.LINE_AA)
+        if not name.endswith("_missing_x"):
+            data = (ROOT / "assets/resource/image/navigation/loop/server_close.png").read_bytes()
+            cross = cv2.imdecode(np.frombuffer(data, np.uint8), 1)
+            frame[163:163+cross.shape[0], 1020:1020+cross.shape[1]] = cross
+        return frame
     data = (ROOT / "captures" / (name + ".png")).read_bytes()
     frame = cv2.imdecode(np.frombuffer(data, np.uint8), 1)
     if frame is None or frame.shape != (720, 1280, 3):
