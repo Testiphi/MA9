@@ -438,14 +438,15 @@ def _build_mp_universal_options() -> dict:
                 "首次使用可先选「仅选车预演」，自动进入选车页并停在车辆详情页验证选车与 TouchDrive，"
                 "确认无误后再切回「实机自动开赛」。全程开启蓝币零消费硬守卫。"
             ),
-            "default_case": "实机自动开赛（推荐）",
+            "default_case": "实机自动开赛",
             "cases": [
                 {
-                    "name": "实机自动开赛（推荐）",
+                    "name": "实机自动开赛",
                     "pipeline_override": {"多人_配置_运行模式": {"attach": {"allow_start_race": True}}},
                 },
                 {
-                    "name": "仅选车预演（停详情页，不开赛）",
+                    "name": "仅选车预演",
+                    "description": "自动选车并确认 TouchDrive，停在车辆详情页，不点击开始比赛。",
                     "pipeline_override": {"多人_配置_运行模式": {"attach": {"allow_start_race": False}}},
                 },
             ],
@@ -461,7 +462,7 @@ def _build_mp_universal_options() -> dict:
                     "pipeline_override": {"多人_配置_运行局数": {"attach": {"max_rounds": 10}}},
                 },
                 {
-                    "name": "持续挂机（999 局，直到手动停止或达标）",
+                    "name": "持续挂机（999 局）",
                     "pipeline_override": {"多人_配置_运行局数": {"attach": {"max_rounds": 999}}},
                 },
                 {
@@ -513,39 +514,39 @@ def _build_mp_universal_options() -> dict:
             "type": "select",
             "label": "达标自动停止",
             "description": "每局返回经典系列赛首页时自动检测段位、评级分、系列赛里程碑分与排行榜排名；满足即安全停止。",
-            "default_case": "不自动停止（仅按局数）",
+            "default_case": "仅按局数",
             "cases": [
                 {
-                    "name": "不自动停止（仅按局数）",
+                    "name": "仅按局数",
                     "pipeline_override": {"多人_配置_达标停止": {"attach": {"stop_rule": "none"}}},
                 },
                 {
-                    "name": "达到目标段位停止",
+                    "name": "目标段位",
                     "option": ["多人_目标段位"],
                     "pipeline_override": {"多人_配置_达标停止": {"attach": {"stop_rule": "target_league"}}},
                 },
                 {
-                    "name": "达到目标评级分停止",
+                    "name": "目标评级分",
                     "option": ["多人_目标评级分"],
                     "pipeline_override": {"多人_配置_达标停止": {"attach": {"stop_rule": "target_rating"}}},
                 },
                 {
-                    "name": "达到目标里程碑分停止",
+                    "name": "目标里程碑分",
                     "option": ["多人_目标里程碑"],
                     "pipeline_override": {"多人_配置_达标停止": {"attach": {"stop_rule": "target_milestone"}}},
                 },
                 {
-                    "name": "达到目标排行榜排名停止（名次≤目标）",
+                    "name": "目标排名(≤)",
                     "option": ["多人_目标排名"],
                     "pipeline_override": {"多人_配置_达标停止": {"attach": {"stop_rule": "target_rank"}}},
                 },
                 {
-                    "name": "段位或排名任一达标即停",
+                    "name": "段位或排名",
                     "option": ["多人_目标段位", "多人_目标排名"],
                     "pipeline_override": {"多人_配置_达标停止": {"attach": {"stop_rule": "league_or_rank"}}},
                 },
                 {
-                    "name": "段位且排名同时达标才停",
+                    "name": "段位且排名",
                     "option": ["多人_目标段位", "多人_目标排名"],
                     "pipeline_override": {"多人_配置_达标停止": {"attach": {"stop_rule": "league_and_rank"}}},
                 },
@@ -625,22 +626,22 @@ def _build_mp_universal_options() -> dict:
                 "默认按内置 9 段位优先车单选车（可在 config/mp_car_selection_strategy.json 自定义），"
                 "优先车无油时自动按满星从高到低兜底，严禁误点升星/解锁/蓝币补油。"
             ),
-            "default_case": "智能优先选车（9 段位优先单 + 满星倒序兜底）",
+            "default_case": "智能优先选车",
             "cases": [
                 {
-                    "name": "智能优先选车（9 段位优先单 + 满星倒序兜底）",
+                    "name": "智能优先选车",
                     "pipeline_override": {
                         "多人_配置_选车方案": {"attach": {"car_selection_mode": "smart_priority"}}
                     },
                 },
                 {
-                    "name": "仅满星倒序兜底（从高到低选有油满星车）",
+                    "name": "仅满星倒序",
                     "pipeline_override": {
                         "多人_配置_选车方案": {"attach": {"car_selection_mode": "full_star_reverse"}}
                     },
                 },
                 {
-                    "name": "自定义优先车辆（手动输入，逗号分隔）",
+                    "name": "自定义优先车",
                     "option": ["多人_自定义车单"],
                     "pipeline_override": {
                         "多人_配置_选车方案": {"attach": {"car_selection_mode": "custom_inline"}}
@@ -672,10 +673,10 @@ def _build_mp_universal_options() -> dict:
             "type": "select",
             "label": "赛道跑法策略",
             "description": "开赛前自动识别 22 城中英文赛道横幅并加载 TouchDrive Strategy v2；未命中策略时自动走视觉智能氮气兜底。",
-            "default_case": "全量 261 图策略 + 视觉兜底（推荐）",
+            "default_case": "261 图全量策略",
             "cases": [
                 {
-                    "name": "全量 261 图策略 + 视觉兜底（推荐）",
+                    "name": "261 图全量策略",
                     "pipeline_override": {
                         "多人_配置_赛道策略": {
                             "attach": {
@@ -687,7 +688,7 @@ def _build_mp_universal_options() -> dict:
                     },
                 },
                 {
-                    "name": "仅实机认证策略（严格模式，其余走视觉兜底）",
+                    "name": "仅实机认证策略",
                     "pipeline_override": {
                         "多人_配置_赛道策略": {
                             "attach": {
@@ -699,7 +700,7 @@ def _build_mp_universal_options() -> dict:
                     },
                 },
                 {
-                    "name": "纯视觉智能氮气兜底（不使用路线包）",
+                    "name": "纯视觉氮气兜底",
                     "pipeline_override": {
                         "多人_配置_赛道策略": {
                             "attach": {"use_track_strategy": False}
@@ -711,29 +712,59 @@ def _build_mp_universal_options() -> dict:
         "多人_动态奖励": {
             "type": "select",
             "label": "动态奖励选卡",
-            "description": "里程碑弹出「动态奖励 / 从这组奖励中选一个」时的自动选卡规则；默认优先避开已满星转红币的图纸。",
-            "default_case": "优先最左无红币卡（推荐）",
+            "description": (
+                "里程碑弹出「动态奖励 / 从这组奖励中选一个」时的自动选卡规则；无需提前扫描里程碑，"
+                "弹窗出现时实时识别红币交易价格标识与卡牌英文车名，默认优先避开已满星转红币的图纸。"
+            ),
+            "default_case": "避红币最左卡",
             "cases": [
                 {
-                    "name": "优先最左无红币卡（推荐）",
+                    "name": "避红币最左卡",
                     "pipeline_override": {
                         "多人_配置_动态奖励": {"attach": {"dynamic_reward_mode": "avoid_red_trade"}}
                     },
                 },
                 {
-                    "name": "固定选择最左侧（第 1 张）",
+                    "name": "按车型名优先",
+                    "option": ["多人_动态奖励车名"],
+                    "pipeline_override": {
+                        "多人_配置_动态奖励": {"attach": {"dynamic_reward_mode": "by_car_name"}}
+                    },
+                },
+                {
+                    "name": "固定最左侧",
                     "pipeline_override": {
                         "多人_配置_动态奖励": {"attach": {"dynamic_reward_mode": "leftmost"}}
                     },
                 },
                 {
-                    "name": "指定卡位（第 1~5 张）",
+                    "name": "指定卡位(1~5)",
                     "option": ["多人_动态奖励卡位"],
                     "pipeline_override": {
                         "多人_配置_动态奖励": {"attach": {"dynamic_reward_mode": "fixed_slot"}}
                     },
                 },
             ],
+        },
+        "多人_动态奖励车名": {
+            "type": "input",
+            "label": "优先领奖车型名",
+            "description": "填写想优先领取图纸的车型英文关键词（逗号分隔，如 GR SUPRA 2023, 911 GT3 R, MC12）；优先选未转红币的目标车，未命中时自动回落避红币最左卡。",
+            "inputs": [
+                {
+                    "name": "dynamic_reward_cars",
+                    "label": "目标车型（逗号分隔）",
+                    "default": "",
+                    "pipeline_type": "string",
+                    "verify": r"^\S(?:.*\S)?$",
+                    "pattern_msg": "请填写至少一个车型关键词（如 GR SUPRA 2023, MC12）",
+                }
+            ],
+            "pipeline_override": {
+                "多人_配置_动态奖励车名": {
+                    "attach": {"dynamic_reward_cars": "{dynamic_reward_cars}"}
+                }
+            },
         },
         "多人_动态奖励卡位": {
             "type": "select",
@@ -778,15 +809,15 @@ def _build_mp_universal_options() -> dict:
             "type": "select",
             "label": "段位识别方式",
             "description": "默认每局自动识别当前段位（兼容降级保护）；仅在想固定刷低段位车辆时手动锁定。",
-            "default_case": "自动识别（全 9 段位，推荐）",
+            "default_case": "自动识别(全9段)",
             "cases": [
                 {
-                    "name": "自动识别（全 9 段位，推荐）",
+                    "name": "自动识别(全9段)",
                     "pipeline_override": {"多人_配置_段位锁定": {"attach": {"player_league": ""}}},
                 },
                 *[
                     {
-                        "name": f"手动锁定：{lg}",
+                        "name": f"锁定：{lg}",
                         "pipeline_override": {"多人_配置_段位锁定": {"attach": {"player_league": lg}}},
                     }
                     for lg in leagues
@@ -837,7 +868,7 @@ def _build_mp_universal_options() -> dict:
         ),
         "多人_异常自愈上限": {
             "type": "select",
-            "label": "连续异常自愈重启上限",
+            "label": "异常自愈重启上限",
             "description": "遇到服务器瞬时报错、网络波动或结算卡顿时的最大连续自愈重试次数（异地顶号与蓝币消费弹窗始终立即停止）。",
             "default_case": "3 次（推荐）",
             "cases": [
@@ -846,7 +877,7 @@ def _build_mp_universal_options() -> dict:
                     "pipeline_override": {"多人_配置_异常自愈上限": {"attach": {"max_consecutive_errors": 3}}},
                 },
                 {
-                    "name": "0 次（遇错立即停止）",
+                    "name": "0 次（遇错即停）",
                     "pipeline_override": {"多人_配置_异常自愈上限": {"attach": {"max_consecutive_errors": 0}}},
                 },
                 {
@@ -865,12 +896,16 @@ def _build_mp_universal_options() -> dict:
         },
         "多人_跑图磁带": {
             "type": "select",
-            "label": "匿名跑图磁带记录（训练/路线优化预留）",
-            "description": "仅记录赛道、星级、名次、用时与动作统计等脱敏数据（不含账号/UID/隐私），保存到本地 debug/race_tapes/mp_tapes.jsonl；默认绝不联网上传。",
-            "default_case": "仅本地记录匿名磁带（推荐）",
+            "label": "跑图磁带(v2)",
+            "description": (
+                "采用 ma9-race-tape-v2 稀疏磁带格式（含赛道、车型/性能分/星级、跑法指纹、成绩用时与名次、"
+                "每 2% 进度分段氮气曲线及关键动作跳变事件，单局 gzip 仅 ~0.6~1 KB；不含账号/UID/隐私），"
+                "默认仅存本地 debug/race_tapes/mp_tapes.jsonl，绝不自动联网。"
+            ),
+            "default_case": "仅本地记录",
             "cases": [
                 {
-                    "name": "仅本地记录匿名磁带（推荐）",
+                    "name": "仅本地记录",
                     "pipeline_override": {
                         "多人_配置_跑图磁带": {
                             "attach": {
@@ -881,7 +916,7 @@ def _build_mp_universal_options() -> dict:
                     },
                 },
                 {
-                    "name": "关闭跑图磁带记录",
+                    "name": "关闭记录",
                     "pipeline_override": {
                         "多人_配置_跑图磁带": {
                             "attach": {
@@ -892,7 +927,7 @@ def _build_mp_universal_options() -> dict:
                     },
                 },
                 {
-                    "name": "本地记录并启用自定义 HTTPS 上传",
+                    "name": "本地+HTTPS上传",
                     "option": ["多人_磁带上传地址"],
                     "pipeline_override": {
                         "多人_配置_跑图磁带": {

@@ -512,10 +512,19 @@ class MPRuntimeTest(unittest.TestCase):
 
         # 2. Dynamic reward pickers
         self.assertIsNone(build_dynamic_reward_picker("avoid_red_trade"))
-        cands = [{"index": i} for i in range(5)]
+        cands = [
+            {"index": 0, "has_red_trade_badge": True, "texts": ["DS E-Tense Performance", "交易价格:"]},
+            {"index": 1, "has_red_trade_badge": True, "texts": ["MERCEDES-BENZ", "CLK-GTR", "交易价格:"]},
+            {"index": 2, "has_red_trade_badge": True, "texts": ["MASERATI", "MC12", "交易价格:"]},
+            {"index": 3, "has_red_trade_badge": False, "texts": ["TOYOTA", "GR SUPRA 2023"]},
+            {"index": 4, "has_red_trade_badge": True, "texts": ["Praga", "BOHEMA", "交易价格:"]},
+        ]
         self.assertEqual(build_dynamic_reward_picker("leftmost")(cands), 0)
         self.assertEqual(build_dynamic_reward_picker("fixed_slot", 4)(cands), 3)
         self.assertEqual(build_dynamic_reward_picker("fixed_slot", 99)(cands), 4)
+        self.assertEqual(build_dynamic_reward_picker("by_car_name", preferred_cars="MC12, GR SUPRA 2023")(cands), 3)
+        self.assertEqual(build_dynamic_reward_picker("by_car_name", preferred_cars="BOHEMA, CLK-GTR")(cands), 4)
+        self.assertIsNone(build_dynamic_reward_picker("by_car_name", preferred_cars="UNKNOWN CAR")(cands))
 
         # 3. Auto-stop conditions
         self.assertEqual(check_mp_stop_condition(stop_rule="none", league="传奇", rating=2600), (False, None))
@@ -595,6 +604,83 @@ class MPRuntimeTest(unittest.TestCase):
         self.assertFalse(res["starts_race"])
         self.assertIn("1,520", res["stop_reason"])
         self.assertEqual(ctrl.actions, [])
+
+    def test_race_tape_v2_compact_packet_and_gzip_ratio(self) -> None:
+        import gzip
+        import json
+        from ma9_agent.mp_stats import (
+            RaceTapeRecord,
+            build_race_tape_upload_payload,
+            parse_race_time_ms,
+        )
+        from ma9_agent.td_race_adapter import compute_strategy_fingerprint
+
+        self.assertEqual(parse_race_time_ms("01:21:899"), 81899)
+        self.assertEqual(parse_race_time_ms("00:36.433"), 36433)
+        self.assertIsNone(parse_race_time_ms("invalid"))
+
+        fp = compute_strategy_fingerprint({
+            "city": "樱花港",
+            "track": "工业革命",
+            "status": "scouted",
+            "actions": [{"p": 10, "action": "nitro", "level": "sw"}],
+        })
+        self.assertIsNotNone(fp)
+        self.assertEqual(len(fp), 12)
+
+        splits = [[i * 1600, i * 2, (i * 13) % 100, "S" if i % 5 == 0 else "P"] for i in range(1, 50)]
+        events = [[i * 2200, min(98, i * 3), "N2" if i % 2 == 0 else "D+", 85, "S", f"act#{i}:sw"] for i in range(1, 35)]
+        rec = RaceTapeRecord(
+            schema_version=2,
+            timestamp="2026-12-12T09:30:00",
+            mode="classic_mp",
+            league="翡翠",
+            car_rating=4375,
+            car_stars=6,
+            car_gold_max=True,
+            city="樱花港",
+            track="工业革命",
+            strategy_matched=True,
+            strategy_status="scouted",
+            accepted_progress=99,
+            fired_actions=24,
+            missed_actions=0,
+            race_elapsed_s=81.9,
+            finish_rank=1,
+            race_time="01:21:899",
+            touch_counts={"nitro_double_tap": 12, "drift_down": 6, "route_tap": 0},
+            status="finished_race",
+            car_name="LAMBORGHINI REVUELTO",
+            car_stars_total=6,
+            car_priority_index=1,
+            lobby_rating=1451,
+            track_match_method="alias",
+            strategy_sha256_12=fp,
+            planned_actions=24,
+            ticks=1250,
+            hud_liveness_hits=1200,
+            stop_reason="screen:result",
+            progress_splits=splits,
+            control_events=events,
+        )
+        pkt = rec.to_compact_packet()
+        self.assertEqual(pkt["schema"], "ma9-race-tape-v2")
+        self.assertEqual(pkt["v"], 2)
+        self.assertEqual(pkt["car"]["name"], "LAMBORGHINI REVUELTO")
+        self.assertEqual(pkt["car"]["rank"], 4375)
+        self.assertEqual(pkt["strategy"]["sha12"], fp)
+        self.assertEqual(pkt["result"]["time_ms"], 81899)
+        self.assertNotIn("route_tap", pkt["result"]["touches"])  # zero counts omitted
+        self.assertEqual(len(pkt["splits"]), 49)
+        self.assertEqual(len(pkt["events"]), 34)
+
+        wire, raw_len, cnt = build_race_tape_upload_payload([rec], compress=True)
+        self.assertEqual(cnt, 1)
+        self.assertLess(len(wire), raw_len)
+        self.assertLess(len(wire), 1500)  # < 1.5 KB gzipped even with 49 splits + 34 events!
+        decoded = json.loads(gzip.decompress(wire).decode("utf-8"))
+        self.assertEqual(decoded["schema"], "ma9-race-tape-batch-v2")
+        self.assertEqual(decoded["tapes"][0]["id"], pkt["id"])
 
 
 if __name__ == "__main__":

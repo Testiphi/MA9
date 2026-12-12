@@ -618,6 +618,7 @@ def build_effective_car_strategy(
 def build_dynamic_reward_picker(
     mode: str = "avoid_red_trade",
     slot: int = 1,
+    preferred_cars: str | Sequence[str] | None = None,
 ) -> Callable[[list[dict[str, Any]]], int | None] | None:
     """Return a ``dynamic_reward_picker`` callback for milestone dynamic-reward screens."""
     norm = str(mode or "avoid_red_trade").strip().lower()
@@ -626,6 +627,30 @@ def build_dynamic_reward_picker(
     if norm == "fixed_slot":
         idx = max(0, min(4, int(slot) - 1))
         return lambda candidates: min(idx, max(0, len(candidates) - 1)) if candidates else 0
+    if norm == "by_car_name":
+        wanted = [_norm_car_key(c) for c in parse_custom_priority_cars(preferred_cars)]
+        wanted = [w for w in wanted if w]
+        if not wanted:
+            return None
+
+        def _pick_by_name(candidates: list[dict[str, Any]]) -> int | None:
+            if not candidates:
+                return None
+            # Pass 1: preferred car name WITHOUT red trade-coin badge (in user priority order)
+            # Pass 2: preferred car name even if red trade-coin badge
+            for require_non_red in (True, False):
+                for target in wanted:
+                    t_compact = target.replace(" ", "")
+                    for c in candidates:
+                        if require_non_red and c.get("has_red_trade_badge"):
+                            continue
+                        joined = _norm_car_key(" ".join(str(t) for t in (c.get("texts") or ())))
+                        if joined and (target in joined or t_compact in joined.replace(" ", "")):
+                            return int(c["index"])
+            # Fallback to default rule (leftmost non-red card, else leftmost)
+            return None
+
+        return _pick_by_name
     return None
 
 
@@ -1482,6 +1507,7 @@ def run_mp_repeatable_loop(
     stop_target_rank: int | None = None,
     dynamic_reward_mode: str = "avoid_red_trade",
     dynamic_reward_slot: int = 1,
+    dynamic_reward_cars: str | Sequence[str] | None = None,
     record_race_tape: bool = True,
     upload_race_tape_enabled: bool = False,
     upload_race_tape_url: str | None = None,
@@ -1523,7 +1549,11 @@ def run_mp_repeatable_loop(
         zero_swipe_fast_reuse=zero_swipe_fast_reuse,
         allow_lower_league_fallback=allow_lower_league_fallback,
     )
-    reward_picker = build_dynamic_reward_picker(dynamic_reward_mode, dynamic_reward_slot)
+    reward_picker = build_dynamic_reward_picker(
+        dynamic_reward_mode,
+        dynamic_reward_slot,
+        preferred_cars=dynamic_reward_cars,
+    )
     target_league_enum = _coerce_league(stop_target_league)
 
     stats = MPSessionStats()
@@ -2052,7 +2082,7 @@ def run_mp_repeatable_loop(
             stats.save(live_stats_path)
             if record_race_tape:
                 tape_rec = RaceTapeRecord(
-                    schema_version=1,
+                    schema_version=2,
                     timestamp=time.strftime("%Y-%m-%dT%H:%M:%S"),
                     mode="classic_mp",
                     league=sel.get("league"),
@@ -2071,6 +2101,21 @@ def run_mp_repeatable_loop(
                     race_time=race_time,
                     touch_counts=dict(rs_dict.get("touch_counts") or {}),
                     status=str(race_status or "unknown"),
+                    car_name=card_info.get("vehicle_title"),
+                    car_stars_total=card_info.get("stars_total"),
+                    car_priority_index=card_info.get("priority_index"),
+                    lobby_rating=stats.rating_latest,
+                    track_raw_ocr=rec.raw_text,
+                    track_match_method=rec.method,
+                    strategy_sha256_12=rs_dict.get("strategy_sha256_12"),
+                    planned_actions=int(rs_dict.get("planned_actions") or 0),
+                    fallback_takeover=bool(rs_dict.get("fallback_takeover_triggered") or False),
+                    use_track_strategy=bool(use_track_strategy),
+                    ticks=int(rs_dict.get("ticks") or 0),
+                    hud_liveness_hits=int(rs_dict.get("hud_liveness_hits") or 0),
+                    stop_reason=rs_dict.get("stop_reason"),
+                    progress_splits=list(rs_dict.get("progress_splits") or []),
+                    control_events=list(rs_dict.get("control_events") or []),
                 )
                 append_race_tape(tape_path, tape_rec)
                 if upload_race_tape_enabled and upload_race_tape_url:

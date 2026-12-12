@@ -102,6 +102,11 @@
         "action": "DoNothing",
         "attach": {}
     },
+    "多人_配置_动态奖励车名": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "attach": {}
+    },
     "多人_配置_段位锁定": {
         "recognition": "DirectHit",
         "action": "DoNothing",

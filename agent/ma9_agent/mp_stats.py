@@ -10,6 +10,8 @@ optimization.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import gzip
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -477,9 +479,28 @@ class MPSessionStats:
 # Opt-in anonymized race-tape recorder & pluggable upload interface
 # ---------------------------------------------------------------------------
 
+def parse_race_time_ms(race_time: str | None) -> int | None:
+    """Parse game finish timer ``MM:SS:mmm`` or ``MM:SS.mmm`` into integer milliseconds."""
+    if not race_time:
+        return None
+    m = re.search(r"(\d{1,2}):(\d{2})[:.](\d{3})", str(race_time).strip())
+    if not m:
+        return None
+    mins, secs, ms = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    if secs >= 60:
+        return None
+    return (mins * 60 + secs) * 1000 + ms
+
+
 @dataclass(frozen=True, slots=True)
 class RaceTapeRecord:
-    """Privacy-safe anonymized telemetry tape for one race (zero UID/account info)."""
+    """Privacy-safe anonymized Race Tape v2 packet (zero UID/account/IP info).
+
+    Balances maximum training/optimization signal (track, car + rank/stars, exact
+    strategy fingerprint, official race time/rank, 2% progress-split nitro curves,
+    and sparse action transition events) with ultra-compact wire size (~0.5-1.0 KB
+    gzipped per race).
+    """
 
     schema_version: int
     timestamp: str
@@ -500,38 +521,180 @@ class RaceTapeRecord:
     race_time: str | None
     touch_counts: dict[str, int]
     status: str
+    # --- Race Tape v2 rich training/optimization fields (all optional for compat) ---
+    car_name: str | None = None
+    car_stars_total: int | None = None
+    car_priority_index: int | None = None
+    lobby_rating: int | None = None
+    track_raw_ocr: str | None = None
+    track_match_method: str | None = None
+    strategy_sha256_12: str | None = None
+    planned_actions: int = 0
+    fallback_takeover: bool = False
+    use_track_strategy: bool = True
+    race_time_ms: int | None = None
+    ticks: int = 0
+    hud_liveness_hits: int = 0
+    stop_reason: str | None = None
+    progress_splits: list[list[Any]] = field(default_factory=list)
+    control_events: list[list[Any]] = field(default_factory=list)
+    client_version: str = "v0.1.0-baseline"
+    tape_id: str | None = None
+
+    def resolved_race_time_ms(self) -> int | None:
+        return self.race_time_ms if self.race_time_ms is not None else parse_race_time_ms(self.race_time)
+
+    def resolved_tape_id(self) -> str:
+        if self.tape_id:
+            return self.tape_id
+        seed = (
+            f"{self.timestamp}|{self.mode}|{self.city}|{self.track}|"
+            f"{self.car_name}|{self.car_rating}|{self.race_time}|{self.race_elapsed_s:.2f}"
+        ).encode("utf-8")
+        ts_slug = re.sub(r"[^0-9]", "", self.timestamp)[:14] or "00000000000000"
+        return f"{ts_slug}-{hashlib.sha256(seed).hexdigest()[:8]}"
+
+    def to_compact_packet(self) -> dict[str, Any]:
+        """Serialize into the lightweight, gzip-optimized ``ma9-race-tape-v2`` wire packet."""
+        nz_touches = {k: int(v) for k, v in (self.touch_counts or {}).items() if int(v) > 0}
+        track_obj: dict[str, Any] = {
+            "city": self.city,
+            "name": self.track,
+            "method": self.track_match_method,
+        }
+        if not self.strategy_matched and self.track_raw_ocr:
+            track_obj["raw_ocr"] = str(self.track_raw_ocr)[:80]
+        car_obj = {
+            k: v
+            for k, v in {
+                "name": self.car_name,
+                "rank": self.car_rating,
+                "stars": self.car_stars,
+                "stars_max": self.car_stars_total,
+                "gold": self.car_gold_max,
+                "prio_idx": self.car_priority_index,
+            }.items()
+            if v is not None
+        }
+        lobby_obj = {
+            k: v
+            for k, v in {
+                "league": self.league,
+                "rating": self.lobby_rating,
+            }.items()
+            if v is not None
+        }
+        strat_obj: dict[str, Any] = {
+            "enabled": bool(self.use_track_strategy),
+            "matched": bool(self.strategy_matched),
+            "status": self.strategy_status,
+            "sha12": self.strategy_sha256_12,
+            "planned": int(self.planned_actions),
+            "fired": int(self.fired_actions),
+            "missed": int(self.missed_actions),
+            "takeover": bool(self.fallback_takeover),
+        }
+        result_obj: dict[str, Any] = {
+            "status": self.status,
+            "stop": self.stop_reason,
+            "rank": self.finish_rank,
+            "time": self.race_time,
+            "time_ms": self.resolved_race_time_ms(),
+            "elapsed_s": round(float(self.race_elapsed_s), 2),
+            "progress": int(self.accepted_progress),
+            "ticks": int(self.ticks),
+            "hud_hits": int(self.hud_liveness_hits),
+            "touches": nz_touches,
+        }
+        return {
+            "schema": "ma9-race-tape-v2",
+            "v": 2,
+            "id": self.resolved_tape_id(),
+            "ts": self.timestamp,
+            "ver": self.client_version,
+            "mode": self.mode,
+            "lobby": lobby_obj,
+            "track": {k: v for k, v in track_obj.items() if v is not None},
+            "car": car_obj,
+            "strategy": {k: v for k, v in strat_obj.items() if v is not None},
+            "result": {k: v for k, v in result_obj.items() if v is not None},
+            # Sparse columnar arrays:
+            #   splits: [[t_ms, p, nitro_pct, stage_code], ...] (>=2% progress checkpoints)
+            #   events: [[t_ms, p, op, nitro_pct, src, tag], ...] (control transitions only)
+            "splits": list(self.progress_splits[:60]),
+            "events": list(self.control_events[:160]),
+        }
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "schema_version": self.schema_version,
+            "schema": "ma9-race-tape-v2",
+            "schema_version": 2,
+            "tape_id": self.resolved_tape_id(),
             "timestamp": self.timestamp,
+            "client_version": self.client_version,
             "mode": self.mode,
             "league": self.league,
+            "lobby_rating": self.lobby_rating,
+            "car_name": self.car_name,
             "car_rating": self.car_rating,
             "car_stars": self.car_stars,
+            "car_stars_total": self.car_stars_total,
             "car_gold_max": self.car_gold_max,
+            "car_priority_index": self.car_priority_index,
             "city": self.city,
             "track": self.track,
+            "track_raw_ocr": self.track_raw_ocr,
+            "track_match_method": self.track_match_method,
+            "use_track_strategy": self.use_track_strategy,
             "strategy_matched": self.strategy_matched,
             "strategy_status": self.strategy_status,
+            "strategy_sha256_12": self.strategy_sha256_12,
+            "planned_actions": self.planned_actions,
             "accepted_progress": self.accepted_progress,
             "fired_actions": self.fired_actions,
             "missed_actions": self.missed_actions,
+            "fallback_takeover": self.fallback_takeover,
             "race_elapsed_s": round(float(self.race_elapsed_s), 3),
             "finish_rank": self.finish_rank,
             "race_time": self.race_time,
+            "race_time_ms": self.resolved_race_time_ms(),
+            "ticks": self.ticks,
+            "hud_liveness_hits": self.hud_liveness_hits,
+            "stop_reason": self.stop_reason,
             "touch_counts": dict(self.touch_counts),
             "status": self.status,
+            "splits": list(self.progress_splits[:60]),
+            "events": list(self.control_events[:160]),
         }
 
 
 def append_race_tape(path: str | Path, record: RaceTapeRecord) -> Path:
-    """Append one anonymized race tape record to a local JSONL tape file."""
+    """Append one compact anonymized Race Tape v2 packet to a local JSONL file."""
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
     with p.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(record.to_dict(), ensure_ascii=False) + "\n")
+        fh.write(json.dumps(record.to_compact_packet(), ensure_ascii=False, separators=(",", ":")) + "\n")
     return p
+
+
+def build_race_tape_upload_payload(
+    records: RaceTapeRecord | Iterable[RaceTapeRecord],
+    *,
+    compress: bool = True,
+) -> tuple[bytes, int, int]:
+    """Build compact (optionally gzip-compressed) wire payload for Race Tape v2 batch upload.
+
+    Returns ``(wire_bytes, raw_byte_len, count)``.
+    """
+    items = [records] if isinstance(records, RaceTapeRecord) else list(records)
+    packets = [r.to_compact_packet() for r in items]
+    raw = json.dumps(
+        {"schema": "ma9-race-tape-batch-v2", "v": 2, "tapes": packets},
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    wire = gzip.compress(raw, compresslevel=6) if compress else raw
+    return wire, len(raw), len(packets)
 
 
 def upload_race_tape(
@@ -539,29 +702,49 @@ def upload_race_tape(
     records: RaceTapeRecord | Iterable[RaceTapeRecord],
     *,
     api_token: str | None = None,
+    compress: bool = True,
     timeout_s: float = 8.0,
 ) -> dict[str, Any]:
-    """Strictly opt-in HTTPS upload hook for anonymized race tapes.
+    """Strictly opt-in HTTPS upload hook for compact gzipped Race Tape v2 batches.
 
-    Returns ``{"uploaded": False, "reason": "disabled"}`` whenever ``endpoint_url``
-    is empty so distributed clients never make network calls unless explicitly
-    configured by the user.
+    Returns ``{"uploaded": False, "reason": "disabled", "count": 0}`` whenever
+    ``endpoint_url`` is empty so distributed clients never make network calls
+    unless explicitly configured by the user.
     """
     if not endpoint_url or not str(endpoint_url).strip():
         return {"uploaded": False, "reason": "disabled", "count": 0}
     url = str(endpoint_url).strip()
     if not (url.startswith("https://") or url.startswith("http://127.0.0.1") or url.startswith("http://localhost")):
         return {"uploaded": False, "reason": "insecure_endpoint_rejected", "count": 0}
-    batch = [records.to_dict()] if isinstance(records, RaceTapeRecord) else [r.to_dict() for r in records]
-    if not batch:
+    wire, raw_len, count = build_race_tape_upload_payload(records, compress=compress)
+    if count == 0:
         return {"uploaded": False, "reason": "empty_batch", "count": 0}
-    body = json.dumps({"schema_version": 1, "tapes": batch}, ensure_ascii=False).encode("utf-8")
-    headers = {"Content-Type": "application/json", "User-Agent": "MA9-RaceTape/1"}
+    headers = {
+        "Content-Type": "application/json; charset=utf-8",
+        "User-Agent": "MA9-RaceTape/2",
+        "X-MA9-Tape-Schema": "ma9-race-tape-batch-v2",
+    }
+    if compress:
+        headers["Content-Encoding"] = "gzip"
     if api_token:
         headers["Authorization"] = f"Bearer {api_token}"
-    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+    req = urllib.request.Request(url, data=wire, headers=headers, method="POST")
     try:
         with urllib.request.urlopen(req, timeout=float(timeout_s)) as resp:
-            return {"uploaded": 200 <= resp.status < 300, "status": int(resp.status), "count": len(batch)}
+            return {
+                "uploaded": 200 <= resp.status < 300,
+                "status": int(resp.status),
+                "count": count,
+                "raw_bytes": raw_len,
+                "wire_bytes": len(wire),
+                "compressed": bool(compress),
+            }
     except Exception as exc:
-        return {"uploaded": False, "reason": f"{type(exc).__name__}:{exc}", "count": len(batch)}
+        return {
+            "uploaded": False,
+            "reason": f"{type(exc).__name__}:{exc}",
+            "count": count,
+            "raw_bytes": raw_len,
+            "wire_bytes": len(wire),
+            "compressed": bool(compress),
+        }

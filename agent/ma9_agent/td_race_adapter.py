@@ -15,6 +15,8 @@ emulator. Held touches are always released in a ``finally`` block.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import hashlib
+import json
 import time
 from typing import Any, Callable, Mapping
 
@@ -235,6 +237,32 @@ def default_race_screen_classifier(context: Any, frame: np.ndarray) -> ScreenSta
     return ScreenState.UNKNOWN
 
 
+_NITRO_STAGE_CODES: dict[str, str] = {
+    "empty": "E",
+    "partial": "P",
+    "sw_ready": "S",
+    "yellow": "Y",
+    "orange": "O",
+    "blue_perfect": "B",
+    "purple_sw": "W",
+}
+
+
+def compute_strategy_fingerprint(strategy_doc: Mapping[str, Any] | None) -> str | None:
+    """Compute a stable 12-hex SHA-256 fingerprint of a track strategy's executable logic."""
+    if not strategy_doc:
+        return None
+    payload = {
+        "city": strategy_doc.get("city"),
+        "track": strategy_doc.get("track"),
+        "status": strategy_doc.get("status"),
+        "nitro_policy": strategy_doc.get("nitro_policy"),
+        "actions": strategy_doc.get("actions", []),
+    }
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:12]
+
+
 @dataclass
 class TDRaceRunSummary:
     status: str
@@ -250,6 +278,10 @@ class TDRaceRunSummary:
     touch_counts: dict[str, int] = field(default_factory=dict)
     hud_liveness_hits: int = 0
     fallback_takeover_triggered: bool = False
+    strategy_sha256_12: str | None = None
+    planned_actions: int = 0
+    progress_splits: list[list[Any]] = field(default_factory=list)
+    control_events: list[list[Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -260,12 +292,16 @@ class TDRaceRunSummary:
             "accepted_progress": self.accepted_progress,
             "strategy_track": self.strategy_track,
             "strategy_status": self.strategy_status,
+            "strategy_sha256_12": self.strategy_sha256_12,
+            "planned_actions": self.planned_actions,
             "fired_actions": self.fired_actions,
             "missed_actions": self.missed_actions,
             "elapsed_s": round(self.elapsed_s, 3),
             "touch_counts": dict(self.touch_counts),
             "hud_liveness_hits": self.hud_liveness_hits,
             "fallback_takeover_triggered": self.fallback_takeover_triggered,
+            "progress_splits": list(self.progress_splits),
+            "control_events": list(self.control_events),
         }
 
 
@@ -316,19 +352,29 @@ def run_td_strategy_race(
         else None
     )
     strategy_status = controller.doc.get("status") if controller.doc is not None else None
+    strategy_fp = compute_strategy_fingerprint(controller.doc)
+    planned_actions = len(controller.actions)
 
     t0 = monotonic()
+    race_start_t: float | None = None
     race_started = False
     consecutive_pixel_hud = 0
     last_hud_seen_t = t0
     last_progress_advance_t = t0
     last_progress_seen = -1
+    last_split_p = -10
+    progress_splits: list[list[Any]] = []
+    control_events: list[list[Any]] = []
     last_screen_probe_t = -10.0
     last_screen = ScreenState.UNKNOWN
     ticks = 0
     hud_liveness_hits = 0
     stop_status = "max_duration"
     stop_reason = "max_duration_exceeded"
+
+    def _rec_event(t_ms: int, p: int, op: str, nitro_pct: int, src: str, tag: str) -> None:
+        if len(control_events) < 160:
+            control_events.append([t_ms, p, op, nitro_pct, src, tag[:24]])
 
     try:
         while True:
@@ -382,8 +428,24 @@ def run_td_strategy_race(
             last_screen = screen
 
             if screen is ScreenState.RACE or has_live_hud:
+                if not race_started:
+                    race_start_t = now
                 race_started = True
                 last_hud_seen_t = now
+                race_t_ms = max(0, int(round((now - (race_start_t if race_start_t is not None else t0)) * 1000.0)))
+                snap = reading.hud_snapshot
+                nitro_pct = max(0, min(100, int(round(float(getattr(snap, "nitro_fill", 0.0)) * 100.0))))
+                stage_code = _NITRO_STAGE_CODES.get(str(getattr(snap, "nitro_stage", "empty")), "E")
+                cur_p = int(reading.accepted_progress)
+                if (
+                    reading.progress_accepted_now
+                    and len(progress_splits) < 60
+                    and (cur_p >= last_split_p + 2 or cur_p >= 98)
+                    and cur_p > last_split_p
+                ):
+                    progress_splits.append([race_t_ms, cur_p, nitro_pct, stage_code])
+                    last_split_p = cur_p
+
                 if (
                     smart_drive_fallback
                     and controller.doc is not None
@@ -391,13 +453,39 @@ def run_td_strategy_race(
                     and (now - last_progress_advance_t) >= progress_stall_fallback_s
                 ):
                     controller.activate_smart_drive_takeover()
+                    _rec_event(race_t_ms, cur_p, "TK", nitro_pct, "F", "stall_takeover")
                 cmd = controller.step(
                     elapsed,
                     reading.progress_for_controller,
-                    reading.hud_snapshot,
+                    snap,
                     screen=ScreenState.RACE,
                 )
+                prev_drift = actuator.drift_held
                 actuator.apply(cmd)
+                src_code = (
+                    "F"
+                    if ("fallback" in str(cmd.source) or controller.smart_drive_takeover_active)
+                    else ("G" if "aerial" in str(cmd.source) else "S")
+                )
+                tag = ",".join(str(r) for r in cmd.reasons[:2]) if cmd.reasons else ""
+                if cmd.drift_cmd == "hold" and not prev_drift:
+                    _rec_event(race_t_ms, cur_p, "D+", nitro_pct, src_code, tag)
+                elif cmd.drift_cmd == "release" and prev_drift:
+                    _rec_event(race_t_ms, cur_p, "D-", nitro_pct, src_code, tag)
+                elif cmd.drift_cmd == "double_tap_360":
+                    _rec_event(race_t_ms, cur_p, "36", nitro_pct, src_code, tag)
+                elif cmd.drift_cmd == "tap_cut":
+                    _rec_event(race_t_ms, cur_p, "TC", nitro_pct, src_code, tag)
+                if cmd.nitro_cmd == "tap_1":
+                    _rec_event(race_t_ms, cur_p, "N1", nitro_pct, src_code, tag)
+                elif cmd.nitro_cmd == "double_tap":
+                    _rec_event(race_t_ms, cur_p, "N2", nitro_pct, src_code, tag)
+                if cmd.route_cmd == "swipe_left":
+                    _rec_event(race_t_ms, cur_p, "RL", nitro_pct, src_code, tag)
+                elif cmd.route_cmd == "swipe_right":
+                    _rec_event(race_t_ms, cur_p, "RR", nitro_pct, src_code, tag)
+                elif cmd.route_cmd == "tap" and cmd.route_target is not None:
+                    _rec_event(race_t_ms, cur_p, "RT", nitro_pct, src_code, tag)
             elif screen is not ScreenState.UNKNOWN:
                 # Advertisement, result, reward, rank change, or error popup ->
                 # emit controller interrupt (releases drift) and hand back to Pipeline.
@@ -450,12 +538,16 @@ def run_td_strategy_race(
         accepted_progress=stats["accepted_progress"],
         strategy_track=track_label,
         strategy_status=strategy_status,
+        strategy_sha256_12=strategy_fp,
+        planned_actions=planned_actions,
         fired_actions=stats["fired_actions"],
         missed_actions=stats["missed_actions"],
         elapsed_s=monotonic() - t0,
         touch_counts=dict(actuator.touch_counts),
         hud_liveness_hits=hud_liveness_hits,
         fallback_takeover_triggered=controller.smart_drive_takeover_active,
+        progress_splits=progress_splits,
+        control_events=control_events,
     )
 
 
