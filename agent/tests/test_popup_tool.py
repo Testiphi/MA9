@@ -7,10 +7,49 @@ import numpy as np
 import cv2
 
 from ma9_agent.popup_tool import run_popup_tool
+from ma9_agent import common_popups as popups
 from test_mp_runtime import ROOT, _FakeContext, _FakeController
 
 
 class PopupToolTest(unittest.TestCase):
+    def test_daily_offer_only_verified_cross_and_no_fallback(self):
+        data = (ROOT / "captures/每日超能礼包广告.png").read_bytes()
+        frame = cv2.imdecode(np.frombuffer(data, np.uint8), 1)
+        words = [dict(text=t, confidence=.99, box=b) for t, b in (
+            ("每日超能礼包", [446, 140, 383, 63]), ("超值特惠 每日仅此一次！", [498, 215, 282, 27]),
+            ("立即购买", [561, 562, 157, 45]))]
+        det = popups.classify_common_popup(words, frame=frame)
+        self.assertEqual(det.reason, popups.DAILY_AD_CHECK)
+        self.assertIsNone(det.target)
+        self.assertEqual(det.action, popups.PopupActionKind.ABORT_SAFE)
+        no_x = frame.copy()
+        no_x[99:138,1061:1100] = (0, 231, 255)
+        for extra in ("支付", "蓝币", "购买", "点券", "￥6", "取消", "确认", "消耗"):
+            modified = words + [dict(text=extra, confidence=.12, box=[10, 10, 50, 28])]
+            self.assertNotEqual(popups.classify_common_popup(modified, frame=frame).reason,
+                                popups.DAILY_AD_CHECK)
+        self.assertNotEqual(popups.classify_common_popup(words, frame=no_x).reason, popups.DAILY_AD_CHECK)
+        for mode in ("normal", "changed", "moved", "missing", "stop", "second_offer", "stuck"):
+            with self.subTest(mode=mode):
+                ctrl = _FakeController()
+                ctx = _FakeContext(ctrl)
+                box = [561, 562, 157, 45] if mode == "moved" else [1061, 99, 39, 39]
+                ctx.run_recognition = lambda *_: SimpleNamespace(
+                    hit=mode != "missing", best_result=SimpleNamespace(score=.98, box=box))
+                images = iter([frame, frame, no_x if mode == "changed" else frame,
+                               frame if mode == "stuck" else no_x])
+                def read(*_):
+                    if mode == "stop":
+                        ctx.tasker.stopping = True
+                    if mode == "second_offer":
+                        return words + [dict(text="购买确认")]
+                    return words
+                outcome = popups.dismiss_common_popups(
+                    ctx, stop_on_spend=True, max_rounds=1, capture_fn=lambda _: next(images),
+                    ocr_fn=read, sleep=lambda _: None)
+                self.assertEqual(ctrl.actions, [("click", 1080, 118)] if mode in ("normal", "stuck") else [])
+                self.assertEqual(outcome.handled_count, int(mode == "normal"))
+
     def test_pipeline_ends_in_guarded_agent(self):
         path = ROOT / "assets/resource/pipeline/language_switch.json"
         entry = json.loads(path.read_bytes())["通用弹窗_入口"]

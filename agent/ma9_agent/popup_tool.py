@@ -6,7 +6,7 @@ import time
 import cv2
 
 from .common_popups import (
-    CommonPopupKind as Kind, PASS_UNLOCK_CHECK, PopupActionKind, classify_common_popup,
+    CommonPopupKind as Kind, DAILY_AD_CHECK, PASS_UNLOCK_CHECK, PopupActionKind, classify_common_popup,
     dismiss_common_popups,
 )
 from .mp_control import cancellable_sleep, click, stopping
@@ -87,7 +87,7 @@ def run_popup_tool(context, *, capture_fn=frame_of, ocr_fn=ocr_roi, sleep=time.s
             if det.kind in (Kind.CONCURRENT_LOGIN, Kind.DISCONNECTED_RESULT, Kind.IN_RACE_PAUSE_MENU,
                             Kind.SETTLEMENT_CONTINUE, Kind.REFILL_MODAL):
                 return finish(det.kind.value)
-            if det.action == PopupActionKind.ABORT_SAFE and det.reason != PASS_UNLOCK_CHECK:
+            if det.action == PopupActionKind.ABORT_SAFE and det.reason not in (PASS_UNLOCK_CHECK, DAILY_AD_CHECK):
                 return finish("spend_guard")
             out = dismiss_common_popups(context, max_rounds=1, stop_on_spend=True, allow_settlement=True,
                                         expected_kind=det.kind, capture_fn=capture_fn, ocr_fn=ocr_fn, sleep=sleep)
@@ -95,7 +95,7 @@ def run_popup_tool(context, *, capture_fn=frame_of, ocr_fn=ocr_roi, sleep=time.s
                 return finish("stopped")
             if out.aborted or out.handoff_kind or out.handled_count != 1:
                 return finish("popup_changed_or_blocked")
-            history.append(det.kind.value)
+            history.append("daily_ad_x" if det.reason == DAILY_AD_CHECK else det.kind.value)
             continue
         else:
             action, target = navigation(frame, words)

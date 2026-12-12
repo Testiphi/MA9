@@ -709,6 +709,92 @@ def pick_dynamic_reward_card(
 
 
 PASS_UNLOCK_CHECK = "season_pass_unlock_needs_verification"
+DAILY_AD_CHECK = "daily_offer_needs_verified_x"
+
+
+def _daily_ad_layout(frame):
+    """Only the observed full-size yellow campaign, never a payment sheet."""
+    if frame is None or frame.shape != (720, 1280, 3) or not is_modal_top_bar_dimmed(frame):
+        return False
+    for x, y in ((170, 93), (1100, 626), (1062, 100), (1098, 137)):
+        b, g, r = frame[y, x]
+        if not (b < 35 and 200 < g < 250 and r > 225):
+            return False
+    for x in (536, 742):
+        b, g, r = frame[580, x]
+        if not (b < 35 and g > 225 and 120 < r < 190):
+            return False
+    b, g, r = frame[99:138, 1061:1100].transpose(2, 0, 1)
+    pink = (b > 45) & (b < 135) & (g < 95) & (r > 215)
+    return (200 < np.count_nonzero(pink) < 370
+            and np.trace(pink) >= 25 and np.trace(pink[:, ::-1]) >= 25)
+
+
+def _daily_ad_text(words):
+    required = {"每日超能礼包": (608, 140, 64, 60),
+                "超值特惠每日仅此一次!": (606, 207, 68, 46),
+                "立即购买": (610, 550, 60, 68)}
+    seen = set()
+    for word in words:
+        text = _norm_text(word.get("text", "")).replace(" ", "")
+        if not text:
+            continue
+        if text in required:
+            if (text in seen or word.get("confidence", 0) < .90
+                    or not _in_roi(word, required[text])):
+                return False
+            seen.add(text)
+        elif (text == "9" and word.get("confidence", 1) < .2 and _in_roi(word, (975, 385, 50, 45))):
+            # A faint OCR artifact over the white car in the archived full frame.
+            continue
+        elif (re.search(r"购买|支付|充值|点券|蓝币|确认|取消|消耗|花费|确定|元|￥|¥|\$|€|£|BUY|PAY|SPEND|CANCEL|PURCHASE|USD|CNY", text)
+              or (_in_roi(word, (154, 72, 972, 576))
+                  and not (text in ("X", "×") and _in_roi(word, (1053, 92, 55, 53))))):
+            return False
+    return seen == required.keys()
+
+
+def close_verified_daily_ad(context, frame, *, capture_fn, ocr_fn, sleep):
+    """Recognition only. Never invoke the pipeline action or use the offer button."""
+    def cross(image):
+        if stopping(context) or not _daily_ad_layout(image):
+            return None
+        result = context.run_recognition("通用弹窗_关闭广告", image)
+        best = getattr(result, "best_result", None)
+        box = getattr(best, "box", None)
+        if (not getattr(result, "hit", False) or getattr(best, "score", 0) < .93
+                or not box or tuple(box[2:]) != (39, 39)):
+            return None
+        x, y = int(box[0]) + 19, int(box[1]) + 19
+        return (x, y) if abs(x - 1080) <= 2 and abs(y - 118) <= 2 else None
+
+    if not callable(getattr(context, "run_recognition", None)):
+        return "daily_ad_no_recognition"
+    target = cross(frame)
+    if not target or stopping(context):
+        return "daily_ad_no_cross"
+    sleep(.2)
+    if stopping(context):
+        return "tasker_stopping"
+    second = capture_fn(context)
+    if stopping(context) or cross(second) != target or stopping(context):
+        return "daily_ad_changed"
+    words = ocr_fn(context, second, (0, 0, 1280, 720))
+    current = classify_common_popup(words, frame=second, allow_settlement=True)
+    if stopping(context) or not current or current.reason != DAILY_AD_CHECK:
+        return "daily_ad_changed"
+    fresh = capture_fn(context)
+    if (stopping(context) or not _daily_ad_layout(fresh)
+            or cv2.absdiff(fresh[72:648, 154:1126], second[72:648, 154:1126]).mean() > 1
+            or cv2.absdiff(fresh[99:138, 1061:1100], second[99:138, 1061:1100]).mean() > 1
+            or cross(fresh) != target or stopping(context)):
+        return "daily_ad_changed"
+    if not click(context, *target):
+        return "daily_ad_close_failed"
+    sleep(.8)
+    if stopping(context):
+        return "tasker_stopping"
+    return "daily_ad_still_visible" if _daily_ad_layout(capture_fn(context)) else None
 
 
 def _pass_unlock_target(frame, text, close, *, bgr):
@@ -789,10 +875,10 @@ def classify_common_popup(
 
     Pure function: never clicks or mutates external state.
     """
+    raw_words = [row for row in ocr_words if isinstance(row, dict)]
     reliable = [
-        row for row in ocr_words
-        if isinstance(row, dict)
-        and str(row.get("text", "")).strip()
+        row for row in raw_words
+        if str(row.get("text", "")).strip()
         and float(row.get("confidence", 1.0)) >= min_confidence
     ]
     observed_tuple = tuple(str(row["text"]).strip() for row in reliable)
@@ -841,6 +927,12 @@ def classify_common_popup(
             left_txt = "CANCEL" if "CANCEL" in merged else "取消"
 
     vis_spend = is_forbidden_purchase_visual(frame, bgr=bgr) if frame is not None else False
+    if (bgr and not vis_spend and "每日超能礼包" in merged and _daily_ad_layout(frame)
+            and _daily_ad_text(raw_words)):
+        return PopupDetection(
+            kind=CommonPopupKind.FORBIDDEN_PURCHASE, category=PopupCategory.CURRENCY_SAFETY,
+            action=PopupActionKind.ABORT_SAFE, reason=DAILY_AD_CHECK, observed_text=observed_tuple,
+        )
     top_bar_dimmed = is_modal_top_bar_dimmed(frame, bgr=bgr) if frame is not None else True
     # Post-race settlement screens (e.g. "比赛奖励 / 你的用时 / 总金币 / 错失机会") have no lobby top
     # bar and contain a pink "?" XP-info icon at top-right (1205, 103) — never treat that "?" as a
@@ -1606,6 +1698,13 @@ def dismiss_common_popups(
             return PopupDismissOutcome(handled, True, det.kind.value, "popup_changed", detections)
         event_log("PUP", 1, "popup", kind=det.kind.value, action=det.action.value)
 
+        if stop_on_spend and det.reason == DAILY_AD_CHECK:
+            reason = close_verified_daily_ad(context, frame, capture_fn=capture_fn, ocr_fn=ocr_fn, sleep=sleep)
+            detections[-1]["daily_ad_close"] = reason or "verified_x_only"
+            if reason:
+                return PopupDismissOutcome(handled, True, det.kind.value, reason, detections)
+            handled += 1
+            continue
         if stop_on_spend and det.reason == PASS_UNLOCK_CHECK:
             reason = close_verified_pass_unlock(context, frame, det, capture_fn=capture_fn,
                                                 ocr_fn=ocr_fn, sleep=sleep)

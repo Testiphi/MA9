@@ -33,7 +33,8 @@ import numpy as np
 
 from .common_popups import (
     PASS_UNLOCK_CHECK, CommonPopupKind, PopupActionKind, classify_common_popup,
-    close_verified_pass_unlock, confirm_popup, dismiss_common_popups, find_modal_pink_close_x,
+    DAILY_AD_CHECK, close_verified_daily_ad, close_verified_pass_unlock, confirm_popup,
+    dismiss_common_popups, find_modal_pink_close_x,
     is_modal_top_bar_dimmed, is_in_race_pause_menu_visual,
 )
 from .currency_guard import has_blue_token_pixels
@@ -3098,6 +3099,15 @@ def run_mp_repeatable_loop(
                 popup_attempts += 1
                 event("popup", kind=det.kind.value)
                 candidate = None
+            if det and det.reason == DAILY_AD_CHECK:
+                failure = close_verified_daily_ad(context, frame, **io)
+                event("daily_ad", outcome=failure or "verified_x_only")
+                check()
+                if failure:
+                    row.update(popup_outcome=det.to_dict(), popup_failure=failure)
+                    return "stopped_popup_guard"
+                stats.record_popups_dismissed()
+                continue
             if det and det.reason == PASS_UNLOCK_CHECK:
                 failure = close_verified_pass_unlock(context, frame, det, **io)
                 event("season_pass", outcome=failure or "verified_x_only", target=det.target)
@@ -3211,7 +3221,7 @@ def run_mp_repeatable_loop(
             if conversion and (overlay or mp_navigation_blocked(fresh, fresh_words)):
                 row["popup_outcome"] = (overlay or conversion).to_dict()
                 return "stopped_popup_guard"
-            if overlay and overlay.reason == PASS_UNLOCK_CHECK:
+            if overlay and overlay.reason in (PASS_UNLOCK_CHECK, DAILY_AD_CHECK):
                 candidate = None
                 continue
             if overlay and (overlay.action in (PopupActionKind.ABORT_SAFE, PopupActionKind.HANDOFF_CALLER)
