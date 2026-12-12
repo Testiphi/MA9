@@ -96,6 +96,7 @@ class State:
     terminal_reason: str | None
     d_jumps_used: int = 0
     origin_swipes_used: int = 0
+    initial_panel_owned: str | None = None
 
 
 def _wait(reason):
@@ -218,7 +219,14 @@ def _on_observation(state, event):
     if state.phase == _P_INIT:
         if event.page == GARAGE_LIST:
             return _issue(state, OPEN_FILTER, _P_OPEN_ACK, open_purpose=_PURPOSE_FIRST)
-        return state, _wait("awaiting_garage_list_observation")
+        # Stop can leave the filter open. Require two fresh agreeing reads
+        # before acting, then still commit, reopen, verify and locate D.
+        if event.page == FILTER_PANEL and event.other_filters_clear is True and event.owned_filter in (ON, OFF):
+            if state.initial_panel_owned == event.owned_filter:
+                return _panel_decision(replace(state, phase=_P_PANEL, open_purpose=_PURPOSE_FIRST,
+                                               initial_panel_owned=None), event)
+            return replace(state, initial_panel_owned=event.owned_filter), _wait("confirm_initial_filter_panel")
+        return replace(state, initial_panel_owned=None), _wait("awaiting_garage_list_observation")
     if state.phase in (_P_PANEL, _P_PANEL_TOGGLE):
         return _panel_decision(state, event)
     if state.phase == _P_GARAGE_APPLY:

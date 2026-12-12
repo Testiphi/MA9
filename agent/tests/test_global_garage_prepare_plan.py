@@ -71,6 +71,20 @@ def on_chain():
 
 
 class FullChainTest(unittest.TestCase):
+    def test_reentry_on_panel_rechecks_owned_and_d(self):
+        out = run([O(1, P, plan.ON, True), O(2, P, plan.ON, True), R(1),
+                   O(3, G), R(2), O(4, P, plan.ON, True), R(3),
+                   O(5, G, d=True), O(6, G, d=True)])
+        self.assertEqual(out[1][1].kind, plan.WAIT)
+        self.assertEqual(intents(out), [plan.APPLY_FILTER, plan.OPEN_FILTER, plan.APPLY_FILTER])
+        self.assertEqual(last(out).kind, plan.READY)
+
+    def test_reentry_needs_two_fresh_clear_matching_panels(self):
+        events = [O(1, P, plan.ON, True), O(1, P, plan.ON, True), O(2, P, plan.ON, False),
+                  O(3, P, plan.ON, True), O(4, U), O(5, P, plan.ON, True), O(6, P, plan.OFF, True)]
+        self.assertEqual(intents(run(events)), [])
+        self.assertEqual(intents(run(events + [O(7, P, plan.OFF, True)])), [plan.TOGGLE_OWNED])
+
     def test_initial_off_normal_chain(self):
         out = run(off_chain())
         self.assertEqual(intents(out), [plan.OPEN_FILTER, plan.TOGGLE_OWNED,
