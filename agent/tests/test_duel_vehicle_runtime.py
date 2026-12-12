@@ -288,12 +288,12 @@ class DuelVehicleRuntimeTest(unittest.TestCase):
         self.assertEqual(report["target_attempts"], 2)
         click.assert_called_once_with(context, 32, 25)
 
-    def test_page_hint_fast_forwards_before_target_ocr(self) -> None:
+    def test_stale_page_hint_never_swipes_past_visible_target(self) -> None:
         context = _Context()
         card = _card("target")
         catalog = [{"id": "target", "title": "target", "class": "D"}]
         assigned = {"status": "assigned", "assignment_complete": True,
-                    "pages": 5, "vehicles": [card]}
+                    "pages": 1, "vehicles": [card]}
         with patch("ma9_agent.duel_vehicle_runtime._wait_selection_frame",
                    return_value=self.frame), \
                 patch("ma9_agent.duel_vehicle_runtime._click", return_value=True), \
@@ -305,11 +305,11 @@ class DuelVehicleRuntimeTest(unittest.TestCase):
             report = scan(context, "D", catalog, target_id="target", choose=True,
                           max_pages=10, page_hint=6,
                           expected_performance=2000)
-        # Page six normally needs five swipes. Stop one page early, then OCR
-        # and locate the exact card instead of assuming the swipe landed.
-        self.assertEqual(context.tasker.controller.swipes, 4)
+        # A stored page number can never override a current target observation.
+        self.assertEqual(context.tasker.controller.swipes, 0)
         self.assertEqual(report["status"], "assigned")
-        self.assertEqual(report["fast_forward_swipes"], 4)
+        self.assertEqual(report["fast_forward_swipes"], 0)
+        self.assertEqual(report["positioning"]["page_hint"], 6)
 
     def test_continuously_unstable_page_stops_without_scanning_or_swiping(self) -> None:
         context = _Context()

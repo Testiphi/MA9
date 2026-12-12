@@ -11,9 +11,10 @@ import numpy as np
 from maa.pipeline import JRecognitionType, JTemplateMatch
 
 from .duel_lineup_slot import observe_lineup_slot
+from .duel_position import DuelPositionIndex, ReverseProbe
 from .duel_vehicle_screen import (_current_rating, is_duel_card_assigned_purple, read_clipped_candidate,
                                   read_visible_cards, rolling_identity)
-from .mp_control import stopping, wait_or_stop
+from .mp_control import stopping, touch_swipe, wait_or_stop
 from .selection_runtime import _click, frame_of, ocr_roi
 from .vehicle_screen import match_vehicle
 
@@ -39,6 +40,8 @@ SELECT_BUTTON_TEMPLATE = "navigation/duel/detail_select_text.png"
 EDGE_REPOSITION_LIMIT = 3
 EDGE_REPOSITION_SWIPE = (1010, 470, 710, 470, 650)
 EDGE_REPOSITION_INTERVAL = .4
+PAGE_SWIPE = (1090, 480, 400, 480, 300)
+REVERSE_SWIPE = (400, 480, 1090, 480, 300)
 
 #: Vertical band ``(top, bottom)`` of the expanded lineup cell's vehicle name
 #: block, in 1280x720 pixels.  Calibrated on the fixed frames listed in the 05L
@@ -81,6 +84,30 @@ def _ocr(context, frame, roi):
     if isinstance(context, GuardedDuelScan):
         return context.recognize(frame, roi)
     return ocr_roi(context, frame, roi)
+
+
+def _swipe_page(context, gesture):
+    if stopping(context):
+        return False
+    if isinstance(context, GuardedDuelScan):
+        return touch_swipe(context, gesture[:2], gesture[2:4], gesture[4])
+    return bool(context.tasker.controller.post_swipe(*gesture).wait().succeeded)
+
+
+def _unchanged_page(context, catalog, cards, target_id, *, edge_ids=None):
+    """Confirm a settled garage immediately before a guided movement."""
+    frame = _frame(context)
+    if not _selection_title(context, frame):
+        return False
+    current, clipped = _visible(context, frame, catalog)
+    clipped_ids = set(_fingerprint(clipped))
+    edge_ok = (target_id not in clipped_ids if edge_ids is None
+               else bool(clipped_ids.intersection(edge_ids)))
+    return (not getattr(current, "identity_observations", None) and edge_ok
+            and len(set(_fingerprint(current))) == len(current)
+            and _fingerprint(current) == _fingerprint(cards)
+            and all(_same_target_card(a, b) and a.get("performance") == b.get("performance")
+                    for a, b in zip(cards, current)))
 
 
 def _selection_title(context: Any, frame: np.ndarray) -> bool:
@@ -958,6 +985,7 @@ def scan(context: Any, vehicle_class: str, catalog: list[dict[str, Any]], *,
          max_pages: int = 25, expected_performance: int | None = None,
          expected_stars: int | None = None,
          page_hint: int | None = None,
+         position_index: DuelPositionIndex | None = None,
          verify_list_detail_rating: bool = True) -> dict[str, Any]:
     """Scan from a class tab, dedupe overlapping pages, and stop at an edge.
 
@@ -977,6 +1005,10 @@ def scan(context: Any, vehicle_class: str, catalog: list[dict[str, Any]], *,
     observed whole the scan returns ``edge_candidate_unresolved`` with
     ``scan_complete`` False instead of reporting a complete traversal or a
     missing target.  The page limit and the swipe budget stay in force.
+
+    A GuardedDuelScan with a bound position_index may start at the next
+    class boundary and work backwards. No hint supplies click coordinates.
+    One fallback to the class head shares the original max_pages budget.
     """
     if type(choose) is not bool or type(max_pages) is not int:
         raise ValueError("choose must be boolean and max_pages must be an integer")
@@ -994,6 +1026,15 @@ def scan(context: Any, vehicle_class: str, catalog: list[dict[str, Any]], *,
         raise ValueError("invalid expected performance or stars")
     if page_hint is not None and (type(page_hint) is not int or not 1 <= page_hint <= max_pages):
         raise ValueError("page_hint must be within the scan page limit")
+    positioning = dict(anchor=vehicle_class, direction="forward", reason="regular",
+                       page_hint=page_hint, reverse_swipes=0)
+    reverse = None
+    if target_id and position_index and isinstance(context, GuardedDuelScan):
+        if stopping(context):
+            return _result("stopped", 0, [])
+        positioning.update(position_index.estimate(target_id, vehicle_class, max_pages))
+        if positioning["direction"] == "reverse":
+            reverse = ReverseProbe(position_index, vehicle_class, target_id, positioning)
     sampling_notes: list[dict[str, Any]] = []
     identity_observations: list[dict[str, Any]] = []
     unresolved_identities: list[dict[str, Any]] = []
@@ -1001,6 +1042,7 @@ def scan(context: Any, vehicle_class: str, catalog: list[dict[str, Any]], *,
     def finish(status: str, pages: int, vehicles: list[dict[str, Any]],
                **extra: Any) -> dict[str, Any]:
         return _result(status, pages, vehicles,
+                       positioning=positioning,
                        sampling_notes=list(sampling_notes),
                        identity_observations=list(identity_observations),
                        unresolved_identities=list(unresolved_identities), **extra)
@@ -1014,17 +1056,11 @@ def scan(context: Any, vehicle_class: str, catalog: list[dict[str, Any]], *,
     frame = _wait_selection_frame(context)
     if frame is None:
         return finish("not_duel_selection", 0, [])
-    if stopping(context) or not _click(context, CLASS_X[vehicle_class], 103):
+    if stopping(context) or not _click(context, CLASS_X[positioning["anchor"]], 103):
         return finish("class_click_failed", 0, [])
     wait_or_stop(context, .45)
-    # The inventory pass records each car's approximate page. On later slot
-    # assignments, jump close to that page without rerunning OCR over every
-    # stronger car. Stop one page early to tolerate different swipe inertia.
-    fast_forward = max(0, (page_hint or 1) - 2) if target_id else 0
-    for _ in range(fast_forward):
-        if stopping(context) or not context.tasker.controller.post_swipe(1090, 480, 400, 480, 300).wait().succeeded:
-            return finish("swipe_failed", 0, [], fast_forward_swipes=_)
-        wait_or_stop(context, .35)
+    # Retain page_hint in the trace. No recorded page number can authorize
+    # skipping a live observation or a batch of blind gestures.
     found: dict[str, dict[str, Any]] = {}
     previous: tuple[str, ...] | None = None
     previous_image: np.ndarray | None = None
@@ -1032,7 +1068,9 @@ def scan(context: Any, vehicle_class: str, catalog: list[dict[str, Any]], *,
     class_index = CLASS_ORDER.index(vehicle_class)
     lower_classes = set(CLASS_ORDER[class_index + 1:])
     edge_repositions = 0
-    for page in range(fast_forward + 1, max_pages + 1):
+    for page in range(1, max_pages + 1):
+        if stopping(context):
+            return finish("stopped", page - 1, list(found.values()))
         page_notes: list[dict[str, Any]] = []
         inventory_evidence: dict[str, Any] = {}
         frame, cards, stable, clipped = _stable_sample_visible(
@@ -1058,7 +1096,8 @@ def scan(context: Any, vehicle_class: str, catalog: list[dict[str, Any]], *,
                                 attempts=1,terminal_on_failure=True)
             outcome.update(target_confirmation=confirmation,identity_observations=list(identity_observations),
                            unresolved_identities=list(unresolved_identities),page_stable=False,
-                           target_only=True,fast_forward_swipes=fast_forward,edge_repositions=edge_repositions)
+                           target_only=True,fast_forward_swipes=0,edge_repositions=edge_repositions,
+                           positioning=positioning)
             return outcome
         if not stable:
             # A target scan that read its car but never confirmed it lands here
@@ -1068,6 +1107,33 @@ def scan(context: Any, vehicle_class: str, catalog: list[dict[str, Any]], *,
             extra = {"target_id": target_id} if target_id is not None else {}
             return finish("page_ocr_unverified", page, list(found.values()),
                            unstable_samples=2, **extra)
+        if reverse is not None:
+            decision = reverse.inspect(cards, clipped)
+            if decision == "reverse":
+                if page >= positioning["reverse_budget"]:
+                    decision = "reverse_budget"
+                elif not _unchanged_page(context, catalog, cards, target_id):
+                    decision = "fingerprint_changed"
+                else:
+                    if not _swipe_page(context, REVERSE_SWIPE):
+                        return finish("swipe_failed", page, [])
+                    positioning["reverse_swipes"] += 1
+                    wait_or_stop(context, .4)
+                    continue
+            if decision != "target_visible":
+                # Drop the estimate once. Return only via a confirmed class
+                # tab, spending the remainder of the original page budget.
+                positioning["fallback"] = decision
+                reverse = None
+                if page >= max_pages:
+                    return finish("page_limit", page, [])
+                if not _selection_title(context, _frame(context)):
+                    return finish("selection_lost", page, [])
+                if stopping(context) or not _click(context, CLASS_X[vehicle_class], 103):
+                    return finish("class_click_failed", page, [])
+                wait_or_stop(context, .45)
+                continue
+            positioning["hit_page"] = page
         # The sampled page is handled as it is read -- page/class guards, the
         # inventory record and the current complete target -- and only then is
         # the bounded right-edge completion attempted.  A card the screen edge
@@ -1126,12 +1192,13 @@ def scan(context: Any, vehicle_class: str, catalog: list[dict[str, Any]], *,
                     choose=choose, expected_performance=expected_performance,
                     expected_stars=expected_stars,
                     verify_list_detail_rating=verify_list_detail_rating)
-                result["fast_forward_swipes"] = fast_forward
+                result["fast_forward_swipes"] = 0
+                result["positioning"] = positioning
                 result["edge_repositions"] = edge_repositions
                 result["sampling_notes"] = list(sampling_notes)
                 result["identity_observations"] = list(identity_observations)
                 result["unresolved_identities"] = list(unresolved_identities)
-                if result["status"] != "target_temporarily_unreadable":
+                if reverse is not None or result["status"] != "target_temporarily_unreadable":
                     return result
             for row in clipped:
                 vehicle_id = row["vehicle"]["id"]
@@ -1165,10 +1232,13 @@ def scan(context: Any, vehicle_class: str, catalog: list[dict[str, Any]], *,
                                edge_candidate=next(iter(owed.values())),
                                edge_repositions=edge_repositions,
                                boundary_reason="edge_reposition_budget")
+            if isinstance(context, GuardedDuelScan) and not _unchanged_page(
+                    context, catalog, cards, target_id, edge_ids=owed):
+                return finish("edge_changed", page, list(found.values()),
+                              edge_repositions=edge_repositions)
             edge_attempts += 1
             edge_repositions += 1
-            if stopping(context) or not context.tasker.controller.post_swipe(
-                    *EDGE_REPOSITION_SWIPE).wait().succeeded:
+            if not _swipe_page(context, EDGE_REPOSITION_SWIPE):
                 return finish("swipe_failed", page - 1, list(found.values()),
                                edge_candidate=next(iter(owed.values())),
                                edge_repositions=edge_repositions)
@@ -1202,8 +1272,12 @@ def scan(context: Any, vehicle_class: str, catalog: list[dict[str, Any]], *,
                            boundary_reason="list_edge", edge_repositions=edge_repositions)
         if page == max_pages:
             break
+        if isinstance(context, GuardedDuelScan) and not _unchanged_page(
+                context, catalog, cards, target_id):
+            return finish("fingerprint_changed", page, list(found.values()),
+                          edge_repositions=edge_repositions)
         previous, previous_image = fingerprint, frame
-        if stopping(context) or not context.tasker.controller.post_swipe(1090, 480, 400, 480, 300).wait().succeeded:
+        if not _swipe_page(context, PAGE_SWIPE):
             return finish("swipe_failed", page, list(found.values()),
                            edge_repositions=edge_repositions)
         wait_or_stop(context, .4)

@@ -23,6 +23,7 @@ from typing import Any, Callable, Iterable, Mapping
 
 from .duel_defense_setup import run_defense_setup
 from .duel_attack_lineup import AttackSlotRunner, LineupBlocked
+from .duel_position import DuelPositionIndex, load_position_index
 from .duel_vehicle_runtime import CLASS_X, scan as scan_duel_vehicles
 from .garage_profile import load_profile, owned_vehicle_ids
 from .gauntlet_daily_fsm import (
@@ -186,6 +187,7 @@ def make_attack_lineup_hook(
     allow_auto_select_fallback: bool = False,
     verify_slot_geometry: bool = True,
     evidence_dir: Path | None = None,
+    position_index: DuelPositionIndex | None = None,
     scan_fn: Callable[..., dict[str, Any]] = scan_duel_vehicles,
     capture_fn: Callable[[Any], Any] = frame_of,
     ocr_fn: Callable[[Any, Any, tuple[int, int, int, int]], list[dict[str, Any]]] = ocr_roi,
@@ -203,6 +205,8 @@ def make_attack_lineup_hook(
         raise ValueError("max_pages must be 1..50")
     hook_state = state if state is not None else AttackLineupHookState()
     owned_set = set(owned_ids)
+    if position_index is not None and owned_set != set(position_index.cars):
+        raise ValueError("position index belongs to a different garage")
     td_live_scores = (
         strategy_catalog.extract_td_live_scores(allowed_statuses=("verified_live", "scouted"))
         if strategy_catalog is not None
@@ -220,7 +224,7 @@ def make_attack_lineup_hook(
         runner = AttackSlotRunner(
             context, catalog=vehicle_catalog, owned=owned_set, scan_fn=scan_fn,
             capture_fn=capture_fn, ocr_fn=ocr_fn, sleep=sleep, max_pages=max_pages,
-            evidence_dir=evidence_dir)
+            evidence_dir=evidence_dir, position_index=position_index)
         hook_state.slot_reports = runner.trace
         try:
             runner.check()
@@ -378,12 +382,18 @@ def build_default_gauntlet_hooks(
     enable_aerial_guard: bool = True,
     smart_drive_fallback: bool = True,
     garage_path: Path | None = None,
+    garage_account_label: str | None = None,
+    garage_scan_id: str | None = None,
+    check_stopping: Callable[[], bool] = lambda: False,
 ) -> dict[str, Any]:
     """Assemble all three production hooks ready to pass to ``run_gauntlet_daily_loop``."""
     vehicle_catalog = json.loads(
         (root / "data/generated/vehicle_catalog.json").read_text(encoding="utf-8")
     )["vehicles"]
-    owned_ids = load_owned_garage_ids(root, garage_path=garage_path)
+    position_index = load_position_index(
+        root, vehicle_catalog, garage_path=garage_path, account_label=garage_account_label,
+        scan_id=garage_scan_id, stopping=check_stopping)
+    owned_ids = set(position_index.cars)
     planner = MEAStrategyPlanner(strategy_data)
 
     defense_reports: list[dict[str, Any]] = []
@@ -405,6 +415,7 @@ def build_default_gauntlet_hooks(
             zone_default=zone_default,
             allow_auto_select_fallback=allow_auto_select_fallback,
             state=attack_state,
+            position_index=position_index,
             evidence_dir=root / "debug" / "gauntlet-guards",
         ),
         "race_runner_hook": make_td_race_runner_hook(

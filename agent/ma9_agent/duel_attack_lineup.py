@@ -37,7 +37,7 @@ class AttackSlotRunner:
     """One invocation owns its frames, stop gate and pending slot trace."""
 
     def __init__(self, context, *, catalog, owned, scan_fn, capture_fn, ocr_fn,
-                 sleep, max_pages, evidence_dir):
+                 sleep, max_pages, evidence_dir, position_index=None):
         self.context = context
         self.catalog = catalog
         self.owned = owned
@@ -46,6 +46,7 @@ class AttackSlotRunner:
         self.ocr_fn = ocr_fn
         self.wait = cancellable_sleep(context, sleep)
         self.max_pages = max_pages
+        self.position_index = position_index
         self.evidence_dir = evidence_dir
         self.frame = None
         self.stage = "lineup"
@@ -158,11 +159,15 @@ class AttackSlotRunner:
     def scan(self, _context, vehicle_class, catalog, **kwargs):
         self.stage = "scan"
         self.check()
+        if self.position_index is not None:
+            kwargs["position_index"] = self.position_index
         result = self.scan_fn(self.io, vehicle_class, catalog, **kwargs)
         self.check()
         if not isinstance(result, dict):
             self.block("invalid_scan_report")
         self.trace[-1]["scan_status"] = result.get("status")
+        self.trace[-1]["pages"] = result.get("pages")
+        self.trace[-1]["positioning"] = result.get("positioning")
         if result.get("status") == "assigned":
             identities = (result.get("detail_vehicle"),
                           (result.get("selected_card") or {}).get("vehicle"),
