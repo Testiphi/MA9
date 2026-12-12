@@ -1,49 +1,109 @@
 <!DOCTYPE html>
 <html lang="zh-CN"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
 <title>MA9 · 我的车库与车单</title>
 <style>
-*{box-sizing:border-box}body{margin:0;color:#162534;background:#f3f6f8;font:15px/1.6 "Segoe UI","Microsoft YaHei",sans-serif}
-main{max-width:1180px;margin:auto;padding:24px}header,nav,.bar,.item,.opts,footer{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-header{justify-content:space-between;background:#122639;color:white;padding:22px 28px;border-radius:16px}
-.brand{color:#8ef1d2;letter-spacing:3px;font-size:12px;font-weight:700}h1,h2,p{margin:0}h1{font-size:26px}h2{font-size:17px}
-button,input,select{font:inherit;border:1px solid #cbd8e1;border-radius:8px;background:white;color:#1c3548;padding:7px 13px;min-height:38px}
-button{cursor:pointer;font-weight:600}button:hover:not(:disabled){background:#e3f8f1;color:#10594b}button:focus-visible,input:focus-visible{outline:3px solid #69bfaf}
-button:disabled{opacity:.4;cursor:default}button.primary{background:#76eed1;border-color:#76eed1;color:#102f3e;padding:10px 23px}
-nav{margin:18px 0;gap:6px}nav button{flex:1}button[aria-pressed=true]{background:#183e5b;color:white;border-color:#183e5b}
-.grid{display:grid;grid-template-columns:1fr 1.1fr;gap:16px}section,.opts{padding:18px;background:#fff;border-radius:14px;border:1px solid #dfe7ee;min-width:0}
-.bar{justify-content:space-between;margin:0 0 12px}.bar small,small,footer{color:#54697a;font-size:13px}input[type=search]{flex:1;min-width:120px}
-input[type=checkbox]{min-height:auto;accent-color:#146357}label{display:flex;align-items:center;gap:6px}
-.list{height:400px;overflow:auto;padding-right:4px}.item{min-height:61px;padding:9px 2px;gap:7px;border-bottom:1px solid #e8edf0;flex-wrap:nowrap}
-.item b{font-size:14px;overflow-wrap:anywhere;flex:1}.item button{font-size:13px;padding:3px 10px;min-height:32px}
-.tag{display:inline-block;min-width:28px;text-align:center;background:#e7eef5;color:#264b67;border-radius:6px;padding:2px 5px;font-weight:700}
-.order .item:first-child .tag{background:#b8f8e7;color:#0e5847}.opts{margin-top:16px;gap:20px}footer{padding:12px 4px;justify-content:space-between}
-#status{font-weight:600;color:#116355}.muted{font-size:13px;color:#527087;margin:8px 0}
-@media(max-width:840px){main{padding:12px}.grid{grid-template-columns:1fr}.list{height:300px}nav button{flex:1 0 17%}.opts{gap:10px}}
+*{box-sizing:border-box}body{margin:0;background:#eef2f6;color:#142b43;font:14px/1.45 "Segoe UI","Microsoft YaHei",sans-serif}
+main{max-width:1560px;margin:auto;height:100dvh;display:flex;flex-direction:column;padding:12px;gap:9px}
+header,nav,.bar,label,.opts,.row,.foot{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+header{background:#10283e;color:white;border-radius:14px;padding:12px 16px}
+h1,h2,p{margin:0}h1{font-size:20px;margin-right:12px}h1 span{color:#77ebc7;letter-spacing:2px;margin-right:10px}h2{font-size:16px}
+button,input,select{color:inherit;background:white;border:1px solid #cbd6df;border-radius:8px;font:inherit;padding:6px 10px;min-height:33px;min-width:0}
+button,summary,select{cursor:pointer}button{font-weight:600}button:disabled{opacity:.45;cursor:default}
+button:hover:enabled{border-color:#00997d;color:#006454}button:focus-visible,input:focus-visible{outline:3px solid #21bca0;outline-offset:-2px}
+header button{background:#203e57;color:#fff;border-color:#425f74}header button:hover:enabled,header button[aria-pressed=true],#save{background:#87f1cd;color:#10283e;border-color:transparent}
+.push{margin-left:auto}nav button{flex:1;padding:6px}nav button[aria-pressed=true],#toggle[aria-pressed=true]{background:#163f60;color:white}
+.grid{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 318px;gap:12px;position:relative}
+section,aside,dialog{background:white;border:1px solid #dae3eb;border-radius:14px;min-width:0;padding:13px}
+section,aside{min-height:0;display:flex;flex-direction:column;gap:9px;overflow:auto}
+small,.muted,footer{font-size:12px;color:#546a7d}input[type=search]{flex:1;min-width:132px}
+input[type=checkbox]{margin:0;min-height:0;accent-color:#007963}input[type=number]{width:86px}
+.list{overflow:auto;min-height:110px;flex:1;overscroll-behavior:contain;scrollbar-gutter:stable}
+#cars{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(180px,100%),1fr));gap:9px;align-content:start;padding:1px 4px 4px 1px}
+.card{border:1px solid #dce4ea;border-radius:12px;background:#f8fafc;display:flex;flex-direction:column}
+.card.active{border-color:#07977b;background:#ebfbf5;box-shadow:inset 0 0 0 1px #07977b}
+.pick,.edit{background:none;border:0;text-align:left;padding:10px 11px}
+.pick{display:flex;flex:1;flex-direction:column;align-items:stretch;gap:6px;overflow-wrap:anywhere}
+.pick b{font-size:15px;line-height:1.24;margin-bottom:auto}.pick small{font-weight:400}
+.tag,.num{background:#dfebf6;color:#234664;border-radius:6px;padding:2px 7px;font-weight:bold;font-size:12px}
+.num{margin-left:auto;background:#e5ecf2}.active .num{color:white;background:#007760}
+.edit{border-top:1px solid #d9e4e9;font-size:12px;color:#456177;display:flex;justify-content:space-between;flex-wrap:wrap;gap:4px;padding:8px 10px}
+.star{color:#935600}.foot{margin-top:4px;font-size:13px}.foot small:last-child{margin-left:auto}
+.item{display:flex;align-items:center;gap:4px;padding:5px 2px;border-bottom:1px solid #edf0f3;min-height:44px;font-size:13px}
+.item b{overflow-wrap:anywhere;flex:1;font-weight:600}.item button,.item input{padding:2px;min-height:29px;width:25px}
+.item input{width:34px;text-align:center;background:#eff5fb;font-weight:bold}
+.handle{touch-action:none;cursor:grab;user-select:none;font-size:18px;padding:4px;color:#496780}
+.item.over{background:#d6f7ec;box-shadow:inset 0 2px #06775c}
+#priority.duel .item{min-height:60px;border:1px dashed #c4d2df;border-radius:9px;margin-bottom:6px}
+dialog{width:min(450px,94vw);color:inherit;padding:20px}dialog::backdrop{background:#10283e88}
+dialog label,dialog p,dialog .bar{margin:12px 0}dialog img{width:48%;border-radius:4px}
+.opts{gap:15px;margin:14px 0}.muted{overflow-wrap:anywhere}#status{color:#006957;font-weight:600;flex:1}
+#toggle,[hidden]{display:none!important}
+@media(max-width:959px){
+.grid{grid-template-columns:1fr}#toggle{display:block!important}aside{display:none}
+.show aside{display:flex;position:absolute;inset:0 0 0 auto;width:330px;box-shadow:-12px 0 30px #10283e24;z-index:1}
+}
+@media(max-width:639px){
+main{padding:6px;gap:6px}h1{font-size:16px;margin:0}header{padding:8px}header,.bar,nav{gap:5px}
+nav button{flex:1 0 17%}button,input,select{padding:5px 7px;font-size:13px}
+section,aside{padding:9px}#cars{grid-template-columns:repeat(auto-fill,minmax(min(155px,100%),1fr))}
+.show aside{width:100%;box-shadow:none}.show section{visibility:hidden}.pick b{font-size:14px}
+}
+@media(max-height:560px){main{padding:5px;gap:5px}header,section,aside{padding:7px}section,aside{gap:5px}}
 </style>
 <main>
-<header><div><div class="brand">MA9　/　个人设置</div><h1>我的车库与车单</h1></div><button class="primary" id="save">保存车单 ↓</button></header>
-<div class="bar" style="margin-top:16px"><div>
-<button id="mp" aria-pressed="true">经典多人</button> <button id="duel" aria-pressed="false">擂台防守</button></div>
-<button id="load">导入上次车单</button><input type="file" id="file" accept=".json" hidden></div>
-<nav id="leagues" aria-label="选择段位"></nav>
-<div class="grid"><section>
-<div class="bar"><h2>选择车辆</h2><small id="coverage"></small></div>
-<div class="bar"><input type="search" id="query" placeholder="搜索车名或品牌" aria-label="搜索车辆"><label><input type="checkbox" id="owned">只看我的车</label></div>
-<div id="cars" class="list"></div><p class="muted" id="note"></p></section>
-<section><div class="bar"><h2 id="heading"></h2><button id="reset">还原顺序</button></div>
-<div class="bar" id="custom"><input type="search" id="keyword" placeholder="添加自定义关键词，如 SC63" aria-label="车型关键词"><button id="add">置顶</button></div>
-<div class="list order" id="priority"></div>
-<p id="explain" class="muted">默认按当前可见候选排序。跨页模式最多搜索同段 8 页，仅尝试车单内候选。最多缺一星且性能分须达满改的 90%。无油、低星或未通过安全检查的车会跳过。</p></section></div>
-<div class="opts" id="mpopts"><strong>多人</strong><label>用油方式<select id="fuel">
+<header><h1><span>MA9</span>我的车库</h1>
+<button id="mp">经典多人</button><button id="duel">擂台防守</button>
+<button class="push" id="pending" hidden></button><button class="push" id="settings">比赛设置</button><button id="load">导入</button>
+<input type="file" id="file" accept=".json" hidden><button id="save">导出车单 ↓</button></header>
+<div class="bar"><nav id="leagues" style="flex:1"></nav><button id="toggle"></button></div>
+<div class="grid" id="grid">
+<section>
+<div class="bar"><input type="search" id="query" placeholder="车名、简称或昵称" aria-label="搜索车辆">
+<select id="classFilter" aria-label="车辆等级"><option value="">全部等级</option></select>
+<select id="sort" aria-label="候选排序"><option value="score">当前分 ↓</option><option value="ratio">满改比例 ↓</option><option value="stars">星级 ↓</option><option value="title">车名 A–Z</option></select>
+<button id="filters">筛选</button></div>
+<div class="bar"><label><input type="checkbox" id="owned">已拥有</label><label><input type="checkbox" id="selected">已选</label>
+<label id="qualify"><input type="checkbox" id="eligible">符合条件</label>
+<small id="coverage" class="push"></small></div>
+<div class="list" id="cars"></div>
+<div class="bar"><button id="append">加入筛选结果</button><button id="remove">移出筛选结果</button>
+<small class="push">点卡片选车，点星级补录</small></div>
+</section>
+<aside>
+<div class="bar"><h2 id="heading"></h2><button id="reset" class="push">还原</button><button id="clear">清空</button></div>
+<div class="bar" id="custom"><input type="search" id="keyword" placeholder="自定义关键词" aria-label="车型关键词"><button id="add">置顶</button></div>
+<small id="tip"></small>
+<div class="list" id="priority"></div>
+<p id="explain" class="muted"></p>
+</aside></div>
+<footer class="bar"><button id="undo">撤销</button><span id="status" role="status">按点击顺序加入车单。开赛前仍会核实车辆状态。</span><span id="summary"></span></footer>
+</main>
+<dialog id="pendingBox"><h2>待核对车辆</h2><p class="muted">对照原图后点车名补录。候选不计入扫描确认。</p><div id="pendingList"></div><button id="closePending">返回车库</button></dialog>
+<dialog id="options"><h2>比赛设置</h2><div class="opts" id="mpopts"><strong>多人</strong><label>用油方式<select id="fuel">
 <option value="auto">按原选车方案</option><option value="drain">先用完一辆再换</option><option value="rotate">每局换下一辆</option></select></label><label>最低星级<select id="minimum"></select></label><label>最多缺星<select id="gap"></select></label>
 <label><input id="cross" type="checkbox">跨页按车单查找</label><label><input id="quick" type="checkbox">同屏快选</label><label><input id="lower" type="checkbox">允许低段位兜底</label></div>
 <div class="opts" id="duelopts" style="display:none"><label><input type="checkbox" id="useDuel">启用擂台优先车</label>
 <small>最多 5 辆，按顺序分配到赛道。未找到的车会跳过，空位按当前性能分从低到高补齐。</small></div>
-<footer><p>导出后放入分发包的 <code>config/mp_car_selection_strategy.json</code>。先备份旧文件，再做预演。换包可导入上次车单。</p>
-<span id="status" role="status"></span></footer>
-</main>
+<button id="closeOptions">完成</button></dialog>
+<dialog id="filterBox"><h2>筛选候选车辆</h2>
+<label>当前分至少 <input id="scoreMin" type="number" min="100" placeholder="不限"></label>
+<label>满改比例至少 <input id="ratioMin" type="number" min="1" max="100" placeholder="不限"> %</label>
+<label>实际星级至少 <input id="starMin" type="number" min="1" max="6" placeholder="不限"></label>
+<label><input type="checkbox" id="review">仅看有星级候选且未补录的车</label>
+<label><input type="checkbox" id="historic">仅看历史记录（请取消已拥有筛选）</label>
+<p class="muted">未知值不参与门槛筛选。多人符合条件需已拥有、达到最低星级、缺星不超过设置且当前分达到满改的 90%。</p>
+<button id="clearFilters">重置</button> <button id="apply">完成</button></dialog>
+<dialog id="details"><h2 id="model"></h2><p id="source" class="muted"></p>
+<div id="bands" class="bar"></div><p id="candidate"></p>
+<form id="manualForm">
+<label><input type="checkbox" id="mine">手动补录为已拥有</label>
+<label id="past"><input type="checkbox" id="keep">保留历史拥有记录</label>
+<label>实际星级 <input type="number" min="1" max="6" id="stars" placeholder="未知"><span id="cap"></span></label>
+<label>当前分 <input type="number" min="100" id="score" placeholder="未知"><span id="top"></span></label>
+<p class="muted">留空可清除手动值。补录随车单导出，原始扫描和队列不变。</p>
+<button type="submit">保存补录</button> <button type="button" id="cancel">取消</button></form></dialog>
 <script>
 "use strict";
 const boot=/*BOOT*/null;
@@ -52,10 +112,149 @@ let config=structuredClone(boot.base);
 const names=Object.keys(boot.base.leagues), grades=["D","C","B","A","S","R"];
 const catalog=new Map(boot.cars.map(c=>[c.id,c]));
 let league=names.includes("翡翠")?"翡翠":names[0], grade="D", duel=false, manual, historyIds;
-const norm=s=>s.normalize("NFKD").toUpperCase().replace(/[^A-Z0-9]/g,"");
+const norm=s=>s.normalize("NFD").toUpperCase().replace(/[^A-Z0-9\u3400-\u9fff]/g,"");
 const say=s=>el("status").textContent=s;
 const current=()=>duel?config.duel_by_class[grade]:config.leagues[league];
 const text=value=>duel?catalog.get(value).title:value;
+const key=c=>duel?c.id:c.title;
+let dirty=false, matches=[], edits={}, original;
+const undo=[];
+const owned=c=>c.confirmed||manual.has(c.id);
+const score=c=>edits[c.id]?.score??c.score;
+const stars=c=>edits[c.id]?.stars;
+const ratio=c=>c.top&&score(c)?score(c)/c.top:null;
+const eligible=c=>owned(c)&&c.top&&c.cap&&stars(c)>=Number(el("minimum").value)
+ &&c.cap-stars(c)<=Number(el("gap").value)&&score(c)*10>=c.top*9;
+function checkpoint(){
+ undo.push({duel,grade,league,list:[...current()],manual:new Set(manual),history:new Set(historyIds),edits:structuredClone(edits)});
+ if(undo.length>60)undo.shift();
+ dirty=true;
+}
+el("undo").onclick=()=>{
+ const prev=undo.pop();if(!prev)return;
+ ({duel,grade,league,manual,history:historyIds,edits}=prev);
+ current().splice(0,current().length,...prev.list);dirty=true;draw();say("已撤销上一步");
+};
+window.onbeforeunload=e=>{if(dirty){e.preventDefault();e.returnValue=true}};
+// Keep legacy keywords verbatim. Only a unique match gets a card number.
+function resolve(value,pool){
+ if(duel)return catalog.get(value);
+ const exact=pool.find(c=>c.title===value);if(exact)return exact;
+ const term=norm(value),lego=/LEGO|TECHNIC/.test(term),part=term.replace(/LEGO|TECHNIC/g,"");
+ if(!part)return;
+ const found=pool.filter(c=>lego===/LEGO|TECHNIC/.test(norm(c.title))&&
+   (part.length>3||value.includes('-')?norm(c.title).includes(part):c.title.toUpperCase().split(/[^A-Z0-9]+/).includes(part)));
+ return found.length===1?found[0]:undefined;
+}
+function edit(c){
+ const v=edits[c.id]||{};
+ el("model").textContent=c.title;
+ el("source").textContent=c.confirmed?"扫描确认 · "+(c.seen?new Date(c.seen).toLocaleString():"累计记录")+
+  (c.score?" · 扫描分 "+c.score:" · 性能分待核对")+
+  (c.readings||[]).map(([n,jobs])=>" ｜ "+n+" 分，任务 "+jobs.join("、")).join(""):"无本次扫描确认记录";
+ el("bands").replaceChildren(...(c.bands||[]).map(src=>{const img=make("img","");img.src=src;img.alt="原图星带";return img}));
+ el("candidate").textContent=c.starCandidate?"星级候选 "+c.starCandidate+" / "+c.cap+"，请对照原图填写。":"未确认实际星级";
+ el("mine").disabled=c.confirmed;el("mine").checked=owned(c);
+ el("past").hidden=c.confirmed||!historyIds.has(c.id);el("keep").checked=historyIds.has(c.id);
+ el("stars").value=v.stars??"";el("stars").max=c.cap||6;el("cap").textContent=" / "+(c.cap||"上限未知");
+ el("score").value=v.score??"";el("score").max=c.top||99999;el("top").textContent=" / "+(c.top||"满改未知");
+ el("score").placeholder=c.score||"未知";
+ el("manualForm").onsubmit=e=>{
+  e.preventDefault();checkpoint();
+  if(el("mine").checked&&!c.confirmed)manual.add(c.id);else manual.delete(c.id);
+  if(!el("keep").checked)historyIds.delete(c.id);
+  const item={};for(const field of ["stars","score"])if(el(field).value)item[field]=Number(el(field).value);
+  if(Object.keys(item).length)edits[c.id]=item;else delete edits[c.id];
+  el("details").close();draw();say("已更新 "+c.title+"，请导出车单");
+ };
+ el("details").showModal();
+}
+function card(c,index){
+ const box=make("article","","card"+(index?" active":""));
+ const pick=btn("",()=>{
+  if(!index&&duel&&current().length>=5)return say("已选满五辆，请先移除一辆");
+  checkpoint();
+  if(index)current().splice(index-1,1);else current().push(key(c));
+  draw();say((index?"已移出 ":"已加入 ")+c.title);
+  el(c.id)?.focus({preventScroll:true});
+ },c.title);
+ pick.className="pick";pick.id=c.id;pick.setAttribute("aria-pressed",!!index);
+ const row=make("div","","row");
+ row.append(make("span",c.grade,"tag"),make("small",c.confirmed?"扫描确认":manual.has(c.id)?"手动拥有":historyIds.has(c.id)?"历史记录":"未确认"),make("span",index?"#"+index:"＋","num"));
+ pick.append(row,make("b",c.title));
+ if(c.terms.length)pick.append(make("small",c.terms[0]));
+ const foot=make("div","","foot");
+ foot.append(make("strong",score(c)??"待核对"),make("small"," / "+(c.top??"—")),
+  make("small",ratio(c)?Math.floor(1000*score(c)/c.top)/10+"%":"—"));
+ pick.append(foot);
+ const detail=btn("",()=>edit(c),"补录 "+c.title);detail.className="edit";
+ detail.append(make("span",stars(c)?"★ "+stars(c)+" / "+(c.cap||"?"):c.starCandidate?"★ "+c.starCandidate+" 星待核对":"☆ 星级待核对","star"),
+ make("span",edits[c.id]?.score?"手动分 · 修改":stars(c)?"手动星 · 修改":"补录 ›"));
+ box.append(pick,detail);return box;
+}
+function move(i,j){
+ const list=current();if(i===j)return;
+ checkpoint();
+ if(duel&&j!==null)[list[i],list[j]]=[list[j],list[i]];
+ else{const [v]=list.splice(i,1);if(j!==null)list.splice(j,0,v)}
+ draw();say(j===null?"已移除，可撤销":(duel?"已换位至 ":"已移动至 ")+(j+1)+" 位");
+ if(j!==null)el("priority").children[j].scrollIntoView({block:"nearest"});
+}
+function orderRow(value,i,pool){
+ const line=make("div","","item"),list=current();
+ if(!value){line.append(make("span",i+1,"tag"),make("small","空位 · 实机按低分补齐"));return line}
+ const car=resolve(value,pool),s=text(value);
+ const handle=make("span","⠿","handle");handle.title="拖动排序";
+ handle.onpointerdown=e=>{
+  if(e.button!==0||!e.isPrimary)return;
+  e.preventDefault();handle.setPointerCapture(e.pointerId);
+  const root=el("priority");
+  let target=null,frame,x=e.clientX,y=e.clientY;
+  function locate(){
+   target?.classList.remove("over");
+   target=document.elementFromPoint(x,y)?.closest(".item");
+   if(!root.contains(target)||!target?.querySelector(".handle"))target=null;
+   target?.classList.add("over");
+  }
+  function scroll(){
+   if(!handle.isConnected||!handle.hasPointerCapture(e.pointerId))return;
+   const rect=root.getBoundingClientRect();
+   if(x>=rect.left&&x<=rect.right&&Math.abs(y-e.clientY)>5){
+    if(y<rect.top+22)root.scrollTop-=7;
+    else if(y>rect.bottom-22)root.scrollTop+=7;
+    locate();
+   }
+   frame=requestAnimationFrame(scroll);
+  }
+  frame=requestAnimationFrame(scroll);
+  handle.onpointermove=ev=>{x=ev.clientX;y=ev.clientY;locate()};
+  handle.onlostpointercapture=()=>{
+   cancelAnimationFrame(frame);target?.classList.remove("over");
+   handle.onpointermove=handle.onpointerup=null;
+  };
+  handle.onpointerup=ev=>{
+   x=ev.clientX;y=ev.clientY;locate();
+   const j=Array.from(root.children).indexOf(target);
+   handle.onlostpointercapture();if(j>=0)move(i,j);
+  };
+ };
+ const pos=make("input","");pos.inputMode="numeric";pos.value=i+1;pos.setAttribute("aria-label","目标序号 "+s);
+ pos.onfocus=()=>pos.select();
+ pos.onkeydown=e=>{
+  if(e.key==="Escape"){pos.value=i+1;pos.blur()}
+  if(e.key==="Enter")pos.blur();
+ };
+ pos.onchange=()=>{
+  const n=Number(pos.value);pos.value=i+1;
+  if(!Number.isInteger(n)||n<1||n>list.length)return say("请输入 1 至 "+list.length+" 之间的序号");
+  move(i,n-1);
+ };
+ const name=make("b",car?.title??s);name.title=s;
+ if(!car)name.append(make("small"," · 关键词"));
+ line.append(handle,pos,name,btn("⇡",()=>move(i,0),"置顶 "+s,i===0),
+  btn("⇣",()=>move(i,list.length-1),"置底 "+s,i===list.length-1),btn("×",()=>move(i,null),"移除 "+s));
+ return line;
+}
 function make(tag,txt,cls){
  const n=document.createElement(tag);n.textContent=txt;if(cls)n.className=cls;return n;
 }
@@ -67,54 +266,90 @@ function pin(value){
  if(!norm(value))return say("请填写英文车名或车型代码");
  const list=current(), i=list.findIndex(t=>norm(t)===norm(value));
  if(duel && i<0 && list.length>=5)return say("已选满五辆，请先移除一辆");
- if(i>=0)list.splice(i,1);
+ checkpoint();if(i>=0)list.splice(i,1);
  list.unshift(value);el("keyword").value="";draw();el("priority").scrollTop=0;
  say(text(value)+" 已置顶");
 }
-function move(i,j){
- const list=current(),[v]=list.splice(i,1);
- if(j!==null)list.splice(j,0,v);
- draw();say(j===null?"已移除 "+text(v):"已移到第 "+(j+1)+" 位");
-}
 function draw(){
- el("duel").setAttribute("aria-pressed",String(duel));el("mp").setAttribute("aria-pressed",String(!duel));
- el("mpopts").style.display=el("custom").style.display=duel?"none":"flex";
+ const list=current(),pool=boot.cars.filter(c=>duel?c.grade===grade:c.league===league);
+ const positions=new Map();
+ list.forEach((v,i)=>{const c=resolve(v,pool);if(c&&!positions.has(c.id))positions.set(c.id,i+1)});
+ el("mp").setAttribute("aria-pressed",!duel);el("duel").setAttribute("aria-pressed",duel);
+ for(const id of ["mpopts","custom","classFilter","qualify"])el(id).hidden=duel;
  el("duelopts").style.display=duel?"flex":"none";
  el("leagues").setAttribute("aria-label",duel?"车辆等级":"段位");
- el("leagues").replaceChildren(...(duel?grades:names).map(key=>{
-  const b=btn(key,()=>{if(duel)grade=key;else league=key;el("query").value="";draw();el("priority").scrollTop=el("cars").scrollTop=0},key);
-  b.setAttribute("aria-pressed",String(key===(duel?grade:league)));return b;
+ el("leagues").replaceChildren(...(duel?grades:names).map(k=>{
+  const b=btn(k,()=>{if(duel)grade=k;else league=k;switchView()},k);
+  b.setAttribute("aria-pressed",k===(duel?grade:league));return b;
  }));
- const all=boot.cars.filter(c=>duel?c.grade===grade:c.league===league);
- const matches=all.filter(c=>(!el("owned").checked||c.confirmed||manual.has(c.id)||historyIds.has(c.id))&&norm(c.title).includes(norm(el("query").value)));
- el("coverage").textContent=matches.length+" / "+all.length+" 辆";
- el("cars").replaceChildren(...matches.map(c=>{
-  const line=make("div","","item"),added=manual.has(c.id);
-  line.append(make("span",c.grade,"tag"),make("b",c.title));
-  if(c.confirmed)line.append(make("small","扫描确认"));
-  else if(historyIds.has(c.id))line.append(btn("历史 · 移除",()=>{historyIds.delete(c.id);draw();say("已从历史列表移除，原始扫描记录未改")},"移除历史记录 "+c.title));
-  else line.append(btn(added?"取消补录":"补录",()=>{
-   if(added)manual.delete(c.id);else manual.add(c.id);draw();
-   say(added?"已取消补录，优先顺序未改":"已补录。需要优先使用时请置顶并保存车单");
-  },(added?"取消补录 ":"手动补录 ")+c.title));
-  line.append(btn("置顶",()=>pin(duel?c.id:c.title),"置顶 "+c.title));
-  return line;
- }));
- if(!matches.length)el("cars").append(make("p","暂无匹配。取消「只看我的车」可搜索新车并补录。","muted"));
- el("note").textContent="新车可手动补录，无需重扫。历史和补录只用于筛选，出赛前仍会核实车辆状态。";
- const list=current();
- el("heading").textContent=(duel?grade+" 级防守":league)+" · 优先顺序";
- el("priority").replaceChildren(...list.map((value,i)=>{
-  const s=text(value),line=make("div","","item");
-  line.append(make("span",String(i+1),"tag"),make("b",s),
-    btn("↑",()=>move(i,i-1),"上移 "+s,i===0),btn("↓",()=>move(i,i+1),"下移 "+s,i===list.length-1),
-    btn("移除",()=>move(i,null),"移除 "+s));return line;
- }));
- if(!list.length)el("priority").append(make("p",duel?"本级按当前性能分从低到高选择。":"跨页模式将跳过本段。","muted"));
- el("explain").textContent=duel?"仅对实时扫描到的同级车辆生效。启用后先预览五车阵容。":
-  (el("fuel").value!=="auto"?"按车单用油会跨页查找。每局换车有利于多车同时回油，可能增加翻页时间。每次任务从首辆开始。":
-  "同屏快选优先可见车辆。跨页模式每段最多查 8 页，只用车单内车辆。")+" 实车最多缺一星，性能分至少达到满改的 90%。";
+ const q=norm(el("query").value),level=el("classFilter").value,sort=el("sort").value;
+ const min=Number(el("scoreMin").value),pct=Number(el("ratioMin").value),star=Number(el("starMin").value);
+ matches=pool.filter(c=>(duel||!level||c.grade===level)&&(!el("owned").checked||owned(c))
+  &&(!el("selected").checked||positions.has(c.id))&&(duel||!el("eligible").checked||eligible(c))
+  &&(!min||score(c)>=min)&&(!pct||c.top&&score(c)*100>=pct*c.top)&&(!star||stars(c)>=star)
+  &&(!el("review").checked||c.starCandidate&&!stars(c))
+  &&(!el("historic").checked||historyIds.has(c.id))
+  &&[c.title,...c.terms].some(t=>norm(t).includes(q)));
+ const metric={score,ratio,stars}[sort];
+ matches.sort((a,b)=>metric?(metric(b)??-1)-(metric(a)??-1):a.title.localeCompare(b.title));
+ el("filters").textContent=min||pct||star||el("historic").checked||el("review").checked?"筛选 •":"筛选";
+ el("coverage").textContent=matches.length+" / "+pool.length+" 辆";
+ el("cars").replaceChildren(...matches.map(c=>card(c,positions.get(c.id))));
+ if(!matches.length)el("cars").append(make("p","没有匹配车辆。","muted"),btn("清除全部筛选",clearAll,"清除全部筛选"));
+ const append=matches.filter(c=>!positions.has(c.id)),remove=new Set(matches.map(c=>c.id));
+ el("append").disabled=!append.length;
+ el("append").onclick=()=>{
+  if(duel&&list.length+append.length>5)return say("擂台最多五辆，请缩小筛选范围");
+  checkpoint();list.push(...append.map(key));draw();say("按显示顺序加入 "+append.length+" 辆");
+ };
+ el("remove").disabled=!matches.some(c=>positions.has(c.id));
+ el("remove").onclick=()=>{
+  checkpoint();const keep=list.filter(v=>!remove.has(resolve(v,pool)?.id));
+  list.splice(0,list.length,...keep);draw();say("已从车单移出筛选结果");
+ };
+ el("heading").textContent=duel?grade+" 级 · "+list.length+"/5":league+" · "+list.length+" 项";
+ el("priority").classList.toggle("duel",duel);
+ el("priority").replaceChildren(...Array.from({length:duel?5:list.length},(_,i)=>orderRow(list[i],i,pool)));
+ el("tip").textContent=(duel?"拖动换位":"拖动排序")+"，或直接改序号后回车";
+ el("explain").textContent=duel?(el("useDuel").checked?"优先车已启用，建议先预览阵容":"在比赛设置中启用擂台优先车后生效"):
+  (!list.length?"车单为空。跨页模式会跳过本段，同屏模式可能按满星倒序兜底。":
+   (el("cross").checked||el("fuel").value!=="auto"?"跨页仅查车单内车辆，最多 8 页。":"同屏优先，可能复用当前可见车辆。"));
+ el("undo").disabled=!undo.length;el("clear").disabled=!list.length;
+ el("summary").textContent=duel?"擂台防守":el("fuel").selectedOptions[0].textContent;
+ const open=el("grid").classList.contains("show");
+ el("toggle").textContent=open?"返回选车":"排序 ("+list.length+")";el("toggle").setAttribute("aria-pressed",open);
 }
+function clearAdvanced(){
+ for(const id of ["scoreMin","ratioMin","starMin"])el(id).value="";
+ el("historic").checked=el("review").checked=false;draw();
+}
+function clearAll(){
+ el("query").value=el("classFilter").value="";
+ for(const id of ["owned","selected","eligible"])el(id).checked=false;
+ clearAdvanced();
+}
+function switchView(){
+ el("grid").classList.remove("show");el("query").value=el("classFilter").value="";
+ draw();el("cars").scrollTop=el("priority").scrollTop=0;
+}
+for(const g of grades)el("classFilter").append(new Option(g+" 级",g));
+el("toggle").onclick=()=>{el("grid").classList.toggle("show");draw()};
+el("settings").onclick=()=>el("options").showModal();
+el("closeOptions").onclick=()=>el("options").close();
+el("filters").onclick=()=>el("filterBox").showModal();
+el("apply").onclick=()=>el("filterBox").close();
+el("clearFilters").onclick=clearAdvanced;
+el("cancel").onclick=()=>el("details").close();
+el("mp").onclick=()=>{duel=false;switchView()};
+el("duel").onclick=()=>{duel=true;switchView()};
+el("options").onchange=()=>{dirty=true;sync()};
+for(const id of ["owned","selected","eligible","sort","classFilter","query","scoreMin","ratioMin","starMin","review","historic"])
+ el(id).oninput=()=>{draw();el("cars").scrollTop=0};
+el("clear").onclick=()=>{checkpoint();current().length=0;draw();say("已清空当前车单，可撤销")};
+el("reset").onclick=()=>{
+ checkpoint();const list=current(),orig=duel?original.duel_by_class[grade]:original.leagues[league];
+ list.splice(0,list.length,...orig);draw();say("已还原到最近导入或打开时的顺序");
+};
 function sync(){
  const forced=el("fuel").value!=="auto";
  el("cross").disabled=forced;el("quick").disabled=forced||el("cross").checked;
@@ -133,23 +368,27 @@ function loadConfig(doc){
   byClass[g]=a;
  }
  if(!["auto","rotate","drain"].includes(doc.fuel_policy??"auto"))throw Error("未知用油方式");
- config={...doc,duel_by_class:byClass};manual=new Set(ids);historyIds=new Set(history);
+ const values=doc.garage_manual_stats??{};
+ if(typeof values!=="object"||Array.isArray(values))throw Error("补录格式错误");
+ for(const [id,v] of Object.entries(values)){
+  const car=catalog.get(id);
+  if(!car||!v||typeof v!=="object"||Array.isArray(v))throw Error("补录车辆错误");
+  for(const [k,min,max] of [["stars",1,car.cap||6],["score",100,car.top||99999]]){
+   if(k in v&&(!Number.isInteger(v[k])||v[k]<min||v[k]>max))throw Error("补录数值超出范围");
+  }
+ }
+ if(boot.garageKey&&!doc.garage_key&&(ids.length||history.length||Object.keys(values).length))
+  if(!confirm("旧车单没有账号标签。确认个人记录属于本车库账号后再继续。"))throw Error("已取消导入");
+ config={...doc,duel_by_class:{...d,...byClass}};
+ edits=structuredClone(values);original=structuredClone(config);undo.length=0;dirty=false;manual=new Set(ids);historyIds=new Set(history);
  el("minimum").value=Math.min(6,Math.max(1,Number(config.min_stars)||3));
  el("gap").value=config.max_missing_stars===0?0:1;
  el("fuel").value=config.fuel_policy??"auto";el("useDuel").checked=config.use_duel_preferences===true;
  el("quick").checked=config.zero_swipe_fast_reuse!==false;el("lower").checked=config.allow_lower_league_fallback!==false;
- el("cross").checked=config.cross_page_priority===true;el("owned").checked=boot.hasScan||manual.size>0||historyIds.size>0;
+ el("cross").checked=config.cross_page_priority===true;el("owned").checked=boot.hasScan||manual.size>0;
  sync();
 }
 for(const [id,start,end] of [["minimum",1,6],["gap",0,1]])for(let n=start;n<=end;n++)el(id).append(new Option(n+" 星",n));
-el("mp").onclick=()=>{duel=false;el("query").value="";draw()};
-el("duel").onclick=()=>{duel=true;el("query").value="";draw()};
-el("cross").onchange=el("fuel").onchange=sync;
-el("owned").onchange=el("query").oninput=draw;
-el("reset").onclick=()=>{
- const list=current(),orig=duel?boot.base.duel_by_class?.[grade]??[]:boot.base.leagues[league];
- list.splice(0,list.length,...orig);draw();say("已还原到打开页面时的顺序");
-};
 el("add").onclick=()=>pin(el("keyword").value);
 el("keyword").onkeydown=e=>{if(e.key==="Enter"&&!e.isComposing)pin(e.target.value)};
 el("load").onclick=()=>el("file").click();
@@ -157,7 +396,9 @@ el("file").onchange=async e=>{
  try{
   const f=e.target.files[0];if(!f)return;
   if(f.size>1048576)throw Error("文件过大，请选择车单 JSON");
-  loadConfig(JSON.parse(await f.text()));say("已导入本地车单");
+  const doc=JSON.parse(await f.text());
+  if(dirty&&!confirm("导入将替换尚未导出的更改，继续吗？"))return;
+  loadConfig(doc);say("已导入本地车单");
  }catch(err){say("无法导入，请检查文件。"+err.message)}
  finally{e.target.value=""}
 };
@@ -166,11 +407,25 @@ el("save").onclick=()=>{
  config.cross_page_priority=el("cross").checked;config.fuel_policy=el("fuel").value;
  config.zero_swipe_fast_reuse=el("quick").checked;config.allow_lower_league_fallback=el("lower").checked;
  config.garage_history_ids=[...new Set([...historyIds,...boot.cars.filter(c=>c.confirmed).map(c=>c.id)])];
- config.personal_vehicle_ids=[...manual].filter(id=>!config.garage_history_ids.includes(id));config.use_duel_preferences=el("useDuel").checked;
+ config.personal_vehicle_ids=[...manual];config.garage_manual_stats=edits;config.use_duel_preferences=el("useDuel").checked;
  if(boot.garageKey)config.garage_key=boot.garageKey;
  const link=document.createElement("a");link.download="mp_car_selection_strategy.json";
- const url=URL.createObjectURL(new Blob([JSON.stringify(config,null,2)],{type:"application/json"}));link.href=url;link.click();
- setTimeout(()=>URL.revokeObjectURL(url),1000);say("已导出。放入 config 文件夹后生效");
+ const url=URL.createObjectURL(new Blob([JSON.stringify(config,null,2)],{type:"application/json"}));link.href=url;link.click();dirty=false;
+ setTimeout(()=>URL.revokeObjectURL(url),1000);say("请确认下载完成。备份旧车单后放入分发包 config 文件夹，先做预演");
 };
+if(boot.review?.length){
+ el("pending").hidden=false;
+ el("pending").textContent="待核对 "+boot.review.length;
+ el("pending").onclick=()=>{
+  el("pendingList").replaceChildren(...boot.review.map(item=>{
+   const c=catalog.get(item.vehicle),box=make("p","");
+   const image=make("img","");image.src=item.src;image.alt="第 "+item.frame+" 帧";image.style.width="100%";
+   box.append(image,btn((manual.has(c.id)?"已补录 · ":"")+c.title,()=>{el("pendingBox").close();edit(c)},c.title));
+   return box;
+  }));
+  el("pendingBox").showModal();
+ };
+ el("closePending").onclick=()=>el("pendingBox").close();
+}
 loadConfig(config);
 </script></html>
