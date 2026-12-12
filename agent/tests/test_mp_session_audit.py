@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
-from mp_session_audit import audit, summarize
+from mp_session_audit import audit, review_progress, summarize
 
 
 class SessionAuditTest(unittest.TestCase):
@@ -39,3 +39,35 @@ class SessionAuditTest(unittest.TestCase):
             (folder / "rounds.jsonl").write_text("{}")
             with self.assertRaises(ValueError):
                 audit(folder)
+
+    def test_restart_review_requires_matching_committed_rounds_and_events(self):
+        with TemporaryDirectory() as temp:
+            folder = Path(temp) / "sample"
+            folder.mkdir()
+            state = dict(version=1, session_id="sample", phase="preparing", target=10,
+                         completed=1, starts=1, remaining=9, attempt=2, attempt_limit=16,
+                         error_limit=3, consecutive_errors=0, start_attempted=False)
+            events = [dict(event="begin", live=True, target=10),
+                      dict(event="start_attempt", attempt=1), dict(event="start_sent", attempt=1)]
+            (folder / "rounds.jsonl").write_text(json.dumps(self.session["rounds"][0]))
+
+            def decide(**changes):
+                (folder / "events.jsonl").write_text("\n".join(map(json.dumps, events)))
+                (folder / "progress.json").write_text(json.dumps(dict(state, **changes)))
+                report = review_progress(folder)
+                self.assertFalse(report["automatic_resume"])
+                return report["decision"]
+
+            self.assertEqual(decide(), "verify_identity")
+            self.assertEqual(decide(phase="start_pending"), "check_race")
+            self.assertEqual(decide(phase="blocked", reason="stopped"), "blocked")
+            self.assertEqual(decide(phase="recovering"), "review_recovery")
+            self.assertEqual(decide(phase="settled", attempt=1, stop_reason="target"), "finished")
+            for change in (dict(session_id="other"), dict(remaining=10), dict(starts=True)):
+                with self.assertRaises(ValueError):
+                    decide(**change)
+            events.append(dict(event="start_attempt", attempt=2))
+            self.assertEqual(decide(), "conflict")
+            events.pop()
+            (folder / "rounds.jsonl").write_text("")
+            self.assertEqual(decide(), "conflict")

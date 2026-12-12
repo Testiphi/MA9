@@ -58,6 +58,62 @@ def summarize(session):
                 observed_decreases=stats.get("observed_decreases"), attempts=attempts)
 
 
+def review_progress(folder):
+    """Reconcile one session before considering a restart. Never authorize input."""
+    path = folder / "progress.json"
+    raw = path.read_bytes()
+    state = json.loads(raw)
+    if state.get("version") != 1 or state.get("session_id") != folder.name:
+        raise ValueError("进度与会话不匹配")
+    fields = ("target", "completed", "remaining", "starts", "attempt", "attempt_limit",
+              "consecutive_errors", "error_limit")
+    if not all(type(state.get(k)) is int and state[k] >= 0 for k in fields):
+        raise ValueError("进度计数缺失或无效")
+    target, done, remaining, starts, attempt, limit, errors, budget = (state[k] for k in fields)
+    if not (0 < target <= 9999 and done <= starts <= target and done + remaining == target
+            and starts <= attempt <= limit == target + 2 * budget and errors <= budget):
+        raise ValueError("进度计数冲突")
+
+    def lines(name):
+        source = folder / name
+        return [json.loads(line) for line in source.read_bytes().splitlines()] if source.exists() else []
+
+    rows = lines("rounds.jsonl")
+    events = lines("events.jsonl")
+    if path.read_bytes() != raw:
+        raise ValueError("运行进度正在更新，请稍后重试")
+    phase = state["phase"]
+    report = dict(session=folder.name, phase=phase, target=target, completed=done,
+                  remaining=remaining, automatic_resume=False)
+    if phase == "start_pending" or starts > done or (
+            state.get("start_attempted") and not state.get("returned")):
+        return dict(report, decision="check_race", message="可能已发车，请核对比赛或结算，勿重复开赛")
+    if phase == "blocked":
+        return dict(report, decision="blocked", reason=state.get("reason"), message="任务已停止，请先检查停止原因")
+    if phase not in ("finished", "settled", "preparing", "recovering"):
+        raise ValueError("未知进度阶段")
+    if not events or events[0].get("event") != "begin" or events[0].get("live") is not True or (
+            events[0].get("target") != target):
+        raise ValueError("缺少同一任务的启动记录")
+    sent = [e["attempt"] for e in events if e["event"] == "start_sent"]
+    intents = [e["attempt"] for e in events if e["event"] == "start_attempt"]
+    settled = [r["round"] for r in rows if r["status"] == "completed"]
+    proof = summarize(dict(rounds=rows, status="interrupted", completed_rounds=done,
+                           max_rounds=target, stats=dict(session_id=folder.name, matches_completed=done)))
+    if (not proof["consistent_counts"] or proof["starts"] != done or sent != settled or intents != settled
+            or [r["round"] for r in rows] != list(range(1, len(rows) + 1))
+            or len(rows) != attempt - int(phase in ("preparing", "recovering"))):
+        return dict(report, decision="conflict", message="进度、开赛记录与结算证据不一致，请人工核对")
+    if phase == "finished" or not remaining or state.get("stop_reason"):
+        return dict(report, decision="finished", message="任务已结束，无需续跑")
+    if phase == "recovering" or attempt >= limit or (errors and errors >= budget):
+        return dict(report, decision="review_recovery", message="请先核对异常恢复状态与重试次数")
+    if any(e["event"] == "finish" for e in events) or (folder / "summary.json").exists():
+        return dict(report, decision="conflict", message="该会话已生成结束记录，请核对")
+    return dict(report, decision="verify_identity",
+                message="已核对闭环进度，继续前仍需确认任务已退出、账号、设备与配置一致")
+
+
 def audit(folder):
     summary = (folder / "summary.json").read_bytes()
     session = json.loads(summary)
@@ -72,5 +128,10 @@ def audit(folder):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("session", type=Path, help="One debug/sessions/<session-id> directory")
+    parser.add_argument("--progress", action="store_true", help="只读核对中断进度，不要求已有 summary.json")
     args = parser.parse_args()
-    print(json.dumps(audit(args.session), ensure_ascii=False, indent=2))
+    try:
+        result = review_progress(args.session) if args.progress else audit(args.session)
+    except (OSError, ValueError, TypeError, AttributeError, KeyError) as exc:
+        parser.error(f"无法核对记录，请勿据此重复开赛。{exc}")
+    print(json.dumps(result, ensure_ascii=False, indent=2))
