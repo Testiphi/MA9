@@ -156,6 +156,10 @@ class Reliability(IsolatedMPTest):
         if match_error:
             detail[18:43, 648:673] = INTRO[18:43, 648:673]
         def click(kind, x, y):
+            if state.get("chest_button"):
+                state["chest_button"] = False
+                self.assertEqual((x, y), (1040, 640))
+                return
             if state.get("carousel") is not None and state["screen"] is state["carousel"]:
                 state["screen"] = INTRO
                 return
@@ -186,6 +190,28 @@ class Reliability(IsolatedMPTest):
                     return words("未能找到对手", "正在等待其他玩家")
                 return words("服务器错误", "无法在服务器上执行操作(3)")
             if frame is INTRO:
+                if state["idx"] and results[0].startswith("conversion"):
+                    count = state["post_reads"] = state.get("post_reads", 0) + 1
+                    if count == 1:
+                        return words("钻石", "联赛", "晋级奖励", "晋级宝箱")
+                    if count == 2:
+                        return words("恭喜", "你获得了这些奖励", "点击任意位置跳过")
+                    if count == 3:
+                        state["chest_button"] = True
+                        return words("恭喜", "你获得了这些奖励") + [dict(text="继续", box=[980,610,120,60])]
+                    if count == 4 or results[0] == "conversion_stuck":
+                        notice = words("红币", "你获得了满级车辆的额外图纸，或重复的独特奖励。多余的卡牌将被兑换为红",
+                                       "币。", "你获得了这些", "250", "蓝币", "8,991", "+40", "继续")
+                        if results[0] == "conversion_cost":
+                            notice.append(dict(text="购买", confidence=.1))
+                        return notice
+                    if results[0] == "conversion_changed":
+                        return words("恭喜", "你获得了这些奖励") + [dict(text="继续", box=[980,610,120,60])]
+                    if results[0] == "conversion_unknown":
+                        return words("经典系列赛", "排行榜", "里程碑", "青铜")
+                    if results[0] == "conversion_drop":
+                        return words("经典系列赛", "排行榜", "里程碑", "青铜") + [
+                            {"text": "31,464+", "box": [700, 16, 85, 27]}]
                 if state["idx"] and results[state["idx"] - 1] in ("last_lobby", "late_network"):
                     state["post_reads"] = state.get("post_reads", 0) + 1
                     if state["post_reads"] <= 29:
@@ -261,6 +287,17 @@ class Reliability(IsolatedMPTest):
             self.assertNotEqual(out["status"], "runtime_error", out)
         self.assertEqual(out["status"] == "completed", out["completed_rounds"] == target)
         return out
+
+    def test_promotion_conversion_is_read_only_until_confirmed_return(self):
+        for suffix, expected in (("", "completed"), ("_stuck", "stopped_popup_guard"),
+                                 ("_cost", "stopped_popup_guard"), ("_changed", "stopped_popup_guard"),
+                                 ("_unknown", "stopped_popup_guard"), ("_drop", "balance_decreased")):
+            with self.subTest(suffix=suffix):
+                out = self.simulate(["conversion" + suffix])
+                self.assertEqual(out["status"], expected)
+                self.assertEqual(self.ctrl.actions[-1], ("click", 1040, 640))
+                self.assertEqual(self.ctrl.actions.count(("click", 1040, 640)), 1)
+                self.assertEqual("conversion_wait" in out["rounds"][0], suffix != "_cost")
 
     def test_promotion_animation_only_extends_passive_wait(self):
         out = self.simulate(["promotion"])

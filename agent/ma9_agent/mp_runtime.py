@@ -2577,6 +2577,26 @@ def _match_error_x(frame):
     return None
 
 
+def _conversion_transition(det, words):
+    """Recognize a fading duplicate-card notice for passive observation only."""
+    if (not det or det.kind != CommonPopupKind.FORBIDDEN_PURCHASE
+            or det.reason != "unresolved_spend_overlay" or det.action != PopupActionKind.ABORT_SAFE):
+        return False
+    # Include even low-confidence text. Any additional offer or unrecognized
+    # caption invalidates this narrow signature. Never supply a tap target.
+    lines = [re.sub(r"\s+", "", str(w.get("text", ""))) for w in words]
+    if not {"红币", "蓝币", "继续"}.issubset(lines):
+        return False
+    caption = "".join(lines)
+    notice = "你获得了满级车辆的额外图纸，或重复的独特奖励。多余的卡牌将被兑换为红币。"
+    title = "你获得了这些奖励" if "你获得了这些奖励" in caption else "你获得了这些"
+    for label in (notice, "红币", "蓝币", "继续", title):
+        if label not in caption:
+            return False
+        caption = caption.replace(label, "", 1)
+    return bool(re.fullmatch(r"[0-9,+]*[0-9]", caption))
+
+
 def _rejection_code(det):
     lines = [re.sub(r"\s", "", line).translate(str.maketrans("（[）]", "(())")).upper()
              for line in det.observed_text]
@@ -2994,6 +3014,8 @@ def run_mp_repeatable_loop(
         nonlocal errors
         candidate = None
         popup_attempts = 0
+        chest_continue = False
+        conversion = None
         for observation in range(56):
             # A late result can first reach the lobby on frame 30 (or 48).
             # Give the existing stable-return checks up to eight passive frames.
@@ -3011,6 +3033,24 @@ def run_mp_repeatable_loop(
             words = checked_ocr(context, frame, full)
             det = classify_common_popup(words, frame=frame, allow_settlement=True,
                                         dynamic_reward_picker=reward_picker)
+            if (chest_continue and row["result_confirmed"] and stats.blue_tokens_latest is not None
+                    and _conversion_transition(det, words)):
+                conversion = det
+                row["conversion_wait"] = 0
+                event("promotion_conversion_wait")
+                candidate = None
+            chest_continue = False
+            if conversion:
+                # After this guard the rest of settlement is strictly read-only.
+                # A persistent prompt, new popup or missing balance cannot count.
+                row["conversion_wait"] += 1
+                if (row["conversion_wait"] > 6 or (det and not _conversion_transition(det, words))
+                        or mp_navigation_blocked(frame, words)):
+                    row["popup_outcome"] = (det or conversion).to_dict()
+                    return "stopped_popup_guard"
+                if det or not read_mp_lobby_status(words, frame=frame).on_intro_screen:
+                    candidate = None
+                    continue
             if passive and det:
                 row["popup_outcome"] = det.to_dict()
                 return "stopped_popup_guard"
@@ -3102,6 +3142,8 @@ def run_mp_repeatable_loop(
                 elif det.action in (PopupActionKind.CLICK_TARGET, PopupActionKind.CLICK_CLOSE_X) and det.target:
                     if not _tap(context, *det.target):
                         return "settlement_click_failed"
+                    chest_continue = (row.get("promotion_chest")
+                                      and det.kind == CommonPopupKind.SETTLEMENT_CONTINUE)
                 else:
                     return "settlement_action_unknown"
                 stats.record_popups_dismissed()
@@ -3133,11 +3175,17 @@ def run_mp_repeatable_loop(
                 continue
             if balance("post_race", frame, words):
                 return "balance_decreased"
+            if conversion and stats.balance_snapshots[-1]["blue_tokens"] is None:
+                row["popup_outcome"] = conversion.to_dict()
+                return "stopped_popup_guard"
             sleep(0.35)
             fresh = checked_capture(context)
             fresh_words = checked_ocr(context, fresh, full)
             overlay = classify_common_popup(fresh_words, frame=fresh, allow_settlement=True,
                                             dynamic_reward_picker=reward_picker)
+            if conversion and (overlay or mp_navigation_blocked(fresh, fresh_words)):
+                row["popup_outcome"] = (overlay or conversion).to_dict()
+                return "stopped_popup_guard"
             if overlay and overlay.reason == PASS_UNLOCK_CHECK:
                 candidate = None
                 continue
