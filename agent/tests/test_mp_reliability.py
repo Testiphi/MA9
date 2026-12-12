@@ -177,6 +177,19 @@ class Reliability(IsolatedMPTest):
                 self.assertEqual(self.ctrl.actions[-1], ("click", 1040, 640))
                 self.assertEqual(out["completed_rounds"], int(mode == "fade"))
 
+    def test_loss_pulse_requires_stable_panel_and_stops(self):
+        ctx = _FakeContext(_FakeController())
+        lit = BLANK.copy()
+        lit[573:592,335:351,2] = mp._LOSS_MASKS[-1] * 185
+        changed = lit.copy()
+        changed[610:680,910:1180] = 255
+        for other, expected in ((lit, lit), (changed, None), (BLANK, None)):
+            frames = iter([BLANK, other] + [BLANK] * 5)
+            got = mp._next_loss_frame(ctx, BLANK, capture_fn=lambda _: next(frames), sleep=lambda _: None)
+            self.assertIs(got, expected)
+        ctx.tasker.stopping = True
+        self.assertIsNone(mp._next_loss_frame(ctx, BLANK, capture_fn=lambda _: self.fail(), sleep=lambda _: None))
+
     def test_late_standings_after_hud_loss_require_two_matching_results(self):
         for mode in ("late", "changed", "early", "other_price", "wrong_rating"):
             with self.subTest(mode=mode):

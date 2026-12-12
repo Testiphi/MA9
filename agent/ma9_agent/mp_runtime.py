@@ -2315,6 +2315,32 @@ _LOSS_MASKS = tuple(np.array([[int(c) for c in f"{row:016b}"] for row in rows], 
      0x3c1c, 0x3e3c, 0x1f78, 0x0ff8, 0x07f0, 0x03e0, 0x01c0, 0, 0)))
 
 
+def _lit_loss_symbol(frame):
+    b, g, r = cv2.split(frame[568:594, 328:357].astype(np.int16))
+    ink = ((r-g > 55) & (r-b > 30)).astype(np.uint8)
+    return any(float(cv2.matchTemplate(ink, mask, cv2.TM_CCOEFF_NORMED).max()) >= .88
+               for mask in _LOSS_MASKS)
+
+
+def _next_loss_frame(context, reference, *, capture_fn, sleep):
+    """Sample through a chevron pulse, never through a changed result panel."""
+    for _ in range(7):
+        if _is_stopping(context):
+            return None
+        frame = capture_fn(context)
+        if _is_stopping(context) or frame.shape != reference.shape or mp_navigation_blocked(frame):
+            return None
+        for x, y, w, h in ((45, 569, 282, 25), (358, 570, 26, 23), (279, 614, 163, 60),
+                           (910, 610, 270, 70)):
+            roi = np.s_[y:y+h, x:x+w]
+            if cv2.absdiff(frame[roi], reference[roi]).mean() > 3:
+                return None
+        if _lit_loss_symbol(frame):
+            return frame
+        sleep(.09)
+    return None
+
+
 def _verified_loss_result(frame, words, before, *, repeat=False):
     """Disambiguate a red double chevron read as yen inside the score line only."""
     if type(before) is not int or frame.shape != (720, 1280, 3):
@@ -2343,10 +2369,7 @@ def _verified_loss_result(frame, words, before, *, repeat=False):
         return None
     # Both red Vs must be present in the one narrow gap between the
     # white rating and the red loss. A price elsewhere is never edited.
-    b, g, r = cv2.split(frame[568:594, 328:357].astype(np.int16))
-    ink = ((r-g > 55) & (r-b > 30)).astype(np.uint8)
-    strength = max(float(cv2.matchTemplate(ink, mask, cv2.TM_CCOEFF_NORMED).max()) for mask in _LOSS_MASKS)
-    if strength < .88:
+    if not _lit_loss_symbol(frame):
         return None
     blue, green, red = frame[610:680, 910:1180].mean(axis=(0, 1))
     if blue > 55 or green < 215 or red < 155:
@@ -3160,20 +3183,31 @@ def run_mp_repeatable_loop(
                     row["entered"] and summary.get("stop_reason") == "hud_absent_after_race"
                     and (summary.get("accepted_progress") or 0) >= 99) else None
                 before = (row.get("lobby") or {}).get("rating")
-                first = _verified_loss_result(frame, words, before) if confirmed or identity else None
+                first = None
+                if confirmed or identity:
+                    lit = frame if _lit_loss_symbol(frame) else _next_loss_frame(
+                        context, frame, capture_fn=checked_capture, sleep=sleep)
+                    if lit is not None:
+                        first = _verified_loss_result(lit, words, before)
+                        if first and lit is not frame:
+                            fresh_words = checked_ocr(context, lit, full)
+                            verified = _verified_loss_result(lit, fresh_words, before, repeat=True)
+                            if (not verified or verified[1:] != first[1:]
+                                    or (identity and _finish_identity(fresh_words) != identity)):
+                                first = None
                 if first:
                     sleep(.25)
-                    second_frame = checked_capture(context)
+                    second_frame = _next_loss_frame(context, lit, capture_fn=checked_capture, sleep=sleep)
+                    if second_frame is None:
+                        row["popup_outcome"] = det.to_dict()
+                        return "stopped_popup_guard"
                     second_words = checked_ocr(context, second_frame, full)
                     second = _verified_loss_result(second_frame, second_words, before, repeat=True)
                     if (second and first[1:] == second[1:]
                             and (confirmed or _finish_identity(second_words) == identity)
                             and not is_race_hud_alive(second_frame, bgr=True).alive):
-                        last = checked_capture(context)
-                        if (not _verified_loss_result(last, second_words, before, repeat=True)
-                                or mp_navigation_blocked(last)
-                                or cv2.absdiff(last[567:690, 40:440], second_frame[567:690, 40:440]).mean() > 5
-                                or cv2.absdiff(last[610:680, 910:1180], second_frame[610:680, 910:1180]).mean() > 2):
+                        last = _next_loss_frame(context, second_frame, capture_fn=checked_capture, sleep=sleep)
+                        if last is None or not _verified_loss_result(last, second_words, before, repeat=True):
                             row["popup_outcome"] = det.to_dict()
                             return "stopped_popup_guard"
                         frame, words, det = second_frame, second_words, second[0]
