@@ -1084,7 +1084,7 @@ class Reliability(IsolatedMPTest):
             self.assertNotIn("_position_hint", strategy)
 
     def test_position_probe_checks_landing_and_does_not_replay_old_coordinates(self):
-        for mode in ("current", "offset", "wrong", "empty", "changed", "stop", "failed"):
+        for mode in ("current", "offset", "late", "wrong", "empty", "changed", "stop", "failed"):
             state = dict(reads=0, detail=False)
             ctrl = _FakeController(on_action=lambda *_: state.update(detail=True))
             ctx = _FakeContext(ctrl)
@@ -1095,7 +1095,9 @@ class Reliability(IsolatedMPTest):
                 if mode != "current" and state["reads"] == 1:
                     return dict(cards=[], dividers=[])
                 probe = state["reads"] == 2
-                title = "LEGO JAGUAR XJR-15" if mode == "wrong" and probe else "JAGUAR XJR-15"
+                if mode == "late" and probe:
+                    return dict(cards=[], dividers=[])
+                title = "LEGO JAGUAR XJR-15" if mode == "wrong" and state["reads"] < 4 else "JAGUAR XJR-15"
                 fuel = "NO_OIL" if mode == "empty" and probe else "HAS_OIL"
                 x = 510 if probe else 410
                 car = mp.MPCardVisual(0, (x,195,450,227), True, fuel, 1000, True, False,
@@ -1125,11 +1127,14 @@ class Reliability(IsolatedMPTest):
                     self.assertEqual((out["status"], tap.call_count), ("card_click_failed",1))
                 else:
                     hit = mode if mode in ("current","offset") else "miss"
+                    if mode == "late":
+                        hit = "offset"
+                        self.assertEqual(out["position_probe"]["samples"][-1]["stage"], "settled")
                     self.assertEqual(out["status"], "selected_ready")
                     self.assertEqual(out["position_probe"]["hit"], hit)
                     self.assertEqual(drag.call_count, 0 if hit == "current" else 3)
                     self.assertEqual(anchor.call_count, {"current":0,"offset":1,"miss":2}[hit])
-                    self.assertEqual(ctrl.actions, [("click",590 if hit=="offset" else 490,250)])
+                    self.assertEqual(ctrl.actions, [("click",590 if mode=="offset" else 490,250)])
 
     def test_ordered_viewport_resample_never_replays_a_click(self):
         for mode in ("stable", "different", "moving", "stop", "failed_click"):

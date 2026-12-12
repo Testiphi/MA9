@@ -670,6 +670,8 @@ def _remember_position(strategy, row):
         return
     sel = row["selection"]
     page = sel.get("page")
+    if page == -1 and sel.get("position_probe", {}).get("hit") == "current":
+        page = sel["position_probe"]["page"]
     fuel = row["final_detail"].get("fuel_cur")
     perf = sel.get("performance") or {}
     if (type(page) is not int or page < 1 or not sel.get("owned_anchor")
@@ -1704,6 +1706,7 @@ def select_mp_car_smart(
                     break
         return None
 
+    hint = strat.get("_position_hint")
     # 0. Fast 0-swipe check on current viewport when already inside player_league
     #    (skip right after toggling "Owned Only" because the filter often resets scroll)
     if allow_fast_reuse and not toggled_owned and selected_league(frame) == player_league:
@@ -1742,6 +1745,11 @@ def select_mp_car_smart(
             if res == "viewport_shifted":
                 break
             if isinstance(res, dict):
+                perf = res.get("performance") or {}
+                if (hint and hint["league"] == player_league.label and is_owned_filter_enabled_visual(frame)
+                        and perf.get("model") == hint["model"] and perf.get("rating") == hint["rating"]):
+                    res["position_probe"] = dict(page=hint["page"], swipes=0, hit="current")
+                    res["owned_anchor"] = True
                 return res
 
     search_log = []
@@ -1754,13 +1762,14 @@ def select_mp_car_smart(
     def locate_previous(hint, priorities, trace):
         # The current viewport may have survived settlement. Otherwise establish
         # the same right edge as the original search before counting drags.
-        for current in (True, False):
+        for stage in ("current", "offset", "settled"):
+            current = stage == "current"
             if current and (not ordered or not strat.get("zero_swipe_fast_reuse", True)
                             or toggled_owned or not clean_list(frame)):
                 continue
             if _is_stopping(context):
                 return "stopped"
-            if not current:
+            if stage == "offset":
                 before = capture_fn(context)
                 if (selected_league(before) is None or is_modal_top_bar_dimmed(before)
                         or is_blueprint_modal_open(before, bgr=True)):
@@ -1778,6 +1787,12 @@ def select_mp_car_smart(
                                             MP_SAFE_SWIPE_Y_720P, sleep=sleep):
                         return "stopped" if _is_stopping(context) else "ordered_swipe_failed"
                     trace["swipes"] += 1
+            if stage == "settled":
+                # The first list OCR may see labels before the card borders
+                # have settled. Re-read this viewport once without more input.
+                sleep(.25)
+                if _is_stopping(context):
+                    return "stopped"
             fresh = capture_fn(context)
             if not clean_list(fresh):
                 return None
@@ -1792,11 +1807,14 @@ def select_mp_car_smart(
             matches = [c for c in cards if c.fully_visible and c.rating in (None, hint["rating"])
                        and (performance_gate(rank_catalog, c.vehicle_title, c.rating).get("model") == hint["model"]
                             or _unique_model_label(c.vehicle_title, hint["model"], rank_catalog))]
+            sample = dict(stage=stage, cards=len(cards), matches=len(matches))
+            trace.setdefault("samples", []).append(sample)
             if len(matches) != 1:
-                if current:
+                if not matches:
                     continue
                 return None
             car = matches[0]
+            sample.update(fuel=car.fuel_status, trial=car.is_event_free_try, priority=car.priority_index)
             if (car.is_event_free_try or car.fuel_status != "HAS_OIL"
                     or (ordered and car.priority_index != 0)
                     or any(c.priority_index is not None and c.fuel_status == "HAS_OIL"
@@ -1804,7 +1822,12 @@ def select_mp_car_smart(
                 return None
             result = _try_card(car, player_league.label, hint["page"],
                                expected_league=player_league, repeated_frame=fresh, position_probe=True)
-            if result in ("ordered_resample", "viewport_shifted"):
+            if result == "ordered_resample":
+                sample["unstable"] = True
+                if not current:
+                    continue
+                return None
+            if result == "viewport_shifted":
                 return None
             if isinstance(result, dict) and result["status"] == "selected_ready":
                 perf = result["performance"]
@@ -1813,8 +1836,8 @@ def select_mp_car_smart(
                 trace["hit"] = "current" if current else "offset"
                 result["owned_anchor"] = True
             return result
+        return None
 
-    hint = strat.get("_position_hint")
     position = {}
     if (hint and rank_catalog and ensure_owned_filter and hint["league"] == player_league.label
             and 0 < hint["page"] < max_pages_per_league and is_owned_filter_enabled_visual(frame)):
