@@ -197,7 +197,21 @@ class MPLobbyStatus:
         }
 
 
-def read_mp_lobby_status(ocr_words: Iterable[Mapping[str, Any]]) -> MPLobbyStatus:
+def _diamond_shield(frame):
+    """Blue-minus-green spatial signature of the small intro shield at 720p."""
+    if frame is None or frame.shape != (720, 1280, 3):
+        return False
+    patch = frame[288:344, 70:119].astype(np.float32)
+    observed = cv2.resize(patch[:, :, 0] - patch[:, :, 1], (7, 8), interpolation=cv2.INTER_AREA)
+    expected = np.array([
+        [1,1,3,21,6,1,1], [1,12,35,48,43,21,4], [14,25,46,23,33,40,27],
+        [11,38,50,51,55,58,36], [1,29,40,34,33,35,7], [1,20,46,42,35,42,7],
+        [1,5,14,36,22,10,3], [2,1,1,9,5,2,2]], dtype=np.float32)
+    return bool(np.abs(observed-expected).mean() < 6
+                and cv2.matchTemplate(observed, expected, cv2.TM_CCOEFF_NORMED)[0, 0] > .94)
+
+
+def read_mp_lobby_status(ocr_words: Iterable[Mapping[str, Any]], *, frame=None) -> MPLobbyStatus:
     """Read league, rating, rank position, and milestone score from Classic Series intro OCR."""
     rows = [
         r for r in (ocr_words or ())
@@ -253,6 +267,8 @@ def read_mp_lobby_status(ocr_words: Iterable[Mapping[str, Any]]) -> MPLobbyStatu
     inferred = infer_league_from_rating(rating)
     if ocr_league is not None:
         league, source = ocr_league, "ocr_badge"
+    elif on_intro and inferred == League.EMERALD and _diamond_shield(frame):
+        league, source = League.DIAMOND, "diamond_shield"
     elif inferred is not None:
         league, source = inferred, "rating_threshold"
     else:
@@ -1949,6 +1965,63 @@ def _attempt_self_heal_to_mp(
     return False
 
 
+# Two pulse phases of the red double-down symbol, with a dark border.
+# Keep the gap between the chevrons and the missing vertical stem.
+_LOSS_MASKS = tuple(np.array([[int(c) for c in f"{row:016b}"] for row in rows], np.uint8)
+                    for rows in (
+    (0, 0, 0x300c, 0x381c, 0x3c3c, 0x1e7c, 0x0ff8, 0x07f0, 0x17e4, 0x3bcc,
+     0x3d9c, 0x3e3c, 0x1f78, 0x0ff8, 0x07f0, 0x03e0, 0x01c0, 0, 0),
+    (0, 4, 0x300c, 0x381c, 0x3e3c, 0x1f7c, 0x1ff8, 0x0ff0, 0x07e0, 0x13e0,
+     0x198c, 0x1e3c, 0x0e38, 0x0770, 0x03e0, 0x0180, 0, 0, 0)))
+
+
+def _verified_loss_result(frame, words, before):
+    """Disambiguate a red double chevron read as yen inside the score line only."""
+    if type(before) is not int or frame.shape != (720, 1280, 3):
+        return None
+    labels = set()
+    score = None
+    for i, w in enumerate(words):
+        text = w.get("text", "").strip()
+        if not text or float(w.get("confidence", 0)) < .85 or len(w.get("box") or []) != 4:
+            continue
+        x, y, width, height = w["box"]
+        if text == "你的排名" and 30 <= x <= 55 and 557 <= y <= 578:
+            labels.add("rank")
+        if text == "你的用时" and 260 <= x <= 300 and 604 <= y <= 632:
+            labels.add("time")
+        if text == "继续" and 1010 <= x <= 1050 and 620 <= y <= 646:
+            labels.add("continue")
+        match = re.fullmatch(r"评级分[：:]([1-4],?\d{3})[￥¥]([1-9]\d?)", text)
+        if match and 162 <= x <= 183 and 558 <= y <= 574 and 365 <= x+width <= 405 and height <= 38:
+            after, loss = int(match[1].replace(",", "")), int(match[2])
+            if after + loss != before or score is not None:
+                return None
+            score = i, after, loss
+    if len(labels) != 3 or score is None:
+        return None
+    # Both red Vs must be present in the one narrow gap between the
+    # white rating and the red loss. A price elsewhere is never edited.
+    b, g, r = cv2.split(frame[568:594, 328:357].astype(np.int16))
+    ink = ((r-g > 55) & (r-b > 30)).astype(np.uint8)
+    strength = max(float(cv2.matchTemplate(ink, mask, cv2.TM_CCOEFF_NORMED).max()) for mask in _LOSS_MASKS)
+    if strength < .88:
+        return None
+    blue, green, red = frame[610:680, 910:1180].mean(axis=(0, 1))
+    if blue > 55 or green < 215 or red < 155:
+        return None
+    i, after, loss = score
+    normalized = list(words)
+    normalized[i] = {**words[i], "text": f"评级分：{after}下降{loss}"}
+    det = classify_common_popup(normalized, frame=frame, allow_settlement=True)
+    if (not det or det.kind != CommonPopupKind.SETTLEMENT_CONTINUE
+            or det.reason != "bottom_right_settlement_continue"
+            or det.action != PopupActionKind.CLICK_TARGET or not det.target
+            or not (1020 <= det.target[0] <= 1100 and 630 <= det.target[1] <= 680)):
+        return None
+    return det, after, loss
+
+
 def _verify_detail(frame, words, selection):
     """Compare independent detail OCR to the selected card before authorizing a race."""
     detail = read_mp_detail_status(frame, words, require_verified_fuel=True)
@@ -2280,7 +2353,7 @@ def run_mp_repeatable_loop(
                 else:
                     return "intro_probe_failed"
             words = checked_ocr(context, frame, full)
-            lobby = read_mp_lobby_status(words)
+            lobby = read_mp_lobby_status(words, frame=frame)
             if not lobby.on_intro_screen:
                 detail = read_mp_detail_status(frame, words)
                 if detail.touchdrive_on is not None and detail.fuel_cur is not None:
@@ -2323,7 +2396,7 @@ def run_mp_repeatable_loop(
             # Recheck after slow OCR. Detail and Intro share identical Start coordinates.
             fresh = checked_capture(context)
             fresh_words = checked_ocr(context, fresh, full)
-            refreshed = read_mp_lobby_status(fresh_words)
+            refreshed = read_mp_lobby_status(fresh_words, frame=fresh)
             if (not refreshed.on_intro_screen or refreshed.league != lobby.league
                     or read_mp_detail_status(fresh, fresh_words).touchdrive_on is not None
                     or classify_common_popup(fresh_words, frame=fresh, allow_settlement=True)):
@@ -2357,6 +2430,19 @@ def run_mp_repeatable_loop(
             words = checked_ocr(context, frame, full)
             det = classify_common_popup(words, frame=frame, allow_settlement=True,
                                         dynamic_reward_picker=reward_picker)
+            if (det and det.reason == "reward_spend_overlay" and row["result_confirmed"]
+                    and row["race_finished"] and row["race_summary"].get("stop_reason") == "screen:result"):
+                before = (row.get("lobby") or {}).get("rating")
+                first = _verified_loss_result(frame, words, before)
+                if first:
+                    sleep(.25)
+                    second_frame = checked_capture(context)
+                    second_words = checked_ocr(context, second_frame, full)
+                    second = _verified_loss_result(second_frame, second_words, before)
+                    if (second and first[1:] == second[1:]
+                            and not is_race_hud_alive(second_frame, bgr=True).alive):
+                        frame, words, det = second_frame, second_words, second[0]
+                        event("rating_loss_verified", before=before, after=second[1], loss=second[2])
             if det:
                 if popup_attempts >= 30:
                     return "settlement_timeout"
@@ -2417,7 +2503,7 @@ def run_mp_repeatable_loop(
                     return "settlement_action_unknown"
                 stats.record_popups_dismissed()
                 continue
-            lobby = read_mp_lobby_status(words)
+            lobby = read_mp_lobby_status(words, frame=frame)
             listed = selected_league(frame)
             page = "intro" if lobby.on_intro_screen else ("list" if listed is not None else None)
             if not page:
@@ -2451,7 +2537,7 @@ def run_mp_repeatable_loop(
                             or overlay.kind in (CommonPopupKind.FORBIDDEN_PURCHASE, CommonPopupKind.REFILL_MODAL)):
                 row["popup_outcome"] = overlay.to_dict()
                 return "stopped_popup_guard"
-            lobby = read_mp_lobby_status(fresh_words)
+            lobby = read_mp_lobby_status(fresh_words, frame=fresh)
             stable = lobby.on_intro_screen if page == "intro" else selected_league(fresh) == listed
             if overlay or not stable or is_race_hud_alive(fresh, bgr=True).alive:
                 event("return_interrupted", page=page)

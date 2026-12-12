@@ -33,6 +33,33 @@ def words(*texts):
 
 
 class Reliability(IsolatedMPTest):
+    def test_score_loss_glyph_requires_exact_layout_and_no_other_offer(self):
+        frame = BLANK.copy()
+        frame[610:680,910:1180] = (20,245,190)
+        frame[573:592,335:351,2] = mp._LOSS_MASKS[0] * 185
+        result = [dict(text=text, confidence=.99, box=box) for text, box in (
+            ("你的排名", [42,566,120,32]), ("评级分：1,611￥35", [172,566,217,30]),
+            ("你的用时", [280,615,92,30]), ("01:16.332", [281,641,160,36]),
+            ("继续", [1032,631,57,32]))]
+        self.assertEqual(classify_common_popup(result, frame=frame, allow_settlement=True).reason,
+                         "reward_spend_overlay")
+        self.assertEqual(mp._verified_loss_result(frame, result, 1646)[1:], (1611, 35))
+        self.assertEqual(result[1]["text"], "评级分：1,611￥35")
+        for cue in ("￥35", "购买", "取消", "消耗", "点券", "支付", "补油"):
+            self.assertIsNone(mp._verified_loss_result(frame, result + words(cue), 1646))
+        self.assertIsNone(mp._verified_loss_result(frame, result, 1647))
+        self.assertIsNone(mp._verified_loss_result(frame, result[1:], 1646))
+        frame[573:592,335:351] = 0
+        self.assertIsNone(mp._verified_loss_result(frame, result, 1646))
+
+    def test_diamond_badge_only_corrects_neighboring_rating_fallback(self):
+        from unittest.mock import patch
+        items = words("排行榜","里程碑") + [dict(text="1,611", box=[90,300,60,30])]
+        self.assertEqual(mp.read_mp_lobby_status(items, frame=BLANK).league, League.EMERALD)
+        with patch.object(mp, "_diamond_shield", return_value=True):
+            self.assertEqual(mp.read_mp_lobby_status(items, frame=BLANK).league, League.DIAMOND)
+            self.assertEqual(mp.read_mp_lobby_status(items + words("翡翠"), frame=BLANK).league, League.EMERALD)
+
     def test_phase_report_requires_full_ordered_trace(self):
         stats = ms.MPSessionStats()
         marks = dict(begin=0, select=3, selected=12, sent=17, exit=130, returned=148)
