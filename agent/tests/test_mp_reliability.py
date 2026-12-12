@@ -676,12 +676,12 @@ class Reliability(IsolatedMPTest):
         work = self.outputs["stats_path"].parent
         builder.write_interface(work, builder.build_options())
         interface = json.loads((work / "interface.json").read_bytes())
-        self.assertEqual(len(interface["task"]), 12)
+        self.assertEqual(len(interface["task"]), 13)
         groups = {group["name"] for group in interface["group"]}
         self.assertTrue(all(task["group"][0] in groups for task in interface["task"]))
         options = interface["option"]
         common = interface["preset"][0]["task"]
-        self.assertEqual(len(common), 12)
+        self.assertEqual(len(common), 13)
         self.assertEqual([t["name"] for t in common if t["enabled"]], [interface["task"][0]["name"]])
         for profile in interface["preset"]:
             for task in profile["task"]:

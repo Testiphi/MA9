@@ -85,6 +85,7 @@ MP_UNIVERSAL_OPTIONS: list[str] = [
 
 # Preserve task names and case IDs for saved client configurations.
 TASK_DISPLAY = {
+    "国服_开始唤醒": ("启动", "开始唤醒"),
     "多人_通用循环入口": ("多人", "经典多人"),
     "多人运行时_状态只读诊断": ("多人", "查看段位与车辆"),
     "多人运行时_赛道横幅识别": ("诊断", "识别赛道横幅"),
@@ -188,6 +189,8 @@ TASKS: list[tuple[str, str, bool, list[str] | None, str]] = [
         None,
         "确认顶号提示后关闭弹窗并从主页重进擂台。",
     ),
+    ("开始唤醒", "国服_开始唤醒", False, ["游戏渠道"],
+     "从安卓桌面打开游戏。多端共存时请指定渠道。不会切换账号、登录或开赛。"),
 ]
 
 REMOVED_TEST_TASKS = [
@@ -1163,6 +1166,12 @@ def build_options() -> dict:
         )
     ]
     options[DEFENSE_OPTION] = {"type": "select", "cases": defense_cases}
+    options["游戏渠道"] = {
+        "type": "select", "default_case": "自动",
+        "cases": [{"name": channel, "pipeline_override": {
+            "国服_开始唤醒": {"custom_action_param": {"channel": channel}}}}
+            for channel in ("自动", "华为", "九游", "OPPO", "TapTap", "小米", "仅检测")],
+    }
     modes = options["多人_运行模式"]
     modes["cases"].sort(key=lambda case: case["name"] != modes["default_case"])
     options["多人_运行局数"]["cases"].sort(
@@ -1197,7 +1206,7 @@ def write_interface(out: Path, options: dict) -> None:
             "title": "MA9 · 狂野飙车助手",
             "description": "首次使用选「试选一辆 · 不开赛」。确认后可选「日常多人 · 实机 10 局」，核对模式和局数再启动。",
             "group": [{"name": name, "default_expand": name == "多人"}
-                      for name in ("多人", "擂台", "车库", "诊断", "工具")],
+                      for name in ("启动", "多人", "擂台", "车库", "诊断", "工具")],
             "preset": [
                 {"name": "常用任务", "task": [
                     {"name": name, "enabled": checked,
@@ -1206,6 +1215,9 @@ def write_interface(out: Path, options: dict) -> None:
                 ]},
                 _mp_preset(options, daily=False),
                 _mp_preset(options, daily=True),
+                {"name": "开始唤醒 · 仅打开游戏", "task": [
+                    {"name": row[0], "enabled": row[1] == "国服_开始唤醒"} for row in TASKS
+                ]},
                 {"name": "性能分倒序预演", "task": [{"name": TASKS[0][0],
                     "option": {"多人_运行模式": "仅选车预演", "多人_选车方案": "性能分倒序"}}]},
                 {"name": "多人自检", "task": [{"name": TASKS[3][0]}, {"name": TASKS[1][0]}]},

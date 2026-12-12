@@ -892,6 +892,22 @@ class MPTrackRecognizeAction(CustomAction):
         return result.matched
 
 
+@AgentServer.custom_action("ma9_wake_client")
+class WakeClientAction(CustomAction):
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        from ma9_agent.game_client import wake
+        from ma9_agent.mp_runtime import _emit_mp_gui_log
+
+        channel = json.loads(argv.custom_action_param or "{}").get("channel")
+        report = wake(context, channel, inspect_only=channel == "仅检测")
+        print(json.dumps({"event": "ma9_wake_client", **report}, ensure_ascii=False), flush=True)
+        if context.tasker.stopping:
+            return False
+        installed = "、".join(report["installed"]) or "无"
+        _emit_mp_gui_log(context, f"{report['message']}。已检测到 {installed}")
+        return report["status"] in ("already_open", "launched", "inspected")
+
+
 @AgentServer.custom_action("ma9_mp_status_diagnose")
 class MPStatusDiagnoseAction(CustomAction):
     """Read-only Multiplayer status inspector across all 9 leagues (intro, car list, detail)."""

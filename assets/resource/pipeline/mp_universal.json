@@ -1,4 +1,10 @@
 {
+    "国服_开始唤醒": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "ma9_wake_client",
+        "custom_action_param": {"channel": "自动"}
+    },
     "MPReadEntryToken": {"recognition": "OCR", "roi": [686, 12, 106, 36], "only_rec": true, "action": "DoNothing"},
     "MPReadFull": {"recognition": "OCR", "roi": [0, 0, 1280, 720], "action": "DoNothing"},
     "MPReadDetail": {"recognition": "OCR", "roi": [450, 580, 810, 130], "action": "DoNothing"},
