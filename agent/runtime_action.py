@@ -1021,6 +1021,7 @@ MP_UNIVERSAL_CONFIG_NODES: tuple[str, ...] = (
     "多人_配置_目标里程碑",
     "多人_配置_目标排名",
     "多人_配置_选车方案",
+    "多人_配置_用油方式",
     "多人_配置_星级限制",
     "多人_配置_自定义车单",
     "多人_配置_赛道策略",
@@ -1110,6 +1111,8 @@ class MPLoopRunAction(CustomAction):
         allowed = tuple(allowed_raw) if allowed_raw is not None else ("scouted", "verified_live")
 
         strategy = load_mp_car_selection_strategy(root)
+        if params.get("fuel_policy"):
+            strategy["fuel_policy"] = params["fuel_policy"]
         for key, low, high in (("min_stars", 1, 6), ("max_missing_stars", 0, 5)):
             if key in params:
                 value = _optional_int(params[key])

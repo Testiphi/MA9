@@ -218,8 +218,21 @@ class UserGarageAccumulate(CustomAction):
             from .garage_profile import merge_user_garage
             target = root / "output/user-garage/accounts" / key / "garage.json"
             profile = p.load_profile(target)
-            merge_user_garage(profile, source_root, session["scan_id"], args["account_label"])
+            merge_user_garage(profile, source_root, session["scan_id"], args["account_label"],
+                              stopping=lambda: context.tasker.stopping)
+            if context.tasker.stopping:
+                return False
             p.save_profile(target, profile)
+            if not context.tasker.stopping:
+                from .mp_garage_index import write_planner
+                name = f"MA9-累计车单-{len(profile['scan_sources'])}.html"
+                try:
+                    write_planner(root, target.parent, cumulative=profile, filename=name)
+                    gui_message(context, f"累计车单已生成，打开 `{target.parent / name}` 可补录新车或调整多人和擂台顺序。")
+                except FileExistsError:
+                    gui_message(context, f"已保留原累计车单 `{target.parent / name}`。")
+                except Exception as error:
+                    gui_message(context, f"累计记录已保存，车单生成失败，原因为 {error}。")
             gui_message(context, f"累计车库已输出：`{target}`。账号标签 {profile['account_label']}，已累计 {len(profile['scan_sources'])} 次扫描、{len(p.owned_vehicle_ids(profile))} 个已拥有名称。原扫描文件保持；历史来源分扫描保存，不代表本次新识别或全库无遗漏。")
             return True
         except Exception as error:

@@ -84,6 +84,7 @@
         "attach": {}
     },
     "多人_配置_星级限制": {"recognition": "DirectHit", "action": "DoNothing", "attach": {}},
+    "多人_配置_用油方式": {"recognition": "DirectHit", "action": "DoNothing", "attach": {}},
     "多人_配置_选车方案": {
         "recognition": "DirectHit",
         "action": "DoNothing",

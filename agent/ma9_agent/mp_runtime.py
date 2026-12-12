@@ -627,6 +627,44 @@ def build_effective_car_strategy(
     return eff
 
 
+def configure_fuel_policy(strategy: dict, override: str | None = None) -> None:
+    """Operate on the private per-run strategy, never the saved order."""
+    policy = override or strategy.get("fuel_policy", "auto")
+    if policy not in ("auto", "drain", "rotate"):
+        raise ValueError("unknown multiplayer fuel policy")
+    if policy != "auto":
+        if not any(strategy["leagues"].values()):
+            raise ValueError("按车单用油需要至少一个非空段位车单，请关闭满星倒序或改用默认用油方式")
+        strategy["cross_page_priority"] = True
+    strategy["fuel_policy"] = policy
+
+
+def advance_fuel_order(strategy: dict, row: dict) -> None:
+    """Advance only a completed round, using the actually selected league and slot."""
+    policy = strategy.get("fuel_policy", "auto")
+    if policy == "auto" or row.get("status") != "completed":
+        return
+    selected = row["selection"]
+    league = selected["league"]
+    order = strategy["leagues"].get(league, [])
+    index = selected["card"].get("priority_index")
+    if type(index) is not int or not 0 <= index < len(order):
+        return
+    # A positive reading is only a scheduling hint. Check real fuel next round.
+    move = policy == "rotate" or row["final_detail"].get("fuel_cur") == 1
+    offset = index + int(move)
+    next_order = order[offset:] + order[:offset]
+    # A saved catalog title and a built-in shorthand may name the same car.
+    # Keep its other matching entries at the back, preserving variant guards.
+    if move:
+        model = (selected.get("performance") or {}).get("model") or selected["card"].get("vehicle_title")
+        if model:
+            next_order.sort(key=lambda name: match_priority_car_index(
+                model, [name], aliases=strategy.get("name_aliases")) is not None)
+    strategy["leagues"][league] = next_order
+    row["fuel_order"] = dict(policy=policy, league=league, used=order[index], next=next_order[0])
+
+
 def build_dynamic_reward_picker(
     mode: str = "avoid_red_trade",
     slot: int = 1,
@@ -2051,6 +2089,7 @@ def run_mp_repeatable_loop(
         zero_swipe_fast_reuse=zero_swipe_fast_reuse,
         allow_lower_league_fallback=allow_lower_league_fallback,
     )
+    configure_fuel_policy(car_strategy)
     ranks = max_rank_catalog(root)
     reward_picker = build_dynamic_reward_picker(
         dynamic_reward_mode,
@@ -2724,6 +2763,7 @@ def run_mp_repeatable_loop(
         row["elapsed_s"] = round(marks["returned"] - t0, 3)
         if row["status"] == "completed":
             row["phases_s"] = stats.record_completed_phases(marks)
+            advance_fuel_order(car_strategy, row)
         account()
         persist("round", append_event, session / "rounds.jsonl", row)
         if allow_start_race:

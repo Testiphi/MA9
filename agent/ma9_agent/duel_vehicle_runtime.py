@@ -12,6 +12,7 @@ from maa.pipeline import JRecognitionType, JTemplateMatch
 from .duel_lineup_slot import observe_lineup_slot
 from .duel_vehicle_screen import (_current_rating, read_clipped_candidate,
                                   read_visible_cards, rolling_identity)
+from .mp_control import stopping, wait_or_stop
 from .selection_runtime import _click, _frame, _ocr
 from .vehicle_screen import match_vehicle
 
@@ -66,7 +67,7 @@ def _wait_selection_frame(context: Any, timeout: float = 5.0) -> np.ndarray | No
             return frame
         if time.monotonic() >= deadline:
             return None
-        time.sleep(.35)
+        wait_or_stop(context, .35)
 
 
 class _CardReadings(list):
@@ -273,7 +274,7 @@ def _inventory_sample(context: Any, catalog: list[dict[str, Any]], *,
             state.update(baseline={}, previous={}, seen={}, confirmed={})
             last = (frame, cards, False, clipped)
             if attempt + 1 < attempts:
-                time.sleep(interval)
+                wait_or_stop(context, interval)
             continue
         ids = _fingerprint(cards)
         current = dict(zip(ids, cards))
@@ -336,7 +337,7 @@ def _inventory_sample(context: Any, catalog: list[dict[str, Any]], *,
                      or state["captures"] >= 2 * attempts)):
             return frame, cards, True, clipped
         if attempt + 1 < attempts:
-            time.sleep(interval)
+            wait_or_stop(context, interval)
     return last
 
 
@@ -446,7 +447,7 @@ def _sample_visible(context: Any, catalog: list[dict[str, Any]], *,
         previous = fingerprint
         previous_target = target_card
         if attempt + 1 < attempts:
-            time.sleep(interval)
+            wait_or_stop(context, interval)
     counts: dict[tuple[str, ...], int] = {}
     for _frame_value, _cards, fingerprint, _clipped in samples:
         if fingerprint:
@@ -515,7 +516,7 @@ def _stable_sample_visible(context: Any, catalog: list[dict[str, Any]], *,
             context, catalog, attempts=attempts, interval=interval,
             target_id=None, inventory_state=inventory)
         if frame is not None and not stable:
-            time.sleep(interval)
+            wait_or_stop(context, interval)
             frame, cards, stable, clipped = _sample_visible(
                 context, catalog, attempts=attempts, interval=interval,
                 target_id=None, inventory_state=inventory)
@@ -559,7 +560,7 @@ def _stable_sample_visible(context: Any, catalog: list[dict[str, Any]], *,
     if frame is None or stable or isinstance(cards, _TargetOnlyCards):
         return frame, cards, stable, clipped
     seen = any(row["vehicle"]["id"] == target_id for row in cards)
-    time.sleep(interval)
+    wait_or_stop(context, interval)
     frame, cards, stable, clipped = _sample_visible(
         context, catalog, attempts=attempts, interval=interval,
         target_id=target_id, target_state=state, identity_state=identity)
@@ -654,7 +655,7 @@ def _detail(context: Any, expected_id: str, catalog: list[dict[str, Any]], *, ev
     evidence: list[dict[str, Any]] = []
     name_frames = 0
     for _ in range(DETAIL_ATTEMPTS):
-        time.sleep(DETAIL_INTERVAL)
+        wait_or_stop(context, DETAIL_INTERVAL)
         frame = _frame(context)
         words = _ocr(context, frame, (160, 76, 300, 110))
         def emit(result=None, **extra):
@@ -745,7 +746,7 @@ def _finish_target(context: Any, card: dict[str, Any], page: int,
                    verify_list_detail_rating: bool = True) -> dict[str, Any]:
     if card.get("prefix_of_longer_title") or card.get("inventory_only"):
         return _result("target_temporarily_unreadable", page, vehicles)
-    if not _click(context, *card["target"]):
+    if stopping(context) or not _click(context, *card["target"]):
         return _result("card_click_failed", page, vehicles)
     detail = _detail(context, target_id, catalog)
     result = _result(detail["status"], page, vehicles,
@@ -784,13 +785,13 @@ def _finish_target(context: Any, card: dict[str, Any], page: int,
     if not detail["select_available"]:
         result["status"] = "select_unavailable"
         return result
-    if not _click(context, 1139, 658):
+    if stopping(context) or not _click(context, 1139, 658):
         result["status"] = "select_click_failed"
         return result
     result["status"] = "assignment_unverified"
     identity: dict[str, Any] = {"panel": None, "region": None, "vehicle": None}
     for _ in range(10):
-        time.sleep(.5)
+        wait_or_stop(context, .5)
         frame = _frame(context)
         changed = any("更换车辆" in row["text"]
                       for row in _ocr(context, frame, (470, 470, 720, 90)))
@@ -831,9 +832,9 @@ def _try_target(context: Any, card: dict[str, Any], page: int,
             return last
         if last["status"] not in RETRYABLE_TARGET_STATUSES:
             return last
-        if not _click(context, 32, 25):
+        if stopping(context) or not _click(context, 32, 25):
             return last
-        time.sleep(.65)
+        wait_or_stop(context, .65)
         frame, cards, stable, _clipped = _stable_sample_visible(
             context, catalog, attempts=3, target_id=target_id)
         if frame is None:
@@ -944,17 +945,17 @@ def scan(context: Any, vehicle_class: str, catalog: list[dict[str, Any]], *,
     frame = _wait_selection_frame(context)
     if frame is None:
         return finish("not_duel_selection", 0, [])
-    if not _click(context, CLASS_X[vehicle_class], 103):
+    if stopping(context) or not _click(context, CLASS_X[vehicle_class], 103):
         return finish("class_click_failed", 0, [])
-    time.sleep(.45)
+    wait_or_stop(context, .45)
     # The inventory pass records each car's approximate page. On later slot
     # assignments, jump close to that page without rerunning OCR over every
     # stronger car. Stop one page early to tolerate different swipe inertia.
     fast_forward = max(0, (page_hint or 1) - 2) if target_id else 0
     for _ in range(fast_forward):
-        if not context.tasker.controller.post_swipe(1090, 480, 400, 480, 300).wait().succeeded:
+        if stopping(context) or not context.tasker.controller.post_swipe(1090, 480, 400, 480, 300).wait().succeeded:
             return finish("swipe_failed", 0, [], fast_forward_swipes=_)
-        time.sleep(.35)
+        wait_or_stop(context, .35)
     found: dict[str, dict[str, Any]] = {}
     previous: tuple[str, ...] | None = None
     previous_image: np.ndarray | None = None
@@ -1097,12 +1098,12 @@ def scan(context: Any, vehicle_class: str, catalog: list[dict[str, Any]], *,
                                boundary_reason="edge_reposition_budget")
             edge_attempts += 1
             edge_repositions += 1
-            if not context.tasker.controller.post_swipe(
+            if stopping(context) or not context.tasker.controller.post_swipe(
                     *EDGE_REPOSITION_SWIPE).wait().succeeded:
                 return finish("swipe_failed", page - 1, list(found.values()),
                                edge_candidate=next(iter(owed.values())),
                                edge_repositions=edge_repositions)
-            time.sleep(EDGE_REPOSITION_INTERVAL)
+            wait_or_stop(context, EDGE_REPOSITION_INTERVAL)
             frame, cards, stable, clipped = _stable_sample_visible(
                 context, catalog, target_id=target_id,
                 sampling_notes=page_notes if target_id is None else None,
@@ -1133,9 +1134,9 @@ def scan(context: Any, vehicle_class: str, catalog: list[dict[str, Any]], *,
         if page == max_pages:
             break
         previous, previous_image = fingerprint, frame
-        if not context.tasker.controller.post_swipe(1090, 480, 400, 480, 300).wait().succeeded:
+        if stopping(context) or not context.tasker.controller.post_swipe(1090, 480, 400, 480, 300).wait().succeeded:
             return finish("swipe_failed", page, list(found.values()),
                            edge_repositions=edge_repositions)
-        time.sleep(.4)
+        wait_or_stop(context, .4)
     return finish("page_limit", max_pages, list(found.values()),
                    edge_repositions=edge_repositions)

@@ -201,6 +201,7 @@ def plan_weak_defense(
 
 def plan_live_weak_defense(
     tracks: dict[str, Any], scan: dict[str, Any], *, vehicle_class: str = "D",
+    preferred_ids: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     """Pair five defense maps with the weakest distinct cars seen in-game.
 
@@ -240,7 +241,12 @@ def plan_live_weak_defense(
             raise ValueError(
                 f"{candidate_class}-class ratings contradict the game's ordering")
         needed = 5 - len(weakest_pairs)
-        weakest_pairs.extend(reversed(list(zip(ordered, repaired))[-needed:]))
+        pairs = list(reversed(list(zip(ordered, repaired))))
+        if preferred_ids and candidate_class == vehicle_class:
+            # Apply preferences after repairing the original in-game sort.
+            priority = {vid: i for i, vid in enumerate(preferred_ids)}
+            pairs.sort(key=lambda pair: priority.get(pair[0]["vehicle"]["id"], len(priority)))
+        weakest_pairs.extend(pairs[:needed])
         if len(weakest_pairs) == 5:
             break
     weakest = [card for card, _rating in weakest_pairs]
@@ -248,7 +254,10 @@ def plan_live_weak_defense(
     if any(rating < 100 for rating in ratings):
         raise ValueError(f"a weakest {vehicle_class} car has no trusted live rating")
     return {
-        "strategy": f"live_lowest_current_performance_{vehicle_class}_with_lower_fallback",
+        "strategy": ("personal_then_weakest" if preferred_ids else
+                     f"live_lowest_current_performance_{vehicle_class}_with_lower_fallback"),
+        "preferred_ids": list(preferred_ids),
+        "missing_preferred_ids": [vid for vid in preferred_ids if vid not in candidates],
         "vehicle_class": vehicle_class,
         "complete": True,
         "scan_status": scan["status"],

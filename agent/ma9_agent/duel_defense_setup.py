@@ -12,11 +12,28 @@ from .duel_map_screen import read_five_tracks
 from .duel_selection import plan_live_weak_defense
 from .duel_vehicle_runtime import (CLASS_ORDER, CLASS_X, assign_visible,
                                    scan as scan_duel_vehicles)
+from .mp_control import stopping, wait_or_stop
 from .selection_runtime import _frame, _ocr
 
 
 VALID_MODES = {"plan", "apply"}
 VALID_STRATEGIES = {"weakest_current"}
+
+
+def defense_preferences(root: Path, vehicle_class: str, catalog: list[dict]) -> tuple[str, ...]:
+    path = root / "config/mp_car_selection_strategy.json"
+    if not path.is_file():
+        return ()
+    config = json.loads(path.read_text(encoding="utf-8-sig"))
+    if config.get("use_duel_preferences") is not True:
+        return ()
+    ids = config.get("duel_by_class", {}).get(vehicle_class, [])
+    allowed = {v["id"] for v in catalog if v.get("class") == vehicle_class}
+    if (not isinstance(ids, list) or len(ids) > 5
+            or any(not isinstance(vid, str) or vid not in allowed for vid in ids)
+            or len(set(ids)) != len(ids)):
+        raise ValueError("擂台车单有重复、跨级或未知车型，请重新导出车单")
+    return tuple(ids)
 RETRYABLE_DETAIL_STATUSES = {"detail_not_verified", "wrong_detail",
                              "list_detail_rating_mismatch"}
 RETRYABLE_TARGET_SCAN_STATUSES = {
@@ -49,13 +66,15 @@ def _read_tracks(context: Any, reference: dict[str, Any], *,
     deadline = time.monotonic() + timeout
     last_report: dict[str, Any] = {"complete": False, "tracks": [], "observed_groups": 0}
     while True:
+        if stopping(context):
+            raise RuntimeError("stopped")
         last_report = read_five_tracks(
             _ocr(context, _frame(context), (55, 165, 1190, 160)), reference)
         if last_report.get("complete") and len(last_report.get("tracks", [])) == 5:
             return last_report
         if time.monotonic() >= deadline:
             break
-        time.sleep(interval)
+        wait_or_stop(context, interval)
     raise RuntimeError(
         "five-map OCR did not verify all defense tracks "
         f"within {timeout:g}s (groups={last_report.get('observed_groups', 0)}, "
@@ -63,6 +82,8 @@ def _read_tracks(context: Any, reference: dict[str, Any], *,
 
 
 def _run_task(context: Any, entry: str) -> None:
+    if stopping(context):
+        raise RuntimeError("stopped")
     detail = context.run_task(entry)
     if detail is None or not getattr(getattr(detail, "status", None), "succeeded", False):
         raise RuntimeError(f"failed: {entry}")
@@ -88,11 +109,11 @@ def _recover_account_conflict(context: Any) -> bool:
             _ocr(context, _frame(context), (140, 200, 1000, 330)))
         if not report["detected"]:
             return False
-        if not context.tasker.controller.post_click(1090, 244).wait().succeeded:
+        if stopping(context) or not context.tasker.controller.post_click(1090, 244).wait().succeeded:
             return False
         deadline = time.monotonic() + 12
         while time.monotonic() < deadline:
-            time.sleep(.5)
+            wait_or_stop(context, .5)
             observed = account_conflict_from_ocr(
                 _ocr(context, _frame(context), (140, 200, 1000, 330)))
             if not observed["detected"]:
@@ -134,6 +155,8 @@ def _scan_class_ladder(context: Any, vehicle_class: str,
     reports: list[dict[str, Any]] = []
     vehicles: dict[str, dict[str, Any]] = {}
     for candidate_class in CLASS_ORDER[start:]:
+        if stopping(context):
+            raise RuntimeError("stopped")
         report = scan_duel_vehicles(
             context, candidate_class, catalog, max_pages=max_pages)
         if (not report.get("scan_complete")
@@ -186,7 +209,7 @@ def _retry_target_after_wrong_detail(context: Any, selection: dict[str, Any],
         # already leave us on the garage list, so pressing Back there would
         # incorrectly return to the five-track lineup.
         if selection.get("status") in RETRYABLE_DETAIL_STATUSES:
-            if not context.tasker.controller.post_click(32, 25).wait().succeeded:
+            if stopping(context) or not context.tasker.controller.post_click(32, 25).wait().succeeded:
                 return selection
         selection = scan_duel_vehicles(
             context, vehicle_class, catalog,
@@ -251,6 +274,7 @@ def run_defense_setup(context: Any, root: Path, raw_params: dict[str, Any], *,
             (root / "data/generated/duel_auto_candidates.json").read_text(encoding="utf-8"))
         catalog = json.loads(
             (root / "data/generated/vehicle_catalog.json").read_text(encoding="utf-8"))
+        preferred = defense_preferences(root, vehicle_class, catalog["vehicles"])
         # The GUI task may start on the main multiplayer page, the interrupted
         # qualifier page, or the lineup itself. Reuse the guarded navigation
         # pipeline before taking any map-dependent action.
@@ -274,13 +298,14 @@ def run_defense_setup(context: Any, root: Path, raw_params: dict[str, Any], *,
         if (not scan.get("scan_complete")
                 or scan.get("status") != "class_ladder_complete"):
             raise RuntimeError(f"{vehicle_class}-class scan stopped at {scan.get('status')}")
-        plan = plan_live_weak_defense(tracks, scan, vehicle_class=vehicle_class)
+        plan = plan_live_weak_defense(tracks, scan, vehicle_class=vehicle_class, preferred_ids=preferred)
+        progress["strategy"] = plan["strategy"] if preferred else params["strategy"]
         _write(plan_path, plan)
         progress["plan"] = plan
         progress["status"] = "planned"
         _write(progress_path, progress)
         if not apply:
-            if not context.tasker.controller.post_click(32, 25).wait().succeeded:
+            if stopping(context) or not context.tasker.controller.post_click(32, 25).wait().succeeded:
                 raise RuntimeError("could not return from Duel vehicle selection")
             observed = _read_tracks(context, reference)
             _write(tracks_path, observed)
@@ -299,7 +324,7 @@ def run_defense_setup(context: Any, root: Path, raw_params: dict[str, Any], *,
         if selection.get("status") == "target_not_visible":
             # Normally the weakest car remains visible at the scan edge. Keep a
             # bounded fallback for unusual card layouts or OCR overlap.
-            if not context.tasker.controller.post_click(32, 25).wait().succeeded:
+            if stopping(context) or not context.tasker.controller.post_click(32, 25).wait().succeeded:
                 raise RuntimeError(f"could not return for slot {start_slot} fallback")
             observed = _read_tracks(context, reference)
             _write(tracks_path, observed)
@@ -357,7 +382,7 @@ def run_defense_setup(context: Any, root: Path, raw_params: dict[str, Any], *,
         return progress
     except Exception as exc:
         initial_error = _initial_error or str(exc)
-        if _conflict_retry < 1 and _recover_account_conflict(context):
+        if not stopping(context) and _conflict_retry < 1 and _recover_account_conflict(context):
             reset_error = _clear_recovery_navigation_hits(context)
             if reset_error is not None:
                 progress["status"] = "stopped"

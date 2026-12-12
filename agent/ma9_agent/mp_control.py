@@ -9,6 +9,18 @@ def stopping(context: Any) -> bool:
     return bool(getattr(getattr(context, "tasker", None), "stopping", False))
 
 
+def wait_or_stop(context: Any, seconds: float) -> None:
+    """Abort a synchronous workflow before its next observation or action."""
+    while seconds > 0:
+        if stopping(context):
+            raise RuntimeError("stopped")
+        duration = min(seconds, 0.05)
+        time.sleep(duration)
+        seconds -= duration
+    if stopping(context):
+        raise RuntimeError("stopped")
+
+
 def cancellable_sleep(context: Any, sleep: Callable[[float], None]) -> Callable[[float], None]:
     if sleep is not time.sleep:
         # Injected test clocks and already wrapped waits advance once per logical step.

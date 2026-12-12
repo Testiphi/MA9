@@ -80,7 +80,7 @@ AGENT_BIN_RE = re.compile(
 DEFENSE_OPTION = "对决防守车辆等级"
 
 MP_UNIVERSAL_OPTIONS: list[str] = [
-    "多人_运行模式", "多人_选车方案", "多人_星级限制", "多人_高级设置",
+    "多人_运行模式", "多人_选车方案", "多人_用油方式", "多人_星级限制", "多人_高级设置",
 ]
 
 # Preserve task names and case IDs for saved client configurations.
@@ -137,14 +137,14 @@ TASKS: list[tuple[str, str, bool, list[str] | None, str]] = [
         "对决_防守自动规划入口",
         False,
         [DEFENSE_OPTION],
-        "只生成五车弱防方案，不进入选车、不开始比赛。",
+        "读取当前五图并检查可用车。可在个人车单中指定同级优先车，其余按低性能分补齐。预演不分配车辆。",
     ),
     (
         "擂台：五车弱防配置五车（不开始比赛）",
         "对决_防守自动配置入口",
         False,
         [DEFENSE_OPTION],
-        "按选定等级配置五辆当前性能分最低的已拥有车辆，停在五车页。",
+        "优先使用个人车单中启用的同级车辆，空位按当前性能分从低到高补齐。停在五车页，不开赛。",
     ),
     (
         "车库：自动扫描并识别导出",
@@ -660,6 +660,16 @@ def _build_mp_universal_options() -> dict:
             ],
             "pipeline_override": {"多人_配置_星级限制": {"attach": {
                 "min_stars": "{min_stars}", "max_missing_stars": "{max_missing_stars}"}}},
+        },
+        "多人_用油方式": {
+            "type": "select",
+            "label": "用油方式",
+            "description": "按车单用油时，每段最多查 8 页，只选车单内车辆。每局换车可让多辆车同时回油，翻页可能更久。不能与满星倒序同时使用。任务重启后从车单首位开始。",
+            "default_case": "跟随车单",
+            "cases": [{"name": "跟随车单"}] + [
+                {"name": title, "pipeline_override": {"多人_配置_用油方式": {"attach": {"fuel_policy": value}}}}
+                for title, value in (("按原选车方案", "auto"), ("先用完一辆再换", "drain"), ("每局换下一辆", "rotate"))
+            ],
         },
         "多人_选车方案": {
             "type": "select",
@@ -1312,6 +1322,10 @@ def assemble(out: Path, bundle: Path, work: Path) -> None:
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / rel, dst)
 
+    # A public editor also works before the first scan. Never read a local override.
+    from mp_car_planner import render, load_choices
+    editor = render(load_choices(), read_json(out / "data/sources/mp_car_selection_strategy.json"), False)
+    (out / "MA9-我的车单.html").write_text(editor, encoding="utf-8")
     (out / "config").mkdir(parents=True, exist_ok=True)
     for name in ("config.json", "maa_option.json"):
         shutil.copy2(skel / "config" / name, out / "config" / name)

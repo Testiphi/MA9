@@ -127,7 +127,7 @@ def set_owned(profile: dict[str, Any], vehicle: dict[str, Any], owned: bool | No
 
 
 def merge_user_garage(profile: dict[str, Any], root: Path, scan_id: str,
-                      account_label: str) -> dict[str, Any]:
+                      account_label: str, *, stopping=lambda: False) -> dict[str, Any]:
     """Accumulate exported positives, keeping each scan's evidence independent.
 
     This does not reprocess pictures, alter the source scan, or activate config.
@@ -146,7 +146,7 @@ def merge_user_garage(profile: dict[str, Any], root: Path, scan_id: str,
     if session.get("export_written") is not True:
         raise ValueError("scan has no completed garage export")
     manifest = p.load(folder / "source-manifest.json")
-    verified = p.source_manifest(root, session)
+    verified = p.source_manifest(root, session, stopping=stopping)
     if any(manifest.get(key) != verified.get(key) for key in
            ("scan_id", "account_label", "prepare_verified_owned_filter", "source_summary", "sources", "frames")):
         raise ValueError("exported manifest differs from original scan sources")
@@ -162,6 +162,7 @@ def merge_user_garage(profile: dict[str, Any], root: Path, scan_id: str,
         if obs.get("resolution") == "two_independent_frame_name_support":
             accepted.setdefault(obs["vehicle_id"], []).append({"source": obs["source"], "basis": obs["basis"]})
     for vid, vehicle in garage["vehicles"].items():
+        p.check_cancel(stopping)
         refs = vehicle.get("observations", [])
         if (vehicle.get("owned") is not True or vehicle.get("scan_id") != scan_id
                 or sorted(map(signature, refs)) != sorted(map(signature, accepted.get(vid, [])))):

@@ -2,7 +2,7 @@
 <html lang="zh-CN"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
-<title>MA9 · 多人选车顺序</title>
+<title>MA9 · 我的车库与车单</title>
 <style>
 *{box-sizing:border-box}body{margin:0;color:#162534;background:#f3f6f8;font:15px/1.6 "Segoe UI","Microsoft YaHei",sans-serif}
 main{max-width:1180px;margin:auto;padding:24px}header,nav,.bar,.item,.opts,footer{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
@@ -23,92 +23,154 @@ input[type=checkbox]{min-height:auto;accent-color:#146357}label{display:flex;ali
 @media(max-width:840px){main{padding:12px}.grid{grid-template-columns:1fr}.list{height:300px}nav button{flex:1 0 17%}.opts{gap:10px}}
 </style>
 <main>
-<header><div><div class="brand">MA9　/　CLASSIC MP</div><h1>多人选车顺序</h1></div><button class="primary" id="save">导出九段位车单 ↓</button></header>
+<header><div><div class="brand">MA9　/　个人设置</div><h1>我的车库与车单</h1></div><button class="primary" id="save">保存车单 ↓</button></header>
+<div class="bar" style="margin-top:16px"><div>
+<button id="mp" aria-pressed="true">经典多人</button> <button id="duel" aria-pressed="false">擂台防守</button></div>
+<button id="load">导入上次车单</button><input type="file" id="file" accept=".json" hidden></div>
 <nav id="leagues" aria-label="选择段位"></nav>
 <div class="grid"><section>
 <div class="bar"><h2>选择车辆</h2><small id="coverage"></small></div>
-<div class="bar"><input type="search" id="query" placeholder="搜索车名或品牌" aria-label="搜索车辆"><label><input type="checkbox" id="owned">只看扫描确认</label></div>
+<div class="bar"><input type="search" id="query" placeholder="搜索车名或品牌" aria-label="搜索车辆"><label><input type="checkbox" id="owned">只看我的车</label></div>
 <div id="cars" class="list"></div><p class="muted" id="note"></p></section>
-<section><div class="bar"><h2 id="heading"></h2><button id="reset">还原本段</button></div>
-<div class="bar"><input type="search" id="keyword" placeholder="添加自定义关键词，如 SC63" aria-label="车型关键词"><button id="add">置顶</button></div>
+<section><div class="bar"><h2 id="heading"></h2><button id="reset">还原顺序</button></div>
+<div class="bar" id="custom"><input type="search" id="keyword" placeholder="添加自定义关键词，如 SC63" aria-label="车型关键词"><button id="add">置顶</button></div>
 <div class="list order" id="priority"></div>
-<p class="muted">默认按当前可见候选排序。跨页模式最多搜索同段 8 页，仅尝试车单内候选。最多缺一星且性能分须达满改的 90%。无油、低星或未通过安全检查的车会跳过。</p></section></div>
-<div class="opts"><strong>全局条件</strong><label>最低星级<select id="minimum"></select></label><label>最多缺星<select id="gap"></select></label>
+<p id="explain" class="muted">默认按当前可见候选排序。跨页模式最多搜索同段 8 页，仅尝试车单内候选。最多缺一星且性能分须达满改的 90%。无油、低星或未通过安全检查的车会跳过。</p></section></div>
+<div class="opts" id="mpopts"><strong>多人</strong><label>用油方式<select id="fuel">
+<option value="auto">按原选车方案</option><option value="drain">先用完一辆再换</option><option value="rotate">每局换下一辆</option></select></label><label>最低星级<select id="minimum"></select></label><label>最多缺星<select id="gap"></select></label>
 <label><input id="cross" type="checkbox">跨页按车单查找</label><label><input id="quick" type="checkbox">同屏快选</label><label><input id="lower" type="checkbox">允许低段位兜底</label></div>
-<footer><p>保存到分发包的 <code>config/mp_car_selection_strategy.json</code>。先备份旧车单，再做仅选车预演。</p>
+<div class="opts" id="duelopts" style="display:none"><label><input type="checkbox" id="useDuel">启用擂台优先车</label>
+<small>最多 5 辆，按顺序分配到赛道。未找到的车会跳过，空位按当前性能分从低到高补齐。</small></div>
+<footer><p>导出后放入分发包的 <code>config/mp_car_selection_strategy.json</code>。先备份旧文件，再做预演。换包可导入上次车单。</p>
 <span id="status" role="status"></span></footer>
 </main>
 <script>
 "use strict";
 const boot=/*BOOT*/null;
 const el=id=>document.getElementById(id);
-const config=structuredClone(boot.base);
-const names=Object.keys(config.leagues);
-let league=names.includes("翡翠")?"翡翠":names[0];
+let config=structuredClone(boot.base);
+const names=Object.keys(boot.base.leagues), grades=["D","C","B","A","S","R"];
+const catalog=new Map(boot.cars.map(c=>[c.id,c]));
+let league=names.includes("翡翠")?"翡翠":names[0], grade="D", duel=false, manual, historyIds;
 const norm=s=>s.normalize("NFKD").toUpperCase().replace(/[^A-Z0-9]/g,"");
 const say=s=>el("status").textContent=s;
+const current=()=>duel?config.duel_by_class[grade]:config.leagues[league];
+const text=value=>duel?catalog.get(value).title:value;
 function make(tag,txt,cls){
- const n=document.createElement(tag); n.textContent=txt; if(cls)n.className=cls; return n;
+ const n=document.createElement(tag);n.textContent=txt;if(cls)n.className=cls;return n;
 }
 function btn(label,callback,hint,disabled=false){
- const b=make("button",label); b.onclick=callback;b.disabled=disabled;b.title=hint;b.setAttribute("aria-label",hint);return b;
+ const b=make("button",label);b.onclick=callback;b.disabled=disabled;b.title=hint;b.setAttribute("aria-label",hint);return b;
 }
-function pin(title){
- title=title.trim();
- if(!norm(title))return say("请填写英文车名或车型代码");
- const list=config.leagues[league].filter(t=>norm(t)!==norm(title));
- config.leagues[league]=[title,...list]; el("keyword").value="";draw();el("priority").scrollTop=0;
- say(title+" 已置顶");
+function pin(value){
+ value=value.trim();
+ if(!norm(value))return say("请填写英文车名或车型代码");
+ const list=current(), i=list.findIndex(t=>norm(t)===norm(value));
+ if(duel && i<0 && list.length>=5)return say("已选满五辆，请先移除一辆");
+ if(i>=0)list.splice(i,1);
+ list.unshift(value);el("keyword").value="";draw();el("priority").scrollTop=0;
+ say(text(value)+" 已置顶");
 }
 function move(i,j){
- const list=config.leagues[league];
- const [s]=list.splice(i,1);if(j!==null)list.splice(j,0,s);
- draw();say(j===null?"已移除 "+s:"已移动到第 "+(j+1)+" 位");
+ const list=current(),[v]=list.splice(i,1);
+ if(j!==null)list.splice(j,0,v);
+ draw();say(j===null?"已移除 "+text(v):"已移到第 "+(j+1)+" 位");
 }
 function draw(){
- el("leagues").replaceChildren(...names.map(l=>{
-  const b=btn(l,()=>{league=l;el("query").value="";draw();say("");el("priority").scrollTop=el("cars").scrollTop=0},l);
-  b.setAttribute("aria-pressed",String(l===league));return b;
+ el("duel").setAttribute("aria-pressed",String(duel));el("mp").setAttribute("aria-pressed",String(!duel));
+ el("mpopts").style.display=el("custom").style.display=duel?"none":"flex";
+ el("duelopts").style.display=duel?"flex":"none";
+ el("leagues").setAttribute("aria-label",duel?"车辆等级":"段位");
+ el("leagues").replaceChildren(...(duel?grades:names).map(key=>{
+  const b=btn(key,()=>{if(duel)grade=key;else league=key;el("query").value="";draw();el("priority").scrollTop=el("cars").scrollTop=0},key);
+  b.setAttribute("aria-pressed",String(key===(duel?grade:league)));return b;
  }));
- const all=boot.cars.filter(c=>c.league===league);
- const matches=all.filter(c=>(!el("owned").checked||c.confirmed)&&norm(c.title).includes(norm(el("query").value)));
+ const all=boot.cars.filter(c=>duel?c.grade===grade:c.league===league);
+ const matches=all.filter(c=>(!el("owned").checked||c.confirmed||manual.has(c.id)||historyIds.has(c.id))&&norm(c.title).includes(norm(el("query").value)));
  el("coverage").textContent=matches.length+" / "+all.length+" 辆";
  el("cars").replaceChildren(...matches.map(c=>{
-  const line=make("div","","item");
-  line.append(make("span",c.grade,"tag"),make("b",c.title),make("small",c.confirmed?"已确认":""),btn("置顶",()=>pin(c.title),"置顶 "+c.title));
+  const line=make("div","","item"),added=manual.has(c.id);
+  line.append(make("span",c.grade,"tag"),make("b",c.title));
+  if(c.confirmed)line.append(make("small","扫描确认"));
+  else if(historyIds.has(c.id))line.append(btn("历史 · 移除",()=>{historyIds.delete(c.id);draw();say("已从历史列表移除，原始扫描记录未改")},"移除历史记录 "+c.title));
+  else line.append(btn(added?"取消补录":"补录",()=>{
+   if(added)manual.delete(c.id);else manual.add(c.id);draw();
+   say(added?"已取消补录，优先顺序未改":"已补录。需要优先使用时请置顶并保存车单");
+  },(added?"取消补录 ":"手动补录 ")+c.title));
+  line.append(btn("置顶",()=>pin(duel?c.id:c.title),"置顶 "+c.title));
   return line;
  }));
- if(!matches.length)el("cars").append(make("p","暂无匹配，试试其他关键词或取消筛选。","muted"));
- el("heading").textContent=league+" · 优先顺序";
- const list=config.leagues[league];
- el("priority").replaceChildren(...list.map((s,i)=>{
-  const line=make("div","","item");line.append(make("span",String(i+1),"tag"),make("b",s),
+ if(!matches.length)el("cars").append(make("p","暂无匹配。取消「只看我的车」可搜索新车并补录。","muted"));
+ el("note").textContent="新车可手动补录，无需重扫。历史和补录只用于筛选，出赛前仍会核实车辆状态。";
+ const list=current();
+ el("heading").textContent=(duel?grade+" 级防守":league)+" · 优先顺序";
+ el("priority").replaceChildren(...list.map((value,i)=>{
+  const s=text(value),line=make("div","","item");
+  line.append(make("span",String(i+1),"tag"),make("b",s),
     btn("↑",()=>move(i,i-1),"上移 "+s,i===0),btn("↓",()=>move(i,i+1),"下移 "+s,i===list.length-1),
-    btn("移除",()=>move(i,null),"移除 "+s));
-  return line;
+    btn("移除",()=>move(i,null),"移除 "+s));return line;
  }));
- if(!list.length)el("priority").append(make("p","本段使用满星优先倒序兜底。","muted"));
+ if(!list.length)el("priority").append(make("p",duel?"本级按当前性能分从低到高选择。":"跨页模式将跳过本段。","muted"));
+ el("explain").textContent=duel?"仅对实时扫描到的同级车辆生效。启用后先预览五车阵容。":
+  (el("fuel").value!=="auto"?"按车单用油会跨页查找。每局换车有利于多车同时回油，可能增加翻页时间。每次任务从首辆开始。":
+  "同屏快选优先可见车辆。跨页模式每段最多查 8 页，只用车单内车辆。")+" 实车最多缺一星，性能分至少达到满改的 90%。";
 }
-el("owned").checked=boot.hasScan;el("owned").disabled=!boot.hasScan;
-el("note").textContent=boot.hasScan?"只显示该次扫描确认的正项。未列出不代表未拥有，车库不证明当前油量和星级。":"当前是公开车型目录，未载入个人车库。";
-for(const [id,first,value] of [["minimum",1,config.min_stars],["gap",0,config.max_missing_stars]]){
- for(let n=first;n<(id==="gap"?2:7);n++)el(id).append(new Option(n+" 星",n));el(id).value=id==="gap"?Math.min(1,value):value;
+function sync(){
+ const forced=el("fuel").value!=="auto";
+ el("cross").disabled=forced;el("quick").disabled=forced||el("cross").checked;
+ draw();
 }
-el("quick").checked=config.zero_swipe_fast_reuse;el("lower").checked=config.allow_lower_league_fallback;
-el("cross").checked=config.cross_page_priority===true;
-el("cross").onchange=()=>{el("quick").disabled=el("cross").checked};
-el("cross").onchange();
+function loadConfig(doc){
+ const validList=a=>Array.isArray(a)&&a.every(t=>typeof t==="string"&&t.trim());
+ if(doc.schema_version!==1||!names.every(k=>validList(doc.leagues?.[k])))throw Error("请选择导出的多人车单 JSON");
+ if(doc.garage_key && boot.garageKey && doc.garage_key!==boot.garageKey)throw Error("车单与当前车库的账号标签不同");
+ const ids=doc.personal_vehicle_ids??[],history=doc.garage_history_ids??[],d=doc.duel_by_class??{};
+ if(!validList(ids)||!validList(history)||[...ids,...history].some(id=>!catalog.has(id)))throw Error("车辆不在当前目录");
+ const byClass={};
+ for(const g of grades){
+  const a=d[g]??[];
+  if(!validList(a)||a.length>5||new Set(a).size!==a.length||a.some(id=>catalog.get(id)?.grade!==g))throw Error("请检查擂台 "+g+" 级车单");
+  byClass[g]=a;
+ }
+ if(!["auto","rotate","drain"].includes(doc.fuel_policy??"auto"))throw Error("未知用油方式");
+ config={...doc,duel_by_class:byClass};manual=new Set(ids);historyIds=new Set(history);
+ el("minimum").value=Math.min(6,Math.max(1,Number(config.min_stars)||3));
+ el("gap").value=config.max_missing_stars===0?0:1;
+ el("fuel").value=config.fuel_policy??"auto";el("useDuel").checked=config.use_duel_preferences===true;
+ el("quick").checked=config.zero_swipe_fast_reuse!==false;el("lower").checked=config.allow_lower_league_fallback!==false;
+ el("cross").checked=config.cross_page_priority===true;el("owned").checked=boot.hasScan||manual.size>0||historyIds.size>0;
+ sync();
+}
+for(const [id,start,end] of [["minimum",1,6],["gap",0,1]])for(let n=start;n<=end;n++)el(id).append(new Option(n+" 星",n));
+el("mp").onclick=()=>{duel=false;el("query").value="";draw()};
+el("duel").onclick=()=>{duel=true;el("query").value="";draw()};
+el("cross").onchange=el("fuel").onchange=sync;
 el("owned").onchange=el("query").oninput=draw;
-el("reset").onclick=()=>{config.leagues[league]=[...boot.base.leagues[league]];draw();say("已还原"+league+"段位")};
+el("reset").onclick=()=>{
+ const list=current(),orig=duel?boot.base.duel_by_class?.[grade]??[]:boot.base.leagues[league];
+ list.splice(0,list.length,...orig);draw();say("已还原到打开页面时的顺序");
+};
 el("add").onclick=()=>pin(el("keyword").value);
 el("keyword").onkeydown=e=>{if(e.key==="Enter"&&!e.isComposing)pin(e.target.value)};
+el("load").onclick=()=>el("file").click();
+el("file").onchange=async e=>{
+ try{
+  const f=e.target.files[0];if(!f)return;
+  if(f.size>1048576)throw Error("文件过大，请选择车单 JSON");
+  loadConfig(JSON.parse(await f.text()));say("已导入本地车单");
+ }catch(err){say("无法导入，请检查文件。"+err.message)}
+ finally{e.target.value=""}
+};
 el("save").onclick=()=>{
  config.min_stars=Number(el("minimum").value);config.max_missing_stars=Number(el("gap").value);
- config.cross_page_priority=el("cross").checked;
+ config.cross_page_priority=el("cross").checked;config.fuel_policy=el("fuel").value;
  config.zero_swipe_fast_reuse=el("quick").checked;config.allow_lower_league_fallback=el("lower").checked;
+ config.garage_history_ids=[...new Set([...historyIds,...boot.cars.filter(c=>c.confirmed).map(c=>c.id)])];
+ config.personal_vehicle_ids=[...manual].filter(id=>!config.garage_history_ids.includes(id));config.use_duel_preferences=el("useDuel").checked;
+ if(boot.garageKey)config.garage_key=boot.garageKey;
  const link=document.createElement("a");link.download="mp_car_selection_strategy.json";
  const url=URL.createObjectURL(new Blob([JSON.stringify(config,null,2)],{type:"application/json"}));link.href=url;link.click();
- setTimeout(()=>URL.revokeObjectURL(url),1000);say("已生成车单，需放入 config 文件夹");
+ setTimeout(()=>URL.revokeObjectURL(url),1000);say("已导出。放入 config 文件夹后生效");
 };
-draw();
+loadConfig(config);
 </script></html>
