@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 import re
 import sys
+import time
 import uuid
 import unicodedata
 import os
@@ -153,7 +154,12 @@ def select_session(root, account_label, scan_id=None):
     return folder, session
 
 
-def import_session(source_root, target_root, account_label, scan_id):
+def check_cancel(stopping):
+    if stopping():
+        raise RuntimeError("processing_cancelled")
+
+
+def import_session(source_root, target_root, account_label, scan_id, *, stopping=lambda: False):
     """Explicitly register a prior package's scan in a new output; never edit it."""
     if source_root is None or not str(source_root).strip():
         raise ValueError("explicit prior package root is required")
@@ -165,7 +171,7 @@ def import_session(source_root, target_root, account_label, scan_id):
     if original.get("scan_end") == "running" or not original.get("source_summary"):
         raise ValueError("prior scan has not finalized its saved source")
     # Validate the actual prior scan before allocating a target registry entry.
-    source_manifest(source_root, original)
+    source_manifest(source_root, original, stopping=stopping)
     folder = target_root / "output/user-garage" / scan_id
     receipt = {"source_root": str(source_root), "session_path": str(original_folder / "scan-session.json"),
                "session_sha256": sha(original_folder / "scan-session.json"),
@@ -174,13 +180,13 @@ def import_session(source_root, target_root, account_label, scan_id):
         _, existing = select_session(target_root, account_label, scan_id)
         if existing.get("imported_source") != receipt:
             raise ValueError("existing output belongs to a different imported source")
-        source_manifest(target_root, existing)
+        source_manifest(target_root, existing, stopping=stopping)
         return folder, existing
     folder.mkdir(parents=True, exist_ok=False)
     session = dict(original)
     session.update(processing_status="not_started", export_written=False, recognition_complete=False,
                    whole_inventory_complete=False, imported_source=receipt)
-    for key in ("processing_error", "output_file", "vehicle_count", "unresolved_observation_count", "processing_mode", "end_confirmation"):
+    for key in ("processing_metrics", "processing_error", "output_file", "vehicle_count", "unresolved_observation_count", "processing_mode", "end_confirmation"):
         session.pop(key, None)
     write(folder / "scan-session.json", session)
     write(target_root / "output/user-garage/latest" / (account_key(account_label) + ".json"),
@@ -188,8 +194,9 @@ def import_session(source_root, target_root, account_label, scan_id):
     return folder, session
 
 
-def source_manifest(root, session):
+def source_manifest(root, session, *, stopping=lambda: False):
     """Read every saved artifact, including the final unpaired frame."""
+    check_cancel(stopping)
     root = Path(root).resolve()
     imported = session.get("imported_source")
     if imported:
@@ -229,6 +236,7 @@ def source_manifest(root, session):
     indexed, identities, jobs = [], set(), set()
     receipts = []
     for segment in summary.get("segments", []):
+        check_cancel(stopping)
         part_path = checked(segment["summary"], chain_root)
         if sha(part_path) != segment["summary_sha256"]:
             raise ValueError("segment summary hash mismatch")
@@ -238,6 +246,7 @@ def source_manifest(root, session):
         sources.append({"path": str(part_path), "sha256": sha(part_path)})
         receipts.extend(part.get("inputs", []))
         for frame in part.get("frame_artifacts", []):
+            check_cancel(stopping)
             identity = (part["session_id"], frame["frame_id"])
             if (identity in identities or frame.get("native_job_id") in jobs
                     or frame.get("session_id") != part["session_id"]
@@ -270,12 +279,12 @@ def source_manifest(root, session):
             "original_raw_reason": summary.get("reason")}
 
 
-def confirm_end(root, folder, session, confirmed_end):
+def confirm_end(root, folder, session, confirmed_end, *, stopping=lambda: False):
     if confirmed_end is not True:
         raise ValueError("explicit visual-tail confirmation is required")
     if session.get("scan_end") not in ("cancelled", "quota_reached", "user_confirmed_end"):
         raise ValueError("failed/running scan cannot be confirmed")
-    manifest = source_manifest(root, session)
+    manifest = source_manifest(root, session, stopping=stopping)
     if (not manifest["cleanup_complete"] or any(r.get("result") != "succeeded"
             or type(r.get("native_job_id")) is not int or r["native_job_id"] <= 0 for r in manifest["inputs"])):
         raise ValueError("cleanup failed or input outcome unknown")
@@ -288,8 +297,8 @@ def confirm_end(root, folder, session, confirmed_end):
     return manifest
 
 
-def processing_manifest(root, session):
-    manifest = source_manifest(root, session)
+def processing_manifest(root, session, *, stopping=lambda: False):
+    manifest = source_manifest(root, session, stopping=stopping)
     if session.get("processing_mode") != "saved_prefix":
         return manifest
     if not manifest["cleanup_complete"]:
@@ -318,32 +327,59 @@ def processing_manifest(root, session):
     return manifest
 
 
-def prepare_processing(root, folder, session, *, mode="confirmed_end", confirmed_end=False):
+def verify_automatic_tail(session, manifest):
+    """Bind the final two converged swipes to immutable per-segment evidence."""
+    endpoint = manifest.get("user_endpoint_observation") or {}
+    actions = endpoint.get("successful_no_progress_actions", [])
+    receipts = manifest["inputs"]
+    frames = {f["native_job_id"]: f for f in manifest["frames"]}
+    invalid = "automatic tail evidence is not bound to this scan"
+    if (session.get("scan_end") != "automatic_tail" or not manifest["automatic_user_tail_stop"]
+            or manifest.get("original_raw_reason") != "user_garage_tail_proven"
+            or endpoint.get("confirmed") is not True or len(actions) != 2 or len(receipts) < 2
+            or not manifest["cleanup_complete"] or len(frames) != len(manifest["frames"])
+            or len({r.get("native_job_id") for r in receipts}) != len(receipts)
+            or any(r.get("result") != "succeeded" or type(r.get("native_job_id")) is not int
+                   or r["native_job_id"] <= 0 for r in receipts)):
+        raise ValueError(invalid)
+    if (actions[0]["after_frames"] != actions[1]["before_frames"]
+            or actions[1]["after_frames"] != endpoint.get("source_frames")):
+        raise ValueError(invalid)
+    for action, receipt in zip(actions, receipts[-2:]):
+        if (action["motion"].get("passed") is not True or receipt.get("operation") != "post_swipe"
+                or action["receipt"] != {key: receipt[key] for key in
+                                         ("native_job_id", "result", "submitted_at", "completed_at")}
+                or not receipt["submitted_at"] <= receipt["completed_at"]):
+            raise ValueError(invalid)
+        for side in ("before_frames", "after_frames"):
+            pair = action[side]
+            if len(pair) != 2 or len({f["native_job_id"] for f in pair}) != 2:
+                raise ValueError(invalid)
+            for ref in pair:
+                frame = frames.get(ref["native_job_id"])
+                if (not frame or any(ref[key] != frame[key] for key in
+                        ("session_id", "request_id", "frame_id", "capture_started_at", "captured_at"))
+                        or (side == "before_frames" and frame["captured_at"] > receipt["submitted_at"])
+                        or (side == "after_frames" and frame["capture_started_at"] <= receipt["completed_at"])):
+                    raise ValueError(invalid)
+    return endpoint
+
+
+def prepare_processing(root, folder, session, *, mode="confirmed_end", confirmed_end=False, stopping=lambda: False):
     if mode == "automatic_tail":
-        manifest = source_manifest(root, session)
-        endpoint = manifest.get("user_endpoint_observation") or {}
-        actions = endpoint.get("successful_no_progress_actions", [])
-        inputs = {r.get("native_job_id"):r for r in manifest["inputs"]}
-        jobs = {f["native_job_id"] for f in manifest["frames"]}
-        if (session.get("scan_end") != "automatic_tail" or not manifest["automatic_user_tail_stop"]
-                or endpoint.get("confirmed") is not True or len(actions) != 2
-                or not manifest["cleanup_complete"] or any(r.get("result") != "succeeded" for r in manifest["inputs"])
-                or len({a["receipt"]["native_job_id"] for a in actions}) != 2
-                or any(a["receipt"]["native_job_id"] not in inputs or not a["motion"].get("passed")
-                       or any(f.get("native_job_id") not in jobs for f in a["before_frames"]+a["after_frames"])
-                       for a in actions)):
-            raise ValueError("automatic tail evidence is not bound to this scan")
+        manifest = source_manifest(root, session, stopping=stopping)
+        endpoint = verify_automatic_tail(session, manifest)
         session["processing_mode"] = mode
         session["collection_success"] = True
         session["automatic_endpoint_evidence"] = endpoint
     elif mode == "confirmed_end":
-        manifest = confirm_end(root, folder, session, confirmed_end)
+        manifest = confirm_end(root, folder, session, confirmed_end, stopping=stopping)
         session["processing_mode"] = mode
     elif mode == "saved_prefix":
         if session.get("scan_end") == "running":
             raise ValueError("running source cannot be processed")
         session["processing_mode"] = mode
-        manifest = processing_manifest(root, session)
+        manifest = processing_manifest(root, session, stopping=stopping)
         session["user_tail_declaration"] = {"declared": confirmed_end is True,
             "basis": "user_declaration_only", "does_not_change_original_scan_end": True}
         # Preserve cancelled/failure/unknown actions; only the saved data is authorized.
@@ -929,10 +965,11 @@ def process_saved(root, folder, session, manifest, recognize, stopping=lambda: F
     if ((session.get("scan_end") not in ("user_confirmed_end", "automatic_tail") and session.get("processing_mode") != "saved_prefix")
             or manifest["scan_id"] != session["scan_id"]
             or manifest.get("account_label") != session["account_label"]
-            or processing_manifest(root, session) != manifest):
+            or processing_manifest(root, session, stopping=stopping) != manifest):
         raise ValueError("processing must be bound to the confirmed scan")
     # Revalidate all source pins before consuming the saved pixels.
     for source in manifest["sources"]:
+        check_cancel(stopping)
         if sha(source["path"]) != source["sha256"]:
             raise ValueError("source changed after confirmation")
     catalog, catalog_overlay, catalog_sha, catalog_path, base_catalog_sha, overlay_path, overlay_sha = effective_catalog(root)
@@ -944,6 +981,21 @@ def process_saved(root, folder, session, manifest, recognize, stopping=lambda: F
             parents[index] = parents[parents[index]]
             index = parents[index]
         return index
+    started = time.monotonic()
+    metrics = {"cache_hits": 0, "cache_misses": 0, "ocr_calls": 0, "ocr_seconds": 0.0}
+    session["processing_metrics"] = metrics
+    session.pop("processing_error", None)
+    run_ocr = recognize
+
+    def timed_ocr(*args, **kwargs):
+        check_cancel(stopping)
+        before = time.monotonic()
+        metrics["ocr_calls"] += 1
+        try:
+            return run_ocr(*args, **kwargs)
+        finally:
+            metrics["ocr_seconds"] += time.monotonic() - before
+
     session.update(processing_status="processing", export_written=False, recognition_complete=False)
     write(folder / "scan-session.json", session)
     completed = 0
@@ -995,14 +1047,15 @@ def process_saved(root, folder, session, manifest, recognize, stopping=lambda: F
                 meta = load(meta_path)
                 cache_valid = (meta.get("binding") == binding and
                     all((cache/n).is_file() and sha(cache/n) == meta.get("files", {}).get(n) for n in names))
+            metrics["cache_hits" if cache_valid else "cache_misses"] += 1
             if cache_valid:
                 page = load(cache / (stem + ".page.json"))
             else:
-                full = recognize(image, (0, 0, 1280, 720))
+                full = timed_ocr(image, (0, 0, 1280, 720))
                 if stopping():
                     raise RuntimeError("processing_cancelled")
                 atlas, mapping = name_atlas(image)
-                enhanced = recognize(atlas, (0, 0, atlas.shape[1], atlas.shape[0])) if atlas is not None else []
+                enhanced = timed_ocr(atlas, (0, 0, atlas.shape[1], atlas.shape[0])) if atlas is not None else []
                 if stopping():
                     raise RuntimeError("processing_cancelled")
                 words = merge_name_ocr(full, enhanced, mapping, preserve_short_model_image=image)
@@ -1030,7 +1083,7 @@ def process_saved(root, folder, session, manifest, recognize, stopping=lambda: F
                                     'raw_words':primary_local,'words_source':'bound_primary_merged_name_field',
                                     'adoption':receipt})
                                 continue
-                        local = recognize(image, (l,t,r-l,b-t))
+                        local = timed_ocr(image, (l,t,r-l,b-t))
                         if stopping():
                             raise RuntimeError("processing_cancelled")
                         if field == "name":
@@ -1072,8 +1125,8 @@ def process_saved(root, folder, session, manifest, recognize, stopping=lambda: F
                             raise RuntimeError('processing_cancelled')
                         model_atlas, mapping = prepared
                         model = mapping.get('recognizer_model')
-                        atlas_raw = (recognize(model_atlas, (0, 0, model_atlas.shape[1], model_atlas.shape[0]), model=model)
-                                     if model else recognize(model_atlas, (0, 0, model_atlas.shape[1], model_atlas.shape[0])))
+                        atlas_raw = (timed_ocr(model_atlas, (0, 0, model_atlas.shape[1], model_atlas.shape[0]), model=model)
+                                     if model else timed_ocr(model_atlas, (0, 0, model_atlas.shape[1], model_atlas.shape[0])))
                         if stopping():
                             raise RuntimeError('processing_cancelled')
                         local = map_processing_model_row_words(atlas_raw, mapping)
@@ -1156,6 +1209,7 @@ def process_saved(root, folder, session, manifest, recognize, stopping=lambda: F
         if sha(catalog_path) != base_catalog_sha or (sha(overlay_path) if overlay_path.is_file() else None) != overlay_sha:
             raise ValueError("catalog changed during processing")
         for source in manifest["sources"]:
+            check_cancel(stopping)
             if sha(source["path"]) != source["sha256"]:
                 raise ValueError("scan source changed during processing")
         for frame in manifest["frames"]:
@@ -1201,6 +1255,7 @@ def process_saved(root, folder, session, manifest, recognize, stopping=lambda: F
                       "automatic_tail_certified": session.get("processing_mode") == "automatic_tail",
                       "frame_count": len(manifest["frames"]), "unresolved_observation_count": len(unresolved),
                       "geometry_issue_count": len(coverage_issues)})
+        check_cancel(stopping)
         notify("exporting")
         write(folder / "observation-ledger.json", observations)
         write(folder / "physical-links.json", links)
@@ -1211,10 +1266,12 @@ def process_saved(root, folder, session, manifest, recognize, stopping=lambda: F
         write(folder / "coverage-issues.json", coverage_issues)
         write(folder / "effective-catalog.json", catalog)
         write(folder / "catalog-overlay.json", catalog_overlay if overlay_sha is not None else {"schema_version": 1, "vehicles": []})
+        check_cancel(stopping)
         save_profile(folder / "garage.json", profile)
         actual = load_profile(folder / "garage.json")
         if owned_vehicle_ids(actual) != set(vehicles):
             raise ValueError("garage reader does not match exported vehicles")
+        metrics["elapsed_seconds"] = time.monotonic() - started
         session.update(processing_status="exported_with_unresolved" if not recognition_complete else "exported",
                        export_written=True, recognition_complete=recognition_complete,
                        vehicle_count=len(vehicles), unresolved_observation_count=len(unresolved),
@@ -1225,6 +1282,7 @@ def process_saved(root, folder, session, manifest, recognize, stopping=lambda: F
         notify("complete", file=str(folder / "garage.json"), vehicles=len(vehicles), unresolved=len(unresolved))
         return profile
     except Exception as error:
+        metrics["elapsed_seconds"] = time.monotonic() - started
         session.update(processing_status="cancelled" if str(error) == "processing_cancelled" else "failed",
                        export_written=False, recognition_complete=False, processing_error=str(error))
         write(folder / "scan-session.json", session)

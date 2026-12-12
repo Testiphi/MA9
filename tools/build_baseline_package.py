@@ -1057,16 +1057,17 @@ def build_options() -> dict:
         "用户车库处理方式": {
             "type": "select",
             "label": "处理方式",
-            "description": "部分保存图处理保留原扫描取消或未知动作状态，不表示已到尾。",
+            "description": "扫描已自动到尾但识别中断时，选续识别以复用本包缓存。采集中断只能处理部分保存图。",
             "default_case": "处理可靠保存图（部分车库）",
             "cases": [
                 {"name": "处理可靠保存图（部分车库）", "option": ["来源_partial_saved_prefix"]},
+                {"name": "自动到尾后续识别（无需重扫）", "option": ["来源_resume_automatic_tail"]},
                 {"name": "正常结束且我已确认到尾", "option": ["来源_normal_confirmed"]},
             ],
         },
     })
 
-    for mode, confirmed_end in (("partial_saved_prefix", False), ("normal_confirmed", True)):
+    for mode, confirmed_end in (("partial_saved_prefix", False), ("resume_automatic_tail", False), ("normal_confirmed", True)):
         options[f"来源_{mode}"] = {
             "type": "select",
             "label": "扫描来源",

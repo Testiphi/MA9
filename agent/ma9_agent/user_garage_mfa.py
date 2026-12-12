@@ -120,10 +120,13 @@ class UserGarageScan(CustomAction):
             p.record_capture(root, folder, session, summary_path)
             if session["scan_end"] == "automatic_tail":
                 gui_message(context, "扫描已自动正常结束，图片已保存。正在准备识别本次扫描。")
-                manifest = p.prepare_processing(root, folder, session, mode="automatic_tail")
+                manifest = p.prepare_processing(root, folder, session, mode="automatic_tail", stopping=lambda: context.tasker.stopping)
                 process_context(context, root, folder, session, manifest)
                 print(f"末端正常结束，已导出 {session['vehicle_count']} 个名称，未决观察 {session['unresolved_observation_count']}；文件 {folder / 'garage.json'}。全库无漏车未自动认证。", flush=True)
                 return session["export_written"]
+            if not session.get("source_summary") or not p.load(summary_path).get("position_sample_count"):
+                gui_message(context, "扫描准备未完成，尚无已确认采样位置。请确认位于全局车库列表或筛选面板后重试。")
+                return False
             gui_message(context, f"扫描已停止，图片保存在 `{folder}`。末端尚未确认，车库文件尚未导出。")
             return False
         except Exception as error:
@@ -165,16 +168,18 @@ class UserGarageExport(CustomAction):
             elif source_mode == "specified_package":
                 if not isinstance(args.get("source_root"), str) or not args["source_root"].strip():
                     raise ValueError("explicit prior package root is required")
-                folder, session = p.import_session(args["source_root"], root, args["account_label"], args.get("scan_id"))
+                folder, session = p.import_session(args["source_root"], root, args["account_label"], args.get("scan_id"),
+                                                   stopping=lambda: context.tasker.stopping)
             else:
                 raise ValueError("invalid source mode")
-            if session.get("export_written"):
+            if session.get("export_written") or (folder / "garage.json").exists():
                 raise ValueError("this scan was already exported; select a new scan instead of overwriting")
-            modes = {"partial_saved_prefix": "saved_prefix", "normal_confirmed": "confirmed_end"}
+            modes = {"resume_automatic_tail": "automatic_tail", "partial_saved_prefix": "saved_prefix", "normal_confirmed": "confirmed_end"}
             if args.get("mode", "partial_saved_prefix") not in modes:
                 raise ValueError("invalid processing mode")
             mode = modes[args.get("mode", "partial_saved_prefix")]
-            manifest = p.prepare_processing(root, folder, session, mode=mode, confirmed_end=args.get("confirmed_end"))
+            manifest = p.prepare_processing(root, folder, session, mode=mode, confirmed_end=args.get("confirmed_end"),
+                                            stopping=lambda: context.tasker.stopping)
             print(f"账号 {session['account_label']}、扫描 {session['scan_id']}；绑定原summary SHA256 {session['source_summary_sha256']}。处理模式 {mode}，识别 {len(manifest['frames'])} 张保存图；原采集状态 {session['scan_end']}保持。", flush=True)
             process_context(context, root, folder, session, manifest)
             print(f"已导出 {session['vehicle_count']} 个车型名称，未决观察 {session['unresolved_observation_count']}；文件 {folder / 'garage.json'}。保存前缀文件不表示采集成功或全库无遗漏；尾声明与原取消/未知输入分开。", flush=True)
