@@ -2035,7 +2035,18 @@ def run_mp_repeatable_loop(
             print(f"[MP] {label}: {type(exc).__name__}", flush=True)
             return None
 
+    last_popup = None
+
     def event(name, **fields):
+        nonlocal last_popup
+        if name == "popup":
+            last_popup = fields["kind"]
+        if allow_start_race:
+            track = (rounds[-1].get("recognized_track") or {}) if rounds else {}
+            snapshot = stats.to_dict()
+            snapshot.update(phase=fields.get("status", name), popup=last_popup,
+                            track=track.get("canonical_key") if track.get("in_strategy_catalog") else None)
+            persist("status", atomic_json, live_stats_path.parent / "mp_status.json", snapshot)
         event_log("MPR", 1, "checkpoint", stage=name, attempt=len(rounds))
         persist("event", append_event, events, dict(event=name, attempt=len(rounds),
                 ts=time.strftime("%Y-%m-%dT%H:%M:%S"), **fields))
@@ -2108,6 +2119,7 @@ def run_mp_repeatable_loop(
                                             dynamic_reward_picker=reward_picker, **io)
                 stats.record_popups_dismissed(pop.handled_count)
                 for detection in pop.detections:
+                    event("popup", kind=detection.get("kind"))
                     if detection.get("pass_close"):
                         event("season_pass", outcome=detection["pass_close"], target=detection["target"])
                 check()
@@ -2221,6 +2233,7 @@ def run_mp_repeatable_loop(
             det = classify_common_popup(words, frame=frame, allow_settlement=True,
                                         dynamic_reward_picker=reward_picker)
             if det:
+                event("popup", kind=det.kind.value)
                 candidate = None
             if det and det.reason == PASS_UNLOCK_CHECK:
                 failure = close_verified_pass_unlock(context, frame, det, **io)

@@ -1318,6 +1318,7 @@ def assemble(out: Path, bundle: Path, work: Path) -> None:
     for name in ("config.json", "maa_option.json"):
         shutil.copy2(skel / "config" / name, out / "config" / name)
 
+    write_json(out / "config/status_server.json", {"enabled": False, "port": 18391})
     write_json(out / "config/remote_config.json", {"enabled": False, "url": ""})
     config_path = out / "config/config.json"
     ui = read_json(config_path)

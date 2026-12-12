@@ -36,11 +36,16 @@ def main() -> None:
     engine.addHandler(RotatingFileHandler(debug / "ma9-events.log", maxBytes=2097152,
                                         backupCount=3, encoding="utf8", delay=True))
     Tasker.set_log_dir(str(debug))
+    from ma9_agent.status_server import start_local
+    dashboard = start_local(root)
     AgentServer.start_up(sys.argv[-1])
     try:
         AgentServer.join()
     finally:
         AgentServer.shut_down()
+        if dashboard:
+            dashboard.shutdown()
+            dashboard.server_close()
 
 
 if __name__ == "__main__":
