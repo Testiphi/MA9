@@ -92,6 +92,62 @@ class AttackTest(unittest.TestCase):
         self.assertEqual(self.state.slot_reports[0]["status"], "already_verified")
         self.assertEqual([s["slot"] for s in self.state.assigned_slots], [1, 3, 5])
 
+    def test_next_input_requires_previous_receipt_to_still_match(self):
+        for mode in ("changed_car", "emptied", "changed_slot", "before_expand"):
+            with self.subTest(mode=mode):
+                ui = AttackReplay(CATALOG)
+                reads = []
+                def change(event):
+                    if event != "capture" or ui.page != "lineup" or len(ui.scans) != 1:
+                        return
+                    reads.append(ui.slot)
+                    # 1-2 are the return receipt. 3-4 precede opening slot 2.
+                    if len(reads) != (5 if mode == "before_expand" else 3):
+                        return
+                    if mode == "changed_car":
+                        ui.assigned[1] = "3"
+                    elif mode == "emptied":
+                        ui.assigned.clear()
+                    else:
+                        ui.slot = 5
+                ui.hook = change
+                self.assertFalse(self.run_replay(ui))
+                self.assertEqual(len(ui.clicks), 1)
+                self.assertEqual(len(ui.scans), 1)
+                self.assertEqual(len(self.state.assigned_slots), 1)
+                self.assertIn(self.state.failed_reason, ("previous_slot_changed", "expand_changed"))
+
+    def test_visible_vehicle_on_another_slot_is_reserved_until_replaced(self):
+        ui = AttackReplay(CATALOG, slot=4)
+        ui.assigned[4] = "1"
+        self.assertFalse(self.run_replay(ui))
+        self.assertEqual(ui.clicks, [])
+        self.assertEqual(self.state.failed_reason, "occupied_elsewhere")
+        # Changing the current slot really releases its old car, but only
+        # after a verified return. It can now be selected in slot two.
+        ui = AttackReplay(CATALOG)
+        ui.assigned[1] = "2"
+        self.assertTrue(self.run_replay(ui))
+        self.assertEqual(ui.assigned, {i: str(i) for i in range(1, 6)})
+
+    def test_ticket_change_and_prompt_veto_the_next_input(self):
+        for stage, text in (("lineup", "0/5"), ("garage", "门票"), ("detail", "O／5")):
+            with self.subTest(stage=stage):
+                ui = AttackReplay(CATALOG)
+                def change(event):
+                    if event == "render" and ui.page == stage:
+                        ui.rows.append(title_row(text, box=(910, 94, 75, 28)))
+                ui.hook = change
+                self.assertFalse(self.run_replay(ui, real=True))
+                self.assertEqual(len(ui.clicks), {"lineup": 0, "garage": 1, "detail": 3}[stage])
+                self.assertFalse(ui.assigned)
+        ui = AttackReplay(CATALOG)
+        def fuel(event):
+            if event == "render" and ui.page == "list":
+                ui.rows.append(title_row("0/5", box=(900, 480, 70, 28)))
+        ui.hook = fuel
+        self.assertTrue(self.run_replay(ui, real=True))
+
     def test_no_first_click_without_proof_or_on_changed_geometry(self):
         for failure in ("sibling", "title_low", "both", "empty", "stale", "bad_size",
                         "network", "ticket", "currency", "label", "movement", "unreadable"):
@@ -302,6 +358,30 @@ class AttackTest(unittest.TestCase):
                 self.assertNotIn((1139, 658), ui.clicks)
                 self.assertEqual(len(ui.scans), 1)
                 self.assertEqual(ui.swipes, [])
+                self.assertEqual(ui.assigned, {})
+
+    def test_guarded_detail_rejects_ambiguous_rating_or_invalid_select_label(self):
+        for mode in ("rival_score", "weak_score", "lost_thousands", "bad_label_score", "outside"):
+            with self.subTest(mode=mode):
+                ui = AttackReplay(CATALOG)
+                def corrupt(event):
+                    if mode == "outside" and event == "ocr" and ui.roi == garage.SELECT_BUTTON_ROI:
+                        ui.rows[2]["box"] = [1020, 610, 8, 10]  # outside the active control
+                    if event != "render":
+                        return
+                    if ui.page == "list" and mode == "lost_thousands":
+                        ui.rows[-1]["text"] = "900"
+                    if ui.page != "detail":
+                        return
+                    if mode == "rival_score":
+                        ui.rows.append(title_row("3,801", box=(923, 140, 90, 22)))
+                    elif mode == "weak_score":
+                        ui.rows[1]["confidence"] = .3
+                    elif mode == "bad_label_score":
+                        ui.rows[2]["confidence"] = 1.1
+                ui.hook = corrupt
+                self.assertFalse(self.run_replay(ui, real=True))
+                self.assertNotIn((1139, 658), ui.clicks)
                 self.assertEqual(ui.assigned, {})
 
     def test_evidence_write_failure_preserves_guard(self):

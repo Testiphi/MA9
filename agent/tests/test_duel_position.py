@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -17,10 +18,12 @@ sys.path.insert(0, str(ROOT / "agent"))
 from tools.audit_duel_position import model
 from attack_replay import AttackReplay, Job
 from test_duel_slot_selection import title_row
+from test_gauntlet_runtime_hooks import _challenge_5map_ocr
 from ma9_agent import duel_vehicle_runtime as garage
 from ma9_agent.duel_attack_lineup import AttackSlotRunner, LineupBlocked
 from ma9_agent.duel_position import CarRank, DuelPositionIndex, ReverseProbe, load_position_index
-from ma9_agent.gauntlet_runtime_hooks import make_attack_lineup_hook
+from ma9_agent.gauntlet_daily_fsm import GauntletDailyMode, GauntletDailyPolicy, run_gauntlet_daily_loop
+from ma9_agent.gauntlet_runtime_hooks import AttackLineupHookState, make_attack_lineup_hook
 
 
 def vehicle(i):
@@ -112,14 +115,18 @@ class PositionUI(AttackReplay):
         self.card_points = {}
 
     def post_click(self, x, y):
+        if self.page in ("lineup", "detail"):
+            return super().post_click(x, y)
         self.clicks.append((x, y))
         if y == 103:
             self.tabs.append(x)
             self.page = "list"
             self.offset = 32 if x == garage.CLASS_X["B"] else 0
             self.reads = 0
-        elif (x, y) in self.card_points:
-            self.opened.append(self.card_points[x, y])
+        elif self.page == "list" and (x, y) in self.card_points:
+            # Only the tapped coordinate determines the detail and return car.
+            self.target = self.card_points[x, y]
+            self.opened.append(self.target)
             self.page = "detail"
         else:
             self.unexpected.append((x, y))
@@ -197,6 +204,75 @@ class PositionUI(AttackReplay):
 
 
 class PositionTest(unittest.TestCase):
+    def test_stop_during_daily_screen_ocr_never_enters_lineup_hook(self):
+        ui = PositionUI()
+        ui.page = "lineup"
+        def read(*_args):
+            ui.tasker.stopping = True
+            return _challenge_5map_ocr(ready=False)
+        result = run_gauntlet_daily_loop(
+            ui, GauntletDailyPolicy(mode=GauntletDailyMode.SANDBAG_DAILY, max_steps=1),
+            strategy_data=json.loads((ROOT / "data/generated/duel_mea_strategy.json").read_bytes()),
+            capture_fn=ui.capture, ocr_fn=read, sleep=lambda _: self.fail("unexpected wait"),
+            attack_lineup_hook=lambda *_args: self.fail("unexpected selection after Stop"))
+        self.assertEqual((result.status, result.stop_reason), ("stopped", "tasker_stopping"))
+        self.assertEqual(ui.frames, 1)
+        self.assertEqual(ui.clicks, [])
+
+    def test_daily_loop_both_directions_to_verified_lineup_without_play(self):
+        strategy = json.loads((ROOT / "data/generated/duel_mea_strategy.json").read_bytes())
+        targets = ["29", "5", "24", "2", "28"]
+        def choose(tracks, *_args, **_kw):
+            slots = [dict(slot=i, vehicle_id=vid, outcome="pending", track=dict(big=big, small=small))
+                     for i, (vid, (big, small)) in enumerate(zip(targets, tracks), 1)]
+            return dict(plans=[dict(slots=slots)])
+
+        for mode in ("ok", "upgraded", "popup", "stop"):
+            with self.subTest(mode=mode):
+                ui = PositionUI(target=None, mode=mode)
+                ui.page = "lineup"
+                state = AttackLineupHookState()
+                hook = make_attack_lineup_hook(
+                    planner=SimpleNamespace(plan_td_auto_first=choose), vehicle_catalog=CATALOG,
+                    owned_ids=INDEX.cars.keys(), position_index=INDEX, state=state,
+                    capture_fn=ui.capture, ocr_fn=ui.ocr, sleep=lambda _: None)
+                with patch.object(garage, "wait_or_stop", return_value=None), patch(
+                        "ma9_agent.mp_control.cancellable_sleep", return_value=lambda _: None):
+                    result = run_gauntlet_daily_loop(
+                        ui, GauntletDailyPolicy(mode=GauntletDailyMode.SANDBAG_DAILY, max_steps=3,
+                                                allow_start_race=False, allow_coin_refresh=False),
+                        strategy_data=strategy, attack_lineup_hook=hook,
+                        capture_fn=ui.capture, sleep=lambda _: None,
+                        ocr_fn=lambda *_args: _challenge_5map_ocr(ready=len(ui.assigned) == 5))
+                self.assertFalse(ui.unexpected)
+                self.assertEqual(result.coin_refreshes_used, 0)
+                self.assertFalse(any(step.get("starts_race") for step in result.history))
+                if mode in ("popup", "stop"):
+                    self.assertEqual(result.status, "stopped" if mode == "stop" else "stop_hook_failed")
+                    if mode == "stop":
+                        self.assertEqual(result.stop_reason, "tasker_stopping")
+                        self.assertEqual(state.failed_reason, "stopped")
+                    self.assertEqual(result.steps, 1)
+                    self.assertFalse(ui.opened)
+                    self.assertEqual(len(ui.clicks), 2)
+                    self.assertEqual(ui.releases, int(mode == "stop"))
+                    continue
+                self.assertEqual(result.status, "stop_dry_run_ready", state.to_dict())
+                self.assertEqual(result.steps, 2)
+                self.assertEqual(ui.opened, targets)
+                self.assertEqual(ui.assigned, dict(enumerate(targets, 1)))
+                self.assertEqual(ui.clicks.count((1139, 658)), 5)
+                self.assertEqual(len(state.assigned_slots), 5)
+                for report in state.slot_reports:
+                    self.assertEqual(report["after"]["expanded_slot"], report["slot"])
+                    self.assertEqual(report["after"]["vehicle_id"], report["vehicle_id"])
+                if mode == "upgraded":
+                    self.assertEqual(state.slot_reports[0]["positioning"]["fallback"], "score_changed")
+                    self.assertNotIn(-1, ui.swipes)
+                else:
+                    self.assertIn(-1, ui.swipes)
+                    self.assertIn(1, ui.swipes)
+
     def test_same_target_fewer_swipes_with_observed_boundary(self):
         regular, guided = PositionUI(), PositionUI()
         old = regular.run(index=None)

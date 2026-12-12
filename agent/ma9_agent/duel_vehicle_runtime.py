@@ -26,6 +26,7 @@ RETRYABLE_TARGET_STATUSES = {"detail_not_verified", "wrong_detail",
 DETAIL_ATTEMPTS = 8
 DETAIL_INTERVAL = .5
 SELECT_BUTTON_ROI = (1020, 610, 240, 100)
+SELECT_ACTIVE_ROI = (1045, 625, 190, 65)
 SELECT_BUTTON_TEMPLATE = "navigation/duel/detail_select_text.png"
 
 #: Bounded right-edge completion (MA9-05N).  The card the 16:9 right edge clips
@@ -659,7 +660,8 @@ def _detail_stars(frame: np.ndarray) -> tuple[int | None, int | None]:
 
 def _active_select_button(frame: np.ndarray) -> bool:
     """Reject a dimmed detail page even if its old button text still matches."""
-    button = frame[625:690, 1045:1235]
+    x, y, w, h = SELECT_ACTIVE_ROI
+    button = frame[y:y+h, x:x+w]
     blue, green, red = (float(button[:, :, index].mean()) for index in range(3))
     bright_green = float((button[:, :, 1] > 180).mean())
     return bright_green >= .8 and green >= 180 and green - max(red, blue) >= 30
@@ -739,8 +741,14 @@ def _detail(context: Any, expected_id: str, catalog: list[dict[str, Any]], *, ev
             lower = _ocr(context, frame, (200, 560, 800, 150))
             occupied = any("已被放置" in row["text"] or "所在的赛道" in row["text"]
                            for row in lower)
-            rating = next((score for row in _ocr(context, frame, (900, 90, 210, 90))
-                           if (score := _current_rating(row["text"])) is not None), None)
+            ratings = [(score, row.get("confidence", 0))
+                       for row in _ocr(context, frame, (900, 90, 210, 90))
+                       if (score := _current_rating(row["text"])) is not None]
+            rating = ratings[0][0] if ratings else None
+            if isinstance(context, GuardedDuelScan) and (
+                    len({score for score, _confidence in ratings}) != 1
+                    or not any(.90 <= confidence <= 1 for _score, confidence in ratings)):
+                return {"status": "detail_rating_unverified", "detail_vehicle": observed}
             stars_lit, star_slots = _detail_stars(frame)
             verified = {"status": "detail_verified", "occupied_elsewhere": occupied,
                         "select_available": False, "detail_vehicle": observed,
@@ -836,7 +844,7 @@ def _finish_target(context: Any, card: dict[str, Any], page: int,
         if verify_list_detail_rating:
             card_rating = card["performance"][0] if card["performance"] else None
             detail_rating = detail["performance"]
-            clipped_thousands = (card_rating is not None and detail_rating is not None
+            clipped_thousands = (not guarded and card_rating is not None and detail_rating is not None
                                  and card_rating < 1000 <= detail_rating
                                  and detail_rating % 1000 == card_rating)
             if (card_rating is not None and detail_rating is not None

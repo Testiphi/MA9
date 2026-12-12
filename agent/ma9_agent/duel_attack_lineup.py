@@ -16,16 +16,20 @@ from .duel_slot_selection import (
     ATTACK_PAGE_TITLE, STABLE, SlotSelectionRequest, observe_stable_lineup_slot,
     select_vehicle_for_slot,
 )
-from .duel_vehicle_runtime import GuardedDuelScan, _lineup_identity
+from .duel_vehicle_runtime import (
+    GuardedDuelScan, SELECT_ACTIVE_ROI, SELECT_BUTTON_ROI, _lineup_identity,
+)
+from .gauntlet_daily_fsm import parse_ticket_fraction
 from .mp_control import cancellable_sleep, click, stopping
 from .track_recognizer import mp_navigation_blocked
 
 
 FULL = (0, 0, 1280, 720)
+TICKET_ROI = (850, 62, 205, 86)
 _VETO = re.compile(
-    r"购买|支付|充值|点券|蓝币|消耗|补票|补油|加油|礼包|确认|取消|门票不足|补充门票|"
-    r"门票已用完|票数不足|观看广告|立即领取|异地登录|重新登录|花费|[¥￥$€£]\d|"
-    r"PURCHASE|REFILL|VOUCHER|SPEND|CANCEL|CONFIRM|NOTENOUGHTICKETS|BUY(NOW|TICKETS)"
+    r"购买|支付|充值|点券|蓝币|消耗|补票|补油|加油|礼包|确认|取消|门票|"
+    r"票数不足|观看广告|立即领取|异地登录|重新登录|花费|[¥￥$€£]\d|"
+    r"PURCHASE|REFILL|VOUCHER|SPEND|CANCEL|CONFIRM|TICKETS?|BUY"
 )
 
 
@@ -52,6 +56,7 @@ class AttackSlotRunner:
         self.stage = "lineup"
         self.blocked = None
         self.trace = []
+        self.visible_assignments = {}
         self.io = GuardedDuelScan(context, self.capture, self.ocr)
 
     def block(self, reason):
@@ -85,6 +90,8 @@ class AttackSlotRunner:
                 return []
             if any(_verified_rows(words, title, roi) for title in ("挑战", "资格赛")):
                 self.block("conflicting_garage_title")
+        if roi == SELECT_BUTTON_ROI and not _verified_rows(words, "选择", SELECT_ACTIVE_ROI):
+            return []
         return words
 
     def capture(self):
@@ -105,6 +112,11 @@ class AttackSlotRunner:
         text = "".join("".join(str(w.get("text", "")).upper().split()) for w in words)
         if _VETO.search(text):
             self.block("spend_or_modal")
+        # Recheck the ticket counter even if the planning snapshot had tickets.
+        # Fuel indicators on individual vehicle cards are outside this header.
+        if any((count := parse_ticket_fraction([word], roi=TICKET_ROI)) and count[0] == 0
+               for word in words):
+            self.block("no_tickets")
         if mp_navigation_blocked(image, words):
             self.block("match_or_race")
         return image
@@ -133,17 +145,23 @@ class AttackSlotRunner:
         return observe_stable_lineup_slot(
             self.context, page_title=ATTACK_PAGE_TITLE, sample_fn=self.sample, wait_fn=self.pause)
 
-    def enter(self, _context, before):
-        self.stage = "entry"
+    def recheck(self, before):
+        """Reacquire the exact panel immediately before either lineup tap."""
         fresh = self.sample()
         evidence = fresh["evidence"]
         if (not fresh["slot_verified"] or fresh["page_title"] != ATTACK_PAGE_TITLE
                 or fresh["expanded_slot"] != before["expanded_slot"]
                 or evidence["panel"] != before["panel"]
+                or evidence["cells"] != before["cells"]
                 or evidence["button"]["box"] != before["button"]["box"]
                 or evidence["button_label"] != before["button_label"]
                 or evidence.get("vehicle_id") != before.get("vehicle_id")):
-            self.block("entry_changed")
+            self.block(self.stage + "_changed")
+        return evidence
+
+    def enter(self, _context, before):
+        self.stage = "entry"
+        evidence = self.recheck(before)
         x, y, w, h = evidence["button"]["box"]
         self.tap(x + w // 2, y + h // 2)
         self.stage = "garage_arrival"
@@ -188,9 +206,18 @@ class AttackSlotRunner:
         current = self.observe()
         if current["status"] != STABLE:
             self.block(current["reason"])
+        shown = current["slot"]
+        car = current["evidence"].get("vehicle_id")
+        if len(self.trace) > 1:
+            previous = self.trace[-2]
+            if shown != previous["slot"] or car != previous["vehicle_id"]:
+                self.block("previous_slot_changed")
+        self.visible_assignments[shown] = car
+        if any(n != slot and assigned == vid for n, assigned in self.visible_assignments.items()):
+            self.block("occupied_elsewhere")
         if current["slot"] != slot:
             # The collapsed columns move when the expanded cell changes.
-            cell = current["evidence"]["cells"][slot - 1]
+            cell = self.recheck(current["evidence"])["cells"][slot - 1]
             if cell["expanded"] or cell["slot"] != slot:
                 self.block("invalid_cell")
             self.tap((cell["left"] + cell["right"]) // 2, 394)
@@ -199,6 +226,7 @@ class AttackSlotRunner:
         if current["status"] != STABLE or current["slot"] != slot:
             self.block("slot_not_confirmed")
         trace["before"] = current["evidence"]
+        self.visible_assignments[slot] = current["evidence"].get("vehicle_id")
         if current["evidence"].get("vehicle_id") == vid:
             trace["status"] = "already_verified"
             return
@@ -222,7 +250,10 @@ class AttackSlotRunner:
         self.check()
         trace["status"] = report["status"]
         if not report["assignment_complete"]:
+            if report["reason"] == "assignment_not_confirmed" and trace.get("scan_status"):
+                self.block(trace["scan_status"])
             self.block(report["reason"])
+        self.visible_assignments[slot] = vid
 
     def evidence(self, reason):
         """Write only the local decision frame, never capture after failure."""

@@ -50,6 +50,7 @@ from .currency_guard import (
 from .duel_attack_session import decide_attack_action
 from .duel_home_zone import observe_home_zone
 from .mea_map_layout import extract_attack_snapshot, parse_ma9_gauntlet_screen
+from .mp_control import cancellable_sleep, stopping
 from .race_strategy_schema import DEFAULT_ALLOWED_LIVE_STATUSES, RaceStrategyCatalog
 from .selection_runtime import frame_of, ocr_roi
 
@@ -1606,15 +1607,22 @@ def run_gauntlet_daily_loop(
             continue
 
         if decision.action is GauntletActionKind.PLAN_AND_SELECT_ATTACK_LINEUP:
+            if stopping(context):
+                stop_status, stop_reason = "stopped", "tasker_stopping"
+                break
             if attack_lineup_hook is None:
                 stop_status = "stop_hook_required"
                 stop_reason = "attack_lineup_hook_not_bound"
                 break
-            if not attack_lineup_hook(context, obs, decision):
+            assigned = attack_lineup_hook(context, obs, decision)
+            if stopping(context):
+                stop_status, stop_reason = "stopped", "tasker_stopping"
+                break
+            if not assigned:
                 stop_status = "stop_hook_failed"
                 stop_reason = "attack_lineup_hook_failed"
                 break
-            sleep(0.8)
+            cancellable_sleep(context, sleep)(0.8)
             continue
 
         if decision.action is GauntletActionKind.REFRESH_OPPONENTS:
