@@ -2546,10 +2546,13 @@ def run_mp_repeatable_loop(
         nonlocal errors
         candidate = None
         popup_attempts = 0
-        for observation in range(48):
-            # Extend only observation time. Keep the original ceiling of
-            # 30 popup-handling attempts even if the chest animation is slow.
-            if observation >= 30 and not row.get("promotion_chest"):
+        for observation in range(56):
+            # A late result can first reach the lobby on frame 30 (or 48).
+            # Give the existing stable-return checks up to eight passive frames.
+            limit = 48 if row.get("promotion_chest") else 30
+            passive = observation >= limit
+            if passive and (observation >= limit + 8 or not row["result_confirmed"]
+                            or (not candidate and not popup_attempts)):
                 break
             row["settlement_observations"] = observation + 1
             sleep(0.60 if candidate else 0.32)
@@ -2560,6 +2563,9 @@ def run_mp_repeatable_loop(
             words = checked_ocr(context, frame, full)
             det = classify_common_popup(words, frame=frame, allow_settlement=True,
                                         dynamic_reward_picker=reward_picker)
+            if passive and det:
+                row["popup_outcome"] = det.to_dict()
+                return "stopped_popup_guard"
             if (det and det.reason == "reward_spend_overlay" and row["result_confirmed"]
                     and row["race_finished"] and row["race_summary"].get("stop_reason") == "screen:result"):
                 before = (row.get("lobby") or {}).get("rating")
@@ -2640,7 +2646,7 @@ def run_mp_repeatable_loop(
                 candidate = None
                 # Never tap to skip an animation. Wait for normal popup and
                 # return checks even when a transient lobby preceded it.
-                if (row.get("promotion_observed") and not row.get("promotion_chest")
+                if (not passive and row.get("promotion_observed") and not row.get("promotion_chest")
                         and "你获得了这些奖励" in text and "点击任意位置跳过" in text):
                     row["promotion_chest"] = True
                     event("promotion_chest")

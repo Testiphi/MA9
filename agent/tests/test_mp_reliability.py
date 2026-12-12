@@ -100,6 +100,12 @@ class Reliability(IsolatedMPTest):
         self.ctx = ctx
         def ocr(_, frame, roi):
             if frame is INTRO:
+                if state["idx"] and results[state["idx"] - 1] in ("last_lobby", "late_network"):
+                    state["post_reads"] = state.get("post_reads", 0) + 1
+                    if state["post_reads"] <= 29:
+                        return []
+                    if state["post_reads"] > 30 and results[state["idx"] - 1] == "late_network":
+                        return words("网络连接失败") + [dict(text="重试", box=[565, 540, 80, 40])]
                 if state["idx"] and results[state["idx"] - 1] in ("promotion", "stuck_chest", "unrelated_chest"):
                     count = state["post_reads"] = state.get("post_reads", 0) + 1
                     if count == 1 and results[0] != "unrelated_chest":
@@ -173,6 +179,16 @@ class Reliability(IsolatedMPTest):
             self.assertEqual(out["completed_rounds"], n - 1)
             self.assertEqual(out["stats"]["matches_started"], n)
             self.assertIsNone(out["stats"]["blue_tokens_spent"])
+
+    def test_first_lobby_at_observation_30_needs_a_passive_confirmation(self):
+        out = self.simulate(["last_lobby"])
+        row = out["rounds"][0]
+        self.assertEqual(row["settlement_observations"], 31)
+        self.assertTrue(row["returned"] and row["settled"])
+        self.assertEqual(out["stats"]["start_operations"], 1)
+        interrupted = self.simulate(["late_network"])
+        self.assertEqual(interrupted["status"], "stopped_popup_guard")
+        self.assertEqual(interrupted["completed_rounds"], 0)
 
     def test_duration_entry_and_result_are_independent(self):
         for kind, status, started in [("max", "race_max_duration", 1), ("no_entry", "entry_unconfirmed", 0),
