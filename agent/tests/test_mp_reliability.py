@@ -145,6 +145,16 @@ class Reliability(IsolatedMPTest):
         self.assertIn(("click", *POPUP_COORDS_720P["carousel_confirm"]), self.ctrl.actions)
         self.assertTrue(out["rounds"][0]["returned"])
 
+    def test_daily_offer_close_never_creates_a_race_result_or_extra_start(self):
+        for result, expected in (("daily_ad", "completed"), ("daily_ad_unknown", "result_unknown")):
+            with self.subTest(result=result):
+                out = self.simulate([result], target=2 if result.endswith("unknown") else 1)
+                self.assertEqual(out["status"], expected)
+                self.assertEqual(out["completed_rounds"], int(expected == "completed"))
+                self.assertEqual(out["stats"]["start_operations"], 1)
+                self.assertEqual(self.ctrl.actions[-1], ("click", 1080, 118))
+                self.assertEqual(self.ctrl.actions.count(("click", 1080, 118)), 1)
+
     def simulate(self, results, *, target=1, fail_click=False, stop_at=None, network=False, real_runner=False,
                  loading=None,
                  match_error=False,
@@ -156,6 +166,10 @@ class Reliability(IsolatedMPTest):
         if match_error:
             detail[18:43, 648:673] = INTRO[18:43, 648:673]
         def click(kind, x, y):
+            if state["screen"] is state.get("daily_ad"):
+                self.assertEqual((x, y), (1080, 118))
+                state["screen"] = INTRO
+                return
             if state.get("chest_button"):
                 state["chest_button"] = False
                 self.assertEqual((x, y), (1040, 640))
@@ -183,6 +197,10 @@ class Reliability(IsolatedMPTest):
         self.ctrl = ctrl
         self.ctx = ctx
         def ocr(_, frame, roi):
+            if frame is state.get("daily_ad"):
+                return [dict(text=t, confidence=.99, box=b) for t, b in (
+                    ("每日超能礼包", [446, 140, 383, 63]), ("超值特惠 每日仅此一次！", [498, 215, 282, 27]),
+                    ("立即购买", [561, 562, 157, 45]))]
             if frame is BLANK and loading:
                 return words("正在等待其他玩家", loading) + [dict(text="重试",box=[600,480,80,40])]
             if frame is modal:
@@ -250,9 +268,17 @@ class Reliability(IsolatedMPTest):
             if outcome == "carousel":
                 from test_common_popups import _frame_season_carousel
                 state["screen"] = state["carousel"] = _frame_season_carousel(confirm_lit=True)
+            if outcome in ("daily_ad", "daily_ad_unknown"):
+                import cv2
+                from types import SimpleNamespace
+                data = (ROOT / "captures/每日超能礼包广告.png").read_bytes()
+                state["screen"] = state["daily_ad"] = cv2.imdecode(np.frombuffer(data, np.uint8), 1)
+                ctx.run_recognition = lambda *_: SimpleNamespace(
+                    hit=True, best_result=SimpleNamespace(score=.98, box=[1061, 99, 39, 39]))
             return dict(status={"max": "max_duration", "stop": "stopped"}.get(outcome, "finished_race"),
                         race_started=outcome != "no_entry", accepted_progress=99,
-                        stop_reason="hud_absent_after_race" if outcome in ("unknown", "max") else "screen:result",
+                        stop_reason="hud_absent_after_race" if outcome in ("unknown", "max", "daily_ad_unknown")
+                        else "screen:result",
                         fired_actions=1, control_events=[[123, 44, "N1", 50, "S", ""]])
 
         def tap(ctx, x, y):
