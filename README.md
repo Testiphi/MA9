@@ -1,110 +1,63 @@
-# MA9
+# MA9 · 狂野飙车 9 国服自动化助手
 
-English · [简体中文](README.zh-CN.md)
+[下载已发布版本](https://github.com/Testiphi/MA9/releases) · [车单与常见问题](README.zh-CN.md) · [English](README.en.md)
 
-MA9 is an automation suite for the Chinese version of *Asphalt 9* (*Asphalt Legends Unite CN*), powered by [MaaFramework](https://github.com/MaaXYZ/MaaFramework) and [MFAAvalonia](https://github.com/SweetSmellFox/MFAAvalonia) on Windows + MuMu Player.
+MA9 在 Windows 上连接 MuMu 模拟器，帮助你跑经典多人、整理个人车库和配置擂台防守。第一次使用可以直接试选一辆车，无需扫描车库或填写车单。
 
-Classic Multiplayer supports all nine leagues and ships with 178 Multiplayer and 83 Gauntlet TouchDrive v2 strategies. Features include car priorities, dynamic rewards, target stops and local session reports. Validation across all leagues, ten consecutive completed cycles and endurance testing remain open. See the [Multiplayer validation record](docs/mp-reliability-20261212.md).
+> **第一次请选择「试选一辆 · 不开赛」。** 「日常多人 · 实机 10 局」会真实参赛、消耗燃油并影响评级。本文按 G50 候选包编写，已发布版本的功能以对应发布说明为准。
 
-**December 12 progress**  A previous build completed five consecutive cycles. The higher car qualification thresholds passed a separate three-race run. The current version also limits repeated visual route switches. [Validation](docs/mp-reliability-20261212.md) · [Car planner and data experiments](docs/mp-data-and-garage-20261212.md) · [Packaging and dashboard](docs/ma9-packaging.md)
+## 第一次使用
 
----
+1. 下载 Windows x64 完整分发包，解压到新目录。使用分发包无需安装 Python。GitHub 的 Source code 和单独的 `.ma9p` 资源归档都不能直接启动。
+2. 在 MuMu 中开启 ADB 调试，登录游戏并切换到简体中文。使用 16∶9 横屏，先停在游戏主页或经典系列赛介绍页。
+3. 双击 `MFAAvalonia.exe`，选择资源「官服」、控制器「安卓端」，连接正在运行的模拟器。「官服」是资源名称，游戏渠道另行识别。
+4. 选择「试选一辆 · 不开赛」，点击「开始任务」。停在车辆详情页后，核对车型、性能分、余油和 TouchDrive。
 
-## Highlights
+## 接下来想做什么？
 
-### 1. Classic Multiplayer (all nine leagues)
-- **All 9 Leagues Auto-Adapted**: Supports Bronze through Legend (including Emerald, demotion-protection handling, and weekend 4-card hub layouts), with optional manual league lock under Advanced Settings.
-- **261-Track TouchDrive Strategy v2 + Visual Smart-Drive Fallback**:
-  - Automatically recognizes bilingual CN/EN pre-race track banners across all 22 cities and executes progress%-driven drifting, nitro management, and route switches with an aerial/ramp mis-tap guard.
-  - Falls back smoothly to visual minimap curve & nitro-bar smart driving whenever a track is unmatched or progress stalls, logging unmatched CN track names to `debug/mp_unmatched_tracks.jsonl` for alias backfill.
-- **Fast Smart Car Selection & Custom Priority Lists**:
-  - Ships with a 9-league priority strategy (`data/sources/mp_car_selection_strategy.json`). Users can enter quick inline priority cars directly in the GUI or place persistent overrides at `config/mp_car_selection_strategy.json`.
-  - Features 0-swipe fast viewport reuse, full-star reverse fallback, automatic "Owned Only" & TouchDrive verification, lower-league fallback, and strict blocking of Star-Up / Unlock / Blueprint / Blue-Token Refill prompts.
-  - Cars may have at most one missing star and must reach 90% of their fully upgraded CN rating. Detail and pre-start checks remain mandatory. The optional 跨页按车单查找 mode searches up to eight pages per league and rechecks priority candidates before tapping.
-- **Target Auto-Stop Rules**: Stop by round count (`1 / 3 / 5 / 10 / 20 / 50 / 999 continuous / custom`) or automatically upon reaching a target **league, rating, milestone score, leaderboard rank (≤ target), or combined league/rank rule**.
-- **23-Class Common Popup Dismisser & Dynamic Reward Picker**:
-  - Safely handles promos, season carousels, mechanic tips, disconnect results, CN in-race pause menus, free Hall-of-Fame / season rewards, promotion/demotion prompts, and "Miss Out" prompts.
-  - On milestone "Dynamic Reward / Choose One" screens, automatically avoids maxed blueprints showing the red trade-coin badge ("交易价格"), picking the leftmost non-red card by default, with custom car-name priority and fixed-slot options.
-- **Hard Blue-Token Zero-Spend Guard & Multi-Round Self-Healing**:
-  - Hard-blocks blue-token, voucher, and real-money purchase prompts as well as paid fuel/ticket refills — never spends blue tokens automatically.
-  - Retries transient network and pre-race navigation failures within the configured budget. Login conflicts, spending prompts, unknown results and settlement timeouts stop the run. Start commands are capped at the requested round count.
-- **Live Session Statistics & Compact `ma9-race-tape-v2` Telemetry**:
-  - Reports distinguish start commands, confirmed entries, race exits, confirmed results and completed cycles. Only a confirmed result followed by settlement and return counts toward the target. Multi-frame balance samples track observed increases and decreases separately. Missing readings yield unknown totals. Sampling cannot rule out transactions between observations.
-  - Each run writes a summary, rounds, events and optional v2 tapes under `debug/sessions/<session_id>/`. Latest reports and `debug/race_tapes/mp_tapes.jsonl` remain available. Tapes include car rating, recognized track, strategy fingerprint, progress and controls. Uploads default to off. The bounded background queue may lose pending deliveries on exit.
+| 目标 | 在界面里选择 | 会发生什么 |
+| --- | --- | --- |
+| 先跑一局 | 经典多人 → 实机自动开赛 → 1 局（单局验证） | 实际参赛一次，建议先看完整结算 |
+| 自动跑日常 | 日常多人 · 实机 10 局 | 自动识别段位、智能选车和用油，最多发车 10 次 |
+| 接着跑中断的日常 | 继续日常 · 确认同一账号 | 仅在记录可核对且没有未决比赛时继续剩余局数 |
+| 只打开游戏 | 开始唤醒 · 仅打开游戏 | 启动已识别的客户端，登录与角色确认由你完成 |
+| 清理已知弹窗 | 处理弹窗 | 尝试安全关闭并核对主页，遇到无法判断的页面会停止 |
+| 整理自己的车 | 扫描并导出，或打开 `MA9-我的车单.html` | 可按段位选车、搜索昵称、拖动调整顺序 |
+| 设置擂台防守 | 预览防守阵容 → 配置五车防守 | 先看方案，再决定是否在游戏内选车 |
 
-### 2. Gauntlet (Duel) & Garage Utilities
-- **Gauntlet 5-Car Weak Defense Setup**: Preview or automatically assign the five lowest-rank owned cars in D/C/B/A/S/R class without starting a match.
-- **Offline Gauntlet Strategy & FSM Modules**: 354-vehicle CN catalog (`data/generated/vehicle_catalog.json`), 83-track × 2-zone × 4-tier strategy snapshot (`data/generated/duel_mea_strategy.json`), 5-map OCR layout parser (`mea_map_layout.py`), BO5 Maximin solver (`mea_strategy.py`), and daily FSM (`gauntlet_daily_fsm.py`).
-- **User Garage Auto-Scan & Export**: Automatic garage scrolling capture, offline OCR export, and cumulative merging across scans.
-- **General Utilities**: Simplified Chinese language switcher, common popup cleaner, concurrent-login recovery, read-only MP status diagnostics, and read-only MP track banner recognition test.
+## 默认如何选车？
 
----
+经典多人要求当前性能分**严格超过国服满改分的 90%**。例如满改 4000 分，3600 分不通过，3601 分通过。使用国服满改数据，卡片斜杠后的当前星级上限不参与计算。多人不再额外卡星级。
 
-## Download & Quick Start
+智能用油会参考上一局的余油安排下一辆车。位置记忆只帮助缩短查找时间，每次开赛前仍会核对当前车辆、分数、余油和 TouchDrive。需要固定出车顺序时，参见[自定义车单](README.zh-CN.md#自定义车单)。
 
-### 1. Extract the Portable Package
-Download the Windows x64 release package (`MA9-baseline`) from [GitHub Releases](https://github.com/Testiphi/MA9/releases) and extract it fully to a local folder. Do not run it inside the archive or use the repository Source code archive instead. Everything (MFAAvalonia UI, MaaFramework, and standalone Python Agent) is bundled — **no Python or VS Code installation required**.
+## 停下来怎么办？
 
-### 2. Emulator Preparation
-1. Install **MuMu Player** (MuMu 12 / v5+ recommended) and enable **ADB debugging** in emulator settings.
-2. Sign in to *Asphalt 9* (CN), set the game language to **Simplified Chinese**, and close third-party overlays covering the game window.
-3. Use a 16:9 landscape resolution (e.g., `1280×720` or `1600×900`; controller short side is scaled to 720). Garage scans require native MuMu 1600×900 or 1920×1080 using EmulatorExtras.
-4. Start from the game home screen or Classic World Series intro page.
+- **补油或门票弹窗**。只尝试关闭已核实的叉。选车时若满足恢复条件，会回大厅核对段位和蓝币，再尝试换车一次。不会主动购买油量或门票。
+- **顶号、支付提示或余额异常**。先人工检查账号和画面。不要反复启动任务，也不要为继续运行而确认消费。
+- **已经发车但结果未知**。先在游戏内检查比赛是否结束。关闭弹窗不代表完成比赛，程序不会自动补发。详见[续跑条件和故障排查](README.zh-CN.md#中断后能否继续)。
 
-### 3. First Run
-1. Launch `MFAAvalonia.exe` from the extracted folder.
-2. Confirm Resource = **`官服`**, Controller = **`安卓端`**, select your running MuMu instance, and wait until the log reports connected.
-3. Open **常用任务**. Choose tasks on the left, edit settings in the center and review the live view and log on the right. Only **经典多人** is checked initially. **仅选车预演** selects a car and stops on its detail page for fuel, star and TouchDrive checks.
-4. **车辆星级** supports the priority file, full stars, one missing star, a four- or five-star minimum, or a custom minimum and maximum gap. With a minimum of four and a gap of one, 4/6 is skipped while 4/5 and 5/6 qualify.
-5. **实机自动开赛** reveals the round limit, target stops, route strategy and reward preferences. The live default is one race. Racing uses fuel and can change your rating. **展开高级设置** includes league locking, lower-league fallback, driving controls, retries and tapes.
-6. Use **满星车预演** for a full-star preview or **多人自检** for diagnostics. The plus button creates a separate configuration. Check enabled tasks, mode and limits when switching or importing profiles. Automatic version checks are disabled in the local distribution because it has no registered update channel.
+## 当前验证范围
 
-### 4. Customizing Car Priority
-- **Quick inline override**: Set **选车方案** to **`自定义优先车`** and enter comma-separated English model keywords (e.g., `E-R9, REVUELTO, SPEIRLING, PANTHER`).
-- **Persistent 9-league config**: Copy `data/sources/mp_car_selection_strategy.json` to `config/mp_car_selection_strategy.json` and edit your per-league rankings; `config/` takes precedence for local overrides. Keep your previous package when upgrading and migrate your own priority file as needed.
+G50 已通过构建、离线测试和实机选车预演。补油关窗与换车已在模拟场景验证，仍待真实弹窗复测。**G50 尚未完成独立连续十局验收。** 经典多人以外的周末赛事、每日赛事和特赛不在日常多人预设内。
 
-### 5. Bug Reports & Logs
-Keep the package’s `debug/` directory locally. Redact account details, screenshots and custom endpoints before sharing diagnostics.
-- Emulator version, resolution, and screen where the issue occurred;
-- `debug/mp_session_stats.json`, `debug/mp_loop_run_live.json`, `debug/mp_unmatched_tracks.jsonl`, and `debug/maafw.log` / `debug/on_error` captures.
-- Review logs for local paths or in-game nicknames before posting publicly (`debug/race_tapes/mp_tapes.jsonl` is anonymized and contains no account/UID fields).
+[补油与换车验收](docs/ma9-refill-g50.md) · [弹窗与中断记录](docs/ma9-mp-g49-interruptions.md) · [位置记忆实测](docs/ma9-position-memory-g44.md) · [渠道与续跑](docs/ma9-g37-client-and-resume.md)
 
----
+## 开发与打包
 
-## Current Scope & Known Boundaries
-- The longest successful historical task completed five consecutive cycles. A ten-race run stopped during its final settlement. Historical evidence covers Bronze, Platinum and Emerald. Of 178 Multiplayer strategies, 53 have Chinese primary names and 167 have a Chinese name or alias. The files mark zero Multiplayer and 28 Gauntlet strategies as `verified_live`.
-- **Special MP / Weekend Series**: Weekend 4-card hub layout is supported for navigating to Classic Series; automated rotation into Special/Weekend series will follow in a later release.
-- **Gauntlet (Duel)**: 5-car weak defense setup is ready for live use; full attack/daily Gauntlet automation is offline-verified and will be enabled for staged live testing after broader Multiplayer testing stabilizes.
+Windows 环境初始化见 [setup_dev.ps1](tools/setup_dev.ps1)。运行逻辑在 [agent/ma9_agent](agent/ma9_agent)，正式任务与选项由 [build_baseline_package.py](tools/build_baseline_package.py) 生成。构建需另备匹配的原生运行时，包括 Git 忽略的 `deps/runtime-bundle/native-cohort/host_witness_1600.dll`。
 
----
-
-## Development & Packaging
-
-Set up the Windows dev environment with `.\tools\setup_dev.ps1` (dependencies in `agent/requirements*.txt`).
-
-### Run the Offline Regression Suite
 ```powershell
-./.venv/Scripts/python.exe -X utf8 -m unittest discover -s agent/tests
+.\.venv\Scripts\python.exe -X utf8 -m unittest discover -s agent/tests
+$env:NODE_OPTIONS='--max-old-space-size=16384'
+pnpm check
+.\.venv\Scripts\python.exe -X utf8 tools/build_baseline_package.py --pack --output dist/MA9-local --work build/MA9-local
 ```
 
-### Build the Portable Windows x64 Baseline Package
-```powershell
-./.venv/Scripts/python.exe -X utf8 tools/build_baseline_package.py --force
-```
-The builder compiles `ma9-agent.exe` via PyInstaller, pins and verifies all native MaaFramework DLL hashes, validates `interface.json` and all pipelines against official JSON Schemas, checks every custom action registration, and enforces zero personal-data or machine-path leaks. Output lands in `dist/MA9-baseline/`.
+构建请使用新目录。已有配置、车单、扫描结果和日志请先保留。参考[分发与本地诊断](docs/ma9-packaging.md)。
 
-| Path | Contents |
-| --- | --- |
-| `agent/ma9_agent/` | Core runtime modules (9-league MP loop, 23-class popup dismisser, blue-token guard, TD Strategy v2 controller/HUD, 22-city track recognizer, session stats & Race Tape v2, Gauntlet parser/planner/FSM) |
-| `assets/resource/pipeline/` | MaaFramework pipelines (`mp_universal.json`, navigation, Duel defense, recovery) |
-| `data/generated/` | 354-vehicle catalog, 83 Gauntlet + 178 MP + 261 combined Strategy v2 bundles, HUD digit templates |
-| `data/sources/` | Customizable 9-league car priority config (`mp_car_selection_strategy.json`), track aliases, source tables |
-| `tools/` | Standalone baseline package builder (`build_baseline_package.py`), selection GUI, offline checkers |
+## 鸣谢与许可
 
----
+基于 [MaaPracticeBoilerplate](https://github.com/MaaXYZ/MaaPracticeBoilerplate)，由 [MaaFramework](https://github.com/MaaXYZ/MaaFramework) 和 [MFAAvalonia](https://github.com/SweetSmellFox/MFAAvalonia) 驱动。任务交互参考 [MaaAssistantArknights](https://github.com/MaaAssistantArknights/MaaAssistantArknights)。
 
-## Credits & License
-
-MA9 is built on [MaaPracticeBoilerplate](https://github.com/MaaXYZ/MaaPracticeBoilerplate), powered by [MaaFramework](https://github.com/MaaXYZ/MaaFramework) and [MFAAvalonia](https://github.com/SweetSmellFox/MFAAvalonia), and inspired by [MaaAssistantArknights](https://github.com/MaaAssistantArknights/MaaAssistantArknights) in task UX, runtime state handling, and scheduling design.
-
-Released under [GNU AGPL-3.0-or-later](LICENSE). Components derived from MaaPracticeBoilerplate retain their original MIT license notices; see [NOTICE](NOTICE) and [LICENSES/MIT-MaaPracticeBoilerplate.txt](LICENSES/MIT-MaaPracticeBoilerplate.txt).
+项目采用 [GNU AGPL-3.0-or-later](LICENSE)。源自 MaaPracticeBoilerplate 的部分保留原 MIT 声明，见 [NOTICE](NOTICE) 和 [MIT 许可](LICENSES/MIT-MaaPracticeBoilerplate.txt)。
