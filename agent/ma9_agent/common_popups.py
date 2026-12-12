@@ -15,6 +15,8 @@ injectable capture, OCR, controller, and sleep hooks.
 
 from __future__ import annotations
 
+from .ma9_log import log as event_log
+
 from .mp_control import cancellable_sleep, click, stopping, touch_swipe
 
 from dataclasses import dataclass, field
@@ -1584,6 +1586,7 @@ def dismiss_common_popups(
             )
 
         detections.append(det.to_dict())
+        event_log("PUP", 1, "popup", kind=det.kind.value, action=det.action.value)
 
         if stop_on_spend and det.reason == PASS_UNLOCK_CHECK:
             reason = close_verified_pass_unlock(context, frame, det, capture_fn=capture_fn,
@@ -1597,6 +1600,7 @@ def dismiss_common_popups(
             continue
 
         if stop_on_spend and det.kind in (CommonPopupKind.FORBIDDEN_PURCHASE, CommonPopupKind.REFILL_MODAL):
+            event_log("CGD", 1, "blocked", kind=det.kind.value)
             return PopupDismissOutcome(handled, True, det.kind.value, "spend_guard", detections)
 
         if det.action is PopupActionKind.ABORT_SAFE:

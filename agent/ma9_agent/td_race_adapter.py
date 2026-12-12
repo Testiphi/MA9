@@ -14,6 +14,8 @@ emulator. Held touches are always released in a ``finally`` block.
 
 from __future__ import annotations
 
+from .ma9_log import log as event_log
+
 from .mp_control import cancellable_sleep, stopping, touch_swipe
 
 from dataclasses import dataclass, field
@@ -582,6 +584,7 @@ def run_td_strategy_race(
         actuator.release_all()
 
     stats = controller.summary_stats()
+    event_log("RCR", 1, "race_exit", status=stop_status, ticks=ticks)
     return TDRaceRunSummary(
         status=stop_status,
         stop_reason=stop_reason,

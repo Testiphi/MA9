@@ -17,6 +17,8 @@ Emerald / 翡翠) with:
 
 from __future__ import annotations
 
+from .ma9_log import log as event_log
+
 from dataclasses import dataclass, field
 import json
 from pathlib import Path
@@ -2033,6 +2035,7 @@ def run_mp_repeatable_loop(
             return None
 
     def event(name, **fields):
+        event_log("MPR", 1, "checkpoint", stage=name, attempt=len(rounds))
         persist("event", append_event, events, dict(event=name, attempt=len(rounds),
                 ts=time.strftime("%Y-%m-%dT%H:%M:%S"), **fields))
 

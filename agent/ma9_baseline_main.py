@@ -28,6 +28,13 @@ def main() -> None:
     root = Path(sys.executable).resolve().parents[2]
     debug = root / "debug"
     debug.mkdir(exist_ok=True)
+    import logging
+    from logging.handlers import RotatingFileHandler
+    engine = logging.getLogger("ma9")
+    engine.setLevel(logging.INFO)
+    engine.propagate = False
+    engine.addHandler(RotatingFileHandler(debug / "ma9-events.log", maxBytes=2097152,
+                                        backupCount=3, encoding="utf8", delay=True))
     Tasker.set_log_dir(str(debug))
     AgentServer.start_up(sys.argv[-1])
     try:

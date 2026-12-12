@@ -9,6 +9,8 @@ optimization.
 
 from __future__ import annotations
 
+from .ma9_log import log as event_log
+
 from dataclasses import dataclass, field
 import gzip
 import hashlib
@@ -309,6 +311,7 @@ class MPSessionStats:
 
     def record_restart(self, reason: str | None = None) -> None:
         self.restarts += 1
+        event_log("MPR", 2, "recovery", count=self.restarts)
         self.last_restart_at = time.time()
         self.last_restart_at_iso = time.strftime("%Y-%m-%dT%H:%M:%S")
         self.current_clean_streak = 0
