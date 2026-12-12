@@ -54,6 +54,7 @@ from .td_hud_reader import TDHudReader, is_race_hud_alive, resolve_progress_temp
 from .td_race_adapter import run_td_strategy_race
 from .track_recognizer import (
     TrackRecognizer,
+    is_mp_track_banner_lit,
     mp_navigation_blocked,
     load_multiplayer_extra_tracks,
     recognize_mp_track_before_race,
@@ -2578,6 +2579,36 @@ class _MPBlocked(Exception):
     """Interrupt a reader without submitting another Start."""
 
 
+def _loading_grid_colour_only(frame, words, det):
+    """A blue opponent car can overlap the payment ROI. Only allow passive waiting."""
+    if (det.kind != CommonPopupKind.FORBIDDEN_PURCHASE or det.reason != "forbidden_purchase_no_safe_dismiss"
+            or not det.currency_verdict or not is_mp_track_banner_lit(frame)):
+        return False
+    proof = det.currency_verdict.evidence
+    if (not proof.get("right_blue_token_hit") or any(proof.get(key) for key in (
+            "visual_hit", "matched_keywords", "has_currency_symbol", "left_is_cancel", "right_looks_like_price"))):
+        return False
+    footer = False
+    columns = set()
+    for w in words:
+        text = str(w.get("text", "")).upper().replace(" ", "")
+        if re.search(r"购买|消耗|点券|充值|支付|蓝币|花费|补油|礼包|加油|确认|取消|确定|补充|使用|"
+                     r"[￥¥€£$]|BUY|PAY|PURCHASE|SPEND|REFILL|VOUCHER|CONFIRM|CANCEL|TOKEN", text):
+            return False
+        if w.get("confidence", 0) < .8 or len(w.get("box") or ()) != 4:
+            continue
+        x, y, width, height = w["box"]
+        if (960 <= x <= 1100 and 630 <= y <= 685
+                and text.startswith(("正在载入比赛", "LOADINGRACE"))):
+            footer = True
+        if (re.fullmatch(r"[1-5],\d{3}", text) and 40 <= width <= 100 and 14 <= height <= 36
+                and (475 <= y <= 505 or 590 <= y <= 620)):
+            for col in (70, 380, 685, 990):
+                if abs(x-col) < 30:
+                    columns.add(col)
+    return footer and len(columns) >= 3
+
+
 def _interruption(frame, words):
     # A loading caption can remain visible behind a server dialog. Do not
     # enable normal reward/guide actions on this path.
@@ -3456,6 +3487,10 @@ def run_mp_repeatable_loop(
             return None
         kind = det.kind
         if kind == CommonPopupKind.FORBIDDEN_PURCHASE:
+            if stage == "matching" and _loading_grid_colour_only(frame, words, det):
+                event("loading_grid_wait", blue_pixels=det.currency_verdict.evidence["right_blue_token_px"])
+                return None
+            event("purchase_guard", stage=stage, reason=det.reason)
             # A normal matchmaking Cancel caption alone does not invite any
             # input. Leave ordinary result screens to the settlement guards.
             text = "".join(det.observed_text).upper()

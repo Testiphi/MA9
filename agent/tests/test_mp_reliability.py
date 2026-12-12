@@ -33,6 +33,26 @@ def words(*texts):
 
 
 class Reliability(IsolatedMPTest):
+    def test_blue_car_on_loading_grid_only_allows_passive_observation(self):
+        import cv2
+        src = ROOT / "captures/多人游戏_赛道加载_神山垭口_坠落.png"
+        frame = cv2.imdecode(np.frombuffer(src.read_bytes(), np.uint8), 1)
+        frame[536:559,738:798] = (235,111,35)
+        grid = [dict(text="3,997", confidence=.99, box=[x,488,64,24]) for x in (74,380,684)]
+        grid += [dict(text="正在载入比赛……", confidence=.91, box=[1033,657,131,28]),
+                 dict(text="FERRARI", confidence=.99, box=[650,270,120,25]),
+                 dict(text="车手123", confidence=.99, box=[745,540,80,25])]
+        det = mp._interruption(frame, grid)
+        self.assertEqual(det.kind.value, "forbidden_purchase")
+        self.assertIsNone(det.target)
+        self.assertTrue(mp._loading_grid_colour_only(frame, grid, det))
+        self.assertFalse(mp._loading_grid_colour_only(BLANK, grid, det))
+        self.assertFalse(mp._loading_grid_colour_only(frame, grid[1:], det))
+        self.assertFalse(mp._loading_grid_colour_only(frame, grid[:3], det))
+        for cue in ("购买", "是否消耗", "确认", "点券", "取消", "蓝币", "¥6", "PAY"):
+            self.assertFalse(mp._loading_grid_colour_only(
+                frame, grid + [dict(text=cue, confidence=.2)], det))
+
     def test_score_loss_glyph_requires_exact_layout_and_no_other_offer(self):
         frame = BLANK.copy()
         frame[610:680,910:1180] = (20,245,190)
