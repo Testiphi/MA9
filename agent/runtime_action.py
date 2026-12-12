@@ -743,7 +743,7 @@ class GauntletDailyDiagnoseAction(CustomAction):
         mode_raw = str(params.get("mode", GauntletDailyMode.OBSERVE_ONLY.value))
         policy = GauntletDailyPolicy(
             mode=GauntletDailyMode(mode_raw),
-            allow_coin_refresh=bool(params.get("allow_coin_refresh", False)),
+            allow_coin_refresh=params.get("allow_coin_refresh") is True,
             allow_start_race=False,
             allow_submit_qualification=False,
         )
@@ -790,14 +790,14 @@ class GauntletDailyRunAction(CustomAction):
             target_gloves=int(params.get("target_gloves", 22)),
             prefer_revenge=bool(params.get("prefer_revenge", True)),
             prefer_sandbagger=bool(params.get("prefer_sandbagger", True)),
-            allow_coin_refresh=bool(params.get("allow_coin_refresh", False)),
+            allow_coin_refresh=params.get("allow_coin_refresh") is True,
             max_coin_refresh_cost=int(params.get("max_coin_refresh_cost", 200_000)),
             daily_coin_refresh_limit=int(params.get("daily_coin_refresh_limit", 5)),
             control_score_after_3_wins=bool(params.get("control_score_after_3_wins", False)),
-            allow_start_race=bool(params.get("allow_start_race", False)),
-            allow_submit_qualification=bool(params.get("allow_submit_qualification", False)),
-            snipe_submit_now=bool(params.get("snipe_submit_now", False)),
-            submit_improved_defense=bool(params.get("submit_improved_defense", False)),
+            allow_start_race=params.get("allow_start_race") is True,
+            allow_submit_qualification=params.get("allow_submit_qualification") is True,
+            snipe_submit_now=params.get("snipe_submit_now") is True,
+            submit_improved_defense=params.get("submit_improved_defense") is True,
             allow_strategy_statuses=allowed_tuple,
             max_steps=int(params.get("max_steps", 40)),
         )
@@ -829,6 +829,7 @@ class GauntletDailyRunAction(CustomAction):
             defense_setup_hook=hooks["defense_setup_hook"] if hooks else None,
             attack_lineup_hook=hooks["attack_lineup_hook"] if hooks else None,
             race_runner_hook=hooks["race_runner_hook"] if hooks else None,
+            evidence_dir=root / "debug" / "gauntlet-guards",
         )
         report = {
             "event": "ma9_gauntlet_daily_run",

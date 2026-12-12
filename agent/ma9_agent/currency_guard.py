@@ -47,8 +47,7 @@ GAUNTLET_REFRESH_ROIS_720P: dict[str, tuple[int, int, int, int]] = {
     "refresh_btn": (907, 108, 341, 67),
     "refresh_blue_scan": (912, 120, 331, 44),
     "confirm_modal": (432, 403, 413, 164),
-    "confirm_ok": (640, 528, 160, 60),
-    "confirm_close_x": (1089, 223, 40, 40),
+    "confirm_ok": (535, 494, 210, 70),
 }
 
 REFILL_MODAL_ROIS_720P: dict[str, tuple[int, int, int, int]] = {
@@ -562,267 +561,95 @@ def evaluate_refill_modal(
     )
 
 
+_REFRESH_PRICE = re.compile(r"(?<![\d,.])(?:[1-9]\d{0,2}(?:,\d{3})+|[1-9]\d{0,6})(?![\d,.])")
+_REFRESH_FREE = {"免费刷新", "立即免费刷新", "刷新免费", "FREEREFRESH", "REFRESHFREE"}
+
+
+def _gauntlet_refresh_verdict(text, *, frame, roi, modal, allow_coin_refresh, max_coin_cost,
+                               used_coin_refreshes_today, daily_coin_refresh_limit, bgr):
+    """A price is never reconstructed from a marquee, countdown or partial digits."""
+    label = _norm_upper(text)
+    blue, hits = has_blue_token_pixels(frame, roi, bgr=bgr) if frame is not None else (False, 0)
+    evidence = dict(raw_text=label, blue_token_hit=blue, blue_token_px=hits,
+                    allow_coin_refresh=allow_coin_refresh is True, modal=modal)
+
+    def block(status, reason, currency=None, cost=None):
+        # No dismissal coordinate can be inferred from a purchase classification.
+        return CurrencyVerdict(False, status, "stop", reason, currency, cost, evidence=evidence)
+
+    compact = label.replace(" ", "")
+    if blue or re.search(r"TOKEN|BLUE|VOUCHER|蓝币|点券|代币|钻石", compact):
+        return block(SpendDecisionStatus.BLOCKED_BLUE_TOKEN, "blue_token_on_refresh", "blue_token")
+    if _CURRENCY_SYMBOL_RE.search(compact) or re.search("CNY|USD|RMB|元|円", compact):
+        return block(SpendDecisionStatus.BLOCKED_REAL_MONEY, "real_money_on_refresh", "real_money")
+    if compact in _REFRESH_FREE:
+        return CurrencyVerdict(True, SpendDecisionStatus.SAFE_FREE,
+                               "confirm_refresh" if modal else "refresh_free",
+                               "gauntlet_refresh_is_free", "free", 0, evidence=evidence)
+
+    prices = list(_REFRESH_PRICE.finditer(label))
+    if not prices:
+        return block(SpendDecisionStatus.BLOCKED_AMBIGUOUS, "unreadable_refresh_cost")
+    amounts = [int(match.group().replace(",", "")) for match in prices]
+    if min(amounts) < 5000:
+        return block(SpendDecisionStatus.BLOCKED_BLUE_TOKEN, "small_refresh_price",
+                     "blue_token", min(amounts))
+    if len(prices) != 1:
+        return block(SpendDecisionStatus.BLOCKED_AMBIGUOUS, "multiple_refresh_prices")
+    # Check the whole message. Reject unrelated confirmations even when their
+    # backdrop contains a valid refresh button or an ordinary coin balance.
+    normalized = _REFRESH_PRICE.sub("#", label).replace(" ", "")
+    if modal:
+        allowed = re.fullmatch(
+            r"(?:是否|确认|确定)?(?:使用|花费|消耗)?#(?:枚|个)?金币(?:立即)?刷新(?:对手列表|对手)?[?吗]*|"
+            r"(?:确认|确定|是否)?(?:立即)?刷新(?:对手列表|对手)?(?:需要|需|花费|消耗|使用)?#(?:枚|个)?金币[?吗]*|"
+            r"(?:SPEND|USE)?#(?:COINS|CREDITS)(?:TO)?REFRESH(?:OPPONENTS)?\??|"
+            r"REFRESH(?:OPPONENTS)?(?:FOR)?#(?:COINS|CREDITS)\??", normalized)
+    else:
+        allowed = re.fullmatch(
+            r"(?:立即)?刷新(?:对手)?#(?:金币)?|#(?:金币)?(?:立即)?刷新(?:对手)?|"
+            r"REFRESH(?:NOW)?#(?:COINS|CREDITS)?|#(?:COINS|CREDITS)?REFRESH(?:NOW)?", normalized)
+    if not allowed:
+        return block(SpendDecisionStatus.BLOCKED_AMBIGUOUS, "unverified_refresh_label")
+    cost = amounts[0]
+    if allow_coin_refresh is not True:
+        return block(SpendDecisionStatus.BLOCKED_SPEND_KEYWORD, "coin_refresh_disabled_by_policy",
+                     "coins", cost)
+    if (type(used_coin_refreshes_today) is not int or type(daily_coin_refresh_limit) is not int
+            or not 0 <= used_coin_refreshes_today < daily_coin_refresh_limit):
+        return block(SpendDecisionStatus.BLOCKED_DAILY_LIMIT, "coin_refresh_daily_limit_reached",
+                     "coins", cost)
+    if type(max_coin_cost) is not int or cost > max_coin_cost:
+        return block(SpendDecisionStatus.BLOCKED_COST_EXCEEDED, "coin_refresh_cost_exceeds_cap",
+                     "coins", cost)
+    return CurrencyVerdict(True, SpendDecisionStatus.SAFE_COINS,
+                           "confirm_refresh" if modal else "refresh_coins",
+                           "coin_refresh_price_verified", "coins", cost, evidence=evidence)
+
+
 def inspect_gauntlet_refresh_button(
-    button_text: str | None,
-    *,
-    frame: np.ndarray | None = None,
+    button_text: str | None, *, frame: np.ndarray | None = None,
     button_roi: tuple[int, int, int, int] = GAUNTLET_REFRESH_ROIS_720P["refresh_blue_scan"],
-    allow_coin_refresh: bool = False,
-    max_coin_cost: int = 200_000,
-    used_coin_refreshes_today: int = 0,
-    daily_coin_refresh_limit: int = 5,
+    allow_coin_refresh: bool = False, max_coin_cost: int = 200_000,
+    used_coin_refreshes_today: int = 0, daily_coin_refresh_limit: int = 5,
     bgr: bool = True,
 ) -> CurrencyVerdict:
-    """Hard blue-token guard for the Gauntlet opponent-refresh button.
-
-    Rules (mirroring real-world Gauntlet refresh progression):
-      1. Blue-token pixels inside ``button_roi`` -> immediate hard block.
-      2. Explicit currency symbols or blue-token/voucher keywords -> hard block.
-      3. ``FREE`` / ``免费`` (without spend keywords/digits) -> ``SAFE_FREE``.
-      4. Otherwise requires a refresh label (``REFRESH`` / ``刷新``) and parses
-         the numeric cost:
-           - ``0 < cost < 5000`` -> treated as suspected blue-token price and
-             hard-blocked (coin refreshes in Gauntlet start in tens of thousands).
-           - ``cost >= 5000`` -> coin refresh; allowed only if
-             ``allow_coin_refresh=True``, ``cost <= max_coin_cost``, and
-             ``used_coin_refreshes_today < daily_coin_refresh_limit``.
-           - Marquee-truncated ``0000+`` -> treated as ``>= 100000`` coin cost
-             only when no blue-token pixels or keywords were seen.
-      5. Any unreadable or non-refresh label -> fail-closed ``BLOCKED_AMBIGUOUS``.
-    """
-    raw_u = _norm_upper(button_text)
-    blue_hit = False
-    blue_px = 0
-    if frame is not None:
-        blue_hit, blue_px = has_blue_token_pixels(frame, button_roi, bgr=bgr)
-
-    evidence: dict[str, Any] = {
-        "raw_text": raw_u,
-        "blue_token_hit": blue_hit,
-        "blue_token_px": blue_px,
-        "allow_coin_refresh": bool(allow_coin_refresh),
-        "used_coin_refreshes_today": int(used_coin_refreshes_today),
-        "daily_coin_refresh_limit": int(daily_coin_refresh_limit),
-    }
-
-    if blue_hit:
-        return CurrencyVerdict(
-            allowed=False,
-            status=SpendDecisionStatus.BLOCKED_BLUE_TOKEN,
-            action="block_refresh",
-            reason="blue_token_pixels_detected_on_refresh_button",
-            detected_currency="blue_token",
-            evidence=evidence,
-        )
-
-    if _CURRENCY_SYMBOL_RE.search(raw_u):
-        return CurrencyVerdict(
-            allowed=False,
-            status=SpendDecisionStatus.BLOCKED_REAL_MONEY,
-            action="block_refresh",
-            reason="currency_symbol_on_refresh_button",
-            detected_currency="real_money",
-            evidence=evidence,
-        )
-
-    if any(tok in raw_u for tok in ("TOKEN", "BLUE", "VOUCHER", "蓝币", "点券", "代币")):
-        return CurrencyVerdict(
-            allowed=False,
-            status=SpendDecisionStatus.BLOCKED_BLUE_TOKEN,
-            action="block_refresh",
-            reason="blue_token_keyword_on_refresh_button",
-            detected_currency="blue_token",
-            evidence=evidence,
-        )
-
-    if ("FREE" in raw_u or "免费" in raw_u) and not re.search(r"\d", raw_u):
-        return CurrencyVerdict(
-            allowed=True,
-            status=SpendDecisionStatus.SAFE_FREE,
-            action="refresh_free",
-            reason="gauntlet_refresh_is_free",
-            detected_currency="free",
-            detected_cost=0,
-            evidence=evidence,
-        )
-
-    is_refresh_label = any(tok in raw_u for tok in ("REFRESH", "EFRESH", "RESH", "刷新"))
-    if not is_refresh_label:
-        return CurrencyVerdict(
-            allowed=False,
-            status=SpendDecisionStatus.BLOCKED_AMBIGUOUS,
-            action="block_refresh",
-            reason="not_a_refresh_button_label",
-            evidence=evidence,
-        )
-
-    # Strip label words before normalizing OCR digit confusions (O/Q/D -> 0, I/L -> 1)
-    stripped = re.sub(r"[A-Z]*EFRESH|RESH|NOW|NOV|立即|刷新", " ", raw_u)
-    normalized = stripped.replace(",", "").replace(".", "")
-    normalized = re.sub(r"[OQD]", "0", normalized)
-    normalized = re.sub(r"[IL]", "1", normalized)
-    normalized = re.sub(r"(\d)\s+(\d)", r"\1\2", normalized)
-
-    runs = re.findall(r"\d{1,7}", normalized)
-    max_cost = 0
-    has_marquee_zeros = False
-    for run in runs:
-        if re.fullmatch(r"0{4,}", run):
-            has_marquee_zeros = True
-        val = int(run)
-        if val > max_cost:
-            max_cost = val
-
-    evidence["parsed_runs"] = runs
-    evidence["parsed_cost"] = max_cost
-    evidence["has_marquee_zeros"] = has_marquee_zeros
-
-    if 0 < max_cost < 5000:
-        return CurrencyVerdict(
-            allowed=False,
-            status=SpendDecisionStatus.BLOCKED_BLUE_TOKEN,
-            action="block_refresh",
-            reason=f"small_refresh_cost_{max_cost}_suspected_blue_token",
-            detected_currency="blue_token",
-            detected_cost=max_cost,
-            evidence=evidence,
-        )
-
-    if max_cost >= 5000 or (has_marquee_zeros and max_cost == 0):
-        effective_cost = max_cost if max_cost >= 5000 else 100_000
-        if not allow_coin_refresh:
-            return CurrencyVerdict(
-                allowed=False,
-                status=SpendDecisionStatus.BLOCKED_SPEND_KEYWORD,
-                action="block_refresh",
-                reason="coin_refresh_disabled_by_policy",
-                detected_currency="coins",
-                detected_cost=effective_cost,
-                evidence=evidence,
-            )
-        if used_coin_refreshes_today >= daily_coin_refresh_limit:
-            return CurrencyVerdict(
-                allowed=False,
-                status=SpendDecisionStatus.BLOCKED_DAILY_LIMIT,
-                action="block_refresh",
-                reason=f"coin_refresh_daily_limit_reached_{used_coin_refreshes_today}/{daily_coin_refresh_limit}",
-                detected_currency="coins",
-                detected_cost=effective_cost,
-                evidence=evidence,
-            )
-        if effective_cost > max_coin_cost:
-            return CurrencyVerdict(
-                allowed=False,
-                status=SpendDecisionStatus.BLOCKED_COST_EXCEEDED,
-                action="block_refresh",
-                reason=f"coin_refresh_cost_{effective_cost}_exceeds_cap_{max_coin_cost}",
-                detected_currency="coins",
-                detected_cost=effective_cost,
-                evidence=evidence,
-            )
-        return CurrencyVerdict(
-            allowed=True,
-            status=SpendDecisionStatus.SAFE_COINS,
-            action="refresh_coins",
-            reason=f"coin_refresh_approved_{effective_cost}",
-            detected_currency="coins",
-            detected_cost=effective_cost,
-            evidence=evidence,
-        )
-
-    return CurrencyVerdict(
-        allowed=False,
-        status=SpendDecisionStatus.BLOCKED_AMBIGUOUS,
-        action="block_refresh",
-        reason="unreadable_refresh_cost",
-        evidence=evidence,
-    )
+    """Classify only. The runtime must independently verify currency, geometry and balance."""
+    return _gauntlet_refresh_verdict(
+        button_text, frame=frame, roi=button_roi, modal=False, allow_coin_refresh=allow_coin_refresh,
+        max_coin_cost=max_coin_cost, used_coin_refreshes_today=used_coin_refreshes_today,
+        daily_coin_refresh_limit=daily_coin_refresh_limit, bgr=bgr)
 
 
 def inspect_gauntlet_refresh_confirm_modal(
-    modal_text: str | None,
-    *,
-    frame: np.ndarray | None = None,
+    modal_text: str | None, *, frame: np.ndarray | None = None,
     modal_roi: tuple[int, int, int, int] = GAUNTLET_REFRESH_ROIS_720P["confirm_modal"],
-    allow_coin_refresh: bool = False,
+    allow_coin_refresh: bool = False, max_coin_cost: int = 200_000,
+    used_coin_refreshes_today: int = 0, daily_coin_refresh_limit: int = 5,
     bgr: bool = True,
 ) -> CurrencyVerdict:
-    """Secondary blue-token guard on the Gauntlet refresh confirmation popup."""
-    u = _norm_upper(modal_text)
-    blue_hit = False
-    blue_px = 0
-    if frame is not None:
-        blue_hit, blue_px = has_blue_token_pixels(frame, modal_roi, bgr=bgr)
-
-    evidence = {
-        "modal_text": u,
-        "blue_token_hit": blue_hit,
-        "blue_token_px": blue_px,
-        "allow_coin_refresh": bool(allow_coin_refresh),
-    }
-
-    if blue_hit or any(k in u for k in ("TOKEN", "BLUE", "VOUCHER", "蓝币", "点券", "代币")):
-        return CurrencyVerdict(
-            allowed=False,
-            status=SpendDecisionStatus.BLOCKED_BLUE_TOKEN,
-            action="cancel_refresh_confirm",
-            reason="blue_token_detected_in_refresh_confirm_modal",
-            detected_currency="blue_token",
-            safe_dismiss_target=(1089, 223),
-            evidence=evidence,
-        )
-
-    if _CURRENCY_SYMBOL_RE.search(u):
-        return CurrencyVerdict(
-            allowed=False,
-            status=SpendDecisionStatus.BLOCKED_REAL_MONEY,
-            action="cancel_refresh_confirm",
-            reason="real_money_symbol_in_refresh_confirm_modal",
-            detected_currency="real_money",
-            safe_dismiss_target=(1089, 223),
-            evidence=evidence,
-        )
-
-    if ("FREE" in u or "免费" in u) and not re.search(r"\d", u):
-        return CurrencyVerdict(
-            allowed=True,
-            status=SpendDecisionStatus.SAFE_FREE,
-            action="confirm_refresh",
-            reason="refresh_confirm_free",
-            detected_currency="free",
-            detected_cost=0,
-            evidence=evidence,
-        )
-
-    if not allow_coin_refresh:
-        return CurrencyVerdict(
-            allowed=False,
-            status=SpendDecisionStatus.BLOCKED_SPEND_KEYWORD,
-            action="cancel_refresh_confirm",
-            reason="coin_refresh_confirm_disabled_by_policy",
-            safe_dismiss_target=(1089, 223),
-            evidence=evidence,
-        )
-
-    nums = [int(n) for n in re.findall(r"\d{1,7}", u.replace(",", ""))]
-    if nums and max(nums) < 5000:
-        return CurrencyVerdict(
-            allowed=False,
-            status=SpendDecisionStatus.BLOCKED_BLUE_TOKEN,
-            action="cancel_refresh_confirm",
-            reason=f"small_confirm_cost_{max(nums)}_suspected_blue_token",
-            detected_currency="blue_token",
-            detected_cost=max(nums),
-            safe_dismiss_target=(1089, 223),
-            evidence=evidence,
-        )
-
-    return CurrencyVerdict(
-        allowed=True,
-        status=SpendDecisionStatus.SAFE_COINS,
-        action="confirm_refresh",
-        reason="refresh_confirm_coins_safe",
-        detected_currency="coins",
-        detected_cost=max(nums) if nums else None,
-        evidence=evidence,
-    )
+    """Only an explicit matching refresh offer can proceed to a second read."""
+    return _gauntlet_refresh_verdict(
+        modal_text, frame=frame, roi=modal_roi, modal=True, allow_coin_refresh=allow_coin_refresh,
+        max_coin_cost=max_coin_cost, used_coin_refreshes_today=used_coin_refreshes_today,
+        daily_coin_refresh_limit=daily_coin_refresh_limit, bgr=bgr)

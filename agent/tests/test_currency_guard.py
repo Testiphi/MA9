@@ -247,13 +247,30 @@ class GauntletRefreshGuardTest(unittest.TestCase):
         v = inspect_gauntlet_refresh_confirm_modal("确认刷新对手", frame=img, allow_coin_refresh=True)
         self.assertFalse(v.allowed)
         self.assertEqual(v.status, SpendDecisionStatus.BLOCKED_BLUE_TOKEN)
-        self.assertEqual(v.action, "cancel_refresh_confirm")
+        self.assertEqual(v.action, "stop")
+        self.assertIsNone(v.safe_dismiss_target)
 
         v_ok = inspect_gauntlet_refresh_confirm_modal(
             "消耗 50,000 金币刷新对手", frame=_blank_bgr(), allow_coin_refresh=True
         )
         self.assertTrue(v_ok.allowed)
         self.assertEqual(v_ok.status, SpendDecisionStatus.SAFE_COINS)
+
+    def test_no_guessed_prices_or_implicit_confirmations(self):
+        for msg in ("", "免费", "刷新 0000+", "刷新 2,5000", "刷新 5 0000", "刷新 50 25000",
+                    "刷新 25000 元", "刷新 50,000 20", "购买金币刷新 25,000", "免费刷新广告"):
+            with self.subTest(label=msg):
+                self.assertFalse(inspect_gauntlet_refresh_button(msg, allow_coin_refresh=True).allowed)
+        for msg in ("", "确认刷新", "50,000", "确认消费", "确定购买", "花费金币刷新对手",
+                    "使用 50,000 刷新对手", "消耗 50,000 金币购买门票", "消耗 50,000 金币刷新对手 50",
+                    "花费250,000金币刷新对手", "刷新对手 1.0000 金币", "免费刷新 50", "刷新对手 0 金币"):
+            with self.subTest(modal=msg):
+                v = inspect_gauntlet_refresh_confirm_modal(msg, allow_coin_refresh=True)
+                self.assertFalse(v.allowed)
+                self.assertIsNone(v.safe_dismiss_target)
+        for invalid in (False, "true", 1, None):
+            self.assertFalse(inspect_gauntlet_refresh_confirm_modal(
+                "消耗 50,000 金币刷新对手", allow_coin_refresh=invalid).allowed)
 
     def test_settlement_button_blacklist(self) -> None:
         self.assertTrue(is_safe_settlement_button("继续"))

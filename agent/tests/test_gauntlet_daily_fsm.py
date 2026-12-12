@@ -16,8 +16,6 @@ sys.path.insert(0, str(ROOT / "agent"))
 from ma9_agent.currency_guard import GAUNTLET_REFRESH_ROIS_720P, SpendDecisionStatus
 from ma9_agent.gauntlet_daily_fsm import (
     GAUNTLET_COORDS_720P,
-    GAUNTLET_OPP_CHALLENGE_BTNS_720P,
-    GAUNTLET_OPP_INFO_PTS_720P,
     GauntletActionKind,
     GauntletDailyMode,
     GauntletDailyPolicy,
@@ -274,10 +272,10 @@ class GauntletDailyStateMachineFlowsTest(unittest.TestCase):
         )
         fsm.memory.claimed_chest_tiers.update({1, 5})
         dec = fsm.decide(obs, frame=frame)
-        # Must NOT refresh; must mark sticky block and challenge weakest opponent (index 1)
         self.assertTrue(fsm.memory.blue_token_refresh_blocked)
-        self.assertEqual(dec.action, GauntletActionKind.CHALLENGE_OPPONENT)
-        self.assertEqual(dec.target, GAUNTLET_OPP_CHALLENGE_BTNS_720P[1])
+        self.assertEqual(dec.action, GauntletActionKind.STOP_SAFETY_BLOCKED)
+        self.assertTrue(dec.terminal)
+        self.assertIsNone(dec.target)
 
     def test_qualifier_hold_never_submits_early(self) -> None:
         obs_qr = observe_gauntlet_screen([_word("资格赛结果"), _word("完成资格赛")])
@@ -305,11 +303,11 @@ class GauntletDailyStateMachineFlowsTest(unittest.TestCase):
             self.assertEqual(dec.metadata["control_score_idle"], race_no >= 3)
         self.assertEqual(fsm.memory.bo5_wins_observed, 3)
 
-    def test_runtime_loop_revenge_and_secondary_blue_token_refresh_cancel(self) -> None:
+    def test_runtime_loop_dry_run_stops_before_revenge(self) -> None:
         ctrl = _FakeController()
         ctx = SimpleNamespace(tasker=SimpleNamespace(controller=ctrl, stopping=False))
 
-        # Scenario 1: Ranked Lobby -> Open Revenge Log -> Trigger Revenge -> Stop on dry-run Attack Squad
+        # A revenge action may charge a ticket before the race starts.
         seq_words = [
             [_word("对决"), _word("赛区 V"), _word("3/5"), _word("防御"), _word("挑战")],
             [_word("对战记录"), _word("复仇", (940, 320, 120, 40))],
@@ -332,68 +330,8 @@ class GauntletDailyStateMachineFlowsTest(unittest.TestCase):
         self.assertEqual(summary.status, "stop_dry_run_ready")
         self.assertEqual(summary.selected_zone, "五区")
         self.assertEqual(ctrl.clicks[0], GAUNTLET_COORDS_720P["lobby_log_btn"])
-        self.assertEqual(ctrl.clicks[1], (1000, 340))  # center of 复仇 box
-
-        # Scenario 2: Refresh confirm modal shows blue token -> clicks close X (not OK) and sets sticky block
-        ctrl2 = _FakeController()
-        ctx2 = SimpleNamespace(tasker=SimpleNamespace(controller=ctrl2, stopping=False))
-        confirm_blue_frame = _blank_bgr()
-        mx, my, _, _ = GAUNTLET_REFRESH_ROIS_720P["confirm_modal"]
-        confirm_blue_frame[my + 30 : my + 70, mx + 80 : mx + 120] = (230, 125, 20)
-
-        frames_s2 = [
-            _blank_bgr(),          # opp page -> inspect 0
-            _blank_bgr(),          # opp 0 info
-            _blank_bgr(),          # opp page -> inspect 1
-            _blank_bgr(),          # opp 1 info
-            _blank_bgr(),          # opp page -> inspect 2
-            _blank_bgr(),          # opp 2 info
-            _blank_bgr(),          # opp page -> approve coin refresh (text says 25000, no blue on btn)
-            confirm_blue_frame,    # secondary confirm modal reveals blue-token icon!
-            _blank_bgr(),          # opp page again -> sticky block -> challenge weakest (0)
-            _blank_bgr(),          # attack squad -> stop dry run
-        ]
-        words_s2 = [
-            [_word("挑战"), _word("4/5"), _word("0/22"), _word("刷新 25000", GAUNTLET_REFRESH_ROIS_720P["refresh_btn"])],
-            [_word("对手信息"), _word("4200 4100 4000 3900 3800")],
-            [_word("挑战"), _word("4/5"), _word("0/22"), _word("刷新 25000", GAUNTLET_REFRESH_ROIS_720P["refresh_btn"])],
-            [_word("对手信息"), _word("4500 4400 4300 4200 4100")],
-            [_word("挑战"), _word("4/5"), _word("0/22"), _word("刷新 25000", GAUNTLET_REFRESH_ROIS_720P["refresh_btn"])],
-            [_word("对手信息"), _word("4900 4800 4700 4600 4500")],
-            [_word("挑战"), _word("4/5"), _word("0/22"), _word("刷新 25000", GAUNTLET_REFRESH_ROIS_720P["refresh_btn"])],
-            [_word("确认刷新", GAUNTLET_REFRESH_ROIS_720P["confirm_modal"])],
-            [_word("挑战"), _word("4/5"), _word("0/22"), _word("刷新 25000", GAUNTLET_REFRESH_ROIS_720P["refresh_btn"])],
-            [_word("挑战"), _word("自动选车"), _word("开始")],
-        ]
-        pos = {"f": 0, "w": 0}
-
-        def cap_s2(_c):
-            f = frames_s2[min(pos["f"], len(frames_s2) - 1)]
-            pos["f"] += 1
-            return f
-
-        def ocr_s2(_c, _f, _roi):
-            w = words_s2[min(pos["w"], len(words_s2) - 1)]
-            pos["w"] += 1
-            return w
-
-        s2 = run_gauntlet_daily_loop(
-            ctx2,
-            GauntletDailyPolicy(
-                mode=GauntletDailyMode.SANDBAG_DAILY,
-                prefer_revenge=False,
-                allow_coin_refresh=True,
-                allow_start_race=False,
-                max_steps=15,
-            ),
-            capture_fn=cap_s2,
-            ocr_fn=ocr_s2,
-            sleep=lambda _s: None,
-        )
-        self.assertTrue(s2.blue_token_refresh_blocked)
-        self.assertIn(GAUNTLET_COORDS_720P["opp_refresh_confirm_close"], ctrl2.clicks)
-        self.assertNotIn(GAUNTLET_COORDS_720P["opp_refresh_confirm_ok"], ctrl2.clicks)
-        self.assertIn(GAUNTLET_OPP_INFO_PTS_720P[0], ctrl2.clicks)
+        self.assertEqual(len(ctrl.clicks), 1)
+        self.assertEqual(summary.stop_reason, "revenge_blocked_by_policy")
 
 
 if __name__ == "__main__":

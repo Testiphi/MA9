@@ -26,6 +26,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
+from pathlib import Path
 import re
 import time
 import unicodedata
@@ -34,23 +35,23 @@ from typing import Any, Callable, Iterable, Mapping
 import numpy as np
 
 from .common_popups import (
-    CommonPopupKind,
     PopupActionKind,
+    PopupCategory,
     PopupDetection,
     classify_common_popup,
-    dismiss_common_popups,
 )
 from .currency_guard import (
     CurrencyVerdict,
     GAUNTLET_REFRESH_ROIS_720P,
     SpendDecisionStatus,
     inspect_gauntlet_refresh_button,
-    inspect_gauntlet_refresh_confirm_modal,
 )
 from .duel_attack_session import decide_attack_action
 from .duel_home_zone import observe_home_zone
 from .mea_map_layout import extract_attack_snapshot, parse_ma9_gauntlet_screen
-from .mp_control import cancellable_sleep, stopping
+from .gauntlet_controls import claim_chest, close_verified_modal, refresh_opponents
+from .gauntlet_guard import DailyGuard, Halt, merged as screen_text, reject_risk
+from .mp_control import stopping
 from .race_strategy_schema import DEFAULT_ALLOWED_LIVE_STATUSES, RaceStrategyCatalog
 from .selection_runtime import frame_of, ocr_roi
 
@@ -83,9 +84,6 @@ GAUNTLET_COORDS_720P: dict[str, tuple[int, int]] = {
     "bo5_return_lobby_btn": (210, 655),
     "attack_result_continue_btn": (1040, 675),
     "opp_refresh_btn": (1080, 142),
-    "opp_refresh_confirm_ok": (640, 528),
-    "opp_refresh_confirm_close": (1089, 223),
-    "opp_info_close": (1168, 149),
 }
 
 GAUNTLET_OPP_INFO_PTS_720P: tuple[tuple[int, int], ...] = (
@@ -205,6 +203,10 @@ class GauntletDailyPolicy:
     allow_strategy_statuses: tuple[str, ...] = DEFAULT_ALLOWED_LIVE_STATUSES
     max_unknown_ticks: int = 4
     max_steps: int = 40
+
+    def __post_init__(self):
+        # A string mode must not silently bypass the identity-based dry-run gate.
+        object.__setattr__(self, "mode", GauntletDailyMode(self.mode))
 
 
 @dataclass(frozen=True, slots=True)
@@ -587,6 +589,7 @@ def observe_gauntlet_screen(
         bgr=bgr,
         min_confidence=min_confidence,
         allow_generic_close_x=not is_opp_info_modal,
+        inspect_loading_overlay=True,
         allow_settlement=False,
         allow_free_refill=allow_free_refill,
         allow_watch_ad=False,
@@ -1020,7 +1023,8 @@ class GauntletDailyStateMachine:
         if obs.screen is GauntletScreenState.POPUP_INTERRUPT and obs.popup is not None:
             self.memory.unknown_screen_streak = 0
             pop = obs.popup
-            if pop.action is PopupActionKind.ABORT_SAFE:
+            if (pop.action is PopupActionKind.ABORT_SAFE
+                    or pop.category in (PopupCategory.CURRENCY_SAFETY, PopupCategory.INTERRUPTION)):
                 return GauntletStepDecision(
                     action=GauntletActionKind.STOP_SAFETY_BLOCKED,
                     reason=f"popup_abort_safe:{pop.reason}",
@@ -1029,7 +1033,7 @@ class GauntletDailyStateMachine:
                     currency_verdict=pop.currency_verdict,
                     metadata={"popup": pop.to_dict()},
                 )
-            if pop.action is PopupActionKind.HANDOFF_CALLER:
+            if pop.action is PopupActionKind.HANDOFF_CALLER or pop.category is PopupCategory.SYSTEM_CRITICAL:
                 return GauntletStepDecision(
                     action=GauntletActionKind.STOP_HANDOFF_CRITICAL,
                     reason=f"popup_handoff:{pop.kind.value}",
@@ -1037,6 +1041,10 @@ class GauntletDailyStateMachine:
                     terminal=True,
                     metadata={"popup": pop.to_dict()},
                 )
+            if self.policy.mode is GauntletDailyMode.OBSERVE_ONLY:
+                return GauntletStepDecision(
+                    action=GauntletActionKind.STOP_DRY_RUN_READY, reason="observe_only:popup",
+                    screen=obs.screen, terminal=True, metadata={"popup": pop.to_dict()})
             return GauntletStepDecision(
                 action=GauntletActionKind.DISMISS_POPUP,
                 reason=f"dismiss_popup:{pop.kind.value}",
@@ -1105,6 +1113,9 @@ class GauntletDailyStateMachine:
 
         # 6. Zero-progress failed qualification -> restart
         if obs.screen is GauntletScreenState.QUALIFICATION_FAILED_ZERO:
+            if self.policy.allow_start_race is not True:
+                return GauntletStepDecision(GauntletActionKind.STOP_DRY_RUN_READY,
+                                            "restart_blocked_by_policy", obs.screen, terminal=True)
             return GauntletStepDecision(
                 action=GauntletActionKind.RESTART_ZERO_QUALIFICATION,
                 reason="restart_zero_progress_qualification",
@@ -1113,6 +1124,9 @@ class GauntletDailyStateMachine:
             )
 
         if obs.screen is GauntletScreenState.QUALIFICATION_RESTART_CONFIRM:
+            if self.policy.allow_start_race is not True:
+                return GauntletStepDecision(GauntletActionKind.STOP_DRY_RUN_READY,
+                                            "restart_blocked_by_policy", obs.screen, terminal=True)
             return GauntletStepDecision(
                 action=GauntletActionKind.CONFIRM_RESTART_QUALIFICATION,
                 reason="confirm_restart_qualification_dialog",
@@ -1244,6 +1258,9 @@ class GauntletDailyStateMachine:
         # 11. Revenge Battle Log
         if obs.screen is GauntletScreenState.REVENGE_LOG:
             if obs.revenge_target is not None:
+                if self.policy.allow_start_race is not True:
+                    return GauntletStepDecision(GauntletActionKind.STOP_DRY_RUN_READY,
+                                                "revenge_blocked_by_policy", obs.screen, terminal=True)
                 self.memory.reset_bo5_progress()
                 return GauntletStepDecision(
                     action=GauntletActionKind.TRIGGER_REVENGE,
@@ -1260,11 +1277,12 @@ class GauntletDailyStateMachine:
 
         # 12. Opponent Info Modal -> record profile and close
         if obs.screen is GauntletScreenState.OPPONENT_INFO_MODAL:
-            idx = self.memory.pending_opponent_inspect_idx if self.memory.pending_opponent_inspect_idx is not None else 0
+            idx = self.memory.pending_opponent_inspect_idx
+            if idx is None or not obs.opponent_profile or len(obs.opponent_profile.ranks) != 5:
+                return GauntletStepDecision(GauntletActionKind.STOP_SAFETY_BLOCKED,
+                                            "opponent_profile_unverified", obs.screen, terminal=True)
             reward = DEFAULT_OPPONENT_GLOVE_REWARDS[idx] if 0 <= idx < 3 else 2
-            prof = obs.opponent_profile or OpponentProfile(
-                index=idx, ranks=(), total_rank=0, avg_rank=0.0, is_sandbagger=False, glove_reward=reward
-            )
+            prof = obs.opponent_profile
             recorded = OpponentProfile(
                 index=idx,
                 ranks=prof.ranks,
@@ -1280,12 +1298,14 @@ class GauntletDailyStateMachine:
                 action=GauntletActionKind.CLOSE_OPPONENT_INFO,
                 reason=f"recorded_opponent_{idx}_sum_{recorded.total_rank}_sb_{recorded.is_sandbagger}",
                 screen=obs.screen,
-                target=GAUNTLET_COORDS_720P["opp_info_close"],
                 metadata={"opponent": recorded.to_dict()},
             )
 
         # 13. Challenge 3-Opponents selection page
         if obs.screen is GauntletScreenState.CHALLENGE_OPPONENTS:
+            if self.memory.pending_opponent_inspect_idx is not None:
+                return GauntletStepDecision(GauntletActionKind.STOP_SAFETY_BLOCKED,
+                                            "opponent_inspection_not_opened", obs.screen, terminal=True)
             claimable = compute_claimable_chest_tiers(obs.gloves_cur, self.memory.claimed_chest_tiers)
             if claimable:
                 tier = claimable[0]
@@ -1338,10 +1358,13 @@ class GauntletDailyStateMachine:
                 )
                 if verdict.status is SpendDecisionStatus.BLOCKED_BLUE_TOKEN:
                     self.memory.blue_token_refresh_blocked = True
-                elif verdict.allowed:
-                    if verdict.status is SpendDecisionStatus.SAFE_COINS:
-                        self.memory.coin_refreshes_used_today += 1
-                    self.memory.reset_opponent_scan()
+                if verdict.status in (SpendDecisionStatus.BLOCKED_BLUE_TOKEN,
+                                      SpendDecisionStatus.BLOCKED_REAL_MONEY,
+                                      SpendDecisionStatus.BLOCKED_AMBIGUOUS):
+                    return GauntletStepDecision(GauntletActionKind.STOP_SAFETY_BLOCKED,
+                                                verdict.reason, obs.screen, terminal=True,
+                                                currency_verdict=verdict)
+                if verdict.allowed:
                     return GauntletStepDecision(
                         action=GauntletActionKind.REFRESH_OPPONENTS,
                         reason=f"refresh_opponents_approved:{verdict.reason}",
@@ -1350,6 +1373,13 @@ class GauntletDailyStateMachine:
                         currency_verdict=verdict,
                     )
 
+            # The orange opponent button itself costs one ticket.
+            if self.policy.allow_start_race is not True:
+                return GauntletStepDecision(GauntletActionKind.STOP_DRY_RUN_READY,
+                                            "opponent_challenge_blocked_by_policy", obs.screen, terminal=True)
+            if obs.tickets_cur is None or self.memory.blue_token_refresh_blocked:
+                return GauntletStepDecision(GauntletActionKind.STOP_SAFETY_BLOCKED,
+                                            "opponent_or_tickets_unverified", obs.screen, terminal=True)
             best = choose_best_opponent(opps, prefer_sandbagger=self.policy.prefer_sandbagger)
             assert best is not None
             self.memory.reset_bo5_progress()
@@ -1484,16 +1514,6 @@ class GauntletDailyStateMachine:
 # Bounded injectable runtime loop
 # ---------------------------------------------------------------------------
 
-def _wait_job(job: Any) -> bool:
-    if job is None:
-        return True
-    wait_fn = getattr(job, "wait", None)
-    if callable(wait_fn):
-        res = wait_fn()
-        return bool(getattr(res, "succeeded", True))
-    return bool(getattr(job, "succeeded", True))
-
-
 @dataclass
 class GauntletDailyRunSummary:
     """Execution summary returned by ``run_gauntlet_daily_loop``."""
@@ -1508,6 +1528,10 @@ class GauntletDailyRunSummary:
     coin_refreshes_used: int
     blue_token_refresh_blocked: bool
     history: list[dict[str, Any]] = field(default_factory=list)
+    blue_tokens_baseline: int | None = None
+    blue_tokens_latest: int | None = None
+    blue_token_readings: int = 0
+    guard: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -1520,6 +1544,10 @@ class GauntletDailyRunSummary:
             "claimed_chest_tiers": list(self.claimed_chest_tiers),
             "coin_refreshes_used": self.coin_refreshes_used,
             "blue_token_refresh_blocked": self.blue_token_refresh_blocked,
+            "blue_tokens_baseline": self.blue_tokens_baseline,
+            "blue_tokens_latest": self.blue_tokens_latest,
+            "blue_token_readings": self.blue_token_readings,
+            "guard": self.guard,
             "history": list(self.history),
         }
 
@@ -1536,170 +1564,109 @@ def run_gauntlet_daily_loop(
     defense_setup_hook: Callable[[Any, GauntletObservation], bool] | None = None,
     attack_lineup_hook: Callable[[Any, GauntletObservation, GauntletStepDecision], bool] | None = None,
     race_runner_hook: Callable[[Any, GauntletStepDecision], bool] | None = None,
+    evidence_dir: Path | None = Path("debug/gauntlet-guards"),
 ) -> GauntletDailyRunSummary:
-    """Execute the bounded Gauntlet daily loop with injectable hooks & hard spend guards."""
+    """Bounded Gauntlet run. Each input and each receipt belongs to this session."""
     active_policy = policy or GauntletDailyPolicy()
     fsm = GauntletDailyStateMachine(active_policy, strategy_catalog=strategy_catalog)
+    io = DailyGuard(context, capture_fn, ocr_fn, sleep, evidence_dir)
     history: list[dict[str, Any]] = []
     last_screen = GauntletScreenState.UNKNOWN.value
-    stop_status = "max_steps"
-    stop_reason = "max_steps_reached"
+    stop_status, stop_reason = "max_steps", "max_steps_reached"
+    guard = None
 
-    for step_idx in range(1, max(1, int(active_policy.max_steps)) + 1):
-        if getattr(context.tasker, "stopping", False):
-            stop_status = "stopped"
-            stop_reason = "tasker_stopping"
-            break
+    def classify(sample):
+        io.check()
+        obs = observe_gauntlet_screen(sample.words, frame=sample.frame,
+                                      strategy_data=strategy_data, bgr=True)
+        io.check()
+        return obs
 
-        frame = capture_fn(context)
-        words = ocr_fn(context, frame, (0, 0, 1280, 720))
-        obs = observe_gauntlet_screen(
-            words,
-            frame=frame,
-            strategy_data=strategy_data,
-            bgr=True,
-        )
-        last_screen = obs.screen.value
-        decision = fsm.decide(obs, frame=frame, bgr=True)
-        history.append({"step": step_idx, "screen": obs.screen.value, **decision.to_dict()})
+    def execute(sample, obs, decision):
+        action = decision.action
+        io.stage = action.value
+        io.check()
+        if action in (GauntletActionKind.DISMISS_POPUP, GauntletActionKind.CLOSE_OPPONENT_INFO):
+            return close_verified_modal(io, sample, obs, classify)
+        if action is GauntletActionKind.REREAD_BOUNDED:
+            io.wait(.5)
+        elif action in (GauntletActionKind.SETUP_DEFENSE_LINEUP,
+                        GauntletActionKind.PLAN_AND_SELECT_ATTACK_LINEUP):
+            attack = action is GauntletActionKind.PLAN_AND_SELECT_ATTACK_LINEUP
+            hook = attack_lineup_hook if attack else defense_setup_hook
+            name = "attack_lineup" if attack else "defense_setup"
+            if not callable(hook):
+                raise Halt(name + "_hook_not_bound", "stop_hook_required")
+            io.check()
+            assigned = hook(context, obs, decision) if attack else hook(context, obs)
+            io.check()
+            if assigned is not True:
+                raise Halt(name + "_hook_failed", "stop_hook_failed")
+            io.wait(.8)
+        elif action is GauntletActionKind.REFRESH_OPPONENTS:
+            refresh_opponents(io, sample, obs, decision, active_policy, fsm.memory, classify)
+            history[-1]["receipt"] = "refresh_verified"
+        elif action is GauntletActionKind.CLAIM_DAILY_CHEST:
+            history[-1]["receipt"] = claim_chest(io, sample, obs, decision, fsm.memory, classify)
+        elif action in (GauntletActionKind.START_QUALIFICATION_RACES,
+                        GauntletActionKind.START_ATTACK_RACE,
+                        GauntletActionKind.ADVANCE_BO5_NEXT_RACE):
+            if active_policy.allow_start_race is not True:
+                raise Halt("race_start_blocked_by_policy", "stop_dry_run_ready")
+            if not callable(race_runner_hook):
+                raise Halt("race_runner_hook_not_bound", "stop_hook_required")
+            io.tap(decision.target, "race_click_failed:" + action.value)
+            io.wait(1.0)
+            finished = race_runner_hook(context, decision)
+            io.check()
+            if finished is not True:
+                raise Halt("race_finish_unverified", "stop_hook_failed")
+        else:
+            io.tap(decision.target, "click_failed:" + action.value)
+            io.wait(.8)
+        return None
 
-        if decision.terminal:
-            if decision.action in (
-                GauntletActionKind.STOP_DAILY_DONE,
-                GauntletActionKind.STOP_NO_TICKETS,
-                GauntletActionKind.STOP_HOLD_QUALIFIED,
-                GauntletActionKind.STOP_DRY_RUN_READY,
-            ):
-                stop_status = decision.action.value
-            else:
-                stop_status = decision.action.value
-            stop_reason = decision.reason
-            break
-
-        if decision.action is GauntletActionKind.DISMISS_POPUP:
-            out = dismiss_common_popups(
-                context,
-                max_rounds=1,
-                capture_fn=capture_fn,
-                ocr_fn=ocr_fn,
-                sleep=sleep,
-            )
-            if out.aborted or out.handoff_kind is not None:
-                stop_status = "stop_safety_blocked" if out.aborted else "stop_handoff_critical"
-                stop_reason = out.stop_reason
+    # The verified post-close frame can feed the next decision without a
+    # speculative extra capture. No other transaction passes on an old frame.
+    pending = None
+    try:
+        for step_idx in range(1, max(1, int(active_policy.max_steps)) + 1):
+            io.check()
+            sample = pending if pending is not None else io.read("observe")
+            pending = None
+            obs = classify(sample)
+            last_screen = obs.screen.value
+            decision = fsm.decide(obs, frame=sample.frame, bgr=True)
+            io.check()
+            history.append({"step": step_idx, **decision.to_dict()})
+            if decision.action not in (GauntletActionKind.STOP_SAFETY_BLOCKED,
+                                       GauntletActionKind.STOP_HANDOFF_CRITICAL):
+                reject_risk(sample, popup=obs.popup)
+            if decision.terminal:
+                stop_status, stop_reason = decision.action.value, decision.reason
                 break
-            continue
+            if (obs.screen is not GauntletScreenState.QUALIFICATION_RESTART_CONFIRM
+                    and re.search("确认|是否|取消|CONFIRM|CANCEL", screen_text(sample.words))):
+                raise Halt("unexpected_confirmation")
+            pending = execute(sample, obs, decision)
+            io.check()
+    except Halt as exc:
+        stop_status, stop_reason = exc.status, exc.reason
+    except Exception as exc:
+        # Never continue after a failed capture, recognizer, controller or hook.
+        stop_status, stop_reason = "stop_runtime_error", f"{io.stage}:{type(exc).__name__}"
 
-        if decision.action is GauntletActionKind.REREAD_BOUNDED:
-            sleep(0.5)
-            continue
-
-        if decision.action is GauntletActionKind.SETUP_DEFENSE_LINEUP:
-            if defense_setup_hook is None:
-                stop_status = "stop_hook_required"
-                stop_reason = "defense_setup_hook_not_bound"
-                break
-            if not defense_setup_hook(context, obs):
-                stop_status = "stop_hook_failed"
-                stop_reason = "defense_setup_hook_failed"
-                break
-            sleep(0.8)
-            continue
-
-        if decision.action is GauntletActionKind.PLAN_AND_SELECT_ATTACK_LINEUP:
-            if stopping(context):
-                stop_status, stop_reason = "stopped", "tasker_stopping"
-                break
-            if attack_lineup_hook is None:
-                stop_status = "stop_hook_required"
-                stop_reason = "attack_lineup_hook_not_bound"
-                break
-            assigned = attack_lineup_hook(context, obs, decision)
-            if stopping(context):
-                stop_status, stop_reason = "stopped", "tasker_stopping"
-                break
-            if not assigned:
-                stop_status = "stop_hook_failed"
-                stop_reason = "attack_lineup_hook_failed"
-                break
-            cancellable_sleep(context, sleep)(0.8)
-            continue
-
-        if decision.action is GauntletActionKind.REFRESH_OPPONENTS:
-            if decision.target is None or not _wait_job(context.tasker.controller.post_click(*decision.target)):
-                stop_status = "stop_click_failed"
-                stop_reason = "refresh_click_failed"
-                break
-            sleep(0.9)
-            # Secondary confirmation modal guard (hard blue-token check before tapping OK)
-            confirm_frame = capture_fn(context)
-            confirm_words = ocr_fn(context, confirm_frame, GAUNTLET_REFRESH_ROIS_720P["confirm_modal"])
-            confirm_txt = " ".join(str(w.get("text", "")) for w in confirm_words).strip()
-            if confirm_txt or inspect_gauntlet_refresh_confirm_modal(
-                "", frame=confirm_frame, allow_coin_refresh=active_policy.allow_coin_refresh
-            ).status is SpendDecisionStatus.BLOCKED_BLUE_TOKEN:
-                c_verdict = inspect_gauntlet_refresh_confirm_modal(
-                    confirm_txt,
-                    frame=confirm_frame,
-                    allow_coin_refresh=active_policy.allow_coin_refresh,
-                )
-                if c_verdict.allowed:
-                    _wait_job(context.tasker.controller.post_click(*GAUNTLET_COORDS_720P["opp_refresh_confirm_ok"]))
-                else:
-                    if c_verdict.status is SpendDecisionStatus.BLOCKED_BLUE_TOKEN:
-                        fsm.memory.blue_token_refresh_blocked = True
-                    close_xy = c_verdict.safe_dismiss_target or GAUNTLET_COORDS_720P["opp_refresh_confirm_close"]
-                    _wait_job(context.tasker.controller.post_click(*close_xy))
-                sleep(0.8)
-            continue
-
-        if decision.action is GauntletActionKind.CLAIM_DAILY_CHEST:
-            if decision.target is None or not _wait_job(context.tasker.controller.post_click(*decision.target)):
-                stop_status = "stop_click_failed"
-                stop_reason = "chest_click_failed"
-                break
-            tier = decision.metadata.get("tier")
-            if isinstance(tier, int):
-                fsm.memory.claimed_chest_tiers.add(tier)
-            sleep(0.9)
-            continue
-
-        if decision.action in (
-            GauntletActionKind.START_QUALIFICATION_RACES,
-            GauntletActionKind.START_ATTACK_RACE,
-            GauntletActionKind.ADVANCE_BO5_NEXT_RACE,
-        ):
-            if decision.target is not None:
-                if not _wait_job(context.tasker.controller.post_click(*decision.target)):
-                    stop_status = "stop_click_failed"
-                    stop_reason = f"race_click_failed:{decision.action.value}"
-                    break
-            sleep(1.0)
-            if race_runner_hook is not None:
-                race_runner_hook(context, decision)
-            continue
-
-        if decision.target is not None:
-            if not _wait_job(context.tasker.controller.post_click(*decision.target)):
-                stop_status = "stop_click_failed"
-                stop_reason = f"click_failed:{decision.action.value}"
-                break
-            sleep(0.8)
-            continue
-
-        stop_status = "stop_missing_target"
-        stop_reason = f"missing_target:{decision.action.value}"
-        break
-
+    if stopping(context):
+        stop_status, stop_reason = "stopped", "tasker_stopping"
+    if stop_status not in {"stopped", "stop_daily_done", "stop_no_tickets",
+                           "stop_hold_qualified", "stop_dry_run_ready"}:
+        guard = io.evidence(stop_status, stop_reason)
     return GauntletDailyRunSummary(
-        status=stop_status,
-        stop_reason=stop_reason,
-        mode=active_policy.mode.value,
-        steps=len(history),
-        last_screen=last_screen,
-        selected_zone=fsm.memory.selected_zone,
+        status=stop_status, stop_reason=stop_reason, mode=active_policy.mode.value,
+        steps=len(history), last_screen=last_screen, selected_zone=fsm.memory.selected_zone,
         claimed_chest_tiers=sorted(fsm.memory.claimed_chest_tiers),
         coin_refreshes_used=fsm.memory.coin_refreshes_used_today,
         blue_token_refresh_blocked=fsm.memory.blue_token_refresh_blocked,
-        history=history,
+        blue_tokens_baseline=io.baseline, blue_tokens_latest=io.latest,
+        blue_token_readings=io.readings, guard=guard, history=history,
     )
