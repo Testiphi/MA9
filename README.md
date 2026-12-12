@@ -43,6 +43,8 @@ MA9 在 Windows 上连接 MuMu 模拟器，帮助你跑经典多人、整理个�
 
 [补油与换车验收](docs/ma9-refill-g50.md) · [弹窗与中断记录](docs/ma9-mp-g49-interruptions.md) · [位置记忆实测](docs/ma9-position-memory-g44.md) · [渠道与续跑](docs/ma9-g37-client-and-resume.md)
 
+擂台挑战的[五槽选车](docs/ma9-gauntlet-lineup-20261213.md)和[日常保护与五局比赛](docs/ma9-gauntlet-daily-guards-20261213.md)已完成源码离线回放，尚未通过实机挑战验收。G56 分发包保持原样。
+
 ## 开发与打包
 
 Windows 环境初始化见 [setup_dev.ps1](tools/setup_dev.ps1)。运行逻辑在 [agent/ma9_agent](agent/ma9_agent)，正式任务与选项由 [build_baseline_package.py](tools/build_baseline_package.py) 生成。构建需另备匹配的原生运行时，包括 Git 忽略的 `deps/runtime-bundle/native-cohort/host_witness_1600.dll`。
