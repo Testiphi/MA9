@@ -53,7 +53,7 @@ COHORT_PINS = {
     "agent_server": ("MaaAgentServer.dll", "bb942283569cbc1e2b5c0fafac1125b3fdf1c9cc3a7ae698c1dd8cb88d381936"),
     "toolkit": ("MaaToolkit.dll", "b753db4bf408571a9ece741f6bb9cf31351aa36a29d590d88c1cc6316be443cd"),
 }
-WITNESS_SHA = "2ec18377f79c61d92e668ed4f112df2edeff490437d042d98114694c260dc7df"
+WITNESS_SHA = "8f114c29585d4966ead4e3f74cb155779dc77007d0f52c64bf8e76c00e103b90"
 COHORT_RECEIPT_SHA = "64fc6a1a3418dfd61b28a29d38f1bf58eb434db4c89416bf966be276f176dbbc"
 ENGLISH_OCR_PINS = {
     "rec.onnx": "af88197ae6ab9f391e59f3f26ad8a6851c1cbbebb91d37834fb7bc21f779a8d7",
@@ -1304,7 +1304,7 @@ def assemble(out: Path, bundle: Path, work: Path) -> None:
     for name in pin_names:
         shutil.copy2(cohort_dir / name, native / name)
     (native / "plugins").mkdir(parents=True, exist_ok=True)
-    shutil.copy2(cohort_dir / "host_witness.dll", native / "plugins/host_witness.dll")
+    shutil.copy2(cohort_dir / "host_witness_1600.dll", native / "plugins/host_witness.dll")
 
     shutil.copytree(skel / "resource/model", out / "resource/model")
     shutil.copytree(ROOT / "assets/resource/image", out / "resource/image")
@@ -1532,7 +1532,7 @@ def preflight(bundle: Path, work: Path) -> Path:
     cohort_dir = bundle / "native-cohort"
     for name, digest in COHORT_PINS.values():
         verify_pe(cohort_dir / name, digest)
-    verify_pe(cohort_dir / "host_witness.dll", WITNESS_SHA)
+    verify_pe(cohort_dir / "host_witness_1600.dll", WITNESS_SHA)
     if sha(cohort_dir / "fullreceipt.json") != COHORT_RECEIPT_SHA:
         raise ValueError("cohort receipt SHA mismatch")
 

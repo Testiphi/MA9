@@ -258,6 +258,13 @@ def classify_page(image: np.ndarray, ocr: Iterable[dict[str, Any]] | None = None
     elif (texture_300 <= 1 and texture_520 <= 1 and header_mean < 120
           and darkening >= 10 and top_edge >= 3 and bottom_edge >= 3):
         page, reasons = PAGE_FILTER_PANEL, ["flat_card_bands_over_darkened_backdrop_with_panel_border"]
+    elif (texture_300 <= 3 and texture_520 <= 3 and header_mean < 65 and top_gray < 65
+          and darkening >= 10 and top_edge >= 25 and bottom_edge >= 25
+          and float(frame[574:632, 72:346, 1].mean()) > 190
+          and float(frame[65:102, 1194:1229, 2].mean()) > 190):
+        # Native 1600x900 resampling adds two edges to the card bands.
+        # Also require the Done button, pink close and both panel borders.
+        page, reasons = PAGE_FILTER_PANEL, ["resampled_panel_with_done_and_close"]
     elif header_mean < 120 and texture_300 >= 10 and top_gray <= 110:
         transition,transition_evidence=_partial_filter_over_garage(frame)
         if transition:

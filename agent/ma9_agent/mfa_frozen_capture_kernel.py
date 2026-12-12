@@ -7,7 +7,7 @@ from typing import Any
 
 from .mfa_coordinate_seam_gate import validate_seam_snapshot
 
-PLUGIN_SHA256 = "2ec18377f79c61d92e668ed4f112df2edeff490437d042d98114694c260dc7df"
+PLUGIN_SHA256 = "8f114c29585d4966ead4e3f74cb155779dc77007d0f52c64bf8e76c00e103b90"
 
 
 @dataclass(frozen=True)

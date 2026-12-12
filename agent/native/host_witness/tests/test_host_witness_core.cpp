@@ -1588,6 +1588,19 @@ TEST(engine_raw_resolution_is_observed)
     CHECK(jkind(js, "raw_resolution") == JsonKind::Container);
 }
 
+TEST(engine_native_1600x900)
+{
+    Harness h;
+    CHECK(h.init().ok);
+    h.clock.t = 1000000;
+    h.images.raw_w = 1600;
+    h.images.raw_h = 900;
+    CHECK(h.engine->on_controller_event((void*)1, kSucceededMessage, make_event(711, kUuid).c_str()).kind
+          == EventOutcome::Kind::Committed);
+    JsonScan js = scan_top_level(h.fs.files[h.event_path(711)]);
+    CHECK(jraw(js, "raw_resolution") == "[1600,900]");
+}
+
 TEST(engine_raw_resolution_rejections)
 {
     // getter returns false

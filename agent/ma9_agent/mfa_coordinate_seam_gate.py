@@ -422,7 +422,7 @@ def validate_seam_snapshot(snapshot, /):
         not isinstance(raw_resolution, (list, tuple))
         or len(raw_resolution) != 2
         or not all(_is_strict_int(axis) for axis in raw_resolution)
-        or tuple(raw_resolution) != RAW_RESOLUTION
+        or tuple(raw_resolution) not in (RAW_RESOLUTION, (1600, 900))
     ):
         return _verdict(
             "blocked",

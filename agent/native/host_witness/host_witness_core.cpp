@@ -1274,7 +1274,7 @@ EventOutcome Engine::on_controller_event(void* controller_handle, const char* me
         out.reason = "resolution_zero";
         return out;
     }
-    if (raw_w != kExpectedRawW || raw_h != kExpectedRawH) {
+    if (!(raw_w == kExpectedRawW && raw_h == kExpectedRawH) && !(raw_w == 1600 && raw_h == 900)) {
         out.kind = EventOutcome::Kind::Blocked;
         fail_closed("resolution_mismatch", i64_to_dec(raw_w) + "x" + i64_to_dec(raw_h), fields->ctrl_id, fields->uuid);
         out.reason = "resolution_mismatch";

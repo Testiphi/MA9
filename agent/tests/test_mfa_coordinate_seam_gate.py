@@ -430,6 +430,13 @@ class ControllerInfoTest(SeamGateCase):
 
 
 class RawResolutionTest(SeamGateCase):
+    def test_native_1600_profile(self):
+        snapshot = _snapshot()
+        snapshot["raw_resolution"] = (1600, 900)
+        self.assertMatched(snapshot)
+        snapshot["raw_resolution"] = (1600, 901)
+        self.assertBlocked("raw_resolution_not_expected", snapshot)
+
     def test_processed_size_passed_as_raw_rejected(self):
         # someone treating the target size as the raw size
         snapshot = _snapshot()

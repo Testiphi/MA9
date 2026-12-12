@@ -1380,7 +1380,7 @@ class WitnessReader:
             not isinstance(raw, (list, tuple))
             or len(raw) != 2
             or not all(_is_strict_int(axis) for axis in raw)
-            or tuple(raw) != RAW_RESOLUTION
+            or tuple(raw) not in (RAW_RESOLUTION, (1600, 900))
         ):
             return R_RAW_RESOLUTION_NOT_PINNED
         shape = payload["processed_shape"]
