@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';script-src 'unsafe-inline';connect-src 'none'">
+<title>MA9 · 赛事分区交互样稿</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#162941;--quiet:#5a6b80;--line:#dee6ee;--green:#077665;--tint:#e4f6f1}
+body{margin:0;padding:4vh 2vw;background:#eaf0f5;color:var(--ink);font:15px/1.55 "Microsoft YaHei UI",sans-serif}
+main{margin:auto;max-width:1130px;border-radius:16px;background:white;box-shadow:0 14px 50px #14375815;overflow:hidden;border:1px solid #dbe4ec}
+header,footer,.row,.bar,.toolbar,.flex{display:flex;align-items:center;gap:12px}
+header,footer,.row,.bar,.toolbar{justify-content:space-between}
+header{background:#11253b;color:white;padding:17px 26px}
+.logo{font:italic 900 28px Arial;color:#75efd0;letter-spacing:-1px}
+header small{color:#c1d5e7}
+button,select,input{font:inherit;color:inherit;background:white;border:1px solid #ccd9e3;border-radius:8px;padding:8px 13px}
+button,select,summary{cursor:pointer}button:hover{background:#edf6f6}button:focus-visible,select:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid #5cc5b3}
+button[aria-pressed=true]{color:var(--green);background:var(--tint);font-weight:bold;border-color:transparent}
+small,.muted{font-size:13px;color:var(--quiet)}
+h1,h2,p{margin:0}h1{font-size:24px}h2{font-size:16px}
+.layout{display:grid;grid-template-columns:192px 250px minmax(0,1fr);min-height:520px}
+nav{background:#f6f9fb;padding:15px 12px;border-right:1px solid var(--line)}
+nav button,.event{display:flex;align-items:center;gap:10px;text-align:left;width:100%;margin-bottom:6px;border:0;background:none;overflow-wrap:anywhere}
+nav small{display:block;margin:11px 12px 6px}
+nav b{color:#637b95;font:600 12px Arial;letter-spacing:1px}nav button[aria-pressed=true] b{color:inherit}
+aside{padding:24px 14px;border-right:1px solid var(--line)}aside .bar{padding:0 6px 14px}aside button.event{display:block;padding:12px;border:1px solid transparent}
+.event span{display:block;font-size:13px;color:var(--quiet);font-weight:400;margin-top:4px}
+.event[aria-pressed=true]{background:#f2f8ff;color:#234d75;border-color:#bdd6eb}
+article{padding:25px 29px}.row{min-height:63px;border-bottom:1px solid #e8edf3;padding:10px 0}
+.bar{align-items:flex-start}h1+small{display:block;margin-top:4px}
+.chip{border-radius:5px;background:#edf2f8;font-size:12px;color:#546477;padding:3px 6px}
+.primary{color:white;background:var(--green);font-weight:bold;border:0;padding:11px 24px}.primary:hover{background:#075e53}
+.tabs{display:flex;gap:2px;padding:3px;background:#f0f4f8;border-radius:9px}
+.tabs button{background:none;border:0;font-size:14px;padding:6px 14px}
+.tabs button[aria-pressed=true]{background:white;box-shadow:0 1px 4px #253b5420}
+select{min-width:188px}.note{padding:12px 14px;margin:16px 0 6px;border-radius:9px;background:#f1f6fa;color:#40556d;font-size:14px}
+summary{color:#326286;padding:14px 0 3px}.link{background:none;border:0;color:#22618c;font-size:14px;padding:6px}
+footer{padding:16px 26px;border-top:1px solid var(--line);background:#fcfdfe}#summary{font-weight:bold}
+#message{color:var(--green);font-size:14px;margin-top:12px}dialog{border:1px solid var(--line);border-radius:15px;padding:24px;color:var(--ink);width:min(430px,90vw)}dialog::backdrop{background:#0d233a66}
+dialog input{display:block;width:100%;margin:12px 0}.hint{font-size:13px;margin:12px 8px;color:var(--quiet)}
+@media(max-width:930px){.layout{grid-template-columns:162px minmax(0,1fr)}nav{grid-row:span 2}aside{border-right:0;border-bottom:1px solid var(--line);padding:12px 18px}aside .bar{padding-bottom:8px}#events{display:flex;gap:5px;flex-wrap:wrap}.event span{display:none}aside button.event{width:auto;padding:6px 10px;margin:0}article{padding:18px}}
+@media(max-width:620px){body{padding:0}main{border-radius:0}.layout{display:block}nav{display:flex;overflow:auto;padding:8px}nav small,nav b,nav .hint,header .flex span{display:none}nav button{width:auto;flex:none;margin:0;padding:6px 10px}header,footer{padding:14px}footer,.row,.bar{flex-wrap:wrap}h1{font-size:21px}.tabs button{padding:6px 9px}select{min-width:140px}}
+</style>
+<main>
+<header><div class="flex"><strong class="logo">MA9</strong><span>赛事中心</span></div><small>交互样稿　·　未连接游戏</small></header>
+<div class="layout">
+<nav aria-label="分区" id="nav"></nav>
+<aside><div class="bar"><h2 id="group"></h2><button class="link" id="add">＋ 自定义</button></div>
+<div id="events"></div><p class="hint" id="hint"></p></aside>
+<article><div class="bar"><div><h1 id="title"></h1><small id="subtitle"></small></div><button id="pin"></button></div>
+<div id="panel"></div><div id="message" role="status"></div></article>
+</div>
+<footer><div><div id="summary"></div><small>此处只演示操作，不开赛、不写入 MA9 配置</small></div><button class="primary" id="run">预览流程</button></footer>
+</main>
+<dialog id="dialog"><form id="form"><h2>添加独立赛事</h2><p class="muted" id="source"></p>
+<input id="name" aria-label="赛事名称" placeholder="输入赛事名称" maxlength="22" required>
+<label><input type="checkbox" id="star" style="display:inline;width:auto" checked> 同时固定到常用</label>
+<div class="bar"><button type="button" id="cancel">取消</button><button class="primary">添加</button></div>
+</form></dialog>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const groups=[
+ ["多人",["经典系列赛","周末对决","大师系列赛"],"在多人列表中选择对应赛事。"],
+ ["擂台",["防守阵容","进攻挑战"],"先核对五张赛道，再看可用车辆。"],
+ ["每日赛事",["每日车辆战利品","金币赛事","车型杯"],"按当天开放的赛事安排任务。"],
+ ["特赛",["限时特赛","寻车活动","大奖赛"],"按活动和阶段分别设置，不影响下期活动。"],
+ ["我的车库",["车单与补录","扫描车库","继续识别","合并记录"],"手动补录与扫描证据分开保存。"],
+ ["工具与诊断",["当前画面","赛道识别","运行环境"],"检查状态，不操作游戏。"]
+];
+const entries=groups.flatMap(([group,list],g)=>list.map((name,i)=>({g,name,id:g+"-"+i})));
+const defaults=()=>({mode:"预演",rounds:"1 局",fuel:"按原方案",stop:"达到局数",stage:"当前阶段",car:"智能优先",grade:"D 级",ticket:"用完现有门票",goal:"完成目标就停"});
+const prefs=groups.map(defaults), own=new Map(), pins=new Set(["2-1"]);
+let current=entries[0];
+function node(tag,txt,cls){const n=document.createElement(tag);n.textContent=txt;if(cls)n.className=cls;return n}
+function button(name,fn,active,cls){const b=node("button",name,cls);b.onclick=fn;if(active!==undefined)b.setAttribute("aria-pressed",active);return b}
+function cfg(){return own.get(current.id)||prefs[current.g]}
+function pick(e){current=e;draw()}
+function select(label,k,choices,tabs=false){
+ const n=node("div",label,"row"),field=node(tabs?"div":"select","");
+ field.setAttribute("aria-label",label);
+ if(tabs)field.className="tabs";
+ for(const s of choices){
+  if(tabs)field.append(button(s,()=>{cfg()[k]=s;draw()},cfg()[k]===s));
+  else field.append(new Option(s,s,false,s===cfg()[k]));
+ }
+ if(!tabs)field.onchange=()=>{cfg()[k]=field.value;summary();$("message").textContent=""};
+ n.append(field);return n
+}
+function summary(){
+ const {g,name}=current,c=cfg();
+ const tail=g>=4?"查看说明":g===1?c.grade+" · "+c.mode:c.mode==="预演"?"仅预演":c.rounds+" · "+(g===0?c.fuel:c.ticket);
+ $("summary").textContent=name+"　·　"+tail
+}
+function draw(){
+ const {g,id,name}=current,custom=own.has(id);
+ const nav=$("nav");nav.replaceChildren(node("small","赛事"));
+ groups.forEach(([label],i)=>{
+  if(i===4)nav.append(node("small","管理"));
+  const b=button(label,()=>pick(entries.find(e=>e.g===i)),i===g);
+  b.prepend(node("b",["01","02","03","04","◇","···"][i]));nav.append(b)
+ });
+ nav.append(node("small","常用"));
+ for(const key of pins){
+  const e=entries.find(item=>item.id===key);
+  nav.append(button("★ "+e.name,()=>pick(e),key===id))
+ }
+ if(!pins.size)nav.append(node("p","固定后可从这里直达。","hint"));
+ $("group").textContent=groups[g][0];$("add").hidden=g>=4;
+ $("events").replaceChildren(...entries.filter(e=>e.g===g).map(e=>{
+  const b=button(e.name,()=>pick(e),id===e.id,"event");
+  b.append(node("span",(own.has(e.id)?"独立设置":g<4?"跟随分区":"")+(pins.has(e.id)?"　★":"")));return b
+ }));
+ $("hint").textContent=g<4?"固定只增加入口。切换赛事不会启动任务。":"";
+ $("title").textContent=name;$("subtitle").textContent=groups[g][2];
+ $("pin").textContent=pins.has(id)?"★ 取消固定":"☆ 固定到常用";
+ $("pin").onclick=()=>{if(pins.has(id))pins.delete(id);else pins.add(id);draw()};
+ const p=$("panel");p.replaceChildren();$("message").textContent="";
+ if(g<4){
+  const scope=node("div","设置范围","row"),opts=node("div","","tabs");
+  opts.append(button("跟随分区",()=>{
+    if(!custom)return;
+    own.delete(id);draw();$("message").textContent="已恢复分区设置。"
+  },!custom),button("仅本赛事",()=>{if(!custom)own.set(id,{...prefs[g]});draw()},custom));
+  scope.append(opts);p.append(scope);
+  p.append(node("p",custom?"只改「"+name+"」，其他赛事保持原设置。":"修改将同步到本区其他跟随设置的赛事。","note"));
+  p.append(select("运行方式","mode",g===1?["预演","配置"]:["预演","开赛"],true));
+  if(g===0)p.append(select("用油方式","fuel",["按原方案","先用完再换","每局换车"]));
+  if(g===1)p.append(select("优先车辆等级","grade",["D 级","C 级","B 级","A 级","S 级","R 级"]));
+  if(g===2)p.append(select("领取目标","goal",["完成目标就停","仅领可领取奖励"]));
+  if(g===3)p.append(select("活动进度","stage",["当前阶段","指定阶段 1","指定阶段 2","指定阶段 3"]));
+  if(cfg().mode==="开赛"){
+    p.append(select("最多开赛","rounds",["1 局","3 局","5 局","10 局"]));
+    if(g>=2)p.append(select("门票","ticket",["用完现有门票","保留最后 1 张"]))
+  }
+  if(g!==1){
+    const more=node("details","");more.append(node("summary","更多选项"),select("选车","car",["智能优先","按个人车单","当前推荐车"]));
+    if(g===0)more.append(select("停止条件","stop",["达到局数","升段即停"]));
+    p.append(more)
+  }
+ }else{
+  const help={"车单与补录":"打开「MA9-我的车单.html」，取消「只看我的车」即可搜索和补录。","扫描车库":"先进入全局车库列表，再填写本地账号标签。","继续识别":"已自动到尾可以续识别。采集中断只处理可靠保存图。","合并记录":"选择同一账号的已导出车库，原记录会保留。"};
+  p.append(node("p",help[name]||"查看当前状态和下一步建议。","note"))
+ }
+ summary();
+ $("run").onclick=()=>{
+  $("message").textContent=g>=4?"只读示例　已完成检查。":g===1?"示例　先核对五车阵容，配置后不开始比赛。":
+   cfg().mode==="预演"?"示例　预演结束，未开赛。确认选车后再选择开赛。":"停止示例　出现购买提示，已停止。请检查游戏后再继续。"
+ }
+}
+$("add").onclick=()=>{$("source").textContent="归入「"+groups[current.g][0]+"」，复制当前选项后可单独调整。";$("name").value="";$("dialog").showModal()};
+$("cancel").onclick=()=>$("dialog").close();
+$("name").oninput=()=>$("name").setCustomValidity("");
+$("form").onsubmit=e=>{
+ e.preventDefault();const name=$("name").value.trim();
+ if(!name||entries.some(x=>x.name===name)){
+  $("name").setCustomValidity("请输入一个未使用的赛事名称");$("name").reportValidity();return
+ }
+ const entry={g:current.g,name,id:"custom-"+entries.length};
+ entries.push(entry);own.set(entry.id,{...cfg()});if($("star").checked)pins.add(entry.id);
+ $("dialog").close();pick(entry)
+};
+draw();
+</script></html>
