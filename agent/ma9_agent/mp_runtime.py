@@ -1575,6 +1575,7 @@ def select_mp_car_smart(
         strength = dict(lit=None, total=None, reason=None, source="current_rank")
         strong = det.playable
         performance = None
+        initial_title = None
         if det.playable and rank_catalog is not None:
             for _ in range(3):
                 if _is_stopping(context):
@@ -1585,6 +1586,7 @@ def select_mp_car_smart(
                     return dict(status="detail_popup_guard", starts_race=False, attempts=attempts)
                 names, rank = detail_identity(full_words)
                 title = " ".join(t for _, _, t in sorted(names))
+                initial_title = _norm_car_key(title)
                 performance = performance_gate(rank_catalog, title, rank)
                 if performance["reason"] == "unknown_max_rank" and rank and card.rating == rank:
                     performance = performance_gate(rank_catalog, card.vehicle_title, rank)
@@ -1609,12 +1611,14 @@ def select_mp_car_smart(
                 "card": card.to_dict(),
                 "detail": det.to_dict(),
                 "strength": strength,
+                "initial_detail_title": initial_title,
                 "performance": performance,
             }
         )
         if det.playable and strong:
             return {
                 "status": "selected_ready",
+                "initial_detail_title": initial_title,
                 "starts_race": False,
                 "league": league_label,
                 "page": page_idx,
@@ -1928,6 +1932,52 @@ def _enter_car_list_from_intro(
     return False, frame
 
 
+def _home_icon(frame, template):
+    if template is None or frame.shape != (720, 1280, 3):
+        return False
+    region = frame[:60, 1220:]
+    _, score, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(region, template, cv2.TM_CCOEFF_NORMED))
+    h, w = template.shape[:2]
+    return (score >= .94 and abs(x-7) <= 2 and abs(y-7) <= 2
+            and cv2.absdiff(region[y:y+h, x:x+w], template).mean() < 14)
+
+
+def _return_via_home(context, root, frame, *, capture_fn, ocr_fn, sleep):
+    """Exit a nested page only via the verified white home icon, never a blind Back."""
+    path = root / "resource/image/navigation/home.png"
+    if not path.is_file():
+        path = root / "assets/resource/image/navigation/home.png"
+    if not path.is_file() or _is_stopping(context):
+        return frame
+    template = cv2.imdecode(np.frombuffer(path.read_bytes(), dtype=np.uint8), cv2.IMREAD_COLOR)
+    if template is None or template.shape != (46, 47, 3):
+        return frame
+    for _ in range(2):
+        if not _home_icon(frame, template) or _is_stopping(context):
+            return frame
+        words = ocr_fn(context, frame, (0, 0, 1280, 720))
+        lobby = read_mp_lobby_status(words, frame=frame)
+        if (lobby.on_intro_screen and lobby.league is not None
+                or is_race_hud_alive(frame, bgr=True).alive
+                or classify_common_popup(words, frame=frame, allow_settlement=True)
+                or _is_stopping(context)):
+            return frame
+        frame = capture_fn(context)
+    if _home_icon(frame, template) and not is_race_hud_alive(frame, bgr=True).alive:
+        if _tap(context, 1250, 30):
+            for _ in range(10):
+                sleep(.25)
+                if _is_stopping(context):
+                    break
+                frame = capture_fn(context)
+                if not _home_icon(frame, template):
+                    sleep(.6)
+                    if not _is_stopping(context):
+                        frame = capture_fn(context)
+                    break
+    return frame
+
+
 def _navigate_home_to_classic_intro(
     context: Any,
     words: Sequence[Mapping[str, Any]],
@@ -1955,11 +2005,14 @@ def _navigate_home_to_classic_intro(
         return None
 
     sleep = cancellable_sleep(context, sleep)
-    cur_words = list(words)
     cur_frame = capture_fn(context)
+    cur_words = ocr_fn(context, cur_frame, (0, 0, 1280, 720)) if not _is_stopping(context) else []
     for _step in range(3):
         if _is_stopping(context):
             break
+        if (is_race_hud_alive(cur_frame, bgr=True).alive
+                or classify_common_popup(cur_words, frame=cur_frame, allow_settlement=True)):
+            return cur_frame, cur_words, MPLobbyStatus(False, None, "guard")
         if selected_league(cur_frame) is not None:
             return cur_frame, cur_words, MPLobbyStatus(False, None, "car_list_already", None, None, None)
         lobby = read_mp_lobby_status(cur_words)
@@ -1969,7 +2022,8 @@ def _navigate_home_to_classic_intro(
         # 1. If on Multiplayer Hub (3-card or 4-card weekend), click the Classic Series card
         classic_xy = _find_box(cur_words, ("经典系列赛", "世界系列赛", "CLASSIC"), y_lo=320, y_hi=580, x_hi=560)
         if classic_xy is not None:
-            _tap(context, classic_xy[0], max(240, classic_xy[1] - 40))
+            if not _tap(context, classic_xy[0], max(240, classic_xy[1] - 40)):
+                break
             for _ in range(16):
                 if _is_stopping(context):
                     break
@@ -1986,7 +2040,8 @@ def _navigate_home_to_classic_intro(
         # 2. If on another Home tab, click the bottom "多人 / 多人游戏" tab and wait for Hub to appear
         mp_tab_xy = _find_box(cur_words, ("多人", "MULTIPLAYER"), y_lo=610, y_hi=720)
         if mp_tab_xy is not None:
-            _tap(context, mp_tab_xy[0], mp_tab_xy[1])
+            if not _tap(context, mp_tab_xy[0], mp_tab_xy[1]):
+                break
             for _ in range(6):
                 if _is_stopping(context):
                     break
@@ -2060,8 +2115,7 @@ def _attempt_self_heal_to_mp(
         )
         if nav_lobby.on_intro_screen or selected_league(nav_frame) is not None:
             return True
-        # Tap safe top-left Back to exit stuck sub-screens/modals
-        _tap(context, *MP_DETAIL_BACK_TAP_720P)
+        # Unknown screens can have a pause button at the Back coordinate.
         sleep(1.0)
     return False
 
@@ -2144,6 +2198,22 @@ def _clipped_card_match(words, selection, catalog):
         return False
     matches = [t for t, _, _ in catalog if model.replace("0", "O") in t.replace("0", "O")]
     return matches == [title]
+
+
+def _missing_card_rank_match(words, selection, catalog):
+    """Require the exact, unique model on the card and two full detail reads."""
+    card, expected = selection["card"], selection["performance"]
+    names, rating = detail_identity(words)
+    if card.get("rating") is not None or not rating or rating != expected["rating"] or len(names) != 2:
+        return False
+    (by, _, make), (my, _, model) = sorted(names)
+    make, model = _norm_car_key(make), _norm_car_key(model)
+    title = make + " " + model
+    raw = _norm_car_key(card.get("vehicle_title"))
+    return bool(105 <= by < 132 <= my <= 162 and make and len(model) >= 5
+                and title == expected["model"] == selection.get("initial_detail_title")
+                and len(raw) == len(model) + 2 and raw[1:] == " " + model
+                and [t for t, _, _ in catalog if model in t] == [title])
 
 
 def _scroll_fragment(words, selection, catalog):
@@ -2491,6 +2561,10 @@ def run_mp_repeatable_loop(
             first = checked_ocr(context, frame, (686, 12, 106, 36))
             event("entry_sample", **parse_top_bar_currencies(first, frame=frame))
             frame = checked_capture(context)
+            frame = _return_via_home(context, root, frame, **io)
+            check()
+        if is_race_hud_alive(frame, bgr=True).alive:
+            return "race_in_progress"
         if selected_league(frame) is None:
             # A blank animation frame between result and rewards is not a clean lobby.
             transitioning = False
@@ -2772,6 +2846,9 @@ def run_mp_repeatable_loop(
                 return "stopped_popup_guard", frame, words
             failure, evidence = _verify_detail(frame, words, sel)
             row[key] = evidence
+            if failure == "vehicle_changed" and _missing_card_rank_match(words, sel, ranks):
+                evidence.update(title_match=True, repeated_detail_match=True)
+                failure = None
             if failure == "vehicle_changed" and _clipped_card_match(words, sel, ranks):
                 evidence.update(title_match=True, clipped_card_match=True)
                 failure = None
@@ -2794,7 +2871,7 @@ def run_mp_repeatable_loop(
             label = (evidence["play_button_text"] or "").upper()
             same_car = evidence["title_match"] or (
                 evidence["rating"] is not None and evidence["rating"] == sel["card"].get("rating")
-            )
+            ) or (failure == "unsafe_detail" and _missing_card_rank_match(words, sel, ranks))
             if not failure:
                 performance = sel["performance"]
                 if not evidence["rating"] and index < 3:
@@ -3043,6 +3120,7 @@ def run_mp_repeatable_loop(
             "entry_unconfirmed": "未能确认入赛，请检查游戏画面",
             "progress_write_failed": "无法保存进度，已停止开赛。请检查磁盘和写入权限",
             "stopped_popup_guard": "已保护停止，请核对弹窗和余额，勿直接重开",
+            "race_in_progress": "检测到比赛进行中，未发送返回或开赛操作",
             "resume_mismatch": "续跑信息发生变化，请检查游戏账号和余额",
             "settlement_timeout": "未确认结算返回，请检查当前画面，勿重复开赛",
             "result_unknown": "比赛结果未确认", "selection_failed:no_playable_car_found": "没有符合条件的车辆",

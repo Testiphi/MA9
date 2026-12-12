@@ -456,6 +456,40 @@ class Reliability(IsolatedMPTest):
         self.assertEqual(out["status"], "league_unknown")
         self.assertEqual(len(ctrl.actions), 1)
 
+    def test_verified_home_icon_only_leaves_clean_stable_subpage(self):
+        import cv2
+        icon = cv2.imdecode(np.frombuffer((ROOT / "assets/resource/image/navigation/home.png").read_bytes(),
+                                         dtype=np.uint8), cv2.IMREAD_COLOR)
+        page = BLANK.copy()
+        page[7:53,1227:1274] = icon
+        for mode in ("garage", "dark", "lobby", "moving", "stop", "guard"):
+            ctrl = _FakeController()
+            ctx = _FakeContext(ctrl)
+            def ocr(*args):
+                if mode == "stop":
+                    ctx.tasker.stopping = True
+                if mode == "lobby":
+                    return words("排行榜", "里程碑", "青铜", "1,100")
+                return words("车辆等级", "仓库")
+            with patch.object(mp, "classify_common_popup", return_value=mode == "guard"):
+                mp._return_via_home(ctx, ROOT, page // 2 if mode == "dark" else page,
+                    capture_fn=lambda _: BLANK if mode == "moving" or ctrl.actions else page,
+                    ocr_fn=ocr, sleep=lambda _: None)
+            self.assertEqual(len(ctrl.actions), int(mode == "garage"), mode)
+
+    def test_evija_unknown_list_rating_needs_two_identical_detail_reads(self):
+        catalog = mp.max_rank_catalog(ROOT)
+        selection = dict(card=dict(vehicle_title="T EVIJA", rating=None),
+                         initial_detail_title="LOTUS EVIJA", performance=dict(model="LOTUS EVIJA", rating=4432))
+        ocr = [dict(text=t, box=b) for t, b in [
+            ("EVIJA", [173, 133, 95, 28]), ("LOTUS", [173, 109, 85, 23]),
+            ("4,432", [930, 121, 90, 35])]]
+        self.assertTrue(mp._missing_card_rank_match(ocr, selection, catalog))
+        self.assertFalse(mp._missing_card_rank_match(ocr, selection, catalog + [("EVIJA EVO", 4500, 6)]))
+        for change in [dict(initial_detail_title=None), dict(card=dict(vehicle_title="T EVIJA",rating=4300)),
+                       dict(performance=dict(model="LOTUS EVIJA",rating=4300))]:
+            self.assertFalse(mp._missing_card_rank_match(ocr, dict(selection, **change), catalog))
+
     def test_stop_during_drag_releases_only(self):
         ctrl = FakeController()
         ctx = _FakeContext(ctrl)

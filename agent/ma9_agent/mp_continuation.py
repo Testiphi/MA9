@@ -114,9 +114,18 @@ def resume_plan(folder, binding):
         raise Refused("没有完整的日常续跑记录，请先核对上次任务") from exc
 
 
-def verify_lobby(context, plan):
+def verify_lobby(context, plan, root):
     from .common_popups import classify_common_popup
-    from .mp_runtime import frame_of, ocr_roi, read_mp_lobby_status
+    from .mp_control import cancellable_sleep
+    from .mp_runtime import (frame_of, ocr_roi, read_mp_lobby_status, _return_via_home,
+                             _navigate_home_to_classic_intro)
+    import time
+    if stopping(context):
+        raise Refused("已停止")
+    frame = _return_via_home(context, root, frame_of(context), capture_fn=frame_of,
+                             ocr_fn=ocr_roi, sleep=cancellable_sleep(context, time.sleep))
+    if not stopping(context):
+        _navigate_home_to_classic_intro(context, [])
     for _ in range(2):
         if stopping(context):
             raise Refused("已停止")

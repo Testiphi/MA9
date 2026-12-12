@@ -1166,7 +1166,7 @@ class MPLoopRunAction(CustomAction):
         plan = None
         if resume:
             plan = resume_plan(root / "debug", binding)
-            verify_lobby(context, plan)
+            verify_lobby(context, plan, root)
             params.update(allow_start_race=True, max_rounds=plan["remaining"])
         if context.tasker.stopping:
             return False
