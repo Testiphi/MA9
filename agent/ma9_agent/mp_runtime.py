@@ -2257,6 +2257,29 @@ def run_mp_repeatable_loop(
     network = (CommonPopupKind.SERVER_ERROR.value, CommonPopupKind.CONNECTION_ERROR.value)
     rule = str(stop_rule or "none").strip().lower()
 
+    # Session-local only. Never import another account's progress by looking
+    # up the most recent file or treating an emulator port as player identity.
+    progress_path = session / "progress.json"
+
+    def checkpoint(phase, *, reason=None):
+        if not allow_start_race:
+            return True
+        current = rounds[-1] if rounds else {}
+        snapshot = dict(
+            version=1, session_id=stats.session_id, phase=phase, reason=reason,
+            target=target, completed=stats.matches_completed,
+            remaining=target - stats.matches_completed, starts=stats.start_operations,
+            attempt=len(rounds), attempt_limit=max_attempts,
+            consecutive_errors=errors, error_limit=budget,
+            start_attempted=current.get("start_attempted", False),
+            result_confirmed=current.get("result_confirmed", False),
+            returned=current.get("returned", False),
+            stop_rule=rule, stop_reason=current.get("stop_reason"),
+            fuel_policy=car_strategy["fuel_policy"], leagues=car_strategy["leagues"],
+            blue_tokens_latest=stats.blue_tokens_latest,
+        )
+        return persist("progress", atomic_json, progress_path, snapshot) is not None
+
     def check():
         if _is_stopping(context):
             raise _MPStop
@@ -2355,6 +2378,9 @@ def run_mp_repeatable_loop(
             return False
         errors += 1
         stats.record_restart(reason)
+        if not checkpoint("recovering", reason=reason):
+            return False
+        check()
         event("recovery", reason=reason, consecutive=errors)
         if point:
             if not _tap(context, *point):
@@ -2727,6 +2753,9 @@ def run_mp_repeatable_loop(
         row["car_rating"] = sel["card"].get("rating") or final_rating or initial_rating
         check()
         row["start_attempted"] = True
+        if not checkpoint("start_pending"):
+            return "progress_write_failed"
+        check()
         event("start_attempt")
         if not _tap(context, *MP_DETAIL_START_RACE_TAP_720P):
             return "start_click_failed"
@@ -2867,6 +2896,8 @@ def run_mp_repeatable_loop(
             status = "stopped"
         if status == "completed" and stats.matches_completed != target:
             status = "attempts_exhausted"
+        checkpoint("finished" if status in ("completed", "stopped_target_reached") else "blocked",
+                   reason=status)
         out = dict(status=status, completed_rounds=stats.matches_completed, max_rounds=target,
                    attempts=len(rounds), max_attempts=max_attempts, start_limit=target,
                    starts_race=bool(stats.start_operations), allow_start_race=allow_start_race,
@@ -2883,6 +2914,7 @@ def run_mp_repeatable_loop(
             "below_rank_floor": "当前性能分未超过国服满改分的 90%",
             "unknown_max_rank": "无法确认车型对应的国服满改分",
             "entry_unconfirmed": "未能确认入赛，请检查游戏画面",
+            "progress_write_failed": "无法保存进度，已停止开赛。请检查磁盘和写入权限",
             "stopped_popup_guard": "遇到需人工处理的弹窗", "settlement_timeout": "结算返回超时",
             "result_unknown": "比赛结果未确认", "selection_failed:no_playable_car_found": "没有符合条件的车辆",
             "selection_failed:ordered_anchor_unconfirmed": "未看到段位切换，请等列表停稳后重试",
@@ -2912,6 +2944,9 @@ def run_mp_repeatable_loop(
         rounds.append(row)
         retry = False
         try:
+            if not checkpoint("preparing"):
+                return finish("progress_write_failed")
+            check()
             status = row["status"] = play()
             check()
             if status.startswith("selection_failed:") or status in {
@@ -2925,7 +2960,7 @@ def run_mp_repeatable_loop(
                             "car_list_entry_failed", "intro_changed", "selection_failed:not_on_car_list"}:
                 if len(rounds) >= max_attempts:
                     status = "attempts_exhausted"
-                elif errors < budget:
+                elif errors < budget and not row["start_attempted"]:
                     retry = recover(status, row.get("network_target"))
                     if not retry:
                         status = "stopped_popup_guard" if row.get("recovery_guard") else "recovery_failed"
@@ -2944,6 +2979,8 @@ def run_mp_repeatable_loop(
             row["phases_s"] = stats.record_completed_phases(marks)
             advance_fuel_order(car_strategy, row)
         account()
+        if row["status"] == "completed" and not checkpoint("settled"):
+            status = "progress_write_failed"
         persist("round", append_event, session / "rounds.jsonl", row)
         if allow_start_race:
             persist("stats", stats.save, live_stats_path)

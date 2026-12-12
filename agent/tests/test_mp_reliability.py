@@ -188,6 +188,41 @@ class Reliability(IsolatedMPTest):
         self.assertEqual(out["status"], "start_click_failed")
         self.assertEqual(out["stats"]["matches_started"], 0)
 
+    def test_progress_is_durable_before_start_and_after_return(self):
+        write = mp.atomic_json
+        saved = []
+
+        def capture(path, payload):
+            result = write(path, payload)
+            if path.name == "progress.json":
+                saved.append(json.loads(path.read_bytes()))
+            return result
+
+        with patch.object(mp, "atomic_json", side_effect=capture):
+            out = self.simulate(["ok", "unknown"], target=3)
+        self.assertEqual(out["status"], "result_unknown")
+        self.assertEqual([s["phase"] for s in saved], [
+            "preparing", "start_pending", "settled", "preparing", "start_pending", "blocked"])
+        self.assertEqual(saved[1]["starts"], 0)
+        self.assertTrue(saved[2]["result_confirmed"] and saved[2]["returned"])
+        self.assertEqual(saved[2]["remaining"], 2)
+        self.assertEqual(saved[-1]["completed"], 1)
+        self.assertEqual(saved[-1]["starts"], 2)
+        self.assertFalse(saved[-1]["result_confirmed"])
+
+    def test_progress_failure_blocks_start_or_next_race(self):
+        write = mp.atomic_json
+        for phase, starts in (("preparing", 0), ("start_pending", 0), ("settled", 1)):
+            def fail(path, payload):
+                if path.name == "progress.json" and payload["phase"] == phase:
+                    raise OSError("disk full")
+                return write(path, payload)
+
+            with patch.object(mp, "atomic_json", side_effect=fail):
+                out = self.simulate(["ok", "ok"], target=2)
+            self.assertEqual(out["status"], "progress_write_failed")
+            self.assertEqual(out["stats"]["start_operations"], starts)
+
     def test_target_reached_and_bronze_not_overridden(self):
         out = self.simulate(["ok"], target=2, stop_rule="target_rating", stop_target_rating=1020)
         self.assertEqual(out["status"], "stopped_target_reached")
