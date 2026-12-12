@@ -73,6 +73,12 @@ class Reliability(IsolatedMPTest):
         self.ctx = ctx
         def ocr(_, frame, roi):
             if frame is INTRO:
+                if state["idx"] and results[state["idx"] - 1] in ("promotion", "stuck_chest", "unrelated_chest"):
+                    count = state["post_reads"] = state.get("post_reads", 0) + 1
+                    if count == 1 and results[0] != "unrelated_chest":
+                        return words("钻石", "联赛", "晋级奖励", "晋级宝箱")
+                    if count <= 34 or results[0] == "stuck_chest":
+                        return words("恭喜", "你获得了这些奖励", "点击任意位置跳过")
                 if state["idx"] and results[state["idx"] - 1] == "late_reward":
                     state["post_reads"] = state.get("post_reads", 0) + 1
                     if state["post_reads"] > 2:
@@ -121,6 +127,17 @@ class Reliability(IsolatedMPTest):
             self.assertNotEqual(out["status"], "runtime_error", out)
         self.assertEqual(out["status"] == "completed", out["completed_rounds"] == target)
         return out
+
+    def test_promotion_animation_only_extends_passive_wait(self):
+        out = self.simulate(["promotion"])
+        self.assertEqual(out["completed_rounds"], 1)
+        self.assertGreater(out["rounds"][0]["settlement_observations"], 30)
+        for kind in ("stuck_chest", "unrelated_chest"):
+            out = self.simulate([kind])
+            self.assertEqual(out["status"], "settlement_timeout")
+            self.assertEqual(out["completed_rounds"], 0)
+            self.assertEqual(out["rounds"][0]["settlement_observations"],
+                             48 if kind == "stuck_chest" else 30)
 
     def test_single_and_final_settlement_timeout(self):
         for n in (1, 2):

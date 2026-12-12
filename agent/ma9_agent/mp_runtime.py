@@ -2342,7 +2342,13 @@ def run_mp_repeatable_loop(
     def settle():
         nonlocal errors
         candidate = None
-        for _ in range(30):
+        popup_attempts = 0
+        for observation in range(48):
+            # Extend only observation time. Keep the original ceiling of
+            # 30 popup-handling attempts even if the chest animation is slow.
+            if observation >= 30 and not row.get("promotion_chest"):
+                break
+            row["settlement_observations"] = observation + 1
             sleep(0.60 if candidate else 0.32)
             frame = checked_capture(context)
             if is_race_hud_alive(frame, bgr=True).alive:
@@ -2352,6 +2358,9 @@ def run_mp_repeatable_loop(
             det = classify_common_popup(words, frame=frame, allow_settlement=True,
                                         dynamic_reward_picker=reward_picker)
             if det:
+                if popup_attempts >= 30:
+                    return "settlement_timeout"
+                popup_attempts += 1
                 event("popup", kind=det.kind.value)
                 candidate = None
             if det and det.reason == PASS_UNLOCK_CHECK:
@@ -2379,6 +2388,10 @@ def run_mp_repeatable_loop(
                     continue
                 return "stopped_popup_guard"
             text = "".join(str(w.get("text", "")) for w in words if w.get("confidence", 1) >= 0.7).upper()
+            if (row["result_confirmed"] and not row.get("promotion_observed")
+                    and "晋级奖励" in text and "晋级宝箱" in text):
+                row["promotion_observed"] = True
+                event("promotion_observed")
             if ("比赛奖励" in text or "总金币" in text) and not row.get("reward_animation_waited"):
                 row["reward_animation_waited"] = True
                 sleep(0.65)
@@ -2409,6 +2422,12 @@ def run_mp_repeatable_loop(
             page = "intro" if lobby.on_intro_screen else ("list" if listed is not None else None)
             if not page:
                 candidate = None
+                # Never tap to skip an animation. Wait for normal popup and
+                # return checks even when a transient lobby preceded it.
+                if (row.get("promotion_observed") and not row.get("promotion_chest")
+                        and "你获得了这些奖励" in text and "点击任意位置跳过" in text):
+                    row["promotion_chest"] = True
+                    event("promotion_chest")
                 continue
             # A late milestone can cover the intro within a fraction of a second.
             # Verify again before and after the currency-only crops, including on
