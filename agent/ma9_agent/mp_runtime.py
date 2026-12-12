@@ -2093,6 +2093,39 @@ def _verified_loss_result(frame, words, before):
     return det, after, loss
 
 
+def _scroll_fragment(words, selection, catalog):
+    """One independently readable, catalog-unique slice of a scrolling model."""
+    names, rating = detail_identity(words)
+    card, expected = selection["card"], selection["performance"]
+    title = expected["model"]
+    if (not rating or rating != card.get("rating") or rating != expected["rating"]
+            or _norm_car_key(card.get("vehicle_title")) != title or len(names) != 2):
+        return None
+    (by, _, brand), (my, _, part) = sorted(names)
+    brand, part = _norm_car_key(brand), _norm_car_key(part)
+    if not (105 <= by < 132 <= my <= 162 and brand and title.startswith(brand + " ")):
+        return None
+    model = title[len(brand) + 1:].replace(" ", "")
+    part = part.replace(" ", "")
+    if len(part) < 8 or model.count(part) != 1 or len(part) == len(model):
+        return None
+    # Include other manufacturers, LEGO and special editions in the ambiguity check.
+    if [t for t, _, _ in catalog if part in t.replace(" ", "")] != [title]:
+        return None
+    return brand, model, part
+
+
+def _scroll_pair(previous, current):
+    if not previous or not current or previous[:2] != current[:2]:
+        return False
+    model = current[1]
+    left, right = sorted((previous[2], current[2]), key=model.index)
+    a, b = model.index(left), model.index(right)
+    # The leading glyph can already be offscreen. Require two distinct offsets,
+    # the entire suffix and a substantial exact overlap, never fuzzy spelling.
+    return a <= 1 and a < b and a + len(left) >= b + 4 and model.endswith(right)
+
+
 def _verify_detail(frame, words, selection):
     """Compare independent detail OCR to the selected card before authorizing a race."""
     detail = read_mp_detail_status(frame, words, require_verified_fuel=True)
@@ -2652,7 +2685,8 @@ def run_mp_repeatable_loop(
     def detail_check(sel, key):
         # During the button's pulse even a readable PLAY can be dark. Observe
         # again without clicking. Do not retry a guard, rating or fuel conflict.
-        for index in range(4):
+        previous = None
+        for index in range(8):
             frame = checked_capture(context)
             words = checked_ocr(context, frame, full)
             det = classify_common_popup(words, frame=frame, allow_settlement=True)
@@ -2661,11 +2695,19 @@ def run_mp_repeatable_loop(
                 return "stopped_popup_guard", frame, words
             failure, evidence = _verify_detail(frame, words, sel)
             row[key] = evidence
+            if failure == "vehicle_changed":
+                fragment = _scroll_fragment(words, sel, ranks)
+                if _scroll_pair(previous, fragment):
+                    evidence.update(title_match=True, scrolling_pair=[previous[2], fragment[2]])
+                    failure = None
+                previous = fragment
+            else:
+                previous = None
             # A scrolling nameplate can start halfway through the model.
             # Require a fresh match, with no contradictory performance rating.
-            if failure in ("vehicle_changed", "vehicle_unverified") and index < 3:
+            if failure in ("vehicle_changed", "vehicle_unverified") and index < 7:
                 event("identity_retry", stage=key, reason=failure)
-                sleep(0.4)
+                sleep(0.1 if previous else 0.4)
                 continue
             # A pulsing button may temporarily lose both lime pixels and
             # OCR. Only observe again on the same vehicle, never tap here.
@@ -2692,7 +2734,7 @@ def run_mp_repeatable_loop(
             if (failure != "unsafe_detail" or not same_car or evidence["blocked_reason"]
                     or evidence["touchdrive_on"] is not True or (label and label not in _DETAIL_PLAY_TOKENS)
                     or not evidence["fuel_cur"] or evidence["fuel_cur"] != sel["detail"]["fuel_cur"]
-                    or index == 3):
+                    or index == 7):
                 return failure, frame, words
             event("play_unlit", stage=key)
             sleep(0.20)

@@ -457,6 +457,29 @@ class Reliability(IsolatedMPTest):
         self.assertNotIn("secret", path.read_text())
         self.assertFalse(json.loads(path.read_bytes())["uploaded"])
 
+    def test_valhalla_scrolling_pair_requires_unique_overlap_brand_and_rank(self):
+        title = "ASTON MARTIN VALHALLA CONCEPT CAR"
+        catalog = mp.max_rank_catalog(ROOT)
+        selection = dict(card=dict(vehicle_title=title, rating=4461),
+                         performance=dict(model=title, rating=4461))
+
+        def fragment(part, brand="ASTON MARTIN", rating="4,461", source=catalog):
+            return mp._scroll_fragment([
+                {"text": brand, "box": [173, 109, 158, 23]},
+                {"text": part, "box": [172, 133, 220, 27]},
+                {"text": rating, "box": [858, 112, 120, 30]}], selection, source)
+
+        left = fragment("ALHALLA CONCEPT")
+        right = fragment("ALLA CONCEPT CAR")
+        self.assertTrue(mp._scroll_pair(left, right))
+        self.assertFalse(mp._scroll_pair(right, right))
+        self.assertTrue(mp._scroll_pair(left, fragment("NCEPT CAR")))
+        self.assertFalse(mp._scroll_pair(fragment("VALHALLA"), fragment("NCEPT CAR")))
+        self.assertIsNone(fragment("VALHALLA CONCEI"))
+        self.assertIsNone(fragment("ALHALLA CONCEPT", rating="4,460"))
+        self.assertIsNone(fragment("ALHALLA CONCEPT", brand="MARTIN"))
+        self.assertIsNone(fragment("ALHALLA CONCEPT", source=catalog + [("LEGO " + title, 4515, 6)]))
+
     def test_detail_pulse_recheck_and_no_retry_on_guard(self):
         detail = mp._verify_detail
         for reason, expected in (("unsafe_detail", "completed"), ("rating_changed", "rating_changed")):
