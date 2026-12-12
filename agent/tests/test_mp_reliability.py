@@ -80,26 +80,63 @@ class Reliability(IsolatedMPTest):
         cls.reader = TrackRecognizer(cls.cat, extra_tracks=mp.load_multiplayer_extra_tracks(
             ROOT / "data/sources/multiplayer_tracks.json"))
 
+    def test_match_error_requires_stable_modal_and_clean_server_message(self):
+        frame = BLANK.copy()
+        frame[214:278, 1040:1124] = (90, 0, 240)
+        ctx = _FakeContext(_FakeController())
+        def verify(lines, fresh=frame):
+            return mp._verify_match_error(ctx, frame, lambda _: fresh, lambda *_: lines)
+        msg = words("服务器错误", "无法在服务器上执行操作[3]")
+        self.assertEqual(verify(msg), (1082, 245))
+        for cue in ("购买", "点券", "消耗蓝币", "支付", "补油"):
+            self.assertIsNone(verify(msg + words(cue)), cue)
+        self.assertIsNone(verify(words("服务器错误", "无法在服务器上执行操作(4)")))
+        self.assertIsNone(verify(msg, BLANK))
+        ctx.tasker.stopping = True
+        self.assertIsNone(verify(msg))
+
+    def test_match_error_never_exceeds_requested_starts(self):
+        for target in (1, 2):
+            out = self.simulate(["ok"], target=target, match_error=True)
+            self.assertEqual(out["rounds"][0]["status"], "match_rejected")
+            self.assertEqual(out["stats"]["start_operations"], target)
+            self.assertEqual(out["completed_rounds"], target - 1)
+        out = self.simulate(["ok"], target=2, match_error="missing_balance")
+        self.assertEqual(out["status"], "match_state_changed")
+        self.assertEqual(out["stats"]["start_operations"], 1)
+
     def simulate(self, results, *, target=1, fail_click=False, stop_at=None, network=False, real_runner=False,
+                 match_error=False,
                  intro_base=1010, **options):
         state = {"screen": INTRO, "idx": 0}
+        modal = BLANK.copy()
+        modal[214:278, 1040:1124] = (90, 0, 240)
+        detail = DETAIL.copy() if match_error else DETAIL
+        if match_error:
+            detail[18:43, 648:673] = INTRO[18:43, 648:673]
         def click(kind, x, y):
-            if (x, y) == (40, 30):
+            if state["screen"] is modal:
+                self.assertEqual((x, y), (1082, 245))
+                state["screen"] = LIST
+                state["closed"] = True
+            elif (x, y) == (40, 30):
                 state["screen"] = INTRO
             elif state["screen"] is INTRO:
                 state["screen"] = LIST
             elif state["screen"] is LIST:
-                state["screen"] = DETAIL
-            elif state["screen"] is DETAIL:
+                state["screen"] = detail
+            elif state["screen"] is detail:
                 if fail_click:
                     raise AssertionError("failed job must never open matchmaking")
-                state["screen"] = BLANK
+                state["screen"] = modal if match_error and not state.get("closed") else BLANK
 
         ctrl = _FakeController(on_action=click)
         ctx = _FakeContext(ctrl)
         self.ctrl = ctrl
         self.ctx = ctx
         def ocr(_, frame, roi):
+            if frame is modal:
+                return words("服务器错误", "无法在服务器上执行操作(3)")
             if frame is INTRO:
                 if state["idx"] and results[state["idx"] - 1] in ("last_lobby", "late_network"):
                     state["post_reads"] = state.get("post_reads", 0) + 1
@@ -122,8 +159,9 @@ class Reliability(IsolatedMPTest):
                     {"text": "31,465+", "box": [700, 16, 85, 27]}]
             if frame is LIST:
                 return [{"text": "3,229", "box": [430, 235, 80, 25]}]
-            if frame is DETAIL:
-                return [{"text": "4/4", "box": [510, 650, 60, 28]},
+            if frame is detail:
+                tokens = [{"text": "31,465+", "box": [700, 16, 85, 27]}] if match_error is True else []
+                return tokens + [{"text": "4/4", "box": [510, 650, 60, 28]},
                         {"text": "开始", "box": [1080, 640, 60, 30]},
                         {"text": "3,229", "box": [950, 120, 80, 24]},
                         {"text": "Jaguar XJR-15", "box": [170, 110, 150, 22]}]
@@ -150,7 +188,15 @@ class Reliability(IsolatedMPTest):
                 ctx.tasker.stopping = True
         real = mp._tap
         rec = self.reader.recognize_from_lines(["沙漠高速", "长路漫漫"])
-        with patch.object(mp, "_tap", tap), patch.object(mp, "recognize_mp_track_before_race", return_value=rec):
+        def track(*args, **kwargs):
+            if match_error:
+                kwargs["capture_fn"](ctx)
+            return rec
+        def home(*args, **kwargs):
+            state["screen"] = INTRO
+            return INTRO
+        with patch.object(mp, "_tap", tap), patch.object(mp, "recognize_mp_track_before_race", side_effect=track), \
+                patch.object(mp, "_return_via_home", side_effect=home if match_error else mp._return_via_home):
             out = mp.run_mp_repeatable_loop(ctx, ROOT, self.cat, **self.outputs, max_rounds=target,
                         allow_start_race=True, emit_gui_log=False, capture_fn=lambda _: state["screen"],
                         ocr_fn=ocr, race_runner_fn=None if real_runner else race, sleep=sleep, **options)

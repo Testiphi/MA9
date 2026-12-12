@@ -33,7 +33,7 @@ import numpy as np
 
 from .common_popups import (
     PASS_UNLOCK_CHECK, CommonPopupKind, PopupActionKind, classify_common_popup,
-    close_verified_pass_unlock, confirm_popup, dismiss_common_popups,
+    close_verified_pass_unlock, confirm_popup, dismiss_common_popups, find_modal_pink_close_x,
 )
 from .currency_guard import has_blue_token_pixels
 from .models import League, Rect
@@ -2328,6 +2328,45 @@ class _MPStop(Exception):
     pass
 
 
+class _MatchInterrupted(Exception):
+    """Leave the pre-race reader before any popup input."""
+
+
+def _match_error_x(frame):
+    # Only the observed error (3) layout. Never use the generic fallback point.
+    if frame.shape != (720, 1280, 3):
+        return None
+    b, g, r = cv2.split(frame[211:278, 1030:1130])
+    if np.count_nonzero((r > 185) & (g < 75) & (b < 155)) < 800:
+        return None
+    pt = find_modal_pink_close_x(frame)
+    if pt and 1068 <= pt[0] <= 1098 and 233 <= pt[1] <= 259 and not is_race_hud_alive(frame, bgr=True).alive:
+        return pt
+    return None
+
+
+def _verify_match_error(context, frame, capture_fn, ocr_fn):
+    for _ in range(2):
+        if _is_stopping(context) or not _match_error_x(frame):
+            return None
+        words = ocr_fn(context, frame, (0, 0, 1280, 720))
+        det = classify_common_popup(words, frame=frame, allow_settlement=True)
+        if _is_stopping(context) or not det or det.kind != CommonPopupKind.SERVER_ERROR:
+            return None
+        text = re.sub(r"\s", "", "".join(str(w.get("text", "")) for w in words)).upper()
+        if re.search(r"购买|蓝币|点券|支付|充值|消耗|补油|加油|确认|确定|广告|花费|￥|¥|\$|BUY|PAY|REFILL|SPEND", text):
+            return None
+        lines = [re.sub(r"\s", "", line).translate(str.maketrans("（[）]", "(())")) for line in det.observed_text]
+        if "服务器错误" not in lines or "无法在服务器上执行操作(3)" not in lines:
+            return None
+        previous = frame
+        frame = capture_fn(context)
+    # OCR can take a second. Require the modal, including text, to remain still.
+    if not _is_stopping(context) and cv2.absdiff(previous[208:512, 150:1130], frame[208:512, 150:1130]).mean() < 1:
+        return _match_error_x(frame)
+    return None
+
+
 # Static OCR nodes avoid cloning the 92k-entry package pipeline for every read.
 _MP_OCR_NODES = {
     (686, 12, 106, 36): "MPReadEntryToken",
@@ -2919,8 +2958,60 @@ def run_mp_repeatable_loop(
             event("play_unlit", stage=key)
             sleep(0.20)
 
+    pending_rejection = None
+
+    def match_capture(ctx):
+        frame = checked_capture(ctx)
+        if not row["entered"] and _match_error_x(frame):
+            raise _MatchInterrupted(frame)
+        return frame
+
+    def handle_match_error(frame):
+        nonlocal pending_rejection
+        event("popup", kind="match_error_candidate")
+        point = _verify_match_error(context, frame, checked_capture, checked_ocr)
+        check()
+        if not point or not _tap(context, *point):
+            return "stopped_popup_guard"
+        row["match_error"] = "server_3"
+        log("匹配时服务器拒绝了请求（3），正在核对返回页面，不补发本次请求")
+        sleep(1.2)
+        for _ in range(8):
+            current = checked_capture(context)
+            if selected_league(current) is not None:
+                break
+            sleep(.3)
+        else:
+            return "entry_unconfirmed"
+        if selected_league(current).label != row["selection"]["league"]:
+            return "entry_unconfirmed"
+        current = _return_via_home(context, root, current, **io)
+        if selected_league(current) is not None:
+            return "entry_unconfirmed"
+        _navigate_home_to_classic_intro(context, [], **io)
+        before = row["lobby"].get("rating")
+        tokens = stats.blue_tokens_latest
+        for _ in range(2):
+            current = checked_capture(context)
+            words = checked_ocr(context, current, full)
+            if classify_common_popup(words, frame=current, allow_settlement=True):
+                return "stopped_popup_guard"
+            lobby = read_mp_lobby_status(words, frame=current)
+            if (not lobby.on_intro_screen or lobby.league is None or lobby.league.label != row["player_league"]
+                    or before is None or lobby.rating != before or tokens is None
+                    or parse_top_bar_currencies(words, frame=current)["blue_tokens"] != tokens):
+                return "entry_unconfirmed"
+        if balance("match_rejected", current, words):
+            return "balance_decreased"
+        if stats.balance_snapshots[-1]["blue_tokens"] != tokens:
+            return "entry_unconfirmed"
+        pending_rejection = (before, tokens, row["selection"]["performance"]["model"],
+                             row["final_detail"]["fuel_cur"], row["selection"]["league"])
+        event("match_rejected", code=3)
+        return "match_rejected"
+
     def play():
-        nonlocal errors
+        nonlocal errors, pending_rejection
         issue = prepare()
         check()
         if issue:
@@ -2973,6 +3064,13 @@ def run_mp_repeatable_loop(
         if initial_rating and final_rating and initial_rating != final_rating:
             return "rating_changed"
         row["car_rating"] = sel["card"].get("rating") or final_rating or initial_rating
+        if pending_rejection is not None:
+            evidence = (row["lobby"].get("rating"), stats.blue_tokens_latest, performance["model"],
+                        row["final_detail"]["fuel_cur"], sel["league"])
+            if (None in evidence or pending_rejection != evidence
+                    or stats.balance_snapshots[-1]["blue_tokens"] != pending_rejection[1]):
+                return "match_state_changed"
+            pending_rejection = None
         check()
         row["start_attempted"] = True
         if not checkpoint("start_pending"):
@@ -2989,7 +3087,8 @@ def run_mp_repeatable_loop(
             return "progress_write_failed"
         check()
         sleep(1.0)
-        rec = recognize_mp_track_before_race(context, recognizer, timeout_s=track_detect_timeout_s, **io)
+        rec = recognize_mp_track_before_race(context, recognizer, timeout_s=track_detect_timeout_s,
+                                            capture_fn=match_capture, ocr_fn=checked_ocr, sleep=sleep)
         check()
         if rec.method == "stopped":
             raise _MPStop
@@ -3015,6 +3114,7 @@ def run_mp_repeatable_loop(
                 context, doc, hud_reader=reader, wait_for_icons=wait_for_icons,
                 enable_aerial_guard=enable_aerial_guard, smart_drive_fallback=smart_drive_fallback,
                 max_duration_s=max_race_duration_s, start_timeout_s=75.0, on_enter=entered_race,
+                capture_fn=match_capture,
             )
         marks["exit"] = time.monotonic()
         rs = summary.to_dict() if hasattr(summary, "to_dict") else dict(summary)
@@ -3141,6 +3241,8 @@ def run_mp_repeatable_loop(
             "below_rank_floor": "当前性能分未超过国服满改分的 90%",
             "unknown_max_rank": "无法确认车型对应的国服满改分",
             "entry_unconfirmed": "未能确认入赛，请检查游戏画面",
+            "match_rejected": "服务器错误（3），已返回经典多人。未确认入赛，本次发车仍计入上限",
+            "match_state_changed": "服务器错误后评级、余额、车辆或油量变化，请核对后再开赛",
             "progress_write_failed": "无法保存进度，已停止开赛。请检查磁盘和写入权限",
             "stopped_popup_guard": "已保护停止，请核对弹窗和余额，勿直接重开",
             "race_in_progress": "检测到比赛进行中，未发送返回或开赛操作",
@@ -3181,7 +3283,11 @@ def run_mp_repeatable_loop(
             if not checkpoint("preparing"):
                 return finish("progress_write_failed")
             check()
-            status = row["status"] = play()
+            try:
+                status = play()
+            except _MatchInterrupted as exc:
+                status = handle_match_error(exc.args[0])
+            row["status"] = status
             check()
             if status.startswith("selection_failed:") or status in {
                 "unsafe_detail", "fuel_changed", "rating_changed", "vehicle_changed", "vehicle_unverified",
@@ -3190,6 +3296,12 @@ def run_mp_repeatable_loop(
                 stats.selection_failures += 1
             if status == "completed":
                 errors = 0
+            elif (status == "match_rejected" and errors < budget and stats.start_operations < target
+                  and len(rounds) < max_attempts):
+                errors += 1
+                retry = True
+                sleep(2.0)
+                check()
             elif status in {"network_error", "intro_probe_failed", "intro_navigation_failed",
                             "car_list_entry_failed", "intro_changed", "selection_failed:not_on_car_list"}:
                 if len(rounds) >= max_attempts:

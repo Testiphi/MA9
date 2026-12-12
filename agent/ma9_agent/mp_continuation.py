@@ -135,7 +135,7 @@ def verify_lobby(context, plan, root):
         words = ocr_roi(context, frame, (0, 0, 1280, 720))
         lobby = read_mp_lobby_status(words, frame=frame)
         if (stopping(context) or classify_common_popup(words, frame=frame, allow_settlement=True)
-                or not lobby.on_intro_screen or not lobby.league or lobby.league.label != plan["league"]
+                or not lobby.on_intro_screen or lobby.league is None or lobby.league.label != plan["league"]
                 or lobby.rating != plan["rating"]
                 or parse_top_bar_currencies(words, frame=frame)["blue_tokens"] != plan["balance"]):
             raise Refused("请确认原账号停在经典多人介绍页，段位、评级和余额必须与上次一致")
