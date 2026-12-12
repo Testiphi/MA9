@@ -256,6 +256,11 @@ class StrategyV2Controller:
         self._smart_straight_streak: int = 0
         self._smart_drift_active: bool = False
         self._last_smart_swipe_t: float = -10.0
+        self._route_candidate = None
+        self._route_candidate_t = -10.0
+        self._route_lock = None
+        self._route_missing_since = None
+        self._last_smart_direction = 0
         self.events_log: list[dict[str, Any]] = []
 
     def activate_smart_drive_takeover(self) -> None:
@@ -304,6 +309,50 @@ class StrategyV2Controller:
                 self._blue_fallback_t = t_s + blue_fallback_ms / 1000.0
                 self._blue_expire_t = t_s + 1.25
                 cmd.reasons.append(f"{reason}_arm")
+
+    def _smart_route(self, t_s, hud, cmd):
+        """Debounce the highlighted slot and hold one destination per fork."""
+        n, cur, kinds = hud.icon_count, hud.selected_icon_idx, hud.icon_kinds
+        if n < 2:
+            self._route_candidate = None
+            if self._route_missing_since is None:
+                self._route_missing_since = t_s
+            elif t_s - self._route_missing_since >= 0.22:
+                self._route_lock = None
+            return
+        self._route_missing_since = None
+        if (n not in (2, 3) or len(kinds) != n or not 0 <= cur < n or
+                cmd.route_cmd != "none" or t_s < self._drift_lock_until_t):
+            self._route_candidate = None
+            return
+        priorities = [TD_ROUTE_ICON_PRIORITY.get(k, 0) for k in kinds]
+        top = max(priorities)
+        if top < 3 or priorities[cur] == top:
+            self._route_candidate = None
+            if self._route_lock and cur == self._route_lock[1]:
+                self._route_lock = (n, cur, cur)
+            return
+        best = min((i for i, score in enumerate(priorities) if score == top), key=lambda i: abs(i-cur))
+        direction = 1 if best > cur else -1
+        if self._route_lock is not None:
+            count, goal, origin = self._route_lock
+            # A three-slot fork may need a second step. No retry on stale
+            # selection, flicker, a changed icon count or a different target.
+            if count != n or best != goal or abs(goal-origin) != 2 or cur != 1:
+                self._route_candidate = None
+                return
+        candidate = (n, cur, best, kinds[best])
+        stable = self._route_candidate == candidate and 0 < t_s - self._route_candidate_t <= .65
+        self._route_candidate, self._route_candidate_t = candidate, t_s
+        wait = 1.6 if direction == -self._last_smart_direction else .30
+        if not stable or t_s - self._last_smart_swipe_t < wait:
+            return
+        self._last_smart_swipe_t, self._last_smart_direction = t_s, direction
+        self._route_lock = (n, best, cur)
+        self._route_candidate = None
+        side = "right" if direction > 0 else "left"
+        cmd.route_cmd = "swipe_" + side
+        cmd.reasons.append(f"smart_icon_{side}:{kinds[best]}")
 
     def step(
         self,
@@ -596,25 +645,7 @@ class StrategyV2Controller:
 
         # 4b. Visual smart-drive fallback (priority route icon pick + minimap curve drift)
         if smart_mode:
-            if (
-                cmd.route_cmd == "none"
-                and hud_state.icon_count >= 2
-                and len(hud_state.icon_kinds) == hud_state.icon_count
-                and 0 <= hud_state.selected_icon_idx < hud_state.icon_count
-                and (t_s - self._last_smart_swipe_t) >= 0.30
-            ):
-                prios = [TD_ROUTE_ICON_PRIORITY.get(k, 0) for k in hud_state.icon_kinds]
-                best_prio = max(prios)
-                cur_idx = hud_state.selected_icon_idx
-                best_idx = cur_idx if prios[cur_idx] == best_prio else prios.index(best_prio)
-                if best_idx < cur_idx:
-                    cmd.route_cmd = "swipe_left"
-                    self._last_smart_swipe_t = t_s
-                    cmd.reasons.append(f"smart_icon_left:{hud_state.icon_kinds[best_idx]}")
-                elif best_idx > cur_idx:
-                    cmd.route_cmd = "swipe_right"
-                    self._last_smart_swipe_t = t_s
-                    cmd.reasons.append(f"smart_icon_right:{hud_state.icon_kinds[best_idx]}")
+            self._smart_route(t_s, hud_state, cmd)
 
             if hud_state.minimap_valid and t_s >= self._drift_lock_until_t and not self.drift_active:
                 abs_tilt = abs(hud_state.minimap_tilt)

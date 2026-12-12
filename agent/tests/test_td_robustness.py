@@ -134,7 +134,10 @@ class AerialGuardAndSmartDriveControllerTest(unittest.TestCase):
                 minimap_tilt=2.0,
             ),
         )
-        self.assertEqual(cmd_ic.route_cmd, "swipe_right")
+        self.assertEqual(cmd_ic.route_cmd, "none")
+        second = ctrl.step(2.15, 15, TDHudSnapshot(icon_count=3, selected_icon_idx=0,
+                          icon_kinds=("straight_arrow", "nitro_bottle", "barrel_roll")))
+        self.assertEqual(second.route_cmd, "swipe_right")
 
         # Sharp curve on minimap -> enters drift
         cmd_enter = ctrl.step(
@@ -160,6 +163,31 @@ class AerialGuardAndSmartDriveControllerTest(unittest.TestCase):
         self.assertEqual(cmd_exit.drift_cmd, "release")
         self.assertEqual(cmd_exit.nitro_cmd, "double_tap")
         self.assertIn("smart_minimap_drift_exit_nitro", cmd_exit.reasons)
+
+
+class SmartRoutingTests(unittest.TestCase):
+    def test_same_fork_does_not_ping_pong(self):
+        ctrl = StrategyV2Controller(None, smart_drive_fallback=True)
+        left = TDHudSnapshot(icon_count=2, selected_icon_idx=1, icon_kinds=("nitro_bottle", "straight_arrow"))
+        right = TDHudSnapshot(icon_count=2, selected_icon_idx=0, icon_kinds=("straight_arrow", "nitro_bottle"))
+        blank = TDHudSnapshot()
+        sequence = [right, right, left, left, blank, right, right, left, left, left, left, left, left]
+        actions = [ctrl.step(i*.25, 5, h).route_cmd for i,h in enumerate(sequence)]
+        self.assertEqual([a for a in actions if a != "none"], ["swipe_right"])
+        for t in [3.5, 3.8]:
+            ctrl.step(t, 6, blank)
+        self.assertEqual(ctrl.step(4.0, 7, left).route_cmd, "none")
+        self.assertEqual(ctrl.step(4.2, 7, left).route_cmd, "swipe_left")
+
+    def test_second_step_requires_visible_movement_and_same_goal(self):
+        ctrl = StrategyV2Controller(None, smart_drive_fallback=True)
+        actions = []
+        for i, selection in enumerate([0, 0, 0, 0, 1, 1, 1, 1]):
+            h = TDHudSnapshot(icon_count=3, selected_icon_idx=selection,
+                              icon_kinds=("straight_arrow", "flat_ramp", "barrel_roll"))
+            if ctrl.step(i*.22, 8, h).route_cmd != "none":
+                actions.append(i)
+        self.assertEqual(actions, [1, 5])
 
 
 class FakeJob:
