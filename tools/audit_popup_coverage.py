@@ -14,7 +14,8 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SUITES = ("test_common_popups", "test_mp_reliability", "test_mp_runtime",
-          "test_gauntlet_daily_fsm", "test_gauntlet_runtime_hooks")
+          "test_gauntlet_daily_fsm", "test_gauntlet_runtime_hooks",
+          "test_popup_tool", "test_td_race_adapter")
 
 
 def main():
