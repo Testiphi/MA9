@@ -547,6 +547,20 @@ class Reliability(IsolatedMPTest):
                        dict(performance=dict(model="LOTUS EVIJA",rating=4300))]:
             self.assertFalse(mp._missing_card_rank_match(ocr, dict(selection, **change), catalog))
 
+    def test_akula_noisy_brand_still_requires_exact_unique_model_and_live_rating(self):
+        catalog = mp.max_rank_catalog(ROOT)
+        sel = dict(initial_detail_title="GINETTA AKULA", performance=dict(model="GINETTA AKULA",rating=4347))
+        ocr = [dict(text=t, box=b) for t,b in [
+            ("GINETTA",[173,109,85,23]),("AKULA",[173,133,95,28]),("4,347",[930,121,90,35])]]
+        for name in ("Ginetto AKULA", "Sinetto AKULA"):
+            sel["card"] = dict(vehicle_title=name, rating=None)
+            self.assertTrue(mp._missing_card_rank_match(ocr, sel, catalog))
+            self.assertFalse(mp._missing_card_rank_match(ocr, sel, catalog + [("AKULA EVO",4550,6)]))
+            self.assertFalse(mp._missing_card_rank_match(ocr, dict(sel,initial_detail_title=""), catalog))
+            self.assertFalse(mp._missing_card_rank_match(ocr, dict(sel,card=dict(sel["card"],rating=4222)), catalog))
+        for name in ("GINETTO AKUL", "LEGO GINETTA AKULA", "UNKNOWN AKULA"):
+            self.assertFalse(mp._unique_model_label(name, "GINETTA AKULA", catalog))
+
     def test_stop_during_drag_releases_only(self):
         ctrl = FakeController()
         ctx = _FakeContext(ctrl)

@@ -1434,6 +1434,17 @@ def ensure_touchdrive_on_detail(
     return read_mp_detail_status(frame, words, bgr=True)
 
 
+def _unique_model_label(label, title, catalog):
+    """Only the manufacturer may be noisy. Reject any shared model or variant."""
+    make, _, model = title.partition(" ")
+    raw_make, _, raw_model = _norm_car_key(label).partition(" ")
+    return bool(len(make) >= 6 and len(model) >= 5 and raw_model == model
+                and "LEGO" not in title and "LEGO" not in raw_make
+                and len(raw_make) == len(make)
+                and sum(a != b for a, b in zip(raw_make, make)) <= 2
+                and [t for t, _, _ in catalog if model in t] == [title])
+
+
 def _same_ordered_card(before, after, card):
     """On a repeated OCR match, independently verify the complete card and tap area."""
     if before is None or not card.fully_visible or before.shape != (720, 1280, 3) or after.shape != before.shape:
@@ -1778,8 +1789,9 @@ def select_mp_car_smart(
             cards = view["cards"]
             if current:
                 cards = filter_cards_left_of_divider(cards, view["dividers"])
-            matches = [c for c in cards if c.fully_visible and c.rating == hint["rating"]
-                       and performance_gate(rank_catalog, c.vehicle_title, c.rating).get("model") == hint["model"]]
+            matches = [c for c in cards if c.fully_visible and c.rating in (None, hint["rating"])
+                       and (performance_gate(rank_catalog, c.vehicle_title, c.rating).get("model") == hint["model"]
+                            or _unique_model_label(c.vehicle_title, hint["model"], rank_catalog))]
             if len(matches) != 1:
                 if current:
                     continue
@@ -2352,7 +2364,8 @@ def _missing_card_rank_match(words, selection, catalog):
     raw = _norm_car_key(card.get("vehicle_title"))
     return bool(105 <= by < 132 <= my <= 162 and make and len(model) >= 5
                 and title == expected["model"] == selection.get("initial_detail_title")
-                and len(raw) == len(model) + 2 and raw[1:] == " " + model
+                and ((len(raw) == len(model) + 2 and raw[1:] == " " + model)
+                     or _unique_model_label(raw, title, catalog))
                 and [t for t, _, _ in catalog if model in t] == [title])
 
 
