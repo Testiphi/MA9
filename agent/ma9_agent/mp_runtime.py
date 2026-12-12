@@ -37,6 +37,7 @@ from .mp_stats import (
     append_race_tape,
     parse_settlement_rewards,
     parse_top_bar_currencies,
+    upload_race_tape,
 )
 from .race_strategy_schema import RaceStrategyCatalog
 from .selection_runtime import frame_of, ocr_roi
@@ -529,7 +530,12 @@ def _norm_car_key(text: str | None, aliases: Mapping[str, str] | None = None) ->
 
 
 def load_mp_car_selection_strategy(path_or_root: str | Path | None = None) -> dict[str, Any]:
-    """Load user-customizable per-league car priority config (with full-star reverse fallback)."""
+    """Load user-customizable per-league car priority config (with full-star reverse fallback).
+
+    When ``path_or_root`` is a directory, prefers user overrides in
+    ``config/mp_car_selection_strategy.json`` over the bundled
+    ``data/sources/mp_car_selection_strategy.json``.
+    """
     default_doc: dict[str, Any] = {
         "schema_version": 1,
         "fallback_mode": "full_star_reverse",
@@ -542,7 +548,8 @@ def load_mp_car_selection_strategy(path_or_root: str | Path | None = None) -> di
         return default_doc
     p = Path(path_or_root)
     if p.is_dir():
-        p = p / "data/sources/mp_car_selection_strategy.json"
+        user_override = p / "config/mp_car_selection_strategy.json"
+        p = user_override if user_override.is_file() else (p / "data/sources/mp_car_selection_strategy.json")
     if not p.is_file():
         return default_doc
     try:
@@ -552,6 +559,183 @@ def load_mp_car_selection_strategy(path_or_root: str | Path | None = None) -> di
     except Exception:
         pass
     return default_doc
+
+
+def parse_custom_priority_cars(raw: str | Sequence[str] | None) -> list[str]:
+    """Parse user-entered car names separated by commas, semicolons, or newlines."""
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        parts = re.split(r"[,，;；\r\n]+", raw)
+    else:
+        parts = [str(item) for item in raw]
+    out: list[str] = []
+    seen: set[str] = set()
+    for part in parts:
+        cleaned = re.sub(r"\s+", " ", str(part).strip())
+        key = cleaned.upper()
+        if cleaned and key not in seen:
+            seen.add(key)
+            out.append(cleaned)
+    return out
+
+
+def build_effective_car_strategy(
+    base_strategy: Mapping[str, Any],
+    *,
+    car_selection_mode: str = "smart_priority",
+    custom_priority_cars: str | Sequence[str] | None = None,
+    zero_swipe_fast_reuse: bool | None = None,
+    allow_lower_league_fallback: bool | None = None,
+) -> dict[str, Any]:
+    """Build runtime car-selection strategy dict from base config + GUI overrides."""
+    eff = dict(base_strategy)
+    base_leagues = eff.get("leagues") if isinstance(eff.get("leagues"), Mapping) else {}
+    mode = str(car_selection_mode or "smart_priority").strip().lower()
+    if mode == "full_star_reverse":
+        eff["leagues"] = {}
+    elif mode == "custom_inline":
+        custom = parse_custom_priority_cars(custom_priority_cars)
+        if custom:
+            merged_leagues: dict[str, list[str]] = {}
+            for lg in League:
+                existing = list(base_leagues.get(lg.label, ()))
+                seen_u = {c.upper() for c in custom}
+                merged_leagues[lg.label] = [*custom, *(c for c in existing if c.upper() not in seen_u)]
+            eff["leagues"] = merged_leagues
+        else:
+            eff["leagues"] = {str(k): list(v) for k, v in base_leagues.items()}
+    else:
+        eff["leagues"] = {str(k): list(v) for k, v in base_leagues.items()}
+
+    if zero_swipe_fast_reuse is not None:
+        eff["zero_swipe_fast_reuse"] = bool(zero_swipe_fast_reuse)
+    if allow_lower_league_fallback is not None:
+        eff["allow_lower_league_fallback"] = bool(allow_lower_league_fallback)
+    return eff
+
+
+def build_dynamic_reward_picker(
+    mode: str = "avoid_red_trade",
+    slot: int = 1,
+) -> Callable[[list[dict[str, Any]]], int | None] | None:
+    """Return a ``dynamic_reward_picker`` callback for milestone dynamic-reward screens."""
+    norm = str(mode or "avoid_red_trade").strip().lower()
+    if norm == "leftmost":
+        return lambda _candidates: 0
+    if norm == "fixed_slot":
+        idx = max(0, min(4, int(slot) - 1))
+        return lambda candidates: min(idx, max(0, len(candidates) - 1)) if candidates else 0
+    return None
+
+
+def _coerce_league(value: League | str | None) -> League | None:
+    if value is None or isinstance(value, League):
+        return value
+    text = str(value).strip()
+    if not text:
+        return None
+    parsed = parse_league_from_text(text)
+    if parsed is not None:
+        return parsed
+    try:
+        return League.from_label(text)
+    except Exception:
+        return None
+
+
+def check_mp_stop_condition(
+    *,
+    stop_rule: str = "none",
+    league: League | str | None = None,
+    rating: int | None = None,
+    milestone_score: int | None = None,
+    rank_position: int | None = None,
+    target_league: League | str | None = None,
+    target_rating: int | None = None,
+    target_milestone: int | None = None,
+    target_rank: int | None = None,
+) -> tuple[bool, str | None]:
+    """Evaluate Multiplayer auto-stop target rules against live Intro readings."""
+    rule = str(stop_rule or "none").strip().lower()
+    if rule in ("", "none"):
+        return False, None
+
+    cur_lg = _coerce_league(league)
+    tgt_lg = _coerce_league(target_league)
+    lg_hit = cur_lg is not None and tgt_lg is not None and int(cur_lg) >= int(tgt_lg)
+    rating_hit = (
+        rating is not None
+        and target_rating is not None
+        and int(target_rating) > 0
+        and int(rating) >= int(target_rating)
+    )
+    milestone_hit = (
+        milestone_score is not None
+        and target_milestone is not None
+        and int(target_milestone) > 0
+        and int(milestone_score) >= int(target_milestone)
+    )
+    rank_hit = (
+        rank_position is not None
+        and target_rank is not None
+        and int(target_rank) > 0
+        and int(rank_position) <= int(target_rank)
+    )
+
+    if rule == "target_league" and lg_hit and cur_lg is not None and tgt_lg is not None:
+        return True, f"段位达标（当前 {cur_lg.label} >= 目标 {tgt_lg.label}）"
+    if rule == "target_rating" and rating_hit:
+        return True, f"评级分达标（当前 {int(rating):,} >= 目标 {int(target_rating):,}）"
+    if rule == "target_milestone" and milestone_hit:
+        return True, f"里程碑分达标（当前 {int(milestone_score):,} >= 目标 {int(target_milestone):,}）"
+    if rule == "target_rank" and rank_hit:
+        return True, f"排行榜排名达标（当前 #{int(rank_position):,} <= 目标 #{int(target_rank):,}）"
+    if rule == "league_or_rank":
+        if lg_hit and cur_lg is not None and tgt_lg is not None:
+            return True, f"段位达标（当前 {cur_lg.label} >= 目标 {tgt_lg.label}）"
+        if rank_hit:
+            return True, f"排行榜排名达标（当前 #{int(rank_position):,} <= 目标 #{int(target_rank):,}）"
+    if rule == "league_and_rank" and lg_hit and rank_hit and cur_lg is not None and tgt_lg is not None:
+        return (
+            True,
+            f"段位与排名双达标（{cur_lg.label} >= {tgt_lg.label} 且 #{int(rank_position):,} <= #{int(target_rank):,}）",
+        )
+    return False, None
+
+
+def _emit_mp_gui_log(context: Any, text: str, *, enabled: bool = True) -> None:
+    """Emit a live Chinese status line to stdout and MFAAvalonia's focus log pane."""
+    if not enabled or not text:
+        return
+    print(text, flush=True)
+    if not hasattr(context, "run_action"):
+        return
+    try:
+        entry = "MA9MPProgressLog"
+        context.run_action(
+            entry,
+            box=(0, 0, 0, 0),
+            pipeline_override={
+                entry: {
+                    "action": "DoNothing",
+                    "pre_delay": 0,
+                    "post_delay": 0,
+                    "pre_wait_freezes": 0,
+                    "post_wait_freezes": 0,
+                    "next": [],
+                    "focus": {
+                        "Node.Action.Starting": {
+                            "content": text,
+                            "display": "log",
+                            "trace": False,
+                        }
+                    },
+                }
+            },
+        )
+    except Exception:
+        pass
 
 
 def match_priority_car_index(
@@ -1208,6 +1392,7 @@ MP_SETTLEMENT_CONTINUE_TAP_720P: tuple[int, int] = (1090, 655)
 def _attempt_self_heal_to_mp(
     context: Any,
     *,
+    dynamic_reward_picker: Callable[[list[dict[str, Any]]], int | None] | None = None,
     capture_fn: Callable[[Any], np.ndarray] = frame_of,
     ocr_fn: Callable[[Any, np.ndarray, tuple[int, int, int, int]], list[dict[str, Any]]] = ocr_roi,
     sleep: Callable[[float], None] = time.sleep,
@@ -1227,6 +1412,7 @@ def _attempt_self_heal_to_mp(
             allow_settlement=True,
             allow_free_refill=False,
             allow_watch_ad=False,
+            dynamic_reward_picker=dynamic_reward_picker,
             capture_fn=capture_fn,
             ocr_fn=ocr_fn,
             sleep=sleep,
@@ -1274,6 +1460,7 @@ def run_mp_repeatable_loop(
     max_rounds: int = 1,
     allow_start_race: bool = False,
     allowed_statuses: tuple[str, ...] = ("scouted", "verified_live"),
+    use_track_strategy: bool = True,
     player_league_override: League | None = None,
     ensure_owned_filter: bool = True,
     auto_enable_td: bool = True,
@@ -1284,6 +1471,21 @@ def run_mp_repeatable_loop(
     max_race_duration_s: float = 220.0,
     max_consecutive_errors: int = 3,
     selection_strategy: Mapping[str, Any] | None = None,
+    car_selection_mode: str = "smart_priority",
+    custom_priority_cars: str | Sequence[str] | None = None,
+    zero_swipe_fast_reuse: bool | None = None,
+    allow_lower_league_fallback: bool | None = None,
+    stop_rule: str = "none",
+    stop_target_league: League | str | None = None,
+    stop_target_rating: int | None = None,
+    stop_target_milestone: int | None = None,
+    stop_target_rank: int | None = None,
+    dynamic_reward_mode: str = "avoid_red_trade",
+    dynamic_reward_slot: int = 1,
+    record_race_tape: bool = True,
+    upload_race_tape_enabled: bool = False,
+    upload_race_tape_url: str | None = None,
+    emit_gui_log: bool = True,
     unmatched_log_path: Path | None = None,
     stats_path: Path | None = None,
     race_tape_path: Path | None = None,
@@ -1299,20 +1501,30 @@ def run_mp_repeatable_loop(
     When ``allow_start_race=True``, executes matchmaking track recognition across
     all 261 tracks, runs TouchDrive Strategy v2 (or visual smart-drive fallback
     while logging unrecognized CN track names for alias backfill), safely clears
-    post-race settlement popups without ever spending blue tokens, records live
-    session statistics + anonymized race tapes, and self-heals transient glitches
-    across multi-round runs.
+    post-race settlement popups without ever spending blue tokens, evaluates
+    optional league/rating/milestone/rank auto-stop rules, records live session
+    statistics + anonymized race tapes, emits GUI progress logs, and self-heals
+    transient glitches across multi-round runs.
     """
     extra_tracks = load_multiplayer_extra_tracks(root / "data/sources/multiplayer_tracks.json")
     recognizer = TrackRecognizer(strategy_catalog, extra_tracks=extra_tracks)
     log_path = unmatched_log_path or (root / "debug/mp_unmatched_tracks.jsonl")
     live_stats_path = stats_path or (root / "debug/mp_session_stats.json")
     tape_path = race_tape_path or (root / "debug/race_tapes/mp_tapes.jsonl")
-    car_strategy = (
+    base_car_strategy = (
         dict(selection_strategy)
         if selection_strategy is not None
         else load_mp_car_selection_strategy(root)
     )
+    car_strategy = build_effective_car_strategy(
+        base_car_strategy,
+        car_selection_mode=car_selection_mode,
+        custom_priority_cars=custom_priority_cars,
+        zero_swipe_fast_reuse=zero_swipe_fast_reuse,
+        allow_lower_league_fallback=allow_lower_league_fallback,
+    )
+    reward_picker = build_dynamic_reward_picker(dynamic_reward_mode, dynamic_reward_slot)
+    target_league_enum = _coerce_league(stop_target_league)
 
     stats = MPSessionStats()
     active_league: League | None = player_league_override
@@ -1323,7 +1535,25 @@ def run_mp_repeatable_loop(
     max_attempts = target_rounds + (max_consecutive_errors * 2 if (allow_start_race and target_rounds > 1) else 0)
     attempt_idx = 0
 
-    def _finish(status: str, *, starts_race: bool | None = None) -> dict[str, Any]:
+    mode_desc = "实机开赛" if allow_start_race else "仅选车预演(不开赛)"
+    strat_desc = (
+        "纯视觉兜底"
+        if not use_track_strategy
+        else ("仅实机认证策略" if allowed_statuses == ("verified_live",) else "全量261图策略")
+    )
+    _emit_mp_gui_log(
+        context,
+        f"[多人] 启动：{mode_desc} | 目标 {target_rounds} 局 | 选车={car_selection_mode} | "
+        f"跑法={strat_desc} | 动态奖励={dynamic_reward_mode} | 蓝币0消耗硬守卫已激活",
+        enabled=emit_gui_log,
+    )
+
+    def _finish(
+        status: str,
+        *,
+        starts_race: bool | None = None,
+        stop_reason: str | None = None,
+    ) -> dict[str, Any]:
         if allow_start_race:
             try:
                 stats.save(live_stats_path)
@@ -1339,6 +1569,32 @@ def run_mp_repeatable_loop(
         }
         if starts_race is not None:
             out["starts_race"] = starts_race
+        if stop_reason:
+            out["stop_reason"] = stop_reason
+        if status == "stopped_target_reached":
+            _emit_mp_gui_log(
+                context,
+                f"[多人] 达标停止：{stop_reason or '目标条件已满足'} | {stats.format_summary_line()}",
+                enabled=emit_gui_log,
+            )
+        elif status == "completed":
+            _emit_mp_gui_log(
+                context,
+                f"[多人] 任务完成（{completed_rounds}/{target_rounds} 局）| {stats.format_summary_line()}",
+                enabled=emit_gui_log,
+            )
+        elif status == "dry_run_ready":
+            _emit_mp_gui_log(
+                context,
+                f"[多人] 预演就绪：已停在车辆详情页（未开赛），可核验选车与 TouchDrive。",
+                enabled=emit_gui_log,
+            )
+        elif status != "stopped":
+            _emit_mp_gui_log(
+                context,
+                f"[多人] 任务结束（{status}）| {stats.format_summary_line()}",
+                enabled=emit_gui_log,
+            )
         return out
 
     while completed_rounds < target_rounds and attempt_idx < max_attempts:
@@ -1368,6 +1624,7 @@ def run_mp_repeatable_loop(
                 allow_settlement=True,
                 allow_free_refill=False,
                 allow_watch_ad=False,
+                dynamic_reward_picker=reward_picker,
                 capture_fn=capture_fn,
                 ocr_fn=ocr_fn,
                 sleep=sleep,
@@ -1390,7 +1647,18 @@ def run_mp_repeatable_loop(
                     stats.record_restart(f"popup:{pop_out.handoff_kind}")
                     stats.record_match_result(completed=False)
                     stats.save(live_stats_path)
-                    _attempt_self_heal_to_mp(context, capture_fn=capture_fn, ocr_fn=ocr_fn, sleep=sleep)
+                    _emit_mp_gui_log(
+                        context,
+                        f"[多人] 捕获瞬时网络/服务器异常({pop_out.handoff_kind})，执行第 {stats.restarts} 次安全自愈...",
+                        enabled=emit_gui_log,
+                    )
+                    _attempt_self_heal_to_mp(
+                        context,
+                        dynamic_reward_picker=reward_picker,
+                        capture_fn=capture_fn,
+                        ocr_fn=ocr_fn,
+                        sleep=sleep,
+                    )
                     continue
                 round_rec["status"] = "stopped_popup_guard"
                 round_rec["popup_outcome"] = pop_out.to_dict()
@@ -1409,6 +1677,7 @@ def run_mp_repeatable_loop(
                         allow_settlement=True,
                         allow_free_refill=False,
                         allow_watch_ad=False,
+                        dynamic_reward_picker=reward_picker,
                         bgr=True,
                     )
                     if det_chk is not None:
@@ -1447,6 +1716,25 @@ def run_mp_repeatable_loop(
             if player_league_override is None and lobby.league is not None:
                 active_league = lobby.league
                 round_rec["league"] = active_league.label
+            hit_stop, stop_reason = check_mp_stop_condition(
+                stop_rule=stop_rule,
+                league=lobby.league or active_league,
+                rating=lobby.rating,
+                milestone_score=lobby.milestone_score,
+                rank_position=lobby.rank_position,
+                target_league=target_league_enum,
+                target_rating=stop_target_rating,
+                target_milestone=stop_target_milestone,
+                target_rank=stop_target_rank,
+            )
+            if hit_stop:
+                round_rec["status"] = "stopped_target_reached"
+                rounds.append(round_rec)
+                return _finish(
+                    "stopped_target_reached",
+                    starts_race=stats.matches_started > 0,
+                    stop_reason=stop_reason,
+                )
             # Tap Intro 开始 -> enters Car Selection list (retry up to 3x in case a toast banner covered the button)
             for _tap_try in range(3):
                 _tap(context, *MP_INTRO_START_TAP_720P)
@@ -1492,6 +1780,25 @@ def run_mp_repeatable_loop(
                         if player_league_override is None and lobby.league is not None:
                             active_league = lobby.league
                             round_rec["league"] = active_league.label
+                        hit_stop, stop_reason = check_mp_stop_condition(
+                            stop_rule=stop_rule,
+                            league=lobby.league or active_league,
+                            rating=lobby.rating,
+                            milestone_score=lobby.milestone_score,
+                            rank_position=lobby.rank_position,
+                            target_league=target_league_enum,
+                            target_rating=stop_target_rating,
+                            target_milestone=stop_target_milestone,
+                            target_rank=stop_target_rank,
+                        )
+                        if hit_stop:
+                            round_rec["status"] = "stopped_target_reached"
+                            rounds.append(round_rec)
+                            return _finish(
+                                "stopped_target_reached",
+                                starts_race=stats.matches_started > 0,
+                                stop_reason=stop_reason,
+                            )
                         for _tap_try in range(3):
                             _tap(context, *MP_INTRO_START_TAP_720P)
                             entered_list = False
@@ -1539,9 +1846,30 @@ def run_mp_repeatable_loop(
                 stats.record_restart(round_rec["status"])
                 stats.record_match_result(completed=False)
                 stats.save(live_stats_path)
-                _attempt_self_heal_to_mp(context, capture_fn=capture_fn, ocr_fn=ocr_fn, sleep=sleep)
+                _emit_mp_gui_log(
+                    context,
+                    f"[多人] 第 {completed_rounds + 1} 局选车未就绪({sel.get('status')})，执行第 {stats.restarts} 次安全自愈...",
+                    enabled=emit_gui_log,
+                )
+                _attempt_self_heal_to_mp(
+                    context,
+                    dynamic_reward_picker=reward_picker,
+                    capture_fn=capture_fn,
+                    ocr_fn=ocr_fn,
+                    sleep=sleep,
+                )
                 continue
             return _finish(round_rec["status"])
+
+        card_sel = sel.get("card") or {}
+        sel_car_name = str(card_sel.get("vehicle_title") or f"性能分 {card_sel.get('rating') or '未知'}")
+        sel_src = "优先车单" if card_sel.get("priority_index") is not None else "满星/倒序兜底"
+        _emit_mp_gui_log(
+            context,
+            f"[多人] 第 {completed_rounds + 1}/{target_rounds} 局选车完成：{sel.get('league')} · "
+            f"{sel_car_name}（{sel_src}，耗时 {sel_elapsed_s:.1f}s）",
+            enabled=emit_gui_log,
+        )
 
         # 4. Dry-run safety boundary
         if not allow_start_race:
@@ -1564,7 +1892,7 @@ def run_mp_repeatable_loop(
         round_rec["recognized_track"] = rec.to_dict()
 
         strategy_doc = None
-        if rec.matched and rec.city and rec.track:
+        if use_track_strategy and rec.matched and rec.city and rec.track:
             strategy_doc = strategy_catalog.get(
                 rec.city,
                 rec.track,
@@ -1572,8 +1900,20 @@ def run_mp_repeatable_loop(
             )
         round_rec["strategy_matched"] = strategy_doc is not None
 
-        if strategy_doc is None and (rec.city or rec.raw_text):
+        if use_track_strategy and strategy_doc is None and (rec.city or rec.raw_text):
             record_unmatched_mp_track(log_path, rec)
+
+        track_disp = rec.canonical_key if rec.matched else (rec.raw_text or "未识别赛道")
+        mode_disp = (
+            f"命中策略({len(strategy_doc.get('actions', []))}动作)"
+            if strategy_doc is not None
+            else ("纯视觉智能氮气" if not use_track_strategy else "视觉智能氮气兜底")
+        )
+        _emit_mp_gui_log(
+            context,
+            f"[多人] 赛道：{track_disp} | {mode_disp}",
+            enabled=emit_gui_log,
+        )
 
         if race_runner_fn is not None:
             race_summary = race_runner_fn(context, strategy_doc, rec)
@@ -1604,6 +1944,7 @@ def run_mp_repeatable_loop(
 
         # 6. Post-race settlement recovery back to Classic Intro / Car List (single-OCR fast ticks, blue-token guarded)
         recovered = False
+        post_lobby_snapshot: MPLobbyStatus | None = None
         settlement_coins: int | None = None
         finish_rank: int | None = None
         race_time: str | None = None
@@ -1635,6 +1976,7 @@ def run_mp_repeatable_loop(
                 allow_settlement=True,
                 allow_free_refill=False,
                 allow_watch_ad=False,
+                dynamic_reward_picker=reward_picker,
                 bgr=True,
             )
             if det is not None:
@@ -1674,6 +2016,7 @@ def run_mp_repeatable_loop(
                 )
                 if player_league_override is None and post_lobby.league is not None:
                     active_league = post_lobby.league
+                post_lobby_snapshot = post_lobby
                 recovered = True
                 break
             merged_post = " ".join(str(w.get("text", "")) for w in post_words).upper()
@@ -1707,9 +2050,8 @@ def run_mp_repeatable_loop(
         )
         try:
             stats.save(live_stats_path)
-            append_race_tape(
-                tape_path,
-                RaceTapeRecord(
+            if record_race_tape:
+                tape_rec = RaceTapeRecord(
                     schema_version=1,
                     timestamp=time.strftime("%Y-%m-%dT%H:%M:%S"),
                     mode="classic_mp",
@@ -1729,8 +2071,10 @@ def run_mp_repeatable_loop(
                     race_time=race_time,
                     touch_counts=dict(rs_dict.get("touch_counts") or {}),
                     status=str(race_status or "unknown"),
-                ),
-            )
+                )
+                append_race_tape(tape_path, tape_rec)
+                if upload_race_tape_enabled and upload_race_tape_url:
+                    upload_race_tape(str(upload_race_tape_url).strip(), tape_rec)
         except Exception:
             pass
 
@@ -1738,11 +2082,48 @@ def run_mp_repeatable_loop(
         consecutive_errors = 0 if recovered else (consecutive_errors + 1)
         round_rec["status"] = "completed" if recovered else "completed_unsettled"
         rounds.append(round_rec)
+        rank_txt = f"第{finish_rank}" if finish_rank is not None else "未知"
+        _emit_mp_gui_log(
+            context,
+            f"[多人] 第 {completed_rounds}/{target_rounds} 局完成（名次 {rank_txt}）| {stats.format_summary_line()}",
+            enabled=emit_gui_log,
+        )
+
+        if post_lobby_snapshot is not None:
+            hit_stop, stop_reason = check_mp_stop_condition(
+                stop_rule=stop_rule,
+                league=post_lobby_snapshot.league or active_league,
+                rating=post_lobby_snapshot.rating,
+                milestone_score=post_lobby_snapshot.milestone_score,
+                rank_position=post_lobby_snapshot.rank_position,
+                target_league=target_league_enum,
+                target_rating=stop_target_rating,
+                target_milestone=stop_target_milestone,
+                target_rank=stop_target_rank,
+            )
+            if hit_stop:
+                return _finish(
+                    "stopped_target_reached",
+                    starts_race=True,
+                    stop_reason=stop_reason,
+                )
+
         if not recovered and completed_rounds < target_rounds:
             if consecutive_errors <= max_consecutive_errors:
                 stats.record_restart("settlement_recovery_timeout")
                 stats.save(live_stats_path)
-                _attempt_self_heal_to_mp(context, capture_fn=capture_fn, ocr_fn=ocr_fn, sleep=sleep)
+                _emit_mp_gui_log(
+                    context,
+                    f"[多人] 结算返回超时，执行第 {stats.restarts} 次安全自愈...",
+                    enabled=emit_gui_log,
+                )
+                _attempt_self_heal_to_mp(
+                    context,
+                    dynamic_reward_picker=reward_picker,
+                    capture_fn=capture_fn,
+                    ocr_fn=ocr_fn,
+                    sleep=sleep,
+                )
                 continue
             return _finish("settlement_recovery_timeout", starts_race=True)
 

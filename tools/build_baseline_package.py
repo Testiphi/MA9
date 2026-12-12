@@ -79,27 +79,48 @@ AGENT_BIN_RE = re.compile(
 
 DEFENSE_OPTION = "对决防守车辆等级"
 
+MP_UNIVERSAL_OPTIONS: list[str] = [
+    "多人_运行模式",
+    "多人_运行局数",
+    "多人_达标停止",
+    "多人_选车方案",
+    "多人_赛道策略",
+    "多人_动态奖励",
+    "多人_高级设置",
+]
+
 TASKS: list[tuple[str, str, bool, list[str] | None, str]] = [
     (
-        "多人循环试跑（3 局，自动段位）",
-        "多人循环3局_入口",
+        "经典多人模式（全 9 段位自动循环）",
+        "多人_通用循环入口",
         True,
-        None,
-        "已实机验证的多人循环。3 局上限，自动识别白金/黄金/白银段位。",
+        MP_UNIVERSAL_OPTIONS,
+        (
+            "全 9 段位（青铜~传奇）通用多人循环：内置 261 图 TD 策略包、智能优先选车与满星倒序兜底、"
+            "达标自动停止（段位/评级分/里程碑/排名）、动态奖励无红币优先选卡、异常自愈重启、实时统计战报"
+            "与全程蓝币零消费硬守卫。"
+        ),
     ),
     (
-        "多人循环试跑（20 局，自动段位）",
-        "多人循环20局_入口",
+        "多人状态只读诊断（段位/选车/详情）",
+        "多人运行时_状态只读诊断",
         False,
         None,
-        "同上，20 局上限；局数不是计时器。",
+        "只读识别当前多人首页段位/评级分/里程碑/排名、选车列表有油车或详情页可开赛状态，不操作游戏。",
+    ),
+    (
+        "多人赛道横幅识别测试（只读）",
+        "多人运行时_赛道横幅识别",
+        False,
+        None,
+        "只读识别当前加载页 22 城中英文赛道横幅并匹配 261 图策略包，不操作游戏。",
     ),
     (
         "多人运行时数据自检（Agent）",
         "多人运行时_数据自检",
-        True,
+        False,
         None,
-        "只读校验运行时数据、目录与 Agent 连通性，不操作游戏。",
+        "只读校验运行时数据、261 图策略包目录与 Agent 连通性，不操作游戏。",
     ),
     (
         "擂台：五车弱防生成方案（预演，不选车）",
@@ -173,6 +194,7 @@ REMOVED_TEST_TASKS = [
 ]
 
 VERBATIM_PIPELINES = (
+    "mp_universal.json",
     "multiplayer_loop.json",
     "multiplayer_loop_3_白金.json",
     "multiplayer_loop_3_黄金.json",
@@ -377,6 +399,535 @@ def copy_agent_binaries(source: Path, target: Path) -> None:
             shutil.copy2(file, dst)
 
 
+def _build_mp_universal_options() -> dict:
+    """Build MAA + reference style universal Multiplayer options using isolated config nodes."""
+    leagues = ("青铜", "白银", "黄金", "白金", "翡翠", "钻石", "精英", "宗师", "传奇")
+
+    def _switch_opt(
+        label: str,
+        description: str,
+        node_name: str,
+        key: str,
+        *,
+        default_yes: bool = True,
+    ) -> dict:
+        return {
+            "type": "switch",
+            "label": label,
+            "description": description,
+            "default_case": "Yes" if default_yes else "No",
+            "cases": [
+                {
+                    "name": "Yes",
+                    "label": "开启",
+                    "pipeline_override": {node_name: {"attach": {key: True}}},
+                },
+                {
+                    "name": "No",
+                    "label": "关闭",
+                    "pipeline_override": {node_name: {"attach": {key: False}}},
+                },
+            ],
+        }
+
+    return {
+        "多人_运行模式": {
+            "type": "select",
+            "label": "运行模式",
+            "description": (
+                "首次使用可先选「仅选车预演」，自动进入选车页并停在车辆详情页验证选车与 TouchDrive，"
+                "确认无误后再切回「实机自动开赛」。全程开启蓝币零消费硬守卫。"
+            ),
+            "default_case": "实机自动开赛（推荐）",
+            "cases": [
+                {
+                    "name": "实机自动开赛（推荐）",
+                    "pipeline_override": {"多人_配置_运行模式": {"attach": {"allow_start_race": True}}},
+                },
+                {
+                    "name": "仅选车预演（停详情页，不开赛）",
+                    "pipeline_override": {"多人_配置_运行模式": {"attach": {"allow_start_race": False}}},
+                },
+            ],
+        },
+        "多人_运行局数": {
+            "type": "select",
+            "label": "运行局数",
+            "description": "本轮目标完成局数；选「持续挂机」会一直跑到手动停止或命中下方的达标停止条件。",
+            "default_case": "10 局（推荐）",
+            "cases": [
+                {
+                    "name": "10 局（推荐）",
+                    "pipeline_override": {"多人_配置_运行局数": {"attach": {"max_rounds": 10}}},
+                },
+                {
+                    "name": "持续挂机（999 局，直到手动停止或达标）",
+                    "pipeline_override": {"多人_配置_运行局数": {"attach": {"max_rounds": 999}}},
+                },
+                {
+                    "name": "1 局（单局验证）",
+                    "pipeline_override": {"多人_配置_运行局数": {"attach": {"max_rounds": 1}}},
+                },
+                {
+                    "name": "3 局（快速试跑）",
+                    "pipeline_override": {"多人_配置_运行局数": {"attach": {"max_rounds": 3}}},
+                },
+                {
+                    "name": "5 局",
+                    "pipeline_override": {"多人_配置_运行局数": {"attach": {"max_rounds": 5}}},
+                },
+                {
+                    "name": "20 局",
+                    "pipeline_override": {"多人_配置_运行局数": {"attach": {"max_rounds": 20}}},
+                },
+                {
+                    "name": "50 局",
+                    "pipeline_override": {"多人_配置_运行局数": {"attach": {"max_rounds": 50}}},
+                },
+                {
+                    "name": "自定义局数",
+                    "option": ["多人_自定义局数"],
+                    "pipeline_override": {"多人_配置_运行局数": {"attach": {}}},
+                },
+            ],
+        },
+        "多人_自定义局数": {
+            "type": "input",
+            "label": "自定义局数",
+            "description": "输入 1~9999 之间的正整数局数。",
+            "inputs": [
+                {
+                    "name": "max_rounds",
+                    "label": "目标局数",
+                    "default": "15",
+                    "pipeline_type": "int",
+                    "verify": r"^[1-9]\d{0,3}$",
+                    "pattern_msg": "请输入 1~9999 的正整数局数",
+                }
+            ],
+            "pipeline_override": {
+                "多人_配置_自定义局数": {"attach": {"max_rounds": "{max_rounds}"}}
+            },
+        },
+        "多人_达标停止": {
+            "type": "select",
+            "label": "达标自动停止",
+            "description": "每局返回经典系列赛首页时自动检测段位、评级分、系列赛里程碑分与排行榜排名；满足即安全停止。",
+            "default_case": "不自动停止（仅按局数）",
+            "cases": [
+                {
+                    "name": "不自动停止（仅按局数）",
+                    "pipeline_override": {"多人_配置_达标停止": {"attach": {"stop_rule": "none"}}},
+                },
+                {
+                    "name": "达到目标段位停止",
+                    "option": ["多人_目标段位"],
+                    "pipeline_override": {"多人_配置_达标停止": {"attach": {"stop_rule": "target_league"}}},
+                },
+                {
+                    "name": "达到目标评级分停止",
+                    "option": ["多人_目标评级分"],
+                    "pipeline_override": {"多人_配置_达标停止": {"attach": {"stop_rule": "target_rating"}}},
+                },
+                {
+                    "name": "达到目标里程碑分停止",
+                    "option": ["多人_目标里程碑"],
+                    "pipeline_override": {"多人_配置_达标停止": {"attach": {"stop_rule": "target_milestone"}}},
+                },
+                {
+                    "name": "达到目标排行榜排名停止（名次≤目标）",
+                    "option": ["多人_目标排名"],
+                    "pipeline_override": {"多人_配置_达标停止": {"attach": {"stop_rule": "target_rank"}}},
+                },
+                {
+                    "name": "段位或排名任一达标即停",
+                    "option": ["多人_目标段位", "多人_目标排名"],
+                    "pipeline_override": {"多人_配置_达标停止": {"attach": {"stop_rule": "league_or_rank"}}},
+                },
+                {
+                    "name": "段位且排名同时达标才停",
+                    "option": ["多人_目标段位", "多人_目标排名"],
+                    "pipeline_override": {"多人_配置_达标停止": {"attach": {"stop_rule": "league_and_rank"}}},
+                },
+            ],
+        },
+        "多人_目标段位": {
+            "type": "select",
+            "label": "目标停止段位",
+            "description": "达到或高于该段位时触发达标停止。",
+            "default_case": "传奇",
+            "cases": [
+                {
+                    "name": lg,
+                    "pipeline_override": {"多人_配置_目标段位": {"attach": {"stop_target_league": lg}}},
+                }
+                for lg in leagues
+            ],
+        },
+        "多人_目标评级分": {
+            "type": "input",
+            "label": "目标评级分",
+            "description": "评级分大于等于该数值时自动停止（例如 1450=翡翠，1650=钻石，1850=精英，2400=传奇）。",
+            "inputs": [
+                {
+                    "name": "stop_target_rating",
+                    "label": "评级分下限",
+                    "default": "1900",
+                    "pipeline_type": "int",
+                    "verify": r"^[1-9]\d{2,3}$",
+                    "pattern_msg": "请输入 100~9999 的评级分整数",
+                }
+            ],
+            "pipeline_override": {
+                "多人_配置_目标评级分": {"attach": {"stop_target_rating": "{stop_target_rating}"}}
+            },
+        },
+        "多人_目标里程碑": {
+            "type": "input",
+            "label": "目标系列赛里程碑分",
+            "description": "经典系列赛累计里程碑分数大于等于该数值时自动停止。",
+            "inputs": [
+                {
+                    "name": "stop_target_milestone",
+                    "label": "里程碑分下限",
+                    "default": "30000",
+                    "pipeline_type": "int",
+                    "verify": r"^[1-9]\d{1,5}$",
+                    "pattern_msg": "请输入 10~999999 的里程碑整数",
+                }
+            ],
+            "pipeline_override": {
+                "多人_配置_目标里程碑": {"attach": {"stop_target_milestone": "{stop_target_milestone}"}}
+            },
+        },
+        "多人_目标排名": {
+            "type": "input",
+            "label": "目标排行榜名次",
+            "description": "排行榜名次小于等于该数字时触发达标（例如填 500 表示打进前 500 名即停）。",
+            "inputs": [
+                {
+                    "name": "stop_target_rank",
+                    "label": "排行榜名次上限",
+                    "default": "500",
+                    "pipeline_type": "int",
+                    "verify": r"^[1-9]\d{0,5}$",
+                    "pattern_msg": "请输入 1~999999 的正整数排名",
+                }
+            ],
+            "pipeline_override": {
+                "多人_配置_目标排名": {"attach": {"stop_target_rank": "{stop_target_rank}"}}
+            },
+        },
+        "多人_选车方案": {
+            "type": "select",
+            "label": "选车方案",
+            "description": (
+                "默认按内置 9 段位优先车单选车（可在 config/mp_car_selection_strategy.json 自定义），"
+                "优先车无油时自动按满星从高到低兜底，严禁误点升星/解锁/蓝币补油。"
+            ),
+            "default_case": "智能优先选车（9 段位优先单 + 满星倒序兜底）",
+            "cases": [
+                {
+                    "name": "智能优先选车（9 段位优先单 + 满星倒序兜底）",
+                    "pipeline_override": {
+                        "多人_配置_选车方案": {"attach": {"car_selection_mode": "smart_priority"}}
+                    },
+                },
+                {
+                    "name": "仅满星倒序兜底（从高到低选有油满星车）",
+                    "pipeline_override": {
+                        "多人_配置_选车方案": {"attach": {"car_selection_mode": "full_star_reverse"}}
+                    },
+                },
+                {
+                    "name": "自定义优先车辆（手动输入，逗号分隔）",
+                    "option": ["多人_自定义车单"],
+                    "pipeline_override": {
+                        "多人_配置_选车方案": {"attach": {"car_selection_mode": "custom_inline"}}
+                    },
+                },
+            ],
+        },
+        "多人_自定义车单": {
+            "type": "input",
+            "label": "自定义优先车单",
+            "description": "填写想优先出战的车型英文名关键词，逗号分隔（如 E-R9, REVUELTO, SPEIRLING）；排在最前，无油时自动回落内置优先单与满星倒序。",
+            "inputs": [
+                {
+                    "name": "custom_priority_cars",
+                    "label": "优先车型（逗号分隔）",
+                    "default": "",
+                    "pipeline_type": "string",
+                    "verify": r"^\S(?:.*\S)?$",
+                    "pattern_msg": "请填写至少一个车型关键词（如 REVUELTO, PANTHER）",
+                }
+            ],
+            "pipeline_override": {
+                "多人_配置_自定义车单": {
+                    "attach": {"custom_priority_cars": "{custom_priority_cars}"}
+                }
+            },
+        },
+        "多人_赛道策略": {
+            "type": "select",
+            "label": "赛道跑法策略",
+            "description": "开赛前自动识别 22 城中英文赛道横幅并加载 TouchDrive Strategy v2；未命中策略时自动走视觉智能氮气兜底。",
+            "default_case": "全量 261 图策略 + 视觉兜底（推荐）",
+            "cases": [
+                {
+                    "name": "全量 261 图策略 + 视觉兜底（推荐）",
+                    "pipeline_override": {
+                        "多人_配置_赛道策略": {
+                            "attach": {
+                                "use_track_strategy": True,
+                                "strategy_source": "all_261",
+                                "allowed_statuses": ["scouted", "verified_live"],
+                            }
+                        }
+                    },
+                },
+                {
+                    "name": "仅实机认证策略（严格模式，其余走视觉兜底）",
+                    "pipeline_override": {
+                        "多人_配置_赛道策略": {
+                            "attach": {
+                                "use_track_strategy": True,
+                                "strategy_source": "all_261",
+                                "allowed_statuses": ["verified_live"],
+                            }
+                        }
+                    },
+                },
+                {
+                    "name": "纯视觉智能氮气兜底（不使用路线包）",
+                    "pipeline_override": {
+                        "多人_配置_赛道策略": {
+                            "attach": {"use_track_strategy": False}
+                        }
+                    },
+                },
+            ],
+        },
+        "多人_动态奖励": {
+            "type": "select",
+            "label": "动态奖励选卡",
+            "description": "里程碑弹出「动态奖励 / 从这组奖励中选一个」时的自动选卡规则；默认优先避开已满星转红币的图纸。",
+            "default_case": "优先最左无红币卡（推荐）",
+            "cases": [
+                {
+                    "name": "优先最左无红币卡（推荐）",
+                    "pipeline_override": {
+                        "多人_配置_动态奖励": {"attach": {"dynamic_reward_mode": "avoid_red_trade"}}
+                    },
+                },
+                {
+                    "name": "固定选择最左侧（第 1 张）",
+                    "pipeline_override": {
+                        "多人_配置_动态奖励": {"attach": {"dynamic_reward_mode": "leftmost"}}
+                    },
+                },
+                {
+                    "name": "指定卡位（第 1~5 张）",
+                    "option": ["多人_动态奖励卡位"],
+                    "pipeline_override": {
+                        "多人_配置_动态奖励": {"attach": {"dynamic_reward_mode": "fixed_slot"}}
+                    },
+                },
+            ],
+        },
+        "多人_动态奖励卡位": {
+            "type": "select",
+            "label": "指定动态奖励卡位",
+            "description": "从左到右第 1~5 张奖励卡；若本次奖励不足该张数则自动选最右可用卡。",
+            "default_case": "第 1 张（最左）",
+            "cases": [
+                {
+                    "name": f"第 {idx} 张" + ("（最左）" if idx == 1 else ("（最右）" if idx == 5 else "")),
+                    "pipeline_override": {
+                        "多人_配置_动态奖励卡位": {"attach": {"dynamic_reward_slot": idx}}
+                    },
+                }
+                for idx in range(1, 6)
+            ],
+        },
+        "多人_高级设置": {
+            "type": "switch",
+            "label": "展开高级设置",
+            "description": "默认参数已针对长时无人值守稳定挂机调优；开启后可微调段位锁定、选车/局内辅助开关、异常自愈上限与跑图磁带。",
+            "default_case": "No",
+            "cases": [
+                {"name": "No", "label": "收起（使用推荐默认值）"},
+                {
+                    "name": "Yes",
+                    "label": "展开高级选项",
+                    "option": [
+                        "多人_段位锁定",
+                        "多人_同屏快选",
+                        "多人_低段位兜底",
+                        "多人_仅拥有筛选",
+                        "多人_自动TD",
+                        "多人_空中防误触",
+                        "多人_视觉智能兜底",
+                        "多人_异常自愈上限",
+                        "多人_跑图磁带",
+                    ],
+                },
+            ],
+        },
+        "多人_段位锁定": {
+            "type": "select",
+            "label": "段位识别方式",
+            "description": "默认每局自动识别当前段位（兼容降级保护）；仅在想固定刷低段位车辆时手动锁定。",
+            "default_case": "自动识别（全 9 段位，推荐）",
+            "cases": [
+                {
+                    "name": "自动识别（全 9 段位，推荐）",
+                    "pipeline_override": {"多人_配置_段位锁定": {"attach": {"player_league": ""}}},
+                },
+                *[
+                    {
+                        "name": f"手动锁定：{lg}",
+                        "pipeline_override": {"多人_配置_段位锁定": {"attach": {"player_league": lg}}},
+                    }
+                    for lg in leagues
+                ],
+            ],
+        },
+        "多人_同屏快选": _switch_opt(
+            "同屏 0 滑快速复用",
+            "当前视口已可见本段位有油优先车/满星车时直接点击，省去翻页耗时（推荐开启）。",
+            "多人_配置_同屏快选",
+            "zero_swipe_fast_reuse",
+            default_yes=True,
+        ),
+        "多人_低段位兜底": _switch_opt(
+            "允许跨低段位兜底选车",
+            "当前段位全部车辆耗油后，自动向下顺延到低段位选车继续跑（推荐开启）。",
+            "多人_配置_低段位兜底",
+            "allow_lower_league_fallback",
+            default_yes=True,
+        ),
+        "多人_仅拥有筛选": _switch_opt(
+            "自动开启「仅拥有」筛选",
+            "进选车列表后自动确认右上角「仅拥有」按钮已开启，大幅减少无效翻页（推荐开启）。",
+            "多人_配置_仅拥有筛选",
+            "ensure_owned_filter",
+            default_yes=True,
+        ),
+        "多人_自动TD": _switch_opt(
+            "自动开启 TouchDrive",
+            "在车辆详情页检测到 TouchDrive 关闭时自动切换开启（推荐开启）。",
+            "多人_配置_自动TD",
+            "auto_enable_td",
+            default_yes=True,
+        ),
+        "多人_空中防误触": _switch_opt(
+            "空中/跳跃防误触守卫",
+            "局内策略执行期间监测空中/跳板状态，降低翻滚误触风险（推荐开启）。",
+            "多人_配置_空中防误触",
+            "enable_aerial_guard",
+            default_yes=True,
+        ),
+        "多人_视觉智能兜底": _switch_opt(
+            "未命中策略时视觉智能氮气",
+            "赛道未命中路线策略时按小地图弯道与氮气条状态智能喷氮/漂移（推荐开启）。",
+            "多人_配置_视觉智能兜底",
+            "smart_drive_fallback",
+            default_yes=True,
+        ),
+        "多人_异常自愈上限": {
+            "type": "select",
+            "label": "连续异常自愈重启上限",
+            "description": "遇到服务器瞬时报错、网络波动或结算卡顿时的最大连续自愈重试次数（异地顶号与蓝币消费弹窗始终立即停止）。",
+            "default_case": "3 次（推荐）",
+            "cases": [
+                {
+                    "name": "3 次（推荐）",
+                    "pipeline_override": {"多人_配置_异常自愈上限": {"attach": {"max_consecutive_errors": 3}}},
+                },
+                {
+                    "name": "0 次（遇错立即停止）",
+                    "pipeline_override": {"多人_配置_异常自愈上限": {"attach": {"max_consecutive_errors": 0}}},
+                },
+                {
+                    "name": "1 次",
+                    "pipeline_override": {"多人_配置_异常自愈上限": {"attach": {"max_consecutive_errors": 1}}},
+                },
+                {
+                    "name": "5 次",
+                    "pipeline_override": {"多人_配置_异常自愈上限": {"attach": {"max_consecutive_errors": 5}}},
+                },
+                {
+                    "name": "10 次（长挂容错）",
+                    "pipeline_override": {"多人_配置_异常自愈上限": {"attach": {"max_consecutive_errors": 10}}},
+                },
+            ],
+        },
+        "多人_跑图磁带": {
+            "type": "select",
+            "label": "匿名跑图磁带记录（训练/路线优化预留）",
+            "description": "仅记录赛道、星级、名次、用时与动作统计等脱敏数据（不含账号/UID/隐私），保存到本地 debug/race_tapes/mp_tapes.jsonl；默认绝不联网上传。",
+            "default_case": "仅本地记录匿名磁带（推荐）",
+            "cases": [
+                {
+                    "name": "仅本地记录匿名磁带（推荐）",
+                    "pipeline_override": {
+                        "多人_配置_跑图磁带": {
+                            "attach": {
+                                "record_race_tape": True,
+                                "upload_race_tape_enabled": False,
+                            }
+                        }
+                    },
+                },
+                {
+                    "name": "关闭跑图磁带记录",
+                    "pipeline_override": {
+                        "多人_配置_跑图磁带": {
+                            "attach": {
+                                "record_race_tape": False,
+                                "upload_race_tape_enabled": False,
+                            }
+                        }
+                    },
+                },
+                {
+                    "name": "本地记录并启用自定义 HTTPS 上传",
+                    "option": ["多人_磁带上传地址"],
+                    "pipeline_override": {
+                        "多人_配置_跑图磁带": {
+                            "attach": {
+                                "record_race_tape": True,
+                                "upload_race_tape_enabled": True,
+                            }
+                        }
+                    },
+                },
+            ],
+        },
+        "多人_磁带上传地址": {
+            "type": "input",
+            "label": "自定义上传接口（HTTPS）",
+            "description": "仅接受 https:// 开头的自定义接收端地址；每局结束后异步发送单条匿名跑图记录，失败不影响挂机。",
+            "inputs": [
+                {
+                    "name": "upload_race_tape_url",
+                    "label": "上传接口 URL",
+                    "default": "",
+                    "pipeline_type": "string",
+                    "verify": r"^https://\S+$",
+                    "pattern_msg": "请填写合法的 https:// 接口地址",
+                }
+            ],
+            "pipeline_override": {
+                "多人_配置_磁带上传地址": {
+                    "attach": {"upload_race_tape_url": "{upload_race_tape_url}"}
+                }
+            },
+        },
+    }
+
+
 def build_options() -> dict:
     account_input = {
         "name": "account_label",
@@ -403,7 +954,8 @@ def build_options() -> dict:
         "pattern_msg": "请填写日志中的32位扫描编号，不能填序号1",
     }
 
-    options: dict = {
+    options: dict = _build_mp_universal_options()
+    options.update({
         "用户车库扫描账号": {
             "type": "input",
             "label": "账号标签",
@@ -425,7 +977,7 @@ def build_options() -> dict:
                 {"name": "正常结束且我已确认到尾", "option": ["来源_normal_confirmed"]},
             ],
         },
-    }
+    })
 
     for mode, confirmed_end in (("partial_saved_prefix", False), ("normal_confirmed", True)):
         options[f"来源_{mode}"] = {
@@ -722,7 +1274,7 @@ def validate_schemas(out: Path) -> None:
     p_schema = read_json(pipeline_schema)
     p_schema["$id"] = pipeline_schema.as_uri()
     p_validator = validators.validator_for(p_schema)(p_schema, registry=registry)
-    for name in ("duel_runtime.json", "runtime_agent.json", "user_garage.json"):
+    for name in ("mp_universal.json", "duel_runtime.json", "runtime_agent.json", "user_garage.json"):
         p_validator.validate(read_json(out / "resource/pipeline" / name))
 
 
@@ -761,6 +1313,17 @@ def validate_package(out: Path, work: Path) -> dict:
         for opt in task.get("option", []):
             if opt not in interface["option"]:
                 raise ValueError(f"missing option referenced by task: {opt}")
+    for opt_name, opt_def in interface["option"].items():
+        for case in opt_def.get("cases", []):
+            for sub_opt in case.get("option", []):
+                if sub_opt not in interface["option"]:
+                    raise ValueError(f"missing nested option {sub_opt} referenced by {opt_name}")
+            for target_node in (case.get("pipeline_override") or {}).keys():
+                if target_node not in nodes:
+                    raise ValueError(f"option {opt_name} overrides absent node: {target_node}")
+        for target_node in (opt_def.get("pipeline_override") or {}).keys():
+            if target_node not in nodes:
+                raise ValueError(f"option {opt_name} overrides absent node: {target_node}")
 
     registered = probe_registered_actions(out, work)
     missing_actions = referenced_actions - registered
@@ -945,6 +1508,7 @@ def main(argv=None) -> int:
         "ma9_agent.track_recognizer",
         "--hidden-import",
         "ma9_agent.mp_runtime",
+        "--hidden-import",
         "ma9_agent.mp_stats",
     ]
     for file in sorted((shadow / "maa").rglob("*")):

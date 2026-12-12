@@ -7,6 +7,7 @@ import os
 import sys
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from maa.agent.agent_server import AgentServer
 from maa.context import Context
@@ -877,6 +878,17 @@ class MPTrackRecognizeAction(CustomAction):
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         print(json.dumps(report, ensure_ascii=False), flush=True)
+        from ma9_agent.mp_runtime import _emit_mp_gui_log
+        if result.matched:
+            _emit_mp_gui_log(
+                context,
+                f"[多人赛道识别] 命中：{result.canonical_key}（方式={result.method}，阶段={phase}）",
+            )
+        else:
+            _emit_mp_gui_log(
+                context,
+                f"[多人赛道识别] 未命中赛道横幅（阶段={phase}，OCR={result.raw_text or '无'}）",
+            )
         return result.matched
 
 
@@ -886,11 +898,13 @@ class MPStatusDiagnoseAction(CustomAction):
 
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         from ma9_agent.mp_runtime import (
+            _emit_mp_gui_log,
             is_owned_filter_enabled_visual,
             read_mp_detail_status,
             read_mp_lobby_status,
             scan_mp_viewport,
         )
+        from ma9_agent.mp_stats import parse_top_bar_currencies
 
         root = find_project_root()
         frame = frame_of(context)
@@ -899,6 +913,7 @@ class MPStatusDiagnoseAction(CustomAction):
         vp = scan_mp_viewport(frame, ocr_words=words, bgr=True)
         detail = read_mp_detail_status(frame, words, bgr=True)
         owned_on = is_owned_filter_enabled_visual(frame, bgr=True)
+        curr = parse_top_bar_currencies(words)
 
         if lobby.on_intro_screen:
             screen_kind = "classic_intro"
@@ -914,6 +929,7 @@ class MPStatusDiagnoseAction(CustomAction):
             "read_only": True,
             "starts_race": False,
             "screen_kind": screen_kind,
+            "currencies": curr,
             "lobby": lobby.to_dict(),
             "viewport": {
                 "selected_league": vp["selected_league"],
@@ -928,6 +944,31 @@ class MPStatusDiagnoseAction(CustomAction):
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         print(json.dumps(report, ensure_ascii=False), flush=True)
+        if screen_kind == "classic_intro":
+            _emit_mp_gui_log(
+                context,
+                f"[多人诊断] 经典系列赛首页 | 段位={lobby.league.label if lobby.league else '未知'} | "
+                f"评级分={lobby.rating} | 里程碑={lobby.milestone_score} | 排名={lobby.rank_position} | "
+                f"金币={curr['coins']} | 蓝币={curr['blue_tokens']}",
+            )
+        elif screen_kind == "car_list":
+            has_oil_cnt = sum(1 for c in vp["cards"] if c.fuel_status == "HAS_OIL")
+            _emit_mp_gui_log(
+                context,
+                f"[多人诊断] 选车列表页 | 当前段位={vp['selected_league']} | 仅拥有={'开' if owned_on else '关'} | "
+                f"可见车辆={len(vp['cards'])}（有油 {has_oil_cnt}）",
+            )
+        elif screen_kind == "car_detail":
+            _emit_mp_gui_log(
+                context,
+                f"[多人诊断] 车辆详情页 | 可开赛={detail.playable} | 油量={detail.fuel_cur}/{detail.fuel_max} | "
+                f"TD={'开' if detail.touchdrive_on else '关'} | 拦截={detail.blocked_reason or '无'}",
+            )
+        else:
+            _emit_mp_gui_log(
+                context,
+                f"[多人诊断] 当前非多人核心页面（金币={curr['coins']} | 蓝币={curr['blue_tokens']}）",
+            )
         return screen_kind != "unknown"
 
 
@@ -967,6 +1008,81 @@ class MPSmartSelectAction(CustomAction):
         return result.get("status") == "selected_ready"
 
 
+MP_UNIVERSAL_CONFIG_NODES: tuple[str, ...] = (
+    "多人_配置_运行模式",
+    "多人_配置_运行局数",
+    "多人_配置_自定义局数",
+    "多人_配置_达标停止",
+    "多人_配置_目标段位",
+    "多人_配置_目标评级分",
+    "多人_配置_目标里程碑",
+    "多人_配置_目标排名",
+    "多人_配置_选车方案",
+    "多人_配置_自定义车单",
+    "多人_配置_赛道策略",
+    "多人_配置_动态奖励",
+    "多人_配置_动态奖励卡位",
+    "多人_配置_段位锁定",
+    "多人_配置_同屏快选",
+    "多人_配置_低段位兜底",
+    "多人_配置_仅拥有筛选",
+    "多人_配置_自动TD",
+    "多人_配置_空中防误触",
+    "多人_配置_视觉智能兜底",
+    "多人_配置_异常自愈上限",
+    "多人_配置_跑图磁带",
+    "多人_配置_磁带上传地址",
+)
+
+
+def _optional_int(value: object) -> int | None:
+    if value is None or value == "":
+        return None
+    try:
+        return int(str(value).strip())
+    except Exception:
+        return None
+
+
+def _optional_bool(value: object) -> bool | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool):
+        return value
+    s = str(value).strip().lower()
+    if s in ("1", "true", "yes", "y", "on"):
+        return True
+    if s in ("0", "false", "no", "n", "off"):
+        return False
+    return None
+
+
+def resolve_mp_loop_params(
+    context: Any,
+    raw_custom_action_param: str | None,
+) -> dict[str, Any]:
+    """Merge base ``custom_action_param`` with all dedicated MFAAvalonia config nodes.
+
+    Each UI option writes into its own config node's ``attach`` dictionary so
+    independent options never shallow-overwrite one another in MaaFramework.
+    """
+    params = json.loads(raw_custom_action_param or "{}")
+    if not isinstance(params, dict):
+        params = {}
+    merged = dict(params)
+    if context is not None and hasattr(context, "get_node_data"):
+        for node_name in MP_UNIVERSAL_CONFIG_NODES:
+            try:
+                node_data = context.get_node_data(node_name)
+            except Exception:
+                node_data = None
+            if isinstance(node_data, dict):
+                attach = node_data.get("attach")
+                if isinstance(attach, dict):
+                    merged.update(attach)
+    return merged
+
+
 @AgentServer.custom_action("ma9_mp_loop_run")
 class MPLoopRunAction(CustomAction):
     """Repeatable all-9-league Multiplayer loop using the 261-track Strategy v2 bundle."""
@@ -976,13 +1092,11 @@ class MPLoopRunAction(CustomAction):
         from ma9_agent.mp_runtime import run_mp_repeatable_loop
 
         root = find_project_root()
-        params = json.loads(argv.custom_action_param or "{}")
-        if not isinstance(params, dict):
-            params = {}
+        params = resolve_mp_loop_params(context, argv.custom_action_param)
         config = RuntimeConfig.load(root)
         catalog = config.load_race_strategies(params.get("strategy_source") or "all_261")
-        league_param = params.get("player_league")
-        league_override = League.from_label(str(league_param)) if league_param else None
+        league_param = str(params.get("player_league") or "").strip()
+        league_override = League.from_label(league_param) if league_param else None
         allowed_raw = params.get("allowed_statuses")
         allowed = tuple(allowed_raw) if allowed_raw is not None else ("scouted", "verified_live")
 
@@ -990,9 +1104,10 @@ class MPLoopRunAction(CustomAction):
             context,
             root,
             catalog,
-            max_rounds=int(params.get("max_rounds", 1)),
+            max_rounds=max(1, _optional_int(params.get("max_rounds")) or 1),
             allow_start_race=bool(params.get("allow_start_race", False)),
             allowed_statuses=allowed,
+            use_track_strategy=bool(params.get("use_track_strategy", True)),
             player_league_override=league_override,
             ensure_owned_filter=bool(params.get("ensure_owned_filter", True)),
             auto_enable_td=bool(params.get("auto_enable_td", True)),
@@ -1001,10 +1116,25 @@ class MPLoopRunAction(CustomAction):
             smart_drive_fallback=bool(params.get("smart_drive_fallback", True)),
             track_detect_timeout_s=float(params.get("track_detect_timeout_s", 55.0)),
             max_race_duration_s=float(params.get("max_race_duration_s", 220.0)),
+            max_consecutive_errors=max(0, int(params.get("max_consecutive_errors", 3))),
+            car_selection_mode=str(params.get("car_selection_mode", "smart_priority")),
+            custom_priority_cars=params.get("custom_priority_cars"),
+            zero_swipe_fast_reuse=_optional_bool(params.get("zero_swipe_fast_reuse")),
+            allow_lower_league_fallback=_optional_bool(params.get("allow_lower_league_fallback")),
+            stop_rule=str(params.get("stop_rule", "none")),
+            stop_target_league=params.get("stop_target_league"),
+            stop_target_rating=_optional_int(params.get("stop_target_rating")),
+            stop_target_milestone=_optional_int(params.get("stop_target_milestone")),
+            stop_target_rank=_optional_int(params.get("stop_target_rank")),
+            dynamic_reward_mode=str(params.get("dynamic_reward_mode", "avoid_red_trade")),
+            dynamic_reward_slot=max(1, min(5, _optional_int(params.get("dynamic_reward_slot")) or 1)),
+            record_race_tape=bool(params.get("record_race_tape", True)),
+            upload_race_tape_enabled=bool(params.get("upload_race_tape_enabled", False)),
+            upload_race_tape_url=str(params.get("upload_race_tape_url") or "").strip() or None,
         )
-        report = {"event": "ma9_mp_loop_run", **result}
+        report = {"event": "ma9_mp_loop_run", "resolved_params": params, **result}
         destination = root / "debug/mp_loop_run_live.json"
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         print(json.dumps(report, ensure_ascii=False), flush=True)
-        return result.get("status") in {"completed", "dry_run_ready"}
+        return result.get("status") in {"completed", "dry_run_ready", "stopped_target_reached"}

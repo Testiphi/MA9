@@ -1,0 +1,155 @@
+{
+    "多人_通用循环入口": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "ma9_mp_loop_run",
+        "custom_action_param": {
+            "max_rounds": 10,
+            "allow_start_race": true,
+            "strategy_source": "all_261",
+            "allowed_statuses": ["scouted", "verified_live"],
+            "use_track_strategy": true,
+            "ensure_owned_filter": true,
+            "auto_enable_td": true,
+            "enable_aerial_guard": true,
+            "smart_drive_fallback": true,
+            "car_selection_mode": "smart_priority",
+            "stop_rule": "none",
+            "dynamic_reward_mode": "avoid_red_trade",
+            "dynamic_reward_slot": 1,
+            "max_consecutive_errors": 3,
+            "record_race_tape": true,
+            "upload_race_tape_enabled": false
+        }
+    },
+    "多人运行时_状态只读诊断": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "ma9_mp_status_diagnose",
+        "custom_action_param": {}
+    },
+    "多人运行时_赛道横幅识别": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "ma9_mp_track_recognize",
+        "custom_action_param": {
+            "strategy_source": "all_261",
+            "poll_timeout_s": 0
+        }
+    },
+    "多人_配置_运行模式": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "attach": {}
+    },
+    "多人_配置_运行局数": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "attach": {}
+    },
+    "多人_配置_自定义局数": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "attach": {}
+    },
+    "多人_配置_达标停止": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "attach": {}
+    },
+    "多人_配置_目标段位": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "attach": {}
+    },
+    "多人_配置_目标评级分": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "attach": {}
+    },
+    "多人_配置_目标里程碑": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "attach": {}
+    },
+    "多人_配置_目标排名": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "attach": {}
+    },
+    "多人_配置_选车方案": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "attach": {}
+    },
+    "多人_配置_自定义车单": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "attach": {}
+    },
+    "多人_配置_赛道策略": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "attach": {}
+    },
+    "多人_配置_动态奖励": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "attach": {}
+    },
+    "多人_配置_动态奖励卡位": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "attach": {}
+    },
+    "多人_配置_段位锁定": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "attach": {}
+    },
+    "多人_配置_同屏快选": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "attach": {}
+    },
+    "多人_配置_低段位兜底": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "attach": {}
+    },
+    "多人_配置_仅拥有筛选": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "attach": {}
+    },
+    "多人_配置_自动TD": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "attach": {}
+    },
+    "多人_配置_空中防误触": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "attach": {}
+    },
+    "多人_配置_视觉智能兜底": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "attach": {}
+    },
+    "多人_配置_异常自愈上限": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "attach": {}
+    },
+    "多人_配置_跑图磁带": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "attach": {}
+    },
+    "多人_配置_磁带上传地址": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "attach": {}
+    }
+}

@@ -483,6 +483,119 @@ class MPRuntimeTest(unittest.TestCase):
         # Valid dark-navy Car List still returns League.EMERALD cleanly
         self.assertEqual(mp_car_list_league(_make_list_frame(League.EMERALD), bgr=True), League.EMERALD)
 
+    def test_universal_mp_options_stop_rules_and_param_resolver(self) -> None:
+        from ma9_agent.mp_runtime import (
+            build_dynamic_reward_picker,
+            build_effective_car_strategy,
+            check_mp_stop_condition,
+            parse_custom_priority_cars,
+        )
+        import runtime_action
+
+        # 1. Custom car parsing & strategy modes
+        self.assertEqual(
+            parse_custom_priority_cars("E-R9, REVUELTO，SPEIRLING\nE-R9; PANTHER"),
+            ["E-R9", "REVUELTO", "SPEIRLING", "PANTHER"],
+        )
+        base = {"leagues": {"翡翠": ["PANTHER", "SABRE"]}, "zero_swipe_fast_reuse": True, "allow_lower_league_fallback": True}
+        fs = build_effective_car_strategy(base, car_selection_mode="full_star_reverse", zero_swipe_fast_reuse=False)
+        self.assertEqual(fs["leagues"], {})
+        self.assertFalse(fs["zero_swipe_fast_reuse"])
+        ci = build_effective_car_strategy(
+            base,
+            car_selection_mode="custom_inline",
+            custom_priority_cars="REVUELTO, PANTHER",
+            allow_lower_league_fallback=False,
+        )
+        self.assertEqual(ci["leagues"]["翡翠"][:3], ["REVUELTO", "PANTHER", "SABRE"])
+        self.assertFalse(ci["allow_lower_league_fallback"])
+
+        # 2. Dynamic reward pickers
+        self.assertIsNone(build_dynamic_reward_picker("avoid_red_trade"))
+        cands = [{"index": i} for i in range(5)]
+        self.assertEqual(build_dynamic_reward_picker("leftmost")(cands), 0)
+        self.assertEqual(build_dynamic_reward_picker("fixed_slot", 4)(cands), 3)
+        self.assertEqual(build_dynamic_reward_picker("fixed_slot", 99)(cands), 4)
+
+        # 3. Auto-stop conditions
+        self.assertEqual(check_mp_stop_condition(stop_rule="none", league="传奇", rating=2600), (False, None))
+        hit_lg, _ = check_mp_stop_condition(stop_rule="target_league", league="钻石", target_league="翡翠")
+        self.assertTrue(hit_lg)
+        miss_lg, _ = check_mp_stop_condition(stop_rule="target_league", league="白金", target_league="翡翠")
+        self.assertFalse(miss_lg)
+        hit_rt, _ = check_mp_stop_condition(stop_rule="target_rating", rating=1920, target_rating=1900)
+        self.assertTrue(hit_rt)
+        hit_ms, _ = check_mp_stop_condition(stop_rule="target_milestone", milestone_score=30500, target_milestone=30000)
+        self.assertTrue(hit_ms)
+        hit_rk, _ = check_mp_stop_condition(stop_rule="target_rank", rank_position=420, target_rank=500)
+        self.assertTrue(hit_rk)
+        hit_or, _ = check_mp_stop_condition(
+            stop_rule="league_or_rank", league="翡翠", rank_position=420, target_league="传奇", target_rank=500
+        )
+        self.assertTrue(hit_or)
+        miss_and, _ = check_mp_stop_condition(
+            stop_rule="league_and_rank", league="翡翠", rank_position=420, target_league="传奇", target_rank=500
+        )
+        self.assertFalse(miss_and)
+        hit_and, _ = check_mp_stop_condition(
+            stop_rule="league_and_rank", league="传奇", rank_position=420, target_league="传奇", target_rank=500
+        )
+        self.assertTrue(hit_and)
+
+        # 4. Multi-node attach param resolver preserves all independent options cleanly
+        node_map = {
+            "多人_配置_运行模式": {"attach": {"allow_start_race": True}},
+            "多人_配置_运行局数": {"attach": {"max_rounds": 10}},
+            "多人_配置_自定义局数": {"attach": {"max_rounds": 25}},
+            "多人_配置_达标停止": {"attach": {"stop_rule": "target_rating"}},
+            "多人_配置_目标评级分": {"attach": {"stop_target_rating": 2100}},
+            "多人_配置_选车方案": {"attach": {"car_selection_mode": "custom_inline"}},
+            "多人_配置_自定义车单": {"attach": {"custom_priority_cars": "E-R9, REVUELTO"}},
+            "多人_配置_动态奖励": {"attach": {"dynamic_reward_mode": "fixed_slot"}},
+            "多人_配置_动态奖励卡位": {"attach": {"dynamic_reward_slot": 3}},
+        }
+        fake_ctx = type("Ctx", (), {"get_node_data": staticmethod(lambda name: node_map.get(name))})()
+        resolved = runtime_action.resolve_mp_loop_params(fake_ctx, '{"max_rounds": 1, "allow_start_race": false}')
+        self.assertTrue(resolved["allow_start_race"])
+        self.assertEqual(resolved["max_rounds"], 25)
+        self.assertEqual(resolved["stop_rule"], "target_rating")
+        self.assertEqual(resolved["stop_target_rating"], 2100)
+        self.assertEqual(resolved["car_selection_mode"], "custom_inline")
+        self.assertEqual(resolved["custom_priority_cars"], "E-R9, REVUELTO")
+        self.assertEqual(resolved["dynamic_reward_mode"], "fixed_slot")
+        self.assertEqual(resolved["dynamic_reward_slot"], 3)
+
+        # 5. Live loop respects target auto-stop on Intro before tapping Start
+        cfg = RuntimeConfig.load(ROOT)
+        cat_all = cfg.load_race_strategies("all_261")
+        ctrl = _FakeController()
+        ctx = _FakeContext(ctrl)
+        intro_ocr = [
+            {"text": "翡翠", "confidence": 0.96, "box": [72, 305, 45, 25]},
+            {"text": "1,520", "confidence": 0.99, "box": [125, 290, 95, 38]},
+            {"text": "12,300", "confidence": 0.99, "box": [80, 555, 110, 35]},
+            {"text": "8,500", "confidence": 0.99, "box": [315, 555, 95, 35]},
+            {"text": "排行榜", "confidence": 0.99, "box": [140, 635, 90, 30]},
+            {"text": "里程碑", "confidence": 0.99, "box": [370, 635, 90, 30]},
+        ]
+        res = run_mp_repeatable_loop(
+            ctx,
+            ROOT,
+            cat_all,
+            max_rounds=10,
+            allow_start_race=True,
+            stop_rule="target_rating",
+            stop_target_rating=1500,
+            emit_gui_log=False,
+            capture_fn=lambda _c: np.zeros((720, 1280, 3), dtype=np.uint8),
+            ocr_fn=lambda _c, _f, _r: intro_ocr,
+            sleep=lambda _s: None,
+        )
+        self.assertEqual(res["status"], "stopped_target_reached")
+        self.assertFalse(res["starts_race"])
+        self.assertIn("1,520", res["stop_reason"])
+        self.assertEqual(ctrl.actions, [])
+
 
 if __name__ == "__main__":
     unittest.main()
