@@ -43,6 +43,7 @@ from .currency_guard import (
 )
 from .selection_runtime import frame_of, ocr_roi
 from .td_hud_reader import is_race_hud_alive
+from .track_recognizer import mp_navigation_blocked
 
 
 class CommonPopupKind(str, Enum):
@@ -818,17 +819,7 @@ def classify_common_popup(
         )
 
     # Never classify/click non-critical popups during active race or pre-race matchmaking/flyover
-    if hud_alive or (not inspect_loading_overlay and any(
-        k in merged
-        for k in (
-            "正在等待其他玩家",
-            "WAITING FOR OTHER PLAYERS",
-            "正在载入比赛",
-            "LOADING RACE",
-            "寻找对手",
-            "SEARCHING FOR OPPONENTS",
-        )
-    )):
+    if hud_alive or (not inspect_loading_overlay and mp_navigation_blocked(frame, reliable, bgr=bgr)):
         return None
 
     # 2. FORBIDDEN_PURCHASE (always evaluated before any confirm / generic close-X)

@@ -289,6 +289,24 @@ def is_mp_track_banner_lit(frame: np.ndarray, *, bgr: bool = True) -> bool:
     return white_ok and pink_ok
 
 
+def mp_navigation_blocked(frame, words=(), *, bgr=True) -> bool:
+    """Veto navigation only. Never infer a race start or an outcome from this."""
+    if detect_mp_match_phase(words, frame=frame, bgr=bgr) != "unknown":
+        return True
+    text = "".join(str(w.get("text", "")) for w in words).upper().replace(" ", "")
+    if any(k in text for k in ("寻找对手", "正在匹配", "其他玩家和地点", "WAITINGFOROTHERPLAYERS",
+                               "LOADINGRACE", "SEARCHING", "正在搜索", "正在载入")):
+        return True
+    # Central white VS on violet. Still visible when the small search caption
+    # is missed, before the track name and lap banner have appeared.
+    if frame is None or frame.shape != (720, 1280, 3):
+        return False
+    patch = frame[320:378, 597:677]
+    b, g, r = cv2.split(patch if bgr else patch[:, :, ::-1])
+    return (np.count_nonzero((b > 160) & (r > 72) & (g < 120) & (r < 210)) >= 2300
+            and np.count_nonzero((b > 208) & (r > 208) & (g > 208)) >= 700)
+
+
 def detect_mp_match_phase(
     ocr_words: Iterable[Mapping[str, Any]] = (),
     *,

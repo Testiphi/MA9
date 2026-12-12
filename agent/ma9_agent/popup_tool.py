@@ -12,7 +12,7 @@ from .common_popups import (
 from .mp_control import cancellable_sleep, click, stopping
 from .mp_runtime import _verified_interrupt_target
 from .selection_runtime import frame_of, ocr_roi
-from .td_hud_reader import is_race_hud_alive
+from .track_recognizer import mp_navigation_blocked
 
 
 def run_popup_tool(context, *, capture_fn=frame_of, ocr_fn=ocr_roi, sleep=time.sleep, limit=16):
@@ -34,9 +34,11 @@ def run_popup_tool(context, *, capture_fn=frame_of, ocr_fn=ocr_roi, sleep=time.s
         if stopping(context):
             return None, [], None
         frame = capture_fn(context)
-        if stopping(context) or is_race_hud_alive(frame, bgr=True).alive:
+        if stopping(context) or mp_navigation_blocked(frame):
             return None, [], None
         words = ocr_fn(context, frame, (0, 0, 1280, 720))
+        if mp_navigation_blocked(None, words):
+            return None, [], None
         det = classify_common_popup(words, frame=frame, allow_settlement=True, inspect_loading_overlay=True)
         return frame, words, det
 
@@ -71,10 +73,6 @@ def run_popup_tool(context, *, capture_fn=frame_of, ocr_fn=ocr_roi, sleep=time.s
         if stopping(context):
             return finish("stopped")
         if frame is None:
-            return finish("race_in_progress")
-        text = "".join(str(w.get("text", "")) for w in words).upper()
-        if any(signal in text for signal in ("正在等待其他玩家", "正在载入比赛", "寻找对手",
-                                             "WAITING FOR OTHER PLAYERS", "SEARCHING FOR OPPONENTS")):
             return finish("race_in_progress")
         if det and det.kind in (Kind.CONNECTION_ERROR, Kind.SERVER_ERROR):
             if retries >= 2:
@@ -121,7 +119,7 @@ def run_popup_tool(context, *, capture_fn=frame_of, ocr_fn=ocr_roi, sleep=time.s
                 return finish("stopped")
             last = capture_fn(context)
             x, y = target
-            if (is_race_hud_alive(last, bgr=True).alive or last.shape != fresh.shape
+            if (last.shape != fresh.shape or mp_navigation_blocked(last)
                     or cv2.absdiff(last, fresh)[y-24:y+24, x-35:x+35].mean() > 2):
                 return finish("page_changed")
         if not click(context, *target):

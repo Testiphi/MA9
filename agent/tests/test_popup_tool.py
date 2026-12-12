@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import unittest
 
 import numpy as np
+import cv2
 
 from ma9_agent.popup_tool import run_popup_tool
 from test_mp_runtime import ROOT, _FakeContext, _FakeController
@@ -17,8 +18,9 @@ class PopupToolTest(unittest.TestCase):
         self.assertTrue(entry["custom_action_param"]["return_home"])
         self.assertEqual(entry["next"], [])
 
-    def simulate(self, mode):
-        page = np.zeros((720,1280,3), np.uint8)
+    def simulate(self, mode, page=None):
+        if page is None:
+            page = np.zeros((720,1280,3), np.uint8)
         ctrl = _FakeController()
         ctx = _FakeContext(ctrl)
         self.actions = ctrl.actions
@@ -41,6 +43,8 @@ class PopupToolTest(unittest.TestCase):
                 return [dict(text="异地登录")]
             if mode == "race":
                 return [dict(text="正在等待其他玩家")]
+            if mode == "search":
+                return [dict(text="正在搜"), dict(text="索其他玩家和地点")]
             if mode == "back" or mode == "missing":
                 return []
             if mode == "changed" and reads > 1:
@@ -57,7 +61,15 @@ class PopupToolTest(unittest.TestCase):
                 self.assertEqual(self.actions,[("click",*point)])
 
     def test_never_claim_or_go_back_through_interrupt(self):
-        for mode in ("changed","missing","stop","race","login"):
+        for mode in ("changed","missing","stop","race","search","login"):
             with self.subTest(mode=mode):
                 self.assertFalse(self.simulate(mode)["success"])
+                self.assertFalse(self.actions)
+
+    def test_match_without_ocr_never_backs_out(self):
+        for name in ("多人游戏_匹配中", "多人游戏_赛道加载_神山垭口_坠落"):
+            with self.subTest(name=name):
+                data = (ROOT / "captures" / (name + ".png")).read_bytes()
+                page = cv2.imdecode(np.frombuffer(data, np.uint8), 1)
+                self.assertEqual(self.simulate("back", page)["reason"], "race_in_progress")
                 self.assertFalse(self.actions)

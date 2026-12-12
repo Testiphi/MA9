@@ -53,6 +53,7 @@ from .td_hud_reader import TDHudReader, is_race_hud_alive, resolve_progress_temp
 from .td_race_adapter import run_td_strategy_race
 from .track_recognizer import (
     TrackRecognizer,
+    mp_navigation_blocked,
     load_multiplayer_extra_tracks,
     recognize_mp_track_before_race,
     record_unmatched_mp_track,
@@ -2121,12 +2122,12 @@ def _return_via_home(context, root, frame, *, capture_fn, ocr_fn, sleep):
         words = ocr_fn(context, frame, (0, 0, 1280, 720))
         lobby = read_mp_lobby_status(words, frame=frame)
         if (lobby.on_intro_screen and lobby.league is not None
-                or is_race_hud_alive(frame, bgr=True).alive
+                or mp_navigation_blocked(frame, words)
                 or classify_common_popup(words, frame=frame, allow_settlement=True)
                 or _is_stopping(context)):
             return frame
         frame = capture_fn(context)
-    if _home_icon(frame, template) and not is_race_hud_alive(frame, bgr=True).alive:
+    if _home_icon(frame, template) and not mp_navigation_blocked(frame):
         if _tap(context, 1250, 30):
             for _ in range(10):
                 sleep(.25)
@@ -2173,7 +2174,7 @@ def _navigate_home_to_classic_intro(
     for _step in range(3):
         if _is_stopping(context):
             break
-        if (is_race_hud_alive(cur_frame, bgr=True).alive
+        if (mp_navigation_blocked(cur_frame, cur_words)
                 or classify_common_popup(cur_words, frame=cur_frame, allow_settlement=True)):
             return cur_frame, cur_words, MPLobbyStatus(False, None, "guard")
         if selected_league(cur_frame) is not None:
@@ -2240,7 +2241,7 @@ def _attempt_self_heal_to_mp(
         if _is_stopping(context):
             return False
         frame = capture_fn(context)
-        if is_race_hud_alive(frame, bgr=True).alive:
+        if mp_navigation_blocked(frame):
             # Never tap top-left Back (Pause button!) while mid-race; let race finish naturally
             sleep(2.0)
             continue
@@ -2266,6 +2267,8 @@ def _attempt_self_heal_to_mp(
         if selected_league(frame) is not None:
             return True
         words = ocr_fn(context, frame, (0, 0, 1280, 720))
+        if mp_navigation_blocked(frame, words):
+            return False
         if read_mp_lobby_status(words).on_intro_screen:
             return True
         # Try clean OCR Home/Hub -> Classic Intro navigation before falling back to Back taps
@@ -2871,7 +2874,7 @@ def run_mp_repeatable_loop(
             frame = checked_capture(context)
             frame = _return_via_home(context, root, frame, **io)
             check()
-        if is_race_hud_alive(frame, bgr=True).alive:
+        if mp_navigation_blocked(frame):
             return "race_in_progress"
         if selected_league(frame) is None:
             # A blank animation frame between result and rewards is not a clean lobby.
