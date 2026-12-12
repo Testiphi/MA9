@@ -151,7 +151,7 @@ TASKS: list[tuple[str, str, bool, list[str] | None, str]] = [
         "用户车库_自动扫描识别并导出",
         False,
         ["用户车库扫描账号"],
-        "扫描已拥有车辆，正常到尾后识别保存图并导出个人车库文件。",
+        "扫描已拥有车辆，正常到尾后导出个人车库和本地车单编辑器。",
     ),
     (
         "车库：处理已保存扫描并导出",
@@ -260,6 +260,7 @@ USER_GARAGE_PIPELINE = {
 }
 
 SHARED_DATA_FILES = (
+    "tools/mp_car_planner.html",
     "data/multiplayer_profile.json",
     "data/generated/vehicle_catalog.json",
     "data/generated/champion_rotation.json",
@@ -683,6 +684,13 @@ def _build_mp_universal_options() -> dict:
                     "label": "满星优先倒序",
                     "pipeline_override": {
                         "多人_配置_选车方案": {"attach": {"car_selection_mode": "full_star_reverse"}}
+                    },
+                },
+                {
+                    "name": "跨页按车单查找",
+                    "description": "按车单顺序搜索同段最多 8 页，重新定位后复核。跳过低星和无油车，不使用车单外车辆。找不到时按跨段设置处理。",
+                    "pipeline_override": {
+                        "多人_配置_选车方案": {"attach": {"car_selection_mode": "ordered_list"}}
                     },
                 },
                 {

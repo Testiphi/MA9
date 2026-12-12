@@ -671,3 +671,42 @@ class Reliability(IsolatedMPTest):
                     self.assertEqual(mp.strategy_decision(cat, rec, True, ("verified_live",))[1], "status_excluded")
                 else:
                     self.assertIsNone(doc, item)
+
+    def test_cross_page_priority_relocates_without_stale_coordinates(self):
+        for mode in ("found", "relocate", "missing", "stop"):
+            with self.subTest(mode=mode):
+                state = dict(page=0, sweep=-1, detail=False)
+                def anchor(*args, **kwargs):
+                    state.update(page=0, sweep=state["sweep"] + 1)
+                    return {"via_next_tab": True}
+                def swipe(*args, **kwargs):
+                    state["page"] += 1
+                    return True
+                def viewport(*args, **kwargs):
+                    if mode == "stop":
+                        ctx.tasker.stopping = True
+                    i = 0 if state["page"] == 1 and mode == "found" else 1
+                    x = 500 if i == 0 else 230 if state["sweep"] == 0 else 350
+                    cards = [mp.MPCardVisual(0, (x,195,450,227), True, "HAS_OIL", 1000, True,
+                                    False, 5, 5, 3229, (x, 250), priority_index=i)]
+                    if mode == "missing" and state["sweep"]:
+                        cards = []
+                    return {"cards": cards, "dividers": []}
+                def click(*_):
+                    state["detail"] = True
+                ctrl = _FakeController(on_action=click)
+                ctx = _FakeContext(ctrl)
+                with patch.object(mp, "scan_mp_viewport", side_effect=viewport), \
+                     patch.object(mp, "no_inertia_swipe", side_effect=swipe), \
+                     patch.object(mp, "anchor_league_right_end", side_effect=anchor):
+                    out = mp.select_mp_car_smart(ctx, League.BRONZE, max_pages_per_league=2,
+                        selection_strategy={"cross_page_priority": True, "leagues": {"青铜": ["first", "second"]}},
+                        capture_fn=lambda _: DETAIL if state["detail"] else LIST,
+                        ocr_fn=lambda *_: words("开始"), sleep=lambda _: None)
+                if mode in ("found", "relocate"):
+                    self.assertEqual(out["status"], "selected_ready")
+                    self.assertEqual(ctrl.actions, [("click", 500 if mode=="found" else 350, 250)])
+                    self.assertEqual(out["card"]["priority_index"], 0 if mode=="found" else 1)
+                else:
+                    self.assertFalse(ctrl.actions)
+                    self.assertEqual(out["status"], "stopped" if mode=="stop" else "ordered_relocation_failed")

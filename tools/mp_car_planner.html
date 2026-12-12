@@ -32,9 +32,9 @@ input[type=checkbox]{min-height:auto;accent-color:#146357}label{display:flex;ali
 <section><div class="bar"><h2 id="heading"></h2><button id="reset">还原本段</button></div>
 <div class="bar"><input type="search" id="keyword" placeholder="添加自定义关键词，如 SC63" aria-label="车型关键词"><button id="add">置顶</button></div>
 <div class="list order" id="priority"></div>
-<p class="muted">仅对当前可见候选排序。无油、低星或未通过安全检查的车会跳过。</p></section></div>
+<p class="muted">默认按当前可见候选排序。跨页模式最多搜索同段 8 页，仅尝试车单内候选。无油、低星或未通过安全检查的车会跳过。</p></section></div>
 <div class="opts"><strong>全局条件</strong><label>最低星级<select id="minimum"></select></label><label>最多缺星<select id="gap"></select></label>
-<label><input id="quick" type="checkbox">同屏快选</label><label><input id="lower" type="checkbox">允许低段位兜底</label></div>
+<label><input id="cross" type="checkbox">跨页按车单查找</label><label><input id="quick" type="checkbox">同屏快选</label><label><input id="lower" type="checkbox">允许低段位兜底</label></div>
 <footer><p>保存到分发包的 <code>config/mp_car_selection_strategy.json</code>。先备份旧车单，再做仅选车预演。</p>
 <span id="status" role="status"></span></footer>
 </main>
@@ -95,12 +95,16 @@ for(const [id,first,value] of [["minimum",1,config.min_stars],["gap",0,config.ma
  for(let n=first;n<first+6;n++)el(id).append(new Option(n+" 星",n));el(id).value=value;
 }
 el("quick").checked=config.zero_swipe_fast_reuse;el("lower").checked=config.allow_lower_league_fallback;
+el("cross").checked=config.cross_page_priority===true;
+el("cross").onchange=()=>{el("quick").disabled=el("cross").checked};
+el("cross").onchange();
 el("owned").onchange=el("query").oninput=draw;
 el("reset").onclick=()=>{config.leagues[league]=[...boot.base.leagues[league]];draw();say("已还原"+league+"段位")};
 el("add").onclick=()=>pin(el("keyword").value);
 el("keyword").onkeydown=e=>{if(e.key==="Enter"&&!e.isComposing)pin(e.target.value)};
 el("save").onclick=()=>{
  config.min_stars=Number(el("minimum").value);config.max_missing_stars=Number(el("gap").value);
+ config.cross_page_priority=el("cross").checked;
  config.zero_swipe_fast_reuse=el("quick").checked;config.allow_lower_league_fallback=el("lower").checked;
  const link=document.createElement("a");link.download="mp_car_selection_strategy.json";
  const url=URL.createObjectURL(new Blob([JSON.stringify(config,null,2)],{type:"application/json"}));link.href=url;link.click();

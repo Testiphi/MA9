@@ -957,7 +957,15 @@ def process_saved(root, folder, session, manifest, recognize, stopping=lambda: F
             # Presentation failure does not change the recognition outcome.
             print(f"车库阶段提示未能显示：{error}", flush=True)
     notify("recognition")
+
+    def code_pins():
+        return dict(screen_sha256=screen_source_sha(root, global_garage_screen),
+                    processing_sha256=screen_source_sha(root, sys.modules[__name__],
+                        module_name="ma9_agent.user_garage_processing",
+                        source_path="agent/ma9_agent/user_garage_processing.py"))
+
     try:
+        pins = code_pins()
         for frame in manifest["frames"]:
             if stopping():
                 raise RuntimeError("processing_cancelled")
@@ -975,10 +983,7 @@ def process_saved(root, folder, session, manifest, recognize, stopping=lambda: F
             cache = folder / "cache"
             meta_path = cache / (stem + ".meta.json")
             binding = {"scan_id": session["scan_id"], "png_sha256": frame["png_sha256"],
-                       "catalog_sha256": catalog_sha, "screen_sha256": screen_source_sha(root, global_garage_screen),
-                       "processing_sha256": screen_source_sha(root, sys.modules[__name__],
-                           module_name="ma9_agent.user_garage_processing",
-                           source_path="agent/ma9_agent/user_garage_processing.py"),
+                       "catalog_sha256": catalog_sha, **pins,
                        "method": "05FV-saved-full-atlas-single-model-N-v4"}
             if overlay_sha is not None:
                 binding["catalog_overlay_sha256"] = overlay_sha
@@ -1146,12 +1151,16 @@ def process_saved(root, folder, session, manifest, recognize, stopping=lambda: F
         if stopping():
             raise RuntimeError("processing_cancelled")
         notify("merging")
+        if pins != code_pins():
+            raise ValueError("recognition code changed during processing")
         if sha(catalog_path) != base_catalog_sha or (sha(overlay_path) if overlay_path.is_file() else None) != overlay_sha:
             raise ValueError("catalog changed during processing")
         for source in manifest["sources"]:
             if sha(source["path"]) != source["sha256"]:
                 raise ValueError("scan source changed during processing")
         for frame in manifest["frames"]:
+            if stopping():
+                raise RuntimeError("processing_cancelled")
             if sha(frame["image"]) != frame["png_sha256"]:
                 raise ValueError("saved PNG changed during processing")
         entities = defaultdict(list)

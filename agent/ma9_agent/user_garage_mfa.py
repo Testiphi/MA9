@@ -84,8 +84,16 @@ def process_context(context, root, folder, session, manifest):
         if any(not (extra/name).is_file() or p.sha(extra/name) != digest for name,digest in model_pins.items()):
             raise ValueError('named English OCR model provenance changed')
         recognize.named_model_pins = {'english_v4': model_pins}
-    return p.process_saved(root, folder, session, manifest, recognize, stopping,
+    result = p.process_saved(root, folder, session, manifest, recognize, stopping,
         progress=lambda event: progress_message(context, session, folder, event))
+    if session.get("export_written") and not context.tasker.stopping:
+        try:
+            from .mp_garage_index import write_planner
+            count = write_planner(root, folder)
+            gui_message(context, f"已生成本地车单编辑器，确认 {count} 辆。请在本次导出目录打开 MA9-选车顺序.html。")
+        except Exception as exc:
+            print(f"[车库] 车单编辑器生成失败 {type(exc).__name__}，已保留车库导出。", flush=True)
+    return result
 
 
 def parameters(argv, export=False):

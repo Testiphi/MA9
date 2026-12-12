@@ -598,7 +598,10 @@ def build_effective_car_strategy(
     eff = dict(base_strategy)
     base_leagues = eff.get("leagues") if isinstance(eff.get("leagues"), Mapping) else {}
     mode = str(car_selection_mode or "smart_priority").strip().lower()
+    if mode == "ordered_list":
+        eff["cross_page_priority"] = True
     if mode == "full_star_reverse":
+        eff["cross_page_priority"] = False
         eff["leagues"] = {}
     elif mode == "custom_inline":
         custom = parse_custom_priority_cars(custom_priority_cars)
@@ -1333,7 +1336,8 @@ def select_mp_car_smart(
     strat = dict(selection_strategy or {})
     leagues_map: Mapping[str, Sequence[str]] = strat.get("leagues") or {}
     name_aliases: Mapping[str, str] = strat.get("name_aliases") or {}
-    allow_fast_reuse = bool(strat.get("zero_swipe_fast_reuse", True))
+    ordered = strat.get("cross_page_priority") is True
+    allow_fast_reuse = not ordered and bool(strat.get("zero_swipe_fast_reuse", True))
     allow_lower_fallback = bool(strat.get("allow_lower_league_fallback", True))
 
     attempts: list[dict[str, Any]] = []
@@ -1498,6 +1502,72 @@ def select_mp_car_smart(
             if isinstance(res, dict):
                 return res
 
+    search_log = []
+
+    def ordered_search(target, priorities):
+        # Track priority indices, never coordinates. A new pass anchors and
+        # re-reads the list before trying a previously observed candidate.
+        rejected = set()
+        best = None
+        for sweep in range(min(len(priorities) + 1, 5)):
+            if _is_stopping(context):
+                return "stopped"
+            anchor = anchor_league_right_end(context, target, capture_fn=capture_fn, sleep=sleep)
+            tracker = PageTracker(repeat_limit=2)
+            seen = set()
+            for page in range(max_pages_per_league):
+                if _is_stopping(context):
+                    return "stopped"
+                fresh = capture_fn(context)
+                if selected_league(fresh) != target:
+                    break
+                sig = pixel_fingerprint_2x3(fresh, bgr=True)
+                words = ocr_fn(context, fresh, (0, 190, 1280, 480))
+                if _is_stopping(context):
+                    return "stopped"
+                vp = scan_mp_viewport(fresh, ocr_words=words, league_priorities=priorities,
+                                      name_aliases=name_aliases, bgr=True)
+                cards = vp["cards"]
+                if page == 0 and anchor.get("via_next_tab"):
+                    cards = filter_cards_left_of_divider(cards, vp["dividers"])
+                candidates = sorted((c for c in cards if c.fuel_status == "HAS_OIL"
+                                     and c.priority_index is not None and c.priority_index not in rejected),
+                                    key=lambda c: c.rank_sort_key(), reverse=True)
+                seen.update(c.priority_index for c in candidates)
+                search_log.append(dict(league=target.label, sweep=sweep, page=page,
+                                       priorities=[c.priority_index for c in candidates]))
+                for car in candidates:
+                    idx = car.priority_index
+                    if idx in rejected:
+                        continue
+                    first = next((i for i in range(len(priorities)) if i not in rejected), None)
+                    if idx != first and (best is None or idx > best):
+                        break
+                    result = _try_card(car, target.label, page, expected_league=target, expected_sig=sig)
+                    if result == "viewport_shifted":
+                        return "ordered_viewport_changed"
+                    if result is not None:
+                        return result
+                    rejected.add(idx)
+                    best = None
+                if tracker.observe((), frame=fresh, bgr=True) in (
+                        SelectionStatus.PAGE_STALLED, SelectionStatus.PAGE_REVISITED):
+                    break
+                if page + 1 < max_pages_per_league:
+                    before = capture_fn(context)
+                    if selected_league(before) != target:
+                        return "ordered_viewport_changed"
+                    if not no_inertia_swipe(context, 240, MP_SAFE_SWIPE_Y_720P, 1020,
+                                            MP_SAFE_SWIPE_Y_720P, sleep=sleep):
+                        return "stopped" if _is_stopping(context) else "ordered_swipe_failed"
+            remaining = seen - rejected
+            if best is not None and best not in remaining:
+                return "ordered_relocation_failed"
+            if not remaining:
+                return None
+            best = min(remaining)
+        return "ordered_search_limit"
+
     min_rank = 0 if allow_lower_fallback else int(player_league)
     for rank_idx in range(int(player_league), min_rank - 1, -1):
         if _is_stopping(context):
@@ -1510,6 +1580,19 @@ def select_mp_car_smart(
             }
         target_league = League(rank_idx)
         prio_list = list(leagues_map.get(target_league.label, ()))
+        if ordered:
+            if not prio_list:
+                continue
+            chosen = ordered_search(target_league, prio_list)
+            if isinstance(chosen, dict):
+                return {**chosen, "ordered_search": search_log}
+            if chosen is not None:
+                return dict(status=chosen, starts_race=False, league=target_league.label,
+                            star_up_skips=star_up_skips, attempts=attempts, ordered_search=search_log)
+            if selected_league(capture_fn(context)) is None:
+                return dict(status="not_on_car_list", starts_race=False, league=target_league.label,
+                            star_up_skips=star_up_skips, attempts=attempts, ordered_search=search_log)
+            continue
         anchor = anchor_league_right_end(context, target_league, capture_fn=capture_fn, sleep=sleep)
         tracker = PageTracker(repeat_limit=2)
 
@@ -1574,6 +1657,7 @@ def select_mp_car_smart(
 
     return {
         "status": "no_playable_car_found",
+        "ordered_search": search_log,
         "starts_race": False,
         "league": player_league.label,
         "star_up_skips": star_up_skips,
