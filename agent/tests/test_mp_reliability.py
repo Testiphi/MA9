@@ -503,7 +503,7 @@ class Reliability(IsolatedMPTest):
         real = mp.detail_star_check
         def check(frame, config):
             result = real(frame, config)
-            if check.calls == 2:
+            if check.calls == 3:
                 result["lit"] -= 1
             check.calls += 1
             return result
@@ -587,3 +587,16 @@ class Reliability(IsolatedMPTest):
                 out = self.simulate(["ok"])
             self.assertEqual(out["status"], "vehicle_changed" if persistent else "completed")
             self.assertEqual(out["stats"]["start_operations"], int(not persistent))
+
+    def test_gray_slot_fades_in_before_selection_is_confirmed(self):
+        def delayed(frame, config):
+            delayed.calls += 1
+            if delayed.calls == 1:
+                return dict(lit=4, total=4, required=3, reason=None)
+            return dict(lit=4, total=5, required=4, reason=None)
+        delayed.calls = 0
+        with patch.object(mp, "detail_star_check", side_effect=delayed):
+            out = self.simulate(["ok"])
+        self.assertEqual(out["status"], "completed")
+        self.assertEqual(out["rounds"][0]["selection"]["strength"]["total"], 5)
+        self.assertGreaterEqual(delayed.calls, 5)

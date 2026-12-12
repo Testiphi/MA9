@@ -1387,13 +1387,21 @@ def select_mp_car_smart(
                 break
         strength = None
         if det.playable:
-            strength = detail_star_check(det_frame, strat)
-            if strength["reason"] == "stars_unverified" and not _is_stopping(context):
-                sleep(0.25)
-                det_frame = capture_fn(context)
-                det_words = ocr_fn(context, det_frame, (450, 580, 810, 130))
-                det = read_mp_detail_status(det_frame, det_words, require_verified_fuel=require_verified_fuel)
-                strength = detail_star_check(det_frame, strat)
+            # Grey slots can fade in later than lit stars. Do not freeze a
+            # transient 4/4 as the reference for a stable 4/5 nameplate.
+            previous = detail_star_check(det_frame, strat)
+            for _ in range(3):
+                if _is_stopping(context):
+                    return "stopped"
+                sleep(0.35)
+                fresh = capture_fn(context)
+                current = detail_star_check(fresh, strat)
+                if current == previous and current["reason"] != "stars_unverified":
+                    strength = current
+                    break
+                previous = current
+            if strength is None:
+                strength = {**previous, "reason": "stars_unverified"}
         strong = bool(strength and not strength["reason"])
         if det.playable and strong and auto_enable_td and det.touchdrive_on is False:
             det = ensure_touchdrive_on_detail(
