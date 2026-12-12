@@ -167,7 +167,18 @@ class Reliability(IsolatedMPTest):
                 self.assertEqual(self.ctrl.actions.count(("click", 1039, 183)), 2 if mode == "again" else 1)
                 self.assertEqual(len(out["rounds"]), 2)
 
+    def test_token_reward_wait_never_authorizes_a_second_tap(self):
+        for mode, expected in (("fade", "completed"), ("persistent", "stopped_popup_guard"),
+                               ("offer", "stopped_popup_guard"), ("stop", "stopped")):
+            with self.subTest(mode=mode):
+                out = self.simulate(["ok"], reward_exit=mode)
+                self.assertEqual(out["status"], expected)
+                self.assertEqual(self.ctrl.actions.count(("click", 1040, 640)), 1)
+                self.assertEqual(self.ctrl.actions[-1], ("click", 1040, 640))
+                self.assertEqual(out["completed_rounds"], int(mode == "fade"))
+
     def simulate(self, results, *, target=1, fail_click=False, stop_at=None, network=False, real_runner=False,
+                 reward_exit=None,
                  refill=None,
                  loading=None,
                  match_error=False,
@@ -193,6 +204,8 @@ class Reliability(IsolatedMPTest):
                 return
             if state.get("chest_button"):
                 state["chest_button"] = False
+                if reward_exit:
+                    state["since_reward"] = 0
                 self.assertEqual((x, y), (1040, 640))
                 return
             if state.get("carousel") is not None and state["screen"] is state["carousel"]:
@@ -237,6 +250,16 @@ class Reliability(IsolatedMPTest):
                     return words("未能找到对手", "正在等待其他玩家")
                 return words("服务器错误", "无法在服务器上执行操作(3)")
             if frame is INTRO:
+                if state["idx"] and reward_exit:
+                    cards = words("88,888", "金币", "88", "蓝币", "升级", "最大速度", "D", "稀有卡牌", "进口零件", "x1")
+                    cards.append(dict(text="继续", box=[980, 610, 120, 60]))
+                    if "since_reward" not in state:
+                        state["chest_button"] = True
+                        return words("恭喜!", "你获得了这些奖励") + cards
+                    if state["since_reward"] < 1 or reward_exit == "persistent":
+                        return words("你获得了这些") + cards
+                    if reward_exit == "offer":
+                        return words("确认购买", "消耗蓝币", "取消")
                 if state["idx"] and results[0].startswith("conversion"):
                     count = state["post_reads"] = state.get("post_reads", 0) + 1
                     if count == 1:
@@ -315,7 +338,11 @@ class Reliability(IsolatedMPTest):
                 return False
             return real(ctx, x, y)
 
-        def sleep(_):
+        def sleep(seconds):
+            if "since_reward" in state:
+                state["since_reward"] += seconds
+                if reward_exit == "stop":
+                    ctx.tasker.stopping = True
             if stop_at is not None and state["screen"] is stop_at:
                 ctx.tasker.stopping = True
         real = mp._tap

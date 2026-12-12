@@ -3234,6 +3234,14 @@ def run_mp_repeatable_loop(
                 else:
                     return "settlement_action_unknown"
                 stats.record_popups_dismissed()
+                if (det.reason == "settlement_congrats_free_rewards" and row["result_confirmed"]
+                        and "蓝币" in text):
+                    # The title fades before the token card. A capture 374 ms
+                    # after Continue still showed the card without its title.
+                    # Wait for the transition, then apply the full guard again.
+                    event("token_reward_exit_wait")
+                    sleep(1.2)
+                    check()
                 if (det.kind == CommonPopupKind.SETTLEMENT_CONTINUE and "你的用时" in text
                         and "你的排名" in text):
                     # Give a submitted standings transition time to settle. The
