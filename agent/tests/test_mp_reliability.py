@@ -900,6 +900,24 @@ class Reliability(IsolatedMPTest):
         ocr[2]["text"] = "4,262/4,372"
         self.assertFalse(mp._clipped_card_match(ocr, selection, catalog))
 
+    def test_noisy_make_and_zero_need_unique_make_and_repeated_exact_details(self):
+        title = "LAMBORGHINI TEMERARIO"
+        catalog = mp.max_rank_catalog(ROOT)
+        words = [dict(text=t, box=b) for t, b in [
+            ("TEMERARIO", [173, 133, 151, 28]), ("LAMBORGHINI", [173, 109, 148, 23]),
+            ("4,261/4,372", [855, 121, 162, 35])]]
+        for raw in ("LAMRO DCU TEMERARI0", "LAMRORGH TEMERARI0"):
+            data = dict(card=dict(vehicle_title=raw, rating=4261), initial_detail_title=title,
+                        performance=dict(model=title, rating=4261))
+            match = mp._clipped_card_match
+            self.assertTrue(match(words, data, catalog))
+            self.assertFalse(match(words, dict(data, initial_detail_title=None), catalog))
+            for other in ("LEGO " + title, "LAMBO OTHER", title + " EVO"):
+                self.assertFalse(match(words, data, catalog + [(other, 4372, 6)]))
+            for card in (dict(vehicle_title=raw, rating=None), dict(vehicle_title=raw, rating=4260),
+                         dict(vehicle_title="FERRARI TEMERARI0", rating=4261)):
+                self.assertFalse(match(words, dict(data, card=card), catalog))
+
     def test_unreadable_card_requires_new_selection_and_never_loops(self):
         real = mp.select_mp_car_smart
         for persistent in (False, True):

@@ -2434,11 +2434,20 @@ def _clipped_card_match(words, selection, catalog):
                     and [t for t, _, _ in catalog if part in t] == [title]):
                 return True
     prefix, suffix = raw[:-len(model)].rstrip(), raw[-len(model):]
-    if not (len(prefix) >= 7 and make.startswith(prefix) and raw == prefix + " " + suffix):
+    if not (len(prefix) >= 7 and raw == prefix + " " + suffix):
         return False
     differences = [(a, b) for a, b in zip(suffix, model) if a != b]
     if differences not in ([("0", "O")], [("O", "0")]):
         return False
+    if not make.startswith(prefix):
+        # Noisy make plus O/0 on the list. Require a unique make prefix,
+        # exact full name on both detail reads and the same score on all three.
+        if (selection.get("initial_detail_title") != title or "LEGO" in title
+                or len(model) < 8 or not make.startswith(prefix[:3])
+                or len(prefix) > len(make) or not prefix.replace(" ", "").isalpha()
+                or any(t.startswith(prefix[:3]) and not t.startswith(make + " ")
+                       for t, _, _ in catalog)):
+            return False
     matches = [t for t, _, _ in catalog if model.replace("0", "O") in t.replace("0", "O")]
     return matches == [title]
 
