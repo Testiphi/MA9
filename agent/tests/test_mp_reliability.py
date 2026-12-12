@@ -54,7 +54,7 @@ class Reliability(IsolatedMPTest):
 
     def test_diamond_badge_only_corrects_neighboring_rating_fallback(self):
         from unittest.mock import patch
-        items = words("排行榜","里程碑") + [dict(text="1,611", box=[90,300,60,30])]
+        items = words("经典系列赛", "排行榜","里程碑") + [dict(text="1,611", box=[90,300,60,30])]
         self.assertEqual(mp.read_mp_lobby_status(items, frame=BLANK).league, League.EMERALD)
         with patch.object(mp, "_diamond_shield", return_value=True):
             self.assertEqual(mp.read_mp_lobby_status(items, frame=BLANK).league, League.DIAMOND)
@@ -117,7 +117,7 @@ class Reliability(IsolatedMPTest):
                     state["post_reads"] = state.get("post_reads", 0) + 1
                     if state["post_reads"] > 2:
                         return words("恭喜", "你获得了这些奖励", "卡牌")
-                return words("排行榜", "里程碑", "青铜") + [
+                return words("经典系列赛", "排行榜", "里程碑", "青铜") + [
                     {"text": str(intro_base + 10 * state["idx"]), "box": [90, 300, 60, 30]},
                     {"text": "31,465+", "box": [700, 16, 85, 27]}]
             if frame is LIST:
@@ -450,11 +450,20 @@ class Reliability(IsolatedMPTest):
         hub = [dict(text=t, box=[120 + i*360, 410, 135, 35])
                for i, t in enumerate(("经典系列赛", "试驾挑战", "对决"))]
         def ocr(*_):
-            return words("排行榜", "里程碑") if ctrl.actions else hub
+            return words("经典系列赛", "排行榜", "里程碑") if ctrl.actions else hub
         out = mp.run_mp_repeatable_loop(ctx, ROOT, self.cat, **self.outputs, emit_gui_log=False,
                         capture_fn=lambda _: BLANK, ocr_fn=ocr, sleep=lambda _: None)
         self.assertEqual(out["status"], "league_unknown")
         self.assertEqual(len(ctrl.actions), 1)
+
+    def test_classic_header_distinguishes_other_series_and_hub_tiles(self):
+        common = words("排行榜", "里程碑", "钻石", "1,622")
+        for label in ("限时系列赛", "世界系列赛", "典系列赛"):
+            self.assertFalse(mp.read_mp_lobby_status(common + words(label)).on_intro_screen)
+        tile = dict(text="经典系列赛", box=[140, 410, 160, 35])
+        self.assertFalse(mp.read_mp_lobby_status(common + [tile]).on_intro_screen)
+        for title in (("典系列赛", "典多人游戏"), ("经典系列赛",), ("CLASSIC SERIES",)):
+            self.assertTrue(mp.read_mp_lobby_status(common + words(*title)).on_intro_screen)
 
     def test_verified_home_icon_only_leaves_clean_stable_subpage(self):
         import cv2
@@ -462,20 +471,22 @@ class Reliability(IsolatedMPTest):
                                          dtype=np.uint8), cv2.IMREAD_COLOR)
         page = BLANK.copy()
         page[7:53,1227:1274] = icon
-        for mode in ("garage", "dark", "lobby", "moving", "stop", "guard"):
+        for mode in ("garage", "other_series", "dark", "lobby", "moving", "stop", "guard"):
             ctrl = _FakeController()
             ctx = _FakeContext(ctrl)
             def ocr(*args):
                 if mode == "stop":
                     ctx.tasker.stopping = True
+                if mode == "other_series":
+                    return words("限时系列赛", "排行榜", "里程碑", "青铜", "1,100")
                 if mode == "lobby":
-                    return words("排行榜", "里程碑", "青铜", "1,100")
+                    return words("经典系列赛", "排行榜", "里程碑", "青铜", "1,100")
                 return words("车辆等级", "仓库")
             with patch.object(mp, "classify_common_popup", return_value=mode == "guard"):
                 mp._return_via_home(ctx, ROOT, page // 2 if mode == "dark" else page,
                     capture_fn=lambda _: BLANK if mode == "moving" or ctrl.actions else page,
                     ocr_fn=ocr, sleep=lambda _: None)
-            self.assertEqual(len(ctrl.actions), int(mode == "garage"), mode)
+            self.assertEqual(len(ctrl.actions), int(mode in ("garage", "other_series")), mode)
 
     def test_evija_unknown_list_rating_needs_two_identical_detail_reads(self):
         catalog = mp.max_rank_catalog(ROOT)

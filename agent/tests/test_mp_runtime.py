@@ -362,6 +362,7 @@ class MPRuntimeTest(IsolatedMPTest):
                     {"text": "翡翠", "confidence": 0.96, "box": [72, 305, 45, 25]},
                     {"text": "1,504", "confidence": 0.99, "box": [125, 290, 95, 38]},
                     {"text": "排行榜", "confidence": 0.99, "box": [140, 635, 90, 30]},
+                    {"text": "经典系列赛", "box": [70, 120, 200, 40], "confidence": 0.99},
                     {"text": "里程碑", "confidence": 0.99, "box": [370, 635, 90, 30]},
                 ]
             if state["screen"] == "detail":
@@ -605,6 +606,7 @@ class MPRuntimeTest(IsolatedMPTest):
             {"text": "12,300", "confidence": 0.99, "box": [80, 555, 110, 35]},
             {"text": "8,500", "confidence": 0.99, "box": [315, 555, 95, 35]},
             {"text": "排行榜", "confidence": 0.99, "box": [140, 635, 90, 30]},
+            {"text": "经典系列赛", "box": [70, 120, 200, 40], "confidence": 0.99},
             {"text": "里程碑", "confidence": 0.99, "box": [370, 635, 90, 30]},
         ]
         res = run_mp_repeatable_loop(
@@ -846,6 +848,7 @@ class TestMPNavOwnedFilterAndStopGuards(IsolatedMPTest):
                     {"text": "翡翠", "box": [780, 150, 90, 40], "confidence": 0.99},
                     {"text": "1,512", "box": [110, 305, 80, 30], "confidence": 0.99},
                     {"text": "排行榜", "box": [150, 640, 80, 30], "confidence": 0.99},
+                    {"text": "经典系列赛", "box": [70, 120, 200, 40], "confidence": 0.99},
                     {"text": "里程碑", "box": [380, 640, 80, 30], "confidence": 0.99},
                 ]
             if img is detail:
@@ -929,6 +932,7 @@ class TestMPNavOwnedFilterAndStopGuards(IsolatedMPTest):
                     {"text": "白金", "box": [780, 150, 90, 40], "confidence": 0.99},
                     {"text": "1,414", "box": [110, 305, 80, 30], "confidence": 0.99},
                     {"text": "排行榜", "box": [150, 640, 80, 30], "confidence": 0.99},
+                    {"text": "经典系列赛", "box": [70, 120, 200, 40], "confidence": 0.99},
                     {"text": "里程碑", "box": [380, 640, 80, 30], "confidence": 0.99},
                 ]
             if img is detail:
@@ -1010,7 +1014,7 @@ class TestMPNavOwnedFilterAndStopGuards(IsolatedMPTest):
 
         def ocr_fn(_c, img, _r):
             if img is intro:
-                return [{"text": text} for text in ("排行榜", "里程碑", "白金")]
+                return [{"text": text} for text in ("经典系列赛", "排行榜", "里程碑", "白金")]
             if img is detail:
                 # User clicks Stop while verifying detail screen!
                 ctx_mid.tasker.stopping = True

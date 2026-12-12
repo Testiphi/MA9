@@ -225,7 +225,15 @@ def read_mp_lobby_status(ocr_words: Iterable[Mapping[str, Any]], *, frame=None) 
         1 for kw in ("排行榜", "里程碑", "奖励", "我的评级分", "系列赛分数", "RANKING", "MILESTONES", "REWARDS")
         if kw in merged.upper()
     )
-    on_intro = intro_anchors >= 2
+    # Rankings, rewards and even a rating can belong to a different series.
+    # Ignore Classic tiles in the hub. Two clipped lines occur during animation.
+    header = " ".join(str(r["text"]).upper() for r in rows
+                      if not isinstance(r.get("box"), (list, tuple)) or len(r["box"]) != 4
+                      or (r["box"][0] < 560 and 60 <= r["box"][1] < 310))
+    classic = ("经典系列赛" in header or "体验经典多人" in header
+               or "CLASSIC SERIES" in header
+               or ("典系列赛" in header and "典多人游戏" in header))
+    on_intro = intro_anchors >= 2 and classic
 
     rating: int | None = None
     rank_pos: int | None = None
