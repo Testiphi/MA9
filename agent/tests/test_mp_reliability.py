@@ -717,7 +717,7 @@ class Reliability(IsolatedMPTest):
             self.assertIs(effective["allow_start_race"], daily)
             self.assertEqual(effective["max_rounds"], 10 if daily else 1)
             self.assertEqual(effective["car_selection_mode"], "smart_priority")
-            self.assertEqual(effective["fuel_policy"], "auto")
+            self.assertEqual(effective["fuel_policy"], "smart" if daily else "auto")
             self.assertFalse(effective["upload_race_tape_enabled"])
             self.assertFalse(effective.get("player_league"))
             self.assertFalse(effective.get("custom_priority_cars"))
@@ -843,6 +843,35 @@ class Reliability(IsolatedMPTest):
                     self.assertEqual(mp.strategy_decision(cat, rec, True, ("verified_live",))[1], "status_excluded")
                 else:
                     self.assertIsNone(doc, item)
+
+    def test_smart_fuel_hint_is_local_to_one_confirmed_result_and_league(self):
+        strategy = {"fuel_policy": "smart", "leagues": {"青铜": ["first", "second"]}}
+        mp.configure_fuel_policy(strategy)
+        cards = [mp.MPCardVisual(0, (430,195,450,227), True, "HAS_OIL", 1000, True,
+                                 False, 5, 5, 3229, (500,250), vehicle_title=name, priority_index=i)
+                 for i, name in enumerate(("FIRST", "SECOND"))]
+        row = dict(status="completed", returned=True, settled=True, result_confirmed=True,
+                   selection=dict(league="青铜", card=cards[1].to_dict(),
+                                  performance=dict(model="SECOND", rating=3229)),
+                   final_detail=dict(fuel_cur=2, fuel_max=4))
+
+        def best(league="青铜"):
+            return max(cards, key=lambda c: mp._fuel_rank(c, strategy, league)).vehicle_title
+
+        mp.advance_fuel_order(strategy, row)
+        self.assertEqual(best(), "SECOND")
+        self.assertEqual(best("钻石"), "FIRST")
+        row["selection"].update(card=cards[0].to_dict(), performance=dict(model="FIRST", rating=3229))
+        row["final_detail"]["fuel_cur"] = 1
+        mp.advance_fuel_order(strategy, row)
+        self.assertEqual(best(), "SECOND")
+        self.assertTrue(row["fuel_order"]["last_unit"])
+        self.assertEqual(strategy["leagues"]["青铜"], ["first", "second"])
+        for invalid in (dict(settled=False), dict(returned=False), dict(result_confirmed=False),
+                        dict(final_detail=dict(fuel_cur=0, fuel_max=4))):
+            mp.advance_fuel_order(strategy, dict(row, **invalid))
+            self.assertEqual(best(), "FIRST")
+        self.assertFalse(strategy.get("cross_page_priority"))
 
     def test_fuel_order_flows_through_completed_loop(self):
         for policy, expected in (("rotate", ["first", "second", "first"]),

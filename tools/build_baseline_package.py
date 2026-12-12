@@ -637,11 +637,11 @@ def _build_mp_universal_options() -> dict:
         "多人_用油方式": {
             "type": "select",
             "label": "用油方式",
-            "description": "按车单用油时，每段最多查 8 页，只选车单内车辆。每局换车可让多辆车同时回油，翻页可能更久。不能与性能分倒序同时使用。任务重启后从车单首位开始。",
+            "description": "智能用油在同屏优先复用有油车辆，用到最后一格后优先换车。跨页查找仍按车单顺序。每局复核实际油量，不自动补油。",
             "default_case": "跟随车单",
             "cases": [{"name": "跟随车单"}] + [
                 {"name": title, "pipeline_override": {"多人_配置_用油方式": {"attach": {"fuel_policy": value}}}}
-                for title, value in (("按原选车方案", "auto"), ("先用完一辆再换", "drain"), ("每局换下一辆", "rotate"))
+                for title, value in (("智能用油", "smart"), ("按原选车方案", "auto"), ("先用完一辆再换", "drain"), ("每局换下一辆", "rotate"))
             ],
         },
         "多人_选车方案": {
@@ -1184,7 +1184,7 @@ def _mp_preset(options: dict, *, daily: bool) -> dict:
     # Explicitly disable unrelated tasks even when applying over an existing list.
     selected = {key: opt["default_case"] for key, opt in options.items()
                 if key.startswith("多人_") and "default_case" in opt}
-    selected["多人_用油方式"] = "按原选车方案"
+    selected["多人_用油方式"] = "智能用油" if daily else "按原选车方案"
     if daily:
         selected.update(多人_运行模式="实机自动开赛", 多人_运行局数="10 局（推荐）")
     return {

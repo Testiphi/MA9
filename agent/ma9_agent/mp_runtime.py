@@ -642,13 +642,27 @@ def build_effective_car_strategy(
 def configure_fuel_policy(strategy: dict, override: str | None = None) -> None:
     """Operate on the private per-run strategy, never the saved order."""
     policy = override or strategy.get("fuel_policy", "auto")
-    if policy not in ("auto", "drain", "rotate"):
+    if policy not in ("auto", "smart", "drain", "rotate"):
         raise ValueError("unknown multiplayer fuel policy")
-    if policy != "auto":
+    if policy in ("drain", "rotate"):
         if not any(strategy["leagues"].values()):
             raise ValueError("按车单用油需要至少一个非空段位车单，请关闭性能分倒序或改用默认用油方式")
         strategy["cross_page_priority"] = True
     strategy["fuel_policy"] = policy
+    strategy.pop("_fuel_hint", None)
+
+
+def _fuel_rank(card, strategy, league):
+    """Break scheduling ties using one settled race, never infer live fuel."""
+    hint = strategy.get("_fuel_hint") or {}
+    adjustment = 0
+    if (strategy.get("fuel_policy") == "smart" and hint.get("league") == league
+            and card.fuel_status == "HAS_OIL" and card.rating == hint.get("rating")
+            and _norm_car_key(card.vehicle_title) == hint.get("model")):
+        adjustment = -1 if hint["last_unit"] else 1
+    # A reusable fallback must not outrank a newly visible priority car.
+    return (int(adjustment >= 0), int(card.priority_index is not None),
+            adjustment, card.rank_sort_key())
 
 
 def advance_fuel_order(strategy: dict, row: dict) -> None:
@@ -658,6 +672,22 @@ def advance_fuel_order(strategy: dict, row: dict) -> None:
         return
     selected = row["selection"]
     league = selected["league"]
+    if policy == "smart":
+        strategy.pop("_fuel_hint", None)
+        fuel = row["final_detail"].get("fuel_cur")
+        capacity = row["final_detail"].get("fuel_max")
+        performance = selected.get("performance") or {}
+        model = performance.get("model")
+        rating = performance.get("rating")
+        if (not all(row.get(k) is True for k in ("settled", "returned", "result_confirmed"))
+                or type(fuel) is not int or type(capacity) is not int or not 1 <= fuel <= capacity
+                or type(rating) is not int or not model or selected["card"].get("is_event_free_try")
+                or strategy.get("cross_page_priority")):
+            return
+        hint = dict(league=league, model=model, rating=rating, last_unit=fuel == 1)
+        strategy["_fuel_hint"] = hint
+        row["fuel_order"] = dict(policy=policy, before=fuel, **hint)
+        return
     order = strategy["leagues"].get(league, [])
     index = selected["card"].get("priority_index")
     if type(index) is not int or not 0 <= index < len(order):
@@ -1636,7 +1666,7 @@ def select_mp_car_smart(
         cards0 = filter_cards_left_of_divider(vp0["cards"], vp0["dividers"])
         fast_candidates = sorted(
             (c for c in cards0 if eligible_card(c, player_league.label, -1)),
-            key=lambda c: c.rank_sort_key(),
+            key=lambda c: _fuel_rank(c, strat, player_league.label),
             reverse=True,
         )
         for card in fast_candidates:
@@ -1830,7 +1860,7 @@ def select_mp_car_smart(
 
             oil_cards = sorted(
                 (c for c in cards if eligible_card(c, target_league.label, page)),
-                key=lambda c: c.rank_sort_key(),
+                key=lambda c: _fuel_rank(c, strat, target_league.label),
                 reverse=True,
             )
 
