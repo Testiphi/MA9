@@ -76,8 +76,6 @@ GAUNTLET_COORDS_720P: dict[str, tuple[int, int]] = {
     "lobby_daily_drawer": (269, 689),
     "qual_auto_select": (120, 658),
     "qual_play_btn": (1115, 658),
-    "qual_restart_zero_btn": (970, 665),
-    "qual_restart_confirm_btn": (635, 558),
     "qual_finish_btn": (1080, 664),
     "defense_keep_home_time": (240, 675),
     "defense_submit_time": (1040, 675),
@@ -1117,28 +1115,13 @@ class GauntletDailyStateMachine:
                 target=GAUNTLET_COORDS_720P["intro_qualification_btn"],
             )
 
-        # 6. Zero-progress failed qualification -> restart
-        if obs.screen is GauntletScreenState.QUALIFICATION_FAILED_ZERO:
-            if self.policy.allow_start_race is not True:
-                return GauntletStepDecision(GauntletActionKind.STOP_DRY_RUN_READY,
-                                            "restart_blocked_by_policy", obs.screen, terminal=True)
+        # 6. Historical restart controls show a quantity and explicitly warn of
+        # progress loss. Permission to race cannot establish that a restart is free.
+        if obs.screen in (GauntletScreenState.QUALIFICATION_FAILED_ZERO,
+                          GauntletScreenState.QUALIFICATION_RESTART_CONFIRM):
             return GauntletStepDecision(
-                action=GauntletActionKind.RESTART_ZERO_QUALIFICATION,
-                reason="restart_zero_progress_qualification",
-                screen=obs.screen,
-                target=GAUNTLET_COORDS_720P["qual_restart_zero_btn"],
-            )
-
-        if obs.screen is GauntletScreenState.QUALIFICATION_RESTART_CONFIRM:
-            if self.policy.allow_start_race is not True:
-                return GauntletStepDecision(GauntletActionKind.STOP_DRY_RUN_READY,
-                                            "restart_blocked_by_policy", obs.screen, terminal=True)
-            return GauntletStepDecision(
-                action=GauntletActionKind.CONFIRM_RESTART_QUALIFICATION,
-                reason="confirm_restart_qualification_dialog",
-                screen=obs.screen,
-                target=GAUNTLET_COORDS_720P["qual_restart_confirm_btn"],
-            )
+                GauntletActionKind.STOP_SAFETY_BLOCKED, "qualification_restart_cost_or_progress_unverified",
+                obs.screen, terminal=True)
 
         # 7. Qualification 5-car setup
         if obs.screen is GauntletScreenState.QUALIFICATION_SETUP:
@@ -1644,6 +1627,9 @@ def run_gauntlet_daily_loop(
         action = decision.action
         io.stage = action.value
         io.check()
+        if (action in (GauntletActionKind.CHALLENGE_OPPONENT, GauntletActionKind.TRIGGER_REVENGE)
+                and not callable(race_runner_hook)):
+            raise Halt("race_runner_hook_not_bound", "stop_hook_required")
         if action in (GauntletActionKind.DISMISS_POPUP, GauntletActionKind.CLOSE_OPPONENT_INFO):
             return close_verified_modal(io, sample, obs, classify)
         if action is GauntletActionKind.REREAD_BOUNDED:
@@ -1655,9 +1641,7 @@ def run_gauntlet_daily_loop(
             name = "attack_lineup" if attack else "defense_setup"
             if not callable(hook):
                 raise Halt(name + "_hook_not_bound", "stop_hook_required")
-            io.check()
-            assigned = hook(context, obs, decision) if attack else hook(context, obs)
-            io.check()
+            assigned = io.invoke(hook, obs, decision) if attack else io.invoke(hook, obs)
             if assigned is not True:
                 raise Halt(name + "_hook_failed", "stop_hook_failed")
             io.wait(.8)
@@ -1679,14 +1663,21 @@ def run_gauntlet_daily_loop(
             io.tap(target, "race_click_failed:" + action.value)
             io.wait(1.0)
             io.stage = "race_runner"
-            if io.invoke(race_runner_hook, decision) is not True:
+            receipt = None
+
+            def verify_return():
+                nonlocal receipt
+                current = io.read("bo5_return")
+                require_clear(current)
+                returned = classify(current)
+                verify_bo5_result(returned, decision)
+                io.check()
+                receipt = current
+                history[-1]["receipt"] = returned.screen.value
+
+            accepted = io.invoke(race_runner_hook, decision, verify_return=verify_return)
+            if accepted is not True or receipt is None:
                 raise Halt("race_finish_unverified", "stop_hook_failed")
-            # Even a successful custom runner cannot authorise the next input.
-            receipt = io.read("bo5_return")
-            require_clear(receipt)
-            returned = classify(receipt)
-            verify_bo5_result(returned, decision)
-            history[-1]["receipt"] = returned.screen.value
             return receipt
         elif action is GauntletActionKind.CONTINUE_ATTACK_SUMMARY:
             target = verified_race_target(io, sample, obs, classify, labels=("继续", "CONTINUE"))
@@ -1715,8 +1706,7 @@ def run_gauntlet_daily_loop(
             if decision.terminal:
                 stop_status, stop_reason = decision.action.value, decision.reason
                 break
-            if (obs.screen is not GauntletScreenState.QUALIFICATION_RESTART_CONFIRM
-                    and re.search("确认|是否|取消|CONFIRM|CANCEL", screen_text(sample.words))):
+            if re.search("确认|确定|是否|取消|CONFIRM|CANCEL|AREYOUSURE", screen_text(sample.words)):
                 raise Halt("unexpected_confirmation")
             pending = execute(sample, obs, decision)
             io.check()

@@ -19,6 +19,7 @@ from .mp_stats import parse_top_bar_currencies
 
 
 FULL = (0, 0, 1280, 720)
+_NEW_FRAME = object()
 # Even a weak OCR read may veto an action. Only high-quality reads can permit one.
 _SPEND = re.compile(
     r"购买|买票|补票|充值|支付|消耗|花费|付款|蓝币|点券|代币|补油|补充油量|加油|"
@@ -27,7 +28,8 @@ _SPEND = re.compile(
 )
 _CRITICAL = re.compile(
     r"异地登录|其他设备|另一台设备|重新登录|网络异常|网络中断|连接中断|断开连接|"
-    r"连接超时|已断线|掉线|DISCONNECT|LOGGEDINELSEWHERE|CONNECTIONLOST"
+    r"连接超时|连接失败|连接错误|重新连接|网络错误|服务器错误|断线|掉线|重连|"
+    r"DISCONNECT|LOGGEDINELSEWHERE|CONNECTIONLOST|CONNECTIONERROR|RECONNECT"
 )
 
 
@@ -53,8 +55,8 @@ class GuardedHook:
     """A hook can share the caller's frame and balance without changing its public API."""
     run: Callable
 
-    def __call__(self, context, *args):
-        return self.run(context, *args, guard=None)
+    def __call__(self, context, *args, **kwargs):
+        return self.run(context, *args, guard=None, **kwargs)
 
 
 @dataclass(frozen=True)
@@ -112,12 +114,23 @@ class DailyGuard:
         self._sleep(seconds)
         self.check()
 
-    def invoke(self, hook, *args):
+    def invoke(self, hook, *args, verify_return=None):
+        """Keep the two-argument boolean contract for injected race drivers.
+
+        The production driver also waits for the caller's receipt before it
+        commits a series slot. Reject every non-boolean result without reading.
+        """
         self.check()
         if isinstance(hook, GuardedHook):
-            result = hook.run(self.context, *args, guard=self)
+            if verify_return is not None:
+                result = hook.run(self.context, *args, guard=self, verify_return=verify_return)
+            else:
+                result = hook.run(self.context, *args, guard=self)
         else:
             result = hook(self.context, *args)
+            self.check()
+            if result is True and verify_return is not None:
+                verify_return()
         self.check()
         return result
 
@@ -139,11 +152,12 @@ class DailyGuard:
         self.frame = frame
         return frame
 
-    def capture(self, stage):
+    def capture(self, stage, *, source=None):
         self.check()
         self.stage = stage
         self.frame = None
-        return self.keep(self.capture_fn(self.context), stage)
+        acquire = self.capture_fn if source is None else source
+        return self.keep(acquire(self.context), stage)
 
     def observe(self, frame, words, stage):
         """Accept only an icon-backed blue balance. Never ignore a visible decrease."""
@@ -169,8 +183,8 @@ class DailyGuard:
         self.check()
         return Sample(frame, words, value, next(iter(gold)) if len(gold) == 1 else None)
 
-    def read(self, stage, *, frame=None):
-        if frame is None:
+    def read(self, stage, *, frame=_NEW_FRAME):
+        if frame is _NEW_FRAME:
             frame = self.capture(stage)
         else:
             self.keep(frame, stage)

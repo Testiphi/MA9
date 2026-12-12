@@ -62,6 +62,15 @@ def runner(fn, *, state=None, catalog=None, **opts):
         hud_reader_factory=lambda: None, **opts)
 
 
+def real_driver(ctx, doc, **opts):
+    return run_td_strategy_race(ctx, doc, tick_interval_s=0,
+                                monotonic=td.FakeClock(step_s=.5).monotonic, **opts)
+
+
+def progress_18(frame):
+    frame[:] = td._render_progress_frame(18)
+
+
 def squad(outcomes, *, tracks=None):
     return GauntletObservation(
         screen=Screen.ATTACK_SQUAD, reason="replay", ready_to_start=True, tickets_cur=4,
@@ -194,6 +203,18 @@ class BO5ReceiptTest(unittest.TestCase):
             self.assertEqual(report.status, expected)
             self.assertEqual((ui.captures, len(ui.clicks), ui.events[-1]), (2, 1, "runner"))
             self.assertFalse(ui.leaks)
+
+    def test_restart_warning_is_not_a_free_start_even_after_a_zero_result(self):
+        for scene in (Scene([word("资格赛失利"), word("00:00.000")] * 5 +
+                            [word("重新开始资格赛1", BUTTON)]),
+                      Scene([word("重新开始"), word("重新开始资格赛会导致你当前的进度丢失。"),
+                             word("重新开始资格赛1", (524, 541, 240, 36))])):
+            with TemporaryDirectory() as folder:
+                ui = DailyReplay([scene])
+                report = ui.run(policy=ACTIVE, race_runner_hook=lambda *_: True, evidence_dir=folder)
+                self.assertEqual(report.status, "stop_safety_blocked", report.to_dict())
+                self.assertEqual((ui.captures, ui.clicks), (1, []))
+                assert_saved(self, folder, ui, report.guard)
 
     def test_even_success_requires_matching_receipt_before_next_input(self):
         for after in (ready(), lobby(), result(1), result(3), result(2, "已完成"),
@@ -343,6 +364,41 @@ class BO5InterruptTest(unittest.TestCase):
             self.assertFalse(state.summaries[-1]["verified"])
             self.assertIsNone(state.current_race_slot)
 
+    def test_wrong_return_rolls_back_even_if_driver_reported_a_clean_finish(self):
+        state = TDRaceHookState()
+        ui = DailyReplay([result(2), result(2), result(4)])
+        report = ui.run(policy=ACTIVE, race_runner_hook=runner(lambda *_a, **_kw: finish(), state=state))
+        self.assertEqual(report.status, "stop_hook_failed")
+        self.assertEqual(report.stop_reason, "bo5_finish_receipt_unverified")
+        self.assertEqual(state.summaries[-1]["driver_status"], "finished_race")
+        self.assertFalse(state.summaries[-1]["verified"])
+        self.assertIsNone(state.current_race_slot)
+        self.assertFalse(state.planned_tracks)
+        self.assertEqual(ui.captures, 3)
+
+    def test_first_mismatched_result_in_driver_is_terminal_even_if_next_frame_would_match(self):
+        def race(ctx, doc, *, capture_fn, **opts):
+            capture_fn(ctx)
+            return finish()
+
+        for wrong in (result(3), result(1, "已完成"), Scene()):
+            ui = DailyReplay([result(1), result(1), wrong, result(2)])
+            report = ui.run(policy=ACTIVE, race_runner_hook=runner(race))
+            self.assertEqual(report.stop_reason, "bo5_finish_receipt_unverified")
+            self.assertEqual((ui.captures, len(ui.clicks)), (3, 1))
+
+    def test_missing_hud_frame_does_not_request_a_new_screenshot(self):
+        def race(ctx, doc, *, on_hud_gap, **opts):
+            on_hud_gap(None)
+            return finish()
+
+        ui = DailyReplay([ready(), ready(), result(1)])
+        with TemporaryDirectory() as folder:
+            report = ui.run(policy=ACTIVE, race_runner_hook=runner(race), evidence_dir=folder)
+            self.assertEqual(report.stop_reason, "invalid_frame")
+            self.assertEqual((ui.captures, len(ui.clicks)), (2, 1))
+            self.assertNotIn("frame", report.guard)
+
     def test_hud_absence_needs_the_correct_result_on_the_actual_end_frame(self):
         def race(ctx, doc, *, capture_fn, on_hud_gap, **opts):
             frame = capture_fn(ctx)
@@ -366,6 +422,7 @@ class BO5InterruptTest(unittest.TestCase):
 
         for prompt, critical in (("你的账号已在其他设备登录", True), ("网络连接中断", True),
                                  ("连接超时", True), ("暂停", False), ("是否继续", False),
+                                 ("立即领取", False), ("断线", True), ("连接错误", True),
                                  ("领取奖励，观看广告", False), ("支付蓝币", False), ("", False)):
             with self.subTest(prompt=prompt), TemporaryDirectory() as folder:
                 reasons = []
@@ -398,22 +455,36 @@ class BO5InterruptTest(unittest.TestCase):
                 self.assertEqual((ui.captures, len(ui.clicks), ui.events[-1]), (3, 1, "capture"))
                 assert_saved(self, folder, ui, report.guard)
 
+    def test_real_driver_five_races_on_unknown_map_require_each_hud_gap_receipt(self):
+        scenes = [ready(), ready()]
+        for n in range(1, 6):
+            end = (result(n, "获胜" if n % 2 else "失利") if n < 5 else
+                   Scene([word("挑战获胜"), word("继续", BUTTON)], paint=paint_continue))
+            # Two racing frames, five half-seconds without HUD, then independent
+            # return and button recheck. A pure timeout is never a result.
+            scenes += [Scene(paint=progress_18)] * 2 + [end] * 7
+        ui = DailyReplay(scenes + [lobby()])
+        ctrl = ui.tasker.controller = td.FakeController()
+        state = TDRaceHookState()
+        report = ui.run(policy=ACTIVE, race_runner_hook=runner(real_driver, state=state))
+        self.assertEqual(report.status, "stop_no_tickets", report.to_dict())
+        self.assertEqual(ui.captures, 48)
+        self.assertEqual([e[0] for e in ctrl.events], ["click"] * 6)
+        self.assertEqual([s["race_slot"] for s in state.summaries], [None, 2, 3, 4, 5])
+        self.assertTrue(all(s["verified"] and s["stop_reason"] == "hud_absent_after_race"
+                            and s["strategy_track"] is None for s in state.summaries))
+        self.assertEqual([s["receipt"] for s in report.history if s.get("starts_race")],
+                         ["bo5_race_result"] * 4 + ["attack_result_summary"])
+
     def test_real_driver_releases_drift_on_stop_interruption_and_capture_failure(self):
         catalog = RaceStrategyCatalog.from_payload(td.TDRaceAdapterLoopTest()._sample_strategy())
         decision = GauntletDailyStateMachine(ACTIVE, strategy_catalog=catalog).decide(squad(["pending"] * 5))
-
-        def draw(frame):
-            frame[:] = td._render_progress_frame(18)
-
-        def drive(ctx, doc, **opts):
-            return run_td_strategy_race(ctx, doc, tick_interval_s=0,
-                                        monotonic=td.FakeClock(step_s=.5).monotonic, **opts)
 
         for label, status in (("STOP", "stopped"), ("CAPTURE_ERROR", "stop_hook_failed"),
                               ("异地登录", "stop_handoff_critical"), ("网络中断", "stop_handoff_critical"),
                               ("暂停", "stop_safety_blocked"), ("购买蓝币", "stop_safety_blocked")):
             with self.subTest(label=label), TemporaryDirectory() as folder:
-                ui = DailyReplay([Scene(paint=draw), Scene(paint=draw), Scene([word(label)])])
+                ui = DailyReplay([Scene(paint=progress_18), Scene(paint=progress_18), Scene([word(label)])])
                 ctrl = ui.tasker.controller = td.FakeController()
                 state = TDRaceHookState()
                 at_gap = []
@@ -430,7 +501,7 @@ class BO5InterruptTest(unittest.TestCase):
                     at_gap.append(ctrl.events[-1])
                     return ui.ocr(ctx, frame, roi)
 
-                hook = runner(drive, state=state, catalog=catalog, capture_fn=capture, ocr_fn=ocr,
+                hook = runner(real_driver, state=state, catalog=catalog, capture_fn=capture, ocr_fn=ocr,
                               sleep=ui.sleep, evidence_dir=folder)
                 self.assertFalse(hook(ui, decision))
                 report = state.summaries[-1]

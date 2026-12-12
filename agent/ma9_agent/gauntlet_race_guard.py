@@ -5,15 +5,16 @@ import re
 
 from .common_popups import is_in_race_pause_menu_visual
 from .currency_guard import is_forbidden_purchase_visual
-from .gauntlet_daily_fsm import observe_gauntlet_screen, verify_bo5_result
+from .gauntlet_daily_fsm import GauntletScreenState, observe_gauntlet_screen, verify_bo5_result
 from .gauntlet_guard import DailyGuard, Halt, merged, require_clear
 
 
 class RaceMonitor:
     """Use the driver's current frame. Never dismiss, reconnect or recapture on failure."""
 
-    def __init__(self, io: DailyGuard):
+    def __init__(self, io: DailyGuard, decision):
         self.io = io
+        self.decision = decision
         self.failure = None
         self.frame = self.inspected = None
 
@@ -42,10 +43,14 @@ class RaceMonitor:
         text = merged(sample.words)
         if re.search("暂停|继续比赛|恢复比赛|GAMEMENU|PAUSED|RESUMERACE", text):
             raise Halt("race_pause_menu")
-        if re.search("确认|确定|是否|取消|重试|CONFIRM|CANCEL|RETRY", text):
+        if re.search("确认|确定|是否|取消|重试|立即领取|错失机会|CONFIRM|CANCEL|RETRY|CLAIMNOW", text):
             raise Halt("race_unexpected_dialog")
-        self.inspected = sample
-        return sample
+        obs = observe_gauntlet_screen(sample.words, frame=frame)
+        self.io.check()
+        if obs.screen is not GauntletScreenState.UNKNOWN:
+            verify_bo5_result(obs, self.decision)
+        self.inspected = obs
+        return obs
 
     def on_hud_gap(self, frame):
         """The TD adapter releases held touches before this OCR callback."""
@@ -56,7 +61,7 @@ class RaceMonitor:
             return exc.reason
         return None
 
-    def verify(self, summary, decision):
+    def verify(self, summary):
         self.check()
         if summary.status == "stopped" or summary.stop_reason == "tasker_stopping":
             raise Halt("tasker_stopping", "stopped")
@@ -65,14 +70,12 @@ class RaceMonitor:
         # The shared runner also calls rewards, ads, rank changes and prolonged
         # HUD absence "finished_race". They cannot authorise another race.
         explicit = summary.stop_reason == "screen:result" and summary.last_screen == "result"
-        if not explicit and summary.stop_reason != "hud_absent_after_race":
+        missing = summary.stop_reason == "hud_absent_after_race" and summary.last_screen == "unknown"
+        if not explicit and not missing:
             raise Halt("race_end_unverified:" + summary.stop_reason, "stop_hook_failed")
         if self.frame is not None:
-            sample = self.inspected or self.inspect(self.frame, "race_end")
-            # A missing HUD alone can also be a loading screen or disconnect.
-            if not explicit:
-                obs = observe_gauntlet_screen(sample.words, frame=sample.frame)
-                verify_bo5_result(obs, decision)
+            obs = self.inspected or self.inspect(self.frame, "race_end")
+            verify_bo5_result(obs, self.decision)
         elif not explicit:
             raise Halt("race_end_without_frame", "stop_hook_failed")
         self.check()

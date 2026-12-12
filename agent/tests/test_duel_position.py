@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+import cv2
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -227,28 +228,58 @@ class PositionTest(unittest.TestCase):
                      for i, (vid, (big, small)) in enumerate(zip(targets, tracks), 1)]
             return dict(plans=[dict(slots=slots)])
 
-        for mode in ("ok", "upgraded", "popup", "stop"):
-            with self.subTest(mode=mode):
+        for mode in ("ok", "upgraded", "popup", "stop", "blue_drop"):
+            with self.subTest(mode=mode), TemporaryDirectory() as folder:
                 ui = PositionUI(target=None, mode=mode)
                 ui.page = "lineup"
                 state = AttackLineupHookState()
+
+                def capture(ctx):
+                    frame = ui.capture(ctx)
+                    if mode == "blue_drop":
+                        frame[15:46, 645:676] = (232, 124, 18)
+                        frame[9, 11] = (ui.frames, 123, 187)
+                    return frame
+
+                def outer_ocr(*_args):
+                    rows = _challenge_5map_ocr(ready=len(ui.assigned) == 5)
+                    if mode == "blue_drop":
+                        rows.append(title_row("32,919+", box=(695, 14, 92, 30)))
+                    return rows
+
+                def inner_ocr(ctx, frame, roi):
+                    rows = ui.ocr(ctx, frame, roi)
+                    if mode == "blue_drop" and roi == (0, 0, 1280, 720):
+                        rows.append(title_row("32,918+", box=(695, 14, 92, 30)))
+                    return rows
+
                 hook = make_attack_lineup_hook(
                     planner=SimpleNamespace(plan_td_auto_first=choose), vehicle_catalog=CATALOG,
                     owned_ids=INDEX.cars.keys(), position_index=INDEX, state=state,
-                    capture_fn=ui.capture, ocr_fn=ui.ocr, sleep=lambda _: None)
+                    capture_fn=capture, ocr_fn=inner_ocr, sleep=lambda _: None, evidence_dir=folder)
                 with patch.object(garage, "wait_or_stop", return_value=None), patch(
                         "ma9_agent.mp_control.cancellable_sleep", return_value=lambda _: None):
                     result = run_gauntlet_daily_loop(
                         ui, GauntletDailyPolicy(mode=GauntletDailyMode.SANDBAG_DAILY, max_steps=3,
                                                 allow_start_race=False, allow_coin_refresh=False),
                         strategy_data=strategy, attack_lineup_hook=hook,
-                        capture_fn=ui.capture, sleep=lambda _: None,
-                        ocr_fn=lambda *_args: _challenge_5map_ocr(ready=len(ui.assigned) == 5))
+                        capture_fn=capture, sleep=lambda _: None, ocr_fn=outer_ocr, evidence_dir=folder)
                 self.assertFalse(ui.unexpected)
                 self.assertEqual(result.coin_refreshes_used, 0)
                 self.assertFalse(any(step.get("starts_race") for step in result.history))
+                if mode in ("popup", "blue_drop"):
+                    self.assertEqual(result.status, "stop_safety_blocked")
+                    self.assertTrue(result.guard["stage"].startswith("attack_"))
+                    saved, = Path(folder).glob("*/frame.png")
+                    np.testing.assert_array_equal(cv2.imdecode(np.frombuffer(saved.read_bytes(), np.uint8), 1),
+                                                  ui.frame)
+                    if mode == "blue_drop":
+                        self.assertEqual(result.guard["blue_tokens_decrease"], [32919, 32918])
+                        self.assertEqual((ui.frames, ui.clicks), (2, []))
+                        continue
+                    self.assertEqual(result.stop_reason, "spend_or_refill_prompt")
                 if mode in ("popup", "stop"):
-                    self.assertEqual(result.status, "stopped" if mode == "stop" else "stop_hook_failed")
+                    self.assertEqual(result.status, "stopped" if mode == "stop" else "stop_safety_blocked")
                     if mode == "stop":
                         self.assertEqual(result.stop_reason, "tasker_stopping")
                         self.assertEqual(state.failed_reason, "stopped")

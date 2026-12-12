@@ -32,7 +32,7 @@ from .gauntlet_daily_fsm import (
     GauntletObservation,
     GauntletStepDecision,
 )
-from .gauntlet_guard import DailyGuard, GuardedHook, Halt
+from .gauntlet_guard import FULL, DailyGuard, GuardedHook, Halt, reject_risk
 from .gauntlet_race_guard import RaceMonitor
 from .mp_control import stopping
 from .mea_strategy import MEAStrategyPlanner
@@ -215,7 +215,8 @@ def make_attack_lineup_hook(
         else None
     )
 
-    def _hook(context: Any, obs: GauntletObservation, decision: GauntletStepDecision) -> bool:
+    @GuardedHook
+    def _hook(context: Any, obs: GauntletObservation, decision: GauntletStepDecision, *, guard=None) -> bool:
         del decision
         hook_state.assigned_slots.clear()
         hook_state.failed_reason = None
@@ -223,10 +224,29 @@ def make_attack_lineup_hook(
 
         hook_state.last_plan = None
         hook_state.guard = None
+        failure = None
+
+        def capture(ctx):
+            if guard is None:
+                return capture_fn(ctx)
+            return guard.capture("attack_" + runner.stage, source=capture_fn)
+
+        def read(ctx, image, roi):
+            nonlocal failure
+            words = ocr_fn(ctx, image, roi)
+            if guard is not None and roi == FULL:
+                try:
+                    reject_risk(guard.observe(image, words, "attack_" + runner.stage))
+                except Halt as exc:
+                    # Even a nested scanner that catches the exception must not retry.
+                    failure = exc
+                    runner.block(exc.reason)
+            return words
+
         runner = AttackSlotRunner(
             context, catalog=vehicle_catalog, owned=owned_set, scan_fn=scan_fn,
-            capture_fn=capture_fn, ocr_fn=ocr_fn, sleep=sleep, max_pages=max_pages,
-            evidence_dir=evidence_dir, position_index=position_index)
+            capture_fn=capture, ocr_fn=read, sleep=sleep, max_pages=max_pages,
+            evidence_dir=evidence_dir if guard is None else None, position_index=position_index)
         hook_state.slot_reports = runner.trace
         try:
             runner.check()
@@ -267,6 +287,10 @@ def make_attack_lineup_hook(
                 reason = "stopped"
             hook_state.failed_reason = reason
             hook_state.guard = runner.evidence(reason)
+            if guard is not None:
+                if failure is not None:
+                    raise failure
+                raise Halt("attack_lineup:" + reason, "stop_hook_failed") from exc
             return False
 
     return _hook
@@ -369,9 +393,9 @@ def make_td_race_runner_hook(
         )
 
     @GuardedHook
-    def _hook(context: Any, decision: GauntletStepDecision, *, guard=None) -> bool:
+    def _hook(context: Any, decision: GauntletStepDecision, *, guard=None, verify_return=None) -> bool:
         io = guard or DailyGuard(context, capture_fn, ocr_fn, sleep, evidence_dir)
-        monitor = RaceMonitor(io)
+        monitor = RaceMonitor(io, decision)
         slot = decision.metadata.get("race_slot")
         if type(slot) is not int or not 1 <= slot <= 5:
             slot = None
@@ -400,7 +424,10 @@ def make_td_race_runner_hook(
             )
             monitor.check()
             trace.update(summary.to_dict())
-            monitor.verify(summary, decision)
+            monitor.verify(summary)
+            if verify_return is not None:
+                verify_return()
+            io.check()
             hook_state.current_race_slot = slot - 1 if slot is not None else None
             trace["verified"] = True
             return True
@@ -412,6 +439,8 @@ def make_td_race_runner_hook(
                 failure = exc
             else:
                 failure = Halt("race_runner_error:" + type(exc).__name__, "stop_hook_failed")
+            if "status" in trace:
+                trace.update(driver_status=trace["status"], driver_reason=trace["stop_reason"])
             trace.update(status=failure.status, stop_reason=failure.reason)
             if guard is not None:
                 raise failure
