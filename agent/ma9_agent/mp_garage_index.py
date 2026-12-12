@@ -1,19 +1,77 @@
 """Private positive-only garage view for the local MP order editor."""
+import csv
 import json
+from collections import Counter, defaultdict
 from pathlib import Path
 
 from .garage_profile import load_user_garage_scan
 from .user_garage_processing import account_key
 
 
-def choices(root, scan=None):
+def summarize(rows, verified, ledger, *, star_reader=None, stopping=lambda: False):
+    """Only aggregate observations bound to a single validated export."""
+    profile = verified["profile"]
+    sources = {r["vehicle_id"]: [o["source"] for o in r["observations"]]
+               for r in verified["owned_records"]}
+    scores = defaultdict(lambda: defaultdict(set))
+    stars = defaultdict(lambda: defaultdict(set))
+    for observation in ledger:
+        if stopping():
+            raise InterruptedError("planner cancelled")
+        vid, src = observation.get("vehicle_id"), observation.get("source")
+        if (observation.get("resolution") != "two_independent_frame_name_support"
+                or src not in sources.get(vid, ()) or src["scan_id"] != profile["scan_id"]):
+            continue
+        job = src["native_job_id"]
+        values = observation["raw"].get("performance")
+        if isinstance(values, list) and values and type(values[0]) is int:
+            scores[vid][values[0]].add(job)
+        if star_reader:
+            pair = star_reader(src)
+            if pair:
+                stars[vid][pair].add(job)
+    for row in rows:
+        if not row["confirmed"]:
+            continue
+        vid = row["id"]
+        row["seen"] = profile["vehicles"][vid].get("last_seen_at")
+        readings = scores[vid]
+        row["readings"] = [[v, sorted(jobs)] for v, jobs in sorted(readings.items())]
+        if len(readings) == 1:
+            value, jobs = next(iter(readings.items()))
+            if len(jobs) >= 2 and 100 <= value <= (row["top"] or 0):
+                row["score"] = value
+        if len(stars[vid]) == 1:
+            (lit, total), jobs = next(iter(stars[vid].items()))
+            if len(jobs) >= 2 and total == row["cap"]:
+                row["starCandidate"] = lit
+
+
+def choices(root, scan=None, *, star_reader=None, stopping=lambda: False):
     catalog = json.loads((root / "data/generated/vehicle_catalog.json").read_bytes())["vehicles"]
     owned = {}
     if scan:
         verified = load_user_garage_scan(scan)
         owned = {r["vehicle_id"]: r["name"] for r in verified["owned_records"]}
-    cars = [dict(id=row["id"], title=row["title"], league=row["league"], grade=row["class"],
-                 confirmed=owned.get(row["id"]) == row["title"]) for row in catalog]
+    source = root / "data/sources"
+    names = json.loads((source / "planner_names.json").read_bytes())
+    with (source / "国服_a9mmgj_top.csv").open(encoding="utf-8-sig", newline="") as stream:
+        records = list(csv.DictReader(stream))
+    counts = Counter(r["title"] for r in records)
+    bounds = {r["title"]: r for r in records if counts[r["title"]] == 1}
+    cars = []
+    for row in catalog:
+        title = row["title"]
+        bound = bounds.get(title, {})
+        cars.append(dict(id=row["id"], title=title, league=row["league"], grade=row["class"],
+                         confirmed=owned.get(row["id"]) == title, terms=names.get(title, []),
+                         top=int(bound.get("score") or 0) or None,
+                         cap=bound.get("stars_symbol", "").count("★") or None))
+    if scan:
+        ledger = Path(scan).with_name("observation-ledger.json")
+        if ledger.is_file() and not stopping():
+            summarize(cars, verified, json.loads(ledger.read_bytes()),
+                      star_reader=star_reader, stopping=stopping)
     return cars
 
 
@@ -44,14 +102,14 @@ def cumulative_choices(root, profile):
     return rows
 
 
-def write_planner(root, folder, *, cumulative=None, filename="MA9-选车顺序.html"):
+def write_planner(root, folder, *, cumulative=None, filename="MA9-选车顺序.html", stopping=lambda: False):
     """Write a private snapshot beside a completed export, never overwrite a user configuration."""
     root, folder = Path(root), Path(folder)
     template = root / "tools/mp_car_planner.html"
     user_config = root / "config/mp_car_selection_strategy.json"
     config = json.loads((root / "data/sources/mp_car_selection_strategy.json").read_bytes())
     if cumulative is None:
-        rows = choices(root, folder / "garage.json")
+        rows = choices(root, folder / "garage.json", stopping=stopping)
         key = account_key(json.loads((folder / "scan-session.json").read_bytes())["account_label"])
     else:
         rows = cumulative_choices(root, cumulative)
@@ -62,6 +120,8 @@ def write_planner(root, folder, *, cumulative=None, filename="MA9-选车顺序.h
             config.update({**custom, "leagues": {**config["leagues"], **custom.get("leagues", {})}})
     html = render(template, rows, config, True, key)
     path = folder / filename
+    if stopping():
+        raise InterruptedError("planner cancelled")
     with path.open("x", encoding="utf8") as stream:
         stream.write(html)
     return sum(c["confirmed"] for c in rows)

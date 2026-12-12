@@ -89,7 +89,7 @@ def process_context(context, root, folder, session, manifest):
     if session.get("export_written") and not context.tasker.stopping:
         try:
             from .mp_garage_index import write_planner
-            count = write_planner(root, folder)
+            count = write_planner(root, folder, stopping=stopping)
             gui_message(context, f"已生成本地车单编辑器，确认 {count} 辆。请在本次导出目录打开 MA9-选车顺序.html。")
         except Exception as exc:
             print(f"[车库] 车单编辑器生成失败 {type(exc).__name__}，已保留车库导出。", flush=True)
@@ -227,7 +227,8 @@ class UserGarageAccumulate(CustomAction):
                 from .mp_garage_index import write_planner
                 name = f"MA9-累计车单-{len(profile['scan_sources'])}.html"
                 try:
-                    write_planner(root, target.parent, cumulative=profile, filename=name)
+                    write_planner(root, target.parent, cumulative=profile, filename=name,
+                                  stopping=lambda: context.tasker.stopping)
                     gui_message(context, f"累计车单已生成，打开 `{target.parent / name}` 可补录新车或调整多人和擂台顺序。")
                 except FileExistsError:
                     gui_message(context, f"已保留原累计车单 `{target.parent / name}`。")

@@ -257,6 +257,7 @@ USER_GARAGE_PIPELINE = {
 
 SHARED_DATA_FILES = (
     "tools/mp_car_planner.html",
+    "data/sources/planner_names.json",
     "data/sources/国服_a9mmgj_top.csv",
     "data/multiplayer_profile.json",
     "data/generated/vehicle_catalog.json",
