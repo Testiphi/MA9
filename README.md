@@ -6,7 +6,7 @@ MA9 is an automation suite for the Chinese version of *Asphalt 9* (*Asphalt Lege
 
 Classic Multiplayer supports all nine leagues and ships with 178 Multiplayer and 83 Gauntlet TouchDrive v2 strategies. Features include car priorities, dynamic rewards, target stops and local session reports. Validation across all leagues, ten consecutive completed cycles and endurance testing remain open. See the [Multiplayer validation record](docs/mp-reliability-20261212.md).
 
-**December 12 validation**  The one-, three- and five-race candidate runs achieved 0/1, 2/3 and 4/5 confirmed cycles. A delayed reward interrupted the last return in the five-race run. The revised build passed offline tests, a device selection preview and two device stop checks. Live races with this build remain pending.
+**December 12 validation**  The profile build completed the one- and three-race runs. After the star stability fix, the five-race run stopped at a season pass offer during the second settlement. One cycle was confirmed. Five consecutive cycles remain unverified on this build.
 
 ---
 
