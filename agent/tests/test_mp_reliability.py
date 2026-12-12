@@ -544,6 +544,20 @@ class Reliability(IsolatedMPTest):
         self.assertNotIn("secret", path.read_text())
         self.assertFalse(json.loads(path.read_bytes())["uploaded"])
 
+    def test_sesto_clipped_at_both_ends_requires_two_exact_readings(self):
+        catalog = mp.max_rank_catalog(ROOT)
+        title = "LAMBORGHINI SESTO ELEMENTO"
+        data = dict(initial_detail_title=title, performance=dict(model=title, rating=4183),
+                    card=dict(vehicle_title="- AMBORGHIN SESTO ELEMENT", rating=4183))
+        ocr = [dict(text=t, box=b) for t,b in [
+            ("LAMBORGHINI", [173,109,146,22]), ("SESTO ELEMENTO", [173,133,220,27]),
+            ("4,183", [951,124,72,29])]]
+        self.assertTrue(mp._clipped_card_match(ocr, data, catalog))
+        self.assertFalse(mp._clipped_card_match(ocr, dict(data, initial_detail_title=None), catalog))
+        self.assertFalse(mp._clipped_card_match(ocr, data, catalog + [("LEGO " + title, 4183, 6)]))
+        ocr[2]["text"] = "4,182"
+        self.assertFalse(mp._clipped_card_match(ocr, data, catalog))
+
     def test_temerario_clipped_brand_and_zero_need_exact_detail_and_unique_model(self):
         title = "LAMBORGHINI TEMERARIO"
         catalog = mp.max_rank_catalog(ROOT)

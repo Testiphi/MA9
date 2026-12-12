@@ -658,7 +658,7 @@ def _fuel_rank(card, strategy, league):
     adjustment = 0
     if (strategy.get("fuel_policy") == "smart" and hint.get("league") == league
             and card.fuel_status == "HAS_OIL" and card.rating == hint.get("rating")
-            and _norm_car_key(card.vehicle_title) == hint.get("model")):
+            and _norm_car_key(card.vehicle_title) in (hint["model"], hint.get("card_title"))):
         adjustment = -1 if hint["last_unit"] else 1
     # A reusable fallback must not outrank a newly visible priority car.
     return (int(adjustment >= 0), int(card.priority_index is not None),
@@ -685,6 +685,9 @@ def advance_fuel_order(strategy: dict, row: dict) -> None:
                 or strategy.get("cross_page_priority")):
             return
         hint = dict(league=league, model=model, rating=rating, last_unit=fuel == 1)
+        card_title = _norm_car_key(selected["card"].get("vehicle_title"))
+        if len(card_title) >= 8 and model.endswith(card_title):
+            hint["card_title"] = card_title
         strategy["_fuel_hint"] = hint
         row["fuel_order"] = dict(policy=policy, before=fuel, **hint)
         return
@@ -2190,6 +2193,18 @@ def _clipped_card_match(words, selection, catalog):
     if not (105 <= by < 132 <= my <= 162 and title == expected["model"] and len(model) >= 7):
         return False
     raw = _norm_car_key(card.get("vehicle_title"))
+    # List labels can be cropped on both sides. Require independent full
+    # detail reads and reject every shared model fragment, including variants.
+    if selection.get("initial_detail_title") == title:
+        for offset, char in enumerate(raw):
+            if char != " ":
+                continue
+            brand, part = raw[:offset], raw[offset + 1:]
+            if (len(brand) >= 4 and brand in make and len(make) - len(brand) <= 3
+                    and len(part.replace(" ", "")) >= 7 and part in model
+                    and len(model) - len(part) <= 2
+                    and [t for t, _, _ in catalog if part in t] == [title]):
+                return True
     prefix, suffix = raw[:-len(model)].rstrip(), raw[-len(model):]
     if not (len(prefix) >= 7 and make.startswith(prefix) and raw == prefix + " " + suffix):
         return False
@@ -2782,7 +2797,7 @@ def run_mp_repeatable_loop(
                         and "你的排名" in text):
                     # Give a submitted standings transition time to settle. The
                     # next observation still runs the complete popup guard.
-                    sleep(.85)
+                    sleep(2.4)
                 continue
             lobby = read_mp_lobby_status(words, frame=frame)
             listed = selected_league(frame)
