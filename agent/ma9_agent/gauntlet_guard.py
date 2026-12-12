@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from collections.abc import Callable
 import json
 from pathlib import Path
 import re
@@ -45,6 +46,15 @@ class Halt(Exception):
         super().__init__(reason)
         self.reason = reason
         self.status = status
+
+
+@dataclass(frozen=True)
+class GuardedHook:
+    """A hook can share the caller's frame and balance without changing its public API."""
+    run: Callable
+
+    def __call__(self, context, *args):
+        return self.run(context, *args, guard=None)
 
 
 @dataclass(frozen=True)
@@ -101,6 +111,15 @@ class DailyGuard:
         self.check()
         self._sleep(seconds)
         self.check()
+
+    def invoke(self, hook, *args):
+        self.check()
+        if isinstance(hook, GuardedHook):
+            result = hook.run(self.context, *args, guard=self)
+        else:
+            result = hook(self.context, *args)
+        self.check()
+        return result
 
     def tap(self, point, reason):
         self.check()

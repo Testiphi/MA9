@@ -294,7 +294,8 @@ class GauntletDailyStateMachineFlowsTest(unittest.TestCase):
 
     def test_bo5_control_score_toggles_idle_after_3_wins(self) -> None:
         fsm = GauntletDailyStateMachine(
-            GauntletDailyPolicy(mode=GauntletDailyMode.SANDBAG_DAILY, control_score_after_3_wins=True)
+            GauntletDailyPolicy(mode=GauntletDailyMode.SANDBAG_DAILY, allow_start_race=True,
+                                control_score_after_3_wins=True)
         )
         for race_no in (1, 2, 3):
             obs = observe_gauntlet_screen([_word(f"比赛#{race_no} 获胜"), _word("下一场比赛")])

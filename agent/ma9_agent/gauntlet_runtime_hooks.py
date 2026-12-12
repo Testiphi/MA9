@@ -32,6 +32,8 @@ from .gauntlet_daily_fsm import (
     GauntletObservation,
     GauntletStepDecision,
 )
+from .gauntlet_guard import DailyGuard, GuardedHook, Halt
+from .gauntlet_race_guard import RaceMonitor
 from .mp_control import stopping
 from .mea_strategy import MEAStrategyPlanner
 from .race_strategy_schema import DEFAULT_ALLOWED_LIVE_STATUSES, RaceStrategyCatalog
@@ -274,13 +276,64 @@ def make_attack_lineup_hook(
 class TDRaceHookState:
     """Inspectable trace of every race run executed by the Gauntlet race hook."""
 
-    current_race_slot: int = 0
+    # Zero-based last verified race within this series. None never implies slot 1.
+    current_race_slot: int | None = None
     planned_tracks: list[tuple[str, str] | None] = field(default_factory=list)
     summaries: list[dict[str, Any]] = field(default_factory=list)
 
     def reset_series(self) -> None:
-        self.current_race_slot = 0
+        self.current_race_slot = None
         self.planned_tracks.clear()
+
+
+def _slot_plan(items):
+    """Use explicit one-based keys. Missing or duplicate slots invalidate the binding."""
+    if not isinstance(items, list) or len(items) != 5:
+        return []
+    pairs = {}
+    for item in items:
+        if not isinstance(item, dict):
+            return []
+        slot = item.get("slot")
+        if type(slot) is not int or not 1 <= slot <= 5 or slot in pairs:
+            return []
+        track = item.get("track")
+        pairs[slot] = None
+        if item.get("strategy_found") is True and isinstance(track, str) and track.count("/") == 1:
+            city, leaf = track.split("/")
+            if city.strip() and leaf.strip():
+                pairs[slot] = (city, leaf)
+    return [pairs[i] for i in range(1, 6)]
+
+
+def _bind_race_strategy(decision, state, catalog, allowed):
+    """A new series or any disagreement invalidates the previous route plan."""
+    meta = decision.metadata
+    action = decision.action
+    slot = meta.get("race_slot")
+    if action is not GauntletActionKind.ADVANCE_BO5_NEXT_RACE:
+        state.reset_series()
+    if type(slot) is not int or not 1 <= slot <= 5 or meta.get("series_kind") != "attack":
+        state.reset_series()
+        return None, "no_attack_slot"
+    plan = _slot_plan(meta.get("strategies"))
+    if action is GauntletActionKind.START_ATTACK_RACE:
+        advice = meta.get("attack_advice") or {}
+        if (not plan or advice.get("unplayed_slots") != list(range(slot, 6))
+                or advice.get("unknown_slots") != []):
+            return None, "unverified_attack_order"
+        state.planned_tracks = plan
+    elif (not plan or plan != state.planned_tracks or type(meta.get("result_slot")) is not int
+          or not 2 <= slot <= 5 or meta["result_slot"] != slot - 1 or state.current_race_slot != slot - 2):
+        state.reset_series()
+        return None, "unverified_continuation"
+    if meta.get("control_score_idle") is True:
+        return None, "control_score_idle"
+    pair = plan[slot - 1]
+    if pair is None:
+        return None, "missing_strategy"
+    doc = catalog.get(*pair, allowed_statuses=allowed, allow_leaf_fallback=False)
+    return (doc, "matched") if doc is not None else (None, "strategy_not_allowed_or_unmatched")
 
 
 def make_td_race_runner_hook(
@@ -297,6 +350,10 @@ def make_td_race_runner_hook(
     race_fn: Callable[..., TDRaceRunSummary] = run_td_strategy_race,
     hud_reader_factory: Callable[[], TDHudReader] | None = None,
     state: TDRaceHookState | None = None,
+    capture_fn=frame_of,
+    ocr_fn=ocr_roi,
+    sleep=time.sleep,
+    evidence_dir: Path | None = None,
 ) -> Callable[[Any, GauntletStepDecision], bool]:
     """Build a ``race_runner_hook`` dispatching each BO5 race to ``run_td_strategy_race``."""
     hook_state = state if state is not None else TDRaceHookState()
@@ -311,60 +368,56 @@ def make_td_race_runner_hook(
             detect_minimap=smart_drive_fallback,
         )
 
-    def _resolve_doc_for_slot(slot_idx_0: int, decision: GauntletStepDecision) -> dict[str, Any] | None:
-        if decision.metadata.get("control_score_idle"):
-            return None
-        # Refresh track list whenever START_ATTACK_RACE provides it
-        raw_strats = decision.metadata.get("strategies")
-        if isinstance(raw_strats, list) and raw_strats:
-            parsed: list[tuple[str, str] | None] = []
-            for item in raw_strats:
-                trk = item.get("track") if isinstance(item, dict) else None
-                if isinstance(trk, str) and "/" in trk:
-                    c, t = trk.split("/", 1)
-                    parsed.append((c, t))
-                else:
-                    parsed.append(None)
-            hook_state.planned_tracks = parsed
-
-        if 0 <= slot_idx_0 < len(hook_state.planned_tracks):
-            pair = hook_state.planned_tracks[slot_idx_0]
-            if pair is not None:
-                return strategy_catalog.get(
-                    pair[0], pair[1], allowed_statuses=allowed_strategy_statuses
-                )
-        return None
-
-    def _hook(context: Any, decision: GauntletStepDecision) -> bool:
-        if decision.action in (
-            GauntletActionKind.START_ATTACK_RACE,
-            GauntletActionKind.START_QUALIFICATION_RACES,
-        ):
-            hook_state.current_race_slot = 0
-        elif decision.action is GauntletActionKind.ADVANCE_BO5_NEXT_RACE:
-            hook_state.current_race_slot += 1
-
-        control_idle = bool(decision.metadata.get("control_score_idle", False))
-        strategy_doc = _resolve_doc_for_slot(hook_state.current_race_slot, decision)
-        reader = _build_reader()
-        summary = race_fn(
-            context,
-            strategy_doc,
-            hud_reader=reader,
-            wait_for_icons=wait_for_icons,
-            enable_aerial_guard=enable_aerial_guard and not control_idle,
-            smart_drive_fallback=smart_drive_fallback and not control_idle,
-            max_duration_s=max_duration_s,
-            start_timeout_s=start_timeout_s,
-            post_race_missing_s=post_race_missing_s,
-        )
-        hook_state.summaries.append({
-            "race_slot": hook_state.current_race_slot + 1,
-            "action": decision.action.value,
-            "control_score_idle": control_idle,
-            **summary.to_dict(),
-        })
-        return summary.status == "finished_race"
+    @GuardedHook
+    def _hook(context: Any, decision: GauntletStepDecision, *, guard=None) -> bool:
+        io = guard or DailyGuard(context, capture_fn, ocr_fn, sleep, evidence_dir)
+        monitor = RaceMonitor(io)
+        slot = decision.metadata.get("race_slot")
+        if type(slot) is not int or not 1 <= slot <= 5:
+            slot = None
+        control_idle = decision.metadata.get("control_score_idle") is True
+        trace = dict(race_slot=slot, action=decision.action.value,
+                     control_score_idle=control_idle, verified=False)
+        hook_state.summaries.append(trace)
+        try:
+            io.check()
+            if decision.action not in (GauntletActionKind.START_ATTACK_RACE,
+                                       GauntletActionKind.START_QUALIFICATION_RACES,
+                                       GauntletActionKind.ADVANCE_BO5_NEXT_RACE):
+                raise Halt("not_a_race_action")
+            doc, trace["binding"] = _bind_race_strategy(
+                decision, hook_state, strategy_catalog, allowed_strategy_statuses)
+            io.check()
+            reader = _build_reader()
+            io.check()
+            summary = race_fn(
+                context, doc, hud_reader=reader, wait_for_icons=wait_for_icons,
+                enable_aerial_guard=enable_aerial_guard and not control_idle,
+                smart_drive_fallback=smart_drive_fallback and not control_idle,
+                max_duration_s=max_duration_s, start_timeout_s=start_timeout_s,
+                post_race_missing_s=post_race_missing_s,
+                capture_fn=monitor.capture, on_hud_gap=monitor.on_hud_gap, sleep=io.wait,
+            )
+            monitor.check()
+            trace.update(summary.to_dict())
+            monitor.verify(summary, decision)
+            hook_state.current_race_slot = slot - 1 if slot is not None else None
+            trace["verified"] = True
+            return True
+        except Exception as exc:
+            hook_state.reset_series()
+            if stopping(context):
+                failure = Halt("tasker_stopping", "stopped")
+            elif isinstance(exc, Halt):
+                failure = exc
+            else:
+                failure = Halt("race_runner_error:" + type(exc).__name__, "stop_hook_failed")
+            trace.update(status=failure.status, stop_reason=failure.reason)
+            if guard is not None:
+                raise failure
+            if failure.status != "stopped":
+                trace["guard"] = io.evidence(failure.status, failure.reason)
+            return False
 
     return _hook
 
@@ -426,6 +479,7 @@ def build_default_gauntlet_hooks(
             enable_aerial_guard=enable_aerial_guard,
             smart_drive_fallback=smart_drive_fallback,
             state=race_state,
+            evidence_dir=root / "debug" / "gauntlet-guards",
         ),
         "defense_reports": defense_reports,
         "attack_state": attack_state,

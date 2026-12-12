@@ -46,6 +46,32 @@ def _pending_prompt(words):
     return re.search(r"确认|确定|是否|取消|CONFIRM|CANCEL|AREYOUSURE", merged(words))
 
 
+def verified_race_target(io, sample, obs, classify, *, labels):
+    """Two observations must agree on the page, the race and the actual button."""
+    roi = (910, 590, 355, 126)
+
+    def target(current):
+        require_clear(current)
+        hits = [r for r in _rows(current, roi) if compact(r["text"]) in labels]
+        if (len(hits) != 1 or not credible(hits[0]) or _pending_prompt(current.words)
+                or has_blue_token_pixels(current.frame, roi)[0]):
+            raise Halt("race_button_unverified")
+        return center(hits[0])
+
+    def identity(page):
+        return (page.screen, page.ready_to_start, page.bo5_race_kind, page.bo5_race_index,
+                page.bo5_race_won, page.attack_summary_won, page.attack_snapshot,
+                page.tickets_cur, page.selected_zone)
+
+    first = target(sample)
+    io.wait(.2)
+    fresh = io.read("race_button_recheck")
+    second = target(fresh)
+    if not nearby(first, second) or identity(classify(fresh)) != identity(obs):
+        raise Halt("race_button_or_page_changed")
+    return second
+
+
 def _refresh_options(policy, memory):
     return dict(allow_coin_refresh=policy.allow_coin_refresh,
                 max_coin_cost=policy.max_coin_refresh_cost,

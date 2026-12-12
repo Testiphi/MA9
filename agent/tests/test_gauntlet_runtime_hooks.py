@@ -227,7 +227,7 @@ class GauntletRuntimeHooksTest(unittest.TestCase):
                 "smart_drive_fallback": kwargs.get("smart_drive_fallback"),
             })
             return TDRaceRunSummary(
-                status="finished_race",
+                status="finished_race", race_started=True,
                 stop_reason="screen:result",
                 last_screen="result",
                 ticks=120,
@@ -256,16 +256,12 @@ class GauntletRuntimeHooksTest(unittest.TestCase):
             state=race_state,
         )
 
-        # Simulate: unselected squad -> ready squad -> BO5 race#1 win -> #2 win -> #3 win (triggers control idle for #4!) -> summary -> lobby 0/5 stop
-        seq_words = [
-            _challenge_5map_ocr(ready=False),
-            _challenge_5map_ocr(ready=True),
-            [_word("比赛#1 获胜"), _word("下一场比赛")],
-            [_word("比赛#2 获胜"), _word("下一场比赛")],
-            [_word("比赛#3 获胜"), _word("下一场比赛")],
-            [_word("挑战获胜"), _word("总评分: +30 GP"), _word("继续")],
-            [_word("对决"), _word("0/5"), _word("防御"), _word("挑战")],
-        ]
+        # Every start, continuation and final dismissal is independently rechecked.
+        seq_words = [_challenge_5map_ocr(ready=False)] + [_challenge_5map_ocr(ready=True)] * 2
+        for n in range(1, 5):
+            seq_words += [[_word(f"比赛#{n} 获胜"), _word("下一场比赛", (1020, 636, 180, 40))]] * 2
+        seq_words += [[_word("挑战获胜"), _word("总评分: +30 GP"), _word("继续", (1000, 645, 95, 40))]] * 2
+        seq_words.append([_word("对决"), _word("0/5"), _word("防御"), _word("挑战")])
         idx = {"n": 0}
 
         def fake_ocr(_c, _f, _roi):
@@ -292,8 +288,10 @@ class GauntletRuntimeHooksTest(unittest.TestCase):
         )
 
         self.assertEqual(summary.status, "stop_no_tickets")
-        # 4 race runs: Race 1 (start), Race 2 (after #1), Race 3 (after #2), Race 4 (after #3 -> control_score_idle!)
-        self.assertEqual(len(race_invocations), 4)
+        self.assertEqual(len(race_invocations), 5)
+        self.assertEqual([r["race_slot"] for r in race_state.summaries], [1, 2, 3, 4, 5])
+        self.assertTrue(all(r["verified"] for r in race_state.summaries))
+        self.assertIsNone(race_invocations[4]["track"])
         self.assertEqual(race_invocations[0]["track"], "旷野飙车/河岸狂飙")
         self.assertEqual(race_invocations[1]["track"], "热带天堂/酒店大道")
         self.assertEqual(race_invocations[2]["track"], "花都疾驰/地铁冲刺")

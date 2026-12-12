@@ -49,8 +49,10 @@ from .currency_guard import (
 from .duel_attack_session import decide_attack_action
 from .duel_home_zone import observe_home_zone
 from .mea_map_layout import extract_attack_snapshot, parse_ma9_gauntlet_screen
-from .gauntlet_controls import claim_chest, close_verified_modal, refresh_opponents
-from .gauntlet_guard import DailyGuard, Halt, merged as screen_text, reject_risk
+from .gauntlet_controls import (
+    claim_chest, close_verified_modal, credible, refresh_opponents, verified_race_target,
+)
+from .gauntlet_guard import DailyGuard, Halt, merged as screen_text, reject_risk, require_clear
 from .mp_control import stopping
 from .race_strategy_schema import DEFAULT_ALLOWED_LIVE_STATUSES, RaceStrategyCatalog
 from .selection_runtime import frame_of, ocr_roi
@@ -257,6 +259,7 @@ class GauntletObservation:
     opponent_profile: OpponentProfile | None = None
     bo5_race_index: int | None = None
     bo5_race_won: bool | None = None
+    bo5_race_kind: str | None = None
     attack_summary_won: bool | None = None
     gp_text: str | None = None
     observed_text: tuple[str, ...] = ()
@@ -279,6 +282,7 @@ class GauntletObservation:
             "opponent_profile": self.opponent_profile.to_dict() if self.opponent_profile else None,
             "bo5_race_index": self.bo5_race_index,
             "bo5_race_won": self.bo5_race_won,
+            "bo5_race_kind": self.bo5_race_kind,
             "attack_summary_won": self.attack_summary_won,
             "gp_text": self.gp_text,
         }
@@ -297,6 +301,8 @@ class GauntletDailyMemory:
     blue_token_refresh_blocked: bool = False
     bo5_wins_observed: int = 0
     bo5_races_seen: set[int] = field(default_factory=set)
+    series_kind: str | None = None
+    expected_result_slot: int | None = None
     attack_unknown_attempts: int = 0
     unknown_screen_streak: int = 0
     defense_configured_this_session: bool = False
@@ -311,6 +317,7 @@ class GauntletDailyMemory:
     def reset_bo5_progress(self) -> None:
         self.bo5_wins_observed = 0
         self.bo5_races_seen.clear()
+        self.series_kind = self.expected_result_slot = None
         self.attack_unknown_attempts = 0
         self.last_planned_tracks.clear()
         self.last_strategy_keys.clear()
@@ -535,16 +542,24 @@ def _extract_zone_label(merged: str) -> str | None:
     return None
 
 
-def _parse_bo5_race_banner(merged: str) -> tuple[int | None, bool | None]:
-    # Matches CN "比赛#3 获胜" / "比赛 #2 失利" and EN "RACE #3 WON" / "RACE 2 LOST"
-    m_cn = re.search(r"比赛\s*#?\s*([1-5])\s*(获胜|胜利|失利|失败)", merged)
-    if m_cn:
-        return int(m_cn.group(1)), m_cn.group(2) in ("获胜", "胜利")
-    m_en = re.search(r"RACE\s*#?\s*([1-5])?\s*(WON|VICTORY|LOST|DEFEAT)", merged)
-    if m_en:
-        idx = int(m_en.group(1)) if m_en.group(1) else None
-        return idx, m_en.group(2) in ("WON", "VICTORY")
-    return None, None
+_BO5_BANNER = re.compile(
+    r"(?:比赛|\bRACE)\s*#?\s*(\d*)\s*(获胜|胜利|失利|失败|已完成|WON|VICTORY|LOST|DEFEAT|COMPLETED)"
+)
+
+
+def _parse_bo5_race_banner(words) -> tuple[int | None, bool | None, str | None]:
+    """A result must identify one race and one outcome. A button is not a result."""
+    def matches(rows):
+        return set(_BO5_BANNER.findall(_norm_upper(" ".join(str(r.get("text", "")) for r in rows))))
+
+    all_reads = matches(words)
+    if len(all_reads) == 1 and matches(r for r in words if credible(r)) == all_reads:
+        number, outcome = all_reads.pop()
+        if number in {"1", "2", "3", "4", "5"}:
+            if outcome in ("已完成", "COMPLETED"):
+                return int(number), None, "qualification"
+            return int(number), outcome in ("获胜", "胜利", "WON", "VICTORY"), "attack"
+    return None, None, None
 
 
 # ---------------------------------------------------------------------------
@@ -782,9 +797,9 @@ def observe_gauntlet_screen(
         )
 
     # 6b. BO5 single-race result screen ("比赛#3 获胜" + "下一场比赛" / "返回大厅")
-    race_idx, race_won = _parse_bo5_race_banner(merged)
+    race_idx, race_won, race_kind = _parse_bo5_race_banner(ocr_words or ())
     if (
-        race_won is not None
+        _BO5_BANNER.search(merged)
         or "下一场比赛" in merged
         or "NEXT RACE" in merged
         or ("返回大厅" in merged and ("获胜" in merged or "失利" in merged))
@@ -796,6 +811,7 @@ def observe_gauntlet_screen(
             selected_zone=zone,
             bo5_race_index=race_idx,
             bo5_race_won=race_won,
+            bo5_race_kind=race_kind,
             observed_text=observed_tuple,
         )
 
@@ -996,9 +1012,9 @@ class GauntletDailyStateMachine:
             doc = self.strategy_catalog.get(
                 city,
                 small,
-                allowed_statuses=self.policy.allow_strategy_statuses,
+                allowed_statuses=self.policy.allow_strategy_statuses, allow_leaf_fallback=False,
             )
-            any_doc = doc or self.strategy_catalog.get(city, small, allowed_statuses=None)
+            any_doc = doc or self.strategy_catalog.get(city, small, allowed_statuses=None, allow_leaf_fallback=False)
             resolved.append({
                 "slot": idx,
                 "track": f"{city}/{small}",
@@ -1149,12 +1165,16 @@ class GauntletDailyStateMachine:
                     screen=obs.screen,
                     terminal=True,
                 )
+            self.memory.reset_bo5_progress()
+            self.memory.series_kind = "qualification"
+            self.memory.expected_result_slot = 1
             return GauntletStepDecision(
                 action=GauntletActionKind.START_QUALIFICATION_RACES,
                 reason="start_qualification_five_races",
                 screen=obs.screen,
                 target=GAUNTLET_COORDS_720P["qual_play_btn"],
                 starts_race=True,
+                metadata={"series_kind": "qualification", "race_slot": 1, "strategies": []},
             )
 
         # 8. Qualification Results (5 races complete -> Hold vs Submit)
@@ -1401,10 +1421,6 @@ class GauntletDailyStateMachine:
             attack_advice: dict[str, Any] | None = None
             if obs.attack_snapshot is not None:
                 strategies = self._resolve_attack_track_strategies(obs.attack_snapshot["tracks"])
-                self.memory.last_planned_tracks = list(obs.attack_snapshot["tracks"])
-                self.memory.last_strategy_keys = [
-                    item["track"] if item["strategy_found"] else None for item in strategies
-                ]
                 attack_advice = decide_attack_action(
                     obs.attack_snapshot["attack_session_slots"],
                     unknown_attempts=self.memory.attack_unknown_attempts,
@@ -1454,38 +1470,71 @@ class GauntletDailyStateMachine:
                     metadata={"attack_advice": attack_advice, "strategies": strategies},
                 )
 
+            # Expanded card and remaining tickets do not indicate the next race.
+            # Only a contiguous played prefix followed by pending slots can bind it.
+            slot = None
+            if attack_advice is not None:
+                pending = attack_advice["unplayed_slots"]
+                outcomes = obs.attack_snapshot["slot_outcomes"]
+                if (not pending or pending != list(range(pending[0], 6))
+                        or outcomes[pending[0] - 1:] != ["pending"] * len(pending)
+                        or any(o not in ("win", "loss") for o in outcomes[:pending[0] - 1])):
+                    return GauntletStepDecision(GauntletActionKind.STOP_SAFETY_BLOCKED,
+                                                "attack_slot_order_conflict", obs.screen, terminal=True)
+                slot = pending[0]
+            self.memory.reset_bo5_progress()
+            self.memory.series_kind = "attack"
+            self.memory.expected_result_slot = slot
+            if slot is not None:
+                self.memory.bo5_races_seen.update(range(1, slot))
+                self.memory.bo5_wins_observed = attack_advice["wins"]
+                self.memory.last_planned_tracks = list(obs.attack_snapshot["tracks"])
+                self.memory.last_strategy_keys = [
+                    item["track"] if item["strategy_found"] else None for item in strategies
+                ]
             return GauntletStepDecision(
                 action=GauntletActionKind.START_ATTACK_RACE,
                 reason="start_attack_bo5_race",
                 screen=obs.screen,
                 target=GAUNTLET_COORDS_720P["attack_play_btn"],
                 starts_race=True,
-                metadata={
-                    "attack_advice": attack_advice,
-                    "strategies": strategies,
-                    "control_score_idle": (
-                        self.policy.control_score_after_3_wins and self.memory.bo5_wins_observed >= 3
-                    ),
-                },
+                metadata={"attack_advice": attack_advice, "strategies": strategies,
+                          "series_kind": "attack", "race_slot": slot},
             )
 
-        # 15. BO5 Single-Race Result -> update win count and advance to next race
+        # 15. A numbered result is the only authority for advancing a series.
         if obs.screen is GauntletScreenState.BO5_RACE_RESULT:
-            if obs.bo5_race_won is True:
-                key = obs.bo5_race_index if obs.bo5_race_index is not None else (len(self.memory.bo5_races_seen) + 1)
-                if key not in self.memory.bo5_races_seen:
-                    self.memory.bo5_races_seen.add(key)
-                    self.memory.bo5_wins_observed += 1
-            elif obs.bo5_race_index is not None:
-                self.memory.bo5_races_seen.add(obs.bo5_race_index)
-            control_idle = self.policy.control_score_after_3_wins and self.memory.bo5_wins_observed >= 3
+            index = obs.bo5_race_index
+            kind = obs.bo5_race_kind
+            mem = self.memory
+            if (type(index) is not int or not 1 <= index <= 5 or kind not in ("attack", "qualification")
+                    or (kind == "attack") != (type(obs.bo5_race_won) is bool)
+                    or index in mem.bo5_races_seen
+                    or mem.series_kind not in (None, kind)
+                    or mem.expected_result_slot not in (None, index)):
+                return GauntletStepDecision(GauntletActionKind.STOP_SAFETY_BLOCKED,
+                                            "bo5_result_unverified", obs.screen, terminal=True)
+            if self.policy.allow_start_race is not True:
+                return GauntletStepDecision(GauntletActionKind.STOP_DRY_RUN_READY,
+                                            "bo5_next_blocked_by_policy", obs.screen, terminal=True)
+            if index == 5 or not any(_norm_upper(t) in ("下一场比赛", "NEXT RACE") for t in obs.observed_text):
+                return GauntletStepDecision(GauntletActionKind.STOP_SAFETY_BLOCKED,
+                                            "bo5_no_verified_next_race", obs.screen, terminal=True)
+            mem.series_kind = kind
+            mem.bo5_races_seen.add(index)
+            mem.bo5_wins_observed += int(obs.bo5_race_won is True)
+            mem.expected_result_slot = index + 1
+            control_idle = self.policy.control_score_after_3_wins and mem.bo5_wins_observed >= 3
             return GauntletStepDecision(
                 action=GauntletActionKind.ADVANCE_BO5_NEXT_RACE,
-                reason=f"advance_bo5_wins_{self.memory.bo5_wins_observed}_control_idle_{control_idle}",
+                reason=f"advance_bo5_wins_{mem.bo5_wins_observed}_control_idle_{control_idle}",
                 screen=obs.screen,
                 target=GAUNTLET_COORDS_720P["bo5_next_race_btn"],
+                starts_race=True,
                 metadata={
-                    "bo5_wins_observed": self.memory.bo5_wins_observed,
+                    "series_kind": kind, "result_slot": index, "race_slot": index + 1,
+                    "strategies": self._resolve_attack_track_strategies(mem.last_planned_tracks),
+                    "bo5_wins_observed": mem.bo5_wins_observed,
                     "control_score_idle": control_idle,
                 },
             )
@@ -1552,6 +1601,25 @@ class GauntletDailyRunSummary:
         }
 
 
+def verify_bo5_result(obs, decision):
+    """Check the exact numbered receipt or an explicit final result of the same series."""
+    kind = decision.metadata.get("series_kind")
+    slot = decision.metadata.get("race_slot")
+    if obs.screen is GauntletScreenState.BO5_RACE_RESULT:
+        if (obs.bo5_race_kind == kind and obs.bo5_race_index is not None
+                and slot in (None, obs.bo5_race_index)):
+            return
+    elif slot == 5:
+        text = "".join(obs.observed_text)
+        if (kind == "attack" and obs.screen is GauntletScreenState.ATTACK_RESULT_SUMMARY
+                and re.search("挑战获胜|挑战胜利|挑战失败|挑战失利", text)):
+            return
+        if (kind == "qualification" and obs.screen is GauntletScreenState.QUALIFICATION_RESULTS
+                and re.search("资格赛结果|完成资格赛|FINISH QUALIFICATION", text)):
+            return
+    raise Halt("bo5_finish_receipt_unverified", "stop_hook_failed")
+
+
 def run_gauntlet_daily_loop(
     context: Any,
     policy: GauntletDailyPolicy | None = None,
@@ -1615,19 +1683,31 @@ def run_gauntlet_daily_loop(
                 raise Halt("race_start_blocked_by_policy", "stop_dry_run_ready")
             if not callable(race_runner_hook):
                 raise Halt("race_runner_hook_not_bound", "stop_hook_required")
-            io.tap(decision.target, "race_click_failed:" + action.value)
+            next_race = action is GauntletActionKind.ADVANCE_BO5_NEXT_RACE
+            labels = ("下一场比赛", "NEXTRACE") if next_race else ("开始", "PLAY")
+            target = verified_race_target(io, sample, obs, classify, labels=labels)
+            io.tap(target, "race_click_failed:" + action.value)
             io.wait(1.0)
-            finished = race_runner_hook(context, decision)
-            io.check()
-            if finished is not True:
+            io.stage = "race_runner"
+            if io.invoke(race_runner_hook, decision) is not True:
                 raise Halt("race_finish_unverified", "stop_hook_failed")
+            # Even a successful custom runner cannot authorise the next input.
+            receipt = io.read("bo5_return")
+            require_clear(receipt)
+            returned = classify(receipt)
+            verify_bo5_result(returned, decision)
+            history[-1]["receipt"] = returned.screen.value
+            return receipt
+        elif action is GauntletActionKind.CONTINUE_ATTACK_SUMMARY:
+            target = verified_race_target(io, sample, obs, classify, labels=("继续", "CONTINUE"))
+            io.tap(target, "continue_summary_failed")
+            io.wait(.8)
         else:
             io.tap(decision.target, "click_failed:" + action.value)
             io.wait(.8)
         return None
 
-    # The verified post-close frame can feed the next decision without a
-    # speculative extra capture. No other transaction passes on an old frame.
+    # Verified post-close or post-race frames may feed the next decision.
     pending = None
     try:
         for step_idx in range(1, max(1, int(active_policy.max_steps)) + 1):
