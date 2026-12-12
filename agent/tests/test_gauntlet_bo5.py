@@ -364,6 +364,40 @@ class BO5InterruptTest(unittest.TestCase):
             self.assertFalse(state.summaries[-1]["verified"])
             self.assertIsNone(state.current_race_slot)
 
+    def test_abandoned_or_ambiguous_series_results_never_authorise_continue(self):
+        for texts in ([word("挑战失利"), word("未完成", confidence=.48)], [word("挑战失败"), word("DNF")],
+                      [word("挑战获胜"), word("挑战失利")], [word("资格赛结果"), word("00:00.000")],
+                      [word("挑战获胜", confidence=.72)], [word("比赛#5 获胜"), word("中途退出")]):
+            scene = Scene([*texts, word("继续", BUTTON)], paint=paint_continue)
+            for prefix in ([], [result(4), result(4)]):
+                with self.subTest(texts=texts, mid_series=bool(prefix)):
+                    ui = DailyReplay([*prefix, scene])
+                    state = TDRaceHookState()
+                    report = ui.run(policy=ACTIVE, race_runner_hook=runner(lambda *_a, **_kw: finish(), state=state))
+                    self.assertEqual(report.status, "stop_safety_blocked", report.to_dict())
+                    self.assertIn(report.stop_reason, ("bo5_result_incomplete", "bo5_result_conflicting_titles",
+                                                       "bo5_result_weak_title"))
+                    self.assertEqual((ui.captures, len(ui.clicks)), (len(prefix) + 1, int(bool(prefix))))
+                    self.assertIsNone(state.current_race_slot)
+
+    def test_result_cannot_change_after_driver_exits_or_during_hud_gap(self):
+        for in_driver in (False, True):
+            def run(ctx, doc, *, capture_fn, on_hud_gap, **opts):
+                on_hud_gap(capture_fn(ctx))
+                if in_driver:
+                    capture_fn(ctx)
+                return finish()
+
+            ui = DailyReplay([result(1), result(1), result(2), result(2, "失败"), result(2)])
+            state = TDRaceHookState()
+            with TemporaryDirectory() as folder:
+                report = ui.run(policy=ACTIVE, race_runner_hook=runner(run, state=state), evidence_dir=folder)
+                self.assertEqual(report.stop_reason, "bo5_result_changed")
+                self.assertEqual((ui.captures, len(ui.clicks)), (4, 1))
+                self.assertNotIn("receipt", report.history[0])
+                self.assertFalse(state.summaries[-1]["verified"])
+                assert_saved(self, folder, ui, report.guard)
+
     def test_wrong_return_rolls_back_even_if_driver_reported_a_clean_finish(self):
         state = TDRaceHookState()
         ui = DailyReplay([result(2), result(2), result(4)])

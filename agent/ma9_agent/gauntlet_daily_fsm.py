@@ -49,7 +49,7 @@ from .currency_guard import (
 from .duel_attack_session import decide_attack_action
 from .duel_home_zone import observe_home_zone
 from .mea_map_layout import extract_attack_snapshot, parse_ma9_gauntlet_screen
-from .gauntlet_bo5 import BANNER_HINT, read_banner
+from .gauntlet_bo5 import BANNER_HINT, read_banner, result_problem
 from .gauntlet_controls import (
     claim_chest, close_verified_modal, refresh_opponents, verified_race_target,
 )
@@ -134,6 +134,7 @@ class GauntletScreenState(str, Enum):
     OPPONENT_INFO_MODAL = "opponent_info_modal"
     ATTACK_SQUAD = "attack_squad"
     BO5_RACE_RESULT = "bo5_race_result"
+    BO5_BLOCKED_RESULT = "bo5_blocked_result"
     ATTACK_RESULT_SUMMARY = "attack_result_summary"
     UNKNOWN = "unknown"
 
@@ -606,6 +607,11 @@ def observe_gauntlet_screen(
             observed_text=observed_tuple,
         )
 
+    problem = result_problem([r for r in ocr_words or () if isinstance(r, dict)])
+    if problem:
+        return GauntletObservation(GauntletScreenState.BO5_BLOCKED_RESULT, problem,
+                                    observed_text=observed_tuple)
+
     # 2. Home Duel card gate (MA9 calibrated pixel + OCR evidence; 3-card & 4-card weekend layouts)
     if frame is not None and isinstance(frame, np.ndarray) and frame.shape == (720, 1280, 3):
         home_obs = observe_home_zone(frame, ocr=reliable)
@@ -1057,6 +1063,10 @@ class GauntletDailyStateMachine:
                 currency_verdict=pop.currency_verdict,
                 metadata={"popup": pop.to_dict()},
             )
+
+        if obs.screen is GauntletScreenState.BO5_BLOCKED_RESULT:
+            return GauntletStepDecision(GauntletActionKind.STOP_SAFETY_BLOCKED,
+                                        obs.reason, obs.screen, terminal=True)
 
         # 2. Unknown screen bounded tolerance
         if obs.screen is GauntletScreenState.UNKNOWN:
@@ -1514,6 +1524,9 @@ class GauntletDailyStateMachine:
 
         # 16. Attack 5-Map Summary -> continue back to lobby/opponents
         if obs.screen is GauntletScreenState.ATTACK_RESULT_SUMMARY:
+            if not re.search("挑战获胜|挑战胜利|挑战失利|挑战失败", "".join(obs.observed_text)):
+                return GauntletStepDecision(GauntletActionKind.STOP_SAFETY_BLOCKED,
+                                            "bo5_summary_without_title", obs.screen, terminal=True)
             self.memory.reset_bo5_progress()
             self.memory.reset_opponent_scan()
             return GauntletStepDecision(
@@ -1576,6 +1589,8 @@ class GauntletDailyRunSummary:
 
 def verify_bo5_result(obs, decision):
     """Check the exact numbered receipt or an explicit final result of the same series."""
+    if obs.screen is GauntletScreenState.BO5_BLOCKED_RESULT:
+        raise Halt(obs.reason)
     kind = decision.metadata.get("series_kind")
     slot = decision.metadata.get("race_slot")
     if obs.screen is GauntletScreenState.BO5_RACE_RESULT:
@@ -1665,12 +1680,15 @@ def run_gauntlet_daily_loop(
             io.stage = "race_runner"
             receipt = None
 
-            def verify_return():
+            def verify_return(check_result=None):
                 nonlocal receipt
                 current = io.read("bo5_return")
                 require_clear(current)
                 returned = classify(current)
-                verify_bo5_result(returned, decision)
+                if check_result is None:
+                    verify_bo5_result(returned, decision)
+                else:
+                    check_result(returned)
                 io.check()
                 receipt = current
                 history[-1]["receipt"] = returned.screen.value

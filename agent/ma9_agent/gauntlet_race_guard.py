@@ -17,6 +17,7 @@ class RaceMonitor:
         self.decision = decision
         self.failure = None
         self.frame = self.inspected = None
+        self.results = {}
 
     def check(self):
         self.io.check()
@@ -35,6 +36,14 @@ class RaceMonitor:
         self.check()
         return self.frame
 
+    def check_result(self, obs):
+        verify_bo5_result(obs, self.decision)
+        # During a HUD gap, on driver exit and after returning to the daily
+        # loop, the same numbered race must not change identity or outcome.
+        outcome = (obs.bo5_race_index, obs.bo5_race_won, obs.attack_summary_won)
+        if self.results.setdefault(obs.screen, outcome) != outcome:
+            raise Halt("bo5_result_changed", "stop_hook_failed")
+
     def inspect(self, frame, stage):
         self.check()
         self.frame = frame
@@ -48,7 +57,7 @@ class RaceMonitor:
         obs = observe_gauntlet_screen(sample.words, frame=frame)
         self.io.check()
         if obs.screen is not GauntletScreenState.UNKNOWN:
-            verify_bo5_result(obs, self.decision)
+            self.check_result(obs)
         self.inspected = obs
         return obs
 
@@ -75,7 +84,8 @@ class RaceMonitor:
             raise Halt("race_end_unverified:" + summary.stop_reason, "stop_hook_failed")
         if self.frame is not None:
             obs = self.inspected or self.inspect(self.frame, "race_end")
-            verify_bo5_result(obs, self.decision)
+            if obs.screen is GauntletScreenState.UNKNOWN:
+                raise Halt("bo5_finish_receipt_unverified", "stop_hook_failed")
         elif not explicit:
             raise Halt("race_end_without_frame", "stop_hook_failed")
         self.check()

@@ -3,13 +3,37 @@ from __future__ import annotations
 
 import re
 
-from .gauntlet_guard import compact
+from .gauntlet_guard import compact, merged
 from .gauntlet_controls import credible
 
 _OUTCOME = r"获胜|胜利|失利|失败|已完成|WON|VICTORY|LOST|DEFEAT|COMPLETED"
 _TITLE = re.compile(rf"(?:比赛|RACE)#?(\d+)({_OUTCOME})?")
 _OUTCOME_ONLY = re.compile(_OUTCOME)
 BANNER_HINT = re.compile(rf"(?:比赛|\bRACE)\s*#?\s*(?:\d+|{_OUTCOME})")
+
+
+_WON = re.compile("挑战获胜|挑战胜利")
+_LOST = re.compile("挑战失利|挑战失败")
+_QUALIFIED = re.compile("资格赛结果|完成资格赛|FINISHQUALIFICATION")
+_INCOMPLETE = re.compile(
+    r"未完成|未完赛|中途退出|比赛中断|放弃比赛|取消资格|未能完成|00:00[.]000|"
+    r"DNF|DIDNOTFINISH|NOTFINISHED|INCOMPLETE|DISQUALIFIED|FORFEIT"
+)
+
+
+def result_problem(words):
+    """An abandoned attack can have a regular loss heading and a Continue button."""
+    text = merged(words)
+    titles = [pattern for pattern in (_WON, _LOST, _QUALIFIED) if pattern.search(text)]
+    if not titles and not BANNER_HINT.search(text) and "下一场比赛" not in text and "NEXTRACE" not in text:
+        return None
+    if _INCOMPLETE.search(text):
+        return "bo5_result_incomplete"
+    if len(titles) > 1:
+        return "bo5_result_conflicting_titles"
+    if titles and not titles[0].search(merged(row for row in words if credible(row))):
+        return "bo5_result_weak_title"
+    return None
 
 
 def _box(row, width, height):

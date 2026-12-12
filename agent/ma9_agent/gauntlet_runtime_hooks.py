@@ -426,7 +426,7 @@ def make_td_race_runner_hook(
             trace.update(summary.to_dict())
             monitor.verify(summary)
             if verify_return is not None:
-                verify_return()
+                verify_return(monitor.check_result)
             io.check()
             hook_state.current_race_slot = slot - 1 if slot is not None else None
             trace["verified"] = True
