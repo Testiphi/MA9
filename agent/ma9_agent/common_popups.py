@@ -1049,6 +1049,15 @@ def classify_common_popup(
             observed_text=observed_tuple,
         )
 
+    # A shifted offer can put its price or spend action outside the standard
+    # purchase ROIs. Never let a claim, retry or generic close inherit that tap.
+    if spend_overlay or has_explicit_spend_kw:
+        return PopupDetection(
+            kind=CommonPopupKind.FORBIDDEN_PURCHASE, category=PopupCategory.CURRENCY_SAFETY,
+            action=PopupActionKind.ABORT_SAFE, reason="unresolved_spend_overlay",
+            observed_text=observed_tuple,
+        )
+
     # 4. SYNDICATE_HAZARD_FULL (never spend blue tokens to clear hazard)
     if (frame is not None and is_syndicate_hazard_full_visual(frame, bgr=bgr)) or (
         ("危险度" in merged and ("15/15" in merged or "已满" in merged))
@@ -1528,6 +1537,14 @@ def confirm_popup(context: Any, det: PopupDetection, *, capture_fn, ocr_fn, slee
             sleep(0.20)
         else:
             return "reward_confirm_unlit"
+    elif det.checkbox_target is not None:
+        frame = capture_fn(context)
+        if stopping(context):
+            return "tasker_stopping"
+        words = ocr_fn(context, frame, (0, 0, 1280, 720))
+        fresh = classify_common_popup(words, frame=frame, allow_settlement=True)
+        if not fresh or fresh.kind != det.kind or fresh.action != det.action or fresh.target != target:
+            return "tip_changed_or_guarded"
     if target is None or not click(context, *target):
         return "confirm_click_failed"
     return None
@@ -1674,13 +1691,21 @@ def dismiss_common_popups(
                         stop_reason="tasker_stopping",
                         detections=detections,
                     )
+                if step > 0:
+                    words = ocr_fn(context, cur_frame, (0, 0, 1280, 720))
+                    fresh = classify_common_popup(words, frame=cur_frame, allow_settlement=True)
+                    if fresh is None:
+                        # Re-enter the outer loop without tapping a different page.
+                        confirmed = True
+                        break
+                    if fresh.kind != det.kind or fresh.action != det.action:
+                        detections.append(fresh.to_dict())
+                        return PopupDismissOutcome(handled, True, fresh.kind.value,
+                                                   "carousel_changed_or_guarded", detections)
                 if is_season_carousel_confirm_lit(cur_frame, bgr=True):
                     if not click(context, *confirm_xy):
                         break
                     sleep(0.8)
-                    confirmed = True
-                    break
-                if step > 0 and not is_season_carousel_visual(cur_frame, bgr=True):
                     confirmed = True
                     break
                 if callable(getattr(context.tasker.controller, "post_touch_move", None)):

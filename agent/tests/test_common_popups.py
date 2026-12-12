@@ -252,7 +252,9 @@ class CommonPopupClassifierTest(unittest.TestCase):
 
         # Spend word in settlement must not be clicked
         bad_words = [_word("购买礼包 继续", (960, 640, 220, 40))]
-        self.assertIsNone(classify_common_popup(bad_words, allow_settlement=True))
+        blocked = classify_common_popup(bad_words, allow_settlement=True)
+        self.assertEqual(blocked.action, PopupActionKind.ABORT_SAFE)
+        self.assertIsNone(blocked.target)
 
 
 class DismissCommonPopupsRuntimeTest(unittest.TestCase):
@@ -260,6 +262,43 @@ class DismissCommonPopupsRuntimeTest(unittest.TestCase):
         ctrl = _FakeController()
         ctx = SimpleNamespace(tasker=SimpleNamespace(controller=ctrl))
         return ctx, ctrl
+
+    def test_shifted_spend_offer_preempts_claim_retry_and_close(self):
+        cases = (
+            ("危险度 已满", True, CommonPopupKind.SYNDICATE_HAZARD_FULL),
+            ("连接已断开 继续", False, CommonPopupKind.DISCONNECTED_RESULT),
+            ("继续比赛 退出比赛", False, CommonPopupKind.IN_RACE_PAUSE_MENU),
+            ("欢迎来到擂台赛", True, CommonPopupKind.GAUNTLET_WELCOME_GUIDE),
+            ("稍后查看", False, CommonPopupKind.CHECK_IT_LATER_UNLOCK),
+            ("活动已结束 领取", False, CommonPopupKind.EVENT_ENDED_CONVERT),
+            ("欢迎加入俱乐部 确定", False, CommonPopupKind.WELCOME_CLUB),
+            ("俱乐部里程碑 稍后领取", False, CommonPopupKind.CLUB_MILESTONE),
+            ("升星 蓝图", False, CommonPopupKind.STAR_UP_OR_UNLOCK_CAR),
+            ("通行证已结束 确定", False, CommonPopupKind.PRIME_PASS_OVER),
+            ("至尊礼盒 领取", False, CommonPopupKind.PRIME_BOX_UNLOCKED),
+            ("全部奖励 已领取 确定", False, CommonPopupKind.ALL_REWARDS_COMPLETED),
+            ("卡包内容", True, CommonPopupKind.PACK_PREVIEW_MODAL),
+            ("公告", True, CommonPopupKind.GENERIC_MODAL_CLOSE_X),
+            ("服务器错误 无法在服务器上执行操作(3)", True, CommonPopupKind.SERVER_ERROR),
+            ("网络连接失败 重试", False, CommonPopupKind.CONNECTION_ERROR),
+        )
+        for label, close, kind in cases:
+            image = _frame_with_pink_close_x() if close else _blank_bgr()
+            for cue in ("", "购买", "支付", "消耗蓝币", "点券", "￥6"):
+                with self.subTest(kind=kind, cue=cue):
+                    ctx, ctrl = self._make_context()
+                    words = [_word(x) for x in label.split()]
+                    if cue:
+                        words.append(_word(cue, (86,85,80,36)))
+                    out = dismiss_common_popups(ctx, max_rounds=1, stop_on_spend=True, allow_settlement=True,
+                        capture_fn=lambda _: image, ocr_fn=lambda *_: words, sleep=lambda _: None)
+                    if cue:
+                        self.assertTrue(out.aborted)
+                        self.assertEqual(ctrl.clicks, [])
+                    else:
+                        self.assertEqual(out.detections[0]["kind"], kind.value)
+                        self.assertEqual(len(ctrl.clicks), int(kind not in (
+                            CommonPopupKind.SERVER_ERROR, CommonPopupKind.CONNECTION_ERROR)))
 
     def test_multi_popup_chain_and_checkbox_confirm(self) -> None:
         ctx, ctrl = self._make_context()
@@ -270,6 +309,7 @@ class DismissCommonPopupsRuntimeTest(unittest.TestCase):
         ]
         words_seq = [
             [],
+            [_word("不再提示", (200, 640, 120, 40)), _word("知道了", (1100, 640, 100, 40))],
             [_word("不再提示", (200, 640, 120, 40)), _word("知道了", (1100, 640, 100, 40))],
             [],
         ]
@@ -291,6 +331,19 @@ class DismissCommonPopupsRuntimeTest(unittest.TestCase):
         self.assertEqual(outcome.stop_reason, "dismissed_all")
         # 1 click on yellow promo X + 2 clicks (checkbox + confirm) on mechanic tip
         self.assertEqual(len(ctrl.clicks), 3)
+
+    def test_offer_after_checkbox_or_swipe_never_receives_confirmation(self):
+        for carousel in (False, True):
+            ctx, ctrl = self._make_context()
+            reads = iter([[] if carousel else [_word("不再提示"), _word("确定")],
+                          [_word("购买", (86,85,80,36))]])
+            frames = iter([_frame_season_carousel(confirm_lit=lit) if carousel else _blank_bgr()
+                           for lit in (False, True)])
+            out = dismiss_common_popups(ctx, capture_fn=lambda _: next(frames),
+                    ocr_fn=lambda *_: next(reads), sleep=lambda _: None)
+            self.assertTrue(out.aborted)
+            self.assertEqual(len(ctrl.clicks), int(not carousel))
+            self.assertEqual(len(ctrl.swipes), int(carousel))
 
     def test_carousel_swipes_until_confirm_lit(self) -> None:
         ctx, ctrl = self._make_context()
