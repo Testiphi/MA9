@@ -473,6 +473,23 @@ class Reliability(IsolatedMPTest):
         self.assertNotIn("secret", path.read_text())
         self.assertFalse(json.loads(path.read_bytes())["uploaded"])
 
+    def test_temerario_clipped_brand_and_zero_need_exact_detail_and_unique_model(self):
+        title = "LAMBORGHINI TEMERARIO"
+        catalog = mp.max_rank_catalog(ROOT)
+        selection = dict(card=dict(vehicle_title="LAMBORGH TEMERARI0", rating=4261),
+                         performance=dict(model=title, rating=4261))
+        ocr = [dict(text=t, box=b) for t, b in [
+            ("TEMERARIO", [173, 133, 151, 28]), ("LAMBORGHINI", [173, 109, 148, 23]),
+            ("4,261/4,372", [855, 121, 162, 35])]]
+        self.assertTrue(mp._clipped_card_match(ocr, selection, catalog))
+        for name in ("LEGO " + title, "LAMBORGH TEMERARI0", title + " EVO"):
+            self.assertFalse(mp._clipped_card_match(ocr, selection, catalog + [(name, 4372, 6)]))
+        for name in ("LAMBORGH TEMERAR1O", "FERRARI TEMERARI0", "LAMBORGH TEMERARI0 EVO"):
+            different = dict(selection, card=dict(vehicle_title=name, rating=4261))
+            self.assertFalse(mp._clipped_card_match(ocr, different, catalog))
+        ocr[2]["text"] = "4,262/4,372"
+        self.assertFalse(mp._clipped_card_match(ocr, selection, catalog))
+
     def test_valhalla_scrolling_pair_requires_unique_overlap_brand_and_rank(self):
         title = "ASTON MARTIN VALHALLA CONCEPT CAR"
         catalog = mp.max_rank_catalog(ROOT)

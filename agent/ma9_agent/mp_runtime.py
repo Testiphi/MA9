@@ -2093,6 +2093,29 @@ def _verified_loss_result(frame, words, before):
     return det, after, loss
 
 
+def _clipped_card_match(words, selection, catalog):
+    """Confirm a clipped make and a single O/0 OCR error against exact detail text."""
+    names, rating = detail_identity(words)
+    card, expected = selection["card"], selection["performance"]
+    if (not rating or rating != card.get("rating") or rating != expected["rating"]
+            or len(names) != 2):
+        return False
+    (by, _, make), (my, _, model) = sorted(names)
+    make, model = _norm_car_key(make), _norm_car_key(model)
+    title = make + " " + model
+    if not (105 <= by < 132 <= my <= 162 and title == expected["model"] and len(model) >= 7):
+        return False
+    raw = _norm_car_key(card.get("vehicle_title"))
+    prefix, suffix = raw[:-len(model)].rstrip(), raw[-len(model):]
+    if not (len(prefix) >= 7 and make.startswith(prefix) and raw == prefix + " " + suffix):
+        return False
+    differences = [(a, b) for a, b in zip(suffix, model) if a != b]
+    if differences not in ([("0", "O")], [("O", "0")]):
+        return False
+    matches = [t for t, _, _ in catalog if model.replace("0", "O") in t.replace("0", "O")]
+    return matches == [title]
+
+
 def _scroll_fragment(words, selection, catalog):
     """One independently readable, catalog-unique slice of a scrolling model."""
     names, rating = detail_identity(words)
@@ -2701,6 +2724,9 @@ def run_mp_repeatable_loop(
                 return "stopped_popup_guard", frame, words
             failure, evidence = _verify_detail(frame, words, sel)
             row[key] = evidence
+            if failure == "vehicle_changed" and _clipped_card_match(words, sel, ranks):
+                evidence.update(title_match=True, clipped_card_match=True)
+                failure = None
             if failure == "vehicle_changed":
                 fragment = _scroll_fragment(words, sel, ranks)
                 if _scroll_pair(previous, fragment):
