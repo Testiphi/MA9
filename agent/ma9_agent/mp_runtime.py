@@ -34,6 +34,7 @@ import numpy as np
 from .common_popups import (
     PASS_UNLOCK_CHECK, CommonPopupKind, PopupActionKind, classify_common_popup,
     close_verified_pass_unlock, confirm_popup, dismiss_common_popups, find_modal_pink_close_x,
+    is_modal_top_bar_dimmed,
 )
 from .currency_guard import has_blue_token_pixels
 from .models import League, Rect
@@ -658,6 +659,27 @@ def configure_fuel_policy(strategy: dict, override: str | None = None) -> None:
         strategy["cross_page_priority"] = True
     strategy["fuel_policy"] = policy
     strategy.pop("_fuel_hint", None)
+    strategy.pop("_position_hint", None)
+
+
+def _remember_position(strategy, row):
+    """One settled race, one relative offset. Never persist input coordinates."""
+    strategy.pop("_position_hint", None)
+    if (strategy.get("fuel_policy") not in ("drain", "smart") or row.get("status") != "completed"
+            or not all(row.get(k) is True for k in ("settled", "returned", "result_confirmed"))):
+        return
+    sel = row["selection"]
+    page = sel.get("page")
+    fuel = row["final_detail"].get("fuel_cur")
+    perf = sel.get("performance") or {}
+    if (type(page) is not int or page < 1 or not sel.get("owned_anchor")
+            or type(fuel) is not int or fuel <= 1 or not perf.get("model")
+            or type(perf.get("rating")) is not int or sel["card"].get("is_event_free_try")
+            or sel["league"] != row.get("player_league")
+            or sel["league"] != (row.get("post_lobby") or {}).get("league")):
+        return
+    strategy["_position_hint"] = dict(league=sel["league"], page=page,
+                                      model=perf["model"], rating=perf["rating"])
 
 
 def _fuel_rank(card, strategy, league):
@@ -675,6 +697,7 @@ def _fuel_rank(card, strategy, league):
 
 def advance_fuel_order(strategy: dict, row: dict) -> None:
     """Advance only a completed round, using the actually selected league and slot."""
+    _remember_position(strategy, row)
     policy = strategy.get("fuel_policy", "auto")
     if policy == "auto" or row.get("status") != "completed":
         return
@@ -1537,6 +1560,7 @@ def select_mp_car_smart(
         expected_league: League | None = None,
         expected_sig: tuple[int, ...] | None = None,
         repeated_frame: np.ndarray | None = None,
+        position_probe: bool = False,
     ) -> dict[str, Any] | str | None:
         nonlocal star_up_skips
         if _is_stopping(context):
@@ -1547,12 +1571,16 @@ def select_mp_car_smart(
             if expected_league is not None and selected_league(fresh) != expected_league:
                 return "viewport_shifted"
             if repeated_frame is not None:
+                if position_probe and not clean_list(fresh):
+                    return "position_obstructed"
                 if not _same_ordered_card(repeated_frame, fresh, card):
                     return "ordered_resample"
             elif expected_sig is not None and pixel_fingerprint_2x3(fresh, bgr=True) != expected_sig:
                 return "ordered_resample" if ordered else "viewport_shifted"
         if not _tap(context, *card.safe_target):
-            return "stopped" if _is_stopping(context) else "viewport_shifted"
+            if _is_stopping(context):
+                return "stopped"
+            return "card_click_failed" if position_probe else "viewport_shifted"
         det_frame = frame
         det = MPDetailStatus(False, None, False, None, None, None, None, False)
         # Fast-poll while the 3D vehicle detail screen fades in (up to ~2.2s)
@@ -1707,6 +1735,91 @@ def select_mp_car_smart(
 
     search_log = []
 
+    def clean_list(image):
+        return (not _is_stopping(context) and selected_league(image) == player_league
+                and is_owned_filter_enabled_visual(image) and not is_modal_top_bar_dimmed(image)
+                and not is_blueprint_modal_open(image, bgr=True))
+
+    def locate_previous(hint, priorities, trace):
+        # The current viewport may have survived settlement. Otherwise establish
+        # the same right edge as the original search before counting drags.
+        for current in (True, False):
+            if current and (not ordered or not strat.get("zero_swipe_fast_reuse", True)
+                            or toggled_owned or not clean_list(frame)):
+                continue
+            if _is_stopping(context):
+                return "stopped"
+            if not current:
+                before = capture_fn(context)
+                if (selected_league(before) is None or is_modal_top_bar_dimmed(before)
+                        or is_blueprint_modal_open(before, bgr=True)):
+                    return "position_obstructed"
+                anchor = anchor_league_right_end(context, player_league, capture_fn=capture_fn,
+                                                 sleep=sleep, confirm_tab=True)
+                if not anchor.get("anchored") or not anchor.get("via_next_tab"):
+                    return None
+                for _ in range(hint["page"]):
+                    if _is_stopping(context):
+                        return "stopped"
+                    if not clean_list(capture_fn(context)):
+                        return None
+                    if not no_inertia_swipe(context, 240, MP_SAFE_SWIPE_Y_720P, 1020,
+                                            MP_SAFE_SWIPE_Y_720P, sleep=sleep):
+                        return "stopped" if _is_stopping(context) else "ordered_swipe_failed"
+                    trace["swipes"] += 1
+            fresh = capture_fn(context)
+            if not clean_list(fresh):
+                return None
+            words = ocr_fn(context, fresh, (0, 190, 1280, 480))
+            if _is_stopping(context):
+                return "stopped"
+            view = scan_mp_viewport(fresh, ocr_words=words, league_priorities=priorities,
+                                    name_aliases=name_aliases, bgr=True)
+            cards = view["cards"]
+            if current:
+                cards = filter_cards_left_of_divider(cards, view["dividers"])
+            matches = [c for c in cards if c.fully_visible and c.rating == hint["rating"]
+                       and performance_gate(rank_catalog, c.vehicle_title, c.rating).get("model") == hint["model"]]
+            if len(matches) != 1:
+                if current:
+                    continue
+                return None
+            car = matches[0]
+            if (car.is_event_free_try or car.fuel_status != "HAS_OIL"
+                    or (ordered and car.priority_index != 0)
+                    or any(c.priority_index is not None and c.fuel_status == "HAS_OIL"
+                           and (car.priority_index is None or c.priority_index < car.priority_index) for c in cards)):
+                return None
+            result = _try_card(car, player_league.label, hint["page"],
+                               expected_league=player_league, repeated_frame=fresh, position_probe=True)
+            if result in ("ordered_resample", "viewport_shifted"):
+                return None
+            if isinstance(result, dict) and result["status"] == "selected_ready":
+                perf = result["performance"]
+                if perf["model"] != hint["model"] or perf["rating"] != hint["rating"]:
+                    return "position_detail_changed"
+                trace["hit"] = "current" if current else "offset"
+                result["owned_anchor"] = True
+            return result
+
+    hint = strat.get("_position_hint")
+    position = {}
+    if (hint and rank_catalog and ensure_owned_filter and hint["league"] == player_league.label
+            and 0 < hint["page"] < max_pages_per_league and is_owned_filter_enabled_visual(frame)):
+        trace = dict(page=hint["page"], swipes=0, hit="miss")
+        position["position_probe"] = trace
+        previous = locate_previous(hint, leagues_map.get(player_league.label, ()), trace)
+        if isinstance(previous, dict):
+            return {**previous, **position}
+        if previous or _is_stopping(context):
+            return dict(status=previous or "stopped", starts_race=False, attempts=attempts, **position)
+        # Do not anchor over an overlay after a failed probe.
+        probe = capture_fn(context)
+        if (selected_league(probe) is None or not is_owned_filter_enabled_visual(probe)
+                or is_modal_top_bar_dimmed(probe)
+                or is_blueprint_modal_open(probe, bgr=True)):
+            return dict(status="position_obstructed", starts_race=False, attempts=attempts, **position)
+
     def ordered_search(target, priorities):
         # Track priority indices, never coordinates. A new pass anchors and
         # re-reads the list before trying a previously observed candidate.
@@ -1783,6 +1896,9 @@ def select_mp_car_smart(
                     if result == "viewport_shifted":
                         return "ordered_viewport_changed"
                     if result is not None:
+                        if isinstance(result, dict):
+                            result["owned_anchor"] = bool(anchor.get("via_next_tab") and
+                                                          is_owned_filter_enabled_visual(fresh))
                         return result
                     rejected.add(idx)
                     best = None
@@ -1836,7 +1952,7 @@ def select_mp_car_smart(
                 continue
             chosen = ordered_search(target_league, prio_list)
             if isinstance(chosen, dict):
-                return {**chosen, "ordered_search": search_log}
+                return {**chosen, "ordered_search": search_log, **position}
             if chosen is not None:
                 return dict(status=chosen, starts_race=False, league=target_league.label,
                             star_up_skips=star_up_skips, attempts=attempts, ordered_search=search_log)
@@ -1898,7 +2014,8 @@ def select_mp_car_smart(
                 if res == "viewport_shifted":
                     break
                 if isinstance(res, dict):
-                    return res
+                    return {**res, **position, "owned_anchor": bool(anchor.get("via_next_tab")
+                            and is_owned_filter_enabled_visual(frame))}
 
             stall = tracker.observe((), frame=frame, bgr=True)
             if stall in (SelectionStatus.PAGE_STALLED, SelectionStatus.PAGE_REVISITED):
@@ -3025,6 +3142,7 @@ def run_mp_repeatable_loop(
         sel = select_mp_car_smart(context, league, rank_catalog=ranks, ensure_owned_filter=ensure_owned_filter,
                                   auto_enable_td=auto_enable_td, require_verified_fuel=allow_start_race,
                                   selection_strategy=car_strategy, **io)
+        car_strategy.pop("_position_hint", None)
         row["selection"] = {k: v for k, v in sel.items() if k != "attempts"}
         marks["selected"] = time.monotonic()
         row["selection"]["elapsed_s"] = round(marks["selected"] - start, 2)
@@ -3241,6 +3359,9 @@ def run_mp_repeatable_loop(
             "below_rank_floor": "当前性能分未超过国服满改分的 90%",
             "unknown_max_rank": "无法确认车型对应的国服满改分",
             "entry_unconfirmed": "未能确认入赛，请检查游戏画面",
+            "selection_failed:position_obstructed": "定位时车辆列表被遮挡或筛选已改变，请检查画面",
+            "selection_failed:position_detail_changed": "定位后实际车型或性能分变化，已停止开赛",
+            "selection_failed:card_click_failed": "选车操作未确认，请检查当前车辆详情",
             "match_rejected": "服务器错误（3），已返回经典多人。未确认入赛，本次发车仍计入上限",
             "match_state_changed": "服务器错误后评级、余额、车辆或油量变化，请核对后再开赛",
             "progress_write_failed": "无法保存进度，已停止开赛。请检查磁盘和写入权限",

@@ -1053,6 +1053,70 @@ class Reliability(IsolatedMPTest):
             boxes.return_value = [(695,432,454,227,True)]
             self.assertFalse(mp._same_ordered_card(a, a, card))
 
+    def test_position_memory_requires_confirmed_same_league_and_remaining_fuel(self):
+        strategy = dict(fuel_policy="smart")
+        sel = dict(league="青铜", owned_anchor=True, page=3,
+                   performance=dict(model="JAGUAR XJR 15", rating=3229), card=dict(safe_target=[12,34]))
+        row = dict(status="completed", selection=sel, final_detail=dict(fuel_cur=2, fuel_max=4),
+                   settled=True, returned=True, result_confirmed=True, player_league="青铜",
+                   post_lobby=dict(league="青铜"))
+        for change in (dict(status="stopped"), dict(returned=False), dict(post_lobby=dict(league="钻石")),
+                       dict(final_detail=dict(fuel_cur=1)), dict(selection=dict(sel, owned_anchor=False)),
+                       dict(selection=dict(sel, card=dict(is_event_free_try=True)))):
+            mp.advance_fuel_order(strategy, row)
+            self.assertEqual(strategy["_position_hint"], dict(league="青铜", page=3,
+                             model="JAGUAR XJR 15", rating=3229))
+            mp.advance_fuel_order(strategy, dict(row, **change))
+            self.assertNotIn("_position_hint", strategy)
+
+    def test_position_probe_checks_landing_and_does_not_replay_old_coordinates(self):
+        for mode in ("current", "offset", "wrong", "empty", "changed", "stop", "failed"):
+            state = dict(reads=0, detail=False)
+            ctrl = _FakeController(on_action=lambda *_: state.update(detail=True))
+            ctx = _FakeContext(ctrl)
+            strategy = dict(cross_page_priority=True, leagues={"青铜": ["XJR-15"]},
+                            _position_hint=dict(league="青铜", page=3, model="JAGUAR XJR 15", rating=3229))
+            def viewport(*args, **kwargs):
+                state["reads"] += 1
+                if mode != "current" and state["reads"] == 1:
+                    return dict(cards=[], dividers=[])
+                probe = state["reads"] == 2
+                title = "LEGO JAGUAR XJR-15" if mode == "wrong" and probe else "JAGUAR XJR-15"
+                fuel = "NO_OIL" if mode == "empty" and probe else "HAS_OIL"
+                x = 510 if probe else 410
+                car = mp.MPCardVisual(0, (x,195,450,227), True, fuel, 1000, True, False,
+                                      5, 5, 3229, (x+80,250), vehicle_title=title, priority_index=0)
+                return dict(cards=[car], dividers=[])
+            def swipe(*args, **kwargs):
+                if mode == "stop":
+                    ctx.tasker.stopping = True
+                return True
+            def ocr(_, frame, roi):
+                return [dict(text="Jaguar XJR-15", box=[170,110,150,22]),
+                        dict(text="3,229", box=[950,120,80,24]), dict(text="开始", box=[1080,640,60,30])]
+            with self.subTest(mode=mode), patch.object(mp, "is_modal_top_bar_dimmed", return_value=False), \
+                    patch.object(mp, "scan_mp_viewport", side_effect=viewport), \
+                    patch.object(mp, "_same_ordered_card", return_value=mode != "changed"), \
+                    patch.object(mp, "no_inertia_swipe", side_effect=swipe) as drag, \
+                    patch.object(mp, "anchor_league_right_end", return_value=dict(anchored=True,via_next_tab=True)) as anchor, \
+                    patch.object(mp, "_tap", wraps=mp._tap) as tap:
+                if mode == "failed":
+                    tap.return_value = False
+                out = mp.select_mp_car_smart(ctx, League.BRONZE, selection_strategy=strategy,
+                        rank_catalog=[("JAGUAR XJR 15",3300,5)],
+                        capture_fn=lambda _: DETAIL if state["detail"] else LIST, ocr_fn=ocr, sleep=lambda _:None)
+                if mode == "stop":
+                    self.assertEqual((out["status"], drag.call_count, tap.call_count), ("stopped",1,0))
+                elif mode == "failed":
+                    self.assertEqual((out["status"], tap.call_count), ("card_click_failed",1))
+                else:
+                    hit = mode if mode in ("current","offset") else "miss"
+                    self.assertEqual(out["status"], "selected_ready")
+                    self.assertEqual(out["position_probe"]["hit"], hit)
+                    self.assertEqual(drag.call_count, 0 if hit == "current" else 3)
+                    self.assertEqual(anchor.call_count, {"current":0,"offset":1,"miss":2}[hit])
+                    self.assertEqual(ctrl.actions, [("click",590 if hit=="offset" else 490,250)])
+
     def test_ordered_viewport_resample_never_replays_a_click(self):
         for mode in ("stable", "different", "moving", "stop", "failed_click"):
             with self.subTest(mode=mode):
