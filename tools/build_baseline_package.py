@@ -1559,6 +1559,7 @@ def main(argv=None) -> int:
     parser.add_argument("--work", type=Path, default=DEFAULT_WORK)
     parser.add_argument("--bundle", type=Path, default=DEFAULT_BUNDLE)
     parser.add_argument("--force", action="store_true")
+    parser.add_argument("--pack", action="store_true", help="also produce a verified MA9P resource archive")
     parser.add_argument("--keep-work", action="store_true", help="keep PyInstaller staging dir after build")
     args = parser.parse_args(argv)
 
@@ -1694,6 +1695,15 @@ def main(argv=None) -> int:
         "files": file_hashes(out),
     }
     write_json(out / MANIFEST, manifest)
+    if args.pack:
+        sys.path.insert(0, str(ROOT / "agent"))
+        from ma9_agent.ma9_pack import build_pack, verify_pack
+        archive = out.with_name(out.name + ".ma9p")
+        build_pack(out, archive, cohort={name: digest for name, digest in COHORT_PINS.values()},
+                   ocr=ENGLISH_OCR_PINS)
+        ok, errors = verify_pack(archive)
+        if not ok:
+            raise ValueError(f"pack check failed: {errors[:3]}")
 
     if not args.keep_work:
         shutil.rmtree(work)
