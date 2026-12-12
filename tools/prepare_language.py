@@ -113,6 +113,8 @@ def main():
                           "max_hit": 20, "post_delay": 500, "timeout": 60000, "next": following}
         pipeline[prefix + "入口"] = {"recognition": "DirectHit", "action": "DoNothing", "timeout": 180000,
                                       "next": [close, retry, claim, home]}
+    pipeline["通用弹窗_入口"].update(action="Custom", custom_action="ma9_popup_dismiss_safe",
+                                     custom_action_param={"return_home": True}, next=[])
     language_claim = "语言切换_弹窗_车库外观领取"
     pipeline[language_claim]["max_hit"] = 3
     # 重载后可能再次出现推广弹窗，因此重启后的等待也允许处理它。

@@ -679,8 +679,29 @@ class PopupDismissSafeAction(CustomAction):
         params = json.loads(argv.custom_action_param or "{}")
         if not isinstance(params, dict):
             params = {}
+        if params.get("return_home") is True:
+            from ma9_agent.popup_tool import run_popup_tool
+            from ma9_agent.mp_runtime import _emit_mp_gui_log
+
+            outcome = run_popup_tool(context)
+            report = {"event": "ma9_popup_dismiss_safe", **outcome}
+            destination = root / "debug/popup_dismiss_live.json"
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            reason = outcome["reason"]
+            message = {
+                "home": "已确认返回主页",
+                "spend_guard": "检测到消费提示，请人工核对",
+                "concurrent_login": "其他设备正在登录，请核对账号",
+                "race_in_progress": "正在匹配或比赛，请先完成比赛",
+                "retry_exhausted": "连接仍未恢复，请检查网络",
+                "stopped": "已停止",
+            }.get(reason, "未确认主页，请检查当前画面")
+            _emit_mp_gui_log(context, f"[处理弹窗] {message}（{reason}）", enabled=True)
+            return outcome["success"]
         outcome = dismiss_common_popups(
             context,
+            stop_on_spend=True,
             max_rounds=int(params.get("max_rounds", 3)),
             carousel_max_swipes=int(params.get("carousel_max_swipes", 12)),
             allow_generic_close_x=bool(params.get("allow_generic_close_x", True)),

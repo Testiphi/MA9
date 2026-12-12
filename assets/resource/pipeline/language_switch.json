@@ -771,14 +771,13 @@
     },
     "通用弹窗_入口": {
         "recognition": "DirectHit",
-        "action": "DoNothing",
+        "action": "Custom",
+        "custom_action": "ma9_popup_dismiss_safe",
+        "custom_action_param": {
+            "return_home": true
+        },
         "timeout": 180000,
-        "next": [
-            "通用弹窗_关闭广告",
-            "通用弹窗_连接错误重试",
-            "通用弹窗_车库外观领取",
-            "通用弹窗_已到主页"
-        ]
+        "next": []
     },
     "语言切换_弹窗_车库外观领取": {
         "recognition": "And",
