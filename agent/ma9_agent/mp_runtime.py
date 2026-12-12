@@ -2467,11 +2467,13 @@ def run_mp_repeatable_loop(
             league = League.from_label(row["player_league"])
         row["league"] = league.label
         start = time.monotonic()
+        marks["select"] = start
         sel = select_mp_car_smart(context, league, rank_catalog=ranks, ensure_owned_filter=ensure_owned_filter,
                                   auto_enable_td=auto_enable_td, require_verified_fuel=allow_start_race,
                                   selection_strategy=car_strategy, **io)
         row["selection"] = {k: v for k, v in sel.items() if k != "attempts"}
-        row["selection"]["elapsed_s"] = round(time.monotonic() - start, 2)
+        marks["selected"] = time.monotonic()
+        row["selection"]["elapsed_s"] = round(marks["selected"] - start, 2)
         row["selection"]["strength_skips"] = [
             dict(league=item["league"], rating=item["card"].get("rating"),
                  priority_index=item["card"].get("priority_index"), performance=item.get("performance"), **item["strength"])
@@ -2516,6 +2518,7 @@ def run_mp_repeatable_loop(
             return "start_click_failed"
         stats.start_operations += 1
         row["start_sent"] = True
+        marks["sent"] = time.monotonic()
         event("start_sent")
         sleep(1.0)
         rec = recognize_mp_track_before_race(context, recognizer, timeout_s=track_detect_timeout_s, **io)
@@ -2530,6 +2533,7 @@ def run_mp_repeatable_loop(
         log(f"赛道 {rec.canonical_key if doc else '未绑定'}，{decision}")
         check()
         def entered_race():
+            marks["entered"] = time.monotonic()
             row["entered"] = True
             event("race_entered")
 
@@ -2544,6 +2548,7 @@ def run_mp_repeatable_loop(
                 enable_aerial_guard=enable_aerial_guard, smart_drive_fallback=smart_drive_fallback,
                 max_duration_s=max_race_duration_s, start_timeout_s=75.0, on_enter=entered_race,
             )
+        marks["exit"] = time.monotonic()
         rs = summary.to_dict() if hasattr(summary, "to_dict") else dict(summary)
         row["race_summary"] = rs
         row["entered"] = bool(rs.get("race_started", (rs.get("accepted_progress") or 0) > 0))
@@ -2680,6 +2685,7 @@ def run_mp_repeatable_loop(
         if _is_stopping(context):
             return finish("stopped")
         t0 = time.monotonic()
+        marks = {"begin": t0}
         row = dict(round=len(rounds) + 1, status="attempting",
                    manual_league=player_league_override.label if player_league_override is not None else None,
                    start_attempted=False, start_sent=False, entered=False, race_finished=False,
@@ -2714,7 +2720,10 @@ def run_mp_repeatable_loop(
             row["error_frames"] = [f"{Path(f.filename).name}:{f.lineno}:{f.name}"
                                    for f in traceback.extract_tb(exc.__traceback__)[-6:]]
             event("exception", error=type(exc).__name__, frames=row["error_frames"])
-        row["elapsed_s"] = round(time.monotonic() - t0, 3)
+        marks["returned"] = time.monotonic()
+        row["elapsed_s"] = round(marks["returned"] - t0, 3)
+        if row["status"] == "completed":
+            row["phases_s"] = stats.record_completed_phases(marks)
         account()
         persist("round", append_event, session / "rounds.jsonl", row)
         if allow_start_race:

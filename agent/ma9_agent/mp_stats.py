@@ -226,6 +226,7 @@ class MPSessionStats:
     selection_durations_s: list[float] = field(default_factory=list)
     race_durations_s: list[float] = field(default_factory=list)
     match_cycle_durations_s: list[float] = field(default_factory=list)
+    completed_phases: list[dict[str, float]] = field(default_factory=list)
     cars_used: dict[str, int] = field(default_factory=dict)
     tracks_seen: dict[str, int] = field(default_factory=dict)
     finish_ranks: list[int] = field(default_factory=list)
@@ -474,6 +475,19 @@ class MPSessionStats:
     def _avg(values: list[float]) -> float | None:
         return round(sum(values) / len(values), 2) if values else None
 
+    def record_completed_phases(self, marks: dict[str, float]) -> dict[str, float] | None:
+        """Only aggregate complete monotonic traces. Missing HUD evidence is unknown."""
+        keys = ("begin", "select", "selected", "sent", "entered", "exit", "returned")
+        if not all(key in marks for key in keys):
+            return None
+        times = [marks[key] for key in keys]
+        if any(a > b for a, b in zip(times, times[1:])):
+            return None
+        phases = ("prepare", "selection", "start_checks", "matching_loading", "in_race", "settlement")
+        result = {name: round(b - a, 3) for name, a, b in zip(phases, times, times[1:])}
+        self.completed_phases.append(result)
+        return result
+
     def format_summary_line(self) -> str:
         """One-line human-readable status summary for CLI/UI status bars."""
         lg = self.league_latest or "未知段位"
@@ -542,6 +556,9 @@ class MPSessionStats:
             "avg_selection_s": self._avg(self.selection_durations_s),
             "avg_race_duration_s": self._avg(self.race_durations_s),
             "avg_match_cycle_s": self._avg(self.match_cycle_durations_s),
+            "phase_sample_count": len(self.completed_phases),
+            "avg_phases_s": {name: self._avg([sample[name] for sample in self.completed_phases])
+                             for name in (self.completed_phases[0] if self.completed_phases else {})},
             "strategies_matched": self.strategies_matched,
             "unmatched_tracks": self.unmatched_tracks,
             "strategy_match_rate": self.strategy_match_rate,

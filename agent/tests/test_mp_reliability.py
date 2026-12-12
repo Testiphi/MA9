@@ -33,6 +33,20 @@ def words(*texts):
 
 
 class Reliability(IsolatedMPTest):
+    def test_phase_report_requires_full_ordered_trace(self):
+        stats = ms.MPSessionStats()
+        marks = dict(begin=0, select=3, selected=12, sent=17, exit=130, returned=148)
+        self.assertIsNone(stats.record_completed_phases(marks))
+        self.assertIsNone(stats.record_completed_phases(dict(marks, entered=16)))
+        self.assertEqual(stats.to_dict()["avg_phases_s"], {})
+        phases = stats.record_completed_phases(dict(marks, entered=43))
+        self.assertEqual(sum(phases.values()), 148)
+        self.assertEqual(phases["matching_loading"], 26)
+        self.assertEqual(phases["in_race"], 87)
+        stats.record_completed_phases(dict(marks, entered=45))
+        self.assertEqual(stats.to_dict()["phase_sample_count"], 2)
+        self.assertEqual(stats.to_dict()["avg_phases_s"]["in_race"], 86)
+
     @classmethod
     def setUpClass(cls):
         cls.cat = RuntimeConfig.load(ROOT).load_race_strategies("all_261")
