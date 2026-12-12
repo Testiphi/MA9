@@ -106,25 +106,54 @@ def parse_settlement_rewards(
     }
 
 
+def format_duration_hms(seconds: float) -> str:
+    """Format elapsed seconds as ``HH:MM:SS``."""
+    total = max(0, int(round(float(seconds))))
+    h, rem = divmod(total, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h:02d}:{m:02d}:{s:02d}"
+
+
 @dataclass
 class MPSessionStats:
     """Live & persistent statistics for an autonomous Multiplayer run."""
 
     session_id: str = field(default_factory=lambda: time.strftime("%Y%m%d-%H%M%S"))
     started_at: float = field(default_factory=time.time)
+    started_at_iso: str = field(default_factory=lambda: time.strftime("%Y-%m-%dT%H:%M:%S"))
+    last_restart_at: float | None = None
+    last_restart_at_iso: str | None = None
     matches_started: int = 0
     matches_completed: int = 0
     matches_failed: int = 0
     restarts: int = 0
+    popups_dismissed: int = 0
     strategies_matched: int = 0
     unmatched_tracks: int = 0
+    total_strategy_actions_fired: int = 0
+    priority_car_hits: int = 0
+    fallback_car_hits: int = 0
+    current_clean_streak: int = 0
+    max_consecutive_clean_matches: int = 0
     coins_start: int | None = None
     coins_latest: int | None = None
     coins_earned_settlement: int = 0
     blue_tokens_start: int | None = None
     blue_tokens_latest: int | None = None
+    league_start: str | None = None
+    league_latest: str | None = None
+    league_history: list[dict[str, Any]] = field(default_factory=list)
     rating_start: int | None = None
     rating_latest: int | None = None
+    rating_min: int | None = None
+    rating_max: int | None = None
+    milestone_score_start: int | None = None
+    milestone_score_latest: int | None = None
+    rank_position_start: int | None = None
+    rank_position_latest: int | None = None
+    selection_durations_s: list[float] = field(default_factory=list)
+    race_durations_s: list[float] = field(default_factory=list)
+    match_cycle_durations_s: list[float] = field(default_factory=list)
     cars_used: dict[str, int] = field(default_factory=dict)
     tracks_seen: dict[str, int] = field(default_factory=dict)
     finish_ranks: list[int] = field(default_factory=list)
@@ -140,27 +169,85 @@ class MPSessionStats:
                 self.blue_tokens_start = blue_tokens
             self.blue_tokens_latest = blue_tokens
 
+    def observe_league(self, league_label: str | None) -> None:
+        if not league_label:
+            return
+        lbl = str(league_label).strip()
+        if not lbl:
+            return
+        if self.league_start is None:
+            self.league_start = lbl
+        if self.league_latest != lbl:
+            self.league_history.append({"ts": time.strftime("%H:%M:%S"), "league": lbl})
+            self.league_latest = lbl
+
     def observe_rating(self, rating: int | None) -> None:
         if rating is not None:
+            val = int(rating)
             if self.rating_start is None:
-                self.rating_start = rating
-            self.rating_latest = rating
+                self.rating_start = val
+            self.rating_latest = val
+            self.rating_min = val if self.rating_min is None else min(self.rating_min, val)
+            self.rating_max = val if self.rating_max is None else max(self.rating_max, val)
+
+    def observe_lobby(
+        self,
+        *,
+        league: str | None = None,
+        rating: int | None = None,
+        milestone_score: int | None = None,
+        rank_position: int | None = None,
+    ) -> None:
+        """Record Classic Series Intro status (league, rating, series milestone score, leaderboard rank)."""
+        self.observe_league(league)
+        self.observe_rating(rating)
+        if milestone_score is not None:
+            val = int(milestone_score)
+            if self.milestone_score_start is None:
+                self.milestone_score_start = val
+            self.milestone_score_latest = val
+        if rank_position is not None:
+            val = int(rank_position)
+            if self.rank_position_start is None:
+                self.rank_position_start = val
+            self.rank_position_latest = val
+
+    def record_restart(self, reason: str | None = None) -> None:
+        self.restarts += 1
+        self.last_restart_at = time.time()
+        self.last_restart_at_iso = time.strftime("%Y-%m-%dT%H:%M:%S")
+        self.current_clean_streak = 0
+        if reason:
+            self.errors.append({"ts": time.strftime("%H:%M:%S"), "reason": str(reason)})
+
+    def record_popups_dismissed(self, count: int = 1) -> None:
+        if count > 0:
+            self.popups_dismissed += int(count)
 
     def record_match_result(
         self,
         *,
         completed: bool,
         car_label: str | None = None,
+        used_priority_car: bool | None = None,
         track_key: str | None = None,
         strategy_matched: bool = False,
+        fired_actions: int = 0,
         settlement_coins: int | None = None,
         finish_rank: int | None = None,
+        selection_elapsed_s: float | None = None,
+        race_elapsed_s: float | None = None,
+        cycle_elapsed_s: float | None = None,
         error_reason: str | None = None,
     ) -> None:
         if completed:
             self.matches_completed += 1
+            self.current_clean_streak += 1
+            if self.current_clean_streak > self.max_consecutive_clean_matches:
+                self.max_consecutive_clean_matches = self.current_clean_streak
         else:
             self.matches_failed += 1
+            self.current_clean_streak = 0
             if error_reason:
                 self.errors.append(
                     {"ts": time.strftime("%H:%M:%S"), "reason": str(error_reason)}
@@ -169,6 +256,12 @@ class MPSessionStats:
             self.strategies_matched += 1
         elif track_key:
             self.unmatched_tracks += 1
+        if fired_actions > 0:
+            self.total_strategy_actions_fired += int(fired_actions)
+        if used_priority_car is True:
+            self.priority_car_hits += 1
+        elif used_priority_car is False:
+            self.fallback_car_hits += 1
         if car_label:
             self.cars_used[car_label] = self.cars_used.get(car_label, 0) + 1
         if track_key:
@@ -177,6 +270,22 @@ class MPSessionStats:
             self.coins_earned_settlement += int(settlement_coins)
         if finish_rank is not None:
             self.finish_ranks.append(int(finish_rank))
+        if selection_elapsed_s is not None and selection_elapsed_s >= 0:
+            self.selection_durations_s.append(round(float(selection_elapsed_s), 2))
+        if race_elapsed_s is not None and race_elapsed_s >= 0:
+            self.race_durations_s.append(round(float(race_elapsed_s), 2))
+        if cycle_elapsed_s is not None and cycle_elapsed_s >= 0:
+            self.match_cycle_durations_s.append(round(float(cycle_elapsed_s), 2))
+
+    @property
+    def elapsed_s(self) -> float:
+        return max(0.0, time.time() - self.started_at)
+
+    @property
+    def healthy_uptime_s(self) -> float:
+        """Continuous uptime since the most recent restart (or session start if 0 restarts)."""
+        anchor = self.last_restart_at if self.last_restart_at is not None else self.started_at
+        return max(0.0, time.time() - anchor)
 
     @property
     def coins_earned_top_bar(self) -> int | None:
@@ -196,36 +305,165 @@ class MPSessionStats:
         return max(0, self.blue_tokens_start - self.blue_tokens_latest)
 
     @property
+    def blue_tokens_gained(self) -> int:
+        if self.blue_tokens_start is None or self.blue_tokens_latest is None:
+            return 0
+        return max(0, self.blue_tokens_latest - self.blue_tokens_start)
+
+    @property
     def rating_delta(self) -> int | None:
         if self.rating_start is None or self.rating_latest is None:
             return None
         return self.rating_latest - self.rating_start
 
+    @property
+    def milestone_score_earned(self) -> int | None:
+        if self.milestone_score_start is None or self.milestone_score_latest is None:
+            return None
+        return max(0, self.milestone_score_latest - self.milestone_score_start)
+
+    @property
+    def rank_position_delta(self) -> int | None:
+        if self.rank_position_start is None or self.rank_position_latest is None:
+            return None
+        # Positive means improved rank (moved from e.g. 14,400 to 14,000)
+        return self.rank_position_start - self.rank_position_latest
+
+    @property
+    def win_count(self) -> int:
+        return sum(1 for r in self.finish_ranks if r == 1)
+
+    @property
+    def podium_count(self) -> int:
+        return sum(1 for r in self.finish_ranks if 1 <= r <= 3)
+
+    @property
+    def win_rate(self) -> float | None:
+        return round(self.win_count / len(self.finish_ranks), 3) if self.finish_ranks else None
+
+    @property
+    def podium_rate(self) -> float | None:
+        return round(self.podium_count / len(self.finish_ranks), 3) if self.finish_ranks else None
+
+    @property
+    def avg_finish_rank(self) -> float | None:
+        return round(sum(self.finish_ranks) / len(self.finish_ranks), 2) if self.finish_ranks else None
+
+    @property
+    def rank_histogram(self) -> dict[str, int]:
+        hist: dict[str, int] = {}
+        for r in self.finish_ranks:
+            k = str(r)
+            hist[k] = hist.get(k, 0) + 1
+        return dict(sorted(hist.items(), key=lambda kv: int(kv[0])))
+
+    @property
+    def strategy_match_rate(self) -> float | None:
+        total = self.strategies_matched + self.unmatched_tracks
+        return round(self.strategies_matched / total, 3) if total > 0 else None
+
+    @property
+    def matches_per_hour(self) -> float | None:
+        sec = self.elapsed_s
+        if sec < 10.0 or self.matches_completed == 0:
+            return None
+        return round(self.matches_completed * 3600.0 / sec, 2)
+
+    @property
+    def coins_per_hour(self) -> int | None:
+        sec = self.elapsed_s
+        if sec < 10.0 or self.coins_earned_best == 0:
+            return None
+        return int(round(self.coins_earned_best * 3600.0 / sec))
+
+    @staticmethod
+    def _avg(values: list[float]) -> float | None:
+        return round(sum(values) / len(values), 2) if values else None
+
+    def format_summary_line(self) -> str:
+        """One-line human-readable status summary for CLI/UI status bars."""
+        lg = self.league_latest or "未知段位"
+        rt = f"{self.rating_latest:,}" if self.rating_latest is not None else "-"
+        rt_d = f" ({self.rating_delta:+d})" if self.rating_delta is not None else ""
+        ms = f"{self.milestone_score_latest:,}" if self.milestone_score_latest is not None else "-"
+        ms_d = f" (+{self.milestone_score_earned:,})" if self.milestone_score_earned else ""
+        wr = f"{self.win_rate * 100:.0f}%" if self.win_rate is not None else "-"
+        pr = f"{self.podium_rate * 100:.0f}%" if self.podium_rate is not None else "-"
+        cph = f" ({self.coins_per_hour:,}/h)" if self.coins_per_hour is not None else ""
+        return (
+            f"[运行 {format_duration_hms(self.elapsed_s)} | "
+            f"{lg} {rt}{rt_d} | 系列赛分 {ms}{ms_d} | "
+            f"完赛 {self.matches_completed}/{self.matches_started}(连稳{self.current_clean_streak}) "
+            f"胜率{wr} 前三{pr} | "
+            f"金币 +{self.coins_earned_best:,}{cph} | 蓝币耗 {self.blue_tokens_spent} | 重启 {self.restarts}]"
+        )
+
     def to_dict(self) -> dict[str, Any]:
+        sec = self.elapsed_s
+        h_sec = self.healthy_uptime_s
         return {
             "session_id": self.session_id,
-            "elapsed_s": round(max(0.0, time.time() - self.started_at), 1),
+            "started_at_iso": self.started_at_iso,
+            "updated_at_iso": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "elapsed_s": round(sec, 1),
+            "uptime_s": round(sec, 1),
+            "uptime_hms": format_duration_hms(sec),
+            "healthy_uptime_s": round(h_sec, 1),
+            "healthy_uptime_hms": format_duration_hms(h_sec),
+            "last_restart_at_iso": self.last_restart_at_iso,
+            "league_start": self.league_start,
+            "league_latest": self.league_latest,
+            "league_history": list(self.league_history[-20:]),
+            "rating_start": self.rating_start,
+            "rating_latest": self.rating_latest,
+            "rating_delta": self.rating_delta,
+            "rating_min": self.rating_min,
+            "rating_max": self.rating_max,
+            "milestone_score_start": self.milestone_score_start,
+            "milestone_score_latest": self.milestone_score_latest,
+            "milestone_score_earned": self.milestone_score_earned,
+            "rank_position_start": self.rank_position_start,
+            "rank_position_latest": self.rank_position_latest,
+            "rank_position_delta": self.rank_position_delta,
             "matches_started": self.matches_started,
             "matches_completed": self.matches_completed,
             "matches_failed": self.matches_failed,
             "restarts": self.restarts,
+            "popups_dismissed": self.popups_dismissed,
+            "current_clean_streak": self.current_clean_streak,
+            "max_consecutive_clean_matches": self.max_consecutive_clean_matches,
+            "matches_per_hour": self.matches_per_hour,
+            "avg_selection_s": self._avg(self.selection_durations_s),
+            "avg_race_duration_s": self._avg(self.race_durations_s),
+            "avg_match_cycle_s": self._avg(self.match_cycle_durations_s),
             "strategies_matched": self.strategies_matched,
             "unmatched_tracks": self.unmatched_tracks,
+            "strategy_match_rate": self.strategy_match_rate,
+            "total_strategy_actions_fired": self.total_strategy_actions_fired,
+            "priority_car_hits": self.priority_car_hits,
+            "fallback_car_hits": self.fallback_car_hits,
             "coins_start": self.coins_start,
             "coins_latest": self.coins_latest,
             "coins_earned_top_bar": self.coins_earned_top_bar,
             "coins_earned_settlement": self.coins_earned_settlement,
             "coins_earned": self.coins_earned_best,
+            "coins_per_hour": self.coins_per_hour,
             "blue_tokens_start": self.blue_tokens_start,
             "blue_tokens_latest": self.blue_tokens_latest,
+            "blue_tokens_gained": self.blue_tokens_gained,
             "blue_tokens_spent": self.blue_tokens_spent,
-            "rating_start": self.rating_start,
-            "rating_latest": self.rating_latest,
-            "rating_delta": self.rating_delta,
+            "win_count": self.win_count,
+            "podium_count": self.podium_count,
+            "win_rate": self.win_rate,
+            "podium_rate": self.podium_rate,
+            "avg_finish_rank": self.avg_finish_rank,
+            "rank_histogram": self.rank_histogram,
             "finish_ranks": list(self.finish_ranks),
             "cars_used": dict(self.cars_used),
             "tracks_seen": dict(self.tracks_seen),
+            "last_error": self.errors[-1] if self.errors else None,
             "errors": list(self.errors[-20:]),
+            "summary_line": self.format_summary_line(),
         }
 
     def save(self, path: str | Path) -> Path:

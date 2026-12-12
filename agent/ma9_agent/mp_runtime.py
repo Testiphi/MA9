@@ -1345,6 +1345,7 @@ def run_mp_repeatable_loop(
         if getattr(context.tasker, "stopping", False):
             return _finish("stopped", starts_race=stats.matches_started > 0)
         attempt_idx += 1
+        round_t0 = time.monotonic()
         round_rec: dict[str, Any] = {
             "round": attempt_idx,
             "league": active_league.label if active_league is not None else None,
@@ -1371,6 +1372,7 @@ def run_mp_repeatable_loop(
                 ocr_fn=ocr_fn,
                 sleep=sleep,
             )
+            stats.record_popups_dismissed(pop_out.handled_count)
             if pop_out.aborted or pop_out.handoff_kind is not None:
                 is_transient_net = (
                     not pop_out.aborted
@@ -1385,8 +1387,8 @@ def run_mp_repeatable_loop(
                     _tap(context, int(tgt[0]), int(tgt[1]))
                     sleep(1.2)
                     consecutive_errors += 1
-                    stats.restarts += 1
-                    stats.record_match_result(completed=False, error_reason=f"popup:{pop_out.handoff_kind}")
+                    stats.record_restart(f"popup:{pop_out.handoff_kind}")
+                    stats.record_match_result(completed=False)
                     stats.save(live_stats_path)
                     _attempt_self_heal_to_mp(context, capture_fn=capture_fn, ocr_fn=ocr_fn, sleep=sleep)
                     continue
@@ -1436,7 +1438,12 @@ def run_mp_repeatable_loop(
             lobby = MPLobbyStatus(False, active_league, "car_list_fastpath", None, None, None)
         if lobby.on_intro_screen:
             round_rec["lobby"] = lobby.to_dict()
-            stats.observe_rating(lobby.rating)
+            stats.observe_lobby(
+                league=lobby.league.label if lobby.league is not None else None,
+                rating=lobby.rating,
+                milestone_score=lobby.milestone_score,
+                rank_position=lobby.rank_position,
+            )
             if player_league_override is None and lobby.league is not None:
                 active_league = lobby.league
                 round_rec["league"] = active_league.label
@@ -1476,7 +1483,12 @@ def run_mp_repeatable_loop(
                     lobby = read_mp_lobby_status(words)
                     if lobby.on_intro_screen:
                         round_rec["lobby"] = lobby.to_dict()
-                        stats.observe_rating(lobby.rating)
+                        stats.observe_lobby(
+                            league=lobby.league.label if lobby.league is not None else None,
+                            rating=lobby.rating,
+                            milestone_score=lobby.milestone_score,
+                            rank_position=lobby.rank_position,
+                        )
                         if player_league_override is None and lobby.league is not None:
                             active_league = lobby.league
                             round_rec["league"] = active_league.label
@@ -1495,8 +1507,10 @@ def run_mp_repeatable_loop(
         if active_league is None:
             active_league = selected_league(frame) or League.BRONZE
             round_rec["league"] = active_league.label
+        stats.observe_league(active_league.label)
 
         # 3. Smart 9-league car selection (custom priority -> full-star reverse fallback -> TouchDrive ON)
+        sel_t0 = time.monotonic()
         sel = select_mp_car_smart(
             context,
             active_league,
@@ -1507,6 +1521,7 @@ def run_mp_repeatable_loop(
             ocr_fn=ocr_fn,
             sleep=sleep,
         )
+        sel_elapsed_s = time.monotonic() - sel_t0
         round_rec["selection"] = {
             "status": sel.get("status"),
             "league": sel.get("league"),
@@ -1514,14 +1529,15 @@ def run_mp_repeatable_loop(
             "card": sel.get("card"),
             "detail": sel.get("detail"),
             "star_up_skips": sel.get("star_up_skips"),
+            "elapsed_s": round(sel_elapsed_s, 2),
         }
         if sel.get("status") != "selected_ready":
             round_rec["status"] = f"selection_failed:{sel.get('status')}"
             rounds.append(round_rec)
             if allow_start_race and target_rounds > 1 and consecutive_errors < max_consecutive_errors:
                 consecutive_errors += 1
-                stats.restarts += 1
-                stats.record_match_result(completed=False, error_reason=round_rec["status"])
+                stats.record_restart(round_rec["status"])
+                stats.record_match_result(completed=False)
                 stats.save(live_stats_path)
                 _attempt_self_heal_to_mp(context, capture_fn=capture_fn, ocr_fn=ocr_fn, sleep=sleep)
                 continue
@@ -1630,7 +1646,7 @@ def run_mp_repeatable_loop(
                     ):
                         tgt = det.target or (1091, 241)
                         _tap(context, int(tgt[0]), int(tgt[1]))
-                        stats.restarts += 1
+                        stats.record_restart(f"settlement_popup:{det.kind.value}")
                         sleep(1.2)
                         continue
                     round_rec["status"] = "settlement_popup_guard"
@@ -1646,10 +1662,16 @@ def run_mp_repeatable_loop(
                     sleep(0.35)
                 if det.target is not None:
                     _tap(context, *det.target)
+                stats.record_popups_dismissed(1)
                 continue
             post_lobby = read_mp_lobby_status(post_words)
             if post_lobby.on_intro_screen:
-                stats.observe_rating(post_lobby.rating)
+                stats.observe_lobby(
+                    league=post_lobby.league.label if post_lobby.league is not None else None,
+                    rating=post_lobby.rating,
+                    milestone_score=post_lobby.milestone_score,
+                    rank_position=post_lobby.rank_position,
+                )
                 if player_league_override is None and post_lobby.league is not None:
                     active_league = post_lobby.league
                 recovered = True
@@ -1659,6 +1681,7 @@ def run_mp_repeatable_loop(
                 k in merged_post for k in ("蓝币", "购买", "礼包", "立即购买", "TOKENS", "PURCHASE", "BUY")
             ):
                 _tap(context, *MP_SETTLEMENT_CONTINUE_TAP_720P)
+                stats.record_popups_dismissed(1)
 
         round_rec["settlement_rewards"] = {
             "coins_earned": settlement_coins,
@@ -1671,10 +1694,15 @@ def run_mp_repeatable_loop(
         stats.record_match_result(
             completed=bool(recovered),
             car_label=car_label,
+            used_priority_car=(card_info.get("priority_index") is not None),
             track_key=track_key,
             strategy_matched=strategy_doc is not None,
+            fired_actions=int(rs_dict.get("fired_actions") or 0),
             settlement_coins=settlement_coins,
             finish_rank=finish_rank,
+            selection_elapsed_s=sel_elapsed_s,
+            race_elapsed_s=float(rs_dict.get("elapsed_s") or 0.0),
+            cycle_elapsed_s=time.monotonic() - round_t0,
             error_reason=None if recovered else "settlement_recovery_timeout",
         )
         try:
@@ -1712,7 +1740,7 @@ def run_mp_repeatable_loop(
         rounds.append(round_rec)
         if not recovered and completed_rounds < target_rounds:
             if consecutive_errors <= max_consecutive_errors:
-                stats.restarts += 1
+                stats.record_restart("settlement_recovery_timeout")
                 stats.save(live_stats_path)
                 _attempt_self_heal_to_mp(context, capture_fn=capture_fn, ocr_fn=ocr_fn, sleep=sleep)
                 continue

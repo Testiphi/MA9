@@ -91,6 +91,7 @@ from .mp_stats import (
     MPSessionStats,
     RaceTapeRecord,
     append_race_tape,
+    format_duration_hms,
     parse_settlement_rewards,
     parse_top_bar_currencies,
     upload_race_tape,

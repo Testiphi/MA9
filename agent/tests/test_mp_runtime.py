@@ -414,15 +414,59 @@ class MPRuntimeTest(unittest.TestCase):
         ])
         self.assertEqual(rew, {"coins_earned": 2760, "finish_rank": 4, "race_time": "01:21:899"})
 
-        stats = MPSessionStats()
+        stats = MPSessionStats(started_at=1000.0)
         stats.observe_currencies(coins=8723320, blue_tokens=31199)
-        stats.observe_currencies(coins=8732980, blue_tokens=31199)
-        stats.observe_rating(1423)
-        stats.observe_rating(1451)
-        stats.record_match_result(completed=True, car_label="REVUELTO", track_key="樱花港/工业革命", strategy_matched=True, settlement_coins=2760, finish_rank=4)
+        stats.observe_currencies(coins=8732980, blue_tokens=31227)
+        stats.observe_lobby(league="白金", rating=1423, milestone_score=1000, rank_position=14500)
+        stats.observe_lobby(league="翡翠", rating=1451, milestone_score=1320, rank_position=14100)
+        stats.matches_started = 2
+        stats.record_match_result(
+            completed=True,
+            car_label="REVUELTO",
+            used_priority_car=True,
+            track_key="樱花港/工业革命",
+            strategy_matched=True,
+            fired_actions=24,
+            settlement_coins=2760,
+            finish_rank=1,
+            selection_elapsed_s=4.5,
+            race_elapsed_s=81.9,
+            cycle_elapsed_s=155.0,
+        )
+        stats.record_match_result(
+            completed=True,
+            car_label="AUTENTICA",
+            used_priority_car=False,
+            track_key="摩登城市/上城区",
+            strategy_matched=False,
+            settlement_coins=6160,
+            finish_rank=3,
+            selection_elapsed_s=9.5,
+            race_elapsed_s=105.1,
+            cycle_elapsed_s=175.0,
+        )
+        stats.record_popups_dismissed(3)
+        d_stats = stats.to_dict()
         self.assertEqual(stats.coins_earned_best, 9660)
         self.assertEqual(stats.blue_tokens_spent, 0)
+        self.assertEqual(stats.blue_tokens_gained, 28)
         self.assertEqual(stats.rating_delta, 28)
+        self.assertEqual((d_stats["league_start"], d_stats["league_latest"]), ("白金", "翡翠"))
+        self.assertEqual((d_stats["rating_min"], d_stats["rating_max"]), (1423, 1451))
+        self.assertEqual(d_stats["milestone_score_earned"], 320)
+        self.assertEqual(d_stats["rank_position_delta"], 400)
+        self.assertEqual(d_stats["win_rate"], 0.5)
+        self.assertEqual(d_stats["podium_rate"], 1.0)
+        self.assertEqual(d_stats["avg_finish_rank"], 2.0)
+        self.assertEqual(d_stats["rank_histogram"], {"1": 1, "3": 1})
+        self.assertEqual((d_stats["priority_car_hits"], d_stats["fallback_car_hits"]), (1, 1))
+        self.assertEqual(d_stats["strategy_match_rate"], 0.5)
+        self.assertEqual(d_stats["total_strategy_actions_fired"], 24)
+        self.assertEqual(d_stats["avg_selection_s"], 7.0)
+        self.assertEqual(d_stats["current_clean_streak"], 2)
+        self.assertEqual(d_stats["popups_dismissed"], 3)
+        self.assertIn("翡翠 1,451 (+28)", d_stats["summary_line"])
+        self.assertIn("系列赛分 1,320 (+320)", d_stats["summary_line"])
 
         tape = RaceTapeRecord(1, "2026-12-12T03:00:00", "classic_mp", "翡翠", 4375, 6, True, "樱花港", "工业革命", True, "scouted", 99, 12, 0, 81.9, 4, "01:21:899", {"nitro_tap": 3}, "finished_race")
         self.assertEqual(upload_race_tape(None, tape), {"uploaded": False, "reason": "disabled", "count": 0})
