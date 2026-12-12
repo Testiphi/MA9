@@ -46,6 +46,20 @@ def _pending_prompt(words):
     return re.search(r"确认|确定|是否|取消|CONFIRM|CANCEL|AREYOUSURE", merged(words))
 
 
+def race_button_lit(frame, point, *, start):
+    """Local BGR samples on the observed label. Grey disabled controls retain their text."""
+    x, y = point
+    patch = frame[y - 15:y + 15, x - 54:x + 54]
+    if patch.shape != (30, 108, 3):
+        return False
+    blue, green, red = patch.astype("int16").transpose(2, 0, 1)
+    lime = (red >= 150) & (red <= 240) & (green >= 211) & (green - red >= 19) & (blue <= 125)
+    if lime.mean() >= .45:
+        return True
+    orange = (red >= 220) & (green >= 90) & (green <= 175) & (blue <= 80)
+    return bool(start and orange.mean() >= .45)
+
+
 def verified_race_target(io, sample, obs, classify, *, labels):
     """Two observations must agree on the page, the race and the actual button."""
     roi = (910, 590, 355, 126)
@@ -56,18 +70,26 @@ def verified_race_target(io, sample, obs, classify, *, labels):
         if (len(hits) != 1 or not credible(hits[0]) or _pending_prompt(current.words)
                 or has_blue_token_pixels(current.frame, roi)[0]):
             raise Halt("race_button_unverified")
-        return center(hits[0])
+        point = center(hits[0])
+        text = compact(hits[0]["text"])
+        if not race_button_lit(current.frame, point, start=text in ("开始", "PLAY")):
+            raise Halt("race_button_inactive")
+        # A number or second label beside the expected button may denote a cost.
+        x, y = point
+        if any(r is not hits[0] for r in _rows(current, (x - 130, y - 40, 260, 80))):
+            raise Halt("race_button_extra_label")
+        return point, text
 
     def identity(page):
         return (page.screen, page.ready_to_start, page.bo5_race_kind, page.bo5_race_index,
                 page.bo5_race_won, page.attack_summary_won, page.attack_snapshot,
                 page.tickets_cur, page.selected_zone)
 
-    first = target(sample)
+    first, label = target(sample)
     io.wait(.2)
     fresh = io.read("race_button_recheck")
-    second = target(fresh)
-    if not nearby(first, second) or identity(classify(fresh)) != identity(obs):
+    second, current = target(fresh)
+    if label != current or not nearby(first, second) or identity(classify(fresh)) != identity(obs):
         raise Halt("race_button_or_page_changed")
     return second
 

@@ -39,8 +39,10 @@ def _word(text: str, box: tuple[int, int, int, int] = (400, 300, 200, 40), conf:
     return {"text": text, "box": list(box), "confidence": conf}
 
 
-def _blank_bgr() -> np.ndarray:
-    return np.zeros((720, 1280, 3), dtype=np.uint8)
+def _lit_action_bgr() -> np.ndarray:
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    frame[610:700, 950:1260] = (19, 252, 196)
+    return frame
 
 
 def _challenge_5map_ocr(*, ready: bool = False) -> list[dict]:
@@ -259,7 +261,7 @@ class GauntletRuntimeHooksTest(unittest.TestCase):
         # Every start, continuation and final dismissal is independently rechecked.
         seq_words = [_challenge_5map_ocr(ready=False)] + [_challenge_5map_ocr(ready=True)] * 2
         for n in range(1, 5):
-            seq_words += [[_word(f"比赛#{n} 获胜"), _word("下一场比赛", (1020, 636, 180, 40))]] * 2
+            seq_words += [[_word(f"比赛#{n} 获胜", (72, 61, 164, 31)), _word("下一场比赛", (1020, 636, 180, 40))]] * 2
         seq_words += [[_word("挑战获胜"), _word("总评分: +30 GP"), _word("继续", (1000, 645, 95, 40))]] * 2
         seq_words.append([_word("对决"), _word("0/5"), _word("防御"), _word("挑战")])
         idx = {"n": 0}
@@ -280,7 +282,7 @@ class GauntletRuntimeHooksTest(unittest.TestCase):
             ),
             strategy_data=self.strategy_data,
             strategy_catalog=self.strategy_catalog,
-            capture_fn=lambda _c: _blank_bgr(),
+            capture_fn=lambda _c: _lit_action_bgr(),
             ocr_fn=fake_ocr,
             sleep=lambda _s: None,
             attack_lineup_hook=attack_hook,

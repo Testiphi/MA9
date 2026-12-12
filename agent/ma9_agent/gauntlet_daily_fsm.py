@@ -17,7 +17,7 @@ Design principles:
          without ever purchasing tickets.
        - Transient glove popups (``+2/+3/+5``) are ignored in favour of the
          stable ``n/22`` counter.
-       - Blue-token refresh interception is sticky for the current day.
+       - Blue-token refresh interception terminates the current run.
        - ``allow_start_race`` and ``allow_submit_qualification`` default to
          explicit opt-in so dry-run / observation sessions never start a race.
 """
@@ -49,8 +49,9 @@ from .currency_guard import (
 from .duel_attack_session import decide_attack_action
 from .duel_home_zone import observe_home_zone
 from .mea_map_layout import extract_attack_snapshot, parse_ma9_gauntlet_screen
+from .gauntlet_bo5 import BANNER_HINT, read_banner
 from .gauntlet_controls import (
-    claim_chest, close_verified_modal, credible, refresh_opponents, verified_race_target,
+    claim_chest, close_verified_modal, refresh_opponents, verified_race_target,
 )
 from .gauntlet_guard import DailyGuard, Halt, merged as screen_text, reject_risk, require_clear
 from .mp_control import stopping
@@ -542,24 +543,12 @@ def _extract_zone_label(merged: str) -> str | None:
     return None
 
 
-_BO5_BANNER = re.compile(
-    r"(?:比赛|\bRACE)\s*#?\s*(\d*)\s*(获胜|胜利|失利|失败|已完成|WON|VICTORY|LOST|DEFEAT|COMPLETED)"
-)
-
-
-def _parse_bo5_race_banner(words) -> tuple[int | None, bool | None, str | None]:
-    """A result must identify one race and one outcome. A button is not a result."""
-    def matches(rows):
-        return set(_BO5_BANNER.findall(_norm_upper(" ".join(str(r.get("text", "")) for r in rows))))
-
-    all_reads = matches(words)
-    if len(all_reads) == 1 and matches(r for r in words if credible(r)) == all_reads:
-        number, outcome = all_reads.pop()
-        if number in {"1", "2", "3", "4", "5"}:
-            if outcome in ("已完成", "COMPLETED"):
-                return int(number), None, "qualification"
-            return int(number), outcome in ("获胜", "胜利", "WON", "VICTORY"), "attack"
-    return None, None, None
+def _lineup_ready(rows):
+    texts = {_norm_upper(row.get("text")) for row in rows}
+    # The disabled start button also has perfectly legible text.
+    return bool(texts & {"开始", "PLAY"}) and not any(
+        "选择车辆" in t or "SELECT CAR" in t or "SELECT VEHICLE" in t for t in texts
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -696,7 +685,7 @@ def observe_gauntlet_screen(
     if layout_result is not None:
         lay = layout_result["layout"]
         if lay == "qualifier":
-            ready = ("开始" in merged or "PLAY" in merged) and "为该赛道选择车辆" not in merged
+            ready = _lineup_ready(reliable)
             return GauntletObservation(
                 screen=GauntletScreenState.QUALIFICATION_SETUP,
                 reason=f"mea_layout_qualifier:{layout_result['status']}",
@@ -710,7 +699,7 @@ def observe_gauntlet_screen(
             )
         if lay == "challenge":
             snap = extract_attack_snapshot(layout_result)
-            ready = ("开始" in merged or "PLAY" in merged) and "为该赛道选择车辆" not in merged and "选择车辆" not in merged
+            ready = _lineup_ready(reliable)
             return GauntletObservation(
                 screen=GauntletScreenState.ATTACK_SQUAD,
                 reason=f"mea_layout_challenge:{layout_result['status']}",
@@ -797,9 +786,10 @@ def observe_gauntlet_screen(
         )
 
     # 6b. BO5 single-race result screen ("比赛#3 获胜" + "下一场比赛" / "返回大厅")
-    race_idx, race_won, race_kind = _parse_bo5_race_banner(ocr_words or ())
+    size = (frame.shape[1], frame.shape[0]) if frame is not None else image_size
+    race_idx, race_won, race_kind = read_banner(ocr_words or (), size)
     if (
-        _BO5_BANNER.search(merged)
+        race_idx is not None or BANNER_HINT.search(merged)
         or "下一场比赛" in merged
         or "NEXT RACE" in merged
         or ("返回大厅" in merged and ("获胜" in merged or "失利" in merged))
@@ -902,7 +892,7 @@ def observe_gauntlet_screen(
     if ("挑战" in merged or "CHALLENGE" in merged) and (
         "自动选车" in merged or "AUTO SELECT" in merged or "为该赛道选择车辆" in merged
     ):
-        ready = ("开始" in merged or "PLAY" in merged) and "为该赛道选择车辆" not in merged and "选择车辆" not in merged
+        ready = _lineup_ready(reliable)
         return GauntletObservation(
             screen=GauntletScreenState.ATTACK_SQUAD,
             reason="ocr_attack_squad_fallback",
@@ -918,7 +908,7 @@ def observe_gauntlet_screen(
     if ("资格赛" in merged or "QUALIFICATION" in merged) and (
         "自动选车" in merged or "AUTO SELECT" in merged or "为该赛道选择车辆" in merged
     ):
-        ready = ("开始" in merged or "PLAY" in merged) and "为该赛道选择车辆" not in merged
+        ready = _lineup_ready(reliable)
         return GauntletObservation(
             screen=GauntletScreenState.QUALIFICATION_SETUP,
             reason="ocr_qualification_setup_fallback",
@@ -1158,7 +1148,7 @@ class GauntletDailyStateMachine:
                     reason="qualification_defense_cars_incomplete",
                     screen=obs.screen,
                 )
-            if not self.policy.allow_start_race:
+            if self.policy.allow_start_race is not True:
                 return GauntletStepDecision(
                     action=GauntletActionKind.STOP_DRY_RUN_READY,
                     reason="qualification_ready_start_blocked_by_policy",
@@ -1461,7 +1451,7 @@ class GauntletDailyStateMachine:
                     metadata={"attack_advice": attack_advice, "strategies": strategies},
                 )
 
-            if not self.policy.allow_start_race:
+            if self.policy.allow_start_race is not True:
                 return GauntletStepDecision(
                     action=GauntletActionKind.STOP_DRY_RUN_READY,
                     reason="attack_squad_ready_start_blocked_by_policy",

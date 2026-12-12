@@ -213,7 +213,7 @@ class GauntletEvidenceFusionTest(unittest.TestCase):
         self.assertEqual(obs_def_res.screen, GauntletScreenState.DEFENSE_RESULT_SUMMARY)
 
         # BO5 单局结算 (screenshot 03)
-        obs_bo5 = observe_gauntlet_screen([_word("比赛#3 获胜"), _word("返回大厅"), _word("下一场比赛")])
+        obs_bo5 = observe_gauntlet_screen([_word("比赛#3 获胜", (72, 61, 164, 31)), _word("返回大厅"), _word("下一场比赛")])
         self.assertEqual(obs_bo5.screen, GauntletScreenState.BO5_RACE_RESULT)
         self.assertEqual(obs_bo5.bo5_race_index, 3)
         self.assertTrue(obs_bo5.bo5_race_won)
@@ -298,7 +298,7 @@ class GauntletDailyStateMachineFlowsTest(unittest.TestCase):
                                 control_score_after_3_wins=True)
         )
         for race_no in (1, 2, 3):
-            obs = observe_gauntlet_screen([_word(f"比赛#{race_no} 获胜"), _word("下一场比赛")])
+            obs = observe_gauntlet_screen([_word(f"比赛#{race_no} 获胜", (72, 61, 164, 31)), _word("下一场比赛")])
             dec = fsm.decide(obs)
             self.assertEqual(dec.action, GauntletActionKind.ADVANCE_BO5_NEXT_RACE)
             self.assertEqual(dec.metadata["control_score_idle"], race_no >= 3)

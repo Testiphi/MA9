@@ -13,6 +13,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from gauntlet_replay import DailyReplay, Scene, lobby, word
+from ma9_agent.gauntlet_controls import race_button_lit
 from ma9_agent.gauntlet_daily_fsm import (
     GauntletActionKind as Action, GauntletDailyMode, GauntletDailyPolicy,
     GauntletDailyStateMachine, GauntletObservation, GauntletScreenState as Screen,
@@ -29,11 +30,21 @@ BUTTON = (1030, 636, 172, 40)
 PAIR = ("沙漠高速", "桥间争霸")
 
 
+def paint_start(frame):
+    frame[606:704, 973:1258] = (0, 130, 251)
+
+
+def paint_continue(frame):
+    frame[606:704, 973:1258] = (19, 252, 196)
+
+
 def ready(title="挑战", *, button="开始", box=BUTTON, confidence=.99, extra=(), **kwargs):
+    kwargs.setdefault("paint", paint_start)
     return Scene([word(title), word("自动选车"), word(button, box, confidence), *extra], **kwargs)
 
 
 def result(n, outcome="获胜", *, button="下一场比赛", box=BUTTON, extra=(), **kwargs):
+    kwargs.setdefault("paint", paint_continue)
     return Scene([word(f"比赛#{n} {outcome}"), word(button, box), *extra], **kwargs)
 
 
@@ -95,6 +106,61 @@ class BO5ReceiptTest(unittest.TestCase):
                 self.assertEqual(report.status, "stop_safety_blocked")
                 self.assertEqual((ui.captures, ui.clicks), (1, []))
 
+    def test_receipt_pairs_by_geometry_instead_of_ocr_stream_order(self):
+        # An unrelated clock/map may occur between title and outcome in the OCR array.
+        for idx, label, expected in ((1, "已完成", "qualification"), (2, "获胜", "attack")):
+            rows = [word("下一场比赛", (1278, 978, 179, 45)), word(label, (205, 86, 87, 44)),
+                    word("赛道名称", (305, 126, 109, 34)), word(f"比赛#{idx}", (84, 86, 141, 40))]
+            for sample in (rows, rows[::-1]):
+                obs = observe_gauntlet_screen(sample, image_size=(1567, 1080))
+                self.assertEqual((obs.bo5_race_kind, obs.bo5_race_index), (expected, idx))
+        rows = [word("RACE #3", (71, 60, 135, 32)), word("WON", (214, 63, 73, 27)), word("NEXT RACE", BUTTON)]
+        self.assertEqual(observe_gauntlet_screen(rows).bo5_race_index, 3)
+
+    def test_receipt_never_joins_irrelevant_outcomes_or_ambiguous_headers(self):
+        start = word("比赛#2", (61, 62, 122, 28))
+        victory = word("获胜", (184, 61, 53, 29))
+        for labels in ([start, word("获胜", (184, 101, 50, 29))],
+                       [start, word("获胜", (530, 62, 120, 28))],
+                       [start, dict(victory, confidence=.55)],
+                       [start, victory, dict(victory, text="失败")],
+                       [start, victory, dict(start, text="比赛#1", confidence=.32)],
+                       [word("比赛#2 已完成", (530, 236, 122, 26))]):
+            obs = observe_gauntlet_screen([*labels, word("下一场比赛", BUTTON)])
+            self.assertIsNone(obs.bo5_race_index)
+            self.assertTrue(GauntletDailyStateMachine(ACTIVE).decide(obs).terminal)
+
+    def test_reference_button_pixels_at_historical_ocr_centers(self):
+        # These points are measurements on the stored images, never input targets.
+        base = Path(__file__).resolve().parents[2] / "captures"
+        tablet = base / "reference_tablet/duel"
+        samples = [
+            (tablet, "01_*.jpg", (1367, 999), False, True),
+            (tablet, "02_*.jpg", (1368, 1000), False, True),
+            (tablet, "03_*.jpg", (1367, 1000), False, True),
+            (tablet, "04_*.jpg", (1367, 1000), False, True),
+            (tablet, "10_*.jpg", (1362, 992), True, False),
+            (tablet, "12_*.jpg", (1297, 1024), False, True),
+            (base, "*对决*第1赛道展开_已选车_可开始.png", (1118, 665), True, True),
+            (base, "*对决*第1赛道展开_未选车.png", (1116, 661), True, False),
+        ]
+        for folder, pattern, point, start, lit in samples:
+            with self.subTest(pattern=pattern):
+                path, = folder.glob(pattern)
+                frame = cv2.imdecode(np.frombuffer(path.read_bytes(), np.uint8), 1)
+                self.assertIs(race_button_lit(frame, point, start=start), lit)
+
+    def test_disabled_label_or_extra_cost_rejects_both_frames(self):
+        self.assertFalse(observe_gauntlet_screen(ready("资格赛", extra=[word("选择车辆")]).rows).ready_to_start)
+        for active, veto in [(ready(), ready(paint=None)), (result(2), result(2, paint=None)),
+                             (result(2), result(2, paint=paint_start)),
+                             (ready(), ready(extra=[word("1", (1197, 645, 12, 21))]))]:
+            for sequence in ([veto], [active, veto]):
+                ui = DailyReplay(sequence)
+                report = ui.run(policy=ACTIVE, race_runner_hook=lambda *_: True)
+                self.assertEqual(report.status, "stop_safety_blocked", report.to_dict())
+                self.assertEqual((ui.captures, ui.clicks), (len(sequence), []))
+
     def test_changed_second_frame_blocks_every_input(self):
         pairs = [(ready(), other) for other in (
             ready("资格赛"), ready(confidence=.7), ready(blue=32918),
@@ -142,7 +208,7 @@ class BO5ReceiptTest(unittest.TestCase):
                 assert_saved(self, folder, ui, report.guard)
 
     def test_stop_at_every_boundary_without_late_input_or_capture(self):
-        scenes = [result(4), result(4)] + [Scene([word("挑战失利"), word("继续", BUTTON)])] * 2 + [lobby()]
+        scenes = [result(4), result(4)] + [Scene([word("挑战失利"), word("继续", BUTTON)], paint=paint_continue)] * 2 + [lobby()]
 
         def race(ctx, _doc, **_opts):
             ctx.event("runner")
