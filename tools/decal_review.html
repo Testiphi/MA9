@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'">
+<title>MA9 · 车贴自选预演</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:1240px;padding:16px;background:#eef3f8;color:#17334e;font:14px/1.5 "Microsoft YaHei",sans-serif}
+header,nav,.line{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+header{background:#10283e;color:white;padding:15px;border-radius:14px}h1,h2,p{margin:0}h1{font-size:20px}h2{font-size:16px}
+header b{color:#86f1d1;letter-spacing:2px}header button{margin-left:auto;background:#86f1d1}
+button,input,select{font:inherit;color:#17334e;border:1px solid #c4d4e2;background:white;border-radius:9px;padding:7px;min-width:0}
+button{cursor:pointer}button:enabled:hover{border-color:#098264}button:disabled{opacity:.6;cursor:default}
+main{display:grid;grid-template-columns:1fr 310px;gap:14px;margin-top:12px}
+aside,section{background:white;border-radius:14px;padding:14px;min-width:0}
+nav{margin-bottom:12px}input[type=search]{flex:1;min-width:145px}
+#cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(132px,100%),1fr));gap:8px}
+.card{display:flex;flex-direction:column;text-align:left;align-items:stretch;gap:4px;position:relative;background:#f4f8fc}
+img{width:100%;max-width:145px;margin:auto;border-radius:6px;background:#0d1b31}
+.card[aria-pressed=true]{background:#dbfaef;border-color:#00816c;box-shadow:inset 0 0 0 1px #00816c}
+.card strong{position:absolute;right:4px;top:5px;color:white;background:#007560;border-radius:6px;padding:1px 7px}
+small{color:#526b81}.line{padding:10px 0;border-bottom:1px solid #e1e8ee;flex-wrap:nowrap}.line b{flex:1}
+#result{padding:12px;background:#e4f8f2;border-radius:9px;margin:14px 0;color:#075649;font-weight:bold}
+@media(max-width:860px){main{display:flex;flex-direction:column}aside{order:-1}body{padding:7px}}
+</style>
+<header><b>MA9</b><h1>车贴自选</h1><span>系列赛 · 离线预演</span><button id="save">导出偏好草稿 ↓</button></header>
+<main><section><nav><input id="q" type="search" placeholder="搜车型、昵称或别名">
+<select id="kind" aria-label="车贴类型"><option value="">全部类型</option><option>车贴</option><option>动画车贴</option><option>炫动车贴</option></select>
+<label><input type="checkbox" id="hide">隐藏交易标记</label></nav><div id="cards"></div></section>
+<aside><h2>想要的车贴</h2><small>按喜欢的顺序点图案，再点移除。</small><div id="list"></div><p id="result" role="status"></p>
+<p>只选指定图案。未命中、标记交易或无法核实时留给你决定。</p><hr>
+<small>本次 10 张卡来自实机预览，车型和类型已经人工标注。交易标记仅代表截图当时的状态。草稿未接入自动领取。</small>
+</aside></main>
+<script>
+const data=/*CARDS*/null;
+const el=id=>document.getElementById(id),order=[];
+function node(tag,t=""){const n=document.createElement(tag);n.textContent=t;return n}
+const norm=t=>t.normalize("NFD").toLowerCase().replace(/[^a-z0-9一-鿿]/g,"");
+function draw(){
+ el("cards").replaceChildren();el("list").replaceChildren();
+ for(const c of data){
+  if(el("hide").checked&&c.badge||el("kind").value&&el("kind").value!==c.kind||
+    ![c.title,...c.terms].some(s=>norm(s).includes(norm(el("q").value))))continue;
+  const i=order.indexOf(c),button=node("button"),img=node("img");img.src=c.image;img.alt=c.title;
+  button.className="card";button.disabled=c.badge;button.setAttribute("aria-pressed",i>=0);
+  button.append(img,node("b",c.terms[0]||c.title),node("small",c.badge?"交易标记 · 已跳过":c.kind));
+  if(i>=0)button.append(node("strong","#"+(i+1)));
+  button.onclick=()=>{if(i<0)order.push(c);else order.splice(i,1);draw()};
+  el("cards").append(button);
+ }
+ if(!el("cards").childElementCount)el("cards").append(node("p","本组没有匹配项"));
+ order.forEach((c,i)=>{
+  const row=node("div");row.className="line";row.append(node("span",i+1),node("b",c.title+" · "+c.kind));
+  for(const [label,j] of [["↑",i-1],["↓",i+1],["×",null]]){
+   const b=node("button",label);b.disabled=j!==null&&(j<0||j>=order.length);
+   b.onclick=()=>{order.splice(i,1);if(j!==null)order.splice(j,0,c);draw()};row.append(b)
+  }
+  el("list").append(row)
+ });
+ el("result").textContent=order.length?"首选 "+order[0].title+" · "+order[0].kind:"尚未指定，保留手动选择";
+ el("save").disabled=!order.length;
+}
+for(const id of ["hide","kind","q"])el(id).oninput=draw;
+el("save").onclick=()=>{
+ const draft={schema:"ma9-decal-preview-v1",automatic_claim:false,preferences:order.map(c=>({vehicle_id:c.id,title:c.title,kind:c.kind,reference:c.image}))};
+ const link=node("a");link.download="ma9-decal-preview.json";link.href=URL.createObjectURL(new Blob([JSON.stringify(draft)],{type:"application/json"}));link.click();setTimeout(()=>URL.revokeObjectURL(link.href),2000);
+};
+draw();
+</script></html>
