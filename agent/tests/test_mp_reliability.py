@@ -1,0 +1,521 @@
+"""MP lifecycle tests with no repository output or live network."""
+from __future__ import annotations
+
+import json
+import threading
+import time
+from unittest.mock import patch
+
+import numpy as np
+
+from test_mp_runtime import (IsolatedMPTest, ROOT, _FakeContext, _FakeController, _make_detail_frame,
+                             _make_list_frame)
+from test_td_race_adapter import FakeController
+from ma9_agent import mp_runtime as mp, mp_stats as ms
+from ma9_agent.common_popups import classify_common_popup, dismiss_common_popups, PopupActionKind
+from ma9_agent.models import League
+from ma9_agent.mp_control import cancellable_sleep
+from ma9_agent.race_controller import TDControlCommand
+from ma9_agent.runtime_config import RuntimeConfig
+from ma9_agent.td_race_adapter import MaaTDTouchActuator
+from ma9_agent.track_recognizer import TrackRecognizer
+
+BLANK = np.zeros((720, 1280, 3), np.uint8)
+INTRO = BLANK.copy()
+INTRO[18:43, 648:673] = (240, 128, 20)
+DETAIL = _make_detail_frame()
+LIST = _make_list_frame(League.BRONZE)
+HISTORICAL = ['动态奖励', 'DS E-Tense Performance', 'DS AUTOMOBILES', '「', '交易价格：', 'T80', '294', 'x2', 'MERCEDES-BENZ', 'CLK-GTR', 'C', '交易价格：', 'F40', 'x2', '图纸', 'MASERATI', 'MC12', 'C', '从这组奖励中选', '146+', '交易价格：', 'T40', '确认', 'x2$', '国纸', '一个', '31,465+', 'TOYOTA', 'GR SUPRA 2023', 'TOYOTA', 'x2', '纸', '9,215,968+', 'Peaga', 'Praga', 'BOHEMA', 'C', '交易价格：', 'T80', '我免费包！', 'x2', 'Acura', 'NSXG', 'ACURA', 'B', '円', '交']
+
+
+def words(*texts):
+    return [{"text": t} for t in texts]
+
+
+class Reliability(IsolatedMPTest):
+    @classmethod
+    def setUpClass(cls):
+        cls.cat = RuntimeConfig.load(ROOT).load_race_strategies("all_261")
+        cls.reader = TrackRecognizer(cls.cat, extra_tracks=mp.load_multiplayer_extra_tracks(
+            ROOT / "data/sources/multiplayer_tracks.json"))
+
+    def simulate(self, results, *, target=1, fail_click=False, stop_at=None, network=False, real_runner=False, **options):
+        state = {"screen": INTRO, "idx": 0}
+        def click(kind, x, y):
+            if (x, y) == (40, 30):
+                state["screen"] = INTRO
+            elif state["screen"] is INTRO:
+                state["screen"] = LIST
+            elif state["screen"] is LIST:
+                state["screen"] = DETAIL
+            elif state["screen"] is DETAIL:
+                if fail_click:
+                    raise AssertionError("failed job must never open matchmaking")
+                state["screen"] = BLANK
+
+        ctrl = _FakeController(on_action=click)
+        ctx = _FakeContext(ctrl)
+        self.ctrl = ctrl
+        self.ctx = ctx
+        def ocr(_, frame, roi):
+            if frame is INTRO:
+                if state["idx"] and results[state["idx"] - 1] == "late_reward":
+                    state["post_reads"] = state.get("post_reads", 0) + 1
+                    if state["post_reads"] > 2:
+                        return words("恭喜", "你获得了这些奖励", "卡牌")
+                return words("排行榜", "里程碑", "青铜") + [
+                    {"text": str(1010 + 10 * state["idx"]), "box": [90, 300, 60, 30]},
+                    {"text": "31,465+", "box": [700, 16, 85, 27]}]
+            if frame is LIST:
+                return [{"text": "3,229", "box": [430, 235, 80, 25]}]
+            if frame is DETAIL:
+                return [{"text": "4/4", "box": [510, 650, 60, 28]},
+                        {"text": "开始", "box": [1080, 640, 60, 30]},
+                        {"text": "3,229", "box": [950, 120, 80, 24]}]
+            if network:
+                return words("网络连接失败") + [dict(text="重试", box=[565, 540, 80, 40])]
+            return []
+
+        def race(*_):
+            outcome = results[state["idx"]]
+            state["idx"] += 1
+            state["screen"] = BLANK if outcome == "timeout" else INTRO
+            return dict(status={"max": "max_duration", "stop": "stopped"}.get(outcome, "finished_race"),
+                        race_started=outcome != "no_entry", accepted_progress=99,
+                        stop_reason="hud_absent_after_race" if outcome in ("unknown", "max") else "screen:result",
+                        fired_actions=1, control_events=[[123, 44, "N1", 50, "S", ""]])
+
+        def tap(ctx, x, y):
+            if fail_click and state["screen"] is DETAIL:
+                return False
+            return real(ctx, x, y)
+
+        def sleep(_):
+            if stop_at is not None and state["screen"] is stop_at:
+                ctx.tasker.stopping = True
+        real = mp._tap
+        rec = self.reader.recognize_from_lines(["沙漠高速", "长路漫漫"])
+        with patch.object(mp, "_tap", tap), patch.object(mp, "recognize_mp_track_before_race", return_value=rec):
+            out = mp.run_mp_repeatable_loop(ctx, ROOT, self.cat, **self.outputs, max_rounds=target,
+                        allow_start_race=True, emit_gui_log=False, capture_fn=lambda _: state["screen"],
+                        ocr_fn=ocr, race_runner_fn=None if real_runner else race, sleep=sleep, **options)
+        stats = out["stats"]
+        self.assertEqual(out["completed_rounds"], stats["matches_completed"])
+        self.assertLessEqual(stats["start_operations"], target)
+        if not real_runner:
+            self.assertNotEqual(out["status"], "runtime_error", out)
+        self.assertEqual(out["status"] == "completed", out["completed_rounds"] == target)
+        return out
+
+    def test_single_and_final_settlement_timeout(self):
+        for n in (1, 2):
+            out = self.simulate(["ok"] * (n - 1) + ["timeout"], target=n)
+            self.assertEqual(out["status"], "settlement_timeout")
+            self.assertEqual(out["completed_rounds"], n - 1)
+            self.assertEqual(out["stats"]["matches_started"], n)
+            self.assertIsNone(out["stats"]["blue_tokens_spent"])
+
+    def test_duration_entry_and_result_are_independent(self):
+        for kind, status, started in [("max", "race_max_duration", 1), ("no_entry", "entry_unconfirmed", 0),
+                                      ("unknown", "result_unknown", 1)]:
+            out = self.simulate([kind], target=3)
+            self.assertEqual(out["status"], status)
+            self.assertEqual(out["stats"]["matches_started"], started)
+            self.assertEqual(out["stats"]["results_unknown"], 1)
+            self.assertEqual(out["attempts"], 1)
+
+    def test_failed_click(self):
+        out = self.simulate([], fail_click=True)
+        self.assertEqual(out["status"], "start_click_failed")
+        self.assertEqual(out["stats"]["matches_started"], 0)
+
+    def test_target_reached_and_bronze_not_overridden(self):
+        out = self.simulate(["ok"], target=2, stop_rule="target_rating", stop_target_rating=1020)
+        self.assertEqual(out["status"], "stopped_target_reached")
+        self.assertEqual(out["completed_rounds"], 1)
+        self.assertEqual(out["stats"]["league_latest"], "青铜")
+        self.assertEqual(out["stats"]["strategies_executed"], 1)
+        self.assertFalse(out["diagnostics"])
+        self.assertTrue(self.outputs["race_tape_path"].exists())
+
+    def test_loading_and_race_stop(self):
+        for out in [self.simulate([], stop_at=BLANK), self.simulate(["stop"])]:
+            self.assertEqual(out["status"], "stopped")
+            self.assertEqual(out["completed_rounds"], 0)
+
+    def test_recovery_budget_and_guard(self):
+        real = mp.select_mp_car_smart
+        calls = 0
+        def alternate(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls % 2:
+                return {"status": "not_on_car_list"}
+            return real(*args, **kwargs)
+        with patch.object(mp, "select_mp_car_smart", side_effect=alternate):
+            out = self.simulate(["ok", "ok"], target=2, max_consecutive_errors=1)
+            self.assertEqual(out["status"], "completed")
+            self.assertEqual(out["stats"]["restarts"], 2)
+            self.assertEqual(out["stats"]["matches_failed"], 0)
+            self.assertEqual(out["stats"]["selection_failures"], 2)
+        with patch.object(mp, "select_mp_car_smart", return_value={"status": "not_on_car_list"}):
+            with patch.object(mp, "_attempt_self_heal_to_mp", return_value=False):
+                self.assertEqual(self.simulate([])["status"], "recovery_failed")
+        calls = 0
+        with patch.object(mp, "select_mp_car_smart", side_effect=alternate):
+            out = self.simulate(["ok"] * 4, target=4, max_consecutive_errors=1)
+            self.assertEqual(out["status"], "attempts_exhausted")
+            self.assertLess(out["completed_rounds"], 4)
+
+    def test_failed_stats_and_tape_writes_are_independent(self):
+        with patch.object(ms.MPSessionStats, "save", side_effect=OSError):
+            out = self.simulate(["ok"])
+        self.assertEqual(out["diagnostics"][0]["operation"], "stats")
+        self.assertTrue(self.outputs["race_tape_path"].exists())
+        with patch.object(mp, "append_race_tape", side_effect=OSError):
+            out = self.simulate(["ok"])
+        self.assertEqual(len(out["diagnostics"]), 2)
+        self.assertTrue(self.outputs["stats_path"].exists())
+
+
+    def test_currency_missing_noise_jump_and_reward_then_decrease(self):
+        stats = ms.MPSessionStats()
+        self.assertIsNone(stats.blue_tokens_spent)
+        self.assertIn("未知", stats.format_summary_line())
+        for readings in ([165], [165, 31465, 164], [None, None]):
+            stats.observe_currencies(readings=readings)
+            self.assertIsNone(stats.blue_tokens_latest)
+        for text in ["$31,465+", "x2$", "円", "165+ 8"]:
+            self.assertIsNone(ms.parse_top_bar_currencies([dict(text=text, box=[700, 15, 88, 27])],
+                                                          frame=INTRO)["blue_tokens"])
+        stats = ms.MPSessionStats()
+        for samples in ([165, 31465, 31465], [31493, 31493], [31480, 31480]):
+            stats.observe_currencies(readings=samples)
+        self.assertEqual(stats.blue_tokens_start, 31465)
+        self.assertEqual(stats.blue_tokens_spent, 13)
+        self.assertEqual(stats.blue_tokens_gained, 28)
+        self.assertEqual(stats.to_dict()["blue_tokens_net"], 15)
+        stats.observe_currencies(readings=[165, 165])
+        self.assertIsNone(stats.blue_tokens_spent)
+        self.assertEqual(stats.to_dict()["observed_decreases"], 13)
+
+    def test_historical_reward_and_spend_overlay(self):
+        reward = words(*HISTORICAL)
+        det = classify_common_popup(reward, frame=BLANK, allow_settlement=True)
+        self.assertEqual(det.action, PopupActionKind.CHECK_AND_CONFIRM)
+        split = words("动态", "奖励", "从这组奖励中选", "一个", "蓝币", "确认")
+        self.assertEqual(classify_common_popup(split, allow_settlement=True).action,
+                         PopupActionKind.CHECK_AND_CONFIRM)
+        for purchase in ("确认购买", "消耗蓝币", "点券", "补充门票", "补充油量", "¥6.00", "支付"):
+            self.assertEqual(classify_common_popup(split + words(purchase), allow_settlement=True).action,
+                             PopupActionKind.ABORT_SAFE)
+
+    def test_reward_recheck_and_cancel(self):
+        choice = words(*HISTORICAL) + [{"text": "确认", "box": [600, 590, 80, 36]}]
+        lit = BLANK.copy()
+        lit[575:640, 520:760] = (25, 245, 192)
+        for mode in ("dark", "changed", "buy", "stop", "lit", "failed"):
+            ctrl = _FakeController()
+            ctx = _FakeContext(ctrl)
+            def sleep(_):
+                if mode == "stop":
+                    ctx.tasker.stopping = True
+            def ocr(*_):
+                if ctrl.actions:
+                    if mode == "changed":
+                        return []
+                    if mode == "buy":
+                        return choice + words("购买")
+                return choice
+            if mode == "failed":
+                ctrl.post_click = lambda *_: None
+            out = dismiss_common_popups(ctx, max_rounds=1, allow_settlement=True,
+                capture_fn=lambda _: lit if mode != "dark" else BLANK, ocr_fn=ocr, sleep=sleep)
+            self.assertEqual(len(ctrl.actions), {"lit": 2, "failed": 0}.get(mode, 1), mode)
+            self.assertEqual(out.handled_count, int(mode == "lit"))
+
+    def test_cancel_input_sequences(self):
+        for drift, nitro, expected in [("double_tap_360", "tap_1", ["click"]),
+                                       ("tap_cut", "tap_1", ["touch_down", "touch_up"]),
+                                       ("hold", "double_tap", ["touch_down", "click", "touch_up"])]:
+            ctrl = FakeController()
+            ctx = _FakeContext(ctrl)
+            def stop(_):
+                ctx.tasker.stopping = True
+            actuator = MaaTDTouchActuator(ctrl, context=ctx, sleep=stop)
+            actuator.apply(TDControlCommand(drift_cmd=drift, nitro_cmd=nitro, route_cmd="swipe_left"))
+            actuator.release_all()
+            self.assertFalse(mp.no_inertia_swipe(ctx, 1, 2, 3, 4))
+            self.assertFalse(mp._tap(ctx, 1, 2))
+            self.assertEqual([e[0] for e in ctrl.events], expected)
+
+    def test_cancel_real_wait(self):
+        ctx = _FakeContext(_FakeController())
+        trigger = threading.Timer(.04, setattr, args=(ctx.tasker, "stopping", True))
+        trigger.start()
+        t0 = time.monotonic()
+        cancellable_sleep(ctx, time.sleep)(2)
+        trigger.join()
+        self.assertLess(time.monotonic() - t0, 1)
+
+    def test_banner_aliases_status_and_ambiguity(self):
+        for city, title, canonical in [
+            ("大桥海湾", "拥堵隧道", "TUNNEL JAM"), ("沙漠高速", "长路漫漫", "LONG RUN"),
+            ("沙漠高速", "弯道争霸", "THE CURVE"), ("海港博物馆", "港湾疾驰", "SAN DIEGO HARBOR RUN")]:
+            rec = self.reader.recognize_from_lines([city, title, "1圈"])
+            self.assertEqual((rec.city, rec.track), (city, canonical))
+            self.assertEqual(mp.strategy_decision(self.cat, rec, True, ("verified_live",))[1], "status_excluded")
+        for city, title in [("冰火岛", "溜冰圆舞曲"), ("明珠港口", "沿海巡游"),
+                            ("大桥海湾", "霓虹街道"), ("花都疾驰", "都市艺术"),
+                            ("大桥海湾", "长路漫漫"), ("沙漠高速", "长路漫步")]:
+            rec = self.reader.recognize_from_lines([city, title])
+            self.assertIsNone(mp.strategy_decision(self.cat, rec, True, ("scouted", "verified_live"))[0])
+        self.assertFalse(TrackRecognizer(extra_tracks=[("冰火岛", "重名赛道"), ("明珠港口", "重名赛道")])
+                         .recognize_from_lines(["重名赛道"]).matched)
+
+    def test_no_upload_on_lookalike_host(self):
+        for url in ("http://localhost.invalid", "http://127.0.0.1.invalid", "https://a:b@example.com",
+                    "http://localhost@other", "https://", "https://host:bad", "http://["):
+            self.assertEqual(ms.upload_race_tape(url, [])["reason"], "insecure_endpoint_rejected")
+
+    def test_partial_line_rotation(self):
+        path = self.outputs["race_tape_path"]
+        path.write_bytes(b'{"torn":')
+        ms.append_event(path, {"ok": True})
+        self.assertTrue(json.loads(path.read_bytes())["ok"])
+        self.assertEqual(path.with_suffix(".1.jsonl").read_bytes(), b'{"torn":')
+
+    def test_network_limits_and_stopping_during_recovery(self):
+        for limit in (0, 1, 3):
+            out = self.simulate(["timeout"], network=True, max_consecutive_errors=limit)
+            self.assertEqual(out["status"], "network_retry_exhausted")
+            self.assertEqual(out["stats"]["restarts"], limit)
+            self.assertEqual(self.ctrl.actions.count(("click", 605, 560)), limit)
+        ctrl = _FakeController()
+        ctx = _FakeContext(ctrl)
+        ctx.tasker.stopping = True
+        self.assertFalse(mp._attempt_self_heal_to_mp(ctx))
+        self.assertFalse(ctrl.actions)
+
+    def test_three_card_hub_and_unknown_rank_are_safe(self):
+        ctrl = _FakeController()
+        ctx = _FakeContext(ctrl)
+        hub = [dict(text=t, box=[120 + i*360, 410, 135, 35])
+               for i, t in enumerate(("经典系列赛", "试驾挑战", "对决"))]
+        def ocr(*_):
+            return words("排行榜", "里程碑") if ctrl.actions else hub
+        out = mp.run_mp_repeatable_loop(ctx, ROOT, self.cat, **self.outputs, emit_gui_log=False,
+                        capture_fn=lambda _: BLANK, ocr_fn=ocr, sleep=lambda _: None)
+        self.assertEqual(out["status"], "league_unknown")
+        self.assertEqual(len(ctrl.actions), 1)
+
+    def test_stop_during_drag_releases_only(self):
+        ctrl = FakeController()
+        ctx = _FakeContext(ctrl)
+        def move(*args, **kwargs):
+            raise AssertionError("unexpected move")
+        ctrl.post_touch_move = move
+        def stop(_):
+            ctx.tasker.stopping = True
+        self.assertFalse(mp.no_inertia_swipe(ctx, 100, 400, 950, 400, sleep=stop))
+        self.assertEqual([e[0] for e in ctrl.events], ["touch_down", "touch_up"])
+
+    def test_guard_during_recovery(self):
+        ctrl = _FakeController()
+        ctx = _FakeContext(ctrl)
+        for message in ("其他设备登录", "确认购买", "补充油量"):
+            evidence = {}
+            ok = mp._attempt_self_heal_to_mp(ctx, evidence=evidence, capture_fn=lambda _: BLANK,
+                    ocr_fn=lambda *_: words(message, "取消", "确认"), sleep=lambda _: None)
+            self.assertFalse(ok)
+            self.assertIn("recovery_guard", evidence)
+            self.assertFalse(ctrl.actions)
+
+    def test_report_is_atomic_and_upload_is_opt_in(self):
+        out = self.simulate(["ok"])
+        session = self.outputs["stats_path"].parent / "sessions" / out["stats"]["session_id"]
+        for name in ("summary.json", "rounds.jsonl", "events.jsonl", "race_tapes.jsonl"):
+            self.assertTrue((session / name).is_file())
+        self.assertEqual(json.loads((session / "summary.json").read_bytes())["status"], "completed")
+        packet = json.loads((session / "race_tapes.jsonl").read_bytes())
+        self.assertEqual(packet["result"]["cycle"], "completed")
+        self.assertNotIn("raw_ocr", packet["track"])
+        self.assertNotIn("name", packet["car"])
+        self.assertNotIn("upload", out["rounds"][0])
+
+    def test_queued_upload_and_failure_log(self):
+        gate = threading.Event()
+        path = self.outputs["stats_path"].with_suffix(".jsonl")
+        class Tape:
+            def resolved_tape_id(self):
+                return "test"
+        def wait(*args):
+            gate.wait(2)
+            return dict(uploaded=False, reason="test")
+        with patch.object(ms, "upload_race_tape", side_effect=wait):
+            t0 = time.monotonic()
+            try:
+                self.assertEqual(ms.enqueue_upload("https://example.invalid/?secret", Tape(), path), "queued")
+                self.assertLess(time.monotonic() - t0, 1)
+            finally:
+                gate.set()
+                ms._uploads.join()
+        self.assertNotIn("secret", path.read_text())
+        self.assertFalse(json.loads(path.read_bytes())["uploaded"])
+
+    def test_detail_pulse_recheck_and_no_retry_on_guard(self):
+        detail = mp._verify_detail
+        for reason, expected in (("unsafe_detail", "completed"), ("rating_changed", "rating_changed")):
+            seen = []
+            def probe(*args):
+                issue, evidence = detail(*args)
+                seen.append(evidence)
+                if len(seen) == 1:
+                    evidence["play_button_lit"] = False
+                    return reason, evidence
+                return issue, evidence
+            with patch.object(mp, "_verify_detail", side_effect=probe):
+                result = self.simulate(["ok"])
+            self.assertEqual(result["status"], expected)
+            self.assertEqual(len(seen), 3 if expected == "completed" else 1)
+
+    def test_cancel_during_navigation_ocr(self):
+        ctrl = _FakeController()
+        ctx = _FakeContext(ctrl)
+        def stop(*args):
+            ctx.tasker.stopping = True
+            return [{"text": "多人游戏", "box": [700, 630, 100, 55]}]
+        out = mp.run_mp_repeatable_loop(ctx, ROOT, self.cat, **self.outputs, emit_gui_log=False,
+                        capture_fn=lambda _: BLANK, ocr_fn=stop, sleep=lambda _: None)
+        self.assertEqual(out["status"], "stopped")
+        self.assertFalse(ctrl.actions)
+
+    def test_no_implicit_bronze_after_failed_entry(self):
+        with patch.object(mp, "_enter_car_list_from_intro", return_value=(False, BLANK)), \
+             patch.object(mp, "select_mp_car_smart") as select:
+            out = self.simulate([], max_consecutive_errors=0)
+        self.assertEqual(out["status"], "attempts_exhausted")
+        self.assertEqual(out["rounds"][0]["status"], "car_list_entry_failed")
+        select.assert_not_called()
+
+    def test_hub_countdown_is_not_a_close_button(self):
+        frame = BLANK.copy()
+        frame[75:106, 805:840] = (90, 40, 230)
+        self.assertIsNone(classify_common_popup(words("多人", "经典系列赛", "试驾挑战", "周末对决"),
+                                                frame=frame, allow_settlement=True))
+
+    def test_race_nodes_in_package_and_fresh_contact(self):
+        from ma9_agent.td_race_adapter import _SCREEN_RECOGNITION_ORDER
+        src = (ROOT / "tools/build_baseline_package.py").read_text("utf8")
+        self.assertIn('"race_screens.json"', src.split("VERBATIM_PIPELINES = (")[1].split(")")[0])
+        declared = json.loads((ROOT / "assets/resource/pipeline/race_screens.json").read_bytes())
+        self.assertFalse({key for key, _ in _SCREEN_RECOGNITION_ORDER} - declared.keys())
+        stale, current = FakeController(), FakeController()
+        context = _FakeContext(stale)
+        actuator = MaaTDTouchActuator(stale, context=context)
+        context.tasker.controller = current
+        actuator.apply(TDControlCommand(nitro_cmd="tap_1"))
+        self.assertFalse(stale.events)
+        self.assertEqual(current.events[0][0], "click")
+
+    def test_real_runner_error_after_enter_counts_participation(self):
+        def fail_after_hud(*args, **kwargs):
+            kwargs["on_enter"]()
+            raise OSError("private details must stay out of summary")
+        with patch.object(mp, "run_td_strategy_race", side_effect=fail_after_hud), \
+             patch.object(mp, "TDHudReader"), patch.object(mp, "resolve_progress_template_path"):
+            out = self.simulate([], real_runner=True)
+        self.assertEqual(out["status"], "runtime_error")
+        self.assertEqual(out["stats"]["matches_started"], 1)
+        self.assertEqual(out["stats"]["results_unknown"], 1)
+        self.assertNotIn("private details", json.dumps(out))
+
+    def test_own_result_not_winner_banner(self):
+        result = ms.parse_settlement_rewards([
+            dict(text="第1 获胜者！", box=[321, 35, 216, 143]),
+            dict(text="01:23.232", box=[800, 63, 129, 28]),
+            dict(text="第3", box=[41, 607, 152, 83]),
+            dict(text="01:24.732", box=[282, 643, 159, 33]),
+        ])
+        self.assertEqual(result["finish_rank"], 3)
+        self.assertEqual(result["race_time"], "01:24.732")
+
+    def test_model_line_and_rating_both_required_when_brand_fragmented(self):
+        selection = dict(card=dict(vehicle_title="M IBORGHINI INVENCIBLE", rating=3270),
+                         detail=dict(touchdrive_on=True, fuel_cur=5, fuel_max=5))
+        ocr = [dict(text=t, box=b) for t, b in [
+            ("INVENCIBLE", [173, 133, 151, 28]), ("LAMBORGHINI", [173, 109, 148, 23]),
+            ("3,270/3,662", [855, 121, 162, 35]), ("5/5", [510, 650, 60, 28]),
+            ("开始", [1080, 640, 60, 30])]]
+        self.assertIsNone(mp._verify_detail(DETAIL, ocr, selection)[0])
+        selection["card"]["rating"] = 3400
+        self.assertEqual(mp._verify_detail(DETAIL, ocr, selection)[0], "rating_changed")
+        selection["card"]["rating"] = 3270
+        ocr[0]["text"] = "SC63"
+        self.assertEqual(mp._verify_detail(DETAIL, ocr, selection)[0], "vehicle_changed")
+
+    def test_detail_stars_known_captures(self):
+        import cv2
+        for name, expected, reason in (("Nissan Z GT4", (2, 5), "below_star_floor"),
+                                      ("Ferrari Monza SP1", (3, 4), None),
+                                      ("Ferrari J50", (4, 4), None)):
+            path = next((ROOT / "captures").glob(f"*车辆详情_{name}_可开始_TouchDrive开.png"), None)
+            if not path:
+                self.skipTest("local calibration captures unavailable")
+            frame = cv2.imdecode(np.fromfile(path, np.uint8), 1)
+            result = mp.detail_star_check(frame, {})
+            self.assertEqual((result["lit"], result["total"]), expected)
+            self.assertEqual(result["reason"], reason)
+
+    def test_weak_recommended_car_is_skipped_before_strong_fallback(self):
+        weak = DETAIL.copy()
+        for x in (228, 252, 275):
+            weak[92:101, x-4:x+5] = (120, 120, 120)
+        frames = {"screen": LIST}
+        def click(_, x, y):
+            frames["screen"] = {(100, 250): weak, (40, 30): LIST, (550, 250): DETAIL}[(x, y)]
+        ctrl = _FakeController(on_action=click)
+        ctx = _FakeContext(ctrl)
+        cards = [mp.MPCardVisual(0, (x, 195, 450, 227), True, "HAS_OIL", 1000, True,
+                                 False, 6, 6, 4200, (x, 250), priority_index=prio)
+                 for x, prio in ((550, None), (100, 0))]
+        with patch.object(mp, "scan_mp_viewport", return_value={"cards": cards, "dividers": []}):
+            sel = mp.select_mp_car_smart(ctx, League.BRONZE, capture_fn=lambda _: frames["screen"],
+                                        ocr_fn=lambda *_: words("开始"), sleep=lambda _: None)
+        self.assertEqual(sel["status"], "selected_ready")
+        self.assertEqual(sel["attempts"][0]["strength"]["reason"], "below_star_floor")
+        self.assertIsNone(sel["card"]["priority_index"])
+        self.assertEqual(ctrl.actions, [("click", 100, 250), ("click", 40, 30), ("click", 550, 250)])
+
+    def test_star_floor_and_unreadable_detail(self):
+        self.assertEqual(mp.detail_star_check(BLANK, {})["reason"], "stars_unverified")
+        frame = DETAIL.copy()
+        frame[92:101, 295:304] = (120, 120, 120)
+        self.assertIsNone(mp.detail_star_check(frame, {})["reason"])
+        self.assertEqual(mp.detail_star_check(frame, {"max_missing_stars": 0})["reason"], "below_star_floor")
+        frame[92:101, 271:280] = (120, 120, 120)
+        self.assertEqual(mp.detail_star_check(frame, {})["reason"], "below_star_floor")
+        frame[92:101, 201:210] = 0
+        self.assertEqual(mp.detail_star_check(frame, {})["reason"], "stars_unverified")
+
+    def test_changed_star_count_on_final_frame_blocks_start(self):
+        real = mp.detail_star_check
+        def check(frame, config):
+            result = real(frame, config)
+            if check.calls == 2:
+                result["lit"] -= 1
+            check.calls += 1
+            return result
+        check.calls = 0
+        with patch.object(mp, "detail_star_check", side_effect=check):
+            out = self.simulate([])
+        self.assertEqual(out["status"], "stars_changed")
+        self.assertEqual(out["stats"]["start_operations"], 0)
+
+    def test_late_reward_after_apparent_final_lobby_is_not_a_cycle(self):
+        out = self.simulate(["late_reward"])
+        self.assertEqual(out["status"], "settlement_timeout")
+        self.assertEqual(out["stats"]["matches_finished"], 1)
+        self.assertEqual(out["stats"]["results_confirmed"], 1)
+        self.assertFalse(out["rounds"][0]["returned"])
+        self.assertEqual(out["completed_rounds"], 0)

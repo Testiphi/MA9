@@ -1,4 +1,9 @@
 {
+    "MPReadFull": {"recognition": "OCR", "roi": [0, 0, 1280, 720], "action": "DoNothing"},
+    "MPReadDetail": {"recognition": "OCR", "roi": [450, 580, 810, 130], "action": "DoNothing"},
+    "MPReadCurrency": {"recognition": "OCR", "roi": [590, 0, 450, 65], "action": "DoNothing"},
+    "MPReadList": {"recognition": "OCR", "roi": [0, 190, 1280, 480], "action": "DoNothing"},
+    "MPReadBanner": {"recognition": "OCR", "roi": [115, 50, 540, 115], "action": "DoNothing"},
     "多人_通用循环入口": {
         "recognition": "DirectHit",
         "action": "Custom",

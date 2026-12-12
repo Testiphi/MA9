@@ -1,0 +1,60 @@
+"""Cancellation gates for MP controller operations and waits."""
+from __future__ import annotations
+
+import time
+from typing import Any, Callable
+
+
+def stopping(context: Any) -> bool:
+    return bool(getattr(getattr(context, "tasker", None), "stopping", False))
+
+
+def cancellable_sleep(context: Any, sleep: Callable[[float], None]) -> Callable[[float], None]:
+    if sleep is not time.sleep:
+        # Injected test clocks and already wrapped waits advance once per logical step.
+        return sleep
+
+    def wait(seconds: float) -> None:
+        deadline = time.monotonic() + seconds
+        while not stopping(context):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            sleep(min(0.05, remaining))
+
+    return wait
+
+
+def click(context: Any, x: int, y: int) -> bool:
+    controller = context.tasker.controller
+    if stopping(context):
+        return False
+    job = controller.post_click(int(x), int(y))
+    if job is None:
+        return False
+    result = job.wait() if hasattr(job, "wait") else job
+    return bool(getattr(result, "succeeded", False))
+
+
+def touch_swipe(context, start, end, duration_ms, *, contact=0, end_hold_ms=0, sleep=time.sleep):
+    """Cancellable alternative to a blocking remote Swipe. Always release a held contact."""
+    ctrl = context.tasker.controller
+    wait = cancellable_sleep(context, sleep)
+    if stopping(context):
+        return False
+    job = ctrl.post_touch_down(*start, contact=contact)
+    try:
+        if not job.wait().succeeded:
+            return False
+        steps = max(2, int(duration_ms / 16))
+        t0 = time.monotonic()
+        for step in range(1, steps + 1):
+            fraction = step / steps
+            wait(max(0, t0 + duration_ms * fraction / 1000 - time.monotonic()))
+            point = tuple(round(a + (b - a) * fraction) for a, b in zip(start, end))
+            if stopping(context) or not ctrl.post_touch_move(*point, contact=contact).wait().succeeded:
+                return False
+        wait(end_hold_ms / 1000)
+    finally:
+        released = ctrl.post_touch_up(contact=contact).wait().succeeded
+    return released and not stopping(context)

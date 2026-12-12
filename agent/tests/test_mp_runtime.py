@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 import sys
 import unittest
+import tempfile
+from unittest.mock import patch
 
 import cv2
 import numpy as np
@@ -44,6 +46,8 @@ def _read_img(path: Path) -> np.ndarray:
 
 def _make_detail_frame(*, play_lit: bool = True, td_on: bool = True) -> np.ndarray:
     frame = np.full((720, 1280, 3), (40, 20, 15), dtype=np.uint8)
+    for x in (181, 205, 228, 252, 275):
+        frame[92:101, x-4:x+5] = (45, 200, 250)
     if play_lit:
         x, y, w, h = MP_DETAIL_PLAY_BTN_ROI_720P
         frame[y : y + h, x : x + w] = (18, 250, 195)  # lime green BGR
@@ -105,7 +109,20 @@ class _FakeContext:
         self.tasker = type("Tasker", (), {"controller": controller})()
 
 
-class MPRuntimeTest(unittest.TestCase):
+class IsolatedMPTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name)
+        self.outputs = dict(stats_path=base / "stats.json", race_tape_path=base / "tapes.jsonl",
+                            unmatched_log_path=base / "unmatched.jsonl", upload_race_tape_enabled=False)
+        network = patch("urllib.request.OpenerDirector.open", side_effect=AssertionError("offline test"))
+        self.network = network.start()
+        self.addCleanup(network.stop)
+        self.addCleanup(self.network.assert_not_called)
+
+
+class MPRuntimeTest(IsolatedMPTest):
     def test_all_nine_leagues_text_and_rating_parsers(self) -> None:
         cases = (
             ("青铜联赛", League.BRONZE),
@@ -358,6 +375,7 @@ class MPRuntimeTest(unittest.TestCase):
             ctx,
             ROOT,
             cat_all,
+            **self.outputs,
             max_rounds=1,
             allow_start_race=False,
             capture_fn=fake_cap,
@@ -591,6 +609,7 @@ class MPRuntimeTest(unittest.TestCase):
             ctx,
             ROOT,
             cat_all,
+            **self.outputs,
             max_rounds=10,
             allow_start_race=True,
             stop_rule="target_rating",
@@ -683,7 +702,7 @@ class MPRuntimeTest(unittest.TestCase):
         self.assertEqual(decoded["tapes"][0]["id"], pkt["id"])
 
 
-class TestMPNavOwnedFilterAndStopGuards(unittest.TestCase):
+class TestMPNavOwnedFilterAndStopGuards(IsolatedMPTest):
     """Regression tests for owned-filter async reset, Car-List/Home entry, and instant stop."""
 
     def test_owned_filter_async_reset_to_bronze_never_clicks_stale_bronze_car(self) -> None:
@@ -839,6 +858,7 @@ class TestMPNavOwnedFilterAndStopGuards(unittest.TestCase):
             ctx,
             ROOT,
             catalog,
+            **self.outputs,
             max_rounds=1,
             allow_start_race=False,
             player_league_override=None,
@@ -918,6 +938,7 @@ class TestMPNavOwnedFilterAndStopGuards(unittest.TestCase):
             ctx,
             ROOT,
             catalog,
+            **self.outputs,
             max_rounds=1,
             allow_start_race=False,
             emit_gui_log=False,
@@ -962,12 +983,17 @@ class TestMPNavOwnedFilterAndStopGuards(unittest.TestCase):
         # 3. Stopping right as car selection finishes must NEVER click Start Race
         plat_list = _make_list_frame(League.PLATINUM, owned_on=True, with_card=True, has_oil=True)
         detail = _make_detail_frame(play_lit=True, td_on=True)
+        intro = np.zeros_like(detail)
         state = {"screen": "plat_list", "started_race": False}
 
         def on_action(kind, *args):
             if kind == "click":
                 x, y = args
-                if state["screen"] == "plat_list" and 410 <= x <= 864 and 195 <= y <= 422:
+                if state["screen"] == "plat_list" and (x, y) == (40, 30):
+                    state["screen"] = "intro"
+                elif state["screen"] == "intro" and (x, y) == MP_DETAIL_START_RACE_TAP_720P:
+                    state["screen"] = "plat_list"
+                elif state["screen"] == "plat_list" and 410 <= x <= 864 and 195 <= y <= 422:
                     state["screen"] = "detail"
                 elif state["screen"] == "detail" and (x, y) == MP_DETAIL_START_RACE_TAP_720P:
                     state["started_race"] = True
@@ -975,6 +1001,8 @@ class TestMPNavOwnedFilterAndStopGuards(unittest.TestCase):
         ctx_mid = _FakeContext(_FakeController(on_action=on_action))
 
         def ocr_fn(_c, img, _r):
+            if img is intro:
+                return [{"text": text} for text in ("排行榜", "里程碑", "白金")]
             if img is detail:
                 # User clicks Stop while verifying detail screen!
                 ctx_mid.tasker.stopping = True
@@ -988,15 +1016,17 @@ class TestMPNavOwnedFilterAndStopGuards(unittest.TestCase):
             ctx_mid,
             ROOT,
             catalog,
+            **self.outputs,
             max_rounds=5,
             allow_start_race=True,
             player_league_override=League.PLATINUM,
             emit_gui_log=False,
-            capture_fn=lambda _c: detail if state["screen"] == "detail" else plat_list,
+            capture_fn=lambda _c: {"intro": intro, "detail": detail, "plat_list": plat_list}[state["screen"]],
             ocr_fn=ocr_fn,
             sleep=lambda _: None,
         )
         self.assertEqual(out["status"], "stopped")
+        self.assertTrue(ctx_mid.tasker.stopping)
         self.assertFalse(state["started_race"], "Must NEVER tap Start Race after Stop was clicked")
 
 

@@ -28,16 +28,17 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 import cv2
 import numpy as np
 
-from .common_popups import CommonPopupKind, PopupActionKind, classify_common_popup, dismiss_common_popups
+from .common_popups import CommonPopupKind, PopupActionKind, classify_common_popup, confirm_popup, dismiss_common_popups
 from .currency_guard import has_blue_token_pixels
 from .models import League, Rect
+from .mp_control import cancellable_sleep, click as _tap, stopping as _is_stopping, touch_swipe
 from .mp_stats import (
     MPSessionStats,
     RaceTapeRecord,
     append_race_tape,
     parse_settlement_rewards,
     parse_top_bar_currencies,
-    upload_race_tape,
+    enqueue_upload, atomic_json, append_event, build_race_tape_upload_payload,
 )
 from .race_strategy_schema import RaceStrategyCatalog
 from .selection_runtime import frame_of, ocr_roi
@@ -394,7 +395,7 @@ def read_mp_detail_status(
             btn_texts.append(txt)
 
     fuel_cur, fuel_max = _parse_fuel_pair(fuel_rows)
-    if fuel_cur is None:
+    if fuel_cur is None and not require_verified_fuel:
         fuel_cur, fuel_max = _parse_fuel_pair(rows)
 
     btn_joined = " ".join(btn_texts).strip()
@@ -539,6 +540,8 @@ def load_mp_car_selection_strategy(path_or_root: str | Path | None = None) -> di
     default_doc: dict[str, Any] = {
         "schema_version": 1,
         "fallback_mode": "full_star_reverse",
+        "min_stars": 3,
+        "max_missing_stars": 1,
         "allow_lower_league_fallback": True,
         "zero_swipe_fast_reuse": True,
         "leagues": {},
@@ -727,10 +730,6 @@ def check_mp_stop_condition(
             f"段位与排名双达标（{cur_lg.label} >= {tgt_lg.label} 且 #{int(rank_position):,} <= #{int(target_rank):,}）",
         )
     return False, None
-
-
-def _is_stopping(context: Any) -> bool:
-    return bool(getattr(getattr(context, "tasker", None), "stopping", False))
 
 
 def _emit_mp_gui_log(context: Any, text: str, *, enabled: bool = True) -> None:
@@ -1068,14 +1067,22 @@ def no_inertia_swipe(
 ) -> bool:
     """Perform a low-inertia swipe safe inside both MaaFramework AgentServer and direct controllers.
 
-    Prefers ``context.run_action_direct(JActionType.Swipe, JSwipe(..., end_hold=[...]))``
-    because MaaFramework v5.13 ``MaaAgentServer.dll`` has a known access violation in
-    ``MaaControllerPostSwipeV2`` over remote Agent RPC while ``run_action_direct`` runs
-    natively on the host controller AND supports true ``end_hold`` inertia cancellation.
+    Use individual touch contacts on Maa controllers so Stop interrupts a drag.
+    Keep direct-action support for legacy controllers without touch movement.
     """
+    sleep = cancellable_sleep(context_or_controller, sleep)
+    ctrl = getattr(getattr(context_or_controller, "tasker", None), "controller", None)
+    if callable(getattr(ctrl, "post_touch_move", None)):
+        ok = touch_swipe(context_or_controller, (x1, y1), (x2, y2), duration_ms,
+                         end_hold_ms=end_hold_ms, sleep=sleep)
+        if ok:
+            sleep(after_s)
+        return ok
     if hasattr(context_or_controller, "run_action_direct"):
         from maa.pipeline import JActionType, JSwipe
 
+        if _is_stopping(context_or_controller):
+            return False
         detail = context_or_controller.run_action_direct(
             JActionType.Swipe,
             JSwipe(
@@ -1095,6 +1102,8 @@ def no_inertia_swipe(
         if hasattr(context_or_controller, "tasker")
         else context_or_controller
     )
+    if _is_stopping(context_or_controller):
+        return False
     ok = bool(
         controller.post_swipe(int(x1), int(y1), int(x2), int(y2), int(duration_ms))
         .wait()
@@ -1103,11 +1112,6 @@ def no_inertia_swipe(
     if after_s > 0:
         sleep(after_s)
     return ok
-
-
-def _tap(context: Any, x: int, y: int) -> bool:
-    """Tap using a fresh ``context.tasker.controller`` handle (AgentServer-safe)."""
-    return bool(context.tasker.controller.post_click(int(x), int(y)).wait().succeeded)
 
 
 def is_blueprint_modal_open(frame: np.ndarray, *, bgr: bool = True) -> bool:
@@ -1150,6 +1154,7 @@ def anchor_league_right_end(
     sleep: Callable[[float], None] = time.sleep,
 ) -> dict[str, Any]:
     """Jump to the high-rating right edge of ``target_league`` (supports all 9 leagues)."""
+    sleep = cancellable_sleep(context, sleep)
     anchored_via_next = False
 
     if target_league < League.LEGEND:
@@ -1207,6 +1212,30 @@ def anchor_league_right_end(
     return {"anchored": True, "via_next_tab": False, "league": target_league.label}
 
 
+def detail_star_check(frame: np.ndarray, strategy: Mapping[str, Any]) -> dict[str, Any]:
+    """Read the detail nameplate. The list's animated star strip is not authoritative."""
+    frame = normalize(frame)
+    states = []
+    for x in (181, 205, 228, 252, 275, 299):
+        b, g, r = np.moveaxis(frame[92:101, x-4:x+5].astype(np.int16), 2, 0)
+        gold = np.count_nonzero((r > 195) & (g > 155) & (b < 158))
+        gray = np.count_nonzero((r > 85) & (r < 175) & (abs(g-r) < 24) & (abs(b-g) < 30))
+        states.append("L" if gold >= 42 else "G" if gray >= 42 else "?" if max(gold, gray) >= 15 else "-")
+    pattern = "".join(states)
+    lit = pattern.count("L")
+    slots = lit + pattern.count("G")
+    minimum = max(1, min(6, int(strategy.get("min_stars", 3))))
+    missing = max(0, min(5, int(strategy.get("max_missing_stars", 1))))
+    required = max(minimum, slots - missing)
+    if slots < 3 or not re.fullmatch("L*G*-*", pattern):
+        reason = "stars_unverified"
+    elif lit < required:
+        reason = "below_star_floor"
+    else:
+        reason = None
+    return dict(lit=lit, total=slots, required=required, reason=reason)
+
+
 def ensure_touchdrive_on_detail(
     context: Any,
     detail: MPDetailStatus,
@@ -1218,7 +1247,8 @@ def ensure_touchdrive_on_detail(
     """If TouchDrive is explicitly OFF on the detail screen, tap ON and re-verify."""
     if detail.touchdrive_on is not False:
         return detail
-    context.tasker.controller.post_click(*MP_DETAIL_TD_ON_TAP_720P).wait()
+    if not _tap(context, *MP_DETAIL_TD_ON_TAP_720P):
+        return detail
     sleep(0.45)
     frame = capture_fn(context)
     words = ocr_fn(context, frame, (450, 580, 810, 130))
@@ -1250,6 +1280,7 @@ def select_mp_car_smart(
     Stops cleanly on the verified car detail screen (TouchDrive ON, fuel > 0,
     PLAY button confirmed, NOT Star-Up/Unlock). Never clicks Start Race.
     """
+    sleep = cancellable_sleep(context, sleep)
     frame = capture_fn(context)
     if selected_league(frame) is None:
         return {
@@ -1323,7 +1354,8 @@ def select_mp_car_smart(
                 return "viewport_shifted"
             if expected_sig is not None and pixel_fingerprint_2x3(fresh, bgr=True) != expected_sig:
                 return "viewport_shifted"
-        _tap(context, *card.safe_target)
+        if not _tap(context, *card.safe_target):
+            return "stopped" if _is_stopping(context) else "viewport_shifted"
         det_frame = frame
         det = MPDetailStatus(False, None, False, None, None, None, None, False)
         # Fast-poll while the 3D vehicle detail screen fades in (up to ~2.2s)
@@ -1353,7 +1385,17 @@ def select_mp_car_smart(
                 or (det.play_button_lit and det.touchdrive_on is not None)
             ):
                 break
-        if det.playable and auto_enable_td and det.touchdrive_on is False:
+        strength = None
+        if det.playable:
+            strength = detail_star_check(det_frame, strat)
+            if strength["reason"] == "stars_unverified" and not _is_stopping(context):
+                sleep(0.25)
+                det_frame = capture_fn(context)
+                det_words = ocr_fn(context, det_frame, (450, 580, 810, 130))
+                det = read_mp_detail_status(det_frame, det_words, require_verified_fuel=require_verified_fuel)
+                strength = detail_star_check(det_frame, strat)
+        strong = bool(strength and not strength["reason"])
+        if det.playable and strong and auto_enable_td and det.touchdrive_on is False:
             det = ensure_touchdrive_on_detail(
                 context,
                 det,
@@ -1367,9 +1409,10 @@ def select_mp_car_smart(
                 "page": page_idx,
                 "card": card.to_dict(),
                 "detail": det.to_dict(),
+                "strength": strength,
             }
         )
-        if det.playable:
+        if det.playable and strong:
             return {
                 "status": "selected_ready",
                 "starts_race": False,
@@ -1377,6 +1420,7 @@ def select_mp_car_smart(
                 "page": page_idx,
                 "card": card.to_dict(),
                 "detail": det.to_dict(),
+                "strength": strength,
                 "star_up_skips": star_up_skips,
                 "attempts": attempts,
             }
@@ -1469,7 +1513,7 @@ def select_mp_car_smart(
                 }
             frame = _recover_from_blueprint_modal(context, capture_fn(context), capture_fn=capture_fn, sleep=sleep)
             cur_lg = selected_league(frame)
-            if cur_lg is None or cur_lg < target_league:
+            if cur_lg != target_league:
                 break
             page_sig = pixel_fingerprint_2x3(frame, bgr=True)
             words = ocr_fn(context, frame, (0, 190, 1280, 480))
@@ -1538,27 +1582,18 @@ def _enter_car_list_from_intro(
     sleep: Callable[[float], None] = time.sleep,
 ) -> tuple[bool, np.ndarray]:
     """Tap Intro '开始' and wait cleanly up to ~15s for Car List to load without spam-tapping."""
-    _tap(context, *MP_INTRO_START_TAP_720P)
-    taps = 1
-    since_tap = 0
+    sleep = cancellable_sleep(context, sleep)
+    if not _tap(context, *MP_INTRO_START_TAP_720P):
+        return False, capture_fn(context)
     frame = capture_fn(context)
-    px, py, pw, ph = MP_DETAIL_PLAY_BTN_ROI_720P
+    # Intro and the live Start button share coordinates. Never repeat on colour alone.
     for _ in range(30):
         if _is_stopping(context):
             return False, frame
         sleep(0.50)
-        since_tap += 1
         frame = capture_fn(context)
         if selected_league(frame) is not None:
             return True, frame
-        # Only re-tap if we waited >= 3.0s AND the lime Intro "开始" button is STILL lit
-        # (e.g. a Season Pass toast absorbed the first tap); never tap during dark loading!
-        if since_tap >= 6 and taps < 3:
-            f720 = normalize(frame)
-            if _lime_pixel_fraction(f720[py : py + ph, px : px + pw]) >= 0.45:
-                _tap(context, *MP_INTRO_START_TAP_720P)
-                taps += 1
-                since_tap = 0
     return False, frame
 
 
@@ -1588,6 +1623,7 @@ def _navigate_home_to_classic_intro(
                     return int(round(cx)), int(round(cy))
         return None
 
+    sleep = cancellable_sleep(context, sleep)
     cur_words = list(words)
     cur_frame = capture_fn(context)
     for _step in range(3):
@@ -1643,12 +1679,14 @@ def _navigate_home_to_classic_intro(
 def _attempt_self_heal_to_mp(
     context: Any,
     *,
+    evidence: dict | None = None,
     dynamic_reward_picker: Callable[[list[dict[str, Any]]], int | None] | None = None,
     capture_fn: Callable[[Any], np.ndarray] = frame_of,
     ocr_fn: Callable[[Any, np.ndarray, tuple[int, int, int, int]], list[dict[str, Any]]] = ocr_roi,
     sleep: Callable[[float], None] = time.sleep,
 ) -> bool:
-    """Bounded safe recovery back to Classic Intro / Car List (never spends blue tokens)."""
+    """Bounded recovery, with no implicit network retries or blind pipeline launch."""
+    sleep = cancellable_sleep(context, sleep)
     for _ in range(4):
         if _is_stopping(context):
             return False
@@ -1662,6 +1700,7 @@ def _attempt_self_heal_to_mp(
         pop_out = dismiss_common_popups(
             context,
             max_rounds=3,
+            stop_on_spend=True,
             allow_settlement=True,
             allow_free_refill=False,
             allow_watch_ad=False,
@@ -1670,17 +1709,10 @@ def _attempt_self_heal_to_mp(
             ocr_fn=ocr_fn,
             sleep=sleep,
         )
-        if pop_out.aborted or pop_out.handoff_kind == CommonPopupKind.CONCURRENT_LOGIN.value:
+        if pop_out.aborted or pop_out.handoff_kind or pop_out.stop_reason == "max_rounds_reached" or _is_stopping(context):
+            if evidence is not None:
+                evidence["recovery_guard"] = pop_out.to_dict()
             return False
-        if pop_out.handoff_kind in (
-            CommonPopupKind.SERVER_ERROR.value,
-            CommonPopupKind.CONNECTION_ERROR.value,
-        ):
-            last_det = pop_out.detections[-1] if pop_out.detections else {}
-            tgt = last_det.get("target") or (1091, 241)
-            _tap(context, int(tgt[0]), int(tgt[1]))
-            sleep(1.2)
-            continue
         frame = capture_fn(context)
         if selected_league(frame) is not None:
             return True
@@ -1700,19 +1732,81 @@ def _attempt_self_heal_to_mp(
         # Tap safe top-left Back to exit stuck sub-screens/modals
         _tap(context, *MP_DETAIL_BACK_TAP_720P)
         sleep(1.0)
-    if not _is_stopping(context) and hasattr(context, "run_task"):
-        try:
-            context.run_task("多人准备_入口")
-            sleep(1.0)
-            frame = capture_fn(context)
-            if selected_league(frame) is not None:
-                return True
-            words = ocr_fn(context, frame, (0, 0, 1280, 720))
-            if read_mp_lobby_status(words).on_intro_screen:
-                return True
-        except Exception:
-            pass
     return False
+
+
+def _verify_detail(frame, words, selection):
+    """Compare independent detail OCR to the selected card before authorizing a race."""
+    detail = read_mp_detail_status(frame, words, require_verified_fuel=True)
+    previous = selection["detail"]
+    card = selection["card"]
+    rating = None
+    names = []
+    for word in words:
+        x, y, w, h = word.get("box") or (0, 0, 0, 0)
+        text = str(word.get("text", ""))
+        if 880 < x + w / 2 < 1050 and 108 < y + h / 2 < 175:
+            rating = _parse_comma_int(text.split("/")[0], lo=500, hi=6000) or rating
+        if 150 < x + w / 2 < 600 and 100 < y + h / 2 < 164 and word.get("confidence", 1) >= 0.65:
+            names.append((y + h / 2, x, text))
+    name = _norm_car_key(" ".join(t for _, _, t in sorted(names)))
+    before = _norm_car_key(card.get("vehicle_title"))
+    def key(text):
+        return re.sub(r"\s+", "", text)
+
+    title_ok = bool(name and before and min(len(key(name)), len(key(before))) >= 3
+                    and (key(name) in key(before) or key(before) in key(name)))
+    # Card OCR can fragment the manufacturer. Accept an exact full model line
+    # only together with the same independent performance rating.
+    model = _norm_car_key(" ".join(t for y, x, t in sorted(names) if 132 <= y <= 162))
+    model_and_rating = bool(rating and rating == card.get("rating") and len(key(model)) >= 4
+                            and (before == model or before.endswith(" " + model)))
+    title_ok = title_ok or model_and_rating
+    evidence = dict(detail.to_dict(), rating=rating, title_match=title_ok,
+                    model_and_rating_match=model_and_rating)
+    if (not detail.playable or not detail.play_button_text or detail.touchdrive_on is not True
+            or previous.get("touchdrive_on") is not True):
+        return "unsafe_detail", evidence
+    if (detail.fuel_cur, detail.fuel_max) != (previous.get("fuel_cur"), previous.get("fuel_max")):
+        return "fuel_changed", evidence
+    if card.get("rating") and rating and card["rating"] != rating:
+        return "rating_changed", evidence
+    if before and name and not title_ok:
+        return "vehicle_changed", evidence
+    if not title_ok and not (rating and rating == card.get("rating")):
+        return "vehicle_unverified", evidence
+    return None, evidence
+
+
+def strategy_decision(catalog, rec, enabled, allowed):
+    if not enabled:
+        return None, "disabled"
+    if not rec.city:
+        return None, "city_unknown"
+    if not rec.matched or not rec.track:
+        return None, "track_unknown"
+    if rec.method == "known_city_unlisted_track":
+        return None, "alias_unresolved"
+    doc = catalog.get(rec.city, rec.track, allowed_statuses=None, allow_leaf_fallback=False)
+    if doc is None:
+        return None, "strategy_missing"
+    if doc.get("status") not in allowed:
+        return None, "status_excluded"
+    return doc, "matched"
+
+
+class _MPStop(Exception):
+    pass
+
+
+# Static OCR nodes avoid cloning the 92k-entry package pipeline for every read.
+_MP_OCR_NODES = {
+    (0, 0, 1280, 720): "MPReadFull",
+    (450, 580, 810, 130): "MPReadDetail",
+    (590, 0, 450, 65): "MPReadCurrency",
+    (0, 190, 1280, 480): "MPReadList",
+    (115, 50, 540, 115): "MPReadBanner",
+}
 
 
 def run_mp_repeatable_loop(
@@ -1795,665 +1889,585 @@ def run_mp_repeatable_loop(
     target_league_enum = _coerce_league(stop_target_league)
 
     stats = MPSessionStats()
-    active_league: League | None = player_league_override
+    session = live_stats_path.parent / "sessions" / stats.session_id
+    events = session / "events.jsonl"
     rounds: list[dict[str, Any]] = []
-    completed_rounds = 0
-    consecutive_errors = 0
-    target_rounds = max(1, int(max_rounds))
-    max_attempts = target_rounds + (max_consecutive_errors * 2 if (allow_start_race and target_rounds > 1) else 0)
-    attempt_idx = 0
+    diagnostics: list[dict[str, Any]] = []
+    target = max(1, int(max_rounds))
+    budget = max(0, int(max_consecutive_errors)) if allow_start_race else 0
+    max_attempts = target + 2 * budget
+    errors = 0
+    sleep = cancellable_sleep(context, sleep)
+    capture, recognize = capture_fn, ocr_fn
+    full = (0, 0, 1280, 720)
+    network = (CommonPopupKind.SERVER_ERROR.value, CommonPopupKind.CONNECTION_ERROR.value)
+    rule = str(stop_rule or "none").strip().lower()
 
-    mode_desc = "实机开赛" if allow_start_race else "仅选车预演(不开赛)"
-    strat_desc = (
-        "纯视觉兜底"
-        if not use_track_strategy
-        else ("仅实机认证策略" if allowed_statuses == ("verified_live",) else "全量261图策略")
-    )
-    _emit_mp_gui_log(
-        context,
-        f"[多人] 启动：{mode_desc} | 目标 {target_rounds} 局 | 选车={car_selection_mode} | "
-        f"跑法={strat_desc} | 动态奖励={dynamic_reward_mode} | 蓝币0消耗硬守卫已激活",
-        enabled=emit_gui_log,
-    )
+    def check():
+        if _is_stopping(context):
+            raise _MPStop
 
-    def _finish(
-        status: str,
-        *,
-        starts_race: bool | None = None,
-        stop_reason: str | None = None,
-    ) -> dict[str, Any]:
-        if allow_start_race:
-            try:
-                stats.save(live_stats_path)
-            except Exception:
-                pass
-        out: dict[str, Any] = {
-            "status": status,
-            "completed_rounds": completed_rounds,
-            "max_rounds": target_rounds,
-            "allow_start_race": allow_start_race,
-            "stats": stats.to_dict(),
-            "rounds": rounds,
-        }
-        if starts_race is not None:
-            out["starts_race"] = starts_race
-        if stop_reason:
-            out["stop_reason"] = stop_reason
-        if status == "stopped_target_reached":
-            _emit_mp_gui_log(
-                context,
-                f"[多人] 达标停止：{stop_reason or '目标条件已满足'} | {stats.format_summary_line()}",
-                enabled=emit_gui_log,
+    def checked_capture(ctx):
+        check()
+        frame = capture(ctx)
+        check()
+        return frame
+
+    def checked_ocr(ctx, frame, roi):
+        check()
+        node = _MP_OCR_NODES.get(roi)
+        if recognize is ocr_roi and node and hasattr(ctx, "run_recognition"):
+            detail = ctx.run_recognition(node, frame)
+            words = ([dict(text=item.text, confidence=float(item.score), box=list(item.box))
+                      for item in detail.all_results] if detail else [])
+        else:
+            words = recognize(ctx, frame, roi)
+        check()
+        return words
+
+    io = dict(capture_fn=checked_capture, ocr_fn=checked_ocr, sleep=sleep)
+
+    def persist(label, func, *args):
+        try:
+            return func(*args)
+        except Exception as exc:
+            problem = dict(operation=label, error=type(exc).__name__, attempt=len(rounds))
+            diagnostics.append(problem)
+            print(f"[MP] {label}: {type(exc).__name__}", flush=True)
+            return None
+
+    def event(name, **fields):
+        persist("event", append_event, events, dict(event=name, attempt=len(rounds),
+                ts=time.strftime("%Y-%m-%dT%H:%M:%S"), **fields))
+
+    def log(message):
+        _emit_mp_gui_log(context, f"[多人] {message}", enabled=emit_gui_log)
+
+    def balance(stage, frame, words):
+        samples = []
+        coin_values = []
+        for index in range(4):
+            if index:
+                sleep(0.12)
+                frame = checked_capture(context)
+                words = checked_ocr(context, frame, (590, 0, 450, 65))
+            cur = parse_top_bar_currencies(words, frame=frame)
+            value = cur["blue_tokens"]
+            samples.append(value)
+            coin_values.append(cur["coins"])
+            if value is not None and samples[-2:] == [value, value]:
+                jump = stats.blue_tokens_latest is not None and abs(value - stats.blue_tokens_latest) >= 1000
+                if (not jump and value >= 1000) or samples[-3:] == [value] * 3:
+                    break
+        coins = coin_values[-1] if coin_values[-1] == coin_values[-2] else None
+        stats.observe_currencies(coins=coins, readings=samples, stage=stage)
+        event("balance", snapshot=stats.balance_snapshots[-1])
+        return bool(stats.balance_changes and stats.balance_changes[-1] < 0)
+
+    def observe(lobby):
+        stats.observe_lobby(league=lobby.league.label if lobby.league is not None else None,
+                            rating=lobby.rating, milestone_score=lobby.milestone_score,
+                            rank_position=lobby.rank_position)
+        return check_mp_stop_condition(
+            stop_rule=rule, league=lobby.league, rating=lobby.rating,
+            milestone_score=lobby.milestone_score, rank_position=lobby.rank_position,
+            target_league=target_league_enum, target_rating=stop_target_rating,
+            target_milestone=stop_target_milestone, target_rank=stop_target_rank,
+        )
+
+    def recover(reason, point=None):
+        nonlocal errors
+        check()
+        if errors >= budget or len(rounds) >= max_attempts:
+            return False
+        errors += 1
+        stats.record_restart(reason)
+        event("recovery", reason=reason, consecutive=errors)
+        if point:
+            if not _tap(context, *point):
+                return False
+            sleep(1.2)
+        ok = _attempt_self_heal_to_mp(context, evidence=row, dynamic_reward_picker=reward_picker, **io)
+        row["recovered"] = ok
+        check()
+        return ok
+
+    def prepare():
+        frame = checked_capture(context)
+        if len(rounds) == 1 and recognize is ocr_roi:
+            # Model initialization and full-screen OCR are both synchronous. Split
+            # them with a Stop checkpoint and retain this first sample for audit.
+            first = checked_ocr(context, frame, (590, 0, 450, 65))
+            event("entry_sample", **parse_top_bar_currencies(first, frame=frame))
+            frame = checked_capture(context)
+        if selected_league(frame) is None:
+            # A blank animation frame between result and rewards is not a clean lobby.
+            transitioning = False
+            for _ in range(9):
+                pop = dismiss_common_popups(context, max_rounds=5, allow_settlement=True, stop_on_spend=True,
+                                            dynamic_reward_picker=reward_picker, **io)
+                stats.record_popups_dismissed(pop.handled_count)
+                check()
+                if pop.aborted or pop.handoff_kind or pop.stop_reason == "max_rounds_reached":
+                    row["popup_outcome"] = pop.to_dict()
+                    if not pop.aborted and pop.handoff_kind in network and pop.detections:
+                        point = pop.detections[-1].get("target")
+                        if point:
+                            row["network_target"] = point
+                            return "network_error"
+                    return "stopped_popup_guard"
+                frame = checked_capture(context)
+                transitioning = transitioning or bool(pop.handled_count)
+                if not transitioning or selected_league(frame) is not None:
+                    break
+                if not pop.handled_count:
+                    current = checked_ocr(context, frame, full)
+                    if read_mp_lobby_status(current).on_intro_screen:
+                        break
+                    if any(k in str(w.get("text")) for w in current for k in ("多人", "经典系列赛", "TOUCHDRIVE")):
+                        break
+                sleep(0.45)
+            else:
+                return "popup_budget_exhausted"
+        # Always probe again after a round/recovery. A selected tab is not a player rank.
+        for step in range(3):
+            listed = selected_league(frame)
+            if listed is not None:
+                row["initial_list_league"] = listed.label
+                if not _tap(context, *MP_DETAIL_BACK_TAP_720P):
+                    return "intro_back_failed"
+                for _ in range(12):
+                    sleep(0.35)
+                    frame = checked_capture(context)
+                    if selected_league(frame) is None:
+                        words = checked_ocr(context, frame, full)
+                        if read_mp_lobby_status(words).on_intro_screen:
+                            break
+                else:
+                    return "intro_probe_failed"
+            words = checked_ocr(context, frame, full)
+            lobby = read_mp_lobby_status(words)
+            if not lobby.on_intro_screen:
+                detail = read_mp_detail_status(frame, words)
+                if detail.touchdrive_on is not None and detail.fuel_cur is not None:
+                    if not _tap(context, *MP_DETAIL_BACK_TAP_720P):
+                        return "detail_back_failed"
+                    sleep(0.85)
+                    frame = checked_capture(context)
+                    continue
+                frame, words, lobby = _navigate_home_to_classic_intro(context, words, **io)
+                if not lobby.on_intro_screen:
+                    if selected_league(frame) is not None:
+                        continue
+                    return "intro_navigation_failed"
+            required = {"target_rank": lobby.rank_position, "target_rating": lobby.rating,
+                        "target_milestone": lobby.milestone_score, "league_or_rank": lobby.rank_position,
+                        "league_and_rank": lobby.rank_position}
+            if lobby.league is None or required.get(rule, True) is None:
+                if step < 2:
+                    sleep(0.35)
+                    frame = checked_capture(context)
+                    continue
+                return "league_unknown" if lobby.league is None else "stop_metric_unknown"
+            row.update(lobby=lobby.to_dict(), player_league=lobby.league.label)
+            hit, reason = observe(lobby)
+            if balance("intro", frame, words):
+                return "balance_decreased"
+            if hit:
+                row["stop_reason"] = reason
+                return "stopped_target_reached"
+            # Recheck after slow OCR. Detail and Intro share identical Start coordinates.
+            fresh = checked_capture(context)
+            fresh_words = checked_ocr(context, fresh, full)
+            refreshed = read_mp_lobby_status(fresh_words)
+            if (not refreshed.on_intro_screen or refreshed.league != lobby.league
+                    or read_mp_detail_status(fresh, fresh_words).touchdrive_on is not None
+                    or classify_common_popup(fresh_words, frame=fresh, allow_settlement=True)):
+                return "intro_changed"
+            hit, reason = observe(refreshed)
+            if hit:
+                row["stop_reason"] = reason
+                return "stopped_target_reached"
+            entered, frame = _enter_car_list_from_intro(context, capture_fn=checked_capture, sleep=sleep)
+            if not entered or selected_league(frame) is None:
+                return "car_list_entry_failed"
+            row["list_league"] = selected_league(frame).label
+            return None
+        return "intro_probe_failed"
+
+    def settle():
+        nonlocal errors
+        candidate = None
+        for _ in range(30):
+            sleep(0.60)
+            frame = checked_capture(context)
+            if is_race_hud_alive(frame, bgr=True).alive:
+                candidate = None
+                continue
+            words = checked_ocr(context, frame, full)
+            det = classify_common_popup(words, frame=frame, allow_settlement=True,
+                                        dynamic_reward_picker=reward_picker)
+            if det:
+                candidate = None
+            if det and (det.action in (PopupActionKind.ABORT_SAFE, PopupActionKind.HANDOFF_CALLER)
+                        or det.kind in (CommonPopupKind.FORBIDDEN_PURCHASE, CommonPopupKind.REFILL_MODAL,
+                                        CommonPopupKind.DISCONNECTED_RESULT)):
+                row["popup_outcome"] = det.to_dict()
+                if det.action == PopupActionKind.HANDOFF_CALLER and det.kind.value in network and det.target:
+                    if errors >= budget:
+                        return "network_retry_exhausted"
+                    errors += 1
+                    stats.record_restart(f"settlement:{det.kind.value}")
+                    event("settlement_network", consecutive=errors)
+                    if not _tap(context, *det.target):
+                        return "network_click_failed"
+                    sleep(1.2)
+                    continue
+                return "stopped_popup_guard"
+            text = "".join(str(w.get("text", "")) for w in words if w.get("confidence", 1) >= 0.7).upper()
+            if ("比赛奖励" in text or "总金币" in text) and not row.get("reward_animation_waited"):
+                row["reward_animation_waited"] = True
+                sleep(0.65)
+                continue
+            reward = parse_settlement_rewards(words)
+            if ("比赛奖励" in text or "RACEREWARDS" in text or "你的用时" in text
+                    or "YOURTIME" in text or (reward["race_time"] and reward["finish_rank"])):
+                if any(v is not None for v in reward.values()) or ("总金币" in text and "比赛奖励" in text):
+                    row["result_confirmed"] = True
+                    if "settlement_ocr" not in row["result_evidence"]:
+                        row["result_evidence"].append("settlement_ocr")
+                row["settlement_rewards"].update({k: v for k, v in reward.items() if v is not None})
+            if det:
+                if det.action == PopupActionKind.CHECK_AND_CONFIRM:
+                    failure = confirm_popup(context, det, dynamic_reward_picker=reward_picker, **io)
+                    if failure:
+                        row["popup_failure"] = failure
+                        return "stopped_popup_guard"
+                elif det.action in (PopupActionKind.CLICK_TARGET, PopupActionKind.CLICK_CLOSE_X) and det.target:
+                    if not _tap(context, *det.target):
+                        return "settlement_click_failed"
+                else:
+                    return "settlement_action_unknown"
+                stats.record_popups_dismissed()
+                continue
+            lobby = read_mp_lobby_status(words)
+            listed = selected_league(frame)
+            page = "intro" if lobby.on_intro_screen else ("list" if listed is not None else None)
+            if not page:
+                candidate = None
+                continue
+            # A late milestone can cover the intro within a fraction of a second.
+            # Verify again before and after the currency-only crops, including on
+            # the final round when no subsequent prepare() will see the overlay.
+            if candidate != page:
+                candidate = page
+                event("return_candidate", page=page)
+                sleep(0.65)
+                continue
+            if balance("post_race", frame, words):
+                return "balance_decreased"
+            sleep(0.35)
+            fresh = checked_capture(context)
+            fresh_words = checked_ocr(context, fresh, full)
+            overlay = classify_common_popup(fresh_words, frame=fresh, allow_settlement=True,
+                                            dynamic_reward_picker=reward_picker)
+            if overlay and (overlay.action in (PopupActionKind.ABORT_SAFE, PopupActionKind.HANDOFF_CALLER)
+                            or overlay.kind in (CommonPopupKind.FORBIDDEN_PURCHASE, CommonPopupKind.REFILL_MODAL)):
+                row["popup_outcome"] = overlay.to_dict()
+                return "stopped_popup_guard"
+            lobby = read_mp_lobby_status(fresh_words)
+            stable = lobby.on_intro_screen if page == "intro" else selected_league(fresh) == listed
+            if overlay or not stable or is_race_hud_alive(fresh, bgr=True).alive:
+                event("return_interrupted", page=page)
+                candidate = None
+                continue
+            row.update(returned=True, return_page=page, settled=row["result_confirmed"])
+            if lobby.on_intro_screen:
+                hit, reason = observe(lobby)
+                row["post_lobby"] = lobby.to_dict()
+                if hit:
+                    row["stop_reason"] = reason
+            return "completed" if row["settled"] else "result_unknown"
+        return "settlement_timeout"
+
+    def detail_check(sel, key):
+        # During the button's pulse even a readable PLAY can be dark. Observe
+        # again without clicking. Never retry a guard, identity or fuel conflict.
+        for index in range(4):
+            frame = checked_capture(context)
+            words = checked_ocr(context, frame, full)
+            det = classify_common_popup(words, frame=frame, allow_settlement=True)
+            if det:
+                row["popup_outcome"] = det.to_dict()
+                return "stopped_popup_guard", frame, words
+            failure, evidence = _verify_detail(frame, words, sel)
+            row[key] = evidence
+            strength = detail_star_check(frame, car_strategy)
+            evidence["strength"] = strength
+            if strength["reason"] or strength != sel.get("strength"):
+                return strength["reason"] or "stars_changed", frame, words
+            if (failure != "unsafe_detail" or evidence["play_button_lit"]
+                    or evidence["blocked_reason"] or evidence["touchdrive_on"] is not True
+                    or (evidence["play_button_text"] or "").upper() not in _DETAIL_PLAY_TOKENS
+                    or not evidence["fuel_cur"] or index == 3):
+                return failure, frame, words
+            event("play_unlit", stage=key)
+            sleep(0.20)
+
+    def play():
+        nonlocal errors
+        issue = prepare()
+        check()
+        if issue:
+            return issue
+        league = player_league_override
+        if league is None:
+            league = League.from_label(row["player_league"])
+        row["league"] = league.label
+        start = time.monotonic()
+        sel = select_mp_car_smart(context, league, ensure_owned_filter=ensure_owned_filter,
+                                  auto_enable_td=auto_enable_td, require_verified_fuel=allow_start_race,
+                                  selection_strategy=car_strategy, **io)
+        row["selection"] = {k: v for k, v in sel.items() if k != "attempts"}
+        row["selection"]["elapsed_s"] = round(time.monotonic() - start, 2)
+        row["selection"]["strength_skips"] = [
+            dict(league=item["league"], rating=item["card"].get("rating"),
+                 priority_index=item["card"].get("priority_index"), **item["strength"])
+            for item in sel.get("attempts", []) if (item.get("strength") or {}).get("reason")
+        ]
+        check()
+        if sel["status"] == "stopped":
+            raise _MPStop
+        if sel["status"] != "selected_ready":
+            return "selection_failed:" + sel["status"]
+        row["lower_league_fallback"] = sel["league"] != league.label
+        strength = sel["strength"]
+        log(f"第 {stats.matches_completed + 1}/{target} 局选车完成，{sel['league']}，"
+            f"{strength['lit']}/{strength['total']} 星，性能分 {sel['card'].get('rating') or '待复核'}")
+        check()
+        failure, frame, words = detail_check(sel, "detail_check")
+        if failure == "stopped_popup_guard":
+            return failure
+        if not allow_start_race:
+            row["start_blocker"] = failure
+            if failure and failure != "vehicle_unverified":
+                return failure
+            return "dry_run_ready"
+        if failure:
+            return failure
+        # Confirm the balance once more before Start, then verify a fresh frame.
+        if balance("detail", frame, words):
+            return "balance_decreased"
+        failure, _, _ = detail_check(sel, "final_detail")
+        if failure:
+            return failure
+        initial_rating = row["detail_check"]["rating"]
+        final_rating = row["final_detail"]["rating"]
+        if initial_rating and final_rating and initial_rating != final_rating:
+            return "rating_changed"
+        row["car_rating"] = sel["card"].get("rating") or final_rating or initial_rating
+        check()
+        row["start_attempted"] = True
+        event("start_attempt")
+        if not _tap(context, *MP_DETAIL_START_RACE_TAP_720P):
+            return "start_click_failed"
+        stats.start_operations += 1
+        row["start_sent"] = True
+        event("start_sent")
+        sleep(1.0)
+        rec = recognize_mp_track_before_race(context, recognizer, timeout_s=track_detect_timeout_s, **io)
+        check()
+        if rec.method == "stopped":
+            raise _MPStop
+        row["recognized_track"] = rec.to_dict()
+        doc, decision = strategy_decision(strategy_catalog, rec, use_track_strategy, allowed_statuses)
+        row.update(strategy_matched=doc is not None, strategy_decision=decision)
+        if use_track_strategy and doc is None:
+            persist("unmatched", record_unmatched_mp_track, log_path, rec)
+        log(f"赛道 {rec.canonical_key if doc else '未绑定'}，{decision}")
+        check()
+        def entered_race():
+            row["entered"] = True
+            event("race_entered")
+
+        if race_runner_fn:
+            summary = race_runner_fn(context, doc, rec)
+        else:
+            reader = TDHudReader(resolve_progress_template_path(root),
+                                 detect_icons=wait_for_icons or enable_aerial_guard or smart_drive_fallback,
+                                 detect_minimap=smart_drive_fallback)
+            summary = run_td_strategy_race(
+                context, doc, hud_reader=reader, wait_for_icons=wait_for_icons,
+                enable_aerial_guard=enable_aerial_guard, smart_drive_fallback=smart_drive_fallback,
+                max_duration_s=max_race_duration_s, start_timeout_s=75.0, on_enter=entered_race,
             )
-        elif status == "completed":
-            _emit_mp_gui_log(
-                context,
-                f"[多人] 任务完成（{completed_rounds}/{target_rounds} 局）| {stats.format_summary_line()}",
-                enabled=emit_gui_log,
-            )
-        elif status == "dry_run_ready":
-            _emit_mp_gui_log(
-                context,
-                f"[多人] 预演就绪：已停在车辆详情页（未开赛），可核验选车与 TouchDrive。",
-                enabled=emit_gui_log,
-            )
-        elif status != "stopped":
-            _emit_mp_gui_log(
-                context,
-                f"[多人] 任务结束（{status}）| {stats.format_summary_line()}",
-                enabled=emit_gui_log,
-            )
+        rs = summary.to_dict() if hasattr(summary, "to_dict") else dict(summary)
+        row["race_summary"] = rs
+        row["entered"] = bool(rs.get("race_started", (rs.get("accepted_progress") or 0) > 0))
+        row["race_finished"] = row["entered"] and rs.get("status") == "finished_race"
+        if row["race_finished"] and rs.get("stop_reason") == "screen:result":
+            row["result_confirmed"] = True
+            row["result_evidence"].append("result_screen")
+        event("race_exit", entered=row["entered"], status=rs.get("status"), reason=rs.get("stop_reason"))
+        if rs.get("status") == "stopped":
+            raise _MPStop
+        check()
+        if not row["entered"]:
+            return "entry_unconfirmed"
+        if not row["race_finished"]:
+            return "race_" + str(rs.get("status") or "unknown")
+        return settle()
+
+    def tape():
+        card_info = row["selection"]["card"]
+        rs_dict = row["race_summary"]
+        rec = row["recognized_track"]
+        tape_rec = RaceTapeRecord(
+            schema_version=2,
+            timestamp=time.strftime("%Y-%m-%dT%H:%M:%S"),
+            mode="classic_mp",
+            league=row["selection"]["league"],
+            car_rating=row.get("car_rating"),
+            car_stars=row["selection"]["strength"]["lit"],
+            car_gold_max=card_info.get("gold_max"),
+            city=rec.get("city"),
+            track=rec.get("track") if rec.get("in_strategy_catalog") else None,
+            strategy_matched=row["strategy_matched"],
+            strategy_status=rs_dict.get("strategy_status"),
+            accepted_progress=int(rs_dict.get("accepted_progress") or 0),
+            fired_actions=int(rs_dict.get("fired_actions") or 0),
+            missed_actions=int(rs_dict.get("missed_actions") or 0),
+            race_elapsed_s=float(rs_dict.get("elapsed_s") or 0.0),
+            finish_rank=row["settlement_rewards"].get("finish_rank"),
+            race_time=row["settlement_rewards"].get("race_time"),
+            touch_counts=dict(rs_dict.get("touch_counts") or {}),
+            status=str(rs_dict.get("status") or "unknown"),
+            cycle_status=row["status"],
+            car_stars_total=row["selection"]["strength"]["total"],
+            car_priority_index=card_info.get("priority_index"),
+            lobby_rating=row["lobby"]["rating"],
+            track_raw_ocr=None,
+            track_match_method=rec.get("method"),
+            strategy_sha256_12=rs_dict.get("strategy_sha256_12"),
+            planned_actions=int(rs_dict.get("planned_actions") or 0),
+            fallback_takeover=bool(rs_dict.get("fallback_takeover_triggered") or False),
+            use_track_strategy=bool(use_track_strategy),
+            ticks=int(rs_dict.get("ticks") or 0),
+            hud_liveness_hits=int(rs_dict.get("hud_liveness_hits") or 0),
+            stop_reason=rs_dict.get("stop_reason"),
+            progress_splits=list(rs_dict.get("progress_splits") or []),
+            control_events=list(rs_dict.get("control_events") or []),
+        )
+        row["tape_id"] = tape_rec.resolved_tape_id()
+        persist("session_tape", append_race_tape, session / "race_tapes.jsonl", tape_rec)
+        persist("latest_tape", append_race_tape, tape_path, tape_rec)
+        if upload_race_tape_enabled is True and upload_race_tape_url and not _is_stopping(context):
+            row["upload"] = persist("upload", enqueue_upload, upload_race_tape_url, tape_rec, events)
+            event("upload", status=row["upload"], tape=row["tape_id"])
+        wire, raw, _ = build_race_tape_upload_payload(tape_rec)
+        row.update(batch_bytes=raw, gzip_bytes=len(wire))
+
+    def account():
+        if row["start_sent"] and not row["result_confirmed"]:
+            stats.results_unknown += 1
+        if row["start_sent"] and not row["returned"]:
+            stats.observe_currencies(stage="post_race_missing", readings=[])
+        if not row["entered"]:
+            return
+        stats.matches_started += 1
+        stats.matches_finished += int(row["race_finished"])
+        stats.results_confirmed += int(row["result_confirmed"])
+        sel = row["selection"]
+        card = sel["card"]
+        rs = row["race_summary"] or {}
+        track = row["recognized_track"]
+        rewards = row["settlement_rewards"]
+        takeover = bool(rs.get("fallback_takeover_triggered"))
+        sources = {e[4] for e in rs.get("control_events", []) if len(e) >= 5 and e[2] != "TK"}
+        stats.banners_recognized += int(bool(track.get("matched") and track.get("city") and track.get("track")))
+        stats.strategies_executed += int(row["strategy_matched"] and "S" in sources and rs.get("fired_actions", 0) > 0)
+        stats.strategy_takeovers += int(row["strategy_matched"] and takeover)
+        stats.visual_fallbacks += int("F" in sources)
+        stats.record_match_result(
+            completed=row["status"] == "completed", car_label=card.get("vehicle_title") or str(card.get("rating")),
+            used_priority_car=card.get("priority_index") is not None, track_key=track.get("canonical_key"),
+            strategy_matched=row["strategy_matched"], fired_actions=int(rs.get("fired_actions") or 0),
+            settlement_coins=rewards.get("coins_earned"), finish_rank=rewards.get("finish_rank"),
+            selection_elapsed_s=sel["elapsed_s"], race_elapsed_s=float(rs.get("elapsed_s") or 0),
+            cycle_elapsed_s=time.monotonic() - t0,
+            error_reason=None if row["status"] == "completed" else row["status"],
+        )
+        if record_race_tape and rs:
+            persist("tape", tape)
+
+    def finish(status):
+        if _is_stopping(context):
+            status = "stopped"
+        if status == "completed" and stats.matches_completed != target:
+            status = "attempts_exhausted"
+        out = dict(status=status, completed_rounds=stats.matches_completed, max_rounds=target,
+                   attempts=len(rounds), max_attempts=max_attempts, start_limit=target,
+                   starts_race=bool(stats.start_operations), allow_start_race=allow_start_race,
+                   stats=stats.to_dict(), rounds=rounds, diagnostics=diagnostics)
+        if rounds and rounds[-1].get("stop_reason"):
+            out["stop_reason"] = rounds[-1]["stop_reason"]
+        event("finish", status=status, completed=stats.matches_completed)
+        persist("summary", atomic_json, session / "summary.json", out)
+        log(f"任务结束 {status}，闭环 {stats.matches_completed}/{target}，{stats.format_summary_line()}")
         return out
 
-    while completed_rounds < target_rounds and attempt_idx < max_attempts:
-        if getattr(context.tasker, "stopping", False):
-            return _finish("stopped", starts_race=stats.matches_started > 0)
-        attempt_idx += 1
-        round_t0 = time.monotonic()
-        round_rec: dict[str, Any] = {
-            "round": attempt_idx,
-            "league": active_league.label if active_league is not None else None,
-            "lobby": None,
-            "selection": None,
-            "recognized_track": None,
-            "strategy_matched": False,
-            "race_summary": None,
-            "settlement_rewards": None,
-            "status": "started",
-        }
-
-        # 1. Preempt any recurring popup/ad/settlement while enforcing hard currency guard
-        #    Fast-path: if we are already cleanly on the Car List, skip full-screen popup OCR.
-        frame = capture_fn(context)
-        if selected_league(frame) is None:
-            pop_out = dismiss_common_popups(
-                context,
-                max_rounds=5,
-                allow_settlement=True,
-                allow_free_refill=False,
-                allow_watch_ad=False,
-                dynamic_reward_picker=reward_picker,
-                capture_fn=capture_fn,
-                ocr_fn=ocr_fn,
-                sleep=sleep,
-            )
-            stats.record_popups_dismissed(pop_out.handled_count)
-            if _is_stopping(context) or pop_out.stop_reason == "tasker_stopping":
-                return _finish("stopped", starts_race=stats.matches_started > 0)
-            if pop_out.aborted or pop_out.handoff_kind is not None:
-                is_transient_net = (
-                    not pop_out.aborted
-                    and pop_out.handoff_kind in (
-                        CommonPopupKind.SERVER_ERROR.value,
-                        CommonPopupKind.CONNECTION_ERROR.value,
-                    )
-                )
-                if is_transient_net and allow_start_race and target_rounds > 1 and consecutive_errors < max_consecutive_errors:
-                    last_det = pop_out.detections[-1] if pop_out.detections else {}
-                    tgt = last_det.get("target") or (1091, 241)
-                    _tap(context, int(tgt[0]), int(tgt[1]))
-                    sleep(1.2)
-                    consecutive_errors += 1
-                    stats.record_restart(f"popup:{pop_out.handoff_kind}")
-                    stats.record_match_result(completed=False)
-                    stats.save(live_stats_path)
-                    _emit_mp_gui_log(
-                        context,
-                        f"[多人] 捕获瞬时网络/服务器异常({pop_out.handoff_kind})，执行第 {stats.restarts} 次安全自愈...",
-                        enabled=emit_gui_log,
-                    )
-                    _attempt_self_heal_to_mp(
-                        context,
-                        dynamic_reward_picker=reward_picker,
-                        capture_fn=capture_fn,
-                        ocr_fn=ocr_fn,
-                        sleep=sleep,
-                    )
-                    continue
-                round_rec["status"] = "stopped_popup_guard"
-                round_rec["popup_outcome"] = pop_out.to_dict()
-                rounds.append(round_rec)
-                return _finish("stopped_popup_guard")
-            frame = capture_fn(context)
-            # If we just dismissed a settlement/popup screen, wait briefly for loading screen to settle
-            if pop_out.handled_count > 0 and selected_league(frame) is None:
-                for _ in range(10):
-                    if _is_stopping(context):
-                        return _finish("stopped", starts_race=stats.matches_started > 0)
-                    words_chk = ocr_fn(context, frame, (0, 0, 1280, 720))
-                    if read_mp_lobby_status(words_chk).on_intro_screen:
-                        break
-                    det_chk = classify_common_popup(
-                        words_chk,
-                        frame=frame,
-                        allow_settlement=True,
-                        allow_free_refill=False,
-                        allow_watch_ad=False,
-                        dynamic_reward_picker=reward_picker,
-                        bgr=True,
-                    )
-                    if det_chk is not None:
-                        if det_chk.action in (PopupActionKind.ABORT_SAFE, PopupActionKind.HANDOFF_CALLER):
-                            round_rec["status"] = "stopped_popup_guard"
-                            round_rec["popup_outcome"] = {"detection": det_chk.to_dict()}
-                            rounds.append(round_rec)
-                            return _finish("stopped_popup_guard")
-                        if det_chk.action == PopupActionKind.CHECK_AND_CONFIRM and det_chk.checkbox_target is not None:
-                            _tap(context, *det_chk.checkbox_target)
-                            sleep(0.45)
-                        if det_chk.target is not None:
-                            _tap(context, *det_chk.target)
-                    sleep(0.75)
-                    frame = capture_fn(context)
-                    if selected_league(frame) is not None:
-                        break
-
-        # 2. Identify current screen & read current league/currencies from Classic Intro whenever visible
-        #    If started directly on Car List with unknown true league (e.g. list was scrolled to Bronze
-        #    or left open from a previous session), back out ONCE to Classic Intro so we read the real
-        #    player league, rating, milestone score, leaderboard rank, and currencies before picking cars!
-        if (
-            selected_league(frame) is not None
-            and active_league is None
-            and player_league_override is None
-        ):
-            _emit_mp_gui_log(
-                context,
-                "[多人] 当前位于选车页且尚未读取真实段位，先返回介绍页核验段位与评级分...",
-                enabled=emit_gui_log,
-            )
-            _tap(context, *MP_DETAIL_BACK_TAP_720P)
-            for _ in range(12):
-                if _is_stopping(context):
-                    return _finish("stopped", starts_race=stats.matches_started > 0)
-                sleep(0.35)
-                probe_frame = capture_fn(context)
-                if selected_league(probe_frame) is None:
-                    frame = probe_frame
-                    probe_words = ocr_fn(context, frame, (0, 0, 1280, 720))
-                    if read_mp_lobby_status(probe_words).on_intro_screen:
-                        break
-            if _is_stopping(context):
-                return _finish("stopped", starts_race=stats.matches_started > 0)
-
-        if selected_league(frame) is None:
-            words = ocr_fn(context, frame, (0, 0, 1280, 720))
-            curr = parse_top_bar_currencies(words)
-            stats.observe_currencies(coins=curr["coins"], blue_tokens=curr["blue_tokens"])
-            lobby = read_mp_lobby_status(words)
-        else:
-            words = []
-            lobby = MPLobbyStatus(False, active_league, "car_list_fastpath", None, None, None)
-        if lobby.on_intro_screen:
-            round_rec["lobby"] = lobby.to_dict()
-            stats.observe_lobby(
-                league=lobby.league.label if lobby.league is not None else None,
-                rating=lobby.rating,
-                milestone_score=lobby.milestone_score,
-                rank_position=lobby.rank_position,
-            )
-            if player_league_override is None and lobby.league is not None:
-                active_league = lobby.league
-                round_rec["league"] = active_league.label
-            hit_stop, stop_reason = check_mp_stop_condition(
-                stop_rule=stop_rule,
-                league=lobby.league or active_league,
-                rating=lobby.rating,
-                milestone_score=lobby.milestone_score,
-                rank_position=lobby.rank_position,
-                target_league=target_league_enum,
-                target_rating=stop_target_rating,
-                target_milestone=stop_target_milestone,
-                target_rank=stop_target_rank,
-            )
-            if hit_stop:
-                round_rec["status"] = "stopped_target_reached"
-                rounds.append(round_rec)
-                return _finish(
-                    "stopped_target_reached",
-                    starts_race=stats.matches_started > 0,
-                    stop_reason=stop_reason,
-                )
-            # Tap Intro 开始 -> wait cleanly for Car Selection list (up to ~15s, no spam-tapping during loading)
-            _entered, frame = _enter_car_list_from_intro(context, capture_fn=capture_fn, sleep=sleep)
-            if _is_stopping(context):
-                return _finish("stopped", starts_race=stats.matches_started > 0)
-        elif selected_league(frame) is None:
-            if player_league_override is None and active_league is None:
-                for row in words:
-                    box = row.get("box")
-                    if isinstance(box, (list, tuple)) and len(box) == 4:
-                        cx = float(box[0]) + float(box[2]) / 2.0
-                        cy = float(box[1]) + float(box[3]) / 2.0
-                        if 80 <= cx <= 480 and 150 <= cy <= 420:
-                            home_lg = parse_league_from_text(str(row.get("text", "")))
-                            if home_lg is not None:
-                                active_league = home_lg
-                                round_rec["league"] = active_league.label
-                                break
-            # First navigate Home / Hub -> Classic Intro via OCR (works on 3-card & 4-card weekend hubs
-            # and STOPS at Intro so we always read league/rating/milestone/currencies before entering Car List!)
-            frame, words, lobby = _navigate_home_to_classic_intro(
-                context,
-                words,
-                capture_fn=capture_fn,
-                ocr_fn=ocr_fn,
-                sleep=sleep,
-            )
-            if not lobby.on_intro_screen and selected_league(frame) is None and hasattr(context, "run_task"):
-                context.run_task("多人准备_入口")
-                sleep(0.9)
-                frame = capture_fn(context)
-                if selected_league(frame) is None:
-                    words = ocr_fn(context, frame, (0, 0, 1280, 720))
-                    lobby = read_mp_lobby_status(words)
-            if lobby.on_intro_screen:
-                curr = parse_top_bar_currencies(words)
-                stats.observe_currencies(coins=curr["coins"], blue_tokens=curr["blue_tokens"])
-                round_rec["lobby"] = lobby.to_dict()
-                stats.observe_lobby(
-                    league=lobby.league.label if lobby.league is not None else None,
-                    rating=lobby.rating,
-                    milestone_score=lobby.milestone_score,
-                    rank_position=lobby.rank_position,
-                )
-                if player_league_override is None and lobby.league is not None:
-                    active_league = lobby.league
-                    round_rec["league"] = active_league.label
-                hit_stop, stop_reason = check_mp_stop_condition(
-                    stop_rule=stop_rule,
-                    league=lobby.league or active_league,
-                    rating=lobby.rating,
-                    milestone_score=lobby.milestone_score,
-                    rank_position=lobby.rank_position,
-                    target_league=target_league_enum,
-                    target_rating=stop_target_rating,
-                    target_milestone=stop_target_milestone,
-                    target_rank=stop_target_rank,
-                )
-                if hit_stop:
-                    round_rec["status"] = "stopped_target_reached"
-                    rounds.append(round_rec)
-                    return _finish(
-                        "stopped_target_reached",
-                        starts_race=stats.matches_started > 0,
-                        stop_reason=stop_reason,
-                    )
-                _entered, frame = _enter_car_list_from_intro(context, capture_fn=capture_fn, sleep=sleep)
-            if _is_stopping(context):
-                return _finish("stopped", starts_race=stats.matches_started > 0)
-
-        if active_league is None:
-            active_league = selected_league(frame) or League.BRONZE
-            round_rec["league"] = active_league.label
-        stats.observe_league(active_league.label)
-
-        # 3. Smart 9-league car selection (custom priority -> full-star reverse fallback -> TouchDrive ON)
-        sel_t0 = time.monotonic()
-        sel = select_mp_car_smart(
-            context,
-            active_league,
-            ensure_owned_filter=ensure_owned_filter,
-            auto_enable_td=auto_enable_td,
-            selection_strategy=car_strategy,
-            capture_fn=capture_fn,
-            ocr_fn=ocr_fn,
-            sleep=sleep,
-        )
-        sel_elapsed_s = time.monotonic() - sel_t0
-        round_rec["selection"] = {
-            "status": sel.get("status"),
-            "league": sel.get("league"),
-            "page": sel.get("page"),
-            "card": sel.get("card"),
-            "detail": sel.get("detail"),
-            "star_up_skips": sel.get("star_up_skips"),
-            "elapsed_s": round(sel_elapsed_s, 2),
-        }
-        if sel.get("status") == "stopped" or _is_stopping(context):
-            round_rec["status"] = "stopped"
-            rounds.append(round_rec)
-            return _finish("stopped", starts_race=stats.matches_started > 0)
-        if sel.get("status") != "selected_ready":
-            round_rec["status"] = f"selection_failed:{sel.get('status')}"
-            rounds.append(round_rec)
-            if allow_start_race and target_rounds > 1 and consecutive_errors < max_consecutive_errors:
-                consecutive_errors += 1
-                stats.record_restart(round_rec["status"])
-                stats.record_match_result(completed=False)
-                stats.save(live_stats_path)
-                _emit_mp_gui_log(
-                    context,
-                    f"[多人] 第 {completed_rounds + 1} 局选车未就绪({sel.get('status')})，执行第 {stats.restarts} 次安全自愈...",
-                    enabled=emit_gui_log,
-                )
-                _attempt_self_heal_to_mp(
-                    context,
-                    dynamic_reward_picker=reward_picker,
-                    capture_fn=capture_fn,
-                    ocr_fn=ocr_fn,
-                    sleep=sleep,
-                )
-                continue
-            return _finish(round_rec["status"])
-
-        card_sel = sel.get("card") or {}
-        sel_car_name = str(card_sel.get("vehicle_title") or f"性能分 {card_sel.get('rating') or '未知'}")
-        sel_src = "优先车单" if card_sel.get("priority_index") is not None else "满星/倒序兜底"
-        _emit_mp_gui_log(
-            context,
-            f"[多人] 第 {completed_rounds + 1}/{target_rounds} 局选车完成：{sel.get('league')} · "
-            f"{sel_car_name}（{sel_src}，耗时 {sel_elapsed_s:.1f}s）",
-            enabled=emit_gui_log,
-        )
-
-        # 4. Dry-run safety boundary
-        if not allow_start_race:
-            round_rec["status"] = "dry_run_ready"
-            rounds.append(round_rec)
-            return _finish("dry_run_ready", starts_race=False)
-
+    event("begin", target=target, live=allow_start_race)
+    log(f"启动{'实机开赛' if allow_start_race else '选车预演'}，目标 {target} 局，禁止自动消费")
+    while len(rounds) < max_attempts and stats.start_operations < target:
         if _is_stopping(context):
-            round_rec["status"] = "stopped"
-            rounds.append(round_rec)
-            return _finish("stopped", starts_race=stats.matches_started > 0)
-
-        # 5. Live Race Start -> Pre-race 261-track recognition -> Strategy v2 / Smart-Drive
-        stats.matches_started += 1
-        _tap(context, *MP_DETAIL_START_RACE_TAP_720P)
-        sleep(1.0)
-        if _is_stopping(context):
-            round_rec["status"] = "stopped_before_race"
-            rounds.append(round_rec)
-            return _finish("stopped", starts_race=True)
-        rec = recognize_mp_track_before_race(
-            context,
-            recognizer,
-            timeout_s=track_detect_timeout_s,
-            capture_fn=capture_fn,
-            ocr_fn=ocr_fn,
-            sleep=sleep,
-        )
-        round_rec["recognized_track"] = rec.to_dict()
-        if rec.method == "stopped" or _is_stopping(context):
-            round_rec["status"] = "stopped_before_race"
-            rounds.append(round_rec)
-            return _finish("stopped", starts_race=True)
-
-        strategy_doc = None
-        if use_track_strategy and rec.matched and rec.city and rec.track:
-            strategy_doc = strategy_catalog.get(
-                rec.city,
-                rec.track,
-                allowed_statuses=allowed_statuses,
-            )
-        round_rec["strategy_matched"] = strategy_doc is not None
-
-        if use_track_strategy and strategy_doc is None and (rec.city or rec.raw_text):
-            record_unmatched_mp_track(log_path, rec)
-
-        track_disp = rec.canonical_key if rec.matched else (rec.raw_text or "未识别赛道")
-        mode_disp = (
-            f"命中策略({len(strategy_doc.get('actions', []))}动作)"
-            if strategy_doc is not None
-            else ("纯视觉智能氮气" if not use_track_strategy else "视觉智能氮气兜底")
-        )
-        _emit_mp_gui_log(
-            context,
-            f"[多人] 赛道：{track_disp} | {mode_disp}",
-            enabled=emit_gui_log,
-        )
-
-        if race_runner_fn is not None:
-            race_summary = race_runner_fn(context, strategy_doc, rec)
-        else:
-            tpl_path = resolve_progress_template_path(root)
-            hud_reader = TDHudReader(
-                tpl_path,
-                detect_icons=wait_for_icons or enable_aerial_guard or smart_drive_fallback,
-                detect_minimap=smart_drive_fallback,
-            )
-            race_summary = run_td_strategy_race(
-                context,
-                strategy_doc,
-                hud_reader=hud_reader,
-                wait_for_icons=wait_for_icons,
-                enable_aerial_guard=enable_aerial_guard,
-                smart_drive_fallback=smart_drive_fallback,
-                max_duration_s=max_race_duration_s,
-                start_timeout_s=75.0,
-            )
-        rs_dict = race_summary.to_dict() if hasattr(race_summary, "to_dict") else (dict(race_summary) if isinstance(race_summary, Mapping) else {})
-        round_rec["race_summary"] = rs_dict
-        race_status = rs_dict.get("status")
-        if getattr(context.tasker, "stopping", False) or race_status == "stopped":
-            round_rec["status"] = "stopped_during_race"
-            rounds.append(round_rec)
-            return _finish("stopped", starts_race=True)
-
-        # 6. Post-race settlement recovery back to Classic Intro / Car List (single-OCR fast ticks, blue-token guarded)
-        recovered = False
-        post_lobby_snapshot: MPLobbyStatus | None = None
-        settlement_coins: int | None = None
-        finish_rank: int | None = None
-        race_time: str | None = None
-        for _ in range(30):
-            if getattr(context.tasker, "stopping", False):
-                break
-            sleep(0.60)
-            post_frame = capture_fn(context)
-            if is_race_hud_alive(post_frame, bgr=True).alive:
-                continue
-            if selected_league(post_frame) is not None:
-                recovered = True
-                break
-            post_words = ocr_fn(context, post_frame, (0, 0, 1280, 720))
-            # Harvest settlement coins / rank / time & top-bar currencies whenever visible
-            rew = parse_settlement_rewards(post_words)
-            if rew["coins_earned"] is not None and settlement_coins is None:
-                settlement_coins = rew["coins_earned"]
-            if rew["finish_rank"] is not None and finish_rank is None:
-                finish_rank = rew["finish_rank"]
-            if rew["race_time"] is not None and race_time is None:
-                race_time = rew["race_time"]
-            post_curr = parse_top_bar_currencies(post_words)
-            stats.observe_currencies(coins=post_curr["coins"], blue_tokens=post_curr["blue_tokens"])
-
-            det = classify_common_popup(
-                post_words,
-                frame=post_frame,
-                allow_settlement=True,
-                allow_free_refill=False,
-                allow_watch_ad=False,
-                dynamic_reward_picker=reward_picker,
-                bgr=True,
-            )
-            if det is not None:
-                if det.action in (PopupActionKind.ABORT_SAFE, PopupActionKind.HANDOFF_CALLER):
-                    if (
-                        det.action == PopupActionKind.HANDOFF_CALLER
-                        and det.kind in (CommonPopupKind.SERVER_ERROR, CommonPopupKind.CONNECTION_ERROR)
-                        and target_rounds > 1
-                    ):
-                        tgt = det.target or (1091, 241)
-                        _tap(context, int(tgt[0]), int(tgt[1]))
-                        stats.record_restart(f"settlement_popup:{det.kind.value}")
-                        sleep(1.2)
-                        continue
-                    round_rec["status"] = "settlement_popup_guard"
-                    round_rec["popup_outcome"] = {
-                        "aborted": det.action == PopupActionKind.ABORT_SAFE,
-                        "handoff_kind": det.kind.value,
-                        "detection": det.to_dict(),
-                    }
-                    rounds.append(round_rec)
-                    return _finish("stopped_popup_guard", starts_race=True)
-                if det.action == PopupActionKind.CHECK_AND_CONFIRM and det.checkbox_target is not None:
-                    _tap(context, *det.checkbox_target)
-                    sleep(0.35)
-                if det.target is not None:
-                    _tap(context, *det.target)
-                stats.record_popups_dismissed(1)
-                continue
-            post_lobby = read_mp_lobby_status(post_words)
-            if post_lobby.on_intro_screen:
-                stats.observe_lobby(
-                    league=post_lobby.league.label if post_lobby.league is not None else None,
-                    rating=post_lobby.rating,
-                    milestone_score=post_lobby.milestone_score,
-                    rank_position=post_lobby.rank_position,
-                )
-                if player_league_override is None and post_lobby.league is not None:
-                    active_league = post_lobby.league
-                post_lobby_snapshot = post_lobby
-                recovered = True
-                break
-            merged_post = " ".join(str(w.get("text", "")) for w in post_words).upper()
-            if any(k in merged_post for k in ("继续", "下一步", "确定", "CONTINUE", "NEXT", "OK")) and not any(
-                k in merged_post for k in ("蓝币", "购买", "礼包", "立即购买", "TOKENS", "PURCHASE", "BUY")
-            ):
-                _tap(context, *MP_SETTLEMENT_CONTINUE_TAP_720P)
-                stats.record_popups_dismissed(1)
-
-        if _is_stopping(context):
-            round_rec["status"] = "stopped_during_settlement"
-            rounds.append(round_rec)
-            return _finish("stopped", starts_race=True)
-
-        round_rec["settlement_rewards"] = {
-            "coins_earned": settlement_coins,
-            "finish_rank": finish_rank,
-            "race_time": race_time,
-        }
-        card_info = sel.get("card") or {}
-        car_label = str(card_info.get("vehicle_title") or f"rating:{card_info.get('rating') or 'unknown'}")
-        track_key = rec.canonical_key if rec.matched else None
-        stats.record_match_result(
-            completed=bool(recovered),
-            car_label=car_label,
-            used_priority_car=(card_info.get("priority_index") is not None),
-            track_key=track_key,
-            strategy_matched=strategy_doc is not None,
-            fired_actions=int(rs_dict.get("fired_actions") or 0),
-            settlement_coins=settlement_coins,
-            finish_rank=finish_rank,
-            selection_elapsed_s=sel_elapsed_s,
-            race_elapsed_s=float(rs_dict.get("elapsed_s") or 0.0),
-            cycle_elapsed_s=time.monotonic() - round_t0,
-            error_reason=None if recovered else "settlement_recovery_timeout",
-        )
+            return finish("stopped")
+        t0 = time.monotonic()
+        row = dict(round=len(rounds) + 1, status="attempting",
+                   manual_league=player_league_override.label if player_league_override is not None else None,
+                   start_attempted=False, start_sent=False, entered=False, race_finished=False,
+                   result_confirmed=False, result_evidence=[], settled=False, returned=False,
+                   settlement_rewards={}, strategy_matched=False, race_summary=None)
+        rounds.append(row)
+        retry = False
         try:
-            stats.save(live_stats_path)
-            if record_race_tape:
-                tape_rec = RaceTapeRecord(
-                    schema_version=2,
-                    timestamp=time.strftime("%Y-%m-%dT%H:%M:%S"),
-                    mode="classic_mp",
-                    league=sel.get("league"),
-                    car_rating=card_info.get("rating"),
-                    car_stars=card_info.get("stars_lit"),
-                    car_gold_max=card_info.get("gold_max"),
-                    city=rec.city,
-                    track=rec.track,
-                    strategy_matched=strategy_doc is not None,
-                    strategy_status=rs_dict.get("strategy_status"),
-                    accepted_progress=int(rs_dict.get("accepted_progress") or 0),
-                    fired_actions=int(rs_dict.get("fired_actions") or 0),
-                    missed_actions=int(rs_dict.get("missed_actions") or 0),
-                    race_elapsed_s=float(rs_dict.get("elapsed_s") or 0.0),
-                    finish_rank=finish_rank,
-                    race_time=race_time,
-                    touch_counts=dict(rs_dict.get("touch_counts") or {}),
-                    status=str(race_status or "unknown"),
-                    car_name=card_info.get("vehicle_title"),
-                    car_stars_total=card_info.get("stars_total"),
-                    car_priority_index=card_info.get("priority_index"),
-                    lobby_rating=stats.rating_latest,
-                    track_raw_ocr=rec.raw_text,
-                    track_match_method=rec.method,
-                    strategy_sha256_12=rs_dict.get("strategy_sha256_12"),
-                    planned_actions=int(rs_dict.get("planned_actions") or 0),
-                    fallback_takeover=bool(rs_dict.get("fallback_takeover_triggered") or False),
-                    use_track_strategy=bool(use_track_strategy),
-                    ticks=int(rs_dict.get("ticks") or 0),
-                    hud_liveness_hits=int(rs_dict.get("hud_liveness_hits") or 0),
-                    stop_reason=rs_dict.get("stop_reason"),
-                    progress_splits=list(rs_dict.get("progress_splits") or []),
-                    control_events=list(rs_dict.get("control_events") or []),
-                )
-                append_race_tape(tape_path, tape_rec)
-                if upload_race_tape_enabled and upload_race_tape_url:
-                    upload_race_tape(str(upload_race_tape_url).strip(), tape_rec)
-        except Exception:
-            pass
-
-        completed_rounds += 1
-        consecutive_errors = 0 if recovered else (consecutive_errors + 1)
-        round_rec["status"] = "completed" if recovered else "completed_unsettled"
-        rounds.append(round_rec)
-        rank_txt = f"第{finish_rank}" if finish_rank is not None else "未知"
-        _emit_mp_gui_log(
-            context,
-            f"[多人] 第 {completed_rounds}/{target_rounds} 局完成（名次 {rank_txt}）| {stats.format_summary_line()}",
-            enabled=emit_gui_log,
-        )
-
-        if post_lobby_snapshot is not None:
-            hit_stop, stop_reason = check_mp_stop_condition(
-                stop_rule=stop_rule,
-                league=post_lobby_snapshot.league or active_league,
-                rating=post_lobby_snapshot.rating,
-                milestone_score=post_lobby_snapshot.milestone_score,
-                rank_position=post_lobby_snapshot.rank_position,
-                target_league=target_league_enum,
-                target_rating=stop_target_rating,
-                target_milestone=stop_target_milestone,
-                target_rank=stop_target_rank,
-            )
-            if hit_stop:
-                return _finish(
-                    "stopped_target_reached",
-                    starts_race=True,
-                    stop_reason=stop_reason,
-                )
-
-        if not recovered and completed_rounds < target_rounds:
-            if consecutive_errors <= max_consecutive_errors:
-                stats.record_restart("settlement_recovery_timeout")
-                stats.save(live_stats_path)
-                _emit_mp_gui_log(
-                    context,
-                    f"[多人] 结算返回超时，执行第 {stats.restarts} 次安全自愈...",
-                    enabled=emit_gui_log,
-                )
-                _attempt_self_heal_to_mp(
-                    context,
-                    dynamic_reward_picker=reward_picker,
-                    capture_fn=capture_fn,
-                    ocr_fn=ocr_fn,
-                    sleep=sleep,
-                )
-                continue
-            return _finish("settlement_recovery_timeout", starts_race=True)
-
-    return _finish("completed", starts_race=True)
+            status = row["status"] = play()
+            check()
+            if status.startswith("selection_failed:") or status in {
+                "unsafe_detail", "fuel_changed", "rating_changed", "vehicle_changed", "vehicle_unverified",
+                "stars_unverified", "stars_changed", "below_star_floor",
+            }:
+                stats.selection_failures += 1
+            if status == "completed":
+                errors = 0
+            elif status in {"network_error", "intro_probe_failed", "intro_navigation_failed",
+                            "car_list_entry_failed", "intro_changed", "selection_failed:not_on_car_list"}:
+                if len(rounds) >= max_attempts:
+                    status = "attempts_exhausted"
+                elif errors < budget:
+                    retry = recover(status, row.get("network_target"))
+                    if not retry:
+                        status = "stopped_popup_guard" if row.get("recovery_guard") else "recovery_failed"
+        except _MPStop:
+            status = row["status"] = "stopped"
+        except Exception as exc:
+            status = row["status"] = "stopped" if _is_stopping(context) else "runtime_error"
+            import traceback
+            row["error_type"] = type(exc).__name__
+            row["error_frames"] = [f"{Path(f.filename).name}:{f.lineno}:{f.name}"
+                                   for f in traceback.extract_tb(exc.__traceback__)[-6:]]
+            event("exception", error=type(exc).__name__, frames=row["error_frames"])
+        row["elapsed_s"] = round(time.monotonic() - t0, 3)
+        account()
+        persist("round", append_event, session / "rounds.jsonl", row)
+        if allow_start_race:
+            persist("stats", stats.save, live_stats_path)
+        if retry:
+            continue
+        if status != "completed":
+            return finish(status)
+        log(f"完整闭环 {stats.matches_completed}/{target}，{stats.format_summary_line()}")
+        if row.get("stop_reason"):
+            return finish("stopped_target_reached")
+        if stats.matches_completed >= target:
+            return finish("completed")
+    return finish("attempts_exhausted")

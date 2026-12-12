@@ -195,6 +195,7 @@ REMOVED_TEST_TASKS = [
 
 VERBATIM_PIPELINES = (
     "mp_universal.json",
+    "race_screens.json",
     "multiplayer_loop.json",
     "multiplayer_loop_3_白金.json",
     "multiplayer_loop_3_黄金.json",
@@ -624,7 +625,7 @@ def _build_mp_universal_options() -> dict:
             "label": "选车方案",
             "description": (
                 "默认按内置 9 段位优先车单选车（可在 config/mp_car_selection_strategy.json 自定义），"
-                "优先车无油时自动按满星从高到低兜底，严禁误点升星/解锁/蓝币补油。"
+                "推荐车与兜底车均复核详情星级，默认至少 3 星且距满星最多差 1 星。无油或星级不足会跳过。"
             ),
             "default_case": "智能优先选车",
             "cases": [
@@ -943,7 +944,7 @@ def _build_mp_universal_options() -> dict:
         "多人_磁带上传地址": {
             "type": "input",
             "label": "自定义上传接口（HTTPS）",
-            "description": "仅接受 https:// 开头的自定义接收端地址；每局结束后异步发送单条匿名跑图记录，失败不影响挂机。",
+            "description": "使用 HTTPS，HTTP 仅限本机。后台队列最多 8 条，上传失败不影响本地记录。",
             "inputs": [
                 {
                     "name": "upload_race_tape_url",
@@ -1326,6 +1327,11 @@ def validate_package(out: Path, work: Path) -> dict:
             nodes[name] = (path.name, node)
             if isinstance(node, dict) and node.get("custom_action"):
                 referenced_actions.add(node["custom_action"])
+
+    # Python invokes these recognition nodes directly, outside the next/on_error graph.
+    for name in read_json(ROOT / "assets/resource/pipeline/race_screens.json"):
+        if name not in nodes:
+            raise ValueError(f"missing race recognition node: {name}")
 
     dangling: list[tuple[str, str, str]] = []
     for name, (fname, node) in nodes.items():

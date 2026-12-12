@@ -24,6 +24,9 @@ Key capabilities:
 
 from __future__ import annotations
 
+from .mp_control import cancellable_sleep
+from .mp_stats import append_event
+
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 import json
@@ -355,6 +358,7 @@ class TrackRecognizer:
         custom_aliases: Mapping[str, tuple[str, str]] | None = None,
     ) -> None:
         self.catalog = strategy_catalog or RaceStrategyCatalog()
+        self._ambiguous_full: set[str] = set()
         self._pairs: set[tuple[str, str]] = set()
         self._by_compact_full: dict[str, tuple[str, str]] = {}
         self._by_compact_track: dict[str, list[tuple[str, str]]] = {}
@@ -373,11 +377,16 @@ class TrackRecognizer:
 
         # Index extra tracks (e.g. multiplayer_tracks.json)
         for city, track in extra_tracks:
-            if city and track:
+            if city and track and _compact_key(f"{city} {track}") not in self._by_compact_full:
                 self._register_pair(city, track)
 
         if custom_aliases:
             self.apply_custom_aliases(custom_aliases)
+
+    def _index_full(self, key, pair):
+        if key in self._by_compact_full and self._by_compact_full[key] != pair:
+            self._ambiguous_full.add(key)
+        self._by_compact_full[key] = pair
 
     def _register_pair(
         self,
@@ -389,18 +398,18 @@ class TrackRecognizer:
     ) -> None:
         pair = (city, track)
         self._pairs.add(pair)
-        self._by_compact_full[_compact_key(f"{city} {track}")] = pair
+        self._index_full(_compact_key(f"{city} {track}"), pair)
         self._by_compact_track.setdefault(_compact_key(track), []).append(pair)
         for alt in aliases:
             if alt:
-                self._by_compact_full[_compact_key(f"{city} {alt}")] = pair
+                self._index_full(_compact_key(f"{city} {alt}"), pair)
                 self._by_compact_track.setdefault(_compact_key(alt), []).append(pair)
         if en_name:
             en_c = _compact_key(en_name)
             if en_c:
                 self._by_en_route.setdefault(en_c, []).append(pair)
                 for hdr in CN_CITY_TO_EN_HEADERS.get(city, ()):
-                    self._by_compact_full[_compact_key(f"{hdr} {en_name}")] = pair
+                    self._index_full(_compact_key(f"{hdr} {en_name}"), pair)
 
     def apply_custom_aliases(self, aliases: Mapping[str, tuple[str, str]]) -> int:
         """Install hotfix/user alias overrides mapping normalized raw text -> ``(city, track)``."""
@@ -423,7 +432,7 @@ class TrackRecognizer:
         observed_lines: tuple[str, ...] = (),
     ) -> TrackRecognitionResult:
         city, track = pair
-        doc = self.catalog.get(city, track, allowed_statuses=None)
+        doc = self.catalog.get(city, track, allowed_statuses=None, allow_leaf_fallback=False)
         return TrackRecognitionResult(
             matched=True,
             city=city,
@@ -453,7 +462,7 @@ class TrackRecognizer:
         resolved_city_hint = canonical_city_of(city_hint) if city_hint else None
 
         # 1. Custom/hotfix alias layer (exact or safe substring >= 4 chars)
-        if norm in self._custom_aliases:
+        if norm in self._custom_aliases and resolved_city_hint in (None, self._custom_aliases[norm][0]):
             return self._enrich(
                 self._custom_aliases[norm],
                 method="custom_alias_exact",
@@ -462,20 +471,13 @@ class TrackRecognizer:
                 banner_lit=banner_lit,
                 observed_lines=observed_lines,
             )
-        for ak, target in self._custom_aliases.items():
-            if len(ak) >= 4 and (ak in norm or norm in ak):
-                return self._enrich(
-                    target,
-                    method="custom_alias_sub",
-                    confidence=0.95,
-                    raw_text=str(raw_text).strip(),
-                    banner_lit=banner_lit,
-                    observed_lines=observed_lines,
-                )
-
         # 2. Exact full (city + track) or EN (header + route) match
         comp = _compact_key(norm)
+        if comp in self._ambiguous_full:
+            return None
         if comp in self._by_compact_full:
+            if resolved_city_hint not in (None, self._by_compact_full[comp][0]):
+                return None
             return self._enrich(
                 self._by_compact_full[comp],
                 method="exact_full",
@@ -502,6 +504,8 @@ class TrackRecognizer:
                         banner_lit=banner_lit,
                         observed_lines=observed_lines,
                     )
+                if cands:
+                    return None
             if len(cands) == 1:
                 return self._enrich(
                     cands[0],
@@ -516,6 +520,8 @@ class TrackRecognizer:
         stripped = strip_leading_region_header(norm)
         if stripped is not None:
             hdr_city, rest = stripped
+            if resolved_city_hint not in (None, hdr_city):
+                return None
             if not is_region_header_name(rest) and not is_non_track_noise_text(rest):
                 sub = self.match_text(
                     rest,
@@ -554,7 +560,7 @@ class TrackRecognizer:
             )
             best_score, best_pair = scored[0]
             second_score = next((sc for sc, p in scored[1:] if p != best_pair), 0.0)
-            min_thresh = 0.78 if re.search(r"[\u4e00-\u9fff]", comp) else 0.82
+            min_thresh = 0.94 if re.search(r"[\u4e00-\u9fff]", comp) else 0.91
             if best_score >= min_thresh and (best_score - second_score) >= 0.08:
                 return self._enrich(
                     best_pair,
@@ -596,6 +602,7 @@ class TrackRecognizer:
                 city_hint = canonical_city_of(ln)
                 break
 
+        tentative = None
         # Pass 2: match single lines, then adjacent two-line stitches
         for idx, ln in enumerate(cleaned):
             if is_region_header_name(ln) or is_non_track_noise_text(ln):
@@ -604,7 +611,9 @@ class TrackRecognizer:
                 first_non_noise = ln
             hit = self.match_text(ln, city_hint=city_hint, banner_lit=banner_lit, observed_lines=observed_tuple)
             if hit is not None:
-                return hit
+                if hit.method != "known_city_unlisted_track":
+                    return hit
+                tentative = tentative or hit
             if idx + 1 < len(cleaned):
                 nxt = cleaned[idx + 1]
                 if not is_region_header_name(nxt) and not is_non_track_noise_text(nxt):
@@ -614,8 +623,11 @@ class TrackRecognizer:
                         banner_lit=banner_lit,
                         observed_lines=observed_tuple,
                     )
-                    if pair_hit is not None:
+                    if pair_hit is not None and pair_hit.in_strategy_catalog:
                         return pair_hit
+
+        if tentative:
+            return tentative
 
         return TrackRecognitionResult(
             matched=False,
@@ -665,9 +677,7 @@ def record_unmatched_mp_track(
         "in_strategy_catalog": result.in_strategy_catalog,
         "observed_lines": list(result.observed_lines),
     }
-    with p.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
-    return p
+    return append_event(p, entry)
 
 
 def detect_mp_track_from_ocr(
@@ -702,6 +712,7 @@ def recognize_mp_track_before_race(
     sleep: Callable[[float], None] = time.sleep,
 ) -> TrackRecognitionResult:
     """Poll Multiplayer pre-race screen until track is recognized, race HUD starts, or timeout."""
+    sleep = cancellable_sleep(context, sleep)
     deadline = monotonic() + max(0.5, float(timeout_s))
     last_result = TrackRecognitionResult(
         matched=False, city=None, track=None, method="timeout", confidence=0.0, raw_text=None

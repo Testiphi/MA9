@@ -18,7 +18,49 @@ import re
 import time
 import unicodedata
 from typing import Any, Iterable, Mapping
+import os
+import queue
+import threading
+import uuid
 import urllib.request
+from urllib.parse import urlsplit
+
+from .currency_guard import has_blue_token_pixels
+
+
+def atomic_json(path: Path, data: dict) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    with temp.open("w", encoding="utf8") as stream:
+        json.dump(data, stream, ensure_ascii=False, indent=2)
+        stream.flush()
+        os.fsync(stream.fileno())
+    temp.replace(path)
+    return path
+
+
+def append_event(path: Path, event: dict, limit: int = 16 * 1024 * 1024) -> Path:
+    """Keep a torn final line intact in its own segment. Never overwrite evidence."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = (json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n").encode()
+    if path.exists() and path.stat().st_size:
+        with path.open("rb") as stream:
+            stream.seek(-1, 2)
+            rotate = stream.read(1) != b"\n" or stream.tell() + len(data) > limit
+        if rotate:
+            for idx in range(1, 5):
+                archive = path.with_suffix(f".{idx}.jsonl")
+                if not archive.exists():
+                    path.rename(archive)
+                    break
+            else:
+                raise OSError("archive capacity reached")
+    with path.open("ab") as stream:
+        stream.write(data)
+        stream.flush()
+        os.fsync(stream.fileno())
+    return path
+
 
 
 def _parse_int_token(text: str, *, lo: int, hi: int) -> int | None:
@@ -34,7 +76,7 @@ def _parse_int_token(text: str, *, lo: int, hi: int) -> int | None:
 
 
 def parse_top_bar_currencies(
-    ocr_words: Iterable[Mapping[str, Any]],
+    ocr_words: Iterable[Mapping[str, Any]], *, frame=None,
 ) -> dict[str, int | None]:
     """Read (blue_tokens, coins) from the top lobby/garage currency bar (1280x720).
 
@@ -52,15 +94,22 @@ def parse_top_bar_currencies(
             continue
         cx = float(box[0]) + float(box[2]) / 2.0
         cy = float(box[1]) + float(box[3]) / 2.0
-        if cy > 78:
+        if not 10 <= cy <= 54 or float(row.get("confidence", 1.0)) < 0.80:
             continue
-        txt = str(row.get("text", "")).strip()
-        # Require top-bar currency formatting ("+" suffix or comma-grouped / >= 1000) to avoid stray "1"
-        has_currency_fmt = ("+" in txt) or ("," in txt) or ("，" in txt)
-        if 640 <= cx <= 820 and blue_tokens is None and has_currency_fmt:
-            blue_tokens = _parse_int_token(txt, lo=0, hi=50_000_000)
-        elif 820 < cx <= 1035 and coins is None and has_currency_fmt:
-            coins = _parse_int_token(txt, lo=100, hi=2_000_000_000)
+        txt = unicodedata.normalize("NFKC", str(row.get("text", ""))).replace(" ", "")
+        if not re.fullmatch(r"(?:\d{1,3}(?:,\d{3})+|\d{1,9})\+?", txt):
+            continue
+        if not (txt.endswith("+") or "," in txt):
+            continue
+        value = int(txt.rstrip("+").replace(",", ""))
+        if 695 <= cx <= 793 and value <= 50_000_000:
+            if frame is not None and not has_blue_token_pixels(frame, (638, 10, 46, 40), min_hits=5)[0]:
+                continue
+            if blue_tokens is not None and value != blue_tokens:
+                return {"blue_tokens": None, "coins": None}
+            blue_tokens = value
+        elif 860 <= cx <= 997 and coins is None:
+            coins = value
     return {"blue_tokens": blue_tokens, "coins": coins}
 
 
@@ -77,10 +126,20 @@ def parse_settlement_rewards(
     finish_rank: int | None = None
     race_time: str | None = None
 
-    m_rank = re.search(r"第\s*([1-8])\b", merged)
+    # The winner's upper banner can precede the local player's bottom row.
+    own = []
+    for r in rows:
+        box = r.get("box")
+        if isinstance(box, (list, tuple)) and len(box) == 4:
+            x, y, w, h = map(float, box)
+            if x + w / 2 < 510 and (y + h / 2 > 590 or
+                    (y + h / 2 < 170 and ("比赛奖励" in merged or "总金币" in merged))):
+                own.append(str(r["text"]))
+    local = " ".join(own) if own else ("" if "获胜者" in merged else merged)
+    m_rank = re.search(r"第\s*([1-8])\b", local)
     if m_rank:
         finish_rank = int(m_rank.group(1))
-    m_time = re.search(r"(\d{2}:\d{2}[:.]\d{3})", merged)
+    m_time = re.search(r"(\d{2}:\d{2}[:.]\d{3})", local)
     if m_time:
         race_time = m_time.group(1)
 
@@ -120,11 +179,20 @@ def format_duration_hms(seconds: float) -> str:
 class MPSessionStats:
     """Live & persistent statistics for an autonomous Multiplayer run."""
 
-    session_id: str = field(default_factory=lambda: time.strftime("%Y%m%d-%H%M%S"))
+    session_id: str = field(default_factory=lambda: time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:8])
     started_at: float = field(default_factory=time.time)
     started_at_iso: str = field(default_factory=lambda: time.strftime("%Y-%m-%dT%H:%M:%S"))
     last_restart_at: float | None = None
     last_restart_at_iso: str | None = None
+    start_operations: int = 0
+    matches_finished: int = 0
+    results_confirmed: int = 0
+    results_unknown: int = 0
+    selection_failures: int = 0
+    banners_recognized: int = 0
+    strategies_executed: int = 0
+    strategy_takeovers: int = 0
+    visual_fallbacks: int = 0
     matches_started: int = 0
     matches_completed: int = 0
     matches_failed: int = 0
@@ -161,7 +229,21 @@ class MPSessionStats:
     finish_ranks: list[int] = field(default_factory=list)
     errors: list[dict[str, Any]] = field(default_factory=list)
 
-    def observe_currencies(self, *, coins: int | None = None, blue_tokens: int | None = None) -> None:
+    balance_snapshots: list[dict[str, Any]] = field(default_factory=list)
+
+    def observe_currencies(self, *, coins: int | None = None, blue_tokens: int | None = None,
+                           stage: str = "confirmed", readings: list[int | None] | None = None) -> None:
+        """Commit one checkpoint. Runtime callers pass consecutive independent OCR samples."""
+        if readings is not None:
+            blue_tokens = None
+            if len(readings) >= 2 and readings[-1] is not None:
+                value = readings[-1]
+                jump = self.blue_tokens_latest is not None and abs(value - self.blue_tokens_latest) >= 1000
+                needed = 3 if jump or value < 1000 else 2
+                if readings[-needed:] == [value] * needed:
+                    blue_tokens = value
+        self.balance_snapshots.append(dict(ts=time.strftime("%H:%M:%S"), stage=stage,
+                                           blue_tokens=blue_tokens, coins=coins, readings=readings))
         if coins is not None:
             if self.coins_start is None:
                 self.coins_start = coins
@@ -170,6 +252,17 @@ class MPSessionStats:
             if self.blue_tokens_start is None:
                 self.blue_tokens_start = blue_tokens
             self.blue_tokens_latest = blue_tokens
+
+    @property
+    def balance_changes(self) -> list[int]:
+        values = [x["blue_tokens"] for x in self.balance_snapshots if x["blue_tokens"] is not None]
+        return [b - a for a, b in zip(values, values[1:])]
+
+    @property
+    def balance_complete(self) -> bool:
+        return len(self.balance_snapshots) >= 2 and all(
+            x["blue_tokens"] is not None for x in self.balance_snapshots
+        )
 
     def observe_league(self, league_label: str | None) -> None:
         if not league_label:
@@ -256,7 +349,7 @@ class MPSessionStats:
                 )
         if strategy_matched:
             self.strategies_matched += 1
-        elif track_key:
+        else:
             self.unmatched_tracks += 1
         if fired_actions > 0:
             self.total_strategy_actions_fired += int(fired_actions)
@@ -301,16 +394,12 @@ class MPSessionStats:
         return max(delta, self.coins_earned_settlement)
 
     @property
-    def blue_tokens_spent(self) -> int:
-        if self.blue_tokens_start is None or self.blue_tokens_latest is None:
-            return 0
-        return max(0, self.blue_tokens_start - self.blue_tokens_latest)
+    def blue_tokens_spent(self) -> int | None:
+        return sum(-d for d in self.balance_changes if d < 0) if self.balance_complete else None
 
     @property
-    def blue_tokens_gained(self) -> int:
-        if self.blue_tokens_start is None or self.blue_tokens_latest is None:
-            return 0
-        return max(0, self.blue_tokens_latest - self.blue_tokens_start)
+    def blue_tokens_gained(self) -> int | None:
+        return sum(d for d in self.balance_changes if d > 0) if self.balance_complete else None
 
     @property
     def rating_delta(self) -> int | None:
@@ -395,9 +484,9 @@ class MPSessionStats:
         return (
             f"[运行 {format_duration_hms(self.elapsed_s)} | "
             f"{lg} {rt}{rt_d} | 系列赛分 {ms}{ms_d} | "
-            f"完赛 {self.matches_completed}/{self.matches_started}(连稳{self.current_clean_streak}) "
+            f"闭环 {self.matches_completed}/{self.matches_started}(连稳{self.current_clean_streak}) "
             f"胜率{wr} 前三{pr} | "
-            f"金币 +{self.coins_earned_best:,}{cph} | 蓝币耗 {self.blue_tokens_spent} | 重启 {self.restarts}]"
+            f"金币 +{self.coins_earned_best:,}{cph} | 蓝币观测减少 {self.blue_tokens_spent if self.balance_complete else '未知'} | 重启 {self.restarts}]"
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -427,7 +516,19 @@ class MPSessionStats:
             "rank_position_start": self.rank_position_start,
             "rank_position_latest": self.rank_position_latest,
             "rank_position_delta": self.rank_position_delta,
+            "start_operations": self.start_operations,
             "matches_started": self.matches_started,
+            "matches_finished": self.matches_finished,
+            "results_confirmed": self.results_confirmed,
+            "results_unknown": self.results_unknown,
+            "selection_failures": self.selection_failures,
+            "banners_recognized": self.banners_recognized,
+            "banner_recognition_rate": self.banners_recognized / self.matches_started if self.matches_started else None,
+            "strategies_executed": self.strategies_executed,
+            "strategy_execution_rate": self.strategies_executed / self.strategies_matched if self.strategies_matched else None,
+            "strategy_takeovers": self.strategy_takeovers,
+            "takeover_rate": self.strategy_takeovers / self.strategies_matched if self.strategies_matched else None,
+            "visual_fallbacks": self.visual_fallbacks,
             "matches_completed": self.matches_completed,
             "matches_failed": self.matches_failed,
             "restarts": self.restarts,
@@ -451,6 +552,11 @@ class MPSessionStats:
             "coins_earned": self.coins_earned_best,
             "coins_per_hour": self.coins_per_hour,
             "blue_tokens_start": self.blue_tokens_start,
+            "balance_snapshots": self.balance_snapshots,
+            "balance_confidence": "sampled" if self.balance_complete else "unknown",
+            "observed_decreases": sum(-v for v in self.balance_changes if v < 0) if self.balance_changes else None,
+            "observed_increases": sum(v for v in self.balance_changes if v > 0) if self.balance_changes else None,
+            "blue_tokens_net": sum(self.balance_changes) if self.balance_complete else None,
             "blue_tokens_latest": self.blue_tokens_latest,
             "blue_tokens_gained": self.blue_tokens_gained,
             "blue_tokens_spent": self.blue_tokens_spent,
@@ -469,10 +575,7 @@ class MPSessionStats:
         }
 
     def save(self, path: str | Path) -> Path:
-        p = Path(path)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps(self.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
-        return p
+        return atomic_json(Path(path), self.to_dict())
 
 
 # ---------------------------------------------------------------------------
@@ -540,6 +643,7 @@ class RaceTapeRecord:
     control_events: list[list[Any]] = field(default_factory=list)
     client_version: str = "v0.1.0-baseline"
     tape_id: str | None = None
+    cycle_status: str | None = None
 
     def resolved_race_time_ms(self) -> int | None:
         return self.race_time_ms if self.race_time_ms is not None else parse_race_time_ms(self.race_time)
@@ -562,8 +666,6 @@ class RaceTapeRecord:
             "name": self.track,
             "method": self.track_match_method,
         }
-        if not self.strategy_matched and self.track_raw_ocr:
-            track_obj["raw_ocr"] = str(self.track_raw_ocr)[:80]
         car_obj = {
             k: v
             for k, v in {
@@ -596,6 +698,7 @@ class RaceTapeRecord:
         }
         result_obj: dict[str, Any] = {
             "status": self.status,
+            "cycle": self.cycle_status,
             "stop": self.stop_reason,
             "rank": self.finish_rank,
             "time": self.race_time,
@@ -670,11 +773,7 @@ class RaceTapeRecord:
 
 def append_race_tape(path: str | Path, record: RaceTapeRecord) -> Path:
     """Append one compact anonymized Race Tape v2 packet to a local JSONL file."""
-    p = Path(path)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    with p.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(record.to_compact_packet(), ensure_ascii=False, separators=(",", ":")) + "\n")
-    return p
+    return append_event(Path(path), record.to_compact_packet())
 
 
 def build_race_tape_upload_payload(
@@ -688,6 +787,10 @@ def build_race_tape_upload_payload(
     """
     items = [records] if isinstance(records, RaceTapeRecord) else list(records)
     packets = [r.to_compact_packet() for r in items]
+    for packet in packets:
+        packet["car"].pop("name", None)
+        if not packet["strategy"]["matched"]:
+            packet["track"].pop("name", None)
     raw = json.dumps(
         {"schema": "ma9-race-tape-batch-v2", "v": 2, "tapes": packets},
         ensure_ascii=False,
@@ -714,7 +817,15 @@ def upload_race_tape(
     if not endpoint_url or not str(endpoint_url).strip():
         return {"uploaded": False, "reason": "disabled", "count": 0}
     url = str(endpoint_url).strip()
-    if not (url.startswith("https://") or url.startswith("http://127.0.0.1") or url.startswith("http://localhost")):
+    try:
+        parsed = urlsplit(url)
+        valid = (parsed.scheme == "https" or
+                 (parsed.scheme == "http" and parsed.hostname in {"localhost", "127.0.0.1", "::1"}))
+        valid = (valid and parsed.hostname and parsed.username is None and parsed.password is None
+                 and not parsed.fragment and parsed.port != 0 and not re.search(r"[\s\\\x00-\x1f]", url))
+    except ValueError:
+        valid = False
+    if not valid:
         return {"uploaded": False, "reason": "insecure_endpoint_rejected", "count": 0}
     wire, raw_len, count = build_race_tape_upload_payload(records, compress=compress)
     if count == 0:
@@ -730,7 +841,7 @@ def upload_race_tape(
         headers["Authorization"] = f"Bearer {api_token}"
     req = urllib.request.Request(url, data=wire, headers=headers, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=float(timeout_s)) as resp:
+        with urllib.request.build_opener(_NoRedirect).open(req, timeout=float(timeout_s)) as resp:
             return {
                 "uploaded": 200 <= resp.status < 300,
                 "status": int(resp.status),
@@ -742,9 +853,47 @@ def upload_race_tape(
     except Exception as exc:
         return {
             "uploaded": False,
-            "reason": f"{type(exc).__name__}:{exc}",
+            "reason": type(exc).__name__,
             "count": count,
             "raw_bytes": raw_len,
             "wire_bytes": len(wire),
             "compressed": bool(compress),
         }
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+_uploads = queue.Queue(maxsize=8)
+_upload_lock = threading.Lock()
+_worker = None
+
+
+def _upload_worker() -> None:
+    while True:
+        endpoint, tape, events = _uploads.get()
+        try:
+            try:
+                result = upload_race_tape(endpoint, tape)
+            except Exception as exc:
+                result = {"uploaded": False, "reason": type(exc).__name__}
+            append_event(events, dict(event="upload_result", tape=tape.resolved_tape_id(), **result))
+        except Exception as exc:
+            print(f"[MP] upload_result_log_failed {type(exc).__name__}", flush=True)
+        finally:
+            _uploads.task_done()
+            del endpoint, tape
+
+
+def enqueue_upload(endpoint: str, tape: RaceTapeRecord, events: Path) -> str:
+    global _worker
+    with _upload_lock:
+        if _worker is None or not _worker.is_alive():
+            _worker = threading.Thread(target=_upload_worker, daemon=True, name="mp-tape")
+            _worker.start()
+    try:
+        _uploads.put_nowait((endpoint, tape, events))
+        return "queued"
+    except queue.Full:
+        return "queue_full"

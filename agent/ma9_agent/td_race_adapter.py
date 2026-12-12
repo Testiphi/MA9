@@ -14,6 +14,8 @@ emulator. Held touches are always released in a ``finally`` block.
 
 from __future__ import annotations
 
+from .mp_control import cancellable_sleep, stopping, touch_swipe
+
 from dataclasses import dataclass, field
 import hashlib
 import json
@@ -66,6 +68,10 @@ def _wait_job(job: Any) -> bool:
     return bool(getattr(job, "succeeded", True))
 
 
+class _InputCancelled(Exception):
+    pass
+
+
 class MaaTDTouchActuator:
     """Translates ``TDControlCommand`` into MaaFramework multi-touch calls."""
 
@@ -80,10 +86,11 @@ class MaaTDTouchActuator:
         nitro_cut_hold_s: float = DEFAULT_NITRO_CUT_HOLD_S,
         coords: Mapping[str, tuple[int, int]] = TD_TOUCH_COORDS_720P,
     ) -> None:
-        self.controller = controller
+        self._controller = controller
         self._context = context
-        self._use_direct = context is not None and callable(getattr(context, "run_action_direct", None))
-        self._sleep = sleep
+        self._movable = context is not None and callable(getattr(controller, "post_touch_move", None))
+        self._use_direct = not self._movable and callable(getattr(context, "run_action_direct", None))
+        self._sleep = cancellable_sleep(context, sleep)
         self.swipe_duration_ms = int(swipe_duration_ms)
         self.double_tap_gap_s = float(double_tap_gap_s)
         self.nitro_cut_hold_s = float(nitro_cut_hold_s)
@@ -101,27 +108,44 @@ class MaaTDTouchActuator:
             "route_tap": 0,
         }
 
+    @property
+    def controller(self):
+        # AgentServer controller proxies can expire after other reverse RPCs
+        # (captures, recognition). Resolve a new proxy at each submission.
+        return self._context.tasker.controller if self._context is not None else self._controller
+
+    def _check_active(self) -> None:
+        if stopping(self._context):
+            raise _InputCancelled
+
     def _click(self, x: int, y: int, *, contact: int) -> None:
         if self._use_direct:
             from maa.pipeline import JActionType, JClick
 
+            self._check_active()
             self._context.run_action_direct(
                 JActionType.Click,
                 JClick(target=(int(x), int(y), 1, 1), contact=int(contact), pressure=1),
             )
             return
-        _wait_job(self.controller.post_click(int(x), int(y), contact=contact))
+        self._check_active()
+        if not _wait_job(self.controller.post_click(int(x), int(y), contact=contact)):
+            raise RuntimeError("td_click_failed")
 
     def _touch_down(self, x: int, y: int, *, contact: int) -> None:
         if self._use_direct:
             from maa.pipeline import JActionType, JTouch
 
+            self._check_active()
             self._context.run_action_direct(
                 JActionType.TouchDown,
                 JTouch(contact=int(contact), target=(int(x), int(y), 1, 1), pressure=1),
             )
             return
-        _wait_job(self.controller.post_touch_down(int(x), int(y), contact=contact))
+        self._check_active()
+        if not _wait_job(self.controller.post_touch_down(int(x), int(y), contact=contact)):
+            self._touch_up(contact=contact)
+            raise RuntimeError("td_touch_down_failed")
 
     def _touch_up(self, *, contact: int) -> None:
         if self._use_direct:
@@ -135,9 +159,16 @@ class MaaTDTouchActuator:
         _wait_job(self.controller.post_touch_up(contact=contact))
 
     def _swipe(self, x1: int, y1: int, x2: int, y2: int, *, contact: int) -> None:
+        if self._movable:
+            if not touch_swipe(self._context, (x1, y1), (x2, y2), self.swipe_duration_ms,
+                               contact=contact, sleep=self._sleep):
+                self._check_active()
+                raise RuntimeError("route_swipe_failed")
+            return
         if self._use_direct:
             from maa.pipeline import JActionType, JSwipe
 
+            self._check_active()
             self._context.run_action_direct(
                 JActionType.Swipe,
                 JSwipe(
@@ -149,6 +180,7 @@ class MaaTDTouchActuator:
                 ),
             )
             return
+        self._check_active()
         _wait_job(
             self.controller.post_swipe(
                 int(x1), int(y1), int(x2), int(y2), self.swipe_duration_ms, contact=contact
@@ -167,6 +199,13 @@ class MaaTDTouchActuator:
 
     def apply(self, cmd: TDControlCommand) -> None:
         """Apply one tick's ``TDControlCommand`` across dedicated contact slots."""
+        try:
+            self._check_active()
+            self._apply(cmd)
+        except _InputCancelled:
+            self.release_all()
+
+    def _apply(self, cmd: TDControlCommand) -> None:
         if cmd.interrupt is not None:
             self.release_all()
             return
@@ -191,8 +230,10 @@ class MaaTDTouchActuator:
         elif cmd.drift_cmd == "tap_cut":
             self._release_drift_if_held()
             self._touch_down(bx, by, contact=CONTACT_BRAKE)
-            self._sleep(self.nitro_cut_hold_s)
-            self._touch_up(contact=CONTACT_BRAKE)
+            try:
+                self._sleep(self.nitro_cut_hold_s)
+            finally:
+                self._touch_up(contact=CONTACT_BRAKE)
             self.touch_counts["tap_cut"] += 1
 
         # 2. Nitro channel (contact=2)
@@ -228,6 +269,8 @@ def default_race_screen_classifier(context: Any, frame: np.ndarray) -> ScreenSta
     if not callable(run_rec):
         return ScreenState.UNKNOWN
     for node_name, state in _SCREEN_RECOGNITION_ORDER:
+        if stopping(context):
+            break
         try:
             detail = run_rec(node_name, frame)
         except Exception:
@@ -276,6 +319,7 @@ class TDRaceRunSummary:
     missed_actions: int
     elapsed_s: float
     touch_counts: dict[str, int] = field(default_factory=dict)
+    race_started: bool = False
     hud_liveness_hits: int = 0
     fallback_takeover_triggered: bool = False
     strategy_sha256_12: str | None = None
@@ -298,6 +342,7 @@ class TDRaceRunSummary:
             "missed_actions": self.missed_actions,
             "elapsed_s": round(self.elapsed_s, 3),
             "touch_counts": dict(self.touch_counts),
+            "race_started": self.race_started,
             "hud_liveness_hits": self.hud_liveness_hits,
             "fallback_takeover_triggered": self.fallback_takeover_triggered,
             "progress_splits": list(self.progress_splits),
@@ -316,6 +361,7 @@ def run_td_strategy_race(
     progress_stall_fallback_s: float = 9.0,
     max_duration_s: float = 150.0,
     start_timeout_s: float = 25.0,
+    on_enter: Callable[[], None] | None = None,
     post_race_missing_s: float = 2.5,
     tick_interval_s: float = 0.05,
     interrupt_check_interval_s: float = 0.8,
@@ -337,6 +383,7 @@ def run_td_strategy_race(
             detect_minimap=smart_drive_fallback,
         )
     )
+    sleep = cancellable_sleep(context, sleep)
     reader.reset()
     controller = StrategyV2Controller(
         strategy_doc,
@@ -430,6 +477,8 @@ def run_td_strategy_race(
             if screen is ScreenState.RACE or has_live_hud:
                 if not race_started:
                     race_start_t = now
+                    if on_enter is not None:
+                        on_enter()
                 race_started = True
                 last_hud_seen_t = now
                 race_t_ms = max(0, int(round((now - (race_start_t if race_start_t is not None else t0)) * 1000.0)))
@@ -462,9 +511,12 @@ def run_td_strategy_race(
                 )
                 prev_drift = actuator.drift_held
                 actuator.apply(cmd)
+                if stopping(context):
+                    stop_status, stop_reason = "stopped", "tasker_stopping"
+                    break
                 src_code = (
                     "F"
-                    if ("fallback" in str(cmd.source) or controller.smart_drive_takeover_active)
+                    if ("fallback" in str(cmd.source) or "smart_drive" in str(cmd.source) or controller.smart_drive_takeover_active)
                     else ("G" if "aerial" in str(cmd.source) else "S")
                 )
                 tag = ",".join(str(r) for r in cmd.reasons[:2]) if cmd.reasons else ""
@@ -544,6 +596,7 @@ def run_td_strategy_race(
         missed_actions=stats["missed_actions"],
         elapsed_s=monotonic() - t0,
         touch_counts=dict(actuator.touch_counts),
+        race_started=race_started,
         hud_liveness_hits=hud_liveness_hits,
         fallback_takeover_triggered=controller.smart_drive_takeover_active,
         progress_splits=progress_splits,

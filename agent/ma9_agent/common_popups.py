@@ -15,6 +15,8 @@ injectable capture, OCR, controller, and sleep hooks.
 
 from __future__ import annotations
 
+from .mp_control import cancellable_sleep, click, stopping, touch_swipe
+
 from dataclasses import dataclass, field
 from enum import Enum
 import re
@@ -626,7 +628,7 @@ def _is_concurrent_login_text(merged: str) -> bool:
         return True
     if "并行存取行为" in merged and ("另一台设备" in merged or "其他设备" in merged):
         return True
-    if "异地登录" in merged or "账号已在其他设备" in merged:
+    if "异地登录" in merged or "账号已在其他设备" in merged or "其他设备登录" in merged.replace(" ", ""):
         return True
     return False
 
@@ -820,14 +822,32 @@ def classify_common_popup(
     ) and not has_spend_action_kw and not any(
         k in merged for k in ("CANCEL", "取消", "是否消耗", "CONFIRM PURCHASE")
     )
+    compact = merged.replace(" ", "")
+    dynamic = any(k in compact for k in ("动态奖励", "从这组奖励中选一个", "DYNAMICREWARD"))
+    # Free card artwork can contain "x2$" and isolated currency glyphs. An
+    # overlay with an actual offer or a price always takes precedence.
+    reward_context = dynamic or is_free_reward_showcase or is_race_settlement
+    spend_overlay = (
+        has_spend_action_kw or vis_spend
+        or any(k in compact for k in ("购买", "消耗", "支付", "充值", "点券", "补油", "补票",
+                                      "加油", "补充门票", "补充油量", "取消", "CANCEL", "BUY", "REFILL",
+                                      "PURCHASE", "SPEND", "PAYNOW", "VOUCHER"))
+        or any(re.search(r"[$¥￥€£]\s*\d|\d\s*(?:元|円|USD|CNY|[$¥￥€£])",
+                         re.sub(r"[xX×]\s*\d+\$", "", text)) for text in observed_tuple)
+    )
+    if reward_context and spend_overlay:
+        return PopupDetection(
+            kind=CommonPopupKind.FORBIDDEN_PURCHASE, category=PopupCategory.CURRENCY_SAFETY,
+            action=PopupActionKind.ABORT_SAFE, reason="reward_spend_overlay", observed_text=observed_tuple,
+        )
     is_non_closeable_settlement = (
-        is_race_settlement
+        dynamic or is_race_settlement
         or is_free_reward_showcase
         or any(k in merged for k in ("动态奖励", "从这组奖励中选一个", "你已降级", "你已升级", "DEMOTED", "PROMOTED"))
     )
     if is_non_closeable_settlement:
         close_x_pt = None
-    has_explicit_spend_kw = has_spend_action_kw or ("蓝币" in merged and not is_free_reward_showcase)
+    has_explicit_spend_kw = has_spend_action_kw or ("蓝币" in merged and not (is_free_reward_showcase or dynamic))
     non_modal_normal_screen = (
         frame is not None
         and not top_bar_dimmed
@@ -1231,7 +1251,10 @@ def classify_common_popup(
         )
 
     # 21. GENERIC_MODAL_CLOSE_X (safe fallback only after all critical/spend checks)
-    if allow_generic_close_x and close_x_pt is not None:
+    hub = ("经典系列赛" in compact or "世界系列赛" in compact) and any(
+        k in compact for k in ("多人", "周末对决", "试驾挑战")
+    )
+    if allow_generic_close_x and close_x_pt is not None and not hub:
         return PopupDetection(
             kind=CommonPopupKind.GENERIC_MODAL_CLOSE_X,
             category=PopupCategory.PROMO_GUIDE,
@@ -1245,7 +1268,7 @@ def classify_common_popup(
     if allow_settlement and merged:
         # 22-0. Multiplayer milestone "动态奖励 / 从这组奖励中选一个" (pick one card then tap 确认)
         if (
-            ("动态奖励" in merged or "从这组奖励中选一个" in merged or "DYNAMIC REWARD" in merged)
+            dynamic
             and not has_explicit_spend_kw
         ):
             chosen_pt, candidates = pick_dynamic_reward_card(
@@ -1394,11 +1417,49 @@ class PopupDismissOutcome:
         }
 
 
+def confirm_popup(context: Any, det: PopupDetection, *, capture_fn, ocr_fn, sleep,
+                  dynamic_reward_picker=None) -> str | None:
+    """Return a failure reason. Never confirm a stale or unlit reward."""
+    sleep = cancellable_sleep(context, sleep)
+    if det.checkbox_target is not None:
+        if not click(context, *det.checkbox_target):
+            return "selection_click_failed"
+        sleep(0.35)
+    if stopping(context):
+        return "tasker_stopping"
+    target = det.target
+    if det.reason == "settlement_dynamic_reward_pick_one":
+        if det.checkbox_target is None:
+            return "missing_reward_choice"
+        for _ in range(4):
+            if stopping(context):
+                return "tasker_stopping"
+            frame = capture_fn(context)
+            words = ocr_fn(context, frame, (0, 0, 1280, 720))
+            fresh = classify_common_popup(words, frame=frame, allow_settlement=True,
+                                          dynamic_reward_picker=dynamic_reward_picker)
+            if fresh is None or fresh.reason != det.reason or fresh.action != det.action:
+                return "reward_screen_changed_or_guarded"
+            target = _find_word_center(words, ("确认", "CONFIRM", "CLAIM", "领取"), roi=(450, 540, 380, 140))
+            if target:
+                x, y = target
+                r, g, b = _normalize_frame_720p_rgb(frame)[y-22:y+22, x-76:x+76].transpose(2, 0, 1)
+                if np.mean((g > 180) & (r > 110) & (b < 120)) >= 0.30:
+                    break
+            sleep(0.20)
+        else:
+            return "reward_confirm_unlit"
+    if target is None or not click(context, *target):
+        return "confirm_click_failed"
+    return None
+
+
 def dismiss_common_popups(
     context: Any,
     *,
     max_rounds: int = 3,
     carousel_max_swipes: int = 12,
+    stop_on_spend: bool = False,
     allow_generic_close_x: bool = True,
     allow_settlement: bool = False,
     allow_free_refill: bool = False,
@@ -1414,6 +1475,7 @@ def dismiss_common_popups(
     purchase prompt) or ``HANDOFF_CALLER`` (e.g., concurrent login or server
     error) so callers can enforce their own recovery boundaries.
     """
+    sleep = cancellable_sleep(context, sleep)
     handled = 0
     detections: list[dict[str, Any]] = []
 
@@ -1438,6 +1500,8 @@ def dismiss_common_popups(
             allow_watch_ad=allow_watch_ad,
             dynamic_reward_picker=dynamic_reward_picker,
         )
+        if stopping(context):
+            return PopupDismissOutcome(handled, False, None, "tasker_stopping", detections)
         if det is None:
             return PopupDismissOutcome(
                 handled_count=handled,
@@ -1448,6 +1512,9 @@ def dismiss_common_popups(
             )
 
         detections.append(det.to_dict())
+
+        if stop_on_spend and det.kind in (CommonPopupKind.FORBIDDEN_PURCHASE, CommonPopupKind.REFILL_MODAL):
+            return PopupDismissOutcome(handled, True, det.kind.value, "spend_guard", detections)
 
         if det.action is PopupActionKind.ABORT_SAFE:
             return PopupDismissOutcome(
@@ -1476,7 +1543,7 @@ def dismiss_common_popups(
                     stop_reason="missing_click_target",
                     detections=detections,
                 )
-            ok = _wait_job(context.tasker.controller.post_click(int(det.target[0]), int(det.target[1])))
+            ok = click(context, *det.target)
             if not ok:
                 return PopupDismissOutcome(
                     handled_count=handled,
@@ -1490,19 +1557,12 @@ def dismiss_common_popups(
             continue
 
         if det.action is PopupActionKind.CHECK_AND_CONFIRM:
-            if det.checkbox_target is not None:
-                _wait_job(context.tasker.controller.post_click(int(det.checkbox_target[0]), int(det.checkbox_target[1])))
-                sleep(0.35)
-            if det.target is not None:
-                ok = _wait_job(context.tasker.controller.post_click(int(det.target[0]), int(det.target[1])))
-                if not ok:
-                    return PopupDismissOutcome(
-                        handled_count=handled,
-                        aborted=True,
-                        handoff_kind=det.kind.value,
-                        stop_reason="confirm_click_failed",
-                        detections=detections,
-                    )
+            reason = confirm_popup(context, det, capture_fn=capture_fn, ocr_fn=ocr_fn, sleep=sleep,
+                                   dynamic_reward_picker=dynamic_reward_picker)
+            if stopping(context):
+                return PopupDismissOutcome(handled, False, None, "tasker_stopping", detections)
+            if reason:
+                return PopupDismissOutcome(handled, True, det.kind.value, reason, detections)
             handled += 1
             sleep(0.8)
             continue
@@ -1523,20 +1583,28 @@ def dismiss_common_popups(
                         detections=detections,
                     )
                 if is_season_carousel_confirm_lit(cur_frame, bgr=True):
-                    _wait_job(context.tasker.controller.post_click(int(confirm_xy[0]), int(confirm_xy[1])))
+                    if not click(context, *confirm_xy):
+                        break
                     sleep(0.8)
                     confirmed = True
                     break
                 if step > 0 and not is_season_carousel_visual(cur_frame, bgr=True):
                     confirmed = True
                     break
-                if hasattr(context, "run_action_direct"):
+                if callable(getattr(context.tasker.controller, "post_touch_move", None)):
+                    if not touch_swipe(context, (x1, y1), (x2, y2), 220, sleep=sleep):
+                        break
+                elif hasattr(context, "run_action_direct"):
                     from maa.pipeline import JActionType, JSwipe
+                    if stopping(context):
+                        break
                     context.run_action_direct(
                         JActionType.Swipe,
                         JSwipe(begin=(x1, y1, 1, 1), end=[(x2, y2, 1, 1)], duration=[220]),
                     )
                 else:
+                    if stopping(context):
+                        break
                     _wait_job(context.tasker.controller.post_swipe(x1, y1, x2, y2, 220))
                 sleep(0.45)
                 cur_frame = capture_fn(context)

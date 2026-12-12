@@ -4,13 +4,15 @@ English · [简体中文](README.zh-CN.md)
 
 MA9 is an automation suite for the Chinese version of *Asphalt 9* (*Asphalt Legends Unite CN*), powered by [MaaFramework](https://github.com/MaaXYZ/MaaFramework) and [MFAAvalonia](https://github.com/SweetSmellFox/MFAAvalonia) on Windows + MuMu Player.
 
-The **all-9-league Classic Multiplayer autonomous loop** has passed progressive unattended live endurance testing up to 10 consecutive races (0 manual interventions, 0 blue tokens spent). It ships with the **261-track TouchDrive Strategy Format v2 bundle** (83 Gauntlet + 178 Multiplayer across all 22 cities), customizable 9-league smart car priority with full-star reverse fallback, dynamic milestone reward selection, auto-stop targets, live session telemetry, and compact anonymized `ma9-race-tape-v2` recording. The project is now ready for broader live testing and distribution; Gauntlet (Duel) five-car weak defense setup, map/lineup planning, and daily FSM modules are also built in and offline-verified while full live Gauntlet runs are staged next.
+Classic Multiplayer supports all nine leagues and ships with 178 Multiplayer and 83 Gauntlet TouchDrive v2 strategies. Features include car priorities, dynamic rewards, target stops and local session reports. Validation across all leagues, ten consecutive completed cycles and endurance testing remain open. See the [Multiplayer validation record](docs/mp-reliability-20261212.md).
+
+**December 12 validation**  The one-, three- and five-race candidate runs achieved 0/1, 2/3 and 4/5 confirmed cycles. A delayed reward interrupted the last return in the five-race run. The revised build passed offline tests, a device selection preview and two device stop checks. Live races with this build remain pending.
 
 ---
 
 ## Highlights
 
-### 1. Classic Multiplayer Universal Column (All 9 Leagues, Live-Verified)
+### 1. Classic Multiplayer (all nine leagues)
 - **All 9 Leagues Auto-Adapted**: Supports Bronze through Legend (including Emerald, demotion-protection handling, and weekend 4-card hub layouts), with optional manual league lock under Advanced Settings.
 - **261-Track TouchDrive Strategy v2 + Visual Smart-Drive Fallback**:
   - Automatically recognizes bilingual CN/EN pre-race track banners across all 22 cities and executes progress%-driven drifting, nitro management, and route switches with an aerial/ramp mis-tap guard.
@@ -18,16 +20,17 @@ The **all-9-league Classic Multiplayer autonomous loop** has passed progressive 
 - **Fast Smart Car Selection & Custom Priority Lists**:
   - Ships with a 9-league priority strategy (`data/sources/mp_car_selection_strategy.json`). Users can enter quick inline priority cars directly in the GUI or place persistent overrides at `config/mp_car_selection_strategy.json`.
   - Features 0-swipe fast viewport reuse, full-star reverse fallback, automatic "Owned Only" & TouchDrive verification, lower-league fallback, and strict blocking of Star-Up / Unlock / Blueprint / Blue-Token Refill prompts.
+  - The detail screen must show at least three stars and at most one unlit slot by default. This applies to priority cars, same-screen reuse and lower-league fallback. Configure `min_stars` and `max_missing_stars` in the priority file. Unreadable and weak cars are skipped. Stars are checked again before Start.
 - **Target Auto-Stop Rules**: Stop by round count (`1 / 3 / 5 / 10 / 20 / 50 / 999 continuous / custom`) or automatically upon reaching a target **league, rating, milestone score, leaderboard rank (≤ target), or combined league/rank rule**.
 - **23-Class Common Popup Dismisser & Dynamic Reward Picker**:
   - Safely handles promos, season carousels, mechanic tips, disconnect results, CN in-race pause menus, free Hall-of-Fame / season rewards, promotion/demotion prompts, and "Miss Out" prompts.
   - On milestone "Dynamic Reward / Choose One" screens, automatically avoids maxed blueprints showing the red trade-coin badge ("交易价格"), picking the leftmost non-red card by default, with custom car-name priority and fixed-slot options.
 - **Hard Blue-Token Zero-Spend Guard & Multi-Round Self-Healing**:
   - Hard-blocks blue-token, voucher, and real-money purchase prompts as well as paid fuel/ticket refills — never spends blue tokens automatically.
-  - Automatically self-heals transient server/network errors and settlement stalls up to a configurable retry limit while aborting immediately on concurrent-login conflicts or uncloseable purchase modals.
+  - Retries transient network and pre-race navigation failures within the configured budget. Login conflicts, spending prompts, unknown results and settlement timeouts stop the run. Start commands are capped at the requested round count.
 - **Live Session Statistics & Compact `ma9-race-tape-v2` Telemetry**:
-  - Streams concise per-round summaries into MFAAvalonia's live log pane and persists detailed metrics to `debug/mp_session_stats.json` (total & healthy uptime, matches/h, coins/h, league/rating/milestone/rank deltas, win & podium rates, strategy match rate, and 0-spend blue-token audit).
-  - Records privacy-safe anonymized `ma9-race-tape-v2` sparse tapes locally to `debug/race_tapes/mp_tapes.jsonl` (track, car name/rank/stars, strategy SHA-12 fingerprint, finish time/rank, 2% progress-split nitro curves, and control-transition events; ~0.6–1.2 KB gzipped per race; zero UID/account info). Remote HTTPS upload is strictly opt-in and disabled by default.
+  - Reports distinguish start commands, confirmed entries, race exits, confirmed results and completed cycles. Only a confirmed result followed by settlement and return counts toward the target. Multi-frame balance samples track observed increases and decreases separately. Missing readings yield unknown totals. Sampling cannot rule out transactions between observations.
+  - Each run writes a summary, rounds, events and optional v2 tapes under `debug/sessions/<session_id>/`. Latest reports and `debug/race_tapes/mp_tapes.jsonl` remain available. Tapes include car rating, recognized track, strategy fingerprint, progress and controls. Uploads default to off. The bounded background queue may lose pending deliveries on exit.
 
 ### 2. Gauntlet (Duel) & Garage Utilities
 - **Gauntlet 5-Car Weak Defense Setup**: Preview or automatically assign the five lowest-rank owned cars in D/C/B/A/S/R class without starting a match.
@@ -53,7 +56,7 @@ Download the Windows x64 release package (`MA9-baseline`) from [GitHub Releases]
 2. Confirm Resource = **`官服`**, Controller = **`安卓端`**, select your running MuMu instance, and wait until the log reports connected.
 3. **`经典多人模式（全 9 段位自动循环）`** is checked by default on the left:
    - **Safe dry-run first**: Set **运行模式** to **`仅选车预演`** and click **开始任务** — MA9 selects an eligible car, ensures TouchDrive is ON, and stops cleanly on the vehicle detail screen without starting a race.
-   - **Live racing**: Switch **运行模式** back to **`实机自动开赛`**, run **`3 局（快速试跑）`** first to verify full race + settlement flow, then scale up to **`10 局`** or **`持续挂机（999 局）`** with optional auto-stop targets.
+   - **Live racing** uses fuel and changes your rating. Start with one race and check the settlement and report before scheduling a longer run.
    - Toggle **`展开高级设置`** at the bottom of Task Settings whenever you want league locking, fine-grained driving/selection switches, retry limits, or Race Tape v2 settings.
 
 ### 4. Customizing Car Priority
@@ -61,7 +64,7 @@ Download the Windows x64 release package (`MA9-baseline`) from [GitHub Releases]
 - **Persistent 9-league config**: Copy `data/sources/mp_car_selection_strategy.json` to `config/mp_car_selection_strategy.json` and edit your per-league rankings; `config/` takes precedence and survives package updates.
 
 ### 5. Bug Reports & Logs
-If you hit a stall, unrecognized track, or unexpected stop, keep the package's `debug/` directory and include:
+Keep the package’s `debug/` directory locally. Redact account details, screenshots and custom endpoints before sharing diagnostics.
 - Emulator version, resolution, and screen where the issue occurred;
 - `debug/mp_session_stats.json`, `debug/mp_loop_run_live.json`, `debug/mp_unmatched_tracks.jsonl`, and `debug/maafw.log` / `debug/on_error` captures.
 - Review logs for local paths or in-game nicknames before posting publicly (`debug/race_tapes/mp_tapes.jsonl` is anonymized and contains no account/UID fields).
@@ -69,7 +72,7 @@ If you hit a stall, unrecognized track, or unexpected stop, keep the package's `
 ---
 
 ## Current Scope & Known Boundaries
-- **Classic Multiplayer**: Verified end-to-end across all 9 leagues up to 10 unattended races. Of the 178 Multiplayer tracks, 53 carry verified CN names and 125 newer-city tracks currently match via official EN names/aliases; unrecognized CN banners fall back cleanly to visual smart-drive and are logged for alias backfill.
+- The longest successful historical task completed five consecutive cycles. A ten-race run stopped during its final settlement. Historical evidence covers Bronze, Platinum and Emerald. Of 178 Multiplayer strategies, 53 have Chinese primary names and 67 have a Chinese name or alias. The files mark zero Multiplayer and 28 Gauntlet strategies as `verified_live`.
 - **Special MP / Weekend Series**: Weekend 4-card hub layout is supported for navigating to Classic Series; automated rotation into Special/Weekend series will follow in a later release.
 - **Gauntlet (Duel)**: 5-car weak defense setup is ready for live use; full attack/daily Gauntlet automation is offline-verified and will be enabled for staged live testing after broader Multiplayer testing stabilizes.
 

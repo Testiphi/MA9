@@ -978,8 +978,7 @@ class MPSmartSelectAction(CustomAction):
 
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         from ma9_agent.models import League
-        from ma9_agent.mp_runtime import select_mp_car_smart
-        from ma9_agent.vehicle_screen import selected_league
+        from ma9_agent.mp_runtime import load_mp_car_selection_strategy, select_mp_car_smart, selected_league
 
         root = find_project_root()
         params = json.loads(argv.custom_action_param or "{}")
@@ -990,7 +989,10 @@ class MPSmartSelectAction(CustomAction):
             player_league = League.from_label(str(league_param))
         else:
             detected = selected_league(frame_of(context))
-            player_league = detected if detected is not None else League.BRONZE
+            if detected is None:
+                print("[多人] 未识别选车段位，已停止", flush=True)
+                return False
+            player_league = detected
 
         result = select_mp_car_smart(
             context,
@@ -999,6 +1001,7 @@ class MPSmartSelectAction(CustomAction):
             auto_enable_td=bool(params.get("auto_enable_td", True)),
             require_verified_fuel=bool(params.get("require_verified_fuel", False)),
             max_pages_per_league=int(params.get("max_pages_per_league", 8)),
+            selection_strategy=load_mp_car_selection_strategy(root),
         )
         report = {"event": "ma9_mp_smart_select", **result}
         destination = root / "debug/mp_smart_select_live.json"
@@ -1106,7 +1109,7 @@ class MPLoopRunAction(CustomAction):
             root,
             catalog,
             max_rounds=max(1, _optional_int(params.get("max_rounds")) or 1),
-            allow_start_race=bool(params.get("allow_start_race", False)),
+            allow_start_race=params.get("allow_start_race") is True,
             allowed_statuses=allowed,
             use_track_strategy=bool(params.get("use_track_strategy", True)),
             player_league_override=league_override,
@@ -1131,12 +1134,24 @@ class MPLoopRunAction(CustomAction):
             dynamic_reward_slot=max(1, min(5, _optional_int(params.get("dynamic_reward_slot")) or 1)),
             dynamic_reward_cars=params.get("dynamic_reward_cars"),
             record_race_tape=bool(params.get("record_race_tape", True)),
-            upload_race_tape_enabled=bool(params.get("upload_race_tape_enabled", False)),
+            upload_race_tape_enabled=params.get("upload_race_tape_enabled") is True,
             upload_race_tape_url=str(params.get("upload_race_tape_url") or "").strip() or None,
         )
-        report = {"event": "ma9_mp_loop_run", "resolved_params": params, **result}
-        destination = root / "debug/mp_loop_run_live.json"
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        print(json.dumps(report, ensure_ascii=False), flush=True)
-        return result.get("status") in {"completed", "dry_run_ready", "stopped_target_reached"}
+        from ma9_agent.mp_stats import atomic_json
+
+        public = {k: params[k] for k in ("max_rounds", "allow_start_race", "record_race_tape",
+                                         "upload_race_tape_enabled") if isinstance(params.get(k), (int, bool))}
+        report = {"event": "ma9_mp_loop_run", "resolved_params": public, **result}
+        try:
+            atomic_json(root / "debug/mp_loop_run_live.json", report)
+        except Exception as exc:
+            print(f"[MP] latest_report_failed {type(exc).__name__}", flush=True)
+        stats = result["stats"]
+        status = result["status"]
+        completed = result["completed_rounds"]
+        print(json.dumps(dict(event="ma9_mp_loop_run", session_id=stats["session_id"],
+                              status=status, completed_rounds=completed), ensure_ascii=False), flush=True)
+        if context.tasker.stopping or completed != stats["matches_completed"]:
+            return False
+        return ((status == "completed" and completed == result["max_rounds"])
+                or status in {"dry_run_ready", "stopped_target_reached"})
