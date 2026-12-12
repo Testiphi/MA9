@@ -1213,6 +1213,7 @@ def anchor_league_right_end(
     context: Any,
     target_league: League,
     *,
+    confirm_tab: bool = False,
     capture_fn: Callable[[Any], np.ndarray] = frame_of,
     sleep: Callable[[float], None] = time.sleep,
 ) -> dict[str, Any]:
@@ -1222,9 +1223,22 @@ def anchor_league_right_end(
 
     if target_league < League.LEGEND:
         next_league = League(int(target_league) + 1)
-        _tap(context, LEAGUE_CENTERS[int(next_league)], 106)
+        if not _tap(context, LEAGUE_CENTERS[int(next_league)], 106):
+            return {"anchored": False, "via_next_tab": False, "league": target_league.label}
         sleep(0.9)
         frame = _recover_from_blueprint_modal(context, capture_fn(context), capture_fn=capture_fn, sleep=sleep)
+        if confirm_tab:
+            # On a long jump the old tab can remain selected mid-animation.
+            # Never use that transient viewport as page zero of a new sweep.
+            for _ in range(6):
+                if _is_stopping(context):
+                    return {"anchored": False, "via_next_tab": False, "league": target_league.label}
+                if selected_league(frame) == next_league:
+                    break
+                sleep(.2)
+                frame = capture_fn(context)
+            if selected_league(frame) != next_league:
+                return {"anchored": False, "via_next_tab": False, "league": target_league.label}
         # Swipe finger left-to-right along the safe row gap to step back into target_league's highest cars
         for _ in range(4):
             if _is_stopping(context):
@@ -1235,13 +1249,16 @@ def anchor_league_right_end(
                 break
             if cur is None:
                 break
-            no_inertia_swipe(context, 240, MP_SAFE_SWIPE_Y_720P, 1020, MP_SAFE_SWIPE_Y_720P, sleep=sleep)
+            if not no_inertia_swipe(context, 240, MP_SAFE_SWIPE_Y_720P, 1020, MP_SAFE_SWIPE_Y_720P, sleep=sleep):
+                return {"anchored": False, "via_next_tab": False, "league": target_league.label}
             frame = _recover_from_blueprint_modal(context, capture_fn(context), capture_fn=capture_fn, sleep=sleep)
             if selected_league(frame) == target_league:
                 anchored_via_next = True
                 break
         if anchored_via_next:
             return {"anchored": True, "via_next_tab": True, "league": target_league.label}
+        if confirm_tab:
+            return {"anchored": False, "via_next_tab": False, "league": target_league.label}
 
     # Fallback / LEGEND: click target tab then scroll right until viewport stabilizes
     if _is_stopping(context):
@@ -1647,7 +1664,9 @@ def select_mp_car_smart(
         for sweep in range(min(len(priorities) + 1, 5)):
             if _is_stopping(context):
                 return "stopped"
-            anchor = anchor_league_right_end(context, target, capture_fn=capture_fn, sleep=sleep)
+            anchor = anchor_league_right_end(context, target, capture_fn=capture_fn, sleep=sleep, confirm_tab=True)
+            if anchor.get("anchored") is False:
+                return "stopped" if _is_stopping(context) else "ordered_anchor_unconfirmed"
             tracker = PageTracker(repeat_limit=2)
             seen = set()
             for page in range(max_pages_per_league):
@@ -2849,6 +2868,9 @@ def run_mp_repeatable_loop(
             "entry_unconfirmed": "未能确认入赛，请检查游戏画面",
             "stopped_popup_guard": "遇到需人工处理的弹窗", "settlement_timeout": "结算返回超时",
             "result_unknown": "比赛结果未确认", "selection_failed:no_playable_car_found": "没有符合条件的车辆",
+            "selection_failed:ordered_anchor_unconfirmed": "未看到段位切换，请等列表停稳后重试",
+            "selection_failed:ordered_viewport_changed": "列表发生变化，已停止选车，请等画面稳定后重试",
+            "selection_failed:ordered_relocation_failed": "未能再次找到候选车，请检查车辆和油量",
         }.get(status, f"运行中止（{status}）")
         if allow_start_race:
             log(f"{label}，闭环 {stats.matches_completed}/{target}，{stats.format_summary_line()}")

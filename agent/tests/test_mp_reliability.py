@@ -786,6 +786,20 @@ class Reliability(IsolatedMPTest):
                     self.assertEqual(tap.call_count, int(mode == "failed_click"))
                     self.assertEqual(out["status"], "stopped" if mode == "stop" else "ordered_viewport_changed")
 
+    def test_ordered_anchor_requires_seen_neighbor_before_back_swipe(self):
+        for arrives in (True, False):
+            ctx = _FakeContext(_FakeController())
+            frames = iter([League.EMERALD, League.EMERALD, League.DIAMOND, League.EMERALD]
+                          if arrives else [League.EMERALD] * 7)
+            with patch.object(mp, "_tap", return_value=True), \
+                 patch.object(mp, "_recover_from_blueprint_modal", side_effect=lambda _c, f, **kw: f), \
+                 patch.object(mp, "selected_league", side_effect=lambda frame: frame), \
+                 patch.object(mp, "no_inertia_swipe", return_value=True) as swipe:
+                anchor = mp.anchor_league_right_end(ctx, League.EMERALD, capture_fn=lambda _: next(frames),
+                                                    sleep=lambda _: None, confirm_tab=True)
+            self.assertEqual(anchor["anchored"], arrives)
+            self.assertEqual(swipe.call_count, int(arrives))
+
     def test_cross_page_priority_relocates_without_stale_coordinates(self):
         for mode in ("found", "relocate", "missing", "stop"):
             with self.subTest(mode=mode):
