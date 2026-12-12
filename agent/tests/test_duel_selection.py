@@ -10,6 +10,27 @@ from ma9_agent.duel_selection import duel_limits, duel_strength, plan_live_weak_
 
 
 class DuelLiveDefenseSelectionTest(unittest.TestCase):
+    def test_per_star_limits_cross_check_without_inventing_observations(self):
+        limits = duel_limits(Path(__file__).resolve().parents[2])
+        name = "Lamborghini SC18"
+        self.assertEqual(limits[name][3], (3136, 3307, 3464, 3672, 3881, 4079))
+        card = {"vehicle": {"title": name}, "class": "A",
+                "stars_lit": 5, "star_slots": 6, "performance": [3400]}
+        result = duel_strength(card, limits)
+        self.assertEqual(result["catalog_tier_limit"], 3881)
+        self.assertEqual(result["gap_to_catalog_tier"], 481)
+        self.assertIsNone(result["tier_limit"])
+        self.assertIsNone(result["gap_to_tier"])
+        for raw in ([3400, 3672], [3882]):
+            conflict = duel_strength(dict(card, performance=raw), limits)
+            self.assertEqual(conflict["status"], "tier_conflict")
+            self.assertIsNone(conflict["gap_to_catalog_tier"])
+        unknown = duel_strength(dict(card, stars_lit=None, performance=[3400, 3881]), limits)
+        self.assertEqual(unknown["status"], "stars_unverified")
+        self.assertIsNone(unknown["catalog_tier_limit"])
+        legacy = duel_strength(card, {name: limits[name][:3]})
+        self.assertIsNone(legacy["catalog_tier_limit"])
+
     def test_strength_uses_observed_rank_and_separate_limits(self):
         limits = duel_limits(Path(__file__).resolve().parents[2])
         car = {"vehicle": {"title": "Lamborghini SC18"}, "class": "A",

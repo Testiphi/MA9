@@ -12,6 +12,19 @@ ZONES = ("五区", "四区")
 CLASS_ORDER = ("R", "S", "A", "B", "C", "D")
 
 
+def _star_ranks(row, cap, top):
+    """Reject incomplete or contradictory curves, including legacy CSV rows."""
+    if not cap or cap > 6 or row.get("max_stars") != str(cap):
+        return ()
+    try:
+        ranks = tuple(int(row[f"star_{i}_rank"]) for i in range(1, cap + 1))
+    except (KeyError, TypeError, ValueError):
+        return ()
+    if ranks[0] <= 0 or ranks[-1] != top or any(a >= b for a, b in zip(ranks, ranks[1:])):
+        return ()
+    return ranks
+
+
 def duel_limits(root: Path) -> dict:
     """Use only unique CN catalog titles. A card's denominator is tier-specific."""
     path = root / "data/sources/国服_a9mmgj_top.csv"
@@ -21,8 +34,10 @@ def duel_limits(root: Path) -> dict:
     with path.open(encoding="utf-8-sig", newline="") as stream:
         for row in csv.DictReader(stream):
             key = row["title"]
+            top = int(row["score"])
+            cap = row["stars_symbol"].count("★") or None
             limits[key] = None if key in limits else (
-                int(row["score"]), row["stars_symbol"].count("★") or None, row["class"])
+                top, cap, row["class"], _star_ranks(row, cap, top))
     return limits
 
 
@@ -35,10 +50,12 @@ def duel_strength(card, limits, *, rating=None):
     tier = raw[1] if len(raw) > 1 else None
     lit, slots = card.get("stars_lit"), card.get("star_slots")
     result = dict(current=current, tier_limit=tier, stars_lit=lit, star_slots=slots,
-                  full_rank=None, full_stars=None, gap_to_full=None, gap_to_tier=None)
+                  full_rank=None, full_stars=None, gap_to_full=None, gap_to_tier=None,
+                  catalog_tier_limit=None, gap_to_catalog_tier=None)
     if not bound or bound[2] != card["class"]:
         return dict(result, status="catalog_unknown")
-    top, cap, _ = bound
+    top, cap, _ = bound[:3]
+    ranks = bound[3] if len(bound) > 3 else ()
     result.update(full_rank=top, full_stars=cap)
     if type(current) is not int or not 100 <= current <= top:
         return dict(result, status="rating_unverified")
@@ -51,6 +68,12 @@ def duel_strength(card, limits, *, rating=None):
         return dict(result, status="stars_unverified")
     if slots != cap or not 1 <= lit <= slots:
         return dict(result, status="stars_conflict")
+    if ranks:
+        expected = ranks[lit - 1]
+        result["catalog_tier_limit"] = expected
+        if current > expected or (tier is not None and tier != expected):
+            return dict(result, status="tier_conflict")
+        result["gap_to_catalog_tier"] = expected - current
     if lit == cap:
         return dict(result, status="full_rank" if current == top else "full_stars_below_max")
     return dict(result, status="partial_stars")

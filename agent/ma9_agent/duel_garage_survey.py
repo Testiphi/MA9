@@ -327,6 +327,12 @@ def _review_text(report: dict[str, Any], profile: dict[str, Any]) -> str:
         rank = f"{strength.get('current') or '未知'} / {strength.get('full_rank') or '未知'}"
         gap = strength.get("gap_to_tier")
         note = f"本星级还差 {gap} 分，" if gap is not None else ""
+        if strength.get("status") == "tier_conflict":
+            note = ""
+        if strength.get("catalog_tier_limit") is not None:
+            note += f"国服本星上限 {strength['catalog_tier_limit']}，"
+            if gap is None and strength.get("gap_to_catalog_tier") is not None:
+                note += f"距目录本星上限还差 {strength['gap_to_catalog_tier']} 分，"
         if strength.get("status") == "full_stars_below_max":
             note += f"满星距满改还差 {strength['gap_to_full']} 分，"
         elif strength.get("status") in ("tier_conflict", "stars_conflict", "rating_unverified"):
