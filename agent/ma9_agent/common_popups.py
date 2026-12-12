@@ -1418,6 +1418,14 @@ def dismiss_common_popups(
     detections: list[dict[str, Any]] = []
 
     for _round in range(max(1, int(max_rounds))):
+        if getattr(getattr(context, "tasker", None), "stopping", False):
+            return PopupDismissOutcome(
+                handled_count=handled,
+                aborted=False,
+                handoff_kind=None,
+                stop_reason="tasker_stopping",
+                detections=detections,
+            )
         frame = capture_fn(context)
         words = ocr_fn(context, frame, (0, 0, 1280, 720))
         det = classify_common_popup(
@@ -1506,6 +1514,14 @@ def dismiss_common_popups(
             confirmed = False
             cur_frame = frame
             for step in range(max(1, int(carousel_max_swipes))):
+                if getattr(getattr(context, "tasker", None), "stopping", False):
+                    return PopupDismissOutcome(
+                        handled_count=handled,
+                        aborted=False,
+                        handoff_kind=None,
+                        stop_reason="tasker_stopping",
+                        detections=detections,
+                    )
                 if is_season_carousel_confirm_lit(cur_frame, bgr=True):
                     _wait_job(context.tasker.controller.post_click(int(confirm_xy[0]), int(confirm_xy[1])))
                     sleep(0.8)

@@ -708,6 +708,19 @@ def recognize_mp_track_before_race(
     )
 
     while True:
+        if getattr(getattr(context, "tasker", None), "stopping", False):
+            return TrackRecognitionResult(
+                matched=last_result.matched,
+                city=last_result.city,
+                track=last_result.track,
+                method="stopped",
+                confidence=last_result.confidence,
+                raw_text=last_result.raw_text,
+                in_strategy_catalog=last_result.in_strategy_catalog,
+                strategy_status=last_result.strategy_status,
+                banner_lit=last_result.banner_lit,
+                observed_lines=last_result.observed_lines,
+            )
         frame = capture_fn(context)
         if is_race_hud_alive(frame, bgr=True).alive:
             return TrackRecognitionResult(
