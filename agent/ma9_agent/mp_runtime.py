@@ -1925,6 +1925,7 @@ def run_mp_repeatable_loop(
     track_detect_timeout_s: float = 55.0,
     max_race_duration_s: float = 220.0,
     max_consecutive_errors: int = 3,
+    dismiss_attempts: int = 5,
     selection_strategy: Mapping[str, Any] | None = None,
     car_selection_mode: str = "smart_priority",
     custom_priority_cars: str | Sequence[str] | None = None,
@@ -2103,7 +2104,7 @@ def run_mp_repeatable_loop(
             # A blank animation frame between result and rewards is not a clean lobby.
             transitioning = False
             for _ in range(9):
-                pop = dismiss_common_popups(context, max_rounds=5, allow_settlement=True, stop_on_spend=True,
+                pop = dismiss_common_popups(context, max_rounds=dismiss_attempts, allow_settlement=True, stop_on_spend=True,
                                             dynamic_reward_picker=reward_picker, **io)
                 stats.record_popups_dismissed(pop.handled_count)
                 for detection in pop.detections:

@@ -1097,7 +1097,11 @@ class MPLoopRunAction(CustomAction):
         from ma9_agent.mp_runtime import load_mp_car_selection_strategy, run_mp_repeatable_loop
 
         root = find_project_root()
+        from ma9_agent.remote_config import task_defaults
         params = resolve_mp_loop_params(context, argv.custom_action_param)
+        params = task_defaults(root, params, lambda: context.tasker.stopping)
+        if context.tasker.stopping:
+            return False
         config = RuntimeConfig.load(root)
         catalog = config.load_race_strategies(params.get("strategy_source") or "all_261")
         league_param = str(params.get("player_league") or "").strip()
@@ -1130,6 +1134,7 @@ class MPLoopRunAction(CustomAction):
             track_detect_timeout_s=float(params.get("track_detect_timeout_s", 55.0)),
             max_race_duration_s=float(params.get("max_race_duration_s", 220.0)),
             max_consecutive_errors=max(0, int(params.get("max_consecutive_errors", 3))),
+            dismiss_attempts=max(1, min(8, int(params.get("dismiss_attempts", 5)))),
             selection_strategy=strategy,
             car_selection_mode=str(params.get("car_selection_mode", "smart_priority")),
             custom_priority_cars=params.get("custom_priority_cars"),
