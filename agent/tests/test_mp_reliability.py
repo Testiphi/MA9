@@ -155,17 +155,38 @@ class Reliability(IsolatedMPTest):
                 self.assertEqual(self.ctrl.actions[-1], ("click", 1080, 118))
                 self.assertEqual(self.ctrl.actions.count(("click", 1080, 118)), 1)
 
+    def test_refill_discards_first_card_and_checks_balance_before_reselect(self):
+        for mode, expected in (("swap", "completed"), ("changed", "refill_state_changed"),
+                               ("again", "refill_closed")):
+            with self.subTest(mode=mode):
+                out = self.simulate(["ok"], refill=mode)
+                self.assertEqual(out["status"], expected)
+                self.assertFalse(out["rounds"][0]["start_attempted"])
+                self.assertEqual(out["rounds"][0]["status"], "refill_reselect")
+                self.assertEqual(out["stats"]["start_operations"], int(mode == "swap"))
+                self.assertEqual(self.ctrl.actions.count(("click", 1039, 183)), 2 if mode == "again" else 1)
+                self.assertEqual(len(out["rounds"]), 2)
+
     def simulate(self, results, *, target=1, fail_click=False, stop_at=None, network=False, real_runner=False,
+                 refill=None,
                  loading=None,
                  match_error=False,
                  intro_base=1010, **options):
         state = {"screen": INTRO, "idx": 0}
+        if refill:
+            from test_popup_tool import refill_fixture
+            refill_page, refill_words = refill_fixture()
         modal = BLANK.copy()
         modal[214:278, 1040:1124] = (90, 0, 240)
         detail = DETAIL.copy() if match_error else DETAIL
         if match_error:
             detail[18:43, 648:673] = INTRO[18:43, 648:673]
         def click(kind, x, y):
+            if refill and state["screen"] is refill_page:
+                self.assertEqual((x, y), (1039, 183))
+                state["screen"] = INTRO
+                state["refill_closed"] = True
+                return
             if state["screen"] is state.get("daily_ad"):
                 self.assertEqual((x, y), (1080, 118))
                 state["screen"] = INTRO
@@ -186,7 +207,8 @@ class Reliability(IsolatedMPTest):
             elif state["screen"] is INTRO:
                 state["screen"] = LIST
             elif state["screen"] is LIST:
-                state["screen"] = detail
+                show = refill and (not state.get("refill_closed") or refill == "again")
+                state["screen"] = refill_page if show else detail
             elif state["screen"] is detail:
                 if fail_click:
                     raise AssertionError("failed job must never open matchmaking")
@@ -197,6 +219,13 @@ class Reliability(IsolatedMPTest):
         self.ctrl = ctrl
         self.ctx = ctx
         def ocr(_, frame, roi):
+            if refill and frame is refill_page:
+                return refill_words if roi[1] == 0 else []
+            if refill and frame is LIST and not state.get("refill_closed"):
+                return [{"text": "4,520", "box": [430, 235, 80, 25]}]
+            if refill == "changed" and state.get("refill_closed") and frame is INTRO:
+                return words("经典系列赛", "排行榜", "里程碑", "青铜") + [
+                    {"text": "31,475+", "box": [700, 16, 85, 27]}]
             if frame is state.get("daily_ad"):
                 return [dict(text=t, confidence=.99, box=b) for t, b in (
                     ("每日超能礼包", [446, 140, 383, 63]), ("超值特惠 每日仅此一次！", [498, 215, 282, 27]),

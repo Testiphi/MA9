@@ -33,7 +33,7 @@ import numpy as np
 
 from .common_popups import (
     PASS_UNLOCK_CHECK, CommonPopupKind, PopupActionKind, classify_common_popup,
-    DAILY_AD_CHECK, close_verified_daily_ad, close_verified_pass_unlock, confirm_popup,
+    DAILY_AD_CHECK, close_verified_daily_ad, close_verified_pass_unlock, close_verified_refill, confirm_popup,
     dismiss_common_popups, find_modal_pink_close_x,
     is_modal_top_bar_dimmed, is_in_race_pause_menu_visual,
 )
@@ -1558,6 +1558,10 @@ def select_mp_car_smart(
         # Negative prefilter only. Never authorize a race on list OCR.
         if card.fuel_status != "HAS_OIL":
             return False
+        skip = strat.get("_refill_skip")
+        if skip and (card.rating == skip["rating"] or
+                     (skip["title"] and _norm_car_key(card.vehicle_title) == skip["title"])):
+            return False
         if rank_catalog and card.vehicle_title and card.rating:
             info = performance_gate(rank_catalog, card.vehicle_title, card.rating)
             if info["reason"] == "below_rank_floor":
@@ -1625,6 +1629,16 @@ def select_mp_car_smart(
                 or (det.play_button_lit and det.touchdrive_on is not None)
             ):
                 break
+        # The bottom crop cannot distinguish a refill dialog from an empty
+        # tank. Never send Back through a dimmed dialog.
+        if not det.playable and is_modal_top_bar_dimmed(det_frame) and not is_blueprint_modal_open(det_frame):
+            if _is_stopping(context):
+                return "stopped"
+            seen = ocr_fn(context, det_frame, (0, 0, 1280, 720))
+            overlay = classify_common_popup(seen, frame=det_frame, allow_settlement=True)
+            if overlay:
+                return dict(status="detail_popup_guard", starts_race=False, attempts=attempts,
+                            card=card.to_dict(), popup=overlay.kind.value)
         # Keep the report schema while leaving unobserved stars unknown.
         strength = dict(lit=None, total=None, reason=None, source="current_rank")
         strong = det.playable
@@ -1636,8 +1650,10 @@ def select_mp_car_smart(
                     return "stopped"
                 fresh = capture_fn(context)
                 full_words = ocr_fn(context, fresh, (0, 0, 1280, 720))
-                if classify_common_popup(full_words, frame=fresh, allow_settlement=True):
-                    return dict(status="detail_popup_guard", starts_race=False, attempts=attempts)
+                overlay = classify_common_popup(full_words, frame=fresh, allow_settlement=True)
+                if overlay:
+                    return dict(status="detail_popup_guard", starts_race=False, attempts=attempts,
+                                card=card.to_dict(), popup=overlay.kind.value)
                 names, rank = detail_identity(full_words)
                 title = " ".join(t for _, _, t in sorted(names))
                 initial_title = _norm_car_key(title)
@@ -2917,7 +2933,7 @@ def run_mp_repeatable_loop(
             frame = checked_capture(context)
             frame = _return_via_home(context, root, frame, **io)
             check()
-        elif len(rounds) > 1 and rounds[-2].get("reselect_unreadable_card"):
+        elif len(rounds) > 1 and (rounds[-2].get("reselect_unreadable_card") or car_strategy.get("_refill_skip")):
             frame = _return_via_home(context, root, frame, **io)
             check()
         if mp_navigation_blocked(frame):
@@ -3010,6 +3026,10 @@ def run_mp_repeatable_loop(
             hit, reason = observe(lobby)
             if balance("intro", frame, words):
                 return "balance_decreased"
+            skip = car_strategy.get("_refill_skip")
+            if skip and (stats.balance_snapshots[-1]["blue_tokens"] != skip["balance"]
+                         or lobby.league.label != skip["league"]):
+                return "refill_state_changed"
             if continuation and stats.matches_completed == 0 and (
                     lobby.league.label != continuation["league"] or lobby.rating != continuation["rating"]
                     or stats.balance_snapshots[-1]["blue_tokens"] != continuation["balance"]):
@@ -3035,6 +3055,33 @@ def run_mp_repeatable_loop(
             row["list_league"] = selected_league(frame).label
             return None
         return "intro_probe_failed"
+
+    def dismiss_refill(frame, words, stage):
+        if row.get("refill_close"):
+            return "stopped_popup_guard"
+        failure = close_verified_refill(context, frame, words, **io)
+        check()
+        row["refill_close"] = failure or "verified_x_only"
+        event("refill_close", stage=stage, outcome=row["refill_close"])
+        if failure:
+            return "stopped_popup_guard"
+        stats.record_popups_dismissed()
+        if row["start_attempted"]:
+            # A dismissed dialog is not evidence that the server rejected Start.
+            return "result_unknown"
+        card = row["selection"]["card"]
+        balance_before = stats.balance_snapshots[-1]["blue_tokens"] if stats.balance_snapshots else None
+        if (not card.get("rating") or balance_before is None or car_strategy.get("_refill_skip")
+                or pending_rejection is not None or not allow_start_race or errors >= budget
+                or len(rounds) >= max_attempts):
+            return "refill_closed"
+        car_strategy.pop("_position_hint", None)
+        car_strategy.pop("_fuel_hint", None)
+        car_strategy["_refill_skip"] = dict(title=_norm_car_key(card.get("vehicle_title")),
+                                            rating=card["rating"], league=row["player_league"],
+                                            balance=balance_before)
+        log("已关闭补充弹窗，重新核对段位和余额后换车")
+        return "refill_reselect"
 
     def settle():
         nonlocal errors
@@ -3099,6 +3146,11 @@ def run_mp_repeatable_loop(
                 popup_attempts += 1
                 event("popup", kind=det.kind.value)
                 candidate = None
+            if det and det.kind == CommonPopupKind.REFILL_MODAL:
+                outcome = dismiss_refill(frame, words, "settlement")
+                if outcome == "result_unknown" and row["result_confirmed"]:
+                    continue
+                return outcome
             if det and det.reason == DAILY_AD_CHECK:
                 failure = close_verified_daily_ad(context, frame, **io)
                 event("daily_ad", outcome=failure or "verified_x_only")
@@ -3251,6 +3303,8 @@ def run_mp_repeatable_loop(
             frame = checked_capture(context)
             words = checked_ocr(context, frame, full)
             det = classify_common_popup(words, frame=frame, allow_settlement=True)
+            if det and det.kind == CommonPopupKind.REFILL_MODAL:
+                return dismiss_refill(frame, words, key), frame, words
             if det:
                 row["popup_outcome"] = det.to_dict()
                 return "stopped_popup_guard", frame, words
@@ -3337,6 +3391,8 @@ def run_mp_repeatable_loop(
         row["interruption"] = dict(stage=stage, kind=kind.value)
         if kind == CommonPopupKind.CONCURRENT_LOGIN:
             return "account_conflict"
+        if kind == CommonPopupKind.REFILL_MODAL and stage == "matching":
+            return dismiss_refill(frame, words, stage)
         if kind in (CommonPopupKind.FORBIDDEN_PURCHASE, CommonPopupKind.REFILL_MODAL):
             return "stopped_popup_guard"
         if kind == CommonPopupKind.DISCONNECTED_RESULT:
@@ -3464,6 +3520,13 @@ def run_mp_repeatable_loop(
         check()
         if sel["status"] == "stopped":
             raise _MPStop
+        if sel["status"] == "detail_popup_guard" and sel.get("popup") == CommonPopupKind.REFILL_MODAL.value:
+            fresh = checked_capture(context)
+            read = checked_ocr(context, fresh, full)
+            current = classify_common_popup(read, frame=fresh, allow_settlement=True)
+            if not current or current.kind != CommonPopupKind.REFILL_MODAL:
+                return "stopped_popup_guard"
+            return dismiss_refill(fresh, read, "selection")
         if sel["status"] != "selected_ready":
             return "selection_failed:" + sel["status"]
         row["lower_league_fallback"] = sel["league"] != league.label
@@ -3700,6 +3763,8 @@ def run_mp_repeatable_loop(
             "resume_mismatch": "续跑信息发生变化，请检查游戏账号和余额",
             "settlement_timeout": "未确认结算返回，请检查当前画面，勿重复开赛",
             "result_unknown": "比赛结果未确认", "selection_failed:no_playable_car_found": "没有符合条件的车辆",
+            "refill_closed": "已关闭补充弹窗，请检查剩余油量或门票",
+            "refill_state_changed": "关闭补充弹窗后段位或余额未能核对，请检查游戏",
             "selection_failed:ordered_anchor_unconfirmed": "未看到段位切换，请等列表停稳后重试",
             "selection_failed:ordered_viewport_changed": "列表发生变化，已停止选车，请等画面稳定后重试",
             "selection_failed:ordered_relocation_failed": "未能再次找到候选车，请检查车辆和油量",
@@ -3749,6 +3814,10 @@ def run_mp_repeatable_loop(
                 stats.selection_failures += 1
             if status == "completed":
                 errors = 0
+                car_strategy.pop("_refill_skip", None)
+            elif status == "refill_reselect" and not row["start_attempted"]:
+                errors += 1
+                retry = True
             elif status == "vehicle_changed" and row.get("reselect_unreadable_card") and not row["start_attempted"]:
                 errors += 1
                 retry = True
