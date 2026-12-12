@@ -34,7 +34,7 @@ import numpy as np
 from .common_popups import (
     PASS_UNLOCK_CHECK, CommonPopupKind, PopupActionKind, classify_common_popup,
     close_verified_pass_unlock, confirm_popup, dismiss_common_popups, find_modal_pink_close_x,
-    is_modal_top_bar_dimmed,
+    is_modal_top_bar_dimmed, is_in_race_pause_menu_visual,
 )
 from .currency_guard import has_blue_token_pixels
 from .models import League, Rect
@@ -2485,6 +2485,82 @@ class _MatchInterrupted(Exception):
     """Leave the pre-race reader before any popup input."""
 
 
+class _MPBlocked(Exception):
+    """Interrupt a reader without submitting another Start."""
+
+
+def _interruption(frame, words):
+    # A loading caption can remain visible behind a server dialog. Do not
+    # enable normal reward/guide actions on this path.
+    return classify_common_popup(words, frame=frame, allow_generic_close_x=False,
+                                 inspect_loading_overlay=True)
+
+
+def _explicit_control(frame, words, kind):
+    """Return only a labelled retry/resume button, never a fallback coordinate."""
+    if frame.shape != (720, 1280, 3) or is_race_hud_alive(frame, bgr=True).alive:
+        return None
+    text = "".join(str(w.get("text", "")) for w in words).replace(" ", "").upper()
+    if re.search(r"购买|蓝币|点券|支付|充值|消耗|补油|加油|广告|花费|￥|¥|\$|BUY|PAY|REFILL|SPEND", text):
+        return None
+    if kind == CommonPopupKind.SERVER_ERROR:
+        if not any(name in text for name in ("服务器错误", "未能找到对手", "SERVERERROR", "NOOPPONENTSWEREFOUND")):
+            return None
+        return _match_error_x(frame)
+    if kind == CommonPopupKind.CONNECTION_ERROR:
+        if (not is_modal_top_bar_dimmed(frame)
+                or not re.search(r"连接失败|连接错误|连接中断|无法连接|CONNECTIONERROR|CONNECTIONFAILED", text)):
+            return None
+        labels = {"重试", "RETRY", "重新连接", "RECONNECT"}
+        bounds = (440, 405, 840, 606)
+    elif kind == CommonPopupKind.IN_RACE_PAUSE_MENU:
+        if not is_in_race_pause_menu_visual(frame) or not any(t in text for t in ("退出比赛", "QUIT")):
+            return None
+        labels = {"继续比赛", "返回游戏", "恢复游戏", "RESUME"}
+        bounds = (960, 175, 1220, 258)
+    else:
+        return None
+    targets = []
+    for w in words:
+        if str(w.get("text", "")).strip().upper() not in labels:
+            continue
+        box = w.get("box")
+        if not box or len(box) != 4 or w.get("confidence", 1) < .85:
+            return None
+        x, y = round(box[0] + box[2]/2), round(box[1] + box[3]/2)
+        if not (bounds[0] <= x <= bounds[2] and bounds[1] <= y <= bounds[3]):
+            return None
+        targets.append((x, y))
+    return targets[0] if len(targets) == 1 else None
+
+
+def _verified_interrupt_target(context, frame, words, kind, *, capture_fn, ocr_fn):
+    det = _interruption(frame, words)
+    if not det or det.kind != kind:
+        return None
+    first = _explicit_control(frame, words, kind)
+    if first is None or _is_stopping(context):
+        return None
+    second = capture_fn(context)
+    if _is_stopping(context):
+        return None
+    read = ocr_fn(context, second, (0, 0, 1280, 720))
+    det = _interruption(second, read)
+    if not det or det.kind != kind or _is_stopping(context):
+        return None
+    point = _explicit_control(second, read, kind)
+    if not point or max(abs(a-b) for a,b in zip(first, point)) > 6:
+        return None
+    fresh = capture_fn(context)
+    if _is_stopping(context) or _explicit_control(fresh, read, kind) != point:
+        return None
+    x, y = point
+    delta = cv2.absdiff(second, fresh)
+    if delta[y-30:y+30, x-90:x+90].mean() > 2 or delta[150:660, 150:1240].mean() > 3:
+        return None
+    return point
+
+
 def _match_error_x(frame):
     # Only the observed error (3) layout. Never use the generic fallback point.
     if frame.shape != (720, 1280, 3):
@@ -2498,19 +2574,28 @@ def _match_error_x(frame):
     return None
 
 
-def _verify_match_error(context, frame, capture_fn, ocr_fn):
+def _rejection_code(det):
+    lines = [re.sub(r"\s", "", line).translate(str.maketrans("（[）]", "(())")).upper()
+             for line in det.observed_text]
+    if "服务器错误" in lines and "无法在服务器上执行操作(3)" in lines:
+        return "server_3"
+    if "未能找到对手" in lines or "NOOPPONENTSWEREFOUND" in lines:
+        return "no_opponents"
+    return None
+
+
+def _verify_match_error(context, frame, capture_fn, ocr_fn, code="server_3"):
     for _ in range(2):
         if _is_stopping(context) or not _match_error_x(frame):
             return None
         words = ocr_fn(context, frame, (0, 0, 1280, 720))
-        det = classify_common_popup(words, frame=frame, allow_settlement=True)
+        det = _interruption(frame, words)
         if _is_stopping(context) or not det or det.kind != CommonPopupKind.SERVER_ERROR:
             return None
         text = re.sub(r"\s", "", "".join(str(w.get("text", "")) for w in words)).upper()
         if re.search(r"购买|蓝币|点券|支付|充值|消耗|补油|加油|确认|确定|广告|花费|￥|¥|\$|BUY|PAY|REFILL|SPEND", text):
             return None
-        lines = [re.sub(r"\s", "", line).translate(str.maketrans("（[）]", "(())")) for line in det.observed_text]
-        if "服务器错误" not in lines or "无法在服务器上执行操作(3)" not in lines:
+        if not code or _rejection_code(det) != code:
             return None
         previous = frame
         frame = capture_fn(context)
@@ -2760,7 +2845,15 @@ def run_mp_repeatable_loop(
         check()
         event("recovery", reason=reason, consecutive=errors)
         if point:
-            if not _tap(context, *point):
+            current = checked_capture(context)
+            observed = checked_ocr(context, current, full)
+            kind = CommonPopupKind(row["popup_outcome"]["handoff_kind"])
+            verified = _verified_interrupt_target(context, current, observed, kind,
+                                                  capture_fn=checked_capture, ocr_fn=checked_ocr)
+            if not verified:
+                row["recovery_guard"] = "network_overlay_changed"
+                return False
+            if not _tap(context, *verified):
                 return False
             sleep(1.2)
         ok = _attempt_self_heal_to_mp(context, evidence=row, dynamic_reward_picker=reward_picker, **io)
@@ -2946,6 +3039,18 @@ def run_mp_repeatable_loop(
                     return "stopped_popup_guard"
                 stats.record_popups_dismissed()
                 continue
+            if det and det.kind == CommonPopupKind.SEASON_UPDATE_CAROUSEL:
+                pop = dismiss_common_popups(context, max_rounds=1, allow_settlement=True,
+                                            stop_on_spend=True, expected_kind=det.kind, **io)
+                check()
+                if pop.aborted or pop.handoff_kind or pop.handled_count != 1:
+                    row["popup_outcome"] = pop.to_dict()
+                    return "stopped_popup_guard"
+                stats.record_popups_dismissed()
+                continue
+            if det and det.kind == CommonPopupKind.IN_RACE_PAUSE_MENU:
+                # Only the active driver can resume and reacquire the HUD.
+                return "stopped_popup_guard"
             if det and (det.action in (PopupActionKind.ABORT_SAFE, PopupActionKind.HANDOFF_CALLER)
                         or det.kind in (CommonPopupKind.FORBIDDEN_PURCHASE, CommonPopupKind.REFILL_MODAL,
                                         CommonPopupKind.DISCONNECTED_RESULT)):
@@ -2953,10 +3058,14 @@ def run_mp_repeatable_loop(
                 if det.action == PopupActionKind.HANDOFF_CALLER and det.kind.value in network and det.target:
                     if errors >= budget:
                         return "network_retry_exhausted"
+                    point = _verified_interrupt_target(context, frame, words, det.kind,
+                                                       capture_fn=checked_capture, ocr_fn=checked_ocr)
+                    if not point:
+                        return "stopped_popup_guard"
                     errors += 1
                     stats.record_restart(f"settlement:{det.kind.value}")
                     event("settlement_network", consecutive=errors)
-                    if not _tap(context, *det.target):
+                    if not _tap(context, *point):
                         return "network_click_failed"
                     sleep(1.2)
                     continue
@@ -3112,22 +3221,96 @@ def run_mp_repeatable_loop(
             sleep(0.20)
 
     pending_rejection = None
+    last_match_probe = 0.0
+    previous_center = None
 
-    def match_capture(ctx):
-        frame = checked_capture(ctx)
-        if not row["entered"] and _match_error_x(frame):
-            raise _MatchInterrupted(frame)
-        return frame
-
-    def handle_match_error(frame):
-        nonlocal pending_rejection
-        event("popup", kind="match_error_candidate")
-        point = _verify_match_error(context, frame, checked_capture, checked_ocr)
+    def interrupt_screen(frame, stage):
+        nonlocal errors
+        check()
+        words = checked_ocr(context, frame, full)
+        det = _interruption(frame, words)
+        if not det:
+            return None
+        kind = det.kind
+        if kind == CommonPopupKind.FORBIDDEN_PURCHASE:
+            # A normal matchmaking Cancel caption alone does not invite any
+            # input. Leave ordinary result screens to the settlement guards.
+            text = "".join(det.observed_text).upper()
+            if (stage == "matching" and det.reason == "unresolved_spend_overlay"
+                    and ("取消" in text or "CANCEL" in text)
+                    and not re.search(r"购买|消耗|点券|充值|支付|蓝币|花费|补油|礼包|加油|￥|¥|\$|BUY|PAY|PURCHASE|SPEND|REFILL|VOUCHER", text)):
+                return None
+        elif kind not in (CommonPopupKind.CONCURRENT_LOGIN, CommonPopupKind.CONNECTION_ERROR,
+                          CommonPopupKind.SERVER_ERROR, CommonPopupKind.DISCONNECTED_RESULT,
+                          CommonPopupKind.REFILL_MODAL, CommonPopupKind.IN_RACE_PAUSE_MENU):
+            return None
+        event("popup", kind=kind.value, stage=stage)
+        row["interruption"] = dict(stage=stage, kind=kind.value)
+        if kind == CommonPopupKind.CONCURRENT_LOGIN:
+            return "account_conflict"
+        if kind in (CommonPopupKind.FORBIDDEN_PURCHASE, CommonPopupKind.REFILL_MODAL):
+            return "stopped_popup_guard"
+        if kind == CommonPopupKind.DISCONNECTED_RESULT:
+            return "disconnected_result"
+        if kind == CommonPopupKind.SERVER_ERROR:
+            return "server_result_unknown"
+        if kind == CommonPopupKind.IN_RACE_PAUSE_MENU and stage != "race":
+            return "entry_unconfirmed"
+        if errors >= budget:
+            return "network_retry_exhausted"
+        point = _verified_interrupt_target(context, frame, words, kind, capture_fn=checked_capture,
+                                           ocr_fn=checked_ocr)
         check()
         if not point or not _tap(context, *point):
             return "stopped_popup_guard"
-        row["match_error"] = "server_3"
-        log("匹配时服务器拒绝了请求（3），正在核对返回页面，不补发本次请求")
+        errors += 1
+        stats.record_popups_dismissed()
+        event("interruption_input", kind=kind.value, stage=stage, consecutive=errors)
+        log("已点继续比赛，等待比赛画面恢复" if stage == "race" and kind == CommonPopupKind.IN_RACE_PAUSE_MENU
+            else "已重试当前连接，未重新发车")
+        sleep(1.2)
+        check()
+        return "wait_hud"
+
+    def match_capture(ctx):
+        nonlocal last_match_probe, previous_center
+        frame = checked_capture(ctx)
+        if row["entered"] or is_race_hud_alive(frame, bgr=True).alive:
+            return frame
+        if _match_error_x(frame):
+            det = _interruption(frame, checked_ocr(ctx, frame, full))
+            if det and det.kind == CommonPopupKind.SERVER_ERROR and _rejection_code(det):
+                raise _MatchInterrupted(frame, _rejection_code(det))
+            outcome = interrupt_screen(frame, "matching")
+            if outcome == "wait_hud":
+                return checked_capture(ctx)
+            raise _MPBlocked(outcome or "stopped_popup_guard")
+        # Keep recognition out of moving flyovers. A persistent dialog has a
+        # stable middle panel even if a spinner below it continues to move.
+        now = time.monotonic()
+        center = frame[200:450:4, 250:1030:4]
+        stable = (previous_center is not None and center.shape == previous_center.shape
+                  and center.size and cv2.absdiff(previous_center, center).mean() < 3)
+        previous_center = center.copy()
+        if (stable and now - last_match_probe >= 3 and is_modal_top_bar_dimmed(frame)):
+            last_match_probe = now
+            outcome = interrupt_screen(frame, "matching")
+            if outcome == "wait_hud":
+                previous_center = None
+                return checked_capture(ctx)
+            if outcome:
+                raise _MPBlocked(outcome)
+        return frame
+
+    def handle_match_error(frame, code):
+        nonlocal pending_rejection
+        event("popup", kind="match_error_candidate")
+        point = _verify_match_error(context, frame, checked_capture, checked_ocr, code)
+        check()
+        if not point or not _tap(context, *point):
+            return "stopped_popup_guard"
+        row["match_error"] = code
+        log("本次匹配未成功，正在核对返回页面，不补发本次请求")
         sleep(1.2)
         for _ in range(8):
             current = checked_capture(context)
@@ -3160,11 +3343,13 @@ def run_mp_repeatable_loop(
             return "entry_unconfirmed"
         pending_rejection = (before, tokens, row["selection"]["performance"]["model"],
                              row["final_detail"]["fuel_cur"], row["selection"]["league"])
-        event("match_rejected", code=3)
+        event("match_rejected", code=3 if code == "server_3" else code)
         return "match_rejected"
 
     def play():
-        nonlocal errors, pending_rejection
+        nonlocal errors, pending_rejection, previous_center, last_match_probe
+        previous_center = None
+        last_match_probe = 0.0
         issue = prepare()
         check()
         if issue:
@@ -3269,6 +3454,7 @@ def run_mp_repeatable_loop(
                 enable_aerial_guard=enable_aerial_guard, smart_drive_fallback=smart_drive_fallback,
                 max_duration_s=max_race_duration_s, start_timeout_s=75.0, on_enter=entered_race,
                 capture_fn=match_capture,
+                on_hud_gap=lambda frame: interrupt_screen(frame, "race"),
             )
         marks["exit"] = time.monotonic()
         rs = summary.to_dict() if hasattr(summary, "to_dict") else dict(summary)
@@ -3286,6 +3472,10 @@ def run_mp_repeatable_loop(
         check()
         if not row["entered"]:
             return "entry_unconfirmed"
+        if rs.get("status") == "interrupt" and rs.get("stop_reason") in (
+                "stopped_popup_guard", "network_retry_exhausted", "account_conflict",
+                "server_result_unknown", "disconnected_result", "hud_not_restored"):
+            return rs["stop_reason"]
         if not row["race_finished"]:
             return "race_" + str(rs.get("status") or "unknown")
         return settle()
@@ -3395,10 +3585,14 @@ def run_mp_repeatable_loop(
             "below_rank_floor": "当前性能分未超过国服满改分的 90%",
             "unknown_max_rank": "无法确认车型对应的国服满改分",
             "entry_unconfirmed": "未能确认入赛，请检查游戏画面",
+            "account_conflict": "检测到其他设备登录，请核对账号和本局状态，未自动顶回",
+            "disconnected_result": "比赛连接已断开，请核对结果，未重新发车",
+            "server_result_unknown": "服务器报错，无法确认本局状态，请检查游戏画面",
+            "hud_not_restored": "恢复后未看到比赛画面，请核对本局状态",
             "selection_failed:position_obstructed": "定位时车辆列表被遮挡或筛选已改变，请检查画面",
             "selection_failed:position_detail_changed": "定位后实际车型或性能分变化，已停止开赛",
             "selection_failed:card_click_failed": "选车操作未确认，请检查当前车辆详情",
-            "match_rejected": "服务器错误（3），已返回经典多人。未确认入赛，本次发车仍计入上限",
+            "match_rejected": "匹配失败，已返回经典多人。未确认入赛，本次发车仍计入上限",
             "match_state_changed": "服务器错误后评级、余额、车辆或油量变化，请核对后再开赛",
             "progress_write_failed": "无法保存进度，已停止开赛。请检查磁盘和写入权限",
             "stopped_popup_guard": "已保护停止，请核对弹窗和余额，勿直接重开",
@@ -3443,7 +3637,9 @@ def run_mp_repeatable_loop(
             try:
                 status = play()
             except _MatchInterrupted as exc:
-                status = handle_match_error(exc.args[0])
+                status = handle_match_error(*exc.args)
+            except _MPBlocked as exc:
+                status = exc.args[0]
             row["status"] = status
             check()
             if status.startswith("selection_failed:") or status in {

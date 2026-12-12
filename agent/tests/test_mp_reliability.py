@@ -96,6 +96,9 @@ class Reliability(IsolatedMPTest):
         self.assertIsNone(verify(msg))
 
     def test_match_error_never_exceeds_requested_starts(self):
+        rejected = self.simulate([], match_error="no_opponents")
+        self.assertEqual(rejected["status"], "match_rejected")
+        self.assertEqual(rejected["rounds"][0]["match_error"], "no_opponents")
         for target in (1, 2):
             out = self.simulate(["ok"], target=target, match_error=True)
             self.assertEqual(out["rounds"][0]["status"], "match_rejected")
@@ -105,7 +108,45 @@ class Reliability(IsolatedMPTest):
         self.assertEqual(out["status"], "match_state_changed")
         self.assertEqual(out["stats"]["start_operations"], 1)
 
+    def test_loading_overlay_never_replays_start_or_clicks_ambiguous_controls(self):
+        for label, expected in (("异地登录", "account_conflict"),
+                                ("连接已断开","disconnected_result"),
+                                ("未能找到对手","server_result_unknown"),
+                                ("网络连接失败","completed"),
+                                ("购买 点券 网络连接失败","stopped_popup_guard")):
+            with self.subTest(label=label):
+                out = self.simulate(["ok"], loading=label)
+                self.assertEqual(out["status"], expected)
+                self.assertEqual(out["stats"]["start_operations"], 1)
+                self.assertEqual(self.ctrl.actions.count(("click",640,500)), int(expected=="completed"))
+        out = self.simulate(["ok"], loading="网络连接失败", max_consecutive_errors=0)
+        self.assertEqual(out["status"], "network_retry_exhausted")
+        self.assertNotIn(("click",640,500), self.ctrl.actions)
+
+    def test_pause_requires_two_matching_buttons_and_fresh_frame(self):
+        from test_common_popups import _frame_in_race_pause_menu
+        frame = _frame_in_race_pause_menu()
+        ctx = _FakeContext(_FakeController())
+        data = words("退出比赛") + [dict(text="继续比赛",box=[1040,196,120,40])]
+        kind = mp.CommonPopupKind.IN_RACE_PAUSE_MENU
+        for second, last, expected in ((data,frame,(1100,216)), (data,BLANK,None),
+                                       (data+words("购买"),frame,None), (words("退出比赛"),frame,None)):
+            captures = iter((frame,last))
+            self.assertEqual(mp._verified_interrupt_target(ctx, frame, data, kind,
+                capture_fn=lambda _:next(captures), ocr_fn=lambda *_:second), expected)
+        ctx.tasker.stopping = True
+        self.assertIsNone(mp._verified_interrupt_target(ctx, frame, data, kind,
+            capture_fn=lambda _:self.fail(), ocr_fn=lambda *_:self.fail()))
+
+    def test_settlement_carousel_requires_verified_return(self):
+        from test_common_popups import POPUP_COORDS_720P
+        out = self.simulate(["carousel"])
+        self.assertEqual(out["status"], "completed")
+        self.assertIn(("click", *POPUP_COORDS_720P["carousel_confirm"]), self.ctrl.actions)
+        self.assertTrue(out["rounds"][0]["returned"])
+
     def simulate(self, results, *, target=1, fail_click=False, stop_at=None, network=False, real_runner=False,
+                 loading=None,
                  match_error=False,
                  intro_base=1010, **options):
         state = {"screen": INTRO, "idx": 0}
@@ -115,6 +156,9 @@ class Reliability(IsolatedMPTest):
         if match_error:
             detail[18:43, 648:673] = INTRO[18:43, 648:673]
         def click(kind, x, y):
+            if state.get("carousel") is not None and state["screen"] is state["carousel"]:
+                state["screen"] = INTRO
+                return
             if state["screen"] is modal:
                 self.assertEqual((x, y), (1082, 245))
                 state["screen"] = LIST
@@ -135,7 +179,11 @@ class Reliability(IsolatedMPTest):
         self.ctrl = ctrl
         self.ctx = ctx
         def ocr(_, frame, roi):
+            if frame is BLANK and loading:
+                return words("正在等待其他玩家", loading) + [dict(text="重试",box=[600,480,80,40])]
             if frame is modal:
+                if match_error == "no_opponents":
+                    return words("未能找到对手", "正在等待其他玩家")
                 return words("服务器错误", "无法在服务器上执行操作(3)")
             if frame is INTRO:
                 if state["idx"] and results[state["idx"] - 1] in ("last_lobby", "late_network"):
@@ -173,6 +221,9 @@ class Reliability(IsolatedMPTest):
             outcome = results[state["idx"]]
             state["idx"] += 1
             state["screen"] = BLANK if outcome == "timeout" else INTRO
+            if outcome == "carousel":
+                from test_common_popups import _frame_season_carousel
+                state["screen"] = state["carousel"] = _frame_season_carousel(confirm_lit=True)
             return dict(status={"max": "max_duration", "stop": "stopped"}.get(outcome, "finished_race"),
                         race_started=outcome != "no_entry", accepted_progress=99,
                         stop_reason="hud_absent_after_race" if outcome in ("unknown", "max") else "screen:result",
@@ -189,6 +240,9 @@ class Reliability(IsolatedMPTest):
         real = mp._tap
         rec = self.reader.recognize_from_lines(["沙漠高速", "长路漫漫"])
         def track(*args, **kwargs):
+            if loading:
+                kwargs["capture_fn"](ctx)
+                kwargs["capture_fn"](ctx)
             if match_error:
                 kwargs["capture_fn"](ctx)
             return rec

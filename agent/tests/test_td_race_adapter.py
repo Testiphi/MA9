@@ -232,6 +232,25 @@ class TDRaceAdapterLoopTest(unittest.TestCase):
         self.assertGreaterEqual(summary.touch_counts["nitro_tap"], 1)
         self.assertGreaterEqual(summary.touch_counts["nitro_double_tap"], 1)
 
+    def test_hud_gap_releases_touch_and_waits_for_real_return(self):
+        for mode in ("resume", "lost", "account_conflict"):
+            frames = [_render_progress_frame(p) for p in (18,18,None,None,None,None)]
+            if mode == "resume":
+                frames.extend([_render_progress_frame(21), _render_progress_frame(None)])
+            ctrl = FakeController(frames)
+            ctx = FakeContext(ctrl, recognition_hits={7:"多人结算_成绩继续"} if mode == "resume" else {})
+            clock = FakeClock(step_s=.5)
+            calls = []
+            def interrupt(frame):
+                self.assertEqual(ctrl.events[-1], ("touch_up", 1))
+                calls.append(frame)
+                return "account_conflict" if mode == "account_conflict" else "wait_hud"
+            summary = run_td_strategy_race(ctx, self._sample_strategy(), tick_interval_s=0,
+                on_hud_gap=interrupt, monotonic=clock.monotonic, sleep=clock.sleep)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(summary.stop_reason, {"resume":"screen:result", "lost":"hud_not_restored",
+                                                   "account_conflict":"account_conflict"}[mode])
+
     def test_releases_held_drift_on_interrupt_or_capture_exception(self) -> None:
         # 1. Advertisement popup appears mid-drift -> releases contact=1 and returns interrupt
         # (Two confirming frames at 18% satisfy large_jump_confirm_thresh=6 from 0%)

@@ -364,6 +364,7 @@ def run_td_strategy_race(
     max_duration_s: float = 150.0,
     start_timeout_s: float = 25.0,
     on_enter: Callable[[], None] | None = None,
+    on_hud_gap: Callable[[np.ndarray], str | None] | None = None,
     post_race_missing_s: float = 2.5,
     tick_interval_s: float = 0.05,
     interrupt_check_interval_s: float = 0.8,
@@ -415,6 +416,8 @@ def run_td_strategy_race(
     progress_splits: list[list[Any]] = []
     control_events: list[list[Any]] = []
     last_screen_probe_t = -10.0
+    last_gap_probe = -10.0
+    resume_until = None
     last_screen = ScreenState.UNKNOWN
     ticks = 0
     hud_liveness_hits = 0
@@ -483,6 +486,7 @@ def run_td_strategy_race(
             last_screen = screen
 
             if screen is ScreenState.RACE or has_live_hud:
+                resume_until = None
                 if not race_started:
                     race_start_t = now
                     if on_enter is not None:
@@ -567,6 +571,26 @@ def run_td_strategy_race(
             else:
                 # Unknown screen (loading or transition)
                 actuator.release_all()
+                if race_started and on_hud_gap is not None:
+                    # No touch may remain held during interruption OCR. Only a
+                    # fresh HUD re-enables driving after a resume/reconnect.
+                    if resume_until is not None:
+                        if now >= resume_until:
+                            stop_status = "interrupt"
+                            stop_reason = "hud_not_restored"
+                            break
+                        sleep(.15)
+                        continue
+                    if now - last_hud_seen_t >= .4 and now - last_gap_probe >= 1.1:
+                        last_gap_probe = now
+                        outcome = on_hud_gap(frame)
+                        if outcome == "wait_hud":
+                            resume_until = monotonic() + 8.0
+                            continue
+                        if outcome:
+                            stop_status = "interrupt"
+                            stop_reason = outcome
+                            break
                 if not race_started and elapsed >= start_timeout_s:
                     stop_status = "start_timeout"
                     stop_reason = "race_hud_not_detected"

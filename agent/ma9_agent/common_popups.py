@@ -777,6 +777,7 @@ def classify_common_popup(
     frame: np.ndarray | None = None,
     bgr: bool = True,
     min_confidence: float = 0.55,
+    inspect_loading_overlay: bool = False,
     allow_generic_close_x: bool = True,
     allow_settlement: bool = False,
     allow_free_refill: bool = False,
@@ -817,7 +818,7 @@ def classify_common_popup(
         )
 
     # Never classify/click non-critical popups during active race or pre-race matchmaking/flyover
-    if hud_alive or any(
+    if hud_alive or (not inspect_loading_overlay and any(
         k in merged
         for k in (
             "正在等待其他玩家",
@@ -827,7 +828,7 @@ def classify_common_popup(
             "寻找对手",
             "SEARCHING FOR OPPONENTS",
         )
-    ):
+    )):
         return None
 
     # 2. FORBIDDEN_PURCHASE (always evaluated before any confirm / generic close-X)
@@ -1076,6 +1077,7 @@ def classify_common_popup(
     if (
         ("CONNECTION" in merged and ("ERROR" in merged or "RETRY" in merged or "SERVER" in merged))
         or "网络连接" in merged
+        or "连接错误" in merged
         or "连接失败" in merged
         or "重新连接" in merged
     ):
@@ -1556,6 +1558,7 @@ def dismiss_common_popups(
     max_rounds: int = 3,
     carousel_max_swipes: int = 12,
     stop_on_spend: bool = False,
+    expected_kind: CommonPopupKind | None = None,
     allow_generic_close_x: bool = True,
     allow_settlement: bool = False,
     allow_free_refill: bool = False,
@@ -1608,6 +1611,8 @@ def dismiss_common_popups(
             )
 
         detections.append(det.to_dict())
+        if expected_kind is not None and det.kind != expected_kind:
+            return PopupDismissOutcome(handled, True, det.kind.value, "popup_changed", detections)
         event_log("PUP", 1, "popup", kind=det.kind.value, action=det.action.value)
 
         if stop_on_spend and det.reason == PASS_UNLOCK_CHECK:
