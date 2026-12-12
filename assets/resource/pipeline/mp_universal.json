@@ -43,6 +43,11 @@
             "poll_timeout_s": 0
         }
     },
+    "多人_配置_高级设置": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "attach": {}
+    },
     "多人_配置_运行模式": {
         "recognition": "DirectHit",
         "action": "DoNothing",

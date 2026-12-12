@@ -1027,6 +1027,7 @@ MP_UNIVERSAL_CONFIG_NODES: tuple[str, ...] = (
     "多人_配置_动态奖励",
     "多人_配置_动态奖励卡位",
     "多人_配置_动态奖励车名",
+    "多人_配置_高级设置",
     "多人_配置_段位锁定",
     "多人_配置_同屏快选",
     "多人_配置_低段位兜底",
@@ -1075,8 +1076,17 @@ def resolve_mp_loop_params(
     if not isinstance(params, dict):
         params = {}
     merged = dict(params)
+    current_form = advanced = custom_rounds = False
     if context is not None and hasattr(context, "get_node_data"):
         for node_name in MP_UNIVERSAL_CONFIG_NODES:
+            if current_form:
+                if node_name == "多人_配置_自定义局数" and not custom_rounds:
+                    continue
+                if node_name == "多人_配置_自定义车单" and merged.get("car_selection_mode") != "custom_inline":
+                    continue
+                if node_name == "多人_配置_段位锁定" and not advanced:
+                    # All remaining nodes belong to the hidden advanced group.
+                    break
             try:
                 node_data = context.get_node_data(node_name)
             except Exception:
@@ -1084,7 +1094,19 @@ def resolve_mp_loop_params(
             if isinstance(node_data, dict):
                 attach = node_data.get("attach")
                 if isinstance(attach, dict):
+                    attach = dict(attach)
+                    if node_name == "多人_配置_运行模式":
+                        current_form = attach.pop("mp_form_version", None) == 2
+                    elif node_name == "多人_配置_运行局数":
+                        custom_rounds = attach.pop("use_custom_rounds", False) is True
+                    elif node_name == "多人_配置_高级设置":
+                        advanced = attach.pop("advanced_enabled", False) is True
                     merged.update(attach)
+    if current_form:
+        if not advanced:
+            merged.update(upload_race_tape_enabled=False, upload_race_tape_url="")
+        if merged.get("allow_start_race") is not True:
+            merged.update(max_rounds=1, stop_rule="none", upload_race_tape_enabled=False)
     return merged
 
 

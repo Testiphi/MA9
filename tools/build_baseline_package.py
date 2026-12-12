@@ -453,12 +453,12 @@ def _build_mp_universal_options() -> dict:
                 {
                     "name": "实机自动开赛",
                     "option": ["多人_运行局数", "多人_达标停止", "多人_赛道策略", "多人_动态奖励"],
-                    "pipeline_override": {"多人_配置_运行模式": {"attach": {"allow_start_race": True}}},
+                    "pipeline_override": {"多人_配置_运行模式": {"attach": {"allow_start_race": True, "mp_form_version": 2}}},
                 },
                 {
                     "name": "仅选车预演",
                     "description": "自动选车并确认 TouchDrive，停在车辆详情页，不点击开始比赛。",
-                    "pipeline_override": {"多人_配置_运行模式": {"attach": {"allow_start_race": False}}},
+                    "pipeline_override": {"多人_配置_运行模式": {"attach": {"allow_start_race": False, "mp_form_version": 2}}},
                 },
             ],
         },
@@ -500,7 +500,7 @@ def _build_mp_universal_options() -> dict:
                 {
                     "name": "自定义局数",
                     "option": ["多人_自定义局数"],
-                    "pipeline_override": {"多人_配置_运行局数": {"attach": {}}},
+                    "pipeline_override": {"多人_配置_运行局数": {"attach": {"use_custom_rounds": True}}},
                 },
             ],
         },
@@ -816,10 +816,12 @@ def _build_mp_universal_options() -> dict:
             "description": "调整段位、选车范围、驾驶辅助、重试上限和本地记录。关闭后使用默认值。",
             "default_case": "No",
             "cases": [
-                {"name": "No", "label": "收起（使用推荐默认值）"},
+                {"name": "No", "label": "收起（使用推荐默认值）",
+                 "pipeline_override": {"多人_配置_高级设置": {"attach": {"advanced_enabled": False}}}},
                 {
                     "name": "Yes",
                     "label": "展开高级选项",
+                    "pipeline_override": {"多人_配置_高级设置": {"attach": {"advanced_enabled": True}}},
                     "option": [
                         "多人_段位锁定",
                         "多人_同屏快选",
@@ -1169,6 +1171,22 @@ def build_options() -> dict:
     return options
 
 
+def _mp_preset(options: dict, *, daily: bool) -> dict:
+    # Explicitly disable unrelated tasks even when applying over an existing list.
+    selected = {key: opt["default_case"] for key, opt in options.items()
+                if key.startswith("多人_") and "default_case" in opt}
+    selected["多人_用油方式"] = "按原选车方案"
+    if daily:
+        selected.update(多人_运行模式="实机自动开赛", 多人_运行局数="10 局（推荐）")
+    return {
+        "name": "日常多人 · 实机 10 局" if daily else "试选一辆 · 不开赛",
+        "description": ("自动识别段位并选车，最多 10 局。会消耗燃油并影响评级。"
+                        if daily else "自动选车，在详情页检查车辆、燃油和自动驾驶。不会开赛。"),
+        "task": [{"name": task[0], "enabled": i == 0, **({"option": selected} if i == 0 else {})}
+                 for i, task in enumerate(TASKS)],
+    }
+
+
 def write_interface(out: Path, options: dict) -> None:
     write_json(
         out / "interface.json",
@@ -1177,7 +1195,7 @@ def write_interface(out: Path, options: dict) -> None:
             "name": "MA9 成品基线包",
             "version": "v0.1.0-baseline",
             "title": "MA9 · 狂野飙车助手",
-            "description": "选择任务并调整右侧设置。经典多人默认仅预演，开赛前请核对运行模式和局数。",
+            "description": "首次使用选「试选一辆 · 不开赛」。确认后可选「日常多人 · 实机 10 局」，核对模式和局数再启动。",
             "group": [{"name": name, "default_expand": name == "多人"}
                       for name in ("多人", "擂台", "车库", "诊断", "工具")],
             "preset": [
@@ -1186,6 +1204,8 @@ def write_interface(out: Path, options: dict) -> None:
                      **({"option": {"多人_运行模式": "仅选车预演"}} if checked else {})}
                     for name, entry, checked, _, _ in TASKS
                 ]},
+                _mp_preset(options, daily=False),
+                _mp_preset(options, daily=True),
                 {"name": "性能分倒序预演", "task": [{"name": TASKS[0][0],
                     "option": {"多人_运行模式": "仅选车预演", "多人_选车方案": "性能分倒序"}}]},
                 {"name": "多人自检", "task": [{"name": TASKS[3][0]}, {"name": TASKS[1][0]}]},

@@ -603,6 +603,39 @@ class Reliability(IsolatedMPTest):
         defaults = pipeline["多人_通用循环入口"]["custom_action_param"]
         self.assertFalse(defaults["allow_start_race"])
         self.assertFalse(defaults["upload_race_tape_enabled"])
+        from runtime_action import resolve_mp_loop_params
+        nodes = {
+            "多人_配置_自定义局数": {"attach": {"max_rounds": 999}},
+            "多人_配置_自定义车单": {"attach": {"custom_priority_cars": "old"}},
+            "多人_配置_段位锁定": {"attach": {"player_league": "传奇"}},
+            "多人_配置_跑图磁带": {"attach": {"upload_race_tape_enabled": True}},
+        }
+        context = type("Context", (), {"get_node_data": staticmethod(nodes.get)})()
+        for daily in (False, True, False):
+            profile = interface["preset"][2 if daily else 1]
+            self.assertEqual([t["name"] for t in profile["task"] if t["enabled"]],
+                             [interface["task"][0]["name"]])
+            selected = profile["task"][0]["option"]
+            pending = list(interface["task"][0]["option"])
+            while pending:
+                key = pending.pop()
+                case = next(c for c in options[key]["cases"] if c["name"] == selected[key])
+                pending.extend(case.get("option", []))
+                nodes.update(case.get("pipeline_override", {}))
+            effective = resolve_mp_loop_params(context, json.dumps(defaults))
+            self.assertIs(effective["allow_start_race"], daily)
+            self.assertEqual(effective["max_rounds"], 10 if daily else 1)
+            self.assertEqual(effective["car_selection_mode"], "smart_priority")
+            self.assertEqual(effective["fuel_policy"], "auto")
+            self.assertFalse(effective["upload_race_tape_enabled"])
+            self.assertFalse(effective.get("player_league"))
+            self.assertFalse(effective.get("custom_priority_cars"))
+        nodes["多人_配置_运行模式"]["attach"]["allow_start_race"] = True
+        nodes["多人_配置_运行局数"] = {"attach": {"use_custom_rounds": True}}
+        nodes["多人_配置_高级设置"] = {"attach": {"advanced_enabled": True}}
+        custom = resolve_mp_loop_params(context, json.dumps(defaults))
+        self.assertEqual(custom["max_rounds"], 999)
+        self.assertEqual(custom["player_league"], "传奇")
         self.assertNotIn("多人_星级限制", options)
         self.assertNotIn("多人_星级数值", options)
         self.assertIn("性能分倒序", [case["name"] for case in options["多人_选车方案"]["cases"]])
