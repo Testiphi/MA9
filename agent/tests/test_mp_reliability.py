@@ -80,7 +80,8 @@ class Reliability(IsolatedMPTest):
         cls.reader = TrackRecognizer(cls.cat, extra_tracks=mp.load_multiplayer_extra_tracks(
             ROOT / "data/sources/multiplayer_tracks.json"))
 
-    def simulate(self, results, *, target=1, fail_click=False, stop_at=None, network=False, real_runner=False, **options):
+    def simulate(self, results, *, target=1, fail_click=False, stop_at=None, network=False, real_runner=False,
+                 intro_base=1010, **options):
         state = {"screen": INTRO, "idx": 0}
         def click(kind, x, y):
             if (x, y) == (40, 30):
@@ -117,7 +118,7 @@ class Reliability(IsolatedMPTest):
                     if state["post_reads"] > 2:
                         return words("恭喜", "你获得了这些奖励", "卡牌")
                 return words("排行榜", "里程碑", "青铜") + [
-                    {"text": str(1010 + 10 * state["idx"]), "box": [90, 300, 60, 30]},
+                    {"text": str(intro_base + 10 * state["idx"]), "box": [90, 300, 60, 30]},
                     {"text": "31,465+", "box": [700, 16, 85, 27]}]
             if frame is LIST:
                 return [{"text": "3,229", "box": [430, 235, 80, 25]}]
@@ -204,6 +205,40 @@ class Reliability(IsolatedMPTest):
         self.assertEqual(out["status"], "start_click_failed")
         self.assertEqual(out["stats"]["matches_started"], 0)
 
+    def test_process_interruption_only_resumes_verified_remaining_rounds(self):
+        from ma9_agent.mp_continuation import Refused, exclusive, resume_plan
+        root = self.outputs["stats_path"].parent
+        with exclusive(root):
+            with self.assertRaises(Refused), exclusive(root):
+                self.fail("lock acquired twice")
+        args = dict(daily_binding="same", track_active=True,
+                    selection_strategy={"fuel_policy": "smart", "leagues": {}})
+        write = mp.atomic_json
+        for phase in ("start_pending", "preparing"):
+            def interrupt(path, data):
+                result = write(path, data)
+                if path.name == "progress.json" and data["attempt"] == 2 and data["phase"] == phase:
+                    raise SystemExit
+                return result
+
+            with patch.object(mp, "atomic_json", side_effect=interrupt), self.assertRaises(SystemExit):
+                self.simulate(["ok", "ok"], target=10, **args)
+            with self.assertRaises(Refused):
+                resume_plan(root, "other")
+            if phase == "start_pending":
+                with self.assertRaises(Refused):
+                    resume_plan(root, "same")
+                continue
+            plan = resume_plan(root, "same")
+            self.assertEqual(plan["remaining"], 9)
+            self.assertEqual(plan["rating"], 1020)
+            result = self.simulate(["ok"] * 9, target=plan["remaining"], intro_base=1020,
+                                   continuation=plan, **args)
+            self.assertEqual(result["completed_rounds"], 9)
+            self.assertNotEqual(result["stats"]["session_id"], plan["parent"])
+            with self.assertRaises(Refused):
+                resume_plan(root, "same")
+
     def test_progress_is_durable_before_start_and_after_return(self):
         write = mp.atomic_json
         saved = []
@@ -218,10 +253,12 @@ class Reliability(IsolatedMPTest):
             out = self.simulate(["ok", "unknown"], target=3)
         self.assertEqual(out["status"], "result_unknown")
         self.assertEqual([s["phase"] for s in saved], [
-            "preparing", "start_pending", "settled", "preparing", "start_pending", "blocked"])
+            "preparing", "start_pending", "start_sent", "result_seen", "settled",
+            "preparing", "start_pending", "start_sent", "blocked"])
         self.assertEqual(saved[1]["starts"], 0)
-        self.assertTrue(saved[2]["result_confirmed"] and saved[2]["returned"])
-        self.assertEqual(saved[2]["remaining"], 2)
+        self.assertTrue(saved[3]["result_confirmed"] and not saved[3]["returned"])
+        self.assertTrue(saved[4]["result_confirmed"] and saved[4]["returned"])
+        self.assertEqual(saved[4]["remaining"], 2)
         self.assertEqual(saved[-1]["completed"], 1)
         self.assertEqual(saved[-1]["starts"], 2)
         self.assertFalse(saved[-1]["result_confirmed"])
@@ -702,8 +739,9 @@ class Reliability(IsolatedMPTest):
             "多人_配置_跑图磁带": {"attach": {"upload_race_tape_enabled": True}},
         }
         context = type("Context", (), {"get_node_data": staticmethod(nodes.get)})()
-        for daily in (False, True, False):
-            profile = interface["preset"][2 if daily else 1]
+        for index in (1, 2, 3, 1):
+            profile = interface["preset"][index]
+            daily = index in (2, 3)
             self.assertEqual([t["name"] for t in profile["task"] if t["enabled"]],
                              [interface["task"][0]["name"]])
             selected = profile["task"][0]["option"]
@@ -714,7 +752,12 @@ class Reliability(IsolatedMPTest):
                 pending.extend(case.get("option", []))
                 nodes.update(case.get("pipeline_override", {}))
             effective = resolve_mp_loop_params(context, json.dumps(defaults))
-            self.assertIs(effective["allow_start_race"], daily)
+            self.assertIs(effective["allow_start_race"], index == 2)
+            self.assertIs(effective.get("resume_daily", False), index == 3)
+            if index == 2:
+                original_plan = effective
+            if index == 3:
+                self.assertEqual(effective, dict(original_plan, resume_daily=True, allow_start_race=False))
             self.assertEqual(effective["max_rounds"], 10 if daily else 1)
             self.assertEqual(effective["car_selection_mode"], "smart_priority")
             self.assertEqual(effective["fuel_policy"], "smart" if daily else "auto")

@@ -463,6 +463,13 @@ def _build_mp_universal_options() -> dict:
                     "description": "自动选车并确认 TouchDrive，停在车辆详情页，不点击开始比赛。",
                     "pipeline_override": {"多人_配置_运行模式": {"attach": {"allow_start_race": False, "mp_form_version": 2}}},
                 },
+                {
+                    "name": "继续日常（确认同一账号）",
+                    "description": "仅限日常 10 局意外退出后，确认同一账号并回到原多人介绍页。只跑剩余局数，不从头开赛。",
+                    "option": ["多人_运行局数", "多人_达标停止", "多人_赛道策略", "多人_动态奖励"],
+                    "pipeline_override": {"多人_配置_运行模式": {"attach": {
+                        "allow_start_race": False, "mp_form_version": 2, "resume_daily": True}}},
+                },
             ],
         },
         "多人_运行局数": {
@@ -1180,16 +1187,20 @@ def build_options() -> dict:
     return options
 
 
-def _mp_preset(options: dict, *, daily: bool) -> dict:
+def _mp_preset(options: dict, *, daily: bool, resume: bool = False) -> dict:
     # Explicitly disable unrelated tasks even when applying over an existing list.
     selected = {key: opt["default_case"] for key, opt in options.items()
                 if key.startswith("多人_") and "default_case" in opt}
     selected["多人_用油方式"] = "智能用油" if daily else "按原选车方案"
     if daily:
         selected.update(多人_运行模式="实机自动开赛", 多人_运行局数="10 局（推荐）")
+    if resume:
+        selected["多人_运行模式"] = "继续日常（确认同一账号）"
     return {
-        "name": "日常多人 · 实机 10 局" if daily else "试选一辆 · 不开赛",
-        "description": ("自动识别段位并选车，最多 10 局。会消耗燃油并影响评级。"
+        "name": ("继续日常 · 确认同一账号" if resume else
+                 "日常多人 · 实机 10 局" if daily else "试选一辆 · 不开赛"),
+        "description": ("请先确认原游戏账号已回到多人介绍页。仅意外退出且无未决比赛时可续跑。"
+                        if resume else "自动识别段位并选车，最多 10 局。会消耗燃油并影响评级。"
                         if daily else "自动选车，在详情页检查车辆、燃油和自动驾驶。不会开赛。"),
         "task": [{"name": task[0], "enabled": i == 0, **({"option": selected} if i == 0 else {})}
                  for i, task in enumerate(TASKS)],
@@ -1215,6 +1226,7 @@ def write_interface(out: Path, options: dict) -> None:
                 ]},
                 _mp_preset(options, daily=False),
                 _mp_preset(options, daily=True),
+                _mp_preset(options, daily=True, resume=True),
                 {"name": "开始唤醒 · 仅打开游戏", "task": [
                     {"name": row[0], "enabled": row[1] == "国服_开始唤醒"} for row in TASKS
                 ]},

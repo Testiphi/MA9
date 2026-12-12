@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from ma9_agent import game_client as game
+from ma9_agent.mp_continuation import daily_binding
 
 
 class ClientWakeTest(unittest.TestCase):
@@ -51,6 +52,24 @@ class ClientWakeTest(unittest.TestCase):
         self.assertEqual(game.wake(self.ctx, "华为")["status"], "not_home")
         self.clients["华为"] = (self.clients["华为"][0], ".Changed")
         self.assertEqual(game.wake(self.ctx, "华为")["status"], "launcher_changed")
+        self.assertFalse(self.sent)
+
+    def test_continuation_scope_changes_with_channel_controller_or_plan(self):
+        params = dict(allow_start_race=True, max_rounds=10, fuel_policy="smart",
+                      stop_rule="none", car_selection_mode="smart_priority")
+        self.active = "/".join(self.clients["华为"])
+        self.uuid = "device-A"
+        original = daily_binding(self.ctx, params, {})
+        self.assertTrue(original)
+        self.assertNotIn(self.uuid, original)
+        self.assertNotEqual(original, daily_binding(self.ctx, params, {"leagues": {"钻石": ["A"]}}))
+        self.uuid = "device-B"
+        self.assertNotEqual(original, daily_binding(self.ctx, params, {}))
+        self.uuid = "device-A"
+        self.active = "/".join(self.clients["小米"])
+        self.assertNotEqual(original, daily_binding(self.ctx, params, {}))
+        self.active = self.home
+        self.assertIsNone(daily_binding(self.ctx, params, {}))
         self.assertFalse(self.sent)
 
     def test_single_install_and_stop_before_launch(self):

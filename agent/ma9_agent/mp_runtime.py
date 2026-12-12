@@ -2285,6 +2285,9 @@ def run_mp_repeatable_loop(
     unmatched_log_path: Path | None = None,
     stats_path: Path | None = None,
     race_tape_path: Path | None = None,
+    daily_binding: str | None = None,
+    continuation: dict | None = None,
+    track_active: bool = False,
     capture_fn: Callable[[Any], np.ndarray] = frame_of,
     ocr_fn: Callable[[Any, np.ndarray, tuple[int, int, int, int]], list[dict[str, Any]]] = ocr_roi,
     sleep: Callable[[float], None] = time.sleep,
@@ -2336,6 +2339,8 @@ def run_mp_repeatable_loop(
     target = max(1, int(max_rounds))
     budget = max(0, int(max_consecutive_errors)) if allow_start_race else 0
     max_attempts = target + 2 * budget
+    if continuation:
+        max_attempts = min(max_attempts, continuation["attempt_limit"])
     errors = 0
     sleep = cancellable_sleep(context, sleep)
     capture, recognize = capture_fn, ocr_fn
@@ -2362,6 +2367,7 @@ def run_mp_repeatable_loop(
             returned=current.get("returned", False),
             stop_rule=rule, stop_reason=current.get("stop_reason"),
             fuel_policy=car_strategy["fuel_policy"], leagues=car_strategy["leagues"],
+            binding=daily_binding, parent_session=(continuation or {}).get("parent"),
             blue_tokens_latest=stats.blue_tokens_latest,
         )
         return persist("progress", atomic_json, progress_path, snapshot) is not None
@@ -2573,6 +2579,10 @@ def run_mp_repeatable_loop(
             hit, reason = observe(lobby)
             if balance("intro", frame, words):
                 return "balance_decreased"
+            if continuation and stats.matches_completed == 0 and (
+                    lobby.league.label != continuation["league"] or lobby.rating != continuation["rating"]
+                    or stats.balance_snapshots[-1]["blue_tokens"] != continuation["balance"]):
+                return "resume_mismatch"
             if hit:
                 row["stop_reason"] = reason
                 return "stopped_target_reached"
@@ -2675,9 +2685,12 @@ def run_mp_repeatable_loop(
             if ("比赛奖励" in text or "RACEREWARDS" in text or "你的用时" in text
                     or "YOURTIME" in text or (reward["race_time"] and reward["finish_rank"])):
                 if any(v is not None for v in reward.values()) or ("总金币" in text and "比赛奖励" in text):
+                    first_result = not row["result_confirmed"]
                     row["result_confirmed"] = True
                     if "settlement_ocr" not in row["result_evidence"]:
                         row["result_evidence"].append("settlement_ocr")
+                    if first_result and not checkpoint("result_seen"):
+                        return "progress_write_failed"
                 row["settlement_rewards"].update({k: v for k, v in reward.items() if v is not None})
             if det:
                 if det.action == PopupActionKind.CHECK_AND_CONFIRM:
@@ -2691,6 +2704,11 @@ def run_mp_repeatable_loop(
                 else:
                     return "settlement_action_unknown"
                 stats.record_popups_dismissed()
+                if (det.kind == CommonPopupKind.SETTLEMENT_CONTINUE and "你的用时" in text
+                        and "你的排名" in text):
+                    # Give a submitted standings transition time to settle. The
+                    # next observation still runs the complete popup guard.
+                    sleep(.85)
                 continue
             lobby = read_mp_lobby_status(words, frame=frame)
             listed = selected_league(frame)
@@ -2867,6 +2885,9 @@ def run_mp_repeatable_loop(
         row["start_sent"] = True
         marks["sent"] = time.monotonic()
         event("start_sent")
+        if not checkpoint("start_sent"):
+            return "progress_write_failed"
+        check()
         sleep(1.0)
         rec = recognize_mp_track_before_race(context, recognizer, timeout_s=track_detect_timeout_s, **io)
         check()
@@ -2903,6 +2924,8 @@ def run_mp_repeatable_loop(
         if row["race_finished"] and rs.get("stop_reason") == "screen:result":
             row["result_confirmed"] = True
             row["result_evidence"].append("result_screen")
+            if not checkpoint("result_seen"):
+                return "progress_write_failed"
         event("race_exit", entered=row["entered"], status=rs.get("status"), reason=rs.get("stop_reason"))
         if rs.get("status") == "stopped":
             raise _MPStop
@@ -3019,7 +3042,9 @@ def run_mp_repeatable_loop(
             "unknown_max_rank": "无法确认车型对应的国服满改分",
             "entry_unconfirmed": "未能确认入赛，请检查游戏画面",
             "progress_write_failed": "无法保存进度，已停止开赛。请检查磁盘和写入权限",
-            "stopped_popup_guard": "遇到需人工处理的弹窗", "settlement_timeout": "结算返回超时",
+            "stopped_popup_guard": "已保护停止，请核对弹窗和余额，勿直接重开",
+            "resume_mismatch": "续跑信息发生变化，请检查游戏账号和余额",
+            "settlement_timeout": "未确认结算返回，请检查当前画面，勿重复开赛",
             "result_unknown": "比赛结果未确认", "selection_failed:no_playable_car_found": "没有符合条件的车辆",
             "selection_failed:ordered_anchor_unconfirmed": "未看到段位切换，请等列表停稳后重试",
             "selection_failed:ordered_viewport_changed": "列表发生变化，已停止选车，请等画面稳定后重试",
@@ -3033,6 +3058,10 @@ def run_mp_repeatable_loop(
             log(f"预演未完成，未开赛。{label}")
         return out
 
+    if allow_start_race and track_active:
+        from .mp_continuation import point_to_session
+        if not persist("active_session", point_to_session, live_stats_path.parent, stats.session_id):
+            return finish("progress_write_failed")
     event("begin", target=target, live=allow_start_race)
     log(f"启动{'实机开赛' if allow_start_race else '选车预演'}，目标 {target} 局，禁止自动消费")
     while len(rounds) < max_attempts and stats.start_operations < target:

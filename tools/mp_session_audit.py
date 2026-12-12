@@ -71,7 +71,7 @@ def review_progress(folder):
         raise ValueError("进度计数缺失或无效")
     target, done, remaining, starts, attempt, limit, errors, budget = (state[k] for k in fields)
     if not (0 < target <= 9999 and done <= starts <= target and done + remaining == target
-            and starts <= attempt <= limit == target + 2 * budget and errors <= budget):
+            and starts <= attempt <= limit <= target + 2 * budget and target <= limit and errors <= budget):
         raise ValueError("进度计数冲突")
 
     def lines(name):

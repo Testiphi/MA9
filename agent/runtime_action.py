@@ -1121,7 +1121,7 @@ def resolve_mp_loop_params(
     if current_form:
         if not advanced:
             merged.update(upload_race_tape_enabled=False, upload_race_tape_url="")
-        if merged.get("allow_start_race") is not True:
+        if merged.get("allow_start_race") is not True and merged.get("resume_daily") is not True:
             merged.update(max_rounds=1, stop_rule="none", upload_race_tape_enabled=False)
     return merged
 
@@ -1131,7 +1131,18 @@ class MPLoopRunAction(CustomAction):
     """Repeatable all-9-league Multiplayer loop using the 261-track Strategy v2 bundle."""
 
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        from ma9_agent.mp_continuation import Refused, exclusive
+        from ma9_agent.mp_runtime import _emit_mp_gui_log
+        try:
+            with exclusive(find_project_root() / "debug"):
+                return self._run_locked(context, argv)
+        except Refused as exc:
+            _emit_mp_gui_log(context, str(exc))
+            return False
+
+    def _run_locked(self, context: Context, argv: CustomAction.RunArg) -> bool:
         from ma9_agent.models import League
+        from ma9_agent.mp_continuation import daily_binding, resume_plan, verify_lobby
         from ma9_agent.mp_runtime import load_mp_car_selection_strategy, run_mp_repeatable_loop
 
         root = find_project_root()
@@ -1150,11 +1161,21 @@ class MPLoopRunAction(CustomAction):
         strategy = load_mp_car_selection_strategy(root)
         if params.get("fuel_policy"):
             strategy["fuel_policy"] = params["fuel_policy"]
+        resume = params.pop("resume_daily", False) is True
+        binding = daily_binding(context, dict(params, allow_start_race=True) if resume else params, strategy)
+        plan = None
+        if resume:
+            plan = resume_plan(root / "debug", binding)
+            verify_lobby(context, plan)
+            params.update(allow_start_race=True, max_rounds=plan["remaining"])
+        if context.tasker.stopping:
+            return False
         result = run_mp_repeatable_loop(
             context,
             root,
             catalog,
             max_rounds=max(1, _optional_int(params.get("max_rounds")) or 1),
+            daily_binding=binding, continuation=plan, track_active=True,
             allow_start_race=params.get("allow_start_race") is True,
             allowed_statuses=allowed,
             use_track_strategy=bool(params.get("use_track_strategy", True)),
