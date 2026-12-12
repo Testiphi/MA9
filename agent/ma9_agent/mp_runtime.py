@@ -1376,6 +1376,30 @@ def ensure_touchdrive_on_detail(
     return read_mp_detail_status(frame, words, bgr=True)
 
 
+def _same_ordered_card(before, after, card):
+    """On a repeated OCR match, independently verify the complete card and tap area."""
+    if before is None or not card.fully_visible or before.shape != (720, 1280, 3) or after.shape != before.shape:
+        return False
+    x, y, w, h = card.box
+    tx, ty = card.safe_target
+    if (w < 430 or h < 220 or x < 0 or y < 0 or x+w > 1280 or y+h > 720
+            or not (x+40 <= tx < x+w-40 and y+35 <= ty < y+h-35)):
+        return False
+    if (x, y, w, h, True) not in _detect_visible_card_boxes(after):
+        return False
+    # Animated highlights on neighboring cards can flip the six page pixels.
+    # Require aligned content at identity, rank, fuel and touch regions.
+    for left, top, width, height, minimum in (
+            (x, y, w, h, .99), (x+280, y+34, 150, 150, .985),
+            (x+5, y+25, 120, 55, .995), (x+5, y+184, 90, 35, .995),
+            (tx-40, ty-35, 80, 70, .995)):
+        a = before[top:top+height, left:left+width]
+        b = after[top:top+height, left:left+width]
+        if a.std(axis=(0, 1)).max() < 8 or not cv2.matchTemplate(a, b, cv2.TM_CCOEFF_NORMED)[0, 0] >= minimum:
+            return False
+    return True
+
+
 def select_mp_car_smart(
     context: Any,
     player_league: League,
@@ -1480,6 +1504,7 @@ def select_mp_car_smart(
         *,
         expected_league: League | None = None,
         expected_sig: tuple[int, ...] | None = None,
+        repeated_frame: np.ndarray | None = None,
     ) -> dict[str, Any] | str | None:
         nonlocal star_up_skips
         if _is_stopping(context):
@@ -1489,7 +1514,10 @@ def select_mp_car_smart(
             fresh = capture_fn(context)
             if expected_league is not None and selected_league(fresh) != expected_league:
                 return "viewport_shifted"
-            if expected_sig is not None and pixel_fingerprint_2x3(fresh, bgr=True) != expected_sig:
+            if repeated_frame is not None:
+                if not _same_ordered_card(repeated_frame, fresh, card):
+                    return "ordered_resample"
+            elif expected_sig is not None and pixel_fingerprint_2x3(fresh, bgr=True) != expected_sig:
                 return "ordered_resample" if ordered else "viewport_shifted"
         if not _tap(context, *card.safe_target):
             return "stopped" if _is_stopping(context) else "viewport_shifted"
@@ -1711,7 +1739,6 @@ def select_mp_car_smart(
                         updated = capture_fn(context)
                         if selected_league(updated) != target:
                             return "ordered_viewport_changed"
-                        new_sig = pixel_fingerprint_2x3(updated, bgr=True)
                         new_words = ocr_fn(context, updated, (0, 190, 1280, 480))
                         if _is_stopping(context):
                             return "stopped"
@@ -1726,7 +1753,7 @@ def select_mp_car_smart(
                                 or matches[0].rating != car.rating or not eligible_card(matches[0], target.label, page)):
                             return "ordered_viewport_changed"
                         result = _try_card(matches[0], target.label, page,
-                                           expected_league=target, expected_sig=new_sig)
+                                           expected_league=target, repeated_frame=updated)
                         if result is None:
                             # Returning from a rejected detail invalidates the
                             # original candidates and their coordinates.

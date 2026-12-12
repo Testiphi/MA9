@@ -748,6 +748,21 @@ class Reliability(IsolatedMPTest):
             self.assertEqual(seen, expected)
             self.assertEqual([r["fuel_order"]["used"] for r in out["rounds"]], expected)
 
+    def test_ordered_card_rejects_changed_geometry_identity_fuel_rank_and_cover(self):
+        a = np.random.default_rng(26).integers(0, 256, BLANK.shape, dtype=np.uint8)
+        card = mp.MPCardVisual(1, (721,432,454,227), True, "HAS_OIL", 500, True,
+                               False, 6, 6, 4375, (851,557))
+        with patch.object(mp, "_detect_visible_card_boxes", return_value=[(*card.box,True)]) as boxes:
+            b = a.copy()
+            b[250:270,210:250] = 0
+            self.assertTrue(mp._same_ordered_card(a, b, card))
+            for x,y in [(1040,560),(750,470),(750,630),(851,557)]:
+                b = a.copy()
+                b[y:y+18,x:x+18] = 0
+                self.assertFalse(mp._same_ordered_card(a, b, card))
+            boxes.return_value = [(695,432,454,227,True)]
+            self.assertFalse(mp._same_ordered_card(a, a, card))
+
     def test_ordered_viewport_resample_never_replays_a_click(self):
         for mode in ("stable", "different", "moving", "stop", "failed_click"):
             with self.subTest(mode=mode):
@@ -769,6 +784,7 @@ class Reliability(IsolatedMPTest):
                 signatures = [(i,) for i in range(12)] if mode == "moving" else [(0,), (1,)] + [(2,)]*10
                 with patch.object(mp, "scan_mp_viewport", side_effect=viewport), \
                      patch.object(mp, "pixel_fingerprint_2x3", side_effect=signatures), \
+                     patch.object(mp, "_same_ordered_card", return_value=mode != "moving"), \
                      patch.object(mp, "anchor_league_right_end", return_value={"via_next_tab": True}), \
                      patch.object(mp, "_tap", wraps=mp._tap) as tap:
                     if mode == "failed_click":
