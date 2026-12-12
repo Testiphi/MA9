@@ -73,7 +73,7 @@ def replay_nameplate(catalog, card_title, frames, strength, list_rating=None):
     candidates = [title for title, _, _ in catalog if covered(title)]
     if len(candidates) != 1 or candidates[0] != _norm_car_key(card_title):
         return None
-    gate = performance_gate(catalog, candidates[0], rank, strength)
-    if gate["reason"] or strength.get("reason"):
+    gate = performance_gate(catalog, candidates[0], rank)
+    if gate["reason"]:
         return None
     return dict(gate, split_reads=split_count, evidence="offline_replay_only", executable=False)

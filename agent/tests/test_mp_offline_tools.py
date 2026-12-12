@@ -75,6 +75,7 @@ class OfflineToolsTest(unittest.TestCase):
     def test_planner_never_changes_other_leagues_or_adds_private_data(self):
         catalog = cars.load_choices()
         base = json.loads((ROOT / "data/sources/mp_car_selection_strategy.json").read_bytes())
+        base["min_stars"] = 4  # Legacy field should round-trip without controlling selection.
         first, second = [c for c in catalog if c["league"] == "翡翠"][:2]
         with self.assertRaises(ValueError):
             cars.prioritize(base, catalog, [first["id"]], require_owned=True)

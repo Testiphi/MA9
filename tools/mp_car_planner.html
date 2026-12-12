@@ -65,7 +65,7 @@ section,aside{padding:9px}#cars{grid-template-columns:repeat(auto-fill,minmax(mi
 <select id="sort" aria-label="候选排序"><option value="score">当前分 ↓</option><option value="ratio">满改比例 ↓</option><option value="stars">星级 ↓</option><option value="title">车名 A–Z</option></select>
 <button id="filters">筛选</button></div>
 <div class="bar"><label><input type="checkbox" id="owned">已拥有</label><label><input type="checkbox" id="selected">已选</label>
-<label id="qualify"><input type="checkbox" id="eligible">符合条件</label>
+<label id="qualify"><input type="checkbox" id="eligible">已达标（超过 90%）</label>
 <small id="coverage" class="push"></small></div>
 <div class="list" id="cars"></div>
 <div class="bar"><button id="append">加入筛选结果</button><button id="remove">移出筛选结果</button>
@@ -82,7 +82,7 @@ section,aside{padding:9px}#cars{grid-template-columns:repeat(auto-fill,minmax(mi
 </main>
 <dialog id="pendingBox"><h2>待核对车辆</h2><p class="muted">对照原图后点车名补录。候选不计入扫描确认。</p><div id="pendingList"></div><button id="closePending">返回车库</button></dialog>
 <dialog id="options"><h2>比赛设置</h2><div class="opts" id="mpopts"><strong>多人</strong><label>用油方式<select id="fuel">
-<option value="auto">按原选车方案</option><option value="drain">先用完一辆再换</option><option value="rotate">每局换下一辆</option></select></label><label>最低星级<select id="minimum"></select></label><label>最多缺星<select id="gap"></select></label>
+<option value="auto">按原选车方案</option><option value="drain">先用完一辆再换</option><option value="rotate">每局换下一辆</option></select></label><small>当前分须超过国服满星满改分的 90%，不限制星级。</small>
 <label><input id="cross" type="checkbox">跨页按车单查找</label><label><input id="quick" type="checkbox">同屏快选</label><label><input id="lower" type="checkbox">允许低段位兜底</label></div>
 <div class="opts" id="duelopts" style="display:none"><label><input type="checkbox" id="useDuel">启用擂台优先车</label>
 <small>最多 5 辆，按顺序分配到赛道。未找到的车会跳过，空位按当前性能分从低到高补齐。</small></div>
@@ -93,7 +93,7 @@ section,aside{padding:9px}#cars{grid-template-columns:repeat(auto-fill,minmax(mi
 <label>实际星级至少 <input id="starMin" type="number" min="1" max="6" placeholder="不限"></label>
 <label><input type="checkbox" id="review">仅看有星级候选且未补录的车</label>
 <label><input type="checkbox" id="historic">仅看历史记录（请取消已拥有筛选）</label>
-<p class="muted">未知值不参与门槛筛选。多人符合条件需已拥有、达到最低星级、缺星不超过设置且当前分达到满改的 90%。</p>
+<p class="muted">未知值不参与门槛筛选。多人符合条件需已拥有且当前分超过国服满星满改分的 90%。星级只用于浏览。</p>
 <button id="clearFilters">重置</button> <button id="apply">完成</button></dialog>
 <dialog id="details"><h2 id="model"></h2><p id="source" class="muted"></p>
 <div id="bands" class="bar"></div><p id="candidate"></p>
@@ -123,8 +123,7 @@ const owned=c=>c.confirmed||manual.has(c.id);
 const score=c=>edits[c.id]?.score??c.score;
 const stars=c=>edits[c.id]?.stars;
 const ratio=c=>c.top&&score(c)?score(c)/c.top:null;
-const eligible=c=>owned(c)&&c.top&&c.cap&&stars(c)>=Number(el("minimum").value)
- &&c.cap-stars(c)<=Number(el("gap").value)&&score(c)*10>=c.top*9;
+const eligible=c=>owned(c)&&c.top&&score(c)<=c.top&&score(c)*10>c.top*9;
 function checkpoint(){
  undo.push({duel,grade,league,list:[...current()],manual:new Set(manual),history:new Set(historyIds),edits:structuredClone(edits)});
  if(undo.length>60)undo.shift();
@@ -185,8 +184,10 @@ function card(c,index){
  if(c.terms.length)pick.append(make("small",c.terms[0]));
  const foot=make("div","","foot");
  foot.append(make("strong",score(c)??"待核对"),make("small"," / "+(c.top??"—")),
-  make("small",ratio(c)?Math.floor(1000*score(c)/c.top)/10+"%":"—"));
+  make("small",ratio(c)?(score(c)*100/c.top).toFixed(2)+"%":"—"));
  pick.append(foot);
+ if(duel&&score(c)&&c.top&&stars(c)===c.cap&&score(c)<c.top)
+  pick.append(make("small","满星，距满改还差 "+(c.top-score(c))+" 分"));
  const detail=btn("",()=>edit(c),"补录 "+c.title);detail.className="edit";
  detail.append(make("span",stars(c)?"★ "+stars(c)+" / "+(c.cap||"?"):c.starCandidate?"★ "+c.starCandidate+" 星待核对":"☆ 星级待核对","star"),
  make("span",edits[c.id]?.score?"手动分 · 修改":stars(c)?"手动星 · 修改":"补录 ›"));
@@ -312,7 +313,7 @@ function draw(){
  el("priority").replaceChildren(...Array.from({length:duel?5:list.length},(_,i)=>orderRow(list[i],i,pool)));
  el("tip").textContent=(duel?"拖动换位":"拖动排序")+"，或直接改序号后回车";
  el("explain").textContent=duel?(el("useDuel").checked?"优先车已启用，建议先预览阵容":"在比赛设置中启用擂台优先车后生效"):
-  (!list.length?"车单为空。跨页模式会跳过本段，同屏模式可能按满星倒序兜底。":
+  (!list.length?"车单为空。跨页模式会跳过本段，同屏模式可能按性能分倒序兜底。":
    (el("cross").checked||el("fuel").value!=="auto"?"跨页仅查车单内车辆，最多 8 页。":"同屏优先，可能复用当前可见车辆。"));
  el("undo").disabled=!undo.length;el("clear").disabled=!list.length;
  el("summary").textContent=duel?"擂台防守":el("fuel").selectedOptions[0].textContent;
@@ -381,14 +382,11 @@ function loadConfig(doc){
   if(!confirm("旧车单没有账号标签。确认个人记录属于本车库账号后再继续。"))throw Error("已取消导入");
  config={...doc,duel_by_class:{...d,...byClass}};
  edits=structuredClone(values);original=structuredClone(config);undo.length=0;dirty=false;manual=new Set(ids);historyIds=new Set(history);
- el("minimum").value=Math.min(6,Math.max(1,Number(config.min_stars)||3));
- el("gap").value=config.max_missing_stars===0?0:1;
  el("fuel").value=config.fuel_policy??"auto";el("useDuel").checked=config.use_duel_preferences===true;
  el("quick").checked=config.zero_swipe_fast_reuse!==false;el("lower").checked=config.allow_lower_league_fallback!==false;
  el("cross").checked=config.cross_page_priority===true;el("owned").checked=boot.hasScan||manual.size>0;
  sync();
 }
-for(const [id,start,end] of [["minimum",1,6],["gap",0,1]])for(let n=start;n<=end;n++)el(id).append(new Option(n+" 星",n));
 el("add").onclick=()=>pin(el("keyword").value);
 el("keyword").onkeydown=e=>{if(e.key==="Enter"&&!e.isComposing)pin(e.target.value)};
 el("load").onclick=()=>el("file").click();
@@ -403,7 +401,6 @@ el("file").onchange=async e=>{
  finally{e.target.value=""}
 };
 el("save").onclick=()=>{
- config.min_stars=Number(el("minimum").value);config.max_missing_stars=Number(el("gap").value);
  config.cross_page_priority=el("cross").checked;config.fuel_policy=el("fuel").value;
  config.zero_swipe_fast_reuse=el("quick").checked;config.allow_lower_league_fallback=el("lower").checked;
  config.garage_history_ids=[...new Set([...historyIds,...boot.cars.filter(c=>c.confirmed).map(c=>c.id)])];

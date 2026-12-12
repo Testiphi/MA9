@@ -1,9 +1,7 @@
 {
   "schema_version": 1,
-  "description": "User-customizable Classic Multiplayer car priority order per league, with full-star reverse fallback.",
-  "min_stars": 3,
-  "max_missing_stars": 1,
-  "fallback_mode": "full_star_reverse",
+  "description": "User-customizable Classic Multiplayer car priority order per league, with descending rating fallback and current rating strictly above 90% of CN maximum.",
+  "fallback_mode": "rating_reverse",
   "allow_lower_league_fallback": true,
   "zero_swipe_fast_reuse": true,
   "leagues": {

@@ -502,17 +502,15 @@ class MPCardVisual:
         """True when gold-maxed or all visible star slots (>=3) are lit."""
         return bool(self.gold_max or (self.stars_total >= 3 and self.stars_lit >= self.stars_total))
 
-    def rank_sort_key(self) -> tuple[int, int, int, int, int, int, int]:
-        """Sort descending: HAS_OIL -> custom priority -> full-star reverse -> rating/stars/rightmost."""
+    def rank_sort_key(self) -> tuple[int, int, int, int, int]:
+        """Sort descending: HAS_OIL -> custom priority -> current rating -> rightmost."""
         has_prio = 1 if self.priority_index is not None else 0
         prio_score = -int(self.priority_index) if self.priority_index is not None else -10_000
         return (
             1 if self.fuel_status == "HAS_OIL" else 0,
             has_prio,
             prio_score,
-            1 if self.is_full_star else 0,
             self.rating if self.rating is not None else 0,
-            self.stars_lit,
             self.box[0],
         )
 
@@ -553,7 +551,7 @@ def _norm_car_key(text: str | None, aliases: Mapping[str, str] | None = None) ->
 
 
 def load_mp_car_selection_strategy(path_or_root: str | Path | None = None) -> dict[str, Any]:
-    """Load user-customizable per-league car priority config (with full-star reverse fallback).
+    """Load user-customizable per-league car priority config (with current rating fallback).
 
     When ``path_or_root`` is a directory, prefers user overrides in
     ``config/mp_car_selection_strategy.json`` over the bundled
@@ -561,9 +559,7 @@ def load_mp_car_selection_strategy(path_or_root: str | Path | None = None) -> di
     """
     default_doc: dict[str, Any] = {
         "schema_version": 1,
-        "fallback_mode": "full_star_reverse",
-        "min_stars": 3,
-        "max_missing_stars": 1,
+        "fallback_mode": "rating_reverse",
         "allow_lower_league_fallback": True,
         "zero_swipe_fast_reuse": True,
         "leagues": {},
@@ -619,7 +615,7 @@ def build_effective_car_strategy(
     mode = str(car_selection_mode or "smart_priority").strip().lower()
     if mode == "ordered_list":
         eff["cross_page_priority"] = True
-    if mode == "full_star_reverse":
+    if mode in ("full_star_reverse", "rating_reverse"):
         eff["cross_page_priority"] = False
         eff["leagues"] = {}
     elif mode == "custom_inline":
@@ -650,7 +646,7 @@ def configure_fuel_policy(strategy: dict, override: str | None = None) -> None:
         raise ValueError("unknown multiplayer fuel policy")
     if policy != "auto":
         if not any(strategy["leagues"].values()):
-            raise ValueError("按车单用油需要至少一个非空段位车单，请关闭满星倒序或改用默认用油方式")
+            raise ValueError("按车单用油需要至少一个非空段位车单，请关闭性能分倒序或改用默认用油方式")
         strategy["cross_page_priority"] = True
     strategy["fuel_policy"] = policy
 
@@ -1299,7 +1295,9 @@ def max_rank_catalog(root: Path):
                 for r in csv.DictReader(fh)]
 
 
-def performance_gate(catalog, title, rating, strength, *, list_only=False):
+def performance_gate(catalog, title, rating, strength=None, *, list_only=False):
+    """MP only. Legacy star arguments never determine eligibility."""
+    del strength, list_only
     key = _norm_car_key(title)
     matches = [item for item in catalog if key and item[0] == key]
     if not matches and len(key) >= 5:
@@ -1307,16 +1305,12 @@ def performance_gate(catalog, title, rating, strength, *, list_only=False):
                    and ("LEGO" in item[0]) == ("LEGO" in key)]
     if len(matches) != 1:
         return dict(reason="unknown_max_rank")
-    name, maximum, stars = matches[0]
-    evidence = dict(model=name, max_rank=maximum, min_rank=(9 * maximum + 9) // 10, rating=rating)
-    if not list_only and stars and strength["total"] != stars:
-        return dict(evidence, reason="star_cap_mismatch")
-    if not list_only and strength["lit"] < strength["total"] - 1:
-        return dict(evidence, reason="below_star_floor")
-    if not rating or rating > maximum:
+    name, maximum, _ = matches[0]
+    evidence = dict(model=name, max_rank=maximum, min_rank=9 * maximum // 10 + 1, rating=rating)
+    if type(rating) is not int or not 0 < rating <= maximum:
         return dict(evidence, reason="rating_unverified")
     return dict(evidence, ratio=round(rating / maximum, 5),
-                reason="below_rank_floor" if rating * 10 < 9 * maximum else None)
+                reason="below_rank_floor" if rating * 10 <= 9 * maximum else None)
 
 
 def detail_identity(words):
@@ -1334,7 +1328,7 @@ def detail_identity(words):
 
 
 def detail_star_check(frame: np.ndarray, strategy: Mapping[str, Any]) -> dict[str, Any]:
-    """Read the detail nameplate. The list's animated star strip is not authoritative."""
+    """Standalone diagnostic only. Multiplayer selection does not call this reader."""
     frame = normalize(frame)
     states = []
     for x in (181, 205, 228, 252, 275, 299):
@@ -1417,11 +1411,9 @@ def select_mp_car_smart(
     """Select the best playable car with fuel across ``player_league`` down to BRONZE.
 
     Selection order per league:
-      1. 0-swipe fast reuse when already on ``player_league`` and a priority or full-star
-         HAS_OIL car is immediately visible on the current viewport.
-      2. Configured custom priority list (``selection_strategy['leagues'][league]``).
-      3. Full-star reverse fallback (``gold_max`` / full stars from right to left).
-      4. Remaining ``HAS_OIL`` cars from right to left, then graceful lower-league fallback.
+      1. Optional fast reuse on the current viewport.
+      2. Configured priority order, then descending current rating.
+      3. Lower league fallback if allowed. Live rank must exceed 90% of CN maximum.
 
     Stops cleanly on the verified car detail screen (TouchDrive ON, fuel > 0,
     PLAY button confirmed, NOT Star-Up/Unlock). Never clicks Start Race.
@@ -1488,8 +1480,7 @@ def select_mp_car_smart(
         if card.fuel_status != "HAS_OIL":
             return False
         if rank_catalog and card.vehicle_title and card.rating:
-            info = performance_gate(rank_catalog, card.vehicle_title, card.rating,
-                                    {"lit": card.stars_lit, "total": card.stars_total}, list_only=True)
+            info = performance_gate(rank_catalog, card.vehicle_title, card.rating)
             if info["reason"] == "below_rank_floor":
                 attempts.append(dict(league=league, page=page, card=card.to_dict(),
                                      strength=dict(reason="below_rank_floor", source="list"),
@@ -1550,26 +1541,11 @@ def select_mp_car_smart(
                 or (det.play_button_lit and det.touchdrive_on is not None)
             ):
                 break
-        strength = None
-        if det.playable:
-            # Grey slots can fade in later than lit stars. Do not freeze a
-            # transient 4/4 as the reference for a stable 4/5 nameplate.
-            previous = detail_star_check(det_frame, strat)
-            for _ in range(3):
-                if _is_stopping(context):
-                    return "stopped"
-                sleep(0.35)
-                fresh = capture_fn(context)
-                current = detail_star_check(fresh, strat)
-                if current == previous and current["reason"] != "stars_unverified":
-                    strength = current
-                    break
-                previous = current
-            if strength is None:
-                strength = {**previous, "reason": "stars_unverified"}
-        strong = bool(strength and not strength["reason"])
+        # Keep the report schema while leaving unobserved stars unknown.
+        strength = dict(lit=None, total=None, reason=None, source="current_rank")
+        strong = det.playable
         performance = None
-        if det.playable and strong and rank_catalog is not None:
+        if det.playable and rank_catalog is not None:
             for _ in range(3):
                 if _is_stopping(context):
                     return "stopped"
@@ -1579,9 +1555,9 @@ def select_mp_car_smart(
                     return dict(status="detail_popup_guard", starts_race=False, attempts=attempts)
                 names, rank = detail_identity(full_words)
                 title = " ".join(t for _, _, t in sorted(names))
-                performance = performance_gate(rank_catalog, title, rank, strength)
+                performance = performance_gate(rank_catalog, title, rank)
                 if performance["reason"] == "unknown_max_rank" and rank and card.rating == rank:
-                    performance = performance_gate(rank_catalog, card.vehicle_title, rank, strength)
+                    performance = performance_gate(rank_catalog, card.vehicle_title, rank)
                 if performance["reason"] not in ("unknown_max_rank", "rating_unverified"):
                     break
                 sleep(0.2)
@@ -1659,7 +1635,7 @@ def select_mp_car_smart(
         )
         cards0 = filter_cards_left_of_divider(vp0["cards"], vp0["dividers"])
         fast_candidates = sorted(
-            (c for c in cards0 if eligible_card(c, player_league.label, -1) and (c.priority_index is not None or c.is_full_star)),
+            (c for c in cards0 if eligible_card(c, player_league.label, -1)),
             key=lambda c: c.rank_sort_key(),
             reverse=True,
         )
@@ -2659,10 +2635,6 @@ def run_mp_repeatable_loop(
                 return "stopped_popup_guard", frame, words
             failure, evidence = _verify_detail(frame, words, sel)
             row[key] = evidence
-            strength = detail_star_check(frame, car_strategy)
-            evidence["strength"] = strength
-            if strength["reason"] or strength != sel.get("strength"):
-                return strength["reason"] or "stars_changed", frame, words
             # A scrolling nameplate can start halfway through the model.
             # Require a fresh match, with no contradictory performance rating.
             if failure in ("vehicle_changed", "vehicle_unverified") and index < 3:
@@ -2683,10 +2655,14 @@ def run_mp_repeatable_loop(
                 if evidence["rating"] != performance["rating"]:
                     return "rating_changed", frame, words
                 names, _ = detail_identity(words)
-                current = performance_gate(ranks, " ".join(t for _, _, t in sorted(names)), evidence["rating"], strength)
+                current = performance_gate(ranks, " ".join(t for _, _, t in sorted(names)), evidence["rating"])
                 if current.get("model") and current["model"] != performance["model"]:
                     return "vehicle_changed", frame, words
-                evidence["performance"] = performance
+                if current["reason"] == "unknown_max_rank":
+                    current = performance_gate(ranks, performance["model"], evidence["rating"])
+                evidence["performance"] = current
+                if current["reason"]:
+                    return current["reason"], frame, words
             if (failure != "unsafe_detail" or not same_car or evidence["blocked_reason"]
                     or evidence["touchdrive_on"] is not True or (label and label not in _DETAIL_PLAY_TOKENS)
                     or not evidence["fuel_cur"] or evidence["fuel_cur"] != sel["detail"]["fuel_cur"]
@@ -2724,10 +2700,9 @@ def run_mp_repeatable_loop(
         if sel["status"] != "selected_ready":
             return "selection_failed:" + sel["status"]
         row["lower_league_fallback"] = sel["league"] != league.label
-        strength = sel["strength"]
         performance = sel["performance"]
         log(f"第 {stats.matches_completed + 1}/{target} 局，{sel['league']}，"
-            f"{strength['lit']}/{strength['total']} 星，性能分 {performance['rating']}/{performance['max_rank']}")
+            f"当前分 {performance['rating']}，国服满改 {performance['max_rank']}，最低 {performance['min_rank']}")
         check()
         failure, frame, words = detail_check(sel, "detail_check")
         if failure == "stopped_popup_guard":
@@ -2905,7 +2880,8 @@ def run_mp_repeatable_loop(
             "stopped_target_reached": "达标停止", "stopped": "已停止",
             "unsafe_detail": "车辆详情不满足开赛条件", "vehicle_changed": "车型复核不一致",
             "rating_changed": "性能分变化", "fuel_changed": "油量变化",
-            "stars_changed": "星级发生变化", "stars_unverified": "无法确认星级",
+            "below_rank_floor": "当前性能分未超过国服满改分的 90%",
+            "unknown_max_rank": "无法确认车型对应的国服满改分",
             "entry_unconfirmed": "未能确认入赛，请检查游戏画面",
             "stopped_popup_guard": "遇到需人工处理的弹窗", "settlement_timeout": "结算返回超时",
             "result_unknown": "比赛结果未确认", "selection_failed:no_playable_car_found": "没有符合条件的车辆",
@@ -2940,7 +2916,7 @@ def run_mp_repeatable_loop(
             check()
             if status.startswith("selection_failed:") or status in {
                 "unsafe_detail", "fuel_changed", "rating_changed", "vehicle_changed", "vehicle_unverified",
-                "stars_unverified", "stars_changed", "below_star_floor",
+                "below_rank_floor", "unknown_max_rank", "rating_unverified",
             }:
                 stats.selection_failures += 1
             if status == "completed":

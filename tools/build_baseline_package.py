@@ -80,7 +80,7 @@ AGENT_BIN_RE = re.compile(
 DEFENSE_OPTION = "对决防守车辆等级"
 
 MP_UNIVERSAL_OPTIONS: list[str] = [
-    "多人_运行模式", "多人_选车方案", "多人_用油方式", "多人_星级限制", "多人_高级设置",
+    "多人_运行模式", "多人_选车方案", "多人_用油方式", "多人_高级设置",
 ]
 
 # Preserve task names and case IDs for saved client configurations.
@@ -107,7 +107,7 @@ TASKS: list[tuple[str, str, bool, list[str] | None, str]] = [
         True,
         MP_UNIVERSAL_OPTIONS,
         (
-            "首次使用先预演，停在车辆详情页核对星级、燃油与 TouchDrive。"
+            "首次使用先预演，停在车辆详情页核对性能分、燃油与 TouchDrive。"
             "切到实机自动开赛后会使用燃油并影响评级。遇到消费或未确认结果会停止。"
         ),
     ),
@@ -631,41 +631,10 @@ def _build_mp_universal_options() -> dict:
                 "多人_配置_目标排名": {"attach": {"stop_target_rank": "{stop_target_rank}"}}
             },
         },
-        "多人_星级限制": {
-            "type": "select",
-            "label": "车辆星级",
-            "description": "对推荐车和兜底车同时生效。跟随车单时最多缺 1 星且性能分至少为满改分的 90%。选车时无法确认星级会换车。",
-            "default_case": "跟随车单",
-            "cases": [
-                {"name": "跟随车单"},
-                *[
-                    {"name": label, "pipeline_override": {
-                        "多人_配置_星级限制": {"attach": {"min_stars": floor, "max_missing_stars": gap}}
-                    }} for label, floor, gap in (
-                        ("只用满星", 3, 0), ("最多差 1 星", 3, 1),
-                        ("至少 4 星", 4, 1), ("至少 5 星", 5, 1),
-                    )
-                ],
-                {"name": "自定义", "option": ["多人_星级数值"]},
-            ],
-        },
-        "多人_星级数值": {
-            "type": "input",
-            "label": "自定义星级",
-            "description": "两个条件同时满足才会选入。允许缺星数设为 0 表示只用满星。",
-            "inputs": [
-                {"name": "min_stars", "label": "最低星级", "default": "3", "pipeline_type": "int",
-                 "verify": "^[1-6]$", "pattern_msg": "输入 1 至 6"},
-                {"name": "max_missing_stars", "label": "最多缺星", "default": "1", "pipeline_type": "int",
-                 "verify": "^[01]$", "pattern_msg": "输入 0 或 1"},
-            ],
-            "pipeline_override": {"多人_配置_星级限制": {"attach": {
-                "min_stars": "{min_stars}", "max_missing_stars": "{max_missing_stars}"}}},
-        },
         "多人_用油方式": {
             "type": "select",
             "label": "用油方式",
-            "description": "按车单用油时，每段最多查 8 页，只选车单内车辆。每局换车可让多辆车同时回油，翻页可能更久。不能与满星倒序同时使用。任务重启后从车单首位开始。",
+            "description": "按车单用油时，每段最多查 8 页，只选车单内车辆。每局换车可让多辆车同时回油，翻页可能更久。不能与性能分倒序同时使用。任务重启后从车单首位开始。",
             "default_case": "跟随车单",
             "cases": [{"name": "跟随车单"}] + [
                 {"name": title, "pipeline_override": {"多人_配置_用油方式": {"attach": {"fuel_policy": value}}}}
@@ -677,7 +646,7 @@ def _build_mp_universal_options() -> dict:
             "label": "选车方案",
             "description": (
                 "默认按内置 9 段位优先车单选车（可在 config/mp_car_selection_strategy.json 自定义），"
-                "推荐车与兜底车均复核详情星级，默认至少 3 星且距满星最多差 1 星。无油或星级不足会跳过。"
+                "当前性能分必须超过该车型国服满星满改分的 90%。无油或性能分不足会跳过。"
             ),
             "default_case": "智能优先选车",
             "cases": [
@@ -688,15 +657,14 @@ def _build_mp_universal_options() -> dict:
                     },
                 },
                 {
-                    "name": "仅满星倒序",
-                    "label": "满星优先倒序",
+                    "name": "性能分倒序",
                     "pipeline_override": {
-                        "多人_配置_选车方案": {"attach": {"car_selection_mode": "full_star_reverse"}}
+                        "多人_配置_选车方案": {"attach": {"car_selection_mode": "rating_reverse"}}
                     },
                 },
                 {
                     "name": "跨页按车单查找",
-                    "description": "按车单顺序搜索同段最多 8 页，重新定位后复核。跳过低星和无油车，不使用车单外车辆。找不到时按跨段设置处理。",
+                    "description": "按车单顺序搜索同段最多 8 页，重新定位后复核。跳过性能分不足和无油的车辆，不使用车单外车辆。找不到时按跨段设置处理。",
                     "pipeline_override": {
                         "多人_配置_选车方案": {"attach": {"car_selection_mode": "ordered_list"}}
                     },
@@ -713,7 +681,7 @@ def _build_mp_universal_options() -> dict:
         "多人_自定义车单": {
             "type": "input",
             "label": "自定义优先车单",
-            "description": "填写想优先出战的车型英文名关键词，逗号分隔（如 E-R9, REVUELTO, SPEIRLING）；排在最前，无油时自动回落内置优先单与满星倒序。",
+            "description": "填写想优先出战的车型英文名关键词，逗号分隔（如 E-R9, REVUELTO, SPEIRLING）；排在最前，无油时自动回落内置优先单与性能分倒序。",
             "inputs": [
                 {
                     "name": "custom_priority_cars",
@@ -887,7 +855,7 @@ def _build_mp_universal_options() -> dict:
         },
         "多人_同屏快选": _switch_opt(
             "同屏 0 滑快速复用",
-            "当前视口已可见本段位有油优先车/满星车时直接点击，省去翻页耗时（推荐开启）。",
+            "先在当前屏幕按车单顺序和性能分选有油的车，进入详情复核。",
             "多人_配置_同屏快选",
             "zero_swipe_fast_reuse",
             default_yes=True,
@@ -959,7 +927,7 @@ def _build_mp_universal_options() -> dict:
             "type": "select",
             "label": "跑图磁带(v2)",
             "description": (
-                "默认只保存在本机。记录车辆性能、星级、识别到的赛道、用时、进度和控制动作。"
+                "默认只保存在本机。记录车辆性能、识别到的赛道、用时、进度和控制动作。"
             ),
             "default_case": "仅本地记录",
             "cases": [
@@ -1218,8 +1186,8 @@ def write_interface(out: Path, options: dict) -> None:
                      **({"option": {"多人_运行模式": "仅选车预演"}} if checked else {})}
                     for name, entry, checked, _, _ in TASKS
                 ]},
-                {"name": "满星车预演", "task": [{"name": TASKS[0][0],
-                    "option": {"多人_运行模式": "仅选车预演", "多人_星级限制": "只用满星"}}]},
+                {"name": "性能分倒序预演", "task": [{"name": TASKS[0][0],
+                    "option": {"多人_运行模式": "仅选车预演", "多人_选车方案": "性能分倒序"}}]},
                 {"name": "多人自检", "task": [{"name": TASKS[3][0]}, {"name": TASKS[1][0]}]},
             ],
             "controller": [{"name": "安卓端", "type": "Adb", "display_short_side": 720}],

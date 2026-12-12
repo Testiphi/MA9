@@ -527,7 +527,7 @@ class Reliability(IsolatedMPTest):
             self.assertEqual((result["lit"], result["total"]), expected)
             self.assertEqual(result["reason"], reason)
 
-    def test_weak_recommended_car_is_skipped_before_strong_fallback(self):
+    def test_low_rank_priority_skipped_even_when_tier_maxed(self):
         weak = DETAIL.copy()
         for x in (228, 252, 275):
             weak[92:101, x-4:x+5] = (120, 120, 120)
@@ -540,10 +540,15 @@ class Reliability(IsolatedMPTest):
                                  False, 6, 6, 4200, (x, 250), priority_index=prio)
                  for x, prio in ((550, None), (100, 0))]
         with patch.object(mp, "scan_mp_viewport", return_value={"cards": cards, "dividers": []}):
+            def ocr(_, frame, roi):
+                if roi != (0, 0, 1280, 720):
+                    return words("开始")
+                text = "3,600/3,600" if frame is weak else "3,601/4,000"
+                return [dict(text="Test", box=[170,110,100,22]), dict(text=text, box=[880,120,140,24])]
             sel = mp.select_mp_car_smart(ctx, League.BRONZE, capture_fn=lambda _: frames["screen"],
-                                        ocr_fn=lambda *_: words("开始"), sleep=lambda _: None)
+                                        rank_catalog=[("TEST",4000,6)], ocr_fn=ocr, sleep=lambda _: None)
         self.assertEqual(sel["status"], "selected_ready")
-        self.assertEqual(sel["attempts"][0]["strength"]["reason"], "below_star_floor")
+        self.assertEqual(sel["attempts"][0]["strength"]["reason"], "below_rank_floor")
         self.assertIsNone(sel["card"]["priority_index"])
         self.assertEqual(ctrl.actions, [("click", 100, 250), ("click", 40, 30), ("click", 550, 250)])
 
@@ -558,19 +563,11 @@ class Reliability(IsolatedMPTest):
         frame[92:101, 201:210] = 0
         self.assertEqual(mp.detail_star_check(frame, {})["reason"], "stars_unverified")
 
-    def test_changed_star_count_on_final_frame_blocks_start(self):
-        real = mp.detail_star_check
-        def check(frame, config):
-            result = real(frame, config)
-            if check.calls == 3:
-                result["lit"] -= 1
-            check.calls += 1
-            return result
-        check.calls = 0
-        with patch.object(mp, "detail_star_check", side_effect=check):
-            out = self.simulate([])
-        self.assertEqual(out["status"], "stars_changed")
-        self.assertEqual(out["stats"]["start_operations"], 0)
+    def test_legacy_star_settings_never_gate_live_start(self):
+        with patch.object(mp, "detail_star_check", side_effect=AssertionError("unexpected star check")):
+            out = self.simulate(["ok"], selection_strategy={"min_stars": 6, "max_missing_stars": 0})
+        self.assertEqual(out["status"], "completed")
+        self.assertEqual(out["stats"]["start_operations"], 1)
 
     def test_late_reward_after_apparent_final_lobby_is_not_a_cycle(self):
         out = self.simulate(["late_reward"])
@@ -606,12 +603,9 @@ class Reliability(IsolatedMPTest):
         defaults = pipeline["多人_通用循环入口"]["custom_action_param"]
         self.assertFalse(defaults["allow_start_race"])
         self.assertFalse(defaults["upload_race_tape_enabled"])
-        import runtime_action
-        star = options["多人_星级限制"]["cases"][1]["pipeline_override"]
-        ctx = type("Config", (), {"get_node_data": staticmethod(star.get)})()
-        params = runtime_action.resolve_mp_loop_params(ctx, "{}")
-        self.assertEqual(params["max_missing_stars"], 0)
-        self.assertEqual(params["min_stars"], 3)
+        self.assertNotIn("多人_星级限制", options)
+        self.assertNotIn("多人_星级数值", options)
+        self.assertIn("性能分倒序", [case["name"] for case in options["多人_选车方案"]["cases"]])
 
     def test_start_from_detail_waits_through_blank_transition(self):
         queue = [DETAIL] * 4
@@ -647,18 +641,13 @@ class Reliability(IsolatedMPTest):
             self.assertEqual(out["status"], "vehicle_changed" if persistent else "completed")
             self.assertEqual(out["stats"]["start_operations"], int(not persistent))
 
-    def test_gray_slot_fades_in_before_selection_is_confirmed(self):
-        def delayed(frame, config):
-            delayed.calls += 1
-            if delayed.calls == 1:
-                return dict(lit=4, total=4, required=3, reason=None)
-            return dict(lit=4, total=5, required=4, reason=None)
-        delayed.calls = 0
-        with patch.object(mp, "detail_star_check", side_effect=delayed):
-            out = self.simulate(["ok"])
-        self.assertEqual(out["status"], "completed")
-        self.assertEqual(out["rounds"][0]["selection"]["strength"]["total"], 5)
-        self.assertGreaterEqual(delayed.calls, 5)
+    def test_live_rank_rechecked_before_start_without_star_observations(self):
+        out = self.simulate(["ok"])
+        row = out["rounds"][0]
+        self.assertIsNone(row["selection"]["strength"]["total"])
+        for stage in ("selection", "detail_check", "final_detail"):
+            self.assertEqual(row[stage]["performance"]["rating"], 3229)
+            self.assertIsNone(row[stage]["performance"]["reason"])
 
     def test_mixed_pass_only_closes_twice_verified_x(self):
         import cv2
@@ -815,12 +804,13 @@ class Reliability(IsolatedMPTest):
                       for i,x in enumerate((210, 360 if state["sweep"] == 1 else 510))], "dividers": []}
         ctrl = _FakeController(on_action=click)
         ctx = _FakeContext(ctrl)
-        def stars(*_):
-            return dict(lit=5, total=5, reason="below_star_floor" if state["sweep"] == 1 else None)
+        def identity(*_):
+            return [(120, 180, "TEST")], 3600 if state["sweep"] == 1 else 3601
         with patch.object(mp, "scan_mp_viewport", side_effect=viewport), \
              patch.object(mp, "anchor_league_right_end", side_effect=anchor), \
-             patch.object(mp, "detail_star_check", side_effect=stars):
+             patch.object(mp, "detail_identity", side_effect=identity):
             out = mp.select_mp_car_smart(ctx, League.BRONZE, max_pages_per_league=1,
+                rank_catalog=[("TEST", 4000, 5)],
                 selection_strategy={"cross_page_priority": True, "leagues": {"青铜": ["first", "second"]}},
                 capture_fn=lambda _: DETAIL if state["detail"] else LIST,
                 ocr_fn=lambda *_: words("开始"), sleep=lambda _: None)
@@ -888,9 +878,14 @@ class Reliability(IsolatedMPTest):
         self.assertEqual(mp.performance_gate(cat, "Lamborghini SC63", 3642, stars)["reason"], "below_rank_floor")
         self.assertEqual(mp.performance_gate(cat, "Lamborghini SC63", 3655, stars)["reason"], "below_rank_floor")
         self.assertIsNone(mp.performance_gate(cat, "Lamborghini SC63", 3656, stars)["reason"])
-        self.assertIsNone(mp.performance_gate([("TEST",4000,5)],"TEST",3600,stars)["reason"])
+        self.assertEqual(mp.performance_gate([("TEST",4000,5)],"TEST",3600,stars)["reason"], "below_rank_floor")
+        sc18 = mp.performance_gate(cat, "Lamborghini SC18", 3672, dict(lit=4,total=6))
+        self.assertEqual((sc18["max_rank"],sc18["min_rank"],sc18["reason"]), (4079,3672,None))
+        self.assertEqual(mp.performance_gate(cat, "Lamborghini SC18", 3671)["reason"], "below_rank_floor")
+        for invalid in [None, 4080, 0]:
+            self.assertEqual(mp.performance_gate(cat, "Lamborghini SC18", invalid)["reason"], "rating_unverified")
         self.assertEqual(mp.performance_gate(cat,"Unknown",4200,stars)["reason"],"unknown_max_rank")
-        self.assertEqual(mp.performance_gate(cat,"Lamborghini SC63",4000,dict(lit=3,total=5))["reason"],"below_star_floor")
+        self.assertIsNone(mp.performance_gate(cat,"Lamborghini SC63",4000,dict(lit=3,total=5))["reason"])
 
     def test_pass_token_only_on_reward_card(self):
         import cv2

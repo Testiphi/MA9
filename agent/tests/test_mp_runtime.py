@@ -400,7 +400,7 @@ class MPRuntimeTest(IsolatedMPTest):
         )
 
         strat = load_mp_car_selection_strategy(ROOT)
-        self.assertEqual(strat["fallback_mode"], "full_star_reverse")
+        self.assertEqual(strat["fallback_mode"], "rating_reverse")
         emerald = strat["leagues"]["翡翠"]
         aliases = strat["name_aliases"]
         # Priority matching with accents, typos, and Lego isolation
@@ -413,12 +413,12 @@ class MPRuntimeTest(IsolatedMPTest):
             8,
         )
 
-        # Sorting: Priority car > Full-star reverse > Non-full-star reverse
+        # Sorting: Priority car > current rating regardless of stars
         c_prio = MPCardVisual(0, (100, 195, 450, 227), True, "HAS_OIL", 1000, False, False, 5, 6, 4050, (230, 320), priority_index=1)
         c_full = MPCardVisual(0, (700, 195, 450, 227), True, "HAS_OIL", 1000, True, False, 6, 6, 4432, (830, 320), priority_index=None)
         c_part = MPCardVisual(0, (700, 432, 450, 227), True, "HAS_OIL", 1000, False, False, 4, 6, 4500, (830, 557), priority_index=None)
         ordered = sorted([c_part, c_full, c_prio], key=lambda c: c.rank_sort_key(), reverse=True)
-        self.assertEqual(ordered, [c_prio, c_full, c_part])
+        self.assertEqual(ordered, [c_prio, c_part, c_full])
 
         # Currency + settlement stats + opt-in race tape upload (disabled by default)
         cur = parse_top_bar_currencies([

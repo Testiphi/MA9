@@ -29,7 +29,8 @@ class NameplateReview(unittest.TestCase):
         for label in ("VALHALLA","LEGO "+self.title):
             self.assertIsNone(replay_nameplate(self.cat,label,samples,self.strength))
         self.assertIsNone(replay_nameplate(self.cat,self.title,samples,self.strength,4450))
-        self.assertIsNone(replay_nameplate(self.cat,self.title,samples,dict(lit=4,total=6)))
+        for stars in (dict(lit=4,total=6), dict(reason="stars_unverified")):
+            self.assertEqual(replay_nameplate(self.cat,self.title,samples,stars), out)
 
     def test_no_inference_from_truncated_or_conflicting_evidence(self):
         for other in (frame("ALLA CONCEPT CAR"),frame("VALHA"),frame("VALHALL","4,440"),
