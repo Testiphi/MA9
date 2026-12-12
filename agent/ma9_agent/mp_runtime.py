@@ -2475,9 +2475,14 @@ def _missing_card_rank_match(words, selection, catalog):
     make, model = _norm_car_key(make), _norm_car_key(model)
     title = make + " " + model
     raw = _norm_car_key(card.get("vehicle_title"))
+    # A list card can lose the final make glyph and its score together.
+    # Restrict this exception to repeated full details, never list targeting.
+    clipped_make = (len(make) >= 8 and len(model) >= 7 and "LEGO" not in title
+                    and raw == make[:-1] + " " + model)
     return bool(105 <= by < 132 <= my <= 162 and make and len(model) >= 5
                 and title == expected["model"] == selection.get("initial_detail_title")
                 and ((len(raw) == len(model) + 2 and raw[1:] == " " + model)
+                     or clipped_make
                      or _unique_model_label(raw, title, catalog))
                 and [t for t, _, _ in catalog if model in t] == [title])
 

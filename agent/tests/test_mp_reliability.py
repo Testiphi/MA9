@@ -866,6 +866,23 @@ class Reliability(IsolatedMPTest):
         ocr[2]["text"] = "4,182"
         self.assertFalse(mp._clipped_card_match(ocr, data, catalog))
 
+    def test_missing_score_and_last_make_glyph_require_repeated_exact_detail(self):
+        title = "LAMBORGHINI TEMERARIO"
+        catalog = mp.max_rank_catalog(ROOT)
+        selection = dict(card=dict(vehicle_title="LAMBORGHIN TEMERARIO", rating=None),
+                         initial_detail_title=title, performance=dict(model=title, rating=4261))
+        words = [dict(text=t, box=b) for t, b in [
+            ("TEMERARIO", [173, 133, 151, 28]), ("LAMBORGHINI", [173, 109, 148, 23]),
+            ("4,261/4,372", [855, 121, 162, 35])]]
+        match = mp._missing_card_rank_match
+        self.assertTrue(match(words, selection, catalog))
+        self.assertFalse(match(words, selection, catalog + [("LEGO " + title, 4372, 6)]))
+        self.assertFalse(match(words, dict(selection, initial_detail_title=""), catalog))
+        for raw in ("LAMBORGHIN TEMERARI0", "LAMBORGHI TEMERARIO", "LAMBORGHIX TEMERARIO"):
+            self.assertFalse(match(words, dict(selection, card=dict(vehicle_title=raw)), catalog))
+        words[2]["text"] = "4,262/4,372"
+        self.assertFalse(match(words, selection, catalog))
+
     def test_temerario_clipped_brand_and_zero_need_exact_detail_and_unique_model(self):
         title = "LAMBORGHINI TEMERARIO"
         catalog = mp.max_rank_catalog(ROOT)
