@@ -260,13 +260,13 @@ class Reliability(IsolatedMPTest):
 
     def test_banner_aliases_status_and_ambiguity(self):
         for city, title, canonical in [
+            ("冰火岛", "溜冰圆舞曲", "SLIPPERY WHEN ICY"), ("大桥海湾", "霓虹街道", "旧金山街道"),
             ("大桥海湾", "拥堵隧道", "TUNNEL JAM"), ("沙漠高速", "长路漫漫", "LONG RUN"),
             ("沙漠高速", "弯道争霸", "THE CURVE"), ("海港博物馆", "港湾疾驰", "SAN DIEGO HARBOR RUN")]:
             rec = self.reader.recognize_from_lines([city, title, "1圈"])
             self.assertEqual((rec.city, rec.track), (city, canonical))
             self.assertEqual(mp.strategy_decision(self.cat, rec, True, ("verified_live",))[1], "status_excluded")
-        for city, title in [("冰火岛", "溜冰圆舞曲"), ("明珠港口", "沿海巡游"),
-                            ("大桥海湾", "霓虹街道"), ("花都疾驰", "都市艺术"),
+        for city, title in [("明珠港口", "沿海巡游"), ("花都疾驰", "都市艺术"),
                             ("大桥海湾", "长路漫漫"), ("沙漠高速", "长路漫步")]:
             rec = self.reader.recognize_from_lines([city, title])
             self.assertIsNone(mp.strategy_decision(self.cat, rec, True, ("scouted", "verified_live"))[0])
@@ -600,3 +600,74 @@ class Reliability(IsolatedMPTest):
         self.assertEqual(out["status"], "completed")
         self.assertEqual(out["rounds"][0]["selection"]["strength"]["total"], 5)
         self.assertGreaterEqual(delayed.calls, 5)
+
+    def test_mixed_pass_only_closes_twice_verified_x(self):
+        import cv2
+        from types import SimpleNamespace
+        from ma9_agent.common_popups import PASS_UNLOCK_CHECK
+        image = cv2.imdecode(np.fromfile(ROOT / "captures/多人游戏_结算_通行证升级.png", np.uint8), 1)
+        frame = cv2.resize(image, (1280, 720))
+        words_pass = words("级别", "49", "现已解锁", "领取", "购买赛季通行证")
+        node = json.loads((ROOT / "assets/resource/pipeline/race_screens.json").read_bytes())["多人结算_通行证升级关闭"]
+        def native(name, im):
+            self.assertEqual(name, "多人结算_通行证升级关闭")
+            self.assertEqual(len(node["all_of"]), 4)
+            for check in node["all_of"]:
+                x, y, w, h = check["roi"]
+                pat = cv2.imdecode(np.fromfile(ROOT / "assets/resource/image" / check["template"], np.uint8), 1)
+                scores = cv2.matchTemplate(im[y:y+h, x:x+w], pat, cv2.TM_CCOEFF_NORMED)
+                if float(scores.max()) < check["threshold"]:
+                    return SimpleNamespace(hit=False)
+            return SimpleNamespace(hit=True)
+
+        det = classify_common_popup(words_pass, frame=frame, allow_settlement=True)
+        self.assertEqual(det.reason, PASS_UNLOCK_CHECK)
+        self.assertEqual(det.action, PopupActionKind.ABORT_SAFE)
+        for mode in ("good", "changed", "stopped", "missing", "confirmation", "refill", "conflict",
+                     "covered_x", "unverified_claim", "stuck"):
+            with self.subTest(mode=mode):
+                ctrl = _FakeController()
+                ctx = _FakeContext(ctrl)
+                if mode != "missing":
+                    ctx.run_recognition = native
+                fresh = frame.copy()
+                if mode == "covered_x":
+                    fresh[105:180,1080:1160] = 0
+                if mode == "unverified_claim":
+                    fresh[541:580,350:412] = (0, 203, 245)
+                seq = iter([frame, BLANK if mode == "changed" else fresh,
+                            frame if mode == "stuck" else BLANK, BLANK])
+                def ocr(_, im, roi):
+                    if im is BLANK:
+                        return []
+                    extra = {"confirmation": "确认购买", "refill": "补充门票", "conflict": "异地登录"}
+                    return words_pass + words(extra.get(mode, "")) if im is fresh else words_pass
+                def sleep(_):
+                    if mode == "stopped":
+                        ctx.tasker.stopping = True
+                out = dismiss_common_popups(ctx, max_rounds=2, stop_on_spend=True, allow_settlement=True,
+                        capture_fn=lambda _: next(seq), ocr_fn=ocr, sleep=sleep)
+                expected = [("click", *det.target)] if mode in ("good", "stuck") else []
+                self.assertEqual(ctrl.actions, expected)
+                self.assertEqual(out.handled_count, int(mode == "good"))
+                if mode not in ("good", "stopped"):
+                    self.assertTrue(out.aborted)
+
+    def test_alias_evidence_matches_both_bundles(self):
+        evidence = json.loads((ROOT / "data/sources/mp_track_alias_evidence.json").read_bytes())
+        self.assertEqual(len(evidence["verified"]), 108)
+        for mode in ("multiplayer", "all_261"):
+            cat = RuntimeConfig.load(ROOT).load_race_strategies(mode)
+            reader = TrackRecognizer(cat, extra_tracks=mp.load_multiplayer_extra_tracks(
+                ROOT / "data/sources/multiplayer_tracks.json"))
+            for item in evidence["verified"] + evidence["held"]:
+                rec = reader.recognize_from_lines([item["city"], item["alias"], "1圈"])
+                doc, reason = mp.strategy_decision(cat, rec, True, ("verified_live", "scouted"))
+                if "proof" in item:
+                    self.assertEqual(reason, "matched", item)
+                    self.assertEqual((doc["city"], doc["track"], doc["event_id"]),
+                                     (item["city"], item["track"], item["strategy_event"]))
+                    self.assertEqual(doc["status"], "scouted")
+                    self.assertEqual(mp.strategy_decision(cat, rec, True, ("verified_live",))[1], "status_excluded")
+                else:
+                    self.assertIsNone(doc, item)

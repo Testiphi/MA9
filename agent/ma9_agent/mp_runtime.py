@@ -28,7 +28,10 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 import cv2
 import numpy as np
 
-from .common_popups import CommonPopupKind, PopupActionKind, classify_common_popup, confirm_popup, dismiss_common_popups
+from .common_popups import (
+    PASS_UNLOCK_CHECK, CommonPopupKind, PopupActionKind, classify_common_popup,
+    close_verified_pass_unlock, confirm_popup, dismiss_common_popups,
+)
 from .currency_guard import has_blue_token_pixels
 from .models import League, Rect
 from .mp_control import cancellable_sleep, click as _tap, stopping as _is_stopping, touch_swipe
@@ -2016,6 +2019,9 @@ def run_mp_repeatable_loop(
                 pop = dismiss_common_popups(context, max_rounds=5, allow_settlement=True, stop_on_spend=True,
                                             dynamic_reward_picker=reward_picker, **io)
                 stats.record_popups_dismissed(pop.handled_count)
+                for detection in pop.detections:
+                    if detection.get("pass_close"):
+                        event("season_pass", outcome=detection["pass_close"], target=detection["target"])
                 check()
                 if pop.aborted or pop.handoff_kind or pop.stop_reason == "max_rounds_reached":
                     row["popup_outcome"] = pop.to_dict()
@@ -2128,6 +2134,15 @@ def run_mp_repeatable_loop(
                                         dynamic_reward_picker=reward_picker)
             if det:
                 candidate = None
+            if det and det.reason == PASS_UNLOCK_CHECK:
+                failure = close_verified_pass_unlock(context, frame, det, **io)
+                event("season_pass", outcome=failure or "verified_x_only", target=det.target)
+                check()
+                if failure:
+                    row.update(popup_outcome=det.to_dict(), popup_failure=failure)
+                    return "stopped_popup_guard"
+                stats.record_popups_dismissed()
+                continue
             if det and (det.action in (PopupActionKind.ABORT_SAFE, PopupActionKind.HANDOFF_CALLER)
                         or det.kind in (CommonPopupKind.FORBIDDEN_PURCHASE, CommonPopupKind.REFILL_MODAL,
                                         CommonPopupKind.DISCONNECTED_RESULT)):
@@ -2190,6 +2205,9 @@ def run_mp_repeatable_loop(
             fresh_words = checked_ocr(context, fresh, full)
             overlay = classify_common_popup(fresh_words, frame=fresh, allow_settlement=True,
                                             dynamic_reward_picker=reward_picker)
+            if overlay and overlay.reason == PASS_UNLOCK_CHECK:
+                candidate = None
+                continue
             if overlay and (overlay.action in (PopupActionKind.ABORT_SAFE, PopupActionKind.HANDOFF_CALLER)
                             or overlay.kind in (CommonPopupKind.FORBIDDEN_PURCHASE, CommonPopupKind.REFILL_MODAL)):
                 row["popup_outcome"] = overlay.to_dict()

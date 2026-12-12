@@ -1154,6 +1154,438 @@
     "高地穿梭/风之 小径": [
       "高地穿梭",
       "风之小径"
+    ],
+    "冰火岛/冰与火": [
+      "冰火岛",
+      "FIRE & ICE"
+    ],
+    "冰火岛/火山狂飙": [
+      "冰火岛",
+      "VOLCANO RUN"
+    ],
+    "冰火岛/冰上赛道": [
+      "冰火岛",
+      "ICE ROAD CIRCUIT"
+    ],
+    "冰火岛/溜冰圆舞曲": [
+      "冰火岛",
+      "SLIPPERY WHEN ICY"
+    ],
+    "冰火岛/冰霜环道": [
+      "冰火岛",
+      "ICY LOOP"
+    ],
+    "冰火岛/机场逃生": [
+      "冰火岛",
+      "AIRPORT ESCAPE"
+    ],
+    "冰火岛/逃离岩浆": [
+      "冰火岛",
+      "ESCAPE THE LAVA"
+    ],
+    "冰火岛/冰山与熔岩": [
+      "冰火岛",
+      "ICEBERGS & LAVA"
+    ],
+    "冰火岛/海岸环道": [
+      "冰火岛",
+      "COASTAL LOOP"
+    ],
+    "雄鹰之城/激情四溢": [
+      "雄鹰之城",
+      "BIG PASSIONS"
+    ],
+    "雄鹰之城/港口狂飙": [
+      "雄鹰之城",
+      "HARBOR RUN"
+    ],
+    "雄鹰之城/紫色大道": [
+      "雄鹰之城",
+      "PURPLE BOULEVARD"
+    ],
+    "雄鹰之城/体育场竞速": [
+      "雄鹰之城",
+      "STADIUM LAP"
+    ],
+    "雄鹰之城/穿越公园": [
+      "雄鹰之城",
+      "THROUGH THE PARK"
+    ],
+    "雄鹰之城/新城": [
+      "雄鹰之城",
+      "NEW CITY"
+    ],
+    "雄鹰之城/旧城": [
+      "雄鹰之城",
+      "OLD CITY"
+    ],
+    "雄鹰之城/穿城竞速": [
+      "雄鹰之城",
+      "CROSSTOWN RIVALS"
+    ],
+    "雄鹰之城/环城竞速": [
+      "雄鹰之城",
+      "ROUND THE CITY"
+    ],
+    "雄鹰之城/城市巡游": [
+      "雄鹰之城",
+      "CITY CRUISE"
+    ],
+    "沙漠迷雾/三角洲": [
+      "沙漠迷雾",
+      "尼罗河"
+    ],
+    "沙漠迷雾/备用赛道": [
+      "沙漠迷雾",
+      "BACKBURNER"
+    ],
+    "沙漠迷雾/沙漠奇迹": [
+      "沙漠迷雾",
+      "EGYPTIAN WONDER"
+    ],
+    "狂野赛车场/建造施工": [
+      "狂野赛车场",
+      "UNDER CONSTRUCTION"
+    ],
+    "狂野赛车场/起跑排位": [
+      "狂野赛车场",
+      "STARTING GRID"
+    ],
+    "狂野赛车场/工业区竞速": [
+      "狂野赛车场",
+      "INDUSTRIAL RUN"
+    ],
+    "狂野赛车场/越界": [
+      "狂野赛车场",
+      "OUT OF BOUNDS"
+    ],
+    "狂野赛车场/环道": [
+      "狂野赛车场",
+      "THE CIRCUIT"
+    ],
+    "狂野赛车场/反向赛道": [
+      "狂野赛车场",
+      "REVERSE CIRCUIT"
+    ],
+    "神山垭口/狂飙洞穴！": [
+      "神山垭口",
+      "狂飙洞穴"
+    ],
+    "西部牧场/荒野之地": [
+      "西部牧场",
+      "美国荒野"
+    ],
+    "沙漠高速/沙漠生命": [
+      "沙漠高速",
+      "DESERT LIFE"
+    ],
+    "沙漠高速/沙漠狂奔": [
+      "沙漠高速",
+      "DESERT RUN"
+    ],
+    "沙漠高速/大坝克星": [
+      "沙漠高速",
+      "DAM BUSTER"
+    ],
+    "沙漠高速/终点冲刺": [
+      "沙漠高速",
+      "SPRINT FINISH"
+    ],
+    "摩登城市/不夜城": [
+      "摩登城市",
+      "THE CITY THAT NEVER SLEEPS"
+    ],
+    "摩登城市/极速飞跃": [
+      "摩登城市",
+      "LEAPS & BOUNDS"
+    ],
+    "摩登城市/量子跃迁": [
+      "摩登城市",
+      "QUANTUM JUMPS"
+    ],
+    "摩登城市/地铁冲浪": [
+      "摩登城市",
+      "SUBWAY SURFING"
+    ],
+    "摩登城市/空投": [
+      "摩登城市",
+      "AIRDROPPED"
+    ],
+    "摩登城市/撤离城市": [
+      "摩登城市",
+      "URBAN EXODUS"
+    ],
+    "摩登城市/观光游览": [
+      "摩登城市",
+      "SIGHTSEEING"
+    ],
+    "樱花港/城市穿梭": [
+      "樱花港",
+      "KITA RUN"
+    ],
+    "樱花港/完美收尾": [
+      "樱花港",
+      "REFINED FINISH"
+    ],
+    "樱花港/欢迎来到樱花港": [
+      "樱花港",
+      "WELCOME TO OSAKA"
+    ],
+    "花都疾驰/胜利赛道": [
+      "花都疾驰",
+      "ARC DE TRIOMPHE"
+    ],
+    "花都疾驰/大桥时速": [
+      "花都疾驰",
+      "BRIDGES OF PARIS"
+    ],
+    "花都疾驰/光明大道": [
+      "花都疾驰",
+      "PARASOL RUN"
+    ],
+    "花都疾驰/城市穿梭": [
+      "花都疾驰",
+      "THROUGH THE CITY"
+    ],
+    "花都疾驰/浪漫环线": [
+      "花都疾驰",
+      "PARIS CIRCLE"
+    ],
+    "花都疾驰/河道竞速": [
+      "花都疾驰",
+      "TO THE SEINE"
+    ],
+    "古老斗技场/激流勇进": [
+      "古老斗技场",
+      "台伯河激流"
+    ],
+    "古老斗技场/恶狼之穴": [
+      "古老斗技场",
+      "圣彼得狂飙"
+    ],
+    "古老斗技场/万神殿岔路": [
+      "古老斗技场",
+      "PANTHEON SPLIT"
+    ],
+    "古老斗技场/古代城市": [
+      "古老斗技场",
+      "ANCIENT ROME"
+    ],
+    "大桥海湾/霓虹街道": [
+      "大桥海湾",
+      "旧金山街道"
+    ],
+    "大桥海湾/尖峰时刻": [
+      "大桥海湾",
+      "RUSH MINUTE"
+    ],
+    "明珠港口/缤纷夜景": [
+      "明珠港口",
+      "漫步南京路"
+    ],
+    "明珠港口/城市广场": [
+      "明珠港口",
+      "人民广场冲刺"
+    ],
+    "极昼之地/未来之歌": [
+      "极昼之地",
+      "FUTURE HYMN"
+    ],
+    "极昼之地/闪耀冲刺": [
+      "极昼之地",
+      "SPARKLING RUSH"
+    ],
+    "极昼之地/翱翔天际": [
+      "极昼之地",
+      "SOARING HEIGHTS"
+    ],
+    "极昼之地/进化之路": [
+      "极昼之地",
+      "PATHWAY TO PROGRESS"
+    ],
+    "极昼之地/无界狂飙": [
+      "极昼之地",
+      "BEYOND BOUNDARIES"
+    ],
+    "极昼之地/惊险隧道": [
+      "极昼之地",
+      "TUNNEL THRILLS"
+    ],
+    "极昼之地/云霄对决": [
+      "极昼之地",
+      "SKYBORNE ODYSSEY"
+    ],
+    "极昼之地/神速霹雳": [
+      "极昼之地",
+      "BOLT OF SPEED"
+    ],
+    "狮城/竞速之夜": [
+      "狮城",
+      "NIGHTTIME THRILLS"
+    ],
+    "狮城/滨海音乐厅": [
+      "狮城",
+      "CONCERT COASTLINE"
+    ],
+    "狮城/地平线环行": [
+      "狮城",
+      "OCTO HORIZON ROUTE"
+    ],
+    "狮城/飞跃山峰": [
+      "狮城",
+      "HILLTOP HAVOC"
+    ],
+    "狮城/海底世界": [
+      "狮城",
+      "AQUARIUM SPRINT"
+    ],
+    "狮城/狂欢热潮": [
+      "狮城",
+      "FESTIVAL RUSH"
+    ],
+    "凌空之巅/高耸赛道": [
+      "凌空之巅",
+      "WINDCUT HEIGHTS"
+    ],
+    "凌空之巅/云跃之城": [
+      "凌空之巅",
+      "ROOFTOP ROULETTE"
+    ],
+    "凌空之巅/极速眩晕": [
+      "凌空之巅",
+      "VERTIGO"
+    ],
+    "凌空之巅/边缘疾驰": [
+      "凌空之巅",
+      "EDGE RUNNER"
+    ],
+    "凌空之巅/风影瞬移": [
+      "凌空之巅",
+      "WINDSHADOW WARP"
+    ],
+    "凌空之巅/环行闪电": [
+      "凌空之巅",
+      "LOOP LIGHTNING"
+    ],
+    "凌空之巅/城区竞速": [
+      "凌空之巅",
+      "URBAN CURVES"
+    ],
+    "海港博物馆/工业区冲刺": [
+      "海港博物馆",
+      "INDUSTRIAL SURGE"
+    ],
+    "海港博物馆/码头漂移": [
+      "海港博物馆",
+      "DOCKSIDE DRIFT"
+    ],
+    "海港博物馆/传送地带": [
+      "海港博物馆",
+      "THE PORTAL RUN"
+    ],
+    "海港博物馆/钢铁沙漠": [
+      "海港博物馆",
+      "SANDS & STEEL"
+    ],
+    "季风秘境/幽林飞瀑": [
+      "季风秘境",
+      "WHISPERING FALLS RUN"
+    ],
+    "季风秘境/香辛环道": [
+      "季风秘境",
+      "SPICE CIRCUIT"
+    ],
+    "季风秘境/茶乡竞速": [
+      "季风秘境",
+      "TEA RUSH"
+    ],
+    "季风秘境/乡野狂欢": [
+      "季风秘境",
+      "VILLAGE FESTIVITY RACE"
+    ],
+    "季风秘境/林间虎道": [
+      "季风秘境",
+      "TIGRA TRAIL"
+    ],
+    "季风秘境/暗塔幽谷": [
+      "季风秘境",
+      "GLOOMSPIRE HOLLOW"
+    ],
+    "季风秘境/缤纷狂飙": [
+      "季风秘境",
+      "HOLI HAVOC"
+    ],
+    "季风秘境/炫速时刻": [
+      "季风秘境",
+      "FAST AND COLORFUL"
+    ],
+    "富士山/环谷赛道": [
+      "富士山",
+      "VALLEY RING"
+    ],
+    "富士山/城市远景": [
+      "富士山",
+      "SHIZUOKA BACKGROUND"
+    ],
+    "富士山/田园疾驰": [
+      "富士山",
+      "FUJI FARM ROUTE"
+    ],
+    "富士山/滨海狂飙": [
+      "富士山",
+      "OCEAN VILLAGE RUSH"
+    ],
+    "富士山/驶入山谷": [
+      "富士山",
+      "INTO THE VALLEY"
+    ],
+    "富士山/村落冲刺": [
+      "富士山",
+      "VILLAGE RUSH"
+    ],
+    "富士山/滨海高速": [
+      "富士山",
+      "SEASIDE EXPRESS"
+    ],
+    "富士山/高速列车": [
+      "富士山",
+      "BULLET TRAIN SPRINT"
+    ],
+    "富士山/乡野穿梭": [
+      "富士山",
+      "COUNTRYSIDE SPRINT"
+    ],
+    "旷野飙车/山巅小镇": [
+      "旷野飙车",
+      "HILLTOP VILLAGE"
+    ],
+    "旷野飙车/密林高地": [
+      "旷野飙车",
+      "FOREST HEIGHTS"
+    ],
+    "旷野飙车/永恒之径": [
+      "旷野飙车",
+      "TIMELESS PATHWAY"
+    ],
+    "旷野飙车/飞跃山丘": [
+      "旷野飙车",
+      "OVER THE HILLS"
+    ],
+    "旷野飙车/旷野环线": [
+      "旷野飙车",
+      "FULL CIRCUIT ODYSSEY"
+    ],
+    "旷野飙车/山麓地带": [
+      "旷野飙车",
+      "FULL JOURNEY"
+    ],
+    "热带天堂/度假村环道": [
+      "热带天堂",
+      "RESORT LOOP"
+    ],
+    "热带天堂/棕榈湾": [
+      "热带天堂",
+      "PALM BAY"
     ]
   },
   "tracks": {
@@ -1163,7 +1595,8 @@
         "city": "冰火岛",
         "track": "AIRPORT ESCAPE",
         "aliases": [
-          "airportescape"
+          "airportescape",
+          "机场逃生"
         ],
         "en_route_name": "AIRPORT ESCAPE",
         "city_asset": "ARCTIC_TRACK",
@@ -1698,7 +2131,8 @@
         "city": "冰火岛",
         "track": "COASTAL LOOP",
         "aliases": [
-          "coastalloop"
+          "coastalloop",
+          "海岸环道"
         ],
         "en_route_name": "COASTAL LOOP",
         "city_asset": "ARCTIC_TRACK",
@@ -2189,7 +2623,8 @@
         "city": "冰火岛",
         "track": "ESCAPE THE LAVA",
         "aliases": [
-          "escapethelava"
+          "escapethelava",
+          "逃离岩浆"
         ],
         "en_route_name": "ESCAPE THE LAVA",
         "city_asset": "ARCTIC_TRACK",
@@ -2545,7 +2980,8 @@
         "city": "冰火岛",
         "track": "FIRE & ICE",
         "aliases": [
-          "fireice"
+          "fireice",
+          "冰与火"
         ],
         "en_route_name": "FIRE & ICE",
         "city_asset": "ARCTIC_TRACK",
@@ -2947,7 +3383,8 @@
         "city": "冰火岛",
         "track": "ICE ROAD CIRCUIT",
         "aliases": [
-          "iceroadcircuit"
+          "iceroadcircuit",
+          "冰上赛道"
         ],
         "en_route_name": "ICE ROAD CIRCUIT",
         "city_asset": "ARCTIC_TRACK",
@@ -3197,7 +3634,8 @@
         "city": "冰火岛",
         "track": "ICEBERGS & LAVA",
         "aliases": [
-          "icebergslava"
+          "icebergslava",
+          "冰山与熔岩"
         ],
         "en_route_name": "ICEBERGS & LAVA",
         "city_asset": "ARCTIC_TRACK",
@@ -3748,7 +4186,8 @@
         "city": "冰火岛",
         "track": "ICY LOOP",
         "aliases": [
-          "icyloop"
+          "icyloop",
+          "冰霜环道"
         ],
         "en_route_name": "ICY LOOP",
         "city_asset": "ARCTIC_TRACK",
@@ -3965,7 +4404,8 @@
         "city": "冰火岛",
         "track": "SLIPPERY WHEN ICY",
         "aliases": [
-          "slipperywhenicy"
+          "slipperywhenicy",
+          "溜冰圆舞曲"
         ],
         "en_route_name": "SLIPPERY WHEN ICY",
         "city_asset": "ARCTIC_TRACK",
@@ -4237,7 +4677,8 @@
         "city": "冰火岛",
         "track": "VOLCANO RUN",
         "aliases": [
-          "volcanorun"
+          "volcanorun",
+          "火山狂飙"
         ],
         "en_route_name": "VOLCANO RUN",
         "city_asset": "ARCTIC_TRACK",
@@ -5269,7 +5710,8 @@
         "city": "凌空之巅",
         "track": "EDGE RUNNER",
         "aliases": [
-          "edgerunner"
+          "edgerunner",
+          "边缘疾驰"
         ],
         "en_route_name": "EDGE RUNNER",
         "city_asset": "LEVEL19_TRACK",
@@ -5515,7 +5957,8 @@
         "city": "凌空之巅",
         "track": "LOOP LIGHTNING",
         "aliases": [
-          "looplightning"
+          "looplightning",
+          "环行闪电"
         ],
         "en_route_name": "LOOP LIGHTNING",
         "city_asset": "LEVEL19_TRACK",
@@ -5931,7 +6374,8 @@
         "city": "凌空之巅",
         "track": "ROOFTOP ROULETTE",
         "aliases": [
-          "rooftoproulette"
+          "rooftoproulette",
+          "云跃之城"
         ],
         "en_route_name": "ROOFTOP ROULETTE",
         "city_asset": "LEVEL19_TRACK",
@@ -6548,7 +6992,8 @@
         "city": "凌空之巅",
         "track": "URBAN CURVES",
         "aliases": [
-          "urbancurves"
+          "urbancurves",
+          "城区竞速"
         ],
         "en_route_name": "URBAN CURVES",
         "city_asset": "LEVEL19_TRACK",
@@ -6925,7 +7370,8 @@
         "city": "凌空之巅",
         "track": "VERTIGO",
         "aliases": [
-          "vertigo"
+          "vertigo",
+          "极速眩晕"
         ],
         "en_route_name": "VERTIGO",
         "city_asset": "LEVEL19_TRACK",
@@ -7282,7 +7728,8 @@
         "city": "凌空之巅",
         "track": "WINDCUT HEIGHTS",
         "aliases": [
-          "windcutheights"
+          "windcutheights",
+          "高耸赛道"
         ],
         "en_route_name": "WINDCUT HEIGHTS",
         "city_asset": "LEVEL19_TRACK",
@@ -7571,7 +8018,8 @@
         "city": "凌空之巅",
         "track": "WINDSHADOW WARP",
         "aliases": [
-          "windshadowwarp"
+          "windshadowwarp",
+          "风影瞬移"
         ],
         "en_route_name": "WINDSHADOW WARP",
         "city_asset": "LEVEL19_TRACK",
@@ -8337,7 +8785,8 @@
         "track": "ANCIENT ROME",
         "aliases": [
           "ANCIENT CITY",
-          "ancientcity"
+          "ancientcity",
+          "古代城市"
         ],
         "en_route_name": "ANCIENT ROME",
         "city_asset": "ROME_TRACK",
@@ -8593,7 +9042,8 @@
         "city": "古老斗技场",
         "track": "PANTHEON SPLIT",
         "aliases": [
-          "pantheonsplit"
+          "pantheonsplit",
+          "万神殿岔路"
         ],
         "en_route_name": "PANTHEON SPLIT",
         "city_asset": "ROME_TRACK",
@@ -9472,7 +9922,8 @@
         "aliases": [
           "TIBER STREAM",
           "RIVER RUN",
-          "riverrun"
+          "riverrun",
+          "激流勇进"
         ],
         "en_route_name": "TIBER STREAM",
         "city_asset": "ROME_TRACK",
@@ -9757,7 +10208,8 @@
           "圣彼得 狂飙",
           "SAINT PETER'S KICKOFF",
           "THE WOLF\\'S DEN",
-          "thewolfsden"
+          "thewolfsden",
+          "恶狼之穴"
         ],
         "en_route_name": "SAINT PETER'S KICKOFF",
         "city_asset": "ROME_TRACK",
@@ -11362,7 +11814,8 @@
         "city": "大桥海湾",
         "track": "RUSH MINUTE",
         "aliases": [
-          "rushminute"
+          "rushminute",
+          "尖峰时刻"
         ],
         "en_route_name": "RUSH MINUTE",
         "city_asset": "SANFRANCISCO_TRACK",
@@ -13580,7 +14033,8 @@
           "STREETS OF SAN FRANCISCO",
           "THE STREETS OF SAN FRANCISCO",
           "STREET LIGHTS",
-          "streetlights"
+          "streetlights",
+          "霓虹街道"
         ],
         "en_route_name": "STREETS OF SAN FRANCISCO",
         "city_asset": "SANFRANCISCO_TRACK",
@@ -14099,7 +14553,8 @@
         "city": "季风秘境",
         "track": "FAST AND COLORFUL",
         "aliases": [
-          "fastandcolorful"
+          "fastandcolorful",
+          "炫速时刻"
         ],
         "en_route_name": "FAST AND COLORFUL",
         "city_asset": "LEVEL21_TRACK",
@@ -14524,7 +14979,8 @@
         "city": "季风秘境",
         "track": "GLOOMSPIRE HOLLOW",
         "aliases": [
-          "gloomspirehollow"
+          "gloomspirehollow",
+          "暗塔幽谷"
         ],
         "en_route_name": "GLOOMSPIRE HOLLOW",
         "city_asset": "LEVEL21_TRACK",
@@ -15035,7 +15491,8 @@
         "city": "季风秘境",
         "track": "HOLI HAVOC",
         "aliases": [
-          "holihavoc"
+          "holihavoc",
+          "缤纷狂飙"
         ],
         "en_route_name": "HOLI HAVOC",
         "city_asset": "LEVEL21_TRACK",
@@ -15464,7 +15921,8 @@
         "city": "季风秘境",
         "track": "SPICE CIRCUIT",
         "aliases": [
-          "spicecircuit"
+          "spicecircuit",
+          "香辛环道"
         ],
         "en_route_name": "SPICE CIRCUIT",
         "city_asset": "LEVEL21_TRACK",
@@ -15869,7 +16327,8 @@
         "city": "季风秘境",
         "track": "TEA RUSH",
         "aliases": [
-          "tearush"
+          "tearush",
+          "茶乡竞速"
         ],
         "en_route_name": "TEA RUSH",
         "city_asset": "LEVEL21_TRACK",
@@ -16191,7 +16650,8 @@
         "track": "TIGRA TRAIL",
         "aliases": [
           "TIGER TRAIL",
-          "tigratrail"
+          "tigratrail",
+          "林间虎道"
         ],
         "en_route_name": "TIGRA TRAIL",
         "city_asset": "LEVEL21_TRACK",
@@ -16528,7 +16988,8 @@
         "city": "季风秘境",
         "track": "VILLAGE FESTIVITY RACE",
         "aliases": [
-          "villagefestivityrace"
+          "villagefestivityrace",
+          "乡野狂欢"
         ],
         "en_route_name": "VILLAGE FESTIVITY RACE",
         "city_asset": "LEVEL21_TRACK",
@@ -16952,7 +17413,8 @@
         "track": "WHISPERING FALLS RUN",
         "aliases": [
           "WHISPERING FALLS",
-          "whisperingfallsrun"
+          "whisperingfallsrun",
+          "幽林飞瀑"
         ],
         "en_route_name": "WHISPERING FALLS RUN",
         "city_asset": "LEVEL21_TRACK",
@@ -18323,7 +18785,8 @@
         "city": "富士山",
         "track": "BULLET TRAIN SPRINT",
         "aliases": [
-          "bullettrainsprint"
+          "bullettrainsprint",
+          "高速列车"
         ],
         "en_route_name": "BULLET TRAIN SPRINT",
         "city_asset": "LEVEL22_TRACK",
@@ -18456,7 +18919,8 @@
         "city": "富士山",
         "track": "COUNTRYSIDE SPRINT",
         "aliases": [
-          "countrysidesprint"
+          "countrysidesprint",
+          "乡野穿梭"
         ],
         "en_route_name": "COUNTRYSIDE SPRINT",
         "city_asset": "LEVEL22_TRACK",
@@ -18571,7 +19035,8 @@
         "city": "富士山",
         "track": "FUJI FARM ROUTE",
         "aliases": [
-          "fujifarmroute"
+          "fujifarmroute",
+          "田园疾驰"
         ],
         "en_route_name": "FUJI FARM ROUTE",
         "city_asset": "LEVEL22_TRACK",
@@ -18812,7 +19277,8 @@
         "track": "INTO THE VALLEY",
         "aliases": [
           "IN THE VALLEY",
-          "intothevalley"
+          "intothevalley",
+          "驶入山谷"
         ],
         "en_route_name": "INTO THE VALLEY",
         "city_asset": "LEVEL22_TRACK",
@@ -19164,7 +19630,8 @@
         "city": "富士山",
         "track": "OCEAN VILLAGE RUSH",
         "aliases": [
-          "oceanvillagerush"
+          "oceanvillagerush",
+          "滨海狂飙"
         ],
         "en_route_name": "OCEAN VILLAGE RUSH",
         "city_asset": "LEVEL22_TRACK",
@@ -19406,7 +19873,8 @@
         "city": "富士山",
         "track": "SEASIDE EXPRESS",
         "aliases": [
-          "seasideexpress"
+          "seasideexpress",
+          "滨海高速"
         ],
         "en_route_name": "SEASIDE EXPRESS",
         "city_asset": "LEVEL22_TRACK",
@@ -19567,7 +20035,8 @@
         "city": "富士山",
         "track": "SHIZUOKA BACKGROUND",
         "aliases": [
-          "shizuokabackground"
+          "shizuokabackground",
+          "城市远景"
         ],
         "en_route_name": "SHIZUOKA BACKGROUND",
         "city_asset": "LEVEL22_TRACK",
@@ -19871,7 +20340,8 @@
         "city": "富士山",
         "track": "VALLEY RING",
         "aliases": [
-          "valleyring"
+          "valleyring",
+          "环谷赛道"
         ],
         "en_route_name": "VALLEY RING",
         "city_asset": "LEVEL22_TRACK",
@@ -20117,7 +20587,8 @@
         "city": "富士山",
         "track": "VILLAGE RUSH",
         "aliases": [
-          "villagerush"
+          "villagerush",
+          "村落冲刺"
         ],
         "en_route_name": "VILLAGE RUSH",
         "city_asset": "LEVEL22_TRACK",
@@ -20402,7 +20873,8 @@
         "city": "摩登城市",
         "track": "AIRDROPPED",
         "aliases": [
-          "airdropped"
+          "airdropped",
+          "空投"
         ],
         "en_route_name": "AIRDROPPED",
         "city_asset": "NEWYORK_TRACK",
@@ -20826,7 +21298,8 @@
         "city": "摩登城市",
         "track": "LEAPS & BOUNDS",
         "aliases": [
-          "leapsbounds"
+          "leapsbounds",
+          "极速飞跃"
         ],
         "en_route_name": "LEAPS & BOUNDS",
         "city_asset": "NEWYORK_TRACK",
@@ -21104,7 +21577,8 @@
         "city": "摩登城市",
         "track": "QUANTUM JUMPS",
         "aliases": [
-          "quantumjumps"
+          "quantumjumps",
+          "量子跃迁"
         ],
         "en_route_name": "QUANTUM JUMPS",
         "city_asset": "NEWYORK_TRACK",
@@ -21411,7 +21885,8 @@
         "city": "摩登城市",
         "track": "SIGHTSEEING",
         "aliases": [
-          "sightseeing"
+          "sightseeing",
+          "观光游览"
         ],
         "en_route_name": "SIGHTSEEING",
         "city_asset": "NEWYORK_TRACK",
@@ -21736,7 +22211,8 @@
         "city": "摩登城市",
         "track": "SUBWAY SURFING",
         "aliases": [
-          "subwaysurfing"
+          "subwaysurfing",
+          "地铁冲浪"
         ],
         "en_route_name": "SUBWAY SURFING",
         "city_asset": "NEWYORK_TRACK",
@@ -22059,7 +22535,8 @@
         "track": "THE CITY THAT NEVER SLEEPS",
         "aliases": [
           "THE CITY THAT",
-          "thecitythatneversleeps"
+          "thecitythatneversleeps",
+          "不夜城"
         ],
         "en_route_name": "THE CITY THAT NEVER SLEEPS",
         "city_asset": "NEWYORK_TRACK",
@@ -22598,7 +23075,8 @@
         "city": "摩登城市",
         "track": "URBAN EXODUS",
         "aliases": [
-          "urbanexodus"
+          "urbanexodus",
+          "撤离城市"
         ],
         "en_route_name": "URBAN EXODUS",
         "city_asset": "NEWYORK_TRACK",
@@ -23761,7 +24239,8 @@
         "city": "旷野飙车",
         "track": "FOREST HEIGHTS",
         "aliases": [
-          "forestheights"
+          "forestheights",
+          "密林高地"
         ],
         "en_route_name": "FOREST HEIGHTS",
         "city_asset": "TUSCANY_TRACK",
@@ -24021,7 +24500,8 @@
         "city": "旷野飙车",
         "track": "FULL CIRCUIT ODYSSEY",
         "aliases": [
-          "fullcircuitodyssey"
+          "fullcircuitodyssey",
+          "旷野环线"
         ],
         "en_route_name": "FULL CIRCUIT ODYSSEY",
         "city_asset": "TUSCANY_TRACK",
@@ -24340,7 +24820,8 @@
         "city": "旷野飙车",
         "track": "FULL JOURNEY",
         "aliases": [
-          "fulljourney"
+          "fulljourney",
+          "山麓地带"
         ],
         "en_route_name": "FULL JOURNEY",
         "city_asset": "TUSCANY_TRACK",
@@ -24751,7 +25232,8 @@
         "city": "旷野飙车",
         "track": "HILLTOP VILLAGE",
         "aliases": [
-          "hilltopvillage"
+          "hilltopvillage",
+          "山巅小镇"
         ],
         "en_route_name": "HILLTOP VILLAGE",
         "city_asset": "TUSCANY_TRACK",
@@ -25080,7 +25562,8 @@
         "city": "旷野飙车",
         "track": "OVER THE HILLS",
         "aliases": [
-          "overthehills"
+          "overthehills",
+          "飞跃山丘"
         ],
         "en_route_name": "OVER THE HILLS",
         "city_asset": "TUSCANY_TRACK",
@@ -25461,7 +25944,8 @@
         "city": "旷野飙车",
         "track": "TIMELESS PATHWAY",
         "aliases": [
-          "timelesspathway"
+          "timelesspathway",
+          "永恒之径"
         ],
         "en_route_name": "TIMELESS PATHWAY",
         "city_asset": "TUSCANY_TRACK",
@@ -26930,7 +27414,8 @@
           "人民广场 冲刺",
           "PEOPLE'S SQUARE DASH",
           "CITY SQUARE",
-          "peoplessquaredash"
+          "peoplessquaredash",
+          "城市广场"
         ],
         "en_route_name": "PEOPLE'S SQUARE DASH",
         "city_asset": "SHANGHAI_TRACK",
@@ -28047,7 +28532,8 @@
         "aliases": [
           "NANJING STROLL",
           "NEON NIGHTS",
-          "neonnights"
+          "neonnights",
+          "缤纷夜景"
         ],
         "en_route_name": "NANJING STROLL",
         "city_asset": "SHANGHAI_TRACK",
@@ -29129,7 +29615,8 @@
         "track": "BEYOND BOUNDARIES",
         "aliases": [
           "BEYOUD BOUNDARIES",
-          "beyondboundaries"
+          "beyondboundaries",
+          "无界狂飙"
         ],
         "en_route_name": "BEYOND BOUNDARIES",
         "city_asset": "LEVEL17_TRACK",
@@ -29368,7 +29855,8 @@
         "city": "极昼之地",
         "track": "BOLT OF SPEED",
         "aliases": [
-          "boltofspeed"
+          "boltofspeed",
+          "神速霹雳"
         ],
         "en_route_name": "BOLT OF SPEED",
         "city_asset": "LEVEL17_TRACK",
@@ -29583,7 +30071,8 @@
         "city": "极昼之地",
         "track": "FUTURE HYMN",
         "aliases": [
-          "futurehymn"
+          "futurehymn",
+          "未来之歌"
         ],
         "en_route_name": "FUTURE HYMN",
         "city_asset": "LEVEL17_TRACK",
@@ -29873,7 +30362,8 @@
         "city": "极昼之地",
         "track": "PATHWAY TO PROGRESS",
         "aliases": [
-          "pathwaytoprogress"
+          "pathwaytoprogress",
+          "进化之路"
         ],
         "en_route_name": "PATHWAY TO PROGRESS",
         "city_asset": "LEVEL17_TRACK",
@@ -30173,7 +30663,8 @@
         "city": "极昼之地",
         "track": "SKYBORNE ODYSSEY",
         "aliases": [
-          "skyborneodyssey"
+          "skyborneodyssey",
+          "云霄对决"
         ],
         "en_route_name": "SKYBORNE ODYSSEY",
         "city_asset": "LEVEL17_TRACK",
@@ -30460,7 +30951,8 @@
         "city": "极昼之地",
         "track": "SOARING HEIGHTS",
         "aliases": [
-          "soaringheights"
+          "soaringheights",
+          "翱翔天际"
         ],
         "en_route_name": "SOARING HEIGHTS",
         "city_asset": "LEVEL17_TRACK",
@@ -30752,7 +31244,8 @@
         "city": "极昼之地",
         "track": "SPARKLING RUSH",
         "aliases": [
-          "sparklingrush"
+          "sparklingrush",
+          "闪耀冲刺"
         ],
         "en_route_name": "SPARKLING RUSH",
         "city_asset": "LEVEL17_TRACK",
@@ -31049,7 +31542,8 @@
         "city": "极昼之地",
         "track": "TUNNEL THRILLS",
         "aliases": [
-          "tunnelthrills"
+          "tunnelthrills",
+          "惊险隧道"
         ],
         "en_route_name": "TUNNEL THRILLS",
         "city_asset": "LEVEL17_TRACK",
@@ -32440,7 +32934,8 @@
         "track": "KITA RUN",
         "aliases": [
           "CITY TRAVEL",
-          "citytravel"
+          "citytravel",
+          "城市穿梭"
         ],
         "en_route_name": "KITA RUN",
         "city_asset": "OSAKA_TRACK",
@@ -33665,7 +34160,8 @@
         "city": "樱花港",
         "track": "REFINED FINISH",
         "aliases": [
-          "refinedfinish"
+          "refinedfinish",
+          "完美收尾"
         ],
         "en_route_name": "REFINED FINISH",
         "city_asset": "OSAKA_TRACK",
@@ -33941,7 +34437,8 @@
         "track": "WELCOME TO OSAKA",
         "aliases": [
           "WELCOME TO SAKURA PORT",
-          "welcometoosaka"
+          "welcometoosaka",
+          "欢迎来到樱花港"
         ],
         "en_route_name": "WELCOME TO OSAKA",
         "city_asset": "OSAKA_TRACK",
@@ -34729,7 +35226,8 @@
         "city": "沙漠迷雾",
         "track": "BACKBURNER",
         "aliases": [
-          "backburner"
+          "backburner",
+          "备用赛道"
         ],
         "en_route_name": "BACKBURNER",
         "city_asset": "CAIRO_TRACK",
@@ -34976,7 +35474,8 @@
         "track": "EGYPTIAN WONDER",
         "aliases": [
           "DESERT WONDER",
-          "desertwonder"
+          "desertwonder",
+          "沙漠奇迹"
         ],
         "en_route_name": "EGYPTIAN WONDER",
         "city_asset": "CAIRO_TRACK",
@@ -36248,7 +36747,8 @@
         "aliases": [
           "NILE RIVER",
           "RIVER DELTA",
-          "riverdelta"
+          "riverdelta",
+          "三角洲"
         ],
         "en_route_name": "NILE RIVER",
         "city_asset": "CAIRO_TRACK",
@@ -37756,7 +38256,8 @@
         "city": "沙漠高速",
         "track": "DAM BUSTER",
         "aliases": [
-          "dambuster"
+          "dambuster",
+          "大坝克星"
         ],
         "en_route_name": "DAM BUSTER",
         "city_asset": "NEVADA_TRACK",
@@ -38300,7 +38801,8 @@
         "city": "沙漠高速",
         "track": "DESERT LIFE",
         "aliases": [
-          "desertlife"
+          "desertlife",
+          "沙漠生命"
         ],
         "en_route_name": "DESERT LIFE",
         "city_asset": "NEVADA_TRACK",
@@ -38566,7 +39068,8 @@
         "city": "沙漠高速",
         "track": "DESERT RUN",
         "aliases": [
-          "desertrun"
+          "desertrun",
+          "沙漠狂奔"
         ],
         "en_route_name": "DESERT RUN",
         "city_asset": "NEVADA_TRACK",
@@ -39112,7 +39615,8 @@
         "city": "沙漠高速",
         "track": "SPRINT FINISH",
         "aliases": [
-          "sprintfinish"
+          "sprintfinish",
+          "终点冲刺"
         ],
         "en_route_name": "SPRINT FINISH",
         "city_asset": "NEVADA_TRACK",
@@ -40874,7 +41378,8 @@
         "city": "海港博物馆",
         "track": "DOCKSIDE DRIFT",
         "aliases": [
-          "docksidedrift"
+          "docksidedrift",
+          "码头漂移"
         ],
         "en_route_name": "DOCKSIDE DRIFT",
         "city_asset": "LEVEL20_TRACK",
@@ -41308,7 +41813,8 @@
         "city": "海港博物馆",
         "track": "INDUSTRIAL SURGE",
         "aliases": [
-          "industrialsurge"
+          "industrialsurge",
+          "工业区冲刺"
         ],
         "en_route_name": "INDUSTRIAL SURGE",
         "city_asset": "LEVEL20_TRACK",
@@ -42661,7 +43167,8 @@
         "city": "海港博物馆",
         "track": "SANDS & STEEL",
         "aliases": [
-          "sandssteel"
+          "sandssteel",
+          "钢铁沙漠"
         ],
         "en_route_name": "SANDS & STEEL",
         "city_asset": "LEVEL20_TRACK",
@@ -43056,7 +43563,8 @@
         "city": "海港博物馆",
         "track": "THE PORTAL RUN",
         "aliases": [
-          "theportalrun"
+          "theportalrun",
+          "传送地带"
         ],
         "en_route_name": "THE PORTAL RUN",
         "city_asset": "LEVEL20_TRACK",
@@ -43852,7 +44360,8 @@
         "city": "热带天堂",
         "track": "PALM BAY",
         "aliases": [
-          "palmbay"
+          "palmbay",
+          "棕榈湾"
         ],
         "en_route_name": "PALM BAY",
         "city_asset": "TROPICAL_TRACK",
@@ -44190,7 +44699,8 @@
         "city": "热带天堂",
         "track": "RESORT LOOP",
         "aliases": [
-          "resortloop"
+          "resortloop",
+          "度假村环道"
         ],
         "en_route_name": "RESORT LOOP",
         "city_asset": "TROPICAL_TRACK",
@@ -47280,7 +47790,8 @@
         "city": "狂野赛车场",
         "track": "INDUSTRIAL RUN",
         "aliases": [
-          "industrialrun"
+          "industrialrun",
+          "工业区竞速"
         ],
         "en_route_name": "INDUSTRIAL RUN",
         "city_asset": "CIRCUIT_TRACK",
@@ -47570,7 +48081,8 @@
         "city": "狂野赛车场",
         "track": "OUT OF BOUNDS",
         "aliases": [
-          "outofbounds"
+          "outofbounds",
+          "越界"
         ],
         "en_route_name": "OUT OF BOUNDS",
         "city_asset": "CIRCUIT_TRACK",
@@ -47824,7 +48336,8 @@
         "city": "狂野赛车场",
         "track": "REVERSE CIRCUIT",
         "aliases": [
-          "reversecircuit"
+          "reversecircuit",
+          "反向赛道"
         ],
         "en_route_name": "REVERSE CIRCUIT",
         "city_asset": "CIRCUIT_TRACK",
@@ -48409,7 +48922,8 @@
         "city": "狂野赛车场",
         "track": "STARTING GRID",
         "aliases": [
-          "startinggrid"
+          "startinggrid",
+          "起跑排位"
         ],
         "en_route_name": "STARTING GRID",
         "city_asset": "CIRCUIT_TRACK",
@@ -49056,7 +49570,8 @@
         "city": "狂野赛车场",
         "track": "THE CIRCUIT",
         "aliases": [
-          "thecircuit"
+          "thecircuit",
+          "环道"
         ],
         "en_route_name": "THE CIRCUIT",
         "city_asset": "CIRCUIT_TRACK",
@@ -49543,7 +50058,8 @@
         "city": "狂野赛车场",
         "track": "UNDER CONSTRUCTION",
         "aliases": [
-          "underconstruction"
+          "underconstruction",
+          "建造施工"
         ],
         "en_route_name": "UNDER CONSTRUCTION",
         "city_asset": "CIRCUIT_TRACK",
@@ -50407,7 +50923,8 @@
         "city": "狮城",
         "track": "AQUARIUM SPRINT",
         "aliases": [
-          "aquariumsprint"
+          "aquariumsprint",
+          "海底世界"
         ],
         "en_route_name": "AQUARIUM SPRINT",
         "city_asset": "LEVEL18_TRACK",
@@ -50724,7 +51241,8 @@
         "city": "狮城",
         "track": "CONCERT COASTLINE",
         "aliases": [
-          "concertcoastline"
+          "concertcoastline",
+          "滨海音乐厅"
         ],
         "en_route_name": "CONCERT COASTLINE",
         "city_asset": "LEVEL18_TRACK",
@@ -51069,7 +51587,8 @@
         "city": "狮城",
         "track": "FESTIVAL RUSH",
         "aliases": [
-          "festivalrush"
+          "festivalrush",
+          "狂欢热潮"
         ],
         "en_route_name": "FESTIVAL RUSH",
         "city_asset": "LEVEL18_TRACK",
@@ -51537,7 +52056,8 @@
         "city": "狮城",
         "track": "HILLTOP HAVOC",
         "aliases": [
-          "hilltophavoc"
+          "hilltophavoc",
+          "飞跃山峰"
         ],
         "en_route_name": "HILLTOP HAVOC",
         "city_asset": "LEVEL18_TRACK",
@@ -52202,7 +52722,8 @@
         "city": "狮城",
         "track": "NIGHTTIME THRILLS",
         "aliases": [
-          "nighttimethrills"
+          "nighttimethrills",
+          "竞速之夜"
         ],
         "en_route_name": "NIGHTTIME THRILLS",
         "city_asset": "LEVEL18_TRACK",
@@ -52462,7 +52983,8 @@
         "city": "狮城",
         "track": "OCTO HORIZON ROUTE",
         "aliases": [
-          "octohorizonroute"
+          "octohorizonroute",
+          "地平线环行"
         ],
         "en_route_name": "OCTO HORIZON ROUTE",
         "city_asset": "LEVEL18_TRACK",
@@ -55893,7 +56415,8 @@
           "沥青洞穴！",
           "沥青洞穴",
           "ASPHALT CAVE!",
-          "asphaltcave"
+          "asphaltcave",
+          "狂飙洞穴！"
         ],
         "en_route_name": "ASPHALT CAVE!",
         "city_asset": "HIMALAYA_TRACK",
@@ -56354,7 +56877,8 @@
         "track": "ARC DE TRIOMPHE",
         "aliases": [
           "VICTORY ROUTE",
-          "victoryroute"
+          "victoryroute",
+          "胜利赛道"
         ],
         "en_route_name": "ARC DE TRIOMPHE",
         "city_asset": "PARIS_TRACK",
@@ -56604,7 +57128,8 @@
         "track": "BRIDGES OF PARIS",
         "aliases": [
           "BRIDGE OF SPEED",
-          "bridgeofspeed"
+          "bridgeofspeed",
+          "大桥时速"
         ],
         "en_route_name": "BRIDGES OF PARIS",
         "city_asset": "PARIS_TRACK",
@@ -56913,7 +57438,8 @@
         "track": "PARASOL RUN",
         "aliases": [
           "BRIGHT AVENUE",
-          "brightavenue"
+          "brightavenue",
+          "光明大道"
         ],
         "en_route_name": "PARASOL RUN",
         "city_asset": "PARIS_TRACK",
@@ -57196,7 +57722,8 @@
         "track": "PARIS CIRCLE",
         "aliases": [
           "ROMANTIC LOOP",
-          "romanticloop"
+          "romanticloop",
+          "浪漫环线"
         ],
         "en_route_name": "PARIS CIRCLE",
         "city_asset": "PARIS_TRACK",
@@ -57966,7 +58493,8 @@
         "track": "THROUGH THE CITY",
         "aliases": [
           "CITY SHUTTLE",
-          "cityshuttle"
+          "cityshuttle",
+          "城市穿梭"
         ],
         "en_route_name": "THROUGH THE CITY",
         "city_asset": "PARIS_TRACK",
@@ -58444,7 +58972,8 @@
         "track": "TO THE SEINE",
         "aliases": [
           "RIVER RACE",
-          "riverrace"
+          "riverrace",
+          "河道竞速"
         ],
         "en_route_name": "TO THE SEINE",
         "city_asset": "PARIS_TRACK",
@@ -61351,7 +61880,8 @@
         "aliases": [
           "U.S. WILDERNESS",
           "WILDERNESS",
-          "uswilderness"
+          "uswilderness",
+          "荒野之地"
         ],
         "en_route_name": "U.S. WILDERNESS",
         "city_asset": "USWEST_TRACK",
@@ -62930,7 +63460,8 @@
         "city": "雄鹰之城",
         "track": "BIG PASSIONS",
         "aliases": [
-          "bigpassions"
+          "bigpassions",
+          "激情四溢"
         ],
         "en_route_name": "BIG PASSIONS",
         "city_asset": "BUENOSAIRES_TRACK",
@@ -63163,7 +63694,8 @@
         "city": "雄鹰之城",
         "track": "CITY CRUISE",
         "aliases": [
-          "citycruise"
+          "citycruise",
+          "城市巡游"
         ],
         "en_route_name": "CITY CRUISE",
         "city_asset": "BUENOSAIRES_TRACK",
@@ -63504,7 +64036,8 @@
         "city": "雄鹰之城",
         "track": "CROSSTOWN RIVALS",
         "aliases": [
-          "crosstownrivals"
+          "crosstownrivals",
+          "穿城竞速"
         ],
         "en_route_name": "CROSSTOWN RIVALS",
         "city_asset": "BUENOSAIRES_TRACK",
@@ -64136,7 +64669,8 @@
         "city": "雄鹰之城",
         "track": "HARBOR RUN",
         "aliases": [
-          "harborrun"
+          "harborrun",
+          "港口狂飙"
         ],
         "en_route_name": "HARBOR RUN",
         "city_asset": "BUENOSAIRES_TRACK",
@@ -64360,7 +64894,8 @@
         "city": "雄鹰之城",
         "track": "NEW CITY",
         "aliases": [
-          "newcity"
+          "newcity",
+          "新城"
         ],
         "en_route_name": "NEW CITY",
         "city_asset": "BUENOSAIRES_TRACK",
@@ -64686,7 +65221,8 @@
         "city": "雄鹰之城",
         "track": "OLD CITY",
         "aliases": [
-          "oldcity"
+          "oldcity",
+          "旧城"
         ],
         "en_route_name": "OLD CITY",
         "city_asset": "BUENOSAIRES_TRACK",
@@ -65004,7 +65540,8 @@
         "city": "雄鹰之城",
         "track": "PURPLE BOULEVARD",
         "aliases": [
-          "purpleboulevard"
+          "purpleboulevard",
+          "紫色大道"
         ],
         "en_route_name": "PURPLE BOULEVARD",
         "city_asset": "BUENOSAIRES_TRACK",
@@ -65204,7 +65741,8 @@
         "city": "雄鹰之城",
         "track": "ROUND THE CITY",
         "aliases": [
-          "roundthecity"
+          "roundthecity",
+          "环城竞速"
         ],
         "en_route_name": "ROUND THE CITY",
         "city_asset": "BUENOSAIRES_TRACK",
@@ -65506,7 +66044,8 @@
         "city": "雄鹰之城",
         "track": "STADIUM LAP",
         "aliases": [
-          "stadiumlap"
+          "stadiumlap",
+          "体育场竞速"
         ],
         "en_route_name": "STADIUM LAP",
         "city_asset": "BUENOSAIRES_TRACK",
@@ -65788,7 +66327,8 @@
         "city": "雄鹰之城",
         "track": "THROUGH THE PARK",
         "aliases": [
-          "throughthepark"
+          "throughthepark",
+          "穿越公园"
         ],
         "en_route_name": "THROUGH THE PARK",
         "city_asset": "BUENOSAIRES_TRACK",

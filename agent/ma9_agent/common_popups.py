@@ -705,6 +705,70 @@ def pick_dynamic_reward_card(
     return candidates[chosen_idx]["center"], candidates
 
 
+PASS_UNLOCK_CHECK = "season_pass_unlock_needs_verification"
+
+
+def _pass_unlock_target(frame, text, close, *, bgr):
+    """Gate a close-only candidate. No claim or paid button is ever a target."""
+    if frame is None or not close or not (1104 <= close[0] <= 1132 and 128 <= close[1] <= 156):
+        return None
+    # Only the right-side upsell label is expected. A confirmation, price,
+    # concurrent login or refill on top of it must stop the task.
+    body = text.replace("购买赛季通行证", "")
+    if any(x in body for x in ("购买", "蓝币", "消耗", "确定", "确认", "取消", "点券", "充值",
+                               "支付", "补充", "加油", "门票", "动态奖励", "连接失败", "重新连接",
+                               "PURCHASE", "SPEND", "CANCEL", "CONFIRM", "REFILL", "BUY", "VOUCHER")):
+        return None
+    if re.search(r"[$¥￥€£]|\d(?:元|円|USD|CNY)", body):
+        return None
+    rgb = _normalize_frame_720p_rgb(frame, bgr=bgr)
+    for x in (255, 775):
+        red, green, blue = rgb[531:586, x:x + 243].transpose(2, 0, 1)
+        if np.mean((red > 180) & (green > 120) & (blue < 105)) < 0.70:
+            return None
+    return close
+
+
+def close_verified_pass_unlock(context, frame, det, *, capture_fn, ocr_fn, sleep):
+    """Check all four native templates twice via recognition only. Return failure or None."""
+    recognize = getattr(context, "run_recognition", None)
+    if not callable(recognize) or det.reason != PASS_UNLOCK_CHECK or not det.target:
+        return "pass_proof_missing"
+
+    def proven(image):
+        if stopping(context):
+            return False
+        # The pipeline node is an AND of level prefix, unlocked suffix, free
+        # claim label and X. Do not run its action or its next nodes.
+        try:
+            return bool(getattr(recognize("多人结算_通行证升级关闭", image), "hit", False))
+        except Exception:
+            return False
+
+    if not proven(frame) or stopping(context):
+        return "pass_templates_missing"
+    sleep(0.18)
+    if stopping(context):
+        return "tasker_stopping"
+    fresh = capture_fn(context)
+    if stopping(context):
+        return "tasker_stopping"
+    words = ocr_fn(context, fresh, (0, 0, 1280, 720))
+    current = classify_common_popup(words, frame=fresh, allow_settlement=True)
+    if (not current or current.reason != PASS_UNLOCK_CHECK or not current.target
+            or any(abs(a - b) > 3 for a, b in zip(current.target, det.target)) or not proven(fresh)):
+        return "pass_screen_changed"
+    if stopping(context) or not click(context, *current.target):
+        return "pass_close_failed"
+    sleep(0.8)
+    if stopping(context):
+        return "tasker_stopping"
+    after = capture_fn(context)
+    if find_modal_pink_close_x(after) == current.target or proven(after):
+        return "pass_close_unconfirmed"
+    return None
+
+
 def classify_common_popup(
     ocr_words: list[dict[str, Any]],
     *,
@@ -823,6 +887,14 @@ def classify_common_popup(
         k in merged for k in ("CANCEL", "取消", "是否消耗", "CONFIRM PURCHASE")
     )
     compact = merged.replace(" ", "")
+    if allow_settlement and "级别" in compact and "现已解锁" in compact:
+        target = None if vis_spend else _pass_unlock_target(frame, compact, close_x_pt, bgr=bgr)
+        return PopupDetection(
+            kind=CommonPopupKind.FORBIDDEN_PURCHASE, category=PopupCategory.CURRENCY_SAFETY,
+            action=PopupActionKind.ABORT_SAFE, target=target,
+            reason=PASS_UNLOCK_CHECK if target else "unverified_season_pass",
+            observed_text=observed_tuple,
+        )
     dynamic = any(k in compact for k in ("动态奖励", "从这组奖励中选一个", "DYNAMICREWARD"))
     # Free card artwork can contain "x2$" and isolated currency glyphs. An
     # overlay with an actual offer or a price always takes precedence.
@@ -1512,6 +1584,17 @@ def dismiss_common_popups(
             )
 
         detections.append(det.to_dict())
+
+        if stop_on_spend and det.reason == PASS_UNLOCK_CHECK:
+            reason = close_verified_pass_unlock(context, frame, det, capture_fn=capture_fn,
+                                                ocr_fn=ocr_fn, sleep=sleep)
+            if stopping(context):
+                return PopupDismissOutcome(handled, False, None, "tasker_stopping", detections)
+            detections[-1]["pass_close"] = reason or "verified_x_only"
+            if reason:
+                return PopupDismissOutcome(handled, True, det.kind.value, reason, detections)
+            handled += 1
+            continue
 
         if stop_on_spend and det.kind in (CommonPopupKind.FORBIDDEN_PURCHASE, CommonPopupKind.REFILL_MODAL):
             return PopupDismissOutcome(handled, True, det.kind.value, "spend_guard", detections)

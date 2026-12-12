@@ -1,0 +1,2153 @@
+{
+  "sources": [
+    "spectator-viewer/maps/<code>/submaps.json",
+    "exports/route-layouts/<asset>.json"
+  ],
+  "files": {
+    "arc": {
+      "asset": "ARCTIC_TRACK",
+      "submaps_sha256": "e2c5c472dd8e578d7fc5266fdb342fea29d8e3ed6c25d5e258c26c39b3577607",
+      "layout_sha256": "b91247a2c79fe48ab772cf59147f7223599b69c78d7638c2f3d5799fdc01aa13"
+    },
+    "bna": {
+      "asset": "BUENOSAIRES_TRACK",
+      "submaps_sha256": "f4cbbd6154b15be3892baf228f70a04e58f0944113a2935976e6a1c466048aba",
+      "layout_sha256": "fba355f8523423ce450c330eeb6a6b72f0166be4857361bd97a284a0b61d2ef0"
+    },
+    "cai": {
+      "asset": "CAIRO_TRACK",
+      "submaps_sha256": "062f808b4859784a1e37825682d138630d28d4efd7854da7df18105162bc7f31",
+      "layout_sha256": "a88209e14fcec1807f32c3d5d020fd5dae912fc89c1239b8ae1d9b8259d64b50"
+    },
+    "cir": {
+      "asset": "CIRCUIT_TRACK",
+      "submaps_sha256": "df641b1cf41214abc48d9eea8e4f95c44299a79b94c1b037ef40e95b8554e7cf",
+      "layout_sha256": "7a8cf52c806bc256ba77a78da04a194c17b24e149b25fc12feeaa66fc6d8a635"
+    },
+    "him": {
+      "asset": "HIMALAYA_TRACK",
+      "submaps_sha256": "12c2b0fd61b651b6059d55fbebd9d7110f7e074d1de050defdb1e217b5789e6c",
+      "layout_sha256": "e958d11b147a49eba2fb179c46f445ba3cf250dba3b767b22e01b55d13f95750"
+    },
+    "mid": {
+      "asset": "USWEST_TRACK",
+      "submaps_sha256": "34d95dfde56c110fa311d5badb9eb76a96e81bcc5fed52fef2a3a02e9b36e674",
+      "layout_sha256": "c27c672976c8fbee97492b35a67ae05280c7c0d7d04f45407d5e4396cccb313f"
+    },
+    "nev": {
+      "asset": "NEVADA_TRACK",
+      "submaps_sha256": "cd3c2574d5b9139368eac89c97302aba96f5f3f1331d8fb032c195cd6689e595",
+      "layout_sha256": "09bbd0e316b128229b7a1e706d4465b30b462b4f593787df7156e84bdb9e0b4c"
+    },
+    "nyc": {
+      "asset": "NEWYORK_TRACK",
+      "submaps_sha256": "f7f8dbb1dafb9e9bf585be2ccb6d6a3e2e1e448a96426dee82be4de0266c9efe",
+      "layout_sha256": "d2f9477b26b405e766af95d0aec89bb104dec8084919e231f2eb887c5c6f146a"
+    },
+    "osk": {
+      "asset": "OSAKA_TRACK",
+      "submaps_sha256": "d2afc133d7a6925d9b47b0a3d127e6e5e374ca5e61c8f593684c10e789ddd200",
+      "layout_sha256": "68b4e2ff18473d6a89cb41bf32cb2e739acc8d3c887cf85a8effb277efd61e38"
+    },
+    "par": {
+      "asset": "PARIS_TRACK",
+      "submaps_sha256": "a55b1cde6fe33354bfaac0c10d92904c59259bb91aab904a8ec77aeff87b1ddf",
+      "layout_sha256": "d6380d30f582bbe2098d634ec71f06f315665d6d908404b09376e98bf6d954cd"
+    },
+    "rom": {
+      "asset": "ROME_TRACK",
+      "submaps_sha256": "0c03eaa0c2b7b1ea660e8700cb2a002bf5c8050cd0990c1ec21877d31923a00b",
+      "layout_sha256": "1c9120053d468868f49a7d28307299f0becb53dde49f0289211f424253d4d414"
+    },
+    "sco": {
+      "asset": "SCOTLAND_TRACK",
+      "submaps_sha256": "d122a5d01af5b888abfba74ac64db5435505a91a97871879c8660e2dbbd5ba1c",
+      "layout_sha256": "0cd6cc5d87eb3bf30ec866886da0d107e7185f49bcd5db8e8edf56f9635a7584"
+    },
+    "sfo": {
+      "asset": "SANFRANCISCO_TRACK",
+      "submaps_sha256": "64899365a8e662d8b6f112e10e229d4859d87cf84520813094d7b21caa6aaeb1",
+      "layout_sha256": "e954cee039180916ab064c02d50e2175f5741f73b3d008ceca3512d73abae44a"
+    },
+    "sha": {
+      "asset": "SHANGHAI_TRACK",
+      "submaps_sha256": "d91407d48497e9d0e5262c130d3a83e7176c027d3835c52b9a78eec070c12616",
+      "layout_sha256": "021d72b83dafa774310629dd797c5b1e73e8cf64f233b0dcbceee4ec57e4c4b8"
+    },
+    "t17": {
+      "asset": "LEVEL17_TRACK",
+      "submaps_sha256": "eb933b47b3f4ff05c5ac13a1082ec57bb74af0c249fd5aeaccf9ae19b324bf74",
+      "layout_sha256": "a6ccc5c90ba873618bb0e862af4f3d9be92b5c1f890025e7255042ee33e74811"
+    },
+    "t18": {
+      "asset": "LEVEL18_TRACK",
+      "submaps_sha256": "eaf56581885172972fdea35f5aed0d778bf89a292be7bd99a51acb860319c2e6",
+      "layout_sha256": "5b8563e13a67eb1b05f06c0521809a3c3061822e7a3f95657f02877df7c5d1d2"
+    },
+    "t19": {
+      "asset": "LEVEL19_TRACK",
+      "submaps_sha256": "9f8308cbd2cb43db6e893427d0e7fbabc5dbf42666364af0e876955be33c289d",
+      "layout_sha256": "c90dbe5a723450752c34a166c54e40beb4c3b3c82b6208362402a019cdd36174"
+    },
+    "t20": {
+      "asset": "LEVEL20_TRACK",
+      "submaps_sha256": "82a47a3b99e42cb3c0565063c91a8d27289a379c39165f1fec57c2a2b3165bb4",
+      "layout_sha256": "d92923e25a6b2542c3ad6f6448fa6378815eb16753f60c13337dc2521567d226"
+    },
+    "t21": {
+      "asset": "LEVEL21_TRACK",
+      "submaps_sha256": "280ee7211897aa084f55ed661564705b8a8355ad0bd36abf33941b7ecba5dc17",
+      "layout_sha256": "37a35e58fe0d8a3628f77bc66cbed775744ae46287085ea066bbfc27b43e8562"
+    },
+    "t22": {
+      "asset": "LEVEL22_TRACK",
+      "submaps_sha256": "a16f61397381c3bd6ef3bbe013bc455145d1c53d5af8114ccfef70f8846f89a3",
+      "layout_sha256": "2ac16f7a8b5cfebdb2c1180064c1c7ca7da2c94074a1277b6fa76621cdea9ba9"
+    },
+    "tny": {
+      "asset": "TUSCANY_TRACK",
+      "submaps_sha256": "d7dd2d9d4d3bc637981bf221271f00de6e5999943d05a9fb2676259d48cbfc89",
+      "layout_sha256": "5f8307fe2c140e7b5ba5e42ebedefa00c360b4cf1306b5aca09119be16285942"
+    },
+    "tro": {
+      "asset": "TROPICAL_TRACK",
+      "submaps_sha256": "c89b1b836348feb0f1835034b359c9d8501327eb405fbb2258ba67343a14826d",
+      "layout_sha256": "69909c669b3b795efe80450dd164f849ad68089985090b446e26972ba8553c24"
+    }
+  },
+  "verified": [
+    {
+      "code": "arc",
+      "city": "冰火岛",
+      "alias": "冰与火",
+      "track": "FIRE & ICE",
+      "english": "FIRE & ICE",
+      "route_id": "track_484349d2f65c927a",
+      "event": 517,
+      "strategy_event": 517,
+      "design": "TrackDef_01",
+      "nitro": "Nitro_01a",
+      "graphs": [
+        "fe7ed93ac1626c46"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "arc",
+      "city": "冰火岛",
+      "alias": "火山狂飙",
+      "track": "VOLCANO RUN",
+      "english": "VOLCANO RUN",
+      "route_id": "track_484349d214fdf4cd",
+      "event": 518,
+      "strategy_event": 518,
+      "design": "TrackDef_02",
+      "nitro": "Nitro_02a",
+      "graphs": [
+        "fe7edb9ed6ffa851"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "arc",
+      "city": "冰火岛",
+      "alias": "冰上赛道",
+      "track": "ICE ROAD CIRCUIT",
+      "english": "ICE ROAD CIRCUIT",
+      "route_id": "track_484349d20b81b8e7",
+      "event": 519,
+      "strategy_event": 519,
+      "design": "TrackDef_03",
+      "nitro": "Nitro_03a",
+      "graphs": [
+        "fe7ed9050be91cf4"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "arc",
+      "city": "冰火岛",
+      "alias": "溜冰圆舞曲",
+      "track": "SLIPPERY WHEN ICY",
+      "english": "SLIPPERY WHEN ICY",
+      "route_id": "track_484349d26c86893a",
+      "event": 520,
+      "strategy_event": 520,
+      "design": "TrackDef_04",
+      "nitro": "Nitro_04a",
+      "graphs": [
+        "fe7ed92b00e538ff"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "arc",
+      "city": "冰火岛",
+      "alias": "冰霜环道",
+      "track": "ICY LOOP",
+      "english": "ICY LOOP",
+      "route_id": "track_484349d28ffd41a5",
+      "event": 521,
+      "strategy_event": 521,
+      "design": "TrackDef_05",
+      "nitro": "Nitro_05a",
+      "graphs": [
+        "fe7ed935ebea7986"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "arc",
+      "city": "冰火岛",
+      "alias": "机场逃生",
+      "track": "AIRPORT ESCAPE",
+      "english": "AIRPORT ESCAPE",
+      "route_id": "track_484349d284d17ea6",
+      "event": 523,
+      "strategy_event": 523,
+      "design": "TrackDef_07",
+      "nitro": "Nitro_07a",
+      "graphs": [
+        "fe7edb919b0ed031"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "arc",
+      "city": "冰火岛",
+      "alias": "逃离岩浆",
+      "track": "ESCAPE THE LAVA",
+      "english": "ESCAPE THE LAVA",
+      "route_id": "track_484349d39331487e",
+      "event": 524,
+      "strategy_event": 524,
+      "design": "TrackDef_08",
+      "nitro": "Nitro_08a",
+      "graphs": [
+        "fe7ed93c6714a06b"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "arc",
+      "city": "冰火岛",
+      "alias": "冰山与熔岩",
+      "track": "ICEBERGS & LAVA",
+      "english": "ICEBERGS & LAVA",
+      "route_id": "track_484349d2562eaa99",
+      "event": 525,
+      "strategy_event": 525,
+      "design": "TrackDef_AB_L_01",
+      "nitro": "Nitro_AB_L_01a",
+      "graphs": [
+        "fe7edb9d8f0e1afd"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "arc",
+      "city": "冰火岛",
+      "alias": "海岸环道",
+      "track": "COASTAL LOOP",
+      "english": "COASTAL LOOP",
+      "route_id": "track_484349d22cb7d987",
+      "event": 526,
+      "strategy_event": 526,
+      "design": "TrackDef_AB_L_02",
+      "nitro": "Nitro_AB_L_02a",
+      "graphs": [
+        "fe7edb9fadc9434d"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "bna",
+      "city": "雄鹰之城",
+      "alias": "激情四溢",
+      "track": "BIG PASSIONS",
+      "english": "BIG PASSIONS",
+      "route_id": "track_484349d2635a3b01",
+      "event": 438,
+      "strategy_event": 438,
+      "design": "TrackDef_02",
+      "nitro": "Nitro_02a",
+      "graphs": [
+        "fe4660bcbaf7d99b"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "bna",
+      "city": "雄鹰之城",
+      "alias": "港口狂飙",
+      "track": "HARBOR RUN",
+      "english": "HARBOR RUN",
+      "route_id": "track_484349d24c8132e2",
+      "event": 439,
+      "strategy_event": 439,
+      "design": "TrackDef_03",
+      "nitro": "Nitro_03a",
+      "graphs": [
+        "fe466089eba193d1"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "bna",
+      "city": "雄鹰之城",
+      "alias": "紫色大道",
+      "track": "PURPLE BOULEVARD",
+      "english": "PURPLE BOULEVARD",
+      "route_id": "track_484349d2b22d0505",
+      "event": 440,
+      "strategy_event": 440,
+      "design": "TrackDef_04",
+      "nitro": "Nitro_04a",
+      "graphs": [
+        "fe4660d5a3395a6b"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "bna",
+      "city": "雄鹰之城",
+      "alias": "体育场竞速",
+      "track": "STADIUM LAP",
+      "english": "STADIUM LAP",
+      "route_id": "track_484349d263e14606",
+      "event": 441,
+      "strategy_event": 441,
+      "design": "TrackDef_05",
+      "nitro": "Nitro_05a",
+      "graphs": [
+        "fe4660bea7e27b0b"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "bna",
+      "city": "雄鹰之城",
+      "alias": "穿越公园",
+      "track": "THROUGH THE PARK",
+      "english": "THROUGH THE PARK",
+      "route_id": "track_484349d2f89bdd5d",
+      "event": 442,
+      "strategy_event": 442,
+      "design": "TrackDef_06",
+      "nitro": "Nitro_06a",
+      "graphs": [
+        "fe46609b36909af9"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "bna",
+      "city": "雄鹰之城",
+      "alias": "新城",
+      "track": "NEW CITY",
+      "english": "NEW CITY",
+      "route_id": "track_484349d22e2e7e0e",
+      "event": 443,
+      "strategy_event": 443,
+      "design": "TrackDef_07",
+      "nitro": "Nitro_07a",
+      "graphs": [
+        "fe466099b207ae96"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "bna",
+      "city": "雄鹰之城",
+      "alias": "旧城",
+      "track": "OLD CITY",
+      "english": "OLD CITY",
+      "route_id": "track_484349d24191ab50",
+      "event": 444,
+      "strategy_event": 444,
+      "design": "TrackDef_08",
+      "nitro": "Nitro_08a",
+      "graphs": [
+        "fe4660d0a58a4a70"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "bna",
+      "city": "雄鹰之城",
+      "alias": "穿城竞速",
+      "track": "CROSSTOWN RIVALS",
+      "english": "CROSSTOWN RIVALS",
+      "route_id": "track_484349d279d6dbc5",
+      "event": 445,
+      "strategy_event": 789,
+      "design": "TrackDef_09",
+      "nitro": "Nitro_09a",
+      "graphs": [
+        "fe4660d4f0654dc0"
+      ],
+      "strategy_route_id": "track_484349d268d68a7a",
+      "strategy_design": "TrackDef_09_MHA",
+      "strategy_nitro": "Nitro_09a",
+      "strategy_graphs": [
+        "fe4660d4f0654dc0"
+      ],
+      "proof": "same_graph_and_nitro"
+    },
+    {
+      "code": "bna",
+      "city": "雄鹰之城",
+      "alias": "环城竞速",
+      "track": "ROUND THE CITY",
+      "english": "ROUND THE CITY",
+      "route_id": "track_484349d3954524f5",
+      "event": 446,
+      "strategy_event": 446,
+      "design": "TrackDef_AB_L_01",
+      "nitro": "Nitro_AB_L_01a",
+      "graphs": [
+        "fe4660b2be8fb698"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "bna",
+      "city": "雄鹰之城",
+      "alias": "城市巡游",
+      "track": "CITY CRUISE",
+      "english": "CITY CRUISE",
+      "route_id": "track_484349d2b113b398",
+      "event": 447,
+      "strategy_event": 447,
+      "design": "TrackDef_AB_L_02",
+      "nitro": "Nitro_AB_L_02a",
+      "graphs": [
+        "fe4660b35358d39d"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "cai",
+      "city": "沙漠迷雾",
+      "alias": "三角洲",
+      "track": "尼罗河",
+      "english": "NILE RIVER",
+      "route_id": "track_484349d212156661",
+      "event": 34,
+      "strategy_event": 34,
+      "design": "TrackDef_04",
+      "nitro": "Nitro_04a",
+      "graphs": [
+        "fe7e9dc5c07acd8c"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "cai",
+      "city": "沙漠迷雾",
+      "alias": "备用赛道",
+      "track": "BACKBURNER",
+      "english": "BACKBURNER",
+      "route_id": "track_484349d2286455d9",
+      "event": 363,
+      "strategy_event": 363,
+      "design": "TrackDef_05",
+      "nitro": "Nitro_05a",
+      "graphs": [
+        "fe7e9dc987419d9c"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "cai",
+      "city": "沙漠迷雾",
+      "alias": "沙漠奇迹",
+      "track": "EGYPTIAN WONDER",
+      "english": "EGYPTIAN WONDER",
+      "route_id": "track_484349d235749f6f",
+      "event": 364,
+      "strategy_event": 364,
+      "design": "TrackDef_06",
+      "nitro": "Nitro_06a",
+      "graphs": [
+        "fe7e9daadb150dd1"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "cir",
+      "city": "狂野赛车场",
+      "alias": "建造施工",
+      "track": "UNDER CONSTRUCTION",
+      "english": "UNDER CONSTRUCTION",
+      "route_id": "track_484349d2a7f37542",
+      "event": 421,
+      "strategy_event": 421,
+      "design": "TrackDef_02",
+      "nitro": "Nitro_02a",
+      "graphs": [
+        "fe71a269a3f64561"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "cir",
+      "city": "狂野赛车场",
+      "alias": "起跑排位",
+      "track": "STARTING GRID",
+      "english": "STARTING GRID",
+      "route_id": "track_484349d2e9828591",
+      "event": 423,
+      "strategy_event": 423,
+      "design": "TrackDef_04",
+      "nitro": "Nitro_04a",
+      "graphs": [
+        "fe71bdbaad712b31"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "cir",
+      "city": "狂野赛车场",
+      "alias": "工业区竞速",
+      "track": "INDUSTRIAL RUN",
+      "english": "INDUSTRIAL RUN",
+      "route_id": "track_484349d24e000910",
+      "event": 424,
+      "strategy_event": 424,
+      "design": "TrackDef_05",
+      "nitro": "Nitro_05a",
+      "graphs": [
+        "fe71bdbdd259f4c2"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "cir",
+      "city": "狂野赛车场",
+      "alias": "越界",
+      "track": "OUT OF BOUNDS",
+      "english": "OUT OF BOUNDS",
+      "route_id": "track_484349d2a22204c3",
+      "event": 425,
+      "strategy_event": 425,
+      "design": "TrackDef_06",
+      "nitro": "Nitro_06a",
+      "graphs": [
+        "fe71a21f33982f2e"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "cir",
+      "city": "狂野赛车场",
+      "alias": "环道",
+      "track": "THE CIRCUIT",
+      "english": "THE CIRCUIT",
+      "route_id": "track_484349d220777e09",
+      "event": 426,
+      "strategy_event": 426,
+      "design": "TrackDef_AB_L_01",
+      "nitro": "Nitro_AB_L_01a",
+      "graphs": [
+        "fe71a26be1efcf1e"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "cir",
+      "city": "狂野赛车场",
+      "alias": "反向赛道",
+      "track": "REVERSE CIRCUIT",
+      "english": "REVERSE CIRCUIT",
+      "route_id": "track_484349d22db19c13",
+      "event": 427,
+      "strategy_event": 427,
+      "design": "TrackDef_AB_L_02",
+      "nitro": "Nitro_AB_L_02a",
+      "graphs": [
+        "fe71a216fdc39323"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "him",
+      "city": "神山垭口",
+      "alias": "狂飙洞穴！",
+      "track": "狂飙洞穴",
+      "english": "ASPHALT CAVE!",
+      "route_id": "track_484349d2ba8cf5bc",
+      "event": 85,
+      "strategy_event": 85,
+      "design": "TrackDef_AB_L_02",
+      "nitro": "Nitro_AB_L_02a",
+      "graphs": [
+        "fe7b4e8febb6ee77"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "mid",
+      "city": "西部牧场",
+      "alias": "荒野之地",
+      "track": "美国荒野",
+      "english": "U.S. WILDERNESS",
+      "route_id": "track_484349d20a4c7533",
+      "event": 65,
+      "strategy_event": 65,
+      "design": "TrackDef_AB_L_01",
+      "nitro": "Nitro_AB_L_01a",
+      "graphs": [
+        "fe7e8f011958e169"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "nev",
+      "city": "沙漠高速",
+      "alias": "沙漠生命",
+      "track": "DESERT LIFE",
+      "english": "DESERT LIFE",
+      "route_id": "track_484349d27ff740ab",
+      "event": 377,
+      "strategy_event": 377,
+      "design": "TrackDef_01",
+      "nitro": "Nitro_01a",
+      "graphs": [
+        "fe708dccc3ea4780"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "nev",
+      "city": "沙漠高速",
+      "alias": "沙漠狂奔",
+      "track": "DESERT RUN",
+      "english": "DESERT RUN",
+      "route_id": "track_484349d392c5a709",
+      "event": 378,
+      "strategy_event": 378,
+      "design": "TrackDef_02",
+      "nitro": "Nitro_02a",
+      "graphs": [
+        "fe709af42760f7a5"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "nev",
+      "city": "沙漠高速",
+      "alias": "大坝克星",
+      "track": "DAM BUSTER",
+      "english": "DAM BUSTER",
+      "route_id": "track_484349d2c8feafcd",
+      "event": 380,
+      "strategy_event": 781,
+      "design": "TrackDef_04",
+      "nitro": "Nitro_04a",
+      "graphs": [
+        "fe708ddd9a4b4c0d"
+      ],
+      "strategy_route_id": "track_484349d29e8eb2a8",
+      "strategy_design": "TrackDef_04_MHA",
+      "strategy_nitro": "Nitro_04a",
+      "strategy_graphs": [
+        "fe708ddd9a4b4c0d"
+      ],
+      "proof": "same_graph_and_nitro"
+    },
+    {
+      "code": "nev",
+      "city": "沙漠高速",
+      "alias": "终点冲刺",
+      "track": "SPRINT FINISH",
+      "english": "SPRINT FINISH",
+      "route_id": "track_484349d2f567dba8",
+      "event": 384,
+      "strategy_event": 384,
+      "design": "TrackDef_AB_L_02",
+      "nitro": "Nitro_AB_L_02a",
+      "graphs": [
+        "fe709a976e71f6af"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "nyc",
+      "city": "摩登城市",
+      "alias": "不夜城",
+      "track": "THE CITY THAT NEVER SLEEPS",
+      "english": "THE CITY THAT NEVER SLEEPS",
+      "route_id": "track_484349d39a04a689",
+      "event": 334,
+      "strategy_event": 334,
+      "design": "TrackDef_02",
+      "nitro": "Nitro_02a",
+      "graphs": [
+        "fe7953cc87c6c082"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "nyc",
+      "city": "摩登城市",
+      "alias": "极速飞跃",
+      "track": "LEAPS & BOUNDS",
+      "english": "LEAPS & BOUNDS",
+      "route_id": "track_484349d2898a831b",
+      "event": 335,
+      "strategy_event": 335,
+      "design": "TrackDef_03",
+      "nitro": "Nitro_03a",
+      "graphs": [
+        "fe7952718895c7f2"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "nyc",
+      "city": "摩登城市",
+      "alias": "量子跃迁",
+      "track": "QUANTUM JUMPS",
+      "english": "QUANTUM JUMPS",
+      "route_id": "track_484349d22224389a",
+      "event": 336,
+      "strategy_event": 336,
+      "design": "TrackDef_04",
+      "nitro": "Nitro_04a",
+      "graphs": [
+        "fe795398b781eff8"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "nyc",
+      "city": "摩登城市",
+      "alias": "地铁冲浪",
+      "track": "SUBWAY SURFING",
+      "english": "SUBWAY SURFING",
+      "route_id": "track_484349d25a2e439a",
+      "event": 337,
+      "strategy_event": 337,
+      "design": "TrackDef_05",
+      "nitro": "Nitro_05a",
+      "graphs": [
+        "fe795262bde18525"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "nyc",
+      "city": "摩登城市",
+      "alias": "空投",
+      "track": "AIRDROPPED",
+      "english": "AIRDROPPED",
+      "route_id": "track_484349d39b28bafa",
+      "event": 338,
+      "strategy_event": 338,
+      "design": "TrackDef_06",
+      "nitro": "Nitro_06a",
+      "graphs": [
+        "fe7953c2faaeb168"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "nyc",
+      "city": "摩登城市",
+      "alias": "撤离城市",
+      "track": "URBAN EXODUS",
+      "english": "URBAN EXODUS",
+      "route_id": "track_484349d25763ed15",
+      "event": 339,
+      "strategy_event": 339,
+      "design": "TrackDef_AB_L_01",
+      "nitro": "Nitro_AB_L_01a",
+      "graphs": [
+        "fe7953ce50d69c8d"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "nyc",
+      "city": "摩登城市",
+      "alias": "观光游览",
+      "track": "SIGHTSEEING",
+      "english": "SIGHTSEEING",
+      "route_id": "track_484349d27f1cad34",
+      "event": 340,
+      "strategy_event": 340,
+      "design": "TrackDef_AB_L_02",
+      "nitro": "Nitro_AB_L_02a",
+      "graphs": [
+        "fe7953cb36fecada"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "osk",
+      "city": "樱花港",
+      "alias": "城市穿梭",
+      "track": "KITA RUN",
+      "english": "KITA RUN",
+      "route_id": "track_484349d2f41269b7",
+      "event": 291,
+      "strategy_event": 291,
+      "design": "TrackDef_05",
+      "nitro": "Nitro_05a",
+      "graphs": [
+        "fe7042014d223384"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "osk",
+      "city": "樱花港",
+      "alias": "完美收尾",
+      "track": "REFINED FINISH",
+      "english": "REFINED FINISH",
+      "route_id": "track_484349d27d4b6124",
+      "event": 292,
+      "strategy_event": 292,
+      "design": "TrackDef_06",
+      "nitro": "Nitro_06a",
+      "graphs": [
+        "fe7042e22c3c70a8"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "osk",
+      "city": "樱花港",
+      "alias": "欢迎来到樱花港",
+      "track": "WELCOME TO OSAKA",
+      "english": "WELCOME TO OSAKA",
+      "route_id": "track_484349d27887cbd5",
+      "event": 294,
+      "strategy_event": 294,
+      "design": "TrackDef_AB_L_02",
+      "nitro": "Nitro_AB_L_02a",
+      "graphs": [
+        "fe7042ca4876af91"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "par",
+      "city": "花都疾驰",
+      "alias": "胜利赛道",
+      "track": "ARC DE TRIOMPHE",
+      "english": "ARC DE TRIOMPHE",
+      "route_id": "track_484349d2e3b8e8d1",
+      "event": 597,
+      "strategy_event": 597,
+      "design": "TrackDef_01",
+      "nitro": "Nitro_01a",
+      "graphs": [
+        "fe7b2bf35d02bee0"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "par",
+      "city": "花都疾驰",
+      "alias": "大桥时速",
+      "track": "BRIDGES OF PARIS",
+      "english": "BRIDGES OF PARIS",
+      "route_id": "track_484349d2ddd3bd67",
+      "event": 600,
+      "strategy_event": 600,
+      "design": "TrackDef_04",
+      "nitro": "Nitro_04a",
+      "graphs": [
+        "fe7b2bf022ba266d"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "par",
+      "city": "花都疾驰",
+      "alias": "光明大道",
+      "track": "PARASOL RUN",
+      "english": "PARASOL RUN",
+      "route_id": "track_484349d2a0643e5d",
+      "event": 601,
+      "strategy_event": 601,
+      "design": "TrackDef_05",
+      "nitro": "Nitro_05a",
+      "graphs": [
+        "fe7b2bf77078edb9"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "par",
+      "city": "花都疾驰",
+      "alias": "城市穿梭",
+      "track": "THROUGH THE CITY",
+      "english": "THROUGH THE CITY",
+      "route_id": "track_484349d2644a0901",
+      "event": 602,
+      "strategy_event": 602,
+      "design": "TrackDef_06",
+      "nitro": "Nitro_06a",
+      "graphs": [
+        "fe7b2bd7a443b087"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "par",
+      "city": "花都疾驰",
+      "alias": "浪漫环线",
+      "track": "PARIS CIRCLE",
+      "english": "PARIS CIRCLE",
+      "route_id": "track_484349d25f2e7034",
+      "event": 603,
+      "strategy_event": 603,
+      "design": "TrackDef_AB_L_01",
+      "nitro": "Nitro_AB_L_01a",
+      "graphs": [
+        "fe7b2bda35762e1a"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "par",
+      "city": "花都疾驰",
+      "alias": "河道竞速",
+      "track": "TO THE SEINE",
+      "english": "TO THE SEINE",
+      "route_id": "track_484349d3977d464e",
+      "event": 604,
+      "strategy_event": 604,
+      "design": "TrackDef_AB_L_02",
+      "nitro": "Nitro_AB_L_02a",
+      "graphs": [
+        "fe7b2bdf30db3b4f"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "rom",
+      "city": "古老斗技场",
+      "alias": "激流勇进",
+      "track": "台伯河激流",
+      "english": "TIBER STREAM",
+      "route_id": "track_484349d27b693068",
+      "event": 30,
+      "strategy_event": 30,
+      "design": "TrackDef_02",
+      "nitro": "Nitro_02a",
+      "graphs": [
+        "fe7008e05f6b4527"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "rom",
+      "city": "古老斗技场",
+      "alias": "恶狼之穴",
+      "track": "圣彼得狂飙",
+      "english": "SAINT PETER'S KICKOFF",
+      "route_id": "track_484349d20b46db19",
+      "event": 1,
+      "strategy_event": 1,
+      "design": "TrackDef_03",
+      "nitro": "Nitro_03a",
+      "graphs": [
+        "fe7008f31d1c7842"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "rom",
+      "city": "古老斗技场",
+      "alias": "万神殿岔路",
+      "track": "PANTHEON SPLIT",
+      "english": "PANTHEON SPLIT",
+      "route_id": "track_484349d20b095d1c",
+      "event": 244,
+      "strategy_event": 244,
+      "design": "TrackDef_05",
+      "nitro": "Nitro_05a",
+      "graphs": [
+        "fe70090266e5b720"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "rom",
+      "city": "古老斗技场",
+      "alias": "古代城市",
+      "track": "ANCIENT ROME",
+      "english": "ANCIENT ROME",
+      "route_id": "track_484349d2ff26c424",
+      "event": 246,
+      "strategy_event": 246,
+      "design": "TrackDef_06",
+      "nitro": "Nitro_06a",
+      "graphs": [
+        "fe7008e909d7f852"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "sfo",
+      "city": "大桥海湾",
+      "alias": "霓虹街道",
+      "track": "旧金山街道",
+      "english": "STREETS OF SAN FRANCISCO",
+      "route_id": "track_484349d2caedce62",
+      "event": 4,
+      "strategy_event": 4,
+      "design": "TrackDef_04",
+      "nitro": "Nitro_04a",
+      "graphs": [
+        "fe7dda0c17de8946"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "sfo",
+      "city": "大桥海湾",
+      "alias": "尖峰时刻",
+      "track": "RUSH MINUTE",
+      "english": "RUSH MINUTE",
+      "route_id": "track_484349d2c8807f24",
+      "event": 222,
+      "strategy_event": 222,
+      "design": "TrackDef_05",
+      "nitro": "Nitro_05a",
+      "graphs": [
+        "fe7ddaffc9d1ee64"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "sha",
+      "city": "明珠港口",
+      "alias": "缤纷夜景",
+      "track": "漫步南京路",
+      "english": "NANJING STROLL",
+      "route_id": "track_484349d2c978986a",
+      "event": 41,
+      "strategy_event": 41,
+      "design": "TrackDef_03",
+      "nitro": "Nitro_03a",
+      "graphs": [
+        "fe47b02f804f8ed4"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "sha",
+      "city": "明珠港口",
+      "alias": "城市广场",
+      "track": "人民广场冲刺",
+      "english": "PEOPLE'S SQUARE DASH",
+      "route_id": "track_484349d2a9294d7f",
+      "event": 77,
+      "strategy_event": 77,
+      "design": "TrackDef_AB_L_01",
+      "nitro": "Nitro_AB_L_01a",
+      "graphs": [
+        "fe47b05400cf3f36"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "t17",
+      "city": "极昼之地",
+      "alias": "未来之歌",
+      "track": "FUTURE HYMN",
+      "english": "FUTURE HYMN",
+      "route_id": "track_484349d21312be54",
+      "event": 734,
+      "strategy_event": 734,
+      "design": "TrackDef_01",
+      "nitro": "Nitro_01a",
+      "graphs": [
+        "fe718481f03b6d16"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "t17",
+      "city": "极昼之地",
+      "alias": "闪耀冲刺",
+      "track": "SPARKLING RUSH",
+      "english": "SPARKLING RUSH",
+      "route_id": "track_484349d2f2462315",
+      "event": 735,
+      "strategy_event": 791,
+      "design": "TrackDef_02",
+      "nitro": "Nitro_02a",
+      "graphs": [
+        "fe7184bb78d9086f"
+      ],
+      "strategy_route_id": "track_484349d22cdeea70",
+      "strategy_design": "TrackDef_02_MHA",
+      "strategy_nitro": "Nitro_02a",
+      "strategy_graphs": [
+        "fe7184bb78d9086f"
+      ],
+      "proof": "same_graph_and_nitro"
+    },
+    {
+      "code": "t17",
+      "city": "极昼之地",
+      "alias": "翱翔天际",
+      "track": "SOARING HEIGHTS",
+      "english": "SOARING HEIGHTS",
+      "route_id": "track_484349d2cbd0ae7b",
+      "event": 736,
+      "strategy_event": 736,
+      "design": "TrackDef_03",
+      "nitro": "Nitro_03a",
+      "graphs": [
+        "fe7184b4cdc3c915"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "t17",
+      "city": "极昼之地",
+      "alias": "进化之路",
+      "track": "PATHWAY TO PROGRESS",
+      "english": "PATHWAY TO PROGRESS",
+      "route_id": "track_484349d28663169e",
+      "event": 737,
+      "strategy_event": 737,
+      "design": "TrackDef_04",
+      "nitro": "Nitro_04a",
+      "graphs": [
+        "fe71846f985495b9"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "t17",
+      "city": "极昼之地",
+      "alias": "无界狂飙",
+      "track": "BEYOND BOUNDARIES",
+      "english": "BEYOND BOUNDARIES",
+      "route_id": "track_484349d3978281ed",
+      "event": 738,
+      "strategy_event": 738,
+      "design": "TrackDef_05",
+      "nitro": "Nitro_05a",
+      "graphs": [
+        "fe7184850442d9fc"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "t17",
+      "city": "极昼之地",
+      "alias": "惊险隧道",
+      "track": "TUNNEL THRILLS",
+      "english": "TUNNEL THRILLS",
+      "route_id": "track_484349d210a5f152",
+      "event": 739,
+      "strategy_event": 739,
+      "design": "TrackDef_06",
+      "nitro": "Nitro_06a",
+      "graphs": [
+        "fe7184a29caac0dd"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "t17",
+      "city": "极昼之地",
+      "alias": "云霄对决",
+      "track": "SKYBORNE ODYSSEY",
+      "english": "SKYBORNE ODYSSEY",
+      "route_id": "track_484349d2f9680857",
+      "event": 740,
+      "strategy_event": 740,
+      "design": "TrackDef_AB_L_01",
+      "nitro": "Nitro_AB_L_01a",
+      "graphs": [
+        "fe7184b9cea63c0c"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "t17",
+      "city": "极昼之地",
+      "alias": "神速霹雳",
+      "track": "BOLT OF SPEED",
+      "english": "BOLT OF SPEED",
+      "route_id": "track_484349d2d377a37b",
+      "event": 741,
+      "strategy_event": 741,
+      "design": "TrackDef_AB_L_02",
+      "nitro": "Nitro_AB_L_02a",
+      "graphs": [
+        "fe7184bb32ebea5b"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "t18",
+      "city": "狮城",
+      "alias": "竞速之夜",
+      "track": "NIGHTTIME THRILLS",
+      "english": "NIGHTTIME THRILLS",
+      "route_id": "track_484349d2d001d61a",
+      "event": 1775,
+      "strategy_event": 1775,
+      "design": "TrackDef_02",
+      "nitro": "Nitro_02a",
+      "graphs": [
+        "fe701036f2565baf"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "t18",
+      "city": "狮城",
+      "alias": "滨海音乐厅",
+      "track": "CONCERT COASTLINE",
+      "english": "CONCERT COASTLINE",
+      "route_id": "track_484349d265d49546",
+      "event": 1776,
+      "strategy_event": 1776,
+      "design": "TrackDef_03",
+      "nitro": "Nitro_03a",
+      "graphs": [
+        "fe70100132cd4b09"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "t18",
+      "city": "狮城",
+      "alias": "地平线环行",
+      "track": "OCTO HORIZON ROUTE",
+      "english": "OCTO HORIZON ROUTE",
+      "route_id": "track_484349d2b7d760a0",
+      "event": 1777,
+      "strategy_event": 1777,
+      "design": "TrackDef_04",
+      "nitro": "Nitro_04a",
+      "graphs": [
+        "fe7010e216d471f7"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "t18",
+      "city": "狮城",
+      "alias": "飞跃山峰",
+      "track": "HILLTOP HAVOC",
+      "english": "HILLTOP HAVOC",
+      "route_id": "track_484349d2aa35e33d",
+      "event": 1779,
+      "strategy_event": 1779,
+      "design": "TrackDef_06",
+      "nitro": "Nitro_06a",
+      "graphs": [
+        "fe70102f447b10dd"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "t18",
+      "city": "狮城",
+      "alias": "海底世界",
+      "track": "AQUARIUM SPRINT",
+      "english": "AQUARIUM SPRINT",
+      "route_id": "track_484349d2e2b91c66",
+      "event": 1780,
+      "strategy_event": 1780,
+      "design": "TrackDef_AB_L_01",
+      "nitro": "Nitro_AB_L_01a",
+      "graphs": [
+        "fe70103c7e003f40"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "t18",
+      "city": "狮城",
+      "alias": "狂欢热潮",
+      "track": "FESTIVAL RUSH",
+      "english": "FESTIVAL RUSH",
+      "route_id": "track_484349d218a87dc0",
+      "event": 1781,
+      "strategy_event": 1781,
+      "design": "TrackDef_AB_L_02",
+      "nitro": "Nitro_AB_L_02a",
+      "graphs": [
+        "fe70103802ca5d55"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "t19",
+      "city": "凌空之巅",
+      "alias": "高耸赛道",
+      "track": "WINDCUT HEIGHTS",
+      "english": "WINDCUT HEIGHTS",
+      "route_id": "track_484349d29ff444ee",
+      "event": 1846,
+      "strategy_event": 1846,
+      "design": "TrackDef_02",
+      "nitro": "Nitro_02a",
+      "graphs": [
+        "fe7b2c120e7e6a64"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "t19",
+      "city": "凌空之巅",
+      "alias": "云跃之城",
+      "track": "ROOFTOP ROULETTE",
+      "english": "ROOFTOP ROULETTE",
+      "route_id": "track_484349d27666d77e",
+      "event": 1847,
+      "strategy_event": 1847,
+      "design": "TrackDef_03",
+      "nitro": "Nitro_03a",
+      "graphs": [
+        "fe7b2c69cbbd249d"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "t19",
+      "city": "凌空之巅",
+      "alias": "极速眩晕",
+      "track": "VERTIGO",
+      "english": "VERTIGO",
+      "route_id": "track_484349d29841ce77",
+      "event": 1848,
+      "strategy_event": 1848,
+      "design": "TrackDef_04",
+      "nitro": "Nitro_04a",
+      "graphs": [
+        "fe7b2f0fce288b66"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "t19",
+      "city": "凌空之巅",
+      "alias": "边缘疾驰",
+      "track": "EDGE RUNNER",
+      "english": "EDGE RUNNER",
+      "route_id": "track_484349d2ac6cc3f5",
+      "event": 1849,
+      "strategy_event": 1849,
+      "design": "TrackDef_05",
+      "nitro": "Nitro_05a",
+      "graphs": [
+        "fe7b2f334e410e7f"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "t19",
+      "city": "凌空之巅",
+      "alias": "风影瞬移",
+      "track": "WINDSHADOW WARP",
+      "english": "WINDSHADOW WARP",
+      "route_id": "track_484349d2d8160573",
+      "event": 1850,
+      "strategy_event": 1850,
+      "design": "TrackDef_06",
+      "nitro": "Nitro_06a",
+      "graphs": [
+        "fe7b2c1b38072419"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "t19",
+      "city": "凌空之巅",
+      "alias": "环行闪电",
+      "track": "LOOP LIGHTNING",
+      "english": "LOOP LIGHTNING",
+      "route_id": "track_484349d233dad7c0",
+      "event": 1851,
+      "strategy_event": 1851,
+      "design": "TrackDef_AB_L_01",
+      "nitro": "Nitro_AB_L_01a",
+      "graphs": [
+        "fe7b2c1785e32354"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "t19",
+      "city": "凌空之巅",
+      "alias": "城区竞速",
+      "track": "URBAN CURVES",
+      "english": "URBAN CURVES",
+      "route_id": "track_484349d2047de899",
+      "event": 1852,
+      "strategy_event": 1852,
+      "design": "TrackDef_AB_L_02",
+      "nitro": "Nitro_AB_L_02a",
+      "graphs": [
+        "fe7b2c13aaab7558"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "t20",
+      "city": "海港博物馆",
+      "alias": "工业区冲刺",
+      "track": "INDUSTRIAL SURGE",
+      "english": "INDUSTRIAL SURGE",
+      "route_id": "track_484349d2a650a684",
+      "event": 1947,
+      "strategy_event": 1947,
+      "design": "TrackDef_05",
+      "nitro": "Nitro_05a",
+      "graphs": [
+        "fe70c04f81cf5590"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "t20",
+      "city": "海港博物馆",
+      "alias": "码头漂移",
+      "track": "DOCKSIDE DRIFT",
+      "english": "DOCKSIDE DRIFT",
+      "route_id": "track_484349d20ef4f661",
+      "event": 1948,
+      "strategy_event": 1948,
+      "design": "TrackDef_06",
+      "nitro": "Nitro_06a",
+      "graphs": [
+        "fe70c0687d0d4e24"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "t20",
+      "city": "海港博物馆",
+      "alias": "传送地带",
+      "track": "THE PORTAL RUN",
+      "english": "THE PORTAL RUN",
+      "route_id": "track_484349d242badd6e",
+      "event": 1949,
+      "strategy_event": 1949,
+      "design": "TrackDef_AB_L_01",
+      "nitro": "Nitro_AB_L_01a",
+      "graphs": [
+        "fe70c09ac80af9b8"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "t20",
+      "city": "海港博物馆",
+      "alias": "钢铁沙漠",
+      "track": "SANDS & STEEL",
+      "english": "SANDS & STEEL",
+      "route_id": "track_484349d2515f2a18",
+      "event": 1950,
+      "strategy_event": 1950,
+      "design": "TrackDef_AB_L_02",
+      "nitro": "Nitro_AB_L_02a",
+      "graphs": [
+        "fe70c060ab1463ed"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "t21",
+      "city": "季风秘境",
+      "alias": "幽林飞瀑",
+      "track": "WHISPERING FALLS RUN",
+      "english": "WHISPERING FALLS RUN",
+      "route_id": "track_484349d2450e4dc6",
+      "event": 2043,
+      "strategy_event": 2043,
+      "design": "TrackDef_01",
+      "nitro": "Nitro_01a",
+      "graphs": [
+        "fe47a5a163acfccb"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "t21",
+      "city": "季风秘境",
+      "alias": "香辛环道",
+      "track": "SPICE CIRCUIT",
+      "english": "SPICE CIRCUIT",
+      "route_id": "track_484349d2f08e4c1a",
+      "event": 2044,
+      "strategy_event": 2044,
+      "design": "TrackDef_02",
+      "nitro": "Nitro_02a",
+      "graphs": [
+        "fe47a23b1da9f2b8"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "t21",
+      "city": "季风秘境",
+      "alias": "茶乡竞速",
+      "track": "TEA RUSH",
+      "english": "TEA RUSH",
+      "route_id": "track_484349d219bd868d",
+      "event": 2045,
+      "strategy_event": 2045,
+      "design": "TrackDef_03",
+      "nitro": "Nitro_03a",
+      "graphs": [
+        "fe47a22ffc295c49"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "t21",
+      "city": "季风秘境",
+      "alias": "乡野狂欢",
+      "track": "VILLAGE FESTIVITY RACE",
+      "english": "VILLAGE FESTIVITY RACE",
+      "route_id": "track_484349d2858cdadd",
+      "event": 2046,
+      "strategy_event": 2046,
+      "design": "TrackDef_04",
+      "nitro": "Nitro_04a",
+      "graphs": [
+        "fe47a542fdde3362"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "t21",
+      "city": "季风秘境",
+      "alias": "林间虎道",
+      "track": "TIGRA TRAIL",
+      "english": "TIGRA TRAIL",
+      "route_id": "track_484349d220bf313e",
+      "event": 2048,
+      "strategy_event": 2048,
+      "design": "TrackDef_06",
+      "nitro": "Nitro_06a",
+      "graphs": [
+        "fe47a23c66b76c35"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "t21",
+      "city": "季风秘境",
+      "alias": "暗塔幽谷",
+      "track": "GLOOMSPIRE HOLLOW",
+      "english": "GLOOMSPIRE HOLLOW",
+      "route_id": "track_484349d2aecae35c",
+      "event": 2049,
+      "strategy_event": 2049,
+      "design": "TrackDef_AB_L01",
+      "nitro": "Nitro_AB_L01a",
+      "graphs": [
+        "fe47a23a2f2ac2e5"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "t21",
+      "city": "季风秘境",
+      "alias": "缤纷狂飙",
+      "track": "HOLI HAVOC",
+      "english": "HOLI HAVOC",
+      "route_id": "track_484349d22bf3d876",
+      "event": 2050,
+      "strategy_event": 2050,
+      "design": "TrackDef_AB_L02",
+      "nitro": "Nitro_AB_L02a",
+      "graphs": [
+        "fe47a20b0154e497"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "t21",
+      "city": "季风秘境",
+      "alias": "炫速时刻",
+      "track": "FAST AND COLORFUL",
+      "english": "FAST AND COLORFUL",
+      "route_id": "track_484349d221b1454e",
+      "event": 2052,
+      "strategy_event": 2052,
+      "design": "TrackDef_AB_M02",
+      "nitro": "Nitro_AB_M02a",
+      "graphs": [
+        "fe47a226bbc81d65"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "t22",
+      "city": "富士山",
+      "alias": "环谷赛道",
+      "track": "VALLEY RING",
+      "english": "VALLEY RING",
+      "route_id": "track_484349d25d35931c",
+      "event": 2196,
+      "strategy_event": 2196,
+      "design": "TrackDef_01",
+      "nitro": "Nitro_01a",
+      "graphs": [
+        "fe7feb5eaa2ef322"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "t22",
+      "city": "富士山",
+      "alias": "城市远景",
+      "track": "SHIZUOKA BACKGROUND",
+      "english": "SHIZUOKA BACKGROUND",
+      "route_id": "track_484349d29832c312",
+      "event": 2197,
+      "strategy_event": 2197,
+      "design": "TrackDef_02",
+      "nitro": "Nitro_02a",
+      "graphs": [
+        "fe7fe889dd14a3c7"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "t22",
+      "city": "富士山",
+      "alias": "田园疾驰",
+      "track": "FUJI FARM ROUTE",
+      "english": "FUJI FARM ROUTE",
+      "route_id": "track_484349d3947b943e",
+      "event": 2198,
+      "strategy_event": 2198,
+      "design": "TrackDef_03",
+      "nitro": "Nitro_03a",
+      "graphs": [
+        "fe7fe8b55b529521"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "t22",
+      "city": "富士山",
+      "alias": "滨海狂飙",
+      "track": "OCEAN VILLAGE RUSH",
+      "english": "OCEAN VILLAGE RUSH",
+      "route_id": "track_484349d2b16f184a",
+      "event": 2200,
+      "strategy_event": 2200,
+      "design": "TrackDef_05",
+      "nitro": "Nitro_05a",
+      "graphs": [
+        "fe7feb53f1d0a6fb"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "t22",
+      "city": "富士山",
+      "alias": "驶入山谷",
+      "track": "INTO THE VALLEY",
+      "english": "INTO THE VALLEY",
+      "route_id": "track_484349d2a4937ee3",
+      "event": 2203,
+      "strategy_event": 2203,
+      "design": "TrackDef_AB_L_02",
+      "nitro": "Nitro_AB_L_02a",
+      "graphs": [
+        "fe7fe88bfed9bd0d"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "t22",
+      "city": "富士山",
+      "alias": "村落冲刺",
+      "track": "VILLAGE RUSH",
+      "english": "VILLAGE RUSH",
+      "route_id": "track_484349d2a00575ec",
+      "event": 2204,
+      "strategy_event": 2204,
+      "design": "TrackDef_AB_M_01",
+      "nitro": "Nitro_AB_M_01a",
+      "graphs": [
+        "fe7fe8b519123427"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "t22",
+      "city": "富士山",
+      "alias": "滨海高速",
+      "track": "SEASIDE EXPRESS",
+      "english": "SEASIDE EXPRESS",
+      "route_id": "track_484349d2e84b3704",
+      "event": 2205,
+      "strategy_event": 2205,
+      "design": "TrackDef_AB_M_02",
+      "nitro": "Nitro_AB_M_02a",
+      "graphs": [
+        "fe7feb4d40bb533e"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "t22",
+      "city": "富士山",
+      "alias": "高速列车",
+      "track": "BULLET TRAIN SPRINT",
+      "english": "BULLET TRAIN SPRINT",
+      "route_id": "track_484349d216666b41",
+      "event": 2206,
+      "strategy_event": 2206,
+      "design": "TrackDef_AB_S_01",
+      "nitro": "Nitro_AB_S_01a",
+      "graphs": [
+        "fe7feb571d011306"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "t22",
+      "city": "富士山",
+      "alias": "乡野穿梭",
+      "track": "COUNTRYSIDE SPRINT",
+      "english": "COUNTRYSIDE SPRINT",
+      "route_id": "track_484349d22141ce72",
+      "event": 2207,
+      "strategy_event": 2207,
+      "design": "TrackDef_AB_S_02",
+      "nitro": "Nitro_AB_S_02a",
+      "graphs": [
+        "fe7fe8fa0ee72928"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "tny",
+      "city": "旷野飙车",
+      "alias": "山巅小镇",
+      "track": "HILLTOP VILLAGE",
+      "english": "HILLTOP VILLAGE",
+      "route_id": "track_484349d2d390afa9",
+      "event": 652,
+      "strategy_event": 780,
+      "design": "TrackDef_01",
+      "nitro": "Nitro_01a",
+      "graphs": [
+        "fe4679de2ddcd76d"
+      ],
+      "strategy_route_id": "track_484349d236271610",
+      "strategy_design": "TrackDef_01_MHA",
+      "strategy_nitro": "Nitro_01a",
+      "strategy_graphs": [
+        "fe4679de2ddcd76d"
+      ],
+      "proof": "same_graph_and_nitro"
+    },
+    {
+      "code": "tny",
+      "city": "旷野飙车",
+      "alias": "密林高地",
+      "track": "FOREST HEIGHTS",
+      "english": "FOREST HEIGHTS",
+      "route_id": "track_484349d26ca32bbf",
+      "event": 654,
+      "strategy_event": 654,
+      "design": "TrackDef_03",
+      "nitro": "Nitro_03a",
+      "graphs": [
+        "fe4679a911329632"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "tny",
+      "city": "旷野飙车",
+      "alias": "永恒之径",
+      "track": "TIMELESS PATHWAY",
+      "english": "TIMELESS PATHWAY",
+      "route_id": "track_484349d233dd9e3d",
+      "event": 655,
+      "strategy_event": 655,
+      "design": "TrackDef_04",
+      "nitro": "Nitro_04a",
+      "graphs": [
+        "fe46796f61b43fc8"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "tny",
+      "city": "旷野飙车",
+      "alias": "飞跃山丘",
+      "track": "OVER THE HILLS",
+      "english": "OVER THE HILLS",
+      "route_id": "track_484349d25e1bdf58",
+      "event": 656,
+      "strategy_event": 656,
+      "design": "TrackDef_05",
+      "nitro": "Nitro_05a",
+      "graphs": [
+        "fe4679b963c5d328"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "tny",
+      "city": "旷野飙车",
+      "alias": "旷野环线",
+      "track": "FULL CIRCUIT ODYSSEY",
+      "english": "FULL CIRCUIT ODYSSEY",
+      "route_id": "track_484349d221a2df8f",
+      "event": 658,
+      "strategy_event": 658,
+      "design": "TrackDef_AB_L_01",
+      "nitro": "Nitro_AB_L_01a",
+      "graphs": [
+        "fe4679b6498b62fb"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "tny",
+      "city": "旷野飙车",
+      "alias": "山麓地带",
+      "track": "FULL JOURNEY",
+      "english": "FULL JOURNEY",
+      "route_id": "track_484349d236c4ddd5",
+      "event": 659,
+      "strategy_event": 659,
+      "design": "TrackDef_AB_L_02",
+      "nitro": "Nitro_AB_L_02a",
+      "graphs": [
+        "fe4679b25b7ceebe"
+      ],
+      "proof": "same_event"
+    },
+    {
+      "code": "tro",
+      "city": "热带天堂",
+      "alias": "度假村环道",
+      "track": "RESORT LOOP",
+      "english": "RESORT LOOP",
+      "route_id": "track_484349d21cd6237a",
+      "event": 2191,
+      "strategy_event": 2185,
+      "design": "TrackDef_05",
+      "nitro": "Nitro_05a",
+      "graphs": [
+        "fe4782df8fee9987"
+      ],
+      "strategy_route_id": "track_484349d21cd6237a",
+      "strategy_design": "TrackDef_05",
+      "strategy_nitro": "Nitro_05a",
+      "strategy_graphs": [
+        "fe4782df8fee9987"
+      ],
+      "proof": "same_graph_and_nitro"
+    },
+    {
+      "code": "tro",
+      "city": "热带天堂",
+      "alias": "棕榈湾",
+      "track": "PALM BAY",
+      "english": "PALM BAY",
+      "route_id": "track_484349d26525255f",
+      "event": 2190,
+      "strategy_event": 2190,
+      "design": "TrackDef_06",
+      "nitro": "Nitro_06a",
+      "graphs": [
+        "fe47823ee7e24fb7"
+      ],
+      "proof": "same_event"
+    }
+  ],
+  "held": [
+    {
+      "code": "bna",
+      "city": "雄鹰之城",
+      "alias": "足球与政治",
+      "track": "FOOTBALL & POLITICS",
+      "english": "FOOTBALL & POLITICS",
+      "route_id": "track_484349d281673cdf",
+      "event": 437,
+      "strategy_event": 2174,
+      "design": "TrackDef_01",
+      "nitro": "Nitro_01a",
+      "graphs": [
+        "fe4660a6c51f528e"
+      ],
+      "strategy_route_id": "track_484349d235f26b4f",
+      "strategy_design": "TrackDef_01_Collectables",
+      "strategy_nitro": "Nitro_No_Nitro",
+      "strategy_graphs": [
+        "fe4660a0fefe962d"
+      ]
+    },
+    {
+      "code": "cir",
+      "city": "狂野赛车场",
+      "alias": "直道和弯道",
+      "track": "STRAIGHTS & HAIRPINS",
+      "english": "STRAIGHTS & HAIRPINS",
+      "route_id": "track_484349d224f6f3c7",
+      "event": 422,
+      "strategy_event": 2167,
+      "design": "TrackDef_03",
+      "nitro": "Nitro_03a",
+      "graphs": [
+        "fe71a20c462a73cf"
+      ],
+      "strategy_route_id": "track_484349d20632ea81",
+      "strategy_design": "TrackDef_03_Collectables",
+      "strategy_nitro": "Nitro_No_Nitro",
+      "strategy_graphs": [
+        "fe71a278dd3a8ef7"
+      ]
+    },
+    {
+      "code": "osk",
+      "city": "樱花港",
+      "alias": "护城河决战",
+      "track": "MOAT FINALE",
+      "english": "MOAT FINALE",
+      "route_id": "track_484349d2c8ff21c2",
+      "event": 289,
+      "strategy_event": 2028,
+      "design": "TrackDef_03",
+      "nitro": "Nitro_03a",
+      "graphs": [
+        "fe7042f036eea75d"
+      ],
+      "strategy_route_id": "track_484349d2108b8d78",
+      "strategy_design": "TrackDef_03_Hololive",
+      "strategy_nitro": "Nitro_No_Nitro",
+      "strategy_graphs": [
+        "fe7042e53f3d993d"
+      ]
+    },
+    {
+      "code": "osk",
+      "city": "樱花港",
+      "alias": "崭露头角",
+      "track": "BUDDING START",
+      "english": "BUDDING START",
+      "route_id": "track_484349d275b416c8",
+      "event": 290,
+      "strategy_event": 2116,
+      "design": "TrackDef_04",
+      "nitro": "Nitro_04a",
+      "graphs": [
+        "fe70421dd908533f"
+      ],
+      "strategy_route_id": "track_484349d2688cf267",
+      "strategy_design": "TrackDef_04_JDM",
+      "strategy_nitro": "Nitro_04a",
+      "strategy_graphs": [
+        "fe70421d88def061"
+      ]
+    },
+    {
+      "code": "osk",
+      "city": "樱花港",
+      "alias": "大型丘陵",
+      "track": "LARGE HILL",
+      "english": "LARGE HILL",
+      "route_id": "track_484349d2bb65e0c4",
+      "event": 293,
+      "strategy_event": 2249,
+      "design": "TrackDef_AB_L_01",
+      "nitro": "Nitro_AB_L_01a",
+      "graphs": [
+        "fe7042f44150878c"
+      ],
+      "strategy_route_id": "track_484349d25b9fbc9a",
+      "strategy_design": "TrackDef_AB_L_01_JDM",
+      "strategy_nitro": "Nitro_AB_L_01a",
+      "strategy_graphs": [
+        "fe7042f5ed2b3dfb"
+      ]
+    },
+    {
+      "code": "par",
+      "city": "花都疾驰",
+      "alias": "都市艺术",
+      "track": "SACRED HEART",
+      "english": "SACRED HEART",
+      "route_id": "track_484349d2cf2bc37f",
+      "event": 599,
+      "strategy_event": 2034,
+      "design": "TrackDef_03",
+      "nitro": "Nitro_03a",
+      "graphs": [
+        "fe7b2be612d85f63"
+      ],
+      "strategy_route_id": "track_484349d24b73ee8a",
+      "strategy_design": "TrackDef_03_Hololive",
+      "strategy_nitro": "Nitro_No_Nitro",
+      "strategy_graphs": [
+        "fe7b2bcbee24cbdf"
+      ]
+    },
+    {
+      "code": "sha",
+      "city": "明珠港口",
+      "alias": "沿海巡游",
+      "track": "浦东崛起",
+      "english": "PUDONG RISE",
+      "route_id": "track_484349d2d619feae",
+      "event": 416,
+      "strategy_event": 371,
+      "design": "TrackDef_01",
+      "nitro": "Nitro_01a_poison",
+      "graphs": [
+        "fe47b07cbdb28f75"
+      ],
+      "strategy_route_id": "track_484349d2671e5caa",
+      "strategy_design": "TrackDef_01_MP_Challenges",
+      "strategy_nitro": "Nitro_01a",
+      "strategy_graphs": [
+        "fe47b06251bdae0a"
+      ]
+    },
+    {
+      "code": "sha",
+      "city": "明珠港口",
+      "alias": "摩天楼之都",
+      "track": "申城",
+      "english": "SHEN CITY",
+      "route_id": "track_484349d2fb723ef4",
+      "event": 27,
+      "strategy_event": 2033,
+      "design": "TrackDef_02",
+      "nitro": "Nitro_02a",
+      "graphs": [
+        "fe47b05649ea1371"
+      ],
+      "strategy_route_id": "track_484349d26e06f47d",
+      "strategy_design": "TrackDef_02_Hololive",
+      "strategy_nitro": "Nitro_No_Nitro",
+      "strategy_graphs": [
+        "fe47b071ae011146"
+      ]
+    },
+    {
+      "code": "t18",
+      "city": "狮城",
+      "alias": "音速狂飙",
+      "track": "WAVE RIDER",
+      "english": "WAVE RIDER",
+      "route_id": "track_484349d213861ae3",
+      "event": 1774,
+      "strategy_event": 2183,
+      "design": "TrackDef_01",
+      "nitro": "Nitro_01a",
+      "graphs": [
+        "fe70109536b3ea1a"
+      ],
+      "strategy_route_id": "track_484349d211907ebb",
+      "strategy_design": "TrackDef_01_Collectables",
+      "strategy_nitro": "Nitro_No_Nitro",
+      "strategy_graphs": [
+        "fe701008b7d6e645"
+      ]
+    },
+    {
+      "code": "t19",
+      "city": "凌空之巅",
+      "alias": "冲出云霄",
+      "track": "SKYWARD BREAKER",
+      "english": "SKYWARD BREAKER",
+      "route_id": "track_484349d235d19e49",
+      "event": 1845,
+      "strategy_event": 2038,
+      "design": "TrackDef_01",
+      "nitro": "Nitro_01a",
+      "graphs": [
+        "fe7b2f2e8c1bc79f"
+      ],
+      "strategy_route_id": "track_484349d226af3987",
+      "strategy_design": "TrackDef_01_Hololive",
+      "strategy_nitro": "Nitro_No_Nitro",
+      "strategy_graphs": [
+        "fe7b2c7e05ed86ff"
+      ]
+    },
+    {
+      "code": "t20",
+      "city": "海港博物馆",
+      "alias": "博物馆竞速",
+      "track": "CARRIER BREAK",
+      "english": "CARRIER BREAK",
+      "route_id": "track_484349d2ecd047c1",
+      "event": 1944,
+      "strategy_event": 2030,
+      "design": "TrackDef_02",
+      "nitro": "Nitro_02a",
+      "graphs": [
+        "fe70c064ae295a7b"
+      ],
+      "strategy_route_id": "track_484349d22d6be4e5",
+      "strategy_design": "TrackDef_02_Hololive",
+      "strategy_nitro": "Nitro_No_Nitro",
+      "strategy_graphs": [
+        "fe70c04c4441ae85"
+      ]
+    },
+    {
+      "code": "t20",
+      "city": "海港博物馆",
+      "alias": "跃点狂飙",
+      "track": "JUMP POINT DELTA",
+      "english": "JUMP POINT DELTA",
+      "route_id": "track_484349d2ecc45c68",
+      "event": 1945,
+      "strategy_event": 2180,
+      "design": "TrackDef_03",
+      "nitro": "Nitro_03a",
+      "graphs": [
+        "fe70c05aa3457db1"
+      ],
+      "strategy_route_id": "track_484349d27da40d2c",
+      "strategy_design": "TrackDef_03_Collectables",
+      "strategy_nitro": "Nitro_No_Nitro",
+      "strategy_graphs": [
+        "fe70c07459616e69"
+      ]
+    },
+    {
+      "code": "tny",
+      "city": "旷野飙车",
+      "alias": "古堡奇航",
+      "track": "CASTLE CREST",
+      "english": "CASTLE CREST",
+      "route_id": "track_484349d240a77af8",
+      "event": 657,
+      "strategy_event": 1924,
+      "design": "TrackDef_06",
+      "nitro": "Nitro_06a",
+      "graphs": [
+        "fe46799aa7fddc1a"
+      ],
+      "strategy_route_id": "track_484349d234598707",
+      "strategy_design": "TrackDef_06_Collectables",
+      "strategy_nitro": "Nitro_No_Nitro",
+      "strategy_graphs": [
+        "fe46796d9268c0fc"
+      ]
+    }
+  ]
+}
