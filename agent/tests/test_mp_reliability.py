@@ -802,6 +802,32 @@ class Reliability(IsolatedMPTest):
                     self.assertEqual(tap.call_count, int(mode == "failed_click"))
                     self.assertEqual(out["status"], "stopped" if mode == "stop" else "ordered_viewport_changed")
 
+    def test_rejected_ordered_detail_discards_coordinates(self):
+        state = {"detail": False, "sweep": 0}
+        def click(_, x, y):
+            state["detail"] = y == 250
+        def anchor(*args, **kwargs):
+            state["sweep"] += 1
+            return {"via_next_tab": True}
+        def viewport(*args, **kwargs):
+            return {"cards": [mp.MPCardVisual(0, (x,195,450,227), True, "HAS_OIL", 1000, True,
+                        False, 5, 5, 3229, (x,250), priority_index=i)
+                      for i,x in enumerate((210, 360 if state["sweep"] == 1 else 510))], "dividers": []}
+        ctrl = _FakeController(on_action=click)
+        ctx = _FakeContext(ctrl)
+        def stars(*_):
+            return dict(lit=5, total=5, reason="below_star_floor" if state["sweep"] == 1 else None)
+        with patch.object(mp, "scan_mp_viewport", side_effect=viewport), \
+             patch.object(mp, "anchor_league_right_end", side_effect=anchor), \
+             patch.object(mp, "detail_star_check", side_effect=stars):
+            out = mp.select_mp_car_smart(ctx, League.BRONZE, max_pages_per_league=1,
+                selection_strategy={"cross_page_priority": True, "leagues": {"青铜": ["first", "second"]}},
+                capture_fn=lambda _: DETAIL if state["detail"] else LIST,
+                ocr_fn=lambda *_: words("开始"), sleep=lambda _: None)
+        self.assertEqual(out["status"], "selected_ready")
+        self.assertEqual(out["ordered_search"][0]["rejected_index"], 0)
+        self.assertEqual([x for _,x,y in ctrl.actions if y == 250], [210,510])
+
     def test_ordered_anchor_requires_seen_neighbor_before_back_swipe(self):
         for arrives in (True, False):
             ctx = _FakeContext(_FakeController())

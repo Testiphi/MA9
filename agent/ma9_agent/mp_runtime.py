@@ -1623,7 +1623,8 @@ def select_mp_car_smart(
             star_up_skips += 1
         # Return to car list and poll until car-list league bar is settled (avoid swallowed taps)
         if is_blueprint_modal_open(det_frame, bgr=True):
-            _tap(context, *MP_BLUEPRINT_CLOSE_TAP_720P)
+            if not _tap(context, *MP_BLUEPRINT_CLOSE_TAP_720P):
+                return "stopped" if _is_stopping(context) else "viewport_shifted"
             for _ in range(6):
                 if _is_stopping(context):
                     return "stopped"
@@ -1632,7 +1633,8 @@ def select_mp_car_smart(
                     sleep(0.20)
                     break
         elif selected_league(det_frame) is None:
-            _tap(context, *MP_DETAIL_BACK_TAP_720P)
+            if not _tap(context, *MP_DETAIL_BACK_TAP_720P):
+                return "stopped" if _is_stopping(context) else "viewport_shifted"
             for _ in range(6):
                 if _is_stopping(context):
                     return "stopped"
@@ -1697,6 +1699,7 @@ def select_mp_car_smart(
                 return "stopped" if _is_stopping(context) else "ordered_anchor_unconfirmed"
             tracker = PageTracker(repeat_limit=2)
             seen = set()
+            restart_after_detail = False
             for page in range(max_pages_per_league):
                 if _is_stopping(context):
                     return "stopped"
@@ -1754,10 +1757,6 @@ def select_mp_car_smart(
                             return "ordered_viewport_changed"
                         result = _try_card(matches[0], target.label, page,
                                            expected_league=target, repeated_frame=updated)
-                        if result is None:
-                            # Returning from a rejected detail invalidates the
-                            # original candidates and their coordinates.
-                            return "ordered_viewport_changed"
                     if result == "ordered_resample":
                         return "ordered_viewport_changed"
                     if result == "viewport_shifted":
@@ -1766,6 +1765,17 @@ def select_mp_car_smart(
                         return result
                     rejected.add(idx)
                     best = None
+                    # A detail rejection can recenter the list. Drop every
+                    # coordinate, keep only rejected indices and re-anchor.
+                    if _is_stopping(context):
+                        return "stopped"
+                    if selected_league(capture_fn(context)) != target:
+                        return "ordered_viewport_changed"
+                    restart_after_detail = True
+                    search_log[-1]["rejected_index"] = idx
+                    break
+                if restart_after_detail:
+                    break
                 if tracker.observe((), frame=fresh, bgr=True) in (
                         SelectionStatus.PAGE_STALLED, SelectionStatus.PAGE_REVISITED):
                     break
@@ -1776,6 +1786,10 @@ def select_mp_car_smart(
                     if not no_inertia_swipe(context, 240, MP_SAFE_SWIPE_Y_720P, 1020,
                                             MP_SAFE_SWIPE_Y_720P, sleep=sleep):
                         return "stopped" if _is_stopping(context) else "ordered_swipe_failed"
+            if restart_after_detail:
+                if len(rejected) == len(priorities):
+                    return None
+                continue
             remaining = seen - rejected
             if best is not None and best not in remaining:
                 return "ordered_relocation_failed"
