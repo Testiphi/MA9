@@ -30,6 +30,19 @@ from urllib.parse import urlsplit
 from .currency_guard import has_blue_token_pixels
 
 
+def save_guard_frame(session: Path, attempt: int, reason: str, frame) -> str:
+    """Persist the decision image locally. Only its relative path goes in the round log."""
+    import cv2
+    ok, png = cv2.imencode(".png", frame)
+    if not ok:
+        raise ValueError("PNG encoding failed")
+    path = session / "guards" / f"{attempt:03d}-{reason}-{uuid.uuid4().hex}.png"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("xb") as stream:
+        stream.write(png.tobytes())
+    return path.relative_to(session).as_posix()
+
+
 def atomic_json(path: Path, data: dict) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")

@@ -46,7 +46,7 @@ from .mp_stats import (
     append_race_tape,
     parse_settlement_rewards,
     parse_top_bar_currencies,
-    enqueue_upload, atomic_json, append_event, build_race_tape_upload_payload,
+    enqueue_upload, atomic_json, append_event, build_race_tape_upload_payload, save_guard_frame,
 )
 from .race_strategy_schema import RaceStrategyCatalog
 from .selection_runtime import frame_of, ocr_roi
@@ -2901,12 +2901,14 @@ def run_mp_repeatable_loop(
             raise _MPStop
 
     last_read = None
+    decision_frame = None
     def checked_capture(ctx):
-        nonlocal last_read
+        nonlocal last_read, decision_frame
         last_read = None
         check()
         frame = capture(ctx)
         check()
+        decision_frame = frame
         return frame
 
     def checked_ocr(ctx, frame, roi):
@@ -3493,8 +3495,9 @@ def run_mp_repeatable_loop(
     previous_center = None
 
     def interrupt_screen(frame, stage):
-        nonlocal errors
+        nonlocal errors, decision_frame
         check()
+        decision_frame = frame
         words = checked_ocr(context, frame, full)
         det = _interruption(frame, words)
         if not det:
@@ -3504,7 +3507,6 @@ def run_mp_repeatable_loop(
             if stage == "matching" and _loading_grid_colour_only(frame, words, det):
                 event("loading_grid_wait", blue_pixels=det.currency_verdict.evidence["right_blue_token_px"])
                 return None
-            event("purchase_guard", stage=stage, reason=det.reason)
             # A normal matchmaking Cancel caption alone does not invite any
             # input. Leave ordinary result screens to the settlement guards.
             text = "".join(det.observed_text).upper()
@@ -3512,6 +3514,8 @@ def run_mp_repeatable_loop(
                     and ("取消" in text or "CANCEL" in text)
                     and not re.search(r"购买|消耗|点券|充值|支付|蓝币|花费|补油|礼包|加油|￥|¥|\$|BUY|PAY|PURCHASE|SPEND|REFILL|VOUCHER", text)):
                 return None
+            row["purchase_guard"] = dict(stage=stage, reason=det.reason)
+            event("purchase_guard", **row["purchase_guard"])
         elif kind not in (CommonPopupKind.CONCURRENT_LOGIN, CommonPopupKind.CONNECTION_ERROR,
                           CommonPopupKind.SERVER_ERROR, CommonPopupKind.DISCONNECTED_RESULT,
                           CommonPopupKind.REFILL_MODAL, CommonPopupKind.IN_RACE_PAUSE_MENU):
@@ -3923,6 +3927,7 @@ def run_mp_repeatable_loop(
                    result_confirmed=False, result_evidence=[], settled=False, returned=False,
                    settlement_rewards={}, strategy_matched=False, race_summary=None)
         rounds.append(row)
+        decision_frame = None
         retry = False
         try:
             if not checkpoint("preparing"):
@@ -3975,6 +3980,15 @@ def run_mp_repeatable_loop(
             row["error_frames"] = [f"{Path(f.filename).name}:{f.lineno}:{f.name}"
                                    for f in traceback.extract_tb(exc.__traceback__)[-6:]]
             event("exception", error=type(exc).__name__, frames=row["error_frames"])
+        # Keep the evidence from this attempt, never request a post-stop screenshot.
+        if (not _is_stopping(context) and decision_frame is not None
+                and ("purchase_guard" in row or status in {
+                    "stopped_popup_guard", "unsafe_detail", "vehicle_changed",
+                    "vehicle_unverified", "rating_changed", "fuel_changed", "account_conflict",
+                })):
+            reason = "purchase_guard" if "purchase_guard" in row else status
+            row["guard_frame"] = persist("guard_frame", save_guard_frame, session,
+                                         row["round"], reason, decision_frame)
         marks["returned"] = time.monotonic()
         row["elapsed_s"] = round(marks["returned"] - t0, 3)
         if row["status"] == "completed":

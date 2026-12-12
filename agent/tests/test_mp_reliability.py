@@ -6,6 +6,7 @@ import threading
 import time
 from unittest.mock import patch
 
+import cv2
 import numpy as np
 
 from test_mp_runtime import (IsolatedMPTest, ROOT, _FakeContext, _FakeController, _make_detail_frame,
@@ -142,6 +143,33 @@ class Reliability(IsolatedMPTest):
         out = self.simulate(["ok"], loading="网络连接失败", max_consecutive_errors=0)
         self.assertEqual(out["status"], "network_retry_exhausted")
         self.assertNotIn(("click",640,500), self.ctrl.actions)
+
+    def assert_guard_png(self, out, reason, expected):
+        session = self.outputs["stats_path"].parent / "sessions" / out["stats"]["session_id"]
+        row = json.loads((session / "rounds.jsonl").read_bytes().splitlines()[-1])
+        path = session / row["guard_frame"]
+        self.assertEqual(path.parent, session / "guards")
+        self.assertIn(reason, path.name)
+        np.testing.assert_array_equal(cv2.imdecode(np.frombuffer(path.read_bytes(), np.uint8), 1), expected)
+
+    def test_guard_png_is_original_and_disk_failure_keeps_stop(self):
+        out = self.simulate(["ok"], loading="购买 点券 网络连接失败")
+        self.assert_guard_png(out, "purchase_guard", BLANK)
+        out = self.simulate(["ok"], reward_exit="offer")
+        self.assertEqual(out["status"], "stopped_popup_guard")
+        self.assertIn("stopped_popup_guard", out["rounds"][-1]["guard_frame"])
+        verify = mp._verify_detail
+        def unsafe(*args):
+            _, evidence = verify(*args)
+            evidence["blocked_reason"] = "locked"
+            return "unsafe_detail", evidence
+        with patch.object(mp, "_verify_detail", side_effect=unsafe):
+            self.assert_guard_png(self.simulate(["ok"]), "unsafe_detail", DETAIL)
+            with patch.object(mp, "save_guard_frame", side_effect=OSError):
+                stopped = self.simulate(["ok"])
+                self.assertEqual(stopped["status"], "unsafe_detail")
+                self.assertEqual(stopped["stats"]["start_operations"], 0)
+                self.assertIsNone(stopped["rounds"][0]["guard_frame"])
 
     def test_pause_requires_two_matching_buttons_and_fresh_frame(self):
         from test_common_popups import _frame_in_race_pause_menu
@@ -936,6 +964,8 @@ class Reliability(IsolatedMPTest):
             self.assertTrue(out["rounds"][0]["reselect_unreadable_card"])
             self.assertFalse(out["rounds"][0]["start_attempted"])
             self.assertEqual(out["status"], "vehicle_changed" if persistent else "completed")
+            if persistent:
+                self.assert_guard_png(out, "vehicle_changed", DETAIL)
             self.assertEqual(out["stats"]["start_operations"], int(not persistent))
 
     def test_499p_repeated_detail_zero_requires_exact_unique_card_and_rank(self):
