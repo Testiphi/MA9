@@ -1473,7 +1473,7 @@ def select_mp_car_smart(
             if expected_league is not None and selected_league(fresh) != expected_league:
                 return "viewport_shifted"
             if expected_sig is not None and pixel_fingerprint_2x3(fresh, bgr=True) != expected_sig:
-                return "viewport_shifted"
+                return "ordered_resample" if ordered else "viewport_shifted"
         if not _tap(context, *card.safe_target):
             return "stopped" if _is_stopping(context) else "viewport_shifted"
         det_frame = frame
@@ -1679,6 +1679,41 @@ def select_mp_car_smart(
                     if idx != first and (best is None or idx > best):
                         break
                     result = _try_card(car, target.label, page, expected_league=target, expected_sig=sig)
+                    # A six-pixel fingerprint may change during card animation.
+                    # Re-read the same candidate before any input. A submitted
+                    # click, failed click or league change must never retry.
+                    for retry in range(2):
+                        if result != "ordered_resample":
+                            break
+                        search_log[-1]["resamples"] = retry + 1
+                        sleep(.22)
+                        if _is_stopping(context):
+                            return "stopped"
+                        updated = capture_fn(context)
+                        if selected_league(updated) != target:
+                            return "ordered_viewport_changed"
+                        new_sig = pixel_fingerprint_2x3(updated, bgr=True)
+                        new_words = ocr_fn(context, updated, (0, 190, 1280, 480))
+                        if _is_stopping(context):
+                            return "stopped"
+                        new_view = scan_mp_viewport(updated, ocr_words=new_words, league_priorities=priorities,
+                                                    name_aliases=name_aliases, bgr=True)
+                        visible = new_view["cards"]
+                        if page == 0 and anchor.get("via_next_tab"):
+                            visible = filter_cards_left_of_divider(visible, new_view["dividers"])
+                        matches = [c for c in visible if c.priority_index == idx]
+                        if (len(matches) != 1 or not _norm_car_key(car.vehicle_title)
+                                or _norm_car_key(matches[0].vehicle_title) != _norm_car_key(car.vehicle_title)
+                                or matches[0].rating != car.rating or not eligible_card(matches[0], target.label, page)):
+                            return "ordered_viewport_changed"
+                        result = _try_card(matches[0], target.label, page,
+                                           expected_league=target, expected_sig=new_sig)
+                        if result is None:
+                            # Returning from a rejected detail invalidates the
+                            # original candidates and their coordinates.
+                            return "ordered_viewport_changed"
+                    if result == "ordered_resample":
+                        return "ordered_viewport_changed"
                     if result == "viewport_shifted":
                         return "ordered_viewport_changed"
                     if result is not None:

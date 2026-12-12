@@ -731,6 +731,61 @@ class Reliability(IsolatedMPTest):
                 else:
                     self.assertIsNone(doc, item)
 
+    def test_fuel_order_flows_through_completed_loop(self):
+        for policy, expected in (("rotate", ["first", "second", "first"]),
+                                 ("drain", ["first", "first", "first"])):
+            seen = []
+            def viewport(*args, **kwargs):
+                seen.append(kwargs["league_priorities"][0])
+                card = mp.MPCardVisual(0, (430,195,450,227), True, "HAS_OIL", 1000, True,
+                                       False, 5, 5, 3229, (500,250), priority_index=0)
+                return {"cards": [card], "dividers": []}
+            with patch.object(mp, "scan_mp_viewport", side_effect=viewport), \
+                 patch.object(mp, "anchor_league_right_end", return_value={"via_next_tab": True}):
+                out = self.simulate(["ok"] * 3, target=3, selection_strategy={
+                    "fuel_policy": policy, "leagues": {"青铜": ["first", "second"]}})
+            self.assertEqual(out["completed_rounds"], 3, out["status"])
+            self.assertEqual(seen, expected)
+            self.assertEqual([r["fuel_order"]["used"] for r in out["rounds"]], expected)
+
+    def test_ordered_viewport_resample_never_replays_a_click(self):
+        for mode in ("stable", "different", "moving", "stop", "failed_click"):
+            with self.subTest(mode=mode):
+                state = dict(reads=0, detail=False)
+                def viewport(*args, **kwargs):
+                    state["reads"] += 1
+                    x = 500 if state["reads"] == 1 else 350
+                    title = "JAGUAR XJR-15"
+                    if mode == "different" and x == 350:
+                        title += " SPECIAL"
+                    if mode == "stop" and x == 350:
+                        ctx.tasker.stopping = True
+                    return {"cards": [mp.MPCardVisual(0, (x,195,450,227), True, "HAS_OIL", 1000, True,
+                            False, 5, 5, 3229, (x,250), vehicle_title=title, priority_index=0)], "dividers": []}
+                def click(*_):
+                    state["detail"] = True
+                ctrl = _FakeController(on_action=click)
+                ctx = _FakeContext(ctrl)
+                signatures = [(i,) for i in range(12)] if mode == "moving" else [(0,), (1,)] + [(2,)]*10
+                with patch.object(mp, "scan_mp_viewport", side_effect=viewport), \
+                     patch.object(mp, "pixel_fingerprint_2x3", side_effect=signatures), \
+                     patch.object(mp, "anchor_league_right_end", return_value={"via_next_tab": True}), \
+                     patch.object(mp, "_tap", wraps=mp._tap) as tap:
+                    if mode == "failed_click":
+                        tap.return_value = False
+                    out = mp.select_mp_car_smart(ctx, League.BRONZE, max_pages_per_league=1,
+                        selection_strategy={"cross_page_priority": True, "leagues": {"青铜": ["JAGUAR"]}},
+                        capture_fn=lambda _: DETAIL if state["detail"] else LIST,
+                        ocr_fn=lambda *_: words("开始"), sleep=lambda _: None)
+                self.assertLessEqual(state["reads"], 3)
+                if mode == "stable":
+                    self.assertEqual(out["status"], "selected_ready")
+                    self.assertEqual(ctrl.actions, [("click", 350, 250)])
+                else:
+                    self.assertFalse(ctrl.actions)
+                    self.assertEqual(tap.call_count, int(mode == "failed_click"))
+                    self.assertEqual(out["status"], "stopped" if mode == "stop" else "ordered_viewport_changed")
+
     def test_cross_page_priority_relocates_without_stale_coordinates(self):
         for mode in ("found", "relocate", "missing", "stop"):
             with self.subTest(mode=mode):
