@@ -30,6 +30,7 @@ from ma9_agent.gauntlet_runtime_hooks import (
     make_attack_lineup_hook,
     make_defense_setup_hook,
     make_td_race_runner_hook,
+    preview_attack_lineup,
 )
 from ma9_agent.mea_strategy import MEAStrategyPlanner
 from ma9_agent.runtime_config import RuntimeConfig
@@ -121,6 +122,39 @@ class GauntletRuntimeHooksTest(unittest.TestCase):
 
         hook_fail = make_defense_setup_hook(ROOT, runner=lambda *_a: {"status": "stopped"})
         self.assertFalse(hook_fail(None, obs))
+
+    def test_preview_rejects_last_slot_conflict_before_first_input(self):
+        obs = observe_gauntlet_screen(_challenge_5map_ocr(ready=False), strategy_data=self.strategy_data)
+        args = dict(vehicle_catalog=self.vehicle_catalog, owned_ids=self.all_owned_ids)
+        preview = preview_attack_lineup(obs, planner=self.planner, **args)
+        self.assertIsNone(preview["failed_reason"])
+        self.assertEqual(len(preview["targets"]), 5)
+        self.assertTrue(preview["requires_live_verification"])
+        slots = preview["plan"]["plans"][0]["slots"]
+        slots[-1]["vehicle_id"] = slots[0]["vehicle_id"]
+        fake = SimpleNamespace(plan_td_auto_first=lambda *a, **kw: preview["plan"])
+        state = AttackLineupHookState()
+        ctrl = _FakeController()
+        ctx = SimpleNamespace(tasker=SimpleNamespace(controller=ctrl, stopping=False))
+        hook = make_attack_lineup_hook(planner=fake, state=state, **args)
+        self.assertFalse(hook(ctx, obs, None))
+        self.assertEqual(state.failed_reason, "slot_5_duplicate_vehicle")
+        self.assertEqual(ctrl.clicks, [])
+
+    def test_stop_after_expand_prevents_select_and_scan(self):
+        obs = observe_gauntlet_screen(_challenge_5map_ocr(ready=False), strategy_data=self.strategy_data)
+        ctrl = _FakeController()
+        ctx = SimpleNamespace(tasker=SimpleNamespace(controller=ctrl, stopping=False))
+        state = AttackLineupHookState()
+        hook = make_attack_lineup_hook(
+            planner=self.planner, vehicle_catalog=self.vehicle_catalog, owned_ids=self.all_owned_ids,
+            sleep=lambda _: setattr(ctx.tasker, "stopping", True), state=state,
+            scan_fn=lambda *a, **kw: self.fail("unexpected scan"))
+        self.assertFalse(hook(ctx, obs, None))
+        self.assertEqual(state.failed_reason, "stopped")
+        self.assertEqual(len(ctrl.clicks), 1)
+        self.assertFalse(hook(ctx, obs, None))
+        self.assertEqual(len(ctrl.clicks), 1)
 
     def test_attack_lineup_hook_plans_and_assigns_5_mutually_exclusive_cars(self) -> None:
         ctrl = _FakeController()
