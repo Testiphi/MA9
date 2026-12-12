@@ -61,6 +61,10 @@ class SessionAuditTest(unittest.TestCase):
             self.assertEqual(decide(), "verify_identity")
             self.assertEqual(decide(phase="start_pending"), "check_race")
             self.assertEqual(decide(phase="blocked", reason="stopped"), "blocked")
+            pending = dict(phase="blocked", starts=2, result_confirmed=True, returned=False)
+            self.assertEqual(decide(**pending, reason="stopped_popup_guard"), "blocked")
+            self.assertEqual(decide(**pending, reason="balance_decreased"), "blocked")
+            self.assertEqual(decide(**pending, reason="settlement_timeout"), "check_return")
             self.assertEqual(decide(phase="recovering"), "review_recovery")
             self.assertEqual(decide(phase="settled", attempt=1, stop_reason="target"), "finished")
             for change in (dict(session_id="other"), dict(remaining=10), dict(starts=True)):

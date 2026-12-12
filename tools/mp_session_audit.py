@@ -83,8 +83,20 @@ def review_progress(folder):
     if path.read_bytes() != raw:
         raise ValueError("运行进度正在更新，请稍后重试")
     phase = state["phase"]
+    # A pending intent may already have reached the controller. Never display
+    # the number of unfinished returns as a new allowance to start races.
     report = dict(session=folder.name, phase=phase, target=target, completed=done,
-                  remaining=remaining, automatic_resume=False)
+                  incomplete_cycles=remaining, starts_at_snapshot=starts, automatic_resume=False)
+    if phase == "blocked" and state.get("reason") in (
+            "stopped_popup_guard", "balance_decreased", "stopped"):
+        message = {
+            "stopped_popup_guard": "弹窗保护已停止，请人工核对当前页面与余额，勿直接重开",
+            "balance_decreased": "余额下降，禁止继续开赛，请核对消费记录",
+            "stopped": "任务已停止，不自动续跑",
+        }[state["reason"]]
+        return dict(report, decision="blocked", reason=state["reason"], message=message)
+    if starts > done and state.get("result_confirmed") and not state.get("returned"):
+        return dict(report, decision="check_return", message="已确认比赛结果，尚未确认返回，请先核对结算")
     if phase == "start_pending" or starts > done or (
             state.get("start_attempted") and not state.get("returned")):
         return dict(report, decision="check_race", message="可能已发车，请核对比赛或结算，勿重复开赛")
