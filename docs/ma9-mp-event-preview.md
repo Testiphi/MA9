@@ -1,5 +1,7 @@
 # 试驾挑战与周末对决离线预演 · 2026-12-13
 
+后续源码和实机批次见[动态多人赛事验收](ma9-mp-rotating-series.md)。本页保留纯逻辑原型的边界。
+
 入口为 agent/ma9_agent/mp_event_pool.py，测试见 agent/tests/test_mp_event_pool.py。未注册为 MFA 任务，未接入经典多人或分发包。
 
 - hub_title 使用 1280×720 的 OCR 标题框核对同排、不重叠、唯一目标和经典、擂台锚点。第三张可能是无敌滑流。返回框仅供取证，不能据此判断开放或点击。

@@ -40,6 +40,9 @@ from .common_popups import (
 from .currency_guard import has_blue_token_pixels
 from .models import League, Rect
 from .mp_control import cancellable_sleep, click as _tap, stopping as _is_stopping, touch_swipe
+from .gauntlet_guard import Halt as GuardHalt
+from .mp_event_runtime import EventSession, stop_message
+from .mp_event_screen import CLASSIC_LIMIT, loading_paint, slipstream_art
 from .mp_stats import (
     MPSessionStats,
     RaceTapeRecord,
@@ -818,6 +821,12 @@ def check_mp_stop_condition(
         return False, None
 
     cur_lg = _coerce_league(league)
+    if rule in ("series_full", "series_full_or_legend"):
+        if milestone_score is not None and milestone_score >= CLASSIC_LIMIT:
+            return True, f"经典系列赛分数已达 {CLASSIC_LIMIT}"
+        if rule == "series_full_or_legend" and cur_lg == League.LEGEND:
+            return True, "已达到传奇联赛"
+        return False, None
     tgt_lg = _coerce_league(target_league)
     lg_hit = cur_lg is not None and tgt_lg is not None and int(cur_lg) >= int(tgt_lg)
     rating_hit = (
@@ -2593,10 +2602,14 @@ class _MPBlocked(Exception):
     """Interrupt a reader without submitting another Start."""
 
 
-def _loading_grid_colour_only(frame, words, det):
+def _loading_grid_colour_only(frame, words, det, *, event_car_score=None):
     """A blue opponent car can overlap the payment ROI. Only allow passive waiting."""
-    if (det.kind != CommonPopupKind.FORBIDDEN_PURCHASE or det.reason != "forbidden_purchase_no_safe_dismiss"
+    if (det.kind != CommonPopupKind.FORBIDDEN_PURCHASE
             or not det.currency_verdict or not is_mp_track_banner_lit(frame)):
+        return False
+    if det.reason != "forbidden_purchase_no_safe_dismiss" and not (
+            event_car_score and det.reason == "forbidden_purchase_close_x"
+            and loading_paint(frame, words, det.target, event_car_score)):
         return False
     proof = det.currency_verdict.evidence
     if (not proof.get("right_blue_token_hit") or any(proof.get(key) for key in (
@@ -2816,6 +2829,7 @@ def run_mp_repeatable_loop(
     ocr_fn: Callable[[Any, np.ndarray, tuple[int, int, int, int]], list[dict[str, Any]]] = ocr_roi,
     sleep: Callable[[float], None] = time.sleep,
     race_runner_fn: Callable[..., Any] | None = None,
+    series: EventSession | None = None,
 ) -> dict[str, Any]:
     """Repeatable all-9-league Classic Multiplayer loop with 261-track Strategy v2 + fallback.
 
@@ -2829,11 +2843,16 @@ def run_mp_repeatable_loop(
     statistics + anonymized race tapes, emits GUI progress logs, and self-heals
     transient glitches across multi-round runs.
     """
+    debug = root / "debug"
+    if series is not None:
+        if continuation or daily_binding or track_active or player_league_override is not None or upload_race_tape_enabled:
+            raise ValueError("event sessions cannot inherit classic bindings or uploads")
+        debug = debug / series.mode
     extra_tracks = load_multiplayer_extra_tracks(root / "data/sources/multiplayer_tracks.json")
     recognizer = TrackRecognizer(strategy_catalog, extra_tracks=extra_tracks)
-    log_path = unmatched_log_path or (root / "debug/mp_unmatched_tracks.jsonl")
-    live_stats_path = stats_path or (root / "debug/mp_session_stats.json")
-    tape_path = race_tape_path or (root / "debug/race_tapes/mp_tapes.jsonl")
+    log_path = unmatched_log_path or (debug / "mp_unmatched_tracks.jsonl")
+    live_stats_path = stats_path or (debug / "mp_session_stats.json")
+    tape_path = race_tape_path or (debug / "race_tapes/mp_tapes.jsonl")
     base_car_strategy = (
         dict(selection_strategy)
         if selection_strategy is not None
@@ -2882,6 +2901,7 @@ def run_mp_repeatable_loop(
         current = rounds[-1] if rounds else {}
         snapshot = dict(
             version=1, session_id=stats.session_id, phase=phase, reason=reason,
+            mode=series.mode if series else "classic_mp",
             target=target, completed=stats.matches_completed,
             remaining=target - stats.matches_completed, starts=stats.start_operations,
             attempt=len(rounds), attempt_limit=max_attempts,
@@ -3108,6 +3128,7 @@ def run_mp_repeatable_loop(
                         continue
                     return "intro_navigation_failed"
             required = {"target_rank": lobby.rank_position, "target_rating": lobby.rating,
+                        "series_full": lobby.milestone_score, "series_full_or_legend": lobby.milestone_score,
                         "target_milestone": lobby.milestone_score, "league_or_rank": lobby.rank_position,
                         "league_and_rank": lobby.rank_position}
             if lobby.league is None or required.get(rule, True) is None:
@@ -3136,6 +3157,8 @@ def run_mp_repeatable_loop(
             fresh_words = checked_ocr(context, fresh, full)
             refreshed = read_mp_lobby_status(fresh_words, frame=fresh)
             if (not refreshed.on_intro_screen or refreshed.league != lobby.league
+                    or (rule in ("series_full", "series_full_or_legend")
+                        and refreshed.milestone_score != lobby.milestone_score)
                     or read_mp_detail_status(fresh, fresh_words).touchdrive_on is not None
                     or classify_common_popup(fresh_words, frame=fresh, allow_settlement=True)):
                 return "intro_changed"
@@ -3215,12 +3238,18 @@ def run_mp_repeatable_loop(
                         or mp_navigation_blocked(frame, words)):
                     row["popup_outcome"] = (det or conversion).to_dict()
                     return "stopped_popup_guard"
-                if det or not read_mp_lobby_status(words, frame=frame).on_intro_screen:
+                if det or not (series.returned(frame, words) if series
+                               else read_mp_lobby_status(words, frame=frame).on_intro_screen):
                     candidate = None
                     continue
             if passive and det:
                 row["popup_outcome"] = det.to_dict()
                 return "stopped_popup_guard"
+            if series and not passive and not conversion and series.promotion_reward(row, frame, words, det):
+                event("trial_first_league_reward")
+                candidate = None
+                stats.record_popups_dismissed()
+                continue
             if det and det.reason == "reward_spend_overlay" and row["race_finished"]:
                 summary = row["race_summary"]
                 confirmed = row["result_confirmed"] and summary.get("stop_reason") == "screen:result"
@@ -3266,6 +3295,9 @@ def run_mp_repeatable_loop(
                 event("popup", kind=det.kind.value)
                 candidate = None
             if det and det.kind == CommonPopupKind.REFILL_MODAL:
+                if series:
+                    row["popup_outcome"] = det.to_dict()
+                    return "stopped_popup_guard"
                 outcome = dismiss_refill(frame, words, "settlement")
                 if outcome == "result_unknown" and row["result_confirmed"]:
                     continue
@@ -3346,6 +3378,11 @@ def run_mp_repeatable_loop(
                         row["popup_failure"] = failure
                         return "stopped_popup_guard"
                 elif det.action in (PopupActionKind.CLICK_TARGET, PopupActionKind.CLICK_CLOSE_X) and det.target:
+                    if series and det.kind == CommonPopupKind.SETTLEMENT_CONTINUE:
+                        if not series.ready_to_continue(row, frame, words, det.target):
+                            continue
+                    if series and det.kind == CommonPopupKind.STAR_UP_OR_UNLOCK_CAR:
+                        return "stopped_popup_guard"
                     if not _tap(context, *det.target):
                         return "settlement_click_failed"
                     chest_continue = (row.get("promotion_chest")
@@ -3367,9 +3404,13 @@ def run_mp_repeatable_loop(
                     # next observation still runs the complete popup guard.
                     sleep(2.4)
                 continue
-            lobby = read_mp_lobby_status(words, frame=frame)
-            listed = selected_league(frame)
-            page = "intro" if lobby.on_intro_screen else ("list" if listed is not None else None)
+            if series:
+                lobby = series.returned(frame, words)
+                page = "intro" if lobby else None
+            else:
+                lobby = read_mp_lobby_status(words, frame=frame)
+                listed = selected_league(frame)
+                page = "intro" if lobby.on_intro_screen else ("list" if listed is not None else None)
             if not page:
                 candidate = None
                 # Never tap to skip an animation. Wait for normal popup and
@@ -3407,22 +3448,33 @@ def run_mp_repeatable_loop(
                             or overlay.kind in (CommonPopupKind.FORBIDDEN_PURCHASE, CommonPopupKind.REFILL_MODAL)):
                 row["popup_outcome"] = overlay.to_dict()
                 return "stopped_popup_guard"
-            lobby = read_mp_lobby_status(fresh_words, frame=fresh)
-            stable = lobby.on_intro_screen if page == "intro" else selected_league(fresh) == listed
+            if series:
+                latest = series.returned(fresh, fresh_words)
+                stable = bool(latest and latest == lobby and stats.balance_snapshots[-1]["blue_tokens"] is not None)
+            else:
+                lobby = read_mp_lobby_status(fresh_words, frame=fresh)
+                stable = lobby.on_intro_screen if page == "intro" else selected_league(fresh) == listed
             if overlay or not stable or is_race_hud_alive(fresh, bgr=True).alive:
                 event("return_interrupted", page=page)
                 candidate = None
                 continue
-            row.update(returned=True, return_page=page, settled=row["result_confirmed"])
-            if lobby.on_intro_screen:
+            if series:
+                series.observe(lobby, stats, row)
+                row["post_lobby"] = lobby.to_dict()
+            elif lobby.on_intro_screen:
                 hit, reason = observe(lobby)
                 row["post_lobby"] = lobby.to_dict()
                 if hit:
                     row["stop_reason"] = reason
+            row.update(returned=True, return_page=page, settled=row["result_confirmed"])
             return "completed" if row["settled"] else "result_unknown"
         return "settlement_timeout"
 
     def detail_check(sel, key):
+        if series:
+            row[key], frame, words = series.verify()
+            row["selection"]["strength"] = series.observed_stars()
+            return None, frame, words
         # During the button's pulse even a readable PLAY can be dark. Observe
         # again without clicking. Do not retry a guard, rating or fuel conflict.
         previous = None
@@ -3504,7 +3556,10 @@ def run_mp_repeatable_loop(
             return None
         kind = det.kind
         if kind == CommonPopupKind.FORBIDDEN_PURCHASE:
-            if stage == "matching" and _loading_grid_colour_only(frame, words, det):
+            score = (series.confirmed_loading_score(frame) if series and stage == "matching"
+                     and det.reason == "forbidden_purchase_close_x" and is_mp_track_banner_lit(frame) else None)
+            if stage == "matching" and _loading_grid_colour_only(
+                    frame, words, det, event_car_score=score):
                 event("loading_grid_wait", blue_pixels=det.currency_verdict.evidence["right_blue_token_px"])
                 return None
             # A normal matchmaking Cancel caption alone does not invite any
@@ -3524,7 +3579,7 @@ def run_mp_repeatable_loop(
         row["interruption"] = dict(stage=stage, kind=kind.value)
         if kind == CommonPopupKind.CONCURRENT_LOGIN:
             return "account_conflict"
-        if kind == CommonPopupKind.REFILL_MODAL and stage == "matching":
+        if kind == CommonPopupKind.REFILL_MODAL and stage == "matching" and not series:
             return dismiss_refill(frame, words, stage)
         if kind in (CommonPopupKind.FORBIDDEN_PURCHASE, CommonPopupKind.REFILL_MODAL):
             return "stopped_popup_guard"
@@ -3555,6 +3610,10 @@ def run_mp_repeatable_loop(
         frame = checked_capture(ctx)
         if row["entered"] or is_race_hud_alive(frame, bgr=True).alive:
             return frame
+        if series and slipstream_art(frame):
+            series.continue_slipstream(row, frame)
+            event("slipstream_tip")
+            return checked_capture(ctx)
         if _match_error_x(frame):
             det = _interruption(frame, checked_ocr(ctx, frame, full))
             if det and det.kind == CommonPopupKind.SERVER_ERROR and _rejection_code(det):
@@ -3590,6 +3649,18 @@ def run_mp_repeatable_loop(
         row["match_error"] = code
         log("本次匹配未成功，正在核对返回页面，不补发本次请求")
         sleep(1.2)
+        if series:
+            sample = series.after_rejection()
+            if balance("match_rejected", sample.frame, sample.words):
+                return "balance_decreased"
+            if stats.balance_snapshots[-1]["blue_tokens"] != sample.blue:
+                return "event_balance_unverified"
+            pending_rejection = (row["lobby"].get("rating"), sample.blue,
+                                 row["selection"]["performance"]["model"],
+                                 row["final_detail"]["fuel_cur"], row["selection"]["league"])
+            event("match_rejected", code=code)
+            # An unranked account has no before/after rating to compare.
+            return "event_match_interrupted" if series.lobby.unranked else "match_rejected"
         for _ in range(8):
             current = checked_capture(context)
             if selected_league(current) is not None:
@@ -3628,19 +3699,25 @@ def run_mp_repeatable_loop(
         nonlocal errors, pending_rejection, previous_center, last_match_probe
         previous_center = None
         last_match_probe = 0.0
-        issue = prepare()
-        check()
-        if issue:
-            return issue
-        league = player_league_override
-        if league is None:
-            league = League.from_label(row["player_league"])
-        row["league"] = league.label
+        if not series:
+            issue = prepare()
+            check()
+            if issue:
+                return issue
+            league = player_league_override
+            if league is None:
+                league = League.from_label(row["player_league"])
+            row["league"] = league.label
         start = time.monotonic()
         marks["select"] = start
-        sel = select_mp_car_smart(context, league, rank_catalog=ranks, ensure_owned_filter=ensure_owned_filter,
-                                  auto_enable_td=auto_enable_td, require_verified_fuel=allow_start_race,
-                                  selection_strategy=car_strategy, **io)
+        if series:
+            sel = series.prepare(context, row, stats, balance, log, **io)
+            if sel is None:
+                return "stopped_target_reached"
+        else:
+            sel = select_mp_car_smart(context, league, rank_catalog=ranks, ensure_owned_filter=ensure_owned_filter,
+                                      auto_enable_td=auto_enable_td, require_verified_fuel=allow_start_race,
+                                      selection_strategy=car_strategy, **io)
         car_strategy.pop("_position_hint", None)
         row["selection"] = {k: v for k, v in sel.items() if k != "attempts"}
         marks["selected"] = time.monotonic()
@@ -3662,7 +3739,7 @@ def run_mp_repeatable_loop(
             return dismiss_refill(fresh, read, "selection")
         if sel["status"] != "selected_ready":
             return "selection_failed:" + sel["status"]
-        row["lower_league_fallback"] = sel["league"] != league.label
+        row["lower_league_fallback"] = sel["league"] != row["league"]
         performance = sel["performance"]
         log(f"第 {stats.matches_completed + 1}/{target} 局，{sel['league']}，"
             f"当前分 {performance['rating']}，国服满改 {performance['max_rank']}，最低 {performance['min_rank']}")
@@ -3691,6 +3768,8 @@ def run_mp_repeatable_loop(
         # Confirm the balance once more before Start, then verify a fresh frame.
         if balance("detail", frame, words):
             return "balance_decreased"
+        if series and stats.balance_snapshots[-1]["blue_tokens"] != series.amounts[0]:
+            return "event_balance_unverified"
         failure, _, _ = detail_check(sel, "final_detail")
         if failure:
             return failure
@@ -3711,6 +3790,8 @@ def run_mp_repeatable_loop(
         if not checkpoint("start_pending"):
             return "progress_write_failed"
         check()
+        if series:
+            series.before_start()
         event("start_attempt")
         if not _tap(context, *MP_DETAIL_START_RACE_TAP_720P):
             return "start_click_failed"
@@ -3783,7 +3864,7 @@ def run_mp_repeatable_loop(
         tape_rec = RaceTapeRecord(
             schema_version=2,
             timestamp=time.strftime("%Y-%m-%dT%H:%M:%S"),
-            mode="classic_mp",
+            mode=series.mode if series else "classic_mp",
             league=row["selection"]["league"],
             car_rating=row.get("car_rating"),
             car_stars=row["selection"]["strength"]["lit"],
@@ -3896,12 +3977,17 @@ def run_mp_repeatable_loop(
             "resume_mismatch": "续跑信息发生变化，请检查游戏账号和余额",
             "settlement_timeout": "未确认结算返回，请检查当前画面，勿重复开赛",
             "result_unknown": "比赛结果未确认", "selection_failed:no_playable_car_found": "没有符合条件的车辆",
+            "stop_metric_unknown": "无法读清停止条件所需的分数或排名，请检查赛事介绍页",
             "refill_closed": "已关闭补充弹窗，请检查剩余油量或门票",
             "refill_state_changed": "关闭补充弹窗后段位或余额未能核对，请检查游戏",
             "selection_failed:ordered_anchor_unconfirmed": "未看到段位切换，请等列表停稳后重试",
             "selection_failed:ordered_viewport_changed": "列表发生变化，已停止选车，请等画面稳定后重试",
             "selection_failed:ordered_relocation_failed": "未能再次找到候选车，请检查车辆和油量",
         }.get(status, f"运行中止（{status}）")
+        if series:
+            label = stop_message(status, series.event) or label
+        if status == "stopped_target_reached" and out.get("stop_reason"):
+            label = out["stop_reason"]
         if allow_start_race:
             log(f"{label}，闭环 {stats.matches_completed}/{target}，{stats.format_summary_line()}")
         elif status == "dry_run_ready":
@@ -3936,9 +4022,17 @@ def run_mp_repeatable_loop(
             try:
                 status = play()
             except _MatchInterrupted as exc:
-                status = handle_match_error(*exc.args)
+                try:
+                    status = handle_match_error(*exc.args)
+                except GuardHalt as guard:
+                    row["event_guard"] = status = guard.reason
             except _MPBlocked as exc:
                 status = exc.args[0]
+            except GuardHalt as exc:
+                if not series:
+                    raise
+                row["event_guard"] = exc.reason
+                status = exc.reason
             row["status"] = status
             check()
             if status.startswith("selection_failed:") or status in {
@@ -3982,7 +4076,7 @@ def run_mp_repeatable_loop(
             event("exception", error=type(exc).__name__, frames=row["error_frames"])
         # Keep the evidence from this attempt, never request a post-stop screenshot.
         if (not _is_stopping(context) and decision_frame is not None
-                and ("purchase_guard" in row or status in {
+                and ("purchase_guard" in row or "event_guard" in row or status in {
                     "stopped_popup_guard", "unsafe_detail", "vehicle_changed",
                     "vehicle_unverified", "rating_changed", "fuel_changed", "account_conflict",
                 })):
@@ -3993,7 +4087,8 @@ def run_mp_repeatable_loop(
         row["elapsed_s"] = round(marks["returned"] - t0, 3)
         if row["status"] == "completed":
             row["phases_s"] = stats.record_completed_phases(marks)
-            advance_fuel_order(car_strategy, row)
+            if not series:
+                advance_fuel_order(car_strategy, row)
         account()
         if row["status"] == "completed" and not checkpoint("settled"):
             status = "progress_write_failed"

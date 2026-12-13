@@ -36,7 +36,9 @@ def save_guard_frame(session: Path, attempt: int, reason: str, frame) -> str:
     ok, png = cv2.imencode(".png", frame)
     if not ok:
         raise ValueError("PNG encoding failed")
-    path = session / "guards" / f"{attempt:03d}-{reason}-{uuid.uuid4().hex}.png"
+    # A colon in a nested guard's reason would create an NTFS alternate stream.
+    label = re.sub(r"[^\w.-]", "_", reason)[:80] or "guard"
+    path = session / "guards" / f"{attempt:03d}-{label}-{uuid.uuid4().hex}.png"
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("xb") as stream:
         stream.write(png.tobytes())

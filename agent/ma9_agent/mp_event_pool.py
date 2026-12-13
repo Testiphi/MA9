@@ -39,6 +39,7 @@ def hub_title(rows, event: Event):
 
 class Access(Enum):
     OWNED = "owned"
+    REGULATED = "verified_event_fixed_performance"
     FREE = "verified_free_trial"
     GOLD = "verified_free_gold_trial"
     LOCKED = "locked"
@@ -114,7 +115,7 @@ def _read(context, capture, policy, page, seen):
 
 
 def _eligible(car, policy):
-    allowed = {Access.OWNED}
+    allowed = {Access.OWNED, Access.REGULATED}
     if policy.allow_trials is True:
         allowed.update((Access.FREE, Access.GOLD))
     return (car.identity_confirmed is True and car.selectable is True
@@ -131,6 +132,20 @@ class Preview:
     frames: tuple[Observation, ...]
     ranked: tuple[Car, ...]
     fallback: bool
+
+
+def order_eligible(candidates, *, allow_weak: bool):
+    """Order previously screened live listings or verified offline observations."""
+    candidates = list(candidates)
+    preferred = [c for c in candidates if c.score * 10 > c.maximum * 9]
+    if not preferred and allow_weak is not True:
+        candidates = []
+    ranked = sorted(preferred or candidates, key=lambda c: (-c.score, -c.fuel, c.vehicle_id))
+    return tuple(ranked), bool(ranked and not preferred)
+
+
+def rank_candidates(cars, policy: Policy):
+    return order_eligible((c for c in cars if _eligible(c, policy)), allow_weak=policy.allow_weak)
 
 
 def preview(context, policy: Policy, capture: Callable[[], Observation], *, limit=12):
@@ -161,14 +176,10 @@ def preview(context, policy: Policy, capture: Callable[[], Observation], *, limi
     else:
         raise Blocked("scan_limit", frames[-1] if frames else None)
 
-    candidates = [c for c in pool.values() if _eligible(c, policy)]
-    preferred = [c for c in candidates if c.score * 10 > c.maximum * 9]
-    if not preferred and policy.allow_weak is not True:
-        candidates = []
-    ranked = sorted(preferred or candidates, key=lambda c: (-c.score, -c.fuel, c.vehicle_id))
+    ranked, fallback = rank_candidates(pool.values(), policy)
     if stopping(context):
         raise Blocked("stopped", frame)
-    return Preview(policy, tuple(frames), tuple(ranked), bool(ranked and not preferred))
+    return Preview(policy, tuple(frames), ranked, fallback)
 
 
 def verify_detail(context, plan: Preview, capture: Callable[[], Observation]):
