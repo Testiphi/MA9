@@ -1,5 +1,6 @@
 """Rotating series safety and shared lifecycle, with no device and no account data."""
 from dataclasses import replace
+import json
 from unittest.mock import patch
 
 import numpy as np
@@ -413,6 +414,10 @@ class EventRuntimeTests(IsolatedMPTest):
         row = out["rounds"][-1]
         self.assertFalse(row["lobby"]["unranked"])
         self.assertEqual(row["post_lobby"]["milestone_score"], goal + 15)
+        status = json.loads(self.outputs["stats_path"].with_name("mp_status.json").read_bytes())
+        self.assertEqual((status["event_name"], status["series_limit"], status["workflow_completed"],
+                          status["phase"], status["milestone_score_latest"]),
+                         ("试驾挑战", goal, 21, "stopped_target_reached", goal + 15))
 
     def test_weekend_continuous_ignores_cap_but_never_score_regression(self):
         goal = LIMITS[Event.WEEKEND]

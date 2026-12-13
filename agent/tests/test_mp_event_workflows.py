@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from test_mp_runtime import IsolatedMPTest, ROOT, _FakeContext, _FakeController
 from ma9_agent.mp_event_screen import Event, LIMITS, CLASSIC_LIMIT
-from ma9_agent.mp_workflows import BATCH_SIZE, RUN_LENGTHS, complete_batch, resolve_series, run_batches
+from ma9_agent.mp_workflows import BATCH_SIZE, RUN_LENGTHS, RunDisplay, complete_batch, resolve_series, run_batches
 from runtime_action import MPEventRunAction, resolve_mp_loop_params
 
 
@@ -184,6 +184,7 @@ class WorkflowTests(IsolatedMPTest):
                 patch("ma9_agent.mp_runtime._emit_mp_gui_log"):
             self.assertEqual(run()["workflow_completed"], BATCH_SIZE + 2)
             self.assertEqual(loop.call_count, 2)
+            self.assertEqual([c.kwargs["workflow_offset"] for c in loop.call_args_list], [0, BATCH_SIZE])
         for key in ("entered", "start_sent", "settled", "result_confirmed", "returned", "race_finished"):
             broken = deepcopy(first)
             broken["rounds"][1][key] = False
@@ -198,3 +199,18 @@ class WorkflowTests(IsolatedMPTest):
             run()
             self.assertIsNone(run())
             self.assertEqual(loop.call_count, 1)
+
+    def test_goal_does_not_present_the_journal_size_as_a_stop_condition(self):
+        for event in Event:
+            series = SimpleNamespace(event=event, limit=LIMITS[event])
+            run = RunDisplay.from_options(series, BATCH_SIZE, BATCH_SIZE, "none", None)
+            self.assertEqual(run.goal, f"系列赛 {LIMITS[event]} 分即停")
+            self.assertEqual(run.count(1), "21")
+            self.assertEqual(run.snapshot(2)["workflow_completed"], 22)
+            series.limit = None
+            run = RunDisplay.from_options(series, BATCH_SIZE, 0, "series_full_or_legend", 1234)
+            self.assertEqual(run.goal, "持续运行")
+            self.assertIsNone(run.score_limit)
+        classic = RunDisplay.from_options(None, BATCH_SIZE, 0, "series_full_or_legend", None)
+        self.assertEqual(classic.goal, "系列赛 34000 分或升入传奇即停")
+        self.assertEqual(RunDisplay.from_options(None, 3, None, "none", None).count(2), "2/3")

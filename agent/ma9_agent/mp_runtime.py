@@ -2796,6 +2796,7 @@ def run_mp_repeatable_loop(
     sleep: Callable[[float], None] = time.sleep,
     race_runner_fn: Callable[..., Any] | None = None,
     series: EventSession | None = None,
+    workflow_offset: int | None = None,
 ) -> dict[str, Any]:
     """Repeatable all-9-league Classic Multiplayer loop with 261-track Strategy v2 + fallback.
 
@@ -2856,6 +2857,9 @@ def run_mp_repeatable_loop(
     full = (0, 0, 1280, 720)
     network = (CommonPopupKind.SERVER_ERROR.value, CommonPopupKind.CONNECTION_ERROR.value)
     rule = str(stop_rule or "none").strip().lower()
+
+    from .mp_workflows import RunDisplay
+    display = RunDisplay.from_options(series, target, workflow_offset, rule, stop_target_milestone)
 
     # Session-local only. Never import another account's progress by looking
     # up the most recent file or treating an emulator port as player identity.
@@ -2933,7 +2937,8 @@ def run_mp_repeatable_loop(
         if allow_start_race:
             track = (rounds[-1].get("recognized_track") or {}) if rounds else {}
             snapshot = stats.to_dict()
-            snapshot.update(phase=fields.get("status", name), popup=last_popup,
+            snapshot.update(**display.snapshot(stats.matches_completed),
+                            phase=fields.get("status", name), popup=last_popup,
                             track=track.get("canonical_key") if track.get("in_strategy_catalog") else None)
             persist("status", atomic_json, live_stats_path.parent / "mp_status.json", snapshot)
         event_log("MPR", 1, "checkpoint", stage=name, attempt=len(rounds))
@@ -3703,7 +3708,7 @@ def run_mp_repeatable_loop(
             return "selection_failed:" + sel["status"]
         row["lower_league_fallback"] = sel["league"] != row["league"]
         performance = sel["performance"]
-        log(f"第 {stats.matches_completed + 1}/{target} 局，{sel['league']}，"
+        log(f"第 {display.count(stats.matches_completed + 1)} 局，{sel['league']}，"
             f"当前分 {performance['rating']}，国服满改 {performance['max_rank']}，最低 {performance['min_rank']}")
         check()
         failure, frame, words = detail_check(sel, "detail_check")
@@ -3951,7 +3956,9 @@ def run_mp_repeatable_loop(
         if status == "stopped_target_reached" and out.get("stop_reason"):
             label = out["stop_reason"]
         if allow_start_race:
-            log(f"{label}，闭环 {stats.matches_completed}/{target}，{stats.format_summary_line()}")
+            if status == "completed" and workflow_offset is not None:
+                label = "本批已结算"
+            log(f"{label}，本次完成 {display.count(stats.matches_completed)} 局，{stats.format_summary_line()}")
         elif status == "dry_run_ready":
             log(label)
         else:
@@ -3963,7 +3970,8 @@ def run_mp_repeatable_loop(
         if not persist("active_session", point_to_session, live_stats_path.parent, stats.session_id):
             return finish("progress_write_failed")
     event("begin", target=target, live=allow_start_race)
-    log(f"启动{'实机开赛' if allow_start_race else '选车预演'}，目标 {target} 局，禁止自动消费")
+    action = f"实机开赛，{display.goal}" if allow_start_race else "选车预演，不发车"
+    log(f"{display.event} · {action}，禁止自动消费")
     while len(rounds) < max_attempts and stats.start_operations < target:
         if _is_stopping(context):
             return finish("stopped")
@@ -4061,7 +4069,7 @@ def run_mp_repeatable_loop(
             continue
         if status != "completed":
             return finish(status)
-        log(f"完整闭环 {stats.matches_completed}/{target}，{stats.format_summary_line()}")
+        log(f"本次完成 {display.count(stats.matches_completed)} 局，{stats.format_summary_line()}")
         if row.get("stop_reason"):
             return finish("stopped_target_reached")
         if stats.matches_completed >= target:

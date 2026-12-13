@@ -6,10 +6,50 @@ import json
 
 from .mp_control import stopping
 from .mp_event_pool import Event
+from .mp_event_screen import CLASSIC_LIMIT
 
 
 BATCH_SIZE = 20
 RUN_LENGTHS = {"preview": 1, "single": 1, "three": 3, "milestone": BATCH_SIZE, "continuous": BATCH_SIZE}
+
+
+@dataclass(frozen=True)
+class RunDisplay:
+    """Describe the player's goal independently of the bounded journal size."""
+    event: str
+    target: int
+    offset: int | None
+    score_limit: int | None
+    condition: str
+
+    @classmethod
+    def from_options(cls, series, target, offset, rule, milestone):
+        if series:
+            name, limit = series.event.value, series.limit
+        else:
+            name = "经典多人"
+            limit = (CLASSIC_LIMIT if rule in ("series_full", "series_full_or_legend")
+                     else milestone if rule == "target_milestone" else None)
+        condition = f"系列赛 {limit} 分" if limit else ""
+        if not series:
+            if rule == "series_full_or_legend":
+                condition += "或升入传奇"
+            elif rule and rule != "none" and not condition:
+                condition = "自定义目标"
+        return cls(name, target, offset, limit, condition)
+
+    @property
+    def goal(self):
+        if self.offset is None:
+            return f"最多 {self.target} 局" + (f"，{self.condition}即停" if self.condition else "")
+        return f"{self.condition}即停" if self.condition else "持续运行"
+
+    def count(self, n):
+        return f"{n}/{self.target}" if self.offset is None else str(self.offset+n)
+
+    def snapshot(self, completed):
+        return dict(event_name=self.event, run_goal=self.goal, series_limit=self.score_limit,
+                    workflow_completed=(self.offset or 0)+completed)
 
 
 @dataclass(frozen=True)
@@ -87,7 +127,7 @@ def run_batches(context, root, catalog, *, repeat=False, **kwargs):
         raise ValueError("invalid continuous workflow")
     count = 0
     while not stopping(context):
-        result = run_mp_repeatable_loop(context, root, catalog, **kwargs)
+        result = run_mp_repeatable_loop(context, root, catalog, workflow_offset=count if repeat else None, **kwargs)
         if not repeat:
             return result
         done = result.get("completed_rounds")
