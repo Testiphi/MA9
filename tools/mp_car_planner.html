@@ -88,6 +88,10 @@ section,aside{padding:9px}#cars{grid-template-columns:repeat(auto-fill,minmax(mi
 <small>最多 5 辆，按顺序分配到赛道。未找到的车会跳过，空位按当前性能分从低到高补齐。</small></div>
 <button id="closeOptions">完成</button></dialog>
 <dialog id="filterBox"><h2>筛选候选车辆</h2>
+<div id="scanReport" hidden>
+<p id="scanTotals"></p><small id="scanReasons" class="muted"></small>
+<label><input type="checkbox" id="scoreReview">仅看本段位或等级中仍需补录性能分的车</label>
+</div>
 <label>当前分至少 <input id="scoreMin" type="number" min="100" placeholder="不限"></label>
 <label>满改比例至少 <input id="ratioMin" type="number" min="1" max="100" placeholder="不限"> %</label>
 <label>实际星级至少 <input id="starMin" type="number" min="1" max="6" placeholder="不限"></label>
@@ -121,6 +125,16 @@ let dirty=false, matches=[], edits={}, original;
 const undo=[];
 const owned=c=>c.confirmed||manual.has(c.id);
 const score=c=>edits[c.id]?.score??c.score;
+const scanned=boot.cars.filter(c=>c.confirmed&&Array.isArray(c.readings));
+const needsScore=c=>c.confirmed&&Array.isArray(c.readings)&&!score(c);
+if(scanned.length){
+ const missing=scanned.filter(c=>!c.score);
+ const conflict=missing.filter(c=>c.readings.length>1).length;
+ const single=missing.filter(c=>c.readings.length===1&&c.readings[0][1].length===1).length;
+ el("scanReport").hidden=false;
+ el("scanTotals").textContent=`全库扫描确认 ${scanned.length} 辆 · 性能分可信 ${scanned.length-missing.length} 辆 · 待核对 ${missing.length} 辆`;
+ el("scanReasons").textContent=`读数冲突 ${conflict} · 单次读数 ${single} · 其他或缺失 ${missing.length-conflict-single}。补录不改变扫描统计。`;
+}
 const stars=c=>edits[c.id]?.stars;
 const ratio=c=>c.top&&score(c)?score(c)/c.top:null;
 const eligible=c=>owned(c)&&c.top&&score(c)<=c.top&&score(c)*10>c.top*9;
@@ -289,11 +303,12 @@ function draw(){
   &&(!el("selected").checked||positions.has(c.id))&&(duel||!el("eligible").checked||eligible(c))
   &&(!min||score(c)>=min)&&(!pct||c.top&&score(c)*100>=pct*c.top)&&(!star||stars(c)>=star)
   &&(!el("review").checked||c.starCandidate&&!stars(c))
+  &&(!el("scoreReview").checked||needsScore(c))
   &&(!el("historic").checked||historyIds.has(c.id))
   &&[c.title,...c.terms].some(t=>norm(t).includes(q)));
  const metric={score,ratio,stars}[sort];
  matches.sort((a,b)=>metric?(metric(b)??-1)-(metric(a)??-1):a.title.localeCompare(b.title));
- el("filters").textContent=min||pct||star||el("historic").checked||el("review").checked?"筛选 •":"筛选";
+ el("filters").textContent=min||pct||star||el("historic").checked||el("review").checked||el("scoreReview").checked?"筛选 •":"筛选";
  el("coverage").textContent=matches.length+" / "+pool.length+" 辆";
  el("cars").replaceChildren(...matches.map(c=>card(c,positions.get(c.id))));
  if(!matches.length)el("cars").append(make("p","没有匹配车辆。","muted"),btn("清除全部筛选",clearAll,"清除全部筛选"));
@@ -322,7 +337,7 @@ function draw(){
 }
 function clearAdvanced(){
  for(const id of ["scoreMin","ratioMin","starMin"])el(id).value="";
- el("historic").checked=el("review").checked=false;draw();
+ el("historic").checked=el("review").checked=el("scoreReview").checked=false;draw();
 }
 function clearAll(){
  el("query").value=el("classFilter").value="";
@@ -344,7 +359,7 @@ el("cancel").onclick=()=>el("details").close();
 el("mp").onclick=()=>{duel=false;switchView()};
 el("duel").onclick=()=>{duel=true;switchView()};
 el("options").onchange=()=>{dirty=true;sync()};
-for(const id of ["owned","selected","eligible","sort","classFilter","query","scoreMin","ratioMin","starMin","review","historic"])
+for(const id of ["owned","selected","eligible","sort","classFilter","query","scoreMin","ratioMin","starMin","review","scoreReview","historic"])
  el(id).oninput=()=>{draw();el("cars").scrollTop=0};
 el("clear").onclick=()=>{checkpoint();current().length=0;draw();say("已清空当前车单，可撤销")};
 el("reset").onclick=()=>{
