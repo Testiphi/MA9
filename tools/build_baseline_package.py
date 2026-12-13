@@ -88,17 +88,17 @@ TASK_DISPLAY = {
     "国服_开始唤醒": ("启动", "开始唤醒"),
     "多人_通用循环入口": ("多人", "经典多人"),
     **{f"多人_{name}入口": ("多人", name) for name in ROTATING_SERIES},
-    "多人运行时_状态只读诊断": ("多人", "查看段位与车辆"),
-    "多人运行时_赛道横幅识别": ("诊断", "识别赛道横幅"),
-    "多人运行时_数据自检": ("诊断", "检查运行环境"),
-    "对决_防守自动规划入口": ("擂台", "预览防守阵容"),
-    "对决_防守自动配置入口": ("擂台", "配置五车防守"),
+    "多人运行时_状态只读诊断": ("多人", "段位与车辆"),
+    "多人运行时_赛道横幅识别": ("诊断", "赛道识别"),
+    "多人运行时_数据自检": ("诊断", "环境检查"),
+    "对决_防守自动规划入口": ("擂台", "防守预览"),
+    "对决_防守自动配置入口": ("擂台", "五车防守"),
     "用户车库_自动扫描识别并导出": ("车库", "扫描并导出"),
-    "用户车库_处理保存扫描并导出": ("车库", "处理已有扫描"),
-    "用户车库_累计已导出车库": ("车库", "合并车库记录"),
-    "语言切换_入口": ("工具", "切换简体中文"),
+    "用户车库_处理保存扫描并导出": ("车库", "继续识别"),
+    "用户车库_累计已导出车库": ("车库", "合并车库"),
+    "语言切换_入口": ("工具", "切换到简中"),
     "通用弹窗_入口": ("工具", "处理弹窗"),
-    "通用_账号被顶_立即重进": ("工具", "顶号后重进擂台"),
+    "通用_账号被顶_立即重进": ("工具", "顶号回擂台"),
 }
 
 
@@ -109,12 +109,11 @@ TASKS: list[tuple[str, str, bool, list[str] | None, str]] = [
         True,
         MP_UNIVERSAL_OPTIONS,
         (
-            "首次使用先预演，停在车辆详情页核对性能分、燃油与 TouchDrive。"
-            "切到实机自动开赛后会使用燃油并影响评级。遇到消费或未确认结果会停止。"
+            "预演停在车辆详情。实机会耗油，影响评级。经典刷满目标 34000 分，可选到传奇即停。"
         ),
     ),
     *[(name, f"多人_{name}入口", False, [f"{name}_运行方式", f"{name}_选车"],
-       f"从多人主页或本赛事介绍页开始。按本期车池选车，首局无需排名。刷满目标 {limit} 分。")
+       f"从多人主页或{name}介绍页开始，首局无需排名。实机会耗油，刷满目标 {limit} 分。持续运行不按分数停。")
       for name, limit in ROTATING_SERIES.items()],
     (
         "多人状态只读诊断（段位/选车/详情）",
@@ -450,7 +449,7 @@ def _build_mp_universal_options() -> dict:
     return {
         "多人_运行模式": {
             "type": "select",
-            "label": "运行模式",
+            "label": "经典多人 · 运行",
             "description": (
                 "首次使用可先选「仅选车预演」，自动进入选车页并停在车辆详情页验证选车与 TouchDrive，"
                 "确认无误后再切回「实机自动开赛」。全程开启蓝币零消费硬守卫。"
@@ -469,6 +468,7 @@ def _build_mp_universal_options() -> dict:
                 },
                 {
                     "name": "继续日常（确认同一账号）",
+                    "label": "续跑同一账号",
                     "description": "仅限日常 10 局意外退出后，确认同一账号并回到原多人介绍页。只跑剩余局数，不从头开赛。",
                     "option": ["多人_运行局数", "多人_达标停止", "多人_赛道策略", "多人_动态奖励"],
                     "pipeline_override": {"多人_配置_运行模式": {"attach": {
@@ -548,14 +548,6 @@ def _build_mp_universal_options() -> dict:
             "default_case": "刷满即停（34000 分）",
             "cases": [
                 {
-                    "name": "刷满即停（34000 分）",
-                    "pipeline_override": {"多人_配置_达标停止": {"attach": {"stop_rule": "series_full"}}},
-                },
-                {
-                    "name": "刷满或上传奇即停",
-                    "pipeline_override": {"多人_配置_达标停止": {"attach": {"stop_rule": "series_full_or_legend"}}},
-                },
-                {
                     "name": "仅按局数",
                     "label": "不设分数目标",
                     "pipeline_override": {"多人_配置_达标停止": {"attach": {"stop_rule": "none"}}},
@@ -589,6 +581,16 @@ def _build_mp_universal_options() -> dict:
                     "name": "段位且排名",
                     "option": ["多人_目标段位", "多人_目标排名"],
                     "pipeline_override": {"多人_配置_达标停止": {"attach": {"stop_rule": "league_and_rank"}}},
+                },
+                {
+                    "name": "刷满即停（34000 分）",
+                    "label": "34000 分停",
+                    "pipeline_override": {"多人_配置_达标停止": {"attach": {"stop_rule": "series_full"}}},
+                },
+                {
+                    "name": "刷满或上传奇即停",
+                    "label": "满分或传奇",
+                    "pipeline_override": {"多人_配置_达标停止": {"attach": {"stop_rule": "series_full_or_legend"}}},
                 },
             ],
         },
@@ -1025,7 +1027,7 @@ def _series_options(name: str, limit: int) -> dict:
              (f"刷满即停（{limit} 分）", "milestone"), ("持续运行", "continuous")]
     return {
         f"{name}_运行方式": {
-            "type": "select", "label": "运行方式", "default_case": modes[0][0],
+            "type": "select", "label": f"{name} · 运行", "default_case": modes[0][0],
             "description": "预演停在详情页。实机会消耗燃油并影响评级。持续运行不按分数或段位停止。",
             "cases": [{"name": label, "pipeline_override": {
                 f"{name}_配置_运行": {"attach": {"mode": mode}}}} for label, mode in modes],
@@ -1033,7 +1035,7 @@ def _series_options(name: str, limit: int) -> dict:
         f"{name}_选车": {
             "type": "select", "label": "没有推荐车时", "default_case": "停止并提示",
             "description": "优先选性能分超过满改 90% 的车。只用有油且可开赛的车辆，不解锁、不升星。",
-            "cases": [{"name": label, "pipeline_override": {
+            "cases": [{"name": label, "label": "选可用车中分最高的" if weak else label, "pipeline_override": {
                 f"{name}_配置_选车": {"attach": {"allow_weak": weak}}}}
                       for label, weak in (("停止并提示", False), ("改选可用车中性能最高的", True))],
         },
@@ -1219,8 +1221,10 @@ def build_options() -> dict:
     }
     modes = options["多人_运行模式"]
     modes["cases"].sort(key=lambda case: case["name"] != modes["default_case"])
+    # MFA persists a numerical index. Never move any of the G56 choices,
+    # especially the old three-race or custom-count slots, to continuous play.
     options["多人_运行局数"]["cases"].sort(
-        key=lambda case: 2 if case["name"] == "持续运行" else
+        key=lambda case: 10001 if case["name"] == "持续运行" else
         case["pipeline_override"]["多人_配置_运行局数"]["attach"].get("max_rounds", 10000)
     )
     for name, limit in ROTATING_SERIES.items():
@@ -1229,7 +1233,8 @@ def build_options() -> dict:
 
 
 def _mp_preset(options: dict, *, daily: bool, resume: bool = False) -> dict:
-    # Explicitly disable unrelated tasks even when applying over an existing list.
+    # MFA focuses the first item even if it is unchecked. A preset with a single
+    # task shows the actual execution settings instead of an unrelated preview.
     selected = {key: opt["default_case"] for key, opt in options.items()
                 if key.startswith("多人_") and "default_case" in opt}
     selected["多人_用油方式"] = "智能用油" if daily else "按原选车方案"
@@ -1243,8 +1248,8 @@ def _mp_preset(options: dict, *, daily: bool, resume: bool = False) -> dict:
         "description": ("请先确认原游戏账号已回到多人介绍页。仅意外退出且无未决比赛时可续跑。"
                         if resume else "自动识别段位并选车，最多 10 局。会消耗燃油并影响评级。"
                         if daily else "自动选车，在详情页检查车辆、燃油和自动驾驶。不会开赛。"),
-        "task": [{"name": task[0], "enabled": i == 0, **({"option": selected} if i == 0 else {})}
-                 for i, task in enumerate(TASKS)],
+        "label": "续跑" if resume else "日常" if daily else "预演",
+        "task": [{"name": TASKS[0][0], "enabled": True, "option": selected}],
     }
 
 
@@ -1255,10 +1260,8 @@ def _milestone_preset(name: str, limit: int, options: dict) -> dict:
                                            多人_用油方式="智能用油", 多人_达标停止="刷满即停（34000 分）")
     else:
         selected = {f"{name}_运行方式": f"刷满即停（{limit} 分）", f"{name}_选车": "停止并提示"}
-        profile = {"task": [{"name": task[0], "enabled": task[0] == name,
-                             **({"option": selected} if task[0] == name else {})}
-                            for task in TASKS]}
-    profile.update(name=f"{name} · 刷到 {limit} 分",
+        profile = {"task": [{"name": name, "enabled": True, "option": selected}]}
+    profile.update(name=f"{name} · 刷到 {limit} 分", label=name[:2],
                    description="实机开赛，会使用燃油并影响评级。达到目标或没有可用车时停止。")
     return profile
 
@@ -1276,7 +1279,7 @@ def write_interface(out: Path, options: dict) -> None:
             "group": [{"name": name, "default_expand": name == "多人"}
                       for name in ("启动", "多人", "擂台", "车库", "诊断", "工具")],
             "preset": [
-                {"name": "常用任务", "task": [
+                {"name": "常用任务", "label": "常用", "task": [
                     {"name": name, "enabled": checked,
                      **({"option": {"多人_运行模式": "仅选车预演"}} if checked else {})}
                     for name, entry, checked, _, _ in TASKS
@@ -1286,12 +1289,11 @@ def write_interface(out: Path, options: dict) -> None:
                 _mp_preset(options, daily=True, resume=True),
                 *[_milestone_preset(name, limit, options)
                   for name, limit in {"经典多人": 34000, **ROTATING_SERIES}.items()],
-                {"name": "开始唤醒 · 仅打开游戏", "task": [
-                    {"name": row[0], "enabled": row[1] == "国服_开始唤醒"} for row in TASKS
-                ]},
-                {"name": "性能分倒序预演", "task": [{"name": TASKS[0][0],
+                {"name": "开始唤醒 · 仅打开游戏", "label": "唤醒", "task": [
+                    {"name": task_names["国服_开始唤醒"], "enabled": True}]},
+                {"name": "性能分倒序预演", "label": "按分", "task": [{"name": TASKS[0][0], "enabled": True,
                     "option": {"多人_运行模式": "仅选车预演", "多人_选车方案": "性能分倒序"}}]},
-                {"name": "多人自检", "task": [{"name": task_names[entry]} for entry in
+                {"name": "多人自检", "label": "自检", "task": [{"name": task_names[entry], "enabled": True} for entry in
                     ("多人运行时_数据自检", "多人运行时_状态只读诊断")]},
             ],
             "controller": [{"name": "安卓端", "type": "Adb", "display_short_side": 720}],
@@ -1361,6 +1363,23 @@ def write_markers(out: Path) -> None:
         (out / name).write_text("runtime root marker\n", encoding="utf-8")
 
 
+def player_layout(ui: dict) -> None:
+    """Size the five existing MFA cards on the clean package template only."""
+    for key in ("UI.MainWindow.PositionX", "UI.MainWindow.PositionY"):
+        ui.pop(key, None)
+    slots = {
+        "task_list": (0, 0, 3, 8),
+        "settings": (3, 0, 6, 6),
+        "task_desc": (3, 6, 6, 2),
+        "live_view": (9, 0, 3, 4),
+        "log": (9, 4, 3, 4),
+    }
+    for card in ui["UI.DashboardCardGrid.Layout.TaskQueueView"]:
+        col, row, width, height = slots[card["Id"]]
+        card.update(Col=col, Row=row, ColSpan=width, RowSpan=height,
+                    ExpandedColSpan=width, ExpandedRowSpan=height)
+
+
 def assemble(out: Path, bundle: Path, work: Path) -> None:
     cohort_dir = bundle / "native-cohort"
     skel = bundle / "mfa-skeleton"
@@ -1409,12 +1428,7 @@ def assemble(out: Path, bundle: Path, work: Path) -> None:
     ui = read_json(config_path)
     # This distribution has no MirrorChyan registration. Keep manual updates available.
     ui["EnableCheckVersion"] = False
-    for key in ("UI.MainWindow.PositionX", "UI.MainWindow.PositionY"):
-        ui.pop(key, None)
-    for card in ui["UI.DashboardCardGrid.Layout.TaskQueueView"]:
-        col, width = {"task_list": (0, 3), "settings": (3, 5), "task_desc": (3, 5),
-                      "log": (8, 4), "live_view": (8, 4)}[card["Id"]]
-        card.update(Col=col, ColSpan=width, ExpandedColSpan=width)
+    player_layout(ui)
     write_json(config_path, ui)
     (out / "output").mkdir(parents=True, exist_ok=True)
     shutil.copytree(work / "dist/ma9-agent", out / "agent/ma9-agent")
