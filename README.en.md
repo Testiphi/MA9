@@ -27,6 +27,10 @@ The built-in strategy works without a garage scan. To customize it, open `MA9-æˆ
 
 G56 [completed ten consecutive Diamond races](docs/ma9-mp-g54-live.md) without manual input, including automatic switches after fuel ran out. Live refill dialogs and other leagues still need separate verification.
 
+## Gauntlet progress
+
+G56 includes defense preview and five-car setup. The [attack lineup](docs/ma9-gauntlet-lineup-20261213.md) and [five-race workflow](docs/ma9-gauntlet-daily-guards-20261213.md) have only been tested offline and are outside G56. The in-game challenge button can spend a ticket before the first race. Race starts and coin refreshes default to off. An interrupted or unconfirmed race stops the workflow.
+
 ## Development
 
 Use [setup_dev.ps1](tools/setup_dev.ps1) to prepare the Windows environment. Packaging also requires the matching native runtime, including the untracked `deps/runtime-bundle/native-cohort/host_witness_1600.dll`. Choose fresh output directories.
