@@ -15,8 +15,6 @@ from ma9_agent.race_strategy_schema import load_race_strategies
 from ma9_agent.track_recognizer import (
     CN_CITY_TO_EN_HEADERS,
     EN_HEADER_TO_CN_CITY,
-    MP_BANNER_PINK_PT_720P,
-    MP_BANNER_WHITE_PTS_720P,
     TrackRecognizer,
     canonical_city_of,
     detect_mp_match_phase,
@@ -48,10 +46,9 @@ def _make_banner_frame(lit: bool = True, hud_alive: bool = False) -> np.ndarray:
     frame = np.zeros((720, 1280, 3), dtype=np.uint8)
     frame[:] = (90, 46, 2)  # dark blue searching background (BGR)
     if lit:
-        for x, y in MP_BANNER_WHITE_PTS_720P:
-            frame[y - 3 : y + 4, x - 3 : x + 4] = (255, 255, 255)
-        px, py = MP_BANNER_PINK_PT_720P
-        frame[py - 3 : py + 4, px - 3 : px + 4] = (84, 0, 255)  # RGB(255, 0, 84) in BGR
+        frame[57:88, 123:260] = 255
+        frame[92:132, 123:245] = 255
+        frame[135:161, 123:224] = (84, 0, 255)
     if hud_alive:
         # Top-left pause button two white bars at (51,53) and (71,53) with dark center gap at (60,53)
         frame[45:62, 48:55] = (255, 255, 255)
@@ -72,9 +69,27 @@ class TrackRecognizerTest(unittest.TestCase):
         self.assertFalse(is_mp_track_banner_lit(_make_banner_frame(lit=False), bgr=True))
         # Missing pink bar fails fail-closed
         partial = _make_banner_frame(lit=True)
-        px, py = MP_BANNER_PINK_PT_720P
-        partial[py - 4 : py + 5, px - 4 : px + 5] = (255, 255, 255)
+        partial[135:161, 123:224] = 0
         self.assertFalse(is_mp_track_banner_lit(partial, bgr=True))
+
+    def test_banner_requires_aligned_strips_not_probe_pixels(self):
+        frame = _make_banner_frame(False)
+        for y in (72, 110, 149):
+            frame[y, 126] = 255 if y != 149 else (84, 0, 255)
+        self.assertFalse(is_mp_track_banner_lit(frame))
+        for left in (107, 123, 146):
+            for height in (33, 40, 57, 69, 80, 93):
+                with self.subTest(left=left, height=height):
+                    frame = _make_banner_frame(False)
+                    y = 108 - height // 2
+                    frame[y-35:y-4, left:left+110] = 240
+                    frame[y:y+height, left:left+155] = 245
+                    lap = y + height + 4
+                    frame[lap:lap+25, left:left+95] = (80, 10, 234)
+                    self.assertTrue(is_mp_track_banner_lit(frame))
+                    frame[lap:lap+25] = 0
+                    frame[lap:lap+25, left+18:left+113] = (80, 10, 234)
+                    self.assertFalse(is_mp_track_banner_lit(frame))
 
     def test_banner_pixel_probe_real_captures(self) -> None:
         searching = CAPTURES / "多人游戏_匹配中.png"

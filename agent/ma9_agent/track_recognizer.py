@@ -6,9 +6,7 @@ Calibrated directly on MA9's real 1280x720 Multiplayer captures:
   - ``captures/多人游戏_赛道加载_沙漠高速_沙漠狂奔.png``
 
 Key capabilities:
-  1. Sub-millisecond pixel detector ``is_mp_track_banner_lit(frame)`` verifying
-     the 2-white + 1-pink pre-race track banner (``(126,72)``, ``(126,110)``
-     white + ``(126,149)`` pink ``RGB(255,0,84)``).
+  1. Locate the aligned city, track and lap strips independently of title height.
   2. Match/loading phase classifier ``detect_mp_match_phase`` distinguishing
      ``searching_players``, ``track_banner_ready``, ``loading_race``, and
      ``waiting_players``.
@@ -51,7 +49,7 @@ MP_BANNER_TRACK_ROI_720P: tuple[int, int, int, int] = (115, 90, 520, 45)
 MP_SPECIAL_BANNER_ROI_720P: tuple[int, int, int, int] = (10, 113, 816, 174)
 MP_SEARCH_STATUS_ROI_720P: tuple[int, int, int, int] = (360, 520, 900, 190)
 
-# Calibrated 3-point banner lit probe at x=126 (1280x720)
+# Legacy exported sample points. Detection uses strip geometry.
 MP_BANNER_WHITE_PTS_720P: tuple[tuple[int, int], tuple[int, int]] = ((126, 72), (126, 110))
 MP_BANNER_PINK_PT_720P: tuple[int, int] = (126, 149)
 
@@ -273,20 +271,34 @@ def _normalize_frame_720p_rgb(frame: np.ndarray, *, bgr: bool = True) -> np.ndar
     return arr[:, :, ::-1] if bgr else arr
 
 
-def is_mp_track_banner_lit(frame: np.ndarray, *, bgr: bool = True) -> bool:
-    """Return True when the pre-race Multiplayer track banner (2 white + 1 pink) is visible.
+def locate_mp_banner(frame: np.ndarray, *, bgr: bool = True):
+    """Return the lap strip (x, y, w, h) of a unique aligned banner in 720p space."""
+    rgb = _normalize_frame_720p_rgb(frame, bgr=bgr)[10:220, 85:660]
+    pink = cv2.inRange(rgb, (195, 0, 45), (255, 95, 145))
+    if cv2.countNonZero(pink) < 800:
+        return None
 
-    Calibrated directly on MA9 1280x720 captures:
-      - ``(126, 72)`` & ``(126, 110)``: pure white city/track bars (``min(RGB) >= 220``)
-      - ``(126, 149)``: hot pink lap bar ``RGB(255, 0, 84)`` (``R >= 195, G <= 95, 45 <= B <= 145``)
-    """
-    rgb = _normalize_frame_720p_rgb(frame, bgr=bgr)
-    w1 = rgb[MP_BANNER_WHITE_PTS_720P[0][1], MP_BANNER_WHITE_PTS_720P[0][0]]
-    w2 = rgb[MP_BANNER_WHITE_PTS_720P[1][1], MP_BANNER_WHITE_PTS_720P[1][0]]
-    pk = rgb[MP_BANNER_PINK_PT_720P[1], MP_BANNER_PINK_PT_720P[0]]
-    white_ok = int(w1.min()) >= 220 and int(w2.min()) >= 220
-    pink_ok = int(pk[0]) >= 195 and int(pk[1]) <= 95 and 45 <= int(pk[2]) <= 145
-    return white_ok and pink_ok
+    def strips(mask, min_width, min_height, max_height):
+        stats = cv2.connectedComponentsWithStats(mask)[2][1:]
+        return [(int(x)+85, int(y)+10, int(w), int(h)) for x, y, w, h, area in stats
+                if x <= 85 and w >= min_width and min_height <= h <= max_height
+                and area >= .30 * w * h]
+
+    def above(upper, lower):
+        x, y, _, h = upper
+        return abs(x-lower[0]) <= 6 and 0 <= lower[1]-(y+h) <= 10
+
+    laps = strips(pink, 65, 19, 36)
+    if not laps:
+        return None
+    white = strips(cv2.inRange(rgb, (220, 220, 220), (255, 255, 255)), 48, 22, 108)
+    matches = [lap for lap in laps for track in white if above(track, lap)
+               for city in white if city[3] <= 45 and above(city, track)]
+    return matches[0] if len(matches) == 1 else None
+
+
+def is_mp_track_banner_lit(frame: np.ndarray, *, bgr: bool = True) -> bool:
+    return locate_mp_banner(frame, bgr=bgr) is not None
 
 
 def mp_navigation_blocked(frame, words=(), *, bgr=True) -> bool:
@@ -765,9 +777,10 @@ def recognize_mp_track_before_race(
                 observed_lines=last_result.observed_lines,
             )
 
-        lit = is_mp_track_banner_lit(frame, bgr=True)
-        if lit:
-            words = ocr_fn(context, frame, MP_BANNER_FULL_ROI_720P)
+        lap = locate_mp_banner(frame)
+        if lap:
+            x, y, _, h = lap
+            words = ocr_fn(context, frame, (x-8, 10, MP_BANNER_FULL_ROI_720P[2], y+h-10))
             res = detect_mp_track_from_ocr(words, recognizer, frame=frame, bgr=True)
             last_result = res
             if res.matched:

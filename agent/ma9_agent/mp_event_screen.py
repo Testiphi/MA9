@@ -213,7 +213,7 @@ def slipstream_start(frame, words):
     return None
 
 
-def loading_paint(frame, words, point, car_score):
+def loading_paint(frame, words, point, car_score, lap_area):
     """A red vehicle panel misread as a close button. This can only permit passive waiting."""
     if (not car_score or not point or not (780 <= point[0] <= 975 and 170 <= point[1] <= 315)
             or _number(words, (1050, 221, 1180, 295), threshold=.65) != car_score):
@@ -224,4 +224,4 @@ def loading_paint(frame, words, point, car_score):
     if (r - np.maximum(g, b) > 64).mean() < .70 or (panel.min(axis=2) > 173).any():
         return False
     return (any(t == "VS" for t, _, _ in words_in(words, (593, 297, 733, 405), .90))
-            and any(re.fullmatch(r"[1-9]圈", t) for t, _, _ in words_in(words, (95, 123, 259, 180), .85)))
+            and any(re.fullmatch(r"[1-9]圈", t) for t, _, _ in words_in(words, lap_area, .85)))

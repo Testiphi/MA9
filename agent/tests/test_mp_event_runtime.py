@@ -9,7 +9,8 @@ from test_mp_runtime import (IsolatedMPTest, ROOT, _FakeContext, _FakeController
                              _make_detail_frame, _make_list_frame)
 from ma9_agent.gauntlet_guard import DailyGuard, Halt, Sample
 from ma9_agent.models import League
-from ma9_agent.mp_runtime import _interruption, _loading_grid_colour_only, check_mp_stop_condition
+from ma9_agent.mp_runtime import _interruption, check_mp_stop_condition
+from ma9_agent.mp_loading import loading_grid_colour_only as _loading_grid_colour_only, passive_match_wait
 from ma9_agent.mp_event_runtime import EventSession, Event, _merge_view
 from ma9_agent.mp_event_rewards import first_league_reward, settlement_button, verify_receipt
 from ma9_agent.mp_stats import save_guard_frame
@@ -219,11 +220,13 @@ class EventRuntimeTests(IsolatedMPTest):
         f = np.zeros((720, 1280, 3), np.uint8)
         f[184:233, 860:912] = (40, 40, 237)
         words = [word("VS", 663, 349), word("1圈", 155, 147), word("4,393", 1124, 250)]
-        self.assertTrue(loading_paint(f, words, (887, 207), 4393))
-        self.assertFalse(loading_paint(f, words, (887, 207), 4009))
-        self.assertFalse(loading_paint(f, words[1:], (887, 207), 4393))
+        def matches(rows, score):
+            return loading_paint(f, rows, (887, 207), score, (123, 135, 224, 161))
+        self.assertTrue(matches(words, 4393))
+        self.assertFalse(matches(words, 4009))
+        self.assertFalse(matches(words[1:], 4393))
         f[205:209, 885:889] = 250
-        self.assertFalse(loading_paint(f, words, (887, 207), 4393))
+        self.assertFalse(matches(words, 4393))
 
     def test_loading_wait_requires_all_grid_anchors_and_no_spend_words(self):
         src = ROOT / "captures/多人游戏_赛道加载_神山垭口_坠落.png"
@@ -242,6 +245,55 @@ class EventRuntimeTests(IsolatedMPTest):
             self.assertFalse(allowed(rows[:i] + rows[i+1:]))
         for cue in ("购买", "充值", "确认", "点券", "取消", "蓝币", "¥6", "PAY"):
             self.assertFalse(allowed(rows+[word(cue, 683, 510, .02)]))
+
+    def test_match_cancel_needs_search_evidence_and_no_other_overlay(self):
+        f = np.zeros((720, 1280, 3), np.uint8)
+        rows = [word("正在搜索玩家", 650, 600), word("取消", 650, 650)]
+        det = _interruption(f, rows)
+        def wait(words):
+            return passive_match_wait(f, words, det, None, {})
+        self.assertEqual(wait(rows), "searching_players")
+        self.assertIsNone(wait(rows[1:]))
+        for cue in ("购买", "广告", "确认", "点券", "登录", "连接错误"):
+            self.assertIsNone(wait(rows + [word(cue, 650, 520, .05)]))
+
+    def test_wrapped_track_wait_is_specific_to_verified_event_grid(self):
+        f = np.zeros((720, 1280, 3), np.uint8)
+        f[36:68, 123:240] = 255
+        f[72:153, 123:235] = 255
+        f[155:182, 123:190] = (84, 0, 255)
+        f[202:242, 841:881] = (45, 53, 213)
+        f[536:559, 738:798] = (235, 111, 35)
+        rows = [word("1圈", 155, 169), word("VS", 663, 349),
+                word("4,009", 1141, 252, .83), word("正在载入比赛……", 1098, 671, .87)]
+        rows.extend(dict(text="3,366", confidence=.99, box=[x, 488, 64, 24])
+                    for x in (74, 380, 682))
+        det = replace(_interruption(f, rows), reason="forbidden_purchase_close_x", target=(861, 222))
+
+        def allows(words=rows, score=4009, popup=det):
+            return _loading_grid_colour_only(f, words, popup, event_car_score=score)
+
+        self.assertTrue(allows())
+        for i in range(len(rows)):
+            self.assertFalse(allows(rows[:i] + rows[i+1:]))
+        for cue in ("广告", "支付", "点券", "确认", "连接失败", "其他设备登录", "服务器错误", "重试", "¥6"):
+            self.assertFalse(allows(rows + [word(cue, 650, 510, .01)]))
+        self.assertFalse(allows(rows + [word("购", 640, 500, .01), word("买", 660, 500, .01)]))
+        self.assertFalse(allows(rows + [word("50", 850, 550, .01)]))
+        self.assertFalse(allows([word("1圈", 155, 147)] + rows[1:]))
+        self.assertFalse(allows(rows[:-1] + [rows[-2]]))
+        self.assertFalse(allows(rows + [word("4,008", 1120, 250)]))
+        self.assertFalse(allows(score=None))
+        self.assertFalse(allows(score=4008))
+        self.assertFalse(allows(popup=replace(det, reason="forbidden_purchase_no_safe_dismiss")))
+        for key in ("visual_hit", "has_currency_symbol", "right_looks_like_price", "matched_keywords"):
+            verdict = replace(det.currency_verdict, evidence={**det.currency_verdict.evidence, key: True})
+            self.assertFalse(allows(popup=replace(det, currency_verdict=verdict)))
+        f[222, 861] = 255
+        self.assertFalse(allows())
+        f[222, 861] = (45, 53, 213)
+        f[155:182, 123:190] = 0
+        self.assertFalse(allows())
 
     def test_weekend_reentry_requires_verified_head_before_selection(self):
         ctx = _FakeContext(_FakeController())
