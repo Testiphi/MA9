@@ -1,6 +1,6 @@
 # MA9 项目进度与架构交接
 
-当前多人进度见[试驾挑战与周末对决](docs/ma9-mp-rotating-series.md)。两项新赛事已分别通过源码单局闭环。经典多人见 [G56 十局验收](docs/ma9-mp-g54-live.md)。擂台见[日常保护与 BO5 离线验收](docs/ma9-gauntlet-daily-guards-20261213.md)和[五槽与实机停点](docs/ma9-gauntlet-lineup-20261213.md)。车库背景见 [G30 车库、车单和实机复验](docs/ma9-garage-and-orders-20261212.md)。原交接见[阶段冻结与续跑](docs/ma9-stage-handoff-20261212.md)。以下表格保留原基线和历史版本的范围。
+当前多人进度见[试驾挑战与周末对决](docs/ma9-mp-rotating-series.md)。试驾源码连续 3/3，已验证无油换车。周末单局通过，连续批次匹配时保护停机，加载识别已离线复验。两项均未实机刷满。经典多人见 [G56 十局验收](docs/ma9-mp-g54-live.md)。擂台见[日常保护与 BO5 离线验收](docs/ma9-gauntlet-daily-guards-20261213.md)和[五槽与实机停点](docs/ma9-gauntlet-lineup-20261213.md)。车库背景见 [G30 车库、车单和实机复验](docs/ma9-garage-and-orders-20261212.md)。原交接见[阶段冻结与续跑](docs/ma9-stage-handoff-20261212.md)。以下表格保留原基线和历史版本的范围。
 
 **截至 2026-12-13，MA9 已完成主仓库工程收拢、历史废弃实验任务清理、独立精简基线包构建，以及擂台五图布局解析与配车/BO5 策略引擎的内置化。**
 

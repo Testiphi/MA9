@@ -27,7 +27,7 @@ The built-in strategy works without a garage scan. To customize it, open `MA9-æˆ
 
 G56 [completed ten consecutive Diamond races](docs/ma9-mp-g54-live.md) without manual input, including automatic switches after fuel ran out. Live refill dialogs and other leagues still need separate verification.
 
-After G56, the source added [Trial Challenge and Weekend Duel](docs/ma9-mp-rotating-series.md). Each has completed a live single-race run. Series score targets are 34,000 for Classic, 6,000 for Trial and 3,000 for Weekend. Continuous play can ignore the score target. Only Classic offers a stop at Legend. Full milestone runs and consecutive races in the two new modes still need live verification.
+After G56, the source added [Trial Challenge and Weekend Duel](docs/ma9-mp-rotating-series.md). Each has completed a live single-race run. Series score targets are 34,000 for Classic, 6,000 for Trial and 3,000 for Weekend. Continuous play can ignore the score target. Only Classic offers a stop at Legend. Trial completed three consecutive races with a fuel-driven car change. Weekend stopped during matchmaking in its three-race test. Full milestone runs and consecutive Weekend races still need live verification.
 
 ## Gauntlet progress
 
