@@ -43,6 +43,18 @@ def _fuel(text):
     return None
 
 
+def _fuel_evidence(rows, area, threshold, crop, read_number):
+    """A second pass may fill a gap, never erase an empty tank or a conflicting read."""
+    evidence = {_fuel(t) for t, _, _ in words_in(rows, area, 0) if _fuel(t)}
+    if len(evidence) > 1:
+        return None, True
+    observed = only(evidence)
+    if observed and (not observed[0] or any(_fuel(t) for t, _, _ in words_in(rows, area, threshold))):
+        return observed, False
+    local = _fuel(read_number(crop) or "")
+    return local, bool(observed and local and observed != local)
+
+
 def _lime(frame):
     b, g, r = np.moveaxis(frame, 2, 0)
     return float(((g >= 180) & (r >= 110) & (b <= 90)).mean())
@@ -88,7 +100,17 @@ class Listing:
 
 
 def _blocked_label(text):
-    return re.search(r"升星就绪|解锁|已锁定|未拥有|购买|补充|加油|补油|门票|不可用|缺少|广告", text)
+    return re.search(r"升星|升级|解锁|锁定|未拥有|尚未获得|钥匙|购买|补充|加油|补油|门票|不可用|缺少|广告", text)
+
+
+def card_warning(frame, x, y):
+    """Veto the solid lime unlock or yellow star-up ribbon even with missing OCR.
+
+    Normal gold cards have a gradient and the regulated-car ribbon is orange.
+    Colour can only exclude a card, it can never make it playable.
+    """
+    b, g, r = np.moveaxis(frame[y+3:y+25, x+8:x+191], 2, 0)
+    return ((b < 44) & (g > 174) & (r > 160)).mean() > .55
 
 
 def survey_page(sample, lobby, catalog, read_number, check):
@@ -110,7 +132,7 @@ def survey_page(sample, lobby, catalog, read_number, check):
         labels = "".join(t for t, _, _ in words_in(rows, (x, y, x+w, y+h), 0))
         if not v or v["confidence"] < .87:
             item["reason"] = "identity_unknown"
-        elif _blocked_label(labels):
+        elif _blocked_label(labels) or card_warning(f, x, y):
             item["reason"] = "locked_or_upgrade"
         elif _lime(f[y+190:y+212, x+12:x+71]) < .43:
             item["reason"] = "no_fuel_indicator"
@@ -121,18 +143,18 @@ def survey_page(sample, lobby, catalog, read_number, check):
             result.append((item, None))
             continue
         car = catalog[v["id"]]
-        fuel = only({_fuel(t) for t, _, _ in words_in(rows, (x+6, y+177, x+97, y+224), .7)
-                     if _fuel(t)})
-        if not fuel:
-            fuel = _fuel(read_number((x+30, y+183, 45, 35)) or "")
+        fuel, conflict = _fuel_evidence(rows, (x+6, y+177, x+97, y+224), .7,
+                                        (x+30, y+183, 45, 35), read_number)
+        if conflict or not fuel or not fuel[0]:
+            item.update(reason="conflicting_fuel" if conflict else "fuel_unverified", fuel=fuel)
+            result.append((item, None))
+            continue
         values = {current_score(t) for t, _, _ in words_in(rows, (x+10, y+28, x+201, y+86), .8)
                   if current_score(t)}
+        score = only(values) if values else current_score(read_number((x+24, y+34, 69, 31)))
         if len(values) > 1:
             item["reason"] = "conflicting_score"
-        score = only(values) or current_score(read_number((x+24, y+34, 69, 31)))
-        if not fuel or not fuel[0]:
-            item["reason"] = "fuel_unverified"
-        if score is None or score > car["maximum"]:
+        elif score is None or score > car["maximum"]:
             item["reason"] = "score_unverified"
         item.update(score=score, fuel=fuel, maximum=car["maximum"], fixed="规定车辆" in labels)
         listing = None if item["reason"] else Listing(
@@ -148,7 +170,7 @@ def detail_car(sample, listing, read_number):
     rows, f = sample.words, sample.frame
     detail = read_mp_detail_status(f, rows, require_verified_fuel=True)
     button = list(words_in(rows, (956, 589, 1260, 703), 0))
-    if (detail.blocked_reason or any(_blocked_label(t) or "升星" in t for t, _, _ in button)
+    if (detail.blocked_reason or any(_blocked_label(t) for t, _, _ in button)
             or any(t in TRIAL_TIERS for t, _, _ in button)):
         raise Halt("event_car_unavailable")
     if (not detail.play_button_lit or detail.touchdrive_on is not True
@@ -172,10 +194,10 @@ def detail_car(sample, listing, read_number):
         return None
     if score != listing.score or not 0 < score <= listing.maximum:
         raise Halt("event_score_changed")
-    fuels = {_fuel(t) for t, _, _ in words_in(rows, (475, 638, 692, 693), .65) if _fuel(t)}
-    if len(fuels) > 1:
+    fuel, conflict = _fuel_evidence(rows, (475, 638, 692, 693), .65,
+                                    (515, 642, 65, 38), read_number)
+    if conflict:
         raise Halt("event_fuel_conflict")
-    fuel = only(fuels) or _fuel(read_number((515, 642, 65, 38)) or "")
     if fuel is None:
         return None
     if not fuel[0] or fuel != (listing.fuel, listing.capacity):

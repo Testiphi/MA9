@@ -13,7 +13,7 @@ from .mp_control import touch_swipe
 from .mp_event_pool import Event, order_eligible
 from .mp_event_rewards import first_league_reward, settlement_button, verify_receipt
 from .mp_event_screen import LIMITS, locate_entry, read_event_lobby, slipstream_start, words_in
-from .mp_event_selection import catalog_for_events, detail_car, list_identity, survey_page
+from .mp_event_selection import card_warning, catalog_for_events, detail_car, list_identity, survey_page
 from .vehicle_screen import detect_cards
 
 
@@ -80,6 +80,35 @@ def _same_body(left, right, old, new):
     a = left[y+80:y+169, x+24:x+262]
     b = right[v+80:v+169, u+24:u+262]
     return y == v and float(cv2.absdiff(a, b).mean()) < 16
+
+
+def _merge_view(pool, excluded, seen):
+    """A later sighting cannot overrule a safety veto on an overlapping page."""
+    for info, card in seen:
+        key = info.get("vehicle_id")
+        if not key:
+            continue
+        if info["reason"] in {"locked_or_upgrade", "no_fuel_indicator", "higher_league",
+                             "conflicting_score", "conflicting_fuel", "fuel_unverified"}:
+            excluded.add(key)
+            pool.pop(key, None)
+        if card and key not in excluded:
+            prior = pool.get(key)
+            if prior and not card.same(prior):
+                raise Halt("event_listing_changed")
+            pool[key] = card
+
+
+def _card_still_safe(frame, fresh, card):
+    """Protect the small status ribbon and fuel tile that a whole-page diff may miss."""
+    x, y, _, _ = card.box
+    if card_warning(fresh, x, y) or card.box not in detect_cards(fresh):
+        return False
+    for left, top, w, h in ((6, 2, 199, 69), (10, 185, 76, 31), (86, 94, 116, 62)):
+        roi = slice(y+top, y+top+h), slice(x+left, x+left+w)
+        if (cv2.absdiff(frame[roi], fresh[roi]).mean(axis=2) > 40).mean() > .05:
+            return False
+    return True
 
 
 class EventSession:
@@ -284,7 +313,7 @@ class EventSession:
     def _survey(self, row):
         self.guard.tap((1110, 650), "intro_to_list")
         self.guard.wait(2.15)
-        pool, pages = {}, []
+        pool, pages, excluded = {}, [], set()
         row["event_pages"] = pages
         previous = None
         initial = self._head(row)
@@ -297,17 +326,13 @@ class EventSession:
                 if _same_view(before, frame):
                     if not _tail(frame, boxes):
                         raise Halt("event_list_stalled")
+                    _merge_view(pool, excluded, seen)
                     break
                 if not any(_same_body(before, frame, old, new) for old in old_boxes for new in boxes
                            if old[0] > new[0] + 18 and old[1] == new[1]):
                     raise Halt("event_list_gap")
             pages.append([info for info, _ in seen])
-            for _, card in seen:
-                if card:
-                    prior = pool.get(card.vehicle_id)
-                    if prior and not card.same(prior):
-                        raise Halt("event_listing_changed")
-                    pool[card.vehicle_id] = card
+            _merge_view(pool, excluded, seen)
             if _tail(frame, boxes):
                 break
             previous = (frame, boxes)
@@ -325,7 +350,7 @@ class EventSession:
         if len(same) != 1 or not _same_view(sample.frame, again.frame):
             raise Halt("event_card_changed")
         fresh = self.guard.capture("event_card_verify")
-        if not _same_view(again.frame, fresh):
+        if not _same_view(again.frame, fresh) or not _card_still_safe(again.frame, fresh, same[0]):
             raise Halt("event_view_changed")
         self.guard.tap(same[0].point, "event_car_body")
         self.guard.wait(2.05)
@@ -403,6 +428,9 @@ class EventSession:
             raise Halt("event_no_recommended_car" if pool else "event_no_available_car")
         best = options[0]
         for attempt in range(len(row["event_pages"])+2):
+            if any(info.get("vehicle_id") == best.vehicle_id and not best.same(card)
+                   for info, card in seen):
+                raise Halt("event_card_changed")
             current = next((c for _, c in seen if c and c.same(best)), None)
             if current:
                 return self._inspect(current, sample)

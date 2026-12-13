@@ -10,11 +10,11 @@ from test_mp_runtime import (IsolatedMPTest, ROOT, _FakeContext, _FakeController
 from ma9_agent.gauntlet_guard import DailyGuard, Halt, Sample
 from ma9_agent.models import League
 from ma9_agent.mp_runtime import _interruption, _loading_grid_colour_only, check_mp_stop_condition
-from ma9_agent.mp_event_runtime import EventSession, Event
+from ma9_agent.mp_event_runtime import EventSession, Event, _merge_view
 from ma9_agent.mp_event_rewards import first_league_reward, settlement_button, verify_receipt
 from ma9_agent.mp_stats import save_guard_frame
 from ma9_agent.mp_event_screen import locate_entry, read_event_lobby, LIMITS, SERIES, loading_paint
-from ma9_agent.mp_event_selection import Listing, current_score, detail_car
+from ma9_agent.mp_event_selection import Listing, current_score, detail_car, survey_page
 from ma9_agent.mp_workflows import BATCH_SIZE, run_batches
 from ma9_agent.runtime_config import RuntimeConfig
 from ma9_agent.track_recognizer import TrackRecognizer
@@ -54,7 +54,89 @@ def details():
                   ("TOUCHDRIVE", 890, 626), ("开始", 1110, 650))
 
 
+def selection(event):
+    f = _make_list_frame(League.BRONZE)
+    if event is Event.TRIAL:
+        for x in range(784, 1006, 55):
+            f[90:115, x-8:x+8] = 190
+    f[130:135, 538:580] = 0
+    frame, rows = screen(f, ("车辆选择", 161, 100), ("规定车辆", 548, 210),
+                         ("4,393", 479, 245), ("ZENVO", 745, 326), ("AURORA AGIL", 768, 350),
+                         ("4/4", 450, 395))
+    if event is Event.WEEKEND:
+        rows.append(word("周末对决", 141, 406))
+    return frame, rows
+
+
 class EventRuntimeTests(IsolatedMPTest):
+    def _survey(self, event, frame, words, read_number=None):
+        series = EventSession(event, ROOT)
+        intro_frame, intro_rows = intro(event)
+        lobby = read_event_lobby(intro_rows, intro_frame, event)
+        return survey_page(Sample(frame, words, 1234, 22345), lobby, series.catalog,
+                           read_number or (lambda _: self.fail("unexpected numeric retry")), lambda: None)
+
+    def test_unlock_and_star_up_are_excluded_even_when_ocr_misses_the_ribbon(self):
+        f, words = selection(Event.WEEKEND)
+        for label in ("解锁", "升 星", "升级", "需钥匙", "锁定", "未拥有", "已可解锁"):
+            seen = self._survey(Event.WEEKEND, f, words+[word(label, 509, 208, .02)])
+            self.assertEqual((seen[0][0]["reason"], seen[0][1]), ("locked_or_upgrade", None))
+        for colour, blocked in (((18, 251, 195), True), ((5, 187, 243), True),
+                                ((16, 127, 255), False), ((22, 160, 229), False)):
+            f[198:220, 418:601] = colour
+            info, card = self._survey(Event.WEEKEND, f, words)[0]
+            self.assertEqual(info["reason"], "locked_or_upgrade" if blocked else None)
+            self.assertEqual(card is None, blocked)
+
+    def test_zero_and_conflicting_fuel_cannot_be_replaced_by_numeric_retry(self):
+        f, words = selection(Event.TRIAL)
+        for extra, reason in (([word("0/4", 453, 396, .04)], "fuel_unverified"),
+                              ([words[-1], word("0/4", 452, 393)], "conflicting_fuel"),
+                              ([words[-1], word("3/5", 454, 390)], "conflicting_fuel"),
+                              ([words[-1], word("4,388", 501, 245)], "conflicting_score")):
+            info, card = self._survey(Event.TRIAL, f, words[:-1]+extra)[0]
+            self.assertEqual((info["reason"], card), (reason, None))
+        weak = words[:-1]+[word("3/4", 453, 396, .3)]
+        info, card = self._survey(Event.TRIAL, f, weak, lambda _: "4/4")[0]
+        self.assertEqual((info["reason"], card), ("conflicting_fuel", None))
+        _, card = self._survey(Event.TRIAL, f, words[:-1], lambda _: "4/4")[0]
+        self.assertEqual(card.fuel, 4)
+        detail, rows = details()
+        with self.assertRaisesRegex(Halt, "event_fuel_conflict"):
+            detail_car(Sample(detail, rows+[word("0/4", 542, 663, .15)], None, None), card, lambda _: "4/4")
+
+    def test_overlap_veto_applies_in_both_directions_for_the_current_survey(self):
+        f, words = selection(Event.WEEKEND)
+        good = self._survey(Event.WEEKEND, f, words)
+        for reason in ("locked_or_upgrade", "conflicting_fuel", "conflicting_score", "higher_league",
+                       "no_fuel_indicator", "fuel_unverified"):
+            bad = [({**good[0][0], "reason": reason}, None)]
+            for sequence in ((good, bad), (bad, good), (good, bad, good)):
+                pool, excluded = {}, set()
+                for seen in sequence:
+                    _merge_view(pool, excluded, seen)
+                self.assertEqual(pool, {})
+                self.assertEqual(excluded, {good[0][1].vehicle_id})
+
+    def test_local_change_after_card_read_never_enters_detail(self):
+        event = Event.TRIAL
+        f, words = selection(event)
+        sample = Sample(f, words, 1234, 22345)
+        seen = self._survey(event, f, words)
+        ctx = _FakeContext(_FakeController())
+        series = EventSession(event, ROOT)
+        for ys, xs, colour in ((slice(198, 220), slice(418, 601), (18, 251, 195)),
+                               (slice(385, 410), slice(420, 486), (0, 0, 0)),
+                               (slice(305, 340), slice(520, 600), (0, 0, 0))):
+            change = f.copy()
+            change[ys, xs] = colour
+            series.guard = DailyGuard(ctx, lambda _: change, None, lambda _: None, None)
+            with patch.object(series, "_page", return_value=(sample, seen)):
+                with self.assertRaisesRegex(Halt, "event_view_changed"):
+                    series._inspect(seen[0][1], sample)
+            self.assertIs(series.guard.frame, change)
+            self.assertEqual(ctx.tasker.controller.actions, [])
+
     def test_settlement_disabled_repeated_or_fading_button_is_not_an_action(self):
         ctx = _FakeContext(_FakeController())
         series = EventSession(Event.WEEKEND, ROOT)
@@ -235,16 +317,7 @@ class EventRuntimeTests(IsolatedMPTest):
         state = {"page": "intro", "reads": 0}
         boards = {"intro": intro(event, initial, initial > 0), "detail": details(),
                   "result": intro(event, final, True)}
-        f = _make_list_frame(League.BRONZE)
-        if event is Event.TRIAL:
-            for x in range(784, 1006, 55):
-                f[90:115, x-8:x+8] = 190
-        f[130:135, 538:580] = 0
-        boards["list"] = screen(f, ("车辆选择", 161, 100), ("规定车辆", 548, 210),
-                                ("4,393", 479, 245), ("ZENVO", 745, 326), ("AURORA AGIL", 768, 350),
-                                ("4/4", 450, 395))
-        if event is Event.WEEKEND:
-            boards["list"][1].append(word("周末对决", 141, 406))
+        boards["list"] = selection(event)
         def tap(_, x, y):
             current = state["page"]
             self.assertEqual((x, y), (554, 320) if current == "list" else (1110, 650))
