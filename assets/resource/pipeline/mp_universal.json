@@ -34,6 +34,22 @@
             "upload_race_tape_enabled": false
         }
     },
+    "多人_试驾挑战入口": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "ma9_mp_event_run",
+        "custom_action_param": {"event": "试驾挑战"}
+    },
+    "多人_周末对决入口": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "ma9_mp_event_run",
+        "custom_action_param": {"event": "周末对决"}
+    },
+    "试驾挑战_配置_运行": {"recognition": "DirectHit", "action": "DoNothing", "attach": {}},
+    "试驾挑战_配置_选车": {"recognition": "DirectHit", "action": "DoNothing", "attach": {}},
+    "周末对决_配置_运行": {"recognition": "DirectHit", "action": "DoNothing", "attach": {}},
+    "周末对决_配置_选车": {"recognition": "DirectHit", "action": "DoNothing", "attach": {}},
     "多人运行时_状态只读诊断": {
         "recognition": "DirectHit",
         "action": "Custom",

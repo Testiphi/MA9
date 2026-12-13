@@ -303,6 +303,18 @@
         {
             "name": "带Custom的任务",
             "entry": "MyTask4"
+        },
+        {
+            "name": "试驾挑战（选车预演）",
+            "entry": "多人_试驾挑战入口",
+            "default_check": false,
+            "description": "从多人主页或试驾挑战介绍页开始，停在车辆详情，不开赛。"
+        },
+        {
+            "name": "周末对决（选车预演）",
+            "entry": "多人_周末对决入口",
+            "default_check": false,
+            "description": "须在周末系列赛开放期间运行，停在车辆详情，不开赛。"
         }
     ],
     "option": {

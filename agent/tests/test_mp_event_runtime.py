@@ -9,13 +9,13 @@ from test_mp_runtime import (IsolatedMPTest, ROOT, _FakeContext, _FakeController
                              _make_detail_frame, _make_list_frame)
 from ma9_agent.gauntlet_guard import DailyGuard, Halt, Sample
 from ma9_agent.models import League
-from ma9_agent.mp_runtime import (_interruption, _loading_grid_colour_only,
-                                  run_mp_repeatable_loop, check_mp_stop_condition)
+from ma9_agent.mp_runtime import _interruption, _loading_grid_colour_only, check_mp_stop_condition
 from ma9_agent.mp_event_runtime import EventSession, Event
 from ma9_agent.mp_event_rewards import first_league_reward, settlement_button, verify_receipt
 from ma9_agent.mp_stats import save_guard_frame
 from ma9_agent.mp_event_screen import locate_entry, read_event_lobby, LIMITS, SERIES, loading_paint
 from ma9_agent.mp_event_selection import Listing, current_score, detail_car
+from ma9_agent.mp_workflows import BATCH_SIZE, run_batches
 from ma9_agent.runtime_config import RuntimeConfig
 from ma9_agent.track_recognizer import TrackRecognizer
 
@@ -231,7 +231,7 @@ class EventRuntimeTests(IsolatedMPTest):
         self.assertIsNone(current_score("521"))
         self.assertEqual(current_score("4,005/4,073"), 4005)
 
-    def replay(self, event, *, initial=0, final=60, cap=True, interrupt=None, live=True):
+    def replay(self, event, *, initial=0, final=60, cap=True, interrupt=None, live=True, scores=None):
         state = {"page": "intro", "reads": 0}
         boards = {"intro": intro(event, initial, initial > 0), "detail": details(),
                   "result": intro(event, final, True)}
@@ -248,7 +248,7 @@ class EventRuntimeTests(IsolatedMPTest):
         def tap(_, x, y):
             current = state["page"]
             self.assertEqual((x, y), (554, 320) if current == "list" else (1110, 650))
-            state["page"] = {"intro":"list", "list":"detail", "detail":"sent"}[current]
+            state["page"] = {"intro":"list", "result":"list", "list":"detail", "detail":"sent"}[current]
         ctx = _FakeContext(_FakeController(tap))
         def ocr(_, frame, roi):
             page = state["page"]
@@ -262,17 +262,38 @@ class EventRuntimeTests(IsolatedMPTest):
             return boards[page][1]
         def run(*args):
             self.assertEqual(state["page"], "sent")
+            if scores is not None:
+                boards["result"] = intro(event, next(scores), True)
             state["page"] = "result"
             return dict(race_started=True, accepted_progress=100, status="finished_race", stop_reason="screen:result")
         series = EventSession(event, ROOT, stop_at_limit=cap, number_fn=lambda *_: None)
         cat = RuntimeConfig.load(ROOT).load_race_strategies("all_261")
         rec = TrackRecognizer(cat).recognize_from_lines(["沙漠高速", "长路漫漫"])
-        with patch("ma9_agent.mp_runtime.recognize_mp_track_before_race", return_value=rec):
-            out = run_mp_repeatable_loop(ctx, ROOT, cat, **self.outputs, series=series, allow_start_race=live,
+        with patch("ma9_agent.mp_runtime.recognize_mp_track_before_race", return_value=rec), \
+                patch("ma9_agent.mp_runtime._emit_mp_gui_log"):
+            out = run_batches(ctx, ROOT, cat, **self.outputs, series=series, allow_start_race=live,
+                repeat=scores is not None, max_rounds=BATCH_SIZE if scores is not None else 1,
                 capture_fn=lambda _: boards[state["page"]][0], ocr_fn=ocr, race_runner_fn=run,
                 emit_gui_log=False, sleep=lambda _: None)
         self.assertNotEqual(out["status"], "runtime_error", out["rounds"][-1])
         return out, ctx.tasker.controller.actions
+
+    def test_first_unranked_race_through_batch_boundary_and_milestone(self):
+        goal = LIMITS[Event.TRIAL]
+        scores = iter([100 * i for i in range(1, BATCH_SIZE+1)] + [goal + 15])
+        out, actions = self.replay(Event.TRIAL, scores=scores)
+        self.assertEqual((out["status"], out["workflow_completed"], out["completed_rounds"]),
+                         ("stopped_target_reached", BATCH_SIZE + 1, 1))
+        self.assertEqual(len(actions), 3 * (BATCH_SIZE + 1))
+        row = out["rounds"][-1]
+        self.assertFalse(row["lobby"]["unranked"])
+        self.assertEqual(row["post_lobby"]["milestone_score"], goal + 15)
+
+    def test_weekend_continuous_ignores_cap_but_never_score_regression(self):
+        goal = LIMITS[Event.WEEKEND]
+        out, actions = self.replay(Event.WEEKEND, scores=iter([goal, goal+100, 0]), cap=False)
+        self.assertEqual(out["status"], "event_score_regressed")
+        self.assertEqual((len(actions), out["workflow_completed"]), (9, 2))
 
     def test_stops_before_input_and_after_confirmed_return(self):
         for event in Event:

@@ -1117,7 +1117,7 @@ def resolve_mp_loop_params(
     if not isinstance(params, dict):
         params = {}
     merged = dict(params)
-    current_form = advanced = custom_rounds = False
+    current_form = advanced = custom_rounds = repeat = False
     if context is not None and hasattr(context, "get_node_data"):
         for node_name in MP_UNIVERSAL_CONFIG_NODES:
             if current_form:
@@ -1136,18 +1136,23 @@ def resolve_mp_loop_params(
                 attach = node_data.get("attach")
                 if isinstance(attach, dict):
                     attach = dict(attach)
+                    wants_repeat = attach.pop("repeat_batches", False) is True
                     if node_name == "多人_配置_运行模式":
                         current_form = attach.pop("mp_form_version", None) == 2
                     elif node_name == "多人_配置_运行局数":
                         custom_rounds = attach.pop("use_custom_rounds", False) is True
+                        repeat = wants_repeat and not custom_rounds
                     elif node_name == "多人_配置_高级设置":
                         advanced = attach.pop("advanced_enabled", False) is True
                     merged.update(attach)
+    merged.pop("repeat_batches", None)
     if current_form:
         if not advanced:
             merged.update(upload_race_tape_enabled=False, upload_race_tape_url="")
         if merged.get("allow_start_race") is not True and merged.get("resume_daily") is not True:
             merged.update(max_rounds=1, stop_rule="none", upload_race_tape_enabled=False)
+        elif repeat and merged.get("allow_start_race") is True and not merged.get("resume_daily"):
+            merged["repeat_batches"] = True
     return merged
 
 
@@ -1168,7 +1173,8 @@ class MPLoopRunAction(CustomAction):
     def _run_locked(self, context: Context, argv: CustomAction.RunArg) -> bool:
         from ma9_agent.models import League
         from ma9_agent.mp_continuation import daily_binding, resume_plan, verify_lobby
-        from ma9_agent.mp_runtime import load_mp_car_selection_strategy, run_mp_repeatable_loop
+        from ma9_agent.mp_runtime import load_mp_car_selection_strategy
+        from ma9_agent.mp_workflows import run_batches
 
         root = find_project_root()
         from ma9_agent.remote_config import task_defaults
@@ -1195,10 +1201,11 @@ class MPLoopRunAction(CustomAction):
             params.update(allow_start_race=True, max_rounds=plan["remaining"])
         if context.tasker.stopping:
             return False
-        result = run_mp_repeatable_loop(
+        result = run_batches(
             context,
             root,
             catalog,
+            repeat=params.get("repeat_batches") is True,
             max_rounds=max(1, _optional_int(params.get("max_rounds")) or 1),
             daily_binding=binding, continuation=plan, track_active=True,
             allow_start_race=params.get("allow_start_race") is True,
@@ -1233,6 +1240,8 @@ class MPLoopRunAction(CustomAction):
         )
         from ma9_agent.mp_stats import atomic_json
 
+        if result is None:
+            return False
         public = {k: params[k] for k in ("max_rounds", "allow_start_race", "record_race_tape",
                                          "upload_race_tape_enabled") if isinstance(params.get(k), (int, bool))}
         report = {"event": "ma9_mp_loop_run", "resolved_params": public, **result}
@@ -1249,3 +1258,45 @@ class MPLoopRunAction(CustomAction):
             return False
         return ((status == "completed" and completed == result["max_rounds"])
                 or status in {"dry_run_ready", "stopped_target_reached"})
+
+
+@AgentServer.custom_action("ma9_mp_event_run")
+class MPEventRunAction(CustomAction):
+    """Trial challenge and weekend duel share a controller lock with classic MP."""
+
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        from ma9_agent.mp_continuation import Refused, exclusive
+        from ma9_agent.mp_control import stopping
+        from ma9_agent.mp_runtime import _emit_mp_gui_log
+        from ma9_agent.mp_stats import atomic_json
+        from ma9_agent.mp_workflows import resolve_series, run_series
+
+        if stopping(context):
+            return False
+        root = find_project_root()
+        try:
+            settings = resolve_series(context, argv)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            _emit_mp_gui_log(context, "赛事设置不完整，请重新选择试驾挑战或周末对决")
+            return False
+        try:
+            with exclusive(root / "debug"):
+                result = run_series(context, root, settings)
+                if result is None:
+                    return False
+                folder = root / "debug" / ("mp_" + settings.event.name.lower())
+                atomic_json(folder / "latest.json", dict(event=settings.event.value, mode=settings.mode, **result))
+        except Refused as exc:
+            _emit_mp_gui_log(context, str(exc))
+            return False
+        except OSError:
+            _emit_mp_gui_log(context, "无法读写赛事记录，请核对游戏状态和本地目录")
+            return False
+        if stopping(context) or result["completed_rounds"] != result["stats"]["matches_completed"]:
+            return False
+        status = result["status"]
+        if not settings.live:
+            return status == "dry_run_ready" and not result["starts_race"]
+        return (status == "stopped_target_reached" and settings.limit
+                or (status == "completed" and not settings.repeat
+                    and result["completed_rounds"] == result["max_rounds"]))

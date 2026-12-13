@@ -252,7 +252,7 @@ class Reliability(IsolatedMPTest):
                  refill=None,
                  loading=None,
                  match_error=False,
-                 intro_base=1010, **options):
+                 intro_base=1010, milestones=None, intro_league="青铜", **options):
         state = {"screen": INTRO, "idx": 0}
         if refill:
             from test_popup_tool import refill_fixture
@@ -386,7 +386,9 @@ class Reliability(IsolatedMPTest):
                     state["post_reads"] = state.get("post_reads", 0) + 1
                     if state["post_reads"] > 2:
                         return words("恭喜", "你获得了这些奖励", "卡牌")
-                return words("经典系列赛", "排行榜", "里程碑", "青铜") + [
+                score = milestones[state["idx"]] if milestones else None
+                metric = [{"text": str(score), "box": [330, 556, 87, 30]}] if score is not None else []
+                return words("经典系列赛", "排行榜", "里程碑", intro_league) + metric + [
                     {"text": str(intro_base + 10 * state["idx"]), "box": [90, 300, 60, 30]},
                     {"text": "31,465+", "box": [700, 16, 85, 27]}]
             if frame is LIST:
@@ -595,6 +597,21 @@ class Reliability(IsolatedMPTest):
         self.assertEqual(out["stats"]["strategies_executed"], 1)
         self.assertFalse(out["diagnostics"])
         self.assertTrue(self.outputs["race_tape_path"].exists())
+
+    def test_classic_milestone_and_optional_legend_stop(self):
+        for points, league, rule, starts, status in (
+            ([34000], "钻石", "series_full", 0, "stopped_target_reached"),
+            ([33999, 34100], "青铜", "series_full", 1, "stopped_target_reached"),
+            ([3000], "传奇", "series_full_or_legend", 0, "stopped_target_reached"),
+            ([None], "传奇", "series_full_or_legend", 0, "stopped_target_reached"),
+            ([None], "钻石", "series_full_or_legend", 0, "stop_metric_unknown"),
+            ([None], "传奇", "series_full", 0, "stop_metric_unknown"),
+        ):
+            with self.subTest(league=league, rule=rule, points=points):
+                out = self.simulate(["ok"], target=2, stop_rule=rule, milestones=points, intro_league=league)
+                self.assertEqual((out["status"], out["stats"]["start_operations"]), (status, starts))
+                if not starts:
+                    self.assertEqual(self.ctrl.actions, [])
 
     def test_loading_and_race_stop(self):
         for out in [self.simulate([], stop_at=BLANK), self.simulate(["stop"])]:
@@ -1175,12 +1192,12 @@ class Reliability(IsolatedMPTest):
         work = self.outputs["stats_path"].parent
         builder.write_interface(work, builder.build_options())
         interface = json.loads((work / "interface.json").read_bytes())
-        self.assertEqual(len(interface["task"]), 13)
+        self.assertEqual(len(interface["task"]), 15)
         groups = {group["name"] for group in interface["group"]}
         self.assertTrue(all(task["group"][0] in groups for task in interface["task"]))
         options = interface["option"]
         common = interface["preset"][0]["task"]
-        self.assertEqual(len(common), 13)
+        self.assertEqual(len(common), 15)
         self.assertEqual([t["name"] for t in common if t["enabled"]], [interface["task"][0]["name"]])
         for profile in interface["preset"]:
             for task in profile["task"]:

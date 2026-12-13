@@ -3128,7 +3128,8 @@ def run_mp_repeatable_loop(
                         continue
                     return "intro_navigation_failed"
             required = {"target_rank": lobby.rank_position, "target_rating": lobby.rating,
-                        "series_full": lobby.milestone_score, "series_full_or_legend": lobby.milestone_score,
+                        "series_full": lobby.milestone_score,
+                        "series_full_or_legend": True if lobby.league == League.LEGEND else lobby.milestone_score,
                         "target_milestone": lobby.milestone_score, "league_or_rank": lobby.rank_position,
                         "league_and_rank": lobby.rank_position}
             if lobby.league is None or required.get(rule, True) is None:

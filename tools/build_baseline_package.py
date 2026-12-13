@@ -7,9 +7,8 @@ models including ``english_v4``, and ``ma9-selection.exe``). It has ZERO
 references to ``MA9-evidence/`` or ``MA9-worktrees/``.
 
 Output (default: ``dist/MA9-baseline``):
-- 11 production/utility tasks (all 10 one-off test/evidence/probe tasks removed)
-- 24 portable options (all 6 hardcoded account confirmations removed)
-- 18 active runtime pipeline files (14 dead test/boilerplate pipelines removed)
+- Production tasks, grouped options and working presets from the tables below
+- Only the selected runtime pipelines and their required resources
 - Zero personal garage caches, zero hardcoded account labels, zero path pins
 """
 from __future__ import annotations
@@ -78,6 +77,7 @@ AGENT_BIN_RE = re.compile(
 )
 
 DEFENSE_OPTION = "对决防守车辆等级"
+ROTATING_SERIES = {"试驾挑战": 6000, "周末对决": 3000}
 
 MP_UNIVERSAL_OPTIONS: list[str] = [
     "多人_运行模式", "多人_选车方案", "多人_用油方式", "多人_高级设置",
@@ -87,6 +87,7 @@ MP_UNIVERSAL_OPTIONS: list[str] = [
 TASK_DISPLAY = {
     "国服_开始唤醒": ("启动", "开始唤醒"),
     "多人_通用循环入口": ("多人", "经典多人"),
+    **{f"多人_{name}入口": ("多人", name) for name in ROTATING_SERIES},
     "多人运行时_状态只读诊断": ("多人", "查看段位与车辆"),
     "多人运行时_赛道横幅识别": ("诊断", "识别赛道横幅"),
     "多人运行时_数据自检": ("诊断", "检查运行环境"),
@@ -112,6 +113,9 @@ TASKS: list[tuple[str, str, bool, list[str] | None, str]] = [
             "切到实机自动开赛后会使用燃油并影响评级。遇到消费或未确认结果会停止。"
         ),
     ),
+    *[(name, f"多人_{name}入口", False, [f"{name}_运行方式", f"{name}_选车"],
+       f"从多人主页或本赛事介绍页开始。按本期车池选车，首局无需排名。刷满目标 {limit} 分。")
+      for name, limit in ROTATING_SERIES.items()],
     (
         "多人状态只读诊断（段位/选车/详情）",
         "多人运行时_状态只读诊断",
@@ -474,8 +478,8 @@ def _build_mp_universal_options() -> dict:
         },
         "多人_运行局数": {
             "type": "select",
-            "label": "运行局数",
-            "description": "每局需完成结算并返回。开赛次数不超过所选上限，结果不明时停止。",
+            "label": "运行上限",
+            "description": "持续运行时按下方条件停止。结果不明、无车或出现费用提示时仍会停止。",
             "default_case": "1 局（单局验证）",
             "cases": [
                 {
@@ -485,7 +489,12 @@ def _build_mp_universal_options() -> dict:
                 },
                 {
                     "name": "持续挂机（999 局）",
+                    "label": "999 局（旧配置）",
                     "pipeline_override": {"多人_配置_运行局数": {"attach": {"max_rounds": 999}}},
+                },
+                {
+                    "name": "持续运行",
+                    "pipeline_override": {"多人_配置_运行局数": {"attach": {"max_rounds": 20, "repeat_batches": True}}},
                 },
                 {
                     "name": "1 局（单局验证）",
@@ -534,12 +543,21 @@ def _build_mp_universal_options() -> dict:
         },
         "多人_达标停止": {
             "type": "select",
-            "label": "达标自动停止",
-            "description": "每局返回经典系列赛首页时自动检测段位、评级分、系列赛里程碑分与排行榜排名；满足即安全停止。",
-            "default_case": "仅按局数",
+            "label": "达标停止",
+            "description": "开赛前和结算后都检查。选择「持续运行」和「不设分数目标」可一直刷。",
+            "default_case": "刷满即停（34000 分）",
             "cases": [
                 {
+                    "name": "刷满即停（34000 分）",
+                    "pipeline_override": {"多人_配置_达标停止": {"attach": {"stop_rule": "series_full"}}},
+                },
+                {
+                    "name": "刷满或上传奇即停",
+                    "pipeline_override": {"多人_配置_达标停止": {"attach": {"stop_rule": "series_full_or_legend"}}},
+                },
+                {
                     "name": "仅按局数",
+                    "label": "不设分数目标",
                     "pipeline_override": {"多人_配置_达标停止": {"attach": {"stop_rule": "none"}}},
                 },
                 {
@@ -1002,6 +1020,26 @@ def _build_mp_universal_options() -> dict:
     }
 
 
+def _series_options(name: str, limit: int) -> dict:
+    modes = [("仅选车预演", "preview"), ("实机 1 局", "single"), ("实机 3 局", "three"),
+             (f"刷满即停（{limit} 分）", "milestone"), ("持续运行", "continuous")]
+    return {
+        f"{name}_运行方式": {
+            "type": "select", "label": "运行方式", "default_case": modes[0][0],
+            "description": "预演停在详情页。实机会消耗燃油并影响评级。持续运行不按分数或段位停止。",
+            "cases": [{"name": label, "pipeline_override": {
+                f"{name}_配置_运行": {"attach": {"mode": mode}}}} for label, mode in modes],
+        },
+        f"{name}_选车": {
+            "type": "select", "label": "没有推荐车时", "default_case": "停止并提示",
+            "description": "优先选性能分超过满改 90% 的车。只用有油且可开赛的车辆，不解锁、不升星。",
+            "cases": [{"name": label, "pipeline_override": {
+                f"{name}_配置_选车": {"attach": {"allow_weak": weak}}}}
+                      for label, weak in (("停止并提示", False), ("改选可用车中性能最高的", True))],
+        },
+    }
+
+
 def build_options() -> dict:
     account_input = {
         "name": "account_label",
@@ -1182,8 +1220,11 @@ def build_options() -> dict:
     modes = options["多人_运行模式"]
     modes["cases"].sort(key=lambda case: case["name"] != modes["default_case"])
     options["多人_运行局数"]["cases"].sort(
-        key=lambda case: case["pipeline_override"]["多人_配置_运行局数"]["attach"].get("max_rounds", 10000)
+        key=lambda case: 2 if case["name"] == "持续运行" else
+        case["pipeline_override"]["多人_配置_运行局数"]["attach"].get("max_rounds", 10000)
     )
+    for name, limit in ROTATING_SERIES.items():
+        options.update(_series_options(name, limit))
     return options
 
 
@@ -1193,7 +1234,7 @@ def _mp_preset(options: dict, *, daily: bool, resume: bool = False) -> dict:
                 if key.startswith("多人_") and "default_case" in opt}
     selected["多人_用油方式"] = "智能用油" if daily else "按原选车方案"
     if daily:
-        selected.update(多人_运行模式="实机自动开赛", 多人_运行局数="10 局（推荐）")
+        selected.update(多人_运行模式="实机自动开赛", 多人_运行局数="10 局（推荐）", 多人_达标停止="仅按局数")
     if resume:
         selected["多人_运行模式"] = "继续日常（确认同一账号）"
     return {
@@ -1207,7 +1248,23 @@ def _mp_preset(options: dict, *, daily: bool, resume: bool = False) -> dict:
     }
 
 
+def _milestone_preset(name: str, limit: int, options: dict) -> dict:
+    if name == "经典多人":
+        profile = _mp_preset(options, daily=False)
+        profile["task"][0]["option"].update(多人_运行模式="实机自动开赛", 多人_运行局数="持续运行",
+                                           多人_用油方式="智能用油", 多人_达标停止="刷满即停（34000 分）")
+    else:
+        selected = {f"{name}_运行方式": f"刷满即停（{limit} 分）", f"{name}_选车": "停止并提示"}
+        profile = {"task": [{"name": task[0], "enabled": task[0] == name,
+                             **({"option": selected} if task[0] == name else {})}
+                            for task in TASKS]}
+    profile.update(name=f"{name} · 刷到 {limit} 分",
+                   description="实机开赛，会使用燃油并影响评级。达到目标或没有可用车时停止。")
+    return profile
+
+
 def write_interface(out: Path, options: dict) -> None:
+    task_names = {task[1]: task[0] for task in TASKS}
     write_json(
         out / "interface.json",
         {
@@ -1215,7 +1272,7 @@ def write_interface(out: Path, options: dict) -> None:
             "name": "MA9 成品基线包",
             "version": "v0.1.0-baseline",
             "title": "MA9 · 狂野飙车助手",
-            "description": "首次使用选「试选一辆 · 不开赛」。确认后可选「日常多人 · 实机 10 局」，核对模式和局数再启动。",
+            "description": "选择一个赛事，首次建议先预演。使用刷分预设会自动开赛，请核对后启动。",
             "group": [{"name": name, "default_expand": name == "多人"}
                       for name in ("启动", "多人", "擂台", "车库", "诊断", "工具")],
             "preset": [
@@ -1227,12 +1284,15 @@ def write_interface(out: Path, options: dict) -> None:
                 _mp_preset(options, daily=False),
                 _mp_preset(options, daily=True),
                 _mp_preset(options, daily=True, resume=True),
+                *[_milestone_preset(name, limit, options)
+                  for name, limit in {"经典多人": 34000, **ROTATING_SERIES}.items()],
                 {"name": "开始唤醒 · 仅打开游戏", "task": [
                     {"name": row[0], "enabled": row[1] == "国服_开始唤醒"} for row in TASKS
                 ]},
                 {"name": "性能分倒序预演", "task": [{"name": TASKS[0][0],
                     "option": {"多人_运行模式": "仅选车预演", "多人_选车方案": "性能分倒序"}}]},
-                {"name": "多人自检", "task": [{"name": TASKS[3][0]}, {"name": TASKS[1][0]}]},
+                {"name": "多人自检", "task": [{"name": task_names[entry]} for entry in
+                    ("多人运行时_数据自检", "多人运行时_状态只读诊断")]},
             ],
             "controller": [{"name": "安卓端", "type": "Adb", "display_short_side": 720}],
             "resource": [{"name": "官服", "path": ["./resource"]}],

@@ -1,6 +1,6 @@
 # MA9 项目进度与架构交接
 
-当前交接入口为[擂台日常保护与 BO5 离线验收](docs/ma9-gauntlet-daily-guards-20261213.md)。此前的现场边界见[擂台挑战五槽与实机停点](docs/ma9-gauntlet-lineup-20261213.md)。经典多人见 [G56 十局验收](docs/ma9-mp-g54-live.md)。车库背景见 [G30 车库、车单和实机复验](docs/ma9-garage-and-orders-20261212.md)。原交接见[阶段冻结与续跑](docs/ma9-stage-handoff-20261212.md)。以下表格保留原基线和历史版本的范围。
+当前多人进度见[试驾挑战与周末对决](docs/ma9-mp-rotating-series.md)。两项新赛事已分别通过源码单局闭环。经典多人见 [G56 十局验收](docs/ma9-mp-g54-live.md)。擂台见[日常保护与 BO5 离线验收](docs/ma9-gauntlet-daily-guards-20261213.md)和[五槽与实机停点](docs/ma9-gauntlet-lineup-20261213.md)。车库背景见 [G30 车库、车单和实机复验](docs/ma9-garage-and-orders-20261212.md)。原交接见[阶段冻结与续跑](docs/ma9-stage-handoff-20261212.md)。以下表格保留原基线和历史版本的范围。
 
 **截至 2026-12-13，MA9 已完成主仓库工程收拢、历史废弃实验任务清理、独立精简基线包构建，以及擂台五图布局解析与配车/BO5 策略引擎的内置化。**
 
@@ -9,6 +9,7 @@
 | 用途 | 入口与说明 |
 | --- | --- |
 | 主线源码 | 全部收拢至根仓库 `main`，历史工作树已移除，非主线的一次性阶段脚本已移出主干。 |
+| G56 后的多人源码 | 生成器提供经典、试驾、周末三项刷分预设。分数目标分别为 34000、6000、3000。首次进入可预演。试驾、周末各自扫描本期车池，不继承经典车单或段位限制。没有重打 G56。 |
 | 精简基线包 | 入口 `agent/ma9_baseline_main.py`，构包脚本 `tools/build_baseline_package.py`（输出 `dist/MA9-baseline`）。包含 G56 共 13 项任务、58 个配置选项、32 个注册动作与 13 份 Pipeline（214 个节点）；不含个人车库、账号标签、日志或本机绝对路径。 |
 | 车辆目录与擂台策略 | `data/generated/vehicle_catalog.json`（354 辆国服车辆）、`data/generated/duel_mea_strategy.json`（83 条赛道 × 2 赛区 × 4 档策略数据）、`agent/ma9_agent/mea_map_layout.py`（五图/对手成绩/胜负 OCR 布局解析）、`agent/ma9_agent/mea_strategy.py`（帕累托/排序排阵、星级折算、BO5 Maximin 对阵求解与 TouchDrive 自动优先筛选）。 |
 | 既有能力复用 | 个人车库扫描与导出（`user_garage_mfa.py` / `user_garage_processing.py`）、多人循环与动态段位识别、擂台五车弱防预演/配置、顶号恢复均保留在基线包内。能力矩阵见 [capabilities.md](agent/orchestration/handoff/capabilities.md)。 |

@@ -82,9 +82,11 @@ class FrozenPublicContractTest(unittest.TestCase):
             ('选项任务', 'MyTask2'),
             ('参数任务', 'MyTask3'),
             ('带Custom的任务', 'MyTask4'),
+            ('试驾挑战（选车预演）', '多人_试驾挑战入口'),
+            ('周末对决（选车预演）', '多人_周末对决入口'),
         ]
         self.assertEqual([(task["name"], task["entry"]) for task in tasks], expected)
-        self.assertEqual(len(tasks), 58)
+        self.assertEqual(len(tasks), 60)
 
     def test_garage_remainder_action_requires_only_completed_bcd(self):
         from types import SimpleNamespace
