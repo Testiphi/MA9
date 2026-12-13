@@ -328,6 +328,7 @@ class TDRaceRunSummary:
     planned_actions: int = 0
     progress_splits: list[list[Any]] = field(default_factory=list)
     control_events: list[list[Any]] = field(default_factory=list)
+    takeover_detail: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -349,6 +350,7 @@ class TDRaceRunSummary:
             "fallback_takeover_triggered": self.fallback_takeover_triggered,
             "progress_splits": list(self.progress_splits),
             "control_events": list(self.control_events),
+            **({"takeover_detail": dict(self.takeover_detail)} if self.takeover_detail else {}),
         }
 
 
@@ -410,7 +412,8 @@ def run_td_strategy_race(
     race_started = False
     consecutive_pixel_hud = 0
     last_hud_seen_t = t0
-    last_progress_advance_t = t0
+    last_progress_advance_t: float | None = None
+    takeover_detail = None
     last_progress_seen = -1
     last_split_p = -10
     progress_splits: list[list[Any]] = []
@@ -458,10 +461,6 @@ def run_td_strategy_race(
                 pixel_hud_alive and (race_started or consecutive_pixel_hud >= 3)
             )
 
-            if reading.progress_accepted_now and reading.accepted_progress > last_progress_seen:
-                last_progress_seen = reading.accepted_progress
-                last_progress_advance_t = now
-
             # Fast path during active racing when progress digits or pixel HUD are live;
             # probe screen recognition before race start, whenever HUD vanishes,
             # or periodically to catch sudden ads/connection popups.
@@ -488,9 +487,14 @@ def run_td_strategy_race(
             if screen is ScreenState.RACE or has_live_hud:
                 resume_until = None
                 if not race_started:
+                    # Loading time is not a stall, even without first-frame digits.
+                    last_progress_advance_t = now
                     race_start_t = now
                     if on_enter is not None:
                         on_enter()
+                if reading.progress_accepted_now and reading.accepted_progress > last_progress_seen:
+                    last_progress_seen = reading.accepted_progress
+                    last_progress_advance_t = now
                 race_started = True
                 last_hud_seen_t = now
                 race_t_ms = max(0, int(round((now - (race_start_t if race_start_t is not None else t0)) * 1000.0)))
@@ -511,9 +515,16 @@ def run_td_strategy_race(
                     smart_drive_fallback
                     and controller.doc is not None
                     and not controller.smart_drive_takeover_active
+                    and last_progress_advance_t is not None
                     and (now - last_progress_advance_t) >= progress_stall_fallback_s
                 ):
                     controller.activate_smart_drive_takeover()
+                    takeover_detail = dict(
+                        tick=ticks, race_ms=race_t_ms,
+                        stalled_ms=round((now - last_progress_advance_t) * 1000),
+                        threshold_ms=round(progress_stall_fallback_s * 1000),
+                        reason="progress_unseen" if last_progress_seen < 0 else "progress_stalled",
+                    )
                     _rec_event(race_t_ms, cur_p, "TK", nitro_pct, "F", "stall_takeover")
                 cmd = controller.step(
                     elapsed,
@@ -634,6 +645,7 @@ def run_td_strategy_race(
         fallback_takeover_triggered=controller.smart_drive_takeover_active,
         progress_splits=progress_splits,
         control_events=control_events,
+        takeover_detail=takeover_detail,
     )
 
 

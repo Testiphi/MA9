@@ -236,6 +236,72 @@ class FakeStalledHudReader:
 
 
 class TDRaceAdapterRobustnessTest(unittest.TestCase):
+    def _simulate(self, timeline, *, threshold=9.):
+        # Raw HUD, explicit RACE, and loading all go through the actual adapter.
+        ctrl = FakeMultiTouchController()
+        ctx = SimpleNamespace(tasker=SimpleNamespace(controller=ctrl, stopping=False))
+        doc = {
+            "schema_version": 2, "city": "冰火岛", "track": "地心之外",
+            "status": "verified_live", "nitro_policy": {},
+            "actions": [{"id": "a1", "progress_gte": 50, "action": "nitro_orange"}],
+        }
+        readings = []
+        progress = 0
+        for _, screen, raw in timeline:
+            alive = screen == ScreenState.RACE
+            if raw is not None:
+                progress = raw
+            readings.append(TDHudFrameReading(
+                progress_for_controller=raw, accepted_progress=progress, progress_accepted_now=raw is not None,
+                progress_result=ProgressReadResult(raw, .9, .9, .9, .0, 48),
+                nitro=NitroBarReading(.4, False, "partial", False), icons=[], selected_icon_idx=-1,
+                hud_snapshot=TDHudSnapshot(nitro_fill=.4, nitro_stage="partial", hud_alive=alive),
+                hud_liveness=HudLivenessReading(alive=alive, pause_hit=alive, pink_hits=0, minimap_rim_hits=0),
+            ))
+        times = iter([0., *(t for t, _, _ in timeline), timeline[-1][0]])
+        screens = iter(screen for _, screen, _ in timeline)
+        frame = _blank_bgr()
+        result = run_td_strategy_race(
+            ctx, doc, hud_reader=FakeStalledHudReader(readings),
+            smart_drive_fallback=True, progress_stall_fallback_s=threshold,
+            interrupt_check_interval_s=0., tick_interval_s=0.,
+            screen_classifier=lambda *_: next(screens), capture_fn=lambda _: frame,
+            monotonic=lambda: next(times), sleep=lambda _: None,
+        )
+        self.assertEqual(result.status, "finished_race")
+        self.assertEqual(result.ticks, len(timeline))
+        return result.to_dict()
+
+    def _after_loading(self, driving):
+        return self._simulate([(0., ScreenState.UNKNOWN, None), (11., ScreenState.UNKNOWN, None),
+                               *((12. + t, ScreenState.RACE, p) for t, p in driving),
+                               (13. + driving[-1][0], ScreenState.RESULT, None)])
+
+    def test_loading_time_is_not_progress_stall(self):
+        for first in (None, 0):
+            with self.subTest(first=first):
+                result = self._after_loading([(0, first), (8.99, None)])
+                self.assertFalse(result["fallback_takeover_triggered"])
+                self.assertNotIn("takeover_detail", result)
+
+    def test_progress_advance_restarts_stall_clock_only_once_per_new_value(self):
+        result = self._after_loading([(0, 0), (8, 7), (16, 7), (17, None), (19, None)])
+        self.assertTrue(result["fallback_takeover_triggered"])
+        self.assertEqual(result["takeover_detail"], dict(
+            tick=6, race_ms=17000, stalled_ms=9000, threshold_ms=9000, reason="progress_stalled"))
+        self.assertEqual(len([e for e in result["control_events"] if e[2] == "TK"]), 1)
+
+    def test_no_accepted_progress_after_start_still_times_out(self):
+        result = self._after_loading([(0, None), (9, None), (11, 5)])
+        self.assertTrue(result["fallback_takeover_triggered"])
+        self.assertEqual(result["takeover_detail"], dict(
+            tick=4, race_ms=9000, stalled_ms=9000, threshold_ms=9000, reason="progress_unseen"))
+
+    def test_progress_advance_at_threshold_wins(self):
+        result = self._after_loading([(0, None), (9, 0), (18, 3), (27, 7), (36, 8)])
+        self.assertFalse(result["fallback_takeover_triggered"])
+        self.assertNotIn("takeover_detail", result)
+
     def test_hud_liveness_prevents_false_exit_and_triggers_stall_takeover(self) -> None:
         ctrl = FakeMultiTouchController()
         ctx = SimpleNamespace(tasker=SimpleNamespace(controller=ctrl, stopping=False))
