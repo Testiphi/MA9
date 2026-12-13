@@ -1,164 +1,539 @@
 <!doctype html>
-<html lang="zh-CN"><meta charset="utf-8">
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';script-src 'unsafe-inline';connect-src 'none'">
-<title>MA9 · 赛事分区交互样稿</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';script-src 'unsafe-inline';connect-src 'none';base-uri 'none';form-action 'none'">
+<title>MA9 · 赛事中心交互样稿</title>
 <style>
 *{box-sizing:border-box}
-:root{--ink:#162941;--quiet:#5a6b80;--line:#dee6ee;--green:#077665;--tint:#e4f6f1}
-body{margin:0;padding:4vh 2vw;background:#eaf0f5;color:var(--ink);font:15px/1.55 "Microsoft YaHei UI",sans-serif}
-main{margin:auto;max-width:1130px;border-radius:16px;background:white;box-shadow:0 14px 50px #14375815;overflow:hidden;border:1px solid #dbe4ec}
-header,footer,.row,.bar,.toolbar,.flex{display:flex;align-items:center;gap:12px}
-header,footer,.row,.bar,.toolbar{justify-content:space-between}
-header{background:#11253b;color:white;padding:17px 26px}
-.logo{font:italic 900 28px Arial;color:#75efd0;letter-spacing:-1px}
-header small{color:#c1d5e7}
-button,select,input{font:inherit;color:inherit;background:white;border:1px solid #ccd9e3;border-radius:8px;padding:8px 13px}
-button,select,summary{cursor:pointer}button:hover{background:#edf6f6}button:focus-visible,select:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid #5cc5b3}
-button[aria-pressed=true]{color:var(--green);background:var(--tint);font-weight:bold;border-color:transparent}
-small,.muted{font-size:13px;color:var(--quiet)}
-h1,h2,p{margin:0}h1{font-size:24px}h2{font-size:16px}
-.layout{display:grid;grid-template-columns:192px 250px minmax(0,1fr);min-height:520px}
-nav{background:#f6f9fb;padding:15px 12px;border-right:1px solid var(--line)}
-nav button,.event{display:flex;align-items:center;gap:10px;text-align:left;width:100%;margin-bottom:6px;border:0;background:none;overflow-wrap:anywhere}
-nav small{display:block;margin:11px 12px 6px}
-nav b{color:#637b95;font:600 12px Arial;letter-spacing:1px}nav button[aria-pressed=true] b{color:inherit}
-aside{padding:24px 14px;border-right:1px solid var(--line)}aside .bar{padding:0 6px 14px}aside button.event{display:block;padding:12px;border:1px solid transparent}
-.event span{display:block;font-size:13px;color:var(--quiet);font-weight:400;margin-top:4px}
-.event[aria-pressed=true]{background:#f2f8ff;color:#234d75;border-color:#bdd6eb}
-article{padding:25px 29px}.row{min-height:63px;border-bottom:1px solid #e8edf3;padding:10px 0}
-.bar{align-items:flex-start}h1+small{display:block;margin-top:4px}
-.chip{border-radius:5px;background:#edf2f8;font-size:12px;color:#546477;padding:3px 6px}
-.primary{color:white;background:var(--green);font-weight:bold;border:0;padding:11px 24px}.primary:hover{background:#075e53}
-.tabs{display:flex;gap:2px;padding:3px;background:#f0f4f8;border-radius:9px}
-.tabs button{background:none;border:0;font-size:14px;padding:6px 14px}
-.tabs button[aria-pressed=true]{background:white;box-shadow:0 1px 4px #253b5420}
-select{min-width:188px}.note{padding:12px 14px;margin:16px 0 6px;border-radius:9px;background:#f1f6fa;color:#40556d;font-size:14px}
-summary{color:#326286;padding:14px 0 3px}.link{background:none;border:0;color:#22618c;font-size:14px;padding:6px}
-footer{padding:16px 26px;border-top:1px solid var(--line);background:#fcfdfe}#summary{font-weight:bold}
-#message{color:var(--green);font-size:14px;margin-top:12px}dialog{border:1px solid var(--line);border-radius:15px;padding:24px;color:var(--ink);width:min(430px,90vw)}dialog::backdrop{background:#0d233a66}
-dialog input{display:block;width:100%;margin:12px 0}.hint{font-size:13px;margin:12px 8px;color:var(--quiet)}
-@media(max-width:930px){.layout{grid-template-columns:162px minmax(0,1fr)}nav{grid-row:span 2}aside{border-right:0;border-bottom:1px solid var(--line);padding:12px 18px}aside .bar{padding-bottom:8px}#events{display:flex;gap:5px;flex-wrap:wrap}.event span{display:none}aside button.event{width:auto;padding:6px 10px;margin:0}article{padding:18px}}
-@media(max-width:620px){body{padding:0}main{border-radius:0}.layout{display:block}nav{display:flex;overflow:auto;padding:8px}nav small,nav b,nav .hint,header .flex span{display:none}nav button{width:auto;flex:none;margin:0;padding:6px 10px}header,footer{padding:14px}footer,.row,.bar{flex-wrap:wrap}h1{font-size:21px}.tabs button{padding:6px 9px}select{min-width:140px}}
+:root{--ink:#172c43;--sub:#556b80;--blue:#0067bd;--tint:#e7f3ff;--line:#dce5ee;--rail:#f5f8fb;--pad:clamp(18px,3vw,46px)}
+html{background:#e5ecf3}
+body{margin:0;font:14px/1.52 "Segoe UI","Microsoft YaHei UI",sans-serif;color:var(--ink)}
+button,input,select{font:inherit;color:inherit}
+button,select,summary,input[type=checkbox]{cursor:pointer}
+button{border:1px solid transparent;background:transparent;border-radius:7px;padding:8px 13px;font-weight:550;display:inline-flex;align-items:center;justify-content:center;gap:7px}
+button:focus-visible,summary:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid #1489df;outline-offset:2px}
+button:disabled{opacity:.55;cursor:default}
+button:hover:enabled{color:var(--blue);background:#edf5ff}
+button[aria-pressed=true]{color:var(--blue)}
+svg{display:block;flex:none}
+h1,h2,h3,p{margin:0}
+h1{font-size:clamp(21px,2.1vw,30px);line-height:1.35;overflow-wrap:anywhere}
+h2{font-size:17px}
+h3{font-size:14px}
+small,.muted{color:var(--sub);font-size:13px}
+[hidden]{display:none!important}
+#app{display:grid;grid-template-rows:auto minmax(0,1fr) auto;max-width:1480px;margin:auto;background:white;height:100vh;height:100dvh;box-shadow:0 5px 30px #18355216;overflow:hidden}
+header,nav,.brand,footer,.between,.inline,.row,.carPreview{display:flex;align-items:center}
+header{padding:0 2.3%;border-bottom:1px solid var(--line);min-height:69px;gap:clamp(12px,2.3vw,38px)}
+.brand{gap:8px;font:bold italic 27px Arial,sans-serif;letter-spacing:-1.6px;color:#142f50}
+.brand i{display:block;transform:skew(-23deg);width:7px;height:20px;background:var(--blue);box-shadow:10px 0 #47baec;margin:0 7px 0 3px}
+nav{align-self:stretch;flex:1;gap:clamp(2px,.4vw,8px);min-width:0;overflow-x:auto;scrollbar-width:thin}
+nav button{flex-shrink:0;height:100%;position:relative;border-radius:0;padding:0 clamp(5px,1vw,17px);font-size:15px}
+nav button[aria-pressed=true]:after{content:"";height:3px;position:absolute;bottom:-1px;left:8px;right:8px;background:#0086d8;border-radius:5px}
+.badge{white-space:nowrap;font-size:12px;background:#f1f5f9;border:1px solid var(--line);color:var(--sub);padding:4px 9px;border-radius:5px}
+.layout{display:grid;grid-template-columns:clamp(212px,23%,302px) minmax(0,1fr);min-height:0}
+aside,article{min-height:0;overflow:auto;scrollbar-width:thin;overscroll-behavior:contain}
+aside{background:var(--rail);border-right:1px solid var(--line);padding:22px 15px;display:flex;flex-direction:column;gap:12px}
+aside h2{padding-left:10px}
+.sectionName{font-size:12px;font-weight:600;color:#657a90;letter-spacing:.08em;padding:9px 10px 5px}
+#events{flex:1}
+.event{width:100%;justify-content:flex-start;text-align:left;gap:11px;padding:12px 10px;position:relative;margin-bottom:2px}
+.event[aria-pressed=true]{background:#e1efff;border-color:#cce2f9}
+.event[aria-pressed=true]:before{content:"";position:absolute;left:-1px;height:23px;width:3px;background:#067fcc;border-radius:2px}
+.event span{display:block;overflow-wrap:anywhere;min-width:0}
+.event b{display:block;font-weight:600;font-size:15px}
+.event small{display:block;font-size:12px;font-weight:400;margin-top:2px}
+.event[aria-pressed=true] small{color:#265f97}
+.event .end{margin-left:auto}
+.outline,.pin{border:1px solid #cbd7e3;background:#fff}
+.pin{font-size:13px;white-space:nowrap;padding:6px 11px}
+#add{flex:none;border-style:dashed}
+article{display:flex;flex-direction:column}
+.intro{padding:25px var(--pad) 22px;background:linear-gradient(100deg,#fff 9%,#f2f9ff 86%,#e8f4ff);position:relative;border-bottom:1px solid var(--line)}
+.between{justify-content:space-between;gap:14px}
+.inline{gap:9px;flex-wrap:wrap}
+.intro .between,.intro p{position:relative;z-index:1}
+.intro p{margin-top:7px;color:var(--sub);max-width:70%}
+#circuit{position:absolute;right:9%;top:0;height:100%;width:36%;color:#c6dff5;pointer-events:none}
+.config{padding:4px var(--pad) 20px;flex:1}
+.row{padding:15px 0;border-bottom:1px solid #e6edf3;gap:14px;flex-wrap:wrap}
+.row>strong{width:clamp(104px,12vw,155px);font-weight:600;flex:none}
+.row>.field{flex:1;min-width:0}
+.segments{display:flex;gap:3px;background:#f1f5f9;border:1px solid #e1e9f0;border-radius:9px;padding:3px;max-width:610px}
+.segments button{flex:1;min-width:0;padding:7px 6px;font-size:14px}
+.segments button[aria-pressed=true]{border-color:#acd0ef;color:#005ea9;box-shadow:0 1px 3px #0b43691a;background:white}
+select,input[type=text]{border:1px solid #c4d2e1;border-radius:7px;background:#fff;padding:8px 11px;max-width:100%;width:290px}
+input[type=checkbox]{width:17px;height:17px;accent-color:var(--blue);margin:0 8px 0 0;flex:none}
+label{display:inline-flex;align-items:center;min-height:32px}
+.textLink{color:var(--blue);padding:5px 9px;white-space:nowrap}
+.value{font-weight:650;font-size:16px;color:#075fa7;font-variant-numeric:tabular-nums}
+.note{display:flex;align-items:flex-start;gap:9px;color:#3f6483;font-size:13px;line-height:1.6;padding:13px 0}
+.note svg{margin-top:1px;color:#0074c6}
+.carPreview{gap:14px;justify-content:space-between;overflow-wrap:anywhere}
+.carPreview>div{min-width:0}
+.carPreview small{display:block;margin-top:4px}
+details{padding:0 0 10px}
+summary{padding:14px 0;font-weight:600;color:var(--blue)}
+details[open] summary{padding-bottom:4px}
+details .row{padding:10px 0;border-bottom:0}
+footer{gap:10px;padding:14px 2.5%;border-top:1px solid var(--line);background:#fff;box-shadow:0 -6px 20px #0c436506;min-height:75px;z-index:2}
+footer>div{flex:1;min-width:0}
+#summary{font-weight:650;font-size:15px;overflow-wrap:anywhere}
+#message{color:var(--sub);font-size:12px;margin-top:2px}
+button.primary{background:#006cbf;color:white;padding:11px 23px;font-weight:600}
+button.primary:hover:enabled{background:#00599e;color:white}
+dialog{color:inherit;border:1px solid var(--line);border-radius:14px;box-shadow:0 13px 80px #00234c33;width:min(520px,93vw);max-height:92dvh;padding:23px 26px}
+dialog::backdrop{background:#0d263d55}
+dialog h2{font-size:20px}
+dialog p{margin:12px 0}
+dialog input[type=text]{width:100%;margin:5px 0}
+.actions{display:flex;justify-content:flex-end;gap:9px;margin-top:17px;flex-wrap:wrap}
+#cars{width:min(810px,94vw)}
+.carRow{display:grid;grid-template-columns:minmax(0,1fr) 85px 82px 90px;gap:14px;align-items:center;padding:12px 0;border-top:1px solid var(--line)}
+.carRow>label{min-width:0;overflow-wrap:anywhere}
+.carRow .inline{justify-content:flex-end;gap:4px}
+.carRow button{padding:6px 10px}
+.stars{color:#976209;letter-spacing:1px;font-size:15px}
+#steps{padding-left:25px}
+#steps li{padding:7px 4px}
+#steps li::marker{font-weight:bold;color:var(--blue)}
+#guard{padding:10px 14px;background:#fff4df;color:#794800;border-radius:7px}
+#empty{padding:26px 10px;line-height:1.8;color:var(--sub)}
+@media(max-width:1024px){
+ header{min-height:57px;gap:16px}nav button{font-size:14px;padding:0 6px}
+ .event{padding:9px 8px}
+ .intro{padding-top:20px;padding-bottom:18px}
+ .row{padding:13px 0}.badge{padding:3px 6px}
+}
+@media(max-width:855px){
+ :root{--pad:17px}
+ body{font-size:13px}
+ header{padding:0 13px;gap:12px;min-height:49px}
+ .brand{font-size:21px}.brand i{width:5px;height:16px;box-shadow:7px 0 #47baec}
+ nav{justify-content:space-between;gap:0}nav button{font-size:13px;padding:0 4px}
+ .badge{font-size:11px}.badge span{display:none}
+ .layout{grid-template-columns:181px minmax(0,1fr)}
+ aside{padding:13px 9px;gap:6px}
+ .event{gap:7px;padding:8px}.event b{font-size:13px}.event small{font-size:11px}
+ .event .end{display:none}
+ .intro{padding-block:14px}.intro p{max-width:none;font-size:12px}
+ .pin{padding:4px 7px;font-size:12px}
+ .segments button{font-size:12px;padding:6px 3px}
+ .row{gap:7px;padding:10px 0}.row>strong{width:86px}
+ select{width:100%}small,.note{font-size:12px}
+ footer{padding:10px 15px;min-height:61px;gap:4px}
+ #summary{font-size:13px}#message{font-size:11px}
+ button.primary{padding:9px 14px}
+}
+@media(max-width:660px){
+ header{flex-wrap:wrap;gap:0;justify-content:space-between;padding-top:8px}
+ nav{width:100%;flex:none;height:42px;order:2;justify-content:flex-start;gap:10px}
+ .layout{display:flex;flex-direction:column}
+ aside{padding:6px 10px;flex:none;flex-direction:row;gap:5px;align-items:center;overflow-x:auto;border-bottom:1px solid var(--line)}
+ aside h2,.sectionName,.event small,.event svg{display:none}
+ #events{display:flex;gap:4px}
+ .event,#add{width:auto;min-width:max-content;max-width:230px;display:block;white-space:nowrap;margin:0;padding:7px 10px}
+ article{flex:1}
+ .row{align-items:flex-start}.row>strong{width:100%}.row>.field{flex:auto;width:100%}
+ .carRow{grid-template-columns:1fr auto auto;gap:6px}.carRow>label{grid-column:1/-1}
+ footer{flex-wrap:wrap}footer>div{flex-basis:100%}
+ #reset{margin-left:auto}
+ dialog{padding:16px}#circuit{display:none}
+}
 </style>
-<main>
-<header><div class="flex"><strong class="logo">MA9</strong><span>赛事中心</span></div><small>交互样稿　·　未连接游戏</small></header>
+</head>
+<body>
+<div id="app">
+<header>
+  <div class="brand"><i aria-hidden="true"></i>MA9</div>
+  <nav aria-label="任务分区" id="nav"></nav>
+  <small class="badge">交互样稿<span> · 未连接游戏</span></small>
+</header>
 <div class="layout">
-<nav aria-label="分区" id="nav"></nav>
-<aside><div class="bar"><h2 id="group"></h2><button class="link" id="add">＋ 自定义</button></div>
-<div id="events"></div><p class="hint" id="hint"></p></aside>
-<article><div class="bar"><div><h1 id="title"></h1><small id="subtitle"></small></div><button id="pin"></button></div>
-<div id="panel"></div><div id="message" role="status"></div></article>
+  <aside aria-label="选择任务">
+    <h2 id="group"></h2>
+    <div id="events"></div>
+    <button id="add" class="outline">＋ 另存为方案</button>
+  </aside>
+  <article aria-label="任务选项" id="work">
+    <div class="intro">
+      <svg id="circuit" aria-hidden="true" viewBox="0 0 330 116" fill="none">
+        <g transform="rotate(-12 128 55)" stroke-linejoin="round">
+          <defs><path id="track" d="M28 101Q9 87 26 74L104 11Q118 0 134 10L149 22Q155 27 161 24L200 13Q219 9 226 26L246 69C257 95 296 53 312 71C328 88 292 115 272 114L169 107Q145 105 151 86L161 58Q165 39 140 49L50 103Q37 111 28 101Z"/></defs>
+          <use href="#track" stroke="currentColor" stroke-width="18"/>
+          <use href="#track" stroke="#f5faff" stroke-width="12"/>
+          <use href="#track" stroke="#a5cbea" stroke-dasharray="5 5" stroke-width="1.8"/>
+          <path d="M67 41L82 59M74 35L89 53" stroke="#87bde3" stroke-width="4"/>
+        </g>
+      </svg>
+      <div class="between"><h1 id="title"></h1><button class="pin" id="pin"></button></div>
+      <p id="subtitle"></p>
+    </div>
+    <div id="panel" class="config"></div>
+  </article>
 </div>
-<footer><div><div id="summary"></div><small>此处只演示操作，不开赛、不写入 MA9 配置</small></div><button class="primary" id="run">预览流程</button></footer>
-</main>
-<dialog id="dialog"><form id="form"><h2>添加独立赛事</h2><p class="muted" id="source"></p>
-<input id="name" aria-label="赛事名称" placeholder="输入赛事名称" maxlength="22" required>
-<label><input type="checkbox" id="star" style="display:inline;width:auto" checked> 同时固定到常用</label>
-<div class="bar"><button type="button" id="cancel">取消</button><button class="primary">添加</button></div>
-</form></dialog>
+<footer>
+  <div><div id="summary"></div><div id="message" role="status"></div></div>
+  <button id="reset">恢复默认</button>
+  <button class="primary" id="run">预览流程</button>
+</footer>
+</div>
+<dialog aria-labelledby="newTitle" id="dialog">
+  <form id="form">
+    <h2 id="newTitle">另存为独立方案</h2>
+    <p id="source" class="muted"></p>
+    <input type="text" id="name" aria-label="方案名称" placeholder="给方案起个名字" maxlength="30" required>
+    <label><input type="checkbox" id="star" checked>固定到常用</label>
+    <div class="actions"><button type="button" data-close>取消</button><button class="primary">保存方案</button></div>
+  </form>
+</dialog>
+<dialog id="cars" aria-labelledby="carsTitle">
+  <div class="between"><h2 id="carsTitle">优先车单</h2><span class="badge">示例数据</span></div>
+  <p class="muted">勾选车辆，按箭头调整优先顺序。这里的星级和性能分仅用于排版演示。</p>
+  <div id="carList"></div>
+  <div class="actions"><button data-close>取消</button><button class="primary" id="use">使用车单</button></div>
+</dialog>
+<dialog id="preview" aria-labelledby="flowTitle">
+  <h2 id="flowTitle">运行预览</h2>
+  <p class="muted" id="flowSummary"></p>
+  <ol id="steps"></ol>
+  <p id="guard" hidden role="status"></p>
+  <div class="actions"><button class="outline" id="risk">模拟购买提示</button><button class="primary" data-close>知道了</button></div>
+</dialog>
 <script>
 "use strict";
-const $=id=>document.getElementById(id);
-const groups=[
- ["多人",["经典系列赛","周末对决","大师系列赛"],"在多人列表中选择对应赛事。"],
- ["擂台",["防守阵容","进攻挑战"],"先核对五张赛道，再看可用车辆。"],
- ["每日赛事",["每日车辆战利品","金币赛事","车型杯"],"按当天开放的赛事安排任务。"],
- ["特赛",["限时特赛","寻车活动","大奖赛"],"按活动和阶段分别设置，不影响下期活动。"],
- ["我的车库",["车单与补录","扫描车库","继续识别","合并记录"],"手动补录与扫描证据分开保存。"],
- ["工具与诊断",["当前画面","赛道识别","运行环境"],"检查状态，不操作游戏。"]
+const $ = id => document.getElementById(id);
+const groups = ["常用", "多人", "擂台", "每日赛事", "特赛", "我的车库", "工具与诊断"];
+const events = [
+  ["classic", "经典多人", 1, "系列赛", "34,000 分", "按当前段位自动选车，燃油不足时换车。"],
+  ["trial", "试驾挑战", 1, "系列赛", "6,000 分", "按本期车池和当前联赛选车，首局无需排名。"],
+  ["weekend", "周末对决", 1, "系列赛", "3,000 分", "只参加已开放的周末系列赛，按本期可用车选车。"],
+  ["daily", "日常多人", 1, "日常", "经典 · 10 局", "自动选车和用油，完成十局经典多人后停止。"],
+  ["resume", "继续未完成的日常", 1, "日常", "只跑剩余局数", "用于日常十局意外退出。先回到原账号的经典系列赛介绍页。"],
+  ["plan", "防守预览", 2, "阵容", "查看五车分配", "根据当前五张地图预览阵容，预览时不选车。"],
+  ["defense", "五车防守", 2, "阵容", "配置后停止", "只配置五个防守槽位，不重开资格赛。"],
+  ["attack", "擂台挑战", 2, "挑战", "未接入", "点击挑战可能扣票。进攻尚未实机验收，暂不提供启动入口。"],
+  ["reward", "日常奖励", 2, "挑战", "未接入", "宝箱领取仅做过离线验证，暂不提供启动入口。"],
+  ["loot", "每日车辆战利品", 3, "每日赛事", "未接入", "暂未接入每日赛事，不会消耗门票。"],
+  ["coins", "金币赛事", 3, "每日赛事", "未接入", "暂未接入金币赛事，不会消耗门票。"],
+  ["cup", "车型杯", 3, "每日赛事", "未接入", "暂未接入车型杯，不会消耗门票。"],
+  ["special", "限时特赛", 4, "特殊赛事", "未接入", "暂未接入特赛，不会消耗门票。"],
+  ["hunt", "寻车活动", 4, "特殊赛事", "未接入", "暂未接入寻车活动，不会消耗门票。"],
+  ["prize", "大奖赛", 4, "特殊赛事", "未接入", "暂未接入大奖赛，不会消耗门票。"],
+  ["edit", "编辑车单", 5, "个人车库", "车辆优先顺序", "大窗口调整车单，正式编辑请用分发目录的「MA9-我的车单.html」。"],
+  ["scan", "扫描车库", 5, "个人车库", "全局车库", "先打开全局车库列表，核对本地账号标签后再扫描。"],
+  ["saved", "继续识别", 5, "更新车辆", "复用已保存的截图", "处理已有截图和识别缓存。采集中断后缺失的部分仍需重新采集。"],
+  ["merge", "合并车库", 5, "更新车辆", "同账号记录", "仅合并同一账号的有效记录。冲突读数留待复核。"],
+  ["wake", "开始唤醒", 6, "常用工具", "打开游戏", "识别已安装的客户端。多个渠道需要指定正确的版本。"],
+  ["popup", "处理弹窗", 6, "常用工具", "检查当前页面", "仅处理明确安全的弹窗。遇到费用或账号冲突时停止。"],
+  ["check", "段位与车辆", 6, "诊断", "只读检查", "识别经典多人介绍页、车辆列表或详情页，不发车。"],
+  ["env", "环境检查", 6, "诊断", "本地资源", "核对策略数据、运行文件和 Agent 连通性。"]
+].map(([kind,name,g,section,meta,hint]) => ({id:kind,kind,name,g,section,meta,hint}));
+const paths = {
+ classic:"M5 4v17M5 5c4-6 10 5 15-1v11c-5 5-11-5-15 1",
+ trial:"M14 2 4 14h7l-1 8 10-13h-7z",
+ weekend:"M7 4h10v4c0 9-10 9-10 0V4ZM7 6H3q0 7 5 7M17 6h4q0 7-5 7M12 15v5m-4 0h8",
+ daily:"M4 6h16v14H4zM8 3v5m8-5v5M4 11h16m-11 4 2 2 4-4",
+ resume:"M4 5v5h5M4 10a8 8 0 1 1 1 7M10 9l5 3-5 3z",
+ star:"m12 3 3 6 6 .9-4.4 4.3 1 6-5.6-3-5.6 3 1-6L3 9.9 9 9z",
+ info:"M12 3a9 9 0 1 1-.01 18A9 9 0 0 1 12 3ZM12 11v5m0-9v.5",
+ arrow:"M4 12h16m-6-6 6 6-6 6",
+ next:"m9 6 6 6-6 6",
+ folder:"M3 6V4h7l2 3h9v12H3zM3 10h18",
+ check:"M4 12l5 5 11-11"
+};
+function icon(key,size=19,fill=false){
+ const ns="http://www.w3.org/2000/svg", svg=document.createElementNS(ns,"svg");
+ const path=document.createElementNS(ns,"path");
+ for(const [k,v] of Object.entries({viewBox:"0 0 24 24",width:size,height:size,fill:fill?"currentColor":"none",stroke:"currentColor","stroke-width":1.8,"stroke-linejoin":"round","stroke-linecap":"round","aria-hidden":true}))svg.setAttribute(k,v);
+ path.setAttribute("d",paths[key]||paths.folder);svg.append(path);return svg;
+}
+function node(tag,txt="",cls=""){
+ const el=document.createElement(tag);el.textContent=txt;el.className=cls;return el;
+}
+function button(name,fn,active,cls){
+ const b=node("button",name,cls);b.type="button";b.onclick=fn;
+ if(active!==undefined)b.setAttribute("aria-pressed",active);
+ return b;
+}
+const sampleCars=[
+ ["Aston Martin Valhalla Concept Car","A",4470,6],
+ ["Zenvo Aurora Agil","A",4393,6],
+ ["Automobili Pininfarina Battista Edizione Nino Farina","A",3945,5],
+ ["Lamborghini Aventador J","A",3910,5],
+ ["Chevrolet Corvette Grand Sport Halloween Edition","A",4070,6]
 ];
-const entries=groups.flatMap(([group,list],g)=>list.map((name,i)=>({g,name,id:g+"-"+i})));
-const defaults=()=>({mode:"预演",rounds:"1 局",fuel:"按原方案",stop:"达到局数",stage:"当前阶段",car:"智能优先",grade:"D 级",ticket:"用完现有门票",goal:"完成目标就停"});
-const prefs=groups.map(defaults), own=new Map(), pins=new Set(["2-1"]);
-let current=entries[0];
-function node(tag,txt,cls){const n=document.createElement(tag);n.textContent=txt;if(cls)n.className=cls;return n}
-function button(name,fn,active,cls){const b=node("button",name,cls);b.onclick=fn;if(active!==undefined)b.setAttribute("aria-pressed",active);return b}
-function cfg(){return own.get(current.id)||prefs[current.g]}
-function pick(e){current=e;draw()}
-function select(label,k,choices,tabs=false){
- const n=node("div",label,"row"),field=node(tabs?"div":"select","");
- field.setAttribute("aria-label",label);
- if(tabs)field.className="tabs";
- for(const s of choices){
-  if(tabs)field.append(button(s,()=>{cfg()[k]=s;draw()},cfg()[k]===s));
-  else field.append(new Option(s,s,false,s===cfg()[k]));
- }
- if(!tabs)field.onchange=()=>{cfg()[k]=field.value;summary();$("message").textContent=""};
- n.append(field);return n
+const modes=["仅预演","按局数","刷满即停","持续运行"];
+const fuels=["智能用油","按原选车方案","先用完一辆再换","每局换下一辆"];
+const fresh=()=>({mode:modes[0],rounds:"1 局",fuel:fuels[0],weak:false,legend:false,grade:"D 级",personal:false,cars:[0,1,2]});
+const prefs=new Map(), shared={mode:modes[0],rounds:"1 局"}, followers=new Set();
+const pins=new Set(["classic","trial","weekend","daily"]);
+let group=1, current=events[0], draft=[];
+function settings(item=current){
+ if(!prefs.has(item.id))prefs.set(item.id,fresh());
+ return prefs.get(item.id);
 }
-function summary(){
- const {g,name}=current,c=cfg();
- const tail=g>=4?"查看说明":g===1?c.grade+" · "+c.mode:c.mode==="预演"?"仅预演":c.rounds+" · "+(g===0?c.fuel:c.ticket);
- $("summary").textContent=name+"　·　"+tail
+const series=()=>["classic","trial","weekend"].includes(current.kind);
+const follows=()=>followers.has(current.id);
+const common=()=>follows()?shared:settings();
+function pick(e,g=e.g){
+ current=e;group=g;draw();$("work").scrollTop=0;
 }
-function draw(){
- const {g,id,name}=current,custom=own.has(id);
- const nav=$("nav");nav.replaceChildren(node("small","赛事"));
- groups.forEach(([label],i)=>{
-  if(i===4)nav.append(node("small","管理"));
-  const b=button(label,()=>pick(entries.find(e=>e.g===i)),i===g);
-  b.prepend(node("b",["01","02","03","04","◇","···"][i]));nav.append(b)
- });
- nav.append(node("small","常用"));
- for(const key of pins){
-  const e=entries.find(item=>item.id===key);
-  nav.append(button("★ "+e.name,()=>pick(e),key===id))
- }
- if(!pins.size)nav.append(node("p","固定后可从这里直达。","hint"));
- $("group").textContent=groups[g][0];$("add").hidden=g>=4;
- $("events").replaceChildren(...entries.filter(e=>e.g===g).map(e=>{
-  const b=button(e.name,()=>pick(e),id===e.id,"event");
-  b.append(node("span",(own.has(e.id)?"独立设置":g<4?"跟随分区":"")+(pins.has(e.id)?"　★":"")));return b
- }));
- $("hint").textContent=g<4?"固定只增加入口。切换赛事不会启动任务。":"";
- $("title").textContent=name;$("subtitle").textContent=groups[g][2];
- $("pin").textContent=pins.has(id)?"★ 取消固定":"☆ 固定到常用";
- $("pin").onclick=()=>{if(pins.has(id))pins.delete(id);else pins.add(id);draw()};
- const p=$("panel");p.replaceChildren();$("message").textContent="";
- if(g<4){
-  const scope=node("div","设置范围","row"),opts=node("div","","tabs");
-  opts.append(button("跟随分区",()=>{
-    if(!custom)return;
-    own.delete(id);draw();$("message").textContent="已恢复分区设置。"
-  },!custom),button("仅本赛事",()=>{if(!custom)own.set(id,{...prefs[g]});draw()},custom));
-  scope.append(opts);p.append(scope);
-  p.append(node("p",custom?"只改「"+name+"」，其他赛事保持原设置。":"修改将同步到本区其他跟随设置的赛事。","note"));
-  p.append(select("运行方式","mode",g===1?["预演","配置"]:["预演","开赛"],true));
-  if(g===0)p.append(select("用油方式","fuel",["按原方案","先用完再换","每局换车"]));
-  if(g===1)p.append(select("优先车辆等级","grade",["D 级","C 级","B 级","A 级","S 级","R 级"]));
-  if(g===2)p.append(select("领取目标","goal",["完成目标就停","仅领可领取奖励"]));
-  if(g===3)p.append(select("活动进度","stage",["当前阶段","指定阶段 1","指定阶段 2","指定阶段 3"]));
-  if(cfg().mode==="开赛"){
-    p.append(select("最多开赛","rounds",["1 局","3 局","5 局","10 局"]));
-    if(g>=2)p.append(select("门票","ticket",["用完现有门票","保留最后 1 张"]))
-  }
-  if(g!==1){
-    const more=node("details","");more.append(node("summary","更多选项"),select("选车","car",["智能优先","按个人车单","当前推荐车"]));
-    if(g===0)more.append(select("停止条件","stop",["达到局数","升段即停"]));
-    p.append(more)
+function visible(){return events.filter(e=>group===0?pins.has(e.id):e.g===group)}
+function showGroup(i){
+ group=i;pick(visible()[0]||null,i);
+}
+function field(name,element){
+ const tr=node("div","","row"),part=node("div","","field");
+ part.append(element);tr.append(node("strong",name),part);return tr;
+}
+function options(name,data,key,choices,segment=false){
+ const ctl=node(segment?"div":"select","",segment?"segments":"");
+ ctl.setAttribute("aria-label",name);
+ if(segment){
+  ctl.setAttribute("role","group");
+  for(const choice of choices){
+   const b=button(choice,()=>{data[key]=choice;drawFields();focusChoice(name,choice)},data[key]===choice);
+   ctl.append(b);
   }
  }else{
-  const help={"车单与补录":"打开「MA9-我的车单.html」，取消「只看我的车」即可搜索和补录。","扫描车库":"先进入全局车库列表，再填写本地账号标签。","继续识别":"已自动到尾可以续识别。采集中断只处理可靠保存图。","合并记录":"选择同一账号的已导出车库，原记录会保留。"};
-  p.append(node("p",help[name]||"查看当前状态和下一步建议。","note"))
+  for(const v of choices)ctl.add(new Option(v,v,false,v===data[key]));
+  ctl.onchange=()=>{data[key]=ctl.value;drawFields();focusChoice(name)};
  }
- summary();
- $("run").onclick=()=>{
-  $("message").textContent=g>=4?"只读示例　已完成检查。":g===1?"示例　先核对五车阵容，配置后不开始比赛。":
-   cfg().mode==="预演"?"示例　预演结束，未开赛。确认选车后再选择开赛。":"停止示例　出现购买提示，已停止。请检查游戏后再继续。"
- }
+ return field(name,ctl);
 }
-$("add").onclick=()=>{$("source").textContent="归入「"+groups[current.g][0]+"」，复制当前选项后可单独调整。";$("name").value="";$("dialog").showModal()};
-$("cancel").onclick=()=>$("dialog").close();
+function focusChoice(label,value){
+ const root=$("panel").querySelector('[aria-label="'+label+'"]');
+ const target=value?[...root.querySelectorAll("button")].find(b=>b.textContent===value):root;
+ target?.focus({preventScroll:true});
+}
+function toggle(text,checked,onChange){
+ const label=node("label"),input=node("input");
+ input.type="checkbox";input.checked=checked;
+ input.onchange=()=>onChange(input.checked);
+ label.append(input,text);return label;
+}
+function note(text){
+ const n=node("div","","note");n.append(icon("info",17),node("span",text));return n;
+}
+function description(){
+ if(!current)return "还没有固定的方案";
+ const c=settings(), run=common();
+ let pieces=[current.name];
+ if(series()){
+  pieces.push(run.mode==="仅预演"?"仅预演 · 不开赛":
+    run.mode==="按局数"?"最多 "+run.rounds:
+    run.mode==="刷满即停"?"到 "+current.meta+" 停":"持续运行");
+  const stopAtLegend=current.kind==="classic"&&c.legend&&["按局数","刷满即停"].includes(run.mode);
+  if(stopAtLegend)pieces.push("上传奇即停");
+  if(run.mode!=="仅预演")pieces.push(current.kind==="classic"?c.fuel:"按本期车池选车");
+ }else pieces.push(current.meta);
+ return pieces.join("  ·  ");
+}
+function updateSummary(text){
+ $("summary").textContent=description();
+ $("message").textContent=text||"仅在此页演示，不连接游戏、不写入助手配置。";
+}
+function carPreview(){
+ const c=settings(),area=node("div","","carPreview"),info=node("div");
+ const model=c.cars.map(i=>sampleCars[i][0]);
+ info.append(node("b",c.personal?"示例车单 · 已选 "+model.length+" 辆":"内置推荐 · 自动匹配段位"));
+ info.append(node("small",c.personal?"优先 "+model[0]:"没有个人车单也能选车"));
+ area.append(info,button("编辑车单",openCars,undefined,"textLink"));
+ return field("车辆优先级",area);
+}
+function seriesFields(p){
+ const classic=current.kind==="classic", c=settings(), run=common();
+ p.append(options("运行方式",run,"mode",modes,true));
+ if(run.mode==="按局数"){
+  const counts=classic&&!follows()?["1 局","3 局","5 局","10 局","20 局","50 局"]:["1 局","3 局"];
+  p.append(options("最多开赛",run,"rounds",counts));
+ }
+ if(["按局数","刷满即停"].includes(run.mode)){
+  const goal=node("div","","inline");
+  goal.append(node("span",current.meta,"value"),node("small",run.mode==="按局数"?"与局数先到先停":"达到即停"));
+  if(classic)goal.append(toggle("上传奇也停",c.legend,v=>{c.legend=v;updateSummary()}));
+  p.append(field("系列赛分数",goal));
+ }
+ if(classic){
+  p.append(carPreview(),options("用油方式",c,"fuel",fuels));
+ }else{
+  p.append(field("车辆来源",node("span","本期实时车池 · 有油且允许参赛")));
+  p.append(field("无推荐车时",toggle("改选可用车中分最高的",c.weak,v=>{
+   c.weak=v;updateSummary(v?"仅放宽推荐性能分，不跳过车型、燃油或费用核验。":undefined);
+  })));
+ }
+ const hint=run.mode==="仅预演"?"停在车辆详情页，核对车型、燃油和自动驾驶。":
+   run.mode==="持续运行"?"不按分数或段位停止。无可用车、费用或结果不明时仍会停止。":
+   "实机会使用燃油并影响评级。不会购买、解锁或升星。";
+ p.append(note(hint));
+ const details=node("details");
+ details.append(node("summary",follows()?"更多设置 · 跟随多人分区":"更多设置 · 仅本方案"));
+ const scope=toggle("跟随多人分区",follows(),v=>{
+  if(v)followers.add(current.id);
+  else followers.delete(current.id);
+  drawFields(true);
+  updateSummary(v?"仅与已跟随的方案共享运行方式和 1 或 3 局上限。":"已恢复本方案的独立设置。");
+  $("panel").querySelector("details input")?.focus({preventScroll:true});
+ });
+ details.append(field("设置范围",scope),
+  node("p","只共享运行方式和 1 或 3 局上限，关闭后恢复独立设置。","muted"));
+ if(classic&&c.personal)details.append(button("恢复内置推荐",()=>{c.personal=false;drawFields(true)},undefined,"textLink"));
+ details.open=!!p.dataset.expanded;
+ p.append(details);
+}
+function drawFields(expanded=false){
+ const p=$("panel");
+ const open=expanded||p.querySelector("details")?.open;
+ p.replaceChildren();p.dataset.expanded=open?"yes":"";
+ const stub=!current||current.meta==="未接入";
+ $("run").disabled=stub;
+ $("run").textContent=stub?"暂不可用":"预览流程";
+ if(!stub)$("run").append(icon("arrow",17));
+ $("reset").hidden=stub||!(series()||["plan","defense","edit"].includes(current.kind));
+ $("add").hidden=stub||!series();
+ if(stub){
+  p.append(note(current?"该项仅展示所在分区，没有启动或游戏操作。":"在赛事标题右边点星标，将常用任务放到这里。"));
+ }else if(series()){
+  seriesFields(p);
+ }else if(current.g===2){
+  p.append(options("优先车辆等级",settings(),"grade",["D 级","C 级","B 级","A 级","S 级","R 级"]),
+   note("先确认五张地图和车辆互斥。不会发起擂台挑战。"));
+ }else if(current.kind==="daily"||current.kind==="resume"){
+  p.append(field("参赛模式",node("span","经典多人")),field("运行上限",node("b",current.kind==="daily"?"10 局":"上次日常剩余局数","value")),
+   field("用油方式",node("span","智能用油")),
+   note(current.kind==="daily"?"日常按局数结束。遇到费用或未确认的比赛结果时停止。":
+    "同一账号、同一设备和同一车单才能继续。已发车但未核实结果时停止。"));
+ }else if(current.kind==="edit"){
+  p.append(carPreview(),note("样稿使用独立示例车单，刷新即清空。不会读取或改写个人车库。"));
+ }else{
+  p.append(note(current.g===5?"扫描、手动录入和未决读数分别保留。开赛前还会核对真实详情。":
+    "此处只演示检查内容，不连接模拟器。"));
+ }
+ updateSummary();
+}
+function draw(){
+ const nav=$("nav");nav.replaceChildren();
+ groups.forEach((label,i)=>nav.append(button(label,()=>showGroup(i),i===group)));
+ const list=$("events");list.replaceChildren();
+ $("group").textContent=group===0?"我的常用":groups[group];
+ let section="";
+ for(const entry of visible()){
+  const next=group===0?groups[entry.g]:entry.section;
+  if(next!==section){list.append(node("div",next,"sectionName"));section=next}
+  const b=button("",()=>pick(entry,group),entry===current,"event");
+  const name=node("span");name.append(node("b",entry.name),node("small",entry.meta));
+  b.append(icon(entry.kind,20),name);
+  if(entry===current){const mark=node("span","","end");mark.append(icon("check",16));b.append(mark)}
+  list.append(b);
+ }
+ if(!current){const empty=node("p","还没有固定的任务。","muted");empty.id="empty";list.append(empty)}
+ $("title").textContent=current?.name||"快速打开常用任务";
+ $("subtitle").textContent=current?.hint||"从上方选择分区，再固定你想保留的方案。";
+ const pin=$("pin");pin.hidden=!current||current.meta==="未接入";
+ if(current){
+  const picked=pins.has(current.id);
+  pin.replaceChildren(icon("star",17,picked),picked?"取消固定":"固定到常用");
+  pin.setAttribute("aria-pressed",picked);
+ }
+ $("panel").replaceChildren();drawFields();
+}
+$("pin").onclick=()=>{
+ const item=current;
+ if(pins.has(item.id)){
+  pins.delete(item.id);
+  if(group===0)pick(visible()[0]||null,0);else draw();
+  updateSummary("已取消固定，原分区仍保留该方案和设置。");
+ }else{
+  pins.add(item.id);draw();updateSummary("已固定，可以从「常用」快速打开。");
+ }
+};
+$("reset").onclick=()=>{
+ prefs.delete(current.id);followers.delete(current.id);draw();updateSummary("已恢复本方案默认值，其他方案不变。");
+};
+$("add").onclick=()=>{
+ $("source").textContent="复制「"+current.name+"」的当前设置，独立调整。关页后清空。";
+ $("name").value="";$("name").setCustomValidity("");$("star").checked=true;$("dialog").showModal();
+};
 $("name").oninput=()=>$("name").setCustomValidity("");
 $("form").onsubmit=e=>{
  e.preventDefault();const name=$("name").value.trim();
- if(!name||entries.some(x=>x.name===name)){
-  $("name").setCustomValidity("请输入一个未使用的赛事名称");$("name").reportValidity();return
+ if(!name||events.some(x=>x.name===name)){
+  $("name").setCustomValidity("请输入一个未使用的方案名称");$("name").reportValidity();return;
  }
- const entry={g:current.g,name,id:"custom-"+entries.length};
- entries.push(entry);own.set(entry.id,{...cfg()});if($("star").checked)pins.add(entry.id);
- $("dialog").close();pick(entry)
+ const item={...current,id:"custom-"+events.length,name,section:"我的方案"};
+ const c=settings();prefs.set(item.id,{...c,...common(),cars:[...c.cars]});
+ events.push(item);if($("star").checked)pins.add(item.id);
+ $("dialog").close();pick(item);
+};
+for(const b of document.querySelectorAll("[data-close]"))b.onclick=()=>b.closest("dialog").close();
+function openCars(){
+ draft=[...settings().cars];renderCars();$("cars").showModal();
+}
+function renderCars(){
+ const list=$("carList");list.replaceChildren();
+ const order=[...draft,...sampleCars.map((_,i)=>i).filter(i=>!draft.includes(i))];
+ for(const id of order){
+  const [name,grade,score,stars]=sampleCars[id],index=draft.indexOf(id);
+  const row=node("div","","carRow");
+  const chosen=toggle(name,index>=0,v=>{
+   if(v)draft.push(id);else draft.splice(index,1);
+   renderCars();
+  });
+  const controls=node("div","","inline");
+  for(const delta of [-1,1]){
+   const to=index+delta, action=delta<0?"上移":"下移";
+   const b=button(delta<0?"↑":"↓",()=>{
+    [draft[index],draft[to]]=[draft[to],draft[index]];
+    renderCars();
+   },undefined,"outline");
+   b.setAttribute("aria-label",action+" "+name);
+   b.disabled=index<0||to<0||to>=draft.length;controls.append(b);
+  }
+  const value=node("span","★".repeat(stars),"stars");value.setAttribute("aria-label",stars+" 星");
+  row.append(chosen,node("b",grade+" · "+score),value,controls);list.append(row);
+ }
+ $("use").textContent="使用 "+draft.length+" 辆车";$("use").disabled=!draft.length;
+}
+$("use").onclick=()=>{
+ const c=settings();c.cars=[...draft];c.personal=true;
+ $("cars").close();drawFields();updateSummary("已应用到当前样稿。个人车单没有改变。");
+};
+function steps(){
+ const {kind,hint}=current,c=settings(),run=common();
+ if(series()){
+  const items=[
+   kind==="classic"?"核对经典系列赛、当前段位和分数。":"核对赛事标题、开放状态和系列赛分数，区分首局与已有排名。",
+   kind==="classic"?(c.personal?"从示例车单依次核验候选。":"按段位和实时燃油选择可用车。"):
+    "重新扫描本期车池，排除锁定、缺油和资格不明的车辆。"+(c.weak?"没有推荐车时允许按实际性能分择优。":"没有推荐车时停止。"),
+   "在详情页复核车型、实际性能分、燃油和自动驾驶。"
+  ];
+  if(run.mode==="仅预演")return items.concat("停在详情页，不开赛。");
+  let stop=run.mode==="持续运行"?"不按分数或段位停止，继续前再核对赛事和车辆。":
+    "达到 "+current.meta+(run.mode==="按局数"?" 或已跑 "+run.rounds:"")+
+    (kind==="classic"&&c.legend?" 或已上传奇":"")+" 时停止。";
+  return items.concat("只在核验通过后参赛，确认完赛并返回本赛事。",stop);
+ }
+ if(kind==="resume")return [hint,"检查上次进度与比赛结果。无法确认时停止。","只补齐原十局中的剩余局数。"];
+ if(kind==="daily")return ["确认经典多人页面和段位。","智能选车和用油，核实详情后参赛。","每次结算并返回后计入完成数，最多十局。"];
+ if(current.g===2)return [hint,"优先 "+c.grade+"，核对五张地图和车辆互斥。",kind==="plan"?"显示预演结果。":"逐槽配置并核对，完成后停止。"];
+ return [hint,"演示到此结束，未修改任何游戏或本地数据。"];
+}
+$("run").onclick=()=>{
+ if($("run").disabled)return;
+ $("flowSummary").textContent=description();
+ $("steps").replaceChildren(...steps().map(t=>node("li",t)));
+ $("guard").hidden=true;$("risk").hidden=current.g>2;
+ $("preview").showModal();
+};
+$("risk").onclick=()=>{
+ $("steps").replaceChildren(node("li","出现需要购买、解锁或费用不明的提示。"));
+ $("guard").textContent="模拟保护停机。未点确认，未重试。请先在游戏中核对当前页面。";
+ $("guard").hidden=false;$("risk").hidden=true;
 };
 draw();
-</script></html>
+</script>
+</body>
+</html>
