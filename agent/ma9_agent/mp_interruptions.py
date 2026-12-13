@@ -1,0 +1,190 @@
+"""Recognize MP interruptions and the explicit controls they expose."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import Enum, auto
+import re
+
+import cv2
+import numpy as np
+
+from .popup_model import CommonPopupKind, PopupDetection
+from .popup_recognition import classify_common_popup
+from .popup_vision import (
+    find_modal_pink_close_x,
+    is_in_race_pause_menu_visual, is_modal_top_bar_dimmed,
+)
+from .mp_event_screen import slipstream_art
+from .mp_loading import passive_match_wait
+from .screen_evidence import center, compact, confidence, merged, only
+from .screen_risk import SPEND
+from .td_hud_reader import is_race_hud_alive
+
+
+def _interruption(frame, words):
+    # A loading caption can remain visible behind a server dialog. Do not
+    # enable normal reward/guide actions on this path.
+    return classify_common_popup(words, frame=frame, allow_generic_close_x=False,
+                                 inspect_loading_overlay=True)
+
+
+def _explicit_control(frame, words, kind):
+    """Return only a labelled retry/resume button, never a fallback coordinate."""
+    if frame.shape != (720, 1280, 3) or is_race_hud_alive(frame, bgr=True).alive:
+        return None
+    text = merged(words)
+    if SPEND.search(text) or "PAY" in text:
+        return None
+    if kind == CommonPopupKind.SERVER_ERROR:
+        if not any(name in text for name in ("服务器错误", "未能找到对手", "SERVERERROR", "NOOPPONENTSWEREFOUND")):
+            return None
+        return _match_error_x(frame)
+    if kind == CommonPopupKind.CONNECTION_ERROR:
+        if (not is_modal_top_bar_dimmed(frame)
+                or not re.search(r"连接失败|连接错误|连接中断|无法连接|CONNECTIONERROR|CONNECTIONFAILED", text)):
+            return None
+        labels = {"重试", "RETRY", "重新连接", "RECONNECT"}
+        bounds = (440, 405, 840, 606)
+    elif kind == CommonPopupKind.IN_RACE_PAUSE_MENU:
+        if not is_in_race_pause_menu_visual(frame) or not any(t in text for t in ("退出比赛", "QUIT")):
+            return None
+        labels = {"继续比赛", "返回游戏", "恢复游戏", "RESUME"}
+        bounds = (960, 175, 1220, 258)
+    else:
+        return None
+    item = only(w for w in words if compact(w.get("text")).upper() in labels)
+    if item is None or confidence(item) < .85:
+        return None
+    point = center(item.get("box"))
+    if not point:
+        return None
+    x, y = map(round, point)
+    if bounds[0] <= x <= bounds[2] and bounds[1] <= y <= bounds[3]:
+        return x, y
+    return None
+
+
+def _match_error_x(frame):
+    # Only the observed error (3) layout. Never use the generic fallback point.
+    if frame.shape != (720, 1280, 3):
+        return None
+    b, g, r = cv2.split(frame[211:278, 1030:1130])
+    if np.count_nonzero((r > 185) & (g < 75) & (b < 155)) < 800:
+        return None
+    pt = find_modal_pink_close_x(frame)
+    if pt and 1068 <= pt[0] <= 1098 and 233 <= pt[1] <= 259 and not is_race_hud_alive(frame, bgr=True).alive:
+        return pt
+    return None
+
+
+def _rejection_code(det):
+    lines = [re.sub(r"\s", "", line).translate(str.maketrans("（[）]", "(())")).upper()
+             for line in det.observed_text]
+    if "服务器错误" in lines and "无法在服务器上执行操作(3)" in lines:
+        return "server_3"
+    if "未能找到对手" in lines or "NOOPPONENTSWEREFOUND" in lines:
+        return "no_opponents"
+    return None
+
+
+class Probe(Enum):
+    NONE = auto()
+    TUTORIAL = auto()
+    STABLE_MODAL = auto()
+    ERROR_LAYOUT = auto()
+
+
+class MatchProbe:
+    """Cheap visual candidates before entry. Never run OCR on a moving flyover."""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.previous = None
+        self.last_probe = None
+
+    def inspect(self, frame, now, *, tutorial):
+        if is_race_hud_alive(frame, bgr=True).alive:
+            return Probe.NONE
+        if _match_error_x(frame):
+            return Probe.ERROR_LAYOUT
+        if tutorial and slipstream_art(frame):
+            return Probe.TUTORIAL
+        panel = frame[200:450:4, 250:1030:4]
+        old = self.previous
+        self.previous = panel.copy()
+        if (old is not None and old.shape == panel.shape and panel.size
+                and (self.last_probe is None or now - self.last_probe >= 3)
+                and cv2.absdiff(old, panel).mean() < 3 and is_modal_top_bar_dimmed(frame)):
+            self.last_probe = now
+            return Probe.STABLE_MODAL
+        return Probe.NONE
+
+
+class Response(Enum):
+    OBSERVE = auto()
+    STOP = auto()
+    VERIFY_REJECTION = auto()
+    VERIFY_CONTROL = auto()
+    VERIFY_REFILL = auto()
+
+
+@dataclass(frozen=True)
+class Interruption:
+    response: Response
+    popup: PopupDetection | None
+    reason: str | None = None
+    evidence: dict = field(default_factory=dict)
+
+
+_STOP = {
+    CommonPopupKind.CONCURRENT_LOGIN: "account_conflict",
+    CommonPopupKind.DISCONNECTED_RESULT: "disconnected_result",
+    CommonPopupKind.SERVER_ERROR: "server_result_unknown",
+    CommonPopupKind.REFILL_MODAL: "stopped_popup_guard",
+}
+
+
+def recognize_interruption(frame, words, *, stage, probe=None, read_score=None, classic=False):
+    """Resolve the scene and the overlay together. Nothing here authorizes an input."""
+    if stage not in ("matching", "race"):
+        raise ValueError(stage)
+    error_layout = probe is Probe.ERROR_LAYOUT
+    det = _interruption(frame, words)
+    kind = det.kind if det else None
+    if kind == CommonPopupKind.FORBIDDEN_PURCHASE:
+        grid = {}
+        if stage == "matching" and not error_layout:
+            wait = passive_match_wait(frame, words, det, read_score, grid)
+            if wait:
+                return Interruption(Response.OBSERVE, det, wait, grid)
+        return Interruption(Response.STOP, det, "stopped_popup_guard", grid)
+    if det and det.reason == "unverified_interruption":
+        return Interruption(Response.STOP, det, "stopped_popup_guard")
+    if stage == "matching":
+        if error_layout and kind == CommonPopupKind.SERVER_ERROR:
+            code = _rejection_code(det)
+            if code:
+                return Interruption(Response.VERIFY_REJECTION, det, code)
+        if kind == CommonPopupKind.REFILL_MODAL and classic:
+            return Interruption(Response.VERIFY_REFILL, det)
+        if kind == CommonPopupKind.IN_RACE_PAUSE_MENU:
+            return Interruption(Response.STOP, det, "entry_unconfirmed")
+    if kind in _STOP:
+        return Interruption(Response.STOP, det, _STOP[kind])
+    if kind in (CommonPopupKind.CONNECTION_ERROR, CommonPopupKind.IN_RACE_PAUSE_MENU):
+        return Interruption(Response.VERIFY_CONTROL, det)
+    if error_layout:
+        return Interruption(Response.STOP, det, "stopped_popup_guard")
+    return Interruption(Response.OBSERVE, det)
+
+
+def confirmed_rejection(frame, words, code):
+    if not code or not _match_error_x(frame):
+        return False
+    det = _interruption(frame, words)
+    if not det or det.kind != CommonPopupKind.SERVER_ERROR or _rejection_code(det) != code:
+        return False
+    text = merged(words)
+    return not SPEND.search(text) and not re.search("确认|确定|PAY", text)

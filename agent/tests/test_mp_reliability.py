@@ -30,7 +30,7 @@ HISTORICAL = ['动态奖励', 'DS E-Tense Performance', 'DS AUTOMOBILES', '「',
 
 
 def words(*texts):
-    return [{"text": t} for t in texts]
+    return [{"text": t, "confidence": .99} for t in texts]
 
 
 class Reliability(IsolatedMPTest):
@@ -78,7 +78,7 @@ class Reliability(IsolatedMPTest):
         from unittest.mock import patch
         items = words("经典系列赛", "排行榜","里程碑") + [dict(text="1,611", box=[90,300,60,30])]
         self.assertEqual(mp.read_mp_lobby_status(items, frame=BLANK).league, League.EMERALD)
-        with patch.object(mp, "_diamond_shield", return_value=True):
+        with patch("ma9_agent.mp_classic_screen._diamond_shield", return_value=True):
             self.assertEqual(mp.read_mp_lobby_status(items, frame=BLANK).league, League.DIAMOND)
             self.assertEqual(mp.read_mp_lobby_status(items + words("翡翠"), frame=BLANK).league, League.EMERALD)
 
@@ -176,7 +176,7 @@ class Reliability(IsolatedMPTest):
         from test_common_popups import _frame_in_race_pause_menu
         frame = _frame_in_race_pause_menu()
         ctx = _FakeContext(_FakeController())
-        data = words("退出比赛") + [dict(text="继续比赛",box=[1040,196,120,40])]
+        data = words("退出比赛") + [dict(text="继续比赛", confidence=.99, box=[1040,196,120,40])]
         kind = mp.CommonPopupKind.IN_RACE_PAUSE_MENU
         for second, last, expected in ((data,frame,(1100,216)), (data,BLANK,None),
                                        (data+words("购买"),frame,None), (words("退出比赛"),frame,None)):
@@ -333,7 +333,7 @@ class Reliability(IsolatedMPTest):
                     ("每日超能礼包", [446, 140, 383, 63]), ("超值特惠 每日仅此一次！", [498, 215, 282, 27]),
                     ("立即购买", [561, 562, 157, 45]))]
             if frame is BLANK and loading:
-                return words("正在等待其他玩家", loading) + [dict(text="重试",box=[600,480,80,40])]
+                return words("正在等待其他玩家", loading) + [dict(text="重试", confidence=.99, box=[600,480,80,40])]
             if frame is modal:
                 if match_error == "no_opponents":
                     return words("未能找到对手", "正在等待其他玩家")
@@ -341,7 +341,7 @@ class Reliability(IsolatedMPTest):
             if frame is INTRO:
                 if state["idx"] and reward_exit:
                     cards = words("88,888", "金币", "88", "蓝币", "升级", "最大速度", "D", "稀有卡牌", "进口零件", "x1")
-                    cards.append(dict(text="继续", box=[980, 610, 120, 60]))
+                    cards.append(dict(text="继续", box=[980, 610, 120, 60], confidence=.99))
                     if "since_reward" not in state:
                         state["chest_button"] = True
                         return words("恭喜!", "你获得了这些奖励") + cards
@@ -357,7 +357,7 @@ class Reliability(IsolatedMPTest):
                         return words("恭喜", "你获得了这些奖励", "点击任意位置跳过")
                     if count == 3:
                         state["chest_button"] = True
-                        return words("恭喜", "你获得了这些奖励") + [dict(text="继续", box=[980,610,120,60])]
+                        return words("恭喜", "你获得了这些奖励") + [dict(text="继续", box=[980, 610, 120, 60], confidence=.99)]
                     if count == 4 or results[0] == "conversion_stuck":
                         notice = words("红币", "你获得了满级车辆的额外图纸，或重复的独特奖励。多余的卡牌将被兑换为红",
                                        "币。", "你获得了这些", "250", "蓝币", "8,991", "+40", "继续")
@@ -365,7 +365,7 @@ class Reliability(IsolatedMPTest):
                             notice.append(dict(text="购买", confidence=.1))
                         return notice
                     if results[0] == "conversion_changed":
-                        return words("恭喜", "你获得了这些奖励") + [dict(text="继续", box=[980,610,120,60])]
+                        return words("恭喜", "你获得了这些奖励") + [dict(text="继续", box=[980, 610, 120, 60], confidence=.99)]
                     if results[0] == "conversion_unknown":
                         return words("经典系列赛", "排行榜", "里程碑", "青铜")
                     if results[0] == "conversion_drop":
@@ -376,7 +376,7 @@ class Reliability(IsolatedMPTest):
                     if state["post_reads"] <= 29:
                         return []
                     if state["post_reads"] > 30 and results[state["idx"] - 1] == "late_network":
-                        return words("网络连接失败") + [dict(text="重试", box=[565, 540, 80, 40])]
+                        return words("网络连接失败") + [dict(text="重试", confidence=.99, box=[565, 540, 80, 40])]
                 if state["idx"] and results[state["idx"] - 1] in ("promotion", "stuck_chest", "unrelated_chest"):
                     count = state["post_reads"] = state.get("post_reads", 0) + 1
                     if count == 1 and results[0] != "unrelated_chest":
@@ -401,7 +401,7 @@ class Reliability(IsolatedMPTest):
                         {"text": "3,229", "box": [950, 120, 80, 24]},
                         {"text": "Jaguar XJR-15", "box": [170, 110, 150, 22]}]
             if network:
-                return words("网络连接失败") + [dict(text="重试", box=[565, 540, 80, 40])]
+                return words("网络连接失败") + [dict(text="重试", confidence=.99, box=[565, 540, 80, 40])]
             return []
 
         def race(*_):
@@ -1417,7 +1417,7 @@ class Reliability(IsolatedMPTest):
         a = np.random.default_rng(26).integers(0, 256, BLANK.shape, dtype=np.uint8)
         card = mp.MPCardVisual(1, (721,432,454,227), True, "HAS_OIL", 500, True,
                                False, 6, 6, 4375, (851,557))
-        with patch.object(mp, "_detect_visible_card_boxes", return_value=[(*card.box,True)]) as boxes:
+        with patch("ma9_agent.mp_card_screen._detect_visible_card_boxes", return_value=[(*card.box,True)]) as boxes:
             b = a.copy()
             b[250:270,210:250] = 0
             self.assertTrue(mp._same_ordered_card(a, b, card))
@@ -1637,7 +1637,7 @@ class Reliability(IsolatedMPTest):
         from ma9_agent.common_popups import PASS_UNLOCK_CHECK
         img = cv2.imdecode(np.fromfile(ROOT / "captures/多人游戏_结算_通行证升级.png", np.uint8), 1)
         for y in (227, 535):
-            det = classify_common_popup(words("级别","50","现已解锁") + [dict(text="蓝币",box=[318,y,48,19])],
+            det = classify_common_popup(words("级别","50","现已解锁") + [dict(text="蓝币", box=[318,y,48,19], confidence=.99)],
                                           frame=img,allow_settlement=True)
             self.assertEqual(det.reason==PASS_UNLOCK_CHECK, y==227)
             self.assertEqual(det.action,PopupActionKind.ABORT_SAFE)

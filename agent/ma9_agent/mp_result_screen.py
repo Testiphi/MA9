@@ -1,0 +1,147 @@
+"""Post-race evidence. No click, recapture or retry authority."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import re
+
+import cv2
+import numpy as np
+
+from .mp_stats import parse_settlement_rewards
+from .popup_model import CommonPopupKind, PopupActionKind
+from .popup_recognition import classify_common_popup
+from .screen_evidence import compact, confidence
+from .screen_risk import CRITICAL, SPEND
+
+
+# Pulse phases of the red double-down symbol, with a dark border.
+# Keep the gap between the chevrons and the missing vertical stem.
+_LOSS_MASKS = tuple(np.array([[int(c) for c in f"{row:016b}"] for row in rows], np.uint8)
+                    for rows in (
+    (0, 0, 0x300c, 0x381c, 0x3c3c, 0x1e7c, 0x0ff8, 0x07f0, 0x17e4, 0x3bcc,
+     0x3d9c, 0x3e3c, 0x1f78, 0x0ff8, 0x07f0, 0x03e0, 0x01c0, 0, 0),
+    (0, 4, 0x300c, 0x381c, 0x3e3c, 0x1f7c, 0x1ff8, 0x0ff0, 0x07e0, 0x13e0,
+     0x198c, 0x1e3c, 0x0e38, 0x0770, 0x03e0, 0x0180, 0, 0, 0),
+    (0, 0, 0, 0, 0, 0, 0x0620, 0x03c0, 0x11c4, 0x388c,
+     0x3c1c, 0x3e3c, 0x1f78, 0x0ff8, 0x07f0, 0x03e0, 0x01c0, 0, 0)))
+
+
+def _lit_loss_symbol(frame):
+    b, g, r = cv2.split(frame[568:594, 328:357].astype(np.int16))
+    ink = ((r-g > 55) & (r-b > 30)).astype(np.uint8)
+    return any(float(cv2.matchTemplate(ink, mask, cv2.TM_CCOEFF_NORMED).max()) >= .88
+               for mask in _LOSS_MASKS)
+
+
+def _verified_loss_result(frame, words, before, *, repeat=False):
+    """Disambiguate a red double chevron read as yen inside the score line only."""
+    if type(before) is not int or frame.shape != (720, 1280, 3):
+        return None
+    labels = set()
+    score = None
+    for i, w in enumerate(words):
+        text = w.get("text", "").strip()
+        if not text or float(w.get("confidence", 0)) < .85 or len(w.get("box") or []) != 4:
+            continue
+        x, y, width, height = w["box"]
+        if text == "你的排名" and 30 <= x <= 55 and 557 <= y <= 578:
+            labels.add("rank")
+        if text == "你的用时" and 260 <= x <= 300 and 604 <= y <= 632:
+            labels.add("time")
+        if text == "继续" and 1010 <= x <= 1050 and 620 <= y <= 646:
+            labels.add("continue")
+        separator = r"[￥¥]?" if repeat else r"[￥¥]"
+        match = re.fullmatch(r"评级分[：:]([1-4],?\d{3})" + separator + r"([1-9]\d?)", text)
+        if match and 162 <= x <= 183 and 558 <= y <= 574 and 365 <= x+width <= 405 and height <= 38:
+            after, loss = int(match[1].replace(",", "")), int(match[2])
+            if after + loss != before or score is not None:
+                return None
+            score = i, after, loss
+    if len(labels) != 3 or score is None:
+        return None
+    # Both red Vs must be present in the one narrow gap between the
+    # white rating and the red loss. A price elsewhere is never edited.
+    if not _lit_loss_symbol(frame):
+        return None
+    blue, green, red = frame[610:680, 910:1180].mean(axis=(0, 1))
+    if blue > 55 or green < 215 or red < 155:
+        return None
+    i, after, loss = score
+    remaining = "".join(compact(w.get("text")) for j, w in enumerate(words) if j != i).upper()
+    if SPEND.search(remaining) or CRITICAL.search(remaining) or re.search("取消|BUY|PAY|CANCEL", remaining):
+        return None
+    normalized = list(words)
+    normalized[i] = {**words[i], "text": f"评级分：{after}下降{loss}"}
+    det = classify_common_popup(normalized, frame=frame, allow_settlement=True)
+    if (not det or det.kind != CommonPopupKind.SETTLEMENT_CONTINUE
+            or det.reason != "bottom_right_settlement_continue"
+            or det.action != PopupActionKind.CLICK_TARGET or not det.target
+            or not (1020 <= det.target[0] <= 1100 and 630 <= det.target[1] <= 680)):
+        return None
+    return det, after, loss
+
+
+def _finish_identity(words):
+    """Require the player's placement and clock, not the winner's at the top."""
+    ranks, times = [], []
+    for word in words:
+        if len(word.get("box") or []) != 4 or word.get("confidence", 0) < .90:
+            continue
+        x, y, _, _ = word["box"]
+        text = word["text"].strip()
+        if 24 <= x <= 75 and 590 <= y <= 645 and re.fullmatch(r"第[1-8]", text):
+            ranks.append(text)
+        if 260 <= x <= 305 and 632 <= y <= 665 and re.fullmatch(r"\d\d:[0-5]\d[.:]\d{3}", text):
+            times.append(text)
+    if len(ranks) == len(times) == 1:
+        return ranks[0], times[0]
+    return None
+
+
+def _conversion_transition(det, words):
+    """Recognize a fading duplicate-card notice for passive observation only."""
+    if (not det or det.kind != CommonPopupKind.FORBIDDEN_PURCHASE
+            or det.reason != "unresolved_spend_overlay" or det.action != PopupActionKind.ABORT_SAFE):
+        return False
+    # Include even low-confidence text. Any additional offer or unrecognized
+    # caption invalidates this narrow signature. Never supply a tap target.
+    lines = [re.sub(r"\s+", "", str(w.get("text", ""))) for w in words]
+    if not {"红币", "蓝币", "继续"}.issubset(lines):
+        return False
+    caption = "".join(lines)
+    notice = "你获得了满级车辆的额外图纸，或重复的独特奖励。多余的卡牌将被兑换为红币。"
+    title = "你获得了这些奖励" if "你获得了这些奖励" in caption else "你获得了这些"
+    for label in (notice, "红币", "蓝币", "继续", title):
+        if label not in caption:
+            return False
+        caption = caption.replace(label, "", 1)
+    return bool(re.fullmatch(r"[0-9,+]*[0-9]", caption))
+
+
+@dataclass(frozen=True)
+class ResultObservation:
+    """Result evidence is independent of a popup's name or action."""
+    confirmed: bool
+    values: dict
+    standings: bool
+    rewards: bool
+    promotion: bool
+    opening: bool
+    token: bool
+
+    @classmethod
+    def read(cls, words):
+        text = "".join(compact(w.get("text")) for w in words if confidence(w, 1.) >= .7).upper()
+        parsed = parse_settlement_rewards(words)
+        standings = "你的用时" in text and "你的排名" in text
+        rewards = "比赛奖励" in text or "总金币" in text
+        result = (any(t in text for t in ("比赛奖励", "RACEREWARDS", "你的用时", "YOURTIME"))
+                  or (parsed["race_time"] and parsed["finish_rank"]))
+        values = {k: v for k, v in parsed.items() if v is not None} if result else {}
+        return cls(
+            confirmed=bool(values) or ("总金币" in text and "比赛奖励" in text),
+            values=values, standings=standings, rewards=rewards,
+            promotion="晋级奖励" in text and "晋级宝箱" in text,
+            opening="你获得了这些奖励" in text and "点击任意位置跳过" in text,
+            token="蓝币" in text,
+        )

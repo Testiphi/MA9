@@ -11,9 +11,16 @@ from .common_popups import CommonPopupKind, classify_common_popup
 from .gauntlet_guard import DailyGuard, Halt, reject_risk, require_clear
 from .mp_control import touch_swipe
 from .mp_event_pool import Event, order_eligible
-from .mp_event_rewards import first_league_reward, settlement_button, verify_receipt
-from .mp_event_screen import LIMITS, locate_entry, read_event_lobby, slipstream_start, words_in
-from .mp_event_selection import card_warning, catalog_for_events, detail_car, list_identity, survey_page
+from .mp_event_rewards import promotion_card, receipt_ready, reward_layout, settlement_button
+from .mp_event_screen import (
+    LIMITS, TRIAL_TIERS, _back_arrow, _intro_button, _same_body, _same_entry, _same_view, _tail,
+    locate_entry, read_event_lobby, slipstream_start, words_in,
+)
+from .mp_result_screen import _verified_loss_result
+from .mp_event_selection import (
+    ListObservation, _card_still_safe, catalog_for_events, detail_car, list_identity, survey_page,
+)
+from .screen_risk import risk_words
 from .vehicle_screen import detect_cards
 
 
@@ -21,7 +28,7 @@ def stop_message(status, event):
     if status.startswith(("popup:", "unexpected_popup:")) or status == "spend_or_refill_prompt":
         return "发现弹窗或费用提示，请核对页面。未自动购买或补油"
     if status in {"event_match_interrupted", "match_rejected"}:
-        return f"匹配未成功，已回到{event.value}，请稍后再试"
+        return f"{event.value}匹配未成功，请先核对当前页面和燃油，本次没有补发"
     if status in {"event_no_recommended_car", "event_no_available_car"}:
         return ("没有高于满改分 90% 的候选，可在本赛事打开弱车兜底"
                 if status == "event_no_recommended_car" else "本期没有能核实身份、准入和燃油的车辆，请检查列表")
@@ -44,44 +51,6 @@ def read_digits(ctx, frame, roi):
     return values[0] if len(values) == 1 else None
 
 
-def _same_entry(left, right):
-    return bool(left and right and left.title == right.title and left.remaining == right.remaining
-                and all(abs(a-b) <= 10 for a, b in zip(left.point, right.point)))
-
-
-def _intro_button(frame):
-    """Three flat navigation buttons, no detail controls and a bright intro start."""
-    for x in (80, 312, 547):
-        if (frame[632:669, x:x+193].min(axis=2) > 194).mean() < .72:
-            return False
-    b, g, r = cv2.split(frame[634:667, 1010:1210])
-    return ((b < 115) & (g > 180) & (r > 140)).mean() > .50
-
-
-def _tail(frame, boxes):
-    right = max(x+w for x, _, w, _ in boxes)
-    return right < 1210 and (frame[199:652, right+6:].max(axis=2) < 90).mean() > .985
-
-
-def _same_view(left, right):
-    return (cv2.absdiff(left[195:658], right[195:658]).mean(axis=2) > 42).mean() < .045
-
-
-def _back_arrow(frame):
-    corner = frame[:48, :58]
-    return ((corner.min(axis=2) > 215).mean() > .90 and all(
-        (corner[y:y+4, x:x+4].max(axis=2) < 100).mean() > .20
-        for x, y in ((32, 28), (42, 16), (42, 40))))
-
-
-def _same_body(left, right, old, new):
-    x, y, _, _ = old
-    u, v, _, _ = new
-    a = left[y+80:y+169, x+24:x+262]
-    b = right[v+80:v+169, u+24:u+262]
-    return y == v and float(cv2.absdiff(a, b).mean()) < 16
-
-
 def _merge_view(pool, excluded, seen):
     """A later sighting cannot overrule a safety veto on an overlapping page."""
     for info, card in seen:
@@ -89,7 +58,7 @@ def _merge_view(pool, excluded, seen):
         if not key:
             continue
         if info["reason"] in {"locked_or_upgrade", "no_fuel_indicator", "higher_league",
-                             "conflicting_score", "conflicting_fuel", "fuel_unverified"}:
+                             "conflicting_score", "conflicting_fuel", "fuel_unverified", "league_unverified"}:
             excluded.add(key)
             pool.pop(key, None)
         if card and key not in excluded:
@@ -97,18 +66,6 @@ def _merge_view(pool, excluded, seen):
             if prior and not card.same(prior):
                 raise Halt("event_listing_changed")
             pool[key] = card
-
-
-def _card_still_safe(frame, fresh, card):
-    """Protect the small status ribbon and fuel tile that a whole-page diff may miss."""
-    x, y, _, _ = card.box
-    if card_warning(fresh, x, y) or card.box not in detect_cards(fresh):
-        return False
-    for left, top, w, h in ((6, 2, 199, 69), (10, 185, 76, 31), (86, 94, 116, 62)):
-        roi = slice(y+top, y+top+h), slice(x+left, x+left+w)
-        if (cv2.absdiff(frame[roi], fresh[roi]).mean(axis=2) > 40).mean() > .05:
-            return False
-    return True
 
 
 class EventSession:
@@ -125,17 +82,54 @@ class EventSession:
         self.title = None
         self.last_score = None
         self.mode = "mp_" + event.name.lower()
+        self.observations = []
+        self.amounts = None
+
+    def _note(self, stage, **facts):
+        if len(self.observations) < 24:
+            self.observations.append(dict(at=stage, **facts))
 
     def _read(self, stage, *, frame=None):
         s = self.guard.read(stage) if frame is None else self.guard.read(stage, frame=frame)
+        return self._checked(s)
+
+    def _checked(self, s):
         require_clear(s)
+        self._balances(s)
+        return s
+
+    def _balances(self, s):
         if s.blue is None or s.coins is None:
             raise Halt("event_balance_unverified")
         pair = (s.blue, s.coins)
         if self.amounts and self.amounts != pair:
             raise Halt("event_balance_changed")
         self.amounts = pair
-        return s
+
+    def _list_sample(self, stage):
+        sample = self.guard.read(stage)
+        pending = ListObservation.unresolved(sample, self.event)
+        if not pending:
+            return self._checked(sample)
+        # Ambiguous artwork can request observations only. Neither the original
+        # words nor the frame may be used by a selector, swipe or tap.
+        self._balances(sample)
+        self._note(stage, uncertain_artwork=pending.emblem, confidence=pending.confidence)
+        for _ in range(2):
+            self.guard.wait(.25)
+            current = self._read(stage + "_verify")
+            list_identity(current, self.event, first=False)
+            if not pending.same_artwork(sample.frame, current.frame):
+                raise Halt("event_view_changed")
+        return current
+
+    def _region(self, sample, roi):
+        self.guard.check()
+        words = list(self.guard.ocr_fn(self.guard.context, sample.frame, roi))
+        self.guard.check()
+        if risk_words(words):
+            raise Halt("event_region_risk")
+        return words
 
     def _digits(self, sample, roi):
         self.guard.check()
@@ -170,42 +164,73 @@ class EventSession:
         self.guard.wait(1.25)
 
     def promotion_reward(self, row, frame, words, det):
-        """Handle only the witnessed first trial badge, award and receipt."""
-        if (self.event is not Event.TRIAL or not self.lobby.unranked or not row["result_confirmed"]
-                or not row["race_finished"] or row.get("event_promotion")):
+        """A promotion must follow a confirmed race and advance to the next trial league."""
+        if (self.event is not Event.TRIAL or not row["result_confirmed"] or not row["race_finished"]
+                or row.get("event_promotion") or not self.lobby):
             return False
         if not any(t == "晋级奖励" for t, _, _ in words_in(words, (210, 22, 408, 67), .92)):
             return False
-        if det and (det.kind != CommonPopupKind.FORBIDDEN_PURCHASE
-                    or det.reason != "forbidden_purchase_no_safe_dismiss"):
+        if det:
+            if (det.kind != CommonPopupKind.FORBIDDEN_PURCHASE or det.target is not None
+                    or det.reason != "forbidden_purchase_no_safe_dismiss" or not det.currency_verdict):
+                return False
+            proof = det.currency_verdict.evidence
+            if (proof.get("matched_keywords") != ["蓝币"] or any(proof.get(key) for key in (
+                    "visual_hit", "right_blue_token_hit", "has_currency_symbol", "left_is_cancel",
+                    "right_looks_like_price"))):
+                return False
+        first = self.guard.observe(frame, words, "event_promotion")
+        reward = promotion_card(first)
+        if not reward:
             return False
-        first = self.guard.observe(frame, words, "event_first_league")
-        target = first_league_reward(first)
-        if not target:
-            return False
-        second = self.guard.read("event_first_league_verify")
-        if first_league_reward(second) != target:
+        before = self.lobby.league
+        prior = -1 if self.lobby.unranked else TRIAL_TIERS.index(before) if before in TRIAL_TIERS else None
+        if prior is None or TRIAL_TIERS.index(reward.league) != prior + 1:
+            raise Halt("event_reward_league_changed")
+        second = self.guard.read("event_promotion_verify")
+        if promotion_card(second) != reward:
             raise Halt("event_reward_changed")
-        self._unchanged(second.frame, [(22, 210, 195, 98), (256, 568, 155, 208), (620, 1028, 206, 65)])
-        self.guard.tap(target, "event_first_league_reward")
-        self.guard.wait(2.3)
-        receipt = self.guard.read("event_first_league_receipt")
-        verify_receipt(receipt)
-        row["event_promotion"] = True
+        self._unchanged(second.frame, [(22, 60, 548, 172), (256, 568, 155, 208), (620, 1028, 206, 65)])
+        self.guard.tap(reward.target, "event_promotion_reward")
+        for delay in (2.3, .45, .45, .45):
+            self.guard.wait(delay)
+            receipt = self.guard.read("event_promotion_receipt")
+            if receipt_ready(receipt, reward.amount):
+                break
+        else:
+            raise Halt("event_reward_receipt_missing")
+        row["event_promotion"] = dict(league=reward.league, blue_tokens=reward.amount)
         return True
 
     def ready_to_continue(self, row, frame, words, point):
         key = settlement_button(frame, words, point)
-        if not key or key == row.get("event_last_continue"):
+        if not key:
             return False
-        fresh = self.guard.capture("event_settlement_verify")
-        if settlement_button(fresh, words, point) != key:
+        layout = reward_layout(words)
+        if key == row.get("event_last_continue"):
+            previous = row.get("event_last_layout")
+            if not previous or not layout or len(previous) == len(layout):
+                return False
+        sample = self.guard.read("event_settlement_verify")
+        fresh = sample.frame
+        det = classify_common_popup(sample.words, frame=fresh, allow_settlement=True)
+        if det and det.reason == "reward_spend_overlay" and key == "standings" and row.get("result_confirmed"):
+            before = row["lobby"]["rating"]
+            left = _verified_loss_result(frame, words, before, repeat=True)
+            right = _verified_loss_result(fresh, sample.words, before, repeat=True)
+            if left and right and left[1:] == right[1:]:
+                det = right[0]
+        if det and det.kind != CommonPopupKind.SETTLEMENT_CONTINUE:
+            raise Halt("event_settlement_changed")
+        if (not det or det.target != point or settlement_button(fresh, sample.words, point) != key
+                or reward_layout(sample.words) != layout):
             return False
         x, y = point
         before, after = (f[y-20:y+20, x-80:x+80] for f in (frame, fresh))
         if (cv2.absdiff(before, after).mean(axis=2) > 40).mean() > .04:
             return False
-        row["event_last_continue"] = key
+        self._unchanged(fresh, [(y-20, x-80, 160, 40)])
+        row.update(event_last_continue=key, event_last_layout=layout)
         return True
 
     def _intro(self):
@@ -216,8 +241,7 @@ class EventSession:
             second = locate_entry(other.words, self.event)
             if not _same_entry(entry, second):
                 raise Halt("event_entry_changed")
-            x, y = second.point
-            self._unchanged(other.frame, [(y-17, x-68, 136, 35), (445, x-44, 88, 20)])
+            self._unchanged(other.frame, second.panels)
             self.guard.tap(second.point, "event_hub")
             self.guard.wait(2.1)
             first = self._read("event_intro")
@@ -245,9 +269,17 @@ class EventSession:
         """Return only from the verified car list after an explicit server rejection."""
         a = self._head({}) or self._read("event_rejected")
         list_identity(a, self.event, first=True)
-        b = self._read("event_rejected_verify")
-        list_identity(b, self.event, first=True)
-        if not (_same_view(a.frame, b.frame) and _back_arrow(a.frame) and _back_arrow(b.frame)):
+        # The list may still be covered by an animation. Only consecutive,
+        # independent and clean list observations can authorize Back.
+        for delay in (0., .3, .45, .6):
+            if delay:
+                self.guard.wait(delay)
+            b = self._read("event_rejected_verify")
+            list_identity(b, self.event, first=True)
+            if _same_view(a.frame, b.frame) and _back_arrow(a.frame) and _back_arrow(b.frame):
+                break
+            a = b
+        else:
             raise Halt("event_match_interrupted")
         self._unchanged(b.frame, [(0, 0, 58, 48), (70, 94, 188, 63)])
         self.guard.tap((40, 30), "event_list_back")
@@ -260,9 +292,10 @@ class EventSession:
         return sample
 
     def _page(self, first=False, sample=None):
-        sample = sample or self._read("event_cards")
+        sample = sample or self._list_sample("event_cards")
         list_identity(sample, self.event, first=first)
-        rows = survey_page(sample, self.lobby, self.catalog, lambda r: self._digits(sample, r), self.guard.check)
+        rows = survey_page(sample, self.lobby, self.catalog, lambda r: self._digits(sample, r),
+                           self.guard.check, reread=lambda r: self._region(sample, r))
         self.guard.check()
         return sample, rows
 
@@ -296,7 +329,7 @@ class EventSession:
         """An unlabelled list is never an entry point or permission to select a car."""
         if self.event is Event.TRIAL:
             return None
-        sample = self._read("event_cards")
+        sample = self._list_sample("event_cards")
         for index in range(21):
             if list_identity(sample, self.event, first=False):
                 row["event_rewind"] = index
@@ -304,7 +337,7 @@ class EventSession:
             if index == 20:
                 break
             self._slide(sample, -1, rewind=True)
-            fresh = self._read("event_rewind")
+            fresh = self._list_sample("event_rewind")
             if _same_view(sample.frame, fresh.frame):
                 break
             sample = fresh
@@ -366,13 +399,19 @@ class EventSession:
             if i:
                 self.guard.wait(.25)
             sample = self._read(stage)
-            car = detail_car(sample, self.listing, lambda r: self._digits(sample, r))
+            proof = {}
+            try:
+                car = detail_car(sample, self.listing, lambda r: self._digits(sample, r),
+                                 catalog=self.catalog, reread=lambda r: self._region(sample, r),
+                                 evidence=proof)
+            finally:
+                self._note(stage, detail=proof)
             if car is not None:
                 if self.car and self.car != car:
                     raise Halt("event_detail_changed")
                 self.car = car
                 # Diagnostic only. Never apply a star floor or substitute catalog stars.
-                from .mp_runtime import detail_star_check
+                from .mp_detail_match import detail_star_check
                 stars = detail_star_check(sample.frame, {})
                 self.detail_stars.append((stars["lit"], stars["total"])
                                          if stars["reason"] != "stars_unverified" else None)
@@ -442,6 +481,7 @@ class EventSession:
         self.guard = DailyGuard(context, capture_fn, ocr_fn, sleep, None)
         self.sleep = sleep
         self.amounts = None
+        self.observations = row["event_observations"] = []
         self.lobby, sample = self._intro()
         row.update(mode=self.mode, lobby=self.lobby.to_dict(), player_league=self.lobby.label,
                    league=self.lobby.label, series_limit=self.limit)

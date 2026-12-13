@@ -134,7 +134,7 @@ class PopupToolTest(unittest.TestCase):
             if mode == "stop":
                 ctx.tasker.stopping = True
             if mode == "network":
-                return [dict(text="连接错误"), dict(text="重试",box=[610,480,60,40])]
+                return [dict(text="连接错误"), dict(text="重试", confidence=.99, box=[610,480,60,40])]
             if mode == "login":
                 return [dict(text="异地登录")]
             if mode == "race":

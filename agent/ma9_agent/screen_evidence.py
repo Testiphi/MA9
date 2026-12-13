@@ -1,0 +1,113 @@
+"""Canonical OCR evidence for one 1280×720 observation. No device, file or session state.
+
+Unlocated text can veto a decision. Only located, confident evidence can supply
+an input target. Regions here use half-open (left, top, right, bottom) bounds.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from math import isfinite
+from typing import Iterable, Mapping
+import unicodedata
+
+
+Area = tuple[int, int, int, int]
+SCREEN: Area = (0, 0, 1280, 720)
+
+
+def compact(value):
+    return "".join(unicodedata.normalize("NFKC", str("" if value is None else value)).split())
+
+
+def merged(rows):
+    return "".join(compact(r.get("text")) for r in rows if isinstance(r, Mapping)).upper()
+
+
+def center(box):
+    if not isinstance(box, (tuple, list)) or len(box) != 4:
+        return None
+    if not all(type(n) in (float, int) and 0 <= n <= 1280 for n in box):
+        return None
+    x, y, w, h = box
+    if not (w > 0 and h > 0 and x+w <= 1280 and y+h <= 720):
+        return None
+    return x + w/2, y + h/2
+
+
+def confidence(row, default=0.0):
+    value = row.get("confidence", default)
+    return value if type(value) in (float, int) and 0 <= value <= 1 and isfinite(value) else -1.
+
+
+def only(values):
+    iterator = iter(values)
+    first = next(iterator, None)
+    marker = object()
+    return first if next(iterator, marker) is marker else None
+
+
+@dataclass(frozen=True, slots=True)
+class Word:
+    text: str
+    x: float
+    y: float
+    width: float
+    height: float
+    score: float
+
+    @property
+    def point(self):
+        return round(self.x), round(self.y)
+
+    def inside(self, bounds: Area):
+        l, t, r, b = bounds
+        return l <= self.x < r and t <= self.y < b
+
+
+@dataclass(frozen=True, slots=True)
+class Evidence:
+    """Normalized text and geometry. Lifetime is strictly one OCR result."""
+    words: tuple[Word, ...]
+    all_text: str
+
+    @classmethod
+    def read(cls, rows: Iterable[Mapping] | Evidence):
+        if isinstance(rows, cls):
+            return rows
+        tokens = []
+        labels = []
+        for row in rows:
+            if not isinstance(row, Mapping):
+                continue
+            text = compact(row.get("text"))
+            if not text:
+                continue
+            labels.append(text)
+            point = center(row.get("box"))
+            score = confidence(row)
+            if point is not None and score >= 0:
+                tokens.append(Word(text, *point, *row["box"][2:], score))
+        return cls(tuple(tokens), "".join(labels).upper())
+
+    def region(self, bounds: Area, threshold=.85):
+        return (w for w in self.words if w.score >= threshold and w.inside(bounds))
+
+    def unique(self, bounds: Area, labels, threshold=.85):
+        return only(w for w in self.region(bounds, threshold) if w.text in labels)
+
+    def value(self, bounds: Area, parse, threshold=.85):
+        """Require a strong read and reject contradictory values even if weak."""
+        found = set()
+        strong = False
+        for token in self.region(bounds, 0):
+            value = parse(token.text)
+            if value is None:
+                continue
+            found.add(value)
+            strong |= token.score >= threshold
+        return only(found) if strong else None
+
+
+def words_in(rows, area: Area, threshold=.85):
+    for word in Evidence.read(rows).region(area, threshold):
+        yield word.text, *word.point

@@ -1,0 +1,795 @@
+"""Single-frame popup recognition. Evaluate safety gates before any actionable rule."""
+from __future__ import annotations
+
+from functools import cached_property
+import re
+from typing import Any, Callable
+
+import numpy as np
+
+from .account_conflict import account_conflict_from_ocr
+from .currency_guard import (
+    PURCHASE_MODAL_ROIS_720P, REFILL_MODAL_ROIS_720P, evaluate_purchase_popup, evaluate_refill_modal,
+    is_forbidden_purchase_visual, is_safe_settlement_button,
+)
+from .popup_model import CommonPopupKind, PopupActionKind, PopupCategory, PopupDetection, POPUP_COORDS_720P
+from .popup_vision import (
+    DAILY_AD_CHECK, PASS_UNLOCK_CHECK, _daily_ad_layout, _daily_ad_text, _find_word_center,
+    _in_roi, _is_concurrent_login_text, _join_roi_text, _norm_text, _pass_unlock_target,
+    _refill_proof, find_modal_pink_close_x, is_in_race_pause_menu_visual, is_modal_top_bar_dimmed,
+    is_season_carousel_visual, is_syndicate_hazard_full_visual, is_yellow_promo_visual, pick_dynamic_reward_card,
+)
+from .screen_evidence import confidence, merged as raw_text
+from .screen_risk import CRITICAL, untrusted_risk
+from .td_hud_reader import is_race_hud_alive
+from .track_recognizer import mp_navigation_blocked
+
+
+FREE_REWARD_TITLES = (
+    "恭喜", "获得了这些奖励", "名人堂", "狂野之星", "里程碑奖励", "段位奖励",
+    "赛季完赛奖励", "保持该联赛级别", "CONGRATULATIONS", "HALL OF FAME", "SEASON FINISH REWARDS",
+)
+
+
+class PopupObservation:
+    """A fresh object for every image. No evidence survives a capture or a tap."""
+
+    def __init__(self, frame, words, *, bgr=True, min_confidence=.55):
+        self.frame, self.bgr = frame, bgr
+        self.raw = [w for w in words if isinstance(w, dict)]
+        self.reliable = [w for w in self.raw if str(w.get("text", "")).strip()
+                         and confidence(w) >= min_confidence]
+        self.observed = tuple(str(w["text"]).strip() for w in self.reliable)
+        self.text = _norm_text(" ".join(self.observed))
+        self.compact = self.text.replace(" ", "")
+        self.all_text = raw_text(self.raw)
+
+    @cached_property
+    def hud(self):
+        return self.frame is not None and is_race_hud_alive(self.frame, bgr=self.bgr).alive
+
+    @cached_property
+    def blocked(self):
+        return self.hud or mp_navigation_blocked(self.frame, self.reliable, bgr=self.bgr)
+
+    @cached_property
+    def cross(self):
+        if self.frame is not None and not self.hud:
+            return find_modal_pink_close_x(self.frame, bgr=self.bgr)
+        return None
+
+    @cached_property
+    def purchase_visual(self):
+        return self.frame is not None and is_forbidden_purchase_visual(self.frame, bgr=self.bgr)
+
+    @cached_property
+    def dimmed(self):
+        return self.frame is None or is_modal_top_bar_dimmed(self.frame, bgr=self.bgr)
+
+    @cached_property
+    def race_result(self):
+        return any(
+            k in self.text
+            for k in ("比赛奖励", "你的用时", "总金币", "错失机会", "RACE REWARDS", "YOUR TIME", "MISS OUT")
+        ) and not any(
+            k in self.text
+            for k in ("购买", "确认购买", "消耗蓝币", "点券", "CONFIRM PURCHASE", "PURCHASE", "SPEND")
+        )
+
+    @cached_property
+    def spend_action(self):
+        return any(
+            k in self.text
+            for k in (
+                "PURCHASE", "VOUCHER", "BLUE COIN", "USING BLUE", "SPEND", "SKIP FOR",
+                "购买", "点券", "消耗", "确认购买", "礼包", "购买通行证", "购买赛季通行证", "立即购买",
+            )
+        )
+
+    @cached_property
+    def free_reward(self):
+        return any(k in self.text for k in FREE_REWARD_TITLES) and not self.spend_action and not any(
+            k in self.text for k in ("CANCEL", "取消", "是否消耗", "CONFIRM PURCHASE")
+        )
+
+    @cached_property
+    def dynamic_reward(self):
+        return any(k in self.compact for k in ("动态奖励", "从这组奖励中选一个", "DYNAMICREWARD"))
+
+    @cached_property
+    def reward_context(self):
+        return self.dynamic_reward or self.free_reward or self.race_result
+
+    @cached_property
+    def spend_overlay(self):
+        return (
+            self.spend_action or self.purchase_visual
+            or any(k in self.compact for k in ("购买", "消耗", "支付", "充值", "点券", "补油", "补票",
+                                          "加油", "补充门票", "补充油量", "取消", "CANCEL", "BUY", "REFILL",
+                                          "PURCHASE", "SPEND", "PAYNOW", "VOUCHER"))
+            or any(re.search(r"[$¥￥€£]\s*\d|\d\s*(?:元|円|USD|CNY|[$¥￥€£])",
+                             re.sub(r"[xX×]\s*\d+\$", "", text)) for text in self.observed)
+        )
+
+    @cached_property
+    def no_close(self):
+        return (
+            self.dynamic_reward or self.race_result
+            or self.free_reward
+            or any(k in self.text for k in ("动态奖励", "从这组奖励中选一个", "你已降级", "你已升级", "DEMOTED", "PROMOTED"))
+        )
+
+    @cached_property
+    def explicit_spend(self):
+        return self.spend_action or ("蓝币" in self.text and not (self.free_reward or self.dynamic_reward))
+
+    @property
+    def close_target(self):
+        return None if self.no_close else self.cross
+
+    def account(self):
+        conflict = account_conflict_from_ocr(self.reliable)
+        if conflict.get("detected") or _is_concurrent_login_text(self.text):
+            return PopupDetection(
+                kind=CommonPopupKind.CONCURRENT_LOGIN,
+                category=PopupCategory.SYSTEM_CRITICAL,
+                action=PopupActionKind.HANDOFF_CALLER,
+                reason="concurrent_login_detected",
+                target=self.cross or (1090, 244),
+                observed_text=self.observed,
+                metadata={"account_conflict": conflict},
+            )
+
+    def daily_offer(self):
+        if (self.bgr and not self.purchase_visual and "每日超能礼包" in self.text and _daily_ad_layout(self.frame)
+                and _daily_ad_text(self.raw)):
+            return PopupDetection(
+                kind=CommonPopupKind.FORBIDDEN_PURCHASE, category=PopupCategory.CURRENCY_SAFETY,
+                action=PopupActionKind.ABORT_SAFE, reason=DAILY_AD_CHECK, observed_text=self.observed,
+            )
+
+    def season_pass(self):
+        if "级别" in self.compact and "现已解锁" in self.compact:
+            # A free reward name is sometimes "蓝币". Only exclude that exact
+            # isolated label inside the left reward artwork, never the button area.
+            pass_text = "".join(_norm_text(str(w["text"])).replace(" ", "") for w in self.reliable
+                                if not (_norm_text(str(w["text"])) == "蓝币"
+                                        and _in_roi(w, (140, 210, 470, 55))))
+            target = None if self.purchase_visual else _pass_unlock_target(self.frame, pass_text, self.cross, bgr=self.bgr)
+            return PopupDetection(
+                kind=CommonPopupKind.FORBIDDEN_PURCHASE, category=PopupCategory.CURRENCY_SAFETY,
+                action=PopupActionKind.ABORT_SAFE, target=target,
+                reason=PASS_UNLOCK_CHECK if target else "unverified_season_pass",
+                observed_text=self.observed,
+            )
+
+    def reward_overlay(self):
+        if self.reward_context and self.spend_overlay:
+            return PopupDetection(
+                kind=CommonPopupKind.FORBIDDEN_PURCHASE, category=PopupCategory.CURRENCY_SAFETY,
+                action=PopupActionKind.ABORT_SAFE, reason="reward_spend_overlay", observed_text=self.observed,
+            )
+
+    def payment(self):
+        title_txt = _join_roi_text(self.reliable, PURCHASE_MODAL_ROIS_720P["title"])
+        body_txt = _join_roi_text(self.reliable, PURCHASE_MODAL_ROIS_720P["body"])
+        left_txt = _join_roi_text(self.reliable, PURCHASE_MODAL_ROIS_720P["left_btn"])
+        right_txt = _join_roi_text(self.reliable, PURCHASE_MODAL_ROIS_720P["right_btn"])
+        # Fallback when unit-test / flat OCR supplies words without strict ROI geometry
+        if not (title_txt or body_txt or left_txt or right_txt) and self.text:
+            has_modal_words = any(
+                k in self.text
+                for k in (
+                    "PURCHASE", "VOUCHER", "BLUE COIN", "USING BLUE", "SPEND", "SKIP FOR",
+                    "购买", "点券", "蓝币", "消耗", "确认购买",
+                )
+            )
+            if has_modal_words and any(k in self.text for k in ("CANCEL", "取消", "CLOSE", "关闭")):
+                body_txt = self.text
+                left_txt = "CANCEL" if "CANCEL" in self.text else "取消"
+
+        non_modal_normal_screen = (
+            self.frame is not None
+            and not self.dimmed
+            and not self.purchase_visual
+            and not self.explicit_spend
+        )
+        if (not self.no_close) and (not non_modal_normal_screen) and (
+            self.purchase_visual or title_txt or body_txt or left_txt or right_txt
+        ):
+            # Exclude refill modals (handled separately below)
+            header_u = _norm_text(title_txt or _join_roi_text(self.reliable, REFILL_MODAL_ROIS_720P["header"]))
+            is_refill_header = any(
+                k in header_u
+                for k in ("REFILL", "FAST FORWARD", "补充门票", "补充油量", "加满油", "加速加油", "立即加油")
+            )
+            if not is_refill_header:
+                has_modal_or_price_cue = bool(
+                    self.purchase_visual
+                    or self.close_target is not None
+                    or self.explicit_spend
+                    or any(k in _norm_text(left_txt) for k in ("CANCEL", "NO", "CLOSE", "取消", "关闭"))
+                    or bool(re.search(r"\d+", right_txt))
+                )
+                verdict = evaluate_purchase_popup(
+                    title_txt,
+                    body_txt,
+                    left_txt,
+                    right_txt,
+                    visual_hit=self.purchase_visual,
+                    frame=self.frame if (has_modal_or_price_cue and (self.purchase_visual or self.dimmed)) else None,
+                    bgr=self.bgr,
+                )
+                if not verdict.allowed:
+                    if verdict.action == "click_cancel" and verdict.safe_dismiss_target is not None:
+                        cancel_pt = (
+                            _find_word_center(
+                                self.reliable,
+                                ("CANCEL", "NO", "CLOSE", "取消", "关闭"),
+                                roi=PURCHASE_MODAL_ROIS_720P["left_btn"],
+                            )
+                            or verdict.safe_dismiss_target
+                        )
+                        return PopupDetection(
+                            kind=CommonPopupKind.FORBIDDEN_PURCHASE,
+                            category=PopupCategory.CURRENCY_SAFETY,
+                            action=PopupActionKind.CLICK_TARGET,
+                            reason=verdict.reason,
+                            target=cancel_pt,
+                            currency_verdict=verdict,
+                            observed_text=self.observed,
+                        )
+                    if self.close_target is not None:
+                        return PopupDetection(
+                            kind=CommonPopupKind.FORBIDDEN_PURCHASE,
+                            category=PopupCategory.CURRENCY_SAFETY,
+                            action=PopupActionKind.CLICK_CLOSE_X,
+                            reason="forbidden_purchase_close_x",
+                            target=self.close_target,
+                            currency_verdict=verdict,
+                            observed_text=self.observed,
+                        )
+                    return PopupDetection(
+                        kind=CommonPopupKind.FORBIDDEN_PURCHASE,
+                        category=PopupCategory.CURRENCY_SAFETY,
+                        action=PopupActionKind.ABORT_SAFE,
+                        reason="forbidden_purchase_no_safe_dismiss",
+                        currency_verdict=verdict,
+                        observed_text=self.observed,
+                    )
+
+    def refill(self, allow_free_refill, allow_watch_ad):
+        if any(
+            k in self.text
+            for k in ("FAST FORWARD", "REFILL TICKET", "REFILL FUEL", "补充门票", "补充油量", "加速加油", "立即加油", "加满油")
+        ):
+            r_left = _join_roi_text(self.reliable, REFILL_MODAL_ROIS_720P["ticket_left_btn"])
+            r_right = _join_roi_text(self.reliable, REFILL_MODAL_ROIS_720P["ticket_right_btn"])
+            verdict = evaluate_refill_modal(
+                r_left,
+                r_right,
+                allow_free=allow_free_refill,
+                allow_watch_ad=allow_watch_ad,
+                frame=self.frame,
+                left_btn_roi=REFILL_MODAL_ROIS_720P["ticket_left_btn"],
+                right_btn_roi=REFILL_MODAL_ROIS_720P["ticket_right_btn"],
+                bgr=self.bgr,
+            )
+            if verdict.allowed and verdict.action == "free_full":
+                return PopupDetection(
+                    kind=CommonPopupKind.REFILL_MODAL,
+                    category=PopupCategory.CURRENCY_SAFETY,
+                    action=PopupActionKind.CLICK_TARGET,
+                    reason=verdict.reason,
+                    target=POPUP_COORDS_720P["refill_ticket_left"],
+                    currency_verdict=verdict,
+                    observed_text=self.observed,
+                )
+            if verdict.allowed and verdict.action in ("free_one", "watch_ad"):
+                return PopupDetection(
+                    kind=CommonPopupKind.REFILL_MODAL,
+                    category=PopupCategory.CURRENCY_SAFETY,
+                    action=PopupActionKind.CLICK_TARGET,
+                    reason=verdict.reason,
+                    target=POPUP_COORDS_720P["refill_ticket_right"],
+                    currency_verdict=verdict,
+                    observed_text=self.observed,
+                )
+            proof = _refill_proof(self.frame, self.raw) if self.bgr else None
+            return PopupDetection(
+                kind=CommonPopupKind.REFILL_MODAL,
+                category=PopupCategory.CURRENCY_SAFETY,
+                action=PopupActionKind.CLICK_CLOSE_X,
+                reason=verdict.reason,
+                target=proof[1] if proof else None,
+                currency_verdict=verdict,
+                observed_text=self.observed,
+            )
+
+    def unresolved_spend(self):
+        if self.spend_overlay or self.explicit_spend:
+            return PopupDetection(
+                kind=CommonPopupKind.FORBIDDEN_PURCHASE, category=PopupCategory.CURRENCY_SAFETY,
+                action=PopupActionKind.ABORT_SAFE, reason="unresolved_spend_overlay",
+                observed_text=self.observed,
+            )
+
+    def hazard(self):
+        if (self.frame is not None and is_syndicate_hazard_full_visual(self.frame, bgr=self.bgr)) or (
+            ("危险度" in self.text and ("15/15" in self.text or "已满" in self.text))
+            or ("HAZARD" in self.text and ("FULL" in self.text or "15/15" in self.text or "EMPTY ALL" in self.text))
+        ):
+            return PopupDetection(
+                kind=CommonPopupKind.SYNDICATE_HAZARD_FULL,
+                category=PopupCategory.CURRENCY_SAFETY,
+                action=PopupActionKind.CLICK_CLOSE_X,
+                reason="syndicate_hazard_full_avoid_blue_token",
+                target=self.close_target or POPUP_COORDS_720P["syndicate_hazard_close_x"],
+                observed_text=self.observed,
+            )
+
+    def connection(self):
+        if (
+            ("CONNECTION" in self.text and ("ERROR" in self.text or "RETRY" in self.text or "SERVER" in self.text))
+            or "网络连接" in self.text
+            or "连接错误" in self.text
+            or "连接失败" in self.text
+            or "重新连接" in self.text
+        ):
+            return PopupDetection(
+                kind=CommonPopupKind.CONNECTION_ERROR,
+                category=PopupCategory.SYSTEM_CRITICAL,
+                action=PopupActionKind.HANDOFF_CALLER,
+                reason="connection_error_popup",
+                target=_find_word_center(self.reliable, ("RETRY", "重试", "确定")) or self.close_target,
+                observed_text=self.observed,
+            )
+
+    def server(self):
+        if (
+            ("SERVER" in self.text and ("ERROR" in self.text or "EXECUTE" in self.text))
+            or "服务器错误" in self.text
+            or "无法在服务器上执行" in self.text
+            or "未能找到对手" in self.text
+            or "NO OPPONENTS WERE FOUND" in self.text
+        ):
+            return PopupDetection(
+                kind=CommonPopupKind.SERVER_ERROR,
+                category=PopupCategory.SYSTEM_CRITICAL,
+                action=PopupActionKind.HANDOFF_CALLER,
+                reason="server_or_match_error_popup",
+                target=self.close_target or _find_word_center(self.reliable, ("X", "×", "确定", "重试", "RETRY", "OK")) or (1091, 241),
+                observed_text=self.observed,
+            )
+
+    def disconnect(self):
+        if "DISCONNECT" in self.text or "CONNECTION LOST" in self.text or "已断开连接" in self.text or "连接已断开" in self.text:
+            return PopupDetection(
+                kind=CommonPopupKind.DISCONNECTED_RESULT,
+                category=PopupCategory.INTERRUPTION,
+                action=PopupActionKind.CLICK_TARGET,
+                reason="disconnected_result_screen",
+                target=_find_word_center(self.reliable, ("NEXT", "CONTINUE", "继续", "下一步"))
+                or POPUP_COORDS_720P["disconnected_next"],
+                observed_text=self.observed,
+            )
+
+    def pause(self):
+        pause_vis = is_in_race_pause_menu_visual(self.frame, bgr=self.bgr) if self.frame is not None else False
+        has_resume = (
+            "RESUME" in self.text
+            or "继续比赛" in self.text
+            or "恢复游戏" in self.text
+            or "返回游戏" in self.text
+        )
+        has_pause_sibling = any(
+            k in self.text
+            for k in (
+                "QUIT", "CAMERA", "CONTROLS", "SOUND",
+                "游戏菜单", "退出比赛", "视角", "镜头", "操控", "操作", "声音",
+            )
+        )
+        if (has_resume and has_pause_sibling) or (pause_vis and has_resume):
+            return PopupDetection(
+                kind=CommonPopupKind.IN_RACE_PAUSE_MENU,
+                category=PopupCategory.INTERRUPTION,
+                action=PopupActionKind.CLICK_TARGET,
+                reason="in_race_pause_menu_detected",
+                target=_find_word_center(self.reliable, ("RESUME", "返回游戏", "继续比赛", "恢复游戏"))
+                or POPUP_COORDS_720P["pause_resume"],
+                observed_text=self.observed,
+            )
+
+    def vehicle(self):
+        if (
+            ("STAR UP" in self.text or "UNLOCK CAR" in self.text or "升星" in self.text or "解锁车辆" in self.text)
+            and ("蓝图" in self.text or "BLUEPRINT" in self.text or "NEXT" in self.text or "升级" in self.text or "车库" in self.text)
+        ):
+            return PopupDetection(
+                kind=CommonPopupKind.STAR_UP_OR_UNLOCK_CAR,
+                category=PopupCategory.INTERRUPTION,
+                action=PopupActionKind.CLICK_TARGET,
+                reason="car_star_up_or_unlock_guard",
+                target=self.close_target or POPUP_COORDS_720P["back_top_left"],
+                observed_text=self.observed,
+            )
+
+    def gauntlet_guide(self):
+        if (
+            ("WELCOME" in self.text and "GAUNTLET" in self.text)
+            or ("欢迎来到" in self.text and ("擂台" in self.text or "对决" in self.text))
+        ):
+            return PopupDetection(
+                kind=CommonPopupKind.GAUNTLET_WELCOME_GUIDE,
+                category=PopupCategory.PROMO_GUIDE,
+                action=PopupActionKind.CLICK_CLOSE_X,
+                reason="gauntlet_welcome_guide_popup",
+                target=self.close_target or POPUP_COORDS_720P["gauntlet_welcome_close_x"],
+                observed_text=self.observed,
+            )
+
+    def later(self):
+        if "CHECK IT LATER" in self.text or "稍后查看" in self.text or "以后再看" in self.text:
+            later_pt = _find_word_center(self.reliable, ("CHECK IT LATER", "LATER", "稍后查看", "以后再看"))
+            if later_pt is None:
+                later_pt = POPUP_COORDS_720P["check_it_later_a"]
+            return PopupDetection(
+                kind=CommonPopupKind.CHECK_IT_LATER_UNLOCK,
+                category=PopupCategory.PROMO_GUIDE,
+                action=PopupActionKind.CLICK_TARGET,
+                reason="check_it_later_promo_or_unlock",
+                target=later_pt,
+                observed_text=self.observed,
+            )
+
+    def conversion(self):
+        if (
+            ("EVENT" in self.text and ("ENDED" in self.text or "CONVERTED" in self.text))
+            or ("活动" in self.text and ("已结束" in self.text or "转化" in self.text))
+        ) and ("CLAIM" in self.text or "领取" in self.text):
+            return PopupDetection(
+                kind=CommonPopupKind.EVENT_ENDED_CONVERT,
+                category=PopupCategory.REWARD_SETTLEMENT,
+                action=PopupActionKind.CLICK_TARGET,
+                reason="event_ended_reward_convert",
+                target=_find_word_center(self.reliable, ("CLAIM", "领取")) or POPUP_COORDS_720P["event_ended_claim"],
+                observed_text=self.observed,
+            )
+
+    def club(self):
+        if (
+            ("WELCOME" in self.text and "CLUB" in self.text)
+            or ("欢迎加入" in self.text and "俱乐部" in self.text)
+        ):
+            return PopupDetection(
+                kind=CommonPopupKind.WELCOME_CLUB,
+                category=PopupCategory.PROMO_GUIDE,
+                action=PopupActionKind.CLICK_TARGET,
+                reason="welcome_to_club_popup",
+                target=_find_word_center(self.reliable, ("OK", "确定", "知道了")) or POPUP_COORDS_720P["welcome_club_ok"],
+                observed_text=self.observed,
+            )
+
+    def club_milestone(self):
+        if (
+            ("CLUB" in self.text and "MILESTONE" in self.text)
+            or ("俱乐部" in self.text and "里程碑" in self.text)
+            or "CLAIM LATER" in self.text
+            or "稍后领取" in self.text
+        ):
+            return PopupDetection(
+                kind=CommonPopupKind.CLUB_MILESTONE,
+                category=PopupCategory.PROMO_GUIDE,
+                action=PopupActionKind.CLICK_TARGET,
+                reason="club_milestone_claim_later",
+                target=_find_word_center(self.reliable, ("CLAIM LATER", "LATER", "稍后领取"))
+                or POPUP_COORDS_720P["club_milestone_later"],
+                observed_text=self.observed,
+            )
+
+    def pass_over(self):
+        if ("IS OVER" in self.text or ("通行证" in self.text and "已结束" in self.text)) and (
+            "OK" in self.text or "CLAIM" in self.text or "确定" in self.text or "领取" in self.text
+        ):
+            if is_safe_settlement_button(self.text):
+                return PopupDetection(
+                    kind=CommonPopupKind.PRIME_PASS_OVER,
+                    category=PopupCategory.REWARD_SETTLEMENT,
+                    action=PopupActionKind.CLICK_TARGET,
+                    reason="prime_pass_over_popup",
+                    target=_find_word_center(self.reliable, ("OK", "CLAIM", "确定", "领取"))
+                    or POPUP_COORDS_720P["prime_pass_over_ok"],
+                    observed_text=self.observed,
+                )
+
+    def prime_box(self):
+        if (
+            ("PRIME BOX" in self.text or "至尊礼盒" in self.text)
+            and "TIER" not in self.text
+            and "等级" not in self.text
+            and ("CLAIM" in self.text or "领取" in self.text)
+            and self.close_target is None
+        ):
+            return PopupDetection(
+                kind=CommonPopupKind.PRIME_BOX_UNLOCKED,
+                category=PopupCategory.REWARD_SETTLEMENT,
+                action=PopupActionKind.CLICK_TARGET,
+                reason="prime_box_unlocked_claim",
+                target=_find_word_center(self.reliable, ("CLAIM", "领取")) or POPUP_COORDS_720P["prime_box_claim"],
+                observed_text=self.observed,
+            )
+
+    def reward_complete(self):
+        if (
+            ("ALL REWARDS" in self.text and ("COMPLETED" in self.text or "CLAIMED" in self.text))
+            or ("全部奖励" in self.text and ("已完成" in self.text or "已领取" in self.text))
+        ):
+            cb_pt = _find_word_center(self.reliable, ("NEVER", "不再提示", "不再显示"))
+            return PopupDetection(
+                kind=CommonPopupKind.ALL_REWARDS_COMPLETED,
+                category=PopupCategory.PROMO_GUIDE,
+                action=PopupActionKind.CHECK_AND_CONFIRM,
+                reason="all_rewards_completed_popup",
+                target=_find_word_center(self.reliable, ("OK", "CONTINUE", "确定", "继续"))
+                or self.close_target
+                or POPUP_COORDS_720P["mechanic_confirm"],
+                checkbox_target=cb_pt,
+                observed_text=self.observed,
+            )
+
+    def mechanic_tip(self):
+        if (
+            "NEVER SHOW AGAIN" in self.text
+            or "不再提示" in self.text
+            or "不再显示" in self.text
+            or ("NEVER" in self.text and "AGAIN" in self.text)
+        ):
+            cb_pt = _find_word_center(self.reliable, ("NEVER", "不再提示", "不再显示"))
+            if cb_pt is not None:
+                checkbox_xy = (max(48, cb_pt[0] - 85), cb_pt[1])
+            else:
+                checkbox_xy = POPUP_COORDS_720P["mechanic_checkbox"]
+            confirm_xy = (
+                _find_word_center(self.reliable, ("GOT IT", "PLAY", "OK", "CONFIRM", "CONTINUE", "知道了", "确定", "开始", "继续"))
+                or POPUP_COORDS_720P["mechanic_confirm"]
+            )
+            return PopupDetection(
+                kind=CommonPopupKind.GAMEPLAY_MECHANIC_TIP,
+                category=PopupCategory.PROMO_GUIDE,
+                action=PopupActionKind.CHECK_AND_CONFIRM,
+                reason="gameplay_mechanic_tip_with_never_show",
+                target=confirm_xy,
+                checkbox_target=checkbox_xy,
+                observed_text=self.observed,
+            )
+
+    def carousel(self):
+        if self.frame is not None and is_season_carousel_visual(self.frame, bgr=self.bgr):
+            return PopupDetection(
+                kind=CommonPopupKind.SEASON_UPDATE_CAROUSEL,
+                category=PopupCategory.PROMO_GUIDE,
+                action=PopupActionKind.SWIPE_TO_END_AND_CONFIRM,
+                reason="season_update_carousel_visual",
+                target=POPUP_COORDS_720P["carousel_confirm"],
+                observed_text=self.observed,
+            )
+
+    def promo(self):
+        if self.frame is not None and is_yellow_promo_visual(self.frame, bgr=self.bgr):
+            return PopupDetection(
+                kind=CommonPopupKind.YELLOW_PROMO_POPUP,
+                category=PopupCategory.PROMO_GUIDE,
+                action=PopupActionKind.CLICK_CLOSE_X,
+                reason="yellow_promo_bundle_visual",
+                target=POPUP_COORDS_720P["yellow_promo_close_x"],
+                observed_text=self.observed,
+            )
+
+    def pack(self):
+        if ("PACK CONTENT" in self.text or "DROP RATE" in self.text or "卡包内容" in self.text or "掉落概率" in self.text) and self.close_target:
+            return PopupDetection(
+                kind=CommonPopupKind.PACK_PREVIEW_MODAL,
+                category=PopupCategory.PROMO_GUIDE,
+                action=PopupActionKind.CLICK_CLOSE_X,
+                reason="pack_preview_modal",
+                target=self.close_target,
+                observed_text=self.observed,
+            )
+
+    def generic_close(self):
+        hub = ("经典系列赛" in self.compact or "世界系列赛" in self.compact) and any(
+            k in self.compact for k in ("多人", "周末对决", "试驾挑战")
+        )
+        if self.close_target is not None and not hub:
+            return PopupDetection(
+                kind=CommonPopupKind.GENERIC_MODAL_CLOSE_X,
+                category=PopupCategory.PROMO_GUIDE,
+                action=PopupActionKind.CLICK_CLOSE_X,
+                reason="generic_dimmed_modal_pink_close_x",
+                target=self.close_target,
+                observed_text=self.observed,
+            )
+
+    def settlement(self, dynamic_reward_picker):
+        # 22-0. Multiplayer milestone "动态奖励 / 从这组奖励中选一个" (pick one card then tap 确认)
+        if (
+            self.dynamic_reward
+            and not self.explicit_spend
+        ):
+            chosen_pt, candidates = pick_dynamic_reward_card(
+                self.reliable,
+                frame=self.frame,
+                bgr=self.bgr,
+                custom_picker=dynamic_reward_picker,
+            )
+            confirm_pt = _find_word_center(
+                self.reliable,
+                ("确认", "CONFIRM", "CLAIM", "领取"),
+                roi=(450, 540, 380, 140),
+            ) or (640, 608)
+            return PopupDetection(
+                kind=CommonPopupKind.SETTLEMENT_CONTINUE,
+                category=PopupCategory.REWARD_SETTLEMENT,
+                action=PopupActionKind.CHECK_AND_CONFIRM,
+                reason="settlement_dynamic_reward_pick_one",
+                target=confirm_pt,
+                checkbox_target=chosen_pt,
+                observed_text=self.observed,
+                metadata={"dynamic_reward_candidates": candidates},
+            )
+        # 22-1. Multiplayer league demotion / promotion modal ("你已降级!" / "你已升级!" / "PROMOTED" / "DEMOTED")
+        if (
+            any(
+                k in self.text
+                for k in (
+                    "你已降级",
+                    "你已升级",
+                    "已降级",
+                    "已晋级",
+                    "升入更高联赛",
+                    "DEMOTED",
+                    "PROMOTED",
+                    "LEAGUE PROMOTION",
+                    "LEAGUE DEMOTION",
+                )
+            )
+            and not self.spend_action
+        ):
+            ok_pt = _find_word_center(
+                self.reliable,
+                ("确定", "确认", "继续", "OK", "CONTINUE"),
+                roi=(460, 460, 360, 140),
+            ) or (640, 526)
+            return PopupDetection(
+                kind=CommonPopupKind.SETTLEMENT_CONTINUE,
+                category=PopupCategory.REWARD_SETTLEMENT,
+                action=PopupActionKind.CLICK_TARGET,
+                reason="settlement_league_rank_change_confirm",
+                target=ok_pt,
+                observed_text=self.observed,
+            )
+        # 22a. Post-race ad-multiplier / rating-loss "错失机会 / MISS OUT" safe skip button
+        miss_pt = _find_word_center(
+            self.reliable,
+            ("错失机会", "MISS OUT", "NO THANKS"),
+            roi=(840, 580, 430, 140),
+        )
+        if miss_pt is not None and not self.explicit_spend:
+            return PopupDetection(
+                kind=CommonPopupKind.SETTLEMENT_CONTINUE,
+                category=PopupCategory.REWARD_SETTLEMENT,
+                action=PopupActionKind.CLICK_TARGET,
+                reason="settlement_miss_out_skip_ad",
+                target=miss_pt,
+                observed_text=self.observed,
+            )
+        # 22b. Free reward showcase ("恭喜！你获得了这些奖励" / "名人堂 狂野之星组" + "继续")
+        # Safe even when one of the awarded cards is free blue tokens ("蓝币 28").
+        if self.free_reward:
+            congrats_pt = _find_word_center(
+                self.reliable,
+                ("CONTINUE", "NEXT", "CLAIM", "继续", "下一步", "确定", "领取"),
+                roi=(860, 580, 420, 140),
+            )
+            if congrats_pt is not None:
+                return PopupDetection(
+                    kind=CommonPopupKind.SETTLEMENT_CONTINUE,
+                    category=PopupCategory.REWARD_SETTLEMENT,
+                    action=PopupActionKind.CLICK_TARGET,
+                    reason="settlement_congrats_free_rewards",
+                    target=congrats_pt,
+                    observed_text=self.observed,
+                )
+        if is_safe_settlement_button(self.text):
+            if any(k in self.text for k in ("TAP TO CONTINUE", "TAP ANYWHERE", "点击任意位置继续", "点击屏幕继续")):
+                return PopupDetection(
+                    kind=CommonPopupKind.SETTLEMENT_CONTINUE,
+                    category=PopupCategory.REWARD_SETTLEMENT,
+                    action=PopupActionKind.CLICK_TARGET,
+                    reason="fullscreen_settlement_tap_continue",
+                    target=POPUP_COORDS_720P["settlement_tap_center"],
+                    observed_text=self.observed,
+                )
+            next_pt = _find_word_center(
+                self.reliable,
+                ("NEXT", "CONTINUE", "CLAIM", "下一步", "继续", "领取"),
+                roi=(860, 580, 420, 140),
+            )
+            if next_pt is not None:
+                return PopupDetection(
+                    kind=CommonPopupKind.SETTLEMENT_CONTINUE,
+                    category=PopupCategory.REWARD_SETTLEMENT,
+                    action=PopupActionKind.CLICK_TARGET,
+                    reason="bottom_right_settlement_continue",
+                    target=next_pt,
+                    observed_text=self.observed,
+                )
+
+    def classify(self, *, inspect_loading_overlay=False, allow_generic_close_x=True,
+                 allow_settlement=False, allow_free_refill=False, allow_watch_ad=False,
+                 dynamic_reward_picker=None):
+        account = self.account()
+        if account or self.hud or (not inspect_loading_overlay and self.blocked):
+            return account
+        if untrusted_risk(self.raw, self.reliable):
+            if CRITICAL.search(self.all_text):
+                return PopupDetection(
+                    kind=CommonPopupKind.CONNECTION_ERROR, category=PopupCategory.SYSTEM_CRITICAL,
+                    action=PopupActionKind.ABORT_SAFE, reason="unverified_interruption", observed_text=self.observed,
+                )
+            return PopupDetection(
+                kind=CommonPopupKind.FORBIDDEN_PURCHASE, category=PopupCategory.CURRENCY_SAFETY,
+                action=PopupActionKind.ABORT_SAFE, reason="unverified_spend", observed_text=self.observed,
+            )
+        risk = (self.daily_offer() or (self.season_pass() if allow_settlement else None)
+                or self.reward_overlay() or self.payment() or self.refill(allow_free_refill, allow_watch_ad)
+                or self.unresolved_spend() or self.hazard())
+        if risk:
+            return risk
+        for probe in INTERRUPTIONS + ORDINARY:
+            result = probe(self)
+            if result:
+                return result
+        if allow_generic_close_x:
+            result = self.generic_close()
+            if result:
+                return result
+        if allow_settlement and self.text:
+            return self.settlement(dynamic_reward_picker)
+        return None
+
+
+INTERRUPTIONS = (
+    PopupObservation.connection, PopupObservation.server, PopupObservation.disconnect,
+    PopupObservation.pause, PopupObservation.vehicle,
+)
+ORDINARY = (
+    PopupObservation.gauntlet_guide, PopupObservation.later, PopupObservation.conversion,
+    PopupObservation.club, PopupObservation.club_milestone, PopupObservation.pass_over,
+    PopupObservation.prime_box, PopupObservation.reward_complete, PopupObservation.mechanic_tip,
+    PopupObservation.carousel, PopupObservation.promo, PopupObservation.pack,
+)
+
+
+def classify_common_popup(
+    ocr_words: list[dict[str, Any]],
+    *,
+    frame: np.ndarray | None = None,
+    bgr: bool = True,
+    min_confidence: float = 0.55,
+    inspect_loading_overlay: bool = False,
+    allow_generic_close_x: bool = True,
+    allow_settlement: bool = False,
+    allow_free_refill: bool = False,
+    allow_watch_ad: bool = False,
+    dynamic_reward_picker: Callable[[list[dict[str, Any]]], int | None] | None = None,
+) -> PopupDetection | None:
+    """Classify the highest-priority popup visible in ``ocr_words`` and/or ``frame``.
+
+    Pure function: never clicks or mutates external state.
+    """
+    return PopupObservation(frame, ocr_words, bgr=bgr, min_confidence=min_confidence).classify(
+        inspect_loading_overlay=inspect_loading_overlay, allow_generic_close_x=allow_generic_close_x,
+        allow_settlement=allow_settlement, allow_free_refill=allow_free_refill,
+        allow_watch_ad=allow_watch_ad, dynamic_reward_picker=dynamic_reward_picker,
+    )

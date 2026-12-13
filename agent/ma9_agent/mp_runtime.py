@@ -1,22 +1,33 @@
-"""All-9-league Multiplayer status reader, visual card scanner, and smart car selector.
-
-Complements MA9's existing ``vehicle_screen`` / ``selection_runtime`` modules to
-enable repeatable Multiplayer runs across all 9 leagues (青铜..传奇, including
-Emerald / 翡翠) with:
-  1. Bilingual CN/EN league & intro status reading (league name + rating
-     thresholds + rank position + milestone score).
-  2. Sub-millisecond pixel car-card scanner (complete & right-edge clickable
-     cards, lime-green fuel pill status, gold-maxed background, free-try event
-     border, star count, vertical league divider detection).
-  3. Detail-screen safety verification: PLAY button pixel + OCR check, hard
-     Star-Up / Unlock / Blueprint-Buy / Blue-Token-Refill block, and automatic
-     TouchDrive ON verification/toggling.
-  4. Zero-inertia swipe + right-end high-rank anchoring (via next league tab)
-     + 0-swipe fast reuse + graceful lower-league fallback.
-"""
+"""Multiplayer execution, guarded inputs and lifecycle checkpoints."""
 
 from __future__ import annotations
 
+from .mp_classic_screen import (
+    CLASSIC_RATING_THRESHOLDS, MP_INTRO_RATING_ROI_720P, MP_INTRO_BOTTOM_ROI_720P,
+    MP_DETAIL_FUEL_ROI_720P, MP_DETAIL_PLAY_BTN_ROI_720P, MP_DETAIL_TD_ON_ROI_720P,
+    MP_DETAIL_TD_OFF_ROI_720P, MP_DETAIL_TD_ON_TAP_720P, MP_DETAIL_BACK_TAP_720P,
+    MP_OWNED_TOGGLE_ROI_720P, MP_OWNED_TOGGLE_TAP_720P, MP_BLUEPRINT_CLOSE_ROI_720P,
+    MP_BLUEPRINT_CLOSE_TAP_720P, MP_SAFE_SWIPE_Y_720P, parse_league_from_text,
+    infer_league_from_rating, MPLobbyStatus, read_mp_lobby_status, MPDetailStatus,
+    mp_car_list_league, selected_league, read_mp_detail_status,
+)
+from .mp_card_screen import (
+    MPCardVisual, _norm_car_key, match_priority_car_index, find_league_dividers, scan_mp_viewport,
+    filter_cards_left_of_divider, is_owned_filter_enabled_visual, is_blueprint_modal_open,
+    _same_ordered_card,
+)
+from .mp_detail_match import (
+    detail_identity, detail_star_check, _unique_model_label, _clipped_card_match,
+    _repeated_detail_zero_match, _missing_card_rank_match, _scroll_fragment, _scroll_pair,
+    _verify_detail, performance_gate, resolve_detail,
+)
+from .mp_result_screen import (
+    ResultObservation, _LOSS_MASKS, _lit_loss_symbol, _verified_loss_result, _finish_identity, _conversion_transition,
+)
+from .mp_interruptions import (
+    MatchProbe, Probe, Response, confirmed_rejection, recognize_interruption,
+    _interruption, _explicit_control, _match_error_x,
+)
 from .ma9_log import log as event_log
 
 from dataclasses import dataclass, field
@@ -42,13 +53,12 @@ from .models import League, Rect
 from .mp_control import cancellable_sleep, click as _tap, stopping as _is_stopping, touch_swipe
 from .gauntlet_guard import Halt as GuardHalt
 from .mp_event_runtime import EventSession, stop_message
-from .mp_event_screen import CLASSIC_LIMIT, slipstream_art
-from .mp_loading import passive_match_wait
+from .mp_event_screen import CLASSIC_LIMIT
+from .mp_observation import FrameReader
 from .mp_stats import (
     MPSessionStats,
     RaceTapeRecord,
     append_race_tape,
-    parse_settlement_rewards,
     parse_top_bar_currencies,
     enqueue_upload, atomic_json, append_event, build_race_tape_upload_payload, save_guard_frame,
 )
@@ -71,498 +81,6 @@ from .vehicle_screen import (
     selected_league as _raw_selected_league,
 )
 from .vehicle_selector import PageTracker, SelectionStatus, pixel_fingerprint_2x3
-
-
-# ---------------------------------------------------------------------------
-# All-9-league text & rating parsers (CN + EN)
-# ---------------------------------------------------------------------------
-
-# Rating thresholds verified on CN/Global Classic World Series (e.g. 1,504 -> 翡翠)
-CLASSIC_RATING_THRESHOLDS: tuple[tuple[int, League], ...] = (
-    (2400, League.LEGEND),
-    (2100, League.MASTER),
-    (1850, League.ELITE),
-    (1650, League.DIAMOND),
-    (1450, League.EMERALD),
-    (1300, League.PLATINUM),
-    (1200, League.GOLD),
-    (1100, League.SILVER),
-    (1000, League.BRONZE),
-)
-
-_LEAGUE_TEXT_RULES: tuple[tuple[tuple[str, ...], League], ...] = (
-    (("GRANDMASTER", "GRAND MASTER", "宗师"), League.MASTER),
-    (("LEGEND", "传奇"), League.LEGEND),
-    (("精英",), League.ELITE),
-    (("MASTER",), League.ELITE),
-    (("DIAMOND", "钻石"), League.DIAMOND),
-    (("EMERALD", "翡翠"), League.EMERALD),
-    (("PLATINUM", "白金", "铂金"), League.PLATINUM),
-    (("GOLD", "黄金"), League.GOLD),
-    (("SILVER", "白银"), League.SILVER),
-    (("BRONZE", "青铜"), League.BRONZE),
-)
-
-# 1280x720 ROIs calibrated on live CN Multiplayer screenshots
-MP_INTRO_RATING_ROI_720P: tuple[int, int, int, int] = (50, 275, 250, 90)
-MP_INTRO_BOTTOM_ROI_720P: tuple[int, int, int, int] = (60, 540, 480, 95)
-MP_DETAIL_FUEL_ROI_720P: tuple[int, int, int, int] = (460, 623, 260, 70)
-MP_DETAIL_PLAY_BTN_ROI_720P: tuple[int, int, int, int] = (980, 615, 260, 75)
-MP_DETAIL_TD_ON_ROI_720P: tuple[int, int, int, int] = (820, 650, 68, 36)
-MP_DETAIL_TD_OFF_ROI_720P: tuple[int, int, int, int] = (892, 650, 68, 36)
-MP_DETAIL_TD_ON_TAP_720P: tuple[int, int] = (854, 668)
-MP_DETAIL_BACK_TAP_720P: tuple[int, int] = (40, 30)
-MP_OWNED_TOGGLE_ROI_720P: tuple[int, int, int, int] = (1105, 83, 49, 48)
-MP_OWNED_TOGGLE_TAP_720P: tuple[int, int] = (1130, 107)
-# Top-right pink close X on the accidental "从哪里能获得图纸?" modal
-MP_BLUEPRINT_CLOSE_ROI_720P: tuple[int, int, int, int] = (1145, 50, 65, 65)
-MP_BLUEPRINT_CLOSE_TAP_720P: tuple[int, int] = (1176, 84)
-# Horizontal dark gap between Row 0 (y=195..422) and Row 1 (y=432..659) — avoids blueprint cards
-MP_SAFE_SWIPE_Y_720P: int = 427
-
-# Forbidden action keywords on detail PLAY button (hard bottom-line block)
-_DETAIL_FORBIDDEN_ACTION_TOKENS: tuple[str, ...] = (
-    "升星",
-    "解锁",
-    "购买",
-    "补充燃油",
-    "需要图纸",
-    "缺少图纸",
-    "缺少钥匙",
-    "段位不可用",
-    "未解锁",
-    "跳过",
-    "STAR UP",
-    "STARUP",
-    "UNLOCK",
-    "BUY",
-    "SKIP",
-    "REFILL",
-    "LOCKED",
-    "BLUEPRINT",
-)
-_DETAIL_PLAY_TOKENS: tuple[str, ...] = ("开始", "PLAY", "比赛", "RACE")
-
-
-def parse_league_from_text(text: str | None) -> League | None:
-    """Parse any of the 9 Classic Multiplayer leagues from CN or EN OCR text."""
-    if not text:
-        return None
-    norm = unicodedata.normalize("NFKC", str(text)).upper().strip()
-    if not norm:
-        return None
-    for keywords, league in _LEAGUE_TEXT_RULES:
-        if any(k in norm for k in keywords):
-            return league
-    return None
-
-
-def infer_league_from_rating(rating: int | None) -> League | None:
-    """Infer Classic Multiplayer league from numeric rating (e.g. 1504 -> EMERALD)."""
-    if rating is None or not (800 <= int(rating) <= 5000):
-        return None
-    val = int(rating)
-    for threshold, league in CLASSIC_RATING_THRESHOLDS:
-        if val >= threshold:
-            return league
-    return League.BRONZE
-
-
-def _parse_comma_int(text: str, *, lo: int, hi: int) -> int | None:
-    for m in re.finditer(r"\d[\d,.]*", unicodedata.normalize("NFKC", text)):
-        raw = m.group(0).replace(",", "").replace(".", "")
-        if not raw.isdigit():
-            continue
-        val = int(raw)
-        if lo <= val <= hi:
-            return val
-    return None
-
-
-@dataclass(frozen=True, slots=True)
-class MPLobbyStatus:
-    """Structured reading of the Classic Multiplayer series intro page."""
-
-    on_intro_screen: bool
-    league: League | None
-    league_source: str
-    rating: int | None = None
-    rank_position: int | None = None
-    milestone_score: int | None = None
-    observed_text: tuple[str, ...] = ()
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "on_intro_screen": self.on_intro_screen,
-            "league": self.league.label if self.league is not None else None,
-            "league_index": int(self.league) if self.league is not None else None,
-            "league_source": self.league_source,
-            "rating": self.rating,
-            "rank_position": self.rank_position,
-            "milestone_score": self.milestone_score,
-            "observed_text": list(self.observed_text),
-        }
-
-
-def _diamond_shield(frame):
-    """Blue-minus-green spatial signature of the small intro shield at 720p."""
-    if frame is None or frame.shape != (720, 1280, 3):
-        return False
-    patch = frame[288:344, 70:119].astype(np.float32)
-    observed = cv2.resize(patch[:, :, 0] - patch[:, :, 1], (7, 8), interpolation=cv2.INTER_AREA)
-    expected = np.array([
-        [1,1,3,21,6,1,1], [1,12,35,48,43,21,4], [14,25,46,23,33,40,27],
-        [11,38,50,51,55,58,36], [1,29,40,34,33,35,7], [1,20,46,42,35,42,7],
-        [1,5,14,36,22,10,3], [2,1,1,9,5,2,2]], dtype=np.float32)
-    return bool(np.abs(observed-expected).mean() < 6
-                and cv2.matchTemplate(observed, expected, cv2.TM_CCOEFF_NORMED)[0, 0] > .94)
-
-
-def read_mp_lobby_status(ocr_words: Iterable[Mapping[str, Any]], *, frame=None) -> MPLobbyStatus:
-    """Read league, rating, rank position, and milestone score from Classic Series intro OCR."""
-    rows = [
-        r for r in (ocr_words or ())
-        if isinstance(r, Mapping) and str(r.get("text", "")).strip()
-        and float(r.get("confidence", 1.0)) >= 0.55
-    ]
-    texts = tuple(str(r["text"]).strip() for r in rows)
-    merged = " ".join(texts)
-
-    intro_anchors = sum(
-        1 for kw in ("排行榜", "里程碑", "奖励", "我的评级分", "系列赛分数", "RANKING", "MILESTONES", "REWARDS")
-        if kw in merged.upper()
-    )
-    # Rankings, rewards and even a rating can belong to a different series.
-    # Ignore Classic tiles in the hub. Two clipped lines occur during animation.
-    header = " ".join(str(r["text"]).upper() for r in rows
-                      if not isinstance(r.get("box"), (list, tuple)) or len(r["box"]) != 4
-                      or (r["box"][0] < 560 and 60 <= r["box"][1] < 310))
-    classic = ("经典系列赛" in header or "体验经典多人" in header
-               or "CLASSIC SERIES" in header
-               or ("典系列赛" in header and "典多人游戏" in header))
-    on_intro = intro_anchors >= 2 and classic
-
-    rating: int | None = None
-    rank_pos: int | None = None
-    milestone: int | None = None
-    ocr_league: League | None = None
-
-    for r in rows:
-        txt = str(r["text"]).strip()
-        box = r.get("box")
-        has_box = isinstance(box, (list, tuple)) and len(box) == 4
-        cx = (float(box[0]) + float(box[2]) / 2.0) if has_box else -1.0
-        cy = (float(box[1]) + float(box[3]) / 2.0) if has_box else -1.0
-
-        # Rating region: mid-left (x=50..320, y=270..370)
-        if not has_box or (50 <= cx <= 320 and 270 <= cy <= 370):
-            lg = parse_league_from_text(txt)
-            if lg is not None and ocr_league is None:
-                ocr_league = lg
-            if rating is None:
-                cand = _parse_comma_int(txt, lo=900, hi=4500)
-                if cand is not None:
-                    rating = cand
-
-        # Giant league shield backdrop: upper-mid/right (x=520..1120, y=75..340)
-        # Reliable even under league demotion protection (e.g. 1,423 rating still in Emerald).
-        if has_box and 520 <= cx <= 1120 and 75 <= cy <= 340 and ocr_league is None:
-            lg = parse_league_from_text(txt)
-            if lg is not None:
-                ocr_league = lg
-
-        # Bottom-left rank position (x=50..290, y=540..615)
-        if has_box and 50 <= cx <= 290 and 540 <= cy <= 615 and rank_pos is None:
-            rank_pos = _parse_comma_int(txt, lo=1, hi=5_000_000)
-
-        # Bottom-mid milestone score (x=290..530, y=540..615)
-        if has_box and 290 <= cx <= 530 and 540 <= cy <= 615 and milestone is None:
-            milestone = _parse_comma_int(txt, lo=0, hi=500_000)
-
-    inferred = infer_league_from_rating(rating)
-    if ocr_league is not None:
-        league, source = ocr_league, "ocr_badge"
-    elif on_intro and inferred == League.EMERALD and _diamond_shield(frame):
-        league, source = League.DIAMOND, "diamond_shield"
-    elif inferred is not None:
-        league, source = inferred, "rating_threshold"
-    else:
-        league, source = None, "unknown"
-
-    return MPLobbyStatus(
-        on_intro_screen=on_intro,
-        league=league,
-        league_source=source,
-        rating=rating,
-        rank_position=rank_pos,
-        milestone_score=milestone,
-        observed_text=texts[:24],
-    )
-
-
-# ---------------------------------------------------------------------------
-# Detail screen safety & TouchDrive status reader
-# ---------------------------------------------------------------------------
-
-@dataclass(frozen=True, slots=True)
-class MPDetailStatus:
-    """Verified status of a Multiplayer vehicle detail screen."""
-
-    play_button_lit: bool
-    play_button_text: str | None
-    blocked_by_star_up_or_unlock: bool
-    blocked_reason: str | None
-    fuel_cur: int | None
-    fuel_max: int | None
-    touchdrive_on: bool | None
-    playable: bool
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "play_button_lit": self.play_button_lit,
-            "play_button_text": self.play_button_text,
-            "blocked_by_star_up_or_unlock": self.blocked_by_star_up_or_unlock,
-            "blocked_reason": self.blocked_reason,
-            "fuel_cur": self.fuel_cur,
-            "fuel_max": self.fuel_max,
-            "touchdrive_on": self.touchdrive_on,
-            "playable": self.playable,
-        }
-
-
-def mp_car_list_league(frame: np.ndarray, *, bgr: bool = True) -> League | None:
-    """Hardened Multiplayer car-list league detector immune to 3D confetti/result false hits.
-
-    Requires BOTH the calibrated pink league-tab underline (``_raw_selected_league``) AND
-    the dark-navy 9-league header strip (``dark_bar_frac >= 0.55``) AND absence of a giant
-    bottom-right neon-lime ``开始/继续`` button (which appears on Intro, Detail, and Result
-    screens, never on the Car List).
-    """
-    f = normalize(frame)
-    if not bgr:
-        f = f[:, :, ::-1]
-    lg = _raw_selected_league(f)
-    if lg is None:
-        return None
-    bar = f[85:128, 535:1025]
-    dark_bar_frac = float(np.mean((bar[:, :, 2] <= 55) & (bar[:, :, 1] <= 75) & (bar[:, :, 0] <= 110)))
-    if dark_bar_frac < 0.55:
-        return None
-    px, py, pw, ph = MP_DETAIL_PLAY_BTN_ROI_720P
-    if _lime_pixel_fraction(f[py : py + ph, px : px + pw]) >= 0.45:
-        return None
-    return lg
-
-
-selected_league = mp_car_list_league
-
-
-def _lime_pixel_fraction(patch_bgr: np.ndarray) -> float:
-    if patch_bgr.size == 0:
-        return 0.0
-    b = patch_bgr[:, :, 0]
-    g = patch_bgr[:, :, 1]
-    r = patch_bgr[:, :, 2]
-    mask = (g >= 180) & (r >= 110) & (b <= 95) & (g.astype(np.int16) - b.astype(np.int16) >= 95)
-    return float(np.mean(mask))
-
-
-def _parse_fuel_pair(ocr_words: Iterable[Mapping[str, Any]]) -> tuple[int | None, int | None]:
-    for item in ocr_words:
-        txt = str(item.get("text", ""))
-        m = re.search(r"(\d+)\s*[/／]\s*(\d+)", txt)
-        if m:
-            cur, mx = int(m.group(1)), int(m.group(2))
-            if 0 <= cur <= mx and 1 <= mx <= 12:
-                return cur, mx
-    return None, None
-
-
-def read_mp_detail_status(
-    frame: np.ndarray,
-    ocr_words: Iterable[Mapping[str, Any]] = (),
-    *,
-    bgr: bool = True,
-    require_verified_fuel: bool = False,
-) -> MPDetailStatus:
-    """Verify PLAY button, fuel, TouchDrive ON/OFF, and Star-Up/Unlock/Refill guards."""
-    f = normalize(frame)
-    if not bgr:
-        f = f[:, :, ::-1]
-
-    px, py, pw, ph = MP_DETAIL_PLAY_BTN_ROI_720P
-    lime_frac = _lime_pixel_fraction(f[py : py + ph, px : px + pw])
-    play_lit = lime_frac >= 0.45
-
-    tx, ty, tw, th = MP_DETAIL_TD_ON_ROI_720P
-    ox, oy, ow, oh = MP_DETAIL_TD_OFF_ROI_720P
-    td_on_frac = _lime_pixel_fraction(f[ty : ty + th, tx : tx + tw])
-    td_off_frac = _lime_pixel_fraction(f[oy : oy + oh, ox : ox + ow])
-    if td_on_frac >= 0.35 and td_on_frac > td_off_frac + 0.15:
-        td_on: bool | None = True
-    elif td_off_frac >= 0.35 and td_off_frac > td_on_frac + 0.15:
-        td_on = False
-    else:
-        td_on = None
-
-    rows = [
-        r for r in (ocr_words or ())
-        if isinstance(r, Mapping) and str(r.get("text", "")).strip()
-        and float(r.get("confidence", 1.0)) >= 0.55
-    ]
-
-    # Separate fuel ROI rows and PLAY button ROI rows when boxes are present
-    fuel_rows = []
-    btn_texts: list[str] = []
-    all_texts: list[str] = []
-    fx, fy, fw, fh = MP_DETAIL_FUEL_ROI_720P
-    for r in rows:
-        txt = str(r["text"]).strip()
-        all_texts.append(txt)
-        box = r.get("box")
-        if isinstance(box, (list, tuple)) and len(box) == 4:
-            cx = float(box[0]) + float(box[2]) / 2.0
-            cy = float(box[1]) + float(box[3]) / 2.0
-            if fx <= cx <= fx + fw and fy <= cy <= fy + fh:
-                fuel_rows.append(r)
-            if px - 20 <= cx <= px + pw + 20 and py - 20 <= cy <= py + ph + 20:
-                btn_texts.append(txt)
-        else:
-            fuel_rows.append(r)
-            btn_texts.append(txt)
-
-    fuel_cur, fuel_max = _parse_fuel_pair(fuel_rows)
-    if fuel_cur is None and not require_verified_fuel:
-        fuel_cur, fuel_max = _parse_fuel_pair(rows)
-
-    btn_joined = " ".join(btn_texts).strip()
-    btn_upper = btn_joined.upper()
-    all_upper = " ".join(all_texts).upper()
-
-    blocked = False
-    blocked_reason: str | None = None
-
-    # 1. Explicit OCR forbidden actions (Star-Up / Unlock / Buy / Refill / Skip / League unavailable)
-    for tok in _DETAIL_FORBIDDEN_ACTION_TOKENS:
-        if tok in btn_upper:
-            blocked = True
-            blocked_reason = f"forbidden_button:{tok}"
-            break
-    if not blocked and any(tok in all_upper for tok in ("段位不可用", "缺少图纸", "缺少钥匙")):
-        blocked = True
-        blocked_reason = "car_unavailable_in_league"
-
-    # 2. Hard blue-token / price guard on the PLAY button slot:
-    #    - Never fire raw blue-pixel detection on a confirmed "开始"/"PLAY" button (without digits)
-    #      or a lit lime-green PLAY button (the 3D garage & card cross-fade behind the button are blue).
-    #    - If the button text is a bare price without PLAY text, or a non-PLAY non-lime button shows
-    #      a dense blue-token icon (>=8 strided hits inside inner button box), hard-block it.
-    has_explicit_play_text = any(tok in btn_upper for tok in _DETAIL_PLAY_TOKENS) and not re.search(r"\d", btn_upper)
-    if not blocked and not has_explicit_play_text:
-        if btn_upper and re.search(r"\d+", btn_upper):
-            blocked = True
-            blocked_reason = "currency_guard:price_on_play_button"
-        elif not play_lit:
-            inner_btn_roi = (1000, 622, 210, 56)
-            blue_hit, _ = has_blue_token_pixels(f, inner_btn_roi, bgr=True, min_hits=8)
-            if blue_hit:
-                blocked = True
-                blocked_reason = "currency_guard:blue_token_on_play_button"
-
-    play_text_ok = (not btn_joined) or has_explicit_play_text
-    fuel_ok = (
-        (fuel_cur is not None and fuel_cur > 0)
-        if require_verified_fuel
-        else (fuel_cur is None or fuel_cur > 0)
-    )
-    playable = bool(play_lit and play_text_ok and not blocked and fuel_ok)
-
-    return MPDetailStatus(
-        play_button_lit=play_lit,
-        play_button_text=btn_joined or None,
-        blocked_by_star_up_or_unlock=blocked,
-        blocked_reason=blocked_reason,
-        fuel_cur=fuel_cur,
-        fuel_max=fuel_max,
-        touchdrive_on=td_on,
-        playable=playable,
-    )
-
-
-# ---------------------------------------------------------------------------
-# Visual car-list card scanner & league divider detector (1280x720)
-# ---------------------------------------------------------------------------
-
-@dataclass(frozen=True, slots=True)
-class MPCardVisual:
-    """Visual features of one car card on the Multiplayer car selection grid."""
-
-    row: int
-    box: tuple[int, int, int, int]
-    fully_visible: bool
-    fuel_status: str  # "HAS_OIL" | "NO_OIL" | "UNKNOWN"
-    fuel_lime_px: int
-    gold_max: bool
-    is_event_free_try: bool
-    stars_lit: int
-    stars_total: int
-    rating: int | None
-    safe_target: tuple[int, int]
-    vehicle_id: str | None = None
-    vehicle_title: str | None = None
-    priority_index: int | None = None
-
-    @property
-    def is_full_star(self) -> bool:
-        """True when gold-maxed or all visible star slots (>=3) are lit."""
-        return bool(self.gold_max or (self.stars_total >= 3 and self.stars_lit >= self.stars_total))
-
-    def rank_sort_key(self) -> tuple[int, int, int, int, int]:
-        """Sort descending: HAS_OIL -> custom priority -> current rating -> rightmost."""
-        has_prio = 1 if self.priority_index is not None else 0
-        prio_score = -int(self.priority_index) if self.priority_index is not None else -10_000
-        return (
-            1 if self.fuel_status == "HAS_OIL" else 0,
-            has_prio,
-            prio_score,
-            self.rating if self.rating is not None else 0,
-            self.box[0],
-        )
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "row": self.row,
-            "box": list(self.box),
-            "fully_visible": self.fully_visible,
-            "fuel_status": self.fuel_status,
-            "fuel_lime_px": self.fuel_lime_px,
-            "gold_max": self.gold_max,
-            "is_full_star": self.is_full_star,
-            "is_event_free_try": self.is_event_free_try,
-            "stars_lit": self.stars_lit,
-            "stars_total": self.stars_total,
-            "rating": self.rating,
-            "safe_target": list(self.safe_target),
-            "vehicle_id": self.vehicle_id,
-            "vehicle_title": self.vehicle_title,
-            "priority_index": self.priority_index,
-        }
-
-
-def _norm_car_key(text: str | None, aliases: Mapping[str, str] | None = None) -> str:
-    if not text:
-        return ""
-    s = unicodedata.normalize("NFKD", str(text))
-    s = "".join(ch for ch in s if not unicodedata.combining(ch))
-    s = re.sub(r"[™®©]", "", s).upper()
-    s = re.sub(r"[^A-Z0-9]+", " ", s).strip()
-    if aliases:
-        for src, dst in aliases.items():
-            src_u = re.sub(r"[^A-Z0-9]+", " ", str(src).upper()).strip()
-            dst_u = re.sub(r"[^A-Z0-9]+", " ", str(dst).upper()).strip()
-            if src_u and src_u in s:
-                s = s.replace(src_u, dst_u)
-    return re.sub(r"\s+", " ", s).strip()
 
 
 def load_mp_car_selection_strategy(path_or_root: str | Path | None = None) -> dict[str, Any]:
@@ -906,286 +424,6 @@ def _emit_mp_gui_log(context: Any, text: str, *, enabled: bool = True) -> None:
         pass
 
 
-def match_priority_car_index(
-    card_title: str | None,
-    league_priorities: Sequence[str],
-    *,
-    aliases: Mapping[str, str] | None = None,
-) -> int | None:
-    """Return 0-based priority index if ``card_title`` matches an entry in ``league_priorities``."""
-    norm_title = _norm_car_key(card_title, aliases)
-    if not norm_title or not league_priorities:
-        return None
-    title_compact = norm_title.replace(" ", "")
-    title_is_lego = "LEGO" in norm_title or "TECHNIC" in norm_title
-
-    for idx, entry in enumerate(league_priorities):
-        norm_entry = _norm_car_key(entry, aliases)
-        if not norm_entry:
-            continue
-        entry_is_lego = "LEGO" in norm_entry or "TECHNIC" in norm_entry
-        if entry_is_lego != title_is_lego:
-            continue
-        match_entry = (
-            re.sub(r"\b(?:LEGO|TECHNIC)\b", " ", norm_entry).strip()
-            if entry_is_lego
-            else norm_entry
-        )
-        match_entry = re.sub(r"\s+", " ", match_entry).strip()
-        entry_compact = match_entry.replace(" ", "")
-        # Require exact token-boundary match for very short codes (<=3 chars like S7, D8, 9X8, B95, FP1, 21C)
-        if len(entry_compact) <= 3:
-            tokens = set(norm_title.split())
-            if match_entry in tokens or re.search(rf"\b{re.escape(match_entry)}\b", norm_title):
-                return idx
-        elif entry_compact and entry_compact in title_compact:
-            return idx
-    return None
-
-
-def _parse_card_title_from_ocr(
-    ocr_words: Iterable[Mapping[str, Any]],
-    card_box: tuple[int, int, int, int],
-) -> str | None:
-    x, y, w, h = card_box
-    # Nameplate sits on the right-side blueprint/class sub-card: x in [x+265..x+455], y in [y+95..y+190]
-    tx0, ty0, tx1, ty1 = x + 255, y + 95, min(1280, x + w), y + 190
-    hits: list[tuple[float, str]] = []
-    for item in ocr_words:
-        box = item.get("box")
-        if not isinstance(box, (list, tuple)) or len(box) != 4:
-            continue
-        cx = float(box[0]) + float(box[2]) / 2.0
-        cy = float(box[1]) + float(box[3]) / 2.0
-        if not (tx0 <= cx <= tx1 and ty0 <= cy <= ty1):
-            continue
-        txt = unicodedata.normalize("NFKC", str(item.get("text", ""))).strip()
-        if not txt or txt in ("D", "C", "B", "A", "S", "R", "最高", "图纸"):
-            continue
-        if re.fullmatch(r"\d+\s*/\s*\d+", txt):
-            continue
-        hits.append((cy, txt))
-    if not hits:
-        return None
-    hits.sort(key=lambda pair: pair[0])
-    return " ".join(txt for _, txt in hits)
-
-
-def find_league_dividers(frame: np.ndarray, *, bgr: bool = True) -> list[int]:
-    """Detect x-positions of vertical dotted league dividers between rank sections."""
-    f = normalize(frame)
-    if not bgr:
-        f = f[:, :, ::-1]
-    band = f[200:640]  # 440px tall across both card rows
-    b = band[:, :, 0]
-    g = band[:, :, 1]
-    r = band[:, :, 2]
-    dark = (r < 45) & (g < 65) & (b < 95)
-    white = (r > 220) & (g > 220) & (b > 220)
-
-    candidates: list[int] = []
-    for x in range(40, 1240, 4):
-        dark_frac = float(np.mean(dark[:, x]))
-        white_cnt = int(np.sum(white[:, x]))
-        if dark_frac >= 0.55 and white_cnt >= 10:
-            # Verify narrow dark channel around x (not inside a blue car card)
-            left_x = max(0, x - 20)
-            right_x = min(1279, x + 20)
-            if float(np.mean(dark[:, left_x:right_x])) >= 0.45:
-                candidates.append(x)
-
-    # Cluster adjacent hits within 30px into divider centers
-    dividers: list[int] = []
-    for x in candidates:
-        if not dividers or (x - dividers[-1]) > 36:
-            dividers.append(x)
-        else:
-            dividers[-1] = (dividers[-1] + x) // 2
-    return dividers
-
-
-def _detect_visible_card_boxes(frame_bgr: np.ndarray) -> list[tuple[int, int, int, int, bool]]:
-    """Detect both complete cards and right-edge clickable cards (>=340px visible)."""
-    full_boxes = detect_cards(frame_bgr)
-    results: list[tuple[int, int, int, int, bool]] = [(x, y, w, h, True) for x, y, w, h in full_boxes]
-
-    # Also detect a right-edge partially clipped card whose car body + fuel + rating are visible
-    arr = frame_bgr.astype(np.int16)
-    for top in (195, 432):
-        difference = np.linalg.norm(arr[top] - arr[top - 7], axis=1)
-        mask = (difference > 70).astype(np.uint8)
-        mask = cv2.morphologyEx(mask[None, :], cv2.MORPH_CLOSE, np.ones((1, 5), np.uint8))[0]
-        boundaries = np.diff(np.r_[0, mask, 0].astype(np.int8))
-        for left, right in zip(np.flatnonzero(boundaries == 1), np.flatnonzero(boundaries == -1)):
-            left_i, right_i = int(left), int(right)
-            width = right_i - left_i
-            if right_i < 1276 or not (340 <= width < 446) or left_i < 2:
-                continue
-            inside = arr[top + 225, left_i + 50 : min(1275, right_i - 20)]
-            outside = arr[top + 232, left_i + 50 : min(1275, right_i - 20)]
-            if inside.size == 0 or float(np.median(np.linalg.norm(inside - outside, axis=1))) < 45:
-                continue
-            if not any(ry == top and abs(rx - left_i) < 40 for rx, ry, _, _, _ in results):
-                results.append((left_i, top, width, 227, False))
-    results.sort(key=lambda item: (item[1], item[0]))
-    return results
-
-
-def _count_card_stars(frame_bgr: np.ndarray, left: int, top: int) -> tuple[int, int]:
-    lit = slots = 0
-    for idx in range(6):
-        sx, sy = left + 18 + 20 * idx, top + 18
-        if not (4 <= sx < 1276 and 4 <= sy < 716):
-            break
-        patch = frame_bgr[sy - 4 : sy + 5, sx - 4 : sx + 5]
-        r = patch[:, :, 2].astype(np.int16)
-        g = patch[:, :, 1].astype(np.int16)
-        b = patch[:, :, 0].astype(np.int16)
-        gold_px = int(np.sum((r >= 200) & (g >= 160) & (b <= 120)))
-        gray_px = int(np.sum((r >= 100) & (r <= 175) & (np.abs(r - g) < 20) & (np.abs(g - b) < 25)))
-        if gold_px >= 6:
-            lit += 1
-            slots += 1
-        elif gray_px >= 6:
-            slots += 1
-    return lit, slots
-
-
-def _parse_card_rating_from_ocr(
-    ocr_words: Iterable[Mapping[str, Any]],
-    card_box: tuple[int, int, int, int],
-) -> int | None:
-    x, y, w, h = card_box
-    # Rating box sits at top-left of card: (x+10..x+195, y+30..y+80)
-    rx0, ry0, rx1, ry1 = x + 10, y + 30, min(1280, x + 200), y + 85
-    for item in ocr_words:
-        box = item.get("box")
-        if not isinstance(box, (list, tuple)) or len(box) != 4:
-            continue
-        cx = float(box[0]) + float(box[2]) / 2.0
-        cy = float(box[1]) + float(box[3]) / 2.0
-        if not (rx0 <= cx <= rx1 and ry0 <= cy <= ry1):
-            continue
-        txt = unicodedata.normalize("NFKC", str(item.get("text", "")))
-        # Current rating appears before '/' if present (e.g. "3,561/3,601" -> 3561)
-        head = txt.split("/")[0].split("／")[0]
-        val = _parse_comma_int(head, lo=500, hi=6000)
-        if val is not None:
-            return val
-    return None
-
-
-def scan_mp_viewport(
-    frame: np.ndarray,
-    *,
-    ocr_words: Iterable[Mapping[str, Any]] = (),
-    league_priorities: Sequence[str] = (),
-    name_aliases: Mapping[str, str] | None = None,
-    bgr: bool = True,
-) -> dict[str, Any]:
-    """Scan the current Multiplayer car-selection viewport for league, dividers, and cards."""
-    f = normalize(frame)
-    if not bgr:
-        f = f[:, :, ::-1]
-
-    league = selected_league(f)
-    dividers = find_league_dividers(f, bgr=True)
-    raw_boxes = _detect_visible_card_boxes(f)
-    ocr_list = list(ocr_words or ())
-
-    cards: list[MPCardVisual] = []
-    for x, y, w, h, full in raw_boxes:
-        row = 0 if y < 300 else 1
-        pill = f[y + 185 : y + 215, x + 10 : min(1280, x + 85)]
-        b, g, r = pill[:, :, 0], pill[:, :, 1], pill[:, :, 2]
-        lime_px = int(np.sum((g >= 180) & (r >= 110) & (b <= 90)))
-        if lime_px >= 350:
-            fuel_status = "HAS_OIL"
-        elif lime_px <= 120:
-            fuel_status = "NO_OIL"
-        else:
-            fuel_status = "UNKNOWN"
-
-        top_strip = f[y + 8 : y + 16, x + 150 : min(1280, x + 250)]
-        gold_max = bool(
-            top_strip.size > 0
-            and top_strip[:, :, 2].mean() >= 190
-            and top_strip[:, :, 1].mean() >= 135
-            and top_strip[:, :, 0].mean() <= 80
-        )
-
-        edge = f[y + 2 : y + 6, x + 50 : min(1280, x + 200)]
-        is_event_free_try = bool(
-            edge.size > 0
-            and edge[:, :, 2].mean() >= 180
-            and edge[:, :, 1].mean() <= 60
-            and 40 <= edge[:, :, 0].mean() <= 120
-        )
-
-        stars_lit, stars_total = _count_card_stars(f, x, y)
-        rating = _parse_card_rating_from_ocr(ocr_list, (x, y, w, h)) if ocr_list else None
-        title = _parse_card_title_from_ocr(ocr_list, (x, y, w, h)) if ocr_list else None
-        prio_idx = (
-            match_priority_car_index(title, league_priorities, aliases=name_aliases)
-            if (title and league_priorities)
-            else None
-        )
-        tap_x = min(1240, x + min(130, max(45, w // 3)))
-        tap_y = y + 125
-
-        cards.append(
-            MPCardVisual(
-                row=row,
-                box=(x, y, w, h),
-                fully_visible=full,
-                fuel_status=fuel_status,
-                fuel_lime_px=lime_px,
-                gold_max=gold_max,
-                is_event_free_try=is_event_free_try,
-                stars_lit=stars_lit,
-                stars_total=stars_total,
-                rating=rating,
-                safe_target=(tap_x, tap_y),
-                vehicle_title=title,
-                priority_index=prio_idx,
-            )
-        )
-
-    return {
-        "selected_league": league.label if league is not None else None,
-        "selected_league_enum": league,
-        "dividers": dividers,
-        "cards": cards,
-    }
-
-
-def filter_cards_left_of_divider(
-    cards: Sequence[MPCardVisual],
-    dividers: Sequence[int],
-    *,
-    min_divider_x: int = 360,
-    margin_x: int = 20,
-) -> list[MPCardVisual]:
-    """Keep only cards strictly left of the first right-side league divider."""
-    right_div = next((d for d in sorted(dividers) if d >= min_divider_x), None)
-    if right_div is None:
-        return list(cards)
-    return [c for c in cards if (c.box[0] + c.box[2] // 2) <= (right_div - margin_x)]
-
-
-def is_owned_filter_enabled_visual(frame: np.ndarray, *, bgr: bool = True) -> bool:
-    """Check whether the top-right 'owned only' car toggle is active (dark bg vs white bg)."""
-    f = normalize(frame)
-    if not bgr:
-        f = f[:, :, ::-1]
-    x, y, w, h = MP_OWNED_TOGGLE_ROI_720P
-    patch = f[y : y + h, x : x + w]
-    # When OFF: broad bright white tile (mean luminance > 170).
-    # When ON: dark navy interior with white car outline (mean luminance < 130).
-    white_frac = float(np.mean(np.all(patch >= 220, axis=2)))
-    return white_frac < 0.45
-
-
 # ---------------------------------------------------------------------------
 # Zero-inertia touch drag & smart 9-league selection loop
 # ---------------------------------------------------------------------------
@@ -1249,23 +487,6 @@ def no_inertia_swipe(
     if after_s > 0:
         sleep(after_s)
     return ok
-
-
-def is_blueprint_modal_open(frame: np.ndarray, *, bgr: bool = True) -> bool:
-    """Detect the accidental '从哪里能获得图纸?' modal via its top-right pink close triangle."""
-    f = normalize(frame)
-    if not bgr:
-        f = f[:, :, ::-1]
-    if selected_league(f) is not None:
-        return False
-    x, y, w, h = MP_BLUEPRINT_CLOSE_ROI_720P
-    patch = f[y : y + h, x : x + w]
-    r = patch[:, :, 2].astype(np.int16)
-    g = patch[:, :, 1].astype(np.int16)
-    b = patch[:, :, 0].astype(np.int16)
-    pink_frac = float(np.mean((r >= 195) & (g <= 70) & (b >= 45) & (b <= 135)))
-    white_frac = float(np.mean((r >= 225) & (g >= 225) & (b >= 225)))
-    return pink_frac >= 0.35 and white_frac >= 0.02
 
 
 def _recover_from_blueprint_modal(
@@ -1373,62 +594,6 @@ def max_rank_catalog(root: Path):
                 for r in csv.DictReader(fh)]
 
 
-def performance_gate(catalog, title, rating, strength=None, *, list_only=False):
-    """MP only. Legacy star arguments never determine eligibility."""
-    del strength, list_only
-    key = _norm_car_key(title)
-    matches = [item for item in catalog if key and item[0] == key]
-    if not matches and len(key) >= 5:
-        matches = [item for item in catalog if item[0].endswith(" " + key)
-                   and ("LEGO" in item[0]) == ("LEGO" in key)]
-    if len(matches) != 1:
-        return dict(reason="unknown_max_rank")
-    name, maximum, _ = matches[0]
-    evidence = dict(model=name, max_rank=maximum, min_rank=9 * maximum // 10 + 1, rating=rating)
-    if type(rating) is not int or not 0 < rating <= maximum:
-        return dict(evidence, reason="rating_unverified")
-    return dict(evidence, ratio=round(rating / maximum, 5),
-                reason="below_rank_floor" if rating * 10 <= 9 * maximum else None)
-
-
-def detail_identity(words):
-    names, ratings = [], set()
-    for word in words:
-        x, y, w, h = word.get("box") or (0, 0, 0, 0)
-        text = unicodedata.normalize("NFKC", str(word.get("text", "")))
-        if 840 < x + w / 2 < 1050 and 108 < y + h / 2 < 175 and word.get("confidence", 1) >= .65:
-            value = _parse_comma_int(text.split("/")[0], lo=500, hi=6000)
-            if value:
-                ratings.add(value)
-        if 150 < x + w / 2 < 480 and 100 < y + h / 2 < 164 and word.get("confidence", 1) >= .65:
-            names.append((y + h / 2, x, text))
-    return names, next(iter(ratings)) if len(ratings) == 1 else None
-
-
-def detail_star_check(frame: np.ndarray, strategy: Mapping[str, Any]) -> dict[str, Any]:
-    """Standalone diagnostic only. Multiplayer selection does not call this reader."""
-    frame = normalize(frame)
-    states = []
-    for x in (181, 205, 228, 252, 275, 299):
-        b, g, r = np.moveaxis(frame[92:101, x-4:x+5].astype(np.int16), 2, 0)
-        gold = np.count_nonzero((r > 195) & (g > 155) & (b < 158))
-        gray = np.count_nonzero((r > 85) & (r < 175) & (abs(g-r) < 24) & (abs(b-g) < 30))
-        states.append("L" if gold >= 42 else "G" if gray >= 42 else "?" if max(gold, gray) >= 15 else "-")
-    pattern = "".join(states)
-    lit = pattern.count("L")
-    slots = lit + pattern.count("G")
-    minimum = max(1, min(6, int(strategy.get("min_stars", 3))))
-    missing = max(0, min(1, int(strategy.get("max_missing_stars", 1))))
-    required = max(minimum, slots - missing)
-    if slots < 3 or not re.fullmatch("L*G*-*", pattern):
-        reason = "stars_unverified"
-    elif lit < required:
-        reason = "below_star_floor"
-    else:
-        reason = None
-    return dict(lit=lit, total=slots, required=required, reason=reason)
-
-
 def ensure_touchdrive_on_detail(
     context: Any,
     detail: MPDetailStatus,
@@ -1446,41 +611,6 @@ def ensure_touchdrive_on_detail(
     frame = capture_fn(context)
     words = ocr_fn(context, frame, (450, 580, 810, 130))
     return read_mp_detail_status(frame, words, bgr=True)
-
-
-def _unique_model_label(label, title, catalog):
-    """Only the manufacturer may be noisy. Reject any shared model or variant."""
-    make, _, model = title.partition(" ")
-    raw_make, _, raw_model = _norm_car_key(label).partition(" ")
-    return bool(len(make) >= 6 and len(model) >= 5 and raw_model == model
-                and "LEGO" not in title and "LEGO" not in raw_make
-                and len(raw_make) == len(make)
-                and sum(a != b for a, b in zip(raw_make, make)) <= 2
-                and [t for t, _, _ in catalog if model in t] == [title])
-
-
-def _same_ordered_card(before, after, card):
-    """On a repeated OCR match, independently verify the complete card and tap area."""
-    if before is None or not card.fully_visible or before.shape != (720, 1280, 3) or after.shape != before.shape:
-        return False
-    x, y, w, h = card.box
-    tx, ty = card.safe_target
-    if (w < 430 or h < 220 or x < 0 or y < 0 or x+w > 1280 or y+h > 720
-            or not (x+40 <= tx < x+w-40 and y+35 <= ty < y+h-35)):
-        return False
-    if (x, y, w, h, True) not in _detect_visible_card_boxes(after):
-        return False
-    # Animated highlights on neighboring cards can flip the six page pixels.
-    # Require aligned content at identity, rank, fuel and touch regions.
-    for left, top, width, height, minimum in (
-            (x, y, w, h, .99), (x+280, y+34, 150, 150, .985),
-            (x+5, y+25, 120, 55, .995), (x+5, y+184, 90, 35, .995),
-            (tx-40, ty-35, 80, 70, .995)):
-        a = before[top:top+height, left:left+width]
-        b = after[top:top+height, left:left+width]
-        if a.std(axis=(0, 1)).max() < 8 or not cv2.matchTemplate(a, b, cv2.TM_CCOEFF_NORMED)[0, 0] >= minimum:
-            return False
-    return True
 
 
 def select_mp_car_smart(
@@ -2313,25 +1443,6 @@ def _attempt_self_heal_to_mp(
     return False
 
 
-# Pulse phases of the red double-down symbol, with a dark border.
-# Keep the gap between the chevrons and the missing vertical stem.
-_LOSS_MASKS = tuple(np.array([[int(c) for c in f"{row:016b}"] for row in rows], np.uint8)
-                    for rows in (
-    (0, 0, 0x300c, 0x381c, 0x3c3c, 0x1e7c, 0x0ff8, 0x07f0, 0x17e4, 0x3bcc,
-     0x3d9c, 0x3e3c, 0x1f78, 0x0ff8, 0x07f0, 0x03e0, 0x01c0, 0, 0),
-    (0, 4, 0x300c, 0x381c, 0x3e3c, 0x1f7c, 0x1ff8, 0x0ff0, 0x07e0, 0x13e0,
-     0x198c, 0x1e3c, 0x0e38, 0x0770, 0x03e0, 0x0180, 0, 0, 0),
-    (0, 0, 0, 0, 0, 0, 0x0620, 0x03c0, 0x11c4, 0x388c,
-     0x3c1c, 0x3e3c, 0x1f78, 0x0ff8, 0x07f0, 0x03e0, 0x01c0, 0, 0)))
-
-
-def _lit_loss_symbol(frame):
-    b, g, r = cv2.split(frame[568:594, 328:357].astype(np.int16))
-    ink = ((r-g > 55) & (r-b > 30)).astype(np.uint8)
-    return any(float(cv2.matchTemplate(ink, mask, cv2.TM_CCOEFF_NORMED).max()) >= .88
-               for mask in _LOSS_MASKS)
-
-
 def _next_loss_frame(context, reference, *, capture_fn, sleep):
     """Sample through a chevron pulse, never through a changed result panel."""
     for _ in range(7):
@@ -2349,228 +1460,6 @@ def _next_loss_frame(context, reference, *, capture_fn, sleep):
             return frame
         sleep(.09)
     return None
-
-
-def _verified_loss_result(frame, words, before, *, repeat=False):
-    """Disambiguate a red double chevron read as yen inside the score line only."""
-    if type(before) is not int or frame.shape != (720, 1280, 3):
-        return None
-    labels = set()
-    score = None
-    for i, w in enumerate(words):
-        text = w.get("text", "").strip()
-        if not text or float(w.get("confidence", 0)) < .85 or len(w.get("box") or []) != 4:
-            continue
-        x, y, width, height = w["box"]
-        if text == "你的排名" and 30 <= x <= 55 and 557 <= y <= 578:
-            labels.add("rank")
-        if text == "你的用时" and 260 <= x <= 300 and 604 <= y <= 632:
-            labels.add("time")
-        if text == "继续" and 1010 <= x <= 1050 and 620 <= y <= 646:
-            labels.add("continue")
-        separator = r"[￥¥]?" if repeat else r"[￥¥]"
-        match = re.fullmatch(r"评级分[：:]([1-4],?\d{3})" + separator + r"([1-9]\d?)", text)
-        if match and 162 <= x <= 183 and 558 <= y <= 574 and 365 <= x+width <= 405 and height <= 38:
-            after, loss = int(match[1].replace(",", "")), int(match[2])
-            if after + loss != before or score is not None:
-                return None
-            score = i, after, loss
-    if len(labels) != 3 or score is None:
-        return None
-    # Both red Vs must be present in the one narrow gap between the
-    # white rating and the red loss. A price elsewhere is never edited.
-    if not _lit_loss_symbol(frame):
-        return None
-    blue, green, red = frame[610:680, 910:1180].mean(axis=(0, 1))
-    if blue > 55 or green < 215 or red < 155:
-        return None
-    i, after, loss = score
-    for j, w in enumerate(words):
-        if j != i and re.search(r"[$¥￥€£]|购买|支付|充值|点券|消耗|蓝币|补油|加油|取消|BUY|PAY|SPEND|CANCEL",
-                                str(w.get("text", "")).upper()):
-            return None
-    normalized = list(words)
-    normalized[i] = {**words[i], "text": f"评级分：{after}下降{loss}"}
-    det = classify_common_popup(normalized, frame=frame, allow_settlement=True)
-    if (not det or det.kind != CommonPopupKind.SETTLEMENT_CONTINUE
-            or det.reason != "bottom_right_settlement_continue"
-            or det.action != PopupActionKind.CLICK_TARGET or not det.target
-            or not (1020 <= det.target[0] <= 1100 and 630 <= det.target[1] <= 680)):
-        return None
-    return det, after, loss
-
-
-def _finish_identity(words):
-    """Require the player's placement and clock, not the winner's at the top."""
-    ranks, times = [], []
-    for word in words:
-        if len(word.get("box") or []) != 4 or word.get("confidence", 0) < .90:
-            continue
-        x, y, _, _ = word["box"]
-        text = word["text"].strip()
-        if 24 <= x <= 75 and 590 <= y <= 645 and re.fullmatch(r"第[1-8]", text):
-            ranks.append(text)
-        if 260 <= x <= 305 and 632 <= y <= 665 and re.fullmatch(r"\d\d:[0-5]\d[.:]\d{3}", text):
-            times.append(text)
-    if len(ranks) == len(times) == 1:
-        return ranks[0], times[0]
-    return None
-
-
-def _clipped_card_match(words, selection, catalog):
-    """Confirm a clipped make and a single O/0 OCR error against exact detail text."""
-    names, rating = detail_identity(words)
-    card, expected = selection["card"], selection["performance"]
-    if (not rating or rating != card.get("rating") or rating != expected["rating"]
-            or len(names) != 2):
-        return False
-    (by, _, make), (my, _, model) = sorted(names)
-    make, model = _norm_car_key(make), _norm_car_key(model)
-    title = make + " " + model
-    if not (105 <= by < 132 <= my <= 162 and title == expected["model"] and len(model) >= 7):
-        return False
-    raw = _norm_car_key(card.get("vehicle_title"))
-    # List labels can be cropped on both sides. Require independent full
-    # detail reads and reject every shared model fragment, including variants.
-    if selection.get("initial_detail_title") == title:
-        for offset, char in enumerate(raw):
-            if char != " ":
-                continue
-            brand, part = raw[:offset], raw[offset + 1:]
-            if (len(brand) >= 4 and brand in make and len(make) - len(brand) <= 3
-                    and len(part.replace(" ", "")) >= 7 and part in model
-                    and len(model) - len(part) <= 2
-                    and [t for t, _, _ in catalog if part in t] == [title]):
-                return True
-    prefix, suffix = raw[:-len(model)].rstrip(), raw[-len(model):]
-    if not (len(prefix) >= 7 and raw == prefix + " " + suffix):
-        return False
-    differences = [(a, b) for a, b in zip(suffix, model) if a != b]
-    if differences not in ([("0", "O")], [("O", "0")]):
-        return False
-    if not make.startswith(prefix):
-        # Noisy make plus O/0 on the list. Require a unique make prefix,
-        # exact full name on both detail reads and the same score on all three.
-        if (selection.get("initial_detail_title") != title or "LEGO" in title
-                or len(model) < 8 or not make.startswith(prefix[:3])
-                or len(prefix) > len(make) or not prefix.replace(" ", "").isalpha()
-                or any(t.startswith(prefix[:3]) and not t.startswith(make + " ")
-                       for t, _, _ in catalog)):
-            return False
-    matches = [t for t, _, _ in catalog if model.replace("0", "O") in t.replace("0", "O")]
-    return matches == [title]
-
-
-def _repeated_detail_zero_match(words, selection, catalog):
-    """Only a repeated zero embedded in a word on an otherwise exact nameplate."""
-    names, rating = detail_identity(words)
-    card, expected = selection["card"], selection["performance"]
-    if (len(names) != 2 or not rating or rating != card.get("rating")
-            or rating != expected["rating"] or expected.get("reason")):
-        return False
-    (by, _, brand), (my, _, model) = sorted(names)
-    brand, model = _norm_car_key(brand), _norm_car_key(model)
-    if (not (105 <= by < 132 <= my <= 162) or not brand or len(model) < 8
-            or brand + " " + model != selection.get("initial_detail_title")):
-        return False
-    corrected, count = re.subn(r"(?<=[A-Z])0(?=[A-Z])", "O", model)
-    title = brand + " " + corrected
-    if count != 1 or title != expected["model"] or title != _norm_car_key(card.get("vehicle_title")):
-        return False
-    # Reject competing variants, including entries whose digits are intentional.
-    key = corrected.replace("0", "O").replace(" ", "")
-    matches = [t for t, _, _ in catalog if key in t.replace("0", "O").replace(" ", "")]
-    return matches == [title]
-
-
-def _missing_card_rank_match(words, selection, catalog):
-    """Require the exact, unique model on the card and two full detail reads."""
-    card, expected = selection["card"], selection["performance"]
-    names, rating = detail_identity(words)
-    if card.get("rating") is not None or not rating or rating != expected["rating"] or len(names) != 2:
-        return False
-    (by, _, make), (my, _, model) = sorted(names)
-    make, model = _norm_car_key(make), _norm_car_key(model)
-    title = make + " " + model
-    raw = _norm_car_key(card.get("vehicle_title"))
-    # A list card can lose the final make glyph and its score together.
-    # Restrict this exception to repeated full details, never list targeting.
-    clipped_make = (len(make) >= 8 and len(model) >= 7 and "LEGO" not in title
-                    and raw == make[:-1] + " " + model)
-    return bool(105 <= by < 132 <= my <= 162 and make and len(model) >= 5
-                and title == expected["model"] == selection.get("initial_detail_title")
-                and ((len(raw) == len(model) + 2 and raw[1:] == " " + model)
-                     or clipped_make
-                     or _unique_model_label(raw, title, catalog))
-                and [t for t, _, _ in catalog if model in t] == [title])
-
-
-def _scroll_fragment(words, selection, catalog):
-    """One independently readable, catalog-unique slice of a scrolling model."""
-    names, rating = detail_identity(words)
-    card, expected = selection["card"], selection["performance"]
-    title = expected["model"]
-    if (not rating or rating != card.get("rating") or rating != expected["rating"]
-            or _norm_car_key(card.get("vehicle_title")) != title or len(names) != 2):
-        return None
-    (by, _, brand), (my, _, part) = sorted(names)
-    brand, part = _norm_car_key(brand), _norm_car_key(part)
-    if not (105 <= by < 132 <= my <= 162 and brand and title.startswith(brand + " ")):
-        return None
-    model = title[len(brand) + 1:].replace(" ", "")
-    part = part.replace(" ", "")
-    if len(part) < 8 or model.count(part) != 1 or len(part) == len(model):
-        return None
-    # Include other manufacturers, LEGO and special editions in the ambiguity check.
-    if [t for t, _, _ in catalog if part in t.replace(" ", "")] != [title]:
-        return None
-    return brand, model, part
-
-
-def _scroll_pair(previous, current):
-    if not previous or not current or previous[:2] != current[:2]:
-        return False
-    model = current[1]
-    left, right = sorted((previous[2], current[2]), key=model.index)
-    a, b = model.index(left), model.index(right)
-    # The leading glyph can already be offscreen. Require two distinct offsets,
-    # the entire suffix and a substantial exact overlap, never fuzzy spelling.
-    return a <= 1 and a < b and a + len(left) >= b + 4 and model.endswith(right)
-
-
-def _verify_detail(frame, words, selection):
-    """Compare independent detail OCR to the selected card before authorizing a race."""
-    detail = read_mp_detail_status(frame, words, require_verified_fuel=True)
-    previous = selection["detail"]
-    card = selection["card"]
-    names, rating = detail_identity(words)
-    name = _norm_car_key(" ".join(t for _, _, t in sorted(names)))
-    before = _norm_car_key(card.get("vehicle_title"))
-    def key(text):
-        return re.sub(r"\s+", "", text)
-
-    title_ok = bool(name and before and min(len(key(name)), len(key(before))) >= 3
-                    and (key(name) in key(before) or key(before) in key(name)))
-    # Card OCR can fragment the manufacturer. Accept an exact full model line
-    # only together with the same independent performance rating.
-    model = _norm_car_key(" ".join(t for y, x, t in sorted(names) if 132 <= y <= 162))
-    model_and_rating = bool(rating and rating == card.get("rating") and len(key(model)) >= 4
-                            and (before == model or before.endswith(" " + model)))
-    title_ok = title_ok or model_and_rating
-    evidence = dict(detail.to_dict(), rating=rating, title_match=title_ok,
-                    model_and_rating_match=model_and_rating)
-    if (not detail.playable or not detail.play_button_text or detail.touchdrive_on is not True
-            or previous.get("touchdrive_on") is not True):
-        return "unsafe_detail", evidence
-    if (detail.fuel_cur, detail.fuel_max) != (previous.get("fuel_cur"), previous.get("fuel_max")):
-        return "fuel_changed", evidence
-    if card.get("rating") and rating and card["rating"] != rating:
-        return "rating_changed", evidence
-    if before and name and not title_ok:
-        return "vehicle_changed", evidence
-    if not title_ok and not (rating and rating == card.get("rating")):
-        return "vehicle_unverified", evidence
-    return None, evidence
 
 
 def strategy_decision(catalog, rec, enabled, allowed):
@@ -2602,51 +1491,6 @@ class _MPBlocked(Exception):
     """Interrupt a reader without submitting another Start."""
 
 
-def _interruption(frame, words):
-    # A loading caption can remain visible behind a server dialog. Do not
-    # enable normal reward/guide actions on this path.
-    return classify_common_popup(words, frame=frame, allow_generic_close_x=False,
-                                 inspect_loading_overlay=True)
-
-
-def _explicit_control(frame, words, kind):
-    """Return only a labelled retry/resume button, never a fallback coordinate."""
-    if frame.shape != (720, 1280, 3) or is_race_hud_alive(frame, bgr=True).alive:
-        return None
-    text = "".join(str(w.get("text", "")) for w in words).replace(" ", "").upper()
-    if re.search(r"购买|蓝币|点券|支付|充值|消耗|补油|加油|广告|花费|￥|¥|\$|BUY|PAY|REFILL|SPEND", text):
-        return None
-    if kind == CommonPopupKind.SERVER_ERROR:
-        if not any(name in text for name in ("服务器错误", "未能找到对手", "SERVERERROR", "NOOPPONENTSWEREFOUND")):
-            return None
-        return _match_error_x(frame)
-    if kind == CommonPopupKind.CONNECTION_ERROR:
-        if (not is_modal_top_bar_dimmed(frame)
-                or not re.search(r"连接失败|连接错误|连接中断|无法连接|CONNECTIONERROR|CONNECTIONFAILED", text)):
-            return None
-        labels = {"重试", "RETRY", "重新连接", "RECONNECT"}
-        bounds = (440, 405, 840, 606)
-    elif kind == CommonPopupKind.IN_RACE_PAUSE_MENU:
-        if not is_in_race_pause_menu_visual(frame) or not any(t in text for t in ("退出比赛", "QUIT")):
-            return None
-        labels = {"继续比赛", "返回游戏", "恢复游戏", "RESUME"}
-        bounds = (960, 175, 1220, 258)
-    else:
-        return None
-    targets = []
-    for w in words:
-        if str(w.get("text", "")).strip().upper() not in labels:
-            continue
-        box = w.get("box")
-        if not box or len(box) != 4 or w.get("confidence", 1) < .85:
-            return None
-        x, y = round(box[0] + box[2]/2), round(box[1] + box[3]/2)
-        if not (bounds[0] <= x <= bounds[2] and bounds[1] <= y <= bounds[3]):
-            return None
-        targets.append((x, y))
-    return targets[0] if len(targets) == 1 else None
-
-
 def _verified_interrupt_target(context, frame, words, kind, *, capture_fn, ocr_fn):
     det = _interruption(frame, words)
     if not det or det.kind != kind:
@@ -2674,61 +1518,12 @@ def _verified_interrupt_target(context, frame, words, kind, *, capture_fn, ocr_f
     return point
 
 
-def _match_error_x(frame):
-    # Only the observed error (3) layout. Never use the generic fallback point.
-    if frame.shape != (720, 1280, 3):
-        return None
-    b, g, r = cv2.split(frame[211:278, 1030:1130])
-    if np.count_nonzero((r > 185) & (g < 75) & (b < 155)) < 800:
-        return None
-    pt = find_modal_pink_close_x(frame)
-    if pt and 1068 <= pt[0] <= 1098 and 233 <= pt[1] <= 259 and not is_race_hud_alive(frame, bgr=True).alive:
-        return pt
-    return None
-
-
-def _conversion_transition(det, words):
-    """Recognize a fading duplicate-card notice for passive observation only."""
-    if (not det or det.kind != CommonPopupKind.FORBIDDEN_PURCHASE
-            or det.reason != "unresolved_spend_overlay" or det.action != PopupActionKind.ABORT_SAFE):
-        return False
-    # Include even low-confidence text. Any additional offer or unrecognized
-    # caption invalidates this narrow signature. Never supply a tap target.
-    lines = [re.sub(r"\s+", "", str(w.get("text", ""))) for w in words]
-    if not {"红币", "蓝币", "继续"}.issubset(lines):
-        return False
-    caption = "".join(lines)
-    notice = "你获得了满级车辆的额外图纸，或重复的独特奖励。多余的卡牌将被兑换为红币。"
-    title = "你获得了这些奖励" if "你获得了这些奖励" in caption else "你获得了这些"
-    for label in (notice, "红币", "蓝币", "继续", title):
-        if label not in caption:
-            return False
-        caption = caption.replace(label, "", 1)
-    return bool(re.fullmatch(r"[0-9,+]*[0-9]", caption))
-
-
-def _rejection_code(det):
-    lines = [re.sub(r"\s", "", line).translate(str.maketrans("（[）]", "(())")).upper()
-             for line in det.observed_text]
-    if "服务器错误" in lines and "无法在服务器上执行操作(3)" in lines:
-        return "server_3"
-    if "未能找到对手" in lines or "NOOPPONENTSWEREFOUND" in lines:
-        return "no_opponents"
-    return None
-
-
 def _verify_match_error(context, frame, capture_fn, ocr_fn, code="server_3"):
     for _ in range(2):
         if _is_stopping(context) or not _match_error_x(frame):
             return None
         words = ocr_fn(context, frame, (0, 0, 1280, 720))
-        det = _interruption(frame, words)
-        if _is_stopping(context) or not det or det.kind != CommonPopupKind.SERVER_ERROR:
-            return None
-        text = re.sub(r"\s", "", "".join(str(w.get("text", "")) for w in words)).upper()
-        if re.search(r"购买|蓝币|点券|支付|充值|消耗|补油|加油|确认|确定|广告|花费|￥|¥|\$|BUY|PAY|REFILL|SPEND", text):
-            return None
-        if not code or _rejection_code(det) != code:
+        if _is_stopping(context) or not confirmed_rejection(frame, words, code):
             return None
         previous = frame
         frame = capture_fn(context)
@@ -2736,17 +1531,6 @@ def _verify_match_error(context, frame, capture_fn, ocr_fn, code="server_3"):
     if not _is_stopping(context) and cv2.absdiff(previous[208:512, 150:1130], frame[208:512, 150:1130]).mean() < 1:
         return _match_error_x(frame)
     return None
-
-
-# Static OCR nodes avoid cloning the 92k-entry package pipeline for every read.
-_MP_OCR_NODES = {
-    (686, 12, 106, 36): "MPReadEntryToken",
-    (0, 0, 1280, 720): "MPReadFull",
-    (450, 580, 810, 130): "MPReadDetail",
-    (590, 0, 450, 65): "MPReadCurrency",
-    (0, 190, 1280, 480): "MPReadList",
-    (115, 50, 540, 115): "MPReadBanner",
-}
 
 
 def run_mp_repeatable_loop(
@@ -2853,7 +1637,6 @@ def run_mp_repeatable_loop(
         max_attempts = min(max_attempts, continuation["attempt_limit"])
     errors = 0
     sleep = cancellable_sleep(context, sleep)
-    capture, recognize = capture_fn, ocr_fn
     full = (0, 0, 1280, 720)
     network = (CommonPopupKind.SERVER_ERROR.value, CommonPopupKind.CONNECTION_ERROR.value)
     rule = str(stop_rule or "none").strip().lower()
@@ -2890,33 +1673,8 @@ def run_mp_repeatable_loop(
         if _is_stopping(context):
             raise _MPStop
 
-    last_read = None
-    decision_frame = None
-    def checked_capture(ctx):
-        nonlocal last_read, decision_frame
-        last_read = None
-        check()
-        frame = capture(ctx)
-        check()
-        decision_frame = frame
-        return frame
-
-    def checked_ocr(ctx, frame, roi):
-        nonlocal last_read
-        check()
-        if recognize is ocr_roi and last_read and last_read[0] is frame and last_read[1] == roi:
-            return last_read[2]
-        node = _MP_OCR_NODES.get(roi)
-        if recognize is ocr_roi and node and hasattr(ctx, "run_recognition"):
-            detail = ctx.run_recognition(node, frame)
-            words = ([dict(text=item.text, confidence=float(item.score), box=list(item.box))
-                      for item in detail.all_results] if detail else [])
-        else:
-            words = recognize(ctx, frame, roi)
-        check()
-        last_read = (frame, roi, words)
-        return words
-
+    observations = FrameReader(capture_fn, ocr_fn, check)
+    checked_capture, checked_ocr = observations.capture, observations.read
     io = dict(capture_fn=checked_capture, ocr_fn=checked_ocr, sleep=sleep)
 
     def persist(label, func, *args):
@@ -3010,7 +1768,7 @@ def run_mp_repeatable_loop(
 
     def prepare():
         frame = checked_capture(context)
-        if len(rounds) == 1 and recognize is ocr_roi:
+        if len(rounds) == 1 and observations.native:
             # Model initialization and full-screen OCR are both synchronous. Split
             # them with a Stop checkpoint and retain this first sample for audit.
             first = checked_ocr(context, frame, (686, 12, 106, 36))
@@ -3044,7 +1802,7 @@ def run_mp_repeatable_loop(
                             return "network_error"
                     return "stopped_popup_guard"
                 # The popup classifier just read this clean frame. Never reuse it after a tap.
-                frame = last_read[0] if recognize is ocr_roi and last_read and last_read[1] == full else checked_capture(context)
+                frame = observations.clean_frame(context)
                 transitioning = transitioning or bool(pop.handled_count)
                 if not transitioning or selected_league(frame) is not None:
                     break
@@ -3218,7 +1976,7 @@ def run_mp_repeatable_loop(
                 row["popup_outcome"] = det.to_dict()
                 return "stopped_popup_guard"
             if series and not passive and not conversion and series.promotion_reward(row, frame, words, det):
-                event("trial_first_league_reward")
+                event("trial_promotion_reward", **row["event_promotion"])
                 candidate = None
                 stats.record_popups_dismissed()
                 continue
@@ -3323,26 +2081,22 @@ def run_mp_repeatable_loop(
                     sleep(1.2)
                     continue
                 return "stopped_popup_guard"
-            text = "".join(str(w.get("text", "")) for w in words if w.get("confidence", 1) >= 0.7).upper()
-            if (row["result_confirmed"] and not row.get("promotion_observed")
-                    and "晋级奖励" in text and "晋级宝箱" in text):
+            result = ResultObservation.read(words)
+            if row["result_confirmed"] and result.promotion and not row.get("promotion_observed"):
                 row["promotion_observed"] = True
                 event("promotion_observed")
-            if ("比赛奖励" in text or "总金币" in text) and not row.get("reward_animation_waited"):
+            if result.rewards and not row.get("reward_animation_waited"):
                 row["reward_animation_waited"] = True
                 sleep(0.65)
                 continue
-            reward = parse_settlement_rewards(words)
-            if ("比赛奖励" in text or "RACEREWARDS" in text or "你的用时" in text
-                    or "YOURTIME" in text or (reward["race_time"] and reward["finish_rank"])):
-                if any(v is not None for v in reward.values()) or ("总金币" in text and "比赛奖励" in text):
-                    first_result = not row["result_confirmed"]
-                    row["result_confirmed"] = True
-                    if "settlement_ocr" not in row["result_evidence"]:
-                        row["result_evidence"].append("settlement_ocr")
-                    if first_result and not checkpoint("result_seen"):
-                        return "progress_write_failed"
-                row["settlement_rewards"].update({k: v for k, v in reward.items() if v is not None})
+            if result.confirmed:
+                first_result = not row["result_confirmed"]
+                row["result_confirmed"] = True
+                if "settlement_ocr" not in row["result_evidence"]:
+                    row["result_evidence"].append("settlement_ocr")
+                if first_result and not checkpoint("result_seen"):
+                    return "progress_write_failed"
+            row["settlement_rewards"].update(result.values)
             if det:
                 if det.action == PopupActionKind.CHECK_AND_CONFIRM:
                     failure = confirm_popup(context, det, dynamic_reward_picker=reward_picker, **io)
@@ -3363,15 +2117,14 @@ def run_mp_repeatable_loop(
                     return "settlement_action_unknown"
                 stats.record_popups_dismissed()
                 if (det.reason == "settlement_congrats_free_rewards" and row["result_confirmed"]
-                        and "蓝币" in text):
+                        and result.token):
                     # The title fades before the token card. A capture 374 ms
                     # after Continue still showed the card without its title.
                     # Wait for the transition, then apply the full guard again.
                     event("token_reward_exit_wait")
                     sleep(1.2)
                     check()
-                if (det.kind == CommonPopupKind.SETTLEMENT_CONTINUE and "你的用时" in text
-                        and "你的排名" in text):
+                if det.kind == CommonPopupKind.SETTLEMENT_CONTINUE and result.standings:
                     # Give a submitted standings transition time to settle. The
                     # next observation still runs the complete popup guard.
                     sleep(2.4)
@@ -3388,7 +2141,7 @@ def run_mp_repeatable_loop(
                 # Never tap to skip an animation. Wait for normal popup and
                 # return checks even when a transient lobby preceded it.
                 if (not passive and row.get("promotion_observed") and not row.get("promotion_chest")
-                        and "你获得了这些奖励" in text and "点击任意位置跳过" in text):
+                        and result.opening):
                     row["promotion_chest"] = True
                     event("promotion_chest")
                 continue
@@ -3461,101 +2214,48 @@ def run_mp_repeatable_loop(
                 return "stopped_popup_guard", frame, words
             failure, evidence = _verify_detail(frame, words, sel)
             row[key] = evidence
-            if failure == "vehicle_changed" and _missing_card_rank_match(words, sel, ranks):
-                evidence.update(title_match=True, repeated_detail_match=True)
-                failure = None
-            if failure == "vehicle_changed" and _clipped_card_match(words, sel, ranks):
-                evidence.update(title_match=True, clipped_card_match=True)
-                failure = None
-            if failure == "vehicle_changed" and _repeated_detail_zero_match(words, sel, ranks):
-                evidence.update(title_match=True, repeated_detail_zero=True)
-                failure = None
-            if failure == "vehicle_changed":
-                fragment = _scroll_fragment(words, sel, ranks)
-                if _scroll_pair(previous, fragment):
-                    evidence.update(title_match=True, scrolling_pair=[previous[2], fragment[2]])
-                    failure = None
-                previous = fragment
-            else:
-                previous = None
-            # A scrolling nameplate can start halfway through the model.
-            # Require a fresh match, with no contradictory performance rating.
-            if failure in ("vehicle_changed", "vehicle_unverified") and index < 7:
-                event("identity_retry", stage=key, reason=failure)
-                sleep(0.1 if previous else 0.4)
-                continue
-            # A pulsing button may temporarily lose both lime pixels and
-            # OCR. Only observe again on the same vehicle, never tap here.
-            label = (evidence["play_button_text"] or "").upper()
-            same_car = evidence["title_match"] or (
-                evidence["rating"] is not None and evidence["rating"] == sel["card"].get("rating")
-            ) or (failure == "unsafe_detail" and _missing_card_rank_match(words, sel, ranks))
-            if not failure:
-                performance = sel["performance"]
-                if not evidence["rating"] and index < 3:
-                    sleep(0.2)
-                    continue
-                if evidence["rating"] != performance["rating"]:
-                    return "rating_changed", frame, words
-                names, _ = detail_identity(words)
-                current = performance_gate(ranks, " ".join(t for _, _, t in sorted(names)), evidence["rating"])
-                if current.get("model") and current["model"] != performance["model"]:
-                    return "vehicle_changed", frame, words
-                if current["reason"] == "unknown_max_rank":
-                    current = performance_gate(ranks, performance["model"], evidence["rating"])
-                evidence["performance"] = current
-                if current["reason"]:
-                    return current["reason"], frame, words
-            if (failure != "unsafe_detail" or not same_car or evidence["blocked_reason"]
-                    or evidence["touchdrive_on"] is not True or (label and label not in _DETAIL_PLAY_TOKENS)
-                    or not evidence["fuel_cur"] or evidence["fuel_cur"] != sel["detail"]["fuel_cur"]
-                    or index == 7):
-                return failure, frame, words
-            event("play_unlit", stage=key)
-            sleep(0.20)
+            decision = resolve_detail(failure, evidence, words, sel, ranks, previous, index)
+            if decision.wait is None:
+                return decision.failure, frame, words
+            previous = decision.fragment
+            event(decision.wait, stage=key, reason=decision.failure)
+            sleep(decision.delay)
 
     pending_rejection = None
-    last_match_probe = 0.0
-    previous_center = None
+    probe = MatchProbe()
 
-    def interrupt_screen(frame, stage):
-        nonlocal errors, decision_frame
+    def interrupt_screen(frame, stage, candidate=None):
+        nonlocal errors
         check()
-        decision_frame = frame
         words = checked_ocr(context, frame, full)
-        det = _interruption(frame, words)
-        if not det:
+        verdict = recognize_interruption(
+            frame, words, stage=stage, probe=candidate, classic=not series,
+            read_score=series.confirmed_loading_score if series and stage == "matching" else None,
+        )
+        check()
+        if verdict.response is Response.OBSERVE:
+            if verdict.reason:
+                event(verdict.reason, **verdict.evidence)
             return None
+        if verdict.response is Response.VERIFY_REJECTION:
+            raise _MatchInterrupted(frame, verdict.reason)
+        det = verdict.popup
+        if not det:
+            return "stopped_popup_guard"
         kind = det.kind
         if kind == CommonPopupKind.FORBIDDEN_PURCHASE:
-            grid = {}
-            if stage == "matching":
-                wait = passive_match_wait(frame, words, det, series.confirmed_loading_score if series else None, grid)
-                if wait:
-                    event(wait, **grid)
-                    return None
             row["purchase_guard"] = dict(stage=stage, reason=det.reason)
-            if grid:
-                row["purchase_guard"]["loading_grid"] = grid
+            if verdict.evidence:
+                row["purchase_guard"]["loading_grid"] = verdict.evidence
             event("purchase_guard", **row["purchase_guard"])
-        elif kind not in (CommonPopupKind.CONCURRENT_LOGIN, CommonPopupKind.CONNECTION_ERROR,
-                          CommonPopupKind.SERVER_ERROR, CommonPopupKind.DISCONNECTED_RESULT,
-                          CommonPopupKind.REFILL_MODAL, CommonPopupKind.IN_RACE_PAUSE_MENU):
-            return None
         event("popup", kind=kind.value, stage=stage)
         row["interruption"] = dict(stage=stage, kind=kind.value)
-        if kind == CommonPopupKind.CONCURRENT_LOGIN:
-            return "account_conflict"
-        if kind == CommonPopupKind.REFILL_MODAL and stage == "matching" and not series:
+        if verdict.response is Response.STOP:
+            return verdict.reason
+        if verdict.response is Response.VERIFY_REFILL:
             return dismiss_refill(frame, words, stage)
-        if kind in (CommonPopupKind.FORBIDDEN_PURCHASE, CommonPopupKind.REFILL_MODAL):
+        if verdict.response is not Response.VERIFY_CONTROL:
             return "stopped_popup_guard"
-        if kind == CommonPopupKind.DISCONNECTED_RESULT:
-            return "disconnected_result"
-        if kind == CommonPopupKind.SERVER_ERROR:
-            return "server_result_unknown"
-        if kind == CommonPopupKind.IN_RACE_PAUSE_MENU and stage != "race":
-            return "entry_unconfirmed"
         if errors >= budget:
             return "network_retry_exhausted"
         point = _verified_interrupt_target(context, frame, words, kind, capture_fn=checked_capture,
@@ -3573,38 +2273,23 @@ def run_mp_repeatable_loop(
         return "wait_hud"
 
     def match_capture(ctx):
-        nonlocal last_match_probe, previous_center
         frame = checked_capture(ctx)
-        if row["entered"] or is_race_hud_alive(frame, bgr=True).alive:
+        if row["entered"]:
             return frame
-        if series and slipstream_art(frame):
+        candidate = probe.inspect(frame, time.monotonic(), tutorial=series is not None)
+        if candidate is Probe.NONE:
+            return frame
+        if candidate is Probe.TUTORIAL:
             series.continue_slipstream(row, frame)
             event("slipstream_tip")
-            return checked_capture(ctx)
-        if _match_error_x(frame):
-            det = _interruption(frame, checked_ocr(ctx, frame, full))
-            if det and det.kind == CommonPopupKind.SERVER_ERROR and _rejection_code(det):
-                raise _MatchInterrupted(frame, _rejection_code(det))
-            outcome = interrupt_screen(frame, "matching")
-            if outcome == "wait_hud":
-                return checked_capture(ctx)
-            raise _MPBlocked(outcome or "stopped_popup_guard")
-        # Keep recognition out of moving flyovers. A persistent dialog has a
-        # stable middle panel even if a spinner below it continues to move.
-        now = time.monotonic()
-        center = frame[200:450:4, 250:1030:4]
-        stable = (previous_center is not None and center.shape == previous_center.shape
-                  and center.size and cv2.absdiff(previous_center, center).mean() < 3)
-        previous_center = center.copy()
-        if (stable and now - last_match_probe >= 3 and is_modal_top_bar_dimmed(frame)):
-            last_match_probe = now
-            outcome = interrupt_screen(frame, "matching")
-            if outcome == "wait_hud":
-                previous_center = None
-                return checked_capture(ctx)
-            if outcome:
+        else:
+            outcome = interrupt_screen(frame, "matching", candidate)
+            if not outcome:
+                return frame
+            if outcome != "wait_hud":
                 raise _MPBlocked(outcome)
-        return frame
+        probe.reset()
+        return checked_capture(ctx)
 
     def handle_match_error(frame, code):
         nonlocal pending_rejection
@@ -3663,9 +2348,8 @@ def run_mp_repeatable_loop(
         return "match_rejected"
 
     def play():
-        nonlocal errors, pending_rejection, previous_center, last_match_probe
-        previous_center = None
-        last_match_probe = 0.0
+        nonlocal errors, pending_rejection
+        probe.reset()
         if not series:
             issue = prepare()
             check()
@@ -3983,7 +2667,7 @@ def run_mp_repeatable_loop(
                    result_confirmed=False, result_evidence=[], settled=False, returned=False,
                    settlement_rewards={}, strategy_matched=False, race_summary=None)
         rounds.append(row)
-        decision_frame = None
+        observations.reset()
         retry = False
         try:
             if not checkpoint("preparing"):
@@ -4045,14 +2729,14 @@ def run_mp_repeatable_loop(
                                    for f in traceback.extract_tb(exc.__traceback__)[-6:]]
             event("exception", error=type(exc).__name__, frames=row["error_frames"])
         # Keep the evidence from this attempt, never request a post-stop screenshot.
-        if (not _is_stopping(context) and decision_frame is not None
+        if (not _is_stopping(context) and observations.frame is not None
                 and ("purchase_guard" in row or "event_guard" in row or status in {
                     "stopped_popup_guard", "unsafe_detail", "vehicle_changed",
                     "vehicle_unverified", "rating_changed", "fuel_changed", "account_conflict",
                 })):
             reason = "purchase_guard" if "purchase_guard" in row else status
             row["guard_frame"] = persist("guard_frame", save_guard_frame, session,
-                                         row["round"], reason, decision_frame)
+                                         row["round"], reason, observations.frame)
         marks["returned"] = time.monotonic()
         row["elapsed_s"] = round(marks["returned"] - t0, 3)
         if row["status"] == "completed":

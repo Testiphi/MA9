@@ -3,12 +3,12 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 import re
-import unicodedata
 
 import cv2
 import numpy as np
 
 from .mp_event_pool import Event
+from .screen_evidence import Evidence, only, words_in
 
 
 CLASSIC_LIMIT = 34000
@@ -19,28 +19,6 @@ TRIAL_TIERS = ("小白", "菜鸟", "职业", "精英", "大师")
 TRIAL_RATINGS = (1000, 1050, 1150, 1450, 1750)
 _CLOCK = re.compile(r"(?:(\d{1,2})天(\d{1,2})小时|(\d{1,2})小时(\d{1,2})分(?:钟)?)")
 _CLOSED = re.compile("暂未开放|未开放|已结束|即将开始|尚未开始|解锁赛事|不可用|距离开始|敬请期待")
-
-
-def words_in(rows, area, threshold=.85):
-    """Only use OCR box centres in the specified 720p region."""
-    left, top, right, bottom = area
-    for row in rows:
-        box = row.get("box")
-        if (not box or len(box) != 4 or not .0 <= threshold <= row.get("confidence", 0) <= 1
-                or not all(isinstance(n, (int, float)) for n in box)):
-            continue
-        x, y, w, h = box
-        cx, cy = x + w / 2, y + h / 2
-        if (0 <= x < x+w <= 1280 and 0 <= y < y+h <= 720
-                and left <= cx < right and top <= cy < bottom):
-            text = "".join(unicodedata.normalize("NFKC", str(row.get("text", ""))).split())
-            if text:
-                yield text, round(cx), round(cy)
-
-
-def only(items):
-    values = list(items)
-    return values[0] if len(values) == 1 else None
 
 
 def _countdown(words):
@@ -54,17 +32,17 @@ def _countdown(words):
 
 
 def _number(rows, area, *, low=0, high=500000, threshold=.82):
-    values = set()
-    for t, _, _ in words_in(rows, area, threshold):
-        if re.fullmatch(r"(?:\d{1,3}(?:[,\.]\d{3})+|\d{1,7})", t):
-            value = int(t.replace(",", "").replace(".", ""))
+    def parse(text):
+        if re.fullmatch(r"(?:\d{1,3}(?:[,\.]\d{3})+|\d{1,7})", text):
+            value = int(text.replace(",", "").replace(".", ""))
             if low <= value <= high:
-                values.add(value)
-    return only(values)
+                return value
+        return None
+    return Evidence.read(rows).value(area, parse, threshold)
 
 
 def _closed(rows):
-    return any(_CLOSED.search(t) for t, _, _ in words_in(rows, (0, 0, 1280, 720), 0))
+    return bool(_CLOSED.search(Evidence.read(rows).all_text))
 
 
 @dataclass(frozen=True)
@@ -73,36 +51,55 @@ class Entry:
     title: str
     remaining: str
     point: tuple[int, int]
+    subtitle: tuple[int, int]
+    timer: tuple[int, int]
+
+    @property
+    def panels(self):
+        return [(y-height//2, x-width//2, width, height)
+                for (x, y), width, height in ((self.point, 136, 35), (self.subtitle, 88, 20), (self.timer, 88, 18))]
 
 
 def locate_entry(rows, event: Event) -> Entry | None:
     """Locate a series by its subtitle and independent badge/title, never by ordinal."""
+    rows = Evidence.read(rows)
     if _closed(rows):
         return None
     bottom = {t for t, _, _ in words_in(rows, (0, 605, 1280, 720))}
     if "多人" not in bottom and "多人游戏" not in bottom:
         return None
-    # Ranked cards insert a second, numeric row just above the title.
-    titles = list(words_in(rows, (30, 393, 1250, 437), .9))
-    classic = only(x for t, x, _ in titles if t == "经典系列赛")
-    arena = only(x for t, x, _ in titles if t in ("对决", "擂台"))
-    series = only(x for t, x, _ in words_in(rows, (30, 437, 1250, 489), .9) if t == SERIES[event])
-    if None in (classic, arena, series) or not classic + 160 < series < arena - 160:
+    # Derive the title line from the two outer cards. A numeric rank above
+    # the title, or a different number of columns, cannot shift the target.
+    strip = (30, 355, 1250, 476)
+    classic = rows.unique(strip, {"经典系列赛"}, .90)
+    arena = rows.unique(strip, {"对决", "擂台"}, .90)
+    if not classic or not arena or abs(classic.y-arena.y) > 25:
         return None
-    title = only(item for item in titles if abs(item[1]-series) <= 38)
-    if not title:
+    line = (classic.y + arena.y) / 2
+    series = rows.unique((30, line+20, 1250, line+62), {SERIES[event]}, .90)
+    if not series or not classic.x + 160 < series.x < arena.x - 160:
         return None
-    name, x, y = title
-    badges = list(words_in(rows, (30, 145, 1250, 323)))
+    title = only(w for w in rows.region((series.x-38, line-18, series.x+39, line+19), .90))
+    if not title or not 19 <= series.y-title.y <= 55:
+        return None
+    # Conflicting event evidence is a veto even if the second read is weak.
+    name, x = title.text, title.x
+    if any(w.text in SERIES.values() and w.text != series.text
+           for w in rows.region((x-90, line+20, x+91, line+62), 0)):
+        return None
+    badges = list(rows.region((30, 145, 1250, 323), 0))
     if event is Event.WEEKEND:
-        badge = only(bx for t, bx, _ in badges if t == event.value)
-        if (badge is None or abs(badge-series) > 36 or name == Event.TRIAL.value
+        badge = only(w for w in badges if w.text == event.value)
+        if (badge is None or badge.score < .85 or abs(badge.x-series.x) > 36
+                or name in {Event.TRIAL.value, "对决", "擂台", "经典系列赛"}
                 or not re.fullmatch("[一-鿿]{2,12}", name)):
             return None
-    elif name != event.value or any(t == Event.WEEKEND.value and abs(bx-x) < 90 for t, bx, _ in badges):
+    elif name != event.value or any(w.text == Event.WEEKEND.value and abs(w.x-x) < 90 for w in badges):
         return None
-    remaining = _countdown(words_in(rows, (x-56, 65, x+56, 131)))
-    return Entry(event, name, remaining, (x, y)) if remaining else None
+    clock = only(w for w in rows.region((x-56, 65, x+56, 131), 0) if _CLOCK.fullmatch(w.text))
+    if not clock or clock.score < .85 or not _countdown([(clock.text, *clock.point)]):
+        return None
+    return Entry(event, name, clock.text, title.point, series.point, clock.point)
 
 
 def rank_dashes(frame):
@@ -148,6 +145,7 @@ class EventLobby:
 
 def read_event_lobby(rows, frame, event: Event) -> EventLobby | None:
     """A missing rating is allowed on the first race. Missing series score is never zero."""
+    rows = Evidence.read(rows)
     if _closed(rows):
         return None
     series = only(t for t, _, _ in words_in(rows, (45, 169, 466, 211)) if "系列赛" in t)
@@ -172,7 +170,9 @@ def read_event_lobby(rows, frame, event: Event) -> EventLobby | None:
     first = bool(rank_dashes(frame))
     if first and (rank is not None or rating is not None or score not in (None, 0)):
         return None
-    if first and score is None and _single_zero(frame):
+    if (first and score is None and _single_zero(frame)
+            and all(w.text == "0" or (w.score < .82 and not any(ch.isdigit() for ch in w.text))
+                    for w in rows.region((300, 543, 525, 590), 0))):
         score = 0
     if not first and (rank is None or rating is None):
         return None
@@ -181,9 +181,16 @@ def read_event_lobby(rows, frame, event: Event) -> EventLobby | None:
         initial = any(t == "从这个联赛" for t, _, _ in words_in(rows, (110, 275, 360, 332)))
         if first != initial:
             return None
-        badge = only({t for t, _, _ in words_in(rows, (60, 274, 315, 355), .7) if t in TRIAL_TIERS})
+        badges = [w for w in rows.region((60, 274, 315, 355), 0) if w.text in TRIAL_TIERS]
+        if len({w.text for w in badges}) > 1:
+            return None
+        badge = only({w.text for w in badges if w.score >= .7})
         estimate = next((name for name, minimum in reversed(tuple(zip(TRIAL_TIERS, TRIAL_RATINGS)))
                          if rating is not None and rating >= minimum), TRIAL_TIERS[0])
+        # The introduction may not show a legible badge. A disagreement
+        # must never elevate the inferred tier or expand the candidate pool.
+        if any(w.text != estimate for w in badges):
+            return None
         league = badge or estimate
     return EventLobby(event, title, remaining, league, rating, rank, score, first)
 
@@ -201,6 +208,7 @@ def slipstream_art(frame):
 
 
 def slipstream_start(frame, words):
+    words = Evidence.read(words)
     if not slipstream_art(frame):
         return None
     title = only(t for t, _, _ in words_in(words, (123, 160, 405, 320), .9) if "不甘落后" in t)
@@ -213,15 +221,62 @@ def slipstream_start(frame, words):
     return None
 
 
-def loading_paint(frame, words, point, car_score, lap_area):
-    """A red vehicle panel misread as a close button. This can only permit passive waiting."""
-    if (not car_score or not point or not (780 <= point[0] <= 975 and 170 <= point[1] <= 315)
-            or _number(words, (1050, 221, 1180, 295), threshold=.65) != car_score):
+def loading_paint(frame, words, point, car_score, lap_area, *, evidence=None):
+    """Geometric checks on the loading grid. Successful proof is strictly passive."""
+    words = Evidence.read(words)
+    info = evidence if evidence is not None else {}
+    rating = _number(words, (1050, 221, 1180, 295), threshold=.65)
+    info.update(
+        own_score=bool(car_score and rating == car_score),
+        in_panel=bool(point and 780 <= point[0] <= 975 and 170 <= point[1] <= 315),
+        vs=bool(words.unique((593, 297, 733, 405), {"VS"}, .90)),
+        laps=bool(only(t for t, _, _ in words_in(words, lap_area, .85) if re.fullmatch(r"[1-9]圈", t))),
+    )
+    if not info["in_panel"]:
         return False
     x, y = point
     panel = frame[y-20:y+20, x-20:x+20]
     b, g, r = cv2.split(panel.astype(np.int16))
-    if (r - np.maximum(g, b) > 64).mean() < .70 or (panel.min(axis=2) > 173).any():
-        return False
-    return (any(t == "VS" for t, _, _ in words_in(words, (593, 297, 733, 405), .90))
-            and any(re.fullmatch(r"[1-9]圈", t) for t, _, _ in words_in(words, lap_area, .85)))
+    red = float((r - np.maximum(g, b) > 64).mean())
+    white = int((panel.min(axis=2) > 173).sum())
+    info.update(red_fraction=round(red, 4), white_pixels=white)
+    return info["own_score"] and info["vs"] and info["laps"] and red >= .70 and not white
+
+
+def _same_entry(left, right):
+    return bool(left and right and left.title == right.title and left.remaining == right.remaining
+                and left.event is right.event
+                and all(abs(a-b) <= 10 for l, r in zip(left.panels, right.panels) for a, b in zip(l, r)))
+
+
+def _intro_button(frame):
+    """Three flat navigation buttons, no detail controls and a bright intro start."""
+    for x in (80, 312, 547):
+        if (frame[632:669, x:x+193].min(axis=2) > 194).mean() < .72:
+            return False
+    b, g, r = cv2.split(frame[634:667, 1010:1210])
+    return ((b < 115) & (g > 180) & (r > 140)).mean() > .50
+
+
+def _tail(frame, boxes):
+    right = max(x+w for x, _, w, _ in boxes)
+    return right < 1210 and (frame[199:652, right+6:].max(axis=2) < 90).mean() > .985
+
+
+def _same_view(left, right):
+    return (cv2.absdiff(left[195:658], right[195:658]).mean(axis=2) > 42).mean() < .045
+
+
+def _back_arrow(frame):
+    corner = frame[:48, :58]
+    return ((corner.min(axis=2) > 215).mean() > .90 and all(
+        (corner[y:y+4, x:x+4].max(axis=2) < 100).mean() > .20
+        for x, y in ((32, 28), (42, 16), (42, 40))))
+
+
+def _same_body(left, right, old, new):
+    x, y, _, _ = old
+    u, v, _, _ = new
+    a = left[y+80:y+169, x+24:x+262]
+    b = right[v+80:v+169, u+24:u+262]
+    return y == v and float(cv2.absdiff(a, b).mean()) < 16

@@ -67,6 +67,8 @@ def selection(event):
                          ("4/4", 450, 395))
     if event is Event.WEEKEND:
         rows.append(word("周末对决", 141, 406))
+    else:
+        rows.insert(2, word("小白", 341, 405))
     return frame, rows
 
 
@@ -149,7 +151,8 @@ class EventRuntimeTests(IsolatedMPTest):
         f[620:680, 942:1172] = (16, 225, 186)
         row = {}
         fresh = f.copy()
-        series.guard = DailyGuard(ctx, lambda _: fresh, None, lambda _: None, None)
+        fresh_rows = rows
+        series.guard = DailyGuard(ctx, lambda _: fresh.copy(), lambda *_: fresh_rows, lambda _: None, None)
         self.assertTrue(series.ready_to_continue(row, f, rows, point))
         self.assertFalse(series.ready_to_continue(row, f, rows, point))
         self.assertIsNone(settlement_button(f, rows+[word("观看广告", 1072, 550)], point))
@@ -157,6 +160,7 @@ class EventRuntimeTests(IsolatedMPTest):
             settlement_button(f, rows+[word("购买", 701, 430, .3)], point)
         skip = [rows[0], word("错失机会", *point), word("观看广告", 1072, 550)]
         f[620:680, 942:1172] = 254
+        fresh_rows = skip
         self.assertFalse(series.ready_to_continue(row, f, skip, point))
         fresh[:] = f
         self.assertTrue(series.ready_to_continue(row, f, skip, point))
@@ -303,12 +307,12 @@ class EventRuntimeTests(IsolatedMPTest):
         middle = Sample(f, rows, 1234, 22345)
         head = Sample(f.copy(), rows+[word("周末对决", 145, 400)], 1234, 22345)
         head.frame[205:420, 305:690] = 201
-        with patch.object(series, "_read", side_effect=[middle, head]), patch.object(series, "_slide") as move:
+        with patch.object(series, "_list_sample", side_effect=[middle, head]), patch.object(series, "_slide") as move:
             row = {}
             self.assertIs(series._head(row), head)
             move.assert_called_once_with(middle, -1, rewind=True)
             self.assertEqual(row["event_rewind"], 1)
-        with patch.object(series, "_read", return_value=middle), patch.object(series, "_slide") as move:
+        with patch.object(series, "_list_sample", return_value=middle), patch.object(series, "_slide") as move:
             with self.assertRaisesRegex(Halt, "event_head_unverified"):
                 series._head({})
             self.assertEqual(move.call_count, 1)

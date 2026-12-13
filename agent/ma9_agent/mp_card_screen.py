@@ -1,0 +1,418 @@
+"""Classic multiplayer viewport geometry and per-card evidence."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import re
+import unicodedata
+from typing import Any, Iterable, Mapping, Sequence
+
+import cv2
+import numpy as np
+
+from .mp_classic_screen import (
+    MP_BLUEPRINT_CLOSE_ROI_720P, MP_OWNED_TOGGLE_ROI_720P, _parse_comma_int, selected_league,
+)
+from .vehicle_screen import detect_cards, normalize
+
+
+# ---------------------------------------------------------------------------
+# Visual car-list card scanner & league divider detector (1280x720)
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True, slots=True)
+class MPCardVisual:
+    """Visual features of one car card on the Multiplayer car selection grid."""
+
+    row: int
+    box: tuple[int, int, int, int]
+    fully_visible: bool
+    fuel_status: str  # "HAS_OIL" | "NO_OIL" | "UNKNOWN"
+    fuel_lime_px: int
+    gold_max: bool
+    is_event_free_try: bool
+    stars_lit: int
+    stars_total: int
+    rating: int | None
+    safe_target: tuple[int, int]
+    vehicle_id: str | None = None
+    vehicle_title: str | None = None
+    priority_index: int | None = None
+
+    @property
+    def is_full_star(self) -> bool:
+        """True when gold-maxed or all visible star slots (>=3) are lit."""
+        return bool(self.gold_max or (self.stars_total >= 3 and self.stars_lit >= self.stars_total))
+
+    def rank_sort_key(self) -> tuple[int, int, int, int, int]:
+        """Sort descending: HAS_OIL -> custom priority -> current rating -> rightmost."""
+        has_prio = 1 if self.priority_index is not None else 0
+        prio_score = -int(self.priority_index) if self.priority_index is not None else -10_000
+        return (
+            1 if self.fuel_status == "HAS_OIL" else 0,
+            has_prio,
+            prio_score,
+            self.rating if self.rating is not None else 0,
+            self.box[0],
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "row": self.row,
+            "box": list(self.box),
+            "fully_visible": self.fully_visible,
+            "fuel_status": self.fuel_status,
+            "fuel_lime_px": self.fuel_lime_px,
+            "gold_max": self.gold_max,
+            "is_full_star": self.is_full_star,
+            "is_event_free_try": self.is_event_free_try,
+            "stars_lit": self.stars_lit,
+            "stars_total": self.stars_total,
+            "rating": self.rating,
+            "safe_target": list(self.safe_target),
+            "vehicle_id": self.vehicle_id,
+            "vehicle_title": self.vehicle_title,
+            "priority_index": self.priority_index,
+        }
+
+
+def _norm_car_key(text: str | None, aliases: Mapping[str, str] | None = None) -> str:
+    if not text:
+        return ""
+    s = unicodedata.normalize("NFKD", str(text))
+    s = "".join(ch for ch in s if not unicodedata.combining(ch))
+    s = re.sub(r"[™®©]", "", s).upper()
+    s = re.sub(r"[^A-Z0-9]+", " ", s).strip()
+    if aliases:
+        for src, dst in aliases.items():
+            src_u = re.sub(r"[^A-Z0-9]+", " ", str(src).upper()).strip()
+            dst_u = re.sub(r"[^A-Z0-9]+", " ", str(dst).upper()).strip()
+            if src_u and src_u in s:
+                s = s.replace(src_u, dst_u)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+
+
+def match_priority_car_index(
+    card_title: str | None,
+    league_priorities: Sequence[str],
+    *,
+    aliases: Mapping[str, str] | None = None,
+) -> int | None:
+    """Return 0-based priority index if ``card_title`` matches an entry in ``league_priorities``."""
+    norm_title = _norm_car_key(card_title, aliases)
+    if not norm_title or not league_priorities:
+        return None
+    title_compact = norm_title.replace(" ", "")
+    title_is_lego = "LEGO" in norm_title or "TECHNIC" in norm_title
+
+    for idx, entry in enumerate(league_priorities):
+        norm_entry = _norm_car_key(entry, aliases)
+        if not norm_entry:
+            continue
+        entry_is_lego = "LEGO" in norm_entry or "TECHNIC" in norm_entry
+        if entry_is_lego != title_is_lego:
+            continue
+        match_entry = (
+            re.sub(r"\b(?:LEGO|TECHNIC)\b", " ", norm_entry).strip()
+            if entry_is_lego
+            else norm_entry
+        )
+        match_entry = re.sub(r"\s+", " ", match_entry).strip()
+        entry_compact = match_entry.replace(" ", "")
+        # Require exact token-boundary match for very short codes (<=3 chars like S7, D8, 9X8, B95, FP1, 21C)
+        if len(entry_compact) <= 3:
+            tokens = set(norm_title.split())
+            if match_entry in tokens or re.search(rf"\b{re.escape(match_entry)}\b", norm_title):
+                return idx
+        elif entry_compact and entry_compact in title_compact:
+            return idx
+    return None
+
+
+def _parse_card_title_from_ocr(
+    ocr_words: Iterable[Mapping[str, Any]],
+    card_box: tuple[int, int, int, int],
+) -> str | None:
+    x, y, w, h = card_box
+    # Nameplate sits on the right-side blueprint/class sub-card: x in [x+265..x+455], y in [y+95..y+190]
+    tx0, ty0, tx1, ty1 = x + 255, y + 95, min(1280, x + w), y + 190
+    hits: list[tuple[float, str]] = []
+    for item in ocr_words:
+        box = item.get("box")
+        if not isinstance(box, (list, tuple)) or len(box) != 4:
+            continue
+        cx = float(box[0]) + float(box[2]) / 2.0
+        cy = float(box[1]) + float(box[3]) / 2.0
+        if not (tx0 <= cx <= tx1 and ty0 <= cy <= ty1):
+            continue
+        txt = unicodedata.normalize("NFKC", str(item.get("text", ""))).strip()
+        if not txt or txt in ("D", "C", "B", "A", "S", "R", "最高", "图纸"):
+            continue
+        if re.fullmatch(r"\d+\s*/\s*\d+", txt):
+            continue
+        hits.append((cy, txt))
+    if not hits:
+        return None
+    hits.sort(key=lambda pair: pair[0])
+    return " ".join(txt for _, txt in hits)
+
+
+def find_league_dividers(frame: np.ndarray, *, bgr: bool = True) -> list[int]:
+    """Detect x-positions of vertical dotted league dividers between rank sections."""
+    f = normalize(frame)
+    if not bgr:
+        f = f[:, :, ::-1]
+    band = f[200:640]  # 440px tall across both card rows
+    b = band[:, :, 0]
+    g = band[:, :, 1]
+    r = band[:, :, 2]
+    dark = (r < 45) & (g < 65) & (b < 95)
+    white = (r > 220) & (g > 220) & (b > 220)
+
+    candidates: list[int] = []
+    for x in range(40, 1240, 4):
+        dark_frac = float(np.mean(dark[:, x]))
+        white_cnt = int(np.sum(white[:, x]))
+        if dark_frac >= 0.55 and white_cnt >= 10:
+            # Verify narrow dark channel around x (not inside a blue car card)
+            left_x = max(0, x - 20)
+            right_x = min(1279, x + 20)
+            if float(np.mean(dark[:, left_x:right_x])) >= 0.45:
+                candidates.append(x)
+
+    # Cluster adjacent hits within 30px into divider centers
+    dividers: list[int] = []
+    for x in candidates:
+        if not dividers or (x - dividers[-1]) > 36:
+            dividers.append(x)
+        else:
+            dividers[-1] = (dividers[-1] + x) // 2
+    return dividers
+
+
+def _detect_visible_card_boxes(frame_bgr: np.ndarray) -> list[tuple[int, int, int, int, bool]]:
+    """Detect both complete cards and right-edge clickable cards (>=340px visible)."""
+    full_boxes = detect_cards(frame_bgr)
+    results: list[tuple[int, int, int, int, bool]] = [(x, y, w, h, True) for x, y, w, h in full_boxes]
+
+    # Also detect a right-edge partially clipped card whose car body + fuel + rating are visible
+    arr = frame_bgr.astype(np.int16)
+    for top in (195, 432):
+        difference = np.linalg.norm(arr[top] - arr[top - 7], axis=1)
+        mask = (difference > 70).astype(np.uint8)
+        mask = cv2.morphologyEx(mask[None, :], cv2.MORPH_CLOSE, np.ones((1, 5), np.uint8))[0]
+        boundaries = np.diff(np.r_[0, mask, 0].astype(np.int8))
+        for left, right in zip(np.flatnonzero(boundaries == 1), np.flatnonzero(boundaries == -1)):
+            left_i, right_i = int(left), int(right)
+            width = right_i - left_i
+            if right_i < 1276 or not (340 <= width < 446) or left_i < 2:
+                continue
+            inside = arr[top + 225, left_i + 50 : min(1275, right_i - 20)]
+            outside = arr[top + 232, left_i + 50 : min(1275, right_i - 20)]
+            if inside.size == 0 or float(np.median(np.linalg.norm(inside - outside, axis=1))) < 45:
+                continue
+            if not any(ry == top and abs(rx - left_i) < 40 for rx, ry, _, _, _ in results):
+                results.append((left_i, top, width, 227, False))
+    results.sort(key=lambda item: (item[1], item[0]))
+    return results
+
+
+def _count_card_stars(frame_bgr: np.ndarray, left: int, top: int) -> tuple[int, int]:
+    lit = slots = 0
+    for idx in range(6):
+        sx, sy = left + 18 + 20 * idx, top + 18
+        if not (4 <= sx < 1276 and 4 <= sy < 716):
+            break
+        patch = frame_bgr[sy - 4 : sy + 5, sx - 4 : sx + 5]
+        r = patch[:, :, 2].astype(np.int16)
+        g = patch[:, :, 1].astype(np.int16)
+        b = patch[:, :, 0].astype(np.int16)
+        gold_px = int(np.sum((r >= 200) & (g >= 160) & (b <= 120)))
+        gray_px = int(np.sum((r >= 100) & (r <= 175) & (np.abs(r - g) < 20) & (np.abs(g - b) < 25)))
+        if gold_px >= 6:
+            lit += 1
+            slots += 1
+        elif gray_px >= 6:
+            slots += 1
+    return lit, slots
+
+
+def _parse_card_rating_from_ocr(
+    ocr_words: Iterable[Mapping[str, Any]],
+    card_box: tuple[int, int, int, int],
+) -> int | None:
+    x, y, w, h = card_box
+    # Rating box sits at top-left of card: (x+10..x+195, y+30..y+80)
+    rx0, ry0, rx1, ry1 = x + 10, y + 30, min(1280, x + 200), y + 85
+    for item in ocr_words:
+        box = item.get("box")
+        if not isinstance(box, (list, tuple)) or len(box) != 4:
+            continue
+        cx = float(box[0]) + float(box[2]) / 2.0
+        cy = float(box[1]) + float(box[3]) / 2.0
+        if not (rx0 <= cx <= rx1 and ry0 <= cy <= ry1):
+            continue
+        txt = unicodedata.normalize("NFKC", str(item.get("text", "")))
+        # Current rating appears before '/' if present (e.g. "3,561/3,601" -> 3561)
+        head = txt.split("/")[0].split("／")[0]
+        val = _parse_comma_int(head, lo=500, hi=6000)
+        if val is not None:
+            return val
+    return None
+
+
+def scan_mp_viewport(
+    frame: np.ndarray,
+    *,
+    ocr_words: Iterable[Mapping[str, Any]] = (),
+    league_priorities: Sequence[str] = (),
+    name_aliases: Mapping[str, str] | None = None,
+    bgr: bool = True,
+) -> dict[str, Any]:
+    """Scan the current Multiplayer car-selection viewport for league, dividers, and cards."""
+    f = normalize(frame)
+    if not bgr:
+        f = f[:, :, ::-1]
+
+    league = selected_league(f)
+    dividers = find_league_dividers(f, bgr=True)
+    raw_boxes = _detect_visible_card_boxes(f)
+    ocr_list = list(ocr_words or ())
+
+    cards: list[MPCardVisual] = []
+    for x, y, w, h, full in raw_boxes:
+        row = 0 if y < 300 else 1
+        pill = f[y + 185 : y + 215, x + 10 : min(1280, x + 85)]
+        b, g, r = pill[:, :, 0], pill[:, :, 1], pill[:, :, 2]
+        lime_px = int(np.sum((g >= 180) & (r >= 110) & (b <= 90)))
+        if lime_px >= 350:
+            fuel_status = "HAS_OIL"
+        elif lime_px <= 120:
+            fuel_status = "NO_OIL"
+        else:
+            fuel_status = "UNKNOWN"
+
+        top_strip = f[y + 8 : y + 16, x + 150 : min(1280, x + 250)]
+        gold_max = bool(
+            top_strip.size > 0
+            and top_strip[:, :, 2].mean() >= 190
+            and top_strip[:, :, 1].mean() >= 135
+            and top_strip[:, :, 0].mean() <= 80
+        )
+
+        edge = f[y + 2 : y + 6, x + 50 : min(1280, x + 200)]
+        is_event_free_try = bool(
+            edge.size > 0
+            and edge[:, :, 2].mean() >= 180
+            and edge[:, :, 1].mean() <= 60
+            and 40 <= edge[:, :, 0].mean() <= 120
+        )
+
+        stars_lit, stars_total = _count_card_stars(f, x, y)
+        rating = _parse_card_rating_from_ocr(ocr_list, (x, y, w, h)) if ocr_list else None
+        title = _parse_card_title_from_ocr(ocr_list, (x, y, w, h)) if ocr_list else None
+        prio_idx = (
+            match_priority_car_index(title, league_priorities, aliases=name_aliases)
+            if (title and league_priorities)
+            else None
+        )
+        tap_x = min(1240, x + min(130, max(45, w // 3)))
+        tap_y = y + 125
+
+        cards.append(
+            MPCardVisual(
+                row=row,
+                box=(x, y, w, h),
+                fully_visible=full,
+                fuel_status=fuel_status,
+                fuel_lime_px=lime_px,
+                gold_max=gold_max,
+                is_event_free_try=is_event_free_try,
+                stars_lit=stars_lit,
+                stars_total=stars_total,
+                rating=rating,
+                safe_target=(tap_x, tap_y),
+                vehicle_title=title,
+                priority_index=prio_idx,
+            )
+        )
+
+    return {
+        "selected_league": league.label if league is not None else None,
+        "selected_league_enum": league,
+        "dividers": dividers,
+        "cards": cards,
+    }
+
+
+def filter_cards_left_of_divider(
+    cards: Sequence[MPCardVisual],
+    dividers: Sequence[int],
+    *,
+    min_divider_x: int = 360,
+    margin_x: int = 20,
+) -> list[MPCardVisual]:
+    """Keep only cards strictly left of the first right-side league divider."""
+    right_div = next((d for d in sorted(dividers) if d >= min_divider_x), None)
+    if right_div is None:
+        return list(cards)
+    return [c for c in cards if (c.box[0] + c.box[2] // 2) <= (right_div - margin_x)]
+
+
+def is_owned_filter_enabled_visual(frame: np.ndarray, *, bgr: bool = True) -> bool:
+    """Check whether the top-right 'owned only' car toggle is active (dark bg vs white bg)."""
+    f = normalize(frame)
+    if not bgr:
+        f = f[:, :, ::-1]
+    x, y, w, h = MP_OWNED_TOGGLE_ROI_720P
+    patch = f[y : y + h, x : x + w]
+    # When OFF: broad bright white tile (mean luminance > 170).
+    # When ON: dark navy interior with white car outline (mean luminance < 130).
+    white_frac = float(np.mean(np.all(patch >= 220, axis=2)))
+    return white_frac < 0.45
+
+
+
+
+def is_blueprint_modal_open(frame: np.ndarray, *, bgr: bool = True) -> bool:
+    """Detect the accidental '从哪里能获得图纸?' modal via its top-right pink close triangle."""
+    f = normalize(frame)
+    if not bgr:
+        f = f[:, :, ::-1]
+    if selected_league(f) is not None:
+        return False
+    x, y, w, h = MP_BLUEPRINT_CLOSE_ROI_720P
+    patch = f[y : y + h, x : x + w]
+    r = patch[:, :, 2].astype(np.int16)
+    g = patch[:, :, 1].astype(np.int16)
+    b = patch[:, :, 0].astype(np.int16)
+    pink_frac = float(np.mean((r >= 195) & (g <= 70) & (b >= 45) & (b <= 135)))
+    white_frac = float(np.mean((r >= 225) & (g >= 225) & (b >= 225)))
+    return pink_frac >= 0.35 and white_frac >= 0.02
+
+
+
+
+def _same_ordered_card(before, after, card):
+    """On a repeated OCR match, independently verify the complete card and tap area."""
+    if before is None or not card.fully_visible or before.shape != (720, 1280, 3) or after.shape != before.shape:
+        return False
+    x, y, w, h = card.box
+    tx, ty = card.safe_target
+    if (w < 430 or h < 220 or x < 0 or y < 0 or x+w > 1280 or y+h > 720
+            or not (x+40 <= tx < x+w-40 and y+35 <= ty < y+h-35)):
+        return False
+    if (x, y, w, h, True) not in _detect_visible_card_boxes(after):
+        return False
+    # Animated highlights on neighboring cards can flip the six page pixels.
+    # Require aligned content at identity, rank, fuel and touch regions.
+    for left, top, width, height, minimum in (
+            (x, y, w, h, .99), (x+280, y+34, 150, 150, .985),
+            (x+5, y+25, 120, 55, .995), (x+5, y+184, 90, 35, .995),
+            (tx-40, ty-35, 80, 70, .995)):
+        a = before[top:top+height, left:left+width]
+        b = after[top:top+height, left:left+width]
+        if a.std(axis=(0, 1)).max() < 8 or not cv2.matchTemplate(a, b, cv2.TM_CCOEFF_NORMED)[0, 0] >= minimum:
+            return False
+    return True

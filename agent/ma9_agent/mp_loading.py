@@ -3,26 +3,24 @@
 No action or race-entry authority. Missing or contradictory evidence means stop.
 """
 import re
-import unicodedata
 
-from .common_popups import CommonPopupKind
+from .popup_model import CommonPopupKind
 from .currency_guard import PURCHASE_MODAL_ROIS_720P
-from .mp_event_screen import loading_paint, words_in
+from .mp_event_screen import loading_paint
+from .screen_evidence import Evidence, words_in
+from .screen_risk import CRITICAL, SPEND
 from .track_recognizer import detect_mp_match_phase, locate_mp_banner
 
 
 _OVERLAY = re.compile(
-    r"购买|消耗|点券|充值|支付|蓝币|花费|补油|礼包|加油|确认|取消|确定|补充|使用|"
-    r"广告|金币|价格|错误|断线|断开|登录|重试|连接失败|连接中断|暂停|"
-    r"[￥¥€£$]|BUY|PAY|PURCHASE|SPEND|REFILL|VOUCHER|CONFIRM|CANCEL|TOKEN|"
-    r"WATCHAD|ERROR|DISCONNECT|LOGIN|RETRY|PAUSE"
+    r"确认|取消|确定|补充|使用|金币|价格|错误|断开|登录|重试|暂停|"
+    r"PAY|CONFIRM|CANCEL|ERROR|LOGIN|RETRY|PAUSE"
 )
 
 
 def _overlay(words):
-    # Confidence filters apply to positive evidence only.
-    text = "".join(str(w.get("text", "")) for w in words)
-    if _OVERLAY.search("".join(unicodedata.normalize("NFKC", text).upper().split())):
+    words = Evidence.read(words)
+    if any(pattern.search(words.all_text) for pattern in (SPEND, CRITICAL, _OVERLAY)):
         return True
     x, y, w, h = PURCHASE_MODAL_ROIS_720P["right_btn"]
     # Additional check for faint price digits on the button's text baseline.
@@ -34,16 +32,14 @@ def _overlay(words):
 def _grid_columns(words):
     """Count distinct opponent slots, never duplicate a column across rows."""
     columns = set()
-    for word in words:
-        for text, cx, cy in words_in([word], (55, 475, 1225, 642), .80):
-            _, _, w, h = word["box"]
-            if not (re.fullmatch(r"[1-5],\d{3}", text) and 40 <= w <= 100 and 14 <= h <= 36):
-                continue
-            if min(abs(cy-y) for y in (500, 618)) > 20:
-                continue
-            col = round((cx-105)/305)
-            if 0 <= col < 4 and abs(cx-(105+305*col)) <= 32:
-                columns.add(col)
+    for word in Evidence.read(words).region((55, 475, 1225, 642), .80):
+        if not (re.fullmatch(r"[1-5],\d{3}", word.text) and 40 <= word.width <= 100 and 14 <= word.height <= 36):
+            continue
+        if min(abs(word.y-y) for y in (500, 618)) > 20:
+            continue
+        col = round((word.x-105)/305)
+        if 0 <= col < 4 and abs(word.x-(105+305*col)) <= 32:
+            columns.add(col)
     return len(columns)
 
 
@@ -68,6 +64,7 @@ def loading_grid_colour_only(frame, words, det, *, event_car_score=None, diagnos
     """True permits passive observation of this frame only."""
     if det.kind != CommonPopupKind.FORBIDDEN_PURCHASE or not det.currency_verdict:
         return False
+    words = Evidence.read(words)
     proof = det.currency_verdict.evidence
     info = diagnostics if diagnostics is not None else {}
     info.update(target=det.target, blue_pixels=proof.get("right_blue_token_px"), veto="currency")
@@ -87,7 +84,7 @@ def loading_grid_colour_only(frame, words, det, *, event_car_score=None, diagnos
         if read_score is not None:
             event_car_score = read_score(frame)
         info["score_verified"] = bool(event_car_score)
-        if not loading_paint(frame, words, det.target, event_car_score, (x, y, x+w, y+h)):
+        if not loading_paint(frame, words, det.target, event_car_score, (x, y, x+w, y+h), evidence=info):
             return False
     elif det.target is not None or det.reason != "forbidden_purchase_no_safe_dismiss":
         return False

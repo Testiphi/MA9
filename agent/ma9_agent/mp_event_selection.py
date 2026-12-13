@@ -7,12 +7,17 @@ import json
 import re
 import unicodedata
 
+import cv2
 import numpy as np
 
+from .currency_guard import is_forbidden_purchase_visual
 from .gauntlet_guard import Halt
+from .popup_vision import is_modal_top_bar_dimmed, find_modal_pink_close_x
+from .screen_risk import risk_words
 from .mp_event_pool import Access, Car, Event
-from .mp_event_screen import TRIAL_TIERS, only, words_in
-from .vehicle_screen import normalize_vehicle_key, read_page
+from .mp_event_screen import TRIAL_TIERS
+from .screen_evidence import Evidence, only, words_in
+from .vehicle_screen import detect_cards, read_page
 
 
 def catalog_for_events(root):
@@ -21,6 +26,58 @@ def catalog_for_events(root):
     cars = json.loads((root / "data/generated/vehicle_catalog.json").read_bytes())["vehicles"]
     return {r["id"]: {**r, "maximum": limits[(r["title"], r["class"])]}
             for r in cars if (r["title"], r["class"]) in limits}
+
+
+@dataclass(frozen=True)
+class ListObservation:
+    """Proof of the non-interactive regions of an unobscured vehicle list."""
+
+    cards: tuple
+    emblem: tuple
+    confidence: float
+
+    @classmethod
+    def unresolved(cls, sample, event):
+        """Return a passive-only observation for ambiguous punctuation on artwork.
+
+        A risk phrase, amount, control, modal, partial card or missing balance
+        can never qualify. Never remove the token or act on this observation.
+        """
+        cues = risk_words(sample.words)
+        if len(cues) != 1 or cues[0] not in ("¥", "$", "€", "£"):
+            return None
+        rows, frame = Evidence.read(sample.words), sample.frame
+        if (not sample.blue or sample.coins is None or is_forbidden_purchase_visual(frame)
+                or find_modal_pink_close_x(frame) or is_modal_top_bar_dimmed(frame)
+                or re.search("取消|确认|确定|价格|出售|解锁车辆|CANCEL|CONFIRM|PRICE", rows.all_text)):
+            return None
+        if not rows.unique((65, 103, 440, 149), {"选择参与此赛事的车辆。"}, .90):
+            return None
+        list_identity(sample, event, first=False)
+        glyph = only(w for w in rows.words if w.text == cues[0])
+        if not glyph or glyph.score >= .5 or max(glyph.width, glyph.height) > 26:
+            return None
+        cards = tuple(detect_cards(frame))
+        if len(cards) < 2:
+            return None
+        box = only(box for box in cards if glyph.inside((box[0]+314, box[1]+12, box[0]+356, box[1]+56)))
+        if not box:
+            return None
+        x, y, _, _ = box
+        if any(w != glyph for w in rows.region((x+246, y, x+395, y+92), 0)):
+            return None
+        if not any(w.text.isascii() and any(c.isalpha() for c in w.text)
+                   for w in rows.region((x+299, y+116, x+443, y+172), .90)):
+            return None
+        return cls(cards, (x+309, y+10, 52, 52), round(glyph.score, 3))
+
+    def same_artwork(self, frame, other):
+        if not self.emblem or self.cards != tuple(detect_cards(other)):
+            return False
+        x, y, w, h = self.emblem
+        delta = cv2.absdiff(frame, other)
+        return (delta[y:y+h, x:x+w].mean() < 8
+                and (delta[75:662].mean(axis=2) > 35).mean() < .02)
 
 
 def current_score(text):
@@ -43,16 +100,25 @@ def _fuel(text):
     return None
 
 
-def _fuel_evidence(rows, area, threshold, crop, read_number):
-    """A second pass may fill a gap, never erase an empty tank or a conflicting read."""
-    evidence = {_fuel(t) for t, _, _ in words_in(rows, area, 0) if _fuel(t)}
-    if len(evidence) > 1:
+def _numeric_field(rows, area, threshold, crop, read_number, parse):
+    """A narrow read may fill an absence, never erase a contradictory observation."""
+    rows = Evidence.read(rows)
+    values = {parse(w.text) for w in rows.region(area, 0)} - {None}
+    if len(values) > 1:
         return None, True
-    observed = only(evidence)
-    if observed and (not observed[0] or any(_fuel(t) for t, _, _ in words_in(rows, area, threshold))):
+    observed = only(values)
+    if observed is not None and any(parse(w.text) == observed for w in rows.region(area, threshold)):
         return observed, False
-    local = _fuel(read_number(crop) or "")
-    return local, bool(observed and local and observed != local)
+    local = parse(read_number(crop) or "")
+    return local, observed is not None and local is not None and observed != local
+
+
+def _fuel_evidence(rows, area, threshold, crop, read_number):
+    # An empty reading is always a veto, even if a second pass would find more.
+    seen = {_fuel(t) for t, _, _ in words_in(rows, area, 0)} - {None}
+    if len(seen) == 1 and not only(seen)[0]:
+        return only(seen), False
+    return _numeric_field(rows, area, threshold, crop, read_number, _fuel)
 
 
 def _lime(frame):
@@ -113,13 +179,35 @@ def card_warning(frame, x, y):
     return ((b < 44) & (g > 174) & (r > 160)).mean() > .55
 
 
-def survey_page(sample, lobby, catalog, read_number, check):
+def _column_tier(rows, x, reread):
+    """Bind the shield directly to its column. A gap or conflict cannot grant access."""
+    if x < 117:
+        return None
+    area = (x-117, 384, x-21, 428)
+
+    def levels(evidence):
+        return {w.text for w in evidence.region(area, 0) if w.text in TRIAL_TIERS}
+
+    seen = levels(rows)
+    if len(seen) > 1:
+        return None
+    badge = only(w.text for w in rows.region(area, .85) if w.text in TRIAL_TIERS)
+    if badge or not reread:
+        return badge
+    local = Evidence.read(reread((x-117, 391, 96, 30)))
+    if len(seen | levels(local)) != 1:
+        return None
+    return only(w.text for w in local.region(area, .90) if w.text in TRIAL_TIERS)
+
+
+def survey_page(sample, lobby, catalog, read_number, check, *, reread=None):
     """Only inspect complete, identified, fuelled cards. A listing is not launch authority."""
     f, rows = sample.frame, sample.words
     records = read_page(f, rows, list(catalog.values()))
+    rows = Evidence.read(rows)
     if not records:
         raise Halt("no_complete_cards")
-    badges = [(bx, t) for t, bx, _ in words_in(rows, (0, 369, 1280, 437), .72) if t in TRIAL_TIERS]
+    tiers = {}
     result = []
     for rec in records:
         check()
@@ -136,9 +224,14 @@ def survey_page(sample, lobby, catalog, read_number, check):
             item["reason"] = "locked_or_upgrade"
         elif _lime(f[y+190:y+212, x+12:x+71]) < .43:
             item["reason"] = "no_fuel_indicator"
-        elif lobby.event is Event.TRIAL and lobby.league in TRIAL_TIERS and any(
-                bx < x and TRIAL_TIERS.index(t) > TRIAL_TIERS.index(lobby.league) for bx, t in badges):
-            item["reason"] = "higher_league"
+        elif lobby.event is Event.TRIAL:
+            if x not in tiers:
+                tiers[x] = _column_tier(rows, x, reread)
+            required = item["required_league"] = tiers[x]
+            if not required or lobby.league not in TRIAL_TIERS:
+                item["reason"] = "league_unverified"
+            elif TRIAL_TIERS.index(required) > TRIAL_TIERS.index(lobby.league):
+                item["reason"] = "higher_league"
         if item["reason"]:
             result.append((item, None))
             continue
@@ -149,10 +242,9 @@ def survey_page(sample, lobby, catalog, read_number, check):
             item.update(reason="conflicting_fuel" if conflict else "fuel_unverified", fuel=fuel)
             result.append((item, None))
             continue
-        values = {current_score(t) for t, _, _ in words_in(rows, (x+10, y+28, x+201, y+86), .8)
-                  if current_score(t)}
-        score = only(values) if values else current_score(read_number((x+24, y+34, 69, 31)))
-        if len(values) > 1:
+        score, conflict = _numeric_field(rows, (x+10, y+28, x+201, y+86), .8,
+                                         (x+24, y+34, 69, 31), read_number, current_score)
+        if conflict:
             item["reason"] = "conflicting_score"
         elif score is None or score > car["maximum"]:
             item["reason"] = "score_unverified"
@@ -164,12 +256,18 @@ def survey_page(sample, lobby, catalog, read_number, check):
     return result
 
 
-def detail_car(sample, listing, read_number):
+def detail_car(sample, listing, read_number, *, catalog=None, reread=None, evidence=None):
     """Require the detail's exact identity, affirmative PLAY, TouchDrive and live fuel."""
-    from .mp_runtime import detail_identity, read_mp_detail_status
+    from .mp_detail_match import event_title_proof
+    from .mp_classic_screen import read_mp_detail_status
+    evidence = evidence if evidence is not None else {}
     rows, f = sample.words, sample.frame
     detail = read_mp_detail_status(f, rows, require_verified_fuel=True)
+    rows = Evidence.read(rows)
     button = list(words_in(rows, (956, 589, 1260, 703), 0))
+    evidence.update(lit=detail.play_button_lit, td=detail.touchdrive_on, stage="controls")
+    if detail.blocked_reason == "conflicting_fuel":
+        raise Halt("event_fuel_conflict")
     if (detail.blocked_reason or any(_blocked_label(t) for t, _, _ in button)
             or any(t in TRIAL_TIERS for t, _, _ in button)):
         raise Halt("event_car_unavailable")
@@ -177,23 +275,26 @@ def detail_car(sample, listing, read_number):
             or [t for t, _, _ in button if t != "开始"]
             or [t for t, _, _ in words_in(rows, (1000, 611, 1210, 691), .9)] != ["开始"]):
         return None
-    names, _ = detail_identity(rows)
-    if normalize_vehicle_key(" ".join(t for _, _, t in sorted(names))) != normalize_vehicle_key(listing.title):
+    evidence["stage"] = "identity"
+    proof = event_title_proof(sample.words, listing, catalog, reread)
+    if not proof:
         return None
+    evidence.update(title=proof, stage="touchdrive")
     if not any(t.upper() == "TOUCHDRIVE" for t, _, _ in words_in(rows, (780, 590, 970, 649), .78)):
         return None
     grades = {t for t, _, _ in words_in(rows, (1036, 101, 1091, 164), .65) if t in tuple("DCBASR")}
     if grades and grades != {listing.grade}:
         raise Halt("event_grade_changed")
-    scores = {current_score(t) for t, _, _ in words_in(rows, (812, 125, 1037, 163), .75)
-              if current_score(t)}
-    if len(scores) > 1:
+    evidence["stage"] = "score"
+    score, conflict = _numeric_field(rows, (812, 125, 1037, 163), .75,
+                                     (843, 125, 192, 33), read_number, current_score)
+    if conflict:
         raise Halt("event_score_conflict")
-    score = only(scores) or current_score(read_number((843, 125, 192, 33)))
     if not score:
         return None
     if score != listing.score or not 0 < score <= listing.maximum:
         raise Halt("event_score_changed")
+    evidence["stage"] = "fuel"
     fuel, conflict = _fuel_evidence(rows, (475, 638, 692, 693), .65,
                                     (515, 642, 65, 38), read_number)
     if conflict:
@@ -202,6 +303,7 @@ def detail_car(sample, listing, read_number):
         return None
     if not fuel[0] or fuel != (listing.fuel, listing.capacity):
         raise Halt("event_fuel_changed")
+    evidence["stage"] = "eligibility"
     tags = [t for t, _, _ in words_in(rows, (65, 502, 403, 553), .82)]
     if tags == ["免费试驾"]:
         access = Access.FREE
@@ -213,5 +315,18 @@ def detail_car(sample, listing, read_number):
         access = Access.OWNED
     else:
         return None
+    evidence["stage"] = "ready"
     return Car(listing.vehicle_id, listing.title, "", listing.grade, score, listing.maximum,
                access, fuel[0], True, True)
+
+
+def _card_still_safe(frame, fresh, card):
+    """Protect the small status ribbon and fuel tile that a whole-page diff may miss."""
+    x, y, _, _ = card.box
+    if card_warning(fresh, x, y) or card.box not in detect_cards(fresh):
+        return False
+    for left, top, w, h in ((6, 2, 199, 69), (10, 185, 76, 31), (86, 94, 116, 62)):
+        roi = slice(y+top, y+top+h), slice(x+left, x+left+w)
+        if (cv2.absdiff(frame[roi], fresh[roi]).mean(axis=2) > 40).mean() > .05:
+            return False
+    return True

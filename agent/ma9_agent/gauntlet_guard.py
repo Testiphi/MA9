@@ -5,7 +5,6 @@ from dataclasses import dataclass
 from collections.abc import Callable
 import json
 from pathlib import Path
-import re
 import unicodedata
 from uuid import uuid4
 
@@ -16,21 +15,11 @@ from .common_popups import PopupCategory, classify_common_popup
 from .currency_guard import is_forbidden_purchase_visual
 from .mp_control import cancellable_sleep, click, stopping
 from .mp_stats import parse_top_bar_currencies
+from .screen_risk import CRITICAL as _CRITICAL, SPEND as _SPEND
 
 
 FULL = (0, 0, 1280, 720)
 _NEW_FRAME = object()
-# Even a weak OCR read may veto an action. Only high-quality reads can permit one.
-_SPEND = re.compile(
-    r"购买|买票|补票|充值|支付|消耗|花费|付款|蓝币|点券|代币|补油|补充油量|加油|"
-    r"广告|礼包|门票|票数不足|[¥￥$€£]|BUY|PURCHASE|PAYNOW|SPEND|VOUCHER|TOKENS?|"
-    r"REFILL|WATCHAD|TICKETS?|CNY|USD|RMB|\d(?:元|円)"
-)
-_CRITICAL = re.compile(
-    r"异地登录|其他设备|另一台设备|重新登录|网络异常|网络中断|连接中断|断开连接|"
-    r"连接超时|连接失败|连接错误|重新连接|网络错误|服务器错误|断线|掉线|重连|"
-    r"DISCONNECT|LOGGEDINELSEWHERE|CONNECTIONLOST|CONNECTIONERROR|RECONNECT"
-)
 
 
 def compact(text):

@@ -1,0 +1,440 @@
+"""Popup geometry and visual evidence. No controller input or frame acquisition."""
+from __future__ import annotations
+
+import re
+import unicodedata
+from typing import Any, Callable, Iterable, Mapping
+
+import cv2
+import numpy as np
+
+from .currency_guard import REFILL_MODAL_ROIS_720P, is_forbidden_purchase_visual
+from .track_recognizer import mp_navigation_blocked
+from .screen_evidence import center as _box_center
+
+
+def _normalize_frame_720p_rgb(frame: np.ndarray, *, bgr: bool = True) -> np.ndarray:
+    arr = np.asarray(frame)
+    if arr.ndim != 3 or arr.shape[2] < 3:
+        raise ValueError(f"expected HxWx3 image frame, got shape={arr.shape}")
+    h, w = arr.shape[:2]
+    if (w, h) != (1280, 720):
+        arr = cv2.resize(arr[:, :, :3], (1280, 720), interpolation=cv2.INTER_LINEAR)
+    else:
+        arr = arr[:, :, :3]
+    return arr[:, :, ::-1] if bgr else arr
+
+
+def _norm_text(text: str | None) -> str:
+    if not text:
+        return ""
+    return re.sub(r"\s+", " ", unicodedata.normalize("NFKC", str(text))).strip().upper()
+
+
+
+
+def _in_roi(word: Mapping[str, Any], roi: tuple[int, int, int, int]) -> bool:
+    center = _box_center(word.get("box"))
+    if center is None:
+        return False
+    cx, cy = center
+    x, y, w, h = roi
+    return x <= cx <= x + w and y <= cy <= y + h
+
+
+def _join_roi_text(words: list[dict[str, Any]], roi: tuple[int, int, int, int]) -> str:
+    return " ".join(str(w.get("text", "")).strip() for w in words if _in_roi(w, roi)).strip()
+
+
+def _find_word_center(
+    words: list[dict[str, Any]],
+    keywords: Iterable[str],
+    *,
+    roi: tuple[int, int, int, int] | None = None,
+) -> tuple[int, int] | None:
+    kw_list = [k.upper() for k in keywords]
+    for w in words:
+        if roi is not None and not _in_roi(w, roi):
+            continue
+        u = _norm_text(w.get("text"))
+        if any(k in u for k in kw_list):
+            center = _box_center(w.get("box"))
+            if center is not None:
+                return int(round(center[0])), int(round(center[1]))
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Pure-NumPy visual detectors on canonical 1280x720 frames
+# ---------------------------------------------------------------------------
+
+def is_modal_top_bar_dimmed(frame: np.ndarray, *, bgr: bool = True) -> bool:
+    """Return True when the top navigation bar is dimmed by a foreground modal overlay."""
+    rgb = _normalize_frame_720p_rgb(frame, bgr=bgr)
+    top_pts = ((38, 29), (144, 29), (624, 29), (1249, 29))
+    dim_cnt = sum(1 for x, y in top_pts if int(rgb[y, x].max()) <= 105)
+    return dim_cnt >= 3
+
+
+def find_modal_pink_close_x(frame: np.ndarray, *, bgr: bool = True) -> tuple[int, int] | None:
+    """Locate a pink/red modal close-X button in the upper-right on a dimmed backdrop."""
+    if not is_modal_top_bar_dimmed(frame, bgr=bgr):
+        return None
+    rgb = _normalize_frame_720p_rgb(frame, bgr=bgr)
+
+    # Scan upper-right modal close-X zone (806..1260, 73..334)
+    x0, x1 = 806, 1260
+    y0, y1 = 73, 334
+    patch = rgb[y0:y1, x0:x1].astype(np.int16)
+    r, g, b = patch[:, :, 0], patch[:, :, 1], patch[:, :, 2]
+    pink = (r >= 185) & (g <= 75) & (b >= 35) & (b <= 155) & ((r - g) >= 115)
+    if int(pink.sum()) < 24:
+        return None
+
+    # Find connected component matching a compact close-X button (~20..85px square)
+    num_labels, _labels, stats, centroids = cv2.connectedComponentsWithStats(
+        pink.astype(np.uint8), connectivity=8
+    )
+    best: tuple[int, int, int] | None = None
+    for idx in range(1, num_labels):
+        area = int(stats[idx, cv2.CC_STAT_AREA])
+        bw = int(stats[idx, cv2.CC_STAT_WIDTH])
+        bh = int(stats[idx, cv2.CC_STAT_HEIGHT])
+        if area < 24 or bw < 14 or bh < 14 or bw > 160 or bh > 110:
+            continue
+        aspect = max(bw, bh) / max(1, min(bw, bh))
+        if aspect > 2.8:
+            continue
+        cx = x0 + int(round(float(centroids[idx][0])))
+        cy = y0 + int(round(float(centroids[idx][1])))
+        if best is None or area > best[0]:
+            best = (area, cx, cy)
+    return (best[1], best[2]) if best is not None else None
+
+
+def is_yellow_promo_visual(frame: np.ndarray, *, bgr: bool = True) -> bool:
+    """Detect the bright-yellow promo bundle popup with dark side backdrop and red X."""
+    rgb = _normalize_frame_720p_rgb(frame, bgr=bgr)
+
+    def px(x: int, y: int) -> tuple[int, int, int]:
+        p = rgb[y, x]
+        return int(p[0]), int(p[1]), int(p[2])
+
+    yellow_pts = ((192, 96), (1103, 96), (192, 614), (1103, 614))
+    y_hits = sum(1 for x, y in yellow_pts if (c := px(x, y))[0] >= 220 and c[1] >= 195 and c[2] <= 65)
+    if y_hits < 3:
+        return False
+
+    dark_pts = ((77, 336), (1200, 336))
+    d_hits = sum(1 for x, y in dark_pts if (c := px(x, y))[0] <= 48 and c[1] <= 48 and c[2] <= 60)
+    if d_hits < 2:
+        return False
+
+    red_x_pts = ((1079, 117), (1070, 108), (1089, 127), (1089, 108), (1070, 127))
+    rx_hits = sum(1 for x, y in red_x_pts if (c := px(x, y))[0] >= 175 and c[1] <= 85 and c[2] <= 115)
+    return rx_hits >= 2
+
+
+def is_syndicate_hazard_full_visual(frame: np.ndarray, *, bgr: bool = True) -> bool:
+    """Detect Drive Syndicate hazard-full (15/15) popup with orange shield & red close X."""
+    rgb = _normalize_frame_720p_rgb(frame, bgr=bgr)
+    r0, g0, b0 = map(int, rgb[269, 264])
+    r2, g2, b2 = map(int, rgb[200, 1019])
+    r3, g3, b3 = map(int, rgb[29, 29])
+    orange_shield = r0 >= 205 and 115 <= g0 <= 175 and b0 <= 85
+    red_close_bg = r2 >= 175 and g2 <= 70 and b2 <= 65
+    top_dim = max(r3, g3, b3) <= 115
+    return orange_shield and red_close_bg and top_dim
+
+
+def is_season_carousel_confirm_lit(frame: np.ndarray, *, bgr: bool = True) -> bool:
+    """Return True when the season-update carousel's last-slide lime Confirm button is lit."""
+    rgb = _normalize_frame_720p_rgb(frame, bgr=bgr)
+    pts = ((969, 524), (1151, 524), (969, 501), (1151, 547))
+    hits = 0
+    for x, y in pts:
+        r, g, b = map(int, rgb[y, x])
+        if 150 <= r <= 235 and g >= 210 and b <= 110:
+            hits += 1
+    return hits >= 3
+
+
+def is_season_carousel_visual(frame: np.ndarray, *, bgr: bool = True) -> bool:
+    """Detect the multi-slide season/version update carousel by dark frame + pager dots."""
+    rgb = _normalize_frame_720p_rgb(frame, bgr=bgr)
+
+    top_xs = (38, 192, 640, 1055, 1238)
+    top_dark = sum(
+        1 for x in top_xs if (c := rgb[29, x])[0] <= 24 and c[1] <= 68 and 18 <= c[2] <= 125
+    )
+    if top_dark < 4:
+        return False
+
+    bg_xs = (461, 557, 640, 723, 819)
+    bg_dark_rs = [
+        int(rgb[643, x, 0])
+        for x in bg_xs
+        if rgb[643, x, 0] <= 20 and rgb[643, x, 1] <= 60 and 28 <= rgb[643, x, 2] <= 110
+    ]
+    if len(bg_dark_rs) < 4:
+        return False
+    avg_bg_r = sum(bg_dark_rs) / len(bg_dark_rs)
+
+    # Scan pager dots row at y=620 across x=441..839 step 6
+    dot_xs = list(range(441, 840, 6))
+    clusters: list[tuple[int, bool]] = []
+    in_run = False
+    run_start = 0
+    peak = (0, 0, 0)
+    for idx in range(len(dot_xs) + 1):
+        is_dot = False
+        r = g = b = 0
+        if idx < len(dot_xs):
+            r, g, b = map(int, rgb[620, dot_xs[idx]])
+            is_dot = r >= 28 and g >= 50 and b >= 76 and ((r - avg_bg_r) >= 22 or r >= 180)
+        if is_dot:
+            if not in_run:
+                in_run = True
+                run_start = idx
+                peak = (r, g, b)
+            elif r > peak[0]:
+                peak = (r, g, b)
+        elif in_run:
+            run_len = idx - run_start
+            if 1 <= run_len <= 4:
+                cx = (dot_xs[run_start] + dot_xs[idx - 1]) // 2
+                is_bright = peak[0] >= 190 and peak[1] >= 195 and peak[2] >= 205
+                is_dim = (not is_bright) and 28 <= peak[0] <= 135 and peak[1] >= 50 and peak[2] >= 76
+                if is_bright or is_dim:
+                    clusters.append((cx, is_bright))
+            in_run = False
+
+    bright_cnt = sum(1 for _, is_b in clusters if is_b)
+    dim_cnt = len(clusters) - bright_cnt
+    if bright_cnt != 1 or dim_cnt < 2 or len(clusters) > 12:
+        return False
+    good_gaps = sum(
+        1
+        for i in range(1, len(clusters))
+        if 20 <= (clusters[i][0] - clusters[i - 1][0]) <= 90
+    )
+    return good_gaps >= max(2, len(clusters) - 2)
+
+
+def is_in_race_pause_menu_visual(frame: np.ndarray, *, bgr: bool = True) -> bool:
+    """Detect the 5-white-button vertical in-race pause menu on the right side."""
+    rgb = _normalize_frame_720p_rgb(frame, bgr=bgr)
+    btn_ys = (216, 317, 422, 528, 634)
+    xl, xr = 979, 1209
+    white_rows = 0
+    for y in btn_ys:
+        w1 = int(rgb[y, xl].min()) >= 230
+        w2 = int(rgb[y, xr].min()) >= 230
+        if w1 and w2:
+            white_rows += 1
+    dark_pts = ((979, 144), (1209, 144), (931, 216), (931, 422), (1257, 216), (1257, 634))
+    dark_hits = sum(
+        1 for x, y in dark_pts if rgb[y, x, 0] <= 58 and rgb[y, x, 1] <= 62 and rgb[y, x, 2] <= 88
+    )
+    return white_rows >= 4 and dark_hits >= 4
+
+
+# ---------------------------------------------------------------------------
+# Pure OCR + optional visual popup classifier
+# ---------------------------------------------------------------------------
+
+def _is_concurrent_login_text(merged: str) -> bool:
+    if "CONCURRENT" in merged and ("ACCESS" in merged or "DETECTED" in merged):
+        return True
+    if ("ANOTHER DEVICE" in merged or "DIFFERENT DEVICE" in merged) and "LOG" in merged:
+        return True
+    if "并行存取行为" in merged and ("另一台设备" in merged or "其他设备" in merged):
+        return True
+    if "异地登录" in merged or "账号已在其他设备" in merged or "其他设备登录" in merged.replace(" ", ""):
+        return True
+    return False
+
+
+DYNAMIC_REWARD_CARD_XS_720P: tuple[int, ...] = (130, 360, 590, 820, 1050)
+DYNAMIC_REWARD_CARD_Y_720P: int = 410
+
+
+def pick_dynamic_reward_card(
+    ocr_words: Iterable[Mapping[str, Any]],
+    frame: np.ndarray | None = None,
+    *,
+    bgr: bool = True,
+    custom_picker: Callable[[list[dict[str, Any]]], int | None] | None = None,
+) -> tuple[tuple[int, int], list[dict[str, Any]]]:
+    """Choose a card on the '动态奖励 / 从这组奖励中选一个' screen.
+
+    Default rule: leftmost card WITHOUT a red trade-coin badge ('交易价格' / pink-red pill);
+    if every card converts to trade coins, falls back to the leftmost card.
+    ``custom_picker(candidates)`` may return a 0-based card index to override selection.
+    """
+    reliable = [
+        row for row in (ocr_words or ())
+        if isinstance(row, Mapping) and str(row.get("text", "")).strip()
+    ]
+    trade_xs: list[float] = []
+    for row in reliable:
+        t_u = _norm_text(row.get("text"))
+        if "交易价格" in t_u or "TRADE" in t_u:
+            c = _box_center(row.get("box"))
+            if c is not None:
+                trade_xs.append(c[0])
+
+    rgb = _normalize_frame_720p_rgb(frame, bgr=bgr) if frame is not None else None
+    candidates: list[dict[str, Any]] = []
+    for idx, cx in enumerate(DYNAMIC_REWARD_CARD_XS_720P):
+        red_px = 0
+        if rgb is not None:
+            patch = rgb[490:525, max(0, cx - 45) : min(1280, cx + 45)].astype(np.int16)
+            r, g, b = patch[:, :, 0], patch[:, :, 1], patch[:, :, 2]
+            red_px = int(np.sum((r >= 175) & (g <= 65) & (b >= 30) & (b <= 125) & ((r - g) >= 110)))
+        ocr_trade = any(abs(cx - tx) <= 95 for tx in trade_xs)
+        card_texts = [
+            str(row.get("text", "")).strip()
+            for row in reliable
+            if (c := _box_center(row.get("box"))) is not None
+            and abs(c[0] - cx) <= 95
+            and 270 <= c[1] <= 530
+        ]
+        candidates.append(
+            {
+                "index": idx,
+                "center": (cx, DYNAMIC_REWARD_CARD_Y_720P),
+                "has_red_trade_badge": bool(ocr_trade or red_px >= 80),
+                "red_badge_px": red_px,
+                "texts": card_texts,
+            }
+        )
+
+    chosen_idx: int | None = None
+    if callable(custom_picker):
+        try:
+            res = custom_picker(candidates)
+            if isinstance(res, int) and 0 <= res < len(candidates):
+                chosen_idx = res
+        except Exception:
+            chosen_idx = None
+
+    if chosen_idx is None:
+        chosen_idx = next(
+            (c["index"] for c in candidates if not c["has_red_trade_badge"]),
+            0,
+        )
+    return candidates[chosen_idx]["center"], candidates
+
+
+PASS_UNLOCK_CHECK = "season_pass_unlock_needs_verification"
+DAILY_AD_CHECK = "daily_offer_needs_verified_x"
+
+_REFILL_HEADERS = {"补充油量", "加满油", "加速加油", "立即加油", "补充门票",
+                   "REFILLFUEL", "FASTFORWARD", "REFILLTICKETS", "REFILLTICKET"}
+
+
+def _refill_cross(frame):
+    """Find one white X on a pink square. Never substitute a static coordinate."""
+    if (frame is None or frame.shape != (720, 1280, 3) or not is_modal_top_bar_dimmed(frame)
+            or is_forbidden_purchase_visual(frame) or mp_navigation_blocked(frame)):
+        return None
+    patch = frame[95:300, 900:1240]
+    mask = cv2.inRange(patch, (35, 0, 185), (155, 75, 255))
+    _, _, stats, _ = cv2.connectedComponentsWithStats(mask)
+    points = []
+    for x, y, w, h, area in stats[1:]:
+        if not (32 <= w <= 60 and 32 <= h <= 60 and abs(w-h) <= 4 and area >= w*h*.62):
+            continue
+        square = cv2.resize(patch[y:y+h, x:x+w], (32, 32))
+        white = square.min(axis=2) > 180
+        yy, xx = np.where(white)
+        if not (70 <= len(xx) <= 245 and np.trace(white) >= 15 and np.trace(white[:, ::-1]) >= 15
+                and np.mean(np.minimum(abs(xx-yy), abs(xx+yy-31)) <= 3) > .94):
+            continue
+        points.append((int(900+x+w//2), int(95+y+h//2)))
+    if len(points) == 1 and 995 <= points[0][0] <= 1195 and 140 <= points[0][1] <= 235:
+        return points[0]
+    return None
+
+
+def _refill_proof(frame, words):
+    headers = []
+    for word in words:
+        text = _norm_text(word.get("text", "")).replace(" ", "")
+        if re.search(r"确认|确定|取消|是否|购买|支付|充值|点券|消耗|花费|使用蓝币|价格|元|￥|¥|\$|€|£|"
+                     r"CONFIRM|CANCEL|BUY|PAY|SPEND|PURCHASE|VOUCHER|CNY|USD", text):
+            return None
+        if text in _REFILL_HEADERS and _in_roi(word, REFILL_MODAL_ROIS_720P["header"]):
+            if word.get("confidence", 0) < .90:
+                return None
+            headers.append(text)
+    point = _refill_cross(frame) if len(headers) == 1 else None
+    return (headers[0], point) if point else None
+
+
+
+
+def _daily_ad_layout(frame):
+    """Only the observed full-size yellow campaign, never a payment sheet."""
+    if frame is None or frame.shape != (720, 1280, 3) or not is_modal_top_bar_dimmed(frame):
+        return False
+    for x, y in ((170, 93), (1100, 626), (1062, 100), (1098, 137)):
+        b, g, r = frame[y, x]
+        if not (b < 35 and 200 < g < 250 and r > 225):
+            return False
+    for x in (536, 742):
+        b, g, r = frame[580, x]
+        if not (b < 35 and g > 225 and 120 < r < 190):
+            return False
+    b, g, r = frame[99:138, 1061:1100].transpose(2, 0, 1)
+    pink = (b > 45) & (b < 135) & (g < 95) & (r > 215)
+    return (200 < np.count_nonzero(pink) < 370
+            and np.trace(pink) >= 25 and np.trace(pink[:, ::-1]) >= 25)
+
+
+def _daily_ad_text(words):
+    required = {"每日超能礼包": (608, 140, 64, 60),
+                "超值特惠每日仅此一次!": (606, 207, 68, 46),
+                "立即购买": (610, 550, 60, 68)}
+    seen = set()
+    for word in words:
+        text = _norm_text(word.get("text", "")).replace(" ", "")
+        if not text:
+            continue
+        if text in required:
+            if (text in seen or word.get("confidence", 0) < .90
+                    or not _in_roi(word, required[text])):
+                return False
+            seen.add(text)
+        elif (text == "9" and word.get("confidence", 1) < .2 and _in_roi(word, (975, 385, 50, 45))):
+            # A faint OCR artifact over the white car in the archived full frame.
+            continue
+        elif (re.search(r"购买|支付|充值|点券|蓝币|确认|取消|消耗|花费|确定|元|￥|¥|\$|€|£|BUY|PAY|SPEND|CANCEL|PURCHASE|USD|CNY", text)
+              or (_in_roi(word, (154, 72, 972, 576))
+                  and not (text in ("X", "×") and _in_roi(word, (1053, 92, 55, 53))))):
+            return False
+    return seen == required.keys()
+
+
+
+
+def _pass_unlock_target(frame, text, close, *, bgr):
+    """Gate a close-only candidate. No claim or paid button is ever a target."""
+    if frame is None or not close or not (1104 <= close[0] <= 1132 and 128 <= close[1] <= 156):
+        return None
+    # Only the right-side upsell label is expected. A confirmation, price,
+    # concurrent login or refill on top of it must stop the task.
+    body = text.replace("购买赛季通行证", "")
+    if any(x in body for x in ("购买", "蓝币", "消耗", "确定", "确认", "取消", "点券", "充值",
+                               "支付", "补充", "加油", "门票", "动态奖励", "连接失败", "重新连接",
+                               "PURCHASE", "SPEND", "CANCEL", "CONFIRM", "REFILL", "BUY", "VOUCHER")):
+        return None
+    if re.search(r"[$¥￥€£]|\d(?:元|円|USD|CNY)", body):
+        return None
+    rgb = _normalize_frame_720p_rgb(frame, bgr=bgr)
+    for x in (255, 775):
+        red, green, blue = rgb[531:586, x:x + 243].transpose(2, 0, 1)
+        if np.mean((red > 180) & (green > 120) & (blue < 105)) < 0.70:
+            return None
+    return close
