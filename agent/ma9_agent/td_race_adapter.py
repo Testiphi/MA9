@@ -329,6 +329,8 @@ class TDRaceRunSummary:
     progress_splits: list[list[Any]] = field(default_factory=list)
     control_events: list[list[Any]] = field(default_factory=list)
     takeover_detail: dict[str, Any] | None = None
+    action_exceptions: list[list[Any]] = field(default_factory=list)
+    action_exceptions_dropped: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -351,6 +353,8 @@ class TDRaceRunSummary:
             "progress_splits": list(self.progress_splits),
             "control_events": list(self.control_events),
             **({"takeover_detail": dict(self.takeover_detail)} if self.takeover_detail else {}),
+            "action_exceptions": list(self.action_exceptions),
+            "action_exceptions_dropped": self.action_exceptions_dropped,
         }
 
 
@@ -530,7 +534,7 @@ def run_td_strategy_race(
                     elapsed,
                     reading.progress_for_controller,
                     snap,
-                    screen=ScreenState.RACE,
+                    screen=ScreenState.RACE, tick=ticks,
                 )
                 prev_drift = actuator.drift_held
                 actuator.apply(cmd)
@@ -646,6 +650,8 @@ def run_td_strategy_race(
         progress_splits=progress_splits,
         control_events=control_events,
         takeover_detail=takeover_detail,
+        action_exceptions=controller.trace.exceptions,
+        action_exceptions_dropped=controller.trace.dropped,
     )
 
 

@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Iterable, Mapping
 
+from .td_action_trace import ActionTrace
+
 
 class ScreenState(str, Enum):
     ADVERTISEMENT = "advertisement"
@@ -240,7 +242,9 @@ class StrategyV2Controller:
         self._drift_until_p: int | None = None
         self._drift_deadline_s: float = -1.0
         self._drift_exit_nitro: str = "none"
-        self._pending_nitro: list[tuple[float, str, str]] = []
+        self._pending_nitro: list[tuple[float, str, str, int]] = []
+        self._drift_index: int | None = None
+        self.trace = ActionTrace()
         self._blue_arm_t: float = -10.0
         self._blue_fallback_t: float = -1.0
         self._blue_expire_t: float = -1.0
@@ -278,6 +282,7 @@ class StrategyV2Controller:
         *,
         blue_fallback_ms: int = 480,
         require_sw: bool = False,
+        index: int | None = None,
     ) -> None:
         if nkind == "none":
             return
@@ -294,8 +299,12 @@ class StrategyV2Controller:
                 cmd.nitro_cmd = "double_tap"
                 self._last_nitro_t = t_s
                 cmd.reasons.append(reason if hud.sw_ready else f"{reason}_orange_fallback")
+            else:
+                self.trace.skip(index, "sw_not_ready")
+                return
         elif nkind == "blue":
             if hud.nitro_stage in ("blue_perfect", "purple_sw"):
+                self.trace.skip(index, "blue_already_active" if hud.nitro_stage == "blue_perfect" else "blue_during_sw")
                 return
             if hud.in_perfect_blue_zone:
                 cmd.nitro_cmd = "tap_1"
@@ -309,6 +318,7 @@ class StrategyV2Controller:
                 self._blue_fallback_t = t_s + blue_fallback_ms / 1000.0
                 self._blue_expire_t = t_s + 1.25
                 cmd.reasons.append(f"{reason}_arm")
+        self.trace.write(index, "nitro", cmd.nitro_cmd)
 
     def _smart_route(self, t_s, hud, cmd):
         """Debounce the highlighted slot and hold one destination per fork."""
@@ -361,6 +371,7 @@ class StrategyV2Controller:
         hud: TDHudSnapshot | None = None,
         *,
         screen: ScreenState = ScreenState.RACE,
+        tick: int | None = None,
     ) -> TDControlCommand:
         """Advance state machine by one tick.
 
@@ -379,6 +390,7 @@ class StrategyV2Controller:
             progress_is_acceptable,
         )
 
+        self.trace.begin(tick)
         if screen in _INTERRUPTS:
             self.drift_active = False
             return TDControlCommand(
@@ -488,20 +500,23 @@ class StrategyV2Controller:
                 cmd.reasons.append(why)
                 if self._drift_exit_nitro != "none":
                     self._emit_nitro_kind(
-                        self._drift_exit_nitro, hud_state, t_s, cmd, f"exit_{self._drift_exit_nitro}"
+                        self._drift_exit_nitro, hud_state, t_s, cmd, f"exit_{self._drift_exit_nitro}",
+                        index=self._drift_index,
                     )
                 self._drift_exit_nitro = "none"
             else:
                 cmd.drift_cmd = "hold"
 
         # 2. Fire scheduled delayed nitro commands (post-360 nitro or nitro_pair 2nd tap)
-        remaining_pending: list[tuple[float, str, str]] = []
-        for due_t, nkind, reason in self._pending_nitro:
+        remaining_pending = []
+        for due_t, nkind, reason, origin in self._pending_nitro:
             if t_s >= due_t:
                 if not self.drift_active and cmd.nitro_cmd == "none":
-                    self._emit_nitro_kind(nkind, hud_state, t_s, cmd, reason)
+                    self._emit_nitro_kind(nkind, hud_state, t_s, cmd, reason, index=origin)
+                else:
+                    self.trace.skip(origin, "deferred_drift" if self.drift_active else "deferred_busy")
             else:
-                remaining_pending.append((due_t, nkind, reason))
+                remaining_pending.append((due_t, nkind, reason, origin))
         self._pending_nitro = remaining_pending
 
         # 3. Dispatch due Strategy v2 progress_gte actions
@@ -542,11 +557,13 @@ class StrategyV2Controller:
             })
 
             if act == TDActionKind.SWIPE_LEFT.value:
+                self.trace.write(idx, "route", "swipe_left")
                 cmd.route_cmd = "swipe_left"
                 cmd.reasons.append(f"{aid}:swipe_left")
                 if self.wait_for_icons:
                     self._verify_route = ("swipe_left", t_s + 0.28, not_after_p, 2, aid)
             elif act == TDActionKind.SWIPE_RIGHT.value:
+                self.trace.write(idx, "route", "swipe_right")
                 cmd.route_cmd = "swipe_right"
                 cmd.reasons.append(f"{aid}:swipe_right")
                 if self.wait_for_icons:
@@ -554,11 +571,17 @@ class StrategyV2Controller:
             elif act == TDActionKind.TAP.value:
                 cmd.route_cmd = "tap"
                 cmd.route_target = (int(pt["target"][0]), int(pt["target"][1]))
+                self.trace.write(idx, "route", cmd.route_target)
                 cmd.reasons.append(f"{aid}:tap@{cmd.route_target}")
             elif act == TDActionKind.HOLD_DRIFT.value:
                 if t_s < self._drift_lock_until_t:
                     cmd.reasons.append(f"{aid}:hold_drift_suppressed_aerial")
+                    self.trace.skip(idx, "aerial_lock")
                 else:
+                    if self.drift_active and self._drift_index is not None and cmd.drift_cmd == "hold":
+                        self.trace.skip(idx, "drift_extended")
+                    self._drift_index = idx
+                    self.trace.write(idx, "brake", "hold")
                     self.drift_active = True
                     self._drift_start_t = t_s
                     self._drift_until_p = pt.get("until_progress_gte")
@@ -571,14 +594,15 @@ class StrategyV2Controller:
             elif act == TDActionKind.DOUBLE_TAP_360.value:
                 self.drift_active = False
                 self._blue_expire_t = -1.0
+                self.trace.write(idx, "brake", "double_tap_360")
                 cmd.drift_cmd = "double_tap_360"
                 cmd.reasons.append(f"{aid}:360")
                 post_n = str(pt.get("post_nitro", "none"))
                 if post_n != "none":
                     delay_ms = int(pt.get("post_delay_ms", DEFAULT_POST_360_DELAY_MS))
-                    self._pending_nitro.append((t_s + delay_ms / 1000.0, post_n, f"{aid}:post_{post_n}"))
+                    self._pending_nitro.append((t_s + delay_ms / 1000.0, post_n, f"{aid}:post_{post_n}", idx))
             elif act == TDActionKind.NITRO_YELLOW.value:
-                self._emit_nitro_kind("yellow", hud_state, t_s, cmd, f"{aid}:nitro_yellow")
+                self._emit_nitro_kind("yellow", hud_state, t_s, cmd, f"{aid}:nitro_yellow", index=idx)
             elif act == TDActionKind.NITRO_BLUE.value:
                 self._emit_nitro_kind(
                     "blue",
@@ -586,10 +610,11 @@ class StrategyV2Controller:
                     t_s,
                     cmd,
                     f"{aid}:nitro_blue",
+                    index=idx,
                     blue_fallback_ms=int(pt.get("blue_fallback_ms", DEFAULT_BLUE_FALLBACK_MS)),
                 )
             elif act == TDActionKind.NITRO_ORANGE.value:
-                self._emit_nitro_kind("orange", hud_state, t_s, cmd, f"{aid}:nitro_orange")
+                self._emit_nitro_kind("orange", hud_state, t_s, cmd, f"{aid}:nitro_orange", index=idx)
             elif act == TDActionKind.NITRO_SW.value:
                 self._emit_nitro_kind(
                     "sw",
@@ -597,17 +622,19 @@ class StrategyV2Controller:
                     t_s,
                     cmd,
                     f"{aid}:nitro_sw",
+                    index=idx,
                     require_sw=bool(pt.get("require_sw", False)),
                 )
             elif act == TDActionKind.NITRO_CUT.value:
                 self.drift_active = False
                 self._blue_expire_t = -1.0
+                self.trace.write(idx, "brake", "tap_cut")
                 cmd.drift_cmd = "tap_cut"
                 cmd.reasons.append(f"{aid}:nitro_cut")
             elif act == TDActionKind.NITRO_PAIR.value:
-                self._emit_nitro_kind("yellow", hud_state, t_s, cmd, f"{aid}:nitro_pair_1")
+                self._emit_nitro_kind("yellow", hud_state, t_s, cmd, f"{aid}:nitro_pair_1", index=idx)
                 p_ms = int(pt.get("pair_delay_ms", DEFAULT_PAIR_DELAY_MS))
-                self._pending_nitro.append((t_s + p_ms / 1000.0, "yellow", f"{aid}:nitro_pair_2"))
+                self._pending_nitro.append((t_s + p_ms / 1000.0, "yellow", f"{aid}:nitro_pair_2", idx))
 
         # 3b. Closed-loop route highlight retry when wait_for_icons is enabled
         if self.wait_for_icons and self._verify_route is not None and cmd.route_cmd == "none":
@@ -721,6 +748,7 @@ class StrategyV2Controller:
                 self._last_nitro_t = t_s
                 cmd.reasons.append("fallback_nitro")
 
+        self.trace.finish(cmd)
         return cmd
 
     def summary_stats(self) -> dict[str, Any]:
