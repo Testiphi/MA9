@@ -5,7 +5,7 @@ from pathlib import Path
 
 
 def load_loop_nodes(root: Path) -> dict:
-    pipeline = root / "assets/resource/pipeline"
+    pipeline = root / "debug/legacy_multiplayer"
     nodes = {}
     for path in sorted(pipeline.glob("multiplayer_loop*.json")):
         part = json.loads(path.read_text(encoding="utf-8"))
@@ -14,5 +14,5 @@ def load_loop_nodes(root: Path) -> dict:
             raise ValueError(f"Duplicate multiplayer nodes in {path.name}: {sorted(duplicates)[:3]}")
         nodes.update(part)
     if not nodes:
-        raise FileNotFoundError("No multiplayer loop pipeline files found")
+        raise FileNotFoundError("Run tools/prepare_dynamic_multiplayer_loop.py to generate the legacy fixtures first")
     return nodes

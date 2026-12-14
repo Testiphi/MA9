@@ -28,7 +28,8 @@ REQUIRED_FILES = ("MFAAvalonia.exe", "MFAAvalonia.dll", "MFAAvalonia.deps.json",
 REQUIRED_DIRECTORIES = ("libs", "plugins", "runtimes", "LICENSES")
 REQUIRED_DATA_FILES = ("data/multiplayer_profile.json", "data/generated/champion_rotation.json",
                        "data/generated/vehicle_catalog.json", "data/generated/duel_auto_candidates.json",
-                       "data/sources/multiplayer_tracks.json")
+                       "data/sources/multiplayer_tracks.json", "data/generated/all_261_strategies_v2.json",
+                       "data/sources/mp_car_selection_strategy.json", "data/sources/国服_a9mmgj_top.csv")
 TASKS = {"多人运行时_数据自检", "多人循环3局_入口", "多人循环20局_入口",
          "通用_账号被顶_识别", "对决_防守自动规划入口", "对决_防守自动配置入口"}
 

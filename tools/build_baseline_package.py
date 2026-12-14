@@ -80,16 +80,17 @@ DEFENSE_OPTION = "对决防守车辆等级"
 ROTATING_SERIES = {"试驾挑战": 6000, "周末对决": 3000}
 
 MP_UNIVERSAL_OPTIONS: list[str] = [
-    "多人_运行模式", "多人_选车方案", "多人_用油方式", "多人_高级设置",
+    "多人_运行模式", "多人_选车方案", "多人_高级设置",
 ]
 
 # Preserve task names and case IDs for saved client configurations.
 TASK_DISPLAY = {
+    "对决_日常入口": ("擂台", "擂台日常"),
     "国服_开始唤醒": ("启动", "开始唤醒"),
-    "多人_通用循环入口": ("多人", "经典多人"),
-    **{f"多人_{name}入口": ("多人", name) for name in ROTATING_SERIES},
+    "多人_通用循环入口": ("多人", "多人上"),
+    "多人_全部刷满入口": ("多人", "全部刷满"),
+    **{f"多人_{name}入口": ("多人", "多人中" if name == "试驾挑战" else "多人右") for name in ROTATING_SERIES},
     "多人运行时_状态只读诊断": ("多人", "段位与车辆"),
-    "多人运行时_赛道横幅识别": ("诊断", "赛道识别"),
     "多人运行时_数据自检": ("诊断", "环境检查"),
     "对决_防守自动规划入口": ("擂台", "防守预览"),
     "对决_防守自动配置入口": ("擂台", "五车防守"),
@@ -98,7 +99,7 @@ TASK_DISPLAY = {
     "用户车库_累计已导出车库": ("车库", "合并车库"),
     "语言切换_入口": ("工具", "切换到简中"),
     "通用弹窗_入口": ("工具", "处理弹窗"),
-    "通用_账号被顶_立即重进": ("工具", "顶号回擂台"),
+    "通用_账号被顶_立即重进": ("工具", "立即顶回"),
 }
 
 
@@ -109,12 +110,15 @@ TASKS: list[tuple[str, str, bool, list[str] | None, str]] = [
         True,
         MP_UNIVERSAL_OPTIONS,
         (
-            "预演停在车辆详情。实机会耗油，影响评级。经典刷满目标 34000 分，可选到传奇即停。"
+            "预演停在车辆详情。实机会耗油，影响评级。多人上刷满目标 34000 分，可选到传奇即停。"
         ),
     ),
     *[(name, f"多人_{name}入口", False, [f"{name}_运行方式", f"{name}_选车"],
-       f"从多人主页或{name}介绍页开始，首局无需排名。实机会耗油，刷满目标 {limit} 分。持续运行不按分数停。")
+       f"自动尝试从结算或其他页面返回{name}，首局无需排名。实机会耗油，刷满目标 {limit} 分。持续运行不按分数停。")
       for name, limit in ROTATING_SERIES.items()],
+    ("多人里程碑全部刷满", "多人_全部刷满入口", False, None,
+     "自动尝试返回多人主页。周末开放时先刷 3000 分，再刷试驾 6000 分、多人上 34000 分。"
+     "实机会耗油并影响评级。满分跳过，缺油先换项，都无车再等自然回油。不购买、不补油。"),
     (
         "多人状态只读诊断（段位/选车/详情）",
         "多人运行时_状态只读诊断",
@@ -123,19 +127,15 @@ TASKS: list[tuple[str, str, bool, list[str] | None, str]] = [
         "只读识别当前多人首页段位/评级分/里程碑/排名、选车列表有油车或详情页可开赛状态，不操作游戏。",
     ),
     (
-        "多人赛道横幅识别测试（只读）",
-        "多人运行时_赛道横幅识别",
-        False,
-        None,
-        "只读识别当前加载页 22 城中英文赛道横幅并匹配 261 图策略包，不操作游戏。",
-    ),
-    (
         "多人运行时数据自检（Agent）",
         "多人运行时_数据自检",
         False,
         None,
         "只读校验运行时数据、261 图策略包目录与 Agent 连通性，不操作游戏。",
     ),
+    ("擂台：资格赛与进攻", "对决_日常入口", False,
+     ["擂台运行", "提交资格赛", "本轮购票", "顶号处理"],
+     "从多人主页或对决页开始，首次选只读检查。进攻会用票和燃油，优先挑战至少三辆 C 或 D 车的 +5 对手。"),
     (
         "擂台：五车弱防生成方案（预演，不选车）",
         "对决_防守自动规划入口",
@@ -190,13 +190,14 @@ TASKS: list[tuple[str, str, bool, list[str] | None, str]] = [
         "通用_账号被顶_立即重进",
         False,
         None,
-        "确认顶号提示后关闭弹窗并从主页重进擂台。",
+        "立即重进会让手机掉线。需要留时间给手机时，请在擂台日常设置顶号处理。",
     ),
     ("开始唤醒", "国服_开始唤醒", False, ["游戏渠道"],
      "从安卓桌面打开游戏。多端共存时请指定渠道。不会切换账号、登录或开赛。"),
 ]
 
 REMOVED_TEST_TASKS = [
+    "多人赛道横幅识别测试（只读）",
     "擂台：核验当前首页赛区（隔离会话）",
     "擂台：当前五图第 3 槽选杰皇（仅选车，未实机）",
     "补证①读取当前首页赛区（只读）",
@@ -226,7 +227,7 @@ VERBATIM_PIPELINES = (
 )
 
 TRIMMED_PIPELINES = {
-    "duel_runtime.json": ("对决_防守自动规划入口", "对决_防守自动配置入口"),
+    "duel_runtime.json": ("对决_配置_擂台运行", "对决_配置_提交资格赛", "对决_配置_金币换对手", "对决_配置_本轮购票", "对决_配置_顶号处理", "对决_日常入口", "对决_防守自动规划入口", "对决_防守自动配置入口"),
     "runtime_agent.json": ("多人运行时_数据自检", "多人运行时_车辆详情通用"),
 }
 
@@ -419,6 +420,16 @@ def _build_mp_universal_options() -> dict:
     """Build MAA + reference style universal Multiplayer options using isolated config nodes."""
     leagues = ("青铜", "白银", "黄金", "白金", "翡翠", "钻石", "精英", "宗师", "传奇")
 
+    def change_case(title, policy, description, branch="换车方式"):
+        return {"name": title, "description": description,
+                "pipeline_override": {"多人_配置_" + branch: {"attach": {"fuel_policy": policy}}}}
+
+    smart = "智能省时（推荐）"
+    restart = "每局从头重选"
+    follow = "跟随「我的车单」设置"
+    quick_tip = "挂机推荐。同屏有合适的车时，优先接着开上一辆，减少翻页。跨页查找仍按车单顺序。"
+    restart_tip = "每局重新按选车方案挑车，可能连续选中同一辆。"
+
     def _switch_opt(
         label: str,
         description: str,
@@ -449,7 +460,7 @@ def _build_mp_universal_options() -> dict:
     return {
         "多人_运行模式": {
             "type": "select",
-            "label": "经典多人 · 运行",
+            "label": "多人上 · 运行",
             "description": (
                 "首次使用可先选「仅选车预演」，自动进入选车页并停在车辆详情页验证选车与 TouchDrive，"
                 "确认无误后再切回「实机自动开赛」。全程开启蓝币零消费硬守卫。"
@@ -479,7 +490,7 @@ def _build_mp_universal_options() -> dict:
         "多人_运行局数": {
             "type": "select",
             "label": "运行上限",
-            "description": "持续运行时按下方条件停止。结果不明、无车或出现费用提示时仍会停止。",
+            "description": "挂机容错在无车时最多等 5、15、30 分钟各一次。结果不明或费用提示仍停止。",
             "default_case": "1 局（单局验证）",
             "cases": [
                 {
@@ -491,6 +502,11 @@ def _build_mp_universal_options() -> dict:
                     "name": "持续挂机（999 局）",
                     "label": "999 局（旧配置）",
                     "pipeline_override": {"多人_配置_运行局数": {"attach": {"max_rounds": 999}}},
+                },
+                {
+                    "name": "持续运行（挂机容错）",
+                    "pipeline_override": {"多人_配置_运行局数": {"attach": {
+                        "max_rounds": 20, "repeat_batches": True, "idle_recovery": True}}},
                 },
                 {
                     "name": "持续运行",
@@ -628,7 +644,7 @@ def _build_mp_universal_options() -> dict:
         "多人_目标里程碑": {
             "type": "input",
             "label": "目标系列赛里程碑分",
-            "description": "经典系列赛累计里程碑分数大于等于该数值时自动停止。",
+            "description": "多人上累计里程碑分数大于等于该数值时自动停止。",
             "inputs": [
                 {
                     "name": "stop_target_milestone",
@@ -661,49 +677,70 @@ def _build_mp_universal_options() -> dict:
                 "多人_配置_目标排名": {"attach": {"stop_target_rank": "{stop_target_rank}"}}
             },
         },
-        "多人_用油方式": {
-            "type": "select",
-            "label": "用油方式",
-            "description": "智能用油在同屏优先复用有油车辆，用到最后一格后优先换车。跨页查找仍按车单顺序。每局复核实际油量，不自动补油。",
-            "default_case": "跟随车单",
-            "cases": [{"name": "跟随车单"}] + [
-                {"name": title, "pipeline_override": {"多人_配置_用油方式": {"attach": {"fuel_policy": value}}}}
-                for title, value in (("智能用油", "smart"), ("按原选车方案", "auto"), ("先用完一辆再换", "drain"), ("每局换下一辆", "rotate"))
+        "多人_换车方式": {
+            "type": "select", "label": "换车方式", "default_case": smart,
+            "description": "决定下一局开哪辆车。每局检查油量，不会自动补油。",
+            "cases": [
+                change_case(smart, "smart", quick_tip),
+                change_case("跑空再换（按车单）", "drain",
+                            "按车单顺序，尽量用完一辆再换下一辆。每车两格油时，A → A → B → B → C → C。"),
+                change_case("每局轮换（按车单）", "rotate",
+                            "每跑完一局就换下一辆。每车两格油时，A → B → C → A → B → C。"),
+                {**change_case("更多方式（进阶）", "advanced", "可跟随网页车单设置，也可每局从头重选。"),
+                 "option": ["多人_进阶换车方式"]},
+            ],
+        },
+        "多人_进阶换车方式": {
+            "type": "select", "label": "进阶换车方式", "default_case": follow,
+            "cases": [
+                change_case(follow, "inherit", "使用「我的车单」网页保存的换车方式。未设置时每局从头重选。", "进阶换车方式"),
+                change_case(restart, "auto", restart_tip, "进阶换车方式"),
+            ],
+        },
+        "多人_倒序换车方式": {
+            "type": "select", "label": "换车方式", "default_case": smart,
+            "description": "性能分倒序不使用车单。每局检查油量，不会自动补油。",
+            "cases": [
+                change_case(smart, "smart", "挂机推荐。优先接着开当前页仍有油的上一辆车，减少翻页。", "倒序换车方式"),
+                change_case(restart, "auto", restart_tip, "倒序换车方式"),
             ],
         },
         "多人_选车方案": {
             "type": "select",
             "label": "选车方案",
             "description": (
-                "默认按内置 9 段位优先车单选车（可在 config/mp_car_selection_strategy.json 自定义），"
+                "默认使用内置 9 段位车单。自定义请打开 MA9-我的车单.html，点「读取 MA9」并保存，"
                 "当前性能分必须超过该车型国服满星满改分的 90%。无油或性能分不足会跳过。"
             ),
             "default_case": "智能优先选车",
             "cases": [
                 {
                     "name": "智能优先选车",
+                    "option": ["多人_换车方式"],
                     "pipeline_override": {
-                        "多人_配置_选车方案": {"attach": {"car_selection_mode": "smart_priority"}}
+                        "多人_配置_选车方案": {"attach": {"change_form": True, "car_selection_mode": "smart_priority"}}
                     },
                 },
                 {
                     "name": "性能分倒序",
+                    "option": ["多人_倒序换车方式"],
                     "pipeline_override": {
-                        "多人_配置_选车方案": {"attach": {"car_selection_mode": "rating_reverse"}}
+                        "多人_配置_选车方案": {"attach": {"change_form": True, "car_selection_mode": "rating_reverse"}}
                     },
                 },
                 {
                     "name": "跨页按车单查找",
+                    "option": ["多人_换车方式"],
                     "description": "按车单顺序搜索同段最多 8 页，重新定位后复核。跳过性能分不足和无油的车辆，不使用车单外车辆。找不到时按跨段设置处理。",
                     "pipeline_override": {
-                        "多人_配置_选车方案": {"attach": {"car_selection_mode": "ordered_list"}}
+                        "多人_配置_选车方案": {"attach": {"change_form": True, "car_selection_mode": "ordered_list"}}
                     },
                 },
                 {
                     "name": "自定义优先车",
-                    "option": ["多人_自定义车单"],
+                    "option": ["多人_自定义车单", "多人_换车方式"],
                     "pipeline_override": {
-                        "多人_配置_选车方案": {"attach": {"car_selection_mode": "custom_inline"}}
+                        "多人_配置_选车方案": {"attach": {"change_form": True, "car_selection_mode": "custom_inline"}}
                     },
                 },
             ],
@@ -1024,11 +1061,12 @@ def _build_mp_universal_options() -> dict:
 
 def _series_options(name: str, limit: int) -> dict:
     modes = [("仅选车预演", "preview"), ("实机 1 局", "single"), ("实机 3 局", "three"),
-             (f"刷满即停（{limit} 分）", "milestone"), ("持续运行", "continuous")]
+             (f"刷满即停（{limit} 分）", "milestone"), ("持续运行", "continuous"),
+             ("持续运行（挂机容错）", "idle"), (f"刷满即停（挂机容错，{limit} 分）", "idle_limit")]
     return {
         f"{name}_运行方式": {
             "type": "select", "label": f"{name} · 运行", "default_case": modes[0][0],
-            "description": "预演停在详情页。实机会消耗燃油并影响评级。持续运行不按分数或段位停止。",
+            "description": "预演停在详情页。实机会消耗燃油并影响评级。持续运行不按分数或段位停止。挂机容错无可用车时等待 5、15、30 分钟复查。",
             "cases": [{"name": label, "pipeline_override": {
                 f"{name}_配置_运行": {"attach": {"mode": mode}}}} for label, mode in modes],
         },
@@ -1181,6 +1219,41 @@ def build_options() -> dict:
                 },
             }
 
+    for label, cases in {
+        "擂台运行": {"只读检查": {"mode": "observe_only"},
+                     "下防（进组即停）": {"mode": "sandbag_daily", "allow_start_race": True,
+                                             "defense_only": True, "max_steps": 40},
+                     "仅查看对手（不挑战）": {"mode": "sandbag_daily", "inspect_only": True,
+                                                "prefer_revenge": False, "prefer_sandbagger": False},
+                     "实战（下防和进攻）": {"mode": "sandbag_daily", "allow_start_race": True,
+                                            "prefer_revenge": False, "max_steps": 240},
+                     "实战（三胜提前核验）": {"mode": "sandbag_daily", "allow_start_race": True,
+                                              "prefer_revenge": False, "max_steps": 240, "pause_at_three": True},
+                     "实战（三胜自动完成）": {"mode": "sandbag_daily", "allow_start_race": True,
+                                              "prefer_revenge": False, "max_steps": 240, "finish_at_three": True},
+                     "进攻配车后停": {"mode": "sandbag_daily", "lineup_only": True},
+                     "进攻一图后停": {"mode": "sandbag_daily", "allow_start_race": True,
+                                     "one_race": True, "prefer_revenge": False}},
+        "提交资格赛": {"不提交": {}, "完成后进组": {"allow_submit_qualification": True}},
+        "顶号处理": {"停止任务": {}, **{
+            f"{m}分钟后重连": {"phone_minutes": m} for m in (10, 30, 60)}},
+        "本轮购票": {"关闭": {}, "零票买1张，仅左侧蓝币（逐档核价），每日最多5张": {"daily_blue_tickets": True}},
+    }.items():
+        options[label] = {"type": "select", "default_case": next(iter(cases)),
+                          "cases": [{"name": name, "pipeline_override": {
+                              "对决_配置_" + label: {"attach": params}}}
+                              for name, params in cases.items()]}
+    options["擂台运行"]["description"] = (
+        "首次先选只读检查。下防需另开提交资格赛才会进组。实战会消耗现有对决券，"
+        "三胜自动完成只在核实获胜提示后结束。中断后可从五图阵容页续跑。")
+    options["顶号处理"]["description"] = (
+        "仅擂台实战。手机登录后先等待，到时若提示仍在，尝试重连一次，手机可能掉线。"
+        "停止任务可取消。中断的比赛以游戏结算为准。")
+    options["提交资格赛"]["description"] = "仅首次下防完成后进组。已进组无需开启。"
+    options["本轮购票"]["label"] = "每日购票"
+    options["本轮购票"]["description"] = (
+        "启用后每天零票时自动补一张，每日最多五张。仅左侧蓝币，前三张分别为40、50、60，"
+        "后续每张上限100，报价不明即停。关闭可停止后续补票。")
     defense_cases = [
         {
             "name": label,
@@ -1224,7 +1297,8 @@ def build_options() -> dict:
     # MFA persists a numerical index. Never move any of the G56 choices,
     # especially the old three-race or custom-count slots, to continuous play.
     options["多人_运行局数"]["cases"].sort(
-        key=lambda case: 10001 if case["name"] == "持续运行" else
+        key=lambda case: 10002 if case["name"] == "持续运行（挂机容错）" else
+        10001 if case["name"] == "持续运行" else
         case["pipeline_override"]["多人_配置_运行局数"]["attach"].get("max_rounds", 10000)
     )
     for name, limit in ROTATING_SERIES.items():
@@ -1237,7 +1311,6 @@ def _mp_preset(options: dict, *, daily: bool, resume: bool = False) -> dict:
     # task shows the actual execution settings instead of an unrelated preview.
     selected = {key: opt["default_case"] for key, opt in options.items()
                 if key.startswith("多人_") and "default_case" in opt}
-    selected["多人_用油方式"] = "智能用油" if daily else "按原选车方案"
     if daily:
         selected.update(多人_运行模式="实机自动开赛", 多人_运行局数="10 局（推荐）", 多人_达标停止="仅按局数")
     if resume:
@@ -1253,15 +1326,25 @@ def _mp_preset(options: dict, *, daily: bool, resume: bool = False) -> dict:
     }
 
 
+def _league_preset(options: dict) -> dict:
+    profile = _mp_preset(options, daily=True)
+    profile.update(name="多人上 · 按段位停止", label="限段",
+                   description="默认最多 3 局，到宗师即停。可修改局数和目标段位。里程碑已满也会开赛，消耗燃油并影响评级。")
+    profile["task"][0]["option"].update(多人_运行局数="3 局（快速试跑）", 多人_达标停止="目标段位",
+                                       多人_目标段位="宗师", 多人_跑图磁带="仅本地记录")
+    return profile
+
+
 def _milestone_preset(name: str, limit: int, options: dict) -> dict:
     if name == "经典多人":
         profile = _mp_preset(options, daily=False)
         profile["task"][0]["option"].update(多人_运行模式="实机自动开赛", 多人_运行局数="持续运行",
-                                           多人_用油方式="智能用油", 多人_达标停止="刷满即停（34000 分）")
+                                           多人_达标停止="刷满即停（34000 分）")
     else:
         selected = {f"{name}_运行方式": f"刷满即停（{limit} 分）", f"{name}_选车": "停止并提示"}
         profile = {"task": [{"name": name, "enabled": True, "option": selected}]}
-    profile.update(name=f"{name} · 刷到 {limit} 分", label=name[:2],
+    label = TASK_DISPLAY["多人_通用循环入口" if name == "经典多人" else f"多人_{name}入口"][1]
+    profile.update(name=f"{label} · 刷到 {limit} 分", label=label,
                    description="实机开赛，会使用燃油并影响评级。达到目标或没有可用车时停止。")
     return profile
 
@@ -1275,8 +1358,8 @@ def write_interface(out: Path, options: dict) -> None:
             "name": "MA9 成品基线包",
             "version": "v0.1.0-baseline",
             "title": "MA9 · 狂野飙车助手",
-            "description": "选择一个赛事，首次建议先预演。使用刷分预设会自动开赛，请核对后启动。",
-            "group": [{"name": name, "default_expand": name == "多人"}
+            "description": "首次请打开包内 MA9-我的车单.html → 首次配置，完成自检和预演。使用刷分预设会自动开赛，请核对后启动。",
+            "group": [{"name": name, "default_expand": name in ("多人", "擂台")}
                       for name in ("启动", "多人", "擂台", "车库", "诊断", "工具")],
             "preset": [
                 {"name": "常用任务", "label": "常用", "task": [
@@ -1284,17 +1367,22 @@ def write_interface(out: Path, options: dict) -> None:
                      **({"option": {"多人_运行模式": "仅选车预演"}} if checked else {})}
                     for name, entry, checked, _, _ in TASKS
                 ]},
+                {"name": "多人自检", "label": "自检", "task": [{"name": task_names[entry], "enabled": True} for entry in
+                    ("多人运行时_数据自检", "多人运行时_状态只读诊断")]},
                 _mp_preset(options, daily=False),
                 _mp_preset(options, daily=True),
+                {"name": "擂台日常", "label": "擂台",
+                 "description": "只读检查、下防进组或自动进攻。目标为每日 22 手套。",
+                 "task": [{"name": task_names["对决_日常入口"], "enabled": True}]},
                 _mp_preset(options, daily=True, resume=True),
+                {"name": "多人 · 全部刷满", "label": "全满",
+                 "description": "尝试从结算、首页或赛事页返回多人主页，再实机开赛。周末开放时跑三项，平日跑两项。缺车先换项，均无车再等自然回油。",
+                 "task": [{"name": task_names["多人_全部刷满入口"], "enabled": True}]},
+                _league_preset(options),
                 *[_milestone_preset(name, limit, options)
                   for name, limit in {"经典多人": 34000, **ROTATING_SERIES}.items()],
                 {"name": "开始唤醒 · 仅打开游戏", "label": "唤醒", "task": [
                     {"name": task_names["国服_开始唤醒"], "enabled": True}]},
-                {"name": "性能分倒序预演", "label": "按分", "task": [{"name": TASKS[0][0], "enabled": True,
-                    "option": {"多人_运行模式": "仅选车预演", "多人_选车方案": "性能分倒序"}}]},
-                {"name": "多人自检", "label": "自检", "task": [{"name": task_names[entry], "enabled": True} for entry in
-                    ("多人运行时_数据自检", "多人运行时_状态只读诊断")]},
             ],
             "controller": [{"name": "安卓端", "type": "Adb", "display_short_side": 720}],
             "resource": [{"name": "官服", "path": ["./resource"]}],
@@ -1331,6 +1419,10 @@ def copy_pipelines(out: Path) -> None:
 def write_coverage_manifest(out: Path) -> None:
     sources: dict[str, str] = {}
     compiled: dict[str, str] = {}
+    driver = hashlib.sha256()
+    for name in ("race_controller", "td_race_adapter", "mp_control", "td_hud_reader",
+                 "training_hud", "training_tape"):
+        driver.update((ROOT / "agent/ma9_agent" / (name + ".py")).read_bytes())
     for path in sorted((ROOT / "agent/ma9_agent").glob("*.py")):
         digest = sha(path)
         sources[path.relative_to(ROOT).as_posix()] = digest
@@ -1351,6 +1443,7 @@ def write_coverage_manifest(out: Path) -> None:
             "marker": ".ma9-global-garage-coverage-root",
             "starts_race": False,
             "purpose": "baseline_package_runtime_screen_source_manifest",
+            "driver_sha256_16": driver.hexdigest()[:16],
             "source_sha256": sources,
             "compiled_source_modules": compiled,
         },
@@ -1431,7 +1524,9 @@ def assemble(out: Path, bundle: Path, work: Path) -> None:
     player_layout(ui)
     write_json(config_path, ui)
     (out / "output").mkdir(parents=True, exist_ok=True)
-    shutil.copytree(work / "dist/ma9-agent", out / "agent/ma9-agent")
+    # The packaged agent processes frames from Maa. Video decoding is an offline tool only.
+    shutil.copytree(work / "dist/ma9-agent", out / "agent/ma9-agent",
+                    ignore=shutil.ignore_patterns("opencv_videoio_ffmpeg*_64.dll"))
 
 
 def probe_registered_actions(out: Path, work: Path) -> set[str]:
@@ -1660,6 +1755,7 @@ def main(argv=None) -> int:
     parser.add_argument("--work", type=Path, default=DEFAULT_WORK)
     parser.add_argument("--bundle", type=Path, default=DEFAULT_BUNDLE)
     parser.add_argument("--force", action="store_true")
+    parser.add_argument("--strategy-trial-1214", action="store_true", help="include dated A9RL trial profile")
     parser.add_argument("--pack", action="store_true", help="also produce a verified MA9P resource archive")
     parser.add_argument("--keep-work", action="store_true", help="keep PyInstaller staging dir after build")
     args = parser.parse_args(argv)
@@ -1724,6 +1820,8 @@ def main(argv=None) -> int:
         "--hidden-import",
         "ma9_agent.gauntlet_daily_fsm",
         "--hidden-import",
+        "ma9_agent.gauntlet_reconnect",
+        "--hidden-import",
         "ma9_agent.gauntlet_runtime_hooks",
         "--hidden-import",
         "ma9_agent.track_recognizer",
@@ -1762,6 +1860,10 @@ def main(argv=None) -> int:
     write_interface(out, build_options())
     write_coverage_manifest(out)
     write_markers(out)
+    if args.strategy_trial_1214:
+        sys.path.insert(0, str(ROOT / "agent"))
+        from ma9_agent.gauntlet_trial import PROFILE, trial_profile
+        write_json(out / "config" / PROFILE, trial_profile())
     summary = validate_package(out, work)
 
     if {

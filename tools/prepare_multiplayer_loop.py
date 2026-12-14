@@ -377,7 +377,9 @@ def main():
                 positives.append(source.name)
                 assert "_选车_" in source.name, (vehicle["title"], source.name)
         scores.append({"title": vehicle["title"], "positives": positives})
-    write_pipeline(ROOT / os.environ.get("MA9_LOOP_OUTPUT", "assets/resource/pipeline/multiplayer_loop.json"), all_nodes)
+    output = ROOT / os.environ.get("MA9_LOOP_OUTPUT", "debug/legacy_single/multiplayer_loop.json")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    write_pipeline(output, all_nodes)
     manifest = {"schema_version": 1, "league": profile["current_league"], "trials": trial_manifest,
                 "recommended_order": [v[0]["title"] for v in available], "missing": missing,
                 "selection_policy": profile["selection_policy"],

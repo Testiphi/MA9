@@ -185,7 +185,8 @@ def main():
             node.pop("on_error")
     assert all(target in nodes for node in nodes.values() for field in ["next", "on_error"]
                for target in node.get(field, []))
-    pipeline_dir = ROOT / "assets/resource/pipeline"
+    pipeline_dir = ROOT / "debug/legacy_multiplayer"
+    pipeline_dir.mkdir(parents=True, exist_ok=True)
     shards = {"multiplayer_loop.json": {}}
     for name, node in nodes.items():
         match = re.match(r"多人循环(3|20)局_(白金|黄金|白银)_", name)

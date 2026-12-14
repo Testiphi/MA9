@@ -315,6 +315,12 @@
             "entry": "多人_周末对决入口",
             "default_check": false,
             "description": "须在周末系列赛开放期间运行，停在车辆详情，不开赛。"
+        },
+        {
+            "name": "多人里程碑全部刷满",
+            "entry": "多人_全部刷满入口",
+            "default_check": false,
+            "description": "从多人主页开始实机比赛。依次刷开放的周末、试驾、经典，使用已有燃油并影响评级。"
         }
     ],
     "option": {

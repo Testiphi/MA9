@@ -1,4 +1,15 @@
 {
+    "对决_配置_擂台运行": {"attach": {}},
+    "对决_配置_提交资格赛": {"attach": {}},
+    "对决_配置_金币换对手": {"attach": {}},
+    "对决_配置_顶号处理": {"attach": {}},
+    "对决_配置_本轮购票": {"attach": {}},
+    "对决_日常入口": {
+        "recognition": "DirectHit", "action": "Custom",
+        "custom_action": "ma9_gauntlet_daily_run",
+        "custom_action_param": {"mode": "observe_only"},
+        "timeout": 14400000, "next": []
+    },
     "对决_读取五张地图": {
         "recognition": "DirectHit",
         "action": "Custom",

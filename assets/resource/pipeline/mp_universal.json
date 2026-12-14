@@ -34,6 +34,12 @@
             "upload_race_tape_enabled": false
         }
     },
+    "多人_全部刷满入口": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "ma9_mp_all_milestones",
+        "custom_action_param": {"mode": "all_milestones"}
+    },
     "多人_试驾挑战入口": {
         "recognition": "DirectHit",
         "action": "Custom",
@@ -112,6 +118,9 @@
     },
     "多人_配置_星级限制": {"recognition": "DirectHit", "action": "DoNothing", "attach": {}},
     "多人_配置_用油方式": {"recognition": "DirectHit", "action": "DoNothing", "attach": {}},
+    "多人_配置_换车方式": {"recognition": "DirectHit", "action": "DoNothing", "attach": {}},
+    "多人_配置_进阶换车方式": {"recognition": "DirectHit", "action": "DoNothing", "attach": {}},
+    "多人_配置_倒序换车方式": {"recognition": "DirectHit", "action": "DoNothing", "attach": {}},
     "多人_配置_选车方案": {
         "recognition": "DirectHit",
         "action": "DoNothing",
