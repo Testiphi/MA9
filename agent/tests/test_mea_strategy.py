@@ -121,6 +121,38 @@ class MEAStrategyUnitTest(unittest.TestCase):
         self.assertTrue(res["plans"][0]["discarded"][0])
         self.assertTrue(res["plans"][0]["reaches_win_target"])
 
+    def test_td_balanced_reserve_does_not_borrow_shortcut_times(self):
+        tracks = [("神山垭口","自由落体"),("季风秘境","碎石山路"),("海港博物馆","集装箱风暴"),
+                  ("沙漠高速","发夹弯冲刺"),("沙漠迷雾","高塔赛道")]
+        result = self.planner.plan_td_auto_first(
+            tracks, "五区", {"9x8","sgt","速尾","狼崽","恶魔","c2","21c","cc850"},
+            opponent_times=[19.529,29.182,26.175,32.477,32.699])
+        slots = result["plans"][0]["slots"]
+        self.assertEqual(len({s["nickname"] for s in slots}), 5)
+        self.assertEqual(slots[0]["nickname"], "恶魔")
+        self.assertFalse({"21c","c2","cc850"} & {s["nickname"] for s in slots})
+        reserves = [s for s in slots if s["tier_source"] == "自动挡三维备选"]
+        self.assertEqual({s["nickname"] for s in reserves}, {"9x8","sgt"})
+        for slot in reserves:
+            self.assertEqual(slot["tier_source"], "自动挡三维备选")
+            self.assertIn(slot["nickname"], ("9x8","sgt"))
+            self.assertIsNone(slot["time"])
+            self.assertIsNone(slot["margin"])
+        self.assertIn("速尾", {s["nickname"] for s in slots})
+
+    def test_live_attack_replan_keeps_played_and_untimed_auto(self):
+        tracks = [("樱花港","城市绿洲"), ("大桥海湾","喧闹铁路"), ("旷野飙车","河岸狂飙"),
+                  ("热带天堂","胜地冲刺"), ("花都疾驰","艺术之旅")]
+        result = self.planner.plan_td_auto_first(
+            tracks, "五区", {"sgt","六子","9x8","玻璃","杰皇","f5","杰哥","c2"},
+            opponent_times=[25.649,23.432,30.666,22.783,24.916],
+            slot_outcomes=["win","loss","pending","pending","pending"],
+            round_used_cars=["c2","杰皇"])
+        slots = result["plans"][0]["slots"]
+        self.assertEqual([s["outcome"] for s in slots[:2]], ["win","loss"])
+        self.assertEqual([s["nickname"] for s in slots[2:]], ["sgt","六子","9x8"])
+        self.assertIsNone(slots[3]["margin"])
+
     def test_td_auto_first_rejects_low_nitro_theory_only_bolide_on_tunnel_sprint(self) -> None:
         # Low-nitro theory-only cars (e.g. Bugatti Bolide, nitro=40.76 < 48) underperform
         # in TouchDrive on 沙漠高速/隧道冲刺; 9x8 (自动+高手) must be preferred and

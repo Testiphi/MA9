@@ -116,7 +116,7 @@ class DuelSelectionTests(unittest.TestCase):
         ]}
         plan = plan_live_weak_defense(tracks, scan, vehicle_class="C")
         self.assertEqual(plan["vehicle_class"], "C")
-        self.assertEqual(plan["strategy"], "live_lowest_current_performance_C")
+        self.assertEqual(plan["strategy"], "live_lowest_current_performance_C_with_lower_fallback")
         self.assertEqual([slot["vehicle_id"] for slot in plan["slots"]],
                          ["f", "e", "d", "c", "b"])
         self.assertTrue(all(slot["class"] == "C" for slot in plan["slots"]))
@@ -133,7 +133,12 @@ class DuelSelectionTests(unittest.TestCase):
         self.assertEqual(len(imported["tracks"]), 83)
         generated = json.loads((ROOT / "data/generated/duel_auto_candidates.json").read_text(
             encoding="utf-8"))
-        self.assertEqual(generated, imported)
+        # Upstream scores may advance without changing any automatic order.
+        strategy = json.loads((ROOT / "data/generated/duel_mea_strategy.json").read_bytes())
+        self.assertEqual(generated["source_sha256"],strategy["source_sha256"]["gauntlet_data.json"])
+        self.assertEqual(generated["tracks"],imported["tracks"])
+        self.assertEqual(generated["schema_version"],imported["schema_version"])
+        self.assertEqual(generated["candidate_tier"],imported["candidate_tier"])
 
 
 if __name__ == "__main__":

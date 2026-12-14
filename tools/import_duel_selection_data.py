@@ -1,4 +1,4 @@
-"""Import the reviewed Gauntlet automatic-car order into MA9 stable vehicle IDs."""
+"""Read-only, independent check of the v1 automatic order. Publish via sync_mea_strategy."""
 
 from __future__ import annotations
 
@@ -12,7 +12,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_SOURCE = ROOT.parent / "MutualExclusionAllocator" / "repo"
-OUTPUT = ROOT / "data" / "generated" / "duel_auto_candidates.json"
 
 
 def key(value: str) -> str:
@@ -23,13 +22,19 @@ def key(value: str) -> str:
 def build(source: Path, catalog: dict) -> tuple[dict, dict]:
     gauntlet_path = source / "gauntlet_data.json"
     car_path = source / "cars.json"
-    raw = gauntlet_path.read_bytes()
+    return from_bytes(gauntlet_path.read_bytes(), car_path.read_bytes(), catalog)
+
+
+def from_bytes(raw, cars_raw, catalog):
     gauntlet = json.loads(raw)
-    car_data = json.loads(car_path.read_text(encoding="utf-8"))
+    car_data = json.loads(cars_raw)
     by_title = {key(row["title"]): row for row in catalog["vehicles"]}
     if len(by_title) != len(catalog["vehicles"]):
         raise ValueError("MA9 catalog contains ambiguous normalized titles")
-    nickname_map = car_data["_nickname_map"]
+    nickname_map = dict(car_data["_nickname_map"])
+    for car in car_data["cars"]:
+        if car.get("nickname"):
+            nickname_map.setdefault(car["nickname"],car["title"])
     mapped: list[dict] = []
     unresolved: set[str] = set()
     seen_tracks: set[tuple[str, str]] = set()
@@ -44,7 +49,7 @@ def build(source: Path, catalog: dict) -> tuple[dict, dict]:
         for zone in ("五区", "四区"):
             candidates = []
             seen_cars: set[str] = set()
-            for entry in track.get(zone, {}).get("自动", []):
+            for entry in track[zone]["自动"]:
                 cars = entry.get("cars", [])
                 if len(cars) != 1:
                     raise ValueError(f"expected a single car in {big}/{small}/{zone}: {cars}")
@@ -85,14 +90,20 @@ def main() -> int:
     parser.add_argument("--source", type=Path, default=DEFAULT_SOURCE)
     args = parser.parse_args()
     catalog = json.loads((ROOT / "data/generated/vehicle_catalog.json").read_text(encoding="utf-8"))
+    sys.dont_write_bytecode = True
+    sys.path.insert(0,str(ROOT))
+    from tools.sync_mea_strategy import build_mea_strategy
+    _, reference, _ = build_mea_strategy(args.source,catalog)
     result, report = build(args.source, catalog)
+    if result["tracks"] != reference["tracks"]:
+        raise ValueError("automatic order differs from full conversion")
     if report["unresolved_aliases"]:
         print(json.dumps(report, ensure_ascii=False, indent=2))
         print("Unresolved car names; refusing to publish an incomplete reference", file=sys.stderr)
         return 1
-    OUTPUT.parent.mkdir(parents=True, exist_ok=True)
-    OUTPUT.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(json.dumps({"output": str(OUTPUT), **report}, ensure_ascii=False, indent=2))
+    # The v1 file must move with the v2 strategy. This legacy command is audit-only.
+    print(json.dumps({"mode":"audit_only","publisher":"tools/sync_mea_strategy.py", **report},
+                     ensure_ascii=False, indent=2))
     return 0
 
 

@@ -1941,15 +1941,77 @@ class MEAStrategyPlanner:
                 sources[nick] = "td_live" if nick in live_map else "理论兜底"
                 admitted.append((2, t, order, nick))
 
-            admitted.sort(key=lambda item: (item[0], item[1], item[2]))
+            # Balance fallback for standard five-map TouchDrive only. Never
+            # import a shortcut time, nor claim the car is a per-map pick.
+            td_preferred = ("9x8", "sgt", "英灵殿", "六子", "650s", "fp1", "sf90",
+                            "西安", "塞纳", "499p", "t牛", "007s", "霓虹gtr", "fe3",
+                            "小牛", "600lt", "mc20gt2", "ep9", "f8", "新康塔什", "腾风", "mc20", "速尾")
+            def eligible(nick):
+                meta = self.cars_by_nick.get(nick, {})
+                if nick in {"21c", "c2", "肥龙"} and norm_stars.get(nick, 0) < 5:
+                    return False
+                return pair == ("神山垭口", "自由落体") or (
+                    nick not in {"杰皇", "杰哥", "玻璃", "f5", "f5r", "恶魔", "cc850"}
+                    and (meta.get("max_speed") or 0) < 450)
+            admitted = [item for item in admitted if eligible(item[3])]
+            if len(tracks) == 5:
+                for nick in td_preferred:
+                    meta = self.cars_by_nick.get(nick, {})
+                    if (not eligible(nick) or nick in seen or nick not in owned_nicks or zkey not in meta.get("zones", ())
+                            or (meta.get("nitro") or 0) < min_theory_nitro
+                            or (meta.get("handling") or 0) < min_theory_handling):
+                        continue
+                    order += 1
+                    times[nick] = None
+                    sources[nick] = "自动挡三维备选"
+                    admitted.append((3, 1e9, order, nick))
+
+            # A manual benchmark is
+            # not evidence that TouchDrive can exploit extreme top speed.
+            def td_band(item):
+                tier, _, _, nick = item
+                meta = self.cars_by_nick.get(nick, {})
+                if nick in {"杰皇", "f5", "f5r", "杰哥", "玻璃"} or (meta.get("max_speed") or 0) >= 480:
+                    return 0 if tier == 0 else 8
+                if tier == 3:
+                    return 4
+                balanced = nick in td_preferred
+                if nick in live_map:
+                    return 0 if balanced else 1
+                if balanced:
+                    return 1 if tier == 0 else 2
+                if tier == 0:
+                    return 3
+                suitable = ((meta.get("handling") or 0) >= min_theory_handling
+                            and (meta.get("nitro") or 0) >= min_theory_nitro
+                            and (meta.get("max_speed") or 0) < 450)
+                return 5 if suitable else 5 + tier
+
+            admitted.sort(key=lambda item: (td_band(item), item[0], item[1], item[2]))
             groups = [[nick] for _, _, _, nick in admitted]
-            c2p = {nick: idx for idx, (_, _, _, nick) in enumerate(admitted)}
+            c2p = {item[3]: td_band(item) * 10 + min(i, 9) for i, item in enumerate(admitted)}
             candidates.append({"groups": groups, "car_to_priority": c2p, "times": times})
             slot_sources.append(sources)
 
-        has_opp = opponent_times is not None and any(
-            parse_opponent_time(v) is not None for v in opponent_times
-        )
+        # Allocate unique TD choices before the BO5 margin optimizer.
+        # Otherwise a faster manual lap can override every automatic tier.
+        slot_outcomes = list(slot_outcomes or ())
+        slot_used_cars = list(slot_used_cars or ())
+        round_used_cars = list(round_used_cars or ())
+        pending = [i for i in range(len(tracks))
+                   if i >= len(slot_outcomes) or slot_outcomes[i] not in ("win", "loss")]
+        reserved = self.normalize_owned_nicknames(round_used_cars + [k for k in slot_used_cars if k])
+        owned_nicks = set(owned_nicks) - set(reserved)
+        ranked = generate_ranked_schemes(
+            [dict(candidates[i], times={}) for i in pending], owned_nicks, limit,
+            check_cancelled=check_cancelled)
+        if ranked and all(ranked[0]["assignment"]):
+            for i, nick in zip(pending, ranked[0]["assignment"]):
+                candidates[i] = dict(candidates[i], groups=[[nick]],
+                                     times={nick: candidates[i]["times"].get(nick)},
+                                     car_to_priority={nick: candidates[i]["car_to_priority"][nick]})
+        opponent_times = list(opponent_times or ())
+        has_opp = any(parse_opponent_time(v) is not None for v in opponent_times)
         if has_opp:
             raw = generate_matchup_schemes(
                 candidates,
@@ -1984,6 +2046,16 @@ class MEAStrategyPlanner:
                     )
                     for idx in range(len(tracks))
                 ]
+                # BO5 cannot score an untimed auto entry, but the game
+                # still requires a physical car. Keep its margin unknown.
+                if ranked and all(ranked[0]["assignment"]):
+                    for i, nick in zip(pending, ranked[0]["assignment"]):
+                        if not slots[i]["vehicle_id"] and sch["discarded"][i]:
+                            slots[i] = self._decorate_slot(
+                                i + 1, tracks[i], nick, priority=candidates[i]["car_to_priority"][nick],
+                                time=candidates[i]["times"].get(nick), opponent_time=sch["opponent_times"][i],
+                                discarded=True, discard_reason=sch["discard_reasons"][i],
+                                tier_source=slot_sources[i].get(nick))
                 playable = [
                     s for s in slots if s["outcome"] == "pending" and not s["discarded"] and s["vehicle_id"]
                 ]

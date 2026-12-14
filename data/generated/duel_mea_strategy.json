@@ -3,8 +3,8 @@
   "server": "cn",
   "source": "ma9-gauntlet-strategy-data",
   "source_sha256": {
-    "cars.json": "6c5f886d11e5986ba6cbaee7373e5b13939c5526b10a60d1b6c40ed4ccaf6b36",
-    "gauntlet_data.json": "3bce324938a91ec0b6320d6e4f15d50aeb0b055de36026955a0afe9723b54414"
+    "cars.json": "4654be1eb2567bac735b9e9b4b407bf3cb69229623839a63bcabb4d4f0ebc2f7",
+    "gauntlet_data.json": "33e332ff583ca6541150a94de935c1559056aaa23a29ca277119e9c3a638a9bd"
   },
   "cars": [
     {
@@ -6453,7 +6453,8 @@
           ]
         }
       },
-      "has_special_route": true
+      "has_special_route": true,
+      "special_route_note": "跳图"
     },
     {
       "big": "古老斗技场",
@@ -6898,7 +6899,8 @@
           ]
         }
       },
-      "has_special_route": true
+      "has_special_route": true,
+      "special_route_note": "跳图"
     },
     {
       "big": "古老斗技场",
@@ -7114,6 +7116,13 @@
               "stars": null,
               "oc": false,
               "time": 32.29
+            },
+            {
+              "vehicle_id": "car_7ce3d6f5e1d75ad0",
+              "name": "六子",
+              "stars": null,
+              "oc": false,
+              "time": 33.4
             }
           ],
           "高手": [
@@ -7137,6 +7146,13 @@
               "stars": 5,
               "oc": false,
               "time": 30.8
+            },
+            {
+              "vehicle_id": "car_7ce3d6f5e1d75ad0",
+              "name": "六子",
+              "stars": 6,
+              "oc": false,
+              "time": 33.8
             }
           ],
           "普通": [
@@ -7156,6 +7172,12 @@
               "vehicle_id": "car_0cc6e978d0dff6d0",
               "name": "ssc",
               "stars": 5,
+              "oc": false
+            },
+            {
+              "vehicle_id": "car_7ce3d6f5e1d75ad0",
+              "name": "六子",
+              "stars": 6,
               "oc": false
             }
           ],
@@ -8534,7 +8556,8 @@
           ]
         }
       },
-      "has_special_route": true
+      "has_special_route": true,
+      "special_route_note": "跳楼"
     },
     {
       "big": "大桥海湾",
@@ -9773,7 +9796,7 @@
               "name": "肥龙",
               "stars": null,
               "oc": false,
-              "time": 22.766
+              "time": 22.76
             },
             {
               "vehicle_id": "car_b862fc6f029a1944",
@@ -10197,7 +10220,8 @@
           ]
         }
       },
-      "has_special_route": true
+      "has_special_route": true,
+      "special_route_note": "跳船"
     },
     {
       "big": "高地穿梭",
@@ -11458,7 +11482,7 @@
               "name": "火山",
               "stars": null,
               "oc": false,
-              "time": 26.583
+              "time": 26.58
             }
           ],
           "高手": [
@@ -11691,7 +11715,7 @@
               "name": "火山",
               "stars": null,
               "oc": false,
-              "time": 26.583
+              "time": 26.58
             }
           ],
           "高手": [
@@ -12467,7 +12491,7 @@
               "name": "f5",
               "stars": 3,
               "oc": false,
-              "time": 38.549
+              "time": 38.54
             },
             {
               "vehicle_id": "car_93bd4ec743f8d274",
@@ -12627,7 +12651,7 @@
               "name": "f5",
               "stars": 3,
               "oc": false,
-              "time": 38.549
+              "time": 38.54
             },
             {
               "vehicle_id": "car_7239a9e434ed5e58",
@@ -13208,11 +13232,11 @@
               "time": 22.5
             },
             {
-              "vehicle_id": "car_ad3713da36d5a513",
-              "name": "狼崽",
+              "vehicle_id": "car_63b10b854c8a7611",
+              "name": "陀飞轮",
               "stars": null,
               "oc": false,
-              "time": 22.533
+              "time": 22.7
             },
             {
               "vehicle_id": "car_46e32d01720ea995",
@@ -13254,14 +13278,7 @@
               "name": "肥龙",
               "stars": null,
               "oc": false,
-              "time": 22.966
-            },
-            {
-              "vehicle_id": "car_63b10b854c8a7611",
-              "name": "陀飞轮",
-              "stars": null,
-              "oc": false,
-              "time": 22.99
+              "time": 22.96
             },
             {
               "vehicle_id": "car_35db1d5afe1a9a93",
@@ -13283,6 +13300,13 @@
               "stars": null,
               "oc": false,
               "time": 23.47
+            },
+            {
+              "vehicle_id": "car_ad3713da36d5a513",
+              "name": "狼崽",
+              "stars": null,
+              "oc": false,
+              "time": 24.19
             },
             {
               "vehicle_id": "car_632892cf2c55f8dd",
@@ -13487,13 +13511,6 @@
         "四区": {
           "理论": [
             {
-              "vehicle_id": "car_ad3713da36d5a513",
-              "name": "狼崽",
-              "stars": null,
-              "oc": false,
-              "time": 22.533
-            },
-            {
               "vehicle_id": "car_f7f5bc5f07338b3b",
               "name": "肥龙",
               "stars": null,
@@ -13555,6 +13572,13 @@
               "stars": null,
               "oc": false,
               "time": 24.05
+            },
+            {
+              "vehicle_id": "car_ad3713da36d5a513",
+              "name": "狼崽",
+              "stars": null,
+              "oc": false,
+              "time": 24.19
             },
             {
               "vehicle_id": "car_632892cf2c55f8dd",
@@ -14194,7 +14218,7 @@
               "name": "杰弟",
               "stars": null,
               "oc": false,
-              "time": 22.166
+              "time": 22.16
             },
             {
               "vehicle_id": "car_10d54088228a5464",
@@ -15694,13 +15718,6 @@
               "sc_type": "滑栏杆"
             },
             {
-              "vehicle_id": "car_f7f5bc5f07338b3b",
-              "name": "肥龙",
-              "stars": null,
-              "oc": false,
-              "time": 22.266
-            },
-            {
               "vehicle_id": "car_b862fc6f029a1944",
               "name": "白龙",
               "stars": null,
@@ -15761,6 +15778,13 @@
               "stars": null,
               "oc": false,
               "time": 22.57
+            },
+            {
+              "vehicle_id": "car_f7f5bc5f07338b3b",
+              "name": "肥龙",
+              "stars": null,
+              "oc": false,
+              "time": 22.62
             },
             {
               "vehicle_id": "car_67cc452957db60ce",
@@ -16270,7 +16294,8 @@
           ]
         }
       },
-      "has_special_route": true
+      "has_special_route": true,
+      "special_route_note": "滑栏杆"
     },
     {
       "big": "西部牧场",
@@ -16346,7 +16371,7 @@
               "name": "肥龙",
               "stars": null,
               "oc": false,
-              "time": 23.533
+              "time": 23.53
             },
             {
               "vehicle_id": "car_005c710a33e5b250",
@@ -16828,6 +16853,20 @@
               "sc_type": "滑雪"
             },
             {
+              "vehicle_id": "car_d64a2fe90e3e24c7",
+              "name": "r兔",
+              "stars": null,
+              "oc": false,
+              "time": 18.01
+            },
+            {
+              "vehicle_id": "car_322998669997b09d",
+              "name": "21c",
+              "stars": null,
+              "oc": false,
+              "time": 18.04
+            },
+            {
               "vehicle_id": "car_20b01075d7b8c75b",
               "name": "法拉第",
               "stars": null,
@@ -16844,13 +16883,6 @@
               "time": 18.09,
               "sc": true,
               "sc_type": "滑雪"
-            },
-            {
-              "vehicle_id": "car_d64a2fe90e3e24c7",
-              "name": "r兔",
-              "stars": null,
-              "oc": false,
-              "time": 18.09
             },
             {
               "vehicle_id": "car_10d54088228a5464",
@@ -16879,13 +16911,6 @@
               "stars": null,
               "oc": false,
               "time": 18.18
-            },
-            {
-              "vehicle_id": "car_322998669997b09d",
-              "name": "21c",
-              "stars": null,
-              "oc": false,
-              "time": 18.19
             },
             {
               "vehicle_id": "car_d51e24a1fd5f83c0",
@@ -17407,7 +17432,8 @@
           ]
         }
       },
-      "has_special_route": true
+      "has_special_route": true,
+      "special_route_note": "滑雪"
     },
     {
       "big": "神山垭口",
@@ -19249,7 +19275,8 @@
           ]
         }
       },
-      "has_special_route": true
+      "has_special_route": true,
+      "special_route_note": "滑栏杆"
     },
     {
       "big": "热带天堂",
@@ -19953,6 +19980,13 @@
               "time": 19.6
             },
             {
+              "vehicle_id": "car_63b10b854c8a7611",
+              "name": "陀飞轮",
+              "stars": null,
+              "oc": false,
+              "time": 19.72
+            },
+            {
               "vehicle_id": "car_2b594c0526416d01",
               "name": "f5r",
               "stars": null,
@@ -19972,13 +20006,6 @@
               "stars": null,
               "oc": false,
               "time": 19.83
-            },
-            {
-              "vehicle_id": "car_63b10b854c8a7611",
-              "name": "陀飞轮",
-              "stars": null,
-              "oc": false,
-              "time": 19.87
             },
             {
               "vehicle_id": "car_3e780fbcb818eaa2",
@@ -20280,7 +20307,8 @@
           ]
         }
       },
-      "has_special_route": true
+      "has_special_route": true,
+      "special_route_note": "跳图"
     },
     {
       "big": "樱花港",
@@ -20719,13 +20747,6 @@
               "time": 22.08
             },
             {
-              "vehicle_id": "car_ad3713da36d5a513",
-              "name": "狼崽",
-              "stars": null,
-              "oc": false,
-              "time": 22.166
-            },
-            {
               "vehicle_id": "car_63b10b854c8a7611",
               "name": "陀飞轮",
               "stars": null,
@@ -20979,13 +21000,6 @@
         },
         "四区": {
           "理论": [
-            {
-              "vehicle_id": "car_ad3713da36d5a513",
-              "name": "狼崽",
-              "stars": null,
-              "oc": false,
-              "time": 22.166
-            },
             {
               "vehicle_id": "car_3e851ea4c5a4b766",
               "name": "sf90",
@@ -21482,7 +21496,8 @@
           ]
         }
       },
-      "has_special_route": true
+      "has_special_route": true,
+      "special_route_note": "挂桥"
     },
     {
       "big": "摩登城市",
@@ -21503,6 +21518,13 @@
               "stars": null,
               "oc": false,
               "time": 21.51
+            },
+            {
+              "vehicle_id": "car_63b10b854c8a7611",
+              "name": "陀飞轮",
+              "stars": null,
+              "oc": false,
+              "time": 21.67
             },
             {
               "vehicle_id": "car_2b594c0526416d01",
@@ -22033,7 +22055,7 @@
               "name": "肥龙",
               "stars": null,
               "oc": false,
-              "time": 20.666
+              "time": 20.66
             },
             {
               "vehicle_id": "car_3e780fbcb818eaa2",
@@ -22916,7 +22938,8 @@
           ]
         }
       },
-      "has_special_route": true
+      "has_special_route": true,
+      "special_route_note": "滑栏杆"
     },
     {
       "big": "摩登城市",
@@ -23798,7 +23821,8 @@
           ]
         }
       },
-      "has_special_route": true
+      "has_special_route": true,
+      "special_route_note": "跳图"
     },
     {
       "big": "沙漠高速",
@@ -23849,6 +23873,20 @@
               "time": 21.19
             },
             {
+              "vehicle_id": "car_d51e24a1fd5f83c0",
+              "name": "c2",
+              "stars": null,
+              "oc": false,
+              "time": 21.45
+            },
+            {
+              "vehicle_id": "car_274a1696929910e2",
+              "name": "杰弟",
+              "stars": null,
+              "oc": false,
+              "time": 21.49
+            },
+            {
               "vehicle_id": "car_10d54088228a5464",
               "name": "杰皇",
               "stars": null,
@@ -23856,25 +23894,11 @@
               "time": 21.5
             },
             {
-              "vehicle_id": "car_274a1696929910e2",
-              "name": "杰弟",
-              "stars": null,
-              "oc": false,
-              "time": 21.53
-            },
-            {
               "vehicle_id": "car_322998669997b09d",
               "name": "21c",
               "stars": null,
               "oc": false,
               "time": 21.54
-            },
-            {
-              "vehicle_id": "car_d51e24a1fd5f83c0",
-              "name": "c2",
-              "stars": null,
-              "oc": false,
-              "time": 21.55
             },
             {
               "vehicle_id": "car_068474e594e61e0f",
@@ -25407,7 +25431,8 @@
           ]
         }
       },
-      "has_special_route": true
+      "has_special_route": true,
+      "special_route_note": "跳图"
     },
     {
       "big": "狂野赛车场",
@@ -25476,7 +25501,7 @@
               "name": "c2",
               "stars": null,
               "oc": false,
-              "time": 31.766
+              "time": 31.76
             },
             {
               "vehicle_id": "car_274a1696929910e2",
@@ -26230,7 +26255,8 @@
           ]
         }
       },
-      "has_special_route": true
+      "has_special_route": true,
+      "special_route_note": "跳图"
     },
     {
       "big": "狂野赛车场",
@@ -28629,6 +28655,15 @@
               "sc_type": "新跳图"
             },
             {
+              "vehicle_id": "car_274a1696929910e2",
+              "name": "杰弟",
+              "stars": null,
+              "oc": false,
+              "time": 15.18,
+              "sc": true,
+              "sc_type": "新跳图"
+            },
+            {
               "vehicle_id": "car_70f43e28c4fa312c",
               "name": "秋王",
               "stars": null,
@@ -28920,6 +28955,15 @@
               "sc_type": "新跳图"
             },
             {
+              "vehicle_id": "car_93bd4ec743f8d274",
+              "name": "恶魔",
+              "stars": null,
+              "oc": false,
+              "time": 15.98,
+              "sc": true,
+              "sc_type": "新跳图"
+            },
+            {
               "vehicle_id": "car_074ac4fc61a292c8",
               "name": "sgt",
               "stars": null,
@@ -29128,7 +29172,8 @@
           "自动": []
         }
       },
-      "has_special_route": true
+      "has_special_route": true,
+      "special_route_note": "跳图"
     },
     {
       "big": "冰火岛",
@@ -29176,7 +29221,7 @@
               "name": "杰弟",
               "stars": null,
               "oc": false,
-              "time": 31.933
+              "time": 31.93
             },
             {
               "vehicle_id": "car_cf27d85139316917",
@@ -29190,14 +29235,7 @@
               "name": "爱音",
               "stars": null,
               "oc": false,
-              "time": 32.066
-            },
-            {
-              "vehicle_id": "car_ad3713da36d5a513",
-              "name": "狼崽",
-              "stars": null,
-              "oc": false,
-              "time": 32.299
+              "time": 32.06
             },
             {
               "vehicle_id": "car_10d54088228a5464",
@@ -29211,7 +29249,7 @@
               "name": "fp1",
               "stars": null,
               "oc": false,
-              "time": 32.599
+              "time": 32.59
             },
             {
               "vehicle_id": "car_3e780fbcb818eaa2",
@@ -29832,7 +29870,8 @@
           ]
         }
       },
-      "has_special_route": true
+      "has_special_route": true,
+      "special_route_note": "跳图"
     },
     {
       "big": "花都疾驰",
@@ -30737,7 +30776,8 @@
           "自动": []
         }
       },
-      "has_special_route": true
+      "has_special_route": true,
+      "special_route_note": "跳图"
     },
     {
       "big": "花都疾驰",
@@ -31523,13 +31563,6 @@
               "time": 20.45
             },
             {
-              "vehicle_id": "car_ad3713da36d5a513",
-              "name": "狼崽",
-              "stars": null,
-              "oc": false,
-              "time": 20.533
-            },
-            {
               "vehicle_id": "car_274a1696929910e2",
               "name": "杰弟",
               "stars": null,
@@ -31805,13 +31838,6 @@
         "四区": {
           "理论": [
             {
-              "vehicle_id": "car_ad3713da36d5a513",
-              "name": "狼崽",
-              "stars": null,
-              "oc": false,
-              "time": 20.533
-            },
-            {
               "vehicle_id": "car_3fd45e910571a8a8",
               "name": "爱音",
               "stars": null,
@@ -32060,7 +32086,14 @@
               "name": "c2",
               "stars": null,
               "oc": false,
-              "time": 29.7
+              "time": 29.64
+            },
+            {
+              "vehicle_id": "car_7239a9e434ed5e58",
+              "name": "杰哥",
+              "stars": null,
+              "oc": false,
+              "time": 29.66
             },
             {
               "vehicle_id": "car_b6e90f64957fccdb",
@@ -32070,18 +32103,11 @@
               "time": 29.8
             },
             {
-              "vehicle_id": "car_7239a9e434ed5e58",
-              "name": "杰哥",
-              "stars": null,
-              "oc": false,
-              "time": 29.85
-            },
-            {
               "vehicle_id": "car_322998669997b09d",
               "name": "21c",
               "stars": null,
               "oc": false,
-              "time": 29.99
+              "time": 29.95
             },
             {
               "vehicle_id": "car_46e32d01720ea995",
@@ -32449,13 +32475,6 @@
               "time": 22.93
             },
             {
-              "vehicle_id": "car_ad3713da36d5a513",
-              "name": "狼崽",
-              "stars": null,
-              "oc": false,
-              "time": 23.066
-            },
-            {
               "vehicle_id": "car_63b10b854c8a7611",
               "name": "陀飞轮",
               "stars": null,
@@ -32727,13 +32746,6 @@
         },
         "四区": {
           "理论": [
-            {
-              "vehicle_id": "car_ad3713da36d5a513",
-              "name": "狼崽",
-              "stars": null,
-              "oc": false,
-              "time": 23.066
-            },
             {
               "vehicle_id": "car_3fd45e910571a8a8",
               "name": "爱音",
@@ -34461,7 +34473,7 @@
               "name": "肥龙",
               "stars": null,
               "oc": false,
-              "time": 26.549
+              "time": 26.54
             },
             {
               "vehicle_id": "car_b6e90f64957fccdb",
@@ -35030,13 +35042,6 @@
               "time": 20.2
             },
             {
-              "vehicle_id": "car_ad3713da36d5a513",
-              "name": "狼崽",
-              "stars": null,
-              "oc": false,
-              "time": 20.266
-            },
-            {
               "vehicle_id": "car_274a1696929910e2",
               "name": "杰弟",
               "stars": null,
@@ -35241,13 +35246,6 @@
         },
         "四区": {
           "理论": [
-            {
-              "vehicle_id": "car_ad3713da36d5a513",
-              "name": "狼崽",
-              "stars": null,
-              "oc": false,
-              "time": 20.266
-            },
             {
               "vehicle_id": "car_322998669997b09d",
               "name": "21c",
@@ -35654,7 +35652,7 @@
               "name": "爱音",
               "stars": null,
               "oc": false,
-              "time": 24.666
+              "time": 24.66
             },
             {
               "vehicle_id": "car_10d54088228a5464",
@@ -36241,6 +36239,13 @@
               "sc_type": "滑栏杆"
             },
             {
+              "vehicle_id": "car_3e780fbcb818eaa2",
+              "name": "9x8",
+              "stars": null,
+              "oc": false,
+              "time": 19.16
+            },
+            {
               "vehicle_id": "car_074ac4fc61a292c8",
               "name": "sgt",
               "stars": null,
@@ -36248,18 +36253,11 @@
               "time": 19.17
             },
             {
-              "vehicle_id": "car_3e780fbcb818eaa2",
-              "name": "9x8",
-              "stars": null,
-              "oc": false,
-              "time": 19.19
-            },
-            {
               "vehicle_id": "car_3e851ea4c5a4b766",
               "name": "sf90",
               "stars": null,
               "oc": false,
-              "time": 19.199,
+              "time": 19.19,
               "sc": true,
               "sc_type": "滑栏杆"
             },
@@ -36489,18 +36487,18 @@
               "sc_type": "滑栏杆"
             },
             {
+              "vehicle_id": "car_3e780fbcb818eaa2",
+              "name": "9x8",
+              "stars": null,
+              "oc": false,
+              "time": 19.16
+            },
+            {
               "vehicle_id": "car_074ac4fc61a292c8",
               "name": "sgt",
               "stars": null,
               "oc": false,
               "time": 19.17
-            },
-            {
-              "vehicle_id": "car_3e780fbcb818eaa2",
-              "name": "9x8",
-              "stars": null,
-              "oc": false,
-              "time": 19.19
             },
             {
               "vehicle_id": "car_70f43e28c4fa312c",
@@ -36610,7 +36608,8 @@
           ]
         }
       },
-      "has_special_route": true
+      "has_special_route": true,
+      "special_route_note": "滑栏杆"
     },
     {
       "big": "凌空之巅",
@@ -36847,6 +36846,13 @@
         "四区": {
           "理论": [
             {
+              "vehicle_id": "car_cf27d85139316917",
+              "name": "f5",
+              "stars": null,
+              "oc": false,
+              "time": 33.72
+            },
+            {
               "vehicle_id": "car_db01e0aad4ce9a8f",
               "name": "速尾",
               "stars": null,
@@ -37038,6 +37044,13 @@
               "stars": null,
               "oc": false,
               "time": 25.19
+            },
+            {
+              "vehicle_id": "car_63b10b854c8a7611",
+              "name": "陀飞轮",
+              "stars": null,
+              "oc": false,
+              "time": 25.3
             },
             {
               "vehicle_id": "car_14e44fdbf8cb35c6",
@@ -37865,6 +37878,15 @@
               "sc_type": "跳图"
             },
             {
+              "vehicle_id": "car_b6e90f64957fccdb",
+              "name": "cc850",
+              "stars": 6,
+              "oc": false,
+              "time": 26.82,
+              "sc": true,
+              "sc_type": "跳图"
+            },
+            {
               "vehicle_id": "car_10d54088228a5464",
               "name": "杰皇",
               "stars": 6,
@@ -38166,7 +38188,8 @@
           ]
         }
       },
-      "has_special_route": true
+      "has_special_route": true,
+      "special_route_note": "跳图跑法"
     },
     {
       "big": "海港博物馆",
@@ -38194,6 +38217,13 @@
               "stars": null,
               "oc": false,
               "time": 29.9
+            },
+            {
+              "vehicle_id": "car_63b10b854c8a7611",
+              "name": "陀飞轮",
+              "stars": null,
+              "oc": false,
+              "time": 30.03
             },
             {
               "vehicle_id": "car_cf27d85139316917",
@@ -38579,7 +38609,7 @@
               "name": "urs",
               "stars": null,
               "oc": false,
-              "time": 23.166
+              "time": 23.16
             }
           ],
           "高手": [
