@@ -182,7 +182,7 @@ def run_batches(context, root, catalog, *, repeat=False, coin_run=None, **kwargs
     return None
 
 
-def run_series(context, root, settings, *, workflow_blue=None, previous=None, rotate=False, coin_run=None):
+def run_series(context, root, settings, *, workflow_blue=None, previous=None, rotate=False, coin_run=None, after_race=None):
     from .mp_event_runtime import EventSession
     from .mp_runtime import load_mp_car_selection_strategy
     from .runtime_config import RuntimeConfig
@@ -194,7 +194,7 @@ def run_series(context, root, settings, *, workflow_blue=None, previous=None, ro
     if previous:
         series.title, series.last_score = previous["title"], previous["score"]
     catalog = RuntimeConfig.load(root).load_race_strategies("all_261")
-    return run_batches(context, root, catalog, series=series, repeat=settings.repeat, workflow_blue=workflow_blue,
+    return run_batches(context, root, catalog, series=series, after_race=after_race, repeat=settings.repeat, workflow_blue=workflow_blue,
                        coin_run=coin_run,
                        idle_recovery=series.idle_recovery, rotate_on_empty=rotate,
                        allow_start_race=settings.live, max_rounds=RUN_LENGTHS[settings.mode],
@@ -206,11 +206,21 @@ def milestone_events(words):
     from .mp_event_screen import locate_entry
     from .screen_evidence import Evidence
 
+    from .mp_closed import closed_cards
+    ended = closed_cards(words)
     trial = locate_entry(words, Event.TRIAL)
-    if not trial:
+    if not trial and Event.TRIAL not in ended:
         return None
+    active = () if Event.TRIAL in ended else (Event.TRIAL,)
     if locate_entry(words, Event.WEEKEND):
-        return (Event.WEEKEND, Event.TRIAL)
+        return None if Event.WEEKEND in ended else (Event.WEEKEND, *active)
+    trial_x = ended[Event.TRIAL].x if Event.TRIAL in ended else trial.point[0]
+    if Event.WEEKEND in ended:
+        rows = Evidence.read(words)
+        if (abs(trial_x - 497) > 40 or not rows.unique((168, 355, 255, 476), UPPER_TITLES, .90)
+                or rows.unique((690, 430, 876, 475), {"周末系列赛"}, 0)):
+            return None
+        return active
     rows = Evidence.read(words)
     strip = (30, 355, 1250, 476)
     left = rows.unique((30, 355, 435, 476), UPPER_TITLES, .90)
@@ -218,8 +228,8 @@ def milestone_events(words):
     if not left or not right or any("周末" in w.text for w in rows.region((0, 140, 1280, 515), 0)):
         return None
     # A missing fourth title must not turn the second column into the middle.
-    if abs(2 * trial.point[0] - left.x - right.x) <= 60:
-        return (Event.TRIAL,)
+    if abs(2 * trial_x - left.x - right.x) <= 60:
+        return active
     return None
 
 
@@ -230,6 +240,7 @@ class MilestoneNavigation:
         self.root = root
         self.guard = DailyGuard(context, frame_of, ocr_roi, time.sleep, None)
         self.wallet = None
+        self.closed = None
 
     def hub(self):
         from .gauntlet_guard import Halt, require_clear
@@ -241,12 +252,17 @@ class MilestoneNavigation:
             require_clear(sample)
             events = milestone_events(sample.words)
             wallet = sample.blue, sample.coins
-            if events and None not in wallet and previous == (events, wallet):
+            from .mp_closed import closed_cards
+            closed = set(closed_cards(sample.words))
+            if events is not None and None not in wallet and previous == (events, wallet, closed):
+                if self.closed is not None and self.closed != closed:
+                    raise Halt("event_cycle_changed")
+                self.closed = closed
                 if self.wallet and wallet != self.wallet:
                     raise Halt("event_balance_changed")
                 self.wallet = wallet
                 return events
-            previous = events, wallet
+            previous = events, wallet, closed
         raise Halt("milestone_hub_unverified")
 
     def leave(self, event, item):
@@ -302,7 +318,44 @@ class MilestoneNavigation:
         self.wallet = wallet
 
 
-def run_all_milestones(context, root, *, coin_run=None):
+# Only repeat pre-start observations. Never classify a guard by substring.
+READ_FAILURES = frozenset({
+    "event_intro_unverified", "event_head_unverified", "event_list_stalled",
+    "event_list_gap", "event_detail_unverified", "league_unknown", "stop_metric_unknown",
+    "vehicle_unverified", "rating_unverified", "unknown_max_rank",
+    "intro_probe_failed", "selection_failed:not_on_car_list",
+})
+
+
+def recoverable_wallet(result, wallet):
+    """Return the wallet to independently confirm at the hub, or veto recovery."""
+    rows, stats = result.get("rounds"), result.get("stats", {})
+    if (result.get("status") not in READ_FAILURES or not rows or result.get("diagnostics")
+            or rows[-1].get("status") != result["status"] or rows[-1].get("start_attempted") is not False):
+        return None
+    for row in rows:
+        if (any(k in row for k in ("purchase_guard", "popup_outcome", "recovery_guard",
+                                   "conversion_wait", "network_target", "error_type", "huawei_recovery"))
+                or row.get("start_attempted") is not row.get("start_sent")
+                or row.get("start_sent") not in (True, False)
+                or (row.get("entered") and not row.get("start_sent"))):
+            return None
+        if row["start_sent"] and not all(row.get(k) is True for k in
+                ("entered", "race_finished", "result_confirmed", "settled", "returned")):
+            return None
+    starts = sum(r["start_sent"] for r in rows)
+    if not (stats.get("start_operations") == stats.get("matches_completed")
+            == result.get("completed_rounds") == starts):
+        return None
+    blue, coins = stats.get("blue_tokens_latest"), stats.get("coins_latest")
+    if not result.get("workflow_completed", starts):
+        return wallet if blue in (None, wallet[0]) and coins in (None, wallet[1]) else None
+    if type(blue) is int and type(coins) is int and blue >= wallet[0] and coins >= wallet[1]:
+        return blue, coins
+    return None
+
+
+def run_all_milestones(context, root, *, coin_run=None, daily=False, arena=None, wait_fuel=True, fallback=True, collect_weekend=False):
     from .gauntlet_guard import Halt
     from .mp_event_screen import LIMITS
     from .mp_runtime import _emit_mp_gui_log, load_mp_car_selection_strategy
@@ -321,6 +374,9 @@ def run_all_milestones(context, root, *, coin_run=None):
             report.pop("retry_at", None)
             report.pop("pending", None)
         report["status"] = status
+        if status in ("completed","fallback_ready") and nav.wallet:
+            report["handoff_blue"] = max([nav.wallet[0]] + [
+                i["blue"] for i in items if type(i.get("blue")) is int])
         report.update(coin_run.snapshot())
         atomic_json(path, report)
         return report
@@ -328,8 +384,32 @@ def run_all_milestones(context, root, *, coin_run=None):
     try:
         nav.guard.check()
         events = nav.hub()
+        from .mp_closed import LABEL, claim_weekend
         report["weekend"] = Event.WEEKEND in events
-        pending = (*events, None)
+        report["ended"] = [LABEL[e] for e in LABEL if e in nav.closed]
+        if Event.WEEKEND in nav.closed and collect_weekend:
+            report["weekend_reward"] = "checking"
+            save("claiming")
+            claim_weekend(nav, events)
+            report["weekend_reward"] = "card_removed"
+            _emit_mp_gui_log(context, "周末奖励卡已收起，继续检查其他赛事")
+        for e in LABEL:
+            if e in nav.closed:
+                _emit_mp_gui_log(context, f"{LABEL[e]}已结束，跳过并保留奖励")
+        from .player_workflow import stage
+
+        def check_arena(blue):
+            if arena and arena.check("all"):
+                # Rewards may increase coins. Rebind only after stable hub and same blue balance.
+                nav.wallet = None
+                if nav.hub() != events or nav.wallet[0] != blue:
+                    raise Halt("arena_return_unverified")
+                stage("恢复多人里程碑", evidence="debug/mp_milestones/latest.json")
+
+        pending = events if None in nav.closed else (*events, None)
+        if not pending:
+            return save("fallback_ready" if daily else "no_open_events")
+        skipped = {}
         latest = {}
         waits = 0
         while pending:
@@ -338,32 +418,65 @@ def run_all_milestones(context, root, *, coin_run=None):
             for event in pending:
                 nav.guard.check()
                 name = event.value if event else "多人上"
+                stage(name, recovery=report.setdefault("read_failures", []), evidence="debug/mp_milestones/latest.json")
+                check_arena(nav.wallet[0])
                 previous = latest.get(event)
                 cap = LIMITS[event] if event else CLASSIC_LIMIT
                 report["current"] = name
                 save("running")
-                _emit_mp_gui_log(context, f"全部刷满 · {name}，目标 {cap} 分")
-                if event:
-                    result = run_series(context, root, SeriesSettings(event, "milestone", False),
-                                        workflow_blue=nav.wallet[0], previous=previous, rotate=True, coin_run=coin_run)
-                else:
-                    catalog = RuntimeConfig.load(root).load_race_strategies("all_261")
-                    result = run_batches(context, root, catalog, repeat=True, allow_start_race=True,
-                                         max_rounds=BATCH_SIZE, stop_rule="series_full", workflow_blue=nav.wallet[0],
-                                         coin_run=coin_run,
-                                         idle_recovery=True, rotate_on_empty=True,
-                                         minimum_score=previous["score"] if previous else None,
-                                         selection_strategy=load_mp_car_selection_strategy(root),
-                                         upload_race_tape_enabled=False)
-                if stopping(context) or result is None:
-                    return save("stopped")
+                _emit_mp_gui_log(context, f"里程碑刷满 · {name}，目标 {cap} 分")
+                recovered_count = 0
+                for attempt in range(2):
+                    if event:
+                        result = run_series(context, root, SeriesSettings(event, "milestone", True),
+                                            workflow_blue=nav.wallet[0], previous=previous, rotate=True, coin_run=coin_run, after_race=check_arena if arena else None)
+                    else:
+                        catalog = RuntimeConfig.load(root).load_race_strategies("all_261")
+                        result = run_batches(context, root, catalog, repeat=True, allow_start_race=True, after_race=check_arena if arena else None,
+                                             max_rounds=BATCH_SIZE, stop_rule="series_full", workflow_blue=nav.wallet[0],
+                                             coin_run=coin_run,
+                                             idle_recovery=True, rotate_on_empty=True,
+                                             minimum_score=previous["score"] if previous else None,
+                                             selection_strategy=load_mp_car_selection_strategy(root),
+                                             upload_race_tape_enabled=False)
+                    if stopping(context) or result is None:
+                        return save("stopped")
+                    wallet = recoverable_wallet(result, nav.wallet)
+                    if not wallet:
+                        break
+                    from .navigation import recover_navigation
+                    reason = result["status"]
+                    message = "返回多人主页复核一次" if not attempt else "暂停此项，检查其余赛事"
+                    _emit_mp_gui_log(context, f"{name} 读取异常（{reason}），{message}")
+                    report.setdefault("read_failures", []).append(
+                        dict(name=name, reason=reason, attempt=attempt+1, at=time.time()))
+                    save("recovering")
+                    if not recover_navigation(context, root, "all") or stopping(context):
+                        return save("recovery_failed")
+                    nav.wallet = wallet
+                    if nav.hub() != events:
+                        return save("event_cycle_changed")
+                    recovered_count += result.get("workflow_completed",result["completed_rounds"])
+                    if attempt:
+                        now = time.monotonic()
+                        skipped[name] = now
+                        if previous:
+                            previous.update(status=reason, full=False, completed=previous["completed"]+recovered_count)
+                        else:
+                            items.append(dict(name=name, score=result["stats"].get("milestone_score_latest"),
+                                              status=reason, limit=cap, full=False, completed=recovered_count))
+                        if daily and fallback and sum(now-t <= 600 for t in skipped.values()) >= 2:
+                            _emit_mp_gui_log(context, "十分钟内两项持续读取失败，改刷车辆战利品")
+                            return save("fallback_ready")
+                if name in skipped:
+                    continue
                 status, stats = result["status"], result["stats"]
                 rows = result["rounds"]
                 last = rows[-1] if rows else {}
                 score = stats.get("milestone_score_latest")
                 full = status == "stopped_target_reached" and type(score) is int and score >= cap
                 item = dict(name=name, score=score, limit=cap, status=status, full=full,
-                            completed=result.get("workflow_completed", result["completed_rounds"]),
+                            completed=recovered_count + result.get("workflow_completed", result["completed_rounds"]),
                             title=(last.get("lobby") or {}).get("title"), blue=stats.get("blue_tokens_latest"))
                 if item["completed"] and retry:
                     revisit = True
@@ -393,7 +506,7 @@ def run_all_milestones(context, root, *, coin_run=None):
                     return save("milestone_unverified")
                 if empty:
                     _emit_mp_gui_log(context, f"{name} {score}/{cap}，暂无合适车辆，先检查其他未满项目")
-                    if retryable_empty(status, last):
+                    if wait_fuel and retryable_empty(status, last):
                         retry.append(event)
                 if event or (retry and waits < len(IDLE_DELAYS)):
                     save("returning")
@@ -418,6 +531,11 @@ def run_all_milestones(context, root, *, coin_run=None):
                 return save("stopped")
             if nav.hub() != events:
                 raise Halt("event_cycle_changed")
-        return save("completed" if all(i["full"] for i in items) else "partial")
+        if all(i["full"] for i in items):
+            return save("completed")
+        if daily and (fallback or not skipped):
+            _emit_mp_gui_log(context, "其余项目已检查，未完成项保留记录，改刷车辆战利品")
+            return save("fallback_ready")
+        return save("partial")
     except Halt as exc:
         return save("stopped" if stopping(context) else exc.reason)

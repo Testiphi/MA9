@@ -803,18 +803,51 @@ class GauntletDailyDiagnoseAction(CustomAction):
         return obs.screen is not GauntletScreenState.UNKNOWN
 
 
+def player_action(name):
+    from functools import wraps
+    from ma9_agent.player_workflow import current, failure
+    from ma9_agent.mp_control import stopping
+
+    def decorate(run):
+        @wraps(run)
+        def checked(self, context, argv):
+            task = {"持续运行入口": "持续运行", "多人_试驾挑战入口": "多人中",
+                    "多人_周末对决入口": "多人右"}.get(getattr(argv, "node_name", ""), name)
+            state = dict(task=task, stage="启动检查", recovery=[], evidence="debug/ma9-events.log")
+            token = current.set(state)
+            try:
+                root = find_project_root()
+                if (root / ".ma9-portable-root").is_file():
+                    from ma9_agent.player_workflow import preflight
+                    if stopping(context):
+                        return False
+                    try:
+                        preflight(context, root, task)
+                    except Exception as exc:
+                        failure(context, root, state, str(exc))
+                        return False
+                if stopping(context):
+                    return False
+                ok = run(self, context, argv)
+                if not ok and not stopping(context):
+                    failure(context, find_project_root(), state, state.get("reason") or "未能确认安全完成")
+                return ok
+            except Exception as exc:
+                if not stopping(context):
+                    failure(context, find_project_root(), state, f"{type(exc).__name__} {exc}")
+                raise
+            finally:
+                current.reset(token)
+        return checked
+    return decorate
+
+
 @AgentServer.custom_action("ma9_gauntlet_daily_run")
 class GauntletDailyRunAction(CustomAction):
     """Run the bounded Gauntlet daily state machine (defaults to observe_only & no race start)."""
 
+    @player_action("擂台")
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
-        from ma9_agent.gauntlet_daily_fsm import (
-            GauntletDailyMode,
-            GauntletDailyPolicy,
-            run_gauntlet_daily_loop,
-        )
-        from ma9_agent.gauntlet_runtime_hooks import build_default_gauntlet_hooks
-
         root = find_project_root()
         params = json.loads(argv.custom_action_param or "{}")
         if not isinstance(params, dict):
@@ -830,6 +863,30 @@ class GauntletDailyRunAction(CustomAction):
                 node = context.get_node_data("对决_配置_" + label) or {}
                 attach = node.get("attach") or {}
                 params.update({k: attach[k] for k in keys if k in attach})
+        from ma9_agent.mp_continuation import exclusive, Refused
+        from ma9_agent.player_workflow import stage
+        try:
+            with exclusive(root / "debug"):
+                stage("核对擂台入口")
+                summary = self.execute(context, root, params, navigate=True)
+                if summary is None:
+                    return False
+                stage("擂台日常", reason=summary.stop_reason, evidence="debug/gauntlet_daily_run.json")
+                return summary.status in {"stop_daily_done", "stop_no_tickets", "stop_hold_qualified",
+                                          "stop_dry_run_ready"}
+        except Refused:
+            stage("任务互斥", reason="已有任务正在运行")
+            return False
+
+    @staticmethod
+    def execute(context, root, params, navigate=False):
+        from ma9_agent.gauntlet_daily_fsm import (
+            GauntletDailyMode,
+            GauntletDailyPolicy,
+            run_gauntlet_daily_loop,
+        )
+        from ma9_agent.gauntlet_runtime_hooks import build_default_gauntlet_hooks
+
         config = RuntimeConfig.load(root)
         strategy_data = json.loads((root / "data/generated/duel_mea_strategy.json").read_text(encoding="utf-8"))
         catalog = config.load_race_strategies(params.get("strategy_source"))
@@ -902,11 +959,11 @@ class GauntletDailyRunAction(CustomAction):
                 report["race_summaries"] = list(hooks["race_state"].summaries)
             return summary, report
 
-        if (mode is GauntletDailyMode.SANDBAG_DAILY and policy.allow_start_race
-                and not (policy.one_race or policy.inspect_only or policy.lineup_only or policy.defense_only)):
+        if (navigate and mode is GauntletDailyMode.SANDBAG_DAILY and policy.allow_start_race
+                and not (policy.one_race or policy.inspect_only or policy.lineup_only)):
             from ma9_agent.mp_entry import reach_multiplayer
             if not reach_multiplayer(context, root, "gauntlet"):
-                return False
+                return None
         summary, report = run_segment()
         from ma9_agent.gauntlet_reconnect import resume_once
         minutes = params.get("phone_minutes", 0)
@@ -927,12 +984,7 @@ class GauntletDailyRunAction(CustomAction):
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         print(json.dumps(report, ensure_ascii=False), flush=True)
-        return summary.status in {
-            "stop_daily_done",
-            "stop_no_tickets",
-            "stop_hold_qualified",
-            "stop_dry_run_ready",
-        }
+        return summary
 
 
 @AgentServer.custom_action("ma9_mp_track_recognize")
@@ -1003,18 +1055,23 @@ class MPTrackRecognizeAction(CustomAction):
 
 @AgentServer.custom_action("ma9_wake_client")
 class WakeClientAction(CustomAction):
+    @player_action("开始唤醒")
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
-        from ma9_agent.game_client import wake
-        from ma9_agent.mp_runtime import _emit_mp_gui_log
+        from ma9_agent.mp_continuation import exclusive, Refused
+        from ma9_agent.startup import wake_and_prepare
+        from ma9_agent.player_workflow import stage
 
-        channel = json.loads(argv.custom_action_param or "{}").get("channel")
-        report = wake(context, channel, inspect_only=channel == "仅检测")
-        print(json.dumps({"event": "ma9_wake_client", **report}, ensure_ascii=False), flush=True)
-        if context.tasker.stopping:
+        root = find_project_root()
+        channel = json.loads(argv.custom_action_param or "{}").get("channel", "自动")
+        if channel == "仅检测":
+            from ma9_agent.game_client import wake
+            return wake(context, channel, inspect_only=True)["status"] == "inspected"
+        try:
+            with exclusive(root / "debug"):
+                return wake_and_prepare(context, root, channel)
+        except Refused as exc:
+            stage("等待其他任务结束", reason=str(exc))
             return False
-        installed = "、".join(report["installed"]) or "无"
-        _emit_mp_gui_log(context, f"{report['message']}。已检测到 {installed}")
-        return report["status"] in ("already_open", "launched", "inspected")
 
 
 @AgentServer.custom_action("ma9_mp_status_diagnose")
@@ -1156,6 +1213,7 @@ MP_UNIVERSAL_CONFIG_NODES: tuple[str, ...] = (
     "多人_配置_段位锁定",
     "多人_配置_同屏快选",
     "多人_配置_低段位兜底",
+    "多人_配置_低分兜底",
     "多人_配置_仅拥有筛选",
     "多人_配置_自动TD",
     "多人_配置_空中防误触",
@@ -1259,10 +1317,45 @@ def resolve_mp_loop_params(
     return merged
 
 
+@AgentServer.custom_action("ma9_daily_loot")
+class DailyLootAction(CustomAction):
+    @player_action("车辆战利品")
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        import time
+        from types import SimpleNamespace
+        from ma9_agent.daily_loot import run
+        from ma9_agent.mp_continuation import exclusive
+        from ma9_agent.mp_runtime import _emit_mp_gui_log
+
+        root = find_project_root()
+        log = root / "debug" / "daily_loot" / str(time.time_ns())
+        log.mkdir(parents=True)
+        try:
+            params = json.loads(argv.custom_action_param or "{}")
+            rounds = params.get("rounds", 0)
+            if type(rounds) is not int or rounds not in (-1, 0, 1, 3, 5, 10, 20, 50, 100):
+                return False
+            node = context.get_node_data("每日车辆战利品_赛道") or {}
+            track = (node.get("attach") or {}).get("track", "").strip()
+            track = track or "自动识别"
+            options = SimpleNamespace(mode="race" if rounds else "preview",
+                                      track=track,
+                                      rounds=rounds or 1, auto_navigate=True)
+            with exclusive(root / "debug"):
+                return run(context, root, log, options)
+        except Exception as exc:
+            from ma9_agent.player_workflow import stage
+            stage("车辆战利品", reason=str(exc), evidence=str(log.relative_to(root)))
+            (log / "stop.txt").write_text(str(exc), encoding="utf8")
+            _emit_mp_gui_log(context, f"[战利品] 已停止 {exc}")
+            return False
+
+
 @AgentServer.custom_action("ma9_mp_loop_run")
 class MPLoopRunAction(CustomAction):
     """Repeatable all-9-league Multiplayer loop using the 261-track Strategy v2 bundle."""
 
+    @player_action("多人上")
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         from ma9_agent.mp_continuation import Refused, exclusive
         from ma9_agent.mp_runtime import _emit_mp_gui_log
@@ -1276,7 +1369,7 @@ class MPLoopRunAction(CustomAction):
     def _run_locked(self, context: Context, argv: CustomAction.RunArg) -> bool:
         from ma9_agent.models import League
         from ma9_agent.mp_continuation import daily_binding, resume_plan, verify_lobby
-        from ma9_agent.mp_runtime import load_mp_car_selection_strategy
+        from ma9_agent.mp_runtime import _emit_mp_gui_log, load_mp_car_selection_strategy
         from ma9_agent.mp_workflows import run_batches
 
         root = find_project_root()
@@ -1316,8 +1409,12 @@ class MPLoopRunAction(CustomAction):
         from ma9_agent.mp_entry import reach_multiplayer
         from ma9_agent.mp_stats import CoinRun
         coin_run = CoinRun()
-        if not resume and not reach_multiplayer(context, root, "classic"):
+        trace = {}
+        if not resume and not reach_multiplayer(context, root, "classic", report=trace):
             return False
+        if trace.get("destination") == "event_ended":
+            _emit_mp_gui_log(context, "多人上已结束，跳过并保留奖励")
+            return not context.tasker.stopping
         result = run_batches(
             context,
             root,
@@ -1345,6 +1442,7 @@ class MPLoopRunAction(CustomAction):
             car_selection_mode=str(params.get("car_selection_mode", "smart_priority")),
             custom_priority_cars=params.get("custom_priority_cars"),
             zero_swipe_fast_reuse=_optional_bool(params.get("zero_swipe_fast_reuse")),
+            allow_rank_fallback=_optional_bool(params.get("allow_rank_fallback")),
             allow_lower_league_fallback=_optional_bool(params.get("allow_lower_league_fallback")),
             stop_rule=str(params.get("stop_rule", "none")),
             stop_target_league=params.get("stop_target_league"),
@@ -1372,6 +1470,8 @@ class MPLoopRunAction(CustomAction):
         stats = result["stats"]
         status = result["status"]
         completed = result["completed_rounds"]
+        from ma9_agent.player_workflow import stage
+        stage("多人上选车与比赛", reason=status, evidence="debug/mp_loop_run_live.json", completed=completed)
         print(json.dumps(dict(event="ma9_mp_loop_run", session_id=stats["session_id"],
                               status=status, completed_rounds=completed), ensure_ascii=False), flush=True)
         if context.tasker.stopping or completed != stats["matches_completed"]:
@@ -1382,27 +1482,76 @@ class MPLoopRunAction(CustomAction):
 
 @AgentServer.custom_action("ma9_mp_all_milestones")
 class MPAllMilestonesAction(CustomAction):
+    @player_action("里程碑刷满")
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         from ma9_agent.mp_continuation import Refused, exclusive
         from ma9_agent.mp_control import stopping
         from ma9_agent.mp_runtime import _emit_mp_gui_log
         from ma9_agent.mp_workflows import run_all_milestones
 
-        if stopping(context) or argv.node_name != "多人_全部刷满入口":
+        from ma9_agent.player_workflow import DailyArena, stage
+        if stopping(context) or argv.node_name not in ("持续运行入口", "多人_全部刷满入口"):
             return False
         try:
-            if json.loads(argv.custom_action_param or "{}") != {"mode": "all_milestones"}:
+            from datetime import date
+            day = date.today()
+            params = json.loads(argv.custom_action_param or "{}")
+            chain = params == {"mode": "all_then_loot"}
+            if chain != (argv.node_name == "持续运行入口") or (not chain and params != {"mode": "all_milestones"}):
                 return False
             root = find_project_root()
             with exclusive(root / "debug"):
                 from ma9_agent.mp_entry import reach_multiplayer
                 from ma9_agent.mp_stats import CoinRun
                 coin_run = CoinRun()
-                if not reach_multiplayer(context, root, "all"):
+                if chain:
+                    from ma9_agent.daily_loot import Loot
+                    node = context.get_node_data("每日车辆战利品_赛道") or {}
+                    track = (node.get("attach") or {}).get("track", "").strip()
+                    if track and track != "自动识别":
+                        Loot(context, root, root / "debug").strategy(track)
+                arena = DailyArena(context, root, GauntletDailyRunAction.execute, day) if chain else None
+                if arena and not arena.enabled:
+                    arena = None
+                from ma9_agent.startup import option, wake_and_prepare
+                collect_weekend = option(context, "领取周末", "enabled", False)
+                wait_fuel = not chain or option(context, "回油", "enabled", True)
+                fallback = not chain or option(context, "回退", "enabled", True)
+                stage("返回多人主页")
+                if chain:
+                    if not wake_and_prepare(context, root, option(context, "渠道", "channel", "自动"),
+                                            multiplayer=True):
+                        return False
+                    if date.today() != day:
+                        raise RuntimeError("日期切换，请复核赛事")
+                elif not reach_multiplayer(context, root, "all"):
                     return False
-                report = run_all_milestones(context, root, coin_run=coin_run)
-        except (Refused, ValueError, OSError, TypeError) as exc:
-            _emit_mp_gui_log(context, f"多人里程碑停止，请检查配置和本地记录（{type(exc).__name__}）")
+                report = run_all_milestones(context, root, coin_run=coin_run, daily=chain, arena=arena,
+                                            wait_fuel=wait_fuel, fallback=fallback, collect_weekend=collect_weekend)
+                if report["status"] == "no_open_events":
+                    _emit_mp_gui_log(context, "当前多人赛事均已结束，已跳过")
+                    return not stopping(context)
+                if report["status"] not in ("completed", "fallback_ready"):
+                    stage(report.get("current", "多人里程碑"), reason=report["status"],
+                          recovery=report.get("read_failures", []), evidence="debug/mp_milestones/latest.json")
+                if chain and report["status"] in ("completed", "fallback_ready") and not stopping(context):
+                    import time
+                    from types import SimpleNamespace
+                    from ma9_agent.daily_loot import run
+                    from ma9_agent.navigation import recover_navigation
+                    stage("返回每日赛事", evidence="debug/mp_milestones/latest.json")
+                    if date.today() != day or not recover_navigation(context, root, "daily"):
+                        return False
+                    _emit_mp_gui_log(context, "多人已刷满，转入车辆战利品循环" if report["status"] == "completed"
+                                     else "多人仍有未完成项，转入车辆战利品循环")
+                    log = root / "debug" / "daily_loot" / str(time.time_ns())
+                    log.mkdir(parents=True)
+                    return run(context, root, log, SimpleNamespace(
+                        mode="race", track=track, rounds=-1, coin_run=coin_run, day=day,
+                        arena=arena, expected_blue=report["handoff_blue"]))
+        except (Refused, ValueError, OSError, TypeError, RuntimeError) as exc:
+            from ma9_agent.player_workflow import current
+            current.get()["reason"] = str(exc)
             return False
         if stopping(context):
             return False
@@ -1418,6 +1567,7 @@ class MPAllMilestonesAction(CustomAction):
 class MPEventRunAction(CustomAction):
     """Trial challenge and weekend duel share a controller lock with classic MP."""
 
+    @player_action("多人赛事")
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         from ma9_agent.mp_continuation import Refused, exclusive
         from ma9_agent.mp_control import stopping
@@ -1438,13 +1588,48 @@ class MPEventRunAction(CustomAction):
                 from ma9_agent.mp_entry import reach_multiplayer
                 from ma9_agent.mp_stats import CoinRun
                 coin_run = CoinRun()
-                if not reach_multiplayer(context, root, settings.event):
-                    return False
+                from ma9_agent.mp_event_pool import Event
+                from ma9_agent.startup import option
+                collect = (settings.event == Event.WEEKEND and settings.live
+                           and option(context, "领取周末", "enabled", False))
+                if settings.event == Event.WEEKEND and (collect or option(context, "周末", "enabled", False)):
+                    from ma9_agent.mp_workflows import MilestoneNavigation
+                    from ma9_agent.gauntlet_guard import Halt
+                    if not reach_multiplayer(context, root, "all"):
+                        return False
+                    try:
+                        nav = MilestoneNavigation(context, root)
+                        events = nav.hub()
+                        if Event.WEEKEND in nav.closed:
+                            if collect:
+                                from ma9_agent.mp_closed import claim_weekend
+                                claim_weekend(nav, events)
+                                _emit_mp_gui_log(context, "周末对决奖励卡已收起，继续下一项")
+                            else:
+                                _emit_mp_gui_log(context, "周末对决已结束，跳过并保留奖励")
+                            return not stopping(context)
+                        if Event.WEEKEND not in events:
+                            _emit_mp_gui_log(context, "多人右未开放，已跳过")
+                            return not stopping(context)
+                    except Halt as exc:
+                        from ma9_agent.player_workflow import stage
+                        stage("周末对决检查", reason=exc.reason)
+                        _emit_mp_gui_log(context, f"周末对决已停止（{exc.reason}）")
+                        return False
+                else:
+                    trace = {}
+                    if not reach_multiplayer(context, root, settings.event, report=trace):
+                        return False
+                    if trace.get("destination") == "event_ended":
+                        _emit_mp_gui_log(context, f"{settings.event.value}已结束，跳过并保留奖励")
+                        return not stopping(context)
                 result = run_series(context, root, settings, coin_run=coin_run)
                 if result is None:
                     return False
                 folder = root / "debug" / ("mp_" + settings.event.name.lower())
                 atomic_json(folder / "latest.json", dict(event=settings.event.value, mode=settings.mode, **result))
+                from ma9_agent.player_workflow import stage
+                stage(settings.event.value, reason=result["status"], evidence=str((folder / "latest.json").relative_to(root)))
         except Refused as exc:
             _emit_mp_gui_log(context, str(exc))
             return False

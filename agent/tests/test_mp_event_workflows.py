@@ -48,8 +48,30 @@ class WorkflowTests(IsolatedMPTest):
         self.assertEqual(node["custom_action"], "ma9_mp_event_run")
         return SimpleNamespace(node_name=entry, custom_action_param=json.dumps(node["custom_action_param"]))
 
+    def test_weekend_queue_skips_unless_claim_is_explicit(self):
+        from runtime_action import MPEventRunAction
+        self.ctx.tasker.stopping = False
+        queue = next(p for p in self.ui["preset"] if p["label"] == "自定义")
+        selected = queue["task"][1]["option"]
+        self.assertEqual(selected["领取周末奖励"], "No")
+        for key, val in selected.items():
+            self.set_option(key, val)
+        with (patch("runtime_action.find_project_root", return_value=self.outputs["stats_path"].parent),
+              patch("ma9_agent.mp_entry.reach_multiplayer", return_value=True),
+              patch("ma9_agent.mp_workflows.MilestoneNavigation") as nav,
+              patch("ma9_agent.mp_closed.claim_weekend") as claim,
+              patch("ma9_agent.mp_workflows.run_series") as run):
+            nav.return_value.hub.return_value = (Event.TRIAL,)
+            nav.return_value.closed = {Event.WEEKEND}
+            self.assertTrue(MPEventRunAction().run(self.ctx, self.argv(Event.WEEKEND)))
+            claim.assert_not_called()
+            self.set_option("领取周末奖励", "Yes")
+            self.assertTrue(MPEventRunAction().run(self.ctx, self.argv(Event.WEEKEND)))
+            claim.assert_called_once()
+            run.assert_not_called()
+
     def test_new_presets_only_start_selected_event(self):
-        self.assertEqual([t["label"] for t in self.ui["task"][:3]], ["多人上", "多人中", "多人右"])
+        self.assertEqual([t["label"] for t in self.ui["task"][1:4]], ["多人右", "多人中", "多人上"])
         for t in self.ui["task"]:
             self.assertIn(t["entry"], self.nodes)
             for key in t.get("option", []):
@@ -60,16 +82,13 @@ class WorkflowTests(IsolatedMPTest):
         for event in Event:
             self.assertEqual(resolve_series(self.ctx, self.argv(event)).mode, "preview")
             task = next(t for t in self.ui["task"] if t["name"] == event.value)
-            self.assertFalse(task["default_check"])
+            self.assertTrue(task["default_check"])
         self.nodes["多人_配置_段位锁定"] = {"attach": {"player_league": "传奇"}}
         for name, cap in [("经典多人", CLASSIC_LIMIT), *((e.value, LIMITS[e]) for e in Event)]:
             label = {"经典多人": "多人上", "试驾挑战": "多人中", "周末对决": "多人右"}[name]
-            preset = next(p for p in self.ui["preset"] if p["name"] == f"{label} · 刷到 {cap} 分")
-            self.assertEqual(len(preset["task"]), 1, "The first task supplies the visible MFA settings")
-            items = [t for t in preset["task"] if t["enabled"]]
-            self.assertEqual(len(items), 1)
-            selected = items[0]
-            t = next(t for t in self.ui["task"] if t["name"] == selected["name"])
+            t = next(t for t in self.ui["task"] if t["label"] == label)
+            selected = next(item for item in self.ui["preset"][1]["task"] if item["name"] == t["name"])
+            self.assertTrue(selected["enabled"])
             self.assertEqual(t["label"], label)
             for key, val in selected["option"].items():
                 self.set_option(key, val)
@@ -80,56 +99,69 @@ class WorkflowTests(IsolatedMPTest):
                 self.assertNotIn("player_league", p)
             else:
                 cfg = resolve_series(self.ctx, self.argv(Event(name)))
-                self.assertTrue(cfg.limit and cfg.repeat and cfg.live and not cfg.allow_weak)
+                self.assertTrue(cfg.limit and cfg.repeat and cfg.live and cfg.allow_weak)
         self.set_option("试驾挑战_运行方式", "持续运行")
         self.set_option("试驾挑战_选车", "改选可用车中性能最高的")
         trial = resolve_series(self.ctx, self.argv(Event.TRIAL))
         weekend = resolve_series(self.ctx, self.argv(Event.WEEKEND))
         self.assertTrue(trial.repeat and trial.live and not trial.limit and trial.allow_weak)
-        self.assertTrue(weekend.limit and not weekend.allow_weak)
-        self.assertEqual(set(RUN_LENGTHS), {c["pipeline_override"]["周末对决_配置_运行"]["attach"]["mode"]
+        self.assertTrue(weekend.limit and weekend.allow_weak)
+        self.assertEqual(set(RUN_LENGTHS) - {"single","three"}, {c["pipeline_override"]["周末对决_配置_运行"]["attach"]["mode"]
                                           for c in self.ui["option"]["周末对决_运行方式"]["cases"]})
 
-    def test_saved_g56_indices_still_select_the_same_limits(self):
-        # TaskItems in MFA instance files persist zero-based indices, including nested options.
+    def test_continuous_settings_use_new_key_not_legacy_indices(self):
         options = self.ui["option"]
-        rounds = options["多人_运行局数"]["cases"]
-        self.assertEqual([c["name"] for c in rounds[:8]], [
-            "1 局（单局验证）", "3 局（快速试跑）", "5 局", "10 局（推荐）",
-            "20 局", "50 局", "持续挂机（999 局）", "自定义局数",
-        ])
-        for index, n in enumerate([1, 3, 5, 10, 20, 50, 999]):
-            data = rounds[index]["pipeline_override"]["多人_配置_运行局数"]["attach"]
-            self.assertEqual(data, {"max_rounds": n})
-        self.assertEqual(rounds[7]["option"], ["多人_自定义局数"])
+        self.assertNotIn("多人_运行局数", options)
+        rounds = options["多人_循环方式"]["cases"]
+        self.assertEqual({c["name"] for c in rounds}, {"持续运行", "持续运行（挂机容错）", "自定义局数"})
+        self.assertEqual(rounds[-1]["option"], ["多人_自定义局数"])
+        self.assertEqual(options["多人_运行模式"]["cases"][0]["name"], "仅选车预演")
         stop = options["多人_达标停止"]["cases"]
         self.assertEqual([c["pipeline_override"]["多人_配置_达标停止"]["attach"]["stop_rule"]
                           for c in stop[:7]], ["none", "target_league", "target_rating", "target_milestone",
                                               "target_rank", "league_or_rank", "league_and_rank"])
         self.assertEqual(options["多人_达标停止"]["default_case"], "刷满即停（34000 分）")
 
+    def test_rank_override_only_if_advanced(self):
+        self.set_option("多人_运行模式","实机自动开赛")
+        self.set_option("多人_低分兜底","No")
+        self.assertNotIn("allow_rank_fallback",self.classic())
+        self.nodes["多人_配置_高级设置"] = {"attach":{"advanced_enabled":True}}
+        self.assertIs(self.classic()["allow_rank_fallback"],False)
+
     def test_custom_upper_limit(self):
-        preset = next(p for p in self.ui["preset"] if p["label"] == "限段")
-        for key, val in preset["task"][0]["option"].items():
+        for key, val in self.ui["preset"][1]["task"][3]["option"].items():
             self.set_option(key, val)
+        self.set_option("多人_达标停止", "目标段位")
+        self.set_option("多人_目标段位", "宗师")
         p = self.classic()
         self.assertEqual((p["stop_rule"], p["stop_target_league"], p["max_rounds"]),
-                         ("target_league", "宗师", 3))
+                         ("target_league", "宗师", BATCH_SIZE))
         self.assertTrue(p["record_race_tape"] and p["allow_start_race"])
         self.assertFalse(p["upload_race_tape_enabled"])
 
     def test_player_tabs_and_layout(self):
         labels = [preset["label"] for preset in self.ui["preset"]]
-        self.assertEqual(labels, ["常用", "自检", "预演", "日常", "擂台", "续跑", "全满", "限段", "多人上", "多人中", "多人右", "唤醒"])
+        self.assertEqual(labels, ["持续运行", "自定义", "车库扫描"])
+        self.assertEqual([t["label"] for t in self.ui["task"] if t["default_check"]], ["开始唤醒", "多人右", "多人中", "多人上", "车辆战利品"])
+        self.assertNotIn("刷满之后", self.ui["option"])
         self.assertNotIn("多人运行时_赛道横幅识别", {t["entry"] for t in self.ui["task"]})
         duel = next(t for t in self.ui["task"] if t["entry"] == "对决_日常入口")
         self.assertEqual(duel["option"],["擂台运行","提交资格赛","本轮购票","顶号处理"])
         self.assertNotIn("金币换对手", self.ui["option"])
         self.assertTrue(all(len(t["label"]) <= 5 for t in self.ui["task"]))
-        for preset in self.ui["preset"][1:]:
-            self.assertTrue(all(t["enabled"] for t in preset["task"]), preset["name"])
-            if preset["label"] != "自检":
+        for preset in self.ui["preset"]:
+            if preset["label"] == "持续运行":
+                self.assertEqual(len(preset["task"]), 5)
+            elif preset["label"] == "自定义":
+                labels = {t["name"]: t["label"] for t in self.ui["task"]}
+                self.assertEqual([(labels[t["name"]], t["enabled"]) for t in preset["task"]],
+                                 [("开始唤醒", True), ("多人右", True), ("多人中", True), ("多人上", True),
+                                  ("擂台", False), ("车辆战利品", True)])
+                self.assertEqual(preset["task"][1]["option"]["周末自动跳过"], "Yes")
+            else:
                 self.assertEqual(len(preset["task"]), 1)
+                self.assertTrue(preset["task"][0]["enabled"])
         key = "UI.DashboardCardGrid.Layout.TaskQueueView"
         layout = {key: [{"Id": name} for name in ("settings", "task_list", "live_view", "log", "task_desc")],
                   "UI.MainWindow.PositionX": "120", "UI.MainWindow.PositionY": "90"}
@@ -150,10 +182,10 @@ class WorkflowTests(IsolatedMPTest):
 
     def test_classic_legend_or_continuous_and_preview_reset(self):
         self.set_option("多人_运行模式", "实机自动开赛")
-        self.set_option("多人_运行局数", "持续运行（挂机容错）")
+        self.set_option("多人_循环方式", "持续运行（挂机容错）")
         self.assertTrue(self.classic()["idle_recovery"])
         self.assertTrue(self.classic()["repeat_batches"])
-        self.set_option("多人_运行局数", "持续运行")
+        self.set_option("多人_循环方式", "持续运行")
         self.set_option("多人_达标停止", "刷满或上传奇即停")
         self.assertEqual(self.classic()["stop_rule"], "series_full_or_legend")
         self.set_option("多人_达标停止", "仅按局数")
@@ -162,7 +194,8 @@ class WorkflowTests(IsolatedMPTest):
         self.set_option("多人_运行模式", "仅选车预演")
         self.assertFalse(self.classic().get("repeat_batches"))
         self.set_option("多人_运行模式", "实机自动开赛")
-        self.set_option("多人_运行局数", "持续挂机（999 局）")
+        self.set_option("多人_循环方式", "自定义局数")
+        self.nodes["多人_配置_自定义局数"] = {"attach": {"max_rounds": 999}}
         self.assertFalse(self.classic().get("repeat_batches"))
         self.assertEqual(self.classic()["max_rounds"], 999)
 
@@ -254,13 +287,44 @@ class WorkflowTests(IsolatedMPTest):
 
     def test_all_milestone_entry_is_explicit(self):
         from runtime_action import MPAllMilestonesAction
-        preset = next(p for p in self.ui["preset"] if p["label"] == "全满")
-        task = next(t for t in self.ui["task"] if t["name"] == preset["task"][0]["name"])
+        task = next(t for t in self.ui["task"] if t["label"] == "里程碑刷满")
         self.assertFalse(task["default_check"])
         self.assertEqual(self.nodes[task["entry"]]["custom_action"], "ma9_mp_all_milestones")
         for entry, settings in ((task["entry"], "{}"), ("多人_试驾挑战入口", '{"mode":"all_milestones"}')):
             argv = SimpleNamespace(node_name=entry, custom_action_param=settings)
             self.assertFalse(MPAllMilestonesAction().run(self.ctx, argv))
+
+    def test_daily_handoff_only_after_verified_completion(self):
+        from runtime_action import MPAllMilestonesAction
+        self.ctx.tasker.stopping = False
+        entry = "持续运行入口"
+        argv = SimpleNamespace(node_name=entry, custom_action_param=json.dumps(
+            self.nodes[entry]["custom_action_param"]))
+        self.nodes["每日车辆战利品_赛道"] = {"attach": {"track": "喧闹铁路"}}
+        with (patch("runtime_action.find_project_root",return_value=self.outputs["stats_path"].parent),
+              patch("ma9_agent.game_client.wake", return_value=dict(status="already_open", message="前台")),
+              patch("ma9_agent.daily_loot.Loot.strategy"),
+              patch("ma9_agent.mp_entry.reach_multiplayer",return_value=True),
+              patch("ma9_agent.mp_workflows.run_all_milestones") as full,
+              patch("ma9_agent.navigation.recover_navigation") as nav,
+              patch("ma9_agent.daily_loot.run",return_value=True) as loot):
+            for status in ("partial","milestone_unverified","stopped"):
+                full.return_value = dict(status=status,events=[])
+                self.assertFalse(MPAllMilestonesAction().run(self.ctx, argv))
+            nav.assert_not_called()
+            full.return_value = dict(status="completed",events=[],handoff_blue=12345)
+            nav.return_value = False
+            self.assertFalse(MPAllMilestonesAction().run(self.ctx, argv))
+            loot.assert_not_called()
+            nav.return_value = True
+            self.assertTrue(MPAllMilestonesAction().run(self.ctx, argv))
+            options = loot.call_args.args[-1]
+            self.assertEqual((options.rounds,options.track),(-1,"喧闹铁路"))
+            self.assertIs(options.coin_run,full.call_args.kwargs["coin_run"])
+            self.assertEqual(options.expected_blue,12345)
+            full.return_value["status"]="fallback_ready"
+            self.assertTrue(MPAllMilestonesAction().run(self.ctx, argv))
+            self.assertEqual(loot.call_count,2)
 
     def test_legacy_loop_entries_stay_bounded_and_ignore_form(self):
         from runtime_action import MPLoopRunAction
@@ -271,7 +335,7 @@ class WorkflowTests(IsolatedMPTest):
         nodes = json.loads((folder / "multiplayer_loop.json").read_bytes())
         self.assertEqual(len(nodes), 2)
         self.set_option("多人_运行模式", "实机自动开赛")
-        self.set_option("多人_运行局数", "持续运行（挂机容错）")
+        self.set_option("多人_循环方式", "持续运行（挂机容错）")
         for count in (3, 20):
             entry = f"多人循环{count}局_入口"
             self.assertEqual(nodes[entry]["custom_action"], "ma9_mp_loop_run")
@@ -340,6 +404,29 @@ class WorkflowTests(IsolatedMPTest):
                 self.assertEqual(out["status"], "stopped" if stop else "completed")
                 self.assertEqual(len(out["events"]), 3)
 
+    def test_repeated_read_failure_rotates_and_daily_falls_back(self):
+        from ma9_agent import mp_workflows as flow
+        bad = dict(status="event_intro_unverified",completed_rounds=0,
+                   stats=dict(start_operations=0,matches_completed=0),
+                   rounds=[dict(status="event_intro_unverified",start_attempted=False,start_sent=False)])
+        for daily, fallback in ((True,True), (True,False), (False,True)):
+            with (patch.object(flow,"MilestoneNavigation") as nav,
+                  patch.object(flow,"run_series",return_value=bad) as series,
+                  patch.object(flow,"run_batches",return_value=None) as classic,
+                  patch("ma9_agent.runtime_config.RuntimeConfig.load"),
+                  patch("ma9_agent.navigation.recover_navigation",return_value=True) as recover):
+                nav.return_value.hub.return_value=(Event.WEEKEND,Event.TRIAL)
+                nav.return_value.wallet=(10,100)
+                out=flow.run_all_milestones(self.ctx,self.outputs["stats_path"].parent,daily=daily,fallback=fallback)
+                self.assertEqual([c.args[2].event for c in series.call_args_list],[Event.WEEKEND]*2+[Event.TRIAL]*2)
+                self.assertEqual(recover.call_count,4)
+                self.assertEqual(classic.called,not (daily and fallback))
+                self.assertEqual(out["status"],"fallback_ready" if daily and fallback else "stopped")
+        for fields in (dict(start_attempted=True),dict(purchase_guard={}),dict(entered=True),dict(popup_outcome={})):
+            veto=dict(bad,rounds=[{**bad["rounds"][0],**fields}])
+            self.assertIsNone(flow.recoverable_wallet(veto,(10,100)))
+        self.assertIsNone(flow.recoverable_wallet(dict(bad,stats=dict(bad["stats"],blue_tokens_latest=9)),(10,100)))
+
     def test_all_milestone_transitions(self):
         from ma9_agent import mp_workflows as flow
 
@@ -386,7 +473,7 @@ class WorkflowTests(IsolatedMPTest):
                     if case == "empty":
                         self.assertEqual([c.args[0] for c in nav.return_value.guard.wait.call_args_list], [300, 900, 1800])
                         self.assertEqual(classic.call_count, 1)
-                    self.assertTrue(all(c.args[2].limit and c.args[2].repeat and not c.args[2].allow_weak
+                    self.assertTrue(all(c.args[2].limit and c.args[2].repeat and c.args[2].allow_weak
                                         for c in series.call_args_list))
                     self.assertEqual(classic.call_args.kwargs["stop_rule"], "series_full")
                     self.assertFalse(classic.call_args.kwargs["upload_race_tape_enabled"])

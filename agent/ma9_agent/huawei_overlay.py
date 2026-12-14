@@ -13,6 +13,7 @@ from .gauntlet_guard import Halt
 from .screen_evidence import Evidence
 from .screen_risk import CRITICAL, SPEND
 
+TASK_QUERY = "dumpsys activity activities | grep -E '^[ ]*[*] Task[{]|topResumedActivity=|mResumedActivity[:=]'"
 LABEL = "本应用今日不再展示"
 # Binary silhouettes of the circular dismiss glyph and the two checkbox states.
 def _mask(value, size):
@@ -94,7 +95,7 @@ def verify_channel(guard):
     ctrl = guard.context.tasker.controller
     try:
         _bind_shell(ctrl)
-        job = ctrl.post_shell("dumpsys activity activities | grep -E '^[ ]*[*] Task[{]|topResumedActivity=|mResumedActivity[:=]'", timeout=3500)
+        job = ctrl.post_shell(TASK_QUERY, timeout=3500)
         deadline = time.monotonic()+4
         while not job.done:
             if time.monotonic() >= deadline:

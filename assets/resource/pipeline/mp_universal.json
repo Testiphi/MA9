@@ -1,4 +1,15 @@
 {
+    "每日车辆战利品_入口": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "ma9_daily_loot",
+        "custom_action_param": {"rounds": 0}
+    },
+    "每日车辆战利品_赛道": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "attach": {"track": ""}
+    },
     "国服_开始唤醒": {
         "recognition": "DirectHit",
         "action": "Custom",
@@ -34,6 +45,21 @@
             "upload_race_tape_enabled": false
         }
     },
+    "持续运行入口": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "ma9_mp_all_milestones",
+        "custom_action_param": {"mode": "all_then_loot"}
+    },
+    "持续_渠道": {"attach": {"channel": "自动"}},
+    "持续_回油": {"attach": {"enabled": true}},
+    "持续_回退": {"attach": {"enabled": true}},
+    "持续_领取周末": {"attach": {"enabled": false}},
+    "持续_周末": {"attach": {"enabled": false}},
+    "持续_定时": {"attach": {"enabled": false}},
+    "持续_时间": {"attach": {"clock": "20:00"}},
+    "持续_提交": {"attach": {"enabled": false}},
+    "持续_进攻": {"attach": {"enabled": false}},
     "多人_全部刷满入口": {
         "recognition": "DirectHit",
         "action": "Custom",
@@ -157,6 +183,11 @@
         "attach": {}
     },
     "多人_配置_同屏快选": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "attach": {}
+    },
+    "多人_配置_低分兜底": {
         "recognition": "DirectHit",
         "action": "DoNothing",
         "attach": {}

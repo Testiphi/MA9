@@ -115,7 +115,7 @@ section,aside{padding:9px}#cars{grid-template-columns:repeat(auto-fill,minmax(mi
 <option value="smart">智能省时（推荐）</option><option value="drain">跑空再换（按车单）</option><option value="rotate">每局轮换（按车单）</option><option value="auto">每局从头重选</option></select></label>
 <small id="fuelHelp"></small>
 <small>平时直接在主程序选换车方式即可。要使用这里的设置，请在主程序选择「换车方式 → 更多方式（进阶）→ 跟随『我的车单』设置」。不会自动补油。</small>
-<small>当前分须超过国服满星满改分的 90%，不限制星级。</small>
+<small>优先超过国服满改分 90% 的车。跨页指定车单严格执行此门槛。</small>
 <label><input id="cross" type="checkbox">跨页按车单查找</label><label><input id="quick" type="checkbox">同屏快选</label><label><input id="lower" type="checkbox">允许低段位兜底</label></div>
 <div class="opts" id="duelopts" style="display:none"><label><input type="checkbox" id="useDuel">启用擂台优先车</label>
 <small>最多 5 辆，按顺序分配到赛道。未找到的车会跳过，空位按当前性能分从低到高补齐。</small></div>
@@ -130,7 +130,7 @@ section,aside{padding:9px}#cars{grid-template-columns:repeat(auto-fill,minmax(mi
 <label>实际星级至少 <input id="starMin" type="number" min="1" max="6" placeholder="不限"></label>
 <label><input type="checkbox" id="review">仅看有星级候选且未补录的车</label>
 <label><input type="checkbox" id="historic">仅看历史记录（请取消已拥有筛选）</label>
-<p class="muted">未知值不参与门槛筛选。多人符合条件需已拥有且当前分超过国服满星满改分的 90%。星级只用于浏览。</p>
+<p class="muted">未知值不参与门槛筛选。达标筛选要求已拥有且当前分超过国服满改分的 90%。普通智能选车缺车时可按分数兜底。星级只用于浏览。</p>
 <button id="clearFilters">重置</button> <button id="apply">完成</button></dialog>
 <dialog id="details"><h2 id="model"></h2><p id="source" class="muted"></p>
 <div id="bands" class="bar"></div><p id="candidate"></p>

@@ -210,6 +210,67 @@ def _clipped_card_match(words, selection, catalog):
     return matches == [title]
 
 
+def _one_model_glyph(a, b):
+    """A single O/0 inside a word, never a number, suffix or token boundary."""
+    if len(a) != len(b):
+        return False
+    idx = only(i for i, (x, y) in enumerate(zip(a, b)) if x != y)
+    return (idx is not None and 0 < idx < len(a)-1 and {a[idx], b[idx]} == {"O", "0"}
+            and a[idx-1].isalpha() and a[idx+1].isalpha())
+
+
+def _unique_model(model, title, catalog):
+    # Fold only for rejecting collisions, including same-name special editions.
+    key = model.replace("0", "O").replace(" ", "")
+    return [t for t, _, _ in catalog if key in t.replace("0", "O").replace(" ", "")] == [title]
+
+
+def list_glyph_hint(label, catalog):
+    """A negative filter or a position hint only. Never resolve a race from this."""
+    raw = _norm_car_key(label)
+    if len(raw.replace(" ", "")) < 7 or not re.search(r"[A-Z][O0][A-Z]", raw):
+        return None
+    matches = []
+    for title, _, _ in catalog:
+        tail = title[-len(raw):]
+        if (title == tail or title.endswith(" " + tail)) and _one_model_glyph(raw, tail):
+            matches.append(title)
+    hint = only(matches)
+    if hint and _unique_model(raw, hint, catalog):
+        return hint
+    return None
+
+
+def model_glyph_evidence(rows, selection, catalog):
+    """One exact source plus an independent, high-quality read from the detail panel."""
+    card, perf = selection["card"], selection.get("performance") or {}
+    plate = Nameplate.read(rows)
+    if (plate.conflict or not plate.rating or plate.rating < 1000 or len(plate.names) != 2
+            or plate.rating != card.get("rating") or plate.rating != perf.get("rating")
+            or perf.get("reason") or not perf.get("model")):
+        return False
+    title = perf["model"]
+    make, shown = [_norm_car_key(t) for _, _, t in sorted(plate.names)]
+    if not make or not title.startswith(make + " "):
+        return False
+    model = title[len(make)+1:]
+    raw = _norm_car_key(card.get("vehicle_title"))
+    listed = raw.removeprefix(make + " ")
+    if len(model.replace(" ", "")) < 7 or not (
+            (listed == model and _one_model_glyph(shown, model))
+            or (shown == model and _one_model_glyph(listed, model))):
+        return False
+    brand, label, badge = _labels(rows)
+    if not brand or not label or min(brand.score, label.score) < .88:
+        return False
+    # An independently visible miniature may corroborate, never contradict.
+    if badge and badge.score >= .88 and _norm_car_key(badge.text).replace(" ", "") not in (
+            shown.replace(" ", ""), model.replace(" ", "")):
+        return False
+    return (make + " " + shown == selection.get("initial_detail_title")
+            and _unique_model(model, title, catalog))
+
+
 def _repeated_detail_zero_match(words, selection, catalog):
     """Only a repeated zero embedded in a word on an otherwise exact nameplate."""
     names, rating = detail_identity(words)
@@ -227,9 +288,7 @@ def _repeated_detail_zero_match(words, selection, catalog):
     if count != 1 or title != expected["model"] or title != _norm_car_key(card.get("vehicle_title")):
         return False
     # Reject competing variants, including entries whose digits are intentional.
-    key = corrected.replace("0", "O").replace(" ", "")
-    matches = [t for t, _, _ in catalog if key in t.replace("0", "O").replace(" ", "")]
-    return matches == [title]
+    return _unique_model(corrected, title, catalog)
 
 
 def _missing_card_rank_match(words, selection, catalog):
@@ -254,27 +313,76 @@ def _missing_card_rank_match(words, selection, catalog):
                 and [t for t, _, _ in catalog if model in t] == [title])
 
 
+def list_make_candidate(raw, title, catalog):
+    """One O/0 discrepancy in the make only. This is a lookup hint, never a start proof."""
+    raw = _norm_car_key(raw)
+    make, _, model = title.partition(" ")
+    prefix, _, shown = raw.partition(" ")
+    if (not re.fullmatch("[A-Z]{3,}", make) or len(model) < 3 or shown != model
+            or prefix.count("0") != 1 or prefix.replace("0", "O") != make):
+        return False
+    return [t for t, _, _ in catalog if t.replace("0", "O") == title.replace("0", "O")] == [title]
+
+
+def exact_make_reread(rows, selection, catalog):
+    """Require exact, independently read manufacturer, entire model and score."""
+    card, expected = selection["card"], selection.get("performance") or {}
+    plate = Nameplate.read(rows)
+    if (plate.conflict or not plate.rating or plate.rating != card.get("rating")
+            or plate.rating != expected.get("rating") or expected.get("reason")
+            or len(plate.names) != 2):
+        return False
+    brand, label, _ = _labels(rows)
+    if not brand or not label or brand.score < .80 or label.score < .95:
+        return False
+    make, model = [_norm_car_key(t) for _, _, t in sorted(plate.names)]
+    title = make + " " + model
+    return (title == expected.get("model") == selection.get("initial_detail_title")
+            and make == title.partition(" ")[0] and plate.rating >= 1000
+            and list_make_candidate(card.get("vehicle_title"), title, catalog))
+
+
 def rolling_title(rows, selection, catalog, coverage):
-    """Join overlapping exact slices only within one uninterrupted detail check."""
+    """Join overlapping exact slices within a single uninterrupted vehicle selection."""
     plate = Nameplate.read(rows)
     expected = selection["performance"]
     card = selection["card"]
     brand, label, _ = _labels(rows)
-    if (plate.conflict or plate.rating != expected["rating"] or plate.rating != card.get("rating")
-            or not brand or not label or min(brand.score, label.score) < .90 or len(plate.names) != 2):
+    if (plate.conflict or not plate.rating or plate.rating != expected["rating"]
+            or plate.rating != card.get("rating") or expected.get("reason")
+            or not brand or brand.score < .90 or len(plate.names) not in (2, 3)):
         coverage.clear()
         return False
     make = _norm_car_key(sorted(plate.names)[0][2])
     title = expected["model"]
     model = title[len(make)+1:]
+    raw = _norm_car_key(card.get("vehicle_title"))
     if (not make or not title.startswith(make+" ") or len(model) < 14
-            or _norm_car_key(card.get("vehicle_title")) not in (model, title)
+            or not (raw == title or (title.endswith(" "+raw) and len(raw) >= len(model)))
             or [t for t, _, _ in catalog if model in t] != [title]):
         coverage.clear()
         return False
-    part = _norm_car_key(label.text).replace(" ", "")
     full = model.replace(" ", "")
+    if not label:
+        # The marquee wraps. Only accept exact tail + head on a fully proven title.
+        parts = sorted(Evidence.read(rows).region((151,132,480,164), 0), key=lambda w: w.x)
+        if (len(parts) == 2 and len(plate.names) == 3 and min(w.score for w in parts) >= .90
+                and coverage and coverage[3] >= 2 and coverage[:3] == [make, 0, len(full)]):
+            tail, head = [_norm_car_key(w.text).replace(" ", "") for w in parts]
+            if min(len(tail),len(head)) >= 4 and full.endswith(tail) and full.startswith(head):
+                return True
+        coverage.clear()
+        return False
+    if label.score < .90 or len(plate.names) != 2:
+        coverage.clear()
+        return False
+    part = _norm_car_key(label.text).replace(" ", "")
     if len(part) < 7 or full.count(part) != 1:
+        # An unreadable trailing edge cannot extend coverage or approve this frame.
+        if (coverage and coverage[0] == make and len(part) >= 10
+                and full.count(part[:-1]) == 1 and part not in full
+                and not any(part in t.replace(" ", "") for t, _, _ in catalog)):
+            return False
         coverage.clear()
         return False
     start = full.index(part)
@@ -286,6 +394,65 @@ def rolling_title(rows, selection, catalog, coverage):
     elif start < coverage[1] or end > coverage[2]:
         coverage[:] = [make, min(start, coverage[1]), max(end, coverage[2]), coverage[3]+1]
     return coverage[1] == 0 and coverage[2] == len(full) and coverage[3] >= 2
+
+
+def clipped_make_proof(rows, selection, catalog):
+    """A single stray make glyph on an edge card needs two exact detail reads."""
+    card = selection["card"]
+    expected = selection.get("performance") or {}
+    title = expected.get("model") or ""
+    prefix, _, model = _norm_car_key(card.get("vehicle_title")).partition(" ")
+    if (card.get("fully_visible") is not False or not re.fullmatch("[A-Z]", prefix)
+            or not re.fullmatch("[A-Z0-9]{3,}", model) or not any(c.isdigit() for c in model)
+            or not any(c.isalpha() for c in model) or expected.get("reason")
+            or title != selection.get("initial_detail_title") or "LEGO" in title):
+        return False
+    plate = Nameplate.read(rows)
+    make, label, _ = _labels(rows)
+    if (plate.conflict or len(plate.names) != 2 or not make or not label
+            or make.score < .80 or label.score < .95 or not plate.rating or plate.rating < 1000
+            or plate.rating != card.get("rating") or plate.rating != expected.get("rating")
+            or _norm_car_key(label.text) != model or _norm_car_key(make.text)+" "+model != title):
+        return False
+    # An extended edition may share the prefix, but never the entire model line.
+    key = " " + model.replace("0", "O")
+    return [t for t, _, _ in catalog if t.replace("0", "O").endswith(key)] == [title]
+
+
+def split_score_read(rows, selection):
+    """Read a right-aligned thousands group with an overlapping detector box.
+
+    Only for rechecks after both the card and the first detail supplied a full
+    score. Never infer a missing digit. Keep the original rows for popup guards.
+    """
+    expected = (selection.get("performance") or {}).get("rating")
+    if not expected or expected != selection["card"].get("rating"):
+        return None
+    parts = []
+    for row in rows:
+        pos = center(row.get("box"))
+        if not pos or not (840 < pos[0] < 1050 and 108 < pos[1] < 175):
+            continue
+        text = unicodedata.normalize("NFKC", str(row.get("text", ""))).strip()
+        if re.search(r"[0-9/]", text):
+            parts.append((pos[0], pos[1], text, row))
+    if len(parts) != 3:
+        return None
+    parts.sort(key=lambda part: part[0])
+    (_, y, a, head), (_, ym, b, bridge), (_, yr, c, tail) = parts
+    x, _, w, h = head["box"]
+    u, _, v, k = bridge["box"]
+    r, _, width, height = tail["box"]
+    if (not re.fullmatch(r"[1-5][.,]", a) or not re.fullmatch("[0-9]{3}", c)
+            or b not in (c[0], "."+c[0], ","+c[0]) or int(a[0]+c) != expected
+            or confidence(head) < .95 or confidence(bridge) < .85 or confidence(tail) < .92
+            or max(y, ym, yr)-min(y, ym, yr) > 5 or not 132 <= y <= 150
+            or not (18 <= min(h,k,height) <= max(h,k,height) <= 40)
+            or not (935 <= x < u < x+w < r < u+v < r+width)
+            or not 0 < r-x-w <= 16 or not 1020 <= r+width <= 1040):
+        return None
+    return [dict(row, text=a[0]+c, confidence=min(confidence(head), confidence(tail)))
+            if row is tail else row for row in rows]
 
 
 def clipped_pair(selection, evidence):
@@ -332,12 +499,12 @@ def _scroll_pair(previous, current):
     return a <= 1 and a < b and a + len(left) >= b + 4 and model.endswith(right)
 
 
-def _verify_detail(frame, words, selection):
+def _verify_detail(frame, words, selection, *, name_rows=None):
     """Compare independent detail OCR to the selected card before authorizing a race."""
     detail = read_mp_detail_status(frame, words, require_verified_fuel=True)
     previous = selection["detail"]
     card = selection["card"]
-    plate = Nameplate.read(words)
+    plate = Nameplate.read(words if name_rows is None else name_rows)
     names, rating = plate.names, plate.rating
     name = _norm_car_key(" ".join(t for _, _, t in sorted(names)))
     before = _norm_car_key(card.get("vehicle_title"))
@@ -476,5 +643,12 @@ def resolve_detail(failure, evidence, words, selection, catalog, previous, index
         return DetailDecision("vehicle_changed")
     if current["reason"] == "unknown_max_rank":
         current = performance_gate(catalog, performance["model"], rating)
+    if performance.get("rank_fallback") is True:
+        title = _norm_car_key(" ".join(t for _, _, t in sorted(plate.names)))
+        if title != performance["model"] or title != _norm_car_key(selection["card"].get("vehicle_title")):
+            return DetailDecision("vehicle_unverified")
+        if rating != selection["card"].get("rating") or current["reason"] != "below_rank_floor":
+            return DetailDecision("rating_changed")
+        current = dict(performance)
     evidence["performance"] = current
     return DetailDecision(current["reason"])

@@ -955,6 +955,25 @@ def map_processing_model_row_words(raw_words, mapping):
     return mapped
 
 
+def compare_mp_observations(root, folder, vehicles):
+    """Unbound screen sightings are diagnostic only, never ownership evidence."""
+    path = Path(root) / "debug/mp_garage_observations.json"
+    if not path.is_file():
+        return
+    from .mp_card_screen import _norm_car_key
+    try:
+        sample = load(path)
+        if sample.get("scope") != "unbound_partial":
+            return
+        seen = set(sample["vehicles"])
+        scanned = {_norm_car_key(item["name"]) for item in vehicles.values()}
+        write(Path(folder) / "mp-crosscheck.json", dict(
+            scope="unbound_partial", session_id=sample["session_id"],
+            also_seen=sorted(seen & scanned), review_only=sorted(seen - scanned)))
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return  # Diagnostic failure cannot invalidate the independent export.
+
+
 def process_saved(root, folder, session, manifest, recognize, stopping=lambda: False, progress=None):
     """Recognize saved PNGs only. Callback supplies OCR; this never captures."""
     import cv2
@@ -1279,6 +1298,7 @@ def process_saved(root, folder, session, manifest, recognize, stopping=lambda: F
         if overlay_sha is not None:
             session.update(base_catalog_sha256=base_catalog_sha, catalog_overlay_sha256=overlay_sha)
         write(folder / "scan-session.json", session)
+        compare_mp_observations(root, folder, vehicles)
         notify("complete", file=str(folder / "garage.json"), vehicles=len(vehicles), unresolved=len(unresolved))
         return profile
     except Exception as error:

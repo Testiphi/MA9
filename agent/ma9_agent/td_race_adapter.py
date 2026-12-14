@@ -390,6 +390,7 @@ def run_td_strategy_race(
     low_fill_drift_guard: bool = False,
     drift_deadline_guard: bool = False,
     smart_drive_fallback: bool = False,
+    join_in_progress: bool = False,
     progress_stall_fallback_s: float = 9.0,
     max_duration_s: float = 150.0,
     start_timeout_s: float = 25.0,
@@ -398,6 +399,7 @@ def run_td_strategy_race(
     verify_settlement: bool = False,
     on_hud_gap: Callable[[np.ndarray], str | None] | None = None,
     training_tape: TrainingTape | None = None,
+    manual_replay: Any = None,
     post_race_missing_s: float = 2.5,
     tick_interval_s: float = 0.05,
     interrupt_check_interval_s: float = 0.8,
@@ -411,6 +413,9 @@ def run_td_strategy_race(
     Never clicks post-race/ad settlement buttons directly; instead releases all
     held contacts and exits cleanly so the caller's Pipeline handles settlement.
     """
+    if join_in_progress and (strategy_doc is not None or manual_replay is not None
+                             or not smart_drive_fallback or not verify_settlement or on_hud_gap is None):
+        raise ValueError("mid-race entry requires unscripted smart driving and settlement checks")
     controller = StrategyV2Controller(
         strategy_doc,
         wait_for_icons=wait_for_icons,
@@ -622,12 +627,20 @@ def run_td_strategy_race(
                         reason="progress_unseen" if last_progress_seen < 0 else "progress_stalled",
                     )
                     _rec_event(race_t_ms, cur_p, "TK", nitro_pct, "F", "stall_takeover")
-                cmd = controller.step(
-                    elapsed,
-                    reading.progress_for_controller,
-                    snap,
-                    screen=ScreenState.RACE, tick=ticks, progress_accepted_now=reading.progress_accepted_now,
-                )
+                if join_in_progress and positive and not controller.has_accepted_progress:
+                    # Only the initial two-frame reading may be far from zero.
+                    # No route actions exist to replay. Restore normal jump checks immediately.
+                    controller.accepted_progress = reading.accepted_progress
+                    reader.progress_tracker.max_jump = controller.max_progress_jump
+                if manual_replay is not None:
+                    cmd = manual_replay.step(race_t_ms, cur_p, pixel_hud_alive and has_live_progress, actuator)
+                else:
+                    cmd = controller.step(
+                        elapsed,
+                        reading.progress_for_controller,
+                        snap,
+                        screen=ScreenState.RACE, tick=ticks, progress_accepted_now=reading.progress_accepted_now,
+                    )
                 prev_drift = actuator.drift_held
                 if training_tape is not None:
                     applying_ns = time.perf_counter_ns()
@@ -751,6 +764,14 @@ def run_td_strategy_race(
     phase("result_confirmed" if stop_status == "finished_race" else
           "unknown" if stop_status in ("max_duration", "start_timeout", "unconfirmed") else "interrupted")
     stats = controller.summary_stats()
+    if manual_replay is not None:
+        planned_actions=len(manual_replay.gestures)
+        stats=dict(accepted_progress=last_progress_seen,fired_actions=manual_replay.fired,
+                   missed_actions=planned_actions-manual_replay.fired)
+        strategy_status=manual_replay.plan["status"]
+        strategy_fp=compute_strategy_fingerprint(manual_replay.plan)
+        if training_tape is not None:
+            training_tape.settings["replay_events"]=manual_replay.log
     event_log("RCR", 1, "race_exit", status=stop_status, ticks=ticks)
     return TDRaceRunSummary(
         status=stop_status,

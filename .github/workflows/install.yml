@@ -11,6 +11,8 @@ on:
   push:
     tags:
       - "v*"
+      # This release uses the verified player bundle, not the legacy development interface.
+      - "!v1.0.0-beta.3"
     branches:
       - "**"
     paths:

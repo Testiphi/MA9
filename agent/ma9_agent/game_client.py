@@ -92,7 +92,16 @@ def wake(context, requested="自动", *, inspect_only=False):
                     return finish("launcher_changed", f"{name}端入口无法确认，请手动核对版本")
                 installed[name] = expected
                 result["installed"].append(name)
-        current = _foreground(shell(FOCUS))
+        def foreground():
+            current = _foreground(shell(FOCUS))
+            if ("华为" in installed and current and current.startswith("com.huawei.hwid/")):
+                from .huawei_overlay import TASK_QUERY, huawei_task
+                if huawei_task(shell(TASK_QUERY)):
+                    result["huawei_overlay"] = True
+                    return installed["华为"]
+            return current
+
+        current = foreground()
         active = next((k for k, v in installed.items() if v == current), None)
         result["foreground"] = active
         if inspect_only:
@@ -114,7 +123,7 @@ def wake(context, requested="自动", *, inspect_only=False):
         if "Error" in output or "Exception" in output:
             return finish("launch_error", "系统拒绝启动，请手动打开游戏")
         for _ in range(20):
-            if _foreground(shell(FOCUS)) == installed[name]:
+            if foreground() == installed[name]:
                 result["foreground"] = name
                 return finish("launched", f"{name}端已启动，登录或更新请手动处理")
             for _ in range(5):

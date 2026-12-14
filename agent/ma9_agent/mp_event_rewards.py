@@ -10,7 +10,7 @@ from .gauntlet_guard import Halt, require_clear
 from .mp_event_screen import TRIAL_TIERS
 from .popup_recognition import FREE_REWARD_TITLES
 from .screen_evidence import Evidence, compact, only, words_in
-from .screen_risk import CRITICAL, SPEND
+from .screen_risk import CRITICAL, SPEND, risk_words, store_grid
 
 
 # Fixed panels in (y, x, width, height) order. The replay behind them moves.
@@ -20,6 +20,25 @@ SETTLEMENT_ANCHORS = {
     "skip_ad": ((62, 292, 185, 33), (107, 244, 250, 32), (495, 945, 220, 45)),
     "showcase": ((32, 564, 150, 40), (80, 505, 270, 28)),
 }
+
+
+def reward_badge_wait(words, popup):
+    """Reobserve a weak currency glyph on the XP crest. Never authorize a tap."""
+    if not popup or popup.reason != "unverified_spend":
+        return False
+    rows = Evidence.read(words)
+    crest = only(w for w in rows.region((957, 55, 1021, 122), 0)
+                 if w.text in ("£", "¥", "$", "€") and 0 < w.score < .25
+                 and 25 <= w.width <= 46 and 25 <= w.height <= 46)
+    return bool(crest and sorted(risk_words(words)) == sorted([crest.text, "广告"])
+                and not store_grid(words)
+                and not re.search("确认|取消|是否|价格|售价|确定|CONFIRM|CANCEL|PRICE", rows.all_text)
+                and not any(re.search(r"\d", w.text) for w in rows.region((888,45,1080,123),0))
+                and rows.unique((220,25,510,115), {"比赛奖励"}, .9)
+                and rows.unique((40,440,250,540), {"总金币"}, .9)
+                and rows.unique((920,119,1100,162), {"名人堂每日经验上限"}, .9)
+                and rows.unique((900,473,1210,576), {"观看广告"}, .9)
+                and rows.unique((930,600,1264,704), {"错失机会"}, .9))
 
 
 def rating_offer(words):

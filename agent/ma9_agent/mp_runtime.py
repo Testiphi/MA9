@@ -28,7 +28,7 @@ from .mp_interruptions import (
     MatchProbe, Probe, Response, confirmed_rejection, recognize_interruption,
     _interruption, _explicit_control, _match_error_x,
 )
-from .mp_event_rewards import rating_offer, settlement_button
+from .mp_event_rewards import rating_offer, settlement_button, reward_badge_wait
 from .huawei_overlay import candidate as huawei_candidate
 from .navigation import _home_icon, navigation_template, recover_navigation
 from .ma9_log import log as event_log
@@ -473,6 +473,7 @@ def run_mp_repeatable_loop(
     custom_priority_cars: str | Sequence[str] | None = None,
     zero_swipe_fast_reuse: bool | None = None,
     allow_lower_league_fallback: bool | None = None,
+    allow_rank_fallback: bool | None = None,
     stop_rule: str = "none",
     stop_target_league: League | str | None = None,
     stop_target_rating: int | None = None,
@@ -503,6 +504,7 @@ def run_mp_repeatable_loop(
     coin_run=None,
     workflow_offset: int | None = None,
     workflow_blue: int | None = None,
+    after_race=None,
 ) -> dict[str, Any]:
     """Repeatable all-9-league Classic Multiplayer loop with 261-track Strategy v2 + fallback.
 
@@ -540,6 +542,13 @@ def run_mp_repeatable_loop(
     )
     configure_fuel_policy(car_strategy)
     ranks = max_rank_catalog(root)
+    garage_sightings = {}
+    if not series:
+        from .mp_car_selection import stock_ranks
+        if allow_rank_fallback is not None:
+            car_strategy["allow_rank_fallback"] = allow_rank_fallback
+        car_strategy["_stock_ranks"] = stock_ranks(root)
+        car_strategy["_observations"] = garage_sightings
     reward_picker = build_dynamic_reward_picker(
         dynamic_reward_mode,
         dynamic_reward_slot,
@@ -963,6 +972,12 @@ def run_mp_repeatable_loop(
             words = checked_ocr(context, frame, full)
             det = classify_common_popup(words, frame=frame, allow_settlement=True,
                                         dynamic_reward_picker=reward_picker)
+            if (row["result_confirmed"] and not conversion and not passive
+                    and row.get("reward_badge_rechecks", 0) < 4 and reward_badge_wait(words, det)):
+                row["reward_badge_rechecks"] = row.get("reward_badge_rechecks", 0) + 1
+                event("reward_badge_recheck", retry=row["reward_badge_rechecks"])
+                candidate = None
+                continue
             if (not det and rating_offer(words)) or (det and det.kind == CommonPopupKind.REWARD_ANIMATION):
                 candidate = None
                 continue
@@ -1123,16 +1138,19 @@ def run_mp_repeatable_loop(
                         row["popup_failure"] = failure
                         return "stopped_popup_guard"
                 elif det.action in (PopupActionKind.CLICK_TARGET, PopupActionKind.CLICK_CLOSE_X) and det.target:
-                    if not series and det.kind == CommonPopupKind.SETTLEMENT_CONTINUE and rating_offer(words):
-                        if row.get("ad_declined") or not verified_refusal(frame, words, det.target):
+                    if not series and det.kind == CommonPopupKind.SETTLEMENT_CONTINUE and (
+                            rating_offer(words) or det.reason == "settlement_miss_out_skip_ad"):
+                        flag = "ad_declined" if rating_offer(words) else "multiplier_declined"
+                        if row.get(flag) or not verified_refusal(frame, words, det.target):
                             continue
                         fresh = checked_capture(context)
                         read = checked_ocr(context, fresh, full)
                         proof = classify_common_popup(read, frame=fresh, allow_settlement=True)
                         if (not proof or proof.kind != det.kind or proof.target != det.target
-                                or not rating_offer(read) or not verified_refusal(fresh, read, det.target)):
+                                or proof.reason != det.reason or rating_offer(read) != rating_offer(words)
+                                or not verified_refusal(fresh, read, det.target)):
                             continue
-                        row["ad_declined"] = True
+                        row[flag] = True
                     if series and det.kind == CommonPopupKind.SETTLEMENT_CONTINUE:
                         if not series.ready_to_continue(row, frame, words, det.target):
                             continue
@@ -1234,9 +1252,11 @@ def run_mp_repeatable_loop(
         previous = None
         from .button_frames import bright_sweep, label_state, retry_delay
         from .mp_classic_screen import _DETAIL_PLAY_TOKENS
-        from .mp_detail_match import clipped_rating_retry, clipped_pair, rolling_title
-        coverage = []
+        from .mp_detail_match import (clipped_rating_retry, clipped_pair, rolling_title,
+                                      exact_make_reread, model_glyph_evidence, clipped_make_proof, split_score_read)
+        coverage = sel.setdefault("_title_seed", [])
         require_pair = False
+        previous_score = None
         score_retries = 0
         recovered = None
         for index in range(8):
@@ -1248,16 +1268,37 @@ def run_mp_repeatable_loop(
             if det:
                 row["popup_outcome"] = det.to_dict()
                 return "stopped_popup_guard", frame, words
-            failure, evidence = _verify_detail(frame, words, sel)
+            joined = split_score_read(words, sel)
+            observed = joined or words
+            if joined:
+                failure, evidence = _verify_detail(frame, words, sel, name_rows=joined)
+            else:
+                failure, evidence = _verify_detail(frame, words, sel)
+            score_confirmed = previous_score == evidence.get("rating")
+            previous_score = evidence.get("rating") if not failure or failure == "vehicle_changed" else None
+            if joined:
+                evidence["split_score"] = True
             row[key] = evidence
             if failure in ("vehicle_changed", "unsafe_detail"):
-                complete = rolling_title(words, sel, ranks, coverage)
-                if complete and failure == "vehicle_changed":
+                complete = rolling_title(observed, sel, ranks, coverage)
+                if (failure == "vehicle_changed" and sel.get("_edge_seed")
+                        and clipped_make_proof(observed, sel, ranks)):
+                    evidence.update(title_match=True, repeated_edge_make=True)
+                    failure = None
+                elif (failure == "vehicle_changed" and sel.get("_model_seed")
+                        and model_glyph_evidence(observed, sel, ranks)):
+                    evidence.update(title_match=True, repeated_model_glyph=True)
+                    failure = None
+                elif (failure == "vehicle_changed" and sel.get("_make_seed")
+                        and exact_make_reread(observed, sel, ranks)):
+                    evidence.update(title_match=True, repeated_make_match=True)
+                    failure = None
+                elif complete and failure == "vehicle_changed":
                     evidence.update(title_match=True, scrolling_frames=coverage[3])
                     failure = None
             else:
                 coverage.clear()
-            decision = resolve_detail(failure, evidence, words, sel, ranks, previous, index)
+            decision = resolve_detail(failure, evidence, observed, sel, ranks, previous, index)
             if (decision.failure == "rating_changed" and not evidence.get("title_match")
                     and clipped_pair(sel, evidence) and index <= 5 and score_retries < 2):
                 score_retries += 1
@@ -1275,6 +1316,12 @@ def run_mp_repeatable_loop(
                 event("clipped_rating_retry", stage=key, observed=evidence["rating"],
                       expected=sel["card"]["rating"])
                 sleep(retry_delay(index))
+                continue
+            if joined and not decision.failure and not score_confirmed:
+                if index == 7:
+                    return "rating_unverified", frame, words
+                event("split_score_confirm", stage=key)
+                sleep(.12)
                 continue
             if decision.wait == "button_fragment" or (
                     decision.wait == "play_unlit" and bright_sweep(frame, MP_DETAIL_START_RACE_TAP_720P)):
@@ -1298,7 +1345,8 @@ def run_mp_repeatable_loop(
             recovered = None
             previous = decision.fragment
             event(decision.wait, stage=key, reason=decision.failure)
-            sleep(decision.delay)
+            moving = coverage or (joined and previous_score) or sel.get("_edge_seed")
+            sleep(min(decision.delay, .16) if moving and decision.wait == "identity_retry" else decision.delay)
 
     def exclude_uncertain(sel, key, failure, frame, words):
         from .mp_detail_match import clipped_pair
@@ -1518,8 +1566,15 @@ def run_mp_repeatable_loop(
             sel = select_mp_car_smart(context, league, rank_catalog=ranks, ensure_owned_filter=ensure_owned_filter,
                                       auto_enable_td=auto_enable_td, require_verified_fuel=allow_start_race,
                                       selection_strategy=car_strategy, **io)
+        if garage_sightings:
+            try:
+                atomic_json(live_stats_path.parent / "mp_garage_observations.json",
+                            dict(session_id=stats.session_id, scope="unbound_partial", vehicles=garage_sightings))
+            except OSError:
+                log("车库辅助记录未保存，继续使用现场识别")
         car_strategy.pop("_position_hint", None)
-        row["selection"] = {k: v for k, v in sel.items() if k != "attempts"}
+        row["selection"] = {k: v for k, v in sel.items()
+                            if k not in ("attempts", "_title_seed", "_make_seed", "_model_seed", "_edge_seed")}
         marks["selected"] = time.monotonic()
         row["selection"]["elapsed_s"] = round(marks["selected"] - start, 2)
         row["selection"]["strength_skips"] = [
@@ -1541,6 +1596,8 @@ def run_mp_repeatable_loop(
             return "selection_failed:" + sel["status"]
         row["lower_league_fallback"] = sel["league"] != row["league"]
         performance = sel["performance"]
+        if performance.get("rank_fallback"):
+            log("没有达标车辆，已重新定位有油车并核对原厂分和当前性能分")
         log(f"第 {display.count(stats.matches_completed + 1)} 局，{sel['league']}，"
             f"当前分 {performance['rating']}，国服满改 {performance['max_rank']}，最低 {performance['min_rank']}")
         check()
@@ -1981,6 +2038,12 @@ def run_mp_repeatable_loop(
         log(f"本次完成 {display.count(stats.matches_completed)} 局，{stats.format_summary_line()}")
         if row.get("stop_reason"):
             return finish("stopped_target_reached")
+        if after_race and not _is_stopping(context):
+            if (diagnostics or stats.start_operations != stats.matches_completed
+                    or not row["settled"] or not row["returned"] or not row["result_confirmed"]
+                    or row.get("purchase_guard") or type(stats.blue_tokens_latest) is not int):
+                return finish("arena_checkpoint_unverified")
+            after_race(stats.blue_tokens_latest)
         if stats.matches_completed >= target:
             return finish("completed")
     return finish("attempts_exhausted")

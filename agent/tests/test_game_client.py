@@ -18,6 +18,10 @@ class ClientWakeTest(unittest.TestCase):
         self.ctx = SimpleNamespace(tasker=self.task)
 
     def post_shell(self, cmd, timeout):
+        from ma9_agent.huawei_overlay import TASK_QUERY
+        if cmd == TASK_QUERY:
+            return SimpleNamespace(done=True, succeeded=True, get=lambda: self.overlay)
+
         if cmd.startswith("pm list"):
             text = "".join("package:" + p + "\r\n" for p, _ in self.clients.values())
         elif cmd == game.HOME:
@@ -41,6 +45,16 @@ class ClientWakeTest(unittest.TestCase):
             self.assertEqual(game.wake(self.ctx, name)["status"], "launched")
             self.assertEqual(game.wake(self.ctx)["status"], "already_open")
             self.assertEqual(self.sent, [f"am start {game.LAUNCH} -n {game.component(*pair)}"])
+
+    def test_wake_from_verified_huawei_overlay(self):
+        from test_huawei_overlay import TASK
+        self.active = TASK.split(" u0 ")[1].split(" ")[0]
+        self.overlay = TASK
+        self.assertEqual(game.wake(self.ctx)["status"], "already_open")
+        self.assertEqual(game.wake(self.ctx, "小米")["status"], "different_client")
+        self.overlay = TASK.replace("t394}", "t395}")
+        self.assertNotEqual(game.wake(self.ctx)["status"], "already_open")
+        self.assertFalse(self.sent)
 
     def test_no_switching_or_guessing(self):
         self.assertEqual(game.wake(self.ctx)["status"], "choose_client")

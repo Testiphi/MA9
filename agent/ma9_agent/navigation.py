@@ -15,7 +15,7 @@ from .common_popups import (CommonPopupKind, PopupActionKind, navigation_wait, c
 from .gauntlet_guard import DailyGuard, Halt, Sample, reject_risk
 from .mp_classic_screen import read_mp_lobby_status
 from .mp_event_pool import Event, UPPER_TITLES
-from .mp_event_rewards import settlement_button, rating_offer
+from .mp_event_rewards import settlement_button, rating_offer, reward_badge_wait
 from .screen_risk import CRITICAL
 from .screen_evidence import merged
 from .mp_event_runtime import verify_anchors
@@ -56,6 +56,8 @@ def route(frame, words, goal, home):
     if ad:
         return "huawei", ad
     popup = classify_common_popup(words, frame=frame, allow_settlement=True)
+    if reward_badge_wait(words, popup):
+        return "recheck_price", None
     wait = navigation_wait(frame, words, popup)
     if wait:
         return wait, None
@@ -95,11 +97,15 @@ def route(frame, words, goal, home):
     if re.search("重新开始|自动选车|对手信息|资格赛|本轮挑战|放弃挑战", merged(words)):
         raise Halt("请先处理当前对决进度")
     hub = milestone_events(words)
+    if hub is not None and (goal == "classic" or isinstance(goal, Event)):
+        from .mp_closed import closed_cards
+        if (None if goal == "classic" else goal) in closed_cards(words):
+            return "ready", "event_ended"
     if goal == "classic" and any(t in UPPER_TITLES for t, _, _ in words_in(words, (40, 330, 435, 500), .9)) and any(
             t in ("多人", "多人游戏") for t, _, _ in words_in(words, (660, 610, 908, 720), .85)):
         return "ready", "hub"
-    if goal != "garage" and (hub or any(locate_entry(words, e) for e in (Event.TRIAL, Event.WEEKEND))):
-        if goal == "all" and not hub:
+    if goal not in ("garage", "daily") and (hub is not None or any(locate_entry(words, e) for e in (Event.TRIAL, Event.WEEKEND))):
+        if goal in ("all", "main") and hub is None:
             return None
         if isinstance(goal, Event) and not locate_entry(words, goal):
             return None
@@ -108,12 +114,20 @@ def route(frame, words, goal, home):
     lobby = next((e for e in (Event.TRIAL, Event.WEEKEND) if read_event_lobby(words, frame, e)), None)
     if (goal == "classic" and classic) or (lobby is not None and lobby == goal):
         return "ready", "lobby"
+    if goal == "daily" and any(t in ("每日", "赛事", "每日赛事") for t, _, _ in
+                                words_in(words, (440, 605, 680, 720), .8)) and any(
+            t in ("多人", "多人游戏") for t, _, _ in words_in(words, (660, 605, 908, 720), .85)):
+        return "ready", "daily_tab"
     if _home_icon(frame, home):
         return "home", (1250, 30)
     tab = [(x, y) for t, x, y in words_in(words, (668, 608, 908, 720), .85)
            if t in ("多人", "多人游戏", "MULTIPLAYER")]
     others = {t for t, _, _ in words_in(words, (0, 610, 1280, 720), .8)}
     if len(tab) == 1 and len(others & {"每日", "赛事", "通行证", "俱乐部", "单人", "单人模式", "赛季"}) >= 2:
+        if goal == "main":
+            return "ready", "main_tabs"
+        if goal == "daily":
+            return "ready", "daily_tab"
         if goal == "garage":
             links = [(x,y) for t,x,y in words_in(words, (0,0,460,135), .93) if t in ("车库", "我的车库", "GARAGE")]
             if len(links) == 1:
@@ -142,7 +156,7 @@ def _stable_control(images, box):
 
 
 def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sleep=time.sleep,
-                       monotonic=time.monotonic, report=None, interrupted=False):
+                       monotonic=time.monotonic, report=None, interrupted=False, startup=None, huawei=False):
     """Own only free transitions before a new task. No Start, account or wallet action."""
     from .mp_runtime import _emit_mp_gui_log
 
@@ -154,6 +168,11 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
     trace = report if report is not None else {}
     steps = []
     trace.update(goal=str(goal), steps=steps, reason="interrupted")
+    join = None
+    if startup is not None:
+        from .startup import JoinRace
+        join = JoinRace(context, root, startup, ocr, trace)
+    ready_since = None
     previous = last = None
     sent = set()
     unchanged = 0
@@ -164,18 +183,36 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
     labels = dict(back="返回上一级", home="返回游戏首页", tab="进入多人游戏", garage_tab="进入车库",
                   standings="继续上一局结算", rewards="继续比赛奖励", skip_ad="跳过广告", showcase="继续免费奖励页")
 
+    labels.update(solo_result="继续单人结算", solo_decline="跳过广告", solo_reward="继续单人奖励",
+                  solo_prize="继续免费奖励页")
+
     def check():
         guard.check()
-        if monotonic() - started >= 60:
+        limit = 60
+        if join:
+            limit = 420 if trace.get("race_seen") else 120
+        if monotonic() - started >= limit:
             raise Halt("导航超时")
 
-    def inspect(frame):
+    def inspect(frame, *, first=False):
         words = ocr(context, frame, (0, 0, 1280, 720))
         check()
-        return route(frame, words, goal, home) or ("unknown", None)
+        if huawei and join and not join.pending and (hms.candidate(frame) or hms.LABEL in merged(words)):
+            return "huawei", hms.observe(frame, words)
+        if join and first and join.observe(frame, words):
+            return "in_race", None
+        if join and join.pending:
+            from .startup import check_risk
+            check_risk(frame, words)
+        result = join.solo_receipt(frame, words, sent) if join else None
+        result = result or route(frame, words, goal, home) or ("unknown", None)
+        if join and join.pending and result[0] not in (
+                "standings", "rewards", "skip_ad", "solo_result", "animation", "unknown", "recheck_price"):
+            raise Halt("未确认上一局结算，已停止")
+        return result
 
     try:
-        for attempt in range(48):
+        for attempt in range(650 if join else 48):
             if attempt:
                 guard.wait(.35)
             check()
@@ -184,7 +221,13 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
             step = dict(attempt=attempt+1, elapsed=round(monotonic()-started, 2), frame=signature,
                         page_risk="unverified", action_risk="no_input")
             steps.append(step)
-            key, target = inspect(frame)
+            key, target = inspect(frame, first=True)
+            if key != "ready" or not previous or previous[:2] != (key, target):
+                ready_since = None
+            if key == "in_race":
+                step.update(page=key, page_risk="navigation_blocked")
+                previous = None
+                continue
             step.update(page=key, target=target if isinstance(target, tuple) else str(target),
                         page_risk="guarded_offer" if key in ("dismiss","skip_ad") else
                         "unverified" if key in ("unknown","animation","recheck_price","bottom_notice") else "checked")
@@ -226,8 +269,32 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
             if key == "ready":
                 if interrupted and target == "lobby":
                     raise Halt("hms_main_not_confirmed")
+                if huawei:
+                    if target not in ("hub", "main_tabs"):
+                        raise Halt("华为端未确认游戏主界面")
+                    if ready_since is None:
+                        ready_since = monotonic()
+                        previous = key, target, frame
+                        continue
+                    if monotonic() - ready_since < 4:
+                        continue
+                    # An HMS activity can overlay the main menu after the first clean frames.
+                    from .game_client import wake
+                    active = wake(context, "华为", inspect_only=True)
+                    check()
+                    if active.get("huawei_overlay"):
+                        previous = ready_since = None
+                        continue
+                    if active.get("status") != "inspected" or active.get("foreground") != "华为":
+                        raise Halt("华为端未确认游戏前台")
+                    fresh = guard.capture("huawei_main_verify")
+                    if inspect(fresh) != ("ready", target):
+                        previous = ready_since = None
+                        continue
+                    trace["huawei_main_confirmed"] = True
                 if previous and previous[:2] == (key, target):
                     trace["reason"] = "ready"
+                    trace["destination"] = target
                     return True
                 previous = key, target, frame
                 continue
@@ -271,6 +338,9 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
                     continue
                 check()
                 guard.tap(target, "navigation_"+key)
+                if join and join.pending and key in ("standings", "rewards", "skip_ad", "solo_result"):
+                    join.pending = False
+                    trace["prior_settlement"] = key
             step.update(action=key, action_risk="verified_free")
             _emit_mp_gui_log(context, "模式导航 · " + labels.get("back" if key.startswith("back_") else key, "关闭已核实提示"))
             sent.add(identity)

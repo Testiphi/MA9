@@ -1,0 +1,813 @@
+"""Daily car loot: local observations, conservative fuel-only loop."""
+import json
+from datetime import date
+from itertools import count
+import time
+
+import cv2
+from .mp_control import click, stopping, touch_swipe, wait_or_stop
+from .mp_observation import FrameReader, FULL
+from .selection_runtime import frame_of, ocr_roi
+
+
+# Monday first, local game day. The schedule corroborates OCR, never starts a route alone.
+LOOT_WEEK = (
+    ("大桥海湾", "喧闹铁路", 2),
+    ("神山垭口", "信仰之跃", 45),
+    ("明珠港口", "东方巴黎", 50),
+    ("古老斗技场", "跌宕之路", 58),
+    ("沙漠迷雾", "国王的复兴", 61),
+    ("高地穿梭", "高原峡谷", 23),
+    ("西部牧场", "铁道迷", 8),
+)
+
+PRIORITY=("ktm","leaf","zl1","ds")
+FULL_STAR={"ktm","leaf"}
+TITLES={"ktm":"KTM X BOW GTX","ds":"DS AUTOMOBILES DS E TENSE",
+        "leaf":"NISSAN LEAF NISMO RC","zl1":"CHEVROLET CAMARO ZL1 50TH EDITION"}
+
+
+def require(value, reason):
+    if not value:
+        raise RuntimeError(reason)
+
+
+class Loot:
+    def __init__(self, ctx, root, log):
+        self.ctx, self.root, self.log = ctx, root, log
+        self.reader = FrameReader(frame_of, ocr_roi, self.check)
+        self.images = (root / "resource/image" if (root/"resource/image/daily_loot").is_dir()
+                       else root / "assets/resource/image")
+        self.start = time.monotonic()
+        self.n = 0
+        self.garage_initialized=False
+
+    def check(self):
+        require(not stopping(self.ctx) and not (self.log / "STOP").exists(), "stop")
+
+    def record(self, event, **info):
+        info.update(event=event, elapsed=round(time.monotonic()-self.start, 2))
+        text = json.dumps(info, ensure_ascii=False)
+        with (self.log / "events.jsonl").open("a", encoding="utf8") as f:
+            f.write(text+"\n")
+        print(text, flush=True)
+        if event in ("ready", "settled"):
+            from .mp_runtime import _emit_mp_gui_log
+            msg = (f"选中 {info['car'].upper()}，剩余 {info['fuel']} 格油" if event=="ready" else
+                   f"完成 {info['round']} 局，累计 {info['coins']} 金币，约 {info['coins_per_hour']} 金币/小时")
+            _emit_mp_gui_log(self.ctx, "[战利品] " + msg)
+
+    def read(self, delay=0, *, visual_only=False):
+        wait_or_stop(self.ctx, delay)
+        frame = self.reader.capture(self.ctx)
+        require(frame.shape == (720,1280,3), "bad viewport")
+        rows = [] if visual_only else self.reader.read(self.ctx, frame, FULL)
+        self.n += 1
+        self.frame, self.rows = frame, rows
+        self.text = "".join(r["text"].replace(" ","") for r in rows)
+        return self.text
+
+    def save(self):
+        path = self.log / str(self.n)
+        cv2.imencode(".png",self.frame)[1].tofile(str(path)+".png")
+        path.with_suffix(".json").write_text(json.dumps(self.rows,ensure_ascii=False), "utf8")
+        self.record("observation", frame=self.n)
+
+    def tap(self, x, y, why):
+        self.check()
+        self.record("tap", action=why, point=[int(x), int(y)])
+        require(click(self.ctx,x,y), "tap failed")
+
+
+    def match(self, name, rect, threshold=.87):
+        x,y,r,b = rect
+        if not hasattr(self,"templates"):
+            self.templates={}
+        if name not in self.templates:
+            self.templates[name]=cv2.imread(str(self.images / "daily_loot" / (name+".png")))
+        tpl=self.templates[name]
+        require(tpl is not None, "missing template")
+        scores = cv2.matchTemplate(self.frame[y:b,x:r],tpl,cv2.TM_CCOEFF_NORMED)
+        _, score, _, (u,v) = cv2.minMaxLoc(scores)
+        if score < threshold:
+            return None
+        h,w = tpl.shape[:2]
+        scores[max(0,v-h//2):v+h//2,max(0,u-w//2):u+w//2] = -1
+        require(scores.max()<threshold, "ambiguous card")
+        return x+u+w//2,y+v+h//2
+
+    def loop(self,args):
+        continuous = getattr(args, "rounds", None) == -1 and args.mode == "race"
+        day = getattr(args, "day", date.today())
+        prior = getattr(args, "coin_run", None)
+        if prior:
+            self.start = prior.started
+        self.navigate()
+        if args.mode=="find":
+            return True
+        base=self.stable_hub_balance()
+        require(base[0] == getattr(args,"expected_blue",base[0]),"切换赛事后蓝币余额不一致")
+        initial=base
+        order=list(getattr(args,"cars",None) or PRIORITY)
+        strategy=None
+        if args.mode=="race":
+            self.prepare_tracks()
+            self.week_hint = LOOT_WEEK[day.weekday()]
+            self.record("schedule",day=day.isoformat(),weekday=day.isoweekday(),
+                        track=self.week_hint[1],event_id=self.week_hint[2])
+            if args.track and args.track != "自动识别":
+                strategy=self.strategy(args.track)
+        self.map_misses=0
+        self.last_map=None
+        self.manual=getattr(args,"manual_23028",False)
+        if self.manual:
+            require(order==["ktm"] and strategy and strategy["event_id"]==2,"wrong replay context")
+        self.trial=getattr(args,"rail_left31",False)
+        if self.trial:
+            require(order==["leaf"] and strategy is not None,"rail trial requires LEAF")
+            strategy=rail_left31(strategy)
+        comparison=getattr(args,"compare_rail",None)
+        if comparison:
+            require(order==["ktm"] and args.rounds==4 and comparison in ("ABBA","BAAB"),"invalid comparison")
+        self.record("strategy_choice",trial="rail_left31" if self.trial else comparison or "default")
+        self.drained = set()
+        self.session_day = day if continuous else None
+        for n in (count() if continuous else range(args.rounds)):
+            self.check()
+            if continuous:
+                require(date.today() == day, "日期已切换，请核对今日赛道")
+            from .player_workflow import stage
+            stage(f"车辆战利品第 {n+1} 局", evidence="debug/daily_loot")
+            arena = getattr(args, "arena", None)
+            if arena and arena.check("daily"):
+                self.read()
+                self.navigate()
+                returned = self.stable_hub_balance()
+                require(returned[0] == base[0] and returned[1] >= base[1], "擂台返回余额异常")
+                initial = (initial[0], initial[1] + returned[1] - base[1])
+                base = returned
+                stage("恢复车辆战利品", evidence="debug/daily_loot")
+            cycle_start=time.monotonic()
+            self.record("cycle_start",round=n+1)
+            self.guard()
+            require(self.amounts()==base,"balance drift")
+            self.garage()
+            car=self.choose(order)
+            if continuous:
+                require(date.today() == day, "日期已切换，请核对今日赛道")
+            fuel=self.verify(car,base)
+            if args.mode!="race":
+                return True
+            self.baseline=bool(comparison and comparison[n]=="A")
+            self.comparing=bool(comparison)
+            before=base
+            self.tape=None
+            self.summary={}
+            self.race_time=None
+            after=None
+            try:
+                self.check()
+                if continuous:
+                    require(date.today() == day, "日期已切换，请核对今日赛道")
+                require(self.drive(strategy),"race uncertain")
+                after=self.settle(base)
+            finally:
+                if self.tape is not None and not stopping(self.ctx):
+                    self.store_tape(n+1, self.bound_map, before, after, cycle_start)
+            base=after
+            self.record("payout",amount=base[1]-before[1])
+            elapsed=time.monotonic()-self.start
+            batch_gain=base[1]-initial[1]
+            gain=batch_gain+(prior.earned if prior else 0)
+            self.record("settled",round=n+1,car=car,coins=gain,coins_per_hour=round(3600*gain/elapsed),
+                        cycle_elapsed_s=round(time.monotonic()-cycle_start,3),
+                        workflow_elapsed_s=round(elapsed,3),workflow_coins_earned=gain,
+                        race_time=self.race_time)
+            require(self.map_misses < 2, "连续两局无法读图，已停止")
+            require(not getattr(self,"map_conflict",False), "赛道与预期不符，已停止")
+            if base[1]==before[1]:
+                self.record("no_payout",round=n+1)
+                return False
+            self.drained.discard(car)
+            order.remove(car)
+            if fuel>1:
+                order.insert(0,car)
+            else:
+                # A last tank may refill naturally. Prefer other available cars first.
+                order=[c for c in PRIORITY if c in order]+[car]
+                self.record("fuel_rotation",previous=car,order=order)
+                if continuous:
+                    self.drained.add(car)
+                elif len(order)==1:
+                    self.record("out_of_fuel")
+                    return True
+        return True
+
+    def button(self, text, roi):
+        x,y,r,b = roi
+        hits = []
+        for row in self.rows:
+            u,v,w,h=row["box"]
+            if (row["text"].strip()==text and row["confidence"]>=.82
+                    and x<u+w/2<r and y<v+h/2<b):
+                hits.append((u+w//2,v+h//2))
+        return hits[0] if len(hits)==1 else None
+
+    def enter(self):
+        require("每日车辆战利品" in self.text and "活动规则" in self.text and
+                self.match("free",(90,115,380,192),.96), "not free loot")
+        pos=self.button("进入",(0,620,1280,710))
+        require(pos,"no enter")
+        self.tap(*pos,"enter free loot")
+        self.read(1.4)
+
+    def hub(self):
+        return ("每日车辆战利品" in self.text and "俱乐部奖励" in self.text
+                and self.match("hub_zero",(140,155,370,230),.96)
+                and self.button("比赛",(965,626,1225,704)))
+
+    def garage(self):
+        pos=self.hub()
+        require(pos,"not verified loot hub")
+        self.tap(*pos,"open D selection")
+        self.read(1.4,visual_only=True)
+
+    def guard(self):
+        from .common_popups import classify_common_popup
+        from .screen_risk import garage_logo_rows
+        rows=garage_logo_rows(self.rows,self.frame)
+        if rows is not self.rows:
+            self.record("garage_logo_verified",frame=self.n)
+        popup=classify_common_popup(rows,frame=self.frame,allow_settlement=True)
+        if popup:
+            self.record("popup_block",kind=popup.kind.value,reason=popup.reason,frame=self.n)
+            raise RuntimeError("popup guard: "+popup.kind.value)
+
+    def stable_hub_balance(self, before=None):
+        """Only retry observations. Never tap again to resolve an uncertain payout."""
+        previous=None
+        for attempt in range(7):
+            if attempt:
+                self.read(.38)
+            self.guard()
+            if not self.hub():
+                previous=None
+                continue
+            try:
+                current=self.amounts()
+            except RuntimeError as exc:
+                if str(exc)!="balance not readable":
+                    raise
+                previous=None
+                self.record("balance_unreadable",attempt=attempt+1)
+                continue
+            if before is not None:
+                require(current[0]==before[0],"blue balance changed")
+                require(0<=current[1]-before[1]<=20000,"unverified payout")
+                if current[1]==before[1] and attempt<5:
+                    previous=None
+                    continue
+            if previous==current:
+                self.record("hub_confirmed",reads=attempt+1)
+                return current
+            previous=current
+        raise RuntimeError("unstable hub or balance")
+
+    def amounts(self):
+        from .mp_stats import parse_top_bar_currencies
+        vals=parse_top_bar_currencies(self.rows,frame=self.frame)
+        require(None not in vals.values(),"balance not readable")
+        return vals["blue_tokens"],vals["coins"]
+
+    def garage_visible(self):
+        return bool(self.match("garage",(40,60,350,180),.92))
+
+    def left_edge(self):
+        # Empty blue margin followed by both first-column card borders, independent of car.
+        for y in (210,450):
+            band=self.frame[y:y+195]
+            if (band[:,49:89].max(axis=2)<105).mean()<.94:
+                return False
+            if (band[:,93:101].min(axis=2)>130).mean(axis=0).max()<.8:
+                return False
+        return True
+
+    def wait_for_garage(self):
+        # During loading poll only the header. Always OCR and guard fresh frames before input.
+        deadline=time.monotonic()+55
+        while time.monotonic()<deadline:
+            if self.garage_visible():
+                self.read(.55)
+                if self.garage_visible():
+                    self.record("garage_visible")
+                    return
+            self.read(.36,visual_only=True)
+        self.read()
+        raise RuntimeError("not car list")
+
+    def guard_after_reset(self):
+        # The spinning badge beside the ticket counter occasionally reads as a
+        # currency symbol. No input while suspect. Require two new clean frames.
+        suspect=[r for r in self.rows if r["text"].strip() in ("￥","¥","£","$","€")]
+        if len(suspect)==1 and suspect[0].get("confidence",1)<.4:
+            x,y,w,h=suspect[0]["box"]
+            if (925<=x<=950 and 82<=y<=106 and 15<=w<=36 and 15<=h<=36
+                    and self.left_edge() and "车辆选择" in self.text and "选择参与此赛事的车辆" in self.text):
+                from .common_popups import classify_common_popup
+                rest=[r for r in self.rows if r is not suspect[0]]
+                if not classify_common_popup(rest,frame=self.frame,allow_settlement=True):
+                    self.record("ticket_badge_recheck")
+                    for _ in range(2):
+                        self.read(.42)
+                        require(self.garage_visible() and self.left_edge(),"garage lost on recheck")
+                        self.guard()
+                    return
+        self.guard()
+
+    def reset_garage(self):
+        for attempt in range(1,7):
+            require(self.garage_visible(),"garage lost")
+            self.guard()
+            self.check()
+            self.record("garage_reset",attempt=attempt)
+            require(touch_swipe(self.ctx,(163,344),(1150,344),275),"reset swipe failed")
+            self.read(1.15)
+            require(self.garage_visible(),"garage lost after reset")
+            self.guard_after_reset()
+            if self.left_edge():
+                self.read(.25)
+                require(self.garage_visible(),"garage lost after reset")
+                self.guard()
+                if self.left_edge():
+                    self.record("garage_left",attempt=attempt)
+                    return
+        raise RuntimeError("garage left edge not confirmed")
+
+    def catalog(self,car):
+        if not hasattr(self,"catalog_rows"):
+            from .mp_car_selection import max_rank_catalog
+            rows=max_rank_catalog(self.root)
+            self.catalog_rows={}
+            for key,title in TITLES.items():
+                matches=[(rank,stars) for name,rank,stars in rows if name==title]
+                if len(matches)==1:
+                    self.catalog_rows[key]=matches[0]
+        require(car in self.catalog_rows,"missing or ambiguous vehicle catalog entry")
+        return self.catalog_rows[car]
+
+    def card_ready(self,car,pos):
+        x,y=pos
+        if x<390 or y<80 or y+128>720:
+            return False
+        badge=self.frame[y+95:y+128,x-390:x-291]
+        if cv2.countNonZero(cv2.inRange(badge,(0,175,120),(130,255,245)))<120:
+            return False
+        if car in FULL_STAR:
+            # Sample only the catalogued star slots. Gold card backgrounds can
+            # otherwise look like extra stars to a free-running counter.
+            _,slots=self.catalog(car)
+            for i in range(slots):
+                cx=x-367+20*i
+                patch=self.frame[y-78:y-69,cx-4:cx+5]
+                if cv2.countNonZero(cv2.inRange(patch,(0,190,215),(158,255,255)))<24:
+                    return False
+        return True
+
+    def verified_stars(self,car):
+        if car not in FULL_STAR:
+            return True
+        from .mp_detail_match import detail_star_check
+        _,slots=self.catalog(car)
+        stars=detail_star_check(self.frame,dict(min_stars=slots,max_missing_stars=0))
+        return stars["reason"] is None and stars["lit"]==stars["total"]==slots
+
+    def choose(self, order):
+        self.wait_for_garage()
+        continuing=self.garage_initialized
+        if not continuing:
+            self.reset_garage()
+            self.garage_initialized=True
+        else:
+            self.record("garage_auto_position",preferred=order[0])
+        return self.scan_cards(order, continuing)
+
+    def scan_cards(self, order, continuing):
+        swipes=0
+        aligned=set()
+        seen=set()
+        # An earlier card may be visible before the preferred one. Remember the
+        # scan offset only for navigation, never for a click.
+        fallback=None
+        scroll=0
+        returning=False
+        waits = iter((60, 120, 300))
+        depleted_offset = None
+        for turn in range(12):
+            require(self.garage_visible(),"garage lost while scanning")
+            self.guard()
+            cards={c:self.match(c,(0,190,1280,680),.91) for c in order}
+            if continuing and turn==0 and not cards[order[0]]:
+                self.read(.38)
+                continue
+            self.record("garage_scan",swipes=swipes,visible=cards)
+            seen.update(c for c,pos in cards.items() if pos and pos[0]>=390)
+            reverse=False
+            shifted=False
+            for car in order:
+                pos=cards[car]
+                if not pos:
+                    continue
+                x,y=pos
+                if x<390:
+                    if car not in aligned:
+                        aligned.add(car)
+                        reverse=True
+                        break
+                    continue
+                if not self.card_ready(car,pos):
+                    self.record("card_skip",car=car,reason="fuel_or_stars_unverified")
+                    continue
+                rank=order.index(car)
+                if not returning and any(c not in seen for c in order[:rank]):
+                    if fallback is None:
+                        fallback=(rank,scroll)
+                        if scroll<2:
+                            break
+                    elif rank>fallback[0]:
+                        break
+                self.read(.18)
+                self.guard()
+                if not self.garage_visible():
+                    shifted=True
+                    break
+                check=self.match(car,(0,190,1280,680),.91)
+                if not check or abs(check[0]-x)>4 or abs(check[1]-y)>4:
+                    shifted=True
+                    break
+                if not self.card_ready(car,check):
+                    shifted=True
+                    break
+                self.record("selection_path",car=car,swipes=swipes,direct=continuing and not swipes)
+                self.tap(check[0]-200,check[1],"select "+car)
+                self.read(1.65)
+                return car
+            if shifted:
+                continue
+            # Wait only with a visible card we drained ourselves. No paid refill,
+            # new garage reset or speculative detail click on an unknown page.
+            if fallback is None and not reverse and any(
+                    cards[c] and cards[c][0] >= 390 for c in getattr(self, "drained", ())):
+                depleted_offset = scroll
+                if seen.issuperset(order) or swipes >= 4 or returning:
+                    delay = next(waits, None)
+                    require(delay is not None, "未确认自然回油，已停止")
+                    self.record("natural_refill",seconds=delay)
+                    self.read(delay)
+                    self.check()
+                    require(date.today() == self.session_day, "日期已切换，请核对今日赛道")
+                    self.guard()
+                    continue
+            self.check()
+            swipes+=1
+            require(swipes<=5,"no usable car")
+            if (fallback is None and depleted_offset is not None and
+                    scroll > depleted_offset and (swipes >= 3 or returning) and not reverse):
+                returning=True
+                reverse=True
+                start,end=(200,345),(1100,345)
+                scroll-=1
+            elif fallback and scroll>fallback[1] and not reverse:
+                returning=True
+                reverse=True
+                start,end=(200,345),(1100,345)
+                scroll-=1
+            elif reverse:
+                start,end=(370,345),(675,345)
+            else:
+                start,end=(1100,345),(200,345)
+                scroll+=1
+            self.record("garage_swipe",attempt=swipes,reverse=reverse)
+            require(touch_swipe(self.ctx,start,end,500,end_hold_ms=320),"list swipe")
+            self.read(.88)
+        raise RuntimeError("no preferred car")
+
+    def verify(self,car,base):
+        from .mp_classic_screen import read_mp_detail_status
+        from .mp_card_screen import _norm_car_key
+        from .mp_detail_match import Nameplate
+        expected=TITLES
+        max_rank,slots=self.catalog(car)
+        last=None
+        for i in range(9):
+            self.guard()
+            det=read_mp_detail_status(self.frame,self.rows,require_verified_fuel=True)
+            if det.fuel_cur is None and not det.blocked_reason:
+                fuel=self.reader.read(self.ctx,self.frame,(450,580,810,130))
+                if self.match("full6",(500,630,595,696),.993):
+                    fuel=fuel+[dict(text="6/6",confidence=1.,box=[519,647,52,33])]
+                det=read_mp_detail_status(self.frame,self.rows+fuel,require_verified_fuel=True)
+            plate=Nameplate.read(self.rows)
+            title=_norm_car_key(" ".join(t for _,_,t in sorted(plate.names)))
+            if (car=="zl1" and max_rank==plate.rating and not plate.conflict
+                    and title.startswith(expected[car].split()[0]+" ") and "最高" in self.text
+                    and self.match(car+"_detail",(62,78,168,205),.97)):
+                title=expected[car]
+            if (not plate.conflict and title==expected[car] and self.verified_stars(car) and det.playable and det.touchdrive_on and det.fuel_cur
+                    and not det.blocked_reason and (det.play_button_text or "").startswith("开始")
+                    and self.match("class_d",(1020,95,1100,175),.95)
+                    and self.match("start_zero",(1080,606,1200,692),.965)
+                    and self.amounts()==base):
+                proof=(title,det.fuel_cur,det.fuel_max,plate.rating)
+                if last==proof:
+                    self.car_detail=dict(vehicle_title=title, grade="D", rating=plate.rating)
+                    self.fuel_detail=dict(fuel_cur=det.fuel_cur, fuel_max=det.fuel_max)
+                    self.record("ready",car=car,fuel=det.fuel_cur,verified_full_stars=slots if car in FULL_STAR else None)
+                    return det.fuel_cur
+                last=proof
+            else:
+                last=None
+            self.read(.2)
+        self.save()
+        raise RuntimeError("unverified fuel-only entry")
+
+    def prepare_tracks(self):
+        from .race_strategy_schema import RaceStrategyCatalog
+        from .track_recognizer import TrackRecognizer
+        self.track_file=self.root/"data/generated/all_261_strategies_v2.json"
+        self.catalogue=RaceStrategyCatalog.load(self.track_file)
+        self.recognizer=TrackRecognizer(self.catalogue)
+
+    def loading_map(self):
+        """Two independent exact reads. Never infer a route from the weekday."""
+        from .td_hud_reader import is_race_hud_alive
+        from .track_recognizer import canonical_city_of
+        deadline=time.monotonic()+25
+        last=None
+        self.loading_source="loading_ocr"
+        hint=getattr(self,"week_hint",None)
+        for _ in range(65):
+            if time.monotonic() >= deadline:
+                break
+            self.check()
+            self.read(.22)
+            if any(k in self.text for k in ("确认购买","确认支付","充值","断开连接","异地登录","账号异常")):
+                raise RuntimeError("loading interrupted")
+            if is_race_hud_alive(self.frame,bgr=True).alive:
+                break
+            lines=[r["text"] for r in self.rows if r.get("confidence",0) >= .8]
+            hits=set()
+            cities={c for line in lines if (c:=canonical_city_of(line))}
+            for line in lines:
+                hit=self.recognizer.recognize_from_lines([line])
+                if hit.in_strategy_catalog and hit.method.startswith("exact_"):
+                    hits.add((hit.city,hit.track))
+            hit=self.recognizer.recognize_from_lines(lines)
+            if hit.in_strategy_catalog and hit.method.startswith("exact_"):
+                hits.add((hit.city,hit.track))
+            current=next(iter(hits)) if len(hits)==1 else None
+            if current and cities and cities!={current[0]}:
+                current=None
+            if current and current==last:
+                return self.catalogue.get(*current,allowed_statuses=None,allow_leaf_fallback=False)
+            # A strong exact read followed by a dimmer identical CN label during
+            # fade-out may use both the weekly schedule and the catalog event ID.
+            if (hint and not hits and last==hint[:2] and cities in (set(),{hint[0]})
+                    and any(r["text"].replace(" ","")==hint[1] and .65 <= r.get("confidence",0) < .8
+                            for r in self.rows)):
+                doc=self.catalogue.get(*last,allowed_statuses=None,allow_leaf_fallback=False)
+                if doc and doc.get("event_id")==hint[2]:
+                    self.loading_source="loading_ocr_weekly"
+                    return doc
+            last=current
+        return None
+
+    def bind_map(self, expected):
+        actual=self.loading_map()
+        self.map_misses=0 if actual else self.map_misses+1
+        self.map_source=self.loading_source if actual else "unreadable"
+        hint=getattr(self,"week_hint",None)
+        self.schedule_match=(bool(actual and hint==(
+            actual["city"],actual["track"],actual.get("event_id"))) if hint and actual else None)
+        self.bound_map=actual or dict(city=None,track=None,event_id=None)
+        pair=(self.bound_map["city"],self.bound_map["track"])
+        self.map_conflict=bool(actual and ((expected and pair!=(expected["city"],expected["track"]))
+                                           or (self.last_map and self.last_map!=pair)))
+        if actual:
+            self.last_map=pair
+        self.record("loading_map",city=pair[0],track=pair[1],event_id=self.bound_map.get("event_id"),
+                    source=self.map_source,conflict=self.map_conflict,misses=self.map_misses,
+                    schedule_match=self.schedule_match)
+        if not actual or self.map_conflict or actual.get("status")!="verified_live":
+            return None
+        if self.trial:
+            return expected
+        return actual
+
+    def drive(self, strategy):
+        from .td_race_adapter import run_td_strategy_race
+        from .td_hud_reader import TDHudReader, resolve_progress_template_path
+        reader=TDHudReader(resolve_progress_template_path(self.root),detect_icons=True)
+        def gap(frame):
+            self.check()
+            rows=self.reader.read(self.ctx,frame,FULL)
+            text="".join(w["text"] for w in rows)
+            self.record("gap")
+            if "继续" in text and "比赛结果" in text and "用时" in text:
+                return "receipt:daily"
+            if any(k in text for k in ("登录","断开","购买","充值","网络异常")):
+                return "interrupted"
+        from .training_tape import TrainingTape
+        from .loot_replay import LootReplay, ROUTE, matches
+        self.tap(1060,650,"start zero tickets")
+        strategy=self.bind_map(strategy)
+        self.check()
+        eligible=bool(strategy and matches(strategy,self.car_detail))
+        replay=LootReplay() if eligible and not self.baseline else None
+        reader.detect_minimap = strategy is None
+        self.decision=("visual" if not strategy else ROUTE if replay else
+                       "rail_left31" if self.trial else "verified_live")
+        self.record("strategy_bound",decision=self.decision)
+        from .mp_runtime import _emit_mp_gui_log
+        label=self.bound_map.get("track") or "未读到赛道"
+        if self.schedule_match is False:
+            _emit_mp_gui_log(self.ctx,f"[战利品] 周表为{self.week_hint[1]}，两帧读到{label}，按实图处理")
+        _emit_mp_gui_log(self.ctx,f"[战利品] {label} · " + ("通用驾驶" if not strategy else "已匹配赛道策略"))
+        self.tape=TrainingTape(replay.plan if replay else strategy,keep_images=False,detect_icons=True,wait_for_icons=False,
+                               enable_aerial_guard=False,smart_drive_fallback=strategy is None)
+        result=run_td_strategy_race(self.ctx,strategy,verify_settlement=True,on_hud_gap=gap,
+                                    smart_drive_fallback=strategy is None,
+                                    hud_reader=reader,manual_replay=replay,tick_interval_s=.02 if replay else .05,
+                                    start_timeout_s=100,max_duration_s=190,training_tape=self.tape)
+        self.summary=result.to_dict()
+        self.record("drive",status=result.status,reason=result.stop_reason,
+                    progress=result.accepted_progress,actions=result.fired_actions,
+                    missed=result.missed_actions,track=result.strategy_track)
+        self.read(.6)
+        if result.status=="finished_race":
+            self.observe_time(self.text)
+        return result.status=="finished_race"
+
+    def observe_time(self,text):
+        import re
+        if getattr(self,"race_time",None):
+            return
+        timer=re.search(r"你的用时(\d\d)[:：]([0-5]\d)[.:：](\d{3})(?!\d)",text)
+        if timer and any(int(v) for v in timer.groups()):
+            self.race_time=f"{timer[1]}:{timer[2]}.{timer[3]}"
+            self.record("time",seconds=60*int(timer[1])+int(timer[2])+int(timer[3])/1000)
+
+    def store_tape(self, number, strategy, before, after, started):
+        from hashlib import sha256
+        session=self.log.name
+        summary=self.summary
+        finished=summary.get("status")=="finished_race"
+        settled=finished and after is not None
+        self.tape.settings.update(
+            cycle_elapsed_s=round(time.monotonic()-started,3),
+            workflow_elapsed_s=round(time.monotonic()-self.start,3),
+            coins_earned=after[1]-before[1] if settled else None,
+            map_source=getattr(self,"map_source","manual"), event_id=strategy.get("event_id"),
+            schedule_match=getattr(self,"schedule_match",None),
+            strategy_file_sha256=sha256(getattr(self,"track_file",self.root/"data/generated/gauntlet_strategies_v2.json").read_bytes()).hexdigest())
+        row=dict(round=number,tape_id=f"loot-{session}-{number}",
+                 entered=summary.get("race_started") is True,race_finished=finished,
+                 result_confirmed=finished,settled=settled,returned=settled,
+                 status="completed" if settled else "interrupted",
+                 selection=dict(card=self.car_detail,performance=dict(model=self.car_detail["vehicle_title"],
+                                                                        rating=self.car_detail["rating"])),
+                 final_detail=self.fuel_detail, race_summary=summary,
+                 recognized_track=dict(city=strategy["city"],track=strategy["track"],
+                                       matched=bool(strategy["track"]),in_strategy_catalog=bool(strategy["track"]),
+                                       method=getattr(self,"map_source","manual")),
+                 strategy_matched=getattr(self,"decision",None)!="visual",strategy_decision=getattr(self,"decision","verified_live"),
+                 result_evidence=summary.get("stop_reason"),
+                 settlement_rewards=dict(race_time=self.race_time))
+        if getattr(self,"decision",None)=="daily_ktm_rail_v1":
+            self.tape.settings["baseline_library_sha256"]=self.tape.settings.pop("strategy_file_sha256")
+            self.tape.settings["route_sha256"]=sha256(json.dumps(self.tape.strategy,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
+        saved=self.tape.save(self.ctx,self.root/"debug",session,"daily_car_loot",row,
+                             self.root/"data/generated/vehicle_catalog.json")
+        self.record("tape",tape_id=row["tape_id"],local_training=saved,settled=settled)
+        if settled:
+            require(saved.endswith(".zip"),"tape unavailable: "+saved)
+
+    def strategy(self, track):
+        from .race_strategy_schema import validate_track_strategy_v2
+        data=json.loads((self.root/"data/generated/gauntlet_strategies_v2.json").read_text("utf8"))
+        docs=[d[track] for d in data["tracks"].values() if track in d]
+        require(len(docs)==1 and docs[0]["status"]=="verified_live","unverified map")
+        validate_track_strategy_v2(docs[0])
+        return docs[0]
+    def settle(self, before):
+        import re
+        seen=set()
+        for step in range(38):
+            if step:
+                self.read(.6)
+            t=self.text
+            require(not re.search("购买|充值|支付|账号|补油|补票|点券|确认消费|解锁车辆|断开连接",t),"unsafe settlement")
+            if self.hub() and "result" in seen:
+                return self.stable_hub_balance(before)
+            pos=None
+            if "比赛结果" in t and "你的用时" in t and "时间" in t:
+                self.observe_time(t)
+                key="result"
+                pos=self.button("继续",(885,605,1225,708))
+            elif "result" in seen and self.match("reward",(220,15,500,130),.90):
+                self.observe_time(t)
+                if "观看广告" in t or "三倍" in t or "错失机会" in t:
+                    key="decline"
+                    pos=self.match("decline",(900,606,1200,710),.94)
+                elif "单人奖励" in t or "总金币" in t:
+                    key="reward"
+                    pos=self.match("go",(900,606,1200,710),.91)
+            elif "result" in seen and self.match("prize",(470,0,820,135),.91):
+                key="prize"
+                pos=self.match("prize_next",(1020,610,1270,714),.93)
+            if pos and key not in seen:
+                self.tap(*pos,key)
+                seen.add(key)
+            elif step in (5,12,25,37):
+                self.save()
+        raise RuntimeError("settlement not confirmed")
+
+    def navigate(self):
+        # Home has separate explore and unclaimed-reward variants.
+        for turn in range(3):
+            if self.hub():
+                return
+            nav=lambda icon,rect: self.match("../navigation/daily_"+icon,rect,.91)
+            selected=nav("selected",(480,605,660,715))
+            if selected:
+                pos=nav("claim",(950,470,1220,590)) or nav("explore",(940,470,1230,590))
+            else:
+                pos=nav("unselected_reward",(450,610,680,720)) or nav("unselected",(450,610,680,720))
+            if not pos:
+                break
+            require("多人" in self.text and "赛事" in self.text,"not home")
+            self.guard()
+            self.tap(*pos,"daily home entry")
+            self.read(2.8 if selected else 1)
+            if selected:
+                break
+        for turn in range(7):
+            if self.hub():
+                return
+            if self.button("可领取",(390,350,880,480)) and self.frame[:50].mean()<85:
+                self.tap(410,192,"dismiss claim guide on backdrop")
+                self.read(.85)
+                continue
+            if "每日车辆战利品" in self.text and "活动规则" in self.text:
+                self.enter()
+                for _ in range(10):
+                    if self.hub():
+                        return
+                    self.read(.6)
+                break
+            if "精选奖励" not in self.text:
+                self.read(.7)
+                continue
+            pos=self.match("loot",(0,440,1280,720))
+            if pos:
+                self.tap(*pos,"loot card")
+                self.read(.9)
+                continue
+            self.check()
+            require(touch_swipe(self.ctx,(204,585),(1150,585),285),"swipe failed")
+            self.read(1.35)
+        self.save()
+        raise RuntimeError("daily loot unavailable")
+
+
+
+def run(context, root, log, args):
+    session = Loot(context, root, log)
+    session.read()
+    if getattr(args, "auto_navigate", False) and not session.hub() and not (
+            "每日车辆战利品" in session.text and "活动规则" in session.text or "精选奖励" in session.text):
+        from .navigation import recover_navigation
+        require(recover_navigation(context, root, "daily"), "无法安全返回每日赛事")
+        session.read()
+    if args.mode == "inspect":
+        session.save()
+        return True
+    try:
+        return session.loop(args)
+    except Exception as exc:
+        session.record("stopped",reason=str(exc),frame=session.n)
+        session.save()
+        raise
+
+def rail_left31(original):
+    """Isolated daily-only A/B run. Pin the complete verified source before copying."""
+    import hashlib
+    from copy import deepcopy
+    from .race_strategy_schema import validate_track_strategy_v2
+    raw=json.dumps(original,sort_keys=True,ensure_ascii=False,separators=(",",":")).encode()
+    require(hashlib.sha256(raw).hexdigest()=="b1ddcd3d3133969192f82c188136c156561ad20749d45585e7cc5d80f85456ce",
+            "rail baseline mismatch")
+    trial=deepcopy(original)
+    trial.update(status="scouted",benchmarks=[],notes="Offline single trial track_left_line")
+    trial["actions"][2]["progress_gte"]=31
+    validate_track_strategy_v2(trial)
+    return trial

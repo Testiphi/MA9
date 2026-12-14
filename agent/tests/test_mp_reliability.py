@@ -265,7 +265,7 @@ class Reliability(IsolatedMPTest):
                  refill=None,
                  loading=None,
                  match_error=False,
-                 intro_base=1010, milestones=None, intro_league="青铜", **options):
+                 intro_base=1010, milestones=None, intro_league="青铜", score_frames=None, **options):
         state = {"screen": INTRO, "idx": 0}
         if refill:
             from test_popup_tool import refill_fixture
@@ -409,10 +409,13 @@ class Reliability(IsolatedMPTest):
                 return tokens + [{"text": "3,229", "box": [430, 235, 80, 25]}]
             if frame is detail:
                 tokens = [{"text": "31,465+", "box": [700, 16, 85, 27]}] if match_error is True else []
-                return tokens + [{"text": "4/4", "box": [510, 650, 60, 28]},
+                result = tokens + [{"text": "4/4", "box": [510, 650, 60, 28]},
                         {"text": "开始", "box": [1080, 640, 60, 30]},
                         {"text": "3,229", "box": [950, 120, 80, 24]},
                         {"text": "Jaguar XJR-15", "box": [170, 110, 150, 22]}]
+                if score_frames and roi == (0, 0, 1280, 720):
+                    result[-2:-1] = next(score_frames)
+                return result
             if network:
                 return words("网络连接失败") + [dict(text="重试", confidence=.99, box=[565, 540, 80, 40])]
             return []
@@ -1068,6 +1071,40 @@ class Reliability(IsolatedMPTest):
                 self.assert_guard_png(out, "vehicle_changed", DETAIL)
             self.assertEqual(out["stats"]["start_operations"], int(not persistent))
 
+    def test_model_only_card_and_repeated_zero_detail_need_no_extra_title_reads(self):
+        from dataclasses import replace
+        original = mp.run_mp_repeatable_loop
+        scan = car_selection.scan_mp_viewport
+        for mismatch in (False, True):
+            reads = []
+            def viewport(*args, **kwargs):
+                page = scan(*args, **kwargs)
+                page["cards"] = [replace(c,vehicle_title="N VISION 74",rating=4196) for c in page["cards"]]
+                return page
+
+            def loop(*args, **kwargs):
+                recognize = kwargs["ocr_fn"]
+                def ocr(ctx, frame, roi):
+                    rows = recognize(ctx,frame,roi)
+                    if frame is not DETAIL or roi != (0,0,1280,720):
+                        return rows
+                    reads.append(roi)
+                    model = "N VISI0N 75" if mismatch and len(reads) >= 3 else "N VISI0N 74"
+                    return rows[:2]+[dict(text=t,confidence=.94,box=b) for t,b in (
+                        ("HYUNDAI",[170,108,102,23]),(model,[173,133,155,28]),
+                        (model,[76,176,72,14]),("4,196/4,315",[853,127,180,27]))]
+                kwargs["ocr_fn"] = ocr
+                return original(*args, **kwargs)
+
+            with patch.object(mp,"run_mp_repeatable_loop",side_effect=loop), \
+                    patch.object(car_selection,"scan_mp_viewport",side_effect=viewport):
+                out = self.simulate(["ok"])
+            self.assertEqual(out["stats"]["start_operations"], int(not mismatch))
+            if not mismatch:
+                self.assertEqual(len(reads),3)
+                for key in ("detail_check","final_detail"):
+                    self.assertTrue(out["rounds"][0][key]["repeated_model_glyph"])
+
     def test_499p_repeated_detail_zero_requires_exact_unique_card_and_rank(self):
         title = "FERRARI 499P MODIFICATA"
         catalog = mp.max_rank_catalog(ROOT)
@@ -1111,6 +1148,16 @@ class Reliability(IsolatedMPTest):
         self.assertIsNone(fragment("ALHALLA CONCEPT", rating="4,460"))
         self.assertIsNone(fragment("ALHALLA CONCEPT", brand="MARTIN"))
         self.assertIsNone(fragment("ALHALLA CONCEPT", source=catalog + [("LEGO " + title, 4515, 6)]))
+
+    def test_split_score_needs_fresh_confirmation_at_both_gates(self):
+        full = [dict(text="3,229", box=[950,120,80,24])]
+        parts = [dict(text=t, box=b, confidence=.98) for t,b in (
+            ("3.",[952,128,24,22]), (".2",[968,128,29,25]), ("229",[988,124,44,30]))]
+        for end, expected in ((parts, 1), (full, 1), ([dict(full[0],text="3,228")], 0)):
+            frames = iter([full, parts, parts, parts, end])
+            result = self.simulate(["ok"], score_frames=frames)
+            self.assertEqual(result["stats"]["start_operations"], expected)
+            self.assertIsNone(next(frames, None))
 
     def test_score_retry_discards_bad_frame_and_requires_two_new_readings(self):
         detail = mp._verify_detail
@@ -1280,6 +1327,48 @@ class Reliability(IsolatedMPTest):
             self.assertEqual((result["lit"], result["total"]), expected)
             self.assertEqual(result["reason"], reason)
 
+    def test_low_garage_relocates_highest_after_strict_scan(self):
+        from ma9_agent.mp_detail_match import resolve_detail
+        frames = {"screen": LIST}
+        def click(_, x, y):
+            frames["screen"] = DETAIL
+        ctrl = _FakeController(on_action=click)
+        ctx = _FakeContext(ctrl)
+        cards = [mp.MPCardVisual(0,(x,195,450,227),True,"HAS_OIL",1000,False,
+                                 False,1,6,rating,(x,250),vehicle_title=name)
+                 for x,rating,name in [(100,2500,"WEAK"),(550,3100,"TEST"),(750,709,"CLIPPED")]]
+        catalog=[("WEAK",4000,6),("TEST",4000,6),("CLIPPED",4800,6)]
+        seen={}
+        config={"_stock_ranks":{"WEAK":2000,"TEST":2000,"CLIPPED":600},"_observations":seen}
+        full=[dict(text="Test",box=[170,110,100,22]),dict(text="3,100/3,500",box=[880,120,140,24])]
+        def ocr(_,frame,roi):
+            return full if roi==(0,0,1280,720) else words("开始")
+        with (patch.object(car_selection,"scan_mp_viewport",return_value={"cards":cards,"dividers":[]}),
+              patch.object(car_selection,"anchor_league_right_end",return_value={}) as anchor,
+              patch.object(car_selection,"no_inertia_swipe")):
+            sel=mp.select_mp_car_smart(ctx,League.BRONZE,capture_fn=lambda _:frames["screen"],
+                rank_catalog=catalog,selection_strategy=config,ocr_fn=ocr,sleep=lambda _:None,max_pages_per_league=1)
+        self.assertEqual(anchor.call_count,2)
+        self.assertEqual(ctrl.actions,[("click",550,250)])
+        self.assertTrue(sel["performance"]["rank_fallback"])
+        self.assertEqual(set(seen),{"TEST","WEAK"})
+        self.assertIsNone(resolve_detail(None,dict(rating=3100),full,sel,catalog,None,0).failure)
+        self.assertEqual(resolve_detail(None,dict(rating=3101),full,sel,catalog,None,0).failure,"rating_changed")
+        self.assertEqual(resolve_detail("unsafe_detail",dict(rating=3100),full,sel,catalog,None,7).failure,"unsafe_detail")
+
+    def test_unbound_garage_comparison_cannot_add_ownership(self):
+        from ma9_agent.user_garage_processing import compare_mp_observations
+        root=self.outputs["stats_path"].parent
+        (root/"debug").mkdir(exist_ok=True)
+        (root/"debug/mp_garage_observations.json").write_text(json.dumps(dict(
+            scope="unbound_partial",session_id="test",vehicles={"CAR A":{},"CAR B":{}})))
+        vehicles={"a":{"name":"Car A"}}
+        compare_mp_observations(root,root,vehicles)
+        report=json.loads((root/"mp-crosscheck.json").read_bytes())
+        self.assertEqual(report["also_seen"],["CAR A"])
+        self.assertEqual(report["review_only"],["CAR B"])
+        self.assertEqual(list(vehicles),["a"])
+
     def test_low_rank_priority_skipped_even_when_tier_maxed(self):
         weak = DETAIL.copy()
         for x in (228, 252, 275):
@@ -1338,20 +1427,28 @@ class Reliability(IsolatedMPTest):
         work = self.outputs["stats_path"].parent
         builder.write_interface(work, builder.build_options())
         interface = json.loads((work / "interface.json").read_bytes())
-        self.assertEqual(len(interface["task"]), 16)
+        self.assertEqual(len(interface["task"]), 8)
         groups = {group["name"] for group in interface["group"]}
         self.assertTrue(all(task["group"][0] in groups for task in interface["task"]))
         options = interface["option"]
         common = interface["preset"][0]["task"]
-        self.assertEqual(len(common), 16)
-        self.assertEqual([t["name"] for t in common if t["enabled"]], [interface["task"][0]["name"]])
+        self.assertEqual(len(common), 5)
+        self.assertEqual(options["战利品模式"]["default_case"], "持续运行")
+        loot = next(t for t in interface["task"] if t["entry"] == "每日车辆战利品_入口")
+        self.assertTrue(loot["default_check"])
+        self.assertEqual(loot["option"], ["战利品模式"])
+        self.assertNotIn("战利品赛道", options)
+        self.assertNotIn("局内启动", options)
+        for case in options["战利品模式"]["cases"]:
+            self.assertIn("rounds", case["pipeline_override"][loot["entry"]]["custom_action_param"])
+        self.assertEqual([t["name"] for t in common if t["enabled"]], [t["name"] for t in interface["task"] if t["default_check"]])
         for profile in interface["preset"]:
             for task in profile["task"]:
                 self.assertIn(task["name"], [item["name"] for item in interface["task"]])
                 for key, value in task.get("option", {}).items():
                     self.assertIn(value, [case["name"] for case in options[key]["cases"]])
-        self.assertEqual(options["多人_运行模式"]["default_case"], "仅选车预演")
-        self.assertEqual(options["多人_运行局数"]["default_case"], "1 局（单局验证）")
+        self.assertEqual(options["多人_运行模式"]["default_case"], "实机自动开赛")
+        self.assertEqual(options["多人_循环方式"]["default_case"], "持续运行")
         pipeline = json.loads((ROOT / "assets/resource/pipeline/mp_universal.json").read_bytes())
         defaults = pipeline["多人_通用循环入口"]["custom_action_param"]
         self.assertFalse(defaults["allow_start_race"])
@@ -1364,14 +1461,14 @@ class Reliability(IsolatedMPTest):
             "多人_配置_跑图磁带": {"attach": {"upload_race_tape_enabled": True}},
         }
         context = type("Context", (), {"get_node_data": staticmethod(nodes.get)})()
-        for index in (1, 2, 3, 1):
-            label = {1: "预演", 2: "日常", 3: "续跑"}[index]
-            profile = next(p for p in interface["preset"] if p["label"] == label)
-            daily = index in (2, 3)
-            self.assertEqual([t["name"] for t in profile["task"] if t["enabled"]],
-                             [interface["task"][0]["name"]])
-            selected = profile["task"][0]["option"]
-            pending = list(interface["task"][0]["option"])
+        classic = next(t for t in interface["task"] if t["label"] == "多人上")
+        for index in (1, 2, 1):
+            profile = next(p for p in interface["preset"] if p["label"] == "自定义")
+            daily = index == 2
+            selected = dict(next(t["option"] for t in profile["task"] if t["name"] == classic["name"]))
+            if not daily:
+                selected["多人_运行模式"] = "仅选车预演"
+            pending = list(classic["option"])
             while pending:
                 key = pending.pop()
                 case = next(c for c in options[key]["cases"] if c["name"] == selected[key])
@@ -1379,12 +1476,9 @@ class Reliability(IsolatedMPTest):
                 nodes.update(case.get("pipeline_override", {}))
             effective = resolve_mp_loop_params(context, json.dumps(defaults))
             self.assertIs(effective["allow_start_race"], index == 2)
-            self.assertIs(effective.get("resume_daily", False), index == 3)
-            if index == 2:
-                original_plan = effective
-            if index == 3:
-                self.assertEqual(effective, dict(original_plan, resume_daily=True, allow_start_race=False))
-            self.assertEqual(effective["max_rounds"], 10 if daily else 1)
+            self.assertFalse(effective.get("resume_daily"))
+            self.assertEqual(bool(effective.get("repeat_batches")), daily)
+            self.assertEqual(effective["max_rounds"], 20 if daily else 1)
             self.assertEqual(effective["car_selection_mode"], "smart_priority")
             self.assertEqual(effective["fuel_policy"], "smart")
             self.assertFalse(effective["upload_race_tape_enabled"])

@@ -244,3 +244,43 @@ def untrusted_risk(raw, reliable):
     if len(raw) == len(reliable):
         return False
     return risk_words(raw) != risk_words(reliable)
+
+
+def garage_logo_rows(rows, frame):
+    """Recognize two red diagonal strokes on the blue miniature above a card title."""
+    if getattr(frame,"shape",None)!=(720,1280,3):
+        return rows
+    suspects=[r for r in rows if compact(r.get("text"))=="£"]
+    if len(suspects)!=1:
+        return rows
+    token=suspects[0]
+    pt=center(token.get("box"))
+    if not pt or not 0<confidence(token)<.50 or price_near(rows,token):
+        return rows
+    x,y=map(round,pt)
+    w,h=token["box"][2:]
+    if not (8<=w<=14 and 5<=h<=9 and 65<x<1200):
+        return rows
+    if not (abs(y-229)<=3 or abs(y-471)<=3):
+        return rows
+    rest=[r for r in rows if r is not token]
+    text=merged(rest)
+    if ("车辆选择" not in text or "选择参与此赛事的车辆" not in text or risk_words(rest)
+            or store_grid(rows) or re.search("确认|确定|取消|是否|价格|售价|兑换|CONFIRM|CANCEL|PRICE",text)):
+        return rows
+    labels=[r for r in rest if r.get("box") and abs(r["box"][0]-(x-51))<=6
+            and confidence(r)>.7 and re.search("[A-Z]",compact(r.get("text")))]
+    if not all(any(lo<=r["box"][1]-y<=hi for r in labels) for lo,hi in [(94,104),(111,120)]):
+        return rows
+    import numpy as np
+    center_y=229 if y<300 else 471
+    patch=frame[center_y-8:center_y+8,x-10:x+10].astype(np.int16)
+    blue,green,red=np.moveaxis(patch,2,0)
+    if ((blue-red>55)&(blue>120)).mean()<.75:
+        return rows
+    strokes=(red-blue>35)&(red>120)
+    template=np.array([[c=="1" for c in row] for row in (
+        "000000110011","000001100110","000011001100","000110011000","001100110000")])
+    if any(np.count_nonzero(strokes[6:11,j:j+12]!=template)<=2 for j in (3,4,5)):
+        return rest
+    return rows
