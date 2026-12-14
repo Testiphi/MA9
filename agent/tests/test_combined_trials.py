@@ -1,8 +1,12 @@
 from datetime import date
 import json
 from pathlib import Path
+import sys
 from tempfile import TemporaryDirectory
 import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "agent"))
 
 from ma9_agent.gauntlet_trial import PROFILE, TIMINGS, NITRO, trial_profile, trial_strategy, fingerprint
 from ma9_agent.gauntlet_runtime_hooks import _verified_trial_models, TDRaceHookState
@@ -19,7 +23,7 @@ class CombinedTrialTests(unittest.TestCase):
         self.write()
         self.catalogs = {}
         for mode, name in (("arena", "gauntlet"), ("multiplayer", "all_261")):
-            path = Path(__file__).resolve().parents[2] / f"data/generated/{name}_strategies_v2.json"
+            path = ROOT / f"data/generated/{name}_strategies_v2.json"
             tracks = json.loads(path.read_bytes())["tracks"]
             self.catalogs[mode] = {d.get("event_id"): d for c in tracks.values() for d in c.values()}
 
