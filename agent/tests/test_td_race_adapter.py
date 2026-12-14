@@ -297,6 +297,45 @@ class TDRaceAdapterLoopTest(unittest.TestCase):
         self.assertEqual(ctrl2.events[0], ("touch_down", 198, 545, CONTACT_BRAKE, 1))
         self.assertEqual(ctrl2.events[-1], ("touch_up", CONTACT_BRAKE))
 
+    def test_flyover_no_accepted_reading_yet(self):
+        blank = _render_progress_frame(None)
+        ctrl = FakeController([blank]*6 + [_render_progress_frame(5), blank])
+        clock = FakeClock(step_s=1.5)
+        summary = run_td_strategy_race(
+            FakeContext(ctrl), None,
+            screen_classifier=lambda *_: ScreenState.RACE if ctrl.frame_idx == 1 else ScreenState.UNKNOWN,
+            zero_progress_grace_s=45, start_timeout_s=60, max_duration_s=90, post_race_missing_s=2,
+            tick_interval_s=0, monotonic=clock.monotonic, sleep=clock.sleep)
+        self.assertEqual(summary.accepted_progress, 5)
+        self.assertEqual(summary.stop_reason, "hud_lost_without_result")
+
+    def test_flyover_zero_progress_grace(self):
+        blank = _render_progress_frame(None)
+        frames = [_render_progress_frame(0)] * 7 + [blank] * 5 + [_render_progress_frame(5), blank]
+        clock = FakeClock(step_s=1.5)
+        summary = run_td_strategy_race(
+            FakeContext(FakeController(frames)), None,
+            zero_progress_grace_s=45, start_timeout_s=60, max_duration_s=90,
+            tick_interval_s=0, monotonic=clock.monotonic, sleep=clock.sleep)
+        self.assertEqual(summary.accepted_progress, 5)
+        self.assertEqual(summary.stop_reason, "hud_lost_without_result")
+
+    def test_red_scenery_before_hud_cannot_start_and_finish_a_race(self):
+        red = _render_progress_frame(None)
+        red[211:260, 110:163] = (0, 0, 255)
+        from ma9_agent.td_hud_reader import is_race_hud_alive
+        self.assertEqual(is_race_hud_alive(red).minimap_rim_hits, 6)
+        frames = [red] * 3 + [_render_progress_frame(None)] * 3 + [_render_progress_frame(5)]
+        ctrl = FakeController(frames)
+        clock = FakeClock(step_s=1.5)
+        starts = []
+        run_td_strategy_race(
+            FakeContext(ctrl), None, start_timeout_s=30, max_duration_s=40,
+            tick_interval_s=0, monotonic=clock.monotonic, sleep=clock.sleep,
+            on_enter=lambda: starts.append(ctrl.frame_idx),
+        )
+        self.assertEqual(starts, [7])
+
     def test_start_timeout_post_race_hud_absence_and_param_resolution(self) -> None:
         # Start timeout when only blank screens appear
         ctrl = FakeController([_render_progress_frame(None)])
@@ -313,7 +352,7 @@ class TDRaceAdapterLoopTest(unittest.TestCase):
         self.assertEqual(summary.status, "start_timeout")
         self.assertEqual(summary.stop_reason, "race_hud_not_detected")
 
-        # Post-race finish when HUD vanishes after racing
+        # HUD absence alone cannot prove a finish
         frames = [_render_progress_frame(5), _render_progress_frame(None), _render_progress_frame(None)]
         ctrl2 = FakeController(frames)
         ctx2 = FakeContext(ctrl2)
@@ -326,8 +365,8 @@ class TDRaceAdapterLoopTest(unittest.TestCase):
             monotonic=clock2.monotonic,
             sleep=clock2.sleep,
         )
-        self.assertEqual(summary2.status, "finished_race")
-        self.assertEqual(summary2.stop_reason, "hud_absent_after_race")
+        self.assertEqual(summary2.status, "unconfirmed")
+        self.assertEqual(summary2.stop_reason, "hud_lost_without_result")
 
         # default_race_screen_classifier checks priority order cleanly
         ctx_ad = FakeContext(FakeController([_render_progress_frame(None)]), recognition_hits={0: "多人结算_关闭广告"})

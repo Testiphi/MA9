@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 import sys
 import unittest
+import json
 
 import cv2
 import numpy as np
@@ -58,6 +59,42 @@ def _make_banner_frame(lit: bool = True, hud_alive: bool = False) -> np.ndarray:
 
 
 class TrackRecognizerTest(unittest.TestCase):
+    def test_harbor_run_city_specific_alias(self):
+        from ma9_agent.mp_runtime import strategy_decision
+        for name in ("multiplayer", "all_261"):
+            catalog = load_race_strategies(ROOT / f"data/generated/{name}_strategies_v2.json")
+            reader = TrackRecognizer(catalog)
+            plain = reader.recognize_from_lines(["HARBOR RUN", "1圈"])
+            self.assertEqual((plain.city, plain.track), ("海港博物馆", "SAN DIEGO HARBOR RUN"))
+            for city, title, expected in (
+                ("海港博物馆", "HARBOR RUN", "SAN DIEGO HARBOR RUN"),
+                ("海港博物馆", "码头漂移", "DOCKSIDE DRIFT"),
+                ("海港博物馆", "港湾疾驰", "SAN DIEGO HARBOR RUN"),
+                ("雄鹰之城", "HARBOR RUN", "HARBOR RUN"),
+            ):
+                with self.subTest(bundle=name, title=title):
+                    rec = reader.recognize_from_lines([city, title, "1圈"])
+                    doc, result = strategy_decision(catalog, rec, True, ("scouted", "verified_live"))
+                    self.assertEqual(result, "matched")
+                    self.assertEqual((doc["city"], doc["track"]), (city, expected))
+                    self.assertTrue(doc["actions"])
+
+    def test_localized_variants_use_same_city_strategies(self):
+        from ma9_agent.mp_runtime import strategy_decision
+        overrides = json.loads((ROOT / "data/sources/mp_track_alias_evidence.json").read_bytes())["overrides"]
+        self.assertEqual(len(overrides), 13)
+        catalog = load_race_strategies(ALL_261_BUNDLE_PATH)
+        reader = TrackRecognizer(catalog)
+        for r in overrides:
+            with self.subTest(city=r["city"], alias=r["alias"]):
+                rec = reader.recognize_from_lines([r["city"], r["alias"], "1圈"])
+                self.assertTrue(rec.in_strategy_catalog)
+                doc, result = strategy_decision(catalog, rec, True, ("scouted", "verified_live"))
+                self.assertEqual(result, "matched")
+                self.assertEqual((doc["city"], doc["track"], doc["event_id"]),
+                                 (r["city"], r["track"], r["strategy_event"]))
+                self.assertTrue(doc["actions"])
+
     @classmethod
     def setUpClass(cls) -> None:
         cls.catalog = load_race_strategies(BUNDLE_PATH)

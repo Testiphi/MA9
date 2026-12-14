@@ -1875,7 +1875,7 @@
       "proof": "same_event"
     }
   ],
-  "held": [
+  "overrides": [
     {
       "code": "bna",
       "city": "雄鹰之城",
@@ -2149,5 +2149,6 @@
         "fe46796d9268c0fc"
       ]
     }
-  ]
+  ],
+  "held": []
 }

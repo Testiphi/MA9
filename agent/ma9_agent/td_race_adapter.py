@@ -17,6 +17,7 @@ from __future__ import annotations
 from .ma9_log import log as event_log
 
 from .mp_control import cancellable_sleep, stopping, touch_swipe
+from .training_tape import TrainingTape
 
 from dataclasses import dataclass, field
 import hashlib
@@ -35,6 +36,7 @@ from .race_controller import (
 )
 from .race_strategy_schema import DEFAULT_ALLOWED_LIVE_STATUSES, RaceStrategyCatalog
 from .selection_runtime import frame_of
+from .huawei_overlay import candidate as huawei_candidate
 from .td_hud_reader import TDHudFrameReading, TDHudReader
 
 CONTACT_BRAKE = 1
@@ -88,6 +90,7 @@ class MaaTDTouchActuator:
         nitro_cut_hold_s: float = DEFAULT_NITRO_CUT_HOLD_S,
         coords: Mapping[str, tuple[int, int]] = TD_TOUCH_COORDS_720P,
     ) -> None:
+        self._observer = None
         self._controller = controller
         self._context = context
         self._movable = context is not None and callable(getattr(controller, "post_touch_move", None))
@@ -120,18 +123,31 @@ class MaaTDTouchActuator:
         if stopping(self._context):
             raise _InputCancelled
 
+    def trace_inputs(self, tape):
+        self._observer = tape.submitted
+        tape.input_config = dict(
+            backend="touch_move" if self._movable else "direct" if self._use_direct else "post",
+            contacts=[CONTACT_BRAKE, CONTACT_NITRO, CONTACT_ROUTE], coords=self.coords,
+            swipe_ms=self.swipe_duration_ms, double_gap_us=round(self.double_tap_gap_s * 1e6),
+            cut_hold_us=round(self.nitro_cut_hold_s * 1e6))
+
+    def _submit(self, op, slot, submit, *args, **kwargs):
+        if self._observer is not None:
+            self._observer(op, slot)
+        return submit(*args, **kwargs)
+
     def _click(self, x: int, y: int, *, contact: int) -> None:
         if self._use_direct:
             from maa.pipeline import JActionType, JClick
 
             self._check_active()
-            self._context.run_action_direct(
+            self._submit("click", contact, self._context.run_action_direct,
                 JActionType.Click,
                 JClick(target=(int(x), int(y), 1, 1), contact=int(contact), pressure=1),
             )
             return
         self._check_active()
-        if not _wait_job(self.controller.post_click(int(x), int(y), contact=contact)):
+        if not _wait_job(self._submit("click", contact, self.controller.post_click, int(x), int(y), contact=contact)):
             raise RuntimeError("td_click_failed")
 
     def _touch_down(self, x: int, y: int, *, contact: int) -> None:
@@ -139,13 +155,13 @@ class MaaTDTouchActuator:
             from maa.pipeline import JActionType, JTouch
 
             self._check_active()
-            self._context.run_action_direct(
+            self._submit("down", contact, self._context.run_action_direct,
                 JActionType.TouchDown,
                 JTouch(contact=int(contact), target=(int(x), int(y), 1, 1), pressure=1),
             )
             return
         self._check_active()
-        if not _wait_job(self.controller.post_touch_down(int(x), int(y), contact=contact)):
+        if not _wait_job(self._submit("down", contact, self.controller.post_touch_down, int(x), int(y), contact=contact)):
             self._touch_up(contact=contact)
             raise RuntimeError("td_touch_down_failed")
 
@@ -153,17 +169,17 @@ class MaaTDTouchActuator:
         if self._use_direct:
             from maa.pipeline import JActionType, JTouchUp
 
-            self._context.run_action_direct(
+            self._submit("up", contact, self._context.run_action_direct,
                 JActionType.TouchUp,
                 JTouchUp(contact=int(contact)),
             )
             return
-        _wait_job(self.controller.post_touch_up(contact=contact))
+        _wait_job(self._submit("up", contact, self.controller.post_touch_up, contact=contact))
 
     def _swipe(self, x1: int, y1: int, x2: int, y2: int, *, contact: int) -> None:
         if self._movable:
             if not touch_swipe(self._context, (x1, y1), (x2, y2), self.swipe_duration_ms,
-                               contact=contact, sleep=self._sleep):
+                               contact=contact, sleep=self._sleep, observer=self._observer):
                 self._check_active()
                 raise RuntimeError("route_swipe_failed")
             return
@@ -171,7 +187,7 @@ class MaaTDTouchActuator:
             from maa.pipeline import JActionType, JSwipe
 
             self._check_active()
-            self._context.run_action_direct(
+            self._submit("swipe", contact, self._context.run_action_direct,
                 JActionType.Swipe,
                 JSwipe(
                     begin=(int(x1), int(y1), 1, 1),
@@ -184,7 +200,7 @@ class MaaTDTouchActuator:
             return
         self._check_active()
         _wait_job(
-            self.controller.post_swipe(
+            self._submit("swipe", contact, self.controller.post_swipe,
                 int(x1), int(y1), int(x2), int(y2), self.swipe_duration_ms, contact=contact
             )
         )
@@ -331,10 +347,14 @@ class TDRaceRunSummary:
     takeover_detail: dict[str, Any] | None = None
     action_exceptions: list[list[Any]] = field(default_factory=list)
     action_exceptions_dropped: int = 0
+    drift_candidates: list[dict[str, Any]] = field(default_factory=list)
+
+    lifecycle: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "status": self.status,
+            "lifecycle": self.lifecycle,
             "stop_reason": self.stop_reason,
             "last_screen": self.last_screen,
             "ticks": self.ticks,
@@ -353,6 +373,7 @@ class TDRaceRunSummary:
             "progress_splits": list(self.progress_splits),
             "control_events": list(self.control_events),
             **({"takeover_detail": dict(self.takeover_detail)} if self.takeover_detail else {}),
+            **({"drift_candidates": self.drift_candidates} if self.drift_candidates else {}),
             "action_exceptions": list(self.action_exceptions),
             "action_exceptions_dropped": self.action_exceptions_dropped,
         }
@@ -365,12 +386,18 @@ def run_td_strategy_race(
     hud_reader: TDHudReader | None = None,
     wait_for_icons: bool = False,
     enable_aerial_guard: bool = False,
+    late_drift_guard: bool = False,
+    low_fill_drift_guard: bool = False,
+    drift_deadline_guard: bool = False,
     smart_drive_fallback: bool = False,
     progress_stall_fallback_s: float = 9.0,
     max_duration_s: float = 150.0,
     start_timeout_s: float = 25.0,
+    zero_progress_grace_s: float = 0.0,
     on_enter: Callable[[], None] | None = None,
+    verify_settlement: bool = False,
     on_hud_gap: Callable[[np.ndarray], str | None] | None = None,
+    training_tape: TrainingTape | None = None,
     post_race_missing_s: float = 2.5,
     tick_interval_s: float = 0.05,
     interrupt_check_interval_s: float = 0.8,
@@ -384,6 +411,15 @@ def run_td_strategy_race(
     Never clicks post-race/ad settlement buttons directly; instead releases all
     held contacts and exits cleanly so the caller's Pipeline handles settlement.
     """
+    controller = StrategyV2Controller(
+        strategy_doc,
+        wait_for_icons=wait_for_icons,
+        enable_aerial_guard=enable_aerial_guard,
+        late_drift_guard=late_drift_guard,
+        low_fill_drift_guard=low_fill_drift_guard,
+        drift_deadline_guard=drift_deadline_guard,
+        smart_drive_fallback=smart_drive_fallback,
+    )
     reader = (
         hud_reader
         if hud_reader is not None
@@ -392,15 +428,16 @@ def run_td_strategy_race(
             detect_minimap=smart_drive_fallback,
         )
     )
+    if controller.needs_route_icons and isinstance(reader, TDHudReader):
+        reader.enable_route_icons(four_slots=controller.needs_four_slots)
     sleep = cancellable_sleep(context, sleep)
     reader.reset()
-    controller = StrategyV2Controller(
-        strategy_doc,
-        wait_for_icons=wait_for_icons,
-        enable_aerial_guard=enable_aerial_guard,
-        smart_drive_fallback=smart_drive_fallback,
-    )
     actuator = MaaTDTouchActuator(context.tasker.controller, context=context, sleep=sleep)
+    if training_tape is not None:
+        for flag in ("late_drift_guard", "low_fill_drift_guard", "drift_deadline_guard"):
+            if getattr(controller, flag):
+                training_tape.settings[flag] = True
+        actuator.trace_inputs(training_tape)
 
     track_label = (
         f"{controller.doc['city']}/{controller.doc['track']}"
@@ -428,6 +465,19 @@ def run_td_strategy_race(
     last_screen = ScreenState.UNKNOWN
     ticks = 0
     hud_liveness_hits = 0
+    phases = []
+    first_hud = confirmed = None
+    peak_streak = recoveries = 0
+    max_gap = 0.
+    receipt = None
+    result_pending = False
+
+    def phase(name):
+        if not phases or phases[-1][1] != name:
+            if len(phases) >= 48:
+                phases.pop(24)
+            phases.append([round(elapsed, 3), name])
+
     stop_status = "max_duration"
     stop_reason = "max_duration_exceeded"
 
@@ -448,22 +498,38 @@ def run_td_strategy_race(
                 stop_reason = "max_duration_exceeded"
                 break
 
+            if training_tape is not None:
+                capture_ns = time.perf_counter_ns()
             frame = capture_fn(context)
+            if training_tape is not None:
+                acquired_ns = time.perf_counter_ns()
+                training_tape.tick = ticks + 1
             ticks += 1
+            if huawei_candidate(frame):
+                # Yield only after finally releases held controls. Navigation
+                # must independently verify the HMS task and both controls.
+                stop_status, stop_reason = "interrupt", "huawei_overlay"
+                last_screen = ScreenState.UNKNOWN
+                break
             reading: TDHudFrameReading = reader.read_frame(frame, elapsed, bgr=True)
             has_live_progress = reading.progress_result.raw_progress is not None
             pixel_hud_alive = bool(getattr(reading, "hud_liveness", None) and reading.hud_liveness.alive)
             if pixel_hud_alive:
                 hud_liveness_hits += 1
-                consecutive_pixel_hud += 1
-            else:
-                consecutive_pixel_hud = 0
-            # Guard against 1-frame 3D flyover pixel false positives before race starts:
-            # pixel-only HUD requires 3 consecutive live ticks to start the race; explicit
-            # ScreenState.RACE or real progress digits start immediately.
-            has_live_hud = has_live_progress or (
-                pixel_hud_alive and (race_started or consecutive_pixel_hud >= 3)
+            strong = pixel_hud_alive and reading.hud_liveness.entry_signal
+            positive = reading.progress_accepted_now and reading.accepted_progress > 0
+            consecutive_pixel_hud = consecutive_pixel_hud + 1 if strong else 0
+            peak_streak = max(peak_streak, consecutive_pixel_hud)
+            if first_hud is None and (strong or has_live_progress):
+                first_hud = round(elapsed, 3)
+            # A lone template, unaccepted glyph, minimap rim or brief countdown
+            # is observation only. A sustained HUD can still run without digits.
+            has_live_hud = positive or (race_started and (strong or has_live_progress)) or (
+                consecutive_pixel_hud >= 5 and reading.hud_liveness.pause_hit and reading.hud_liveness.pink_hits >= 3
             )
+            if not race_started and not positive and elapsed >= max(start_timeout_s, zero_progress_grace_s):
+                stop_status, stop_reason = "start_timeout", "race_hud_not_detected"
+                break
 
             # Fast path during active racing when progress digits or pixel HUD are live;
             # probe screen recognition before race start, whenever HUD vanishes,
@@ -486,14 +552,40 @@ def run_td_strategy_race(
                     screen = ScreenState.RACE
             else:
                 screen = ScreenState.RACE
+            if stopping(context):
+                stop_status, stop_reason = "stopped", "tasker_stopping"
+                break
+            # The pipeline RACE node requires BOTH pause and TouchDrive
+            # templates. Cross-check its pause position before accepting it.
+            if screen is ScreenState.RACE and strong and reading.hud_liveness.pause_hit:
+                has_live_hud = True
+            if screen is ScreenState.RACE and not has_live_hud:
+                screen = ScreenState.UNKNOWN
+            if screen in (ScreenState.RESULT, ScreenState.REWARD, ScreenState.AD_OPPORTUNITY,
+                          ScreenState.HALL_REWARD, ScreenState.RANK_CHANGE):
+                if has_live_hud:
+                    screen = ScreenState.RACE
+                elif verify_settlement or not race_started:
+                    result_pending = True
+                    screen = ScreenState.UNKNOWN
             last_screen = screen
 
-            if screen is ScreenState.RACE or has_live_hud:
+            if screen is ScreenState.RACE:
+                if race_started and phases and phases[-1][1] in ("hud_gap", "finish_animation", "settlement_probe"):
+                    recoveries += 1
+                    # Exclude the obscured interval from smart-drive stall timing.
+                    last_progress_advance_t += now - last_hud_seen_t
+                receipt = None
+                result_pending = False
+                phase("driving")
                 resume_until = None
                 if not race_started:
                     # Loading time is not a stall, even without first-frame digits.
                     last_progress_advance_t = now
+                    confirmed = round(elapsed, 3)
                     race_start_t = now
+                    if training_tape is not None:
+                        training_tape.origin_ns = capture_ns
                     if on_enter is not None:
                         on_enter()
                 if reading.progress_accepted_now and reading.accepted_progress > last_progress_seen:
@@ -534,13 +626,21 @@ def run_td_strategy_race(
                     elapsed,
                     reading.progress_for_controller,
                     snap,
-                    screen=ScreenState.RACE, tick=ticks,
+                    screen=ScreenState.RACE, tick=ticks, progress_accepted_now=reading.progress_accepted_now,
                 )
                 prev_drift = actuator.drift_held
+                if training_tape is not None:
+                    applying_ns = time.perf_counter_ns()
                 actuator.apply(cmd)
                 if stopping(context):
                     stop_status, stop_reason = "stopped", "tasker_stopping"
                     break
+                if training_tape is not None:
+                    training_tape.record(
+                        ticks, race_t_ms, reading, cmd, prev_drift, actuator.drift_held,
+                        actuator.touch_counts, frame, (acquired_ns - capture_ns) // 1000,
+                        (applying_ns - acquired_ns) // 1000,
+                        (time.perf_counter_ns() - applying_ns) // 1000, controller.smart_drive_takeover_active)
                 src_code = (
                     "F"
                     if ("fallback" in str(cmd.source) or "smart_drive" in str(cmd.source) or controller.smart_drive_takeover_active)
@@ -570,13 +670,7 @@ def run_td_strategy_race(
                 # emit controller interrupt (releases drift) and hand back to Pipeline.
                 cmd = controller.step(elapsed, reading.progress_for_controller, reading.hud_snapshot, screen=screen)
                 actuator.apply(cmd)
-                if screen in (
-                    ScreenState.RESULT,
-                    ScreenState.REWARD,
-                    ScreenState.AD_OPPORTUNITY,
-                    ScreenState.HALL_REWARD,
-                    ScreenState.RANK_CHANGE,
-                ):
+                if screen is ScreenState.RESULT:
                     stop_status = "finished_race"
                     stop_reason = f"screen:{screen.value}"
                 else:
@@ -586,7 +680,17 @@ def run_td_strategy_race(
             else:
                 # Unknown screen (loading or transition)
                 actuator.release_all()
-                if race_started and on_hud_gap is not None:
+                controller.note_route_gap(elapsed)
+                gap = now - last_hud_seen_t
+                if race_started:
+                    max_gap = max(max_gap, gap)
+                    phase("settlement_probe" if result_pending else
+                          "finish_animation" if last_progress_seen >= 99 else "hud_gap")
+                else:
+                    phase("countdown" if reading.progress_result.raw_progress == 0 else
+                          "hud_candidate" if strong or has_live_progress else
+                          "opening" if first_hud is not None else "loading")
+                if (race_started or (verify_settlement and first_hud is not None and not has_live_progress and not strong and elapsed - first_hud >= .4)) and on_hud_gap is not None:
                     # No touch may remain held during interruption OCR. Only a
                     # fresh HUD re-enables driving after a resume/reconnect.
                     if resume_until is not None:
@@ -596,28 +700,44 @@ def run_td_strategy_race(
                             break
                         sleep(.15)
                         continue
-                    if now - last_hud_seen_t >= .4 and now - last_gap_probe >= 1.1:
+                    if (result_pending or gap >= .4) and now - last_gap_probe >= (.25 if result_pending else 1.1):
                         last_gap_probe = now
                         outcome = on_hud_gap(frame)
-                        if outcome == "wait_hud":
+                        if stopping(context):
+                            stop_status, stop_reason = "stopped", "tasker_stopping"
+                            break
+                        if outcome == "bo5_receipt":
+                            result_pending = True
+                            outcome = "verified_result" if gap >= post_race_missing_s else None
+                        if outcome and outcome.startswith("receipt:"):
+                            new = outcome
+                            outcome = "verified_result" if receipt == new else "result_candidate"
+                            receipt = new
+                        else:
+                            receipt = None
+                        if outcome == "result_candidate":
+                            result_pending = True
+                        elif outcome == "verified_result":
+                            if race_started:
+                                last_screen = ScreenState.RESULT
+                                stop_status, stop_reason = "finished_race", "screen:result"
+                            else:
+                                stop_status, stop_reason = "interrupt", "result_before_entry"
+                            break
+                        elif outcome == "wait_hud":
                             resume_until = monotonic() + 8.0
                             continue
-                        if outcome:
+                        elif outcome:
                             stop_status = "interrupt"
                             stop_reason = outcome
                             break
-                if not race_started and elapsed >= start_timeout_s:
-                    stop_status = "start_timeout"
-                    stop_reason = "race_hud_not_detected"
-                    break
-                missing_thresh = (
-                    max(post_race_missing_s, 10.0)
-                    if (last_progress_seen == 0 and hud_liveness_hits < 5)
-                    else post_race_missing_s
-                )
-                if race_started and (now - last_hud_seen_t) >= missing_thresh:
-                    stop_status = "finished_race"
-                    stop_reason = "hud_absent_after_race"
+                # Absence has no authority to settle. Continue with this same
+                # controller, action cursor and tape until a verified receipt.
+                gap_limit = max(15., post_race_missing_s)
+                if last_progress_seen <= 0:
+                    gap_limit = max(gap_limit, zero_progress_grace_s, start_timeout_s)
+                if race_started and gap >= gap_limit:
+                    stop_status, stop_reason = "unconfirmed", "hud_lost_without_result"
                     break
 
             if tick_interval_s > 0:
@@ -628,6 +748,8 @@ def run_td_strategy_race(
     finally:
         actuator.release_all()
 
+    phase("result_confirmed" if stop_status == "finished_race" else
+          "unknown" if stop_status in ("max_duration", "start_timeout", "unconfirmed") else "interrupted")
     stats = controller.summary_stats()
     event_log("RCR", 1, "race_exit", status=stop_status, ticks=ticks)
     return TDRaceRunSummary(
@@ -646,10 +768,15 @@ def run_td_strategy_race(
         touch_counts=dict(actuator.touch_counts),
         race_started=race_started,
         hud_liveness_hits=hud_liveness_hits,
+        lifecycle=dict(phases=phases, first_hud_s=first_hud, confirmed_s=confirmed,
+                       max_streak=peak_streak, last_progress=last_progress_seen,
+                       max_gap_s=round(max_gap, 3), recoveries=recoveries,
+                       result_confirmed=stop_status == "finished_race", exit=stop_reason),
         fallback_takeover_triggered=controller.smart_drive_takeover_active,
         progress_splits=progress_splits,
         control_events=control_events,
         takeover_detail=takeover_detail,
+        drift_candidates=controller.drift_candidates,
         action_exceptions=controller.trace.exceptions,
         action_exceptions_dropped=controller.trace.dropped,
     )

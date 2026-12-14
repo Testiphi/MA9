@@ -394,7 +394,7 @@ class TDRouteIcon:
 
 
 class TDRouteIconDetector:
-    """Pure-NumPy detector for canonical 2-slot and 3-slot TouchDrive route icons."""
+    """TouchDrive circles, with optional outer slots at the same 77 px pitch."""
 
     _TWO_SLOT_XS = (601, 678)
     _THREE_SLOT_XS = (563, 640, 717)
@@ -402,7 +402,10 @@ class TDRouteIconDetector:
     _BAND_X0, _BAND_X1 = 520, 760
     _BAND_Y0, _BAND_Y1 = 85, 170
 
-    def __init__(self) -> None:
+    def __init__(self, *, four_slots: bool = False) -> None:
+        self.four_slots = four_slots
+        if four_slots:
+            self._BAND_X0, self._BAND_X1 = 480, 800
         yy, xx = np.mgrid[-42:43, -42:43]
         rr = np.hypot(xx, yy)
         self._ring_sel = (rr >= 33.0) & (rr <= 35.5)
@@ -531,6 +534,12 @@ class TDRouteIconDetector:
         elif len(cand2) >= 2 and any(c.selected for c in cand2):
             chosen = cand2
 
+        if self.four_slots and len(cand2) == 2:
+            outer = [self._eval_slot(band, x) for x in (524, 755)]
+            if all(outer):
+                chosen = cand2 + outer
+        if sum(ic.selected for ic in chosen) != 1:
+            return [], -1
         chosen.sort(key=lambda item: item.cx)
         numbered: list[TDRouteIcon] = []
         sel_idx = -1
@@ -578,6 +587,11 @@ class HudLivenessReading:
     pause_hit: bool
     pink_hits: int
     minimap_rim_hits: int
+
+    @property
+    def entry_signal(self) -> bool:
+        """Red scenery can match every rim pixel before the race HUD appears."""
+        return self.alive and (self.pause_hit or self.pink_hits >= 3)
 
 
 def is_race_hud_alive(frame: np.ndarray, *, bgr: bool = True) -> HudLivenessReading:
@@ -734,6 +748,11 @@ class TDHudReader:
         self.detect_minimap = bool(detect_minimap)
         self.icon_detector = TDRouteIconDetector() if self.detect_icons else None
 
+    def enable_route_icons(self, *, four_slots: bool) -> None:
+        self.detect_icons = True
+        if self.icon_detector is None or self.icon_detector.four_slots != four_slots:
+            self.icon_detector = TDRouteIconDetector(four_slots=four_slots)
+
     def reset(self) -> None:
         self.progress_tracker.reset()
 
@@ -785,5 +804,6 @@ class TDHudReader:
     ) -> tuple[TDControlCommand, TDHudFrameReading]:
         """Read HUD from ``frame`` and advance ``StrategyV2Controller`` in one call."""
         reading = self.read_frame(frame, t_s, bgr=bgr)
-        cmd = controller.step(t_s, reading.progress_for_controller, reading.hud_snapshot, screen=screen)
+        cmd = controller.step(t_s, reading.progress_for_controller, reading.hud_snapshot, screen=screen,
+                              progress_accepted_now=reading.progress_accepted_now)
         return cmd, reading

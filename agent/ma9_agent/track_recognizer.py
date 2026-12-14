@@ -410,6 +410,12 @@ class TrackRecognizer:
             if city and track and _compact_key(f"{city} {track}") not in self._by_compact_full:
                 self._register_pair(city, track)
 
+        # A reviewed display name may collide with another city's English route.
+        # Explicit city hints still win, and user overrides are loaded last.
+        for raw, pair in self.catalog.bundle.get("preferred_banner_aliases", {}).items():
+            if (isinstance(pair, list) and len(pair) == 2
+                    and tuple(pair) in self._by_compact_track.get(_compact_key(raw), ())):
+                self.apply_custom_aliases({raw: tuple(pair)})
         if custom_aliases:
             self.apply_custom_aliases(custom_aliases)
 

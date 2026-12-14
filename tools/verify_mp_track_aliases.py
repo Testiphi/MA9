@@ -36,7 +36,8 @@ def inspect(maps, layouts, mp, previous):
     files = {}
     records = []
     pending = []
-    prior_keys = {(r["city"], r["alias"]) for r in previous.get("verified", [])}
+    approved = previous.get("overrides", [])
+    prior_keys = {(r["city"], r["alias"]) for r in previous.get("verified", []) + approved}
     index = {(v["city_asset"], v["en_route_name"]): (c, k, v)
              for c, group in mp["tracks"].items() for k, v in group.items()}
     require(len(index) == mp["total_tracks"], "non-unique strategy keys")
@@ -76,20 +77,25 @@ def inspect(maps, layouts, mp, previous):
                 entry["proof"] = "same_graph_and_nitro"
             records.append(entry)
     require(len(files) == 22 and records, "incomplete local exports")
+    # A manual binding applies only to the reviewed pair of layouts. Do not
+    # extend it to future variants merely because the display name matches.
+    require(all(entry in pending for entry in approved), "review changed manual bindings")
     return dict(sources=["spectator-viewer/maps/<code>/submaps.json", "exports/route-layouts/<asset>.json"],
-                files=files, verified=records, held=pending)
+                files=files, verified=records, overrides=approved,
+                held=[entry for entry in pending if entry not in approved])
 
 
 def check(bundle, evidence, apply=False):
     seen = set()
-    for r in evidence["verified"]:
+    for r in evidence["verified"] + evidence["overrides"]:
         city, key, alias = r["city"], r["track"], r["alias"]
         doc = bundle["tracks"][city][key]
         require((city, alias) not in seen, alias)
         seen.add((city, alias))
         require(doc["event_id"] == r["strategy_event"] and doc["en_route_name"] == r["english"]
                 and doc["city_asset"] == evidence["files"][r["code"]]["asset"], (city, alias))
-        require((r["proof"] == "same_event" and r["event"] == r["strategy_event"]) or
+        require(r in evidence["overrides"] or
+                (r["proof"] == "same_event" and r["event"] == r["strategy_event"]) or
                 (r["proof"] == "same_graph_and_nitro" and r["graphs"] and r["graphs"] == r["strategy_graphs"]
                  and r["nitro"] == r["strategy_nitro"]), (alias, "invalid evidence"))
         full = f"{city}/{alias}"
@@ -103,6 +109,19 @@ def check(bundle, evidence, apply=False):
                     for k, v in bundle["tracks"][city].items()), full)
     for r in evidence["held"]:
         require((r["city"], r["alias"]) not in seen, "ambiguous alias")
+    counts = Counter()
+    for city, group in bundle["tracks"].items():
+        for key, doc in group.items():
+            counts[doc["status"]] += 1
+            for alias in doc.get("aliases", []):
+                full = f"{city}/{alias}"
+                if apply:
+                    bundle.setdefault("aliases", {}).setdefault(full, [city, key])
+                require(bundle["aliases"].get(full) == [city, key], full)
+    if "status_counts" in bundle:
+        if apply:
+            bundle["status_counts"] = dict(counts)
+        require(bundle["status_counts"] == dict(counts), "status_counts mismatch")
 
 
 def main():
@@ -127,7 +146,8 @@ def main():
             data = json.dumps(doc, ensure_ascii=False, indent=2) + "\n"
             path.write_text(data, encoding="utf8", newline="\r\n" if b"\r\n" in path.read_bytes() else "\n")
         EVIDENCE.write_text(json.dumps(evidence, ensure_ascii=False, indent=2) + "\n", encoding="utf8")
-    print(dict(Counter(r["proof"] for r in evidence["verified"])), "held", len(evidence["held"]))
+    print(dict(Counter(r["proof"] for r in evidence["verified"])),
+          "manual", len(evidence["overrides"]), "held", len(evidence["held"]))
 
 
 if __name__ == "__main__":

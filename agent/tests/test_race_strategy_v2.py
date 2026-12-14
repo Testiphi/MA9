@@ -82,6 +82,24 @@ def sample_track_v2(
 
 
 class StrategyV2SchemaAndLoaderTest(unittest.TestCase):
+    def test_generated_indexes_follow_track_documents(self):
+        for name in ("gauntlet", "multiplayer", "all_261"):
+            path = ROOT / "data/generated" / f"{name}_strategies_v2.json"
+            bundle = json.loads(path.read_bytes())
+            catalog = RaceStrategyCatalog(bundle)
+            if "status_counts" in bundle:
+                self.assertEqual(bundle["status_counts"], catalog.status_counts())
+            for city, group in bundle["tracks"].items():
+                for key, doc in group.items():
+                    for alias in doc["aliases"]:
+                        self.assertEqual(bundle["aliases"][f"{city}/{alias}"], [city, key])
+            for city, key in bundle["aliases"].values():
+                self.assertIn(key, bundle["tracks"][city])
+            if name != "multiplayer":
+                doc = catalog.get("海港博物馆", "飞越城市", allowed_statuses=None, allow_leaf_fallback=False)
+                self.assertEqual((doc["track"], doc["event_id"]), ("飞越城市", 1951))
+                self.assertIsNone(catalog.get("樱花港", "飞越城市", allowed_statuses=None, allow_leaf_fallback=False))
+
     def test_validates_all_v2_action_kinds_without_mutation(self) -> None:
         all_actions = [
             {"id": "a0", "progress_gte": 1, "action": "nitro_yellow"},
@@ -138,8 +156,8 @@ class StrategyV2SchemaAndLoaderTest(unittest.TestCase):
     def test_loads_directory_bundle_single_track_and_legacy_v1_formats(self) -> None:
         doc_live = sample_track_v2(
             city="海港博物馆",
-            track="飞跃城市",
-            aliases=["飞越城市"],
+            track="飞越城市",
+            aliases=["L.A. OVERRIDE"],
             status="verified_live",
             benchmarks=[
                 {"mode": "strategy_v2", "nickname": "9x8", "official_time_s": 24.749},
@@ -164,17 +182,17 @@ class StrategyV2SchemaAndLoaderTest(unittest.TestCase):
             self.assertEqual(cat_dir.status_counts(), {"verified_live": 1, "scouted": 1, "draft_3d_prior": 1})
 
             # Default status gating: only verified_live returned
-            self.assertIsNotNone(cat_dir.get("海港博物馆", "飞跃城市"))
-            self.assertIsNotNone(cat_dir.get("海港博物馆", "飞越城市"))  # alias lookup
-            self.assertIsNotNone(cat_dir.get(None, "飞越城市"))          # unique leaf alias fallback
+            self.assertIsNotNone(cat_dir.get("海港博物馆", "飞越城市"))
+            self.assertIsNotNone(cat_dir.get("海港博物馆", "L.A. OVERRIDE"))  # alias lookup
+            self.assertIsNotNone(cat_dir.get(None, "L.A. OVERRIDE"))          # unique leaf alias fallback
             self.assertIsNone(cat_dir.get("冰火岛", "地心之外"))         # scouted gated out by default
             self.assertIsNotNone(cat_dir.get("冰火岛", "地心之外", allowed_statuses=("verified_live", "scouted")))
             self.assertIsNotNone(cat_dir.get("狮城", "狮城竞速", allowed_statuses=None))
 
             # Benchmark extraction -> best strategy_v2 time + alias key
             td_scores = cat_dir.extract_td_live_scores()
-            self.assertEqual(td_scores[("海港博物馆", "飞跃城市")]["9x8"], 24.749)
             self.assertEqual(td_scores[("海港博物馆", "飞越城市")]["9x8"], 24.749)
+            self.assertEqual(td_scores[("海港博物馆", "L.A. OVERRIDE")]["9x8"], 24.749)
 
             # 2. Single aggregated bundle JSON
             bundle = build_strategy_bundle_v2(root / "strategies_td")
@@ -183,7 +201,7 @@ class StrategyV2SchemaAndLoaderTest(unittest.TestCase):
             cat_bundle = load_race_strategies(bundle_path)
             self.assertEqual(cat_bundle.source_format, "v2_bundle")
             self.assertEqual(cat_bundle.total_tracks, 3)
-            self.assertEqual(cat_bundle.get("海港博物馆", "飞越城市")["track"], "飞跃城市")
+            self.assertEqual(cat_bundle.get("海港博物馆", "L.A. OVERRIDE")["track"], "飞越城市")
 
             # 3. Single track v2 JSON
             single_path = root / "strategies_td" / "冰火岛" / "地心之外.json"
@@ -199,7 +217,7 @@ class StrategyV2SchemaAndLoaderTest(unittest.TestCase):
             cat_v1 = load_race_strategies(v1_path)
             self.assertEqual(cat_v1.source_format, "v1_compat")
             self.assertEqual(cat_v1.total_tracks, 3)
-            self.assertIsNotNone(cat_v1.get("海港博物馆", "飞跃城市"))
+            self.assertIsNotNone(cat_v1.get("海港博物馆", "飞越城市"))
 
     def test_extracted_td_live_scores_feed_mea_planner(self) -> None:
         strategy_path = ROOT / "data/generated/duel_mea_strategy.json"
@@ -333,14 +351,14 @@ class StrategyV2ControllerTest(unittest.TestCase):
         c_no_sw = ctrl.step(2.0, 5, TDHudSnapshot(sw_ready=False, nitro_fill=0.5))
         self.assertEqual(c_no_sw.nitro_cmd, "none")
 
-        # wait_for_icons holds swipe_left until >=2 icons appear, then retries if still not slot 0
+        # wait_for_icons holds swipe_left until >=2 icons appear, then stops after one relative step
         c_hold = ctrl.step(4.0, 20, TDHudSnapshot(icon_count=0, selected_icon_idx=-1))
         self.assertEqual(c_hold.route_cmd, "none")
         c_fire = ctrl.step(4.2, 21, TDHudSnapshot(icon_count=3, selected_icon_idx=2))
         self.assertEqual(c_fire.route_cmd, "swipe_left")
         c_retry = ctrl.step(4.55, 22, TDHudSnapshot(icon_count=3, selected_icon_idx=1))
-        self.assertEqual(c_retry.route_cmd, "swipe_left")
-        self.assertIn("route_l:swipe_left_verify_retry", c_retry.reasons)
+        self.assertEqual(c_retry.route_cmd, "none")
+        self.assertNotIn("route_l:swipe_left_verify_retry", c_retry.reasons)
         c_done = ctrl.step(4.90, 23, TDHudSnapshot(icon_count=3, selected_icon_idx=0))
         self.assertEqual(c_done.route_cmd, "none")
 

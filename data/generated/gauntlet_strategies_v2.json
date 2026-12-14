@@ -7441,13 +7441,11 @@
         "notes": "Scouted offline from REA1XD BV1yScGzhEbS@t=84 (f5 23.551s, TOUCHDRIVE 开 every frame; race t=85.5-108). Only one authoritative clip. 0.4s HUD crops: RIGHT bottle lane onto pink ramp p9 (2.42s air) + air orange, drift -> SW p42, RIGHT bottle p44, blue p50, RIGHT bottle p66, refill SW p77. Zero ground 360s. Recommended live car: jesko_abs (6* 5368); alt nevera. Ref sheet reports/td_eval/ref_sheets/la_container_rea1xd.jpg",
         "benchmarks": []
       },
-      "飞跃城市": {
+      "飞越城市": {
         "schema_version": 2,
         "city": "海港博物馆",
-        "track": "飞跃城市",
-        "aliases": [
-          "飞越城市"
-        ],
+        "track": "飞越城市",
+        "aliases": [],
         "en_route_name": "L.A. OVERRIDE",
         "city_asset": "LEVEL20_TRACK",
         "event_id": 1951,
@@ -9408,7 +9406,7 @@
         "event_id": 19,
         "duration_bucket": "30s",
         "race_length_m": 2003.6,
-        "status": "verified_live",
+        "status": "scouted",
         "has_special_route": false,
         "special_route_note": null,
         "nitro_policy": {
@@ -9500,16 +9498,16 @@
           {
             "id": "ref_08_swipe_left_p54",
             "progress_gte": 54,
-            "not_after": 60,
+            "not_after": 56,
             "action": "swipe_left",
             "note": "ma9_ref p=46->54 lane_left(n=2)"
           },
           {
-            "id": "ref_09_swipe_left_p58",
-            "progress_gte": 58,
-            "not_after": 64,
+            "id": "target_left_fork",
+            "progress_gte": 57,
+            "not_after": 62,
             "action": "swipe_left",
-            "note": "ma9_ref p=58->58 lane_left(n=2)"
+            "note": "Target leftmost highlight. Require 3 icons with center barrel. Retry only after right to center."
           },
           {
             "id": "ref_10_swipe_left_p66",
@@ -12129,5 +12127,11 @@
         ]
       }
     }
+  },
+  "aliases": {
+    "海港博物馆/飞越城市": [
+      "海港博物馆",
+      "飞越城市"
+    ]
   }
 }

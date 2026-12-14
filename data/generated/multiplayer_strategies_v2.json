@@ -1581,6 +1581,118 @@
     "热带天堂/棕榈湾": [
       "热带天堂",
       "PALM BAY"
+    ],
+    "冰火岛/海岸冰川": [
+      "冰火岛",
+      "COASTAL ICE"
+    ],
+    "凌空之巅/冲出云霄": [
+      "凌空之巅",
+      "SKYWARD BREAKER"
+    ],
+    "大桥海湾/拥堵隧道": [
+      "大桥海湾",
+      "TUNNEL JAM"
+    ],
+    "摩登城市/上城区": [
+      "摩登城市",
+      "UPTOWN"
+    ],
+    "旷野飙车/古堡奇航": [
+      "旷野飙车",
+      "CASTLE CREST"
+    ],
+    "旷野飙车/庄园景观": [
+      "旷野飙车",
+      "VINEYARD TOWNSCAPE"
+    ],
+    "明珠港口/沿海巡游": [
+      "明珠港口",
+      "浦东崛起"
+    ],
+    "明珠港口/摩天楼之都": [
+      "明珠港口",
+      "申城"
+    ],
+    "樱花港/崭露头角": [
+      "樱花港",
+      "BUDDING START"
+    ],
+    "樱花港/工业革命": [
+      "樱花港",
+      "INDUSTRIAL REVOLUTION"
+    ],
+    "樱花港/大型丘陵": [
+      "樱花港",
+      "LARGE HILL"
+    ],
+    "樱花港/护城河决战": [
+      "樱花港",
+      "MOAT FINALE"
+    ],
+    "樱花港/工业之旅": [
+      "樱花港",
+      "NANIWA TOUR"
+    ],
+    "沙漠高速/沙漠漂移": [
+      "沙漠高速",
+      "DESERT DRIFT"
+    ],
+    "沙漠高速/长路漫漫": [
+      "沙漠高速",
+      "LONG RUN"
+    ],
+    "沙漠高速/弯道争霸": [
+      "沙漠高速",
+      "THE CURVE"
+    ],
+    "沙漠高速/狭路争霸": [
+      "沙漠高速",
+      "THE NARROWS"
+    ],
+    "海港博物馆/博物馆竞速": [
+      "海港博物馆",
+      "CARRIER BREAK"
+    ],
+    "海港博物馆/跃点狂飙": [
+      "海港博物馆",
+      "JUMP POINT DELTA"
+    ],
+    "海港博物馆/环海金塔": [
+      "海港博物馆",
+      "PACIFIC TO PYRAMID"
+    ],
+    "海港博物馆/港湾疾驰": [
+      "海港博物馆",
+      "SAN DIEGO HARBOR RUN"
+    ],
+    "狂野赛车场/狂野赛道": [
+      "狂野赛车场",
+      "AUCKLAND TRACK"
+    ],
+    "狂野赛车场/直道和弯道": [
+      "狂野赛车场",
+      "STRAIGHTS & HAIRPINS"
+    ],
+    "狮城/海岛奇遇": [
+      "狮城",
+      "ISLAND ADVENTURE"
+    ],
+    "狮城/音速狂飙": [
+      "狮城",
+      "WAVE RIDER"
+    ],
+    "花都疾驰/都市艺术": [
+      "花都疾驰",
+      "SACRED HEART"
+    ],
+    "雄鹰之城/足球与政治": [
+      "雄鹰之城",
+      "FOOTBALL & POLITICS"
+    ],
+    "海港博物馆/HARBOR RUN": [
+      "海港博物馆",
+      "SAN DIEGO HARBOR RUN"
     ]
   },
   "tracks": {
@@ -6052,7 +6164,8 @@
         "city": "凌空之巅",
         "track": "SKYWARD BREAKER",
         "aliases": [
-          "skywardbreaker"
+          "skywardbreaker",
+          "冲出云霄"
         ],
         "en_route_name": "SKYWARD BREAKER",
         "city_asset": "LEVEL19_TRACK",
@@ -20089,7 +20202,8 @@
         "city": "旷野飙车",
         "track": "CASTLE CREST",
         "aliases": [
-          "castlecrest"
+          "castlecrest",
+          "古堡奇航"
         ],
         "en_route_name": "CASTLE CREST",
         "city_asset": "TUSCANY_TRACK",
@@ -23565,7 +23679,8 @@
         "aliases": [
           "PUDONG RISE",
           "COASTAL CRUISER",
-          "coastalcruiser"
+          "coastalcruiser",
+          "沿海巡游"
         ],
         "en_route_name": "PUDONG RISE",
         "city_asset": "SHANGHAI_TRACK",
@@ -24126,7 +24241,8 @@
         "aliases": [
           "SHEN CITY",
           "SKYSCRAPER CITY",
-          "skyscrapercity"
+          "skyscrapercity",
+          "摩天楼之都"
         ],
         "en_route_name": "SHEN CITY",
         "city_asset": "SHANGHAI_TRACK",
@@ -27021,7 +27137,8 @@
         "city": "樱花港",
         "track": "BUDDING START",
         "aliases": [
-          "buddingstart"
+          "buddingstart",
+          "崭露头角"
         ],
         "en_route_name": "BUDDING START",
         "city_asset": "OSAKA_TRACK",
@@ -27758,7 +27875,8 @@
         "city": "樱花港",
         "track": "LARGE HILL",
         "aliases": [
-          "largehill"
+          "largehill",
+          "大型丘陵"
         ],
         "en_route_name": "LARGE HILL",
         "city_asset": "OSAKA_TRACK",
@@ -28186,7 +28304,8 @@
         "city": "樱花港",
         "track": "MOAT FINALE",
         "aliases": [
-          "moatfinale"
+          "moatfinale",
+          "护城河决战"
         ],
         "en_route_name": "MOAT FINALE",
         "city_asset": "OSAKA_TRACK",
@@ -33984,7 +34103,8 @@
         "city": "海港博物馆",
         "track": "CARRIER BREAK",
         "aliases": [
-          "carrierbreak"
+          "carrierbreak",
+          "博物馆竞速"
         ],
         "en_route_name": "CARRIER BREAK",
         "city_asset": "LEVEL20_TRACK",
@@ -35107,7 +35227,8 @@
         "city": "海港博物馆",
         "track": "JUMP POINT DELTA",
         "aliases": [
-          "jumppointdelta"
+          "jumppointdelta",
+          "跃点狂飙"
         ],
         "en_route_name": "JUMP POINT DELTA",
         "city_asset": "LEVEL20_TRACK",
@@ -35763,7 +35884,8 @@
         "aliases": [
           "HARBOR MUSEUM RUN",
           "sandiegoharborrun",
-          "港湾疾驰"
+          "港湾疾驰",
+          "HARBOR RUN"
         ],
         "en_route_name": "SAN DIEGO HARBOR RUN",
         "city_asset": "LEVEL20_TRACK",
@@ -41306,7 +41428,8 @@
         "city": "狂野赛车场",
         "track": "STRAIGHTS & HAIRPINS",
         "aliases": [
-          "straightshairpins"
+          "straightshairpins",
+          "直道和弯道"
         ],
         "en_route_name": "STRAIGHTS & HAIRPINS",
         "city_asset": "CIRCUIT_TRACK",
@@ -44771,7 +44894,8 @@
         "city": "狮城",
         "track": "WAVE RIDER",
         "aliases": [
-          "waverider"
+          "waverider",
+          "音速狂飙"
         ],
         "en_route_name": "WAVE RIDER",
         "city_asset": "LEVEL18_TRACK",
@@ -45599,6 +45723,13 @@
             "max_duration_ms": 1500,
             "exit_nitro": "orange",
             "note": "ma9_ref(thelandofsnow) p=89 hold_brake(1.2s) -> drift p89..p91 exit=orange"
+          },
+          {
+            "id": "target_left_fork",
+            "progress_gte": 91,
+            "not_after": 95,
+            "action": "swipe_left",
+            "note": "Target leftmost highlight. Require 3 icons with center barrel. Retry only after right to center."
           },
           {
             "id": "mp_29_drift_p94",
@@ -46536,16 +46667,16 @@
           {
             "id": "mp_17_swipe_left_p56",
             "progress_gte": 56,
-            "not_after": 62,
+            "not_after": 57,
             "action": "swipe_left",
             "note": "ma9_ref(cliffhanger) p=56->56 lane_left(n=2)"
           },
           {
-            "id": "mp_18_swipe_left_p60",
-            "progress_gte": 60,
-            "not_after": 66,
+            "id": "target_left_fork",
+            "progress_gte": 58,
+            "not_after": 62,
             "action": "swipe_left",
-            "note": "ma9_ref(cliffhanger) p=60->60 lane_left(n=1)"
+            "note": "Target leftmost highlight. Require 3 icons with center barrel. Retry only after right to center."
           },
           {
             "id": "mp_19_drift_p60",
@@ -46776,9 +46907,16 @@
           {
             "id": "mp_09_swipe_right_p34",
             "progress_gte": 34,
-            "not_after": 40,
+            "not_after": 38,
             "action": "swipe_right",
             "note": "ma9_ref(caveheat) p=32->34 lane_right(n=1)"
+          },
+          {
+            "id": "target_left_fork",
+            "progress_gte": 39,
+            "not_after": 43,
+            "action": "swipe_left",
+            "note": "Target leftmost highlight. Require two arrows."
           },
           {
             "id": "mp_10_drift_p42",
@@ -48606,7 +48744,8 @@
         "track": "SACRED HEART",
         "aliases": [
           "URBAN ART",
-          "urbanart"
+          "urbanart",
+          "都市艺术"
         ],
         "en_route_name": "SACRED HEART",
         "city_asset": "PARIS_TRACK",
@@ -53607,7 +53746,8 @@
         "city": "雄鹰之城",
         "track": "FOOTBALL & POLITICS",
         "aliases": [
-          "footballpolitics"
+          "footballpolitics",
+          "足球与政治"
         ],
         "en_route_name": "FOOTBALL & POLITICS",
         "city_asset": "BUENOSAIRES_TRACK",
@@ -57502,5 +57642,11 @@
         "event_id": 62
       }
     }
+  },
+  "preferred_banner_aliases": {
+    "HARBOR RUN": [
+      "海港博物馆",
+      "SAN DIEGO HARBOR RUN"
+    ]
   }
 }
