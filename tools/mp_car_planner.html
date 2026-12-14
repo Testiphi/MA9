@@ -51,12 +51,25 @@ section,aside{padding:9px}#cars{grid-template-columns:repeat(auto-fill,minmax(mi
 .show aside{width:100%;box-shadow:none}.show section{visibility:hidden}.pick b{font-size:14px}
 }
 @media(max-height:560px){main{padding:5px;gap:5px}header,section,aside{padding:7px}section,aside{gap:5px}}
+#rpBox{width:min(590px,95vw);max-height:94dvh}
+#rpBox h2{font-size:19px}
+#rpCounts{display:grid;grid-template-columns:repeat(4,1fr);background:#edf6f6;border-radius:10px;padding:10px 0;text-align:center;font-size:12px}
+#rpCounts b{display:block;font-size:21px;color:#006957}
+#rpList select{width:100%;margin-top:4px;font-size:13px}
+#rpList{max-height:27dvh;overflow:auto}
+#rpList>div{display:grid;grid-template-columns:1fr 5em 1.6fr;gap:6px;padding:8px 4px;border-bottom:1px solid #e2e9ef;overflow-wrap:anywhere}
+#rpList small{color:#95500a}
+#rpCode{width:100%;resize:vertical;border:1px solid #bed1dc;border-radius:8px;padding:9px;background:#f6f9fb;font:inherit;color:inherit}
+#rpCopy{background:#006957;color:white}
+#rpFeedback{color:#006957;font-weight:600}
+#rpBox .bar{margin:0}
+#rpBox p{margin:10px 0}
 </style>
 <main>
 <header><h1><span>MA9</span>我的车库</h1>
-<button id="mp">经典多人</button><button id="duel">擂台防守</button>
+<button id="setup">首次配置</button><button id="mp">经典多人</button><button id="duel">擂台防守</button>
 <button class="push" id="pending" hidden></button><button class="push" id="settings">比赛设置</button><button id="load">导入</button>
-<input type="file" id="file" accept=".json" hidden><button id="save">导出车单 ↓</button></header>
+<input type="file" id="file" accept=".json" hidden><button id="readPackage">读取 MA9</button><button id="install">写入 MA9</button><button id="save">导出车单 ↓</button></header>
 <div class="bar"><nav id="leagues" style="flex:1"></nav><button id="toggle"></button></div>
 <div class="grid" id="grid">
 <section>
@@ -78,11 +91,31 @@ section,aside{padding:9px}#cars{grid-template-columns:repeat(auto-fill,minmax(mi
 <div class="list" id="priority"></div>
 <p id="explain" class="muted"></p>
 </aside></div>
-<footer class="bar"><button id="undo">撤销</button><span id="status" role="status">按点击顺序加入车单。开赛前仍会核实车辆状态。</span><span id="summary"></span></footer>
+<footer class="bar"><button id="undo">撤销</button><span id="status" role="status">按点击顺序加入车单。开赛前仍会核实车辆状态。</span><span id="summary"></span><button id="rpOpen">导出到 RacePick</button></footer>
 </main>
+<dialog id="rpBox" aria-labelledby="rpTitle">
+<div class="bar"><h2 id="rpTitle">导出到 RacePick</h2><span class="push muted">国服 · 擂台车库</span></div>
+<p id="rpCounts"></p>
+<div class="bar"><label><input id="rpManual" type="checkbox">包含手动补录车辆</label>
+<label class="push"><input id="rpNames" type="checkbox">只导车型，不带星级</label></div>
+<div id="rpList" tabindex="0" aria-label="导出车辆和星级"></div>
+<p id="rpNote" class="muted"></p>
+<textarea id="rpCode" rows="2" readonly aria-label="国服分享码"></textarea>
+<p>国服首页 → 车库 → 导入/导出，选中全部内容，粘贴后点「导入应用」。</p>
+<p><strong>官网默认替换车库。</strong>首次默认全选时用替换。保留已有自选车辆请勾选「合并到当前车库」。</p>
+<p class="muted">两种方式都会覆盖码中提供的星级，未提供的沿用原值或使用官网默认值。游客自动保存到本机，登录用户核对后请点「保存车库」。</p>
+<div class="bar"><span role="status" id="rpFeedback"></span><button class="push" id="rpCancel">取消</button><button id="rpCopy">复制分享码</button></div>
+</dialog>
 <dialog id="pendingBox"><h2>待核对车辆</h2><p class="muted">对照原图后点车名补录。候选不计入扫描确认。</p><div id="pendingList"></div><button id="closePending">返回车库</button></dialog>
-<dialog id="options"><h2>比赛设置</h2><div class="opts" id="mpopts"><strong>多人</strong><label>用油方式<select id="fuel">
-<option value="auto">按原选车方案</option><option value="drain">先用完一辆再换</option><option value="rotate">每局换下一辆</option></select></label><small>当前分须超过国服满星满改分的 90%，不限制星级。</small>
+<dialog id="wizard" aria-labelledby="stepTitle">
+<h2 id="stepTitle"></h2><p id="instructions"></p><p id="hint" class="muted"></p>
+<button id="previous">上一步</button> <button id="nextStep">下一步</button>
+<button id="pauseSetup">稍后继续</button></dialog>
+<dialog id="options"><h2>比赛设置</h2><div class="opts" id="mpopts"><strong>多人</strong><label>换车方式<select id="fuel">
+<option value="smart">智能省时（推荐）</option><option value="drain">跑空再换（按车单）</option><option value="rotate">每局轮换（按车单）</option><option value="auto">每局从头重选</option></select></label>
+<small id="fuelHelp"></small>
+<small>平时直接在主程序选换车方式即可。要使用这里的设置，请在主程序选择「换车方式 → 更多方式（进阶）→ 跟随『我的车单』设置」。不会自动补油。</small>
+<small>当前分须超过国服满星满改分的 90%，不限制星级。</small>
 <label><input id="cross" type="checkbox">跨页按车单查找</label><label><input id="quick" type="checkbox">同屏快选</label><label><input id="lower" type="checkbox">允许低段位兜底</label></div>
 <div class="opts" id="duelopts" style="display:none"><label><input type="checkbox" id="useDuel">启用擂台优先车</label>
 <small>最多 5 辆，按顺序分配到赛道。未找到的车会跳过，空位按当前性能分从低到高补齐。</small></div>
@@ -113,6 +146,7 @@ section,aside{padding:9px}#cars{grid-template-columns:repeat(auto-fill,minmax(mi
 const boot=/*BOOT*/null;
 const el=id=>document.getElementById(id);
 let config=structuredClone(boot.base);
+config.fuel_policy??="smart";
 const names=Object.keys(boot.base.leagues), grades=["D","C","B","A","S","R"];
 const catalog=new Map(boot.cars.map(c=>[c.id,c]));
 let league=names.includes("翡翠")?"翡翠":names[0], grade="D", duel=false, manual, historyIds;
@@ -138,6 +172,108 @@ if(scanned.length){
 const stars=c=>edits[c.id]?.stars;
 const ratio=c=>c.top&&score(c)?score(c)/c.top:null;
 const eligible=c=>owned(c)&&c.top&&score(c)<=c.top&&score(c)*10>c.top*9;
+// Only verified ownership and explicit personal IDs participate. Never serialize the order.
+function racepickPreview(cars, personal, stats, reference, includeManual, choices=new Map(), namesOnly=false){
+ const rows=[], tokens=[], issues=[], seen=new Set();
+ let scans=0, pending=0, excluded=0;
+ if(!reference?.pool)return {rows,scans,pending,code:"",note:reference?.error||"请更新国服擂台数据。"};
+ const rank=c=>reference.pool[c.id]?.rank??Infinity;
+ for(const c of [...cars].sort((a,b)=>rank(a)-rank(b))){
+  const scan=c.confirmed===true;
+  if(!scan&&!(includeManual&&personal.has(c.id)))continue;
+  if(seen.has(c.id))continue;
+  seen.add(c.id);
+  const rule=reference.pool[c.id];
+  if(rule===null){excluded++;continue}
+  if(!rule){issues.push(c.title+(rule===false?" 映射冲突":" 未找到映射"));continue}
+  if(scan)scans++;
+  // Current scans only produce starCandidate. Reserve confirmedStars for verified evidence.
+  const verified=scan?c.confirmedStars:undefined, entered=stats[c.id]?.stars;
+  let source=entered!=null?"手填":"扫描", level=entered??verified, warning="", conflict;
+  const valid=n=>Number.isInteger(n)&&n>=1&&n<=Math.min(6,c.cap??6);
+  if(verified!=null&&entered!=null&&verified!==entered){
+   conflict={id:c.id,verified,entered};
+   const choice=choices.get(c.id);
+   level=choice==="scan"?verified:choice==="manual"?entered:undefined;
+   source=choice==="scan"?"扫描":"手填";
+   warning="扫描与手填星级冲突，未选时仅发车名";
+  }
+  if(!valid(level)){
+   if(!conflict||level!=null)warning=level!=null?"星级超出范围":c.starCandidate?"候选未确认":"星级未知";
+   level=undefined;
+  }else if(level<rule.low||level>rule.high){
+   warning="官网导入时会调整为 "+Math.min(rule.high,Math.max(rule.low,level))+" 星";
+  }else if(rule.zone4!=null&&level>rule.zone4){
+   warning="四区按 "+rule.zone4+" 星计算";
+  }
+  if(scan&&entered!=null&&c.starCandidate&&c.starCandidate!==entered){
+   warning=["扫描候选 "+c.starCandidate+" 星未确认，手填 "+entered+" 星",warning].filter(Boolean).join("。");
+  }
+  if(!level)pending++;
+  if(namesOnly){level=undefined;warning=conflict?"星级冲突，本次不带星级":"";conflict=null}
+  tokens.push(rule.nick+(level?":"+level:""));
+  rows.push([rule.nick,scan?"扫描确认":"手动补录",level?level+" 星 · "+source:"仅车名",warning,conflict]);
+ }
+ if(excluded)issues.push(excluded+" 辆不在国服擂台车池");
+
+ if(!rows.length)issues.unshift("暂无可导出车辆。请打开扫描生成的页面或补录拥有的车辆，历史记录不计入");
+ return {rows,scans,pending,code:tokens.length?"RP1:cn|"+tokens.join(","):"",note:issues.join("。")};
+}
+let rpVersion=0;
+const rpChoices=new Map();
+function currentRacepick(){
+ return racepickPreview(boot.cars,manual,edits,boot.racepick,el("rpManual").checked,rpChoices,el("rpNames").checked);
+}
+function refreshRacepick(){
+ rpVersion++;
+ const {rows,scans,pending,code,note}=currentRacepick();
+ el("rpCounts").replaceChildren(...["可导出","扫描确认","手动补录","星级待核对"].map((label,i)=>{
+  const cell=make("span",label);cell.prepend(make("b",[rows.length,scans,rows.length-scans,pending][i]));return cell;
+ }));
+ el("rpList").replaceChildren(...rows.map(([nick,source,level,warning,conflict])=>{
+  const row=make("div",""), detail=make("span",level);
+  if(warning)detail.append(make("br",""),make("small",warning));
+  if(conflict){
+   const select=make("select","");
+   select.setAttribute("aria-label",nick+" 星级冲突");
+   select.add(new Option("仅导出车型",""));
+   select.add(new Option("扫描 "+conflict.verified+" 星","scan"));
+   select.add(new Option("手填 "+conflict.entered+" 星","manual"));
+   select.value=rpChoices.get(conflict.id)||"";
+   select.onchange=()=>{
+    const top=el("rpList").scrollTop;
+    rpChoices.set(conflict.id,select.value);refreshRacepick();
+    el("rpList").scrollTop=top;
+    [...el("rpList").querySelectorAll("select")].find(s=>s.getAttribute("aria-label")===select.getAttribute("aria-label"))?.focus({preventScroll:true});
+   };
+   detail.append(select);
+  }
+  row.append(make("b",nick),make("span",source,"muted"),detail);return row;
+ }));
+ el("rpList").scrollTop=0;
+ el("rpNote").textContent=note;
+ el("rpCode").value=code;el("rpCode").hidden=!code;
+ el("rpCopy").disabled=!code;el("rpFeedback").textContent="";
+}
+el("rpOpen").onclick=()=>{
+ rpChoices.clear();el("rpNames").checked=false;el("rpManual").checked=true;refreshRacepick();el("rpBox").showModal();
+};
+el("rpNames").onchange=el("rpManual").onchange=refreshRacepick;
+el("rpCancel").onclick=()=>el("rpBox").close();
+el("rpCopy").onclick=async()=>{
+ const field=el("rpCode"), version=rpVersion;
+ const expected=currentRacepick().code;
+ if(!expected||field.value!==expected){
+  refreshRacepick();el("rpFeedback").textContent="内容已变化，请核对后重新复制";return;
+ }
+ try{
+  await navigator.clipboard.writeText(field.value);
+  if(version===rpVersion)el("rpFeedback").textContent="已复制，可到官网粘贴";
+ }catch{
+  if(version!==rpVersion||!el("rpBox").open)return;
+  field.focus();field.select();el("rpFeedback").textContent="已选中，请手动复制";
+ }
+};
 function checkpoint(){
  undo.push({duel,grade,league,list:[...current()],manual:new Set(manual),history:new Set(historyIds),edits:structuredClone(edits)});
  if(undo.length>60)undo.shift();
@@ -329,7 +465,7 @@ function draw(){
  el("tip").textContent=(duel?"拖动换位":"拖动排序")+"，或直接改序号后回车";
  el("explain").textContent=duel?(el("useDuel").checked?"优先车已启用，建议先预览阵容":"在比赛设置中启用擂台优先车后生效"):
   (!list.length?"车单为空。跨页模式会跳过本段，同屏模式可能按性能分倒序兜底。":
-   (el("cross").checked||el("fuel").value!=="auto"?"跨页仅查车单内车辆，最多 8 页。":"同屏优先，可能复用当前可见车辆。"));
+   (el("cross").checked||["rotate","drain"].includes(el("fuel").value)?"跨页仅查车单内车辆，最多 8 页。":"同屏优先，可能复用当前可见车辆。"));
  el("undo").disabled=!undo.length;el("clear").disabled=!list.length;
  el("summary").textContent=duel?"擂台防守":el("fuel").selectedOptions[0].textContent;
  const open=el("grid").classList.contains("show");
@@ -367,7 +503,13 @@ el("reset").onclick=()=>{
  list.splice(0,list.length,...orig);draw();say("已还原到最近导入或打开时的顺序");
 };
 function sync(){
- const forced=el("fuel").value!=="auto";
+ el("fuelHelp").textContent={
+  smart:"同屏优先接着开上一辆有油的车，减少翻页。跨页查找仍按车单顺序。",
+  drain:"用完一辆再换下一辆。每车两格油时，A → A → B → B → C → C。",
+  rotate:"每局换下一辆。每车两格油时，A → B → C → A → B → C。",
+  auto:"每局重新按选车方案挑车，可能连续选中同一辆。"
+ }[el("fuel").value];
+ const forced=["rotate","drain"].includes(el("fuel").value);
  el("cross").disabled=forced;el("quick").disabled=forced||el("cross").checked;
  draw();
 }
@@ -383,7 +525,7 @@ function loadConfig(doc){
   if(!validList(a)||a.length>5||new Set(a).size!==a.length||a.some(id=>catalog.get(id)?.grade!==g))throw Error("请检查擂台 "+g+" 级车单");
   byClass[g]=a;
  }
- if(!["auto","rotate","drain"].includes(doc.fuel_policy??"auto"))throw Error("未知用油方式");
+ if(!["auto","smart","rotate","drain"].includes(doc.fuel_policy??"auto"))throw Error("未知换车方式");
  const values=doc.garage_manual_stats??{};
  if(typeof values!=="object"||Array.isArray(values))throw Error("补录格式错误");
  for(const [id,v] of Object.entries(values)){
@@ -411,18 +553,113 @@ el("file").onchange=async e=>{
   if(f.size>1048576)throw Error("文件过大，请选择车单 JSON");
   const doc=JSON.parse(await f.text());
   if(dirty&&!confirm("导入将替换尚未导出的更改，继续吗？"))return;
-  loadConfig(doc);say("已导入本地车单");
+  loadConfig(doc);bindPackage(null);say("已导入本地车单，写入时请重新选择分发目录");
  }catch(err){say("无法导入，请检查文件。"+err.message)}
  finally{e.target.value=""}
 };
-el("save").onclick=()=>{
+const steps=[
+ ["连接模拟器","在 MuMu 设置中开启本地 ADB 调试，启动游戏。在 MA9 主界面选择对应模拟器并连接。","找不到设备时，核对 MuMu 显示的 ADB 端口，避免连到其他实例。"],
+ ["检查画面","设置 16:9 横屏，运行 MA9 的「多人自检」，查看环境检查结果。","扫描车库建议原生 1600×900 或 1920×1080，截图选 EmulatorExtras。普通多人无需先扫描。"],
+ ["核对游戏语言","游戏已是简体中文可直接继续。否则在 MA9 工具中运行「切换到简中」，完成后回到多人主页。","请在非比赛状态操作，检查菜单文字是否正常。"],
+ ["选择车单","使用内置车单可直接下一步。需要自定义时点「稍后继续」，先点「读取 MA9」选分发目录，编辑后点「写入 MA9」保存到同一目录。","选择包含 MFAAvalonia.exe 的分发目录。旧配置会先备份。浏览器不支持时仍可导出 JSON。"],
+ ["仅选车预演","进入经典多人介绍页，在 MA9 选择「仅选车预演」。检查车型、星级、油量和自动驾驶。","预演停在车辆详情页。确认无误后再自行选择实机模式，向导不会发车。"]
+];
+let step=0;
+function showStep(){
+ const [title,body,hint]=steps[step];
+ el("stepTitle").textContent=(step+1)+" / "+steps.length+"　"+title;
+ el("instructions").textContent=body;el("hint").textContent=hint;
+ el("previous").disabled=step===0;el("nextStep").textContent=step===steps.length-1?"完成":"下一步";
+}
+el("setup").onclick=()=>{showStep();el("wizard").showModal()};
+el("previous").onclick=()=>{if(step>0)step--;showStep()};
+el("nextStep").onclick=()=>{if(++step===steps.length){step=0;el("wizard").close()}else showStep()};
+el("pauseSetup").onclick=()=>el("wizard").close();
+function serializeOrder(){
  config.cross_page_priority=el("cross").checked;config.fuel_policy=el("fuel").value;
  config.zero_swipe_fast_reuse=el("quick").checked;config.allow_lower_league_fallback=el("lower").checked;
  config.garage_history_ids=[...new Set([...historyIds,...boot.cars.filter(c=>c.confirmed).map(c=>c.id)])];
  config.personal_vehicle_ids=[...manual];config.garage_manual_stats=edits;config.use_duel_preferences=el("useDuel").checked;
  if(boot.garageKey)config.garage_key=boot.garageKey;
+ return JSON.stringify(config,null,2);
+}
+const orderName="mp_car_selection_strategy.json";
+let linked=null;
+function bindPackage(value){
+ linked=value;
+ el("install").title=value?"保存到 "+value.root.name+"/config/"+orderName:"选择分发目录并保存";
+ el("install").textContent=value?"保存到 "+value.root.name:"写入 MA9";
+}
+async function readOrder(dir){
+ let file;
+ try{file=await dir.getFileHandle(orderName)}catch(e){if(e.name==="NotFoundError")return null;throw e}
+ const data=await file.getFile();
+ if(data.size>1048576)throw Error("车单超过 1 MiB，请检查文件");
+ return {file,text:await data.text()};
+}
+async function openPackage(){
+ const root=await window.showDirectoryPicker({mode:"readwrite"});
+ await root.getFileHandle("MFAAvalonia.exe");
+ const dir=await root.getDirectoryHandle("config");
+ const old=await readOrder(dir);
+ return {root,dir,baseline:old?.text??null};
+}
+async function writeChecked(handle,text){
+ const stream=await handle.createWritable();
+ try{await stream.write(text);await stream.close()}
+ catch(e){await stream.abort().catch(()=>{});throw e}
+ if(await (await handle.getFile()).text()!==text)throw Error("写入复核失败");
+}
+async function installOrder(target,text){
+ const {root,dir,baseline}=target;
+ if(new Blob([text]).size>1048576)throw Error("车单超过 1 MiB");
+ const current=await readOrder(dir);
+ if((current?.text??null)!==baseline)throw Error("车单已被其他程序修改，请先导出当前编辑再重新读取");
+ if(baseline===text)return "当前车单已生效";
+ let backup="";
+ if(current){
+  const key=JSON.parse(baseline).garage_key;
+  if(key&&key!==JSON.parse(text).garage_key)throw Error("原车单有不同账号标签，请先读取同账号车单");
+  if(!confirm("将备份并替换 "+root.name+" 中的个人车单。请确认任务已停止，账号正确。"))return "";
+  backup="mp_car_selection_strategy."+crypto.randomUUID()+".bak";
+  await writeChecked(await dir.getFileHandle(backup,{create:true}),baseline);
+ }
+ if(((await readOrder(dir))?.text??null)!==baseline)throw Error("车单已变化，请重新读取");
+ const file=current?.file??await dir.getFileHandle(orderName,{create:true});
+ await writeChecked(file,text);
+ target.baseline=text;
+ return "已写入 "+root.name+(backup?"，旧车单备份在 config/"+backup:"")+"。请先预演";
+}
+async function packageAction(read){
+ if(!window.showDirectoryPicker)return say("请用桌面版 Edge 或 Chrome 打开，或使用导入和导出");
+ const controls=["install","readPackage","load"].map(el);
+ controls.forEach(button=>button.disabled=true);
+ try{
+  const target=read||!linked?await openPackage():linked;
+  if(read){
+   let text=target.baseline;
+   if(text===null){
+    const data=await target.root.getDirectoryHandle("data");
+    text=(await readOrder(await data.getDirectoryHandle("sources")))?.text;
+    if(!text)throw Error("未找到内置车单");
+   }
+   if(dirty&&!confirm("读取车单会替换未保存的编辑，继续吗？"))return;
+   loadConfig(JSON.parse(text));
+   bindPackage(target);
+   say("已读取 "+target.root.name+" 的"+(target.baseline===null?"内置":"个人")+"车单，保存将写入 config");
+  }else{
+   const text=serializeOrder(),message=await installOrder(target,text);
+   if(message){bindPackage(target);dirty=serializeOrder()!==text;say(message)}
+  }
+ }catch(e){if(e.name!=="AbortError")say((read?"读取失败":"未能确认写入")+"，请检查分发目录和权限。"+e.message)}
+ finally{controls.forEach(button=>button.disabled=false)}
+}
+el("readPackage").onclick=()=>packageAction(true);
+el("install").onclick=()=>packageAction(false);
+el("save").onclick=()=>{
+ const text=serializeOrder();
  const link=document.createElement("a");link.download="mp_car_selection_strategy.json";
- const url=URL.createObjectURL(new Blob([JSON.stringify(config,null,2)],{type:"application/json"}));link.href=url;link.click();dirty=false;
+ const url=URL.createObjectURL(new Blob([text],{type:"application/json"}));link.href=url;link.click();dirty=false;
  setTimeout(()=>URL.revokeObjectURL(url),1000);say("请确认下载完成。备份旧车单后放入分发包 config 文件夹，先做预演");
 };
 if(boot.review?.length){

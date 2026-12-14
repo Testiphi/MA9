@@ -113,6 +113,9 @@ class UserGarageScan(CustomAction):
         try:
             args = parameters(argv)
             root = coverage_package_root()
+            from .navigation import recover_navigation
+            if not recover_navigation(context, root, "garage"):
+                return False
             folder, session = p.new_session(root, args["account_label"])
             from .user_garage_tail import TailObserver
             print(f"开始扫描账号 {session['account_label']}，扫描编号 {session['scan_id']}。检测到末端布局及连续成功滑动收敛后自动结束并识别导出；未证末端按原预算/异常停止。", flush=True)

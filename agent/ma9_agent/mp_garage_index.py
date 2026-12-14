@@ -75,8 +75,47 @@ def choices(root, scan=None, *, star_reader=None, stopping=lambda: False):
     return cars
 
 
+def racepick_pool(path):
+    """Embed only CN protocol fields. A broken reference must not block editing."""
+    try:
+        doc = json.loads(path.read_bytes())
+        if doc["server"] != "cn":
+            return {"error": "擂台数据服别不符，请使用国服数据。"}
+        rows = doc["cars"]
+        ids = Counter(c["vehicle_id"] for c in rows)
+        names = Counter(c.get("nickname") for c in rows)
+        order = dict.fromkeys(c["vehicle_id"] for zone in ("五区", "四区")
+                              for c in rows if zone in c["zones"])
+        rank = {vid: i for i, vid in enumerate(order)}
+        pool = {}
+        for car in rows:
+            vid, nick = car["vehicle_id"], car.get("nickname")
+            if ids[vid] != 1:
+                pool[vid] = False
+                continue
+            if not {"五区", "四区"}.intersection(car["zones"]):
+                pool[vid] = None
+                continue
+            if (not nick or nick.strip() != nick or any(ch in nick for ch in ",，、;；|:\r\n")
+                    or names[nick] != 1
+                    or doc["id_to_nickname"].get(vid) != nick
+                    or doc["nickname_to_id"].get(nick) != vid):
+                pool[vid] = False
+                continue
+            rule = car.get("star_rule") or {}
+            low, high = rule.get("min", 1), rule.get("max", 6)
+            if type(low) is not int or type(high) is not int or not 1 <= low <= high <= 6:
+                pool[vid] = False
+                continue
+            pool[vid] = dict(nick=nick, rank=rank[vid], low=low, high=high, zone4=rule.get("zone4Max"))
+        return {"pool": pool}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {"error": "国服擂台数据缺失或损坏，请更新车单页面。"}
+
+
 def render(template, cars, config, has_scan, garage_key=None):
-    data = json.dumps(dict(cars=cars, base=config, hasScan=has_scan, garageKey=garage_key),
+    rp = racepick_pool(template.parent.parent / "data/generated/duel_mea_strategy.json")
+    data = json.dumps(dict(cars=cars, base=config, hasScan=has_scan, garageKey=garage_key, racepick=rp),
                       ensure_ascii=False).replace("<", r"\u003c")
     return template.read_text("utf8").replace("/*BOOT*/null", data)
 
