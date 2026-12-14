@@ -63,9 +63,11 @@ LINEUP_IDENTITY_SPAN = 340
 class GuardedDuelScan:
     """Route every attack scan sample through the same popup and Stop gates."""
 
+    enable_section_identity = True
     source: Any
     capture: Callable[[], np.ndarray]
     recognize: Callable[[np.ndarray, tuple[int, int, int, int]], list[dict]]
+    list_rows: Callable[[np.ndarray], list[dict]] | None = None
 
     @property
     def tasker(self):
@@ -95,20 +97,129 @@ def _swipe_page(context, gesture):
     return bool(context.tasker.controller.post_swipe(*gesture).wait().succeeded)
 
 
-def _unchanged_page(context, catalog, cards, target_id, *, edge_ids=None):
+def _unrelated_fragment(note, catalog, target_id):
+    # Exclusion only: a long unique rolling fragment is never a click target.
+    import re
+    import unicodedata
+    def key(text):
+        return re.sub("[^A-Z0-9]", "", unicodedata.normalize("NFKD", text.upper())).replace("0","O")
+    pieces = [key(t) for t in note.get("visible_name", ())]
+    strong = [p for p in pieces if len(p) >= 9]
+    if not strong or note.get("reason") != "identity_declined" or note.get("candidate_ids"):
+        return False
+    matches = {row["id"] for row in catalog if any(p in key(row["title"]) for p in strong)}
+    return len(matches) == 1 and target_id not in matches
+
+
+def _search_cards(context, cards, target_id, catalog=()):
+    """A named attack search need not identify unrelated prefix families.
+
+    Omit those cards entirely, including from inventory and click targets.
+    Unknown families and every possible match still require full proof.
+    """
+    if not isinstance(context, GuardedDuelScan) or not target_id:
+        return cards
+    debts = getattr(cards, "identity_observations", ())
+    if debts and catalog:
+        occupied = {tuple(c["card"]) for c in cards}
+        debts = [note for note in debts if tuple(note["card"]) in occupied
+                 or not _unrelated_fragment(note, catalog, target_id)]
+        cards = _CardReadings(cards, debts)
+    excluded = {tuple(note["card"]) for note in debts
+                if note.get("reason") == "shared_title_prefix" and note.get("candidate_ids")
+                and target_id not in note["candidate_ids"]}
+    blocked = [note for note in debts if tuple(note["card"]) not in excluded
+               or note.get("reason") != "shared_title_prefix"
+               or not note.get("candidate_ids") or target_id in note["candidate_ids"]]
+    return _CardReadings([c for c in cards if tuple(c["card"]) not in excluded
+                          or c["vehicle"]["id"] == target_id], blocked) if excluded else cards
+
+
+def _static_card_rows(before, after, cards):
+    """Permit a read-only retry, never a swipe. Exclude the moving name strips."""
+    if not cards or not isinstance(before, np.ndarray) or before.shape != (720,1280,3):
+        return False
+    if not isinstance(after, np.ndarray) or after.shape != before.shape:
+        return False
+    for card in cards:
+        x,y,w,h = card["card"]
+        if x < 0 or y < 0 or x+w > 1280 or y+h > 720 or h < 180:
+            return False
+        a,b = (im[y+6:y+159,x+6:x+w-6] for im in (before,after))
+        if a.std() < 15 or cv2.absdiff(a,b).mean() > 1.5:
+            return False
+    return True
+
+
+def _unchanged_page(context, catalog, cards, target_id, *, edge_ids=None, rolling_retries=0,
+                    reference=None, differences=None):
     """Confirm a settled garage immediately before a guided movement."""
     frame = _frame(context)
     if not _selection_title(context, frame):
         return False
     current, clipped = _visible(context, frame, catalog)
+    current = _search_cards(context, current, target_id, catalog)
     clipped_ids = set(_fingerprint(clipped))
     edge_ok = (target_id not in clipped_ids if edge_ids is None
                else bool(clipped_ids.intersection(edge_ids)))
-    return (not getattr(current, "identity_observations", None) and edge_ok
-            and len(set(_fingerprint(current))) == len(current)
+    notes = getattr(current, "identity_observations", ())
+    def same_rating(a, b):
+        if a.get("performance") == b.get("performance"):
+            return True
+        # A clipped leading digit on another car cannot authorise a card tap.
+        # Only a forward search swipe can use this weaker comparison.
+        if not rolling_retries or not target_id or a["vehicle"]["id"] == target_id:
+            return False
+        left, right = a.get("performance"), b.get("performance")
+        if not left or not right or not left[0] or not right[0]:
+            return False
+        short, full = sorted((int(left[0]), int(right[0])))
+        return 100 <= short < 1000 <= full and full % 1000 == short and (
+            not left[1] or not right[1] or left[1] == right[1])
+
+    exact = (not notes and edge_ok
+             and len(set(_fingerprint(current))) == len(current)
+             and _fingerprint(current) == _fingerprint(cards)
+             and all(_same_target_card(a,b) and same_rating(a,b) for a,b in zip(cards,current)))
+    if exact:
+        return True
+    if differences is not None:
+        def summary(items):
+            return [(c["vehicle"]["id"], c.get("performance"), c.get("card")) for c in items]
+        differences.append(dict(expected=summary(cards), seen=summary(current),
+                                notes=[n.get("reason") for n in notes], edge_ok=edge_ok))
+    if (rolling_retries and target_id and edge_ok and target_id not in _fingerprint(cards)
+            and target_id not in _fingerprint(current)
+            and not any(target_id in (n.get("candidate_ids") or []) for n in notes)
+            and _static_card_rows(reference,frame,cards)
+            and all(any(a["vehicle"]["id"]==b["vehicle"]["id"] and _same_target_card(a,b)
+                        for a in cards) for b in current)):
+        wait_or_stop(context,.32)
+        return _unchanged_page(context,catalog,cards,target_id,edge_ids=edge_ids,
+                               rolling_retries=rolling_retries-1,reference=reference,differences=differences)
+    # Scroll labels on occupied cars can obscure their score. A changed
+    # identity or position still blocks immediately. Retry read-only against
+    # the original fingerprint, never replace it with a new page.
+    if (rolling_retries and target_id and edge_ok and not notes and current
             and _fingerprint(current) == _fingerprint(cards)
-            and all(_same_target_card(a, b) and a.get("performance") == b.get("performance")
-                    for a, b in zip(cards, current)))
+            and all(_same_target_card(a,b) for a,b in zip(cards,current))
+            and any(not same_rating(a,b) for a,b in zip(cards,current))
+            and all(same_rating(a,b) or (b["vehicle"]["id"] != target_id
+                    and len(b.get("card") or ()) == 4 and is_duel_card_assigned_purple(frame, *b["card"][:2]))
+                    for a,b in zip(cards,current))):
+        wait_or_stop(context,.35)
+        return _unchanged_page(context,catalog,cards,target_id,edge_ids=edge_ids,
+                               rolling_retries=rolling_retries-1, reference=reference, differences=differences)
+    if (rolling_retries and notes and edge_ok and len(current) + len(notes) == len(cards)
+            and all(n.get("reason") == "identity_declined"
+                    and any(all(abs(x-y) <= 6 for x, y in zip(n["card"], c["card"])) for c in cards)
+                    for n in notes)
+            and all(any(a["vehicle"]["id"] == b["vehicle"]["id"] and _same_target_card(a,b)
+                        and same_rating(a, b) for a in cards) for b in current)):
+        wait_or_stop(context, .35)
+        return _unchanged_page(context, catalog, cards, target_id, edge_ids=edge_ids,
+                               rolling_retries=rolling_retries-1, reference=reference, differences=differences)
+    return False
 
 
 def _selection_title(context: Any, frame: np.ndarray) -> bool:
@@ -143,14 +254,54 @@ def _context_flag(context: Any, name: str, default: Any = None) -> Any:
         return default
 
 
+def _complete_columns(cards):
+    """Two aligned columns with no space for a third complete car on either side."""
+    if len(cards) != 4 or len(set(_fingerprint(cards))) != 4:
+        return False
+    if any(not c.get("performance") or not c["performance"][0]
+           or c["performance"][0] < 1000 or c.get("prefix_of_longer_title") for c in cards):
+        return False
+    (a,b,c,d) = [card["card"] for card in cards]
+    return ([a[1],b[1],c[1],d[1]] == [168,395,168,395]
+            and abs(a[0]-b[0]) <= 12 and abs(c[0]-d[0]) <= 12
+            and 420 <= c[0]-a[0] <= 455 and 0 <= a[0] <= 435
+            and c[0] + c[2] > 860)
+
+
 def _visible(context: Any, frame: np.ndarray, catalog: list[dict[str, Any]]
              ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Read one frame: the fully visible cards and the clipped right-edge card.
 
-    Both come from the same OCR pass.  The clipped card is returned separately
+    Both come from the same capture. The clipped card is returned separately
     because its geometry is not safe to click: it only tells the scan that a
     full observation of that card is still owed.
     """
+    # A fresh full-screen pass was already required by the attack safety gate.
+    # Never carry a card, score, or identity observation across captures.
+    if isinstance(context, GuardedDuelScan) and context.list_rows is not None:
+        full = context.list_rows(frame)
+        if full:
+            notes = []
+            complete = read_visible_cards(frame, full, catalog, identity_observations=notes,
+                                          section_identity=True)
+            if (len(complete) == 4 and not notes and not _complete_columns(complete)
+                    and sum(bool(c["performance"] and c["performance"][0] >= 1000)
+                            for c in complete) >= 3):
+                # Probe the one incomplete score field before re-reading a whole list.
+                complete = read_visible_cards(frame, full, catalog, identity_observations=notes,
+                                              section_identity=True,
+                                              retry_ocr=lambda roi: _ocr(context, frame, roi))
+            if not notes and _complete_columns(complete):
+                clipped = read_clipped_candidate(full, catalog)
+                right = min(c["card"][0]+c["card"][2] for c in complete[2:])
+                if right < 1260:
+                    # Keep independent edge detection on partially exposed columns.
+                    edge = _ocr(context, frame, (right, 120, 1280-right, 500))
+                    other = read_clipped_candidate(edge, catalog)
+                    if other and clipped and _fingerprint([other]) != _fingerprint([clipped]):
+                        raise ValueError("conflicting_edge_identity")
+                    clipped = clipped or other
+                return _CardReadings(complete, []), ([clipped] if clipped else [])
     words = _ocr(context, frame, (0, 120, 1280, 500))
     observations: list[dict[str, Any]] = []
     options = {}
@@ -196,8 +347,16 @@ def _identity_gate(cards: list[dict[str, Any]], state: dict[str, Any],
     # A new section-assisted identity still owes two consecutive unique reads.
     for card in readings:
         if card.get('section_identity') and not any(same_box(card['card'], debt['card']) for debt in pending):
+            prior = [row for row in state.get('section_previous', ())
+                     if row['vehicle']['id'] == card['vehicle']['id']
+                     and _same_target_card(row, card)]
             pending.append(dict(reason='section_identity_requires_two_frames',card=list(card['card']),
-                                candidate_ids=[card['vehicle']['id']],previous=None))
+                                candidate_ids=[card['vehicle']['id']],
+                                previous=prior[0] if len(prior) == 1 else None))
+    # Retain only adjacent, unambiguous observations, even after discharge.
+    state['section_previous'] = [row for row in readings if row.get('section_identity')
+                                 and not any(same_box(row['card'], note['card']) for note in observations)
+                                 and sum(same_box(row['card'], other['card']) for other in readings) == 1]
     remaining = []
     for debt in pending:
         candidates = [card for card in readings
@@ -461,6 +620,7 @@ def _sample_visible(context: Any, catalog: list[dict[str, Any]], *,
                 target_state[0] = None
             return None, [], False, []
         cards, clipped = _visible(context, frame, catalog)
+        cards = _search_cards(context, cards, target_id, catalog)
         cards = _identity_gate(cards, identity_state, getattr(context, "current_frame", None))
         fingerprint = _fingerprint(cards)
         target_card, target_claimed = _target_read(cards, target_id)
@@ -617,6 +777,11 @@ def _stable_sample_visible(context: Any, catalog: list[dict[str, Any]], *,
     if frame is None or stable or isinstance(cards, _TargetOnlyCards):
         return frame, cards, stable, clipped
     seen = any(row["vehicle"]["id"] == target_id for row in cards)
+    # Several simultaneous marquees can expose their full names at different
+    # phases. Extend only the second stationary window of a guarded search.
+    if (isinstance(context, GuardedDuelScan) and not seen and attempts == 4
+            and identity.get("identity_pending")):
+        attempts = 10
     wait_or_stop(context, interval)
     frame, cards, stable, clipped = _sample_visible(
         context, catalog, attempts=attempts, interval=interval,
@@ -704,6 +869,31 @@ def _identity_evidence(evidence: list[dict[str, Any]], words: list[dict[str, Any
     return fresh
 
 
+def _detail_fragment(context, frame, words, catalog, expected_id):
+    """Require a unique catalog match and a second read of the exact same title strip."""
+    import re
+    if len(words) != 2 or frame.shape != (720,1280,3):
+        return None
+    brand, model = sorted(words,key=lambda r:r["box"][1])
+    if not (brand.get("confidence",0)>=.95 and 105<=brand["box"][1]<=120
+            and 130<=model["box"][1]<=149 and model.get("confidence",0)>=.85):
+        return None
+    def key(s):
+        return "".join(s.upper().split())
+    text = key(model["text"])
+    if len(text)<12 or not re.fullmatch("[A-Z0-9]+",text):
+        return None
+    zoom = cv2.resize(frame[132:163,169:412],None,fx=3,fy=3,interpolation=cv2.INTER_CUBIC)
+    parts = sorted(_ocr(context,zoom,(0,0,zoom.shape[1],zoom.shape[0])),key=lambda r:r["box"][0])
+    if (not parts or any(not .95<=r.get("confidence",0)<=1 for r in parts)
+            or "".join(key(r["text"]) for r in parts)!=text):
+        return None
+    result = rolling_identity([brand,dict(model,confidence=min(r["confidence"] for r in parts))],catalog)
+    if result and result["id"]==expected_id and result["confidence"]>=.95:
+        return result
+    return None
+
+
 def _detail(context: Any, expected_id: str, catalog: list[dict[str, Any]], *, evidence_sink=None) -> dict[str, Any]:
     """Verify one detail page, with a bounded multi-frame name read.
 
@@ -735,15 +925,42 @@ def _detail(context: Any, expected_id: str, catalog: list[dict[str, Any]], *, ev
         if _identity_evidence(evidence, words):
             name_frames += 1
         observed = match_vehicle(words, catalog)
+        if (isinstance(context, GuardedDuelScan) and observed and observed["id"]==expected_id
+                and observed.get("confidence",0)<.95):
+            observed = _detail_fragment(context,frame,words,catalog,expected_id) or observed
         if observed is None and name_frames >= 2:
             observed = rolling_identity(evidence, catalog)
+        if (isinstance(context, GuardedDuelScan) and observed and observed["id"] == expected_id
+                and observed.get("confidence", 0) < .95):
+            # The final independent detail check requires .95 on both frames.
+            # Keep collecting a scrolling title instead of prematurely accepting it.
+            emit(weak_title=True)
+            continue
         if observed and observed["id"] == expected_id:
             lower = _ocr(context, frame, (200, 560, 800, 150))
             occupied = any("已被放置" in row["text"] or "所在的赛道" in row["text"]
                            for row in lower)
             ratings = [(score, row.get("confidence", 0))
-                       for row in _ocr(context, frame, (900, 90, 210, 90))
-                       if (score := _current_rating(row["text"])) is not None]
+                       for row in _ocr(context, frame, (790, 90, 320, 90)
+                                       if isinstance(context, GuardedDuelScan) else (900, 90, 210, 90))
+                       if (score := _current_rating(row["text"].split("/", 1)[0]
+                                                    if isinstance(context, GuardedDuelScan) else row["text"])) is not None]
+            if ((not ratings or 100 <= ratings[0][0] < 1000)
+                    and not isinstance(context, GuardedDuelScan) and not stopping(context)
+                    and frame.shape == (720, 1280, 3)):
+                # The narrow leading 1 may sit outside the OCR detector box.
+                # Never synthesize digits. Require two reads of the full number.
+                from .duel_vehicle_screen import _trusted_current_rating
+                patch = frame[127:160, 900:1036]
+                reads = []
+                for factor in (2, 3):
+                    if stopping(context):
+                        break
+                    zoom = cv2.resize(patch, None, fx=factor, fy=factor, interpolation=cv2.INTER_CUBIC)
+                    reads.append(_trusted_current_rating(_ocr(context, zoom, (0, 0, zoom.shape[1], zoom.shape[0]))))
+                if (len(reads) == 2 and reads[0] and reads[0] == reads[1]
+                        and (not ratings or reads[0] % 1000 == ratings[0][0])):
+                    ratings = [(reads[0], 1.)]
             rating = ratings[0][0] if ratings else None
             if isinstance(context, GuardedDuelScan) and (
                     len({score for score, _confidence in ratings}) != 1
@@ -759,6 +976,9 @@ def _detail(context: Any, expected_id: str, catalog: list[dict[str, Any]], *, ev
             if occupied:
                 emit(verified, lower_words=lower, button_check="not_run_occupied")
                 return verified
+            if rating is None and not isinstance(context, GuardedDuelScan):
+                last_verified = verified
+                continue
             if _select_button_ready(context, frame):
                 verified["select_available"] = True
                 emit(verified, lower_words=lower, button_check="template_and_colour_passed")
@@ -801,6 +1021,10 @@ def _lineup_identity(context: Any, frame: np.ndarray,
     if observed["expanded_slot"] is None or panel is None:
         return {"panel": None, "region": None, "vehicle": None}
     top, bottom = LINEUP_IDENTITY_BAND
+    if isinstance(context, GuardedDuelScan):
+        # Attack names extend below y=258. Use the same capture's full text
+        # boxes to avoid clipping the second line or admitting the score.
+        bottom = 270
     left = panel["right"] - LINEUP_IDENTITY_SPAN
     region = (left, top, panel["right"] - left, bottom - top)
     words = _ocr(context, frame, region)
@@ -823,19 +1047,67 @@ def _finish_target(context: Any, card: dict[str, Any], page: int,
         fresh = _frame(context)
         if not _selection_title(context, fresh):
             return _result("selection_lost", page, vehicles)
-        cards, _ = _visible(context, fresh, catalog)
-        current, _ = _target_read(cards, target_id)
-        if (current is None or not _target_debts_disjoint(
-                current, getattr(cards, "identity_observations", []), target_id)
-                or not _same_target_card(card, current)
-                or current.get("performance") != card.get("performance")
-                or not current.get("performance")):
+        for retry in range(3):
+            if retry:
+                wait_or_stop(context, .18)
+                fresh = _frame(context)
+                if not _selection_title(context, fresh):
+                    return _result("selection_lost", page, vehicles)
+            cards, _ = _visible(context, fresh, catalog)
+            cards = _search_cards(context, cards, target_id, catalog)
+            current, _ = _target_read(cards, target_id)
+            if current is None or not _same_target_card(card, current):
+                return _result("card_changed", page, vehicles)
+            before, now = card.get("performance"), current.get("performance")
+            if now and now != before:
+                # A dropped leading digit can only request a new frame. The
+                # original full score still has to return before any click.
+                if (before and before[0] and now[0] and 100 <= now[0] < 1000 <= before[0]
+                        and before[0] % 1000 == now[0] and (not now[1] or now[1] == before[1])):
+                    continue
+                return _result("card_changed", page, vehicles)
+            if (current and current.get("performance") and _target_debts_disjoint(
+                    current, getattr(cards, "identity_observations", []), target_id)):
+                break
+        else:
             return _result("card_changed", page, vehicles)
         if is_duel_card_assigned_purple(fresh, *current["card"][:2]):
             return _result("occupied_elsewhere", page, vehicles)
         card = current
+        if (len(current["performance"]) == 2 and current["performance"][1] is None
+                and current["performance"][0] >= 1000 and current.get("class") in ("R","S","A","B")):
+            # The isolated four digits may be the cap. Correct only when both
+            # independent zooms recover the full fraction and explain the old read.
+            left, top = current["card"][:2]
+            patch = fresh[top+24:top+79, left+8:left+208]
+            pairs = []
+            for scale in (2, 3):
+                if stopping(context):
+                    return _result("stopped", page, vehicles)
+                zoom = cv2.resize(patch, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+                pairs.append(_trusted_card_pair(_ocr(context, zoom, (0,0,zoom.shape[1],zoom.shape[0]))))
+            if any(pairs):
+                if pairs[0] != pairs[1] or current["performance"][0] not in pairs[0]:
+                    return _result("card_changed", page, vehicles)
+                card = dict(current, performance=list(pairs[0]), rating_source="two_scale_fraction")
+        if (100 <= current["performance"][0] < 1000 and current.get("class") in ("R","S","A","B")):
+            # A clipped score on a high-class card must be read independently
+            # at two scales before the ordinary detail comparison.
+            from .duel_vehicle_screen import _trusted_current_rating
+            left, top = current["card"][:2]
+            patch = fresh[top+24:top+79, left+8:left+208]
+            reads = []
+            for scale in (2, 3):
+                if stopping(context):
+                    return _result("stopped", page, vehicles)
+                zoom = cv2.resize(patch, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+                reads.append(_trusted_current_rating(_ocr(context, zoom, (0,0,zoom.shape[1],zoom.shape[0]))))
+            if reads[0] and reads[0] == reads[1]:
+                card = dict(current, performance=[reads[0], None])
     if stopping(context) or not _click(context, *card["target"]):
         return _result("card_click_failed", page, vehicles)
+    if choose:
+        wait_or_stop(context, 1.2)
     detail = _detail(context, target_id, catalog)
     result = _result(detail["status"], page, vehicles,
                      **{key: value for key, value in detail.items() if key != "status"},
@@ -913,6 +1185,19 @@ def _finish_target(context: Any, card: dict[str, Any], page: int,
     return result
 
 
+def _trusted_card_pair(rows):
+    """Reject cropped fractions, rival numeric readings and low-confidence OCR."""
+    import re
+    from .duel_vehicle_screen import _fraction
+    numbers = [r for r in rows if re.search(r"\d", r["text"])]
+    if len(numbers) != 1 or numbers[0].get("confidence",0) < .90:
+        return None
+    text = numbers[0]["text"].translate(str.maketrans("，／．", ",/.")).strip()
+    if re.fullmatch(r"[1-9][,.]?\d{3}\s*/\s*[1-9][,.]?\d{3}", text):
+        return _fraction(text)
+    return None
+
+
 def _try_target(context: Any, card: dict[str, Any], page: int,
                 vehicles: list[dict[str, Any]], target_id: str,
                 catalog: list[dict[str, Any]], *, choose: bool,
@@ -938,7 +1223,7 @@ def _try_target(context: Any, card: dict[str, Any], page: int,
             return last
         if stopping(context) or not _click(context, 32, 25):
             return last
-        wait_or_stop(context, .65)
+        wait_or_stop(context, 1.25)
         frame, cards, stable, _clipped = _stable_sample_visible(
             context, catalog, attempts=3, target_id=target_id)
         if frame is None:
@@ -1066,7 +1351,7 @@ def scan(context: Any, vehicle_class: str, catalog: list[dict[str, Any]], *,
         return finish("not_duel_selection", 0, [])
     if stopping(context) or not _click(context, CLASS_X[positioning["anchor"]], 103):
         return finish("class_click_failed", 0, [])
-    wait_or_stop(context, .45)
+    wait_or_stop(context, 1.35 if isinstance(context, GuardedDuelScan) else .45)
     # Retain page_hint in the trace. No recorded page number can authorize
     # skipping a live observation or a batch of blind gestures.
     found: dict[str, dict[str, Any]] = {}
@@ -1085,6 +1370,18 @@ def scan(context: Any, vehicle_class: str, catalog: list[dict[str, Any]], *,
             context, catalog, target_id=target_id,
             sampling_notes=page_notes if target_id is None else None,
             inventory_evidence=inventory_evidence)
+        # The left mail overlay can hide the first D car's brand at the class anchor.
+        debts = inventory_evidence.get("unresolved_identities", [])
+        if (page == 1 and not stable and frame is not None and debts
+                and positioning["anchor"] == "D"
+                and all(0 <= item["card"][0] <= 42 for item in debts)):
+            if not _swipe_page(context, (560, 456, 632, 456, 650)):
+                return finish("alignment_failed", page, [])
+            wait_or_stop(context, .85)
+            inventory_evidence = {}
+            frame, cards, stable, clipped = _stable_sample_visible(
+                context, catalog, target_id=target_id, inventory_evidence=inventory_evidence)
+            positioning["aligned_left"] = True
         collect_identity(inventory_evidence, page)
         sampling_notes.extend({**note, "page": page} for note in page_notes)
         page_notes.clear()
@@ -1210,6 +1507,8 @@ def scan(context: Any, vehicle_class: str, catalog: list[dict[str, Any]], *,
                     return result
             for row in clipped:
                 vehicle_id = row["vehicle"]["id"]
+                if isinstance(context, GuardedDuelScan) and target_id and vehicle_id != target_id:
+                    continue
                 if (row["class"] == vehicle_class and vehicle_id not in found
                         and vehicle_id not in owed):
                     owed[vehicle_id] = row
@@ -1280,14 +1579,19 @@ def scan(context: Any, vehicle_class: str, catalog: list[dict[str, Any]], *,
                            boundary_reason="list_edge", edge_repositions=edge_repositions)
         if page == max_pages:
             break
-        if isinstance(context, GuardedDuelScan) and not _unchanged_page(
-                context, catalog, cards, target_id):
-            return finish("fingerprint_changed", page, list(found.values()),
-                          edge_repositions=edge_repositions)
+        if isinstance(context, GuardedDuelScan):
+            # Long names scroll even on stationary cards. Re-read only, never
+            # move until a fresh frame agrees with the original fingerprint.
+            differences = []
+            if not _unchanged_page(context, catalog, cards, target_id, rolling_retries=6,
+                                   reference=frame, differences=differences):
+                return finish("fingerprint_changed", page, list(found.values()), fingerprint_diff=differences,
+                              edge_repositions=edge_repositions)
         previous, previous_image = fingerprint, frame
-        if not _swipe_page(context, PAGE_SWIPE):
+        gesture = (1090, 480, 525, 480, 540) if isinstance(context, GuardedDuelScan) else PAGE_SWIPE
+        if not _swipe_page(context, gesture):
             return finish("swipe_failed", page, list(found.values()),
                            edge_repositions=edge_repositions)
-        wait_or_stop(context, .4)
+        wait_or_stop(context, 1.1 if isinstance(context, GuardedDuelScan) else .4)
     return finish("page_limit", max_pages, list(found.values()),
                    edge_repositions=edge_repositions)

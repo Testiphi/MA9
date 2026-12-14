@@ -51,7 +51,9 @@ def opponents(label="刷新 25,000 金币", *, gloves=0, tickets=4, rows=(), **k
 def profile(x=1160):
     def draw(frame):
         frame[132:168, x-18:x+18] = (90, 40, 230)
-    return Scene([word("对手信息"), word("4500 4300 4000 3900 3700", (312, 240, 600, 30))], paint=draw)
+    return Scene([word("对手信息"), *[
+        word(value, (110 + 219*i, 451, 84, 26))
+        for i, value in enumerate(("4500", "4300", "4000", "3900", "3700"))]], paint=draw)
 
 
 def inspect_three(final=None):

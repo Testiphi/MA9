@@ -21,6 +21,35 @@ _INCOMPLETE = re.compile(
 )
 
 
+def attack_receipt(words):
+    """Read the local player's right side of a numbered attack result."""
+    return _race_receipt(words, attack=True)
+
+
+def qualification_receipt(words):
+    return _race_receipt(words, attack=False)
+
+
+def _race_receipt(words, *, attack):
+    from .gauntlet_controls import center, inside
+    def region(box):
+        return [r for r in words if inside(center(r), box) and r.get("confidence", 0) >= .70]
+    def single(box, pattern):
+        hits = [compact(r["text"]) for r in region(box) if re.fullmatch(pattern, compact(r["text"]))]
+        return hits[0] if len(hits) == 1 else None
+    clock = r"\d{2}:[0-5]\d[.]\d{3}"
+    if not attack:
+        return dict(race_time=single((420,200,215,65), clock),
+                    city=single((45,100,185,35), r"[一-龥]+"),
+                    track=single((235,100,300,35), r"[一-龥]+"),
+                    car_words=region((535,145,325,61)))
+    return dict(race_time=single((695,200,240,65), clock),
+                opponent_time=single((325,200,240,65), clock),
+                city=single((45,100,185,35), r"[一-龥]+"),
+                track=single((235,100,300,35), r"[一-龥]+"),
+                car_words=region((845,145,305,60)))
+
+
 def result_problem(words):
     """An abandoned attack can have a regular loss heading and a Continue button."""
     text = merged(words)
@@ -66,7 +95,9 @@ def read_banner(words, image_size):
         return unknown
     outcome = match[2]
     for row, text in rows:
-        if not _OUTCOME_ONLY.fullmatch(text):
+        # A shared digit may occur in both overlapping OCR boxes.
+        repeated = re.fullmatch(rf"([1-5])({_OUTCOME})", text)
+        if not repeated and not _OUTCOME_ONLY.fullmatch(text):
             continue
         other = _box(row, width, height)
         if not other:
@@ -74,6 +105,10 @@ def read_banner(words, image_size):
         ox, ocy, ow, oh = other
         if abs(cy - ocy) > .45 * min(h, oh) or not -.4 * min(w, ow) <= ox - x - w <= .04 * width:
             continue
+        if repeated:
+            if repeated[1] != match[1] or ox >= x + w:
+                return unknown
+            text = repeated[2]
         if outcome is not None or not credible(row):
             return unknown
         outcome = text

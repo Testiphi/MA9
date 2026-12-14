@@ -9,6 +9,7 @@ from uuid import uuid4
 import cv2
 import numpy as np
 
+from .gauntlet_guard import lineup_words
 from .common_popups import classify_common_popup
 from .duel_lineup_slot import LINEUP_TITLE_ROI, SELECTION_PAGE_TITLE, observe_lineup_slot
 from .duel_slot_entry import SELECTION_PAGE_TITLE_ROI, _button_labels, _verified_rows
@@ -57,7 +58,10 @@ class AttackSlotRunner:
         self.blocked = None
         self.trace = []
         self.visible_assignments = {}
-        self.io = GuardedDuelScan(context, self.capture, self.ocr)
+        self.active_challenge = False
+        self.full_rows = ()
+        self.scan_counts = {}
+        self.io = GuardedDuelScan(context, self.capture, self.ocr, self.list_rows)
 
     def block(self, reason):
         self.blocked = reason
@@ -81,8 +85,41 @@ class AttackSlotRunner:
         if not ok:
             self.block("click_failed")
 
+    def list_rows(self, frame):
+        self.check()
+        if frame is not self.frame or self.stage != "scan":
+            return []
+        self.scan_counts["list_samples"] = self.scan_counts.get("list_samples", 0) + 1
+        return [r for r in self.full_rows if len(r.get("box", ())) == 4
+                and 120 <= r["box"][1] + r["box"][3]/2 < 620]
+
     def ocr(self, frame, roi):
         self.check()
+        x, y, w, h = roi
+        if frame is self.frame and roi == SELECTION_PAGE_TITLE_ROI:
+            if any(_verified_rows(self.full_rows, t, roi) for t in ("挑战", "资格赛")):
+                if _verified_rows(self.full_rows, SELECTION_PAGE_TITLE, roi):
+                    self.block("conflicting_garage_title")
+                return []
+            if len(_verified_rows(self.full_rows, SELECTION_PAGE_TITLE, roi)) == 1:
+                self.scan_counts["title_reused"] = self.scan_counts.get("title_reused", 0) + 1
+                return [r for r in self.full_rows if _verified_rows([r], SELECTION_PAGE_TITLE, roi)]
+        if roi == (0, 120, 1280, 500):
+            self.scan_counts["list_fallback"] = self.scan_counts.get("list_fallback", 0) + 1
+        if frame is self.frame and roi == (160, 76, 300, 110):
+            # Full-frame OCR separates the model from blueprint progress.
+            # The smaller recognition window can turn 21C into 21G.
+            rows = [r for r in self.full_rows if len(r.get("box", ())) == 4
+                    and x <= r["box"][0] and sum(r["box"][::2]) <= x + w
+                    and 105 <= r["box"][1] + r["box"][3]/2 <= 155]
+            if len(rows) == 2 and all(r.get("confidence",0) >= .8 for r in rows):
+                return rows
+        if frame is self.frame and (y, w, h) == (200, 340, 70):
+            rows = [r for r in self.full_rows if len(r.get("box", ())) == 4
+                    and x <= r["box"][0] and sum(r["box"][::2]) <= x + w
+                    and y <= r["box"][1] + r["box"][3] / 2 < y + h]
+            if rows:
+                return rows
         words = self.ocr_fn(self.context, frame, roi)
         self.check()
         if roi == SELECTION_PAGE_TITLE_ROI:
@@ -102,7 +139,8 @@ class AttackSlotRunner:
         if not isinstance(image, np.ndarray) or image.shape != (720, 1280, 3) or image.dtype != np.uint8:
             self.block("invalid_frame")
         self.frame = image
-        words = self.ocr(image, FULL)
+        words = lineup_words(self.ocr(image, FULL))
+        self.full_rows = words
         if not any(str(w.get("text", "")).strip() and .55 <= w.get("confidence", 0) <= 1
                    for w in words):
             self.block("screen_unreadable")
@@ -114,7 +152,7 @@ class AttackSlotRunner:
             self.block("spend_or_modal")
         # Recheck the ticket counter even if the planning snapshot had tickets.
         # Fuel indicators on individual vehicle cards are outside this header.
-        if any((count := parse_ticket_fraction([word], roi=TICKET_ROI)) and count[0] == 0
+        if not self.active_challenge and any((count := parse_ticket_fraction([word], roi=TICKET_ROI)) and count[0] == 0
                for word in words):
             self.block("no_tickets")
         if mp_navigation_blocked(image, words):
@@ -167,7 +205,7 @@ class AttackSlotRunner:
         self.stage = "garage_arrival"
         streak = 0
         for _ in range(8):
-            self.pause(.3)
+            self.pause(.18)
             words = self.ocr(self.capture(), SELECTION_PAGE_TITLE_ROI)
             streak = streak + 1 if words else 0
             if streak == 2:
@@ -179,11 +217,19 @@ class AttackSlotRunner:
         self.check()
         if self.position_index is not None:
             kwargs["position_index"] = self.position_index
+        self.scan_counts = {"list_samples": 0, "list_fallback": 0, "title_reused": 0}
+        self.trace[-1]["ocr_counts"] = self.scan_counts
         result = self.scan_fn(self.io, vehicle_class, catalog, **kwargs)
         self.check()
         if not isinstance(result, dict):
             self.block("invalid_scan_report")
         self.trace[-1]["scan_status"] = result.get("status")
+        if result.get("fingerprint_diff"):
+            self.trace[-1]["fingerprint_diff"] = result["fingerprint_diff"]
+        self.trace[-1]["card_score"] = (result.get("selected_card") or {}).get("performance")
+        self.trace[-1]["detail_score"] = result.get("performance")
+        self.trace[-1]["stars_lit"] = result.get("stars_lit")
+        self.trace[-1]["unresolved"] = result.get("unresolved_identities", [])[:6]
         self.trace[-1]["pages"] = result.get("pages")
         self.trace[-1]["positioning"] = result.get("positioning")
         if result.get("status") == "assigned":
@@ -221,7 +267,7 @@ class AttackSlotRunner:
             if cell["expanded"] or cell["slot"] != slot:
                 self.block("invalid_cell")
             self.tap((cell["left"] + cell["right"]) // 2, 394)
-            self.pause(.45)
+            self.pause(.28)
             current = self.observe()
         if current["status"] != STABLE or current["slot"] != slot:
             self.block("slot_not_confirmed")

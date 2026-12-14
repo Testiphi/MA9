@@ -19,6 +19,7 @@ class CarRank:
     grade: str
     top: int | None
     current: int | None
+    stars: int | None = None
 
 
 @dataclass(frozen=True)
@@ -93,7 +94,10 @@ def load_position_index(root: Path, catalog: list[dict], *, garage_path: Path | 
             raise ValueError("Duel garage catalog identity mismatch")
         limit = limits.get(title)
         top = limit[0] if limit and limit[2] == grade else None
-        rows.append(dict(id=vid, grade=grade, top=top, confirmed=True))
+        stars = profile["vehicles"][vid].get("stars")
+        rows.append(dict(id=vid, grade=grade, top=top, confirmed=True,
+                         cap=limit[1] if top else None,
+                         stars=stars if type(stars) is int and 1 <= stars <= 6 else None))
     ledger = path.with_name("observation-ledger.json")
     if verified and ledger.is_file():
         # Same two independent jobs and conflict rejection as the offline editor.
@@ -101,7 +105,7 @@ def load_position_index(root: Path, catalog: list[dict], *, garage_path: Path | 
         if stopping():
             raise InterruptedError("stopped")
         summarize(rows, verified, json.loads(ledger.read_bytes()), stopping=stopping)
-    return DuelPositionIndex({r["id"]: CarRank(r["grade"], r["top"], r.get("score")) for r in rows})
+    return DuelPositionIndex({r["id"]: CarRank(r["grade"], r["top"], r.get("score"), r.get("starCandidate", r.get("stars"))) for r in rows})
 
 
 @dataclass

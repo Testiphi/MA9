@@ -4,6 +4,8 @@ from __future__ import annotations
 import re
 
 from .common_popups import is_in_race_pause_menu_visual
+from .gauntlet_reconnect import conflict_corner
+from .account_conflict import account_conflict_from_ocr
 from .currency_guard import is_forbidden_purchase_visual
 from .gauntlet_daily_fsm import GauntletScreenState, observe_gauntlet_screen, verify_bo5_result
 from .gauntlet_guard import DailyGuard, Halt, merged, require_clear
@@ -18,6 +20,7 @@ class RaceMonitor:
         self.failure = None
         self.frame = self.inspected = None
         self.results = {}
+        self.finish_animation = False
 
     def check(self):
         self.io.check()
@@ -33,6 +36,10 @@ class RaceMonitor:
             self.failure = Halt("race_purchase_prompt")
         elif is_in_race_pause_menu_visual(self.frame):
             self.failure = Halt("race_pause_menu")
+        elif conflict_corner(self.frame):
+            sample = self.io.read("race_phone_check", frame=self.frame)
+            if account_conflict_from_ocr(sample.words)["detected"]:
+                self.failure = Halt("account_conflict", "stop_handoff_critical")
         self.check()
         return self.frame
 
@@ -48,23 +55,31 @@ class RaceMonitor:
         self.check()
         self.frame = frame
         sample = self.io.read(stage, frame=frame)
-        require_clear(sample)
+        # A pink countdown digit can match the generic close-X template.
+        # No modal action is possible in this observer.
+        require_clear(sample, allow_close_x=False)
         text = merged(sample.words)
         if re.search("暂停|继续比赛|恢复比赛|GAMEMENU|PAUSED|RESUMERACE", text):
             raise Halt("race_pause_menu")
         if re.search("确认|确定|是否|取消|重试|立即领取|错失机会|CONFIRM|CANCEL|RETRY|CLAIMNOW", text):
             raise Halt("race_unexpected_dialog")
-        obs = observe_gauntlet_screen(sample.words, frame=frame)
+        obs = observe_gauntlet_screen(sample.words, frame=frame, allow_generic_close_x=False)
         self.io.check()
         if obs.screen is not GauntletScreenState.UNKNOWN:
             self.check_result(obs)
+        self.finish_animation = (stage in ("race_hud_gap", "finish_animation")
+                                 and obs.screen is GauntletScreenState.UNKNOWN and not self.results
+                                 and not any(w.get("confidence",0) >= .7 and len(w["text"].strip()) >= 2
+                                             for w in sample.words))
         self.inspected = obs
         return obs
 
     def on_hud_gap(self, frame):
         """The TD adapter releases held touches before this OCR callback."""
         try:
-            self.inspect(frame, "race_hud_gap")
+            obs = self.inspect(frame, "race_hud_gap")
+            if obs.screen in self.results:
+                return "bo5_receipt"
         except Halt as exc:
             self.failure = exc
             return exc.reason
@@ -84,6 +99,15 @@ class RaceMonitor:
             raise Halt("race_end_unverified:" + summary.stop_reason, "stop_hook_failed")
         if self.frame is not None:
             obs = self.inspected or self.inspect(self.frame, "race_end")
+            # Some tracks keep the chase camera past the HUD timeout.
+            # Only wait on an empty post-finish transition. A conflicting
+            # result, popup or interruption is terminal on its first frame.
+            if missing and (getattr(summary, "accepted_progress", 0) or 0) >= 99:
+                for _ in range(8):
+                    if not self.finish_animation:
+                        break
+                    self.io.wait(.6)
+                    obs = self.inspect(self.io.capture("finish_animation"), "finish_animation")
             if obs.screen is GauntletScreenState.UNKNOWN:
                 raise Halt("bo5_finish_receipt_unverified", "stop_hook_failed")
         elif not explicit:

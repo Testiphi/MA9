@@ -7,7 +7,7 @@ from typing import Any
 
 
 def _score(observed: str, expected: str) -> float:
-    return SequenceMatcher(None, observed.replace(" ", ""), expected).ratio()
+    return SequenceMatcher(None, observed.replace(" ", "").replace("櫻", "樱"), expected).ratio()
 
 
 def read_five_tracks(ocr: list[dict[str, Any]], reference: dict[str, Any]) -> dict[str, Any]:

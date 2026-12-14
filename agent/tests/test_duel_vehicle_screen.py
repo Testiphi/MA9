@@ -126,6 +126,13 @@ class DuelVehicleScreenTest(unittest.TestCase):
         self.assertEqual(cards[0]["vehicle"]["id"], "camaro")
         self.assertEqual(cards[0]["performance"], [1546, None])
 
+    def test_partial_score_yields_to_clear_local_retry(self):
+        image = np.zeros((720, 1280, 3), dtype=np.uint8)
+        words = [*self._name_words(), {"text": "450", "confidence": .95, "box": [110,205,80,25]}]
+        cards = read_visible_cards(image, words, self._catalog(), retry_ocr=lambda _: [
+            {"text": "4590", "confidence": .99, "box": [0,0,80,25]}])
+        self.assertEqual(cards[0]["performance"], [4590, None])
+
     def test_clear_four_digit_current_rating_avoids_retry_ocr(self) -> None:
         image = np.zeros((720, 1280, 3), dtype=np.uint8)
         for rating in ("1,546", "1.546"):

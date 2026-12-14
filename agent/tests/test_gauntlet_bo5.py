@@ -115,6 +115,14 @@ class BO5ReceiptTest(unittest.TestCase):
                 self.assertEqual(report.status, "stop_safety_blocked")
                 self.assertEqual((ui.captures, ui.clicks), (1, []))
 
+    def test_overlap_repeats_race_number(self):
+        title = word("比赛#3", (69,70,108,33))
+        for text, x, expected in (("3失败",161,3),("4失败",161,None),("3失败",180,None)):
+            obs = observe_gauntlet_screen([title,word(text,(x,70,77,33)), word("下一场比赛", BUTTON)])
+            self.assertEqual(obs.bo5_race_index, expected)
+            if expected:
+                self.assertIs(obs.bo5_race_won, False)
+
     def test_receipt_pairs_by_geometry_instead_of_ocr_stream_order(self):
         # An unrelated clock/map may occur between title and outcome in the OCR array.
         for idx, label, expected in ((1, "已完成", "qualification"), (2, "获胜", "attack")):
@@ -505,7 +513,7 @@ class BO5InterruptTest(unittest.TestCase):
         self.assertEqual(ui.captures, 48)
         self.assertEqual([e[0] for e in ctrl.events], ["click"] * 6)
         self.assertEqual([s["race_slot"] for s in state.summaries], [None, 2, 3, 4, 5])
-        self.assertTrue(all(s["verified"] and s["stop_reason"] == "hud_absent_after_race"
+        self.assertTrue(all(s["verified"] and s["stop_reason"] == "screen:result"
                             and s["strategy_track"] is None for s in state.summaries))
         self.assertEqual([s["receipt"] for s in report.history if s.get("starts_race")],
                          ["bo5_race_result"] * 4 + ["attack_result_summary"])

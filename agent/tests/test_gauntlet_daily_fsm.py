@@ -21,6 +21,7 @@ from ma9_agent.gauntlet_daily_fsm import (
     GauntletDailyPolicy,
     GauntletDailyStateMachine,
     GauntletScreenState,
+    GauntletObservation,
     OpponentProfile,
     choose_best_opponent,
     compute_claimable_chest_tiers,
@@ -110,6 +111,39 @@ class FieldParsersTest(unittest.TestCase):
         self.assertIsNone(parse_stable_gloves("+5"))
         self.assertEqual(parse_stable_gloves([_word("+5"), _word("14/22")]), (14, 22))
         self.assertEqual(parse_stable_gloves("22/22"), (22, 22))
+
+    def test_auto_requires_map_evidence_and_yields_to_weak_defense(self):
+        ranks = (4900, 4700, 4500, 4300, 4200)
+        auto = OpponentProfile(1, ranks, sum(ranks), sum(ranks)/5, False, mea_checked=4, mea_misses=3)
+        lower = OpponentProfile(0, (4000,)*5, 20000, 4000, False)
+        self.assertFalse(lower.likely_auto)
+        self.assertEqual(choose_best_opponent([lower,auto]), auto)
+        weak = OpponentProfile(2, (1100,)*5, 5500, 1100, True)
+        self.assertEqual(choose_best_opponent([auto,weak]), weak)
+
+    def test_confirmed_five_gloves_before_easier_defenses(self):
+        for right in ("CCCSS", "CDCSA", "DDDSR"):
+            fsm = GauntletDailyStateMachine(GauntletDailyPolicy(
+                mode=GauntletDailyMode.SANDBAG_DAILY, allow_start_race=True,
+                allow_coin_refresh=True))
+            for idx, grades in enumerate(("DDDDD", "CCCCD", right)):
+                ranks = (1100,)*5 if idx!=2 else (3100,3200,3300,4400,4500)
+                profile = OpponentProfile(-1,ranks,sum(ranks),sum(ranks)/5,False,grades=tuple(grades))
+                fsm.memory.pending_opponent_inspect_idx = idx
+                fsm.decide(GauntletObservation(GauntletScreenState.OPPONENT_INFO_MODAL,
+                                               "profile",opponent_profile=profile))
+            dec = fsm.decide(GauntletObservation(GauntletScreenState.CHALLENGE_OPPONENTS,
+                                                 "opponents",tickets_cur=5,tickets_max=5))
+            self.assertEqual(dec.action,GauntletActionKind.CHALLENGE_OPPONENT)
+            self.assertEqual(dec.metadata["priority"],"confirmed_five_gloves")
+            self.assertEqual(dec.metadata["chosen_opponent"]["index"],2)
+
+    def test_low_scores_cannot_override_confirmed_defense(self):
+        three = OpponentProfile(1,(3200,)*5,16000,3200,False,3,grades=tuple("CCDBA"))
+        for grades in (tuple("CCBAS"),("C","D","","",""),()):
+            five = OpponentProfile(2,(1100,)*5,5500,1100,True,5,grades=grades)
+            self.assertFalse(five.confirmed_sandbagger)
+            self.assertEqual(choose_best_opponent([five,three]),three)
 
     def test_opponent_rank_parsing_and_best_choice(self) -> None:
         sb = parse_opponent_ranks(
@@ -291,6 +325,17 @@ class GauntletDailyStateMachineFlowsTest(unittest.TestCase):
         )
         dec_snipe = fsm_snipe.decide(obs_qr)
         self.assertEqual(dec_snipe.action, GauntletActionKind.SUBMIT_QUALIFICATION)
+
+    def test_three_wins_breakpoint_never_confirms_unseen_dialog(self):
+        fsm = GauntletDailyStateMachine(GauntletDailyPolicy(
+            mode=GauntletDailyMode.SANDBAG_DAILY, allow_start_race=True, pause_at_three=True))
+        for i, result in enumerate(("获胜", "失败", "获胜", "获胜"), 1):
+            obs = observe_gauntlet_screen([_word(f"比赛#{i} {result}", (72, 61, 164, 31)),
+                                           _word("下一场比赛")])
+            decision = fsm.decide(obs)
+            self.assertEqual(decision.starts_race, i < 4)
+        self.assertEqual(decision.reason, "three_wins_check_finish")
+        self.assertTrue(decision.terminal)
 
     def test_bo5_control_score_toggles_idle_after_3_wins(self) -> None:
         fsm = GauntletDailyStateMachine(

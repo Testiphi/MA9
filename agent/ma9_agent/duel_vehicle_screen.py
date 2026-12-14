@@ -636,7 +636,7 @@ def read_visible_cards(image: np.ndarray, ocr: list[dict[str, Any]],
                 # Preserve the established post-retry fallback. The fast path
                 # above is deliberately narrower: it only avoids a redundant
                 # retry for one clear, four-digit current score.
-                current = current or next(
+                current = current or _trusted_current_rating(retry_items) or next(
                     (value for item in [*performance_items, *retry_items]
                      if (value := _current_rating(item["text"])) is not None), None)
                 performance = (current, None) if current is not None else None

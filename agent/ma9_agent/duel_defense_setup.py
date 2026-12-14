@@ -298,14 +298,24 @@ def run_defense_setup(context: Any, root: Path, raw_params: dict[str, Any], *,
         _write(tracks_path, tracks)
 
         _run_task(context, f"对决_防守_进入第{start_slot}赛道选车")
-        scan = _scan_class_ladder(context, vehicle_class, catalog["vehicles"],
-                                  params["max_pages"])
-        _write(scan_path, scan)
-        if (not scan.get("scan_complete")
+        from .duel_weak_tail import tail
+        use_tail = vehicle_class == "D" and not preferred and raw_params.get("weak_tail") is True
+        if use_tail and start_slot > 1 and plan_path.exists():
+            old = json.loads(plan_path.read_text(encoding="utf-8"))
+            slots = old.get("slots", [])
+            if (len(slots) == 5 and len({s["vehicle_id"] for s in slots}) == 5
+                    and all(s["class"] == "D" and s["slot"] == i for i, s in enumerate(slots, 1))
+                    and [(s["track"]["big"], s["track"]["small"]) for s in slots] == _map_order(tracks)):
+                progress["plan"] = old
+        scan = (None if "plan" in progress else tail(context, catalog["vehicles"]) if use_tail else
+                _scan_class_ladder(context, vehicle_class, catalog["vehicles"], params["max_pages"]))
+        if scan is not None:
+            _write(scan_path, scan)
+        if not use_tail and (not scan.get("scan_complete")
                 or scan.get("status") != "class_ladder_complete"):
             raise RuntimeError(f"{vehicle_class}-class scan stopped at {scan.get('status')}")
         limits = duel_limits(root)
-        plan = plan_live_weak_defense(tracks, scan, vehicle_class=vehicle_class,
+        plan = progress.get("plan") or plan_live_weak_defense(tracks, scan, vehicle_class=vehicle_class,
                                       preferred_ids=preferred, limits=limits)
         progress["strategy"] = plan["strategy"] if preferred else params["strategy"]
         _write(plan_path, plan)
@@ -324,12 +334,18 @@ def run_defense_setup(context: Any, root: Path, raw_params: dict[str, Any], *,
         # The full scan ends on the weakest cars. Select the first pending slot
         # directly from that page instead of leaving and entering it again.
         first = plan["slots"][start_slot - 1]
-        selection = assign_visible(
+        selection = {"status": "target_not_visible"} if scan is None else assign_visible(
             context, first["vehicle_id"], catalog["vehicles"],
             expected_performance=first["performance"],
             expected_stars=first.get("stars_lit"),
         )
-        if selection.get("status") == "target_not_visible":
+        def from_tail(slot):
+            return tail(context, catalog["vehicles"], target_id=slot["vehicle_id"],
+                        expected_performance=slot["performance"], expected_stars=slot.get("stars_lit"))
+
+        if use_tail and selection.get("status") in ("target_not_visible", "page_ocr_unverified"):
+            selection = from_tail(first)
+        elif selection.get("status") == "target_not_visible":
             # Normally the weakest car remains visible at the scan edge. Keep a
             # bounded fallback for unusual card layouts or OCR overlap.
             if stopping(context) or not context.tasker.controller.post_click(32, 25).wait().succeeded:
@@ -364,7 +380,7 @@ def run_defense_setup(context: Any, root: Path, raw_params: dict[str, Any], *,
         for slot in plan["slots"][start_slot:]:
             index = slot["slot"]
             _run_task(context, f"对决_防守_进入第{index}赛道选车")
-            selection = scan_duel_vehicles(
+            selection = from_tail(slot) if use_tail else scan_duel_vehicles(
                 context, slot["class"], catalog["vehicles"],
                 target_id=slot["vehicle_id"], choose=True,
                 max_pages=params["max_pages"],
@@ -390,7 +406,7 @@ def run_defense_setup(context: Any, root: Path, raw_params: dict[str, Any], *,
         return progress
     except Exception as exc:
         initial_error = _initial_error or str(exc)
-        if not stopping(context) and _conflict_retry < 1 and _recover_account_conflict(context):
+        if not raw_params.get("weak_tail") and not stopping(context) and _conflict_retry < 1 and _recover_account_conflict(context):
             reset_error = _clear_recovery_navigation_hits(context)
             if reset_error is not None:
                 progress["status"] = "stopped"
