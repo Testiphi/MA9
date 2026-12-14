@@ -371,6 +371,7 @@ def evaluate_purchase_popup(
     right_btn_text: str | None,
     *,
     visual_hit: bool = False,
+    verified_art: bool = False,
     frame: np.ndarray | None = None,
     bgr: bool = True,
 ) -> CurrencyVerdict:
@@ -401,10 +402,11 @@ def evaluate_purchase_popup(
     right_looks_like_price = bool(r_u and not right_is_safe and _PURE_PRICE_RE.match(r_u))
     left_is_cancel = any(kw in l_u for kw in _CANCEL_BUTTON_KEYWORDS)
 
+    paint_only = verified_art and not vis and not left_is_cancel and not r_u and right_blue_hit
     is_spend = (
         bool(matched_kw)
         or has_currency_sym
-        or right_blue_hit
+        or (right_blue_hit and not paint_only)
         or right_looks_like_price
         or (vis and left_is_cancel and not right_is_safe)
     )
@@ -413,6 +415,7 @@ def evaluate_purchase_popup(
         "visual_hit": vis,
         "right_blue_token_hit": right_blue_hit,
         "right_blue_token_px": right_blue_px,
+        "vehicle_art": paint_only,
         "matched_keywords": matched_kw,
         "has_currency_symbol": has_currency_sym,
         "left_is_cancel": left_is_cancel,

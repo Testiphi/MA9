@@ -15,7 +15,7 @@ from .common_popups import PopupCategory, classify_common_popup
 from .currency_guard import is_forbidden_purchase_visual
 from .mp_control import cancellable_sleep, click, stopping
 from .mp_stats import parse_top_bar_currencies
-from .screen_risk import CRITICAL as _CRITICAL, SPEND as _SPEND
+from .screen_risk import CRITICAL as _CRITICAL, SPEND as _SPEND, spend_text, store_grid, price_near, vehicle_risk_rows
 
 
 FULL = (0, 0, 1280, 720)
@@ -28,6 +28,26 @@ def compact(text):
 
 def merged(words):
     return "".join(compact(w.get("text", "")) for w in words)
+
+
+def join_ticket_parts(words):
+    """Join only adjacent high-confidence pieces of the same counter."""
+    import re
+    from .gauntlet_controls import center, inside, credible
+    rows = sorted((r for r in words if compact(r.get("text",""))
+                   and inside(center(r), (465,134,169,37))), key=lambda r: center(r)[0])
+    if len(rows) != 2 or not all(map(credible,rows)):
+        return words
+    a, b = rows
+    x, y, w, h = a["box"]
+    u, v, width, height = b["box"]
+    if (not re.fullmatch("[0-5]", compact(a["text"])) or compact(b["text"]) != "/5"
+            or abs(center(a)[1]-center(b)[1]) > 6 or not -4 <= u-x-w <= 7
+            or not 35 <= u+width-x <= 83):
+        return words
+    return [r for r in words if r not in rows] + [dict(
+        text=merged(rows), confidence=min(r["confidence"] for r in rows),
+        box=[x,min(y,v),u+width-x,max(y+h,v+height)-min(y,v)], source="joined_ticket")]
 
 
 class Halt(Exception):
@@ -56,23 +76,109 @@ class Sample:
     coins: int | None
 
 
+def garage_edge_words(frame, rows):
+    """A clipped blue card's brand strip can read as an isolated dollar sign."""
+    text = merged(rows)
+    if ("车辆选择" not in text or "赛道选择车辆" not in text or "自动选择" not in text
+            or getattr(frame, "shape", None) != (720, 1280, 3)):
+        return rows
+    def fragment(row):
+        box = row.get("box") or ()
+        if (compact(row.get("text", "")) != "$" or row.get("confidence", 1) >= .70
+                or len(box) != 4):
+            return False
+        x, y, w, h = box
+        if price_near(rows, row):
+            return False
+        # A row of gold stars can yield a tiny isolated "$". Verify the
+        # repeated bright shapes across the glyph, not just its location.
+        if (row.get("confidence",1)<.15 and 8<=w<=22 and 8<=h<=14
+                and 60<=x<=1200 and min(abs(y-178),abs(y-405))<=2):
+            strip = frame[y-4:y+16,x-55:x+65]
+            mask = ((strip[:,:,1]>197)&(strip[:,:,2]>245)).astype(np.uint8)
+            centers = sorted(a+width/2 for a,b,width,height,n in
+                             cv2.connectedComponentsWithStats(mask)[2][1:]
+                             if 9<=width<=13 and 9<=height<=13 and 55<=n<=90)
+            if (len(centers)>=5 and all(16<=j-i<=19 for i,j in zip(centers,centers[1:]))
+                    and any(53<=c<=55+w+2 for c in centers)):
+                return True
+        if not (1240 <= x < 1260 and 1278 <= x+w <= 1280 and 40 <= h <= 55):
+            return False
+        for top in (335, 562):
+            if not top-12 <= y <= top:
+                continue
+            brand = frame[top:top+14, 1254:].mean(axis=(0,1))
+            b, g, r = frame[top+35:top+43, 1254:].mean(axis=(0,1))
+            return bool(min(brand) > 145 and b > 120 and b > g+30 and g > r+40 and r < 30)
+        return False
+    return [row for row in rows if not fragment(row)]
+
+
+def lineup_words(rows):
+    text = merged(rows)
+    # An opponent emblem on the challenge lineup produced an isolated ￥.
+    # Only remove that weak glyph inside the avatar, never an amount or button.
+    if ("挑战" in text and "自动选车" in text and "VS" in text
+            and text.count("选择车辆") + text.count("更换车辆") >= 1):
+        # The expanded panel moves by one collapsed column per slot.
+        # Bind the badge to the same panel's verified vehicle button.
+        anchors = [137]
+        for item in rows:
+            b = item.get("box") or ()
+            if (compact(item.get("text", "")) in ("更换车辆", "选择车辆")
+                    and item.get("confidence", 0) >= .90 and len(b) == 4
+                    and 480 <= b[1] <= 512 and 0 < b[2] <= 180):
+                anchors.extend(137 + offset for offset in (113, 227, 340, 454)
+                               if abs(b[0] + b[2]/2 - 625 - offset) <= 14)
+        def emblem(row):
+            box = row.get("box") or ()
+            if compact(row.get("text")) in ("¥", "£") and price_near(rows, row):
+                return False
+            # Tiny club badge below the opponent name, distinct from
+            # the avatar and outside the controls. Never erase an amount.
+            if (compact(row.get("text","")) == "£" and row.get("confidence",1)<.25
+                    and len(box)==4 and 498<=box[1]<=511 and 0<box[2]<=23 and 0<box[3]<=23
+                    and any(abs(box[0]-x-52)<=6 for x in anchors)
+                    and any(len(name.get("box") or ())==4 and name.get("confidence",0)>=.9
+                            and abs(name["box"][0]-box[0])<=9 and 474<=name["box"][1]<=487
+                            and compact(name["text"]) for name in rows)):
+                return True
+            return (compact(row.get("text", "")) == "¥" and row.get("confidence", 1) < .4
+                    and len(box) == 4 and any(abs(box[0] - x) <= 12 for x in anchors) and 474 <= box[1] <= 510
+                    and 0 < box[2] <= 48 and 0 < box[3] <= 45)
+        return [r for r in rows if not emblem(r)]
+    return rows
+
+
 def reject_risk(sample, *, words=None, popup=None):
     """Check an entire screen including weak spend words, even outside a dialog."""
-    text = merged(sample.words if words is None else words)
+    rows = sample.words if words is None else words
+    text = merged(lineup_words(rows))
     if popup and popup.category is PopupCategory.SYSTEM_CRITICAL:
         raise Halt("popup:" + popup.kind.value, "stop_handoff_critical")
     if _CRITICAL.search(text):
         raise Halt("account_or_network_interruption", "stop_handoff_critical")
+    if not popup and ("恭喜" in text or "欢迎来到对决模式" in text):
+        from .passive_screen import passive_screen
+        passive = passive_screen(sample.frame, rows)
+        if passive:
+            raise Halt("passive_screen:" + passive)
+    if popup and popup.kind.value in ("reward_animation", "duel_info"):
+        raise Halt("passive_screen:" + popup.reason)
+    if (("点击任意位置跳过" in text and "你获得了这些奖励" in text
+         and ("图纸" in text or "交易价格" in text))
+            or "欢迎来到对决模式" in text):
+        raise Halt("unverified_passive_overlay")
     if popup and popup.category in (PopupCategory.CURRENCY_SAFETY, PopupCategory.INTERRUPTION):
         raise Halt("popup:" + popup.kind.value)
-    if _SPEND.search(text) or is_forbidden_purchase_visual(sample.frame):
+    if store_grid(rows) or _SPEND.search(spend_text(lineup_words(vehicle_risk_rows(rows, sample.frame)))) or is_forbidden_purchase_visual(sample.frame):
         raise Halt("spend_or_refill_prompt")
 
 
 def require_clear(sample, *, words=None, allow_close_x=True):
     """For a nested transaction no other popup may inherit the designated input."""
     rows = sample.words if words is None else words
-    popup = classify_common_popup(rows, frame=sample.frame, inspect_loading_overlay=True,
+    popup = classify_common_popup(lineup_words(rows), frame=sample.frame, inspect_loading_overlay=True,
                                   allow_generic_close_x=allow_close_x)
     reject_risk(sample, words=rows, popup=popup)
     if popup:
@@ -148,7 +254,7 @@ class DailyGuard:
         acquire = self.capture_fn if source is None else source
         return self.keep(acquire(self.context), stage)
 
-    def observe(self, frame, words, stage):
+    def observe(self, frame, words, stage, *, expected_blue=None):
         """Accept only an icon-backed blue balance. Never ignore a visible decrease."""
         self.keep(frame, stage)
         raw = [parse_top_bar_currencies([row]) for row in words
@@ -158,7 +264,10 @@ class DailyGuard:
         if len(amounts) > 1:
             raise Halt("blue_tokens_conflicting")
         value = parse_top_bar_currencies(words, frame=frame)["blue_tokens"] if amounts else None
-        if self.latest is not None and amounts and min(amounts) < self.latest:
+        if expected_blue is not None:
+            if type(expected_blue) is not int or value != expected_blue or amounts != {expected_blue}:
+                raise Halt("ticket_blue_debit_unverified")
+        elif self.latest is not None and amounts and min(amounts) < self.latest:
             self.decrease = [self.latest, min(amounts)]
             if value is not None:
                 self.latest = value
@@ -172,7 +281,7 @@ class DailyGuard:
         self.check()
         return Sample(frame, words, value, next(iter(gold)) if len(gold) == 1 else None)
 
-    def read(self, stage, *, frame=_NEW_FRAME):
+    def read(self, stage, *, frame=_NEW_FRAME, expected_blue=None):
         if frame is _NEW_FRAME:
             frame = self.capture(stage)
         else:
@@ -180,7 +289,104 @@ class DailyGuard:
         self.check()
         words = list(self.ocr_fn(self.context, frame, FULL))
         self.check()
-        return self.observe(frame, words, stage)
+        title = merged(words)
+        if "对手信息" in title and "用户ID" in title and "挑战失败" not in title:
+            words = self.profile_scores(frame, words)
+        if sum(compact(w.get("text","")) == "挑战1" for w in words) == 3:
+            import re
+            words = join_ticket_parts(words)
+            def counter(w):
+                b = w.get("box") or ()
+                return (len(b)==4 and 473 <= b[0]+b[2]/2 <= 578 and 134 <= b[1]+b[3]/2 <= 171)
+            header = [r for r in words if counter(r)]
+            # A tiny fragment of the red leading digit can be OCR'd as 7.
+            # Never use that value. Require two independent enlarged reads.
+            substantial = [r for r in header if not (
+                r.get("confidence",1)<.55 and 489<=r["box"][0]<=505
+                and r["box"][2]<=24 and r["box"][3]<=29
+                and re.fullmatch("[0-9A-Z.·_—-]?",compact(r["text"])))]
+            missing_digit = len(substantial) == 1 and compact(substantial[0]["text"]) == "/5"
+            if missing_digit or (not any("/" in compact(r["text"]) for r in header) and all(
+                    re.fullmatch(r"[0-9'’| ]*", compact(r["text"])) for r in header)):
+                reads = []
+                for factor in ((4,5) if missing_digit else (3,4)):
+                    self.check()
+                    zoom = cv2.resize(frame[132:169,480:589], None, fx=factor, fy=factor,
+                                      interpolation=cv2.INTER_CUBIC)
+                    rows = self.ocr_fn(self.context, zoom, (0,0,zoom.shape[1],zoom.shape[0]))
+                    self.check()
+                    values = [r for r in rows if compact(r["text"])]
+                    if len(values)==1 and values[0].get("confidence",0)>=.90:
+                        reads.append(compact(values[0]["text"]))
+                if len(reads)==2 and reads[0]==reads[1] and re.fullmatch(r"[0-5]/5",reads[0]):
+                    words = [r for r in words if not counter(r)]
+                    words.append(dict(text=reads[0], box=[490,132,80,34], confidence=.90,
+                                      source="two_scale_ticket"))
+        from .gauntlet_progress import recover_counter, located
+        reward = any(compact(w.get("text")) == "每日挑战奖励" and located(w,(480,125,800,225))
+                     for w in words)
+        if reward or sum(compact(w.get("text")) == "挑战1" for w in words) == 3:
+            words = recover_counter(self, frame, words, reward=reward)
+        return self.observe(frame, words, stage, expected_blue=expected_blue)
+
+    def profile_scores(self, frame, words):
+        """Read truncated numerals inside their own plaques, leaving grades untouched."""
+        import re
+        from .gauntlet_controls import center
+        for x in (152, 371, 590, 809, 1028):
+            cells = [r for r in words if (p := center(r)) and abs(p[0]-x)<=83 and abs(p[1]-464)<=15]
+            nums = [r for r in cells if re.fullmatch(r"[0-9,.]+", compact(r["text"]))]
+            if (len(nums)!=1 or len(re.sub(r"\D", "", nums[0]["text"])) not in (2,3,4)
+                    or nums[0].get("confidence", 0) >= .85
+                    or not any(compact(r["text"]) in ("R","S","A","B","C","D") for r in cells)):
+                continue
+            values = []
+            for factor in (3,4):
+                self.check()
+                zoom = cv2.resize(frame[448:480,x-35:x+34], None, fx=factor, fy=factor,
+                                  interpolation=cv2.INTER_CUBIC)
+                rows = self.ocr_fn(self.context, zoom, (0,0,zoom.shape[1],zoom.shape[0]))
+                self.check()
+                if len(rows)!=1 or rows[0].get("confidence",0)<.85:
+                    break
+                value = compact(rows[0]["text"])
+                if re.fullmatch(r"[1-5][,.]?\d{3}", value):
+                    values.append(re.sub(r"\D", "", value))
+            if (len(values)==2 and values[0]==values[1]
+                    and re.sub(r"\D", "", nums[0]["text"]) in values[0]):
+                words = [r for r in words if r is not nums[0]]
+                words.append(dict(text=values[0], box=[x-35,448,69,32], confidence=.85,
+                                  source="two_scale_profile"))
+        return words
+
+    def missing_map_rows(self, sample, layout):
+        """Supplement empty collapsed map headers only, with two matching reads."""
+        diag = layout.get("diagnostics", {})
+        cells = diag.get("cells", [])
+        if layout.get("layout") != "challenge" or len(cells) != 5:
+            return []
+        extra = []
+        for slot, (left, right) in zip(layout["slots"], cells):
+            if (slot.get("reason") != "missing_map" or slot.get("observed")
+                    or not slot.get("opponent_time") or not 100 < right-left < 128):
+                continue
+            x = round(left)
+            reads = []
+            for factor in (3, 4):
+                self.check()
+                crop = cv2.resize(sample.frame[218:256, x:round(right)], None,
+                                  fx=factor, fy=factor, interpolation=cv2.INTER_CUBIC)
+                rows = self.ocr_fn(self.context, crop, (0, 0, crop.shape[1], crop.shape[0]))
+                self.check()
+                if len(rows) != 2 or any(r.get("confidence", 0) < .8 for r in rows):
+                    break
+                reads.append([dict(text=r["text"], confidence=r["confidence"],
+                                   box=[round(n/factor)+offset for n, offset in
+                                        zip(r["box"], (x, 218, 0, 0))])
+                              for r in sorted(rows, key=lambda r: r["box"][1])])
+            if len(reads) == 2 and all(a["text"] == b["text"] for a,b in zip(*reads)):
+                extra.extend(reads[0])
+        return extra
 
     def evidence(self, status, reason):
         record = dict(stage=self.stage, status=status, reason=reason)

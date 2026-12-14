@@ -45,6 +45,15 @@ class DailyGuardTest(unittest.TestCase):
         np.testing.assert_array_equal(cv2.imdecode(data, 1), ui.current)
         json.dumps(result.to_dict())
 
+    def test_direct_refresh_never_taps_confirmation_after_debit(self):
+        after = opponents("刷新 50,000 金币", coins=8975000)
+        for receipt, ok in ((after, True), (opponents(coins=8975000), False)):
+            ui = DailyReplay(inspect_three() + [opponents(), receipt, after, lobby(coins=8975000)])
+            result = ui.run()
+            self.assertEqual(ui.clicks[6:], [PAID])
+            self.assertEqual(result.coin_refreshes_used, int(ok))
+            self.assertEqual(result.status, "stop_no_tickets" if ok else "stop_safety_blocked")
+
     def test_paid_refresh_confirmed_only_after_verified_debit(self):
         ui = DailyReplay(paid_flow())
         result = ui.run()

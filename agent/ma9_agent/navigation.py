@@ -1,0 +1,299 @@
+"""Navigate to a verified MP starting page without treating a prior result as a new race."""
+from __future__ import annotations
+
+import time
+import re
+import json
+import hashlib
+
+import cv2
+import numpy as np
+
+from . import huawei_overlay as hms
+from .common_popups import (CommonPopupKind, PopupActionKind, navigation_wait, classify_common_popup, dismiss_common_popups,
+                            DAILY_AD_CHECK, PASS_UNLOCK_CHECK)
+from .gauntlet_guard import DailyGuard, Halt, Sample, reject_risk
+from .mp_classic_screen import read_mp_lobby_status
+from .mp_event_pool import Event, UPPER_TITLES
+from .mp_event_rewards import settlement_button, rating_offer
+from .screen_risk import CRITICAL
+from .screen_evidence import merged
+from .mp_event_runtime import verify_anchors
+from .mp_event_screen import _back_arrow, locate_entry, read_event_lobby, words_in
+from .mp_result_screen import ResultObservation
+from .mp_workflows import milestone_events
+from .mp_control import stopping
+from .selection_runtime import frame_of, ocr_roi
+from .td_hud_reader import is_race_hud_alive
+from .track_recognizer import mp_navigation_blocked
+
+
+def _home_icon(frame, template):
+    if template is None or frame.shape != (720, 1280, 3):
+        return False
+    region = frame[:60, 1220:]
+    _, score, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(region, template, cv2.TM_CCOEFF_NORMED))
+    h, w = template.shape[:2]
+    return (score >= .94 and abs(x-7) <= 2 and abs(y-7) <= 2
+            and cv2.absdiff(region[y:y+h, x:x+w], template).mean() < 14)
+
+
+def navigation_template(root):
+    path = root / "resource/image/navigation/home.png"
+    if not path.is_file():
+        path = root / "assets/resource/image/navigation/home.png"
+    home = cv2.imdecode(np.frombuffer(path.read_bytes(), np.uint8), 1) if path.is_file() else None
+    return home if home is not None and home.shape == (46, 47, 3) else None
+
+
+def route(frame, words, goal, home):
+
+    if CRITICAL.search(merged(words)):
+        raise Halt("请先处理账号或网络提示")
+    if mp_navigation_blocked(frame, words) or is_race_hud_alive(frame, bgr=True).alive:
+        raise Halt("正在比赛或匹配，请等待结算")
+    ad = hms.observe(frame, words)
+    if ad:
+        return "huawei", ad
+    popup = classify_common_popup(words, frame=frame, allow_settlement=True)
+    wait = navigation_wait(frame, words, popup)
+    if wait:
+        return wait, None
+    if not popup and rating_offer(words):
+        return "animation", None
+    if popup and popup.kind == CommonPopupKind.REWARD_ANIMATION:
+        return "animation", None
+    if popup and popup.kind == CommonPopupKind.SETTLEMENT_CONTINUE and popup.target:
+        key = settlement_button(frame, words, popup.target)
+        obs = ResultObservation.read(words)
+        if key == "standings" and not (obs.standings and obs.values.get("race_time")):
+            return None
+        if key in ("standings", "rewards", "skip_ad", "showcase"):
+            return key, popup.target
+        return None
+    if popup and popup.reason in (DAILY_AD_CHECK, PASS_UNLOCK_CHECK):
+        return "dismiss", popup.kind
+    if goal == "gauntlet":
+        from .gauntlet_daily_fsm import observe_gauntlet_screen, GauntletScreenState
+        page = observe_gauntlet_screen(words, frame=frame)
+        if page.screen not in (GauntletScreenState.UNKNOWN, GauntletScreenState.POPUP_INTERRUPT):
+            return "ready", page.screen.value  # Only the duel FSM owns an existing series.
+    if goal == "garage" and not popup:
+        from .global_garage_screen import classify_page, PAGE_GARAGE_LIST
+        if classify_page(frame)["page"] == PAGE_GARAGE_LIST:
+            return "ready", "garage_list"  # Original owned-filter guard must verify independently.
+    reject_risk(Sample(frame, words, None, None), popup=popup)
+    if popup and (popup.kind == CommonPopupKind.GAMEPLAY_MECHANIC_TIP or
+                  (popup.action == PopupActionKind.CLICK_CLOSE_X
+                   and popup.kind != CommonPopupKind.GENERIC_MODAL_CLOSE_X)):
+        return "dismiss", popup.kind
+    if popup:
+        return None
+
+    if re.search("确定|确认|取消|是否|放弃|退出挑战|CONFIRM|CANCEL|AREYOUSURE", merged(words)):
+        raise Halt("未确认的操作提示")
+    if re.search("重新开始|自动选车|对手信息|资格赛|本轮挑战|放弃挑战", merged(words)):
+        raise Halt("请先处理当前对决进度")
+    hub = milestone_events(words)
+    if goal == "classic" and any(t in UPPER_TITLES for t, _, _ in words_in(words, (40, 330, 435, 500), .9)) and any(
+            t in ("多人", "多人游戏") for t, _, _ in words_in(words, (660, 610, 908, 720), .85)):
+        return "ready", "hub"
+    if goal != "garage" and (hub or any(locate_entry(words, e) for e in (Event.TRIAL, Event.WEEKEND))):
+        if goal == "all" and not hub:
+            return None
+        if isinstance(goal, Event) and not locate_entry(words, goal):
+            return None
+        return "ready", "hub"
+    classic = read_mp_lobby_status(words, frame=frame).on_intro_screen
+    lobby = next((e for e in (Event.TRIAL, Event.WEEKEND) if read_event_lobby(words, frame, e)), None)
+    if (goal == "classic" and classic) or (lobby is not None and lobby == goal):
+        return "ready", "lobby"
+    if _home_icon(frame, home):
+        return "home", (1250, 30)
+    tab = [(x, y) for t, x, y in words_in(words, (668, 608, 908, 720), .85)
+           if t in ("多人", "多人游戏", "MULTIPLAYER")]
+    others = {t for t, _, _ in words_in(words, (0, 610, 1280, 720), .8)}
+    if len(tab) == 1 and len(others & {"每日", "赛事", "通行证", "俱乐部", "单人", "单人模式", "赛季"}) >= 2:
+        if goal == "garage":
+            links = [(x,y) for t,x,y in words_in(words, (0,0,460,135), .93) if t in ("车库", "我的车库", "GARAGE")]
+            if len(links) == 1:
+                return "garage_tab", links[0]
+            raise Halt("未确认车库入口，请在车库列表启动")
+        if any("系列赛" in t for t, _, _ in words_in(words, (0, 330, 1280, 510), .7)):
+            return None  # A partial hub read is not permission to reselect the tab.
+        return "tab", tab[0]
+    if _back_arrow(frame):
+        if classic or lobby:
+            return "back_lobby", (40, 30)
+        if re.search("车辆详情|TOUCHDRIVE", merged(words)):
+            return "back_detail", (40, 30)
+        if re.search("车库|只看我的车|仅拥有", merged(words)):
+            return "back_list", (40, 30)
+        if re.search("每日赛事|赛季通行证", merged(words)):
+            return "back_event", (40, 30)
+    return None
+
+
+def _stable_control(images, box):
+    y, x, width, height = box
+    samples = [image[y:y+height, x:x+width] for image in images]
+    return all((cv2.absdiff(a, b).mean(axis=2) > 40).mean() <= .08
+               for a, b in zip(samples, samples[1:]))
+
+
+def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sleep=time.sleep,
+                       monotonic=time.monotonic, report=None, interrupted=False):
+    """Own only free transitions before a new task. No Start, account or wallet action."""
+    from .mp_runtime import _emit_mp_gui_log
+
+    native = capture is frame_of
+    folder = root / "debug/navigation"
+    guard = DailyGuard(context, capture, ocr, sleep, folder if native else None)
+    home = navigation_template(root)
+    started = monotonic()
+    trace = report if report is not None else {}
+    steps = []
+    trace.update(goal=str(goal), steps=steps, reason="interrupted")
+    previous = last = None
+    sent = set()
+    unchanged = 0
+    ads = []
+    repeated_ad = 0
+    price_rechecks = 0
+    notice_started = None
+    labels = dict(back="返回上一级", home="返回游戏首页", tab="进入多人游戏", garage_tab="进入车库",
+                  standings="继续上一局结算", rewards="继续比赛奖励", skip_ad="跳过广告", showcase="继续免费奖励页")
+
+    def check():
+        guard.check()
+        if monotonic() - started >= 60:
+            raise Halt("导航超时")
+
+    def inspect(frame):
+        words = ocr(context, frame, (0, 0, 1280, 720))
+        check()
+        return route(frame, words, goal, home) or ("unknown", None)
+
+    try:
+        for attempt in range(48):
+            if attempt:
+                guard.wait(.35)
+            check()
+            frame = guard.capture("navigation")
+            signature = hashlib.sha256(cv2.resize(frame, (32,18), interpolation=cv2.INTER_AREA)).hexdigest()[:12]
+            step = dict(attempt=attempt+1, elapsed=round(monotonic()-started, 2), frame=signature,
+                        page_risk="unverified", action_risk="no_input")
+            steps.append(step)
+            key, target = inspect(frame)
+            step.update(page=key, target=target if isinstance(target, tuple) else str(target),
+                        page_risk="guarded_offer" if key in ("dismiss","skip_ad") else
+                        "unverified" if key in ("unknown","animation","recheck_price","bottom_notice") else "checked")
+            if key == "huawei":
+                step.update(page_risk="huawei_overlay")
+                previous = None
+                if any(hms.same_ad(old,frame) for old in ads):
+                    repeated_ad += 1
+                    if repeated_ad >= 5:
+                        raise Halt("hms_close_unconfirmed")
+                    continue
+                if len(ads) >= 5:
+                    raise Halt("hms_limit")
+                repeated_ad = 0
+                hms.dismiss_one(guard, frame, target, lambda f: ocr(context,f,(0,0,1280,720)), check, steps)
+                ads.append(frame.copy())
+                _emit_mp_gui_log(context, f"华为端 · 已核对今日不再展示并点击关闭，第 {len(ads)} 张")
+                continue
+            if interrupted and not ads:
+                raise Halt("hms_overlay_not_reconfirmed")
+            if key == "recheck_price":
+                previous = None
+                price_rechecks += 1
+                step.update(page_risk="unverified_spend", retry=price_rechecks)
+                if price_rechecks > 6:
+                    raise Halt("popup:unverified_price_persisted")
+                continue
+            if key == "bottom_notice":
+                previous = None
+                if notice_started is None:
+                    notice_started = monotonic()
+                if monotonic() - notice_started >= 12:
+                    raise Halt("底部提示持续遮挡导航")
+                continue
+            notice_started = None
+            if key in ("unknown", "animation"):
+                previous = None
+                continue
+            if key == "ready":
+                if interrupted and target == "lobby":
+                    raise Halt("hms_main_not_confirmed")
+                if previous and previous[:2] == (key, target):
+                    trace["reason"] = "ready"
+                    return True
+                previous = key, target, frame
+                continue
+            # Never resend a settlement or claim. Back is valid on distinct known pages only.
+            identity = (key, str(target) if key == "dismiss" else "")
+            if identity == last:
+                unchanged += 1
+                if unchanged >= 7:
+                    raise Halt("导航操作后页面未变化")
+                continue
+            if identity in sent:
+                raise Halt("导航页面循环")
+            if len(sent) >= 8:
+                raise Halt("导航操作次数已达上限")
+            def agrees(old):
+                return (old and old[0] == key and (old[1] == target or (
+                    isinstance(target, tuple) and isinstance(old[1], tuple)
+                    and max(abs(a-b) for a,b in zip(old[1], target)) <= 4)))
+
+            if not agrees(previous):
+                previous = key, target, frame
+                continue
+            fresh = guard.capture("navigation_verify")
+            if not agrees(inspect(fresh)):
+                previous = None
+                continue
+            check()
+            if key == "dismiss":
+                outcome = dismiss_common_popups(context, max_rounds=1, expected_kind=target,
+                                                allow_generic_close_x=False, stop_on_spend=True, allow_settlement=True,
+                                                capture_fn=capture, ocr_fn=ocr, sleep=sleep)
+                if outcome.aborted or outcome.handoff_kind or not outcome.handled_count:
+                    raise Halt("提示页已变化，请检查当前画面")
+            else:
+                x, y = target
+                box = (max(0, y-18), max(0, x-28), 56, 36)
+                if key in ("standings","rewards","skip_ad","showcase"):
+                    verify_anchors(fresh, frame, [box], settlement=key)
+                if not _stable_control((previous[2], frame, fresh), box):
+                    previous = None
+                    continue
+                check()
+                guard.tap(target, "navigation_"+key)
+            step.update(action=key, action_risk="verified_free")
+            _emit_mp_gui_log(context, "模式导航 · " + labels.get("back" if key.startswith("back_") else key, "关闭已核实提示"))
+            sent.add(identity)
+            last, previous, unchanged = identity, None, 0
+            guard.wait(1.3)
+        raise Halt("未找到可安全操作的页面")
+    except Halt as exc:
+        trace["reason"] = exc.reason
+        if not stopping(context):
+            reason = exc.reason
+            if reason.startswith(("popup:", "spend_or_refill_prompt", "event_settlement_risk")):
+                reason = "检测到费用或中断提示，请先检查画面"
+            _emit_mp_gui_log(context, "模式导航已停止 · " + reason)
+            if native:
+                trace["failure"] = guard.evidence(exc.status, exc.reason)
+        return False
+    finally:
+        trace.update(elapsed_s=round(monotonic()-started, 2), huawei_closed=len(ads),
+                     actions=len(sent)+sum(s.get("action") in ("hms_today","hms_close") for s in steps))
+        if native:
+            try:
+                folder.mkdir(parents=True, exist_ok=True)
+                (folder / f"route-{time.time_ns()}.json").write_text(
+                    json.dumps(trace, ensure_ascii=False, default=str), encoding="utf-8")
+            except OSError:
+                pass

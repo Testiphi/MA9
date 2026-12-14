@@ -20,7 +20,7 @@ from .popup_vision import (
     is_season_carousel_visual, is_syndicate_hazard_full_visual, is_yellow_promo_visual, pick_dynamic_reward_card,
 )
 from .screen_evidence import confidence, merged as raw_text
-from .screen_risk import CRITICAL, untrusted_risk
+from .screen_risk import CRITICAL, untrusted_risk, store_grid, vehicle_art, vehicle_risk_rows
 from .td_hud_reader import is_race_hud_alive
 from .track_recognizer import mp_navigation_blocked
 
@@ -219,6 +219,7 @@ class PopupObservation:
                     visual_hit=self.purchase_visual,
                     frame=self.frame if (has_modal_or_price_cue and (self.purchase_visual or self.dimmed)) else None,
                     bgr=self.bgr,
+                    verified_art=not self.purchase_visual and vehicle_art(self.raw, self.frame, bgr=self.bgr),
                 )
                 if not verdict.allowed:
                     if verdict.action == "click_cancel" and verdict.safe_dismiss_target is not None:
@@ -540,6 +541,7 @@ class PopupObservation:
     def mechanic_tip(self):
         if (
             "NEVER SHOW AGAIN" in self.text
+            or "不再提醒" in self.text
             or "不再提示" in self.text
             or "不再显示" in self.text
             or ("NEVER" in self.text and "AGAIN" in self.text)
@@ -550,7 +552,7 @@ class PopupObservation:
             else:
                 checkbox_xy = POPUP_COORDS_720P["mechanic_checkbox"]
             confirm_xy = (
-                _find_word_center(self.reliable, ("GOT IT", "PLAY", "OK", "CONFIRM", "CONTINUE", "知道了", "确定", "开始", "继续"))
+                _find_word_center(self.reliable, ("GOT IT", "PLAY", "OK", "CONFIRM", "CONTINUE", "知道了", "确定", "确认", "开始", "继续"))
                 or POPUP_COORDS_720P["mechanic_confirm"]
             )
             return PopupDetection(
@@ -731,7 +733,21 @@ class PopupObservation:
         account = self.account()
         if account or self.hud or (not inspect_loading_overlay and self.blocked):
             return account
-        if untrusted_risk(self.raw, self.reliable):
+        if store_grid(self.raw) and not CRITICAL.search(self.all_text):
+            return PopupDetection(
+                kind=CommonPopupKind.FORBIDDEN_PURCHASE, category=PopupCategory.CURRENCY_SAFETY,
+                action=PopupActionKind.ABORT_SAFE, reason="store_product_grid", observed_text=self.observed,
+            )
+        from .passive_screen import passive_screen
+        passive = passive_screen(self.frame, self.raw, bgr=self.bgr)
+        if passive:
+            info = passive == "duel_info"
+            return PopupDetection(
+                kind=CommonPopupKind.DUEL_INFO if info else CommonPopupKind.REWARD_ANIMATION,
+                category=PopupCategory.PROMO_GUIDE if info else PopupCategory.REWARD_SETTLEMENT,
+                action=PopupActionKind.HANDOFF_CALLER, reason=passive, observed_text=self.observed,
+            )
+        if untrusted_risk(vehicle_risk_rows(self.raw, self.frame, bgr=self.bgr), self.reliable):
             if CRITICAL.search(self.all_text):
                 return PopupDetection(
                     kind=CommonPopupKind.CONNECTION_ERROR, category=PopupCategory.SYSTEM_CRITICAL,

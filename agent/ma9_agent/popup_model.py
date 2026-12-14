@@ -27,6 +27,9 @@ class CommonPopupKind(str, Enum):
     STAR_UP_OR_UNLOCK_CAR = "star_up_or_unlock_car"
     GAUNTLET_WELCOME_GUIDE = "gauntlet_welcome_guide"
 
+    REWARD_ANIMATION = "reward_animation"
+    DUEL_INFO = "duel_info"
+
     # 4. Promotions, events, club, pass, tips, carousels
     CHECK_IT_LATER_UNLOCK = "check_it_later_unlock"
     EVENT_ENDED_CONVERT = "event_ended_convert"
@@ -78,6 +81,12 @@ class PopupSpec:
 
 
 POPUP_CATALOG: dict[CommonPopupKind, PopupSpec] = {
+    CommonPopupKind.REWARD_ANIMATION: PopupSpec(
+        CommonPopupKind.REWARD_ANIMATION, 310, PopupCategory.REWARD_SETTLEMENT,
+        PopupActionKind.HANDOFF_CALLER, "奖励播放中", False),
+    CommonPopupKind.DUEL_INFO: PopupSpec(
+        CommonPopupKind.DUEL_INFO, 311, PopupCategory.PROMO_GUIDE,
+        PopupActionKind.HANDOFF_CALLER, "对决说明", False),
     CommonPopupKind.CONCURRENT_LOGIN: PopupSpec(
         kind=CommonPopupKind.CONCURRENT_LOGIN,
         priority=10,

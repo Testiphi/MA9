@@ -438,3 +438,60 @@ def _pass_unlock_target(frame, text, close, *, bgr):
         if np.mean((red > 180) & (green > 120) & (blue < 105)) < 0.70:
             return None
     return close
+
+
+def mechanic_controls_visible(frame):
+    """Cheap candidate only. Identify the controls, independent of guide artwork."""
+    if frame.shape != (720, 1280, 3):
+        return False
+    b, g, r = cv2.split(frame[575:694:4, 500:1250:4])
+    if ((g > 180) & (r > 120) & (b < 120)).sum() < 210:
+        return False
+    label = frame[585:700:3, 60:420:3]
+    return (label.min(2) > 145).sum() >= 15
+
+
+def mechanic_controls(frame, words):
+    """Resolve an outlined checkbox next to a label and a separate lit button."""
+    from .screen_evidence import Evidence, only
+    from .screen_risk import risk_words
+
+    if not mechanic_controls_visible(frame) or risk_words(words):
+        return None
+    rows = Evidence.read(words)
+    label = rows.unique((80, 580, 425, 702), {"不再提示", "不再提醒", "不再显示", "NEVERSHOWAGAIN"}, .88)
+    button = only(w for w in rows.region((500, 570, 1260, 705), .9)
+                  if w.text.upper() in {"开始", "继续", "下一步", "确定", "确认", "知道了", "OK", "PLAY",
+                                        "CONTINUE", "CONFIRM", "GOTIT"})
+    if not label or not button:
+        return None
+    x, y = button.point
+    if any(w != button for w in rows.region((x-110, y-42, x+110, y+42), .0)):
+        return None
+    b, g, r = cv2.split(frame[y-20:y+20, x-65:x+65])
+    if ((g > 180) & (r > 120) & (b < 120)).mean() < .45:
+        return None
+    left = int(label.x - label.width / 2)
+    x0, y0 = max(0, left-98), int(label.y)-40
+    patch = frame[y0:y0+80, x0:left+4]
+    edges = cv2.threshold(cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY), 98, 255, cv2.THRESH_BINARY)[1]
+    boxes = set()
+    for contour in cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)[0]:
+        a, b, w, h = cv2.boundingRect(contour)
+        if (30 <= w <= 56 and abs(w-h) <= 4 and abs(b+h/2-40) <= 8
+                and .82*w*h < cv2.contourArea(contour) and 0 <= left-x0-a-w <= 32):
+            boxes.add((x0+a+w//2, y0+b+h//2))
+    if not boxes:
+        return None
+    cx, cy = min(boxes)
+    if any(abs(i-cx)>3 or abs(j-cy)>3 for i, j in boxes):
+        return None
+    inner = frame[cy-12:cy+12, cx-12:cx+12]
+    bright = (inner.max(2) > 125).mean()
+    if bright <= .01 and inner.max() < 95:
+        checked = False
+    elif bright >= .065:
+        checked = True
+    else:
+        return None
+    return (cx, cy), checked, button.point, button.text

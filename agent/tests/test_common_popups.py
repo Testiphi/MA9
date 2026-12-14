@@ -302,17 +302,16 @@ class DismissCommonPopupsRuntimeTest(unittest.TestCase):
 
     def test_multi_popup_chain_and_checkbox_confirm(self) -> None:
         ctx, ctrl = self._make_context()
-        frames = [
-            _frame_yellow_promo(),
-            _blank_bgr(),
-            _blank_bgr(),
-        ]
-        words_seq = [
-            [],
-            [_word("不再提示", (200, 640, 120, 40)), _word("知道了", (1100, 640, 100, 40))],
-            [_word("不再提示", (200, 640, 120, 40)), _word("知道了", (1100, 640, 100, 40))],
-            [],
-        ]
+        guide = _blank_bgr()
+        guide[620:700, 1060:1240] = (10, 245, 180)
+        guide[638:682, 148:192] = 170
+        guide[640:680, 150:190] = 0
+        guide[650:670, 205:300] = 255
+        checked = guide.copy()
+        checked[655:665, 163:177] = 255
+        frames = [_frame_yellow_promo(), guide, guide, guide, checked, _blank_bgr()]
+        words_seq = [[]] + [[_word("不再提示", (200, 640, 120, 40)),
+                             _word("知道了", (1100, 640, 100, 40))]] * 4 + [[]]
         idx = {"n": 0}
 
         def capture(_ctx):
@@ -342,7 +341,8 @@ class DismissCommonPopupsRuntimeTest(unittest.TestCase):
             out = dismiss_common_popups(ctx, capture_fn=lambda _: next(frames),
                     ocr_fn=lambda *_: next(reads), sleep=lambda _: None)
             self.assertTrue(out.aborted)
-            self.assertEqual(len(ctrl.clicks), int(not carousel))
+            # The changed offer now vetoes even the checkbox on the second read.
+            self.assertEqual(len(ctrl.clicks), 0)
             self.assertEqual(len(ctrl.swipes), int(carousel))
 
     def test_carousel_swipes_until_confirm_lit(self) -> None:

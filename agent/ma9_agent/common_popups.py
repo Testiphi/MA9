@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import time
+import re
 from typing import Any, Callable
 
 import cv2
@@ -24,6 +25,25 @@ from .popup_vision import (
 from .popup_recognition import classify_common_popup
 from .selection_runtime import frame_of, ocr_roi
 from .track_recognizer import mp_navigation_blocked
+
+
+def navigation_wait(frame, words, popup):
+    """Wait-only evidence. Never mark a suspicious frame clean or supply a target."""
+    from .screen_evidence import center, compact, confidence
+    from .screen_risk import hub_price_recheck, risk_words
+    if popup:
+        if (popup.kind == CommonPopupKind.FORBIDDEN_PURCHASE and popup.reason == "unverified_spend"
+                and hub_price_recheck(words, frame)):
+            return "recheck_price"
+        return None
+    if any(confidence(r) >= .8 and (p := center(r.get("box")))
+           and 410 <= p[0] <= 880 and 584 <= p[1] <= 695
+           and re.fullmatch(r"(?:你离开时)?所有(?:车辆|车)的?(?:汽油|油量)(?:已|已经)(?:加满|回满|恢复满)!?",
+                            compact(r.get("text"))) for r in words):
+        from .currency_guard import is_forbidden_purchase_visual
+        if not risk_words(words) and not is_forbidden_purchase_visual(frame):
+            return "bottom_notice"
+    return None
 
 
 def close_verified_refill(context, frame, words, *, capture_fn, ocr_fn, sleep):
@@ -181,10 +201,47 @@ class PopupDismissOutcome:
         }
 
 
+def _confirm_mechanic(context, *, capture_fn, ocr_fn, sleep):
+    """One checkbox transition at most. Never reuse the old confirmation target."""
+    from .popup_vision import mechanic_controls
+
+    def read():
+        if stopping(context):
+            return None
+        frame = capture_fn(context)
+        if stopping(context):
+            return None
+        words = ocr_fn(context, frame, (0, 0, 1280, 720))
+        fresh = classify_common_popup(words, frame=frame, inspect_loading_overlay=True)
+        if stopping(context) or not fresh or fresh.kind != CommonPopupKind.GAMEPLAY_MECHANIC_TIP:
+            return None
+        return mechanic_controls(frame, words)
+
+    controls = read()
+    if not controls or read() != controls:
+        return "tip_changed_or_guarded"
+    box, checked, target, label = controls
+    if not checked:
+        if not click(context, *box):
+            return "selection_click_failed"
+        sleep(.35)
+        fresh = read()
+        if not fresh or not fresh[1] or fresh[3] != label:
+            return "tip_checkbox_unverified"
+        if any(abs(a-b) > 5 for a, b in zip(box + target, fresh[0] + fresh[2])):
+            return "tip_changed_or_guarded"
+        target = fresh[2]
+    if stopping(context):
+        return "tasker_stopping"
+    return None if click(context, *target) else "confirm_click_failed"
+
+
 def confirm_popup(context: Any, det: PopupDetection, *, capture_fn, ocr_fn, sleep,
                   dynamic_reward_picker=None) -> str | None:
     """Return a failure reason. Never confirm a stale or unlit reward."""
     sleep = cancellable_sleep(context, sleep)
+    if det.kind == CommonPopupKind.GAMEPLAY_MECHANIC_TIP:
+        return _confirm_mechanic(context, capture_fn=capture_fn, ocr_fn=ocr_fn, sleep=sleep)
     if det.checkbox_target is not None:
         if not click(context, *det.checkbox_target):
             return "selection_click_failed"
@@ -252,7 +309,9 @@ def dismiss_common_popups(
     handled = 0
     detections: list[dict[str, Any]] = []
 
-    for _round in range(max(1, int(max_rounds))):
+    retries = 0
+    remaining = max(1, int(max_rounds))
+    while remaining:
         if getattr(getattr(context, "tasker", None), "stopping", False):
             return PopupDismissOutcome(
                 handled_count=handled,
@@ -275,6 +334,16 @@ def dismiss_common_popups(
         )
         if stopping(context):
             return PopupDismissOutcome(handled, False, None, "tasker_stopping", detections)
+        if expected_kind is None and stop_on_spend and allow_settlement:
+            wait = navigation_wait(frame, words, det)
+            if wait:
+                retries += 1
+                detections.append(dict(kind=wait, action="no_input", retry=retries))
+                if retries > 6:
+                    return PopupDismissOutcome(handled, True, wait, wait + "_timeout", detections)
+                sleep(.35)
+                continue
+        remaining -= 1
         if det is None:
             return PopupDismissOutcome(
                 handled_count=handled,
