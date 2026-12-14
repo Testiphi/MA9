@@ -86,4 +86,3 @@ def summarize(points):
         if mark in marks and mark-10 in marks:
             splits.append([mark-10, mark, marks[mark]-marks[mark-10]])
     return dict(speed_curve=curve, splits=splits)
-

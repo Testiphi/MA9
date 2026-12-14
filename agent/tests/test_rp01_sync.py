@@ -265,4 +265,3 @@ class SyncTests(unittest.TestCase):
         write(self.cars,self.car_doc)
         with self.assertRaisesRegex(ValueError,"unknown alias target"):
             sync.prepare(self.root,self.up,True)
-
