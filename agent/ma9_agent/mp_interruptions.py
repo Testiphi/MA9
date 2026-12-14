@@ -14,10 +14,10 @@ from .popup_vision import (
     find_modal_pink_close_x,
     is_in_race_pause_menu_visual, is_modal_top_bar_dimmed,
 )
-from .mp_event_screen import slipstream_art
+from .popup_vision import mechanic_controls_visible
 from .mp_loading import passive_match_wait
 from .screen_evidence import center, compact, confidence, merged, only
-from .screen_risk import SPEND
+from .screen_risk import CRITICAL, SPEND
 from .td_hud_reader import is_race_hud_alive
 
 
@@ -109,7 +109,7 @@ class MatchProbe:
             return Probe.NONE
         if _match_error_x(frame):
             return Probe.ERROR_LAYOUT
-        if tutorial and slipstream_art(frame):
+        if tutorial and mechanic_controls_visible(frame):
             return Probe.TUTORIAL
         panel = frame[200:450:4, 250:1030:4]
         old = self.previous
@@ -150,6 +150,12 @@ def recognize_interruption(frame, words, *, stage, probe=None, read_score=None, 
     """Resolve the scene and the overlay together. Nothing here authorizes an input."""
     if stage not in ("matching", "race"):
         raise ValueError(stage)
+    if stage == "race":
+        text = merged(words)
+        if not (CRITICAL.search(text) or is_in_race_pause_menu_visual(frame) or re.search(
+                r"网络|连接|断开|断线|登录|顶号|服务器|暂停|继续比赛|恢复游戏|退出比赛|重试|"
+                r"NETWORK|CONNECTION|DISCONNECT|LOGIN|SERVER|PAUSE|RESUME|RETRY|QUIT", text)):
+            return Interruption(Response.OBSERVE, None)
     error_layout = probe is Probe.ERROR_LAYOUT
     det = _interruption(frame, words)
     kind = det.kind if det else None

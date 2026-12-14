@@ -146,6 +146,13 @@ class MPRuntimeTest(IsolatedMPTest):
         self.assertEqual(infer_league_from_rating(2450), League.LEGEND)
         self.assertIsNone(infer_league_from_rating(100))
 
+    def test_upper_rotating_title_needs_world_series(self):
+        for title in ("幽灵滑流", "幽灵系列赛", "无敌系列赛", "经典"):
+            for subtitle in ("世界系列赛", "周末系列赛", "大师系列赛"):
+                rows = [dict(text=t, confidence=.99, box=[70, y, 160, 30])
+                        for t, y in ((title, 120), (subtitle, 165), ("排行榜", 630), ("里程碑", 635))]
+                self.assertEqual(read_mp_lobby_status(rows).on_intro_screen, subtitle == "世界系列赛")
+
     def test_read_mp_lobby_status_emerald(self) -> None:
         ocr = [
             {"text": "经典系列赛", "confidence": 0.99, "box": [70, 120, 200, 40]},

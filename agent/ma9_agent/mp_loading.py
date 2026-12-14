@@ -18,15 +18,49 @@ _OVERLAY = re.compile(
 )
 
 
-def _overlay(words):
+def _opponent_artwork(frame, token):
+    """A single ambiguous glyph must occupy the icon strip of a complete grid.
+
+    Check repeated score borders on both sides of the suspected modal and
+    the adjacent shields. A single emblem or a price-like string cannot
+    identify a loading page.
+    """
+    if (len(token.text) != 1 or token.score >= .5 or not 8 <= token.width <= 20
+            or not 8 <= token.height <= 21):
+        return False
+    # Derive slot locations from the score panels, not individual badge designs.
+    columns = (55, 359, 663, 967)
+    if not any(token.inside((x+60, 565, x+82, 585)) for x in columns[:3]):
+        return False
+    for row, count in ((500, 4), (618, 3)):
+        for x in columns[:count]:
+            for y in (row-13, row+12):
+                border = frame[y, x:x+82]
+                if (border.min(1) > 145).mean() < .92:
+                    return False
+            if (frame[row-10:row+10, x+18:x+76].max(2) < 110).mean() < .35:
+                return False
+    for x in columns[:3]:
+        tile = frame[568:576, x+40:x+50].astype("int16")
+        if ((tile[:, :, :2].min(2) - tile[:, :, 2]) > 55).mean() < .7:
+            return False
+    return True
+
+
+def _overlay(words, *, grid_frame=None, diagnostics=None):
     words = Evidence.read(words)
     if any(pattern.search(words.all_text) for pattern in (SPEND, CRITICAL, _OVERLAY)):
         return True
     x, y, w, h = PURCHASE_MODAL_ROIS_720P["right_btn"]
     # Additional check for faint price digits on the button's text baseline.
     # The original currency verdict still covers the entire button.
-    return any(re.fullmatch(r"\d+([.,]\d+)*", t)
-               for t, _, _ in words_in(words, (x, y+h/4, x+w, y+3*h/4), 0))
+    digits = [w for w in words.region((x, y+h/4, x+w, y+3*h/4), 0)
+              if re.fullmatch(r"\d+([.,]\d+)*", w.text)]
+    if len(digits) == 1 and grid_frame is not None and _opponent_artwork(grid_frame, digits[0]):
+        if diagnostics is not None:
+            diagnostics["grid_artwork"] = digits[0].point
+        return False
+    return bool(digits)
 
 
 def _grid_columns(words):
@@ -72,7 +106,8 @@ def loading_grid_colour_only(frame, words, det, *, event_car_score=None, diagnos
             "visual_hit", "matched_keywords", "has_currency_symbol", "left_is_cancel", "right_looks_like_price"))):
         return False
     info["veto"] = "overlay"
-    if _overlay(words):
+    if _overlay(words, grid_frame=frame if det.reason == "forbidden_purchase_close_x" else None,
+                diagnostics=info):
         return False
     lap = locate_mp_banner(frame)
     info.update(lap=lap, veto="banner")
@@ -84,7 +119,8 @@ def loading_grid_colour_only(frame, words, det, *, event_car_score=None, diagnos
         if read_score is not None:
             event_car_score = read_score(frame)
         info["score_verified"] = bool(event_car_score)
-        if not loading_paint(frame, words, det.target, event_car_score, (x, y, x+w, y+h), evidence=info):
+        if not loading_paint(frame, words, det.target, event_car_score, (x, y, x+w, y+h),
+                             evidence=info, crop_verified=read_score is not None):
             return False
     elif det.target is not None or det.reason != "forbidden_purchase_no_safe_dismiss":
         return False

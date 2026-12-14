@@ -29,7 +29,7 @@ progress{accent-color:#117fc3;width:100%;margin-top:12px;height:10px}
 <progress hidden aria-label="系列赛分数"></progress><main></main><p role="status"></p>
 <script>
 const stages={idle:'暂无记录',begin:'准备中',start_attempt:'确认发车',start_sent:'正在匹配',
- slipstream_tip:'滑流说明',race_entered:'比赛中',finished_race:'等待结算',popup:'检查弹窗',
+ mechanic_tip:'玩法说明',race_entered:'比赛中',finished_race:'等待结算',popup:'检查弹窗',
  return_candidate:'核对返回页面',balance:'核对余额',stopped:'已停止',
  stopped_target_reached:'已达目标',completed:'本批已完成',stopped_popup_guard:'弹窗保护停机'};
 async function update(){
@@ -72,7 +72,7 @@ def project(stats):
 
 def latest_snapshot(debug):
     """Choose one known journal. Never merge counters, or fall back to an older race on error."""
-    sources = {debug / "mp_status.json": "经典多人"}
+    sources = {debug / "mp_status.json": "多人上"}
     sources.update({debug / ("mp_" + e.name.lower()) / "mp_status.json": e.value for e in Event})
     try:
         available = [(p.stat().st_mtime_ns, p) for p in sources if p.is_file()]

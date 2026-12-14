@@ -12,7 +12,7 @@ import numpy as np
 from test_mp_runtime import (IsolatedMPTest, ROOT, _FakeContext, _FakeController, _make_detail_frame,
                              _make_list_frame)
 from test_td_race_adapter import FakeController
-from ma9_agent import mp_runtime as mp, mp_stats as ms
+from ma9_agent import mp_runtime as mp, mp_stats as ms, mp_car_selection as car_selection
 from ma9_agent.common_popups import classify_common_popup, dismiss_common_popups, PopupActionKind
 from ma9_agent.models import League
 from ma9_agent.mp_control import cancellable_sleep
@@ -153,6 +153,18 @@ class Reliability(IsolatedMPTest):
         self.assertIn(reason, path.name)
         np.testing.assert_array_equal(cv2.imdecode(np.frombuffer(path.read_bytes(), np.uint8), 1), expected)
 
+    def test_purchase_after_start_drives_once_then_stops_before_settlement(self):
+        for use_strategy in (True, False):
+            out = self.simulate(["ok"], target=2, loading="购买 点券 网络连接失败",
+                                use_track_strategy=use_strategy)
+            self.assertEqual(out["status"], "stopped_popup_guard")
+            self.assertEqual(out["stats"]["start_operations"], 1)
+            row, = out["rounds"]
+            self.assertTrue(row["purchase_guard"]["deferred"])
+            self.assertTrue(row["entered"] and row["race_finished"] and row["result_confirmed"])
+            self.assertFalse(row["returned"] or row["settled"])
+            self.assertNotIn(("click",640,500), self.ctrl.actions)
+
     def test_guard_png_is_original_and_disk_failure_keeps_stop(self):
         out = self.simulate(["ok"], loading="购买 点券 网络连接失败")
         self.assert_guard_png(out, "purchase_guard", BLANK)
@@ -248,7 +260,7 @@ class Reliability(IsolatedMPTest):
                 self.assertEqual(out["stats"]["start_operations"], 1)
 
     def simulate(self, results, *, target=1, fail_click=False, stop_at=None, network=False, real_runner=False,
-                 late_loss=None,
+                 late_loss=None, list_blue=None,
                  reward_exit=None,
                  refill=None,
                  loading=None,
@@ -393,7 +405,8 @@ class Reliability(IsolatedMPTest):
                     {"text": str(intro_base + 10 * state["idx"]), "box": [90, 300, 60, 30]},
                     {"text": "31,465+", "box": [700, 16, 85, 27]}]
             if frame is LIST:
-                return [{"text": "3,229", "box": [430, 235, 80, 25]}]
+                tokens = [{"text": list_blue, "box": [700, 16, 85, 27]}] if list_blue else []
+                return tokens + [{"text": "3,229", "box": [430, 235, 80, 25]}]
             if frame is detail:
                 tokens = [{"text": "31,465+", "box": [700, 16, 85, 27]}] if match_error is True else []
                 return tokens + [{"text": "4/4", "box": [510, 650, 60, 28]},
@@ -412,6 +425,9 @@ class Reliability(IsolatedMPTest):
                 state["screen"] = state["loss"] = BLANK.copy()
                 state["loss"][610:680,910:1180] = (20,245,190)
                 state["loss"][573:592,335:351,2] = mp._LOSS_MASKS[-1] * 185
+            if outcome == "huawei":
+                return dict(status="interrupt", race_started=True, accepted_progress=7,
+                            stop_reason="huawei_overlay", fired_actions=0, control_events=[])
             if outcome == "carousel":
                 from test_common_popups import _frame_season_carousel
                 state["screen"] = state["carousel"] = _frame_season_carousel(confirm_lit=True)
@@ -438,6 +454,8 @@ class Reliability(IsolatedMPTest):
                 state["since_reward"] += seconds
                 if reward_exit == "stop":
                     ctx.tasker.stopping = True
+            if stop_at is True and seconds >= 300:
+                ctx.tasker.stopping = True
             if stop_at is not None and state["screen"] is stop_at:
                 ctx.tasker.stopping = True
         real = mp._tap
@@ -452,7 +470,7 @@ class Reliability(IsolatedMPTest):
         def home(*args, **kwargs):
             state["screen"] = INTRO
             return INTRO
-        with patch.object(mp, "_tap", tap), patch.object(mp, "recognize_mp_track_before_race", side_effect=track), \
+        with patch.object(mp, "_tap", tap), patch.object(car_selection, "_tap", tap), patch.object(mp, "recognize_mp_track_before_race", side_effect=track), \
                 patch.object(mp, "_return_via_home", side_effect=home if match_error else mp._return_via_home):
             out = mp.run_mp_repeatable_loop(ctx, ROOT, self.cat, **self.outputs, max_rounds=target,
                         allow_start_race=True, emit_gui_log=False, capture_fn=lambda _: state["screen"],
@@ -464,6 +482,25 @@ class Reliability(IsolatedMPTest):
             self.assertNotEqual(out["status"], "runtime_error", out)
         self.assertEqual(out["status"] == "completed", out["completed_rounds"] == target)
         return out
+
+    def test_huawei_interruption_consumes_a_start_not_a_result(self):
+        def restore(*args, **kwargs):
+            self.assertTrue(kwargs["interrupted"])
+            kwargs["report"].update(huawei_closed=2)
+            return True
+        for target in (1,2):
+            with patch.object(mp,"recover_navigation",side_effect=restore) as navigation:
+                out = self.simulate(["huawei","ok"],target=target)
+            navigation.assert_called_once()
+            self.assertEqual(out["stats"]["start_operations"],target)
+            self.assertEqual(out["completed_rounds"],target-1)
+            self.assertFalse(out["rounds"][0]["result_confirmed"])
+            self.assertFalse(out["rounds"][0]["race_finished"])
+            self.assertEqual(out["rounds"][0]["status"],"huawei_overlay")
+        with patch.object(mp,"recover_navigation",return_value=False):
+            out = self.simulate(["huawei"],target=2)
+            self.assertEqual(out["stats"]["start_operations"],1)
+            self.assertEqual(out["status"],"huawei_recovery_failed")
 
     def test_promotion_conversion_is_read_only_until_confirmed_return(self):
         for suffix, expected in (("", "completed"), ("_stuck", "stopped_popup_guard"),
@@ -619,6 +656,45 @@ class Reliability(IsolatedMPTest):
             self.assertEqual(out["status"], "stopped")
             self.assertEqual(out["completed_rounds"], 0)
 
+    def test_idle_rechecks_only_continuous_and_never_starts_empty(self):
+        from ma9_agent.mp_workflows import complete_batch as mp_complete
+        listing = LIST.copy()
+        listing[10:50, 638:684] = INTRO[10:50, 638:684]
+        with patch(__name__ + ".LIST", listing):
+            self.check_idle(mp_complete)
+
+    def check_idle(self, mp_complete):
+        empty = {"status": "no_playable_car_found"}
+        with patch.object(mp, "select_mp_car_smart", return_value=empty):
+            for options in ({}, {"idle_recovery": True}, {"workflow_offset": 0}):
+                out = self.simulate([], **options)
+                self.assertEqual(len(out["rounds"]), 1)
+            stopped = self.simulate([], idle_recovery=True, workflow_offset=0, stop_at=True)
+            self.assertEqual(stopped["status"], "stopped")
+            self.assertEqual(stopped["stats"]["start_operations"], 0)
+            for token in (None, "31,464+"):
+                out = self.simulate([], idle_recovery=True, workflow_offset=0, list_blue=token)
+                self.assertEqual(len(out["rounds"]), 1)
+            out = self.simulate([], idle_recovery=True, workflow_offset=0, list_blue="31,465+")
+            self.assertEqual(len(out["rounds"]), 4, str(out["rounds"][0])[:800])
+            self.assertEqual(out["stats"]["start_operations"], 0)
+        real = mp.select_mp_car_smart
+        with patch.object(mp, "select_mp_car_smart") as select:
+            select.side_effect = lambda *a, **kw: empty if select.call_count == 1 else real(*a, **kw)
+            out = self.simulate(["ok"], idle_recovery=True, workflow_offset=0, list_blue="31,465+")
+            self.assertEqual(out["completed_rounds"], 1)
+            self.assertTrue(mp_complete(out, 1, idle_recovery=True))
+            self.assertFalse(mp_complete(out, 1))
+            out["rounds"][0]["start_attempted"] = True
+            self.assertFalse(mp_complete(out, 1, idle_recovery=True))
+
+    def test_legacy_league_scope_blocks_bronze_before_selection(self):
+        with patch.object(mp, "select_mp_car_smart") as select:
+            out = self.simulate([], allowed_player_leagues=(League.SILVER, League.GOLD, League.PLATINUM))
+            self.assertEqual(out["status"], "league_not_supported")
+            self.assertEqual(out["stats"]["start_operations"], 0)
+            select.assert_not_called()
+
     def test_recovery_budget_and_guard(self):
         real = mp.select_mp_car_smart
         calls = 0
@@ -657,7 +733,8 @@ class Reliability(IsolatedMPTest):
     def test_currency_missing_noise_jump_and_reward_then_decrease(self):
         stats = ms.MPSessionStats()
         self.assertIsNone(stats.blue_tokens_spent)
-        self.assertIn("未知", stats.format_summary_line())
+        self.assertIn("蓝币余额采样不全", stats.format_summary_line())
+        self.assertNotIn("减少", stats.format_summary_line())
         for readings in ([165], [165, 31465, 164], [None, None]):
             stats.observe_currencies(readings=readings)
             self.assertIsNone(stats.blue_tokens_latest)
@@ -674,6 +751,7 @@ class Reliability(IsolatedMPTest):
         stats.observe_currencies(readings=[165, 165])
         self.assertIsNone(stats.blue_tokens_spent)
         self.assertEqual(stats.to_dict()["observed_decreases"], 13)
+        self.assertIn("蓝币读数累计减少 13（采样不全）", stats.format_summary_line())
 
     def test_historical_reward_and_spend_overlay(self):
         reward = words(*HISTORICAL)
@@ -742,8 +820,12 @@ class Reliability(IsolatedMPTest):
             rec = self.reader.recognize_from_lines([city, title, "1圈"])
             self.assertEqual((rec.city, rec.track), (city, canonical))
             self.assertEqual(mp.strategy_decision(self.cat, rec, True, ("verified_live",))[1], "status_excluded")
-        for city, title in [("明珠港口", "沿海巡游"), ("花都疾驰", "都市艺术"),
-                            ("大桥海湾", "长路漫漫"), ("沙漠高速", "长路漫步")]:
+        for city, title, canonical in [("明珠港口", "沿海巡游", "浦东崛起"),
+                                       ("花都疾驰", "都市艺术", "SACRED HEART")]:
+            rec = self.reader.recognize_from_lines([city, title])
+            doc, reason = mp.strategy_decision(self.cat, rec, True, ("scouted", "verified_live"))
+            self.assertEqual((reason, doc["track"]), ("matched", canonical))
+        for city, title in [("大桥海湾", "长路漫漫"), ("沙漠高速", "长路漫步")]:
             rec = self.reader.recognize_from_lines([city, title])
             self.assertIsNone(mp.strategy_decision(self.cat, rec, True, ("scouted", "verified_live"))[0])
         self.assertFalse(TrackRecognizer(extra_tracks=[("冰火岛", "重名赛道"), ("明珠港口", "重名赛道")])
@@ -1030,6 +1112,41 @@ class Reliability(IsolatedMPTest):
         self.assertIsNone(fragment("ALHALLA CONCEPT", brand="MARTIN"))
         self.assertIsNone(fragment("ALHALLA CONCEPT", source=catalog + [("LEGO " + title, 4515, 6)]))
 
+    def test_score_retry_discards_bad_frame_and_requires_two_new_readings(self):
+        detail = mp._verify_detail
+        for persistent in (False, True):
+            reads = []
+            def probe(*args):
+                issue, evidence = detail(*args)
+                reads.append(evidence)
+                if len(reads) == 2 or (persistent and len(reads) > 2):
+                    evidence.update(rating=709)
+                    return "rating_changed", evidence
+                return issue, evidence
+            with patch.object(mp, "_verify_detail", side_effect=probe), \
+                 patch("ma9_agent.mp_detail_match.clipped_rating_retry", return_value=True):
+                result = self.simulate(["ok"])
+            self.assertEqual(result["status"], "rating_changed" if persistent else "completed")
+            self.assertEqual(result["stats"]["start_operations"], 0 if persistent else 1)
+            self.assertEqual(len(reads),4)
+
+    def test_fragment_requires_consecutive_clean_proofs(self):
+        detail = mp._verify_detail
+        for label, expected, count in [("始","completed",4), ("开","completed",4),
+                                       ("开始40","unsafe_detail",2), ("购买","unsafe_detail",2)]:
+            seen = []
+            def probe(*args):
+                issue, evidence = detail(*args)
+                seen.append(evidence)
+                if len(seen) == 2:
+                    evidence.update(playable=False, play_button_text=label)
+                    return "unsafe_detail", evidence
+                return issue, evidence
+            with patch.object(mp, "_verify_detail", side_effect=probe):
+                result = self.simulate(["ok"])
+            self.assertEqual(result["status"], expected)
+            self.assertEqual(len(seen), count)
+
     def test_detail_pulse_recheck_and_no_retry_on_guard(self):
         detail = mp._verify_detail
         for reason, expected in (("unsafe_detail", "completed"), ("rating_changed", "rating_changed")):
@@ -1085,6 +1202,34 @@ class Reliability(IsolatedMPTest):
         actuator.apply(TDControlCommand(nitro_cmd="tap_1"))
         self.assertFalse(stale.events)
         self.assertEqual(current.events[0][0], "click")
+
+    def test_purchase_on_hud_gap_cannot_latch_and_stop_still_wins(self):
+        recognize = mp.recognize_interruption
+        def purchase(frame, ignored, **kwargs):
+            return recognize(frame, words("购买 点券 网络连接失败"), **kwargs)
+
+        def drive(*args, **kwargs):
+            kwargs["on_enter"]()
+            self.assertIsNone(kwargs["on_hud_gap"](BLANK))
+            return dict(status=status, race_started=True, stop_reason="screen:result"
+                        if status == "finished_race" else "stopped")
+
+        for status in ("finished_race", "stopped"):
+            with patch.object(mp, "run_td_strategy_race", side_effect=drive), \
+                 patch.object(mp, "recognize_interruption", side_effect=purchase), \
+                 patch.object(mp, "TDHudReader"), patch.object(mp, "resolve_progress_template_path"):
+                out = self.simulate([], real_runner=True)
+            if status == "stopped":
+                self.assertEqual(out["status"], "stopped")
+            self.assertNotIn("purchase_guard", out["rounds"][0])
+
+    def test_loading_banner_bypasses_purchase_probe(self):
+        with patch.object(mp, "locate_mp_banner", side_effect=[(110, 150, 70, 22)]) as banner, \
+                patch.object(mp, "recognize_interruption", side_effect=AssertionError("loading OCR")):
+            out = self.simulate(["ok"], loading="购买 点券 网络连接失败")
+        self.assertEqual(out["status"], "completed")
+        self.assertEqual(banner.call_count, 1)
+        self.assertNotIn("purchase_guard", out["rounds"][0])
 
     def test_real_runner_error_after_enter_counts_participation(self):
         def fail_after_hud(*args, **kwargs):
@@ -1147,7 +1292,7 @@ class Reliability(IsolatedMPTest):
         cards = [mp.MPCardVisual(0, (x, 195, 450, 227), True, "HAS_OIL", 1000, True,
                                  False, 6, 6, 4200, (x, 250), priority_index=prio)
                  for x, prio in ((550, None), (100, 0))]
-        with patch.object(mp, "scan_mp_viewport", return_value={"cards": cards, "dividers": []}):
+        with patch.object(car_selection, "scan_mp_viewport", return_value={"cards": cards, "dividers": []}):
             def ocr(_, frame, roi):
                 if roi != (0, 0, 1280, 720):
                     return words("开始")
@@ -1193,12 +1338,12 @@ class Reliability(IsolatedMPTest):
         work = self.outputs["stats_path"].parent
         builder.write_interface(work, builder.build_options())
         interface = json.loads((work / "interface.json").read_bytes())
-        self.assertEqual(len(interface["task"]), 15)
+        self.assertEqual(len(interface["task"]), 16)
         groups = {group["name"] for group in interface["group"]}
         self.assertTrue(all(task["group"][0] in groups for task in interface["task"]))
         options = interface["option"]
         common = interface["preset"][0]["task"]
-        self.assertEqual(len(common), 15)
+        self.assertEqual(len(common), 16)
         self.assertEqual([t["name"] for t in common if t["enabled"]], [interface["task"][0]["name"]])
         for profile in interface["preset"]:
             for task in profile["task"]:
@@ -1220,7 +1365,8 @@ class Reliability(IsolatedMPTest):
         }
         context = type("Context", (), {"get_node_data": staticmethod(nodes.get)})()
         for index in (1, 2, 3, 1):
-            profile = interface["preset"][index]
+            label = {1: "预演", 2: "日常", 3: "续跑"}[index]
+            profile = next(p for p in interface["preset"] if p["label"] == label)
             daily = index in (2, 3)
             self.assertEqual([t["name"] for t in profile["task"] if t["enabled"]],
                              [interface["task"][0]["name"]])
@@ -1240,7 +1386,7 @@ class Reliability(IsolatedMPTest):
                 self.assertEqual(effective, dict(original_plan, resume_daily=True, allow_start_race=False))
             self.assertEqual(effective["max_rounds"], 10 if daily else 1)
             self.assertEqual(effective["car_selection_mode"], "smart_priority")
-            self.assertEqual(effective["fuel_policy"], "smart" if daily else "auto")
+            self.assertEqual(effective["fuel_policy"], "smart")
             self.assertFalse(effective["upload_race_tape_enabled"])
             self.assertFalse(effective.get("player_league"))
             self.assertFalse(effective.get("custom_priority_cars"))
@@ -1253,6 +1399,42 @@ class Reliability(IsolatedMPTest):
         self.assertNotIn("多人_星级限制", options)
         self.assertNotIn("多人_星级数值", options)
         self.assertIn("性能分倒序", [case["name"] for case in options["多人_选车方案"]["cases"]])
+
+        # Simulate MFA retaining every previous selection, including the legacy index.
+        nodes["多人_配置_用油方式"] = {"attach": {"fuel_policy": "rotate"}}
+        def choose(key, index):
+            case = options["多人_" + key]["cases"][index]
+            nodes.update(case["pipeline_override"])
+            return case.get("option", [])
+
+        def policy():
+            return resolve_mp_loop_params(context, json.dumps(defaults)).get("fuel_policy")
+
+        self.assertNotIn("多人_用油方式", options)
+        for key in ("多人_换车方式", "多人_倒序换车方式"):
+            self.assertEqual(options[key]["default_case"], options[key]["cases"][0]["name"])
+        self.assertEqual(len(options["多人_倒序换车方式"]["cases"]), 2)
+        for mode in (0, 2, 3):
+            children = choose("选车方案", mode)
+            self.assertIn("多人_换车方式", children)
+            self.assertEqual("多人_自定义车单" in children, mode == 3)
+            for index, expected in enumerate(("smart", "drain", "rotate")):
+                self.assertEqual(choose("换车方式", index), [])
+                self.assertEqual(policy(), expected)
+            self.assertEqual(choose("换车方式", 3), ["多人_进阶换车方式"])
+            choose("进阶换车方式", 0)
+            self.assertIsNone(policy())
+            choose("进阶换车方式", 1)
+            self.assertEqual(policy(), "auto")
+            choose("换车方式", 1)
+            self.assertEqual(choose("选车方案", 1), ["多人_倒序换车方式"])
+            for index, expected in enumerate(("smart", "auto")):
+                choose("倒序换车方式", index)
+                self.assertEqual(policy(), expected)
+            choose("选车方案", mode)
+            self.assertEqual(policy(), "drain")
+        nodes["多人_配置_选车方案"] = {"attach": {"car_selection_mode": "smart_priority"}}
+        self.assertEqual(policy(), "rotate")
 
     def test_start_from_detail_waits_through_blank_transition(self):
         queue = [DETAIL] * 4
@@ -1355,10 +1537,10 @@ class Reliability(IsolatedMPTest):
             cat = RuntimeConfig.load(ROOT).load_race_strategies(mode)
             reader = TrackRecognizer(cat, extra_tracks=mp.load_multiplayer_extra_tracks(
                 ROOT / "data/sources/multiplayer_tracks.json"))
-            for item in evidence["verified"] + evidence["held"]:
+            for item in evidence["verified"] + evidence["overrides"] + evidence["held"]:
                 rec = reader.recognize_from_lines([item["city"], item["alias"], "1圈"])
                 doc, reason = mp.strategy_decision(cat, rec, True, ("verified_live", "scouted"))
-                if "proof" in item:
+                if "proof" in item or item in evidence["overrides"]:
                     self.assertEqual(reason, "matched", item)
                     self.assertEqual((doc["city"], doc["track"], doc["event_id"]),
                                      (item["city"], item["track"], item["strategy_event"]))
@@ -1405,8 +1587,8 @@ class Reliability(IsolatedMPTest):
                 card = mp.MPCardVisual(0, (430,195,450,227), True, "HAS_OIL", 1000, True,
                                        False, 5, 5, 3229, (500,250), priority_index=0)
                 return {"cards": [card], "dividers": []}
-            with patch.object(mp, "scan_mp_viewport", side_effect=viewport), \
-                 patch.object(mp, "anchor_league_right_end", return_value={"via_next_tab": True}):
+            with patch.object(car_selection, "scan_mp_viewport", side_effect=viewport), \
+                 patch.object(car_selection, "anchor_league_right_end", return_value={"via_next_tab": True}):
                 out = self.simulate(["ok"] * 3, target=3, selection_strategy={
                     "fuel_policy": policy, "leagues": {"青铜": ["first", "second"]}})
             self.assertEqual(out["completed_rounds"], 3, out["status"])
@@ -1471,12 +1653,12 @@ class Reliability(IsolatedMPTest):
             def ocr(_, frame, roi):
                 return [dict(text="Jaguar XJR-15", box=[170,110,150,22]),
                         dict(text="3,229", box=[950,120,80,24]), dict(text="开始", box=[1080,640,60,30])]
-            with self.subTest(mode=mode), patch.object(mp, "is_modal_top_bar_dimmed", return_value=False), \
-                    patch.object(mp, "scan_mp_viewport", side_effect=viewport), \
-                    patch.object(mp, "_same_ordered_card", return_value=mode != "changed"), \
-                    patch.object(mp, "no_inertia_swipe", side_effect=swipe) as drag, \
-                    patch.object(mp, "anchor_league_right_end", return_value=dict(anchored=True,via_next_tab=True)) as anchor, \
-                    patch.object(mp, "_tap", wraps=mp._tap) as tap:
+            with self.subTest(mode=mode), patch.object(car_selection, "is_modal_top_bar_dimmed", return_value=False), \
+                    patch.object(car_selection, "scan_mp_viewport", side_effect=viewport), \
+                    patch.object(car_selection, "_same_ordered_card", return_value=mode != "changed"), \
+                    patch.object(car_selection, "no_inertia_swipe", side_effect=swipe) as drag, \
+                    patch.object(car_selection, "anchor_league_right_end", return_value=dict(anchored=True,via_next_tab=True)) as anchor, \
+                    patch.object(car_selection, "_tap", wraps=mp._tap) as tap:
                 if mode == "failed":
                     tap.return_value = False
                 out = mp.select_mp_car_smart(ctx, League.BRONZE, selection_strategy=strategy,
@@ -1516,11 +1698,11 @@ class Reliability(IsolatedMPTest):
                 ctrl = _FakeController(on_action=click)
                 ctx = _FakeContext(ctrl)
                 signatures = [(i,) for i in range(12)] if mode == "moving" else [(0,), (1,)] + [(2,)]*10
-                with patch.object(mp, "scan_mp_viewport", side_effect=viewport), \
-                     patch.object(mp, "pixel_fingerprint_2x3", side_effect=signatures), \
-                     patch.object(mp, "_same_ordered_card", return_value=mode != "moving"), \
-                     patch.object(mp, "anchor_league_right_end", return_value={"via_next_tab": True}), \
-                     patch.object(mp, "_tap", wraps=mp._tap) as tap:
+                with patch.object(car_selection, "scan_mp_viewport", side_effect=viewport), \
+                     patch.object(car_selection, "pixel_fingerprint_2x3", side_effect=signatures), \
+                     patch.object(car_selection, "_same_ordered_card", return_value=mode != "moving"), \
+                     patch.object(car_selection, "anchor_league_right_end", return_value={"via_next_tab": True}), \
+                     patch.object(car_selection, "_tap", wraps=mp._tap) as tap:
                     if mode == "failed_click":
                         tap.return_value = False
                     out = mp.select_mp_car_smart(ctx, League.BRONZE, max_pages_per_league=1,
@@ -1551,9 +1733,9 @@ class Reliability(IsolatedMPTest):
         ctx = _FakeContext(ctrl)
         def identity(*_):
             return [(120, 180, "TEST")], 3600 if state["sweep"] == 1 else 3601
-        with patch.object(mp, "scan_mp_viewport", side_effect=viewport), \
-             patch.object(mp, "anchor_league_right_end", side_effect=anchor), \
-             patch.object(mp, "detail_identity", side_effect=identity):
+        with patch.object(car_selection, "scan_mp_viewport", side_effect=viewport), \
+             patch.object(car_selection, "anchor_league_right_end", side_effect=anchor), \
+             patch.object(car_selection, "detail_identity", side_effect=identity):
             out = mp.select_mp_car_smart(ctx, League.BRONZE, max_pages_per_league=1,
                 rank_catalog=[("TEST", 4000, 5)],
                 selection_strategy={"cross_page_priority": True, "leagues": {"青铜": ["first", "second"]}},
@@ -1568,10 +1750,10 @@ class Reliability(IsolatedMPTest):
             ctx = _FakeContext(_FakeController())
             frames = iter([League.EMERALD, League.EMERALD, League.DIAMOND, League.EMERALD]
                           if arrives else [League.EMERALD] * 7)
-            with patch.object(mp, "_tap", return_value=True), \
-                 patch.object(mp, "_recover_from_blueprint_modal", side_effect=lambda _c, f, **kw: f), \
-                 patch.object(mp, "selected_league", side_effect=lambda frame: frame), \
-                 patch.object(mp, "no_inertia_swipe", return_value=True) as swipe:
+            with patch.object(car_selection, "_tap", return_value=True), \
+                 patch.object(car_selection, "_recover_from_blueprint_modal", side_effect=lambda _c, f, **kw: f), \
+                 patch.object(car_selection, "selected_league", side_effect=lambda frame: frame), \
+                 patch.object(car_selection, "no_inertia_swipe", return_value=True) as swipe:
                 anchor = mp.anchor_league_right_end(ctx, League.EMERALD, capture_fn=lambda _: next(frames),
                                                     sleep=lambda _: None, confirm_tab=True)
             self.assertEqual(anchor["anchored"], arrives)
@@ -1601,9 +1783,9 @@ class Reliability(IsolatedMPTest):
                     state["detail"] = True
                 ctrl = _FakeController(on_action=click)
                 ctx = _FakeContext(ctrl)
-                with patch.object(mp, "scan_mp_viewport", side_effect=viewport), \
-                     patch.object(mp, "no_inertia_swipe", side_effect=swipe), \
-                     patch.object(mp, "anchor_league_right_end", side_effect=anchor):
+                with patch.object(car_selection, "scan_mp_viewport", side_effect=viewport), \
+                     patch.object(car_selection, "no_inertia_swipe", side_effect=swipe), \
+                     patch.object(car_selection, "anchor_league_right_end", side_effect=anchor):
                     out = mp.select_mp_car_smart(ctx, League.BRONZE, max_pages_per_league=2,
                         selection_strategy={"cross_page_priority": True, "leagues": {"青铜": ["first", "second"]}},
                         capture_fn=lambda _: DETAIL if state["detail"] else LIST,

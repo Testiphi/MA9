@@ -12,6 +12,7 @@ import numpy as np
 from .currency_guard import has_blue_token_pixels
 from .screen_evidence import Evidence, confidence
 from .models import League
+from .mp_event_pool import UPPER_TITLES
 from .vehicle_screen import normalize, selected_league as _raw_selected_league
 
 
@@ -182,7 +183,10 @@ def read_mp_lobby_status(ocr_words: Iterable[Mapping[str, Any]], *, frame=None) 
     classic = ("经典系列赛" in header or "体验经典多人" in header
                or "CLASSIC SERIES" in header
                or ("典系列赛" in header and "典多人游戏" in header))
-    on_intro = intro_anchors >= 2 and classic
+    # A rotating title alone also occurs on the right. Require the subtitle.
+    labels = {w.text for w in Evidence.read(rows).region((0, 62, 540, 225), .90)}
+    upper = "世界系列赛" in labels and any(title in labels for title in UPPER_TITLES)
+    on_intro = intro_anchors >= 2 and (classic or upper)
 
     rating: int | None = None
     rank_pos: int | None = None

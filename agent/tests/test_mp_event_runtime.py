@@ -141,6 +141,23 @@ class EventRuntimeTests(IsolatedMPTest):
             self.assertIs(series.guard.frame, change)
             self.assertEqual(ctx.tasker.controller.actions, [])
 
+    def test_split_loss_can_only_resample_once(self):
+        ctx = _FakeContext(_FakeController())
+        series = EventSession(Event.TRIAL, ROOT)
+        f = np.zeros((720, 1280, 3), np.uint8)
+        f[620:680, 942:1172] = (16, 225, 186)
+        point = 1052, 651
+        rows = [word("你的用时", 300, 630), word("你的排名", 90, 580), word("继续", *point),
+                word("评级分：1,106", 250, 580)]
+        split = rows + [word("5¥2", 344, 580, .69)]
+        series.guard = DailyGuard(ctx, lambda _: f.copy(), lambda *_: split, lambda _: None, None)
+        row = dict(result_confirmed=True, lobby=dict(rating=1108))
+        self.assertFalse(series.ready_to_continue(row, f, rows, point))
+        self.assertTrue(row["event_standings_resampled"])
+        with self.assertRaisesRegex(Halt, "event_settlement_changed"):
+            series.ready_to_continue(row, f, rows, point)
+        self.assertEqual(ctx.tasker.controller.actions, [])
+
     def test_settlement_disabled_repeated_or_fading_button_is_not_an_action(self):
         ctx = _FakeContext(_FakeController())
         series = EventSession(Event.WEEKEND, ROOT)
@@ -165,6 +182,24 @@ class EventRuntimeTests(IsolatedMPTest):
         fresh[:] = f
         self.assertTrue(series.ready_to_continue(row, f, skip, point))
         self.assertFalse(series.ready_to_continue(row, f, skip, point))
+        self.assertEqual(ctx.tasker.controller.actions, [])
+
+    def test_standings_replay_replaces_wallet_but_not_result_or_button(self):
+        ctx = _FakeContext(_FakeController())
+        series = EventSession(Event.WEEKEND, ROOT)
+        f = np.zeros((720, 1280, 3), np.uint8)
+        fresh = f.copy()
+        fresh[19:45, 494:994] = 255
+        series.guard = DailyGuard(ctx, lambda _: fresh.copy(), None, lambda _: None, None)
+        boxes = [(631, 972, 160, 40)]
+        series._unchanged(f, boxes, settlement="standings")
+        with self.assertRaisesRegex(Halt, "event_screen_changed"):
+            series._unchanged(f, boxes)
+        for y, x in [(61, 580), (615, 75), (635, 478), (631, 972)]:
+            fresh[:] = f
+            fresh[y:y+25, x:x+100] = 255
+            with self.assertRaisesRegex(Halt, "event_screen_changed"):
+                series._unchanged(f, boxes, settlement="standings")
         self.assertEqual(ctx.tasker.controller.actions, [])
 
     def test_guard_reason_creates_real_png_on_windows(self):
@@ -200,26 +235,38 @@ class EventRuntimeTests(IsolatedMPTest):
         self.assertIsNone(read_event_lobby(rows[:-1], f, Event.TRIAL))
         self.assertIsNone(read_event_lobby(rows+[word("1,120", 170, 300)], f, Event.TRIAL))
 
-    def test_slipstream_tutorial_never_checks_box_or_retries(self):
-        f = np.zeros((720, 1280, 3), np.uint8)
-        f[78:133, 12:82] = f[211:291, 964:1019] = (112, 32, 224)
-        f[609:681, 1067:1244] = (10, 245, 180)
-        words = [word(*x) for x in (("不甘落后?", 222, 250), ("滑流，阻止", 835, 450),
-                                    ("不再提示", 182, 640), ("开始", 1157, 647))]
-        for risk in (None, "购买", "补票", "门票", "异地登录", "取消", "stop"):
-            series = EventSession(Event.TRIAL, ROOT)
-            ctx = _FakeContext(_FakeController())
-            def read(*_):
-                if risk == "stop":
-                    ctx.tasker.stopping = True
-                return words+[word(risk, 1110, 650)] if risk else words
-            series.guard = DailyGuard(ctx, lambda _: f, read, lambda _: None, None)
-            row = dict(start_sent=True)
-            if not risk:
-                series.continue_slipstream(row, f)
-            with self.assertRaises(Halt):
-                series.continue_slipstream(row, f)
-            self.assertEqual(ctx.tasker.controller.actions, [] if risk else [("click", 1157, 647)])
+    def test_shared_mechanic_checkbox(self):
+        from ma9_agent.common_popups import classify_common_popup, confirm_popup
+        from ma9_agent.mp_interruptions import MatchProbe, Probe
+        for label in ("开始", "确定", "继续", "确认"):
+            for case in ("empty", "checked", "unchanged", "risk", "stop"):
+                frame = np.zeros((720, 1280, 3), np.uint8)
+                frame[609:681, 1067:1244] = (10, 245, 180)
+                cv2.rectangle(frame, (86, 625), (128, 667), (160, 160, 160), 2)
+                frame[639:650, 145:220] = 255
+                def mark():
+                    cv2.line(frame, (99, 639), (115, 654), (220, 255, 160), 5)
+                if case == "checked":
+                    mark()
+                words = [word("不再提示", 159, 646), word(label, 1157, 647)]
+                self.assertIs(MatchProbe().inspect(frame, 0, tutorial=True), Probe.TUTORIAL)
+                det = classify_common_popup(words, frame=frame, inspect_loading_overlay=True)
+                def tap(_, x, y):
+                    if x < 200 and case != "unchanged":
+                        mark()
+                        if case == "risk":
+                            words.append(word("购买", 500, 430))
+                        if case == "stop":
+                            ctx.tasker.stopping = True
+                ctx = _FakeContext(_FakeController(tap))
+                failure = confirm_popup(ctx, det, capture_fn=lambda _: frame.copy(),
+                                        ocr_fn=lambda *_: words, sleep=lambda _: None)
+                actions = ctx.tasker.controller.actions
+                ok = case in ("empty", "checked")
+                self.assertEqual(failure is None, ok, (label, case, failure))
+                self.assertEqual(len(actions), 2 if case == "empty" else 1)
+                if ok:
+                    self.assertEqual(actions[-1], ("click", 1157, 647))
 
     def test_loading_paint_cannot_be_a_close_glyph(self):
         f = np.zeros((720, 1280, 3), np.uint8)
@@ -279,6 +326,37 @@ class EventRuntimeTests(IsolatedMPTest):
             return _loading_grid_colour_only(f, words, popup, event_car_score=score)
 
         self.assertTrue(allows())
+        weak = rows.copy()
+        weak[2] = word("4009", 1141, 252, .59)
+        self.assertFalse(allows(weak))
+        def observed(tokens, score=4009):
+            return passive_match_wait(f, tokens, det, lambda _: score, {})
+        self.assertEqual(observed(weak), "loading_grid_wait")
+        self.assertIsNone(observed(weak, 4008))
+        self.assertIsNone(observed(weak, None))
+        self.assertIsNone(observed(weak + [word("4008", 1120, 250, .02)]))
+        self.assertIsNone(observed(weak + [word("购买", 650, 510, .01)]))
+        self.assertIsNone(observed(weak[:2] + weak[3:]))
+        mark = dict(text="1", confidence=.06, box=[726, 566, 15, 12])
+        self.assertIsNone(observed(rows + [mark]))
+        previous = f.copy()
+        for x in (55, 359, 663):
+            f[568:576, x+40:x+50] = (175, 180, 60)
+        self.assertIsNone(observed(rows + [mark]))
+        for y, count in ((500, 4), (618, 3)):
+            for x in (55, 359, 663, 967)[:count]:
+                f[[y-13, y+12], x:x+82] = 255
+        self.assertEqual(observed(rows + [mark]), "loading_grid_wait")
+        self.assertEqual(observed(rows + [dict(text="8", confidence=.16, box=[724, 563, 17, 20])]),
+                         "loading_grid_wait")
+        for change in (dict(text="50"), dict(confidence=.8), dict(box=[820, 541, 15, 12])):
+            self.assertIsNone(observed(rows + [{**mark, **change}]))
+        self.assertIsNone(observed(rows + [mark, word("支付", 800, 500, .01)]))
+        self.assertIsNone(observed(rows + [mark, word("1", 850, 550, .01)]))
+        self.assertIsNone(observed(rows + [mark], None))
+        f[605, 663:745] = 0
+        self.assertIsNone(observed(rows + [mark]))
+        f[:] = previous
         for i in range(len(rows)):
             self.assertFalse(allows(rows[:i] + rows[i+1:]))
         for cue in ("广告", "支付", "点券", "确认", "连接失败", "其他设备登录", "服务器错误", "重试", "¥6"):
@@ -370,18 +448,36 @@ class EventRuntimeTests(IsolatedMPTest):
         self.assertIsNone(current_score("521"))
         self.assertEqual(current_score("4,005/4,073"), 4005)
 
-    def replay(self, event, *, initial=0, final=60, cap=True, interrupt=None, live=True, scores=None):
+    def replay(self, event, *, initial=0, final=60, cap=True, interrupt=None, live=True, scores=None,
+               reveal_frames=0, empty_once=False):
         state = {"page": "intro", "reads": 0}
         boards = {"intro": intro(event, initial, initial > 0), "detail": details(),
                   "result": intro(event, final, True)}
         boards["list"] = selection(event)
+        if empty_once:
+            f, words = boards["list"]
+            f[:48, :58] = 255
+            for x, y in ((32, 28), (42, 16), (42, 40)):
+                f[y:y+4, x:x+4] = 0
+            for w in words:
+                if w["text"] == "4/4":
+                    w["text"] = "0/4"
+
         def tap(_, x, y):
             current = state["page"]
+            if empty_once and current == "list" and (x, y) == (40, 30):
+                state["page"] = "intro"
+                boards["list"] = selection(event)
+                return
             self.assertEqual((x, y), (554, 320) if current == "list" else (1110, 650))
             state["page"] = {"intro":"list", "result":"list", "list":"detail", "detail":"sent"}[current]
         ctx = _FakeContext(_FakeController(tap))
         def ocr(_, frame, roi):
+            nonlocal reveal_frames
             page = state["page"]
+            if page == "result" and reveal_frames and roi[2] == 1280:
+                reveal_frames -= 1
+                return [word("你获得了这些奖励", 640, 90), word("点击任意位置跳过", 640, 660)]
             if page == "detail" and roi[2] == 1280:
                 state["reads"] += 1
                 if state["reads"] == 3 and interrupt:
@@ -401,12 +497,28 @@ class EventRuntimeTests(IsolatedMPTest):
         rec = TrackRecognizer(cat).recognize_from_lines(["沙漠高速", "长路漫漫"])
         with patch("ma9_agent.mp_runtime.recognize_mp_track_before_race", return_value=rec), \
                 patch("ma9_agent.mp_runtime._emit_mp_gui_log"):
-            out = run_batches(ctx, ROOT, cat, **self.outputs, series=series, allow_start_race=live,
+            out = run_batches(ctx, ROOT, cat, **self.outputs, series=series, allow_start_race=live, idle_recovery=empty_once,
                 repeat=scores is not None, max_rounds=BATCH_SIZE if scores is not None else 1,
                 capture_fn=lambda _: boards[state["page"]][0], ocr_fn=ocr, race_runner_fn=run,
                 emit_gui_log=False, sleep=lambda _: None)
         self.assertNotEqual(out["status"], "runtime_error", out["rounds"][-1])
         return out, ctx.tasker.controller.actions
+
+    def test_wait_for_event_fuel_then_recheck_and_start_once(self):
+        for event in (Event.TRIAL, Event.WEEKEND):
+            with self.subTest(event=event):
+                out, _ = self.replay(event, initial=100, scores=iter([LIMITS[event]]), empty_once=True)
+                self.assertEqual(out["status"], "stopped_target_reached", str(out["rounds"][-1])[:500])
+                self.assertTrue(out["rounds"][0]["list_rechecked"])
+                self.assertEqual(out["stats"]["start_operations"], 1)
+
+    def test_full_before_first_start_reports_wallet_not_incomplete_sampling(self):
+        out, actions = self.replay(Event.WEEKEND, initial=3000)
+        self.assertIn("未发车，蓝币余额 1,234", out["stats"]["summary_line"])
+        self.assertNotIn("采样不全", out["stats"]["summary_line"])
+        self.assertEqual(out["status"], "stopped_target_reached")
+        self.assertEqual(out["stats"]["blue_tokens_latest"], 1234)
+        self.assertFalse(actions)
 
     def test_first_unranked_race_through_batch_boundary_and_milestone(self):
         goal = LIMITS[Event.TRIAL]
@@ -438,6 +550,14 @@ class EventRuntimeTests(IsolatedMPTest):
             out, taps = self.replay(event, initial=LIMITS[event], final=LIMITS[event], cap=False)
             self.assertEqual((out["status"], out["completed_rounds"]), ("completed", 1))
 
+    def test_long_reward_reveal_is_passive_and_bounded(self):
+        out, taps = self.replay(Event.TRIAL, reveal_frames=39)
+        self.assertEqual((out["status"], len(taps)), ("completed", 3))
+        self.assertTrue(out["rounds"][0]["series_reward_opening"])
+        out, taps = self.replay(Event.TRIAL, reveal_frames=100)
+        self.assertEqual((out["status"], len(taps)), ("settlement_timeout", 3))
+        self.assertLessEqual(out["rounds"][0]["settlement_observations"], 56)
+
     def test_interrupt_before_start_and_dry_run(self):
         for interrupt in ("stop", "解锁车辆", "门票", "购买", "升星"):
             out, taps = self.replay(Event.TRIAL, interrupt=interrupt)
@@ -447,3 +567,94 @@ class EventRuntimeTests(IsolatedMPTest):
                 self.assertEqual(out["status"], "stopped")
         out, taps = self.replay(Event.TRIAL, live=False)
         self.assertEqual((out["status"], len(taps)), ("dry_run_ready", 2))
+
+    def test_classic_list_and_intro_back_only_after_two_confirmed_reads(self):
+        from ma9_agent.mp_workflows import MilestoneNavigation
+        boards = [screen(_make_list_frame(League.BRONZE), ("车辆选择", 160, 110)),
+                  screen(np.zeros((720, 1280, 3), np.uint8), ("经典系列赛", 150, 120),
+                         ("排行榜", 170, 656), ("里程碑", 420, 656), ("青铜", 100, 310), ("123", 350, 570))]
+        for frame, _ in boards:
+            frame[:48, :58] = 255
+            for x, y in ((32, 28), (42, 16), (42, 40)):
+                frame[y:y+4, x:x+4] = 0
+        for blue in (1234, 1235):
+            ctrl = _FakeController()
+            nav = MilestoneNavigation(_FakeContext(ctrl), ROOT)
+            nav.guard.capture_fn = lambda _: boards[len(ctrl.actions)][0]
+            nav.guard.ocr_fn = lambda *_: boards[len(ctrl.actions)][1]
+            nav.guard._sleep = lambda _: None
+            item = dict(full=False, score=123, blue=blue)
+            if blue == 1234:
+                nav.leave(None, item)
+                self.assertEqual(ctrl.actions, [("click", 40, 30)] * 2)
+            else:
+                with self.assertRaises(Halt):
+                    nav.leave(None, item)
+                self.assertFalse(ctrl.actions)
+
+    def test_back_to_back_weekend_trial_starts(self):
+        from ma9_agent import mp_workflows as flow
+        from ma9_agent import mp_runtime as runtime
+
+        hub = screen(np.zeros((720, 1280, 3), np.uint8),
+                     ("多人", 700, 658), ("经典系列赛", 210, 420), ("对决", 1065, 413),
+                     ("试驾挑战", 497, 416), ("大师系列赛", 497, 450), ("01天05小时", 497, 90),
+                     ("无敌滑流", 780, 416), ("周末对决", 786, 226), ("周末系列赛", 782, 450),
+                     ("01天05小时", 783, 90))
+        boards = {"hub": hub}
+        page = "hub"
+        current = None
+        steps = []
+        def tap(_, x, y):
+            nonlocal page, current
+            if page == "hub":
+                current = {(780, 416): Event.WEEKEND, (497, 416): Event.TRIAL}[x, y]
+                boards.update(intro=intro(current, LIMITS[current]-50, True),
+                              list=selection(current), detail=details(),
+                              result=intro(current, LIMITS[current], True))
+                frame = boards["result"][0]
+                frame[:48, :58] = 255
+                for a, b in ((32, 28), (42, 16), (42, 40)):
+                    frame[b:b+4, a:a+4] = 0
+                page = "intro"
+            else:
+                target, page = {"intro": ((1110, 650), "list"), "list": ((554, 320), "detail"),
+                                "detail": ((1110, 650), "sent"), "result": ((40, 30), "hub")}[page]
+                self.assertEqual((x, y), target)
+            steps.append((current, page))
+
+        ctx = _FakeContext(_FakeController(tap))
+        def race(*args):
+            nonlocal page
+            self.assertEqual(page, "sent")
+            page = "result"
+            return dict(race_started=True, accepted_progress=100, status="finished_race",
+                        stop_reason="screen:result")
+
+        def batches(context, root, catalog, **kw):
+            if "series" not in kw:
+                self.assertEqual(page, "hub")
+                return dict(status="stopped_target_reached", completed_rounds=0, rounds=[{}],
+                            stats=dict(start_operations=0, matches_completed=0,
+                                       milestone_score_latest=34000, blue_tokens_latest=1234))
+            kw["series"].number_fn = lambda *_: None
+            out = run_batches(context, root, catalog, **(self.outputs | kw),
+                              capture_fn=runtime.frame_of, ocr_fn=runtime.ocr_roi,
+                              race_runner_fn=race, emit_gui_log=False, sleep=lambda _: None)
+            self.assertEqual(out["status"], "stopped_target_reached")
+            self.assertEqual(out["stats"]["start_operations"], 1)
+            self.assertTrue(out["rounds"][-1]["returned"])
+            return out
+
+        cat = RuntimeConfig.load(ROOT).load_race_strategies("all_261")
+        rec = TrackRecognizer(cat).recognize_from_lines(["沙漠高速", "长路漫漫"])
+        with patch.object(runtime, "frame_of", lambda _: boards[page][0]), \
+                patch.object(runtime, "ocr_roi", lambda *_: boards[page][1]), \
+                patch.object(runtime, "recognize_mp_track_before_race", return_value=rec), \
+                patch.object(runtime, "_emit_mp_gui_log"), patch.object(flow, "run_batches", batches), \
+                patch("ma9_agent.mp_stats.atomic_json"), patch.object(DailyGuard, "wait", lambda *_: None):
+            report = flow.run_all_milestones(ctx, ROOT)
+        self.assertEqual(report["status"], "completed", report)
+        self.assertEqual([i["completed"] for i in report["events"]], [1, 1, 0])
+        self.assertEqual(steps, [(e, p) for e in (Event.WEEKEND, Event.TRIAL)
+                                 for p in ("intro", "list", "detail", "sent", "hub")])

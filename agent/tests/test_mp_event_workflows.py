@@ -49,7 +49,7 @@ class WorkflowTests(IsolatedMPTest):
         return SimpleNamespace(node_name=entry, custom_action_param=json.dumps(node["custom_action_param"]))
 
     def test_new_presets_only_start_selected_event(self):
-        self.assertEqual([t["label"] for t in self.ui["task"][:3]], ["经典多人", "试驾挑战", "周末对决"])
+        self.assertEqual([t["label"] for t in self.ui["task"][:3]], ["多人上", "多人中", "多人右"])
         for t in self.ui["task"]:
             self.assertIn(t["entry"], self.nodes)
             for key in t.get("option", []):
@@ -63,13 +63,14 @@ class WorkflowTests(IsolatedMPTest):
             self.assertFalse(task["default_check"])
         self.nodes["多人_配置_段位锁定"] = {"attach": {"player_league": "传奇"}}
         for name, cap in [("经典多人", CLASSIC_LIMIT), *((e.value, LIMITS[e]) for e in Event)]:
-            preset = next(p for p in self.ui["preset"] if p["name"] == f"{name} · 刷到 {cap} 分")
+            label = {"经典多人": "多人上", "试驾挑战": "多人中", "周末对决": "多人右"}[name]
+            preset = next(p for p in self.ui["preset"] if p["name"] == f"{label} · 刷到 {cap} 分")
             self.assertEqual(len(preset["task"]), 1, "The first task supplies the visible MFA settings")
             items = [t for t in preset["task"] if t["enabled"]]
             self.assertEqual(len(items), 1)
             selected = items[0]
             t = next(t for t in self.ui["task"] if t["name"] == selected["name"])
-            self.assertEqual(t["label"], name)
+            self.assertEqual(t["label"], label)
             for key, val in selected["option"].items():
                 self.set_option(key, val)
             if name == "经典多人":
@@ -107,9 +108,23 @@ class WorkflowTests(IsolatedMPTest):
                                               "target_rank", "league_or_rank", "league_and_rank"])
         self.assertEqual(options["多人_达标停止"]["default_case"], "刷满即停（34000 分）")
 
+    def test_custom_upper_limit(self):
+        preset = next(p for p in self.ui["preset"] if p["label"] == "限段")
+        for key, val in preset["task"][0]["option"].items():
+            self.set_option(key, val)
+        p = self.classic()
+        self.assertEqual((p["stop_rule"], p["stop_target_league"], p["max_rounds"]),
+                         ("target_league", "宗师", 3))
+        self.assertTrue(p["record_race_tape"] and p["allow_start_race"])
+        self.assertFalse(p["upload_race_tape_enabled"])
+
     def test_player_tabs_and_layout(self):
         labels = [preset["label"] for preset in self.ui["preset"]]
-        self.assertEqual(labels, ["常用", "预演", "日常", "续跑", "经典", "试驾", "周末", "唤醒", "按分", "自检"])
+        self.assertEqual(labels, ["常用", "自检", "预演", "日常", "擂台", "续跑", "全满", "限段", "多人上", "多人中", "多人右", "唤醒"])
+        self.assertNotIn("多人运行时_赛道横幅识别", {t["entry"] for t in self.ui["task"]})
+        duel = next(t for t in self.ui["task"] if t["entry"] == "对决_日常入口")
+        self.assertEqual(duel["option"],["擂台运行","提交资格赛","本轮购票","顶号处理"])
+        self.assertNotIn("金币换对手", self.ui["option"])
         self.assertTrue(all(len(t["label"]) <= 5 for t in self.ui["task"]))
         for preset in self.ui["preset"][1:]:
             self.assertTrue(all(t["enabled"] for t in preset["task"]), preset["name"])
@@ -135,6 +150,9 @@ class WorkflowTests(IsolatedMPTest):
 
     def test_classic_legend_or_continuous_and_preview_reset(self):
         self.set_option("多人_运行模式", "实机自动开赛")
+        self.set_option("多人_运行局数", "持续运行（挂机容错）")
+        self.assertTrue(self.classic()["idle_recovery"])
+        self.assertTrue(self.classic()["repeat_batches"])
         self.set_option("多人_运行局数", "持续运行")
         self.set_option("多人_达标停止", "刷满或上传奇即停")
         self.assertEqual(self.classic()["stop_rule"], "series_full_or_legend")
@@ -212,5 +230,164 @@ class WorkflowTests(IsolatedMPTest):
             self.assertEqual(run.goal, "持续运行")
             self.assertIsNone(run.score_limit)
         classic = RunDisplay.from_options(None, BATCH_SIZE, 0, "series_full_or_legend", None)
+        from ma9_agent.models import League
+        upper = RunDisplay.from_options(None, 3, None, "target_league", None, League.MASTER)
+        self.assertEqual((upper.event, upper.goal), ("多人上", "最多 3 局，达到宗师或以上即停"))
         self.assertEqual(classic.goal, "系列赛 34000 分或升入传奇即停")
         self.assertEqual(RunDisplay.from_options(None, 3, None, "none", None).count(2), "2/3")
+
+    def test_all_milestone_hub_geometry(self):
+        from ma9_agent.mp_workflows import milestone_events
+        from test_mp_event_runtime import word
+
+        def cards(x):
+            return [word(*r) for r in [("多人", 700, 658), ("经典系列赛", 210, 420),
+                    ("对决", 1065, 413), ("试驾挑战", x, 416), ("大师系列赛", x, 450),
+                    ("04天05小时", x, 90)]]
+
+        self.assertEqual(milestone_events(cards(640)), (Event.TRIAL,))
+        self.assertIsNone(milestone_events(cards(497)))
+        self.assertIsNone(milestone_events(cards(640) + [word("周末对决", 786, 226)]))
+        self.assertEqual(milestone_events(cards(497) + [word(*r) for r in [
+            ("无敌滑流", 780, 416), ("周末对决", 786, 226), ("周末系列赛", 782, 450),
+            ("01天05小时", 783, 90)]]), (Event.WEEKEND, Event.TRIAL))
+
+    def test_all_milestone_entry_is_explicit(self):
+        from runtime_action import MPAllMilestonesAction
+        preset = next(p for p in self.ui["preset"] if p["label"] == "全满")
+        task = next(t for t in self.ui["task"] if t["name"] == preset["task"][0]["name"])
+        self.assertFalse(task["default_check"])
+        self.assertEqual(self.nodes[task["entry"]]["custom_action"], "ma9_mp_all_milestones")
+        for entry, settings in ((task["entry"], "{}"), ("多人_试驾挑战入口", '{"mode":"all_milestones"}')):
+            argv = SimpleNamespace(node_name=entry, custom_action_param=settings)
+            self.assertFalse(MPAllMilestonesAction().run(self.ctx, argv))
+
+    def test_legacy_loop_entries_stay_bounded_and_ignore_form(self):
+        from runtime_action import MPLoopRunAction
+        self.ctx.tasker.stopping = False
+        from ma9_agent.models import League
+        folder = ROOT / "assets/resource/pipeline"
+        self.assertEqual(list(folder.glob("multiplayer_loop_*.json")), [])
+        nodes = json.loads((folder / "multiplayer_loop.json").read_bytes())
+        self.assertEqual(len(nodes), 2)
+        self.set_option("多人_运行模式", "实机自动开赛")
+        self.set_option("多人_运行局数", "持续运行（挂机容错）")
+        for count in (3, 20):
+            entry = f"多人循环{count}局_入口"
+            self.assertEqual(nodes[entry]["custom_action"], "ma9_mp_loop_run")
+            args = nodes[entry]["custom_action_param"]
+            argv = SimpleNamespace(node_name=entry, custom_action_param=json.dumps(args))
+            with patch("ma9_agent.mp_entry.reach_multiplayer", return_value=True), patch("ma9_agent.mp_workflows.run_batches", return_value=None) as run, \
+                    patch("runtime_action.RuntimeConfig.load"):
+                MPLoopRunAction()._run_locked(self.ctx, argv)
+                kw = run.call_args.kwargs
+                self.assertEqual(kw["max_rounds"], count)
+                self.assertFalse(kw["repeat"] or kw["idle_recovery"] or kw["upload_race_tape_enabled"])
+                self.assertEqual(kw["allowed_player_leagues"], (League.SILVER, League.GOLD, League.PLATINUM))
+                argv.custom_action_param = json.dumps(dict(args, max_rounds=999))
+                self.assertFalse(MPLoopRunAction()._run_locked(self.ctx, argv))
+                run.assert_called_once()
+
+    def test_each_idle_choice_and_mixed_empty_pool(self):
+        from ma9_agent.mp_workflows import retryable_empty
+        for event, cap in ((Event.TRIAL, 6000), (Event.WEEKEND, 3000)):
+            for label, limited in (("持续运行（挂机容错）", False), (f"刷满即停（挂机容错，{cap} 分）", True)):
+                self.set_option(event.value + "_运行方式", label)
+                settings = resolve_series(self.ctx, self.argv(event))
+                self.assertTrue(settings.live and settings.repeat)
+                self.assertEqual(settings.limit, limited)
+        row = dict(event_pages=[[dict(reason="fuel_unverified", fuel=[0, 4])]])
+        self.assertTrue(retryable_empty("event_no_recommended_car", row))
+        self.assertFalse(retryable_empty("event_no_recommended_car", {}))
+        self.assertFalse(retryable_empty("stopped_popup_guard", row))
+
+    def test_rotate_before_wait_and_skip_full_on_recheck(self):
+        from ma9_agent import mp_workflows as flow
+        def result(score, status="stopped_target_reached"):
+            return dict(status=status, stats=dict(matches_completed=0, start_operations=0,
+                        blue_tokens_latest=12345, milestone_score_latest=score),
+                        rounds=[dict(lobby=dict(title="test"))], completed_rounds=0)
+        for stop, raced in ((False, False), (True, False), (False, True)):
+            steps = []
+            self.ctx.tasker.stopping = False
+            def wait(delay):
+                steps.append(delay)
+                self.ctx.tasker.stopping = stop
+            def play(_, root, settings, **kw):
+                steps.append(settings.event)
+                self.assertTrue(kw["rotate"])
+                if settings.event == Event.TRIAL:
+                    trial = result(6000)
+                    if raced:
+                        trial["completed_rounds"] = 1
+                        trial["stats"].update(matches_completed=1, start_operations=1)
+                        trial["rounds"][0].update(start_sent=True, returned=True, result_confirmed=True, settled=True)
+                    return trial
+                return result(3000) if kw["previous"] else result(100, flow.EMPTY_EVENT)
+            def classic(*args, **kw):
+                self.assertTrue(kw["rotate_on_empty"])
+                steps.append("classic")
+                return result(34000) if kw["minimum_score"] else result(123, flow.EMPTY_CLASSIC)
+            with patch.object(flow, "MilestoneNavigation") as nav, patch.object(flow, "run_series", play), \
+                    patch.object(flow, "run_batches", classic), patch("ma9_agent.runtime_config.RuntimeConfig.load"), \
+                    patch("ma9_agent.mp_runtime._emit_mp_gui_log"):
+                nav.return_value.hub.return_value = Event.WEEKEND, Event.TRIAL
+                nav.return_value.wallet = (12345, 999999)
+                nav.return_value.guard.wait.side_effect = wait
+                out = flow.run_all_milestones(self.ctx, self.outputs["stats_path"].parent)
+                self.assertEqual(steps, [Event.WEEKEND, Event.TRIAL, "classic"] + ([] if raced else [300])
+                                 + ([] if stop else [Event.WEEKEND, "classic"]))
+                self.assertEqual(out["status"], "stopped" if stop else "completed")
+                self.assertEqual(len(out["events"]), 3)
+
+    def test_all_milestone_transitions(self):
+        from ma9_agent import mp_workflows as flow
+
+        def result(score, status="stopped_target_reached"):
+            return dict(status=status, stats=dict(matches_completed=0, start_operations=0,
+                        blue_tokens_latest=12345, milestone_score_latest=score),
+                        rounds=[dict(lobby=dict(title="test"))], completed_rounds=0)
+
+        for weekend, case, expected in (
+            (False, "full", "completed"), (True, "full", "completed"),
+            (True, "empty", "partial"), (False, "risk", "stopped_popup_guard"),
+            (True, "unknown", "milestone_unverified"), (False, "lost", "milestone_unverified"),
+            (True, "cycle", "event_cycle_changed"), (False, "decrease", "milestone_unverified"),
+        ):
+            with self.subTest(case=case, weekend=weekend), patch.object(flow, "MilestoneNavigation") as nav, \
+                 patch.object(flow, "run_series") as series, patch.object(flow, "run_batches") as classic, \
+                 patch("ma9_agent.runtime_config.RuntimeConfig.load"), \
+                 patch("ma9_agent.mp_runtime._emit_mp_gui_log"):
+                events = (Event.WEEKEND, Event.TRIAL) if weekend else (Event.TRIAL,)
+                nav.return_value.hub.return_value = events
+                nav.return_value.wallet = (12345, 999999)
+                if case == "cycle":
+                    nav.return_value.hub.side_effect = [events, (Event.TRIAL,)]
+                trial = result(6000)
+                if case == "empty":
+                    trial = result(816, "event_no_available_car")
+                if case == "risk":
+                    trial = result(816, "stopped_popup_guard")
+                if case == "unknown":
+                    trial = result(None)
+                if case == "lost":
+                    trial["rounds"][0]["start_sent"] = True
+                if case == "decrease":
+                    trial["stats"]["blue_tokens_latest"] -= 1
+                series.side_effect = ([result(3000)] if weekend else []) + [trial]
+                if case == "empty":
+                    series.side_effect = [result(3000)] + [trial] * 4
+                classic.return_value = result(34000)
+                out = flow.run_all_milestones(self.ctx, self.outputs["stats_path"].parent)
+                self.assertEqual(out["status"], expected)
+                self.assertEqual(classic.called, expected in ("completed", "partial"))
+                if classic.called:
+                    self.assertEqual([c.args[2].event for c in series.call_args_list], list(events) + ([Event.TRIAL] * 3 if case == "empty" else []))
+                    if case == "empty":
+                        self.assertEqual([c.args[0] for c in nav.return_value.guard.wait.call_args_list], [300, 900, 1800])
+                        self.assertEqual(classic.call_count, 1)
+                    self.assertTrue(all(c.args[2].limit and c.args[2].repeat and not c.args[2].allow_weak
+                                        for c in series.call_args_list))
+                    self.assertEqual(classic.call_args.kwargs["stop_rule"], "series_full")
+                    self.assertFalse(classic.call_args.kwargs["upload_race_tape_enabled"])
+                    self.assertEqual(len(out["events"]), len(events) + 1)

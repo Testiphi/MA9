@@ -48,12 +48,14 @@ def click(context: Any, x: int, y: int) -> bool:
     return bool(getattr(result, "succeeded", False))
 
 
-def touch_swipe(context, start, end, duration_ms, *, contact=0, end_hold_ms=0, sleep=time.sleep):
+def touch_swipe(context, start, end, duration_ms, *, contact=0, end_hold_ms=0, sleep=time.sleep, observer=None):
     """Cancellable alternative to a blocking remote Swipe. Always release a held contact."""
     ctrl = context.tasker.controller
     wait = cancellable_sleep(context, sleep)
     if stopping(context):
         return False
+    if observer is not None:
+        observer("down", contact)
     job = ctrl.post_touch_down(*start, contact=contact)
     try:
         if not job.wait().succeeded:
@@ -64,9 +66,15 @@ def touch_swipe(context, start, end, duration_ms, *, contact=0, end_hold_ms=0, s
             fraction = step / steps
             wait(max(0, t0 + duration_ms * fraction / 1000 - time.monotonic()))
             point = tuple(round(a + (b - a) * fraction) for a, b in zip(start, end))
-            if stopping(context) or not ctrl.post_touch_move(*point, contact=contact).wait().succeeded:
+            if stopping(context):
+                return False
+            if observer is not None:
+                observer("move", contact)
+            if not ctrl.post_touch_move(*point, contact=contact).wait().succeeded:
                 return False
         wait(end_hold_ms / 1000)
     finally:
+        if observer is not None:
+            observer("up", contact)
         released = ctrl.post_touch_up(contact=contact).wait().succeeded
     return released and not stopping(context)

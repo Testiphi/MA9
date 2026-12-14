@@ -29,7 +29,7 @@ class DashboardTests(unittest.TestCase):
                 os.utime(file, (when, when))
                 return file
             put("", 1, dict(matches_completed=42, milestone_score_latest=38001))
-            self.assertEqual(project(latest_snapshot(root))["event"], "经典多人")
+            self.assertEqual(project(latest_snapshot(root))["event"], "多人上")
             put("mp_trial", 2, dict(matches_completed=1, workflow_completed=21, series_limit=6000,
                                     milestone_score_latest=5000, blue_tokens_start=12345, session_id="private"))
             put("other", 3, dict(phase="unexpected"))

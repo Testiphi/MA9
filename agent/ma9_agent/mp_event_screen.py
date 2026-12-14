@@ -7,7 +7,7 @@ import re
 import cv2
 import numpy as np
 
-from .mp_event_pool import Event
+from .mp_event_pool import Event, UPPER_TITLES
 from .screen_evidence import Evidence, only, words_in
 
 
@@ -71,7 +71,7 @@ def locate_entry(rows, event: Event) -> Entry | None:
     # Derive the title line from the two outer cards. A numeric rank above
     # the title, or a different number of columns, cannot shift the target.
     strip = (30, 355, 1250, 476)
-    classic = rows.unique(strip, {"经典系列赛"}, .90)
+    classic = rows.unique((30, 355, 435, 476), UPPER_TITLES, .90)
     arena = rows.unique(strip, {"对决", "擂台"}, .90)
     if not classic or not arena or abs(classic.y-arena.y) > 25:
         return None
@@ -195,37 +195,18 @@ def read_event_lobby(rows, frame, event: Event) -> EventLobby | None:
     return EventLobby(event, title, remaining, league, rating, rank, score, first)
 
 
-def slipstream_art(frame):
-    """Two magenta panels of the CN slipstream guide and its separate green button."""
-    if frame.shape != (720, 1280, 3):
-        return False
-    for panel in (frame[78:133, 12:82], frame[211:291, 964:1019]):
-        b, g, r = cv2.split(panel)
-        if ((r > 155) & (b < 150) & (g < 89)).mean() < .87:
-            return False
-    b, g, r = cv2.split(frame[609:681, 1067:1244])
-    return ((b < 100) & (g > 184) & (r > 130)).mean() > .72
-
-
-def slipstream_start(frame, words):
-    words = Evidence.read(words)
-    if not slipstream_art(frame):
-        return None
-    title = only(t for t, _, _ in words_in(words, (123, 160, 405, 320), .9) if "不甘落后" in t)
-    check = only(t for t, _, _ in words_in(words, (105, 589, 267, 700), .9) if t == "不再提示")
-    tip = any("滑流" in t for t, _, _ in words_in(words, (736, 357, 1070, 555), .9))
-    label = only(words_in(words, (1045, 580, 1270, 712), 0))
-    if (title and check and tip and label and label[0] == "开始"
-            and label == only(words_in(words, (1122, 621, 1194, 672), .92))):
-        return label[1:]
-    return None
-
-
-def loading_paint(frame, words, point, car_score, lap_area, *, evidence=None):
+def loading_paint(frame, words, point, car_score, lap_area, *, evidence=None, crop_verified=False):
     """Geometric checks on the loading grid. Successful proof is strictly passive."""
     words = Evidence.read(words)
     info = evidence if evidence is not None else {}
-    rating = _number(words, (1050, 221, 1180, 295), threshold=.65)
+    area = (1050, 221, 1180, 295)
+    rating = _number(words, area, threshold=.65)
+    # The class badge can degrade the full-frame OCR. A high-confidence
+    # badge-free crop already matched the selected car. Require agreement
+    # with the full frame, including rejection of any conflicting number.
+    if rating is None and crop_verified and car_score:
+        rating = _number(words, area, threshold=0)
+        info["score_crop_agrees"] = rating == car_score
     info.update(
         own_score=bool(car_score and rating == car_score),
         in_panel=bool(point and 780 <= point[0] <= 975 and 170 <= point[1] <= 315),

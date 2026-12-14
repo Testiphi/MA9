@@ -58,7 +58,7 @@ def daily_binding(context, params, strategy):
 
 def _read(folder, binding):
     if not binding:
-        raise Refused("续跑需要原日常方案和原客户端，请回到经典多人介绍页")
+        raise Refused("续跑需要原日常方案和原客户端，请回到多人上介绍页")
     pointer = json.loads((folder / "mp_active.json").read_bytes())
     sid = pointer["session_id"]
     if not isinstance(sid, str) or not re.fullmatch(r"\d{8}-\d{6}-[a-f0-9]{8}", sid):
@@ -138,7 +138,7 @@ def verify_lobby(context, plan, root):
                 or not lobby.on_intro_screen or lobby.league is None or lobby.league.label != plan["league"]
                 or lobby.rating != plan["rating"]
                 or parse_top_bar_currencies(words, frame=frame)["blue_tokens"] != plan["balance"]):
-            raise Refused("请确认原账号停在经典多人介绍页，段位、评级和余额必须与上次一致")
+            raise Refused("请确认原账号停在多人上介绍页，段位、评级和余额必须与上次一致")
 
 
 def point_to_session(folder, sid):

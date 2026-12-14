@@ -8,6 +8,11 @@ from typing import Callable
 from .mp_control import stopping
 
 
+# The left slot rotates. Other slots may reuse a mode name.
+UPPER_TITLES = ("经典系列赛", "幽灵滑流系列赛", "幽灵系列赛", "无敌系列赛",
+                "幽灵滑流", "幽灵", "经典", "无敌")
+
+
 class Event(Enum):
     TRIAL = "试驾挑战"
     WEEKEND = "周末对决"

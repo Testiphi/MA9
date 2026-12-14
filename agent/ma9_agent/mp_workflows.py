@@ -3,14 +3,28 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import time
 
 from .mp_control import stopping
-from .mp_event_pool import Event
+from .mp_event_pool import Event, UPPER_TITLES
 from .mp_event_screen import CLASSIC_LIMIT
 
 
 BATCH_SIZE = 20
-RUN_LENGTHS = {"preview": 1, "single": 1, "three": 3, "milestone": BATCH_SIZE, "continuous": BATCH_SIZE}
+IDLE_DELAYS = (300, 900, 1800)
+EMPTY_CLASSIC = "selection_failed:no_playable_car_found"
+EMPTY_EVENT = "event_no_available_car"
+RUN_LENGTHS = {"preview": 1, "single": 1, "three": 3, "milestone": BATCH_SIZE, "continuous": BATCH_SIZE,
+               "idle": BATCH_SIZE, "idle_limit": BATCH_SIZE}
+
+
+def retryable_empty(status, row):
+    if status in (EMPTY_CLASSIC, EMPTY_EVENT):
+        return True
+    # A weaker car may still have fuel while a preferred vehicle is empty.
+    return status == "event_no_recommended_car" and any(
+        card.get("reason") == "fuel_unverified" and card.get("fuel") and card["fuel"][0] == 0
+        for page in row.get("event_pages", ()) for card in page)
 
 
 @dataclass(frozen=True)
@@ -23,17 +37,19 @@ class RunDisplay:
     condition: str
 
     @classmethod
-    def from_options(cls, series, target, offset, rule, milestone):
+    def from_options(cls, series, target, offset, rule, milestone, target_league=None):
         if series:
             name, limit = series.event.value, series.limit
         else:
-            name = "经典多人"
+            name = "多人上"
             limit = (CLASSIC_LIMIT if rule in ("series_full", "series_full_or_legend")
                      else milestone if rule == "target_milestone" else None)
         condition = f"系列赛 {limit} 分" if limit else ""
         if not series:
             if rule == "series_full_or_legend":
                 condition += "或升入传奇"
+            elif rule == "target_league" and target_league is not None:
+                condition = f"达到{target_league.label}或以上"
             elif rule and rule != "none" and not condition:
                 condition = "自定义目标"
         return cls(name, target, offset, limit, condition)
@@ -60,7 +76,7 @@ class SeriesSettings:
 
     @property
     def repeat(self):
-        return self.mode in {"milestone", "continuous"}
+        return self.mode in {"milestone", "continuous", "idle", "idle_limit"}
 
     @property
     def live(self):
@@ -68,7 +84,7 @@ class SeriesSettings:
 
     @property
     def limit(self):
-        return self.mode not in {"preview", "continuous"}
+        return self.mode not in {"preview", "continuous", "idle"}
 
 
 def resolve_series(context, argv):
@@ -96,17 +112,26 @@ def resolve_series(context, argv):
     return SeriesSettings(event, mode, weak)
 
 
-def complete_batch(report, expected):
+def complete_batch(report, expected, *, idle_recovery=False):
     """A successful status alone does not grant permission for more starts."""
     stats, rows = report.get("stats"), report.get("rounds")
     if (report.get("status") != "completed" or report.get("stop_reason") or report.get("diagnostics")
-            or not isinstance(stats, dict) or not isinstance(rows, list) or len(rows) != expected):
+            or not isinstance(stats, dict) or not isinstance(rows, list) or len(rows) < expected or len(rows) > expected + (len(IDLE_DELAYS) if idle_recovery else 0)):
         return False
     counts = (report.get("max_rounds"), report.get("completed_rounds"),
               stats.get("matches_completed"), stats.get("start_operations"))
     if any(type(n) is not int or n != expected for n in counts):
         return False
+    confirmed = 0
     for index, row in enumerate(rows, 1):
+        if (idle_recovery and isinstance(row, dict) and row.get("round") == index
+                and retryable_empty(row.get("status"), row)
+                and row.get("list_rechecked") is True and index < len(rows)
+                and all(row.get(k) is False for k in ("start_attempted", "start_sent", "entered",
+                                                      "race_finished", "result_confirmed", "settled", "returned"))
+                and not any(k in row for k in ("purchase_guard", "popup_outcome", "stop_reason"))):
+            continue
+        confirmed += 1
         if (not isinstance(row, dict) or row.get("round") != index
                 or row.get("status") != "completed" or row.get("stop_reason")
                 or not all(row.get(k) is True for k in (
@@ -115,19 +140,26 @@ def complete_batch(report, expected):
         evidence = row.get("result_evidence")
         if not isinstance(evidence, list) or not ("result_screen" in evidence or "settlement_ocr" in evidence):
             return False
-    return True
+    return confirmed == expected
 
 
-def run_batches(context, root, catalog, *, repeat=False, **kwargs):
+def run_batches(context, root, catalog, *, repeat=False, coin_run=None, **kwargs):
     """Keep only one bounded batch in memory. Each batch writes an independent journal."""
     from .mp_runtime import _emit_mp_gui_log, run_mp_repeatable_loop
 
     if repeat and (kwargs.get("allow_start_race") is not True or kwargs.get("continuation")
                    or kwargs.get("daily_binding") or kwargs.get("max_rounds") != BATCH_SIZE):
         raise ValueError("invalid continuous workflow")
+    from .mp_stats import CoinRun
+    coin_run = coin_run or CoinRun()
     count = 0
     while not stopping(context):
-        result = run_mp_repeatable_loop(context, root, catalog, workflow_offset=count if repeat else None, **kwargs)
+        # Keep the starting total immutable from the reporting batch's perspective.
+        result = run_mp_repeatable_loop(context, root, catalog, workflow_offset=count if repeat else None,
+                                        coin_run=CoinRun(coin_run.started, coin_run.earned), **kwargs)
+        earned = result.get("stats", {}).get("coins_earned")
+        if type(earned) is int and earned >= 0:
+            coin_run.earned += earned
         if not repeat:
             return result
         done = result.get("completed_rounds")
@@ -136,15 +168,21 @@ def run_batches(context, root, catalog, *, repeat=False, **kwargs):
         result["workflow_completed"] = count
         if stopping(context) or result.get("status") != "completed":
             return result
-        if not complete_batch(result, BATCH_SIZE):
+        if not complete_batch(result, BATCH_SIZE, idle_recovery=kwargs.get("idle_recovery") is True):
             result["status"] = "batch_unverified"
             _emit_mp_gui_log(context, "无法核对上一批的结算记录，已停止。请检查游戏状态")
             return result
+        if kwargs.get("workflow_blue") is not None:
+            latest = result["stats"].get("blue_tokens_latest")
+            if type(latest) is not int or latest < kwargs["workflow_blue"]:
+                result["status"] = "event_balance_unverified"
+                return result
+            kwargs["workflow_blue"] = latest
         _emit_mp_gui_log(context, f"本次已完成 {count} 局，继续前将重新核对赛事和停止条件")
     return None
 
 
-def run_series(context, root, settings):
+def run_series(context, root, settings, *, workflow_blue=None, previous=None, rotate=False, coin_run=None):
     from .mp_event_runtime import EventSession
     from .mp_runtime import load_mp_car_selection_strategy
     from .runtime_config import RuntimeConfig
@@ -152,7 +190,234 @@ def run_series(context, root, settings):
     if stopping(context):
         return None
     series = EventSession(settings.event, root, stop_at_limit=settings.limit, allow_weak=settings.allow_weak)
+    series.idle_recovery = rotate or settings.mode in ("idle", "idle_limit")
+    if previous:
+        series.title, series.last_score = previous["title"], previous["score"]
     catalog = RuntimeConfig.load(root).load_race_strategies("all_261")
-    return run_batches(context, root, catalog, series=series, repeat=settings.repeat,
+    return run_batches(context, root, catalog, series=series, repeat=settings.repeat, workflow_blue=workflow_blue,
+                       coin_run=coin_run,
+                       idle_recovery=series.idle_recovery, rotate_on_empty=rotate,
                        allow_start_race=settings.live, max_rounds=RUN_LENGTHS[settings.mode],
                        selection_strategy=load_mp_car_selection_strategy(), upload_race_tape_enabled=False)
+
+
+def milestone_events(words):
+    """Distinguish an absent weekend card from a failed read on a four-card hub."""
+    from .mp_event_screen import locate_entry
+    from .screen_evidence import Evidence
+
+    trial = locate_entry(words, Event.TRIAL)
+    if not trial:
+        return None
+    if locate_entry(words, Event.WEEKEND):
+        return (Event.WEEKEND, Event.TRIAL)
+    rows = Evidence.read(words)
+    strip = (30, 355, 1250, 476)
+    left = rows.unique((30, 355, 435, 476), UPPER_TITLES, .90)
+    right = rows.unique(strip, {"对决", "擂台"}, .90)
+    if not left or not right or any("周末" in w.text for w in rows.region((0, 140, 1280, 515), 0)):
+        return None
+    # A missing fourth title must not turn the second column into the middle.
+    if abs(2 * trial.point[0] - left.x - right.x) <= 60:
+        return (Event.TRIAL,)
+    return None
+
+
+class MilestoneNavigation:
+    def __init__(self, context, root):
+        from .gauntlet_guard import DailyGuard
+        from .mp_runtime import frame_of, ocr_roi
+        self.root = root
+        self.guard = DailyGuard(context, frame_of, ocr_roi, time.sleep, None)
+        self.wallet = None
+
+    def hub(self):
+        from .gauntlet_guard import Halt, require_clear
+        previous = None
+        for attempt in range(5):
+            if attempt:
+                self.guard.wait(.3)
+            sample = self.guard.read("milestone_hub")
+            require_clear(sample)
+            events = milestone_events(sample.words)
+            wallet = sample.blue, sample.coins
+            if events and None not in wallet and previous == (events, wallet):
+                if self.wallet and wallet != self.wallet:
+                    raise Halt("event_balance_changed")
+                self.wallet = wallet
+                return events
+            previous = events, wallet
+        raise Halt("milestone_hub_unverified")
+
+    def leave(self, event, item):
+        from .gauntlet_guard import Halt, require_clear
+        from .mp_event_runtime import EventSession, verify_anchors
+        from .mp_event_screen import _back_arrow, _same_view, read_event_lobby, _intro_button
+        from .mp_runtime import selected_league, read_mp_lobby_status, mp_navigation_blocked
+
+        session = EventSession(event, self.root) if event else None
+        wallet = None
+        if session:
+            session.guard = self.guard
+            if not item["full"]:
+                session.back_from_empty_list(expected_blue=item["blue"])
+        for listing in ([True, False] if not event and not item["full"] else [False]):
+            previous = identity = None
+            for attempt in range(5):
+                if attempt:
+                    self.guard.wait(.3)
+                sample = self.guard.read("milestone_return")
+                require_clear(sample)
+                pair = sample.blue, sample.coins
+                if sample.blue != item["blue"] or sample.coins is None or (wallet and wallet != pair):
+                    raise Halt("event_balance_changed")
+                wallet = pair
+                frame, words = sample.frame, sample.words
+                if session:
+                    session._balances(sample)
+                    lobby = read_event_lobby(words, frame, event)
+                    current = (lobby if lobby and lobby.title == item["title"]
+                               and lobby.milestone_score == item["score"] and _intro_button(frame) else None)
+                elif mp_navigation_blocked(frame, words):
+                    raise Halt("race_in_progress")
+                elif listing:
+                    current = selected_league(frame)
+                else:
+                    lobby = read_mp_lobby_status(words, frame=frame)
+                    current = ((lobby.league, lobby.rating, lobby.milestone_score)
+                               if lobby.on_intro_screen and lobby.league is not None
+                               and lobby.milestone_score == item["score"] else None)
+                if (current is not None and current == identity and _back_arrow(previous) and _back_arrow(frame)
+                        and (not listing or _same_view(previous, frame))):
+                    break
+                previous, identity = frame, current
+            else:
+                raise Halt("milestone_return_unverified")
+            fresh = self.guard.capture("milestone_pre_back")
+            if not _back_arrow(fresh) or (not session and mp_navigation_blocked(fresh)):
+                raise Halt("milestone_return_unverified")
+            verify_anchors(fresh, frame, [(0, 0, 58, 52), (70, 94, 188, 63)])
+            self.guard.tap((40, 30), "milestone_back")
+            self.guard.wait(2.1)
+        self.wallet = wallet
+
+
+def run_all_milestones(context, root, *, coin_run=None):
+    from .gauntlet_guard import Halt
+    from .mp_event_screen import LIMITS
+    from .mp_runtime import _emit_mp_gui_log, load_mp_car_selection_strategy
+    from .mp_stats import atomic_json
+    from .runtime_config import RuntimeConfig
+
+    from .mp_stats import CoinRun
+    coin_run = coin_run or CoinRun()
+    nav = MilestoneNavigation(context, root)
+    items = []
+    report = {"status": "running", "events": items}
+    path = root / "debug" / "mp_milestones" / "latest.json"
+
+    def save(status):
+        if status != "waiting":
+            report.pop("retry_at", None)
+            report.pop("pending", None)
+        report["status"] = status
+        report.update(coin_run.snapshot())
+        atomic_json(path, report)
+        return report
+
+    try:
+        nav.guard.check()
+        events = nav.hub()
+        report["weekend"] = Event.WEEKEND in events
+        pending = (*events, None)
+        latest = {}
+        waits = 0
+        while pending:
+            retry = []
+            revisit = False
+            for event in pending:
+                nav.guard.check()
+                name = event.value if event else "多人上"
+                previous = latest.get(event)
+                cap = LIMITS[event] if event else CLASSIC_LIMIT
+                report["current"] = name
+                save("running")
+                _emit_mp_gui_log(context, f"全部刷满 · {name}，目标 {cap} 分")
+                if event:
+                    result = run_series(context, root, SeriesSettings(event, "milestone", False),
+                                        workflow_blue=nav.wallet[0], previous=previous, rotate=True, coin_run=coin_run)
+                else:
+                    catalog = RuntimeConfig.load(root).load_race_strategies("all_261")
+                    result = run_batches(context, root, catalog, repeat=True, allow_start_race=True,
+                                         max_rounds=BATCH_SIZE, stop_rule="series_full", workflow_blue=nav.wallet[0],
+                                         coin_run=coin_run,
+                                         idle_recovery=True, rotate_on_empty=True,
+                                         minimum_score=previous["score"] if previous else None,
+                                         selection_strategy=load_mp_car_selection_strategy(root),
+                                         upload_race_tape_enabled=False)
+                if stopping(context) or result is None:
+                    return save("stopped")
+                status, stats = result["status"], result["stats"]
+                rows = result["rounds"]
+                last = rows[-1] if rows else {}
+                score = stats.get("milestone_score_latest")
+                full = status == "stopped_target_reached" and type(score) is int and score >= cap
+                item = dict(name=name, score=score, limit=cap, status=status, full=full,
+                            completed=result.get("workflow_completed", result["completed_rounds"]),
+                            title=(last.get("lobby") or {}).get("title"), blue=stats.get("blue_tokens_latest"))
+                if item["completed"] and retry:
+                    revisit = True
+                if previous:
+                    if (full or status in (EMPTY_EVENT, EMPTY_CLASSIC, "event_no_recommended_car")) and (
+                            type(score) is not int or score < previous["score"]
+                            or (event and item["title"] != previous["title"])):
+                        return save("milestone_unverified")
+                    if item["completed"] and type(score) is int and score > previous["score"]:
+                        waits = 0
+                    item["completed"] += previous["completed"]
+                    previous.update(item)
+                else:
+                    items.append(item)
+                    latest[event] = item
+                empty = (status in (EMPTY_EVENT, "event_no_recommended_car") if event else status == EMPTY_CLASSIC)
+                if not full and not empty:
+                    return save("milestone_unverified" if status == "stopped_target_reached" else status)
+                if (result.get("diagnostics") or (empty and (last.get("start_attempted") or last.get("start_sent")))
+                        or not rows or type(score) is not int or type(item["blue"]) is not int
+                        or item["blue"] < nav.wallet[0]
+                        or stats["matches_completed"] != result["completed_rounds"]
+                        or sum(bool(r.get("start_sent")) for r in rows) != stats["start_operations"]
+                        or stats["start_operations"] != stats["matches_completed"]
+                        or any(r.get("purchase_guard") or (r.get("start_sent") and not
+                               (r.get("settled") and r.get("returned") and r.get("result_confirmed"))) for r in rows)):
+                    return save("milestone_unverified")
+                if empty:
+                    _emit_mp_gui_log(context, f"{name} {score}/{cap}，暂无合适车辆，先检查其他未满项目")
+                    if retryable_empty(status, last):
+                        retry.append(event)
+                if event or (retry and waits < len(IDLE_DELAYS)):
+                    save("returning")
+                    nav.leave(event, item)
+                    if nav.hub() != events:
+                        raise Halt("event_cycle_changed")
+            if not retry or waits == len(IDLE_DELAYS):
+                break
+            pending = tuple(retry)
+            if revisit:
+                # Racing in another mode may already have restored fuel.
+                continue
+            delay = IDLE_DELAYS[waits]
+            waits += 1
+            report.update(current="等待自然回油", retry=waits, retry_at=time.time() + delay,
+                          pending=[latest[e]["name"] for e in pending])
+            save("waiting")
+            _emit_mp_gui_log(context, f"其余项目均无可用车，{delay // 60} 分钟后复查"
+                             f"（{waits}/{len(IDLE_DELAYS)}） · " + "、".join(report["pending"]))
+            nav.guard.wait(delay)
+            if stopping(context):
+                return save("stopped")
+            if nav.hub() != events:
+                raise Halt("event_cycle_changed")
+        return save("completed" if all(i["full"] for i in items) else "partial")
+    except Halt as exc:
+        return save("stopped" if stopping(context) else exc.reason)

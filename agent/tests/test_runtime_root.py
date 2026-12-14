@@ -84,9 +84,10 @@ class FrozenPublicContractTest(unittest.TestCase):
             ('带Custom的任务', 'MyTask4'),
             ('试驾挑战（选车预演）', '多人_试驾挑战入口'),
             ('周末对决（选车预演）', '多人_周末对决入口'),
+            ('多人里程碑全部刷满', '多人_全部刷满入口'),
         ]
         self.assertEqual([(task["name"], task["entry"]) for task in tasks], expected)
-        self.assertEqual(len(tasks), 60)
+        self.assertEqual(len(tasks), 61)
 
     def test_garage_remainder_action_requires_only_completed_bcd(self):
         from types import SimpleNamespace
@@ -272,6 +273,37 @@ class FrozenPublicContractTest(unittest.TestCase):
 
 
 class RuntimeRootTest(unittest.TestCase):
+    def test_setup_checks_controller_output_and_personal_order_without_input(self):
+        import numpy as np
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from runtime_action import RuntimeValidateAction
+        controller = Mock()
+        ctx = SimpleNamespace(tasker=SimpleNamespace(controller=controller, stopping=False))
+        argv = SimpleNamespace(custom_action_param='{"mode":"configuration_only"}')
+        action = RuntimeValidateAction()
+        with tempfile.TemporaryDirectory() as tmp, patch("runtime_action.find_project_root", return_value=Path(tmp)), \
+                patch("runtime_action.RuntimeConfig.load") as config, patch("ma9_agent.mp_runtime._emit_mp_gui_log") as log:
+            config.return_value.summary.return_value = {}
+            grab = controller.post_screencap.return_value.get
+            for frame in (None, np.zeros((720, 1280)), np.ones((900, 1200))*255):
+                grab.return_value = frame
+                self.assertFalse(action.run(ctx, argv))
+            grab.return_value = np.full((720, 1280, 3), 180, dtype=np.uint8)
+            self.assertTrue(action.run(ctx, argv))
+            self.assertIn("内置", log.call_args.args[1])
+            order = Path(tmp)/"config/mp_car_selection_strategy.json"
+            order.parent.mkdir()
+            order.write_text("bad")
+            self.assertFalse(action.run(ctx, argv))
+            order.write_text('{"schema_version":1,"leagues":{"A":["a"]}}')
+            self.assertTrue(action.run(ctx, argv))
+            self.assertIn("个人", log.call_args.args[1])
+            ctx.tasker.stopping = True
+            self.assertFalse(action.run(ctx, argv))
+            self.assertEqual(grab.call_count, 6)
+            controller.post_click.assert_not_called()
+
     def test_module_chain_marker_is_used_when_executable_and_cwd_are_unmarked(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             account = Path(directory) / "account"

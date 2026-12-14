@@ -13,6 +13,25 @@ from .screen_evidence import Evidence, compact, only, words_in
 from .screen_risk import CRITICAL, SPEND
 
 
+# Fixed panels in (y, x, width, height) order. The replay behind them moves.
+SETTLEMENT_ANCHORS = {
+    "standings": ((61, 580, 300, 29), (615, 75, 386, 70), (635, 478, 200, 35)),
+    "rewards": ((62, 292, 185, 33), (107, 244, 250, 32), (205, 74, 121, 24)),
+    "skip_ad": ((62, 292, 185, 33), (107, 244, 250, 32), (495, 945, 220, 45)),
+    "showcase": ((32, 564, 150, 40), (80, 505, 270, 28)),
+}
+
+
+def rating_offer(words):
+    """Only identifies the transition. Never supplies a target."""
+    rows = Evidence.read(words)
+    return (rows.unique((220, 25, 510, 115), {"比赛奖励"}, .88) is not None
+            and rows.unique((830, 473, 1210, 576), {"观看广告", "免费"}, .88) is not None
+            and "总金币" in rows.all_text and "评级分" in rows.all_text
+            and not CRITICAL.search(rows.all_text)
+            and not re.search(r"购买|支付|确认|花费|充值|点券|消耗|付款|[¥￥$€£]|BUY|PAY", rows.all_text))
+
+
 def settlement_button(frame, words, target):
     """Return a deduplication key only for an enabled, labelled post-race control."""
     x, y = target
@@ -36,8 +55,13 @@ def settlement_button(frame, words, target):
     lime = ((g > 175) & (r > 119) & (b < 90)).mean() > .7
     white = ((g > 200) & (r > 200) & (b > 195)).mean() > .67
     if label == "错失机会":
-        return "skip_ad" if white and "观看广告" in text else None
-    if "观看广告" in text:
+        # The upper "free" button can start a video. Only the separate
+        # lower refusal is eligible, including when the offer caption scrolls.
+        offer = "观看广告" in text or (
+            "比赛奖励" in text and "总金币" in text and "评级分" in text
+            and rows.unique((900, 480, 1190, 572), {"免费"}, .92))
+        return "skip_ad" if white and offer and not re.search(r"[¥￥$€£]|确认|付款", text) else None
+    if "观看广告" in text or rating_offer(words):
         return None
     if "比赛奖励" in text or "总金币" in text:
         return "rewards" if lime and label == "继续" else None

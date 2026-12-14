@@ -100,7 +100,13 @@ class EvidenceTests(unittest.TestCase):
 
     def test_unverified_spend_and_unknown_close_layout_cannot_yield_input(self):
         f = np.zeros((720, 1280, 3), np.uint8)
-        for cue in ("广告", "点券", "补票", "支付", "¥6", "断线", "服务器错误", "异地登录"):
+        for cue in ("广告", "点券", "补票", "支付", "¥6"):
+            rows = [dict(text=cue, confidence=.03)]
+            self.assertIs(recognize_interruption(f, rows, stage="matching").response, Response.STOP)
+            passive = recognize_interruption(f, rows, stage="race")
+            self.assertIs(passive.response, Response.OBSERVE)
+            self.assertIsNone(passive.popup)
+        for cue in ("断线", "服务器错误", "异地登录"):
             for stage in ("matching", "race"):
                 verdict = recognize_interruption(f, [dict(text=cue, confidence=.03)], stage=stage)
                 self.assertIs(verdict.response, Response.STOP)

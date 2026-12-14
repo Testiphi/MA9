@@ -9,7 +9,7 @@ from typing import Any, Mapping
 import numpy as np
 
 from .screen_evidence import Evidence, center, confidence, only
-from .screen_risk import risk_words
+from .screen_risk import risk_words, vehicle_risk_rows
 from .mp_classic_screen import _DETAIL_PLAY_TOKENS, _parse_comma_int, read_mp_detail_status
 from .mp_card_screen import _norm_car_key
 from .vehicle_screen import normalize, normalize_vehicle_key
@@ -254,6 +254,51 @@ def _missing_card_rank_match(words, selection, catalog):
                 and [t for t, _, _ in catalog if model in t] == [title])
 
 
+def rolling_title(rows, selection, catalog, coverage):
+    """Join overlapping exact slices only within one uninterrupted detail check."""
+    plate = Nameplate.read(rows)
+    expected = selection["performance"]
+    card = selection["card"]
+    brand, label, _ = _labels(rows)
+    if (plate.conflict or plate.rating != expected["rating"] or plate.rating != card.get("rating")
+            or not brand or not label or min(brand.score, label.score) < .90 or len(plate.names) != 2):
+        coverage.clear()
+        return False
+    make = _norm_car_key(sorted(plate.names)[0][2])
+    title = expected["model"]
+    model = title[len(make)+1:]
+    if (not make or not title.startswith(make+" ") or len(model) < 14
+            or _norm_car_key(card.get("vehicle_title")) not in (model, title)
+            or [t for t, _, _ in catalog if model in t] != [title]):
+        coverage.clear()
+        return False
+    part = _norm_car_key(label.text).replace(" ", "")
+    full = model.replace(" ", "")
+    if len(part) < 7 or full.count(part) != 1:
+        coverage.clear()
+        return False
+    start = full.index(part)
+    end = start + len(part)
+    if coverage and (coverage[0] != make or min(coverage[2], end) - max(coverage[1], start) < 4):
+        coverage.clear()
+    if not coverage:
+        coverage[:] = [make, start, end, 1]
+    elif start < coverage[1] or end > coverage[2]:
+        coverage[:] = [make, min(start, coverage[1]), max(end, coverage[2]), coverage[3]+1]
+    return coverage[1] == 0 and coverage[2] == len(full) and coverage[3] >= 2
+
+
+def clipped_pair(selection, evidence):
+    """A matching suffix buys a reread or exclusion only, never a score."""
+    score = evidence.get("rating")
+    expected = selection["card"].get("rating")
+    return (type(score) is int and type(expected) is int and 500 <= score < 1000 <= expected
+            and expected % 1000 == score and expected == selection["performance"]["rating"]
+            and not evidence.get("blocked_reason") and evidence.get("touchdrive_on") is True
+            and evidence.get("fuel_cur") and all(evidence.get(k) == selection["detail"].get(k)
+                                                for k in ("fuel_cur", "fuel_max")))
+
+
 def _scroll_fragment(words, selection, catalog):
     """One independently readable, catalog-unique slice of a scrolling model."""
     names, rating = detail_identity(words)
@@ -343,6 +388,42 @@ _IDENTITY_PROOFS = (
 )
 
 
+def clipped_rating_retry(frame, words, selection, evidence, recognize):
+    """Explain a clipped thousands digit. Never promote the suspect frame to a Start proof."""
+    import cv2
+    from .button_frames import label_state
+    prior = selection["detail"]
+    expected = selection["card"].get("rating")
+    score = evidence.get("rating")
+    if (type(expected) is not int or type(score) is not int or not 500 <= score < 1000 <= expected
+            or expected % 1000 != score or selection["performance"].get("rating") != expected
+            or not evidence.get("title_match") or evidence.get("blocked_reason")
+            or not evidence.get("fuel_cur") or evidence.get("touchdrive_on") is not True
+            or any(evidence.get(k) != prior.get(k) for k in ("fuel_cur", "fuel_max", "touchdrive_on"))
+            or label_state(evidence.get("play_button_text"), _DETAIL_PLAY_TOKENS) == "conflict"
+            or frame.shape != (720,1280,3) or risk_words(vehicle_risk_rows(words, frame))):
+        return False
+    plate = Nameplate.read(words)
+    if plate.conflict or plate.rating != score:
+        return False
+    # Read the whole score, including the possible leading digit to the left of
+    # the detected box. A maximum on the right of a slash is never a substitute.
+    for scale in (2, 3):
+        zoom = cv2.resize(frame[118:165,821:1040], None, fx=scale, fy=scale,
+                          interpolation=cv2.INTER_CUBIC)
+        rows = recognize(zoom, (0,0,zoom.shape[1],zoom.shape[0]))
+        digits = [r for r in rows if re.search(r"[0-9]", str(r.get("text", "")))]
+        if len(digits) != 1 or risk_words(rows) or confidence(digits[0]) < .95:
+            return False
+        text = unicodedata.normalize("NFKC", digits[0]["text"]).strip()
+        match = re.fullmatch(r"([1-5],?[0-9]{3})(?:/([1-6],?[0-9]{3}))?", text)
+        if not match or int(match[1].replace(",", "")) != expected:
+            return False
+        if match[2] and int(match[2].replace(",", "")) != selection["performance"].get("max_rank"):
+            return False
+    return True
+
+
 def resolve_detail(failure, evidence, words, selection, catalog, previous, index):
     """Adjudicate a single verification. Only uncertainty can request more evidence."""
     if failure not in (None, "vehicle_changed", "vehicle_unverified", "unsafe_detail"):
@@ -369,10 +450,20 @@ def resolve_detail(failure, evidence, words, selection, catalog, previous, index
         label = (evidence["play_button_text"] or "").upper()
         same_car = (evidence["title_match"] or (rating is not None and rating == selection["card"].get("rating"))
                     or _missing_card_rank_match(plate, selection, catalog))
-        if (same_car and not evidence["blocked_reason"] and evidence["touchdrive_on"] is True
-                and (not label or label in _DETAIL_PLAY_TOKENS)
+        from .button_frames import label_state, retry_delay
+        state = label_state(label, _DETAIL_PLAY_TOKENS)
+        # A missing list score and a scrolling title can coincide with the
+        # sweep. The independent detail score buys time, never a Start proof.
+        expected = (selection.get("performance") or {}).get("rating")
+        if rating and any(other and rating != other for other in (selection["card"].get("rating"), expected)):
+            return DetailDecision("rating_changed")
+        if ((same_car or (rating and rating == expected))
+                and not evidence["blocked_reason"] and evidence["touchdrive_on"] is True
+                and state != "conflict"
+                and evidence.get("fuel_max") == selection["detail"].get("fuel_max")
                 and evidence["fuel_cur"] and evidence["fuel_cur"] == selection["detail"]["fuel_cur"]):
-            return DetailDecision(failure, "play_unlit", .2)
+            return DetailDecision(failure, "button_fragment" if state == "fragment" else "play_unlit",
+                                  retry_delay(index))
     if failure:
         return DetailDecision(failure)
     performance = selection["performance"]

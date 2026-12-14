@@ -1,6 +1,7 @@
 """One local rotating-series session. The shared MP loop owns the sole race-start input."""
 from __future__ import annotations
 
+import re
 import time
 import unicodedata
 
@@ -8,13 +9,13 @@ import cv2
 from maa.pipeline import JOCR, JRecognitionType
 
 from .common_popups import CommonPopupKind, classify_common_popup
-from .gauntlet_guard import DailyGuard, Halt, reject_risk, require_clear
+from .gauntlet_guard import DailyGuard, Halt, require_clear
 from .mp_control import touch_swipe
 from .mp_event_pool import Event, order_eligible
-from .mp_event_rewards import promotion_card, receipt_ready, reward_layout, settlement_button
+from .mp_event_rewards import SETTLEMENT_ANCHORS, promotion_card, receipt_ready, reward_layout, settlement_button
 from .mp_event_screen import (
     LIMITS, TRIAL_TIERS, _back_arrow, _intro_button, _same_body, _same_entry, _same_view, _tail,
-    locate_entry, read_event_lobby, slipstream_start, words_in,
+    locate_entry, read_event_lobby, words_in,
 )
 from .mp_result_screen import _verified_loss_result
 from .mp_event_selection import (
@@ -22,6 +23,25 @@ from .mp_event_selection import (
 )
 from .screen_risk import risk_words
 from .vehicle_screen import detect_cards
+
+
+def _split_loss_hint(words, before):
+    """Only permits another read, never a settlement click."""
+    if type(before) is not int:
+        return False
+    ratings = [int(m[1].replace(",", "")) for text, _, _ in words_in(words, (155, 550, 331, 603), .90)
+               if (m := re.fullmatch(r"评级分[：:]([1-4],?\d{3})", text))]
+    losses = [int(m[1]) for text, _, _ in words_in(words, (317, 550, 403, 603), .60)
+              if (m := re.fullmatch(r"\d?[￥¥]([1-9]\d?)", text))]
+    return len(ratings) == len(losses) == 1 and ratings[0] + losses[0] == before
+
+
+def verify_anchors(fresh, frame, boxes, settlement=None):
+    delta = cv2.absdiff(fresh, frame).mean(axis=2)
+    anchors = SETTLEMENT_ANCHORS[settlement] if settlement else ((19, 494, 500, 26),)
+    for y, x, w, h in (*boxes, *anchors):
+        if (delta[y:y+h, x:x+w] > 40).mean() > .05:
+            raise Halt("event_screen_changed")
 
 
 def stop_message(status, event):
@@ -32,9 +52,14 @@ def stop_message(status, event):
     if status in {"event_no_recommended_car", "event_no_available_car"}:
         return ("没有高于满改分 90% 的候选，可在本赛事打开弱车兜底"
                 if status == "event_no_recommended_car" else "本期没有能核实身份、准入和燃油的车辆，请检查列表")
-    if status in {"event_balance_changed", "event_balance_unverified", "balance_decreased",
-                  "blue_tokens_conflicting", "blue_tokens_decreased"}:
-        return "无法核对余额或余额发生变化，请先检查账号和消费记录"
+    if status == "event_balance_unverified":
+        return "未能核实蓝币或金币余额，已停止，请检查顶部余额栏"
+    if status == "blue_tokens_conflicting":
+        return "同一画面读到多个蓝币数值，已停止，请核对余额"
+    if status == "event_balance_changed":
+        return "蓝币或金币读数前后不一致，已停止，请核对余额"
+    if status in {"balance_decreased", "blue_tokens_decreased"}:
+        return "蓝币读数下降，已停止，请核对余额和消费记录"
     if status in {"event_intro_unverified", "event_entry_changed", "event_intro_changed", "event_cycle_changed"}:
         return f"请确认{event.value}仍开放，停在多人主页或该赛事介绍页再运行"
     if status == "event_score_regressed":
@@ -76,6 +101,7 @@ class EventSession:
         self.event = event
         self.limit = LIMITS[event] if stop_at_limit else None
         self.allow_weak = allow_weak
+        self.idle_recovery = False
         self.catalog = catalog_for_events(root)
         self.number_fn = number_fn
         self.lobby = self.listing = self.car = None
@@ -144,25 +170,6 @@ class EventSession:
         self.guard.check()
         return self.car.score if self.car and text in (str(self.car.score), f"{self.car.score:,}") else None
 
-    def continue_slipstream(self, row, frame):
-        """Only after a confirmed submission, never touch 'do not show again'."""
-        if not row.get("start_sent") or row.get("entered") or row.get("slipstream_tip"):
-            raise Halt("event_tip_unexpected")
-        point = None
-        for i in range(2):
-            s = self.guard.read("event_tip_verify") if i else self.guard.read("event_tip", frame=frame)
-            det = classify_common_popup(s.words, frame=s.frame, inspect_loading_overlay=True)
-            reject_risk(s, popup=det)
-            target = slipstream_start(s.frame, s.words)
-            if (not det or det.kind != CommonPopupKind.GAMEPLAY_MECHANIC_TIP or not target
-                    or target != det.target or (i and target != point)):
-                raise Halt("event_tip_unverified")
-            point = target
-        self._unchanged(s.frame, [(209, 114, 273, 107), (606, 1067, 177, 77), (613, 77, 177, 68)])
-        row["slipstream_tip"] = True
-        self.guard.tap(point, "slipstream_tip")
-        self.guard.wait(1.25)
-
     def promotion_reward(self, row, frame, words, det):
         """A promotion must follow a confirmed race and advance to the next trial league."""
         if (self.event is not Event.TRIAL or not row["result_confirmed"] or not row["race_finished"]
@@ -220,6 +227,13 @@ class EventSession:
             right = _verified_loss_result(fresh, sample.words, before, repeat=True)
             if left and right and left[1:] == right[1:]:
                 det = right[0]
+            elif (not row.get("event_standings_resampled") and _split_loss_hint(sample.words, before)
+                  and settlement_button(fresh, sample.words, point) == "standings"):
+                # A pulsing red loss arrow can split into a separate OCR price.
+                # Discard the pair without tapping. The next pair must pass all checks.
+                row["event_standings_resampled"] = True
+                self.guard.wait(.25)
+                return False
         if det and det.kind != CommonPopupKind.SETTLEMENT_CONTINUE:
             raise Halt("event_settlement_changed")
         if (not det or det.target != point or settlement_button(fresh, sample.words, point) != key
@@ -229,27 +243,44 @@ class EventSession:
         before, after = (f[y-20:y+20, x-80:x+80] for f in (frame, fresh))
         if (cv2.absdiff(before, after).mean(axis=2) > 40).mean() > .04:
             return False
-        self._unchanged(fresh, [(y-20, x-80, 160, 40)])
+        self._unchanged(fresh, [(y-20, x-80, 160, 40)], settlement=key)
         row.update(event_last_continue=key, event_last_layout=layout)
         return True
 
-    def _intro(self):
-        first = self._read("event_entry")
+    def _entry_read(self, stage):
+        # During the transition the top bar may appear later than the event title.
+        for attempt in range(4):
+            if attempt:
+                self.guard.wait(.35)
+            sample = self.guard.read(stage)
+            require_clear(sample)
+            if self.amounts and any(v is not None and v != old
+                                    for v, old in zip((sample.blue, sample.coins), self.amounts)):
+                raise Halt("event_balance_changed")
+            if sample.blue is not None and sample.coins is not None:
+                self._balances(sample)
+                return sample
+        raise Halt("event_balance_unverified")
+
+    def _intro(self, *, allow_hub=True):
+        first = self._entry_read("event_entry")
         entry = locate_entry(first.words, self.event)
+        if entry and not allow_hub:
+            raise Halt("event_state_changed")
         if entry:
-            other = self._read("event_hub_verify")
+            other = self._entry_read("event_hub_verify")
             second = locate_entry(other.words, self.event)
             if not _same_entry(entry, second):
                 raise Halt("event_entry_changed")
             self._unchanged(other.frame, second.panels)
             self.guard.tap(second.point, "event_hub")
             self.guard.wait(2.1)
-            first = self._read("event_intro")
+            first = self._entry_read("event_intro")
         previous = None
-        for attempt in range(5):
+        for attempt in range(10 if self.idle_recovery else 5):
             if attempt:
-                self.guard.wait(.23)
-                first = self._read("event_intro_verify")
+                self.guard.wait(.23 if attempt < 5 else 1.)
+                first = self._entry_read("event_intro_verify")
             lobby = read_event_lobby(first.words, first.frame, self.event)
             if lobby and (entry and (entry.title, entry.remaining) != (lobby.title, lobby.remaining)
                           or self.title and self.title != lobby.title):
@@ -264,6 +295,24 @@ class EventSession:
             else:
                 previous = None
         raise Halt("event_intro_unverified")
+
+    def back_from_empty_list(self, *, expected_blue):
+        previous = None
+        for attempt in range(5):
+            if attempt:
+                self.guard.wait(.3)
+            sample = self._list_sample("empty_list")
+            if sample.blue != expected_blue:
+                raise Halt("event_balance_changed")
+            list_identity(sample, self.event, first=False)
+            if (previous is not None and _same_view(previous.frame, sample.frame)
+                    and _back_arrow(previous.frame) and _back_arrow(sample.frame)):
+                self._unchanged(sample.frame, [(0, 0, 58, 52), (70, 94, 188, 63)])
+                self.guard.tap((40, 30), "empty_list_back")
+                self.guard.wait(2.1)
+                return
+            previous = sample
+        raise Halt("milestone_return_unverified")
 
     def after_rejection(self):
         """Return only from the verified car list after an explicit server rejection."""
@@ -395,9 +444,10 @@ class EventSession:
 
     def verify(self, stage="event_detail"):
         """Recheck without side effects, including after the shared balance checkpoint."""
+        from .button_frames import retry_delay
         for i in range(5):
             if i:
-                self.guard.wait(.25)
+                self.guard.wait(retry_delay(i-1))
             sample = self._read(stage)
             proof = {}
             try:
@@ -451,13 +501,10 @@ class EventSession:
         self._read("event_button_pulse", frame=fresh)
         return False
 
-    def _unchanged(self, frame, boxes):
+    def _unchanged(self, frame, boxes, *, settlement=None):
         """Last-moment pixel gate after OCR. Never issue a second tap on stale evidence."""
         fresh = self.guard.capture("event_pre_input")
-        delta = cv2.absdiff(fresh, frame).mean(axis=2)
-        for y, x, w, h in boxes + [(19, 494, 500, 26)]:
-            if (delta[y:y+h, x:x+w] > 40).mean() > .05:
-                raise Halt("event_screen_changed")
+        verify_anchors(fresh, frame, boxes, settlement)
         return fresh
 
     def _choose(self, row):

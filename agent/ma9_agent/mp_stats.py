@@ -193,6 +193,23 @@ def format_duration_hms(seconds: float) -> str:
 
 
 @dataclass
+class CoinRun:
+    """One user-started task, including navigation, retries and waits between batches."""
+    started: float = field(default_factory=time.monotonic)
+    earned: int = 0
+
+    def snapshot(self, batch_coins=0):
+        seconds = max(0., time.monotonic() - self.started)
+        coins = self.earned + batch_coins
+        return dict(workflow_elapsed_s=round(seconds, 1), workflow_coins_earned=coins,
+                    coins_per_hour=_coin_rate(coins, seconds))
+
+
+def _coin_rate(coins, seconds):
+    return round(coins * 3600 / seconds) if seconds >= 10 and coins > 0 else None
+
+
+@dataclass
 class MPSessionStats:
     """Live & persistent statistics for an autonomous Multiplayer run."""
 
@@ -225,6 +242,7 @@ class MPSessionStats:
     coins_start: int | None = None
     coins_latest: int | None = None
     coins_earned_settlement: int = 0
+    coin_run: CoinRun | None = None
     blue_tokens_start: int | None = None
     blue_tokens_latest: int | None = None
     league_start: str | None = None
@@ -479,12 +497,16 @@ class MPSessionStats:
             return None
         return round(self.matches_completed * 3600.0 / sec, 2)
 
+    def coin_summary(self):
+        if self.coin_run is not None:
+            return self.coin_run.snapshot(self.coins_earned_best)
+        seconds = self.elapsed_s
+        return dict(workflow_elapsed_s=round(seconds, 1), workflow_coins_earned=self.coins_earned_best,
+                    coins_per_hour=_coin_rate(self.coins_earned_best, seconds))
+
     @property
     def coins_per_hour(self) -> int | None:
-        sec = self.elapsed_s
-        if sec < 10.0 or self.coins_earned_best == 0:
-            return None
-        return int(round(self.coins_earned_best * 3600.0 / sec))
+        return self.coin_summary()["coins_per_hour"]
 
     @staticmethod
     def _avg(values: list[float]) -> float | None:
@@ -503,7 +525,7 @@ class MPSessionStats:
         self.completed_phases.append(result)
         return result
 
-    def format_summary_line(self) -> str:
+    def format_summary_line(self, *, totals=None) -> str:
         """One-line human-readable status summary for CLI/UI status bars."""
         lg = self.league_latest or "未知段位"
         rt = f"{self.rating_latest:,}" if self.rating_latest is not None else "-"
@@ -512,18 +534,31 @@ class MPSessionStats:
         ms_d = f" (+{self.milestone_score_earned:,})" if self.milestone_score_earned else ""
         wr = f"{self.win_rate * 100:.0f}%" if self.win_rate is not None else "-"
         pr = f"{self.podium_rate * 100:.0f}%" if self.podium_rate is not None else "-"
-        cph = f" ({self.coins_per_hour:,}/h)" if self.coins_per_hour is not None else ""
+        totals = totals or self.coin_summary()
+        rate = totals["coins_per_hour"]
+        cph = f" ({rate:,}/h)" if rate is not None else ""
+        decrease = sum(-d for d in self.balance_changes if d < 0)
+        blue = "蓝币余额采样不全"
+        if decrease:
+            blue = f"蓝币读数累计减少 {decrease:,}" + ("" if self.balance_complete else "（采样不全）")
+        elif (not self.start_operations and not self.matches_started and self.balance_snapshots
+              and self.balance_snapshots[-1].get("stage") == "intro"
+              and self.balance_snapshots[-1].get("blue_tokens") is not None):
+            blue = f"未发车，蓝币余额 {self.blue_tokens_latest:,}"
+        elif self.balance_complete:
+            blue = "蓝币未观测到减少"
         return (
-            f"[运行 {format_duration_hms(self.elapsed_s)} | "
+            f"[运行 {format_duration_hms(totals['workflow_elapsed_s'])} | "
             f"{lg} {rt}{rt_d} | 系列赛分 {ms}{ms_d} | "
             f"闭环 {self.matches_completed}/{self.matches_started}(连稳{self.current_clean_streak}) "
             f"胜率{wr} 前三{pr} | "
-            f"金币 +{self.coins_earned_best:,}{cph} | 蓝币观测减少 {self.blue_tokens_spent if self.balance_complete else '未知'} | 重启 {self.restarts}]"
+            f"任务累计金币 +{totals['workflow_coins_earned']:,}{cph} | {blue} | 重启 {self.restarts}]"
         )
 
     def to_dict(self) -> dict[str, Any]:
         sec = self.elapsed_s
         h_sec = self.healthy_uptime_s
+        totals = self.coin_summary()
         return {
             "session_id": self.session_id,
             "started_at_iso": self.started_at_iso,
@@ -585,7 +620,8 @@ class MPSessionStats:
             "coins_earned_top_bar": self.coins_earned_top_bar,
             "coins_earned_settlement": self.coins_earned_settlement,
             "coins_earned": self.coins_earned_best,
-            "coins_per_hour": self.coins_per_hour,
+            "batch_coins_per_hour": _coin_rate(self.coins_earned_best, sec),
+            **totals,
             "blue_tokens_start": self.blue_tokens_start,
             "balance_snapshots": self.balance_snapshots,
             "balance_confidence": "sampled" if self.balance_complete else "unknown",
@@ -606,7 +642,7 @@ class MPSessionStats:
             "tracks_seen": dict(self.tracks_seen),
             "last_error": self.errors[-1] if self.errors else None,
             "errors": list(self.errors[-20:]),
-            "summary_line": self.format_summary_line(),
+            "summary_line": self.format_summary_line(totals=totals),
         }
 
     def save(self, path: str | Path) -> Path:
