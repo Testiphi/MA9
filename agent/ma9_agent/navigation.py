@@ -20,7 +20,7 @@ from .screen_risk import CRITICAL
 from .screen_evidence import merged
 from .mp_event_runtime import verify_anchors
 from .mp_event_screen import _back_arrow, locate_entry, read_event_lobby, words_in
-from .mp_result_screen import ResultObservation
+from .mp_result_screen import ResultObservation, weak_rating_price
 from .mp_workflows import milestone_events
 from .mp_control import stopping
 from .selection_runtime import frame_of, ocr_roi
@@ -56,7 +56,7 @@ def route(frame, words, goal, home):
     if ad:
         return "huawei", ad
     popup = classify_common_popup(words, frame=frame, allow_settlement=True)
-    if reward_badge_wait(words, popup):
+    if reward_badge_wait(words, popup) or weak_rating_price(frame, words, popup) is not None:
         return "recheck_price", None
     wait = navigation_wait(frame, words, popup)
     if wait:
@@ -143,6 +143,8 @@ def route(frame, words, goal, home):
             return "back_detail", (40, 30)
         if re.search("车库|只看我的车|仅拥有", merged(words)):
             return "back_list", (40, 30)
+        if "每日车辆战利品" in merged(words) and "俱乐部奖励" in merged(words):
+            return "back_loot", (40, 30)
         if re.search("每日赛事|赛季通行证", merged(words)):
             return "back_event", (40, 30)
     return None

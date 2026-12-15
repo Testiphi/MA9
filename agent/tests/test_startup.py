@@ -93,6 +93,34 @@ class StartupTests(TestCase):
         with self.assertRaises(Halt):
             join.solo_receipt(f, words, set())
 
+    def test_loot_receipt_from_cold_start(self):
+        words = [ui.word("你的用时00:23:103", 360, 122), ui.word("比赛结果", 355, 73),
+                 ui.word("时间", 1065, 173), ui.word("00:23.103", 1111, 211), ui.word("继续", 1044, 647)]
+        pages = [(ui.reward()[0], words), ui.reward(), ui.hub()]
+        def capture(_):
+            self.page = pages[len(self.ctrl.actions)]
+            return self.page[0]
+        self.assertTrue(recover_navigation(self.ctx, ui.ROOT, "main", startup="smart", report=self.trace,
+                        capture=capture, ocr=lambda *_: self.page[1], sleep=lambda _: None), self.trace)
+        self.assertEqual(self.ctrl.actions, [("click", 1044, 647), ("click", 1052, 651)])
+
+    def test_loot_decline_cold_start_requires_both_controls(self):
+        import cv2
+        join = JoinRace(self.ctx, ui.ROOT, "smart", Mock(), self.trace)
+        f = ui.blank()
+        f[610:695, 910:1190] = 255
+        for name, x, y in (("reward", 286, 55), ("decline", 994, 634)):
+            tpl = cv2.imread(str(ui.ROOT / "assets/resource/image/daily_loot" / (name+".png")))
+            h, w = tpl.shape[:2]
+            f[y:y+h, x:x+w] = tpl
+        words = [ui.word("比赛奖励", 355, 73), ui.word("总金币", 150, 470),
+                 ui.word("你的用时", 220, 115), ui.word("观看广告", 1076, 519)]
+        self.assertEqual(join.solo_receipt(f, words, set()), ("animation", None))
+        words.append(ui.word("错失机会", 1053, 652))
+        self.assertEqual(join.solo_receipt(f, words, set()), ("solo_decline", (1053, 652)))
+        with self.assertRaises(Halt):
+            join.solo_receipt(f, words + [ui.word("¥6", 445, 378, .4)], set())
+
     def test_stop_while_waiting(self):
         def wait(_):
             self.ctx.tasker.stopping = True

@@ -17,7 +17,7 @@ from .mp_event_screen import (
     LIMITS, TRIAL_TIERS, _back_arrow, _intro_button, _same_body, _same_entry, _same_view, _tail,
     locate_entry, read_event_lobby, words_in,
 )
-from .mp_result_screen import _verified_loss_result
+from .mp_result_screen import _verified_loss_result, rating_recheck
 from .mp_event_selection import (
     ListObservation, _card_still_safe, catalog_for_events, detail_car, list_identity, survey_page,
 )
@@ -221,6 +221,8 @@ class EventSession:
         sample = self.guard.read("event_settlement_verify")
         fresh = sample.frame
         det = classify_common_popup(sample.words, frame=fresh, allow_settlement=True)
+        if key == "standings" and row.get("result_confirmed") and rating_recheck(row, fresh, sample.words, det):
+            return False  # Discard both frames. A new pair must pass the full guard.
         if det and det.reason == "reward_spend_overlay" and key == "standings" and row.get("result_confirmed"):
             before = row["lobby"]["rating"]
             left = _verified_loss_result(frame, words, before, repeat=True)

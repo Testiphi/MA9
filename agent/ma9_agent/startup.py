@@ -90,18 +90,20 @@ class JoinRace:
 
     def solo_receipt(self, frame, words, sent):
         """Re-use the zero-ticket workflow's fixed controls, never a generic continue tap."""
-        from .daily_loot import Loot
+        from .daily_loot import Loot, solo_time
         from .gauntlet_guard import Sample, reject_risk
         text = merged(words)
         result = all(t in text for t in ("比赛结果", "你的用时", "时间")) and "你的排名" not in text
-        if not result and ("solo_result", "") not in sent:
+        prior = ("solo_result", "") in sent
+        reward = "比赛奖励" in text and "总金币" in text and "你的用时" in text
+        if not result and not prior and not reward and "车辆战利品" not in text:
             return None
         if is_race_hud_alive(frame, bgr=True).alive or mp_navigation_blocked(frame, words):
             return None
         screen = Loot(self.context, self.root, self.root / "debug")
         screen.rows, screen.text, screen.frame = words, text, frame
         key = pos = None
-        if result and ResultObservation.read(words).values.get("race_time"):
+        if result and (solo_time(text) or ResultObservation.read(words).values.get("race_time")):
             key, pos = "solo_result", screen.button("继续", (885, 605, 1225, 708))
         elif not result and screen.match("reward", (220, 15, 500, 130), .90):
             if any(t in text for t in ("观看广告", "三倍", "错失机会")):
@@ -112,11 +114,25 @@ class JoinRace:
             key, pos = "solo_prize", screen.match("prize_next", (1020, 610, 1270, 714), .93)
         if pos:
             check_risk(frame, words)
-            reject_risk(Sample(frame, words, None, None))
+            sample = Sample(frame, words, None, None)
+            if key == "solo_decline":
+                from .mp_event_rewards import settlement_button
+                # Only the exact upper video label is expected on this page.
+                # Its lower refusal still requires a template AND a white labelled button.
+                ad = screen.button("观看广告", (900, 470, 1210, 575))
+                if not ad:
+                    return "animation", None
+                rows = [w for w in words if not (w["text"].strip() == "观看广告"
+                        and tuple(w["box"][i]+w["box"][i+2]//2 for i in (0, 1)) == ad)]
+                reject_risk(sample, words=rows)
+                if settlement_button(frame, words, pos) != "skip_ad":
+                    return "animation", None
+            else:
+                reject_risk(sample)
             if any(t in text for t in ("对决券", "资格赛", "本轮挑战", "重新开始", "退出比赛", "放弃")):
                 raise Halt("请先确认当前赛事进度")
             return key, pos
-        return ("animation", None) if result else None
+        return ("animation", None) if result or key == "solo_decline" else None
 
     def drive(self):
         # A late join can first see 80%. The existing jump filter still requires
@@ -134,6 +150,9 @@ class JoinRace:
                 return "unsafe_interruption"
             obs = ResultObservation.read(words)
             text = merged(words)
+            from .daily_loot import solo_time
+            if "比赛结果" in text and "你的排名" not in text and solo_time(text):
+                return "receipt:time:" + solo_time(text)
             if (obs.standings or ("比赛结果" in text and "你的用时" in text)) and obs.values.get("race_time"):
                 return "receipt:time:" + str(obs.values["race_time"])
             if obs.rewards and obs.confirmed:

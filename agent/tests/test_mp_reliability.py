@@ -238,6 +238,16 @@ class Reliability(IsolatedMPTest):
                 self.assertEqual(self.ctrl.actions[-1], ("click", 1040, 640))
                 self.assertEqual(out["completed_rounds"], int(mode == "fade"))
 
+    def test_weak_rating_price_is_read_only_until_two_clean_results(self):
+        for mode in ("fade", "persistent", "price", "changed", "strong"):
+            with self.subTest(mode=mode):
+                out = self.simulate(["ok"], late_loss="split_" + mode, intro_base=1147)
+                row = out["rounds"][0]
+                self.assertEqual(self.ctrl.actions.count(("click", 1060, 648)), int(mode == "fade"))
+                self.assertEqual(out["status"], "completed" if mode == "fade" else "stopped_popup_guard")
+                expected = {"persistent": 6, "strong": 0, "price": 0}.get(mode, 2)
+                self.assertEqual(len(row.get("rating_price_confidence", [])), expected)
+
     def test_loss_pulse_requires_stable_panel_and_stops(self):
         ctx = _FakeContext(_FakeController())
         lit = BLANK.copy()
@@ -320,6 +330,19 @@ class Reliability(IsolatedMPTest):
         self.ctx = ctx
         def ocr(_, frame, roi):
             if frame is state.get("loss"):
+                if late_loss.startswith("split_"):
+                    n = state["reads"] = state.get("reads", 0) + 1
+                    clock = "00:39.299" if late_loss == "split_changed" and n > 2 else "00:39.199"
+                    result = [dict(text=t, confidence=.99, box=b) for t,b in (
+                        ("第4", [38,603,158,97]), ("你的排名评级分：1,141", [44,566,288,32]),
+                        ("你的用时", [280,615,92,30]), (clock, [284,643,158,33]),
+                        ("排行榜", [577,633,65,31]), ("继续", [1032,632,57,31]))]
+                    if n <= 2 or late_loss == "split_persistent":
+                        result.append(dict(text="¥6", confidence=.98 if late_loss == "split_strong" else .527475,
+                                           box=[320,573,50,18]))
+                    if late_loss == "split_price":
+                        result.append(dict(text="购买", confidence=.99, box=[590,330,66,32]))
+                    return result
                 repeated = state.get("loss_read")
                 state["loss_read"] = True
                 score = "评级分：1,77035" if repeated else "评级分：1,770¥35"

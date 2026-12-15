@@ -22,7 +22,7 @@ from .mp_detail_match import (
     _verify_detail, performance_gate, resolve_detail,
 )
 from .mp_result_screen import (
-    ResultObservation, _LOSS_MASKS, _lit_loss_symbol, _verified_loss_result, _finish_identity, _conversion_transition,
+    ResultObservation, _LOSS_MASKS, _lit_loss_symbol, _verified_loss_result, _finish_identity, _conversion_transition, rating_recheck,
 )
 from .mp_interruptions import (
     MatchProbe, Probe, Response, confirmed_rejection, recognize_interruption,
@@ -954,6 +954,7 @@ def run_mp_repeatable_loop(
         candidate = None
         popup_attempts = 0
         chest_continue = False
+        rating_pending = rating_clean = None
         conversion = None
         for observation in range(56):
             # A late result can first reach the lobby on frame 30 (or 48).
@@ -972,6 +973,25 @@ def run_mp_repeatable_loop(
             words = checked_ocr(context, frame, full)
             det = classify_common_popup(words, frame=frame, allow_settlement=True,
                                         dynamic_reward_picker=reward_picker)
+            if (row["result_confirmed"] and not conversion and not passive
+                    and rating_recheck(row, frame, words, det)):
+                rating_pending, rating_clean, candidate = _finish_identity(words), None, None
+                event("rating_price_recheck", confidence=row["rating_price_confidence"][-1])
+                if len(row["rating_price_confidence"]) == 1:
+                    log("评级变化疑似被读成价格，暂停操作并重新识别")
+                continue
+            if rating_pending:
+                if (not det or det.kind != CommonPopupKind.SETTLEMENT_CONTINUE
+                        or det.reason != "bottom_right_settlement_continue"
+                        or not det.target or _finish_identity(words) != rating_pending
+                        or settlement_button(frame, words, det.target) != "standings"):
+                    if det:
+                        row["popup_outcome"] = det.to_dict()
+                    return "stopped_popup_guard"
+                if rating_clean != det.target:
+                    rating_clean = det.target
+                    continue
+                rating_pending = None
             if (row["result_confirmed"] and not conversion and not passive
                     and row.get("reward_badge_rechecks", 0) < 4 and reward_badge_wait(words, det)):
                 row["reward_badge_rechecks"] = row.get("reward_badge_rechecks", 0) + 1

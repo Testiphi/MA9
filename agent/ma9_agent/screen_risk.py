@@ -217,8 +217,12 @@ def vehicle_art(rows, frame, *, bgr=True):
             "确认|是否|取消|确定|CONFIRM|CANCEL|价格|立即刷新", merged(rows)):
         return False
     title = merged(rows)
+    # The GP badge may merge into the club name. Require the two aligned
+    # identity lines instead, never an arbitrary number elsewhere on screen.
+    id_block = (any(t=="用户ID" and 455<x<545 and 180<y<215 for t,(x,y) in located)
+                and any(re.fullmatch(r"\d{5,10}",t) and 475<x<575 and 220<y<252 for t,(x,y) in located))
     if "用户ID" not in title or not ("邀请加入俱乐部" in title or (
-            re.search(r"GP(?:\d{3,5}|\d{1,2},\d{3})", title)
+            (id_block or re.search(r"GP(?:\d{3,5}|\d{1,2},\d{3})", title))
             and any(t=="X" and 1125<=x<=1195 and 120<=y<=175 for t,(x,y) in located))):
         return False
     scores = {round((x-160)/219) for t,(x,y) in located
@@ -237,6 +241,18 @@ def risk_words(rows):
     """Return the matched cues, without persisting account identifiers or OCR lines."""
     rows = list(rows)
     return tuple(CRITICAL.findall(merged(rows)) + SPEND.findall(spend_text(rows)))
+
+
+def weak_receipt_symbol(frame, rows):
+    """Only request a new capture. A number, another risk or a dialog vetoes retry."""
+    from .currency_guard import is_forbidden_purchase_visual
+    marks = [r for r in rows if compact(r.get("text")) in ("¥", "￥", "$", "€", "£")]
+    if len(marks) != 1 or not 0 < confidence(marks[0], 1.) < .6:
+        return False
+    return (risk_words(rows) == (compact(marks[0]["text"]),)
+            and not price_near(rows, marks[0]) and not store_grid(rows)
+            and not re.search("确认|是否|确定|取消|价格|售价|重试|暂停|CONFIRM|CANCEL|PRICE", merged(rows))
+            and not is_forbidden_purchase_visual(frame))
 
 
 def untrusted_risk(raw, reliable):

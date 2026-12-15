@@ -98,6 +98,48 @@ def _finish_identity(words):
     return None
 
 
+def weak_rating_price(frame, words, popup):
+    """A reason to discard a frame only. Never erase price text or approve input."""
+    from .currency_guard import is_forbidden_purchase_visual
+    from .screen_risk import risk_words, store_grid
+    if (not popup or popup.kind != CommonPopupKind.FORBIDDEN_PURCHASE
+            or popup.reason != "unverified_spend" or not _finish_identity(words)
+            or risk_words(words) not in (("¥",), ("￥",)) or store_grid(words)):
+        return None
+    text = "".join(compact(w.get("text")) for w in words).upper()
+    if (CRITICAL.search(text) or re.search("购买|支付|取消|确认|付款|价格|充值|花费|BUY|PAY|CANCEL", text)
+            or is_forbidden_purchase_visual(frame)):
+        return None
+    rating = button = False
+    score = None
+    for w in words:
+        if len(w.get("box") or []) != 4:
+            continue
+        x, y, width, height = w["box"]
+        label = compact(w.get("text"))
+        conf = float(w.get("confidence", 0))
+        if 30 <= x <= 185 and 550 <= y <= 580 and conf >= .9 and re.fullmatch(
+                r"(?:你的排名)?评级分[：:][1-4],?\d{3}", label):
+            rating = True
+        if 1010 <= x <= 1050 and 620 <= y <= 646 and conf >= .9 and label == "继续":
+            button = True
+        if (315 <= x <= 350 and 555 <= y <= 582 and x+width <= 405 and height <= 36
+                and 0 < conf < .80 and re.fullmatch(r"[￥¥][1-9]\d?", label)):
+            score = conf
+    return score if rating and button else None
+
+
+def rating_recheck(row, frame, words, popup):
+    score = weak_rating_price(frame, words, popup)
+    if score is None:
+        return False
+    history = row.setdefault("rating_price_confidence", [])
+    if len(history) >= 6:
+        return False
+    history.append(round(score, 4))
+    return True
+
+
 def _conversion_transition(det, words):
     """Recognize a fading duplicate-card notice for passive observation only."""
     if (not det or det.kind != CommonPopupKind.FORBIDDEN_PURCHASE
