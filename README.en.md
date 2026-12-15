@@ -11,7 +11,7 @@ MA9 automates Classic Multiplayer in the Chinese edition of Asphalt 9 on Windows
 3. Run `MFAAvalonia.exe`. Select **官服** for resources and **安卓端** for the controller, then connect to your emulator.
 4. Open **自定义** and leave only **多人上** checked. Click its gear, choose **仅选车预演** and start the task. The preview stops at car details so you can check the model, rating, fuel and TouchDrive.
 
-**Live races consume fuel and can change your rating.** The three tabs in v1.0.0-beta.3 are 持续运行 (continuous), 自定义 (custom) and 车库扫描 (garage scan). On the main branch, 持续运行 is now 一键持续运行. Continuous runs wake-up, Weekend, Trial, Classic and Daily Car Loot in order. Custom adds an unchecked Gauntlet task before loot. To run one event, uncheck the others. Loot loops until stopped or a safety check fails. Use the add-task button to run 里程碑刷满 separately for fuel rotation across multiplayer events.
+**Live races consume fuel and can change your rating.** The three tabs in v1.0.0-beta.4 are 一键持续运行 (one-click continuous run), 自定义 (custom) and 车库扫描 (garage scan). Continuous runs wake-up, Weekend, Trial, Classic and Daily Car Loot in order. Custom adds an unchecked Gauntlet task before loot. To run one event, uncheck the others. Loot loops until stopped or a safety check fails. Use the add-task button to run 里程碑刷满 separately for fuel rotation across multiplayer events.
 
 ## Cars and fuel
 
