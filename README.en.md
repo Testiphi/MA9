@@ -11,13 +11,17 @@ MA9 automates Classic Multiplayer in the Chinese edition of Asphalt 9 on Windows
 3. Run `MFAAvalonia.exe`. Select **官服** for resources and **安卓端** for the controller, then connect to your emulator.
 4. Open **自定义** and leave only **多人上** checked. Click its gear, choose **仅选车预演** and start the task. The preview stops at car details so you can check the model, rating, fuel and TouchDrive.
 
-**Live races consume fuel and can change your rating.** The three tabs in v1.0.0-beta.3 are 持续运行 (continuous), 自定义 (custom) and 车库扫描 (garage scan). Continuous runs wake-up, Weekend, Trial, Classic and Daily Car Loot in order. Custom adds an unchecked Gauntlet task before loot. To run one event, uncheck the others. Loot loops until stopped or a safety check fails. Use the add-task button to run 里程碑刷满 separately for fuel rotation across multiplayer events.
+**Live races consume fuel and can change your rating.** The three tabs in v1.0.0-beta.3 are 持续运行 (continuous), 自定义 (custom) and 车库扫描 (garage scan). On the main branch, 持续运行 is now 一键持续运行. Continuous runs wake-up, Weekend, Trial, Classic and Daily Car Loot in order. Custom adds an unchecked Gauntlet task before loot. To run one event, uncheck the others. Loot loops until stopped or a safety check fails. Use the add-task button to run 里程碑刷满 separately for fuel rotation across multiplayer events.
 
 ## Cars and fuel
 
 Classic Multiplayer prefers a live rating strictly above 90% of the fully upgraded CN rating. If no qualifying car is available, automatic selection can revisit a lower-rated car after verifying its identity and rating. The current star tier's rating cap is not the benchmark. There is no separate star requirement in this mode.
 
 The built-in strategy works without a garage scan. To customize it, open `MA9-我的车单.html` in a browser, select a league, click cars in order and drag to reorder. Export the JSON, back up the existing file and save your list as `config/mp_car_selection_strategy.json`. Preview the result before racing.
+
+## Daily Car Loot
+
+In 自定义, select 车辆战利品 and leave it last in the queue. MA9 checks that entry costs zero tickets, reads the track on the loading screen and switches cars as fuel runs out. On 信仰之跃 (Leap of Faith), a fully starred KTM X-BOW GTX rated 1738 automatically uses a dedicated route. Other ratings and cars keep their usual routes.
 
 ## Interruptions
 
@@ -32,6 +36,8 @@ After G56, the source added [Trial Challenge and Weekend Duel](docs/ma9-mp-rotat
 ## Gauntlet
 
 In 自定义, enabling 擂台 selects live defense and attack by default. Choose 下防（进组即停） for defense only. Qualification submission and ticket purchases are separate opt-ins. A challenge can consume a ticket before the first race. Confirm the game state before restarting after any interruption.
+
+Scheduled defense, coin refreshes and ticket purchases are off by default. To schedule a run, choose 定时下防 → 按时执行 and start the queue. MA9 waits until earlier tasks finish and uses the computer's local time. Stopping the queue cancels the wait. The task does not restart itself.
 
 ## Development
 
