@@ -16,7 +16,80 @@ class StartupTests(TestCase):
         self.ctrl = ui._FakeController()
         self.ctx = ui._FakeContext(self.ctrl)
         self.trace = {}
-        self.enterContext(patch("ma9_agent.mp_runtime._emit_mp_gui_log"))
+        self.gui=self.enterContext(patch("ma9_agent.mp_runtime._emit_mp_gui_log"))
+
+    def menu(self, shade=10, home=True):
+        from ma9_agent.navigation import navigation_template
+        f=ui.blank()
+        f[100:550]=shade
+        f[:48,:58]=255
+        for x,y in ((32,28),(42,16),(42,40)):
+            f[y:y+4,x:x+4]=0
+        if home:
+            f[7:53,1227:1274]=navigation_template(ui.ROOT)
+        f[620:690,950:1210]=(16,225,186)
+        return f,[ui.word("练习",70,100),ui.word("你的最佳用时",450,515),ui.word("继续",1103,670)]
+
+    def navigate_menus(self,pages,**options):
+        def capture(_):
+            self.page=pages[min(len(self.ctrl.actions),len(pages)-1)]
+            return self.page[0]
+        return recover_navigation(self.ctx,ui.ROOT,"main",startup="smart",report=self.trace,
+                                  capture=capture,ocr=lambda *_:self.page[1],sleep=lambda _:None,**options)
+
+    def test_practice_continue_is_not_settlement(self):
+        self.assertTrue(self.navigate_menus([self.menu(),ui.hub()]),self.trace)
+        self.assertEqual(self.ctrl.actions,[("click",1250,30)])
+        self.assertIn("练习选图页（左上返回、右上主页、右下继续）",self.gui.call_args.args[1])
+
+    def test_unknown_log_is_bounded_and_redacted(self):
+        from itertools import count
+        self.assertFalse(self.navigate_menus([(ui.blank(),[ui.word("PrivateNick",200,100)])],
+                                             monotonic=count(0,2).__next__))
+        self.assertFalse(self.ctrl.actions)
+        logs=[c.args[1] for c in self.gui.call_args_list]
+        self.assertIn("连续 2 次",logs[0])
+        self.assertIn("未知页面",logs[-1])
+        self.assertIn("回到游戏主页",self.trace["message"])
+        self.assertNotIn("PrivateNick",str(logs))
+        self.assertLessEqual(len(logs),3)
+
+    def test_home_weak_symbol_only_waits_for_clean_frames(self):
+        from ma9_agent.navigation import route
+        f,w=ui.hub()
+        w=w+[ui.word("练习",190,520),ui.word("生涯",1090,520),ui.word("俱乐部",1010,670)]
+        wallet=dict(text="€",confidence=.14,box=[485,15,25,24])
+        stars=[dict(text="￥",confidence=.51,box=[173,90,24,23]),
+               dict(text="★",confidence=.7,box=[198,96,20,13]),
+               dict(text="★",confidence=.7,box=[225,96,16,11])]
+        for marks,key in (([wallet],"recheck_wallet"),(stars,"recheck_star")):
+            self.assertEqual(route(f,w+marks,"main",None,waking=True),(key,None))
+        for marks in ([dict(wallet,confidence=.98)],stars+[ui.word("购买",600,340)]):
+            with self.assertRaises(Halt):
+                route(f,w+marks,"main",None,waking=True)
+        self.assertFalse(self.navigate_menus([(f,w+stars)]))
+        self.assertIn("重新识别 6 次",self.trace["message"])
+        self.assertIn("车辆星级",self.gui.call_args_list[0].args[1])
+        self.assertFalse(self.ctrl.actions)
+
+    def test_back_through_distinct_menus(self):
+        pages=[self.menu(10,False),self.menu(100,False),self.menu(160),ui.hub()]
+        self.assertTrue(self.navigate_menus(pages),self.trace)
+        self.assertEqual(self.ctrl.actions,[("click",40,30)]*2+[("click",1250,30)])
+
+    def test_unchanged_home_falls_back_to_verified_back_once(self):
+        self.assertTrue(self.navigate_menus([self.menu(),self.menu(),ui.hub()]),self.trace)
+        self.assertEqual(self.ctrl.actions,[("click",1250,30),("click",40,30)])
+
+    def test_back_loop_stops(self):
+        self.assertFalse(self.navigate_menus([self.menu(10,False),self.menu(100,False),self.menu(10,False)]))
+        self.assertEqual(len(self.ctrl.actions),2)
+
+    def test_practice_prompt_blocks_navigation(self):
+        for label in ("是否退出","购买","重新登录","资格赛"):
+            f,w=self.menu()
+            self.assertFalse(self.navigate_menus([(f,w+[ui.word(label,560,330)])]),label)
+            self.assertFalse(self.ctrl.actions)
 
     def test_launch_failure_never_navigates(self):
         with patch("ma9_agent.game_client.wake", return_value=dict(status="different_client", message="渠道不符")), \

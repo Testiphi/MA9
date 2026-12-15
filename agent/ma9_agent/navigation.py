@@ -46,7 +46,42 @@ def navigation_template(root):
     return home if home is not None and home.shape == (46, 47, 3) else None
 
 
-def route(frame, words, goal, home):
+def _menu_hint(frame, words, home):
+    # Only fixed labels are safe to copy to a player-facing log.
+    tabs = {t for t, _, _ in words_in(words, (0, 610, 1280, 720), .8)}
+    title = {t for t, _, _ in words_in(words, (0, 60, 490, 148), .75)}
+    if tabs & {"多人", "多人游戏"} and len(tabs & {"每日","赛事","俱乐部","单人","通行证"}) >= 2:
+        page = "游戏主页"
+    elif "练习" in title or "你的最佳用时" in merged(words):
+        page = "练习选图页"
+    else:
+        page = next((t for t in ("每日车辆战利品","每日赛事","车库","擂台","对决","车辆详情")
+                     if t in title), "未知页面")
+    controls = [label for label, found in (
+        ("左上返回", _back_arrow(frame)), ("右上主页", _home_icon(frame, home)),
+        ("右下继续", any(t == "继续" for t, _, _ in words_in(words, (930,600,1264,704), .8)))
+    ) if found]
+    if page == "游戏主页" and not controls:
+        return page + "（已识别底部导航）"
+    return page + "（" + ("、".join(controls) or "未识别到导航按钮") + "）"
+
+
+def _home_symbol_recheck(frame, words):
+    from .screen_risk import weak_receipt_symbol
+    if not ({"练习","生涯"} <= {t for t, _, _ in words_in(words, (0,465,1280,580), .85)}
+            and {"多人","俱乐部"} <= {t for t, _, _ in words_in(words, (660,610,1160,720), .8)}
+            and weak_receipt_symbol(frame, words)):
+        return None
+    stars = [t for t, _, _ in words_in(words, (150, 78, 365, 124), 0)]
+    if stars.count("★") >= 2 and any(t in ("¥","￥") for t in stars):
+        return "recheck_star"
+    for t,x,y in words_in(words, (480, 8, 850, 48), 0):
+        if t in ("¥","￥","€","$","£") and abs(y-28)<=6 and min(abs(x-u) for u in (497,650,826))<=7:
+            return "recheck_wallet"
+    return None
+
+
+def route(frame, words, goal, home, *, waking=False):
 
     if CRITICAL.search(merged(words)):
         raise Halt("请先处理账号或网络提示")
@@ -56,6 +91,11 @@ def route(frame, words, goal, home):
     if ad:
         return "huawei", ad
     popup = classify_common_popup(words, frame=frame, allow_settlement=True)
+    if (waking and popup and popup.kind == CommonPopupKind.FORBIDDEN_PURCHASE
+            and popup.reason == "unverified_spend"):
+        clue = _home_symbol_recheck(frame, words)
+        if clue:
+            return clue, None
     if reward_badge_wait(words, popup) or weak_rating_price(frame, words, popup) is not None:
         return "recheck_price", None
     wait = navigation_wait(frame, words, popup)
@@ -72,7 +112,12 @@ def route(frame, words, goal, home):
             return None
         if key in ("standings", "rewards", "skip_ad", "showcase"):
             return key, popup.target
-        return None
+        # Practice and other menus also have a green Continue. Never press it.
+        if (not waking or not (_home_icon(frame, home) or _back_arrow(frame))
+                or not any(t == "继续" for t, _, _ in words_in(words, (930, 600, 1264, 704), .89))
+                or re.search("比赛结果|比赛奖励|你的用时|你的排名|总金币|评级分|结算|观看广告|领取|恭喜", merged(words))):
+            return None
+        popup = None
     if popup and popup.reason in (DAILY_AD_CHECK, PASS_UNLOCK_CHECK):
         return "dismiss", popup.kind
     if goal == "gauntlet":
@@ -96,6 +141,11 @@ def route(frame, words, goal, home):
         raise Halt("未确认的操作提示")
     if re.search("重新开始|自动选车|对手信息|资格赛|本轮挑战|放弃挑战", merged(words)):
         raise Halt("请先处理当前对决进度")
+    if waking:
+        if _home_icon(frame, home):
+            return "home", (1250, 30)
+        if _back_arrow(frame):
+            return "back_menu", (40, 30)
     hub = milestone_events(words)
     if hub is not None and (goal == "classic" or isinstance(goal, Event)):
         from .mp_closed import closed_cards
@@ -177,10 +227,16 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
     ready_since = None
     previous = last = None
     sent = set()
+    menu_pages = []
+    prefix = "开始唤醒" if join else "模式导航"
+    unknown_count = 0
+    last_action = "尚未点击"
+    hint = "等待识别"
     unchanged = 0
     ads = []
     repeated_ad = 0
     price_rechecks = 0
+    reported_clues = set()
     notice_started = None
     labels = dict(back="返回上一级", home="返回游戏首页", tab="进入多人游戏", garage_tab="进入车库",
                   standings="继续上一局结算", rewards="继续比赛奖励", skip_ad="跳过广告", showcase="继续免费奖励页")
@@ -197,8 +253,11 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
             raise Halt("导航超时")
 
     def inspect(frame, *, first=False):
+        nonlocal hint
         words = ocr(context, frame, (0, 0, 1280, 720))
         check()
+        hint = _menu_hint(frame, words, home)
+        step["screen"] = hint
         if huawei and join and not join.pending and (hms.candidate(frame) or hms.LABEL in merged(words)):
             return "huawei", hms.observe(frame, words)
         if join and first and join.observe(frame, words):
@@ -207,7 +266,7 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
             from .startup import check_risk
             check_risk(frame, words)
         result = join.solo_receipt(frame, words, sent) if join else None
-        result = result or route(frame, words, goal, home) or ("unknown", None)
+        result = result or route(frame, words, goal, home, waking=bool(join and not join.pending)) or ("unknown", None)
         if join and join.pending and result[0] not in (
                 "standings", "rewards", "skip_ad", "solo_result", "animation", "unknown", "recheck_price"):
             raise Halt("未确认上一局结算，已停止")
@@ -250,10 +309,14 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
                 continue
             if interrupted and not ads:
                 raise Halt("hms_overlay_not_reconfirmed")
-            if key == "recheck_price":
+            if key in ("recheck_price", "recheck_star", "recheck_wallet"):
                 previous = None
                 price_rechecks += 1
                 step.update(page_risk="unverified_spend", retry=price_rechecks)
+                if key not in reported_clues:
+                    reported_clues.add(key)
+                    clue = {"recheck_star":"车辆星级处疑似货币符号","recheck_wallet":"顶部余额图标疑似货币符号"}.get(key,"疑似价格提示")
+                    _emit_mp_gui_log(context, f"{prefix} · {hint} · {clue}，暂停点击并重新识别")
                 if price_rechecks > 6:
                     raise Halt("popup:unverified_price_persisted")
                 continue
@@ -265,6 +328,9 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
                     raise Halt("底部提示持续遮挡导航")
                 continue
             notice_started = None
+            unknown_count = unknown_count + 1 if key == "unknown" else 0
+            if unknown_count in (2, 8):
+                _emit_mp_gui_log(context, f"{prefix} · {hint} · 连续 {unknown_count} 次未确认安全路径，等待画面稳定。此前{last_action}")
             if key in ("unknown", "animation"):
                 previous = None
                 continue
@@ -300,8 +366,20 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
                     return True
                 previous = key, target, frame
                 continue
-            # Never resend a settlement or claim. Back is valid on distinct known pages only.
+            # Only navigation controls may repeat on distinct menu pages.
             identity = (key, str(target) if key == "dismiss" else "")
+            menu = join is not None and key in ("home", "back_menu")
+            if menu:
+                sample = cv2.resize(frame[64:610], (64, 28), interpolation=cv2.INTER_AREA)
+                page_id = next((i for i, old in enumerate(menu_pages)
+                                if (cv2.absdiff(old, sample).mean(axis=2) > 28).mean() < .12),
+                               len(menu_pages))
+                identity = key, str(page_id)
+                if (identity == last and key == "home" and unchanged >= 2
+                        and _back_arrow(frame)):
+                    key, target = "back_menu", (40, 30)
+                    identity = key, str(page_id)
+                    step.update(page=key, target=target)
             if identity == last:
                 unchanged += 1
                 if unchanged >= 7:
@@ -320,7 +398,11 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
                 previous = key, target, frame
                 continue
             fresh = guard.capture("navigation_verify")
-            if not agrees(inspect(fresh)):
+            verified = inspect(fresh)
+            if (menu and key == "back_menu" and verified[0] == "home" and _back_arrow(fresh)
+                    and ("home", str(page_id)) in sent):
+                verified = key, target
+            if not agrees(verified):
                 previous = None
                 continue
             check()
@@ -339,12 +421,15 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
                     previous = None
                     continue
                 check()
+                if menu and page_id == len(menu_pages):
+                    menu_pages.append(sample)
                 guard.tap(target, "navigation_"+key)
                 if join and join.pending and key in ("standings", "rewards", "skip_ad", "solo_result"):
                     join.pending = False
                     trace["prior_settlement"] = key
             step.update(action=key, action_risk="verified_free")
-            _emit_mp_gui_log(context, "模式导航 · " + labels.get("back" if key.startswith("back_") else key, "关闭已核实提示"))
+            last_action = labels.get("back" if key.startswith("back_") else key, "关闭已核实提示")
+            _emit_mp_gui_log(context, f"{prefix} · {hint} · {last_action}")
             sent.add(identity)
             last, previous, unchanged = identity, None, 0
             guard.wait(1.3)
@@ -353,9 +438,13 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
         trace["reason"] = exc.reason
         if not stopping(context):
             reason = exc.reason
-            if reason.startswith(("popup:", "spend_or_refill_prompt", "event_settlement_risk")):
+            if reason == "popup:unverified_price_persisted":
+                reason = "已重新识别 6 次，仍无法排除消费提示"
+            elif reason.startswith(("popup:", "spend_or_refill_prompt", "event_settlement_risk")):
                 reason = "检测到费用或中断提示，请先检查画面"
-            _emit_mp_gui_log(context, "模式导航已停止 · " + reason)
+            msg = f"{prefix}已停止 · {hint} · {reason} · 此前{last_action}。请核对提示，回到游戏主页后重试"
+            trace["message"] = msg
+            _emit_mp_gui_log(context, msg)
             if native:
                 trace["failure"] = guard.evidence(exc.status, exc.reason)
         return False

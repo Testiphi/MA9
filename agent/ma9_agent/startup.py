@@ -41,7 +41,7 @@ def wake_and_prepare(context, root, channel, *, multiplayer=False):
     if ok and not stopping(context):
         _emit_mp_gui_log(context, "已确认游戏主界面，开始执行后续任务")
     if not ok:
-        stage("恢复游戏页面", reason=trace.get("reason", "未确认游戏主界面"),
+        stage("恢复游戏页面", reason=trace.get("message") or trace.get("reason", "未确认游戏主界面"),
               recovery=[s["action"] for s in trace.get("steps", []) if "action" in s])
     return ok and not stopping(context)
 
