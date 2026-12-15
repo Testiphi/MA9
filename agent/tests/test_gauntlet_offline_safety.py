@@ -22,6 +22,33 @@ def word(text, x=160, y=647, conf=.99):
 
 
 class Progress(unittest.TestCase):
+    def test_win_receipt_is_bound_to_executed_route(self):
+        from ma9_agent.gauntlet_certification import apply_wins, record_win
+        from ma9_agent.gauntlet_trial import fingerprint
+        from ma9_agent.runtime_config import RuntimeConfig
+        from ma9_agent.td_race_adapter import compute_strategy_fingerprint
+        config = RuntimeConfig.load(Path(__file__).resolve().parents[2])
+        catalog = config.load_race_strategies()
+        doc = next(d for group in catalog.bundle["tracks"].values()
+                   for d in group.values() if d["status"]=="scouted" and d["actions"])
+        pair = doc["city"],doc["track"]
+        pre = dict(binding="matched",track="/".join(pair),slot=2,event_id=doc["event_id"],
+                   strategy_hash=fingerprint(doc)[:12],status="scouted")
+        ev = dict(pre_race=pre, won=True,series="attack",slot=2)
+        run = dict(fired_actions=1,fallback_takeover_triggered=False,
+                   strategy_sha256_12=compute_strategy_fingerprint(doc))
+        with TemporaryDirectory() as root:
+            for bad in (dict(won=False),dict(slot=1),dict(track="其他地图"),dict(series="qualification")):
+                self.assertFalse(record_win(root,doc,dict(ev,**bad),run))
+            for bad in (dict(fired_actions=0),dict(fallback_takeover_triggered=True),dict(strategy_sha256_12="")):
+                self.assertFalse(record_win(root,doc,ev,dict(run,**bad)))
+            self.assertTrue(record_win(root,doc,ev,run))
+            self.assertFalse(record_win(root,doc,ev,run))
+            self.assertEqual(apply_wins(root,catalog).get(*pair)["status"],"verified_live")
+            changed = config.load_race_strategies()
+            changed.bundle["tracks"][pair[0]][pair[1]]["actions"].pop()
+            self.assertIsNone(apply_wins(root,changed).get(*pair))
+
     def test_live_locations_and_rival_readings(self):
         self.assertEqual(live_progress([word("23/22",220,370)], reward=True), (23,22))
         self.assertEqual(live_progress([word("０/２２")]), (0,22))

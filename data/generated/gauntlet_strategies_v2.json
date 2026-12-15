@@ -3539,7 +3539,7 @@
         "event_id": 342,
         "duration_bucket": "60s",
         "race_length_m": 2183.7,
-        "status": "scouted",
+        "status": "verified_live",
         "has_special_route": true,
         "special_route_note": "滑栏杆",
         "nitro_policy": {
@@ -5475,7 +5475,7 @@
         "event_id": 298,
         "duration_bucket": "30s",
         "race_length_m": 1370.3,
-        "status": "scouted",
+        "status": "verified_live",
         "has_special_route": true,
         "special_route_note": "跳图",
         "nitro_policy": {
@@ -9406,7 +9406,7 @@
         "event_id": 19,
         "duration_bucket": "30s",
         "race_length_m": 2003.6,
-        "status": "scouted",
+        "status": "verified_live",
         "has_special_route": false,
         "special_route_note": null,
         "nitro_policy": {
@@ -9843,7 +9843,7 @@
         "event_id": 607,
         "duration_bucket": "30s",
         "race_length_m": 1845.7,
-        "status": "scouted",
+        "status": "verified_live",
         "has_special_route": true,
         "special_route_note": "跳图",
         "nitro_policy": {

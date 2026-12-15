@@ -83,6 +83,7 @@ class RuntimeConfig:
           - ``"multiplayer"`` / ``"mp"`` -> ``data/generated/multiplayer_strategies_v2.json`` (178 tracks)
           - ``"gauntlet"`` -> ``data/generated/gauntlet_strategies_v2.json`` (83 tracks)
         """
+        from .gauntlet_certification import apply_wins
         named = {
             "all": "data/generated/all_261_strategies_v2.json",
             "all_261": "data/generated/all_261_strategies_v2.json",
@@ -95,7 +96,7 @@ class RuntimeConfig:
             if key in named:
                 candidate = self.project_root / named[key]
                 if candidate.exists():
-                    return load_race_strategies(candidate)
+                    return apply_wins(self.project_root, load_race_strategies(candidate))
             p = Path(source)
             if not p.is_absolute() and (self.project_root / p).exists():
                 return load_race_strategies(self.project_root / p)
@@ -107,5 +108,5 @@ class RuntimeConfig:
         ):
             candidate = self.project_root / rel
             if candidate.exists():
-                return load_race_strategies(candidate)
+                return apply_wins(self.project_root, load_race_strategies(candidate))
         return RaceStrategyCatalog()

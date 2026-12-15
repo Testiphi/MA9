@@ -545,6 +545,12 @@ def make_td_race_runner_hook(
                                results={k.value: v for k, v in monitor.results.items()},
                                reason=trace.get("stop_reason"), **getattr(io, "race_evidence", {})))
                 evidence = row["result_evidence"]
+                if ok and verify_return is not None and evidence.get("won") is True:
+                    from .gauntlet_certification import record_win
+                    try:
+                        trace["route_promoted"] = record_win(root, doc, evidence, trace)
+                    except (OSError, ValueError, TypeError, KeyError) as exc:
+                        trace["certification_error"] = type(exc).__name__
                 if evidence.get("series") in ("attack", "qualification") and ok:
                     row["settlement_rewards"] = dict(race_time=evidence.get("race_time"))
                     row["recognized_track"] = dict(city=evidence.get("city"), track=evidence.get("track"),
