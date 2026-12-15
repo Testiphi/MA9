@@ -51,6 +51,23 @@ class DailyLootTests(unittest.TestCase):
         self.s.frame[177:209,262:288] = 0
         self.assertFalse(self.s.hub())
 
+    def test_loot_price_recheck_is_passive(self):
+        self.s.text = "比赛结果你的用时00:23:103时间继续"
+        weak = dict(text="¥", confidence=.35, box=[930, 95, 22, 24])
+        self.s.rows = [weak]
+        self.s.read.side_effect = lambda _: setattr(self.s, "rows", [])
+        self.s.recheck_receipt()
+        self.assertEqual(self.s.read.call_count, 2)
+        self.s.rows = [weak]
+        self.s.read.side_effect = None
+        with self.assertRaisesRegex(RuntimeError, "currency unconfirmed"):
+            self.s.recheck_receipt()
+        self.s.text += "¥6"
+        self.s.rows = [dict(weak, text="¥6")]
+        with self.assertRaisesRegex(RuntimeError, "unsafe settlement"):
+            self.s.settle((100, 200))
+        self.s.tap.assert_not_called()
+
     def test_ad_no_click_until_decline(self):
         self.s.text="比赛结果你的用时时间"
         self.s.rows=[dict(text="继续",confidence=.98,box=[1000,630,100,40])]
@@ -62,6 +79,21 @@ class DailyLootTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,"settlement not confirmed"):
             self.s.settle((100,200))
         self.s.tap.assert_called_once_with(1050,650,"result")
+
+    def test_reward_continue_retry_only_on_same_receipt(self):
+        for timer, retries in [("23:030",1),("23:031",0)]:
+            self.s.tap.reset_mock()
+            self.s.text="比赛结果你的用时00:23:030时间"
+            self.s.rows=[dict(text="继续",confidence=.98,box=[1000,630,100,40])]
+            self.s.match=lambda name,*args: (1052,651 if self.s.read.call_count==1 else 648) if name in ("reward","go") else None
+            self.s.read.reset_mock()
+            def reward(delay):
+                self.s.text="比赛奖励你的用时00:"+timer+"单人奖励总金币继续"
+            self.s.read.side_effect=reward
+            with self.assertRaisesRegex(RuntimeError,"settlement not confirmed"):
+                self.s.settle((100,200))
+            self.assertEqual([c.args[-1] for c in self.s.tap.call_args_list],
+                             ["result","reward"]+["reward_continue_retry"]*retries)
 
     def test_stop_on_uncertain_race(self):
         self.s.navigate=self.s.guard=self.s.garage=self.s.verify=Mock()
@@ -442,6 +474,76 @@ class DailyLootTests(unittest.TestCase):
         a,b=LootReplay(),LootReplay()
         a.gestures[0]["xy"][0]=0
         self.assertNotEqual(a.plan,b.plan)
+
+    def test_leap_1738_dispatch_and_plan(self):
+        import hashlib, json
+        from ma9_agent.loot_replay import daily_replay, LEAP_1738_ROUTE
+        s=self.s
+        s.prepare_tracks()
+        s.car_detail=dict(vehicle_title="KTM X BOW GTX",rating=1738,grade="D")
+        s.baseline=s.trial=False
+        s.last_map=s.race_time=None
+        s.map_misses=0
+        s.text=""
+        s.rows=[dict(text="信仰之跃",confidence=.99)]
+        with patch("ma9_agent.td_race_adapter.run_td_strategy_race") as drive:
+            drive.return_value.status="finished_race"
+            self.assertTrue(s.drive(None))
+            self.assertEqual(s.decision,LEAP_1738_ROUTE)
+            replay=drive.call_args.kwargs["manual_replay"]
+            self.assertIs(replay.plan,s.tape.strategy)
+            self.assertIs(replay.gestures,replay.plan["actions"])
+        raw=json.dumps(s.tape.strategy,sort_keys=True,separators=(",",":")).encode()
+        self.assertEqual(hashlib.sha256(raw).hexdigest(),
+                         "d6e76fc4684217f84fb617a9b3c5aafd8c832b870b7af22e7aea227a8673682b")
+        self.assertEqual(daily_replay(s.bound_map,s.car_detail,"loading_ocr_weekly").plan,replay.plan)
+
+    def test_leap_1738_isolation_and_map_evidence(self):
+        from ma9_agent.daily_loot import TITLES
+        from ma9_agent.loot_replay import daily_replay, LootReplay
+        doc=self.s.strategy("信仰之跃")
+        car=dict(vehicle_title=TITLES["ktm"],rating=1738,grade="D")
+        def select(d=doc,c=car,source="loading_ocr"):
+            return daily_replay(d,c,source)
+        old=LootReplay(45).plan
+        for name in ("leaf","zl1","ds"):
+            self.assertEqual(select(c=dict(car,vehicle_title=TITLES[name])).plan,old)
+        for rank in (1737,1739):
+            self.assertEqual(select(c=dict(car,rating=rank)).plan,old)
+        for rank in (None,1738.0,"1738",True):
+            self.assertIsNone(select(c=dict(car,rating=rank)))
+        for source in ("manual","unreadable",None):
+            self.assertIsNone(select(source=source))
+        self.assertIsNone(select(c=dict(car,grade="C")))
+        self.assertIsNone(select(d=dict(doc,status="scouted")))
+        self.assertIsNone(select(d=None))
+        self.assertEqual(select(d=self.s.strategy("喧闹铁路")).plan,LootReplay(2).plan)
+        with self.assertRaises(ValueError):
+            LootReplay(2,ktm_1738=True)
+        select().gestures[2]["xy"][0]=0
+        self.assertEqual(select().gestures[2]["xy"],old["actions"][2]["xy"])
+        self.assertEqual(old,LootReplay(45).plan)
+
+    def test_leap_route(self):
+        from ma9_agent.loot_replay import LootReplay, matches
+        doc=self.s.strategy("信仰之跃")
+        car=dict(vehicle_title="KTM X BOW GTX",rating=1738,grade="D")
+        self.assertTrue(matches(doc,car))
+        ds=dict(car,vehicle_title="DS AUTOMOBILES DS E TENSE",rating=None)
+        self.assertFalse(matches(doc,ds))
+        self.assertTrue(matches(doc,dict(ds,verified_ds_detail=True)))
+        self.assertFalse(matches(doc,dict(car,rating=None,verified_ds_detail=True)))
+        self.assertFalse(matches(dict(doc,event_id=2),car))
+        self.assertFalse(matches(dict(doc,city="大桥海湾"),car))
+        r=LootReplay(45)
+        act=SimpleNamespace(drift_held=False,coords={})
+        for i,g in enumerate(r.gestures):
+            if "anchor_ms" in g:
+                r.step(g["anchor_ms"],g["progress"],True,act)
+            cmd=r.step(g["ms"],g["progress"],True,act)
+            self.assertEqual(cmd.reasons,[f"leap_{i+1}"])
+        self.assertEqual(r.fired,13)
+        self.assertEqual(act.coords["swipe_right_to"],(970,246))
 
     def test_rail_route_and_hold_interruption(self):
         from ma9_agent.loot_replay import LootReplay

@@ -27,7 +27,7 @@ def main():
         return f
     reader=TDHudReader(resolve_progress_template_path(root),detect_icons=True)
     grab()
-    t=TrainingTape(None,keep_images=False,event_id=2,manual=True,map_source="manual",detect_icons=True)
+    t=TrainingTape(None,keep_images=False,manual=True,map_source="unconfirmed",detect_icons=True)
     t.input_config=dict(source="android_touch_event",node=node,orientation=1,viewport=[1600,900],raw_axis_max=[900,1600])
     now=time.perf_counter
     clocks=[]
@@ -92,8 +92,8 @@ def main():
         if t.rows:
             t.settings.update(touch_raw_us=raw,hud_origin_us=round((origin-start)*1e6))
             row=dict(round=1,tape_id="human-"+sid,status="manual_capture",entered=True,
-                selection=dict(card=dict(vehicle_title="KTM X BOW GTX",rating=1738,grade="D")),
-                recognized_track=dict(city="大桥海湾",track="喧闹铁路",method="manual"),
+                selection=dict(card={}),
+                recognized_track=dict(method="unconfirmed"),
                 race_summary=dict(accepted_progress=peak,ticks=len(t.rows),status="manual_capture",elapsed_s=t.rows[-1]["ms"]/1000))
             path=t.save(None,root/"debug",sid,"daily_car_loot_manual",row,root/"data/generated/vehicle_catalog.json")
             print(path,peak,len(t.rows),len(raw),flush=True)

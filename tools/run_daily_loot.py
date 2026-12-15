@@ -74,6 +74,7 @@ def main():
     parser.add_argument("--mode", choices=["inspect", "find", "preview", "race"], default="inspect")
     parser.add_argument("--rounds", type=int, default=1, choices=range(1, 101))
     parser.add_argument("--track")
+    parser.add_argument("--esc-stop",action="store_true",help="Stop this foreground source run on Esc (Windows)")
     parser.add_argument("--cars", nargs="+", choices=["ds","ktm","zl1","leaf"])
     parser.add_argument("--package", type=Path)
     parser.add_argument("--rail-left31",action="store_true")
@@ -130,13 +131,20 @@ def main():
         raise RuntimeError("bind failed")
     if args.package:
         return package_task(args.package.resolve(), args, log, task, resource, device)
+    if args.esc_stop:
+        import ctypes
+        escape = ctypes.windll.user32.GetAsyncKeyState
+        if escape(27) & 0x8000:
+            return 2
     job = task.post_task("DailyLoot")
     try:
         while not job.done:
+            if args.esc_stop and escape(27) & 0x8000:
+                (log / "STOP").touch()
             if (log / "STOP").exists():
                 task.post_stop().wait()
                 return 2
-            time.sleep(.1)
+            time.sleep(.025 if args.esc_stop else .1)
     except KeyboardInterrupt:
         task.post_stop().wait()
         return 2

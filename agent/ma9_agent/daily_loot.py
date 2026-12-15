@@ -32,6 +32,13 @@ def require(value, reason):
         raise RuntimeError(reason)
 
 
+def solo_time(text):
+    import re
+    timer = re.search(r"你的用时(\d\d)[:：]([0-5]\d)[.:：](\d{3})(?!\d)", text)
+    if timer and any(int(v) for v in timer.groups()):
+        return f"{timer[1]}:{timer[2]}.{timer[3]}"
+
+
 class Loot:
     def __init__(self, ctx, root, log):
         self.ctx, self.root, self.log = ctx, root, log
@@ -520,6 +527,8 @@ class Loot:
                 proof=(title,det.fuel_cur,det.fuel_max,plate.rating)
                 if last==proof:
                     self.car_detail=dict(vehicle_title=title, grade="D", rating=plate.rating)
+                    if car=="ds" and plate.rating is None:
+                        self.car_detail["verified_ds_detail"]=True
                     self.fuel_detail=dict(fuel_cur=det.fuel_cur, fuel_max=det.fuel_max)
                     self.record("ready",car=car,fuel=det.fuel_cur,verified_full_stars=slots if car in FULL_STAR else None)
                     return det.fuel_cur
@@ -617,14 +626,13 @@ class Loot:
             if any(k in text for k in ("登录","断开","购买","充值","网络异常")):
                 return "interrupted"
         from .training_tape import TrainingTape
-        from .loot_replay import LootReplay, ROUTE, matches
+        from .loot_replay import daily_replay
         self.tap(1060,650,"start zero tickets")
         strategy=self.bind_map(strategy)
         self.check()
-        eligible=bool(strategy and matches(strategy,self.car_detail))
-        replay=LootReplay() if eligible and not self.baseline else None
+        replay=None if self.baseline else daily_replay(strategy,self.car_detail,self.map_source)
         reader.detect_minimap = strategy is None
-        self.decision=("visual" if not strategy else ROUTE if replay else
+        self.decision=("visual" if not strategy else replay.route if replay else
                        "rail_left31" if self.trial else "verified_live")
         self.record("strategy_bound",decision=self.decision)
         from .mp_runtime import _emit_mp_gui_log
@@ -648,13 +656,12 @@ class Loot:
         return result.status=="finished_race"
 
     def observe_time(self,text):
-        import re
         if getattr(self,"race_time",None):
             return
-        timer=re.search(r"你的用时(\d\d)[:：]([0-5]\d)[.:：](\d{3})(?!\d)",text)
-        if timer and any(int(v) for v in timer.groups()):
-            self.race_time=f"{timer[1]}:{timer[2]}.{timer[3]}"
-            self.record("time",seconds=60*int(timer[1])+int(timer[2])+int(timer[3])/1000)
+        timer = solo_time(text)
+        if timer:
+            self.race_time = timer
+            self.record("time", seconds=60*int(timer[:2])+float(timer[3:]))
 
     def store_tape(self, number, strategy, before, after, started):
         from hashlib import sha256
@@ -682,9 +689,15 @@ class Loot:
                  strategy_matched=getattr(self,"decision",None)!="visual",strategy_decision=getattr(self,"decision","verified_live"),
                  result_evidence=summary.get("stop_reason"),
                  settlement_rewards=dict(race_time=self.race_time))
-        if getattr(self,"decision",None)=="daily_ktm_rail_v1":
+        from .loot_replay import LEAP_1738_ROUTE
+        if getattr(self,"decision",None) in ("daily_ktm_rail_v1", LEAP_1738_ROUTE):
             self.tape.settings["baseline_library_sha256"]=self.tape.settings.pop("strategy_file_sha256")
             self.tape.settings["route_sha256"]=sha256(json.dumps(self.tape.strategy,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
+            if self.decision==LEAP_1738_ROUTE:
+                self.tape.settings["route_variant"]=self.decision
+                self.tape.settings["route_canonical_sha256"]=sha256(json.dumps(
+                    self.tape.strategy,sort_keys=True,separators=(",",":"),ensure_ascii=True
+                ).encode()).hexdigest()
         saved=self.tape.save(self.ctx,self.root/"debug",session,"daily_car_loot",row,
                              self.root/"data/generated/vehicle_catalog.json")
         self.record("tape",tape_id=row["tape_id"],local_training=saved,settled=settled)
@@ -698,17 +711,47 @@ class Loot:
         require(len(docs)==1 and docs[0]["status"]=="verified_live","unverified map")
         validate_track_strategy_v2(docs[0])
         return docs[0]
+    def recheck_receipt(self):
+        from .screen_risk import weak_receipt_symbol, risk_words
+        from .gauntlet_guard import Sample, reject_risk
+        if not weak_receipt_symbol(self.frame, self.rows):
+            return
+        timer = solo_time(self.text)
+        label = next((t for t in ("比赛结果", "比赛奖励") if t in self.text), None)
+        require(timer and label, "unverified settlement currency")
+        self.record("settlement_currency_recheck")
+        clean = 0
+        for _ in range(6):
+            self.read(.4)
+            require(label in self.text and solo_time(self.text) == timer, "settlement changed")
+            if weak_receipt_symbol(self.frame, self.rows):
+                clean = 0
+                continue
+            require(not risk_words(self.rows), "unsafe settlement")
+            reject_risk(Sample(self.frame, self.rows, None, None))
+            require(not any(t in self.text for t in ("确认", "是否", "确定", "取消", "重试")), "unexpected dialog")
+            clean += 1
+            if clean == 2:
+                return
+        raise RuntimeError("settlement currency unconfirmed")
+
     def settle(self, before):
         import re
+        from .currency_guard import is_forbidden_purchase_visual
         seen=set()
+        reward_pos=None
+        repeated=0
         for step in range(38):
             if step:
                 self.read(.6)
+            self.recheck_receipt()
             t=self.text
-            require(not re.search("购买|充值|支付|账号|补油|补票|点券|确认消费|解锁车辆|断开连接",t),"unsafe settlement")
+            require(not re.search("购买|充值|支付|账号|补油|补票|点券|确认消费|解锁车辆|断开连接|[￥¥$€£]",t)
+                    and not is_forbidden_purchase_visual(self.frame), "unsafe settlement")
             if self.hub() and "result" in seen:
                 return self.stable_hub_balance(before)
             pos=None
+            key=None
             if "比赛结果" in t and "你的用时" in t and "时间" in t:
                 self.observe_time(t)
                 key="result"
@@ -724,9 +767,24 @@ class Loot:
             elif "result" in seen and self.match("prize",(470,0,820,135),.91):
                 key="prize"
                 pos=self.match("prize_next",(1020,610,1270,714),.93)
+            # A visible Continue can still be inert during the reward animation.
+            if (reward_pos and key=="reward" and pos
+                    and all(abs(a-b)<=5 for a,b in zip(pos,reward_pos))
+                    and seen=={"result","reward"} and "比赛奖励" in t and "总金币" in t
+                    and solo_time(t) and solo_time(t)==self.race_time
+                    and not re.search("确认|是否|确定|取消|重试|广告|三倍",t)
+                    and self.button("继续",(885,605,1225,708))):
+                repeated+=1
+                if repeated==3:
+                    self.tap(*pos,"reward_continue_retry")
+                    reward_pos=None
+            else:
+                repeated=0
             if pos and key not in seen:
                 self.tap(*pos,key)
                 seen.add(key)
+                if key=="reward":
+                    reward_pos=pos
             elif step in (5,12,25,37):
                 self.save()
         raise RuntimeError("settlement not confirmed")
