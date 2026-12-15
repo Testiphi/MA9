@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from collections.abc import Callable
 import json
+import re
 from pathlib import Path
 import unicodedata
 from uuid import uuid4
@@ -116,6 +117,16 @@ def garage_edge_words(frame, rows):
 
 def lineup_words(rows):
     text = merged(rows)
+    if ("选择对手" in text and "立即刷新" in text and
+            sum(compact(r.get("text")) == "挑战1" for r in rows) == 3):
+        # Nickname punctuation, never a standalone currency or an amount.
+        def board_name(r):
+            b = r.get("box") or ()
+            return (len(b)==4 and 326 <= b[1] <= 340 and 15 <= b[3] <= 34
+                    and any(abs(b[0]+b[2]/2-x)<22 for x in (192,597,1001))
+                    and r.get("confidence",0) >= .90 and not price_near(rows,r)
+                    and re.fullmatch(r"[一-龥]+€[一-龥]+",compact(r.get("text"))))
+        rows = [dict(r, text=r["text"].replace("€","")) if board_name(r) else r for r in rows]
     # An opponent emblem on the challenge lineup produced an isolated ￥.
     # Only remove that weak glyph inside the avatar, never an amount or button.
     if ("挑战" in text and "自动选车" in text and "VS" in text
@@ -136,7 +147,7 @@ def lineup_words(rows):
                 return False
             # Tiny club badge below the opponent name, distinct from
             # the avatar and outside the controls. Never erase an amount.
-            if (compact(row.get("text","")) == "£" and row.get("confidence",1)<.25
+            if (compact(row.get("text","")) in ("£", "¥") and row.get("confidence",1)<.25
                     and len(box)==4 and 498<=box[1]<=511 and 0<box[2]<=23 and 0<box[3]<=23
                     and any(abs(box[0]-x-52)<=6 for x in anchors)
                     and any(len(name.get("box") or ())==4 and name.get("confidence",0)>=.9
@@ -290,28 +301,110 @@ class DailyGuard:
         words = list(self.ocr_fn(self.context, frame, FULL))
         self.check()
         title = merged(words)
+        # Notification badge on the top clipboard can flash as a pound
+        # sign. Acquire new frames without deleting any risk observation.
+        if "自动选车" in title and "挑战" in title and "VS" in title:
+            from .screen_risk import risk_words
+            for _ in range(3):
+                if risk_words(words) != ("£",) or not any(
+                        compact(r.get("text"))=="£" and r.get("confidence",1)<.3
+                        and len(r.get("box",()))==4 and 412<=r["box"][0]<=431
+                        and 0<=r["box"][1]<=12 and not price_near(words,r) for r in words):
+                    break
+                if is_forbidden_purchase_visual(frame) or store_grid(words):
+                    break
+                self.wait(.25)
+                frame = self.capture(stage)
+                words = list(self.ocr_fn(self.context, frame, FULL))
+                self.check()
+                title = merged(words)
+                if not all(k in title for k in ("自动选车","挑战","VS")):
+                    raise Halt("lineup_changed_on_recheck")
+        # On the opponents page a transition can leave only the final
+        # three digits. Never repair a quote or a purchase receipt.
+        if (expected_blue is None and "选择对手" in title and "立即刷新" in title
+                and type(self.latest) is int and self.latest >= 10000):
+            blue_rows = [r for r in words if parse_top_bar_currencies([r])["blue_tokens"] is not None]
+            if (len(blue_rows) == 1 and blue_rows[0]["box"][0] >= 720
+                    and compact(blue_rows[0]["text"]).rstrip("+") == f"{self.latest%1000:03d}"):
+                for factor in (3,4):
+                    self.check()
+                    zoom = cv2.resize(frame[8:48,684:781], None, fx=factor, fy=factor,
+                                      interpolation=cv2.INTER_CUBIC)
+                    rows = self.ocr_fn(self.context, zoom, (0,0,zoom.shape[1],zoom.shape[0]))
+                    if (len(rows)!=1 or rows[0].get("confidence",0)<.95
+                            or compact(rows[0]["text"]) != f"{self.latest:,}"):
+                        break
+                else:
+                    words = [r for r in words if r is not blue_rows[0]]
+                    words.append(dict(text=f"{self.latest:,}",confidence=.95,box=[684,8,97,40],
+                                      source="two_scale_blue"))
+        if "防御" in title and "挑战" in title and "重置还需" in title and "/22" in title:
+            from .gauntlet_controls import center, inside
+            counter_rows = [r for r in words if inside(center(r),(830,99,90,40)) and compact(r["text"])]
+            if (len(counter_rows)==1 and compact(counter_rows[0]["text"]) in ("0/5+","0/5")
+                    and .75 <= counter_rows[0].get("confidence",0) < .90):
+                for factor in (3,4):
+                    self.check()
+                    zoom = cv2.resize(frame[100:139,824:891],None,fx=factor,fy=factor,
+                                      interpolation=cv2.INTER_CUBIC)
+                    rows = self.ocr_fn(self.context, zoom, (0,0,zoom.shape[1],zoom.shape[0]))
+                    if (len(rows)!=1 or compact(rows[0]["text"])!="0/5"
+                            or rows[0].get("confidence",0)<.93):
+                        break
+                else:
+                    words = [r for r in words if r is not counter_rows[0]]
+                    words.append(dict(rows[0],box=[824,100,67,39],source="two_scale_lobby_counter"))
         if "对手信息" in title and "用户ID" in title and "挑战失败" not in title:
             words = self.profile_scores(frame, words)
+        if (sum(compact(w.get("text","")) == "挑战1" for w in words) == 2
+                and "立即刷新" in title and "对手" in title):
+            from .gauntlet_controls import center, inside
+            for x in (252,655,1058):
+                items = [r for r in words if inside(center(r),(x-145,510,290,52)) and compact(r["text"])]
+                if len(items)!=1 or compact(items[0]["text"])!="挑战":
+                    continue
+                for factor in (2,3):
+                    self.check()
+                    zoom = cv2.resize(frame[509:564,x+28:x+72], None, fx=factor,fy=factor,
+                                      interpolation=cv2.INTER_CUBIC)
+                    digits = self.ocr_fn(self.context,zoom,(0,0,zoom.shape[1],zoom.shape[0]))
+                    if (len(digits)!=1 or compact(digits[0]["text"])!="1"
+                            or digits[0].get("confidence",0)<.95):
+                        break
+                else:
+                    words = [dict(r,text="挑战1",box=[x-63,516,123,39],source="two_scale_cost")
+                             if r is items[0] else r for r in words]
         if sum(compact(w.get("text","")) == "挑战1" for w in words) == 3:
             import re
             words = join_ticket_parts(words)
+            # A shorter refresh countdown re-centres the ticket group.
+            # Locate the orange icon, never infer the count from its position.
+            b,g,r = cv2.split(frame[134:167,410:545])
+            orange = np.where((r>200)&(g>80)&(g<185)&(b<65))[1]
+            shift = 0
+            if 260 <= len(orange) <= 520 and 21 <= np.ptp(orange) <= 30:
+                shift = int(orange.min()) + 410 - 458
             def counter(w):
                 b = w.get("box") or ()
-                return (len(b)==4 and 473 <= b[0]+b[2]/2 <= 578 and 134 <= b[1]+b[3]/2 <= 171)
+                return (len(b)==4 and 473 <= b[0]+b[2]/2-shift <= 578 and 134 <= b[1]+b[3]/2 <= 171)
             header = [r for r in words if counter(r)]
             # A tiny fragment of the red leading digit can be OCR'd as 7.
             # Never use that value. Require two independent enlarged reads.
             substantial = [r for r in header if not (
-                r.get("confidence",1)<.55 and 489<=r["box"][0]<=505
+                r.get("confidence",1)<.55 and 489<=r["box"][0]-shift<=505
                 and r["box"][2]<=24 and r["box"][3]<=29
                 and re.fullmatch("[0-9A-Z.·_—-]?",compact(r["text"])))]
-            missing_digit = len(substantial) == 1 and compact(substantial[0]["text"]) == "/5"
+            missing_digit = "".join(compact(r["text"]) for r in sorted(
+                substantial, key=lambda row: row["box"][0])) == "/5"
             if missing_digit or (not any("/" in compact(r["text"]) for r in header) and all(
-                    re.fullmatch(r"[0-9'’| ]*", compact(r["text"])) for r in header)):
+                    (re.fullmatch(r"[0-9'’| ]*", compact(r["text"]))
+                     or (compact(r["text"]) == "-" and r.get("confidence", 1) < .4
+                         and 510 <= r["box"][0] <= 545 and r["box"][2] <= 18)) for r in header)):
                 reads = []
                 for factor in ((4,5) if missing_digit else (3,4)):
                     self.check()
-                    zoom = cv2.resize(frame[132:169,480:589], None, fx=factor, fy=factor,
+                    zoom = cv2.resize(frame[132:169,480+shift:589+shift], None, fx=factor, fy=factor,
                                       interpolation=cv2.INTER_CUBIC)
                     rows = self.ocr_fn(self.context, zoom, (0,0,zoom.shape[1],zoom.shape[0]))
                     self.check()
@@ -320,7 +413,7 @@ class DailyGuard:
                         reads.append(compact(values[0]["text"]))
                 if len(reads)==2 and reads[0]==reads[1] and re.fullmatch(r"[0-5]/5",reads[0]):
                     words = [r for r in words if not counter(r)]
-                    words.append(dict(text=reads[0], box=[490,132,80,34], confidence=.90,
+                    words.append(dict(text=reads[0], box=[490+shift,132,80,34], confidence=.90,
                                       source="two_scale_ticket"))
         from .gauntlet_progress import recover_counter, located
         reward = any(compact(w.get("text")) == "每日挑战奖励" and located(w,(480,125,800,225))
@@ -329,6 +422,32 @@ class DailyGuard:
             words = recover_counter(self, frame, words, reward=reward)
         return self.observe(frame, words, stage, expected_blue=expected_blue)
 
+    def recheck_bo5(self, sample):
+        """Only on a numbered race receipt, outside ticket and purchase operations."""
+        from .gauntlet_bo5 import read_banner
+        from .screen_risk import weak_receipt_symbol
+        if not weak_receipt_symbol(sample.frame, sample.words):
+            return sample
+        def identity(s):
+            return read_banner(s.words, (s.frame.shape[1], s.frame.shape[0]))
+        banner = identity(sample)
+        if banner[0] is None or banner[1] is None:
+            return sample
+        clean = 0
+        for _ in range(6):
+            self.wait(.4)
+            sample = self.read("bo5_currency_recheck")
+            if identity(sample) != banner:
+                raise Halt("bo5_result_changed")
+            if weak_receipt_symbol(sample.frame, sample.words):
+                clean = 0
+                continue
+            require_clear(sample, allow_close_x=False)
+            clean += 1
+            if clean == 2:
+                return sample
+        raise Halt("bo5_currency_unconfirmed")
+
     def profile_scores(self, frame, words):
         """Read truncated numerals inside their own plaques, leaving grades untouched."""
         import re
@@ -336,6 +455,16 @@ class DailyGuard:
         for x in (152, 371, 590, 809, 1028):
             cells = [r for r in words if (p := center(r)) and abs(p[0]-x)<=83 and abs(p[1]-464)<=15]
             nums = [r for r in cells if re.fullmatch(r"[0-9,.]+", compact(r["text"]))]
+            # The vertical rating caption can merge into the number as €.
+            # Restrict recovery to a known car plaque, never a price button.
+            prefix = [r for r in cells if re.fullmatch(r"[€¥￥][1-5][,.]\d{3}", compact(r["text"]))
+                      and 0 < r.get("confidence", 1) < .85 and abs(center(r)[0]-x) <= 9
+                      and 80 <= r["box"][2] <= 108 and 24 <= r["box"][3] <= 42]
+            if (not nums and len(prefix) == 1 and "对手信息" in merged(words)
+                    and "用户ID" in merged(words) and not is_forbidden_purchase_visual(frame)
+                    and not re.search("确认|取消|购买|支付|充值|价格|商店|是否", merged(words))
+                    and not _SPEND.search(spend_text([w for w in words if w is not prefix[0]]))):
+                nums = prefix
             if (len(nums)!=1 or len(re.sub(r"\D", "", nums[0]["text"])) not in (2,3,4)
                     or nums[0].get("confidence", 0) >= .85
                     or not any(compact(r["text"]) in ("R","S","A","B","C","D") for r in cells)):
@@ -384,6 +513,12 @@ class DailyGuard:
                                    box=[round(n/factor)+offset for n, offset in
                                         zip(r["box"], (x, 218, 0, 0))])
                               for r in sorted(rows, key=lambda r: r["box"][1])])
+            # The collapsed pass caption loses the left radical at this size.
+            # Restrict the correction to the exact second line, then let the
+            # ordinary catalog and slot checks verify the complete pair.
+            for pair in reads:
+                if pair[1]["text"] == "冰封地堡" and pair[0]["text"] in ("神山亚口", "神山垃口"):
+                    pair[0]["text"] = "神山垭口"
             if len(reads) == 2 and all(a["text"] == b["text"] for a,b in zip(*reads)):
                 extra.extend(reads[0])
         return extra

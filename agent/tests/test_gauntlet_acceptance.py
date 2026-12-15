@@ -278,6 +278,17 @@ class Acceptance(unittest.TestCase):
         del rows[-2]
         self.assertFalse(vehicle_art(rows,frame))
 
+    def test_profile_when_gp_badge_merges_with_club(self):
+        from ma9_agent.screen_risk import vehicle_art
+        rows, frame = self.profile_panel()
+        rows.extend([dict(text="X",box=[1149,132,33,32],confidence=.99),
+                     dict(text="用户ID",box=[450,182,86,33],confidence=.99),
+                     dict(text="1234567",box=[453,218,136,32],confidence=.99)])
+        self.assertTrue(vehicle_art(rows,frame))
+        self.assertFalse(vehicle_art(rows+[dict(text="取消",confidence=.1)],frame))
+        rows[-1]["box"][0] += 300
+        self.assertFalse(vehicle_art(rows,frame))
+
     def test_blue_car_in_profile_requires_five_cards_and_no_purchase_signal(self):
         from ma9_agent.screen_risk import vehicle_art
         from ma9_agent.popup_recognition import PopupObservation
@@ -392,6 +403,8 @@ class Acceptance(unittest.TestCase):
         io = Mock()
         frame = np.zeros((720, 1280, 3), np.uint8)
         io.read.return_value = SimpleNamespace(words=[], frame=frame)
+        from ma9_agent.gauntlet_guard import DailyGuard
+        io.recheck_bo5.side_effect = lambda sample: DailyGuard.recheck_bo5(io, sample)
         with patch("ma9_agent.gauntlet_race_guard.require_clear") as clear:
             RaceMonitor(io, Mock()).inspect(frame, "race_hud_gap")
             clear.assert_called_once_with(io.read.return_value, allow_close_x=False)
@@ -413,6 +426,9 @@ class Acceptance(unittest.TestCase):
         team = layout + [dict(text="车手", confidence=.98, box=[184,480,40,25])]
         tiny = dict(text="£",confidence=.1,box=[189,505,19,20])
         self.assertEqual(lineup_words(team+[tiny]),team)
+        self.assertEqual(lineup_words(team+[dict(tiny,text="￥")]),team)
+        priced = team+[dict(tiny,text="￥30")]
+        self.assertEqual(lineup_words(priced),priced)
         for change in (dict(text="£3"),dict(confidence=.8),dict(box=[700,505,19,20])):
             rows = team+[dict(tiny,**change)]
             self.assertEqual(lineup_words(rows),rows)

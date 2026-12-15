@@ -441,7 +441,7 @@ def _refresh_options(policy, memory):
     return dict(allow_coin_refresh=policy.allow_coin_refresh,
                 max_coin_cost=policy.max_coin_refresh_cost,
                 daily_coin_refresh_limit=policy.daily_coin_refresh_limit,
-                used_coin_refreshes_today=memory.coin_refreshes_used_today)
+                used_coin_refreshes_today=memory.attack_refreshes if policy.refresh_per_attack else memory.coin_refreshes_used_today)
 
 
 def _same_price(memory, expected, actual):
@@ -456,7 +456,7 @@ def _same_price(memory, expected, actual):
 def refresh_label(rows, frame):
     """Only decode an OCR @ as coins with the observed black credit glyph."""
     text = " ".join(r["text"] for r in rows)
-    match = re.fullmatch(r"立即刷新[:：][@C©]([1-9][0-9]{4,5})", compact(text))
+    match = re.fullmatch(r"立即刷新[:：][@C©Q]?([1-9][0-9]{4,5})", compact(text))
     if not match or frame is None or frame.shape != (720, 1280, 3):
         return text
     import cv2
@@ -474,14 +474,39 @@ def refresh_label(rows, frame):
     return "立即刷新" + match[1] + "金币"
 
 
-def _button(sample, policy, memory, expected):
+def _refresh_confidence(io, sample, rows, text, expected):
+    if all(map(credible, rows)):
+        return True
+    if (io is None or len(rows) != 2 or not credible(rows[0])
+            or expected.status is not SpendDecisionStatus.SAFE_COINS
+            or text != f"立即刷新{expected.detected_cost}金币"
+            or not re.fullmatch(r"[@C©Q][1-9]\d{4,5}", compact(rows[1]["text"]))):
+        return False
+    # Isolate the digits from the coin icon. The original icon template,
+    # full label, two enlarged reads and both frames must all agree.
+    import cv2
+    x,y,w,h = rows[1]["box"]
+    if not (1050 <= x <= 1080 and 124 <= y <= 135 and 1165 <= x+w <= 1195):
+        return False
+    for scale in (3,4):
+        io.check()
+        patch = cv2.resize(sample.frame[121:161,x+25:x+w+7], None, fx=scale, fy=scale,
+                           interpolation=cv2.INTER_CUBIC)
+        result = io.ocr_fn(io.context, patch, (0,0,patch.shape[1],patch.shape[0]))
+        if len(result)!=1 or not credible(result[0]) or compact(result[0]["text"])!=str(expected.detected_cost):
+            return False
+    return True
+
+
+def _button(sample, policy, memory, expected, io=None):
     rows = _rows(sample, REFRESH["refresh_btn"])
     text = refresh_label(rows, sample.frame)
     verdict = inspect_gauntlet_refresh_button(text, frame=sample.frame, **_refresh_options(policy, memory))
     _same_price(memory, expected, verdict)
     require_clear(sample)
     labels = [r for r in rows if re.search("刷新|REFRESH", compact(r["text"]))]
-    if (len(labels) != 1 or not all(map(credible, rows)) or _pending_prompt(sample.words)
+    if (len(labels) != 1 or _pending_prompt(sample.words)
+            or not _refresh_confidence(io, sample, rows, text, expected)
             or not nearby(center(labels[0]), (1078, 142), margin=135)):
         raise Halt("refresh_button_unverified")
     if expected.status is SpendDecisionStatus.SAFE_COINS:
@@ -520,6 +545,20 @@ def _confirmation(sample, policy, memory, expected):
     return point, compact(body), compact(label["text"])
 
 
+def _new_board(before, after):
+    # The displayed price can remain at its cap. Require positive evidence
+    # from independent player labels, never an animation or timer alone.
+    def names(s):
+        out = {}
+        for x in (192,597,1001):
+            labels = _rows(s,(x-124,324,248,42))
+            if len(labels)==1 and credible(labels[0]):
+                out[x] = compact(labels[0]["text"])
+        return out
+    a,b = names(before),names(after)
+    return sum(a[x]!=b[x] for x in a.keys() & b.keys()) >= 2
+
+
 def refresh_opponents(io, sample, obs, decision, policy, memory, classify):
     """One attempt. Never dismiss a failed, unknown or changed price dialog."""
     expected = decision.currency_verdict
@@ -529,10 +568,10 @@ def refresh_opponents(io, sample, obs, decision, policy, memory, classify):
     io.stage = "refresh_button"
     if sample.blue is None:
         raise Halt("refresh_blue_baseline_missing")
-    first = _button(sample, policy, memory, expected)
+    first = _button(sample, policy, memory, expected, io)
     io.wait(.2)
     again = io.read("refresh_button_recheck")
-    point = _button(again, policy, memory, expected)
+    point = _button(again, policy, memory, expected, io)
     current_page = classify(again)
     if (current_page.screen is not obs.screen or not nearby(first, point)
             or current_page.tickets_cur != obs.tickets_cur or current_page.gloves_cur != obs.gloves_cur
@@ -540,7 +579,13 @@ def refresh_opponents(io, sample, obs, decision, policy, memory, classify):
         raise Halt("refresh_button_changed")
     budget = getattr(io, "budget", None)
     if budget and expected.status is SpendDecisionStatus.SAFE_COINS:
-        reservation = budget.reserve("coin", expected.detected_cost, again)
+        if policy.refresh_per_attack:
+            if not obs.tickets_cur or obs.gloves_cur is None or obs.gloves_cur >= 19:
+                raise Halt("refresh_progress_unverified")
+            reservation = budget.reserve_refresh(memory.refresh_day, obs.gloves_cur, memory.attack_refreshes,
+                                                 expected.detected_cost, again)
+        else:
+            reservation = budget.reserve("coin", expected.detected_cost, again)
     io.tap(point, "refresh_click_failed")
     io.wait(.9)
     paid = expected.status is SpendDecisionStatus.SAFE_COINS
@@ -556,7 +601,8 @@ def refresh_opponents(io, sample, obs, decision, policy, memory, classify):
                 if (modal.blue != sample.blue or page.screen is not obs.screen
                         or page.tickets_cur != obs.tickets_cur or _pending_prompt(modal.words)
                         or page.gloves_cur != obs.gloves_cur or not page.refresh_button_text
-                        or page.refresh_button_text == obs.refresh_button_text):
+                        or (page.refresh_button_text == obs.refresh_button_text
+                            and not _new_board(again, modal))):
                     raise Halt("refresh_direct_receipt_unverified")
                 break
             current = _confirmation(modal, policy, memory, expected)
@@ -584,6 +630,8 @@ def refresh_opponents(io, sample, obs, decision, policy, memory, classify):
             raise Halt("refresh_debit_unverified")
         if budget:
             budget.verify(reservation, after)
+        if policy.refresh_per_attack:
+            memory.attack_refreshes += 1
         memory.coin_refreshes_used_today += 1
     elif returned.refresh_button_text == obs.refresh_button_text or after.coins != sample.coins:
         raise Halt("free_refresh_unverified")
@@ -694,6 +742,18 @@ def close_verified_modal(io, sample, obs, classify):
     current = classify(fresh)
     reject_risk(fresh, popup=current.popup)
     point = find_modal_pink_close_x(fresh.frame)
+    if not popup and obs.opponent_profile and getattr(io, "budget", None):
+        for _ in range(3):
+            if (current.screen != obs.screen or current.popup or not nearby(first, point)
+                    or _pending_prompt(fresh.words) or current.opponent_profile is not None):
+                break
+            # Never close from the weak reading. Wait for the full original
+            # five ratings and grades to reappear at the same close button.
+            io.wait(.35)
+            fresh = io.read("profile_close_retry")
+            current = classify(fresh)
+            reject_risk(fresh, popup=current.popup)
+            point = find_modal_pink_close_x(fresh.frame)
     if (current.screen is not obs.screen or not nearby(first, point)
             or _pending_prompt(fresh.words)
             or popup and (not current.popup or current.popup.kind is not popup.kind

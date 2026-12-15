@@ -171,8 +171,23 @@ def _unchanged_page(context, catalog, cards, target_id, *, edge_ids=None, rollin
         if not rolling_retries or not target_id or a["vehicle"]["id"] == target_id:
             return False
         left, right = a.get("performance"), b.get("performance")
+        # Swipe-only comparison. An unrelated car's scrolling banner can
+        # suppress OCR on an unchanged plaque during either kind of swipe.
+        if ((edge_ids is None or target_id in edge_ids) and (not left or not right)
+                and isinstance(reference, np.ndarray) and reference.shape == frame.shape
+                and a["card"] == b["card"]):
+            x,y = a["card"][:2]
+            old, new = (im[y+31:y+70,x+10:x+115] for im in (reference,frame))
+            if old.size and old.std() > 20 and cv2.absdiff(old,new).mean() < 2:
+                return True
         if not left or not right or not left[0] or not right[0]:
             return False
+        # A non-target may show only its cap on one frame. Only the
+        # forward swipe uses this equivalence. Never infer its actual rating.
+        for partial, pair in ((left, right), (right, left)):
+            if (not partial[1] and pair[1] and 1000 <= pair[0] <= pair[1] <= 6000
+                    and partial[0] in pair):
+                return True
         short, full = sorted((int(left[0]), int(right[0])))
         return 100 <= short < 1000 <= full and full % 1000 == short and (
             not left[1] or not right[1] or left[1] == right[1])
@@ -1059,6 +1074,32 @@ def _finish_target(context: Any, card: dict[str, Any], page: int,
             if current is None or not _same_target_card(card, current):
                 return _result("card_changed", page, vehicles)
             before, now = card.get("performance"), current.get("performance")
+            if ((not before or not before[1]) and (not now or not now[1])
+                    and any(not score or (score[0] or 0) < 1000 for score in (before, now))
+                    and (before or now or verify_list_detail_rating)
+                    and current.get("class") in ("R", "S", "A", "B")):
+                # A moving gold sheen drops interior digits too. Require the
+                # full original score twice on this same unmoved plaque.
+                from .duel_vehicle_screen import _trusted_current_rating
+                left, top = current["card"][:2]
+                patch = fresh[top+28:top+70, left+24:left+112]
+                verified = []
+                for scale in (2, 3):
+                    if stopping(context):
+                        return _result("stopped", page, vehicles)
+                    zoom = cv2.resize(patch, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+                    verified.append(_trusted_current_rating(_ocr(context, zoom, (0,0,zoom.shape[1],zoom.shape[0]))))
+                def compatible(score):
+                    # Every digit of a truncated reading must still be visible
+                    # in order. Never replace a contradictory full rating.
+                    digits = iter(str(verified[0]))
+                    return all(d in digits for d in str(score))
+                if (verified[0] and verified[0] == verified[1]
+                        and all(not s or not s[0] or compatible(s[0]) for s in (before, now))):
+                    before = now = [verified[0], None]
+                    current = dict(current, performance=now, rating_source="reconfirmed_full_score")
+                else:
+                    continue
             if now and now != before:
                 # A dropped leading digit can only request a new frame. The
                 # original full score still has to return before any click.
@@ -1539,10 +1580,12 @@ def scan(context: Any, vehicle_class: str, catalog: list[dict[str, Any]], *,
                                edge_candidate=next(iter(owed.values())),
                                edge_repositions=edge_repositions,
                                boundary_reason="edge_reposition_budget")
+            differences = []
             if isinstance(context, GuardedDuelScan) and not _unchanged_page(
-                    context, catalog, cards, target_id, edge_ids=owed):
+                    context, catalog, cards, target_id, edge_ids=owed,
+                    rolling_retries=3, reference=frame, differences=differences):
                 return finish("edge_changed", page, list(found.values()),
-                              edge_repositions=edge_repositions)
+                              edge_repositions=edge_repositions, fingerprint_diff=differences)
             edge_attempts += 1
             edge_repositions += 1
             if not _swipe_page(context, EDGE_REPOSITION_SWIPE):

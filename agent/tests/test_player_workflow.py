@@ -40,7 +40,8 @@ class ScheduledArenaTests(unittest.TestCase):
 
     def test_defaults_and_independent_parameters(self):
         self.assertFalse(self.new().check("daily", self.now))
-        for key in ("定时下防", "定时进攻", "定时提交资格赛"):
+        self.assertEqual(self.ui["option"]["定时下防"]["default_case"], "关闭")
+        for key in ("定时进攻", "定时提交资格赛"):
             self.assertNotIn(key, self.ui["option"])
         self.assertEqual(self.ui["option"]["本轮购票"]["default_case"], "关闭")
         self.assertEqual(self.ui["option"]["提交资格赛"]["default_case"], "不提交")
@@ -54,6 +55,43 @@ class ScheduledArenaTests(unittest.TestCase):
                 self.assertIn(t["name"], [task["name"] for task in self.ui["task"]])
                 for key, choice in t.get("option", {}).items():
                     self.assertIn(choice, [c["name"] for c in self.ui["option"][key]["cases"]])
+
+    def test_paid_refresh_option_reaches_live_policy(self):
+        from runtime_action import GauntletDailyRunAction
+        options = self.ui["option"]["金币换对手"]
+        choice = options["cases"][1]["pipeline_override"]["对决_配置_金币换对手"]["attach"]
+        directory = self.root / "data/generated"
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "duel_mea_strategy.json").write_text("{}", encoding="utf8")
+        with patch("runtime_action.RuntimeConfig.load"), patch("builtins.print"), patch(
+                "ma9_agent.gauntlet_daily_fsm.run_gauntlet_daily_loop") as run:
+            run.return_value.to_dict.return_value = {}
+            GauntletDailyRunAction.execute(self.ctx, self.root, dict(
+                mode="sandbag_daily", allow_start_race=True, bind_runtime_hooks=False, **choice))
+            policy = run.call_args.args[1]
+            self.assertTrue(policy.refresh_per_attack)
+            self.assertTrue(policy.allow_coin_refresh)
+            self.assertFalse(policy.daily_blue_tickets)
+            self.assertEqual(policy.daily_coin_refresh_limit, 5)
+            self.assertEqual(policy.allow_strategy_statuses, ("verified_live", "scouted"))
+            GauntletDailyRunAction.execute(self.ctx, self.root, dict(
+                mode="sandbag_daily", allow_start_race=True, bind_runtime_hooks=False,
+                allowed_strategy_statuses=["verified_live"]))
+            self.assertEqual(run.call_args.args[1].allow_strategy_statuses, ("verified_live",))
+
+    def test_duel_queue_wait_and_stop(self):
+        from ma9_agent.player_workflow import scheduled_duel
+        self.nodes["对决_配置_定时下防"]["attach"]["scheduled"] = True
+        called = Mock(return_value=True)
+        def cancel(ctx, seconds):
+            ctx.tasker.stopping = True
+        at = self.now.replace(hour=19)
+        self.assertFalse(scheduled_duel(self.ctx, self.root, called, clock=lambda: at, waiter=cancel))
+        called.assert_not_called()
+        self.ctx.tasker.stopping = False
+        for hour in (20, 21):
+            self.assertTrue(scheduled_duel(self.ctx, self.root, called, clock=lambda: at.replace(hour=hour)))
+        called.assert_called_once()
 
     def test_once_across_restart_and_no_spending(self):
         self.enable("定时下防")
@@ -137,7 +175,7 @@ class ScheduledArenaTests(unittest.TestCase):
         self.assertNotIn("局内启动", self.ui["option"])
         self.assertNotIn("战利品赛道", self.ui["option"])
         for profile in self.ui["preset"]:
-            if profile["label"] not in ("自定义", "持续运行", "车辆战利品"):
+            if profile["label"] not in ("自定义", "一键持续运行", "车辆战利品"):
                 continue
             for item in profile["task"]:
                 choices = item.get("option", {})

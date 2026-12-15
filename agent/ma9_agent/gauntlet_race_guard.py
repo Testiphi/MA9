@@ -54,7 +54,8 @@ class RaceMonitor:
     def inspect(self, frame, stage):
         self.check()
         self.frame = frame
-        sample = self.io.read(stage, frame=frame)
+        sample = self.io.recheck_bo5(self.io.read(stage, frame=frame))
+        self.frame = frame = sample.frame
         # A pink countdown digit can match the generic close-X template.
         # No modal action is possible in this observer.
         require_clear(sample, allow_close_x=False)
@@ -67,10 +68,11 @@ class RaceMonitor:
         self.io.check()
         if obs.screen is not GauntletScreenState.UNKNOWN:
             self.check_result(obs)
-        self.finish_animation = (stage in ("race_hud_gap", "finish_animation")
+        self.finish_animation = (stage in ("race_hud_gap", "finish_animation", "race_end")
                                  and obs.screen is GauntletScreenState.UNKNOWN and not self.results
-                                 and not any(w.get("confidence",0) >= .7 and len(w["text"].strip()) >= 2
-                                             for w in sample.words))
+                                 and ("要挑战" in text or not any(
+                                     w.get("confidence",0) >= .7 and len(w["text"].strip()) >= 2
+                                     for w in sample.words)))
         self.inspected = obs
         return obs
 
@@ -102,7 +104,7 @@ class RaceMonitor:
             # Some tracks keep the chase camera past the HUD timeout.
             # Only wait on an empty post-finish transition. A conflicting
             # result, popup or interruption is terminal on its first frame.
-            if missing and (getattr(summary, "accepted_progress", 0) or 0) >= 99:
+            if (missing or explicit) and (getattr(summary, "accepted_progress", 0) or 0) >= 99:
                 for _ in range(8):
                     if not self.finish_animation:
                         break

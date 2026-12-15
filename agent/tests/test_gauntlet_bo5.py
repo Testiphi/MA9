@@ -94,6 +94,21 @@ def assert_saved(test, folder, ui, record):
 
 
 class BO5ReceiptTest(unittest.TestCase):
+    def test_bo5_passive_price_check_binds_outcome(self):
+        from unittest.mock import Mock
+        from ma9_agent.gauntlet_guard import DailyGuard, Halt, Sample
+        def receipt(n, weak=False):
+            scene = result(n, extra=[word("¥", (850, 110, 20, 20), .38)] if weak else [])
+            return Sample(scene.render(1)[0], scene.rows, None, None)
+        io = DailyGuard(None, None, None, lambda _: None, None)
+        io.wait = Mock()
+        io.read = Mock(side_effect=[receipt(1, True), receipt(1), receipt(1)])
+        self.assertEqual(io.recheck_bo5(receipt(1, True)).words, result(1).rows)
+        self.assertEqual(io.read.call_count, 3)
+        io.read = Mock(return_value=receipt(2))
+        with self.assertRaises(Halt):
+            io.recheck_bo5(receipt(1, True))
+
     def test_no_policy_or_no_runner_never_taps(self):
         for screen in (ready(), ready("资格赛"), result(2)):
             for policy, status in ((replace(ACTIVE, allow_start_race=False), "stop_dry_run_ready"),

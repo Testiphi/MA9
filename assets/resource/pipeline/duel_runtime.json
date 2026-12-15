@@ -1,4 +1,7 @@
 {
+    "对决_配置_定时下防": {"attach": {"scheduled": false}},
+    "对决_配置_下防小时": {"attach": {"hour": 20}},
+    "对决_配置_下防分钟": {"attach": {"minute": 0}},
     "对决_配置_擂台运行": {"attach": {}},
     "对决_配置_提交资格赛": {"attach": {}},
     "对决_配置_金币换对手": {"attach": {}},
@@ -8,7 +11,7 @@
         "recognition": "DirectHit", "action": "Custom",
         "custom_action": "ma9_gauntlet_daily_run",
         "custom_action_param": {"mode": "observe_only"},
-        "timeout": 14400000, "next": []
+        "timeout": 108000000, "next": []
     },
     "对决_读取五张地图": {
         "recognition": "DirectHit",

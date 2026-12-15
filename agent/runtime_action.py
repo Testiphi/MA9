@@ -856,7 +856,7 @@ class GauntletDailyRunAction(CustomAction):
             for label, keys in (
                 ("擂台运行", ("mode", "allow_start_race", "prefer_revenge", "max_steps", "defense_only", "inspect_only", "prefer_sandbagger", "lineup_only", "one_race", "pause_at_three", "finish_at_three")),
                 ("提交资格赛", ("allow_submit_qualification",)),
-                ("金币换对手", ("allow_coin_refresh", "daily_coin_refresh_limit")),
+                ("金币换对手", ("allow_coin_refresh", "daily_coin_refresh_limit", "refresh_per_attack")),
                 ("本轮购票", ("daily_blue_tickets",)),
                 ("顶号处理", ("phone_minutes",)),
             ):
@@ -867,13 +867,16 @@ class GauntletDailyRunAction(CustomAction):
         from ma9_agent.player_workflow import stage
         try:
             with exclusive(root / "debug"):
-                stage("核对擂台入口")
-                summary = self.execute(context, root, params, navigate=True)
-                if summary is None:
-                    return False
-                stage("擂台日常", reason=summary.stop_reason, evidence="debug/gauntlet_daily_run.json")
-                return summary.status in {"stop_daily_done", "stop_no_tickets", "stop_hold_qualified",
-                                          "stop_dry_run_ready"}
+                from ma9_agent.player_workflow import scheduled_duel
+                def run_once():
+                    stage("核对擂台入口")
+                    summary = self.execute(context, root, params, navigate=True)
+                    if summary is None:
+                        return False
+                    stage("擂台日常", reason=summary.stop_reason, evidence="debug/gauntlet_daily_run.json")
+                    return summary.status in {"stop_daily_done", "stop_no_tickets", "stop_hold_qualified",
+                                              "stop_dry_run_ready"}
+                return scheduled_duel(context, root, run_once)
         except Refused:
             stage("任务互斥", reason="已有任务正在运行")
             return False
@@ -891,7 +894,9 @@ class GauntletDailyRunAction(CustomAction):
         strategy_data = json.loads((root / "data/generated/duel_mea_strategy.json").read_text(encoding="utf-8"))
         catalog = config.load_race_strategies(params.get("strategy_source"))
         allowed_statuses = params.get("allowed_strategy_statuses")
-        allowed_tuple = tuple(allowed_statuses) if allowed_statuses is not None else ("verified_live",)
+        # Same TD route admission as multiplayer. Keep draft-only priors out
+        # and preserve explicit restrictions and catalog certification.
+        allowed_tuple = tuple(allowed_statuses) if allowed_statuses is not None else ("verified_live", "scouted")
         mode = GauntletDailyMode(str(params.get("mode", GauntletDailyMode.OBSERVE_ONLY.value)))
         policy = GauntletDailyPolicy(
             mode=mode,
@@ -907,6 +912,7 @@ class GauntletDailyRunAction(CustomAction):
             prefer_revenge=bool(params.get("prefer_revenge", True)),
             prefer_sandbagger=bool(params.get("prefer_sandbagger", True)),
             allow_coin_refresh=params.get("allow_coin_refresh") is True,
+            refresh_per_attack=params.get("refresh_per_attack") is True,
             max_coin_refresh_cost=int(params.get("max_coin_refresh_cost", 200_000)),
             daily_coin_refresh_limit=int(params.get("daily_coin_refresh_limit", 5)),
             control_score_after_3_wins=bool(params.get("control_score_after_3_wins", False)),
@@ -945,6 +951,7 @@ class GauntletDailyRunAction(CustomAction):
                 strategy_catalog=catalog,
                 defense_setup_hook=hooks["defense_setup_hook"] if hooks else None,
                 attack_lineup_hook=hooks["attack_lineup_hook"] if hooks else None,
+                owned_count=hooks.get("owned_count") if hooks else None,
                 race_runner_hook=hooks["race_runner_hook"] if hooks else None,
                 evidence_dir=root / "debug" / "gauntlet-guards",
                 budget_root=root / "config",

@@ -32,11 +32,23 @@ def live_progress(rows, *, reward=False):
 def recover_counter(io, frame, rows, *, reward):
     """Recover missing/split glyphs, never overwrite a whole or conflicting fraction."""
     bounds = REWARD if reward else BOARD
-    for row in rows:
+    fractions = [row for row in rows if "/22" in compact(row.get("text"))]
+    if len(fractions) > 1:
+        return rows
+    weak = None
+    if fractions:
+        row = fractions[0]
         label = compact(row.get("text"))
-        if "/22" in label and (label != "/22" or not located(row, bounds)):
+        if not located(row, bounds):
             return rows
+        if label != "/22":
+            if not COUNTER.fullmatch(label) or not .70 <= confidence(row) < .90:
+                return rows
+            weak = label
     x,y,right,bottom = (203,361,310,410) if reward else (151,639,241,681)
+    if not reward and any(located(r, (155,535,340,600)) and compact(r.get("text")) == "每日挑战奖励"
+                          for r in rows):
+        x, y, right, bottom = 76, 630, 162, 666
     if not frame[y:bottom,x:right].any():
         return rows
     readings = []
@@ -47,20 +59,29 @@ def recover_counter(io, frame, rows, *, reward):
         words = io.ocr_fn(io.context, crop, (0,0,crop.shape[1],crop.shape[0]))
         io.check()
         hits = [r for r in words if compact(r.get("text"))]
+        if len(hits) == 2:
+            # A speck inside the fraction box is not a second counter.
+            main, dot = sorted(hits, key=lambda r: -confidence(r))
+            if (compact(dot.get("text")) == "." and confidence(dot) < .3
+                    and len(dot.get("box", [])) == len(main.get("box", [])) == 4):
+                x0,y0,w0,h0 = main["box"]
+                u,v,w,h = dot["box"]
+                if x0 <= u and y0 <= v and u+w <= x0+w0 and v+h <= y0+h0 and h <= 3*factor:
+                    hits = [main]
         if len(hits) != 1 or confidence(hits[0]) < .93:
             return rows
         value = compact(hits[0]["text"])
         if not COUNTER.fullmatch(value):
             return rows
         readings.append(value)
-    if readings[0] != readings[1]:
+    if readings[0] != readings[1] or (weak and readings[0] != weak):
         return rows
     for row in rows:
         label = compact(row.get("text"))
         if (located(row, bounds) and re.fullmatch("[0-9]{1,2}", label)
                 and label != readings[0].split("/")[0] and label != "22"):
             return rows
-    kept = [r for r in rows if compact(r.get("text")) != "/22"]
+    kept = [r for r in rows if r not in fractions]
     return [*kept, dict(text=readings[0], confidence=.93, source="two_scale_progress",
                         box=[x,y,right-x,bottom-y])]
 
@@ -80,3 +101,41 @@ def completion(root, day, count=None):
             raise Halt("daily_completion_unverified")
         return int(value)
     return None
+
+def folded_progress(sample):
+    """Only the bottom-left upwards chevron with the collapsed daily label."""
+    rows = sample.words
+    if not any(compact(r.get("text")) in ("每日挑战奖励", "入每日挑战奖励") and confidence(r) >= .9
+               and located(r, (180, 671, 315, 714)) for r in rows):
+        return False
+    if any("/22" in compact(r.get("text")) for r in rows):
+        return False
+    if sample.frame.shape != (720,1280,3):
+        return False
+    ink = sample.frame[681:701, 162:190].min(axis=2) > 165
+    return (all(ink[4+i:7+i, 12-i:16-i].any() and ink[4+i:7+i, 12+i:16+i].any()
+                for i in (0, 3, 6, 8)) and not ink[11:16, 12:16].any())
+
+
+def expand_for_ticket(io, sample, classify):
+    from .gauntlet_guard import require_clear
+    def verify(s):
+        require_clear(s)
+        obs = classify(s)
+        if (obs.screen.value != "ranked_lobby" or (obs.tickets_cur, obs.tickets_max) != (0, 5)
+                or s.blue is None or s.coins is None or not folded_progress(s)
+                or (s.blue, s.coins) != (sample.blue, sample.coins)):
+            raise Halt("zero_tickets_progress_unverified")
+    verify(sample)
+    io.wait(.3)
+    verify(io.read("daily_folded_verify"))
+    io.tap((234,691), "daily_progress_expand_failed")
+    for _ in range(5):
+        io.wait(.5)
+        fresh = io.read("daily_expanded")
+        require_clear(fresh)
+        if (fresh.blue, fresh.coins) != (sample.blue, sample.coins):
+            raise Halt("daily_progress_balance_changed")
+        if classify(fresh).screen.value == "ranked_lobby" and live_progress(fresh.words):
+            return fresh
+    raise Halt("daily_progress_unconfirmed")

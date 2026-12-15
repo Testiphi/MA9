@@ -117,3 +117,27 @@ def read_banner(words, image_size):
     if outcome in ("已完成", "COMPLETED"):
         return int(match[1]), None, "qualification"
     return int(match[1]), outcome in ("获胜", "胜利", "WON", "VICTORY"), "attack"
+
+
+def winning_prefix(frame, index):
+    """Read only fully won prefixes on the centred, numbered finish panel."""
+    import cv2
+    import numpy as np
+    if index not in (2, 3) or frame is None or frame.shape != (720, 1280, 3):
+        return False
+    b, g, r = cv2.split(frame[625:685, 428:852])
+    ink = ((g > 200) & (r > 140) & (b < 105)).astype(np.uint8)
+    mask = np.zeros((41, 41), np.uint8)
+    cv2.fillConvexPoly(mask, np.array([[0,20],[20,0],[40,20],[20,40]]), 1)
+    cv2.line(mask, (20,10), (20,31), 0, 2)
+    cv2.polylines(mask, [np.array([[11,19],[20,10],[29,19]])], False, 0, 2)
+    for i, x in enumerate((68, 141, 214, 287, 360)):
+        piece = ink[:, x-25:x+26]
+        if i >= index:
+            if piece.sum() > 40:
+                return False
+            continue
+        if not 635 <= piece.sum() <= 802 or cv2.matchTemplate(
+                piece, mask, cv2.TM_CCOEFF_NORMED).max() < .79:
+            return False
+    return True

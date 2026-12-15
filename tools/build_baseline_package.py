@@ -137,7 +137,7 @@ TASKS: list[tuple[str, str, bool, list[str] | None, str]] = [
     ("每日车辆战利品", "每日车辆战利品_入口", False, ["战利品模式"],
      "从游戏主页或赛事详情开始。每局加载时自动识别赛道。优先满星 KTM、满星 LEAF NISMO RC，其次 ZL1、DS。缺油换车，不补油。只耗油、零票、跳过广告，自动记录本地磁带。"),
     ("擂台：资格赛与进攻", "对决_日常入口", False,
-     ["擂台运行", "提交资格赛", "本轮购票", "顶号处理"],
+     ["擂台运行", "提交资格赛", "定时下防", "下防小时", "下防分钟", "金币换对手", "本轮购票", "顶号处理"],
      "从多人主页或对决页开始，默认实战。进攻会用票和燃油，优先挑战至少三辆 C 或 D 车的 +5 对手。"),
     (
         "擂台：五车弱防生成方案（预演，不选车）",
@@ -230,7 +230,7 @@ VERBATIM_PIPELINES = (
 )
 
 TRIMMED_PIPELINES = {
-    "duel_runtime.json": ("对决_配置_擂台运行", "对决_配置_提交资格赛", "对决_配置_金币换对手", "对决_配置_本轮购票", "对决_配置_顶号处理", "对决_日常入口", "对决_防守自动规划入口", "对决_防守自动配置入口"),
+    "duel_runtime.json": ("对决_配置_定时下防", "对决_配置_下防小时", "对决_配置_下防分钟", "对决_配置_擂台运行", "对决_配置_提交资格赛", "对决_配置_金币换对手", "对决_配置_本轮购票", "对决_配置_顶号处理", "对决_日常入口", "对决_防守自动规划入口", "对决_防守自动配置入口"),
     "runtime_agent.json": ("多人运行时_数据自检", "多人运行时_车辆详情通用"),
 }
 
@@ -1216,12 +1216,21 @@ def build_options() -> dict:
         "提交资格赛": {"不提交": {}, "完成后进组": {"allow_submit_qualification": True}},
         "顶号处理": {"停止任务": {}, **{
             f"{m}分钟后重连": {"phone_minutes": m} for m in (10, 30, 60)}},
+        "定时下防": {"关闭": {"scheduled": False}, "按时执行": {"scheduled": True}},
+        "下防小时": {f"{h:02d} 时": {"hour": h} for h in range(24)},
+        "下防分钟": {f"{m:02d} 分": {"minute": m} for m in range(60)},
+        "金币换对手": {"关闭": {"allow_coin_refresh": False, "refresh_per_attack": False},
+                      "每票最多刷新 5 次": {"allow_coin_refresh": True, "refresh_per_attack": True,
+                                           "daily_coin_refresh_limit": 5}},
         "本轮购票": {"关闭": {}, "零票买1张，仅左侧蓝币（逐档核价），每日最多5张": {"daily_blue_tickets": True}},
     }.items():
         options[label] = {"type": "select", "default_case": next(iter(cases)),
                           "cases": [{"name": name, "pipeline_override": {
                               "对决_配置_" + label: {"attach": params}}}
                               for name, params in cases.items()]}
+    options["下防小时"]["default_case"] = "20 时"
+    options["定时下防"]["description"] = "启动队列后等待电脑本地时间，到点执行一次。前一项未结束时顺延。停止任务后不会自行启动。"
+    options["金币换对手"]["description"] = "优先找弱防 +5，刷新三次后可打弱防 +3，五次后选最弱。差 3 个以内优先选够分的弱对手。每次最多 20 万金币。"
     options["擂台运行"]["default_case"] = "实战（下防和进攻）"
     options["擂台运行"]["description"] = (
         "默认实战，可改为只读。下防需另开提交资格赛才会进组。实战会消耗现有对决券，"
@@ -1369,8 +1378,8 @@ def write_interface(out: Path, options: dict, version="v0.1.0-baseline") -> None
             item["option"]["周末自动跳过"] = "Yes"
         queue.append(item)
     continuous = [deepcopy(t) for t in queue if t["name"] != entries["对决_日常入口"][0]]
-    presets = [dict(name="持续运行", label="持续运行", task=continuous,
-                    description="唤醒游戏后依次跑多人右、中、上，最后持续刷车辆战利品。可逐项调整设置。"),
+    presets = [dict(name="一键持续运行", label="一键持续运行", task=continuous,
+                    description="自动唤醒游戏。局内接管驾驶，结算后返回主界面，依次跑多人右、中、上，最后持续刷车辆战利品。"),
                dict(name="自定义", label="自定义", task=queue,
                     description="按顺序执行勾选项，点任务设置目标和车单。擂台默认关闭。持续运行的项目请放在最后。"),
                by_label["车库扫描"]]

@@ -49,6 +49,24 @@ class Progress(unittest.TestCase):
             changed.bundle["tracks"][pair[0]][pair[1]]["actions"].pop()
             self.assertIsNone(apply_wins(root,changed).get(*pair))
 
+    def test_expanded_lobby_title_is_not_a_reward_overlay(self):
+        from ma9_agent.gauntlet_daily_fsm import observe_gauntlet_screen
+        rows = [word("每日挑战奖励",165,555), word("9/22",84,633),
+                word("防御",785,667), word("挑战",1082,665), word("对决",298,128)]
+        frame = np.zeros((720,1280,3),np.uint8)
+        self.assertEqual(observe_gauntlet_screen(rows,frame=frame).gloves_cur,9)
+        rows.append(word("10/22",84,633,.3))
+        self.assertIsNone(observe_gauntlet_screen(rows,frame=frame).gloves_cur)
+
+    def test_board_nickname_never_exempts_a_price(self):
+        from ma9_agent.gauntlet_guard import lineup_words
+        from ma9_agent.screen_risk import risk_words
+        base = [word("选择对手"), word("立即刷新")] + [word("挑战1") for _ in range(3)]
+        self.assertFalse(risk_words(lineup_words(base+[word("甲€乙",562,330)])))
+        for name in ("甲€30", "€", "甲€乙购买"):
+            self.assertTrue(risk_words(lineup_words(base+[word(name,562,330)])))
+        self.assertTrue(risk_words(lineup_words(base+[word("甲€乙",562,130)])))
+
     def test_live_locations_and_rival_readings(self):
         self.assertEqual(live_progress([word("23/22",220,370)], reward=True), (23,22))
         self.assertEqual(live_progress([word("０/２２")]), (0,22))
@@ -58,6 +76,88 @@ class Progress(unittest.TestCase):
             self.assertIsNone(live_progress(rows))
             with self.assertRaises(Halt):
                 ticket_progress(Sample(None,rows,None,None))
+
+    def test_weak_fraction_requires_two_matching_scales(self):
+        frame = np.ones((720,1280,3), np.uint8)
+        for fresh, expected in (("0/22", (0,22)), ("6/22", None)):
+            io = Mock()
+            io.ocr_fn.return_value = [word(fresh)]
+            rows = recover_counter(io, frame, [word("0/22", conf=.88)], reward=False)
+            self.assertEqual(live_progress(rows), expected)
+
+    def test_profile_plaque_never_corrects_another_price(self):
+        from ma9_agent.gauntlet_guard import DailyGuard
+        io = Mock()
+        io.ocr_fn.return_value = [word("1,976")]
+        frame = np.zeros((720,1280,3),np.uint8)
+        weak = dict(text="€1,976", box=[318,444,100,39], confidence=.77)
+        rows = [word("对手信息"), word("用户ID"), weak, word("D", 395, 450)]
+        clean = DailyGuard.profile_scores(io,frame,rows)
+        self.assertNotIn(weak,clean)
+        self.assertIn(weak,DailyGuard.profile_scores(io,frame,rows+[word("支付")]))
+        io.ocr_fn.return_value = [word("1,975")]
+        self.assertIn(weak,DailyGuard.profile_scores(io,frame,rows))
+
+    def test_selection_reads_only_eligible_cards_and_skips_strong_auto_lineup(self):
+        from ma9_agent.gauntlet_daily_fsm import (
+            GauntletActionKind as Action, GauntletDailyMode, GauntletDailyPolicy,
+            GauntletDailyStateMachine, GauntletObservation, GauntletScreenState, OpponentProfile)
+        obs = GauntletObservation(GauntletScreenState.CHALLENGE_OPPONENTS, "board",
+                                  gloves_cur=0, gloves_max=22, tickets_cur=3, tickets_max=5,
+                                  refresh_button_text="刷新 25,000 金币")
+        fsm = GauntletDailyStateMachine(GauntletDailyPolicy(
+            mode=GauntletDailyMode.SANDBAG_DAILY, allow_start_race=True,
+            allow_coin_refresh=True, refresh_per_attack=True))
+        mem = fsm.memory
+        mem.inspected_opponents[2] = OpponentProfile(
+            2, (4998,4868,4709,4664,4616), 23855, 4771, False, 5,
+            grades=("S",)*5, mea_checked=5, mea_misses=4)
+        frame = np.zeros((720,1280,3),np.uint8)
+        from dataclasses import replace
+        unread = replace(obs, gloves_cur=None)
+        for _ in range(3):
+            self.assertEqual(fsm.decide(unread, frame=frame).action, Action.REREAD_BOUNDED)
+        self.assertEqual(fsm.decide(unread, frame=frame).action, Action.STOP_SAFETY_BLOCKED)
+        self.assertEqual(fsm.decide(obs, frame=frame).action, Action.REFRESH_OPPONENTS)
+        mem.attack_refreshes = 3
+        self.assertEqual(fsm.decide(obs, frame=frame).metadata["opponent_index"], 1)
+        mem.pending_opponent_inspect_idx = None
+        mem.inspected_opponents[1] = OpponentProfile(1,(1800,)*5,9000,1800,True,3)
+        self.assertEqual(fsm.decide(obs, frame=frame).metadata["chosen_opponent"]["index"],1)
+
+    def test_per_attack_choice(self):
+        from ma9_agent.gauntlet_daily_fsm import OpponentProfile, attack_choice
+        def opponent(i, score, weak):
+            return OpponentProfile(i,(score,)*5,score*5,score,weak,(2,3,5)[i])
+        two,three,five = opponent(0,1200,True),opponent(1,1500,True),opponent(2,4500,False)
+        group = [two,three,five]
+        strong = OpponentProfile(2, (4998,4868,4709,4664,4616), 23855, 4771, False, 5,
+                                 grades=("S",)*5, mea_checked=5, mea_misses=4)
+        self.assertTrue(strong.likely_auto)
+        self.assertIsNone(attack_choice([strong],6,0))
+        for n in (0,1,2):
+            self.assertIsNone(attack_choice(group,11,n))
+        for n in (3,4):
+            self.assertIs(attack_choice(group,11,n),three)
+        self.assertIs(attack_choice(group,11,5),two)
+        self.assertIs(attack_choice(group,19,0),three)
+        self.assertIs(attack_choice(group,20,0),two)
+        self.assertEqual(attack_choice([two,three,opponent(2,2100,True)],12,0).index,2)
+
+    @patch("ma9_agent.gauntlet_budget.game_day",return_value="20261214")
+    def test_refresh_allowance_persists_until_gloves_advance(self, _):
+        from ma9_agent.gauntlet_budget import Budget
+        with TemporaryDirectory() as root:
+            b = Budget(root)
+            before = Sample(None, [], 20, 400000)
+            for n in range(5):
+                path = b.reserve_refresh("20261214", 3, n, 25000, before)
+                with self.assertRaises(Halt):
+                    Budget(root).refresh_count("20261214", 3)
+                b.verify(path,Sample(None, [], 20, 375000))
+            with self.assertRaises(Halt):
+                b.reserve_refresh("20261214", 3, 5, 25000, before)
+            self.assertEqual(Budget(root).refresh_count("20261214", 6),0)
 
     def test_two_scales_and_split_numerator(self):
         frame = np.ones((720,1280,3),np.uint8)

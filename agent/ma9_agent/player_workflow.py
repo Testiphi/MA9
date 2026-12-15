@@ -131,3 +131,60 @@ class DailyArena:
         finally:
             record["ended"] = datetime.now().isoformat()
             atomic_json(self.path, record)
+
+
+def scheduled_duel(context, root, execute, *, clock=datetime.now, waiter=None):
+    """One explicit queue invocation. No background jobs or automatic retries."""
+    from datetime import timedelta
+    from .mp_control import wait_or_stop
+    from .mp_runtime import _emit_mp_gui_log
+    def value(label, key, default):
+        node = context.get_node_data("对决_配置_" + label) or {}
+        return (node.get("attach") or {}).get(key, default)
+
+    if not hasattr(context, "get_node_data") or value("定时下防", "scheduled", False) is not True:
+        return execute()
+    hour, minute = value("下防小时", "hour", 20), value("下防分钟", "minute", 0)
+    if type(hour) is not int or type(minute) is not int or not (0 <= hour < 24 and 0 <= minute < 60):
+        raise ValueError("下防时间无效")
+    now = clock()
+    due = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    # Group times around the 09:00 JST daily reset. A delayed preceding task
+    # can reach this step after the requested time in the same game day.
+    if (now.hour < 9) != (hour < 9):
+        due += timedelta(days=1 if hour < 9 else -1)
+    day = (due - timedelta(hours=9)).date()
+    path = root / "debug/scheduled-duel" / (day.isoformat() + ".json")
+    if path.exists():
+        saved = json.loads(path.read_text("utf8"))
+        if saved.get("status") == "completed":
+            _emit_mp_gui_log(context, "本游戏日已执行定时擂台，跳过重复任务")
+            return True
+        raise RuntimeError("本游戏日擂台已有中断记录，请核对现场后切换为手动执行")
+    stage("等待定时下防", evidence=str(path.relative_to(root)))
+    _emit_mp_gui_log(context, f"擂台计划时间 {due:%m-%d %H:%M}，停止任务即可取消")
+    while not stopping(context):
+        now = clock()
+        if now >= due:
+            break
+        (waiter or wait_or_stop)(context, min(15, (due-now).total_seconds()))
+    if stopping(context):
+        return False
+    if (now - timedelta(hours=9)).date() != day:
+        raise RuntimeError("已跨擂台刷新时间，本次计划取消")
+    record = dict(scheduled=due.isoformat(), started=now.isoformat(), status="pending")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("x", encoding="utf8") as out:
+        json.dump(record, out)
+    try:
+        if stopping(context):
+            return False
+        ok = execute() and not stopping(context)
+        record["status"] = "completed" if ok else "halted"
+        return ok
+    finally:
+        if record["status"] == "pending":
+            record["status"] = "halted"
+        record["finished"] = clock().isoformat()
+        record["reason"] = (current.get() or {}).get("reason", "请核对擂台日志")
+        atomic_json(path, record)

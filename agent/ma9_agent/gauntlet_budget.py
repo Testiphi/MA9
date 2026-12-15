@@ -26,6 +26,40 @@ class Budget:
     def __init__(self, root):
         self.folder = Path(root) / "gauntlet-20261213"
 
+    def refresh_count(self, day, gloves):
+        # A completed challenge awards at least one glove, even on defeat.
+        # A ticket refill or process restart does not replenish this allowance.
+        self.used("coin")
+        if game_day() != day or type(gloves) is not int or not 0 <= gloves < 22:
+            raise Halt("refresh_progress_unverified")
+        base = self.folder.parent / "gauntlet-refresh"
+        paths = sorted(base.glob("*/*/coin-*.json"))
+        used = 0
+        for path in paths:
+            receipt = path.with_suffix(".verified")
+            if not receipt.is_file():
+                raise Halt("coin_pending_review")
+            before = json.loads(path.read_bytes())
+            after = json.loads(receipt.read_bytes())
+            if after["blue"] != before["blue"] or after["coins"] != before["coins"] - before["price"]:
+                raise Halt("coin_receipt_mismatch")
+            if path.parent == base / day / str(gloves):
+                used += 1
+                if path.name != f"coin-{used}.json":
+                    raise Halt("coin_receipt_gap")
+        return used
+
+    def reserve_refresh(self, day, gloves, used, price, sample):
+        if (self.refresh_count(day, gloves) != used or used >= 5 or season_buffer()
+                or type(price) is not int or not 0 < price <= 200000
+                or sample.blue is None or sample.coins is None or sample.coins < price):
+            raise Halt("refresh_budget_or_balance")
+        folder = self.folder.parent / "gauntlet-refresh" / day / str(gloves)
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"coin-{used+1}.json"
+        self.write(path, dict(price=price, blue=sample.blue, coins=sample.coins))
+        return path
+
     def daily_count(self):
         folder = self.folder.parent / "gauntlet-tickets" / game_day()
         entries = sorted(folder.glob("blue-*.json"))
