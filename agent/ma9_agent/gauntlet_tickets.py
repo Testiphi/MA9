@@ -134,7 +134,10 @@ def _label_matches(frame, x, width, encoded):
     return cv2.matchTemplate(binary, reference, cv2.TM_CCOEFF_NORMED).max() >= .87
 
 
-def later_price(sample):
+_LAST_OFFER = (90, 20)  # Blue tokens on the left, points on the right.
+
+
+def later_price(sample, *, final_io=None):
     """Cross-check independent button labels and both icon shapes on later offers."""
     import base64
     import cv2
@@ -151,8 +154,7 @@ def later_price(sample):
         _, score, _, (u, _) = cv2.minMaxLoc(match)
         labels = [r for r in sample.words if inside(center(r),(x-30,475,280,76))
                   and compact(r["text"])]
-        if (score < .94 or not 62 <= u <= 82 or len(labels)!=1
-                or labels[0].get("confidence",0) < .84):
+        if score < .94 or not 62 <= u <= 82 or len(labels)!=1:
             raise Halt("daily_price_unverified")
         number = re.fullmatch(prefix + r"([1-9][0-9]{1,2})", compact(labels[0]["text"]))
         if not number:
@@ -163,16 +165,42 @@ def later_price(sample):
         if (len(glyphs)!=1+len(number[1]) or abs(glyphs[0][0]-u)>6
                 or any(not 23<=h<=29 or not 7<=w<=21 for a,w,h in glyphs[1:])):
             raise Halt("daily_label_geometry")
+        if final_io is None:
+            if labels[0].get("confidence",0) < .84:
+                raise Halt("daily_price_unverified")
+        else:
+            # A merged A icon reads as a weak triangle. Require both whole
+            # labels plus two independent high-confidence digit-only reads.
+            expected, left, right = ((_LAST_OFFER[0], 438, 495) if x == 320
+                                     else (_LAST_OFFER[1], 825, 883))
+            merged_icon = x == 320 and compact(labels[0]["text"]) == "▲" + str(expected)
+            if (number[1] != str(expected) or score < .97
+                    or not (.75 if merged_icon else .84) <= labels[0].get("confidence", 0) <= 1
+                    or any(not left <= x+a < x+a+w <= right for a,w,h in glyphs[1:])):
+                raise Halt("daily_price_conflict")
+            for factor in (3, 4):
+                final_io.check()
+                zoom = cv2.resize(sample.frame[484:547, left:right], None, fx=factor, fy=factor,
+                                  interpolation=cv2.INTER_CUBIC)
+                rows = final_io.ocr_fn(final_io.context, zoom, (0, 0, zoom.shape[1], zoom.shape[0]))
+                final_io.check()
+                if (len(rows) != 1 or not .97 <= rows[0].get("confidence", 0) <= 1
+                        or compact(rows[0]["text"]) != number[1]):
+                    raise Halt("daily_price_unverified")
         return int(number[1])
 
     left = read(320, _TIERS[1][1], 4, 40, "[A▲]?")
     right = read(720, _TIERS[1][2], 9, 31, "[◇◆]?")
+    if final_io is not None:
+        if (left, right) != _LAST_OFFER:
+            raise Halt("daily_price_conflict")
+        return left
     if left != 5*right or not 50 <= left <= 100:
         raise Halt("daily_price_conflict")
     return left
 
 
-def daily_quote(sample, count, baseline):
+def daily_quote(sample, count, baseline, *, io=None):
     from .mp_stats import parse_top_bar_currencies
     text = merged(sample.words)
     if (CRITICAL.search(text) or re.search(r"充值|额外|礼包|补油|升级|解锁|人民币|[¥￥$€£]|CNY|USD|RMB|赠送|广告|折扣|确认|取消", text)
@@ -195,7 +223,9 @@ def daily_quote(sample, count, baseline):
     labels = [compact(r["text"]) for r in sample.words
               if inside(center(r),(285,475,320,76)) and compact(r["text"])]
     if count >= len(_TIERS):
-        later_price(sample)
+        if count == 4 and io is None:
+            raise Halt("daily_price_unverified")
+        later_price(sample, final_io=io if count == 4 else None)
         if not all(race_button_lit(sample.frame,p,start=False) for p in ((360,515),(920,515))):
             raise Halt("daily_price_unverified")
         return (360,515)
@@ -245,7 +275,7 @@ def fill_daily(io, sample, classify):
         raise Halt("daily_ticket_limit")
     if season_buffer() or game_day()!=day:
         raise Halt("daily_window_ended")
-    price = _TIERS[count][0] if count < len(_TIERS) else None
+    price = _TIERS[count][0] if count < len(_TIERS) else (_LAST_OFFER[0] if count == 4 else None)
     progress = ticket_progress(current)
     daily_plus(current,0,classify)
     io.wait(.25)
@@ -259,8 +289,8 @@ def fill_daily(io, sample, classify):
     io.wait(1.2)
     for _ in range(2):
         modal=io.read("daily_quote")
-        point=daily_quote(modal,count,current)
-        quoted = _TIERS[count][0] if count < len(_TIERS) else later_price(modal)
+        point=daily_quote(modal,count,current,io=io)
+        quoted = later_price(modal) if count == 3 else price
         if price not in (None,quoted) or current.blue < quoted:
             raise Halt("daily_price_changed")
         price = quoted

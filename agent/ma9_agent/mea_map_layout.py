@@ -44,7 +44,7 @@ ROW_RESULT_TITLES = {'防御结果': 'defense_rows', '挑战获胜': 'attack_row
 
 
 def _norm(text):
-    return ''.join(unicodedata.normalize('NFKC', text).split()).casefold()
+    return ''.join(unicodedata.normalize('NFKC', text).split()).casefold().replace('櫻', '樱')
 
 
 def _score(a, b):

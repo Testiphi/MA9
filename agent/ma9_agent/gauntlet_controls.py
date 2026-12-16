@@ -60,6 +60,31 @@ def race_button_lit(frame, point, *, start):
     return bool(start and orange.mean() >= .45)
 
 
+def leave_challenge_history(io, sample, classify):
+    from .mp_event_screen import _back_arrow
+    labels = (("挑战日志", (65, 80, 165, 66)), ("我的挑战", (280, 150, 210, 70)),
+              ("被对手挑战", (815, 150, 250, 70)))
+
+    def verify(current):
+        require_clear(current, allow_close_x=False)
+        if (classify(current).reason != "challenge_history" or _pending_prompt(current.words)
+                or not _back_arrow(current.frame)
+                or not all(any(credible(r) and compact(r["text"]) == label for r in _rows(current, roi))
+                           for label, roi in labels)):
+            raise Halt("challenge_history_unverified")
+
+    verify(sample)
+    io.wait(.35)
+    verify(io.read("history_back_verify"))
+    io.tap((38, 30), "history_back_failed")
+    io.wait(1)
+    after = io.read("history_return")
+    require_clear(after, allow_close_x=False)
+    if classify(after).screen.value != "ranked_lobby":
+        raise Halt("history_return_unverified")
+    return after
+
+
 def qualification_td(sample):
     from .mp_classic_screen import _lime_pixel_fraction
     if not any(credible(r) and compact(r["text"]) == "TOUCHDRIVE"
@@ -126,6 +151,16 @@ def verified_race_target(io, sample, obs, classify, *, labels):
             point, current = target(fresh)
         except Halt as exc:
             rows = [r for r in _rows(fresh, roi) if compact(r["text"])]
+            # The diagonal curtain can leave the completed BO5 visible before
+            # Continue appears. Wait only; two clear new reads are still needed.
+            if (exc.reason == "race_button_unverified" and not rows and attempt < 4
+                    and labels == ("继续", "CONTINUE")
+                    and obs.screen.value == "attack_result_summary"
+                    and type(obs.attack_summary_won) is bool
+                    and not _pending_prompt(fresh.words)
+                    and not has_blue_token_pixels(fresh.frame, roi)[0]):
+                first = None
+                continue
             if (exc.reason not in ("race_button_unverified","race_button_inactive")
                     or attempt == 5 or len(rows) != 1 or _pending_prompt(fresh.words)
                     or has_blue_token_pixels(fresh.frame, roi)[0]
@@ -168,7 +203,36 @@ def _finish_label(sample, area, pattern):
     return compact(hits[0]["text"]), center(hits[0])
 
 
-def winning_finish_quote(sample, outcomes):
+def winning_dialog(words):
+    title = merged(words)
+    return all(t in title for t in ("如果你现在离开挑战", "将被视作获胜", "总评分", "未完成"))
+
+
+def _winning_score(sample, io):
+    area = (475,540,200,82)
+    parts = sorted((r for r in _rows(sample, area) if compact(r["text"])), key=lambda r: center(r)[0])
+    if len(parts) == 1:
+        return _finish_label(sample, area, r"总评分:[+][1-9][0-9]{0,2}")[0]
+    if (not io or len(parts) != 2 or compact(parts[0]["text"]) != "总评分:"
+            or not .85 <= parts[0].get("confidence", 0) <= 1 or not credible(parts[1])
+            or not re.fullmatch(r"[+][1-9]\d{0,2}", compact(parts[1]["text"]))
+            or not inside(center(parts[0]), (510,555,105,50))
+            or not inside(center(parts[1]), (620,555,55,50))):
+        raise Halt("early_finish_label_unverified")
+    import cv2
+    for factor in (3, 4):
+        io.check()
+        zoom = cv2.resize(sample.frame[550:610,500:686], None, fx=factor, fy=factor,
+                          interpolation=cv2.INTER_CUBIC)
+        rows = io.ocr_fn(io.context, zoom, (0, 0, zoom.shape[1], zoom.shape[0]))
+        io.check()
+        if (len(rows) != 2 or not all(credible(r) and center(r) for r in rows)
+                or merged(sorted(rows, key=lambda r: center(r)[0])) != merged(parts)):
+            raise Halt("early_finish_label_unverified")
+    return merged(parts)
+
+
+def winning_finish_quote(sample, outcomes, io=None):
     """Prove this is a win from the explicit verdict and both columns of times."""
     if (len(outcomes) != 5 or outcomes.count("win") != 3
             or outcomes.count("pending") not in (1, 2)):
@@ -176,7 +240,7 @@ def winning_finish_quote(sample, outcomes):
     _finish_label(sample, (565,65,150,78), "完成")
     _finish_label(sample, (475,160,320,48), "如果你现在离开挑战,?")
     _finish_label(sample, (490,201,310,42), "将被视作获胜。?")
-    _finish_label(sample, (475,540,200,82), r"总评分:[+][1-9][0-9]{0,2}")
+    _winning_score(sample, io)
     _finish_label(sample, (665,540,95,82), "GP")
     if re.search("失败|失利|认输|放弃|退出|取消|扣除|购买|充值|升级|确认|重试", merged(sample.words)):
         raise Halt("early_finish_conflict")
@@ -200,6 +264,73 @@ def winning_finish_quote(sample, outcomes):
         and inside(center(r), (430,643,75,65)))]
     require_clear(sample, words=rows, allow_close_x=False)
     return button, tuple(pairs)
+
+
+def resume_winning_finish(io, sample, debug):
+    """Resume only the exact interrupted pre-click dialog, never a new challenge."""
+    import json
+    import cv2
+    import numpy as np
+    from .gauntlet_guard import FULL, Sample
+
+    io.check()
+    try:
+        report = json.loads((debug / "gauntlet_daily_run.json").read_bytes())
+        guard = report["guard"]
+        last = report["history"][-1]
+        count = last["metadata"]["result_slot"]
+        if (report["status"] != "stop_safety_blocked" or guard["stage"] != "early_finish_dialog"
+                or guard["reason"] != "early_finish_label_unverified"
+                or not re.fullmatch("[a-f0-9]{32}", guard["case"])
+                or last["action"] != "finish_attack_early" or last["reason"] != "verified_three_wins"
+                or count not in (3, 4)):
+            raise Halt("early_finish_no_verified_series")
+        results = [item["observation"] for item in report["history"][-count:]]
+        if not all(r["bo5_race_index"] == i and r["bo5_race_kind"] == "attack"
+                   and type(r["bo5_race_won"]) is bool for i,r in enumerate(results, 1)):
+            raise Halt("early_finish_no_verified_series")
+        states = ["win" if r["bo5_race_won"] else "loss" for r in results] + ["pending"]*(5-count)
+        case = debug / "gauntlet-guards" / guard["case"]
+        frame = cv2.imdecode(np.frombuffer((case / "frame.png").read_bytes(), np.uint8), cv2.IMREAD_COLOR)
+        if frame is None or frame.shape != (720, 1280, 3):
+            raise Halt("early_finish_missing_dialog")
+    except (OSError, KeyError, TypeError, ValueError, IndexError, cv2.error) as exc:
+        raise Halt("early_finish_no_verified_series") from exc
+
+    io.check()
+    saved = Sample(frame, io.ocr_fn(io.context, frame, FULL), None, None)
+    io.check()
+    previous, times = winning_finish_quote(saved, states, io)
+    for n in range(2):
+        if n:
+            io.wait(.35)
+            sample = io.read("early_finish_resume_check")
+        point, pairs = winning_finish_quote(sample, states, io)
+        if not nearby(previous, point) or times != pairs:
+            raise Halt("early_finish_changed")
+    io.evidence("early_finish_resume", str(count))
+    io.tap(point, "early_finish_win_tap_failed")
+
+
+def wait_attack_return(io, classify, stage):
+    """The loading splash after Return can persist for more than a minute."""
+    ordinary = 0
+    delay = 1
+    for _ in range(110):
+        io.wait(delay)
+        current = io.read(stage)
+        page = classify(current)
+        reject_risk(current, popup=page.popup)
+        yield current, page
+        text = merged(current.words)
+        if (page.screen.value == "unknown" and "竞速传奇" in text and "狂野" in text
+                and current.frame.mean() < 60):
+            delay = 1.5
+            continue
+        ordinary += 1
+        if ordinary >= 35:
+            return
+        delay = 1
 
 
 def finish_three(io, sample, classify, index):
@@ -236,11 +367,7 @@ def finish_three(io, sample, classify, index):
         return key
 
     twice(sample, back, "early_finish_back")
-    for _ in range(35):
-        io.wait(1)
-        current = io.read("early_finish_return")
-        page = classify(current)
-        reject_risk(current, popup=page.popup)
+    for current, page in wait_attack_return(io, classify, "early_finish_return"):
         if page.screen.value == "attack_squad":
             break
         if page.screen.value not in ("unknown","bo5_race_result"):
@@ -249,7 +376,7 @@ def finish_three(io, sample, classify, index):
         raise Halt("early_finish_timeout")
     states = twice(current, board, "early_finish_board")
     io.wait(1.5)
-    twice(io.read("early_finish_dialog"), lambda s: winning_finish_quote(s, states),
+    twice(io.read("early_finish_dialog"), lambda s: winning_finish_quote(s, states, io),
           "early_finish_win")
 
 
@@ -321,12 +448,29 @@ def reward_continue(sample):
             def has(area, value, threshold=.8):
                 return any(compact(r["text"]) == value and r.get("confidence",0) >= threshold
                            for r in _rows(sample, area))
+            def career_cards(dx):
+                if texts.count("史诗卡牌") != 2:
+                    return False
+                # A duplicate has trade value, an incomplete car has a progress
+                # fraction. Require a distinct footer on each earned card.
+                types = []
+                for index,x in enumerate((578-dx, 860-dx), 1):
+                    if not has((x-80,165,160,45), "史诗卡牌", .9):
+                        return False
+                    if has((x-90,480,180,52), "交易价格:", .8 if texts.count("交易价格:") == 2 else .9):
+                        types.append("trade")
+                    for r in _rows(sample, (x-70, 498, 140, 41)):
+                        progress = re.fullmatch(r"(\d{1,3})/([1-9]\d{0,2})", compact(r["text"]))
+                        if "/" in compact(r["text"]):
+                            if not progress or not credible(r) or int(progress[1]) >= int(progress[2]):
+                                return False
+                            types.append("progress")
+                    if len(types) != index:
+                        return False
+                return types.count("trade") == texts.count("交易价格:")
             if (not has((510,65,260,58), "你获得了这些奖励")
                     or not any((has((230-dx,300,180,110), "进阶", .70)
-                                    or (has((230-dx,300,180,110), "职业", .90)
-                                        and texts.count("史诗卡牌")==2
-                                        and texts.count("交易价格:")==2
-                                        and all(has((x-dx,480,180,52),"交易价格:") for x in (488,770)))
+                                    or (has((230-dx,300,180,110), "职业", .90) and career_cards(dx))
                                     or (has((230-dx,300,180,110), "进价", .70)
                                         and texts.count("史诗卡牌")==2))
                                and all(has((x-dx,180,260,90),"图纸") for x in (480,765))
@@ -593,6 +737,22 @@ def refresh_opponents(io, sample, obs, decision, policy, memory, classify):
         previous = None
         for index in range(2):
             modal = io.read(f"refresh_confirmation_{index + 1}")
+            # A direct debit can animate the coin counter over the new board.
+            # Once a new board is visible, only a receipt may follow. Never
+            # interpret player numbers as a modal price or send another tap.
+            if (index == 0 and modal.coins is None and modal.blue == sample.blue
+                    and not _pending_prompt(modal.words) and _new_board(again, modal)
+                    and (page := classify(modal)).screen is obs.screen):
+                require_clear(modal)
+                if (page.tickets_cur != obs.tickets_cur or page.gloves_cur != obs.gloves_cur
+                        or not page.refresh_button_text):
+                    raise Halt("refresh_direct_receipt_unverified")
+                io.wait(.4)
+                modal = io.read("refresh_balance_recheck")
+                require_clear(modal)
+                if (modal.coins != sample.coins - expected.detected_cost
+                        or not _new_board(again, modal)):
+                    raise Halt("refresh_debit_unverified")
             # CN builds can debit immediately. Never give a second tap to a
             # changed balance, even if a stale confirmation is still visible.
             if index == 0 and modal.coins == sample.coins - expected.detected_cost:

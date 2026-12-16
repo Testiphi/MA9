@@ -179,6 +179,7 @@ class GauntletActionKind(str, Enum):
     REREAD_BOUNDED = "reread_bounded"
     STOP_DAILY_DONE = "stop_daily_done"
     STOP_NO_TICKETS = "stop_no_tickets"
+    STOP_SAVED_TICKETS = "stop_saved_tickets"
     STOP_HOLD_QUALIFIED = "stop_hold_qualified"
     STOP_DRY_RUN_READY = "stop_dry_run_ready"
     STOP_HANDOFF_CRITICAL = "stop_handoff_critical"
@@ -215,10 +216,17 @@ class GauntletDailyPolicy:
     allow_strategy_statuses: tuple[str, ...] = DEFAULT_ALLOWED_LIVE_STATUSES
     max_unknown_ticks: int = 4
     max_steps: int = 40
+    confirmed_only: bool = False
 
     def __post_init__(self):
         # A string mode must not silently bypass the identity-based dry-run gate.
         object.__setattr__(self, "mode", GauntletDailyMode(self.mode))
+        if self.confirmed_only:
+            # The ticket-saving schedule must not inherit spending choices
+            # or bypass profile inspection through the revenge shortcut.
+            for key in ("prefer_revenge", "allow_ticket_fill", "daily_blue_tickets",
+                        "allow_coin_refresh", "refresh_per_attack"):
+                object.__setattr__(self, key, False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1020,6 +1028,13 @@ def observe_gauntlet_screen(
             observed_text=observed_tuple,
         )
 
+    # History contains "挑战", "对手" and GP, but no selectable opponents.
+    if any(label in merged for label in ("挑战日志", "我的挑战", "被对手挑战")):
+        return GauntletObservation(
+            screen=GauntletScreenState.REVENGE_LOG, reason="challenge_history",
+            evidence_sources=("ocr_cn_evidence",), observed_text=observed_tuple,
+        )
+
     # 6e. Ranked Lobby ("对决" + "防御" & "挑战" buttons, GP, "每日挑战奖励")
     if (
         ("防御" in merged and "挑战" in merged)
@@ -1458,7 +1473,7 @@ class GauntletDailyStateMachine:
 
         # 11. Revenge Battle Log
         if obs.screen is GauntletScreenState.REVENGE_LOG:
-            if obs.revenge_target is not None:
+            if obs.revenge_target is not None and not self.policy.confirmed_only:
                 if self.policy.allow_start_race is not True:
                     return GauntletStepDecision(GauntletActionKind.STOP_DRY_RUN_READY,
                                                 "revenge_blocked_by_policy", obs.screen, terminal=True)
@@ -1479,6 +1494,13 @@ class GauntletDailyStateMachine:
         # 12. Opponent Info Modal -> record profile and close
         if obs.screen is GauntletScreenState.OPPONENT_INFO_MODAL:
             idx = self.memory.pending_opponent_inspect_idx
+            # Restart on a profile: close via the normal two-frame guard.
+            # Never bind these cards to a slot without a fresh inspection.
+            if (idx is None and self.policy.mode is GauntletDailyMode.SANDBAG_DAILY
+                    and self.policy.allow_start_race and not self.policy.inspect_only
+                    and not obs.popup and obs.opponent_profile and len(obs.opponent_profile.ranks) == 5):
+                return GauntletStepDecision(GauntletActionKind.CLOSE_OPPONENT_INFO,
+                                            "reinspect_after_restart", obs.screen)
             if idx is None or not obs.opponent_profile or len(obs.opponent_profile.ranks) != 5:
                 return GauntletStepDecision(GauntletActionKind.STOP_SAFETY_BLOCKED,
                                             "opponent_profile_unverified", obs.screen, terminal=True)
@@ -1540,17 +1562,21 @@ class GauntletDailyStateMachine:
                 )
 
             fast = self.policy.allow_start_race and not self.policy.inspect_only
+            save_tickets = fast and self.policy.confirmed_only
             five = self.memory.inspected_opponents.get(2)
             confirmed = fast and five and five.glove_reward == 5 and five.confirmed_sandbagger
             per_attack = fast and self.policy.allow_coin_refresh and self.policy.refresh_per_attack
-            if per_attack:
-                if obs.gloves_cur is None or obs.tickets_cur is None:
+            if per_attack or save_tickets:
+                if (obs.gloves_cur is None or obs.tickets_cur is None
+                        or (save_tickets and (obs.gloves_max != 22 or obs.tickets_max != 5
+                                              or not 0 <= obs.gloves_cur < 22 or not 0 < obs.tickets_cur <= 5))):
                     if self.memory.progress_rechecks < 3:
                         self.memory.progress_rechecks += 1
                         return GauntletStepDecision(GauntletActionKind.REREAD_BOUNDED,
-                                                    "refresh_progress_recheck", obs.screen)
+                                                    "defense_progress_recheck" if save_tickets else "refresh_progress_recheck", obs.screen)
                     return GauntletStepDecision(GauntletActionKind.STOP_SAFETY_BLOCKED,
-                                                "refresh_progress_unverified", obs.screen, terminal=True)
+                                                "defense_progress_unverified" if save_tickets else "refresh_progress_unverified",
+                                                obs.screen, terminal=True)
                 self.memory.progress_rechecks = 0
                 confirmed = confirmed and obs.gloves_cur < 19 and self.memory.attack_refreshes < 5
             order = (2, 1, 0) if fast else (0, 1, 2)
@@ -1577,7 +1603,24 @@ class GauntletDailyStateMachine:
             promising = any(o.likely_auto or (o.mea_checked >= 4 and o.mea_misses >= 3) for o in opps)
             pick = attack_choice(opps, obs.gloves_cur, self.memory.attack_refreshes) if per_attack else None
             refresh = (pick is None if per_attack else not has_sb and not repeated and not promising)
-            if (refresh and self.policy.prefer_sandbagger and not self.memory.blue_token_refresh_blocked
+            if save_tickets:
+                # A low average rating, a ranking or a guessed auto lineup
+                # alone cannot authorize the orange one-ticket challenge.
+                weak = [o for o in opps if o.confirmed_sandbagger]
+                needed = self.policy.target_gloves - obs.gloves_cur
+                if needed <= 3:
+                    pick = min((o for o in weak if o.glove_reward >= needed),
+                               key=lambda o: (o.total_rank, -o.glove_reward), default=None)
+                else:
+                    pick = choose_best_opponent(weak)
+                if not pick:
+                    return GauntletStepDecision(
+                        GauntletActionKind.STOP_SAVED_TICKETS, "no_eligible_weak_defense", obs.screen,
+                        terminal=True, metadata={"tickets_left": obs.tickets_cur, "gloves": obs.gloves_cur,
+                                                 "low_class_counts": [o.low_class_count for o in opps]})
+                refresh = False
+            if (refresh and not self.policy.confirmed_only
+                    and self.policy.prefer_sandbagger and not self.memory.blue_token_refresh_blocked
                     and (self.policy.allow_coin_refresh is True or "免费" in (obs.refresh_button_text or "")
                          or "立即刷新" not in (obs.refresh_button_text or ""))):
                 verdict = inspect_gauntlet_refresh_button(
@@ -1607,7 +1650,7 @@ class GauntletDailyStateMachine:
                     )
 
             # The orange opponent button itself costs one ticket.
-            if self.policy.allow_start_race is not True:
+            if self.policy.allow_start_race is not True or self.policy.inspect_only:
                 return GauntletStepDecision(GauntletActionKind.STOP_DRY_RUN_READY,
                                             "opponent_challenge_blocked_by_policy", obs.screen, terminal=True)
             if obs.tickets_cur is None or self.memory.blue_token_refresh_blocked:
@@ -1856,6 +1899,30 @@ def verify_bo5_result(obs, decision):
     raise Halt("bo5_finish_receipt_unverified", "stop_hook_failed")
 
 
+def review_attack_headers(io, sample, obs, strategy_data):
+    """Only enrich a consistent attack snapshot. Keep original words for all guards."""
+    if (obs.screen is not GauntletScreenState.ATTACK_SQUAD or not obs.layout_result
+            or not obs.attack_snapshot or obs.attack_snapshot.get("complete") or obs.popup):
+        return obs
+    replaced = []
+    catalog = {(track.get("big"), track.get("small"))
+               for track in (strategy_data or {}).get("tracks", ())}
+    extra = io.missing_map_rows(sample, obs.layout_result, catalog=catalog, replaced=replaced)
+    if not extra:
+        return obs
+    words = [r for r in sample.words if not any(r is old for old in replaced)]
+    retry = observe_gauntlet_screen(words + extra, frame=sample.frame, strategy_data=strategy_data, bgr=True)
+    snap = retry.attack_snapshot or {}
+    old = obs.attack_snapshot
+    if (retry.screen is obs.screen and snap.get("complete") and not retry.popup
+            and retry.tickets_cur == obs.tickets_cur and retry.gloves_cur == obs.gloves_cur
+            and snap["opponent_times"] == old["opponent_times"]
+            and snap["slot_outcomes"] == old["slot_outcomes"]
+            and all(not a or a == b for a,b in zip(old["tracks"], snap["tracks"]))):
+        return retry
+    return obs
+
+
 def run_gauntlet_daily_loop(
     context: Any,
     policy: GauntletDailyPolicy | None = None,
@@ -1897,19 +1964,7 @@ def run_gauntlet_daily_loop(
         io.check()
         obs = observe_gauntlet_screen(sample.words, frame=sample.frame,
                                       strategy_data=strategy_data, bgr=True)
-        if (obs.screen is GauntletScreenState.ATTACK_SQUAD and obs.layout_result
-                and obs.attack_snapshot and not obs.attack_snapshot.get("complete")):
-            extra = io.missing_map_rows(sample, obs.layout_result)
-            if extra:
-                retry = observe_gauntlet_screen(list(sample.words) + extra, frame=sample.frame,
-                                                strategy_data=strategy_data, bgr=True)
-                snap = retry.attack_snapshot or {}
-                old = obs.attack_snapshot
-                if (retry.screen is obs.screen and snap.get("complete")
-                        and snap["opponent_times"] == old["opponent_times"]
-                        and snap["slot_outcomes"] == old["slot_outcomes"]
-                        and all(not a or a == b for a,b in zip(old["tracks"], snap["tracks"]))):
-                    obs = retry
+        obs = review_attack_headers(io, sample, obs, strategy_data)
         io.check()
         return obs
 
@@ -1978,6 +2033,7 @@ def run_gauntlet_daily_loop(
         raise Halt("series_return_timeout")
 
     def execute(sample, obs, decision):
+        nonlocal active_board, start_balance, review_pending, resume_proof, restored
         action = decision.action
         io.stage = action.value
         io.check()
@@ -1986,6 +2042,9 @@ def run_gauntlet_daily_loop(
             raise Halt("race_runner_hook_not_bound", "stop_hook_required")
         if action in (GauntletActionKind.DISMISS_POPUP, GauntletActionKind.CLOSE_OPPONENT_INFO):
             return close_verified_modal(io, sample, obs, classify)
+        if action is GauntletActionKind.CLOSE_SUBSCREEN_BACK and obs.reason == "challenge_history":
+            from .gauntlet_controls import leave_challenge_history
+            return leave_challenge_history(io, sample, classify)
         if action is GauntletActionKind.REREAD_BOUNDED:
             if (obs.screen is GauntletScreenState.ATTACK_SQUAD and budget_root is not None
                     and (active_policy.allow_start_race or active_policy.lineup_only)
@@ -2018,9 +2077,29 @@ def run_gauntlet_daily_loop(
                 raise Halt("race_runner_hook_not_bound", "stop_hook_required")
             next_race = action is GauntletActionKind.ADVANCE_BO5_NEXT_RACE
             labels = ("下一场比赛", "NEXTRACE") if next_race else ("开始", "PLAY")
-            target = verified_race_target(io, sample, obs, classify, labels=labels)
+            def classify_start(current):
+                page = classify(current)
+                if restored is not None:
+                    from .gauntlet_drive_resume import verify_ready
+                    verify_ready(current, page, resume_proof)
+                return page
+            target = verified_race_target(io, sample, obs, classify_start, labels=labels)
+            if not next_race:
+                start_balance = sample.blue, sample.coins
             if action is GauntletActionKind.START_ATTACK_RACE:
+                from .gauntlet_drive_resume import board_identity
+                active_board = board_identity(obs)
                 io.squad_tickets = obs.tickets_cur
+            elif action is GauntletActionKind.START_QUALIFICATION_RACES:
+                from .gauntlet_drive_resume import qualifier_board
+                active_board = qualifier_board(obs, sample.words)
+            if restored is not None:
+                from .gauntlet_drive_settings import complete_review
+                from .mp_runtime import _emit_mp_gui_log
+                complete_review(io, control_root, review_pending, restored, resume=resume_proof)
+                history[-1]["resumed_after_settings"] = True
+                _emit_mp_gui_log(context, f"擂台 · 原阵容与进度复核一致，从第 {resume_proof['index']+1} 场继续。")
+                review_pending = resume_proof = restored = None
             io.race_evidence = dict(tickets_before=obs.tickets_cur, series=decision.metadata.get("series_kind"))
             if decision.metadata.get("series_kind") == "attack":
                 io.race_evidence.update(tickets_on_squad=getattr(io, "squad_tickets", None),
@@ -2029,9 +2108,10 @@ def run_gauntlet_daily_loop(
             io.wait(1.0)
             io.stage = "race_runner"
             receipt = None
+            receipt_page = None
 
             def verify_return(check_result=None):
-                nonlocal receipt
+                nonlocal receipt, receipt_page
                 current = io.read("bo5_return")
                 require_clear(current)
                 returned = classify(current)
@@ -2049,6 +2129,7 @@ def run_gauntlet_daily_loop(
                     from .gauntlet_bo5 import qualification_receipt
                     io.race_evidence.update(qualification_receipt(current.words))
                 receipt = current
+                receipt_page = returned
                 history[-1]["receipt"] = returned.screen.value
 
             try:
@@ -2061,6 +2142,24 @@ def run_gauntlet_daily_loop(
                 raise Halt("huawei_bo5_receipt_missing") from failure
             if accepted is not True or receipt is None:
                 raise Halt("race_finish_unverified", "stop_hook_failed")
+            proof = None
+            if control_root is not None:
+                from .gauntlet_drive_resume import record_result
+                proof = record_result(active_board, receipt_page, receipt.words, run_day)
+                active_board = proof["board"] if proof else None
+            if io.drive_blocked or io.nitro_unresponsive >= 2:
+                if control_root is not None:
+                    from .gauntlet_drive_settings import request_review
+                    review_pending = io.drive_blocked or "silent_inputs"
+                    if (proof and proof["index"] < 5 and active_board
+                            and active_board["states"].count("win") < 3):
+                        resume_proof = proof
+                        if start_balance and None not in start_balance:
+                            resume_proof.update(blue=start_balance[0], coins=start_balance[1])
+                    else:
+                        resume_proof = None
+                    request_review(control_root, review_pending, resume=resume_proof)
+                history[-1]["controls_blocked"] = io.drive_blocked or "silent_inputs"
             return receipt
         elif action is GauntletActionKind.FINISH_ATTACK_EARLY:
             if decision.reason == "verified_three_wins" and active_policy.finish_at_three:
@@ -2111,6 +2210,9 @@ def run_gauntlet_daily_loop(
             raise Halt("opponent_inspection_not_opened")
         elif action is GauntletActionKind.CHALLENGE_OPPONENT and budget_root is not None:
             from .gauntlet_controls import challenge_ticket_target
+            if (active_policy.confirmed_only and
+                    decision.metadata.get("chosen_opponent", {}).get("confirmed_sandbagger") is not True):
+                raise Halt("weak_defense_unverified")
             if obs.gloves_cur is None or obs.gloves_cur >= min(22,active_policy.target_gloves):
                 raise Halt("challenge_progress_unverified")
             point = challenge_ticket_target(sample, obs, decision.target)
@@ -2140,6 +2242,9 @@ def run_gauntlet_daily_loop(
                 if receipt.screen is GauntletScreenState.ATTACK_SQUAD:
                     if (receipt.tickets_cur == obs.tickets_cur-1 and receipt.tickets_max == obs.tickets_max):
                         io.challenge_debit = [obs.tickets_cur, receipt.tickets_cur]
+                        chosen = decision.metadata.get("chosen_opponent") or {}
+                        io.weak_opponent = chosen.get("confirmed_sandbagger") is True
+                        io.weak_losses = 0
                         history[-1]["receipt"] = io.challenge_debit
                         return current
                 elif receipt.popup:
@@ -2159,11 +2264,21 @@ def run_gauntlet_daily_loop(
     season_claimed = set()
     # Verified post-close or post-race frames may feed the next decision.
     pending = None
+    review_pending = None
+    control_root = active_board = start_balance = resume_proof = restored = None
+    record = {}
+    reviewed = False
     try:
         if budget_root is not None:
             from .gauntlet_budget import Budget, game_day
             run_day = game_day()
             io.budget = Budget(budget_root)
+            if (active_policy.mode in (GauntletDailyMode.SANDBAG_DAILY, GauntletDailyMode.QUALIFIER_HOLD)
+                    and active_policy.allow_start_race and not (active_policy.inspect_only or active_policy.lineup_only)):
+                from .gauntlet_drive_settings import review_record
+                control_root = Path(budget_root).parent
+                record = review_record(control_root) or {}
+                review_pending, resume_proof = record.get("reason"), record.get("resume")
             if active_policy.allow_coin_refresh is True:
                 fsm.memory.coin_refreshes_used_today = io.budget.used("coin")
         for step_idx in range(1, max(1, int(active_policy.max_steps)) + 1):
@@ -2179,6 +2294,48 @@ def run_gauntlet_daily_loop(
             obs = classify(sample)
             last_screen = obs.screen.value
             title = screen_text(sample.words)
+            if (not history and review_pending and not resume_proof and record.get("schema_version") == 1
+                    and not active_policy.one_race and not active_policy.defense_only
+                    and active_policy.mode is GauntletDailyMode.SANDBAG_DAILY):
+                from .gauntlet_drive_resume import legacy_first_result
+                resume_proof = legacy_first_result(control_root, review_pending, obs, sample.words, run_day)
+            if restored is not None:
+                from .gauntlet_drive_resume import verify_ready
+                verify_ready(sample, obs, resume_proof)
+            elif resume_proof and not active_policy.one_race:
+                # A pending attack must never enter ordinary dispatch (including
+                # buying, refreshing, reselecting cars or accepting a dialog).
+                from .gauntlet_drive_resume import resume_series
+                from .gauntlet_drive_settings import stop_message
+                attack = resume_proof.get("kind") == "attack"
+                if (reviewed or not callable(race_runner_hook) or io.decrease
+                        or (attack and (active_policy.defense_only or active_policy.mode is not GauntletDailyMode.SANDBAG_DAILY))):
+                    raise Halt(stop_message(review_pending))
+                if attack and completion(budget_root, run_day) is not None:
+                    stop_status, stop_reason = "stop_daily_done", "daily_already_complete"
+                    break
+                io.budget.daily_count()
+                io.budget.refresh_count(run_day, 0)
+                history.append(dict(step=step_idx, action="resume_attack_controls" if attack else "resume_qualification_controls",
+                                    reason=review_pending, result_slot=resume_proof.get("index"),
+                                    observation=obs.to_dict(), screen=last_screen, starts_race=False))
+                pending, resume_proof, restored = resume_series(
+                    io, sample, classify, control_root, review_pending, resume_proof)
+                history[-1].update(changed=restored, next_slot=resume_proof["index"]+1)
+                reviewed = True
+                continue
+            from .gauntlet_controls import winning_dialog, resume_winning_finish
+            if winning_dialog(sample.words):
+                if (history or budget_root is None or not active_policy.finish_at_three
+                        or active_policy.mode is not GauntletDailyMode.SANDBAG_DAILY
+                        or not active_policy.allow_start_race or active_policy.inspect_only
+                        or active_policy.defense_only or active_policy.pause_at_three
+                        or active_policy.one_race or active_policy.lineup_only):
+                    raise Halt("early_finish_resume_unavailable")
+                resume_winning_finish(io, sample, Path(budget_root).parent / "debug")
+                history.append(dict(step=step_idx, action="resume_verified_three_wins"))
+                pending = after_series("early_finish_reward")
+                continue
             if obs.popup and obs.popup.kind.value == "reward_animation":
                 if len(history) >= 8 and all(h["action"] == "wait_reward_animation" for h in history[-8:]):
                     raise Halt("reward_animation_timeout")
@@ -2268,6 +2425,30 @@ def run_gauntlet_daily_loop(
                 stop_reason = f"daily_gloves_target_reached:{completed_gloves}/22"
                 history.append(dict(step=step_idx, action=stop_status, reason=stop_reason))
                 break
+            # A settled series or an earlier failure can be reviewed on a free menu.
+            if (review_pending and not reviewed and not active_policy.one_race
+                    and (not active_policy.defense_only or obs.screen is GauntletScreenState.HOME_DUEL_CARD)
+                    and obs.screen in (GauntletScreenState.HOME_DUEL_CARD,
+                    GauntletScreenState.RANKED_LOBBY, GauntletScreenState.CHALLENGE_OPPONENTS)
+                    and (obs.gloves_cur is None or obs.gloves_cur < 22)):
+                from .gauntlet_drive_settings import review_controls
+                if completion(budget_root, run_day) is not None:
+                    stop_status, stop_reason = "stop_daily_done", "daily_already_complete"
+                    break
+                io.budget.daily_count()
+                io.budget.refresh_count(run_day, obs.gloves_cur or 0)
+                pending, changed = review_controls(io, sample, obs, classify, Path(budget_root).parent)
+                history.append(dict(step=step_idx, action="review_touch_controls",
+                                    reason=review_pending, changed=changed))
+                review_pending = None
+                reviewed = True
+                continue
+            if ((io.drive_blocked or io.nitro_unresponsive >= 2 or review_pending) and obs.screen in (
+                    GauntletScreenState.RANKED_LOBBY, GauntletScreenState.CHALLENGE_OPPONENTS)
+                    and (obs.gloves_cur is None or obs.gloves_cur < 22)):
+                reject_risk(sample, popup=obs.popup)
+                from .gauntlet_drive_settings import stop_message
+                raise Halt(stop_message(io.drive_blocked or review_pending))
             if (owned_count is not None and owned_count < 5 and active_policy.allow_start_race
                     and not active_policy.inspect_only and not active_policy.defense_only and obs.screen in (
                         GauntletScreenState.RANKED_LOBBY, GauntletScreenState.CHALLENGE_OPPONENTS,
@@ -2332,6 +2513,34 @@ def run_gauntlet_daily_loop(
                 fsm.memory.attack_refreshes = io.budget.refresh_count(run_day, obs.gloves_cur)
             decision = fsm.decide(obs, frame=sample.frame, bgr=True)
             io.check()
+            needs_controls = (decision.action in (GauntletActionKind.START_ATTACK_RACE,
+                                               GauntletActionKind.START_QUALIFICATION_RACES,
+                                               GauntletActionKind.ADVANCE_BO5_NEXT_RACE,
+                                               GauntletActionKind.PLAN_AND_SELECT_ATTACK_LINEUP,
+                                               GauntletActionKind.TRIGGER_REVENGE,
+                                               GauntletActionKind.CHALLENGE_OPPONENT,
+                                               GauntletActionKind.REFRESH_OPPONENTS))
+            if restored is not None:
+                slot = resume_proof["index"]+1
+                plan = decision.metadata.get("strategies") or []
+                if resume_proof["kind"] == "qualification":
+                    if decision.action is not GauntletActionKind.START_QUALIFICATION_RACES:
+                        raise Halt("操控复核未确认资格赛下一场")
+                    fsm.memory.expected_result_slot = slot
+                    fsm.memory.bo5_races_seen.update(range(1, slot))
+                    decision = replace(decision, metadata=dict(decision.metadata, race_slot=slot))
+                elif (decision.action is not GauntletActionKind.START_ATTACK_RACE
+                        or decision.metadata.get("race_slot") != slot or len(plan) != 5
+                        or not plan[slot-1].get("strategy_found")
+                        or plan[slot-1].get("track") != resume_proof["board"]["tracks"][slot-1]):
+                    raise Halt("操控复核未确认原轮下一场及对应赛道策略")
+            elif needs_controls and (io.drive_blocked or io.nitro_unresponsive >= 2 or review_pending):
+                # Without a complete receipt and original board, never guess the next slot.
+                reject_risk(sample, popup=obs.popup)
+                from .gauntlet_drive_settings import stop_message
+                decision = GauntletStepDecision(GauntletActionKind.STOP_SAFETY_BLOCKED,
+                                                stop_message(io.drive_blocked or review_pending),
+                                                obs.screen, terminal=True)
             from .screen_risk import risk_record
             history.append({"step": step_idx, "observation": obs.to_dict(), **decision.to_dict(),
                             "risk": risk_record(sample.words, decision.action.value, decision.target)})
@@ -2409,7 +2618,7 @@ def run_gauntlet_daily_loop(
 
     if stopping(context):
         stop_status, stop_reason = "stopped", "tasker_stopping"
-    if stop_status not in {"stopped", "stop_daily_done", "stop_no_tickets",
+    if stop_status not in {"stopped", "stop_daily_done", "stop_no_tickets", "stop_saved_tickets",
                            "stop_hold_qualified", "stop_dry_run_ready"}:
         guard = io.evidence(stop_status, stop_reason)
     return GauntletDailyRunSummary(

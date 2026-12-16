@@ -88,6 +88,26 @@ class Acceptance(unittest.TestCase):
         self.assertEqual(io.read.call_count,2)
         io.tap.assert_not_called()
 
+    def test_summary_curtain_discards_previous_button_and_never_accepts_price(self):
+        import numpy as np
+        from ma9_agent.gauntlet_controls import verified_race_target
+        from ma9_agent.gauntlet_daily_fsm import GauntletScreenState
+        frame = np.zeros((720,1280,3),np.uint8)
+        frame[620:700,940:1200] = [0,240,200]
+        obs = Mock(screen=GauntletScreenState.ATTACK_RESULT_SUMMARY, attack_summary_won=False)
+        clear = SimpleNamespace(frame=frame, words=[dict(text="继续",box=[1020,650,80,30],confidence=.99)])
+        curtain = SimpleNamespace(frame=frame, words=[])
+        io = Mock()
+        io.read.side_effect = [curtain,clear,clear]
+        self.assertEqual(verified_race_target(io,clear,obs,lambda s: obs,labels=("继续","CONTINUE")),
+                         (1060,665))
+        self.assertEqual(io.read.call_count,3)
+        io.read.side_effect = [SimpleNamespace(frame=frame,words=[
+            dict(text="购买",box=[1020,650,80,30],confidence=.25)])]
+        with self.assertRaises(Halt):
+            verified_race_target(io,curtain,obs,lambda s: obs,labels=("继续","CONTINUE"))
+        io.tap.assert_not_called()
+
     def test_tiered_icon_and_price_conflicts(self):
         import numpy as np
         import base64, zlib
@@ -109,6 +129,57 @@ class Acceptance(unittest.TestCase):
         frame[492:540,394:494] = frame[492:540,786:886]
         with self.assertRaises(Halt):
             later_price(sample)
+
+    def test_last_ticket_requires_both_icons_and_four_independent_digit_reads(self):
+        import base64
+        import zlib
+        import numpy as np
+        from ma9_agent.gauntlet_guard import Sample
+        from ma9_agent.gauntlet_tickets import _TIERS, daily_quote, later_price
+        frame = np.full((720,1280,3),255,np.uint8)
+        for x,encoded in zip((394,786), _TIERS[1][1:]):
+            frame[478:553,x-94:x+192] = (0,245,190)
+            mask = np.unpackbits(np.frombuffer(zlib.decompress(base64.b64decode(encoded)),
+                                              dtype=np.uint8)).reshape(48,100)
+            frame[492:540,x:x+45][mask[:,:45]>0] = 0
+        for x in (447,468,836,856):
+            frame[502:528,x:x+16] = 0
+        def tag(text,x,y,confidence=.98):
+            return dict(text=text,confidence=confidence,box=[x-36,y-10,72,20])
+        words = [tag("补充对决券",640,180),tag("0/5",640,360),tag("要立刻购买1张票券吗?",640,427),
+                 tag("还可购买：1张",640,581),tag("30,000+",740,30),tag("1,234,567+",920,30),
+                 tag("▲90",444,515,.751),tag("20",836,515)]
+        page = Sample(frame,words,30000,1234567)
+        io = Mock()
+        def digits(*values):
+            return [[tag(t,52,60)] for t in values]
+        reads = digits("90","90","20","20")
+        io.ocr_fn.side_effect = reads
+        self.assertEqual(daily_quote(page,4,page,io=io), (360,515))
+        self.assertEqual(io.ocr_fn.call_count,4)
+        with self.assertRaises(Halt):
+            later_price(page)
+        with self.assertRaises(Halt):
+            daily_quote(page,3,page,io=io)
+        for mismatch in (digits("90","90","20","19"), digits("90","90","21","20"),
+                         digits("90","80","20","20"), digits("90","90","20")+[[]],
+                         [[tag("90",54,70,.94)]]):
+            io.ocr_fn.side_effect = mismatch
+            with self.assertRaises(Halt):
+                daily_quote(page,4,page,io=io)
+        for index,value in ((1,"1/5"),(2,"要立刻购买5张票券吗?"),(3,"还可购买：2张"),
+                            (4,"29,999+"),(-2,"▲100"),(-2,"90"),(-1,"18")):
+            with patch.dict(words[index], text=value), self.assertRaises(Halt):
+                io.ocr_fn.side_effect = reads
+                daily_quote(page,4,page,io=io)
+        with patch.dict(words[-1], confidence=.81), self.assertRaises(Halt):
+            io.ocr_fn.side_effect = reads
+            daily_quote(page,4,page,io=io)
+        frame[492:540,394:439] = frame[492:540,786:831]
+        io.ocr_fn.side_effect = reads
+        with self.assertRaises(Halt):
+            daily_quote(page,4,page,io=io)
+        io.tap.assert_not_called()
 
     def test_race_target_time_is_not_opponent_selection(self):
         from ma9_agent.gauntlet_daily_fsm import observe_gauntlet_screen, GauntletScreenState
@@ -211,6 +282,34 @@ class Acceptance(unittest.TestCase):
             self.assertEqual(DailyGuard.profile_scores(guard,frame,rows), rows)
         self.assertEqual(DailyGuard.profile_scores(guard,frame,rows)[-1]["text"], "4574")
 
+    def test_short_score_needs_matching_separate_digits_and_grade_at_both_scales(self):
+        import numpy as np
+        from ma9_agent.gauntlet_guard import DailyGuard
+        from ma9_agent.gauntlet_daily_fsm import card_profile
+        frame = np.zeros((720,1280,3), dtype=np.uint8)
+        rows = [dict(text="对手信息"), dict(text="用户ID")]
+        rows += [dict(text=text, box=[101+219*i,444,112,39], confidence=.78)
+                 for i,text in enumerate(("7210","889□","1,100D","4,007B","3,977A"))]
+        def crop(scale, digits="721", grade="D", x=58):
+            return [dict(text=s, box=[left*scale,2*scale,w*scale,27*scale], confidence=.95)
+                    for s,left,w in ((grade,x,26),(digits,2,46))]
+        guard = Mock()
+        guard.ocr_fn.side_effect = [crop(n,d) for d in ("721","889") for n in (3,4)]
+        read = DailyGuard.profile_scores(guard,frame,rows)
+        self.assertEqual(card_profile(read).ranks,(721,889,1100,4007,3977))
+        self.assertEqual(card_profile(read).grades,("D","D","D","B","A"))
+        for glyph in "O口〇○":
+            guard.ocr_fn.side_effect = [crop(3),crop(4)]
+            other = rows[:2]+[dict(rows[2], text="721"+glyph)]
+            self.assertEqual(DailyGuard.profile_scores(guard,frame,other)[2]["text"],"721D")
+        for conflicting in (crop(4,"722"), crop(4,grade="C"), crop(4,x=8), crop(4)[:1], []):
+            guard.ocr_fn.side_effect = [crop(3), conflicting]
+            self.assertEqual(DailyGuard.profile_scores(guard,frame,rows[:3]), rows[:3])
+        guard.ocr_fn.reset_mock()
+        for unsafe in (rows[1:], rows + [dict(text="确认购买")]):
+            self.assertEqual(DailyGuard.profile_scores(guard,frame,unsafe), unsafe)
+        guard.ocr_fn.assert_not_called()
+
     def test_loss_summary_is_not_the_profile_button(self):
         from ma9_agent.gauntlet_daily_fsm import observe_gauntlet_screen, GauntletScreenState
         for title in ("挑战失败", "挑战失利"):
@@ -250,6 +349,33 @@ class Acceptance(unittest.TestCase):
         layout["slots"][0]["observed"] = ["冲突"]
         self.assertFalse(DailyGuard.missing_map_rows(guard, sample, layout))
 
+    def test_merged_map_caption_must_preserve_known_names_and_require_two_clear_reads(self):
+        import numpy as np
+        from ma9_agent.gauntlet_guard import DailyGuard
+        frame = np.zeros((720,1280,3),np.uint8)
+        catalog = {("花都疾驰","铁塔飞跃"),("花都疾风","其他赛道")}
+        def read(text, confidence=.78, height=34, second="铁塔飞跃", zoom_score=.98):
+            source = dict(text=text,box=[1140,218,93,height],confidence=confidence)
+            slot = dict(reason="missing_map",opponent_time=36.416,observed=[text],boxes=[source["box"]])
+            layout = dict(layout="challenge",diagnostics={"cells":[(1132,1246)]*5},slots=[slot])
+            def crop(k,small):
+                return [dict(text=t,box=[10*k,y*k,82*k,13*k],confidence=zoom_score)
+                        for t,y in [("花都疾驰",4),(small,22)]]
+            io = Mock()
+            io.ocr_fn.side_effect = [crop(3,"铁塔飞跃"),crop(4,second)]
+            replaced = []
+            sample = SimpleNamespace(frame=frame,words=[source])
+            extra = DailyGuard.missing_map_rows(io,sample,layout,catalog=catalog,replaced=replaced)
+            self.assertEqual(sample.words,[source])
+            self.assertEqual(replaced, [source] if extra else [])
+            return [r["text"] for r in extra]
+        for name in ("花都疾驰","铁塔飞跃","花都疾跌","花疾驰"):
+            self.assertEqual(read(name), ["花都疾驰","铁塔飞跃"])
+        for name in ("花都疾风","其他赛道","错误地图","购买","花都疾驰1"):
+            self.assertFalse(read(name))
+        for kwargs in (dict(height=18),dict(confidence=.96),dict(second="其他赛道"),dict(zoom_score=.94)):
+            self.assertFalse(read("花都疾跌",**kwargs))
+
     def test_rolling_fragment_is_only_excluded_from_other_searches(self):
         from ma9_agent.duel_vehicle_runtime import _unrelated_fragment
         note = dict(reason="identity_declined", visible_name=[":TH0RE LC750","HTI","LOC"])
@@ -286,6 +412,12 @@ class Acceptance(unittest.TestCase):
                      dict(text="1234567",box=[453,218,136,32],confidence=.99)])
         self.assertTrue(vehicle_art(rows,frame))
         self.assertFalse(vehicle_art(rows+[dict(text="取消",confidence=.1)],frame))
+        for value in ("abcdxyz", "ABCDEF1A", "abcdefa"):
+            rows[-1]["text"] = value
+            self.assertFalse(vehicle_art(rows,frame))
+        rows[-1]["text"] = "a1b234c"
+        self.assertTrue(vehicle_art(rows,frame))
+        self.assertFalse(vehicle_art(rows+[dict(text="购买",confidence=.1)],frame))
         rows[-1]["box"][0] += 300
         self.assertFalse(vehicle_art(rows,frame))
 

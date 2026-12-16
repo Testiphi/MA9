@@ -99,6 +99,76 @@ class _FakeController:
         return _FakeJob(True)
 
 
+class TimedDefenseTests(unittest.TestCase):
+    def setUp(self):
+        self.policy = GauntletDailyPolicy(mode="sandbag_daily", allow_start_race=True, confirmed_only=True,
+                                         allow_ticket_fill=True, daily_blue_tickets=True, allow_coin_refresh=True,
+                                         refresh_per_attack=True, prefer_revenge=True)
+        self.fsm = GauntletDailyStateMachine(self.policy)
+
+    def board(self, gloves=0, tickets=5):
+        return GauntletObservation(GauntletScreenState.CHALLENGE_OPPONENTS, "board", gloves_cur=gloves,
+                                   gloves_max=22, tickets_cur=tickets, tickets_max=5,
+                                   observed_text=("挑战1",)*3, refresh_button_text="免费刷新")
+
+    def profiles(self, *grades):
+        for i, classes in enumerate(grades):
+            rating = 900+i*50
+            self.fsm.memory.inspected_opponents[i] = OpponentProfile(
+                i, (rating,)*5, rating*5, rating, True, glove_reward=(2,3,5)[i], grades=tuple(classes))
+
+    def test_no_price_or_revenge_fallback(self):
+        self.assertFalse(any((self.policy.daily_blue_tickets, self.policy.allow_ticket_fill,
+                              self.policy.allow_coin_refresh, self.policy.refresh_per_attack,
+                              self.policy.allow_submit_qualification, self.policy.prefer_revenge)))
+        self.profiles("AASAA", "DDSAB", "")
+        d = self.fsm.decide(self.board())
+        self.assertEqual(d.action, GauntletActionKind.STOP_SAVED_TICKETS)
+        self.assertTrue(d.terminal)
+        self.assertIsNone(d.target)
+        self.assertEqual(d.metadata["tickets_left"], 5)
+        d = self.fsm.decide(GauntletObservation(GauntletScreenState.REVENGE_LOG, "history", revenge_target=(500,400)))
+        self.assertEqual(d.action, GauntletActionKind.CLOSE_SUBSCREEN_BACK)
+
+    def test_challenges_confirmed_five_first_and_chooses_sufficient_weak_at_end(self):
+        self.profiles("DDCCC", "CDDCB", "DCDSA")
+        for gloves, expected in ((0,5), (18,5), (19,3), (20,2), (21,2)):
+            decision = self.fsm.decide(self.board(gloves))
+            self.assertEqual(decision.action, GauntletActionKind.CHALLENGE_OPPONENT)
+            chosen = decision.metadata["chosen_opponent"]
+            self.assertTrue(chosen["confirmed_sandbagger"])
+            self.assertEqual(chosen["glove_reward"], expected)
+        self.profiles("DDDSS", "AAAAA", "SCDSR")
+        self.assertEqual(self.fsm.decide(self.board(19)).action, GauntletActionKind.STOP_SAVED_TICKETS)
+
+    def test_timed_inspection_never_uses_free_refresh_or_a_ticket(self):
+        from dataclasses import replace
+        for start in (False, True):
+            self.fsm = GauntletDailyStateMachine(replace(self.policy, inspect_only=True, allow_start_race=start))
+            self.profiles("AASAA", "SABSA", "SSSSS")
+            for index, profile in self.fsm.memory.inspected_opponents.items():
+                self.fsm.memory.inspected_opponents[index] = replace(profile, is_sandbagger=False)
+            self.assertEqual(self.fsm.decide(self.board()).action, GauntletActionKind.STOP_DRY_RUN_READY)
+
+    def test_no_progress_no_ticket_or_already_done(self):
+        self.profiles("DDCCC", "CDDCB", "DCDSA")
+        for i in range(4):
+            decision = self.fsm.decide(self.board(None))
+            self.assertIsNone(decision.target)
+        self.assertEqual(decision.action, GauntletActionKind.STOP_SAFETY_BLOCKED)
+        self.assertEqual(self.fsm.decide(self.board(22)).action, GauntletActionKind.STOP_DAILY_DONE)
+        self.assertEqual(self.fsm.decide(self.board(7,0)).action, GauntletActionKind.STOP_NO_TICKETS)
+
+    def test_three_profiles_replay_never_hits_or_refreshes_on_rating_alone(self):
+        from gauntlet_replay import DailyReplay, inspect_three
+        replay = DailyReplay(inspect_three())
+        summary = replay.run(policy=self.policy)
+        self.assertEqual((summary.status,summary.stop_reason),("stop_saved_tickets","no_eligible_weak_defense"))
+        self.assertEqual(len(replay.clicks), 6)
+        self.assertEqual({step["action"] for step in summary.history},
+                         {"inspect_opponent_info", "close_opponent_info", "stop_saved_tickets"})
+
+
 class FieldParsersTest(unittest.TestCase):
     def test_ticket_and_stable_gloves_parsers(self) -> None:
         self.assertEqual(parse_ticket_fraction("0/5 +"), (0, 5))
@@ -120,6 +190,15 @@ class FieldParsersTest(unittest.TestCase):
         self.assertEqual(choose_best_opponent([lower,auto]), auto)
         weak = OpponentProfile(2, (1100,)*5, 5500, 1100, True)
         self.assertEqual(choose_best_opponent([auto,weak]), weak)
+
+    def test_restart_profile_is_closed_without_assigning_a_slot(self):
+        fsm = GauntletDailyStateMachine(GauntletDailyPolicy(
+            mode=GauntletDailyMode.SANDBAG_DAILY, allow_start_race=True))
+        profile = OpponentProfile(-1, (4000,) * 5, 20000, 4000, False)
+        dec = fsm.decide(GauntletObservation(GauntletScreenState.OPPONENT_INFO_MODAL,
+                                             "profile", opponent_profile=profile))
+        self.assertEqual(dec.action, GauntletActionKind.CLOSE_OPPONENT_INFO)
+        self.assertFalse(fsm.memory.inspected_opponents)
 
     def test_confirmed_five_gloves_before_easier_defenses(self):
         for right in ("CCCSS", "CDCSA", "DDDSR"):

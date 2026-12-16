@@ -36,6 +36,26 @@ def claim_flow(*, challenge=False):
 
 
 class DailyGuardTest(unittest.TestCase):
+    def test_challenge_history_requires_tabs_arrow_and_lobby_receipt(self):
+        def paint(frame):
+            frame[:48, :58] = 255
+            for x,y in ((32,28), (42,16), (42,40)):
+                frame[y:y+4, x:x+4] = 0
+        rows = [word("挑战日志"), word("我的挑战", (332,169,104,30)),
+                word("被对手挑战", (869,168,128,31)), word("GP")]
+        log = Scene(rows, paint=paint)
+        for second in (Scene(rows), Scene(rows[1:], paint=paint), opponents(),
+                       Scene(rows+[word("购买", confidence=.2)], paint=paint)):
+            ui = DailyReplay([log, second])
+            self.assertEqual(ui.run().status, "stop_safety_blocked")
+            self.assertFalse(ui.clicks)
+        ui = DailyReplay([log, log, lobby()])
+        self.assertEqual(ui.run().status, "stop_no_tickets")
+        self.assertEqual(ui.clicks, [(38, 30)])
+        ui = DailyReplay([log, log, log])
+        self.assertEqual(ui.run().stop_reason, "history_return_unverified")
+        self.assertEqual(ui.clicks, [(38, 30)])
+
     def assert_trigger(self, ui, result, folder):
         self.assertFalse(ui.leaks)
         self.assertNotIn(OLD_CLOSE, ui.clicks)
@@ -53,6 +73,91 @@ class DailyGuardTest(unittest.TestCase):
             self.assertEqual(ui.clicks[6:], [PAID])
             self.assertEqual(result.coin_refreshes_used, int(ok))
             self.assertEqual(result.status, "stop_no_tickets" if ok else "stop_safety_blocked")
+
+    def test_new_board_with_unreadable_coin_counter_only_waits_for_receipt(self):
+        def board(tag, balance):
+            return opponents(coins=balance, rows=[word(tag+str(i), (x-60,330,120,26))
+                                                  for i,x in enumerate((192,597,1001))])
+        old = board("old", 9000000)
+        new = board("new", 8975000)
+        for fresh, ok in ((new, True), (old, False), (confirm(), False), (confirm(token=True), False),
+                          (board("new", 8950000), False), (board("new", None), False)):
+            ui = DailyReplay(inspect_three(old) + [old, board("new", None), fresh, new,
+                                                   lobby(coins=8975000)])
+            result = ui.run()
+            self.assertEqual(result.coin_refreshes_used, int(ok))
+            self.assertEqual(ui.clicks[6:], [PAID])
+            self.assertEqual(result.status, "stop_no_tickets" if ok else "stop_safety_blocked")
+
+    def test_shared_ticket_slash_is_only_a_constraint_on_two_fresh_reads(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        from ma9_agent.gauntlet_guard import DailyGuard
+        frame = np.zeros((720,1280,3), np.uint8)
+        rows = [word("挑战1") for _ in range(3)] + [word("3/22", (160,645,62,23))]
+        first, second = word("5/", (497,139,36,25)), word("/5", (523,139,33,25), .88)
+        for left, right, expected in (("5/5","5/5",True), ("4/5","4/5",False), ("5/5","4/5",False)):
+            ocr = Mock(side_effect=[rows+[second, first], [word(left)], [word(right)]])
+            io = DailyGuard(SimpleNamespace(tasker=SimpleNamespace(stopping=False)),None,ocr,None,None)
+            seen = io.read("observe",frame=frame)
+            reads = [r["text"] for r in seen.words if r.get("source") == "two_scale_ticket"]
+            self.assertEqual(reads, ["5/5"] if expected else [])
+            if not expected:
+                self.assertIn(first,seen.words)
+                self.assertIn(second,seen.words)
+        for bad in (dict(first,confidence=.7), dict(first,text="6/"), dict(first,box=[477,139,36,25])):
+            ocr = Mock(return_value=rows+[bad,second])
+            io = DailyGuard(SimpleNamespace(tasker=SimpleNamespace(stopping=False)),None,ocr,None,None)
+            self.assertIn(bad, io.read("observe",frame=frame).words)
+            ocr.assert_called_once()
+
+    def test_weak_opponent_clock_requires_matching_zoomed_seconds(self):
+        from unittest.mock import Mock
+        from ma9_agent.gauntlet_guard import DailyGuard
+        frame = np.zeros((720,1280,3), np.uint8)
+        clock = word("00:35.416",(310,365,72,14),.921)
+        rows = [word(t) for t in ("00:47.443","00:31.293","00:26.189","01:14.269")]+[clock]
+        high = [word("00:36.416")]
+        io = Mock()
+        io.ocr_fn.side_effect = [high, high]
+        after = DailyGuard.opponent_clocks(io,frame,rows)
+        self.assertEqual(after[-1]["text"], "00:36.416")
+        self.assertEqual(after[-1]["original_text"], clock["text"])
+        self.assertEqual(after[:-1],rows[:-1])
+        for bad in ([],high+high,[word("00:37.416")],[word("00:36.417")],
+                    [word("00:36.416", confidence=.96)],[word("01:36.416")]):
+            io.ocr_fn.side_effect = [high,bad]
+            self.assertIs(DailyGuard.opponent_clocks(io,frame,rows), rows)
+        io.ocr_fn.reset_mock()
+        for other in (rows[1:],rows[:-1]+[dict(clock,confidence=.99)],rows[:-1]+[dict(clock,box=[310,265,72,14])]):
+            self.assertIs(DailyGuard.opponent_clocks(io,frame,other),other)
+        io.ocr_fn.assert_not_called()
+
+    def test_coin_separator_recheck_cannot_change_digits_or_quotes(self):
+        from unittest.mock import Mock
+        from ma9_agent.gauntlet_guard import DailyGuard
+        rows = [word("选择对手"), word("立即刷新"), word("200000", (1070,130,110,22))]
+        rows += [word("挑战1") for _ in range(3)]
+        rows += [word("14.345,678+", (861,18,128,19))]
+        frame = np.zeros((720,1280,3), np.uint8)
+        io = Mock()
+        high = [word("14,345,678+")]
+        for bad in ([], [word("14,345,678+", confidence=.8)], [word("14,545,678+")],
+                    high+high, [word("14.345,678+")]):
+            io.ocr_fn.side_effect = [high, bad]
+            self.assertIs(DailyGuard.opponent_coin_balance(io, frame, rows), rows)
+        io.ocr_fn.side_effect = [high, high]
+        after = DailyGuard.opponent_coin_balance(io, frame, rows)
+        self.assertEqual(after[:-1], rows[:-1])
+        self.assertEqual(after[-1]["text"], "14,345,678+")
+        io.ocr_fn.side_effect = [[word("345,678+")], [word("345,678+")]]
+        shorter = rows[:-1]+[dict(rows[-1],text="345.678+")]
+        self.assertEqual(DailyGuard.opponent_coin_balance(io,frame,shorter)[-1]["text"], "345,678+")
+        io.ocr_fn.reset_mock()
+        for other in (rows+[word("确认支付")], rows+[rows[-1]], rows[:-1],
+                      rows[:-1]+[word("14.345,678+", (1070,130,110,22))]):
+            self.assertIs(DailyGuard.opponent_coin_balance(io,frame,other), other)
+        io.ocr_fn.assert_not_called()
 
     def test_paid_refresh_confirmed_only_after_verified_debit(self):
         ui = DailyReplay(paid_flow())

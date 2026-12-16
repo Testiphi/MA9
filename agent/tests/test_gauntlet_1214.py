@@ -232,6 +232,29 @@ class SeasonTests(unittest.TestCase):
         self.assertIsNone(read(rows[:-1]))
         self.assertIsNone(read(rows+[dict(text="兑换",confidence=.9,box=[610,400,80,30])]))
 
+    def test_career_pack_with_one_duplicate_needs_other_card_progress(self):
+        from ma9_agent.gauntlet_controls import reward_continue
+        frame = np.zeros((720,1280,3),np.uint8)
+        def tag(text,x,y,confidence=.99):
+            return dict(text=text,box=[x-25,y-10,50,20],confidence=confidence)
+        rows = [tag("职业",70,360), tag("你获得了这些奖励",640,90), tag("继续",1150,660),
+                tag("图纸",438,221), tag("图纸",724,223), tag("史诗卡牌",358,192),
+                tag("史诗卡牌",640,192), tag("交易价格：",358,502)]
+        def read(extra):
+            return reward_continue(Sample(frame,rows+extra,None,None))
+        progress = tag("45/48",650,516)
+        self.assertEqual(read([progress]), ("继续",(1150,660)))
+        # Either card can be the duplicate. A pair of incomplete cars has no trade label.
+        for right in (progress,tag("交易价格：",640,502)):
+            other = rows[:-1]+[tag("1/20",358,516),right]
+            self.assertEqual(reward_continue(Sample(frame,other,None,None)), ("继续",(1150,660)))
+            for unsafe in (tag("确认",640,400),tag("出售",650,340),tag("1/20",358,516)):
+                self.assertIsNone(reward_continue(Sample(frame,other+[unsafe],None,None)))
+        for bad in ([],[tag("45/48",358,516)], [tag("48/45",650,516)], [tag("45/48",650,516,.3)],
+                    [tag("45/48",650,410)], [progress,progress], [progress,tag("兑换",800,360)],
+                    [progress,tag("领取",960,641)]):
+            self.assertIsNone(read(bad))
+
     def test_completed_reward_survives_lobby_without_counter(self):
         from unittest.mock import patch
         from ma9_agent.gauntlet_daily_fsm import GauntletDailyPolicy, run_gauntlet_daily_loop

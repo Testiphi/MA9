@@ -51,6 +51,21 @@ def join_ticket_parts(words):
         box=[x,min(y,v),u+width-x,max(y+h,v+height)-min(y,v)], source="joined_ticket")]
 
 
+def overlapping_ticket_parts(rows):
+    """Two OCR boxes can share the slash. Return a constraint, never a ticket count."""
+    if len(rows) != 2:
+        return None
+    a,b = sorted(rows, key=lambda r: r["box"][0])
+    x,y,w,h = a["box"]
+    u,v,width,height = b["box"]
+    if (not re.fullmatch(r"[0-5]/", compact(a["text"])) or compact(b["text"]) != "/5"
+            or not all(.8 <= r.get("confidence",0) <= 1 for r in rows)
+            or not 1 <= x+w-u <= 14 or not 35 <= u+width-x <= 83
+            or abs(y+h/2-v-height/2) > 5):
+        return None
+    return compact(a["text"]) + "5"
+
+
 class Halt(Exception):
     """End the current run, including nested reads. Never request another frame."""
 
@@ -210,6 +225,10 @@ class DailyGuard:
         self.baseline = self.latest = None
         self.decrease = None
         self.readings = 0
+        self.nitro_unresponsive = 0
+        self.drive_blocked = None
+        self.weak_opponent = False
+        self.weak_losses = 0
 
     def check(self):
         if stopping(self.context):
@@ -320,6 +339,10 @@ class DailyGuard:
                 title = merged(words)
                 if not all(k in title for k in ("自动选车","挑战","VS")):
                     raise Halt("lineup_changed_on_recheck")
+            if "开始" in title and not _SPEND.search(spend_text(words)):
+                words = self.opponent_clocks(frame, words)
+        if expected_blue is None and "选择对手" in title and "立即刷新" in title:
+            words = self.opponent_coin_balance(frame, words)
         # On the opponents page a transition can leave only the final
         # three digits. Never repair a quote or a purchase receipt.
         if (expected_blue is None and "选择对手" in title and "立即刷新" in title
@@ -397,7 +420,8 @@ class DailyGuard:
                 and re.fullmatch("[0-9A-Z.·_—-]?",compact(r["text"])))]
             missing_digit = "".join(compact(r["text"]) for r in sorted(
                 substantial, key=lambda row: row["box"][0])) == "/5"
-            if missing_digit or (not any("/" in compact(r["text"]) for r in header) and all(
+            overlap = overlapping_ticket_parts(header)
+            if missing_digit or overlap or (not any("/" in compact(r["text"]) for r in header) and all(
                     (re.fullmatch(r"[0-9'’| ]*", compact(r["text"]))
                      or (compact(r["text"]) == "-" and r.get("confidence", 1) < .4
                          and 510 <= r["box"][0] <= 545 and r["box"][2] <= 18)) for r in header)):
@@ -411,7 +435,8 @@ class DailyGuard:
                     values = [r for r in rows if compact(r["text"])]
                     if len(values)==1 and values[0].get("confidence",0)>=.90:
                         reads.append(compact(values[0]["text"]))
-                if len(reads)==2 and reads[0]==reads[1] and re.fullmatch(r"[0-5]/5",reads[0]):
+                if (len(reads)==2 and reads[0]==reads[1] and re.fullmatch(r"[0-5]/5",reads[0])
+                        and (not overlap or overlap == reads[0])):
                     words = [r for r in words if not counter(r)]
                     words.append(dict(text=reads[0], box=[490+shift,132,80,34], confidence=.90,
                                       source="two_scale_ticket"))
@@ -421,6 +446,66 @@ class DailyGuard:
         if reward or sum(compact(w.get("text")) == "挑战1" for w in words) == 3:
             words = recover_counter(self, frame, words, reward=reward)
         return self.observe(frame, words, stage, expected_blue=expected_blue)
+
+    def opponent_clocks(self, frame, words):
+        """Review only weak seconds digits in the small opponent clocks, never a missing time."""
+        clock = re.compile(r"0[0-2]:[0-5]\d\.\d{3}")
+        clocks = [r for r in words if clock.fullmatch(compact(r.get("text", "")))]
+        if len(clocks) != 5:
+            return words
+        for row in clocks:
+            if not .75 <= row.get("confidence", 0) < .95 or len(row.get("box", ())) != 4:
+                continue
+            x, y, w, h = row["box"]
+            cx = round(x+w/2)
+            if not (58 <= cx <= 1222 and abs(y+h/2-372) <= 4 and 60 <= w <= 82 and 11 <= h <= 22):
+                continue
+            before = compact(row["text"])
+            values = []
+            for factor in (3, 4):
+                self.check()
+                zoom = cv2.resize(frame[357:387, cx-47:cx+47], None, fx=factor, fy=factor,
+                                  interpolation=cv2.INTER_CUBIC)
+                rows = self.ocr_fn(self.context, zoom, (0, 0, zoom.shape[1], zoom.shape[0]))
+                self.check()
+                if len(rows) != 1 or not .97 <= rows[0].get("confidence", 0) <= 1:
+                    break
+                value = compact(rows[0]["text"])
+                if (not clock.fullmatch(value) or value[:4] != before[:4] or value[5:] != before[5:]
+                        or value == before or (value.startswith("00:0") and int(value[4]) < 5)):
+                    break
+                values.append(value)
+            if len(values) == 2 and values[0] == values[1]:
+                words = [dict(r, text=values[0], original_text=before, source="two_scale_opponent_clock")
+                         if r is row else r for r in words]
+        return words
+
+    def opponent_coin_balance(self, frame, words):
+        """Confirm a misread thousands separator in the balance, never a quote or a modal."""
+        from .gauntlet_controls import center, inside
+        candidates = [r for r in words if inside(center(r), (854, 10, 144, 44))
+                      and compact(r.get("text", ""))]
+        if len(candidates) != 1:
+            return words
+        row = candidates[0]
+        raw = compact(row["text"])
+        if ("." not in raw or not re.fullmatch(r"[1-9]\d{0,2}(?:[.,]\d{3}){1,2}\+", raw)
+                or not .90 <= row.get("confidence", 0) <= 1
+                or sum(compact(w.get("text")) == "挑战1" for w in words) != 3
+                or re.search("确认|确定|取消|是否|购买|支付|CONFIRM|CANCEL", merged(words))
+                or is_forbidden_purchase_visual(frame)):
+            return words
+        value = raw.replace(".", ",")
+        for factor in (3, 4):
+            self.check()
+            zoom = cv2.resize(frame[8:48, 853:1000], None, fx=factor, fy=factor,
+                              interpolation=cv2.INTER_CUBIC)
+            rows = self.ocr_fn(self.context, zoom, (0, 0, zoom.shape[1], zoom.shape[0]))
+            self.check()
+            if (len(rows) != 1 or not .93 <= rows[0].get("confidence", 0) <= 1
+                    or compact(rows[0]["text"]) != value):
+                return words
+        return [dict(w, text=value, source="two_scale_coin_balance") if w is row else w for w in words]
 
     def recheck_bo5(self, sample):
         """Only on a numbered race receipt, outside ticket and purchase operations."""
@@ -454,6 +539,35 @@ class DailyGuard:
         from .gauntlet_controls import center
         for x in (152, 371, 590, 809, 1028):
             cells = [r for r in words if (p := center(r)) and abs(p[0]-x)<=83 and abs(p[1]-464)<=15]
+            # A short plaque can merge its boxed D into the number (7210).
+            # Require both the original three digits and a separate low grade
+            # in their own positions at two scales. Never strip a digit alone.
+            if len(cells) == 1:
+                row = cells[0]
+                short = re.fullmatch(r"([3-9]\d{2})[0O□口〇○]", compact(row["text"]))
+                if (short and abs(center(row)[0]-x) <= 12 and 95 <= row["box"][2] <= 118
+                        and 24 <= row["box"][3] <= 42 and "对手信息" in merged(words)
+                        and "用户ID" in merged(words) and not is_forbidden_purchase_visual(frame)
+                        and not _SPEND.search(spend_text(words))):
+                    grades = []
+                    for factor in (3, 4):
+                        self.check()
+                        zoom = cv2.resize(frame[447:481, x-30:x+61], None, fx=factor, fy=factor,
+                                          interpolation=cv2.INTER_CUBIC)
+                        rows = self.ocr_fn(self.context, zoom, (0, 0, zoom.shape[1], zoom.shape[0]))
+                        self.check()
+                        if (len(rows) != 2 or not all(center(r) and r.get("confidence", 0) >= .9 for r in rows)):
+                            break
+                        digits, grade = sorted(rows, key=lambda r: center(r)[0])
+                        if (compact(digits["text"]) != short[1] or compact(grade["text"]) not in ("C", "D")
+                                or abs(center(digits)[0]/factor-25) > 8
+                                or abs(center(grade)[0]/factor-72) > 7):
+                            break
+                        grades.append(compact(grade["text"]))
+                    if len(grades) == 2 and grades[0] == grades[1]:
+                        words = [dict(r, text=short[1]+grades[0], source="two_scale_short_profile",
+                                      confidence=.9) if r is row else r for r in words]
+                        continue
             nums = [r for r in cells if re.fullmatch(r"[0-9,.]+", compact(r["text"]))]
             # The vertical rating caption can merge into the number as €.
             # Restrict recovery to a known car plaque, never a price button.
@@ -488,22 +602,37 @@ class DailyGuard:
                                   source="two_scale_profile"))
         return words
 
-    def missing_map_rows(self, sample, layout):
-        """Supplement empty collapsed map headers only, with two matching reads."""
+    def missing_map_rows(self, sample, layout, *, catalog=None, replaced=None):
+        """Read collapsed headers twice. Never overwrite a competing known name."""
         diag = layout.get("diagnostics", {})
         cells = diag.get("cells", [])
         if layout.get("layout") != "challenge" or len(cells) != 5:
             return []
         extra = []
         for slot, (left, right) in zip(layout["slots"], cells):
-            if (slot.get("reason") != "missing_map" or slot.get("observed")
-                    or not slot.get("opponent_time") or not 100 < right-left < 128):
+            if (slot.get("reason") != "missing_map" or not slot.get("opponent_time")
+                    or not 100 < right-left < 128):
                 continue
+            observed = slot.get("observed") or []
+            source = None
+            if observed:
+                boxes = slot.get("boxes") or []
+                if (not catalog or replaced is None or len(observed) != 1 or len(boxes) != 1
+                        or len(boxes[0]) != 4 or not re.fullmatch(r"[\u4e00-\u9fff]{2,12}", observed[0])):
+                    continue
+                hits = [r for r in sample.words if compact(r.get("text")) == observed[0]
+                        and len(r.get("box", ())) == 4
+                        and all(abs(a-b) <= 4 for a,b in zip(r["box"], boxes[0]))]
+                if len(hits) != 1:
+                    continue
+                source = hits[0]
             x = round(left)
+            # Preserve the lower line's descenders inside a merged tall box.
+            top, bottom = (217, 265) if source is not None else (218, 256)
             reads = []
             for factor in (3, 4):
                 self.check()
-                crop = cv2.resize(sample.frame[218:256, x:round(right)], None,
+                crop = cv2.resize(sample.frame[top:bottom, x:round(right)], None,
                                   fx=factor, fy=factor, interpolation=cv2.INTER_CUBIC)
                 rows = self.ocr_fn(self.context, crop, (0, 0, crop.shape[1], crop.shape[0]))
                 self.check()
@@ -511,7 +640,7 @@ class DailyGuard:
                     break
                 reads.append([dict(text=r["text"], confidence=r["confidence"],
                                    box=[round(n/factor)+offset for n, offset in
-                                        zip(r["box"], (x, 218, 0, 0))])
+                                        zip(r["box"], (x, top, 0, 0))])
                               for r in sorted(rows, key=lambda r: r["box"][1])])
             # The collapsed pass caption loses the left radical at this size.
             # Restrict the correction to the exact second line, then let the
@@ -519,8 +648,27 @@ class DailyGuard:
             for pair in reads:
                 if pair[1]["text"] == "冰封地堡" and pair[0]["text"] in ("神山亚口", "神山垃口"):
                     pair[0]["text"] = "神山垭口"
-            if len(reads) == 2 and all(a["text"] == b["text"] for a,b in zip(*reads)):
-                extra.extend(reads[0])
+            if len(reads) != 2 or any(a["text"] != b["text"] for a,b in zip(*reads)):
+                continue
+            if source is not None:
+                names = tuple(compact(r["text"]).replace("櫻","樱") for r in reads[0])
+                if (names not in catalog or any(r["confidence"] < .95 for pair in reads for r in pair)
+                        or any(pair[1]["box"][1] - pair[0]["box"][1] < 7 for pair in reads)):
+                    continue
+                original = observed[0].replace("櫻","樱")
+                if original not in names:
+                    # A single, tall detection can swallow both lines and
+                    # corrupt a character. Preserve all real catalog conflicts.
+                    city = names[0]
+                    single_error = (len(city) == len(original) and sum(a!=b for a,b in zip(city,original)) == 1
+                                    or len(city) == len(original)+1
+                                    and any(city[:i]+city[i+1:] == original for i in range(len(city))))
+                    if (not .55 <= source.get("confidence", 1) < .90 or source["box"][3] < 30
+                            or any(original in pair for pair in catalog)
+                            or len(original) < 3 or not single_error):
+                        continue
+                replaced.append(source)
+            extra.extend(reads[0])
         return extra
 
     def evidence(self, status, reason):

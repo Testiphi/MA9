@@ -495,17 +495,23 @@ def make_td_race_runner_hook(
                 doc = trial_strategy(root, doc, details, arena_model=hook_state.trial_models.get(slot))
             reader = _build_reader()
             io.check()
+            capture = monitor.capture
+            drive = None
             if root is not None and race_fn is run_td_strategy_race:
                 tape = TrainingTape(doc, keep_images=False, wait_for_icons=wait_for_icons,
                                     smart_drive_fallback=smart_drive_fallback and not control_idle,
                                     enable_aerial_guard=enable_aerial_guard and not control_idle)
+                if decision.metadata.get("series_kind") in ("attack", "qualification") and not control_idle:
+                    from .gauntlet_drive import AttackDriveCheck, drive_label
+                    drive = trace["drive_check"] = tape.settings["drive_check"] = {}
+                    capture = AttackDriveCheck(monitor, drive_label(root), drive, tape).capture
             summary = race_fn(
                 context, doc, **({"training_tape": tape} if tape is not None else {}), hud_reader=reader, wait_for_icons=wait_for_icons,
                 enable_aerial_guard=enable_aerial_guard and not control_idle,
                 smart_drive_fallback=smart_drive_fallback and not control_idle,
                 max_duration_s=max_duration_s, start_timeout_s=start_timeout_s,
                 post_race_missing_s=post_race_missing_s,
-                capture_fn=monitor.capture, on_hud_gap=monitor.on_hud_gap, sleep=io.wait,
+                capture_fn=capture, on_hud_gap=monitor.on_hud_gap, sleep=io.wait,
                 zero_progress_grace_s=45.0, verify_settlement=True,
             )
             monitor.check()
@@ -516,6 +522,9 @@ def make_td_race_runner_hook(
             io.check()
             hook_state.current_race_slot = slot - 1 if slot is not None else None
             trace["verified"] = True
+            if drive is not None:
+                from .gauntlet_drive import record_drive_feedback
+                record_drive_feedback(io, tape, drive, details.get("track"))
             return True
         except Exception as exc:
             hook_state.reset_series()
@@ -545,7 +554,9 @@ def make_td_race_runner_hook(
                                results={k.value: v for k, v in monitor.results.items()},
                                reason=trace.get("stop_reason"), **getattr(io, "race_evidence", {})))
                 evidence = row["result_evidence"]
-                if ok and verify_return is not None and evidence.get("won") is True:
+                if ok and verify_return is not None and evidence.get("won") is True and trace.get("drive_check", {}).get("blocked"):
+                    trace["certification_skipped"] = "unresponsive_controls"
+                elif ok and verify_return is not None and evidence.get("won") is True:
                     from .gauntlet_certification import record_win
                     try:
                         trace["route_promoted"] = record_win(root, doc, evidence, trace)

@@ -104,6 +104,14 @@ class MEAMapLayoutTest(unittest.TestCase):
                 self.assertEqual(snap["tracks"], PAIRS)
                 self.assertEqual(snap["slot_outcomes"], ["pending"] * 5)
 
+    def test_sakura_header_still_requires_track_name(self):
+        pairs = [("樱花港", "明治冲击"), ("樱花港", "樱花城堡")]
+        self.assertEqual(ml._inline("櫻花港 明治冲击", pairs), ml._inline("樱花港 明治冲击", pairs))
+        self.assertEqual(ml._inline("櫻花港 明治冲击", pairs)["big"], "樱花港")
+        self.assertEqual(ml._inline("櫻花港 櫻花城堡", pairs), ml._inline("樱花港 樱花城堡", pairs))
+        self.assertEqual(ml._inline("櫻花港 櫻花城堡", pairs)["small"], "樱花城堡")
+        self.assertIsNone(ml._inline("櫻花港", pairs))
+
     def test_challenge_end_to_end_ocr_to_bo5_plan_and_attack_session(self) -> None:
         times = {1: "00:22.100", 2: "00:19.200", 3: "00:22.500", 4: "00:27.500", 5: "00:32.800"}
         outcomes = {1: "获胜", 2: "失败", 3: "获胜"}

@@ -220,7 +220,8 @@ def vehicle_art(rows, frame, *, bgr=True):
     # The GP badge may merge into the club name. Require the two aligned
     # identity lines instead, never an arbitrary number elsewhere on screen.
     id_block = (any(t=="用户ID" and 455<x<545 and 180<y<215 for t,(x,y) in located)
-                and any(re.fullmatch(r"\d{5,10}",t) and 475<x<575 and 220<y<252 for t,(x,y) in located))
+                and any(re.fullmatch(r"\d{5,10}|(?=[A-F0-9]*\d)[A-F0-9]{7}", t)
+                        and 475<x<575 and 220<y<252 for t,(x,y) in located))
     if "用户ID" not in title or not ("邀请加入俱乐部" in title or (
             (id_block or re.search(r"GP(?:\d{3,5}|\d{1,2},\d{3})", title))
             and any(t=="X" and 1125<=x<=1195 and 120<=y<=175 for t,(x,y) in located))):
