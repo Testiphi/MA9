@@ -56,6 +56,13 @@ def guard_reason(frame, rows):
     return popup.reason if popup else None
 
 
+def read_balances(frame, rows):
+    from .mp_stats import parse_top_bar_currencies
+    data = parse_top_bar_currencies(rows, frame=frame)
+    if None not in data.values():
+        return data["blue_tokens"], data["coins"]
+
+
 class Loot:
     label = "战利品"
     tape_mode = "daily_car_loot"
@@ -306,6 +313,69 @@ class Loot:
                 self.read(1.)
                 return
         raise RuntimeError("领取引导的疑似价格仍在，未操作")
+
+    def loot_card_selected(self):
+        return ("每日车辆战利品" in self.text and "活动规则" in self.text
+                and self.match("free", (90, 115, 380, 192), .96))
+
+    def gallery(self):
+        # The zero-ticket card has a rules paragraph instead of the featured reward pane.
+        return self.frame[:50].mean() > 85 and ("精选奖励" in self.text or self.loot_card_selected()) and screen.match(
+            self.frame, self.directory, "tickets", (1020, 73, 1155, 139), .91)
+
+    def free_card_beside_promo(self):
+        """A promotion is never actionable. Locate only the separate zero-ticket loot card."""
+        import re
+        from .mp_event_screen import _back_arrow
+        from .screen_risk import spend_text
+        if not self.gallery() or not _back_arrow(self.frame) or not screen.match(
+                self.frame, self.directory, "promo_title", (68, 182, 353, 257), .98):
+            return None
+        expected = (("限时充值奖励", (74, 186, 354, 254)),
+                    ("充值赛事赛事期间进行购买,领取稀有奖励。", (75, 260, 608, 323)))
+        rest = self.rows.copy()
+        for label, rect in expected:
+            matched = [r for r in rest if screen.compact(r["text"]) == label
+                       and screen.region([r], rect, .94)]
+            if len(matched) != 1:
+                return None
+            rest.remove(matched[0])
+        if guard_reason(self.frame, rest) or re.search(
+                "确认|确定|取消|是否|价格|售价|兑换|CONFIRM|CANCEL|PRICE", spend_text(rest)):
+            return None
+        balance = read_balances(self.frame, self.rows)
+        if not balance or screen.tickets(self.frame, self.rows, self.directory) is None:
+            return None
+        # Timed tile badges come with or without a notification dot. Both
+        # templates include the ticket AND the zero at the original threshold.
+        def zero_ticket(x):
+            rect = (x+35, 481, x+87, 512)
+            text = screen.text_in(self.rows, (x+60, 486, x+84, 510), 0)
+            if text not in ("", "0", "今0"):
+                return False
+            return any(screen.match(self.frame, self.directory, name, rect, .985)
+                       for name in ("promo_free_ticket", "promo_loot_zero"))
+
+        cards = [x for x in screen.timed_centers(self.frame) if 120 <= x <= 1150
+                 and screen.match(self.frame, self.directory, "promo_loot_card",
+                                  (x-48, 521, x+47, 619), .97)
+                 and zero_ticket(x)]
+        if len(cards) == 1:
+            return cards[0], balance
+
+    def leave_promo(self):
+        if "限时充值奖励" not in self.text:
+            return
+        target = self.free_card_beside_promo()
+        require(target, "充值活动旁未确认独立的零票赛事卡，未操作")
+        self.read(.45)
+        require(self.free_card_beside_promo() == target, "充值活动旁的零票卡或余额变化，未操作")
+        # This point is in the unselected card body, never in the bottom CTA strip.
+        self.tap(target[0], 570, "切换到零票赛事卡，跳过充值活动")
+        self.read(1.65)
+        require(self.gallery() and self.loot_card_selected() and "限时充值奖励" not in self.text
+                and read_balances(self.frame, self.rows) == target[1], "未确认离开充值活动，未继续")
+        self.check_gallery()
 
     def check_gallery(self):
         reason = guard_reason(self.frame, self.rows)
@@ -1074,6 +1144,9 @@ class Loot:
                 break
             if "精选奖励" not in self.text:
                 self.read(.7)
+                continue
+            if "限时充值奖励" in self.text:
+                self.leave_promo()
                 continue
             self.check_gallery()
             pos=self.match("loot",(0,440,1280,720))

@@ -1179,8 +1179,8 @@ class TestDailyLoop(unittest.TestCase):
         e.gallery = Mock(return_value=True)
         paste(e.frame, "promo_title", 80, 192)
         paste(e.frame, "promo_loot_card", 694, 531)
-        with patch("ma9_agent.daily_events._back_arrow", return_value=True), \
-                patch("ma9_agent.daily_events.read_balances", return_value=e.base.balance), \
+        with patch("ma9_agent.mp_event_screen._back_arrow", return_value=True), \
+                patch("ma9_agent.daily_loot.read_balances", return_value=e.base.balance), \
                 patch.object(s, "tickets", return_value=8), patch.object(s, "timed_centers", return_value=[731]):
             self.assertIsNone(e.free_card_beside_promo())
             paste(e.frame, "promo_free_ticket", 770, 485)
@@ -1190,6 +1190,19 @@ class TestDailyLoop(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     e.leave_promo()
                 e.rows.pop()
+            e.tap.assert_not_called()
+            # The unmarked badge can be read as a joined ticket icon and 0.
+            paste(e.frame, "promo_loot_zero", 770, 485)
+            e.rows[-1]["text"] = "今0"
+            self.assertEqual(e.free_card_beside_promo(), (731, e.base.balance))
+            for damaged in ("今1", "¥0", "2", "今O", "充值"):
+                e.rows[-1]["text"] = damaged
+                self.assertIsNone(e.free_card_beside_promo())
+            e.rows[-1]["text"] = "0"
+            with patch.object(e, "free_card_beside_promo", side_effect=[
+                    (731, e.base.balance), (545, e.base.balance)]):
+                with self.assertRaisesRegex(RuntimeError, "零票卡或余额变化"):
+                    e.leave_promo()
             e.tap.assert_not_called()
             e.rows[-1]["text"] = "2"
             self.assertIsNone(e.free_card_beside_promo())
