@@ -14,6 +14,29 @@ sys.path.insert(0, str(ROOT / "agent"))
 from ma9_agent.daily_loot import run
 
 
+def package_override(ui, entry, rounds, track):
+    """Honor the package's auto-map policy. Never discard an explicit track restriction."""
+    if "战利品模式" in ui["option"]:
+        if rounds not in (0, 1, 3, 5, 10, 20, 50, 100):
+            raise ValueError("Unsupported finite diagnostic race count")
+        params = {"rounds": rounds}
+    else:
+        params, = [case["pipeline_override"][entry]["custom_action_param"]
+                   for case in ui["option"]["战利品局数"]["cases"]
+                   if case["pipeline_override"][entry]["custom_action_param"]["rounds"] == rounds]
+    override = {entry: {"custom_action_param": params}}
+    if "战利品赛道" in ui["option"]:
+        from copy import deepcopy
+        legacy = deepcopy(ui["option"]["战利品赛道"]["pipeline_override"])
+        if entry in legacy:
+            raise RuntimeError("Track override would overwrite race count")
+        legacy["每日车辆战利品_赛道"]["attach"]["track"] = track or "自动识别"
+        override.update(legacy)
+    elif track:
+        raise ValueError("当前包按加载页自动识图，无法指定赛道，未运行")
+    return override
+
+
 def package_task(root, args, log, task, resource, device):
     """Exercise the actual portable executable and the selected GUI case."""
     import json
@@ -28,18 +51,7 @@ def package_task(root, args, log, task, resource, device):
     ui = json.loads((root/"interface.json").read_text("utf8"))
     entry, = [t["entry"] for t in ui["task"] if t["name"] == "每日车辆战利品"]
     rounds = args.rounds if args.mode == "race" else 0
-    if "战利品模式" in ui["option"]:
-        if rounds not in (0,1,3,5,10,20,50,100):
-            raise ValueError("Unsupported finite diagnostic race count")
-        params = {"rounds": rounds}
-    else:
-        params, = [case["pipeline_override"][entry]["custom_action_param"]
-                   for case in ui["option"]["战利品局数"]["cases"]
-                   if case["pipeline_override"][entry]["custom_action_param"]["rounds"] == rounds]
-    track_override = ui["option"]["战利品赛道"]["pipeline_override"]
-    if entry in track_override:
-        raise RuntimeError("Track override would overwrite race count")
-    track_override["每日车辆战利品_赛道"]["attach"]["track"] = args.track or "自动识别"
+    override = package_override(ui, entry, rounds, args.track)
     client = AgentClient.create_tcp()
     with (log/"packaged-agent.log").open("ab") as output:
         process = subprocess.Popen([str(root/binary), client.identifier], cwd=root,
@@ -47,7 +59,7 @@ def package_task(root, args, log, task, resource, device):
         try:
             if not (client.bind(resource) and client.register_sink(resource,device,task) and client.connect()):
                 raise RuntimeError("agent connection failed")
-            job = task.post_task(entry,{entry:{"custom_action_param":params}, **track_override})
+            job = task.post_task(entry, override)
             deadline = time.monotonic()+90+rounds*300
             while not job.done:
                 if (log/"STOP").exists() or time.monotonic()>deadline or process.poll() is not None:
@@ -74,6 +86,8 @@ def main():
     parser.add_argument("--mode", choices=["inspect", "find", "preview", "race"], default="inspect")
     parser.add_argument("--rounds", type=int, default=1, choices=range(1, 101))
     parser.add_argument("--track")
+    parser.add_argument("--auto-navigate", action="store_true",
+                        help="Use the player workflow to return to daily events before selecting loot")
     parser.add_argument("--esc-stop",action="store_true",help="Stop this foreground source run on Esc (Windows)")
     parser.add_argument("--cars", nargs="+", choices=["ds","ktm","zl1","leaf"])
     parser.add_argument("--package", type=Path)

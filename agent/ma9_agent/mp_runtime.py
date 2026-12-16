@@ -624,6 +624,10 @@ def run_mp_repeatable_loop(
         return frame
 
     io = dict(capture_fn=checked_capture, ocr_fn=checked_ocr, sleep=sleep)
+    controls = None
+    if allow_start_race and auto_enable_td and race_runner_fn is None:
+        from .drive_recovery import DriveSession
+        controls = DriveSession(context, root, display.event, checked_capture, checked_ocr, sleep, check)
 
     def persist(label, func, *args):
         try:
@@ -672,6 +676,9 @@ def run_mp_repeatable_loop(
                     break
         coins = coin_values[-1] if coin_values[-1] == coin_values[-2] else None
         stats.observe_currencies(coins=coins, readings=samples, stage=stage)
+        if controls and controls.returning is not None and stage in ("intro", "detail"):
+            controls.returned(stats.balance_snapshots[-1]["blue_tokens"], coins)
+            event("drive_settings_returned", stage=stage)
         nonlocal huawei_balance
         if stage == "intro" and huawei_balance is not None:
             if stats.balance_snapshots[-1]["blue_tokens"] != huawei_balance:
@@ -1567,6 +1574,12 @@ def run_mp_repeatable_loop(
     def play():
         nonlocal errors, pending_rejection, training_tape
         probe.reset()
+        if controls:
+            prior = stats.balance_snapshots[-1] if stats.balance_snapshots else {}
+            if controls.review(stats.blue_tokens_latest, prior.get("coins")):
+                car_strategy.pop("_position_hint", None)
+                row["review_touch_controls"] = controls.returning[1]
+                event("drive_settings_verified", changed=controls.returning[1])
         if not series:
             issue = prepare()
             check()
@@ -1715,12 +1728,14 @@ def run_mp_repeatable_loop(
                 training_tape = TrainingTape(doc, wait_for_icons=wait_for_icons,
                                              enable_aerial_guard=enable_aerial_guard,
                                              smart_drive_fallback=smart_drive_fallback)
+            drive_io = (controls.watch(match_capture, training_tape, row.setdefault("drive_check", {}))
+                        if controls else {"capture_fn": match_capture})
             summary = run_td_strategy_race(
                 context, doc, hud_reader=reader, wait_for_icons=wait_for_icons,
                 training_tape=training_tape,
                 enable_aerial_guard=enable_aerial_guard, smart_drive_fallback=smart_drive_fallback,
                 max_duration_s=max_race_duration_s, start_timeout_s=75.0, on_enter=entered_race,
-                capture_fn=match_capture,
+                **drive_io,
                 verify_settlement=True, on_hud_gap=lambda frame: interrupt_screen(frame, "race"),
             )
         marks["exit"] = time.monotonic()
@@ -1939,7 +1954,7 @@ def run_mp_repeatable_loop(
             except _MPBlocked as exc:
                 status = exc.args[0]
             except GuardHalt as exc:
-                if not series:
+                if not series and not controls:
                     raise
                 row["event_guard"] = exc.reason
                 status = exc.reason
@@ -2040,6 +2055,15 @@ def run_mp_repeatable_loop(
         account()
         if row["status"] == "completed" and not checkpoint("settled"):
             status = "progress_write_failed"
+        if (controls and status == "completed" and row["settled"] and row["returned"]
+                and row["result_confirmed"] and not row.get("purchase_guard")):
+            try:
+                controls.settled((row.get("recognized_track") or {}).get("canonical_key"))
+                if controls.io.drive_blocked:
+                    event("drive_controls_blocked", reason=controls.io.drive_blocked)
+            except (GuardHalt, OSError) as exc:
+                row["event_guard"] = str(exc)
+                status = "操控复核记录未能保存，请检查游戏操作设置"
         if training_tape is not None:
             # Never add local training contents to v2 telemetry or the live stats.
             row["local_training"] = persist(

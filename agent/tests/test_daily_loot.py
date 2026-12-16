@@ -14,6 +14,23 @@ from ma9_agent.daily_loot import Loot
 
 
 class DailyLootTests(unittest.TestCase):
+    def test_package_diagnostic_keeps_round_limit_and_track_restrictions(self):
+        from tools.run_daily_loot import package_override
+        entry = "每日车辆战利品_入口"
+        ui = {"option": {"战利品模式": {}}}
+        for count in (0, 1, 5):
+            self.assertEqual(package_override(ui, entry, count, None),
+                             {entry: {"custom_action_param": {"rounds": count}}})
+        with self.assertRaisesRegex(ValueError, "无法指定赛道"):
+            package_override(ui, entry, 1, "东方巴黎")
+        with self.assertRaises(ValueError):
+            package_override(ui, entry, -1, None)
+        node = "每日车辆战利品_赛道"
+        legacy = {node: {"attach": {"track": "自动识别"}}}
+        ui["option"]["战利品赛道"] = {"pipeline_override": legacy}
+        self.assertEqual(package_override(ui, entry, 5, "东方巴黎")[node]["attach"]["track"], "东方巴黎")
+        self.assertEqual(legacy[node]["attach"]["track"], "自动识别")
+
     def setUp(self):
         self.s = Loot(None, ROOT, ROOT)
         self.s.rows=[]
@@ -45,6 +62,8 @@ class DailyLootTests(unittest.TestCase):
         self.assertFalse(self.s.hub())
         self.paste("hub_zero",230,177)
         self.assertTrue(self.s.hub())
+        self.s.text = "每日车辆战利品俱乐部奖励多余的卡牌将被兑换为红币"
+        self.assertFalse(self.s.hub())
         self.s.text = "D级杯俱乐部奖励"
         self.assertFalse(self.s.hub())
         self.s.text = "每日车辆战利品俱乐部奖励"
@@ -67,6 +86,82 @@ class DailyLootTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "unsafe settlement"):
             self.s.settle((100, 200))
         self.s.tap.assert_not_called()
+
+    def test_gallery_purchase_and_unverified_guide_do_not_receive_input(self):
+        e = self.s
+        e.match = Mock(return_value=None)
+        e.rows = [dict(text="购买", confidence=.99, box=[555,320,64,30])]
+        for heading in ("每日车辆战利品活动规则", "精选奖励"):
+            e.text = heading + "购买"
+            with self.assertRaisesRegex(RuntimeError, "检测到购买"):
+                e.navigate()
+        e.text = "精选奖励可领取"
+        e.rows = [dict(text="可领取", confidence=.99, box=[595,400,95,30])]
+        with self.assertRaisesRegex(RuntimeError, "领取引导不明确"):
+            e.navigate()
+        e.tap.assert_not_called()
+
+    def test_inspect_never_navigates_with_source_auto_flag(self):
+        from ma9_agent.daily_loot import run
+        with patch("ma9_agent.daily_loot.Loot", return_value=self.s), \
+                patch("ma9_agent.navigation.recover_navigation") as navigate:
+            self.assertTrue(run(None, ROOT, ROOT, SimpleNamespace(mode="inspect", auto_navigate=True)))
+        navigate.assert_not_called()
+        self.s.tap.assert_not_called()
+        self.s.save.assert_called_once()
+
+    def trade_card(self, *, final=True):
+        scene = self.s
+        scene.frame.fill(0)
+        self.paste("prize", 525, 14)
+        def row(text, x, y, score=.97):
+            return dict(text=text, box=[x-26,y-12,52,24], confidence=score)
+        scene.rows = [row("恭喜!",630,48), row("你获得了这些奖励",640,92),
+                      row("特殊卡牌",257,187), row("图纸",339,245), row("x2",329,269),
+                      row("交易价格：",253,536), row("£20",256,558,.76)]
+        scene.frame[553:568,235:250] = (83,0,255)
+        scene.frame[555:558,238:248] = 0
+        scene.frame[558:566,242:244] = 0
+        if final:
+            scene.rows.append(row("继续",1154,658))
+            self.paste("prize_next",1062,619)
+        else:
+            scene.rows.append(row("点击任意位置跳过",640,665))
+        scene.text = "".join(r["text"] for r in scene.rows)
+        return scene
+
+    def test_verified_trade_art_waits_for_two_final_frames(self):
+        scene = self.trade_card(final=False)
+        self.assertIsNone(scene.trade_prize()[1])
+        scene.read.side_effect = lambda *a: self.trade_card()
+        self.assertTrue(scene.review_trade_prize())
+        self.assertEqual(scene.read.call_count, 2)
+        scene.tap.assert_not_called()
+        scene.read.side_effect = lambda *a: self.trade_card(final=False)
+        with self.assertRaises(RuntimeError):
+            scene.review_trade_prize()
+        scene.tap.assert_not_called()
+
+    def test_trade_art_never_clears_a_real_price_or_dialog(self):
+        for extra in ("£20", "¥5", "购买", "支付", "花费", "重新连接", "补票", "确认", "继续", "售价"):
+            scene = self.trade_card()
+            scene.rows.append(dict(text=extra, box=[1010,455,50,28], confidence=.4))
+            scene.text += extra
+            self.assertIsNone(scene.trade_prize(), extra)
+        for change in ("no_art", "strong_price", "displaced", "extra_button", "no_blueprint"):
+            scene = self.trade_card()
+            if change == "no_art":
+                scene.frame[550:570,230:255] = 0
+            elif change == "strong_price":
+                scene.rows[6]["confidence"] = .99
+            elif change == "displaced":
+                scene.rows[6]["box"][0] += 9
+            elif change == "extra_button":
+                scene.frame[590:650,500:680] = (0,255,210)
+            else:
+                scene.rows.pop(3)
+            self.assertIsNone(scene.trade_prize(), change)
+        scene.tap.assert_not_called()
 
     def test_ad_no_click_until_decline(self):
         self.s.text="比赛结果你的用时时间"
@@ -180,6 +275,25 @@ class DailyLootTests(unittest.TestCase):
             self.assertEqual(meta["track"]["method"],"manual")
             self.assertEqual(meta["result"]["race_time"],"00:24.316")
             self.assertEqual(meta["settings"]["coins_earned"],4200 if after else None)
+
+    def test_tape_records_bytes_loaded_before_the_race(self):
+        from hashlib import sha256
+        from ma9_agent.training_tape import TrainingTape
+        s = self.s
+        s.prepare_tracks()
+        expected = sha256(s.track_file.read_bytes()).hexdigest()
+        strategy = s.catalogue.get("大桥海湾", "喧闹铁路", allowed_statuses=None, allow_leaf_fallback=False)
+        s.summary = dict(status="finished_race", race_started=True, stop_reason="screen:result")
+        s.car_detail, s.fuel_detail = dict(vehicle_title="sample", rating=2100), dict(fuel_cur=4, fuel_max=5)
+        s.race_time = "00:28.001"
+        s.tape = TrainingTape(strategy, keep_images=False)
+        s.tape.rows = [{}]
+        s.tape.save = Mock(return_value="training_tapes/batches-v3/sample.zip")
+        s.track_file = Mock()
+        s.track_file.read_bytes.return_value = b"updated after loading"
+        s.store_tape(1, strategy, (100, 10000), (100, 14000), s.start)
+        s.track_file.read_bytes.assert_not_called()
+        self.assertEqual(s.tape.settings["strategy_file_sha256"], expected)
 
     def test_rail_isolation(self):
         from ma9_agent.daily_loot import rail_left31
