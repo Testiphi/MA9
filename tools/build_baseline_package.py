@@ -1435,7 +1435,7 @@ def write_coverage_manifest(out: Path, version="v0.1.0-baseline") -> None:
     compiled: dict[str, str] = {}
     driver = hashlib.sha256()
     for name in ("race_controller", "td_race_adapter", "mp_control", "td_hud_reader",
-                 "training_hud", "training_tape"):
+                 "training_hud", "training_tape", "td_route_retry"):
         driver.update((ROOT / "agent/ma9_agent" / (name + ".py")).read_bytes())
     for path in sorted((ROOT / "agent/ma9_agent").glob("*.py")):
         digest = sha(path)
@@ -1831,6 +1831,8 @@ def main(argv=None) -> int:
         "ma9_agent.td_hud_reader",
         "--hidden-import",
         "ma9_agent.td_race_adapter",
+        "--hidden-import",
+        "ma9_agent.td_route_retry",
         "--hidden-import",
         "ma9_agent.currency_guard",
         "--hidden-import",
