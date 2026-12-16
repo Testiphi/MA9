@@ -16,10 +16,50 @@ def stage(name, **facts):
         state.update(stage=name, **facts)
 
 
+def _stop_advice(reason):
+    # Both manual and scheduled runs retain the raw code, sometimes after a status prefix.
+    for codes, hint in (
+        (("补满结果与预期不符", "满票提示和扣款", "扣款待核对", "待核对补票", "票券提示与账本"),
+         "请核对活动票和两种余额，保留 config/daily-event-tickets。若仍在满票提示页，可重试原赛事核账，勿重复补票。"),
+        (("蓝币补满选项", "活动票报价", "活动票补充入口", "补票前赛事"),
+         "请核对活动票数、补票倒计时和左侧所有票券的蓝币报价。等待自然回票后可关闭补票继续。"),
+        (("指定车胜场", "蓝币任务轮换", "蓝币实际到账", "赛后票数异常", "赛后余额下降"),
+         "请打开同一赛事的单人奖励，核对指定车型、胜场、剩余活动票和余额，确认到账后再跑。"),
+        (("旧排名奖励", "旧奖励", "已领取的旧排名"),
+         "请核对旧排名页的名次、奖品和实际到账。若已领取，请先确认余额，不要重复点击领取。"),
+        (("完整英文车名", "指定的寻车车型", "没有找到可进入的寻车赛事"),
+         "检查本期寻车活动是否已轮换。指定车型请填写含品牌的完整英文车名，或切回自动识别当期车型后预演。"),
+        (("检测到CNY", "车辆列表的 CNY", "保留 CNY"),
+         "请查看选车页边缘的车型和费用提示。若只有新春版车名，可把车卡滑到画面中央后重新预演。请勿确认任何付款。"),
+        (("本局已结算，暂停下一局",),
+         "请核对活动是否轮换和单人奖励进度。已结算的胜场无需重跑，重新执行会再次读取实际赛道。"),
+        (("开赛票价或余额未确认", "赛事、奖励、进度", "领取引导", "单场票价", "获胜条件或车型",
+          "胜场未确认", "蓝币图标或完成标记", "蓝币数量未确认", "没有读到指定车蓝币任务",
+          "确认活动标题、单人奖励", "活动、票数、余额或进度", "未进入可识别的车辆详情", "车名或性能分未确认"),
+         "请核对当期赛事、单人奖励与剩余票数。先用预演确认车名、油量和智能操作，再选实战。"),
+        (("已暂停续赛和用票", "操控复核", "复核操作页面", "drive_settings_", "drive_resume_"),
+         "检查手柄和游戏设置中的触摸屏智能操作。擂台请保留单场结算或原阵容，核对本轮进度后重试原任务，勿点完成或重开。"),
+        (("coin_pending_review", "coin_receipt_", "daily_ticket_pending_review", "daily_receipt_",
+          "daily_ticket_receipt_", "ticket_debit_", "ticket_blue_debit_", "challenge_debit_",
+          "blue_tokens_decreased", "small_refresh_price"),
+         "可能已扣款或扣票。请核对余额、票数和本地回执，保留账本，核实前不要再次刷新、购票或挑战。"),
+        (("daily_price_unverified", "daily_ticket_quote_", "ticket_currency_or_button_"),
+         "购票价格或币种未核实。请核对剩余次数、蓝币报价和点券按钮，勿直接确认。"),
+        (("attack_lineup:edge_changed",),
+         "选车列表滑动后，边缘车辆与上一页不一致。请核对车库和已选车辆，先确认当前对决是否已经扣票。"),
+        (("opponent_profile_unverified", "opponent_inspection_not_opened"),
+         "未能确认对手资料。请检查资料页是否完整显示五辆车的性能分和等级。"),
+        (("race_button_unverified", "early_finish_label_unverified", "series_return_timeout"),
+         "请检查对决结算、提前结束提示和奖励页，核对手套及剩余票数后再继续。"),
+    ):
+        if any(code in reason for code in codes):
+            return hint
+    return "请先核对当前页面、余额和上一局结算。确认没有待处理交易后回主页重试。"
+
+
 def failure(context, root, state, reason):
     from .mp_runtime import _emit_mp_gui_log
-    state.update(reason=str(reason)[:300], can_continue=False,
-                 advice="请先核对当前页面、余额和上一局结算。确认没有待处理交易后回主页重试。")
+    state.update(reason=str(reason)[:300], can_continue=False, advice=_stop_advice(str(reason)))
     try:
         atomic_json(root / "debug/player-stop.json", state)
     except OSError:

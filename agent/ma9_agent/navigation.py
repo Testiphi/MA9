@@ -55,7 +55,7 @@ def _menu_hint(frame, words, home):
     elif "练习" in title or "你的最佳用时" in merged(words):
         page = "练习选图页"
     else:
-        page = next((t for t in ("每日车辆战利品","每日赛事","车库","擂台","对决","车辆详情")
+        page = next((t for t in ("每日车辆战利品","每日赛事","车库","擂台","对决","车辆详情","车辆选择","挑战日志")
                      if t in title), "未知页面")
     controls = [label for label, found in (
         ("左上返回", _back_arrow(frame)), ("右上主页", _home_icon(frame, home)),
@@ -121,6 +121,19 @@ def route(frame, words, goal, home, *, waking=False):
     if popup and popup.reason in (DAILY_AD_CHECK, PASS_UNLOCK_CHECK):
         return "dismiss", popup.kind
     if goal == "gauntlet":
+        from .gauntlet_controls import winning_dialog
+        if winning_dialog(words):
+            # The daily loop verifies the previous series and both time columns.
+            return "ready", "winning_finish_dialog"
+        if (not popup and _back_arrow(frame)
+                and any(t == "车辆选择" for t, _, _ in words_in(words, (40, 60, 235, 105), .93))
+                and any(re.fullmatch(r"为.{3,28}赛道选择车辆", t)
+                        for t, _, _ in words_in(words, (40, 100, 600, 140), .90))
+                and any(t == "自动选择" for t, _, _ in words_in(words, (913, 630, 1180, 710), .93))):
+            reject_risk(Sample(frame, words, None, None))
+            if re.search("确认|确定|是否|取消|放弃|CONFIRM|CANCEL", merged(words)):
+                raise Halt("擂台选车页存在未确认的提示")
+            return "back_duel_selection", (38, 30)
         from .gauntlet_daily_fsm import observe_gauntlet_screen, GauntletScreenState
         page = observe_gauntlet_screen(words, frame=frame)
         if page.screen not in (GauntletScreenState.UNKNOWN, GauntletScreenState.POPUP_INTERRUPT):
@@ -237,12 +250,29 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
     repeated_ad = 0
     price_rechecks = 0
     reported_clues = set()
+    cup_home = None
     notice_started = None
     labels = dict(back="返回上一级", home="返回游戏首页", tab="进入多人游戏", garage_tab="进入车库",
                   standings="继续上一局结算", rewards="继续比赛奖励", skip_ad="跳过广告", showcase="继续免费奖励页")
 
-    labels.update(solo_result="继续单人结算", solo_decline="跳过广告", solo_reward="继续单人奖励",
+    labels.update(cup_home="已核对杯赛单人奖励，返回游戏首页",
+                  solo_result="继续单人结算", solo_decline="跳过广告", solo_reward="继续单人奖励",
                   solo_prize="继续免费奖励页")
+
+    def hold_for_price(key):
+        nonlocal previous, ready_since, price_rechecks
+        if key not in ("recheck_price", "recheck_star", "recheck_wallet"):
+            return False
+        previous = ready_since = None
+        price_rechecks += 1
+        step.update(page_risk="unverified_spend", retry=price_rechecks)
+        if key not in reported_clues:
+            reported_clues.add(key)
+            clue = {"recheck_star":"车辆星级处疑似货币符号","recheck_wallet":"顶部余额图标疑似货币符号"}.get(key,"疑似价格提示")
+            _emit_mp_gui_log(context, f"{prefix} · {hint} · {clue}，暂停点击并重新识别")
+        if price_rechecks > 6:
+            raise Halt("popup:unverified_price_persisted")
+        return True
 
     def check():
         guard.check()
@@ -253,7 +283,7 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
             raise Halt("导航超时")
 
     def inspect(frame, *, first=False):
-        nonlocal hint
+        nonlocal hint, cup_home
         words = ocr(context, frame, (0, 0, 1280, 720))
         check()
         hint = _menu_hint(frame, words, home)
@@ -266,6 +296,21 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
             from .startup import check_risk
             check_risk(frame, words)
         result = join.solo_receipt(frame, words, sent) if join else None
+        # A completed cup can be followed by the zero-ticket task. Never
+        # strip reward captions in generic navigation or for any other tap.
+        if (not result and (not join or not join.pending) and goal in ("main", "daily")
+                and "级杯" in merged(words) and "蓝币" in merged(words) and _home_icon(frame, home)):
+            from .daily_events import cup_home_evidence
+            proof = cup_home_evidence(root, frame, words)
+            if proof:
+                hub, checked = proof
+                if cup_home and cup_home != hub:
+                    raise Halt("杯赛返回前胜场、票数或余额发生变化")
+                if route(frame, checked, goal, home, waking=bool(join)) == ("home", (1250, 30)):
+                    cup_home = hub
+                    step["screen"] = f"{hub.title} 级杯 · 已核实三栏单人奖励"
+                    return "cup_home", (1250, 30)
+        cup_home = None
         result = result or route(frame, words, goal, home, waking=bool(join and not join.pending)) or ("unknown", None)
         if join and join.pending and result[0] not in (
                 "standings", "rewards", "skip_ad", "solo_result", "animation", "unknown", "recheck_price"):
@@ -309,16 +354,7 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
                 continue
             if interrupted and not ads:
                 raise Halt("hms_overlay_not_reconfirmed")
-            if key in ("recheck_price", "recheck_star", "recheck_wallet"):
-                previous = None
-                price_rechecks += 1
-                step.update(page_risk="unverified_spend", retry=price_rechecks)
-                if key not in reported_clues:
-                    reported_clues.add(key)
-                    clue = {"recheck_star":"车辆星级处疑似货币符号","recheck_wallet":"顶部余额图标疑似货币符号"}.get(key,"疑似价格提示")
-                    _emit_mp_gui_log(context, f"{prefix} · {hint} · {clue}，暂停点击并重新识别")
-                if price_rechecks > 6:
-                    raise Halt("popup:unverified_price_persisted")
+            if hold_for_price(key):
                 continue
             if key == "bottom_notice":
                 previous = None
@@ -356,7 +392,12 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
                     if active.get("status") != "inspected" or active.get("foreground") != "华为":
                         raise Halt("华为端未确认游戏前台")
                     fresh = guard.capture("huawei_main_verify")
-                    if inspect(fresh) != ("ready", target):
+                    step.update(verify_stage="before_handoff", initial_screen=hint)
+                    verified = inspect(fresh)
+                    step["verify_page"] = verified[0]
+                    if hold_for_price(verified[0]):
+                        continue
+                    if verified != ("ready", target):
                         previous = ready_since = None
                         continue
                     trace["huawei_main_confirmed"] = True
@@ -398,7 +439,11 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
                 previous = key, target, frame
                 continue
             fresh = guard.capture("navigation_verify")
+            step.update(verify_stage="before_input", initial_screen=hint)
             verified = inspect(fresh)
+            step["verify_page"] = verified[0]
+            if hold_for_price(verified[0]):
+                continue
             if (menu and key == "back_menu" and verified[0] == "home" and _back_arrow(fresh)
                     and ("home", str(page_id)) in sent):
                 verified = key, target

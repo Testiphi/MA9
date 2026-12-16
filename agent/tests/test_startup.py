@@ -42,6 +42,28 @@ class StartupTests(TestCase):
         self.assertEqual(self.ctrl.actions,[("click",1250,30)])
         self.assertIn("练习选图页（左上返回、右上主页、右下继续）",self.gui.call_args.args[1])
 
+    def test_cup_home_only_after_three_stable_reward_and_balance_checks(self):
+        from test_daily_events import cup, paste, row
+        from ma9_agent.navigation import route, navigation_template
+        f, w = cup()
+        f[:60] = self.menu()[0][:60]
+        paste(f, "tickets", 1076, 90)
+        paste(f, "cost_one", 230, 176)
+        w += [row("单人奖励", 805, 200), row("3/10", 1160, 104), row("比赛", 1095, 659)]
+        with self.assertRaises(Halt):
+            route(f, w, "daily", navigation_template(ui.ROOT))
+        with patch("ma9_agent.daily_events.read_balances", return_value=(500, 600)) as wallet:
+            for extra in ("充值", "确认", "蓝币", "6元", "是否"):
+                self.assertFalse(self.navigate_menus([(f, w+[row(extra, 436, 394)])]))
+                self.assertFalse(self.ctrl.actions)
+            wallet.side_effect = [(500, 600), (500, 600), (450, 600)]
+            self.assertFalse(self.navigate_menus([(f,w)]))
+            self.assertFalse(self.ctrl.actions)
+            wallet.side_effect = None
+            self.assertTrue(self.navigate_menus([(f,w), ui.hub()]), self.trace)
+            self.assertEqual(self.trace["steps"][1]["action"], "cup_home")
+            self.assertEqual(self.ctrl.actions, [("click",1250,30)])
+
     def test_unknown_log_is_bounded_and_redacted(self):
         from itertools import count
         self.assertFalse(self.navigate_menus([(ui.blank(),[ui.word("PrivateNick",200,100)])],
@@ -71,6 +93,28 @@ class StartupTests(TestCase):
         self.assertIn("重新识别 6 次",self.trace["message"])
         self.assertIn("车辆星级",self.gui.call_args_list[0].args[1])
         self.assertFalse(self.ctrl.actions)
+
+    def test_duel_garage_recovers_to_lineup_before_home(self):
+        from ma9_agent.navigation import route, navigation_template
+        frame, _ = self.menu()
+        words = [ui.word("车辆选择",108,87), ui.word("为雄鹰之城“前往码头”赛道选择车辆",212,114),
+                 ui.word("自动选择",1048,671)]
+        home = navigation_template(ui.ROOT)
+        self.assertEqual(route(frame,words,"gauntlet",home), ("back_duel_selection",(38,30)))
+        self.assertNotEqual(route(frame,words[:2],"gauntlet",home)[0],"back_duel_selection")
+        with self.assertRaises(Halt):
+            route(frame,words+[ui.word("是否放弃挑战",512,353)],"gauntlet",home)
+
+    def test_price_only_on_final_check_blocks_input_and_counts_retries(self):
+        home = ("home", (1250, 30))
+        with patch("ma9_agent.navigation.route", side_effect=[home, home, ("recheck_price", None)] * 7):
+            self.assertFalse(self.navigate_menus([self.menu()]))
+        self.assertFalse(self.ctrl.actions)
+        self.assertEqual(self.trace["reason"], "popup:unverified_price_persisted")
+        checks = [s for s in self.trace["steps"] if "verify_stage" in s]
+        self.assertEqual([s["retry"] for s in checks], list(range(1, 8)))
+        self.assertTrue(all(s["verify_page"] == "recheck_price" and
+                            s["page_risk"] == "unverified_spend" for s in checks))
 
     def test_back_through_distinct_menus(self):
         pages=[self.menu(10,False),self.menu(100,False),self.menu(160),ui.hub()]

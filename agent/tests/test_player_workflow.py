@@ -211,6 +211,17 @@ class ScheduledArenaTests(unittest.TestCase):
         self.assertEqual(state["reason"], "未决")
         self.assertIn("交易", state["advice"])
 
+    def test_arena_stop_report_retains_code_and_next_check(self):
+        for code, hint in (("coin_pending_review","不要再次刷新"),("daily_ticket_receipt_unverified","账本"),
+                           ("daily_price_unverified","点券"),("attack_lineup:edge_changed","边缘车辆"),
+                           ("opponent_profile_unverified","性能分"),("series_return_timeout","手套")):
+            reason = "擂台停止 stop_safety_blocked " + code
+            failure(self.ctx,self.root,dict(task="持续运行",stage="擂台日常"),reason)
+            state = json.loads((self.root / "debug/player-stop.json").read_bytes())
+            self.assertEqual(state["reason"],reason)
+            self.assertIn(hint,state["advice"])
+            self.assertFalse(state["can_continue"])
+
     def test_preflight_rejects_black_frame_and_bad_list(self):
         from ma9_agent.player_workflow import preflight
         controller = self.ctx.tasker.controller = Mock()
