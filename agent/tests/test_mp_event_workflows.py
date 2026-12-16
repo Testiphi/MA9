@@ -142,22 +142,26 @@ class WorkflowTests(IsolatedMPTest):
 
     def test_player_tabs_and_layout(self):
         labels = [preset["label"] for preset in self.ui["preset"]]
-        self.assertEqual(labels, ["一键持续运行", "自定义", "车库扫描"])
-        self.assertEqual([t["label"] for t in self.ui["task"] if t["default_check"]], ["开始唤醒", "多人右", "多人中", "多人上", "车辆战利品"])
+        self.assertEqual(labels, ["一键持续运行", "自定义", "车库扫描", "N74称霸"])
+        self.assertEqual([t["label"] for t in self.ui["task"] if t["default_check"]],
+                         ["开始唤醒", "多人右", "多人中", "多人上", "杯赛蓝币", "车辆战利品"])
         self.assertNotIn("刷满之后", self.ui["option"])
         self.assertNotIn("多人运行时_赛道横幅识别", {t["entry"] for t in self.ui["task"]})
         duel = next(t for t in self.ui["task"] if t["entry"] == "对决_日常入口")
-        self.assertEqual(duel["option"],["擂台运行","提交资格赛","定时下防","下防小时","下防分钟","金币换对手","本轮购票","顶号处理"])
+        self.assertEqual(duel["option"],["擂台运行","提交资格赛","定时下防","下防小时","下防分钟","金币换对手","本轮购票","顶号处理","通用补划"])
         self.assertEqual(self.ui["option"]["金币换对手"]["default_case"], "关闭")
         self.assertTrue(all(len(t["label"]) <= 5 for t in self.ui["task"]))
         for preset in self.ui["preset"]:
             if preset["label"] == "一键持续运行":
-                self.assertEqual(len(preset["task"]), 5)
+                labels = {t["name"]: t["label"] for t in self.ui["task"]}
+                self.assertEqual([(labels[t["name"]], t["enabled"]) for t in preset["task"]],
+                                 [("开始唤醒", True), ("多人右", True), ("多人中", True), ("多人上", True),
+                                  ("杯赛蓝币", True), ("寻车赛事", False), ("车辆战利品", True)])
             elif preset["label"] == "自定义":
                 labels = {t["name"]: t["label"] for t in self.ui["task"]}
                 self.assertEqual([(labels[t["name"]], t["enabled"]) for t in preset["task"]],
                                  [("开始唤醒", True), ("多人右", True), ("多人中", True), ("多人上", True),
-                                  ("擂台", False), ("车辆战利品", True)])
+                                  ("擂台", False), ("杯赛蓝币", False), ("寻车赛事", False), ("车辆战利品", True)])
                 self.assertEqual(preset["task"][1]["option"]["周末自动跳过"], "Yes")
             else:
                 self.assertEqual(len(preset["task"]), 1)

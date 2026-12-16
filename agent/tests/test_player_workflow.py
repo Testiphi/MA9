@@ -48,13 +48,134 @@ class ScheduledArenaTests(unittest.TestCase):
         self.assertNotIn("持续运行入口", [t["entry"] for t in self.ui["task"]])
         self.assertEqual(self.nodes["多人_全部刷满入口"]["custom_action_param"]["mode"], "all_milestones")
         continuous, custom = self.ui["preset"][:2]
-        arena = next(t["name"] for t in self.ui["task"] if t["label"] == "擂台")
-        self.assertEqual(continuous["task"], [t for t in custom["task"] if t["name"] != arena])
+        optional = {t["name"] for t in self.ui["task"] if t["label"] in ("擂台", "杯赛蓝币", "寻车赛事")}
+        self.assertEqual(len(optional), 3)
+        self.assertEqual([t for t in continuous["task"] if t["name"] not in optional],
+                         [t for t in custom["task"] if t["name"] not in optional])
+        self.assertFalse(any(t["enabled"] for t in custom["task"] if t["name"] in optional))
         for profile in self.ui["preset"]:
             for t in profile["task"]:
                 self.assertIn(t["name"], [task["name"] for task in self.ui["task"]])
                 for key, choice in t.get("option", {}).items():
                     self.assertIn(choice, [c["name"] for c in self.ui["option"][key]["cases"]])
+
+    def test_route_retry_is_on_and_independent_on_each_scripted_race_task(self):
+        from ma9_agent.td_route_retry import CONFIG_NODE, route_retry_enabled
+
+        option = self.ui["option"]["通用补划"]
+        self.assertEqual((option["type"], option["default_case"]), ("switch", "Yes"))
+        self.assertEqual([case["name"] for case in option["cases"]], ["Yes", "No"])
+        self.assertTrue(route_retry_enabled(self.ctx))
+        self.assertIs(self.nodes[CONFIG_NODE]["attach"]["enable_route_retry"], True)
+        for case in option["cases"]:
+            enabled = case["name"] == "Yes"
+            override = case["pipeline_override"]
+            self.assertEqual(override, {CONFIG_NODE: {"attach": {"enable_route_retry": enabled}}})
+            self.assertIs(route_retry_enabled(SimpleNamespace(get_node_data=override.get)), enabled)
+
+        scripted = {task["name"] for task in self.ui["task"]
+                    if task["entry"] not in ("国服_开始唤醒", "用户车库_自动扫描识别并导出")}
+        self.assertEqual(len(scripted), 9)
+        for task in self.ui["task"]:
+            self.assertEqual(task.get("option", []).count("通用补划"), int(task["name"] in scripted))
+        for preset in self.ui["preset"]:
+            for task in preset["task"]:
+                expected = "Yes" if task["name"] in scripted else None
+                self.assertEqual(task.get("option", {}).get("通用补划"), expected)
+
+    def test_route_retry_matches_developer_interface(self):
+        import re
+
+        source = (builder.ROOT / "assets/interface.json").read_text(encoding="utf-8-sig")
+        clean = re.sub(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*[\s\S]*?\*/',
+                       lambda match: match[0] if match[0].startswith('"') else "", source)
+        dev = json.loads(clean)
+        self.assertEqual(dev["option"]["通用补划"], self.ui["option"]["通用补划"])
+        self.assertEqual({t["entry"] for t in dev["task"] if "通用补划" in t.get("option", [])},
+                         {"多人循环3局_入口", "多人循环20局_入口", "多人_全部刷满入口", "赛季_N74入口"})
+
+    def test_one_click_ticket_modes_do_not_inherit_custom_options(self):
+        from ma9_agent.daily_event_options import daily_event_options
+        continuous, custom = self.ui["preset"][:2]
+        for title, event, cap in (("杯赛", "cups", 25), ("寻车", "hunt", 10)):
+            key = title + "模式"
+            item = next(t for t in continuous["task"] if key in t.get("option", {}))
+            self.assertEqual(item["enabled"], title == "杯赛")
+            self.assertEqual(item["option"], {key: builder.AVAILABLE_TICKETS_MODE, "通用补划": "Yes"})
+            defaults = next(t for t in custom["task"] if t["name"] == item["name"])
+            self.assertFalse(defaults["enabled"])
+            self.assertEqual(defaults["option"][key], "预演（不发车）")
+            cases = self.ui["option"][key]["cases"]
+            self.assertEqual([c["name"] for c in cases[:-1]], ["预演（不发车）", "实战"]
+                             + (["只领已结束的每日排名奖励"] if title == "杯赛" else []))
+            case = cases[-1]
+            self.assertEqual(case["name"], item["option"][key])
+            self.assertNotIn("option", case)
+            raw = case["pipeline_override"]["每日"+title+"_入口"]["custom_action_param"]
+            ctx = SimpleNamespace(get_node_data=Mock(side_effect=AssertionError("hidden child read")))
+            args = daily_event_options(ctx, json.dumps(raw))
+            self.assertEqual((args.mode, args.rounds, args.event, args.retry_close),
+                             ("race", cap, event, event == "cups"))
+            self.assertTrue(args.available_only)
+            self.assertFalse(args.refill or args.claim_old or args.hunt_car)
+            with self.assertRaises(ValueError):
+                daily_event_options(ctx, json.dumps(dict(raw, refill=True)))
+
+    def test_daily_menu_shows_cost_controls_only_during_racing(self):
+        from ma9_agent.daily_event_options import daily_event_options
+        options = self.ui["option"]
+        daily = [t for t in self.ui["task"] if t["group"] == ["每日赛事"]]
+        self.assertEqual([t["label"] for t in daily], ["杯赛蓝币", "寻车赛事", "车辆战利品"])
+        for title, goal in (("杯赛", "杯赛级别"), ("寻车", "寻车目标")):
+            mode = options[title+"模式"]
+            self.assertEqual(mode["default_case"], "预演（不发车）")
+            preview, live = mode["cases"][:2]
+            self.assertEqual(preview["option"], [goal])
+            self.assertEqual(live["option"][:2], [goal, title+"场数"])
+            self.assertEqual(live["option"][-1], title+"补票")
+            self.assertEqual(options[title+"补票"]["default_case"], "不足即停")
+            self.assertEqual(options[title+"场数"]["default_case"], "1 场")
+            for key in live["option"]:
+                obj = options[key]
+                self.assertEqual(obj["cases"][0]["name"], obj["default_case"])
+                self.nodes.update(obj["cases"][0]["pipeline_override"])
+            def decode(case):
+                raw = case["pipeline_override"]["每日"+title+"_入口"]["custom_action_param"]
+                return daily_event_options(self.ctx, json.dumps(raw))
+            first = decode(live)
+            self.assertEqual((first.mode, first.rounds, first.refill, first.claim_old),
+                             ("race", 1, False, False))
+            self.assertEqual(first.event, "cups" if title == "杯赛" else "hunt")
+            self.assertEqual(first.retry_close, title == "杯赛")
+            self.assertIsNone(first.hunt_car)
+            self.nodes.update(options[title+"补票"]["cases"][1]["pipeline_override"])
+            self.assertTrue(decode(live).refill)
+            self.assertFalse(decode(preview).refill)
+            if title == "杯赛":
+                only = mode["cases"][2]
+                self.assertNotIn("option", only)
+                claims = decode(only)
+                self.assertEqual((claims.mode, claims.rounds, claims.refill), ("claim", 0, False))
+
+    def test_hunt_wait_is_explicit_and_disjoint_from_cost_authorization(self):
+        from ma9_agent.daily_event_options import daily_event_options
+        options = self.ui["option"]
+        def decode(index):
+            entry = options["寻车模式"]["cases"][index]["pipeline_override"]["每日寻车_入口"]
+            return daily_event_options(self.ctx, json.dumps(entry["custom_action_param"]))
+        self.assertEqual(len(options["杯赛补票"]["cases"]), 2)
+        supply = options["寻车补票"]
+        self.assertEqual(supply["default_case"], "不足即停")
+        self.assertEqual([c["name"] for c in supply["cases"]],
+                         ["不足即停", "缺票时补满一次（最多 50 蓝币）", "等自然恢复再查（最多 60 分钟）"])
+        for index in (0, 1, 2, 0):
+            self.nodes.update(supply["cases"][index]["pipeline_override"])
+            self.assertEqual((decode(1).refill, decode(1).wait_recovery), (index == 1, index == 2))
+            for mode in (0, 2):
+                self.assertFalse(decode(mode).refill or decode(mode).wait_recovery)
+        self.nodes["每日寻车_补票"] = {"attach": {"refill": True, "wait_recovery": True}}
+        with self.assertRaisesRegex(ValueError, "授权"):
+            decode(1)
 
     def test_paid_refresh_option_reaches_live_policy(self):
         from runtime_action import GauntletDailyRunAction

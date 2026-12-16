@@ -14,6 +14,7 @@ from maa.context import Context
 from maa.custom_action import CustomAction
 
 from ma9_agent.runtime_config import RuntimeConfig
+from ma9_agent.daily_event_options import daily_event_options
 from ma9_agent.garage_profile import load_profile, owned_vehicle_ids
 from ma9_agent.vehicle_recognizer import available_candidates, recognize_visible
 from ma9_agent.selection_runtime import frame_of, ocr_roi, select_recommended
@@ -811,7 +812,8 @@ def player_action(name):
     def decorate(run):
         @wraps(run)
         def checked(self, context, argv):
-            task = {"持续运行入口": "持续运行", "多人_试驾挑战入口": "多人中",
+            task = {"每日寻车_入口": "寻车赛事", "每日杯赛_入口": "杯赛蓝币",
+                    "持续运行入口": "持续运行", "多人_试驾挑战入口": "多人中",
                     "多人_周末对决入口": "多人右"}.get(getattr(argv, "node_name", ""), name)
             state = dict(task=task, stage="启动检查", recovery=[], evidence="debug/ma9-events.log")
             token = current.set(state)
@@ -1330,6 +1332,52 @@ def resolve_mp_loop_params(
         elif repeat and merged.get("allow_start_race") is True and not merged.get("resume_daily"):
             merged["repeat_batches"] = True
     return merged
+
+
+@AgentServer.custom_action("ma9_season_n74")
+class N74SeasonAction(CustomAction):
+    @player_action("N74称霸")
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        import time
+        from ma9_agent.n74 import run
+        from ma9_agent.n74_options import player_options
+        from ma9_agent.mp_continuation import exclusive
+        from ma9_agent.player_workflow import stage
+        root = find_project_root()
+        log = root / "debug" / "n74" / str(time.time_ns())
+        log.mkdir(parents=True)
+        try:
+            options = player_options(argv.custom_action_param)
+            stage("核对 N VISION 74", evidence=str(log.relative_to(root)))
+            with exclusive(root/"debug"):
+                return run(context, root, log, options)
+        except Exception as exc:
+            stage("特赛核验", reason=str(exc), evidence=str(log.relative_to(root)))
+            (log/"stop.txt").write_text(str(exc), encoding="utf8")
+            return False
+
+
+@AgentServer.custom_action("ma9_daily_events")
+class TicketEventAction(CustomAction):
+    @player_action("每日赛事")
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        import time
+        from ma9_agent.daily_events import run
+        from ma9_agent.mp_continuation import exclusive
+        from ma9_agent.player_workflow import stage
+        root = find_project_root()
+        log = root/"debug"/"daily_events"/str(time.time_ns())
+        log.mkdir(parents=True)
+        try:
+            options = daily_event_options(context, argv.custom_action_param)
+            stage("领取已结束排名奖励" if options.mode == "claim" else
+                  "定位寻车赛事" if options.event == "hunt" else "定位杯赛", evidence=str(log.relative_to(root)))
+            with exclusive(root/"debug"):
+                return run(context, root, log, options)
+        except Exception as exc:
+            stage("每日赛事核验", reason=str(exc), evidence=str(log.relative_to(root)))
+            (log/"stop.txt").write_text(str(exc), encoding="utf8")
+            return False
 
 
 @AgentServer.custom_action("ma9_daily_loot")

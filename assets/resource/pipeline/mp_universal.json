@@ -1,4 +1,58 @@
 {
+    "赛季_N74入口": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "ma9_season_n74",
+        "custom_action_param": {"plan":"preview"}
+    },
+    "通用_配置_路线补划": {
+        "recognition": "DirectHit", "action": "DoNothing", "attach": {"enable_route_retry": true}
+    },
+    "每日寻车_入口": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "ma9_daily_events",
+        "custom_action_param": {"kind": "hunt", "rounds": 0}
+    },
+    "每日杯赛_入口": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "ma9_daily_events",
+        "custom_action_param": {"kind": "cup", "rounds": 0}
+    },
+    "每日杯赛_范围": {
+        "recognition": "DirectHit", "action": "DoNothing", "attach": {"grade": "cups"}
+    },
+    "每日杯赛_补试": {
+        "recognition": "DirectHit", "action": "DoNothing", "attach": {"retry_close": false}
+    },
+    "每日杯赛_局数": {
+        "recognition": "DirectHit", "action": "DoNothing", "attach": {"rounds": 1}
+    },
+    "每日杯赛_自定义局数": {
+        "recognition": "DirectHit", "action": "DoNothing", "attach": {"rounds": 0}
+    },
+    "每日寻车_局数": {
+        "recognition": "DirectHit", "action": "DoNothing", "attach": {"rounds": 1}
+    },
+    "每日寻车_自定义局数": {
+        "recognition": "DirectHit", "action": "DoNothing", "attach": {"rounds": 0}
+    },
+    "每日寻车_目标": {
+        "recognition": "DirectHit", "action": "DoNothing", "attach": {"pin": false}
+    },
+    "每日寻车_指定车型": {
+        "recognition": "DirectHit", "action": "DoNothing", "attach": {"model": ""}
+    },
+    "每日寻车_补票": {
+        "recognition": "DirectHit", "action": "DoNothing", "attach": {"refill": false, "wait_recovery": false}
+    },
+    "每日杯赛_补票": {
+        "recognition": "DirectHit", "action": "DoNothing", "attach": {"refill": false}
+    },
+    "每日杯赛_旧奖励": {
+        "recognition": "DirectHit", "action": "DoNothing", "attach": {"claim_old": false}
+    },
     "每日车辆战利品_入口": {
         "recognition": "DirectHit",
         "action": "Custom",

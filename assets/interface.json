@@ -81,11 +81,13 @@
         },
         {
             "name": "多人循环试跑（白金/黄金/白银自动识别，连续3局，自动开赛）",
-            "entry": "多人循环3局_入口"
+            "entry": "多人循环3局_入口",
+            "option": ["通用补划"]
         },
         {
             "name": "多人循环试跑（白金/黄金/白银自动识别，连续20局，自动开赛）",
-            "entry": "多人循环20局_入口"
+            "entry": "多人循环20局_入口",
+            "option": ["通用补划"]
         },
         {
             "name": "对决（擂台）入口（资格赛或防守）",
@@ -319,11 +321,44 @@
         {
             "name": "多人里程碑全部刷满",
             "entry": "多人_全部刷满入口",
+            "option": ["通用补划"],
             "default_check": false,
             "description": "从多人主页开始实机比赛。依次刷开放的周末、试驾、经典，使用已有燃油并影响评级。"
+        },
+        {
+            "name": "N74称霸",
+            "entry": "赛季_N74入口",
+            "option": ["特赛模式","通用补划"],
+            "default_check": false,
+            "description": "从游戏主页、N VISION 74 章节列表或条件页启动。自动回补、跳过排名赛和缺油车辆，不买油。"
         }
     ],
     "option": {
+        "特赛模式": {
+            "type": "select", "label": "特赛 · 票券预算", "default_case": "预演（不发车）",
+            "cases": [
+                {"name":"预演（不发车）","pipeline_override":{"赛季_N74入口":{"custom_action_param":{"plan":"preview"}}}},
+                {"name":"自动推进 · 现有票","pipeline_override":{"赛季_N74入口":{"custom_action_param":{"plan":"available"}}}},
+                {"name":"自动推进 · 最多补满1次（≤50蓝币）","pipeline_override":{"赛季_N74入口":{"custom_action_param":{"plan":"once"}}}},
+                {"name":"自动推进 · 最多补满5次（≤250蓝币）","pipeline_override":{"赛季_N74入口":{"custom_action_param":{"plan":"five"}}}}
+            ]
+        },
+        "通用补划": {
+            "type": "switch",
+            "label": "通用补划",
+            "default_case": "Yes",
+            "description": "保留原首划。仅当二选一路口连续显示仍选中另一侧且操作空闲时，同向补划一次。专用选路、等待图标和手动回放除外。默认开启，可单独关闭。",
+            "cases": [
+                {
+                    "name": "Yes", "label": "开启",
+                    "pipeline_override": {"通用_配置_路线补划": {"attach": {"enable_route_retry": true}}}
+                },
+                {
+                    "name": "No", "label": "关闭",
+                    "pipeline_override": {"通用_配置_路线补划": {"attach": {"enable_route_retry": false}}}
+                }
+            ]
+        },
         "对决防守车辆等级": {
             "type": "select",
             "cases": [

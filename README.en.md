@@ -13,6 +13,8 @@ MA9 automates Classic Multiplayer in the Chinese edition of Asphalt 9 on Windows
 
 **Live races consume fuel and can change your rating.** The three tabs in v1.0.0-beta.4 are 一键持续运行 (one-click continuous run), 自定义 (custom) and 车库扫描 (garage scan). Continuous runs wake-up, Weekend, Trial, Classic and Daily Car Loot in order. Custom adds an unchecked Gauntlet task before loot. To run one event, uncheck the others. Loot loops until stopped or a safety check fails. Use the add-task button to run 里程碑刷满 separately for fuel rotation across multiplayer events.
 
+The local r2 test build adds Class Cups before Daily Car Loot in the one-click queue. Car Hunt is optional and uses the tickets left after the cups. Both use existing tickets and fuel by default. In Custom, both start unchecked in preview mode. See the [daily event guide in Chinese](docs/ma9-daily-events-20261215.md) for ticket and reward checks.
+
 ## Cars and fuel
 
 Classic Multiplayer prefers a live rating strictly above 90% of the fully upgraded CN rating. If no qualifying car is available, automatic selection can revisit a lower-rated car after verifying its identity and rating. The current star tier's rating cap is not the benchmark. There is no separate star requirement in this mode.

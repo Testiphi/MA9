@@ -1450,16 +1450,23 @@ class Reliability(IsolatedMPTest):
         work = self.outputs["stats_path"].parent
         builder.write_interface(work, builder.build_options())
         interface = json.loads((work / "interface.json").read_bytes())
-        self.assertEqual(len(interface["task"]), 8)
+        self.assertEqual(len(interface["task"]), 11)
+        season = next(t for t in interface["task"] if t["entry"] == "赛季_N74入口")
+        self.assertFalse(season["default_check"])
+        self.assertEqual(season["option"], ["特赛模式","通用补划"])
+        mode = interface["option"]["特赛模式"]
+        self.assertEqual(mode["default_case"], mode["cases"][0]["name"])
+        self.assertEqual([case["pipeline_override"][season["entry"]]["custom_action_param"]
+                          for case in mode["cases"]], [{"plan": p} for p in ("preview","available","once","five")])
         groups = {group["name"] for group in interface["group"]}
         self.assertTrue(all(task["group"][0] in groups for task in interface["task"]))
         options = interface["option"]
         common = interface["preset"][0]["task"]
-        self.assertEqual(len(common), 5)
+        self.assertEqual(len(common), 7)
         self.assertEqual(options["战利品模式"]["default_case"], "持续运行")
         loot = next(t for t in interface["task"] if t["entry"] == "每日车辆战利品_入口")
         self.assertTrue(loot["default_check"])
-        self.assertEqual(loot["option"], ["战利品模式"])
+        self.assertEqual(loot["option"], ["战利品模式", "通用补划"])
         self.assertNotIn("战利品赛道", options)
         self.assertNotIn("局内启动", options)
         for case in options["战利品模式"]["cases"]:
