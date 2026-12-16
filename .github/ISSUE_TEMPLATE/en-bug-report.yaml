@@ -41,69 +41,48 @@ body:
   - type: textarea
     id: version
     attributes:
-      label: Version
+      label: Version and task
       description: >-
-        Please provide the MXX version.
+        Please provide the MA9 release version (e.g. `v1.0.0-beta.4`), the task name, and where it stopped.
       placeholder: |
-        MXX Version:
+        MA9 Version:
+        Task & mode:
+        Stop screen / stage:
     validations:
       required: true
   - type: textarea
     id: logs
     attributes:
-      label: Log and config files
-      description: >-
-        **After closing MXX, upload the following 3 files:**
-          1. The `maa.log` and `maa.bak.log` log file in the `debug` folder, and indicate the approximate point in time when the problem occurred.
-          2. The `maa_pi_config.json`(MaaPiCli) config file in the `config` folder
+      label: Redacted stop summary / log excerpt
+      description: |
+        > **Privacy notice**: **Do NOT upload raw logs, full `config/` files, personal garage files, race tapes, or unredacted screenshots publicly.**
 
-        If you are using MacBook, please click the "File" option in the top-left corner of the screen, then click "Open Log Folder".
-        **Please drag and drop the full file in, not your own cuttings or copies;**
-        **compress it before uploading if too large.**
+        Check local `debug/player-stop.json` or `debug/sessions/<session-id>/summary.json`, and paste only the necessary excerpt after redacting nicknames, accounts, UIDs, local file paths, and URLs.
       placeholder: |
-        Please confirm that MXX is not running before uploading files.
+        Paste a redacted stop reason or short log excerpt (no account info, UID, or local paths)
     validations:
       required: true
   - type: textarea
     id: configuration
     attributes:
-      label: Configuration information
+      label: Environment
       description: |
-        Please specify the operating system and version, emulator brand, emulator resolution, DPI, and frame rate;
-        If you are using MuMu 12 or LDPlayer 9, please specify whether Screenshot Enhancement is enabled;
-        Finally, please specify whether GPU accelerated inference is enabled, and if so, provide the GPU model.
+        Please specify your Windows version, MuMu Player version, emulator resolution (16:9 landscape), in-game language (Simplified Chinese), and game channel.
     validations:
       required: true
   - type: textarea
     id: screenshots
     attributes:
-      label: Screenshots or recordings
-      description: >-
-        In the `debug` directory, within the functionally categorized folders, 
-        there are some error images captured automatically.
-        If related to this issue, please upload them together.
-
-        If available, upload screenshots and recordings to help explain your problem,
-        including but not limited to screenshots of MXX software,
-        screenshots of game screens, MXX debug screenshots (`debug/vision` path pictures,
-        after modifying `save_draw` in `config/maa_option.json` to `true`, run MXX again to obtain)
-
-        If the problem is **recognition related**, please help by providing
-        the **original image** taken by the emulator's own screenshot tool
-        (or via adb).
-
-        Screenshots taken with other tools may contain the frames of the window/emulator
-        and their aspect ratio and resolution are inconsistent,
-        which makes it harder for us to debug.
-
-        If the file siz is too large, you may compress it before uploading.
-
+      label: Redacted screenshots (optional)
+      description: |
+        If helpful, attach screenshots **after masking nicknames, UIDs, account details, and local paths**.
+        For recognition issues, prefer clean 16:9 captures from the emulator with personal information redacted.
     validations:
       required: false
   - type: textarea
     id: others
     attributes:
-      label: Anthing else?
+      label: Anything else?
       description: |
         Anything that will give us more insight into the problem you are having.
     validations:

@@ -1,57 +1,60 @@
-# MA9 · Asphalt 9 China
+<div align="center">
 
-[简体中文](README.md) · [Published builds](https://github.com/Testiphi/MA9/releases)
+# MA9
 
-MA9 automates Classic Multiplayer in the Chinese edition of Asphalt 9 on Windows with MuMu Player. It also includes a garage scanner, a car priority editor and tools for setting up a five-car Gauntlet defense. This guide describes the current source tree. Check the release notes for the build you downloaded.
+**Open-source Automation Assistant for Asphalt 9 (China Edition)**
 
-## First run
+Built with image recognition and [MaaFramework](https://github.com/MaaXYZ/MaaFramework) for Windows x64 and MuMu Player.<br>
+Automates Multiplayer milestones, Daily Car Loot, Garage export, and Gauntlet routines — **zero-spend guards by default, race-free preview mode, and local-only data.**
 
-1. Extract the complete Windows x64 distribution to a new folder. The portable build includes its runtime. Source archives and standalone `.ma9p` files cannot launch the app.
-2. Enable ADB debugging in MuMu, sign in to the game and select Simplified Chinese. Use a landscape 16:9 display. Start on the home screen or the Classic Series introduction.
-3. Run `MFAAvalonia.exe`. Select **官服** for resources and **安卓端** for the controller, then connect to your emulator.
-4. Open **自定义** and leave only **多人上** checked. Click its gear, choose **仅选车预演** and start the task. The preview stops at car details so you can check the model, rating, fuel and TouchDrive.
+[简体中文](README.md) · [Detailed Guide (ZH)](README.zh-CN.md) · [Releases](https://github.com/Testiphi/MA9/releases)
 
-**Live races consume fuel and can change your rating.** The three tabs in v1.0.0-beta.4 are 一键持续运行 (one-click continuous run), 自定义 (custom) and 车库扫描 (garage scan). Continuous runs wake-up, Weekend, Trial, Classic and Daily Car Loot in order. Custom adds an unchecked Gauntlet task before loot. To run one event, uncheck the others. Loot loops until stopped or a safety check fails. Use the add-task button to run 里程碑刷满 separately for fuel rotation across multiplayer events.
+</div>
 
-The local r2 test build adds Class Cups before Daily Car Loot in the one-click queue. Car Hunt is optional and uses the tickets left after the cups. Both use existing tickets and fuel by default. In Custom, both start unchecked in preview mode. See the [daily event guide in Chinese](docs/ma9-daily-events-20261215.md) for ticket and reward checks.
+## Features
 
-## Cars and fuel
+- **One-click continuous run & custom queue**: Wakes the game, handles Huawei launch ads, takes over in-progress races, and runs Weekend, Trial, Classic Multiplayer, and zero-ticket Daily Car Loot in order. Use **自定义 (Custom)** to run individual events or include Gauntlet.
+- **Multiplayer automation**: Supports Classic Series (34,000), Trial Challenge (6,000), and Weekend Duel (3,000) with 261 built-in track strategies and general smart driving fallback, league stop targets, dynamic rewards (picking unowned blueprints first from the left to avoid red coins), and cross-event fuel rotation (`里程碑刷满`).
+- **Smart car selection & offline car planner**: Classic Multiplayer prefers cars strictly above 90% of the CN max rank without extra star limits, and can fall back to lower-rated cars after re-verifying details. Includes `MA9-我的车单.html` to filter, drag-reorder, and directly read/write priorities.
+- **Daily Car Loot**: Verifies zero ticket cost before starting, detects tracks on the loading screen, and switches cars by remaining fuel. A fully starred KTM X-BOW GTX automatically uses dedicated routes on 喧闹铁路 and 信仰之跃.
+- **Garage scan & Gauntlet**: Scans owned cars for local export; supports scheduled Gauntlet defense, qualification, and continuous attacks toward 22 daily gloves. Scheduling, qualification submission, coin refreshes, and ticket purchases are all off by default.
+- **Zero-spend & safety guards**: Never refills fuel, buys tickets, or spends coins to refresh opponents by default. Stops and preserves local logs on ambiguous payments, account conflicts, or unconfirmed results.
 
-Classic Multiplayer prefers a live rating strictly above 90% of the fully upgraded CN rating. If no qualifying car is available, automatic selection can revisit a lower-rated car after verifying its identity and rating. The current star tier's rating cap is not the benchmark. There is no separate star requirement in this mode.
+## Quick Start
 
-The built-in strategy works without a garage scan. To customize it, open `MA9-我的车单.html` in a browser, select a league, click cars in order and drag to reorder. Export the JSON, back up the existing file and save your list as `config/mp_car_selection_strategy.json`. Preview the result before racing.
+> **Requirements**: Windows x64, MuMu Player with local ADB debugging enabled, game set to **Simplified Chinese** in **16:9 landscape**.
 
-## Daily Car Loot
+1. Download the Windows x64 portable release from [Releases](https://github.com/Testiphi/MA9/releases) and extract it to a **new folder** (source archives and standalone `.ma9p` files cannot launch the app).
+2. Sign in to the game in MuMu, finish updates, and leave the game on the Home screen or Classic Series intro.
+3. Launch `MFAAvalonia.exe`, choose **官服** for resources and **安卓端** for the controller, then connect to your emulator.
+4. For your first check, open **自定义 (Custom)**, leave only **多人上 (Classic)** checked, click its gear icon, switch to **仅选车预演 (Preview only)**, and start. MA9 stops on the car details screen so you can verify the model, rating, fuel, and TouchDrive without racing.
 
-In 自定义, select 车辆战利品 and leave it last in the queue. MA9 checks that entry costs zero tickets, reads the track on the loading screen and switches cars as fuel runs out. On 信仰之跃 (Leap of Faith), a fully starred KTM X-BOW GTX rated 1738 automatically uses a dedicated route. Other ratings and cars keep their usual routes.
+> **Note**: **一键持续运行** and **自定义** run live races by default, which consume fuel and affect rating. Enabling **擂台 (Gauntlet)** runs live by default and challenging an opponent may consume tickets. Check the release notes for your specific build.
 
-## Interruptions
+## Custom Car Lists & Privacy
 
-- MA9 can close a recognized refill dialog after verifying its X. Before a race, it may recheck the league and token balance and try another car once. Ambiguous payments, account conflicts and unconfirmed results stop the run.
-- After an unexpected exit, confirm the original game account and return to the Classic Series introduction. Resolve any pending race before restarting. Completed milestones are skipped.
-- Keep `debug/sessions/` locally. Redact personal information before sharing log excerpts. Race recordings stay local by default.
-
-G56 [completed ten consecutive Diamond races](docs/ma9-mp-g54-live.md) without manual input, including automatic switches after fuel ran out. Live refill dialogs and other leagues still need separate verification.
-
-After G56, the source added [Trial Challenge and Weekend Duel](docs/ma9-mp-rotating-series.md). Each has completed a live single-race run. Series score targets are 34,000 for Classic, 6,000 for Trial and 3,000 for Weekend. Continuous play can ignore the score target. Only Classic offers a stop at Legend. Trial completed three consecutive races with a fuel-driven car change. Weekend stopped during matchmaking in its three-race test. Full milestone runs and consecutive Weekend races still need live verification.
-
-## Gauntlet
-
-In 自定义, enabling 擂台 selects live defense and attack by default. Choose 下防（进组即停） for defense only. Qualification submission and ticket purchases are separate opt-ins. A challenge can consume a ticket before the first race. Confirm the game state before restarting after any interruption.
-
-Scheduled defense, coin refreshes and ticket purchases are off by default. To schedule a run, choose 按时执行 and start the queue. MA9 waits until earlier tasks finish and uses the computer's local time. Stopping the queue cancels the wait. The task does not restart itself. The local r2 test build also offers 到点只打明确下防（保票）. It reserves tickets when no eligible opponent has at least three Class C or D cars in a verified lineup of five. It disables refreshes and ticket purchases. The CN Gauntlet day resets at 08:00 Beijing time.
+- **Car priority editor**: Open `MA9-我的车单.html` in desktop Edge or Chrome, click **读取 MA9** to select your distribution folder, reorder cars, then click **写入 MA9** (automatically backs up the old config in `config/`). If folder write is unavailable, click **导出车单 ↓** and save the JSON as `config/mp_car_selection_strategy.json`.
+- **Diagnostics & privacy**: Local stop summaries and logs live under `debug/player-stop.json` and `debug/sessions/`. Race tapes stay local by default. **Do not publicly upload raw logs, full `config/` files, personal garage files, race tapes, or unredacted screenshots.**
 
 ## Development
 
-Use [setup_dev.ps1](tools/setup_dev.ps1) to prepare the Windows environment. Packaging also requires the matching native runtime, including the untracked `deps/runtime-bundle/native-cohort/host_witness_1600.dll`. Choose fresh output directories.
+Use [tools/setup_dev.ps1](tools/setup_dev.ps1) to set up Windows development dependencies. Full packaging and native runtime requirements are documented in [docs/ma9-packaging.md](docs/ma9-packaging.md).
+
+<details>
+<summary>Common test & packaging commands (Windows)</summary>
 
 ```powershell
-.\.venv\Scripts\python.exe -X utf8 -m unittest discover -s agent/tests
+$env:PYTHONPATH='agent;.;agent/tests;tools'
+.\.venv\Scripts\python.exe -X utf8 -B -m unittest discover -s agent/tests
 $env:NODE_OPTIONS='--max-old-space-size=16384'
 pnpm check
-.\.venv\Scripts\python.exe -X utf8 -B tools/build_baseline_package.py --pack --output dist/MA9-local --work build/MA9-local
+.\.venv\Scripts\python.exe -X utf8 -B tools/build_baseline_package.py --pack --output dist/MA9-local --work build/MA9-local-work
 ```
 
-Built on [MaaPracticeBoilerplate](https://github.com/MaaXYZ/MaaPracticeBoilerplate), powered by [MaaFramework](https://github.com/MaaXYZ/MaaFramework) and [MFAAvalonia](https://github.com/SweetSmellFox/MFAAvalonia), with workflow inspiration from [MaaAssistantArknights](https://github.com/MaaAssistantArknights/MaaAssistantArknights).
+</details>
 
-Licensed under [GNU AGPL-3.0-or-later](LICENSE). See [NOTICE](NOTICE) and the [original MIT license](LICENSES/MIT-MaaPracticeBoilerplate.txt).
+## Credits & License
+
+- Built on [MaaPracticeBoilerplate](https://github.com/MaaXYZ/MaaPracticeBoilerplate), powered by [MaaFramework](https://github.com/MaaXYZ/MaaFramework) and [MFAAvalonia](https://github.com/SweetSmellFox/MFAAvalonia), with workflow inspiration from [MaaAssistantArknights](https://github.com/MaaAssistantArknights/MaaAssistantArknights).
+- Licensed under [GNU AGPL-3.0-or-later](LICENSE). Boilerplate components retain their original MIT notice; see [NOTICE](NOTICE) and [MIT-MaaPracticeBoilerplate.txt](LICENSES/MIT-MaaPracticeBoilerplate.txt).
+- **Disclaimer**: Free and open source for learning and research. Live races consume fuel and affect ratings; Gauntlet challenges may consume tickets. Use at your own risk.
