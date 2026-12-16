@@ -21,6 +21,7 @@ def main():
     p.add_argument("--adb", required=True)
     p.add_argument("--address", required=True)
     p.add_argument("--event", choices=["hunt", "cups", *"DCBAS"], required=True)
+    p.add_argument("--car-slot", type=int, help="1-based fallback, column first, single target only")
     p.add_argument("--mode", choices=["inspect", "find", "preview", "race", "claim"], default="inspect")
     p.add_argument("--rounds", type=int, choices=range(1, 26))
     p.add_argument("--refill", action="store_true", help="Buy one refill only if short (maximum 50 blue tokens)")
@@ -34,6 +35,9 @@ def main():
     p.add_argument("--evidence", action="store_true", help="Keep local settlement samples")
     p.add_argument("--log-dir", type=Path, default=ROOT/"debug/daily_events")
     args = p.parse_args()
+    if args.car_slot is not None and (not 1 <= args.car_slot <= 200 or args.event == "cups"
+                                      or args.mode not in ("preview", "race")):
+        p.error("--car-slot requires 1-200, preview/race and one event")
     if (args.mode == "race") != (args.rounds is not None):
         p.error("Use --mode race with an explicit --rounds bound")
     if args.refill and not args.rounds:

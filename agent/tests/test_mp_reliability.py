@@ -1469,7 +1469,7 @@ class Reliability(IsolatedMPTest):
         self.assertEqual(options["战利品模式"]["default_case"], "持续运行")
         loot = next(t for t in interface["task"] if t["entry"] == "每日车辆战利品_入口")
         self.assertTrue(loot["default_check"])
-        self.assertEqual(loot["option"], ["战利品模式", "通用补划"])
+        self.assertEqual(loot["option"], ["战利品模式", "通用补划", "顺位兜底"])
         self.assertNotIn("战利品赛道", options)
         self.assertNotIn("局内启动", options)
         for case in options["战利品模式"]["cases"]:
@@ -1805,6 +1805,41 @@ class Reliability(IsolatedMPTest):
                     self.assertEqual(drag.call_count, 0 if hit == "current" else 3)
                     self.assertEqual(anchor.call_count, {"current":0,"offset":1,"miss":2}[hit])
                     self.assertEqual(ctrl.actions, [("click",590 if mode=="offset" else 490,250)])
+
+    def test_numeric_fallback_stays_on_list_or_verifies_exact_detail_twice(self):
+        for mode in ("match", "wrong", "weak", "out_of_list", "moved", "cover", "dry"):
+            with self.subTest(mode=mode):
+                calls = []
+                def tap(ctx,x,y):
+                    calls.append((x,y))
+                    return True
+                def ocr(_, frame, roi):
+                    if frame is not DETAIL:
+                        return []
+                    return [dict(text="BMW Z4" if mode=="wrong" else "Jaguar XJR-15", box=[170,110,150,22]),
+                            dict(text="3/5", confidence=.99, box=[520,645,68,31]),
+                            dict(text="3,229",box=[950,120,80,24]),dict(text="开始",box=[1080,640,60,30])]
+                ctx = _FakeContext(_FakeController())
+                strategy = dict(cross_page_priority=True, leagues={"青铜":["KTM" if mode=="out_of_list" else "XJR-15"]},
+                                _car_slots={"青铜":{"jaguarxjr15":1}})
+                card = mp.MPCardVisual(0, (210,195,450,227), True, "NO_OIL" if mode=="dry" else "HAS_OIL",
+                                       1100,True,False,5,5,2700 if mode=="weak" else 3229,(340,320))
+                with patch.object(car_selection, "is_modal_top_bar_dimmed", return_value=mode=="cover"), \
+                     patch.object(car_selection, "scan_mp_viewport", return_value=dict(cards=[card],dividers=[])), \
+                     patch.object(car_selection, "_same_ordered_card", return_value=mode!="moved"), \
+                     patch.object(car_selection, "anchor_league_right_end", return_value=dict(anchored=True,via_next_tab=True)), \
+                     patch.object(car_selection, "_tap", side_effect=tap):
+                    out=mp.select_mp_car_smart(ctx,League.BRONZE,selection_strategy=strategy,
+                        rank_catalog=[("JAGUAR XJR 15",3300,5)], max_pages_per_league=1,
+                        capture_fn=lambda _: DETAIL if (340,320) in calls else LIST,ocr_fn=ocr,sleep=lambda _:None)
+                self.assertFalse(out["starts_race"])
+                if mode=="match":
+                    self.assertEqual(out["status"],"selected_ready")
+                    self.assertEqual(out["car_slot"],dict(ordinal=1,model="JAGUAR XJR 15"))
+                elif mode=="wrong":
+                    self.assertEqual(out["status"],"position_detail_changed")
+                else:
+                    self.assertNotIn((340,320), calls)
 
     def test_ordered_viewport_resample_never_replays_a_click(self):
         for mode in ("stable", "different", "moving", "stop", "failed_click"):

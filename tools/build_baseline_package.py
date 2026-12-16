@@ -1465,6 +1465,27 @@ def write_interface(out: Path, options: dict, version="v0.1.0-baseline") -> None
             for value, label in (("Yes", "开启"), ("No", "关闭"))
         ],
     }
+    options["顺位兜底"] = {
+        "type": "select", "label": "选车顺位兜底", "default_case": "本机配置（默认关闭）",
+        "description": "常规选车失败后，按本机列表位置找车并核对详情。试驾和周末仅用于已允许的弱车。不会放宽油量、车型或段位限制。",
+        "cases": [
+            {"name": label, **({"option": ["指定顺位"]} if mode == "number" else {}),
+             "pipeline_override": {"通用_配置_顺位模式": {"attach": {"slot_mode": mode}}}}
+            for label, mode in (("本机配置（默认关闭）", "local"), ("指定车型和顺位", "number"), ("关闭", "off"))
+        ],
+    }
+    options["指定顺位"] = {
+        "type": "input", "label": "车型和顺位",
+        "description": "从左到右逐列计数，每列先上后下。缺车、无油也占位。多人上从当前段位仅拥有列表开头算起。",
+        "inputs": [
+            {"name": "slot_car", "label": "完整英文车名（含品牌）", "default": "", "pipeline_type": "string",
+             "verify": r"^\S.{1,118}\S$", "pattern_msg": "请填写完整车名，例如 KTM X-Bow GTX"},
+            {"name": "slot_number", "label": "第几辆（1 至 200）", "default": "1", "pipeline_type": "int",
+             "verify": r"^([1-9][0-9]?|1[0-9]{2}|200)$", "pattern_msg": "请输入 1 至 200 的整数"},
+        ],
+        "pipeline_override": {"通用_配置_指定顺位": {"attach": {
+            "slot_car": "{slot_car}", "slot_number": "{slot_number}"}}},
+    }
     tasks, presets = [], []
     def add(entry, label, description, group="推荐", preset=None):
         name, keys = entries[entry]
@@ -1489,6 +1510,9 @@ def write_interface(out: Path, options: dict, version="v0.1.0-baseline") -> None
     add("赛季_N74入口","N74称霸","从游戏主页、N VISION 74 章节列表或条件页开始。自动回补、跳过排名赛和缺油车辆。","赛季赛事")
     for task in tasks:
         task["option"] = [*task.get("option", []), "通用补划"]
+        if task["entry"] in ("每日杯赛_入口", "每日寻车_入口", "每日车辆战利品_入口",
+                              "多人_通用循环入口", "多人_试驾挑战入口", "多人_周末对决入口"):
+            task["option"].append("顺位兜底")
 
     add("用户车库_自动扫描识别并导出", "车库扫描", "扫描已拥有车辆并导出个人车库。", "工具")
     add("国服_开始唤醒", "开始唤醒", "从安卓桌面启动或保留前台游戏。处理华为广告，比赛中自动接管驾驶，确认游戏主界面后再执行下一项。", "推荐")
@@ -1517,7 +1541,8 @@ def write_interface(out: Path, options: dict, version="v0.1.0-baseline") -> None
         if label in ("杯赛蓝币", "寻车赛事"):
             key = "杯赛模式" if label == "杯赛蓝币" else "寻车模式"
             quick.update(enabled=label == "杯赛蓝币",
-                         option={key: AVAILABLE_TICKETS_MODE, "通用补划": options["通用补划"]["default_case"]})
+                         option={key: AVAILABLE_TICKETS_MODE, "通用补划": options["通用补划"]["default_case"],
+                                 "顺位兜底": options["顺位兜底"]["default_case"]})
         continuous.append(quick)
     presets = [dict(name="一键持续运行", label="一键持续运行", task=continuous,
                     description="唤醒后依次跑多人右、中、上，再用现有票刷杯赛蓝币。可勾选寻车用余票，最后持续刷车辆战利品。默认不买票、不买油。"),

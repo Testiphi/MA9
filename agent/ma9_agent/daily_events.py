@@ -862,6 +862,11 @@ class DailyEvents(Loot):
                 self.swipe((254, 311), (1001, 311), 620)
             else:
                 self.swipe((1001, 311), (254, 311), 620)
+        from .car_slots import choose_hint
+        hint = choose_hint(self.root, "hunt" if self.hunt else "cup."+self.grade, allowed,
+                           getattr(self.args, "car_slot", None), context=self.ctx)
+        if hint:
+            return self.numbered_card(*hint, self.base.balance)
         return None
 
     def observe_detail(self, car):

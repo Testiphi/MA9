@@ -103,6 +103,7 @@ class EventSession:
         self.allow_weak = allow_weak
         self.idle_recovery = False
         self.catalog = catalog_for_events(root)
+        self.slot_root, self.car_slots = root, {}
         self.number_fn = number_fn
         self.lobby = self.listing = self.car = None
         self.title = None
@@ -515,6 +516,12 @@ class EventSession:
         if not options:
             raise Halt("event_no_recommended_car" if pool else "event_no_available_car")
         best = options[0]
+        if row["weak_fallback"] and self.car_slots:
+            from .car_slots import series_fallback
+            selected = series_fallback(options, self.car_slots, row["event_pages"], self.event is Event.TRIAL)
+            if selected:
+                best, ordinal = selected
+                row["car_slot"] = dict(ordinal=ordinal, model=best.title)
         for attempt in range(len(row["event_pages"])+2):
             if any(info.get("vehicle_id") == best.vehicle_id and not best.same(card)
                    for info, card in seen):
@@ -527,6 +534,10 @@ class EventSession:
         raise Halt("event_relocation_failed")
 
     def prepare(self, context, row, stats, balance, log, *, capture_fn, ocr_fn, sleep=time.sleep):
+        from .car_slots import interface_slots, read_slots
+        self.car_slots = interface_slots(context)
+        if self.car_slots is None:
+            self.car_slots = read_slots(self.slot_root, self.event.name.lower())
         self.guard = DailyGuard(context, capture_fn, ocr_fn, sleep, None)
         self.sleep = sleep
         self.amounts = None

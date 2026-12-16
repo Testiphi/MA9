@@ -135,6 +135,10 @@ class Loot:
         return x+u+w//2,y+v+h//2
 
     def loop(self,args):
+        from .car_slots import choose_hint
+        order=list(getattr(args,"cars",None) or PRIORITY)
+        self.slot_hint = choose_hint(self.root, "loot", [TITLES[k] for k in order],
+                                     getattr(args, "car_slot", None), context=self.ctx)
         continuous = getattr(args, "rounds", None) == -1 and args.mode == "race"
         day = getattr(args, "day", date.today())
         prior = getattr(args, "coin_run", None)
@@ -146,7 +150,6 @@ class Loot:
         base=self.stable_hub_balance()
         require(base[0] == getattr(args,"expected_blue",base[0]),"切换赛事后蓝币余额不一致")
         initial=base
-        order=list(getattr(args,"cars",None) or PRIORITY)
         strategy=None
         if args.mode=="race":
             self.prepare_tracks()
@@ -201,6 +204,7 @@ class Loot:
             self.guard()
             require(self.amounts()==base,"balance drift")
             self.garage()
+            self.slot_balance = base
             car=self.choose(order)
             if continuous:
                 require(date.today() == day, "日期已切换，请核对今日赛道")
@@ -623,6 +627,83 @@ class Loot:
             self.record("garage_auto_position",preferred=order[0])
         return self.scan_cards(order, continuing)
 
+    def numbered_card(self, title, ordinal, balance, *, loot=None):
+        """After a normal search miss, use the physical slot only to open the detail."""
+        from .car_slots import daily_head, daily_card, displacement, slot_number
+
+        vehicles = screen.catalog(self.root)
+        goal = 236 + 475*((slot_number(ordinal)-1)//2)
+        self.record("car_slot_probe", ordinal=ordinal, title=title)
+
+        def check():
+            self.check()
+            if loot:
+                self.guard()
+                require(not guard_reason(self.frame, self.rows), "选车顺位复核发现风险，未操作")
+            else:
+                self.safe()
+            require(self.garage_visible() and "车辆选择" in self.text, "顺位选车时列表变化")
+            require(balance and read_balances(self.frame, self.rows) == balance,
+                    "顺位选车时余额未确认")
+
+        def swipe(start, end, *, align=False):
+            check()
+            require(touch_swipe(self.ctx, (start, 344), (end, 344), 370 if align else 470,
+                                end_hold_ms=0 if align else 340), "选车顺位翻页失败")
+            self.read(1.4 if align else .95)
+            check()
+
+        check()
+        for attempt in range(12):
+            if daily_head(self.frame):
+                self.read(.25)
+                check()
+                if daily_head(self.frame):
+                    break
+            if attempt < 11:
+                swipe(163, 1150, align=True)
+        else:
+            self.record("car_slot_skip", reason="left_edge")
+            return None
+
+        moved = 0
+        for _ in range(ordinal+1):
+            if goal-moved <= 1050:
+                break
+            old = self.frame.copy()
+            swipe(957, 482)
+            delta = displacement(old, self.frame)
+            if not delta or delta < 35:
+                self.record("car_slot_skip", reason="unconfirmed_scroll", delta=delta)
+                return None
+            moved += delta
+            self.record("car_slot_shift", delta=delta, offset=moved)
+        else:
+            return None
+
+        def locate():
+            car = daily_card(self.frame, self.rows, ordinal, moved, title, vehicles)
+            if car and loot and not self.card_ready(loot, (car.x+245, car.y-25)):
+                return None
+            return car
+
+        card = locate()
+        if not card:
+            self.record("car_slot_skip", reason="absent_unavailable_or_conflict")
+            return None
+        x, y = card.x, card.y
+        body = self.frame[y-52:y+45, x-57:x+145].copy()
+        self.read(.29)
+        check()
+        fresh = locate()
+        if (not fresh or abs(fresh.x-x) > 3 or fresh.y != y or fresh.trial != card.trial
+                or cv2.absdiff(body, self.frame[y-52:y+45, fresh.x-57:fresh.x+145]).mean() >= 7):
+            self.record("car_slot_skip", reason="changed_card")
+            return None
+        self.tap(fresh.x, fresh.y, f"按顺位 {ordinal} 查看 {title}")
+        self.read(2.15)
+        return loot or title
+
     def scan_cards(self, order, continuing):
         swipes=0
         aligned=set()
@@ -701,7 +782,15 @@ class Loot:
                     continue
             self.check()
             swipes+=1
-            require(swipes<=5,"no usable car")
+            if swipes > 5:
+                if getattr(self, "slot_hint", None):
+                    title, number = self.slot_hint
+                    car = next((k for k in order if TITLES[k] == title), None)
+                    if car and car not in seen and car not in getattr(self, "drained", ()):
+                        selected = self.numbered_card(title, number, self.slot_balance, loot=car)
+                        if selected:
+                            return selected
+                raise RuntimeError("no usable car")
             if (fallback is None and depleted_offset is not None and
                     scroll > depleted_offset and (swipes >= 3 or returning) and not reverse):
                 returning=True

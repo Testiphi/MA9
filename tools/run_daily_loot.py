@@ -90,11 +90,15 @@ def main():
                         help="Use the player workflow to return to daily events before selecting loot")
     parser.add_argument("--esc-stop",action="store_true",help="Stop this foreground source run on Esc (Windows)")
     parser.add_argument("--cars", nargs="+", choices=["ds","ktm","zl1","leaf"])
+    parser.add_argument("--car-slot", type=int, help="1-based fallback for one --cars target")
     parser.add_argument("--package", type=Path)
     parser.add_argument("--rail-left31",action="store_true")
     parser.add_argument("--manual-23028",action="store_true")
     parser.add_argument("--compare-rail",choices=["ABBA","BAAB"])
     args = parser.parse_args()
+    if args.car_slot is not None and (args.package or args.mode not in ("preview", "race")
+                                       or len(args.cars or ()) != 1 or not 1 <= args.car_slot <= 200):
+        parser.error("--car-slot requires a single source preview/race car and a number from 1 to 200")
     if args.compare_rail and (args.package or args.manual_23028 or args.cars!=["ktm"] or args.track!="喧闹铁路" or args.mode!="race" or args.rounds!=4):
         parser.error("Comparison requires four source races on KTM Railroad Bustle")
     if args.manual_23028 and (args.package or args.cars!=["ktm"] or args.mode!="race" or args.track!="喧闹铁路"):

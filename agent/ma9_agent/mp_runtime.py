@@ -545,6 +545,14 @@ def run_mp_repeatable_loop(
     garage_sightings = {}
     if not series:
         from .mp_car_selection import stock_ranks
+        from .car_slots import interface_slots, read_slots
+        slots = interface_slots(context)
+        if slots is None:
+            slots = {league.label: cfg for league in League
+                     if (cfg := read_slots(root, "classic." + league.label))}
+        elif slots:
+            slots = {"current": slots}
+        car_strategy["_car_slots"] = slots
         if allow_rank_fallback is not None:
             car_strategy["allow_rank_fallback"] = allow_rank_fallback
         car_strategy["_stock_ranks"] = stock_ranks(root)

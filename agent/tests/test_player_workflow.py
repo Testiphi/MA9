@@ -94,6 +94,20 @@ class ScheduledArenaTests(unittest.TestCase):
         self.assertEqual({t["entry"] for t in dev["task"] if "通用补划" in t.get("option", [])},
                          {"多人循环3局_入口", "多人循环20局_入口", "多人_全部刷满入口", "赛季_N74入口"})
 
+    def test_slot_selection_only_on_tasks_with_a_choice_of_cars(self):
+        from ma9_agent.car_slots import interface_slots
+        options = self.ui["option"]
+        affected = {t["label"] for t in self.ui["task"] if "顺位兜底" in t.get("option", [])}
+        self.assertEqual(affected, {"多人上","多人中","多人右","杯赛蓝币","寻车赛事","车辆战利品"})
+        opt = options["顺位兜底"]
+        self.assertEqual(opt["default_case"], opt["cases"][0]["name"])
+        self.assertEqual(opt["cases"][1]["option"], ["指定顺位"])
+        self.assertEqual(options["指定顺位"]["inputs"][1]["pipeline_type"], "int")
+        for case, expected in zip(opt["cases"], [None, {"ktmxbowgtx":6}, {}], strict=True):
+            nodes = dict(case["pipeline_override"])
+            nodes["通用_配置_指定顺位"] = {"attach":{"slot_number":6,"slot_car":"KTM X-Bow GTX"}}
+            self.assertEqual(interface_slots(SimpleNamespace(get_node_data=nodes.get)),expected)
+
     def test_one_click_ticket_modes_do_not_inherit_custom_options(self):
         from ma9_agent.daily_event_options import daily_event_options
         continuous, custom = self.ui["preset"][:2]
@@ -101,7 +115,8 @@ class ScheduledArenaTests(unittest.TestCase):
             key = title + "模式"
             item = next(t for t in continuous["task"] if key in t.get("option", {}))
             self.assertEqual(item["enabled"], title == "杯赛")
-            self.assertEqual(item["option"], {key: builder.AVAILABLE_TICKETS_MODE, "通用补划": "Yes"})
+            self.assertEqual(item["option"], {key: builder.AVAILABLE_TICKETS_MODE, "通用补划": "Yes",
+                                             "顺位兜底": "本机配置（默认关闭）"})
             defaults = next(t for t in custom["task"] if t["name"] == item["name"])
             self.assertFalse(defaults["enabled"])
             self.assertEqual(defaults["option"][key], "预演（不发车）")

@@ -388,6 +388,7 @@ def select_mp_car_smart(
         expected_sig: tuple[int, ...] | None = None,
         repeated_frame: np.ndarray | None = None,
         position_probe: bool = False,
+        slot_model: str | None = None,
     ) -> dict[str, Any] | str | None:
         nonlocal star_up_skips
         if _is_stopping(context):
@@ -398,7 +399,7 @@ def select_mp_car_smart(
             if expected_league is not None and selected_league(fresh) != expected_league:
                 return "viewport_shifted"
             if repeated_frame is not None:
-                if position_probe and not clean_list(fresh):
+                if position_probe and not clean_list(fresh, expected_league):
                     return "position_obstructed"
                 if not _same_ordered_card(repeated_frame, fresh, card):
                     return "ordered_resample"
@@ -448,6 +449,8 @@ def select_mp_car_smart(
                 break
         # The bottom crop cannot distinguish a refill dialog from an empty
         # tank. Never send Back through a dimmed dialog.
+        if slot_model and (not det.playable or not det.fuel_cur):
+            return "position_detail_changed"
         if not det.playable and is_modal_top_bar_dimmed(det_frame) and not is_blueprint_modal_open(det_frame):
             if _is_stopping(context):
                 return "stopped"
@@ -495,6 +498,20 @@ def select_mp_car_smart(
             if performance["reason"]:
                 strong = False
                 strength = dict(strength, reason=performance["reason"])
+        if slot_model:
+            # Never use a list guess or a suffix match as the detail identity.
+            if (not strong or not performance or initial_title != slot_model
+                    or performance.get("model") != slot_model or performance.get("rating") != card.rating):
+                return "position_detail_changed"
+            sleep(.24)
+            if _is_stopping(context):
+                return "stopped"
+            checked = capture_fn(context)
+            lines = ocr_fn(context, checked, (0, 0, 1280, 720))
+            names, rank = detail_identity(lines)
+            if (classify_common_popup(lines, frame=checked, allow_settlement=False)
+                    or rank != card.rating or _norm_car_key(" ".join(t for _, _, t in sorted(names))) != slot_model):
+                return "position_detail_changed"
         if det.playable and strong and auto_enable_td and det.touchdrive_on is False:
             det = ensure_touchdrive_on_detail(
                 context,
@@ -614,8 +631,8 @@ def select_mp_car_smart(
 
     search_log = []
 
-    def clean_list(image):
-        return (not _is_stopping(context) and selected_league(image) == player_league
+    def clean_list(image, expected=None):
+        return (not _is_stopping(context) and selected_league(image) == (player_league if expected is None else expected)
                 and is_owned_filter_enabled_visual(image) and not is_modal_top_bar_dimmed(image)
                 and not is_blueprint_modal_open(image, bgr=True))
 
@@ -717,6 +734,68 @@ def select_mp_car_smart(
                 or is_modal_top_bar_dimmed(probe)
                 or is_blueprint_modal_open(probe, bgr=True)):
             return dict(status="position_obstructed", starts_race=False, attempts=attempts, **position)
+
+    def numbered_search(target, priorities):
+        from .car_slots import classic_card, classic_target, displacement
+        hints = strat.get("_car_slots") or {}
+        mapping = hints.get(target.label) or (hints.get("current") if target == player_league else None)
+        hint = classic_target(mapping, rank_catalog, priorities, name_aliases, ordered)
+        if not hint or not ensure_owned_filter:
+            return None
+        model, number = hint
+        if any(a.get("initial_detail_title") == model for a in attempts):
+            return None
+        before = capture_fn(context)
+        if (selected_league(before) is None or not clean_list(before, selected_league(before))
+                or classify_common_popup(ocr_fn(context, before, (0, 0, 1280, 720)),
+                                         frame=before, allow_settlement=False)):
+            return "position_obstructed"
+        if not _tap(context, LEAGUE_CENTERS[int(target)], 106):
+            return "stopped" if _is_stopping(context) else "card_click_failed"
+        sleep(1.15)
+        offset = 0
+        goal = 210 + 463*((number-1)//2)
+        prior = None
+        for page in range(max_pages_per_league*2):
+            current = capture_fn(context)
+            if not clean_list(current, target):
+                return "position_obstructed"
+            words = ocr_fn(context, current, (0, 0, 1280, 720))
+            if classify_common_popup(words, frame=current, allow_settlement=False):
+                return "position_obstructed"
+            view = scan_mp_viewport(current, ocr_words=words, league_priorities=priorities,
+                                    name_aliases=name_aliases, bgr=True)
+            if prior is None:
+                # Only an aligned leading divider is a valid origin. A
+                # missing column or a late league switch cannot shift the index.
+                if (not any(c.fully_visible and abs(c.box[0]-210) <= 7 for c in view["cards"])
+                        or any((current[y:b, 97:181].max(axis=2) < 130).mean() < .94
+                               for y, b in ((231, 359), (470, 645)))):
+                    return None
+            else:
+                delta = displacement(prior, current)
+                if not delta or delta < 35:
+                    return None
+                offset += delta
+            if any(330 <= d <= goal-offset+450 for d in view["dividers"]):
+                return None
+            if goal-offset <= 819:
+                card = classic_card(view, number, offset)
+                if not card or not eligible_card(card, target.label, -1):
+                    return None
+                known = performance_gate(rank_catalog, card.vehicle_title, card.rating).get("model")
+                if (known and known != model) or performance_gate(rank_catalog, model, card.rating)["reason"]:
+                    return None
+                result = _try_card(card, target.label, page, expected_league=target, repeated_frame=current,
+                                   position_probe=True, slot_model=model)
+                if isinstance(result, dict):
+                    result["car_slot"] = dict(ordinal=number, model=model)
+                return "ordered_viewport_changed" if result == "ordered_resample" else result
+            prior = current.copy()
+            if not no_inertia_swipe(context, 944, MP_SAFE_SWIPE_Y_720P, 481, MP_SAFE_SWIPE_Y_720P,
+                                    end_hold_ms=240, sleep=sleep):
+                return "stopped" if _is_stopping(context) else "ordered_swipe_failed"
+        return None
 
     def ordered_search(target, priorities):
         # Track priority indices, never coordinates. A new pass anchors and
@@ -855,6 +934,8 @@ def select_mp_car_smart(
             if not prio_list:
                 continue
             chosen = ordered_search(target_league, prio_list)
+            if chosen is None and strat.get("_car_slots"):
+                chosen = numbered_search(target_league, prio_list)
             if isinstance(chosen, dict):
                 return {**chosen, "ordered_search": search_log, **position}
             if chosen is not None:
@@ -927,6 +1008,14 @@ def select_mp_car_smart(
                 break
             # Swipe finger left-to-right along safe gap to scan lower-rating cars toward the left
             no_inertia_swipe(context, 240, MP_SAFE_SWIPE_Y_720P, 1020, MP_SAFE_SWIPE_Y_720P, sleep=sleep)
+
+        if fallback_target is None and strat.get("_car_slots"):
+            chosen = numbered_search(target_league, prio_list)
+            if isinstance(chosen, dict):
+                return {**chosen, **position}
+            if chosen is not None:
+                return dict(status=chosen, starts_race=False, league=target_league.label,
+                            star_up_skips=star_up_skips, attempts=attempts)
 
     return {
         "status": "no_playable_car_found",

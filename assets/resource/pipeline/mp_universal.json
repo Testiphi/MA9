@@ -8,6 +8,12 @@
     "通用_配置_路线补划": {
         "recognition": "DirectHit", "action": "DoNothing", "attach": {"enable_route_retry": true}
     },
+    "通用_配置_顺位模式": {
+        "recognition": "DirectHit", "action": "DoNothing", "attach": {"slot_mode": "local"}
+    },
+    "通用_配置_指定顺位": {
+        "recognition": "DirectHit", "action": "DoNothing", "attach": {"slot_car": "", "slot_number": 0}
+    },
     "每日寻车_入口": {
         "recognition": "DirectHit",
         "action": "Custom",
