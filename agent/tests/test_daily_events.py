@@ -697,6 +697,35 @@ class TestAvailableTickets(unittest.TestCase):
         self.enterContext(patch.object(s, "gallery_cards", return_value=[]))
         self.enterContext(patch("ma9_agent.drive_recovery.DriveSession")).return_value.review.return_value = False
 
+    def test_gallery_art_before_slots_and_skip_previously_seen_art(self):
+        e = self.session
+        seen = []
+        e.frame[542:616, 305:419] = 119
+        e.frame[542:616, 765:879] = 230
+        with patch.object(s, "gallery_cards", return_value=[(362, 575)]), \
+                patch.object(s, "timed_centers", return_value=[76, 362, 822, 1194]):
+            self.assertTrue(e.preview_gallery_card(seen, allow_slots=True))
+            self.assertEqual(e.tap.call_args.args[:2], (362, 575))
+            self.assertFalse(e.preview_gallery_card(seen, allow_slots=False))
+            self.assertTrue(e.preview_gallery_card(seen, allow_slots=True))
+            self.assertEqual(e.tap.call_args.args[:2], (822, 575))
+            self.assertFalse(e.preview_gallery_card(seen, allow_slots=True))
+            self.assertEqual(e.tap.call_count, 2)
+            self.assertEqual(len(seen), 2)
+
+    def test_lost_countdown_changed_artwork_or_balance_cannot_trigger_tap(self):
+        e = self.session
+        with patch.object(s, "timed_centers", side_effect=[[400], []]):
+            self.assertTrue(e.preview_gallery_card([], allow_slots=True))
+        with patch.object(s, "timed_centers", return_value=[400]):
+            e.read.side_effect = lambda *_: e.frame.fill(40)
+            self.assertTrue(e.preview_gallery_card([], allow_slots=True))
+            e.read.side_effect = None
+            with patch.object(e, "gallery_snapshot", side_effect=[(self.balance, 3), ((1, 456), 3)]):
+                with self.assertRaisesRegex(RuntimeError, "余额"):
+                    e.preview_gallery_card([], allow_slots=True)
+        e.tap.assert_not_called()
+
     def test_two_zero_ticket_frames_skip_without_touching_an_event(self):
         self.tickets.return_value = 0
         e = self.session

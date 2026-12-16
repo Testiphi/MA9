@@ -565,6 +565,35 @@ class DailyEvents(Loot):
             last = snapshot
         raise RuntimeError("交接前未连续确认每日赛事列表、余额和活动票数")
 
+    def preview_gallery_card(self, inspected, *, allow_slots):
+        """A re-ordered list or a missing trial banner must not select an event by index."""
+        def choice():
+            return next(screen.gallery_choices(self.frame, self.directory, self.grade, inspected,
+                                               allow_slots=allow_slots), None)
+
+        first = choice()
+        if first is None:
+            return False
+        x, art, tile = first
+        tile = tile.copy()
+        before = self.gallery_snapshot()
+        self.read(.33)
+        after = self.gallery_snapshot()
+        if before and after:
+            require(before[0] == after[0] and before[1] <= after[1] <= before[1]+1,
+                    "查看赛事卡片前余额或活动票变化")
+        if not before or not after or self.enter_point():
+            return True
+        other = choice()
+        if (not other or abs(x-other[0]) > 3 or other[1] != art
+                or cv2.absdiff(tile, other[2]).mean() >= 9):
+            return True
+        inspected.append(other[2].copy())
+        # Only the body. The button at the foot of a card may claim a reward.
+        self.tap(other[0], 575, "按图标查看活动卡片" if art else "按在架顺序查看活动卡片")
+        self.read(1.3)
+        return True
+
     def navigate(self, *, allow_skip=False):
         self.home_to_gallery()
         if self.hub_button():
@@ -582,7 +611,7 @@ class DailyEvents(Loot):
         inspected = []
         direction = 1 if self.hunt else -1
         edges = 0
-        for step in range(24):
+        for step in range(40):
             if not self.gallery():
                 self.read(.7)
                 continue
@@ -605,14 +634,19 @@ class DailyEvents(Loot):
                     continue
             if pos:
                 title = self.title(True)
+                balance = read_balances(self.frame, self.rows)
                 for _ in range(5):
                     self.read(.25)
                     self.safe()
                     fresh = self.enter_point()
                     require(self.gallery() and self.title(True) in (title, None), "赛事卡片变化")
-                    if fresh and pos and abs(pos[0]-fresh[0]) < 5:
+                    wallet = read_balances(self.frame, self.rows)
+                    require(not balance or not wallet or wallet == balance, "进入活动前余额变化")
+                    if (wallet and wallet == balance and fresh and pos
+                            and max(abs(a-b) for a, b in zip(pos, fresh)) < 5):
                         break
-                    pos = fresh
+                    balance = balance or wallet
+                    pos = fresh if wallet else None
                 else:
                     raise RuntimeError("未连续确认同一活动入口")
                 self.event = title
@@ -623,20 +657,7 @@ class DailyEvents(Loot):
                         return
                     self.read(.4)
                 break
-            points = screen.gallery_cards(self.frame, self.directory, self.grade)
-            if self.hunt and not points and edges:
-                # Some hunts have no free-trial banner. Inspect only the bodies
-                # of live entries. Enter still requires the exact event title.
-                points = [(x, 575) for x in sorted(screen.timed_centers(self.frame), reverse=True)]
-            for x, y in points:
-                tile = self.frame[542:616, x-56:x+56]
-                if any(cv2.absdiff(tile, old).mean() < 9 for old in inspected):
-                    continue
-                inspected.append(tile.copy())
-                self.tap(x, y, "查看活动卡片")
-                self.read(1.3)
-                break
-            else:
+            if not self.preview_gallery_card(inspected, allow_slots=edges > 0):
                 current = self.frame[532:619, 100:1180].copy()
                 if previous is not None and cv2.absdiff(current, previous).mean() < 2:
                     direction *= -1
@@ -654,6 +675,8 @@ class DailyEvents(Loot):
                 previous = current
                 start, end = ((260, 573), (1020, 573)) if direction > 0 else ((1020, 573), (260, 573))
                 self.swipe(start, end, 620)
+            else:
+                previous = None
         target = f"（{self.hunt_car}）" if self.hunt_car else ""
         raise RuntimeError(f"没有找到可进入的{self.label}{target}，未点领取")
 

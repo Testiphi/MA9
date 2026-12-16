@@ -56,6 +56,56 @@ class DailyLootTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.s.match("loot",region)
 
+    @patch("ma9_agent.daily_loot.read_balances", return_value=(14, 105))
+    def test_loot_retries_misses_and_requires_a_still_live_card(self, wallet):
+        e = self.s
+        e.text = "精选奖励"
+        e.gallery = Mock(return_value=True)
+        e.frame[482:509, 480:597] = (66, 0, 240)
+        def arrive(_):
+            if e.read.call_count >= 2:
+                self.paste("loot", 487, 522)
+        e.read.side_effect = arrive
+        self.assertEqual(e.locate_loot(), "card")
+        self.assertGreaterEqual(e.read.call_count, 4)
+        self.assertEqual(e.tap.call_args.args[:2], (561, 570))
+        e.tap.reset_mock()
+        e.read.side_effect = None
+        e.rows = [dict(text="2", confidence=.99, box=[619, 488, 12, 20])]
+        self.assertEqual(e.locate_loot(), "scroll")
+        e.rows = []
+        e.frame[482:509] = 0
+        self.assertEqual(e.locate_loot(), "wait")
+        e.tap.assert_not_called()
+
+    @patch("ma9_agent.daily_loot.read_balances", return_value=(14, 105))
+    def test_enter_retries_title_but_refuses_a_changed_wallet_or_grey_button(self, wallet):
+        e = self.s
+        e.gallery = Mock(return_value=True)
+        e.text = "每日车辆战利品活动规则"
+        self.paste("free", 245, 130)
+        e.rows = [dict(text="进入", confidence=.98, box=[507, 638, 52, 34])]
+        e.frame[626:690, 467:598] = (22, 241, 187)
+        def arrive(_):
+            if e.read.call_count == 2:
+                e.rows.append(dict(text="每日车辆战利品", confidence=.98, box=[84, 195, 334, 50]))
+        e.read.side_effect = arrive
+        e.enter()
+        e.tap.assert_called_once_with(533, 655, "enter free loot")
+        e.tap.reset_mock()
+        wallet.side_effect = [(14, 105), (13, 105)]
+        with self.assertRaisesRegex(RuntimeError, "余额变化"):
+            e.enter()
+        wallet.side_effect = None
+        e.frame[626:690, 467:598] = (135, 135, 135)
+        with self.assertRaises(RuntimeError):
+            e.enter()
+        e.frame[626:690, 467:598] = (22, 241, 187)
+        e.rows[-1]["text"] = "每日车辆战利品限时版"
+        with self.assertRaises(RuntimeError):
+            e.enter()
+        e.tap.assert_not_called()
+
     def test_zero_ticket_and_title_required(self):
         self.s.rows = [dict(text="比赛",confidence=.99,box=[1050,640,72,38])]
         self.s.text = "每日车辆战利品俱乐部奖励"

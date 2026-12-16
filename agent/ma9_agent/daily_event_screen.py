@@ -320,10 +320,28 @@ def timed_centers(frame):
             yield x
 
 
+def loot_tiles(frame, rows, directory):
+    """Unselected zero-cost cards only. Coordinates follow the live countdown strips."""
+    for x in timed_centers(frame):
+        if not 120 <= x <= 1150:
+            continue
+        if not match(frame, directory, "promo_loot_card", (x-48, 521, x+47, 619), .97):
+            continue
+        text = text_in(rows, (x+60, 486, x+84, 510), 0)
+        if text not in ("", "0", "今0"):
+            continue
+        # Both references include the actual zero. The first carries a notification dot.
+        if any(match(frame, directory, name, (x+35, 481, x+87, 512), .985)
+               for name in ("promo_free_ticket", "promo_loot_zero")):
+            yield x
+
+
 def gallery_cards(frame, directory, kind):
     """Only the unselected timed cards. Old reward tiles have no countdown strip."""
     points = []
     for x in timed_centers(frame):
+        if not 96 <= x <= 1184:
+            continue
         if kind == "hunt":
             found = match(frame, directory, "trial", (x-87, 509, x+53, 546), .87)
         else:
@@ -331,6 +349,20 @@ def gallery_cards(frame, directory, kind):
         if found:
             points.append((x, 575))
     return sorted(points, reverse=True)
+
+
+def gallery_choices(frame, directory, kind, inspected, *, allow_slots=False):
+    """Rank artwork first. A live slot is only a preview, never an event identity."""
+    targets = {x for x, _ in gallery_cards(frame, directory, kind)}
+    active = sorted(x for x in timed_centers(frame) if 96 <= x <= 1184)
+    # Give the rightmost trial cards priority, then try the other live slots.
+    for x in sorted(active, key=lambda p: (p in targets, p), reverse=True):
+        if x not in targets and not allow_slots:
+            continue
+        tile = frame[542:616, x-56:x+56]
+        if any(cv2.absdiff(tile, old).mean() < 9 for old in inspected):
+            continue
+        yield x, x in targets, tile
 
 
 def hunt_badges(frame, rows):

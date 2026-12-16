@@ -346,49 +346,110 @@ class Loot:
         balance = read_balances(self.frame, self.rows)
         if not balance or screen.tickets(self.frame, self.rows, self.directory) is None:
             return None
-        # Timed tile badges come with or without a notification dot. Both
-        # templates include the ticket AND the zero at the original threshold.
-        def zero_ticket(x):
-            rect = (x+35, 481, x+87, 512)
-            text = screen.text_in(self.rows, (x+60, 486, x+84, 510), 0)
-            if text not in ("", "0", "今0"):
-                return False
-            return any(screen.match(self.frame, self.directory, name, rect, .985)
-                       for name in ("promo_free_ticket", "promo_loot_zero"))
-
-        cards = [x for x in screen.timed_centers(self.frame) if 120 <= x <= 1150
-                 and screen.match(self.frame, self.directory, "promo_loot_card",
-                                  (x-48, 521, x+47, 619), .97)
-                 and zero_ticket(x)]
+        cards = list(screen.loot_tiles(self.frame, self.rows, self.directory))
         if len(cards) == 1:
             return cards[0], balance
 
     def leave_promo(self):
         if "限时充值奖励" not in self.text:
             return
-        target = self.free_card_beside_promo()
-        require(target, "充值活动旁未确认独立的零票赛事卡，未操作")
-        self.read(.45)
-        require(self.free_card_beside_promo() == target, "充值活动旁的零票卡或余额变化，未操作")
+        target = previous = None
+        for attempt in range(6):
+            if attempt:
+                self.read(.4)
+            candidate = self.free_card_beside_promo()
+            if candidate and target:
+                require(candidate == target, "充值活动旁的零票卡或余额变化，未操作")
+            if candidate and candidate == previous:
+                break
+            target = target or candidate
+            previous = candidate
+        else:
+            raise RuntimeError("充值活动旁未连续确认独立的零票赛事卡，未操作")
         # This point is in the unselected card body, never in the bottom CTA strip.
         self.tap(target[0], 570, "切换到零票赛事卡，跳过充值活动")
-        self.read(1.65)
-        require(self.gallery() and self.loot_card_selected() and "限时充值奖励" not in self.text
-                and read_balances(self.frame, self.rows) == target[1], "未确认离开充值活动，未继续")
-        self.check_gallery()
+        for i in range(6):
+            self.read(1.3 if not i else .35)
+            if "限时充值奖励" in self.text:
+                continue
+            self.check_gallery()
+            if self.gallery() and self.loot_card_selected() and read_balances(self.frame, self.rows) == target[1]:
+                return
+        raise RuntimeError("未确认离开充值活动，未继续")
 
     def check_gallery(self):
         reason = guard_reason(self.frame, self.rows)
         require(not reason, f"每日赛事列表检测到{reason}，未操作")
 
     def enter(self):
-        self.check_gallery()
-        require("每日车辆战利品" in self.text and "活动规则" in self.text and
-                self.match("free",(90,115,380,192),.96), "not free loot")
-        pos=self.button("进入",(0,620,1280,710))
-        require(pos,"no enter")
-        self.tap(*pos,"enter free loot")
-        self.read(1.4)
+        previous = wallet = None
+        for i in range(7):
+            if i:
+                self.read(.34)
+            self.check_gallery()
+            pos = self.button("进入", (40,620,1240,710))
+            balance = read_balances(self.frame, self.rows)
+            if (not pos or not balance or not self.loot_card_selected() or not self.gallery()
+                    or screen.text_in(self.rows, (50,195,792,251), .80) != "每日车辆战利品"):
+                previous = None
+                continue
+            require(wallet is None or wallet == balance, "战利品入口余额变化")
+            wallet = balance
+            x, y = pos
+            stripe = self.frame[y-11:y+11, x-38:x+38]
+            if (cv2.inRange(stripe,(0,206,140),(96,255,255)) > 0).mean() < .46:
+                previous = None
+                continue
+            if previous and max(abs(a-b) for a,b in zip(pos,previous)) <= 3:
+                self.tap(*pos,"enter free loot")
+                self.read(1.4)
+                return
+            previous = pos
+        raise RuntimeError("战利品标题、零票标记或进入按钮未连续确认，未操作")
+
+    def locate_loot(self):
+        """Retry stationary samples before scrolling. Never tap a stale card."""
+        previous = wallet = None
+        for attempt in range(5):
+            if attempt:
+                self.read(.32)
+            if "限时充值奖励" in self.text:
+                self.leave_promo()
+                return "selected"
+            self.check_gallery()
+            if self.loot_card_selected():
+                return "selected"
+            balance = read_balances(self.frame, self.rows)
+            if not self.gallery() or not balance:
+                previous = None
+                continue
+            require(wallet is None or wallet == balance, "查找战利品期间余额变化")
+            wallet = balance
+            points = list(screen.loot_tiles(self.frame, self.rows, self.directory))
+            require(len(points) <= 1, "战利品卡片重复")
+            art = self.match("loot", (0,440,1280,720), .91)
+            centers = list(screen.timed_centers(self.frame))
+            if art:
+                # The large illustration may survive a blinking notification
+                # over the price. It can preview a tile, never authorize Enter.
+                matches = [x for x in centers if 100 <= x <= 1170 and abs(x-art[0]) <= 8
+                           and screen.text_in(self.rows, (x+35, 481, x+87, 512), 0)
+                           in ("", "0", "今0", "今0面")]
+                if len(matches) == 1:
+                    require(not points or points == matches, "战利品两种图标定位冲突")
+                    points = matches
+            if points:
+                x = points[0]
+                if previous and abs(previous - x) <= 3:
+                    self.tap(x, 570, "loot card")
+                    self.read(1.15)
+                    return "card"
+                previous = x
+            else:
+                previous = None
+                if attempt >= 2 and centers:
+                    return "scroll"
+        return "wait"
 
     def hub(self):
         return ("每日车辆战利品" in self.text and "俱乐部奖励" in self.text
@@ -1112,24 +1173,36 @@ class Loot:
 
     def navigate(self):
         # Home has separate explore and unclaimed-reward variants.
-        for turn in range(3):
+        last = None
+        for turn in range(10):
             if self.hub():
                 return
+            if "精选奖励" in self.text or "每日车辆战利品" in self.text:
+                break
             nav=lambda icon,rect: self.match("../navigation/daily_"+icon,rect,.91)
             selected=nav("selected",(480,605,660,715))
             if selected:
                 pos=nav("claim",(950,470,1220,590)) or nav("explore",(940,470,1230,590))
             else:
                 pos=nav("unselected_reward",(450,610,680,720)) or nav("unselected",(450,610,680,720))
-            if not pos:
-                break
-            require("多人" in self.text and "赛事" in self.text,"not home")
+            if not pos or "多人" not in self.text or "赛事" not in self.text:
+                last = None
+                self.read(.4)
+                continue
             self.guard()
+            current = bool(selected), pos
+            if current != last:
+                last = current
+                self.read(.28)
+                continue
+            last = None
             self.tap(*pos,"daily home entry")
             self.read(2.8 if selected else 1)
             if selected:
                 break
-        for turn in range(7):
+        previous = None
+        forward = True
+        for turn in range(16):
             if self.hub():
                 return
             if self.button("可领取",(390,350,880,480)) and self.frame[:50].mean()<85:
@@ -1145,17 +1218,17 @@ class Loot:
             if "精选奖励" not in self.text:
                 self.read(.7)
                 continue
-            if "限时充值奖励" in self.text:
-                self.leave_promo()
+            if self.locate_loot() != "scroll":
                 continue
-            self.check_gallery()
-            pos=self.match("loot",(0,440,1280,720))
-            if pos:
-                self.tap(*pos,"loot card")
-                self.read(.9)
-                continue
+            body = self.frame[532:619, 100:1180].copy()
+            if previous is not None and cv2.absdiff(body, previous).mean() < 2:
+                if not forward:
+                    break
+                forward = False
+            previous = body
             self.check()
-            require(touch_swipe(self.ctx,(204,585),(1150,585),285),"swipe failed")
+            a,b = ((204,585),(1150,585)) if forward else ((1150,585),(204,585))
+            require(touch_swipe(self.ctx,a,b,490),"swipe failed")
             self.read(1.35)
         self.save()
         raise RuntimeError("daily loot unavailable")
