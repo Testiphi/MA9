@@ -762,6 +762,17 @@ class PopupObservation:
                 or self.unresolved_spend() or self.hazard())
         if risk:
             return risk
+        if self.bgr and "名人堂" in self.text and "狂野之星组" in self.text:
+            from .hall_reward import hall_cards
+            hall = hall_cards(self.frame, self.raw)
+            if hall:
+                return PopupDetection(
+                    kind=CommonPopupKind.SETTLEMENT_CONTINUE,
+                    category=PopupCategory.REWARD_SETTLEMENT,
+                    action=PopupActionKind.CLICK_TARGET,
+                    reason="settlement_congrats_free_rewards", target=hall["target"],
+                    observed_text=self.observed, metadata={"hall_reward": hall},
+                )
         for probe in INTERRUPTIONS + ORDINARY:
             result = probe(self)
             if result:

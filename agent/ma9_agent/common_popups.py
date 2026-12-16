@@ -416,6 +416,17 @@ def dismiss_common_popups(
                     stop_reason="missing_click_target",
                     detections=detections,
                 )
+            if det.metadata.get("hall_reward"):
+                sleep(.45)
+                if stopping(context):
+                    return PopupDismissOutcome(handled, False, None, "tasker_stopping", detections)
+                fresh_frame = capture_fn(context)
+                fresh_words = ocr_fn(context, fresh_frame, (0, 0, 1280, 720))
+                fresh = classify_common_popup(fresh_words, frame=fresh_frame)
+                if stopping(context):
+                    return PopupDismissOutcome(handled, False, None, "tasker_stopping", detections)
+                if not fresh or fresh.metadata != det.metadata or fresh.target != det.target:
+                    return PopupDismissOutcome(handled, True, det.kind.value, "hall_reward_changed", detections)
             ok = click(context, *det.target)
             if not ok:
                 return PopupDismissOutcome(
