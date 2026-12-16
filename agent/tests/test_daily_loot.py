@@ -589,6 +589,67 @@ class DailyLootTests(unittest.TestCase):
         a.gestures[0]["xy"][0]=0
         self.assertNotEqual(a.plan,b.plan)
 
+    def test_paris_ktm_only_after_real_map_read(self):
+        from ma9_agent.loot_replay import daily_replay, PARIS_ROUTE
+        s = self.s
+        s.prepare_tracks()
+        s.car_detail = dict(vehicle_title="KTM X BOW GTX", rating=1738, grade="D")
+        s.baseline = s.trial = False
+        s.last_map = s.race_time = None
+        s.map_misses = 0
+        s.text = ""
+        s.rows = [dict(text="东方巴黎",confidence=.99)]
+        with patch("ma9_agent.td_race_adapter.run_td_strategy_race") as drive:
+            drive.return_value.status = "finished_race"
+            self.assertTrue(s.drive(None))
+            replay = drive.call_args.kwargs["manual_replay"]
+            self.assertEqual(s.decision, PARIS_ROUTE)
+            self.assertIs(s.tape.strategy, replay.plan)
+            self.assertEqual(replay.plan["event_id"],50)
+            s.baseline = True
+            self.assertTrue(s.drive(None))
+            self.assertIsNone(drive.call_args.kwargs["manual_replay"])
+        car, plan = s.car_detail, s.bound_map
+        for source in ("weekly","manual","unreadable",None):
+            self.assertIsNone(daily_replay(plan,car,source))
+        for other in (dict(car,grade="A"),dict(car,rating=True),dict(car,rating=None),
+                      dict(car,vehicle_title="NISSAN LEAF NISMO RC")):
+            self.assertIsNone(daily_replay(plan,other,"loading_ocr"))
+        for other in (dict(plan,status="scouted"),dict(plan,event_id=45),
+                      dict(plan,city="其他"),dict(plan,track="其他")):
+            self.assertIsNone(daily_replay(other,car,"loading_ocr"))
+        replay.gestures[0]["xy"][0] = 0
+        self.assertNotEqual(daily_replay(plan,car,"loading_ocr_weekly").gestures,replay.gestures)
+        self.assertEqual(len(plan["actions"]),8)
+
+    def test_paris_drift_swipe_overlap_and_all_gestures(self):
+        from ma9_agent.loot_replay import LootReplay
+        checkpoints = [(0,0),(1941,2),(6741,15),(11091,27),(11941,29),(13399,33),(14049,35),
+                       (15299,39),(16949,45),(18599,51),(20249,56),(21149,59),(24849,72),
+                       (27249,79),(29249,85),(30349,89),(33574,100)]
+        clocks, distances = zip(*checkpoints)
+        for tick in (20,50,80,100):
+            act = SimpleNamespace(drift_held=False,coords={})
+            replay = LootReplay(50)
+            ms = 0
+            choices = []
+            while ms<=33574:
+                p = int(np.interp(ms,clocks,distances))
+                cmd = replay.step(ms,p,True,act)
+                act.drift_held = cmd.drift_cmd=="hold"
+                if cmd.route_cmd.startswith("swipe"):
+                    choices.append((cmd.route_cmd,act.drift_held))
+                    ms += act.swipe_duration_ms
+                ms += tick
+            self.assertEqual(choices,[("swipe_right",True),("swipe_left",False),("swipe_left",False)])
+            self.assertFalse(act.drift_held)
+            self.assertEqual(replay.fired,34)
+        replay = LootReplay(50)
+        replay.step(2000,2,True,act)
+        self.assertEqual(replay.step(2400,15,True,act).nitro_cmd,"none")
+        self.assertEqual(replay.fired,0)
+        self.assertEqual(replay.step(2800,15,False,act).drift_cmd,"release")
+
     def test_leap_1738_dispatch_and_plan(self):
         import hashlib, json
         from ma9_agent.loot_replay import daily_replay, LEAP_1738_ROUTE

@@ -53,7 +53,68 @@ LEAP_1738_ACTIONS = [
 ]
 
 
+PARIS_ROUTE = "daily_ktm_paris_v1"
+
+
+def paris_gestures():
+    """Game clock and progress from the 33.574 s KTM run, coordinates for MA9.
+
+    The video shows contact highlights, not touch coordinates. TD selection
+    animations trail the input, so issue the swipe inside the visible fork.
+    """
+    gestures = []
+
+    def add(op, p, ms, duration=None, anchor=None):
+        xy = [1070, 539] if op == "nitro" else [219, 540]
+        item = dict(op=op, progress=p, ms=ms, xy=xy)
+        if op.startswith("swipe"):
+            item.update(xy=[640, 334], end=[899 if op == "swipe_right" else 381, 315])
+        if duration is not None:
+            item["duration_ms"] = duration
+        if anchor is not None:
+            item["anchor_ms"] = anchor
+        gestures.append(item)
+
+    add("nitro", 2, 2191, anchor=1941)
+    add("nitro", 2, 2391)
+    add("hold", 15, 6891, 5217, 6741)
+    add("swipe_right", 27, 11291, 105, 11091)
+    add("nitro", 29, 12241)
+    add("nitro", 30, 12391)
+    add("nitro", 30, 12592)
+    add("hold", 33, 13499, 117, 13399)
+    add("nitro", 33, 13603)
+    add("swipe_left", 35, 14249, 100, 14049)
+    add("nitro", 36, 14399)
+    add("hold", 39, 15349, 83, 15299)
+    for p, ms in ((39, 15399), (39, 15549), (40, 15699), (40, 15799), (41, 15949)):
+        add("nitro", p, ms)
+    add("hold", 45, 16949, 167, 16949)
+    add("nitro", 45, 17149)
+    add("hold", 47, 17549, 100)
+    add("nitro", 47, 17649)
+    add("hold", 48, 17949, 83)
+    add("nitro", 49, 18049)
+    add("nitro", 51, 18799)
+    add("hold", 56, 20549, 183, 20249)
+    add("nitro", 57, 20699)
+    add("nitro", 57, 20799)
+    add("swipe_left", 58, 20949, 110)
+    add("hold", 72, 24999, 2400, 24849)
+    add("nitro", 79, 27599)
+    add("nitro", 80, 27799)
+    add("hold", 85, 29449, 183, 29249)
+    add("nitro", 86, 29599)
+    add("nitro", 89, 30499)
+    return gestures
+
+
 def matches(strategy, car):
+    if strategy.get("event_id") == 50:
+        return (strategy.get("city") == "明珠港口" and strategy.get("track") == "东方巴黎"
+                and strategy.get("status") == "verified_live"
+                and car.get("vehicle_title") == "KTM X BOW GTX" and car.get("grade") == "D"
+                and type(car.get("rating")) is int and car["rating"] > 0)
     return ((strategy.get("event_id"), strategy.get("city"), strategy.get("track"))
             in ((2,"大桥海湾","喧闹铁路"),(45,"神山垭口","信仰之跃"))
             and strategy.get("status")=="verified_live"
@@ -71,27 +132,34 @@ def daily_replay(strategy, car, map_source):
         return None
     dedicated = (strategy["event_id"] == 45 and car["vehicle_title"] == "KTM X BOW GTX"
                  and car["rating"] == 1738)
-    if dedicated and map_source not in ("loading_ocr", "loading_ocr_weekly"):
+    if (dedicated or strategy["event_id"] == 50) and map_source not in ("loading_ocr", "loading_ocr_weekly"):
         return None
     return LootReplay(strategy["event_id"], ktm_1738=dedicated)
 
 
 class LootReplay:
     def __init__(self, event_id=2, *, ktm_1738=False):
-        if event_id not in (2,45):
+        if event_id not in (2,45,50):
             raise ValueError("unknown loot route")
         leap = event_id == 45
         if ktm_1738 and not leap:
             raise ValueError("KTM 1738 route requires Leap of Faith")
-        self.route = LEAP_1738_ROUTE if ktm_1738 else LEAP_ROUTE if leap else ROUTE
-        self.gestures=deepcopy(LEAP_1738_ACTIONS if ktm_1738 else LEAP_SHARED_ACTIONS if leap else ACTIONS)
+        city, track, status = {
+            2: ("大桥海湾", "喧闹铁路", ROUTE),
+            45: ("神山垭口", "信仰之跃", LEAP_ROUTE),
+            50: ("明珠港口", "东方巴黎", PARIS_ROUTE),
+        }[event_id]
+        self.route = LEAP_1738_ROUTE if ktm_1738 else status
+        if event_id == 50:
+            self.gestures = paris_gestures()
+        else:
+            self.gestures=deepcopy(LEAP_1738_ACTIONS if ktm_1738 else LEAP_SHARED_ACTIONS if leap else ACTIONS)
         self.index=0
         self.fired=0
         self.offset=None
         self.release=None
         self.log=[]
-        self.plan=dict(city="神山垭口" if leap else "大桥海湾",track="信仰之跃" if leap else "喧闹铁路",
-                       event_id=event_id,status=LEAP_ROUTE if leap else ROUTE,
+        self.plan=dict(city=city,track=track,event_id=event_id,status=status,
                        actions=self.gestures,
                        viewport=[1280,720])
 
@@ -100,9 +168,13 @@ class LootReplay:
         if self.release is not None:
             if act.drift_held and ms<self.release and valid:
                 cmd.drift_cmd="hold"
-                return cmd
-            self.release=None
-            return cmd
+                # Paris uses independent brake, TD and nitro contacts.
+                if self.route != PARIS_ROUTE:
+                    return cmd
+            else:
+                self.release=None
+                if self.route != PARIS_ROUTE:
+                    return cmd
         if not valid or self.index>=len(self.gestures):
             return cmd
         i=self.index
@@ -122,7 +194,7 @@ class LootReplay:
             self.log.append([i,ms,p,"skipped"])
             return cmd
         self.fired+=1
-        cmd.reasons=[("leap" if self.plan["event_id"]==45 else "rail")+f"_{i+1}"]
+        cmd.reasons=[{2:"rail",45:"leap",50:"paris"}[self.plan["event_id"]]+f"_{i+1}"]
         self.log.append([i,ms,p,"fired"])
         a=tuple(g["xy"])
         if g["op"].startswith("swipe"):
