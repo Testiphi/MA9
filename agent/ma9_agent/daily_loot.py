@@ -942,7 +942,8 @@ class Loot:
                  result_evidence=summary.get("stop_reason"),
                  settlement_rewards=dict(race_time=self.race_time))
         from .loot_replay import LEAP_1738_ROUTE, PARIS_ROUTE
-        if getattr(self,"decision",None) in ("daily_ktm_rail_v1", LEAP_1738_ROUTE, PARIS_ROUTE):
+        if (getattr(self,"decision",None) in ("daily_ktm_rail_v1", LEAP_1738_ROUTE, PARIS_ROUTE)
+                or str(self.tape.settings.get("route_variant","")).startswith("n74_")):
             self.tape.settings["baseline_library_sha256"]=self.tape.settings.pop("strategy_file_sha256")
             self.tape.settings["route_sha256"]=sha256(json.dumps(self.tape.strategy,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
             if self.decision in (LEAP_1738_ROUTE, PARIS_ROUTE):
