@@ -133,27 +133,40 @@ class DailyArena:
             atomic_json(self.path, record)
 
 
+def duel_schedule(now, hour, minute):
+    """Pick the local wall time in this CN duel day (08:00 Beijing = midnight UTC)."""
+    from datetime import timezone
+    if type(hour) is not int or type(minute) is not int or not (0 <= hour < 24 and 0 <= minute < 60):
+        raise ValueError("下防时间无效")
+    day = now.astimezone(timezone.utc).date()
+    due = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    due += day - due.astimezone(timezone.utc).date()
+    if due.astimezone(timezone.utc).date() != day:
+        raise ValueError("定时时间与当前时区的擂台刷新时间冲突")
+    return day, due
+
+
 def scheduled_duel(context, root, execute, *, clock=datetime.now, waiter=None):
     """One explicit queue invocation. No background jobs or automatic retries."""
-    from datetime import timedelta
+    from datetime import timezone
     from .mp_control import wait_or_stop
     from .mp_runtime import _emit_mp_gui_log
     def value(label, key, default):
         node = context.get_node_data("对决_配置_" + label) or {}
         return (node.get("attach") or {}).get(key, default)
 
-    if not hasattr(context, "get_node_data") or value("定时下防", "scheduled", False) is not True:
+    if not hasattr(context, "get_node_data"):
+        return execute()
+    scheduled = value("定时下防", "scheduled", False)
+    confirmed_only = value("定时下防", "confirmed_only", False)
+    if (type(scheduled) is not bool or type(confirmed_only) is not bool
+            or (confirmed_only and not scheduled)):
+        raise ValueError("定时下防与保票选项无效，未执行擂台")
+    if not scheduled:
         return execute()
     hour, minute = value("下防小时", "hour", 20), value("下防分钟", "minute", 0)
-    if type(hour) is not int or type(minute) is not int or not (0 <= hour < 24 and 0 <= minute < 60):
-        raise ValueError("下防时间无效")
     now = clock()
-    due = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-    # Group times around the 09:00 JST daily reset. A delayed preceding task
-    # can reach this step after the requested time in the same game day.
-    if (now.hour < 9) != (hour < 9):
-        due += timedelta(days=1 if hour < 9 else -1)
-    day = (due - timedelta(hours=9)).date()
+    day, due = duel_schedule(now, hour, minute)
     path = root / "debug/scheduled-duel" / (day.isoformat() + ".json")
     if path.exists():
         saved = json.loads(path.read_text("utf8"))
@@ -165,14 +178,16 @@ def scheduled_duel(context, root, execute, *, clock=datetime.now, waiter=None):
     _emit_mp_gui_log(context, f"擂台计划时间 {due:%m-%d %H:%M}，停止任务即可取消")
     while not stopping(context):
         now = clock()
+        if now.astimezone(timezone.utc).date() != day:
+            raise RuntimeError("已跨擂台刷新时间，本次计划取消")
         if now >= due:
             break
         (waiter or wait_or_stop)(context, min(15, (due-now).total_seconds()))
     if stopping(context):
         return False
-    if (now - timedelta(hours=9)).date() != day:
-        raise RuntimeError("已跨擂台刷新时间，本次计划取消")
-    record = dict(scheduled=due.isoformat(), started=now.isoformat(), status="pending")
+    record = dict(scheduled=due.isoformat(), started=now.isoformat(), status="pending",
+                  game_day=day.isoformat(), delay_seconds=int((now-due).total_seconds()),
+                  confirmed_only=confirmed_only)
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("x", encoding="utf8") as out:
         json.dump(record, out)

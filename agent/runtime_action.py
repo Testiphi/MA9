@@ -856,6 +856,7 @@ class GauntletDailyRunAction(CustomAction):
             for label, keys in (
                 ("擂台运行", ("mode", "allow_start_race", "prefer_revenge", "max_steps", "defense_only", "inspect_only", "prefer_sandbagger", "lineup_only", "one_race", "pause_at_three", "finish_at_three")),
                 ("提交资格赛", ("allow_submit_qualification",)),
+                ("定时下防", ("confirmed_only",)),
                 ("金币换对手", ("allow_coin_refresh", "daily_coin_refresh_limit", "refresh_per_attack")),
                 ("本轮购票", ("daily_blue_tickets",)),
                 ("顶号处理", ("phone_minutes",)),
@@ -869,11 +870,17 @@ class GauntletDailyRunAction(CustomAction):
             with exclusive(root / "debug"):
                 from ma9_agent.player_workflow import scheduled_duel
                 def run_once():
+                    from ma9_agent.mp_runtime import _emit_mp_gui_log
+                    if params.get("confirmed_only") is True and not params.get("defense_only"):
+                        _emit_mp_gui_log(context, "擂台保票模式 · 只挑战已确认的下防，不刷新、不购票")
                     stage("核对擂台入口")
                     summary = self.execute(context, root, params, navigate=True)
                     if summary is None:
                         return False
                     stage("擂台日常", reason=summary.stop_reason, evidence="debug/gauntlet_daily_run.json")
+                    if summary.status == "stop_saved_tickets":
+                        _emit_mp_gui_log(context, "三档对手未找到合适的明确下防，保留剩余对决券，本次定时结束")
+                        return True
                     return summary.status in {"stop_daily_done", "stop_no_tickets", "stop_hold_qualified",
                                               "stop_dry_run_ready"}
                 return scheduled_duel(context, root, run_once)
@@ -907,6 +914,7 @@ class GauntletDailyRunAction(CustomAction):
             lineup_only=params.get("lineup_only") is True,
             defense_only=params.get("defense_only") is True,
             inspect_only=params.get("inspect_only") is True,
+            confirmed_only=params.get("confirmed_only") is True,
             allow_ticket_fill=params.get("allow_ticket_fill") is True,
             target_gloves=int(params.get("target_gloves", 22)),
             prefer_revenge=bool(params.get("prefer_revenge", True)),

@@ -1216,7 +1216,9 @@ def build_options() -> dict:
         "提交资格赛": {"不提交": {}, "完成后进组": {"allow_submit_qualification": True}},
         "顶号处理": {"停止任务": {}, **{
             f"{m}分钟后重连": {"phone_minutes": m} for m in (10, 30, 60)}},
-        "定时下防": {"关闭": {"scheduled": False}, "按时执行": {"scheduled": True}},
+        "定时下防": {"关闭": {"scheduled": False, "confirmed_only": False},
+                     "按时执行": {"scheduled": True, "confirmed_only": False},
+                     "到点只打明确下防（保票）": {"scheduled": True, "confirmed_only": True}},
         "下防小时": {f"{h:02d} 时": {"hour": h} for h in range(24)},
         "下防分钟": {f"{m:02d} 分": {"minute": m} for m in range(60)},
         "金币换对手": {"关闭": {"allow_coin_refresh": False, "refresh_per_attack": False},
@@ -1229,7 +1231,9 @@ def build_options() -> dict:
                               "对决_配置_" + label: {"attach": params}}}
                               for name, params in cases.items()]}
     options["下防小时"]["default_case"] = "20 时"
-    options["定时下防"]["description"] = "启动队列后等待电脑本地时间，到点执行一次。前一项未结束时顺延。停止任务后不会自行启动。"
+    options["定时下防"]["label"] = "定时下防与进攻"
+    options["定时下防"]["description"] = ("按电脑时间执行一次，排到后才等待。保票模式只挑战五车中至少三辆 C 或 D 的对手，"
+                                      "找不到就留票结束，不刷新、不买票。资格赛提交仍需单独开启。")
     options["金币换对手"]["description"] = "优先找弱防 +5，刷新三次后可打弱防 +3，五次后选最弱。差 3 个以内优先选够分的弱对手。每次最多 20 万金币。"
     options["擂台运行"]["default_case"] = "实战（下防和进攻）"
     options["擂台运行"]["description"] = (

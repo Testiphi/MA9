@@ -1,5 +1,5 @@
 import json
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -78,6 +78,72 @@ class ScheduledArenaTests(unittest.TestCase):
                 mode="sandbag_daily", allow_start_race=True, bind_runtime_hooks=False,
                 allowed_strategy_statuses=["verified_live"]))
             self.assertEqual(run.call_args.args[1].allow_strategy_statuses, ("verified_live",))
+
+    def test_duel_schedule_uses_the_same_reset_in_beijing_and_tokyo(self):
+        from ma9_agent.player_workflow import duel_schedule
+        for offset in (8,9):
+            tz = timezone(timedelta(hours=offset))
+            reset = datetime(2026,12,16,offset,0,tzinfo=tz)
+            old_day, late = duel_schedule(reset-timedelta(seconds=1),20,0)
+            self.assertEqual((old_day,late.date()),(date(2026,12,15),)*2)
+            new_day, tonight = duel_schedule(reset,20,0)
+            self.assertEqual((new_day,tonight.date()),(date(2026,12,16),)*2)
+            self.assertEqual(duel_schedule(tonight,0,15)[1],datetime(2026,12,17,0,15,tzinfo=tz))
+            self.assertEqual(duel_schedule(reset,offset,0), (new_day,reset))
+        with self.assertRaises(ValueError):
+            duel_schedule(reset,True,0)
+
+    def test_duel_schedule_cancels_on_reset_before_any_run(self):
+        from ma9_agent.player_workflow import scheduled_duel
+        self.enable_schedule()
+        tz = timezone(timedelta(hours=8))
+        clock = Mock(side_effect=[datetime(2026,12,16,19,59,tzinfo=tz),datetime(2026,12,17,8,tzinfo=tz)])
+        called = Mock()
+        with self.assertRaisesRegex(RuntimeError, "已跨擂台"):
+            scheduled_duel(self.ctx, self.root, called, clock=clock)
+        called.assert_not_called()
+        self.assertFalse((self.root/"debug/scheduled-duel").exists())
+
+    def enable_schedule(self):
+        cases = self.ui["option"]["定时下防"]["cases"]
+        self.assertEqual([c["name"] for c in cases], ["关闭", "按时执行", "到点只打明确下防（保票）"])
+        for i, case in enumerate(cases):
+            node = case["pipeline_override"]["对决_配置_定时下防"]["attach"]
+            self.assertEqual((node["scheduled"], node["confirmed_only"]),(i>0,i==2))
+        self.nodes.update(cases[-1]["pipeline_override"])
+
+    def test_saved_tickets_complete_schedule_once_without_enabling_submissions(self):
+        from runtime_action import GauntletDailyRunAction
+        from ma9_agent.player_workflow import scheduled_duel
+        self.enable_schedule()
+        self.nodes["对决_配置_下防小时"]["attach"]["hour"] = 9
+        self.nodes["对决_配置_擂台运行"]["attach"] = dict(mode="sandbag_daily", allow_start_race=True)
+        result = SimpleNamespace(status="stop_saved_tickets", stop_reason="no_eligible_weak_defense")
+        def scheduled(ctx, root, execute):
+            return scheduled_duel(ctx, root, execute, clock=lambda:datetime(2026,12,16,20,tzinfo=timezone.utc))
+        with patch("runtime_action.find_project_root",return_value=self.root), \
+                patch.object(GauntletDailyRunAction, "execute",return_value=result) as execute, \
+                patch("ma9_agent.player_workflow.scheduled_duel", side_effect=scheduled):
+            for _ in range(2):
+                self.assertTrue(GauntletDailyRunAction().run(self.ctx, SimpleNamespace(custom_action_param="{}")))
+        execute.assert_called_once()
+        params = execute.call_args.args[2]
+        self.assertTrue(params["confirmed_only"])
+        self.assertFalse(params.get("allow_submit_qualification"))
+        record = json.loads((self.root/"debug/scheduled-duel/2026-12-16.json").read_bytes())
+        self.assertEqual((record["status"],record["reason"]),("completed","no_eligible_weak_defense"))
+        self.assertTrue(record["confirmed_only"])
+
+    def test_corrupt_schedule_never_falls_back_to_immediate_attack(self):
+        from ma9_agent.player_workflow import scheduled_duel
+        called = Mock()
+        for enabled, save in (("true", False), (True, 1), (False, True), (True, "false")):
+            with self.subTest(enabled=enabled, save=save):
+                self.nodes["对决_配置_定时下防"] = {"attach": dict(scheduled=enabled, confirmed_only=save)}
+                with self.assertRaisesRegex(ValueError, "选项无效"):
+                    scheduled_duel(self.ctx, self.root, called)
+        called.assert_not_called()
+        self.assertFalse((self.root/"debug/scheduled-duel").exists())
 
     def test_duel_queue_wait_and_stop(self):
         from ma9_agent.player_workflow import scheduled_duel

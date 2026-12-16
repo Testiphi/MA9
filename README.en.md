@@ -37,7 +37,7 @@ After G56, the source added [Trial Challenge and Weekend Duel](docs/ma9-mp-rotat
 
 In 自定义, enabling 擂台 selects live defense and attack by default. Choose 下防（进组即停） for defense only. Qualification submission and ticket purchases are separate opt-ins. A challenge can consume a ticket before the first race. Confirm the game state before restarting after any interruption.
 
-Scheduled defense, coin refreshes and ticket purchases are off by default. To schedule a run, choose 定时下防 → 按时执行 and start the queue. MA9 waits until earlier tasks finish and uses the computer's local time. Stopping the queue cancels the wait. The task does not restart itself.
+Scheduled defense, coin refreshes and ticket purchases are off by default. To schedule a run, choose 按时执行 and start the queue. MA9 waits until earlier tasks finish and uses the computer's local time. Stopping the queue cancels the wait. The task does not restart itself. The local r2 test build also offers 到点只打明确下防（保票）. It reserves tickets when no eligible opponent has at least three Class C or D cars in a verified lineup of five. It disables refreshes and ticket purchases. The CN Gauntlet day resets at 08:00 Beijing time.
 
 ## Development
 
