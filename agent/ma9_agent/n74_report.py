@@ -13,6 +13,7 @@ STATUS = {
     "limit": "已达到场数上限",
     "tickets": "余票不足",
     "locked": "前置条件不足",
+    "waiting": "等待自然回油",
     "end": "已检查可用阶段",
     "backfill_exhausted": "第一章暂无可回补项目",
 }
@@ -26,6 +27,10 @@ def progress_text(data, *, stop=None):
     ]
     if stop:
         rows.append(f"已安全停止 · {stop}")
+    elif data.get("waiting_for"):
+        plan = data["waiting_for"]
+        due = datetime.fromtimestamp(plan["until"]).strftime("%m-%d %H:%M")
+        rows.append(f"本次等待至本机 {due} 左右复查阶段 {plan['stage']} · 不买油，不买票")
     gate = data.get("gate")
     if data.get("status") == "locked" and data.get("required"):
         gate = data["resume"], data["required"]
@@ -68,7 +73,7 @@ def progress_text(data, *, stop=None):
             continue
         if reason:
             rows.append("  上次状态 · " + reason)
-            if reason == "缺油" and item.get("fuel_due"):
+            if reason in ("缺油", "已用完本次油量") and item.get("fuel_due"):
                 due = datetime.fromtimestamp(item["fuel_due"]).strftime("%m-%d %H:%M")
                 rows.append(f"  可复查油量时间约为本机 {due}")
         for label, (a, b) in goals.items():

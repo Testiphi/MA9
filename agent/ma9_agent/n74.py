@@ -3,9 +3,11 @@
 import re
 import json
 import time
+import cv2
+
 from .daily_events import DailyEvents, Hub, read_balances, screen, require, guard_reason
 from .daily_loot import Loot
-from .n74_options import eligible_override, load_overrides, match_override, refill_budget
+from .n74_options import eligible_override, load_overrides, match_override, refill_budget, wait_budget
 from .n74_report import progress_text
 
 
@@ -143,8 +145,6 @@ def progress_percent(goals):
 
 def completed_sidebar(frame):
     """The percentage becomes a lime check badge at 100%. Never authorizes a start."""
-    import cv2
-
     if frame is None or frame.shape != (720, 1280, 3):
         return False
     badge = cv2.inRange(frame[625:660, 67:105], (0, 213, 163), (75, 255, 255))
@@ -387,7 +387,12 @@ def waiting_levels(history, now):
     for level in range(2, 21):
         item = history.get(str(level), {})
         due = item.get("fuel_due")
-        if valid(level) and item.get("reason") == "缺油" and type(due) is int and 0 < due - now <= 43200:
+        if (
+            valid(level)
+            and item.get("reason") in ("缺油", "已用完本次油量")
+            and type(due) is int
+            and 0 < due - now <= 43200
+        ):
             waiting.add(level)
     return waiting
 
@@ -718,6 +723,7 @@ class Season(DailyEvents):
             self.rows = original
 
     def inspect_car(self):
+        self.last_unit_due = None
         self.base = self.snapshot()
         require(valid(self.level), "非法条件阶段")
         pos = self.button("继续", (975, 620, 1240, 710))
@@ -754,9 +760,18 @@ class Season(DailyEvents):
         if self.unavailable():
             self.back()
             return False
+        initial_timer = fuel_seconds(self.rows)
         if not self.verify_car(car):
             self.back()
             return False
+        current_timer = fuel_seconds(self.rows)
+        if (
+            self.ready.fuel == 1
+            and initial_timer
+            and current_timer
+            and 0 <= initial_timer - current_timer <= 3
+        ):
+            self.last_unit_due = int(time.time()) + current_timer
         return True
 
     def play_one(self):
@@ -873,6 +888,7 @@ class Season(DailyEvents):
 
         self.state = self.log.parent / "resume.json"
         self.refill_limit = refill_budget(self.args)
+        self.wait_remaining = wait_budget(self.args)
         self.refills_used = 0
         self.refill_tokens = 0
         self.no_tickets = False
@@ -1049,7 +1065,7 @@ class Season(DailyEvents):
             history.setdefault(str(previous["stage"]), {}).update(
                 goals=previous["goals"], car=previous.get("car"), log=previous.get("log")
             )
-        stage = resume if status == "locked" else getattr(self, "level", None)
+        stage = resume if status in ("locked", "waiting") else getattr(self, "level", None)
         if goals:
             car = getattr(self, "assigned", None) or history.get(str(stage), {}).get("car")
             item = history.get(str(stage), {})
@@ -1070,6 +1086,8 @@ class Season(DailyEvents):
         if status == "receipt" and str(stage) in history:
             history[str(stage)].pop("reason", None)
             history[str(stage)].pop("fuel_due", None)
+            if self.ready.fuel == 1 and getattr(self, "last_unit_due", None):
+                history[str(stage)].update(fuel_due=self.last_unit_due, reason="已用完本次油量")
             history[str(stage)]["last_race"] = dict(
                 car=self.ready.car,
                 rating=self.ready.rating,
@@ -1101,6 +1119,8 @@ class Season(DailyEvents):
             refill_tokens=getattr(self, "refill_tokens", 0),
             reason=getattr(self, "failed", {}).get(stage),
         )
+        if status == "waiting":
+            data["waiting_for"] = self.waiting_for
         self.record("checkpoint", **data)
         data["history"] = history
         temp = self.log / "checkpoint.tmp"
@@ -1141,6 +1161,26 @@ class Season(DailyEvents):
                 m = re.fullmatch(counter, parts[1][2])
             elif parts[1][2] == "1":
                 m = re.fullmatch(counter, parts[0][2])
+        # The sliding total may be cropped to the last two digits in the
+        # full-screen pass. Never derive the missing digit from the percent
+        # or a previous session. Both local reads must contain the whole count.
+        if (
+            pct
+            and getattr(self, "reader", None)
+            and (not m or abs(float(pct[1]) - 100 * int(m[1]) / 428) > 0.011)
+        ):
+            candidates = []
+            for image, roi in (
+                (self.frame, (182, 138, 223, 51)),
+                (cv2.convertScaleAbs(self.frame, alpha=1.5), (181, 139, 219, 54)),
+            ):
+                words = self.reader.read(self.ctx, image, roi)
+                candidate = re.fullmatch(counter, screen.text_in(words, (185, 147, 466, 188), 0.92))
+                if not candidate or (m and not candidate[1].endswith(m[1])):
+                    break
+                candidates.append(candidate)
+            if len(candidates) == 2 and candidates[0].groups() == candidates[1].groups():
+                m = candidates[0]
         require(m, "总进度未确认")
         done, total = map(int, m.groups())
         if pct:
@@ -1233,19 +1273,79 @@ class Season(DailyEvents):
 
     def refresh_empty(self):
         # If other races lasted past a verified refill timer, check that
-        # car once more. No waiting, no input to the paid Skip control.
+        # car once more. Never use the paid Skip control.
         history = self.history()
         for level in sorted(self.unavailable_levels - self.rechecked):
             due = history.get(str(level), {}).get("fuel_due")
-            if self.failed.get(level) == "缺油" and type(due) is int and due <= time.time():
+            if (
+                self.failed.get(level) in ("缺油", "已用完本次油量")
+                and type(due) is int
+                and due <= time.time()
+            ):
                 self.rechecked.add(level)
                 self.unavailable_levels.remove(level)
                 self.failed.pop(level)
                 self.note(f"阶段 {level} · 已到自然回油时间，将复查实际油量")
 
+    def wait_for_fuel(self):
+        """Optional, bounded idle at a confirmed gate. Never acquire a refill permit here."""
+        if (
+            not getattr(self, "wait_remaining", 0)
+            or not self.gate
+            or not self.gate[1]
+            or self.done >= self.gate[1]
+            or not self.remaining
+            or self.no_tickets
+        ):
+            return None
+        require(not self.refill.enabled and self.auto and self.racing, "回油等待模式配置冲突")
+        history = self.history()
+        now = time.time()
+        choices = []
+        for level in waiting_levels(history, now) - self.rechecked:
+            item = history[str(level)]
+            if level >= self.gate[0] or not backfill_score(item.get("goals", {}))[0]:
+                continue
+            # UI timers sometimes omit seconds. Allow the displayed last
+            # minute to finish, then read actual fuel before any race.
+            delay = int(item["fuel_due"] - now) + 62
+            if delay <= self.wait_remaining:
+                choices.append((delay, level))
+        if not choices:
+            return None
+        delay, level = min(choices)
+        snapshot = self.overview()
+        balance = read_balances(self.frame, self.rows)
+        require(balance, "等待回油前余额未确认")
+        self.note(f"暂时无可跑项目，约 {(delay+59)//60} 分钟后复查阶段 {level}。等待期间不操作，可随时停止")
+        self.record("fuel_idle", stage=level, seconds=delay)
+        self.waiting_for = dict(stage=level, until=int(now) + delay)
+        self.checkpoint("waiting", self.gate[0])
+        until = time.monotonic() + delay
+        while (left := until - time.monotonic()) > 0:
+            self.check()
+            time.sleep(min(0.35, left))
+        self.wait_remaining -= delay
+        for delay in (0, 0.5):
+            self.check()
+            self.read(delay)
+            require(
+                self.overview() == snapshot and read_balances(self.frame, self.rows) == balance,
+                "等待回油后页面、进度或余额变化，未操作",
+            )
+        self.rechecked.add(level)
+        self.unavailable_levels.discard(level)
+        self.failed.pop(level, None)
+        self.record("fuel_resume", stage=level)
+        return self.pick_recovery(self.done)
+
     def visit(self, target, *, blocked=False):
         """Always start from the N74 overview. No stored gate can authorize entry."""
-        while target:
+        while True:
+            if target is None:
+                target = self.wait_for_fuel()
+                if target is None:
+                    break
             if not blocked and self.enter(target):
                 if self.gate and self.gate[0] == target:
                     self.gate = None

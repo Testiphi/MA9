@@ -339,6 +339,7 @@
             "cases": [
                 {"name":"预演（不发车）","pipeline_override":{"赛季_N74入口":{"custom_action_param":{"plan":"preview"}}}},
                 {"name":"自动推进 · 现有票","pipeline_override":{"赛季_N74入口":{"custom_action_param":{"plan":"available"}}}},
+                {"name":"现有票 · 可等自然回油（累计 60 分钟）","pipeline_override":{"赛季_N74入口":{"custom_action_param":{"plan":"wait"}}}},
                 {"name":"自动推进 · 最多补满1次（≤50蓝币）","pipeline_override":{"赛季_N74入口":{"custom_action_param":{"plan":"once"}}}},
                 {"name":"自动推进 · 最多补满5次（≤250蓝币）","pipeline_override":{"赛季_N74入口":{"custom_action_param":{"plan":"five"}}}}
             ]

@@ -34,9 +34,21 @@ def refill_budget(args):
     return limit
 
 
+def wait_budget(args):
+    minutes = getattr(args, "wait_minutes", 0)
+    if (
+        type(minutes) is not int
+        or not 0 <= minutes <= 120
+        or minutes
+        and (not args.auto or args.mode != "race" or args.refill)
+    ):
+        raise ValueError("等待自然回油仅适用于不补票的自动推进，最多累计 120 分钟")
+    return minutes * 60
+
+
 def player_options(raw):
     values = json.loads(raw or '{"plan":"preview"}', object_pairs_hook=unique_fields)
-    limits = {"preview": 0, "available": 0, "once": 1, "five": 5}
+    limits = {"preview": 0, "available": 0, "wait": 0, "once": 1, "five": 5}
     if (
         not isinstance(values, dict)
         or set(values) != {"plan"}
@@ -53,6 +65,7 @@ def player_options(raw):
         preview_car=not race,
         auto=race,
         backfill=False,
+        wait_minutes=60 if plan == "wait" else 0,
         stage=None,
         refill=limits[plan] > 0,
         refill_limit=limits[plan],

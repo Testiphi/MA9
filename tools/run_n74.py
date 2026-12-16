@@ -5,7 +5,7 @@ from pathlib import Path
 
 from run_daily_events import ROOT, run_device
 from ma9_agent.n74 import run
-from ma9_agent.n74_options import refill_budget
+from ma9_agent.n74_options import refill_budget, wait_budget
 
 
 def main():
@@ -34,9 +34,16 @@ def main():
         help="Prioritize chapter one until 90 conditions, then continue from 7",
     )
     parser.add_argument("--stage", type=int, choices=[i for i in range(2, 21) if i % 5 != 1])
+    parser.add_argument(
+        "--wait-minutes",
+        type=int,
+        default=0,
+        help="At a locked stage, wait for confirmed fuel timers (0..120 total, no purchases)",
+    )
     args = parser.parse_args()
     try:
         args.refill_limit = refill_budget(args)
+        wait_budget(args)
     except ValueError as exc:
         parser.error(str(exc))
     if args.auto and (args.mode != "race" or args.backfill):

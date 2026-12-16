@@ -146,7 +146,8 @@ class N74OptionsTests(unittest.TestCase):
             s.level, s.done, s.total = 3, 144, 428
             s.record = Mock()
             s.assigned = "test car"
-            s.ready = SimpleNamespace(car="test car", rating=1234, fuel=2)
+            s.ready = SimpleNamespace(car="test car", rating=1234, fuel=1)
+            s.last_unit_due = 501
             s.after = SimpleNamespace(tickets=0)
             s.race_time = "01:13.000"
             s.bound_map = dict(city="沙漠迷雾", track="古老奇观", event_id=35)
@@ -163,6 +164,18 @@ class N74OptionsTests(unittest.TestCase):
             self.assertEqual(second["gained"], ["氮气爆发:4"])
             self.assertEqual(second["time"], first["time"])
             self.assertNotIn("awaiting_scan", second)
+
+            from ma9_agent.n74 import waiting_levels
+
+            s.gate = (12, 200)
+            s.waiting_for = dict(stage=3, until=563)
+            s.checkpoint("waiting", 12)
+            state = json.loads(s.state.read_bytes())
+            self.assertEqual(state["stage"], 12)
+            self.assertEqual(state["waiting_for"], s.waiting_for)
+            self.assertEqual(waiting_levels(state["history"], 500), {3})
+            self.assertFalse(waiting_levels(state["history"], 502))
+            self.assertIn("复查阶段 3", (Path(tmp) / "progress.txt").read_text("utf8"))
 
     def test_inspection_cannot_start_or_authorize_refill(self):
         s = object.__new__(Season)
@@ -209,6 +222,62 @@ class N74OptionsTests(unittest.TestCase):
         self.assertEqual(saved_gate(dict(gate=[12, 200], total=428)), 12)
         for bad in ([11, 200], [2, -1], [6, 1], [], [2, True], None, "[12,200]"):
             self.assertIsNone(saved_gate(dict(gate=bad, total=428)))
+
+    def test_waiting_budget_is_opt_in_and_never_buys_tickets(self):
+        from ma9_agent.n74_options import wait_budget
+
+        self.assertEqual(wait_budget(player_options('{"plan":"available"}')), 0)
+        self.assertEqual(wait_budget(player_options('{"plan":"wait"}')), 3600)
+        for plan in ("preview", "once", "five"):
+            opts = player_options(json.dumps({"plan": plan}))
+            opts.wait_minutes = 12
+            with self.assertRaises(ValueError):
+                wait_budget(opts)
+
+    def test_gate_wait_needs_a_real_timer_and_revalidates_before_input(self):
+        s = object.__new__(Season)
+        s.record, s.note, s.tap, s.read, s.check = Mock(), Mock(), Mock(), Mock(), Mock()
+        s.done, s.gate, s.remaining = 155, (12, 200), 5
+        s.overview = Mock(return_value=[s.done, 428])
+        s.checkpoint = Mock()
+        s.no_tickets = False
+        s.refill, s.racing, s.auto = SimpleNamespace(enabled=False), True, True
+        s.unavailable_levels, s.rechecked, s.failed = {2, 8}, set(), {8: "缺油"}
+        s.frame, s.rows = None, []
+        s.history = lambda: {
+            "2": dict(reason="缺油", fuel_due=530, goals={"累计桶滚:2": [0, 2]}),
+            "6": dict(reason="缺油", fuel_due=516, goals={"赢得比赛": [2, 3]}),
+            "8": dict(reason="缺油", fuel_due=600, goals={"赢得比赛": [2, 3]}),
+            "9": dict(reason="缺车", fuel_due=515, goals={"赢得比赛": [2, 3]}),
+        }
+        s.pick_recovery = Mock(return_value=8)
+        with patch("ma9_agent.n74.time.time", return_value=500), patch(
+            "ma9_agent.n74.time.monotonic", side_effect=[1, 180, 1, 180]
+        ), patch("ma9_agent.n74.read_balances", return_value=(10, 50)) as wallet:
+            s.wait_remaining = 90
+            self.assertIsNone(s.wait_for_fuel())
+            self.assertFalse(s.read.called)
+            s.wait_remaining = 900
+            wallet.side_effect = [(10, 50), (10, 50), (9, 50)]
+            with self.assertRaisesRegex(RuntimeError, "余额变化"):
+                s.wait_for_fuel()
+            s.pick_recovery.assert_not_called()
+            wallet.side_effect = None
+            self.assertEqual(s.wait_for_fuel(), 8)
+            self.assertEqual(s.unavailable_levels, {2})
+            self.assertEqual(s.rechecked, {8})
+            self.assertIsNone(s.wait_for_fuel())
+            self.assertEqual(s.wait_remaining, 576)
+            s.checkpoint.assert_called_with("waiting", 12)
+        s.rechecked.clear()
+        s.check.side_effect = RuntimeError("stop")
+        with patch("ma9_agent.n74.time.time", return_value=500), patch(
+            "ma9_agent.n74.read_balances", return_value=(10, 50)
+        ), patch("ma9_agent.n74.time.sleep") as pause:
+            with self.assertRaisesRegex(RuntimeError, "stop"):
+                s.wait_for_fuel()
+            pause.assert_not_called()
+        s.tap.assert_not_called()
 
     def test_card_missing_or_double_progress_fails_closed(self):
         from ma9_agent.n74 import consistent_goals, progress_percent

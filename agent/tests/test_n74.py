@@ -20,6 +20,34 @@ def word(x, y, text):
 
 
 class N74Tests(unittest.TestCase):
+    def test_missing_leading_digit_needs_two_matching_full_crops_and_percentage(self):
+        from unittest.mock import Mock
+        import numpy as np
+
+        s = object.__new__(Season)
+        s.safe = lambda: None
+        s.reader, s.ctx = Mock(), None
+        s.frame = np.zeros((720, 1280, 3), np.uint8)
+        s.text = "章节4"
+        s.rows = [
+            word(196, 78, "HYUNDAI"),
+            word(194, 107, "N VISI0N 74"),
+            word(225, 149, "71/428条件"),
+            word(66, 124, "39.95%"),
+        ]
+        correct = [word(209, 148, "171/428条件")]
+        wrong = [word(209, 148, "271/428条件")]
+        for crops in ([correct, []], [correct, wrong], [wrong, wrong]):
+            s.reader.read.side_effect = crops
+            with self.assertRaises(RuntimeError):
+                s.overview()
+        s.reader.read.side_effect = [correct, correct]
+        self.assertEqual(s.overview(), [171, 428])
+        s.rows[2]["text"] = "72/428条件"
+        s.reader.read.side_effect = [correct, correct]
+        with self.assertRaises(RuntimeError):
+            s.overview()
+
     def test_overlapping_counter_digit_requires_independent_percent(self):
         s = object.__new__(Season)
         s.safe = lambda: None
@@ -152,6 +180,7 @@ class N74Tests(unittest.TestCase):
         s.rows = [word(172, 104, "MAZDA"), word(172, 133, "FURAI")]
         s.vehicles = [dict(title="Mazda Furai")]
         s.assigned = None
+        s.ready = Mock(fuel=2)
         s.verify_car = lambda car: True
         s.refill = Mock(enabled=False, spent=False)
         s.refill_tickets = Mock()

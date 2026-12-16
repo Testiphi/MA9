@@ -1457,7 +1457,10 @@ class Reliability(IsolatedMPTest):
         mode = interface["option"]["特赛模式"]
         self.assertEqual(mode["default_case"], mode["cases"][0]["name"])
         self.assertEqual([case["pipeline_override"][season["entry"]]["custom_action_param"]
-                          for case in mode["cases"]], [{"plan": p} for p in ("preview","available","once","five")])
+                          for case in mode["cases"]], [{"plan": p} for p in ("preview","available","wait","once","five")])
+        from ma9_agent.n74_options import player_options
+        wait = player_options(json.dumps(mode["cases"][2]["pipeline_override"][season["entry"]]["custom_action_param"]))
+        self.assertEqual((wait.wait_minutes, wait.refill, wait.refill_limit), (60, False, 0))
         groups = {group["name"] for group in interface["group"]}
         self.assertTrue(all(task["group"][0] in groups for task in interface["task"]))
         options = interface["option"]

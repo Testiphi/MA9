@@ -1188,6 +1188,7 @@ def build_options() -> dict:
         "description":"自动推进最多 120 场。只在缺票且车辆有油时补活动票，不买油。每次都核对报价与扣款。",
         "cases":[dict(name=title, pipeline_override={"赛季_N74入口":{"custom_action_param":{"plan":key}}})
                  for key,title in (("preview","预演（不发车）"),("available","自动推进 · 现有票"),
+                                   ("wait","现有票 · 可等自然回油（累计 60 分钟）"),
                                    ("once","自动推进 · 最多补满1次（≤50蓝币）"),
                                    ("five","自动推进 · 最多补满5次（≤250蓝币）"))],
     }
