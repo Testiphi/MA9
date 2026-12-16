@@ -1652,16 +1652,18 @@
             "not_after": 31,
             "action": "hold_drift",
             "until_progress_gte": 29,
-            "max_duration_ms": 2800,
-            "exit_nitro": "sw",
-            "note": "ma9_ref(breadandcircuses) p=23 hold_brake(2.5s) -> drift p23..p29 exit=sw"
+            "max_duration_ms": 2500,
+            "exit_nitro": "orange",
+            "note": "ma9_ref(breadandcircuses) p=23 hold_brake(2.5s) -> drift p23..p29 exit=orange post_delay_ms=100 after=ref_02_swipe_left_p29",
+            "post_delay_ms": 100
           },
           {
             "id": "ref_02_swipe_left_p29",
             "progress_gte": 29,
             "not_after": 35,
             "action": "swipe_left",
-            "note": "ma9_ref(breadandcircuses) p=23->29 lane_left(n=1)"
+            "note": "ma9_ref(breadandcircuses) p=23->29 lane_left(n=1)",
+            "post_delay_ms": 217
           },
           {
             "id": "ref_03_swipe_right_p38",
@@ -2190,9 +2192,10 @@
             "not_after": 35,
             "action": "hold_drift",
             "until_progress_gte": 33,
-            "max_duration_ms": 1600,
-            "exit_nitro": "sw",
-            "note": "ma9_ref(waterside) p=30 hold_brake(1.3s) -> drift p30..p33 exit=sw"
+            "max_duration_ms": 1300,
+            "exit_nitro": "orange",
+            "note": "ma9_ref(waterside) p=30 hold_brake(1.3s) -> drift p30..p33 exit=orange post_delay_ms=100",
+            "post_delay_ms": 100
           },
           {
             "id": "ref_04_swipe_left_p39",
@@ -2249,9 +2252,10 @@
             "not_after": 93,
             "action": "hold_drift",
             "until_progress_gte": 91,
-            "max_duration_ms": 700,
+            "max_duration_ms": 400,
             "exit_nitro": "orange",
-            "note": "ma9_ref(waterside) p=89 hold_brake(0.4s) -> drift p89..p91 exit=orange"
+            "note": "ma9_ref(waterside) p=89 hold_brake(0.4s) -> drift p89..p91 exit=orange post_delay_ms=100",
+            "post_delay_ms": 100
           },
           {
             "id": "ref_12_double_nitro_p91",
@@ -2339,9 +2343,10 @@
             "not_after": 25,
             "action": "hold_drift",
             "until_progress_gte": 23,
-            "max_duration_ms": 1300,
-            "exit_nitro": "orange",
-            "note": "ma9_ref(thetunnel) p=20 hold_brake(1.0s) -> drift p20..p23 exit=orange"
+            "max_duration_ms": 1000,
+            "exit_nitro": "none",
+            "note": "ma9_ref(thetunnel) p=20 hold_brake(1.0s) -> drift p20..p23 exit=none post_delay_ms=100",
+            "post_delay_ms": 100
           },
           {
             "id": "ref_03_swipe_left_p34",
@@ -2377,9 +2382,10 @@
             "not_after": 65,
             "action": "hold_drift",
             "until_progress_gte": 63,
-            "max_duration_ms": 1800,
-            "exit_nitro": "sw",
-            "note": "ma9_ref(thetunnel) p=58 hold_brake(1.5s) -> drift p58..p63 exit=sw"
+            "max_duration_ms": 1500,
+            "exit_nitro": "none",
+            "note": "ma9_ref(thetunnel) p=58 hold_brake(1.5s) -> drift p58..p63 exit=none post_delay_ms=100",
+            "post_delay_ms": 100
           },
           {
             "id": "ref_08_blue_nitro_p69",
@@ -2394,9 +2400,10 @@
             "not_after": 81,
             "action": "hold_drift",
             "until_progress_gte": 79,
-            "max_duration_ms": 1800,
-            "exit_nitro": "sw",
-            "note": "ma9_ref(thetunnel) p=74 hold_brake(1.5s) -> drift p74..p79 exit=sw"
+            "max_duration_ms": 1500,
+            "exit_nitro": "none",
+            "note": "ma9_ref(thetunnel) p=74 hold_brake(1.5s) -> drift p74..p79 exit=none post_delay_ms=100",
+            "post_delay_ms": 100
           },
           {
             "id": "ref_10_swipe_right_p83",
@@ -11864,9 +11871,10 @@
             "not_after": 20,
             "action": "hold_drift",
             "until_progress_gte": 18,
-            "max_duration_ms": 1800,
+            "max_duration_ms": 1500,
             "exit_nitro": "blue",
-            "note": "ma9_ref(rockyvalley) p=13 hold_brake(1.5s) -> drift p13..p18 exit=blue"
+            "note": "ma9_ref(rockyvalley) p=13 hold_brake(1.5s) -> drift p13..p18 exit=blue post_delay_ms=100",
+            "post_delay_ms": 100
           },
           {
             "id": "ref_02_swipe_left_p21",
@@ -11902,9 +11910,10 @@
             "not_after": 48,
             "action": "hold_drift",
             "until_progress_gte": 46,
-            "max_duration_ms": 800,
+            "max_duration_ms": 500,
             "exit_nitro": "orange",
-            "note": "ma9_ref(rockyvalley) p=44 hold_brake(0.5s) -> drift p44..p46 exit=orange"
+            "note": "ma9_ref(rockyvalley) p=44 hold_brake(0.5s) -> drift p44..p46 exit=orange post_delay_ms=100",
+            "post_delay_ms": 100
           },
           {
             "id": "ref_07_swipe_left_p48",
@@ -11926,9 +11935,10 @@
             "not_after": 76,
             "action": "hold_drift",
             "until_progress_gte": 74,
-            "max_duration_ms": 800,
-            "exit_nitro": "orange",
-            "note": "ma9_ref(rockyvalley) p=72 hold_brake(0.5s) -> drift p72..p74 exit=orange"
+            "max_duration_ms": 500,
+            "exit_nitro": "none",
+            "note": "ma9_ref(rockyvalley) p=72 hold_brake(0.5s) -> drift p72..p74 exit=none post_delay_ms=100",
+            "post_delay_ms": 100
           },
           {
             "id": "ref_10_double_nitro_p83",
