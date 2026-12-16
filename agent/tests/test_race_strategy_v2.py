@@ -290,13 +290,13 @@ class StrategyV2ControllerTest(unittest.TestCase):
         self.assertIn("drift_release_progress", c_rel.reasons)
         self.assertIn("exit_sw", c_rel.reasons)
 
-        # 2. Release early when sw_ready after >=0.25s drift
+        # 2. A full bar must not truncate the drift.
         ctrl.reset()
         ctrl.step(5.0, 20, TDHudSnapshot())
         c_sw = ctrl.step(5.30, 22, TDHudSnapshot(sw_ready=True, nitro_fill=1.0))
-        self.assertEqual(c_sw.drift_cmd, "release")
-        self.assertEqual(c_sw.nitro_cmd, "double_tap")
-        self.assertIn("drift_release_sw_ready", c_sw.reasons)
+        self.assertEqual(c_sw.drift_cmd, "hold")
+        self.assertEqual(c_sw.nitro_cmd, "none")
+        self.assertTrue(ctrl.drift_active)
 
         # 3. Release by max_duration_ms timeout
         ctrl.reset()

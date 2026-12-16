@@ -106,7 +106,7 @@ def _program():
         else:
             digest = hashlib.sha256()
             for name in ("race_controller", "td_race_adapter", "mp_control", "td_hud_reader",
-                         "training_hud", "training_tape"):
+                         "training_hud", "training_tape", "td_route_retry"):
                 digest.update((folder / (name + ".py")).read_bytes())
             fingerprint = digest.hexdigest()[:16]
     except (OSError, ValueError, KeyError, TypeError):

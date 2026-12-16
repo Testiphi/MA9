@@ -224,8 +224,11 @@ class _RouteCheck:
     retries: int = 2
     gap: bool = False
 
+    def active(self, now, progress):
+        return progress <= self.deadline and self.issued <= now <= self.issued + .75
+
     def observe(self, now, progress, hud, fresh):
-        if progress > self.deadline or not self.issued <= now <= self.issued + .75:
+        if not self.active(now, progress):
             return "stop"
         if hud.icon_count and hud.icon_count != self.count:
             return "stop"
@@ -317,6 +320,100 @@ class _LeftFork:
         return None
 
 
+_INDUSTRIAL_RAMP = "industrial_second_ramp"
+
+
+@dataclass
+class _IndustrialRamp:
+    """The second right in industrialtour(59) belongs to a different fork."""
+    after: float | None = None
+    seen: float | None = None
+
+    def observe(self, now: float, progress: int, kinds: tuple[str, ...], selected: int, valid: bool) -> bool:
+        previous, self.seen = self.seen, None
+        if (not valid or not 64 <= progress <= 66 or self.after is None or now < self.after
+                or kinds != ("nitro_bottle", "straight_arrow", "flat_ramp")):
+            return False
+        if selected == 2:
+            # Already on the right ramp. Never chase a later highlight.
+            self.after = None
+            return False
+        if selected != 1:
+            return False
+        self.seen = now
+        return previous is not None and 0 < now - previous <= .40
+
+
+@dataclass
+class _SerialDrift:
+    """Opt-in for converted break2 actions. Never sleep in the HUD loop.
+
+    A positive post_delay_ms reserves the brake/nitro channels from brake
+    down through release, the script's pause and its exit input. Route actions
+    keep their original windows. Older, unmarked strategies use the old path.
+    """
+    index: int
+    kind: str
+    delay_ms: int
+    due: float | None = None
+    busy_until: float | None = None
+
+    # A marked adjacent swipe at the release threshold may also carry
+    # a dwell. Keep the swipe in its authored window, then send the exit.
+    route_delay_ms: int = 0
+    route_start: int = 0
+    route_seen: float | None = None
+
+    @classmethod
+    def start(cls, index: int, actions: list[dict[str, Any]]) -> _SerialDrift:
+        action = actions[index]
+        seq = cls(index, action.get("exit_nitro", "none"), action["post_delay_ms"])
+        if index + 1 < len(actions):
+            route = actions[index + 1]
+            if (route["action"] in ("swipe_left", "swipe_right")
+                    and route["progress_gte"] == action.get("until_progress_gte")):
+                seq.route_delay_ms = route.get("post_delay_ms", 0)
+                seq.route_start = route["progress_gte"]
+        return seq
+
+    def route_sent(self, index: int, now: float) -> None:
+        if self.route_delay_ms and index == self.index + 1:
+            if self.due is None:
+                # Late start at the route threshold, still wait for brake up.
+                self.delay_ms += self.route_delay_ms
+            else:
+                self.due = max(self.due, now) + self.route_delay_ms / 1000.0
+            self.route_delay_ms = 0
+
+    def release(self, now: float) -> None:
+        self.due = now + self.delay_ms / 1000.0
+
+    def advance(self, now: float, progress: int, fresh: bool) -> str:
+        if self.due is None or now + 1e-9 < self.due:
+            return "waiting"
+        if self.route_delay_ms:
+            # The lane gate can arrive several seconds after a timed
+            # release on a slow car. Only start the icon timeout at its gate.
+            if progress < self.route_start:
+                return "waiting"
+            if self.route_seen is None:
+                self.route_seen = now
+            return "expired" if now - self.route_seen > 0.850 else "waiting"
+        if self.busy_until is not None:
+            return "done" if now + 1e-9 >= self.busy_until else "waiting"
+        if self.kind == "none":
+            return "done"
+        # Do not replay an old exit on a later corner after a HUD gap.
+        if now - self.due > 0.850:
+            return "expired"
+        if not fresh:
+            return "waiting"
+        # Original nitro1/2 occupy 180/360 ms. A blue second tap is
+        # handled by the existing visual lock, not by another action here.
+        self.busy_until = now + (0.180 if self.kind == "yellow" else 0.360)
+        return "emit"
+
+
 class StrategyV2Controller:
     """Stateful progress%-driven Strategy v2 controller + nitro-bar micro-rules.
 
@@ -375,6 +472,11 @@ class StrategyV2Controller:
         self._drift_until_p: int | None = None
         self._drift_deadline_s: float = -1.0
         self._drift_exit_nitro: str = "none"
+        self._serial_drift: _SerialDrift | None = None
+        self._industrial_ramp = _IndustrialRamp() if (
+            self.doc and self.doc.get("event_id") == 2232
+            and any(a.get("id") == _INDUSTRIAL_RAMP for a in self.actions)
+        ) else None
         self._pending_nitro: list[tuple[float, str, str, int]] = []
         self._drift_index: int | None = None
         self.trace = ActionTrace()
@@ -406,6 +508,11 @@ class StrategyV2Controller:
 
     def activate_smart_drive_takeover(self) -> None:
         """Switch into visual smart-drive takeover (e.g., when race progress stalls)."""
+        if self._serial_drift is not None:
+            self._serial_drift = None
+            self.drift_active = False
+            self._drift_exit_nitro = "none"
+            self._blue_expire_t = -1.0
         self.smart_drive_takeover_active = True
         self.enable_aerial_guard = True
 
@@ -415,7 +522,7 @@ class StrategyV2Controller:
 
     @property
     def needs_route_icons(self) -> bool:
-        return self.has_target_fork or bool(self._targets)
+        return self.has_target_fork or bool(self._targets) or self._industrial_ramp is not None
 
     @property
     def needs_four_slots(self) -> bool:
@@ -424,6 +531,8 @@ class StrategyV2Controller:
     def note_route_gap(self, now: float) -> None:
         """A skipped HUD tick cannot authorize a retry on the next group."""
         self._drift_last_t = None
+        if self._industrial_ramp is not None:
+            self._industrial_ramp.seen = None
         check = self._verify_route
         if check is not None and now >= check.issued + .28:
             check.gap = True
@@ -475,6 +584,14 @@ class StrategyV2Controller:
                 self._blue_expire_t = t_s + 1.25
                 cmd.reasons.append(f"{reason}_arm")
         self.trace.write(index, "nitro", cmd.nitro_cmd)
+
+    def _guard_brake(self, t_s: float) -> str:
+        # A lost progress sample must not extend an explicitly timed brake.
+        if self.drift_active and self._serial_drift is not None and t_s >= self._drift_deadline_s:
+            self.drift_active = False
+            self._drift_exit_nitro = "none"
+            self._serial_drift.release(t_s)
+        return "hold" if self.drift_active else "release"
 
     def _smart_route(self, t_s, hud, cmd):
         """Debounce the highlighted slot and hold one destination per fork."""
@@ -529,6 +646,7 @@ class StrategyV2Controller:
         screen: ScreenState = ScreenState.RACE,
         tick: int | None = None,
         progress_accepted_now: bool = True,
+        route_retry_pending: bool = False,
     ) -> TDControlCommand:
         """Advance state machine by one tick.
 
@@ -549,6 +667,11 @@ class StrategyV2Controller:
 
         self.trace.begin(tick)
         if screen is not ScreenState.RACE:
+            if self._industrial_ramp is not None:
+                self._industrial_ramp = _IndustrialRamp()
+            if self._serial_drift is not None:
+                self._serial_drift = None
+                self._blue_expire_t = -1.0
             self._exit_only = None
             self._verify_route = None
         if screen in _INTERRUPTS:
@@ -574,7 +697,7 @@ class StrategyV2Controller:
             if self.actions and not smart_mode:
                 self.note_route_gap(t_s)
                 return TDControlCommand(
-                    drift_cmd="hold" if self.drift_active else "release",
+                    drift_cmd=self._guard_brake(t_s),
                     reasons=["guard:no_progress"],
                     source="guard:no_progress",
                 )
@@ -583,7 +706,7 @@ class StrategyV2Controller:
         elif not progress_is_acceptable(self.accepted_progress, progress, max_jump=self.max_progress_jump):
             self.note_route_gap(t_s)
             return TDControlCommand(
-                drift_cmd="hold" if self.drift_active else "release",
+                drift_cmd=self._guard_brake(t_s),
                 reasons=[f"guard:progress_rejected:{self.accepted_progress}->{progress}"],
                 source="guard:jump_rejected",
             )
@@ -598,6 +721,18 @@ class StrategyV2Controller:
                 if self.smart_drive_takeover_active
                 else ("strategy_v2" if self.doc is not None else ("smart_drive" if smart_mode else "fallback"))
             )
+        )
+
+        # Reserve the input window before dispatch, regardless of action order.
+        # A double tap would delay the swipe and invalidate a pending TD retry.
+        sw_reserved = hud_state.sw_ready and (
+            route_retry_pending or (self._verify_route is not None and self._verify_route.active(t_s, cur_progress))
+            or (self._left_fork is not None and not self._left_fork.closed
+                and self._left_fork.start <= cur_progress <= self._left_fork.end)
+            or any(i not in self._done_idx and i not in self._missed_idx
+                   and a["action"] in ("swipe_left", "swipe_right", "tap", "hold_drift", "double_tap_360", "nitro_cut")
+                   and action_window_status(a, cur_progress) == "due"
+                   for i, a in enumerate(self.actions))
         )
 
         # 0. Aerial ramp guard: detect selected ramp/barrel launch -> stop drift & burst aerial nitro
@@ -628,12 +763,17 @@ class StrategyV2Controller:
                     cmd.reasons.append("aerial_barrel_launch" if is_barrel else "aerial_ramp_launch")
 
             if t_s < self._aerial_nitro_until_t:
+                if self._serial_drift is not None:
+                    self._serial_drift = None
+                    self._blue_expire_t = -1.0
                 if self.drift_active or self._smart_drift_active:
                     self.drift_active = False
                     self._smart_drift_active = False
                     cmd.drift_cmd = "release"
                 if (
                     cmd.nitro_cmd == "none"
+                    and not sw_reserved
+                    and not (smart_mode and hud_state.sw_ready and hud_state.icon_count >= 2)
                     and hud_state.nitro_stage not in ("purple_sw", "orange")
                     and (t_s - self._last_nitro_t) >= 0.32
                 ):
@@ -654,25 +794,22 @@ class StrategyV2Controller:
             end_p, start, deadline, spray, origin = self._exit_only
             if smart_mode or t_s < self._drift_lock_until_t or (not valid and t_s >= deadline):
                 self._exit_only = None
-            elif valid and (cur_progress >= end_p or t_s >= deadline
-                            or (spray == "sw" and hud_state.sw_ready and t_s - start >= .25)):
+            elif valid and (cur_progress >= end_p or t_s >= deadline):
                 self._exit_only = None
-                self._emit_nitro_kind(spray, hud_state, t_s, cmd, f"exit_{spray}", index=origin)
+                if spray == "sw" and sw_reserved:
+                    self.trace.skip(origin, "sw_yield")
+                else:
+                    self._emit_nitro_kind(spray, hud_state, t_s, cmd, f"exit_{spray}", index=origin)
 
-        # 1. Check active hold_drift release (progress threshold, max_duration_ms, or sw_ready)
+        # 1. A full bar never ends a planned drift.
         if self.drift_active:
             p_done = self._drift_until_p is not None and cur_progress >= self._drift_until_p
             t_done = t_s >= self._drift_deadline_s
-            sw_done = (
-                self._drift_exit_nitro == "sw"
-                and hud_state.sw_ready
-                and (t_s - self._drift_start_t) >= 0.25
-            )
             early = False
             remaining = self._drift_deadline_s - t_s
             duration = self._drift_deadline_s - self._drift_start_t
-            if (valid and not (p_done or t_done or sw_done) and previous is not None
-                    and held is not None and self._drift_exit_nitro == "sw"
+            if (valid and not (p_done or t_done) and previous is not None
+                    and held is not None and self._serial_drift is None and self._drift_exit_nitro == "sw"
                     and self._drift_until_p is not None and cur_progress > self._drift_start_p
                     and .300 - 1e-9 <= t_s - previous <= .850 + 1e-9
                     and 0 < remaining <= min(.100, duration * .05) + 1e-9
@@ -685,16 +822,16 @@ class StrategyV2Controller:
                                                   id=self.actions[held].get("id", f"a{held}"),
                                                   p=cur_progress, remaining_ms=round(remaining * 1000),
                                                   applied=early))
-            if p_done or t_done or sw_done or early:
+            if p_done or t_done or early:
                 self.drift_active = False
                 cmd.drift_cmd = "release"
-                why = (
-                    "drift_release_progress"
-                    if p_done
-                    else ("drift_release_sw_ready" if sw_done else "drift_release_timeout")
-                )
+                why = "drift_release_progress" if p_done else "drift_release_timeout"
                 cmd.reasons.append("drift_release_near_deadline" if early else why)
-                if self._drift_exit_nitro != "none":
+                if self._serial_drift is not None:
+                    self._serial_drift.release(t_s)
+                elif self._drift_exit_nitro == "sw" and sw_reserved:
+                    self.trace.skip(self._drift_index, "sw_yield")
+                elif self._drift_exit_nitro != "none":
                     self._emit_nitro_kind(
                         self._drift_exit_nitro, hud_state, t_s, cmd, f"exit_{self._drift_exit_nitro}",
                         index=self._drift_index,
@@ -703,11 +840,31 @@ class StrategyV2Controller:
             else:
                 cmd.drift_cmd = "hold"
 
+        sequence = self._serial_drift
+        if sequence is not None:
+            state = sequence.advance(t_s, cur_progress, progress_accepted_now and hud_state.hud_alive)
+            if state == "emit" and sequence.kind == "sw" and sw_reserved:
+                self.trace.skip(sequence.index, "sw_yield")
+                self._serial_drift = None
+            elif state == "emit":
+                self._emit_nitro_kind(sequence.kind, hud_state, t_s, cmd, f"exit_{sequence.kind}", index=sequence.index)
+                if (self._industrial_ramp is not None and sequence.kind == "orange"
+                        and self.actions[sequence.index].get("id") == "mp_13_drift_p59"):
+                    # Complete the reference double (360 ms), then its 1 s pause.
+                    self._industrial_ramp.after = t_s + 1.360
+            elif state in ("expired", "done"):
+                if state == "expired":
+                    cmd.reasons.append("drift_exit_expired")
+                    self.trace.skip(sequence.index, "drift_exit_expired")
+                self._serial_drift = None
+
         # 2. Fire scheduled delayed nitro commands (post-360 nitro or nitro_pair 2nd tap)
         remaining_pending = []
         for due_t, nkind, reason, origin in self._pending_nitro:
             if t_s >= due_t:
-                if not self.drift_active and cmd.nitro_cmd == "none":
+                if nkind == "sw" and sw_reserved:
+                    self.trace.skip(origin, "sw_yield")
+                elif self._serial_drift is None and not self.drift_active and cmd.nitro_cmd == "none":
                     self._emit_nitro_kind(nkind, hud_state, t_s, cmd, reason, index=origin)
                 else:
                     self.trace.skip(origin, "deferred_drift" if self.drift_active else "deferred_busy")
@@ -716,6 +873,7 @@ class StrategyV2Controller:
         self._pending_nitro = remaining_pending
 
         # 3. Dispatch due Strategy v2 progress_gte actions
+        starting_serial_drift = False
         dispatched = False
         for idx, pt in enumerate(self.actions):
             if idx in self._done_idx or idx in self._missed_idx:
@@ -735,6 +893,20 @@ class StrategyV2Controller:
                 continue
 
             act = pt["action"]
+            if act == "nitro_sw" and (sw_reserved or self.drift_active):
+                # Try again only inside the authored progress window.
+                continue
+            # Leave deferred actions unconsumed. The original not_after
+            # check above still expires them, even during a long brake.
+            if (self._serial_drift is not None or starting_serial_drift) and act not in ("swipe_left", "swipe_right", "tap"):
+                continue
+            serial_ms = pt.get("post_delay_ms", 0) if act == "hold_drift" else 0
+            if (serial_ms and t_s >= self._drift_lock_until_t
+                    and (cmd.route_cmd != "none" or cmd.nitro_cmd != "none" or t_s - self._last_nitro_t < .180)):
+                # An earlier swipe in the same source block must be sent
+                # before brake down. The actuator applies brake before route.
+                starting_serial_drift = True
+                continue
             aid = pt.get("id", f"a{idx}")
             if aid == "target_left_fork":
                 continue
@@ -743,7 +915,15 @@ class StrategyV2Controller:
             swipe = act in ("swipe_left", "swipe_right")
             target = self._targets.get(idx)
             check = None
-            if swipe and (self.wait_for_icons or target):
+            if aid == _INDUSTRIAL_RAMP:
+                # Exactly one adjacent swipe. A frozen highlight is not a retry cue.
+                if self._industrial_ramp is None or not self._industrial_ramp.observe(
+                    t_s, cur_progress, tuple(hud_state.icon_kinds), hud_state.selected_icon_idx,
+                    valid and hud_state.icon_count == 3 and act == "swipe_right" and not self.drift_active
+                    and cmd.route_cmd == "none",
+                ):
+                    continue
+            elif swipe and (self.wait_for_icons or target):
                 if smart_mode or not progress_accepted_now or not _valid_highlight(hud_state):
                     continue
                 count, origin = hud_state.icon_count, hud_state.selected_icon_idx
@@ -818,6 +998,8 @@ class StrategyV2Controller:
             if swipe:
                 self.trace.write(idx, "route", act)
                 cmd.route_cmd = act
+                if self._serial_drift is not None:
+                    self._serial_drift.route_sent(idx, t_s)
                 cmd.reasons.append(f"{aid}:{act}")
                 self._verify_route = check
             elif act == TDActionKind.TAP.value:
@@ -843,6 +1025,9 @@ class StrategyV2Controller:
                     max_ms = int(pt.get("max_duration_ms", DEFAULT_MAX_DRIFT_MS))
                     self._drift_deadline_s = t_s + max_ms / 1000.0
                     self._drift_exit_nitro = str(pt.get("exit_nitro", "none"))
+                    if serial_ms:
+                        self._smart_drift_active = False
+                        self._serial_drift = _SerialDrift.start(idx, self.actions)
                     self._blue_expire_t = -1.0
                     cmd.drift_cmd = "hold"
                     cmd.reasons.append(f"{aid}:hold_drift")
@@ -944,7 +1129,8 @@ class StrategyV2Controller:
         if smart_mode:
             self._smart_route(t_s, hud_state, cmd)
 
-            if hud_state.minimap_valid and t_s >= self._drift_lock_until_t and not self.drift_active:
+            if (hud_state.minimap_valid and t_s >= self._drift_lock_until_t
+                    and not self.drift_active and self._serial_drift is None):
                 abs_tilt = abs(hud_state.minimap_tilt)
                 enter_weak = abs_tilt >= 22.0
                 enter_strong = (abs_tilt >= 28.0) or hud_state.minimap_sharp_road
@@ -973,7 +1159,7 @@ class StrategyV2Controller:
                             self._smart_straight_streak = 0
                             self._smart_curve_streak = 0
                             cmd.drift_cmd = "release"
-                            if cmd.nitro_cmd == "none":
+                            if cmd.nitro_cmd == "none" and not (hud_state.sw_ready and cmd.route_cmd != "none"):
                                 cmd.nitro_cmd = "double_tap"
                                 self._last_nitro_t = t_s
                                 cmd.reasons.append("smart_minimap_drift_exit_nitro")
@@ -984,12 +1170,15 @@ class StrategyV2Controller:
 
         # 5. Lightweight nitro-bar micro-rules when idle
         any_drift_active = self.drift_active or self._smart_drift_active
-        if self._exit_only is None and not any_drift_active and cmd.nitro_cmd == "none" and (cur_progress >= 1 or t_s >= 1.80):
+        if (not starting_serial_drift and self._serial_drift is None and self._exit_only is None and not any_drift_active
+                and cmd.nitro_cmd == "none" and (cur_progress >= 1 or t_s >= 1.80)):
             sw_blocked = progress_in_ranges(cur_progress, self.policy.sw_suppress_ranges)
             blue_blocked = progress_in_ranges(cur_progress, self.policy.blue_suppress_ranges)
             if (
                 self.policy.auto_sw
                 and hud_state.sw_ready
+                and not sw_reserved
+                and cmd.drift_cmd == "release" and cmd.route_cmd == "none"
                 and hud_state.nitro_stage != "purple_sw"
                 and not sw_blocked
                 and (t_s - self._last_nitro_t) >= 0.70

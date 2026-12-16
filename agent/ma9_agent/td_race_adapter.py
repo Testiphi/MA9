@@ -19,6 +19,7 @@ from .ma9_log import log as event_log
 from .mp_control import cancellable_sleep, stopping, touch_swipe
 from .training_tape import TrainingTape
 
+from copy import copy
 from dataclasses import dataclass, field
 import hashlib
 import json
@@ -37,7 +38,8 @@ from .race_controller import (
 from .race_strategy_schema import DEFAULT_ALLOWED_LIVE_STATUSES, RaceStrategyCatalog
 from .selection_runtime import frame_of
 from .huawei_overlay import candidate as huawei_candidate
-from .td_hud_reader import TDHudFrameReading, TDHudReader
+from .td_hud_reader import TDHudFrameReading, TDHudReader, TDRouteIconDetector
+from .td_route_retry import RetryGuard, frame_for, route_retry_enabled, with_retry
 
 CONTACT_BRAKE = 1
 CONTACT_NITRO = 2
@@ -101,6 +103,7 @@ class MaaTDTouchActuator:
         self.nitro_cut_hold_s = float(nitro_cut_hold_s)
         self.coords = dict(coords)
         self.drift_held: bool = False
+        self.last_swipe_ok = False
         self.touch_counts: dict[str, int] = {
             "drift_down": 0,
             "drift_up": 0,
@@ -176,18 +179,20 @@ class MaaTDTouchActuator:
             return
         _wait_job(self._submit("up", contact, self.controller.post_touch_up, contact=contact))
 
-    def _swipe(self, x1: int, y1: int, x2: int, y2: int, *, contact: int) -> None:
+    def _swipe(self, x1: int, y1: int, x2: int, y2: int, *, contact: int) -> bool:
+        # Only the input backend can acknowledge submission. The game may still
+        # ignore it. Keep the original counters and failure handling unchanged.
         if self._movable:
             if not touch_swipe(self._context, (x1, y1), (x2, y2), self.swipe_duration_ms,
                                contact=contact, sleep=self._sleep, observer=self._observer):
                 self._check_active()
                 raise RuntimeError("route_swipe_failed")
-            return
+            return True
         if self._use_direct:
             from maa.pipeline import JActionType, JSwipe
 
             self._check_active()
-            self._submit("swipe", contact, self._context.run_action_direct,
+            result = self._submit("swipe", contact, self._context.run_action_direct,
                 JActionType.Swipe,
                 JSwipe(
                     begin=(int(x1), int(y1), 1, 1),
@@ -197,13 +202,13 @@ class MaaTDTouchActuator:
                     pressure=1,
                 ),
             )
-            return
+            return getattr(result, "success", False) is True
         self._check_active()
-        _wait_job(
-            self._submit("swipe", contact, self.controller.post_swipe,
-                int(x1), int(y1), int(x2), int(y2), self.swipe_duration_ms, contact=contact
-            )
+        job = self._submit("swipe", contact, self.controller.post_swipe,
+            int(x1), int(y1), int(x2), int(y2), self.swipe_duration_ms, contact=contact
         )
+        result = job.wait() if callable(getattr(job, "wait", None)) else job
+        return getattr(result, "succeeded", False) is True
 
     def _release_drift_if_held(self) -> None:
         if self.drift_held:
@@ -217,6 +222,7 @@ class MaaTDTouchActuator:
 
     def apply(self, cmd: TDControlCommand) -> None:
         """Apply one tick's ``TDControlCommand`` across dedicated contact slots."""
+        self.last_swipe_ok = False
         try:
             self._check_active()
             self._apply(cmd)
@@ -268,12 +274,12 @@ class MaaTDTouchActuator:
         if cmd.route_cmd == "swipe_left":
             x1, y1 = self.coords["swipe_left_from"]
             x2, y2 = self.coords["swipe_left_to"]
-            self._swipe(x1, y1, x2, y2, contact=CONTACT_ROUTE)
+            self.last_swipe_ok = self._swipe(x1, y1, x2, y2, contact=CONTACT_ROUTE)
             self.touch_counts["route_swipe_left"] += 1
         elif cmd.route_cmd == "swipe_right":
             x1, y1 = self.coords["swipe_right_from"]
             x2, y2 = self.coords["swipe_right_to"]
-            self._swipe(x1, y1, x2, y2, contact=CONTACT_ROUTE)
+            self.last_swipe_ok = self._swipe(x1, y1, x2, y2, contact=CONTACT_ROUTE)
             self.touch_counts["route_swipe_right"] += 1
         elif cmd.route_cmd == "tap" and cmd.route_target is not None:
             tx, ty = cmd.route_target
@@ -385,6 +391,7 @@ def run_td_strategy_race(
     *,
     hud_reader: TDHudReader | None = None,
     wait_for_icons: bool = False,
+    enable_route_retry: bool | None = None,
     enable_aerial_guard: bool = False,
     late_drift_guard: bool = False,
     low_fill_drift_guard: bool = False,
@@ -399,6 +406,7 @@ def run_td_strategy_race(
     verify_settlement: bool = False,
     on_hud_gap: Callable[[np.ndarray], str | None] | None = None,
     training_tape: TrainingTape | None = None,
+    on_drive_tick: Callable | None = None,
     manual_replay: Any = None,
     post_race_missing_s: float = 2.5,
     tick_interval_s: float = 0.05,
@@ -412,6 +420,7 @@ def run_td_strategy_race(
 
     Never clicks post-race/ad settlement buttons directly; instead releases all
     held contacts and exits cleanly so the caller's Pipeline handles settlement.
+    enable_route_retry overrides the per-task pipeline switch (default on).
     """
     if join_in_progress and (strategy_doc is not None or manual_replay is not None
                              or not smart_drive_fallback or not verify_settlement or on_hud_gap is None):
@@ -425,6 +434,9 @@ def run_td_strategy_race(
         drift_deadline_guard=drift_deadline_guard,
         smart_drive_fallback=smart_drive_fallback,
     )
+    retry_requested = route_retry_enabled(context, enable_route_retry)
+    retry = RetryGuard.for_controller(controller, manual_replay) if retry_requested else None
+    outer_probe = TDRouteIconDetector(four_slots=True) if retry is not None else None
     reader = (
         hud_reader
         if hud_reader is not None
@@ -435,6 +447,10 @@ def run_td_strategy_race(
     )
     if controller.needs_route_icons and isinstance(reader, TDHudReader):
         reader.enable_route_icons(four_slots=controller.needs_four_slots)
+    if retry is not None and isinstance(reader, TDHudReader) and not reader.detect_icons:
+        # Keep an externally supplied reader reusable for a subsequent off race.
+        reader = copy(reader)
+        reader.enable_route_icons(four_slots=False)
     sleep = cancellable_sleep(context, sleep)
     reader.reset()
     actuator = MaaTDTouchActuator(context.tasker.controller, context=context, sleep=sleep)
@@ -442,6 +458,10 @@ def run_td_strategy_race(
         for flag in ("late_drift_guard", "low_fill_drift_guard", "drift_deadline_guard"):
             if getattr(controller, flag):
                 training_tape.settings[flag] = True
+        # Record an explicit opt-out too, so replay never has to infer it from a default.
+        training_tape.settings.update(enable_route_retry=retry_requested, route_retry_active=retry is not None)
+        if retry is not None:
+            training_tape.settings.update(detect_icons=True, route_retry_count=0)
         actuator.trace_inputs(training_tape)
 
     track_label = (
@@ -640,14 +660,33 @@ def run_td_strategy_race(
                         reading.progress_for_controller,
                         snap,
                         screen=ScreenState.RACE, tick=ticks, progress_accepted_now=reading.progress_accepted_now,
+                        route_retry_pending=retry is not None and retry.pending is not None,
                     )
                 prev_drift = actuator.drift_held
+                if retry is not None:
+                    # Reuse this capture. A partial four-slot menu may look binary
+                    # to the normal reader, so veto it without changing that reader.
+                    blocked = len(reading.icons) == 2 and outer_probe.has_outer_slot(frame)
+                    age_ms = round((monotonic() - now) * 1000)
+                    observation = frame_for(
+                        controller, cmd, tick=ticks, now=race_t_ms + age_ms, age_ms=age_ms,
+                        progress=reading.progress_for_controller, fresh=reading.progress_accepted_now,
+                        hud=snap, icons=reading.icons, held=prev_drift, blocked=blocked,
+                    )
+                    proposal = retry.before_apply(observation)
+                    cmd = with_retry(cmd, proposal)
                 if training_tape is not None:
                     applying_ns = time.perf_counter_ns()
                 actuator.apply(cmd)
                 if stopping(context):
                     stop_status, stop_reason = "stopped", "tasker_stopping"
                     break
+                if retry is not None:
+                    retry.applied(ticks, actuator.last_swipe_ok)
+                    if proposal is not None and actuator.last_swipe_ok and training_tape is not None:
+                        training_tape.settings["route_retry_count"] += 1
+                if on_drive_tick is not None:
+                    on_drive_tick(race_t_ms, reading, cmd, actuator.touch_counts)
                 if training_tape is not None:
                     training_tape.record(
                         ticks, race_t_ms, reading, cmd, prev_drift, actuator.drift_held,
@@ -694,6 +733,8 @@ def run_td_strategy_race(
                 # Unknown screen (loading or transition)
                 actuator.release_all()
                 controller.note_route_gap(elapsed)
+                if retry is not None:
+                    retry.reset()
                 gap = now - last_hud_seen_t
                 if race_started:
                     max_gap = max(max_gap, gap)

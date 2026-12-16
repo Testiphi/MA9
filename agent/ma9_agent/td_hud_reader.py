@@ -26,16 +26,26 @@ import numpy as np
 from .race_controller import ScreenState, StrategyV2Controller, TDControlCommand, TDHudSnapshot
 from .race_strategy_schema import MAX_PROGRESS_JUMP, progress_is_acceptable
 
-DEFAULT_PROGRESS_TEMPLATE_NPZ = (
-    Path(__file__).resolve().parents[2] / "data" / "generated" / "td_progress_digits.npz"
-)
+
+def _default_progress_template(module: Path) -> Path:
+    # PyInstaller nests ma9_agent inside agent/ma9-agent/_internal. Resolve
+    # only that marked package, never the caller's cwd or another checkout.
+    base = module.resolve().parents[1]
+    if (base.name == "_internal" and base.parent.name == "ma9-agent"
+            and base.parent.parent.name == "agent"
+            and (base.parents[2] / ".ma9-portable-root").is_file()):
+        base = base.parent.parent
+    return base.parent / "data" / "generated" / "td_progress_digits.npz"
+
+
+DEFAULT_PROGRESS_TEMPLATE_NPZ = _default_progress_template(Path(__file__))
 
 _Y_IDX_1080 = (np.arange(720) * 1080 // 720).astype(np.intp)
 _X_IDX_1080 = (np.arange(1280) * 1920 // 1280).astype(np.intp)
 
 
 def resolve_progress_template_path(project_root: str | Path | None = None) -> Path:
-    """Locate ``td_progress_digits.npz`` under an explicit root or the repository root."""
+    """Locate the digit templates under an explicit root or the module's own distribution."""
     if project_root is not None:
         candidate = Path(project_root) / "data" / "generated" / "td_progress_digits.npz"
         if candidate.is_file():
@@ -516,6 +526,19 @@ class TDRouteIconDetector:
             blue_score=round(blue_in_sel, 3),
             glyph_stats=gstats,
         )
+
+    def has_outer_slot(self, frame: np.ndarray, *, bgr: bool = True) -> bool:
+        """Veto a binary retry if either outer icon of a four-way menu is visible.
+
+        A separate four-slot detector probes the same frame without changing the
+        slots seen by the original controller or its dedicated route handlers.
+        """
+        if not self.four_slots:
+            raise ValueError("An outer-slot probe requires a four-slot detector")
+        band = _crop_roi_720p_rgb(
+            frame, self._BAND_Y0, self._BAND_Y1, self._BAND_X0, self._BAND_X1, bgr=bgr
+        ).astype(np.float32)
+        return any(self._eval_slot(band, x) is not None for x in (524, 755))
 
     def detect(self, frame: np.ndarray, *, bgr: bool = True) -> tuple[list[TDRouteIcon], int]:
         """Detect visible TouchDrive route icons and return ``(icons, selected_idx)``."""

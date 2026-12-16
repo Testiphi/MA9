@@ -115,6 +115,22 @@ class TDProgressReaderTest(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.reader = TDProgressReader()
 
+    def test_portable_template_is_relative_to_its_own_marked_package(self):
+        from tempfile import TemporaryDirectory
+        from ma9_agent.td_hud_reader import _default_progress_template
+        with TemporaryDirectory() as folder:
+            root = Path(folder).resolve() / "测试包"
+            source = root / "agent/ma9_agent/td_hud_reader.py"
+            bundled = root / "agent/ma9-agent/_internal/ma9_agent/td_hud_reader.py"
+            bundled.parent.mkdir(parents=True)
+            digits = Path("data/generated/td_progress_digits.npz")
+            self.assertEqual(_default_progress_template(source), root / digits)
+            self.assertNotEqual(_default_progress_template(bundled), root / digits)
+            (root / ".ma9-portable-root").touch()
+            self.assertEqual(_default_progress_template(bundled), root / digits)
+            self.assertEqual(_default_progress_template(source), root / digits)
+            self.assertNotEqual(_default_progress_template(root / "other/_internal/ma9_agent/reader.py"), root / digits)
+
     def test_reads_single_two_and_three_digit_progress_in_bgr_and_rgb(self) -> None:
         for val in (0, 5, 9, 10, 42, 87, 99, 100):
             with self.subTest(progress=val):
