@@ -22,7 +22,16 @@ import runtime_action  # noqa: F401 - multiplayer, duel defense, self-check, acc
 from ma9_agent import user_garage_mfa  # noqa: F401 - user garage scan, export, accumulate
 
 
+def configure_output() -> None:
+    # A Windows host can redirect our streams as CP936 even when the source
+    # launcher uses UTF-8. Raw OCR and model names may contain any Unicode.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+
+
 def main() -> None:
+    configure_output()
     if len(sys.argv) < 2:
         raise SystemExit("Agent socket id required")
     root = Path(sys.executable).resolve().parents[2]
