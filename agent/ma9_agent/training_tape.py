@@ -305,6 +305,19 @@ def _lock(file):
         fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
+def _write_race(context, draft, key, payload, images, *, append):
+    with ZipFile(draft, "a" if append else "x", ZIP_DEFLATED, compresslevel=9) as z:
+        z.comment = draft.stem.encode("ascii")
+        z.writestr(key + ".json", payload)
+        if images:
+            with z.open(key + ".bin", "w") as stream:
+                for image in images:
+                    if stopping(context):
+                        return False
+                    stream.write(image)
+    return True
+
+
 def _publish(context, base, payload, images):
     root = base / "training_tapes" / "batches-v3"
     if root.resolve() != root.absolute():
@@ -338,15 +351,8 @@ def _publish(context, base, payload, images):
             if active:
                 shutil.copyfile(active, draft)
             key = uuid4().hex
-            with ZipFile(draft, "a" if active else "x", ZIP_DEFLATED, compresslevel=9) as z:
-                z.comment = target.stem.encode("ascii")
-                z.writestr(key + ".json", payload)
-                if images:
-                    with z.open(key + ".bin", "w") as stream:
-                        for image in images:
-                            if stopping(context):
-                                return "stopped"
-                            stream.write(image)
+            if not _write_race(context, draft, key, payload, images, append=active is not None):
+                return "stopped"
             total = draft.stat().st_size + sum(s for _, p, s in batches if p != active)
             victims = []
             for stamp, path, size in batches:
@@ -368,8 +374,25 @@ def _publish(context, base, payload, images):
             if stopping(context):
                 return "stopped"
             if active:
-                os.replace(draft, target)
-            elif os.name == "nt":
+                try:
+                    os.replace(draft, target)
+                    return target.relative_to(base).as_posix()
+                except PermissionError as exc:
+                    # Windows readers may hold the previous ZIP open without
+                    # FILE_SHARE_DELETE. Leave it untouched and publish only the
+                    # new race, still under the writer lock and original quota.
+                    if getattr(exc, "winerror", None) not in (5, 32, 33):
+                        raise
+                    target = root / (prefix + uuid4().hex + ".zip")
+                    draft = Path(tmp) / target.name
+                    if stopping(context) or not _write_race(context, draft, key, payload, images, append=False):
+                        return "stopped"
+                    existing = sum(size for _, path, size in batches if path.exists())
+                    if existing + draft.stat().st_size > QUOTA:
+                        return "quota"
+                    if stopping(context):
+                        return "stopped"
+            if os.name == "nt":
                 draft.rename(target)
             else:
                 os.link(draft, target)

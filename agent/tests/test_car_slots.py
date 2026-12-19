@@ -1,4 +1,4 @@
-"""Numbered selection is a hint inside an existing allow-list."""
+"""Player-defined slot orders and optional exact-model fallbacks."""
 
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -25,19 +25,53 @@ class SlotTests(unittest.TestCase):
 
     def test_scope_model_and_ordinal_are_not_transferable(self):
         title = "KTM X-Bow GTX"
-        config = {"loot": {title: 6}, "cup.D": {title: 3}, "hunt": {"Another Car": 1}}
+        config = {"loot": {title: 6}, "classic.青铜": {title: 3}, "weekend": {"Another Car": 1}}
         self.assertIsNone(slots.choose_hint(self.root, "loot", [title]))
         self.file.write_text(json.dumps(config), encoding="utf-8-sig")
         self.assertEqual(slots.choose_hint(self.root, "loot", ["KTM X BOW GTX"]), ("KTM X BOW GTX", 6))
-        self.assertEqual(slots.choose_hint(self.root, "cup.D", [title]), (title, 3))
-        self.assertIsNone(slots.choose_hint(self.root, "cup.C", [title]))
-        self.assertIsNone(slots.choose_hint(self.root, "hunt", [title]))
-        self.assertEqual(slots.choose_hint(self.root, "hunt", [title], 9), (title, 9))
+        self.assertEqual(slots.choose_hint(self.root, "classic.青铜", [title]), (title, 3))
+        self.assertIsNone(slots.choose_hint(self.root, "classic.白银", [title]))
+        self.assertIsNone(slots.choose_hint(self.root, "weekend", [title]))
+        self.assertEqual(slots.choose_hint(self.root, "weekend", [title], 9), (title, 9))
         with self.assertRaises(ValueError):
-            slots.choose_hint(self.root, "cup.D", [title, "Another Car"], 6)
+            slots.choose_hint(self.root, "classic.青铜", [title, "Another Car"], 6)
         for value in (False, True, 0, -1, 201, "2", 2.0, None):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 slots.slot_number(value)
+
+    def test_player_order_and_optional_classic_total_use_only_explicit_values(self):
+        order = slots.league_order("３３，３４／３４")
+        self.assertEqual(order, (33, 34))
+        self.assertEqual(order.total, 34)
+        self.assertIsNone(getattr(slots.league_order("17,5"), "total", None))
+        self.assertEqual(slots.slot_order("3、1；5  7"), (3, 1, 5, 7))
+        for text in ("", "0", "01", "201", "1,1", "5/4", "1//2", "2/", "1/201", "1/1/9"):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                slots.league_order(text)
+        self.file.write_text(json.dumps({"classic.翡翠": "33,34/34", "loot": [12, 6]}), encoding="utf8")
+        self.assertEqual(slots.read_slots(self.root, "classic.翡翠").total, 34)
+        self.assertEqual(slots.read_slots(self.root, "classic.白金"), {})
+        self.assertEqual(slots.choose_hint(self.root, "loot", []), (12, 6))
+        self.assertIsNone(slots.choose_hint(self.root, "weekend", []))
+
+    def test_only_active_mode_and_current_league_may_use_persisted_inputs(self):
+        mode = {"slot_mode": "classic"}
+        data = {"classic_0": "3,1", "classic_4": "33,34/34", "trial_1": "6", "slot_order": "9"}
+        ctx = SimpleNamespace(get_node_data=lambda name: {"attach": mode if name.endswith("模式") else data})
+        classic = slots.interface_slots(ctx, scope="classic")
+        self.assertEqual(classic, {"青铜": (3, 1), "翡翠": (33, 34)})
+        self.assertEqual(classic["翡翠"].total, 34)
+        self.assertEqual(slots.interface_slots(ctx, scope="trial"), {})
+        self.assertEqual(slots.interface_slots(ctx, scope="loot"), {})
+        mode["slot_mode"] = "trial"
+        self.assertEqual(slots.interface_slots(ctx, scope="trial"), {"菜鸟": (6,)})
+        mode["slot_mode"] = "order"
+        self.assertEqual(slots.interface_slots(ctx, scope="classic"), {})
+        self.assertEqual(slots.interface_slots(ctx, scope="weekend"), (9,))
+        mode["slot_mode"] = "off"
+        self.assertEqual(slots.interface_slots(ctx), {})
+        mode["slot_mode"] = "local"
+        self.assertIsNone(slots.interface_slots(ctx))
 
     def test_duplicates_are_invalid(self):
         for text in (
@@ -60,6 +94,10 @@ class SlotTests(unittest.TestCase):
         self.assertIsNone(slots.displacement(self.frame, self.frame))
         repeated = np.tile(f[:, :320], (1, 4, 1))
         self.assertIsNone(slots.displacement(repeated, np.roll(repeated, -459, axis=1)))
+        wide = np.roll(f, -932, axis=1)
+        self.assertEqual(slots.displacement(f, wide, wide=True), 932)
+        self.assertFalse(slots.stationary(f, wide))
+        self.assertTrue(slots.stationary(wide, wide.copy()))
 
     def test_physical_holes_empty_tank_other_model_and_blocked_card(self):
         f = self.frame
@@ -94,8 +132,8 @@ class SlotTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "余额"):
                 e.numbered_card("Title", 4, (1, 5))
 
-            def changed(*_):
-                if e.read.call_count == 2:
+            def changed(*_, **kwargs):
+                if kwargs.get("visual_only"):
                     e.frame[515:600, 662:831] = 211
 
             e.read.side_effect = changed

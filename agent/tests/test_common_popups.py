@@ -125,6 +125,24 @@ class CommonPopupCatalogTest(unittest.TestCase):
 
 
 class CommonPopupClassifierTest(unittest.TestCase):
+    def test_wrapped_level_mission_waits_only_with_a_positioned_suffix(self):
+        from ma9_agent.common_popups import pass_toast
+        from ma9_agent.navigation import route
+        frame = _blank_bgr()
+        base = [_word("级别", (482,132,83,46)), _word("05", (554,121,92,61)),
+                _word("现已解锁", (633,131,163,51)), _word("已完成√", (213,644,129,33)),
+                _word("还差146点传奇点数就能达到下", (874,590,336,33))]
+        self.assertFalse(pass_toast(frame, base))
+        for suffix in ("级别", "一级别"):
+            rows = [*base, _word(suffix, (1178,620,56,29))]
+            self.assertTrue(pass_toast(frame, rows))
+            self.assertEqual(route(frame, rows, "gauntlet", None), ("animation", None))
+            for risk in ("确认", "¥40", "购买", "补油", "充值", "网络中断"):
+                self.assertFalse(pass_toast(frame, [*rows, _word(risk, conf=.1)]))
+        for bad in (_word("级别"), _word("级别", (1178,620,56,29), .6),
+                    _word("别", (1178,620,56,29)), _word("级别", (1178,608,56,24))):
+            self.assertFalse(pass_toast(frame, [*base, bad]))
+
     def test_concurrent_login_preempts_generic_close_x(self) -> None:
         frame = _frame_with_pink_close_x()
         words = [
@@ -288,6 +306,13 @@ class DismissCommonPopupsRuntimeTest(unittest.TestCase):
                 with self.subTest(kind=kind, cue=cue):
                     ctx, ctrl = self._make_context()
                     words = [_word(x) for x in label.split()]
+                    if kind == CommonPopupKind.CLUB_MILESTONE:
+                        # The initial flash has no controls. Only the fully drawn pair can be tapped.
+                        image[556:644,293:614] = 250
+                        image[556:644,668:988] = (60,244,200)
+                        words = [_word(t, (x-52, y-16, 104, 32)) for t,x,y in (
+                            ("你的俱乐部达成了",638,93),("该里程碑!",632,126),
+                            ("稍后领取",452,598),("前往领奖",826,598))]
                     if cue:
                         words.append(_word(cue, (86,85,80,36)))
                     out = dismiss_common_popups(ctx, max_rounds=1, stop_on_spend=True, allow_settlement=True,
@@ -297,6 +322,8 @@ class DismissCommonPopupsRuntimeTest(unittest.TestCase):
                         self.assertEqual(ctrl.clicks, [])
                     else:
                         self.assertEqual(out.detections[0]["kind"], kind.value)
+                        if kind == CommonPopupKind.CLUB_MILESTONE:
+                            self.assertEqual(ctrl.clicks, [(452,598)])
                         self.assertEqual(len(ctrl.clicks), int(kind not in (
                             CommonPopupKind.SERVER_ERROR, CommonPopupKind.CONNECTION_ERROR)))
 
@@ -330,6 +357,239 @@ class DismissCommonPopupsRuntimeTest(unittest.TestCase):
         self.assertEqual(outcome.stop_reason, "dismissed_all")
         # 1 click on yellow promo X + 2 clicks (checkbox + confirm) on mechanic tip
         self.assertEqual(len(ctrl.clicks), 3)
+
+    def test_never_show_uses_the_visible_box_and_waits_for_a_single_transition(self):
+        from ma9_agent.common_popups import confirm_popup
+        guide = _blank_bgr()
+        guide[620:700, 1060:1240] = (10, 245, 180)
+        guide[638:682, 148:192] = 170
+        guide[640:680, 150:190] = 0
+        guide[650:670, 205:300] = 255
+        checked = guide.copy()
+        checked[655:665, 163:177] = 255
+        for title in ("玩法说明","全部奖励已领取","欢迎来到擂台赛","欢迎加入俱乐部"):
+            for label in ("不再显示","不再提醒","今天不再提示","NEVER SHOW AGAIN","DON'TSHOWAGAIN",
+                          "DON’T SHOW AGAIN","DONT SHOW AGAIN","今日 不再提示","今天不再展示",
+                          "DO NOT SHOW THIS AGAIN"):
+                words = [_word(title), _word(label,(200,640,160,40)), _word("继续",(1100,640,100,40))]
+                det = classify_common_popup(words, frame=guide)
+                self.assertEqual(det.action, PopupActionKind.CHECK_AND_CONFIRM)
+                for already in (False,True):
+                    ctx, ctrl = self._make_context()
+                    images = iter([checked]*2 if already else [guide, guide, guide, checked])
+                    reason = confirm_popup(ctx, det, capture_fn=lambda _: next(images),
+                                           ocr_fn=lambda *_: words, sleep=lambda _:None)
+                    self.assertIsNone(reason, (title,label))
+                    self.assertEqual(ctrl.clicks, ([] if already else [(170,660)])+[(1150,660)])
+                for veto in ("账号登录","售价","取消","购买","连接失败","授权","隐私协议","验证码","AGREE",
+                             "账户","并行存取","自动续费","需要更新","CONSENT","PAYMENT"):
+                    ctx, ctrl = self._make_context()
+                    fresh = iter([words,words+[_word(veto)]])
+                    reason = confirm_popup(ctx, det, capture_fn=lambda _:guide,
+                                           ocr_fn=lambda *_: next(fresh),sleep=lambda _:None)
+                    self.assertIsNotNone(reason)
+                    self.assertEqual(ctrl.clicks, [])
+
+    def test_reminder_button_jitter_needs_two_identical_fresh_controls_before_a_click(self):
+        from ma9_agent.common_popups import confirm_popup
+
+        guide = _blank_bgr()
+        guide[620:700,1060:1240] = (10,245,180)
+        guide[638:682,148:192] = 170
+        guide[640:680,150:190] = 0
+        guide[650:670,205:300] = 255
+        checked = guide.copy()
+        checked[655:665,163:177] = 255
+
+        def words(dx, extra=""):
+            return [_word("全部奖励已领取"), _word("不再提示",(200,640,160,40)),
+                    _word("继续",(1100+dx,640,100,40))] + ([_word(extra)] if extra else [])
+
+        det = classify_common_popup(words(0), frame=guide)
+        for already in (False, True):
+            initial = checked if already else guide
+            for offsets, veto, ok in (([0,2,2], "", True), ([0,2,1], "", False),
+                                      ([0,4], "", False), ([0,2,2], "购买", False),
+                                      ([0,2,2], "隐私协议", False)):
+                ctx, ctrl = self._make_context()
+                snapshots = iter([initial]*len(offsets)+[checked])
+                ocr = iter([words(dx, veto if i==2 else "") for i,dx in enumerate(offsets)]+[words(2)])
+                failure = confirm_popup(ctx, det, capture_fn=lambda _:next(snapshots),
+                                        ocr_fn=lambda *_:next(ocr),sleep=lambda _:None)
+                self.assertEqual(failure is None, ok)
+                expected = ([] if already else [(170,660)]) + [(1152,660)]
+                self.assertEqual(ctrl.clicks, expected if ok else [])
+        ctx, ctrl = self._make_context()
+        ocr = iter([words(0), words(1)])
+        failure = confirm_popup(ctx, det, capture_fn=lambda _:guide, ocr_fn=lambda *_:next(ocr),
+                                sleep=lambda _:setattr(ctx.tasker,"stopping",True))
+        self.assertIsNotNone(failure)
+        self.assertEqual(ctrl.clicks, [])
+
+    def test_reminder_opening_flash_only_defers_the_first_control_read(self):
+        from ma9_agent.common_popups import confirm_popup
+        from ma9_agent.popup_vision import reminder_fading, mechanic_controls
+
+        words = [_word("玩法说明"), _word("不再提示",(200,640,160,40)), _word("继续",(1100,640,100,40))]
+        guide = _blank_bgr()
+        guide[620:700,1060:1240] = (10,245,180)
+        guide[638:682,148:192] = 170
+        guide[640:680,150:190] = 0
+        guide[650:670,205:300] = 255
+        flash = guide.copy()
+        flash[620:700,102:204] = 165
+        checked = guide.copy()
+        checked[655:665,163:177] = 255
+        self.assertTrue(reminder_fading(flash,words))
+        self.assertIsNone(mechanic_controls(flash,words))
+        for normal in (guide,checked):
+            self.assertFalse(reminder_fading(normal,words))
+        for veto in ("并行存取","付款","登录","订阅","是否","取消","授权","¥20"):
+            self.assertFalse(reminder_fading(flash,[*words,_word(veto)]))
+        det = classify_common_popup(words,frame=flash)
+        for frames,clicks,ok in (
+                ([flash,guide,guide,checked],[(170,660),(1150,660)],True),
+                ([flash,checked,checked],[(1150,660)],True),
+                ([flash,flash],[],False), ([flash,guide,checked],[],False),
+                ([guide,flash],[],False), ([guide,guide,flash],[(170,660)],False)):
+            ctx,ctrl = self._make_context()
+            captures = iter(frames)
+            failure = confirm_popup(ctx,det,capture_fn=lambda _:next(captures),
+                                    ocr_fn=lambda *_:words,sleep=lambda _:None)
+            self.assertEqual(failure is None,ok)
+            self.assertEqual(ctrl.clicks,clicks)
+        ctx,ctrl = self._make_context()
+        failure = confirm_popup(ctx,det,capture_fn=lambda _:flash,ocr_fn=lambda *_:words,
+                                sleep=lambda _:setattr(ctx.tasker,"stopping",True))
+        self.assertIsNotNone(failure)
+        self.assertEqual(ctrl.clicks,[])
+
+    def test_reminder_transition_does_not_repeat_confirmation_or_skip_the_next_kind(self):
+        checked = _blank_bgr()
+        checked[620:700,1060:1240] = (10,245,180)
+        checked[638:682,148:192] = 170
+        checked[640:680,150:190] = 0
+        checked[650:670,205:300] = 255
+        checked[655:665,163:177] = 255
+        def words(title):
+            return [_word(title),_word("不再提示",(200,640,160,40)),_word("继续",(1100,640,100,40))]
+        first,second = words("全部奖励已完成"), words("欢迎加入俱乐部")
+        for frames,aborted,count in (([first]*5+[second]*3+[[]],False,2),
+                                     ([first]*7,True,1),
+                                     ([first]*4+[[*second,_word("确认购买")]],True,1)):
+            ctx,ctrl = self._make_context()
+            seq = iter(frames)
+            outcome = dismiss_common_popups(ctx,max_rounds=4,stop_on_spend=True,
+                capture_fn=lambda _:checked, ocr_fn=lambda *_:next(seq),sleep=lambda _:None)
+            self.assertEqual((outcome.aborted,outcome.handled_count),(aborted,count))
+            self.assertEqual(ctrl.clicks,[(1150,660)]*count)
+
+    def test_only_a_verified_cross_can_close_a_buttonless_reward_or_welcome_reminder(self):
+        import cv2
+        from ma9_agent.common_popups import confirm_popup
+
+        guide = _frame_with_pink_close_x(1184,129)
+        guide[638:682,148:192] = 170
+        guide[640:680,150:190] = 0
+        guide[650:670,205:300] = 255
+        square = guide.copy()
+        for dy in (11,-11):
+            cv2.line(guide,(1173,129-dy),(1195,129+dy),(255,255,255),3)
+        checked = guide.copy()
+        checked[655:665,163:177] = 255
+        lit = guide.copy()
+        lit[620:700,1060:1240] = (10,245,180)
+        for title in ("全部奖励已领取","欢迎来到擂台赛","欢迎加入俱乐部"):
+            words = [_word(title),_word("今日不再提示",(200,640,160,40))]
+            det = classify_common_popup(words,frame=guide)
+            for already in (False,True):
+                ctx, ctrl = self._make_context()
+                images = iter([checked]*2 if already else [guide,guide,checked])
+                reason = confirm_popup(ctx,det,capture_fn=lambda _:next(images),
+                                       ocr_fn=lambda *_:words,sleep=lambda _:None)
+                self.assertIsNone(reason)
+                self.assertEqual(ctrl.clicks,([] if already else [(170,660)])+[(1184,129)])
+            for image,extra in ((square,[]),(lit,[]),(guide,[_word("确认")]),(guide,[_word("¥20")]),
+                                (guide,[_word("继续",(980,610,80,30))]),(guide,[_word("账号授权")])):
+                ctx, ctrl = self._make_context()
+                self.assertIsNotNone(confirm_popup(ctx,det,capture_fn=lambda _:image,
+                                     ocr_fn=lambda *_:words+extra,sleep=lambda _:None))
+                self.assertEqual(ctrl.clicks,[])
+
+    def test_star_ready_only_defers_to_white_left_after_two_clean_right_labels(self):
+        from ma9_agent.common_popups import recheck_star_notice
+        from ma9_agent.daily_loot import Loot
+        from unittest.mock import Mock
+
+        frame = _blank_bgr()
+        frame[609:678,265:610] = 255
+        frame[609:678,670:1014] = (20,247,194)
+        rows = [_word(label, box) for label,box in (
+            ("你有足够的图纸来提升车库了！",(445,105,375,32)),
+            ("升星就绪！",(404,183,134,39)), ("新车辆性能分上限",(377,493,161,36)),
+            ("4,627",(540,497,156,58)), ("BUGATTI",(784,502,98,24)), ("MISTRAL",(784,525,112,24)),
+            ("稍后查看",(381,627,109,33)), ("升星",(805,622,69,43)))]
+        good = (frame,rows)
+        glint = frame.copy()
+        glint[609:678,670:1014] = 255
+        flash = (glint,rows[:-1])
+        first = classify_common_popup(rows,frame=frame)
+        self.assertEqual(first.kind,CommonPopupKind.STAR_UP_OR_UNLOCK_CAR)
+        self.assertEqual(first.action,PopupActionKind.CHECK_AND_CONFIRM)
+        self.assertIsNone(classify_common_popup(rows[:-1],frame=glint).target)
+        self.assertEqual(recheck_star_notice(first,Mock(side_effect=[good,flash,good,good])),(436,644))
+        self.assertIsNone(recheck_star_notice(first,Mock(return_value=flash)))
+        swapped = frame.copy()
+        swapped[610:677,267:608] = (20,247,194)
+        for bad in [(swapped,rows), (frame,rows[:-1]), (frame,rows[:-2]+[rows[-1]]),
+                    (frame,[dict(w,text="4,628") if w["text"]=="4,627" else w for w in rows]),
+                    (frame,[dict(w,text="TEST") if w["text"]=="MISTRAL" else w for w in rows]),
+                    *[(frame,rows+[_word(t)]) for t in ("确认","账号登录","取消","购买","授权","¥6","售价")]]:
+            self.assertIsNone(recheck_star_notice(first,Mock(side_effect=[good,bad])))
+        s = object.__new__(Loot)
+        s.check,s.tap,s.read = Mock(),Mock(),Mock()
+        s.frame,s.rows = good
+        s.defer_star_notice()
+        s.tap.assert_called_once_with(436,644,"star_later")
+        s.tap.reset_mock()
+        s.check.side_effect = [None,None,RuntimeError("stop")]
+        with self.assertRaisesRegex(RuntimeError,"stop"):
+            s.defer_star_notice()
+        s.tap.assert_not_called()
+
+    def test_split_reminder_needs_one_contiguous_confident_line(self):
+        from ma9_agent.common_popups import is_checkbox_guide
+        from ma9_agent.popup_vision import reminder_words
+
+        first = _word("不再", (200,640,48,40))
+        last = _word("提示", (254,642,48,40))
+        for text in (("不再","提示"), ("今日不再","提醒"), ("NEVER","SHOW AGAIN")):
+            labels = [dict(first,text=text[0]),dict(last,text=text[1])]
+            self.assertEqual(len(reminder_words(labels[::-1])), 2)
+            for heading in ("玩法说明","全部奖励已完成","欢迎来到擂台赛","欢迎加入俱乐部"):
+                det = classify_common_popup([_word(heading),*labels,_word("继续")])
+                self.assertTrue(is_checkbox_guide(det))
+                self.assertEqual(det.action, PopupActionKind.CHECK_AND_CONFIRM)
+        for bad in (_word("提示",(315,640,48,40)), _word("提示",(254,651,48,40)),
+                    dict(last,confidence=.87), dict(last,text="提示购买")):
+            self.assertFalse(reminder_words([first,bad]))
+
+    def test_navigation_reward_checkbox_needs_a_verified_box(self):
+        from ma9_agent.common_popups import confirm_popup, is_checkbox_guide
+        from ma9_agent.navigation import route
+        frame = _blank_bgr()
+        words = [_word("全部奖励已完成"), _word("继续", (1100, 640, 100, 40))]
+        self.assertFalse(is_checkbox_guide(classify_common_popup(words, frame=frame)))
+        for box in ((200,640,120,40), ()):
+            fresh = words + [_word("今日不再提示", box)]
+            det = classify_common_popup(fresh, frame=frame)
+            self.assertTrue(is_checkbox_guide(det))
+            for goal in ("classic", "daily"):
+                self.assertEqual(route(frame, fresh, goal, None), ("dismiss", det.kind))
+            ctx, ctrl = self._make_context()
+            self.assertIsNotNone(confirm_popup(ctx, det, capture_fn=lambda _:frame,
+                                              ocr_fn=lambda *_:fresh, sleep=lambda _:None))
+            self.assertEqual(ctrl.clicks, [])
 
     def test_offer_after_checkbox_or_swipe_never_receives_confirmation(self):
         for carousel in (False, True):

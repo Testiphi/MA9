@@ -48,7 +48,8 @@ def click(context: Any, x: int, y: int) -> bool:
     return bool(getattr(result, "succeeded", False))
 
 
-def touch_swipe(context, start, end, duration_ms, *, contact=0, end_hold_ms=0, sleep=time.sleep, observer=None):
+def touch_swipe(context, start, end, duration_ms, *, contact=0, end_hold_ms=0, sleep=time.sleep,
+                observer=None, pace_after_stall=False):
     """Cancellable alternative to a blocking remote Swipe. Always release a held contact."""
     ctrl = context.tasker.controller
     wait = cancellable_sleep(context, sleep)
@@ -62,9 +63,11 @@ def touch_swipe(context, start, end, duration_ms, *, contact=0, end_hold_ms=0, s
             return False
         steps = max(2, int(duration_ms / 16))
         t0 = time.monotonic()
+        interval = duration_ms / (1000 * steps)
         for step in range(1, steps + 1):
             fraction = step / steps
-            wait(max(0, t0 + duration_ms * fraction / 1000 - time.monotonic()))
+            deadline = t0 + duration_ms * fraction / 1000
+            wait(max(0, deadline - time.monotonic()))
             point = tuple(round(a + (b - a) * fraction) for a, b in zip(start, end))
             if stopping(context):
                 return False
@@ -72,6 +75,13 @@ def touch_swipe(context, start, end, duration_ms, *, contact=0, end_hold_ms=0, s
                 observer("move", contact)
             if not ctrl.post_touch_move(*point, contact=contact).wait().succeeded:
                 return False
+            # In a carousel, replaying overdue moves in one burst turns a
+            # measured drag into a fling. Preserve the remaining cadence after
+            # a stalled wait or device acknowledgement. Only list scans opt in.
+            if pace_after_stall:
+                late = time.monotonic() - deadline
+                if late >= interval:
+                    t0 += late
         wait(end_hold_ms / 1000)
     finally:
         if observer is not None:

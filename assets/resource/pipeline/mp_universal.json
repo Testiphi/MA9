@@ -5,6 +5,75 @@
         "custom_action": "ma9_season_n74",
         "custom_action_param": {"plan":"preview"}
     },
+    "赛季_特殊赛事入口": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "ma9_season_special",
+        "custom_action_param": {"kind": "special", "plan": "preview"}
+    },
+    "赛季_特殊赛事_目标": {
+        "recognition": "DirectHit", "action": "DoNothing", "attach": {"pin": false}
+    },
+    "赛季_特殊赛事_指定车型": {
+        "recognition": "DirectHit", "action": "DoNothing", "attach": {"model": ""}
+    },
+    "赛季_特殊赛事_阶段": {
+        "recognition": "DirectHit", "action": "DoNothing", "attach": {"pin_stage": false}
+    },
+    "赛季_特殊赛事_指定阶段": {
+        "recognition": "DirectHit", "action": "DoNothing", "attach": {"stage": 1}
+    },
+    "赛季_周末爆冲入口": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "ma9_weekend_rampage",
+        "custom_action_param": {"kind": "rampage", "rounds": 0}
+    },
+    "赛季_周末爆冲_目标": {
+        "recognition": "DirectHit", "action": "DoNothing", "attach": {"pin": false}
+    },
+    "赛季_周末爆冲_指定车型": {
+        "recognition": "DirectHit", "action": "DoNothing", "attach": {"model": ""}
+    },
+    "赛季_周末爆冲_局数": {
+        "recognition": "DirectHit", "action": "DoNothing", "attach": {"rounds": 1}
+    },
+    "赛季_周末爆冲_自定义局数": {
+        "recognition": "DirectHit", "action": "DoNothing", "attach": {"rounds": 0}
+    },
+    "赛季_周末爆冲_补票": {
+        "recognition": "DirectHit", "action": "DoNothing", "attach": {"refill": false}
+    },
+    "每日条件_入口": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "ma9_daily_condition",
+        "custom_action_param": {"rounds": 0}
+    },
+    "每日条件_目标": {
+        "recognition": "DirectHit", "action": "DoNothing", "attach": {"pin": false}
+    },
+    "每日条件_关键词": {
+        "recognition": "DirectHit", "action": "DoNothing", "attach": {"keyword": ""}
+    },
+    "每日条件_局数": {
+        "recognition": "DirectHit", "action": "DoNothing", "attach": {"rounds": 5}
+    },
+    "每日条件_补票": {
+        "recognition": "DirectHit", "action": "DoNothing", "attach": {"refill": false}
+    },
+    "赛季_狂飙寻宝入口": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "ma9_treasure_hunt",
+        "custom_action_param": {"mode": "run"}
+    },
+    "通用_免费福利入口": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "ma9_free_rewards",
+        "custom_action_param": {"mode": "claim"}
+    },
     "通用_配置_路线补划": {
         "recognition": "DirectHit", "action": "DoNothing", "attach": {"enable_route_retry": true}
     },
@@ -12,7 +81,7 @@
         "recognition": "DirectHit", "action": "DoNothing", "attach": {"slot_mode": "local"}
     },
     "通用_配置_指定顺位": {
-        "recognition": "DirectHit", "action": "DoNothing", "attach": {"slot_car": "", "slot_number": 0}
+        "recognition": "DirectHit", "action": "DoNothing", "attach": {"slot_order": ""}
     },
     "每日寻车_入口": {
         "recognition": "DirectHit",
@@ -69,6 +138,11 @@
         "recognition": "DirectHit",
         "action": "DoNothing",
         "attach": {"track": ""}
+    },
+    "国服_资源渠道": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "attach": {"channel": "自动"}
     },
     "国服_开始唤醒": {
         "recognition": "DirectHit",
@@ -291,5 +365,11 @@
         "recognition": "DirectHit",
         "action": "DoNothing",
         "attach": {}
+    },
+    "每日车辆战利品_开始条件": {
+        "recognition": "DirectHit", "action": "DoNothing", "attach": {"require_milestones": false}
+    },
+    "每日车辆战利品_重启": {
+        "recognition": "DirectHit", "action": "DoNothing", "attach": {"restart_missing": false}
     }
 }

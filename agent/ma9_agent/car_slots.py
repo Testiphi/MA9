@@ -1,4 +1,4 @@
-"""Opt-in vehicle position hints. A number can locate a card, never prove a car."""
+"""Player-defined vehicle positions. Only the current list determines the layout."""
 
 from __future__ import annotations
 
@@ -11,7 +11,45 @@ import cv2
 
 
 def model_key(title):
-    return "".join(c for c in unicodedata.normalize("NFKC", title).casefold() if c.isalnum())
+    return "".join(c for c in unicodedata.normalize("NFKD", title).casefold() if c.isalnum())
+
+
+class SlotOrder(tuple):
+    """Explicit positions only. Never implicitly replace a failed order with other cars."""
+
+
+class LeagueOrders(dict):
+    """Only a named, explicitly configured player league owns its list."""
+
+
+def league_order(value):
+    # Optional total counts the occupied positions, including empty-tank
+    # cars. It is never inferred from the personal garage or another tier.
+    if not isinstance(value, str):
+        return slot_order(value)
+    sequence, sep, total = unicodedata.normalize("NFKC", value).partition("/")
+    order = slot_order(sequence)
+    if sep:
+        if not re.fullmatch(r"[1-9][0-9]{0,2}", total.strip()):
+            raise ValueError("斜杠后请填写该段位仅拥有列表的总车数")
+        order.total = slot_number(int(total))
+        if max(order) > order.total:
+            raise ValueError("选车顺位超出该段位总车数")
+    return order
+
+
+def slot_order(value):
+    if isinstance(value, str):
+        text = unicodedata.normalize("NFKC", value).strip()
+        if not re.fullmatch(r"[1-9][0-9]{0,2}(?:(?:\s*[,、;]\s*|\s+)[1-9][0-9]{0,2})*", text):
+            raise ValueError("请按优先顺序填写顺位，多个编号用逗号分隔")
+        value = [int(v) for v in re.findall("[0-9]+", text)]
+    if not isinstance(value, (list,tuple)) or not 1 <= len(value) <= 200:
+        raise ValueError("请至少填写一个选车顺位")
+    order = SlotOrder(slot_number(n) for n in value)
+    if len(set(order)) != len(order):
+        raise ValueError("选车顺位不能重复")
+    return order
 
 
 def slot_number(value):
@@ -37,6 +75,10 @@ def read_slots(root, scope):
     if path.stat().st_size > 65536:
         raise ValueError("选车顺位配置过大")
     data = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique_entries)
+    if scope.startswith("classic.") and isinstance(data, dict) and isinstance(data.get(scope), str):
+        return league_order(data[scope])
+    if isinstance(data, dict) and isinstance(data.get(scope), list):
+        return slot_order(data[scope])
     if not isinstance(data, dict) or not isinstance(data.get(scope, {}), dict):
         raise ValueError("选车顺位须按玩法填写车型和顺位")
     indexed = {}
@@ -48,7 +90,7 @@ def read_slots(root, scope):
     return indexed
 
 
-def interface_slots(context):
+def interface_slots(context, *, scope=None):
     """An inactive child field can survive in MFA. Only the selected mode enables it."""
     read = getattr(context, "get_node_data", None)
     if not callable(read):
@@ -65,6 +107,25 @@ def interface_slots(context):
         return None
     if mode == "off":
         return {}
+    if mode == "order":
+        if scope in ("classic", "trial"):
+            return {}
+        return slot_order(node("通用_配置_指定顺位").get("slot_order"))
+    if mode in ("classic", "trial"):
+        if scope is not None and scope != mode:
+            return {}
+        from .models import League
+        from .mp_event_screen import TRIAL_TIERS
+        labels = [league.label for league in League] if mode == "classic" else TRIAL_TIERS
+        entry = node("通用_配置_指定顺位")
+        orders = LeagueOrders()
+        for i, label in enumerate(labels):
+            raw = entry.get(f"{mode}_{i}", "")
+            if not isinstance(raw, str):
+                raise ValueError("请按段位填写选车顺位")
+            if raw.strip():
+                orders[label] = (league_order if mode == "classic" else slot_order)(raw)
+        return orders
     if mode != "number":
         raise ValueError("选车顺位模式无效")
     entry = node("通用_配置_指定顺位")
@@ -74,37 +135,82 @@ def interface_slots(context):
     return {model_key(title): slot_number(entry.get("slot_number"))}
 
 
-def choose_hint(root, scope, allowed, explicit=None, *, context=None):
-    """Bind a requested position to an already allowed target, never expand that list."""
+def choose_hint(root, scope, allowed, explicit=None, *, context=None, order=None):
+    """Separate a direct position order from an optional, model-bound fallback."""
     allowed = list(allowed)
+    if order is not None:
+        if explicit is not None:
+            raise ValueError("不能同时指定两组选车顺位")
+        return slot_order(order)
     if explicit is not None:
         if len(allowed) != 1:
             raise ValueError("直接指定顺位时只能有一个目标车型")
         return allowed[0], slot_number(explicit)
-    slots = interface_slots(context)
+    slots = interface_slots(context, scope=scope)
     if slots is None:
         slots = read_slots(root, scope)
+    if isinstance(slots, SlotOrder):
+        return slots
     for car in allowed:
         if model_key(car) in slots:
             return car, slots[model_key(car)]
 
 
-def displacement(before, after):
+def overlap_patches(frame, *, wide=False):
+    """Both rows must carry enough texture for the chosen drag distance."""
+    start, end = (995, 1223) if wide else (666, 1010)
+    patches = []
+    for y in (263, 501):
+        patch = frame[y : y + 103, start:end]
+        if patch.size == 0 or cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY).std() < 12:
+            return []
+        patches.append((y, start, end, patch))
+    return patches
+
+
+def displacement(before, after, *, wide=False):
     """Measure a leftward, overlapping drag. Two independent patches must agree."""
     shifts = []
-    for y in (263, 501):
-        patch = before[y : y + 103, 666:1010]
-        if patch.size == 0 or cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY).std() < 12:
-            continue
-        scores = cv2.matchTemplate(after[y : y + 103, :1030], patch, cv2.TM_CCOEFF_NORMED)
+    for y, start, end, patch in overlap_patches(before, wide=wide):
+        scores = cv2.matchTemplate(after[y : y + 103, :end + 20], patch, cv2.TM_CCOEFF_NORMED)
         _, peak, _, (x, _) = cv2.minMaxLoc(scores)
         scores[:, max(0, x - 28) : x + 29] = -1
         if peak < 0.94 or peak - scores.max() < 0.025:
             return None
-        shifts.append(666 - x)
-    if len(shifts) != 2 or abs(shifts[0] - shifts[1]) > 2 or not 0 <= min(shifts) <= max(shifts) <= 625:
+        shifts.append(start - x)
+    if len(shifts) != 2 or abs(shifts[0] - shifts[1]) > 2 or not 0 <= min(shifts) <= max(shifts) <= (974 if wide else 625):
         return None
     return round(sum(shifts) / 2)
+
+
+def stationary(before, after):
+    """No OCR while coasting. Compare car bodies in both rows before another action."""
+    if before.shape != (720, 1280, 3) or after.shape != before.shape:
+        return False
+    for y in (261, 502):
+        a, b = before[y:y+101], after[y:y+101]
+        if (cv2.absdiff(a[:,143:1191:2], b[:,143:1191:2]).max(axis=2)>18).mean() < .015:
+            continue
+        # Animated foil highlights move while the car itself stays put.
+        # Both halves must independently peak at zero, with detailed texture.
+        for x in (163, 671):
+            patch = a[:, x:x+448]
+            if cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY).std() < 12:
+                return False
+            scores = cv2.matchTemplate(b[:, x-6:x+454], patch, cv2.TM_CCOEFF_NORMED)
+            _, peak, _, point = cv2.minMaxLoc(scores)
+            if point != (6, 0) or peak < .97:
+                return False
+    return True
+
+
+def stationary_with_wallet(before, after):
+    """Protect both rows and the currency bar up to the final pre-input capture."""
+    if not stationary(before, after):
+        return False
+    # The animated free pack begins at x=1007, outside both balance fields.
+    wallet = cv2.absdiff(before[8:52, 635:1003], after[8:52, 635:1003])
+    return (wallet.max(axis=2) > 18).sum() <= 6
 
 
 def daily_head(frame):
@@ -142,9 +248,13 @@ def daily_card(frame, rows, number, shifted, title, catalog):
     if card_warning(frame, left, top):
         return None
     known = screen.identify(card.title, catalog) if card.title else None
-    if known and model_key(known) != model_key(title):
+    if title and known and model_key(known) != model_key(title):
         return None
     return card
+
+
+def series_head_x(x):
+    return abs(x - 210) <= 8
 
 
 def series_positions(pages, trial):
@@ -168,10 +278,10 @@ def series_positions(pages, trial):
                 return {}
             cars[y] = info
         if not page_no:
-            if abs(columns[0][0] - 210) > 8:
+            if not series_head_x(columns[0][0]):
                 return {}
             first = columns[0][1].values()
-            if trial and not any(i.get("required_league") == "小白" for i in first):
+            if trial and {i.get("required_league") for i in first if i.get("required_league")} != {"小白"}:
                 return {}
             offset = 0
         else:
@@ -206,15 +316,22 @@ def series_fallback(options, mapping, pages, trial):
     if not mapping or not options:
         return None
     positions = series_positions(pages, trial)
+    if isinstance(mapping, SlotOrder):
+        for number in mapping:
+            matches = [car for car in options if positions.get(car.vehicle_id) == number]
+            if len(matches) == 1:
+                return matches[0], number
+        return None
     for car in options:
-        number = mapping.get(model_key(car.title))
+        key = model_key(car.title)
+        number = mapping.get(key)
         if number and positions.get(car.vehicle_id) == number:
             return car, number
 
 
 def classic_target(mapping, catalog, priorities, aliases, ordered):
     """Bind a configured order only to a unique catalog model inside this playlist."""
-    if not mapping or not catalog:
+    if not mapping or not catalog or isinstance(mapping, SlotOrder):
         return None
     from .mp_card_screen import match_priority_car_index
 
@@ -232,7 +349,7 @@ def classic_target(mapping, catalog, priorities, aliases, ordered):
         return model, ordinal
 
 
-def classic_card(view, ordinal, offset):
+def classic_card(view, ordinal, offset, *, direct=False):
     """Only owned-list, fully visible cards in the anchored league."""
     col, row = divmod(slot_number(ordinal) - 1, 2)
     x = 210 + 463 * col - offset
@@ -241,8 +358,8 @@ def classic_card(view, ordinal, offset):
         for c in view["cards"]
         if c.fully_visible and abs(c.box[0] - x) <= 7 and c.box[1] == (195, 432)[row]
     ]
-    if len(cards) != 1 or any(330 <= d <= x + 450 for d in view["dividers"]):
+    if len(cards) != 1 or any(max(85, 210-offset-18) <= d <= x + 450 for d in view["dividers"]):
         return None
     card = cards[0]
-    if not card.is_event_free_try and card.fuel_status == "HAS_OIL" and card.rating:
+    if not card.is_event_free_try and card.fuel_status == "HAS_OIL" and (direct or card.rating):
         return card

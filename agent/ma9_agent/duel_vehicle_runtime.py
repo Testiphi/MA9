@@ -8,7 +8,6 @@ from typing import Any, Callable
 
 import cv2
 import numpy as np
-from maa.pipeline import JRecognitionType, JTemplateMatch
 
 from .duel_lineup_slot import observe_lineup_slot
 from .duel_position import DuelPositionIndex, ReverseProbe
@@ -17,6 +16,7 @@ from .duel_vehicle_screen import (_current_rating, is_duel_card_assigned_purple,
 from .mp_control import stopping, touch_swipe, wait_or_stop
 from .selection_runtime import _click, frame_of, ocr_roi
 from .vehicle_screen import match_vehicle
+from .vehicle_detail_stars import detail_stars as _detail_stars, confirmed_star_row as _confirmed_star_row
 
 
 CLASS_ORDER = ("R", "S", "A", "B", "C", "D")
@@ -68,6 +68,7 @@ class GuardedDuelScan:
     capture: Callable[[], np.ndarray]
     recognize: Callable[[np.ndarray, tuple[int, int, int, int]], list[dict]]
     list_rows: Callable[[np.ndarray], list[dict]] | None = None
+    ranked_panel: Callable[[np.ndarray], dict | None] | None = None
 
     @property
     def tasker(self):
@@ -93,7 +94,7 @@ def _swipe_page(context, gesture):
     if stopping(context):
         return False
     if isinstance(context, GuardedDuelScan):
-        return touch_swipe(context, gesture[:2], gesture[2:4], gesture[4])
+        return touch_swipe(context, gesture[:2], gesture[2:4], gesture[4], pace_after_stall=True)
     return bool(context.tasker.controller.post_swipe(*gesture).wait().succeeded)
 
 
@@ -825,19 +826,6 @@ def _result(status: str, pages: int, vehicles: list[dict[str, Any]],
     }
 
 
-def _detail_stars(frame: np.ndarray) -> tuple[int | None, int | None]:
-    lit = slots = 0
-    for index in range(6):
-        blue, green, red = map(int, frame[95, 180 + 24 * index])
-        gold = red >= 190 and green >= 150 and blue < 160
-        gray = 75 <= red <= 180 and max(abs(red - green), abs(green - blue)) < 20
-        if not (gold or gray):
-            break
-        slots += 1
-        lit += gold
-    return (lit, slots) if slots >= 3 else (None, None)
-
-
 def _active_select_button(frame: np.ndarray) -> bool:
     """Reject a dimmed detail page even if its old button text still matches."""
     x, y, w, h = SELECT_ACTIVE_ROI
@@ -849,7 +837,16 @@ def _active_select_button(frame: np.ndarray) -> bool:
 
 def _select_button_ready(context: Any, frame: np.ndarray) -> bool:
     """Require the detail button's template in its fixed ROI and active colour."""
+    from .device_port import AndroidContextBridge
+
+    if isinstance(context, AndroidContextBridge):
+        hit, _score, _box = context.match_template(
+            frame, SELECT_BUTTON_TEMPLATE, roi=SELECT_BUTTON_ROI, threshold=.9
+        )
+        return bool(hit and _active_select_button(frame))
     try:
+        from maa.pipeline import JRecognitionType, JTemplateMatch
+
         detail = context.run_recognition_direct(
             JRecognitionType.TemplateMatch,
             JTemplateMatch(template=[SELECT_BUTTON_TEMPLATE], roi=SELECT_BUTTON_ROI,
@@ -987,7 +984,8 @@ def _detail(context: Any, expected_id: str, catalog: list[dict[str, Any]], *, ev
                         "detail_name_frames": name_frames,
                         "detail_identity_basis": observed.get("identity_basis", "title"),
                         "performance": rating, "stars_lit": stars_lit,
-                        "star_slots": star_slots}
+                        "star_slots": star_slots,
+                        "star_row_confirmed": _confirmed_star_row(frame, stars_lit, star_slots)}
             if occupied:
                 emit(verified, lower_words=lower, button_check="not_run_occupied")
                 return verified
@@ -1031,9 +1029,14 @@ def _lineup_identity(context: Any, frame: np.ndarray,
     the region that was read and the vehicle read there (``None`` when the
     block names no vehicle, or when no single expanded panel was found).
     """
-    observed = observe_lineup_slot(frame)
-    panel = observed["evidence"].get("panel") if observed else None
-    if observed["expanded_slot"] is None or panel is None:
+    if isinstance(context, GuardedDuelScan) and context.ranked_panel is not None:
+        # Already-ranked defense has dark car art across the usual bright
+        # strip. Require the dedicated map and button proof for that session.
+        panel = context.ranked_panel(frame)
+    else:
+        observed = observe_lineup_slot(frame)
+        panel = observed["evidence"].get("panel") if observed and observed["expanded_slot"] else None
+    if panel is None:
         return {"panel": None, "region": None, "vehicle": None}
     top, bottom = LINEUP_IDENTITY_BAND
     if isinstance(context, GuardedDuelScan):
@@ -1202,6 +1205,8 @@ def _finish_target(context: Any, card: dict[str, Any], page: int,
             result["status"] = "detail_changed"
             return result
         result["detail_rechecked"] = True
+        result["stars_rechecked"] = (detail.get("star_row_confirmed") is True
+                                     and fresh.get("star_row_confirmed") is True)
     if stopping(context) or not _click(context, 1139, 658):
         result["status"] = "select_click_failed"
         return result

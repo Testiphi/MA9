@@ -7,11 +7,23 @@ import cv2
 
 from .daily_events import DailyEvents, Hub, read_balances, screen, require, guard_reason
 from .daily_loot import Loot
-from .n74_options import eligible_override, load_overrides, match_override, refill_budget, wait_budget
+from .n74_cards import (available_goals, badge, card_swipe_end, detail_stars, earned_token_tab, recovery_goals,
+                        requirement_stars, star_columns)
+from .screen_risk import review_delay
+from .n74_options import (eligible_override, load_overrides, match_override, refill_budget,
+                          ticket_wait_budget, wait_budget)
 from .n74_report import progress_text
+from .n74_tickets import wait_at_chapter
 
 
-def conditions(rows, frame=None, directory=None):
+def condition_dialog(rows):
+    from .screen_evidence import merged
+    return re.search("确认|确定|取消|是否|价格|售价|兑换|账号|帐号|登录|授权|重试|退出|"
+                     "CONFIRM|CANCEL|PRICE|ACCOUNT|LOGIN|SIGNIN|RETRY", merged(rows))
+
+
+def conditions(rows, frame=None, directory=None, *, zero_cards=None, required_stars=None,
+               read_timer=None, read_zero=None):
     out = {}
     for row in rows:
         x, y, w, h = row["box"]
@@ -19,17 +31,25 @@ def conditions(rows, frame=None, directory=None):
         if not (198 < mid < 1155 and 467 < y + h / 2 < 506):
             continue
         m = re.fullmatch(r"[^\d]*(\d{1,2})/(\d{1,2})", screen.compact(row["text"]))
-        if (
-            not m
-            and frame is not None
-            and re.fullmatch(r"[1-9]1[1-9]", row["text"])
-            and row["text"][0] == row["text"][2]
-        ):
-            if screen.match(frame, directory, "earned_tick", (int(mid) - 56, 456, int(mid), 513), 0.94):
-                m = re.fullmatch(r"(\d)1(\d)", row["text"])
+        if not m and frame is not None:
+            # The check and slash in "✓7/7" may both read as 1. Accept
+            # only equal digits with a separate, high-confidence tick.
+            full = re.fullmatch(r"[√✓✔/V1]?([1-9])1([1-9])", screen.compact(row["text"]))
+            if (
+                full
+                and full[1] == full[2]
+                and screen.match(frame, directory, "earned_tick", (int(mid) - 56, 456, int(mid), 513), 0.94)
+            ):
+                m = full
         if not m:
             continue
         a, b = map(int, m.groups())
+        # A leading 1 can be a tick (e.g. 12/2). Never strip a digit
+        # from a plausible count or infer completion from the text alone.
+        if (frame is not None and 1 <= b <= 9 and a == 10 + b
+                and screen.compact(row["text"]) == f"1{b}/{b}"
+                and screen.match(frame, directory, "earned_tick", (int(mid)-56, 456, int(mid), 513), .94)):
+            a = b
         # The circular repeat symbol can be OCR'd as a leading 3 or 5.
         # Only accept a correction when the raw count is impossible.
         if a > b and m[1].startswith(("3", "5")) and len(m[1]) == 2 and b < 10:
@@ -39,13 +59,87 @@ def conditions(rows, frame=None, directory=None):
         words = screen.region(rows, (max(140, mid - 145), 507, mid + 145, 580), 0.53)
         label = "".join(t for y, x, t in sorted(words, key=lambda v: v[1]))
         if label and not label.endswith(":"):
-            label = label.removesuffix("秒")
-            if "用时" in label:
-                # Do not turn a clipped millisecond target into a second goal.
-                if not re.search(r"\d{1,2}:\d{2}(?:\.\d{3})?$", label):
+            if label.startswith("打破比赛时纪录"):
+                # The same timer can otherwise appear twice after a short
+                # swipe. Never supply a missing glyph from the goal history.
+                if read_timer is None:
                     continue
+                # A 0/1 counter is narrower than 0/2. Centre the two zooms
+                # on the printed line when it is a single, aligned box.
+                center = round(mid)
+                if len(words) == 1:
+                    for line in rows:
+                        u, v, width, height = line["box"]
+                        if (line.get("confidence", 0) >= .90 and screen.compact(line["text"]) == label
+                                and 507 <= v+height/2 < 580 and abs(u+width/2-mid) <= 5):
+                            center = int(u+width/2)
+                            break
+                label = read_timer(center, label)
+            # Whole times below a minute use "59秒" beside a separate
+            # "00:59.750" goal. A cropped clock without 秒 is ambiguous.
+            seconds = re.fullmatch(r"打破比赛用时纪录:([1-5]\d)秒", label)
+            if seconds:
+                clear = screen.region(rows, (max(140, mid-145), 507, mid+145, 580), .90)
+                if clear != words:
+                    continue
+                label = "打破比赛用时纪录:00:" + seconds[1]
+            label = label.removesuffix("秒")
+            # Either edge can be clipped. A partial title with an intact
+            # clock must not create a second condition on the next page.
+            if ("用时" in label or "纪录" in label) and not re.fullmatch(
+                    r"打破比赛用时纪录:\d{1,2}:[0-5]\d(?:\.\d{3})?", label):
+                continue
             out[label] = [a, b]
+            if frame is not None and a == 0 and (zero_cards is not None or required_stars is not None):
+                x = round(mid)
+                color = badge(frame, x)
+                stars = requirement_stars(frame, x - 174)
+                if color == "red" and required_stars is not None:
+                    # The left divider can be off screen even when the whole
+                    # counter is visible. Keep the gate until an overlap proves it.
+                    required_stars[label] = stars or required_stars.get(label)
+                if zero_cards is None:
+                    continue
+                score = row.get("confidence", 0)
+                confirmed = score >= .80
+                if (.7 <= score < .80 and read_zero and color == "red" and stars
+                        and screen.compact(row["text"]) in (f"0/{b}", f":0/{b}")):
+                    confirmed = read_zero(x, b)
+                if (confirmed
+                        and re.fullmatch(r"[^0-9]*0/[1-9]\d?", screen.compact(row["text"]))
+                        and (color == "blue" or color == "red" and stars)):
+                    zero_cards.append((x, label, b, stars, color == "red") if stars else (x, label, b))
     return out
+
+
+def zero_strip(pages, goals):
+    """An untouched stage has no sidebar number. Verify both ends, pitch and overlaps."""
+    if not goals or len(pages) < 3 or not all(pages) or any(a for a, _ in goals.values()):
+        return None
+    if abs(pages[0][0][0] - 296) > 9 or abs(pages[-1][-1][0] - 1105) > 9:
+        return None
+    if (len(pages[-1]) != len(pages[-2]) or
+            any(abs(x-y) > 5 or a != b for (x, *a), (y, *b) in zip(pages[-2], pages[-1]))):
+        return None
+    order = []
+    for page in pages:
+        # A star requirement adds a 54 px divider immediately before its card.
+        if (len(page) < 2 or any(abs(x[0]-y[0]-(351 if len(x) == 5 else 297)) > 10
+                                for x, y in zip(page[1:], page))
+                or any(goals.get(k) != [0, b] for _, k, b, *_ in page)):
+            return None
+        names = [tuple(card[1:]) for card in page]
+        if not order:
+            order = names
+            continue
+        if names[0] not in order:
+            return None
+        overlap = order[order.index(names[0]):]
+        if names[:len(overlap)] != overlap:
+            return None
+        order.extend(names[len(overlap):])
+    if len(order) == len({card[0] for card in order}) == len(goals):
+        return tuple(order)
 
 
 def candidate_car(rows, vehicles):
@@ -102,6 +196,18 @@ def stage_cards(rows):
     return result
 
 
+def chapter_selected(frame, cards, chapter):
+    """Veto inputs during a tab animation or while the cards are sliding."""
+    visible = {(k - 1) // 5 + 1 for k in cards}
+    if len(visible) != 1 or not visible <= {1, 2, 3, 4}:
+        return None
+    # The selected tab can flash yellow or blue. Cards can only block
+    # a click or swipe here, never substitute for the active tab.
+    active = bool(frame[223 + 108 * (chapter - 1), 90].min() >= 210)
+    if active == (chapter in visible):
+        return active
+
+
 def required_count(rows, left=None):
     if left is None:
         label = screen.text_in(rows, (815, 415, 1245, 566), 0.85)
@@ -114,16 +220,27 @@ def required_count(rows, left=None):
     return int(m[1]) if m and 0 < int(m[1]) <= 428 else None
 
 
-def special_targets(goals, percent):
+def special_targets(goals, percent, *, requirements=None, stars=None):
     # Missing/ambiguous cards must never turn a timed race into a stunt attempt.
     if percent is None or progress_percent(goals) != percent:
         return set()
+    # The sidebar includes locked cards. Validate its complete denominator
+    # first, then use only the requirements and vehicle seen on this visit.
+    if requirements:
+        goals = available_goals(goals, requirements, stars)
+        verified = available_goals(goals, requirements, stars, verified_only=True)
+    else:
+        verified = goals
     targets = set()
     for label, (a, b) in goals.items():
         if a == b:
             continue
         if re.search("用时|时间|纪录|秒|赢得|名次", label):
             return set()
+        # An unreadable timer can veto a detour. An unreadable bonus card
+        # cannot request one when another ordinary goal permits a start.
+        if label not in verified:
+            continue
         if "漂移" in label:
             targets.add("drift")
         elif "氮气爆发" in label:
@@ -203,7 +320,237 @@ def ramp_ends(rows):
     return [run[-1] for run in runs if len(run) >= 5 and run[-1] > run[0]]
 
 
-def local_plan(plan, targets, ramps):
+def panther_pair(plan, level, ready, goals, percent, *, requirements=None, stars=None):
+    if level not in (7, 17) or not plan or not ready or ready.car != "Ares Panther" or ready.rating != 3183:
+        return False
+    track = (plan.get("city"), plan.get("track"), plan.get("event_id"))
+    if level == 17:
+        # Three stars leave four red timers. A missing star column must
+        # keep the regular timed route, even with a matching percentage.
+        return bool(
+            track == ("雄鹰之城", "STADIUM LAP", 441) and type(stars) is int and stars == 3
+            and len(goals) == 8 and sum(b for _, b in goals.values()) == 25
+            and goals.get("赢得比赛") == [2, 2] and goals.get("完美氮气:2", [0, 0])[1] == 6
+            and goals.get("打破比赛用时纪录:01:04.750") == [6, 6]
+            and goals.get("打破比赛用时纪录:01:03.750") == [2, 2]
+            and requirements == {"打破比赛用时纪录:" + t: n for t, n in (
+                ("01:02.250", 4), ("01:01", 4), ("00:59.750", 5), ("00:59", 5))}
+            and requirements.keys() <= goals.keys() and consistent_goals(level, goals, percent)
+            and special_targets(goals, percent, requirements=requirements, stars=stars) == {"perfect"}
+        )
+    return bool(
+        level == 7 and "完美氮气:3" in goals
+        and special_targets(goals, percent) == {"perfect"}
+        and track == ("花都疾驰", "ARC DE TRIOMPHE", 597)
+    )
+
+
+def timed_fork(plan, level, ready, goals, percent):
+    """Align one existing turn with the observed fork, only on a timed N74 run."""
+    from copy import deepcopy
+    from .race_strategy_schema import validate_track_strategy_v2
+
+    if level in (8, 15):
+        if level == 15:
+            # The Fenyr's three recorded p29 swipes preceded the same
+            # three choices. Keep the opening wins on the stock route.
+            if (len(goals) != 7 or sum(b for _, b in goals.values()) != 22
+                    or goals.get("赢得比赛") != [2, 2] or "累计桶滚:2" not in goals
+                    or sum(k.startswith("打破比赛用时纪录:") for k in goals) != 5):
+                return plan, None
+            car = ("W Motors Fenyr Supersport", 4479)
+            # In the fastest run a p30 reservation displaced the full-bar
+            # drift exit. All three runs still had the choices at p31.
+            name, first, last = "n74_fenyr_left_31", 31, 31
+        else:
+            car = ("Rimac Concept S", 3928)
+            name, first, last = "n74_icy_left_29", 29, 31
+        track = ("冰火岛", "SLIPPERY WHEN ICY", 520)
+        original, action, start, end = "mp_05_swipe_left_p29", "swipe_left", 29, 35
+    elif level == 10:
+        car, track = ("Bugatti Mistral", 4421), ("沙漠高速", "LONG RUN", 379)
+        # The choices are already gone at the original 62% right swipe.
+        original, action, start, end = "mp_16_swipe_right_p62", "swipe_right", 62, 68
+        name, first, last = "n74_long_right_59", 59, 60
+    elif level == 13:
+        # Six identical runs displayed the two ramps at 30-32%. Preserve
+        # the proven route until the other six cards have all been earned.
+        if (len(goals) != 8 or sum(b for _, b in goals.values()) != 22
+                or "跳跃:5" not in goals or "打破比赛用时纪录:01:24" not in goals
+                or goals["跳跃:5"][1] != 6 or goals["跳跃:5"][0] >= 6
+                or goals["打破比赛用时纪录:01:24"][1] != 2
+                or any(a < b for k, (a, b) in goals.items()
+                       if k not in ("跳跃:5", "打破比赛用时纪录:01:24"))):
+            return plan, None
+        car, track = ("Hyundai IONIQ 5 N", 2559), ("明珠港口", "漫步南京路", 41)
+        original, action, start, end = "mp_08_swipe_left_p34", "swipe_left", 34, 40
+        name, first, last = "n74_nanjing_left_30", 30, 31
+    elif level == 19:
+        # Both winning runs swiped before this fork appeared, then stayed
+        # in the middle. Leave the simultaneous p26 yellow nitro in place.
+        if (len(goals) != 8 or sum(b for _, b in goals.values()) != 25
+                or goals.get("赢得比赛") != [2, 2] or "累计桶滚:3" not in goals
+                or sum(k.startswith("打破比赛用时纪录:") for k in goals) != 6
+                or goals.get("打破比赛用时纪录:01:26.250", [0, 0])[1] != 6):
+            return plan, None
+        car, track = ("Faraday Future FFZERO1", 3780), ("摩登城市", "LEAPS & BOUNDS", 335)
+        original, action, start, end = "mp_06_swipe_right_p26", "swipe_right", 26, 32
+        name, first, last = "n74_leaps_right_27", 27, 27
+    else:
+        return plan, None
+    if (not plan or (ready.car, ready.rating) != car
+            or (plan.get("city"), plan.get("track"), plan.get("event_id")) != track
+            or percent is None or not consistent_goals(level, goals, percent)
+            or (level != 13 and not any(k.startswith("打破比赛用时纪录:") and a < b for k, (a, b) in goals.items()))):
+        return plan, None
+    matches = [i for i, a in enumerate(plan["actions"]) if a.get("id") == original
+               and a["action"] == action and a["progress_gte"] == start and a.get("not_after") == end
+               and a.get("once", True)]
+    if len(matches) != 1:
+        return plan, None
+    if level == 15:
+        near = [a for a in plan["actions"] if 29 <= a["progress_gte"] <= 31]
+        if (len(near) != 2 or near[0]["id"] != original or near[1].get("id") != "mp_06_drift_p29"
+                or near[1]["action"] != "hold_drift" or near[1]["progress_gte"] != 29
+                or near[1].get("until_progress_gte") != 31 or near[1].get("max_duration_ms") != 1500
+                or near[1].get("exit_nitro") != "sw"):
+            return plan, None
+    if level == 19:
+        near = [a for a in plan["actions"] if 26 <= a["progress_gte"] <= 27]
+        if (len(near) != 2 or near[1].get("id") != original or near[0].get("id") != "mp_05_tap_nitro_p26"
+                or near[0]["action"] != "nitro_yellow" or near[0]["progress_gte"] != 26
+                or near[0].get("not_after") != 31):
+            return plan, None
+    variant = deepcopy(plan)
+    variant["actions"][matches[0]].update(id=name, progress_gte=first, not_after=last)
+    if level in (13, 15):
+        variant["actions"].sort(key=lambda point: point["progress_gte"])
+    validate_track_strategy_v2(variant)
+    return variant, name
+
+
+# A prior result is an ordering hint only. Each strategy below separately
+# checks the live car, condition cards, course and authored action window.
+_FINISH_ROUTES = {
+    12: ("Mazda Furai", 3408, ["西部牧场", "旋风弯道", 38], None, "n74_furai_left_80"),
+    13: ("Hyundai IONIQ 5 N", 2559, ["明珠港口", "漫步南京路", 41], None, "n74_nanjing_finish_97"),
+    19: ("Faraday Future FFZERO1", 3780, ["摩登城市", "LEAPS & BOUNDS", 335],
+         "n74_leaps_right_27", "n74_leaps_27_89"),
+}
+
+
+def finish_ready(level, previous, digest, *, trial_only=False):
+    """Differentiate a new finish from a repeat using a completed result."""
+    car, rating, course, baseline, variant = _FINISH_ROUTES[level]
+    if (not digest or previous.get("library") != digest or previous.get("awaiting_scan")
+            or previous.get("car") != car or previous.get("rating") != rating
+            or previous.get("map") != course or "variant" not in previous
+            or not isinstance(previous.get("gained"), list)):
+        return False
+    if previous["variant"] == baseline:
+        return not previous["gained"]
+    return not trial_only and previous["variant"] == variant and (level == 19 or bool(previous["gained"]))
+
+
+def furai_finish(plan, ready, goals, percent, previous, digest):
+    """The authored p79 move reached the middle of three lanes on all eight runs."""
+    from copy import deepcopy
+    from .race_strategy_schema import validate_track_strategy_v2
+
+    timers = {"打破比赛用时纪录:01:33.250", "打破比赛用时纪录:01:32.750"}
+    unfinished = {k for k, (a, b) in goals.items() if a < b}
+    if (not plan or not finish_ready(12, previous, digest)
+            or previous["car"] != ready.car or previous["rating"] != ready.rating
+            or previous["map"] != [plan.get(k) for k in ("city", "track", "event_id")]
+            or len(goals) != 7 or sum(b for _, b in goals.values()) != 21
+            or goals.get("赢得比赛") != [2, 2] or goals.get("氮气加速时间:00:03.888") != [6, 6]
+            or any(goals.get(k, [0, 0])[1] != 2 for k in timers)
+            or not unfinished or not unfinished <= timers
+            or not consistent_goals(12, goals, percent)):
+        return plan
+    near = [a for a in plan["actions"] if 76 <= a["progress_gte"] <= 84]
+    if (len(near) != 2 or near[0].get("id") != "mp_20_drift_p76"
+            or near[0]["action"] != "hold_drift" or near[0]["progress_gte"] != 76
+            or near[0].get("until_progress_gte") != 79 or near[0].get("max_duration_ms") != 2000
+            or near[0].get("exit_nitro") != "sw" or near[1].get("id") != "mp_21_swipe_left_p79"
+            or near[1]["action"] != "swipe_left" or near[1]["progress_gte"] != 79
+            or near[1].get("not_after") != 85 or not near[1].get("once", True)):
+        return plan
+    variant = deepcopy(plan)
+    variant["actions"].append(dict(id="n74_furai_left_80", action="swipe_left", progress_gte=80, not_after=80))
+    variant["actions"].sort(key=lambda a: a["progress_gte"])
+    validate_track_strategy_v2(variant)
+    return variant
+
+
+def nanjing_finish(plan, ready, goals, percent, previous, digest):
+    """Keep the last drift but save its charge for the p97 double tap."""
+    from copy import deepcopy
+    from .race_strategy_schema import validate_track_strategy_v2
+
+    if (not plan or not finish_ready(13, previous, digest)
+            or previous.get("car") != ready.car or previous.get("rating") != ready.rating
+            or previous["map"] != [plan.get(k) for k in ("city", "track", "event_id")]
+            or len(goals) != 8 or sum(b for _, b in goals.values()) != 22
+            or goals.get("跳跃:5") != [6, 6] or goals.get("赢得比赛") != [2, 2]
+            or goals.get("打破比赛用时纪录:01:24") != [1, 2]
+            or percent != 96 or not consistent_goals(13, goals, percent)):
+        return plan
+    late = [a for a in plan["actions"] if a["progress_gte"] >= 92]
+    policy = plan.get("nitro_policy", {})
+    if (len(late) != 3 or late != plan["actions"][-3:] or late[0].get("id") != "mp_20_swipe_left_p92"
+            or late[0]["action"] != "swipe_left" or late[0]["progress_gte"] != 92
+            or late[1].get("id") != "mp_21_drift_p92" or late[1]["action"] != "hold_drift"
+            or late[1]["progress_gte"] != 92 or late[1].get("until_progress_gte") != 94
+            or late[1].get("max_duration_ms") != 1300 or late[1].get("exit_nitro") != "orange"
+            or late[2].get("id") != "mp_22_double_nitro_p97" or late[2]["action"] != "nitro_orange"
+            or late[2]["progress_gte"] != 97 or late[2].get("not_after") != 99
+            or any(policy.get(k, [])[-1:] != [[92, 93]] for k in ("sw_suppress_ranges", "blue_suppress_ranges"))):
+        return plan
+    variant = deepcopy(plan)
+    variant["actions"][-2]["exit_nitro"] = "none"
+    # Without the exit, a fallback can deplete the charge at p94. Preserve
+    # the p96 blue opportunity observed on the only finish under 84 seconds.
+    variant["nitro_policy"]["sw_suppress_ranges"][-1] = [92, 96]
+    variant["nitro_policy"]["blue_suppress_ranges"][-1] = [92, 95]
+    validate_track_strategy_v2(variant)
+    return variant
+
+
+def leaps_finish(plan, previous, digest):
+    """The first p89 highlight is already left. Wait for the second fork."""
+    from copy import deepcopy
+    from .race_strategy_schema import validate_track_strategy_v2
+
+    if (not finish_ready(19, previous, digest)
+            or previous["map"] != [plan.get(k) for k in ("city", "track", "event_id")]):
+        return plan
+    actions = plan["actions"]
+    near = [i for i,a in enumerate(actions) if 87 <= a["progress_gte"] <= 89]
+    if len(near) != 2 or near[1] != near[0] + 1:
+        return plan
+    drift, turn = (actions[i] for i in near)
+    if (drift.get("id") != "mp_23_drift_p87" or drift["action"] != "hold_drift"
+            or drift["progress_gte"] != 87 or drift.get("until_progress_gte") != 89
+            or drift.get("max_duration_ms") != 1500 or drift.get("exit_nitro") != "orange"
+            or drift.get("post_delay_ms") != 100 or drift.get("not_after") != 91
+            or turn.get("id") != "mp_24_swipe_left_p89" or turn["action"] != "swipe_left"
+            or turn["progress_gte"] != 89 or turn.get("not_after") != 95
+            or turn.get("post_delay_ms") != 217 or not turn.get("once", True)):
+        return plan
+    variant = deepcopy(plan)
+    drift, turn = (variant["actions"][i] for i in near)
+    # In all three recordings the brake timed out 252–253 ms before p89.
+    # Waiting for the new fork would expire the orange exit. Keep the
+    # original 253 + 217 ms dwell on the brake release, independent of it.
+    drift["post_delay_ms"] = 470
+    turn.pop("post_delay_ms")
+    turn.update(id="n74_leaps_left_89", not_after=89)
+    validate_track_strategy_v2(variant)
+    return variant
+
+
+def local_plan(plan, targets, ramps, *, paired=False):
     from copy import deepcopy
     from .race_strategy_schema import validate_track_strategy_v2
 
@@ -238,15 +585,23 @@ def local_plan(plan, targets, ramps):
             )
         actions.sort(key=lambda a: a["progress_gte"])
     if "perfect" in targets and "shockwave" not in targets:
+        # For Panther the cyan segment appears well before the fill reaches
+        # it. The previous five visual second taps fired at 284..333 ms.
+        # Keep the two taps on the existing non-blocking controller queue.
         variant.setdefault("nitro_policy", {}).update(
             auto_sw=False,
-            auto_perfect_blue=True,
+            auto_perfect_blue=not paired,
             blue_suppress_ranges=[],
             fallback_nitro_interval_ms=30000,
             min_nitro_for_fallback=1.0,
         )
         actions[:] = [a for a in actions if a["action"].startswith("swipe_")]
-        for p in (4, 17, 30, 43, 56, 69, 82):
+        starts = (4, 17, 26, 50, 58, 69, 82, 91) if paired else (4, 17, 30, 43, 56, 69, 82)
+        if paired and plan.get("event_id") == 441:
+            # Six windows between the Stadium Lap turns, clear of p72's
+            # long post-swipe delay. No steering changes in the local copy.
+            starts = (10, 23, 33, 56, 64, 90)
+        for p in starts:
             if any(
                 abs(a["progress_gte"] - p) <= 1 or abs(a["progress_gte"] - (p + 5)) <= 1 for a in actions
             ):
@@ -264,10 +619,10 @@ def local_plan(plan, targets, ramps):
                     ),
                     dict(
                         id=f"n74_blue_{p}",
-                        action="nitro_blue",
+                        action="nitro_pair" if paired else "nitro_blue",
                         progress_gte=p + 5,
                         not_after=p + 7,
-                        blue_fallback_ms=750,
+                        **({"pair_delay_ms": 785} if paired else {"blue_fallback_ms": 750}),
                     ),
                 ]
             )
@@ -335,7 +690,7 @@ def backfill_target(done, history, skipped, current=None):
     if done >= 90:
         return 7
     choices = {
-        i: backfill_score(history.get(str(i), {}).get("goals", {}))
+        i: backfill_score(recovery_goals(history.get(str(i), {})))
         for i in (2, 3, 4, 5)
         if i not in skipped
     }
@@ -343,7 +698,7 @@ def backfill_target(done, history, skipped, current=None):
     return max(eligible, key=lambda i: (choices[i], i == current, -i), default=None)
 
 
-def recovery_target(limit, history, skipped, current=None, routes=None):
+def recovery_target(limit, history, skipped, current=None, routes=None, *, digest=None):
     """Pick one eligible stage below a gate. History is only a search order."""
     candidates = []
     routes = routes or {}
@@ -351,8 +706,10 @@ def recovery_target(limit, history, skipped, current=None, routes=None):
         if not valid(level) or level in skipped:
             continue
         item = history.get(str(level), {})
-        goals = item.get("goals", {})
+        goals = recovery_goals(item)
         if not goals:
+            if item.get("goals"):
+                continue
             score = (1, 0)
         else:
             score = backfill_score(goals)
@@ -360,11 +717,30 @@ def recovery_target(limit, history, skipped, current=None, routes=None):
                 if not eligible_override(routes.get(level), goals):
                     continue
                 score = (1, 1)
-        # A missed time or stunt on the last run is still worth trying.
-        # Prefer conditions that actually advanced if headline counts tie.
-        recent = item.get("last_race", {}).get("gained", [])
-        useful = sum(k in recent and a < b for k, (a, b) in goals.items())
-        candidates.append((score[0], useful, score[1], level == current, -level, level))
+        # Four open cards can mean only one achievable time. Prefer stages
+        # with several open goals that have actually advanced. A new stage
+        # keeps its full score; never exclude an unproven goal on this basis.
+        last = item.get("last_race", {})
+        recent = last.get("gained", [])
+        available = {k: v for k, v in goals.items() if v[0] < v[1]}
+        proven = backfill_score({k: v for k, v in available.items() if v[0]})[0]
+        useful = backfill_score({k: v for k, v in available.items() if k in recent})[0]
+        priority = max(1, proven) if last and not last.get("awaiting_scan") else score[0]
+        # At the end of the event, several untouched timers after a
+        # confirmed miss should not outrank a goal that has already paid.
+        if (limit == 21 and not last.get("awaiting_scan") and last.get("gained") == []
+                and level not in routes):
+            # A different, untried finish can compete with one stalled
+            # timer, never outrank a recent gain or two proven goals.
+            trial = (level in (12, 19) and score[0] > 1 and item.get("car_stars") == 5
+                     and item.get("car") == last.get("car")
+                     and finish_ready(level, last, digest, trial_only=True))
+            if not trial and (not proven or (proven == 1 and item.get("reason") == "连续无进展")):
+                priority = 0
+        # Revisit an upgrade-blocked car last after the final chapter.
+        # A previous visit cannot prove that it is still blocked.
+        deferred = limit == 21 and item.get("reason") == "前置条件不足"
+        candidates.append((not deferred, priority, useful, score[0], score[1], level == current, -level, level))
     return max(candidates)[-1] if candidates else None
 
 
@@ -379,6 +755,59 @@ def saved_gate(previous):
         and previous.get("total") == 428
     ):
         return gate[0]
+
+
+def saved_final_sweep(previous):
+    """The end-of-chapter marker is a search order, never a stage to enter."""
+    if (previous.get("gate") != [21, None] or type(previous["gate"][0]) is not int
+            or previous.get("total") != 428
+            or type(previous.get("done")) is not int or not 0 < previous["done"] <= 428):
+        return False
+    history = previous.get("history")
+    if not isinstance(history, dict):
+        return False
+    total = 0
+    for level in range(2, 21):
+        if not valid(level):
+            continue
+        item = history.get(str(level))
+        goals = item.get("goals") if isinstance(item, dict) else None
+        if not isinstance(goals, dict) or not goals:
+            return False
+        for pair in goals.values():
+            if (not isinstance(pair, list) or len(pair) != 2 or any(type(n) is not int for n in pair)
+                    or not 0 <= pair[0] <= pair[1] or not pair[1]):
+                return False
+            total += pair[1]
+    return total == 428
+
+
+def prior_miss(previous, level, goals, digest):
+    """Carry one settled miss across a ticket pause, never an input permission."""
+    if (not valid(level) or not digest or previous.get("status") != "tickets"
+            or previous.get("stage") != level or previous.get("resume") != level
+            or previous.get("goals") != goals):
+        return False
+    item = previous.get("history", {}).get(str(level), {})
+    last = item.get("last_race", {})
+    return (item.get("goals") == goals and not last.get("awaiting_scan")
+            and last.get("library") == digest and last.get("gained") == [])
+
+
+def defer_last_timer(level, goals, percent, history, *, missed=False):
+    """Scout the next unvisited stage before repeating a lone, stalled timer."""
+    if not valid(level) or not consistent_goals(level, goals, percent):
+        return False
+    target = next_level(level)
+    if not target or history.get(str(target), {}).get("goals"):
+        return False
+    timers = [(name, a, b) for name, (a, b) in goals.items() if name.startswith("打破比赛用时纪录:")]
+    if not any(a == b and b > 1 for _, a, b in timers):
+        return False
+    # No other card can progress here on the same run. Keep the stage in
+    # the recovery pool in case the next chapter actually requires it.
+    return (sum(a < b for a, b in goals.values()) == 1
+            and any(a < b and (a == 0 or missed) for _, a, b in timers))
 
 
 def waiting_levels(history, now):
@@ -397,8 +826,38 @@ def waiting_levels(history, now):
     return waiting
 
 
+def clipped_trade_exit(frame, rows, stamps):
+    """Only evidence to wait, never to tap. Compare with the preceding verified card."""
+    from .currency_guard import is_forbidden_purchase_visual
+    from .screen_risk import risk_words, store_grid
+
+    if not stamps or is_forbidden_purchase_visual(frame) or store_grid(rows):
+        return False
+    suspects = [r for r in rows if "£" in r["text"]]
+    if len(suspects) != 1:
+        return False
+    token = suspects[0]
+    digits = screen.compact(token["text"])
+    rest = [r for r in rows if r is not token]
+    if (not re.fullmatch("£[1-9][0-9]{0,2}", digits) or not 0 < token["confidence"] < 0.55
+            or risk_words(rest) or re.search(
+                "确认|确定|取消|是否|售价|兑换|继续|重试|领取|账号|CONFIRM|CANCEL|PRICE",
+                "".join(r["text"] for r in rows).upper()
+            )):
+        return False
+    x, y, w, h = token["box"]
+    for icon, amount, stamp in stamps:
+        if (abs(x + 11 - icon) <= 4 and abs(y + h / 2 - 560) <= 5 and 12 <= w <= 90 and 10 <= h <= 35
+                and amount.startswith(digits[1:]) and len(amount) > len(digits) - 1
+                and screen.text_in(rest, (icon - 46, 526, icon + 46, 548), 0.90) == "交易价"
+                and cv2.norm(frame[550:570, icon-10:icon+10], stamp, cv2.NORM_INF) == 0):
+            return True
+    return False
+
+
 class Season(DailyEvents):
 
+    reject_stale_hud = True
     # The reward animation briefly flashes the stage before opening a pack.
     receipt_frames = 85
     detail_reads = 50
@@ -440,6 +899,18 @@ class Season(DailyEvents):
         import cv2
 
         text = super().read(delay, visual_only=visual_only)
+        # A flashing badge can hide part or all of the club tab from the
+        # full pass. A missing tab still needs an exact independent reading.
+        if (not visual_only and "单人奖励" in text and "俱乐部奖励" not in text
+                and self.title74() and ("乐部奖励" in text or (
+                    "继续" in text and screen.text_in(self.rows, (1042, 157, 1170, 211), .9) == "单人奖励"))):
+            from .screen_risk import risk_words
+            extra = self.reader.read(self.ctx, self.frame, (765, 158, 151, 56))
+            if cues := risk_words(extra):
+                raise RuntimeError(cues[0])
+            if screen.text_in(extra, (787, 164, 909, 204), 0.9) == "俱乐部奖励":
+                self.rows = self.rows + extra
+                self.text = text = text + "".join(r["text"].replace(" ", "") for r in extra)
         if not visual_only and "补充票券" in text and ("票券已满" in text or "所有票券" in text):
             # Dim overlay often turns the plus into a dash. Retain every
             # original word, including conflicting amounts and risk flags.
@@ -469,17 +940,109 @@ class Season(DailyEvents):
         m = re.fullmatch(r"阶段(\d+)", t)
         return int(m[1]) if m else None
 
-    def hub(self):
-        ok = (
-            self.title74() and "单人奖励" in self.text and "俱乐部奖励" in self.text and "继续" in self.text
-        )
+    def condition_page(self):
+        return (self.title74() and "单人奖励" in self.text and "俱乐部奖励" in self.text
+                and "继续" in self.text and "红币" not in self.text and "额外图纸" not in self.text)
 
+    def return_label(self):
+        """Recover one clipped label for post-race counting only, never for a tap."""
+        from .screen_evidence import Evidence
+        from .screen_risk import reminder_conflict, risk_words, store_grid
+        if (not getattr(self, "race_time", None) or not self.title74()
+                or screen.text_in(self.rows, (1042, 157, 1170, 211), .9) != "单人奖励"
+                or re.search("红币|额外图纸|你获得了这些奖励|比赛结果|不再|广告", self.text)
+                or condition_dialog(self.rows) or risk_words(self.rows) or store_grid(self.rows)
+                or reminder_conflict(Evidence.read(self.rows)) or guard_reason(self.frame, self.rows)):
+            return False
+        tab, button = (775, 164, 904, 206), (1050, 629, 1176, 689)
+        club, go = (screen.text_in(self.rows, rect, .9) for rect in (tab, button))
+        if go == "继续" and club in ("俱乐部奖", "乐部奖励", "部奖励", "俱乐部"):
+            rect, target = tab, "俱乐部奖励"
+        elif club == "俱乐部奖励" and go in ("继", "续"):
+            rect, target = button, "继续"
+        else:
+            return False
+        # Reject washed-out glints and overlays even if the enlarged crop
+        # could read through them. Keep full-frame words and guards intact.
+        green = cv2.inRange(self.frame[627:700, 981:1241], (0, 172, 125), (97, 255, 255))
+        dark = cv2.inRange(self.frame[165:205, 775:904], (22, 10, 0), (125, 90, 58))
+        if (green.mean() < 255 * .45 or dark.mean() < 255 * .12
+                or not read_balances(self.frame, self.rows)
+                or screen.tickets(self.frame, self.rows, self.directory) is None):
+            return False
+        x, y, r, b = rect
+        for scale in (2, 3):
+            self.check()
+            zoom = cv2.resize(self.frame[y:b, x:r], None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+            extra = self.reader.read(self.ctx, zoom, (0, 0, zoom.shape[1], zoom.shape[0]))
+            evidence = Evidence.read(extra)
+            require(not risk_words(extra) and not condition_dialog(extra)
+                    and not reminder_conflict(evidence), "unsafe settlement")
+            center = (45*scale, 12*scale, 85*scale, (30 if rect == tab else 46)*scale)
+            if (len(extra) != 1 or len(evidence.words) != 1 or evidence.words[0].score < .93
+                    or not evidence.words[0].inside(center) or evidence.words[0].text != target):
+                return False
+        self.record("return_label_recheck", frame=self.n, tab=rect == tab)
+        return True
+
+    def hub(self):
+        ok = self.condition_page()
         if getattr(self, "settling", False):
+            if not ok:
+                ok = self.return_label()
             self.count = self.count + 1 if ok else 0
             return self.count >= 7
         return ok
 
+    def tap(self, x, y, why):
+        self.exit_stamps = None
+        if why == "prize" and getattr(self, "settling", False):
+            proof = self.trade_prize()
+            if proof and proof[1] == (x, y):
+                self.exit_stamps = [
+                    (icon, amount, self.frame[550:570, icon-10:icon+10].copy())
+                    for icon, amount in proof[0]
+                ]
+        super().tap(x, y, why)
+        if self.exit_stamps:
+            # The red-token conversion notice covers the Continue button
+            # for up to 6.43s in the recorded returns. Wait without input,
+            # then resume the full receipt checks from a fresh capture.
+            self.record("trade_notice_wait")
+            self.passive_wait(7)
+
+    def passive_wait(self, seconds):
+        from .mp_control import wait_or_stop
+
+        for _ in range(seconds * 4):
+            self.check()
+            wait_or_stop(self.ctx, .25)
+        self.check()
+
     def recheck_receipt(self):
+        if getattr(self, "settling", False) and getattr(self, "race_time", None):
+            self.wait_return_animation()
+        stamps = getattr(self, "exit_stamps", None)
+        self.exit_stamps = None
+        if stamps and clipped_trade_exit(self.frame, self.rows, stamps):
+            self.save()
+            self.record("moving_prize_recheck")
+            # No second prize action. Only a clean return to this same stage
+            # can resume the normal receipt checks, including tickets and funds.
+            for _ in range(6):
+                self.read(0.45)
+                if self.title74() and "单人奖励" in self.text and "俱乐部奖励" in self.text:
+                    self.settling = False
+                    try:
+                        self.stable()
+                        require(self.stage() == self.level, "阶段与目标不符")
+                    finally:
+                        self.settling = True
+                        self.count = 0
+                    break
+                require(not guard_reason(self.frame, self.rows), "unsafe settlement")
+            else:
+                raise RuntimeError("settlement not confirmed")
         # The moving card emblem can resemble a currency symbol. Do not tap
         # the animation. Require clean, stable final frames or keep the veto.
         if (
@@ -492,6 +1055,67 @@ class Season(DailyEvents):
             self.record("moving_prize_recheck")
             self.review_trade_prize()
         super().recheck_receipt()
+
+    def read_settlement(self):
+        # Once a persistent star column is verified, keep sampling its
+        # highlight. Do not substitute cached images for the normal 7
+        # hub reads or the extra reads required after a prize.
+        star = getattr(self, "return_star", None)
+        if not star:
+            return super().read_settlement()
+        require(self.return_samples < 14, "¥")
+        self.return_samples += 1
+        require(self.wait_for_card_shine(star[0]), "¥")
+        self.read(0)
+
+    def wait_return_animation(self):
+        # The condition strip can flash between the ad decline and the
+        # prize cards. Such a frame may neither confirm the hub nor get a tap.
+        from .screen_evidence import compact
+        held = [self.return_star] if getattr(self, "return_star", None) else []
+        for _ in range(7):
+            complete = self.condition_page()
+            # A tab or Continue may vanish in the shimmer. A partial page
+            # only permits waiting and cannot count as a hub confirmation.
+            if not complete and not (self.title74() and "单人奖励" in self.text
+                                     and "红币" not in self.text and "额外图纸" not in self.text
+                                     and ("俱乐部奖励" in self.text or "继续" in self.text)):
+                self.return_star = None
+                return
+            if not any(compact(r["text"]) == "¥" for r in self.rows):
+                require(not condition_dialog(self.rows), "unsafe settlement")
+                if held:
+                    balance = read_balances(self.frame, self.rows)
+                    require(not guard_reason(self.frame, self.rows)
+                            and self.stage() == self.level
+                            and all(requirement_stars(self.frame, x) == n and balance == b
+                                    for x, n, b in held),
+                            "unsafe settlement")
+                return
+            require(guard_reason(self.frame, self.rows) == "¥", "unsafe settlement")
+            previous = bool(held)
+            require(self.review_stars(self.rows, held, self.level), "¥")
+            self.count = 0
+            star = next((item for item in held if item[1] == 5), None)
+            if previous and star:
+                self.return_star = star
+                self.read_settlement()
+            else:
+                self.read(.55)
+        raise RuntimeError("unsafe settlement")
+
+    def review_stars(self, rows, reviews, expected):
+        columns = star_columns(self.frame, rows, verify_column=self.reread_star_column)
+        balance = read_balances(self.frame, self.rows)
+        if (not columns or not balance or not valid(expected) or expected <= 10 or condition_dialog(rows)
+                or guard_reason(self.frame, [r for r in rows if screen.compact(r["text"]) != "¥"])
+                or self.stage() != expected):
+            return False
+        require(all(balance == b for _, _, b in reviews), "余额变化")
+        self.save()
+        reviews.extend((*column, balance) for column in columns)
+        self.record("star_recheck", frame=self.n, count=len(columns))
+        return True
 
     def review_trade_prize(self):
         # The D+ pack cycles several cards before Continue appears. A price
@@ -547,35 +1171,66 @@ class Season(DailyEvents):
     def settle(self, before):
         self.settling = True
         self.count = 0
+        self.return_star = None
+        self.return_samples = 0
         try:
             return super().settle(before)
         finally:
             self.settling = False
+            self.return_star = None
 
-    def check_page(self):
+    def reread_star_column(self, x, *, terminal=False):
+        """Verify that the two suspect boxes cover a single vertical row of five icons."""
+        from .screen_risk import risk_words
+        if not getattr(self, "reader", None):
+            return False
+        crop = self.frame[258:388, x-21:x+22]
+        symbol = None
+        for scale in ((3, 4, 5, 6) if terminal else (3, 4)):
+            zoom = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+            rows = self.reader.read(self.ctx, zoom, (0, 0, zoom.shape[1], zoom.shape[0]))
+            if len(rows) != 1 or risk_words(rows) or (terminal and rows[0].get("confidence", 0) < .55):
+                return False
+            text = screen.compact(rows[0]["text"])
+            left, top, w, h = rows[0]["box"]
+            if (len(text) != 5 or len(set(text)) != 1 or text[0] not in "👍⭐🌟★"
+                    or not 100*scale <= h <= 122*scale or not 18*scale <= w <= 31*scale
+                    or abs(left+w/2-21*scale) > 4*scale or abs(top+h/2-65*scale) > 5*scale
+                    or (symbol and text != symbol)):
+                return False
+            symbol = text
+        return True
+
+    def check_page(self, reviews=None, expected=None):
+        from .screen_risk import risk_words, store_grid
+
         require(self.hub(), "N74 conditions")
+        require(not condition_dialog(self.rows), "N74 conditions")
         # Drop only a small printed token caption paired with its reward image.
         rows = []
+        earned = None
         for row in self.rows:
             x, y, w, h = row["box"]
             c = int(x + w / 2 - 52)
             center = int(x + w / 2)
+            caption = screen.compact(row["text"])
             if (
-                screen.compact(row["text"]) == "18蓝币"
+                caption in ("18蓝币", "38蓝币")
                 and row["confidence"] >= 0.9
                 and 266 < y + h / 2 < 296
                 and w <= 90
                 and h <= 30
                 and 180 < center < 1200
-                and screen.text_in(self.rows, (center - 48, 417, center + 48, 455), 0.85) == "18"
-                and screen.match(
+                and screen.text_in(self.rows, (center - 48, 417, center + 48, 455), 0.85) == caption[:-2]
+                and (token := screen.match(
                     self.frame, self.directory, "earned_token", (center - 70, 313, center + 70, 428), 0.94
-                )
-                and screen.match(
+                ))
+                and (tick := screen.match(
                     self.frame, self.directory, "earned_tick", (center - 55, 456, center + 12, 513), 0.94
-                )
+                ))
                 and (self.frame[300:476, center - 89 : center - 69, 1] > 190).mean() > 0.9
             ):
+                earned = (center, token, tick)
                 continue
             if (
                 row["text"] == "蓝币"
@@ -587,37 +1242,169 @@ class Season(DailyEvents):
             ):
                 continue
             rows.append(row)
+        if len(rows) != len(self.rows):
+            require(len(rows) + 1 == len(self.rows) and not store_grid(self.rows),
+                    "蓝币")
+            if earned and risk_words(self.rows) == ("蓝币","蓝币"):
+                tabs = [r for r in rows if screen.compact(r["text"]) == "蓝币"]
+                require(len(tabs) == 1, "蓝币")
+                tab = earned_token_tab(self.frame, self.rows, tabs[0], *earned)
+                require(tab is not False, "蓝币")
+                rows = [r for r in rows if r is not tabs[0]]
+                if tab is None:
+                    require(not guard_reason(self.frame, rows), "蓝币")
+                    self.record("reward_recheck", frame=self.n)
+                    return None
         reason = guard_reason(self.frame, rows)
+        if reason == "¥" and reviews is not None and self.review_stars(rows, reviews, expected):
+            return None
         if reason == "蓝币":
+            # Only an isolated, unresolved reward caption may wait for a
+            # better frame. It must not hide a second cue or a transaction.
+            captions = [r for r in rows if screen.compact(r["text"]) in ("蓝币", "18蓝币", "38蓝币")
+                        and 140 < r["box"][0] + r["box"][2] / 2 < 1240
+                        and 265 < r["box"][1] + r["box"][3] / 2 < 296
+                        and r["box"][2] <= 90 and r["box"][3] <= 30]
+            require(len(captions) == 1 and risk_words(rows) == ("蓝币",) and not store_grid(rows)
+                    and not guard_reason(self.frame, [r for r in rows if r is not captions[0]]),
+                    str(reason))
             self.record("reward_recheck", frame=self.n)
             return None
         require(not reason, str(reason))
         return read_balances(self.frame, self.rows)
 
-    def stable(self):
+    def wait_for_card_shine(self, x, *, count=5):
+        """Time a new OCR capture only. These visual samples never count as clean reads."""
+        from .mp_control import wait_or_stop
+
+        # The stacks flash independently of the Continue button, about
+        # once per 18 s. Sample the stack itself, never mask it for OCR.
+        threshold = 50 if count == 4 else 56
+        end = time.monotonic() + 19.5
+        wait_or_stop(self.ctx, .55)
+        for _ in range(300):
+            self.check()
+            if time.monotonic() >= end:
+                break
+            frame = self.reader.capture(self.ctx)
+            require(frame.shape == (720,1280,3), "bad viewport")
+            blue = frame[266:386, x-16:x+18, 0].mean()
+            if threshold <= blue <= 79 and requirement_stars(frame, x) == count:
+                self.record("shine_recheck", frame=self.n)
+                return True
+            wait_or_stop(self.ctx, .066)
+        return False
+
+    def capture_card_pair(self):
+        """Two new native captures inside one highlight, independent of the timing probe."""
+        from .mp_control import wait_or_stop
+
+        frames = []
+        for _ in range(2):
+            if frames:
+                wait_or_stop(self.ctx, .065)
+            self.check()
+            frame = self.reader.capture(self.ctx)
+            require(frame.shape == (720, 1280, 3), "bad viewport")
+            frames.append(frame.copy())  # Controllers may recycle the backing buffer.
+        return frames
+
+    def read_card_frame(self, frame):
+        from .mp_observation import FULL
+
+        self.check()
+        self.frame = frame
+        self.rows = self.reader.read(self.ctx, frame, FULL)
+        self.n += 1
+        self.text = "".join(r["text"].replace(" ", "") for r in self.rows)
+        self.record("card_pair_read", frame=self.n)
+        if getattr(getattr(self, "args", None), "evidence", False):
+            self.save()
+        self.check()
+
+    def stable(self, expected=None):
         # The moving highlight can erase the entire Continue caption for
         # one frame. Wait without input and restart the consecutive pair.
         balance = None
         clean = 0
         seen = 0
-        for attempt in range(24):
-            if attempt:
-                self.read(0.55)
+        reviews = []
+        frames = []
+        bursts = 0
+        if expected is None:
+            expected = getattr(self, "level", None)
+        for attempt in range(96):
+            # Two independent columns can alternate false symbols for a
+            # complete animation cycle. Only extend the passive observation
+            # budget for distinct, geometrically verified neighbouring stacks.
+            adjacent = any(n == 3 and m == 4 and 346 <= y-x <= 356
+                           for x, n, _ in reviews for y, m, _ in reviews)
+            if attempt >= 24 and not adjacent:
+                break
+            if attempt and not frames:
+                # A fixed interval can keep sampling the same phase of
+                # the star shimmer. Never shorten the two clean readings.
+                delay = review_delay(.55, attempt) if reviews else .55
+                column = next((x for x, n, _ in reviews if n == 5), None)
+                sixth = next((x for x, n, _ in reviews if n == 6), None)
+                if adjacent and not clean and not column:
+                    delay = .12 + .059 * (attempt % 5)
+                # Even a single tall stack can clear for less than one
+                # OCR pass. Never count the probe or mix two bursts.
+                target = None
+                if (column and sixth and 346 <= sixth-column <= 356 and bursts < 8):
+                    target = (column, 5) if bursts % 2 else (sixth, 6)
+                elif sixth and not column and bursts < 3:
+                    target = (sixth, 6)
+                elif column and not sixth and bursts < 2:
+                    target = (column, 5)
+                elif (not clean and not column and not sixth and bursts < 3 and attempt >= 3
+                      and getattr(self, "reader", None)):
+                    four = [x for x, n, _ in reviews if n == 4]
+                    if len(four) >= 3 and max(four) - min(four) <= 4:
+                        target = (four[-1], 4)
+                if target:
+                    bursts += 1
+                    if self.wait_for_card_shine(target[0], count=target[1]):
+                        clean = 0
+                        frames = self.capture_card_pair()
+                        captured = time.monotonic()
+                if not frames:
+                    self.read(delay)
+            paired = bool(frames)
+            if paired:
+                self.read_card_frame(frames.pop(0))
             if not self.hub():
+                if paired:
+                    require(not condition_dialog(self.rows) and not guard_reason(self.frame, self.rows),
+                            "N74 conditions")
                 clean = 0
                 continue
-            fresh = self.check_page()
+            if expected is None and any(screen.compact(r["text"]) == "¥" for r in getattr(self, "rows", ())):
+                # A resumed condition page has no previous level in memory.
+                # Read its real sidebar before considering a passive retry.
+                expected = self.stage()
+            fresh = self.check_page(reviews, expected)
             seen += 1
             if fresh:
+                if reviews:
+                    require(all(fresh == b and requirement_stars(self.frame, x) == count
+                                for x, count, b in reviews) and self.stage() == expected, "¥")
                 require(balance is None or fresh == balance, "余额变化")
                 balance = fresh
                 clean += 1
                 if clean == 2:
+                    if paired:
+                        require(not frames and time.monotonic()-captured <= 2.5, "N74 conditions")
+                        self.check()
                     return balance
             else:
                 clean = 0
-            if seen >= 8:
+            if paired and not frames:
+                clean = 0
+            if seen >= 8 and not reviews:
                 break
+        require(not reviews, "¥")
         require(seen >= 2, "未连续确认 N74 条件页，未操作")
         raise RuntimeError("未排除蓝币消费提示，未操作")
 
@@ -641,27 +1428,89 @@ class Season(DailyEvents):
                 self.record("local_strategy", name=self.variant, condition=self.override["condition"])
                 return custom
             self.record("variant_rejected", reason="车辆、分数、条件或地图与指定路线不符")
+        paired = (
+            "perfect" in self.targets and self.map_source == "loading_ocr" and not self.map_conflict
+            and panther_pair(plan, self.level, self.ready, self.current_goals, self.percent,
+                             requirements=getattr(self, "required_stars", None), stars=getattr(self, "car_stars", None))
+        )
         try:
-            variant = local_plan(plan, self.targets, self.ramps)
+            timed = self.level in (8, 10, 13) or (self.level, getattr(self, "car_stars", None)) in (
+                (12, 5), (15, 6), (19, 5)
+            )
+            if timed and self.map_source == "loading_ocr" and not self.map_conflict:
+                turn, name = timed_fork(plan, self.level, self.ready, self.current_goals, self.percent)
+                if not name and (self.level == 12 or (self.level == 13 and getattr(self, "car_stars", None) == 4)):
+                    finish = furai_finish if self.level == 12 else nanjing_finish
+                    turn = finish(plan, self.ready, self.current_goals, self.percent,
+                                  getattr(self, "previous_run", {}), getattr(self, "track_digest", None))
+                    if turn is not plan:
+                        name = _FINISH_ROUTES[self.level][-1]
+                if name:
+                    if name == "n74_leaps_right_27":
+                        finish = leaps_finish(turn, getattr(self, "previous_run", {}), getattr(self, "track_digest", None))
+                        if finish is not turn:
+                            turn, name = finish, "n74_leaps_27_89"
+                    self.variant = name
+                    self.record("local_strategy", name=self.variant)
+                    return turn
+            variant = local_plan(plan, self.targets, self.ramps, paired=paired)
         except (ValueError, KeyError, TypeError) as exc:
             self.record("variant_rejected", reason=str(exc))
             return plan
         if variant is not plan:
-            self.variant = "n74_" + "_".join(sorted(self.targets))
+            self.variant = "n74_perfect_pair" if paired else "n74_" + "_".join(sorted(self.targets))
             self.record("local_strategy", name=self.variant, ramps=self.ramps)
         return variant
+
+    def reread_hub_tickets(self):
+        """An enlarged fraction can prove existing tickets, never a shortage or a refill."""
+        from .screen_risk import risk_words
+
+        if not screen.match(self.frame, self.directory, "tickets", (1030, 68, 1153, 146)):
+            return None
+        if any(re.search(r"\d+/\d+", t)
+               for _, _, t in screen.region(self.rows, (1100, 82, 1245, 135), .65)):
+            # Do not arbitrate between contradictory native fractions.
+            return None
+        crop = self.frame[77:141, 1112:1239]
+        count = None
+        for scale in (2, 3, 4):
+            self.check()
+            zoom = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+            words = self.reader.read(self.ctx, zoom, (0, 0, zoom.shape[1], zoom.shape[0]))
+            if cues := risk_words(words):
+                raise RuntimeError(cues[0])
+            if len(words) != 1 or words[0].get("confidence", 0) < .95:
+                return None
+            m = re.fullmatch(r"([2-9])/10\+", screen.compact(words[0]["text"]))
+            x, y, w, h = words[0]["box"]
+            if (not m or not 86*scale <= w <= 105*scale or not 24*scale <= h <= 33*scale
+                    or abs(x+w/2-69*scale) > 5*scale or abs(y+h/2-33*scale) > 4*scale
+                    or count is not None and int(m[1]) != count):
+                return None
+            count = int(m[1])
+        return count
 
     def snapshot(self):
         b = self.stable()
         require(self.stage() == self.level, "阶段与目标不符")
-        n = screen.tickets(self.frame, self.rows, self.directory)
-        for _ in range(5):
-            if n is not None:
-                break
-            self.read(0.6)
-            require(self.stable() == b and self.stage() == self.level, "静止复读票数时页面变化")
+        prior = None
+        for attempt in range(6):
+            if attempt:
+                self.read(0.6)
+                require(self.stable() == b and self.stage() == self.level, "静止复读票数时页面变化")
             n = screen.tickets(self.frame, self.rows, self.directory)
-        require(n is not None, "未核实活动票余量")
+            if n is not None:
+                require(prior is None or prior == n, "静止复读票数时页面变化")
+                break
+            n = self.reread_hub_tickets()
+            if n is not None and prior is not None:
+                require(prior == n, "静止复读票数时页面变化")
+                self.record("hub_ticket_recheck", frame=self.n, tickets=n)
+                break
+            prior = n
+        else:
+            raise RuntimeError("未核实活动票余量")
         return Hub("N74-" + str(self.level), 2, n, b, ())
 
     def stable_hub_balance(self, before=None):
@@ -673,10 +1522,10 @@ class Season(DailyEvents):
         # Only reconcile the zero in I0NIQ when the separate blueprint
         # spells the whole model correctly. Keep the original evidence.
         original = self.rows
-        # Both plates print a zero in place of the O in the catalog name.
+        # Both FFZERO1 stages show the same O/0 ambiguity on the two plates.
         if (
             car == "Faraday Future FFZERO1"
-            and self.level == 9
+            and self.level in (9, 19)
             and screen.text_in(original, (59, 165, 167, 201), 0.9) == "FFZER01"
             and screen.text_in(original, (165, 99, 452, 163), 0.9) == "FaradayFutureFFZER01"
             and screen.identify("Faraday Future FFZER01", self.vehicles) == car
@@ -718,19 +1567,66 @@ class Season(DailyEvents):
                 for r in original
             ]
         try:
-            return super().observe_detail(car)
+            ready = super().observe_detail(car)
+            # Bind the stars to the very same pair of ready readings as
+            # the car, rating, fuel, ticket and wallet checks.
+            if getattr(self, "_star_samples", None) is not None:
+                self._star_samples.append(detail_stars(self.frame) if ready else None)
+                self._star_samples = self._star_samples[-2:]
+            return ready
         finally:
             self.rows = original
 
+    def wait_for_ticket_rollover(self):
+        """Avoid opening an expiring quote. The countdown never proves a ticket."""
+        from dataclasses import replace
+
+        before = self.base
+        if (not self.racing or not self.remaining or not self.refill.enabled or self.refill.spent
+                or not self.wanted(before.title) or before.price != 2 or before.tickets not in (0, 1)):
+            return
+        # In a live run the round trip to the car and back consumed 17 s.
+        # The quote itself must still have at least 12 s on its own timer.
+        timer = screen.text_in(self.rows, (950, 80, 1081, 137), .9)
+        match = re.fullmatch(r"(\d{1,2})秒", timer)
+        if (not match or int(match[1]) > 35
+                or screen.text_in(self.rows, (872, 80, 949, 137), .8) != "补充:"):
+            return
+        self.refill.check()
+        seconds = int(match[1])
+        self.record("ticket_rollover_wait", stage=self.level, seconds=seconds)
+        self.passive_wait(seconds + 2)
+        expected = replace(before, tickets=before.tickets + 1)
+        for _ in range(2):
+            self.read(.35)
+            observed = self.snapshot()
+            require(observed == expected, "补票前赛事或票数变化")
+        self.refill.check()
+        self.base = observed
+        self.record("natural_ticket_recheck", stage=self.level)
+
     def inspect_car(self):
         self.last_unit_due = None
+        self.car_stars = None
+        if self.level in getattr(self, "star_blocked", {}):
+            self.assigned = self.star_blocked[self.level]
+            self.skip_reason = "前置条件不足"
+            return False
         self.base = self.snapshot()
+        if getattr(self, "returned_ticket", None) is not None:
+            require(self.base == self.returned_ticket, "补票前赛事或票数变化")
+            self.returned_ticket = None
         require(valid(self.level), "非法条件阶段")
+        self.wait_for_ticket_rollover()
         pos = self.button("继续", (975, 620, 1240, 710))
         require(pos, "继续按钮未确认")
         self.tap(*pos, "N74 condition details")
         self.read(1.25)
         self.save()
+        if self.star_detail_hint():
+            self.leave_star_detail(self.level, self.assigned, self.base)
+            self.skip_reason = "前置条件不足"
+            return False
         self.safe()
         car = candidate_car(self.rows, self.vehicles)
         for _ in range(8):
@@ -761,9 +1657,20 @@ class Season(DailyEvents):
             self.back()
             return False
         initial_timer = fuel_seconds(self.rows)
+        self._star_samples = []
         if not self.verify_car(car):
             self.back()
             return False
+        # At most one more stationary read on a glint. No stale ready
+        # state may survive a change of vehicle, fuel, balance or tickets.
+        if (getattr(self, "required_stars", None) and len(self._star_samples) == 2
+                and (not self._star_samples[0] or self._star_samples[0] != self._star_samples[1])):
+            self.read(.38)
+            require(self.observe_detail(car) == self.ready, "车辆页变化")
+        stars = self._star_samples[0] if len(self._star_samples) == 2 else None
+        if stars and self._star_samples[1] == stars:
+            self.car_stars = stars[0]
+            self.record("detail_stars", stage=self.level, car=car, lit=stars[0], total=stars[1])
         current_timer = fuel_seconds(self.rows)
         if (
             self.ready.fuel == 1
@@ -779,7 +1686,22 @@ class Season(DailyEvents):
         if not self.inspect_car():
             return False
         car = self.assigned
-        if getattr(self, "override_only", False) and (car, self.ready.rating) != (
+        if getattr(self, "required_stars", None):
+            available = available_goals(self.current_goals, self.required_stars, self.car_stars,
+                                        verified_only=True)
+            # Recompute even if this second inspection (after a refill)
+            # cannot read the stars. Never inherit an earlier exclusion.
+            self.targets = special_targets(self.current_goals, getattr(self, "percent", None),
+                                           requirements=self.required_stars, stars=self.car_stars)
+            if self.override and (not eligible_override(self.override, available)
+                                  or not eligible_override(self.override, self.current_goals)):
+                self.override = None
+            self.override_only = not (pending(available) or "shockwave" in self.targets)
+            if self.override_only and not self.override:
+                self.skip_reason = "仅余暂缓条件"
+                self.back()
+                return False
+        if getattr(self, "override_only", False) and self.override and (car, self.ready.rating) != (
             self.override["car"],
             self.override["rating"],
         ):
@@ -835,6 +1757,24 @@ class Season(DailyEvents):
                     self.args.rounds - self.remaining, self.bound_map, self.base.balance, checked, started
                 )
 
+    def changed_refill_hub(self, before):
+        # A long marquee can outlast the ticket countdown. Only restart
+        # the complete inspection from a separately verified 0 -> 1.
+        from dataclasses import replace
+
+        require(self.wanted(before.title) and before.price == 2 and before.tickets == 0
+                and self.base == replace(before, tickets=1)
+                and self.ready and self.ready.car == self.assigned and self.ready.tickets == 1
+                and self.ready.fuel > 0, "补票前赛事或票数变化")
+        self.read(.6)
+        require(self.snapshot() == self.base, "补票前赛事或票数变化")
+        self.refill.check()
+        self.returned_ticket = self.base
+        self.record("natural_ticket_recheck", stage=self.level)
+        # play_one must re-enter inspect_car. This path has no quote,
+        # reservation, tap, or permission to skip the normal refill checks.
+        return True
+
     def complete_refill(self, path, before, quote):
         # A fresh one-shot permit exists only after the prior purchase is
         # durably reconciled. Never recycle a pending or failed reservation.
@@ -889,6 +1829,7 @@ class Season(DailyEvents):
         self.state = self.log.parent / "resume.json"
         self.refill_limit = refill_budget(self.args)
         self.wait_remaining = wait_budget(self.args)
+        self.ticket_wait_remaining = ticket_wait_budget(self.args)
         self.refills_used = 0
         self.refill_tokens = 0
         self.no_tickets = False
@@ -897,6 +1838,7 @@ class Season(DailyEvents):
         self.gate = None
         self.required = None
         self.unavailable_levels = set()
+        self.star_blocked = {}
         self.rechecked = set()
         self.failed = {}
         self.label = "N74"
@@ -925,19 +1867,116 @@ class Season(DailyEvents):
         )
 
     def scan(self, prior=None):
-        for attempt in range(2):
+        untouched = None
+        restarted = False
+        attempt = 0
+        while attempt < 2:
+            self.zero_proof = None
             goals = self.scan_pages()
+            if goals is None:
+                # A fling skipped a whole overlap. Discard both the partial
+                # strip and any earlier proof. Allow one fresh pair only.
+                if restarted or prior is not None:
+                    break
+                restarted = True
+                untouched = None
+                attempt = 0
+                continue
+            if restarted and (self.percent is not None or not self.zero_proof):
+                break
             if consistent_goals(self.level, goals, self.percent, prior):
                 return goals
+            if (valid(self.level) and self.level > 10 and self.percent is None and prior is None
+                    and self.zero_proof and consistent_goals(self.level, goals, 0)):
+                # A fresh pass must repeat the complete ordered strip. Leave
+                # percent unset so this cannot opt into a stunt or override.
+                if untouched == self.zero_proof:
+                    self.record("zero_strip_verified", stage=self.level, cards=len(goals))
+                    return goals
+                untouched = self.zero_proof
             self.record("inconsistent_cards", stage=self.level, goals=goals, percent=self.percent)
             if not attempt:
                 self.note("单人条件读数不一致，复核阶段后重新翻页")
+            attempt += 1
         raise RuntimeError("条件读数与阶段进度不符，未继续")
 
+    def read_timer_card(self, x, raw):
+        from .screen_risk import risk_words
+
+        m = re.fullmatch(r"打破比赛时纪录:((?:\d{2}:[0-5]\d(?:\.\d{3})?|[1-5]\d)秒)", raw)
+        require(m and 198 < x < 1140, "条件读数与阶段进度不符，未继续")
+        crop = self.frame[516:567, x-140:x+140]
+        for scale in (3, 4):
+            zoom = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+            rows = self.reader.read(self.ctx, zoom, (0, 0, zoom.shape[1], zoom.shape[0]))
+            if cues := risk_words(rows):
+                raise RuntimeError(cues[0])
+            require(len(rows) == 1 and rows[0]["confidence"] >= .90
+                    and screen.compact(rows[0]["text"]) == "打破比赛用时纪录:" + m[1],
+                    "条件读数与阶段进度不符，未继续")
+        self.record("timer_card_recheck", frame=self.n, x=x)
+        return screen.compact(rows[0]["text"])
+
+    def read_zero_badge(self, x, total):
+        """Only confirm the exact literal fraction on an already located red badge."""
+        from .screen_risk import risk_words
+
+        if not getattr(self, "reader", None) or not 198 < x < 1155:
+            return False
+        crop = self.frame[457:512, x-62:x+62]
+        for scale in (3, 4):
+            zoom = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+            rows = self.reader.read(self.ctx, zoom, (0, 0, zoom.shape[1], zoom.shape[0]))
+            if cues := risk_words(rows):
+                raise RuntimeError(cues[0])
+            if (len(rows) != 1 or rows[0].get("confidence", 0) < .95
+                    or screen.compact(rows[0]["text"]) != f"0/{total}"):
+                return False
+            u, v, width, height = rows[0]["box"]
+            if (abs(u + width/2 - 62*scale) > 7*scale or abs(v + height/2 - 28*scale) > 4*scale
+                    or not 44*scale <= width <= 68*scale or not 18*scale <= height <= 31*scale):
+                return False
+        self.record("zero_badge_recheck", frame=self.n, x=x, total=total)
+        return True
+
+    def read_card_page(self, goals, step):
+        """A blank read or a clipped repeat can never establish the last page."""
+        balance = self.stable()
+        for attempt in range(3):
+            if attempt:
+                self.record("card_recheck", frame=self.n, stage=self.level)
+                self.read(.25 * attempt)
+                require(self.stable(self.level) == balance, "余额变化")
+                require(self.stage() == self.level, "stage mismatch")
+            self.save()
+            zeros = [] if self.level > 10 else None
+            requirements = {}
+            current = conditions(self.rows, self.frame, self.directory, zero_cards=zeros,
+                                 required_stars=requirements, read_timer=self.read_timer_card,
+                                 read_zero=self.read_zero_badge)
+            if (not current or any(current[k] != goals[k] for k in current.keys() & goals.keys())
+                    or any(n and self.required_stars.get(k) not in (None, n) for k, n in requirements.items())):
+                continue
+            # A shimmer can leave a readable fraction but an unverified zero.
+            # Repeat this page before moving the only overlap out of view.
+            if (zeros is not None and attempt < 2 and len(zeros) < len(current)
+                    and not any(a for a, _ in goals.values()) and not any(a for a, _ in current.values())):
+                continue
+            repeated = step >= 2 and current.keys() <= goals.keys()
+            clipped = (repeated and self.level > 10
+                       and "/" in screen.text_in(self.rows, (1155, 467, 1280, 506), 0))
+            if not clipped or attempt == 2:
+                for key, minimum in requirements.items():
+                    if minimum or key not in self.required_stars:
+                        self.required_stars[key] = minimum
+                return current, zeros, repeated and not clipped
+        raise RuntimeError("条件进度未识别")
+
     def scan_pages(self):
-        self.stable()
+        initial_balance = self.stable()
         require(self.stage() == self.level, "stage mismatch")
         goals = {}
+        self.required_stars = {}
         if "俱乐部成员" in self.text or "俱乐部奖励。" in self.text or "缺少了谁" in self.text:
             single = self.button("单人奖励", (955, 145, 1250, 220))
             require(single, "单人奖励标签未确认")
@@ -946,33 +1985,68 @@ class Season(DailyEvents):
             self.stable()
         # Align the first card even after returning from a race.
         self.swipe((290, 518), (1120, 518))
-        completed = 0
-        for step in range(6):
+        if self.level > 10:
+            # Third-chapter strips can be longer than a single reset swipe.
             self.stable()
-            self.save()
+            self.swipe((290, 518), (1120, 518))
+        completed = 0
+        pages = []
+        for step in range(6):
+            current, zeros, repeated = self.read_card_page(goals, step)
+            if (not step and zeros and len(zeros) == len(current) >= 2
+                    and min(zeros)[0] < 287 and not screen.text_in(self.rows, (40, 570, 137, 690))):
+                # On the longest strips the reset can stop just short of
+                # the left edge. Re-anchor once before taking the first page.
+                require(self.stable(self.level) == initial_balance, "余额变化")
+                require(self.stage() == self.level, "stage mismatch")
+                self.record("zero_strip_align", stage=self.level, left=min(zeros)[0])
+                self.swipe((290, 518), (1120, 518))
+                require(self.stable(self.level) == initial_balance, "余额变化")
+                require(self.stage() == self.level, "stage mismatch")
+                self.required_stars = {}
+                current, zeros, repeated = self.read_card_page(goals, step)
+                require(zeros and abs(min(zeros)[0] - 296) <= 9,
+                        "条件读数与阶段进度不符，未继续")
             completed = completed + 1 if completed_sidebar(self.frame) else 0
-            current = conditions(self.rows, self.frame, self.directory)
+            if zeros is not None:
+                pages.append(sorted(zeros))
             self.record("cards", stage=self.level, goals=current)
-            require(current, "条件进度未识别")
-            if step >= 2 and all(k in goals for k in current):
+            if (step and pages and len(zeros) == len(current) >= 2
+                    and len(pages[-2]) >= 2 and current.keys().isdisjoint(goals)
+                    and not any(a for a, _ in goals.values())
+                    and not screen.text_in(self.rows, (40, 570, 137, 690)) and not completed):
+                require(self.stable(self.level) == initial_balance, "余额变化")
+                require(self.stage() == self.level, "stage mismatch")
+                self.record("zero_strip_gap", stage=self.level, step=step)
+                return None
+            if repeated:
+                if zeros and not any(a for a, _ in goals.values()) and not zero_strip(pages, goals) and step < 5:
+                    self.swipe((1050, 519), (462, 519), 850)
+                    continue
                 break
             goals.update(current)
-            self.swipe((1050, 519), (462, 519), 850)
+            end = card_swipe_end(self.frame, step) if self.level > 10 else (462, 519)
+            self.swipe((1050, 519), end, 850)
         else:
             raise RuntimeError("未确认末页")
         match = re.search(r"(\d{1,3})%", screen.text_in(self.rows, (40, 570, 137, 690)))
         self.percent = int(match[1]) if match else (100 if completed >= 2 else None)
         if completed >= 2:
             require(self.percent == 100, "完成标记和阶段进度冲突")
-        self.record("progress", stage=self.level, goals=goals, percent=self.percent)
+        self.zero_proof = zero_strip(pages, goals)
+        self.record("progress", stage=self.level, goals=goals, percent=self.percent,
+                    required_stars=self.required_stars)
         return goals
 
     def back(self):
         from .mp_event_screen import _back_arrow
 
         require(_back_arrow(self.frame), "未确认返回键")
+        # Returning from the car can leave the stage strip under a moving
+        # overlay at 1.2 s. Let it settle before taking the first reading.
+        detail = "性能分" in self.text and "TOUCHDRIVE" in self.text.upper()
         self.tap(40, 31, "back")
-        self.read(1.2)
+        self.read(2.1 if detail else 1.2)
 
     def hub_button(self):
         return self.hub()
@@ -998,9 +2072,80 @@ class Season(DailyEvents):
     def wanted(self, title):
         return valid(getattr(self, "level", None)) and title == f"N74-{self.level}"
 
+    def star_detail_hint(self):
+        return screen.text_in(self.rows, (3,604,635,696), .90) == "提升车辆星级来解锁更多升级阶段!"
+
+    def leave_star_detail(self, level, expected_car, hub=None):
+        """A full blueprint bar may replace the whole race footer. Back is the only action."""
+        from .mp_event_screen import _back_arrow
+        from .screen_evidence import merged
+        from .screen_risk import risk_words, store_grid
+        from .currency_guard import is_forbidden_purchase_visual
+
+        require(valid(level), "非法条件阶段")
+        previous = None
+        visible = 0
+        for attempt in range(7):
+            if attempt:
+                self.read(.3)
+            self.check()
+            require(not risk_words(self.rows) and not store_grid(self.rows)
+                    and not is_forbidden_purchase_visual(self.frame) and not condition_dialog(self.rows)
+                    and guard_reason(self.frame, self.rows) in (None,"car_star_up_or_unlock_guard"),
+                    "不可用状态需复核")
+            require(self.star_detail_hint() and _back_arrow(self.frame)
+                    and not re.search("TOUCHDRIVE|开始|跳过|解锁车辆|补油|升星就绪|稍后查看|同意|协议|放弃|升级!", merged(self.rows))
+                    and screen.text_in(self.rows,(955,94,1051,131),.9) == "性能分", "车辆页变化")
+            car = screen.identify(screen.text_in(self.rows,(165,99,452,163),.90), self.vehicles)
+            full = screen.text_in(self.rows,(198,158,343,195),.95)
+            stars = detail_stars(self.frame)
+            tickets = screen.tickets(self.frame,self.rows,self.directory,True)
+            balance = read_balances(self.frame,self.rows)
+            require(car and (expected_car is None or expected_car == car) and stars and stars[0] < stars[1]
+                    and re.fullmatch(r"([1-9]\d{0,2})/\1",full) and tickets is not None and balance,
+                    "不可用状态需复核")
+            if hub:
+                require(hub.balance == balance and hub.tickets <= tickets <= hub.tickets+1, "车辆页变化")
+            identity = (car, full, stars, tickets, balance)
+            require(previous is None or previous == identity, "车辆页变化")
+            previous = identity
+            rect = (900,593,1257,704)
+            require(screen.text_in(self.rows,rect,0) in ("","升星!"), "不可用状态需复核")
+            lit = cv2.inRange(self.frame[595:681,907:1231],(0,200,154),(92,255,249))
+            if (screen.text_in(self.rows,rect,.9) == "升星!" and cv2.countNonZero(lit) > .80 * lit.size):
+                visible += 1
+                self.save()
+                if visible == 2:
+                    break
+            else:
+                visible = 0
+        else:
+            raise RuntimeError("不可用状态需复核")
+        self.back()
+        require(self.stable(level) == balance and self.stage() == level, "续跑阶段不符")
+        self.assigned = car
+        self.ready = None
+        self.star_blocked[level] = car
+        self.unavailable_levels.add(level)
+        self.record("star_required", stage=level, car=car, lit=stars[0], total=stars[1])
+
     def recover(self):
         """Only back out of a detail. Never start or pay from saved state."""
         pending = list(self.refill.pending())
+        if not pending and self.dismiss_huawei():
+            # HMS can cover the splash screen following a lost race. Wait
+            # without input. The home entry still requires fresh proof.
+            from .n74_entry import season_label
+            from .screen_risk import risk_words
+
+            for _ in range(28):
+                self.check()
+                if season_label(self.rows) and read_balances(self.frame, self.rows):
+                    break
+                require(not risk_words(self.rows), "未确认华为推广后的游戏主页")
+                self.read(.5)
+            else:
+                raise RuntimeError("未确认华为推广后的游戏主页")
         if not pending and "补充票券" in self.text and "所有票券" in self.text:
             # Never resume at a buy button. Close a twice-verified quote and
             # re-establish stage, fuel, price, ticket count and balances.
@@ -1027,6 +2172,12 @@ class Season(DailyEvents):
             self.level = int(m[1])
             self.resume_refill()
             require(not list(self.refill.pending()), "补票回执未确认")
+        if self.star_detail_hint() and self.state.exists():
+            prev = json.loads(self.state.read_bytes())
+            require(valid(prev.get("resume")) and prev.get("stage") == prev["resume"] and prev.get("car"),
+                    "缺少 N74 续跑记录")
+            self.leave_star_detail(prev["resume"], prev["car"])
+            return
         if "性能分" in self.text and "TOUCHDRIVE" in self.text.upper() and self.state.exists():
             prev = json.loads(self.state.read_bytes())
             require(valid(prev.get("resume")), "缺少 N74 续跑记录")
@@ -1079,8 +2230,24 @@ class Season(DailyEvents):
                     for k, (a, b) in goals.items()
                 ):
                     result["gained"] = [k for k, v in goals.items() if v[0] > before[k][0]]
+                else:
+                    # A resumed scan can include other races. An unknown
+                    # delta must not look like a confirmed zero.
+                    result.pop("gained", None)
                 result.pop("awaiting_scan")
-            history.setdefault(str(stage), {}).update(goals=goals, car=car, log=self.log.name)
+            requirements = getattr(self, "required_stars", {})
+            stars = getattr(self, "car_stars", None)
+            # A card-only rescan precedes the car inspection. Preserve the
+            # previous ordering hint on an unchanged page, never copy it to
+            # self.car_stars or use it to authorize a race or a route.
+            if (status in ("scanned", "rescanned") and stars is None
+                    and not getattr(self, "assigned", None) and car
+                    and item.get("goals") == goals and item.get("required_stars") == requirements):
+                stars = item.get("car_stars")
+            history.setdefault(str(stage), {}).update(
+                goals=goals, car=car, log=self.log.name,
+                required_stars=requirements, car_stars=stars
+            )
         for level, reason in getattr(self, "failed", {}).items():
             history.setdefault(str(level), {})["reason"] = reason
         if status == "receipt" and str(stage) in history:
@@ -1098,7 +2265,6 @@ class Season(DailyEvents):
                 variant=self.variant,
                 library=self.track_digest,
                 ramps=self.ramps,
-                gained=[],
                 awaiting_scan=True,
             )
         if status == "skipped" and getattr(self, "fuel_due", None):
@@ -1198,7 +2364,14 @@ class Season(DailyEvents):
             progress = self.overview()
             self.save()
             self.record("overview", target=level, progress=progress, text=self.text)
-            if self.frame[223 + 108 * (chapter - 1), 90].min() < 210:
+            cards = stage_cards(self.rows)
+            selected = chapter_selected(self.frame, cards, chapter)
+            if selected is None:
+                if attempt == 7:
+                    require(cards, "未识别阶段卡")
+                self.read(0.55)
+                continue
+            if not selected:
                 if "章节" + str(chapter) not in self.text:
                     self.read(0.7)
                     continue
@@ -1206,7 +2379,6 @@ class Season(DailyEvents):
                 self.tap(151, 257 + 108 * (chapter - 1), "chapter")
                 self.read(1.4)
                 continue
-            cards = stage_cards(self.rows)
             target = cards.get(level)
             if target and target < 1090:
                 # Condition cards are narrower than the leading ranking banner.
@@ -1238,11 +2410,10 @@ class Season(DailyEvents):
                     return False
                 self.tap(min(1180, target + 175), 434, f"N74 阶段{level}")
                 self.read(1.6)
-                self.stable()
+                self.stable(expected=level)
                 require(self.stage() == level, "阶段不符")
                 self.level = level
                 return True
-            require(cards, "未识别阶段卡")
             if min(cards) > level:
                 self.swipe((440, 519), (1070, 519), 840)
             else:
@@ -1263,12 +2434,25 @@ class Season(DailyEvents):
         if required is not None and done >= required:
             return limit
         history = self.history()
+        waiting = waiting_levels(history, time.time())
+        skipped = self.unavailable_levels | waiting
+        if self.gate == (21, None):
+            # The late chapters use the same cars as the early ones. Do not
+            # reopen the same empty tank or upgrade prompt under another stage.
+            blocked = [history[str(i)].get("car") for i in waiting]
+            blocked.extend(getattr(self, "star_blocked", {}).values())
+            for level in range(2, limit):
+                if valid(level):
+                    car = history.get(str(level), {}).get("car")
+                    if isinstance(car, str) and car and car in blocked:
+                        skipped.add(level)
         return recovery_target(
             limit,
             history,
-            self.unavailable_levels | waiting_levels(history, time.time()),
+            skipped,
             getattr(self, "level", None),
             self.overrides,
+            digest=getattr(self, "track_digest", None),
         )
 
     def refresh_empty(self):
@@ -1287,6 +2471,14 @@ class Season(DailyEvents):
                 self.failed.pop(level)
                 self.note(f"阶段 {level} · 已到自然回油时间，将复查实际油量")
 
+    def rearm_fuel_check(self, gained):
+        # The one-check guard applies to a single timer. Only a settled race
+        # with measured progress and a fresh timer earns another idle check.
+        if (gained and self.level in self.rechecked and self.wait_remaining
+                and self.ready.fuel == 1 and type(self.last_unit_due) is int
+                and 0 < self.last_unit_due - time.time() <= 43200):
+            self.rechecked.discard(self.level)
+
     def wait_for_fuel(self):
         """Optional, bounded idle at a confirmed gate. Never acquire a refill permit here."""
         if (
@@ -1304,7 +2496,7 @@ class Season(DailyEvents):
         choices = []
         for level in waiting_levels(history, now) - self.rechecked:
             item = history[str(level)]
-            if level >= self.gate[0] or not backfill_score(item.get("goals", {}))[0]:
+            if level >= self.gate[0] or not backfill_score(recovery_goals(item))[0]:
                 continue
             # UI timers sometimes omit seconds. Allow the displayed last
             # minute to finish, then read actual fuel before any race.
@@ -1351,6 +2543,9 @@ class Season(DailyEvents):
                     self.gate = None
                     self.unavailable_levels.discard(target)
                     self.failed.pop(target, None)
+                # Keep the actual chapter count even if the first survey of
+                # a new stage stops on an unreadable card.
+                self.checkpoint("advance", target)
                 return
             blocked = False
             self.unavailable_levels.add(target)
@@ -1396,6 +2591,20 @@ class Season(DailyEvents):
                 gate=self.gate,
                 excluded=sorted(self.unavailable_levels),
             )
+            if self.no_tickets and self.gate == (21, None) and target is not None:
+                # Persist a resumable checkpoint before any optional idle.
+                # Without an explicit budget, finish on the chapter screen.
+                self.checkpoint("tickets", target)
+                if (not getattr(self, "ticket_wait_remaining", 0)
+                        or not wait_at_chapter(self, receipt=self.after)):
+                    self.level = None
+                    return
+                self.no_tickets = False
+                self.pause_checkpoint = json.loads(self.state.read_bytes())
+                self.refresh_empty()
+                target = self.pick_recovery(self.done)
+                self.record("recovery", done=self.done, target=target, gate=self.gate,
+                            excluded=sorted(self.unavailable_levels))
         self.visit(target)
 
     def pick_backfill(self):
@@ -1420,6 +2629,8 @@ class Season(DailyEvents):
         open_from_home(self)
         previous = json.loads(self.state.read_bytes()) if self.state.exists() else {}
         resume_gate = saved_gate(previous) if self.auto and not self.args.stage else None
+        sweep = (self.auto and self.racing and not self.args.stage and not self.backfill
+                 and saved_final_sweep(previous))
         if self.racing and self.state.exists() and self.hall_reward():
             self.stable()
         if self.racing and "你获得了这些奖励" in self.text and self.state.exists():
@@ -1432,15 +2643,17 @@ class Season(DailyEvents):
             self.tap(*pos, "N74 prize")
             self.read(2)
             self.stable()
-        if self.title74() and "单人奖励" in self.text and "俱乐部奖励" in self.text and not self.hub():
+        if self.title74() and "单人奖励" in self.text and not self.hub():
             self.stable()
-        if (self.backfill or resume_gate) and self.hub():
+        rescanned = None
+        if (self.backfill or resume_gate or sweep) and self.hub():
             self.stable()
             self.level = self.stage()
             require(valid(self.level), "回补入口不符")
-            self.checkpoint("rescanned", self.level, self.scan())
+            rescanned = self.scan()
             self.back()
         if self.hub():
+            require(rescanned is None, "N74章节未确认")
             self.level = self.stage()
             require(valid(self.level), "未读到有效的条件阶段")
             if self.args.stage and self.level != self.args.stage:
@@ -1450,9 +2663,15 @@ class Season(DailyEvents):
                 self.visit(self.args.stage)
         else:
             done, total = self.overview()
+            if sweep:
+                require(total == 428 and done >= previous["done"], "N74章节未确认")
+                self.gate = (21, None)
+            if rescanned is not None:
+                # Keep the old cursor intact until the chapter is verified.
+                # In particular an interrupted return cannot erase its gate.
+                self.checkpoint("rescanned", self.level, rescanned)
             target = self.args.stage or 2
-            if not self.args.stage and self.state.exists():
-                previous = json.loads(self.state.read_bytes())
+            if not self.args.stage and previous:
                 candidate = resume_gate or previous.get("resume")
                 if (
                     valid(candidate)
@@ -1466,7 +2685,17 @@ class Season(DailyEvents):
                 if target is None:
                     self.checkpoint("backfill_exhausted", 7)
                     return
+            elif sweep:
+                if getattr(self, "ticket_wait_remaining", 0) and not wait_at_chapter(self):
+                    self.no_tickets = True
+                    return
+                target = self.pick_recovery(done)
+                self.record("recovery", done=done, target=target, gate=self.gate, excluded=[])
             self.visit(target)
+        # Switching stages or waiting for tickets must not reset a run of
+        # misses. Also bound re-entry if two scans keep changing the order
+        # without ever spending a ticket (e.g. a clipped star divider).
+        misses, visits = {}, {}
         while valid(self.level):
             active_level = self.level
             self.hunt_resources = HuntResources()
@@ -1477,15 +2706,28 @@ class Season(DailyEvents):
             self.previous_run = self.history().get(str(self.level), {}).get("last_race", {})
             self.last_map = None
             self.ready = None
+            self.required_stars = {}
+            self.car_stars = None
             goals = self.scan()
             initial = sum(a for a, b in goals.values())
             self.checkpoint("scanned", self.level, goals)
+            available = available_goals(goals, self.required_stars, self.car_stars)
             self.note(
-                f"阶段 {self.level} · 已达成 {initial}/{sum(b for a,b in goals.values())} · 尚有 {backfill_score(goals)[0]} 项常规条件"
+                f"阶段 {self.level} · 已达成 {initial}/{sum(b for a,b in goals.values())} · 尚有 {backfill_score(available)[0]} 项常规条件"
             )
-            stale = 0
+            if getattr(self, "pause_checkpoint", None):
+                previous, self.pause_checkpoint = self.pause_checkpoint, None
+            stale = max(misses.get(active_level, 0), int(
+                self.auto and not self.args.stage and not self.overrides.get(self.level)
+                and prior_miss(previous, self.level, goals, getattr(self, "track_digest", None))))
+            stamp = (getattr(self, "done", None), self.remaining, getattr(self, "gate", None),
+                     active_level in getattr(self, "rechecked", ()))
+            repeated = self.racing and (self.auto or self.backfill) and visits.get(active_level) == stamp
+            visits[active_level] = stamp
             if self.percent == 100:
                 self.skip_level("阶段完成")
+            elif repeated:
+                self.skip_level("连续无进展")
             elif not self.racing and getattr(self.args, "preview_car", False):
                 if self.inspect_car():
                     self.back()
@@ -1494,14 +2736,15 @@ class Season(DailyEvents):
                     self.skip_level(self.skip_reason)
                     self.checkpoint("locked" if self.required else "skipped", self.level, goals)
                     return
-            while self.remaining and self.percent != 100:
+            while self.remaining and self.percent != 100 and not repeated:
                 self.current_goals = goals
+                available = available_goals(goals, self.required_stars, self.car_stars)
                 item = self.overrides.get(self.level)
                 self.override = (
-                    item if self.percent is not None and eligible_override(item, goals) else None
+                    item if self.percent is not None and eligible_override(item, available) else None
                 )
                 self.targets = special_targets(goals, self.percent)
-                self.override_only = not (pending(goals) or "shockwave" in self.targets)
+                self.override_only = not (pending(available) or "shockwave" in self.targets)
                 if self.override_only and not self.override:
                     self.skip_level("仅余暂缓条件" if any(a < b for a, b in goals.values()) else "阶段完成")
                     break
@@ -1519,6 +2762,11 @@ class Season(DailyEvents):
                         break
                 if self.gate and self.pick_recovery(estimated) != self.level:
                     break
+                if (self.auto and not self.gate and not self.backfill and not self.args.stage
+                        and not self.override
+                        and defer_last_timer(self.level, goals, self.percent, self.history(), missed=bool(stale))):
+                    self.record("defer_timer", stage=self.level, target=next_level(self.level))
+                    break
                 self.hall = None
                 if not self.play_one():
                     self.skip_level(self.skip_reason)
@@ -1535,13 +2783,19 @@ class Season(DailyEvents):
                 self.checkpoint("receipt", self.level, goals)
                 newer = self.scan(goals)
                 stale = 0 if any(k in goals and v[0] > goals[k][0] for k, v in newer.items()) else stale + 1
+                misses[active_level] = stale
                 goals = newer
                 self.checkpoint("settled", self.level, goals)
                 gained = [k for k, v in goals.items() if v[0] > self.current_goals[k][0]]
+                self.rearm_fuel_check(gained)
                 self.note(
                     f"阶段 {self.level} · 新增 {len(gained)} 个条件 · "
                     + ("、".join(gained) or "本场未增加进度")
                 )
+                if (self.gate == (21, None) and self.remaining and not self.refill.enabled
+                        and (self.after.tickets == 0 or self.after.tickets == 1
+                             and getattr(self, "ticket_wait_remaining", 0))):
+                    self.no_tickets = True
                 if "shockwave" in self.targets and stale:
                     self.skip_level("氮气爆发试跑未增加进度")
                     break
@@ -1550,6 +2804,8 @@ class Season(DailyEvents):
                     break
                 if stale >= 2 or self.ready.fuel <= 1:
                     self.skip_level("连续无进展" if stale >= 2 else "已用完本次油量")
+                    break
+                if self.no_tickets:
                     break
             if not self.level:
                 return
@@ -1569,6 +2825,20 @@ def run(context, root, log, args):
     s = Season(context, root, log, args)
     try:
         s.play()
+        from .player_workflow import current, gui_line
+        if current.get() is not None:
+            from .mp_runtime import _emit_mp_gui_log
+            gate = s.gate
+            if s.no_tickets:
+                level, text = "正常停止", "活动票不足，进度已保存"
+            elif gate and gate[1] and getattr(s, "done", None) is not None and s.done < gate[1]:
+                level, text = "正常停止", f"阶段 {gate[0]} 还差 {gate[1] - s.done} 个条件"
+            elif s.required and getattr(s, "done", None) is not None and s.done < s.required:
+                level, text = "正常停止", f"解锁需要 {s.required} 个条件"
+            else:
+                level, text = "完成", "本轮可用阶段已检查" if s.racing else "预演完成，未开赛"
+            detail = f"本次结算 {args.rounds - s.remaining} 场" if s.racing else ""
+            _emit_mp_gui_log(context, gui_line("N74", text, detail, level=level))
         return True
     except Exception as exc:
         s.record("stopped", reason=str(exc), stage=getattr(s, "level", None))

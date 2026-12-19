@@ -14,7 +14,6 @@ from typing import Any, Callable
 from uuid import uuid4
 
 import cv2
-from maa.pipeline import JRecognitionType
 
 from .duel_garage_profile import CLASSES, atomic_json, load_profile, merge_class, timestamp
 from .duel_selection import duel_limits, duel_strength
@@ -182,6 +181,8 @@ class _SurveyContext:
             stream.write(json.dumps(item, ensure_ascii=False) + "\n")
 
     def run_recognition_direct(self, recognition_type: Any, params: Any, frame: Any) -> Any:
+        from maa.pipeline import JRecognitionType
+
         if recognition_type != JRecognitionType.OCR:
             raise PermissionError("survey only allows direct OCR")
         result = self.source.run_recognition_direct(recognition_type, params, frame)

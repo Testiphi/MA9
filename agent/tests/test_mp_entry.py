@@ -28,6 +28,14 @@ def reward():
     return f, [word("比赛奖励", 200, 55), word("继续", 1052, 651)]
 
 
+def special_unlock():
+    f = blank()
+    f[610:682, 604:910] = 245
+    f[610:682, 950:1220] = (30, 239, 187)
+    return f, [word("恭喜！", 129, 80), word("你已解锁", 119, 132), word("特殊赛事", 188, 196),
+               word("稍后查看", 757, 644), word("带我去", 1084, 644)]
+
+
 class EntryTests(TestCase):
     def replay(self, pages, goal, stop=False):
         ctrl = _FakeController()
@@ -41,6 +49,57 @@ class EntryTests(TestCase):
             ok = reach_multiplayer(ctx, ROOT, goal, capture=lambda _: page()[0],
                                    ocr=lambda *_: page()[1], sleep=wait)
         return ok, ctrl.actions
+
+    def test_club_milestone_needs_both_controls_and_the_left_label(self):
+        from ma9_agent.mp_entry import route
+        f = blank()
+        f[556:644,293:614] = 250
+        f[556:644,668:988] = (60,244,200)
+        w = [word(t,x,y) for t,x,y in (("你的俱乐部达成了",638,93),("该里程碑!",632,126),
+                                        ("稍后领取",452,598),("前往领奖",826,598))]
+        self.assertEqual(route(f,w,"gauntlet",None), ("club_later",(452,598)))
+        for rows in (w[:2],w[:-1],w+[word("确认",201,331,.01)],w+[word("稍后领取",403,589)]):
+            self.assertEqual(route(f,rows,"gauntlet",None), ("animation",None))
+        self.assertEqual(route(blank(),w,"gauntlet",None), ("animation",None))
+        self.assertEqual(self.replay([(f,w),hub()], "all"), (True,[("click",452,598)]))
+        self.assertEqual(self.replay([(f,w),hub()], "all", True), (False,[]))
+
+    def test_unlock_only_defers_with_both_buttons_and_a_verified_caption(self):
+        panel = special_unlock()
+        self.assertEqual(self.replay([panel, hub()], "all"), (True, [("click", 757, 644)]))
+        self.assertEqual(self.replay([panel, hub()], "all", True), (False, []))
+        from ma9_agent.mp_entry import route
+        frame, words = panel
+        for goal in ("main", "all", "gauntlet"):
+            self.assertEqual(route(frame, words, goal, None, waking=True), ("event_unlock_later", (757, 644)))
+        for index in range(len(words)):
+            self.assertIsNone(route(frame, words[:index] + words[index+1:], "all", None))
+        for item in (word("稍后查看", 310, 650, .01), word("隐私协议", 122, 342, .01),
+                     word("确定", 570, 333, .01), word("不再提示", 300, 422)):
+            self.assertIsNone(route(frame, words + [item], "all", None))
+        for start, end in ((600, 910), (950, 1220)):
+            other = frame.copy()
+            other[610:683, start:end] = 0
+            self.assertIsNone(route(other, words, "all", None))
+
+    def test_unlock_fresh_frame_must_still_be_free_and_show_the_same_button(self):
+        frame, words = special_unlock()
+        for fresh in (words + [word("购买", 55, 23, .01)], words + [word("￥", 1098, 52, .01)],
+                      words + [word("连线失败", 80, 310, .01)],
+                      words[:3] + [word("稍后查看", 1084, 644), word("带我去", 757, 644)]):
+            ctrl = _FakeController()
+            ctx = _FakeContext(ctrl)
+            samples = iter((words, words, fresh))
+            def next_words(*_):
+                result = next(samples, None)
+                if result is None:
+                    ctx.tasker.stopping = True
+                return result or []
+            with patch("ma9_agent.mp_runtime._emit_mp_gui_log"):
+                ok = reach_multiplayer(ctx, ROOT, "all", capture=lambda _: frame,
+                                       ocr=next_words, sleep=lambda _: None)
+            self.assertFalse(ok)
+            self.assertFalse(ctrl.actions)
 
     def test_prior_reward_wrong_event_home_tab_and_hub(self):
         f, words = intro(Event.TRIAL)

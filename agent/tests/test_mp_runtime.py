@@ -724,6 +724,9 @@ class TestMPNavOwnedFilterAndStopGuards(IsolatedMPTest):
         bronze_owned[220:320, 440:640] = (120, 90, 40)  # Distinct grid fingerprint vs Platinum
         plat_owned = _make_list_frame(League.PLATINUM, owned_on=True, with_card=True, has_oil=True)
         plat_owned[220:320, 440:640] = (40, 140, 210)
+        for listing in (plat_unowned, plat_owned, bronze_owned):
+            listing[:50] = 235
+            listing[18:43, 648:673] = (240, 128, 20)
         detail = _make_detail_frame(play_lit=True, td_on=True)
 
         state = {"screen": "plat_unowned", "toggled_ticks": 0, "tapped_bronze": False}
@@ -766,9 +769,11 @@ class TestMPNavOwnedFilterAndStopGuards(IsolatedMPTest):
                     {"text": "开始", "box": [1070, 635, 90, 35], "confidence": 0.99},
                     {"text": "5/5", "box": [540, 645, 70, 30], "confidence": 0.99},
                 ]
-            if img is bronze_owned:
-                return [{"text": "CHEVROLET CAMARO LT", "box": [690, 300, 150, 30], "confidence": 0.99}]
-            return [{"text": "VANDA ELECTRICS DENDROBIUM", "box": [690, 300, 150, 30], "confidence": 0.99}]
+            title = "CHEVROLET CAMARO LT" if img is bronze_owned else "VANDA ELECTRICS DENDROBIUM"
+            return [{"text": title, "box": [690, 300, 150, 30], "confidence": 0.99},
+                    {"text": "车辆选择", "box": [90, 74, 142, 35], "confidence": 0.99},
+                    {"text": "123+", "box": [700, 10, 62, 28], "confidence": 0.99},
+                    {"text": "1,800+", "box": [880, 10, 90, 28], "confidence": 0.99}]
 
         ctx = _FakeContext(_FakeController(on_action=on_action))
         res = select_mp_car_smart(

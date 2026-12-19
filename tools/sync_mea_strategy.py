@@ -251,6 +251,33 @@ def table_changes(before, after):
             if (diff:=changes(before.get(k,{}),after.get(k,{})))}
 
 
+def withdrawn_exclusions(removed, histories, previous, old, old_auto, current_cars, catalog):
+    """Prove that removed source rows never belonged to the installed CN snapshot."""
+    if not removed:
+        return []
+    cars, tracks = histories["cars.json"], histories["gauntlet_data.json"]
+    check(cars and tracks, "cannot verify withdrawn rows without both historical inputs")
+    # provenance matched both historical files to their embedded byte digests.
+    # Re-encoding them for replay can change whitespace, so compare the entire
+    # payload separately from the source hashes.
+    replay, auto, audit = convert(tx.encode(cars), tx.encode(tracks), previous)
+    for actual, installed in ((replay, old), (auto, old_auto)):
+        check({k: v for k, v in actual.items() if k != "source_sha256"}
+              == {k: v for k, v in installed.items() if k != "source_sha256"},
+              "historical CN snapshot does not reproduce installed data")
+    excluded = by_title(audit["excluded"])
+    prior = by_title(cars["cars"])
+    retained = {norm_key(r["title"]) for r in current_cars["cars"]}
+    ids = {r["id"] for doc in (previous, catalog) for r in doc["vehicles"]}
+    for title in removed:
+        row = excluded.get(title)
+        check(row and not row["zones"] and row["references"] == 0 and not row["aliases"]
+              and prior[title].get("vehicle_id") is None and prior[title].get("star_rule") is None
+              and norm_key(title) not in retained and vehicle_id(title) not in ids,
+              f"upstream deleted vehicles: {title}")
+    return [excluded[title] for title in removed]
+
+
 def prepare(root, source, skip_csv=False):
     root,source = root.resolve(),source.resolve()
     repo = source/"repo"
@@ -290,19 +317,23 @@ def prepare(root, source, skip_csv=False):
         blob = tx.encode(doc)
         if b"\r\n" in local[key]:
             blob = blob.replace(b"\n",b"\r\n")
+        if key == tx.CATALOG:
+            # Compare to the candidate with the same line endings used for application.
+            cat_report["catalog_format_only"] = previous == catalog and local[key] != blob
         output[key] = local[key] if decode(local[key]) == doc else blob
     cat_report["order_changed"] = list(prev_rows) != list(rows)
     cat_report["attribute_changes"] = table_changes(by_title(previous["vehicles"]),by_title(catalog["vehicles"]))
-    cat_report["catalog_format_only"] = previous == catalog and local[tx.CATALOG] != tx.encode(catalog)
     cat_report["mapping_anomalies"] = []
     if histories["cars.json"]:
         prev = by_title(histories["cars.json"]["cars"])
-        now = by_title(decode(raw["cars.json"])["cars"])
+        current_cars = decode(raw["cars.json"])
+        now = by_title(current_cars["cars"])
         cat_report["upstream_added"] = sorted(now.keys()-prev.keys())
         cat_report["upstream_removed"] = sorted(prev.keys()-now.keys())
         cat_report["upstream_changed"] = {k:diff for k in sorted(prev.keys() & now.keys())
                                           if (diff:=changes(prev[k],now[k]))}
-        check(not cat_report["upstream_removed"], f"upstream deleted vehicles: {cat_report['upstream_removed']}")
+        cat_report["withdrawn_exclusions"] = withdrawn_exclusions(
+            cat_report["upstream_removed"], histories, previous, old, old_auto, current_cars, catalog)
     route_diff["auto"]["independent_verified"] = True
     route_diff["auto"]["metadata_only"] = (old_auto["tracks"]==auto["tracks"] and old_auto!=auto)
     policy = {f.name:sha_bytes(f.read_bytes()) for f in

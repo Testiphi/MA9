@@ -12,6 +12,7 @@ import cv2
 from . import daily_event_screen as screen
 from .daily_event_tickets import Refill, allows, full_notice, parse_quote
 from .daily_loot import Loot, guard_reason, read_balances, require, solo_time
+from .daily_recovery import GallerySweep, home_control
 from .mp_control import stopping, touch_swipe
 from .mp_event_screen import _back_arrow
 from .screen_risk import CRITICAL, SPEND, spend_text
@@ -276,21 +277,17 @@ class DailyEvents(Loot):
         if cup and self.any_hub() and self.title() in tuple(screen.GRADES):
             rows = reward_labels(self.frame, rows, self.directory, self.ranking())
         reason = guard_reason(self.frame, rows)
-        if reason == "CNY":
-            anchor = self.edition_anchor()
-            if anchor:
-                self.record("edition_recheck", frame=self.n)
-                point, wallet, _ = anchor
-                clean = 0
-                for _ in range(6):
-                    self.read(.35)
-                    fresh = self.edition_anchor()
-                    require(fresh and fresh[1] == wallet and abs(fresh[0][0]-point[0]) <= 1
-                            and fresh[0][1] == point[1], "车辆列表的 CNY 标识或余额变化，未操作")
-                    clean = clean + 1 if fresh[2] else 0
-                    if clean == 2:
-                        return
-                raise RuntimeError("未连续确认新春版车名，保留 CNY 消费保护")
+        if not reason and "车辆选择" in self.text:
+            # A price or confirmation beside a plate is a veto in its own
+            # right. A manufacturer's edition suffix has no monetary meaning.
+            from .screen_risk import PRICE_OR_CONFIRMATION, price_near
+            if PRICE_OR_CONFIRMATION.search(spend_text(rows)):
+                raise RuntimeError("选车页有价格或确认提示，未操作")
+            if any(re.fullmatch(r"[0-9]+[.][0-9]{2}", screen.compact(r["text"])) or (
+                    len(screen.compact(r["text"])) >= 6 and re.search("[A-Za-z]", r["text"])
+                    and r.get("box") and (331 <= r["box"][1] <= 363 or 568 <= r["box"][1] <= 606)
+                    and price_near(rows, r)) for r in rows):
+                raise RuntimeError("选车页存在未核实金额，未操作")
         if reason in ("1元", "¥") and self.list_recheck(reason):
             # A cut-off red "01天" clock on the rightmost card can read
             # "01元". Do not act on that frame or remove any other warning.
@@ -334,98 +331,6 @@ class DailyEvents(Loot):
         meter = self.reader.read(self.ctx, self.frame, (883, 65, 300, 84))
         return (screen.text_in(meter, (1014, 76, 1152, 136), .9) == "10/10+"
                 and not SPEND.search(spend_text(meter)) and not CRITICAL.search(spend_text(meter)))
-
-    def edition_anchor(self):
-        """CNY is meaningful only inside one of the two verified blueprint titles."""
-        from .screen_risk import price_near, store_grid
-        raw = screen.compact("".join(row["text"] for row in self.rows)).upper()
-        if (not self.car_list() or "选择参与此赛事的车辆" not in raw
-                or re.search("确认|确定|取消|是否|价格|售价|兑换|CONFIRM|CANCEL|PRICE", raw)
-                or store_grid(self.rows)):
-            return None
-        labels = [r for r in self.rows if "CNY" in screen.compact(r["text"]).upper()]
-        if len(labels) != 1:
-            return None
-        label = labels[0]
-        text = screen.compact(label["text"]).upper()
-        if price_near(self.rows, label) or SPEND.findall(text) != ["CNY"]:
-            return None
-        x, y, w, h = label["box"]
-        if x <= 60 or guard_reason(self.frame, [row for row in self.rows if row is not label]):
-            return None
-        verified = True
-        if x >= 1150:
-            # A right-edge blueprint may show only "GT CNY E". Check the
-            # visible text twice, in addition to matching the actual pixels.
-            cy = min((345, 588), key=lambda top: abs(top-y))
-            if not (x+w >= 1275 and abs(y-cy) <= 3 and 54 <= w <= 107 and 14 <= h <= 23
-                    and 6 <= len(text) < 12 and "GTCNYEDITION".startswith(text)
-                    and label["confidence"] >= .85):
-                return None
-            point = screen.clipped_ford_plate(self.frame, self.directory, x, cy)
-            if not point:
-                return None
-            left = point[0]-16
-            # Only the second read omits the two partial columns at the screen
-            # edge. Full-frame risk and artwork checks above use every column.
-            plate = self.reader.read(self.ctx, self.frame, (left, cy-32, 1278-left, 59))
-            # Half of the last printed D can disappear between two reads.
-            caption = screen.text_in(plate, (left, cy-1, 1280, cy+27), .89)
-            if (len(plate) != 2 or min(r["confidence"] for r in plate) < .85
-                    or screen.text_in(plate, (left, cy-32, 1280, cy-1), .89) != "FORD"
-                    or not (text == caption or {text, caption} == {"GTCNYE", "GTCNYED"})):
-                return None
-        elif text == "GTCNYEDITION" and label["confidence"] >= .89:
-            cy = min((345, 588), key=lambda top: abs(top-y))
-            if not (abs(y-cy) <= 4 and 96 <= w <= 115 and 14 <= h <= 23):
-                return None
-            point = screen.match(self.frame, self.directory, "ford_gt_cny",
-                                 (x-10, cy-138, x+123, cy+25), .967)
-            if not point:
-                return None
-            brand = screen.text_in(self.rows, (x-7, cy-21, x+80, cy-1), .78)
-            if brand != "FORD":
-                # At nine pixels high FORD can be clipped to ORD. Re-read both lines.
-                plate = self.reader.read(self.ctx, self.frame, (x-10, cy-28, 142, 54))
-                if (screen.text_in(plate, (x-10, cy-28, x+132, cy+26), .92) != "FORDGTCNYEDITION"
-                        or sorted(screen.compact(r["text"]) for r in plate) != ["FORD", "GTCNYEDITION"]):
-                    return None
-        elif re.fullmatch(r"FEN[A-Z]{2}SUPERSPORTCNY[A-Z]{2}ITION", text) and label["confidence"] >= .80:
-            cy = min((352, 595), key=lambda top: abs(top-y))
-            if not (abs(y-cy) <= 4 and 104 <= w <= 128 and 9 <= h <= 19):
-                return None
-            area = (x-10, cy-144, x+129, cy+18)
-            verified = False
-            # Two sampled subpixel alignments. Require the same alignment
-            # on the art, the printed brand and the 13-pixel model line.
-            for name in ("fenyr_cny", "fenyr_cny_offset"):
-                match = screen.match(self.frame, self.directory, name, area, .967)
-                if match and screen.fenyr_nameplate(self.frame, self.directory, match, name):
-                    point, verified = match, True
-                    break
-            else:
-                point = screen.match(self.frame, self.directory, "fenyr_cny", area, .967)
-            if not point:
-                return None
-            # Read the 13-pixel-high caption independently. A coarse OCR hit
-            # on the card alone is never enough to disregard a currency code.
-            if not verified:
-                for dx, dy, width in ((70, 30, 139), (72, 29, 145)):
-                    plate = self.reader.read(self.ctx, self.frame, (point[0]-dx, cy-dy, width, 48))
-                    local = spend_text(plate)
-                    if (re.search(r"\d|确认|确定|取消|价格", local) or CRITICAL.search(local)
-                            or SPEND.findall(local) != ["CNY"]):
-                        return None
-                    if (len(plate) == 2 and min(r["confidence"] for r in plate) >= .85
-                            and sorted(screen.compact(r["text"]) for r in plate)
-                            == ["FENYRSUPERSPORTCNYEDITION", "WMOTORS"]):
-                        verified = True
-                        break
-        else:
-            return None
-        balance = read_balances(self.frame, self.rows)
-        if balance:
-            return point, balance, verified
 
     def clipped_day(self):
         if not self.car_list() or "选择参与此赛事的车辆" not in self.text:
@@ -502,14 +407,9 @@ class DailyEvents(Loot):
             if self.button("可领取", (390, 350, 880, 480)) and self.frame[:50].mean() < 85:
                 self.close_guide()
                 continue
-            def nav(name, rect):
-                return self.match("../navigation/daily_"+name, rect, .91)
-            selected = nav("selected", (480, 605, 660, 715))
-            if selected:
-                pos = nav("claim", (950, 470, 1220, 590)) or nav("explore", (940, 470, 1230, 590))
-            else:
-                pos = nav("unselected_reward", (450, 610, 680, 720)) or nav("unselected", (450, 610, 680, 720))
-            if pos and "多人" in self.text and "赛事" in self.text:
+            current = home_control(self)
+            if current:
+                selected, pos = current
                 self.safe()
                 self.tap(*pos, "打开每日赛事")
                 self.read(3 if selected else 1.1)
@@ -607,12 +507,11 @@ class DailyEvents(Loot):
                     self.note("已确认活动票为 0，跳过本项，不补票")
                     return "no_tickets"
         # Reset once if a previous selection has been scrolled off the screen.
-        previous = None
         inspected = []
-        direction = 1 if self.hunt else -1
-        edges = 0
+        sweep = GallerySweep(1 if self.hunt else -1)
         for step in range(40):
             if not self.gallery():
+                sweep.reset_view()
                 self.read(.7)
                 continue
             self.leave_promo()
@@ -657,26 +556,21 @@ class DailyEvents(Loot):
                         return
                     self.read(.4)
                 break
-            if not self.preview_gallery_card(inspected, allow_slots=edges > 0):
-                current = self.frame[532:619, 100:1180].copy()
-                if previous is not None and cv2.absdiff(current, previous).mean() < 2:
-                    direction *= -1
-                    edges += 1
-                    if edges > 2:
-                        # Only an exhausted scan on a verified list can be skipped.
-                        # A failed entry, unknown hub or receipt must still stop.
-                        if allow_skip:
-                            snapshot = self.gallery_snapshot()
-                            self.read(.4)
-                            if snapshot and self.gallery_snapshot() == snapshot and not self.enter_point():
-                                self.note("已往返检查活动列表，未找到可进入的活动，本项跳过")
-                                return "unavailable"
-                        break
-                previous = current
-                start, end = ((260, 573), (1020, 573)) if direction > 0 else ((1020, 573), (260, 573))
+            if not self.preview_gallery_card(inspected, allow_slots=sweep.edges > 0):
+                sweep.observe(self.frame)
+                if sweep.edges > 2:
+                    # A failed entry, unknown hub or receipt must still stop.
+                    if allow_skip:
+                        snapshot = self.gallery_snapshot()
+                        self.read(.4)
+                        if snapshot and self.gallery_snapshot() == snapshot and not self.enter_point():
+                            self.note("已往返检查活动列表，未找到可进入的活动，本项跳过")
+                            return "unavailable"
+                    break
+                start, end = ((260, 573), (1020, 573)) if sweep.direction > 0 else ((1020, 573), (260, 573))
                 self.swipe(start, end, 620)
             else:
-                previous = None
+                sweep.reset_view()
         target = f"（{self.hunt_car}）" if self.hunt_car else ""
         raise RuntimeError(f"没有找到可进入的{self.label}{target}，未点领取")
 
@@ -758,6 +652,10 @@ class DailyEvents(Loot):
     def car_list(self):
         return self.garage_visible() and "车辆选择" in self.text
 
+    def guard_garage_list(self, *, after_swipe):
+        self.safe()
+        require(self.car_list(), "garage_reset_unverified")
+
     def available(self, goals):
         if self.hunt:
             return [self.event]
@@ -812,6 +710,15 @@ class DailyEvents(Loot):
         previous = None
         reversed_once = False
         unstable = 0
+        single = False
+        if last is None and self.car_list():
+            # In an event entered from a different mode, don't inherit its
+            # horizontal offset. Keep the adjacent-page shortcut for reruns.
+            self.safe()
+            self.garage_filter_used = False
+            single = screen.single_target(self.frame, self.rows, allowed, self.vehicles)
+            if not single:
+                self.reset_garage(event_balance=self.base.balance)
         for step in range(64):
             self.safe()
             require(self.car_list(), "车辆列表未出现或已变化")
@@ -823,8 +730,14 @@ class DailyEvents(Loot):
                 point = screen.candidate(self.frame, self.rows, car, self.hunt, self.vehicles)
                 if not point:
                     continue
+                first = self.frame.copy() if single else None
                 self.read(.18)
                 self.safe()
+                if single:
+                    from .car_slots import stationary
+                    require(stationary(first, self.frame)
+                            and screen.single_target(self.frame, self.rows, [car], self.vehicles),
+                            "garage_reset_unverified")
                 again = screen.candidate(self.frame, self.rows, car, self.hunt, self.vehicles)
                 require(self.car_list(), "复核时已离开车辆列表")
                 if not again or abs(point.x-again.x) > 4 or point.y != again.y:
@@ -862,11 +775,6 @@ class DailyEvents(Loot):
                 self.swipe((254, 311), (1001, 311), 620)
             else:
                 self.swipe((1001, 311), (254, 311), 620)
-        from .car_slots import choose_hint
-        hint = choose_hint(self.root, "hunt" if self.hunt else "cup."+self.grade, allowed,
-                           getattr(self.args, "car_slot", None), context=self.ctx)
-        if hint:
-            return self.numbered_card(*hint, self.base.balance)
         return None
 
     def observe_detail(self, car):
@@ -977,6 +885,9 @@ class DailyEvents(Loot):
             prev = ready
         raise RuntimeError(f"{self.label} · {car} · {self.detail_issue} · 帧 {self.n}")
 
+    def changed_refill_hub(self, before):
+        raise RuntimeError("补票前赛事或票数变化")
+
     def refill_tickets(self):
         self.refill.check()
         before = self.base
@@ -995,7 +906,9 @@ class DailyEvents(Loot):
             self.base = self.stable_hub()
             if self.base.tickets >= self.base.price:
                 return True
-            require(self.base == before, "补票前赛事或票数变化")
+            if self.base != before:
+                # Abandon this check before even opening a quote.
+                return self.changed_refill_hub(before)
         self.read(.2)
         require(self.observe_hub() == before, "补票前赛事或票数变化")
         plus = screen.match(self.frame, self.directory, "refill_plus", (1160, 82, 1250, 135), .97)

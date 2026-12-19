@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "source": "ma9-gauntlet-strategy-data",
-  "source_sha256": "33e332ff583ca6541150a94de935c1559056aaa23a29ca277119e9c3a638a9bd",
+  "source_sha256": "32dd83a7f0b6abc1b3b5d2dc11ca76bdbc68585b74b04929ef782874bee4fbc1",
   "candidate_tier": "自动",
   "tracks": [
     {

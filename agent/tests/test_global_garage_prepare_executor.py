@@ -11,9 +11,8 @@ Two fixture kinds are always labelled:
 * synthetic frames built in memory (a garage list with a drawn funnel glyph, a
   filter panel with a lime 完成 button) -- they are counterexamples and rule
   probes;
-* real frames read-only from ``captures/global_garage`` plus the real OCR
-  transcription of the two panel frames from the 05AJ replay
-  (``MA9-evidence/20260928-05AJ-root-takeover/final-real-ocr-replay.json``).
+* real frames from 05AJ or the pinned 05BB preparation recording. Each
+  uses its own OCR. The failed navigation check has its own 05BB frame.
   Those tests skip with an explicit reason when the samples are unreachable;
   they are never silently replaced by synthetic stand-ins.
 
@@ -25,7 +24,6 @@ override it.  No disk-wide search is performed.
 
 from __future__ import annotations
 
-import json
 import math
 import copy
 import os
@@ -43,9 +41,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from ma9_agent import global_garage_prepare_executor as ex
 from ma9_agent import global_garage_prepare_observation as adapter
 from ma9_agent import global_garage_prepare_plan as plan
+from garage_prepare_samples import PrepareSamples
 
 MA9_MARKER = Path("agent") / "orchestration" / "state.json"
-REPLAY_RELATIVE = Path("MA9-evidence") / "20260928-05AJ-root-takeover" / "final-real-ocr-replay.json"
 
 
 def _find_root(start: Path) -> Path | None:
@@ -61,15 +59,13 @@ def _resolve_root() -> Path | None:
         return Path(env_root)
     env_dir = os.environ.get("MA9_CAPTURES_GLOBAL_GARAGE")
     if env_dir:
-        return Path(env_dir).resolve().parent
+        return Path(env_dir).resolve().parent.parent
     return _find_root(Path(__file__))
 
 
-ROOT = _resolve_root()
-CAPTURES = (ROOT / "captures" / "global_garage") if ROOT else None
-REPLAY = (ROOT / REPLAY_RELATIVE) if ROOT else None
-HAVE_CAPTURES = bool(CAPTURES and CAPTURES.is_dir() and any(CAPTURES.glob("*.png")))
-HAVE_REPLAY = bool(REPLAY and REPLAY.is_file())
+ROOT = _resolve_root() or Path(__file__).resolve().parents[2]
+SAMPLES = PrepareSamples(ROOT, Path(os.environ.get("MA9_CAPTURES_GLOBAL_GARAGE")
+                                    or ROOT / "captures" / "global_garage"))
 
 SID = "sess-exec"
 START = 1000.0
@@ -86,16 +82,11 @@ def imread_unicode(path: Path) -> np.ndarray:
 
 
 def real_frame(name: str) -> np.ndarray:
-    return imread_unicode(CAPTURES / name)
+    return SAMPLES.image(name)
 
 
 def real_ocr(name: str) -> list[dict]:
-    data = json.loads(REPLAY.read_text(encoding="utf-8"))
-    for record in data["records"]:
-        if record["file"] == name:
-            return [{"text": item["text"], "confidence": item["confidence"],
-                     "box": list(item["box"])} for item in record["ocr"]]
-    raise KeyError(name)
+    return SAMPLES.ocr(name)
 
 
 def ocr_item(text: str, box, confidence: float = .95) -> dict:
@@ -544,7 +535,6 @@ class OpenFilterGateTest(unittest.TestCase):
         self.assertEqual(controller.click_args, [])
 
 
-@unittest.skipUnless(HAVE_CAPTURES, "captures/global_garage not present (read-only user data)")
 class RealListGateTest(unittest.TestCase):
     LIST_FRAME = "刚进入全局车库_随机位置.png"
 
@@ -743,8 +733,6 @@ class PanelGateTest(unittest.TestCase):
         self.assertEqual(controller.click_args, [])
 
 
-@unittest.skipUnless(HAVE_CAPTURES and HAVE_REPLAY,
-                     "captures/global_garage or the 05AJ OCR replay not present")
 class RealPanelGateTest(unittest.TestCase):
     OFF = "筛选面板_已拥有关闭.png"
     ON = "筛选面板_已拥有开启.png"
@@ -1215,8 +1203,6 @@ class FrameworkCoordinateTest(unittest.TestCase):
         self.assertNotEqual(controller.device_points, [(1782, 170)])
 
 
-@unittest.skipUnless(HAVE_CAPTURES and HAVE_REPLAY,
-                     "captures/global_garage or the 05AJ OCR replay not present")
 class ChainedSessionTest(unittest.TestCase):
     """One executor runs the full open -> toggle -> apply trajectory."""
 
@@ -1363,7 +1349,6 @@ class TopNavigationGlyphTest(unittest.TestCase):
                 self.assertIsNone(ex._top_d_button_evidence(top_navigation_tile(kind))[0])
 
 
-@unittest.skipUnless(HAVE_CAPTURES, "real garage calibration samples unavailable")
 class BoundedNavigationTest(unittest.TestCase):
     def pending(self, image, clock, swipe=False):
         observed = observe(image, fid=1)

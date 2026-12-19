@@ -393,9 +393,14 @@ class SessionDirTest(unittest.TestCase):
                         tool.create_session_dir(Path(tmp), bad)
 
     def test_session_id_is_a_safe_component(self):
-        sid = tool.make_session_id(now=0.0, token="deadbeef")
-        self.assertEqual(sid, "19700101-080000-deadbeef")
-        self.assertEqual(Path(sid).name, sid)
+        # The session name follows the host clock, which can be outside UTC+8.
+        for hour in (8, 9):
+            local = tool.time.struct_time((1970, 1, 1, hour, 0, 0, 3, 1, 0))
+            with self.subTest(hour=hour), patch.object(tool.time, "localtime", return_value=local) as clock:
+                sid = tool.make_session_id(now=0.0, token="deadbeef")
+                clock.assert_called_once_with(0.0)
+                self.assertEqual(sid, f"19700101-{hour:02d}0000-deadbeef")
+                self.assertEqual(Path(sid).name, sid)
 
 
 # --------------------------------------------------------------------------- #

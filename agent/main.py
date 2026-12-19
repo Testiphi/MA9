@@ -1,4 +1,5 @@
 import sys
+from pathlib import Path
 
 from maa.agent.agent_server import AgentServer
 from maa.tasker import Tasker
@@ -7,7 +8,9 @@ import runtime_action  # noqa: F401 - registers MA9 custom actions
 
 
 def main():
-    Tasker.set_log_dir("./debug")
+    framework_logs = Path("debug") / "maafw" / "development"
+    framework_logs.mkdir(parents=True, exist_ok=True)
+    Tasker.set_log_dir(str(framework_logs))
 
     if len(sys.argv) < 2:
         print("Usage: python main.py <socket_id>")

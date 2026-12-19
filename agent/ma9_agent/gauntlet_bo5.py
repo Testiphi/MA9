@@ -6,7 +6,8 @@ import re
 from .gauntlet_guard import compact, merged
 from .gauntlet_controls import credible
 
-_OUTCOME = r"获胜|胜利|失利|失败|已完成|WON|VICTORY|LOST|DEFEAT|COMPLETED"
+_DEFENSE = ("未能提升", "已提升")
+_OUTCOME = r"获胜|胜利|失利|失败|已完成|WON|VICTORY|LOST|DEFEAT|COMPLETED|" + "|".join(_DEFENSE)
 _TITLE = re.compile(rf"(?:比赛|RACE)#?(\d+)({_OUTCOME})?")
 _OUTCOME_ONLY = re.compile(_OUTCOME)
 BANNER_HINT = re.compile(rf"(?:比赛|\bRACE)\s*#?\s*(?:\d+|{_OUTCOME})")
@@ -116,6 +117,8 @@ def read_banner(words, image_size):
         return unknown
     if outcome in ("已完成", "COMPLETED"):
         return int(match[1]), None, "qualification"
+    if outcome in _DEFENSE:
+        return int(match[1]), outcome != "未能提升", "ranked_defense"
     return int(match[1]), outcome in ("获胜", "胜利", "WON", "VICTORY"), "attack"
 
 

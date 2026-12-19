@@ -1,13 +1,14 @@
 """One local rotating-series session. The shared MP loop owns the sole race-start input."""
 from __future__ import annotations
 
+from dataclasses import replace
 import re
 import time
 import unicodedata
 
 import cv2
-from maa.pipeline import JOCR, JRecognitionType
 
+from .car_slots import SlotOrder, series_positions, stationary_with_wallet
 from .common_popups import CommonPopupKind, classify_common_popup
 from .gauntlet_guard import DailyGuard, Halt, require_clear
 from .mp_control import touch_swipe
@@ -21,7 +22,8 @@ from .mp_result_screen import _verified_loss_result, rating_recheck
 from .mp_event_selection import (
     ListObservation, _card_still_safe, catalog_for_events, detail_car, list_identity, survey_page,
 )
-from .screen_risk import risk_words
+from .screen_evidence import merged
+from .screen_risk import PRICE_OR_CONFIRMATION, risk_words
 from .vehicle_screen import detect_cards
 
 
@@ -70,6 +72,16 @@ def stop_message(status, event):
 
 
 def read_digits(ctx, frame, roi):
+    from .device_port import AndroidContextBridge, DevicePort
+
+    if isinstance(ctx, (AndroidContextBridge, DevicePort)):
+        port = ctx.port if isinstance(ctx, AndroidContextBridge) else ctx
+        rows = port.ocr(frame, roi)
+        values = [unicodedata.normalize("NFKC", r["text"]).strip() for r in rows
+                  if r.get("confidence", 0) >= .85]
+        return values[0] if len(values) == 1 else None
+    from maa.pipeline import JOCR, JRecognitionType
+
     result = ctx.run_recognition_direct(JRecognitionType.OCR, JOCR(roi=roi, only_rec=True), frame)
     values = [unicodedata.normalize("NFKC", r.text).strip() for r in result.all_results
               if r.score >= .85] if result else []
@@ -134,7 +146,12 @@ class EventSession:
         self.amounts = pair
 
     def _list_sample(self, stage):
-        sample = self.guard.read(stage)
+        def snapshot(sample):
+            if PRICE_OR_CONFIRMATION.search(merged(sample.words)):
+                raise Halt("spend_or_refill_prompt")
+            return replace(sample, frame=sample.frame.copy())
+
+        sample = snapshot(self.guard.read(stage))
         pending = ListObservation.unresolved(sample, self.event)
         if not pending:
             return self._checked(sample)
@@ -144,7 +161,7 @@ class EventSession:
         self._note(stage, uncertain_artwork=pending.emblem, confidence=pending.confidence)
         for _ in range(2):
             self.guard.wait(.25)
-            current = self._read(stage + "_verify")
+            current = snapshot(self._read(stage + "_verify"))
             list_identity(current, self.event, first=False)
             if not pending.same_artwork(sample.frame, current.frame):
                 raise Halt("event_view_changed")
@@ -265,10 +282,15 @@ class EventSession:
                 return sample
         raise Halt("event_balance_unverified")
 
-    def _intro(self, *, allow_hub=True):
+    def inspect_intro(self, guard, wallet):
+        """Read the selected series from its hub card. Never enter the car list."""
+        self.guard, self.amounts = guard, wallet
+        return self._intro(require_hub=True)[0]
+
+    def _intro(self, *, allow_hub=True, require_hub=False):
         first = self._entry_read("event_entry")
         entry = locate_entry(first.words, self.event)
-        if entry and not allow_hub:
+        if (entry and not allow_hub) or (require_hub and not entry):
             raise Halt("event_state_changed")
         if entry:
             other = self._entry_read("event_hub_verify")
@@ -299,43 +321,38 @@ class EventSession:
                 previous = None
         raise Halt("event_intro_unverified")
 
-    def back_from_empty_list(self, *, expected_blue):
+    def _leave_car_list(self, *, rejected, expected_blue=None):
+        """A return needs stable list identity and Back, never a position or a swipe."""
+        delays = (0., 0., .3, .45, .6) if rejected else (0., .3, .3, .3, .3)
+        failure = "event_match_interrupted" if rejected else "milestone_return_unverified"
         previous = None
-        for attempt in range(5):
-            if attempt:
-                self.guard.wait(.3)
-            sample = self._list_sample("empty_list")
-            if sample.blue != expected_blue:
+        for delay in delays:
+            if delay:
+                self.guard.wait(delay)
+            stage = "empty_list"
+            if rejected:
+                stage = "event_rejected" if previous is None else "event_rejected_verify"
+            sample = self._list_sample(stage)
+            if not rejected and sample.blue != expected_blue:
                 raise Halt("event_balance_changed")
-            list_identity(sample, self.event, first=False)
+            list_identity(sample, self.event, first=rejected)
             if (previous is not None and _same_view(previous.frame, sample.frame)
                     and _back_arrow(previous.frame) and _back_arrow(sample.frame)):
-                self._unchanged(sample.frame, [(0, 0, 58, 52), (70, 94, 188, 63)])
-                self.guard.tap((40, 30), "empty_list_back")
+                fresh = self._unchanged(sample.frame, [(0, 0, 58, 52), (70, 94, 188, 63)])
+                if not _back_arrow(fresh) or not stationary_with_wallet(sample.frame, fresh):
+                    raise Halt(failure)
+                self.guard.tap((40, 30), "event_list_back" if rejected else "empty_list_back")
                 self.guard.wait(2.1)
                 return
             previous = sample
-        raise Halt("milestone_return_unverified")
+        raise Halt(failure)
+
+    def back_from_empty_list(self, *, expected_blue):
+        self._leave_car_list(rejected=False, expected_blue=expected_blue)
 
     def after_rejection(self):
         """Return only from the verified car list after an explicit server rejection."""
-        a = self._head({}) or self._read("event_rejected")
-        list_identity(a, self.event, first=True)
-        # The list may still be covered by an animation. Only consecutive,
-        # independent and clean list observations can authorize Back.
-        for delay in (0., .3, .45, .6):
-            if delay:
-                self.guard.wait(delay)
-            b = self._read("event_rejected_verify")
-            list_identity(b, self.event, first=True)
-            if _same_view(a.frame, b.frame) and _back_arrow(a.frame) and _back_arrow(b.frame):
-                break
-            a = b
-        else:
-            raise Halt("event_match_interrupted")
-        self._unchanged(b.frame, [(0, 0, 58, 48), (70, 94, 188, 63)])
-        self.guard.tap((40, 30), "event_list_back")
-        self.guard.wait(2.1)
+        self._leave_car_list(rejected=True)
         lobby, sample = self._intro()
         if (lobby.title, lobby.league, lobby.rating, lobby.milestone_score, lobby.unranked) != (
                 self.lobby.title, self.lobby.league, self.lobby.rating, self.lobby.milestone_score,
@@ -353,7 +370,7 @@ class EventSession:
 
     def _slide(self, sample, direction, *, rewind=False):
         fresh = self.guard.capture("event_swipe_verify")
-        if not _same_view(sample.frame, fresh) or cv2.absdiff(
+        if not _same_view(sample.frame, fresh) or not stationary_with_wallet(sample.frame, fresh) or cv2.absdiff(
                 fresh[80:146, 45:1220], sample.frame[80:146, 45:1220]).mean() > 3:
             raise Halt("event_view_changed")
         start, end = (933, 470) if direction > 0 else (470, 933)
@@ -379,21 +396,30 @@ class EventSession:
 
     def _head(self, row):
         """An unlabelled list is never an entry point or permission to select a car."""
-        if self.event is Event.TRIAL:
-            return None
-        sample = self._list_sample("event_cards")
-        for index in range(21):
-            if list_identity(sample, self.event, first=False):
-                row["event_rewind"] = index
-                return sample
-            if index == 20:
-                break
+        from .garage_reset import seek_origin
+        from .mp_event_selection import series_origin
+        numbered = isinstance(self.car_slots, SlotOrder)
+
+        def origin(sample):
+            return series_origin(sample, self.event, numbered=numbered,
+                                 reread=lambda rect: self._region(sample, rect))
+
+        def rewind(sample, attempt):
             self._slide(sample, -1, rewind=True)
             fresh = self._list_sample("event_rewind")
-            if _same_view(sample.frame, fresh.frame):
-                break
-            sample = fresh
-        raise Halt("event_head_unverified")
+            if _same_view(sample.frame, fresh.frame) and not origin(fresh):
+                raise Halt("event_head_unverified")
+            return fresh
+
+        result = seek_origin(self._list_sample("event_cards"), at_origin=origin,
+                             observe=lambda: self._list_sample("event_head_verify"), rewind=rewind,
+                             same=lambda a, b: (_same_view(a.frame, b.frame) and (
+                                 not numbered or detect_cards(a.frame) == detect_cards(b.frame))),
+                             limit=6 if self.event is Event.TRIAL else 20)
+        if not result:
+            raise Halt("event_head_unverified")
+        sample, row["event_rewind"] = result
+        return sample
 
     def _survey(self, row):
         self.guard.tap((1110, 650), "intro_to_list")
@@ -418,6 +444,16 @@ class EventSession:
                     raise Halt("event_list_gap")
             pages.append([info for info, _ in seen])
             _merge_view(pool, excluded, seen)
+            if isinstance(self.car_slots, SlotOrder):
+                # No need to enumerate the rest of the pool when the first
+                # explicit slot is already proven and passes the performance gate.
+                positions = series_positions(pages, self.event is Event.TRIAL)
+                if not positions:
+                    raise Halt("event_positions_unverified")
+                if (max(positions.values()) >= max(self.car_slots)
+                        or any(positions.get(car.vehicle_id) == self.car_slots[0]
+                               and car.score*10 > car.maximum*9 for car in pool.values())):
+                    break
             if _tail(frame, boxes):
                 break
             previous = (frame, boxes)
@@ -435,7 +471,8 @@ class EventSession:
         if len(same) != 1 or not _same_view(sample.frame, again.frame):
             raise Halt("event_card_changed")
         fresh = self.guard.capture("event_card_verify")
-        if not _same_view(again.frame, fresh) or not _card_still_safe(again.frame, fresh, same[0]):
+        if (not _same_view(again.frame, fresh) or not stationary_with_wallet(again.frame, fresh)
+                or not _card_still_safe(again.frame, fresh, same[0])):
             raise Halt("event_view_changed")
         self.guard.tap(same[0].point, "event_car_body")
         self.guard.wait(2.05)
@@ -512,13 +549,22 @@ class EventSession:
 
     def _choose(self, row):
         sample, seen, pool = self._survey(row)
+        from .car_slots import series_fallback
+        direct = isinstance(self.car_slots, SlotOrder)
+        trial = self.event is Event.TRIAL
+        if direct:
+            positions = series_positions(row["event_pages"], trial)
+            if not positions:
+                raise Halt("event_positions_unverified")
+            pool = {k: car for k, car in pool.items() if positions.get(car.vehicle_id) in self.car_slots}
         options, row["weak_fallback"] = order_eligible(pool.values(), allow_weak=self.allow_weak)
         if not options:
             raise Halt("event_no_recommended_car" if pool else "event_no_available_car")
         best = options[0]
-        if row["weak_fallback"] and self.car_slots:
-            from .car_slots import series_fallback
-            selected = series_fallback(options, self.car_slots, row["event_pages"], self.event is Event.TRIAL)
+        if direct or row["weak_fallback"] and self.car_slots:
+            selected = series_fallback(options, self.car_slots, row["event_pages"], trial)
+            if direct and not selected:
+                raise Halt("event_no_available_car")
             if selected:
                 best, ordinal = selected
                 row["car_slot"] = dict(ordinal=ordinal, model=best.title)
@@ -534,15 +580,19 @@ class EventSession:
         raise Halt("event_relocation_failed")
 
     def prepare(self, context, row, stats, balance, log, *, capture_fn, ocr_fn, sleep=time.sleep):
-        from .car_slots import interface_slots, read_slots
-        self.car_slots = interface_slots(context)
-        if self.car_slots is None:
-            self.car_slots = read_slots(self.slot_root, self.event.name.lower())
+        from .car_slots import interface_slots, read_slots, LeagueOrders
+        slots = interface_slots(context, scope=self.event.name.lower())
         self.guard = DailyGuard(context, capture_fn, ocr_fn, sleep, None)
         self.sleep = sleep
         self.amounts = None
         self.observations = row["event_observations"] = []
         self.lobby, sample = self._intro()
+        if slots is None:
+            key = "trial." + (self.lobby.league or "未排名") if self.event is Event.TRIAL else "weekend"
+            slots = read_slots(self.slot_root, key)
+        if isinstance(slots, LeagueOrders):
+            slots = slots.get(self.lobby.league, {}) if self.event is Event.TRIAL else {}
+        self.car_slots = slots
         row.update(mode=self.mode, lobby=self.lobby.to_dict(), player_league=self.lobby.label,
                    league=self.lobby.label, series_limit=self.limit)
         self.observe(self.lobby, stats, row)

@@ -134,7 +134,10 @@ def list_identity(sample, event, *, first):
     icons = [float((frame[83:124, x-15:x+15, 2] > 110).mean()) for x in range(784, 1006, 55)]
     trial = all(v > .06 for v in icons)
     empty = all(v < .015 for v in icons)
-    weekend = any(t == "周末对决" for t, _, _ in words_in(rows, (0, 351, 289, 508), .8))
+    dividers = [x for t, x, _ in words_in(rows, (0, 351, 289, 508), .8) if t == "周末对决"]
+    if len(dividers) > 1:
+        raise Halt("wrong_event_list")
+    weekend = bool(dividers)
     if event is Event.TRIAL:
         if not trial or weekend:
             raise Halt("wrong_event_list")
@@ -200,6 +203,23 @@ def _column_tier(rows, x, reread):
     return only(w.text for w in local.region(area, .90) if w.text in TRIAL_TIERS)
 
 
+def series_origin(sample, event, *, numbered=False, reread=None):
+    """Require the first complete column's own tier marker, not a player's current tier."""
+    from .car_slots import series_head_x
+    weekend = list_identity(sample, event, first=False)
+    if event is Event.WEEKEND and (not weekend or not numbered):
+        return weekend
+    boxes = detect_cards(sample.frame)
+    if not boxes:
+        raise Halt("no_complete_cards")
+    x = min(box[0] for box in boxes)
+    if not series_head_x(x) and (numbered or abs(x - 410) > 8):
+        return False
+    if event is Event.WEEKEND:
+        return weekend
+    return _column_tier(Evidence.read(sample.words), x, reread) == TRIAL_TIERS[0]
+
+
 def survey_page(sample, lobby, catalog, read_number, check, *, reread=None):
     """Only inspect complete, identified, fuelled cards. A listing is not launch authority."""
     f, rows = sample.frame, sample.words
@@ -217,6 +237,12 @@ def survey_page(sample, lobby, catalog, read_number, check, *, reread=None):
         if v:
             item.update(vehicle_id=v["id"], grade=catalog[v["id"]]["class"],
                         identity_confidence=v["confidence"])
+        # A locked or empty-tank column still occupies physical slots. Read
+        # its shield independently of the vehicle's eligibility.
+        if lobby.event is Event.TRIAL:
+            if x not in tiers:
+                tiers[x] = _column_tier(rows, x, reread)
+            item["required_league"] = tiers[x]
         labels = "".join(t for t, _, _ in words_in(rows, (x, y, x+w, y+h), 0))
         if not v or v["confidence"] < .87:
             item["reason"] = "identity_unknown"
@@ -225,9 +251,7 @@ def survey_page(sample, lobby, catalog, read_number, check, *, reread=None):
         elif _lime(f[y+190:y+212, x+12:x+71]) < .43:
             item["reason"] = "no_fuel_indicator"
         elif lobby.event is Event.TRIAL:
-            if x not in tiers:
-                tiers[x] = _column_tier(rows, x, reread)
-            required = item["required_league"] = tiers[x]
+            required = tiers[x]
             if not required or lobby.league not in TRIAL_TIERS:
                 item["reason"] = "league_unverified"
             elif TRIAL_TIERS.index(required) > TRIAL_TIERS.index(lobby.league):

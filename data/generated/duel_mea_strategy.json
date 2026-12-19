@@ -3,8 +3,8 @@
   "server": "cn",
   "source": "ma9-gauntlet-strategy-data",
   "source_sha256": {
-    "cars.json": "4654be1eb2567bac735b9e9b4b407bf3cb69229623839a63bcabb4d4f0ebc2f7",
-    "gauntlet_data.json": "33e332ff583ca6541150a94de935c1559056aaa23a29ca277119e9c3a638a9bd"
+    "cars.json": "34853c1eb9a6b20bb0bf3af1ddfb4f54aacd02698dcae10918984a0bf679e735",
+    "gauntlet_data.json": "32dd83a7f0b6abc1b3b5d2dc11ca76bdbc68585b74b04929ef782874bee4fbc1"
   },
   "cars": [
     {
@@ -1570,7 +1570,7 @@
       "nickname": "帝国",
       "class": "S",
       "league": "精英",
-      "score": 4577,
+      "score": 4623,
       "max_speed": 397.5,
       "acceleration": 84.85,
       "handling": 60.77,
@@ -3334,7 +3334,7 @@
       "nickname": null,
       "class": "D",
       "league": "青铜",
-      "score": 2618,
+      "score": 2613,
       "max_speed": 305.4,
       "acceleration": 71.43,
       "handling": 65.58,
@@ -4214,7 +4214,7 @@
       "nickname": null,
       "class": "A",
       "league": "白金",
-      "score": 3678,
+      "score": 3674,
       "max_speed": 350.1,
       "acceleration": 79.44,
       "handling": 73.51,
@@ -4340,7 +4340,7 @@
       "nickname": null,
       "class": "D",
       "league": "青铜",
-      "score": 2435,
+      "score": 2540,
       "max_speed": 301.9,
       "acceleration": 72.15,
       "handling": 71.66,
@@ -4368,7 +4368,7 @@
       "nickname": null,
       "class": "S",
       "league": "钻石",
-      "score": 4289,
+      "score": 4286,
       "max_speed": 357.2,
       "acceleration": 83.75,
       "handling": 85.71,
@@ -4634,7 +4634,7 @@
       "nickname": null,
       "class": "C",
       "league": "白银",
-      "score": 2646,
+      "score": 2757,
       "max_speed": 306.0,
       "acceleration": 78.42,
       "handling": 63.39,
@@ -5327,7 +5327,7 @@
       "nickname": null,
       "class": "S",
       "league": "精英",
-      "score": 4420,
+      "score": 4705,
       "max_speed": 400.2,
       "acceleration": 78.77,
       "handling": 55.32,
@@ -13759,18 +13759,18 @@
               "time": 30.4
             },
             {
+              "vehicle_id": "car_2b594c0526416d01",
+              "name": "f5r",
+              "stars": null,
+              "oc": false,
+              "time": 30.45
+            },
+            {
               "vehicle_id": "car_10d54088228a5464",
               "name": "杰皇",
               "stars": null,
               "oc": false,
               "time": 30.5
-            },
-            {
-              "vehicle_id": "car_2b594c0526416d01",
-              "name": "f5r",
-              "stars": null,
-              "oc": false,
-              "time": 30.6
             },
             {
               "vehicle_id": "car_63b10b854c8a7611",
@@ -25460,6 +25460,13 @@
               "stars": null,
               "oc": false,
               "time": 30.83
+            },
+            {
+              "vehicle_id": "car_63b10b854c8a7611",
+              "name": "陀飞轮",
+              "stars": null,
+              "oc": false,
+              "time": 30.86
             },
             {
               "vehicle_id": "car_10d54088228a5464",

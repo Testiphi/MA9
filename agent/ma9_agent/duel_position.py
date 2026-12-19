@@ -6,12 +6,12 @@ can be incomplete and the game may since have upgraded or unlocked a car.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-import json
 from pathlib import Path
 
 from .duel_selection import CLASS_ORDER, duel_limits
 from .garage_profile import load_profile, load_user_garage_scan, owned_vehicle_ids
-from .mp_garage_index import summarize
+from .garage_stars import valid_pair
+from .mp_garage_index import read_scan_ledger, summarize
 
 
 @dataclass(frozen=True)
@@ -20,11 +20,38 @@ class CarRank:
     top: int | None
     current: int | None
     stars: int | None = None
+    band_stars: int | None = None
+    tier_hint: int | None = None
+
+    @property
+    def estimate_stars(self):
+        """A scan hint may guide a reference-time lookup, never a hard vehicle gate."""
+        return self.stars or self.band_stars or self.tier_hint
 
 
 @dataclass(frozen=True)
 class DuelPositionIndex:
     cars: dict[str, CarRank]
+    star_caps: dict[str, int] = field(default_factory=dict)
+
+    def star_maps(self, live=None):
+        """Keep configured/session measurements and estimates separate."""
+        confirmed, hints = {}, {}
+        for vid, row in self.cars.items():
+            cap = self.star_caps.get(vid, 6)
+            for value in ((live or {}).get(vid), row.stars):
+                if type(value) is int and 1 <= value <= cap:
+                    confirmed[vid] = value
+                    break
+            else:
+                hint = row.band_stars or row.tier_hint
+                if type(hint) is int and 1 <= hint <= cap:
+                    hints[vid] = hint
+        return confirmed, hints
+
+    def checked_stars(self, vid, lit, slots):
+        if vid in self.cars and valid_pair((lit, slots)) and self.star_caps.get(vid, slots) == slots:
+            return lit
 
     def estimate(self, target_id: str, grade: str, max_pages: int) -> dict:
         target = self.cars.get(target_id)
@@ -79,7 +106,7 @@ def load_position_index(root: Path, catalog: list[dict], *, garage_path: Path | 
         if scan_id and (profile["scan_id"] != scan_id or profile["account_label"] != account_label.strip()):
             raise ValueError("Duel scan binding changed")
     owned = owned_vehicle_ids(profile)
-    limits = duel_limits(root)
+    limits = duel_limits(root, include_base=True)
     rows = []
     bound_classes = ({r["vehicle_id"]: r["catalog_class"] for r in verified["owned_records"]}
                      if verified else {})
@@ -94,18 +121,23 @@ def load_position_index(root: Path, catalog: list[dict], *, garage_path: Path | 
             raise ValueError("Duel garage catalog identity mismatch")
         limit = limits.get(title)
         top = limit[0] if limit and limit[2] == grade else None
-        stars = profile["vehicles"][vid].get("stars")
-        rows.append(dict(id=vid, grade=grade, top=top, confirmed=True,
-                         cap=limit[1] if top else None,
-                         stars=stars if type(stars) is int and 1 <= stars <= 6 else None))
-    ledger = path.with_name("observation-ledger.json")
-    if verified and ledger.is_file():
+        # A scan proves ownership. Only the configured legacy source can
+        # carry manual stars. Ignore unverified extra fields on an export.
+        stars = None if verified else profile["vehicles"][vid].get("stars")
+        cap = limit[1] if top else None
+        rows.append(dict(id=vid, grade=grade, top=top, confirmed=True, cap=cap,
+                         tier_ranks=limit[3] if top else (), stock=limit[4] if top else 100,
+                         stars=stars if type(stars) is int and 1 <= stars <= (cap or 6) else None))
+    if verified:
         # Same two independent jobs and conflict rejection as the offline editor.
         # Parse once per hook assembly, never once per page or once per slot.
         if stopping():
             raise InterruptedError("stopped")
-        summarize(rows, verified, json.loads(ledger.read_bytes()), stopping=stopping)
-    return DuelPositionIndex({r["id"]: CarRank(r["grade"], r["top"], r.get("score"), r.get("starCandidate", r.get("stars"))) for r in rows})
+        summarize(rows, verified, read_scan_ledger(path, verified), stopping=stopping)
+    return DuelPositionIndex(
+        {r["id"]: CarRank(r["grade"], r["top"], r.get("score"), r["stars"],
+                          r.get("starCandidate"), r.get("tierStarHint")) for r in rows},
+        {r["id"]: r["cap"] for r in rows if r["cap"]})
 
 
 @dataclass

@@ -2,10 +2,9 @@
 
 Two fixture kinds, always labelled:
 
-* real frames read-only from ``captures/global_garage`` (tests skip with an
-  explicit reason when that user directory is absent) and a real-OCR
-  transcription of the two panel frames from the 05AJ evidence replay
-  (``MA9-evidence/20260928-05AJ-root-takeover/final-real-ocr-replay.json``);
+* read-only 05AJ samples, or independently recorded, hash-pinned scenes
+  listed in garage_prepare_samples. Positive panel observations use the
+  corresponding recording's OCR. Exact vehicle states still require 05AJ.
 * synthetic frames/OCR built in-memory (panel cells, section badges, dotted
   dividers, shifted lists) -- they are counterexamples and rule probes, never
   real switch positives.
@@ -43,6 +42,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from ma9_agent import global_garage_prepare_plan as plan
 from ma9_agent import global_garage_prepare_observation as adapter
+from garage_prepare_samples import PrepareSamples
 
 MA9_MARKER = Path("agent") / "orchestration" / "state.json"
 
@@ -77,14 +77,21 @@ def _captures_dir() -> Path:
 CAPTURES = _captures_dir()
 SID = "sess-obs"
 HAVE_CAPTURES = bool(CAPTURES.is_dir() and any(CAPTURES.glob("*.png")))
-
-
-def imread_unicode(path: Path) -> np.ndarray:
-    return cv2.imdecode(np.fromfile(str(path), dtype=np.uint8), cv2.IMREAD_COLOR)
+SAMPLES = PrepareSamples(CAPTURES.resolve().parent.parent, CAPTURES)
 
 
 def real(name: str) -> np.ndarray:
-    return imread_unicode(CAPTURES / name)
+    return SAMPLES.image(name)
+
+
+def panel_words(owned=False):
+    name = "筛选面板_已拥有开启.png" if owned else "筛选面板_已拥有关闭.png"
+    return SAMPLES.ocr(name, transcription=PANEL_OCR_ON if owned else PANEL_OCR_OFF)
+
+
+def real_panel(owned: bool, fid: int):
+    name = "筛选面板_已拥有开启.png" if owned else "筛选面板_已拥有关闭.png"
+    return observe(real(name), panel_words(owned), fid=fid)
 
 
 def ocr_item(text: str, box, confidence: float = .95) -> dict:
@@ -194,10 +201,9 @@ def observe(image, ocr=None, sid=SID, fid=1):
 # --------------------------------------------------------------------------- #
 # case 1: real-frame acceptance with per-field independent reasons
 # --------------------------------------------------------------------------- #
-@unittest.skipUnless(HAVE_CAPTURES, "captures/global_garage not present (read-only user data)")
 class RealFrameAcceptanceTest(unittest.TestCase):
     def test_panel_off(self):
-        result = observe(real("筛选面板_已拥有关闭.png"), PANEL_OCR_OFF, fid=2)
+        result = real_panel(False, fid=2)
         o = result.observation
         self.assertEqual(o.page, plan.FILTER_PANEL)
         self.assertEqual(o.owned_filter, plan.OFF)
@@ -211,7 +217,7 @@ class RealFrameAcceptanceTest(unittest.TestCase):
                          ["at_d_start_only_judgeable_on_a_confirmed_garage_list"])
 
     def test_panel_on(self):
-        result = observe(real("筛选面板_已拥有开启.png"), PANEL_OCR_ON, fid=3)
+        result = real_panel(True, fid=3)
         o = result.observation
         self.assertEqual(o.page, plan.FILTER_PANEL)
         self.assertEqual(o.owned_filter, plan.ON)
@@ -252,6 +258,8 @@ class RealFrameAcceptanceTest(unittest.TestCase):
                       result.diagnostics["at_d_start"]["reasons"])
 
     def test_scrolled_variants_are_definite_false(self):
+        if not HAVE_CAPTURES:
+            self.skipTest("05AJ original scrolled vehicle states unavailable")
         for name, fid in (("仅拥有切换后.png", 9), ("升星就绪.png", 10),
                           ("未拥有_图纸_F5.png", 11), ("未拥有_钥匙_腾风龙舟版.png", 12)):
             with self.subTest(frame=name):
@@ -326,7 +334,7 @@ class DegenerateFrameTest(unittest.TestCase):
                        ocr_item("D", [745, 100, 30, 40], .99)]
         result = observe(list_frame(badge_letter=None, dots=False), synthetic_d, fid=1)
         self.assertIsNot(result.observation.at_d_start, True)
-        if HAVE_CAPTURES:
+        if SAMPLES.has("刚进入全局车库_随机位置.png"):
             random_frame = observe(real("刚进入全局车库_随机位置.png"), synthetic_d, fid=2)
             self.assertIs(random_frame.observation.at_d_start, False)
 
@@ -334,7 +342,6 @@ class DegenerateFrameTest(unittest.TestCase):
 # --------------------------------------------------------------------------- #
 # case 3: anchor ablation on the real D-start frame
 # --------------------------------------------------------------------------- #
-@unittest.skipUnless(HAVE_CAPTURES, "captures/global_garage not present (read-only user data)")
 class AnchorAblationTest(unittest.TestCase):
     def test_marker_covered_is_not_true(self):
         image = real("切换已拥有后_D级最左端.png").copy()
@@ -403,7 +410,7 @@ class ControlConflictTest(unittest.TestCase):
 # --------------------------------------------------------------------------- #
 class OcrRobustnessTest(unittest.TestCase):
     def test_missing_ocr_leaves_sort_unknown_but_owned_readable(self):
-        if HAVE_CAPTURES:
+        if SAMPLES.has("筛选面板_已拥有关闭.png"):
             result = observe(real("筛选面板_已拥有关闭.png"), None, fid=1)
             self.assertEqual(result.observation.owned_filter, plan.OFF)
         result = observe(panel_frame(), None, fid=2)
@@ -505,7 +512,6 @@ class SyntheticMarkerTest(unittest.TestCase):
 # case 6: contract, purity, session/frame validation
 # --------------------------------------------------------------------------- #
 class ContractTest(unittest.TestCase):
-    @unittest.skipUnless(HAVE_CAPTURES, "captures/global_garage not present (read-only user data)")
     def test_inputs_are_not_mutated_and_output_is_deterministic(self):
         image = real("切换已拥有后_D级最左端.png")
         before = image.copy()
@@ -582,7 +588,6 @@ def drive_to_panel():
     return state
 
 
-@unittest.skipUnless(HAVE_CAPTURES, "captures/global_garage not present (read-only user data)")
 class PlannerIntegrationTest(unittest.TestCase):
     def test_unknown_other_filters_waits(self):
         state = drive_to_panel()
@@ -653,14 +658,11 @@ class PlannerIntegrationTest(unittest.TestCase):
 # case 8: positives exist and gaps are delivered as gaps
 # --------------------------------------------------------------------------- #
 class EvidenceCompletenessTest(unittest.TestCase):
-    @unittest.skipUnless(HAVE_CAPTURES, "captures/global_garage not present (read-only user data)")
     def test_real_positives_exist(self):
         self.assertTrue(observe(real("切换已拥有后_D级最左端.png"), fid=1)
                         .observation.at_d_start)
-        self.assertTrue(observe(real("筛选面板_已拥有关闭.png"), PANEL_OCR_OFF, fid=2)
-                        .observation.other_filters_clear)
-        self.assertEqual(observe(real("筛选面板_已拥有开启.png"), PANEL_OCR_ON, fid=3)
-                         .observation.owned_filter, plan.ON)
+        self.assertTrue(real_panel(False, fid=2).observation.other_filters_clear)
+        self.assertEqual(real_panel(True, fid=3).observation.owned_filter, plan.ON)
 
     def test_missing_evidence_is_reported_as_gap_not_relaxed(self):
         result = observe(panel_frame(), None, fid=1)
@@ -705,7 +707,6 @@ class OcrSanitationRegressionTest(unittest.TestCase):
                 result = observe(panel_frame(), ocr, fid=1)
                 self.assertIsNone(result.observation.other_filters_clear)
 
-    @unittest.skipUnless(HAVE_CAPTURES, "captures/global_garage not present (read-only user data)")
     def test_invalid_evidence_cannot_create_clear_on_real_panel(self):
         frame = real("筛选面板_已拥有关闭.png")
         for confidence, box in ((2, [52, 299, 44, 25]), (.99, [96, 299, -44, 25]),
@@ -723,7 +724,6 @@ class OcrSanitationRegressionTest(unittest.TestCase):
                         .observation.other_filters_clear)
 
 
-@unittest.skipUnless(HAVE_CAPTURES, "captures/global_garage not present (read-only user data)")
 class InteriorEvidenceRegressionTest(unittest.TestCase):
     """F2: unchecked needs a provably empty interior, not just 'no green'."""
 
@@ -741,7 +741,7 @@ class InteriorEvidenceRegressionTest(unittest.TestCase):
                 with self.subTest(control=name, mark=label):
                     image = real("筛选面板_已拥有关闭.png").copy()  # synthetic mutation
                     self.tick(image, cell, colour)
-                    result = observe(image, PANEL_OCR_OFF, fid=1)
+                    result = observe(image, panel_words(), fid=1)
                     control = result.diagnostics["other_filters_clear"]["controls"][name]
                     self.assertEqual(control["state"], "unknown")
                     self.assertIn(control["reason"],
@@ -752,13 +752,13 @@ class InteriorEvidenceRegressionTest(unittest.TestCase):
         image = real("筛选面板_已拥有关闭.png").copy()
         x, y, _w, _h = adapter.CONTROL_ROIS["brand"]
         cv2.circle(image, (x + 24, y + 24), 3, (230, 230, 230), -1)
-        result = observe(image, PANEL_OCR_OFF, fid=1)
+        result = observe(image, panel_words(), fid=1)
         control = result.diagnostics["other_filters_clear"]["controls"]["brand"]
         self.assertEqual(control["state"], "unknown")
         self.assertIsNone(result.observation.other_filters_clear)
 
     def test_real_empty_cells_carry_empty_interior_evidence(self):
-        result = observe(real("筛选面板_已拥有关闭.png"), PANEL_OCR_OFF, fid=1)
+        result = real_panel(False, fid=1)
         for name, control in result.diagnostics["other_filters_clear"]["controls"].items():
             self.assertEqual(control["state"], "unchecked", name)
             self.assertLessEqual(control["interior_max_gray"], 90, name)
@@ -843,7 +843,6 @@ class ImageEntryValidationRegressionTest(unittest.TestCase):
         self.assertFalse(result.diagnostics["page"]["supported"])
 
 
-@unittest.skipUnless(HAVE_CAPTURES, "captures/global_garage not present")
 class RootInteriorCoverageTest(unittest.TestCase):
     def test_dark_colour_ticks_do_not_establish_empty_controls(self):
         cells = dict(adapter.CONTROL_ROIS, owned=(314, 188, 47, 48))
@@ -854,7 +853,7 @@ class RootInteriorCoverageTest(unittest.TestCase):
                         image = real("筛选面板_已拥有关闭.png").copy()
                         cv2.line(image, (x+8, y+21), (x+18, y+31), colour, thickness)
                         cv2.line(image, (x+18, y+31), (x+38, y+8), colour, thickness)
-                        result = observe(image, PANEL_OCR_OFF)
+                        result = observe(image, panel_words())
                         if name == "owned":
                             self.assertEqual(result.observation.owned_filter, plan.UNKNOWN_FILTER)
                         else:
@@ -868,13 +867,13 @@ class RootInteriorCoverageTest(unittest.TestCase):
                     image = real("筛选面板_已拥有关闭.png").copy()
                     x0, y0, x1, y1 = region
                     image[y0:y1, x0:x1] = 240
-                    self.assertIsNone(observe(image, PANEL_OCR_OFF).observation.other_filters_clear)
+                    self.assertIsNone(observe(image, panel_words()).observation.other_filters_clear)
 
     def test_owned_unexplained_tick_is_unknown_at_adapter_boundary(self):
         image = real("筛选面板_已拥有关闭.png").copy()
         cv2.line(image, (322, 209), (332, 219), (240, 240, 240), 4)
         cv2.line(image, (332, 219), (352, 196), (240, 240, 240), 4)
-        result = observe(image, PANEL_OCR_OFF)
+        result = observe(image, panel_words())
         self.assertEqual(result.observation.owned_filter, plan.UNKNOWN_FILTER)
 
 

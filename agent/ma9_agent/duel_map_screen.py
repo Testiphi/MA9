@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from difflib import SequenceMatcher
 from typing import Any
 
@@ -48,3 +49,45 @@ def read_five_tracks(ocr: list[dict[str, Any]], reference: dict[str, Any]) -> di
     for index, track in enumerate(tracks, 1):
         track["slot"] = index
     return {"complete": valid, "tracks": tracks, "observed_groups": len(groups)}
+
+
+def read_defense_overview(page, region, reference):
+    """Read-only compact results page. Never feed this layout into lineup setup."""
+    def label(text, left, top, right, bottom):
+        return any(r["text"].replace(" ", "") == text and r["confidence"] >= .85
+                   and left <= r["box"][0] <= right and top <= r["box"][1] <= bottom for r in page)
+
+    if not (label("防御", 60, 80, 95, 110) and label("提升你的主场时间", 770, 640, 815, 670)):
+        return None
+
+    def cell(rows, x):
+        near = [r for r in rows if abs(r["box"][0] - x) <= 14]
+        times = [r["text"].replace(",", ".") for r in near
+                 if 227 <= r["box"][1] <= 237 and r["confidence"] >= .90
+                 and re.fullmatch(r"\d\d:[0-5]\d[.,]\d{3}", r["text"])]
+        lines = sorted((r for r in near if 191 <= r["box"][1] <= 225
+                        and re.search(r"[\u4e00-\u9fff]", r["text"])), key=lambda r: r["box"][1])
+        if (len(times) != 1 or len(lines) != 2 or not 193 <= lines[0]["box"][1] <= 204
+                or not 213 <= lines[1]["box"][1] <= 224
+                or lines[0]["confidence"] < .90 or lines[1]["confidence"] < .70):
+            return None
+        return times[0], lines[0], lines[1]
+
+    tracks = []
+    for slot, x in enumerate((151, 385, 618, 852, 1086), 1):
+        full, crop = cell(page, x), cell(region, x)
+        if not full or not crop or full[0] != crop[0]:
+            return None
+        choices = [t for t in reference["tracks"]
+                   if all(_score(r[1]["text"], t["big"]) == 1 and _score(r[2]["text"], t["small"]) >= .72
+                          for r in (full, crop))]
+        if len(choices) != 1:
+            return None
+        match = choices[0]
+        tracks.append(dict(big=match["big"], small=match["small"], slot=slot,
+                           observed=[full[1]["text"], full[2]["text"]],
+                           confidence=round(min(_score(r[2]["text"], match["small"]) for r in (full, crop)), 3),
+                           x=round(full[1]["box"][0] + full[1]["box"][2] / 2)))
+    if len({(r["big"], r["small"]) for r in tracks}) != 5:
+        return None
+    return {"complete": True, "tracks": tracks, "observed_groups": 5}

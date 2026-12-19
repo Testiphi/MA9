@@ -229,6 +229,8 @@ class AttackSlotRunner:
         self.trace[-1]["card_score"] = (result.get("selected_card") or {}).get("performance")
         self.trace[-1]["detail_score"] = result.get("performance")
         self.trace[-1]["stars_lit"] = result.get("stars_lit")
+        self.trace[-1]["star_slots"] = result.get("star_slots")
+        self.trace[-1]["stars_rechecked"] = result.get("stars_rechecked") is True
         self.trace[-1]["unresolved"] = result.get("unresolved_identities", [])[:6]
         self.trace[-1]["pages"] = result.get("pages")
         self.trace[-1]["positioning"] = result.get("positioning")
@@ -246,7 +248,8 @@ class AttackSlotRunner:
 
     def assign(self, target):
         slot, vid = target["slot"], target["vehicle_id"]
-        trace = {"slot": slot, "vehicle_id": vid}
+        trace = {"slot": slot, "vehicle_id": vid,
+                 "planning_stars": target.get("planning_stars"), "star_source": target.get("star_source")}
         self.trace.append(trace)
         self.stage = "expand"
         current = self.observe()
@@ -288,6 +291,7 @@ class AttackSlotRunner:
             return observed
 
         request = SlotSelectionRequest(slot, vid, target["vehicle_class"], "challenge",
+                                       expected_stars=target.get("expected_stars"),
                                        choose=True, verify_list_detail_rating=True,
                                        max_pages=self.max_pages)
         report = select_vehicle_for_slot(

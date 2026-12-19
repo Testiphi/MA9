@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-import json
 import time
 
 from .mp_control import stopping
-from .mp_event_pool import Event, UPPER_TITLES
+from .mp_car_policy import FULL_AND_LEAGUE, FULL_SCORE_RULES, combined_goal
+from .mp_event_pool import Event
+from .mp_hub import read_hub
 from .mp_event_screen import CLASSIC_LIMIT
+from .task_options import action_object, attachment
 
 
 BATCH_SIZE = 20
@@ -42,12 +44,14 @@ class RunDisplay:
             name, limit = series.event.value, series.limit
         else:
             name = "多人上"
-            limit = (CLASSIC_LIMIT if rule in ("series_full", "series_full_or_legend")
+            limit = (CLASSIC_LIMIT if rule in FULL_SCORE_RULES
                      else milestone if rule == "target_milestone" else None)
         condition = f"系列赛 {limit} 分" if limit else ""
         if not series:
             if rule == "series_full_or_legend":
                 condition += "或升入传奇"
+            elif rule == FULL_AND_LEAGUE and target_league is not None:
+                condition = combined_goal(target_league)
             elif rule == "target_league" and target_league is not None:
                 condition = f"达到{target_league.label}或以上"
             elif rule and rule != "none" and not condition:
@@ -74,6 +78,11 @@ class SeriesSettings:
     mode: str
     allow_weak: bool
 
+    def __post_init__(self):
+        if (not isinstance(self.event, Event) or not isinstance(self.mode, str)
+                or self.mode not in RUN_LENGTHS or type(self.allow_weak) is not bool):
+            raise ValueError("invalid event choices")
+
     @property
     def repeat(self):
         return self.mode in {"milestone", "continuous", "idle", "idle_limit"}
@@ -89,26 +98,19 @@ class SeriesSettings:
 
 def resolve_series(context, argv):
     """Only the named task can opt into live play. Missing choices default to preview."""
-    params = json.loads(argv.custom_action_param or "{}")
-    if not isinstance(params, dict) or set(params) != {"event"}:
+    params = action_object(argv.custom_action_param)
+    if set(params) != {"event"}:
         raise ValueError("invalid event task")
     event = Event(params["event"])
     if argv.node_name != f"多人_{event.value}入口":
         raise ValueError("event entry mismatch")
 
     def option(suffix, key, default):
-        node = context.get_node_data(f"{event.value}_配置_{suffix}")
-        if not isinstance(node, dict):
-            raise ValueError("missing event option node")
-        data = node.get("attach", {})
-        if not isinstance(data, dict) or set(data) - {key}:
-            raise ValueError("invalid event option")
+        data = attachment(context, f"{event.value}_配置_{suffix}", required=True, keys=(key,))
         return data.get(key, default)
 
     mode = option("运行", "mode", "preview")
     weak = option("选车", "allow_weak", False)
-    if not isinstance(mode, str) or mode not in RUN_LENGTHS or type(weak) is not bool:
-        raise ValueError("invalid event choices")
     return SeriesSettings(event, mode, weak)
 
 
@@ -170,7 +172,7 @@ def run_batches(context, root, catalog, *, repeat=False, coin_run=None, **kwargs
             return result
         if not complete_batch(result, BATCH_SIZE, idle_recovery=kwargs.get("idle_recovery") is True):
             result["status"] = "batch_unverified"
-            _emit_mp_gui_log(context, "无法核对上一批的结算记录，已停止。请检查游戏状态")
+            _emit_mp_gui_log(context, "[出现异常] [多人] 无法核对上一批结算 · 请检查游戏状态")
             return result
         if kwargs.get("workflow_blue") is not None:
             latest = result["stats"].get("blue_tokens_latest")
@@ -207,6 +209,9 @@ def milestone_events(words):
     from .screen_evidence import Evidence
 
     from .mp_closed import closed_cards
+    layout = read_hub(words)
+    if not layout:
+        return None
     ended = closed_cards(words)
     trial = locate_entry(words, Event.TRIAL)
     if not trial and Event.TRIAL not in ended:
@@ -217,15 +222,13 @@ def milestone_events(words):
     trial_x = ended[Event.TRIAL].x if Event.TRIAL in ended else trial.point[0]
     if Event.WEEKEND in ended:
         rows = Evidence.read(words)
-        if (abs(trial_x - 497) > 40 or not rows.unique((168, 355, 255, 476), UPPER_TITLES, .90)
+        if (abs(trial_x - 497) > 40 or Event.WEEKEND not in layout.centers
                 or rows.unique((690, 430, 876, 475), {"周末系列赛"}, 0)):
             return None
         return active
     rows = Evidence.read(words)
-    strip = (30, 355, 1250, 476)
-    left = rows.unique((30, 355, 435, 476), UPPER_TITLES, .90)
-    right = rows.unique(strip, {"对决", "擂台"}, .90)
-    if not left or not right or any("周末" in w.text for w in rows.region((0, 140, 1280, 515), 0)):
+    left, right = layout.left, layout.arena
+    if Event.WEEKEND in layout.centers or any("周末" in w.text for w in rows.region((0, 140, 1280, 515), 0)):
         return None
     # A missing fourth title must not turn the second column into the middle.
     if abs(2 * trial_x - left.x - right.x) <= 60:
@@ -234,16 +237,19 @@ def milestone_events(words):
 
 
 class MilestoneNavigation:
-    def __init__(self, context, root):
+    def __init__(self, context, root, *, checkpoint=None):
         from .gauntlet_guard import DailyGuard
         from .mp_runtime import frame_of, ocr_roi
         self.root = root
-        self.guard = DailyGuard(context, frame_of, ocr_roi, time.sleep, None)
+        self.guard = DailyGuard(context, frame_of, ocr_roi, time.sleep, None, checkpoint=checkpoint)
         self.wallet = None
         self.closed = None
+        self.hub_identity = None
 
-    def hub(self):
+    def hub(self, *, identify=False):
         from .gauntlet_guard import Halt, require_clear
+        from .mp_event_screen import locate_entry
+        from .mp_closed import closed_cards
         previous = None
         for attempt in range(5):
             if attempt:
@@ -252,9 +258,16 @@ class MilestoneNavigation:
             require_clear(sample)
             events = milestone_events(sample.words)
             wallet = sample.blue, sample.coins
-            from .mp_closed import closed_cards
             closed = set(closed_cards(sample.words))
-            if events is not None and None not in wallet and previous == (events, wallet, closed):
+            identity = None
+            if identify and events is not None:
+                layout = read_hub(sample.words)
+                identity = (layout.left.text, tuple(locate_entry(sample.words, e).title for e in events))
+            observed = (events, wallet, closed, identity)
+            if events is not None and None not in wallet and previous == observed:
+                if identify and self.hub_identity not in (None, identity):
+                    raise Halt("event_cycle_changed")
+                self.hub_identity = identity
                 if self.closed is not None and self.closed != closed:
                     raise Halt("event_cycle_changed")
                 self.closed = closed
@@ -262,7 +275,7 @@ class MilestoneNavigation:
                     raise Halt("event_balance_changed")
                 self.wallet = wallet
                 return events
-            previous = events, wallet, closed
+            previous = observed
         raise Halt("milestone_hub_unverified")
 
     def leave(self, event, item):
@@ -392,10 +405,10 @@ def run_all_milestones(context, root, *, coin_run=None, daily=False, arena=None,
             save("claiming")
             claim_weekend(nav, events)
             report["weekend_reward"] = "card_removed"
-            _emit_mp_gui_log(context, "周末奖励卡已收起，继续检查其他赛事")
+            _emit_mp_gui_log(context, "[周末对决（多人右）] 奖励卡已收起 · 继续检查其他赛事")
         for e in LABEL:
             if e in nav.closed:
-                _emit_mp_gui_log(context, f"{LABEL[e]}已结束，跳过并保留奖励")
+                _emit_mp_gui_log(context, f"[{LABEL[e]}] 赛事已结束 · 跳过并保留奖励")
         from .player_workflow import stage
 
         def check_arena(blue):
@@ -424,7 +437,7 @@ def run_all_milestones(context, root, *, coin_run=None, daily=False, arena=None,
                 cap = LIMITS[event] if event else CLASSIC_LIMIT
                 report["current"] = name
                 save("running")
-                _emit_mp_gui_log(context, f"里程碑刷满 · {name}，目标 {cap} 分")
+                _emit_mp_gui_log(context, f"[{name}] 里程碑刷满 · 目标 {cap} 分")
                 recovered_count = 0
                 for attempt in range(2):
                     if event:
@@ -447,7 +460,7 @@ def run_all_milestones(context, root, *, coin_run=None, daily=False, arena=None,
                     from .navigation import recover_navigation
                     reason = result["status"]
                     message = "返回多人主页复核一次" if not attempt else "暂停此项，检查其余赛事"
-                    _emit_mp_gui_log(context, f"{name} 读取异常（{reason}），{message}")
+                    _emit_mp_gui_log(context, f"[{name}] 读取异常 · {message}（{reason}）")
                     report.setdefault("read_failures", []).append(
                         dict(name=name, reason=reason, attempt=attempt+1, at=time.time()))
                     save("recovering")
@@ -466,7 +479,7 @@ def run_all_milestones(context, root, *, coin_run=None, daily=False, arena=None,
                             items.append(dict(name=name, score=result["stats"].get("milestone_score_latest"),
                                               status=reason, limit=cap, full=False, completed=recovered_count))
                         if daily and fallback and sum(now-t <= 600 for t in skipped.values()) >= 2:
-                            _emit_mp_gui_log(context, "十分钟内两项持续读取失败，改刷车辆战利品")
+                            _emit_mp_gui_log(context, "[里程碑刷满] 十分钟内两项持续读取失败 · 改刷车辆战利品")
                             return save("fallback_ready")
                 if name in skipped:
                     continue
@@ -505,7 +518,7 @@ def run_all_milestones(context, root, *, coin_run=None, daily=False, arena=None,
                                (r.get("settled") and r.get("returned") and r.get("result_confirmed"))) for r in rows)):
                     return save("milestone_unverified")
                 if empty:
-                    _emit_mp_gui_log(context, f"{name} {score}/{cap}，暂无合适车辆，先检查其他未满项目")
+                    _emit_mp_gui_log(context, f"[{name}] 暂无合适车辆 · {score}/{cap}，先检查其他未满项目")
                     if wait_fuel and retryable_empty(status, last):
                         retry.append(event)
                 if event or (retry and waits < len(IDLE_DELAYS)):
@@ -524,7 +537,7 @@ def run_all_milestones(context, root, *, coin_run=None, daily=False, arena=None,
             report.update(current="等待自然回油", retry=waits, retry_at=time.time() + delay,
                           pending=[latest[e]["name"] for e in pending])
             save("waiting")
-            _emit_mp_gui_log(context, f"其余项目均无可用车，{delay // 60} 分钟后复查"
+            _emit_mp_gui_log(context, f"[里程碑刷满] 暂无可用车 · {delay // 60} 分钟后复查"
                              f"（{waits}/{len(IDLE_DELAYS)}） · " + "、".join(report["pending"]))
             nav.guard.wait(delay)
             if stopping(context):
@@ -534,7 +547,7 @@ def run_all_milestones(context, root, *, coin_run=None, daily=False, arena=None,
         if all(i["full"] for i in items):
             return save("completed")
         if daily and (fallback or not skipped):
-            _emit_mp_gui_log(context, "其余项目已检查，未完成项保留记录，改刷车辆战利品")
+            _emit_mp_gui_log(context, "[里程碑刷满] 已保留未完成项 · 改刷车辆战利品")
             return save("fallback_ready")
         return save("partial")
     except Halt as exc:

@@ -199,8 +199,27 @@ class TDControlCommand:
 # (event, action id) -> required slots, zero-based goal, direction
 _ROUTE_TARGETS = {
     (33, "center_left"): (3, 1, "swipe_left"),
+    (38, "n74_furai_left_80"): (3, 0, "swipe_left"),
+    (41, "n74_nanjing_left_30"): (3, 0, "swipe_left"),
+    (335, "n74_leaps_right_27"): (3, 2, "swipe_right"),
+    (335, "n74_leaps_left_89"): (2, 0, "swipe_left"),
+    (379, "n74_long_right_59"): (3, 2, "swipe_right"),
+    (520, "n74_icy_left_29"): (3, 0, "swipe_left"),
+    (520, "n74_fenyr_left_31"): (3, 0, "swipe_left"),
     (608, "barrel2_lane_left_tight"): (4, 2, "swipe_left"),
     (1856, "x2b_right"): (3, 2, "swipe_right"),
+}
+
+# These short forks only support one move from the adjacent lane.
+# Never repeat a swipe on a frozen highlight.
+_SINGLE_SWIPE_ICONS = {
+    "n74_furai_left_80": ("flat_ramp", "straight_arrow", "straight_arrow"),
+    "n74_nanjing_left_30": ("flat_ramp", "straight_arrow", "flat_ramp"),
+    "n74_leaps_right_27": ("nitro_bottle", "straight_arrow", "flat_ramp"),
+    "n74_leaps_left_89": ("flat_ramp", "straight_arrow"),
+    "n74_long_right_59": ("nitro_bottle", "straight_arrow", "nitro_bottle"),
+    "n74_icy_left_29": ("flat_ramp", "straight_arrow", "nitro_bottle"),
+    "n74_fenyr_left_31": ("flat_ramp", "straight_arrow", "nitro_bottle"),
 }
 
 
@@ -932,6 +951,11 @@ class StrategyV2Controller:
                     expected, goal, direction = target
                     if count != expected or act != direction:
                         continue
+                    icons = _SINGLE_SWIPE_ICONS.get(aid)
+                    if icons and (not valid or not hud_state.hud_alive or self.drift_active
+                                  or cmd.route_cmd != "none" or abs(goal - origin) > 1
+                                  or tuple(hud_state.icon_kinds) != icons):
+                        continue
                     if (goal - origin) * sign <= 0:
                         reason = "route_already_reached" if origin == goal else "route_past_goal"
                         self._route_skips[reason] = self._route_skips.get(reason, 0) + 1
@@ -944,8 +968,9 @@ class StrategyV2Controller:
                         continue
                 else:
                     goal = min(count - 1, max(0, origin + sign))
-                check = _RouteCheck(act, t_s, not_after_p, aid, count, goal, origin,
-                                    tuple(hud_state.icon_kinds), bool(target and sign == 1))
+                if not (target and aid in _SINGLE_SWIPE_ICONS):
+                    check = _RouteCheck(act, t_s, not_after_p, aid, count, goal, origin,
+                                        tuple(hud_state.icon_kinds), bool(target and sign == 1))
 
             if pt.get("once", True):
                 self._done_idx.add(idx)

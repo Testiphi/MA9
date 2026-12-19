@@ -29,7 +29,7 @@ _SUFFIX_RE = re.compile(r"\s*(?:s|sec|秒)$", re.IGNORECASE)
 
 
 def _round_js(value: float, decimals: int = 3) -> float:
-    """Match JavaScript ``Math.round(v * 10**d) / 10**d`` / ``toFixed(d)``."""
+    """Decimal rounding for MA9's existing margin and display calculations."""
     quant = Decimal("1") if decimals <= 0 else Decimal("1." + "0" * decimals)
     return float(Decimal(str(value)).quantize(quant, rounding=ROUND_HALF_UP))
 
@@ -55,6 +55,16 @@ def star_penalty(diff: float) -> float:
     return math.exp(STAR_PENALTY_A * diff + STAR_PENALTY_B * diff * diff)
 
 
+def _star_time_seconds(value: float) -> float:
+    """MEA race_scores.js uses +value.toFixed(3) on the binary result.
+
+    Converting a float to its shortest string first can introduce an exact
+    decimal tie. On the 2/6-star 25.79/24.80 curve the 5-star time must
+    round to 25.047, not 25.048. Leave exact benchmark times untouched.
+    """
+    return float(Decimal.from_float(value).quantize(Decimal("0.001"), rounding=ROUND_HALF_UP))
+
+
 def get_star_adjusted_score(
     data_points: Iterable[Mapping[str, Any]], user_stars: int | float
 ) -> float | None:
@@ -76,13 +86,13 @@ def get_star_adjusted_score(
                 upper = item
     if lower is not None and upper is not None:
         ratio = (user_stars - lower["stars"]) / (upper["stars"] - lower["stars"])
-        return _round_js(lower["time"] + (upper["time"] - lower["time"]) * ratio, 3)
+        return _star_time_seconds(lower["time"] + (upper["time"] - lower["time"]) * ratio)
     if lower is not None:
         diff = user_stars - lower["stars"]
-        return _round_js(lower["time"] / star_penalty(diff), 3)
+        return _star_time_seconds(lower["time"] / star_penalty(diff))
     if upper is not None:
         diff = upper["stars"] - user_stars
-        return _round_js(upper["time"] * star_penalty(diff), 3)
+        return _star_time_seconds(upper["time"] * star_penalty(diff))
     return None
 
 
@@ -1504,6 +1514,12 @@ def generate_matchup_schemes(
 
 DEFAULT_TD_MIN_THEORY_NITRO = 48.0
 DEFAULT_TD_MIN_THEORY_HANDLING = 50.0
+_TD_EXPERT_SPEED_TRACKS = frozenset({
+    ("神山垭口", "冰封地堡"),
+    ("明珠港口", "未来之路"),
+    ("高地穿梭", "灯塔"),
+    ("高地穿梭", "魔法岛屿"),
+})
 
 
 def load_mea_strategy(path: str | Path) -> dict[str, Any]:
@@ -1518,6 +1534,7 @@ class MEAStrategyPlanner:
     """High-level Gauntlet planner backed by ``data/generated/duel_mea_strategy.json``."""
 
     doc: dict[str, Any]
+    respect_garage_stars: bool = False
 
     def __post_init__(self) -> None:
         self.cars_by_id: dict[str, dict[str, Any]] = {
@@ -1570,7 +1587,7 @@ class MEAStrategyPlanner:
         out: dict[str, int] = {}
         for k, v in (stars_map or {}).items():
             nick = self.resolve_to_nickname(k)
-            if nick and isinstance(v, int) and not isinstance(v, bool):
+            if nick and type(v) is int and 1 <= v <= 6:
                 out[nick] = v
         return out
 
@@ -1578,7 +1595,14 @@ class MEAStrategyPlanner:
         def lookup(nick: str) -> int:
             car = self.cars_by_nick.get(nick)
             rule = car.get("star_rule") if car else None
-            return car_stars(rule, zone, stars_map.get(nick), server="cn")
+            saved = stars_map.get(nick)
+            reference = car_stars(rule, zone, saved, server="cn")
+            # The reference editor can have a six-star minimum for a car
+            # actually owned at two stars. The local runner must not promote
+            # that car to six stars. Keep zone caps and the editor defaults.
+            if self.respect_garage_stars and saved is not None:
+                return min(reference, saved)
+            return reference
 
         return lookup
 
@@ -1817,6 +1841,7 @@ class MEAStrategyPlanner:
         round_used_cars: Iterable[str] | None = None,
         slot_used_cars: Iterable[str | None] | None = None,
         stars_map: Mapping[str, int] | None = None,
+        star_hints: Mapping[str, int] | None = None,
         td_live_scores: Mapping[tuple[str, str], Mapping[str, float]] | None = None,
         min_theory_nitro: float = DEFAULT_TD_MIN_THEORY_NITRO,
         min_theory_handling: float = DEFAULT_TD_MIN_THEORY_HANDLING,
@@ -1826,19 +1851,42 @@ class MEAStrategyPlanner:
         """TouchDrive-safe hybrid Gauntlet planner with empirical vehicle gates.
 
         Per-track candidate admission strictly follows:
-        1. ``自动`` tier cars — always admitted (priority band 0).
+        1. ``自动`` tier cars (priority band 0).
         2. ``高手`` tier non-special-route (``sc=False``) cars — admitted (band 1).
         3. ``理论`` tier non-special-route (``sc=False``) cars — admitted ONLY if
            ``nitro >= min_theory_nitro`` (default 48) AND ``handling >= min_theory_handling``
            (default 50), filtering out low-nitro manual-only cars (e.g. Bolide).
 
+        Speed cars outside 自由落体 require a normal, non-OC 高手 time on
+        a listed track in the current zone. They compete at the 高手 tier.
         Optional ``td_live_scores`` (keyed by ``(big, small) -> {nick_or_vid: seconds}``)
         overrides lap times with measured TouchDrive lap-time benchmarks.
         """
         zkey = zone_key_of(zone)
         owned_nicks = self.normalize_owned_nicknames(owned)
         norm_stars = self.normalize_stars_map(stars_map)
-        stars_fn = self._stars_for(zkey, norm_stars)
+        # The hard five-star rule below reads only norm_stars. An estimate
+        # from a saved card or tier ceiling can affect ordering only.
+        planning_stars = {**self.normalize_stars_map(star_hints), **norm_stars}
+        stars_fn = self._stars_for(zkey, planning_stars)
+        slot_used_cars = list(slot_used_cars or ())
+        round_used_cars = list(round_used_cars or ())
+        reserved = self.normalize_owned_nicknames(round_used_cars + [k for k in slot_used_cars if k])
+        available = owned_nicks - reserved
+
+        def speed_car(nick: str) -> bool:
+            meta = self.cars_by_nick.get(nick, {})
+            return (nick in {"杰皇", "杰哥", "玻璃", "f5", "f5r", "恶魔", "cc850"}
+                    or (meta.get("max_speed") or 0) >= 450)
+
+        def untimed_shortfall(nick):
+            # Two untimed cars in the same TD tier have no lap to adjust.
+            # Defer a car below its own reference minimum, never invent a
+            # time, compare different classes by raw star count, or ban it.
+            if not self.respect_garage_stars or nick not in planning_stars:
+                return 0
+            rule = self.cars_by_nick.get(nick, {}).get("star_rule")
+            return max(0, star_range(rule, zkey)["min"] - planning_stars[nick])
 
         candidates: list[dict[str, Any]] = []
         track_meta: list[dict[str, Any] | None] = []
@@ -1857,6 +1905,20 @@ class MEAStrategyPlanner:
             auto_entries = _track_tier_entries(t_obj, zkey, "自动")
             expert_entries = _track_tier_entries(t_obj, zkey, "高手")
             theory_entries = _track_tier_entries(t_obj, zkey, "理论")
+
+            # A TD observation can refine an eligible time, never unlock a car.
+            expert_speed: set[str] = set()
+            if pair in _TD_EXPERT_SPEED_TRACKS:
+                # Keep the same valid samples for admission and star interpolation.
+                usable = []
+                for raw in _filter_track_entries_by_route(expert_entries, route_state="off"):
+                    nick = _entry_car_name(raw)
+                    if nick and speed_car(nick):
+                        if nick not in available or not _is_pos_finite(raw.get("time")):
+                            continue
+                        expert_speed.add(nick)
+                    usable.append(raw)
+                expert_entries = usable
 
             live_map: dict[str, float] = {}
             if td_live_scores and pair in td_live_scores:
@@ -1882,12 +1944,12 @@ class MEAStrategyPlanner:
                     return tt, None
                 return None, None
 
-            # Band 0: 自动 (always admitted)
+            # A dual-listed speed car must reach 高手 before deduplication.
             for raw in auto_entries:
                 if raw.get("sc"):
                     continue
                 nick = _entry_car_name(raw)
-                if not nick or nick in seen:
+                if not nick or nick in seen or nick in expert_speed:
                     continue
                 seen.add(nick)
                 order += 1
@@ -1947,12 +2009,9 @@ class MEAStrategyPlanner:
                             "西安", "塞纳", "499p", "t牛", "007s", "霓虹gtr", "fe3",
                             "小牛", "600lt", "mc20gt2", "ep9", "f8", "新康塔什", "腾风", "mc20", "速尾")
             def eligible(nick):
-                meta = self.cars_by_nick.get(nick, {})
                 if nick in {"21c", "c2", "肥龙"} and norm_stars.get(nick, 0) < 5:
                     return False
-                return pair == ("神山垭口", "自由落体") or (
-                    nick not in {"杰皇", "杰哥", "玻璃", "f5", "f5r", "恶魔", "cc850"}
-                    and (meta.get("max_speed") or 0) < 450)
+                return pair == ("神山垭口", "自由落体") or nick in expert_speed or not speed_car(nick)
             admitted = [item for item in admitted if eligible(item[3])]
             if len(tracks) == 5:
                 for nick in td_preferred:
@@ -1966,16 +2025,17 @@ class MEAStrategyPlanner:
                     sources[nick] = "自动挡三维备选"
                     admitted.append((3, 1e9, order, nick))
 
-            # A manual benchmark is
-            # not evidence that TouchDrive can exploit extreme top speed.
+            # The four expert exceptions compete with preferred cars at the
+            # same tier, ahead of untimed reserves. Keep 自由落体 unchanged.
             def td_band(item):
                 tier, _, _, nick = item
                 meta = self.cars_by_nick.get(nick, {})
-                if nick in {"杰皇", "f5", "f5r", "杰哥", "玻璃"} or (meta.get("max_speed") or 0) >= 480:
+                if nick not in expert_speed and (
+                        nick in {"杰皇", "f5", "f5r", "杰哥", "玻璃"} or (meta.get("max_speed") or 0) >= 480):
                     return 0 if tier == 0 else 8
                 if tier == 3:
                     return 4
-                balanced = nick in td_preferred
+                balanced = nick in td_preferred or nick in expert_speed
                 if nick in live_map:
                     return 0 if balanced else 1
                 if balanced:
@@ -1987,7 +2047,9 @@ class MEAStrategyPlanner:
                             and (meta.get("max_speed") or 0) < 450)
                 return 5 if suitable else 5 + tier
 
-            admitted.sort(key=lambda item: (td_band(item), item[0], item[1], item[2]))
+            admitted.sort(key=lambda item: (
+                td_band(item), item[0], item[1],
+                untimed_shortfall(item[3]) if times.get(item[3]) is None else 0, item[2]))
             groups = [[nick] for _, _, _, nick in admitted]
             c2p = {item[3]: td_band(item) * 10 + min(i, 9) for i, item in enumerate(admitted)}
             candidates.append({"groups": groups, "car_to_priority": c2p, "times": times})
@@ -1996,14 +2058,10 @@ class MEAStrategyPlanner:
         # Allocate unique TD choices before the BO5 margin optimizer.
         # Otherwise a faster manual lap can override every automatic tier.
         slot_outcomes = list(slot_outcomes or ())
-        slot_used_cars = list(slot_used_cars or ())
-        round_used_cars = list(round_used_cars or ())
         pending = [i for i in range(len(tracks))
                    if i >= len(slot_outcomes) or slot_outcomes[i] not in ("win", "loss")]
-        reserved = self.normalize_owned_nicknames(round_used_cars + [k for k in slot_used_cars if k])
-        owned_nicks = set(owned_nicks) - set(reserved)
         ranked = generate_ranked_schemes(
-            [dict(candidates[i], times={}) for i in pending], owned_nicks, limit,
+            [dict(candidates[i], times={}) for i in pending], available, limit,
             check_cancelled=check_cancelled)
         if ranked and all(ranked[0]["assignment"]):
             for i, nick in zip(pending, ranked[0]["assignment"]):
@@ -2015,7 +2073,7 @@ class MEAStrategyPlanner:
         if has_opp:
             raw = generate_matchup_schemes(
                 candidates,
-                owned_nicks,
+                available,
                 opponent_times or (),
                 zone=zkey,
                 tier="高手",
@@ -2075,7 +2133,7 @@ class MEAStrategyPlanner:
                 "requires_live_vehicle_and_fuel_verification": True,
             }
 
-        raw_schemes = generate_pareto_schemes(candidates, owned_nicks, max_schemes_limit=limit,
+        raw_schemes = generate_pareto_schemes(candidates, available, max_schemes_limit=limit,
                                               check_cancelled=check_cancelled)
         plans = []
         for sch in raw_schemes:

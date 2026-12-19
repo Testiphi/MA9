@@ -385,7 +385,7 @@ class EventRuntimeTests(IsolatedMPTest):
         middle = Sample(f, rows, 1234, 22345)
         head = Sample(f.copy(), rows+[word("周末对决", 145, 400)], 1234, 22345)
         head.frame[205:420, 305:690] = 201
-        with patch.object(series, "_list_sample", side_effect=[middle, head]), patch.object(series, "_slide") as move:
+        with patch.object(series, "_list_sample", side_effect=[middle, head, head]), patch.object(series, "_slide") as move:
             row = {}
             self.assertIs(series._head(row), head)
             move.assert_called_once_with(middle, -1, rewind=True)

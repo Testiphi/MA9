@@ -269,6 +269,16 @@ class Reliability(IsolatedMPTest):
                 self.assertEqual(self.ctrl.actions.count(("click", 1060, 648)), int(mode == "late"))
                 self.assertEqual(out["stats"]["start_operations"], 1)
 
+    def test_match_confirm_distinct_guides_once_without_restarting(self):
+        first,second = "玩法说明","全部奖励已完成"
+        for chain,status,count in (((first,second),"completed",2),((first,first),"stopped_popup_guard",1),
+                                   ((first,"确认购买"),"stopped_popup_guard",1)):
+            out = self.simulate(["ok"],loading=chain)
+            self.assertEqual(out["status"],status)
+            self.assertEqual(out["stats"]["start_operations"],1)
+            for point in ((170,660),(1150,660)):
+                self.assertEqual(self.ctrl.actions.count(("click",*point)),count)
+
     def simulate(self, results, *, target=1, fail_click=False, stop_at=None, network=False, real_runner=False,
                  late_loss=None, list_blue=None,
                  reward_exit=None,
@@ -277,6 +287,13 @@ class Reliability(IsolatedMPTest):
                  match_error=False,
                  intro_base=1010, milestones=None, intro_league="青铜", score_frames=None, **options):
         state = {"screen": INTRO, "idx": 0}
+        guide = None
+        if isinstance(loading,tuple):
+            guide = BLANK.copy()
+            guide[620:700,1060:1240] = (10,245,180)
+            guide[638:682,148:192] = 170
+            guide[640:680,150:190] = 0
+            guide[650:670,205:300] = 255
         if refill:
             from test_popup_tool import refill_fixture
             refill_page, refill_words = refill_fixture()
@@ -286,6 +303,17 @@ class Reliability(IsolatedMPTest):
         if match_error:
             detail[18:43, 648:673] = INTRO[18:43, 648:673]
         def click(kind, x, y):
+            if guide is not None and state["screen"] is guide:
+                if (x,y)==(170,660):
+                    guide[655:665,163:177] = 255
+                else:
+                    self.assertEqual((x,y),(1150,660))
+                    self.assertTrue(guide[660,170].any())
+                    guide[655:665,163:177] = 0
+                    state["lesson"] += 1
+                    if state["lesson"] == len(loading):
+                        state["screen"] = BLANK
+                return
             if state["screen"] is state.get("loss"):
                 self.assertEqual((x, y), (1060, 648))
                 state["screen"] = INTRO
@@ -323,12 +351,18 @@ class Reliability(IsolatedMPTest):
                 if fail_click:
                     raise AssertionError("failed job must never open matchmaking")
                 state["screen"] = modal if match_error and not state.get("closed") else BLANK
+                if guide is not None:
+                    state.update(screen=guide,lesson=0)
 
         ctrl = _FakeController(on_action=click)
         ctx = _FakeContext(ctrl)
         self.ctrl = ctrl
         self.ctx = ctx
         def ocr(_, frame, roi):
+            if guide is not None and frame is guide:
+                return [dict(text=t,confidence=.99,box=b) for t,b in (
+                    (loading[state["lesson"]],[410,157,200,40]),("不再提示",[200,640,160,40]),
+                    ("继续",[1100,640,100,40]))]
             if frame is state.get("loss"):
                 if late_loss.startswith("split_"):
                     n = state["reads"] = state.get("reads", 0) + 1
@@ -424,7 +458,8 @@ class Reliability(IsolatedMPTest):
                         return words("恭喜", "你获得了这些奖励", "卡牌")
                 score = milestones[state["idx"]] if milestones else None
                 metric = [{"text": str(score), "box": [330, 556, 87, 30]}] if score is not None else []
-                return words("经典系列赛", "排行榜", "里程碑", intro_league) + metric + [
+                league = intro_league[state["idx"]] if isinstance(intro_league, tuple) else intro_league
+                return words("经典系列赛", "排行榜", "里程碑", league) + metric + [
                     {"text": str(intro_base + 10 * state["idx"]), "box": [90, 300, 60, 30]},
                     {"text": "31,465+", "box": [700, 16, 85, 27]}]
             if frame is LIST:
@@ -677,6 +712,25 @@ class Reliability(IsolatedMPTest):
                 if not starts:
                     self.assertEqual(self.ctrl.actions, [])
 
+    def test_combined_goal_checks_fresh_points_and_rank_before_and_after_racing(self):
+        for points, league, goal, starts, status in (
+            ([34000], "钻石", "钻石", 0, "stopped_target_reached"),
+            ([34001], "传奇", "钻石", 0, "stopped_target_reached"),
+            ([33999, 34000], "青铜", "青铜", 1, "stopped_target_reached"),
+            ([34000, 34001], ("青铜", "白银"), "白银", 1, "stopped_target_reached"),
+            ([33000, 33021], "青铜", "青铜", 1, "completed"),
+            ([34000, 34101], "青铜", "传奇", 1, "completed"),
+            ([34000], "青铜", "青铜", 0, "stopped_target_reached"),
+            ([None], "传奇", "传奇", 0, "stop_metric_unknown"),
+        ):
+            with self.subTest(league=league, goal=goal, points=points):
+                out = self.simulate(["ok"], target=2 if status == "stopped_target_reached" else 1,
+                                    stop_rule="series_full_and_league",
+                                    milestones=points, intro_league=league, stop_target_league=goal)
+                self.assertEqual((out["status"], out["stats"]["start_operations"]), (status, starts))
+                if not starts:
+                    self.assertEqual(self.ctrl.actions, [])
+
     def test_loading_and_race_stop(self):
         for out in [self.simulate([], stop_at=BLANK), self.simulate(["stop"])]:
             self.assertEqual(out["status"], "stopped")
@@ -884,7 +938,7 @@ class Reliability(IsolatedMPTest):
     def test_three_card_hub_and_unknown_rank_are_safe(self):
         ctrl = _FakeController()
         ctx = _FakeContext(ctrl)
-        hub = [dict(text=t, box=[120 + i*360, 410, 135, 35])
+        hub = [dict(text=t, box=[287 + i*285, 410, 135, 35], confidence=.99)
                for i, t in enumerate(("经典系列赛", "试驾挑战", "对决"))]
         def ocr(*_):
             return words("经典系列赛", "排行榜", "里程碑") if ctrl.actions else hub
@@ -1450,7 +1504,7 @@ class Reliability(IsolatedMPTest):
         work = self.outputs["stats_path"].parent
         builder.write_interface(work, builder.build_options())
         interface = json.loads((work / "interface.json").read_bytes())
-        self.assertEqual(len(interface["task"]), 11)
+        self.assertEqual(len(interface["task"]), 16)
         season = next(t for t in interface["task"] if t["entry"] == "赛季_N74入口")
         self.assertFalse(season["default_check"])
         self.assertEqual(season["option"], ["特赛模式","通用补划"])
@@ -1469,7 +1523,7 @@ class Reliability(IsolatedMPTest):
         self.assertEqual(options["战利品模式"]["default_case"], "持续运行")
         loot = next(t for t in interface["task"] if t["entry"] == "每日车辆战利品_入口")
         self.assertTrue(loot["default_check"])
-        self.assertEqual(loot["option"], ["战利品模式", "通用补划", "顺位兜底"])
+        self.assertEqual(loot["option"], ["战利品模式", "通用补划", "顺位兜底", "战利品开始条件", "战利品重启"])
         self.assertNotIn("战利品赛道", options)
         self.assertNotIn("局内启动", options)
         for case in options["战利品模式"]["cases"]:
@@ -1815,7 +1869,8 @@ class Reliability(IsolatedMPTest):
                     return True
                 def ocr(_, frame, roi):
                     if frame is not DETAIL:
-                        return []
+                        return [dict(text="青铜", box=[120,410,42,23], confidence=.98),
+                                dict(text="车辆选择", box=[90,74,142,35], confidence=.99)]
                     return [dict(text="BMW Z4" if mode=="wrong" else "Jaguar XJR-15", box=[170,110,150,22]),
                             dict(text="3/5", confidence=.99, box=[520,645,68,31]),
                             dict(text="3,229",box=[950,120,80,24]),dict(text="开始",box=[1080,640,60,30])]
@@ -1825,6 +1880,8 @@ class Reliability(IsolatedMPTest):
                 card = mp.MPCardVisual(0, (210,195,450,227), True, "NO_OIL" if mode=="dry" else "HAS_OIL",
                                        1100,True,False,5,5,2700 if mode=="weak" else 3229,(340,320))
                 with patch.object(car_selection, "is_modal_top_bar_dimmed", return_value=mode=="cover"), \
+                     patch("ma9_agent.mp_slot_search.is_modal_top_bar_dimmed", return_value=mode=="cover"), \
+                     patch("ma9_agent.mp_slot_search.scan_mp_viewport", return_value=dict(cards=[card],dividers=[])), \
                      patch.object(car_selection, "scan_mp_viewport", return_value=dict(cards=[card],dividers=[])), \
                      patch.object(car_selection, "_same_ordered_card", return_value=mode!="moved"), \
                      patch.object(car_selection, "anchor_league_right_end", return_value=dict(anchored=True,via_next_tab=True)), \
@@ -1835,7 +1892,7 @@ class Reliability(IsolatedMPTest):
                 self.assertFalse(out["starts_race"])
                 if mode=="match":
                     self.assertEqual(out["status"],"selected_ready")
-                    self.assertEqual(out["car_slot"],dict(ordinal=1,model="JAGUAR XJR 15"))
+                    self.assertEqual(out["car_slot"],dict(ordinal=1,model="JAGUAR XJR 15",league="青铜",direction="forward"))
                 elif mode=="wrong":
                     self.assertEqual(out["status"],"position_detail_changed")
                 else:

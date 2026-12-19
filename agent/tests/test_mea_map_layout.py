@@ -76,6 +76,28 @@ def _challenge_720p(
 
 
 class MEAMapLayoutTest(unittest.TestCase):
+    def test_numeric_car_suffix_cannot_replace_profile_rating(self):
+        for scale in (1, 1.5):
+            def row(text, x, y):
+                return dict(text=text, cx=x*scale, cy=y*scale, box=[x*scale, y*scale, 40, 20],
+                            confidence=.99)
+
+            def attach(rows):
+                result = {"slots": [{}]}
+                ml._attach_opponent_preview_cars(result, rows, [(312*scale, 531*scale)],
+                                                 1280*scale, 720*scale)
+                return result["slots"][0]
+
+            name = [row("FORD", 350, 408), row("1400", 348, 432)]
+            ranks = [row("3,097", 367, 463), row("D", 431, 462)]
+            for data in (name+ranks, ranks+name):
+                slot = attach(data)
+                self.assertEqual(slot["opponent_rank"], 3097)
+                self.assertEqual(slot["opponent_class"], "D")
+                self.assertIn("1400", slot["opponent_car_raw"])
+            self.assertNotIn("opponent_rank", attach(name))
+            self.assertNotIn("opponent_rank", attach(name+ranks+[row("3,098", 365, 463)]))
+
     @classmethod
     def setUpClass(cls) -> None:
         cls.strategy = load_mea_strategy(STRATEGY_PATH)

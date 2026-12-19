@@ -149,9 +149,21 @@ class MPLobbyStatus:
 
 def _diamond_shield(frame):
     """Blue-minus-green spatial signature of the small intro shield at 720p."""
-    if frame is None or frame.shape != (720, 1280, 3):
+    if frame is None or getattr(frame, "ndim", 0) != 3 or frame.shape[2] < 3:
         return False
-    patch = frame[288:344, 70:119].astype(np.float32)
+    if frame.shape == (720, 1280, 3):
+        patch = frame[288:344, 70:119].astype(np.float32)
+    else:
+        try:
+            from .viewport import to_height_720p
+
+            canvas, layout = to_height_720p(frame)
+            x0, y0, w0, h0 = layout.roi_xywh_to_canvas((70, 288, 49, 56), "left")
+            if w0 != 49 or h0 != 56:
+                return False
+            patch = canvas[y0 : y0 + h0, x0 : x0 + w0].astype(np.float32)
+        except ValueError:
+            return False
     observed = cv2.resize(patch[:, :, 0] - patch[:, :, 1], (7, 8), interpolation=cv2.INTER_AREA)
     expected = np.array([
         [1,1,3,21,6,1,1], [1,12,35,48,43,21,4], [14,25,46,23,33,40,27],
@@ -161,13 +173,54 @@ def _diamond_shield(frame):
                 and cv2.matchTemplate(observed, expected, cv2.TM_CCOEFF_NORMED)[0, 0] > .94)
 
 
+def _scale_ocr_rows_to_720p(
+    rows: list[Mapping[str, Any]],
+    frame: np.ndarray | None,
+) -> tuple[list[dict[str, Any]], int]:
+    """Project raw-resolution OCR boxes onto the 720p-height coordinate plane when needed."""
+    if frame is None or getattr(frame, "ndim", 0) < 2:
+        max_x = max(
+            (
+                int(float(r["box"][0]) + float(r["box"][2]))
+                for r in rows
+                if isinstance(r.get("box"), (list, tuple)) and len(r["box"]) == 4
+            ),
+            default=1280,
+        )
+        return [dict(r) for r in rows], max(1280, max_x)
+    h, w = int(frame.shape[0]), int(frame.shape[1])
+    if h <= 0 or w <= 0 or h == 720:
+        return [dict(r) for r in rows], max(1280, w)
+    from .viewport import REF_ASPECT
+
+    ratio = w / h
+    sy = 720.0 / h
+    sx = (1280.0 / w) if abs(ratio - REF_ASPECT) <= 0.03 else sy
+    canvas_w = 1280 if abs(ratio - REF_ASPECT) <= 0.03 else max(1280, int(round(w * sx)))
+    scaled: list[dict[str, Any]] = []
+    for r in rows:
+        item = dict(r)
+        box = r.get("box")
+        if isinstance(box, (list, tuple)) and len(box) == 4:
+            item["box"] = [
+                float(box[0]) * sx,
+                float(box[1]) * sy,
+                float(box[2]) * sx,
+                float(box[3]) * sy,
+            ]
+        scaled.append(item)
+    return scaled, canvas_w
+
+
 def read_mp_lobby_status(ocr_words: Iterable[Mapping[str, Any]], *, frame=None) -> MPLobbyStatus:
     """Read league, rating, rank position, and milestone score from Classic Series intro OCR."""
-    rows = [
+    raw_rows = [
         r for r in (ocr_words or ())
         if isinstance(r, Mapping) and str(r.get("text", "")).strip()
         and confidence(r, 1.) >= .55
     ]
+    rows, canvas_w = _scale_ocr_rows_to_720p(raw_rows, frame)
+    extra_x = max(0, min(260, (canvas_w - 1280) // 2 + 90)) if canvas_w > 1280 else 0
     texts = tuple(str(r["text"]).strip() for r in rows)
     merged = " ".join(texts)
 
@@ -179,14 +232,56 @@ def read_mp_lobby_status(ocr_words: Iterable[Mapping[str, Any]], *, frame=None) 
     # Ignore Classic tiles in the hub. Two clipped lines occur during animation.
     header = " ".join(str(r["text"]).upper() for r in rows
                       if not isinstance(r.get("box"), (list, tuple)) or len(r["box"]) != 4
-                      or (r["box"][0] < 560 and 60 <= r["box"][1] < 310))
+                      or (r["box"][0] < 560 + extra_x and 60 <= r["box"][1] < 310))
     classic = ("经典系列赛" in header or "体验经典多人" in header
                or "CLASSIC SERIES" in header
                or ("典系列赛" in header and "典多人游戏" in header))
     # A rotating title alone also occurs on the right. Require the subtitle.
-    labels = {w.text for w in Evidence.read(rows).region((0, 62, 540, 225), .90)}
+    evidence = Evidence.read(rows, max_width=canvas_w, max_height=720)
+    labels = {w.text for w in evidence.region((0, 62, 540 + extra_x, 225), .90)}
     upper = "世界系列赛" in labels and any(title in labels for title in UPPER_TITLES)
-    on_intro = intro_anchors >= 2 and (classic or upper)
+    # The rule name can rotate. Require independent World Series, countdown,
+    # tab and score anchors before accepting an unfamiliar mode.
+    rotating = (evidence.unique((45, 169, 466 + extra_x, 211), {"世界系列赛"}, .90)
+                and any("结束倒计时" in w.text for w in evidence.region((45, 76, 410 + extra_x, 118)))
+                and {"排行榜", "里程碑", "奖励"} <= {w.text for w in evidence.region((45, 615, 785 + extra_x, 700))}
+                and "系列赛分数" in merged and "我的评级分" in merged)
+    other = any(w.text in {"大师系列赛", "周末系列赛", "试驾挑战", "周末对决"}
+                for w in evidence.region((0, 62, 540 + extra_x, 225), 0))
+    on_intro = bool(not other and intro_anchors >= 2 and (classic or upper or rotating))
+
+    # Locate dynamic column anchors so full-screen safe-area shifts never confuse rank with milestone.
+    score_xs: list[float] = []
+    rank_xs: list[float] = []
+    rating_xs: list[float] = []
+    for w in evidence.words:
+        ut = w.text.upper()
+        if 575 <= w.y <= 695:
+            if "系列赛分数" in ut or ut in ("里程碑", "MILESTONES", "SERIESSCORE"):
+                score_xs.append(w.x)
+            elif ut in ("我的排名", "排行榜", "RANKING", "LEADERBOARD"):
+                rank_xs.append(w.x)
+        elif 305 <= w.y <= 375 and ("我的评级分" in ut or ut in ("评级分", "RATING")):
+            rating_xs.append(w.x)
+
+    score_cx = (sum(score_xs) / len(score_xs)) if score_xs else None
+    rank_cx = (sum(rank_xs) / len(rank_xs)) if rank_xs else None
+    rating_cx = (sum(rating_xs) / len(rating_xs)) if rating_xs else None
+
+    if rank_cx is not None and score_cx is not None and rank_cx + 120 < score_cx:
+        split_x = (rank_cx + score_cx) / 2.0
+        rank_x_range = (max(30.0, rank_cx - 125.0), split_x)
+        score_x_range = (split_x, min(float(canvas_w), score_cx + 140.0))
+    elif score_cx is not None and score_cx > 260:
+        split_x = score_cx - 118.0
+        rank_x_range = (max(30.0, split_x - 240.0), split_x)
+        score_x_range = (split_x, min(float(canvas_w), score_cx + 140.0))
+    else:
+        rank_x_range = (50.0, 290.0)
+        score_x_range = (290.0, 530.0 + extra_x)
+
+    rating_x_max = max(320.0 + extra_x, (rating_cx + 145.0) if rating_cx is not None else 320.0)
+    shield_x_max = min(float(canvas_w) - 60.0, 1120.0 + max(0, canvas_w - 1280))
 
     rating: int | None = None
     rank_pos: int | None = None
@@ -200,8 +295,8 @@ def read_mp_lobby_status(ocr_words: Iterable[Mapping[str, Any]], *, frame=None) 
         cx = (float(box[0]) + float(box[2]) / 2.0) if has_box else -1.0
         cy = (float(box[1]) + float(box[3]) / 2.0) if has_box else -1.0
 
-        # Rating region: mid-left (x=50..320, y=270..370)
-        if not has_box or (50 <= cx <= 320 and 270 <= cy <= 370):
+        # Rating region: mid-left (x=50..320+, y=270..370)
+        if not has_box or (50 <= cx <= rating_x_max and 270 <= cy <= 370):
             lg = parse_league_from_text(txt)
             if lg is not None and ocr_league is None:
                 ocr_league = lg
@@ -210,20 +305,27 @@ def read_mp_lobby_status(ocr_words: Iterable[Mapping[str, Any]], *, frame=None) 
                 if cand is not None:
                     rating = cand
 
-        # Giant league shield backdrop: upper-mid/right (x=520..1120, y=75..340)
+        # Giant league shield backdrop: upper-mid/right (x=520..1120+, y=75..340)
         # Reliable even under league demotion protection (e.g. 1,423 rating still in Emerald).
-        if has_box and 520 <= cx <= 1120 and 75 <= cy <= 340 and ocr_league is None:
+        if has_box and 520 <= cx <= shield_x_max and 75 <= cy <= 340 and ocr_league is None:
             lg = parse_league_from_text(txt)
             if lg is not None:
                 ocr_league = lg
 
-        # Bottom-left rank position (x=50..290, y=540..615)
-        if has_box and 50 <= cx <= 290 and 540 <= cy <= 615 and rank_pos is None:
+        # Bottom-left rank position
+        if has_box and rank_x_range[0] <= cx < rank_x_range[1] and 540 <= cy <= 615 and rank_pos is None:
             rank_pos = _parse_comma_int(txt, lo=1, hi=5_000_000)
 
-        # Bottom-mid milestone score (x=290..530, y=540..615)
-        if has_box and 290 <= cx <= 530 and 540 <= cy <= 615 and milestone is None:
+        # Bottom-mid milestone score
+        if has_box and score_x_range[0] <= cx <= score_x_range[1] and 540 <= cy <= 615 and milestone is None:
             milestone = _parse_comma_int(txt, lo=0, hi=500_000)
+
+    if on_intro and milestone is None and rank_pos is None and rating is None and frame is not None:
+        from .mp_event_screen import _single_zero, rank_dashes
+
+        dx = int(round(score_cx - 408)) if score_cx is not None else 0
+        if rank_dashes(frame, offset_x=max(0, dx)) and _single_zero(frame, offset_x=max(0, dx)):
+            milestone = 0
 
     inferred = infer_league_from_rating(rating)
     if ocr_league is not None:

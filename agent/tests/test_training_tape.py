@@ -221,6 +221,21 @@ class TrainingTests(unittest.TestCase):
         self.assertEqual(first.read_bytes(), before)
         self.assertEqual(len(list(read_batch(first))), 1)
 
+    def test_sharing_violation_starts_new_batch_for_new_race_only(self):
+        tape = TrainingTape(None)
+        self.replay(tape)
+        first = self.base / self.save(tape)
+        before = first.read_bytes()
+        failure = PermissionError("reader holds file")
+        failure.winerror = 5
+        with patch("ma9_agent.training_tape.os.replace", side_effect=failure):
+            second = self.base / self.save(tape)
+        self.assertNotEqual(first,second)
+        self.assertEqual(first.read_bytes(),before)
+        self.assertEqual(len(list(read_batch(first))),1)
+        self.assertEqual(len(list(read_batch(second))),1)
+        self.assertNotEqual(next(read_batch(first))["member"],next(read_batch(second))["member"])
+
     def test_submission_clock_and_contacts(self):
         from ma9_agent.td_race_adapter import MaaTDTouchActuator, TDControlCommand
         tape = TrainingTape(None)

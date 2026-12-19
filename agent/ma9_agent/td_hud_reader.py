@@ -63,8 +63,9 @@ def _crop_roi_720p_rgb(
     x1: int,
     *,
     bgr: bool = True,
+    anchor: str = "stretch",
 ) -> np.ndarray:
-    """Extract a canonical 1280x720 RGB crop directly from a 720p, 1080p, or arbitrary 16:9 frame."""
+    """Extract a canonical 1280x720 RGB crop from a 720p, 1080p, 16:9, or ultrawide (18:9..21:9) frame."""
     arr = np.asarray(frame)
     if arr.ndim != 3 or arr.shape[2] < 3:
         raise ValueError(f"Expected HxWx3 image frame, got shape={arr.shape}")
@@ -73,6 +74,24 @@ def _crop_roi_720p_rgb(
         roi = arr[y0:y1, x0:x1, :3]
     elif (w, h) == (1920, 1080):
         roi = arr[_Y_IDX_1080[y0:y1]][:, _X_IDX_1080[x0:x1], :3]
+    elif anchor != "stretch" and h > 0 and (w / h) > 1.82:
+        from .viewport import to_height_720p
+
+        scaled, _vp = to_height_720p(arr[:, :, :3])
+        sw = scaled.shape[1]
+        if anchor == "left":
+            dx = 0
+        elif anchor == "right":
+            dx = sw - 1280
+        else:
+            dx = (sw - 1280) // 2
+        sx0 = max(0, min(sw, x0 + dx))
+        sx1 = sx0 + (x1 - x0)
+        if sx1 <= sw:
+            roi = scaled[y0:y1, sx0:sx1, :3]
+        else:
+            resized = cv2.resize(arr[:, :, :3], (1280, 720), interpolation=cv2.INTER_LINEAR)
+            roi = resized[y0:y1, x0:x1, :3]
     else:
         resized = cv2.resize(arr[:, :, :3], (1280, 720), interpolation=cv2.INTER_LINEAR)
         roi = resized[y0:y1, x0:x1, :3]
@@ -162,10 +181,12 @@ class TDProgressReader:
                 best_d, best_sc, best_c = d, sc, contrast
         return best_d, best_sc, best_c
 
-    def read_raw(self, frame: np.ndarray, *, bgr: bool = True) -> ProgressReadResult:
-        """Read raw integer progress% [0..100] from a single 16:9 frame."""
+    # Fallback top row when a single-player mode has no ``排名`` row above ``路程 %``
+    ALT_Y0, ALT_Y1 = 22, 54
+
+    def _read_roi_band(self, frame: np.ndarray, y0: int, y1: int, *, bgr: bool) -> ProgressReadResult:
         roi = _crop_roi_720p_rgb(
-            frame, self.ROI_Y0, self.ROI_Y1, self.ROI_X0, self.ROI_X1, bgr=bgr
+            frame, y0, y1, self.ROI_X0, self.ROI_X1, bgr=bgr, anchor="left"
         ).astype(np.float32)
         cmin = roi.min(axis=2)
         cmax = roi.max(axis=2)
@@ -237,6 +258,14 @@ class TDProgressReader:
             tens_score=round(float(sc_tens), 3),
             x_pct=int(best_xp),
         )
+
+    def read_raw(self, frame: np.ndarray, *, bgr: bool = True) -> ProgressReadResult:
+        """Read raw integer progress% [0..100] from a 16:9 or ultrawide frame (with no-rank top-row fallback)."""
+        primary = self._read_roi_band(frame, self.ROI_Y0, self.ROI_Y1, bgr=bgr)
+        if primary.raw_progress is not None or primary.pct_score >= 0.52:
+            return primary
+        alt = self._read_roi_band(frame, self.ALT_Y0, self.ALT_Y1, bgr=bgr)
+        return alt if alt.raw_progress is not None else primary
 
 
 class MonotonicProgressTracker:
@@ -320,7 +349,7 @@ class NitroBarReading:
 def read_nitro_bar(frame: np.ndarray, *, bgr: bool = True) -> NitroBarReading:
     """Inspect the 14px top-center nitro bar strip and SW glow borders in canonical 1280x720."""
     # Crop minimal bounding box y=30..60, x=438..842 (30x404) once for speed
-    band = _crop_roi_720p_rgb(frame, 30, 60, 438, 842, bgr=bgr).astype(np.float32)
+    band = _crop_roi_720p_rgb(frame, 30, 60, 438, 842, bgr=bgr, anchor="center").astype(np.float32)
 
     # Inside trapezoidal nitro bar: local y=8..22 (global y=38..52), x=0..404 (global x=438..842)
     strip = band[8:22, :]
@@ -536,14 +565,14 @@ class TDRouteIconDetector:
         if not self.four_slots:
             raise ValueError("An outer-slot probe requires a four-slot detector")
         band = _crop_roi_720p_rgb(
-            frame, self._BAND_Y0, self._BAND_Y1, self._BAND_X0, self._BAND_X1, bgr=bgr
+            frame, self._BAND_Y0, self._BAND_Y1, self._BAND_X0, self._BAND_X1, bgr=bgr, anchor="center"
         ).astype(np.float32)
         return any(self._eval_slot(band, x) is not None for x in (524, 755))
 
     def detect(self, frame: np.ndarray, *, bgr: bool = True) -> tuple[list[TDRouteIcon], int]:
         """Detect visible TouchDrive route icons and return ``(icons, selected_idx)``."""
         band = _crop_roi_720p_rgb(
-            frame, self._BAND_Y0, self._BAND_Y1, self._BAND_X0, self._BAND_X1, bgr=bgr
+            frame, self._BAND_Y0, self._BAND_Y1, self._BAND_X0, self._BAND_X1, bgr=bgr, anchor="center"
         ).astype(np.float32)
 
         cand3 = [ic for x in self._THREE_SLOT_XS if (ic := self._eval_slot(band, x)) is not None]
@@ -618,13 +647,14 @@ class HudLivenessReading:
 
 
 def is_race_hud_alive(frame: np.ndarray, *, bgr: bool = True) -> HudLivenessReading:
-    """Sub-millisecond 3-way pixel check verifying an active race HUD on 16:9 frames."""
-    top_band = _crop_roi_720p_rgb(frame, 0, 260, 0, 1280, bgr=bgr).astype(np.int16)
+    """Sub-millisecond 3-way pixel check verifying an active race HUD on 16:9 or ultrawide frames."""
+    left_band = _crop_roi_720p_rgb(frame, 0, 260, 0, 260, bgr=bgr, anchor="left").astype(np.int16)
+    right_band = _crop_roi_720p_rgb(frame, 0, 150, 1050, 1280, bgr=bgr, anchor="right").astype(np.int16)
 
     # Cue 1: Top-left pause icon two bright white bars with darker center gap
-    p0 = top_band[53, 51]
-    p1 = top_band[53, 71]
-    p2 = top_band[53, 60]
+    p0 = left_band[53, 51]
+    p1 = left_band[53, 71]
+    p2 = left_band[53, 60]
     min_bar = int(min(p0.min(), p1.min()))
     pause_hit = min_bar >= 205 and int(p2.max()) <= (min_bar - 40)
 
@@ -632,7 +662,8 @@ def is_race_hud_alive(frame: np.ndarray, *, bgr: bool = True) -> HudLivenessRead
     pink_pts = ((1071, 98), (1071, 127), (1255, 98), (1255, 127))
     pink_hits = 0
     for x, y in pink_pts:
-        r, g, b = int(top_band[y, x, 0]), int(top_band[y, x, 1]), int(top_band[y, x, 2])
+        rx = x - 1050
+        r, g, b = int(right_band[y, rx, 0]), int(right_band[y, rx, 1]), int(right_band[y, rx, 2])
         if r >= 190 and g <= 65 and 50 <= b <= 150:
             pink_hits += 1
 
@@ -641,7 +672,7 @@ def is_race_hud_alive(frame: np.ndarray, *, bgr: bool = True) -> HudLivenessRead
     for dx, dy in _MM_RIM6_720P:
         px = _MM_PLAYER_X_720P + dx
         py = _MM_PLAYER_Y_720P + dy
-        r, g, b = int(top_band[py, px, 0]), int(top_band[py, px, 1]), int(top_band[py, px, 2])
+        r, g, b = int(left_band[py, px, 0]), int(left_band[py, px, 1]), int(left_band[py, px, 2])
         if r >= 185 and g <= 75 and (r - b) >= 75:
             rim_hits += 1
 
@@ -667,7 +698,7 @@ class MinimapCurveReading:
 
 def read_minimap_curve(frame: np.ndarray, *, bgr: bool = True) -> MinimapCurveReading:
     """Estimate curve tilt and sharp upcoming turns from the top-left race minimap."""
-    mm = _crop_roi_720p_rgb(frame, 170, 255, 45, 230, bgr=bgr).astype(np.int16)
+    mm = _crop_roi_720p_rgb(frame, 170, 255, 45, 230, bgr=bgr, anchor="left").astype(np.int16)
     px0 = _MM_PLAYER_X_720P - 45
     py0 = _MM_PLAYER_Y_720P - 170
 

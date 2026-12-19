@@ -50,7 +50,8 @@ def load_user_garage_scan(path: Path) -> dict[str, Any]:
     catalog_path = path.parent / "effective-catalog.json"
     session = json.loads(session_path.read_text(encoding="utf-8"))
     catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
-    if (not session.get("export_written") or profile.get("scan_id") != session.get("scan_id")
+    if (session.get("export_written") is not True or not profile.get("scan_id")
+            or profile.get("scan_id") != session.get("scan_id")
             or profile.get("account_label") != session.get("account_label")
             or hashlib.sha256(catalog_path.read_bytes()).hexdigest() != session.get("catalog_sha256")):
         raise ValueError("personal garage/session/catalog binding mismatch")
@@ -66,7 +67,8 @@ def load_user_garage_scan(path: Path) -> dict[str, Any]:
     for vehicle_id in sorted(owned_vehicle_ids(profile)):
         vehicle = profile["vehicles"][vehicle_id]
         row = indexed.get(vehicle_id)
-        if row is None or row.get("title") != vehicle.get("name"):
+        if (row is None or row.get("title") != vehicle.get("name")
+                or vehicle.get("scan_id", profile["scan_id"]) != profile["scan_id"]):
             raise ValueError("owned vehicle missing or conflicting in bound catalog")
         sources = vehicle.get("observations", [])
         if (not isinstance(sources, list) or not sources

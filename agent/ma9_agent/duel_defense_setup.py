@@ -10,6 +10,7 @@ from typing import Any
 from .account_conflict import account_conflict_from_ocr
 from .duel_map_screen import read_five_tracks
 from .duel_selection import duel_limits, duel_strength, plan_live_weak_defense
+from .duel_qualifier import ExpertDefense
 from .duel_vehicle_runtime import (CLASS_ORDER, CLASS_X, assign_visible,
                                    scan as scan_duel_vehicles)
 from .mp_control import stopping, wait_or_stop
@@ -251,6 +252,7 @@ def parse_setup_params(raw: dict[str, Any]) -> dict[str, Any]:
 
 
 def run_defense_setup(context: Any, root: Path, raw_params: dict[str, Any], *,
+                      expert: ExpertDefense | None = None,
                       _conflict_retry: int = 0,
                       _initial_error: str | None = None) -> dict[str, Any]:
     """Plan or assign five cars. This function never presses the Start button."""
@@ -300,24 +302,48 @@ def run_defense_setup(context: Any, root: Path, raw_params: dict[str, Any], *,
         _run_task(context, f"对决_防守_进入第{start_slot}赛道选车")
         from .duel_weak_tail import tail
         use_tail = vehicle_class == "D" and not preferred and raw_params.get("weak_tail") is True
-        if use_tail and start_slot > 1 and plan_path.exists():
+        required = 3 if expert else 5
+
+        def read_class(grade):
+            if stopping(context):
+                raise RuntimeError("stopped")
+            report = scan_duel_vehicles(context, grade, catalog["vehicles"], max_pages=params["max_pages"])
+            if not report["scan_complete"] or report["status"] not in ("edge_reached", "class_boundary"):
+                raise RuntimeError(f"下防选车未能核实 {grade} 级车库，已停止")
+            return report["vehicles"]
+
+        strong = expert.plan(tracks, catalog["vehicles"], read_class=read_class) if expert else ()
+        if (use_tail or strong) and start_slot > 1 and plan_path.exists():
             old = json.loads(plan_path.read_text(encoding="utf-8"))
             slots = old.get("slots", [])
             if (len(slots) == 5 and len({s["vehicle_id"] for s in slots}) == 5
-                    and all(s["class"] == "D" and s["slot"] == i for i, s in enumerate(slots, 1))
-                    and [(s["track"]["big"], s["track"]["small"]) for s in slots] == _map_order(tracks)):
+                    and all(s["slot"] == i for i, s in enumerate(slots, 1))
+                    and all(s["class"] == "D" for s in slots[:required])
+                    and [(s["track"]["big"], s["track"]["small"]) for s in slots] == _map_order(tracks)
+                    and (not strong or (old["strategy"] == "three_d_two_expert"
+                         and all(all(a.get(k) == b[k] for k in ("zone", "vehicle_id", "class", "tier"))
+                                 for a, b in zip(slots[3:], strong))))):
+                # Reuse only the verified prefix. Rebuild reference metadata for the new scan.
+                slots[required:] = strong
                 progress["plan"] = old
-        scan = (None if "plan" in progress else tail(context, catalog["vehicles"]) if use_tail else
-                _scan_class_ladder(context, vehicle_class, catalog["vehicles"], params["max_pages"]))
+        if strong and start_slot > 1 and "plan" not in progress:
+            raise RuntimeError("当前下防阵容与本次赛区或赛道不符，请核对已选车辆")
+        if "plan" in progress:
+            scan = None
+        elif use_tail:
+            scan = tail(context, catalog["vehicles"], required=required)
+        else:
+            scan = _scan_class_ladder(context, vehicle_class, catalog["vehicles"], params["max_pages"],
+                                      required=required)
         if scan is not None:
             _write(scan_path, scan)
-        if not use_tail and (not scan.get("scan_complete")
+        if scan is not None and not use_tail and (not scan.get("scan_complete")
                 or scan.get("status") != "class_ladder_complete"):
             raise RuntimeError(f"{vehicle_class}-class scan stopped at {scan.get('status')}")
         limits = duel_limits(root)
         plan = progress.get("plan") or plan_live_weak_defense(tracks, scan, vehicle_class=vehicle_class,
-                                      preferred_ids=preferred, limits=limits)
-        progress["strategy"] = plan["strategy"] if preferred else params["strategy"]
+                                      preferred_ids=preferred, limits=limits, expert_slots=strong)
+        progress["strategy"] = plan["strategy"] if preferred or strong else params["strategy"]
         _write(plan_path, plan)
         progress["plan"] = plan
         progress["status"] = "planned"
@@ -339,12 +365,21 @@ def run_defense_setup(context: Any, root: Path, raw_params: dict[str, Any], *,
             expected_performance=first["performance"],
             expected_stars=first.get("stars_lit"),
         )
-        def from_tail(slot):
-            return tail(context, catalog["vehicles"], target_id=slot["vehicle_id"],
-                        expected_performance=slot["performance"], expected_stars=slot.get("stars_lit"))
+        def assign_slot(slot):
+            if use_tail and slot["class"] == "D":
+                return tail(context, catalog["vehicles"], target_id=slot["vehicle_id"],
+                            expected_performance=slot["performance"], expected_stars=slot.get("stars_lit"))
+            return scan_duel_vehicles(
+                context, slot["class"], catalog["vehicles"],
+                target_id=slot["vehicle_id"], choose=True,
+                max_pages=params["max_pages"],
+                expected_performance=slot["performance"],
+                expected_stars=slot.get("stars_lit"),
+                page_hint=slot.get("scan_page"),
+            )
 
-        if use_tail and selection.get("status") in ("target_not_visible", "page_ocr_unverified"):
-            selection = from_tail(first)
+        if (use_tail or scan is None) and selection.get("status") in ("target_not_visible", "page_ocr_unverified"):
+            selection = assign_slot(first)
         elif selection.get("status") == "target_not_visible":
             # Normally the weakest car remains visible at the scan edge. Keep a
             # bounded fallback for unusual card layouts or OCR overlap.
@@ -355,14 +390,7 @@ def run_defense_setup(context: Any, root: Path, raw_params: dict[str, Any], *,
             if _map_order(observed) != _map_order(tracks):
                 raise RuntimeError(f"slot {start_slot} fallback map order changed")
             _run_task(context, f"对决_防守_进入第{start_slot}赛道选车")
-            selection = scan_duel_vehicles(
-                context, first["class"], catalog["vehicles"],
-                target_id=first["vehicle_id"], choose=True,
-                max_pages=params["max_pages"],
-                expected_performance=first["performance"],
-                expected_stars=first.get("stars_lit"),
-                page_hint=first.get("scan_page"),
-            )
+            selection = assign_slot(first)
         selection = _retry_target_after_wrong_detail(
             context, selection, first["class"], first, catalog["vehicles"],
             params["max_pages"])
@@ -380,14 +408,7 @@ def run_defense_setup(context: Any, root: Path, raw_params: dict[str, Any], *,
         for slot in plan["slots"][start_slot:]:
             index = slot["slot"]
             _run_task(context, f"对决_防守_进入第{index}赛道选车")
-            selection = from_tail(slot) if use_tail else scan_duel_vehicles(
-                context, slot["class"], catalog["vehicles"],
-                target_id=slot["vehicle_id"], choose=True,
-                max_pages=params["max_pages"],
-                expected_performance=slot["performance"],
-                expected_stars=slot.get("stars_lit"),
-                page_hint=slot.get("scan_page"),
-            )
+            selection = assign_slot(slot)
             selection = _retry_target_after_wrong_detail(
                 context, selection, slot["class"], slot, catalog["vehicles"],
                 params["max_pages"])
@@ -418,7 +439,7 @@ def run_defense_setup(context: Any, root: Path, raw_params: dict[str, Any], *,
             progress["account_conflict_retries"] = _conflict_retry + 1
             progress["initial_error"] = initial_error
             _write(progress_path, progress)
-            return run_defense_setup(context, root, raw_params,
+            return run_defense_setup(context, root, raw_params, expert=expert,
                                      _conflict_retry=_conflict_retry + 1,
                                      _initial_error=initial_error)
         progress["status"] = "stopped"

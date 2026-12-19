@@ -9,9 +9,10 @@ import cv2
 import numpy as np
 
 from .game_client import CLIENTS, _bind_shell
+from .currency_guard import is_forbidden_purchase_visual
 from .gauntlet_guard import Halt
 from .screen_evidence import Evidence
-from .screen_risk import CRITICAL, SPEND
+from .screen_risk import CRITICAL, SPEND, reminder_conflict
 
 TASK_QUERY = "dumpsys activity activities | grep -E '^[ ]*[*] Task[{]|topResumedActivity=|mResumedActivity[:=]'"
 LABEL = "本应用今日不再展示"
@@ -52,18 +53,37 @@ class Overlay:
     close: tuple
 
 
+def _label(rows):
+    """A check glyph may be a separate OCR box. Accept only one complete line."""
+    tokens = sorted(rows.region((857,493,1040,529), 0), key=lambda w: w.x)
+    if not 1 <= len(tokens) <= 4:
+        return False
+    left = tokens[0].x - tokens[0].width / 2
+    right = tokens[-1].x + tokens[-1].width / 2
+    if not (829 <= left <= 881 and 1015 <= right <= 1054 and 145 <= right-left <= 222):
+        return False
+    if len(tokens) == 1:
+        word = tokens[0]
+        return (word.score >= .86 and 914 <= word.x < 972
+                and word.text.endswith(LABEL) and len(word.text) <= len(LABEL)+2)
+    return (all(w.score >= .9 and 13 <= w.height <= 28 for w in tokens)
+            and max(w.y for w in tokens)-min(w.y for w in tokens) <= 4
+            and all(-3 <= b.x-b.width/2-a.x-a.width/2 <= 12 for a,b in zip(tokens,tokens[1:]))
+            and "".join(w.text for w in tokens) == LABEL)
+
+
 def observe(frame, words):
     rows = Evidence.read(words)
     if LABEL not in rows.all_text and not candidate(frame):
         return None
     if (CRITICAL.search(rows.all_text) or SPEND.search(rows.all_text)
-            or re.search("同意|授权|验证码|登录|支付|付款|账号|确认|取消|是否|LOGIN|CONFIRM", rows.all_text)):
+            or reminder_conflict(rows) or re.search("确认|CONFIRM", rows.all_text)):
         raise Halt("hms_risk")
     if not candidate(frame):
         raise Halt("hms_layout_unverified")
-    labels = [w for w in rows.region((914,493,972,529), .86)
-              if w.text.endswith(LABEL) and len(w.text) <= len(LABEL)+2 and 145 <= w.width <= 222]
-    if len(labels) != 1:
+    if is_forbidden_purchase_visual(frame):
+        raise Halt("hms_risk")
+    if not _label(rows):
         raise Halt("hms_label_unverified")
     close = _find(frame, _CLOSE, 910, 223, 5, .78)
     box = _find(frame, _EMPTY, 848, 511, 4, .75)
@@ -132,6 +152,7 @@ def dismiss_one(guard, frame, overlay, read, check, steps):
     if verified != overlay:
         raise Halt("hms_changed")
     if not verified.checked:
+        check()
         guard.tap(verified.box, "hms_today")
         steps.append(dict(action="hms_today", target=verified.box, action_risk="preference"))
         for _ in range(5):

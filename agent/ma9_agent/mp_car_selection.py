@@ -11,7 +11,6 @@ import numpy as np
 from .mp_classic_screen import (
     MP_DETAIL_TD_ON_TAP_720P,
     MP_DETAIL_BACK_TAP_720P,
-    MP_OWNED_TOGGLE_TAP_720P,
     MP_BLUEPRINT_CLOSE_TAP_720P,
     MP_SAFE_SWIPE_Y_720P,
     MPDetailStatus,
@@ -27,7 +26,7 @@ from .mp_card_screen import (
     is_blueprint_modal_open,
     _same_ordered_card,
 )
-from .mp_detail_match import (detail_identity, _unique_model_label, performance_gate, rolling_title,
+from .mp_detail_match import (detail_identity, position_title, _unique_model_label, performance_gate, rolling_title,
                               exact_make_reread, clipped_make_proof, list_make_candidate, model_glyph_evidence, list_glyph_hint)
 from .common_popups import classify_common_popup, is_modal_top_bar_dimmed
 from .models import League
@@ -36,6 +35,42 @@ from .selection_runtime import frame_of, ocr_roi
 from .vehicle_screen import LEAGUE_CENTERS
 from .vehicle_selector import PageTracker, SelectionStatus, pixel_fingerprint_2x3
 from .mp_car_policy import _fuel_rank
+
+
+def _same_weak_detail(frame, rows, model, rating, fuel):
+    """Evidence for Back only. None permits a static reread, never input."""
+    from .gauntlet_guard import Halt, Sample, require_clear
+    from .mp_classic_screen import (_DETAIL_FORBIDDEN_ACTION_TOKENS, _DETAIL_PLAY_TOKENS,
+                                    MP_DETAIL_PLAY_BTN_ROI_720P)
+    from .mp_event_screen import _back_arrow
+    from .screen_evidence import Evidence
+
+    try:
+        require_clear(Sample(frame, rows, None, None))
+    except Halt:
+        return False
+    text = Evidence.read(rows).all_text.upper()
+    if any(token in text for token in _DETAIL_FORBIDDEN_ACTION_TOKENS):
+        return False
+    if (not _back_arrow(frame) or selected_league(frame) is not None
+            or is_modal_top_bar_dimmed(frame) or is_blueprint_modal_open(frame)
+            or position_title(rows) != model or detail_identity(rows)[1] != rating):
+        return False
+    detail = read_mp_detail_status(frame, rows, bgr=True, require_verified_fuel=True)
+    if not fuel or detail.fuel_cur != fuel:
+        return False
+    if detail.playable:
+        return True
+    # During the green button's pale pulse, the normal lit detector rejects
+    # it. Only postpone Back on an otherwise complete, unchanged vehicle page.
+    if (not detail.play_button_lit and not detail.blocked_by_star_up_or_unlock
+            and not detail.blocked_reason and detail.touchdrive_on is not None
+            and detail.play_button_text in _DETAIL_PLAY_TOKENS):
+        x, y, w, h = MP_DETAIL_PLAY_BTN_ROI_720P
+        b, g, r = frame[y:y+h,x:x+w].transpose(2,0,1)
+        if ((b>=96)&(b<=165)&(g>=245)&(r>=205)&(r<=238)).mean()>.80:
+            return None
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -271,47 +306,29 @@ def select_mp_car_smart(
             "attempts": [],
         }
 
-    toggled_owned = False
-    if ensure_owned_filter and not is_owned_filter_enabled_visual(frame, bgr=True):
-        pre_sig = pixel_fingerprint_2x3(frame, bgr=True)
-        _tap(context, *MP_OWNED_TOGGLE_TAP_720P)
-        toggled_owned = True
-        # Wait for the game's async "Owned Only" filter refresh (which often resets
-        # horizontal scroll all the way back to Bronze after ~0.8-1.5s) to settle
-        # before capturing or OCRing any car cards.
-        grid_changed = False
-        stable_after_change = 0
-        prev_sig = pre_sig
-        for tick_idx in range(10):
-            if _is_stopping(context):
-                return {
-                    "status": "stopped",
-                    "starts_race": False,
-                    "league": player_league.label,
-                    "star_up_skips": 0,
-                    "attempts": [],
-                }
-            sleep(0.35)
-            frame = capture_fn(context)
-            cur_sig = pixel_fingerprint_2x3(frame, bgr=True)
-            if cur_sig != pre_sig:
-                grid_changed = True
-            if grid_changed:
-                if cur_sig == prev_sig:
-                    stable_after_change += 1
-                    if stable_after_change >= 2 and is_owned_filter_enabled_visual(frame, bgr=True):
-                        break
-                else:
-                    stable_after_change = 0
-            elif tick_idx >= 3 and is_owned_filter_enabled_visual(frame, bgr=True):
-                break
-            prev_sig = cur_sig
+    from .mp_slot_search import SlotBlocked, SlotNavigator
 
+    toggled_owned = False
+    slot_nav = None
     strat = dict(selection_strategy or {})
+    if ensure_owned_filter and not is_owned_filter_enabled_visual(frame, bgr=True):
+        slot_nav = SlotNavigator(context, capture_fn, ocr_fn, sleep,
+                                 strat.setdefault("_slot_layouts", {}), max_pages_per_league)
+        try:
+            frame = slot_nav.enable_owned(frame)
+        except SlotBlocked as exc:
+            return dict(status=str(exc), starts_race=False, league=player_league.label,
+                        star_up_skips=0, attempts=[])
+        toggled_owned = True
+
     leagues_map: Mapping[str, Sequence[str]] = strat.get("leagues") or {}
     name_aliases: Mapping[str, str] = strat.get("name_aliases") or {}
     ordered = strat.get("cross_page_priority") is True
-    allow_fast_reuse = not ordered and bool(strat.get("zero_swipe_fast_reuse", True))
+    from .car_slots import SlotOrder, stationary_with_wallet
+    slot_map = strat.get("_car_slots") or {}
+    manual = slot_map.get(player_league.label) or slot_map.get("current")
+    direct = isinstance(manual, SlotOrder)
+    allow_fast_reuse = not direct and not ordered and bool(strat.get("zero_swipe_fast_reuse", True))
     allow_lower_fallback = bool(strat.get("allow_lower_league_fallback", True))
 
     attempts: list[dict[str, Any]] = []
@@ -401,6 +418,8 @@ def select_mp_car_smart(
             if repeated_frame is not None:
                 if position_probe and not clean_list(fresh, expected_league):
                     return "position_obstructed"
+                if slot_model and not stationary_with_wallet(repeated_frame, fresh):
+                    return "position_obstructed"
                 if not _same_ordered_card(repeated_frame, fresh, card):
                     return "ordered_resample"
             elif expected_sig is not None and pixel_fingerprint_2x3(fresh, bgr=True) != expected_sig:
@@ -475,10 +494,10 @@ def select_mp_car_smart(
                     return dict(status="detail_popup_guard", starts_race=False, attempts=attempts,
                                 card=card.to_dict(), popup=overlay.kind.value, popup_reason=overlay.reason)
                 names, rank = detail_identity(full_words)
-                title = " ".join(t for _, _, t in sorted(names))
+                title = position_title(full_words) if slot_model else " ".join(t for _, _, t in sorted(names))
                 initial_title = _norm_car_key(title)
                 performance = performance_gate(rank_catalog, title, rank)
-                if performance["reason"] == "unknown_max_rank" and rank and card.rating == rank:
+                if not slot_model and performance["reason"] == "unknown_max_rank" and rank and card.rating == rank:
                     performance = performance_gate(rank_catalog, card.vehicle_title, rank)
                 if performance["reason"] not in ("unknown_max_rank", "rating_unverified"):
                     break
@@ -499,19 +518,49 @@ def select_mp_car_smart(
                 strong = False
                 strength = dict(strength, reason=performance["reason"])
         if slot_model:
-            # Never use a list guess or a suffix match as the detail identity.
-            if (not strong or not performance or initial_title != slot_model
-                    or performance.get("model") != slot_model or performance.get("rating") != card.rating):
+            # A user position has no presumed name. Bind it to an exact model
+            # on the detail page and retain the separate Start-time guard.
+            if slot_model == "*":
+                slot_model = initial_title
+            if (not performance or not slot_model or initial_title != slot_model
+                    or performance.get("model") != slot_model or not performance.get("rating")
+                    or (card.rating and performance["rating"] != card.rating)):
                 return "position_detail_changed"
-            sleep(.24)
-            if _is_stopping(context):
-                return "stopped"
-            checked = capture_fn(context)
-            lines = ocr_fn(context, checked, (0, 0, 1280, 720))
-            names, rank = detail_identity(lines)
-            if (classify_common_popup(lines, frame=checked, allow_settlement=False)
-                    or rank != card.rating or _norm_car_key(" ".join(t for _, _, t in sorted(names))) != slot_model):
-                return "position_detail_changed"
+            if not strong:
+                # A clipped make on the list can hide a low rating until the
+                # detail page. Only skip a confirmed weak car after two clear,
+                # matching nameplates, never on a conflict or a missing score.
+                known = performance_gate(rank_catalog, card.vehicle_title, card.rating).get("model")
+                if (not direct or performance["reason"] != "below_rank_floor"
+                        or known not in (None, slot_model) or card.rating != performance["rating"]):
+                    return "position_detail_changed"
+                from .button_frames import retry_delay
+                det_frame, lines, streak = fresh, full_words, 0
+                for i in range(6):
+                    if i:
+                        sleep(retry_delay(i-1))
+                        if _is_stopping(context):
+                            return "stopped"
+                        det_frame = capture_fn(context)
+                        lines = ocr_fn(context, det_frame, (0, 0, 1280, 720))
+                    proof = _same_weak_detail(det_frame, lines, slot_model, card.rating, det.fuel_cur)
+                    if proof is False:
+                        return "position_detail_changed"
+                    streak = streak + 1 if proof is True else 0
+                    if streak == 2:
+                        break
+                else:
+                    return "position_detail_changed"
+            if not direct:
+                # The legacy fallback explicitly binds a model to its place.
+                sleep(.24)
+                if _is_stopping(context):
+                    return "stopped"
+                checked = capture_fn(context)
+                lines = ocr_fn(context, checked, (0, 0, 1280, 720))
+                if (classify_common_popup(lines, frame=checked, allow_settlement=False)
+                        or detail_identity(lines)[1] != card.rating or position_title(lines) != slot_model):
+                    return "position_detail_changed"
         if det.playable and strong and auto_enable_td and det.touchdrive_on is False:
             det = ensure_touchdrive_on_detail(
                 context,
@@ -582,7 +631,7 @@ def select_mp_car_smart(
                     break
         return None
 
-    hint = strat.get("_position_hint")
+    hint = None if direct else strat.get("_position_hint")
     # 0. Fast 0-swipe check on current viewport when already inside player_league
     #    (skip right after toggling "Owned Only" because the filter often resets scroll)
     if allow_fast_reuse and not toggled_owned and selected_league(frame) == player_league:
@@ -735,67 +784,66 @@ def select_mp_car_smart(
                 or is_blueprint_modal_open(probe, bgr=True)):
             return dict(status="position_obstructed", starts_race=False, attempts=attempts, **position)
 
-    def numbered_search(target, priorities):
-        from .car_slots import classic_card, classic_target, displacement
-        hints = strat.get("_car_slots") or {}
-        mapping = hints.get(target.label) or (hints.get("current") if target == player_league else None)
-        hint = classic_target(mapping, rank_catalog, priorities, name_aliases, ordered)
-        if not hint or not ensure_owned_filter:
+    def numbered_search(target, priorities, number=None):
+        nonlocal slot_nav
+        from .car_slots import classic_target
+
+        mapping = slot_map.get(target.label) or (slot_map.get("current") if target == player_league else None)
+        if not ensure_owned_filter or not rank_catalog:
             return None
-        model, number = hint
-        if any(a.get("initial_detail_title") == model for a in attempts):
-            return None
-        before = capture_fn(context)
-        if (selected_league(before) is None or not clean_list(before, selected_league(before))
-                or classify_common_popup(ocr_fn(context, before, (0, 0, 1280, 720)),
-                                         frame=before, allow_settlement=False)):
-            return "position_obstructed"
-        if not _tap(context, LEAGUE_CENTERS[int(target)], 106):
-            return "stopped" if _is_stopping(context) else "card_click_failed"
-        sleep(1.15)
-        offset = 0
-        goal = 210 + 463*((number-1)//2)
-        prior = None
-        for page in range(max_pages_per_league*2):
-            current = capture_fn(context)
-            if not clean_list(current, target):
-                return "position_obstructed"
-            words = ocr_fn(context, current, (0, 0, 1280, 720))
-            if classify_common_popup(words, frame=current, allow_settlement=False):
-                return "position_obstructed"
-            view = scan_mp_viewport(current, ocr_words=words, league_priorities=priorities,
-                                    name_aliases=name_aliases, bgr=True)
-            if prior is None:
-                # Only an aligned leading divider is a valid origin. A
-                # missing column or a late league switch cannot shift the index.
-                if (not any(c.fully_visible and abs(c.box[0]-210) <= 7 for c in view["cards"])
-                        or any((current[y:b, 97:181].max(axis=2) < 130).mean() < .94
-                               for y, b in ((231, 359), (470, 645)))):
-                    return None
-            else:
-                delta = displacement(prior, current)
-                if not delta or delta < 35:
-                    return None
-                offset += delta
-            if any(330 <= d <= goal-offset+450 for d in view["dividers"]):
+        if number is None:
+            named = classic_target(mapping, rank_catalog, priorities, name_aliases, ordered)
+            if not named:
                 return None
-            if goal-offset <= 819:
-                card = classic_card(view, number, offset)
-                if not card or not eligible_card(card, target.label, -1):
-                    return None
-                known = performance_gate(rank_catalog, card.vehicle_title, card.rating).get("model")
-                if (known and known != model) or performance_gate(rank_catalog, model, card.rating)["reason"]:
-                    return None
-                result = _try_card(card, target.label, page, expected_league=target, repeated_frame=current,
-                                   position_probe=True, slot_model=model)
-                if isinstance(result, dict):
-                    result["car_slot"] = dict(ordinal=number, model=model)
-                return "ordered_viewport_changed" if result == "ordered_resample" else result
-            prior = current.copy()
-            if not no_inertia_swipe(context, 944, MP_SAFE_SWIPE_Y_720P, 481, MP_SAFE_SWIPE_Y_720P,
-                                    end_hold_ms=240, sleep=sleep):
-                return "stopped" if _is_stopping(context) else "ordered_swipe_failed"
-        return None
+            model, number = named
+            if any(a.get("initial_detail_title") == model for a in attempts):
+                return None
+        else:
+            model = "*"
+        if not direct or slot_nav is None:
+            slot_nav = SlotNavigator(context, capture_fn, ocr_fn, sleep, strat.setdefault("_slot_layouts", {}),
+                                     max_pages_per_league, require_wallet=direct)
+        nav = slot_nav
+        start = len(nav.trace)
+        try:
+            card = nav.seek(target, number, total=getattr(mapping, "total", None), direct=direct)
+        except SlotBlocked as exc:
+            return str(exc)
+        finally:
+            search_log.extend(nav.trace[start:])
+        if not card or not eligible_card(card, target.label, -1):
+            return None
+        known = performance_gate(rank_catalog, card.vehicle_title, card.rating).get("model")
+        if not direct and ((known and known != model) or performance_gate(rank_catalog, model, card.rating)["reason"]):
+            return None
+        if direct and known and card.rating and performance_gate(rank_catalog, known, card.rating)["reason"]:
+            return None
+        result = _try_card(card, target.label, len(nav.trace[-1]["shifts"]), expected_league=target,
+                           repeated_frame=nav.frame, position_probe=True, slot_model=model)
+        if result is None:
+            # A return from detail invalidates the previously sampled viewport.
+            nav.landing = None
+        if isinstance(result, dict) and result.get("status") == "selected_ready":
+            actual = result["initial_detail_title"]
+            if known and known != actual:
+                return "position_detail_changed"
+            result["car_slot"] = dict(ordinal=number, model=actual, league=target.label,
+                                      direction=nav.trace[-1]["direction"])
+        return "ordered_viewport_changed" if result == "ordered_resample" else result
+
+    if direct:
+        # No fast reuse, model priority, lower league, or implicit replacement.
+        for ordinal in manual:
+            if _is_stopping(context):
+                chosen = "stopped"
+                break
+            chosen = numbered_search(player_league, (), ordinal)
+            if isinstance(chosen, dict):
+                return dict(chosen, slot_search=search_log)
+            if chosen:
+                break
+        return dict(status=chosen or "no_playable_car_found", starts_race=False, league=player_league.label,
+                    star_up_skips=star_up_skips, attempts=attempts, slot_search=search_log)
 
     def ordered_search(target, priorities):
         # Track priority indices, never coordinates. A new pass anchors and

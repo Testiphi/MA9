@@ -59,10 +59,10 @@ MAX_CAPTURES = 16
 TASK_SECONDS = 30.0
 
 
-def name_atlas(image):
+def name_atlas(image, *, card_boxes=None):
     """One fixed batch of name pixels, independent of OCR success or identities."""
     regions = []
-    for card in detect_card_boxes(image):
+    for card in detect_card_boxes(image) if card_boxes is None else card_boxes:
         x, y, width, height = card["box"]
         a, b, c, d = FIELD_ROIS["name"]
         left, top = max(0, x + width + a), max(0, y + b)
@@ -85,7 +85,7 @@ def name_atlas(image):
     return atlas, mapping
 
 
-def merge_name_ocr(words, atlas_words, mapping, *, preserve_short_model_image=None):
+def merge_name_ocr(words, atlas_words, mapping, *, preserve_short_model_image=None, card_boxes=None):
     """Replace name-region observations and reject padding/cross-cell results."""
     def inside(box, region):
         x, y, w, h = box
@@ -107,7 +107,7 @@ def merge_name_ocr(words, atlas_words, mapping, *, preserve_short_model_image=No
                 result.append({**word, "box": [x0, y0, x1-x0, y1-y0]})
                 break
     if preserve_short_model_image is not None:
-        for card in detect_card_boxes(preserve_short_model_image):
+        for card in detect_card_boxes(preserve_short_model_image) if card_boxes is None else card_boxes:
             if (card.get("geometry_uncertain") or card.get("clipped_left")
                     or card.get("clipped_right")):
                 continue
@@ -229,7 +229,8 @@ def run_four_pages(context, root, *, monotonic=time.monotonic, sleep=time.sleep,
 
 
 def _run_collection(context, root, mode, *, monotonic, sleep, identity, qpc,
-                    reader_factory, prepare, _segment=None, _raw_evidence=False, _raw_observer=None):
+                    reader_factory, prepare, _segment=None, _raw_evidence=False, _raw_observer=None,
+                    _deep=None, _remaining_swipes=3):
     """The outer budget includes preparation; frozen preparation keeps its own limits."""
     entry, action, report_dir, forward_limit = {
         2: (ENTRY, ACTION, "global_garage_two_page", 1),
@@ -265,6 +266,10 @@ def _run_collection(context, root, mode, *, monotonic, sleep, identity, qpc,
     if _raw_evidence:
         report.update(raw_evidence_only=True, physical_relation="not_proven",
                       bridge_confirmation="not_proven", samples_are_stable_pages=False)
+        if _deep is not None:
+            forward_limit = min(forward_limit, _remaining_swipes)
+            report["limits"]["forward_attempts"] = forward_limit
+            report.update(detail_frames=[], detail_inputs=[])
     if mode == 4:
         report.update(transitions=[], candidate_pages=[], page_quota=4,
                       coverage_status="coverage_not_proven")
@@ -276,11 +281,11 @@ def _run_collection(context, root, mode, *, monotonic, sleep, identity, qpc,
                       on_evidence_source="same_task_verified_session")
         _segment.owner.reports.append((report, summary_path))
 
-    def progress(stage, *, job_id=None, submitted_at=None):
+    def progress(stage, *, job_id=None, submitted_at=None, pending_swipe=False):
         if _segment is not None:
             _segment.owner.progress(stage, segment_number=_segment.number,
                 session_id=session, capture_attempts=state.get("capture_attempts", 0),
-                forward_attempts=len(inputs), native_job_id=job_id, submitted_at=submitted_at)
+                forward_attempts=len(inputs) + int(pending_swipe), native_job_id=job_id, submitted_at=submitted_at)
 
     def guard():
         state["stage"] = "guard.tasker_stopping"
@@ -295,6 +300,14 @@ def _run_collection(context, root, mode, *, monotonic, sleep, identity, qpc,
             state["controller"] = _segment.owner.guard()
             if state.get("request") and state.get("activated"):
                 _segment.owner.require_active(state["request"])
+
+    def claim_job(job_id):
+        if _deep is None:
+            return
+        jobs = _segment.owner.observed_jobs
+        if job_id in jobs:
+            raise RuntimeError("confirmation_jobs_not_independent")
+        jobs.add(job_id)
 
     def poll(job, submitted, operation):
         job_id = job.job_id
@@ -323,7 +336,9 @@ def _run_collection(context, root, mode, *, monotonic, sleep, identity, qpc,
             sleep(.02)
         raise RuntimeError(operation + "_job_poll_budget_exhausted")
 
-    def capture_page():
+    def capture_page(phase=None):
+        if phase is not None and (_deep is None or not _raw_evidence or phase not in ("detail", "return")):
+            raise RuntimeError("invalid_supplement_scope")
         guard()
         if state["capture_attempts"] >= MAX_CAPTURES:
             raise RuntimeError("capture_budget_exhausted")
@@ -331,10 +346,15 @@ def _run_collection(context, root, mode, *, monotonic, sleep, identity, qpc,
         capture_started = monotonic()
         state["stage"] = "capture.post_screencap"
         progress(state["stage"], submitted_at=capture_started)
+        if _deep is not None:
+            guard()
+            capture_started = monotonic()
+            state["stage"] = "capture.post_screencap"
         post_started = monotonic()
         capture_job = state["controller"].post_screencap()
         post_returned = monotonic()
         job_id, until = poll(capture_job, capture_started, "capture")
+        claim_job(job_id)
         captured = monotonic()
         request = state["request"]
         expected = {key: request[key] for key in (
@@ -375,9 +395,9 @@ def _run_collection(context, root, mode, *, monotonic, sleep, identity, qpc,
             if monotonic() >= capture_started + 1.0:
                 raise RuntimeError("source_binding_bootstrap_timeout")
         image = snapshot["image"]
-        if classify_page(image)["page"] != PAGE_GARAGE_LIST:
+        if phase is None and classify_page(image)["page"] != PAGE_GARAGE_LIST:
             raise RuntimeError("non_garage_page")
-        logical_id = len(frames) + 1
+        logical_id = state["capture_attempts"]
         frame = {"frame_id": logical_id, "native_job_id": job_id, "session_id": session,
                  "request_id": request["request_id"], "capture_started_at": capture_started,
                  "captured_at": captured, "png": f"frame-{logical_id:03d}.png",
@@ -385,12 +405,20 @@ def _run_collection(context, root, mode, *, monotonic, sleep, identity, qpc,
                  "witness_provenance": evidence.get("provenance")}
         if _segment is not None:
             frame.update(segment_number=_segment.number, chain_id=_segment.owner.chain)
-        frames.append(frame)
+        if _deep is not None:
+            state["latest"] = state.get("latest", [])[-1:] + [frame]
+        if phase is None:
+            frames.append(frame)
+        else:
+            frame.update(phase=phase, png=f"{phase}-{logical_id:03d}.png")
+            report["detail_frames"].append(frame)
         print(json.dumps({"event": "Stage.Source", "Data": {
             key: frame[key] for key in ("frame_id", "native_job_id", "session_id", "request_id", "source")}},
             ensure_ascii=False), flush=True)
         if not cv2.imwrite(str(folder / frame["png"]), image):
             raise RuntimeError("frame_png_write_failed")
+        if phase is not None:
+            frame["png_sha256"] = hashlib.sha256((folder / frame["png"]).read_bytes()).hexdigest()
         guard()
         if _raw_evidence:
             # Original validated BGR reference, persisted before any OCR/parser.
@@ -564,6 +592,8 @@ def _run_collection(context, root, mode, *, monotonic, sleep, identity, qpc,
         sleep(.1)
         second = capture_page()
         guard()
+        if _deep is not None:
+            state["list_pair"] = [first, second]
         pair = [first["frame"], second["frame"]]
         if pair[0]["native_job_id"] == pair[1]["native_job_id"]:
             raise RuntimeError("confirmation_jobs_not_independent")
@@ -579,6 +609,66 @@ def _run_collection(context, root, mode, *, monotonic, sleep, identity, qpc,
             guard()
         return result
 
+    def detail_port():
+        from .garage_detail_scan import VisitPort, DETAIL, RETURN, PHASE_FRAMES
+        from .garage_detail_screen import BACK, PHOTO, complete
+
+        def wait(seconds):
+            guard()
+            while seconds > 0:
+                sleep(min(.05, seconds))
+                seconds -= .05
+                if tasker.stopping:
+                    raise RuntimeError("cancelled;in_flight_calls_cannot_be_hard_cancelled")
+            guard()
+
+        def ready(samples, reserve):
+            guard()
+            now = monotonic()
+            return (len(samples) == 2 and len(state["latest"]) == 2 and now + reserve < deadline
+                    and all(s["frame"] is ref and 0 <= now-ref["capture_started_at"] < 3.
+                            for s, ref in zip(samples, state["latest"])))
+
+        def tap(operation, samples, point):
+            visit = report["detail_visit"]
+            clicks = report["detail_inputs"]
+            ids = [s["frame"]["native_job_id"] for s in samples]
+            if operation == "open" and not clicks:
+                box = visit["boxes"][1]
+                if (not complete(box) or point != (box[0]+PHOTO[0], box[1]+PHOTO[1])
+                        or ids != visit["before"] or any("phase" in s["frame"] for s in samples)
+                        or MAX_CAPTURES - state["capture_attempts"] < 2*PHASE_FRAMES):
+                    raise RuntimeError(DETAIL)
+            elif operation == "back" and len(clicks) == 1 and clicks[0]["result"] == "succeeded":
+                if (point != BACK or ids != visit["detail"]
+                        or any(s["frame"].get("phase") != "detail" for s in samples)
+                        or MAX_CAPTURES - state["capture_attempts"] < PHASE_FRAMES):
+                    raise RuntimeError(DETAIL)
+            else:
+                raise RuntimeError(DETAIL)
+            state["stage"] = "garage_detail." + operation
+            progress(state["stage"])
+            if not ready(samples, 10. if not clicks else 4.):
+                raise RuntimeError(DETAIL if not clicks else RETURN)
+            receipt = dict(operation=operation, parameters=list(point), session_id=session,
+                           authorized_by=ids, result="attempted", submitted_at=monotonic())
+            clicks.append(receipt)
+            job = state["controller"].post_click(*point)
+            job_id, _ = poll(job, receipt["submitted_at"], "detail_" + operation)
+            claim_job(job_id)
+            receipt.update(result="succeeded", native_job_id=job_id, completed_at=monotonic())
+
+        def capture(phase):
+            click = report["detail_inputs"][-1]
+            expected = {"open": "detail", "back": "return"}[click["operation"]]
+            if (phase != expected or click["result"] != "succeeded"
+                    or sum(f["phase"] == phase for f in report["detail_frames"]) >= PHASE_FRAMES
+                    or monotonic() <= click["completed_at"]):
+                raise RuntimeError(DETAIL if expected == "detail" else RETURN)
+            return capture_page(phase)
+
+        return VisitPort(guard, ready, wait, capture, tap)
+
     def swipe_after(accepted_page):
         for confirmation in accepted_page["confirmation_frames"]:
             guard()
@@ -593,14 +683,25 @@ def _run_collection(context, root, mode, *, monotonic, sleep, identity, qpc,
             raise RuntimeError("forward_attempt_budget_exhausted")
         receipt = {"attempt": len(inputs) + 1, "session_id": session, "operation": "post_swipe",
                    "parameters": list(forward_swipe), "submitted_at": monotonic(), "result": "attempted"}
-        inputs.append(receipt)
         state["stage"] = "swipe.post_swipe"
-        progress(state["stage"], submitted_at=receipt["submitted_at"])
+        progress(state["stage"], submitted_at=receipt["submitted_at"], pending_swipe=True)
+        if _deep is not None:
+            # Atomic progress writes can block. A stopped task or expired list
+            # pair must not gain an input receipt or authorize another motion.
+            if not detail_port().ready(state["list_pair"], 0.):
+                raise RuntimeError("pre_swipe_frame_stale")
+            receipt["submitted_at"] = monotonic()
+            state["stage"] = "swipe.post_swipe"
+        inputs.append(receipt)
         job = state["controller"].post_swipe(*forward_swipe)
         receipt["native_job_id"], _ = poll(job, receipt["submitted_at"], "swipe")
+        claim_job(receipt["native_job_id"])
         receipt["completed_at"] = monotonic()
         receipt["result"] = "succeeded"
-        sleep(.02)
+        if _deep is None:
+            sleep(.02)
+        else:
+            detail_port().wait(_deep.swipe_delay)
         guard()
         return receipt
 
@@ -714,7 +815,15 @@ def _run_collection(context, root, mode, *, monotonic, sleep, identity, qpc,
         if _raw_evidence:
             first = raw_pair(1)
             pages.append(first)
-            for number in range(2, 5):
+            for number in range(2, forward_limit + 2):
+                if _deep is not None and _deep.inspect(state["list_pair"], pages[-1]["global_page_number"],
+                                                       prep, report, detail_port()):
+                    # Close the witness scope here. The next input always requires
+                    # a fresh list pair, even when the return itself was verified.
+                    report["detail_resample"] = True
+                    if hasattr(_raw_observer, "reset_motion"):
+                        _raw_observer.reset_motion()
+                    break
                 receipt = swipe_after(pages[-1])
                 current = raw_pair(number, receipt)
                 if not all(frame["capture_started_at"] > receipt["completed_at"]
@@ -759,13 +868,28 @@ def _run_collection(context, root, mode, *, monotonic, sleep, identity, qpc,
     except Exception as error:
         report.update(status="partial" if mode == 4 and pages else "stopped",
                       reason=str(error), error_type=type(error).__name__)
+        if _deep is not None and not str(error).startswith("cancelled;"):
+            # Keep the native failure in the diagnostic, use the approved stage
+            # message if an excursion could have changed the current screen.
+            from .garage_detail_scan import DETAIL, RETURN, GUARD
+            if str(error) not in (DETAIL, RETURN, GUARD):
+                if _deep.returned is not None or len(report["detail_inputs"]) == 2:
+                    report["reason"] = RETURN
+                elif report.get("detail_visit"):
+                    report["reason"] = DETAIL
         report["exception"] = {"type": type(error).__name__, "message": str(error),
             "stage": state.get("stage"), "traceback": traceback.format_exc()}
         if _segment is not None and state.get("stage") == "guard.coordinator":
             report["exception"]["native_stage"] = _segment.owner.native_stage
         if inputs and inputs[-1]["result"] == "attempted":
             inputs[-1]["result"] = "failed_or_indeterminate"
+        for receipt in report.get("detail_inputs", ()):
+            if receipt["result"] == "attempted":
+                receipt["result"] = "failed_or_indeterminate"
     finally:
+        # Coordinator scopes outlive each request. Retain metadata only, never
+        # the 720p pair from every previous segment in a long scan.
+        state.pop("list_pair", None)
         request = state.get("request")
         if request and _segment is None:
             # Deactivate our request before binding; preserve replacement sessions.
@@ -1211,23 +1335,39 @@ def _coverage_evidence(report, parts):
 
 def run_raw_evidence(context, root, *, monotonic=time.monotonic, sleep=time.sleep,
                      identity=_agent_server_identity, qpc=_qpc,
-                     reader_factory=WitnessReader, prepare=run_prepare_owned, raw_observer=None):
-    """Fixed raw sampling only; no identity, inventory or natural-end decision."""
-    owner = _SegmentCoordinator(context, root, monotonic, segments=100, raw_evidence=True)
+                     reader_factory=WitnessReader, prepare=run_prepare_owned, raw_observer=None, deep_scan=None):
+    """Witnessed list sampling. Optional side trips have separate receipts and never add swipes."""
+    segments = 100
+    if deep_scan is not None:
+        from .garage_detail_scan import EXTRA_SEGMENTS, OUTER_SECONDS, PHASE_FRAMES, VISIT_LIMIT
+        segments += EXTRA_SEGMENTS
+    owner = _SegmentCoordinator(context, root, monotonic, segments=segments, raw_evidence=True)
+    if deep_scan is not None:
+        owner.deadline = owner.started + OUTER_SECONDS
+        owner.observed_jobs = set()
+    remaining = 300
     status, reason = "stopped", "not_started"
     try:
         owner.progress("chain.started")
         owner.controller_uuid = owner.read_controller_uuid()
-        for number in range(1, 101):
+        for number in range(1, segments+1):
             owner.progress("segment.started", segment_number=number, session_id=None,
                            capture_attempts=0, forward_attempts=0, native_job_id=None, submitted_at=None)
             owner.guard()
             part, _ = _run_collection(context, root, 4, monotonic=monotonic, sleep=sleep,
                 identity=identity, qpc=qpc, reader_factory=reader_factory, prepare=prepare,
-                _segment=_Segment(owner, number), _raw_evidence=True, _raw_observer=raw_observer)
+                _segment=_Segment(owner, number), _raw_evidence=True, _raw_observer=raw_observer,
+                _deep=deep_scan, _remaining_swipes=remaining)
             if part.get("reason") == "user_garage_tail_proven":
                 status, reason = "collected", part["reason"]
                 break
+            if deep_scan is not None and part["status"] == "collected":
+                remaining -= len(part["inputs"])
+                if remaining == 0:
+                    status, reason = "collected", "raw_sampling_quota_reached"
+                    break
+                if part.get("detail_resample"):
+                    continue
             if part["status"] != "collected" or len(part["pages"]) != 4:
                 owner.exception = part.get("exception")
                 status, reason = part["status"], part["reason"]
@@ -1275,6 +1415,11 @@ def run_raw_evidence(context, root, *, monotonic=time.monotonic, sleep=time.slee
         "source_cleanup_complete": not any(item["result"] == "cleanup_failed" for item in owner.cleanup),
         "output_dir": str(owner.folder), "elapsed_seconds": monotonic() - owner.started,
         "native_calls_hard_cancellable": False, "automatic_no_motion_stop": False}
+    if deep_scan is not None:
+        report["deep_scan"] = deep_scan.summary()
+        report["limits"].update(outer_seconds_including_prepare=OUTER_SECONDS, segments=segments,
+            detail_visits=VISIT_LIMIT, detail_captures_per_phase=PHASE_FRAMES,
+            captures=2*(segments+300)+2*VISIT_LIMIT*PHASE_FRAMES)
     if reason == "user_garage_tail_proven":
         report.update(end_status="endpoint_proven", automatic_user_tail_stop=True,
                       user_endpoint_observation=owner.reports[-1][0]["user_endpoint_observation"])

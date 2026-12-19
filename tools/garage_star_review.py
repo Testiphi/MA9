@@ -6,42 +6,9 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-
-def _template():
-    mask = np.zeros((19, 19), np.float32)
-    points = [[9, 2], [11, 7], [17, 7], [12, 11], [14, 16],
-              [9, 13], [4, 16], [6, 11], [1, 7], [7, 7]]
-    cv2.fillPoly(mask, [np.array(points)], 1)
-    return cv2.GaussianBlur(mask, (5, 5), 1.1)
-
-
-STAR = _template()
-
-
-def read_band(band):
-    """Match the full row, including grey slots. Reject banners and partial rows."""
-    if band.shape != (28, 119, 3):
-        return None
-    green = band[:, :, 1].astype(np.float32)
-    response = cv2.matchTemplate(green, STAR, cv2.TM_CCOEFF_NORMED)
-    lit = total = 0
-    for i in range(6):
-        x = round(15 + i * 16.6)
-        _, confidence, _, (dx, dy) = cv2.minMaxLoc(response[2:10, x-12:x-5])
-        if confidence < 0.83:
-            if np.ptp(green[6:23, x-6:109]) > 32:
-                return None
-            break
-        cx, cy = x + dx - 3, 11 + dy
-        b, g, r = np.mean(band[cy-2:cy+3, cx-2:cx+3], axis=(0, 1))
-        if r > 216 and g > 184 and r - b > 75:
-            if total != lit:
-                return None
-            lit += 1
-        elif not (75 < g < 155 and max(b, g, r) - min(b, g, r) < 34):
-            return None
-        total += 1
-    return (lit, total) if lit and total >= 3 else None
+from ma9_agent.garage_stars import detail_band, read_band, valid_pair
+from ma9_agent.garage_frame_cache import frozen_bgr
+from ma9_agent.vehicle_detail_stars import detail_stars, confirmed_star_row
 
 
 class SavedBands:
@@ -72,3 +39,15 @@ class SavedBands:
             self.previews[(source["frame_ordinal"], source["card_index"])] = (
                 "data:image/png;base64," + b64encode(cv2.imencode(".png", band)[1]).decode())
         return pair
+
+    def review_detail(self, source, detail):
+        path = Path(detail["image"])
+        if not path.is_absolute() or not path.resolve().is_relative_to(self.root):
+            return None
+        image = frozen_bgr(detail, self.root)
+        stars = detail_stars(image)
+        if valid_pair(stars) and confirmed_star_row(image, *stars):
+            band = detail_band(image)
+            self.previews[(source["frame_ordinal"], source["card_index"])] = (
+                "data:image/png;base64," + b64encode(cv2.imencode(".png", band)[1]).decode())
+            return stars

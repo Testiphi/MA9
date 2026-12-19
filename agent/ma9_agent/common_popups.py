@@ -18,13 +18,41 @@ from .popup_model import (
 from .popup_vision import (
     DAILY_AD_CHECK, PASS_UNLOCK_CHECK, DYNAMIC_REWARD_CARD_XS_720P, DYNAMIC_REWARD_CARD_Y_720P,
     _daily_ad_layout, _find_word_center, _normalize_frame_720p_rgb, _refill_cross, _refill_proof,
-    find_modal_pink_close_x, is_in_race_pause_menu_visual, is_modal_top_bar_dimmed,
+    find_modal_pink_close_x, is_in_race_pause_menu_visual, is_modal_top_bar_dimmed, never_show_label,
     is_season_carousel_confirm_lit, is_season_carousel_visual, is_syndicate_hazard_full_visual,
     is_yellow_promo_visual, pick_dynamic_reward_card,
 )
 from .popup_recognition import classify_common_popup
 from .selection_runtime import frame_of, ocr_roi
 from .track_recognizer import mp_navigation_blocked
+
+
+def club_later(frame, words, popup):
+    """The club milestone first appears with a flare and no controls. Never tap a fallback."""
+    from .currency_guard import is_forbidden_purchase_visual
+    from .screen_evidence import Evidence, only
+    from .screen_risk import CRITICAL, PRICE_OR_CONFIRMATION, reminder_conflict, risk_words, store_grid
+    if (not popup or popup.kind != CommonPopupKind.CLUB_MILESTONE
+            or popup.action != PopupActionKind.CLICK_TARGET or getattr(frame, "shape", ()) != (720, 1280, 3)):
+        return
+    rows = Evidence.read(words)
+    if (not rows.unique((529, 71, 742, 110), {"你的俱乐部达成了"}, .9)
+            or not rows.unique((544, 110, 739, 156), {"该里程碑!", "该里程碑"}, .9)
+            or risk_words(words) or reminder_conflict(rows) or CRITICAL.search(rows.all_text)
+            or PRICE_OR_CONFIRMATION.search(rows.all_text) or store_grid(words)
+            or is_forbidden_purchase_visual(frame) or "不再提示" in rows.all_text):
+        return
+    controls = list(rows.region((0, 540, 1280, 720), 0))
+    later = only(w for w in controls if w.text == "稍后领取")
+    leave = only(w for w in controls if w.text == "前往领奖")
+    if (len(controls) != 2 or not later or not leave or min(later.score, leave.score) < .92
+            or not later.inside((426, 582, 481, 616)) or not leave.inside((800, 582, 854, 616))
+            or later.point != popup.target or rows.all_text.count("领取") != 1):
+        return
+    white = frame[568:627, 310:590]
+    b, g, r = frame[568:627, 683:966].transpose(2, 0, 1)
+    if (white.min(axis=2) >= 225).mean() >= .80 and ((b < 145) & (g > 205) & (r > 120)).mean() >= .78:
+        return later.point
 
 
 def navigation_wait(frame, words, popup):
@@ -35,6 +63,17 @@ def navigation_wait(frame, words, popup):
         if (popup.kind == CommonPopupKind.FORBIDDEN_PURCHASE and popup.reason == "unverified_spend"
                 and hub_price_recheck(words, frame)):
             return "recheck_price"
+        if (popup.kind == CommonPopupKind.FORBIDDEN_PURCHASE
+                and popup.reason == "forbidden_purchase_no_safe_dismiss" and popup.currency_verdict):
+            from .currency_guard import SpendDecisionStatus
+            verdict = popup.currency_verdict
+            evidence = verdict.evidence
+            if (verdict.status is SpendDecisionStatus.BLOCKED_REAL_MONEY
+                    and verdict.detected_cost is None and evidence.get("has_currency_symbol")
+                    and not any(evidence.get(key) for key in ("visual_hit", "matched_keywords",
+                                "right_blue_token_hit", "right_looks_like_price", "left_is_cancel"))
+                    and hub_price_recheck(words, frame, paired_only=True)):
+                return "recheck_price"
         return None
     if any(confidence(r) >= .8 and (p := center(r.get("box")))
            and 410 <= p[0] <= 880 and 584 <= p[1] <= 695
@@ -44,6 +83,57 @@ def navigation_wait(frame, words, popup):
         if not risk_words(words) and not is_forbidden_purchase_visual(frame):
             return "bottom_notice"
     return None
+
+
+def hub_reference(frame, words):
+    """Bind passive reviews to one readable hub and both visible balances."""
+    from .currency_guard import is_forbidden_purchase_visual
+    from .mp_hub import read_hub
+    from .mp_closed import season_cards
+    from .mp_stats import parse_top_bar_currencies
+    from .screen_evidence import merged
+    from .screen_risk import CRITICAL, store_grid
+    hub = read_hub(words)
+    ended = season_cards(frame, words)
+    text = merged(words)
+    if (not (hub or ended) or store_grid(words) or CRITICAL.search(text) or is_forbidden_purchase_visual(frame)
+            or re.search("确认|取消|是否|确定|价格|售价|兑换|CONFIRM|CANCEL|PRICE", text)):
+        return None
+    balances = parse_top_bar_currencies(words, frame=frame)
+    if None in balances.values():
+        return None
+    if ended:
+        return "season", tuple(c.x for c in ended), "赛区IV" in text, balances
+    return hub.left.text, hub.arena.text, hub.centers, hub.world, balances
+
+
+def recheck_hub(context, frame, words, *, capture_fn, ocr_fn, sleep):
+    """Hold all input until two fresh, clean observations of the same hub."""
+    from .screen_risk import review_delay, risk_words
+    initial = hub_reference(frame, words)
+    if not initial or stopping(context):
+        return None
+    clean = 0
+    for attempt in range(6):
+        sleep(review_delay(.35, attempt))
+        if stopping(context):
+            return None
+        fresh = capture_fn(context)
+        if stopping(context):
+            return None
+        rows = ocr_fn(context, fresh, (0, 0, 1280, 720))
+        if (stopping(context) or mp_navigation_blocked(fresh, rows)
+                or hub_reference(fresh, rows) != initial):
+            return None
+        popup = classify_common_popup(rows, frame=fresh, allow_settlement=True)
+        if navigation_wait(fresh, rows, popup):
+            clean = 0
+            continue
+        if popup or risk_words(rows):
+            return None
+        clean += 1
+        if clean == 2:
+            return fresh, rows
 
 
 def close_verified_refill(context, frame, words, *, capture_fn, ocr_fn, sleep):
@@ -129,6 +219,58 @@ def close_verified_daily_ad(context, frame, *, capture_fn, ocr_fn, sleep):
 
 
 
+def level_header(words):
+    from .screen_evidence import Evidence
+    header = sorted(Evidence.read(words).region((450, 112, 841, 190), .9), key=lambda w: w.x)
+    value = re.fullmatch(r"级别(\d{1,3})现已解锁", "".join(w.text for w in header))
+    return int(value[1]) if value else None
+
+
+def pass_toast(frame, words):
+    """Wait for the mission banner to uncover the pass controls. No input."""
+    from .currency_guard import is_forbidden_purchase_visual
+    from .screen_evidence import Evidence
+    from .screen_risk import CRITICAL, PRICE_OR_CONFIRMATION, reminder_conflict, risk_words, store_grid
+    rows = Evidence.read(words)
+    # With three digits the level suffix wraps. OCR can merge the thin 一
+    # into the line break. A partial first line alone is not a pass banner.
+    suffix = rows.unique((1140, 618, 1250, 663), {"一级别", "级别"}, .9)
+    progress = any(re.fullmatch(r"还差\d+点传奇点数就能达到(?:下一级)?", w.text)
+                   or (suffix and 18 <= suffix.y-w.y <= 45
+                       and re.fullmatch(r"还差\d+点传奇点数就能达到下", w.text))
+                   for w in rows.region((892, 565, 1164, 651), .88))
+    return bool(level_header(rows) and not risk_words(words)
+                and not CRITICAL.search(rows.all_text) and not PRICE_OR_CONFIRMATION.search(rows.all_text)
+                and not reminder_conflict(rows) and not store_grid(words)
+                and not is_forbidden_purchase_visual(frame)
+                and rows.unique((208, 638, 348, 695), {"已完成√", "已完成"}, .85)
+                and progress)
+
+
+def close_level(io, sample):
+    """Share the multiplayer close-only verifier across duel return paths."""
+    from .gauntlet_guard import Halt
+    level = level_header(sample.words)
+    for _ in range(9):
+        io.check()
+        if not level or level_header(sample.words) != level:
+            raise Halt("season_reward_changed")
+        if pass_toast(sample.frame, sample.words):
+            io.wait(.55)
+            sample = io.read("pass_notice")
+            continue
+        det = classify_common_popup(sample.words, frame=sample.frame, allow_settlement=True)
+        if not det or det.reason != PASS_UNLOCK_CHECK:
+            raise Halt("popup:unverified_spend")
+        io.evidence("observe", "pass_unlock")
+        failure = close_verified_pass_unlock(io.context, sample.frame, det,
+                    capture_fn=lambda _: io.capture("pass_verify"), ocr_fn=io.ocr_fn, sleep=io.wait)
+        if failure:
+            raise Halt("popup:" + failure)
+        return io.read("pass_return")
+    raise Halt("season_reward_unverified")
+
+
 def close_verified_pass_unlock(context, frame, det, *, capture_fn, ocr_fn, sleep):
     """Check all four native templates twice via recognition only. Return failure or None."""
     recognize = getattr(context, "run_recognition", None)
@@ -201,47 +343,156 @@ class PopupDismissOutcome:
         }
 
 
-def _confirm_mechanic(context, *, capture_fn, ocr_fn, sleep):
-    """One checkbox transition at most. Never reuse the old confirmation target."""
+def is_checkbox_guide(det: PopupDetection | None) -> bool:
+    """A reminder is distinct from a selectable reward or a plain continue."""
+    return bool(det and (
+        det.kind == CommonPopupKind.GAMEPLAY_MECHANIC_TIP
+        or det.kind in (CommonPopupKind.ALL_REWARDS_COMPLETED, CommonPopupKind.GAUNTLET_WELCOME_GUIDE,
+                        CommonPopupKind.WELCOME_CLUB) and (
+            det.checkbox_target is not None or any(map(never_show_label, det.observed_text)))
+    ))
+
+
+def guide_controls(kind, frame, words):
+    """A completed reward reminder can be acknowledged but can never start a race."""
     from .popup_vision import mechanic_controls
 
-    def read():
-        if stopping(context):
-            return None
-        frame = capture_fn(context)
-        if stopping(context):
-            return None
-        words = ocr_fn(context, frame, (0, 0, 1280, 720))
-        fresh = classify_common_popup(words, frame=frame, inspect_loading_overlay=True)
-        if stopping(context) or not fresh or fresh.kind != CommonPopupKind.GAMEPLAY_MECHANIC_TIP:
-            return None
-        return mechanic_controls(frame, words)
+    reminder = kind in (CommonPopupKind.ALL_REWARDS_COMPLETED, CommonPopupKind.GAUNTLET_WELCOME_GUIDE,
+                        CommonPopupKind.WELCOME_CLUB)
+    controls = mechanic_controls(frame, words, allow_close=reminder)
+    if reminder:
+        if controls and controls[3].upper() in ("继续", "确定", "知道了", "CONTINUE", "GOTIT", "OK", "×"):
+            return controls
+    elif kind == CommonPopupKind.GAMEPLAY_MECHANIC_TIP:
+        return controls
 
-    controls = read()
-    if not controls or read() != controls:
+
+def stable_guide_controls(first, second, resample):
+    """Small OCR movement permits one more look, never a click on a moving pair."""
+    if not first or not second:
+        return None
+    if first == second:
+        return second
+    if first[1] != second[1] or first[3] != second[3]:
+        return None
+    if any(abs(a-b) > 3 for a,b in zip(first[0] + first[2], second[0] + second[2])):
+        return None
+    return second if resample() == second else None
+
+
+def check_guide_controls(read, press, wait, stopped):
+    """Resolve two fresh observations and make at most one checkbox transition."""
+    def resample():
+        wait(.2)
+        return None if stopped() else read()
+
+    first = read()
+    controls = first and stable_guide_controls(first, read(), resample)
+    if not controls:
         return "tip_changed_or_guarded"
     box, checked, target, label = controls
-    if not checked:
-        if not click(context, *box):
-            return "selection_click_failed"
-        sleep(.35)
-        fresh = read()
-        if not fresh or not fresh[1] or fresh[3] != label:
-            return "tip_checkbox_unverified"
-        if any(abs(a-b) > 5 for a, b in zip(box + target, fresh[0] + fresh[2])):
-            return "tip_changed_or_guarded"
-        target = fresh[2]
-    if stopping(context):
+    if stopped():
         return "tasker_stopping"
-    return None if click(context, *target) else "confirm_click_failed"
+    if not checked:
+        if not press(box, True):
+            return "selection_click_failed"
+        for _ in range(3):
+            wait(.35)
+            if stopped():
+                return "tasker_stopping"
+            fresh = read()
+            if not fresh or fresh[3] != label:
+                return "tip_checkbox_unverified"
+            if any(abs(a-b) > 5 for a, b in zip(box + target, fresh[0] + fresh[2])):
+                return "tip_changed_or_guarded"
+            if fresh[1]:
+                target = fresh[2]
+                break
+        else:
+            return "tip_checkbox_unverified"
+    if stopped():
+        return "tasker_stopping"
+    return None if press(target, False) else "confirm_click_failed"
+
+
+def _confirm_mechanic(context, *, capture_fn, ocr_fn, sleep, kind=CommonPopupKind.GAMEPLAY_MECHANIC_TIP):
+    from .popup_vision import reminder_fading
+
+    opening = True
+
+    def read():
+        nonlocal opening
+        while True:
+            if stopping(context):
+                return None
+            frame = capture_fn(context)
+            if stopping(context):
+                return None
+            words = ocr_fn(context, frame, (0, 0, 1280, 720))
+            fresh = classify_common_popup(words, frame=frame, inspect_loading_overlay=True)
+            if stopping(context) or not fresh or fresh.kind != kind:
+                return None
+            controls = guide_controls(kind, frame, words)
+            # Ignore at most one entrance flash. It cannot be one of the
+            # two agreeing samples or a post-click verification.
+            first, opening = opening, False
+            if controls or not first or not reminder_fading(frame, words):
+                return controls
+            sleep(.35)
+
+    return check_guide_controls(read, lambda pt, _: click(context, *pt), sleep, lambda: stopping(context))
+
+
+def recheck_star_notice(det, read):
+    """Require the same car, new rating and left button in two additional full frames."""
+    if (not det or det.kind != CommonPopupKind.STAR_UP_OR_UNLOCK_CAR
+            or det.action != PopupActionKind.CHECK_AND_CONFIRM or not det.metadata.get("star_notice")):
+        return None
+    previous = None
+    for _ in range(6):
+        sample = read()
+        if not sample:
+            return None
+        frame, words = sample
+        fresh = classify_common_popup(words, frame=frame, inspect_loading_overlay=True)
+        if (not fresh or fresh.kind != det.kind or fresh.action != det.action
+                or fresh.metadata != det.metadata):
+            return None
+        if fresh.target and previous and all(abs(a-b) <= 3 for a,b in zip(previous, fresh.target)):
+            return fresh.target
+        previous = fresh.target
 
 
 def confirm_popup(context: Any, det: PopupDetection, *, capture_fn, ocr_fn, sleep,
                   dynamic_reward_picker=None) -> str | None:
     """Return a failure reason. Never confirm a stale or unlit reward."""
     sleep = cancellable_sleep(context, sleep)
-    if det.kind == CommonPopupKind.GAMEPLAY_MECHANIC_TIP:
-        return _confirm_mechanic(context, capture_fn=capture_fn, ocr_fn=ocr_fn, sleep=sleep)
+    if det.kind == CommonPopupKind.STAR_UP_OR_UNLOCK_CAR:
+        last_sample = []
+        def capture_notice():
+            sleep(.25)
+            if stopping(context):
+                return None
+            frame = capture_fn(context)
+            if not stopping(context):
+                words = ocr_fn(context, frame, (0,0,1280,720))
+                last_sample[:] = [(frame, words)]
+                return frame, words
+        point = recheck_star_notice(det, capture_notice)
+        if stopping(context):
+            return "tasker_stopping"
+        if not point:
+            return "reward_screen_changed_or_guarded"
+        if last_sample:
+            try:
+                from runtime_action import find_project_root
+                from .milestone_archive import archive_star_or_unlock
+                archive_star_or_unlock(find_project_root(), last_sample[0][0], last_sample[0][1], source="popup_guard")
+            except Exception:
+                pass
+        return None if click(context, *point) else "confirm_click_failed"
+    if is_checkbox_guide(det):
+        return _confirm_mechanic(context, capture_fn=capture_fn, ocr_fn=ocr_fn, sleep=sleep, kind=det.kind)
     if det.checkbox_target is not None:
         if not click(context, *det.checkbox_target):
             return "selection_click_failed"
@@ -308,6 +559,8 @@ def dismiss_common_popups(
     sleep = cancellable_sleep(context, sleep)
     handled = 0
     detections: list[dict[str, Any]] = []
+    confirmed_guides = set()
+    guide_waits = 0
 
     retries = 0
     remaining = max(1, int(max_rounds))
@@ -336,6 +589,14 @@ def dismiss_common_popups(
             return PopupDismissOutcome(handled, False, None, "tasker_stopping", detections)
         if expected_kind is None and stop_on_spend and allow_settlement:
             wait = navigation_wait(frame, words, det)
+            if wait == "recheck_price":
+                detections.append(dict(kind=wait, action="no_input", retry=retries+1))
+                pair = recheck_hub(context, frame, words, capture_fn=capture_fn, ocr_fn=ocr_fn, sleep=sleep)
+                if stopping(context):
+                    return PopupDismissOutcome(handled, False, None, "tasker_stopping", detections)
+                if pair is None:
+                    return PopupDismissOutcome(handled, True, wait, wait + "_timeout", detections)
+                return PopupDismissOutcome(handled, False, None, "clean" if not handled else "dismissed_all", detections)
             if wait:
                 retries += 1
                 detections.append(dict(kind=wait, action="no_input", retry=retries))
@@ -407,6 +668,16 @@ def dismiss_common_popups(
                 detections=detections,
             )
 
+        if det.kind in confirmed_guides:
+            # The acknowledgement can take several frames to disappear.
+            # Do not toggle again, or use a missing label to fall back to X.
+            if guide_waits >= 3:
+                return PopupDismissOutcome(handled, True, det.kind.value, "popup_changed", detections)
+            guide_waits += 1
+            remaining += 1
+            sleep(.35)
+            continue
+
         if det.action in (PopupActionKind.CLICK_TARGET, PopupActionKind.CLICK_CLOSE_X):
             if det.target is None:
                 return PopupDismissOutcome(
@@ -416,6 +687,21 @@ def dismiss_common_popups(
                     stop_reason="missing_click_target",
                     detections=detections,
                 )
+            if det.kind == CommonPopupKind.CLUB_MILESTONE:
+                point = club_later(frame, words, det)
+                if not point:
+                    return PopupDismissOutcome(handled, True, det.kind.value, "popup_changed", detections)
+                sleep(.35)
+                if stopping(context):
+                    return PopupDismissOutcome(handled, False, None, "tasker_stopping", detections)
+                current = capture_fn(context)
+                rows = ocr_fn(context, current, (0, 0, 1280, 720))
+                checked = club_later(current, rows, classify_common_popup(rows, frame=current))
+                if stopping(context):
+                    return PopupDismissOutcome(handled, False, None, "tasker_stopping", detections)
+                if not checked or max(abs(x-y) for x,y in zip(point, checked)) > 3:
+                    return PopupDismissOutcome(handled, True, det.kind.value, "popup_changed", detections)
+                confirmed_guides.add(det.kind)
             if det.metadata.get("hall_reward"):
                 sleep(.45)
                 if stopping(context):
@@ -441,12 +727,18 @@ def dismiss_common_popups(
             continue
 
         if det.action is PopupActionKind.CHECK_AND_CONFIRM:
+            if (det.kind == CommonPopupKind.STAR_UP_OR_UNLOCK_CAR
+                    and any(d["kind"] == det.kind.value for d in detections[:-1])):
+                return PopupDismissOutcome(handled, True, det.kind.value, "popup_changed", detections)
             reason = confirm_popup(context, det, capture_fn=capture_fn, ocr_fn=ocr_fn, sleep=sleep,
                                    dynamic_reward_picker=dynamic_reward_picker)
             if stopping(context):
                 return PopupDismissOutcome(handled, False, None, "tasker_stopping", detections)
             if reason:
                 return PopupDismissOutcome(handled, True, det.kind.value, reason, detections)
+            if is_checkbox_guide(det):
+                confirmed_guides.add(det.kind)
+                guide_waits = 0
             handled += 1
             sleep(0.8)
             continue

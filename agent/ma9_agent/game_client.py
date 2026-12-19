@@ -52,7 +52,43 @@ def _bind_shell(controller):
         lib.MaaControllerGetShellOutput.argtypes = [MaaControllerHandle, MaaStringBufferHandle]
 
 
-def wake(context, requested="自动", *, inspect_only=False):
+def selected_channel(context, requested):
+    """An explicit resource selects the client. The default preserves the saved task choice."""
+    get_node = getattr(context, "get_node_data", None)
+    if not callable(get_node) or requested == "仅检测":
+        return requested
+    node = get_node("国服_资源渠道")
+    if not node:
+        return requested
+    fields = node.get("attach") if isinstance(node, dict) else None
+    channel = fields.get("channel") if isinstance(fields, dict) else None
+    if channel == "自动":
+        return requested
+    if not isinstance(channel, str) or channel not in CLIENTS:
+        raise ValueError("资源中的游戏渠道无效，请重新选择资源")
+    return channel
+
+
+def _wait_job(job, check):
+    deadline = time.monotonic() + 5
+    while not job.done:
+        check()
+        if time.monotonic() >= deadline:
+            raise TimeoutError
+        time.sleep(.04)
+    check()
+    if not job.succeeded:
+        raise RuntimeError
+    return job
+
+
+def _shell(context, command, check):
+    check()
+    job = context.tasker.controller.post_shell(command, timeout=3500)
+    return _wait_job(job, check).get()
+
+
+def wake(context, requested="自动", *, inspect_only=False, checkpoint=None):
     """Only launch from the Android home screen. Never switch apps or log in."""
     result = {"status": "unverified", "installed": [], "start_requested": False}
 
@@ -62,20 +98,11 @@ def wake(context, requested="自动", *, inspect_only=False):
     def check():
         if stopping(context):
             raise InterruptedError
+        if checkpoint:
+            checkpoint()
 
     def shell(command):
-        check()
-        job = context.tasker.controller.post_shell(command, timeout=3500)
-        deadline = time.monotonic() + 5
-        while not job.done:
-            check()
-            if time.monotonic() >= deadline:
-                raise TimeoutError
-            time.sleep(.04)
-        check()
-        if not job.succeeded:
-            raise RuntimeError
-        return job.get()
+        return _shell(context, command, check)
 
     try:
         check()
@@ -113,7 +140,7 @@ def wake(context, requested="自动", *, inspect_only=False):
                 return finish("different_client", f"{active}端正在运行，请先手动切换")
             return finish("already_open", f"{active}端已在前台，保留当前页面")
         if requested == "自动" and len(installed) != 1:
-            return finish("choose_client", "检测到多个客户端，请选择游戏渠道")
+            return finish("choose_client", f"检测到多个游戏包（{'、'.join(installed)}），请在顶部「资源」选择渠道后重试。")
         name = next(iter(installed)) if requested == "自动" else requested
         home = _resolved(shell(HOME))
         if not home or current != home or _foreground(shell(FOCUS)) != home:
@@ -134,3 +161,46 @@ def wake(context, requested="自动", *, inspect_only=False):
         return finish("stopped", "已停止")
     except (RuntimeError, OSError, AttributeError, TypeError, ValueError):
         return finish("probe_failed", "无法核对安卓客户端，请检查 ADB 连接")
+
+
+def restart_current(context, *, confirm, checkpoint):
+    """One caller-authorized restart. No switching clients or opening another app."""
+    def check():
+        if stopping(context):
+            raise InterruptedError
+        checkpoint()
+
+    try:
+        check()
+        info = wake(context, inspect_only=True, checkpoint=check)
+        name = info.get("foreground")
+        if (info["status"] != "inspected" or info.get("huawei_overlay")
+                or name not in CLIENTS or name not in info["installed"]
+                or selected_channel(context, "自动") not in ("自动", name)):
+            return None
+        package, activity = CLIENTS[name]
+        expected = component(package, activity)
+        home = _resolved(_shell(context, HOME, check))
+        if not home or home == expected or confirm() is not True:
+            return None
+        if _foreground(_shell(context, FOCUS, check)) != expected:
+            return None
+        check()
+        _wait_job(context.tasker.controller.post_stop_app(package), check)
+        for _ in range(12):
+            current = _foreground(_shell(context, FOCUS, check))
+            if current == home:
+                # wake re-resolves the exact launcher and checks home twice.
+                launched = wake(context, name, checkpoint=check)
+                if launched["status"] == "launched" and launched.get("foreground") == name:
+                    return name
+                return None
+            if current and current != expected:
+                return None
+            for _ in range(4):
+                check()
+                time.sleep(.05)
+    except (OSError, AttributeError, TypeError, ValueError, RuntimeError):
+        # Preserve a task/local Stop even if it interrupted a controller job.
+        checkpoint()
+    return None

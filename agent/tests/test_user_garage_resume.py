@@ -2,6 +2,7 @@ import sys
 import unittest
 from copy import deepcopy
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from ma9_agent import user_garage_processing as garage
@@ -25,6 +26,11 @@ class ResumeTest(unittest.TestCase):
     def test_cross_segment_tail(self):
         self.assertTrue(garage.verify_automatic_tail(self.session, self.data)["confirmed"])
 
+    def test_detail_visit_cannot_bridge_end_confirmation(self):
+        self.data["detail_inputs"] = [dict(result="succeeded", completed_at=2.5)]
+        with self.assertRaises(ValueError):
+            garage.verify_automatic_tail(self.session, self.data)
+
     def test_reject_prefix_even_with_endpoint(self):
         for end in ("failure", "cancelled", "running", "quota_reached", "user_confirmed_end"):
             with self.subTest(end=end), self.assertRaises(ValueError):
@@ -42,6 +48,46 @@ class ResumeTest(unittest.TestCase):
             change(data)
             with self.assertRaises(ValueError):
                 garage.verify_automatic_tail(self.session, data)
+
+    def test_reimport_verifies_every_receipt_back_to_original_capture(self):
+        with TemporaryDirectory() as tmp:
+            origin, prior, current = (Path(tmp).resolve() / k for k in ("origin", "prior", "current"))
+            original = dict(account_label="local", scan_id="a" * 32, source_chain_id="b" * 32,
+                            source_summary="summary.json", source_summary_sha256="c" * 64)
+
+            def register(root, source):
+                path = root / "output/user-garage" / original["scan_id"] / "scan-session.json"
+                garage.write(path, source)
+                receipt = dict(source_root=str(root), session_path=str(path), session_sha256=garage.sha(path),
+                               source_scan_id=original["scan_id"], account_label=original["account_label"])
+                return dict(original, imported_source=receipt)
+
+            previous = register(origin, original)
+            newest = register(prior, previous)
+            self.assertEqual(garage._capture_root(current, newest, lambda: False),
+                             (origin, [dict(path=r["session_path"], sha256=r["session_sha256"])
+                                       for r in (newest["imported_source"], previous["imported_source"])]))
+            stops = iter((False, True))
+            with self.assertRaisesRegex(RuntimeError, "processing_cancelled"):
+                garage._capture_root(current, newest, lambda: next(stops))
+
+            wrong = Path(previous["imported_source"]["session_path"]).with_name("unrelated.json")
+            garage.write(wrong, original)
+            for change in (dict(source_root=str(current)), dict(source_root="."), dict(session_path=str(wrong)),
+                           dict(account_label="other"), dict(source_scan_id="d" * 32), dict(session_sha256="")):
+                receipt = dict(previous["imported_source"], **change)
+                imported = register(prior, dict(previous, imported_source=receipt))
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    garage._capture_root(current, imported, lambda: False)
+
+            newest = register(prior, previous)
+            register(origin, dict(original, changed=True))
+            with self.assertRaisesRegex(ValueError, "receipt changed"):
+                garage._capture_root(current, newest, lambda: False)
+            for changed in (dict(original, source_chain_id="different"), dict(original, account_label="other"), []):
+                newest = register(prior, register(origin, changed))
+                with self.assertRaisesRegex(ValueError, "receipt changed"):
+                    garage._capture_root(current, newest, lambda: False)
 
     def test_stop_before_manifest_io(self):
         with self.assertRaisesRegex(RuntimeError, "processing_cancelled"):

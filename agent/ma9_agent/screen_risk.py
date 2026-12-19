@@ -7,14 +7,15 @@ from .screen_evidence import center, compact, confidence, merged
 
 
 # Even a weak OCR read may veto an action. Only high-quality reads can permit one.
+PRICE_OR_CONFIRMATION = re.compile("确认|确定|取消|是否|价格|售价|兑换|CONFIRM|CANCEL|PRICE")
 SPEND = re.compile(
     r"购买|买票|补票|充值|支付|消耗|花费|付款|蓝币|点券|代币|补油|补充油量|加油|"
     r"广告|礼包|门票|票数不足|[¥￥$€£]|BUY|PURCHASE|PAYNOW|SPEND|VOUCHER|TOKENS?|"
-    r"REFILL|WATCHAD|TICKETS?|CNY|USD|RMB|\d(?:元|円)"
+    r"REFILL|WATCHAD|TICKETS?|\d(?:元|円)"
 )
 CRITICAL = re.compile(
     r"异地登录|其他设备|另一台设备|重新登录|网络异常|网络中断|连接中断|断开连接|"
-    r"连接超时|连接失败|连接错误|重新连接|网络错误|服务器错误|断线|掉线|重连|"
+    r"连接超时|连接失败|连接错误|连线(?:失败|中断|错误|超时)|重新连接|网络错误|服务器错误|断线|掉线|重连|"
     r"DISCONNECT|LOGGEDINELSEWHERE|CONNECTIONLOST|CONNECTIONERROR|RECONNECT"
 )
 
@@ -79,7 +80,48 @@ def price_near(rows, row):
     return False
 
 
-def hub_price_recheck(rows, frame):
+def _trial_badge_stars(rows, frame, token, hub):
+    """Check the two small gold stars above the trial rank. Wait only."""
+    import cv2
+    from .mp_event_pool import Event
+    from .mp_event_screen import TRIAL_TIERS
+    from .mp_hub import upper_entry
+
+    if compact(token.get("text")) != "¥" or not 0 < confidence(token) < .8:
+        return False
+    if hub and hub.world and upper_entry(rows):
+        cx = hub.centers[Event.TRIAL]
+    else:
+        from .mp_closed import season_cards
+        trial = next((c for c in season_cards(frame, rows) if c.slot is Event.TRIAL), None)
+        if not trial:
+            return False
+        cx = trial.x
+    x, y = center(token["box"])
+    if (abs(abs(x-cx)-14) > 5 or abs(y-178) > 5
+            or not all(9 <= z <= 32 for z in token["box"][2:])
+            or not isolated_symbols(frame, rows)):
+        return False
+    ranks = [r for r in rows if confidence(r) >= .90 and (q := center(r.get("box")))
+             and abs(q[0]-cx) <= 18 and 206 <= q[1] <= 237 and r["box"][3] >= 24
+             and compact(r["text"]) in TRIAL_TIERS]
+    if len(ranks) != 1:
+        return False
+    gold = cv2.inRange(frame[166:193, cx-36:cx+36], (75, 150, 180), (230, 255, 255))
+    shapes = sorted(cv2.connectedComponentsWithStats(gold)[2][1:], key=lambda b: b[0])
+    if len(shapes) != 2:
+        return False
+    for expected, (left, top, w, h, area) in zip((21, 50), shapes):
+        if (abs(left+w/2-expected) > 2 or abs(top+h/2-12) > 2
+                or not 12 <= w <= 15 or not 11 <= h <= 15 or not 70 <= area <= 108):
+            return False
+        widths = (gold[top:top+h, left:left+w] > 0).sum(axis=1)
+        if max(widths[:2]) > 4 or max(widths[4:7]) < 12 or widths[-1] > 6:
+            return False
+    return True
+
+
+def hub_price_recheck(rows, frame, *, paired_only=False):
     """Permit a fresh observation only. No price is removed from the input guard."""
     if getattr(frame, "shape", ()) != (720, 1280, 3):
         return False
@@ -89,6 +131,12 @@ def hub_price_recheck(rows, frame):
     token = suspects[0]
     pt = center(token.get("box"))
     if not pt:
+        return False
+    from .mp_hub import read_hub
+    hub = read_hub(rows)
+    if _trial_badge_stars(rows, frame, token, hub):
+        return True
+    if paired_only:
         return False
     value = compact(token.get("text"))
     w, h = token["box"][2:]
@@ -109,6 +157,7 @@ def hub_price_recheck(rows, frame):
     # Require independent title and rank evidence across the hub, plus a large
     # badge label adjacent to the thin fragment in the same column.
     titles = (*UPPER_TITLES, "试驾挑战", "大师系列赛", "周末系列赛", "对决", "擂台")
+    centers = (*hub.centers.values(), hub.arena.x) if hub else (210, 495, 780, 1065)
     cards, ranks = set(), set()
     badge = False
     for row in rest:
@@ -116,8 +165,8 @@ def hub_price_recheck(rows, frame):
         if not p or confidence(row) < .9:
             continue
         text = compact(row.get("text"))
-        col = round((p[0]-210)/285)
-        if col not in range(4) or abs(p[0]-210-285*col) > 65:
+        col = min(centers, key=lambda x: abs(p[0]-x))
+        if abs(p[0]-col) > 65:
             continue
         if text in titles and 400 <= p[1] <= 475:
             cards.add(col)
@@ -134,7 +183,7 @@ def hub_price_recheck(rows, frame):
                     and (q := center(r.get("box"))) and abs(q[1]-28) <= 9
                     for x in (497,650,826) if 35 <= q[0]-x <= 108}
         return len(confirmed) >= 3 and len(balances) == 3
-    return badge and len(confirmed) >= 3 and any(abs(pt[0]-210-285*c) <= 45 for c in confirmed)
+    return badge and len(confirmed) >= 3 and any(abs(pt[0]-c) <= 45 for c in confirmed)
 
 
 def vehicle_risk_rows(rows, frame, *, bgr=True):
@@ -197,7 +246,7 @@ def risk_record(rows, action, target):
     text = spend_text(rows)
     cues = SPEND.findall(text)
     return dict(page=dict(cues=cues, store=store_grid(rows),
-                          price=bool(re.search(r"[¥$€£]\d|\d(?:元|円|USD|CNY|[¥$€£])", text))),
+                          price=bool(re.search(r"[¥$€£]\d|\d(?:元|円|[¥$€£])", text))),
                 proposed=dict(action=action, target=target,
                               nearby=[m for row in rows if target and (p := center(row.get("box")))
                                       and abs(p[0]-target[0])<=145 and abs(p[1]-target[1])<=45
@@ -244,16 +293,75 @@ def risk_words(rows):
     return tuple(CRITICAL.findall(merged(rows)) + SPEND.findall(spend_text(rows)))
 
 
+def reminder_conflict(evidence):
+    """Preference boxes must never double as consent, login or purchase controls."""
+    # Even a fragment may veto the acknowledgement. Do not require enough
+    # information to identify the specific login, consent or update dialog.
+    if re.search("是否|登[录陆]|[账帐][号户]|并行存取|顶号|密码|授权|同意|隐私|协议|验证码|绑定|权限|"
+                 "需要更新|更新游戏|更新版本|立即更新|取消|价格|售价|兑换|付费|订阅|续费|包月|交易|出售|"
+                 "重试|放弃|退出|LOGIN|SIGNIN|ACCOUNT|PRIVACY|AGREE|AUTHORIZE|CANCEL|PRICE|"
+                 "CONCURRENT|OTHERDEVICE|DIFFERENTDEVICE|PASSWORD|PINCODE|CONSENT|TERMSOFSERVICE|"
+                 "UPDATEREQUIRED|UPGRADE|SUBSCRI(?:BE|PTION)|PAYMENT|EXCHANGE|RETRY", evidence.all_text):
+        return True
+    return any(w.text.upper() in {"允许","拒绝","回收","赠送","ALLOW","DENY","ACCEPT"}
+               for w in evidence.words)
+
+
+def isolated_symbols(frame, rows, *, limit=1):
+    """Return candidates for passive observation only, never a filtered OCR list."""
+    from .currency_guard import is_forbidden_purchase_visual
+    rows = list(rows)
+    marks = [r for r in rows if compact(r.get("text")) in ("¥", "$", "€", "£")]
+    if (not 1 <= len(marks) <= limit or store_grid(rows)
+            or sorted(risk_words(rows)) != sorted(compact(r["text"]) for r in marks)
+            or risk_words([r for r in rows if r not in marks])
+            or re.search("确认|是否|确定|取消|价格|售价|兑换|重试|暂停|CONFIRM|CANCEL|PRICE", merged(rows))
+            or any(price_near(rows, mark) for mark in marks) or is_forbidden_purchase_visual(frame)):
+        return ()
+    return tuple(marks)
+
+
 def weak_receipt_symbol(frame, rows):
     """Only request a new capture. A number, another risk or a dialog vetoes retry."""
-    from .currency_guard import is_forbidden_purchase_visual
-    marks = [r for r in rows if compact(r.get("text")) in ("¥", "￥", "$", "€", "£")]
-    if len(marks) != 1 or not 0 < confidence(marks[0], 1.) < .6:
-        return False
-    return (risk_words(rows) == (compact(marks[0]["text"]),)
-            and not price_near(rows, marks[0]) and not store_grid(rows)
-            and not re.search("确认|是否|确定|取消|价格|售价|重试|暂停|CONFIRM|CANCEL|PRICE", merged(rows))
-            and not is_forbidden_purchase_visual(frame))
+    marks = isolated_symbols(frame, rows)
+    return len(marks) == 1 and 0 < confidence(marks[0], 1.) < .6
+
+
+def review_delay(minimum, index):
+    """Vary the interval so a periodic shine doesn't block the same field on each capture."""
+    return minimum + .19 * (index % 4)
+
+
+def review_wallet(blue, coins):
+    """Remember each visible amount across a single, input-free recheck.
+
+    A receipt may have no wallet. Once a field appears it must stay readable
+    and unchanged, including if the original observation lacked that field.
+    """
+    def unchanged(current_blue, current_coins):
+        nonlocal blue, coins
+        if blue is None:
+            blue = current_blue
+        if coins is None:
+            coins = current_coins
+        return (current_blue, current_coins) == (blue, coins)
+    return unchanged
+
+
+def clean_pair(probe, *, interval, attempts=8):
+    """Each probe waits, captures, and checks identity and all guards without input.
+
+    Only a recognized transient can return None. Hard vetoes propagate immediately.
+    The calling page supplies its own fresh evidence and any cross-frame checks.
+    """
+    previous = False
+    for i in range(attempts):
+        evidence = probe(review_delay(interval, i))
+        ready = evidence is not None and evidence is not False
+        if ready and previous:
+            return evidence
+        previous = ready
+    return None
 
 
 def untrusted_risk(raw, reliable):

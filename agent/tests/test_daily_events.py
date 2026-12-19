@@ -1107,95 +1107,32 @@ class TestDailyLoop(unittest.TestCase):
         e.base = replace(e.base, goals=CUP)
         self.assertIs(e.control_rows(None, frame, area), rows)
 
-    def test_ford_cny_is_a_plate_only_after_stationary_rechecks(self):
+    def test_edition_names_and_latin_currency_codes_never_need_plate_exceptions(self):
         e = self.session
         e.frame = np.zeros((720, 1280, 3), np.uint8)
-        e.car_list, e.record = Mock(return_value=True), Mock()
-        e.rows = [row("车辆选择", 166, 98), row("选择参与此赛事的车辆。", 200, 135),
-                  row("FORD", 377, 578),
-                  dict(text="GT CNY EDITION", box=[361, 588, 104, 19], confidence=.94)]
-        e.text = "".join(r["text"] for r in e.rows)
-        with patch("ma9_agent.daily_events.read_balances", return_value=e.base.balance) as wallet:
-            with self.assertRaisesRegex(RuntimeError, "CNY"):
+        e.reader, e.record = Mock(), Mock()
+        for name in ("GT CNY EDITION", "GT CNY ED", "FENYR SUPER SPORT CNY FOITION",
+                     "SUPER SPORT CNY EO", "CNY", "USD", "RMB"):
+            with self.subTest(name=name):
+                e.rows = [row("车辆选择", 166, 98), row("选择参与此赛事的车辆。", 200, 135),
+                          row("FORD", 377, 578), dict(text=name, box=[361, 588, 104, 19], confidence=.94)]
+                e.text = "".join(r["text"] for r in e.rows)
+                self.assertIsNone(guard_reason(e.frame, e.rows))
                 e.safe()
-            e.read.assert_not_called()
-            paste(e.frame, "ford_gt_cny", 357, 454)
-            e.safe()
-            self.assertEqual(e.read.call_count, 2)
-            self.assertEqual(guard_reason(e.frame, e.rows), "CNY")
-            brand = e.rows[2]
-            e.rows[2] = row("ORC", 377, 578, .69)
-            e.reader = Mock()
-            e.reader.read.return_value = [brand, e.rows[3]]
-            e.safe()
-            self.assertEqual(e.reader.read.call_count, 3)
-            e.reader.read.return_value.append(row("6元", 442, 590, .15))
-            with self.assertRaisesRegex(RuntimeError, "CNY"):
-                e.safe()
-            e.rows[2] = brand
-            for text in ("购买", "50", "确认", "价格", "CNY", "充值", "¥", "6元", "蓝币", "断开连接"):
-                e.rows.append(row(text, 479, 595, .1))
-                with self.assertRaises(RuntimeError, msg=text):
-                    e.safe()
-                e.rows.pop()
-            wallet.side_effect = [e.base.balance, (e.base.balance[0]-1, e.base.balance[1])]
-            with self.assertRaisesRegex(RuntimeError, "余额变化"):
-                e.safe()
+                e.read.assert_not_called()
+                e.reader.read.assert_not_called()
         e.tap.assert_not_called()
 
-    def test_clipped_ford_still_requires_art_both_lines_and_no_price(self):
+    def test_prices_and_account_warnings_still_block_a_new_year_car(self):
         e = self.session
         e.frame = np.zeros((720, 1280, 3), np.uint8)
-        e.car_list, e.record, e.reader = Mock(return_value=True), Mock(), Mock()
-        e.frame[454:608, 1211:] = s._template(IMAGES, "ford_gt_cny")[:, :69]
-        e.rows = [row("车辆选择", 166, 98), row("选择参与此赛事的车辆。", 200, 135),
-                  dict(text="GT CNY ED", box=[1218, 588, 61, 19], confidence=.86)]
-        e.text = "".join(r["text"] for r in e.rows)
-        plate = [row("FORD", 1235, 578), row("GT CNY E", 1248, 597)]
-        e.reader.read.return_value = plate
-        with patch("ma9_agent.daily_events.read_balances", return_value=e.base.balance):
-            e.safe()
-            self.assertEqual(e.read.call_count, 2)
-            for extra in (row("购买", 299, 490), row("6", 1202, 591, .12), row("价格", 548, 210)):
-                e.rows.append(extra)
-                with self.assertRaises(RuntimeError):
-                    e.safe()
-                e.rows.pop()
-            e.reader.read.return_value = [plate[0], row("GT CNY 6", 1248, 597)]
-            with self.assertRaises(RuntimeError):
-                e.safe()
-            e.reader.read.return_value = plate
-            for region in ((454, 555), (571, 585), (588, 608)):
-                a, b = region
-                original = e.frame[a:b, 1211:].copy()
-                e.frame[a:b, 1211:] = 0
-                with self.assertRaises(RuntimeError):
-                    e.safe()
-                e.frame[a:b, 1211:] = original
-        e.tap.assert_not_called()
-
-    def test_fenyr_cny_needs_both_title_lines_and_a_clean_wallet(self):
-        e = self.session
-        e.frame = np.zeros((720, 1280, 3), np.uint8)
-        e.car_list, e.record, e.reader = Mock(return_value=True), Mock(), Mock()
-        e.rows = [row("车辆选择", 166, 98), row("选择参与此赛事的车辆。", 200, 135),
-                  row("W MOTORS", 706, 337),
-                  dict(text="FENYR SUPER SPORT CNY FOITION", box=[678, 352, 119, 13], confidence=.89)]
-        e.text = "".join(r["text"] for r in e.rows)
-        e.reader.read.return_value = []
-        with patch("ma9_agent.daily_events.read_balances", return_value=e.base.balance):
-            for name in ("fenyr_cny", "fenyr_cny_offset"):
-                paste(e.frame, name, 679, 212)
-                e.read.reset_mock()
-                e.safe()
-                self.assertEqual(e.read.call_count, 2)
-                for extra in (row("6.00", 812, 358), row("充值", 219, 381, .1), row("CNY", 447, 510)):
-                    e.rows.append(extra)
-                    with self.assertRaises(RuntimeError):
-                        e.safe()
-                    e.rows.pop()
-            e.frame[350:363, 680:798] = 0
-            with self.assertRaises(RuntimeError):
+        for text in ("购买", "50", "6.00", "确认", "价格", "充值", "支付", "¥", "￥", "$", "€", "£",
+                     "6元", "6円", "蓝币", "点券", "断开连接"):
+            e.rows = [row("车辆选择", 166, 98), row("选择参与此赛事的车辆。", 200, 135),
+                      dict(text="GT CNY EDITION", box=[361, 588, 104, 19], confidence=.94),
+                      row(text, 479, 595, .1)]
+            e.text = "".join(r["text"] for r in e.rows)
+            with self.assertRaises(RuntimeError, msg=text):
                 e.safe()
         e.tap.assert_not_called()
 
@@ -1214,7 +1151,7 @@ class TestDailyLoop(unittest.TestCase):
             self.assertIsNone(e.free_card_beside_promo())
             paste(e.frame, "promo_free_ticket", 770, 485)
             self.assertEqual(e.free_card_beside_promo(), (731, e.base.balance))
-            for text in ("充值", "购买", "6元", "确认", "CNY", "蓝币", "网络异常"):
+            for text in ("充值", "购买", "6元", "确认", "￥", "蓝币", "网络异常"):
                 e.rows.append(row(text, 960, 581, .1))
                 with self.assertRaises(RuntimeError):
                     e.leave_promo()

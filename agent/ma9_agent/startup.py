@@ -20,17 +20,20 @@ def option(context, name, key, default):
 
 
 def wake_and_prepare(context, root, channel, *, multiplayer=False):
-    from .game_client import wake
+    from .game_client import selected_channel, wake
     from .mp_entry import reach_multiplayer
     from .mp_runtime import _emit_mp_gui_log
-    from .player_workflow import stage
+    from .player_workflow import current, stage
 
     stage("开始唤醒")
+    channel = selected_channel(context, channel)
     report = wake(context, channel)
-    _emit_mp_gui_log(context, report["message"])
     if stopping(context) or report["status"] not in ("launched", "already_open"):
         stage("开始唤醒", reason=report["message"])
+        if current.get() is None:
+            _emit_mp_gui_log(context, "[出现异常] [开始唤醒] " + report["message"])
         return False
+    _emit_mp_gui_log(context, "[开始唤醒] " + report["message"])
     trace = {}
     stage("处理启动画面与上一局结算", evidence="debug/navigation")
     huawei = report.get("foreground") == "华为" or channel == "华为"
@@ -39,7 +42,7 @@ def wake_and_prepare(context, root, channel, *, multiplayer=False):
     ok = reach_multiplayer(context, root, "all" if multiplayer else "main",
                            startup="smart", report=trace, huawei=huawei)
     if ok and not stopping(context):
-        _emit_mp_gui_log(context, "已确认游戏主界面，开始执行后续任务")
+        _emit_mp_gui_log(context, "[开始唤醒] 已确认游戏主界面 · 开始执行后续任务")
     if not ok:
         stage("恢复游戏页面", reason=trace.get("message") or trace.get("reason", "未确认游戏主界面"),
               recovery=[s["action"] for s in trace.get("steps", []) if "action" in s])
@@ -74,7 +77,7 @@ class JoinRace:
         check_risk(frame, words)
         from .mp_runtime import _emit_mp_gui_log
         if not self.pending:
-            _emit_mp_gui_log(self.context, "发现当前比赛，等待确认驾驶画面和结算")
+            _emit_mp_gui_log(self.context, "[开始唤醒] 发现当前比赛 · 等待确认驾驶画面和结算")
         self.pending = True
         self.trace["race_seen"] = True
         if self.mode != "smart" or self.attempted or stopping(self.context):
@@ -84,7 +87,7 @@ class JoinRace:
         self.streak = self.streak + 1 if strong else 0
         if self.streak >= 2 and not stopping(self.context):
             self.attempted = True
-            _emit_mp_gui_log(self.context, "已确认局内画面，使用通用智能驾驶完成当前比赛")
+            _emit_mp_gui_log(self.context, "[开始唤醒] 已确认局内画面 · 使用通用智能驾驶完成当前比赛")
             self.drive()
         return True
 

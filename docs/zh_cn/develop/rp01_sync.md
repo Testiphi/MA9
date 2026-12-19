@@ -19,7 +19,7 @@
 
 ```powershell
 $py = '.\.venv\Scripts\python.exe'
-$src = '..\MutualExclusionAllocator'
+$src = 'E:\hzz\work\MutualExclusionAllocator'
 $tool = 'tools/sync_mea_strategy.py'
 $raw = & $py -X utf8 -B $tool --source-dir $src --dry-run
 if ($LASTEXITCODE -ne 0) { throw ($raw -join [Environment]::NewLine) }
@@ -33,13 +33,14 @@ $reviewed = $report.approval_sha256
 
 - inputs、before、after 分别为实际输入、本地原件、候选输出（含只读覆盖表）逐文件 SHA-256。tool 固定本次转换工具版本。approval_sha256 绑定以上摘要、服别和 CSV 选择。不要在应用前自动用新摘要替换已审核值。
 - sources 最多回查各源文件最近 80 次提交，用文件内容核对 LF 与 CRLF 两种工作树字节。历史不可用时提交号为空，不能以仓库 HEAD 替代来源。CSV 按实际字节核对。未经上游确认，不能据此声称网站已发布。
-- catalog 列出上游与本地目录两个层次的变化。strategy.references 按车型统计全档引用次数。只有 CSV 外、未配置分区且零引用的扩展车型可列入 excluded。禁止用其他服属性补齐。已配置分区、未知成绩引用、别名歧义、非规范引用、删车、稳定 ID 不一致、关键字段缺失、多车行、重复 JSON 键等均中止。失败报告给出首个阻断原因，修复后需重跑。
+- catalog 列出上游与本地目录两个层次的变化。strategy.references 按车型统计全档引用次数。只有 CSV 外、未配置分区且零引用的扩展车型可列入 excluded。禁止用其他服属性补齐。已配置分区、未知成绩引用、别名歧义、非规范引用、删除国服车型、稳定 ID 不一致、关键字段缺失、多车行、重复 JSON 键等均中止。失败报告给出首个阻断原因，修复后需重跑。
+- 遇到 `catalog.upstream_removed`，工具用安装时的摘要定位旧版车型和成绩文件，重建两份策略并与现有内容核对。仅当撤回项原在排除表中、无分区、引用、别名、显式 ID 或星级规则，且与保留车型名称和 ID 无冲突，才记入 `catalog.withdrawn_exclusions`。发现撤回却缺少回放证据时中止。审核时逐项对照上游清单。
 - comparison.details 按大地图、小地图、分区和档位匹配。相同 ID 先配对完全一致的记录，再按星级、OC 和跑法相近程度、时间及位置匹配剩余行。保留重复条目和 1 起算的原位置。同车有多个变体时逐项核实配对。reordered 只计算保留候选的相对顺序改变。条目计数与排序组数可重叠。raw_only_groups 是原始结构变化但转换语义一致的组，未取到原始历史时为 null。format_only 代表 JSON 内容一致但字节不同。自动档另由旧算法直接从原始输入复算，再逐组校验 v2 按 ID 保留首次出现后与 v1 完全相等。
 - 输出保留原有换行风格，结构相同的 JSON 复用原字节。无论是否重写，段位覆盖文件都不属于输出。正式应用前应核实上游权威版本和本地预检结果，并避免同时构包或让其他程序读取、改写这四个文件。
 
 ## 正式应用与回退
 
-**以下为收到上游回执、审核摘要且允许正式回写后的操作。2026-12-14 批次已经授权并完成，勿重复应用旧摘要。** 预检与应用使用同一 PowerShell 会话。
+**以下为收到上游回执、审核摘要且允许正式回写后的操作。已完成的批次勿重复应用旧摘要。** 预检与应用使用同一 PowerShell 会话。
 
 ```powershell
 $applied = & $py -X utf8 -B $tool --source-dir $src --apply $reviewed
@@ -70,4 +71,4 @@ $env:PYTHONPATH = 'agent;.;agent/tests;tools'
 & $py -X utf8 -B -m unittest test_rp01_sync tools.test_duel_selection test_mea_strategy test_duel_selection test_duel_attack_lineup test_duel_attack_session test_duel_position test_duel_defense_setup test_duel_map_candidates
 ```
 
-测试使用隔离样例执行实际写入和失败恢复。可将 MA9_STRATEGY_REF_REPO 指向已核对的本地 RacePick 参考副本，启用 Node 对照。见[本次差异与验收](rp01_20261214.md)。
+测试使用隔离样例执行实际写入和失败恢复。可将 MA9_STRATEGY_REF_REPO 指向已核对的本地 RacePick 参考副本，启用 Node 对照。各批次的差异与验收见 [2026-12-14 回执](rp01_20261214.md) 和 [2026-12-17 回执](rp01_20261217.md)。

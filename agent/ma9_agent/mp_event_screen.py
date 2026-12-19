@@ -7,8 +7,9 @@ import re
 import cv2
 import numpy as np
 
-from .mp_event_pool import Event, UPPER_TITLES
-from .screen_evidence import Evidence, only, words_in
+from .mp_event_pool import Event
+from .mp_hub import card_unavailable, read_hub
+from .screen_evidence import Evidence, back_arrow as _back_arrow, only, words_in
 
 
 CLASSIC_LIMIT = 34000
@@ -70,14 +71,14 @@ def locate_entry(rows, event: Event) -> Entry | None:
         return None
     # Derive the title line from the two outer cards. A numeric rank above
     # the title, or a different number of columns, cannot shift the target.
-    strip = (30, 355, 1250, 476)
-    classic = rows.unique((30, 355, 435, 476), UPPER_TITLES, .90)
-    arena = rows.unique(strip, {"对决", "擂台"}, .90)
-    if not classic or not arena or abs(classic.y-arena.y) > 25:
+    hub = read_hub(rows)
+    if not hub or event not in hub.centers or card_unavailable(rows, hub.centers[event]):
         return None
+    classic, arena = hub.left, hub.arena
     line = (classic.y + arena.y) / 2
     series = rows.unique((30, line+20, 1250, line+62), {SERIES[event]}, .90)
-    if not series or not classic.x + 160 < series.x < arena.x - 160:
+    if (not series or not classic.x + 160 < series.x < arena.x - 160
+            or hub.world and abs(series.x-hub.centers[event]) > 45):
         return None
     title = only(w for w in rows.region((series.x-38, line-18, series.x+39, line+19), .90))
     if not title or not 19 <= series.y-title.y <= 55:
@@ -102,26 +103,67 @@ def locate_entry(rows, event: Event) -> Entry | None:
     return Entry(event, name, clock.text, title.point, series.point, clock.point)
 
 
-def rank_dashes(frame):
+def _canvas_720p(frame):
+    if frame is None or getattr(frame, "ndim", 0) != 3 or frame.shape[2] < 3:
+        return None
+    if frame.shape[0] == 720:
+        return frame
+    try:
+        from .viewport import to_height_720p
+
+        return to_height_720p(frame)[0]
+    except ValueError:
+        return None
+
+
+def rank_dashes(frame, *, offset_x: int = 0):
     """The unranked marker is two short white dashes, not the numeral 1 in the label below."""
-    if frame is None:
+    canvas = _canvas_720p(frame)
+    if canvas is None:
         return False
-    mask = (frame[550:590, 72:200].min(axis=2) > 170).astype(np.uint8)
+    x0 = max(0, 72 + int(offset_x))
+    x1 = min(canvas.shape[1], 200 + int(offset_x))
+    if x1 - x0 < 40:
+        return False
+    mask = (canvas[550:590, x0:x1].min(axis=2) > 170).astype(np.uint8)
     stats = cv2.connectedComponentsWithStats(mask)[2][1:]
     boxes = sorted((x, y, w, h) for x, y, w, h, pixels in stats if pixels >= 6)
     return (len(boxes) == 2 and all(7 <= w <= 13 and 2 <= h <= 6 and 19 <= y <= 25
                                    for _, y, w, h in boxes)
-            and 6 <= boxes[0][0] <= 12 and 11 <= boxes[1][0] - boxes[0][0] <= 18)
+            and (6 <= boxes[0][0] <= 12 or offset_x > 0 and 4 <= boxes[0][0] <= 36)
+            and 11 <= boxes[1][0] - boxes[0][0] <= 18)
 
 
-def _single_zero(frame):
+def _single_zero(frame, *, offset_x: int = 0):
     """Recognize a solitary hollow zero on the first-run score tile, never a blank tile."""
-    mask = (frame[550:591, 300:475].min(axis=2) > 160).astype(np.uint8)
+    canvas = _canvas_720p(frame)
+    if canvas is None:
+        return False
+    x0 = max(0, 300 + int(offset_x))
+    x1 = min(canvas.shape[1], 475 + int(offset_x))
+    if x1 - x0 < 50:
+        return False
+    mask = (canvas[550:591, x0:x1].min(axis=2) > 160).astype(np.uint8)
     contours, _ = cv2.findContours(mask, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
     boxes = sorted(cv2.boundingRect(c) for c in contours if cv2.contourArea(c) > 3)
-    return (len(boxes) == 2 and 250 <= mask.sum() <= 337 and all(
-        abs(a-b) <= 2 for box, reference in zip(boxes, ((15, 9, 18, 29), (19, 11, 11, 24)))
-        for a, b in zip(box, reference)))
+    if len(boxes) != 2 or not (240 <= mask.sum() <= 350):
+        return False
+    if offset_x == 0:
+        return all(
+            abs(a - b) <= 2
+            for box, reference in zip(boxes, ((15, 9, 18, 29), (19, 11, 11, 24)))
+            for a, b in zip(box, reference)
+        )
+    outer, inner = boxes
+    return (
+        abs(outer[1] - 9) <= 3
+        and abs(outer[2] - 18) <= 3
+        and abs(outer[3] - 29) <= 3
+        and abs(inner[0] - outer[0] - 4) <= 2
+        and abs(inner[1] - 11) <= 3
+        and abs(inner[2] - 11) <= 3
+        and abs(inner[3] - 24) <= 3
+    )
 
 
 @dataclass(frozen=True)
@@ -145,43 +187,69 @@ class EventLobby:
 
 def read_event_lobby(rows, frame, event: Event) -> EventLobby | None:
     """A missing rating is allowed on the first race. Missing series score is never zero."""
-    rows = Evidence.read(rows)
+    from .mp_classic_screen import _scale_ocr_rows_to_720p
+    from .viewport import ViewportLayout
+
+    if not isinstance(rows, Evidence):
+        scaled, canvas_w = _scale_ocr_rows_to_720p(
+            [r for r in (rows or ()) if isinstance(r, dict) or hasattr(r, "get")],
+            frame,
+        )
+        rows = Evidence.read(scaled, max_width=canvas_w, max_height=720)
+    else:
+        canvas_w = max(1280, int(frame.shape[1]) if frame is not None and getattr(frame, "ndim", 0) >= 2 and frame.shape[0] == 720 else 1280)
     if _closed(rows):
         return None
-    series = only(t for t, _, _ in words_in(rows, (45, 169, 466, 211)) if "系列赛" in t)
-    title = only(t for t, _, _ in words_in(rows, (45, 116, 456, 169))
+
+    layout = ViewportLayout.from_frame(frame) if frame is not None and getattr(frame, "ndim", 0) >= 2 else None
+    is_wide = bool((layout and layout.is_ultrawide) or canvas_w > 1280)
+    dx = 0
+    if is_wide:
+        score_lbls = [w.x for w in rows.words if w.text == "系列赛分数" and 585 <= w.y <= 628]
+        if score_lbls:
+            dx = max(0, min(260, int(round(score_lbls[0] - 408))))
+        elif layout is not None:
+            dx = max(0, layout.active_left)
+
+    series = only(t for t, _, _ in words_in(rows, (45 + dx, 169, 466 + dx, 211)) if "系列赛" in t)
+    title = only(t for t, _, _ in words_in(rows, (45 + dx, 116, 456 + dx, 169))
                  if re.fullmatch("[一-鿿]{2,12}", t))
     if (series != SERIES[event] or not title or title == "经典系列赛"
             or (title == Event.TRIAL.value) != (event is Event.TRIAL)):
         return None
-    header = list(words_in(rows, (50, 78, 407, 119)))
+    header = list(words_in(rows, (50 + dx, 78, 407 + dx, 119)))
     remaining = _countdown(header)
     if not remaining or not any("结束倒计时" in t for t, _, _ in header):
         return None
-    for text, left, right in (("排行榜", 80, 275), ("里程碑", 315, 500), ("奖励", 553, 742),
-                              ("开始", 1010, 1220)):
+    start_l, start_r = (1010, 1220)
+    if is_wide:
+        right_edge = layout.active_right if layout is not None else canvas_w
+        start_l = right_edge - (1280 - 1010) - 48
+        start_r = right_edge - (1280 - 1220) + 24
+    for text, left, right in (("排行榜", 80 + dx, 275 + dx), ("里程碑", 315 + dx, 500 + dx),
+                              ("奖励", 553 + dx, 742 + dx), ("开始", start_l, start_r)):
         if [t for t, _, _ in words_in(rows, (left, 625, right, 684))] != [text]:
             return None
-    if not any(t == "系列赛分数" for t, _, _ in words_in(rows, (298, 591, 535, 621))):
+    if not any(t == "系列赛分数" for t, _, _ in words_in(rows, (298 + dx, 591, 535 + dx, 621))):
         return None
-    score = _number(rows, (300, 543, 525, 590))
-    rank = _number(rows, (70, 543, 287, 590), low=1, high=5000000)
-    rating = _number(rows, (115, 278, 355, 330), low=100, high=9999)
-    first = bool(rank_dashes(frame))
+    score = _number(rows, (300 + dx, 543, 525 + dx, 590))
+    rank = _number(rows, (70 + dx, 543, 287 + dx, 590), low=1, high=5000000)
+    rating = _number(rows, (115 + dx, 278, 355 + dx, 330), low=100, high=9999)
+    first = bool(rank_dashes(frame, offset_x=dx))
     if first and (rank is not None or rating is not None or score not in (None, 0)):
         return None
-    if (first and score is None and _single_zero(frame)
+    if (first and score is None and _single_zero(frame, offset_x=dx)
             and all(w.text == "0" or (w.score < .82 and not any(ch.isdigit() for ch in w.text))
-                    for w in rows.region((300, 543, 525, 590), 0))):
+                    for w in rows.region((300 + dx, 543, 525 + dx, 590), 0))):
         score = 0
     if not first and (rank is None or rating is None):
         return None
     league = None
     if event is Event.TRIAL:
-        initial = any(t == "从这个联赛" for t, _, _ in words_in(rows, (110, 275, 360, 332)))
+        initial = any(t == "从这个联赛" for t, _, _ in words_in(rows, (110 + dx, 275, 360 + dx, 332)))
         if first != initial:
             return None
-        badges = [w for w in rows.region((60, 274, 315, 355), 0) if w.text in TRIAL_TIERS]
+        badges = [w for w in rows.region((60 + dx, 274, 315 + dx, 355), 0) if w.text in TRIAL_TIERS]
         if len({w.text for w in badges}) > 1:
             return None
         badge = only({w.text for w in badges if w.score >= .7})
@@ -246,13 +314,6 @@ def _tail(frame, boxes):
 
 def _same_view(left, right):
     return (cv2.absdiff(left[195:658], right[195:658]).mean(axis=2) > 42).mean() < .045
-
-
-def _back_arrow(frame):
-    corner = frame[:48, :58]
-    return ((corner.min(axis=2) > 215).mean() > .90 and all(
-        (corner[y:y+4, x:x+4].max(axis=2) < 100).mean() > .20
-        for x, y in ((32, 28), (42, 16), (42, 40))))
 
 
 def _same_body(left, right, old, new):

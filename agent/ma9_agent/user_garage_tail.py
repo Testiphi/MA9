@@ -84,6 +84,10 @@ def convergence(before_image,before,after_image,after):
 class TailObserver:
     def __init__(self):
         self.previous=None;self.receipts=set();self.streak=[];self.r_context=None
+    def reset_motion(self):
+        # A detour/resample cannot bridge two putative end-of-list swipes.
+        self.previous = None
+        self.streak = []
     def __call__(self,sample):
         images,frames=sample["images"],sample["pair"]["confirmation_frames"]
         current=layout(images[1]);first=layout(images[0]);receipt=sample.get("receipt")

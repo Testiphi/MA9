@@ -13,6 +13,62 @@ def season_label(rows):
     return screen.text_in(rows, (285, 627, 423, 715), 0.82) == "赛季赛事"
 
 
+def _season_clock(frame, rows):
+    """Read only the known home countdown overlapping the price detector.
+
+    The pink spot is a tail light. Neither it nor the yellow season CTA
+    is ever a target. A single reading cannot grant even a card tap.
+    """
+    from . import huawei_overlay
+    from .common_popups import classify_common_popup
+    from .currency_guard import PURCHASE_MODAL_ROIS_720P, SpendDecisionStatus
+    from .popup_recognition import PopupObservation
+    from .popup_vision import _join_roi_text
+    from .screen_risk import risk_words, store_grid
+
+    if (frame.shape != (720, 1280, 3) or not season_label(rows) or risk_words(rows)
+            or store_grid(rows) or huawei_overlay.candidate(frame)):
+        return None
+    obs = PopupObservation(frame, rows)
+    if (obs.blocked or obs.spend_overlay or obs.explicit_spend or obs.account() or obs.no_close
+            or re.search(r"同意|授权|登录|并行存取|账号|帐号|验证码|取消|是否|确认|确定|继续|价格|售价|兑换|"
+                         r"不再|重试|暂停|退出|CANCEL|CONFIRM|PRICE|LOGIN|ACCOUNT|SIGNIN|RETRY", obs.all_text)):
+        return None
+    popup = classify_common_popup(rows, frame=frame, allow_settlement=False)
+    if (not popup or popup.reason != "forbidden_purchase_close_x" or popup.target != (1088, 300)
+            or not popup.currency_verdict
+            or popup.currency_verdict.status != SpendDecisionStatus.BLOCKED_PRICE_BUTTON
+            or {k for k, v in popup.currency_verdict.evidence.items() if v} != {"right_looks_like_price"}):
+        return None
+    parts = {k: _join_roi_text(rows, box) for k, box in PURCHASE_MODAL_ROIS_720P.items()}
+    clock = parts["right_btn"]
+    if (not re.fullmatch(r"00:([01]\d|2[0-3]):[0-5]\d:[0-5]\d", clock)
+            or parts["left_btn"] or parts["body"] not in ("", "-")
+            or not re.fullmatch(r"下一奖励[:：]\d+", parts["title"])):
+        return None
+    for rect, expected in (
+        ((490, 627, 655, 713), "每日赛事"), ((710, 627, 880, 713), "多人游戏"),
+        ((452, 75, 775, 136), "速度纪元"), ((70, 504, 394, 601), "更多赛事"),
+        ((54, 279, 405, 347), "HYUNDAINVISION74"), ((24, 350, 251, 396), "称霸模式"),
+        ((741, 457, 955, 493), "赛事结束倒计时:"), ((630, 495, 934, 549), clock),
+        ((950, 455, 1198, 550), "进入"),
+    ):
+        if screen.text_in(rows, rect, .89) != expected:
+            return None
+    if (screen.text_in(rows, (50, 275, 405, 474), 0).lstrip("-") != "HYUNDAINVISION74称霸模式"
+            or screen.text_in(rows, (630, 450, 1195, 580), 0) != "赛事结束倒计时:进入" + clock):
+        return None
+    light = cv2.inRange(frame[289:312, 1079:1096], (35, 0, 185), (155, 75, 255))
+    yellow = cv2.inRange(frame[485:520, 961:1017], (0, 200, 225), (40, 255, 255))
+    red = cv2.inRange(frame[493:547, 715:924], (0, 0, 170), (100, 100, 255))
+    white = cv2.inRange(frame[493:547, 642:715], (188, 188, 188), (255, 255, 255))
+    if (not 160 <= cv2.countNonZero(light) <= 215 or cv2.countNonZero(yellow) < .94 * yellow.size
+            or cv2.countNonZero(red) < 1100 or cv2.countNonZero(white) < 700):
+        return None
+    _, hours, minutes, seconds = map(int, clock.split(":"))
+    return hours * 3600 + minutes * 60 + seconds
+
+
 def panel(rows, frame):
     """Left thumbnails and right hero are independent. Only the hero owns Start."""
 
@@ -46,20 +102,52 @@ def panel(rows, frame):
 
 
 def open_from_home(s):
-    if not season_label(getattr(s, "rows", [])):
-        return False
+    rows = getattr(s, "rows", [])
+    if not season_label(rows):
+        # A moving glint can hide part or all of the season tab label.
+        # The neighbouring tabs only permit waiting. Every action below
+        # still needs the full label twice and the original safety checks.
+        if (screen.text_in(rows, (285, 627, 423, 715), .82) not in ("", "赛赛事", "赛季事")
+                or screen.text_in(rows, (495, 627, 640, 715), .82) != "每日赛事"
+                or screen.text_in(rows, (714, 627, 858, 715), .82) != "多人游戏"):
+            return False
     home = navigation_template(s.root)
     folder = s.images / "navigation/home/season"
     roi = (310, 637, 398, 709)
     previous = wallet = None
     sent = set()
+    clocks = []
     for attempt in range(16):
         if attempt:
             s.read(0.42)
-        if guard_reason(s.frame, s.rows):
+        reason = guard_reason(s.frame, s.rows)
+        if reason:
             previous = None
+            tick = None
+            if (reason == "forbidden_purchase_close_x" and "N74赛事卡" not in sent
+                    and screen.match(s.frame, folder, "selected", roi, .93)):
+                tick = _season_clock(s.frame, s.rows)
+            balance = read_balances(s.frame, s.rows) if tick else None
+            if not balance:
+                clocks.clear()
+                continue
+            require(wallet is None or wallet == balance, "赛季入口余额变化")
+            wallet = balance
+            if clocks and not 0 <= clocks[-1] - tick <= 4:
+                clocks.clear()
+            clocks = (clocks + [tick])[-3:]
+            if len(clocks) == 3 and 1 <= clocks[0] - tick <= 6:
+                s.save()
+                s.tap(212, 383, "N74赛事卡")
+                sent.add("N74赛事卡")
+                s.read(1.6)
             continue
-        if not season_label(s.rows) or route(s.frame, s.rows, "main", home) != ("ready", "main_tabs"):
+        clocks.clear()
+        # Multiplayer is also a home tab. Its own hub recognition takes
+        # precedence in navigation even when the season tab is visible.
+        if not season_label(s.rows) or route(s.frame, s.rows, "main", home) not in (
+            ("ready", "main_tabs"), ("ready", "hub")
+        ):
             previous = None
             continue
         balance = read_balances(s.frame, s.rows)

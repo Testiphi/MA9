@@ -40,7 +40,9 @@ import hashlib
 from copy import deepcopy
 import base64
 import zlib
+from collections import Counter
 from difflib import SequenceMatcher
+from functools import lru_cache
 from typing import Any, Iterable, Sequence
 
 import cv2
@@ -296,7 +298,11 @@ def read_owned_filter(image: np.ndarray, ocr: Iterable[dict[str, Any]] | None = 
     if page is not None and page != observed_page:
         return {"state": OWNED_UNKNOWN, "page": observed_page,
                 "reasons": ["caller_page_disagrees_with_visual_context"], "executable": False}
-    page = observed_page
+    return _filter_on_observed_page(image, observed_page)
+
+
+def _filter_on_observed_page(image, page):
+    """Reuse the visual classification of this frame only, never a caller's page hint."""
     if page != PAGE_FILTER_PANEL:
         return {"state": OWNED_UNKNOWN, "page": page,
                 "reasons": ["owned_filter_only_readable_inside_the_filter_panel"],
@@ -821,9 +827,18 @@ def _digit_three_seven_geometry(ink):
     diagonal=bool(len(centres)>=5 and all(c is not None for c in centres)
                   and all(b<=a for a,b in zip(centres,centres[1:])) and centres[0]-centres[-1]>=w*.3)
     three=bool(not counters and top and bottom and right_columns)
+    # A narrow 7 can lose one pixel immediately under the cap at the
+    # darkest threshold. Keep the entire descending stroke monotone below
+    # that joint and require the other thresholds to see a normal 7.
+    cap_joint = bool(not counters and not bottom and top == [0, 1] and len(centres) >= 8
+                     and all(c is not None for c in centres)
+                     and centres[1] == centres[0] + .5
+                     and centres[1] >= w - 2 and centres[-1] <= w * .35
+                     and centres[1] - centres[-1] >= w * .45
+                     and all(0 <= a-b <= 1 for a, b in zip(centres[1:], centres[2:])))
     seven=bool(not counters and top and not bottom and diagonal)
     result.update(counter_count=len(counters),top_cap_rows=top,bottom_cap_rows=bottom,right_bowl_columns=right_columns,
-                  body_row_centres=centres,down_left_diagonal=diagonal)
+                  body_row_centres=centres,down_left_diagonal=diagonal,seven_cap_joint=cap_joint)
     if three!=seven:result['value']='3' if three else '7'
     return result
 
@@ -860,7 +875,14 @@ def _same_class_numeric_glyph_identity(frame,names,box,catalog,identity,grade):
             check.update(_digit_three_seven_geometry(glyph),glyph_box=glyph_box)
         checks.append(check)
     evidence.update(checks=checks,original_name_ocr=[dict(item) for item in ordered],independent_grade=dict(grade),expected_OCR_digit=model_key[position])
-    if not all(check['value']==model_key[position] for check in checks):return None,evidence
+    digit = model_key[position]
+    if len(checks) != 3:
+        return None, evidence
+    if (digit == '7' and checks[0]['value'] is None and checks[0].get('seven_cap_joint')
+            and all(check['value'] == '7' for check in checks[1:])):
+        evidence['cap_joint_corroborated'] = True
+    elif not all(check['value'] == digit for check in checks):
+        return None, evidence
     confidence=min(identity['confidence'],*(float(item['confidence']) for item in ordered))
     result={**identity,'status':'unique','reasons':[],'candidates':[selected['id']],
             'basis':'exact_name_with_same_class_numeric_glyph',
@@ -1123,6 +1145,40 @@ def _guard_similar_siblings(result: dict[str, Any],
     return result
 
 
+@lru_cache(maxsize=1024)
+def _catalog_key(title):
+    return _key(title)
+
+
+@lru_cache(maxsize=1024)
+def _catalog_letters(key):
+    return tuple(Counter(key).items())
+
+
+def _best_title_matches(observed, rows):
+    """Prune by the multiset upper bound on SequenceMatcher, preserving the margin."""
+    counts = Counter(observed)
+    def upper(key):
+        common = sum(min(counts.get(c, 0), n) for c, n in _catalog_letters(key))
+        return 2 * common / (len(observed) + len(key))
+
+    ranked = sorted(((upper(key), row, key) for row, key in rows), key=lambda item: -item[0])
+    best, second = None, 0.
+    for bound, row, key in ranked:
+        # Any remaining candidate cannot change either the winner or the
+        # decision to reject a close runner-up. Keep exact best confidence.
+        if best and bound < best[0] - NAME_MIN_MARGIN:
+            break
+        score = SequenceMatcher(None, observed, key).ratio()
+        if best is None or score > best[0]:
+            if best:
+                second = best[0]
+            best = (score, row, key)
+        else:
+            second = max(second, score)
+    return best, second
+
+
 def resolve_identity(observed_name: str, class_value: str | None,
                      catalog: Sequence[dict[str, Any]]) -> dict[str, Any]:
     """Resolve one complete name plus its independent class badge.
@@ -1138,11 +1194,10 @@ def resolve_identity(observed_name: str, class_value: str | None,
     result: dict[str, Any] = {"status": "unknown", "reasons": [], "candidates": [],
                               "basis": None, "confidence": None}
     observed = _key(observed_name)
-    rows = [(row, _key(str(row.get("title", "")))) for row in catalog]
-    rows = [(row, key) for row, key in rows if key]
     if not observed or len(observed) < NAME_MIN_LENGTH:
         result["reasons"].append("no_readable_complete_name")
         return result
+    rows = [(row, key) for row in catalog if (key := _catalog_key(str(row.get("title", ""))))]
     if not rows:
         result["reasons"].append("empty_catalog")
         return result
@@ -1153,10 +1208,7 @@ def resolve_identity(observed_name: str, class_value: str | None,
         result["basis"] = "exact_full_name"
         result["confidence"] = 1.0
     else:
-        scored = sorted(((SequenceMatcher(None, observed, key).ratio(), row, key)
-                         for row, key in rows), key=lambda pair: pair[0], reverse=True)
-        score, row, key = scored[0]
-        runner_up = scored[1][0] if len(scored) > 1 else 0.0
+        (score, row, key), runner_up = _best_title_matches(observed, rows)
         result["confidence"] = round(score, 3)
         if score < NAME_MIN_RATIO or score - runner_up < NAME_MIN_MARGIN:
             result["reasons"].append("no_confident_catalog_match")
@@ -1438,6 +1490,7 @@ def _complete_name_pixels(frame: np.ndarray, names: Sequence[dict[str, Any]],
                            allow_exact_model_panel: bool = False,
                            allow_single_model_n: bool = False,
                            allow_single_line_projection: bool = False,
+                           projection_seed_drop: int = 10,
                            allow_model_terminal_period: bool = False,
                            allow_chromatic_boundary_exclusion: bool = False,
                            allow_observed_hyphen: bool = False) -> dict[str, Any]:
@@ -1601,7 +1654,7 @@ def _complete_name_pixels(frame: np.ndarray, names: Sequence[dict[str, Any]],
                             above_dark_connected=True))
             return ink
 
-        seed_level = max(1, threshold - 10)
+        seed_level = max(1, threshold - projection_seed_drop)
         seed = ink_at(seed_level)
         bands = [(a-top, b-top) for a,b in zip(line_edges, line_edges[1:])]
         spans = [runs(seed[a:b].any(axis=0)) for a,b in bands]
@@ -2489,11 +2542,108 @@ _RTR_SAVED_RENDERING_BYTES = zlib.decompress(base64.b85decode(b'c$}@2OLN+27KVS)E
 assert hashlib.sha256(_RTR_SAVED_RENDERING_BYTES).hexdigest() == _RTR_SAVED_RENDERING_SOURCE['template_sha256']
 _RTR_SAVED_RENDERING_TEMPLATE = np.frombuffer(_RTR_SAVED_RENDERING_BYTES, dtype=np.uint8).reshape(_RTR_SAVED_RENDERING_SOURCE['template_shape'])
 
-def _rtr_complete_model_image_identity(frame, names, box, catalog, original, independent_class, *, _saved_rendering=False):
+def _review_small_label(current, template, parts):
+    """Compare a subpixel-rendered label at the original alignment, including every version token."""
+    def scores(a, b):
+        return {key: float(cv2.matchTemplate(a[:, start:end], b[:, start:end],
+                                             cv2.TM_CCOEFF_NORMED)[0, 0])
+                for key, (start, end) in {"whole": (0, None), **parts}.items()}
+
+    def smooth(tile):
+        return cv2.GaussianBlur(tile.astype(np.float32), (5, 5), 1.15, sigmaY=.5)
+
+    raw = scores(current, template)
+    filtered = scores(smooth(current), smooth(template))
+    return {"raw": raw, "filtered": filtered, "passed": bool(parts)
+            and min(raw.values()) >= .82 and min(filtered.values()) >= .90}
+
+
+# Directional contrasts from the car body on the original 05IE reference.
+# 1920x1080 -> 1280x720 INTER_AREA, card (440,441,399,199). This excludes
+# the account, numbers, badge, label, blueprint overlay and card background.
+_RTR_BODY_EDGES = bytes.fromhex(
+    "f7065fc0e7f13c3fcf2f51e3fc3c7f93a7fe247700d00028fcc77fe3f0ff0127f006007270")
+
+
+def _rtr_body_edges(frame, box):
+    x, y, w, h = box
+    if (not SPAN_FULL_MIN <= w <= SPAN_FULL_MAX or not 190 <= h <= 210
+            or x < 0 or y < 0 or x+w > frame.shape[1] or y+h > frame.shape[0]):
+        return None
+    gray = cv2.cvtColor(frame[y+96:y+136, x+64:x+184], cv2.COLOR_BGR2GRAY)
+    tile = cv2.resize(gray, (20, 8), interpolation=cv2.INTER_AREA)
+    return np.packbits(np.concatenate(((tile[:, 1:] > tile[:, :-1]).ravel(),
+                                       (tile[1:] > tile[:-1]).ravel()))).tobytes()
+
+
+def _rtr_body_errors(frame, box):
+    edges = _rtr_body_edges(frame, box)
+    if edges:
+        errors = sum((a ^ b).bit_count() for a, b in zip(edges, _RTR_BODY_EDGES, strict=True))
+        if errors <= 14:  # 19*8 + 7*20 comparisons, at least 95% must agree.
+            return errors
+
+
+def _rtr_saved_version_review(frame, box, brand, model, grade, current, *, ink_template=None):
+    """Check tiny captions against the entire registered label and an independent body view."""
+    template = _RTR_SAVED_RENDERING_TEMPLATE if ink_template is None else ink_template
+    source = _RTR_MODEL_NAME_SOURCE
+    parts = {**source["version_parts"], "suffix": (source["suffix_start_x"], None)}
+    observed = _key(model["text"])
+    if (current.shape != template.shape or grade.get("value") != "B"
+            or grade.get("source") != "ocr_badge" or grade.get("source_conflict")
+            or not _trusted(grade, .9) or not _trusted(brand, .9) or _key(brand["text"]) != "ford"
+            or not _trusted(model, .8) or "fd" in observed
+            or not re.fullmatch(r"mustang[a-z]{3}spec[5s][1il][0oe]tha[a-z]n[a-z]?v", observed)
+            or sum(a != b for a, b in zip(observed[7:10], "rtr")) > 1):
+        return None
+    errors = _rtr_body_errors(frame, box)
+    if errors is None:
+        return None
+    original = _review_small_label(current, template, parts)
+    detail = {}
+    if ink_template is not None:
+        # The moving magenta highlight tints the paper. In the blue channel
+        # the paper stays bright. Equalize the entire row, never a single word.
+        if min(original["raw"][k] for k in ("whole", "suffix")) < .82:
+            return None
+        detail["original_bgr"] = original
+        blue = cv2.equalizeHist(current[:, :, 0])
+        reference = cv2.equalizeHist(template[:, :, 0])
+        original = _review_small_label(blue, reference, parts)
+    if min(original["raw"].values()) < .82:
+        return None
+    # Registration is a single translation applied to the whole reference.
+    # Individual version tokens cannot move or pass at different alignments.
+    h, w = template.shape[:2]
+    for dx in (0, -.25, .25):
+        for dy in (0, -.25, .25):
+            transform = np.float32([[1, 0, dx], [0, 1, dy]])
+            aligned = cv2.warpAffine(template, transform,
+                                     (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+            check = _review_small_label(current, aligned, parts)
+            if ink_template is not None:
+                # Require every token on the unmodified colour pixels at
+                # exactly the offset used for the independent ink test.
+                if min(check["raw"].values()) < .82:
+                    continue
+                detail["registered_bgr"] = check
+                aligned_blue = cv2.warpAffine(reference, transform, (w, h), flags=cv2.INTER_LINEAR,
+                                              borderMode=cv2.BORDER_REPLICATE)
+                check = _review_small_label(blue, aligned_blue, parts)
+            if check["passed"]:
+                return {"body_edge_errors": errors, "body_reference": _RTR_MODEL_NAME_SOURCE["source_png_sha256"],
+                        "offset": [dx, dy], "original": original, "registered": check, **detail}
+    return None
+
+
+def _rtr_complete_model_image_identity(frame, names, box, catalog, original, independent_class, *,
+                                       _saved_rendering=False, review_small_label=False, review_ink=False):
     """Local unresolved B RTR full-label proof; preserve all actual OCR words."""
     source = ({**_RTR_MODEL_NAME_SOURCE, **_RTR_SAVED_RENDERING_SOURCE}
               if _saved_rendering else _RTR_MODEL_NAME_SOURCE)
-    if (original['status'] != 'unknown' or original['reasons'] != ['no_confident_catalog_match']
+    if (original['status'] != 'unknown' or (original['reasons'] != ['no_confident_catalog_match']
+            and not (review_small_label and original['reasons'] == ['no_readable_complete_name']))
             or independent_class.get('value') != 'B'
             or independent_class.get('source') in (None, 'none')
             or independent_class.get('source_conflict')):
@@ -2569,11 +2719,34 @@ def _rtr_complete_model_image_identity(frame, names, box, catalog, original, ind
         roi=[left,top,right,bottom], whole_template_inside_panel_and_model_row_aligned=bool(aligned),
         full_model_label=source['complete_model_label'], full_suffix_image_required=True,
         template_sha256=source['template_sha256'])
+    if review_ink:
+        # Only the extra saved-image OCR pass can use ink registration.
+        # Never let it fall through to the less specific whole-label path.
+        review = (_rtr_saved_version_review(frame, box, brand, model, independent_class, current,
+                                            ink_template=template)
+                  if aligned and review_small_label else None)
+        if not review:
+            evidence["identity_gate"] = "registered_ink_and_version_not_confirmed"
+            return None, evidence
+        evidence["registered_ink_and_body_review"] = review
+        observed_image = True
+    if (not observed_image and _saved_rendering and review_small_label and aligned
+            and observed.startswith('mustang') and 'spec5' in observed and '1oth' in observed.replace('0', 'o')
+            and not observed.endswith('fd')):
+        review = _review_small_label(current, template, {**source['version_parts'], 'suffix': (suffix_x, None)})
+        evidence['independent_model_row_review'] = review
+        observed_image = review['passed']
+    if not observed_image and _saved_rendering and review_small_label and aligned:
+        review = _rtr_saved_version_review(frame, box, brand, model, independent_class, current)
+        if review:
+            evidence["registered_version_and_body_review"] = review
+            observed_image = True
     if not observed_image:
         evidence['identity_gate'] = 'complete_model_or_version_image_not_confirmed'
         if not _saved_rendering:
             alternate, detail = _rtr_complete_model_image_identity(
-                frame, names, box, catalog, original, independent_class, _saved_rendering=True)
+                frame, names, box, catalog, original, independent_class, _saved_rendering=True,
+                review_small_label=review_small_label)
             if alternate is not None:
                 detail['original_reviewed_template_attempt'] = evidence
                 return alternate, detail
@@ -2602,7 +2775,7 @@ for _label_config in _BOUND_REMAINING_LABELS:
             assert hashlib.sha256(_label_bytes).hexdigest() == _label_template[_label_part+"_sha256"]
             _label_template[_label_part+"_pixels"] = np.frombuffer(_label_bytes, dtype=np.uint8).reshape(_label_template[_label_part+"_shape"])
 
-def _remaining_complete_label_image_identity(frame, names, box, catalog, grade):
+def _remaining_complete_label_image_identity(frame, names, box, catalog, grade, *, review_small_label=False):
     """Reuse complete model-image evidence; raw OCR is only an unchanged cue."""
     ordered=sorted(names,key=lambda w:(w['box'][1],w['box'][0]))
     if (grade.get('source') in (None,'none') or grade.get('source_conflict')
@@ -2689,9 +2862,18 @@ def _remaining_complete_label_image_identity(frame, names, box, catalog, grade):
                 brand_score=None if brand_score is None else float(brand_score),brand_hit=brand_hit,
                 hit=[x,y,tw,th],aligned=bool(aligned),full_model_label=cfg['model'])
             evidence['attempts'].append(attempt)
-            if (not aligned or min(float(score),outer_score,*parts.values())<.9
-                    or brand_score is not None and brand_score<.9):
+            if not (aligned and outer_score >= .9 and (brand_score is None or brand_score >= .9)):
                 continue
+            # Charger uses one complete two-line image. Formula E also
+            # requires each of its separately calibrated version regions.
+            if not (score >= .9 and all(value >= .9 for value in parts.values())):
+                if (not review_small_label or cfg['grade'] != 'A' or prefix != 'formulae'
+                        or '2' in raw_model or 'evo' not in raw_model and 'evg' not in raw_model
+                        or 'champ' not in raw_model):
+                    continue
+                attempt['independent_model_row_review'] = _review_small_label(current, template, reference['parts'])
+                if not attempt['independent_model_row_review']['passed']:
+                    continue
             final=resolve_identity(cfg['brand']+' '+cfg['model'],cfg['grade'],catalog)
             if final['status']!='unique' or final['candidate']['id']!=cfg['id']:
                 continue
@@ -3105,6 +3287,21 @@ def read_card(image: np.ndarray, ocr: Sequence[dict[str, Any]],
                 allow_short_model=enable_short_model_identity, allow_single_line_projection=True,
                 allow_chromatic_boundary_exclusion=True)
             name_evidence['original_projection_evidence'] = original_projection
+            # Anti-aliasing can connect adjacent letters of the short name.
+            # Re-segment the dark cores at two fixed contrasts, still checking
+            # the entire original panel for uncovered suffix ink at both levels.
+            if (not name_evidence["complete"] and name_evidence.get("checks")
+                    and all(not check["uncovered_or_merged"]
+                            and check["glyphs"] < name_evidence["expected_glyphs"]
+                            for check in name_evidence["checks"])):
+                cores = [_complete_name_pixels(
+                    frame, order, box, allow_single_line_projection=True,
+                    allow_chromatic_boundary_exclusion=True, projection_seed_drop=drop)
+                    for drop in (25, 30)]
+                if all(item["complete"] for item in cores):
+                    name_evidence = {**cores[1], "additional_projection": cores[0],
+                                     "original_projection_evidence": name_evidence,
+                                     "method_version": "two_contrast_complete_model_projection_v1"}
         if (enable_model_image_identity and not name_evidence["complete"]
                 and name_evidence["reason"] in ("unsupported_name_layout", "white_name_panel_unverified")):
             original_evidence = name_evidence
@@ -3583,7 +3780,7 @@ def read_page(image: np.ndarray, ocr: Iterable[dict[str, Any]] | None,
                 "coverage": None, "executable": False}
 
     page = classify_page(frame, observations)
-    owned_filter = read_owned_filter(frame, observations, page["page"])
+    owned_filter = _filter_on_observed_page(frame, page["page"])
     height, width = frame.shape[:2]
     result: dict[str, Any] = {
         "page": page["page"], "supported": True, "size": [int(width), int(height)],

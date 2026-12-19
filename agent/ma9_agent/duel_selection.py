@@ -25,7 +25,12 @@ def _star_ranks(row, cap, top):
     return ranks
 
 
-def duel_limits(root: Path) -> dict:
+def stock_floor(row):
+    raw = row.get("rank_base", "")
+    return max(100, int(raw)) if raw and raw.isdigit() else 100
+
+
+def duel_limits(root: Path, *, include_base=False) -> dict:
     """Use only unique CN catalog titles. A card's denominator is tier-specific."""
     path = root / "data/sources/国服_a9mmgj_top.csv"
     if not path.is_file():
@@ -36,8 +41,10 @@ def duel_limits(root: Path) -> dict:
             key = row["title"]
             top = int(row["score"])
             cap = row["stars_symbol"].count("★") or None
-            limits[key] = None if key in limits else (
-                top, cap, row["class"], _star_ranks(row, cap, top))
+            entry = (top, cap, row["class"], _star_ranks(row, cap, top))
+            if include_base:
+                entry += (stock_floor(row),)
+            limits[key] = None if key in limits else entry
     return limits
 
 
@@ -268,9 +275,9 @@ def plan_weak_defense(
 
 def plan_live_weak_defense(
     tracks: dict[str, Any], scan: dict[str, Any], *, vehicle_class: str = "D",
-    preferred_ids: tuple[str, ...] = (), limits=None,
+    preferred_ids: tuple[str, ...] = (), limits=None, expert_slots=(),
 ) -> dict[str, Any]:
-    """Pair five defense maps with the weakest distinct cars seen in-game.
+    """Pair verified weak cars with all maps or the first three of a mixed defense.
 
     The game's current rating is authoritative here. Garage profiles and the
     static score CSV may be stale, so neither is used to exclude a visible car.
@@ -283,17 +290,28 @@ def plan_live_weak_defense(
     if scan.get("status") not in {"edge_reached", "class_boundary",
                                   "class_ladder_complete"}:
         raise ValueError(f"{vehicle_class}-class garage scan did not reach its end")
+    if expert_slots:
+        if (vehicle_class != "D" or len(expert_slots) != 2
+                or len({s["vehicle_id"] for s in expert_slots}) != 2
+                or any(s.get("tier") != "高手" or s["slot"] != i or not s["vehicle_id"]
+                       or s["class"] not in CLASS_ORDER or s["class"] == "D"
+                       or any(s["track"][k] != tracks["tracks"][i-1][k] for k in ("big", "small"))
+                       for i, s in enumerate(expert_slots, 4))):
+            raise ValueError("擂台后两场的高手档配车与赛道不符")
+    required = 5 - len(expert_slots)
+    reserved = {s["vehicle_id"] for s in expert_slots}
     allowed_classes = CLASS_ORDER[CLASS_ORDER.index(vehicle_class):]
     candidates: dict[str, dict[str, Any]] = {}
     for card in scan.get("vehicles", []):
         vehicle = card.get("vehicle") or {}
         vehicle_id = vehicle.get("id")
-        if card.get("class") not in allowed_classes or not vehicle_id:
+        if card.get("class") not in allowed_classes or not vehicle_id or vehicle_id in reserved:
             continue
         candidates.setdefault(vehicle_id, card)
-    if len(candidates) < 5:
-        raise ValueError(
-            f"fewer than five distinct {vehicle_class}-or-lower cars were scanned")
+    if len(candidates) < required:
+        if expert_slots:
+            raise ValueError("下防需要三辆不同的 D 级车")
+        raise ValueError(f"fewer than five distinct {vehicle_class}-or-lower cars were scanned")
     # Prefer the requested class, then fill any shortage from the next lower
     # classes.  Within each class the Duel list is already descending; repair
     # clipped OCR ratings per class before taking its weakest tail.
@@ -307,21 +325,21 @@ def plan_live_weak_defense(
         if repaired is None:
             raise ValueError(
                 f"{candidate_class}-class ratings contradict the game's ordering")
-        needed = 5 - len(weakest_pairs)
+        needed = required - len(weakest_pairs)
         pairs = list(reversed(list(zip(ordered, repaired))))
         if preferred_ids and candidate_class == vehicle_class:
             # Apply preferences after repairing the original in-game sort.
             priority = {vid: i for i, vid in enumerate(preferred_ids)}
             pairs.sort(key=lambda pair: priority.get(pair[0]["vehicle"]["id"], len(priority)))
         weakest_pairs.extend(pairs[:needed])
-        if len(weakest_pairs) == 5:
+        if len(weakest_pairs) == required:
             break
     weakest = [card for card, _rating in weakest_pairs]
     ratings = [rating for _card, rating in weakest_pairs]
     if any(rating < 100 for rating in ratings):
         raise ValueError(f"a weakest {vehicle_class} car has no trusted live rating")
     return {
-        "strategy": ("personal_then_weakest" if preferred_ids else
+        "strategy": ("three_d_two_expert" if expert_slots else "personal_then_weakest" if preferred_ids else
                      f"live_lowest_current_performance_{vehicle_class}_with_lower_fallback"),
         "preferred_ids": list(preferred_ids),
         "missing_preferred_ids": [vid for vid in preferred_ids if vid not in candidates],
@@ -329,7 +347,7 @@ def plan_live_weak_defense(
         "complete": True,
         "scan_status": scan["status"],
         "scanned_vehicles": len(candidates),
-        "classes_used": list(dict.fromkeys(card["class"] for card in weakest)),
+        "classes_used": list(dict.fromkeys(card["class"] for card in [*weakest, *expert_slots])),
         "slots": [
             {"slot": index, "track": {"big": track["big"], "small": track["small"]},
              "vehicle_id": card["vehicle"]["id"],
@@ -344,6 +362,6 @@ def plan_live_weak_defense(
              "requires_detail_verification": True}
             for index, (track, card, rating) in enumerate(
                 zip(tracks["tracks"], weakest, ratings), 1)
-        ],
+        ] + list(expert_slots),
         "starts_race": False,
     }

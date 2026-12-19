@@ -44,7 +44,10 @@ def main() -> None:
     engine.propagate = False
     engine.addHandler(RotatingFileHandler(debug / "ma9-events.log", maxBytes=2097152,
                                         backupCount=3, encoding="utf8", delay=True))
-    Tasker.set_log_dir(str(debug))
+    # Keep the framework's log retention separate from MA9 evidence.
+    framework_logs = debug / "maafw" / "baseline"
+    framework_logs.mkdir(parents=True, exist_ok=True)
+    Tasker.set_log_dir(str(framework_logs))
     from ma9_agent.status_server import start_local
     dashboard = start_local(root)
     AgentServer.start_up(sys.argv[-1])

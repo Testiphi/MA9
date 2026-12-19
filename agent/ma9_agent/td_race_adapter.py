@@ -40,14 +40,39 @@ from .selection_runtime import frame_of
 from .huawei_overlay import candidate as huawei_candidate
 from .td_hud_reader import TDHudFrameReading, TDHudReader, TDRouteIconDetector
 from .td_route_retry import RetryGuard, frame_for, route_retry_enabled, with_retry
+from .viewport import Anchor, ViewportLayout, to_height_720p
 
 CONTACT_BRAKE = 1
 CONTACT_NITRO = 2
 CONTACT_ROUTE = 3
 
+TD_TOUCH_ANCHORS: dict[str, Anchor] = {
+    "brake_drift": "left",
+    "nitro": "right",
+    "swipe_left_from": "center",
+    "swipe_left_to": "center",
+    "swipe_right_from": "center",
+    "swipe_right_to": "center",
+}
+
+
+def project_td_coords(
+    layout: ViewportLayout,
+    base_coords: Mapping[str, tuple[int, int]] = TD_TOUCH_COORDS_720P,
+) -> dict[str, tuple[int, int]]:
+    """Project canonical 1280x720 TouchDrive coordinates onto a 720p-height device canvas."""
+    if layout.is_standard_16_9:
+        return dict(base_coords)
+    projected: dict[str, tuple[int, int]] = {}
+    for key, pt in base_coords.items():
+        anchor = TD_TOUCH_ANCHORS.get(key, "center")
+        projected[key] = layout.point_to_canvas(pt, anchor)
+    return projected
+
 DEFAULT_SWIPE_DURATION_MS = 140
 DEFAULT_DOUBLE_TAP_GAP_S = 0.06
 DEFAULT_NITRO_CUT_HOLD_S = 0.035
+HUD_AGE_LIMIT_MS = 250
 
 # Ordered screen-recognition checks matching MA9's race_screens.json nodes.
 _SCREEN_RECOGNITION_ORDER: tuple[tuple[str, ScreenState], ...] = (
@@ -101,6 +126,8 @@ class MaaTDTouchActuator:
         self.swipe_duration_ms = int(swipe_duration_ms)
         self.double_tap_gap_s = float(double_tap_gap_s)
         self.nitro_cut_hold_s = float(nitro_cut_hold_s)
+        self._base_coords = dict(coords)
+        self._custom_coords = coords is not TD_TOUCH_COORDS_720P and dict(coords) != dict(TD_TOUCH_COORDS_720P)
         self.coords = dict(coords)
         self.drift_held: bool = False
         self.last_swipe_ok = False
@@ -121,6 +148,27 @@ class MaaTDTouchActuator:
         # AgentServer controller proxies can expire after other reverse RPCs
         # (captures, recognition). Resolve a new proxy at each submission.
         return self._context.tasker.controller if self._context is not None else self._controller
+
+    @property
+    def supports_multitouch(self) -> bool:
+        return bool(getattr(self.controller, "supports_multitouch", True))
+
+    def sync_viewport(self, frame_or_layout: np.ndarray | ViewportLayout | None) -> None:
+        """Dynamically align TD brake/nitro/route touch coordinates to full-screen mobile aspect ratios."""
+        if self._custom_coords or frame_or_layout is None:
+            return
+        if isinstance(frame_or_layout, ViewportLayout):
+            layout = frame_or_layout
+        else:
+            from .device_port import AndroidContextBridge, DevicePort
+
+            if isinstance(self._context, AndroidContextBridge):
+                layout = self._context.port.layout_of(frame_or_layout)
+            elif isinstance(self._context, DevicePort):
+                layout = self._context.layout_of(frame_or_layout)
+            else:
+                _canvas, layout = to_height_720p(frame_or_layout)
+        self.coords = project_td_coords(layout, self._base_coords)
 
     def _check_active(self) -> None:
         if stopping(self._context):
@@ -260,6 +308,18 @@ class MaaTDTouchActuator:
                 self._touch_up(contact=CONTACT_BRAKE)
             self.touch_counts["tap_cut"] += 1
 
+        # Single-gesture fallback (e.g. Android AccessibilityService without Shizuku/MaaTouch):
+        # dispatchGesture cancels any active held stroke when a second gesture starts. Briefly
+        # release brake around concurrent nitro/route gestures and re-engage if drift stays held.
+        concurrent_extra = cmd.nitro_cmd != "none" or (
+            cmd.route_cmd in ("swipe_left", "swipe_right")
+            or (cmd.route_cmd == "tap" and cmd.route_target is not None)
+        )
+        rehold_drift_after = False
+        if not self.supports_multitouch and self.drift_held and concurrent_extra and cmd.drift_cmd in ("none", "hold"):
+            self._release_drift_if_held()
+            rehold_drift_after = True
+
         # 2. Nitro channel (contact=2)
         if cmd.nitro_cmd == "tap_1":
             self._click(nx, ny, contact=CONTACT_NITRO)
@@ -285,6 +345,11 @@ class MaaTDTouchActuator:
             tx, ty = cmd.route_target
             self._click(int(tx), int(ty), contact=CONTACT_ROUTE)
             self.touch_counts["route_tap"] += 1
+
+        if rehold_drift_after and not self.drift_held:
+            self._touch_down(bx, by, contact=CONTACT_BRAKE)
+            self.drift_held = True
+            self.touch_counts["drift_down"] += 1
 
 
 def default_race_screen_classifier(context: Any, frame: np.ndarray) -> ScreenState:
@@ -396,6 +461,7 @@ def run_td_strategy_race(
     late_drift_guard: bool = False,
     low_fill_drift_guard: bool = False,
     drift_deadline_guard: bool = False,
+    reject_stale_hud: bool = False,
     smart_drive_fallback: bool = False,
     join_in_progress: bool = False,
     progress_stall_fallback_s: float = 9.0,
@@ -436,6 +502,8 @@ def run_td_strategy_race(
     )
     retry_requested = route_retry_enabled(context, enable_route_retry)
     retry = RetryGuard.for_controller(controller, manual_replay) if retry_requested else None
+    check_age = reject_stale_hud and strategy_doc is not None and manual_replay is None
+    awaiting_progress = False
     outer_probe = TDRouteIconDetector(four_slots=True) if retry is not None else None
     reader = (
         hud_reader
@@ -460,6 +528,8 @@ def run_td_strategy_race(
                 training_tape.settings[flag] = True
         # Record an explicit opt-out too, so replay never has to infer it from a default.
         training_tape.settings.update(enable_route_retry=retry_requested, route_retry_active=retry is not None)
+        if check_age:
+            training_tape.settings["hud_age_limit_ms"] = HUD_AGE_LIMIT_MS
         if retry is not None:
             training_tape.settings.update(detect_icons=True, route_retry_count=0)
         actuator.trace_inputs(training_tape)
@@ -652,7 +722,30 @@ def run_td_strategy_race(
                     # No route actions exist to replay. Restore normal jump checks immediately.
                     controller.accepted_progress = reading.accepted_progress
                     reader.progress_tracker.max_jump = controller.max_progress_jump
-                if manual_replay is not None:
+                # Elapsed is sampled before capture. If capture or recognition
+                # stalls, a new brake can otherwise time out before it touches
+                # the screen. Release, invalidate the fork and require a fresh
+                # progress reading. Never issue a delayed command as a retry.
+                if check_age:
+                    age_ms = (monotonic() - now) * 1000
+                    smart_no_progress = (
+                        (controller.doc is None and smart_drive_fallback)
+                        or controller.smart_drive_takeover_active
+                    )
+                    fresh = (
+                        reading.progress_accepted_now and reading.progress_for_controller is not None
+                    ) or (smart_no_progress and pixel_hud_alive and age_ms < HUD_AGE_LIMIT_MS)
+                    awaiting_progress = (age_ms >= HUD_AGE_LIMIT_MS
+                                         or (awaiting_progress and not fresh))
+                if awaiting_progress:
+                    controller.note_route_gap(elapsed)
+                    if retry is not None:
+                        retry.reset()
+                    cmd = controller.step(elapsed, None, screen=ScreenState.UNKNOWN,
+                                          tick=ticks, progress_accepted_now=False)
+                    cmd.source = "guard:stale_hud"
+                    cmd.reasons = ["guard:stale_hud"]
+                elif manual_replay is not None:
                     cmd = manual_replay.step(race_t_ms, cur_p, pixel_hud_alive and has_live_progress, actuator)
                 else:
                     cmd = controller.step(
@@ -663,7 +756,7 @@ def run_td_strategy_race(
                         route_retry_pending=retry is not None and retry.pending is not None,
                     )
                 prev_drift = actuator.drift_held
-                if retry is not None:
+                if retry is not None and not awaiting_progress:
                     # Reuse this capture. A partial four-slot menu may look binary
                     # to the normal reader, so veto it without changing that reader.
                     blocked = len(reading.icons) == 2 and outer_probe.has_outer_slot(frame)
@@ -677,11 +770,13 @@ def run_td_strategy_race(
                     cmd = with_retry(cmd, proposal)
                 if training_tape is not None:
                     applying_ns = time.perf_counter_ns()
+                if hasattr(actuator, "sync_viewport"):
+                    actuator.sync_viewport(frame)
                 actuator.apply(cmd)
                 if stopping(context):
                     stop_status, stop_reason = "stopped", "tasker_stopping"
                     break
-                if retry is not None:
+                if retry is not None and not awaiting_progress:
                     retry.applied(ticks, actuator.last_swipe_ok)
                     if proposal is not None and actuator.last_swipe_ok and training_tape is not None:
                         training_tape.settings["route_retry_count"] += 1

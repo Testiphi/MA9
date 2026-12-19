@@ -23,8 +23,9 @@ if __name__ == "__main__":
         print("This Agent must be launched by the MFA test task.")
         sys.exit(2)
     root = package_root()
-    (root / "debug").mkdir(exist_ok=True)
-    Tasker.set_log_dir(str(root / "debug"))
+    framework_logs = root / "debug" / "maafw" / "garage-probe"
+    framework_logs.mkdir(parents=True, exist_ok=True)
+    Tasker.set_log_dir(str(framework_logs))
     AgentServer.start_up(sys.argv[-1])
     try:
         AgentServer.join()

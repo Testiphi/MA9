@@ -232,6 +232,95 @@ class TDRaceAdapterLoopTest(unittest.TestCase):
         self.assertGreaterEqual(summary.touch_counts["nitro_tap"], 1)
         self.assertGreaterEqual(summary.touch_counts["nitro_double_tap"], 1)
 
+    def delayed_drive(self, doc, progress, pauses, *, enabled=True, stop_at=None,
+                      result="多人结算_成绩继续", read_delays=None, carried=()):
+        from dataclasses import replace
+        from ma9_agent.training_tape import TrainingTape
+
+        frames = [_render_progress_frame(p) for p in [*progress, None]]
+        ctrl = FakeController(frames)
+        ctx = FakeContext(ctrl, recognition_hits={len(progress):result})
+        clock = FakeClock(step_s=0)
+        tape = TrainingTape(doc, keep_images=False)
+
+        def capture(_):
+            index = ctrl.frame_idx
+            clock.now += pauses.get(index, 0)
+            if index == stop_at:
+                ctx.tasker.stopping = True
+            return ctrl.post_screencap().get()
+
+        class Reader(TDHudReader):
+            def read_frame(self, *args, **kwargs):
+                reading = super().read_frame(*args, **kwargs)
+                index = ctrl.frame_idx - 1
+                clock.now += (read_delays or {}).get(index, 0)
+                if index in carried:
+                    return replace(reading, progress_accepted_now=False)
+                return reading
+
+        summary = run_td_strategy_race(
+            ctx, doc, hud_reader=Reader(), training_tape=tape, enable_route_retry=True,
+            tick_interval_s=.05, capture_fn=capture, monotonic=clock.monotonic,
+            sleep=clock.sleep, reject_stale_hud=enabled, max_duration_s=5.)
+        self.assertIsNone(tape.error)
+        return ctrl, summary, tape
+
+    def test_delayed_capture_does_not_consume_a_new_drift_or_replay_the_action(self):
+        doc = self._sample_strategy()
+        doc["actions"] = [dict(doc["actions"][-1], progress_gte=3, not_after=4, until_progress_gte=5,
+                                max_duration_ms=1000, exit_nitro="none")]
+        progress = [2, 3, 3, 3, 4, 4, 5]
+        for enabled in (True,False):
+            ctrl, summary, tape = self.delayed_drive(doc, progress, {1:1.07}, enabled=enabled)
+            self.assertEqual(summary.status, "finished_race")
+            self.assertEqual(summary.fired_actions, 1)
+            self.assertEqual(len(ctrl.events), 2)
+            active = [r["tick"] for r in tape.rows if r["drift_after"]]
+            if enabled:
+                self.assertEqual(tape.settings["hud_age_limit_ms"], 250)
+                self.assertEqual(tape.rows[1]["command"].source, "guard:stale_hud")
+                self.assertEqual(active, [3,4,5,6])
+            else:
+                self.assertNotIn("hud_age_limit_ms", tape.settings)
+                self.assertEqual(active, [2])
+
+    def test_stale_hud_releases_and_cannot_trigger_a_swipe_or_mask_an_interrupt(self):
+        doc = self._sample_strategy()
+        doc["actions"] = [dict(doc["actions"][-1], progress_gte=2, not_after=3, until_progress_gte=6),
+                          dict(doc["actions"][1], progress_gte=4, not_after=4)]
+        for result, status in (("多人结算_成绩继续","finished_race"), ("多人结算_关闭广告","interrupt")):
+            ctrl, summary, tape = self.delayed_drive(doc, [2,3,4,5], {2:.6,4:.7}, result=result)
+            self.assertEqual(summary.status, status)
+            self.assertEqual([e[0] for e in ctrl.events], ["touch_down","touch_up"])
+            self.assertFalse(tape.rows[2]["drift_after"])
+            self.assertEqual(tape.rows[2]["command"].source, "guard:stale_hud")
+            self.assertEqual(summary.missed_actions, 1)
+        ctrl, summary, _ = self.delayed_drive(doc, [2,3,4,5], {2:.6}, stop_at=2)
+        self.assertEqual(summary.status, "stopped")
+        self.assertEqual([e[0] for e in ctrl.events], ["touch_down","touch_up"])
+
+    def test_repeated_delays_can_only_arm_a_route_on_a_fresh_in_window_frame(self):
+        doc = self._sample_strategy()
+        doc["actions"] = [dict(doc["actions"][1], progress_gte=3, not_after=4)]
+        for final, count in ((4,1), (5,0)):
+            ctrl, summary, tape = self.delayed_drive(doc, [2,3,4,final], {1:.3,2:.4})
+            self.assertEqual(summary.status, "finished_race")
+            self.assertEqual([e[0] for e in ctrl.events], ["swipe"]*count)
+            self.assertEqual([r["tick"] for r in tape.rows if r["command"].source=="guard:stale_hud"], [2,3])
+            self.assertEqual(summary.fired_actions, count)
+
+    def test_slow_recognition_cannot_authorize_new_input_on_carried_progress(self):
+        doc = self._sample_strategy()
+        doc["actions"] = [dict(doc["actions"][0], progress_gte=3, not_after=4)]
+        for final, count in ((4,1), (5,0)):
+            ctrl, summary, tape = self.delayed_drive(
+                doc, [2,3,3,4,final], {1:.11}, read_delays={1:.16}, carried=(2,3))
+            self.assertEqual(summary.status, "finished_race")
+            self.assertEqual([r["tick"] for r in tape.rows if r["command"].source=="guard:stale_hud"], [2,3,4])
+            self.assertEqual([e[0] for e in ctrl.events], ["click"]*count)
+            self.assertEqual(summary.fired_actions, count)
+
     def test_hud_gap_releases_touch_and_waits_for_real_return(self):
         for mode in ("resume", "lost", "account_conflict"):
             frames = [_render_progress_frame(p) for p in (18,18,None,None,None,None)]

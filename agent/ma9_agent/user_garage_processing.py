@@ -28,6 +28,18 @@ def sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+def verified_ocr_models(root):
+    extra = Path(root) / 'resource/model/ocr/english_v4'
+    model_pins = {'rec.onnx': 'af88197ae6ab9f391e59f3f26ad8a6851c1cbbebb91d37834fb7bc21f779a8d7',
+                  'det.onnx': '8c3b7ee97913a7942b8565669dc9acbe8846fbbaf4b63e1d7fdb339005574a33',
+                  'keys.txt': 'f27a6aa993c9cb67a588e7ea9aea90bb96b8e51dec6ce98bd7e76c104c1829fe'}
+    if extra.is_dir():
+        if any(not (extra/name).is_file() or sha(extra/name) != digest for name,digest in model_pins.items()):
+            raise ValueError('named English OCR model provenance changed')
+        return {'english_v4': model_pins}
+    return {}
+
+
 def effective_catalog(root):
     """Consume optional public local entries, never ownership or alias seeds."""
     from copy import deepcopy
@@ -83,13 +95,20 @@ def screen_source_sha(root, module, *, module_name="ma9_agent.global_garage_scre
     return compiled
 
 
-def write(path, value):
+def write(path, value, *, verify=False):
     """Write independent run metadata atomically; a failed replace is not success."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_name(path.name + ".tmp")
-    temp.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    text = json.dumps(value, ensure_ascii=False, indent=2) + "\n"
+    temp = path.with_name(path.name + (f".{uuid.uuid4().hex}" if verify else "") + ".tmp")
+    with temp.open("x" if verify else "w", encoding="utf-8") as handle:
+        handle.write(text)
     temp.replace(path)
+    if verify:
+        data = path.read_bytes()
+        if data != text.replace("\n", os.linesep).encode("utf-8"):
+            raise OSError("garage checkpoint readback mismatch")
+        return hashlib.sha256(data).hexdigest()
 
 
 def checked(path, parent):
@@ -126,6 +145,9 @@ def record_capture(root, folder, session, summary_path):
     summary = load(path)
     if path.parent.name != summary.get("chain_id") or summary.get("raw_evidence_only") is not True:
         raise ValueError("not this RAW chain")
+    if "deep_scan" in summary or session.get("scan_mode") == "deep":
+        from .garage_detail_evidence import verify_scan
+        verify_scan(session, summary)
     reason = summary.get("reason", "")
     end = ("automatic_tail" if reason == "user_garage_tail_proven" and summary.get("automatic_user_tail_stop") is True else
            "cancelled" if reason.startswith("cancelled;") else
@@ -186,7 +208,8 @@ def import_session(source_root, target_root, account_label, scan_id, *, stopping
     session = dict(original)
     session.update(processing_status="not_started", export_written=False, recognition_complete=False,
                    whole_inventory_complete=False, imported_source=receipt)
-    for key in ("processing_metrics", "processing_error", "output_file", "vehicle_count", "unresolved_observation_count", "processing_mode", "end_confirmation"):
+    for key in ("processing_metrics", "processing_error", "output_file", "vehicle_count", "coverage_audit", "detail_star_count",
+                "unresolved_observation_count", "processing_mode", "end_confirmation"):
         session.pop(key, None)
     write(folder / "scan-session.json", session)
     write(target_root / "output/user-garage/latest" / (account_key(account_label) + ".json"),
@@ -194,21 +217,58 @@ def import_session(source_root, target_root, account_label, scan_id, *, stopping
     return folder, session
 
 
+def _capture_root(root, session, stopping):
+    """Verify each import receipt back to the original RAW directory."""
+    root = Path(root).resolve()
+    seen, receipts = {root}, []
+    current = session
+    while (imported := current.get("imported_source")) is not None:
+        check_cancel(stopping)
+        if (not isinstance(imported, dict)
+                or not all(isinstance(imported.get(k), str) and imported[k] for k in
+                           ("source_root", "session_path", "session_sha256"))
+                or not Path(imported["source_root"]).is_absolute()
+                or imported.get("source_scan_id") != session["scan_id"]
+                or imported.get("account_label") != session["account_label"]):
+            raise ValueError("imported scan/account/source receipt changed")
+        root = Path(imported["source_root"]).resolve()
+        if root in seen:
+            raise ValueError("imported scan/account/source receipt changed")
+        seen.add(root)
+        folder = root / "output/user-garage" / session["scan_id"]
+        original_path = checked(imported["session_path"], folder)
+        if original_path != (folder / "scan-session.json").resolve():
+            raise ValueError("imported scan/account/source receipt changed")
+        data = original_path.read_bytes()
+        if hashlib.sha256(data).hexdigest() != imported["session_sha256"]:
+            raise ValueError("imported scan/account/source receipt changed")
+        original = json.loads(data)
+        if (not isinstance(original, dict)
+                or any(original.get(k) != session.get(k) for k in
+                       ("account_label", "scan_id", "scan_mode", "source_summary", "source_summary_sha256", "source_chain_id"))):
+            raise ValueError("imported scan/account/source receipt changed")
+        receipts.append({"path": str(original_path), "sha256": imported["session_sha256"]})
+        current = original
+    return root, receipts
+
+
+def verified_preparation(preparation, session_id):
+    """The same two-frame D origin and owned-filter proof for live visits and replay."""
+    terminal = preparation.get("planner_terminal", {})
+    confirms = preparation.get("d_confirm_frames", [])
+    frames = {f["frame_id"]: f for f in preparation.get("frames", [])}
+    return bool(session_id and preparation.get("status") == "ready"
+                and preparation.get("session_id") == session_id
+                and terminal.get("phase") == "ready" and terminal.get("pending_action_id") is None
+                and len(confirms) == 2 and len(set(confirms)) == 2
+                and all(frames.get(n, {}).get("at_d_start") is True for n in confirms)
+                and any(f.get("owned_filter") == "on" for f in frames.values()))
+
+
 def source_manifest(root, session, *, stopping=lambda: False):
     """Read every saved artifact, including the final unpaired frame."""
     check_cancel(stopping)
-    root = Path(root).resolve()
-    imported = session.get("imported_source")
-    if imported:
-        root = Path(imported["source_root"]).resolve()
-        original_path = checked(imported["session_path"], root / "output/user-garage" / session["scan_id"])
-        original = load(original_path)
-        if (sha(original_path) != imported["session_sha256"]
-                or imported["source_scan_id"] != session["scan_id"]
-                or imported["account_label"] != session["account_label"]
-                or any(original.get(k) != session.get(k) for k in
-                       ("account_label", "scan_id", "source_summary", "source_summary_sha256", "source_chain_id"))):
-            raise ValueError("imported scan/account/source receipt changed")
+    root, receipts = _capture_root(root, session, stopping)
     sp = checked(session["source_summary"], root / "debug/global_garage_raw_evidence")
     if sha(sp) != session["source_summary_sha256"]:
         raise ValueError("RAW summary changed after capture")
@@ -216,24 +276,18 @@ def source_manifest(root, session, *, stopping=lambda: False):
     if summary.get("chain_id") != session["source_chain_id"] or sp.parent.name != summary["chain_id"]:
         raise ValueError("different RAW chain")
     chain_root = sp.parent
-    sources = [{"path": str(sp), "sha256": sha(sp)}]
-    if imported:
-        sources.append({"path": str(original_path), "sha256": imported["session_sha256"]})
+    sources = [{"path": str(sp), "sha256": sha(sp)}, *receipts]
     prep = checked(summary.get("prepare_summary", ""), root / "debug/global_garage_prepare")
     preparation = load(prep)
-    terminal = preparation.get("planner_terminal", {})
-    confirms = preparation.get("d_confirm_frames", [])
-    frames_by_id = {f["frame_id"]: f for f in preparation.get("frames", [])}
-    owned_verified = (preparation.get("status") == "ready"
-                      and preparation.get("session_id") == summary.get("prepare_session_id")
-                      and terminal.get("phase") == "ready" and terminal.get("pending_action_id") is None
-                      and len(confirms) == 2 and len(set(confirms)) == 2
-                      and all(frames_by_id.get(n, {}).get("at_d_start") is True for n in confirms)
-                      and any(f.get("owned_filter") == "on" for f in frames_by_id.values()))
+    owned_verified = verified_preparation(preparation, summary.get("prepare_session_id"))
     if not owned_verified:
         raise ValueError("current scan has no verified only-owned preparation")
     sources.append({"path": str(prep), "sha256": sha(prep)})
     indexed, identities, jobs = [], set(), set()
+    supplements = {}
+    if "deep_scan" in summary or session.get("scan_mode") == "deep":
+        from .garage_detail_evidence import verify_scan, segment_visit
+        supplements = {"deep_scan": verify_scan(session, summary), "detail_visits": [], "detail_inputs": []}
     receipts = []
     for segment in summary.get("segments", []):
         check_cancel(stopping)
@@ -245,6 +299,7 @@ def source_manifest(root, session, *, stopping=lambda: False):
             raise ValueError("segment chain mismatch")
         sources.append({"path": str(part_path), "sha256": sha(part_path)})
         receipts.extend(part.get("inputs", []))
+        start = len(indexed)
         for frame in part.get("frame_artifacts", []):
             check_cancel(stopping)
             identity = (part["session_id"], frame["frame_id"])
@@ -267,9 +322,23 @@ def source_manifest(root, session, *, stopping=lambda: False):
                             "native_job_id": frame["native_job_id"], "request_id": frame["request_id"],
                             "image": str(image), "png_sha256": sha(image), "pixel_sha256": pixel_sha,
                             "capture_started_at": frame.get("capture_started_at"), "captured_at": frame.get("captured_at")})
+        if supplements:
+            visit = segment_visit(part, part_path.parent, indexed[start:][-2:], jobs, sources, stopping)
+            supplements["detail_inputs"].extend(part.get("detail_inputs", ()))
+            if visit:
+                supplements["detail_visits"].append(visit)
+        elif any(part.get(k) for k in ("detail_frames", "detail_inputs", "detail_visit")):
+            raise ValueError("unexpected detail evidence in list scan")
+    if supplements:
+        visits = supplements["detail_visits"]
+        if (len(visits) != supplements["deep_scan"]["attempted"]
+                or len({v["target"]["vehicle_id"] for v in visits}) != len(visits)
+                or any(r.get("native_job_id") in jobs for r in receipts)
+                or (summary.get("automatic_user_tail_stop") and any(v["result"] == "incomplete" for v in visits))):
+            raise ValueError("inconsistent garage detail visits")
     if not indexed:
         raise ValueError("no saved scan frames")
-    return {"schema_version": 1, "scan_id": session["scan_id"], "account_label": session["account_label"],
+    return {**supplements, "schema_version": 1, "scan_id": session["scan_id"], "account_label": session["account_label"],
             "prepare_verified_owned_filter": owned_verified, "source_summary": str(sp),
             "prepare_session_id": preparation["session_id"],
             "sources": sources, "frames": indexed, "inputs": receipts,
@@ -303,7 +372,8 @@ def processing_manifest(root, session, *, stopping=lambda: False):
         return manifest
     if not manifest["cleanup_complete"]:
         raise ValueError("source cleanup failed")
-    uncertain = [r for r in manifest["inputs"] if r.get("result") != "succeeded"
+    actions = [*manifest["inputs"], *manifest.get("detail_inputs", ())]
+    uncertain = [r for r in actions if r.get("result") != "succeeded"
                  or type(r.get("native_job_id")) is not int or r["native_job_id"] <= 0]
     cutoff = None
     if uncertain:
@@ -345,6 +415,12 @@ def verify_automatic_tail(session, manifest):
     if (actions[0]["after_frames"] != actions[1]["before_frames"]
             or actions[1]["after_frames"] != endpoint.get("source_frames")):
         raise ValueError(invalid)
+    # A return verification or an interrupted click cannot stand in for a
+    # terminal swipe, even when the artwork happened to be unchanged.
+    for click in manifest.get("detail_inputs", ()):
+        if (click.get("result") != "succeeded" or type(click.get("completed_at")) not in (int, float)
+                or click["completed_at"] >= actions[0]["before_frames"][0]["capture_started_at"]):
+            raise ValueError(invalid)
     for action, receipt in zip(actions, receipts[-2:]):
         if (action["motion"].get("passed") is not True or receipt.get("operation") != "post_swipe"
                 or action["receipt"] != {key: receipt[key] for key in
@@ -933,26 +1009,84 @@ def processing_mkii_english_name_atlas(image, words, catalog, card, *, parser_fl
         return None
     import cv2
     import numpy as np
-    crop = cv2.resize(image[t:b,l:r], None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
+    # An exact primary MK II reading can still lack a complete glyph box.
+    # Enlarge the same field once. Keep the existing Roman-numeral checks.
+    scale = 6 if identity.get("basis") == "exact_full_name" and _key(names[1]["text"]) == "gtmkii" else 3
+    crop = cv2.resize(image[t:b,l:r], None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
     atlas = np.full((crop.shape[0]+32, crop.shape[1]+32, 3), 255, np.uint8)
     atlas[16:-16,16:-16] = crop
-    return atlas, {'model_crop':roi, 'scale':3, 'padding':16, 'interpolation':'INTER_CUBIC',
+    return atlas, {'model_crop':roi, 'scale':scale, 'padding':16, 'interpolation':'INTER_CUBIC',
                    'crop_scope':'MKII_named_English_name_field', 'recognizer_model':'english_v4'}
 
 
 def map_processing_model_row_words(raw_words, mapping):
     """Same outward rounding as merge_name_ocr, retaining native text/score."""
     l, t, r, b = mapping['model_crop']
+    scale = mapping.get("scale", 3)
+    sy = mapping.get("scale_y", scale)
+    pad = 0 if mapping.get("only_rec") else 16
     mapped = []
     for word in raw_words:
         x, y, width, height = word['box']
-        if (width <= 0 or height <= 0 or not (16 <= x and 16 <= y
-                and x+width <= 16+3*(r-l) and y+height <= 16+3*(b-t))):
+        if (width <= 0 or height <= 0 or not (pad <= x and pad <= y
+                and x+width <= pad+scale*(r-l) and y+height <= pad+sy*(b-t))):
             continue
-        x0, y0 = l+(x-16)//3, t+(y-16)//3
-        x1, y1 = l+(x-16+width+2)//3, t+(y-16+height+2)//3
+        x0, y0 = l+(x-pad)//scale, t+(y-pad)//sy
+        x1, y1 = l+(x-pad+width+scale-1)//scale, t+(y-pad+height+sy-1)//sy
         mapped.append({**word, 'box': [x0, y0, x1-x0, y1-y0]})
     return mapped
+
+
+def review_list_names(image, words, cards, catalog, flags, records, recognize, stopping, *,
+                      selected=None, limit=12):
+    """Finish the ordinary pass before spending any remaining field requests on a version."""
+    from . import garage_label_review as review
+
+    for ink in (False, True):
+        for index, card in enumerate(cards):
+            if len(records) >= limit:
+                return
+            if selected is not None and index not in selected:
+                continue
+            if ink:
+                attempts = [r for r in records if r["card_index"] == index and r["field"] == "name"]
+                prepared = review.prepare_rtr(image, words, card, attempts)
+            else:
+                prepared = review.prepare(image, words, card)
+            if prepared is None:
+                continue
+            patch, mapping = prepared
+            check_cancel(stopping)
+            brand = ()
+            if mapping.get("brand_box"):
+                if len(records) + 2 > limit:
+                    continue
+                x, y, w, h = mapping["brand_box"]
+                if w <= 0 or h <= 0 or x < 0 or y < 0 or x+w > image.shape[1] or y+h > image.shape[0]:
+                    continue
+                raw = recognize(image[y:y+h, x:x+w].copy(), (0, 0, w, h), model="english_v4", only_rec=True)
+                check_cancel(stopping)
+                brand = map_processing_model_row_words(raw, dict(
+                    model_crop=[x, y, x+w, y+h], scale=1, only_rec=True))
+                records.append(dict(card_index=index, field="name", words_source="saved_brand_english",
+                                    roi=[x, y, w, h], atlas_raw_words=raw, raw_words=brand))
+                if not review.exact_rtr_brand(brand, mapping["brand_box"]):
+                    continue
+            raw = recognize(patch, (0, 0, patch.shape[1], patch.shape[0]), model="english_v4",
+                            only_rec=mapping["only_rec"])
+            check_cancel(stopping)
+            local = map_processing_model_row_words(raw, mapping)
+            badge = next((r["raw_words"] for r in records if r["card_index"] == index
+                          and r.get("words_source") == "measured_badge_only_rec"), ())
+            cards[index], receipt = review.adopt(image, words, catalog, card, local, mapping,
+                                                  badge_words=badge, parser_flags=flags, brand_words=brand)
+            records.append(dict(card_index=index, field="name",
+                                words_source="saved_rtr_blue_caption" if ink else "saved_long_label_english",
+                                mapping=mapping, atlas_raw_words=raw, raw_words=local, adoption=receipt))
+
+
+# Historical offline probes use the original private entry.
+_review_saved_names = review_list_names
 
 
 def compare_mp_observations(root, folder, vehicles):
@@ -974,12 +1108,85 @@ def compare_mp_observations(root, folder, vehicles):
         return  # Diagnostic failure cannot invalidate the independent export.
 
 
-def process_saved(root, folder, session, manifest, recognize, stopping=lambda: False, progress=None):
+def saved_card_area(boxes):
+    """Keep all pixels of every projectable card, including non-ownership text."""
+    complete = [slot for slot in boxes if not (slot["clipped_left"] or slot["clipped_right"]
+                                              or slot["geometry_uncertain"])]
+    if not complete:
+        return (0, 0, 1280, 720)
+    x0 = max(0, min(c["box"][0] for c in complete) - 12)
+    y0 = max(0, min(c["box"][1] for c in complete) - 12)
+    x1 = min(1280, max(c["box"][0] + c["box"][2] for c in complete) + 12)
+    y1 = min(720, max(c["box"][1] + c["box"][3] for c in complete) + 12)
+    return (x0, y0, x1 - x0, y1 - y0)
+
+
+def read_saved_rows(image, boxes, recognize):
+    """Read compact card rows. Return every word to its own 720p coordinates."""
+    import cv2
+    x, y, w, h = saved_card_area(boxes)
+    # At native scale the badge next to a score can absorb its thousands
+    # digit. A fixed scale also avoids changing the text scale with scroll X.
+    scale = .66
+    patch = cv2.resize(image[y:y+h, x:x+w], None, fx=scale, fy=scale, interpolation=cv2.INTER_LINEAR)
+    raw = recognize(patch, (0, 0, patch.shape[1], patch.shape[0]))
+    mapped = []
+    for word in raw:
+        left, top, width, height = word["box"]
+        if (min(left, top) < 0 or min(width, height) <= 0
+                or left+width > patch.shape[1] or top+height > patch.shape[0]):
+            continue
+        dx, dy = round(left / scale), round(top / scale)
+        mapped.append({**word, "box": [x+dx, y+dy, min(w-dx, round(width/scale)), min(h-dy, round(height/scale))]})
+    return mapped, {"card_roi": [x, y, w, h], "scale": scale, "raw": raw}
+
+
+def owned_parser_flags(prepare_session_id):
+    return dict(declared_owned_filter={
+        "state": "on", "source": "this_scan_verified_prepare", "prepare_session_id": prepare_session_id},
+        enable_pixel_badge_c=True, enable_pixel_badge_bas=True, enable_badge_r_refutation=True,
+        enable_short_model_identity=True, enable_image_brand_identity=True, enable_model_image_identity=True)
+
+
+def initial_list_read(image, boxes, catalog, flags, recognize, stopping):
+    """Same full-card scale and atlas layout for a live check and the later independent export."""
+    from .global_garage_mfa_two_page import name_atlas, merge_name_ocr
+    from .global_garage_screen import read_page
+    full, row_evidence = read_saved_rows(image, boxes, recognize)
+    check_cancel(stopping)
+    # Packing fewer cells changes the OCR scale, even for an individual target.
+    atlas, mapping = name_atlas(image, card_boxes=boxes)
+    enhanced = recognize(atlas, (0, 0, atlas.shape[1], atlas.shape[0])) if atlas is not None else []
+    check_cancel(stopping)
+    words = merge_name_ocr(full, enhanced, mapping, preserve_short_model_image=image, card_boxes=boxes)
+    page = read_page(image, words, catalog, card_boxes=boxes, **flags)
+    return page, words, full, {"words": enhanced, "mapping": mapping, "card_rows": row_evidence}
+
+
+def badge_text_roi(image, card):
+    """The detector often skips a single letter. Bind it to the measured badge."""
+    from .global_garage_screen import _measure_c_badge, _field_roi
+    from .garage_label_review import provisional_c
+    if ("badge" not in processing_fields(card) or card["class_observation"].get("source_conflict")
+            or (card.get("identity_reasons") != ["class_badge_unobserved"] and not provisional_c(card))):
+        return None
+    square = _measure_c_badge(image, card["card"]).get("square")
+    if not square:
+        return None
+    x, y, w, h = square
+    left, top, right, bottom = _field_roi(card["card"], "badge")
+    if w > 4 and h > 4 and left <= x+2 and top <= y+2 and x+w-2 <= right and y+h-2 <= bottom:
+        return (x+2, y+2, w-4, h-4)
+
+
+def process_saved(root, folder, session, manifest, recognize, stopping=lambda: False, progress=None, *,
+                  star_previews=None):
     """Recognize saved PNGs only. Callback supplies OCR; this never captures."""
     import cv2
-    from .global_garage_mfa_two_page import name_atlas, merge_name_ocr
-    from .global_garage_screen import read_page, selective_roi_fields, adopt_selective_roi, _field_roi
-    from . import global_garage_screen
+    from .garage_stars import observe_stars
+    from .global_garage_screen import selective_roi_fields, adopt_selective_roi, _field_roi
+    from . import global_garage_screen, global_garage_mfa_two_page, garage_stars, garage_label_review
+    from . import garage_frame_cache, garage_sweep, user_garage_tail
     root, folder = Path(root).resolve(), Path(folder).resolve()
     if ((session.get("scan_end") not in ("user_confirmed_end", "automatic_tail") and session.get("processing_mode") != "saved_prefix")
             or manifest["scan_id"] != session["scan_id"]
@@ -992,18 +1199,30 @@ def process_saved(root, folder, session, manifest, recognize, stopping=lambda: F
         if sha(source["path"]) != source["sha256"]:
             raise ValueError("source changed after confirmation")
     catalog, catalog_overlay, catalog_sha, catalog_path, base_catalog_sha, overlay_path, overlay_sha = effective_catalog(root)
+    if "deep_scan" in manifest and manifest["deep_scan"]["catalog_sha256"] != catalog_sha:
+        raise ValueError("garage detail catalog changed")
     entries = {v["id"]: v for v in catalog["vehicles"]}
     observations, unresolved, vehicles, coverage_issues = [], [], {}, []
-    links, parents, previous_patches = [], [], {}
+    links, parents = [], []
     def find(index):
         while parents[index] != index:
             parents[index] = parents[parents[index]]
             index = parents[index]
         return index
+
+    def merge_links(matches):
+        for a, b, photo_score, name_score, margin in matches:
+            parents[find(b)] = find(a)
+            links.append({"left": observations[a]["observation_id"], "right": observations[b]["observation_id"],
+                          "photo_ncc": photo_score, "name_strip_ncc": name_score,
+                          "mutual_margin": margin, "relation": "offline_adjacent_patch_only"})
+
     started = time.monotonic()
     metrics = {"cache_hits": 0, "cache_misses": 0, "ocr_calls": 0, "ocr_seconds": 0.0}
     session["processing_metrics"] = metrics
     session.pop("processing_error", None)
+    session.pop("coverage_audit", None)
+    session.pop("detail_star_count", None)
     run_ocr = recognize
 
     def timed_ocr(*args, **kwargs):
@@ -1030,55 +1249,42 @@ def process_saved(root, folder, session, manifest, recognize, stopping=lambda: F
     notify("recognition")
 
     def code_pins():
-        return dict(screen_sha256=screen_source_sha(root, global_garage_screen),
-                    processing_sha256=screen_source_sha(root, sys.modules[__name__],
-                        module_name="ma9_agent.user_garage_processing",
-                        source_path="agent/ma9_agent/user_garage_processing.py"))
+        def pin(module):
+            return screen_source_sha(root, module, module_name=module.__name__,
+                                     source_path="agent/" + module.__name__.replace(".", "/") + ".py")
+        extra = {}
+        if "deep_scan" in manifest:
+            from . import garage_detail_evidence, garage_detail_screen, vehicle_detail_stars
+            extra.update(detail_sha256=pin(garage_detail_evidence), detail_screen_sha256=pin(garage_detail_screen),
+                         detail_stars_sha256=pin(vehicle_detail_stars))
+        return dict(**extra, screen_sha256=pin(global_garage_screen), atlas_sha256=pin(global_garage_mfa_two_page),
+                    star_reader_sha256=pin(garage_stars), label_review_sha256=pin(garage_label_review),
+                    cache_io_sha256=pin(garage_frame_cache), sweep_sha256=pin(garage_sweep),
+                    terminal_controls_sha256=pin(user_garage_tail),
+                    processing_sha256=pin(sys.modules[__name__]))
 
+    stream = None
     try:
         pins = code_pins()
-        for frame in manifest["frames"]:
-            if stopping():
-                raise RuntimeError("processing_cancelled")
-            image_path = checked(frame["image"], Path(session["source_summary"]).parent)
-            if sha(image_path) != frame["png_sha256"]:
-                raise ValueError("saved PNG changed")
-            image = cv2.imread(str(image_path))
-            if image is None or image.shape != (720, 1280, 3) or hashlib.sha256(image.tobytes()).hexdigest() != frame["pixel_sha256"]:
-                raise ValueError("PNG is not the bound frozen BGR")
-            flags = dict(declared_owned_filter={
-                "state": "on", "source": "this_scan_verified_prepare", "prepare_session_id": manifest["prepare_session_id"]},
-                enable_pixel_badge_c=True, enable_pixel_badge_bas=True, enable_badge_r_refutation=True,
-                enable_short_model_identity=True, enable_image_brand_identity=True, enable_model_image_identity=True)
-            stem = "frame-" + str(frame["ordinal"]).zfill(4)
-            cache = folder / "cache"
-            meta_path = cache / (stem + ".meta.json")
-            binding = {"scan_id": session["scan_id"], "png_sha256": frame["png_sha256"],
-                       "catalog_sha256": catalog_sha, **pins,
-                       "method": "05FV-saved-full-atlas-single-model-N-v4"}
-            if overlay_sha is not None:
-                binding["catalog_overlay_sha256"] = overlay_sha
-            if getattr(recognize, 'named_model_pins', None):
-                binding['named_ocr_model_sha256'] = getattr(recognize, 'named_model_pins')
-            names = [stem + suffix for suffix in (".full.json", ".atlas.json", ".merged.json", ".page.json", ".roi.json")]
-            cache_valid = False
-            if meta_path.is_file():
-                meta = load(meta_path)
-                cache_valid = (meta.get("binding") == binding and
-                    all((cache/n).is_file() and sha(cache/n) == meta.get("files", {}).get(n) for n in names))
-            metrics["cache_hits" if cache_valid else "cache_misses"] += 1
-            if cache_valid:
-                page = load(cache / (stem + ".page.json"))
-            else:
-                full = timed_ocr(image, (0, 0, 1280, 720))
-                if stopping():
-                    raise RuntimeError("processing_cancelled")
-                atlas, mapping = name_atlas(image)
-                enhanced = timed_ocr(atlas, (0, 0, atlas.shape[1], atlas.shape[0])) if atlas is not None else []
-                if stopping():
-                    raise RuntimeError("processing_cancelled")
-                words = merge_name_ocr(full, enhanced, mapping, preserve_short_model_image=image)
-                page = read_page(image, words, catalog["vehicles"], **flags)
+        common = {"scan_id": session["scan_id"], "catalog_sha256": catalog_sha, **pins,
+                  "method": "saved-complete-cards-atlas-v2",
+                  "direct_text_roi": getattr(recognize, "supports_only_rec", False)}
+        if overlay_sha is not None:
+            common["catalog_overlay_sha256"] = overlay_sha
+        if getattr(recognize, "named_model_pins", None):
+            common["named_ocr_model_sha256"] = recognize.named_model_pins
+        stream = garage_frame_cache.FrameCache(folder, Path(session["source_summary"]).parent,
+                                               common, write=write, stopping=stopping)
+        sweep = garage_sweep.SweepAudit()
+        for frame, stem, image, binding, page in stream.read_ordered(manifest["frames"]):
+            flags = owned_parser_flags(manifest["prepare_session_id"])
+            metrics["cache_hits" if page is not None else "cache_misses"] += 1
+            if page is None:
+                # Retain full-frame page/coverage checks and every clipped
+                # observation. Only saved-image OCR omits unusable edges.
+                boxes = global_garage_screen.detect_card_boxes(image)
+                page, words, full, atlas_record = initial_list_read(
+                    image, boxes, catalog["vehicles"], flags, timed_ocr, stopping)
                 roi_records = []
                 # An already reliable name-only projection needs no extra grade.
                 eligible = [(i,c) for i,c in enumerate(page["cards"])
@@ -1091,6 +1297,21 @@ def process_saved(root, folder, session, manifest, recognize, stopping=lambda: F
                         if stopping():
                             raise RuntimeError("processing_cancelled")
                         l,t,r,b = _field_roi(card["card"], field)
+                        if field == "badge" and binding["direct_text_roi"]:
+                            badge_roi = badge_text_roi(image, card)
+                            if badge_roi:
+                                local = timed_ocr(image, badge_roi, only_rec=True)
+                                check_cancel(stopping)
+                                if len(local) == 1 and global_garage_screen._trusted(local[0], .9):
+                                    alternative, receipt = adopt_selective_roi(
+                                        image, words, catalog["vehicles"], card, field, local, parser_flags=flags)
+                                else:
+                                    alternative, receipt = card, {"adopted": False, "reason": "no_bound_independent_grade"}
+                                page["cards"][index] = alternative
+                                roi_records.append({"card_index": index, "field": field, "roi": list(badge_roi),
+                                                    "raw_words": local, "words_source": "measured_badge_only_rec",
+                                                    "adoption": receipt})
+                                continue
                         if field == 'name' and _single_model_n_target(card):
                             from .global_garage_screen import _inside
                             primary_local = [w for w in words if _inside(w, (l,t,r,b))]
@@ -1168,12 +1389,12 @@ def process_saved(root, folder, session, manifest, recognize, stopping=lambda: F
                             'mapping': mapping, 'atlas_raw_words': atlas_raw, 'raw_words': local,
                             'adoption': receipt})
                         break
-                write(cache / (stem + ".full.json"), full)
-                write(cache / (stem + ".atlas.json"), {"words": enhanced, "mapping": mapping})
-                write(cache / (stem + ".merged.json"), words)
-                write(cache / (stem + ".page.json"), page)
-                write(cache / (stem + ".roi.json"), roi_records)
-                write(meta_path, {"binding": binding, "files": {n: sha(cache/n) for n in names}})
+                if binding["direct_text_roi"] and "english_v4" in binding.get("named_ocr_model_sha256", {}):
+                    review_list_names(image, words, page["cards"], catalog["vehicles"], flags,
+                                      roi_records, timed_ocr, stopping)
+                stream.save(stem, binding, full=full,
+                            atlas=atlas_record,
+                            merged=words, page=page, roi=roi_records)
             if page.get("page") != "garage_list" or not page.get("supported"):
                 raise ValueError("saved frame is not a supported garage page")
             if not page["cards"] or (page.get("coverage") or {}).get("unresolved_count", 0):
@@ -1181,6 +1402,7 @@ def process_saved(root, folder, session, manifest, recognize, stopping=lambda: F
                     "image": frame["image"], "coverage": page.get("coverage"),
                     "reason": "no_card_observations" if not page["cards"] else "unresolved_geometry_regions"})
             current_patches = {}
+            first_observation = len(observations)
             for index, card in enumerate(page["cards"]):
                 vid, basis = project_card(card, catalog["vehicles"])
                 reference = {"scan_id": session["scan_id"], "frame_ordinal": frame["ordinal"],
@@ -1189,6 +1411,14 @@ def process_saved(root, folder, session, manifest, recognize, stopping=lambda: F
                              "card": card["card"], "page_cache": "cache/" + stem + ".page.json"}
                 observation = {"observation_id": stem + ":c" + str(index), "source": reference,
                                "vehicle_id": vid, "basis": basis, "raw": card}
+                if vid:
+                    pair, cover = observe_stars(image, card)
+                    if pair:
+                        observation["star_band"] = list(pair)
+                        if star_previews is not None:
+                            star_previews.record(image, observation)
+                    elif cover:
+                        observation["star_occlusion"] = cover
                 oi = len(observations)
                 parents.append(oi)
                 observations.append(observation)
@@ -1199,30 +1429,18 @@ def process_saved(root, folder, session, manifest, recognize, stopping=lambda: F
                     photo = image[y+38:y+82, x+w-115:x+w-35]
                     name = image[y+110:y+149, x+w-122:x+w-10]
                     if photo.shape == (44,80,3) and name.shape == (39,112,3) and float(photo.std()) >= 8:
-                        current_patches[oi] = (photo.copy(), name.copy())
-            scores = {}
-            for a, ap in previous_patches.items():
-                for b, bp in current_patches.items():
-                    ca, cb = observations[a]["raw"], observations[b]["raw"]
-                    if ca["row"] != cb["row"] or abs(sum(ca["card"][::2])-sum(cb["card"][::2])) > 500:
-                        continue
-                    values = [float(cv2.matchTemplate(pa,pb,cv2.TM_CCOEFF_NORMED)[0,0]) for pa,pb in zip(ap,bp)]
-                    scores[a,b] = (min(values), values[0], values[1])
-            for (a,b), (score, photo_score, name_score) in scores.items():
-                rivals = [v[0] for (aa,bb),v in scores.items() if (aa == a and bb != b) or (bb == b and aa != a)]
-                if photo_score >= .99 and name_score >= .98 and score-max(rivals+[-1]) >= .03:
-                    parents[find(b)] = find(a)
-                    links.append({"left": observations[a]["observation_id"], "right": observations[b]["observation_id"],
-                                  "photo_ncc": photo_score, "name_strip_ncc": name_score,
-                                  "mutual_margin": score-max(rivals+[-1]), "relation": "offline_adjacent_patch_only"})
-            previous_patches = current_patches
+                        current_patches[oi] = (card["row"], x+w, photo.copy(), name.copy())
+            sweep.add(frame["ordinal"], image, observations[first_observation:])
+            merge_links(stream.compare(current_patches))
             completed += 1
             if frame["ordinal"] % 10 == 0 or frame["ordinal"] == len(manifest["frames"]):
                 print(f"保存图识别进度 {frame['ordinal']}/{len(manifest['frames'])}，累计 {len(observations)} 卡观察。", flush=True)
                 notify("recognition")
         if stopping():
             raise RuntimeError("processing_cancelled")
+        merge_links(stream.finish_comparisons())
         notify("merging")
+        check_cancel(stopping)
         if pins != code_pins():
             raise ValueError("recognition code changed during processing")
         if sha(catalog_path) != base_catalog_sha or (sha(overlay_path) if overlay_path.is_file() else None) != overlay_sha:
@@ -1254,7 +1472,7 @@ def process_saved(root, folder, session, manifest, recognize, stopping=lambda: F
         # are retained even beside a named physical component.
         for obs in observations:
             vid = obs["vehicle_id"]
-            if vid not in accepted:
+            if vid not in accepted or obs["raw"]["owned"] != "owned":
                 obs["resolution"] = "physical_identity_conflict" if vid in blocked else "unresolved_or_single_observation"
                 unresolved.append(obs)
                 continue
@@ -1263,6 +1481,12 @@ def process_saved(root, folder, session, manifest, recognize, stopping=lambda: F
                 "last_seen_at": session["created_at"], "observations": []})
             vehicle["observations"].append({"source": obs["source"], "basis": obs["basis"]})
             obs["resolution"] = "two_independent_frame_name_support"
+        if "deep_scan" in manifest:
+            from .garage_detail_evidence import apply_visits
+            accepted_details = apply_visits(root, session, manifest, observations, vehicles,
+                                            catalog["vehicles"], timed_ocr, stopping, star_previews)
+            if pins != code_pins():
+                raise ValueError("recognition code changed during processing")
         profile = empty_profile()
         recognition_complete = (bool(observations) and not unresolved and not coverage_issues
                                 and session.get("processing_mode") != "saved_prefix")
@@ -1276,13 +1500,29 @@ def process_saved(root, folder, session, manifest, recognize, stopping=lambda: F
                       "geometry_issue_count": len(coverage_issues)})
         check_cancel(stopping)
         notify("exporting")
+        check_cancel(stopping)
         write(folder / "observation-ledger.json", observations)
+        profile["observation_ledger_sha256"] = sha(folder / "observation-ledger.json")
+        if "deep_scan" in manifest:
+            from .garage_detail_evidence import verified_detail_count
+            profile["coverage"]["scan_mode"] = "deep"
+            session["detail_star_count"] = verified_detail_count(profile, accepted_details, observations, stopping)
+            profile["coverage"]["detail_star_count"] = session["detail_star_count"]
+        check_cancel(stopping)
         write(folder / "physical-links.json", links)
         write(folder / "physical-entity-ledger.json", [{"observations": [observations[i]["observation_id"] for i in members],
             "vehicle_ids": sorted({observations[i]["vehicle_id"] for i in members if observations[i]["vehicle_id"]}),
             "live_bridge_certified": False} for members in entities.values()])
+        check_cancel(stopping)
         write(folder / "unresolved.json", unresolved)
         write(folder / "coverage-issues.json", coverage_issues)
+        # Diagnostic only. No evidence flows from nearby slots back into a vehicle.
+        audit = sweep.report(session["scan_id"], vehicles, mode=profile["coverage"]["basis"])
+        audit["observation_ledger_sha256"] = profile["observation_ledger_sha256"]
+        audit_path = folder / "coverage-audit.json"
+        check_cancel(stopping)
+        write(audit_path, audit)
+        audit_sha = sha(audit_path)
         write(folder / "effective-catalog.json", catalog)
         write(folder / "catalog-overlay.json", catalog_overlay if overlay_sha is not None else {"schema_version": 1, "vehicles": []})
         check_cancel(stopping)
@@ -1291,6 +1531,7 @@ def process_saved(root, folder, session, manifest, recognize, stopping=lambda: F
         if owned_vehicle_ids(actual) != set(vehicles):
             raise ValueError("garage reader does not match exported vehicles")
         metrics["elapsed_seconds"] = time.monotonic() - started
+        session["coverage_audit"] = {"file": audit_path.name, "sha256": audit_sha}
         session.update(processing_status="exported_with_unresolved" if not recognition_complete else "exported",
                        export_written=True, recognition_complete=recognition_complete,
                        vehicle_count=len(vehicles), unresolved_observation_count=len(unresolved),
@@ -1308,3 +1549,6 @@ def process_saved(root, folder, session, manifest, recognize, stopping=lambda: F
         write(folder / "scan-session.json", session)
         notify("cancelled" if str(error) == "processing_cancelled" else "failed")
         raise
+    finally:
+        if stream is not None:
+            stream.close()

@@ -10,6 +10,10 @@
 
 ## 渠道与账号
 
+12 月 16 日补记。当前源码分发界面顶部的资源和「开始唤醒」中的「游戏渠道」均显示「默认」。顶部指定的渠道优先。顶部选「默认」时使用下方保存的游戏渠道。两处都选「默认」时，沿用前台游戏或唤醒唯一的已知客户端。桌面有多个可用包时列出渠道，提示在顶部选择。资源切换不改写旧的任务配置。历史资源 ID `官服` 仅作兼容，未绑定独立官服包。
+
+以下为 G37 的历史背景。
+
 参考本机 MAA 的 resource/config.json，官服和 B 服分别对应 com.hypergryph.arknights 和 com.hypergryph.arknights.bilibili。MAA [开始唤醒说明](https://docs.maa.plus/zh-cn/manual/introduction/startup.html)单独说明了已登录账号切换。MA9 只做客户端识别与唤醒，不查找或切换登录凭据。
 
 下表来自当前 MuMu 的包管理器及 MAIN / LAUNCHER 解析结果。包名和入口均需匹配，未来渠道改包时需要重新核对。
@@ -17,12 +21,12 @@
 | 渠道 | applicationId | 启动 Activity | 版本 |
 | --- | --- | --- | --- |
 | 华为 | com.aligames.kuang.kybc.huawei | .MainActivity | 6.2.0l |
-| 九游候选 | com.aligames.kuang.kybc.aligamet | com.aligames.kuang.kybc.aligames.MainActivity | 6.0.0k |
+| 九游 | com.aligames.kuang.kybc.aligamet | com.aligames.kuang.kybc.aligames.MainActivity | 6.0.0k |
 | OPPO | com.aligames.kuang.kybc.nearme.gamecenter | .MainActivity | 6.1.0k |
 | TapTap | com.aligames.kuang.kybd | com.aligames.kuang.kybc.tap.MainActivity | 6.0.0k |
 | 小米 | com.aligames.kuang.kybc.mi | .MainActivity | 6.0.0k |
 
-九游对应本机阿里游戏入口，尚未到渠道登录页核对。其他 Gameloft 应用不在白名单。自动选择优先使用前台版本，在桌面有多个版本时拒绝猜测。唤醒前复核桌面，提交一次启动请求后只观察前台。出现新入口、其他应用或未知版本时不强停、不顶号。
+12 月 16 日已从桌面「九游」「tap」「小米」图标启动并核对实际前台组件。OPPO 用唤醒函数启动，华为从正在运行的原客户端核对。只验证启动入口，未登录或更新。红车图标对应 `com.gameloft.android.LEIA.GloftA9HM`，英文 Asphalt 9 对应 `com.gameloft.android.SAMS.GloftA9SS`。两者不在国服自动唤醒名单。自动选择优先使用前台版本，在桌面有多个版本时拒绝猜测。唤醒前复核桌面，提交一次启动请求后只观察前台。出现新入口、其他应用或未知版本时不强停、不顶号。
 
 ## 续跑范围
 

@@ -46,6 +46,18 @@ def wait_budget(args):
     return minutes * 60
 
 
+def ticket_wait_budget(args):
+    """Source-only opt-in. A wait can never be combined with a refill."""
+    minutes = getattr(args, "ticket_wait_minutes", 0)
+    if (type(minutes) is not int or not 0 <= minutes <= 120
+            or minutes and (getattr(args, "auto", None) is not True or args.mode != "race"
+                            or not args.rounds or getattr(args, "stage", None) is not None
+                            or getattr(args, "backfill", False) or args.refill
+                            or getattr(args, "refill_limit", None))):
+        raise ValueError("--ticket-wait-minutes 0..120 (--mode race --auto, no --refill/--stage/--backfill)")
+    return minutes * 60
+
+
 def player_options(raw):
     values = json.loads(raw or '{"plan":"preview"}', object_pairs_hook=unique_fields)
     limits = {"preview": 0, "available": 0, "wait": 0, "once": 1, "five": 5}

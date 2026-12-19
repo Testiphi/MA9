@@ -112,6 +112,55 @@ def find_modal_pink_close_x(frame: np.ndarray, *, bgr: bool = True) -> tuple[int
     return (best[1], best[2]) if best is not None else None
 
 
+def season_hero_art(frame, rows, cross, *, bgr=True):
+    """Red/pink artwork on an undimmed Season Events home hero banner is never a modal close-X."""
+    from .screen_evidence import Evidence
+
+    if (
+        frame is None
+        or cross is None
+        or getattr(frame, "shape", ()) != (720, 1280, 3)
+        or not (430 <= cross[0] <= 1235 and 72 <= cross[1] <= 340)
+    ):
+        return False
+    image = frame if bgr else frame[:, :, ::-1]
+    # Both top Free-Pack bar and active bottom Season tab must be bright and completely undimmed.
+    if float(image[12:44, 1005:1185].max(axis=2).mean()) < 195.0:
+        return False
+    if float((image[635:708, 220:430].min(axis=2) > 225).mean()) < 0.45:
+        return False
+    words = Evidence.read(rows)
+    bottom = {w.text for w in words.region((0, 610, 1280, 720), 0.75)}
+    if not (bottom & {"赛季", "赛季赛事"}) or len(bottom & {"通行证", "每日", "赛事", "多人", "游戏", "俱乐部", "单人"}) < 3:
+        return False
+    hero_text = "".join(w.text for w in words.region((425, 75, 1245, 585), 0.75))
+    if "信息" not in hero_text or not any(k in hero_text for k in ("进入", "开始")):
+        return False
+    return any(k in hero_text for k in ("已就绪", "挑战结束于", "时间还剩", "赛事结束倒计时"))
+
+
+def season_banner_art(frame, rows, *, bgr=True):
+    """The red pack on the season landing page is not a close button."""
+    from .screen_evidence import Evidence
+    if getattr(frame, "shape", ()) != (720, 1280, 3):
+        return False
+    words = Evidence.read(rows)
+    if not words.unique((160, 102, 270, 151), {"山道宗师:第二赛季"}, .93):
+        return False
+    image = frame if bgr else frame[:, :, ::-1]
+    # Red wrapper under the possible X, the purple and gold packs beside it,
+    # the orange diagonal and the white View button. A real glyph fails here.
+    for y, x, h, w, colors in ((211, 837, 28, 45, (58, 56, 223)),
+                               (133, 833, 30, 35, (155, 41, 125)),
+                               (229, 728, 36, 46, (38, 138, 190)),
+                               (261, 414, 138, 178, (19, 127, 212)),
+                               (485, 976, 59, 245, (245, 245, 245))):
+        if np.max(np.abs(image[y:y+h, x:x+w].mean(axis=(0, 1)) - colors)) > 16:
+            return False
+    white = image[211:239, 837:882].min(axis=2) > 205
+    return np.count_nonzero(white) <= 6 and not white[3:24, 8:38].any()
+
+
 def is_yellow_promo_visual(frame: np.ndarray, *, bgr: bool = True) -> bool:
     """Detect the bright-yellow promo bundle popup with dark side backdrop and red X."""
     rgb = _normalize_frame_720p_rgb(frame, bgr=bgr)
@@ -335,6 +384,10 @@ _REFILL_HEADERS = {"补充油量", "加满油", "加速加油", "立即加油", 
 
 
 def _refill_cross(frame):
+    return _modal_cross(frame, top=140)
+
+
+def _modal_cross(frame, *, top):
     """Find one white X on a pink square. Never substitute a static coordinate."""
     if (frame is None or frame.shape != (720, 1280, 3) or not is_modal_top_bar_dimmed(frame)
             or is_forbidden_purchase_visual(frame) or mp_navigation_blocked(frame)):
@@ -353,7 +406,7 @@ def _refill_cross(frame):
                 and np.mean(np.minimum(abs(xx-yy), abs(xx+yy-31)) <= 3) > .94):
             continue
         points.append((int(900+x+w//2), int(95+y+h//2)))
-    if len(points) == 1 and 995 <= points[0][0] <= 1195 and 140 <= points[0][1] <= 235:
+    if len(points) == 1 and 995 <= points[0][0] <= 1195 and top <= points[0][1] <= 235:
         return points[0]
     return None
 
@@ -363,7 +416,7 @@ def _refill_proof(frame, words):
     for word in words:
         text = _norm_text(word.get("text", "")).replace(" ", "")
         if re.search(r"确认|确定|取消|是否|购买|支付|充值|点券|消耗|花费|使用蓝币|价格|元|￥|¥|\$|€|£|"
-                     r"CONFIRM|CANCEL|BUY|PAY|SPEND|PURCHASE|VOUCHER|CNY|USD", text):
+                     r"CONFIRM|CANCEL|BUY|PAY|SPEND|PURCHASE|VOUCHER", text):
             return None
         if text in _REFILL_HEADERS and _in_roi(word, REFILL_MODAL_ROIS_720P["header"]):
             if word.get("confidence", 0) < .90:
@@ -410,7 +463,7 @@ def _daily_ad_text(words):
         elif (text == "9" and word.get("confidence", 1) < .2 and _in_roi(word, (975, 385, 50, 45))):
             # A faint OCR artifact over the white car in the archived full frame.
             continue
-        elif (re.search(r"购买|支付|充值|点券|蓝币|确认|取消|消耗|花费|确定|元|￥|¥|\$|€|£|BUY|PAY|SPEND|CANCEL|PURCHASE|USD|CNY", text)
+        elif (re.search(r"购买|支付|充值|点券|蓝币|确认|取消|消耗|花费|确定|元|￥|¥|\$|€|£|BUY|PAY|SPEND|CANCEL|PURCHASE", text)
               or (_in_roi(word, (154, 72, 972, 576))
                   and not (text in ("X", "×") and _in_roi(word, (1053, 92, 55, 53))))):
             return False
@@ -430,7 +483,7 @@ def _pass_unlock_target(frame, text, close, *, bgr):
                                "支付", "补充", "加油", "门票", "动态奖励", "连接失败", "重新连接",
                                "PURCHASE", "SPEND", "CANCEL", "CONFIRM", "REFILL", "BUY", "VOUCHER")):
         return None
-    if re.search(r"[$¥￥€£]|\d(?:元|円|USD|CNY)", body):
+    if re.search(r"[$¥￥€£]|\d(?:元|円)", body):
         return None
     rgb = _normalize_frame_720p_rgb(frame, bgr=bgr)
     for x in (255, 775):
@@ -438,6 +491,47 @@ def _pass_unlock_target(frame, text, close, *, bgr):
         if np.mean((red > 180) & (green > 120) & (blue < 105)) < 0.70:
             return None
     return close
+
+
+def star_notice_later(frame, words):
+    """Only the white Later button on the two-button blueprint notice can be returned."""
+    from .screen_evidence import Evidence, only
+    from .screen_risk import risk_words, store_grid
+
+    if (frame is None or frame.shape != (720,1280,3) or risk_words(words)
+            or store_grid(words) or is_forbidden_purchase_visual(frame)):
+        return None
+    rows = Evidence.read(words)
+    if re.search("确认|确定|取消|是否|支付|解锁|兑换|售价|价格|账号|登录|授权|协议|同意|重试|"
+                 "CONFIRM|PRICE|CANCEL|ACCOUNT|AGREE|LOGIN", rows.all_text):
+        return None
+    for text, area in (("你有足够的图纸来提升车库了!", (580,104,690,145)),
+                       ("升星就绪!", (431,177,506,225)), ("新车辆性能分上限", (417,490,495,527))):
+        if not rows.unique(area, (text,), .90):
+            return None
+    cap = only(w for w in rows.region((584,497,653,555), .95)
+               if re.fullmatch(r"[1-9],?\d{3}", w.text))
+    model = sorted(rows.region((775,496,913,560), .90), key=lambda w: (w.y,w.x))
+    buttons = sorted(rows.region((0,582,1280,720), 0), key=lambda w:w.x)
+    if not cap or not model or len(buttons) not in (1,2):
+        return None
+    later = buttons[0]
+    star = buttons[1] if len(buttons) == 2 else None
+    if (later.text != "稍后查看" or later.score < .95 or abs(later.x-437) > 8 or abs(later.y-644) > 6
+            or star and (star.text != "升星" or star.score < .95 or abs(star.x-841) > 8 or abs(star.y-644) > 6)):
+        return None
+    white = frame[610:677,267:608].min(axis=2) > 234
+    if white.mean() < .86 or not white[:,:70].all() or not white[:,-70:].all():
+        return None
+    identity = ("".join(w.text for w in model),cap.text)
+    right = frame[610:677,673:1012]
+    lime = cv2.inRange(right,(0,208,150),(95,255,237))
+    if star and cv2.countNonZero(lime) >= .68*lime.size:
+        return later.point, identity
+    # The highlight can cover even the text of the right button. This
+    # is only permission to wait. No coordinates until both are visible.
+    if (right[:,:,1] >= 210).mean() > .92 and right[:,:,0].mean() > 65:
+        return None, identity
 
 
 def mechanic_controls_visible(frame):
@@ -451,30 +545,123 @@ def mechanic_controls_visible(frame):
     return (label.min(2) > 145).sum() >= 15
 
 
-def mechanic_controls(frame, words):
-    """Resolve an outlined checkbox next to a label and a separate lit button."""
-    from .screen_evidence import Evidence, only
-    from .screen_risk import risk_words
+def never_show_label(text):
+    from .screen_evidence import compact
+    return bool(re.fullmatch(
+        r"(?:(?:今天|今日)?不再(?:提示|提醒|显示|展示)|(?:NEVER|DON['’]?T|DONOT)SHOW(?:THIS)?AGAIN)",
+        compact(text).upper()))
 
-    if not mechanic_controls_visible(frame) or risk_words(words):
+
+def reminder_words(words, bounds=(80, 580, 425, 702), threshold=.88):
+    """Match one complete reminder, including a line split into adjacent OCR boxes."""
+    from .screen_evidence import Evidence, only
+
+    tokens = sorted(Evidence.read(words).region(bounds, 0), key=lambda w: w.x)
+    if (2 <= len(tokens) <= 5 and all(w.score >= threshold for w in tokens)
+            and max(w.y for w in tokens) - min(w.y for w in tokens) <= 5
+            and all(-3 <= b.x - b.width/2 - (a.x + a.width/2) <= 16
+                    for a, b in zip(tokens, tokens[1:]))
+            and never_show_label("".join(w.text for w in tokens))):
+        return tuple(tokens)
+    full = only(w for w in tokens if w.score >= threshold and never_show_label(w.text))
+    return (full,) if full else ()
+
+
+def _duel_reminder_cross(frame, rows):
+    """The duel information panel uses a sloped pink tab instead of a square."""
+    from .screen_evidence import only
+
+    if (not is_modal_top_bar_dimmed(frame) or mp_navigation_blocked(frame)
+            or not rows.unique((595,110,675,150), {"信息"}, .9)
+            or not rows.unique((600,195,680,235), {"欢迎来到对决模式"}, .9)
+            or not rows.unique((595,352,675,392), {"未取得排名"}, .9)):
+        return None
+    patch = frame[95:300,900:1240]
+    pink = cv2.inRange(patch, (35,0,185), (155,75,255))
+    stats = cv2.connectedComponentsWithStats(pink)[2]
+    tab = only(s for s in stats[1:] if s[4] >= 200)
+    if tab is None:
+        return None
+    x,y,w,h,area = map(int,tab)
+    if (abs(x-219)>4 or abs(y-6)>3 or abs(w-94)>4 or abs(h-57)>3
+            or not .71*w*h <= area <= .83*w*h):
+        return None
+    white = cv2.inRange(patch[y:y+h,x:x+w], (181,181,181), (255,255,255))
+    a,b,width,height = cv2.boundingRect(white)
+    if abs(width-26)>2 or abs(height-25)>2 or abs(a-50)>3 or abs(b-16)>3:
+        return None
+    glyph = white[b:b+height,a:a+width] > 0
+    yy,xx = np.where(glyph)
+    if (160 <= len(xx) <= 220 and min(np.trace(glyph),np.trace(glyph[:,::-1])) >= 20
+            and np.mean(np.minimum(abs(xx-yy),abs(xx+yy-width+1)) <= 3) > .95):
+        return 900+x+a+width//2, 95+y+b+height//2
+
+
+def _mechanic_panel(frame, words, *, allow_close=False):
+    """Resolve safe reminder text and an acknowledgement, never a box by inference."""
+    from .screen_evidence import Evidence, only
+    from .screen_risk import reminder_conflict, risk_words, store_grid
+
+    if (frame is None or frame.shape != (720,1280,3) or risk_words(words)
+            or store_grid(words) or is_forbidden_purchase_visual(frame)):
         return None
     rows = Evidence.read(words)
-    label = rows.unique((80, 580, 425, 702), {"不再提示", "不再提醒", "不再显示", "NEVERSHOWAGAIN"}, .88)
-    button = only(w for w in rows.region((500, 570, 1260, 705), .9)
-                  if w.text.upper() in {"开始", "继续", "下一步", "确定", "确认", "知道了", "OK", "PLAY",
-                                        "CONTINUE", "CONFIRM", "GOTIT"})
-    if not label or not button:
+    if reminder_conflict(rows):
         return None
-    x, y = button.point
-    if any(w != button for w in rows.region((x-110, y-42, x+110, y+42), .0)):
+    label = reminder_words(rows)
+    if not label:
         return None
-    b, g, r = cv2.split(frame[y-20:y+20, x-65:x+65])
-    if ((g > 180) & (r > 120) & (b < 120)).mean() < .45:
-        return None
-    left = int(label.x - label.width / 2)
-    x0, y0 = max(0, left-98), int(label.y)-40
+    footer = tuple(rows.region((500, 570, 1260, 705), 0))
+    if mechanic_controls_visible(frame):
+        button = only(w for w in footer if w.score >= .9 and w.text.upper() in {
+            "开始", "继续", "下一步", "确定", "确认", "知道了", "OK", "PLAY", "CONTINUE", "CONFIRM", "GOTIT"})
+        if not button:
+            return None
+        x, y = button.point
+        if any(w != button for w in rows.region((x-110, y-42, x+110, y+42), .0)):
+            return None
+        b, g, r = cv2.split(frame[y-20:y+20, x-65:x+65])
+        if ((g > 180) & (r > 120) & (b < 120)).mean() < .45:
+            return None
+        target, action = button.point, button.text
+    else:
+        # Some welcome / completed-reward reminders only have a close X.
+        # Never substitute a guessed point or fall back from an unreadable button.
+        if (not allow_close or footer or (frame[585:700:3,60:420:3].min(2) > 145).sum() < 15 or re.search(
+                "确认|确定|开始|继续|补充|解锁|升级|广告|提交|刷新|CONFIRM|CONTINUE|START|REFILL|SUBMIT", rows.all_text)):
+            return None
+        b, g, r = cv2.split(frame[570:705:3, 500:1260:3])
+        if ((g > 180) & (r > 120) & (b < 120)).sum() >= 90:
+            return None
+        target = _modal_cross(frame, top=120) or _duel_reminder_cross(frame, rows)
+        if not target:
+            return None
+        action = "×"
+    left = int(label[0].x - label[0].width / 2)
+    x0, y0 = max(0, left-98), int(label[0].y)-40
     patch = frame[y0:y0+80, x0:left+4]
+    if patch.size == 0:
+        return None
     edges = cv2.threshold(cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY), 98, 255, cv2.THRESH_BINARY)[1]
+    return edges, x0, y0, left, target, action
+
+
+def reminder_fading(frame, words):
+    """Wait only. During the entrance flash the entire box area is still bright."""
+    panel = _mechanic_panel(frame, words)
+    if not panel:
+        return False
+    edges, x0, _, left, _, _ = panel
+    right = left - x0
+    return right >= 60 and bool(np.all(edges[18:62, right-60:right-8]))
+
+
+def mechanic_controls(frame, words, *, allow_close=False):
+    """Resolve the box and a separate acknowledgement on the same overlay."""
+    panel = _mechanic_panel(frame, words, allow_close=allow_close)
+    if not panel:
+        return None
+    edges, x0, y0, left, target, action = panel
     boxes = set()
     for contour in cv2.findContours(edges, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)[0]:
         a, b, w, h = cv2.boundingRect(contour)
@@ -494,4 +681,4 @@ def mechanic_controls(frame, words):
         checked = True
     else:
         return None
-    return (cx, cy), checked, button.point, button.text
+    return (cx, cy), checked, target, action

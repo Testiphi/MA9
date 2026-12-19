@@ -14,6 +14,7 @@ class ClientWakeTest(unittest.TestCase):
         self.active = self.home = "app.lawnchair/.LawnchairLauncher"
         self.clients = dict(game.CLIENTS)
         self.sent = []
+        self.closed = []
         self.task = SimpleNamespace(stopping=False, controller=self)
         self.ctx = SimpleNamespace(tasker=self.task)
 
@@ -38,6 +39,61 @@ class ClientWakeTest(unittest.TestCase):
             raise AssertionError(cmd)
         return SimpleNamespace(done=True, succeeded=True, get=lambda: text)
 
+    def post_stop_app(self, package):
+        self.closed.append(package)
+        self.active = self.home
+        return SimpleNamespace(done=True, succeeded=True)
+
+    def restart(self, confirm=lambda: True):
+        return game.restart_current(self.ctx, confirm=confirm, checkpoint=lambda: None)
+
+    def test_restart_is_bound_to_the_confirmed_foreground_and_launcher(self):
+        for name, pair in self.clients.items():
+            with self.subTest(name=name):
+                self.sent.clear()
+                self.closed.clear()
+                self.active = game.component(*pair)
+                self.assertEqual(self.restart(), name)
+                self.assertEqual(self.closed, [pair[0]])
+                self.assertEqual(self.sent, [f"am start {game.LAUNCH} -n {game.component(*pair)}"])
+
+    def test_restart_refuses_unbound_apps_overlay_and_changes_during_check(self):
+        self.assertIsNone(self.restart())  # desktop, even with installed packages
+        self.active = "other.application/.MainActivity"
+        self.assertIsNone(self.restart())
+        self.active = "com.huawei.hwid/.Login"
+        self.overlay = ""
+        self.assertIsNone(self.restart())
+        self.active = game.component(*self.clients["TapTap"])
+        self.ctx.get_node_data = lambda _: {"attach": {"channel": "华为"}}
+        self.assertIsNone(self.restart())
+        self.ctx.get_node_data = lambda _: {"attach": {"channel": "自动"}}
+        self.assertIsNone(self.restart(lambda: False))
+        self.assertIsNone(self.restart(lambda: 1))
+        def switch():
+            self.active = game.component(*self.clients["九游"])
+            return True
+        self.assertIsNone(self.restart(switch))
+        def cancel():
+            self.task.stopping = True
+            return True
+        self.assertIsNone(self.restart(cancel))
+        self.assertFalse(self.closed or self.sent)
+
+    def test_restart_never_reopens_on_cancellation_or_another_foreground(self):
+        for state in ("stop", "other", "failed"):
+            with self.subTest(state=state):
+                self.task.stopping = False
+                self.active = game.component(*self.clients["小米"])
+                def close(package):
+                    self.task.stopping = state == "stop"
+                    self.active = "elsewhere/.App" if state == "other" else self.home
+                    return SimpleNamespace(done=True, succeeded=state != "failed")
+                with patch.object(self, "post_stop_app", side_effect=close) as stop:
+                    self.assertIsNone(self.restart())
+                    stop.assert_called_once_with(self.clients["小米"][0])
+                self.assertFalse(self.sent)
+
     def test_five_launchers_and_no_repeated_start(self):
         for name, pair in self.clients.items():
             self.active = self.home
@@ -45,6 +101,67 @@ class ClientWakeTest(unittest.TestCase):
             self.assertEqual(game.wake(self.ctx, name)["status"], "launched")
             self.assertEqual(game.wake(self.ctx)["status"], "already_open")
             self.assertEqual(self.sent, [f"am start {game.LAUNCH} -n {game.component(*pair)}"])
+
+    def test_distributed_resources_drive_wake_without_rewriting_legacy_choice(self):
+        from tempfile import TemporaryDirectory
+        from tools import build_baseline_package as builder
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            builder.write_interface(root, builder.build_options())
+            builder.copy_pipelines(root)
+            ui = builder.read_json(root / "interface.json")
+            channels = ui["option"]["游戏渠道"]
+            self.assertEqual([case["name"] for case in channels["cases"]], ["自动", *game.CLIENTS])
+            self.assertEqual(channels["cases"][0]["label"], "默认")
+            self.assertEqual([r.get("label", r["name"]) for r in ui["resource"]], ["默认", *game.CLIENTS])
+            self.assertEqual(ui["resource"][0]["name"], "官服")  # historical MFA resource id
+            for item in ui["resource"]:
+                with self.subTest(resource=item["name"]):
+                    paths = item["path"]
+                    self.assertEqual(paths[0], "./resource")
+                    folder = root / paths[-1] / "pipeline"
+                    doc = builder.read_json(folder / ("channel.json" if len(paths) > 1 else "mp_universal.json"))
+                    self.ctx.get_node_data = doc.get
+                    self.assertEqual(game.selected_channel(self.ctx, "仅检测"), "仅检测")
+                    self.assertEqual(game.selected_channel(self.ctx, "小米"),
+                                     item["name"] if len(paths) > 1 else "小米")
+                    effective = game.selected_channel(self.ctx, "自动")
+                    self.active = self.home
+                    self.sent.clear()
+                    report = game.wake(self.ctx, effective)
+                    if len(paths) == 1:
+                        self.assertEqual(report["status"], "choose_client")
+                        self.assertIn("顶部「资源」", report["message"])
+                        self.assertFalse(self.sent)
+                    else:
+                        self.assertEqual(report["foreground"], item["name"])
+                        self.assertEqual(len(self.sent), 1)
+
+    def test_default_missing_and_invalid_resource_do_not_guess(self):
+        self.assertEqual(game.selected_channel(self.ctx, "九游"), "九游")
+        self.ctx.get_node_data = lambda _: {}
+        self.assertEqual(game.selected_channel(self.ctx, "OPPO"), "OPPO")
+        for bad in (None, [], "官服", "OPPO; echo"):
+            self.ctx.get_node_data = lambda _: {"attach": {"channel": bad}}
+            with self.assertRaises(ValueError):
+                game.selected_channel(self.ctx, "自动")
+        self.assertFalse(self.sent)
+
+    def test_wake_entry_uses_resource_and_refuses_to_switch_foreground(self):
+        from ma9_agent import startup
+        self.ctx.get_node_data = lambda _: {"attach": {"channel": "TapTap"}}
+        self.active = "/".join(self.clients["华为"])
+        with (patch("ma9_agent.mp_entry.reach_multiplayer", return_value=True) as reach,
+              patch("ma9_agent.mp_runtime._emit_mp_gui_log")):
+            self.assertFalse(startup.wake_and_prepare(self.ctx, Path("."), "华为"))
+            reach.assert_not_called()
+            self.assertFalse(self.sent)
+            self.active = self.home
+            self.assertTrue(startup.wake_and_prepare(self.ctx, Path("."), "华为"))
+            self.assertEqual(self.active, game.component(*self.clients["TapTap"]))
+            reach.assert_called_once()
+            self.assertFalse(reach.call_args.kwargs["huawei"])
 
     def test_wake_from_verified_huawei_overlay(self):
         from test_huawei_overlay import TASK

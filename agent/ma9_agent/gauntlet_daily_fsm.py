@@ -35,10 +35,12 @@ from typing import Any, Callable, Iterable, Mapping
 import numpy as np
 
 from .common_popups import (
+    CommonPopupKind,
     PopupActionKind,
     PopupCategory,
     PopupDetection,
     classify_common_popup,
+    is_checkbox_guide,
 )
 from .currency_guard import (
     CurrencyVerdict,
@@ -747,7 +749,7 @@ def observe_gauntlet_screen(
     # Passive art may contain a weak price read. Pass all rows to its verifier.
     # Ordinary actions retain the separate full-row reject_risk gate.
     popup = classify_common_popup(
-        ocr_words if "恭喜" in merged or "欢迎来到对决模式" in merged else reliable,
+        ocr_words if is_opp_info_modal or "恭喜" in merged or "欢迎来到对决模式" in merged else reliable,
         frame=frame,
         bgr=bgr,
         min_confidence=min_confidence,
@@ -1938,10 +1940,12 @@ def run_gauntlet_daily_loop(
     race_runner_hook: Callable[[Any, GauntletStepDecision], bool] | None = None,
     budget_root: Path | None = None,
     evidence_dir: Path | None = Path("debug/gauntlet-guards"),
+    hold_window=None,
 ) -> GauntletDailyRunSummary:
     """Bounded Gauntlet run. Each input and each receipt belongs to this session."""
     active_policy = policy or GauntletDailyPolicy()
     fsm = GauntletDailyStateMachine(active_policy, strategy_catalog=strategy_catalog)
+    from .gauntlet_controls import recheck_profile_art
     io = DailyGuard(context, capture_fn, ocr_fn, sleep, evidence_dir)
     history: list[dict[str, Any]] = []
     last_screen = GauntletScreenState.UNKNOWN.value
@@ -1969,14 +1973,61 @@ def run_gauntlet_daily_loop(
         return obs
 
     completed_gloves = None
+    seen_guides = set()
+
+    def acknowledge_guide(sample, popup):
+        from .gauntlet_controls import handle_guide
+        if popup.kind in seen_guides:
+            raise Halt("guide_return_unverified")
+        current = handle_guide(io, sample, kind=popup.kind)
+        seen_guides.add(popup.kind)
+        for _ in range(3):
+            fresh = classify_common_popup(current.words, frame=current.frame, inspect_loading_overlay=True)
+            if not fresh or fresh.kind != popup.kind:
+                return current
+            reject_risk(current, popup=fresh)
+            io.wait(.35)
+            current = io.read("guide_return")
+        return current
+
+    def defer_club(sample, popup):
+        from .common_popups import club_later
+        from .gauntlet_controls import nearby
+        previous = None
+        for attempt in range(7):
+            if attempt:
+                io.wait(.4)
+                sample = io.read("club_recheck")
+                popup = classify(sample).popup
+            reject_risk(sample, popup=popup)
+            if not popup or popup.kind != CommonPopupKind.CLUB_MILESTONE:
+                return sample
+            point = club_later(sample.frame, sample.words, popup)
+            if nearby(point, previous, margin=3):
+                io.evidence("reward", "club_later")
+                io.tap(point, "reward_continue_failed")
+                io.wait(1.2)
+                return io.read("club_return")
+            previous = point
+        raise Halt("unexpected_series_popup")
 
     def after_series(stage):
         nonlocal completed_gloves
         from .gauntlet_controls import reward_continue, nearby
         handled = set()
+        following = None
         for _ in range(18):
-            io.wait(1.2)
-            current = io.read(stage)
+            if following is None:
+                io.wait(1.2)
+                current = io.read(stage)
+            else:
+                current, following = following, None
+            from .common_popups import close_level, level_header
+            if level_header(current.words):
+                if "season_level" in handled:
+                    raise Halt("season_reward_changed")
+                handled.add("season_level")
+                current = close_level(io, current)
             page = classify(current)
             if page.screen in (GauntletScreenState.RANKED_LOBBY, GauntletScreenState.CHALLENGE_OPPONENTS,
                                GauntletScreenState.QUALIFICATION_RESULTS):
@@ -1986,7 +2037,24 @@ def run_gauntlet_daily_loop(
             title = screen_text(current.words)
             if page.popup and page.popup.kind.value == "reward_animation":
                 continue
+            if page.popup and page.popup.kind == CommonPopupKind.CLUB_MILESTONE:
+                if page.popup.kind not in handled:
+                    handled.add(page.popup.kind)
+                    following = defer_club(current, page.popup)
+                else:
+                    reject_risk(current, popup=page.popup)
+                continue
+            if is_checkbox_guide(page.popup):
+                # Only the completed-reward reminder belongs to settlement.
+                # It is never a gloves count or a claim receipt.
+                if page.popup.kind != CommonPopupKind.ALL_REWARDS_COMPLETED:
+                    raise Halt("unexpected_series_popup")
+                following = acknowledge_guide(current, page.popup)
+                continue
             if "你获得了这些奖励" in title and "点击任意位置跳过" in title:
+                from .passive_screen import reveal_symbol_wait
+                if reveal_symbol_wait(current.frame, current.words, page.popup):
+                    continue
                 # Wait only while a partially revealed card has no actionable
                 # payment cue. Never treat an animation as a receipt.
                 from .screen_risk import risk_words
@@ -2004,11 +2072,14 @@ def run_gauntlet_daily_loop(
                 io.wait(.35)
                 again = io.read("reward_recheck")
                 checked = reward_continue(again)
-                if checked is None and button[0] == "点击继续":
-                    # A daily milestone toast covers the button temporarily.
-                    # Drop the old target. Never tap until two fresh readings agree.
+                if checked is None and button[0] in ("点击继续", "继续"):
+                    # A daily milestone toast or card border shimmer can briefly obscure
+                    # the reward caption. Drop the old target until two fresh readings agree.
                     reject_risk(again, popup=classify(again).popup)
-                    if "每日挑战奖励" in screen_text(again.words):
+                    again_title = screen_text(again.words)
+                    if (button[0] == "点击继续" and "每日挑战奖励" in again_title) or (
+                        button[0] == "继续" and "你获得了这些奖励" in again_title
+                    ):
                         continue
                 if not checked or checked[0] != button[0] or not nearby(checked[1], button[1]):
                     raise Halt("reward_changed")
@@ -2037,6 +2108,9 @@ def run_gauntlet_daily_loop(
         action = decision.action
         io.stage = action.value
         io.check()
+        if hold_window is not None and action is GauntletActionKind.ENTER_QUALIFICATION:
+            from .gauntlet_hold import enter_qualification
+            return enter_qualification(io, sample, obs, classify, hold_window)
         if (action in (GauntletActionKind.CHALLENGE_OPPONENT, GauntletActionKind.TRIGGER_REVENGE)
                 and not callable(race_runner_hook)):
             raise Halt("race_runner_hook_not_bound", "stop_hook_required")
@@ -2059,7 +2133,12 @@ def run_gauntlet_daily_loop(
             name = "attack_lineup" if attack else "defense_setup"
             if not callable(hook):
                 raise Halt(name + "_hook_not_bound", "stop_hook_required")
-            assigned = io.invoke(hook, obs, decision) if attack else io.invoke(hook, obs)
+            # The five-map panel may omit the zone already read on the home card.
+            if attack:
+                assigned = io.invoke(hook, obs, decision)
+            else:
+                board = obs if obs.selected_zone else replace(obs, selected_zone=fsm.memory.selected_zone)
+                assigned = io.invoke(hook, board)
             if assigned is not True:
                 raise Halt(name + "_hook_failed", "stop_hook_failed")
             io.wait(.8)
@@ -2104,6 +2183,8 @@ def run_gauntlet_daily_loop(
             if decision.metadata.get("series_kind") == "attack":
                 io.race_evidence.update(tickets_on_squad=getattr(io, "squad_tickets", None),
                                         challenge_debit=getattr(io, "challenge_debit", None))
+            if hold_window is not None and hold_window.remaining() <= 0:
+                raise Halt("hold_result_unverified")
             io.tap(target, "race_click_failed:" + action.value)
             io.wait(1.0)
             io.stage = "race_runner"
@@ -2194,6 +2275,7 @@ def run_gauntlet_daily_loop(
                 io.wait(.75)
                 current = io.read("profile_open")
                 page = classify(current)
+                current, page = recheck_profile_art(io, current, page, classify)
                 reject_risk(current, popup=page.popup)
                 # A moving caption can merge the grade into the score. Never
                 # guess a digit or click again. Reuse this bounded read window.
@@ -2269,6 +2351,18 @@ def run_gauntlet_daily_loop(
     record = {}
     reviewed = False
     try:
+        if hold_window is not None:
+            from .gauntlet_hold import SundayWindow
+            if (not isinstance(hold_window, SundayWindow) or budget_root is None
+                    or active_policy.mode is not GauntletDailyMode.QUALIFIER_HOLD
+                    or active_policy.allow_start_race is not True or active_policy.defense_only is not True
+                    or active_policy.inspect_only or active_policy.one_race or active_policy.lineup_only
+                    or active_policy.allow_submit_qualification or active_policy.snipe_submit_now
+                    or active_policy.submit_improved_defense or active_policy.allow_coin_refresh
+                    or active_policy.allow_ticket_fill or active_policy.daily_blue_tickets):
+                raise Halt("hold_result_unverified")
+            io.check()
+            hold_window.remaining()
         if budget_root is not None:
             from .gauntlet_budget import Budget, game_day
             run_day = game_day()
@@ -2292,6 +2386,14 @@ def run_gauntlet_daily_loop(
                 continue
             sample = io.recheck_bo5(sample)
             obs = classify(sample)
+            if hold_window is not None:
+                hold_window.remaining()
+                hold_window.check_resume(budget_root, obs.screen)
+                if obs.screen in (GauntletScreenState.DEFENSE_RESULT_SUMMARY,
+                                  GauntletScreenState.DEFENSE_OVERVIEW):
+                    raise Halt("defense_only_boundary")
+            if budget_root is not None and active_policy.allow_start_race and not active_policy.defense_only:
+                sample, obs = recheck_profile_art(io, sample, obs, classify)
             last_screen = obs.screen.value
             title = screen_text(sample.words)
             if (not history and review_pending and not resume_proof and record.get("schema_version") == 1
@@ -2342,6 +2444,14 @@ def run_gauntlet_daily_loop(
                 history.append(dict(step=step_idx, action="wait_reward_animation", reason=obs.popup.reason))
                 io.wait(.6)
                 continue
+            if (obs.popup and obs.popup.kind == CommonPopupKind.CLUB_MILESTONE
+                    and active_policy.mode is GauntletDailyMode.SANDBAG_DAILY
+                    and active_policy.allow_start_race and not active_policy.inspect_only):
+                if history and history[-1]["action"] == "club_later":
+                    raise Halt("unexpected_series_popup")
+                history.append(dict(step=step_idx, action="club_later"))
+                pending = defer_club(sample, obs.popup)
+                continue
             if (obs.reason == "daily_rewards_display" and active_policy.mode is GauntletDailyMode.SANDBAG_DAILY
                     and active_policy.allow_start_race and not active_policy.inspect_only
                     and not active_policy.one_race and not active_policy.lineup_only
@@ -2352,10 +2462,13 @@ def run_gauntlet_daily_loop(
                 history.append(dict(step=step_idx, action="resume_daily_reward"))
                 pending = after_series("daily_reward_return")
                 continue
-            if ("欢迎来到对决模式" in title and active_policy.mode is GauntletDailyMode.SANDBAG_DAILY
+            if ("欢迎来到对决模式" in title and not is_checkbox_guide(obs.popup)
+                    and active_policy.mode is GauntletDailyMode.SANDBAG_DAILY
                     and active_policy.allow_start_race and not active_policy.inspect_only
                     and not active_policy.one_race and not active_policy.lineup_only):
                 from .gauntlet_controls import duel_welcome_close, nearby
+                if CommonPopupKind.GAUNTLET_WELCOME_GUIDE in seen_guides:
+                    raise Halt("guide_return_unverified")
                 point = duel_welcome_close(sample)
                 io.wait(.3)
                 current = duel_welcome_close(io.read("welcome_recheck"))
@@ -2366,7 +2479,7 @@ def run_gauntlet_daily_loop(
                 io.tap(current,"welcome_close_failed")
                 io.wait(1)
                 continue
-            if (active_policy.mode is GauntletDailyMode.SANDBAG_DAILY
+            if (not is_checkbox_guide(obs.popup) and active_policy.mode is GauntletDailyMode.SANDBAG_DAILY
                     and active_policy.allow_start_race and not active_policy.inspect_only
                     and not active_policy.one_race and not active_policy.lineup_only
                     and ("奖励已就绪" in title or "马上领取你的奖励" in title or "你已晋升到" in title
@@ -2402,16 +2515,15 @@ def run_gauntlet_daily_loop(
                 stop_status, stop_reason = "stop_dry_run_ready", "attack_breakpoint"
                 break
             if active_policy.defense_only and obs.screen is GauntletScreenState.RANKED_LOBBY:
+                if hold_window is not None:
+                    require_clear(sample)
                 io.evidence("qualified", "ranked_lobby")
                 stop_status, stop_reason = "stop_daily_done", "ranked_lobby_observed"
                 break
-            if (active_policy.mode is not GauntletDailyMode.OBSERVE_ONLY and obs.popup
-                    and obs.popup.kind.name == "GAMEPLAY_MECHANIC_TIP"):
-                from .gauntlet_controls import handle_guide
-                if history and history[-1]["action"] == "guide":
-                    raise Halt("guide_return_unverified")
-                history.append({"step": step_idx, "action": "guide"})
-                pending = handle_guide(io, sample)
+            if (active_policy.mode is not GauntletDailyMode.OBSERVE_ONLY
+                    and is_checkbox_guide(obs.popup)):
+                history.append({"step": step_idx, "action": "guide", "kind": obs.popup.kind.value})
+                pending = acknowledge_guide(sample, obs.popup)
                 continue
             # The lobby can hide progress immediately after a payout. A
             # completed reward is a veto, never a basis for a new transaction.
@@ -2511,6 +2623,24 @@ def run_gauntlet_daily_loop(
                     and obs.gloves_cur is not None and obs.gloves_cur < 22):
                 fsm.memory.refresh_day = run_day
                 fsm.memory.attack_refreshes = io.budget.refresh_count(run_day, obs.gloves_cur)
+            if (obs.screen == GauntletScreenState.ATTACK_SQUAD and obs.attack_snapshot
+                    and list(obs.attack_snapshot.get("slot_outcomes", ())).count("win") == 3
+                    and obs.attack_snapshot.get("complete") and budget_root is not None
+                    and not review_pending and not restored and active_policy.finish_at_three
+                    and active_policy.mode is GauntletDailyMode.SANDBAG_DAILY
+                    and active_policy.allow_start_race and not active_policy.pause_at_three
+                    and not (active_policy.inspect_only or active_policy.one_race
+                             or active_policy.lineup_only or active_policy.defense_only)
+                    and all(r["action"] == "reread_bounded" for r in history)):
+                from .gauntlet_controls import finish_three, interrupted_win
+                require_clear(sample, allow_close_x=False)
+                index, board = interrupted_win(Path(budget_root).parent / "debug", run_day, sample, obs)
+                history.append(dict(step=step_idx, action="resume_verified_three_wins"))
+                finish_three(io, sample, classify, index, interrupted_board=board)
+                pending = after_series("early_finish_reward")
+                fsm.memory.reset_bo5_progress()
+                fsm.memory.reset_opponent_scan()
+                continue
             decision = fsm.decide(obs, frame=sample.frame, bgr=True)
             io.check()
             needs_controls = (decision.action in (GauntletActionKind.START_ATTACK_RACE,
@@ -2562,6 +2692,12 @@ def run_gauntlet_daily_loop(
                     GauntletScreenState.ATTACK_RESULT_SUMMARY, GauntletScreenState.REVENGE_LOG,
                     GauntletScreenState.OPPONENT_INFO_MODAL) or obs.bo5_race_kind == "attack"):
                 raise Halt("defense_only_boundary")
+            if hold_window is not None and decision.action is GauntletActionKind.STOP_HOLD_QUALIFIED:
+                from .gauntlet_hold import hold_and_submit
+                joined = hold_and_submit(io, sample, classify, hold_window, budget_root, history[-1])
+                last_screen = joined.screen.value
+                stop_status, stop_reason = "stop_daily_done", "ranked_lobby_observed"
+                break
             if budget_root is not None and obs.screen in (
                     GauntletScreenState.RANKED_LOBBY, GauntletScreenState.CHALLENGE_OPPONENTS):
                 from .gauntlet_budget import season_buffer

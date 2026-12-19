@@ -73,9 +73,14 @@ class ScheduledArenaTests(unittest.TestCase):
             self.assertEqual(override, {CONFIG_NODE: {"attach": {"enable_route_retry": enabled}}})
             self.assertIs(route_retry_enabled(SimpleNamespace(get_node_data=override.get)), enabled)
 
-        scripted = {task["name"] for task in self.ui["task"]
-                    if task["entry"] not in ("国服_开始唤醒", "用户车库_自动扫描识别并导出")}
-        self.assertEqual(len(scripted), 9)
+        non_driving_entries = (
+            "国服_开始唤醒",
+            "用户车库_自动扫描识别并导出",
+            "赛季_狂飙寻宝入口",
+            "通用_免费福利入口",
+        )
+        scripted = {task["name"] for task in self.ui["task"] if task["entry"] not in non_driving_entries}
+        self.assertEqual(len(scripted), 12)
         for task in self.ui["task"]:
             self.assertEqual(task.get("option", []).count("通用补划"), int(task["name"] in scripted))
         for preset in self.ui["preset"]:
@@ -97,15 +102,27 @@ class ScheduledArenaTests(unittest.TestCase):
     def test_slot_selection_only_on_tasks_with_a_choice_of_cars(self):
         from ma9_agent.car_slots import interface_slots
         options = self.ui["option"]
-        affected = {t["label"] for t in self.ui["task"] if "顺位兜底" in t.get("option", [])}
-        self.assertEqual(affected, {"多人上","多人中","多人右","杯赛蓝币","寻车赛事","车辆战利品"})
+        affected = {t["entry"] for t in self.ui["task"] if "顺位兜底" in t.get("option", [])}
+        self.assertEqual(affected, {"多人_周末对决入口", "每日车辆战利品_入口"})
+        for key, label, count, mode in (("多人上选车方式", "多人上", 9, "classic"),
+                                        ("多人中选车方式", "试驾挑战（多人中）", 5, "trial")):
+            self.assertEqual([t["label"] for t in self.ui["task"] if key in t.get("option", [])], [label])
+            case = options[key]["cases"][1]
+            inputs = options[case["option"][0]]["inputs"]
+            self.assertEqual(len(inputs), count)
+            self.assertTrue(all(i["default"] == "" for i in inputs))
+            nodes = dict(case["pipeline_override"])
+            nodes["通用_配置_指定顺位"] = {"attach": {mode+"_1": "3，1,5", mode+"_2": ""}}
+            self.assertEqual(interface_slots(SimpleNamespace(get_node_data=nodes.get)),
+                             {inputs[1]["label"]: (3,1,5)})
         opt = options["顺位兜底"]
         self.assertEqual(opt["default_case"], opt["cases"][0]["name"])
         self.assertEqual(opt["cases"][1]["option"], ["指定顺位"])
-        self.assertEqual(options["指定顺位"]["inputs"][1]["pipeline_type"], "int")
-        for case, expected in zip(opt["cases"], [None, {"ktmxbowgtx":6}, {}], strict=True):
+        self.assertEqual([v["name"] for v in options["指定顺位"]["inputs"]], ["slot_order"])
+        self.assertEqual(options["指定顺位"]["inputs"][0]["default"], "")
+        for case, expected in zip(opt["cases"], [{}, (3,1,5), None], strict=True):
             nodes = dict(case["pipeline_override"])
-            nodes["通用_配置_指定顺位"] = {"attach":{"slot_number":6,"slot_car":"KTM X-Bow GTX"}}
+            nodes["通用_配置_指定顺位"] = {"attach":{"slot_order":"3，1,5"}}
             self.assertEqual(interface_slots(SimpleNamespace(get_node_data=nodes.get)),expected)
 
     def test_one_click_ticket_modes_do_not_inherit_custom_options(self):
@@ -115,8 +132,7 @@ class ScheduledArenaTests(unittest.TestCase):
             key = title + "模式"
             item = next(t for t in continuous["task"] if key in t.get("option", {}))
             self.assertEqual(item["enabled"], title == "杯赛")
-            self.assertEqual(item["option"], {key: builder.AVAILABLE_TICKETS_MODE, "通用补划": "Yes",
-                                             "顺位兜底": "本机配置（默认关闭）"})
+            self.assertEqual(item["option"], {key: builder.AVAILABLE_TICKETS_MODE, "通用补划": "Yes"})
             defaults = next(t for t in custom["task"] if t["name"] == item["name"])
             self.assertFalse(defaults["enabled"])
             self.assertEqual(defaults["option"][key], "预演（不发车）")
@@ -140,7 +156,13 @@ class ScheduledArenaTests(unittest.TestCase):
         from ma9_agent.daily_event_options import daily_event_options
         options = self.ui["option"]
         daily = [t for t in self.ui["task"] if t["group"] == ["每日赛事"]]
-        self.assertEqual([t["label"] for t in daily], ["杯赛蓝币", "寻车赛事", "车辆战利品"])
+        self.assertEqual([t["label"] for t in daily], ["杯赛蓝币", "寻车赛事", "车辆战利品", "条件赛事"])
+        cond_mode = options["条件赛事模式"]
+        self.assertEqual(cond_mode["default_case"], "预演（不发车）")
+        self.assertEqual(cond_mode["cases"][0]["option"], ["条件赛事目标"])
+        self.assertEqual(cond_mode["cases"][1]["option"], ["条件赛事目标", "条件赛事场数", "条件赛事补票"])
+        self.assertNotIn("option", cond_mode["cases"][2])
+        self.assertEqual(options["条件赛事补票"]["default_case"], "不足即停")
         for title, goal in (("杯赛", "杯赛级别"), ("寻车", "寻车目标")):
             mode = options[title+"模式"]
             self.assertEqual(mode["default_case"], "预演（不发车）")
@@ -192,6 +214,68 @@ class ScheduledArenaTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "授权"):
             decode(1)
 
+    def test_duel_garage_source_is_opt_in_and_isolated_from_hidden_fields(self):
+        from ma9_agent.gauntlet_options import resolve_gauntlet_options
+        source = self.ui["option"]["擂台选车依据"]
+        task = next(t for t in self.ui["task"] if t["entry"] == "对决_日常入口")
+        preset = next(t for t in self.ui["preset"][1]["task"] if t["name"] == task["name"])
+        self.assertEqual(preset["option"]["擂台选车依据"], "原车库（默认）")
+        fixed = dict(garage_account_label="fixed", garage_scan_id="a"*32)
+        self.assertEqual(resolve_gauntlet_options(self.ctx, fixed)["garage_scan_id"], "a"*32)
+        self.nodes.update(source["cases"][0]["pipeline_override"])
+        self.nodes["对决_配置_车库账号"] = dict(attach=dict(
+            account_label="other", daily_blue_tickets=True, allow_coin_refresh=True, allow_start_race=True))
+        params = resolve_gauntlet_options(self.ctx, fixed)
+        for key in (*fixed, "allow_coin_refresh", "allow_start_race", "daily_blue_tickets"):
+            self.assertNotIn(key, params)
+        self.nodes.update(source["cases"][1]["pipeline_override"])
+        params = resolve_gauntlet_options(self.ctx, fixed)
+        self.assertEqual(params["garage_account_label"], "other")
+        self.assertNotIn("garage_scan_id", params)
+        self.assertNotIn("daily_blue_tickets", params)
+        for label in ("", "  ", True, None, "{account_label}"):
+            self.nodes["对决_配置_车库账号"]["attach"] = {"account_label": label}
+            with self.assertRaises(ValueError):
+                resolve_gauntlet_options(self.ctx, fixed)
+        self.nodes["对决_配置_选车依据"]["attach"] = {"garage_source": None}
+        with self.assertRaises(ValueError):
+            resolve_gauntlet_options(self.ctx, {})
+
+    def test_latest_unexported_scan_blocks_all_navigation_and_does_not_fall_back(self):
+        from runtime_action import GauntletDailyRunAction
+        from ma9_agent.gauntlet_options import bind_garage
+        from ma9_agent.user_garage_processing import new_session, write
+        params = dict(mode="sandbag_daily", allow_start_race=True,
+                      garage_source="scan", garage_account_label="test")
+        def exported(label):
+            folder, session = new_session(self.root, label)
+            write(folder / "scan-session.json", dict(session, export_written=True))
+            write(folder / "garage.json", {})
+            return session["scan_id"]
+        first = exported("test")
+        exported("Test")
+        self.assertEqual(bind_garage(self.root, params)["garage_scan_id"], first)
+        folder, session = new_session(self.root, "test")
+        write(folder / "garage.json", {})
+        with patch("ma9_agent.mp_entry.reach_multiplayer") as navigate:
+            for exported_flag in (False, 1, "true"):
+                write(folder / "scan-session.json", dict(session, export_written=exported_flag))
+                with self.assertRaisesRegex(ValueError, "未导出"):
+                    GauntletDailyRunAction.execute(self.ctx, self.root, params, navigate=True)
+            navigate.assert_not_called()
+        write(folder / "scan-session.json", dict(session, export_written=True))
+        generated = self.root / "data/generated"
+        generated.mkdir(parents=True, exist_ok=True)
+        (generated / "duel_mea_strategy.json").write_text("{}", encoding="utf8")
+        with patch("runtime_action.RuntimeConfig.load"), patch("ma9_agent.mp_entry.reach_multiplayer") as nav, \
+                patch("ma9_agent.gauntlet_runtime_hooks.build_default_gauntlet_hooks",
+                      side_effect=ValueError("binding mismatch")) as build:
+            with self.assertRaisesRegex(ValueError, "binding mismatch"):
+                GauntletDailyRunAction.execute(self.ctx, self.root, params, navigate=True)
+            nav.assert_not_called()
+            self.assertEqual(build.call_args.kwargs["garage_scan_id"], session["scan_id"])
+            self.assertEqual(build.call_args.kwargs["garage_account_label"], "test")
+
     def test_paid_refresh_option_reaches_live_policy(self):
         from runtime_action import GauntletDailyRunAction
         options = self.ui["option"]["金币换对手"]
@@ -229,6 +313,21 @@ class ScheduledArenaTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             duel_schedule(reset,True,0)
 
+    def test_daily_ticket_budget_and_scheduler_roll_over_at_eight_beijing(self):
+        from ma9_agent.gauntlet_budget import game_day
+        from ma9_agent.player_workflow import duel_schedule
+
+        reset = datetime(2027, 1, 1, 8, tzinfo=timezone(timedelta(hours=8)))
+        for instant, expected in ((reset - timedelta(seconds=1), "20261231"), (reset, "20270101")):
+            with patch("ma9_agent.gauntlet_budget.datetime") as clock:
+                clock.now.side_effect = lambda zone: instant.astimezone(zone)
+                self.assertEqual(game_day(), expected)
+            for offset in (-5, 0, 8, 9):
+                with self.subTest(instant=instant, offset=offset):
+                    local = instant.astimezone(timezone(timedelta(hours=offset)))
+                    day, _ = duel_schedule(local, 20, 0)
+                    self.assertEqual(day.strftime("%Y%m%d"), expected)
+
     def test_duel_schedule_cancels_on_reset_before_any_run(self):
         from ma9_agent.player_workflow import scheduled_duel
         self.enable_schedule()
@@ -248,7 +347,77 @@ class ScheduledArenaTests(unittest.TestCase):
             self.assertEqual((node["scheduled"], node["confirmed_only"]),(i>0,i==2))
         self.nodes.update(cases[-1]["pipeline_override"])
 
-    def test_saved_tickets_complete_schedule_once_without_enabling_submissions(self):
+    def test_hold_action_uses_only_beijing_clock_and_the_live_mixed_defense(self):
+        from runtime_action import GauntletDailyRunAction
+        from ma9_agent.gauntlet_daily_fsm import GauntletDailyMode
+        from ma9_agent.gauntlet_hold import SundayWindow
+        from ma9_agent.player_workflow import gui_stop
+        self.enable_schedule()
+        self.nodes.update(self.ui["option"]["擂台运行"]["cases"][-1]["pipeline_override"])
+        self.nodes["对决_配置_进组时间"]["attach"]["hold_clock"] = "23:43:35"
+        folder = self.root / "data/generated"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "duel_mea_strategy.json").write_text("{}", encoding="utf8")
+        hooks = dict(attack_state=Mock(), race_state=SimpleNamespace(summaries=[]),
+                     defense_setup_hook=Mock(), attack_lineup_hook=Mock(), race_runner_hook=Mock())
+        hooks["attack_state"].to_dict.return_value = {}
+        with (patch("runtime_action.find_project_root", return_value=self.root),
+              patch("runtime_action.RuntimeConfig.load"), patch("builtins.print"),
+              patch("ma9_agent.player_workflow.scheduled_duel") as schedule,
+              patch("ma9_agent.gauntlet_runtime_hooks.build_default_gauntlet_hooks", return_value=hooks) as build,
+              patch("ma9_agent.mp_entry.reach_multiplayer", return_value=True) as enter,
+              patch("ma9_agent.gauntlet_daily_fsm.run_gauntlet_daily_loop") as run,
+              patch("ma9_agent.gauntlet_hold.SundayWindow", side_effect=lambda value: SundayWindow(
+                  value, clock=lambda: datetime(2026, 12, 18, tzinfo=timezone.utc)))):
+            run.return_value = SimpleNamespace(status="stop_daily_done", stop_reason="ranked_lobby_observed",
+                                               to_dict=lambda: {})
+            self.assertTrue(GauntletDailyRunAction().run(self.ctx, SimpleNamespace(custom_action_param="{}")))
+            schedule.assert_not_called()
+            enter.assert_called_once_with(self.ctx, self.root, "gauntlet", collect_ended=True)
+            self.assertTrue(build.call_args.kwargs["mixed_defense"])
+            self.assertIs(run.call_args.kwargs["defense_setup_hook"], hooks["defense_setup_hook"])
+            self.assertEqual(run.call_args.kwargs["hold_window"].due.isoformat(), "2026-12-20T23:43:35+08:00")
+            policy = run.call_args.args[1]
+            self.assertIs(policy.mode, GauntletDailyMode.QUALIFIER_HOLD)
+            self.assertTrue(policy.defense_only and policy.allow_start_race)
+            self.assertFalse(policy.allow_coin_refresh or policy.allow_ticket_fill or policy.daily_blue_tickets
+                             or policy.confirmed_only or policy.snipe_submit_now or policy.allow_submit_qualification)
+        for code, level, text in [
+            ("hold_time_invalid", "出现异常", "进组时间无效，请核对北京时间设置"),
+            ("hold_window_missed", "正常停止", "已错过本次进组时间，未提交资格赛"),
+            ("hold_result_unverified", "出现异常", "未能核实五场资格赛成绩，未提交进组"),
+            ("hold_submit_unverified", "出现异常", "未能确认是否已进组，请核对资格赛结果，勿重复提交"),
+            ("hold_clock_changed", "出现异常", "系统时间发生变化，已取消本次进组"),
+        ]:
+            self.assertEqual(gui_stop("擂台", code), f"[{level}] [擂台] {text}")
+
+    def test_hold_invalid_or_expired_clock_never_navigates(self):
+        from runtime_action import GauntletDailyRunAction
+        from ma9_agent.gauntlet_hold import SundayWindow
+        self.nodes.update(self.ui["option"]["擂台运行"]["cases"][-1]["pipeline_override"])
+        folder = self.root / "data/generated"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "duel_mea_strategy.json").write_text("{}", encoding="utf8")
+        argv = SimpleNamespace(custom_action_param="{}")
+        from ma9_agent.gauntlet_hold import BEIJING
+        expired = datetime(2026, 12, 20, 23, 44, 6, tzinfo=BEIJING)
+        with (patch("runtime_action.find_project_root", return_value=self.root),
+              patch("runtime_action.RuntimeConfig.load"), patch("builtins.print"),
+              patch("ma9_agent.mp_entry.reach_multiplayer") as enter,
+              patch("ma9_agent.mp_runtime._emit_mp_gui_log") as messages,
+              patch("ma9_agent.player_workflow.scheduled_duel") as schedule,
+              patch.object(SundayWindow, "now", return_value=expired)):
+            self.nodes["对决_配置_进组时间"]["attach"]["hold_clock"] = "23:45:00"
+            self.assertFalse(GauntletDailyRunAction().run(self.ctx, argv))
+            self.assertIn("进组时间无效，请核对北京时间设置", messages.call_args.args[1])
+            self.nodes["对决_配置_进组时间"]["attach"]["hold_clock"] = "23:44:00"
+            argv.custom_action_param = '{"bind_runtime_hooks":false}'
+            self.assertTrue(GauntletDailyRunAction().run(self.ctx, argv))
+            self.assertIn("已错过本次进组时间，未提交资格赛", messages.call_args.args[1])
+            schedule.assert_not_called()
+            enter.assert_not_called()
+
+    def test_scheduled_daily_auto_qualifies_and_preserves_saved_tickets(self):
         from runtime_action import GauntletDailyRunAction
         from ma9_agent.player_workflow import scheduled_duel
         self.enable_schedule()
@@ -265,7 +434,7 @@ class ScheduledArenaTests(unittest.TestCase):
         execute.assert_called_once()
         params = execute.call_args.args[2]
         self.assertTrue(params["confirmed_only"])
-        self.assertFalse(params.get("allow_submit_qualification"))
+        self.assertTrue(params["allow_submit_qualification"])
         record = json.loads((self.root/"debug/scheduled-duel/2026-12-16.json").read_bytes())
         self.assertEqual((record["status"],record["reason"]),("completed","no_eligible_weak_defense"))
         self.assertTrue(record["confirmed_only"])
@@ -304,7 +473,8 @@ class ScheduledArenaTests(unittest.TestCase):
         self.assertEqual([c.args[-1] for c in self.nav.call_args_list], ["gauntlet", "daily"])
         params = self.run_arena.call_args.args[-1]
         self.assertTrue(params["defense_only"])
-        for key in ("allow_submit_qualification", "allow_coin_refresh", "daily_blue_tickets"):
+        self.assertTrue(params["allow_submit_qualification"])
+        for key in ("allow_coin_refresh", "daily_blue_tickets"):
             self.assertFalse(params[key])
 
     def test_independent_opt_in(self):

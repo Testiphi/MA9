@@ -331,7 +331,7 @@ def loot_tiles(frame, rows, directory):
         if text not in ("", "0", "今0"):
             continue
         # Both references include the actual zero. The first carries a notification dot.
-        if any(match(frame, directory, name, (x+35, 481, x+87, 512), .985)
+        if any(match(frame, directory, name, (x+35, 481, x+87, 512), .980)
                for name in ("promo_free_ticket", "promo_loot_zero")):
             yield x
 
@@ -408,6 +408,15 @@ def fueled_cards(frame, rows):
             trial = "免费试驾" in text_in(rows, (x, y-203, x+235, y-147))
             cards.append(Card(x+130, y-75, name, trial))
     return sorted(cards, key=lambda c: (-c.x, c.y))
+
+
+def single_target(frame, rows, allowed, vehicles):
+    """Only named events may inspect a lone card without a two-row origin."""
+    if frame.shape != (720, 1280, 3) or (frame[460:640, 75:1205].max(axis=2) < 130).mean() < .98:
+        return False
+    cards = fueled_cards(frame, rows)
+    return (len(cards) == 1 and cards[0].y == 314 and 145 <= cards[0].x <= 940
+            and identify(cards[0].title, vehicles) in allowed)
 
 
 def clipped_card_identity(card, rows, vehicles):

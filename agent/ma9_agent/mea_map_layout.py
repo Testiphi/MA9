@@ -487,18 +487,20 @@ def _attach_opponent_preview_cars(out, rows, cells, width, height, cars=None):
     for index, (cl, cr) in enumerate(cells):
         band = [r for r in rows if cl - pad <= r['cx'] <= cr + pad and .49 * height <= r['cy'] <= .76 * height]
         rank_val, rank_cy, grade = None, None, None
+        ratings = []
         for r in band:
-            if r['confidence'] < .78:
+            # Align with the five score plaques in card_profile. A model
+            # suffix such as Ford's 1400 belongs to the title line above.
+            if r['confidence'] < .78 or abs(r['cy'] * 720 / height - 464) > 15:
                 continue
             token = re.sub(r'\s+', '', unicodedata.normalize('NFKC', r['text'])).upper()
             match = OPPONENT_RATING_RE.fullmatch(token)
             if match:
                 value = int(re.sub(r'[.,]', '', match.group(1)))
                 if 1000 <= value <= 6500:
-                    rank_val = value
-                    rank_cy = r['cy']
-                    if match.group(2):
-                        grade = match.group(2)
+                    ratings.append((value, r['cy'], match.group(2)))
+        if len(ratings) == 1:
+            rank_val, rank_cy, grade = ratings[0]
         if rank_cy is not None and grade is None:
             for r in band:
                 token = re.sub(r'\s+', '', unicodedata.normalize('NFKC', r['text'])).upper().strip('[]【】')

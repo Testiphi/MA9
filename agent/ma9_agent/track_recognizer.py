@@ -272,29 +272,88 @@ def _normalize_frame_720p_rgb(frame: np.ndarray, *, bgr: bool = True) -> np.ndar
 
 
 def locate_mp_banner(frame: np.ndarray, *, bgr: bool = True):
-    """Return the lap strip (x, y, w, h) of a unique aligned banner in 720p space."""
-    rgb = _normalize_frame_720p_rgb(frame, bgr=bgr)[10:220, 85:660]
+    """Return the lap strip (x, y, w, h) of a unique aligned banner in 720p-height space.
+
+    Supports both standard 16:9 frames and full-screen/ultrawide mobile frames (18:9..21:9,
+    with or without OS pillarbox or notch safe-area insets) without horizontal glyph squash.
+    """
+    from .viewport import REF_ASPECT, to_height_720p
+
+    arr = np.asarray(frame)
+    if arr.ndim != 3 or arr.shape[2] < 3:
+        raise ValueError(f"expected HxWx3 image frame, got shape={arr.shape}")
+    h_raw, w_raw = arr.shape[:2]
+    is_wide = (w_raw / max(1, h_raw)) > REF_ASPECT + 0.03
+    if is_wide:
+        canvas_bgr, layout = to_height_720p(arr)
+        full_rgb = canvas_bgr if not bgr else canvas_bgr[:, :, ::-1]
+        x_origin = max(0, layout.active_left + 55)
+        x_end = min(layout.canvas_width, layout.active_left + 860)
+        max_rel_x = 235
+    else:
+        full_rgb = _normalize_frame_720p_rgb(arr, bgr=bgr)
+        x_origin = 85
+        x_end = 660
+        max_rel_x = 85
+
+    if x_end - x_origin < 120:
+        return None
+    rgb = full_rgb[10:220, x_origin:x_end]
     pink = cv2.inRange(rgb, (195, 0, 45), (255, 95, 145))
-    if cv2.countNonZero(pink) < 800:
+    if cv2.countNonZero(pink) < (640 if is_wide else 800):
         return None
 
     def strips(mask, min_width, min_height, max_height):
         stats = cv2.connectedComponentsWithStats(mask)[2][1:]
-        return [(int(x)+85, int(y)+10, int(w), int(h)) for x, y, w, h, area in stats
-                if x <= 85 and w >= min_width and min_height <= h <= max_height
-                and area >= .30 * w * h]
+        return [
+            (int(x) + x_origin, int(y) + 10, int(w), int(h))
+            for x, y, w, h, area in stats
+            if x <= max_rel_x
+            and w >= min_width
+            and min_height <= h <= max_height
+            and area >= 0.30 * w * h
+        ]
 
     def above(upper, lower):
         x, y, _, h = upper
-        return abs(x-lower[0]) <= 6 and 0 <= lower[1]-(y+h) <= 10
+        return abs(x - lower[0]) <= 8 and 0 <= lower[1] - (y + h) <= 12
 
-    laps = strips(pink, 65, 19, 36)
+    laps = strips(pink, 52 if is_wide else 65, 18 if is_wide else 19, 38)
     if not laps:
         return None
-    white = strips(cv2.inRange(rgb, (220, 220, 220), (255, 255, 255)), 48, 22, 108)
-    matches = [lap for lap in laps for track in white if above(track, lap)
-               for city in white if city[3] <= 45 and above(city, track)]
+    white = strips(cv2.inRange(rgb, (220, 220, 220), (255, 255, 255)), 40 if is_wide else 48, 20 if is_wide else 22, 112)
+    matches = [
+        lap
+        for lap in laps
+        for track in white
+        if above(track, lap)
+        for city in white
+        if city[3] <= 46 and above(city, track)
+    ]
     return matches[0] if len(matches) == 1 else None
+
+
+def mp_banner_ocr_roi(
+    frame: np.ndarray,
+    lap: tuple[int, int, int, int],
+) -> tuple[int, int, int, int]:
+    """Compute the track-banner OCR ROI in ``frame``'s own pixel coordinate system."""
+    from .viewport import REF_ASPECT, ViewportLayout
+
+    h_raw, w_raw = int(frame.shape[0]), int(frame.shape[1])
+    x, y, _, h = lap
+    canvas_roi = (max(0, x - 8), 10, MP_BANNER_FULL_ROI_720P[2], max(24, y + h - 10))
+    if (w_raw, h_raw) == (1280, 720):
+        return canvas_roi
+    if (w_raw / max(1, h_raw)) > REF_ASPECT + 0.03:
+        return ViewportLayout.from_frame(frame).canvas_roi_to_raw(canvas_roi)
+    sx = w_raw / 1280.0
+    sy = h_raw / 720.0
+    rx = max(0, min(w_raw - 1, int(round(canvas_roi[0] * sx))))
+    ry = max(0, min(h_raw - 1, int(round(canvas_roi[1] * sy))))
+    rw = max(1, min(w_raw - rx, int(round(canvas_roi[2] * sx))))
+    rh = max(1, min(h_raw - ry, int(round(canvas_roi[3] * sy))))
+    return rx, ry, rw, rh
 
 
 def is_mp_track_banner_lit(frame: np.ndarray, *, bgr: bool = True) -> bool:
@@ -311,9 +370,21 @@ def mp_navigation_blocked(frame, words=(), *, bgr=True) -> bool:
         return True
     # Central white VS on violet. Still visible when the small search caption
     # is missed, before the track name and lap banner have appeared.
-    if frame is None or frame.shape != (720, 1280, 3):
+    if frame is None or getattr(frame, "ndim", 0) != 3 or frame.shape[2] < 3:
         return False
-    patch = frame[320:378, 597:677]
+    if frame.shape == (720, 1280, 3):
+        patch = frame[320:378, 597:677]
+    else:
+        try:
+            from .viewport import to_height_720p
+
+            canvas, layout = to_height_720p(frame)
+            x0, y0, w0, h0 = layout.roi_xywh_to_canvas((597, 320, 80, 58), "center")
+            if w0 != 80 or h0 != 58:
+                return False
+            patch = canvas[y0 : y0 + h0, x0 : x0 + w0]
+        except ValueError:
+            return False
     b, g, r = cv2.split(patch if bgr else patch[:, :, ::-1])
     return (np.count_nonzero((b > 160) & (r > 72) & (g < 120) & (r < 210)) >= 2300
             and np.count_nonzero((b > 208) & (r > 208) & (g > 208)) >= 700)
@@ -716,6 +787,38 @@ def record_unmatched_mp_track(
     return append_event(p, entry)
 
 
+def _stitch_ocr_lines_by_row(rows: list[Mapping[str, Any]]) -> list[str]:
+    """Group horizontal OCR fragments on the same line left-to-right before vertical ordering."""
+    positioned: list[tuple[float, float, float, str]] = []
+    unpositioned: list[str] = []
+    for r in rows:
+        txt = str(r["text"]).strip()
+        box = r.get("box")
+        if isinstance(box, (list, tuple)) and len(box) == 4 and float(box[3]) > 0:
+            x, y, _w, h = (float(v) for v in box)
+            positioned.append((y + h / 2.0, x, h, txt))
+        else:
+            unpositioned.append(txt)
+    if not positioned:
+        return unpositioned
+    positioned.sort(key=lambda item: (item[0], item[1]))
+    lines: list[list[tuple[float, float, float, str]]] = []
+    for cy, x, h, txt in positioned:
+        if lines:
+            prev_cy = sum(it[0] for it in lines[-1]) / len(lines[-1])
+            prev_h = min(it[2] for it in lines[-1])
+            if abs(cy - prev_cy) <= max(6.0, 0.45 * min(h, prev_h)):
+                lines[-1].append((cy, x, h, txt))
+                continue
+        lines.append([(cy, x, h, txt)])
+    out: list[str] = []
+    for grp in lines:
+        grp.sort(key=lambda it: it[1])
+        out.append(" ".join(it[3] for it in grp))
+    out.extend(unpositioned)
+    return out
+
+
 def detect_mp_track_from_ocr(
     ocr_words: Iterable[Mapping[str, Any]],
     recognizer: TrackRecognizer,
@@ -724,7 +827,7 @@ def detect_mp_track_from_ocr(
     bgr: bool = True,
     min_confidence: float = 0.55,
 ) -> TrackRecognitionResult:
-    """Sort Multiplayer banner OCR rows top-to-bottom and recognize the active track."""
+    """Sort Multiplayer banner OCR rows top-to-bottom (with same-row left-to-right stitching) and recognize track."""
     banner_lit = is_mp_track_banner_lit(frame, bgr=bgr) if frame is not None else None
     rows = [
         r for r in (ocr_words or ())
@@ -732,8 +835,7 @@ def detect_mp_track_from_ocr(
         and str(r.get("text", "")).strip()
         and float(r.get("confidence", 1.0)) >= min_confidence
     ]
-    rows.sort(key=lambda r: (float(r["box"][1]) if isinstance(r.get("box"), (list, tuple)) and len(r["box"]) == 4 else 0.0))
-    return recognizer.recognize_from_lines([str(r["text"]) for r in rows], banner_lit=banner_lit)
+    return recognizer.recognize_from_lines(_stitch_ocr_lines_by_row(rows), banner_lit=banner_lit)
 
 
 def recognize_mp_track_before_race(
@@ -785,8 +887,7 @@ def recognize_mp_track_before_race(
 
         lap = locate_mp_banner(frame)
         if lap:
-            x, y, _, h = lap
-            words = ocr_fn(context, frame, (x-8, 10, MP_BANNER_FULL_ROI_720P[2], y+h-10))
+            words = ocr_fn(context, frame, mp_banner_ocr_roi(frame, lap))
             res = detect_mp_track_from_ocr(words, recognizer, frame=frame, bgr=True)
             last_result = res
             if res.matched:

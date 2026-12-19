@@ -86,6 +86,11 @@ MP_UNIVERSAL_OPTIONS: list[str] = [
 # Preserve task names and case IDs for saved client configurations.
 TASK_DISPLAY = {
     "赛季_N74入口": ("赛季赛事", "N74称霸"),
+    "赛季_特殊赛事入口": ("赛季赛事", "特殊赛事"),
+    "赛季_周末爆冲入口": ("赛季赛事", "周末爆冲"),
+    "赛季_狂飙寻宝入口": ("赛季赛事", "狂飙寻宝"),
+    "每日条件_入口": ("每日赛事", "条件赛事"),
+    "通用_免费福利入口": ("工具", "免费福利"),
     "每日寻车_入口": ("每日赛事", "寻车赛事"),
     "每日杯赛_入口": ("每日赛事", "杯赛蓝币"),
     "每日车辆战利品_入口": ("每日赛事", "车辆战利品"),
@@ -139,6 +144,11 @@ TASKS: list[tuple[str, str, bool, list[str] | None, str]] = [
     ),
     ("每日杯赛蓝币", "每日杯赛_入口", False, ["杯赛模式"], "按单人奖励选车。"),
     ("N74称霸", "赛季_N74入口", False, ["特赛模式"], "按条件推进称霸巅峰赛。"),
+    ("特殊赛事", "赛季_特殊赛事入口", False, ["特殊赛事模式", "特殊赛事目标", "特殊赛事阶段"], "按条件推进当期特殊赛事。"),
+    ("周末爆冲", "赛季_周末爆冲入口", False, ["周末爆冲模式"], "按条件刷当期周末爆冲。"),
+    ("每日条件赛事", "每日条件_入口", False, ["条件赛事模式"], "按条件刷每日限时活动。"),
+    ("狂飙寻宝", "赛季_狂飙寻宝入口", False, ["狂飙寻宝模式"], "领任务币并补满每日 3 次投币。"),
+    ("免费福利", "通用_免费福利入口", False, ["免费福利模式"], "只领免费项，跳过付费与广告。"),
     ("每日寻车", "每日寻车_入口", False, ["寻车模式"], "按活动车型刷寻车包。"),
     ("每日车辆战利品", "每日车辆战利品_入口", False, ["战利品模式"],
      "从游戏主页或赛事详情开始。每局加载时自动识别赛道。优先满星 KTM、满星 LEAF NISMO RC，其次 ZL1、DS。缺油换车，不补油。只耗油、零票、跳过广告，自动记录本地磁带。"),
@@ -163,7 +173,7 @@ TASKS: list[tuple[str, str, bool, list[str] | None, str]] = [
         "车库：自动扫描并识别导出",
         "用户车库_自动扫描识别并导出",
         False,
-        ["用户车库扫描账号"],
+        ["用户车库扫描账号", "用户车库扫描方式"],
         "扫描已拥有车辆，正常到尾后导出个人车库和本地车单编辑器。",
     ),
     (
@@ -236,11 +246,17 @@ VERBATIM_PIPELINES = (
 )
 
 TRIMMED_PIPELINES = {
-    "duel_runtime.json": ("对决_配置_定时下防", "对决_配置_下防小时", "对决_配置_下防分钟", "对决_配置_擂台运行", "对决_配置_提交资格赛", "对决_配置_金币换对手", "对决_配置_本轮购票", "对决_配置_顶号处理", "对决_日常入口", "对决_防守自动规划入口", "对决_防守自动配置入口"),
+    "duel_runtime.json": ("对决_配置_定时下防", "对决_配置_下防小时", "对决_配置_下防分钟", "对决_配置_擂台运行",
+                          "对决_配置_提交资格赛", "对决_配置_金币换对手", "对决_配置_本轮购票", "对决_配置_顶号处理",
+                          "对决_配置_选车依据", "对决_配置_车库账号", "对决_配置_进组时间",
+                          "对决_日常入口", "对决_防守自动规划入口", "对决_防守自动配置入口"),
     "runtime_agent.json": ("多人运行时_数据自检", "多人运行时_车辆详情通用"),
 }
 
 USER_GARAGE_PIPELINE = {
+    "用户车库_扫描方式": {
+        "recognition": "DirectHit", "action": "DoNothing", "attach": {"deep_scan": False},
+    },
     "用户车库_自动扫描识别并导出": {
         "recognition": "DirectHit",
         "action": "Custom",
@@ -441,7 +457,7 @@ def _build_mp_universal_options() -> dict:
 
     def _switch_opt(
         label: str,
-        description: str,
+        description: str | None,
         node_name: str,
         key: str,
         *,
@@ -450,7 +466,7 @@ def _build_mp_universal_options() -> dict:
         return {
             "type": "switch",
             "label": label,
-            "description": description,
+            **({"description": description} if description else {}),
             "default_case": "Yes" if default_yes else "No",
             "cases": [
                 {
@@ -470,10 +486,6 @@ def _build_mp_universal_options() -> dict:
         "多人_运行模式": {
             "type": "select",
             "label": "多人上 · 运行",
-            "description": (
-                "首次使用可先选「仅选车预演」，自动进入选车页并停在车辆详情页验证选车与 TouchDrive，"
-                "确认无误后再切回「实机自动开赛」。全程开启蓝币零消费硬守卫。"
-            ),
             "default_case": "实机自动开赛",
             "cases": [
                 {
@@ -491,29 +503,34 @@ def _build_mp_universal_options() -> dict:
         "多人_循环方式": {
             "type": "select",
             "label": "运行上限",
-            "description": "挂机容错在无车时最多等 5、15、30 分钟各一次。结果不明或费用提示仍停止。",
+            "description": "挂机容错缺车时依次等 5、15、30 分钟复查。费用提示或赛果不明时仍会停止。",
             "default_case": "持续运行",
             "cases": [
                 {
                     "name": "持续运行（挂机容错）",
                     "pipeline_override": {"多人_配置_运行局数": {"attach": {
-                        "max_rounds": 20, "repeat_batches": True, "idle_recovery": True}}},
+                        "max_rounds": 20, "repeat_batches": True, "idle_recovery": True,
+                        "use_custom_rounds": False}}},
                 },
                 {
                     "name": "持续运行",
-                    "pipeline_override": {"多人_配置_运行局数": {"attach": {"max_rounds": 20, "repeat_batches": True}}},
+                    "pipeline_override": {"多人_配置_运行局数": {"attach": {
+                        "max_rounds": 20, "repeat_batches": True, "idle_recovery": False,
+                        "use_custom_rounds": False}}},
                 },
                 {
                     "name": "自定义局数",
                     "option": ["多人_自定义局数"],
-                    "pipeline_override": {"多人_配置_运行局数": {"attach": {"use_custom_rounds": True}}},
+                    "pipeline_override": {"多人_配置_运行局数": {"attach": {
+                        "max_rounds": 1, "repeat_batches": False, "idle_recovery": False,
+                        "use_custom_rounds": True}}},
                 },
             ],
         },
         "多人_自定义局数": {
             "type": "input",
             "label": "自定义局数",
-            "description": "输入 1~9999 之间的正整数局数。",
+            "description": "可填 1 至 9999。",
             "inputs": [
                 {
                     "name": "max_rounds",
@@ -579,12 +596,16 @@ def _build_mp_universal_options() -> dict:
                     "label": "满分或传奇",
                     "pipeline_override": {"多人_配置_达标停止": {"attach": {"stop_rule": "series_full_or_legend"}}},
                 },
+                {
+                    "name": "满分且达到目标段位",
+                    "option": ["多人_目标段位"],
+                    "pipeline_override": {"多人_配置_达标停止": {"attach": {"stop_rule": "series_full_and_league"}}},
+                },
             ],
         },
         "多人_目标段位": {
             "type": "select",
             "label": "目标停止段位",
-            "description": "达到或高于该段位时触发达标停止。",
             "default_case": "传奇",
             "cases": [
                 {
@@ -597,7 +618,7 @@ def _build_mp_universal_options() -> dict:
         "多人_目标评级分": {
             "type": "input",
             "label": "目标评级分",
-            "description": "评级分大于等于该数值时自动停止（例如 1450=翡翠，1650=钻石，1850=精英，2400=传奇）。",
+            "description": "达到目标评级分时停止。",
             "inputs": [
                 {
                     "name": "stop_target_rating",
@@ -615,7 +636,6 @@ def _build_mp_universal_options() -> dict:
         "多人_目标里程碑": {
             "type": "input",
             "label": "目标系列赛里程碑分",
-            "description": "多人上累计里程碑分数大于等于该数值时自动停止。",
             "inputs": [
                 {
                     "name": "stop_target_milestone",
@@ -633,7 +653,7 @@ def _build_mp_universal_options() -> dict:
         "多人_目标排名": {
             "type": "input",
             "label": "目标排行榜名次",
-            "description": "排行榜名次小于等于该数字时触发达标（例如填 500 表示打进前 500 名即停）。",
+            "description": "例如填 500，进入前 500 名即停。",
             "inputs": [
                 {
                     "name": "stop_target_rank",
@@ -650,7 +670,6 @@ def _build_mp_universal_options() -> dict:
         },
         "多人_换车方式": {
             "type": "select", "label": "换车方式", "default_case": smart,
-            "description": "决定下一局开哪辆车。每局检查油量，不会自动补油。",
             "cases": [
                 change_case(smart, "smart", quick_tip),
                 change_case("跑空再换（按车单）", "drain",
@@ -670,7 +689,7 @@ def _build_mp_universal_options() -> dict:
         },
         "多人_倒序换车方式": {
             "type": "select", "label": "换车方式", "default_case": smart,
-            "description": "性能分倒序不使用车单。每局检查油量，不会自动补油。",
+            "description": "性能分倒序不使用车单。",
             "cases": [
                 change_case(smart, "smart", "挂机推荐。优先接着开当前页仍有油的上一辆车，减少翻页。", "倒序换车方式"),
                 change_case(restart, "auto", restart_tip, "倒序换车方式"),
@@ -679,10 +698,7 @@ def _build_mp_universal_options() -> dict:
         "多人_选车方案": {
             "type": "select",
             "label": "选车方案",
-            "description": (
-                "默认使用内置 9 段位车单。自定义请打开 MA9-我的车单.html，点「读取 MA9」并保存，"
-                "优先超过国服满改分 90% 的车。无达标车时按性能分兜底，跨页指定车单仍严格筛选。"
-            ),
+            "description": "默认使用内置车单。自定义请打开 MA9-我的车单.html，点「读取 MA9」，编辑后点「写入 MA9」。",
             "default_case": "智能优先选车",
             "cases": [
                 {
@@ -719,7 +735,7 @@ def _build_mp_universal_options() -> dict:
         "多人_自定义车单": {
             "type": "input",
             "label": "自定义优先车单",
-            "description": "填写想优先出战的车型英文名关键词，逗号分隔（如 E-R9, REVUELTO, SPEIRLING）；排在最前，无油时自动回落内置优先单与性能分倒序。",
+            "description": "英文车名关键词用逗号隔开，无油时用内置车单和性能分倒序。",
             "inputs": [
                 {
                     "name": "custom_priority_cars",
@@ -739,7 +755,6 @@ def _build_mp_universal_options() -> dict:
         "多人_赛道策略": {
             "type": "select",
             "label": "赛道跑法策略",
-            "description": "开赛前自动识别 22 城中英文赛道横幅并加载 TouchDrive Strategy v2；未命中策略时自动走视觉智能氮气兜底。",
             "default_case": "261 图全量策略",
             "cases": [
                 {
@@ -767,10 +782,11 @@ def _build_mp_universal_options() -> dict:
                     },
                 },
                 {
-                    "name": "纯视觉氮气兜底",
+                    "name": "纯视觉氮气兜底", "label": "仅通用智能驾驶",
                     "pipeline_override": {
                         "多人_配置_赛道策略": {
-                            "attach": {"use_track_strategy": False}
+                            "attach": {"use_track_strategy": False, "strategy_source": "all_261",
+                                       "allowed_statuses": ["scouted", "verified_live"]}
                         }
                     },
                 },
@@ -779,14 +795,11 @@ def _build_mp_universal_options() -> dict:
         "多人_动态奖励": {
             "type": "select",
             "label": "动态奖励选卡",
-            "description": (
-                "里程碑弹出「动态奖励 / 从这组奖励中选一个」时的自动选卡规则；无需提前扫描里程碑，"
-                "弹窗出现时实时识别红币交易价格标识与卡牌英文车名，默认优先避开已满星转红币的图纸。"
-            ),
+            "description": "优先选没有红币标记的图纸。",
             "default_case": "避红币最左卡",
             "cases": [
                 {
-                    "name": "避红币最左卡",
+                    "name": "避红币最左卡", "label": "按未拥有从左选起",
                     "pipeline_override": {
                         "多人_配置_动态奖励": {"attach": {"dynamic_reward_mode": "avoid_red_trade"}}
                     },
@@ -816,7 +829,7 @@ def _build_mp_universal_options() -> dict:
         "多人_动态奖励车名": {
             "type": "input",
             "label": "优先领奖车型名",
-            "description": "填写想优先领取图纸的车型英文关键词（逗号分隔，如 GR SUPRA 2023, 911 GT3 R, MC12）；优先选未转红币的目标车，未命中时自动回落避红币最左卡。",
+            "description": "英文车名关键词用逗号隔开，未匹配时按未拥有从左选起。",
             "inputs": [
                 {
                     "name": "dynamic_reward_cars",
@@ -836,7 +849,7 @@ def _build_mp_universal_options() -> dict:
         "多人_动态奖励卡位": {
             "type": "select",
             "label": "指定动态奖励卡位",
-            "description": "从左到右第 1~5 张奖励卡；若本次奖励不足该张数则自动选最右可用卡。",
+            "description": "卡位不足时选最右边一张。",
             "default_case": "第 1 张（最左）",
             "cases": [
                 {
@@ -851,7 +864,6 @@ def _build_mp_universal_options() -> dict:
         "多人_高级设置": {
             "type": "switch",
             "label": "展开高级设置",
-            "description": "调整段位、选车范围、驾驶辅助、重试上限和本地记录。关闭后使用默认值。",
             "default_case": "No",
             "cases": [
                 {"name": "No", "label": "收起（使用推荐默认值）",
@@ -878,7 +890,7 @@ def _build_mp_universal_options() -> dict:
         "多人_段位锁定": {
             "type": "select",
             "label": "段位识别方式",
-            "description": "默认每局自动识别当前段位（兼容降级保护）；仅在想固定刷低段位车辆时手动锁定。",
+            "description": "默认自动识别，需要固定刷低段位时再锁定。",
             "default_case": "自动识别(全9段)",
             "cases": [
                 {
@@ -896,54 +908,54 @@ def _build_mp_universal_options() -> dict:
         },
         "多人_同屏快选": _switch_opt(
             "同屏 0 滑快速复用",
-            "先在当前屏幕按车单顺序和性能分选有油的车，进入详情复核。",
+            "优先在当前屏幕按车单和性能分选车。",
             "多人_配置_同屏快选",
             "zero_swipe_fast_reuse",
             default_yes=True,
         ),
         "多人_低分兜底": _switch_opt(
             "缺车时放宽性能分",
-            "没有超过满改 90% 的有油车时，按当前分回找并复核。跨页指定车单仍严格筛选。",
+            "没有性能分超过满改分 90% 的可用车时放宽要求，跨页指定车单除外。",
             "多人_配置_低分兜底", "allow_rank_fallback"),
         "多人_低段位兜底": _switch_opt(
             "允许跨低段位兜底选车",
-            "当前段位全部车辆耗油后，自动向下顺延到低段位选车继续跑（推荐开启）。",
+            "当前段位无油时，继续向低段位选车。",
             "多人_配置_低段位兜底",
             "allow_lower_league_fallback",
             default_yes=True,
         ),
         "多人_仅拥有筛选": _switch_opt(
             "自动开启「仅拥有」筛选",
-            "进选车列表后自动确认右上角「仅拥有」按钮已开启，大幅减少无效翻页（推荐开启）。",
+            None,
             "多人_配置_仅拥有筛选",
             "ensure_owned_filter",
             default_yes=True,
         ),
         "多人_自动TD": _switch_opt(
-            "自动开启 TouchDrive",
-            "在车辆详情页检测到 TouchDrive 关闭时自动切换开启（推荐开启）。",
+            "自动驾驶",
+            None,
             "多人_配置_自动TD",
             "auto_enable_td",
             default_yes=True,
         ),
         "多人_空中防误触": _switch_opt(
             "空中/跳跃防误触守卫",
-            "局内策略执行期间监测空中/跳板状态，降低翻滚误触风险（推荐开启）。",
+            None,
             "多人_配置_空中防误触",
             "enable_aerial_guard",
             default_yes=True,
         ),
         "多人_视觉智能兜底": _switch_opt(
-            "未命中策略时视觉智能氮气",
-            "赛道未命中路线策略时按小地图弯道与氮气条状态智能喷氮/漂移（推荐开启）。",
+            "通用智能驾驶",
+            "没有赛道策略时，按弯道和氮气条控制喷氮与漂移。",
             "多人_配置_视觉智能兜底",
             "smart_drive_fallback",
             default_yes=True,
         ),
         "多人_异常自愈上限": {
             "type": "select",
-            "label": "异常自愈重启上限",
-            "description": "遇到服务器瞬时报错、网络波动或结算卡顿时的最大连续自愈重试次数（异地顶号与蓝币消费弹窗始终立即停止）。",
+            "label": "异常重试上限",
+            "description": "账号冲突或蓝币消费弹窗不重试。",
             "default_case": "3 次（推荐）",
             "cases": [
                 {
@@ -1042,8 +1054,8 @@ def _series_options(name: str, limit: int) -> dict:
     return {
         f"{name}_运行方式": {
             "type": "select", "label": f"{name} · 运行", "default_case": modes[1][0],
-            "description": "预演停在详情页。实机会消耗燃油并影响评级。持续运行不按分数或段位停止。挂机容错无可用车时等待 5、15、30 分钟复查。",
-            "cases": [{"name": label, "pipeline_override": {
+            "description": "挂机容错缺车时依次等 5、15、30 分钟复查。",
+            "cases": [{"name": label, **({"label": f"{limit} 分即停（容错）"} if mode == "idle_limit" else {}), "pipeline_override": {
                 f"{name}_配置_运行": {"attach": {"mode": mode}}}} for label, mode in modes],
         },
         f"{name}_选车": {
@@ -1086,15 +1098,14 @@ def _daily_event_options() -> dict:
         modes.append(mode(AVAILABLE_TICKETS_MODE, "available", []))
         options[title+"模式"] = {
             "type": "select", "label": title+" · 运行方式", "default_case": modes[0]["name"],
-            "description": ("用现有票按 D、C、B、A、S 顺序跑，含补试最多 25 场，不领旧奖励。"
-                            if cup else "用现有票跑当期寻车，最多 10 场。")
-                           + "票或油不足就跳过，不购买。预演只选车。选「实战」可另设场数和补票。",
+            "description": ("用现有票时含补试最多 25 场。选「实战」可另设场数和补票。"
+                            if cup else "用现有票时最多跑 10 场。选「实战」可另设场数和补票。"),
             "cases": modes}
         cap = counts[-1]
         options[title+"场数"] = {
             "type": "select", "label": "场数上限", "default_case": "1 场",
-            "description": ("所有级别共用，补试也计入。任务完成或没有可用车时提前结束。"
-                            if cup else "按当期票价逐场核对，活动换车或燃油不足时停止。"),
+            "description": ("所有级别和补试共用。"
+                            if cup else "活动换车或余油不足时停止。"),
             "cases": [{"name": f"{n} 场", **setting(title+"_局数", rounds=n)} for n in counts] +
                      [{"name": "自定义场数", "option": [title+"自定义场数"],
                        **setting(title+"_局数", rounds="custom")}]}
@@ -1106,15 +1117,13 @@ def _daily_event_options() -> dict:
             **setting(title+"_自定义局数", rounds="{rounds}")}
         options[title+"补票"] = {
             "type": "select", "label": "活动票不足时", "default_case": "不足即停",
-            "description": "默认不花蓝币。开启后每张 5 蓝币，补至 10 张，本任务最多补一次。不会购买燃油。",
+            "description": "每张 5 蓝币，最多补满一次，不买油。",
             "cases": [{"name": label, **setting(title+"_补票", refill=enabled)}
                       for label, enabled in (("不足即停", False), ("缺票时补满一次（最多 50 蓝币）", True))]}
     hunt_supply = options["寻车补票"]
     hunt_supply["label"] = "票或油不足时"
     hunt_supply["description"] = (
-        "默认结束寻车。可等自然恢复，缺几张票就等几个 10 分钟，缺油按车级复查。"
-        "本次累计最多等 60 分钟，等待期间后续任务也会延后。"
-        "另选补票才会花蓝币，每张 5 蓝币，最多补满一次。不会买油。")
+        "等待会延后后续任务。补票每张 5 蓝币，最多补满一次，不买油。")
     for case in hunt_supply["cases"]:
         case["pipeline_override"]["每日寻车_补票"]["attach"]["wait_recovery"] = False
     hunt_supply["cases"].append({"name": "等自然恢复再查（最多 60 分钟）",
@@ -1122,7 +1131,7 @@ def _daily_event_options() -> dict:
 
     options["杯赛级别"] = {
         "type": "select", "label": "赛事范围", "default_case": "按 D、C、B、A、S 顺序",
-        "description": "跳过已完成、缺车或无油的项目。预演找到第一辆可用车就停。",
+        "description": "预演找到第一辆可用车就停。",
         "cases": [{"name": f"{grade} 级杯" if grade != "cups" else "按 D、C、B、A、S 顺序",
                    **setting("杯赛_范围", grade=grade)} for grade in ("cups", *"DCBAS")]}
     options["杯赛补试"] = {
@@ -1132,12 +1141,12 @@ def _daily_event_options() -> dict:
                   for label, value in (("惜败或赢过，再试一次", True), ("本轮跳过该车", False))]}
     options["杯赛旧奖励"] = {
         "type": "select", "label": "已结束的每日排名奖励", "default_case": "保留",
-        "description": "可先领取整个每日赛事列表里能核实的旧排名奖励，再检查当期任务。",
+        "description": "先领已结束的每日排名奖励，再跑本期赛事。",
         "cases": [{"name": label, **setting("杯赛_旧奖励", claim_old=enabled)}
                   for label, enabled in (("保留", False), ("实战前先领", True))]}
     options["寻车目标"] = {
         "type": "select", "label": "目标车辆", "default_case": "自动识别当期车型",
-        "description": "每次按寻车赛事标题选车。只想刷某一款时，可指定车名，活动轮换后不会改刷其他车。",
+        "description": "指定车型后，活动换车就停。",
         "cases": [{"name": "自动识别当期车型", **setting("寻车_目标", pin=False)},
                   {"name": "只跑指定车型", "option": ["寻车指定车型"], **setting("寻车_目标", pin=True)}]}
     options["寻车指定车型"] = {
@@ -1185,18 +1194,201 @@ def build_options() -> dict:
     options.update(_daily_event_options())
     options["特赛模式"] = {
         "type":"select", "label":"特赛 · 票券预算", "default_case":"预演（不发车）",
-        "description":"自动推进最多 120 场。只在缺票且车辆有油时补活动票，不买油。每次都核对报价与扣款。",
-        "cases":[dict(name=title, pipeline_override={"赛季_N74入口":{"custom_action_param":{"plan":key}}})
-                 for key,title in (("preview","预演（不发车）"),("available","自动推进 · 现有票"),
-                                   ("wait","现有票 · 可等自然回油（累计 60 分钟）"),
-                                   ("once","自动推进 · 最多补满1次（≤50蓝币）"),
-                                   ("five","自动推进 · 最多补满5次（≤250蓝币）"))],
+        "description":"最多跑 120 场。缺票且有油时才按预算补票，不买油。",
+        "cases": [
+            {"name": title, **({"label": label} if label else {}),
+             "pipeline_override": {"赛季_N74入口": {"custom_action_param": {"plan": key}}}}
+            for key, title, label in (
+                ("preview", "预演（不发车）", None),
+                ("available", "自动推进 · 现有票", None),
+                ("wait", "现有票 · 可等自然回油（累计 60 分钟）", "现有票 · 等回油最多 60 分钟"),
+                ("once", "自动推进 · 最多补满1次（≤50蓝币）", "最多补满 1 次（≤50 蓝币）"),
+                ("five", "自动推进 · 最多补满5次（≤250蓝币）", "最多补满 5 次（≤250 蓝币）"),
+            )
+        ],
+    }
+    options["特殊赛事模式"] = {
+        "type": "select", "label": "特殊赛事 · 票券预算", "default_case": "预演（不发车）",
+        "description": "最多跑 120 场。缺票且有油时才按预算补票，不买油。",
+        "cases": [
+            {"name": title, **({"label": label} if label else {}),
+             "pipeline_override": {"赛季_特殊赛事入口": {"custom_action_param": {"kind": "special", "plan": key}}}}
+            for key, title, label in (
+                ("preview", "预演（不发车）", None),
+                ("available", "自动推进 · 现有票", None),
+                ("wait", "现有票 · 可等自然回油（累计 60 分钟）", "现有票 · 等回油最多 60 分钟"),
+                ("once", "自动推进 · 最多补满1次（≤50蓝币）", "最多补满 1 次（≤50 蓝币）"),
+                ("five", "自动推进 · 最多补满5次（≤250蓝币）", "最多补满 5 次（≤250 蓝币）"),
+            )
+        ],
+    }
+    options["特殊赛事目标"] = {
+        "type": "select", "label": "目标车辆", "default_case": "自动识别当期车型",
+        "description": "指定车型后，活动换车就停。",
+        "cases": [
+            {"name": "自动识别当期车型", "pipeline_override": {"赛季_特殊赛事_目标": {"attach": {"pin": False}}}},
+            {"name": "只跑指定车型", "option": ["特殊赛事指定车型"],
+             "pipeline_override": {"赛季_特殊赛事_目标": {"attach": {"pin": True}}}},
+        ],
+    }
+    options["特殊赛事指定车型"] = {
+        "type": "input", "label": "指定车型",
+        "inputs": [{"name": "model", "label": "完整英文车名（含品牌）", "default": "",
+                    "pipeline_type": "string", "verify": r"^\S.{1,94}\S$",
+                    "pattern_msg": "请填写完整车名，例如 Nissan Skyline GT-R R34"}],
+        "pipeline_override": {"赛季_特殊赛事_指定车型": {"attach": {"model": "{model}"}}},
+    }
+    options["特殊赛事阶段"] = {
+        "type": "select", "label": "阶段范围", "default_case": "自动推进（默认）",
+        "description": "默认按已解锁阶段推进和回补，跳过未开放阶段。",
+        "cases": [
+            {"name": "自动推进（默认）", "pipeline_override": {"赛季_特殊赛事_阶段": {"attach": {"pin_stage": False}}}},
+            {"name": "只跑指定阶段", "option": ["特殊赛事指定阶段"],
+             "pipeline_override": {"赛季_特殊赛事_阶段": {"attach": {"pin_stage": True}}}},
+        ],
+    }
+    options["特殊赛事指定阶段"] = {
+        "type": "input", "label": "指定阶段",
+        "inputs": [{"name": "stage", "label": "阶段序号（1 至 25）", "default": "1",
+                    "pipeline_type": "int", "verify": r"^([1-9]|1[0-9]|2[0-5])$",
+                    "pattern_msg": "请输入 1 至 25 的整数"}],
+        "pipeline_override": {"赛季_特殊赛事_指定阶段": {"attach": {"stage": "{stage}"}}},
+    }
+    options["周末爆冲模式"] = {
+        "type": "select", "label": "爆冲 · 运行方式", "default_case": "预演（不发车）",
+        "description": "用现有票时最多跑 15 场。选「实战」可另设场数和补票。",
+        "cases": [
+            {"name": "预演（不发车）", "option": ["周末爆冲目标"],
+             "pipeline_override": {"赛季_周末爆冲入口": {"custom_action_param": {"kind": "rampage", "rounds": 0}}}},
+            {"name": "实战", "option": ["周末爆冲目标", "周末爆冲场数", "周末爆冲补票"],
+             "pipeline_override": {"赛季_周末爆冲入口": {"custom_action_param": {"kind": "rampage", "rounds": "configured"}}}},
+            {"name": AVAILABLE_TICKETS_MODE,
+             "pipeline_override": {"赛季_周末爆冲入口": {"custom_action_param": {"kind": "rampage", "rounds": "available"}}}},
+        ],
+    }
+    options["周末爆冲目标"] = {
+        "type": "select", "label": "目标车辆", "default_case": "自动识别当期车型",
+        "description": "指定车型后，活动换车就停。",
+        "cases": [
+            {"name": "自动识别当期车型", "pipeline_override": {"赛季_周末爆冲_目标": {"attach": {"pin": False}}}},
+            {"name": "只跑指定车型", "option": ["周末爆冲指定车型"],
+             "pipeline_override": {"赛季_周末爆冲_目标": {"attach": {"pin": True}}}},
+        ],
+    }
+    options["周末爆冲指定车型"] = {
+        "type": "input", "label": "指定车型",
+        "inputs": [{"name": "model", "label": "完整英文车名（含品牌）", "default": "",
+                    "pipeline_type": "string", "verify": r"^\S.{1,94}\S$",
+                    "pattern_msg": "请填写完整车名，例如 Mazda RX-7 Spirit R"}],
+        "pipeline_override": {"赛季_周末爆冲_指定车型": {"attach": {"model": "{model}"}}},
+    }
+    options["周末爆冲场数"] = {
+        "type": "select", "label": "场数上限", "default_case": "1 场",
+        "description": "活动换车或余油不足时停止。",
+        "cases": [
+            {"name": f"{n} 场", "pipeline_override": {"赛季_周末爆冲_局数": {"attach": {"rounds": n}}}}
+            for n in (1, 3, 5, 15, 30)
+        ] + [
+            {"name": "自定义场数", "option": ["周末爆冲自定义场数"],
+             "pipeline_override": {"赛季_周末爆冲_局数": {"attach": {"rounds": "custom"}}}}
+        ],
+    }
+    options["周末爆冲自定义场数"] = {
+        "type": "input", "label": "自定义场数",
+        "inputs": [{"name": "rounds", "label": "最多场数（1 至 30）", "default": "1",
+                    "pipeline_type": "int", "verify": r"^([1-9]|[12][0-9]|30)$",
+                    "pattern_msg": "请输入 1 至 30 的整数"}],
+        "pipeline_override": {"赛季_周末爆冲_自定义局数": {"attach": {"rounds": "{rounds}"}}},
+    }
+    options["周末爆冲补票"] = {
+        "type": "select", "label": "活动票不足时", "default_case": "不足即停",
+        "description": "每张 5 蓝币，最多补满一次，不买油。",
+        "cases": [
+            {"name": label, "pipeline_override": {"赛季_周末爆冲_补票": {"attach": {"refill": enabled}}}}
+            for label, enabled in (("不足即停", False), ("缺票时补满一次（最多 50 蓝币）", True))
+        ],
+    }
+    options["条件赛事模式"] = {
+        "type": "select", "label": "条件赛 · 运行方式", "default_case": "预演（不发车）",
+        "description": "自动跳过充值、杯赛、寻车和纯排行榜活动。",
+        "cases": [
+            {"name": "预演（不发车）", "option": ["条件赛事目标"],
+             "pipeline_override": {"每日条件_入口": {"custom_action_param": {"rounds": 0}}}},
+            {"name": "实战", "option": ["条件赛事目标", "条件赛事场数", "条件赛事补票"],
+             "pipeline_override": {"每日条件_入口": {"custom_action_param": {"rounds": "configured"}}}},
+            {"name": AVAILABLE_TICKETS_MODE,
+             "pipeline_override": {"每日条件_入口": {"custom_action_param": {"rounds": "available"}}}},
+        ],
+    }
+    options["条件赛事目标"] = {
+        "type": "select", "label": "目标活动", "default_case": "自动识别当期活动",
+        "description": "默认按列表顺序刷可推进的条件奖励活动。",
+        "cases": [
+            {"name": "自动识别当期活动", "pipeline_override": {"每日条件_目标": {"attach": {"pin": False}}}},
+            {"name": "只跑指定活动", "option": ["条件赛事关键词"],
+             "pipeline_override": {"每日条件_目标": {"attach": {"pin": True}}}},
+        ],
+    }
+    options["条件赛事关键词"] = {
+        "type": "input", "label": "活动名称",
+        "inputs": [{"name": "keyword", "label": "活动标题关键词", "default": "",
+                    "pipeline_type": "string", "verify": r"^\S.{0,30}\S$",
+                    "pattern_msg": "请填写活动名称关键词，例如 冬至庆典"}],
+        "pipeline_override": {"每日条件_关键词": {"attach": {"keyword": "{keyword}"}}},
+    }
+    options["条件赛事场数"] = {
+        "type": "select", "label": "场数上限", "default_case": "5 场",
+        "description": "已解锁条件完成或可用车缺油时停止。",
+        "cases": [
+            {"name": f"{n} 场", "pipeline_override": {"每日条件_局数": {"attach": {"rounds": n}}}}
+            for n in (1, 5, 10, 20, 60)
+        ],
+    }
+    options["条件赛事补票"] = {
+        "type": "select", "label": "活动票不足时", "default_case": "不足即停",
+        "description": "每张 5 蓝币，最多补满一次，不买油。",
+        "cases": [
+            {"name": label, "pipeline_override": {"每日条件_补票": {"attach": {"refill": enabled}}}}
+            for label, enabled in (("不足即停", False), ("缺票时补满一次（最多 50 蓝币）", True))
+        ],
+    }
+    options["狂飙寻宝模式"] = {
+        "type": "select", "label": "寻宝 · 运行方式", "default_case": "每日投满 3 币",
+        "description": "只用现有普通随机币，不点跳过与获取。",
+        "cases": [
+            {"name": "每日投满 3 币",
+             "pipeline_override": {"赛季_狂飙寻宝入口": {"custom_action_param": {"mode": "run"}}}},
+            {"name": "只读巡检，不投币",
+             "pipeline_override": {"赛季_狂飙寻宝入口": {"custom_action_param": {"mode": "inspect"}}}},
+        ],
+    }
+    options["免费福利模式"] = {
+        "type": "select", "label": "福利 · 运行方式", "default_case": "自动领取免费项",
+        "description": "不含车手联会，无俱乐部自动跳过，升星自动截图。",
+        "cases": [
+            {"name": "自动领取免费项",
+             "pipeline_override": {"通用_免费福利入口": {"custom_action_param": {"mode": "claim"}}}},
+            {"name": "只读巡检，不领取",
+             "pipeline_override": {"通用_免费福利入口": {"custom_action_param": {"mode": "inspect"}}}},
+        ],
     }
     options["战利品模式"] = {
         "type": "select", "label": "运行方式", "default_case": "持续运行",
         "cases": [{"name": label, "pipeline_override": {
             "每日车辆战利品_入口": {"custom_action_param": {"rounds": n}}}}
                   for label, n in (("预演（不发车）", 0), ("持续运行", -1))]}
+    options["战利品开始条件"] = {
+        "type": "select", "label": "开始条件", "default_case": "直接开始（默认）",
+        "description": "先检查当前开放的多人赛事，全部刷满才刷金币。未开放或已结束的赛事不计。",
+        "cases": [{"name": label, "pipeline_override": {
+            "每日车辆战利品_开始条件": {"attach": {"require_milestones": enabled}}}}
+                  for label, enabled in (("直接开始（默认）", False), ("多人里程碑刷满后", True))]}
+    options["战利品重启"] = {
+        "type": "switch", "label": "找不到赛事时重启游戏", "default_case": "No",
+        "description": "重新进入每日赛事仍找不到战利品时，仅重启当前游戏一次。",
+        "cases": [{"name": value, "pipeline_override": {
+            "每日车辆战利品_重启": {"attach": {"restart_missing": value == "Yes"}}}}
+                  for value in ("No", "Yes")]}
     options.update({
         "用户车库扫描账号": {
             "type": "input",
@@ -1208,6 +1400,13 @@ def build_options() -> dict:
                     "custom_action_param": {"account_label": "{account_label}"}
                 }
             },
+        },
+        "用户车库扫描方式": {
+            "type": "select", "label": "扫描方式", "default_case": "快速扫描（默认）",
+            "description": "快速扫描只读车辆列表。深度扫描遇到星级被遮挡的车辆时，会尝试进入详情页补读，耗时更长。不会升级、升星或消费。",
+            "cases": [{"name": label, "pipeline_override": {
+                "用户车库_扫描方式": {"attach": {"deep_scan": enabled}}}}
+                      for label, enabled in (("快速扫描（默认）", False), ("深度扫描", True))],
         },
         "用户车库处理方式": {
             "type": "select",
@@ -1309,6 +1508,11 @@ def build_options() -> dict:
                 },
             }
 
+    # MaaFramework merges attach objects by field, including on the same
+    # Resource. A disabled choice must explicitly undo the previous case.
+    duel_defaults = dict(allow_start_race=False, prefer_revenge=True, prefer_sandbagger=True,
+                         max_steps=40, defense_only=False, inspect_only=False, lineup_only=False,
+                         pause_at_three=False, finish_at_three=False, hold_for_sunday=False)
     for label, cases in {
         "擂台运行": {"只读检查": {"mode": "observe_only"},
                      "下防（进组即停）": {"mode": "sandbag_daily", "allow_start_race": True,
@@ -1321,41 +1525,72 @@ def build_options() -> dict:
                                               "prefer_revenge": False, "max_steps": 240, "pause_at_three": True},
                      "实战（三胜自动完成）": {"mode": "sandbag_daily", "allow_start_race": True,
                                               "prefer_revenge": False, "max_steps": 240, "finish_at_three": True},
-                     "进攻配车后停": {"mode": "sandbag_daily", "lineup_only": True}},
-        "提交资格赛": {"不提交": {}, "完成后进组": {"allow_submit_qualification": True}},
-        "顶号处理": {"停止任务": {}, **{
+                     "进攻配车后停": {"mode": "sandbag_daily", "lineup_only": True},
+                     "卡擂台（周日进组）": {"mode": "qualifier_hold", "allow_start_race": True,
+                                           "defense_only": True, "prefer_revenge": False, "hold_for_sunday": True}},
+        "提交资格赛": {"不提交": {"allow_submit_qualification": False}, "完成后进组": {"allow_submit_qualification": True}},
+        "顶号处理": {"停止任务": {"phone_minutes": 0}, **{
             f"{m}分钟后重连": {"phone_minutes": m} for m in (10, 30, 60)}},
         "定时下防": {"关闭": {"scheduled": False, "confirmed_only": False},
                      "按时执行": {"scheduled": True, "confirmed_only": False},
                      "到点只打明确下防（保票）": {"scheduled": True, "confirmed_only": True}},
         "下防小时": {f"{h:02d} 时": {"hour": h} for h in range(24)},
         "下防分钟": {f"{m:02d} 分": {"minute": m} for m in range(60)},
-        "金币换对手": {"关闭": {"allow_coin_refresh": False, "refresh_per_attack": False},
+        "金币换对手": {"关闭": {"allow_coin_refresh": False, "refresh_per_attack": False, "daily_coin_refresh_limit": 5},
                       "每票最多刷新 5 次": {"allow_coin_refresh": True, "refresh_per_attack": True,
                                            "daily_coin_refresh_limit": 5}},
-        "本轮购票": {"关闭": {}, "零票买1张，仅左侧蓝币（逐档核价），每日最多5张": {"daily_blue_tickets": True}},
+        "本轮购票": {"关闭": {"daily_blue_tickets": False},
+                     "零票买1张，仅左侧蓝币（逐档核价），每日最多5张": {"daily_blue_tickets": True}},
     }.items():
+        if label == "擂台运行":
+            cases = {name: {**duel_defaults, **params} for name, params in cases.items()}
         options[label] = {"type": "select", "default_case": next(iter(cases)),
                           "cases": [{"name": name, "pipeline_override": {
                               "对决_配置_" + label: {"attach": params}}}
                               for name, params in cases.items()]}
     options["下防小时"]["default_case"] = "20 时"
     options["定时下防"]["label"] = "定时下防与进攻"
-    options["定时下防"]["description"] = ("按电脑时间执行一次，排到后才等待。保票模式只挑战五车中至少三辆 C 或 D 的对手，"
-                                      "找不到就留票结束，不刷新、不买票。资格赛提交仍需单独开启。")
-    options["金币换对手"]["description"] = "优先找弱防 +5，刷新三次后可打弱防 +3，五次后选最弱。差 3 个以内优先选够分的弱对手。每次最多 20 万金币。"
+    options["定时下防"]["description"] = "按电脑时间执行一次。保票只打至少 3 辆 C 或 D 级车的对手，不刷新、不购票。"
+    options["金币换对手"]["label"] = "金币刷新"
+    options["金币换对手"]["description"] = "优先找下防，每次刷新最多花 20 万金币。"
     options["擂台运行"]["default_case"] = "实战（下防和进攻）"
-    options["擂台运行"]["description"] = (
-        "默认实战，可改为只读。下防需另开提交资格赛才会进组。实战会消耗现有对决券，"
-        "三胜自动完成只在核实获胜提示后结束。中断后可从五图阵容页续跑。")
-    options["顶号处理"]["description"] = (
-        "仅擂台实战。手机登录后先等待，到时若提示仍在，尝试重连一次，手机可能掉线。"
-        "停止任务可取消。中断的比赛以游戏结算为准。")
-    options["提交资格赛"]["description"] = "仅首次下防完成后进组。已进组无需开启。"
+    options["擂台进组时间"] = {
+        "type": "input", "label": "进组时间（北京时间）",
+        "description": "提前打完五场资格赛，保留成绩。周日按设定时间提交，进组后停止。不进攻、不刷新、不购票。停止任务会取消等待。",
+        "inputs": [{"name": "hold_clock", "label": "进组时间（北京时间）",
+                    "default": "23:44:00", "pipeline_type": "string",
+                    "verify": r"^23:4[34]:[0-5][0-9]$",
+                    "pattern_msg": "可设 23:43:00 至 23:44:59。错过提交时间不补点。"}],
+        "pipeline_override": {"对决_配置_进组时间": {"attach": {"hold_clock": "{hold_clock}"}}},
+    }
+    for case in options["擂台运行"]["cases"]:
+        hold = case["name"] == "卡擂台（周日进组）"
+        if hold:
+            case["option"] = ["擂台进组时间"]
+        # A single running custom action can span the week. Reset the old
+        # timeout explicitly on the same native Resource after a mode change.
+        case["pipeline_override"]["对决_日常入口"] = {"timeout": 691200000 if hold else 108000000}
+    options["顶号处理"]["label"] = "账号冲突"
+    options["顶号处理"]["description"] = "等待后仍有账号冲突时重连一次，可能使手机掉线。"
+    options["提交资格赛"]["label"] = "资格赛进组"
+    options["提交资格赛"]["cases"][0]["label"] = "自动进组（默认）"
     options["本轮购票"]["label"] = "每日购票"
-    options["本轮购票"]["description"] = (
-        "启用后每天零票时自动补一张，每日最多五张。仅左侧蓝币，前三张分别为40、50、60，"
-        "后续每张上限100，报价不明即停。关闭可停止后续补票。")
+    options["本轮购票"]["cases"][1]["label"] = "无券时买 1 张（每天最多 5 张）"
+    options["本轮购票"]["description"] = "只用左侧蓝币，前三张分别为 40、50、60，之后每张最多 100，报价不明就停。"
+    options["擂台选车依据"] = {
+        "type": "select", "label": "选车依据", "default_case": "原车库（默认）",
+        "cases": [
+            {"name": "原车库（默认）", "pipeline_override": {
+                "对决_配置_选车依据": {"attach": {"garage_source": "legacy"}}}},
+            {"name": "指定账号的最近扫描", "option": ["擂台车库账号"], "pipeline_override": {
+                "对决_配置_选车依据": {"attach": {"garage_source": "scan"}}}},
+        ],
+    }
+    options["擂台车库账号"] = {
+        "type": "input", "label": "账号标签", "inputs": [dict(account_input)],
+        "description": "只读取该标签最近一次扫描。未导出则停止，选车时再核对实车。",
+        "pipeline_override": {"对决_配置_车库账号": {"attach": {"account_label": "{account_label}"}}},
+    }
     defense_cases = [
         {
             "name": label,
@@ -1427,6 +1662,20 @@ def _milestone_preset(name: str, limit: int, options: dict) -> dict:
     return profile
 
 
+def _client_resources(out: Path) -> list[dict]:
+    # Keep the legacy first ID. It never identified a verified official launcher.
+    # Separate overlay nodes survive an existing task's saved custom_action_param.
+    resources = [{"name": "官服", "label": "默认", "path": ["./resource"]}]
+    for name, folder in (("华为", "huawei"), ("九游", "jiuyou"), ("OPPO", "oppo"),
+                         ("TapTap", "taptap"), ("小米", "xiaomi")):
+        overlay = f"./channels/{folder}"
+        write_json(out / overlay / "pipeline/channel.json", {
+            "国服_资源渠道": {"recognition": "DirectHit", "action": "DoNothing", "attach": {"channel": name}}
+        })
+        resources.append({"name": name, "path": ["./resource", overlay]})
+    return resources
+
+
 def write_interface(out: Path, options: dict, version="v0.1.0-baseline") -> None:
     from copy import deepcopy
 
@@ -1434,58 +1683,66 @@ def write_interface(out: Path, options: dict, version="v0.1.0-baseline") -> None
     def setting(node, **fields):
         return {"pipeline_override": {"持续_" + node: {"attach": fields}}}
 
-    options["多人_赛道策略"]["description"] = "从加载画面识别赛道，未匹配时使用通用驾驶。"
-    options["多人_运行模式"]["description"] = "首次可先选仅选车预演，核对车辆和驾驶辅助。实战会消耗燃油并影响评级。"
     arena = options["擂台运行"]
-    arena["description"] = "下防后需开启提交资格赛才会进组。进攻会消耗对决券。三胜自动完成会先核实获胜提示。"
-    arena["cases"] = [c for c in arena["cases"] if c["name"].startswith(("下防", "实战"))]
+    arena["cases"] = [c for c in arena["cases"] if c["name"].startswith(("下防", "实战", "卡擂台"))]
     entries = {entry: (name, keys) for name, entry, _, keys, _ in TASKS}
     options["游戏渠道"]["cases"] = [c for c in options["游戏渠道"]["cases"] if c["name"] != "仅检测"]
-    options["游戏渠道"]["description"] = "自动识别前台游戏。桌面装有多个版本时，请指定渠道。"
+    options["游戏渠道"]["cases"][0]["label"] = "默认"
+    options["游戏渠道"]["description"] = "多个版本共存时，请在顶部「资源」选择渠道。"
     entries["国服_开始唤醒"] = ("开始唤醒", ["游戏渠道"])
     options["周末自动跳过"] = {"type": "switch", "label": "未开放时跳过", "default_case": "No",
         "cases": [{"name": v, **setting("周末", enabled=v == "Yes")} for v in ("No", "Yes")]}
     entries["多人_周末对决入口"] = ("周末对决", [*entries["多人_周末对决入口"][1], "周末自动跳过"])
     options["多人_达标停止"]["label"] = "停止条件 · 里程碑或限段"
-    options["多人_达标停止"]["description"] = "选择「目标段位」即可限段，里程碑已满也会继续参赛。"
+    options["多人_达标停止"]["description"] = "按目标段位停止时，里程碑刷满后仍会继续。"
     entries["多人_全部刷满入口"] = ("里程碑刷满", [])
     options["领取周末奖励"] = {
         "type": "switch", "default_case": "No",
-        "description": "默认跳过已结束的周末对决。开启后仅领取已就绪的周末奖励，确认返回后继续。",
+        "description": "默认跳过，开启后只领已就绪的周末奖励。",
         "cases": [{"name": v, **setting("领取周末", enabled=v == "Yes")} for v in ("No", "Yes")]}
     for entry in ("多人_全部刷满入口", "多人_周末对决入口"):
         name, keys = entries[entry]
         entries[entry] = (name, [*keys, "领取周末奖励"])
     options["通用补划"] = {
-        "type": "switch", "label": "通用补划", "default_case": "Yes",
-        "description": "保留原首划。仅当二选一路口连续显示仍选中另一侧且操作空闲时，同向补划一次。专用选路、等待图标和手动回放除外。默认开启，可单独关闭。",
+        "type": "switch", "label": "补充滑动", "default_case": "Yes",
         "cases": [
             {"name": value, "label": label, "pipeline_override": {
                 "通用_配置_路线补划": {"attach": {"enable_route_retry": value == "Yes"}}}}
             for value, label in (("Yes", "开启"), ("No", "关闭"))
         ],
     }
-    options["顺位兜底"] = {
-        "type": "select", "label": "选车顺位兜底", "default_case": "本机配置（默认关闭）",
-        "description": "常规选车失败后，按本机列表位置找车并核对详情。试驾和周末仅用于已允许的弱车。不会放宽油量、车型或段位限制。",
-        "cases": [
-            {"name": label, **({"option": ["指定顺位"]} if mode == "number" else {}),
-             "pipeline_override": {"通用_配置_顺位模式": {"attach": {"slot_mode": mode}}}}
-            for label, mode in (("本机配置（默认关闭）", "local"), ("指定车型和顺位", "number"), ("关闭", "off"))
-        ],
-    }
-    options["指定顺位"] = {
-        "type": "input", "label": "车型和顺位",
-        "description": "从左到右逐列计数，每列先上后下。缺车、无油也占位。多人上从当前段位仅拥有列表开头算起。",
-        "inputs": [
-            {"name": "slot_car", "label": "完整英文车名（含品牌）", "default": "", "pipeline_type": "string",
-             "verify": r"^\S.{1,118}\S$", "pattern_msg": "请填写完整车名，例如 KTM X-Bow GTX"},
-            {"name": "slot_number", "label": "第几辆（1 至 200）", "default": "1", "pipeline_type": "int",
-             "verify": r"^([1-9][0-9]?|1[0-9]{2}|200)$", "pattern_msg": "请输入 1 至 200 的整数"},
-        ],
-        "pipeline_override": {"通用_配置_指定顺位": {"attach": {
-            "slot_car": "{slot_car}", "slot_number": "{slot_number}"}}},
-    }
+    number = r"(?:[1-9][0-9]?|1[0-9]{2}|200)"
+    sequence = rf"{number}(?:(?:\s*[,，、;；]\s*|\s+){number})*"
+    def position_option(key, child, mode, labels, help_text):
+        options[key] = {
+            "type": "select", "label": "选车方式", "default_case": "自动识别（默认）",
+            "description": "自定义只试指定顺位，缺油或不可用就换下一个。",
+            "cases": [
+                {"name": label, **({"option": [child]} if name == mode else {}),
+                 "pipeline_override": {"通用_配置_顺位模式": {"attach": {"slot_mode": name}}}}
+                for label, name in (("自动识别（默认）", "off"), ("自定义数字顺位", mode), ("使用本机顺位文件", "local"))
+            ],
+        }
+        pattern = sequence + (rf"(?:\s*[/／]\s*{number})?" if mode == "classic" else "")
+        if mode != "order":
+            pattern = rf"(?:{pattern})?"
+        fields = {("slot_order" if mode == "order" else f"{mode}_{i}"): name for i, name in enumerate(labels)}
+        options[child] = {
+            "type": "input", "label": "选车顺位",
+            "description": help_text,
+            "inputs": [{"name": field, "label": label, "default": "", "pipeline_type": "string",
+                        "verify": rf"^\s*{pattern}\s*$",
+                        "pattern_msg": "请填写 1 至 200 的顺位，如 3,1,5，每个位置只能填一次"}
+                       for field, label in fields.items()],
+            "pipeline_override": {"通用_配置_指定顺位": {"attach": {k: "{"+k+"}" for k in fields}}},
+        }
+
+    position_option("顺位兜底", "指定顺位", "order", ("顺位（1 至 200）",), "从左往右，每列先上后下，空位也计数。按优先级填，如 3,1,5。")
+    position_option("多人上选车方式", "多人上分段顺位", "classic",
+                    ("青铜", "白银", "黄金", "白金", "翡翠", "钻石", "精英", "宗师", "传奇"),
+                    "「仅拥有」每段从左往右、先上后下，留空自动识别。例 17,5/18 表示共 18 辆，先试第 17 辆再试第 5 辆。")
+    position_option("多人中选车方式", "多人中分段顺位", "trial", ("小白", "菜鸟", "职业", "精英", "大师"),
+                    "分段填写，如 3,1,5，留空自动识别。每行从本期列表左侧起算，先上后下。")
     tasks, presets = [], []
     def add(entry, label, description, group="推荐", preset=None):
         name, keys = entries[entry]
@@ -1495,27 +1752,45 @@ def write_interface(out: Path, options: dict, version="v0.1.0-baseline") -> None
         presets.append(preset or dict(name=label, label=label, description=description,
                                       task=[{"name": name, "enabled": True}]))
 
-    add("多人_全部刷满入口", "里程碑刷满", "刷满当前开放的多人赛事后停止。缺油先换项，再等待自然回油。")
-    add("对决_日常入口", "擂台", "默认下防和进攻。挑战会耗票，提交资格赛和购票需单独开启。")
-    add("每日杯赛_入口", "杯赛蓝币", "一键用现有票刷指定车胜场，跳过已满、缺车或无油的项目。自定义默认预演，可单独领旧排名奖励。", "每日赛事")
-    add("每日寻车_入口", "寻车赛事", "一键勾选后用余票跑当期寻车，不买票、不买油。自定义默认预演，可指定车型。", "每日赛事")
-    add("每日车辆战利品_入口", "车辆战利品", "确认零票后按赛道策略持续刷金币，只消耗燃油。建议放在最后。", "每日赛事")
+    add("多人_全部刷满入口", "里程碑刷满", "缺油先换项，再等自然回油。")
+    add("对决_日常入口", "擂台", "未进组时自动下防并进组。")
+    add("每日杯赛_入口", "杯赛蓝币", "按指定车刷胜场，跳过已完成、缺车或缺油的项目。", "每日赛事")
+    add("每日寻车_入口", "寻车赛事", "用现有票跑当期寻车，可指定车型。", "每日赛事")
+    add("每日车辆战利品_入口", "车辆战利品", "按赛道策略持续刷金币。", "每日赛事")
     for name, limit in (("经典多人", 34000), ("试驾挑战", 6000), ("周末对决", 3000)):
         profile = _milestone_preset(name, limit, options)
         entry = "多人_通用循环入口" if name == "经典多人" else f"多人_{name}入口"
-        add(entry, profile["label"], f"{name}默认刷到 {limit} 分。实战会耗油并影响评级。", "多人", profile)
+        description = f"默认刷到 {limit} 分。"
+        profile["description"] = description
+        # The queue still uses its existing keys, independently of the task's display label.
+        label = {"试驾挑战": "试驾挑战（多人中）", "周末对决": "周末对决（多人右）"}.get(name, profile["label"])
+        add(entry, label, description, "多人", profile)
 
     # This switch belongs to the individual driving task, not to a ticket
     # policy or a global process. Garage and startup have no scripted routes.
-    add("赛季_N74入口","N74称霸","从游戏主页、N VISION 74 章节列表或条件页开始。自动回补、跳过排名赛和缺油车辆。","赛季赛事")
+    add("赛季_N74入口","N74称霸","自动推进和回补，跳过排名赛与缺油车辆。","赛季赛事")
+    loot_options = ("战利品开始条件", "战利品重启")
     for task in tasks:
         task["option"] = [*task.get("option", []), "通用补划"]
-        if task["entry"] in ("每日杯赛_入口", "每日寻车_入口", "每日车辆战利品_入口",
-                              "多人_通用循环入口", "多人_试驾挑战入口", "多人_周末对决入口"):
-            task["option"].append("顺位兜底")
+        slot_key = {"每日车辆战利品_入口": "顺位兜底", "多人_通用循环入口": "多人上选车方式",
+                    "多人_试驾挑战入口": "多人中选车方式", "多人_周末对决入口": "顺位兜底"}.get(task["entry"])
+        if slot_key:
+            task["option"].append(slot_key)
+        if task["entry"] == "每日车辆战利品_入口":
+            task["option"].extend(loot_options)
+        if task["entry"] == "对决_日常入口":
+            task["option"].append("擂台选车依据")
 
     add("用户车库_自动扫描识别并导出", "车库扫描", "扫描已拥有车辆并导出个人车库。", "工具")
-    add("国服_开始唤醒", "开始唤醒", "从安卓桌面启动或保留前台游戏。处理华为广告，比赛中自动接管驾驶，确认游戏主界面后再执行下一项。", "推荐")
+    add("国服_开始唤醒", "开始唤醒", "启动游戏并返回主页，遇到比赛会接管驾驶。", "推荐")
+    for driving_entry in ("赛季_特殊赛事入口", "赛季_周末爆冲入口", "每日条件_入口"):
+        s_name, s_keys = entries[driving_entry]
+        entries[driving_entry] = (s_name, [*s_keys, "通用补划"])
+    add("赛季_特殊赛事入口", "特殊赛事", "自动推进和回补，跳过未开放阶段与缺油车辆。", "赛季赛事")
+    add("赛季_周末爆冲入口", "周末爆冲（赛季）", "用现有票跑当期周末爆冲，可指定车型。", "赛季赛事")
+    add("每日条件_入口", "条件赛事", "按已解锁条件刷每日限时活动。", "每日赛事")
+    add("赛季_狂飙寻宝入口", "狂飙寻宝", "领任务币并补满每日 3 次投币。", "赛季赛事")
+    add("通用_免费福利入口", "免费福利", "只领免费奖励，跳过付费与广告。", "工具")
     # MFA can persist index 0 for every unspecified option on an unopened task.
     # Bind the displayed choices by name before cloning them into the queue.
     for task, profile in zip(tasks, presets, strict=True):
@@ -1523,7 +1798,7 @@ def write_interface(out: Path, options: dict, version="v0.1.0-baseline") -> None
         for key in task.get("option", []):
             if "default_case" in options[key]:
                 item.setdefault("option", {}).setdefault(key, options[key]["default_case"])
-                if key in ("杯赛模式", "寻车模式"):
+                if key in ("杯赛模式", "寻车模式", "周末爆冲模式", "条件赛事模式"):
                     selected = next(c for c in options[key]["cases"] if c["name"] == item["option"][key])
                     for child in selected["option"]:
                         item["option"][child] = options[child]["default_case"]
@@ -1541,38 +1816,63 @@ def write_interface(out: Path, options: dict, version="v0.1.0-baseline") -> None
         if label in ("杯赛蓝币", "寻车赛事"):
             key = "杯赛模式" if label == "杯赛蓝币" else "寻车模式"
             quick.update(enabled=label == "杯赛蓝币",
-                         option={key: AVAILABLE_TICKETS_MODE, "通用补划": options["通用补划"]["default_case"],
-                                 "顺位兜底": options["顺位兜底"]["default_case"]})
+                         option={key: AVAILABLE_TICKETS_MODE, "通用补划": options["通用补划"]["default_case"]})
         continuous.append(quick)
     presets = [dict(name="一键持续运行", label="一键持续运行", task=continuous,
                     description="唤醒后依次跑多人右、中、上，再用现有票刷杯赛蓝币。可勾选寻车用余票，最后持续刷车辆战利品。默认不买票、不买油。"),
                dict(name="自定义", label="自定义", task=queue,
                     description="按顺序执行勾选项。擂台、杯赛蓝币和寻车默认关闭。单独预演请取消其他勾选。"),
-               by_label["车库扫描"], by_label["N74称霸"]]
+               by_label["车库扫描"], by_label["N74称霸"],
+               by_label["特殊赛事"], by_label["周末爆冲（赛季）"],
+               by_label["条件赛事"], by_label["狂飙寻宝"], by_label["免费福利"]]
     order = [item["name"] for item in queue]
     tasks.sort(key=lambda t: order.index(t["name"]) if t["name"] in order else len(order))
     for task in tasks:
         task["default_check"] = any(t["name"] == task["name"] and t["enabled"] for t in continuous)
+    appended_options = (
+        *loot_options,
+        "特殊赛事模式", "特殊赛事目标", "特殊赛事指定车型", "特殊赛事阶段", "特殊赛事指定阶段",
+        "周末爆冲模式", "周末爆冲目标", "周末爆冲指定车型", "周末爆冲场数", "周末爆冲自定义场数", "周末爆冲补票",
+        "条件赛事模式", "条件赛事目标", "条件赛事关键词", "条件赛事场数", "条件赛事补票",
+        "狂飙寻宝模式", "免费福利模式",
+    )
     used = {}
-    pending = [key for task in tasks for key in task.get("option", [])]
+    # This traversal uses a stack. Visiting the new controls first would move
+    # the existing target-league selector and shift legacy option indices.
+    pending = [
+        key
+        for task in tasks
+        if task["entry"] not in (
+            "赛季_特殊赛事入口",
+            "赛季_周末爆冲入口",
+            "每日条件_入口",
+            "赛季_狂飙寻宝入口",
+            "通用_免费福利入口",
+        )
+        for key in task.get("option", [])
+        if key not in loot_options
+    ]
     while pending:
         key = pending.pop()
         if key not in used:
             used[key] = options[key]
             for case in options[key].get("cases", []):
+                if key == "多人_达标停止" and case["name"] == "满分且达到目标段位":
+                    continue  # Reuses the target already reached from the legacy cases.
                 pending.extend(case.get("option", []))
+    used.update((key, options[key]) for key in appended_options)
     write_json(
         out / "interface.json",
         {
             "interface_version": 2,
-            "name": "MA9 成品基线包",
+            "name": "MA9",
             "version": version,
             "title": "MA9 · 狂野飙车助手",
             "description": "连接模拟器后选择任务。一键持续运行会发车。试跑单项时，请到自定义只勾选目标任务，先选预演。",
             "group": [{"name": name, "default_expand": name != "工具"} for name in ("推荐", "多人", "每日赛事", "工具","赛季赛事")],
             "preset": presets,
             "controller": [{"name": "安卓端", "type": "Adb", "display_short_side": 720}],
-            "resource": [{"name": "官服", "path": ["./resource"]}],
+            "resource": _client_resources(out),
             "agent": {"child_exec": "./agent/ma9-agent/ma9-agent.exe", "child_args": []},
             "task": tasks,
             "option": used,
@@ -2011,6 +2311,24 @@ def main(argv=None) -> int:
         "ma9_agent.mp_runtime",
         "--hidden-import",
         "ma9_agent.mp_stats",
+        "--hidden-import",
+        "ma9_agent.season_special",
+        "--hidden-import",
+        "ma9_agent.season_entry",
+        "--hidden-import",
+        "ma9_agent.viewport",
+        "--hidden-import",
+        "ma9_agent.device_port",
+        "--hidden-import",
+        "ma9_agent.milestone_archive",
+        "--hidden-import",
+        "ma9_agent.nav_index",
+        "--hidden-import",
+        "ma9_agent.free_rewards",
+        "--hidden-import",
+        "ma9_agent.treasure_hunt",
+        "--hidden-import",
+        "ma9_agent.daily_condition_event",
     ]
     for file in sorted((shadow / "maa").rglob("*")):
         if not file.is_file():

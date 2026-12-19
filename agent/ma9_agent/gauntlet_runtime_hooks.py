@@ -2,7 +2,7 @@
 
 Connects the three execution boundaries of the Gauntlet daily state machine:
   1. ``make_defense_setup_hook`` -> ``duel_defense_setup.run_defense_setup``
-     (live-verified 5-car weak defense setup, never starts a race on its own).
+     (daily qualifier assignment, never starts a race on its own).
   2. ``make_attack_lineup_hook`` -> ``MEAStrategyPlanner.plan_td_auto_first`` +
      guarded challenge slot assignment and independent same-slot readback.
   3. ``make_td_race_runner_hook`` -> ``td_race_adapter.run_td_strategy_race``
@@ -15,13 +15,14 @@ hook layer is 100% testable offline without an emulator.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import json
 from pathlib import Path
 import time
 from typing import Any, Callable, Iterable, Mapping
 
 from .duel_defense_setup import run_defense_setup
+from .duel_qualifier import ExpertDefense
 from .duel_attack_lineup import AttackSlotRunner, LineupBlocked
 from .duel_position import DuelPositionIndex, load_position_index
 from .duel_vehicle_runtime import CLASS_X, scan as scan_duel_vehicles
@@ -83,21 +84,25 @@ def make_defense_setup_hook(
     vehicle_class: str = "D",
     mode: str = "apply",
     max_pages: int = 25,
-    runner: Callable[[Any, Path, dict[str, Any]], dict[str, Any]] = run_defense_setup,
+    expert: ExpertDefense | None = None,
+    runner: Callable[..., dict[str, Any]] = run_defense_setup,
     report_sink: list[dict[str, Any]] | None = None,
 ) -> Callable[[Any, GauntletObservation], bool]:
     """Build a ``defense_setup_hook`` delegating to ``duel_defense_setup.run_defense_setup``."""
     accepted = {"five_assigned", "already_configured"} if mode == "apply" else {"planned", "already_configured"}
 
     def _hook(context: Any, obs: GauntletObservation) -> bool:
-        del obs
         params = {
             "mode": mode,
             "class": vehicle_class,
             "strategy": "weakest_current", "weak_tail": True,
             "max_pages": int(max_pages),
         }
-        report = runner(context, root, params)
+        if expert is None:
+            report = runner(context, root, params)
+        else:
+            zone = obs.selected_zone or expert.zone
+            report = runner(context, root, params, expert=replace(expert, zone=zone))
         if report_sink is not None:
             report_sink.append(report)
         return report.get("status") in accepted
@@ -133,6 +138,7 @@ class AttackLineupHookState:
 def preview_attack_lineup(obs: GauntletObservation, *, planner: MEAStrategyPlanner,
                           vehicle_catalog: list[dict[str, Any]], owned_ids: Iterable[str],
                           zone_default: str = "五区", td_live_scores=None, stars_map=None,
+                          star_hints=None,
                           check_cancelled: Callable[[], None] | None = None) -> dict[str, Any]:
     """Plan without a controller. Validate all pending targets before any slot is opened."""
     snap = obs.attack_snapshot or {}
@@ -163,7 +169,7 @@ def preview_attack_lineup(obs: GauntletObservation, *, planner: MEAStrategyPlann
         [tuple(t) for t in tracks], obs.selected_zone or zone_default, owned - reserved,
         opponent_times=snap.get("opponent_times"), slot_outcomes=snap.get("slot_outcomes"),
         round_used_cars=reserved, slot_used_cars=slot_used, check_cancelled=check_cancelled,
-        td_live_scores=td_live_scores, stars_map=stars_map, limit=3,
+        td_live_scores=td_live_scores, stars_map=stars_map, star_hints=star_hints, limit=3,
     )
     result["plan"] = plan
     if not plan.get("plans"):
@@ -230,6 +236,9 @@ def make_attack_lineup_hook(
     owned_set = set(owned_ids)
     if position_index is not None and owned_set != set(position_index.cars):
         raise ValueError("position index belongs to a different garage")
+    # A hook is bound to one run/account. Never write observed stars to a
+    # user profile or import them into the next account's allocation.
+    live_stars = {}
     td_live_scores = (
         strategy_catalog.extract_td_live_scores(allowed_statuses=("verified_live", "scouted"))
         if strategy_catalog is not None
@@ -296,19 +305,34 @@ def make_attack_lineup_hook(
                     runner.check()
                     next_poll = now + .04
 
+            measured, hints = position_index.star_maps(live_stars) if position_index else ({}, {})
             preview = preview_attack_lineup(obs, planner=planner, vehicle_catalog=vehicle_catalog,
                                             owned_ids=owned_set, zone_default=zone_default,
                                             td_live_scores=td_live_scores, check_cancelled=check_planning,
-                                            stars_map={k: v.stars for k, v in position_index.cars.items()
-                                                       if v.stars} if position_index else {})
+                                            stars_map=measured, star_hints=hints)
             hook_state.last_plan = preview["plan"]
             runner.check()
             if preview["failed_reason"]:
                 runner.block(preview["failed_reason"])
             for target in preview["targets"]:
                 runner.check()
+                vid = target["vehicle_id"]
+                if vid in measured:
+                    target.update(planning_stars=measured[vid], expected_stars=measured[vid],
+                                  star_source="detail" if vid in live_stars else "configured")
+                elif vid in hints:
+                    target.update(planning_stars=hints[vid],
+                                  star_source="band" if position_index.cars[vid].band_stars else "tier")
                 runner.assign(target)
                 runner.check()
+                # scan() has already checked the two detail frames and all
+                # three vehicle identities. A pre-filled slot has no such read.
+                report = runner.trace[-1]
+                if (position_index and report.get("scan_status") == "assigned"
+                        and report.get("stars_rechecked") is True):
+                    lit = position_index.checked_stars(vid, report.get("stars_lit"), report.get("star_slots"))
+                    if lit is not None:
+                        live_stars[vid] = lit
                 hook_state.assigned_slots.append({
                     "slot": target["slot"], "vehicle_id": target["vehicle_id"],
                     "vehicle_class": target["vehicle_class"], "track": target["track"],
@@ -377,13 +401,29 @@ def _bind_race_strategy(decision, state, catalog, allowed):
     slot = meta.get("race_slot")
     if action is not GauntletActionKind.ADVANCE_BO5_NEXT_RACE:
         state.reset_series()
-    if type(slot) is not int or not 1 <= slot <= 5 or meta.get("series_kind") != "attack":
+    # Improvement races compare the player's previous and new defenses.
+    # Never bind a ranked defense to ordinary qualification or attack receipts.
+    ranked = meta.get("series_kind") == "ranked_defense" and "ranked_defense" in meta
+    if type(slot) is not int or not 1 <= slot <= 5 or (not ranked and meta.get("series_kind") != "attack"):
         state.reset_series()
         return None, "no_attack_slot"
     plan = _slot_plan(meta.get("strategies"))
     identity = tuple(tuple(i.get(k) for k in ("slot","track","event_id","strategy_hash","status"))
                      for i in sorted(meta["strategies"], key=lambda i:i["slot"])) if plan else ()
-    if action is GauntletActionKind.START_ATTACK_RACE:
+    if ranked:
+        from .gauntlet_ranked_defense import lineup_identity
+        lineup = lineup_identity(meta["ranked_defense"], plan)
+        if not lineup or action not in (GauntletActionKind.START_QUALIFICATION_RACES,
+                                        GauntletActionKind.ADVANCE_BO5_NEXT_RACE):
+            state.reset_series()
+            return None, "unverified_continuation"
+        identity += (lineup,)
+    if ranked and action is GauntletActionKind.START_QUALIFICATION_RACES:
+        if slot != 1 or meta.get("result_slot") is not None:
+            return None, "unverified_continuation"
+        state.planned_tracks = plan
+        state.plan_identity = identity
+    elif action is GauntletActionKind.START_ATTACK_RACE:
         advice = meta.get("attack_advice") or {}
         if (not plan or advice.get("unplayed_slots") != list(range(slot, 6))
                 or advice.get("unknown_slots") != []):
@@ -400,6 +440,13 @@ def _bind_race_strategy(decision, state, catalog, allowed):
     if pair is None:
         return None, "missing_strategy"
     doc = catalog.get(*pair, allowed_statuses=allowed, allow_leaf_fallback=False)
+    if ranked and doc is not None:
+        from .gauntlet_trial import fingerprint
+        item = next(i for i in meta["strategies"] if i["slot"]==slot)
+        if (item.get("strategy_hash") != fingerprint(doc)[:12]
+                or item.get("status") != doc.get("status") or item.get("event_id") != doc.get("event_id")):
+            state.reset_series()
+            return None, "strategy_not_allowed_or_unmatched"
     return (doc, "matched") if doc is not None else (None, "strategy_not_allowed_or_unmatched")
 
 
@@ -501,7 +548,7 @@ def make_td_race_runner_hook(
                 tape = TrainingTape(doc, keep_images=False, wait_for_icons=wait_for_icons,
                                     smart_drive_fallback=smart_drive_fallback and not control_idle,
                                     enable_aerial_guard=enable_aerial_guard and not control_idle)
-                if decision.metadata.get("series_kind") in ("attack", "qualification") and not control_idle:
+                if decision.metadata.get("series_kind") in ("attack", "qualification", "ranked_defense") and not control_idle:
                     from .gauntlet_drive import AttackDriveCheck, drive_label
                     drive = trace["drive_check"] = tape.settings["drive_check"] = {}
                     capture = AttackDriveCheck(monitor, drive_label(root), drive, tape).capture
@@ -562,7 +609,7 @@ def make_td_race_runner_hook(
                         trace["route_promoted"] = record_win(root, doc, evidence, trace)
                     except (OSError, ValueError, TypeError, KeyError) as exc:
                         trace["certification_error"] = type(exc).__name__
-                if evidence.get("series") in ("attack", "qualification") and ok:
+                if evidence.get("series") in ("attack", "qualification", "ranked_defense") and ok:
                     row["settlement_rewards"] = dict(race_time=evidence.get("race_time"))
                     row["recognized_track"] = dict(city=evidence.get("city"), track=evidence.get("track"),
                                                    method=evidence["series"] + "_result")
@@ -575,7 +622,10 @@ def make_td_race_runner_hook(
                                 row["selection"] = dict(card=dict(vehicle_id=car["id"], vehicle_title=car["title"]))
                         except (OSError, ValueError, KeyError, TypeError):
                             evidence["car_unverified"] = True
-                if decision.metadata.get("series_kind") == "qualification" and slot:
+                if (decision.metadata.get("series_kind")=="ranked_defense" and slot
+                        and decision.metadata.get("ranked_defense") and trace.get("binding")=="matched"):
+                    row["result_evidence"]["planned_slot"] = decision.metadata["ranked_defense"][slot-1]
+                elif decision.metadata.get("series_kind") == "qualification" and slot:
                     try:
                         plan = json.loads((root / "debug/duel_defense_plan_live.json").read_bytes())
                         assigned = plan["slots"][slot - 1]
@@ -594,6 +644,7 @@ def build_default_gauntlet_hooks(
     strategy_data: dict[str, Any],
     strategy_catalog: RaceStrategyCatalog,
     vehicle_class: str = "D",
+    mixed_defense: bool = True,
     zone_default: str = "五区",
     allow_auto_select_fallback: bool = False,
     allowed_strategy_statuses: tuple[str, ...] = DEFAULT_ALLOWED_LIVE_STATUSES,
@@ -613,7 +664,10 @@ def build_default_gauntlet_hooks(
         root, vehicle_catalog, garage_path=garage_path, account_label=garage_account_label,
         scan_id=garage_scan_id, stopping=check_stopping)
     owned_ids = set(position_index.cars)
-    planner = MEAStrategyPlanner(strategy_data)
+    # The qualifier uses only timed expert entries, without the attack-only TD reserves.
+    expert = (ExpertDefense(MEAStrategyPlanner(strategy_data, respect_garage_stars=True), position_index, zone_default)
+              if mixed_defense and vehicle_class == "D" else None)
+    planner = MEAStrategyPlanner(strategy_data, respect_garage_stars=True)
     add_td_reserves(planner, root, vehicle_catalog, owned_ids)
 
     defense_reports: list[dict[str, Any]] = []
@@ -626,6 +680,7 @@ def build_default_gauntlet_hooks(
             vehicle_class=vehicle_class,
             mode="apply",
             report_sink=defense_reports,
+            expert=expert,
         ),
         "attack_lineup_hook": make_attack_lineup_hook(
             planner=planner,

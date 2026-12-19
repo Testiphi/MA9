@@ -17,9 +17,37 @@ class Event(Enum):
     TRIAL = "试驾挑战"
     WEEKEND = "周末对决"
 
+    @classmethod
+    def _missing_(cls, value):
+        if value in ("多人中", "多人下", "多人2", "大师系列赛"):
+            return cls.TRIAL
+        if value == "多人右":
+            return cls.WEEKEND
+
+
+def canonical_goal(goal):
+    if goal in ("多人上", "多人左", "多人做", "多人1", "世界系列赛", "幽灵系列赛"):
+        return "classic"
+    if goal in ("多人中", "多人下", "多人2", "试驾挑战", "大师系列赛", "多人右", "周末对决"):
+        return Event(goal)
+    return goal
+
 
 def hub_title(rows, event: Event):
     """Return OCR evidence only. A visible title does not establish availability."""
+    from .screen_evidence import Evidence, only
+    rows = tuple(rows)
+    evidence = Evidence.read(rows)
+    if any(label in evidence.all_text for label in ("世界系列赛", "大师系列赛", "周末系列赛", "幽灵系列赛")):
+        # A rotating title can occur on a different panel. Use the same
+        # subtitle, clock and card checks as the running task on this layout.
+        from .mp_event_screen import locate_entry
+        entry = locate_entry(evidence, event)
+        if not entry:
+            return None
+        hit = only(w for w in evidence.words if w.text == entry.title and w.point == entry.point)
+        return (round(hit.x-hit.width/2), round(hit.y-hit.height/2), hit.width, hit.height) if hit else None
+    # Legacy, subtitle-free preview captures.
     titles = {"经典系列赛", "对决", "擂台", *(e.value for e in Event)}
     found = {}
     for row in rows:

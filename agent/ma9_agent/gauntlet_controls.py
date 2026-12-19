@@ -101,19 +101,35 @@ def qualification_td(sample):
     return values[0] > values[1]
 
 
-def verified_race_target(io, sample, obs, classify, *, labels):
+def _qualification_intro_lit(frame, point):
+    # The orange qualification entry overlaps the lime finish control.
+    x, y = point
+    patch = frame[y-15:y+15, x-54:x+54]
+    if patch.shape != (30, 108, 3):
+        return False
+    blue, green, red = patch.transpose(2, 0, 1)
+    return bool(((red >= 225) & (green >= 70) & (green <= 165) & (blue <= 75)).mean() >= .45)
+
+
+def verified_race_target(io, sample, obs, classify, *, labels, verify_sample=None):
     """Two observations must agree on the page, the race and the actual button."""
     roi = (910, 590, 355, 126)
 
     def target(current):
         require_clear(current)
+        if verify_sample is not None:
+            verify_sample(current)
         hits = [r for r in _rows(current, roi) if compact(r["text"]) in labels]
         if (len(hits) != 1 or not credible(hits[0]) or _pending_prompt(current.words)
                 or has_blue_token_pixels(current.frame, roi)[0]):
             raise Halt("race_button_unverified")
         point = center(hits[0])
         text = compact(hits[0]["text"])
-        if not race_button_lit(current.frame, point, start=text in ("开始", "PLAY")):
+        if text == "资格赛":
+            lit = _qualification_intro_lit(current.frame, point)
+        else:
+            lit = race_button_lit(current.frame, point, start=text in ("开始", "PLAY"))
+        if not lit:
             raise Halt("race_button_inactive")
         # A number or second label beside the expected button may denote a cost.
         x, y = point
@@ -232,7 +248,7 @@ def _winning_score(sample, io):
     return merged(parts)
 
 
-def winning_finish_quote(sample, outcomes, io=None):
+def _winning_fields(sample, outcomes, io):
     """Prove this is a win from the explicit verdict and both columns of times."""
     if (len(outcomes) != 5 or outcomes.count("win") != 3
             or outcomes.count("pending") not in (1, 2)):
@@ -258,12 +274,50 @@ def winning_finish_quote(sample, outcomes, io=None):
     _, button = _finish_label(sample, (856,550,280,70), "完成")
     if not race_button_lit(sample.frame, button, start=False):
         raise Halt("early_finish_disabled")
+    return button, tuple(pairs)
+
+
+def winning_finish_quote(sample, outcomes, io=None):
+    button, pairs = _winning_fields(sample, outcomes, io)
     # Only a weak isolated glyph in the obscured background beneath the dialog.
     rows = [r for r in sample.words if not (
         r.get("text") == "元" and r.get("confidence", 1) < .4
         and inside(center(r), (430,643,75,65)))]
     require_clear(sample, words=rows, allow_close_x=False)
-    return button, tuple(pairs)
+    return button, pairs
+
+
+def _win_badge_reference(sample, states, io):
+    """Identify a saved scoreboard for comparison only. Never return a tap target."""
+    from .screen_risk import risk_words
+    hits = [r for r in sample.words if risk_words([r])]
+    if (len(hits) != 1 or risk_words(sample.words) != ("¥",)
+            or compact(hits[0]["text"]) != "¥" or not 0 < hits[0].get("confidence", 1) < .3
+            or not inside(center(hits[0]), (338,181,13,13))
+            or not all(8 <= w <= 17 for w in hits[0]["box"][2:])
+            or sample.frame.shape != (720,1280,3)):
+        raise Halt("popup:forbidden_purchase")
+    # White opponent shield with a dark pink star, border and tapered base.
+    white = sample.frame[172:207,332:359].min(axis=2) > 180
+    if (not white[4,4:22].all() or white[8:13,5:21].mean() < .85
+            or white[15:19,11:15].mean() > .25 or white[20:23,6:20].mean() < .8
+            or white[28:34,:5].any() or white[28:34,-5:].any()
+            or white[28:33,9:17].sum() < 9):
+        raise Halt("popup:forbidden_purchase")
+    require_clear(sample, words=[r for r in sample.words if r is not hits[0]], allow_close_x=False)
+    return _winning_fields(sample, states, io)[1]
+
+
+def _clean_win_pair(io, states, times):
+    previous = None
+    for _ in range(2):
+        io.wait(.45)
+        fresh = io.read("early_finish_resume_check")
+        point, pairs = winning_finish_quote(fresh, states, io)
+        if times != pairs or (previous is not None and not nearby(previous, point)):
+            raise Halt("early_finish_changed")
+        previous = point
+    return point
 
 
 def resume_winning_finish(io, sample, debug):
@@ -279,8 +333,11 @@ def resume_winning_finish(io, sample, debug):
         guard = report["guard"]
         last = report["history"][-1]
         count = last["metadata"]["result_slot"]
-        if (report["status"] != "stop_safety_blocked" or guard["stage"] != "early_finish_dialog"
-                or guard["reason"] != "early_finish_label_unverified"
+        badge = (guard["stage"] in ("early_finish_dialog", "early_finish_win")
+                 and guard["reason"] == "popup:forbidden_purchase")
+        label = (guard["stage"] == "early_finish_dialog"
+                 and guard["reason"] == "early_finish_label_unverified")
+        if (report["status"] != "stop_safety_blocked" or not (badge or label)
                 or not re.fullmatch("[a-f0-9]{32}", guard["case"])
                 or last["action"] != "finish_attack_early" or last["reason"] != "verified_three_wins"
                 or count not in (3, 4)):
@@ -300,6 +357,14 @@ def resume_winning_finish(io, sample, debug):
     io.check()
     saved = Sample(frame, io.ocr_fn(io.context, frame, FULL), None, None)
     io.check()
+    if badge:
+        times = _win_badge_reference(saved, states, io)
+        if winning_finish_quote(sample, states, io)[1] != times:
+            raise Halt("early_finish_changed")
+        point = _clean_win_pair(io, states, times)
+        io.evidence("early_finish_resume", str(count))
+        io.tap(point, "early_finish_win_tap_failed")
+        return
     previous, times = winning_finish_quote(saved, states, io)
     for n in range(2):
         if n:
@@ -312,13 +377,141 @@ def resume_winning_finish(io, sample, debug):
     io.tap(point, "early_finish_win_tap_failed")
 
 
+def interrupted_win(debug, day, sample, page):
+    """Bind a won board to this day's interrupted return, including all five opponent clocks."""
+    import json
+    from datetime import datetime, timezone
+    try:
+        report = json.loads((debug / "gauntlet_daily_run.json").read_bytes())
+        guard = report["guard"]
+        allowed_reasons = ("early_finish_wrong_page", "passive_screen:blueprint_reveal")
+        if (report["mode"] != "sandbag_daily" or report["status"] != "stop_safety_blocked"
+                or guard["stage"] != "early_finish_return" or guard["reason"] not in allowed_reasons
+                or not re.fullmatch("[a-f0-9]{32}", guard["case"])):
+            raise Halt("early_finish_no_verified_series")
+        case = debug / "gauntlet-guards" / guard["case"]
+        evidence = case / "report.json"
+        if (json.loads(evidence.read_bytes()) != guard or not (case / "frame.png").is_file()
+                or datetime.fromtimestamp(evidence.stat().st_mtime, timezone.utc).strftime("%Y%m%d") != day):
+            raise Halt("early_finish_no_verified_series")
+        history = report["history"]
+        last = history[-1]
+        n = last["metadata"]["result_slot"]
+        blue_ok = (
+            sample.blue >= report["blue_tokens_latest"]
+            if guard["reason"] == "passive_screen:blueprint_reveal"
+            else sample.blue == report["blue_tokens_latest"]
+        )
+        if (last["action"] != "finish_attack_early" or last["reason"] != "verified_three_wins"
+                or n not in (3, 4) or history[-n-1]["action"] != "start_attack_race"
+                or sample.blue is None or not blue_ok
+                or report["blue_tokens_latest"] < report["blue_tokens_baseline"]):
+            raise Halt("early_finish_no_verified_series")
+        initial = history[-n-1]["observation"]
+        before = initial["attack_snapshot"]
+        after = page.attack_snapshot
+        if (not before["complete"] or before["slot_outcomes"] != ["pending"]*5
+                or not after["complete"] or before["tracks"] != list(map(list, after["tracks"]))
+                or before["opponent_times"] != list(after["opponent_times"])
+                or len(before["tracks"]) != 5 or len(before["opponent_times"]) != 5
+                or page.tickets_cur is None or page.tickets_max != 5
+                or initial["tickets"] != [page.tickets_cur, 5]):
+            raise Halt("early_finish_changed")
+        outcomes = []
+        races = report["race_summaries"][-n:]
+        for i, row in enumerate(history[-n:], 1):
+            result, race = row["observation"], races[i-1]
+            if (result["bo5_race_index"] != i or result["bo5_race_kind"] != "attack"
+                    or type(result["bo5_race_won"]) is not bool or race["race_slot"] != i
+                    or race["verified"] is not True or race["status"] != "finished_race"
+                    or race["lifecycle"]["result_confirmed"] is not True):
+                raise Halt("early_finish_no_verified_series")
+            outcomes.append("win" if result["bo5_race_won"] else "loss")
+        if (outcomes.count("win") != 3 or outcomes[-1] != "win"
+                or list(after["slot_outcomes"]) != outcomes + ["pending"]*(5-n)):
+            raise Halt("early_finish_changed")
+        return n, (tuple(map(tuple, before["tracks"])), tuple(before["opponent_times"]),
+                   tuple(after["slot_outcomes"]), page.tickets_cur)
+    except (OSError, KeyError, ValueError, TypeError, IndexError) as exc:
+        raise Halt("early_finish_no_verified_series") from exc
+
+
+def _early_finish_showcase_continue(sample):
+    """Detect the white Continue button on a settled free pack or Hall showcase during return."""
+    from .currency_guard import is_forbidden_purchase_visual
+    from .hall_reward import hall_cards
+    from .screen_risk import CRITICAL, store_grid
+
+    hall = hall_cards(sample.frame, sample.words)
+    if hall:
+        return hall["target"]
+    btn = reward_continue(sample)
+    if btn and btn[0] == "继续":
+        return btn[1]
+    rows = sample.words
+    title = merged(rows)
+    if (
+        sample.frame.shape != (720, 1280, 3)
+        or "你获得了这些奖励" not in title
+        or "恭喜" not in title
+        or CRITICAL.search(title)
+        or store_grid(rows)
+        or is_forbidden_purchase_visual(sample.frame)
+        or _pending_prompt(rows)
+        or re.search("购买|充值|支付|兑换|出售|抽取|再来|领取|商店|确认|取消|升级|解锁|PRICE|CANCEL|CONFIRM", title.upper())
+    ):
+        return None
+    if (sample.frame[629:687, 1067:1240].min(axis=2) > 190).mean() < 0.78:
+        return None
+    hits = [r for r in _rows(sample, (1050, 606, 221, 110)) if credible(r) and compact(r["text"]) == "继续"]
+    return center(hits[0]) if len(hits) == 1 else None
+
+
 def wait_attack_return(io, classify, stage):
     """The loading splash after Return can persist for more than a minute."""
     ordinary = 0
     delay = 1
+    level_seen = False
+    showcase_clicks = 0
     for _ in range(110):
         io.wait(delay)
         current = io.read(stage)
+        if stage == "early_finish_return":
+            from .common_popups import close_level, level_header
+            from .currency_guard import is_forbidden_purchase_visual
+            from .passive_screen import passive_screen, reward_reveal
+            from .screen_risk import CRITICAL, store_grid
+
+            if level_header(current.words):
+                if level_seen:
+                    raise Halt("season_reward_changed")
+                level_seen = True
+                current = close_level(io, current)
+            raw_title = merged(current.words)
+            if "点击任意位置跳过" in raw_title and (
+                passive_screen(current.frame, current.words) == "blueprint_reveal"
+                or reward_reveal(current.frame, current.words)
+                or (
+                    "名人堂" in raw_title
+                    and "狂野之星组" in raw_title
+                    and not CRITICAL.search(raw_title)
+                    and not store_grid(current.words)
+                    and not is_forbidden_purchase_visual(current.frame)
+                )
+            ):
+                delay = 1.0
+                continue
+            pt = _early_finish_showcase_continue(current)
+            if pt is not None and showcase_clicks < 3:
+                io.wait(0.4)
+                again = io.read(stage)
+                pt2 = _early_finish_showcase_continue(again)
+                if pt2 is not None and nearby(pt, pt2):
+                    showcase_clicks += 1
+                    io.evidence(stage, f"showcase_{showcase_clicks}")
+                    io.tap(pt2, "early_finish_showcase_tap_failed")
+                    delay = 1.5
+                    continue
         page = classify(current)
         reject_risk(current, popup=page.popup)
         yield current, page
@@ -333,7 +526,7 @@ def wait_attack_return(io, classify, stage):
         delay = 1
 
 
-def finish_three(io, sample, classify, index):
+def finish_three(io, sample, classify, index, *, interrupted_board=None):
     if index not in (3, 4):
         raise Halt("early_finish_index")
 
@@ -345,16 +538,45 @@ def finish_three(io, sample, classify, index):
             raise Halt("early_finish_result_changed")
         return _finish_label(s, (55,618,300,91), "返回大厅")[1], index
 
-    def board(s):
+    def board_state(s):
         page = classify(s)
         require_clear(s, allow_close_x=False)
         states = tuple((page.attack_snapshot or {}).get("slot_outcomes", ()))
-        if (page.screen.value != "attack_squad" or len(states) != 5
+        if (page.screen.value != "attack_squad" or _pending_prompt(s.words) or len(states) != 5
                 or states[:index].count("win") != 3 or states[index-1] != "win"
                 or states[:index].count("loss") != index-3
                 or any(v != "pending" for v in states[index:])):
             raise Halt("early_finish_board_unverified")
+        if interrupted_board is not None:
+            snap = page.attack_snapshot
+            identity = (tuple(map(tuple, snap.get("tracks", ()))),
+                        tuple(snap.get("opponent_times", ())), states, page.tickets_cur)
+            if (not snap.get("complete") or len(identity[0])!=5 or len(identity[1])!=5
+                    or page.tickets_max!=5 or identity != interrupted_board):
+                raise Halt("early_finish_changed")
+        return states
+
+    def board(s):
+        states = board_state(s)
         return _finish_label(s, (1040,66,210,79), "完成")[1], states
+
+    def visible_board(s):
+        """Opening the finish preview is distinct from accepting its result."""
+        names = merged(s.words)
+        if ("自动选车" not in names or "开始" not in names or "完成" not in names
+                or "未完成" in names or "离开挑战" in names or _pending_prompt(s.words)):
+            return
+        if (s.frame[83:124, 1052:1230].min(axis=2) > 215).mean() < .78:
+            return
+        page = classify(s)
+        snap = page.attack_snapshot or {}
+        if (page.screen.value != "attack_squad" or not snap.get("complete")
+                or page.tickets_cur is None or page.tickets_max != 5
+                or len(snap.get("tracks", ())) != 5 or len(snap.get("opponent_times", ())) != 5
+                or s.blue is None or s.coins is None):
+            return
+        point, outcomes = board(s)
+        return (point, (snap["tracks"], snap["opponent_times"], outcomes, page.tickets_cur, s.blue, s.coins))
 
     def twice(s, read, stage):
         p, key = read(s)
@@ -366,18 +588,72 @@ def finish_three(io, sample, classify, index):
         io.tap(q, stage + "_tap_failed")
         return key
 
-    twice(sample, back, "early_finish_back")
-    for current, page in wait_attack_return(io, classify, "early_finish_return"):
-        if page.screen.value == "attack_squad":
-            break
-        if page.screen.value not in ("unknown","bo5_race_result"):
-            raise Halt("early_finish_wrong_page")
+    if interrupted_board is None:
+        twice(sample, back, "early_finish_back")
+        for current, page in wait_attack_return(io, classify, "early_finish_return"):
+            if page.screen.value == "attack_squad":
+                break
+            if page.screen.value not in ("unknown","bo5_race_result"):
+                raise Halt("early_finish_wrong_page")
+        else:
+            raise Halt("early_finish_timeout")
     else:
-        raise Halt("early_finish_timeout")
+        current = sample
+    # The diagonal wipe can uncover all five outcomes while still covering
+    # the top-right Finish button. Wait only on the same clean won board.
+    original = board_state(current)
+    for _ in range(4):
+        if _rows(current, (1040,66,210,79)):
+            break
+        io.wait(.45)
+        current = io.read("early_finish_board_wait")
+        if board_state(current) != original:
+            raise Halt("early_finish_changed")
     states = twice(current, board, "early_finish_board")
     io.wait(1.5)
-    twice(io.read("early_finish_dialog"), lambda s: winning_finish_quote(s, states, io),
-          "early_finish_win")
+    dialog = io.read("early_finish_dialog")
+    # A tap immediately after a toast or level-up can be swallowed. Open the
+    # preview once more only on three fresh matching, unobscured boards.
+    if "自动选车" in merged(dialog.words) and (source := visible_board(current)):
+        retry = None
+        for attempt in range(3):
+            if attempt:
+                io.wait(.55)
+                dialog = io.read("early_finish_dialog")
+            if winning_dialog(dialog.words):
+                break
+            retry = visible_board(dialog)
+            if not retry or not nearby(source[0], retry[0], 3) or source[1] != retry[1]:
+                raise Halt("early_finish_changed")
+        else:
+            io.evidence("early_finish_board_retry", str(index))
+            io.tap(retry[0], "early_finish_board_tap_failed")
+            io.wait(1.5)
+            dialog = io.read("early_finish_dialog")
+    previous = None
+    times = None
+    for attempt in range(2):
+        if attempt:
+            io.wait(.35)
+            dialog = io.read("early_finish_win")
+        try:
+            point, pairs = winning_finish_quote(dialog, states, io)
+        except Halt as exc:
+            if exc.reason != "popup:forbidden_purchase":
+                raise
+            # A single weak shield glyph can justify waiting, never clicking.
+            # Archive the intercept, then require two wholly clean new frames.
+            pairs = _win_badge_reference(dialog, states, io)
+            if times is not None and pairs != times:
+                raise Halt("early_finish_changed")
+            io.evidence("stop_safety_blocked", exc.reason)
+            point = _clean_win_pair(io, states, pairs)
+            break
+        if previous is not None and (not nearby(previous, point) or pairs != times):
+            raise Halt("early_finish_changed")
+        previous, times = point, pairs
+    io.evidence("early_finish_win", str(index))
+    io.tap(point, "early_finish_win_tap_failed")
 
 
 def duel_welcome_close(sample):
@@ -425,6 +701,34 @@ def _yellow_claim(sample,target):
     return None
 
 
+def _final_reward_tail(sample, rows):
+    """The 18 and 22 milestones can reveal one shared reward carousel."""
+    # The scroll ends on the currency card. Verify a single duplicate epic
+    # blueprint and its passive trade value at the left, outside the button.
+    expected = [((120,165,165,49), "史诗卡牌"), ((238,205,88,36), "图纸"),
+                ((115,480,177,36), "交易价格:"), ((154,515,98,32), "40")]
+    if (sample.frame.shape != (720,1280,3)
+            or (sample.frame[629:687,1067:1240].min(axis=2)>190).mean() < .8
+            or not any(compact(r["text"])=="1,100" and credible(r)
+                       and inside(center(r),(611,446,97,56)) for r in rows)):
+        return None
+    card = [r for r in rows if inside(center(r),(75,160,251,392))]
+    for area, text in expected:
+        hits = [r for r in card if inside(center(r),area)]
+        if len(hits)!=1 or not credible(hits[0]) or compact(hits[0]["text"])!=text:
+            return None
+        card.remove(hits[0])
+    if (not 2 <= len(card) <= 5 or any(not inside(center(r),(80,240,236,240))
+            or not re.fullmatch(r"[A-Z][A-Z0-9.-]{0,24}|×1",compact(r["text"])) for r in card)):
+        return None
+    # Only the last glyph of the preceding blueprint can remain at x=0.
+    clipped = [r for r in rows if inside(center(r),(0,213,24,23))]
+    if (len(clipped)>1 or clipped and (compact(clipped[0]["text"])!="纸"
+                                      or clipped[0]["box"][0] > 6)):
+        return None
+    return [r for r in rows if r not in clipped and not inside(center(r),(75,160,251,392))]
+
+
 def reward_continue(sample):
     """Known earned coins, two blueprints or daily progress, never trade controls."""
     rows = sample.words
@@ -439,6 +743,10 @@ def reward_continue(sample):
                         ((1050,606,221,110), "继续")]
             visible = [r for r in rows if compact(r["text"])
                        and not (r.get("confidence",0)<.2 and inside(center(r),(530,290,220,145)))]
+            if "图纸" in texts:
+                visible = _final_reward_tail(sample, visible)
+                if not visible:
+                    return None
             if (any(sum(r.get("confidence",0)>=.8 and bool(re.fullmatch(pattern, compact(r["text"])))
                         and inside(center(r),area) for r in visible)!=1 for area,pattern in expected)
                     or len([r for r in visible if not re.fullmatch("恭喜!?",compact(r["text"]))])!=4):
@@ -689,17 +997,86 @@ def _confirmation(sample, policy, memory, expected):
     return point, compact(body), compact(label["text"])
 
 
-def _new_board(before, after):
+def _split_player_label(io, sample, x, labels):
+    """Reproduce a spaced name twice inside one plaque. It still counts as one opponent."""
+    import cv2
+    from .screen_risk import risk_words
+
+    def read_line(rows, scale, offset):
+        if (not 1 <= len(rows) <= 2 or risk_words(rows) or _pending_prompt(rows)
+                or any(not center(r) or not .95 <= r.get("confidence", 0) <= 1
+                       or not compact(r.get("text")) for r in rows)):
+            return None
+        ordered = sorted(rows, key=lambda r: center(r)[0])
+        ends = []
+        for r in ordered:
+            left, top, width, height = (v/scale for v in r["box"])
+            left += offset[0]
+            top += offset[1]
+            if (not 0 <= left < left+width <= 248 or not 19 <= height <= 37
+                    or abs(top+height/2-25) > 5 or (ends and not 0 <= left-ends[-1] <= 50)):
+                return None
+            ends.extend((left, left+width))
+        # Anchor the original to its column. The two enlarged reads must
+        # reproduce both outer edges even when OCR merges the pieces.
+        if scale == 1 and abs((ends[0]+ends[-1])/2-124) > 14:
+            return None
+        return merged(ordered), ends[0], ends[-1]
+
+    if len(labels) != 2:
+        return None
+    original = read_line(labels, 1, (124-x, -320))
+    if not original or not any(c.isalpha() for c in original[0]):
+        return None
+    for scale in (2, 3):
+        io.check()
+        image = cv2.resize(sample.frame[320:365, x-124:x+124], None, fx=scale, fy=scale,
+                           interpolation=cv2.INTER_CUBIC)
+        rows = io.ocr_fn(io.context, image, (0, 0, image.shape[1], image.shape[0]))
+        io.check()
+        seen = read_line(rows, scale, (0, 0))
+        if (not seen or seen[0] != original[0] or abs(seen[1]-original[1]) > 5
+                or abs(seen[2]-original[2]) > 5):
+            return None
+    return original[0]
+
+
+def _new_board(before, after, io=None):
     # The displayed price can remain at its cap. Require positive evidence
     # from independent player labels, never an animation or timer alone.
-    def names(s):
+    def names(s, zoom=False):
         out = {}
         for x in (192,597,1001):
             labels = _rows(s,(x-124,324,248,42))
-            if len(labels)==1 and credible(labels[0]):
-                out[x] = compact(labels[0]["text"])
+            if len(labels)!=1:
+                if zoom and (name := _split_player_label(io, s, x, labels)):
+                    out[x] = name
+                continue
+            label = labels[0]
+            text = compact(label["text"])
+            if credible(label):
+                out[x] = text
+            elif (zoom and .75 <= label.get("confidence",0) < .90
+                  and nearby(center(label),(x,345),12)):
+                # Never change the name. Require two enlarged reads of
+                # the same plaque to reproduce the whole original label.
+                import cv2
+                for factor in (3,4):
+                    io.check()
+                    image = cv2.resize(s.frame[320:365,x-124:x+124], None, fx=factor, fy=factor,
+                                       interpolation=cv2.INTER_CUBIC)
+                    rows = io.ocr_fn(io.context, image, (0,0,image.shape[1],image.shape[0]))
+                    io.check()
+                    if (len(rows)!=1 or not credible(rows[0]) or compact(rows[0]["text"])!=text
+                            or not center(rows[0]) or not nearby(tuple(n/factor for n in center(rows[0])),
+                                                               (124,25),12)):
+                        break
+                else:
+                    out[x] = text
         return out
     a,b = names(before),names(after)
+    if io is not None and len(a.keys() & b.keys()) < 2:
+        a,b = names(before, True),names(after, True)
     return sum(a[x]!=b[x] for x in a.keys() & b.keys()) >= 2
 
 
@@ -741,7 +1118,7 @@ def refresh_opponents(io, sample, obs, decision, policy, memory, classify):
             # Once a new board is visible, only a receipt may follow. Never
             # interpret player numbers as a modal price or send another tap.
             if (index == 0 and modal.coins is None and modal.blue == sample.blue
-                    and not _pending_prompt(modal.words) and _new_board(again, modal)
+                    and not _pending_prompt(modal.words) and _new_board(again, modal, io)
                     and (page := classify(modal)).screen is obs.screen):
                 require_clear(modal)
                 if (page.tickets_cur != obs.tickets_cur or page.gloves_cur != obs.gloves_cur
@@ -751,7 +1128,7 @@ def refresh_opponents(io, sample, obs, decision, policy, memory, classify):
                 modal = io.read("refresh_balance_recheck")
                 require_clear(modal)
                 if (modal.coins != sample.coins - expected.detected_cost
-                        or not _new_board(again, modal)):
+                        or not _new_board(again, modal, io)):
                     raise Halt("refresh_debit_unverified")
             # CN builds can debit immediately. Never give a second tap to a
             # changed balance, even if a stale confirmation is still visible.
@@ -762,7 +1139,7 @@ def refresh_opponents(io, sample, obs, decision, policy, memory, classify):
                         or page.tickets_cur != obs.tickets_cur or _pending_prompt(modal.words)
                         or page.gloves_cur != obs.gloves_cur or not page.refresh_button_text
                         or (page.refresh_button_text == obs.refresh_button_text
-                            and not _new_board(again, modal))):
+                            and not _new_board(again, modal, io))):
                     raise Halt("refresh_direct_receipt_unverified")
                 break
             current = _confirmation(modal, policy, memory, expected)
@@ -849,33 +1226,62 @@ def claim_chest(io, sample, obs, decision, memory, classify):
     return "already_claimed" if already else "claim_verified"
 
 
-def handle_guide(io, sample):
-    """Only acknowledge an identified tutorial with an independently lit control."""
-    from .popup_vision import mechanic_controls
+def handle_guide(io, sample, *, kind=CommonPopupKind.GAMEPLAY_MECHANIC_TIP):
+    """Acknowledge a verified duel tutorial or completed reward reminder."""
+    from .common_popups import classify_common_popup, guide_controls, is_checkbox_guide, stable_guide_controls
 
     def read(current):
-        reject_risk(current)
         text = merged(current.words)
-        if (not re.search("资格赛说明|资格赛规则|对决说明|擂台规则|防御说明|挑战说明|玩法介绍", text)
-                or re.search("升级|解锁|提升|重开|重新开始|取消|是否|金币|兑换|刷新|提交|领取|购买", text)):
+        popup = None
+        if kind in (CommonPopupKind.ALL_REWARDS_COMPLETED, CommonPopupKind.GAUNTLET_WELCOME_GUIDE,
+                    CommonPopupKind.WELCOME_CLUB):
+            popup = classify_common_popup(current.words, frame=current.frame, inspect_loading_overlay=True)
+        reject_risk(current, popup=popup)
+        if kind != CommonPopupKind.GAMEPLAY_MECHANIC_TIP:
+            if not is_checkbox_guide(popup) or popup.kind != kind:
+                raise Halt("guide_changed")
+        if kind == CommonPopupKind.ALL_REWARDS_COMPLETED:
+            # The past tense in the heading must not authorize any Claim action.
+            text, count = re.subn("全部奖励已(?:领取|完成)|ALLREWARDS(?:CLAIMED|COMPLETED)", "", text)
+            if count != 1:
+                raise Halt("guide_content_unverified")
+        elif kind == CommonPopupKind.GAUNTLET_WELCOME_GUIDE:
+            if not re.search("欢迎来到(?:擂台|对决)(?:赛)?|WELCOMETO(?:THE)?GAUNTLET", text):
+                raise Halt("guide_content_unverified")
+        elif kind == CommonPopupKind.WELCOME_CLUB:
+            if not re.search("欢迎加入俱乐部|WELCOMETO(?:THE)?CLUB", text):
+                raise Halt("guide_content_unverified")
+        elif kind != CommonPopupKind.GAMEPLAY_MECHANIC_TIP or not re.search(
+                "资格赛说明|资格赛规则|对决说明|擂台规则|防御说明|挑战说明|玩法介绍", text):
             raise Halt("guide_content_unverified")
-        controls = mechanic_controls(current.frame, current.words)
-        if not controls or controls[3] not in ("继续", "下一步", "确定", "确认", "知道了"):
+        if re.search("升级|解锁|提升|重开|重新开始|取消|是否|金币|兑换|刷新|提交|领取|购买|CLAIM", text):
+            raise Halt("guide_content_unverified")
+        controls = guide_controls(kind, current.frame, current.words)
+        if not controls or (kind == CommonPopupKind.GAMEPLAY_MECHANIC_TIP
+                            and controls[3] not in ("继续", "下一步", "确定", "确认", "知道了")):
             raise Halt("guide_controls_unverified")
         return controls
 
-    first = read(sample)
-    io.wait(.2)
-    if read(io.read("guide_recheck")) != first:
+    def resample():
+        io.wait(.2)
+        return read(io.read("guide_recheck"))
+
+    stable = stable_guide_controls(read(sample), resample(), resample)
+    if not stable:
         raise Halt("guide_changed")
-    box, checked, point, label = first
+    box, checked, point, label = stable
     if not checked:
         io.tap(box, "guide_checkbox_failed")
-        io.wait(.4)
-        fresh = read(io.read("guide_checked"))
-        if not fresh[1] or fresh[3] != label or not nearby(box, fresh[0]) or not nearby(point, fresh[2]):
+        for _ in range(3):
+            io.wait(.4)
+            fresh = read(io.read("guide_checked"))
+            if fresh[3] != label or not nearby(box, fresh[0]) or not nearby(point, fresh[2]):
+                raise Halt("guide_check_unverified")
+            if fresh[1]:
+                point = fresh[2]
+                break
+        else:
             raise Halt("guide_check_unverified")
-        point = fresh[2]
     io.tap(point, "guide_confirm_failed")
     io.wait(.8)
     return io.read("guide_return")
@@ -884,6 +1290,61 @@ def handle_guide(io, sample):
 def same_opponent_cards(a,b):
     # Scrolling captions affect MEA coverage without changing the five cars.
     return bool(a and b and len(a.ranks)==5 and a.ranks==b.ranks and a.grades==b.grades)
+
+
+def recheck_profile_art(io, sample, page, classify):
+    """Wait through a blue glint on a profile. A blocked frame never authorizes a tap."""
+    from .gauntlet_daily_fsm import card_profile, GauntletScreenState
+    from .screen_risk import clean_pair, review_wallet, risk_words
+
+    def glint(popup):
+        if not popup or popup.kind is not CommonPopupKind.FORBIDDEN_PURCHASE:
+            return False
+        verdict = popup.currency_verdict
+        if (popup.reason != "forbidden_purchase_close_x" or not verdict
+                or verdict.status is not SpendDecisionStatus.BLOCKED_BLUE_TOKEN
+                or verdict.detected_cost is not None):
+            return False
+        proof = verdict.evidence
+        return (proof.get("right_blue_token_hit") and 0 < proof.get("right_blue_token_px", 0) <= 18
+                and not any(proof.get(k) for k in ("visual_hit", "matched_keywords",
+                                                  "has_currency_symbol", "right_looks_like_price")))
+
+    def identity(current):
+        text = merged(current.words)
+        if ("对手信息" not in text or "用户ID" not in text or _pending_prompt(current.words)
+                or risk_words(current.words) or re.search("价格|挑战失败|挑战获胜|领取|兑换|购买|充值|补充", text)
+                or not nearby(find_modal_pink_close_x(current.frame), (1159, 153), 12)):
+            return None
+        return card_profile(current.words, current.frame, current.words)
+
+    if not glint(page.popup):
+        return sample, page
+    original = identity(sample)
+    if not original:
+        return sample, page
+    reject_risk(sample)
+    io.evidence("profile_recheck", page.reason)
+    unchanged = review_wallet(sample.blue, sample.coins)
+    def probe(delay):
+        io.wait(delay)
+        fresh = io.read("profile_static")
+        current = classify(fresh)
+        if not unchanged(fresh.blue, fresh.coins) or not same_opponent_cards(original, identity(fresh)):
+            raise Halt("modal_close_changed")
+        if glint(current.popup):
+            reject_risk(fresh)
+            return None
+        reject_risk(fresh, popup=current.popup)
+        if (current.popup or current.screen is not GauntletScreenState.OPPONENT_INFO_MODAL
+                or not same_opponent_cards(original, current.opponent_profile)):
+            raise Halt("modal_close_changed")
+        return fresh, current
+
+    confirmed = clean_pair(probe, interval=.35)
+    if confirmed is None:
+        raise Halt("popup:forbidden_purchase")
+    return confirmed
 
 
 def close_verified_modal(io, sample, obs, classify):
@@ -900,6 +1361,8 @@ def close_verified_modal(io, sample, obs, classify):
     io.wait(.2)
     fresh = io.read("close_recheck")
     current = classify(fresh)
+    if not popup and obs.opponent_profile:
+        fresh, current = recheck_profile_art(io, fresh, current, classify)
     reject_risk(fresh, popup=current.popup)
     point = find_modal_pink_close_x(fresh.frame)
     if not popup and obs.opponent_profile and getattr(io, "budget", None):
@@ -912,6 +1375,7 @@ def close_verified_modal(io, sample, obs, classify):
             io.wait(.35)
             fresh = io.read("profile_close_retry")
             current = classify(fresh)
+            fresh, current = recheck_profile_art(io, fresh, current, classify)
             reject_risk(fresh, popup=current.popup)
             point = find_modal_pink_close_x(fresh.frame)
     if (current.screen is not obs.screen or not nearby(first, point)

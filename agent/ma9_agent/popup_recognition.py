@@ -17,7 +17,8 @@ from .popup_vision import (
     DAILY_AD_CHECK, PASS_UNLOCK_CHECK, _daily_ad_layout, _daily_ad_text, _find_word_center,
     _in_roi, _is_concurrent_login_text, _join_roi_text, _norm_text, _pass_unlock_target,
     _refill_proof, find_modal_pink_close_x, is_in_race_pause_menu_visual, is_modal_top_bar_dimmed,
-    is_season_carousel_visual, is_syndicate_hazard_full_visual, is_yellow_promo_visual, pick_dynamic_reward_card,
+    is_season_carousel_visual, is_syndicate_hazard_full_visual, is_yellow_promo_visual, never_show_label,
+    pick_dynamic_reward_card, reminder_words, season_banner_art, season_hero_art, star_notice_later,
 )
 from .screen_evidence import confidence, merged as raw_text
 from .screen_risk import CRITICAL, untrusted_risk, store_grid, vehicle_art, vehicle_risk_rows
@@ -57,6 +58,16 @@ class PopupObservation:
         if self.frame is not None and not self.hud:
             return find_modal_pink_close_x(self.frame, bgr=self.bgr)
         return None
+
+    @cached_property
+    def header_art(self):
+        if not self.cross:
+            return False
+        if abs(self.cross[0] - 863) <= 3 and abs(self.cross[1] - 220) <= 3 and season_banner_art(
+            self.frame, self.raw, bgr=self.bgr
+        ):
+            return True
+        return season_hero_art(self.frame, self.raw, self.cross, bgr=self.bgr)
 
     @cached_property
     def purchase_visual(self):
@@ -107,7 +118,7 @@ class PopupObservation:
             or any(k in self.compact for k in ("购买", "消耗", "支付", "充值", "点券", "补油", "补票",
                                           "加油", "补充门票", "补充油量", "取消", "CANCEL", "BUY", "REFILL",
                                           "PURCHASE", "SPEND", "PAYNOW", "VOUCHER"))
-            or any(re.search(r"[$¥￥€£]\s*\d|\d\s*(?:元|円|USD|CNY|[$¥￥€£])",
+            or any(re.search(r"[$¥￥€£]\s*\d|\d\s*(?:元|円|[$¥￥€£])",
                              re.sub(r"[xX×]\s*\d+\$", "", text)) for text in self.observed)
         )
 
@@ -240,7 +251,9 @@ class PopupObservation:
                             currency_verdict=verdict,
                             observed_text=self.observed,
                         )
-                    if self.close_target is not None:
+                    # Preserve the verdict and all price checks. A false cross
+                    # may never be returned as a safe dismissal of a purchase.
+                    if self.close_target is not None and not self.header_art:
                         return PopupDetection(
                             kind=CommonPopupKind.FORBIDDEN_PURCHASE,
                             category=PopupCategory.CURRENCY_SAFETY,
@@ -402,6 +415,18 @@ class PopupObservation:
             )
 
     def vehicle(self):
+        if "升星" in self.compact and ("稍后查看" in self.compact or
+                                    "你有足够的图纸来提升车库" in self.compact):
+            proof = star_notice_later(self.frame, self.raw) if self.bgr else None
+            return PopupDetection(
+                kind=CommonPopupKind.STAR_UP_OR_UNLOCK_CAR,
+                category=PopupCategory.INTERRUPTION,
+                action=PopupActionKind.CHECK_AND_CONFIRM if proof else PopupActionKind.ABORT_SAFE,
+                reason="car_star_up_or_unlock_guard",
+                target=proof[0] if proof else None,
+                metadata={"star_notice": proof[1]} if proof else {},
+                observed_text=self.observed,
+            )
         if (
             ("STAR UP" in self.text or "UNLOCK CAR" in self.text or "升星" in self.text or "解锁车辆" in self.text)
             and ("蓝图" in self.text or "BLUEPRINT" in self.text or "NEXT" in self.text or "升级" in self.text or "车库" in self.text)
@@ -420,12 +445,14 @@ class PopupObservation:
             ("WELCOME" in self.text and "GAUNTLET" in self.text)
             or ("欢迎来到" in self.text and ("擂台" in self.text or "对决" in self.text))
         ):
+            reminder = self.reminder_label
             return PopupDetection(
                 kind=CommonPopupKind.GAUNTLET_WELCOME_GUIDE,
                 category=PopupCategory.PROMO_GUIDE,
-                action=PopupActionKind.CLICK_CLOSE_X,
+                action=PopupActionKind.CHECK_AND_CONFIRM if reminder else PopupActionKind.CLICK_CLOSE_X,
                 reason="gauntlet_welcome_guide_popup",
-                target=self.close_target or POPUP_COORDS_720P["gauntlet_welcome_close_x"],
+                target=None if reminder else self.close_target or POPUP_COORDS_720P["gauntlet_welcome_close_x"],
+                checkbox_target=self.reminder_point() if reminder else None,
                 observed_text=self.observed,
             )
 
@@ -462,21 +489,32 @@ class PopupObservation:
             ("WELCOME" in self.text and "CLUB" in self.text)
             or ("欢迎加入" in self.text and "俱乐部" in self.text)
         ):
+            reminder = self.reminder_label
             return PopupDetection(
                 kind=CommonPopupKind.WELCOME_CLUB,
                 category=PopupCategory.PROMO_GUIDE,
-                action=PopupActionKind.CLICK_TARGET,
+                action=PopupActionKind.CHECK_AND_CONFIRM if reminder else PopupActionKind.CLICK_TARGET,
                 reason="welcome_to_club_popup",
-                target=_find_word_center(self.reliable, ("OK", "确定", "知道了")) or POPUP_COORDS_720P["welcome_club_ok"],
+                target=None if reminder else (_find_word_center(self.reliable, ("OK", "确定", "知道了"))
+                                              or POPUP_COORDS_720P["welcome_club_ok"]),
+                checkbox_target=self.reminder_point() if reminder else None,
                 observed_text=self.observed,
             )
 
     def club_milestone(self):
-        if (
+        explicit_later = "CLAIM LATER" in self.text or "稍后领取" in self.text
+        on_club_home_tab = (
+            not explicit_later
+            and "你的俱乐部达成了" not in self.compact
+            and (
+                "俱乐部赛季经验" in self.compact
+                or ("通行证" in self.compact and "每日" in self.compact and "多人" in self.compact)
+            )
+        )
+        if not on_club_home_tab and (
             ("CLUB" in self.text and "MILESTONE" in self.text)
             or ("俱乐部" in self.text and "里程碑" in self.text)
-            or "CLAIM LATER" in self.text
-            or "稍后领取" in self.text
+            or explicit_later
         ):
             return PopupDetection(
                 kind=CommonPopupKind.CLUB_MILESTONE,
@@ -520,12 +558,32 @@ class PopupObservation:
                 observed_text=self.observed,
             )
 
+    @cached_property
+    def reminder_line(self):
+        if "不" in self.compact or "SHOW" in self.compact:
+            return reminder_words(self.raw)
+        return ()
+
+    @cached_property
+    def reminder_label(self):
+        # This is a hint for the classifier. The actual box is found afresh
+        # on screen by mechanic_controls and is never tapped by its label.
+        if self.reminder_line:
+            return "".join(w.text for w in self.reminder_line)
+        return next((_norm_text(w["text"]) for w in self.reliable if never_show_label(w["text"])), None)
+
+    def reminder_point(self):
+        if self.reminder_line:
+            return self.reminder_line[0].point
+        keys = (self.reminder_label,) if self.reminder_label else (
+            "NEVER", "SHOW AGAIN", "不再提示", "不再提醒", "不再显示")
+        return _find_word_center(self.reliable, keys)
+
     def reward_complete(self):
         if (
             ("ALL REWARDS" in self.text and ("COMPLETED" in self.text or "CLAIMED" in self.text))
             or ("全部奖励" in self.text and ("已完成" in self.text or "已领取" in self.text))
         ):
-            cb_pt = _find_word_center(self.reliable, ("NEVER", "不再提示", "不再显示"))
             return PopupDetection(
                 kind=CommonPopupKind.ALL_REWARDS_COMPLETED,
                 category=PopupCategory.PROMO_GUIDE,
@@ -534,19 +592,22 @@ class PopupObservation:
                 target=_find_word_center(self.reliable, ("OK", "CONTINUE", "确定", "继续"))
                 or self.close_target
                 or POPUP_COORDS_720P["mechanic_confirm"],
-                checkbox_target=cb_pt,
+                checkbox_target=self.reminder_point(),
                 observed_text=self.observed,
             )
 
     def mechanic_tip(self):
         if (
-            "NEVER SHOW AGAIN" in self.text
+            self.reminder_label
+            or "NEVER SHOW AGAIN" in self.text
+            or "DON'T SHOW AGAIN" in self.text
+            or "DON’T SHOW AGAIN" in self.text
             or "不再提醒" in self.text
             or "不再提示" in self.text
             or "不再显示" in self.text
             or ("NEVER" in self.text and "AGAIN" in self.text)
         ):
-            cb_pt = _find_word_center(self.reliable, ("NEVER", "不再提示", "不再显示"))
+            cb_pt = self.reminder_point()
             if cb_pt is not None:
                 checkbox_xy = (max(48, cb_pt[0] - 85), cb_pt[1])
             else:
@@ -602,7 +663,7 @@ class PopupObservation:
         hub = ("经典系列赛" in self.compact or "世界系列赛" in self.compact) and any(
             k in self.compact for k in ("多人", "周末对决", "试驾挑战")
         )
-        if self.close_target is not None and not hub:
+        if self.close_target is not None and not hub and not self.header_art:
             return PopupDetection(
                 kind=CommonPopupKind.GENERIC_MODAL_CLOSE_X,
                 category=PopupCategory.PROMO_GUIDE,

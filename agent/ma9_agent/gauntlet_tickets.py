@@ -13,7 +13,7 @@ def ticket_quote(sample, capacity):
         raise Halt("ticket_single_only_multiple_currencies")
     # Reject extra items, extra numbers, alternate currencies and ambiguous controls.
     if CRITICAL.search(merged(sample.words)) or re.search(
-            r"充值|礼包|补油|升级|解锁|人民币|[¥￥$€£]|CNY|USD|RMB|元|赠送|广告|额外|折扣", merged(sample.words)):
+            r"充值|礼包|补油|升级|解锁|人民币|[¥￥$€£]|元|赠送|广告|额外|折扣", merged(sample.words)):
         raise Halt("ticket_conflict")
     rows = []
     for row in sample.words:
@@ -203,7 +203,7 @@ def later_price(sample, *, final_io=None):
 def daily_quote(sample, count, baseline, *, io=None):
     from .mp_stats import parse_top_bar_currencies
     text = merged(sample.words)
-    if (CRITICAL.search(text) or re.search(r"充值|额外|礼包|补油|升级|解锁|人民币|[¥￥$€£]|CNY|USD|RMB|赠送|广告|折扣|确认|取消", text)
+    if (CRITICAL.search(text) or re.search(r"充值|额外|礼包|补油|升级|解锁|人民币|[¥￥$€£]|赠送|广告|折扣|确认|取消", text)
             or not 0 <= count < 5):
         raise Halt("daily_ticket_conflict")
     balance = parse_top_bar_currencies([r for r in sample.words if credible(r)])
@@ -267,6 +267,32 @@ def daily_plus(sample, count, classify):
 
 
 def fill_daily(io, sample, classify):
+    return _buy_single(io, sample, classify, ticket_progress)
+
+
+def fill_defense_ticket(io, sample, classify, *, day, expected_count):
+    """One explicit ranked-defense refill. Never called by the daily loop."""
+    from .gauntlet_budget import game_day
+    from .gauntlet_progress import completion, live_progress
+
+    def check_day():
+        if (day != game_day() or type(expected_count) is not int
+                or not 0 <= expected_count < 5 or io.budget.daily_count() != expected_count):
+            raise Halt("daily_ticket_limit_or_balance")
+
+    def finished(current):
+        check_day()
+        progress = live_progress(current.words)
+        if (not progress or progress[0] < 22
+                or completion(io.budget.folder.parent, day) != progress[0]):
+            raise Halt("daily_progress_unverified")
+        return progress[0]
+
+    check_day()
+    return _buy_single(io, sample, classify, finished, check_day)
+
+
+def _buy_single(io, sample, classify, check_progress, before_debit=None):
     from .gauntlet_budget import game_day, season_buffer
     day=game_day()
     current=sample
@@ -276,11 +302,11 @@ def fill_daily(io, sample, classify):
     if season_buffer() or game_day()!=day:
         raise Halt("daily_window_ended")
     price = _TIERS[count][0] if count < len(_TIERS) else (_LAST_OFFER[0] if count == 4 else None)
-    progress = ticket_progress(current)
+    progress = check_progress(current)
     daily_plus(current,0,classify)
     io.wait(.25)
     check=io.read("daily_lobby")
-    if ticket_progress(check) != progress:
+    if check_progress(check) != progress:
         raise Halt("daily_progress_changed")
     plus=daily_plus(check,0,classify)
     if (check.blue,check.coins)!=(current.blue,current.coins) or current.blue<(price or 50):
@@ -296,6 +322,8 @@ def fill_daily(io, sample, classify):
         price = quoted
         io.wait(.22)
     io.evidence(f"blue_{price}",str(count))
+    if before_debit is not None:
+        before_debit()
     path=io.budget.daily_reserve(current,0,day,price,count)
     io.tap(point,"daily_buy_failed")
     io.wait(2)

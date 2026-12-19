@@ -1930,12 +1930,22 @@ class FrozenFordBoundaryTest(unittest.TestCase):
         self.assertEqual(report["status"], "class_or_ocr_unverified")
         self.assertEqual(report["unexpected_classes"], ["S"])
 
+    def test_b_boundary_recorded_ocr_only(self):
+        """Exercise the same text and stability checks without claiming a pixel replay."""
+        root = _archived_duel_run("688af9416505470d953e43931a25ac92")
+        self._check_b_boundary(root, require_pixels=False)
+
     def test_b_boundary_130_through_137(self):
         root = (Path(__file__).resolve().parents[2] / "build" /
                 "user-test-garage-3dab97f" / "MA9-preview" / "debug" /
                 "duel-garage-688af9416505470d953e43931a25ac92")
-        if not (root / "frames.jsonl").exists():
-            self.skipTest("user's frozen frame archive is unavailable")
+        if not (root / "frames.jsonl").is_file():
+            root = _archived_duel_run("688af9416505470d953e43931a25ac92")
+            if not (root / "frames").is_dir():
+                self.skipTest("05S original Ford boundary images 130-137 unavailable")
+        self._check_b_boundary(root, require_pixels=True)
+
+    def _check_b_boundary(self, root, *, require_pixels):
         catalog = json.loads((Path(__file__).resolve().parents[2] / "data" /
                               "generated" / "vehicle_catalog.json").read_text(
                                   encoding="utf8"))["vehicles"]
@@ -1944,11 +1954,16 @@ class FrozenFordBoundaryTest(unittest.TestCase):
         ocr = {row["frame"]: row["words"] for line in (root / "ocr.jsonl").read_text(
             encoding="utf8").splitlines() if (row := json.loads(line))["frame"] in
             range(130, 138) and row["roi"] == [0, 120, 1280, 500]}
+        self.assertEqual([row["frame"] for row in metadata], list(range(130, 138)))
+        self.assertEqual(set(ocr), set(range(130, 138)))
         observed = []
         for row in metadata:
-            content = (root / row["file"]).read_bytes()
-            self.assertEqual(hashlib.sha256(content).hexdigest(), row["sha256"])
-            frame = cv2.imdecode(np.frombuffer(content, dtype=np.uint8), cv2.IMREAD_COLOR)
+            if require_pixels:
+                content = (root / row["file"]).read_bytes()
+                self.assertEqual(hashlib.sha256(content).hexdigest(), row["sha256"])
+                frame = cv2.imdecode(np.frombuffer(content, dtype=np.uint8), cv2.IMREAD_COLOR)
+            else:
+                frame = np.zeros((720, 1280, 3), dtype=np.uint8)
             cards = read_visible_cards(frame, ocr[row["frame"]], catalog)
             observed.append((frame, cards, []))
         anniversary = "car_034bc4bec211f3f7"
@@ -2016,6 +2031,35 @@ _HURACAN_STEVO = "car_80f0a08f56df5e1f"
 #: The recorded garage runs of 2026-09-27, and one settled page of each: the
 #: frames the scan held while the garage did not move, the car the *revealed*
 #: name names, and the car the same id was earlier misread as.
+_ARCHIVED_RUNS = {
+    "688af9416505470d953e43931a25ac92": (
+        "05S-live-boundary", "32f0060d620a9805098e986314ec64fe560cc0358740f28ece0d8d1bf5134e67",
+        "78b44a83cecedd1785ccb04d21858e5f108d57bafe0284c4c7086d22eae33d03"),
+    "62de4343448e4f8bb3533b1ebb0e47db": (
+        "05V-per-vehicle-evidence", "e42499368561966ed480d688c0b68f8bd2669b4204f4cef3995fa78cd4cb860b",
+        "e214a1f1ee681fea1aa1b1c16d2d67d43bff188b667a0abbaafd015289c256c1"),
+    "7c04db7c9c87417b87400428803c3d01": (
+        "05U-inventory-continuity", "a7393a4d2bc4582900615bd1669dda4daa68b75fef84cc885c280d9a1ee27c71",
+        "c57565ba6fc7c95118a7fb0929799de503b99bbc10cbe35bfbc43c50de4b2c72"),
+    "ce3b515fe3624bb5b32b1951eb0fbf4f": (
+        "05X-live/run", "3c5cd1226461e6d494d0e0c4c3f0041f37a269eaad9b92fa43d3ba108ae84d73",
+        "0494d55e341834822ec2f4ea355675fb80761fcc945fd1914a3da0de2aef813a"),
+}
+
+
+def _archived_duel_run(run_id: str) -> Path:
+    folder, words, frames = _ARCHIVED_RUNS[run_id]
+    root = Path(__file__).resolve().parents[2] / "MA9-evidence" / ("20260927-" + folder)
+    if not (root / "ocr.jsonl").is_file():
+        raise unittest.SkipTest(f"recorded OCR unavailable for {folder}")
+    if json.loads((root / "report.json").read_bytes())["run_id"] != run_id:
+        raise AssertionError(f"different duel run in {folder}")
+    for filename, expected in (("ocr.jsonl", words), ("frames.jsonl", frames)):
+        if hashlib.sha256((root / filename).read_bytes()).hexdigest() != expected:
+            raise AssertionError(f"changed {filename} in {folder}")
+    return root
+
+
 _RECORDED_RUNS = {
     "62de...": "duel-garage-62de4343448e4f8bb3533b1ebb0e47db",
     "7c04...": "duel-garage-7c04db7c9c87417b87400428803c3d01",
@@ -2287,8 +2331,8 @@ class DuelRecordedPageBookingTest(unittest.TestCase):
     Every capture of each named stretch is replayed through the real reader and
     the real inventory window with the real recorded OCR, so the question is the
     one the 05AB observations raised: which car does the runtime *book* from the
-    page?  Skips when the user's frozen frame archive is not on this machine,
-    like ``FrozenFordBoundaryTest``.
+    page? Use matching frozen pixels when present. Recordings that retained
+    only OCR still exercise both the title check and the booking rule.
     """
 
     @staticmethod
@@ -2299,7 +2343,7 @@ class DuelRecordedPageBookingTest(unittest.TestCase):
     def _booked_titles(self, key: str, frames: tuple[int, ...]) -> set[str]:
         run = self._archive() / _RECORDED_RUNS[key]
         if not (run / "ocr.jsonl").exists():
-            self.skipTest("user's frozen frame archive is unavailable")
+            run = _archived_duel_run(_RECORDED_RUNS[key].removeprefix("duel-garage-"))
         root = Path(__file__).resolve().parents[2]
         catalog = json.loads((root / "data" / "generated" /
                               "vehicle_catalog.json").read_text(
@@ -2309,21 +2353,39 @@ class DuelRecordedPageBookingTest(unittest.TestCase):
             row = json.loads(line)
             pages.setdefault(row["frame"], {}).setdefault(
                 tuple(row["roi"]), []).extend(row["words"])
+        pixels = {}
+        if (run / "frames").is_dir():
+            for line in (run / "frames.jsonl").read_text(encoding="utf8").splitlines():
+                row = json.loads(line)
+                if row["frame"] not in frames:
+                    continue
+                content = (run / row["file"]).read_bytes()
+                self.assertEqual(hashlib.sha256(content).hexdigest(), row["sha256"])
+                image = cv2.imdecode(np.frombuffer(content, dtype=np.uint8), cv2.IMREAD_COLOR)
+                self.assertEqual(image.shape, (row["height"], row["width"], 3))
+                pixels[row["frame"]] = image
+            self.assertEqual(set(pixels), set(frames))
+
+        def capture(context):
+            if pixels:
+                return pixels[context.current_frame]
+            return np.zeros((720, 1280, 3), dtype=np.uint8)
+
         context = _Context()
         context.pages = pages
         state = {"baseline": {}, "previous": {}, "seen": {}, "confirmed": {},
                  "notes": [], "captures": 0}
-        with patch("ma9_agent.duel_vehicle_runtime._frame",
-                   lambda context: np.zeros((720, 1280, 3), dtype=np.uint8)), \
+        with patch("ma9_agent.duel_vehicle_runtime._frame", capture), \
                 patch("ma9_agent.duel_vehicle_runtime._ocr",
                       lambda context, _frame, roi: context.pages.get(
-                          context.current_frame, {}).get(tuple(roi), [])), \
-                patch("ma9_agent.duel_vehicle_runtime._selection_title",
-                      return_value=True):
+                          context.current_frame, {}).get(tuple(roi), [])):
             for frame in frames:
+                self.assertIn((40, 60, 220, 60), pages[frame])
+                self.assertIn((0, 120, 1280, 500), pages[frame])
                 context.current_frame = frame
                 _inventory_sample(context, catalog, attempts=1, interval=0,
                                   state=state)
+        self.assertEqual(state["captures"], len(frames))
         return {row["vehicle"]["title"] for row in state["confirmed"].values()}
 
     def test_each_recorded_page_books_the_car_its_revealed_name_names(self) -> None:

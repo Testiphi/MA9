@@ -146,8 +146,6 @@ _REFILL_FREE_BANNED_TOKENS: tuple[str, ...] = (
     "STORE",
     "UNLOCK",
     "STAR",
-    "CNY",
-    "RMB",
     "广告",
     "视频",
     "购买",
@@ -163,7 +161,7 @@ _REFILL_FREE_BANNED_TOKENS: tuple[str, ...] = (
 
 _SETTLEMENT_FORBIDDEN_RE = re.compile(
     r"(?:BUY|SHOP|PACK|WATCH|\bAD\b|UPGRADE|STAR\s*UP|UNLOCK|\bPLAY\b|\bRACE\b|"
-    r"TOKEN|VOUCHER|CREDIT|CNY|RMB|[¥￥$€£]|"
+    r"TOKEN|VOUCHER|CREDIT|[¥￥$€£]|"
     r"购买|充值|商店|广告|解锁|升级|升星|蓝币|点券|代币|消耗)",
     re.IGNORECASE,
 )
@@ -583,7 +581,7 @@ def _gauntlet_refresh_verdict(text, *, frame, roi, modal, allow_coin_refresh, ma
     compact = label.replace(" ", "")
     if blue or re.search(r"TOKEN|BLUE|VOUCHER|蓝币|点券|代币|钻石", compact):
         return block(SpendDecisionStatus.BLOCKED_BLUE_TOKEN, "blue_token_on_refresh", "blue_token")
-    if _CURRENCY_SYMBOL_RE.search(compact) or re.search("CNY|USD|RMB|元|円", compact):
+    if _CURRENCY_SYMBOL_RE.search(compact) or re.search("元|円", compact):
         return block(SpendDecisionStatus.BLOCKED_REAL_MONEY, "real_money_on_refresh", "real_money")
     if compact in _REFRESH_FREE:
         return CurrencyVerdict(True, SpendDecisionStatus.SAFE_FREE,

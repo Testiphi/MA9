@@ -1,4 +1,4 @@
-"""Canonical OCR evidence for one 1280×720 observation. No device, file or session state.
+"""Canonical screen evidence for one 1280×720 observation. No device, file or session state.
 
 Unlocated text can veto a decision. Only located, confident evidence can supply
 an input target. Regions here use half-open (left, top, right, bottom) bounds.
@@ -15,6 +15,14 @@ Area = tuple[int, int, int, int]
 SCREEN: Area = (0, 0, 1280, 720)
 
 
+def back_arrow(frame):
+    """The dark chevron on the white top-left corner. Never sufficient to authorize a tap."""
+    corner = frame[:48, :58]
+    return ((corner.min(axis=2) > 215).mean() > .90 and all(
+        (corner[y:y+4, x:x+4].max(axis=2) < 100).mean() > .20
+        for x, y in ((32, 28), (42, 16), (42, 40))))
+
+
 def compact(value):
     return "".join(unicodedata.normalize("NFKC", str("" if value is None else value)).split())
 
@@ -23,15 +31,16 @@ def merged(rows):
     return "".join(compact(r.get("text")) for r in rows if isinstance(r, Mapping)).upper()
 
 
-def center(box):
+def center(box, *, max_width: int = 1280, max_height: int = 720):
     if not isinstance(box, (tuple, list)) or len(box) != 4:
         return None
-    if not all(type(n) in (float, int) and 0 <= n <= 1280 for n in box):
+    limit = max(max_width, max_height)
+    if not all(type(n) in (float, int) and 0 <= n <= limit for n in box):
         return None
     x, y, w, h = box
-    if not (w > 0 and h > 0 and x+w <= 1280 and y+h <= 720):
+    if not (w > 0 and h > 0 and x + w <= max_width and y + h <= max_height):
         return None
-    return x + w/2, y + h/2
+    return x + w / 2, y + h / 2
 
 
 def confidence(row, default=0.0):
@@ -71,7 +80,7 @@ class Evidence:
     all_text: str
 
     @classmethod
-    def read(cls, rows: Iterable[Mapping] | Evidence):
+    def read(cls, rows: Iterable[Mapping] | Evidence, *, max_width: int = 1280, max_height: int = 720):
         if isinstance(rows, cls):
             return rows
         tokens = []
@@ -83,11 +92,20 @@ class Evidence:
             if not text:
                 continue
             labels.append(text)
-            point = center(row.get("box"))
+            point = center(row.get("box"), max_width=max_width, max_height=max_height)
             score = confidence(row)
             if point is not None and score >= 0:
                 tokens.append(Word(text, *point, *row["box"][2:], score))
         return cls(tuple(tokens), "".join(labels).upper())
+
+    @classmethod
+    def for_frame(cls, rows: Iterable[Mapping] | Evidence, frame=None):
+        if isinstance(rows, cls):
+            return rows
+        if frame is not None and getattr(frame, "ndim", 0) >= 2:
+            h, w = int(frame.shape[0]), int(frame.shape[1])
+            return cls.read(rows, max_width=max(1280, w), max_height=max(720, h))
+        return cls.read(rows)
 
     def region(self, bounds: Area, threshold=.85):
         return (w for w in self.words if w.score >= threshold and w.inside(bounds))

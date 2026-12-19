@@ -8,7 +8,7 @@ from .duel_vehicle_runtime import (
 )
 
 
-def tail(context, catalog, *, target_id=None, expected_performance=None, expected_stars=None):
+def tail(context, catalog, *, target_id=None, expected_performance=None, expected_stars=None, required=5):
     def move(gesture):
         if stopping(context) or not _selection_title(context, _frame(context)):
             raise RuntimeError("lost Duel garage")
@@ -60,7 +60,7 @@ def tail(context, catalog, *, target_id=None, expected_performance=None, expecte
                     v["page"] < page and v["performance"][0] >= 1000 for v in found.values())):
                 continue
             found.setdefault(key, dict(card, page=page))
-        if not target_id and len(found) >= 5:
+        if not target_id and len(found) >= required:
             return dict(status="edge_reached", scope="D_tail", scan_complete=False,
                         vehicles=sorted(found.values(), key=lambda c: -c["performance"][0]))
     raise RuntimeError("D tail insufficient verified cards: " + str(list(found)))

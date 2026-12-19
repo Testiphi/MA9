@@ -108,6 +108,11 @@ class BO5ReceiptTest(unittest.TestCase):
         io.read = Mock(return_value=receipt(2))
         with self.assertRaises(Halt):
             io.recheck_bo5(receipt(1, True))
+        from dataclasses import replace
+        clean = replace(receipt(1), blue=100, coins=30)
+        io.read = Mock(side_effect=[clean, replace(clean, coins=29)])
+        with self.assertRaisesRegex(Halt, "bo5_result_changed"):
+            io.recheck_bo5(receipt(1, True))
 
     def test_no_policy_or_no_runner_never_taps(self):
         for screen in (ready(), ready("资格赛"), result(2)):

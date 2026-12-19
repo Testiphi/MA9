@@ -13,6 +13,7 @@ from .screen_risk import risk_words, vehicle_risk_rows
 from .mp_classic_screen import _DETAIL_PLAY_TOKENS, _parse_comma_int, read_mp_detail_status
 from .mp_card_screen import _norm_car_key
 from .vehicle_screen import normalize, normalize_vehicle_key
+from .vehicle_detail_stars import detail_star_check as detail_star_check
 
 
 def performance_gate(catalog, title, rating, strength=None, *, list_only=False):
@@ -86,6 +87,23 @@ def _labels(rows):
             only(area.region((65, 175, 150, 194), 0)))
 
 
+def position_title(rows):
+    """Resolve a clipped scrolling model only from an independent full miniature."""
+    plate = Nameplate.read(rows)
+    if plate.conflict:
+        return ""
+    shown = _norm_car_key(" ".join(t for _, _, t in sorted(plate.names)))
+    make, model, miniature = _labels(rows)
+    if len(plate.names) != 2 or not all(w and w.score >= .90 for w in (make, model, miniature)):
+        return shown
+    part, full = _norm_car_key(model.text), _norm_car_key(miniature.text)
+    if (len(part) >= 6 and 1 <= len(full)-len(part) <= 2
+            and (full.startswith(part) or full.endswith(part))):
+        words = {center(r.get("box")): r.get("text", "") for r in rows}
+        return _norm_car_key(words[make.x, make.y] + " " + words[miniature.x, miniature.y])
+    return shown
+
+
 def event_title_proof(rows, expected, catalog, reread):
     """Prove the full title. A spelling hypothesis never supplies positive evidence.
 
@@ -129,30 +147,6 @@ def event_title_proof(rows, expected, catalog, reread):
             and key(brand.text) + exact_model == expected_key):
         return "title_and_card"
     return None
-
-
-def detail_star_check(frame: np.ndarray, strategy: Mapping[str, Any]) -> dict[str, Any]:
-    """Standalone diagnostic only. Multiplayer selection does not call this reader."""
-    frame = normalize(frame)
-    states = []
-    for x in (181, 205, 228, 252, 275, 299):
-        b, g, r = np.moveaxis(frame[92:101, x-4:x+5].astype(np.int16), 2, 0)
-        gold = np.count_nonzero((r > 195) & (g > 155) & (b < 158))
-        gray = np.count_nonzero((r > 85) & (r < 175) & (abs(g-r) < 24) & (abs(b-g) < 30))
-        states.append("L" if gold >= 42 else "G" if gray >= 42 else "?" if max(gold, gray) >= 15 else "-")
-    pattern = "".join(states)
-    lit = pattern.count("L")
-    slots = lit + pattern.count("G")
-    minimum = max(1, min(6, int(strategy.get("min_stars", 3))))
-    missing = max(0, min(1, int(strategy.get("max_missing_stars", 1))))
-    required = max(minimum, slots - missing)
-    if slots < 3 or not re.fullmatch("L*G*-*", pattern):
-        reason = "stars_unverified"
-    elif lit < required:
-        reason = "below_star_floor"
-    else:
-        reason = None
-    return dict(lit=lit, total=slots, required=required, reason=reason)
 
 
 def _unique_model_label(label, title, catalog):
@@ -529,6 +523,16 @@ def _verify_detail(frame, words, selection, *, name_rows=None):
         return "unsafe_detail", evidence
     if (detail.fuel_cur, detail.fuel_max) != (previous.get("fuel_cur"), previous.get("fuel_max")):
         return "fuel_changed", evidence
+    if slot := selection.get("car_slot"):
+        name = position_title(words if name_rows is None else name_rows)
+        perf = selection.get("performance") or {}
+        if (not name or slot.get("league") != selection.get("league")
+                or not (slot.get("model") == name == selection.get("initial_detail_title") == perf.get("model"))
+                or not rating or rating != perf.get("rating") or perf.get("reason")
+                or (card.get("rating") and card["rating"] != rating)):
+            return "position_detail_changed", evidence
+        evidence["title_match"] = True
+        return None, evidence
     if card.get("rating") and rating and card["rating"] != rating:
         return "rating_changed", evidence
     if before and name and not title_ok:

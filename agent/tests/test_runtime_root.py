@@ -78,9 +78,6 @@ class FrozenPublicContractTest(unittest.TestCase):
             ('对决车库：当前页自检（只读，不翻页）', '对决_隔离当前车库页只读'),
             ('对决车库：补采 B/C/D（切级翻页，不选车）', '对决_隔离车库补采BCD'),
             ('对决车库：全等级采集（切级翻页，不选车）', '对决_隔离全车库采集'),
-            ('普通任务', 'MyTask1'),
-            ('选项任务', 'MyTask2'),
-            ('参数任务', 'MyTask3'),
             ('带Custom的任务', 'MyTask4'),
             ('试驾挑战（选车预演）', '多人_试驾挑战入口'),
             ('周末对决（选车预演）', '多人_周末对决入口'),
@@ -88,7 +85,7 @@ class FrozenPublicContractTest(unittest.TestCase):
             ('N74称霸', '赛季_N74入口'),
         ]
         self.assertEqual([(task["name"], task["entry"]) for task in tasks], expected)
-        self.assertEqual(len(tasks), 62)
+        self.assertEqual(len(tasks), 59)
 
     def test_garage_remainder_action_requires_only_completed_bcd(self):
         from types import SimpleNamespace

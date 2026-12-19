@@ -18,6 +18,8 @@ import duel_allocator_sync as syncer
 SOURCE = Path('E:/hzz/work/MutualExclusionAllocator/repo')
 OWNER_TMP = syncer.ROOT/'MA9-evidence/20260927-05AE-allocator/owner/tmp'
 AUTO_REQUEST = syncer.ROOT/'MA9-evidence/20260927-05AE-allocator/root/auto-request.json'
+REVIEWED_STORE = AUTO_REQUEST.parent/'test-store'
+REVIEWED_ID = 'f0e73206dc4645cba21d8a0afacbbe6c5d196e478f1a17968a8eaf1e111878b4'
 
 
 @unittest.skipUnless(SOURCE.is_dir() and OWNER_TMP.is_dir(), 'saved upstream and owner evidence required')
@@ -65,16 +67,21 @@ class SnapshotTests(unittest.TestCase):
                 syncer.reject_reparse_chain(staging/'new-snapshot', base)
 
     def test_sync_update_rollback_staging_and_source_disappearance(self):
+        # The legacy bridge approves one specific set of inline functions.
+        # Keep the positive case reproducible even after the live website
+        # moves those functions out of index.html. Verify all five hashes.
+        reviewed, _ = syncer.verify_snapshot(REVIEWED_STORE, REVIEWED_ID)
         with tempfile.TemporaryDirectory(prefix='allocator-test-', dir=OWNER_TMP) as temporary:
             base = Path(temporary).resolve()
             self.assertTrue(syncer.within(base, OWNER_TMP.resolve()))
             source = base/'source'
             source.mkdir()
             for name in syncer.FILES:
-                shutil.copyfile(SOURCE/name, source/name)
+                shutil.copyfile(reviewed/name, source/name)
             store = base/'store'
             first = syncer.sync(str(source), str(store))
             self.assertEqual(first['status'], 'active')
+            self.assertEqual(first['snapshot'], REVIEWED_ID)
             self.assertEqual(syncer.sync(str(source), str(store))['snapshot'], first['snapshot'])
             data = json.loads((source/'gauntlet_data.json').read_text(encoding='utf-8'))
             data['_test_marker'] = 'data-only-update'
@@ -85,6 +92,13 @@ class SnapshotTests(unittest.TestCase):
                              ['gauntlet_data.json'])
             syncer.activate(store,first['snapshot'])
             self.assertEqual(syncer.active_id(store),first['snapshot'])
+            index = source/'index.html'
+            original = index.read_bytes()
+            index.write_bytes(original.replace(b'const CAR_STAR_RULES', b'const REMOVED_STAR_RULES'))
+            with self.assertRaisesRegex(ValueError, 'index_anchor_missing.*CAR_STAR_RULES'):
+                syncer.sync(str(source), str(store))
+            self.assertEqual(syncer.active_id(store), REVIEWED_ID)
+            index.write_bytes(original)
             (source/'allocator.js').write_bytes((source/'allocator.js').read_bytes() + b'\n// unreviewed change\n')
             staged = syncer.sync(str(source),str(store))
             self.assertEqual(staged['status'],'staged_review_required')

@@ -12,7 +12,7 @@ from uuid import uuid4
 import cv2
 import numpy as np
 
-from .common_popups import PopupCategory, classify_common_popup
+from .common_popups import CommonPopupKind, PopupCategory, classify_common_popup, guide_controls, is_checkbox_guide
 from .currency_guard import is_forbidden_purchase_visual
 from .mp_control import cancellable_sleep, click, stopping
 from .mp_stats import parse_top_bar_currencies
@@ -49,6 +49,29 @@ def join_ticket_parts(words):
     return [r for r in words if r not in rows] + [dict(
         text=merged(rows), confidence=min(r["confidence"] for r in rows),
         box=[x,min(y,v),u+width-x,max(y+h,v+height)-min(y,v)], source="joined_ticket")]
+
+
+def faint_ticket_fragment(frame, row, shift):
+    """Locate a weak fragment, never infer its value. The red digit can shift inside the bar."""
+    x, y, w, h = row["box"]
+    if (not 0 <= row.get("confidence", 1) < .55 or not 0 < w <= 24 or not 0 < h <= 29
+            or not re.fullmatch("[0-9A-Z.·_—-]?", compact(row["text"]))):
+        return False
+    if 489 <= x - shift <= 505:
+        return True
+    if not shift or not 505 < x - shift <= 523 or abs(y+h/2-150) > 6:
+        return False
+    # Short countdown: the orange ticket moves left farther than the digit.
+    # Require a separate red glyph on the black strip under this OCR box.
+    left = 495 + shift
+    b, g, r = cv2.split(frame[134:168, left:left+50])
+    ink = ((r > 188) & (g < 70) & (b < 139)).astype(np.uint8)
+    shapes = [s for s in cv2.connectedComponentsWithStats(ink)[2][1:] if s[4] >= 25]
+    if len(shapes) != 1:
+        return False
+    dx, dy, width, height, pixels = shapes[0]
+    return (8 <= width <= 22 and 18 <= height <= 27 and 50 <= pixels <= 260
+            and abs(left+dx+width/2-x-w/2) <= 5 and abs(134+dy+height/2-y-h/2) <= 6)
 
 
 def overlapping_ticket_parts(rows):
@@ -191,9 +214,12 @@ def reject_risk(sample, *, words=None, popup=None):
             raise Halt("passive_screen:" + passive)
     if popup and popup.kind.value in ("reward_animation", "duel_info"):
         raise Halt("passive_screen:" + popup.reason)
-    if (("点击任意位置跳过" in text and "你获得了这些奖励" in text
-         and ("图纸" in text or "交易价格" in text))
-            or "欢迎来到对决模式" in text):
+    if ("点击任意位置跳过" in text and "你获得了这些奖励" in text
+            and ("图纸" in text or "交易价格" in text)):
+        raise Halt("unverified_passive_overlay")
+    if "欢迎来到对决模式" in text and not (
+            popup and popup.kind == CommonPopupKind.GAUNTLET_WELCOME_GUIDE and is_checkbox_guide(popup)
+            and guide_controls(popup.kind, sample.frame, sample.words)):
         raise Halt("unverified_passive_overlay")
     if popup and popup.category in (PopupCategory.CURRENCY_SAFETY, PopupCategory.INTERRUPTION):
         raise Halt("popup:" + popup.kind.value)
@@ -211,11 +237,30 @@ def require_clear(sample, *, words=None, allow_close_x=True):
         raise Halt("unexpected_popup:" + popup.kind.value)
 
 
+def _map_lines(io, frame, area, factors, minimum):
+    left, top, right, bottom = area
+    reads = []
+    for factor in factors:
+        io.check()
+        crop = cv2.resize(frame[top:bottom, left:right], None,
+                          fx=factor, fy=factor, interpolation=cv2.INTER_CUBIC)
+        rows = io.ocr_fn(io.context, crop, (0, 0, crop.shape[1], crop.shape[0]))
+        io.check()
+        if len(rows) != 2 or any(not minimum <= r.get("confidence", 0) <= 1 for r in rows):
+            break
+        reads.append([dict(text=r["text"], confidence=r["confidence"],
+                           box=[round(n/factor)+offset for n, offset in
+                                zip(r["box"], (left, top, 0, 0))])
+                      for r in sorted(rows, key=lambda r: r["box"][1])])
+    return reads
+
+
 class DailyGuard:
     """The latest decision frame is kept in memory, never recaptured on error."""
 
-    def __init__(self, context, capture_fn, ocr_fn, sleep, evidence_dir):
+    def __init__(self, context, capture_fn, ocr_fn, sleep, evidence_dir, *, checkpoint=None):
         self.context = context
+        self.checkpoint = checkpoint
         self.capture_fn = capture_fn
         self.ocr_fn = ocr_fn
         self._sleep = cancellable_sleep(context, sleep)
@@ -233,6 +278,8 @@ class DailyGuard:
     def check(self):
         if stopping(self.context):
             raise Halt("tasker_stopping", "stopped")
+        if self.checkpoint:
+            self.checkpoint()
 
     def wait(self, seconds):
         self.check()
@@ -311,7 +358,7 @@ class DailyGuard:
         self.check()
         return Sample(frame, words, value, next(iter(gold)) if len(gold) == 1 else None)
 
-    def read(self, stage, *, frame=_NEW_FRAME, expected_blue=None):
+    def read(self, stage, *, frame=_NEW_FRAME, expected_blue=None, _review_crest=True):
         if frame is _NEW_FRAME:
             frame = self.capture(stage)
         else:
@@ -323,22 +370,37 @@ class DailyGuard:
         # Notification badge on the top clipboard can flash as a pound
         # sign. Acquire new frames without deleting any risk observation.
         if "自动选车" in title and "挑战" in title and "VS" in title:
-            from .screen_risk import risk_words
-            for _ in range(3):
-                if risk_words(words) != ("£",) or not any(
-                        compact(r.get("text"))=="£" and r.get("confidence",1)<.3
-                        and len(r.get("box",()))==4 and 412<=r["box"][0]<=431
-                        and 0<=r["box"][1]<=12 and not price_near(words,r) for r in words):
-                    break
-                if is_forbidden_purchase_visual(frame) or store_grid(words):
-                    break
-                self.wait(.25)
-                frame = self.capture(stage)
-                words = list(self.ocr_fn(self.context, frame, FULL))
-                self.check()
-                title = merged(words)
-                if not all(k in title for k in ("自动选车","挑战","VS")):
+            from .screen_risk import clean_pair, isolated_symbols, review_wallet
+
+            def clipboard(image, rows):
+                marks = isolated_symbols(image, rows)
+                return bool(marks and compact(marks[0]["text"]) == "£"
+                            and 0 < marks[0].get("confidence", 1) < .3
+                            and 412 <= marks[0]["box"][0] <= 431 and 0 <= marks[0]["box"][1] <= 12)
+
+            if expected_blue is None and clipboard(frame, words):
+                initial = self.observe(frame, words, stage)
+                unchanged = review_wallet(initial.blue, initial.coins)
+
+                def probe(delay):
+                    self.wait(delay)
+                    image = self.capture(stage)
+                    rows = list(self.ocr_fn(self.context, image, FULL))
+                    self.check()
+                    fresh = self.observe(image, rows, stage)
+                    if (not all(k in merged(rows) for k in ("自动选车", "挑战", "VS"))
+                            or not unchanged(fresh.blue, fresh.coins)):
+                        raise Halt("lineup_changed_on_recheck")
+                    if clipboard(image, rows):
+                        return None
+                    require_clear(fresh, allow_close_x=False)
+                    return fresh
+
+                checked = clean_pair(probe, interval=.25)
+                if checked is None:
                     raise Halt("lineup_changed_on_recheck")
+                frame, words = checked.frame, checked.words
+                title = merged(words)
             if "开始" in title and not _SPEND.search(spend_text(words)):
                 words = self.opponent_clocks(frame, words)
         if expected_blue is None and "选择对手" in title and "立即刷新" in title:
@@ -380,6 +442,7 @@ class DailyGuard:
                     words.append(dict(rows[0],box=[824,100,67,39],source="two_scale_lobby_counter"))
         if "对手信息" in title and "用户ID" in title and "挑战失败" not in title:
             words = self.profile_scores(frame, words)
+            words = self.profile_labels(frame, words)
         if (sum(compact(w.get("text","")) == "挑战1" for w in words) == 2
                 and "立即刷新" in title and "对手" in title):
             from .gauntlet_controls import center, inside
@@ -414,10 +477,7 @@ class DailyGuard:
             header = [r for r in words if counter(r)]
             # A tiny fragment of the red leading digit can be OCR'd as 7.
             # Never use that value. Require two independent enlarged reads.
-            substantial = [r for r in header if not (
-                r.get("confidence",1)<.55 and 489<=r["box"][0]-shift<=505
-                and r["box"][2]<=24 and r["box"][3]<=29
-                and re.fullmatch("[0-9A-Z.·_—-]?",compact(r["text"])))]
+            substantial = [r for r in header if not faint_ticket_fragment(frame, r, shift)]
             missing_digit = "".join(compact(r["text"]) for r in sorted(
                 substantial, key=lambda row: row["box"][0])) == "/5"
             overlap = overlapping_ticket_parts(header)
@@ -445,7 +505,12 @@ class DailyGuard:
                      for w in words)
         if reward or sum(compact(w.get("text")) == "挑战1" for w in words) == 3:
             words = recover_counter(self, frame, words, reward=reward)
-        return self.observe(frame, words, stage, expected_blue=expected_blue)
+        sample = self.observe(frame, words, stage, expected_blue=expected_blue)
+        if (_review_crest and expected_blue is None and "选择对手" in title and "立即刷新" in title
+                and "¥" in title and sum(compact(w.get("text")) == "挑战1" for w in words) == 3):
+            from .gauntlet_crest import review_crest
+            return review_crest(self, sample, stage)
+        return sample
 
     def opponent_clocks(self, frame, words):
         """Review only weak seconds digits in the small opponent clocks, never a missing time."""
@@ -510,7 +575,7 @@ class DailyGuard:
     def recheck_bo5(self, sample):
         """Only on a numbered race receipt, outside ticket and purchase operations."""
         from .gauntlet_bo5 import read_banner
-        from .screen_risk import weak_receipt_symbol
+        from .screen_risk import clean_pair, review_wallet, weak_receipt_symbol
         if not weak_receipt_symbol(sample.frame, sample.words):
             return sample
         def identity(s):
@@ -518,20 +583,153 @@ class DailyGuard:
         banner = identity(sample)
         if banner[0] is None or banner[1] is None:
             return sample
-        clean = 0
-        for _ in range(6):
-            self.wait(.4)
-            sample = self.read("bo5_currency_recheck")
-            if identity(sample) != banner:
+        unchanged = review_wallet(sample.blue, sample.coins)
+        def probe(delay):
+            self.wait(delay)
+            fresh = self.read("bo5_currency_recheck")
+            if identity(fresh) != banner or not unchanged(fresh.blue, fresh.coins):
                 raise Halt("bo5_result_changed")
-            if weak_receipt_symbol(sample.frame, sample.words):
-                clean = 0
+            if weak_receipt_symbol(fresh.frame, fresh.words):
+                return None
+            require_clear(fresh, allow_close_x=False)
+            return fresh
+
+        confirmed = clean_pair(probe, interval=.4)
+        if confirmed is None:
+            raise Halt("bo5_currency_unconfirmed")
+        return confirmed
+
+    def profile_labels(self, frame, words):
+        """Re-read short plaques and a missed X without dropping risk rows."""
+        from .gauntlet_controls import center, nearby, find_modal_pink_close_x
+        from .gauntlet_daily_fsm import card_profile
+        from .screen_evidence import confidence
+        from .screen_risk import risk_words
+        text = merged(words)
+        if ("对手信息" not in text or "用户ID" not in text or risk_words(words)
+                or re.search("确认|取消|购买|支付|充值|价格|商店|是否|确定|CONFIRM|CANCEL", text)
+                or store_grid(words) or is_forbidden_purchase_visual(frame)
+                or not nearby(find_modal_pink_close_x(frame), (1159, 153), 12)):
+            return words
+
+        def probe(crop, factor):
+            self.check()
+            zoom = cv2.resize(crop, None, fx=factor, fy=factor, interpolation=cv2.INTER_CUBIC)
+            rows = self.ocr_fn(self.context, zoom, (0, 0, zoom.shape[1], zoom.shape[0]))
+            self.check()
+            return rows
+
+        for x in (152, 371, 590, 809, 1028):
+            cells = [r for r in words if (p := center(r)) and abs(p[0]-x)<=83 and abs(p[1]-464)<=15
+                     and compact(r.get("text", ""))]
+            if len(cells) not in (1, 2):
                 continue
-            require_clear(sample, allow_close_x=False)
-            clean += 1
-            if clean == 2:
-                return sample
-        raise Halt("bo5_currency_unconfirmed")
+            cells.sort(key=lambda r: center(r)[0])
+            digits = compact(cells[0]["text"])
+            grade = compact(cells[1]["text"]) if len(cells) == 2 else ""
+            # The right stroke of the numeric plaque can merge with its adjacent
+            # grade. Re-read both fields together, without guessing the letter.
+            boxed = (re.fullmatch(r"[1-5][,.]\d{3}", digits) and re.fullmatch("[同口□J][RSABCD]", grade)
+                     and cells[0].get("confidence", 0) >= .85 and 0 < cells[1].get("confidence", 1) < .70
+                     and abs(center(cells[0])[0]-x) <= 12 and abs(center(cells[1])[0]-x-58) <= 8
+                     and 29 <= cells[1]["box"][2] <= 51 and 23 <= cells[1]["box"][3] <= 42)
+            # A reflection over a merged rating can turn the letter into □.
+            # Never infer it from the rating or copy it from an earlier frame.
+            score_conf = confidence(cells[0])
+            # An invalid fifth digit after a thousands separator can be the
+            # outlined D. Require a separate double read of the grade itself
+            # in addition to both full plaque reads, also for faint squares.
+            extra_grade = digits.endswith("0") or score_conf < .85
+            square = (len(cells) == 1 and re.fullmatch(r"[1-5][,.]\d{3}[□0]", digits)
+                      and .75 <= score_conf <= 1 and (digits[-1] != "0" or score_conf < .90)
+                      and abs(center(cells[0])[0]-x-15) <= 8 and abs(center(cells[0])[1]-464) <= 5
+                      and 115 <= cells[0]["box"][2] <= 145 and 30 <= cells[0]["box"][3] <= 42)
+            if boxed or square:
+                expected = digits[:-1] if square else digits
+                confirmed = "" if square else grade[-1]
+                crop = frame[448:480, x-36:x+78] if square else frame[444:484, x-35:x+79]
+                if square and digits.endswith("0"):
+                    crop = frame[449:479, x-33:x+77]
+                for factor in (3, 4):
+                    pair = probe(crop, factor)
+                    if (len(pair) != 2 or risk_words(pair)
+                            or not all(center(r) and (.95 if square else .90) <= r.get("confidence", 0) <= 1
+                                       for r in pair)):
+                        break
+                    value, letter = sorted(pair, key=lambda r: center(r)[0])
+                    current = compact(letter["text"])
+                    if (compact(value["text"]) != expected or not re.fullmatch("[RSABCD]", current)
+                            or (confirmed and current != confirmed)
+                            or abs(center(value)[0]/factor-35) > 9
+                            or abs(center(letter)[0]/factor-96) > 7):
+                        break
+                    if square and extra_grade:
+                        glyph = probe(frame[448:480, x+46:x+76], factor)
+                        if (len(glyph) != 1 or current != "D" or compact(glyph[0]["text"]) != current
+                                or not .95 <= confidence(glyph[0]) <= 1
+                                or not center(glyph[0]) or not nearby(tuple(n/factor for n in center(glyph[0])),
+                                                                     (15, 16), 5)):
+                            break
+                    confirmed = current
+                else:
+                    words = [dict(r, text=expected+confirmed if square else confirmed,
+                                  confidence=.95 if square else .90, source="two_scale_profile_grade")
+                             if r is cells[-1] else r for r in words]
+                continue
+            if (not re.fullmatch(r"[3-9]\d{2}", digits) or cells[0].get("confidence", 0) < .9
+                    or abs(center(cells[0])[0]-x)>12 or not 24<=cells[0]["box"][3]<=42
+                    or (grade and (grade not in ("C", "D") or abs(center(cells[1])[0]-x-42)>9))
+                    or not grade and not 95<=cells[0]["box"][2]<=118):
+                continue
+            for factor in ((3, 4) if grade else (2, 4)):
+                rows = probe(frame[447:481, x-30:x+61], factor)
+                if len(rows)!=2 or not all(center(r) and r.get("confidence", 0)>=(.88 if len(cells)==2 else .9)
+                                           for r in rows):
+                    break
+                a, b = sorted(rows, key=lambda r: center(r)[0])
+                if (compact(a["text"])!=digits or compact(b["text"]) not in ("C", "D")
+                        or (grade and grade!=compact(b["text"])) or abs(center(a)[0]/factor-25)>8
+                        or abs(center(b)[0]/factor-72)>7):
+                    break
+                grade = compact(b["text"])
+            else:
+                words = [r for r in words if all(r is not c for c in cells)]
+                words.append(dict(text=digits+grade, confidence=.88, box=[x-30,447,91,34],
+                                  source="two_scale_short_profile"))
+        reliable = [r for r in words if r.get("confidence", 1) >= .55]
+        if not card_profile(reliable, frame, words):
+            return words
+        # The circular GP badge sometimes fuses with its digits as G1,234.
+        # Verify the full badge and exactly the same digits at two scales.
+        # No assumptions about the player's ID format are needed.
+        for row in reliable:
+            match = re.fullmatch(r"G(\d{1,2},\d{3}|\d{3,5})", compact(row.get("text", "")))
+            if not match or not nearby(center(row), (323,239), 10):
+                continue
+            for factor in (3,4):
+                parts = probe(frame[219:257,239:387], factor)
+                if not all(center(r) for r in parts) or risk_words(parts):
+                    break
+                parts = sorted((r for r in parts if center(r)[0] > 32*factor), key=lambda r: center(r)[0])
+                if (len(parts) != 2 or not all(r.get("confidence", 0) >= .90 for r in parts)
+                        or compact(parts[0]["text"]) != "GP" or compact(parts[1]["text"]) != match[1]
+                        or abs(center(parts[0])[0]/factor-58)>5 or abs(center(parts[1])[0]/factor-96)>8):
+                    break
+            else:
+                words = [dict(r,text="GP"+match[1],source="two_scale_gp",confidence=.9)
+                         if r is row else r for r in words]
+            break
+        if any(compact(r.get("text", ""))=="X" and nearby(center(r),(1159,153),30) for r in reliable):
+            return words
+        for factor in (3, 4):
+            rows = probe(frame[120:184,1125:1193], factor)
+            if (len(rows)!=1 or compact(rows[0]["text"])!="X" or rows[0].get("confidence", 0)<.8
+                    or not center(rows[0]) or not nearby(tuple(v/factor for v in center(rows[0])), (34,33),12)):
+                return words
+        box = [round(v/factor) for v in rows[0]["box"]]
+        box[0] += 1125
+        box[1] += 120
+        return [*words, dict(rows[0], box=box, source="two_scale_profile_close")]
 
     def profile_scores(self, frame, words):
         """Read truncated numerals inside their own plaques, leaving grades untouched."""
@@ -602,22 +800,61 @@ class DailyGuard:
                                   source="two_scale_profile"))
         return words
 
-    def missing_map_rows(self, sample, layout, *, catalog=None, replaced=None):
+    def missing_map_rows(self, sample, layout, *, catalog=None, replaced=None, ranked_tracks=None):
         """Read collapsed headers twice. Never overwrite a competing known name."""
         diag = layout.get("diagnostics", {})
         cells = diag.get("cells", [])
-        if layout.get("layout") != "challenge" or len(cells) != 5:
+        defense = (layout.get("layout") == "defense_cards" and diag.get("page_title")=="防御"
+                   and (diag.get("anchor") or {}).get("kind")=="horizontal_map_header"
+                   and ranked_tracks is not None and len(ranked_tracks)==5)
+        if (not defense and layout.get("layout") != "challenge") or len(cells) != 5:
             return []
         extra = []
         for slot, (left, right) in zip(layout["slots"], cells):
-            if (slot.get("reason") != "missing_map" or not slot.get("opponent_time")
+            if (slot.get("reason") not in ("missing_map","cell_text_conflict")
+                    or not (slot.get("opponent_time") or defense)
                     or not 100 < right-left < 128):
                 continue
             observed = slot.get("observed") or []
+            if defense:
+                if slot.get("reason")!="missing_map" or slot.get("slot") not in range(1,6):
+                    continue
+                wanted = ranked_tracks[slot["slot"]-1]
+                if observed and (len(observed)!=1 or observed[0] not in wanted):
+                    continue
             source = None
-            if observed:
+            split = None
+            if slot.get("reason") == "cell_text_conflict":
+                # A single small-map line can be split into adjacent words.
+                # Read every original box. Rejoin only a complete catalog pair
+                # that two independent crops also see as exactly two lines.
                 boxes = slot.get("boxes") or []
-                if (not catalog or replaced is None or len(observed) != 1 or len(boxes) != 1
+                if (not catalog or replaced is None or len(observed)!=3 or len(boxes)!=3
+                        or any(len(b)!=4 for b in boxes)
+                        or not all(re.fullmatch(r"[\u4e00-\u9fff]{1,10}", t) for t in observed)):
+                    continue
+                parts = []
+                for t,box in zip(observed,boxes):
+                    hits = [r for r in sample.words if compact(r.get("text"))==t
+                            and len(r.get("box",()))==4 and r.get("confidence",0)>=.8
+                            and all(abs(a-b)<=4 for a,b in zip(r["box"],box))]
+                    if len(hits)!=1:
+                        break
+                    parts.append(hits[0])
+                if len(parts)!=3:
+                    continue
+                parts.sort(key=lambda r:r["box"][1])
+                upper = parts[0]
+                a,b = sorted(parts[1:],key=lambda r:r["box"][0])
+                split = compact(upper["text"]),compact(a["text"]+b["text"])
+                if (split not in catalog or upper.get("confidence",0)<.90
+                        or not 10<=a["box"][1]-upper["box"][1]<=24
+                        or abs(a["box"][1]-b["box"][1])>4
+                        or not -3<=b["box"][0]-a["box"][0]-a["box"][2]<=6):
+                    continue
+            elif observed:
+                boxes = slot.get("boxes") or []
+                if ((not catalog and not defense) or replaced is None or len(observed) != 1 or len(boxes) != 1
                         or len(boxes[0]) != 4 or not re.fullmatch(r"[\u4e00-\u9fff]{2,12}", observed[0])):
                     continue
                 hits = [r for r in sample.words if compact(r.get("text")) == observed[0]
@@ -629,19 +866,9 @@ class DailyGuard:
             x = round(left)
             # Preserve the lower line's descenders inside a merged tall box.
             top, bottom = (217, 265) if source is not None else (218, 256)
-            reads = []
-            for factor in (3, 4):
-                self.check()
-                crop = cv2.resize(sample.frame[top:bottom, x:round(right)], None,
-                                  fx=factor, fy=factor, interpolation=cv2.INTER_CUBIC)
-                rows = self.ocr_fn(self.context, crop, (0, 0, crop.shape[1], crop.shape[0]))
-                self.check()
-                if len(rows) != 2 or any(r.get("confidence", 0) < .8 for r in rows):
-                    break
-                reads.append([dict(text=r["text"], confidence=r["confidence"],
-                                   box=[round(n/factor)+offset for n, offset in
-                                        zip(r["box"], (x, top, 0, 0))])
-                              for r in sorted(rows, key=lambda r: r["box"][1])])
+            if defense:
+                top, bottom = 215, 260
+            reads = _map_lines(self, sample.frame, (x, top, round(right), bottom), (3, 4), .8)
             # The collapsed pass caption loses the left radical at this size.
             # Restrict the correction to the exact second line, then let the
             # ordinary catalog and slot checks verify the complete pair.
@@ -650,6 +877,33 @@ class DailyGuard:
                     pair[0]["text"] = "神山垭口"
             if len(reads) != 2 or any(a["text"] != b["text"] for a,b in zip(*reads)):
                 continue
+            # On a collapsed attack card, trim the slanted borders only if
+            # both full-width reads already agree on one real catalog pair.
+            names = tuple(compact(r["text"]) for r in reads[0])
+            if (not defense and not split and catalog and names in catalog
+                    and any(r["confidence"] < .95 for pair in reads for r in pair)
+                    and (source is None or any(min(r["confidence"] for r in p) >= .95 for p in reads))):
+                narrow = _map_lines(self, sample.frame, (x+13, 216, round(right)-13, 259), (2, 3), .95)
+                if len(narrow) == 2 and all(tuple(compact(r["text"]) for r in pair) == names
+                                            and pair[1]["box"][1]-pair[0]["box"][1] >= 7 for pair in narrow):
+                    reads = narrow
+                elif any(tuple(compact(r["text"]) for r in pair) != names for pair in narrow):
+                    continue
+            if defense:
+                if (any(r["confidence"] < .9 for pair in reads for r in pair)
+                        or any(pair[1]["box"][1]-pair[0]["box"][1]<7 for pair in reads)
+                        or tuple(compact(r["text"]) for r in reads[0])!=tuple(wanted)):
+                    continue
+                if source is not None:
+                    replaced.append(source)
+                extra.extend(reads[0])
+                continue
+            if split:
+                if (tuple(compact(r["text"]) for r in reads[0])!=split
+                        or any(r["confidence"]<.95 for pair in reads for r in pair)
+                        or any(pair[1]["box"][1]-pair[0]["box"][1]<7 for pair in reads)):
+                    continue
+                replaced.extend(parts)
             if source is not None:
                 names = tuple(compact(r["text"]).replace("櫻","樱") for r in reads[0])
                 if (names not in catalog or any(r["confidence"] < .95 for pair in reads for r in pair)
@@ -663,9 +917,24 @@ class DailyGuard:
                     single_error = (len(city) == len(original) and sum(a!=b for a,b in zip(city,original)) == 1
                                     or len(city) == len(original)+1
                                     and any(city[:i]+city[i+1:] == original for i in range(len(city))))
-                    if (not .55 <= source.get("confidence", 1) < .90 or source["box"][3] < 30
-                            or any(original in pair for pair in catalog)
-                            or len(original) < 3 or not single_error):
+                    if source["box"][3] < 30 or any(original in pair for pair in catalog):
+                        continue
+                    if (original == "冰水" and names == ("冰火岛","破冰船")
+                            and 34 <= source["box"][3] <= 42 and 45 <= source["box"][2] <= 65
+                            and .55 <= source.get("confidence", 1) < .95):
+                        # One tall box straddled both three-character lines.
+                        # A tighter crop at a third scale must read both names.
+                        self.check()
+                        narrow = sample.frame[216:258, x+30:round(right)-20]
+                        zoom = cv2.resize(narrow, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+                        rows = self.ocr_fn(self.context, zoom, (0, 0, zoom.shape[1], zoom.shape[0]))
+                        self.check()
+                        if (len(rows)!=2 or any(r.get("confidence",0)<.99 for r in rows)
+                                or tuple(r["text"] for r in sorted(rows,key=lambda r: r["box"][1]))!=names
+                                or abs(rows[1]["box"][1]-rows[0]["box"][1])<14):
+                            continue
+                    elif (not .55 <= source.get("confidence", 1) < .90
+                          or len(original) < 3 or not single_error):
                         continue
                 replaced.append(source)
             extra.extend(reads[0])

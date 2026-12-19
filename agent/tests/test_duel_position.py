@@ -52,7 +52,8 @@ class IndexTest(unittest.TestCase):
         self.write("effective-catalog.json", dict(schema_version=1, vehicles=CATALOG))
         sha = hashlib.sha256((self.folder / "effective-catalog.json").read_bytes()).hexdigest()
         self.write("scan-session.json", dict(**self.args, export_written=True, catalog_sha256=sha))
-        self.refs = [dict(source=dict(scan_id=self.scan, native_job_id=i)) for i in [1, 2]]
+        self.refs = [dict(source=dict(scan_id=self.scan, native_job_id=i, card=[100, 225, 399, 199]))
+                     for i in [1, 2]]
         self.profile = dict(schema_version=1, coverage={}, **self.args, vehicles={
             "0": dict(owned=True, name=vehicle(0)["title"], observations=self.refs, scan_id=self.scan)})
         self.write("garage.json", self.profile)
@@ -97,6 +98,79 @@ class IndexTest(unittest.TestCase):
             "1": dict(name=vehicle(1)["title"], owned=True)})), "utf8")
         self.assertEqual(set(load_position_index(self.root, CATALOG).cars), {"1"})
         self.assertEqual(set(load_position_index(self.root, CATALOG, **self.args).cars), {"0"})
+
+    def test_scan_cannot_import_legacy_stars_or_another_vehicle_scan_id(self):
+        self.profile["vehicles"]["0"]["stars"] = 5
+        self.write("garage.json", self.profile)
+        self.assertEqual(load_position_index(self.root, CATALOG, **self.args).star_maps(), ({}, {}))
+        self.profile["vehicles"]["0"]["scan_id"] = "c" * 32
+        self.write("garage.json", self.profile)
+        with self.assertRaises(ValueError):
+            load_position_index(self.root, CATALOG, **self.args)
+        self.profile["vehicles"]["0"]["scan_id"] = self.scan
+        self.write("garage.json", self.profile)
+        session = json.loads((self.folder / "scan-session.json").read_bytes())
+        self.write("scan-session.json", dict(session, export_written="false"))
+        with self.assertRaises(ValueError):
+            load_position_index(self.root, CATALOG, **self.args)
+
+    def test_scan_star_evidence_is_bound_to_ledger_and_never_promotes_a_tier(self):
+        csv = self.root / "data/sources/国服_a9mmgj_top.csv"
+        csv.write_text("title,score,class,stars_symbol,max_stars,star_1_rank,star_2_rank,"
+                       "star_3_rank,star_4_rank,star_5_rank\n"
+                       "Atlas Meteor 000,4500,A,★★★★★,5,2000,3000,3500,4111,4500\n", "utf8")
+
+        def read(rows):
+            self.write("observation-ledger.json", rows)
+            digest = hashlib.sha256((self.folder / "observation-ledger.json").read_bytes()).hexdigest()
+            self.write("garage.json", dict(self.profile, observation_ledger_sha256=digest))
+            return load_position_index(self.root, CATALOG, **self.args)
+
+        index = read(self.rows)
+        self.assertEqual(index.cars["0"], CarRank("A", 4500, 3900))
+        self.assertEqual(index.star_maps(), ({}, {}))
+        covered = [dict(r, star_occlusion="countdown",
+                        raw=dict(r["raw"], card=r["source"]["card"], owned="owned",
+                                 explicit_state="normal", explicit_flags=[]))
+                   for r in self.rows]
+        index = read(covered)
+        self.assertEqual(index.cars["0"], CarRank("A", 4500, 3900, tier_hint=4))
+        self.assertEqual(index.star_maps(), ({}, {"0": 4}))
+        rows = [dict(r, star_band=[4, 5]) for r in self.rows]
+        index = read(rows)
+        self.assertEqual(index.cars["0"], CarRank("A", 4500, 3900, band_stars=4))
+        self.assertEqual(index.star_maps({"0": 3}), ({"0": 3}, {}))
+        self.assertEqual(index.star_maps({"0": True, "1": 3}), ({}, {"0": 4}))
+        self.assertEqual(index.checked_stars("0", 3, 5), 3)
+        for args in [("0", 4, 6), ("0", True, 5), ("0", 6, 5), ("1", 4, 5)]:
+            self.assertIsNone(index.checked_stars(*args))
+        for problem in ([rows[0], rows[0]], [rows[0], self.rows[1]], [rows[0], covered[1]],
+                        [covered[0], self.rows[1]], [covered[0], covered[0]],
+                        [rows[0], dict(rows[1], star_band=[3, 5])],
+                        [dict(r, star_band=[3, 5]) for r in rows],
+                        [dict(r, star_band=[4, 6]) for r in rows],
+                        [dict(r, raw=dict(performance=[3900, 4111], conflicts=["badge"])) for r in rows]):
+            with self.subTest(rows=problem):
+                self.assertEqual(read(problem).star_maps(), ({}, {}))
+        self.write("observation-ledger.json", rows)
+        with self.assertRaises(ValueError):
+            load_position_index(self.root, CATALOG, **self.args)
+
+    def test_sparse_non_contiguous_or_missing_detail_stars_are_not_reusable(self):
+        frame = np.zeros((720, 1280, 3), np.uint8)
+        for i in range(5):
+            frame[95, 180+24*i] = (5, 220, 235)
+        self.assertEqual(garage._detail_stars(frame), (5, 5))
+        self.assertFalse(garage._confirmed_star_row(frame, 5, 5))
+        for i in range(5):
+            x = 180+24*i
+            frame[90:103, x-6:x+7] = (5, 220, 235) if i < 2 else (123, 124, 122)
+        self.assertEqual(garage._detail_stars(frame), (2, 5))
+        self.assertTrue(garage._confirmed_star_row(frame, 2, 5))
+        self.assertFalse(garage._confirmed_star_row(frame, 3, 5))
+        for value in [(0, 0, 0), (5, 220, 235)]:
+            frame[95, 180+24*3] = value
+            self.assertEqual(garage._detail_stars(frame), (None, None))
 
 
 class PositionUI(AttackReplay):

@@ -5,9 +5,42 @@ import cv2
 import numpy as np
 
 from .currency_guard import is_forbidden_purchase_visual
-from .popup_vision import find_modal_pink_close_x
-from .screen_evidence import center, compact, confidence, merged
+from .popup_vision import find_modal_pink_close_x, never_show_label, reminder_words
+from .screen_evidence import Evidence, center, compact, confidence, merged
 from .screen_risk import CRITICAL, SPEND, spend_text, store_grid
+
+
+def reward_reveal(frame, rows):
+    """The pack carousel moves autonomously. This observation permits waiting only."""
+    if getattr(frame, "shape", ()) != (720, 1280, 3):
+        return False
+    words = Evidence.read(rows)
+    if (not words.unique((552, 18, 735, 72), {"恭喜", "恭喜!"}, .8)
+            or not words.unique((494, 69, 790, 122), {"你获得了这些奖励"}, .90)
+            or not words.unique((497, 625, 786, 703), {"点击任意位置跳过"}, .90)
+            or len(list(words.region((0, 594, 1280, 720), 0))) != 1):
+        return False
+    return not (CRITICAL.search(words.all_text) or SPEND.search(spend_text(rows))
+                or store_grid(rows) or is_forbidden_purchase_visual(frame)
+                or re.search("是否|确认|确定|取消|领取|继续|再抽|出售|商店|立即|兑换|协议|授权|登录|"
+                             "CONFIRM|CANCEL|AGREE|ACCOUNT|PRICE", words.all_text))
+
+
+def reveal_symbol_wait(frame, rows, popup):
+    """One weak mark in a moving pack. Authorizes no control, only a fresh observation."""
+    from .screen_risk import isolated_symbols
+    if (not popup or popup.reason != "unverified_spend"
+            or re.search("升级|升星|解锁|激活|付费|续费|订阅", merged(rows))):
+        return False
+    marks = isolated_symbols(frame, rows)
+    if len(marks) != 1:
+        return False
+    mark = marks[0]
+    x, y, w, h = mark.get("box") or (0, 0, 0, 0)
+    if (not 0 < confidence(mark) < .40 or not 181 <= y <= 485
+            or not (9 <= w <= 42 and 9 <= h <= 40)):
+        return False
+    return reward_reveal(frame, [r for r in rows if r is not mark])
 
 
 def _quantity_badge(frame, x):
@@ -53,6 +86,10 @@ def passive_screen(frame, rows, *, bgr=True):
     if (cross and 1140 <= cross[0] < 1220 and 100 <= cross[1] < 165
             and at("信息", 635, 130) and at("欢迎来到对决模式", 640, 215)
             and at("未取得排名", 635, 372)):
+        # A checkbox requires its own risk and state checks. Never give
+        # the old, close-only path ownership of the reminder version.
+        if reminder_words(rows) or any(never_show_label(r.get("text")) for r in rows):
+            return None
         kind = "duel_info"
     elif (not cross and at("恭喜!?", 250, 52) and at("擂台币", 468, 263)
           and at("蓝币", 710, 263) and at("[0-9]+", 405, 452) and at("[0-9]+", 650, 452)):

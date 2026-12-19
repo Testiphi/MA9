@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -14,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "agent"))
 
 from attack_replay import AttackReplay
+from ma9_agent.duel_position import CarRank, DuelPositionIndex
 from ma9_agent.gauntlet_daily_fsm import (
     GauntletActionKind,
     GauntletDailyMode,
@@ -123,6 +125,30 @@ class GauntletRuntimeHooksTest(unittest.TestCase):
         hook_fail = make_defense_setup_hook(ROOT, runner=lambda *_a: {"status": "stopped"})
         self.assertFalse(hook_fail(None, obs))
 
+    def test_preview_assigns_expert_speed_cars_only_on_the_four_tracks_and_replans(self):
+        tracks = [("高地穿梭", "灯塔"), ("神山垭口", "冰封地堡"), ("明珠港口", "未来之路"),
+                  ("高地穿梭", "魔法岛屿"), ("沙漠高速", "隧道冲刺")]
+        snap = dict(tracks=tracks, opponent_times=[39., 35., 40., 45., 26.])
+        obs = SimpleNamespace(attack_snapshot=snap, selected_zone="五区")
+        speed = {"玻璃", "杰皇", "杰哥", "f5", "恶魔"}
+        owned = {self.planner.resolve_to_vehicle_id(k) for k in speed | {"9x8", "sgt", "六子", "速尾", "英灵殿"}}
+        args = dict(planner=self.planner, vehicle_catalog=self.vehicle_catalog, owned_ids=owned)
+        first = preview_attack_lineup(obs, **args)
+        self.assertIsNone(first["failed_reason"])
+        targets = first["targets"]
+        self.assertEqual(len({s["vehicle_id"] for s in targets}), 5)
+        for entry in targets[:4]:
+            self.assertIn(entry["nickname"], speed)
+            self.assertEqual(entry["tier_source"], "高手")
+        self.assertNotIn(targets[4]["nickname"], speed)
+        self.assertTrue(first["requires_live_verification"])
+        used = targets[0]["vehicle_id"]
+        snap.update(slot_outcomes=["win"] + ["pending"] * 4, slot_used_cars=[used] + [None] * 4)
+        again = preview_attack_lineup(obs, **args)
+        self.assertIsNone(again["failed_reason"])
+        self.assertEqual([s["slot"] for s in again["targets"]], [2, 3, 4, 5])
+        self.assertNotIn(used, {s["vehicle_id"] for s in again["targets"]})
+
     def test_preview_rejects_last_slot_conflict_before_first_input(self):
         obs = observe_gauntlet_screen(_challenge_5map_ocr(ready=False), strategy_data=self.strategy_data)
         args = dict(vehicle_catalog=self.vehicle_catalog, owned_ids=self.all_owned_ids)
@@ -185,6 +211,45 @@ class GauntletRuntimeHooksTest(unittest.TestCase):
             self.assertEqual(row["after"]["vehicle_id"], assigned_vids[slot-1])
             self.assertEqual(row["after"]["button_label"], "更换车辆")
             self.assertEqual(row["after"]["consecutive"], 2)
+
+    def test_only_confirmed_detail_stars_survive_a_replan_and_only_inside_this_run(self):
+        rows = {v["id"]: CarRank(v["class"], None, None, band_stars=6) for v in self.vehicle_catalog}
+        position = DuelPositionIndex(rows, dict.fromkeys(rows, 6))
+        ctx = AttackReplay(self.vehicle_catalog)
+        obs = observe_gauntlet_screen(_challenge_5map_ocr(ready=False), strategy_data=self.strategy_data)
+        state = AttackLineupHookState()
+
+        def scan(*args, **kwargs):
+            result = ctx.scan(*args, **kwargs)
+            return dict(result, stars_lit=5, star_slots=6, stars_rechecked=len(ctx.scans) != 2)
+
+        def new_hook():
+            return make_attack_lineup_hook(
+                planner=self.planner, vehicle_catalog=self.vehicle_catalog, owned_ids=self.all_owned_ids,
+                position_index=position, strategy_catalog=self.strategy_catalog, state=state,
+                **{**ctx.options(), "scan_fn": scan})
+
+        def run(hook):
+            ctx.slot = 1
+            ctx.assigned.clear()
+            ctx.scans.clear()
+            with patch.object(self.planner, "plan_td_auto_first", wraps=self.planner.plan_td_auto_first) as plan:
+                self.assertTrue(hook(ctx, obs, None), state.failed_reason)
+                return plan.call_args.kwargs
+
+        hook = new_hook()
+        self.assertFalse(run(hook)["stars_map"])
+        first = [s["target_id"] for s in ctx.scans]
+        self.assertEqual(len(first), 5)
+        self.assertTrue(all(s.get("expected_stars") is None for s in ctx.scans))
+        self.assertTrue(all(s["star_source"] == "band" for s in state.slot_reports))
+        second = run(hook)
+        self.assertEqual(second["stars_map"], {vid: 5 for i, vid in enumerate(first) if i != 1})
+        self.assertEqual(second["star_hints"][first[1]], 6)
+        for scan_record in ctx.scans:
+            self.assertEqual(scan_record.get("expected_stars"), second["stars_map"].get(scan_record["target_id"]))
+        self.assertFalse(run(new_hook())["stars_map"])
+        self.assertFalse(position.star_maps()[0])
 
     def test_attack_empty_garage_cannot_bypass_verification_with_legacy_flag(self):
         ctrl = _FakeController()

@@ -72,6 +72,30 @@ class Acceptance(unittest.TestCase):
             observed = io.observe.call_args.args[1]
             self.assertEqual(observed[-1]["text"],"1/5" if second=="1/5" else "/5")
 
+    def test_recentered_orange_ticket_and_red_fragment_need_two_full_fractions(self):
+        import numpy as np
+        from ma9_agent.gauntlet_guard import DailyGuard
+        frame = np.zeros((720,1280,3),np.uint8)
+        frame[143:158,439:465] = (0,145,245)
+        frame[139:162,495:499] = (60,8,246)
+        frame[148:152,495:512] = (60,8,246)
+        buttons = [dict(text="挑战1",confidence=.99,box=[x,516,120,39]) for x in (189,594,997)]
+        suffix = dict(text="/5",confidence=.97,box=[516,135,33,29])
+        weak = dict(text="7",confidence=.11,box=[497,142,13,15])
+        def observe(token, last="4/5", image=frame):
+            io = Mock()
+            io.ocr_fn.side_effect = [buttons+[token,suffix], [dict(text="4/5",confidence=.98)],
+                                     [dict(text=last,confidence=.98)]]
+            DailyGuard.read(io,"counter",frame=image)
+            return io.observe.call_args.args[1]
+        for t in (weak,dict(weak,text="1",confidence=.38,box=[494,138,19,19])):
+            self.assertEqual(observe(t)[-1]["text"],"4/5")
+            self.assertEqual(observe(t,"1/5")[-1],suffix)
+        for changed in (dict(weak,text="¥"),dict(weak,confidence=.93),dict(weak,box=[509,142,13,15])):
+            self.assertIn(changed,observe(changed))
+        frame[134:168,480:544] = 0
+        self.assertIn(weak,observe(weak))
+
     @patch("ma9_agent.gauntlet_controls.require_clear")
     def test_summary_mission_banner_waits_for_two_buttons(self, clear):
         import numpy as np
@@ -376,6 +400,26 @@ class Acceptance(unittest.TestCase):
         for kwargs in (dict(height=18),dict(confidence=.96),dict(second="其他赛道"),dict(zoom_score=.94)):
             self.assertFalse(read("花都疾跌",**kwargs))
 
+    def test_collapsed_header_needs_two_matching_tight_reads_after_a_weak_full_width_line(self):
+        import numpy as np
+        from ma9_agent.gauntlet_guard import DailyGuard
+        source = dict(text="花都疾跌", box=[85,217,71,42], confidence=.76)
+        slot = dict(reason="missing_map",opponent_time=66.241,observed=[source["text"]],boxes=[source["box"]])
+        layout = dict(layout="challenge",diagnostics={"cells":[(58,171)]*5},slots=[slot])
+        def pair(k, name="铁塔飞跃", confidence=.99):
+            return [dict(text="花都疾驰",box=[11*k,5*k,57*k,12*k],confidence=.99),
+                    dict(text=name,box=[11*k,21*k,57*k,12*k],confidence=confidence)]
+        sample = SimpleNamespace(frame=np.zeros((720,1280,3),np.uint8),words=[source])
+        for good,last in [(True,pair(3)),(False,pair(3,"其他赛道")),(False,pair(3,confidence=.94)),(False,[])]:
+            io = Mock()
+            io.ocr_fn.side_effect = [pair(3,confidence=.88),pair(4),pair(2),last]
+            replaced = []
+            extra = DailyGuard.missing_map_rows(io,sample,layout,catalog={("花都疾驰","铁塔飞跃")},replaced=replaced)
+            self.assertEqual(bool(extra),good)
+            self.assertEqual(replaced,[source] if good else [])
+            self.assertEqual(sample.words,[source])
+            io.tap.assert_not_called()
+
     def test_rolling_fragment_is_only_excluded_from_other_searches(self):
         from ma9_agent.duel_vehicle_runtime import _unrelated_fragment
         note = dict(reason="identity_declined", visible_name=[":TH0RE LC750","HTI","LOC"])
@@ -477,6 +521,180 @@ class Acceptance(unittest.TestCase):
             sample.words.append({"text": "升级"})
             with self.assertRaises(Halt):
                 handle_guide(io, sample)
+
+    @patch("ma9_agent.gauntlet_controls.reject_risk")
+    @patch("ma9_agent.popup_vision.mechanic_controls")
+    def test_guide_late_checkmark_can_only_be_ticked_once(self, controls, _):
+        before = ((100, 620), False, (980, 630), "下一步")
+        after = (before[0], True, *before[2:])
+        for reads, ok in (([before, before, after], True), ([before] * 3, False),
+                          ([(before[0], False, (800, 640), before[3]), after], False),
+                          ([None, after], False)):
+            sample = SimpleNamespace(frame=None, words=[{"text": "资格赛说明"}])
+            io = Mock()
+            io.read.return_value = sample
+            controls.side_effect = [before, before, *reads]
+            if ok:
+                handle_guide(io, sample)
+            else:
+                with self.assertRaises(Halt):
+                    handle_guide(io, sample)
+            self.assertEqual([c.args[0] for c in io.tap.call_args_list],
+                             [before[0]] + ([before[2]] if ok else []))
+
+    @patch("ma9_agent.gauntlet_controls.reject_risk")
+    @patch("ma9_agent.popup_vision.mechanic_controls")
+    def test_duel_guide_waits_out_small_movement_and_rejects_new_content(self, controls, _):
+        before = ((100, 620), False, (980, 630), "下一步")
+        shifted = ((101, 620), False, (982, 630), "下一步")
+        checked = (shifted[0], True, *shifted[2:])
+        sample = SimpleNamespace(frame=None, words=[{"text": "资格赛说明"}])
+        for tail, ok in (([shifted, checked], True), ([before], False), ([checked], False),
+                         ([(*shifted[:3], "确认")], False), ([None], False)):
+            io = Mock()
+            io.read.return_value = sample
+            controls.side_effect = [before, shifted, *tail]
+            if ok:
+                handle_guide(io, sample)
+            else:
+                with self.assertRaises(Halt):
+                    handle_guide(io, sample)
+            self.assertEqual([c.args[0] for c in io.tap.call_args_list],
+                             [shifted[0], shifted[2]] if ok else [])
+
+    def test_duel_completed_reward_reminder_rechecks_heading_and_box_before_continue(self):
+        import numpy as np
+        from ma9_agent.common_popups import CommonPopupKind as Kind, is_checkbox_guide
+        from ma9_agent.gauntlet_daily_fsm import observe_gauntlet_screen
+        from ma9_agent.gauntlet_guard import Sample
+
+        def page(checked=False, heading="全部奖励已领取", button="继续", extra=""):
+            frame = np.zeros((720,1280,3),np.uint8)
+            frame[620:700,1060:1240] = (10,245,180)
+            frame[638:682,148:192] = 170
+            frame[640:680,150:190] = 0
+            frame[650:670,205:300] = 255
+            if checked:
+                frame[655:665,163:177] = 255
+            words = [dict(text=t,box=box,confidence=.98) for t,box in (
+                (heading,[490,130,300,60]),("今日不再提醒",[200,640,160,40]),
+                (button,[1100,640,100,40]),(extra,[430,347,160,40])) if t]
+            return Sample(frame,words,None,None)
+
+        for heading, kind in (
+            ("全部奖励已领取",Kind.ALL_REWARDS_COMPLETED), ("全部奖励已完成",Kind.ALL_REWARDS_COMPLETED),
+            ("ALL REWARDS CLAIMED",Kind.ALL_REWARDS_COMPLETED), ("欢迎来到擂台赛",Kind.GAUNTLET_WELCOME_GUIDE),
+            ("欢迎加入俱乐部",Kind.WELCOME_CLUB), ("WELCOME TO THE CLUB",Kind.WELCOME_CLUB)
+        ):
+            before, after = page(heading=heading), page(True,heading)
+            det = observe_gauntlet_screen(before.words,frame=before.frame).popup
+            self.assertTrue(is_checkbox_guide(det))
+            self.assertEqual(det.kind,kind)
+            for initial, clicks in ((before,[(170,660),(1150,660)]),(after,[(1150,660)])):
+                io = Mock()
+                io.read.side_effect = [initial,after,after]
+                handle_guide(io,initial,kind=det.kind)
+                self.assertEqual([c.args[0] for c in io.tap.call_args_list],clicks)
+        for bad in (page(True,"资格赛说明"),page(True,button="开始"),page(True,extra="领取"),
+                    page(True,extra="购买"),page(True,extra="授权"),page(True,extra="账号登录")):
+            io = Mock()
+            io.read.side_effect = [page(),bad]
+            with self.assertRaises(Halt):
+                handle_guide(io,page(),kind=Kind.ALL_REWARDS_COMPLETED)
+            self.assertEqual([c.args[0] for c in io.tap.call_args_list],[(170,660)])
+
+    def test_duel_information_reminder_cannot_use_old_close_and_two_guides_get_one_click_each(self):
+        import cv2
+        import numpy as np
+        from pathlib import Path
+        from ma9_agent.gauntlet_guard import Sample
+        from ma9_agent.gauntlet_controls import duel_welcome_close
+        from ma9_agent.gauntlet_daily_fsm import run_gauntlet_daily_loop, GauntletDailyMode, GauntletDailyPolicy
+
+        def page(checked=False, *, reminder=True, glyph=True, heading=None, extra=None):
+            f = np.zeros((720,1280,3),np.uint8)
+            if heading:
+                parts = [(heading,[449,135,275,42]),("继续",[1100,640,100,40])]
+                f[620:700,1060:1240] = (10,245,180)
+            else:
+                parts = [("信息",[596,108,77,45]),("欢迎来到对决模式",[448,191,373,45]),
+                         ("未取得排名",[554,352,158,41])]
+                tab = np.array([[1162,101],[1212,101],[1212,157],[1119,157],[1119,147]])
+                cv2.fillConvexPoly(f,tab,(90,15,244))
+                if glyph:
+                    yy,xx = np.indices((25,26))
+                    f[117:142,1169:1195][np.minimum(abs(xx-yy-.5),abs(xx+yy-24.5))<2] = 255
+            if reminder:
+                parts.append(("今日不再提示",[200,640,160,40]))
+                f[638:682,148:192] = 170
+                f[640:680,150:190] = 0
+                f[650:670,205:300] = 255
+                if checked:
+                    f[655:665,163:177] = 255
+            if extra:
+                parts.append((extra,[570,450,99,36]))
+            return Sample(f,[dict(text=t,confidence=.97,box=b)for t,b in parts],None,None)
+
+        def run(samples, budget=None):
+            with patch("ma9_agent.gauntlet_daily_fsm.DailyGuard") as guard:
+                io = guard.return_value
+                io.recheck_bo5.side_effect = lambda sample:sample
+                io.read.side_effect = samples
+                ctx = SimpleNamespace(tasker=SimpleNamespace(stopping=False))
+                policy = GauntletDailyPolicy(mode=GauntletDailyMode.SANDBAG_DAILY,allow_start_race=True,
+                                             max_steps=1 if budget else 2)
+                summary = run_gauntlet_daily_loop(ctx,policy,evidence_dir=None,budget_root=budget)
+                return summary,[c.args[0] for c in io.tap.call_args_list]
+
+        guide,yes,plain = page(),page(True),page(reminder=False)
+        self.assertIsNone(duel_welcome_close(guide))
+        self.assertIsNotNone(duel_welcome_close(plain))
+        club,chosen = page(heading="欢迎加入俱乐部"),page(True,heading="欢迎加入俱乐部")
+        summary,clicks = run([guide,guide,yes,yes,club,club,chosen,plain])
+        self.assertEqual([r["kind"] for r in summary.history],["gauntlet_welcome_guide","welcome_club"])
+        self.assertEqual(clicks,[(170,660),(1182,129),(170,660),(1150,660)])
+        summary,clicks = run([guide,guide,yes]+[yes]*4)
+        self.assertEqual(summary.stop_reason,"guide_return_unverified")
+        self.assertEqual(clicks,[(170,660),(1182,129)])
+        summary,clicks = run([guide,guide,yes,plain])
+        self.assertEqual(summary.stop_reason,"guide_return_unverified")
+        self.assertEqual(clicks,[(170,660),(1182,129)])
+        for bad in (page(glyph=False),page(extra="¥6"),page(extra="登录"),page(extra="确认购买"),
+                    page(extra="取消"),page(extra="付款"),page(extra="蓝币")):
+            summary,clicks = run([bad,bad])
+            self.assertFalse(clicks,summary)
+            self.assertNotEqual(summary.status,"stop_runtime_error")
+
+        def words(*texts):
+            return Sample(np.zeros_like(guide.frame),
+                          [dict(text=t,box=[540,150,170,38],confidence=.99) for t in texts],None,None)
+        first,lobby = words("每日挑战奖励","点击继续"),words("对决","挑战","防御")
+        reward,checked = page(heading="全部奖励已领取"),page(True,heading="全部奖励已领取")
+        with tempfile.TemporaryDirectory() as root:
+            summary,clicks = run([first,reward,reward,checked,lobby],Path(root)/"config")
+            self.assertEqual(summary.status,"max_steps")
+            self.assertEqual(summary.history[0]["action"],"resume_daily_reward")
+            self.assertEqual(clicks,[(170,660),(1150,660)])
+            self.assertEqual(summary.claimed_chest_tiers,[])
+            self.assertFalse(list(Path(root).rglob("*.done")))
+            summary,clicks = run([first,guide],Path(root)/"config")
+            self.assertEqual(summary.stop_reason,"unexpected_series_popup")
+            self.assertFalse(clicks)
+
+            from test_mp_entry import word
+            title = [word("你的俱乐部达成了",638,93),word("该里程碑!",632,126)]
+            flash = Sample(np.zeros_like(guide.frame),title,None,None)
+            panel = flash.frame.copy()
+            panel[556:644,293:614] = 250
+            panel[556:644,668:988] = (76,245,197)
+            modal = Sample(panel,[*title,word("稍后领取",452,598),word("前往领奖",826,598)],None,None)
+            summary,clicks = run([first,flash,modal,modal,lobby],Path(root)/"config")
+            self.assertEqual((summary.status,clicks),("max_steps",[(452,598)]))
+            for rows in (modal.words[:-1],modal.words+[word("购买",789,411,.05)]):
+                bad = Sample(panel,rows,None,None)
+                summary,clicks = run([first,modal]+[bad]*8,Path(root)/"config")
+                self.assertFalse(clicks)
+                self.assertNotEqual(summary.status,"stop_runtime_error")
 
     def test_minor_grade_overlay_cannot_change_plaque(self):
         from ma9_agent.gauntlet_daily_fsm import card_profile

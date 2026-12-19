@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from .mp_hub import read_hub, upper_entry
 from .mp_classic_screen import (
     CLASSIC_RATING_THRESHOLDS, MP_INTRO_RATING_ROI_720P, MP_INTRO_BOTTOM_ROI_720P,
     MP_DETAIL_FUEL_ROI_720P, MP_DETAIL_PLAY_BTN_ROI_720P, MP_DETAIL_TD_ON_ROI_720P,
@@ -43,7 +44,7 @@ import numpy as np
 from .common_popups import (
     PASS_UNLOCK_CHECK, CommonPopupKind, PopupActionKind, classify_common_popup,
     DAILY_AD_CHECK, close_verified_daily_ad, close_verified_pass_unlock, close_verified_refill, confirm_popup,
-    dismiss_common_popups, find_modal_pink_close_x, navigation_wait,
+    dismiss_common_popups, find_modal_pink_close_x, is_checkbox_guide, navigation_wait, recheck_hub,
     is_modal_top_bar_dimmed, is_in_race_pause_menu_visual,
 )
 from .currency_guard import has_blue_token_pixels
@@ -82,6 +83,8 @@ from .vehicle_screen import (
 )
 from .vehicle_selector import PageTracker, SelectionStatus, pixel_fingerprint_2x3
 from .mp_car_policy import (
+    FULL_AND_LEAGUE,
+    FULL_SCORE_RULES,
     load_mp_car_selection_strategy,
     parse_custom_priority_cars,
     build_effective_car_strategy,
@@ -107,8 +110,16 @@ def _emit_mp_gui_log(context: Any, text: str, *, enabled: bool = True) -> None:
     """Emit a live Chinese status line to stdout and MFAAvalonia's focus log pane."""
     if not enabled or not text:
         return
+    from .device_port import AndroidContextBridge
+    from .player_workflow import gui_display
+    text = gui_display(text)
     print(text, flush=True)
-    if _is_stopping(context) or not hasattr(context, "run_action"):
+    if _is_stopping(context):
+        return
+    if isinstance(context, AndroidContextBridge):
+        context.emit_gui_log(text)
+        return
+    if not hasattr(context, "run_action"):
         return
     try:
         entry = "MA9MPProgressLog"
@@ -202,7 +213,13 @@ def _intro_observation(context, frame, words, *, capture_fn, ocr_fn, sleep):
         if _is_stopping(context) or mp_navigation_blocked(frame, words):
             break
         popup = classify_common_popup(words, frame=frame, allow_settlement=True)
-        if not navigation_wait(frame, words, popup):
+        wait = navigation_wait(frame, words, popup)
+        if wait == "recheck_price":
+            pair = recheck_hub(context, frame, words, capture_fn=capture_fn, ocr_fn=ocr_fn, sleep=sleep)
+            if pair and not _is_stopping(context):
+                return pair[0], pair[1], True
+            break
+        if not wait:
             return frame, words, popup is None and not _is_stopping(context)
         if retry == 6:
             break
@@ -256,10 +273,26 @@ def _navigate_home_to_classic_intro(
         if lobby.on_intro_screen:
             return cur_frame, cur_words, lobby
 
-        # 1. If on Multiplayer Hub (3-card or 4-card weekend), click the Classic Series card
-        classic_xy = _find_box(cur_words, ("经典系列赛", "世界系列赛", "CLASSIC"), y_lo=320, y_hi=580, x_hi=560)
-        if classic_xy is not None:
-            if not _tap(context, classic_xy[0], max(240, classic_xy[1] - 40)):
+        # Only the World Series column can enter MP1, including on a four-card weekend.
+        upper = upper_entry(cur_words)
+        if upper:
+            # The hub can reflow from four panels to three as an event ends.
+            # Confirm the same target after a fresh, unobstructed observation.
+            from .screen_risk import risk_words, store_grid
+            if risk_words(cur_words) or store_grid(cur_words):
+                return cur_frame, cur_words, MPLobbyStatus(False, None, "guard")
+            sleep(.18)
+            if _is_stopping(context):
+                break
+            cur_frame = capture_fn(context)
+            cur_words = ocr_fn(context, cur_frame, (0, 0, 1280, 720))
+            cur_frame, cur_words, clear = _intro_observation(
+                context, cur_frame, cur_words, capture_fn=capture_fn, ocr_fn=ocr_fn, sleep=sleep)
+            second = upper_entry(cur_words)
+            if (not clear or not second or risk_words(cur_words) or store_grid(cur_words)
+                    or second.text != upper.text or abs(upper.x-second.x) > 5 or abs(upper.y-second.y) > 5):
+                return cur_frame, cur_words, MPLobbyStatus(False, None, "hub_changed")
+            if not _tap(context, round(second.x), round(second.y) - 40):
                 break
             for _ in range(16):
                 if _is_stopping(context):
@@ -273,6 +306,9 @@ def _navigate_home_to_classic_intro(
                 if lobby.on_intro_screen:
                     return cur_frame, cur_words, lobby
             continue
+
+        if read_hub(cur_words):
+            return cur_frame, cur_words, MPLobbyStatus(False, None, "upper_unavailable")
 
         # 2. If on another Home tab, click the bottom "多人 / 多人游戏" tab and wait for Hub to appear
         mp_tab_xy = _find_box(cur_words, ("多人", "MULTIPLAYER"), y_lo=610, y_hi=720)
@@ -289,8 +325,7 @@ def _navigate_home_to_classic_intro(
                 cur_words = ocr_fn(context, cur_frame, (0, 0, 1280, 720))
                 if (
                     read_mp_lobby_status(cur_words).on_intro_screen
-                    or _find_box(cur_words, ("经典系列赛", "世界系列赛", "CLASSIC"), y_lo=320, y_hi=580, x_hi=560)
-                    is not None
+                    or upper_entry(cur_words) is not None
                 ):
                     break
             continue
@@ -545,14 +580,15 @@ def run_mp_repeatable_loop(
     garage_sightings = {}
     if not series:
         from .mp_car_selection import stock_ranks
-        from .car_slots import interface_slots, read_slots
-        slots = interface_slots(context)
+        from .car_slots import interface_slots, read_slots, LeagueOrders
+        slots = interface_slots(context, scope="classic")
         if slots is None:
             slots = {league.label: cfg for league in League
                      if (cfg := read_slots(root, "classic." + league.label))}
-        elif slots:
+        elif slots and not isinstance(slots, LeagueOrders):
             slots = {"current": slots}
         car_strategy["_car_slots"] = slots
+        car_strategy["_slot_layouts"] = {}
         if allow_rank_fallback is not None:
             car_strategy["allow_rank_fallback"] = allow_rank_fallback
         car_strategy["_stock_ranks"] = stock_ranks(root)
@@ -586,6 +622,8 @@ def run_mp_repeatable_loop(
     full = (0, 0, 1280, 720)
     network = (CommonPopupKind.SERVER_ERROR.value, CommonPopupKind.CONNECTION_ERROR.value)
     rule = str(stop_rule or "none").strip().lower()
+    if rule == FULL_AND_LEAGUE and target_league_enum is None:
+        raise ValueError("invalid event choices")
 
     from .mp_workflows import RunDisplay
     display = RunDisplay.from_options(series, target, workflow_offset, rule, stop_target_milestone, target_league_enum)
@@ -664,7 +702,8 @@ def run_mp_repeatable_loop(
                 ts=time.strftime("%Y-%m-%dT%H:%M:%S"), **fields))
 
     def log(message):
-        _emit_mp_gui_log(context, f"[多人] {message}", enabled=emit_gui_log)
+        from .player_workflow import gui_line
+        _emit_mp_gui_log(context, gui_line(display.event, message), enabled=emit_gui_log)
 
     def balance(stage, frame, words):
         samples = []
@@ -881,6 +920,7 @@ def run_mp_repeatable_loop(
                         continue
                     return "intro_navigation_failed"
             required = {"target_rank": lobby.rank_position, "target_rating": lobby.rating,
+                        FULL_AND_LEAGUE: lobby.milestone_score,
                         "series_full": lobby.milestone_score,
                         "series_full_or_legend": True if lobby.league == League.LEGEND else lobby.milestone_score,
                         "target_milestone": lobby.milestone_score, "league_or_rank": lobby.rank_position,
@@ -907,7 +947,7 @@ def run_mp_repeatable_loop(
                     lobby.league.label != continuation["league"] or lobby.rating != continuation["rating"]
                     or stats.balance_snapshots[-1]["blue_tokens"] != continuation["balance"]):
                 return "resume_mismatch"
-            if hit:
+            if hit and rule != FULL_AND_LEAGUE:
                 row["stop_reason"] = reason
                 return "stopped_target_reached"
             # Recheck after slow OCR. Detail and Intro share identical Start coordinates.
@@ -915,7 +955,7 @@ def run_mp_repeatable_loop(
             fresh_words = checked_ocr(context, fresh, full)
             refreshed = read_mp_lobby_status(fresh_words, frame=fresh)
             if (not refreshed.on_intro_screen or refreshed.league != lobby.league
-                    or (rule in ("series_full", "series_full_or_legend")
+                    or (rule in FULL_SCORE_RULES
                         and refreshed.milestone_score != lobby.milestone_score)
                     or read_mp_detail_status(fresh, fresh_words).touchdrive_on is not None
                     or classify_common_popup(fresh_words, frame=fresh, allow_settlement=True)):
@@ -967,6 +1007,7 @@ def run_mp_repeatable_loop(
     def settle():
         nonlocal errors
         candidate = None
+        settlement_guides = set()
         popup_attempts = 0
         chest_continue = False
         rating_pending = rating_clean = None
@@ -1167,11 +1208,19 @@ def run_mp_repeatable_loop(
                     return "progress_write_failed"
             row["settlement_rewards"].update(result.values)
             if det:
+                if det.kind == CommonPopupKind.STAR_UP_OR_UNLOCK_CAR and (series or row.get("star_deferred")):
+                    return "stopped_popup_guard"
+                if det.kind in settlement_guides:
+                    continue
                 if det.action == PopupActionKind.CHECK_AND_CONFIRM:
                     failure = confirm_popup(context, det, dynamic_reward_picker=reward_picker, **io)
                     if failure:
                         row["popup_failure"] = failure
                         return "stopped_popup_guard"
+                    if det.kind == CommonPopupKind.STAR_UP_OR_UNLOCK_CAR:
+                        row["star_deferred"] = True
+                    elif is_checkbox_guide(det):
+                        settlement_guides.add(det.kind)
                 elif det.action in (PopupActionKind.CLICK_TARGET, PopupActionKind.CLICK_CLOSE_X) and det.target:
                     if not series and det.kind == CommonPopupKind.SETTLEMENT_CONTINUE and (
                             rating_offer(words) or det.reason == "settlement_miss_out_skip_ad"):
@@ -1189,8 +1238,6 @@ def run_mp_repeatable_loop(
                     if series and det.kind == CommonPopupKind.SETTLEMENT_CONTINUE:
                         if not series.ready_to_continue(row, frame, words, det.target):
                             continue
-                    if series and det.kind == CommonPopupKind.STAR_UP_OR_UNLOCK_CAR:
-                        return "stopped_popup_guard"
                     if not _tap(context, *det.target):
                         return "settlement_click_failed"
                     chest_continue = (row.get("promotion_chest")
@@ -1259,8 +1306,13 @@ def run_mp_repeatable_loop(
                 latest = series.returned(fresh, fresh_words)
                 stable = bool(latest and latest == lobby and stats.balance_snapshots[-1]["blue_tokens"] is not None)
             else:
+                prior_lobby = lobby
                 lobby = read_mp_lobby_status(fresh_words, frame=fresh)
                 stable = lobby.on_intro_screen if page == "intro" else selected_league(fresh) == listed
+                if rule == FULL_AND_LEAGUE and page == "intro":
+                    stable = (stable and lobby.league is not None and lobby.milestone_score is not None
+                              and (lobby.league, lobby.milestone_score)
+                              == (prior_lobby.league, prior_lobby.milestone_score))
             if overlay or not stable or is_race_hud_alive(fresh, bgr=True).alive:
                 event("return_interrupted", page=page)
                 candidate = None
@@ -1406,6 +1458,7 @@ def run_mp_repeatable_loop(
 
     pending_rejection = None
     probe = MatchProbe()
+    matching_guides = set()
 
     def interrupt_screen(frame, stage, candidate=None):
         nonlocal errors, purchase_frame
@@ -1416,18 +1469,18 @@ def run_mp_repeatable_loop(
             read_score=series.confirmed_loading_score if series and stage == "matching" else None,
         )
         check()
-        if (stage == "matching" and verdict.popup
-                and verdict.popup.kind == CommonPopupKind.GAMEPLAY_MECHANIC_TIP):
+        if stage == "matching" and is_checkbox_guide(verdict.popup):
             if purchase_frame is not None:
                 return "passive_only"
-            if not row.get("start_sent") or row.get("mechanic_tip"):
+            if not row.get("start_sent") or verdict.popup.kind in matching_guides:
                 return "stopped_popup_guard"
-            row["mechanic_tip"] = True
             failure = confirm_popup(context, verdict.popup, **io)
             check()
             if failure:
                 event("mechanic_tip_blocked", reason=failure)
                 return "stopped_popup_guard"
+            row["mechanic_tip"] = True
+            matching_guides.add(verdict.popup.kind)
             event("mechanic_tip")
             sleep(1.25)
             check()
@@ -1582,6 +1635,7 @@ def run_mp_repeatable_loop(
     def play():
         nonlocal errors, pending_rejection, training_tape
         probe.reset()
+        matching_guides.clear()
         if controls:
             prior = stats.balance_snapshots[-1] if stats.balance_snapshots else {}
             if controls.review(stats.blue_tokens_latest, prior.get("coins")):
@@ -1873,19 +1927,13 @@ def run_mp_repeatable_loop(
         event("finish", status=status, completed=stats.matches_completed)
         persist("summary", atomic_json, session / "summary.json", out)
         label = {
-            "completed": "任务完成", "dry_run_ready": "选车预演就绪，未开赛",
-            "stopped_target_reached": "达标停止", "stopped": "已停止",
             "unsafe_detail": "车辆详情不满足开赛条件", "vehicle_changed": "车型复核不一致",
             "rating_changed": "性能分变化", "fuel_changed": "油量变化",
             "below_rank_floor": "当前性能分未超过国服满改分的 90%",
-            "unknown_max_rank": "无法确认车型对应的国服满改分",
             "entry_unconfirmed": "未能确认入赛，请检查游戏画面",
-            "account_conflict": "检测到其他设备登录，请核对账号和本局状态，未自动顶回",
             "disconnected_result": "比赛连接已断开，请核对结果，未重新发车",
             "server_result_unknown": "服务器报错，无法确认本局状态，请检查游戏画面",
             "hud_not_restored": "恢复后未看到比赛画面，请核对本局状态",
-            "selection_failed:position_obstructed": "定位时车辆列表被遮挡或筛选已改变，请检查画面",
-            "selection_failed:position_detail_changed": "定位后实际车型或性能分变化，已停止开赛",
             "selection_failed:card_click_failed": "选车操作未确认，请检查当前车辆详情",
             "match_rejected": "匹配失败，已返回多人上。未确认入赛，本次发车仍计入上限",
             "match_state_changed": "服务器错误后评级、余额、车辆或油量变化，请核对后再开赛",
@@ -1899,31 +1947,36 @@ def run_mp_repeatable_loop(
             "huawei_recovery_failed": "华为推广或主导航未核实，已停止",
             "race_unconfirmed": "比赛画面丢失，未确认赛果，已停止且不会重新发车",
             "settlement_timeout": "未确认结算返回，请检查当前画面，勿重复开赛",
-            "result_unknown": "比赛结果未确认", "selection_failed:no_playable_car_found": "没有符合条件的车辆",
+            "result_unknown": "比赛结果未确认",
             "stop_metric_unknown": "无法读清停止条件所需的分数或排名，请检查赛事介绍页",
             "refill_closed": "已关闭补充弹窗，请检查剩余油量或门票",
             "refill_state_changed": "关闭补充弹窗后段位或余额未能核对，请检查游戏",
             "selection_failed:ordered_anchor_unconfirmed": "未看到段位切换，请等列表停稳后重试",
             "selection_failed:ordered_viewport_changed": "列表发生变化，已停止选车，请等画面稳定后重试",
             "selection_failed:ordered_relocation_failed": "未能再次找到候选车，请检查车辆和油量",
-        }.get(status, f"运行中止（{status}）")
+        }.get(status)
         if series:
             label = stop_message(status, series.event) or label
+        from .player_workflow import current, gui_line, reported_stop, stop_message as player_message
+        level, label = player_message(status, default=label)
+        detail = ""
         if status == "stopped_target_reached" and out.get("stop_reason"):
-            label = out["stop_reason"]
+            detail = str(out["stop_reason"])
         if status == "stopped_target_reached" and not stats.start_operations:
             wallet = stats.balance_snapshots[-1] if stats.balance_snapshots else {}
             blue = wallet.get("blue_tokens") if wallet.get("stage") == "intro" else None
             suffix = f"，蓝币余额 {blue:,}" if blue is not None else ""
-            log(f"{label}，已达标，本批未发车{suffix}")
+            detail = (detail + " · " if detail else "") + f"本批未发车{suffix}"
         elif allow_start_race:
             if status == "completed" and workflow_offset is not None:
                 label = "本批已结算"
-            log(f"{label}，本次完成 {display.count(stats.matches_completed)} 局，{stats.format_summary_line()}")
-        elif status == "dry_run_ready":
-            log(label)
-        else:
-            log(f"预演未完成，未开赛。{label}")
+            totals = f"本次完成 {display.count(stats.matches_completed)} 局，{stats.format_summary_line()}"
+            detail = (detail + " · " if detail else "") + totals
+        elif status != "dry_run_ready":
+            detail = "预演未完成，未开赛"
+        _emit_mp_gui_log(context, gui_line(display.event, label, detail, level=level), enabled=emit_gui_log)
+        if emit_gui_log and current.get() is not None:
+            reported_stop.set(status)
         return out
 
     if allow_start_race and track_active:
@@ -1932,7 +1985,7 @@ def run_mp_repeatable_loop(
             return finish("progress_write_failed")
     event("begin", target=target, live=allow_start_race)
     action = f"实机开赛，{display.goal}" if allow_start_race else "选车预演，不发车"
-    log(f"{display.event} · {action}，禁止自动消费")
+    log(f"{action} · 禁止自动消费")
     while len(rounds) < max_attempts and stats.start_operations < target:
         purchase_frame = None
         training_tape = None

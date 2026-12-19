@@ -11,6 +11,13 @@ from .mp_card_screen import _norm_car_key, match_priority_car_index
 from .models import League
 from .mp_event_screen import CLASSIC_LIMIT
 
+FULL_AND_LEAGUE = "series_full_and_league"
+FULL_SCORE_RULES = frozenset(("series_full", "series_full_or_legend", FULL_AND_LEAGUE))
+
+
+def combined_goal(league: League) -> str:
+    return f"{CLASSIC_LIMIT} 分且达到{league.label}或以上"
+
 
 def load_mp_car_selection_strategy(path_or_root: str | Path | None = None) -> dict[str, Any]:
     """Load user-customizable per-league car priority config (with current rating fallback).
@@ -268,14 +275,20 @@ def check_mp_stop_condition(
         return False, None
 
     cur_lg = _coerce_league(league)
-    if rule in ("series_full", "series_full_or_legend"):
-        if milestone_score is not None and milestone_score >= CLASSIC_LIMIT:
+    tgt_lg = _coerce_league(target_league)
+    lg_hit = cur_lg is not None and tgt_lg is not None and int(cur_lg) >= int(tgt_lg)
+    if rule in FULL_SCORE_RULES:
+        # Both facts must come from the same current lobby, not earlier rounds.
+        full = type(milestone_score) is int and milestone_score >= CLASSIC_LIMIT
+        if rule == FULL_AND_LEAGUE:
+            if full and lg_hit:
+                return True, combined_goal(tgt_lg)
+            return False, None
+        if full:
             return True, f"多人上系列赛分数已达 {CLASSIC_LIMIT}"
         if rule == "series_full_or_legend" and cur_lg == League.LEGEND:
             return True, "已达到传奇联赛"
         return False, None
-    tgt_lg = _coerce_league(target_league)
-    lg_hit = cur_lg is not None and tgt_lg is not None and int(cur_lg) >= int(tgt_lg)
     rating_hit = (
         rating is not None
         and target_rating is not None

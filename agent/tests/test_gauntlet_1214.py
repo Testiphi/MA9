@@ -130,12 +130,15 @@ class SeasonTests(unittest.TestCase):
             ("挑战获胜",154),("LOTUS",309),("DS AUTOMOBILES",371)]]
         page = Sample(np.zeros((720,1280,3),np.uint8),rows,None,None)
         reject_risk(page)
-        for text in ("USD","点券","充值"):
+        for text in ("CNY", "USD", "RMB", "FENYR SUPER SPORT CNY EDITION"):
+            reject_risk(page, words=rows+[dict(text=text)])
+        for text in ("$", "￥", "¥", "£", "€", "6元", "点券", "充值"):
             with self.assertRaises(Halt):
                 reject_risk(page, words=rows+[dict(text=text)])
         rows[-1]["box"][1] = 309
+        reject_risk(page)  # LOTUS and DS must not combine into a price
         with self.assertRaises(Halt):
-            reject_risk(page)
+            reject_risk(page, words=rows + [dict(text="购买")])
 
     def test_unknown_grade_needs_two_references(self):
         from ma9_agent.gauntlet_daily_fsm import card_profile

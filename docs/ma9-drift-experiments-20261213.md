@@ -20,8 +20,8 @@
 
 ## 本轮实机
 
-试驾挑战，Zenvo Aurora Agil 4393，雄鹰之城 THROUGH THE PARK，原控制器。第 5 名，57.599 秒。蓝币未变化。纯文本 v3.1 共 117 帧、138 条输入，两类丢弃计数均为 0。五段刹车提交间隔与上限分别为 888/3600、3022/3000、2274/2000、1468/1300、2894/2800 ms。三个实验均未命中。
+试驾挑战，Zenvo Aurora Agil 4393，雄鹰之城 THROUGH THE PARK，原控制器。第 5 名，57.599 秒，评级 1108 → 1106，系列赛 896 → 976。蓝币 33358 不变，金币 12182656 → 12243944。纯文本 v3.1 共 117 帧、138 条输入，两类丢弃计数均为 0。五段刹车提交间隔与上限分别为 888/3600、3022/3000、2274/2000、1468/1300、2894/2800 ms。三个实验均未命中。
 
 结算复查把红色降分图标拆读为 5¥2，引发 event_settlement_changed。人工核对后继续领取免费奖励并跳过广告。保留原始 complete=false、confirmed=false，不纳入完整比赛。修订仅在名次页已有结果确认、分数与降分之和匹配赛前评级、继续按钮仍合规时丢弃一次可疑帧并重读。复现使用保存的画面，首次返回 False，清晰帧重新验证返回 True，持续歧义停机。尚待下一次真实结算验收。
 
-driftAudit.json 含本地包路径、校验值、成员、触控段及差异，driftAudit.py 从 MA9 根目录运行，依赖该目录内的 driftSnapA 和相邻 A9RL 仓库。driftTrialB 保存本轮磁带，driftSettlement.py 用于结算复核。证据不进发行包。
+本机证据根为 E:\hzz\work\MA9\build\MA9-local\recognition-20261213-1345。driftAudit.json 含本地包路径、校验值、成员、触控段及差异，driftAudit.py 从 MA9 根目录运行，依赖该目录内的 driftSnapA 和相邻 A9RL 仓库。driftTrialB 保存本轮磁带，driftSettlement.py 用于结算复核。证据不进发行包。

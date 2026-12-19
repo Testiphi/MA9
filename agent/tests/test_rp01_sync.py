@@ -117,6 +117,79 @@ class SyncTests(unittest.TestCase):
         write(self.scores,json.loads((self.scores).read_bytes()) | {"tracks":self.doc["tracks"][1:]})
         self.run_check("zoned car missing")
 
+    def install_prior_extension(self, **fields):
+        prior = deepcopy(self.car_doc)
+        extension = dict(title="Outside CN", score=4455, max_speed=393, acceleration=85,
+                         handling=61, nitro=76, **{"class": "S"})
+        prior["cars"].append({**extension, **fields})
+        catalog = json.loads((self.root / tx.CATALOG).read_bytes())
+        v2, v1, _ = sync.convert(tx.encode(prior), tx.encode(self.doc), catalog)
+        write(self.root / tx.STRATEGY, v2)
+        write(self.root / tx.AUTO, v1)
+        return {"cars.json": prior, "gauntlet_data.json": deepcopy(self.doc)}
+
+    def test_only_proven_previous_exclusions_can_disappear_from_source(self):
+        prior = self.install_prior_extension()
+        self.car_doc["cars"][3]["score"] = 4201
+        write(self.cars, self.car_doc)
+        with patch.object(sync, "provenance", side_effect=lambda repo, name, *_: ({}, prior[name])):
+            report, out = self.run_check()
+            catalog = report["catalog"]
+            self.assertEqual(catalog["removed"], [])
+            self.assertEqual(catalog["upstream_removed"], ["Outside CN"])
+            self.assertEqual(catalog["withdrawn_exclusions"], [
+                dict(title="Outside CN", zones=[], references=0, aliases=[],
+                     reason="not_in_cn_csv_unzoned_unreferenced")])
+            self.assertEqual(report["car_changes"], {"Car 3": {"score": [4000, 4201]}})
+            for name in (tx.CSV, tx.CATALOG, tx.AUTO):
+                self.assertEqual(out[name], (self.root / name).read_bytes())
+            result = self.apply(report["approval_sha256"])
+            self.assertEqual(result["sha256"], report["after"])
+            self.assertEqual(tx.restore(self.root, result["id"])["sha256"], report["before"])
+
+    def test_withdrawal_rejects_missing_incompatible_or_referenced_history(self):
+        prior = self.install_prior_extension()
+        with patch.object(sync, "provenance", side_effect=lambda repo, name, *_: ({}, prior[name])):
+            with patch.dict(prior, {"gauntlet_data.json": None}):
+                self.run_check("both historical inputs")
+            broken = deepcopy(prior["gauntlet_data.json"])
+            broken["tracks"][0]["五区"]["高手"][0]["time"] = 25.1
+            with patch.dict(prior, {"gauntlet_data.json": broken}):
+                self.run_check("does not reproduce installed")
+            broken["tracks"][0]["五区"]["高手"][0]["cars"][0]["name"] = "Outside CN"
+            with patch.dict(prior, {"gauntlet_data.json": broken}):
+                self.run_check("referenced car missing")
+            with patch.dict(prior["cars.json"]["cars"][-1],
+                            dict(nickname="external", zones=["四区"], star_rule=dict(min=1))):
+                self.run_check("zoned car missing")
+            # A case-only rename of an actual CN car cannot be treated as a withdrawal.
+            self.car_doc["cars"][0]["title"] = "CAR 0"
+            write(self.cars, self.car_doc)
+            self.run_check("upstream deleted vehicles")
+
+    def test_withdrawal_cannot_hide_alias_id_star_rule_or_renamed_extension(self):
+        for fields in (dict(nickname="external"), dict(vehicle_id="user-id"), dict(star_rule=dict(min=1))):
+            prior = self.install_prior_extension(**fields)
+            with self.subTest(fields=fields), patch.object(sync, "provenance",
+                    side_effect=lambda repo, name, *_: ({}, prior[name])):
+                self.run_check("upstream deleted vehicles")
+        prior = self.install_prior_extension()
+        self.car_doc["cars"].append(dict(prior["cars.json"]["cars"][-1], title="OUTSIDE CN"))
+        write(self.cars, self.car_doc)
+        with patch.object(sync, "provenance", side_effect=lambda repo, name, *_: ({}, prior[name])):
+            self.run_check("upstream deleted vehicles")
+
+    def test_catalog_format_check_preserves_local_line_endings(self):
+        path = self.root / tx.CATALOG
+        canonical, _ = sync.build_catalog(sync.csv_rows(self.csv.read_bytes()), json.loads(path.read_bytes()),
+                                          json.loads((self.root / tx.OVERRIDES).read_bytes()))
+        for blob, formatting in ((tx.encode(canonical).replace(b"\n", b"\r\n"), False),
+                                 (json.dumps(canonical).encode(), True)):
+            write(path, blob)
+            report, output = self.run_check()
+            self.assertIs(report["catalog"]["catalog_format_only"], formatting)
+            self.assertEqual(output[tx.CATALOG], blob)
+
     def test_invalid_references_and_fields(self):
         for case,error in [("unknown","unknown reference"),("multi","single car"),
                            ("time","invalid time"),("tier","missing or extra tier"),

@@ -127,6 +127,12 @@ class DailyLootTests(unittest.TestCase):
         self.s.read.side_effect = lambda _: setattr(self.s, "rows", [])
         self.s.recheck_receipt()
         self.assertEqual(self.s.read.call_count, 2)
+        gold = dict(text="82,010+", confidence=.98, box=[900, 16, 60, 20])
+        self.s.rows = [weak, gold]
+        after = iter([[gold], [dict(gold, text="82,009+")]])
+        self.s.read.side_effect = lambda _: setattr(self.s, "rows", next(after))
+        with self.assertRaisesRegex(RuntimeError, "settlement changed"):
+            self.s.recheck_receipt()
         self.s.rows = [weak]
         self.s.read.side_effect = None
         with self.assertRaisesRegex(RuntimeError, "currency unconfirmed"):
@@ -135,6 +141,126 @@ class DailyLootTests(unittest.TestCase):
         self.s.rows = [dict(weak, text="¥6")]
         with self.assertRaisesRegex(RuntimeError, "unsafe settlement"):
             self.s.settle((100, 200))
+
+    def test_obstacle_guide_only_after_start_and_two_full_captures(self):
+        from ma9_agent.daily_loot import obstacle_guide
+        s = self.s
+        s.frame[612:689,1000:1260] = (0,236,203)
+        cv2.rectangle(s.frame,(48,629),(90,671),(168,168,168),2)
+        s.frame[642:659,99:175] = 245
+        s.text = "新游戏机制冲破障碍"
+        s.check = Mock()
+        s.rows = [dict(text=t, confidence=.985, box=b) for t,b in [
+            ("新游戏机制", [2,64,162,56]), ("冲破障碍", [36,99,269,102]),
+            ("进行氮气爆发或360度旋转击破赛道上的物品", [82,161,384,73]),
+            ("不再提示",[94,637,91,28]), ("开始",[1096,631,65,41])]]
+        self.assertEqual(obstacle_guide(s.frame, s.rows), (1128,652))
+        split = [*s.rows[:3],dict(s.rows[3],text="不再",box=[94,637,43,28]),
+                 dict(s.rows[3],text="提示",box=[141,638,44,28]),s.rows[4]]
+        self.assertEqual(obstacle_guide(s.frame, split), (1128,652))
+        for bad in (dict(split[4],confidence=.90),dict(split[4],box=[141,650,44,28])):
+            self.assertIsNone(obstacle_guide(s.frame, [*split[:4],bad,split[5]]))
+        for label in ("今日不再提醒", "今天不再提示", "不再显示"):
+            alt = [dict(r, text=label) if r["text"] == "不再提示" else r for r in s.rows]
+            self.assertEqual(obstacle_guide(s.frame, alt), (1128,652))
+        for label in ("今日不再提示购买", "不再提示?", "取消", "不再询问"):
+            alt = [dict(r, text=label) if r["text"] == "不再提示" else r for r in s.rows]
+            self.assertIsNone(obstacle_guide(s.frame, alt))
+        for t in ("¥2","是否","购买","蓝币","取消","开始","性能分","票券","价格","广告"):
+            extra = dict(text=t, confidence=.96, box=[488,417,122,36])
+            self.assertIsNone(obstacle_guide(s.frame,s.rows+[extra]))
+        for i in range(len(s.rows)):
+            self.assertIsNone(obstacle_guide(s.frame,s.rows[:i]+s.rows[i+1:]))
+        self.assertIsNone(obstacle_guide(s.frame*0,s.rows))
+        s.racing = True
+        with self.assertRaises(RuntimeError):
+            s.race_guide()
+        s.after_start = True
+        s.read.side_effect = RuntimeError("stop")
+        with self.assertRaisesRegex(RuntimeError, "stop"):
+            s.race_guide()
+        s.tap.assert_not_called()
+        s.read.side_effect = None
+        s.read.reset_mock()
+        def mark(x,y,why):
+            if why == "guide_checkbox":
+                self.assertLessEqual(abs(x-69)+abs(y-650),2)
+                s.frame[645:655,64:74] = 255
+        s.tap.side_effect = mark
+        with patch("ma9_agent.daily_loot.wait_or_stop"):
+            s.race_guide()
+        self.assertEqual([c.args[2] for c in s.tap.call_args_list], ["guide_checkbox","guide_confirm"])
+        self.assertEqual(s.tap.call_args_list[-1].args, (1128,652,"guide_confirm"))
+        s.tap.reset_mock()
+        s.race_guide()
+        s.tap.assert_called_once_with(1128,652,"guide_confirm")
+
+    def test_loading_reward_reminder_cannot_turn_into_a_start_or_another_guide(self):
+        s = self.s
+        s.after_start, s.racing = True, True
+        s.frame[612:689,1000:1260] = (0,236,203)
+        cv2.rectangle(s.frame,(48,629),(90,671),(168,168,168),2)
+        s.frame[642:659,99:175] = 245
+        s.check = Mock()
+        for case in ("checked","start","changed"):
+            s.tap.reset_mock()
+            s.text = "全部奖励已领取今日不再提示"
+            s.rows = [dict(text=t,confidence=.985,box=b) for t,b in [
+                ("全部奖励已领取",[450,143,260,60]), ("今日不再提示",[94,637,141,28]),
+                ("开始" if case == "start" else "继续",[1096,631,65,41])]]
+            def read(_):
+                if case == "changed":
+                    s.rows[0]["text"] = "玩法说明"
+            s.read.side_effect = read
+            s.frame[645:655,64:74] = 255 if case == "checked" else 0
+            if case == "checked":
+                s.race_guide()
+                s.tap.assert_called_once_with(1128,652,"guide_confirm")
+            else:
+                with self.assertRaises(RuntimeError):
+                    s.race_guide()
+                s.tap.assert_not_called()
+
+    def test_loading_chain_rechecks_each_distinct_reminder_once_and_keeps_guard_on_repeats(self):
+        from ma9_agent.common_popups import CommonPopupKind as Kind
+        s = self.s
+        s.after_start, s.racing = True,True
+        s.check = Mock()
+        s.frame[612:689,1000:1260] = (0,236,203)
+        cv2.rectangle(s.frame,(48,629),(90,671),(168,168,168),2)
+        s.frame[642:659,99:175] = 245
+        s.frame[645:655,64:74] = 255
+        seen = set()
+        for title,kind in (("欢迎加入俱乐部",Kind.WELCOME_CLUB),("全部奖励已完成",Kind.ALL_REWARDS_COMPLETED)):
+            s.text = title+"不再提示继续"
+            s.rows = [dict(text=t,confidence=.985,box=b) for t,b in [
+                (title,[450,143,260,60]),("不再提示",[94,637,91,28]),("继续",[1096,631,65,41])]]
+            self.assertEqual(s.race_guide(seen),kind)
+            seen.add(kind)
+            self.assertIsNone(s.race_guide(seen))
+            self.assertEqual(s.tap.call_count,len(seen))
+        s.rows.append(dict(text="¥6",confidence=.9,box=[510,275,81,31]))
+        with self.assertRaisesRegex(RuntimeError,"loading interrupted"):
+            s.race_guide(seen)
+        self.assertEqual(s.tap.call_count,2)
+
+    def test_split_reward_timer_rechecked_with_unchanged_result(self):
+        s = self.s
+        s.text = "你的用时比赛奖励01:25:234总金币继续"
+        s.race_time = "01:25.234"
+        ordinary = [dict(text=t, confidence=.99, box=b) for t,b in [
+            ("你的用时",[244,115,90,27]), ("比赛奖励",[281,50,163,54]),
+            ("01:25:234",[350,114,133,28]), ("继续",[1024,635,57,32])]]
+        suspect = ordinary + [dict(text="¥", confidence=.32, box=[946,252,23,24])]
+        s.rows = suspect
+        s.read.side_effect = lambda _: setattr(s,"rows",ordinary)
+        s.recheck_receipt()
+        self.assertEqual(s.read.call_count, 2)
+        s.rows = suspect
+        s.race_time = "01:25.235"
+        with self.assertRaisesRegex(RuntimeError,"unverified settlement currency"):
+            s.recheck_receipt()
+        s.tap.assert_not_called()
         self.s.tap.assert_not_called()
 
     def test_gallery_purchase_and_unverified_guide_do_not_receive_input(self):
@@ -225,6 +351,85 @@ class DailyLootTests(unittest.TestCase):
             self.s.settle((100,200))
         self.s.tap.assert_called_once_with(1050,650,"result")
 
+    def test_completed_reward_tip_during_settlement_checks_once_and_cannot_start(self):
+        s = self.s
+        blank = s.frame.copy()
+        guide = blank.copy()
+        guide[612:689,1000:1260] = (0,236,203)
+        cv2.rectangle(guide,(48,629),(90,671),(168,168,168),2)
+        guide[642:659,99:175] = 245
+        checked = guide.copy()
+        checked[645:655,64:74] = 255
+        result = ("比赛结果你的用时01:19:852时间", blank,
+                  [dict(text="继续",confidence=.98,box=[1000,630,100,40])])
+        prize,hub = ("prize",blank,[]), ("hub",blank,[])
+        def tip(image,label="继续",extra=""):
+            rows = [dict(text=t,confidence=.985,box=b) for t,b in [
+                ("全部奖励已领取",[450,143,260,60]), ("今日不再提示",[94,637,141,28]),
+                (label,[1096,631,65,41])]]
+            if extra:
+                rows.append(dict(text=extra,confidence=.99,box=[425,371,200,31]))
+            return "".join(w["text"] for w in rows), image, rows
+        s.check = Mock()
+        s.hub = lambda: s.text == "hub"
+        s.stable_hub_balance = Mock(return_value=(100,304))
+        s.match = lambda name,*args: (1156,658) if (
+            s.text == "prize" and name in ("prize","prize_next")) else None
+        def run(frames):
+            s.tap.reset_mock()
+            s.race_time = None
+            pending = iter(frames)
+            def read(delay):
+                s.text,s.frame,s.rows = next(pending)
+            read(0)
+            s.read.side_effect = read
+            with patch("ma9_agent.daily_loot.wait_or_stop"):
+                return s.settle((100,200))
+        for already in (False,True):
+            frames = [tip(checked)]*3 if already else [tip(guide)]*3+[tip(checked)]
+            self.assertEqual(run([result,prize,*frames,hub,hub,hub]),(100,304))
+            actions = [c.args[-1] for c in s.tap.call_args_list]
+            self.assertEqual(actions,["result","prize"]+([] if already else ["guide_checkbox"])+["guide_confirm"])
+        for frames in ([result,tip(guide)],[result,prize]+[tip(guide,"开始")]*6,
+                       [result,prize,tip(guide),tip(guide),tip(guide,extra="购买")],
+                       [result,prize]+[tip(checked)]*4):
+            with self.assertRaises(RuntimeError):
+                run(frames)
+            self.assertNotIn("guide_checkbox",[c.args[-1] for c in s.tap.call_args_list])
+            self.assertEqual(sum(c.args[-1]=="guide_confirm" for c in s.tap.call_args_list),
+                             int(len(frames)==6))
+
+    def test_star_notice_only_once_after_confirmed_result_and_prize(self):
+        s = self.s
+        result = "比赛结果你的用时01:19:852时间"
+        notice = "升星就绪！稍后查看"
+        s.hub = lambda: s.text == "hub"
+        s.stable_hub_balance = Mock(return_value=(100,304))
+        s.defer_star_notice = Mock()
+        s.match = lambda name,*args: (1156,658) if (
+            s.text == "prize" and name in ("prize","prize_next")) else None
+        s.rows = [dict(text="继续",confidence=.98,box=[1000,630,100,40])]
+
+        def run(steps):
+            s.tap.reset_mock()
+            s.stable_hub_balance.reset_mock()
+            s.defer_star_notice.reset_mock()
+            s.race_time = None
+            s.text = steps[0]
+            pending = iter(steps[1:])
+            s.read.side_effect = lambda _: setattr(s,"text",next(pending))
+            return s.settle((100,200))
+
+        self.assertEqual(run([result,"prize",notice,"hub","hub","hub"]),(100,304))
+        self.assertEqual([c.args[-1] for c in s.tap.call_args_list],["result","prize"])
+        s.defer_star_notice.assert_called_once()
+        for steps in ([notice], [result,notice], ["比赛结果你的用时时间","prize",notice],
+                      [result,"prize",notice+"购买"],[result,"prize",notice,notice]):
+            with self.assertRaisesRegex(RuntimeError,"unsafe settlement"):
+                run(steps)
+            self.assertEqual(s.defer_star_notice.call_count, int(steps.count(notice)==2))
+            s.stable_hub_balance.assert_not_called()
+
     def test_reward_continue_retry_only_on_same_receipt(self):
         for timer, retries in [("23:030",1),("23:031",0)]:
             self.s.tap.reset_mock()
@@ -238,7 +443,25 @@ class DailyLootTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,"settlement not confirmed"):
                 self.s.settle((100,200))
             self.assertEqual([c.args[-1] for c in self.s.tap.call_args_list],
-                             ["result","reward"]+["reward_continue_retry"]*retries)
+                             ["result"]+["reward","reward_continue_retry"]*retries)
+
+    def test_reward_waits_for_motion_and_rejoins_split_clock_in_header(self):
+        from ma9_agent.daily_loot import reward_time
+        rows = [dict(text=t, confidence=.99, box=[x, y, w, h]) for t,x,y,w,h in (
+            ("你的用时",244,115,90,27), ("比赛奖励",281,50,163,54),
+            ("01:25:234",350,114,133,28), ("继续",1024,635,57,32))]
+        t="你的用时比赛奖励01:25:234总金币继续"
+        self.assertEqual(reward_time(t, rows), "01:25.234")
+        self.assertIsNone(reward_time("你的用时01:25:233", rows))
+        self.s.text="比赛结果你的用时01:25:234时间"
+        self.s.rows=rows
+        self.s.match=lambda name,*args:(1052,654 if self.s.read.call_count==1 else 648) if name in ("reward","go") else None
+        steps=[]
+        self.s.tap.side_effect=lambda x,y,why:steps.append((self.s.read.call_count,y,why))
+        self.s.read.side_effect=lambda delay:setattr(self.s, "text", t)
+        with self.assertRaisesRegex(RuntimeError,"settlement not confirmed"):
+            self.s.settle((100,200))
+        self.assertEqual(steps[1:], [(3,648,"reward"),(6,648,"reward_continue_retry")])
 
     def test_stop_on_uncertain_race(self):
         self.s.navigate=self.s.guard=self.s.garage=self.s.verify=Mock()
@@ -420,9 +643,9 @@ class DailyLootTests(unittest.TestCase):
         s.guard=s.check=Mock()
         s.garage_visible=Mock(return_value=True)
         s.left_edge=Mock(return_value=False)
-        with self.assertRaisesRegex(RuntimeError,"left edge"):
+        with self.assertRaisesRegex(RuntimeError,"garage_reset_unverified"):
             s.choose(["leaf"])
-        self.assertEqual(swipe.call_count,6)
+        self.assertEqual(swipe.call_count,2)  # Two stationary swipes stop an unproductive reset.
         s.tap.assert_not_called()
 
     @patch("ma9_agent.daily_loot.touch_swipe",return_value=True)

@@ -15,11 +15,14 @@ from maa.custom_action import CustomAction
 
 from ma9_agent.runtime_config import RuntimeConfig
 from ma9_agent.daily_event_options import daily_event_options
+from ma9_agent.mp_options import MP_UNIVERSAL_CONFIG_NODES, resolve_mp_loop_params
+from ma9_agent.task_options import action_object
+from ma9_agent.ticket_workflows import run_ticket_task
 from ma9_agent.garage_profile import load_profile, owned_vehicle_ids
 from ma9_agent.vehicle_recognizer import available_candidates, recognize_visible
 from ma9_agent.selection_runtime import frame_of, ocr_roi, select_recommended
 from ma9_agent.vehicle_location_test import run_location_test
-from ma9_agent.duel_map_screen import read_five_tracks
+from ma9_agent.duel_map_screen import read_defense_overview, read_five_tracks
 from ma9_agent.duel_vehicle_runtime import scan as scan_duel_vehicles
 from ma9_agent.duel_defense_setup import run_defense_setup
 from ma9_agent.account_conflict import account_conflict_from_ocr
@@ -291,7 +294,12 @@ class DuelReadTracksAction(CustomAction):
         del argv
         root = find_project_root()
         reference = json.loads((root / "data/generated/duel_auto_candidates.json").read_text(encoding="utf-8"))
-        report = read_five_tracks(ocr_roi(context, frame_of(context), (55, 165, 1190, 160)), reference)
+        frame = frame_of(context)
+        region = ocr_roi(context, frame, (55, 165, 1190, 160))
+        report = read_five_tracks(region, reference)
+        if not report["complete"]:
+            page = ocr_roi(context, frame, (0, 0, 1280, 720))
+            report = read_defense_overview(page, region, reference) or report
         destination = root / "debug/duel_tracks_live.json"
         destination.parent.mkdir(exist_ok=True)
         destination.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -806,7 +814,7 @@ class GauntletDailyDiagnoseAction(CustomAction):
 
 def player_action(name):
     from functools import wraps
-    from ma9_agent.player_workflow import current, failure
+    from ma9_agent.player_workflow import current, failure, gui_stop, reported_stop
     from ma9_agent.mp_control import stopping
 
     def decorate(run):
@@ -817,6 +825,7 @@ def player_action(name):
                     "多人_周末对决入口": "多人右"}.get(getattr(argv, "node_name", ""), name)
             state = dict(task=task, stage="启动检查", recovery=[], evidence="debug/ma9-events.log")
             token = current.set(state)
+            message_token = reported_stop.set(None)
             try:
                 root = find_project_root()
                 if (root / ".ma9-portable-root").is_file():
@@ -831,6 +840,9 @@ def player_action(name):
                 if stopping(context):
                     return False
                 ok = run(self, context, argv)
+                if ok and name in ("开始唤醒", "每日赛事", "车辆战利品"):
+                    from ma9_agent.mp_runtime import _emit_mp_gui_log
+                    _emit_mp_gui_log(context, gui_stop(task, "completed"))
                 if not ok and not stopping(context):
                     failure(context, find_project_root(), state, state.get("reason") or "未能确认安全完成")
                 return ok
@@ -839,6 +851,7 @@ def player_action(name):
                     failure(context, find_project_root(), state, f"{type(exc).__name__} {exc}")
                 raise
             finally:
+                reported_stop.reset(message_token)
                 current.reset(token)
         return checked
     return decorate
@@ -851,44 +864,48 @@ class GauntletDailyRunAction(CustomAction):
     @player_action("擂台")
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         root = find_project_root()
-        params = json.loads(argv.custom_action_param or "{}")
-        if not isinstance(params, dict):
-            params = {}
-        if hasattr(context, "get_node_data"):
-            for label, keys in (
-                ("擂台运行", ("mode", "allow_start_race", "prefer_revenge", "max_steps", "defense_only", "inspect_only", "prefer_sandbagger", "lineup_only", "one_race", "pause_at_three", "finish_at_three")),
-                ("提交资格赛", ("allow_submit_qualification",)),
-                ("定时下防", ("confirmed_only",)),
-                ("金币换对手", ("allow_coin_refresh", "daily_coin_refresh_limit", "refresh_per_attack")),
-                ("本轮购票", ("daily_blue_tickets",)),
-                ("顶号处理", ("phone_minutes",)),
-            ):
-                node = context.get_node_data("对决_配置_" + label) or {}
-                attach = node.get("attach") or {}
-                params.update({k: attach[k] for k in keys if k in attach})
+        from ma9_agent.gauntlet_options import resolve_gauntlet_options
         from ma9_agent.mp_continuation import exclusive, Refused
         from ma9_agent.player_workflow import stage
+        try:
+            params = resolve_gauntlet_options(context, action_object(argv.custom_action_param,
+                                                                     error="invalid gauntlet options"))
+        except ValueError as exc:
+            if str(exc) != "hold_time_invalid":
+                raise
+            stage("核对擂台入口", reason=str(exc))
+            return False
         try:
             with exclusive(root / "debug"):
                 from ma9_agent.player_workflow import scheduled_duel
                 def run_once():
                     from ma9_agent.mp_runtime import _emit_mp_gui_log
+                    from ma9_agent.player_workflow import gui_stop
                     if params.get("confirmed_only") is True and not params.get("defense_only"):
-                        _emit_mp_gui_log(context, "擂台保票模式 · 只挑战已确认的下防，不刷新、不购票")
+                        _emit_mp_gui_log(context, "[擂台] 保票模式 · 只挑战已确认的下防，不刷新、不购票")
                     stage("核对擂台入口")
                     summary = self.execute(context, root, params, navigate=True)
                     if summary is None:
                         return False
                     stage("擂台日常", reason=summary.stop_reason, evidence="debug/gauntlet_daily_run.json")
-                    if summary.status == "stop_saved_tickets":
-                        _emit_mp_gui_log(context, "三档对手未找到合适的明确下防，保留剩余对决券，本次定时结束")
-                        return True
-                    return summary.status in {"stop_daily_done", "stop_no_tickets", "stop_hold_qualified",
-                                              "stop_dry_run_ready"}
+                    ok = summary.status in {"stop_saved_tickets", "stop_daily_done", "stop_no_tickets",
+                                            "stop_hold_qualified", "stop_dry_run_ready"}
+                    if ok:
+                        _emit_mp_gui_log(context, gui_stop("擂台", summary.stop_reason, status=summary.status))
+                    return ok
+                # Sunday enrollment has its own Beijing clock. The local
+                # daily scheduler must neither postpone nor consume it.
+                if params.get("hold_for_sunday") is True:
+                    return run_once()
                 return scheduled_duel(context, root, run_once)
         except Refused:
             stage("任务互斥", reason="已有任务正在运行")
             return False
+
+    @staticmethod
+    def _live_daily(params):
+        from ma9_agent.gauntlet_options import live_daily
+        return live_daily(params)
 
     @staticmethod
     def execute(context, root, params, navigate=False):
@@ -898,7 +915,9 @@ class GauntletDailyRunAction(CustomAction):
             run_gauntlet_daily_loop,
         )
         from ma9_agent.gauntlet_runtime_hooks import build_default_gauntlet_hooks
+        from ma9_agent.gauntlet_options import bind_garage
 
+        params = bind_garage(root, params)
         config = RuntimeConfig.load(root)
         strategy_data = json.loads((root / "data/generated/duel_mea_strategy.json").read_text(encoding="utf-8"))
         catalog = config.load_race_strategies(params.get("strategy_source"))
@@ -907,6 +926,14 @@ class GauntletDailyRunAction(CustomAction):
         # and preserve explicit restrictions and catalog certification.
         allowed_tuple = tuple(allowed_statuses) if allowed_statuses is not None else ("verified_live", "scouted")
         mode = GauntletDailyMode(str(params.get("mode", GauntletDailyMode.OBSERVE_ONLY.value)))
+        live_daily = GauntletDailyRunAction._live_daily(params)
+        hold_window = None
+        if params.get("hold_for_sunday") is True:
+            from ma9_agent.gauntlet_hold import SundayWindow, DEFAULT_CLOCK
+            if (mode is not GauntletDailyMode.QUALIFIER_HOLD or params.get("defense_only") is not True
+                    or params.get("allow_start_race") is not True):
+                raise ValueError("invalid gauntlet options")
+            hold_window = SundayWindow(params.get("hold_clock", DEFAULT_CLOCK))
         policy = GauntletDailyPolicy(
             mode=mode,
             one_race=params.get("one_race") is True,
@@ -927,20 +954,21 @@ class GauntletDailyRunAction(CustomAction):
             daily_coin_refresh_limit=int(params.get("daily_coin_refresh_limit", 5)),
             control_score_after_3_wins=bool(params.get("control_score_after_3_wins", False)),
             allow_start_race=params.get("allow_start_race") is True,
-            allow_submit_qualification=params.get("allow_submit_qualification") is True,
+            allow_submit_qualification=live_daily or params.get("allow_submit_qualification") is True,
             snipe_submit_now=params.get("snipe_submit_now") is True,
             submit_improved_defense=params.get("submit_improved_defense") is True,
             allow_strategy_statuses=allowed_tuple,
             max_steps=int(params.get("max_steps", 40)),
         )
         bind_hooks = bool(params.get("bind_runtime_hooks", mode is not GauntletDailyMode.OBSERVE_ONLY))
-        def run_segment():
+        def run_segment(*, enter=False):
             hooks = (
                 build_default_gauntlet_hooks(
                     root,
                     strategy_data=strategy_data,
                     strategy_catalog=catalog,
                     vehicle_class=str(params.get("defense_class", "D")),
+                    mixed_defense=live_daily or hold_window is not None,
                     zone_default=str(params.get("zone", "五区")),
                     allow_auto_select_fallback=bool(params.get("allow_auto_select_fallback", False)),
                     garage_account_label=params.get("garage_account_label"),
@@ -954,6 +982,12 @@ class GauntletDailyRunAction(CustomAction):
                 if bind_hooks
                 else None
             )
+            if (enter and (mode is GauntletDailyMode.SANDBAG_DAILY or hold_window is not None)
+                    and policy.allow_start_race
+                    and not (policy.one_race or policy.inspect_only or policy.lineup_only)):
+                from ma9_agent.mp_entry import reach_multiplayer
+                if context.tasker.stopping or not reach_multiplayer(context, root, "gauntlet", collect_ended=True):
+                    return None, None
             summary = run_gauntlet_daily_loop(
                 context,
                 policy,
@@ -965,6 +999,7 @@ class GauntletDailyRunAction(CustomAction):
                 race_runner_hook=hooks["race_runner_hook"] if hooks else None,
                 evidence_dir=root / "debug" / "gauntlet-guards",
                 budget_root=root / "config",
+                hold_window=hold_window,
             )
             report = {
                 "event": "ma9_gauntlet_daily_run",
@@ -976,12 +1011,9 @@ class GauntletDailyRunAction(CustomAction):
                 report["race_summaries"] = list(hooks["race_state"].summaries)
             return summary, report
 
-        if (navigate and mode is GauntletDailyMode.SANDBAG_DAILY and policy.allow_start_race
-                and not (policy.one_race or policy.inspect_only or policy.lineup_only)):
-            from ma9_agent.mp_entry import reach_multiplayer
-            if not reach_multiplayer(context, root, "gauntlet"):
-                return None
-        summary, report = run_segment()
+        summary, report = run_segment(enter=navigate and not (hold_window and hold_window.missed_on_entry))
+        if summary is None:
+            return None
         from ma9_agent.gauntlet_reconnect import resume_once
         minutes = params.get("phone_minutes", 0)
         if (mode is GauntletDailyMode.SANDBAG_DAILY and policy.allow_start_race
@@ -1161,7 +1193,7 @@ class MPStatusDiagnoseAction(CustomAction):
             _emit_mp_gui_log(
                 context,
                 f"[多人诊断] 车辆详情页 | 可开赛={detail.playable} | 油量={detail.fuel_cur}/{detail.fuel_max} | "
-                f"TD={'开' if detail.touchdrive_on else '关'} | 拦截={detail.blocked_reason or '无'}",
+                f"自动驾驶={'开' if detail.touchdrive_on else '关'} | 拦截={detail.blocked_reason or '无'}",
             )
         else:
             _emit_mp_gui_log(
@@ -1210,37 +1242,6 @@ class MPSmartSelectAction(CustomAction):
         return result.get("status") == "selected_ready"
 
 
-MP_UNIVERSAL_CONFIG_NODES: tuple[str, ...] = (
-    "多人_配置_运行模式",
-    "多人_配置_运行局数",
-    "多人_配置_自定义局数",
-    "多人_配置_达标停止",
-    "多人_配置_目标段位",
-    "多人_配置_目标评级分",
-    "多人_配置_目标里程碑",
-    "多人_配置_目标排名",
-    "多人_配置_选车方案",
-    "多人_配置_用油方式",
-    "多人_配置_自定义车单",
-    "多人_配置_赛道策略",
-    "多人_配置_动态奖励",
-    "多人_配置_动态奖励卡位",
-    "多人_配置_动态奖励车名",
-    "多人_配置_高级设置",
-    "多人_配置_段位锁定",
-    "多人_配置_同屏快选",
-    "多人_配置_低段位兜底",
-    "多人_配置_低分兜底",
-    "多人_配置_仅拥有筛选",
-    "多人_配置_自动TD",
-    "多人_配置_空中防误触",
-    "多人_配置_视觉智能兜底",
-    "多人_配置_异常自愈上限",
-    "多人_配置_跑图磁带",
-    "多人_配置_磁带上传地址",
-)
-
-
 def _optional_int(value: object) -> int | None:
     if value is None or value == "":
         return None
@@ -1263,155 +1264,60 @@ def _optional_bool(value: object) -> bool | None:
     return None
 
 
-def resolve_mp_loop_params(
-    context: Any,
-    raw_custom_action_param: str | None,
-) -> dict[str, Any]:
-    """Merge base ``custom_action_param`` with all dedicated MFAAvalonia config nodes.
-
-    Each UI option writes into its own config node's ``attach`` dictionary so
-    independent options never shallow-overwrite one another in MaaFramework.
-    """
-    params = json.loads(raw_custom_action_param or "{}")
-    if not isinstance(params, dict):
-        params = {}
-    merged = dict(params)
-    current_form = advanced = custom_rounds = repeat = False
-    if context is not None and hasattr(context, "get_node_data"):
-        for node_name in MP_UNIVERSAL_CONFIG_NODES:
-            if current_form:
-                if node_name == "多人_配置_自定义局数" and not custom_rounds:
-                    continue
-                if node_name == "多人_配置_自定义车单" and merged.get("car_selection_mode") != "custom_inline":
-                    continue
-                if node_name == "多人_配置_段位锁定" and not advanced:
-                    # All remaining nodes belong to the hidden advanced group.
-                    break
-            try:
-                node_data = context.get_node_data(node_name)
-            except Exception:
-                node_data = None
-            if isinstance(node_data, dict):
-                attach = node_data.get("attach")
-                if isinstance(attach, dict):
-                    attach = dict(attach)
-                    wants_repeat = attach.pop("repeat_batches", False) is True
-                    if node_name == "多人_配置_运行模式":
-                        current_form = attach.pop("mp_form_version", None) == 2
-                    elif node_name == "多人_配置_运行局数":
-                        custom_rounds = attach.pop("use_custom_rounds", False) is True
-                        repeat = wants_repeat and not custom_rounds
-                    elif node_name == "多人_配置_高级设置":
-                        advanced = attach.pop("advanced_enabled", False) is True
-                    merged.update(attach)
-    if merged.pop("change_form", False) is True:
-        # MFA can retain inactive branches after switching profiles. Read only the visible path.
-        def change_policy(branch, default):
-            data = context.get_node_data("多人_配置_" + branch)
-            attach = data.get("attach", {}) if isinstance(data, dict) else {}
-            return attach.get("fuel_policy", default)
-
-        if merged.get("car_selection_mode") == "rating_reverse":
-            policy = change_policy("倒序换车方式", "smart")
-            if policy not in ("smart", "auto"):
-                raise ValueError("性能分倒序仅支持智能省时或每局从头重选")
-        else:
-            policy = change_policy("换车方式", "smart")
-            if policy == "advanced":
-                policy = change_policy("进阶换车方式", "inherit")
-        if policy == "inherit":
-            merged.pop("fuel_policy", None)
-        else:
-            merged["fuel_policy"] = policy
-    merged.pop("repeat_batches", None)
-    if current_form:
-        if not advanced:
-            merged.update(upload_race_tape_enabled=False, upload_race_tape_url="")
-        if merged.get("allow_start_race") is not True and merged.get("resume_daily") is not True:
-            merged.update(max_rounds=1, stop_rule="none", upload_race_tape_enabled=False)
-        elif repeat and merged.get("allow_start_race") is True and not merged.get("resume_daily"):
-            merged["repeat_batches"] = True
-    return merged
-
-
 @AgentServer.custom_action("ma9_season_n74")
 class N74SeasonAction(CustomAction):
     @player_action("N74称霸")
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
-        import time
-        from ma9_agent.n74 import run
-        from ma9_agent.n74_options import player_options
-        from ma9_agent.mp_continuation import exclusive
-        from ma9_agent.player_workflow import stage
-        root = find_project_root()
-        log = root / "debug" / "n74" / str(time.time_ns())
-        log.mkdir(parents=True)
-        try:
-            options = player_options(argv.custom_action_param)
-            stage("核对 N VISION 74", evidence=str(log.relative_to(root)))
-            with exclusive(root/"debug"):
-                return run(context, root, log, options)
-        except Exception as exc:
-            stage("特赛核验", reason=str(exc), evidence=str(log.relative_to(root)))
-            (log/"stop.txt").write_text(str(exc), encoding="utf8")
-            return False
+        return run_ticket_task(context, find_project_root(), argv, "n74")
+
+
+@AgentServer.custom_action("ma9_season_special")
+class SpecialEventAction(CustomAction):
+    @player_action("特殊赛事")
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        return run_ticket_task(context, find_project_root(), argv, "special_event")
+
+
+@AgentServer.custom_action("ma9_weekend_rampage")
+class WeekendRampageAction(CustomAction):
+    @player_action("周末爆冲")
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        return run_ticket_task(context, find_project_root(), argv, "weekend_rampage")
+
+
+@AgentServer.custom_action("ma9_daily_condition")
+class DailyConditionAction(CustomAction):
+    @player_action("条件赛事")
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        return run_ticket_task(context, find_project_root(), argv, "daily_condition")
+
+
+@AgentServer.custom_action("ma9_treasure_hunt")
+class TreasureHuntAction(CustomAction):
+    @player_action("狂飙寻宝")
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        return run_ticket_task(context, find_project_root(), argv, "treasure_hunt")
+
+
+@AgentServer.custom_action("ma9_free_rewards")
+class FreeRewardsAction(CustomAction):
+    @player_action("免费福利")
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        return run_ticket_task(context, find_project_root(), argv, "free_rewards")
 
 
 @AgentServer.custom_action("ma9_daily_events")
 class TicketEventAction(CustomAction):
     @player_action("每日赛事")
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
-        import time
-        from ma9_agent.daily_events import run
-        from ma9_agent.mp_continuation import exclusive
-        from ma9_agent.player_workflow import stage
-        root = find_project_root()
-        log = root/"debug"/"daily_events"/str(time.time_ns())
-        log.mkdir(parents=True)
-        try:
-            options = daily_event_options(context, argv.custom_action_param)
-            stage("领取已结束排名奖励" if options.mode == "claim" else
-                  "定位寻车赛事" if options.event == "hunt" else "定位杯赛", evidence=str(log.relative_to(root)))
-            with exclusive(root/"debug"):
-                return run(context, root, log, options)
-        except Exception as exc:
-            stage("每日赛事核验", reason=str(exc), evidence=str(log.relative_to(root)))
-            (log/"stop.txt").write_text(str(exc), encoding="utf8")
-            return False
+        return run_ticket_task(context, find_project_root(), argv, "daily_events")
 
 
 @AgentServer.custom_action("ma9_daily_loot")
 class DailyLootAction(CustomAction):
     @player_action("车辆战利品")
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
-        import time
-        from types import SimpleNamespace
-        from ma9_agent.daily_loot import run
-        from ma9_agent.mp_continuation import exclusive
-        from ma9_agent.mp_runtime import _emit_mp_gui_log
-
-        root = find_project_root()
-        log = root / "debug" / "daily_loot" / str(time.time_ns())
-        log.mkdir(parents=True)
-        try:
-            params = json.loads(argv.custom_action_param or "{}")
-            rounds = params.get("rounds", 0)
-            if type(rounds) is not int or rounds not in (-1, 0, 1, 3, 5, 10, 20, 50, 100):
-                return False
-            node = context.get_node_data("每日车辆战利品_赛道") or {}
-            track = (node.get("attach") or {}).get("track", "").strip()
-            track = track or "自动识别"
-            options = SimpleNamespace(mode="race" if rounds else "preview",
-                                      track=track,
-                                      rounds=rounds or 1, auto_navigate=True)
-            with exclusive(root / "debug"):
-                return run(context, root, log, options)
-        except Exception as exc:
-            from ma9_agent.player_workflow import stage
-            stage("车辆战利品", reason=str(exc), evidence=str(log.relative_to(root)))
-            (log / "stop.txt").write_text(str(exc), encoding="utf8")
-            _emit_mp_gui_log(context, f"[战利品] 已停止 {exc}")
-            return False
+        return run_ticket_task(context, find_project_root(), argv, "daily_loot")
 
 
 @AgentServer.custom_action("ma9_mp_loop_run")
@@ -1426,7 +1332,8 @@ class MPLoopRunAction(CustomAction):
             with exclusive(find_project_root() / "debug"):
                 return self._run_locked(context, argv)
         except Refused as exc:
-            _emit_mp_gui_log(context, str(exc))
+            from ma9_agent.player_workflow import stage
+            stage("任务互斥", reason=str(exc))
             return False
 
     def _run_locked(self, context: Context, argv: CustomAction.RunArg) -> bool:
@@ -1442,8 +1349,9 @@ class MPLoopRunAction(CustomAction):
             # These development entries must never inherit continuous play or overrides.
             params = dict(max_rounds=fixed, allow_start_race=True, strategy_source="all_261",
                           upload_race_tape_enabled=False)
-            raw = json.loads(argv.custom_action_param or "{}")
-            if raw != params or raw["allow_start_race"] is not True or raw["upload_race_tape_enabled"] is not False:
+            raw = action_object(argv.custom_action_param)
+            if (raw != params or type(raw["max_rounds"]) is not int
+                    or raw["allow_start_race"] is not True or raw["upload_race_tape_enabled"] is not False):
                 return False
         else:
             params = resolve_mp_loop_params(context, argv.custom_action_param)
@@ -1473,10 +1381,11 @@ class MPLoopRunAction(CustomAction):
         from ma9_agent.mp_stats import CoinRun
         coin_run = CoinRun()
         trace = {}
-        if not resume and not reach_multiplayer(context, root, "classic", report=trace):
+        if not resume and not reach_multiplayer(context, root, "classic", report=trace,
+                                               collect_ended=bool(params.get("allow_start_race"))):
             return False
         if trace.get("destination") == "event_ended":
-            _emit_mp_gui_log(context, "多人上已结束，跳过并保留奖励")
+            _emit_mp_gui_log(context, "[正常停止] [多人上] 赛事已结束 · 保留奖励")
             return not context.tasker.stopping
         result = run_batches(
             context,
@@ -1587,12 +1496,12 @@ class MPAllMilestonesAction(CustomAction):
                         return False
                     if date.today() != day:
                         raise RuntimeError("日期切换，请复核赛事")
-                elif not reach_multiplayer(context, root, "all"):
+                elif not reach_multiplayer(context, root, "all", collect_ended=True):
                     return False
                 report = run_all_milestones(context, root, coin_run=coin_run, daily=chain, arena=arena,
                                             wait_fuel=wait_fuel, fallback=fallback, collect_weekend=collect_weekend)
                 if report["status"] == "no_open_events":
-                    _emit_mp_gui_log(context, "当前多人赛事均已结束，已跳过")
+                    _emit_mp_gui_log(context, "[正常停止] [里程碑刷满] 当前多人赛事均已结束 · 已跳过")
                     return not stopping(context)
                 if report["status"] not in ("completed", "fallback_ready"):
                     stage(report.get("current", "多人里程碑"), reason=report["status"],
@@ -1620,9 +1529,12 @@ class MPAllMilestonesAction(CustomAction):
             return False
         totals = "，".join(f"{i['name']} {i['score']}/{i['limit']}" for i in report["events"])
         status = report["status"]
-        label = {"completed": "全部满分", "partial": "仍有未满项目，待车辆可用后可重新运行"}.get(
-            status, f"已停止（{status}）")
-        _emit_mp_gui_log(context, f"多人里程碑 · {label}　{totals}")
+        from ma9_agent.player_workflow import gui_line, reported_stop
+        if status in ("completed", "partial"):
+            label = "全部满分" if status == "completed" else "仍有未满项目，待车辆可用后可重新运行"
+            level = "完成" if status == "completed" else "正常停止"
+            _emit_mp_gui_log(context, gui_line("里程碑刷满", label, totals, level=level))
+            reported_stop.set(status)
         return status == "completed"
 
 
@@ -1667,24 +1579,25 @@ class MPEventRunAction(CustomAction):
                             if collect:
                                 from ma9_agent.mp_closed import claim_weekend
                                 claim_weekend(nav, events)
-                                _emit_mp_gui_log(context, "周末对决奖励卡已收起，继续下一项")
+                                _emit_mp_gui_log(context, "[完成] [周末对决（多人右）] 奖励卡已收起 · 继续下一项")
                             else:
-                                _emit_mp_gui_log(context, "周末对决已结束，跳过并保留奖励")
+                                _emit_mp_gui_log(context, "[正常停止] [周末对决（多人右）] 赛事已结束 · 保留奖励")
                             return not stopping(context)
                         if Event.WEEKEND not in events:
-                            _emit_mp_gui_log(context, "多人右未开放，已跳过")
+                            _emit_mp_gui_log(context, "[正常停止] [周末对决（多人右）] 未开放 · 已跳过")
                             return not stopping(context)
                     except Halt as exc:
                         from ma9_agent.player_workflow import stage
                         stage("周末对决检查", reason=exc.reason)
-                        _emit_mp_gui_log(context, f"周末对决已停止（{exc.reason}）")
                         return False
                 else:
                     trace = {}
-                    if not reach_multiplayer(context, root, settings.event, report=trace):
+                    if not reach_multiplayer(context, root, settings.event, report=trace, collect_ended=settings.live):
                         return False
                     if trace.get("destination") == "event_ended":
-                        _emit_mp_gui_log(context, f"{settings.event.value}已结束，跳过并保留奖励")
+                        from ma9_agent.player_workflow import gui_line
+                        _emit_mp_gui_log(context, gui_line(settings.event.value, "赛事已结束", "保留奖励",
+                                                            level="正常停止"))
                         return not stopping(context)
                 result = run_series(context, root, settings, coin_run=coin_run)
                 if result is None:
@@ -1694,10 +1607,12 @@ class MPEventRunAction(CustomAction):
                 from ma9_agent.player_workflow import stage
                 stage(settings.event.value, reason=result["status"], evidence=str((folder / "latest.json").relative_to(root)))
         except Refused as exc:
-            _emit_mp_gui_log(context, str(exc))
+            from ma9_agent.player_workflow import stage
+            stage("任务互斥", reason=str(exc))
             return False
         except OSError:
-            _emit_mp_gui_log(context, "无法读写赛事记录，请核对游戏状态和本地目录")
+            from ma9_agent.player_workflow import stage
+            stage("赛事记录", reason="无法读写赛事记录，请核对游戏状态和本地目录")
             return False
         if stopping(context) or result["completed_rounds"] != result["stats"]["matches_completed"]:
             return False

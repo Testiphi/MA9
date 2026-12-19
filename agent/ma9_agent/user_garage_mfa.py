@@ -10,11 +10,35 @@ from maa.custom_action import CustomAction
 
 from .global_garage_mfa_two_page import coverage_package_root, run_raw_evidence
 from . import user_garage_processing as p
+from .task_options import attachment
+from .player_workflow import stop_message
 
 SCAN_ACTION = "ma9_user_garage_scan"
 EXPORT_ACTION = "ma9_user_garage_export"
 ACCUMULATE_ACTION = "ma9_user_garage_accumulate"
 PROCESSING_SECONDS = 3600
+DETAIL_MESSAGES = {
+    "checking": "正在核对被遮挡车辆的星级",
+    "garage_detail_limit": "已达到详情补读上限，继续扫描车辆列表",
+}
+
+
+def deep_enabled(context):
+    options = attachment(context, "用户车库_扫描方式", keys=("deep_scan",))
+    enabled = options.get("deep_scan", False)
+    if type(enabled) is not bool:
+        raise ValueError("invalid scan option")
+    return enabled
+
+
+def image_words(context, image, roi, model="", *, only_rec=False):
+    from maa.pipeline import JOCR, JRecognitionType
+    parameter = JOCR(roi=roi, model=model, only_rec=only_rec)
+    result = context.run_recognition_direct(JRecognitionType.OCR, parameter, image)
+    if result is None:
+        raise RuntimeError("saved_image_ocr_not_started")
+    return [{"text": item.text, "confidence": float(item.score), "box": list(item.box)}
+            for item in result.all_results]
 
 
 def gui_message(context, text):
@@ -58,38 +82,32 @@ def progress_message(context, session, folder, event):
 def process_context(context, root, folder, session, manifest):
     started = time.monotonic()
     calls = 0
+    detail_frames = sum(len(v.get("detail_sources", ())) for v in manifest.get("detail_visits", ()))
+    allowance = 14 * len(manifest["frames"]) + 2 * detail_frames
     def stopping():
         if time.monotonic() - started >= PROCESSING_SECONDS:
             raise RuntimeError("processing_time_budget_exhausted")
         return context.tasker.stopping
-    def recognize(image, roi, model=""):
+    def recognize(image, roi, model="", *, only_rec=False):
         nonlocal calls
-        from maa.pipeline import JOCR, JRecognitionType
         if stopping():
             raise RuntimeError("processing_cancelled")
         calls += 1
-        if calls > 14 * len(manifest["frames"]):
+        if calls > allowance:
             raise RuntimeError("processing_ocr_budget_exhausted")
-        parameter = JOCR(roi=roi) if not model else JOCR(roi=roi, model=model)
-        result = context.run_recognition_direct(JRecognitionType.OCR, parameter, image)
-        if result is None:
-            raise RuntimeError("saved_image_ocr_not_started")
-        return [{"text": item.text, "confidence": float(item.score), "box": list(item.box)}
-                for item in result.all_results]
-    extra = Path(root) / 'resource/model/ocr/english_v4'
-    model_pins = {'rec.onnx': 'af88197ae6ab9f391e59f3f26ad8a6851c1cbbebb91d37834fb7bc21f779a8d7',
-                  'det.onnx': '8c3b7ee97913a7942b8565669dc9acbe8846fbbaf4b63e1d7fdb339005574a33',
-                  'keys.txt': 'f27a6aa993c9cb67a588e7ea9aea90bb96b8e51dec6ce98bd7e76c104c1829fe'}
-    if extra.is_dir():
-        if any(not (extra/name).is_file() or p.sha(extra/name) != digest for name,digest in model_pins.items()):
-            raise ValueError('named English OCR model provenance changed')
-        recognize.named_model_pins = {'english_v4': model_pins}
-    result = p.process_saved(root, folder, session, manifest, recognize, stopping,
+        return image_words(context, image, roi, model, only_rec=only_rec)
+    recognize.supports_only_rec = True
+    recognize.named_model_pins = p.verified_ocr_models(root)
+    from .garage_stars import StarPreviews
+    previews = StarPreviews()
+    result = p.process_saved(root, folder, session, manifest, recognize, stopping, star_previews=previews,
         progress=lambda event: progress_message(context, session, folder, event))
+    if session.get("export_written") and "detail_star_count" in session and not context.tasker.stopping:
+        gui_message(context, f"深度扫描已从详情页补读 {session['detail_star_count']} 辆车的星级")
     if session.get("export_written") and not context.tasker.stopping:
         try:
             from .mp_garage_index import write_planner
-            count = write_planner(root, folder, stopping=stopping)
+            count = write_planner(root, folder, stopping=stopping, star_previews=previews)
             gui_message(context, f"已生成本地车单编辑器，确认 {count} 辆。请在本次导出目录打开 MA9-选车顺序.html。")
         except Exception as exc:
             print(f"[车库] 车单编辑器生成失败 {type(exc).__name__}，已保留车库导出。", flush=True)
@@ -112,6 +130,7 @@ class UserGarageScan(CustomAction):
         folder, session = None, None
         try:
             args = parameters(argv)
+            deep = deep_enabled(context)
             root = coverage_package_root()
             from .navigation import recover_navigation
             if not recover_navigation(context, root, "garage"):
@@ -119,8 +138,25 @@ class UserGarageScan(CustomAction):
             folder, session = p.new_session(root, args["account_label"])
             from .user_garage_tail import TailObserver
             print(f"开始扫描账号 {session['account_label']}，扫描编号 {session['scan_id']}。检测到末端布局及连续成功滑动收敛后自动结束并识别导出；未证末端按原预算/异常停止。", flush=True)
-            _, summary_path = run_raw_evidence(context, root, raw_observer=TailObserver())
+            options = {}
+            if deep:
+                from .garage_detail_scan import DeepScan
+                session["scan_mode"] = "deep"
+                p.write(folder / "scan-session.json", session)
+                def live_ocr(image, roi, **kwargs):
+                    return image_words(context, image, roi, **kwargs)
+                live_ocr.named_model_pins = p.verified_ocr_models(root)
+                options["deep_scan"] = DeepScan(root, session, live_ocr,
+                    lambda code: gui_message(context, DETAIL_MESSAGES[code]))
+            _, summary_path = run_raw_evidence(context, root, raw_observer=TailObserver(), **options)
             p.record_capture(root, folder, session, summary_path)
+            if context.tasker.stopping:
+                return False
+            reason = session.get("original_raw_reason")
+            if deep and reason in ("garage_detail_unverified", "garage_return_unverified", "garage_detail_guard"):
+                level, text = stop_message(reason)
+                gui_message(context, f"[{level}] {text}")
+                return False
             if session["scan_end"] == "automatic_tail":
                 gui_message(context, "扫描已自动正常结束，图片已保存。正在准备识别本次扫描。")
                 manifest = p.prepare_processing(root, folder, session, mode="automatic_tail", stopping=lambda: context.tasker.stopping)

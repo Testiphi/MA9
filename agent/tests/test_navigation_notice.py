@@ -18,7 +18,7 @@ class NoticeTests(TestCase):
         self.frame, self.hub = ui.hub()
         self.hub += [ui.word("1234", x, 380) for x in (210,495,780,1065)]
         self.hub += [token("精英", .99, (172,213,76,45)), token("小白",.99,(1029,197,73,39))]
-        self.hub += [ui.word("123+", x, 27) for x in (563,738,910)]
+        self.hub.append(ui.word("123+", 563, 27))
         self.banner = ui.word("你离开时所有车的汽油已加满！",670,640)
         self.ctrl = ui._FakeController()
         self.ctx = ui._FakeContext(self.ctrl)
@@ -67,7 +67,7 @@ class NoticeTests(TestCase):
 
     def test_recovery_recaptures_without_consuming_popup_budget(self):
         for intro in (False,True):
-            pages=iter([self.hub+[token()],self.hub+[self.banner],self.hub])
+            pages=iter([self.hub+[token()],self.hub+[self.banner],self.hub,self.hub])
             io=dict(capture_fn=lambda _:self.frame,ocr_fn=lambda *_:next(pages),sleep=lambda _:None)
             if intro:
                 _,words,ok=_intro_observation(self.ctx,self.frame,next(pages),**io)
@@ -77,3 +77,55 @@ class NoticeTests(TestCase):
                 out=dismiss_common_popups(self.ctx,stop_on_spend=True,allow_settlement=True,max_rounds=1,**io)
                 self.assertEqual((out.stop_reason,out.handled_count),("clean",0))
             self.assertEqual(self.ctrl.actions,[])
+            self.assertIsNone(next(pages, None))
+
+    def test_interrupted_clean_pair_or_changed_hub_still_denies_input(self):
+        initial = self.hub+[token()]
+        for last in ([*self.hub, token("￥40", .98)], [*self.hub, ui.word("购买", 655, 511)],
+                     [r for r in self.hub if r["text"] != "对决"]):
+            pages = iter([self.hub, last])
+            _, _, ok = _intro_observation(self.ctx, self.frame, initial,
+                capture_fn=lambda _: self.frame, ocr_fn=lambda *_: next(pages), sleep=lambda _: None)
+            self.assertFalse(ok)
+            self.assertEqual(self.ctrl.actions, [])
+
+    def test_navigation_and_intro_bind_the_hub_and_both_balances(self):
+        initial = self.hub+[token()]
+        for last in ([dict(r, text="1,233+") if r["text"] == "1,234+" else r for r in self.hub],
+                     [dict(r, text="22,346+") if r["text"] == "22,345+" else r for r in self.hub],
+                     [r for r in self.hub if r["text"] not in ("1,234+", "22,345+")],
+                     [r for r in self.hub if r["text"] != "对决"],
+                     [*self.hub, ui.word("确认", 501, 376)]):
+            ok, trace = self.replay([initial, self.hub, last])
+            self.assertFalse(ok)
+            self.assertEqual(len(trace["steps"]), 3)
+            pages = iter([self.hub, last])
+            _, _, ok = _intro_observation(self.ctx, self.frame, initial,
+                capture_fn=lambda _: self.frame, ocr_fn=lambda *_: next(pages), sleep=lambda _: None)
+            self.assertFalse(ok)
+            self.assertEqual(self.ctrl.actions, [])
+
+    def test_three_card_ranks_need_both_gold_stars_and_an_isolated_symbol(self):
+        f, wallet = ui.screen(ui.blank())
+        for x in (625, 654):
+            for j, width in enumerate([2, 3, 3, 6, 13, 12, 10, 9, 8, 8, 8, 4]):
+                f[172+j, x-width//2:x-width//2+width] = (121, 192, 225)
+        base = [ui.word(t, x, y) for t,x,y in (
+            ("多人",780,658), ("经典系列赛",355,419), ("世界系列赛",355,456),
+            ("试驾挑战",640,418), ("大师系列赛",640,455), ("对决",925,415))]
+        base.extend([*wallet, token("菜鸟", .998, (598,194,79,49))])
+        glyph = token("￥", .691, (637,162,29,29))
+        rows = [*base, glyph]
+        self.assertEqual(classify_common_popup(rows,frame=f).kind.value, "forbidden_purchase")
+        self.assertEqual(route(f,rows,"classic",None), ("recheck_price",None))
+        seq = iter([base, rows, base, base])
+        _, words, ok = _intro_observation(self.ctx, f, rows,
+            capture_fn=lambda _:f, ocr_fn=lambda *_:next(seq), sleep=lambda _:None)
+        self.assertTrue(ok)
+        self.assertIs(words, base)
+        self.assertIsNone(next(seq, None))
+        self.assertEqual(self.ctrl.actions, [])
+        for extra in (ui.word("45",679,176), ui.word("确认",598,550), ui.word("支付",640,420)):
+            self.assertFalse(hub_price_recheck(rows+[extra],f))
+        f[168:187,615:637] = 0
+        self.assertFalse(hub_price_recheck(rows,f))

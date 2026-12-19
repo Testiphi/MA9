@@ -9,7 +9,6 @@ from typing import Any
 
 import cv2
 import numpy as np
-from maa.pipeline import JOCR, JRecognitionType
 
 from .models import League
 from .selection_strategy import planned_vehicles
@@ -21,12 +20,26 @@ __all__ = ["frame_of", "ocr_roi", "scan_rank", "select_recommended", "_frame", "
 
 
 def ocr_roi(context: Any, image: np.ndarray, roi: tuple[int, int, int, int]) -> list[dict[str, Any]]:
+    from .device_port import AndroidContextBridge, DevicePort
+
+    if isinstance(context, AndroidContextBridge):
+        return context.port.ocr(image, roi)
+    if isinstance(context, DevicePort):
+        return context.ocr(image, roi)
+    from maa.pipeline import JOCR, JRecognitionType
+
     detail = context.run_recognition_direct(JRecognitionType.OCR, JOCR(roi=roi), image)
     return ([{"text": item.text, "confidence": float(item.score), "box": list(item.box)}
              for item in detail.all_results] if detail else [])
 
 
 def frame_of(context: Any) -> np.ndarray:
+    from .device_port import AndroidContextBridge, DevicePort
+
+    if isinstance(context, AndroidContextBridge):
+        return context.port.capture()
+    if isinstance(context, DevicePort):
+        return context.capture()
     return normalize(context.tasker.controller.post_screencap().get(wait=True))
 
 
