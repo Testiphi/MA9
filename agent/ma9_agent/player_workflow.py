@@ -84,6 +84,7 @@ STOP_MESSAGES = {
     "unexpected_purchase_prompt_during_settle": ("出现异常", "开包出现消费提示，已停止操作"),
     "unexpected_purchase_prompt_in_treasure": ("出现异常", "寻宝出现消费提示，已停止操作"),
     "insufficient_random_coins": ("正常停止", "寻宝随机币不足，已停止投币"),
+    "webhook_send_failed": ("出现异常", "推送发送失败，请检查推送地址与网络"),
 }
 _UNKNOWN = ("出现异常", "未能确认任务安全完成，请核对当前页面")
 _MODULES = {"战利品": "车辆战利品", "多人中": "试驾挑战（多人中）", "多人右": "周末对决（多人右）",
@@ -137,7 +138,8 @@ def gui_display(text):
     module, sep, body = text.partition(" · ")
     if sep and module in ("开始唤醒", "模式导航", "华为端", "擂台", "里程碑刷满", "多人上", "多人中", "多人右",
                           "试驾挑战", "周末对决", "车辆战利品", "战利品", "N74", "N74称霸", "寻车赛事",
-                          "特赛", "特殊赛事", "周末爆冲", "条件赛事", "每日条件赛", "狂飙寻宝", "免费福利"):
+                          "特赛", "特殊赛事", "周末爆冲", "条件赛事", "每日条件赛", "狂飙寻宝", "免费福利",
+                          "日常收尾", "推送测试"):
         return gui_line(module, body)
     state = current.get() or {}
     return gui_line(state.get("task", "MA9"), text)
@@ -189,6 +191,8 @@ def _stop_advice(reason):
          "请先关闭商店或赛事购买确认框并核对顶栏蓝币与金币变化，确认无误触消费后回主页重试。"),
         (("insufficient_random_coins",),
          "现有随机币不足以继续投币，未点击获取。完成每日任务或领取免费包后可继续补投。"),
+        (("webhook_send_failed",),
+         "请检查推送地址是否以 https:// 开头、机器人密钥或关键词配置是否正确，以及本机网络连接。"),
     ):
         if any(code in reason for code in codes):
             return hint
@@ -209,6 +213,19 @@ def failure(context, root, state, reason):
     if level == "出现异常" and state["stage"] != "开始唤醒":
         detail += " · " + state["advice"]
     _emit_mp_gui_log(context, gui_line(state["task"], conclusion, detail, level=level))
+    if level == "出现异常":
+        try:
+            from .webhook_notifier import notify_stop_if_enabled
+
+            notify_stop_if_enabled(
+                root,
+                task=str(state.get("task") or "MA9"),
+                conclusion=conclusion,
+                detail=str(state.get("stage") or ""),
+                context=context,
+            )
+        except Exception:
+            pass
 
 
 def preflight(context, root, task):
@@ -219,8 +236,8 @@ def preflight(context, root, task):
         height, width = frame.shape[:2]
     except Exception as exc:
         raise ValueError("截图失败，请重新连接模拟器") from exc
-    if height < 720 or abs(width * 9 - height * 16) > 16 or (frame.max() < 8 and task not in ("持续运行", "开始唤醒")):
-        raise ValueError(f"画面异常 {width}×{height}，请使用至少 1280×720 的 16:9 横屏并检查黑屏")
+    if height < 540 or width < int(height * 1.25) or (frame.max() < 8 and task not in ("持续运行", "开始唤醒")):
+        raise ValueError(f"画面异常 {width}×{height}，请使用横屏画面并检查黑屏")
     if stopping(context):
         raise RuntimeError("用户停止")
     stage("检查运行数据")

@@ -51,11 +51,26 @@ class PlayerInterfaceTest(unittest.TestCase):
 
     def test_legacy_mfa_task_keys_option_order_and_case_indices(self):
         legacy = deepcopy(self.ui)
-        free_task = legacy["task"].pop()
-        th_task = legacy["task"].pop()
-        dc_task = legacy["task"].pop()
-        rampage_task = legacy["task"].pop()
-        special_task = legacy["task"].pop()
+        by_entry = {t["entry"]: t for t in legacy["task"]}
+        special_task = by_entry["赛季_特殊赛事入口"]
+        rampage_task = by_entry["赛季_周末爆冲入口"]
+        dc_task = by_entry["每日条件_入口"]
+        th_task = by_entry["赛季_狂飙寻宝入口"]
+        free_task = by_entry["通用_免费福利入口"]
+        routine_task = by_entry["通用_日常收尾入口"]
+        push_test_task = by_entry["通用_推送测试入口"]
+        legacy["task"] = [
+            t for t in legacy["task"]
+            if t["entry"] not in {
+                "赛季_特殊赛事入口",
+                "赛季_周末爆冲入口",
+                "每日条件_入口",
+                "赛季_狂飙寻宝入口",
+                "通用_免费福利入口",
+                "通用_日常收尾入口",
+                "通用_推送测试入口",
+            }
+        ]
         self.assertEqual((special_task["name"], special_task["entry"], special_task["label"], special_task["option"]),
                          ("特殊赛事", "赛季_特殊赛事入口", "特殊赛事",
                           ["特殊赛事模式", "特殊赛事目标", "特殊赛事阶段", "通用补划"]))
@@ -66,21 +81,34 @@ class PlayerInterfaceTest(unittest.TestCase):
         self.assertEqual((th_task["name"], th_task["entry"], th_task["label"], th_task["option"]),
                          ("狂飙寻宝", "赛季_狂飙寻宝入口", "狂飙寻宝", ["狂飙寻宝模式"]))
         self.assertEqual((free_task["name"], free_task["entry"], free_task["label"], free_task["option"]),
-                         ("免费福利", "通用_免费福利入口", "免费福利", ["免费福利模式"]))
+                         ("免费福利", "通用_免费福利入口", "免费福利", ["免费福利模式", "挂机推送"]))
+        self.assertEqual((routine_task["name"], routine_task["entry"], routine_task["label"], routine_task["option"]),
+                         ("日常收尾", "通用_日常收尾入口", "日常收尾", ["日常收尾内容", "挂机推送"]))
+        self.assertEqual((push_test_task["name"], push_test_task["entry"], push_test_task["label"], push_test_task["option"]),
+                         ("推送测试", "通用_推送测试入口", "推送测试", ["挂机推送"]))
+        push_test_preset = legacy["preset"].pop()
+        routine_preset = legacy["preset"].pop()
         free_preset = legacy["preset"].pop()
         th_preset = legacy["preset"].pop()
         dc_preset = legacy["preset"].pop()
         rampage_preset = legacy["preset"].pop()
         special_preset = legacy["preset"].pop()
         self.assertEqual(
-            (special_preset["label"], rampage_preset["label"], dc_preset["label"], th_preset["label"], free_preset["label"]),
-            ("特殊赛事", "周末爆冲（赛季）", "条件赛事", "狂飙寻宝", "免费福利"),
+            (special_preset["label"], rampage_preset["label"], dc_preset["label"], th_preset["label"],
+             free_preset["label"], routine_preset["label"], push_test_preset["label"]),
+            ("特殊赛事", "周末爆冲（赛季）", "条件赛事", "狂飙寻宝", "免费福利", "日常收尾", "推送测试"),
         )
+        for queue_preset in legacy["preset"][:2]:
+            queue_preset["task"] = [
+                t for t in queue_preset["task"]
+                if t["name"] not in ("免费福利", "每日条件赛事", "日常收尾")
+            ]
         for added_opt in (
             "特殊赛事模式", "特殊赛事目标", "特殊赛事指定车型", "特殊赛事阶段", "特殊赛事指定阶段",
             "周末爆冲模式", "周末爆冲目标", "周末爆冲指定车型", "周末爆冲场数", "周末爆冲自定义场数", "周末爆冲补票",
             "条件赛事模式", "条件赛事目标", "条件赛事关键词", "条件赛事场数", "条件赛事补票",
             "狂飙寻宝模式", "免费福利模式",
+            "日常收尾内容", "挂机推送", "推送地址", "简报间隔",
         ):
             self.assertIn(added_opt, legacy["option"])
             legacy["option"].pop(added_opt)
@@ -216,7 +244,7 @@ class StopDisplayTest(unittest.TestCase):
                     "attack_lineup:fingerprint_changed", "passive_screen:blueprint_reveal", "reward_changed",
                     "season_mp_showdown_mismatch", "nav_balance_decreased",
                     "unexpected_purchase_prompt_during_settle", "unexpected_purchase_prompt_in_treasure",
-                    "insufficient_random_coins",
+                    "insufficient_random_coins", "webhook_send_failed",
                     "opponent_profile_unverified", "qualification_restart_cost_or_progress_unverified",
                     "unknown_max_rank", "rating_unverified", "daily_gloves_target_reached", "account_conflict"}
         self.assertTrue(required <= player.STOP_MESSAGES.keys())

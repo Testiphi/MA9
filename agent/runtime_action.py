@@ -1306,6 +1306,21 @@ class FreeRewardsAction(CustomAction):
         return run_ticket_task(context, find_project_root(), argv, "free_rewards")
 
 
+@AgentServer.custom_action("ma9_daily_routine")
+class DailyRoutineAction(CustomAction):
+    @player_action("日常收尾")
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        return run_ticket_task(context, find_project_root(), argv, "daily_routine")
+
+
+@AgentServer.custom_action("ma9_push_test")
+class PushTestAction(CustomAction):
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        from ma9_agent.daily_routine import run_daily_routine_task
+
+        return run_daily_routine_task(context, find_project_root(), argv.custom_action_param or {"stage": "push_test"})
+
+
 @AgentServer.custom_action("ma9_daily_events")
 class TicketEventAction(CustomAction):
     @player_action("每日赛事")

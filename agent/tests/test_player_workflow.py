@@ -48,8 +48,8 @@ class ScheduledArenaTests(unittest.TestCase):
         self.assertNotIn("持续运行入口", [t["entry"] for t in self.ui["task"]])
         self.assertEqual(self.nodes["多人_全部刷满入口"]["custom_action_param"]["mode"], "all_milestones")
         continuous, custom = self.ui["preset"][:2]
-        optional = {t["name"] for t in self.ui["task"] if t["label"] in ("擂台", "杯赛蓝币", "寻车赛事")}
-        self.assertEqual(len(optional), 3)
+        optional = {t["name"] for t in self.ui["task"] if t["label"] in ("擂台", "杯赛蓝币", "条件赛事", "寻车赛事")}
+        self.assertEqual(len(optional), 4)
         self.assertEqual([t for t in continuous["task"] if t["name"] not in optional],
                          [t for t in custom["task"] if t["name"] not in optional])
         self.assertFalse(any(t["enabled"] for t in custom["task"] if t["name"] in optional))
@@ -78,6 +78,8 @@ class ScheduledArenaTests(unittest.TestCase):
             "用户车库_自动扫描识别并导出",
             "赛季_狂飙寻宝入口",
             "通用_免费福利入口",
+            "通用_日常收尾入口",
+            "通用_推送测试入口",
         )
         scripted = {task["name"] for task in self.ui["task"] if task["entry"] not in non_driving_entries}
         self.assertEqual(len(scripted), 12)
@@ -156,7 +158,7 @@ class ScheduledArenaTests(unittest.TestCase):
         from ma9_agent.daily_event_options import daily_event_options
         options = self.ui["option"]
         daily = [t for t in self.ui["task"] if t["group"] == ["每日赛事"]]
-        self.assertEqual([t["label"] for t in daily], ["杯赛蓝币", "寻车赛事", "车辆战利品", "条件赛事"])
+        self.assertEqual([t["label"] for t in daily], ["杯赛蓝币", "条件赛事", "寻车赛事", "车辆战利品"])
         cond_mode = options["条件赛事模式"]
         self.assertEqual(cond_mode["default_case"], "预演（不发车）")
         self.assertEqual(cond_mode["cases"][0]["option"], ["条件赛事目标"])

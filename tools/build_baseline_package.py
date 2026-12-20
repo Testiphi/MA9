@@ -91,6 +91,8 @@ TASK_DISPLAY = {
     "赛季_狂飙寻宝入口": ("赛季赛事", "狂飙寻宝"),
     "每日条件_入口": ("每日赛事", "条件赛事"),
     "通用_免费福利入口": ("工具", "免费福利"),
+    "通用_日常收尾入口": ("推荐", "日常收尾"),
+    "通用_推送测试入口": ("工具", "推送测试"),
     "每日寻车_入口": ("每日赛事", "寻车赛事"),
     "每日杯赛_入口": ("每日赛事", "杯赛蓝币"),
     "每日车辆战利品_入口": ("每日赛事", "车辆战利品"),
@@ -148,7 +150,9 @@ TASKS: list[tuple[str, str, bool, list[str] | None, str]] = [
     ("周末爆冲", "赛季_周末爆冲入口", False, ["周末爆冲模式"], "按条件刷当期周末爆冲。"),
     ("每日条件赛事", "每日条件_入口", False, ["条件赛事模式"], "按条件刷每日限时活动。"),
     ("狂飙寻宝", "赛季_狂飙寻宝入口", False, ["狂飙寻宝模式"], "领任务币并补满每日 3 次投币。"),
-    ("免费福利", "通用_免费福利入口", False, ["免费福利模式"], "只领免费项，跳过付费与广告。"),
+    ("免费福利", "通用_免费福利入口", False, ["免费福利模式", "挂机推送"], "只领免费项，跳过付费与广告。"),
+    ("日常收尾", "通用_日常收尾入口", False, ["日常收尾内容", "挂机推送"], "补满每日 3 次寻宝投币并收齐免费奖励。"),
+    ("推送测试", "通用_推送测试入口", False, ["挂机推送"], "发送一条测试消息，检查推送地址可用性。"),
     ("每日寻车", "每日寻车_入口", False, ["寻车模式"], "按活动车型刷寻车包。"),
     ("每日车辆战利品", "每日车辆战利品_入口", False, ["战利品模式"],
      "从游戏主页或赛事详情开始。每局加载时自动识别赛道。优先满星 KTM、满星 LEAF NISMO RC，其次 ZL1、DS。缺油换车，不补油。只耗油、零票、跳过广告，自动记录本地磁带。"),
@@ -417,7 +421,7 @@ def verify_analysis_sdk_sources(toc: Path, destination: Path) -> dict[str, str]:
 
 def copy_tree(source: Path, destination: Path, *, extensions=None, exclude_names=()) -> None:
     excluded = {name.lower() for name in exclude_names}
-    skip_dirs = {"plugins", "witness", "config", "debug", "logs", "usercaptures"}
+    skip_dirs = {"plugins", "witness", "config", "debug", "logs", "usercaptures", "output", "tests"}
     for file in source.rglob("*"):
         if skip_dirs.intersection(part.lower() for part in file.relative_to(source).parts):
             continue
@@ -1372,6 +1376,40 @@ def build_options() -> dict:
              "pipeline_override": {"通用_免费福利入口": {"custom_action_param": {"mode": "inspect"}}}},
         ],
     }
+    options["日常收尾内容"] = {
+        "type": "select", "label": "收尾内容", "default_case": "寻宝投币 + 免费福利",
+        "cases": [
+            {"name": "寻宝投币 + 免费福利",
+             "pipeline_override": {"日常_配置_串联": {"attach": {"run_treasure": True, "run_free_rewards": True, "send_digest": True}}}},
+            {"name": "仅免费福利",
+             "pipeline_override": {"日常_配置_串联": {"attach": {"run_treasure": False, "run_free_rewards": True, "send_digest": True}}}},
+            {"name": "仅寻宝投币",
+             "pipeline_override": {"日常_配置_串联": {"attach": {"run_treasure": True, "run_free_rewards": False, "send_digest": True}}}},
+        ],
+    }
+    options["挂机推送"] = {
+        "type": "select", "label": "挂机推送", "default_case": "关闭",
+        "description": "通过本机 Webhook 发送运行简报与异常提醒，默认关闭。",
+        "cases": [
+            {"name": "关闭", "pipeline_override": {"通用_配置_挂机推送": {"attach": {"enabled": False}}}},
+            {"name": "开启", "option": ["推送地址", "简报间隔"],
+             "pipeline_override": {"通用_配置_挂机推送": {"attach": {"enabled": True}}}},
+        ],
+    }
+    options["推送地址"] = {
+        "type": "input", "label": "推送地址",
+        "inputs": [{"name": "webhook_url", "label": "Webhook 地址（HTTPS）", "default": "",
+                    "pipeline_type": "string", "verify": r"^https://\S+$",
+                    "pattern_msg": "请填写 https:// 开头的 Webhook 地址"}],
+        "pipeline_override": {"通用_配置_推送地址": {"attach": {"url": "{webhook_url}"}}},
+    }
+    options["简报间隔"] = {
+        "type": "select", "label": "简报间隔", "default_case": "每 30 分钟",
+        "cases": [
+            {"name": label, "pipeline_override": {"通用_配置_挂机推送": {"attach": {"interval_minutes": mins}}}}
+            for label, mins in (("每 30 分钟", 30), ("每 60 分钟", 60), ("仅收尾与异常时", 0))
+        ],
+    }
     options["战利品模式"] = {
         "type": "select", "label": "运行方式", "default_case": "持续运行",
         "cases": [{"name": label, "pipeline_override": {
@@ -1791,6 +1829,8 @@ def write_interface(out: Path, options: dict, version="v0.1.0-baseline") -> None
     add("每日条件_入口", "条件赛事", "按已解锁条件刷每日限时活动。", "每日赛事")
     add("赛季_狂飙寻宝入口", "狂飙寻宝", "领任务币并补满每日 3 次投币。", "赛季赛事")
     add("通用_免费福利入口", "免费福利", "只领免费奖励，跳过付费与广告。", "工具")
+    add("通用_日常收尾入口", "日常收尾", "补满每日 3 次寻宝投币并收齐免费奖励。", "推荐")
+    add("通用_推送测试入口", "推送测试", "发送一条测试消息，检查推送地址是否可用。", "工具")
     # MFA can persist index 0 for every unspecified option on an unopened task.
     # Bind the displayed choices by name before cloning them into the queue.
     for task, profile in zip(tasks, presets, strict=True):
@@ -1803,28 +1843,34 @@ def write_interface(out: Path, options: dict, version="v0.1.0-baseline") -> None
                     for child in selected["option"]:
                         item["option"][child] = options[child]["default_case"]
     by_label = {p["label"]: p for p in presets}
+    queue_labels = (
+        "开始唤醒", "免费福利", "多人右", "多人中", "多人上", "擂台",
+        "杯赛蓝币", "条件赛事", "寻车赛事", "日常收尾", "车辆战利品",
+    )
+    optional_labels = ("擂台", "杯赛蓝币", "条件赛事", "寻车赛事")
     queue, continuous = [], []
-    for label in ("开始唤醒", "多人右", "多人中", "多人上", "擂台", "杯赛蓝币", "寻车赛事", "车辆战利品"):
+    for label in queue_labels:
         item = deepcopy(by_label[label]["task"][0])
-        item["enabled"] = label not in ("擂台", "杯赛蓝币", "寻车赛事")
+        item["enabled"] = label not in optional_labels
         if label == "多人右":
             item["option"]["周末自动跳过"] = "Yes"
         queue.append(item)
         if label == "擂台":
             continue
         quick = deepcopy(item)
-        if label in ("杯赛蓝币", "寻车赛事"):
-            key = "杯赛模式" if label == "杯赛蓝币" else "寻车模式"
+        if label in ("杯赛蓝币", "条件赛事", "寻车赛事"):
+            key = {"杯赛蓝币": "杯赛模式", "条件赛事": "条件赛事模式", "寻车赛事": "寻车模式"}[label]
             quick.update(enabled=label == "杯赛蓝币",
                          option={key: AVAILABLE_TICKETS_MODE, "通用补划": options["通用补划"]["default_case"]})
         continuous.append(quick)
     presets = [dict(name="一键持续运行", label="一键持续运行", task=continuous,
-                    description="唤醒后依次跑多人右、中、上，再用现有票刷杯赛蓝币。可勾选寻车用余票，最后持续刷车辆战利品。默认不买票、不买油。"),
+                    description="唤醒后先领免费福利，依次跑多人与杯赛蓝币，收尾完成寻宝与领奖，最后持续刷车辆战利品。默认不买票、不买油。"),
                dict(name="自定义", label="自定义", task=queue,
-                    description="按顺序执行勾选项。擂台、杯赛蓝币和寻车默认关闭。单独预演请取消其他勾选。"),
+                    description="按顺序执行勾选项。擂台、杯赛蓝币、条件赛事和寻车默认关闭。单独预演请取消其他勾选。"),
                by_label["车库扫描"], by_label["N74称霸"],
                by_label["特殊赛事"], by_label["周末爆冲（赛季）"],
-               by_label["条件赛事"], by_label["狂飙寻宝"], by_label["免费福利"]]
+               by_label["条件赛事"], by_label["狂飙寻宝"], by_label["免费福利"],
+               by_label["日常收尾"], by_label["推送测试"]]
     order = [item["name"] for item in queue]
     tasks.sort(key=lambda t: order.index(t["name"]) if t["name"] in order else len(order))
     for task in tasks:
@@ -1835,6 +1881,7 @@ def write_interface(out: Path, options: dict, version="v0.1.0-baseline") -> None
         "周末爆冲模式", "周末爆冲目标", "周末爆冲指定车型", "周末爆冲场数", "周末爆冲自定义场数", "周末爆冲补票",
         "条件赛事模式", "条件赛事目标", "条件赛事关键词", "条件赛事场数", "条件赛事补票",
         "狂飙寻宝模式", "免费福利模式",
+        "日常收尾内容", "挂机推送", "推送地址", "简报间隔",
     )
     used = {}
     # This traversal uses a stack. Visiting the new controls first would move
@@ -1848,6 +1895,8 @@ def write_interface(out: Path, options: dict, version="v0.1.0-baseline") -> None
             "每日条件_入口",
             "赛季_狂飙寻宝入口",
             "通用_免费福利入口",
+            "通用_日常收尾入口",
+            "通用_推送测试入口",
         )
         for key in task.get("option", [])
         if key not in loot_options
