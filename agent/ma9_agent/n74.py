@@ -14,6 +14,7 @@ from .n74_options import (eligible_override, load_overrides, match_override, ref
                           ticket_wait_budget, wait_budget)
 from .n74_report import progress_text
 from .n74_tickets import wait_at_chapter
+from .viewport import layout_of_frame, try_to_height_720p
 
 
 def condition_dialog(rows):
@@ -24,11 +25,14 @@ def condition_dialog(rows):
 
 def conditions(rows, frame=None, directory=None, *, zero_cards=None, required_stars=None,
                read_timer=None, read_zero=None):
+    layout = layout_of_frame(frame)
+    canvas_w = layout.canvas_width
+    dy = int(round(layout.y_to_canvas(467, "center") - 467))
     out = {}
     for row in rows:
         x, y, w, h = row["box"]
         mid = x + w / 2
-        if not (198 < mid < 1155 and 467 < y + h / 2 < 506):
+        if not (198 < mid < canvas_w - 125 and 467 + dy < y + h / 2 < 506 + dy):
             continue
         m = re.fullmatch(r"[^\d]*(\d{1,2})/(\d{1,2})", screen.compact(row["text"]))
         if not m and frame is not None:
@@ -38,7 +42,7 @@ def conditions(rows, frame=None, directory=None, *, zero_cards=None, required_st
             if (
                 full
                 and full[1] == full[2]
-                and screen.match(frame, directory, "earned_tick", (int(mid) - 56, 456, int(mid), 513), 0.94)
+                and screen.match(frame, directory, "earned_tick", (int(mid) - 56, 456 + dy, int(mid), 513 + dy), 0.94)
             ):
                 m = full
         if not m:
@@ -48,7 +52,7 @@ def conditions(rows, frame=None, directory=None, *, zero_cards=None, required_st
         # from a plausible count or infer completion from the text alone.
         if (frame is not None and 1 <= b <= 9 and a == 10 + b
                 and screen.compact(row["text"]) == f"1{b}/{b}"
-                and screen.match(frame, directory, "earned_tick", (int(mid)-56, 456, int(mid), 513), .94)):
+                and screen.match(frame, directory, "earned_tick", (int(mid)-56, 456 + dy, int(mid), 513 + dy), .94)):
             a = b
         # The circular repeat symbol can be OCR'd as a leading 3 or 5.
         # Only accept a correction when the raw count is impossible.
@@ -56,7 +60,7 @@ def conditions(rows, frame=None, directory=None, *, zero_cards=None, required_st
             a = int(m[1][1])
         if not 0 <= a <= b or not b:
             continue
-        words = screen.region(rows, (max(140, mid - 145), 507, mid + 145, 580), 0.53)
+        words = screen.region(rows, (max(140, mid - 145), 507 + dy, mid + 145, 580 + dy), 0.53)
         label = "".join(t for y, x, t in sorted(words, key=lambda v: v[1]))
         if label and not label.endswith(":"):
             if label.startswith("打破比赛时纪录"):
@@ -71,7 +75,7 @@ def conditions(rows, frame=None, directory=None, *, zero_cards=None, required_st
                     for line in rows:
                         u, v, width, height = line["box"]
                         if (line.get("confidence", 0) >= .90 and screen.compact(line["text"]) == label
-                                and 507 <= v+height/2 < 580 and abs(u+width/2-mid) <= 5):
+                                and 507 + dy <= v+height/2 < 580 + dy and abs(u+width/2-mid) <= 5):
                             center = int(u+width/2)
                             break
                 label = read_timer(center, label)
@@ -79,7 +83,7 @@ def conditions(rows, frame=None, directory=None, *, zero_cards=None, required_st
             # "00:59.750" goal. A cropped clock without 秒 is ambiguous.
             seconds = re.fullmatch(r"打破比赛用时纪录:([1-5]\d)秒", label)
             if seconds:
-                clear = screen.region(rows, (max(140, mid-145), 507, mid+145, 580), .90)
+                clear = screen.region(rows, (max(140, mid-145), 507 + dy, mid+145, 580 + dy), .90)
                 if clear != words:
                     continue
                 label = "打破比赛用时纪录:00:" + seconds[1]
@@ -187,9 +191,13 @@ def next_level(level):
         return level + 2 if level % 5 == 0 else level + 1
 
 
-def stage_cards(rows):
+def stage_cards(rows, *, frame=None):
+    layout = layout_of_frame(frame)
+    x0 = int(round(layout.x_to_canvas(297, "left")))
+    y0 = int(round(layout.y_to_canvas(209, "center")))
+    y1 = int(round(layout.y_to_canvas(266, "center")))
     result = {}
-    for _, x, text in screen.region(rows, (297, 209, 1280, 266)):
+    for _, x, text in screen.region(rows, (x0, y0, layout.canvas_width, y1)):
         match = re.fullmatch(r"阶段(\d{1,2})", text)
         if match:
             result[int(match[1])] = int(x)
@@ -198,24 +206,30 @@ def stage_cards(rows):
 
 def chapter_selected(frame, cards, chapter):
     """Veto inputs during a tab animation or while the cards are sliding."""
+    canvas, layout = try_to_height_720p(frame)
+    if canvas is None:
+        return None
     visible = {(k - 1) // 5 + 1 for k in cards}
     if len(visible) != 1 or not visible <= {1, 2, 3, 4}:
         return None
     # The selected tab can flash yellow or blue. Cards can only block
     # a click or swipe here, never substitute for the active tab.
-    active = bool(frame[223 + 108 * (chapter - 1), 90].min() >= 210)
+    px, py = layout.point_to_canvas((90, 223 + 108 * (chapter - 1)), "left", v_anchor="center")
+    active = bool(canvas[py, px].min() >= 210)
     if active == (chapter in visible):
         return active
 
 
-def required_count(rows, left=None):
+def required_count(rows, left=None, *, frame=None):
+    layout = layout_of_frame(frame)
     if left is None:
-        label = screen.text_in(rows, (815, 415, 1245, 566), 0.85)
+        label = screen.text_in(rows, layout.bounds_ltrb_to_canvas((815, 415, 1245, 566), "right", v_anchor="center"), 0.85)
         m = re.fullmatch(r"你需要达成(\d{1,3})个条件来解锁该赛事[。.!]?", label)
     else:
         # The amount beside the padlock is centered 128 px from the
         # stage tag. Exclude the dates and the neighbouring stage.
-        label = screen.text_in(rows, (left + 72, 359, left + 169, 425), 0.9)
+        dy = int(round(layout.y_to_canvas(359, "center") - 359))
+        label = screen.text_in(rows, (left + 72, 359 + dy, left + 169, 425 + dy), 0.9)
         m = re.fullmatch(r"(\d{1,3})", label)
     return int(m[1]) if m and 0 < int(m[1]) <= 428 else None
 
@@ -262,9 +276,11 @@ def progress_percent(goals):
 
 def completed_sidebar(frame):
     """The percentage becomes a lime check badge at 100%. Never authorizes a start."""
-    if frame is None or frame.shape != (720, 1280, 3):
+    canvas, layout = try_to_height_720p(frame)
+    if canvas is None:
         return False
-    badge = cv2.inRange(frame[625:660, 67:105], (0, 213, 163), (75, 255, 255))
+    x0, y0, x1, y1 = layout.bounds_ltrb_to_canvas((67, 625, 105, 660), "left", v_anchor="bottom")
+    badge = cv2.inRange(canvas[y0:y1, x0:x1], (0, 213, 163), (75, 255, 255))
     x, y, w, h = cv2.boundingRect(badge)
     return (
         7 <= x <= 11
@@ -293,9 +309,10 @@ def consistent_goals(level, goals, percent, prior=None):
     )
 
 
-def fuel_seconds(rows):
+def fuel_seconds(rows, *, frame=None):
     """For a next-check hint only. A timestamp can never assert positive fuel."""
-    text = screen.text_in(rows, (452, 593, 690, 639), 0.85)
+    layout = layout_of_frame(frame)
+    text = screen.text_in(rows, layout.bounds_ltrb_to_canvas((452, 593, 690, 639), "center", v_anchor="bottom"), 0.85)
     match = re.fullmatch(r"(?:(\d{1,2})小时)?(?:(\d{1,2})分)?(?:(\d{1,2})秒)?后补充", text)
     if match:
         hours, minutes, seconds = (int(v or 0) for v in match.groups())
@@ -870,7 +887,7 @@ class Season(DailyEvents):
             for r in self.rows
             if screen.compact(r["text"]) == "¥"
             and r["confidence"] < 0.7
-            and screen.region([r], (1012, 161, 1051, 205), 0)
+            and screen.region([r], self._bounds((1012, 161, 1051, 205), "right", "top"), 0)
         ]
         if (
             reason == "¥"
@@ -903,39 +920,40 @@ class Season(DailyEvents):
         # full pass. A missing tab still needs an exact independent reading.
         if (not visual_only and "单人奖励" in text and "俱乐部奖励" not in text
                 and self.title74() and ("乐部奖励" in text or (
-                    "继续" in text and screen.text_in(self.rows, (1042, 157, 1170, 211), .9) == "单人奖励"))):
+                    "继续" in text and screen.text_in(self.rows, self._bounds((1042, 157, 1170, 211), "right", "top"), .9) == "单人奖励"))):
             from .screen_risk import risk_words
-            extra = self.reader.read(self.ctx, self.frame, (765, 158, 151, 56))
+            extra = self.reader.read(self.ctx, self.frame, self._roi((765, 158, 151, 56), "right", "top"))
             if cues := risk_words(extra):
                 raise RuntimeError(cues[0])
-            if screen.text_in(extra, (787, 164, 909, 204), 0.9) == "俱乐部奖励":
+            if screen.text_in(extra, self._bounds((787, 164, 909, 204), "right", "top"), 0.9) == "俱乐部奖励":
                 self.rows = self.rows + extra
                 self.text = text = text + "".join(r["text"].replace(" ", "") for r in extra)
         if not visual_only and "补充票券" in text and ("票券已满" in text or "所有票券" in text):
             # Dim overlay often turns the plus into a dash. Retain every
             # original word, including conflicting amounts and risk flags.
             bright = cv2.convertScaleAbs(self.frame, alpha=3.75)
-            extra = self.reader.read(self.ctx, bright, (632, 0, 375, 63))
+            extra = self.reader.read(self.ctx, bright, self._roi((632, 0, 375, 63), "right", "top"))
             self.rows = self.rows + extra
             self.record("notice_balance", balance=read_balances(bright, self.rows))
         if not visual_only and "TOUCHDRIVE" in text.upper() and "性能分" in text:
             if screen.tickets(self.frame, self.rows, self.directory, True) is None:
-                self.rows = self.rows + self.reader.read(self.ctx, self.frame, (1079, 151, 127, 60))
+                self.rows = self.rows + self.reader.read(self.ctx, self.frame, self._roi((1079, 151, 127, 60), "right", "top"))
         return text
 
     def title74(self):
-        title = screen.text_in(self.rows, (147, 75, 406, 155)).replace("0", "O")
+        title = screen.text_in(self.rows, self._bounds((147, 75, 406, 155), "left", "top")).replace("0", "O")
         return title == "HYUNDAINVISION74"
 
     def stage(self):
         import cv2
 
+        sx0, sy0, sx1, sy1 = self._bounds((45, 220, 135, 380), "left", "center")
         canvas = self.frame.copy()
         canvas[250:430, 250:570] = cv2.resize(
-            cv2.rotate(self.frame[220:380, 45:135], cv2.ROTATE_90_CLOCKWISE), (320, 180)
+            cv2.rotate(self.frame[sy0:sy1, sx0:sx1], cv2.ROTATE_90_CLOCKWISE), (320, 180)
         )
         rows = self.reader.read(self.ctx, canvas, (250, 250, 320, 180))
-        t = screen.text_in(rows, (0, 0, 1280, 720), 0.6)
+        t = screen.text_in(rows, (0, 0, canvas.shape[1], canvas.shape[0]), 0.6)
         self.record("stage_read", label=t)
         m = re.fullmatch(r"阶段(\d+)", t)
         return int(m[1]) if m else None
@@ -949,12 +967,13 @@ class Season(DailyEvents):
         from .screen_evidence import Evidence
         from .screen_risk import reminder_conflict, risk_words, store_grid
         if (not getattr(self, "race_time", None) or not self.title74()
-                or screen.text_in(self.rows, (1042, 157, 1170, 211), .9) != "单人奖励"
+                or screen.text_in(self.rows, self._bounds((1042, 157, 1170, 211), "right", "top"), .9) != "单人奖励"
                 or re.search("红币|额外图纸|你获得了这些奖励|比赛结果|不再|广告", self.text)
                 or condition_dialog(self.rows) or risk_words(self.rows) or store_grid(self.rows)
-                or reminder_conflict(Evidence.read(self.rows)) or guard_reason(self.frame, self.rows)):
+                or reminder_conflict(Evidence.for_frame(self.rows, self.frame)) or guard_reason(self.frame, self.rows)):
             return False
-        tab, button = (775, 164, 904, 206), (1050, 629, 1176, 689)
+        tab = self._bounds((775, 164, 904, 206), "right", "top")
+        button = self._bounds((1050, 629, 1176, 689), "right", "bottom")
         club, go = (screen.text_in(self.rows, rect, .9) for rect in (tab, button))
         if go == "继续" and club in ("俱乐部奖", "乐部奖励", "部奖励", "俱乐部"):
             rect, target = tab, "俱乐部奖励"
@@ -964,8 +983,10 @@ class Season(DailyEvents):
             return False
         # Reject washed-out glints and overlays even if the enlarged crop
         # could read through them. Keep full-frame words and guards intact.
-        green = cv2.inRange(self.frame[627:700, 981:1241], (0, 172, 125), (97, 255, 255))
-        dark = cv2.inRange(self.frame[165:205, 775:904], (22, 10, 0), (125, 90, 58))
+        gx0, gy0, gx1, gy1 = self._bounds((981, 627, 1241, 700), "right", "bottom")
+        dx0, dy0, dx1, dy1 = self._bounds((775, 165, 904, 205), "right", "top")
+        green = cv2.inRange(self.frame[gy0:gy1, gx0:gx1], (0, 172, 125), (97, 255, 255))
+        dark = cv2.inRange(self.frame[dy0:dy1, dx0:dx1], (22, 10, 0), (125, 90, 58))
         if (green.mean() < 255 * .45 or dark.mean() < 255 * .12
                 or not read_balances(self.frame, self.rows)
                 or screen.tickets(self.frame, self.rows, self.directory) is None):
@@ -999,8 +1020,9 @@ class Season(DailyEvents):
         if why == "prize" and getattr(self, "settling", False):
             proof = self.trade_prize()
             if proof and proof[1] == (x, y):
+                dy_c = int(round(self.layout().y_to_canvas(550, "center") - 550))
                 self.exit_stamps = [
-                    (icon, amount, self.frame[550:570, icon-10:icon+10].copy())
+                    (icon, amount, self.frame[550+dy_c:570+dy_c, icon-10:icon+10].copy())
                     for icon, amount in proof[0]
                 ]
         super().tap(x, y, why)
@@ -1049,7 +1071,7 @@ class Season(DailyEvents):
             "你获得了这些奖励" in self.text
             and "点击任意位置跳过" in self.text
             and re.search(r"[￥¥$€£]", self.text)
-            and self.match("prize", (470, 0, 820, 135), 0.93)
+            and self.match("prize", self._bounds((470, 0, 820, 135), "center", "top"), 0.93)
         ):
             self.save()
             self.record("moving_prize_recheck")
@@ -1132,22 +1154,27 @@ class Season(DailyEvents):
             if "蓝币" in self.text:
                 import cv2
 
-                thumb = cv2.resize(self.frame, (853, 480))
+                fh, fw = self.frame.shape[:2]
+                layout = self.layout()
+                dx_c = int(round(layout.x_to_canvas(660, "center") - 660))
+                dy_c = int(round(layout.y_to_canvas(222, "center") - 222))
+                thumb = cv2.resize(self.frame, (round(fw * 2 / 3), round(fh * 2 / 3)))
                 rows = list(self.rows)
-                for x in (256, 660, 1064):
+                for ref_x in (256, 660, 1064):
+                    x = ref_x + dx_c
                     captions = [
                         r
                         for r in rows
-                        if r["text"] == "蓝币" and screen.region([r], (x + 32, 222, x + 116, 262), 0.9)
+                        if r["text"] == "蓝币" and screen.region([r], (x + 32, 222 + dy_c, x + 116, 262 + dy_c), 0.9)
                     ]
                     if (
                         len(captions) == 1
-                        and screen.text_in(rows, (x - 65, 440, x + 65, 507), 0.9) == "18"
+                        and screen.text_in(rows, (x - 65, 440 + dy_c, x + 65, 507 + dy_c), 0.9) == "18"
                         and screen.match(
                             thumb,
                             self.directory,
                             "token",
-                            (x * 2 // 3 - 76, 169, x * 2 // 3 + 76, 305),
+                            (x * 2 // 3 - 76, (254 + dy_c) * 2 // 3, x * 2 // 3 + 76, (458 + dy_c) * 2 // 3),
                             0.95,
                         )
                     ):
@@ -1155,14 +1182,14 @@ class Season(DailyEvents):
                 require(not guard_reason(self.frame, rows), "未核实蓝币奖励卡")
             else:
                 self.safe()
-            pos = self.match("prize_next", (1020, 610, 1270, 714), 0.93)
+            pos = self.match("prize_next", self._bounds((1020, 610, 1270, 714), "right", "bottom"), 0.93)
             require(
                 pos
-                and self.match("prize", (470, 0, 820, 135), 0.93)
-                and self.button("继续", (1030, 615, 1260, 710)),
+                and self.match("prize", self._bounds((470, 0, 820, 135), "center", "top"), 0.93)
+                and self.button("继续", self._bounds((1030, 615, 1260, 710), "right", "bottom")),
                 "未确认奖励页",
             )
-            key = (pos, screen.text_in(self.rows, (498, 40, 806, 583)))
+            key = (pos, screen.text_in(self.rows, self._bounds((498, 40, 806, 583), "center", "center")))
             if key == previous:
                 return pos
             previous = key
@@ -1184,7 +1211,8 @@ class Season(DailyEvents):
         from .screen_risk import risk_words
         if not getattr(self, "reader", None):
             return False
-        crop = self.frame[258:388, x-21:x+22]
+        dy_c = int(round(self.layout().y_to_canvas(258, "center") - 258))
+        crop = self.frame[258+dy_c:388+dy_c, x-21:x+22]
         symbol = None
         for scale in ((3, 4, 5, 6) if terminal else (3, 4)):
             zoom = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
@@ -1207,6 +1235,9 @@ class Season(DailyEvents):
         require(self.hub(), "N74 conditions")
         require(not condition_dialog(self.rows), "N74 conditions")
         # Drop only a small printed token caption paired with its reward image.
+        layout = self.layout()
+        canvas_w = layout.canvas_width
+        dy_c = int(round(layout.y_to_canvas(266, "center") - 266))
         rows = []
         earned = None
         for row in self.rows:
@@ -1217,18 +1248,18 @@ class Season(DailyEvents):
             if (
                 caption in ("18蓝币", "38蓝币")
                 and row["confidence"] >= 0.9
-                and 266 < y + h / 2 < 296
+                and 266 + dy_c < y + h / 2 < 296 + dy_c
                 and w <= 90
                 and h <= 30
-                and 180 < center < 1200
-                and screen.text_in(self.rows, (center - 48, 417, center + 48, 455), 0.85) == caption[:-2]
+                and 180 < center < canvas_w - 80
+                and screen.text_in(self.rows, (center - 48, 417 + dy_c, center + 48, 455 + dy_c), 0.85) == caption[:-2]
                 and (token := screen.match(
-                    self.frame, self.directory, "earned_token", (center - 70, 313, center + 70, 428), 0.94
+                    self.frame, self.directory, "earned_token", (center - 70, 313 + dy_c, center + 70, 428 + dy_c), 0.94
                 ))
                 and (tick := screen.match(
-                    self.frame, self.directory, "earned_tick", (center - 55, 456, center + 12, 513), 0.94
+                    self.frame, self.directory, "earned_tick", (center - 55, 456 + dy_c, center + 12, 513 + dy_c), 0.94
                 ))
-                and (self.frame[300:476, center - 89 : center - 69, 1] > 190).mean() > 0.9
+                and (self.frame[300+dy_c:476+dy_c, center - 89 : center - 69, 1] > 190).mean() > 0.9
             ):
                 earned = (center, token, tick)
                 continue
@@ -1236,9 +1267,9 @@ class Season(DailyEvents):
                 row["text"] == "蓝币"
                 and w <= 55
                 and h < 25
-                and 265 < y + h / 2 < 295
+                and 265 + dy_c < y + h / 2 < 295 + dy_c
                 and c > 145
-                and screen.match(self.frame, self.directory, "token", (c - 78, 277, c + 78, 430), 0.94)
+                and screen.match(self.frame, self.directory, "token", (c - 78, 277 + dy_c, c + 78, 430 + dy_c), 0.94)
             ):
                 continue
             rows.append(row)
@@ -1262,8 +1293,8 @@ class Season(DailyEvents):
             # Only an isolated, unresolved reward caption may wait for a
             # better frame. It must not hide a second cue or a transaction.
             captions = [r for r in rows if screen.compact(r["text"]) in ("蓝币", "18蓝币", "38蓝币")
-                        and 140 < r["box"][0] + r["box"][2] / 2 < 1240
-                        and 265 < r["box"][1] + r["box"][3] / 2 < 296
+                        and 140 < r["box"][0] + r["box"][2] / 2 < canvas_w - 40
+                        and 265 + dy_c < r["box"][1] + r["box"][3] / 2 < 296 + dy_c
                         and r["box"][2] <= 90 and r["box"][3] <= 30]
             require(len(captions) == 1 and risk_words(rows) == ("蓝币",) and not store_grid(rows)
                     and not guard_reason(self.frame, [r for r in rows if r is not captions[0]]),
@@ -1287,9 +1318,11 @@ class Season(DailyEvents):
             if time.monotonic() >= end:
                 break
             frame = self.reader.capture(self.ctx)
-            require(frame.shape == (720,1280,3), "bad viewport")
-            blue = frame[266:386, x-16:x+18, 0].mean()
-            if threshold <= blue <= 79 and requirement_stars(frame, x) == count:
+            canvas, layout = try_to_height_720p(frame)
+            require(canvas is not None, "bad viewport")
+            dy_c = int(round(layout.y_to_canvas(266, "center") - 266))
+            blue = canvas[266+dy_c:386+dy_c, x-16:x+18, 0].mean()
+            if threshold <= blue <= 79 and requirement_stars(canvas, x) == count:
                 self.record("shine_recheck", frame=self.n)
                 return True
             wait_or_stop(self.ctx, .066)
@@ -1305,8 +1338,9 @@ class Season(DailyEvents):
                 wait_or_stop(self.ctx, .065)
             self.check()
             frame = self.reader.capture(self.ctx)
-            require(frame.shape == (720, 1280, 3), "bad viewport")
-            frames.append(frame.copy())  # Controllers may recycle the backing buffer.
+            canvas, _ = try_to_height_720p(frame)
+            require(canvas is not None, "bad viewport")
+            frames.append(canvas.copy())  # Controllers may recycle the backing buffer.
         return frames
 
     def read_card_frame(self, frame):
@@ -1466,13 +1500,14 @@ class Season(DailyEvents):
         """An enlarged fraction can prove existing tickets, never a shortage or a refill."""
         from .screen_risk import risk_words
 
-        if not screen.match(self.frame, self.directory, "tickets", (1030, 68, 1153, 146)):
+        if not screen.match(self.frame, self.directory, "tickets", self._bounds((1030, 68, 1153, 146), "right", "top")):
             return None
         if any(re.search(r"\d+/\d+", t)
-               for _, _, t in screen.region(self.rows, (1100, 82, 1245, 135), .65)):
+               for _, _, t in screen.region(self.rows, self._bounds((1100, 82, 1245, 135), "right", "top"), .65)):
             # Do not arbitrate between contradictory native fractions.
             return None
-        crop = self.frame[77:141, 1112:1239]
+        cx0, cy0, cx1, cy1 = self._bounds((1112, 77, 1239, 141), "right", "top")
+        crop = self.frame[cy0:cy1, cx0:cx1]
         count = None
         for scale in (2, 3, 4):
             self.check()
@@ -1587,10 +1622,10 @@ class Season(DailyEvents):
             return
         # In a live run the round trip to the car and back consumed 17 s.
         # The quote itself must still have at least 12 s on its own timer.
-        timer = screen.text_in(self.rows, (950, 80, 1081, 137), .9)
+        timer = screen.text_in(self.rows, self._bounds((950, 80, 1081, 137), "right", "top"), .9)
         match = re.fullmatch(r"(\d{1,2})秒", timer)
         if (not match or int(match[1]) > 35
-                or screen.text_in(self.rows, (872, 80, 949, 137), .8) != "补充:"):
+                or screen.text_in(self.rows, self._bounds((872, 80, 949, 137), "right", "top"), .8) != "补充:"):
             return
         self.refill.check()
         seconds = int(match[1])
@@ -1618,7 +1653,7 @@ class Season(DailyEvents):
             self.returned_ticket = None
         require(valid(self.level), "非法条件阶段")
         self.wait_for_ticket_rollover()
-        pos = self.button("继续", (975, 620, 1240, 710))
+        pos = self.button("继续", self._bounds((975, 620, 1240, 710), "right", "bottom"))
         require(pos, "继续按钮未确认")
         self.tap(*pos, "N74 condition details")
         self.read(1.25)
@@ -1639,11 +1674,11 @@ class Season(DailyEvents):
         require(self.assigned in (None, car), "同阶段的指定车辆变化")
         self.assigned = car
         self.record("assigned", car=car, stage=self.level)
-        needed = required_count(self.rows)
+        needed = required_count(self.rows, frame=getattr(self, "frame", None))
         if needed:
             self.read(0.6)
             self.safe()
-            require(required_count(self.rows) == needed, "解锁条件复读不一致")
+            require(required_count(self.rows, frame=getattr(self, "frame", None)) == needed, "解锁条件复读不一致")
             self.save()
             self.required = needed
             self.back()
@@ -1656,7 +1691,7 @@ class Season(DailyEvents):
         if self.unavailable():
             self.back()
             return False
-        initial_timer = fuel_seconds(self.rows)
+        initial_timer = fuel_seconds(self.rows, frame=getattr(self, "frame", None))
         self._star_samples = []
         if not self.verify_car(car):
             self.back()
@@ -1671,7 +1706,7 @@ class Season(DailyEvents):
         if stars and self._star_samples[1] == stars:
             self.car_stars = stars[0]
             self.record("detail_stars", stage=self.level, car=car, lit=stars[0], total=stars[1])
-        current_timer = fuel_seconds(self.rows)
+        current_timer = fuel_seconds(self.rows, frame=getattr(self, "frame", None))
         if (
             self.ready.fuel == 1
             and initial_timer
@@ -1797,8 +1832,8 @@ class Season(DailyEvents):
         # Empty tanks replace the ticketed start with a refuel timer and
         # a paid Skip button. No input near that button is permitted.
         def reason():
-            fuel = screen.text_in(self.rows, (470, 634, 641, 698), 0.8)
-            button = screen.text_in(self.rows, (974, 598, 1245, 698), 0.8)
+            fuel = screen.text_in(self.rows, self._bounds((470, 634, 641, 698), "center", "bottom"), 0.8)
+            button = screen.text_in(self.rows, self._bounds((974, 598, 1245, 698), "right", "bottom"), 0.8)
             if re.fullmatch(r"0/(?:[1-9]|1[0-2])", fuel) and button == "跳过" and "后补充" in self.text:
                 return "缺油"
             if button in ("解锁", "获得图纸", "获取图纸") and "性能分" in self.text:
@@ -1807,7 +1842,7 @@ class Season(DailyEvents):
         state = reason()
         if not state:
             return False
-        first = fuel_seconds(self.rows)
+        first = fuel_seconds(self.rows, frame=getattr(self, "frame", None))
         self.read(0.5)
         self.safe()
         require(
@@ -1815,7 +1850,7 @@ class Season(DailyEvents):
             "不可用状态需复核",
         )
         self.skip_reason = state
-        second = fuel_seconds(self.rows)
+        second = fuel_seconds(self.rows, frame=getattr(self, "frame", None))
         if state == "缺油" and first and second and 0 <= first - second <= 3:
             self.fuel_due = int(time.time()) + second
             self.note(f"阶段 {self.level} · 油量 0 · 约 {max(1,(second+59)//60)} 分钟后可复查")
@@ -1903,9 +1938,12 @@ class Season(DailyEvents):
     def read_timer_card(self, x, raw):
         from .screen_risk import risk_words
 
+        layout = self.layout()
+        canvas_w = layout.canvas_width
+        dy_c = int(round(layout.y_to_canvas(516, "center") - 516))
         m = re.fullmatch(r"打破比赛时纪录:((?:\d{2}:[0-5]\d(?:\.\d{3})?|[1-5]\d)秒)", raw)
-        require(m and 198 < x < 1140, "条件读数与阶段进度不符，未继续")
-        crop = self.frame[516:567, x-140:x+140]
+        require(m and 198 < x < canvas_w - 140, "条件读数与阶段进度不符，未继续")
+        crop = self.frame[516+dy_c:567+dy_c, x-140:x+140]
         for scale in (3, 4):
             zoom = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
             rows = self.reader.read(self.ctx, zoom, (0, 0, zoom.shape[1], zoom.shape[0]))
@@ -1921,9 +1959,12 @@ class Season(DailyEvents):
         """Only confirm the exact literal fraction on an already located red badge."""
         from .screen_risk import risk_words
 
-        if not getattr(self, "reader", None) or not 198 < x < 1155:
+        layout = self.layout()
+        canvas_w = layout.canvas_width
+        dy_c = int(round(layout.y_to_canvas(457, "center") - 457))
+        if not getattr(self, "reader", None) or not 198 < x < canvas_w - 125:
             return False
-        crop = self.frame[457:512, x-62:x+62]
+        crop = self.frame[457+dy_c:512+dy_c, x-62:x+62]
         for scale in (3, 4):
             zoom = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
             rows = self.reader.read(self.ctx, zoom, (0, 0, zoom.shape[1], zoom.shape[0]))
@@ -1963,8 +2004,11 @@ class Season(DailyEvents):
                     and not any(a for a, _ in goals.values()) and not any(a for a, _ in current.values())):
                 continue
             repeated = step >= 2 and current.keys() <= goals.keys()
+            layout = self.layout()
+            dy_c = int(round(layout.y_to_canvas(467, "center") - 467))
+            canvas_w = layout.canvas_width
             clipped = (repeated and self.level > 10
-                       and "/" in screen.text_in(self.rows, (1155, 467, 1280, 506), 0))
+                       and "/" in screen.text_in(self.rows, (canvas_w - 125, 467 + dy_c, canvas_w, 506 + dy_c), 0))
             if not clipped or attempt == 2:
                 for key, minimum in requirements.items():
                     if minimum or key not in self.required_stars:
@@ -1978,29 +2022,30 @@ class Season(DailyEvents):
         goals = {}
         self.required_stars = {}
         if "俱乐部成员" in self.text or "俱乐部奖励。" in self.text or "缺少了谁" in self.text:
-            single = self.button("单人奖励", (955, 145, 1250, 220))
+            single = self.button("单人奖励", self._bounds((955, 145, 1250, 220), "right", "top"))
             require(single, "单人奖励标签未确认")
             self.tap(*single, "single")
             self.read(0.9)
             self.stable()
         # Align the first card even after returning from a race.
-        self.swipe((290, 518), (1120, 518))
+        self.swipe(self._pt((290, 518), "center", "center"), self._pt((1120, 518), "center", "center"))
         if self.level > 10:
             # Third-chapter strips can be longer than a single reset swipe.
             self.stable()
-            self.swipe((290, 518), (1120, 518))
+            self.swipe(self._pt((290, 518), "center", "center"), self._pt((1120, 518), "center", "center"))
         completed = 0
         pages = []
+        pct_rect = self._bounds((40, 570, 137, 690), "left", "bottom")
         for step in range(6):
             current, zeros, repeated = self.read_card_page(goals, step)
             if (not step and zeros and len(zeros) == len(current) >= 2
-                    and min(zeros)[0] < 287 and not screen.text_in(self.rows, (40, 570, 137, 690))):
+                    and min(zeros)[0] < 287 and not screen.text_in(self.rows, pct_rect)):
                 # On the longest strips the reset can stop just short of
                 # the left edge. Re-anchor once before taking the first page.
                 require(self.stable(self.level) == initial_balance, "余额变化")
                 require(self.stage() == self.level, "stage mismatch")
                 self.record("zero_strip_align", stage=self.level, left=min(zeros)[0])
-                self.swipe((290, 518), (1120, 518))
+                self.swipe(self._pt((290, 518), "center", "center"), self._pt((1120, 518), "center", "center"))
                 require(self.stable(self.level) == initial_balance, "余额变化")
                 require(self.stage() == self.level, "stage mismatch")
                 self.required_stars = {}
@@ -2014,22 +2059,22 @@ class Season(DailyEvents):
             if (step and pages and len(zeros) == len(current) >= 2
                     and len(pages[-2]) >= 2 and current.keys().isdisjoint(goals)
                     and not any(a for a, _ in goals.values())
-                    and not screen.text_in(self.rows, (40, 570, 137, 690)) and not completed):
+                    and not screen.text_in(self.rows, pct_rect) and not completed):
                 require(self.stable(self.level) == initial_balance, "余额变化")
                 require(self.stage() == self.level, "stage mismatch")
                 self.record("zero_strip_gap", stage=self.level, step=step)
                 return None
             if repeated:
                 if zeros and not any(a for a, _ in goals.values()) and not zero_strip(pages, goals) and step < 5:
-                    self.swipe((1050, 519), (462, 519), 850)
+                    self.swipe(self._pt((1050, 519), "center", "center"), self._pt((462, 519), "center", "center"), 850)
                     continue
                 break
             goals.update(current)
-            end = card_swipe_end(self.frame, step) if self.level > 10 else (462, 519)
-            self.swipe((1050, 519), end, 850)
+            end = card_swipe_end(self.frame, step) if self.level > 10 else self._pt((462, 519), "center", "center")
+            self.swipe(self._pt((1050, 519), "center", "center"), end, 850)
         else:
             raise RuntimeError("未确认末页")
-        match = re.search(r"(\d{1,3})%", screen.text_in(self.rows, (40, 570, 137, 690)))
+        match = re.search(r"(\d{1,3})%", screen.text_in(self.rows, pct_rect))
         self.percent = int(match[1]) if match else (100 if completed >= 2 else None)
         if completed >= 2:
             require(self.percent == 100, "完成标记和阶段进度冲突")
@@ -2045,7 +2090,7 @@ class Season(DailyEvents):
         # Returning from the car can leave the stage strip under a moving
         # overlay at 1.2 s. Let it settle before taking the first reading.
         detail = "性能分" in self.text and "TOUCHDRIVE" in self.text.upper()
-        self.tap(40, 31, "back")
+        self.tap(*self._pt((40, 31), "left", "top"), "back")
         self.read(2.1 if detail else 1.2)
 
     def hub_button(self):
@@ -2073,7 +2118,7 @@ class Season(DailyEvents):
         return valid(getattr(self, "level", None)) and title == f"N74-{self.level}"
 
     def star_detail_hint(self):
-        return screen.text_in(self.rows, (3,604,635,696), .90) == "提升车辆星级来解锁更多升级阶段!"
+        return screen.text_in(self.rows, self._bounds((3, 604, 635, 696), "left", "bottom"), .90) == "提升车辆星级来解锁更多升级阶段!"
 
     def leave_star_detail(self, level, expected_car, hub=None):
         """A full blueprint bar may replace the whole race footer. Back is the only action."""
@@ -2095,9 +2140,9 @@ class Season(DailyEvents):
                     "不可用状态需复核")
             require(self.star_detail_hint() and _back_arrow(self.frame)
                     and not re.search("TOUCHDRIVE|开始|跳过|解锁车辆|补油|升星就绪|稍后查看|同意|协议|放弃|升级!", merged(self.rows))
-                    and screen.text_in(self.rows,(955,94,1051,131),.9) == "性能分", "车辆页变化")
-            car = screen.identify(screen.text_in(self.rows,(165,99,452,163),.90), self.vehicles)
-            full = screen.text_in(self.rows,(198,158,343,195),.95)
+                    and screen.text_in(self.rows, self._bounds((955, 94, 1051, 131), "right", "top"), .9) == "性能分", "车辆页变化")
+            car = screen.identify(screen.text_in(self.rows, self._bounds((165, 99, 452, 163), "left", "top"), .90), self.vehicles)
+            full = screen.text_in(self.rows, self._bounds((198, 158, 343, 195), "left", "top"), .95)
             stars = detail_stars(self.frame)
             tickets = screen.tickets(self.frame,self.rows,self.directory,True)
             balance = read_balances(self.frame,self.rows)
@@ -2109,9 +2154,10 @@ class Season(DailyEvents):
             identity = (car, full, stars, tickets, balance)
             require(previous is None or previous == identity, "车辆页变化")
             previous = identity
-            rect = (900,593,1257,704)
+            rect = self._bounds((900, 593, 1257, 704), "right", "bottom")
             require(screen.text_in(self.rows,rect,0) in ("","升星!"), "不可用状态需复核")
-            lit = cv2.inRange(self.frame[595:681,907:1231],(0,200,154),(92,255,249))
+            lx0, ly0, lx1, ly1 = self._bounds((907, 595, 1231, 681), "right", "bottom")
+            lit = cv2.inRange(self.frame[ly0:ly1, lx0:lx1], (0,200,154), (92,255,249))
             if (screen.text_in(self.rows,rect,.9) == "升星!" and cv2.countNonZero(lit) > .80 * lit.size):
                 visible += 1
                 self.save()
@@ -2154,10 +2200,10 @@ class Season(DailyEvents):
             last = None
             for _ in range(2):
                 self.read(0.5)
-                prices = self.reader.read(self.ctx, self.frame, (250, 460, 100, 80))
+                prices = self.reader.read(self.ctx, self.frame, self._roi((250, 460, 100, 80), "center", "center"))
                 quote = parse_quote(self.frame, self.rows, prices, self.directory)
                 close = screen.match(
-                    self.frame, self.directory, "refill_close", (1106, 140, 1207, 223), 0.98
+                    self.frame, self.directory, "refill_close", self._bounds((1106, 140, 1207, 223), "center", "center"), 0.98
                 )
                 require(quote and close and (last is None or last == (quote, close)), "未核实活动票报价页")
                 last = quote, close
@@ -2181,7 +2227,7 @@ class Season(DailyEvents):
         if "性能分" in self.text and "TOUCHDRIVE" in self.text.upper() and self.state.exists():
             prev = json.loads(self.state.read_bytes())
             require(valid(prev.get("resume")), "缺少 N74 续跑记录")
-            needed = required_count(self.rows)
+            needed = required_count(self.rows, frame=getattr(self, "frame", None))
             car = candidate_car(self.rows, self.vehicles)
             self.safe()
             self.read(0.5)
@@ -2189,7 +2235,7 @@ class Season(DailyEvents):
             require("性能分" in self.text and "TOUCHDRIVE" in self.text.upper(), "车辆页变化")
             if needed:
                 require(
-                    required_count(self.rows) == needed
+                    required_count(self.rows, frame=getattr(self, "frame", None)) == needed
                     and car
                     and candidate_car(self.rows, self.vehicles) == car,
                     "解锁条件或车辆复读不一致",
@@ -2364,7 +2410,7 @@ class Season(DailyEvents):
             progress = self.overview()
             self.save()
             self.record("overview", target=level, progress=progress, text=self.text)
-            cards = stage_cards(self.rows)
+            cards = stage_cards(self.rows, frame=getattr(self, "frame", None))
             selected = chapter_selected(self.frame, cards, chapter)
             if selected is None:
                 if attempt == 7:
@@ -2376,23 +2422,26 @@ class Season(DailyEvents):
                     self.read(0.7)
                     continue
                 require("章节" + str(chapter) in self.text, "章节标签")
-                self.tap(151, 257 + 108 * (chapter - 1), "chapter")
+                self.tap(*self._pt((151, 257 + 108 * (chapter - 1)), "left", "center"), "chapter")
                 self.read(1.4)
                 continue
+            layout = self.layout()
+            canvas_w = layout.canvas_width
+            dy_c = int(round(layout.y_to_canvas(263, "center") - 263))
             target = cards.get(level)
-            if target and target < 1090:
+            if target and target < canvas_w - 190:
                 # Condition cards are narrower than the leading ranking banner.
-                area = (target - 15, 263, min(target + 313, 1280), 683)
+                area = (target - 15, 263 + dy_c, min(target + 313, canvas_w), 683 + dy_c)
                 detail = screen.text_in(self.rows, area, 0.55)
                 self.record("gate", stage=level, requirement=detail)
-                needed = required_count(self.rows, target)
+                needed = required_count(self.rows, target, frame=getattr(self, "frame", None))
                 self.read(0.55)
                 require(self.overview() == progress, "章节进度变化")
-                fresh_cards = stage_cards(self.rows)
+                fresh_cards = stage_cards(self.rows, frame=getattr(self, "frame", None))
                 if (
                     cards.keys() != fresh_cards.keys()
                     or any(abs(x - fresh_cards[k]) > 3 for k, x in cards.items())
-                    or required_count(self.rows, fresh_cards[level]) != needed
+                    or required_count(self.rows, fresh_cards[level], frame=getattr(self, "frame", None)) != needed
                 ):
                     self.record("gate_recheck", stage=level)
                     continue
@@ -2408,16 +2457,16 @@ class Season(DailyEvents):
                     return False
                 if re.search("条件|解锁", detail + screen.text_in(self.rows, area, 0.55)):
                     return False
-                self.tap(min(1180, target + 175), 434, f"N74 阶段{level}")
+                self.tap(min(canvas_w - 100, target + 175), 434 + dy_c, f"N74 阶段{level}")
                 self.read(1.6)
                 self.stable(expected=level)
                 require(self.stage() == level, "阶段不符")
                 self.level = level
                 return True
             if min(cards) > level:
-                self.swipe((440, 519), (1070, 519), 840)
+                self.swipe(self._pt((440, 519), "center", "center"), self._pt((1070, 519), "center", "center"), 840)
             else:
-                self.swipe((1090, 519), (466, 519), 840)
+                self.swipe(self._pt((1090, 519), "center", "center"), self._pt((466, 519), "center", "center"), 840)
         raise RuntimeError("未找到阶段")
 
     def skip_level(self, reason):

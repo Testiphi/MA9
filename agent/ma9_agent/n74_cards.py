@@ -1,33 +1,37 @@
 """N74 condition cards with a minimum car-star requirement."""
 import cv2
 
+from .viewport import layout_of_frame, ocr_bounds_for_frame, try_to_height_720p, template_scales
+
 
 def earned_token_tab(frame, rows, row, center, token, tick):
     """The small white tab inside an already verified blue-token reward."""
     from .screen_evidence import compact, confidence
     from .screen_risk import price_near
 
+    canvas, layout = try_to_height_720p(frame)
     score = confidence(row)
     if (compact(row.get("text")) != "蓝币" or score <= 0
-            or frame.shape != (720,1280,3) or price_near(rows, row)):
+            or canvas is None or price_near(rows, row)):
         return False
+    dy = int(round(layout.y_to_canvas(375, "center") - 375))
     x, y = token
     left, top, w, h = row["box"]
-    if (abs(x-center) > 4 or abs(y-375) > 3
-            or abs(tick[0]-x+27) > 4 or abs(tick[1]-486) > 4
+    if (abs(x-center) > 4 or abs(y-(375 + dy)) > 3
+            or abs(tick[0]-x+27) > 4 or abs(tick[1]-(486 + dy)) > 4
             or not 25 <= w <= 32 or not 8 <= h <= 13
             or abs(left+w/2-x-42) > 3 or abs(top+h/2-y+60) > 2):
         return False
-    white = cv2.inRange(frame[y-64:y-55, x+26:x+56], (175,175,175), (255,255,255))
+    white = cv2.inRange(canvas[y-64:y-55, x+26:x+56], (175,175,175), (255,255,255))
     if not 165 <= cv2.countNonZero(white) <= 210:
         return False
     # Require all four cyan edges around the same illustration. A second
     # price or caption elsewhere on the card cannot be part of this tab.
     present = 0
-    for edge, axis in ((frame[y-67:y-63, x+8:x+56], 0),
-                       (frame[y-59:y+20, x+54:x+59], 1),
-                       (frame[y-40:y+25, x-60:x-55], 1),
-                       (frame[y+75:y+82, x-35:x+26], 0)):
+    for edge, axis in ((canvas[y-67:y-63, x+8:x+56], 0),
+                       (canvas[y-59:y+20, x+54:x+59], 1),
+                       (canvas[y-40:y+25, x-60:x-55], 1),
+                       (canvas[y+75:y+82, x-35:x+26], 0)):
         cyan = cv2.inRange(edge, (166,105,0), (255,229,99))
         present += int(cyan.any(axis=axis).mean() >= .94)
     # The same glint can obscure the upper edge and lower the OCR score.
@@ -39,38 +43,43 @@ def earned_token_tab(frame, rows, row, center, token, tick):
 
 
 def card_swipe_end(frame, step):
+    canvas, layout = try_to_height_720p(frame)
+    dy = int(round(layout.y_to_canvas(519, "center") - 519))
+    sy = 519 + dy
     # Two consecutive 2-star dividers identify the wide strip. Keep the
     # overlapping card visible without parking a fourth divider on the
     # right edge, where its clipped stars repeatedly look like prices.
     if (step == 0 and requirement_stars(frame, 771) == 2
             and requirement_stars(frame, 1122) == 2):
-        return (540, 519)
+        return (540, sy)
     # If the first swipe fell short, align the next page by its visible
     # dividers. Do not infer a card, a fraction or a star from this offset.
-    if step == 1 and frame.shape == (720, 1280, 3):
-        mask = cv2.inRange(frame[218:262, 140:262], (209, 209, 209), (255, 255, 255))
+    if step == 1 and canvas is not None:
+        mask = cv2.inRange(canvas[218+dy:262+dy, 140:262], (209, 209, 209), (255, 255, 255))
         left, _, width, height = cv2.boundingRect(mask)
         x = 140 + left + width//2
         if (174 <= x <= 226 and 29 <= width <= 35 and 29 <= height <= 35
-                and tuple(requirement_stars(frame, x+351*i) for i in range(3)) == (2, 3, 4)):
-            return (462 - (x-156), 519)
+                and tuple(requirement_stars(canvas, x+351*i) for i in range(3)) == (2, 3, 4)):
+            return (462 - (x-156), sy)
     # Two more cards remain beyond the 4/4/5 view on the nine-card
     # strip. Move by two 351 px pitches, keeping its last card as overlap.
     if step == 2 and tuple(requirement_stars(frame, x) for x in (242, 593, 944)) == (4, 4, 5):
-        return (352, 519)
-    return (462, 519)
+        return (352, sy)
+    return (462, sy)
 
 
 def requirement_stars(frame, x):
     """Count the gold column below the round information icon, if present."""
-    if frame.shape != (720, 1280, 3) or not 141 <= x <= 1249:
+    canvas, layout = try_to_height_720p(frame)
+    if canvas is None or not 141 <= x <= canvas.shape[1] - 31:
         return 0
-    icon = cv2.inRange(frame[218:262, x-21:x+22], (209, 209, 209), (255, 255, 255))
+    dy = int(round(layout.y_to_canvas(218, "center") - 218))
+    icon = cv2.inRange(canvas[218+dy:262+dy, x-21:x+22], (209, 209, 209), (255, 255, 255))
     if not 775 <= cv2.countNonZero(icon) <= 900:
         return 0
     # The highlight can turn the gold fill white. Its outline stays in
     # the same position. Exclude the thin vertical rule below the stars.
-    bright = cv2.inRange(frame[265:410, x-16:x+17], (0, 196, 215), (255, 255, 255))
+    bright = cv2.inRange(canvas[265+dy:410+dy, x-16:x+17], (0, 196, 215), (255, 255, 255))
     boxes = [box for box in cv2.connectedComponentsWithStats(bright)[2][1:] if box[2] > 4]
     if not 1 <= len(boxes) <= 6:
         return 0
@@ -83,31 +92,35 @@ def requirement_stars(frame, x):
 
 def star_glint(frame, row, *, strict=False):
     """Nominate an isolated OCR glyph for passive review. Never authorize input."""
+    canvas, layout = try_to_height_720p(frame)
+    if canvas is None:
+        return None
+    dy = int(round(layout.y_to_canvas(279, "center") - 279))
     left, top, w, h = row["box"]
     x = round(left + w/2)
     if not (15 <= w <= 34 and 15 <= h <= 34):
         return None
-    count = requirement_stars(frame, x)
-    i = round((top + h/2 - 279) / 22.4)
-    if not 0 <= i < count or abs(top + h/2 - (279 + 22.4*i)) > 4:
+    count = requirement_stars(canvas, x)
+    i = round((top + h/2 - (279 + dy)) / 22.4)
+    if not 0 <= i < count or abs(top + h/2 - (279 + dy + 22.4*i)) > 4:
         return None
     if not strict and row.get("confidence", 1) < .7:
         return x, count
     # Check the entire stack of gold silhouettes. An end star lacks
     # one neighbour, so also require the printed 'i' and another column.
     if i in (0, count - 1):
-        icon = cv2.inRange(frame[218:262, x-21:x+22], (209, 209, 209), (255, 255, 255))
+        icon = cv2.inRange(canvas[218+dy:262+dy, x-21:x+22], (209, 209, 209), (255, 255, 255))
         holes = cv2.connectedComponentsWithStats(255-icon)[2][1:]
         if (count < 2 or len(holes) != 3
-                or not any(requirement_stars(frame, x+dx) >= 2 for dx in (-351, 351))):
+                or not any(requirement_stars(canvas, x+dx) >= 2 for dx in (-351, 351))):
             return None
         dot, stem = sorted(holes, key=lambda b: b[4])[:2]
         if not (10 <= dot[4] <= 24 and 39 <= stem[4] <= 68 and 13 <= stem[3] <= 17
                 and abs(dot[0]-stem[0]) <= 2 and abs(dot[1]-14) <= 2 and abs(stem[1]-20) <= 2):
             return None
     for index in range(count):
-        y = round(279 + 22.4*index)
-        mask = cv2.inRange(frame[y-10:y+11, x-13:x+14], (0, 190, 214), (145, 255, 255))
+        y = round(279 + dy + 22.4*index)
+        mask = cv2.inRange(canvas[y-10:y+11, x-13:x+14], (0, 190, 214), (145, 255, 255))
         boxes = cv2.connectedComponentsWithStats(mask)[2][1:]
         if len(boxes) != 1:
             return None
@@ -126,22 +139,24 @@ def stacked_star_marks(frame, rows, verify_column):
     from .screen_evidence import center, compact, confidence, only
     from .screen_risk import isolated_symbols, price_near
 
+    mw, mh = ocr_bounds_for_frame(frame)
+    dy = int(round(layout_of_frame(frame).y_to_canvas(342, "center") - 342))
     mark = only(r for r in rows if compact(r.get("text")) == "¥")
-    if (not mark or not verify_column or not center(mark.get("box"))
+    if (not mark or not verify_column or not center(mark.get("box"), max_width=mw, max_height=mh)
             or not price_near(rows, mark)):
         return ()
     column = star_glint(frame, mark, strict=True)
     if not column or column[1] != 5 or not requirement_stars(frame, column[0] - 351):
         return ()
-    x, y = center(mark["box"])
+    x, y = center(mark["box"], max_width=mw, max_height=mh)
     digit = only(r for r in rows if compact(r.get("text")) in ("1", "4") and price_near([r], mark))
-    if not digit or not (pt := center(digit.get("box"))):
+    if not digit or not (pt := center(digit.get("box"), max_width=mw, max_height=mh)):
         return ()
     u, v = pt
     w, h = digit["box"][2:]
     # Both boxes lie on the same vertical axis. Keep rejecting horizontal
     # amounts, boxes on the same star, or a second numerical neighbour.
-    if (abs(x-u) > 2 or not 342 <= y <= 349 or not 359 <= v <= 370
+    if (abs(x-u) > 2 or not 342 + dy <= y <= 349 + dy or not 359 + dy <= v <= 370 + dy
             or not 14 <= v-y <= 18 or not 15 <= w <= 19 or not 16 <= h <= 23
             or not isolated_symbols(frame, [r for r in rows if r is not digit])):
         return ()
@@ -153,8 +168,8 @@ def stacked_star_marks(frame, rows, verify_column):
     # The lower glyph shares a fixed baseline with the final star.
     # Its top edge shifts by one pixel as the highlight fades.
     left, top, width, height = digit["box"]
-    if (tuple(mark["box"]) != (914,330,28,30) or left != 921 or width != 16
-            or top + height != 371 or height not in (17, 18)
+    if (tuple(mark["box"]) != (914, 330 + dy, 28, 30) or left != 921 or width != 16
+            or top + height != 371 + dy or height not in (17, 18)
             or not 0 < confidence(mark) < .9 or not 0 < confidence(digit) < .32
             or requirement_stars(frame, 226) != 3 or requirement_stars(frame, 577) != 4):
         return ()
@@ -166,6 +181,7 @@ def star_columns(frame, rows, *, verify_column=None):
     from .screen_evidence import center, compact
     from .screen_risk import isolated_symbols
 
+    mw, mh = ocr_bounds_for_frame(frame)
     columns = []
     positions = []
     marks = isolated_symbols(frame, rows, limit=4)
@@ -177,7 +193,7 @@ def star_columns(frame, rows, *, verify_column=None):
         column = star_glint(frame, row)
         if not column:
             return ()
-        x, y = center(row["box"])
+        x, y = center(row["box"], max_width=mw, max_height=mh)
         if any(abs(x-a) < 15 and abs(y-b) < 15 for a, b in positions):
             return ()
         positions.append((x, y))
@@ -187,11 +203,22 @@ def star_columns(frame, rows, *, verify_column=None):
 
 def badge(frame, x):
     """Return the observed state, not a guess from the player's garage."""
-    area = frame[466:504, x-25:x+25]
-    if (cv2.inRange(area, (155, 87, 0), (179, 112, 16)) > 0).mean() >= .65:
-        return "blue"
-    if (cv2.inRange(area, (68, 0, 230), (105, 17, 255)) > 0).mean() >= .65:
-        return "red"
+    canvas, layout = try_to_height_720p(frame)
+    if canvas is None:
+        return None
+    dy = int(round(layout.y_to_canvas(466, "center") - 466))
+    states = set()
+    for scale in template_scales(layout.canvas_height):
+        top, bottom = (round(360 + dy + offset * scale) for offset in (106, 144))
+        half = round(25 * scale)
+        area = canvas[top:bottom, max(0, x-half):min(canvas.shape[1], x+half)]
+        if area.size == 0:
+            continue
+        if (cv2.inRange(area, (155, 87, 0), (179, 112, 16)) > 0).mean() >= .65:
+            states.add("blue")
+        if (cv2.inRange(area, (68, 0, 230), (105, 17, 255)) > 0).mean() >= .65:
+            states.add("red")
+    return states.pop() if len(states) == 1 else None
 
 
 def detail_stars(frame):

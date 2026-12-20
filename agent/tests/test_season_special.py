@@ -82,6 +82,27 @@ class SeasonSpecialUnitTests(unittest.TestCase):
             )
         )
 
+    def test_hero_and_sidebar_cross_aspect(self):
+        from ma9_agent.n74_entry import season_label
+        for width, height in ((1280,720), (1280,802), (1280,960), (1600,720)):
+            frame = np.full((height,width,3), 120, np.uint8)
+            dx, dy = width-1280, height-720
+            name = "Nissan Skyline GT-R R34"
+            frame[510+dy:551+dy,1017+dx:1181+dx] = (0, 245, 186)
+            rows = [_row(465, 92, 300, 42, name), _row(460, 165, 150, 29, "特殊赛事"),
+                    _row(1066+dx, 507+dy, 70, 43, "进入"),
+                    _row(310+dx//2, 646+dy, 100, 40, "赛季赛事"),
+                    _row(71, 470+dy, 300, 28, name), _row(80, 522+dy, 110, 35, "特殊赛事")]
+            self.assertTrue(season_label(rows, frame=frame))
+            hero = observe_hero(rows, frame, self.vehicles, kind="special_event")
+            self.assertIsNotNone(hero)
+            self.assertEqual(hero.cta_point, (1100+dx,532+dy))
+            self.assertIsNone(observe_hero(rows, frame, self.vehicles, kind="weekend_rampage"))
+            self.assertEqual(find_sidebar_card(rows, self.vehicles, kind="special_event", frame=frame),
+                             (name, (212, 556+dy)))
+            frame[:] = 0
+            self.assertIsNone(observe_hero(rows, frame, self.vehicles, kind="special_event"))
+
     def test_open_season_event_waits_through_glint_on_season_tab_label(self) -> None:
         from ma9_agent.season_entry import open_season_event
 
@@ -433,6 +454,29 @@ class SeasonLiveEvidenceReplayTests(unittest.TestCase):
         ready = s.observe_detail("Nissan Skyline GT-R R34")
         self.assertEqual(ready, Ready("Nissan Skyline GT-R R34", 4622, 6, 6, 10))
         self.assertEqual(s._last_detail_meta, (0, True))
+
+    def test_ticket_digits_follow_the_start_prefix_scale(self):
+        from ma9_agent.viewport import template_scales
+        img, _ = _load_live("14b_r34_s1_car")
+        if img is None:
+            self.skipTest("debug/live-20261219 captures not present")
+        tiles = [img[622:675,1047:1173], screen._template(DAILY_DIR, "start_one"),
+                 screen._template(DAILY_DIR, "start_two")]
+        for width, height in ((1280,720), (1280,802), (1280,853), (1280,960), (1600,720)):
+            x, y = width-250, height-107
+            for scale in template_scales(height, rounded=True):
+                for price, tile in enumerate(tiles):
+                    with self.subTest(size=(width,height), scale=scale, price=price):
+                        canvas = np.full((height, width, 3), 50, np.uint8)
+                        patch = cv2.resize(tile, (round(126*scale), round(53*scale)))
+                        h, w = patch.shape[:2]
+                        canvas[y:y+h,x:x+w] = patch
+                        rows = [_row(x, y, 94, 45, "开始今")]
+                        self.assertEqual(detail_ticket_cost(canvas, rows, DAILY_DIR), price)
+                        self.assertEqual(zero_ticket_cost(canvas, rows, DAILY_DIR), price == 0)
+                        self.assertFalse(zero_ticket_cost(canvas, [_row(x, y, 94, 45, "开始今2")], DAILY_DIR))
+                        canvas[y:y+h, x+round(96*scale):x+w] = 0
+                        self.assertIsNone(detail_ticket_cost(canvas, rows, DAILY_DIR))
 
     def test_live_rx7_weekend_rampage_conditions_and_two_ticket_car(self) -> None:
         img_p0, rows_p0 = _load_live("11_rx7_start")

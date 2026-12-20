@@ -9,8 +9,10 @@ from .daily_loot import guard_reason, read_balances, require
 from .navigation import navigation_template, route
 
 
-def season_label(rows):
-    return screen.text_in(rows, (285, 627, 423, 715), 0.82) == "赛季赛事"
+def season_label(rows, *, frame=None):
+    from .viewport import layout_of_frame
+    rect = layout_of_frame(frame).bounds_ltrb_to_canvas((285, 627, 423, 715), "center", v_anchor="bottom")
+    return screen.text_in(rows, rect, 0.82) == "赛季赛事"
 
 
 def _season_clock(frame, rows):
@@ -111,7 +113,7 @@ def open_from_home(s):
                 or screen.text_in(rows, (495, 627, 640, 715), .82) != "每日赛事"
                 or screen.text_in(rows, (714, 627, 858, 715), .82) != "多人游戏"):
             return False
-    home = navigation_template(s.root)
+    home = navigation_template(getattr(s, "bundle_root", s.root))
     folder = s.images / "navigation/home/season"
     roi = (310, 637, 398, 709)
     previous = wallet = None
