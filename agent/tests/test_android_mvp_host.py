@@ -1,5 +1,9 @@
 """Offline end-to-end tests for MA9 Android Standalone Host MVP (Phase 1: non-racing).
 
+On a fresh checkout, prepare the same OCR assets as the resource CI job:
+    git submodule update --init --depth 1 -- assets/MaaCommonAssets
+    python tools/configure.py
+
 Verifies:
   1. ImageReader RGBA_8888 (with rowStride padding) -> BGR conversion across 20:9 & 16:10.
   2. Bundle staging script (tools/prepare_android_bundle.py): zero personal data, exact OCR assets.

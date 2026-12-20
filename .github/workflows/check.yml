@@ -48,6 +48,11 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r agent/requirements.txt
 
+      - name: Prepare pinned PP-OCRv5 assets for Android host tests
+        run: |
+          git submodule update --init --depth 1 -- assets/MaaCommonAssets
+          python tools/configure.py
+
       - name: Test Agent runtime core
         run: python -m unittest discover -s agent/tests -v
 
