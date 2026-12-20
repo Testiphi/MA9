@@ -1,0 +1,13 @@
+# Build outputs & local environment
+.gradle/
+.idea/
+*.iml
+build/
+app/build/
+local.properties
+*.keystore
+*.jks
+
+# Reproducibly staged by tools/prepare_android_bundle.py (never duplicate repo assets in git)
+app/src/main/python/ma9_agent/
+app/src/main/assets/ma9_bundle/

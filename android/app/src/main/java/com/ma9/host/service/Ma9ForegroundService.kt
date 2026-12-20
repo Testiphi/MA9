@@ -1,0 +1,822 @@
+package com.ma9.host.service
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.ServiceInfo
+import android.media.AudioManager
+import android.os.Build
+import android.os.IBinder
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import com.ma9.host.Ma9Application
+import com.ma9.host.R
+import com.ma9.host.capture.ScreenCaptureManager
+import com.ma9.host.input.InputBackend
+import com.ma9.host.ocr.RapidOcrEngine
+import com.ma9.host.overlay.FloatingOverlayController
+import com.ma9.host.runtime.AssetBundleExtractor
+import com.ma9.host.runtime.EmergencyStopBus
+import com.ma9.host.runtime.HostRunState
+import com.ma9.host.runtime.OverlayConfigStore
+import com.ma9.host.runtime.PythonBridge
+import com.ma9.host.runtime.QueueRunPolicy
+import com.ma9.host.ui.MainActivity
+import org.json.JSONObject
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Foreground MediaProjection service coordinating capture, batched ONNX OCR,
+ * sequential task queues, Volume-Down hardware stop, and the full MA9 Floating Console.
+ */
+class Ma9ForegroundService : Service() {
+
+    data class StatusSnapshot(
+        val state: HostRunState,
+        val activeTaskId: String?,
+        val activeTaskLabel: String,
+        val lastTaskId: String?,
+        val lastTaskLabel: String,
+        val detail: String,
+        val projectionReady: Boolean,
+        val queueIndex: Int = 0,
+        val queueTotal: Int = 0,
+    )
+
+    companion object {
+        const val ACTION_START_PROJECTION = "com.ma9.host.action.START_PROJECTION"
+        const val ACTION_RUN_TASK = "com.ma9.host.action.RUN_TASK"
+        const val ACTION_RUN_QUEUE = "com.ma9.host.action.RUN_QUEUE"
+        const val ACTION_PAUSE_OR_RESUME = "com.ma9.host.action.PAUSE_OR_RESUME"
+        const val ACTION_RESTART_LAST = "com.ma9.host.action.RESTART_LAST"
+        const val ACTION_EMERGENCY_STOP = "com.ma9.host.action.EMERGENCY_STOP"
+        const val ACTION_TOGGLE_OVERLAY_CONSOLE = "com.ma9.host.action.TOGGLE_OVERLAY_CONSOLE"
+        const val ACTION_TEMP_HIDE_OVERLAY = "com.ma9.host.action.TEMP_HIDE_OVERLAY"
+        const val ACTION_RESTORE_OVERLAY = "com.ma9.host.action.RESTORE_OVERLAY"
+        const val ACTION_SHUTDOWN = "com.ma9.host.action.SHUTDOWN"
+
+        const val EXTRA_RESULT_CODE = "result_code"
+        const val EXTRA_RESULT_DATA = "result_data"
+        const val EXTRA_TASK_ID = "task_id"
+        const val EXTRA_PARAMS_JSON = "params_json"
+        const val EXTRA_QUEUE_JSON = "queue_json"
+        const val EXTRA_START_DELAY_MS = "start_delay_ms"
+
+        private const val VOLUME_CHANGED_ACTION = "android.media.VOLUME_CHANGED_ACTION"
+        private const val EXTRA_VOLUME_STREAM_TYPE = "android.media.EXTRA_VOLUME_STREAM_TYPE"
+        private const val EXTRA_VOLUME_STREAM_VALUE = "android.media.EXTRA_VOLUME_STREAM_VALUE"
+        private const val EXTRA_PREV_VOLUME_STREAM_VALUE = "android.media.EXTRA_PREV_VOLUME_STREAM_VALUE"
+
+        private const val CHANNEL_ID = "ma9_host_running"
+        private const val NOTIFICATION_ID = 9001
+        private const val MAX_LOG_LINES = 150
+
+        @Volatile
+        var isProjectionReady: Boolean = false
+            private set
+
+        @Volatile
+        var isTaskRunning: Boolean = false
+            private set
+
+        @Volatile
+        var currentSnapshot: StatusSnapshot = StatusSnapshot(
+            state = HostRunState.IDLE,
+            activeTaskId = null,
+            activeTaskLabel = "",
+            lastTaskId = null,
+            lastTaskLabel = "",
+            detail = "等待启动录屏悬浮",
+            projectionReady = false,
+        )
+            private set
+
+        private val logListeners = CopyOnWriteArrayList<(String) -> Unit>()
+        private val statusListeners = CopyOnWriteArrayList<(StatusSnapshot) -> Unit>()
+        private val recentLogs = ArrayDeque<String>()
+        private val logLock = Any()
+
+        fun taskLabelOf(taskId: String?, params: JSONObject? = null): String {
+            val mode = params?.optString("mode", "") ?: ""
+            val suffix = if (mode == "inspect") "（只读巡检）" else ""
+            return when (taskId) {
+                "screen_probe" -> "页面自检"
+                "latency_probe" -> "延迟与多指校准"
+                "gauntlet" -> if (mode == "race") "擂台日常（现有券首场）" else "擂台日常（预演）"
+                "multiplayer" -> if (mode == "race") "多人游戏（实车 1 局）" else "多人游戏（预演）"
+                "season_events" -> if (mode == "race") "赛季特赛（实车 1 局）" else "赛季特赛（预演）"
+                "daily_events" -> if (mode == "race") "每日赛事（实车 1 局）" else "每日赛事（预演）"
+                "daily_loot" -> when (mode) {
+                    "race" -> "车辆战利品（实车）"
+                    "select" -> "车辆战利品（预演）"
+                    else -> "车辆战利品（巡检）"
+                }
+                "free_rewards" -> "免费福利$suffix"
+                "treasure_hunt" -> "狂飙寻宝$suffix"
+                "webhook_test" -> if (params?.optBoolean("local_simulation") == true) "微信本地模拟" else "推送测试"
+                "queue" -> "任务队列"
+                null, "" -> ""
+                else -> taskId
+            }
+        }
+
+        fun reasonLabelOf(reason: String?): String = when (reason) {
+            "hardware_volume_down", "volume_down_key" -> "实体音量下键"
+            "overlay_stop_button" -> "悬浮窗停止键"
+            "main_activity_stop" -> "主界面停止键"
+            "notification_stop" -> "通知栏停止键"
+            "accessibility_interrupted" -> "无障碍中断"
+            "service_shutdown", "service_destroyed" -> "服务关闭"
+            null, "" -> "用户停止"
+            else -> if (reason.startsWith("低电量保护(")) reason else reason
+        }
+
+        fun getRecentLogs(): List<String> = synchronized(logLock) { recentLogs.toList() }
+
+        fun clearLogs() {
+            synchronized(logLock) { recentLogs.clear() }
+            for (listener in logListeners) {
+                runCatching { listener("__CLEAR__") }
+            }
+        }
+
+        fun addLogListener(listener: (String) -> Unit) {
+            logListeners.addIfAbsent(listener)
+        }
+
+        fun removeLogListener(listener: (String) -> Unit) {
+            logListeners.remove(listener)
+        }
+
+        fun addStatusListener(listener: (StatusSnapshot) -> Unit) {
+            statusListeners.addIfAbsent(listener)
+            runCatching { listener(currentSnapshot) }
+        }
+
+        fun removeStatusListener(listener: (StatusSnapshot) -> Unit) {
+            statusListeners.remove(listener)
+        }
+
+        private fun broadcastLog(msg: String) {
+            val ts = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+            val line = "[$ts] $msg"
+            synchronized(logLock) {
+                recentLogs.addLast(line)
+                while (recentLogs.size > MAX_LOG_LINES) {
+                    recentLogs.removeFirst()
+                }
+            }
+            for (listener in logListeners) {
+                runCatching { listener(line) }
+            }
+        }
+
+        private fun broadcastSnapshot(snapshot: StatusSnapshot) {
+            currentSnapshot = snapshot
+            for (listener in statusListeners) {
+                runCatching { listener(snapshot) }
+            }
+        }
+    }
+
+    private lateinit var captureManager: ScreenCaptureManager
+    private lateinit var overlayController: FloatingOverlayController
+    private lateinit var sandbox: AssetBundleExtractor.SandboxDirs
+    private var ocrEngine: RapidOcrEngine? = null
+    private val inputBackend: InputBackend
+        get() = Ma9Application.inputRouter
+
+    private val worker: ExecutorService = Executors.newSingleThreadExecutor()
+    private val configExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val runningFlag = AtomicBoolean(false)
+
+    @Volatile
+    private var activeTaskId: String? = null
+
+    @Volatile
+    private var activeParams: JSONObject = JSONObject()
+
+    @Volatile
+    private var activeQueueIndex: Int = 0
+
+    @Volatile
+    private var activeQueueTotal: Int = 0
+
+    @Volatile
+    private var lastQueue: List<OverlayConfigStore.QueuedTask> = emptyList()
+
+    @Volatile
+    private var lastTaskId: String? = null
+
+    @Volatile
+    private var lastTaskLabelCache: String = ""
+
+    @Volatile
+    private var volumeReceiverRegistered = false
+
+    private val volumeDropReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != VOLUME_CHANGED_ACTION) return
+            val state = EmergencyStopBus.currentState()
+            if (state != HostRunState.RUNNING && state != HostRunState.PAUSED) return
+            val stream = intent.getIntExtra(EXTRA_VOLUME_STREAM_TYPE, -1)
+            if (stream != AudioManager.STREAM_MUSIC && stream != AudioManager.STREAM_RING) return
+            val newVol = intent.getIntExtra(EXTRA_VOLUME_STREAM_VALUE, -1)
+            val prevVol = intent.getIntExtra(EXTRA_PREV_VOLUME_STREAM_VALUE, -1)
+            if (newVol >= 0 && prevVol >= 0 && (newVol < prevVol || (newVol == 0 && prevVol == 0))) {
+                EmergencyStopBus.triggerStop("volume_down_key")
+            }
+        }
+    }
+
+    private val stateBusListener: (HostRunState, String?) -> Unit = { newState, detail ->
+        val taskLbl = currentActiveLabel().ifEmpty { lastTaskLabelCache }
+        when (newState) {
+            HostRunState.PAUSED -> {
+                runCatching { inputBackend.releaseAll() }
+                val msg = "已暂停：$taskLbl（点▶继续或■停止）"
+                publishState(HostRunState.PAUSED, msg)
+                broadcastLog("[暂停] $msg")
+            }
+            HostRunState.RUNNING -> {
+                if (detail == "user_resume") {
+                    val msg = "已恢复运行：$taskLbl"
+                    publishState(HostRunState.RUNNING, msg)
+                    broadcastLog("[继续] $msg")
+                }
+            }
+            HostRunState.STOPPING -> {
+                runCatching { inputBackend.releaseAll() }
+                val why = reasonLabelOf(detail)
+                val msg = "正在安全停止（$why）..."
+                publishState(HostRunState.STOPPING, msg)
+                broadcastLog("[停止中] 收到「$why」停止指令，正在安全收尾...")
+            }
+            HostRunState.STOPPED -> {
+                val msg = detail ?: "已停止（点↻重开 $lastTaskLabelCache）"
+                publishState(HostRunState.STOPPED, msg)
+            }
+            HostRunState.IDLE -> {
+                val msg = detail ?: "就绪（点击 ☰ MA9 展开全量悬浮控制台）"
+                publishState(HostRunState.IDLE, msg)
+            }
+        }
+    }
+
+    private val shizukuStatusListener: () -> Unit = {
+        if (::overlayController.isInitialized) {
+            overlayController.restoreAfterDialog()
+            overlayController.refreshEnvironmentBadges()
+        }
+    }
+
+    private val shizukuDiagListener: (String) -> Unit = { line ->
+        broadcastLog(line)
+    }
+
+    private val overlayLogListener: (String) -> Unit = { line ->
+        if (::overlayController.isInitialized) {
+            if (line == "__CLEAR__") {
+                overlayController.clearLogDisplay()
+            } else {
+                overlayController.appendLogLine(line)
+            }
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        createNotificationChannel()
+        captureManager = ScreenCaptureManager(this) {
+            if (isProjectionReady) {
+                isProjectionReady = false
+                EmergencyStopBus.triggerStop("projection_revoked")
+                overlayController.dismiss()
+                publishState(HostRunState.IDLE, "系统已回收录屏权限，请重新点「启动录屏悬浮」")
+                broadcastLog("[宿主] 系统回收了 MediaProjection 录屏授权，请重新启动录屏悬浮")
+            }
+        }
+        overlayController = FloatingOverlayController(
+            context = this,
+            callbacks = object : FloatingOverlayController.HostCallbacks {
+                override fun onRunSingleTask(taskId: String, params: JSONObject) {
+                    enqueueQueue(listOf(OverlayConfigStore.QueuedTask(taskId, params)))
+                }
+
+                override fun onRunQueue(items: List<OverlayConfigStore.QueuedTask>) {
+                    enqueueQueue(items)
+                }
+
+                override fun onPauseOrResume() {
+                    togglePauseOrResume()
+                }
+
+                override fun onRestartLast() {
+                    restartLastTask()
+                }
+
+                override fun onClearLogs() {
+                    clearLogs()
+                }
+
+                override fun onOpenMainActivity() {
+                    val intent = Intent(this@Ma9ForegroundService, MainActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                    }
+                    runCatching { startActivity(intent) }
+                }
+
+                override fun onShutdownService() {
+                    EmergencyStopBus.triggerStop("service_shutdown")
+                    stopSelf()
+                }
+
+                override fun onLoadWebhook(callback: (JSONObject?) -> Unit) {
+                    configExecutor.execute {
+                        val cfg = runCatching {
+                            if (!::sandbox.isInitialized) {
+                                sandbox = AssetBundleExtractor(this@Ma9ForegroundService).ensurePrepared()
+                            }
+                            PythonBridge.getWebhookConfig(dataRootPath())
+                        }.getOrNull()
+                        callback(cfg)
+                    }
+                }
+
+                override fun onSaveWebhook(url: String, secret: String, callback: (Boolean, String) -> Unit) {
+                    configExecutor.execute {
+                        runCatching {
+                            if (!::sandbox.isInitialized) {
+                                sandbox = AssetBundleExtractor(this@Ma9ForegroundService).ensurePrepared()
+                            }
+                            val payload = JSONObject()
+                                .put("enabled", url.isNotBlank())
+                                .put("provider", "auto")
+                                .put("url", url)
+                                .put("secret", secret)
+                            PythonBridge.saveWebhookConfig(dataRootPath(), payload)
+                        }.onSuccess { res ->
+                            val msg = "已保存推送配置（渠道：${res.optString("provider", "auto")}）"
+                            broadcastLog("[推送] $msg")
+                            callback(true, msg)
+                        }.onFailure { err ->
+                            val msg = "保存失败：${err.message}"
+                            broadcastLog("[推送] $msg")
+                            callback(false, msg)
+                        }
+                    }
+                }
+
+                override fun getCaptureSummary(): String {
+                    return if (isProjectionReady) {
+                        "${captureManager.captureWidth}×${captureManager.captureHeight}"
+                    } else {
+                        "未启动"
+                    }
+                }
+
+                override fun isProjectionReady(): Boolean = isProjectionReady
+            },
+        )
+        EmergencyStopBus.addStateListener(stateBusListener)
+        Ma9Application.shizukuBackend.addStatusListener(shizukuStatusListener)
+        Ma9Application.shizukuBackend.addDiagListener(shizukuDiagListener)
+        addLogListener(overlayLogListener)
+        registerVolumeDropFallback()
+    }
+
+    private fun dataRootPath(): String = File(filesDir, "ma9_data").apply { mkdirs() }.absolutePath
+
+    private fun registerVolumeDropFallback() {
+        if (volumeReceiverRegistered) return
+        runCatching {
+            ContextCompat.registerReceiver(
+                this,
+                volumeDropReceiver,
+                IntentFilter(VOLUME_CHANGED_ACTION),
+                ContextCompat.RECEIVER_EXPORTED,
+            )
+            volumeReceiverRegistered = true
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_START_PROJECTION -> {
+                val notif = buildNotification(HostRunState.IDLE, "MA9 正在初始化录屏与端侧 OCR...")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    startForeground(
+                        NOTIFICATION_ID,
+                        notif,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION,
+                    )
+                } else {
+                    startForeground(NOTIFICATION_ID, notif)
+                }
+                val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
+                @Suppress("DEPRECATION")
+                val data = intent.getParcelableExtra<Intent>(EXTRA_RESULT_DATA)
+                if (resultCode != 0 && data != null) {
+                    worker.execute {
+                        runCatching {
+                            broadcastLog("[宿主] 正在解包资源与加载 PP-OCRv5 ONNX 模型...")
+                            sandbox = AssetBundleExtractor(this).ensurePrepared()
+                            ocrEngine?.close()
+                            ocrEngine = RapidOcrEngine(sandbox.ocrModelDir)
+                            captureManager.start(resultCode, data)
+                            isProjectionReady = true
+                            EmergencyStopBus.markIdle()
+                            overlayController.show()
+                            val readyMsg = "就绪 ${captureManager.displayWidth}×${captureManager.displayHeight}→${captureManager.captureWidth}×${captureManager.captureHeight}"
+                            publishState(HostRunState.IDLE, readyMsg)
+                            broadcastLog("[宿主] 悬浮控制台已就绪（$readyMsg），请手动切至游戏后在悬浮窗内操作")
+                        }.onFailure { err ->
+                            isProjectionReady = false
+                            val errMsg = "初始化失败：${err.message}"
+                            publishState(HostRunState.IDLE, errMsg)
+                            broadcastLog("[宿主] $errMsg")
+                        }
+                    }
+                }
+            }
+
+            ACTION_RUN_TASK -> {
+                val taskId = intent.getStringExtra(EXTRA_TASK_ID) ?: return START_NOT_STICKY
+                val paramsJson = intent.getStringExtra(EXTRA_PARAMS_JSON) ?: "{}"
+                val params = runCatching { JSONObject(paramsJson) }.getOrDefault(JSONObject())
+                enqueueQueue(listOf(OverlayConfigStore.QueuedTask(taskId, params)))
+            }
+
+            ACTION_RUN_QUEUE -> {
+                val raw = intent.getStringExtra(EXTRA_QUEUE_JSON)
+                val items = OverlayConfigStore.deserializeQueue(raw)
+                enqueueQueue(items)
+            }
+
+            ACTION_TOGGLE_OVERLAY_CONSOLE -> {
+                if (isProjectionReady) {
+                    overlayController.show()
+                    overlayController.toggleExpanded()
+                } else {
+                    broadcastLog("[宿主] 尚未启动录屏权限，请先点击「启动录屏与悬浮窗」")
+                }
+            }
+
+            ACTION_TEMP_HIDE_OVERLAY -> {
+                if (::overlayController.isInitialized) {
+                    overlayController.temporarilyHideForDialog()
+                }
+            }
+
+            ACTION_RESTORE_OVERLAY -> {
+                if (::overlayController.isInitialized) {
+                    overlayController.restoreAfterDialog()
+                }
+            }
+
+            ACTION_PAUSE_OR_RESUME -> togglePauseOrResume()
+
+            ACTION_RESTART_LAST -> restartLastTask()
+
+            ACTION_EMERGENCY_STOP -> EmergencyStopBus.triggerStop("notification_stop")
+
+            ACTION_SHUTDOWN -> {
+                EmergencyStopBus.triggerStop("service_shutdown")
+                stopSelf()
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun togglePauseOrResume() {
+        when (EmergencyStopBus.currentState()) {
+            HostRunState.RUNNING -> EmergencyStopBus.pause("user_pause")
+            HostRunState.PAUSED -> EmergencyStopBus.resume("user_resume")
+            else -> Unit
+        }
+    }
+
+    private fun restartLastTask() {
+        if (lastQueue.isEmpty()) {
+            broadcastLog("[宿主] 暂无上次任务记录，请在悬浮控制台勾选任务后点击运行")
+            return
+        }
+        val currentPolicy = OverlayConfigStore(this).accountConflictPolicy
+        enqueueQueue(lastQueue.map {
+            val params = JSONObject(it.params.toString())
+            if (params.has("account_conflict_policy")) params.put("account_conflict_policy", currentPolicy)
+            OverlayConfigStore.QueuedTask(it.taskId, params)
+        })
+    }
+
+    private fun currentActiveLabel(): String {
+        val base = taskLabelOf(activeTaskId, activeParams)
+        if (base.isEmpty()) return ""
+        return if (activeQueueTotal > 1 && activeQueueIndex > 0) {
+            "[$activeQueueIndex/$activeQueueTotal] $base"
+        } else {
+            base
+        }
+    }
+
+    private fun queueSummaryLabel(items: List<OverlayConfigStore.QueuedTask>): String {
+        if (items.isEmpty()) return ""
+        if (items.size == 1) return taskLabelOf(items[0].taskId, items[0].params)
+        return "队列（${items.size}项）"
+    }
+
+    private fun enqueueQueue(items: List<OverlayConfigStore.QueuedTask>) {
+        if (items.isEmpty()) {
+            broadcastLog("[宿主] 未勾选任何可执行任务，请在任务列表至少勾选一项")
+            return
+        }
+        // Pre-flight validation across the whole queue before claiming the worker slot.
+        for (item in items) {
+            val lbl = taskLabelOf(item.taskId, item.params)
+            if (item.taskId != "webhook_test" && !isProjectionReady) {
+                broadcastLog("[宿主] 无法启动「$lbl」：请先在主界面点击「启动录屏与悬浮窗」")
+                return
+            }
+            if (item.taskId in setOf("free_rewards", "treasure_hunt", "daily_loot", "daily_events", "season_events", "multiplayer", "gauntlet") &&
+                item.params.optString("mode") != "inspect" &&
+                !inputBackend.isReady()
+            ) {
+                broadcastLog("[宿主] 无法启动「$lbl」：请先在权限页授权 Shizuku 或开启无障碍服务")
+                return
+            }
+            if (item.taskId in setOf("daily_loot", "daily_events", "season_events", "multiplayer", "gauntlet") &&
+                item.params.optString("mode") == "race" &&
+                !Ma9Application.shizukuBackend.isReady()
+            ) {
+                broadcastLog("[宿主] 无法启动「$lbl」：实车驾驶需要 Shizuku 三指多点就绪，请先在权限页授权 Shizuku")
+                return
+            }
+        }
+
+        if (!runningFlag.compareAndSet(false, true)) {
+            val curState = EmergencyStopBus.currentState()
+            val hint = when (curState) {
+                HostRunState.STOPPING -> "上一任务正在收尾，请稍候 1 秒后再点"
+                HostRunState.PAUSED -> "当前任务已暂停，请先点「继续」或「停止」"
+                else -> "当前「${currentActiveLabel()}」正在运行，请先停止后再切任务"
+            }
+            broadcastLog("[宿主] $hint")
+            return
+        }
+
+        val queueCopy = items.map { OverlayConfigStore.QueuedTask(it.taskId, JSONObject(it.params.toString())) }
+        isTaskRunning = true
+        lastQueue = queueCopy
+        lastTaskId = if (queueCopy.size == 1) queueCopy[0].taskId else "queue"
+        lastTaskLabelCache = queueSummaryLabel(queueCopy)
+        activeQueueTotal = queueCopy.size
+        activeQueueIndex = 1
+        activeTaskId = queueCopy[0].taskId
+        activeParams = queueCopy[0].params
+        EmergencyStopBus.resetForNewRun()
+
+        val startLabel = currentActiveLabel()
+        publishState(HostRunState.RUNNING, "运行中：$startLabel")
+        if (queueCopy.size > 1) {
+            val names = queueCopy.joinToString(" → ") { taskLabelOf(it.taskId, it.params) }
+            broadcastLog("[队列] ▶ 开始顺序执行 ${queueCopy.size} 项任务：$names")
+        } else {
+            broadcastLog("[启动] ▶ 已开始「$startLabel」（可按音量下键或悬浮红键随时停止）")
+        }
+
+        worker.execute {
+            var finalDetail = "已结束"
+            val completedSummaries = mutableListOf<String>()
+            val policy = QueueRunPolicy()
+            try {
+                // Allow UI thread + SurfaceFlinger VirtualDisplay to finish collapsing expanded console
+                // before Python captures Frame 1 (prevents stale expanded-console text in Frame 1 OCR).
+                runCatching { Thread.sleep(280L) }
+                if (!::sandbox.isInitialized) {
+                    sandbox = AssetBundleExtractor(this).ensurePrepared()
+                }
+                for ((idx, item) in queueCopy.withIndex()) {
+                    if (EmergencyStopBus.waitIfPausedOrStopping()) {
+                        finalDetail = "已停止（${reasonLabelOf(EmergencyStopBus.lastReason)}）· 点↻可重开"
+                        break
+                    }
+                    activeQueueIndex = idx + 1
+                    activeTaskId = item.taskId
+                    activeParams = item.params
+                    val stepLabel = currentActiveLabel()
+                    publishState(HostRunState.RUNNING, "运行中：$stepLabel")
+                    if (queueCopy.size > 1) {
+                        broadcastLog("[队列 ${idx + 1}/${queueCopy.size}] 开始「${taskLabelOf(item.taskId, item.params)}」")
+                    }
+
+                    val engine = if (item.taskId == "webhook_test") {
+                        ocrEngine
+                    } else {
+                        ocrEngine ?: RapidOcrEngine(sandbox.ocrModelDir).also { ocrEngine = it }
+                    }
+                    val bridge = PythonBridge(
+                        sandbox = sandbox,
+                        captureManager = captureManager,
+                        ocrEngine = engine,
+                        inputBackend = inputBackend,
+                        overlayDisplayBoundsProvider = { overlayController.getOverlayBoundsInDisplay() },
+                        overlayStealthSetter = { stealth -> overlayController.setCaptureStealth(stealth) },
+                        onLogMessage = { line ->
+                            if (EmergencyStopBus.currentState() == HostRunState.RUNNING) {
+                                overlayController.updateStatusLine(line)
+                                broadcastSnapshot(currentSnapshot.copy(detail = line))
+                            }
+                            broadcastLog(line)
+                        },
+                    )
+                    val params = JSONObject(item.params.toString())
+                    if (params.has("account_conflict_policy")) {
+                        params.put("max_conflict_reconnects", 1)
+                        if (policy.reconnectUsed) params.put("account_conflict_policy", "stop")
+                    }
+                    policy.begin(item.taskId, params.optString("mode"))
+                    val result = bridge.runTask(item.taskId, params)
+                    val report = result.optJSONObject("report")
+                    val status = result.optString("status")
+                    val ok = policy.accept(
+                        item.taskId, result.opt("task_id"), result.opt("ok"), result.opt("status"),
+                        report?.optInt("conflict_detections", 0) ?: 0,
+                        report?.opt("race_in_flight"), report?.opt("rounds_settled"),
+                    )
+                    val summary = if (!ok && result.opt("ok") != false) {
+                        "任务返回信息不完整或状态异常，停止后续任务"
+                    } else result.optString("summary", status)
+                    val wasStopped = EmergencyStopBus.isStopping() || status == "stopped"
+
+                    if (wasStopped) {
+                        val stopWhy = EmergencyStopBus.lastReason
+                        finalDetail = "已停止（${reasonLabelOf(stopWhy)}）· 点↻可重开"
+                        broadcastLog("[已停止] $stepLabel · $finalDetail")
+                        if (item.taskId != "webhook_test" && stopWhy?.startsWith("低电量保护(") == true) {
+                            runCatching {
+                                PythonBridge.notifySafetyStop(sandbox.dataRoot.absolutePath, stopWhy, stepLabel)
+                            }
+                        }
+                        break
+                    }
+                    if (!ok) {
+                        finalDetail = summary
+                        broadcastLog("[安全停机] $stepLabel · $summary")
+                        if (item.taskId != "webhook_test") runCatching {
+                            PythonBridge.notifySafetyStop(sandbox.dataRoot.absolutePath, summary, stepLabel)
+                        }
+                        if (queueCopy.size > 1 && idx + 1 < queueCopy.size) {
+                            broadcastLog("[队列] 因「$stepLabel」安全停机，已中止后续 ${queueCopy.size - idx - 1} 项任务")
+                        }
+                        break
+                    }
+                    completedSummaries.add("${taskLabelOf(item.taskId, item.params)}：$summary")
+                    broadcastLog("[完成] $stepLabel · $summary")
+                    finalDetail = if (queueCopy.size > 1) {
+                        "队列完成（${completedSummaries.size}/${queueCopy.size}）：$summary"
+                    } else {
+                        "已完成：$summary"
+                    }
+                }
+            } catch (exc: Exception) {
+                val msg = exc.message ?: exc.javaClass.simpleName
+                val stepLabel = currentActiveLabel().ifEmpty { lastTaskLabelCache }
+                finalDetail = if (EmergencyStopBus.isStopping()) {
+                    "已停止（${reasonLabelOf(EmergencyStopBus.lastReason)}）· 点↻可重开"
+                } else {
+                    "运行异常：$msg"
+                }
+                broadcastLog("[异常] $stepLabel · $finalDetail")
+            } finally {
+                runCatching { overlayController.setCaptureStealth(false) }
+                runCatching { inputBackend.releaseAll() }
+                activeTaskId = null
+                activeQueueIndex = 0
+                activeQueueTotal = 0
+                if (!policy.canReplay) {
+                    lastQueue = emptyList()
+                    lastTaskId = null
+                    finalDetail = finalDetail.removeSuffix("· 点↻可重开").trimEnd() + " · 请从任务页重新选择"
+                }
+                isTaskRunning = false
+                EmergencyStopBus.markStopped(finalDetail)
+                runningFlag.set(false)
+            }
+        }
+    }
+
+    private fun publishState(state: HostRunState, detail: String) {
+        val activeLbl = currentActiveLabel()
+        val snap = StatusSnapshot(
+            state = state,
+            activeTaskId = activeTaskId,
+            activeTaskLabel = activeLbl,
+            lastTaskId = lastTaskId,
+            lastTaskLabel = lastTaskLabelCache,
+            detail = detail,
+            projectionReady = isProjectionReady,
+            queueIndex = activeQueueIndex,
+            queueTotal = activeQueueTotal,
+        )
+        broadcastSnapshot(snap)
+        overlayController.updateState(
+            state = state,
+            detail = detail,
+            taskLabel = if (activeLbl.isNotEmpty()) activeLbl else lastTaskLabelCache,
+            canRestart = lastQueue.isNotEmpty(),
+            queueIndex = activeQueueIndex,
+            queueTotal = activeQueueTotal,
+        )
+        if (isProjectionReady) {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            runCatching { nm.notify(NOTIFICATION_ID, buildNotification(state, detail)) }
+        }
+    }
+
+    private fun createNotificationChannel() {
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            getString(R.string.notif_channel_name),
+            NotificationManager.IMPORTANCE_LOW,
+        )
+        manager.createNotificationChannel(channel)
+    }
+
+    private fun buildNotification(state: HostRunState, detailText: String): Notification {
+        val openIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE,
+        )
+        val pauseResumeIntent = PendingIntent.getService(
+            this,
+            2,
+            Intent(this, Ma9ForegroundService::class.java).setAction(ACTION_PAUSE_OR_RESUME),
+            PendingIntent.FLAG_IMMUTABLE,
+        )
+        val stopIntent = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, Ma9ForegroundService::class.java).setAction(ACTION_EMERGENCY_STOP),
+            PendingIntent.FLAG_IMMUTABLE,
+        )
+        val title = when (state) {
+            HostRunState.RUNNING -> "MA9 运行中 · ${currentActiveLabel()}"
+            HostRunState.PAUSED -> "MA9 已暂停 · ${currentActiveLabel()}"
+            HostRunState.STOPPING -> "MA9 正在安全停止..."
+            HostRunState.STOPPED -> "MA9 已停止（可重新开始）"
+            HostRunState.IDLE -> getString(R.string.notif_running_title)
+        }
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setContentTitle(title)
+            .setContentText(detailText)
+            .setContentIntent(openIntent)
+            .setOngoing(true)
+        if (state == HostRunState.RUNNING) {
+            builder.addAction(android.R.drawable.ic_media_pause, "暂停", pauseResumeIntent)
+            builder.addAction(android.R.drawable.ic_delete, getString(R.string.action_stop), stopIntent)
+        } else if (state == HostRunState.PAUSED) {
+            builder.addAction(android.R.drawable.ic_media_play, "继续", pauseResumeIntent)
+            builder.addAction(android.R.drawable.ic_delete, getString(R.string.action_stop), stopIntent)
+        }
+        return builder.build()
+    }
+
+    override fun onDestroy() {
+        EmergencyStopBus.removeStateListener(stateBusListener)
+        Ma9Application.shizukuBackend.removeStatusListener(shizukuStatusListener)
+        Ma9Application.shizukuBackend.removeDiagListener(shizukuDiagListener)
+        removeLogListener(overlayLogListener)
+        EmergencyStopBus.triggerStop("service_destroyed")
+        if (volumeReceiverRegistered) {
+            runCatching { unregisterReceiver(volumeDropReceiver) }
+            volumeReceiverRegistered = false
+        }
+        isProjectionReady = false
+        isTaskRunning = false
+        overlayController.dismiss()
+        captureManager.stop()
+        ocrEngine?.close()
+        worker.shutdownNow()
+        configExecutor.shutdownNow()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+}

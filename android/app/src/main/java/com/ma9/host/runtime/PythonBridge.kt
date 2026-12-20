@@ -1,0 +1,160 @@
+package com.ma9.host.runtime
+
+import com.chaquo.python.Python
+import com.ma9.host.capture.ScreenCaptureManager
+import com.ma9.host.input.InputBackend
+import com.ma9.host.ocr.RapidOcrEngine
+import org.json.JSONObject
+
+/**
+ * Chaquopy bridge connecting Kotlin host services to ma9_agent.android_host.
+ */
+class PythonBridge(
+    private val sandbox: AssetBundleExtractor.SandboxDirs,
+    private val captureManager: ScreenCaptureManager,
+    private val ocrEngine: RapidOcrEngine?,
+    private val inputBackend: InputBackend,
+    private val overlayDisplayBoundsProvider: () -> IntArray? = { null },
+    private val overlayStealthSetter: (Boolean) -> Unit = {},
+    private val onLogMessage: (String) -> Unit,
+) {
+    /**
+     * Exposed to Python via Chaquopy reflection (kept by proguard-rules.pro).
+     */
+    inner class KotlinHostCallbacks {
+        @Volatile
+        private var lastRgbaBytes: ByteArray = ByteArray(0)
+
+        private var captureEpoch = -1L
+
+        fun captureFrameMeta(): IntArray {
+            val epoch = EmergencyStopBus.captureEpoch()
+            val frame = captureManager.captureFrame()
+            lastRgbaBytes = frame.rgbaBytes
+            captureEpoch = epoch
+            return intArrayOf(frame.width, frame.height, frame.rowStride,
+                captureManager.safeInsetLeft720p, captureManager.safeInsetRight720p)
+        }
+
+        fun takeLastRgbaBytes(): ByteArray = lastRgbaBytes
+
+        fun getDisplaySize(): IntArray = intArrayOf(
+            captureManager.displayWidth,
+            captureManager.displayHeight,
+        )
+
+        fun ocrBgr(
+            bgrBytes: ByteArray,
+            imgW: Int,
+            imgH: Int,
+            roiX: Int,
+            roiY: Int,
+            roiW: Int,
+            roiH: Int,
+        ): String {
+            val engine = ocrEngine ?: return "[]"
+            val excludeRect = captureManager.scaleRectToCapture(overlayDisplayBoundsProvider(), cw = imgW, ch = imgH)
+            return engine.recognizeBgrRoiJson(bgrBytes, imgW, imgH, roiX, roiY, roiW, roiH, excludeRect)
+        }
+
+        private fun mayInput() = EmergencyStopBus.inputAllowedSince(captureEpoch) &&
+            captureManager.isCaptureCurrent()
+
+        fun tap(x: Int, y: Int, contact: Int): Boolean {
+            if (!mayInput()) return false
+            val dx = captureManager.scaleXToDisplay(x)
+            val dy = captureManager.scaleYToDisplay(y)
+            return inputBackend.tap(dx, dy, contact)
+        }
+
+        fun swipe(
+            x1: Int,
+            y1: Int,
+            x2: Int,
+            y2: Int,
+            durationMs: Int,
+            contact: Int,
+        ): Boolean {
+            if (!mayInput()) return false
+            val dx1 = captureManager.scaleXToDisplay(x1)
+            val dy1 = captureManager.scaleYToDisplay(y1)
+            val dx2 = captureManager.scaleXToDisplay(x2)
+            val dy2 = captureManager.scaleYToDisplay(y2)
+            return inputBackend.swipe(dx1, dy1, dx2, dy2, durationMs, contact)
+        }
+
+        fun touchDown(x: Int, y: Int, contact: Int): Boolean {
+            if (!mayInput()) return false
+            return inputBackend.touchDown(
+                captureManager.scaleXToDisplay(x),
+                captureManager.scaleYToDisplay(y),
+                contact,
+            )
+        }
+
+        fun touchMove(x: Int, y: Int, contact: Int): Boolean {
+            if (!mayInput()) return false
+            return inputBackend.touchMove(
+                captureManager.scaleXToDisplay(x),
+                captureManager.scaleYToDisplay(y),
+                contact,
+            )
+        }
+
+        fun touchUp(contact: Int): Boolean = inputBackend.touchUp(contact)
+
+        fun isStopping(): Boolean = EmergencyStopBus.isStopping()
+
+        fun waitIfPausedOrStopping(): Boolean = EmergencyStopBus.waitIfPausedOrStopping()
+
+        fun onLog(message: String) = onLogMessage(message)
+
+        fun getSupportsMultitouch(): Boolean = inputBackend.supportsMultitouch
+
+        fun getInputBackendName(): String = inputBackend.name
+
+        fun getSafeInsetLeft(): Int = captureManager.safeInsetLeft720p
+
+        fun getSafeInsetRight(): Int = captureManager.safeInsetRight720p
+
+        fun setOverlayStealth(stealth: Boolean) = overlayStealthSetter(stealth)
+    }
+
+    fun runTask(taskId: String, params: JSONObject = JSONObject()): JSONObject {
+        val py = Python.getInstance()
+        val mod = py.getModule("ma9_agent.android_host")
+        val rawJson = mod.callAttr(
+            "run_chaquopy_task",
+            sandbox.bundleRoot.absolutePath,
+            sandbox.dataRoot.absolutePath,
+            taskId,
+            params.toString(),
+            KotlinHostCallbacks(),
+        ).toString()
+        return JSONObject(rawJson)
+    }
+
+    companion object {
+        fun getWebhookConfig(dataRootPath: String): JSONObject {
+            val py = Python.getInstance()
+            val mod = py.getModule("ma9_agent.android_host")
+            return JSONObject(mod.callAttr("get_webhook_config_json", dataRootPath).toString())
+        }
+
+        fun saveWebhookConfig(dataRootPath: String, config: JSONObject): JSONObject {
+            val py = Python.getInstance()
+            val mod = py.getModule("ma9_agent.android_host")
+            return JSONObject(
+                mod.callAttr("save_webhook_config_json", dataRootPath, config.toString()).toString()
+            )
+        }
+
+        fun notifySafetyStop(dataRootPath: String, reason: String, taskLabel: String): JSONObject {
+            val py = Python.getInstance()
+            val mod = py.getModule("ma9_agent.android_host")
+            return JSONObject(
+                mod.callAttr("notify_safety_stop_json", dataRootPath, reason, taskLabel).toString()
+            )
+        }
+    }
+}

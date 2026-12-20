@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">MA9 手机收菜助手</string>
+    <string name="accessibility_service_label">MA9 触控与硬件急停服务</string>
+    <string name="accessibility_service_desc">用于执行免费福利与狂飙寻宝菜单点击，并监听音量下键触发硬件级紧急停止。</string>
+    <string name="notif_channel_name">MA9 前台运行服务</string>
+    <string name="notif_running_title">MA9 安卓独立宿主运行中</string>
+    <string name="notif_running_text">随时按音量下键或点击悬浮红键紧急停止</string>
+    <string name="action_stop">紧急停止</string>
+</resources>

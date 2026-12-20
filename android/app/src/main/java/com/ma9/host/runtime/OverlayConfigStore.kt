@@ -1,0 +1,362 @@
+package com.ma9.host.runtime
+
+import android.content.Context
+import android.content.SharedPreferences
+import com.ma9.host.Ma9Application
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Shared persistent configuration for the MA9 Floating Console, task queue,
+ * and per-task options (inspired by MA9 desktop's checkable queue + option pane).
+ */
+class OverlayConfigStore(context: Context) {
+
+    data class QueuedTask(
+        val taskId: String,
+        val params: JSONObject,
+    )
+
+    data class TaskSlot(
+        val taskId: String,
+        val title: String,
+        val category: String,
+        val unlocked: Boolean,
+        val lockedHint: String = "",
+    )
+
+    data class RaceOptions(val key: String, val events: Map<String, String>)
+
+    companion object {
+        private const val KEY_FREE_ENABLED = "queue_free_rewards_enabled"
+        private const val KEY_FREE_MODE = "free_rewards_mode"
+        private const val KEY_FREE_SHOP = "free_rewards_include_shop"
+        private const val KEY_FREE_DAILY = "free_rewards_include_daily"
+
+        private const val KEY_HUNT_ENABLED = "queue_treasure_hunt_enabled"
+        private const val KEY_HUNT_MODE = "treasure_hunt_mode"
+
+        private const val KEY_LOOT_ENABLED = "queue_daily_loot_enabled"
+        private const val KEY_LOOT_MODE = "daily_loot_mode"
+        private const val KEY_LOOT_ROUNDS = "daily_loot_rounds"
+        private const val KEY_LOOT_AUTONAV = "daily_loot_auto_navigate"
+
+        private const val KEY_LATENCY_ENABLED = "queue_latency_probe_enabled"
+        private const val KEY_LATENCY_SAMPLES = "latency_probe_samples"
+
+        private const val KEY_PROBE_ENABLED = "queue_screen_probe_enabled"
+
+        private const val KEY_AUTO_COLLAPSE = "overlay_auto_collapse_on_run"
+        private const val KEY_PANEL_ALPHA = "overlay_panel_alpha"
+        private const val KEY_SELECTED_TASK = "overlay_selected_task"
+        const val KEY_ACCOUNT_CONFLICT_POLICY = "account_conflict_policy"
+
+        val VALID_CONFLICT_POLICIES = setOf("stop", "immediate", "30m", "60m")
+
+        val SEASON_EVENTS = linkedMapOf("special" to "特殊赛事", "rampage" to "周末爆冲")
+        val DAILY_EVENTS = linkedMapOf("D" to "D杯", "C" to "C杯", "B" to "B杯", "A" to "A杯",
+            "S" to "S杯", "hunt" to "寻车", "condition" to "条件赛")
+
+        // One descriptor supplies the UI, persisted choices, queue and clipboard.
+        val RACE_OPTIONS = mapOf(
+            "daily_events" to RaceOptions("daily_event", DAILY_EVENTS),
+            "season_events" to RaceOptions("season_event", SEASON_EVENTS),
+            "gauntlet" to RaceOptions("duel_event", linkedMapOf("ranked" to "已进组进攻")),
+            "multiplayer" to RaceOptions("mp_event", linkedMapOf(
+                "classic" to "多人上", "trial" to "多人中", "weekend" to "多人右")),
+        )
+
+        val ALL_TASK_SLOTS: List<TaskSlot> = listOf(
+            TaskSlot("free_rewards", "免费福利", "收菜", unlocked = true),
+            TaskSlot("treasure_hunt", "狂飙寻宝", "收菜", unlocked = true),
+            TaskSlot("daily_loot", "车辆战利品", "0票试点", unlocked = true),
+            TaskSlot("latency_probe", "延迟与多指校准", "工具", unlocked = true),
+            TaskSlot("screen_probe", "页面自检", "工具", unlocked = true),
+            TaskSlot("daily_events", "每日赛事", "限 1 局", unlocked = true),
+            TaskSlot(
+                "season_events",
+                "赛季特赛",
+                "二期锁",
+                unlocked = false,
+                lockedHint = "特殊赛事 / 周末爆冲：待第二阶段驾驶闭环稳定后开放。",
+            ),
+            TaskSlot(
+                "multiplayer",
+                "多人游戏",
+                "二期锁",
+                unlocked = false,
+                lockedHint = "多人上、试驾挑战和周末对决待实机验证。",
+            ),
+            TaskSlot(
+                "gauntlet",
+                "擂台日常",
+                "二期锁",
+                unlocked = false,
+                lockedHint = "仅限已进组且有券，端侧车库和实车待验证。",
+            ),
+        )
+
+        fun serializeQueue(items: List<QueuedTask>): String {
+            val arr = JSONArray()
+            for (item in items) {
+                arr.put(
+                    JSONObject()
+                        .put("task_id", item.taskId)
+                        .put("params", item.params)
+                )
+            }
+            return arr.toString()
+        }
+
+        fun deserializeQueue(raw: String?): List<QueuedTask> {
+            if (raw.isNullOrBlank()) return emptyList()
+            val out = mutableListOf<QueuedTask>()
+            val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return emptyList()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val tid = obj.optString("task_id", "").trim()
+                if (tid.isEmpty()) continue
+                val params = obj.optJSONObject("params") ?: JSONObject()
+                out.add(QueuedTask(tid, JSONObject(params.toString())))
+            }
+            return out
+        }
+    }
+
+    private val prefs: SharedPreferences =
+        context.applicationContext.getSharedPreferences(Ma9Application.PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun isTaskChecked(taskId: String): Boolean = when (taskId) {
+        "free_rewards" -> prefs.getBoolean(KEY_FREE_ENABLED, true)
+        "treasure_hunt" -> prefs.getBoolean(KEY_HUNT_ENABLED, true)
+        in RACE_OPTIONS -> prefs.getBoolean("queue_$taskId", false)
+        "daily_loot" -> prefs.getBoolean(KEY_LOOT_ENABLED, false)
+        "latency_probe" -> prefs.getBoolean(KEY_LATENCY_ENABLED, false)
+        "screen_probe" -> prefs.getBoolean(KEY_PROBE_ENABLED, false)
+        else -> false
+    }
+
+    fun setTaskChecked(taskId: String, checked: Boolean) {
+        val key = when (taskId) {
+            "free_rewards" -> KEY_FREE_ENABLED
+            "treasure_hunt" -> KEY_HUNT_ENABLED
+            in RACE_OPTIONS -> "queue_$taskId"
+            "daily_loot" -> KEY_LOOT_ENABLED
+            "latency_probe" -> KEY_LATENCY_ENABLED
+            "screen_probe" -> KEY_PROBE_ENABLED
+            else -> return
+        }
+        prefs.edit().putBoolean(key, checked).apply()
+    }
+
+    var freeRewardsMode: String
+        get() = prefs.getString(KEY_FREE_MODE, "claim") ?: "claim"
+        set(value) = prefs.edit().putString(KEY_FREE_MODE, if (value == "inspect") "inspect" else "claim").apply()
+
+    var freeIncludeShop: Boolean
+        get() = prefs.getBoolean(KEY_FREE_SHOP, true)
+        set(value) = prefs.edit().putBoolean(KEY_FREE_SHOP, value).apply()
+
+    var freeIncludeDaily: Boolean
+        get() = prefs.getBoolean(KEY_FREE_DAILY, true)
+        set(value) = prefs.edit().putBoolean(KEY_FREE_DAILY, value).apply()
+
+    var freeIncludeClub: Boolean
+        get() = prefs.getBoolean(Ma9Application.KEY_INCLUDE_CLUB, false)
+        set(value) = prefs.edit().putBoolean(Ma9Application.KEY_INCLUDE_CLUB, value).apply()
+
+    var freeIncludePass: Boolean
+        get() = prefs.getBoolean(Ma9Application.KEY_INCLUDE_PASS, false)
+        set(value) = prefs.edit().putBoolean(Ma9Application.KEY_INCLUDE_PASS, value).apply()
+
+    var treasureHuntMode: String
+        get() = prefs.getString(KEY_HUNT_MODE, "run") ?: "run"
+        set(value) = prefs.edit().putString(KEY_HUNT_MODE, if (value == "inspect") "inspect" else "run").apply()
+
+    fun raceEvent(taskId: String): String {
+        val choice = RACE_OPTIONS.getValue(taskId)
+        return prefs.getString(choice.key, null)?.takeIf { it in choice.events } ?: choice.events.keys.first()
+    }
+
+    fun selectRaceEvent(taskId: String, value: String) {
+        val choice = RACE_OPTIONS.getValue(taskId)
+        require(value in choice.events)
+        val update = prefs.edit().putString(choice.key, value)
+        if (raceEvent(taskId) != value) update.putString(choice.key + "_mode", "preview")
+        update.apply()
+    }
+
+    fun raceMode(taskId: String): String {
+        val choice = RACE_OPTIONS.getValue(taskId)
+        val selected = prefs.getString(choice.key, null)
+        if (selected != null && selected !in choice.events) return "preview"
+        return if (prefs.getString(choice.key + "_mode", "") == "race") "race" else "preview"
+    }
+
+    fun selectRaceMode(taskId: String, mode: String) {
+        val key = RACE_OPTIONS.getValue(taskId).key
+        prefs.edit().putString(key, raceEvent(taskId))
+            .putString(key + "_mode", if (mode == "race") "race" else "preview").apply()
+    }
+
+    var dailyLootMode: String
+        get() = prefs.getString(KEY_LOOT_MODE, "select") ?: "select"
+        set(value) {
+            val clean = if (value in setOf("inspect", "select", "race")) value else "select"
+            prefs.edit().putString(KEY_LOOT_MODE, clean).apply()
+        }
+
+    var dailyLootRounds: Int
+        get() = prefs.getInt(KEY_LOOT_ROUNDS, 1)
+        set(value) {
+            val clean = if (value == -1) -1 else value.coerceIn(1, 20)
+            prefs.edit().putInt(KEY_LOOT_ROUNDS, clean).apply()
+        }
+
+    var lootBudgetMinutes: Int
+        get() = prefs.getInt("loot_budget_minutes", 0)
+        set(value) {
+            require(value in setOf(0, 15, 30, 60, 120))
+            prefs.edit().putInt("loot_budget_minutes", value).apply()
+        }
+
+    var skipLootCooldown: Boolean
+        get() = prefs.getBoolean("loot_skip_cooldown", true)
+        set(value) = prefs.edit().putBoolean("loot_skip_cooldown", value).apply()
+
+    var dailyLootAutoNavigate: Boolean
+        get() = prefs.getBoolean(KEY_LOOT_AUTONAV, true)
+        set(value) = prefs.edit().putBoolean(KEY_LOOT_AUTONAV, value).apply()
+
+    var latencySamples: Int
+        get() = prefs.getInt(KEY_LATENCY_SAMPLES, 12)
+        set(value) = prefs.edit().putInt(KEY_LATENCY_SAMPLES, value.coerceIn(6, 40)).apply()
+
+    var autoCollapseOnRun: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_COLLAPSE, true)
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_COLLAPSE, value).apply()
+
+    var panelAlpha: Float
+        get() = prefs.getFloat(KEY_PANEL_ALPHA, 0.94f).coerceIn(0.70f, 1.0f)
+        set(value) = prefs.edit().putFloat(KEY_PANEL_ALPHA, value.coerceIn(0.70f, 1.0f)).apply()
+
+    var selectedTaskId: String
+        get() = prefs.getString(KEY_SELECTED_TASK, "free_rewards") ?: "free_rewards"
+        set(value) = prefs.edit().putString(KEY_SELECTED_TASK, value).apply()
+
+    var accountConflictPolicy: String
+        get() {
+            val raw = prefs.getString(KEY_ACCOUNT_CONFLICT_POLICY, "stop") ?: "stop"
+            return if (raw in VALID_CONFLICT_POLICIES) raw else "stop"
+        }
+        set(value) {
+            val clean = if (value in VALID_CONFLICT_POLICIES) value else "stop"
+            prefs.edit().putString(KEY_ACCOUNT_CONFLICT_POLICY, clean).apply()
+        }
+
+    fun applyPreset(preset: String) {
+        if (preset in setOf("harvest", "all_unlocked")) {
+            for (id in RACE_OPTIONS.keys) setTaskChecked(id, false)
+        }
+        when (preset) {
+            "harvest" -> {
+                setTaskChecked("free_rewards", true)
+                setTaskChecked("treasure_hunt", true)
+                setTaskChecked("daily_loot", false)
+                setTaskChecked("latency_probe", false)
+                setTaskChecked("screen_probe", false)
+            }
+            "all_unlocked" -> {
+                setTaskChecked("free_rewards", true)
+                setTaskChecked("treasure_hunt", true)
+                setTaskChecked("daily_loot", true)
+                setTaskChecked("latency_probe", false)
+                setTaskChecked("screen_probe", false)
+            }
+            "clear" -> {
+                for (slot in ALL_TASK_SLOTS) {
+                    if (slot.unlocked) setTaskChecked(slot.taskId, false)
+                }
+            }
+        }
+    }
+
+    fun buildParamsFor(taskId: String): JSONObject = when (taskId) {
+        "free_rewards" -> {
+            val targets = JSONArray()
+            if (freeIncludeShop) targets.put("shop")
+            if (freeIncludeDaily) targets.put("daily_goals")
+            if (freeIncludeClub) targets.put("club")
+            if (freeIncludePass) targets.put("pass")
+            if (targets.length() == 0) {
+                targets.put("shop")
+                targets.put("daily_goals")
+            }
+            JSONObject()
+                .put("mode", freeRewardsMode)
+                .put("targets", targets)
+                .put("include_club", freeIncludeClub)
+                .put("include_pass", freeIncludePass)
+                .put("account_conflict_policy", accountConflictPolicy)
+        }
+        "treasure_hunt" -> JSONObject()
+            .put("mode", treasureHuntMode)
+            .put("account_conflict_policy", accountConflictPolicy)
+        in RACE_OPTIONS -> JSONObject().put("mode", raceMode(taskId)).put("event", raceEvent(taskId))
+            .put("rounds", 1).put("account_conflict_policy", accountConflictPolicy).put("max_conflict_reconnects", 1)
+        "daily_loot" -> JSONObject()
+            .put("mode", dailyLootMode)
+            .put("rounds", dailyLootRounds)
+            .put("budget_minutes", lootBudgetMinutes)
+            .put("skip_cooldown", skipLootCooldown)
+            .put("auto_navigate", dailyLootAutoNavigate)
+            .put("account_conflict_policy", accountConflictPolicy)
+        "latency_probe" -> JSONObject().put("samples", latencySamples)
+        "screen_probe" -> JSONObject()
+        else -> JSONObject()
+    }
+
+    fun buildCheckedQueue(): List<QueuedTask> {
+        val out = mutableListOf<QueuedTask>()
+        for (slot in ALL_TASK_SLOTS) {
+            if (!slot.unlocked) continue
+            if (isTaskChecked(slot.taskId)) {
+                out.add(QueuedTask(slot.taskId, buildParamsFor(slot.taskId)))
+            }
+        }
+        return out
+    }
+
+    fun badgeSummaryFor(taskId: String): String = when (taskId) {
+        "free_rewards" -> {
+            val modeText = if (freeRewardsMode == "inspect") "巡检" else "领取"
+            val parts = mutableListOf<String>()
+            if (freeIncludeShop) parts.add("商店")
+            if (freeIncludeDaily) parts.add("目标")
+            if (freeIncludeClub) parts.add("俱乐部")
+            if (freeIncludePass) parts.add("通行证")
+            val scope = if (parts.isEmpty()) "商店+目标" else parts.joinToString("+")
+            "$modeText · $scope"
+        }
+        "treasure_hunt" -> if (treasureHuntMode == "inspect") "只读巡检" else "投普通币 3/3"
+        in RACE_OPTIONS -> RACE_OPTIONS.getValue(taskId).events.getValue(raceEvent(taskId)) +
+            if (raceMode(taskId) == "race") " · 实车 1 局" else " · 预演"
+        "daily_loot" -> {
+            val m = when (dailyLootMode) {
+                "race" -> "0票实车"
+                "inspect" -> "只读"
+                else -> "选车预演"
+            }
+            val r = when {
+                dailyLootRounds != -1 -> "${dailyLootRounds}局"
+                skipLootCooldown -> "至耗油"
+                else -> "等回油"
+            }
+            val budget = if (lootBudgetMinutes > 0) " · ${lootBudgetMinutes}分" else ""
+            if (dailyLootMode == "race") "$m · $r$budget" else m
+        }
+        "latency_probe" -> "${latencySamples}帧 · 零触控"
+        "screen_probe" -> "单帧诊断"
+        else -> "二期锁"
+    }
+}

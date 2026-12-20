@@ -1,0 +1,653 @@
+package com.ma9.host.overlay
+
+import android.content.Context
+import android.content.SharedPreferences
+import com.ma9.host.Ma9Application
+import com.ma9.host.runtime.OverlayConfigStore
+import org.json.JSONObject
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * Daily statistics & live navigation state tracker for the MA9 floating console.
+ * Combines persisted today counters (with optional 00:00 auto-reset), live log parsing,
+ * and read-only snapshots from MA9's local debug json files.
+ */
+internal class OverlayStatsTracker(
+    private val context: Context,
+    private val overlayPrefs: OverlayPrefs,
+) {
+    enum class TaskStatusKind { IDLE, RUNNING, DONE, ALERT }
+
+    data class TaskBadgeState(
+        val kind: TaskStatusKind,
+        val label: String,
+    )
+
+    data class DailyStatsSnapshot(
+        val dateKey: String,
+        val shopPacks: Int,
+        val dailyGoals: Int,
+        val treasureTosses: Int,
+        val duelRaces: Int,
+        val mpRaces: Int,
+        val seasonRaces: Int,
+        val dailyRaces: Int,
+        val lootRaces: Int,
+        val lootCoins: Int,
+        val lootCoinsPerHour: Int,
+        val runsCompleted: Int,
+        val safetyStops: Int,
+        val lastNodeLabel: String,
+        val lastViewportLabel: String,
+        val lastLatencySummary: String,
+    )
+
+    companion object {
+        private const val KEY_DATE = "overlay_stats_date"
+        private const val KEY_SHOP_PACKS = "overlay_stats_shop_packs"
+        private const val KEY_DAILY_GOALS = "overlay_stats_daily_goals"
+        private const val KEY_TREASURE_TOSSES = "overlay_stats_treasure_tosses"
+        private const val KEY_DUEL_RACES = "overlay_stats_duel_races"
+        private const val KEY_MP_RACES = "overlay_stats_mp_races"
+        private const val KEY_SEASON_RACES = "overlay_stats_season_races"
+        private const val KEY_DAILY_RACES = "overlay_stats_daily_races"
+        private const val KEY_LOOT_RACES = "overlay_stats_loot_races"
+        private const val KEY_LOOT_COINS = "overlay_stats_loot_coins"
+        private const val KEY_LOOT_CPH = "overlay_stats_loot_cph"
+        private const val KEY_RUNS_OK = "overlay_stats_runs_ok"
+        private const val KEY_SAFETY_STOPS = "overlay_stats_safety_stops"
+        private const val KEY_LAST_NODE = "overlay_stats_last_node"
+        private const val KEY_LAST_VIEWPORT = "overlay_stats_last_viewport"
+        private const val KEY_LAST_LATENCY = "overlay_stats_last_latency"
+        private const val KEY_DONE_TASKS_CSV = "overlay_stats_done_tasks_csv"
+
+        private val REGEX_SHOP = Regex("""商店\s*(\d+)""")
+        private val REGEX_GOAL = Regex("""目标\s*(\d+)""")
+        private val REGEX_TOSS = Regex("""投币\s*(\d+)\s*次""")
+        private val REGEX_LOOT = Regex("""完成\s*(\d+)\s*局，累计\s*(\d+)\s*金币，约\s*(\d+)\s*金币/小时""")
+        private val REGEX_VIEWPORT = Regex("""(\d{3,4}[×x]\d{3,4})""")
+    }
+
+    private val prefs: SharedPreferences =
+        context.applicationContext.getSharedPreferences(Ma9Application.PREFS_NAME, Context.MODE_PRIVATE)
+
+    private val doneToday = mutableSetOf<String>()
+    private val alertedTasks = mutableSetOf<String>()
+    private var activeTaskId: String? = null
+    private var activeStartMs: Long = 0L
+
+    init {
+        ensureDateCurrent()
+        loadDoneSet()
+    }
+
+    private fun todayKey(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+
+    fun ensureDateCurrent(): Boolean {
+        val today = todayKey()
+        val stored = prefs.getString(KEY_DATE, null)
+        if (stored == null) {
+            prefs.edit().putString(KEY_DATE, today).apply()
+            return false
+        }
+        if (stored != today && overlayPrefs.autoResetDailyStats) {
+            resetToday()
+            return true
+        }
+        return false
+    }
+
+    fun resetToday() {
+        val today = todayKey()
+        doneToday.clear()
+        alertedTasks.clear()
+        prefs.edit()
+            .putString(KEY_DATE, today)
+            .putInt(KEY_SHOP_PACKS, 0)
+            .putInt(KEY_DAILY_GOALS, 0)
+            .putInt(KEY_TREASURE_TOSSES, 0)
+            .putInt(KEY_DUEL_RACES, 0)
+            .putInt(KEY_MP_RACES, 0)
+            .putInt(KEY_SEASON_RACES, 0)
+            .putInt(KEY_DAILY_RACES, 0)
+            .putInt(KEY_LOOT_RACES, 0)
+            .putInt(KEY_LOOT_COINS, 0)
+            .putInt(KEY_LOOT_CPH, 0)
+            .putInt(KEY_RUNS_OK, 0)
+            .putInt(KEY_SAFETY_STOPS, 0)
+            .putString(KEY_DONE_TASKS_CSV, "")
+            .apply()
+    }
+
+    fun onActiveTaskChanged(taskLabel: String?, isRunning: Boolean) {
+        ensureDateCurrent()
+        val mapped = inferTaskIdFromLabel(taskLabel)
+        if (isRunning) {
+            if (mapped != null && mapped != activeTaskId) {
+                activeTaskId = mapped
+                activeStartMs = System.currentTimeMillis()
+                alertedTasks.remove(mapped)
+            }
+        } else {
+            activeTaskId = null
+            activeStartMs = 0L
+        }
+    }
+
+    private var lastLootTotal = 0
+
+    fun onLogLine(line: String) {
+        ensureDateCurrent()
+        val edit = prefs.edit()
+        var dirty = false
+
+        // Parse Free Rewards summary: "商店 3 · 目标 2"
+        if (line.contains("[免费福利]") && line.contains("完成")) {
+            val shopHit = REGEX_SHOP.find(line)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+            val goalHit = REGEX_GOAL.find(line)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+            if (shopHit > 0) {
+                edit.putInt(KEY_SHOP_PACKS, prefs.getInt(KEY_SHOP_PACKS, 0) + shopHit)
+                dirty = true
+            }
+            if (goalHit > 0) {
+                edit.putInt(KEY_DAILY_GOALS, prefs.getInt(KEY_DAILY_GOALS, 0) + goalHit)
+                dirty = true
+            }
+            if (!line.contains("导航受阻") && !line.contains("只读")) {
+                markTaskDone("free_rewards", edit)
+                dirty = true
+            }
+            edit.putInt(KEY_RUNS_OK, prefs.getInt(KEY_RUNS_OK, 0) + 1)
+            dirty = true
+        }
+
+        // Parse Treasure Hunt summary
+        if (line.contains("[狂飙寻宝]") && line.contains("完成")) {
+            val tosses = REGEX_TOSS.find(line)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+            if (tosses > 0) {
+                edit.putInt(KEY_TREASURE_TOSSES, prefs.getInt(KEY_TREASURE_TOSSES, 0) + tosses)
+                dirty = true
+            }
+            if (!line.contains("只读") && !line.contains("不足")) {
+                markTaskDone("treasure_hunt", edit)
+                dirty = true
+            }
+            edit.putInt(KEY_RUNS_OK, prefs.getInt(KEY_RUNS_OK, 0) + 1)
+            dirty = true
+        }
+
+        val raceId = inferTaskIdFromLog(line)
+        if (raceId != null && raceId in OverlayConfigStore.RACE_OPTIONS && line.contains("已核验结算 1 局")) {
+            val key = when (raceId) {
+                "gauntlet" -> KEY_DUEL_RACES
+                "multiplayer" -> KEY_MP_RACES
+                "season_events" -> KEY_SEASON_RACES
+                else -> KEY_DAILY_RACES
+            }
+            edit.putInt(key, prefs.getInt(key, 0) + 1)
+            markTaskDone(raceId, edit)
+            edit.putInt(KEY_RUNS_OK, prefs.getInt(KEY_RUNS_OK, 0) + 1)
+            dirty = true
+        }
+        // Parse Daily Loot settled race progress
+        if (line.contains("[车辆战利品]")) {
+            val m = REGEX_LOOT.find(line)
+            if (m != null) {
+                val coins = m.groupValues[2].toIntOrNull() ?: 0
+                val cph = m.groupValues[3].toIntOrNull() ?: 0
+                edit.putInt(KEY_LOOT_RACES, prefs.getInt(KEY_LOOT_RACES, 0) + 1)
+                val delta = coins - if (m.groupValues[1] == "1") 0 else lastLootTotal
+                if (delta > 0) edit.putInt(KEY_LOOT_COINS, prefs.getInt(KEY_LOOT_COINS, 0) + delta)
+                lastLootTotal = coins
+                if (cph > 0) edit.putInt(KEY_LOOT_CPH, cph)
+                dirty = true
+            }
+            if (m == null && line.contains("0票实车") && line.contains("完成") && !line.contains("提前结束") && !line.contains("终止原因")) {
+                markTaskDone("daily_loot", edit)
+                edit.putInt(KEY_RUNS_OK, prefs.getInt(KEY_RUNS_OK, 0) + 1)
+                dirty = true
+            }
+        }
+
+        // Parse safety stop / failure lines
+        // Count the service's terminal event once, not every nested diagnostic.
+        if (line.contains("[安全停机]") || line.contains("[异常]")) {
+            edit.putInt(KEY_SAFETY_STOPS, prefs.getInt(KEY_SAFETY_STOPS, 0) + 1)
+            val tid = inferTaskIdFromLog(line) ?: activeTaskId
+            if (tid != null) alertedTasks.add(tid)
+            dirty = true
+        }
+
+        // Extract latest detected screen node & viewport hints
+        extractNodeHint(line)?.let { node ->
+            edit.putString(KEY_LAST_NODE, node)
+            dirty = true
+        }
+        if (line.contains("[页面自检]") || line.contains("画布") || line.contains("视口")) {
+            REGEX_VIEWPORT.find(line)?.groupValues?.getOrNull(1)?.let { vp ->
+                edit.putString(KEY_LAST_VIEWPORT, vp.replace("x", "×"))
+                dirty = true
+            }
+        }
+        if (line.contains("[延迟校准]")) {
+            val clean = line.substringAfter("[延迟校准]").trim()
+            if (clean.isNotEmpty()) {
+                edit.putString(KEY_LAST_LATENCY, clean)
+                dirty = true
+            }
+        }
+
+        if (dirty) edit.apply()
+    }
+
+    fun taskBadgeFor(taskId: String): TaskBadgeState {
+        ensureDateCurrent()
+        if (activeTaskId == taskId) {
+            val sec = if (activeStartMs > 0L) ((System.currentTimeMillis() - activeStartMs) / 1000L).coerceAtLeast(0L) else 0L
+            val mm = sec / 60L
+            val ss = sec % 60L
+            return TaskBadgeState(
+                TaskStatusKind.RUNNING,
+                String.format(Locale.US, "运行 %02d:%02d", mm, ss),
+            )
+        }
+        if (alertedTasks.contains(taskId)) {
+            return TaskBadgeState(TaskStatusKind.ALERT, "安全停机")
+        }
+        if (doneToday.contains(taskId)) {
+            return TaskBadgeState(TaskStatusKind.DONE, "今日已跑")
+        }
+        return TaskBadgeState(TaskStatusKind.IDLE, "待命")
+    }
+
+    fun snapshot(): DailyStatsSnapshot {
+        ensureDateCurrent()
+        val dataRoot = File(context.filesDir, "ma9_data")
+        var diskLootRaces = 0
+        var diskNode = ""
+        runCatching {
+            val sessionFile = File(dataRoot, "debug/routine_session.json")
+            if (sessionFile.isFile) {
+                val obj = JSONObject(sessionFile.readText(Charsets.UTF_8))
+                diskLootRaces = obj.optInt("loot_races", 0)
+                val cur = obj.optString("current_task", "").trim()
+                if (cur.isNotEmpty() && cur != "待机") diskNode = cur
+            }
+        }
+
+        var diskLatency = prefs.getString(KEY_LAST_LATENCY, "") ?: ""
+        if (diskLatency.isEmpty()) {
+            runCatching {
+                val latFile = File(dataRoot, "debug/android_latency.json")
+                if (latFile.isFile) {
+                    val obj = JSONObject(latFile.readText(Charsets.UTF_8))
+                    val hz = obj.optDouble("loop_hz", 0.0)
+                    val cap = obj.optDouble("capture_p50_ms", 0.0)
+                    val ocr = obj.optDouble("ocr_ms", 0.0)
+                    if (hz > 0.0) {
+                        diskLatency = String.format(Locale.US, "约 %.1fHz · 截屏 %.0fms · OCR %.0fms", hz, cap, ocr)
+                    }
+                }
+            }
+        }
+
+        val lastNode = (prefs.getString(KEY_LAST_NODE, "") ?: "").ifEmpty {
+            diskNode.ifEmpty { "等待页面自检或任务识别" }
+        }
+        val lastViewport = (prefs.getString(KEY_LAST_VIEWPORT, "") ?: "").ifEmpty { "自动等比画布" }
+
+        return DailyStatsSnapshot(
+            dateKey = prefs.getString(KEY_DATE, todayKey()) ?: todayKey(),
+            shopPacks = prefs.getInt(KEY_SHOP_PACKS, 0),
+            dailyGoals = prefs.getInt(KEY_DAILY_GOALS, 0),
+            treasureTosses = prefs.getInt(KEY_TREASURE_TOSSES, 0),
+            duelRaces = prefs.getInt(KEY_DUEL_RACES, 0),
+            mpRaces = prefs.getInt(KEY_MP_RACES, 0),
+            seasonRaces = prefs.getInt(KEY_SEASON_RACES, 0),
+            dailyRaces = prefs.getInt(KEY_DAILY_RACES, 0),
+            lootRaces = maxOf(prefs.getInt(KEY_LOOT_RACES, 0), diskLootRaces),
+            lootCoins = prefs.getInt(KEY_LOOT_COINS, 0),
+            lootCoinsPerHour = prefs.getInt(KEY_LOOT_CPH, 0),
+            runsCompleted = prefs.getInt(KEY_RUNS_OK, 0),
+            safetyStops = prefs.getInt(KEY_SAFETY_STOPS, 0),
+            lastNodeLabel = lastNode,
+            lastViewportLabel = lastViewport,
+            lastLatencySummary = diskLatency.ifEmpty { "尚未执行延迟校准" },
+        )
+    }
+
+    private fun markTaskDone(taskId: String, edit: SharedPreferences.Editor) {
+        doneToday.add(taskId)
+        alertedTasks.remove(taskId)
+        edit.putString(KEY_DONE_TASKS_CSV, doneToday.joinToString(","))
+    }
+
+    private fun loadDoneSet() {
+        doneToday.clear()
+        val csv = prefs.getString(KEY_DONE_TASKS_CSV, "") ?: ""
+        for (item in csv.split(",")) {
+            val clean = item.trim()
+            if (clean.isNotEmpty()) doneToday.add(clean)
+        }
+    }
+
+    private fun inferTaskIdFromLabel(label: String?): String? {
+        val s = label.orEmpty()
+        return when {
+            s.contains("免费福利") -> "free_rewards"
+            s.contains("狂飙寻宝") -> "treasure_hunt"
+            s.contains("擂台日常") -> "gauntlet"
+            s.contains("多人游戏") -> "multiplayer"
+            s.contains("赛季特赛") -> "season_events"
+            s.contains("每日赛事") -> "daily_events"
+            s.contains("战利品") -> "daily_loot"
+            s.contains("延迟") -> "latency_probe"
+            s.contains("自检") -> "screen_probe"
+            else -> null
+        }
+    }
+
+    private fun inferTaskIdFromLog(line: String): String? = when {
+        line.contains("[免费福利]") -> "free_rewards"
+        line.contains("[狂飙寻宝]") -> "treasure_hunt"
+        line.contains("[擂台日常]") -> "gauntlet"
+        line.contains("[多人游戏]") -> "multiplayer"
+        line.contains("[赛季特赛]") -> "season_events"
+        line.contains("[每日赛事]") -> "daily_events"
+        line.contains("[车辆战利品]") -> "daily_loot"
+        line.contains("[延迟校准]") -> "latency_probe"
+        line.contains("[页面自检]") -> "screen_probe"
+        else -> null
+    }
+
+    private fun extractNodeHint(line: String): String? {
+        val knownNodes = listOf(
+            "主页·每日赛事", "主页·赛季赛事", "主页·多人游戏", "主页·我的俱乐部", "主页·传奇通行证",
+            "商城·免费包与卡包", "任务面板·每日目标", "任务面板·狂飙寻宝", "任务面板·赛季任务",
+            "每日赛事·赛事列表", "每日赛事·单项详情", "狂飙寻宝·棋盘主界面", "选车·车辆选择页",
+            "选车·车辆详情页", "选车·等待自然回油", "选车·油量耗尽", "比赛·零票发车",
+            "比赛·读取赛道", "比赛·局内驾驶", "结算·比赛结果", "结算·比赛奖励", "结算·拒绝广告",
+            "结算·卡包奖励展示", "系统弹窗·异地登录顶号",
+        )
+        for (n in knownNodes) {
+            if (line.contains(n)) return n
+        }
+        return when {
+            line.contains("另一台设备登录") || line.contains("另一设备登录") -> "系统弹窗·异地登录顶号"
+            line.contains("已进入 0 票战利品入口") -> "每日赛事·战利品详情"
+            line.contains("已进入选车列表") -> "选车·车辆选择页"
+            line.contains("每日目标") -> "任务面板·每日目标"
+            line.contains("狂飙寻宝") && line.contains("投掷") -> "狂飙寻宝·棋盘主界面"
+            line.contains("商店") && line.contains("领取") -> "商城·免费包与卡包"
+            else -> null
+        }
+    }
+}
+
+/**
+ * Clipboard-friendly JSON config exporter & importer with strict validation,
+ * secret exclusion (never exports Webhook credentials), and human-readable diff reporting.
+ */
+internal object OverlayConfigCodec {
+    private const val SCHEMA = "ma9_overlay_v1"
+
+    data class ImportResult(
+        val ok: Boolean,
+        val summary: String,
+        val diffs: List<String> = emptyList(),
+    )
+
+    fun exportJson(config: OverlayConfigStore, prefs: OverlayPrefs): String {
+        val root = JSONObject()
+        root.put("schema", SCHEMA)
+
+        val queue = JSONObject()
+        queue.put("free_rewards", config.isTaskChecked("free_rewards"))
+        queue.put("treasure_hunt", config.isTaskChecked("treasure_hunt"))
+        queue.put("daily_loot", config.isTaskChecked("daily_loot"))
+        for (slot in OverlayConfigStore.ALL_TASK_SLOTS) {
+            val id = slot.taskId
+            if (!slot.unlocked || id !in OverlayConfigStore.RACE_OPTIONS) continue
+            queue.put(id, config.isTaskChecked(id))
+            root.put(id, JSONObject().put("event", config.raceEvent(id)).put("mode", config.raceMode(id)))
+        }
+        root.put("queue", queue)
+
+        val free = JSONObject()
+        free.put("mode", config.freeRewardsMode)
+        free.put("shop", config.freeIncludeShop)
+        free.put("daily", config.freeIncludeDaily)
+        free.put("club", config.freeIncludeClub)
+        free.put("pass", config.freeIncludePass)
+        root.put("free_rewards", free)
+
+        val hunt = JSONObject()
+        hunt.put("mode", config.treasureHuntMode)
+        root.put("treasure_hunt", hunt)
+
+        val loot = JSONObject()
+        loot.put("mode", config.dailyLootMode)
+        loot.put("rounds", config.dailyLootRounds)
+        loot.put("budget_minutes", config.lootBudgetMinutes)
+        loot.put("skip_cooldown", config.skipLootCooldown)
+        loot.put("auto_navigate", config.dailyLootAutoNavigate)
+        root.put("daily_loot", loot)
+
+        val host = JSONObject()
+        host.put("latency_samples", config.latencySamples)
+        host.put("auto_collapse", config.autoCollapseOnRun)
+        host.put("panel_alpha", ((config.panelAlpha * 100f).toInt() / 100.0))
+        host.put("dock_mode", prefs.dockMode)
+        host.put("dim_on_run", prefs.dimScreenOnRun)
+        host.put("low_battery_pct", prefs.lowBatteryStopPct)
+        host.put("account_conflict_policy", prefs.accountConflictPolicy)
+        host.put("auto_reset_stats", prefs.autoResetDailyStats)
+        root.put("overlay", host)
+
+        return root.toString()
+    }
+
+    fun importJson(raw: String, config: OverlayConfigStore, prefs: OverlayPrefs): ImportResult {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) {
+            return ImportResult(false, "未检测到配置文本，请先复制或粘贴 JSON")
+        }
+        val obj = runCatching { JSONObject(trimmed) }.getOrNull()
+            ?: return ImportResult(false, "配置格式无效：不是合法 JSON")
+
+        val schema = obj.optString("schema", "")
+        if (schema != SCHEMA) {
+            return ImportResult(false, "配置版本不匹配（需要 $SCHEMA，收到 ${schema.ifEmpty { "空" }}）")
+        }
+
+        val diffs = mutableListOf<String>()
+
+        obj.optJSONObject("queue")?.let { q ->
+            applyBool(diffs, "队列·免费福利", config.isTaskChecked("free_rewards"), q, "free_rewards") {
+                config.setTaskChecked("free_rewards", it)
+            }
+            applyBool(diffs, "队列·狂飙寻宝", config.isTaskChecked("treasure_hunt"), q, "treasure_hunt") {
+                config.setTaskChecked("treasure_hunt", it)
+            }
+            applyBool(diffs, "队列·车辆战利品", config.isTaskChecked("daily_loot"), q, "daily_loot") {
+                config.setTaskChecked("daily_loot", it)
+            }
+        }
+
+        for (slot in OverlayConfigStore.ALL_TASK_SLOTS.filter {
+            it.unlocked && it.taskId in OverlayConfigStore.RACE_OPTIONS
+        }) {
+            val id = slot.taskId
+            val options = OverlayConfigStore.RACE_OPTIONS.getValue(id).events
+            val event = obj.optJSONObject(id)
+            val selected = event?.optString("event").orEmpty()
+            val valid = selected in options
+            val checked = valid && obj.optJSONObject("queue")?.optBoolean(id, false) == true
+            val oldMode = config.raceMode(id)
+            val oldEvent = config.raceEvent(id)
+            if (config.isTaskChecked(id) != checked) {
+                config.setTaskChecked(id, checked)
+                diffs.add("队列·" + slot.title + if (checked) "已勾选" else "已取消")
+            }
+            if (valid && selected != oldEvent) {
+                diffs.add(slot.title + "改为 " + options[selected])
+                config.selectRaceEvent(id, selected)
+            }
+            val mode = if (valid && event?.optString("mode") == "race") "race" else "preview"
+            if (oldMode != mode) diffs.add(slot.title + if (mode == "race") "实车 1 局" else "预演")
+            config.selectRaceMode(id, mode)
+        }
+        obj.optJSONObject("free_rewards")?.let { fr ->
+            if (fr.has("mode")) {
+                val next = if (fr.optString("mode") == "inspect") "inspect" else "claim"
+                if (next != config.freeRewardsMode) {
+                    diffs.add("免费福利模式：${modeLabel(config.freeRewardsMode)} → ${modeLabel(next)}")
+                    config.freeRewardsMode = next
+                }
+            }
+            applyBool(diffs, "免费福利·商店", config.freeIncludeShop, fr, "shop") { config.freeIncludeShop = it }
+            applyBool(diffs, "免费福利·每日目标", config.freeIncludeDaily, fr, "daily") { config.freeIncludeDaily = it }
+            applyBool(diffs, "免费福利·俱乐部", config.freeIncludeClub, fr, "club") { config.freeIncludeClub = it }
+            applyBool(diffs, "免费福利·通行证", config.freeIncludePass, fr, "pass") { config.freeIncludePass = it }
+        }
+
+        obj.optJSONObject("treasure_hunt")?.let { th ->
+            if (th.has("mode")) {
+                val next = if (th.optString("mode") == "inspect") "inspect" else "run"
+                if (next != config.treasureHuntMode) {
+                    diffs.add("狂飙寻宝模式：${modeLabel(config.treasureHuntMode)} → ${modeLabel(next)}")
+                    config.treasureHuntMode = next
+                }
+            }
+        }
+
+        obj.optJSONObject("daily_loot")?.let { dl ->
+            if (dl.has("mode")) {
+                val rawMode = dl.optString("mode")
+                val next = if (rawMode in setOf("inspect", "select", "race")) rawMode else "select"
+                if (next != config.dailyLootMode) {
+                    diffs.add("战利品档位：${modeLabel(config.dailyLootMode)} → ${modeLabel(next)}")
+                    config.dailyLootMode = next
+                }
+            }
+            if (dl.has("rounds")) {
+                val r = dl.optInt("rounds", config.dailyLootRounds)
+                val clean = if (r == -1) -1 else r.coerceIn(1, 20)
+                if (clean != config.dailyLootRounds) {
+                    diffs.add("战利品局数：${roundsLabel(config.dailyLootRounds)} → ${roundsLabel(clean)}")
+                    config.dailyLootRounds = clean
+                }
+            }
+            val budget = dl.optInt("budget_minutes", config.lootBudgetMinutes)
+            if (budget in setOf(0, 15, 30, 60, 120) && budget != config.lootBudgetMinutes) {
+                diffs.add("战利品发车时限改为 " + if (budget == 0) "不限" else "$budget 分钟")
+                config.lootBudgetMinutes = budget
+            }
+            applyBool(diffs, "战利品·耗尽后继续", config.skipLootCooldown, dl, "skip_cooldown") {
+                config.skipLootCooldown = it
+            }
+            applyBool(diffs, "战利品·主页切入", config.dailyLootAutoNavigate, dl, "auto_navigate") {
+                config.dailyLootAutoNavigate = it
+            }
+        }
+
+        obj.optJSONObject("overlay")?.let { ov ->
+            if (ov.has("latency_samples")) {
+                val clean = ov.optInt("latency_samples", config.latencySamples).coerceIn(6, 40)
+                if (clean != config.latencySamples) {
+                    diffs.add("延迟采样：${config.latencySamples}帧 → ${clean}帧")
+                    config.latencySamples = clean
+                }
+            }
+            applyBool(diffs, "运行自动收起", config.autoCollapseOnRun, ov, "auto_collapse") {
+                config.autoCollapseOnRun = it
+            }
+            if (ov.has("panel_alpha")) {
+                val a = ov.optDouble("panel_alpha", config.panelAlpha.toDouble()).toFloat().coerceIn(0.70f, 1.0f)
+                if (kotlin.math.abs(a - config.panelAlpha) >= 0.02f) {
+                    diffs.add("面板透明度：${(config.panelAlpha * 100).toInt()}% → ${(a * 100).toInt()}%")
+                    config.panelAlpha = a
+                }
+            }
+            if (ov.has("dock_mode")) {
+                val next = if (ov.optString("dock_mode") == OverlayPrefs.DOCK_BALL) OverlayPrefs.DOCK_BALL else OverlayPrefs.DOCK_PILL
+                if (next != prefs.dockMode) {
+                    diffs.add("收起形态：${dockLabel(prefs.dockMode)} → ${dockLabel(next)}")
+                    prefs.dockMode = next
+                }
+            }
+            applyBool(diffs, "挂机调暗背光", prefs.dimScreenOnRun, ov, "dim_on_run") {
+                prefs.dimScreenOnRun = it
+            }
+            if (ov.has("low_battery_pct")) {
+                val rawPct = ov.optInt("low_battery_pct", 0)
+                val clean = if (rawPct in setOf(0, 20, 30, 40)) rawPct else 0
+                if (clean != prefs.lowBatteryStopPct) {
+                    diffs.add("低电量停机：${batteryLabel(prefs.lowBatteryStopPct)} → ${batteryLabel(clean)}")
+                    prefs.lowBatteryStopPct = clean
+                }
+            }
+            if (ov.has("account_conflict_policy")) {
+                val rawPol = ov.optString("account_conflict_policy", OverlayPrefs.CONFLICT_STOP).trim()
+                val clean = if (rawPol in OverlayPrefs.VALID_CONFLICT_POLICIES) rawPol else OverlayPrefs.CONFLICT_STOP
+                if (clean != prefs.accountConflictPolicy) {
+                    diffs.add("顶号处理：${conflictLabel(prefs.accountConflictPolicy)} → ${conflictLabel(clean)}")
+                    prefs.accountConflictPolicy = clean
+                    config.accountConflictPolicy = clean
+                }
+            }
+            applyBool(diffs, "零点清零计数", prefs.autoResetDailyStats, ov, "auto_reset_stats") {
+                prefs.autoResetDailyStats = it
+            }
+        }
+
+        val summary = if (diffs.isEmpty()) {
+            "配置校验通过，与当前参数完全一致（无改动）"
+        } else {
+            "已导入并应用 ${diffs.size} 项改动"
+        }
+        return ImportResult(true, summary, diffs)
+    }
+
+    private fun applyBool(
+        diffs: MutableList<String>,
+        label: String,
+        current: Boolean,
+        obj: JSONObject,
+        key: String,
+        setter: (Boolean) -> Unit,
+    ) {
+        if (!obj.has(key)) return
+        val next = obj.optBoolean(key, current)
+        if (next != current) {
+            diffs.add("$label：${if (current) "开" else "关"} → ${if (next) "开" else "关"}")
+            setter(next)
+        }
+    }
+
+    private fun modeLabel(mode: String): String = when (mode) {
+        "claim" -> "一键领取"
+        "run" -> "自动投币"
+        "inspect" -> "只读巡检"
+        "select" -> "选车预演"
+        "race" -> "0票实车"
+        else -> mode
+    }
+
+    private fun roundsLabel(rounds: Int): String = if (rounds == -1) "连续" else "${rounds}局"
+
+    private fun dockLabel(mode: String): String =
+        if (mode == OverlayPrefs.DOCK_BALL) "贴边悬浮球" else "紧凑状态条"
+
+    private fun batteryLabel(pct: Int): String = if (pct <= 0) "关闭" else "${pct}%"
+
+    private fun conflictLabel(policy: String): String = when (policy) {
+        OverlayPrefs.CONFLICT_IMMEDIATE -> "立刻"
+        OverlayPrefs.CONFLICT_30M -> "30分钟"
+        OverlayPrefs.CONFLICT_60M -> "60分钟"
+        else -> "不顶"
+    }
+}

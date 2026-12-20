@@ -1,0 +1,360 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:padding="16dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical">
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="MA9 安卓独立宿主 · 全量悬浮控制台"
+            android:textSize="20sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:alpha="0.8"
+            android:text="本页仅作首次授权与启停入口：启动录屏后请手动切回游戏，直接在顶部 ☰ MA9 悬浮控制台完成选任务、调参、看日志与运行（不自动跳端）"
+            android:textSize="13sp" />
+
+        <!-- Top Live Run-State Card: always visible immediately upon returning to app -->
+        <LinearLayout
+            android:id="@+id/cardRunState"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:background="#1E293B"
+            android:orientation="vertical"
+            android:padding="12dp">
+
+            <TextView
+                android:id="@+id/tvRunStateTitle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="● 待命（未启动录屏）"
+                android:textColor="#E2E8F0"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvRunStateDetail"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="请先授权悬浮窗与无障碍，再点「启动录屏悬浮」"
+                android:textColor="#CBD5E1"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <!-- Permission Checklist -->
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:text="1. 权限与服务就绪检查"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tvPermissionSummary"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="正在检查权限状态..."
+            android:textSize="13sp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btnGrantOverlay"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="悬浮窗"
+                android:textColor="#FFFFFF" />
+
+            <Button
+                android:id="@+id/btnGrantAccessibility"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:layout_weight="1"
+                android:text="无障碍"
+                android:textColor="#FFFFFF" />
+
+            <Button
+                android:id="@+id/btnGrantShizuku"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:layout_weight="1"
+                android:text="Shizuku"
+                android:textColor="#FFFFFF" />
+
+            <Button
+                android:id="@+id/btnStartProjection"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:layout_weight="1.2"
+                android:text="启动录屏"
+                android:textColor="#FFFFFF" />
+        </LinearLayout>
+
+        <Button
+            android:id="@+id/btnToggleOverlayConsole"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:backgroundTint="#1D4ED8"
+            android:text="☰ 展开 / 收起全量悬浮控制台（启动录屏后可用）"
+            android:textColor="#FFFFFF" />
+
+        <!-- Phase 1 Non-Racing Tasks -->
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="2. 手机一键收菜（第一阶段开放）"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <CheckBox
+            android:id="@+id/cbInspectOnly"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:checked="false"
+            android:text="仅只读巡检（不执行领取或投币）" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal">
+
+            <CheckBox
+                android:id="@+id/cbIncludeClub"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:checked="false"
+                android:text="顺带领俱乐部（默认保留防溢出）"
+                android:textSize="12sp" />
+
+            <CheckBox
+                android:id="@+id/cbIncludePass"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:checked="false"
+                android:text="顺带领通行证（默认保留防溢出）"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btnScreenProbe"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="页面自检"
+                android:textColor="#FFFFFF" />
+
+            <Button
+                android:id="@+id/btnFreeRewards"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1"
+                android:text="免费福利"
+                android:textColor="#FFFFFF" />
+
+            <Button
+                android:id="@+id/btnTreasureHunt"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1"
+                android:text="狂飙寻宝"
+                android:textColor="#FFFFFF" />
+        </LinearLayout>
+
+        <!-- Clear Pause / Resume / Restart / Stop Control Row -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btnPauseResume"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:backgroundTint="#D97706"
+                android:enabled="false"
+                android:text="⏸ 暂停"
+                android:textColor="#FFFFFF" />
+
+            <Button
+                android:id="@+id/btnRestartLast"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1"
+                android:backgroundTint="#059669"
+                android:enabled="false"
+                android:text="↻ 重开上次"
+                android:textColor="#FFFFFF" />
+
+            <Button
+                android:id="@+id/btnEmergencyStop"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1"
+                android:backgroundTint="#DC2626"
+                android:enabled="false"
+                android:text="■ 停止"
+                android:textColor="#FFFFFF" />
+        </LinearLayout>
+
+        <!-- Webhook Config & Test -->
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="3. 挂机推送配置与测试（9 通道原生直连）"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <EditText
+            android:id="@+id/etWebhookUrl"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:hint="HTTPS Webhook 地址（企微 / 飞书 / 钉钉 / Bark / Server酱 / ntfy 等）"
+            android:inputType="textUri" />
+
+        <EditText
+            android:id="@+id/etWebhookSecret"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:hint="可选签名密钥 Secret（飞书 / 钉钉加签使用）"
+            android:inputType="textPassword" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btnSaveWebhook"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="保存推送配置" />
+
+            <Button
+                android:id="@+id/btnTestWebhook"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1"
+                android:text="发送测试消息" />
+        </LinearLayout>
+
+        <Button
+            android:id="@+id/btnMockWechat"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="微信本地模拟 · 无需地址，不联网" />
+
+        <!-- Stage 2 Pilot: Shizuku Multi-Touch + Latency Calibration + 0-Ticket Daily Loot -->
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="4. 第二阶段试点（Shizuku 多指 + 0 票车辆战利品）"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:alpha="0.75"
+            android:text="建议顺序：① 延迟校准（零触控）→ ② 选车预演（不发车）→ ③ 1 局 0 票实车（需 Shizuku 多指就绪）"
+            android:textSize="12sp" />
+
+        <Button
+            android:id="@+id/btnLatencyProbe"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:text="延迟与多指校准（零触控测速）" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btnLootDryRun"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="战利品预演（不发车）" />
+
+            <Button
+                android:id="@+id/btnLootRaceOne"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1"
+                android:backgroundTint="#2563EB"
+                android:text="战利品实车（1 局 0 票）" />
+        </LinearLayout>
+
+        <!-- Live Log -->
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="运行日志（最新在最前）"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tvLogOutput"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:background="#111827"
+            android:fontFamily="monospace"
+            android:minLines="6"
+            android:padding="10dp"
+            android:text="等待初始化..."
+            android:textColor="#E5E7EB"
+            android:textSize="12sp" />
+    </LinearLayout>
+</ScrollView>
