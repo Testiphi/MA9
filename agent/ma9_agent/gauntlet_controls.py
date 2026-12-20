@@ -11,15 +11,30 @@ from .currency_guard import (
     has_blue_token_pixels, inspect_gauntlet_refresh_button, inspect_gauntlet_refresh_confirm_modal,
 )
 from .gauntlet_guard import Halt, compact, merged, reject_risk, require_clear
+from .viewport import full_frame_roi, layout_of_frame, ocr_bounds_for_frame, try_to_height_720p
 
 
-def center(row):
+def _roi(frame, rect, anchor="center", v_anchor="center"):
+    return layout_of_frame(frame).roi_xywh_to_canvas(rect, anchor, v_anchor=v_anchor)
+
+
+def _pt(frame, point, anchor="center", v_anchor="center"):
+    return layout_of_frame(frame).point_to_canvas(point, anchor, v_anchor=v_anchor)
+
+
+def center(row, *, frame=None, max_width=None, max_height=None):
     box = row.get("box")
     if not isinstance(box, (list, tuple)) or len(box) != 4 or not all(
             type(n) in (int, float) and math.isfinite(n) for n in box):
         return None
     x, y, w, h = box
-    if not (0 <= x < x + w <= 1280 and 0 <= y < y + h <= 720):
+    if max_width is None or max_height is None:
+        fw, fh = ocr_bounds_for_frame(frame)
+        if max_width is None:
+            max_width = fw
+        if max_height is None:
+            max_height = fh
+    if not (0 <= x < x + w <= max_width and 0 <= y < y + h <= max_height):
         return None
     return int(x + w / 2), int(y + h / 2)
 
@@ -39,7 +54,7 @@ def credible(row):
 
 
 def _rows(sample, roi):
-    return [r for r in sample.words if compact(r.get("text", "")) and inside(center(r), roi)]
+    return [r for r in sample.words if compact(r.get("text", "")) and inside(center(r, frame=sample.frame), roi)]
 
 
 def _pending_prompt(words):
@@ -62,21 +77,25 @@ def race_button_lit(frame, point, *, start):
 
 def leave_challenge_history(io, sample, classify):
     from .mp_event_screen import _back_arrow
-    labels = (("挑战日志", (65, 80, 165, 66)), ("我的挑战", (280, 150, 210, 70)),
-              ("被对手挑战", (815, 150, 250, 70)))
+    labels = (
+        ("挑战日志", (65, 80, 165, 66), "left", "top"),
+        ("我的挑战", (280, 150, 210, 70), "center", "top"),
+        ("被对手挑战", (815, 150, 250, 70), "center", "top"),
+    )
 
     def verify(current):
         require_clear(current, allow_close_x=False)
         if (classify(current).reason != "challenge_history" or _pending_prompt(current.words)
                 or not _back_arrow(current.frame)
-                or not all(any(credible(r) and compact(r["text"]) == label for r in _rows(current, roi))
-                           for label, roi in labels)):
+                or not all(any(credible(r) and compact(r["text"]) == label
+                               for r in _rows(current, _roi(current.frame, roi, anchor, v_anchor)))
+                           for label, roi, anchor, v_anchor in labels)):
             raise Halt("challenge_history_unverified")
 
     verify(sample)
     io.wait(.35)
     verify(io.read("history_back_verify"))
-    io.tap((38, 30), "history_back_failed")
+    io.tap(_pt(sample.frame, (38, 30), "left", "top"), "history_back_failed")
     io.wait(1)
     after = io.read("history_return")
     require_clear(after, allow_close_x=False)
@@ -88,15 +107,17 @@ def leave_challenge_history(io, sample, classify):
 def qualification_td(sample):
     from .mp_classic_screen import _lime_pixel_fraction
     if not any(credible(r) and compact(r["text"]) == "TOUCHDRIVE"
-               for r in _rows(sample,(818,610,170,42))):
+               for r in _rows(sample, _roi(sample.frame, (818, 610, 170, 42), "right", "bottom"))):
         return None
     values = []
-    for x,label in ((840,"开"),(910,"关")):
-        hits = _rows(sample,(x,652,64,42))
-        if len(hits)!=1 or not credible(hits[0]) or compact(hits[0]["text"])!=label:
+    for x, label in ((840, "开"), (910, "关")):
+        box_roi = _roi(sample.frame, (x, 652, 64, 42), "right", "bottom")
+        hits = _rows(sample, box_roi)
+        if len(hits) != 1 or not credible(hits[0]) or compact(hits[0]["text"]) != label:
             raise Halt("qualification_td_label_unverified")
-        values.append(_lime_pixel_fraction(sample.frame[657:684,x+4:x+58]))
-    if max(values)<.5 or min(values)>.1:
+        px, py, pw, ph = _roi(sample.frame, (x + 4, 657, 54, 27), "right", "bottom")
+        values.append(_lime_pixel_fraction(sample.frame[py:py + ph, px:px + pw]))
+    if max(values) < .5 or min(values) > .1:
         raise Halt("qualification_td_color_unverified")
     return values[0] > values[1]
 
@@ -113,17 +134,18 @@ def _qualification_intro_lit(frame, point):
 
 def verified_race_target(io, sample, obs, classify, *, labels, verify_sample=None):
     """Two observations must agree on the page, the race and the actual button."""
-    roi = (910, 590, 355, 126)
+    base_roi = (910, 590, 355, 126)
 
     def target(current):
         require_clear(current)
         if verify_sample is not None:
             verify_sample(current)
+        roi = _roi(current.frame, base_roi, "right", "bottom")
         hits = [r for r in _rows(current, roi) if compact(r["text"]) in labels]
         if (len(hits) != 1 or not credible(hits[0]) or _pending_prompt(current.words)
                 or has_blue_token_pixels(current.frame, roi)[0]):
             raise Halt("race_button_unverified")
-        point = center(hits[0])
+        point = center(hits[0], frame=current.frame)
         text = compact(hits[0]["text"])
         if text == "资格赛":
             lit = _qualification_intro_lit(current.frame, point)
@@ -166,6 +188,7 @@ def verified_race_target(io, sample, obs, classify, *, labels, verify_sample=Non
         try:
             point, current = target(fresh)
         except Halt as exc:
+            roi = _roi(fresh.frame, base_roi, "right", "bottom")
             rows = [r for r in _rows(fresh, roi) if compact(r["text"])]
             # The diagonal curtain can leave the completed BO5 visible before
             # Continue appears. Wait only; two clear new reads are still needed.
@@ -181,9 +204,9 @@ def verified_race_target(io, sample, obs, classify, *, labels, verify_sample=Non
                     or attempt == 5 or len(rows) != 1 or _pending_prompt(fresh.words)
                     or has_blue_token_pixels(fresh.frame, roi)[0]
                     or not credible(rows[0])
-                    or not (bright_sweep(fresh.frame, center(rows[0])) or (
+                    or not (bright_sweep(fresh.frame, center(rows[0], frame=fresh.frame)) or (
                         label_state(rows[0]["text"], labels) == "fragment" and
-                        race_button_lit(fresh.frame, center(rows[0]), start="开始" in labels)))):
+                        race_button_lit(fresh.frame, center(rows[0], frame=fresh.frame), start="开始" in labels)))):
                 raise
             first = None
             continue
@@ -201,7 +224,7 @@ def verified_race_target(io, sample, obs, classify, *, labels, verify_sample=Non
         if before != after:
             raise Halt("qualification_td_changed")
         if after is False:
-            io.tap((873,672), "qualification_td_enable_failed")
+            io.tap(_pt(fresh.frame, (873, 672), "right", "bottom"), "qualification_td_enable_failed")
             io.wait(.45)
             check = io.read("qualification_td_check")
             point, text = target(check)
@@ -212,11 +235,12 @@ def verified_race_target(io, sample, obs, classify, *, labels, verify_sample=Non
     return second
 
 
-def _finish_label(sample, area, pattern):
-    hits = [r for r in _rows(sample, area) if re.fullmatch(pattern, compact(r["text"]))]
+def _finish_label(sample, area, pattern, *, anchor=None, v_anchor=None):
+    roi = _roi(sample.frame, area, anchor, v_anchor or "center") if anchor is not None else area
+    hits = [r for r in _rows(sample, roi) if re.fullmatch(pattern, compact(r["text"]))]
     if len(hits) != 1 or not credible(hits[0]):
         raise Halt("early_finish_label_unverified")
-    return compact(hits[0]["text"]), center(hits[0])
+    return compact(hits[0]["text"]), center(hits[0], frame=sample.frame)
 
 
 def winning_dialog(words):
@@ -225,25 +249,29 @@ def winning_dialog(words):
 
 
 def _winning_score(sample, io):
-    area = (475,540,200,82)
-    parts = sorted((r for r in _rows(sample, area) if compact(r["text"])), key=lambda r: center(r)[0])
+    area = _roi(sample.frame, (475, 540, 200, 82), "center", "center")
+    parts = sorted((r for r in _rows(sample, area) if compact(r["text"])),
+                   key=lambda r: center(r, frame=sample.frame)[0])
     if len(parts) == 1:
         return _finish_label(sample, area, r"总评分:[+][1-9][0-9]{0,2}")[0]
+    p0_roi = _roi(sample.frame, (510, 555, 105, 50), "center", "center")
+    p1_roi = _roi(sample.frame, (620, 555, 55, 50), "center", "center")
     if (not io or len(parts) != 2 or compact(parts[0]["text"]) != "总评分:"
             or not .85 <= parts[0].get("confidence", 0) <= 1 or not credible(parts[1])
             or not re.fullmatch(r"[+][1-9]\d{0,2}", compact(parts[1]["text"]))
-            or not inside(center(parts[0]), (510,555,105,50))
-            or not inside(center(parts[1]), (620,555,55,50))):
+            or not inside(center(parts[0], frame=sample.frame), p0_roi)
+            or not inside(center(parts[1], frame=sample.frame), p1_roi)):
         raise Halt("early_finish_label_unverified")
     import cv2
+    zx, zy, zw, zh = _roi(sample.frame, (500, 550, 186, 60), "center", "center")
     for factor in (3, 4):
         io.check()
-        zoom = cv2.resize(sample.frame[550:610,500:686], None, fx=factor, fy=factor,
+        zoom = cv2.resize(sample.frame[zy:zy+zh, zx:zx+zw], None, fx=factor, fy=factor,
                           interpolation=cv2.INTER_CUBIC)
         rows = io.ocr_fn(io.context, zoom, (0, 0, zoom.shape[1], zoom.shape[0]))
         io.check()
-        if (len(rows) != 2 or not all(credible(r) and center(r) for r in rows)
-                or merged(sorted(rows, key=lambda r: center(r)[0])) != merged(parts)):
+        if (len(rows) != 2 or not all(credible(r) and center(r, frame=zoom) for r in rows)
+                or merged(sorted(rows, key=lambda r: center(r, frame=zoom)[0])) != merged(parts)):
             raise Halt("early_finish_label_unverified")
     return merged(parts)
 
@@ -253,25 +281,25 @@ def _winning_fields(sample, outcomes, io):
     if (len(outcomes) != 5 or outcomes.count("win") != 3
             or outcomes.count("pending") not in (1, 2)):
         raise Halt("early_finish_state")
-    _finish_label(sample, (565,65,150,78), "完成")
-    _finish_label(sample, (475,160,320,48), "如果你现在离开挑战,?")
-    _finish_label(sample, (490,201,310,42), "将被视作获胜。?")
+    _finish_label(sample, (565, 65, 150, 78), "完成", anchor="center", v_anchor="center")
+    _finish_label(sample, (475, 160, 320, 48), "如果你现在离开挑战,?", anchor="center", v_anchor="center")
+    _finish_label(sample, (490, 201, 310, 42), "将被视作获胜。?", anchor="center", v_anchor="center")
     _winning_score(sample, io)
-    _finish_label(sample, (665,540,95,82), "GP")
+    _finish_label(sample, (665, 540, 95, 82), "GP", anchor="center", v_anchor="center")
     if re.search("失败|失利|认输|放弃|退出|取消|扣除|购买|充值|升级|确认|重试", merged(sample.words)):
         raise Halt("early_finish_conflict")
     clock = r"00:[0-5][0-9][.][0-9]{3}|01:[0-5][0-9][.][0-9]{3}"
     pairs = []
     for i, expected in enumerate(outcomes):
         y = 260 + i*53
-        left, _ = _finish_label(sample, (381,y,155,48), clock)
-        right, _ = _finish_label(sample, (700,y,165,48), clock + "|未完成")
+        left, _ = _finish_label(sample, (381, y, 155, 48), clock, anchor="center", v_anchor="center")
+        right, _ = _finish_label(sample, (700, y, 165, 48), clock + "|未完成", anchor="center", v_anchor="center")
         actual = "pending" if right == "未完成" else "win" if right < left else "loss"
         if (actual != expected or left == right or "00:00.000" in (left, right)
                 or (actual == "pending" and i < 5 - outcomes.count("pending"))):
             raise Halt("early_finish_time_conflict")
         pairs.append((left,right))
-    _, button = _finish_label(sample, (856,550,280,70), "完成")
+    _, button = _finish_label(sample, (856, 550, 280, 70), "完成", anchor="center", v_anchor="center")
     if not race_button_lit(sample.frame, button, start=False):
         raise Halt("early_finish_disabled")
     return button, tuple(pairs)
@@ -280,9 +308,10 @@ def _winning_fields(sample, outcomes, io):
 def winning_finish_quote(sample, outcomes, io=None):
     button, pairs = _winning_fields(sample, outcomes, io)
     # Only a weak isolated glyph in the obscured background beneath the dialog.
+    ignore_roi = _roi(sample.frame, (430, 643, 75, 65), "center", "bottom")
     rows = [r for r in sample.words if not (
         r.get("text") == "元" and r.get("confidence", 1) < .4
-        and inside(center(r), (430,643,75,65)))]
+        and inside(center(r, frame=sample.frame), ignore_roi))]
     require_clear(sample, words=rows, allow_close_x=False)
     return button, pairs
 
@@ -291,14 +320,20 @@ def _win_badge_reference(sample, states, io):
     """Identify a saved scoreboard for comparison only. Never return a tap target."""
     from .screen_risk import risk_words
     hits = [r for r in sample.words if risk_words([r])]
+    canvas, layout = try_to_height_720p(sample.frame)
+    badge_roi = _roi(sample.frame, (338, 181, 13, 13), "center", "center")
     if (len(hits) != 1 or risk_words(sample.words) != ("¥",)
             or compact(hits[0]["text"]) != "¥" or not 0 < hits[0].get("confidence", 1) < .3
-            or not inside(center(hits[0]), (338,181,13,13))
+            or not inside(center(hits[0], frame=sample.frame), badge_roi)
             or not all(8 <= w <= 17 for w in hits[0]["box"][2:])
-            or sample.frame.shape != (720,1280,3)):
+            or canvas is None or layout is None):
         raise Halt("popup:forbidden_purchase")
     # White opponent shield with a dark pink star, border and tapered base.
-    white = sample.frame[172:207,332:359].min(axis=2) > 180
+    sx, sy, sw, sh = layout.roi_xywh_to_canvas((332, 172, 27, 35), "center", v_anchor="center")
+    patch = canvas[sy:sy+sh, sx:sx+sw]
+    if patch.shape != (35, 27, 3):
+        raise Halt("popup:forbidden_purchase")
+    white = patch.min(axis=2) > 180
     if (not white[4,4:22].all() or white[8:13,5:21].mean() < .85
             or white[15:19,11:15].mean() > .25 or white[20:23,6:20].mean() < .8
             or white[28:34,:5].any() or white[28:34,-5:].any()
@@ -325,7 +360,7 @@ def resume_winning_finish(io, sample, debug):
     import json
     import cv2
     import numpy as np
-    from .gauntlet_guard import FULL, Sample
+    from .gauntlet_guard import Sample
 
     io.check()
     try:
@@ -349,13 +384,15 @@ def resume_winning_finish(io, sample, debug):
         states = ["win" if r["bo5_race_won"] else "loss" for r in results] + ["pending"]*(5-count)
         case = debug / "gauntlet-guards" / guard["case"]
         frame = cv2.imdecode(np.frombuffer((case / "frame.png").read_bytes(), np.uint8), cv2.IMREAD_COLOR)
-        if frame is None or frame.shape != (720, 1280, 3):
+        canvas, _ = try_to_height_720p(frame)
+        if canvas is None or frame is None:
             raise Halt("early_finish_missing_dialog")
+        frame = canvas
     except (OSError, KeyError, TypeError, ValueError, IndexError, cv2.error) as exc:
         raise Halt("early_finish_no_verified_series") from exc
 
     io.check()
-    saved = Sample(frame, io.ocr_fn(io.context, frame, FULL), None, None)
+    saved = Sample(frame, io.ocr_fn(io.context, frame, full_frame_roi(frame)), None, None)
     io.check()
     if badge:
         times = _win_badge_reference(saved, states, io)
@@ -450,8 +487,10 @@ def _early_finish_showcase_continue(sample):
         return btn[1]
     rows = sample.words
     title = merged(rows)
+    canvas, layout = try_to_height_720p(sample.frame)
     if (
-        sample.frame.shape != (720, 1280, 3)
+        canvas is None
+        or layout is None
         or "你获得了这些奖励" not in title
         or "恭喜" not in title
         or CRITICAL.search(title)
@@ -461,10 +500,13 @@ def _early_finish_showcase_continue(sample):
         or re.search("购买|充值|支付|兑换|出售|抽取|再来|领取|商店|确认|取消|升级|解锁|PRICE|CANCEL|CONFIRM", title.upper())
     ):
         return None
-    if (sample.frame[629:687, 1067:1240].min(axis=2) > 190).mean() < 0.78:
+    bx, by, bw, bh = layout.roi_xywh_to_canvas((1067, 629, 173, 58), "right", v_anchor="bottom")
+    patch = canvas[by:by+bh, bx:bx+bw]
+    if patch.size == 0 or (patch.min(axis=2) > 190).mean() < 0.78:
         return None
-    hits = [r for r in _rows(sample, (1050, 606, 221, 110)) if credible(r) and compact(r["text"]) == "继续"]
-    return center(hits[0]) if len(hits) == 1 else None
+    cont_roi = layout.roi_xywh_to_canvas((1050, 606, 221, 110), "right", v_anchor="bottom")
+    hits = [r for r in _rows(sample, cont_roi) if credible(r) and compact(r["text"]) == "继续"]
+    return center(hits[0], frame=sample.frame) if len(hits) == 1 else None
 
 
 def wait_attack_return(io, classify, stage):
@@ -536,7 +578,7 @@ def finish_three(io, sample, classify, index, *, interrupted_board=None):
         if (page.bo5_race_kind != "attack" or page.bo5_race_index != index
                 or page.bo5_race_won is not True):
             raise Halt("early_finish_result_changed")
-        return _finish_label(s, (55,618,300,91), "返回大厅")[1], index
+        return _finish_label(s, (55, 618, 300, 91), "返回大厅", anchor="left", v_anchor="bottom")[1], index
 
     def board_state(s):
         page = classify(s)
@@ -558,7 +600,7 @@ def finish_three(io, sample, classify, index, *, interrupted_board=None):
 
     def board(s):
         states = board_state(s)
-        return _finish_label(s, (1040,66,210,79), "完成")[1], states
+        return _finish_label(s, (1040, 66, 210, 79), "完成", anchor="right", v_anchor="top")[1], states
 
     def visible_board(s):
         """Opening the finish preview is distinct from accepting its result."""
@@ -566,7 +608,8 @@ def finish_three(io, sample, classify, index, *, interrupted_board=None):
         if ("自动选车" not in names or "开始" not in names or "完成" not in names
                 or "未完成" in names or "离开挑战" in names or _pending_prompt(s.words)):
             return
-        if (s.frame[83:124, 1052:1230].min(axis=2) > 215).mean() < .78:
+        fx, fy, fw, fh = _roi(s.frame, (1052, 83, 178, 41), "right", "top")
+        if (s.frame[fy:fy+fh, fx:fx+fw].min(axis=2) > 215).mean() < .78:
             return
         page = classify(s)
         snap = page.attack_snapshot or {}
@@ -603,7 +646,7 @@ def finish_three(io, sample, classify, index, *, interrupted_board=None):
     # the top-right Finish button. Wait only on the same clean won board.
     original = board_state(current)
     for _ in range(4):
-        if _rows(current, (1040,66,210,79)):
+        if _rows(current, _roi(current.frame, (1040, 66, 210, 79), "right", "top")):
             break
         io.wait(.45)
         current = io.read("early_finish_board_wait")
@@ -661,36 +704,41 @@ def duel_welcome_close(sample):
     if passive_screen(sample.frame, sample.words) != "duel_info":
         return None
     point = find_modal_pink_close_x(sample.frame)
-    return point if inside(point,(1140,100,80,65)) else None
+    return point if inside(point, _roi(sample.frame, (1140, 100, 80, 65), "center", "center")) else None
 
 
 def season_claim_target(sample):
     """Only the finished duel card on the multiplayer home, never the store banner."""
-    def label(area, name):
-        hits = [r for r in _rows(sample,area) if credible(r) and compact(r["text"]) == name]
-        return center(hits[0]) if len(hits)==1 else None
+    def label(area, name, anchor="center", v_anchor="center"):
+        roi = _roi(sample.frame, area, anchor, v_anchor)
+        hits = [r for r in _rows(sample, roi) if credible(r) and compact(r["text"]) == name]
+        return center(hits[0], frame=sample.frame) if len(hits) == 1 else None
 
-    if (label((180,125,330,70),"马上领取你的奖励!") and label((40,591,160,57),"评级分")
-            and label((250,590,140,60),"排名") and label((390,225,145,78),"擂台币")
-            and label((655,225,110,78),"蓝币") and label((975,225,200,78),"擂台币")):
-        area = (1010,600,253,110)
-        target = label(area,"领取")
-        if not target or len(_rows(sample,area)) != 1 or _pending_prompt(sample.words):
+    if (label((180, 125, 330, 70), "马上领取你的奖励!") and label((40, 591, 160, 57), "评级分", "left", "bottom")
+            and label((250, 590, 140, 60), "排名", "left", "bottom") and label((390, 225, 145, 78), "擂台币")
+            and label((655, 225, 110, 78), "蓝币") and label((975, 225, 200, 78), "擂台币")):
+        area = _roi(sample.frame, (1010, 600, 253, 110), "right", "bottom")
+        hits = [r for r in _rows(sample, area) if credible(r) and compact(r["text"]) == "领取"]
+        target = center(hits[0], frame=sample.frame) if len(hits) == 1 else None
+        if not target or len(_rows(sample, area)) != 1 or _pending_prompt(sample.words):
             return None
+        blue_roi = _roi(sample.frame, (655, 225, 110, 78), "center", "center")
         require_clear(sample, words=[r for r in sample.words if not (
-            compact(r["text"])=="蓝币" and inside(center(r),(655,225,110,78)))])
+            compact(r["text"]) == "蓝币" and inside(center(r, frame=sample.frame), blue_roi))])
         return _yellow_claim(sample, target)
 
-    if not (label((60,370,320,90),"经典系列赛") and label((370,365,240,100),"试驾挑战")
-            and label((725,610,150,83),"多人") and label((940,60,245,80),"赛事结束")
-            and label((940,445,245,60),"奖励已就绪")):
+    if not (label((60, 370, 320, 90), "经典系列赛") and label((370, 365, 240, 100), "试驾挑战")
+            and label((725, 610, 150, 83), "多人", "center", "bottom")
+            and label((940, 60, 245, 80), "赛事结束", "center", "top")
+            and label((940, 445, 245, 60), "奖励已就绪")):
         return None
-    area = (940,505,245,50)
-    target = label(area,"领取")
-    if not target or len(_rows(sample,area))!=1 or _pending_prompt(sample.words):
+    area = _roi(sample.frame, (940, 505, 245, 50), "center", "center")
+    hits = [r for r in _rows(sample, area) if credible(r) and compact(r["text"]) == "领取"]
+    target = center(hits[0], frame=sample.frame) if len(hits) == 1 else None
+    if not target or len(_rows(sample, area)) != 1 or _pending_prompt(sample.words):
         return None
     require_clear(sample)
-    return _yellow_claim(sample,target)
+    return _yellow_claim(sample, target)
 
 
 def _yellow_claim(sample,target):
@@ -705,28 +753,40 @@ def _final_reward_tail(sample, rows):
     """The 18 and 22 milestones can reveal one shared reward carousel."""
     # The scroll ends on the currency card. Verify a single duplicate epic
     # blueprint and its passive trade value at the left, outside the button.
-    expected = [((120,165,165,49), "史诗卡牌"), ((238,205,88,36), "图纸"),
-                ((115,480,177,36), "交易价格:"), ((154,515,98,32), "40")]
-    if (sample.frame.shape != (720,1280,3)
-            or (sample.frame[629:687,1067:1240].min(axis=2)>190).mean() < .8
-            or not any(compact(r["text"])=="1,100" and credible(r)
-                       and inside(center(r),(611,446,97,56)) for r in rows)):
+    canvas, layout = try_to_height_720p(sample.frame)
+    if canvas is None or layout is None:
         return None
-    card = [r for r in rows if inside(center(r),(75,160,251,392))]
+    bx, by, bw, bh = layout.roi_xywh_to_canvas((1067, 629, 173, 58), "right", v_anchor="bottom")
+    patch = canvas[by:by+bh, bx:bx+bw]
+    amount_roi = layout.roi_xywh_to_canvas((611, 446, 97, 56), "center", v_anchor="center")
+    if (patch.size == 0 or (patch.min(axis=2) > 190).mean() < .8
+            or not any(compact(r["text"]) == "1,100" and credible(r)
+                       and inside(center(r, frame=sample.frame), amount_roi) for r in rows)):
+        return None
+    expected = [
+        (layout.roi_xywh_to_canvas((120, 165, 165, 49), "center", v_anchor="center"), "史诗卡牌"),
+        (layout.roi_xywh_to_canvas((238, 205, 88, 36), "center", v_anchor="center"), "图纸"),
+        (layout.roi_xywh_to_canvas((115, 480, 177, 36), "center", v_anchor="center"), "交易价格:"),
+        (layout.roi_xywh_to_canvas((154, 515, 98, 32), "center", v_anchor="center"), "40"),
+    ]
+    card_roi = layout.roi_xywh_to_canvas((75, 160, 251, 392), "center", v_anchor="center")
+    body_roi = layout.roi_xywh_to_canvas((80, 240, 236, 240), "center", v_anchor="center")
+    card = [r for r in rows if inside(center(r, frame=sample.frame), card_roi)]
     for area, text in expected:
-        hits = [r for r in card if inside(center(r),area)]
-        if len(hits)!=1 or not credible(hits[0]) or compact(hits[0]["text"])!=text:
+        hits = [r for r in card if inside(center(r, frame=sample.frame), area)]
+        if len(hits) != 1 or not credible(hits[0]) or compact(hits[0]["text"]) != text:
             return None
         card.remove(hits[0])
-    if (not 2 <= len(card) <= 5 or any(not inside(center(r),(80,240,236,240))
-            or not re.fullmatch(r"[A-Z][A-Z0-9.-]{0,24}|×1",compact(r["text"])) for r in card)):
+    if (not 2 <= len(card) <= 5 or any(not inside(center(r, frame=sample.frame), body_roi)
+            or not re.fullmatch(r"[A-Z][A-Z0-9.-]{0,24}|×1", compact(r["text"])) for r in card)):
         return None
     # Only the last glyph of the preceding blueprint can remain at x=0.
-    clipped = [r for r in rows if inside(center(r),(0,213,24,23))]
-    if (len(clipped)>1 or clipped and (compact(clipped[0]["text"])!="纸"
+    clip_roi = layout.roi_xywh_to_canvas((0, 213, 24, 23), "left", v_anchor="center")
+    clipped = [r for r in rows if inside(center(r, frame=sample.frame), clip_roi)]
+    if (len(clipped) > 1 or clipped and (compact(clipped[0]["text"]) != "纸"
                                       or clipped[0]["box"][0] > 6)):
         return None
-    return [r for r in rows if r not in clipped and not inside(center(r),(75,160,251,392))]
+    return [r for r in rows if r not in clipped and not inside(center(r, frame=sample.frame), card_roi)]
 
 
 def reward_continue(sample):
@@ -737,37 +797,42 @@ def reward_continue(sample):
         texts = [compact(r["text"]) for r in rows if compact(r["text"])]
         if any(t in ("擂台币", "播台币") for t in texts):
             # Single earned gauntlet currency card. Ignore the unreadable G logo only.
-            expected = [((510,65,260,58), "你获得了这些奖励"),
-                        ((660,210,110,65), "擂台币|播台币"),
-                        ((575,435,130,75), "[1-9][0-9,]{1,5}"),
-                        ((1050,606,221,110), "继续")]
+            expected = [
+                (_roi(sample.frame, (510, 65, 260, 58), "center", "top"), "你获得了这些奖励"),
+                (_roi(sample.frame, (660, 210, 110, 65), "center", "center"), "擂台币|播台币"),
+                (_roi(sample.frame, (575, 435, 130, 75), "center", "center"), "[1-9][0-9,]{1,5}"),
+                (_roi(sample.frame, (1050, 606, 221, 110), "right", "bottom"), "继续"),
+            ]
+            logo_roi = _roi(sample.frame, (530, 290, 220, 145), "center", "center")
             visible = [r for r in rows if compact(r["text"])
-                       and not (r.get("confidence",0)<.2 and inside(center(r),(530,290,220,145)))]
+                       and not (r.get("confidence", 0) < .2 and inside(center(r, frame=sample.frame), logo_roi))]
             if "图纸" in texts:
                 visible = _final_reward_tail(sample, visible)
                 if not visible:
                     return None
-            if (any(sum(r.get("confidence",0)>=.8 and bool(re.fullmatch(pattern, compact(r["text"])))
-                        and inside(center(r),area) for r in visible)!=1 for area,pattern in expected)
-                    or len([r for r in visible if not re.fullmatch("恭喜!?",compact(r["text"]))])!=4):
+            if (any(sum(r.get("confidence", 0) >= .8 and bool(re.fullmatch(pattern, compact(r["text"])))
+                        and inside(center(r, frame=sample.frame), area) for r in visible) != 1 for area, pattern in expected)
+                    or len([r for r in visible if not re.fullmatch("恭喜!?", compact(r["text"]))]) != 4):
                 return None
         elif "图纸" in texts:
             # The trade values are passive labels below both earned cards.
-            def has(area, value, threshold=.8):
-                return any(compact(r["text"]) == value and r.get("confidence",0) >= threshold
-                           for r in _rows(sample, area))
+            def has(area, value, threshold=.8, anchor="center", v_anchor="center"):
+                roi = _roi(sample.frame, area, anchor, v_anchor)
+                return any(compact(r["text"]) == value and r.get("confidence", 0) >= threshold
+                           for r in _rows(sample, roi))
             def career_cards(dx):
                 if texts.count("史诗卡牌") != 2:
                     return False
                 # A duplicate has trade value, an incomplete car has a progress
                 # fraction. Require a distinct footer on each earned card.
                 types = []
-                for index,x in enumerate((578-dx, 860-dx), 1):
-                    if not has((x-80,165,160,45), "史诗卡牌", .9):
+                for index, x in enumerate((578-dx, 860-dx), 1):
+                    if not has((x-80, 165, 160, 45), "史诗卡牌", .9):
                         return False
-                    if has((x-90,480,180,52), "交易价格:", .8 if texts.count("交易价格:") == 2 else .9):
+                    if has((x-90, 480, 180, 52), "交易价格:", .8 if texts.count("交易价格:") == 2 else .9):
                         types.append("trade")
-                    for r in _rows(sample, (x-70, 498, 140, 41)):
+                    prog_roi = _roi(sample.frame, (x-70, 498, 140, 41), "center", "center")
+                    for r in _rows(sample, prog_roi):
                         progress = re.fullmatch(r"(\d{1,3})/([1-9]\d{0,2})", compact(r["text"]))
                         if "/" in compact(r["text"]):
                             if not progress or not credible(r) or int(progress[1]) >= int(progress[2]):
@@ -776,45 +841,46 @@ def reward_continue(sample):
                     if len(types) != index:
                         return False
                 return types.count("trade") == texts.count("交易价格:")
-            if (not has((510,65,260,58), "你获得了这些奖励")
-                    or not any((has((230-dx,300,180,110), "进阶", .70)
-                                    or (has((230-dx,300,180,110), "职业", .90) and career_cards(dx))
-                                    or (has((230-dx,300,180,110), "进价", .70)
-                                        and texts.count("史诗卡牌")==2))
-                               and all(has((x-dx,180,260,90),"图纸") for x in (480,765))
-                               for dx in (0,220))
+            bottom_strip = _roi(sample.frame, (0, 555, 1280, 165), "stretch", "bottom")
+            if (not has((510, 65, 260, 58), "你获得了这些奖励", anchor="center", v_anchor="top")
+                    or not any((has((230-dx, 300, 180, 110), "进阶", .70)
+                                    or (has((230-dx, 300, 180, 110), "职业", .90) and career_cards(dx))
+                                    or (has((230-dx, 300, 180, 110), "进价", .70)
+                                        and texts.count("史诗卡牌") == 2))
+                               and all(has((x-dx, 180, 260, 90), "图纸") for x in (480, 765))
+                               for dx in (0, 220))
                     or texts.count("图纸") != 2 or texts.count("继续") != 1
-                    or any(compact(r["text"]) != "继续" for r in _rows(sample,(0,555,1280,165)))
+                    or any(compact(r["text"]) != "继续" for r in _rows(sample, bottom_strip))
                     or re.search("兑换|出售|抽取|再来|领取|商店|确认|升级|解锁", title)):
                 return None
         elif (not all(re.fullmatch(r"恭喜!?|你获得了这些奖励|金币|[0-9,]+|继续", t) for t in texts)
                 or not 1 <= texts.count("金币") <= 2
                 or texts.count("金币") != sum(bool(re.fullmatch("[0-9,]+", t)) for t in texts)):
             return None
-        label, area = "继续", (1050,606,221,110)
+        label, area = "继续", _roi(sample.frame, (1050, 606, 221, 110), "right", "bottom")
     elif "你已晋升到" in title:
-        names = [compact(r["text"]) for r in _rows(sample,(495,270,295,156)) if credible(r)]
-        if (len(names)!=1 or not re.fullmatch("[一-龥]{2,5}",names[0])
-                or not any(credible(r) and compact(r["text"])=="你已晋升到"+names[0]+"联赛"
-                           for r in _rows(sample,(385,135,510,70)))
-                or any(compact(r["text"]) not in ("恭喜!","恭喜",names[0],"你已晋升到"+names[0]+"联赛","点击继续")
+        names = [compact(r["text"]) for r in _rows(sample, _roi(sample.frame, (495, 270, 295, 156), "center", "center")) if credible(r)]
+        if (len(names) != 1 or not re.fullmatch("[一-龥]{2,5}", names[0])
+                or not any(credible(r) and compact(r["text"]) == "你已晋升到"+names[0]+"联赛"
+                           for r in _rows(sample, _roi(sample.frame, (385, 135, 510, 70), "center", "center")))
+                or any(compact(r["text"]) not in ("恭喜!", "恭喜", names[0], "你已晋升到"+names[0]+"联赛", "点击继续")
                        for r in rows)):
             return None
-        label, area = "点击继续", (530,625,220,92)
+        label, area = "点击继续", _roi(sample.frame, (530, 625, 220, 92), "center", "bottom")
     elif "每日挑战奖励" in title and re.search(r"\d+/22", title):
-        label, area = "点击继续", (530,625,220,92)
+        label, area = "点击继续", _roi(sample.frame, (530, 625, 220, 92), "center", "bottom")
     else:
         return None
     require_clear(sample)
     hits = [r for r in _rows(sample, area) if credible(r) and compact(r["text"]) == label]
-    if len(hits)!=1 or _pending_prompt(rows):
+    if len(hits) != 1 or _pending_prompt(rows):
         return None
-    return label, center(hits[0])
+    return label, center(hits[0], frame=sample.frame)
 
 
 def expand_unread_map(io, sample, obs, classify):
     """Only unfold one missing map on an otherwise stable five-track challenge."""
-    def candidate(page):
+    def candidate(page, frame):
         snap, layout = page.attack_snapshot or {}, page.layout_result or {}
         tracks = snap.get("tracks", ())
         times = snap.get("opponent_times", ())
@@ -835,10 +901,13 @@ def expand_unread_map(io, sample, obs, classify):
         if diag.get("expanded_slot") == i+1 or snap["slot_outcomes"][i] != "pending":
             return None
         left, right = cells[i]
-        if 50 <= left < right <= 1260 and 104 < right-left < 122:
-            return i, (round((left+right)/2), 300)
+        vp = layout_of_frame(frame)
+        fw = vp.canvas_width
+        tap_y = _pt(frame, (0, 300), "center", "center")[1]
+        if 50 <= left < right <= fw - 20 and 0.081 * fw < right - left < 0.096 * fw:
+            return i, (round((left + right) / 2), tap_y)
 
-    first = candidate(obs)
+    first = candidate(obs, sample.frame)
     if not first:
         return None
     require_clear(sample)
@@ -846,7 +915,7 @@ def expand_unread_map(io, sample, obs, classify):
     again = io.read("map_expand_check")
     require_clear(again)
     page = classify(again)
-    second = candidate(page)
+    second = candidate(page, again.frame)
     if (not second or second[0] != first[0] or not nearby(first[1], second[1])
             or obs.attack_snapshot != page.attack_snapshot or obs.tickets_cur != page.tickets_cur
             or _pending_prompt(again.words)):
@@ -870,20 +939,21 @@ def expand_unread_map(io, sample, obs, classify):
 def challenge_ticket_target(sample, obs, target):
     """Check the ticket counter and all three one-ticket buttons before entry."""
     require_clear(sample)
-    counter = _rows(sample, (465,134,169,37))
+    counter = _rows(sample, _roi(sample.frame, (465, 134, 169, 37), "center", "top"))
     if (not obs.tickets_cur or len(counter) != 1 or not credible(counter[0])
             or compact(counter[0]["text"]) != f"{obs.tickets_cur}/{obs.tickets_max}"):
         raise Halt("challenge_ticket_unverified")
     points = []
-    for x in (252,655,1058):
-        area = (x-145,510,290,52)
+    for base_x in (252, 655, 1058):
+        area = _roi(sample.frame, (base_x - 145, 510, 290, 52), "center", "center")
+        pt = _pt(sample.frame, (base_x, 536), "center", "center")
         hits = _rows(sample, area)
         if (not hits or not all(credible(r) for r in hits)
-                or merged(sorted(hits, key=lambda r: center(r)[0])) != "挑战1"
-                or not race_button_lit(sample.frame, (x,536), start=True)
+                or merged(sorted(hits, key=lambda r: center(r, frame=sample.frame)[0])) != "挑战1"
+                or not race_button_lit(sample.frame, pt, start=True)
                 or has_blue_token_pixels(sample.frame, area)[0]):
             raise Halt("challenge_cost_unverified")
-        points.append((x,536))
+        points.append(pt)
     if target not in points:
         raise Halt("challenge_index_unverified")
     return target
@@ -909,7 +979,8 @@ def refresh_label(rows, frame):
     """Only decode an OCR @ as coins with the observed black credit glyph."""
     text = " ".join(r["text"] for r in rows)
     match = re.fullmatch(r"立即刷新[:：][@C©Q]?([1-9][0-9]{4,5})", compact(text))
-    if not match or frame is None or frame.shape != (720, 1280, 3):
+    canvas, layout = try_to_height_720p(frame)
+    if not match or canvas is None or layout is None:
         return text
     import cv2
     import numpy as np
@@ -917,8 +988,9 @@ def refresh_label(rows, frame):
     bits = (0,8190,32766,131070,262142,258558,508030,491646,1023998,999422,999422,
             999422,999422,1023996,491644,508028,262136,131056,65504,16256,0,0)
     icon = np.array([[int(c) for c in f"{v:022b}"] for v in bits], dtype=np.uint8)
-    crop = frame[126:158,1050:1110]
-    if np.max(np.ptp(crop, axis=2)) > 60:
+    cx, cy, cw, ch = layout.roi_xywh_to_canvas((1050, 126, 60, 32), "right", v_anchor="top")
+    crop = canvas[cy:cy+ch, cx:cx+cw]
+    if crop.shape[0] < 22 or crop.shape[1] < 22 or np.max(np.ptp(crop, axis=2)) > 60:
         return text
     binary = (cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY) < 135).astype(np.uint8)
     if cv2.matchTemplate(binary, icon, cv2.TM_CCOEFF_NORMED).max() < .91:
@@ -937,29 +1009,32 @@ def _refresh_confidence(io, sample, rows, text, expected):
     # Isolate the digits from the coin icon. The original icon template,
     # full label, two enlarged reads and both frames must all agree.
     import cv2
-    x,y,w,h = rows[1]["box"]
-    if not (1050 <= x <= 1080 and 124 <= y <= 135 and 1165 <= x+w <= 1195):
+    dx_right = int(round(layout_of_frame(sample.frame).x_to_canvas(0, "right")))
+    x, y, w, h = rows[1]["box"]
+    if not (1050 + dx_right <= x <= 1080 + dx_right and 124 <= y <= 135 and 1165 + dx_right <= x+w <= 1195 + dx_right):
         return False
-    for scale in (3,4):
+    for scale in (3, 4):
         io.check()
-        patch = cv2.resize(sample.frame[121:161,x+25:x+w+7], None, fx=scale, fy=scale,
+        patch = cv2.resize(sample.frame[121:161, x+25:x+w+7], None, fx=scale, fy=scale,
                            interpolation=cv2.INTER_CUBIC)
-        result = io.ocr_fn(io.context, patch, (0,0,patch.shape[1],patch.shape[0]))
-        if len(result)!=1 or not credible(result[0]) or compact(result[0]["text"])!=str(expected.detected_cost):
+        result = io.ocr_fn(io.context, patch, (0, 0, patch.shape[1], patch.shape[0]))
+        if len(result) != 1 or not credible(result[0]) or compact(result[0]["text"]) != str(expected.detected_cost):
             return False
     return True
 
 
 def _button(sample, policy, memory, expected, io=None):
-    rows = _rows(sample, REFRESH["refresh_btn"])
+    btn_roi = _roi(sample.frame, REFRESH["refresh_btn"], "right", "top")
+    rows = _rows(sample, btn_roi)
     text = refresh_label(rows, sample.frame)
     verdict = inspect_gauntlet_refresh_button(text, frame=sample.frame, **_refresh_options(policy, memory))
     _same_price(memory, expected, verdict)
     require_clear(sample)
     labels = [r for r in rows if re.search("刷新|REFRESH", compact(r["text"]))]
+    expected_pt = _pt(sample.frame, (1078, 142), "right", "top")
     if (len(labels) != 1 or _pending_prompt(sample.words)
             or not _refresh_confidence(io, sample, rows, text, expected)
-            or not nearby(center(labels[0]), (1078, 142), margin=135)):
+            or not nearby(center(labels[0], frame=sample.frame), expected_pt, margin=135)):
         raise Halt("refresh_button_unverified")
     if expected.status is SpendDecisionStatus.SAFE_COINS:
         # A large number alone is advisory. Do not even open a paid dialog
@@ -968,19 +1043,21 @@ def _button(sample, policy, memory, expected, io=None):
             raise Halt("refresh_currency_unverified")
         if sample.coins is None or sample.coins < expected.detected_cost:
             raise Halt("refresh_coin_balance_unverified")
-    return center(labels[0])
+    return center(labels[0], frame=sample.frame)
 
 
 def _confirmation(sample, policy, memory, expected):
-    rows = _rows(sample, REFRESH["confirm_modal"])
+    modal_roi = _roi(sample.frame, REFRESH["confirm_modal"], "center", "center")
+    ok_roi = _roi(sample.frame, REFRESH["confirm_ok"], "center", "center")
+    rows = _rows(sample, modal_roi)
     controls = [r for r in rows if (compact(r["text"]) in {"确定", "确认", "OK", "CONFIRM"}
-                                   and inside(center(r), REFRESH["confirm_ok"]))]
+                                   and inside(center(r, frame=sample.frame), ok_roi))]
     body = " ".join(r["text"] for r in rows if r not in controls)
     verdict = inspect_gauntlet_refresh_confirm_modal(
         body, frame=sample.frame, **_refresh_options(policy, memory))
     _same_price(memory, expected, verdict)
     if (len(controls) != 1 or not all(map(credible, rows))
-            or not all(r in controls or center(r)[1] < REFRESH["confirm_ok"][1] for r in rows)):
+            or not all(r in controls or center(r, frame=sample.frame)[1] < ok_roi[1] for r in rows)):
         raise Halt("refresh_confirmation_unverified")
     # Only the already validated, exact coin-refresh sentence is special.
     # A purchase modal, interruption or second offer elsewhere still vetoes input.
@@ -989,7 +1066,7 @@ def _confirmation(sample, policy, memory, expected):
     if _pending_prompt(other):
         raise Halt("refresh_confirmation_conflict")
     label = controls[0]
-    point = center(label)
+    point = center(label, frame=sample.frame)
     x, y = point
     patch = sample.frame[y - 15:y + 15, x - 45:x + 45]
     if (patch[:, :, 1] >= 170).mean() < .45:
@@ -997,17 +1074,17 @@ def _confirmation(sample, policy, memory, expected):
     return point, compact(body), compact(label["text"])
 
 
-def _split_player_label(io, sample, x, labels):
+def _split_player_label(io, sample, x, labels, *, dy=0):
     """Reproduce a spaced name twice inside one plaque. It still counts as one opponent."""
     import cv2
     from .screen_risk import risk_words
 
-    def read_line(rows, scale, offset):
+    def read_line(rows, scale, offset, *, frame=None):
         if (not 1 <= len(rows) <= 2 or risk_words(rows) or _pending_prompt(rows)
-                or any(not center(r) or not .95 <= r.get("confidence", 0) <= 1
+                or any(not center(r, frame=frame) or not .95 <= r.get("confidence", 0) <= 1
                        or not compact(r.get("text")) for r in rows)):
             return None
-        ordered = sorted(rows, key=lambda r: center(r)[0])
+        ordered = sorted(rows, key=lambda r: center(r, frame=frame)[0])
         ends = []
         for r in ordered:
             left, top, width, height = (v/scale for v in r["box"])
@@ -1025,16 +1102,16 @@ def _split_player_label(io, sample, x, labels):
 
     if len(labels) != 2:
         return None
-    original = read_line(labels, 1, (124-x, -320))
+    original = read_line(labels, 1, (124 - x, -(320 + dy)), frame=sample.frame)
     if not original or not any(c.isalpha() for c in original[0]):
         return None
     for scale in (2, 3):
         io.check()
-        image = cv2.resize(sample.frame[320:365, x-124:x+124], None, fx=scale, fy=scale,
+        image = cv2.resize(sample.frame[320+dy:365+dy, x-124:x+124], None, fx=scale, fy=scale,
                            interpolation=cv2.INTER_CUBIC)
         rows = io.ocr_fn(io.context, image, (0, 0, image.shape[1], image.shape[0]))
         io.check()
-        seen = read_line(rows, scale, (0, 0))
+        seen = read_line(rows, scale, (0, 0), frame=image)
         if (not seen or seen[0] != original[0] or abs(seen[1]-original[1]) > 5
                 or abs(seen[2]-original[2]) > 5):
             return None
@@ -1045,39 +1122,44 @@ def _new_board(before, after, io=None):
     # The displayed price can remain at its cap. Require positive evidence
     # from independent player labels, never an animation or timer alone.
     def names(s, zoom=False):
+        layout = layout_of_frame(s.frame)
+        dx = int(round(layout.x_to_canvas(0, "center")))
+        dy = int(round(layout.y_to_canvas(0, "center")))
         out = {}
-        for x in (192,597,1001):
-            labels = _rows(s,(x-124,324,248,42))
-            if len(labels)!=1:
-                if zoom and (name := _split_player_label(io, s, x, labels)):
-                    out[x] = name
+        for base_x in (192, 597, 1001):
+            x = base_x + dx
+            labels = _rows(s, (x - 124, 324 + dy, 248, 42))
+            if len(labels) != 1:
+                if zoom and (name := _split_player_label(io, s, x, labels, dy=dy)):
+                    out[base_x] = name
                 continue
             label = labels[0]
             text = compact(label["text"])
             if credible(label):
-                out[x] = text
-            elif (zoom and .75 <= label.get("confidence",0) < .90
-                  and nearby(center(label),(x,345),12)):
+                out[base_x] = text
+            elif (zoom and .75 <= label.get("confidence", 0) < .90
+                  and nearby(center(label, frame=s.frame), (x, 345 + dy), 12)):
                 # Never change the name. Require two enlarged reads of
                 # the same plaque to reproduce the whole original label.
                 import cv2
-                for factor in (3,4):
+                for factor in (3, 4):
                     io.check()
-                    image = cv2.resize(s.frame[320:365,x-124:x+124], None, fx=factor, fy=factor,
+                    image = cv2.resize(s.frame[320+dy:365+dy, x-124:x+124], None, fx=factor, fy=factor,
                                        interpolation=cv2.INTER_CUBIC)
-                    rows = io.ocr_fn(io.context, image, (0,0,image.shape[1],image.shape[0]))
+                    rows = io.ocr_fn(io.context, image, (0, 0, image.shape[1], image.shape[0]))
                     io.check()
-                    if (len(rows)!=1 or not credible(rows[0]) or compact(rows[0]["text"])!=text
-                            or not center(rows[0]) or not nearby(tuple(n/factor for n in center(rows[0])),
-                                                               (124,25),12)):
+                    if (len(rows) != 1 or not credible(rows[0]) or compact(rows[0]["text"]) != text
+                            or not center(rows[0], frame=image)
+                            or not nearby(tuple(n/factor for n in center(rows[0], frame=image)),
+                                          (124, 25), 12)):
                         break
                 else:
-                    out[x] = text
+                    out[base_x] = text
         return out
-    a,b = names(before),names(after)
+    a, b = names(before), names(after)
     if io is not None and len(a.keys() & b.keys()) < 2:
-        a,b = names(before, True),names(after, True)
-    return sum(a[x]!=b[x] for x in a.keys() & b.keys()) >= 2
+        a, b = names(before, True), names(after, True)
+    return sum(a[x] != b[x] for x in a.keys() & b.keys()) >= 2
 
 
 def refresh_opponents(io, sample, obs, decision, policy, memory, classify):
@@ -1189,7 +1271,7 @@ def _chest_control(sample, target):
     if (len(labels) != 1 or not credible(labels[0]) or _pending_prompt(sample.words)
             or has_blue_token_pixels(sample.frame, roi)[0]):
         raise Halt("chest_control_unverified")
-    return center(labels[0]), _CHEST_LABELS[compact(labels[0]["text"])]
+    return center(labels[0], frame=sample.frame), _CHEST_LABELS[compact(labels[0]["text"])]
 
 
 def claim_chest(io, sample, obs, decision, memory, classify):
@@ -1312,9 +1394,10 @@ def recheck_profile_art(io, sample, page, classify):
 
     def identity(current):
         text = merged(current.words)
+        close_pt = _pt(current.frame, (1159, 153), "center", "center")
         if ("对手信息" not in text or "用户ID" not in text or _pending_prompt(current.words)
                 or risk_words(current.words) or re.search("价格|挑战失败|挑战获胜|领取|兑换|购买|充值|补充", text)
-                or not nearby(find_modal_pink_close_x(current.frame), (1159, 153), 12)):
+                or not nearby(find_modal_pink_close_x(current.frame), close_pt, 12)):
             return None
         return card_profile(current.words, current.frame, current.words)
 
@@ -1355,8 +1438,9 @@ def close_verified_modal(io, sample, obs, classify):
                   or popup.kind is CommonPopupKind.GENERIC_MODAL_CLOSE_X):
         raise Halt("unsupported_popup:" + popup.kind.value)
     first = find_modal_pink_close_x(sample.frame)
+    close_roi = _roi(sample.frame, (1050, 75, 190, 200), "center", "center")
     if (not first or (popup and not nearby(first, popup.target))
-            or not popup and not inside(first, (1050, 75, 190, 200))):
+            or not popup and not inside(first, close_roi)):
         raise Halt("modal_close_unverified")
     io.wait(.2)
     fresh = io.read("close_recheck")

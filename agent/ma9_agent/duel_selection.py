@@ -32,7 +32,8 @@ def stock_floor(row):
 
 def duel_limits(root: Path, *, include_base=False) -> dict:
     """Use only unique CN catalog titles. A card's denominator is tier-specific."""
-    path = root / "data/sources/国服_a9mmgj_top.csv"
+    from .mp_car_selection import _cn_rank_catalog_path
+    path = _cn_rank_catalog_path(root)
     if not path.is_file():
         return {}
     limits = {}

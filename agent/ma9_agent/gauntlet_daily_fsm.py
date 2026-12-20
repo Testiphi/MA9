@@ -32,6 +32,7 @@ import time
 import unicodedata
 from typing import Any, Callable, Iterable, Mapping
 
+import cv2
 import numpy as np
 
 from .common_popups import (
@@ -60,6 +61,7 @@ from .gauntlet_guard import DailyGuard, Halt, merged as screen_text, reject_risk
 from .mp_control import stopping
 from .race_strategy_schema import DEFAULT_ALLOWED_LIVE_STATUSES, RaceStrategyCatalog
 from .selection_runtime import frame_of, ocr_roi
+from .viewport import Anchor, VAnchor, layout_of_frame
 
 
 # Daily chest glove thresholds confirmed in Gauntlet UI
@@ -117,6 +119,57 @@ GAUNTLET_LOBBY_CHESTS_720P: tuple[tuple[int, int], ...] = (
     (537, 653),
     (624, 653),
 )
+
+_GAUNTLET_COORD_ANCHORS: dict[str, tuple[Anchor, VAnchor]] = {
+    "home_duel_card": ("center", "center"),
+    "intro_qualification_btn": ("right", "bottom"),
+    "back_top_left": ("left", "top"),
+    "lobby_defense_btn": ("right", "bottom"),
+    "lobby_challenge_btn": ("right", "bottom"),
+    "lobby_log_btn": ("center", "center"),
+    "lobby_daily_drawer": ("left", "bottom"),
+    "qual_auto_select": ("left", "bottom"),
+    "qual_play_btn": ("right", "bottom"),
+    "qual_finish_btn": ("right", "bottom"),
+    "defense_keep_home_time": ("left", "bottom"),
+    "defense_submit_time": ("right", "bottom"),
+    "attack_play_btn": ("right", "bottom"),
+    "attack_finish_top_right": ("right", "top"),
+    "bo5_next_race_btn": ("right", "bottom"),
+    "bo5_return_lobby_btn": ("left", "bottom"),
+    "attack_result_continue_btn": ("right", "bottom"),
+    "opp_refresh_btn": ("right", "top"),
+}
+
+
+def gauntlet_coord(name: str, frame: np.ndarray | None = None) -> tuple[int, int]:
+    """Project a canonical 1280x720 Gauntlet control coordinate to ``frame``'s Expand canvas."""
+    anchor, v_anchor = _GAUNTLET_COORD_ANCHORS[name]
+    return layout_of_frame(frame).point_to_canvas(GAUNTLET_COORDS_720P[name], anchor, v_anchor=v_anchor)
+
+
+def gauntlet_opp_info_pt(index: int, frame: np.ndarray | None = None) -> tuple[int, int]:
+    return layout_of_frame(frame).point_to_canvas(
+        GAUNTLET_OPP_INFO_PTS_720P[index], "center", v_anchor="center"
+    )
+
+
+def gauntlet_opp_challenge_pt(index: int, frame: np.ndarray | None = None) -> tuple[int, int]:
+    return layout_of_frame(frame).point_to_canvas(
+        GAUNTLET_OPP_CHALLENGE_BTNS_720P[index], "center", v_anchor="center"
+    )
+
+
+def gauntlet_challenge_chest_pt(index: int, frame: np.ndarray | None = None) -> tuple[int, int]:
+    return layout_of_frame(frame).point_to_canvas(
+        GAUNTLET_CHALLENGE_CHESTS_720P[index], "center", v_anchor="bottom"
+    )
+
+
+def gauntlet_lobby_chest_pt(index: int, frame: np.ndarray | None = None) -> tuple[int, int]:
+    return layout_of_frame(frame).point_to_canvas(
+        GAUNTLET_LOBBY_CHESTS_720P[index], "left", v_anchor="bottom"
+    )
 
 
 class GauntletScreenState(str, Enum):
@@ -219,10 +272,20 @@ class GauntletDailyPolicy:
     max_unknown_ticks: int = 4
     max_steps: int = 40
     confirmed_only: bool = False
+    ranked_attack_only: bool = False
 
     def __post_init__(self):
         # A string mode must not silently bypass the identity-based dry-run gate.
         object.__setattr__(self, "mode", GauntletDailyMode(self.mode))
+        if self.ranked_attack_only:
+            if (self.mode is not GauntletDailyMode.SANDBAG_DAILY or not self.confirmed_only
+                    or self.allow_ticket_fill or self.daily_blue_tickets or self.allow_coin_refresh
+                    or self.refresh_per_attack or self.allow_submit_qualification or self.snipe_submit_now
+                    or self.submit_improved_defense or self.defense_only or self.lineup_only
+                    or self.control_score_after_3_wins or self.finish_at_three or self.pause_at_three
+                    or type(self.allow_start_race) is not bool
+                    or self.one_race is not self.allow_start_race or self.inspect_only is not (not self.allow_start_race)):
+                raise ValueError("仅允许已进组预演或现有券进攻一场")
         if self.confirmed_only:
             # The ticket-saving schedule must not inherit spending choices
             # or bypass profile inspection through the revenge shortcut.
@@ -550,12 +613,17 @@ def card_profile(words, frame=None, raw_words=()):
     """Read only the five score plaques. Never collect player IDs or GP."""
     from .gauntlet_controls import center
     from .gauntlet_guard import compact
+    layout = layout_of_frame(frame)
+    dx = int(round(layout.x_to_canvas(0, "center")))
+    dy = int(round(layout.y_to_canvas(0, "center")))
+    cy = 464 + dy
     ranks, grades = [], []
-    for x in (152, 371, 590, 809, 1028):
+    for base_x in (152, 371, 590, 809, 1028):
+        x = base_x + dx
         cells = []
         for row in words:
-            pt = center(row)
-            if pt and abs(pt[0] - x) <= 83 and abs(pt[1] - 464) <= 15:
+            pt = center(row, frame=frame)
+            if pt and abs(pt[0] - x) <= 83 and abs(pt[1] - cy) <= 15:
                 # The grade square sometimes overlaps the score and reads
                 # as a weak "3S". Never append this digit or infer a grade.
                 if (pt[0] >= x + 45 and row.get("confidence",1) < .70
@@ -565,7 +633,7 @@ def card_profile(words, frame=None, raw_words=()):
                 box = row["box"]
                 if (re.fullmatch(r"\d", compact(row["text"])) and box[2]<=12 and box[3]<=20
                         and abs(pt[0]-x+37)<=4 and row.get("confidence",1)<.7
-                        and any((q := center(other)) and abs(q[1]-pt[1])<=5
+                        and any((q := center(other, frame=frame)) and abs(q[1]-pt[1])<=5
                                 and abs(other["box"][0]-box[0])<=6
                                 and other.get("confidence",0)>=.75
                                 and re.fullmatch(r"[1-5],\d{3}[RSABCD]",compact(other["text"]))
@@ -586,32 +654,34 @@ def card_profile(words, frame=None, raw_words=()):
             return None
         ranks.append(int(re.sub("[,.]", "", match[1])))
         grades.append(match[2])
-    if frame is not None and frame.shape[:2] == (720,1280) and "" in grades:
+    if (isinstance(frame, np.ndarray) and frame.ndim == 3 and frame.shape[2] == 3
+            and 477 + dy <= frame.shape[0] and "" in grades):
         # Compare against two independently read plaques in this same modal.
         # Three-digit plaques end 20 pixels earlier. Keep the same inner
         # crop and two independent reference votes as four-digit plaques.
-        starts = [x - (20 if rank < 1000 else 0)
-                  for x,rank in zip((198,417,636,855,1074),ranks)]
-        glyphs = [frame[451:477,x+3:x+28].astype(float).ravel() for x in starts]
-        original = tuple(grades)
-        for i, grade in enumerate(original):
-            if grade or glyphs[i].std() < 55:
-                continue
-            votes = [g for j,g in enumerate(original) if g and glyphs[j].std() >= 55
-                     and np.corrcoef(glyphs[i],glyphs[j])[0,1] >= .965]
-            if len(votes)==1:
-                # A weak single letter may corroborate an identical glyph
-                # already read on another plaque, never supply a label alone.
-                for r in raw_words:
-                    pt = center(r)
-                    if (pt and .4 <= r.get("confidence",0) < .55 and compact(r["text"])==votes[0]
-                            and abs(pt[1]-464)<=12):
-                        for j,x in enumerate(left+15 for left in starts):
-                            if (not original[j] and abs(pt[0]-x)<=12 and glyphs[j].std()>=55
-                                    and np.corrcoef(glyphs[i],glyphs[j])[0,1] >= .965):
-                                votes.append(votes[0])
-            if len(votes)>=2 and len(set(votes))==1:
-                grades[i] = votes[0]
+        starts = [base_x + dx - (20 if rank < 1000 else 0)
+                  for base_x, rank in zip((198, 417, 636, 855, 1074), ranks)]
+        if all(0 <= sx + 3 and sx + 28 <= frame.shape[1] for sx in starts):
+            glyphs = [frame[451+dy:477+dy, sx+3:sx+28].astype(float).ravel() for sx in starts]
+            original = tuple(grades)
+            for i, grade in enumerate(original):
+                if grade or glyphs[i].std() < 55:
+                    continue
+                votes = [g for j,g in enumerate(original) if g and glyphs[j].std() >= 55
+                         and np.corrcoef(glyphs[i],glyphs[j])[0,1] >= .965]
+                if len(votes)==1:
+                    # A weak single letter may corroborate an identical glyph
+                    # already read on another plaque, never supply a label alone.
+                    for r in raw_words:
+                        pt = center(r, frame=frame)
+                        if (pt and .4 <= r.get("confidence",0) < .55 and compact(r["text"])==votes[0]
+                                and abs(pt[1]-cy)<=12):
+                            for j,x in enumerate(left+15 for left in starts):
+                                if (not original[j] and abs(pt[0]-x)<=12 and glyphs[j].std()>=55
+                                        and np.corrcoef(glyphs[i],glyphs[j])[0,1] >= .965):
+                                    votes.append(votes[0])
+                if len(votes)>=2 and len(set(votes))==1:
+                    grades[i] = votes[0]
     if any(rank < 1000 and grade not in ("C","D") for rank,grade in zip(ranks,grades)):
         return None
     total = sum(ranks)
@@ -775,7 +845,7 @@ def observe_gauntlet_screen(
                                     observed_text=observed_tuple)
 
     # 2. Home Duel card gate (MA9 calibrated pixel + OCR evidence; 3-card & 4-card weekend layouts)
-    if frame is not None and isinstance(frame, np.ndarray) and frame.shape == (720, 1280, 3):
+    if frame is not None and isinstance(frame, np.ndarray) and frame.ndim == 3:
         home_obs = observe_home_zone(frame, ocr=reliable)
         if home_obs.get("zone_verified"):
             ev = home_obs.get("evidence") or {}
@@ -796,12 +866,14 @@ def observe_gauntlet_screen(
             )
 
     # Extract common top/bottom counters early so every screen carries them
+    vp = layout_of_frame(frame)
     tickets = parse_ticket_fraction(reliable)
     t_cur, t_max = tickets if tickets is not None else (None, None)
+    reward_header_bounds = vp.bounds_ltrb_to_canvas((480, 125, 800, 225), "center", v_anchor="top")
     gloves = (parse_stable_gloves(reliable) if frame is None else
               live_progress(ocr_words, reward=any(_norm_upper(r["text"]) == "每日挑战奖励"
-                                                   and located(r, (480,125,800,225))
-                                                   for r in reliable)))
+                                                   and located(r, reward_header_bounds, frame=frame)
+                                                   for r in reliable), frame=frame))
     g_cur, g_max = gloves if gloves is not None else (None, None)
 
     # 3. Opponent info modal (read 5 car ratings cleanly before falling through)
@@ -1125,14 +1197,15 @@ def observe_gauntlet_screen(
                                    gloves_max=g_max, observed_text=observed_tuple)
 
     # 6j. Challenge 3-opponents selection screen (has refresh button and/or n/22 gloves + 挑战)
+    refresh_btn_roi = vp.roi_xywh_to_canvas(GAUNTLET_REFRESH_ROIS_720P["refresh_btn"], "right", v_anchor="top")
     refresh_words = [
         str(r["text"]).strip()
         for r in reliable
-        if _in_roi(r, GAUNTLET_REFRESH_ROIS_720P["refresh_btn"])
+        if _in_roi(r, refresh_btn_roi)
         or any(k in _norm_upper(r.get("text")) for k in ("刷新", "REFRESH", "免费刷新"))
     ]
     refresh_text = " ".join(refresh_words).strip() or None
-    button_rows = [r for r in reliable if _in_roi(r, GAUNTLET_REFRESH_ROIS_720P["refresh_btn"])]
+    button_rows = [r for r in reliable if _in_roi(r, refresh_btn_roi)]
     if button_rows and sum(_norm_upper(t) == "挑战1" for t in observed_tuple) == 3:
         from .gauntlet_controls import refresh_label
         refresh_text = refresh_label(button_rows, frame)
@@ -1320,7 +1393,7 @@ class GauntletDailyStateMachine:
                 action=GauntletActionKind.ENTER_DUEL_FROM_HOME,
                 reason="enter_duel_from_home_card",
                 screen=obs.screen,
-                target=obs.home_duel_target or GAUNTLET_COORDS_720P["home_duel_card"],
+                target=obs.home_duel_target or gauntlet_coord("home_duel_card", frame),
                 metadata={
                     "selected_zone": self.memory.selected_zone,
                     "home_layout_mode": obs.home_layout_mode,
@@ -1333,7 +1406,7 @@ class GauntletDailyStateMachine:
                 action=GauntletActionKind.ENTER_QUALIFICATION,
                 reason="enter_qualification_from_intro",
                 screen=obs.screen,
-                target=GAUNTLET_COORDS_720P["intro_qualification_btn"],
+                target=gauntlet_coord("intro_qualification_btn", frame),
             )
 
         # 6. Historical restart controls show a quantity and explicitly warn of
@@ -1366,7 +1439,7 @@ class GauntletDailyStateMachine:
                 action=GauntletActionKind.START_QUALIFICATION_RACES,
                 reason="start_qualification_five_races",
                 screen=obs.screen,
-                target=GAUNTLET_COORDS_720P["qual_play_btn"],
+                target=gauntlet_coord("qual_play_btn", frame),
                 starts_race=True,
                 metadata={"series_kind": "qualification", "race_slot": 1, "strategies": []},
             )
@@ -1380,7 +1453,7 @@ class GauntletDailyStateMachine:
                         action=GauntletActionKind.SUBMIT_QUALIFICATION,
                         reason="qualifier_hold_snipe_submit",
                         screen=obs.screen,
-                        target=GAUNTLET_COORDS_720P["qual_finish_btn"],
+                        target=gauntlet_coord("qual_finish_btn", frame),
                     )
                 return GauntletStepDecision(
                     action=GauntletActionKind.STOP_HOLD_QUALIFIED,
@@ -1399,7 +1472,7 @@ class GauntletDailyStateMachine:
                 action=GauntletActionKind.SUBMIT_QUALIFICATION,
                 reason="submit_sandbag_qualification_results",
                 screen=obs.screen,
-                target=GAUNTLET_COORDS_720P["qual_finish_btn"],
+                target=gauntlet_coord("qual_finish_btn", frame),
             )
 
         # 9. Defense overview / defense result summary
@@ -1408,7 +1481,7 @@ class GauntletDailyStateMachine:
                 action=GauntletActionKind.CLOSE_SUBSCREEN_BACK,
                 reason="leave_defense_overview_to_lobby",
                 screen=obs.screen,
-                target=GAUNTLET_COORDS_720P["back_top_left"],
+                target=gauntlet_coord("back_top_left", frame),
             )
 
         if obs.screen is GauntletScreenState.DEFENSE_RESULT_SUMMARY:
@@ -1417,13 +1490,13 @@ class GauntletDailyStateMachine:
                     action=GauntletActionKind.SUBMIT_DEFENSE_TIME,
                     reason="submit_improved_defense_time",
                     screen=obs.screen,
-                    target=GAUNTLET_COORDS_720P["defense_submit_time"],
+                    target=gauntlet_coord("defense_submit_time", frame),
                 )
             return GauntletStepDecision(
                 action=GauntletActionKind.KEEP_HOME_DEFENSE_TIME,
                 reason="keep_home_defense_time_default",
                 screen=obs.screen,
-                target=GAUNTLET_COORDS_720P["defense_keep_home_time"],
+                target=gauntlet_coord("defense_keep_home_time", frame),
             )
 
         # 10. Ranked Lobby (check chests, gloves target, 0 tickets, revenge log, or open challenge)
@@ -1440,7 +1513,7 @@ class GauntletDailyStateMachine:
                     action=GauntletActionKind.CLAIM_DAILY_CHEST,
                     reason=f"claim_lobby_chest_tier_{tier}",
                     screen=obs.screen,
-                    target=GAUNTLET_LOBBY_CHESTS_720P[tier_idx],
+                    target=gauntlet_lobby_chest_pt(tier_idx, frame),
                     metadata={"tier": tier, "gloves_cur": obs.gloves_cur},
                 )
             if obs.gloves_cur is not None and obs.gloves_cur >= self.policy.target_gloves:
@@ -1463,14 +1536,14 @@ class GauntletDailyStateMachine:
                     action=GauntletActionKind.OPEN_REVENGE_LOG,
                     reason="check_revenge_log_before_matching",
                     screen=obs.screen,
-                    target=GAUNTLET_COORDS_720P["lobby_log_btn"],
+                    target=gauntlet_coord("lobby_log_btn", frame),
                 )
             self.memory.reset_opponent_scan()
             return GauntletStepDecision(
                 action=GauntletActionKind.OPEN_CHALLENGE_OPPONENTS,
                 reason="enter_challenge_opponents_from_lobby",
                 screen=obs.screen,
-                target=GAUNTLET_COORDS_720P["lobby_challenge_btn"],
+                target=gauntlet_coord("lobby_challenge_btn", frame),
             )
 
         # 11. Revenge Battle Log
@@ -1490,7 +1563,7 @@ class GauntletDailyStateMachine:
                 action=GauntletActionKind.CLOSE_SUBSCREEN_BACK,
                 reason="no_revenge_target_return_lobby",
                 screen=obs.screen,
-                target=GAUNTLET_COORDS_720P["back_top_left"],
+                target=gauntlet_coord("back_top_left", frame),
             )
 
         # 12. Opponent Info Modal -> record profile and close
@@ -1545,7 +1618,7 @@ class GauntletDailyStateMachine:
                     action=GauntletActionKind.CLAIM_DAILY_CHEST,
                     reason=f"claim_challenge_chest_tier_{tier}",
                     screen=obs.screen,
-                    target=GAUNTLET_CHALLENGE_CHESTS_720P[tier_idx],
+                    target=gauntlet_challenge_chest_pt(tier_idx, frame),
                     metadata={"tier": tier, "gloves_cur": obs.gloves_cur},
                 )
             if obs.gloves_cur is not None and obs.gloves_cur >= self.policy.target_gloves:
@@ -1595,7 +1668,7 @@ class GauntletDailyStateMachine:
                         action=GauntletActionKind.INSPECT_OPPONENT_INFO,
                         reason=f"inspect_opponent_{oi}_info",
                         screen=obs.screen,
-                        target=GAUNTLET_OPP_INFO_PTS_720P[oi],
+                        target=gauntlet_opp_info_pt(oi, frame),
                         metadata={"opponent_index": oi},
                     )
 
@@ -1647,7 +1720,7 @@ class GauntletDailyStateMachine:
                         action=GauntletActionKind.REFRESH_OPPONENTS,
                         reason=f"refresh_opponents_approved:{verdict.reason}",
                         screen=obs.screen,
-                        target=GAUNTLET_COORDS_720P["opp_refresh_btn"],
+                        target=gauntlet_coord("opp_refresh_btn", frame),
                         currency_verdict=verdict,
                     )
 
@@ -1669,7 +1742,7 @@ class GauntletDailyStateMachine:
                 action=GauntletActionKind.CHALLENGE_OPPONENT,
                 reason=f"challenge_opponent_{best.index}_sum_{best.total_rank}_sb_{best.is_sandbagger}",
                 screen=obs.screen,
-                target=GAUNTLET_OPP_CHALLENGE_BTNS_720P[best.index],
+                target=gauntlet_opp_challenge_pt(best.index, frame),
                 metadata={
                     "chosen_opponent": best.to_dict(),
                     "priority": ("confirmed_five_gloves" if best.glove_reward == 5 and
@@ -1704,7 +1777,7 @@ class GauntletDailyStateMachine:
                         action=GauntletActionKind.FINISH_ATTACK_EARLY,
                         reason=f"attack_early_win_finish:{attack_advice['reason']}",
                         screen=obs.screen,
-                        target=GAUNTLET_COORDS_720P["attack_finish_top_right"],
+                        target=gauntlet_coord("attack_finish_top_right", frame),
                         metadata={"attack_advice": attack_advice},
                     )
                 if next_adv in ("request_finish_confirmation", "stop"):
@@ -1759,7 +1832,7 @@ class GauntletDailyStateMachine:
                 action=GauntletActionKind.START_ATTACK_RACE,
                 reason="start_attack_bo5_race",
                 screen=obs.screen,
-                target=GAUNTLET_COORDS_720P["attack_play_btn"],
+                target=gauntlet_coord("attack_play_btn", frame),
                 starts_race=True,
                 metadata={"attack_advice": attack_advice, "strategies": strategies,
                           "series_kind": "attack", "race_slot": slot},
@@ -1805,7 +1878,7 @@ class GauntletDailyStateMachine:
                 action=GauntletActionKind.ADVANCE_BO5_NEXT_RACE,
                 reason=f"advance_bo5_wins_{mem.bo5_wins_observed}_control_idle_{control_idle}",
                 screen=obs.screen,
-                target=GAUNTLET_COORDS_720P["bo5_next_race_btn"],
+                target=gauntlet_coord("bo5_next_race_btn", frame),
                 starts_race=True,
                 metadata={
                     "series_kind": kind, "result_slot": index, "race_slot": index + 1,
@@ -1826,7 +1899,7 @@ class GauntletDailyStateMachine:
                 action=GauntletActionKind.CONTINUE_ATTACK_SUMMARY,
                 reason=f"continue_after_attack_summary_won_{obs.attack_summary_won}",
                 screen=obs.screen,
-                target=GAUNTLET_COORDS_720P["attack_result_continue_btn"],
+                target=gauntlet_coord("attack_result_continue_btn", frame),
                 metadata={"attack_summary_won": obs.attack_summary_won},
             )
 
@@ -1925,6 +1998,44 @@ def review_attack_headers(io, sample, obs, strategy_data):
     return obs
 
 
+def ranked_attack_boundary(obs, decision, *, live, debit, owned_count):
+    """No qualification, refresh (including free), defense changes or second BO5 leg."""
+    kind, page = GauntletActionKind, GauntletScreenState
+    action = decision.action
+    if decision.terminal:
+        return
+    if action is kind.REREAD_BOUNDED:
+        return
+    if action is kind.ENTER_DUEL_FROM_HOME:
+        if obs.screen is not page.HOME_DUEL_CARD or not obs.home_duel_target or debit:
+            raise Halt("擂台入口未确认")
+        return
+    if action is kind.CLOSE_OPPONENT_INFO and obs.screen is page.OPPONENT_INFO_MODAL:
+        return
+    if action in (kind.OPEN_CHALLENGE_OPPONENTS, kind.INSPECT_OPPONENT_INFO, kind.CHALLENGE_OPPONENT):
+        expected = page.RANKED_LOBBY if action is kind.OPEN_CHALLENGE_OPPONENTS else page.CHALLENGE_OPPONENTS
+        if (obs.screen is not expected or type(obs.tickets_cur) is not int or not 1 <= obs.tickets_cur <= 5
+                or obs.tickets_max != 5 or debit):
+            raise Halt("未确认已进组和现有挑战券")
+        if action is not kind.CHALLENGE_OPPONENT:
+            return
+        if (not live or type(owned_count) is not int or owned_count < 5
+                or obs.gloves_max != 22 or type(obs.gloves_cur) is not int or not 0 <= obs.gloves_cur < 22
+                or decision.metadata.get("chosen_opponent", {}).get("confirmed_sandbagger") is not True):
+            raise Halt("未确认进攻条件，未扣券")
+        return
+    if (live and action in (kind.PLAN_AND_SELECT_ATTACK_LINEUP, kind.START_ATTACK_RACE)
+            and obs.screen is page.ATTACK_SQUAD and debit and len(debit) == 2
+            and type(obs.tickets_cur) is int and obs.tickets_max == 5
+            and debit[0] == obs.tickets_cur + 1 and debit[1] == obs.tickets_cur
+            and (action is kind.PLAN_AND_SELECT_ATTACK_LINEUP
+                 or (decision.metadata.get("series_kind") == "attack"
+                     and decision.metadata.get("race_slot") == 1
+                     and len(decision.metadata.get("strategies") or []) == 5))):
+        return
+    raise Halt("仅限已进组进攻，未授权此操作")
+
+
 def run_gauntlet_daily_loop(
     context: Any,
     policy: GauntletDailyPolicy | None = None,
@@ -1944,6 +2055,11 @@ def run_gauntlet_daily_loop(
 ) -> GauntletDailyRunSummary:
     """Bounded Gauntlet run. Each input and each receipt belongs to this session."""
     active_policy = policy or GauntletDailyPolicy()
+    ranked_only = active_policy.ranked_attack_only
+    if ranked_only and (budget_root is None or hold_window is not None or defense_setup_hook is not None
+                        or (active_policy.allow_start_race and not (
+                            callable(race_runner_hook) and callable(attack_lineup_hook)))):
+        raise ValueError("进攻需要独立记录目录和完整核验流程")
     fsm = GauntletDailyStateMachine(active_policy, strategy_catalog=strategy_catalog)
     from .gauntlet_controls import recheck_profile_art
     io = DailyGuard(context, capture_fn, ocr_fn, sleep, evidence_dir)
@@ -2085,8 +2201,8 @@ def run_gauntlet_daily_loop(
                     raise Halt("reward_changed")
                 button = checked
                 if button[0] == "点击继续" and "每日挑战奖励" in title:
-                    first = live_progress(current.words, reward=True)
-                    second = live_progress(again.words, reward=True)
+                    first = live_progress(current.words, reward=True, frame=current.frame)
+                    second = live_progress(again.words, reward=True, frame=again.frame)
                     if ("每日挑战奖励" not in screen_text(again.words) or not first or first != second):
                         continue
                     if first[0] >= min(22,active_policy.target_gloves):
@@ -2108,6 +2224,26 @@ def run_gauntlet_daily_loop(
         action = decision.action
         io.stage = action.value
         io.check()
+        if ranked_only and action in (GauntletActionKind.ENTER_DUEL_FROM_HOME,
+                                      GauntletActionKind.OPEN_CHALLENGE_OPPONENTS,
+                                      GauntletActionKind.INSPECT_OPPONENT_INFO):
+            io.wait(.25)
+            fresh = io.read("ranked_entry_recheck")
+            page = classify(fresh)
+            reject_risk(fresh, popup=page.popup)
+            if (page.screen is not obs.screen or page.popup is not None or io.decrease
+                    or page.home_duel_target != obs.home_duel_target
+                    or (obs.tickets_cur, obs.tickets_max, obs.gloves_cur, obs.gloves_max)
+                    != (page.tickets_cur, page.tickets_max, page.gloves_cur, page.gloves_max)
+                    or (sample.blue, sample.coins) != (fresh.blue, fresh.coins)
+                    or sample.frame.shape != fresh.frame.shape):
+                raise Halt("擂台入口二次核对不一致")
+            x, y = decision.target
+            if not (20 <= x < fresh.frame.shape[1]-20 and 16 <= y < fresh.frame.shape[0]-16):
+                raise Halt("擂台入口超出可用画布")
+            patch = np.s_[y-16:y+16, x-20:x+20]
+            if cv2.absdiff(fresh.frame[patch], sample.frame[patch]).mean() > 4:
+                raise Halt("擂台入口尚未静止")
         if hold_window is not None and action is GauntletActionKind.ENTER_QUALIFICATION:
             from .gauntlet_hold import enter_qualification
             return enter_qualification(io, sample, obs, classify, hold_window)
@@ -2315,6 +2451,13 @@ def run_gauntlet_daily_loop(
             challenge_ticket_target(fresh, page, point)
             if completion(budget_root, run_day) is not None:
                 raise Halt("daily_already_complete")
+            if ranked_only:
+                if (io.decrease or None in (sample.blue, sample.coins)
+                        or (fresh.blue, fresh.coins) != (sample.blue, sample.coins)
+                        or getattr(context, "event_start_attempted", False)):
+                    raise Halt("擂台余额未确认或本轮已挑战")
+                # The orange challenge button spends the ticket before car selection.
+                context.event_start_attempted = True
             io.tap(point, "challenge_entry_failed")
             for attempt in range(10):
                 io.wait(.7)
@@ -2323,6 +2466,8 @@ def run_gauntlet_daily_loop(
                 receipt = classify(current)
                 if receipt.screen is GauntletScreenState.ATTACK_SQUAD:
                     if (receipt.tickets_cur == obs.tickets_cur-1 and receipt.tickets_max == obs.tickets_max):
+                        if ranked_only and ((current.blue, current.coins) != (sample.blue, sample.coins) or io.decrease):
+                            raise Halt("扣券后双币余额未确认")
                         io.challenge_debit = [obs.tickets_cur, receipt.tickets_cur]
                         chosen = decision.metadata.get("chosen_opponent") or {}
                         io.weak_opponent = chosen.get("confirmed_sandbagger") is True
@@ -2395,6 +2540,18 @@ def run_gauntlet_daily_loop(
             if budget_root is not None and active_policy.allow_start_race and not active_policy.defense_only:
                 sample, obs = recheck_profile_art(io, sample, obs, classify)
             last_screen = obs.screen.value
+            if ranked_only:
+                if obs.popup or obs.screen not in (
+                        GauntletScreenState.HOME_DUEL_CARD, GauntletScreenState.RANKED_LOBBY,
+                        GauntletScreenState.CHALLENGE_OPPONENTS, GauntletScreenState.OPPONENT_INFO_MODAL,
+                        GauntletScreenState.ATTACK_SQUAD):
+                    raise Halt("未确认已进组擂台，保留当前进度")
+                if obs.screen is GauntletScreenState.ATTACK_SQUAD and not getattr(io, "challenge_debit", None):
+                    raise Halt("已有挑战进度，未接管或重开")
+                if obs.screen is GauntletScreenState.OPPONENT_INFO_MODAL and fsm.memory.pending_opponent_inspect_idx is None:
+                    raise Halt("对手详情未绑定本轮检查")
+                if review_pending or resume_proof or io.decrease:
+                    raise Halt("存在待核对的进度、操控或余额变化")
             title = screen_text(sample.words)
             if (not history and review_pending and not resume_proof and record.get("schema_version") == 1
                     and not active_policy.one_race and not active_policy.defense_only
@@ -2510,7 +2667,7 @@ def run_gauntlet_daily_loop(
                 history[-1]["receipt"] = io.evidence("observe","season_return")
                 continue
             if ((active_policy.lineup_only and obs.screen is not GauntletScreenState.ATTACK_SQUAD)
-                    or (active_policy.one_race and obs.screen is not GauntletScreenState.ATTACK_SQUAD
+                    or (active_policy.one_race and not ranked_only and obs.screen is not GauntletScreenState.ATTACK_SQUAD
                         and obs.bo5_race_kind != "attack")):
                 stop_status, stop_reason = "stop_dry_run_ready", "attack_breakpoint"
                 break
@@ -2682,7 +2839,10 @@ def run_gauntlet_daily_loop(
             if decision.action not in (GauntletActionKind.STOP_SAFETY_BLOCKED,
                                        GauntletActionKind.STOP_HANDOFF_CRITICAL):
                 reject_risk(sample, popup=obs.popup)
-            if active_policy.inspect_only and decision.action not in (
+            if ranked_only:
+                ranked_attack_boundary(obs, decision, live=active_policy.allow_start_race,
+                                       debit=getattr(io, "challenge_debit", None), owned_count=owned_count)
+            if active_policy.inspect_only and not ranked_only and decision.action not in (
                     GauntletActionKind.OPEN_CHALLENGE_OPPONENTS, GauntletActionKind.INSPECT_OPPONENT_INFO,
                     GauntletActionKind.CLOSE_OPPONENT_INFO, GauntletActionKind.REREAD_BOUNDED) and not decision.terminal:
                 stop_status, stop_reason = "stop_dry_run_ready", "inspection_boundary"

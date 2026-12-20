@@ -4,7 +4,7 @@
   "source": "ma9-gauntlet-strategy-data",
   "source_sha256": {
     "cars.json": "34853c1eb9a6b20bb0bf3af1ddfb4f54aacd02698dcae10918984a0bf679e735",
-    "gauntlet_data.json": "32dd83a7f0b6abc1b3b5d2dc11ca76bdbc68585b74b04929ef782874bee4fbc1"
+    "gauntlet_data.json": "7912505da6e8c699a29f1dc28c02e98941da7ae19533e11fd2e36bf524c8bc2f"
   },
   "cars": [
     {
@@ -25448,18 +25448,18 @@
               "time": 29.89
             },
             {
-              "vehicle_id": "car_005c710a33e5b250",
-              "name": "玻璃",
-              "stars": null,
-              "oc": false,
-              "time": 30.79
-            },
-            {
               "vehicle_id": "car_2b594c0526416d01",
               "name": "f5r",
               "stars": null,
               "oc": false,
-              "time": 30.83
+              "time": 30.29
+            },
+            {
+              "vehicle_id": "car_005c710a33e5b250",
+              "name": "玻璃",
+              "stars": null,
+              "oc": false,
+              "time": 30.69
             },
             {
               "vehicle_id": "car_63b10b854c8a7611",

@@ -36,6 +36,7 @@ from .gauntlet_daily_fsm import (
 from .gauntlet_guard import FULL, DailyGuard, GuardedHook, Halt, reject_risk
 from .gauntlet_race_guard import RaceMonitor
 from .mp_control import stopping
+from .device_port import ReceiptOverlay, session_roots
 from .mea_strategy import MEAStrategyPlanner
 from .race_strategy_schema import DEFAULT_ALLOWED_LIVE_STATUSES, RaceStrategyCatalog
 from .selection_runtime import frame_of, ocr_roi
@@ -493,10 +494,10 @@ def make_td_race_runner_hook(
     from .training_tape import TrainingTape
     session = uuid4().hex
 
-    def _build_reader() -> TDHudReader:
+    def _build_reader(assets) -> TDHudReader:
         if hud_reader_factory is not None:
             return hud_reader_factory()
-        tpl_path = resolve_progress_template_path(root)
+        tpl_path = resolve_progress_template_path(assets)
         return TDHudReader(
             tpl_path,
             detect_icons=wait_for_icons or enable_aerial_guard or smart_drive_fallback,
@@ -507,6 +508,8 @@ def make_td_race_runner_hook(
     def _hook(context: Any, decision: GauntletStepDecision, *, guard=None, verify_return=None) -> bool:
         io = guard or DailyGuard(context, capture_fn, ocr_fn, sleep, evidence_dir)
         monitor = RaceMonitor(io, decision)
+        assets, data = session_roots(context, root)
+        overlay = ReceiptOverlay(context, io.wait)
         slot = decision.metadata.get("race_slot")
         if type(slot) is not int or not 1 <= slot <= 5:
             slot = None
@@ -539,8 +542,8 @@ def make_td_race_runner_hook(
                                      "status_blocked" if item.get("catalog_found") else "no_strategy")
             trace["pre_race"] = details
             if trace["binding"] == "matched":
-                doc = trial_strategy(root, doc, details, arena_model=hook_state.trial_models.get(slot))
-            reader = _build_reader()
+                doc = trial_strategy(data, doc, details, arena_model=hook_state.trial_models.get(slot))
+            reader = _build_reader(assets)
             io.check()
             capture = monitor.capture
             drive = None
@@ -551,18 +554,21 @@ def make_td_race_runner_hook(
                 if decision.metadata.get("series_kind") in ("attack", "qualification", "ranked_defense") and not control_idle:
                     from .gauntlet_drive import AttackDriveCheck, drive_label
                     drive = trace["drive_check"] = tape.settings["drive_check"] = {}
-                    capture = AttackDriveCheck(monitor, drive_label(root), drive, tape).capture
+                    capture = AttackDriveCheck(monitor, drive_label(assets), drive, tape).capture
             summary = race_fn(
                 context, doc, **({"training_tape": tape} if tape is not None else {}), hud_reader=reader, wait_for_icons=wait_for_icons,
                 enable_aerial_guard=enable_aerial_guard and not control_idle,
                 smart_drive_fallback=smart_drive_fallback and not control_idle,
                 max_duration_s=max_duration_s, start_timeout_s=start_timeout_s,
                 post_race_missing_s=post_race_missing_s,
-                capture_fn=capture, on_hud_gap=monitor.on_hud_gap, sleep=io.wait,
+                capture_fn=capture, on_hud_gap=lambda frame: overlay.gap(
+                    frame, lambda: monitor.capture(context), monitor.on_hud_gap), sleep=io.wait,
                 zero_progress_grace_s=45.0, verify_settlement=True,
             )
             monitor.check()
             trace.update(summary.to_dict())
+            if overlay.hide() and monitor.inspected is None and monitor.frame is not None:
+                monitor.capture(context)
             monitor.verify(summary)
             if verify_return is not None:
                 verify_return(monitor.check_result)
@@ -590,6 +596,7 @@ def make_td_race_runner_hook(
                 trace["guard"] = io.evidence(failure.status, failure.reason)
             return False
         finally:
+            overlay.restore()
             if tape is not None and not stopping(context):
                 ok = trace["verified"]
                 row = dict(round=slot, tape_id=uuid4().hex, race_summary=trace,
@@ -606,7 +613,7 @@ def make_td_race_runner_hook(
                 elif ok and verify_return is not None and evidence.get("won") is True:
                     from .gauntlet_certification import record_win
                     try:
-                        trace["route_promoted"] = record_win(root, doc, evidence, trace)
+                        trace["route_promoted"] = record_win(data, doc, evidence, trace)
                     except (OSError, ValueError, TypeError, KeyError) as exc:
                         trace["certification_error"] = type(exc).__name__
                 if evidence.get("series") in ("attack", "qualification", "ranked_defense") and ok:
@@ -616,7 +623,7 @@ def make_td_race_runner_hook(
                     if evidence.get("car_words"):
                         from .vehicle_screen import match_vehicle
                         try:
-                            vehicles = json.loads((root / "data/generated/vehicle_catalog.json").read_bytes())["vehicles"]
+                            vehicles = json.loads((assets / "data/generated/vehicle_catalog.json").read_bytes())["vehicles"]
                             car = match_vehicle(evidence["car_words"], vehicles)
                             if car and car["confidence"] >= .98:
                                 row["selection"] = dict(card=dict(vehicle_id=car["id"], vehicle_title=car["title"]))
@@ -627,13 +634,13 @@ def make_td_race_runner_hook(
                     row["result_evidence"]["planned_slot"] = decision.metadata["ranked_defense"][slot-1]
                 elif decision.metadata.get("series_kind") == "qualification" and slot:
                     try:
-                        plan = json.loads((root / "debug/duel_defense_plan_live.json").read_bytes())
+                        plan = json.loads((data / "debug/duel_defense_plan_live.json").read_bytes())
                         assigned = plan["slots"][slot - 1]
                         if assigned["slot"] == slot:
                             row["result_evidence"]["planned_slot"] = assigned
                     except (OSError, KeyError, IndexError, ValueError, TypeError):
                         pass
-                trace["tape"] = tape.save(context, root / "debug", session, "gauntlet", row)
+                trace["tape"] = tape.save(context, data / "debug", session, "gauntlet", row)
 
     return _hook
 
@@ -655,11 +662,20 @@ def build_default_gauntlet_hooks(
     garage_account_label: str | None = None,
     garage_scan_id: str | None = None,
     check_stopping: Callable[[], bool] = lambda: False,
+    data_root: Path | None = None,
 ) -> dict[str, Any]:
     """Assemble all three production hooks ready to pass to ``run_gauntlet_daily_loop``."""
     vehicle_catalog = json.loads(
         (root / "data/generated/vehicle_catalog.json").read_text(encoding="utf-8")
     )["vehicles"]
+    state_root = data_root if data_root is not None else root
+    mobile = state_root != root
+    if mobile:
+        if garage_account_label or garage_scan_id or garage_path is not None or allow_auto_select_fallback:
+            raise ValueError("移动端仅使用本机核验的车辆")
+        garage_path = state_root / "config/garage.json"
+        if not garage_path.is_file():
+            raise ValueError("当前设备没有已核验车库，未刷新或扣券")
     position_index = load_position_index(
         root, vehicle_catalog, garage_path=garage_path, account_label=garage_account_label,
         scan_id=garage_scan_id, stopping=check_stopping)
@@ -675,7 +691,7 @@ def build_default_gauntlet_hooks(
     race_state = TDRaceHookState()
 
     return {
-        "defense_setup_hook": make_defense_setup_hook(
+        "defense_setup_hook": None if mobile else make_defense_setup_hook(
             root,
             vehicle_class=vehicle_class,
             mode="apply",
@@ -691,7 +707,7 @@ def build_default_gauntlet_hooks(
             allow_auto_select_fallback=allow_auto_select_fallback,
             state=attack_state,
             position_index=position_index,
-            evidence_dir=root / "debug" / "gauntlet-guards",
+            evidence_dir=state_root / "debug" / "gauntlet-guards",
         ),
         "race_runner_hook": make_td_race_runner_hook(
             root=root,
@@ -701,7 +717,7 @@ def build_default_gauntlet_hooks(
             enable_aerial_guard=enable_aerial_guard,
             smart_drive_fallback=smart_drive_fallback,
             attack_state=attack_state, state=race_state, start_timeout_s=210.0, max_duration_s=480.0,
-            evidence_dir=root / "debug" / "gauntlet-guards",
+            evidence_dir=state_root / "debug" / "gauntlet-guards",
         ),
         "defense_reports": defense_reports,
         "attack_state": attack_state,

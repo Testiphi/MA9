@@ -10,6 +10,7 @@ import cv2
 import numpy as np
 
 from .vehicle_screen import _key, match_vehicle
+from .viewport import layout_of_frame, to_height_720p
 
 
 CARD_WIDTH = 420
@@ -99,16 +100,23 @@ def _trusted_current_rating(items: list[dict[str, Any]]) -> int | None:
                          for other, _has_digits, _confidence in readings) else None
 
 
+def _row_tops(layout) -> tuple[int, ...]:
+    return tuple(int(round(layout.y_to_canvas(top, "center"))) for top in ROW_TOPS)
+
+
 def _stars(frame: np.ndarray, left: int, top: int) -> tuple[int | None, int | None]:
     # Yellow/gold D cards make the background satisfy the simple lit-star
     # colour test. Read their stars from the vehicle detail instead.
+    fh, fw = frame.shape[:2]
+    if not (0 <= top + 4 < fh and 0 <= left + 200 < fw):
+        return None, None
     blue, green, red = map(int, frame[top + 4, left + 200])
     if red >= 180 and green >= 110 and blue < 100:
         return None, None
     lit = slots = 0
     for index in range(6):
         x, y = left + 15 + 18 * index, top + 15
-        if not (0 <= x < 1280):
+        if not (0 <= x < fw and 0 <= y < fh):
             break
         blue, green, red = map(int, frame[y, x])
         gold = red >= 190 and green >= 150 and blue < 160
@@ -586,19 +594,21 @@ def read_visible_cards(image: np.ndarray, ocr: list[dict[str, Any]],
     A qualified scrolling name is checked against all catalog variants before
     accepting a generic fuzzy match to one member of that family.
     """
-    frame = normalize(image)
+    frame, layout = to_height_720p(image)
+    row_tops = _row_tops(layout)
+    right_limit = layout.canvas_width + 15
     section = None
     if section_identity:
         from .duel_section_class import section_evidence
-        boxes = [[left, top, CARD_WIDTH, CARD_HEIGHT] for top in ROW_TOPS
+        boxes = [[left, top, CARD_WIDTH, CARD_HEIGHT] for top in row_tops
                  for left, group in _name_bands(ocr, top)]
         section = section_evidence(frame, ocr, boxes)
     result = []
-    for top in ROW_TOPS:
+    for top in row_tops:
         for left, group in _name_bands(ocr, top):
-            # The rightmost card can be clipped by a few pixels at 16:9 while
+            # The rightmost card can be clipped by a few pixels while
             # its name, rating, stars and click target remain fully visible.
-            if left < 0 or left + CARD_WIDTH > 1295:
+            if left < 0 or left + CARD_WIDTH > right_limit:
                 continue
             vehicle = _duel_identity(group, catalog)
             ambiguous = vehicle is not None and _prefix_of_longer_title(
@@ -664,9 +674,10 @@ def read_visible_cards(image: np.ndarray, ocr: list[dict[str, Any]],
     return sorted(result, key=cmp_to_key(order))
 
 
-def read_clipped_candidate(ocr: list[dict[str, Any]], catalog: list[dict[str, Any]]
+def read_clipped_candidate(ocr: list[dict[str, Any]], catalog: list[dict[str, Any]],
+                           *, frame: np.ndarray | None = None,
                            ) -> dict[str, Any] | None:
-    """Resolve the card the 16:9 right edge clips, when its name can decide.
+    """Resolve the card the right edge clips, when its name can decide.
 
     :func:`read_visible_cards` only returns cards it can see whole, so the card
     cut by the right edge is never read on the page where it first appears and
@@ -677,9 +688,11 @@ def read_clipped_candidate(ocr: list[dict[str, Any]], catalog: list[dict[str, An
     observation of that card instead of swiping past it.  At most one candidate
     is reported, and a card that is already off the left edge is not one.
     """
-    for top in ROW_TOPS:
+    layout = layout_of_frame(frame)
+    right_limit = layout.canvas_width + 15
+    for top in _row_tops(layout):
         for left, group in _name_bands(ocr, top):
-            if left < 0 or left + CARD_WIDTH <= 1295:
+            if left < 0 or left + CARD_WIDTH <= right_limit:
                 continue
             vehicle = rolling_identity(group, catalog)
             if vehicle is None:

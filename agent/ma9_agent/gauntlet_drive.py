@@ -72,10 +72,22 @@ _BRAKE, _NITRO = _control_shapes()
 
 
 def touch_scores(frame):
-    def score(cx, shape):
-        roi = cv2.cvtColor(frame[492:612, cx-60:cx+60], cv2.COLOR_BGR2GRAY)
+    from .viewport import layout_of_frame
+
+    layout = layout_of_frame(frame)
+    fh, fw = int(frame.shape[0]), int(frame.shape[1])
+    y0 = max(0, int(round(layout.y_to_canvas(492, "bottom"))))
+    y1 = min(fh, max(y0 + 104, int(round(layout.y_to_canvas(612, "bottom")))))
+
+    def score(ref_x, anchor, shape):
+        cx = int(round(layout.x_to_canvas(ref_x, anchor)))
+        x0, x1 = max(0, cx - 60), min(fw, cx + 60)
+        if y1 - y0 < shape.shape[0] or x1 - x0 < shape.shape[1]:
+            return 0.0
+        roi = cv2.cvtColor(frame[y0:y1, x0:x1], cv2.COLOR_BGR2GRAY)
         return float(cv2.matchTemplate(_contrast(roi), shape, cv2.TM_CCOEFF_NORMED).max())
-    return score(198, _BRAKE), score(1080, _NITRO)
+
+    return score(198, "left", _BRAKE), score(1080, "right", _NITRO)
 
 
 class AttackDriveCheck:
