@@ -42,6 +42,225 @@ def cup():
 
 
 class TestEventScreen(unittest.TestCase):
+    def test_tablet_split_meter_and_conflicts(self):
+        f = np.zeros((802, 1280, 3), dtype="uint8")
+        paste(f, "tickets", 1076, 90)
+        w = [row("10/", 1140, 110), row("10", 1185, 112)]
+        self.assertEqual(s.tickets(f, w, IMAGES), 10)
+        for extra in (row("7/", 1140, 110), row("2", 1201, 109, .4)):
+            self.assertIsNone(s.tickets(f, w + [extra], IMAGES))
+        self.assertIsNone(s.tickets(f, [w[0], row("10", 1185, 119)], IMAGES))
+
+    def test_tablet_meter_trailing_dash_requires_independent_green_plus(self):
+        f = np.zeros((802, 1280, 3), np.uint8)
+        paste(f, "tickets", 1076, 90)
+        words = [dict(text="6/10-", box=[1132,100,79,26], confidence=.938),
+                 dict(text="+", box=[1200,102,30,18], confidence=.74)]
+        f[110:112,1207:1227] = (0, 235, 185)
+        self.assertIsNone(s.tickets(f, words, IMAGES))
+        f[100:121,1216:1218] = (0, 235, 185)
+        self.assertEqual(s.tickets(f, words, IMAGES), 6)
+        self.assertIsNone(s.tickets(f, words[:1], IMAGES))
+        for bad in (row("7/10", 1140, 110), row("购买", 1200, 109, .3), row("8", 1132, 110)):
+            self.assertIsNone(s.tickets(f, words + [bad], IMAGES))
+        self.assertIsNone(s.tickets(f, [dict(words[0], text="16/10-"), words[1]], IMAGES))
+        f[102:120,1200:1230] = (0,235,185)
+        self.assertIsNone(s.tickets(f, words, IMAGES))
+
+    def test_weak_tablet_dash_needs_consistent_local_read(self):
+        f = np.zeros((802, 1280, 3), np.uint8)
+        paste(f, "tickets", 1076, 90)
+        words = [dict(text="7/10-", box=[1134,100,77,26], confidence=.87),
+                 dict(text="+", box=[1204,102,25,18], confidence=.715)]
+        f[110:112,1207:1227] = (0, 235, 185)
+        f[100:121,1216:1218] = (0, 235, 185)
+        correct = dict(text="7/10+", box=[1131,97,98,30], confidence=.95)
+        read = Mock(return_value=[correct])
+        self.assertIsNone(s.tickets(f, words, IMAGES))
+        self.assertEqual(s.tickets(f, words, IMAGES, reread=read), 7)
+        read.assert_called_once_with((1054, 74, 200, 84))
+        for bad in ([dict(correct, confidence=.89)], [dict(correct, text="8/10")],
+                    [correct, row("购买", 1200, 110)], [correct, row("8", 1150, 110, .2)],
+                    [dict(correct, box=[1112,97,98,30])], []):
+            self.assertIsNone(s.tickets(f, words, IMAGES, reread=lambda roi: bad))
+        self.assertIsNone(s.tickets(f, words + [row("5/10", 1160, 110)], IMAGES, reread=read))
+        self.assertEqual(read.call_count, 1)
+
+    def test_full_meter_weak_plus_demands_two_complete_strong_reads(self):
+        frame = np.zeros((802, 1280, 3), np.uint8)
+        paste(frame, "tickets", 1076, 90)
+        frame[110:112,1207:1227] = (0, 235, 185)
+        frame[100:121,1216:1218] = (0, 235, 185)
+        words = [dict(text="10/10-", box=[1116, 100, 95, 26], confidence=.938),
+                 dict(text="+", box=[1206,107,21,12], confidence=.51)]
+        strong = dict(text="10/10+", box=[1114,97,118,27], confidence=.99)
+        self.assertIsNone(s.tickets(frame, words, IMAGES))
+        read = Mock(side_effect=[[strong], [strong]])
+        self.assertEqual(s.tickets(frame, words, IMAGES, reread=read), 10)
+        self.assertEqual([a[0][0] for a in read.call_args_list], [(1054,74,200,84), (1060,58,203,104)])
+        for bad in ([], [dict(strong, confidence=.96)], [dict(strong, text="10/10")],
+                    [dict(strong, text="9/10+")], [strong, row("确认", 1220, 110, .2)]):
+            self.assertIsNone(s.tickets(frame, words, IMAGES, reread=Mock(side_effect=[[strong], bad])))
+        frame[107:119,1206:1227] = 0
+        self.assertIsNone(s.tickets(frame, words, IMAGES, reread=Mock(return_value=[strong])))
+
+    def test_pack_symbol_never_authorizes_an_input(self):
+        session = DailyEvents(None, ROOT, ROOT, SimpleNamespace(event="C", rounds=0))
+        session.frame = np.full((802,1280,3), 127, dtype="uint8")
+        paste(session.frame, "tickets", 1076, 90)
+        paste(session.frame, "cup_pack_x2_tablet", 1206, 413)
+        session.rows = [row("D级杯", 158, 222), row("精选奖励", 1160, 250),
+                        row("$x2", 1219, 421, .76), row("10/10", 1160, 110)]
+        session.text = "".join(r["text"] for r in session.rows)
+        session.read = session.record = session.tap = Mock()
+        self.assertTrue(session._pack_multiplier_candidate())
+        session.rows.append(row("确认支付", 170, 340, .12))
+        self.assertFalse(session._pack_multiplier_candidate())
+        with self.assertRaises(RuntimeError):
+            session.safe()
+        session.tap.assert_not_called()
+
+    def test_a_pack_requires_two_clean_new_full_frames(self):
+        s1 = DailyEvents(None, ROOT, ROOT, SimpleNamespace(event="S", rounds=0))
+        s1.frame = np.full((802,1280,3), 127, dtype="uint8")
+        paste(s1.frame, "tickets", 1076, 90)
+        paste(s1.frame, "cup_pack_x2_tablet_a", 1206, 413)
+        rows = [row("A级杯", 158, 222), row("精选奖励", 1160, 250), row("7/10", 1160, 110)]
+        unclear = rows + [row("$x^2", 1219, 421, .60)]
+        def set_words(words):
+            s1.rows = words
+            s1.text = "".join(r["text"] for r in words)
+        set_words(unclear)
+        self.assertTrue(s1._pack_multiplier_candidate())
+        for bad in (rows + [row("$x^2", 1219, 421, .85)], rows + [row("$x2", 1219, 397, .60)],
+                    unclear + [row("9.90", 1180, 421)], unclear + [row("确定", 390, 440, .1)],
+                    unclear + [row("购买", 450, 480)], unclear + [row("PRICE", 450, 480)],
+                    unclear + [row(x, 100, 115) for x in ("传奇商店", "卡牌包", "货币")]):
+            set_words(bad)
+            self.assertFalse(s1._pack_multiplier_candidate())
+        s1.record, s1.tap = Mock(), Mock()
+        clean = rows + [row("x2", 1219, 421)]
+        with patch("ma9_agent.daily_loot.read_balances", return_value=(100, 1000)):
+            for second in (unclear, clean + [row("确认", 214, 510, .4)],
+                           clean + [row("¥", 1050, 312, .3)], rows[:2]+[row("6/10",1160,110)]):
+                set_words(unclear)
+                s1.read = Mock()
+                s1.reader.read = Mock(side_effect=[clean, second])
+                with self.assertRaises(RuntimeError):
+                    s1.safe()
+                s1.tap.assert_not_called()
+            set_words(unclear)
+            s1.read = Mock(side_effect=lambda delay: set_words(clean))
+            s1.reader.read = Mock(return_value=clean)
+            s1.safe()
+            self.assertEqual(s1.read.call_count, 2)
+            self.assertEqual(s1.reader.read.call_count, 2)
+            self.assertEqual(s1.reader.read.call_args[0][-1], (0, 0, 1280, 802))
+            s1.tap.assert_not_called()
+
+    def test_s_pack_requires_positive_multiplier_and_identity_on_both_reads(self):
+        session = DailyEvents(None, ROOT, ROOT, SimpleNamespace(event="S", rounds=0))
+        session.frame = np.full((802,1280,3), 127, dtype="uint8")
+        paste(session.frame, "tickets", 1076, 90)
+        paste(session.frame, "cup_pack_x2_tablet_s", 1206, 413)
+        common = [row("S级杯", 158, 222), row("精选奖励", 1160, 250), row("9/10+", 1160, 110)]
+        weak = common + [row("$x2", 1219, 421, .68)]
+        session.text = "".join(r["text"] for r in weak)
+        session.read, session.record, session.tap = Mock(), Mock(), Mock()
+        good = common + [row("X2", 1219, 421, .86)]
+        with patch("ma9_agent.daily_loot.read_balances", return_value=(100, 1000)):
+            for bad in (common, weak, common+[row("X2", 1219, 421, .75)],
+                        common+[row("X2", 1120, 421)], good+[row("兑换", 20, 300)]):
+                session.rows = weak
+                session.reader.read = Mock(side_effect=[good] + [bad] * 5)
+                with self.assertRaises(RuntimeError):
+                    session.safe()
+            session.rows = weak
+            session.reader.read = Mock(side_effect=[good, common, good, good])
+            session.safe()
+            self.assertEqual(session.reader.read.call_count, 4)
+            self.assertEqual(session.rows, good)
+            self.assertNotIn("$", session.text)
+            session.tap.assert_not_called()
+
+    def test_tablet_cost_still_requires_the_matching_digit(self):
+        f = np.zeros((802, 1280, 3), dtype="uint8")
+        paste(f, "cost_one_tablet", 229, 193)
+        self.assertEqual(s.ticket_cost(f, IMAGES), 1)
+        f[198:223,261:278] = 0
+        self.assertIsNone(s.ticket_cost(f, IMAGES))
+
+    def test_tablet_repeat_arrow_requires_badge_and_local_fraction(self):
+        rect = (162, 509, 316, 569)
+        for n in (1, 2):
+            img = np.zeros((802, 1280, 3), np.uint8)
+            paste(img, f"zero_of_{n}_tablet", 195, 519)
+            valid = row(f"0/{n}", 236, 541, .99)
+            def confirm(raw, words):
+                return s._empty_cup_counter(img, raw, IMAGES, rect, 239, 56, lambda roi: words)
+            for text in (f"50/{n}", "20/"):
+                words = [row(text, 222, 541)]
+                self.assertEqual(confirm(words, [valid]), (0, n))
+                for bad in ([], [dict(valid, confidence=.94)], [dict(valid,text="1/2")],
+                            [valid, row("购买", 245, 540)]):
+                    self.assertIsNone(confirm(words, bad))
+                self.assertIsNone(confirm(words+[row("1/2",236,540,.2)], [valid]))
+            for text in ("2/1", "1/2", "0/3", "20/3", "51/1", "0/1", "¥0/1", f"50/{3-n}"):
+                self.assertIsNone(confirm([row(text, 222, 541)], [valid]))
+            img[522:555, 225:266] = 0
+            self.assertIsNone(confirm([row("20/",222,541)], [valid]))
+
+    def test_tablet_completed_counter_never_overrides_conflicting_fraction(self):
+        f = np.zeros((802, 1280, 3), dtype="uint8")
+        f[304:630, 85:390] = (29, 240, 193)
+        paste(f, "earned_token", 198, 384)
+        paste(f, "done_two_tablet", 192, 519)
+        w = [row("60蓝币", 238, 320), row("60", 238, 491)]
+        self.assertEqual(s.earned_card(f, w, IMAGES, 238), (2, 60))
+        self.assertIsNone(s.earned_card(f, w + [row("1/2", 238, 542)], IMAGES, 238))
+        full = dict(text="2/2", box=[220,531,35,23], confidence=.96)
+        digit = dict(text="2", box=[246,533,15,14], confidence=.95)
+        self.assertEqual(s.earned_card(f, w + [full, digit], IMAGES, 238), (2, 60))
+        for bad in (dict(digit, text="1"), dict(digit, text="1/2"), dict(digit, confidence=.89),
+                    dict(digit, box=[265,533,15,14]), dict(digit, text="2元")):
+            self.assertIsNone(s.earned_card(f, w + [full, bad], IMAGES, 238))
+
+    def test_numeric_plate_needs_picture_catalog_fuel_and_two_new_still_frames(self):
+        obj = DailyEvents(None, ROOT, ROOT, SimpleNamespace(event="hunt", rounds=0))
+        obj.frame = np.full((802,1280,3), 28, dtype="uint8")
+        paste(obj.frame, "vision_plate_tablet", 1147, 618)
+        rows = [row("车辆选择", 166, 98), row("选择参与此赛事的车辆。", 200, 135),
+                dict(text="VISION", box=[1151,619,41,19], confidence=.98),
+                dict(text="1789", box=[1156,635,46,19], confidence=.999)]
+        obj.car_list = Mock(return_value=True)
+        obj.record, obj.tap, obj.read = Mock(), Mock(), Mock()
+        obj.rows = rows
+        obj.text = "".join(r["text"] for r in rows)
+        with patch("ma9_agent.daily_events._back_arrow", return_value=True), \
+             patch("ma9_agent.daily_events.read_balances", return_value=(20, 80)), \
+             patch.object(s, "fueled_cards", return_value=[s.Card(952, 598, "VISION1789", False)]) as cards:
+            obj.safe()
+            self.assertEqual(obj.read.call_count, 2)
+            for word in ("价格", "确认", "充值", "¥", "6.00", "99", "1789", "广告", "蓝币"):
+                obj.rows = rows + [row(word, 1215, 640, .1)]
+                with self.assertRaises(RuntimeError, msg=word):
+                    obj.safe()
+            obj.rows = rows[:-1] + [dict(rows[-1], text="1799")]
+            with self.assertRaises(RuntimeError):
+                obj.safe()
+            obj.rows = rows
+            with patch("ma9_agent.car_slots.stationary_with_wallet", return_value=False):
+                with self.assertRaises(RuntimeError):
+                    obj.safe()
+            cards.return_value = []
+            with self.assertRaises(RuntimeError):
+                obj.safe()
+            cards.return_value = [s.Card(952, 598, "VISION1789", False)]
+            obj.frame[618:655,1147:1205] = 0
+            with self.assertRaises(RuntimeError):
+                obj.safe()
+            obj.tap.assert_not_called()
+
     def test_completed_yellow_card_requires_full_counter(self):
         f, w = cup()
         f[269:580, 687:956] = (29, 240, 193)
@@ -60,6 +279,21 @@ class TestEventScreen(unittest.TestCase):
         f[462:509, 765:893] = 0
         self.assertFalse(s.cup_goals(f, w, IMAGES, CARS, "D"))
         self.assertTrue(any("蓝币" in a["text"] for a in reward_labels(f, w, IMAGES, False)))
+
+    def test_tall_trial_banner_requires_text_and_art_and_stays_inside_body(self):
+        f = np.zeros((802,1280,3),np.uint8)
+        f[570:598,1105:1225] = s._template(IMAGES, "trial")[0,0]
+        paste(f, "trial", 1110, 575)
+        banner = row("免费尝试！", 1134, 584, .98)
+        # A clipped timer can still point to a fully visible trial banner.
+        def choices(words):
+            with patch.object(s, "timed_centers", return_value=[1190]):
+                return [(x, art) for x, art, _ in s.gallery_choices(f, IMAGES, "hunt", [], rows=words)]
+        self.assertEqual(choices([banner]), [(1164, True)])
+        self.assertEqual(choices([dict(banner, text="免费领取")]), [])
+        self.assertEqual(choices([dict(banner, confidence=.89)]), [])
+        f[:] = 0
+        self.assertEqual(choices([banner]), [])
 
     def test_gallery_ignores_old_claim_card(self):
         f, _ = cup()
@@ -735,13 +969,30 @@ class TestAvailableTickets(unittest.TestCase):
             action.assert_not_called()
 
     def test_zero_then_recharged_is_not_a_skip(self):
-        self.tickets.side_effect = [0, 1]
+        # First pair tests availability, second pair protects the entry itself.
+        self.tickets.side_effect = [0, 1, 1, 1]
         e = self.session
         e.enter_point.return_value = (200, 670)
         e.title = Mock(return_value="D")
         e.tap.side_effect = lambda *a: setattr(e.hub_button, "return_value", (1140, 650))
         self.assertIsNone(e.navigate(allow_skip=True))
         e.tap.assert_called_once()
+
+    def test_entry_vetoes_ticket_decrease_and_title_drift_before_tapping(self):
+        e = self.session
+        self.tickets.side_effect = [5, 4]
+        with self.assertRaisesRegex(RuntimeError, "余票"):
+            e._confirm_gallery_entry((400, 660), "D", lambda: "D", lambda: (400, 660))
+        self.tickets.side_effect = None
+        with self.assertRaisesRegex(RuntimeError, "赛事卡片变化"):
+            e._confirm_gallery_entry((400, 660), "D", lambda: "B", lambda: (400, 660))
+        e.tap.assert_not_called()
+
+    def test_condition_discovery_rechecks_the_same_tile_as_cups(self):
+        e = self.session
+        with patch.object(s, "timed_centers", side_effect=[[400], [470]]):
+            self.assertTrue(e.preview_gallery_card([], condition=True, allow_slots=True))
+        e.tap.assert_not_called()
 
     def test_only_a_clean_list_can_skip_an_absent_event(self):
         e = self.session

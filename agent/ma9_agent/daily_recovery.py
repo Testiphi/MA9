@@ -6,8 +6,10 @@ import cv2
 from . import daily_event_screen as screen
 from .daily_event_tickets import Refill
 from .mp_event_screen import _back_arrow
+from .screen_risk import risk_words
 from .td_hud_reader import is_race_hud_alive
 from .track_recognizer import mp_navigation_blocked
+from .viewport import layout_of_frame
 
 
 BLOCKED = "daily_recovery_unverified"
@@ -19,24 +21,132 @@ def _require(ok):
         raise RuntimeError(BLOCKED)
 
 
-def home_control(session):
-    """Recognise the two daily tab variants. Leave the input guard to the caller."""
-    if "多人" not in session.text or "赛事" not in session.text:
+def _home_control_ocr_fallback(session, frame, layout, *, template_selected=False):
+    """Cross-aspect zero-spend fallback for Home -> Daily Events when template matching misses."""
+    rows = getattr(session, "rows", None) or ()
+    if frame is None or getattr(frame, "ndim", 0) != 3 or not rows:
+        return None
+    ch, cw = int(frame.shape[0]), int(frame.shape[1])
+    if ch < 360 or cw < 640 or _back_arrow(frame) or risk_words(rows):
         return None
 
-    def nav(icon, rect):
-        return session.match("../navigation/daily_" + icon, rect, .91)
+    # Confirm genuine Home bottom navigation bar (requires Multiplayer + Daily + >=1 other tab).
+    tabs_rect = layout.bounds_ltrb_to_canvas((0, 605, 1280, 720), "stretch", v_anchor="bottom")
+    tab_words = screen.region(rows, tabs_rect, 0.78)
+    tab_texts = {t for _, _, t in tab_words}
+    has_mp = bool(tab_texts & {"多人", "多人游戏"})
+    other_tabs = sum(
+        (
+            bool(tab_texts & {"通行证", "传奇通行证"}),
+            bool(tab_texts & {"赛季", "赛季赛事"}),
+            bool(tab_texts & {"俱乐部", "我的俱乐部"}),
+            bool(tab_texts & {"单人", "单人模式"}),
+        )
+    )
+    if not has_mp or other_tabs < 1:
+        return None
 
-    selected = nav("selected", (480, 605, 660, 715))
+    # Locate the Daily Events bottom tab center from live OCR.
+    daily_rect = layout.bounds_ltrb_to_canvas((360, 605, 720, 720), "center", v_anchor="bottom")
+    daily_hits = []
+    for row in rows:
+        box = row.get("box")
+        if not box or len(box) != 4 or row.get("confidence", 0) < 0.78:
+            continue
+        x, y, w, h = box
+        cx, cy = x + w / 2.0, y + h / 2.0
+        if not (daily_rect[0] <= cx < daily_rect[2] and daily_rect[1] <= cy < daily_rect[3]):
+            continue
+        txt = screen.compact(row.get("text", ""))
+        if "每日" in txt or txt == "赛事":
+            daily_hits.append((cx, cy))
+    if not daily_hits:
+        return None
+    tab_pt = (
+        int(round(sum(p[0] for p in daily_hits) / len(daily_hits))),
+        int(round(sum(p[1] for p in daily_hits) / len(daily_hits))),
+    )
+
+    # Locate right-side Daily Events entry CTA ("探索赛事" / "领奖") if currently visible.
+    cta_rect = (
+        int(round(layout.x_to_canvas(780, "center"))),
+        int(round(layout.y_to_canvas(400, "center"))),
+        min(cw, int(round(layout.x_to_canvas(1265, "right")))),
+        min(ch, int(round(layout.y_to_canvas(635, "bottom")))),
+    )
+    explore_pt = None
+    claim_pt = None
+    for row in rows:
+        box = row.get("box")
+        if not box or len(box) != 4 or row.get("confidence", 0) < 0.80:
+            continue
+        x, y, w, h = box
+        cx, cy = x + w / 2.0, y + h / 2.0
+        if not (cta_rect[0] <= cx < cta_rect[2] and cta_rect[1] <= cy < cta_rect[3]):
+            continue
+        txt = screen.compact(row.get("text", ""))
+        if "探索赛事" in txt:
+            explore_pt = (int(round(cx)), int(round(cy)))
+            break
+        if txt in ("领取", "领奖", "领取奖励") and claim_pt is None:
+            claim_pt = (int(round(cx)), int(round(cy)))
+
+    # Active Home bottom tab tile has bright white fill (same rule as nav_index).
+    y0, y1 = max(0, ch - 78), max(1, ch - 14)
+    x0, x1 = max(0, tab_pt[0] - 70), min(cw, tab_pt[0] + 70)
+    patch = frame[y0:y1, x0:x1]
+    tab_white = float((patch.min(axis=2) >= 210).mean()) if patch.size else 0.0
+    daily_tab_active = bool(template_selected or tab_white >= 0.30)
+    if daily_tab_active or explore_pt is not None:
+        # Only accept "领取" CTA when the Daily tab itself is verified active (never Club's "领取").
+        cta_pt = explore_pt or (claim_pt if daily_tab_active else None)
+        return (True, cta_pt) if cta_pt is not None else None
+    return (False, tab_pt)
+
+
+def home_control(session):
+    """Recognise the two daily tab variants across 16:9 / 16:10 / 3:2 / 20:9.
+
+    Leave the input guard to the caller.
+    """
+    if "多人" not in session.text or ("赛事" not in session.text and "每日" not in session.text):
+        return None
+
+    frame = getattr(session, "frame", None)
+    layout = layout_of_frame(frame)
+
+    def nav(icon, rect, anchor="center", v_anchor="bottom"):
+        return session.match(
+            "../navigation/daily_" + icon,
+            layout.bounds_ltrb_to_canvas(rect, anchor, v_anchor=v_anchor),
+            .91,
+        )
+
+    selected = nav("selected", (460, 605, 680, 720), "center", "bottom")
     if selected:
-        pos = nav("claim", (950, 470, 1220, 590)) or nav("explore", (940, 470, 1230, 590))
+        pos = (
+            nav("claim", (930, 460, 1245, 610), "center", "bottom")
+            or nav("explore", (920, 460, 1245, 610), "center", "bottom")
+            or nav("claim", (930, 460, 1245, 610), "right", "bottom")
+            or nav("explore", (920, 460, 1245, 610), "right", "bottom")
+        )
+        if pos:
+            return (True, pos)
     else:
-        pos = nav("unselected_reward", (450, 610, 680, 720)) or nav("unselected", (450, 610, 680, 720))
-    return (bool(selected), pos) if pos else None
+        pos = (
+            nav("unselected_reward", (440, 605, 690, 720), "center", "bottom")
+            or nav("unselected", (440, 605, 690, 720), "center", "bottom")
+        )
+        if pos:
+            return (False, pos)
+
+    return _home_control_ocr_fallback(session, frame, layout, template_selected=bool(selected))
 
 
 def _strip(frame):
-    return frame[532:619, 100:1180]
+    layout = layout_of_frame(frame)
+    x0, y0, x1, y1 = layout.bounds_ltrb_to_canvas((100, 532, 1180, 619), "stretch", v_anchor="bottom")
+    return frame[y0:y1, x0:x1]
 
 
 class GallerySweep:
@@ -111,7 +221,7 @@ class LootRecovery:
                      and not is_race_hud_alive(frame, bgr=True).alive
                      and sweep.unchanged(frame) and list(screen.timed_centers(frame))
                      and "每日车辆战利品" not in session.text
-                     and not session.match("loot", (0, 440, 1280, 720), .91)
+                     and not session.match("loot", session._bounds((0, 440, 1280, 720), "stretch", "bottom"), .91)
                      and not list(screen.loot_tiles(frame, rows, session.directory)))
             self.observe(session)
             _require(self.eligible)
@@ -125,7 +235,7 @@ class LootRecovery:
                                   confirm=lambda: self._confirm_missing(session, sweep))
         session.check()
         _require(channel)
-        ready = recover_navigation(session.ctx, session.root, "main", startup="stop",
+        ready = recover_navigation(session.ctx, getattr(session, "bundle_root", session.root), "main", startup="stop",
                                    huawei=channel == "华为", checkpoint=session.check, menu_only=True)
         session.check()
         _require(ready)
@@ -156,7 +266,7 @@ class LootRecovery:
         if self.attempts == 1:
             self._confirm_missing(session, sweep)
             session.progress("重新进入每日赛事")
-            session.tap(40, 28, "daily_gallery_back")
+            session.tap(*session._pt((40, 28), "left", "top"), "daily_gallery_back")
             session.read(1.6)
         else:
             session.progress("重启当前游戏后再检查一次")

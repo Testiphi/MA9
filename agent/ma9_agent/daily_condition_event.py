@@ -46,6 +46,7 @@ from .n74_cards import badge
 from .race_strategy_schema import validate_track_strategy_v2
 from .season_entry import match_catalog_car
 from .season_special import CARD_STRIP_SWIPE_Y, DynamicSeasonBase
+from .viewport import layout_of_frame, try_to_height_720p
 
 
 _OCR_BRAND_FIXES: tuple[tuple[str, str], ...] = (
@@ -177,6 +178,9 @@ def parse_daily_condition_cards(
     - ``meta_by_goal[label] = {"locked": bool, "car": str | None, "clock": str | None, "kind": str}``
     """
     veh_tuple = tuple(vehicles)
+    layout = layout_of_frame(frame)
+    canvas_w = layout.canvas_width
+    dy = int(round(layout.y_to_canvas(456, "center") - 456))
 
     # 1. Collect and merge split counter fragments along the pill band y in (458..508)
     pill_tokens: list[tuple[float, float, str, float]] = []
@@ -186,7 +190,7 @@ def parse_daily_condition_cards(
             continue
         x, y, w, h = box
         cx, cy = x + w / 2.0, y + h / 2.0
-        if 80 <= cx <= 1250 and 456 <= cy <= 509:
+        if 80 <= cx <= canvas_w - 30 and 456 + dy <= cy <= 509 + dy:
             txt = screen.compact(r.get("text", ""))
             if txt:
                 pill_tokens.append((cx, float(x), txt, float(r.get("confidence", 0))))
@@ -204,7 +208,7 @@ def parse_daily_condition_cards(
     meta: dict[str, dict[str, Any]] = {}
 
     for mid, raw_counter in merged_pills:
-        if not (135 <= mid <= 1235):
+        if not (135 <= mid <= canvas_w - 45):
             continue
         m = re.fullmatch(r"[^\d]*(\d{1,3})/(\d{1,3})", raw_counter)
         if not m and frame is not None and directory is not None:
@@ -212,7 +216,7 @@ def parse_daily_condition_cards(
             if (
                 full
                 and full.group(1) == full.group(2)
-                and screen.match(frame, directory, "earned_tick", (int(mid) - 56, 456, int(mid), 513), 0.94)
+                and screen.match(frame, directory, "earned_tick", (int(mid) - 56, 456 + dy, int(mid), 513 + dy), 0.94)
             ):
                 m = full
         if not m:
@@ -224,7 +228,7 @@ def parse_daily_condition_cards(
             and 1 <= b <= 99
             and str(a) == f"1{b}"
             and raw_counter.endswith(f"1{b}/{b}")
-            and screen.match(frame, directory, "earned_tick", (int(mid) - 56, 456, int(mid), 513), 0.94)
+            and screen.match(frame, directory, "earned_tick", (int(mid) - 56, 456 + dy, int(mid), 513 + dy), 0.94)
         ):
             a = b
         if a > b and str(a).startswith(("3", "5")) and len(str(a)) >= 2:
@@ -235,7 +239,7 @@ def parse_daily_condition_cards(
             continue
 
         # Sort caption lines top-to-bottom first, then left-to-right within the same line!
-        words = screen.region(rows, (max(18, mid - 148), 495, min(1276, mid + 148), 592), 0.55)
+        words = screen.region(rows, (max(18, mid - 148), 495 + dy, min(canvas_w - 4, mid + 148), 592 + dy), 0.55)
         if not words:
             continue
         words_sorted = sorted(words, key=lambda item: (round(item[0] / 15.0), item[1]))
@@ -243,7 +247,7 @@ def parse_daily_condition_cards(
         if not caption or caption.endswith(":"):
             continue
 
-        pill_color = badge(frame, round(mid)) if (frame is not None and 85 <= round(mid) <= 1225) else "blue"
+        pill_color = badge(frame, round(mid)) if (frame is not None and 85 <= round(mid) <= canvas_w - 55) else "blue"
         locked = bool(frame is not None and a == 0 and pill_color == "red")
 
         # Case A: Vehicle-specific timed record ("使用 <CAR> 打破 <TIME> 纪录")
@@ -430,7 +434,7 @@ class DailyConditionEventSession(DynamicSeasonBase):
         self.exhausted_cars: set[str] = set()
         self.speed_only_cars: set[str] = set()
         super().__init__(ctx, root, log, args)
-        self.base_state_dir = Path(root) / "debug/daily_condition"
+        self.base_state_dir = self.root / "debug/daily_condition"
         self.base_state_dir.mkdir(parents=True, exist_ok=True)
         self.state = self.base_state_dir / "default/resume.json"
         self.state.parent.mkdir(parents=True, exist_ok=True)
@@ -465,7 +469,7 @@ class DailyConditionEventSession(DynamicSeasonBase):
         del overview
         if self._car_detail_open() or self._in_car_list():
             return False
-        hdr = screen.text_in(self.rows, (35, 112, 760, 178), 0.78)
+        hdr = screen.text_in(self.rows, self._bounds((35, 112, 760, 178), "left", "top"), 0.78)
         if not hdr or is_excluded_daily_title(hdr):
             return False
         if self.target_keyword and self.target_keyword not in hdr:
@@ -474,21 +478,22 @@ class DailyConditionEventSession(DynamicSeasonBase):
         return True
 
     def condition_page(self) -> bool:
-        if self.frame is None or getattr(self.frame, "shape", ()) != (720, 1280, 3):
+        canvas, _ = try_to_height_720p(self.frame)
+        if canvas is None:
             return False
-        if not _back_arrow(self.frame):
+        if not _back_arrow(canvas):
             return False
         if self._car_detail_open() or self._in_car_list() or self.gallery():
             return False
-        if "单人奖励" not in screen.text_in(self.rows, (660, 155, 1235, 238), 0.72):
+        if "单人奖励" not in screen.text_in(self.rows, self._bounds((660, 155, 1235, 238), "right", "top"), 0.72):
             return False
         if not self.featured_header(overview=False):
             return False
-        if not self.button("比赛", (965, 615, 1240, 710)):
+        if not self.button("比赛", self._bounds((965, 615, 1240, 710), "right", "bottom")):
             return False
         if re.search(r"你获得了这些奖励|比赛结果|确认消费|是否购买|点券不足", self.text):
             return False
-        goals, _meta = parse_daily_condition_cards(self.rows, self.frame, self.vehicles, self.directory)
+        goals, _meta = parse_daily_condition_cards(self.rows, canvas, self.vehicles, self.directory)
         return len(goals) >= 1
 
     def _filter_verified_blue_reward_rows(self, rows: list[dict]) -> list[dict]:
@@ -497,11 +502,14 @@ class DailyConditionEventSession(DynamicSeasonBase):
             return rows
         from .screen_risk import price_near
 
+        layout = self.layout()
+        canvas_w = layout.canvas_width
+        dy_c = int(round(layout.y_to_canvas(262, "center") - 262))
         pill_cxs = [
             r["box"][0] + r["box"][2] / 2.0
             for r in rows
             if len(r.get("box") or ()) == 4
-            and 454 <= (r["box"][1] + r["box"][3] / 2.0) <= 510
+            and 454 + dy_c <= (r["box"][1] + r["box"][3] / 2.0) <= 510 + dy_c
             and "/" in screen.compact(r.get("text", ""))
         ]
         out: list[dict] = []
@@ -517,13 +525,13 @@ class DailyConditionEventSession(DynamicSeasonBase):
                 cap == "蓝币"
                 and w <= 58
                 and h <= 26
-                and 262 <= cy <= 298
+                and 262 + dy_c <= cy <= 298 + dy_c
                 and cx > 135
                 and screen.match(
                     self.frame,
                     self.directory,
                     "token",
-                    (max(0, int(cx) - 135), 275, min(1280, int(cx) + 45), 432),
+                    (max(0, int(cx) - 135), 275 + dy_c, min(canvas_w, int(cx) + 45), 432 + dy_c),
                     0.90,
                 )
             ):
@@ -532,9 +540,9 @@ class DailyConditionEventSession(DynamicSeasonBase):
                 re.fullmatch(r"\d{1,3}蓝币", cap)
                 and w <= 95
                 and h <= 32
-                and 262 <= cy <= 298
-                and 140 <= cx <= 1220
-                and screen.match(self.frame, self.directory, "earned_token", (int(cx) - 72, 310, int(cx) + 72, 430), 0.92)
+                and 262 + dy_c <= cy <= 298 + dy_c
+                and 140 <= cx <= canvas_w - 60
+                and screen.match(self.frame, self.directory, "earned_token", (int(cx) - 72, 310 + dy_c, int(cx) + 72, 430 + dy_c), 0.92)
             ):
                 continue
             if (
@@ -544,7 +552,7 @@ class DailyConditionEventSession(DynamicSeasonBase):
                 and "特惠" not in cap
                 and w <= 170
                 and h <= 38
-                and 250 <= cy <= 312
+                and 250 + dy_c <= cy <= 312 + dy_c
                 and any(abs(pcx - cx) <= 85 for pcx in pill_cxs)
                 and not price_near(rows, row)
             ):
@@ -553,7 +561,10 @@ class DailyConditionEventSession(DynamicSeasonBase):
         return out
 
     def safe(self, cup=False):
-        del cup
+        if "精选奖励" in self.text and self.gallery():
+            return self.check_gallery()
+        if "车辆选择" in self.text or (cup and self.any_hub() and self.title() in tuple(screen.GRADES)):
+            return DailyEvents.safe(self, cup=cup)
         rows = self._filter_verified_blue_reward_rows(self.rows)
         reason = guard_reason(self.frame, rows)
         if reason in ("1元", "¥") and self.list_recheck(reason):
@@ -600,7 +611,7 @@ class DailyConditionEventSession(DynamicSeasonBase):
         merged_meta: dict[str, dict[str, Any]] = {}
         # Reset horizontal strip to the leftmost card safely at y=335
         for _ in range(3):
-            self.swipe((260, CARD_STRIP_SWIPE_Y), (1120, CARD_STRIP_SWIPE_Y), 520)
+            self.swipe(self._pt((260, CARD_STRIP_SWIPE_Y), "center", "center"), self._pt((1120, CARD_STRIP_SWIPE_Y), "center", "center"), 520)
             self.stable()
 
         stagnant = 0
@@ -621,7 +632,7 @@ class DailyConditionEventSession(DynamicSeasonBase):
                     break
             else:
                 stagnant = 0
-            self.swipe((1080, CARD_STRIP_SWIPE_Y), (240, CARD_STRIP_SWIPE_Y), 780)
+            self.swipe(self._pt((1080, CARD_STRIP_SWIPE_Y), "center", "center"), self._pt((240, CARD_STRIP_SWIPE_Y), "center", "center"), 780)
 
         self.goal_meta = merged_meta
         self.percent = None
@@ -676,7 +687,7 @@ class DailyConditionEventSession(DynamicSeasonBase):
             for _ in range(2):
                 if not self.car_list():
                     break
-                self.swipe((260, 340), (1050, 340), 460)
+                self.swipe(self._pt((260, 340), "center", "center"), self._pt((1050, 340), "center", "center"), 460)
 
             previous = None
             for step in range(6):
@@ -713,11 +724,12 @@ class DailyConditionEventSession(DynamicSeasonBase):
                         return True
                     continue
 
-                body = self.frame[215:655, 72:1215]
-                if previous is not None and cv2.absdiff(body, previous).mean() < 4.0:
+                bx0, by0, bx1, by1 = self._bounds((72, 215, 1215, 655), "stretch", "center")
+                body = self.frame[by0:by1, bx0:bx1]
+                if previous is not None and body.shape == previous.shape and cv2.absdiff(body, previous).mean() < 4.0:
                     break
                 previous = body.copy()
-                self.swipe((1020, 340), (260, 340), 580)
+                self.swipe(self._pt((1020, 340), "center", "center"), self._pt((260, 340), "center", "center"), 580)
 
         self.skip_reason = "可用车辆油量已耗尽"
         return False
@@ -730,7 +742,7 @@ class DailyConditionEventSession(DynamicSeasonBase):
             self.opened_from_car_list = False
             self.assigned = None
             self.base = self.snapshot()
-            pos = self.button("比赛", (965, 615, 1240, 710))
+            pos = self.button("比赛", self._bounds((965, 615, 1240, 710), "right", "bottom"))
             require(pos, "比赛按钮未确认")
             self.tap(*pos, "打开每日条件赛选车")
             self.read(1.5)
@@ -818,59 +830,55 @@ class DailyConditionEventSession(DynamicSeasonBase):
             DailyEvents.home_to_gallery(self, allow_hub=False)
         require(self.gallery(), "未进入每日赛事列表")
 
-        # Scroll gallery strip to leftmost edge
-        for _ in range(3):
-            self.swipe((260, 585), (1040, 585), 420)
+        def title():
+            hdr = screen.text_in(self.rows, self._bounds((50, 185, 810, 268), "left", "top"), .78)
+            desc = screen.text_in(self.rows, self._bounds((50, 255, 810, 340), "left", "top"), .72)
+            if (not hdr or is_excluded_daily_title(hdr, desc) or hdr in skip_titles
+                    or (self.target_keyword and self.target_keyword not in hdr)):
+                return None
+            return hdr
 
-        inspected_headers: set[str] = set()
-        for page in range(6):
+        def check_list():
             require(self.gallery(), "扫描每日赛事列表时离开页面")
+            self.leave_promo()
             self.safe()
-            # Locate visible card centers by timer badges along y >= 460
-            card_xs: list[int] = []
-            for r in self.rows:
-                box = r.get("box")
-                if not box or len(box) != 4 or r.get("confidence", 0) < 0.76:
-                    continue
-                x, y, w, _h = box
-                if y >= 460 and re.search(r"\d+天|\d+小时", screen.compact(r.get("text", ""))):
-                    cx = int(x + w // 2)
-                    if 90 <= cx <= 1190 and all(abs(cx - prev_x) >= 115 for prev_x in card_xs):
-                        card_xs.append(cx)
-            card_xs.sort()
+            require(self.gallery(), "未核实每日赛事卡片列表")
 
-            for cx in card_xs:
-                self.tap(cx, 585, "预览每日赛事卡片")
-                self.read(1.3)
-                if not self.gallery():
-                    break
-                hdr = screen.text_in(self.rows, (50, 185, 810, 268), 0.78)
-                desc = screen.text_in(self.rows, (50, 255, 810, 340), 0.72)
-                if not hdr or hdr in inspected_headers or hdr in skip_titles:
+        # Share the PC cup / hunt selection protocol. Previously this branch
+        # used stale countdown coordinates after the selected card expanded.
+        from .daily_recovery import GallerySweep
+        sweep = GallerySweep(1)
+        inspected = []
+        visited = set()
+        for _ in range(48):
+            check_list()
+            hdr = title()
+            if hdr and hdr not in visited:
+                ent = self._active_enter_button()
+                if ent:
+                    fresh = self._confirm_gallery_entry(ent, hdr, title, self._active_enter_button)
+                    visited.add(hdr)
+                    self.tap(*fresh, f"进入每日条件赛 {hdr}")
+                    self.read(2.1)
+                    if self.condition_page():
+                        require(self.event_title_zh == hdr, "条件赛标题与入口不一致")
+                        return True
+                    # A ranking-only hub must not become a condition race.
+                    if not self.gallery():
+                        self.safe()
+                        require(_back_arrow(self.frame), "非条件赛事未确认返回箭头")
+                        self.tap(*self._pt((40, 28), "left", "top"), "退出非条件类每日赛事")
+                        self.read(2.)
                     continue
-                inspected_headers.add(hdr)
-                if is_excluded_daily_title(hdr, desc):
-                    continue
-                if self.target_keyword and self.target_keyword not in hdr:
-                    continue
-
-                ent = self.button("进入", (40, 610, 1240, 698))
-                if not ent:
-                    continue
-                self.tap(*ent, f"进入每日条件赛 {hdr}")
-                self.read(2.1)
-                if self.condition_page():
-                    return True
-                # Ranking-only or non-condition hub (e.g. 冬至挑战): back out and keep scanning
-                if _back_arrow(self.frame) and not self.gallery():
-                    self.tap(40, 28, "退出非条件类每日赛事")
-                    self.read(2.0)
-
-            if page < 5 and self.gallery():
-                before = self.frame[455:700, 60:1220].copy()
-                self.swipe((1040, 585), (280, 585), 500)
-                if cv2.absdiff(self.frame[455:700, 60:1220], before).mean() < 3.5:
-                    break
+            if self.preview_gallery_card(inspected, allow_slots=sweep.edges > 0, condition=True):
+                sweep.reset_view()
+                continue
+            sweep.observe(self.frame)
+            if sweep.edges > 2:
+                break
+            first, last = (260, 1040) if sweep.direction > 0 else (1040, 260)
+            self.swipe(self._pt((first, 585), "center", "bottom"),
+                       self._pt((last, 585), "center", "bottom"), 500)
         return False
 
     def play(self):
@@ -921,7 +929,7 @@ class DailyConditionEventSession(DynamicSeasonBase):
                 skip_titles.add(self.event_title_zh or "")
                 if self.target_keyword:
                     break
-                self.tap(40, 28, "当前条件赛事已刷完，返回检查下一项")
+                self.tap(*self._pt((40, 28), "left", "top"), "当前条件赛事已刷完，返回检查下一项")
                 self.read(2.0)
                 continue
 
@@ -970,7 +978,7 @@ class DailyConditionEventSession(DynamicSeasonBase):
             if not self.remaining or self.no_tickets or self.target_keyword:
                 break
             skip_titles.add(self.event_title_zh or "")
-            self.tap(40, 28, "切换检查下一个每日条件活动")
+            self.tap(*self._pt((40, 28), "left", "top"), "切换检查下一个每日条件活动")
             self.read(2.0)
 
 

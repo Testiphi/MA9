@@ -306,6 +306,53 @@ class DailyLootTests(unittest.TestCase):
         scene.text = "".join(r["text"] for r in scene.rows)
         return scene
 
+    def test_tall_trade_card_and_price_veto(self):
+        for sc in (1., (802/720)**.5, 802/720):
+            self.s.frame = np.zeros((720, 1280, 3), np.uint8)
+            scene = self.trade_card()
+            art = scene.frame.copy()
+            scene.frame = np.zeros((802, 1280, 3), np.uint8)
+            scene.frame[:140] = art[:140]
+            scene.frame[682:] = art[600:]
+            scene.rows[-1]["box"][1] += 82
+            for row in scene.rows[2:-1]:
+                row["box"][1] = round(401 + (row["box"][1]+12-360)*sc)-12
+            y = scene.rows[5]["box"][1]+12+round(24*sc)-7
+            scene.frame[y:y+15,235:250] = art[553:568,235:250]
+            self.assertTrue(scene.trade_prize(), sc)
+            scene.rows.append(dict(text="价格", box=[120,300,52,24], confidence=.99))
+            scene.text += "价格"
+            self.assertIsNone(scene.trade_prize())
+
+    def test_finish_gap_restores_overlay_after_false_gap_and_read_failure(self):
+        s = self.s
+        toggles = []
+        s.ctx = SimpleNamespace(set_overlay_stealth=lambda on: toggles.append(on) or True)
+        s.check = Mock()
+        s.start_race = Mock()
+        s.bind_map = Mock(return_value=None)
+        s.baseline = True
+        s.bound_map = {}
+        s.schedule_match = None
+        s.reader = Mock()
+        s.reader.capture.return_value = np.zeros((802,1280,3), np.uint8)
+        s.reader.read.side_effect = [[], [dict(text="比赛结果你的用时继续")]]
+        def race(*args, on_hud_gap, **kwargs):
+            self.assertIsNone(on_hud_gap(None))
+            self.assertEqual(toggles, [True, False])
+            self.assertEqual(on_hud_gap(None), "receipt:daily")
+            self.assertEqual(s.reader.read.call_args.args[-1], (0,0,1280,802))
+            return Mock(status="finished_race")
+        def fail(delay):
+            self.assertEqual(toggles, [True, False, True])
+            raise RuntimeError("capture failed")
+        s.read.side_effect = fail
+        with patch("ma9_agent.td_race_adapter.run_td_strategy_race", race), patch(
+                "ma9_agent.daily_loot.wait_or_stop"), patch("ma9_agent.mp_runtime._emit_mp_gui_log"):
+            with self.assertRaisesRegex(RuntimeError, "capture failed"):
+                s.drive(None)
+        self.assertEqual(toggles, [True, False, True, False])
+
     def test_verified_trade_art_waits_for_two_final_frames(self):
         scene = self.trade_card(final=False)
         self.assertIsNone(scene.trade_prize()[1])
@@ -512,6 +559,42 @@ class DailyLootTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "日期"):
             s.loop(SimpleNamespace(track="喧闹铁路",mode="race",rounds=-1,day=date.min))
         s.garage.assert_not_called()
+
+    def test_queue_deadline_stops_before_tap_and_never_cuts_settlement(self):
+        from ma9_agent.daily_loot import LootLimitReached
+        s = self.s
+        s.start_deadline = 0
+        with self.assertRaises(LootLimitReached):
+            s.start_race()
+        s.tap.assert_not_called()
+        s.navigate = s.guard = s.garage = Mock()
+        s.hub = Mock(return_value=True)
+        s.amounts = Mock(return_value=(3, 0))
+        s.choose = Mock(return_value="ktm")
+        s.verify = Mock(return_value=2)
+        def finish(strategy):
+            s.start_deadline = 0
+            return True
+        s.drive = Mock(side_effect=finish)
+        s.settle = Mock(return_value=(3, 4200))
+        with self.assertRaises(LootLimitReached):
+            s.loop(SimpleNamespace(track="喧闹铁路", mode="race", rounds=3))
+        s.settle.assert_called_once()
+        s.drive.assert_called_once()
+
+    def test_queue_cooldown_skip_requires_our_own_fuel_history(self):
+        from ma9_agent.daily_loot import LootLimitReached
+        s = self.s
+        s.skip_cooldown = True
+        s.drained = {"ktm"}
+        s.guard = Mock()
+        s.garage_visible = Mock(return_value=True)
+        s.match = Mock(return_value=(790,529))
+        s.card_ready = Mock(return_value=False)
+        with self.assertRaises(LootLimitReached):
+            s.scan_cards(["ktm"], True)
+        s.tap.assert_not_called()
+        s.read.assert_not_called()
 
     def test_refill_wait_no_reset_or_payment(self):
         from datetime import date

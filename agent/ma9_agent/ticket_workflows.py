@@ -13,6 +13,7 @@ _ENTRIES = {
     "每日条件_入口": ("daily_condition", "条件赛事核验"),
     "赛季_狂飙寻宝入口": ("treasure_hunt", "狂飙寻宝核验"),
     "通用_免费福利入口": ("free_rewards", "免费福利核验"),
+    "通用_日常收尾入口": ("daily_routine", "日常收尾核验"),
     "每日杯赛_入口": ("daily_events", "每日赛事核验"),
     "每日寻车_入口": ("daily_events", "每日赛事核验"),
     "每日车辆战利品_入口": ("daily_loot", "车辆战利品"),
@@ -38,6 +39,9 @@ def _resolve(context, entry, raw):
     if entry == "通用_免费福利入口":
         from .free_rewards import free_rewards_options, run_free_rewards_task
         return run_free_rewards_task, free_rewards_options(context, raw, entry=entry), "核对免费福利"
+    if entry == "通用_日常收尾入口":
+        from .daily_routine import routine_options, run_daily_routine_ticket_task
+        return run_daily_routine_ticket_task, routine_options(context, raw), "赛后寻宝与免费福利收尾"
     if entry == "每日车辆战利品_入口":
         from .daily_loot import run
         return run, daily_loot_options(context, raw), None
