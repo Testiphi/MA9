@@ -29,8 +29,16 @@ from typing import Any
 import cv2
 import numpy as np
 
+from .viewport import Anchor, VAnchor, layout_of_frame, to_canvas_rgb
+
 
 # Canonical 1280x720 ROIs scaled from calibrated 16:9 UI layout
+TOP_BAR_CURRENCY_ROIS_720P: dict[str, tuple[int, int, int, int]] = {
+    "blue_token_icon": (638, 10, 46, 40),
+    "blue_token_text": (695, 10, 98, 44),
+    "coin_text": (860, 10, 137, 44),
+}
+
 PURCHASE_MODAL_COORDS_720P: dict[str, tuple[int, int]] = {
     "cancel": (438, 552),
     "confirm_right": (841, 552),
@@ -215,16 +223,23 @@ def _norm_upper(text: str | None) -> str:
     return re.sub(r"\s+", " ", unicodedata.normalize("NFKC", str(text))).strip().upper()
 
 
+def top_bar_currency_rois(
+    frame: np.ndarray | None = None,
+    *,
+    anchor: Anchor = "right",
+    layout: ViewportLayout | None = None,
+) -> dict[str, tuple[int, int, int, int]]:
+    """Map canonical 1280x720 top-bar currency ROIs via ``right + top`` (or ``stretch + top``) anchor."""
+    active = layout if layout is not None else layout_of_frame(frame)
+    return {
+        name: active.roi_xywh_to_canvas(roi, anchor, v_anchor="top")
+        for name, roi in TOP_BAR_CURRENCY_ROIS_720P.items()
+    }
+
+
 def _normalize_frame_720p_rgb(frame: np.ndarray, *, bgr: bool = True) -> np.ndarray:
-    arr = np.asarray(frame)
-    if arr.ndim != 3 or arr.shape[2] < 3:
-        raise ValueError(f"expected HxWx3 image frame, got shape={arr.shape}")
-    h, w = arr.shape[:2]
-    if (w, h) != (1280, 720):
-        arr = cv2.resize(arr[:, :, :3], (1280, 720), interpolation=cv2.INTER_LINEAR)
-    else:
-        arr = arr[:, :, :3]
-    return arr[:, :, ::-1] if bgr else arr
+    rgb, _ = to_canvas_rgb(frame, bgr=bgr)
+    return rgb
 
 
 def has_blue_token_pixels(
@@ -235,19 +250,25 @@ def has_blue_token_pixels(
     step_x: int = 6,
     step_y: int = 5,
     min_hits: int = 2,
+    anchor: Anchor | None = None,
+    v_anchor: VAnchor = "top",
 ) -> tuple[bool, int]:
-    """Detect vivid Asphalt blue-token icon pixels inside a canonical 720p ROI.
+    """Detect vivid Asphalt blue-token icon pixels inside a canvas or anchored 720p ROI.
 
     Returns ``(detected, hit_count)``. Uses the calibrated blue-token chroma
     signature (``B >= 165``, ``R <= 75``, ``B - R >= 95``) on a strided grid
     so single noisy pixels never trigger a false positive.
     """
-    rgb = _normalize_frame_720p_rgb(frame, bgr=bgr)
-    x, y, w, h = roi_720p
-    x0 = max(0, min(1279, int(x)))
-    y0 = max(0, min(719, int(y)))
-    x1 = max(x0 + 1, min(1280, int(x + w)))
-    y1 = max(y0 + 1, min(720, int(y + h)))
+    rgb, layout = to_canvas_rgb(frame, bgr=bgr)
+    if anchor is not None or v_anchor != "top":
+        x, y, w, h = layout.roi_xywh_to_canvas(roi_720p, anchor or "left", v_anchor=v_anchor)
+    else:
+        x, y, w, h = roi_720p
+    ch, cw = rgb.shape[:2]
+    x0 = max(0, min(cw - 1, int(x)))
+    y0 = max(0, min(ch - 1, int(y)))
+    x1 = max(x0 + 1, min(cw, int(x + w)))
+    y1 = max(y0 + 1, min(ch, int(y + h)))
     patch = rgb[y0:y1:max(1, int(step_y)), x0:x1:max(1, int(step_x))].astype(np.int16)
     r = patch[:, :, 0]
     b = patch[:, :, 2]
@@ -261,20 +282,33 @@ def is_forbidden_purchase_visual(frame: np.ndarray, *, bgr: bool = True) -> bool
 
     Matches: dimmed outer backdrop, top white header rule, dark modal body with
     blue lateral accent border, pure-white left Cancel button, and bright lime
-    right confirm button (1280x720 canonical geometry).
+    right confirm button (centered on any Unity Expand aspect ratio).
     """
-    rgb = _normalize_frame_720p_rgb(frame, bgr=bgr)
+    rgb, layout = to_canvas_rgb(frame, bgr=bgr)
 
-    def px(x: int, y: int) -> tuple[int, int, int]:
-        p = rgb[y, x]
+    def px(
+        x: int,
+        y: int,
+        anchor: Anchor = "center",
+        v_anchor: VAnchor = "center",
+    ) -> tuple[int, int, int]:
+        cx, cy = layout.point_to_canvas((x, y), anchor, v_anchor=v_anchor)
+        p = rgb[cy, cx]
         return int(p[0]), int(p[1]), int(p[2])
 
     # 1. Outer darkened backdrop (at least 3 of 4 dark + dimmed top-left corner)
-    outer_pts = ((77, 336), (1200, 336), (640, 96), (640, 672))
-    dark_outer = sum(1 for x, y in outer_pts if (c := px(x, y))[0] <= 38 and c[1] <= 44 and c[2] <= 70)
+    outer_pts: tuple[tuple[int, int, Anchor, VAnchor], ...] = (
+        (77, 336, "left", "center"),
+        (1200, 336, "right", "center"),
+        (640, 96, "center", "top"),
+        (640, 672, "center", "bottom"),
+    )
+    dark_outer = sum(
+        1 for x, y, a, va in outer_pts if (c := px(x, y, a, va))[0] <= 38 and c[1] <= 44 and c[2] <= 70
+    )
     if dark_outer < 3:
         return False
-    tr, tg, tb = px(29, 29)
+    tr, tg, tb = px(29, 29, "left", "top")
     if not (tr <= 115 and tg <= 120 and tb <= 135):
         return False
 
@@ -387,11 +421,16 @@ def evaluate_purchase_popup(
     vis = bool(visual_hit)
     right_blue_hit = False
     right_blue_px = 0
+    layout = layout_of_frame(frame)
     if frame is not None:
         if not vis:
             vis = is_forbidden_purchase_visual(frame, bgr=bgr)
         right_blue_hit, right_blue_px = has_blue_token_pixels(
-            frame, PURCHASE_MODAL_ROIS_720P["right_btn"], bgr=bgr
+            frame,
+            PURCHASE_MODAL_ROIS_720P["right_btn"],
+            bgr=bgr,
+            anchor="center",
+            v_anchor="center",
         )
 
     matched_kw = [kw for kw in _FORBIDDEN_SPEND_KEYWORDS if kw in combined or kw in r_u]
@@ -447,13 +486,18 @@ def evaluate_purchase_popup(
         currency = "unknown_currency"
 
     if left_is_cancel:
+        dismiss_xy = (
+            layout.point_to_canvas(PURCHASE_MODAL_COORDS_720P["cancel"], "center", v_anchor="center")
+            if frame is not None
+            else PURCHASE_MODAL_COORDS_720P["cancel"]
+        )
         return CurrencyVerdict(
             allowed=False,
             status=status,
             action="click_cancel",
             reason="forbidden_purchase_intercepted_cancel",
             detected_currency=currency,
-            safe_dismiss_target=PURCHASE_MODAL_COORDS_720P["cancel"],
+            safe_dismiss_target=dismiss_xy,
             evidence=evidence,
         )
 
@@ -478,6 +522,8 @@ def evaluate_refill_modal(
     left_btn_roi: tuple[int, int, int, int] | None = None,
     right_btn_roi: tuple[int, int, int, int] | None = None,
     bgr: bool = True,
+    anchor: Anchor | None = None,
+    v_anchor: VAnchor = "top",
 ) -> CurrencyVerdict:
     """Classify a Ticket/Fuel refill modal without ever approving paid refills."""
     l_u = _norm_upper(left_btn_text)
@@ -486,10 +532,23 @@ def evaluate_refill_modal(
     left_blue = False
     right_blue = False
     if frame is not None:
+        canonical_rois = set(REFILL_MODAL_ROIS_720P.values())
         if left_btn_roi is not None:
-            left_blue, _ = has_blue_token_pixels(frame, left_btn_roi, bgr=bgr)
+            l_anchor = anchor or ("center" if left_btn_roi in canonical_rois and v_anchor == "top" else None)
+            l_vanchor: VAnchor = v_anchor if (anchor is not None or v_anchor != "top") else (
+                "center" if left_btn_roi in canonical_rois else "top"
+            )
+            left_blue, _ = has_blue_token_pixels(
+                frame, left_btn_roi, bgr=bgr, anchor=l_anchor, v_anchor=l_vanchor
+            )
         if right_btn_roi is not None:
-            right_blue, _ = has_blue_token_pixels(frame, right_btn_roi, bgr=bgr)
+            r_anchor = anchor or ("center" if right_btn_roi in canonical_rois and v_anchor == "top" else None)
+            r_vanchor: VAnchor = v_anchor if (anchor is not None or v_anchor != "top") else (
+                "center" if right_btn_roi in canonical_rois else "top"
+            )
+            right_blue, _ = has_blue_token_pixels(
+                frame, right_btn_roi, bgr=bgr, anchor=r_anchor, v_anchor=r_vanchor
+            )
 
     evidence = {
         "left_text": l_u,
@@ -567,10 +626,15 @@ _REFRESH_FREE = {"免费刷新", "立即免费刷新", "刷新免费", "FREEREFR
 
 
 def _gauntlet_refresh_verdict(text, *, frame, roi, modal, allow_coin_refresh, max_coin_cost,
-                               used_coin_refreshes_today, daily_coin_refresh_limit, bgr):
+                               used_coin_refreshes_today, daily_coin_refresh_limit, bgr,
+                               anchor: Anchor | None = None, v_anchor: VAnchor = "top"):
     """A price is never reconstructed from a marquee, countdown or partial digits."""
     label = _norm_upper(text)
-    blue, hits = has_blue_token_pixels(frame, roi, bgr=bgr) if frame is not None else (False, 0)
+    blue, hits = (
+        has_blue_token_pixels(frame, roi, bgr=bgr, anchor=anchor, v_anchor=v_anchor)
+        if frame is not None
+        else (False, 0)
+    )
     evidence = dict(raw_text=label, blue_token_hit=blue, blue_token_px=hits,
                     allow_coin_refresh=allow_coin_refresh is True, modal=modal)
 
@@ -634,12 +698,18 @@ def inspect_gauntlet_refresh_button(
     allow_coin_refresh: bool = False, max_coin_cost: int = 200_000,
     used_coin_refreshes_today: int = 0, daily_coin_refresh_limit: int = 5,
     bgr: bool = True,
+    anchor: Anchor | None = None,
+    v_anchor: VAnchor = "top",
 ) -> CurrencyVerdict:
     """Classify only. The runtime must independently verify currency, geometry and balance."""
+    eff_anchor = anchor
+    if eff_anchor is None and v_anchor == "top" and button_roi == GAUNTLET_REFRESH_ROIS_720P["refresh_blue_scan"]:
+        eff_anchor = "right"
     return _gauntlet_refresh_verdict(
         button_text, frame=frame, roi=button_roi, modal=False, allow_coin_refresh=allow_coin_refresh,
         max_coin_cost=max_coin_cost, used_coin_refreshes_today=used_coin_refreshes_today,
-        daily_coin_refresh_limit=daily_coin_refresh_limit, bgr=bgr)
+        daily_coin_refresh_limit=daily_coin_refresh_limit, bgr=bgr,
+        anchor=eff_anchor, v_anchor=v_anchor)
 
 
 def inspect_gauntlet_refresh_confirm_modal(
@@ -648,9 +718,16 @@ def inspect_gauntlet_refresh_confirm_modal(
     allow_coin_refresh: bool = False, max_coin_cost: int = 200_000,
     used_coin_refreshes_today: int = 0, daily_coin_refresh_limit: int = 5,
     bgr: bool = True,
+    anchor: Anchor | None = None,
+    v_anchor: VAnchor = "top",
 ) -> CurrencyVerdict:
     """Only an explicit matching refresh offer can proceed to a second read."""
+    eff_anchor = anchor
+    eff_vanchor: VAnchor = v_anchor
+    if eff_anchor is None and eff_vanchor == "top" and modal_roi == GAUNTLET_REFRESH_ROIS_720P["confirm_modal"]:
+        eff_anchor, eff_vanchor = "center", "center"
     return _gauntlet_refresh_verdict(
         modal_text, frame=frame, roi=modal_roi, modal=True, allow_coin_refresh=allow_coin_refresh,
         max_coin_cost=max_coin_cost, used_coin_refreshes_today=used_coin_refreshes_today,
-        daily_coin_refresh_limit=daily_coin_refresh_limit, bgr=bgr)
+        daily_coin_refresh_limit=daily_coin_refresh_limit, bgr=bgr,
+        anchor=eff_anchor, v_anchor=eff_vanchor)

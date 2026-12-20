@@ -27,12 +27,25 @@ from .mp_control import stopping
 from .selection_runtime import frame_of, ocr_roi
 from .td_hud_reader import is_race_hud_alive
 from .track_recognizer import mp_navigation_blocked
+from .viewport import full_frame_roi, layout_of_frame, try_to_height_720p
+
+
+def _home_point(frame) -> tuple[int, int]:
+    return layout_of_frame(frame).point_to_canvas((1250, 30), "right", v_anchor="top")
+
+
+def _back_point(frame, ref=(40, 30)) -> tuple[int, int]:
+    return layout_of_frame(frame).point_to_canvas(ref, "left", v_anchor="top")
 
 
 def _home_icon(frame, template):
-    if template is None or frame.shape != (720, 1280, 3):
+    canvas, layout = try_to_height_720p(frame)
+    if template is None or canvas is None:
         return False
-    region = frame[:60, 1220:]
+    x0 = max(0, min(canvas.shape[1] - 60, int(round(layout.x_to_canvas(1220, "right")))))
+    region = canvas[:60, x0:x0 + 60]
+    if region.shape[0] < template.shape[0] or region.shape[1] < template.shape[1]:
+        return False
     _, score, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(region, template, cv2.TM_CCOEFF_NORMED))
     h, w = template.shape[:2]
     return (score >= .94 and abs(x-7) <= 2 and abs(y-7) <= 2
@@ -49,8 +62,13 @@ def navigation_template(root):
 
 def _menu_hint(frame, words, home):
     # Only fixed labels are safe to copy to a player-facing log.
-    tabs = {t for t, _, _ in words_in(words, (0, 610, 1280, 720), .8)}
-    title = {t for t, _, _ in words_in(words, (0, 60, 490, 148), .75)}
+    layout = layout_of_frame(frame)
+    ev = Evidence.for_frame(words, frame)
+    tabs_area = layout.bounds_ltrb_to_canvas((0, 610, 1280, 720), "stretch", v_anchor="bottom")
+    title_area = layout.bounds_ltrb_to_canvas((0, 60, 490, 148), "left", v_anchor="top")
+    cont_area = layout.bounds_ltrb_to_canvas((930, 600, 1264, 704), "right", v_anchor="bottom")
+    tabs = {t for t, _, _ in words_in(ev, tabs_area, .8)}
+    title = {t for t, _, _ in words_in(ev, title_area, .75)}
     if tabs & {"多人", "多人游戏"} and len(tabs & {"每日","赛事","俱乐部","单人","通行证"}) >= 2:
         page = "游戏主页"
     elif "练习" in title or "你的最佳用时" in merged(words):
@@ -60,7 +78,7 @@ def _menu_hint(frame, words, home):
                      if t in title), "未知页面")
     controls = [label for label, found in (
         ("左上返回", _back_arrow(frame)), ("右上主页", _home_icon(frame, home)),
-        ("右下继续", any(t == "继续" for t, _, _ in words_in(words, (930,600,1264,704), .8)))
+        ("右下继续", any(t == "继续" for t, _, _ in words_in(ev, cont_area, .8)))
     ) if found]
     if page == "游戏主页" and not controls:
         return page + "（已识别底部导航）"
@@ -69,11 +87,17 @@ def _menu_hint(frame, words, home):
 
 def _home_symbol_recheck(frame, words, *, waking=False):
     from .screen_risk import weak_receipt_symbol
+    layout = layout_of_frame(frame)
+    ev = Evidence.for_frame(words, frame)
+    tab_pad = 45 if layout.is_ultrawide else 0
+    single_area = layout.bounds_ltrb_to_canvas((0, 465, 1280, 580), "stretch", v_anchor="center")
+    mp_club_area = layout.bounds_ltrb_to_canvas((660 - tab_pad, 610, 1160 + tab_pad, 720), "center", v_anchor="bottom")
+    tabs_area = layout.bounds_ltrb_to_canvas((0, 610, 1280, 720), "stretch", v_anchor="bottom")
     single_tab = (
-        {"练习", "生涯"} <= {t for t, _, _ in words_in(words, (0, 465, 1280, 580), .85)}
-        and {"多人", "俱乐部"} <= {t for t, _, _ in words_in(words, (660, 610, 1160, 720), .8)}
+        {"练习", "生涯"} <= {t for t, _, _ in words_in(ev, single_area, .85)}
+        and {"多人", "俱乐部"} <= {t for t, _, _ in words_in(ev, mp_club_area, .8)}
     )
-    tabs = {t for t, _, _ in words_in(words, (0, 610, 1280, 720), .8)}
+    tabs = {t for t, _, _ in words_in(ev, tabs_area, .8)}
     other_home_tab = (
         not waking
         and bool(tabs & {"多人", "多人游戏"})
@@ -82,11 +106,14 @@ def _home_symbol_recheck(frame, words, *, waking=False):
     if not ((single_tab or other_home_tab) and weak_receipt_symbol(frame, words)):
         return None
     if waking and single_tab:
-        stars = [t for t, _, _ in words_in(words, (150, 78, 365, 124), 0)]
+        stars_area = layout.bounds_ltrb_to_canvas((150, 78, 365, 124), "left", v_anchor="top")
+        stars = [t for t, _, _ in words_in(ev, stars_area, 0)]
         if stars.count("★") >= 2 and any(t in ("¥", "￥") for t in stars):
             return "recheck_star"
-    for t, x, y in words_in(words, (480, 8, 850, 48), 0):
-        if t in ("¥", "￥", "€", "$", "£") and abs(y - 28) <= 6 and min(abs(x - u) for u in (497, 650, 826)) <= 7:
+    wallet_area = layout.bounds_ltrb_to_canvas((480, 8, 850, 48), "right", v_anchor="top")
+    bal_xs = tuple(layout.x_to_canvas(u, "right") for u in (497, 650, 826))
+    for t, x, y in words_in(ev, wallet_area, 0):
+        if t in ("¥", "￥", "€", "$", "£") and abs(y - 28) <= 6 and min(abs(x - u) for u in bal_xs) <= 7:
             return "recheck_wallet"
     return None
 
@@ -94,41 +121,54 @@ def _home_symbol_recheck(frame, words, *, waking=False):
 def _n74_stage_claim(frame, words, home, target):
     # A chapter tile's yellow Claim button can resemble a race settlement.
     # The only navigation target here is the independently matched Home icon.
+    layout = layout_of_frame(frame)
+    ev = Evidence.for_frame(words, frame)
     x, y = target
-    if not (915 <= x <= 1240 and 577 <= y <= 633 and _home_icon(frame, home) and _back_arrow(frame)):
+    cl, ct, cr, cb = layout.bounds_ltrb_to_canvas((915, 577, 1240, 633), "center", v_anchor="center")
+    if not (cl <= x <= cr and ct <= y <= cb and _home_icon(frame, home) and _back_arrow(frame)):
         return False
-    header = {t.replace("0", "O") for t, _, _ in words_in(words, (173, 66, 463, 151), .75)}
-    chapters = {t for t, _, _ in words_in(words, (70, 205, 249, 624), .76)}
+    hdr_area = layout.bounds_ltrb_to_canvas((173, 66, 463, 151), "left", v_anchor="top")
+    chap_area = layout.bounds_ltrb_to_canvas((70, 205, 249, 624), "left", v_anchor="center")
+    sy0 = int(round(layout.y_to_canvas(205, "center")))
+    sy1 = int(round(layout.y_to_canvas(266, "center")))
+    header = {t.replace("0", "O") for t, _, _ in words_in(ev, hdr_area, .75)}
+    chapters = {t for t, _, _ in words_in(ev, chap_area, .76)}
     return ({"HYUNDAI", "NVISION74"} <= header
             and {"章节1", "章节2", "章节3", "章节4"} <= chapters
             and any(re.fullmatch(r"阶段(?:[1-9]|1[0-9]|20)", t)
-                    for t, _, _ in words_in(words, (x-100, 205, x+100, 266), .75))
-            and any(t == "领取" for t, _, _ in words_in(words, (x-40, y-22, x+40, y+22), .86))
+                    for t, _, _ in words_in(ev, (x-100, sy0, x+100, sy1), .75))
+            and any(t == "领取" for t, _, _ in words_in(ev, (x-40, y-22, x+40, y+22), .86))
             and not re.search("确定|确认|取消|是否|放弃|恭喜|比赛结果|广告|售价|燃油|试驾|支付|礼包|CONFIRM|CANCEL", merged(words)))
 
 
 def _event_unlock_later(frame, words, popup):
     """Only the white defer button on the full-page Special Events unlock."""
+    canvas, layout = try_to_height_720p(frame)
     if (not popup or popup.kind != CommonPopupKind.CHECK_IT_LATER_UNLOCK
-            or popup.action != PopupActionKind.CLICK_TARGET or frame.shape != (720, 1280, 3)):
+            or popup.action != PopupActionKind.CLICK_TARGET or canvas is None):
         return
-    evidence = Evidence.read(words)
+    evidence = Evidence.for_frame(words, canvas)
     if (risk_words(words) or reminder_conflict(evidence) or PRICE_OR_CONFIRMATION.search(evidence.all_text)
             or re.search("不再提示|更新|领取|升星", evidence.all_text)):
         return
 
-    def unique(text, left, top, right, bottom):
+    def unique(text, left, top, right, bottom, *, anchor="left", v_anchor="top"):
+        bounds = layout.bounds_ltrb_to_canvas((left, top, right, bottom), anchor, v_anchor=v_anchor)
         word = only(w for w in evidence.words if w.text.rstrip("!") == text)
-        if word and word.score >= .90 and word.inside((left, top, right, bottom)):
+        if word and word.score >= .90 and word.inside(bounds):
             return word.point
 
-    later = unique("稍后查看", 732, 628, 780, 660)
-    if (not later or later != popup.target or not unique("带我去", 1050, 628, 1120, 660)
-            or not unique("恭喜", 75, 42, 188, 110) or not unique("你已解锁", 70, 110, 185, 155)
-            or not unique("特殊赛事", 110, 161, 265, 226)):
+    later = unique("稍后查看", 732, 628, 780, 660, anchor="right", v_anchor="bottom")
+    if (not later or later != popup.target
+            or not unique("带我去", 1050, 628, 1120, 660, anchor="right", v_anchor="bottom")
+            or not unique("恭喜", 75, 42, 188, 110, anchor="left", v_anchor="top")
+            or not unique("你已解锁", 70, 110, 185, 155, anchor="left", v_anchor="top")
+            or not unique("特殊赛事", 110, 161, 265, 226, anchor="left", v_anchor="top")):
         return
-    white = frame[618:673, 625:893]
-    green = frame[618:673, 970:1190]
+    wx, wy, ww, wh = layout.roi_xywh_to_canvas((625, 618, 268, 55), "right", v_anchor="bottom")
+    gx, gy, gw, gh = layout.roi_xywh_to_canvas((970, 618, 220, 55), "right", v_anchor="bottom")
+    white = canvas[wy:wy + wh, wx:wx + ww]
+    green = canvas[gy:gy + gh, gx:gx + gw]
     if (np.mean(white.min(axis=2) > 228) >= .78
             and np.mean((green[:, :, 1] > 210) & (green[:, :, 0] < 145) & (green[:, :, 2] > 105)) >= .60):
         return later
@@ -136,6 +176,13 @@ def _event_unlock_later(frame, words, popup):
 
 def route(frame, words, goal, home, *, waking=False):
     goal = canonical_goal(goal)
+    layout = layout_of_frame(frame)
+    ev = Evidence.for_frame(words, frame)
+    home_pt = _home_point(frame)
+    back_pt = _back_point(frame, (40, 30))
+    back_duel_pt = _back_point(frame, (38, 30))
+    tab_pad = 45 if layout.is_ultrawide else 0
+    cont_area = layout.bounds_ltrb_to_canvas((930, 600, 1264, 704), "right", v_anchor="bottom")
 
     if CRITICAL.search(merged(words)):
         raise Halt("请先处理账号或网络提示")
@@ -172,7 +219,7 @@ def route(frame, words, goal, home, *, waking=False):
     if popup and popup.kind == CommonPopupKind.SETTLEMENT_CONTINUE and popup.target:
         if goal == "daily" and _n74_stage_claim(frame, words, home, popup.target):
             reject_risk(Sample(frame, words, None, None), popup=popup)
-            return "home", (1250, 30)
+            return "home", home_pt
         key = settlement_button(frame, words, popup.target)
         obs = ResultObservation.read(words)
         if key == "standings" and not (obs.standings and obs.values.get("race_time")):
@@ -181,7 +228,7 @@ def route(frame, words, goal, home, *, waking=False):
             return key, popup.target
         # Practice and other menus also have a green Continue. Never press it.
         if (not waking or not (_home_icon(frame, home) or _back_arrow(frame))
-                or not any(t == "继续" for t, _, _ in words_in(words, (930, 600, 1264, 704), .89))
+                or not any(t == "继续" for t, _, _ in words_in(ev, cont_area, .89))
                 or re.search("比赛结果|比赛奖励|你的用时|你的排名|总金币|评级分|结算|观看广告|领取|恭喜", merged(words))):
             return None
         popup = None
@@ -192,15 +239,18 @@ def route(frame, words, goal, home, *, waking=False):
         if winning_dialog(words):
             # The daily loop verifies the previous series and both time columns.
             return "ready", "winning_finish_dialog"
+        sel_title_area = layout.bounds_ltrb_to_canvas((40, 60, 235, 105), "left", v_anchor="top")
+        sel_sub_area = layout.bounds_ltrb_to_canvas((40, 100, 600, 140), "left", v_anchor="top")
+        sel_auto_area = layout.bounds_ltrb_to_canvas((913, 630, 1180, 710), "right", v_anchor="bottom")
         if (not popup and _back_arrow(frame)
-                and any(t == "车辆选择" for t, _, _ in words_in(words, (40, 60, 235, 105), .93))
+                and any(t == "车辆选择" for t, _, _ in words_in(ev, sel_title_area, .93))
                 and any(re.fullmatch(r"为.{3,28}赛道选择车辆", t)
-                        for t, _, _ in words_in(words, (40, 100, 600, 140), .90))
-                and any(t == "自动选择" for t, _, _ in words_in(words, (913, 630, 1180, 710), .93))):
+                        for t, _, _ in words_in(ev, sel_sub_area, .90))
+                and any(t == "自动选择" for t, _, _ in words_in(ev, sel_auto_area, .93))):
             reject_risk(Sample(frame, words, None, None))
             if re.search("确认|确定|是否|取消|放弃|CONFIRM|CANCEL", merged(words)):
                 raise Halt("擂台选车页存在未确认的提示")
-            return "back_duel_selection", (38, 30)
+            return "back_duel_selection", back_duel_pt
         from .gauntlet_daily_fsm import observe_gauntlet_screen, GauntletScreenState
         page = observe_gauntlet_screen(words, frame=frame)
         if page.screen == GauntletScreenState.OPPONENT_INFO_MODAL:
@@ -235,21 +285,24 @@ def route(frame, words, goal, home, *, waking=False):
         raise Halt("请先处理当前对决进度")
     if waking:
         if _home_icon(frame, home):
-            return "home", (1250, 30)
+            return "home", home_pt
         if _back_arrow(frame):
-            return "back_menu", (40, 30)
-    hub = milestone_events(words)
+            return "back_menu", back_pt
+    hub = milestone_events(words, frame=frame)
     if hub is not None and (goal == "classic" or isinstance(goal, Event)):
         from .mp_closed import closed_cards
         if (None if goal == "classic" else goal) in closed_cards(words):
             return "ready", "event_ended"
-    if goal == "classic" and upper_entry(words) and any(
-            t in ("多人", "多人游戏") for t, _, _ in words_in(words, (660, 610, 908, 720), .85)):
+    mp_tab_area = layout.bounds_ltrb_to_canvas((660 - tab_pad, 605, 908 + tab_pad, 720), "center", v_anchor="bottom")
+    daily_tab_area = layout.bounds_ltrb_to_canvas((440 - tab_pad, 605, 680 + tab_pad, 720), "center", v_anchor="bottom")
+    if goal == "classic" and upper_entry(words, frame=frame) and any(
+            t in ("多人", "多人游戏") for t, _, _ in words_in(ev, mp_tab_area, .85)):
         return "ready", "hub"
-    if goal not in ("garage", "daily", "classic") and (hub is not None or any(locate_entry(words, e) for e in (Event.TRIAL, Event.WEEKEND))):
+    if goal not in ("garage", "daily", "classic") and (
+            hub is not None or any(locate_entry(words, e, frame=frame) for e in (Event.TRIAL, Event.WEEKEND))):
         if goal in ("all", "main") and hub is None:
             return None
-        if isinstance(goal, Event) and not locate_entry(words, goal):
+        if isinstance(goal, Event) and not locate_entry(words, goal, frame=frame):
             return None
         return "ready", "hub"
     classic = read_mp_lobby_status(words, frame=frame).on_intro_screen
@@ -257,14 +310,16 @@ def route(frame, words, goal, home, *, waking=False):
     if (goal == "classic" and classic) or (lobby is not None and lobby == goal):
         return "ready", "lobby"
     if goal == "daily" and any(t in ("每日", "赛事", "每日赛事") for t, _, _ in
-                                words_in(words, (440, 605, 680, 720), .8)) and any(
-            t in ("多人", "多人游戏") for t, _, _ in words_in(words, (660, 605, 908, 720), .85)):
+                                words_in(ev, daily_tab_area, .8)) and any(
+            t in ("多人", "多人游戏") for t, _, _ in words_in(ev, mp_tab_area, .85)):
         return "ready", "daily_tab"
     if _home_icon(frame, home):
-        return "home", (1250, 30)
-    tab = [(x, y) for t, x, y in words_in(words, (668, 608, 908, 720), .85)
+        return "home", home_pt
+    mp_click_area = layout.bounds_ltrb_to_canvas((668 - tab_pad, 608, 908 + tab_pad, 720), "center", v_anchor="bottom")
+    all_tabs_area = layout.bounds_ltrb_to_canvas((0, 610, 1280, 720), "stretch", v_anchor="bottom")
+    tab = [(x, y) for t, x, y in words_in(ev, mp_click_area, .85)
            if t in ("多人", "多人游戏", "MULTIPLAYER")]
-    others = {t for t, _, _ in words_in(words, (0, 610, 1280, 720), .8)}
+    others = {t for t, _, _ in words_in(ev, all_tabs_area, .8)}
     distinct_home_slots = sum((
         bool(others & {"通行证", "传奇通行证"}),
         bool(others & {"赛季", "赛季赛事"}),
@@ -280,24 +335,26 @@ def route(frame, words, goal, home, *, waking=False):
         if goal == "daily":
             return "ready", "daily_tab"
         if goal == "garage":
-            links = [(x,y) for t,x,y in words_in(words, (0,0,460,135), .93) if t in ("车库", "我的车库", "GARAGE")]
+            garage_area = layout.bounds_ltrb_to_canvas((0, 0, 460, 135), "left", v_anchor="top")
+            links = [(x, y) for t, x, y in words_in(ev, garage_area, .93) if t in ("车库", "我的车库", "GARAGE")]
             if len(links) == 1:
                 return "garage_tab", links[0]
             raise Halt("未确认车库入口，请在车库列表启动")
-        if any("系列赛" in t for t, _, _ in words_in(words, (0, 330, 1280, 510), .7)):
+        series_area = layout.bounds_ltrb_to_canvas((0, 330, 1280, 510), "stretch", v_anchor="center")
+        if any("系列赛" in t for t, _, _ in words_in(ev, series_area, .7)):
             return None  # A partial hub read is not permission to reselect the tab.
         return "tab", tab[0]
     if _back_arrow(frame):
         if classic or lobby:
-            return "back_lobby", (40, 30)
+            return "back_lobby", back_pt
         if re.search("车辆详情|TOUCHDRIVE", merged(words)):
-            return "back_detail", (40, 30)
+            return "back_detail", back_pt
         if re.search("车库|只看我的车|仅拥有", merged(words)):
-            return "back_list", (40, 30)
+            return "back_list", back_pt
         if "每日车辆战利品" in merged(words) and "俱乐部奖励" in merged(words):
-            return "back_loot", (40, 30)
+            return "back_loot", back_pt
         if re.search("每日赛事|赛季通行证", merged(words)):
-            return "back_event", (40, 30)
+            return "back_event", back_pt
     return None
 
 
@@ -318,7 +375,7 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
     native = capture is frame_of
     from .mp_closed import SeasonCollection
     claims = SeasonCollection() if collect_ended and not menu_only else None
-    folder = root / "debug/navigation"
+    folder = getattr(getattr(context, "storage", None), "data_root", root) / "debug/navigation"
     guard = DailyGuard(context, capture, ocr, sleep, folder if native else None, checkpoint=checkpoint)
     home = navigation_template(root)
     started = monotonic()
@@ -383,7 +440,7 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
 
     def inspect(frame, *, first=False):
         nonlocal hint, cup_home, price_reference, season_reference, banner_wallet
-        words = ocr(context, frame, (0, 0, 1280, 720))
+        words = ocr(context, frame, full_frame_roi(frame))
         check()
         if (goal == "gauntlet" and "对手信息" in merged(words) and "用户ID" in merged(words)
                 and not risk_words(words)):
@@ -437,10 +494,11 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
                 hub, checked = proof
                 if cup_home and cup_home != hub:
                     raise Halt("杯赛返回前胜场、票数或余额发生变化")
-                if route(frame, checked, goal, home, waking=bool(join)) == ("home", (1250, 30)):
+                home_pt = _home_point(frame)
+                if route(frame, checked, goal, home, waking=bool(join)) == ("home", home_pt):
                     cup_home = hub
                     step["screen"] = f"{hub.title} 级杯 · 已核实三栏单人奖励"
-                    return "cup_home", (1250, 30)
+                    return "cup_home", home_pt
         cup_home = None
         result = result or route(frame, words, goal, home, waking=bool(join and not join.pending)) or ("unknown", None)
         if menu_only and result[0] in ("standings", "rewards", "skip_ad", "showcase"):
@@ -497,7 +555,7 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
                 if len(ads) >= 5:
                     raise Halt("hms_limit")
                 repeated_ad = 0
-                hms.dismiss_one(guard, frame, target, lambda f: ocr(context,f,(0,0,1280,720)), check, steps)
+                hms.dismiss_one(guard, frame, target, lambda f: ocr(context, f, full_frame_roi(f)), check, steps)
                 ads.append(frame.copy())
                 _emit_mp_gui_log(context, f"华为端 · 已核对今日不再展示并点击关闭，第 {len(ads)} 张")
                 continue
@@ -562,14 +620,15 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
                 identity = key, str(len(claims.collected))
             menu = join is not None and key in ("home", "back_menu")
             if menu:
-                sample = cv2.resize(frame[64:610], (64, 28), interpolation=cv2.INTER_AREA)
+                y_bot = int(round(layout_of_frame(frame).y_to_canvas(610, "bottom")))
+                sample = cv2.resize(frame[64:y_bot], (64, 28), interpolation=cv2.INTER_AREA)
                 page_id = next((i for i, old in enumerate(menu_pages)
                                 if (cv2.absdiff(old, sample).mean(axis=2) > 28).mean() < .12),
                                len(menu_pages))
                 identity = key, str(page_id)
                 if (identity == last and key == "home" and unchanged >= 2
                         and _back_arrow(frame)):
-                    key, target = "back_menu", (40, 30)
+                    key, target = "back_menu", _back_point(frame, (40, 30))
                     identity = key, str(page_id)
                     step.update(page=key, target=target)
             if identity == last:
@@ -610,9 +669,13 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
                     raise Halt("提示页已变化，请检查当前画面")
             else:
                 x, y = target
-                box = (max(0, y-18), max(0, x-28), 56, 36)
+                fh, fw = fresh.shape[:2]
+                by0 = max(0, min(fh - 36, y - 18))
+                bx0 = max(0, min(fw - 56, x - 28))
+                box = (by0, bx0, min(56, fw - bx0), min(36, fh - by0))
                 if key == "season_claim":
-                    box = (486, 492, 294, 75)
+                    sx, sy, sw, sh = layout_of_frame(fresh).roi_xywh_to_canvas((492, 486, 294, 75), "center", v_anchor="bottom")
+                    box = (sy, sx, sw, sh)
                 if key in ("standings","rewards","skip_ad","showcase"):
                     verify_anchors(fresh, frame, [box], settlement=key)
                 if not _stable_control((previous[2], frame, fresh), box):

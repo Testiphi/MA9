@@ -80,6 +80,7 @@ CANONICAL_NODES: dict[str, NavNode] = {
         NavNode("car.list", "选车·车辆选择页", "garage"),
         NavNode("car.detail", "选车·车辆详情页", "garage"),
         NavNode("modal.promo", "弹窗·促销或通知", "modal"),
+        NavNode("modal.account_conflict", "系统弹窗·异地登录顶号", "modal"),
         NavNode("reward.reveal", "结算·卡包奖励展示", "modal"),
         NavNode("unknown", "未索引页面", "unknown"),
     )
@@ -99,7 +100,7 @@ HOME_TAB_COORDS_720P: dict[str, tuple[int, int]] = {
 TOP_BAR_COORDS_720P: dict[str, tuple[int, int]] = {
     "garage.list": (95, 27),
     "profile.hall_of_fame": (335, 27),
-    "missions.daily_goals": (430, 27),
+    "missions.daily_goals": (440, 27),
     "shop.packs": (1106, 27),
 }
 
@@ -112,6 +113,7 @@ class NavEdge:
     kind: str  # "tap" | "home_icon" | "back_arrow" | "close_modal"
     target_720p: tuple[int, int] | None = None
     anchor: str = "center"
+    v_anchor: str = "top"
     cost: float = 1.0
     note: str = ""
 
@@ -128,6 +130,9 @@ class ScreenObservation:
     balances: tuple[int, int] | None = None
     badges: dict[str, bool] = field(default_factory=dict)
     discovered: dict[str, Any] = field(default_factory=dict)
+    # Live screen-space [x, y] anchors extracted via OCR / template / icon-cluster detection
+    # (preferred over fallback 720p coordinates during navigation execution).
+    anchors: dict[str, list[int]] = field(default_factory=dict)
 
     @property
     def is_home(self) -> bool:
@@ -181,35 +186,227 @@ def _normalize_720p(frame: np.ndarray) -> tuple[np.ndarray, ViewportLayout]:
     return canvas, vp
 
 
-def _bottom_tab_hits(rows: list[dict]) -> set[str]:
-    found: set[str] = set()
+def _box_center(box, canvas: np.ndarray | None = None) -> tuple[float, float] | None:
+    if canvas is not None and getattr(canvas, "ndim", 0) >= 2:
+        ch, cw = int(canvas.shape[0]), int(canvas.shape[1])
+        return center(box, max_width=max(1280, cw), max_height=max(720, ch))
+    return center(box, max_width=2560, max_height=1440)
+
+
+def _bottom_tab_anchors(rows: list[dict], canvas_height: int = 720, canvas_width: int = 1280) -> dict[str, list[int]]:
+    """Extract live OCR centers for all visible Home bottom tabs (handles two-line Chinese labels)."""
+    buckets: dict[str, list[tuple[float, float]]] = {}
+    y_min = max(595, int(canvas_height) - 116)
+    y_max = int(canvas_height) + 4
+    mw, mh = max(1280, int(canvas_width)), max(720, int(canvas_height))
     for r in rows:
         if confidence(r) < 0.78:
             continue
-        pt = center(r.get("box"))
-        if not pt or not (608 <= pt[1] <= 720):
+        pt = center(r.get("box"), max_width=mw, max_height=mh)
+        if not pt or not (y_min <= pt[1] <= y_max):
             continue
         t = compact(r.get("text", ""))
         if any(k in t for k in ("通行证", "传奇")):
-            found.add("home.pass")
+            buckets.setdefault("home.pass", []).append(pt)
         if "赛季" in t:
-            found.add("home.season")
+            buckets.setdefault("home.season", []).append(pt)
         if "每日" in t:
-            found.add("home.daily")
-        if "多人" in t or "游戏" == t and 650 <= pt[0] <= 870:
-            found.add("home.multiplayer")
+            buckets.setdefault("home.daily", []).append(pt)
+        if "多人" in t or ("游戏" == t and 650 <= pt[0] <= 870):
+            buckets.setdefault("home.multiplayer", []).append(pt)
         if "俱乐部" in t:
-            found.add("home.club")
+            buckets.setdefault("home.club", []).append(pt)
         if "单人" in t or ("模式" == t and pt[0] >= 1070):
-            found.add("home.single")
-    return found
+            buckets.setdefault("home.single", []).append(pt)
+    out: dict[str, list[int]] = {}
+    for tab_id, pts in buckets.items():
+        cx = int(round(sum(p[0] for p in pts) / len(pts)))
+        cy = int(round(sum(p[1] for p in pts) / len(pts)))
+        out[tab_id] = [cx, cy]
+    return out
 
 
-def _active_home_tab_by_brightness(canvas_720p: np.ndarray) -> str | None:
+def _bottom_tab_hits(rows: list[dict], canvas_height: int = 720, canvas_width: int = 1280) -> set[str]:
+    return set(_bottom_tab_anchors(rows, canvas_height=canvas_height, canvas_width=canvas_width).keys())
+
+
+# Canonical CN Asphalt 9 Shop left-sidebar category labels (excluding Home bottom tabs)
+SHOP_EXCLUSIVE_TABS: tuple[str, ...] = (
+    "高级通行证",
+    "新手专属",
+    "限时钜惠",
+    "热销",
+    "每日超能包",
+    "限时商品包",
+    "卡牌包",
+    "多人游戏",
+    "对决",
+    "专享特惠",
+    "传奇商店",
+    "外观自定义",
+    "货币",
+    "每日特惠",
+    "免费福利",
+    "精选特惠",
+    "超值特惠",
+    "点券",
+    "车库包",
+    "特惠包",
+)
+SHOP_SHARED_TABS: tuple[str, ...] = (
+    "狂飙寻宝",
+    "特殊赛事",
+    "车手联会",
+)
+
+
+def _detect_back_arrow(canvas: np.ndarray) -> bool:
+    """Detect top-left ``<`` back arrow, tolerating minor 1-8px SurfaceFlinger pillarbox/cutout shifts."""
+    if _back_arrow(canvas):
+        return True
+    ch, cw = int(canvas.shape[0]), int(canvas.shape[1])
+    if ch < 56 or cw < 80:
+        return False
+    # Check small horizontal shifts (e.g. 1-8px black pillarbox when mirroring 3040x1904 into 1280x800)
+    for dx in (1, 2, 3, 4, 6, 8):
+        corner = canvas[:48, dx : dx + 58]
+        if corner.shape[0] < 48 or corner.shape[1] < 58:
+            continue
+        if (corner.min(axis=2) > 210).mean() > 0.84 and all(
+            (corner[y : y + 5, x : x + 5].max(axis=2) < 115).mean() > 0.16
+            for x, y in ((31, 27), (41, 15), (41, 39))
+        ):
+            return True
+    return False
+
+
+def _detect_home_icon(
+    canvas: np.ndarray,
+    rows: list[dict],
+    home_tpl: np.ndarray | None,
+    *,
+    has_balances: bool = False,
+) -> bool:
+    """Detect top-right Home house icon, tolerating minor pillarbox/safe-inset shifts."""
+    if home_tpl is not None and _home_icon(canvas, home_tpl):
+        return True
+    ch, cw = int(canvas.shape[0]), int(canvas.shape[1])
+    if ch < 60 or cw < 100:
+        return False
+    if home_tpl is not None:
+        x0 = max(0, cw - 72)
+        region = canvas[:60, x0:cw]
+        th, tw = home_tpl.shape[:2]
+        if region.shape[0] >= th and region.shape[1] >= tw:
+            _, score, _, (mx, my) = cv2.minMaxLoc(cv2.matchTemplate(region, home_tpl, cv2.TM_CCOEFF_NORMED))
+            if (
+                score >= 0.90
+                and 0 <= mx <= max(18, region.shape[1] - tw)
+                and 2 <= my <= 12
+                and float(cv2.absdiff(region[my : my + th, mx : mx + tw], home_tpl).mean()) < 20.0
+            ):
+                return True
+    patch = canvas[14:46, max(0, cw - 46) : max(1, cw - 10)]
+    if patch.size == 0:
+        return False
+    has_top_right_cue = has_balances or daily_screen.text_in(rows, (cw - 280, 2, cw - 65, 56), 0.72) != ""
+    return bool(
+        float((patch.min(axis=2) >= 185).mean()) >= 0.22
+        and not has_yellow_exclamation_badge(canvas, cw - 52, 5, cw - 4, 55)
+        and has_top_right_cue
+        and float(patch.std()) >= 42.0
+    )
+
+
+def _locate_top_bar_anchors(
+    canvas: np.ndarray,
+    rows: list[dict],
+    *,
+    has_home: bool,
+    has_back: bool,
+    top_bar_dimmed: bool,
+) -> dict[str, list[int]]:
+    """Dynamically locate live top-bar targets without hardcoded pixel assumptions."""
+    anchors: dict[str, list[int]] = {}
+    if top_bar_dimmed:
+        return anchors
+    ch, cw = int(canvas.shape[0]), int(canvas.shape[1])
+
+    # 1. Shop button from live OCR ("免费包" / "全新促销" / "商店" / "商城")
+    for r in rows:
+        if confidence(r) < 0.72:
+            continue
+        pt = _box_center(r.get("box"), canvas)
+        if not pt or not (cw - 320 <= pt[0] <= cw - 55 and 2 <= pt[1] <= 58):
+            continue
+        t = compact(r.get("text", ""))
+        if any(k in t for k in ("免费包", "全新促销", "商店", "商城")):
+            anchors["shop.packs"] = [int(round(pt[0])), int(round(pt[1]))]
+            break
+
+    # 2. Garage counter from live OCR ("295" / "222" in top-left)
+    for r in rows:
+        if confidence(r) < 0.80:
+            continue
+        pt = _box_center(r.get("box"), canvas)
+        if not pt or not (50 <= pt[0] <= 230 and 4 <= pt[1] <= 52):
+            continue
+        if re.fullmatch(r"\d{1,4}", compact(r.get("text", ""))):
+            anchors["garage.list"] = [int(round(pt[0])), int(round(pt[1]))]
+            break
+
+    # 3. Missions clipboard & Profile icons via live bright-icon cluster scan in top bar.
+    #    Use max-channel luma (>=190) OR pure-white (>=175) so glowing gold-yellow icons
+    #    (where B channel is ~0 when notification glow is active) are ALWAYS located!
+    bar = canvas[8:48, :, :]
+    bright = ((bar.min(axis=2) >= 175) | (bar.max(axis=2) >= 190)).mean(axis=0)
+    clusters: list[tuple[int, int, int]] = []
+    in_s, s0 = False, 0
+    for x, v in enumerate(bright):
+        if v > 0.08 and not in_s:
+            in_s, s0 = True, x
+        elif v <= 0.08 and in_s:
+            in_s = False
+            if x - s0 >= 8:
+                clusters.append((s0, x, (s0 + x) // 2))
+    if in_s and len(bright) - s0 >= 8:
+        clusters.append((s0, len(bright), (s0 + len(bright)) // 2))
+
+    # Rightmost icon cluster in [385..495] is the Missions clipboard icon (428 on Home, 440-448 on sub-pages)
+    mission_cands = [c for c in clusters if 385 <= c[2] <= 495 and (c[1] - c[0]) <= 95]
+    if mission_cands:
+        anchors["missions.daily_goals"] = [int(mission_cands[-1][2]), 27]
+
+    # Hall of Fame / Profile icon sits immediately left of Missions (around x in [295..384])
+    profile_cands = [c for c in clusters if 295 <= c[2] <= 384 and (c[1] - c[0]) <= 85]
+    if profile_cands:
+        anchors["profile.hall_of_fame"] = [int(profile_cands[-1][2]), 27]
+
+    # 4. Home house icon center when visible inside canvas at top-right
+    if has_home:
+        home_cands = [c for c in clusters if c[2] >= cw - 65]
+        if home_cands:
+            anchors["escape:home_icon"] = [int(home_cands[-1][2]), 28]
+
+    # 5. Top-left `<` back arrow anchor when detected
+    if has_back:
+        anchors["escape:back_arrow"] = [38, 28]
+    return anchors
+
+
+def _active_home_tab_by_brightness(
+    canvas_720p: np.ndarray,
+    bottom_anchors: dict[str, list[int]] | None = None,
+) -> str | None:
     """In Asphalt 9 Home, the active bottom tab tile has a bright white fill (mean > 195)."""
+    ch, cw = int(canvas_720p.shape[0]), int(canvas_720p.shape[1])
+    y0, y1 = max(0, ch - 78), max(1, ch - 14)
     best_tab, best_score = None, 0.0
-    for tab_id, (cx, _cy) in HOME_TAB_COORDS_720P.items():
-        patch = canvas_720p[642:706, max(0, cx - 70) : min(1280, cx + 70)]
+    for tab_id, (fallback_cx, _cy) in HOME_TAB_COORDS_720P.items():
+        cx = int(bottom_anchors[tab_id][0]) if (bottom_anchors and tab_id in bottom_anchors) else fallback_cx
+        patch = canvas_720p[y0:y1, max(0, cx - 70) : min(cw, cx + 70)]
+        if patch.size == 0:
+            continue
         white_ratio = float((patch.min(axis=2) >= 210).mean())
         if white_ratio >= 0.32 and white_ratio > best_score:
             best_score = white_ratio
@@ -217,32 +414,75 @@ def _active_home_tab_by_brightness(canvas_720p: np.ndarray) -> str | None:
     return best_tab
 
 
+def _is_active_shop_tab_glyph(canvas: np.ndarray, x: int, y: int, w: int, h: int) -> tuple[bool, float]:
+    """Detect active Shop left-sidebar tab by its physical gold-yellow glyph color (R-B >= 45, G-B >= 35)."""
+    ch, cw = int(canvas.shape[0]), int(canvas.shape[1])
+    x0, y0 = max(0, int(x)), max(0, int(y))
+    x1, y1 = min(cw, int(x + w)), min(ch, int(y + h))
+    if x1 <= x0 + 2 or y1 <= y0 + 2:
+        return False, 0.0
+    patch = canvas[y0:y1, x0:x1]
+    flat = patch.reshape(-1, 3)
+    k = min(30, flat.shape[0])
+    top_k = flat[np.argsort(flat.max(axis=1))[-k:]]
+    b, g, r = top_k.mean(axis=0)
+    rb = float(r - b)
+    gb = float(g - b)
+    return bool(rb >= 45.0 and gb >= 35.0 and r >= 150.0), rb
+
+
 def _discover_shop_state(canvas: np.ndarray, rows: list[dict]) -> dict[str, Any]:
+    ch, cw = int(canvas.shape[0]), int(canvas.shape[1])
+    eh = max(0, ch - 720)
     tabs: list[dict[str, Any]] = []
     free_buttons: list[dict[str, Any]] = []
+    best_active_title: str | None = None
+    best_active_score = 0.0
     for r in rows:
-        if confidence(r) < 0.80:
+        conf = confidence(r)
+        if conf < 0.68:
             continue
         box = r.get("box")
         if not box or len(box) != 4:
             continue
-        x, y, w, h = box
+        x, y, w, h = (int(round(v)) for v in box)
         cx, cy = x + w // 2, y + h // 2
         txt = compact(r.get("text", ""))
-        if 45 <= cx <= 205 and 75 <= cy <= 705 and len(txt) >= 2:
-            y_top = max(62, y - 34)
-            yellow_badge = has_yellow_exclamation_badge(canvas, 225, y_top, 268, min(715, y + 18))
-            tabs.append({"title": txt, "center": [cx, cy], "yellow_badge": yellow_badge})
-        elif txt == "免费" and cx >= 240 and 280 <= cy <= 670:
-            btn_box = (max(220, cx - 70), max(260, cy - 18), min(1265, cx + 70), min(685, cy + 18))
+        if 25 <= cx <= 235 and 60 <= cy <= ch - 6 and len(txt) >= 2:
+            y_top = max(56, y - 42)
+            yellow_badge = has_yellow_exclamation_badge(canvas, 205, y_top, min(cw - 4, 275), min(ch - 2, y + 22))
+            is_active, act_score = _is_active_shop_tab_glyph(canvas, x, y, w, h)
+            if is_active and act_score > best_active_score:
+                best_active_score = act_score
+                best_active_title = txt
+            tabs.append(
+                {
+                    "title": txt,
+                    "center": [cx, cy],
+                    "yellow_badge": yellow_badge,
+                    "active": is_active,
+                }
+            )
+        elif conf >= 0.78 and txt == "免费" and cx >= 230 and 240 <= cy <= ch - 12:
+            # Tight +/-40px box clamped right of left sidebar (x>=250) so partially visible edge cards never sample dark navy
+            x_left = max(250, cx - 40)
+            x_right = min(cw - 10, max(x_left + 12, cx + 40))
+            btn_box = (x_left, max(225, cy - 16), x_right, min(ch - 10, cy + 16))
             if is_gold_yellow_button(canvas, btn_box):
                 free_buttons.append({"center": [cx, cy], "box": list(btn_box)})
     tabs.sort(key=lambda item: item["center"][1])
+    if best_active_title is not None:
+        for item in tabs:
+            item["active"] = item["title"] == best_active_title
     free_buttons.sort(key=lambda item: (item["center"][0], item["center"][1]))
-    return {"shop_tabs": tabs, "free_buttons": free_buttons}
+    return {
+        "shop_tabs": tabs,
+        "active_tab": best_active_title,
+        "free_buttons": free_buttons,
+    }
 
 
-def _discover_season_sidebar(rows: list[dict], vehicles: Iterable[dict]) -> list[dict[str, Any]]:
+def _discover_season_sidebar(rows: list[dict], vehicles: Iterable[dict], *, extra_h: int = 0) -> list[dict[str, Any]]:
     veh_tuple = tuple(vehicles)
     events: list[dict[str, Any]] = []
     for r in rows:
@@ -253,29 +493,91 @@ def _discover_season_sidebar(rows: list[dict], vehicles: Iterable[dict]) -> list
             continue
         x, y, w, h = box
         cx, cy = x + w // 2, y + h // 2
-        if not (35 <= cx <= 405 and 85 <= cy <= 595):
+        if not (35 <= cx <= 405 and 85 <= cy <= 595 + extra_h):
             continue
         txt = compact(r.get("text", ""))
         if txt in ("周末爆冲", "特殊赛事", "称霸模式", "狂飙寻宝", "寻宝"):
-            raw_title = daily_screen.text_in(rows, (38, max(58, cy - 100), 408, cy - 8), 0.72)
+            norm_kind = "狂飙寻宝" if txt == "寻宝" else txt
+            y_top_offset = 125 if txt == "寻宝" else 100
+            raw_title = daily_screen.text_in(rows, (38, max(58, cy - y_top_offset), 408, cy - (26 if txt == "寻宝" else 8)), 0.72)
             car = match_catalog_car(raw_title, veh_tuple) if veh_tuple else (raw_title or None)
-            events.append({"kind": txt, "car": car or raw_title, "y": cy})
+            events.append({"kind": norm_kind, "car": car or raw_title, "y": cy})
         elif "SP600" in txt.upper() or "车联" in txt:
             norm_car = txt.upper().replace("0WL", "OWL")
             events.append({"kind": "车联", "car": norm_car, "y": cy})
     return events
 
 
-def _discover_missions_modal(canvas: np.ndarray, rows: list[dict]) -> tuple[str, dict[str, Any]]:
+def _extract_mission_tabs(canvas: np.ndarray, rows: list[dict]) -> dict[str, list[int]]:
+    """Locate live OCR centers of the 4 Missions modal top tabs (成就 / 每日目标 / 赛季任务 / 狂飙寻宝)."""
+    ch = int(canvas.shape[0])
+    eh = max(0, ch - 720)
+    y_max = 185 + eh // 2
+    tabs: dict[str, list[int]] = {}
+    for r in rows:
+        if confidence(r) < 0.65:
+            continue
+        pt = _box_center(r.get("box"), canvas)
+        if not pt or not (40 <= pt[0] <= 840 and 60 <= pt[1] <= y_max):
+            continue
+        txt = compact(r.get("text", ""))
+        if txt == "成就" or ("成就" in txt and len(txt) <= 4):
+            tabs.setdefault("missions.achievements", [int(round(pt[0])), int(round(pt[1]))])
+        elif txt == "每日目标" or ("每日目标" in txt and len(txt) <= 6):
+            tabs.setdefault("missions.daily_goals", [int(round(pt[0])), int(round(pt[1]))])
+        elif txt == "赛季任务" or ("赛季任务" in txt and len(txt) <= 6):
+            tabs.setdefault("missions.season", [int(round(pt[0])), int(round(pt[1]))])
+        elif txt in ("狂飙寻宝", "寻宝") or ("狂飙寻宝" in txt and len(txt) <= 6):
+            tabs.setdefault("missions.treasure", [int(round(pt[0])), int(round(pt[1]))])
+    return tabs
+
+
+def _active_mission_tab_by_brightness(canvas: np.ndarray, mission_tabs: dict[str, list[int]]) -> str | None:
+    """Tie-breaker: active tab in the Missions modal header has higher bright fill than inactive dark tabs."""
+    ch, cw = int(canvas.shape[0]), int(canvas.shape[1])
+    best_id: str | None = None
+    best_score = 0.0
+    for tab_id, (cx, cy) in mission_tabs.items():
+        x0, x1 = max(0, cx - 55), min(cw, cx + 55)
+        y0, y1 = max(0, cy - 16), min(ch, cy + 16)
+        if x1 <= x0 or y1 <= y0:
+            continue
+        patch = canvas[y0:y1, x0:x1]
+        bright_ratio = float((patch.min(axis=2) >= 190).mean())
+        if bright_ratio > best_score:
+            best_score = bright_ratio
+            best_id = tab_id
+    return best_id if best_score >= 0.25 else None
+
+
+def _discover_missions_modal(
+    canvas: np.ndarray,
+    rows: list[dict],
+    *,
+    mission_tabs: dict[str, list[int]] | None = None,
+) -> tuple[str, dict[str, Any]]:
+    ch = int(canvas.shape[0])
+    eh = max(0, ch - 720)
+    dy = eh // 2
+    tabs = mission_tabs if mission_tabs is not None else _extract_mission_tabs(canvas, rows)
     text = merged(rows)
-    if "章节0" in text or "完成任务以获得该奖励" in text or "距赛季结束剩余" in text:
+    left_heading = daily_screen.text_in(rows, (40, 155, 360, 255 + eh), 0.72)
+
+    if (
+        re.search(r"章节\s*0?\d", text)
+        or "完成任务以获得该奖励" in text
+        or "距赛季结束剩余" in text
+        or "赛季任务" in left_heading
+    ):
         sub_id = "missions.season"
-    elif "成就" in daily_screen.text_in(rows, (50, 165, 250, 235), 0.80):
-        sub_id = "missions.achievements"
-    elif "狂飙寻宝" in daily_screen.text_in(rows, (50, 165, 280, 235), 0.80):
+    elif "狂飙寻宝" in left_heading or "完成狂飙寻宝任务" in text:
         sub_id = "missions.treasure"
-    else:
+    elif "每日目标" in left_heading or "完成每日目标" in text:
         sub_id = "missions.daily_goals"
+    elif "成就" in left_heading:
+        sub_id = "missions.achievements"
+    else:
+        sub_id = _active_mission_tab_by_brightness(canvas, tabs) or "missions.daily_goals"
 
     claim_rows: list[dict[str, Any]] = []
     toss_progress: list[int] | None = None
@@ -289,22 +591,25 @@ def _discover_missions_modal(canvas: np.ndarray, rows: list[dict]) -> tuple[str,
         x, y, w, h = box
         cx, cy = x + w // 2, y + h // 2
         txt = compact(r.get("text", ""))
-        if txt == "领取" and confidence(r) >= 0.85 and 1020 <= cx <= 1215 and 170 <= cy <= 695:
+        if txt == "领取" and confidence(r) >= 0.85 and 1020 <= cx <= 1215 and 170 <= cy <= 695 + eh:
             # Verify full-row or right-box gold-yellow highlight (never lime-green 前往 or white 跳过50/观看广告)
-            btn_box = (max(960, cx - 75), max(155, cy - 22), min(1220, cx + 45), min(708, cy + 22))
-            row_box = (430, max(155, cy - 28), 920, min(708, cy + 28))
+            btn_box = (max(960, cx - 75), max(155, cy - 22), min(1220, cx + 45), min(ch - 8, cy + 22))
+            row_box = (430, max(155, cy - 28), 920, min(ch - 8, cy + 28))
             if is_gold_yellow_button(canvas, btn_box) or is_gold_yellow_button(canvas, row_box):
-                label = daily_screen.text_in(rows, (415, max(155, cy - 45), 860, min(710, cy + 25)), 0.75)
+                label = daily_screen.text_in(rows, (415, max(155, cy - 45), 860, min(ch - 8, cy + 25)), 0.75)
                 claim_rows.append({"center": [cx, cy], "label": label})
-        elif txt == "投币" and 410 <= cx <= 580 and 180 <= cy <= 670:
-            prog_txt = daily_screen.text_in(rows, (410, cy, 580, min(710, cy + 85)), 0.75)
+        elif txt == "投币" and 410 <= cx <= 580 and 180 <= cy <= 670 + eh:
+            prog_txt = daily_screen.text_in(rows, (410, cy, 580, min(ch - 8, cy + 85)), 0.75)
             m_prog = re.search(r"(\d+)\s*/\s*(\d+)", prog_txt)
             if m_prog:
                 toss_progress = [int(m_prog.group(1)), int(m_prog.group(2))]
-        elif "立即前往赛事" in txt and 95 <= cx <= 390 and 590 <= cy <= 695:
+        elif "立即前往赛事" in txt and 95 <= cx <= 390 and (590 + dy - 15) <= cy <= 695 + eh:
             go_event_pt = [cx, cy]
     claim_rows.sort(key=lambda item: item["center"][1])
-    disc: dict[str, Any] = {"claimable_missions": claim_rows}
+    disc: dict[str, Any] = {
+        "claimable_missions": claim_rows,
+        "mission_tabs": tabs,
+    }
     if sub_id == "missions.treasure":
         disc["toss_progress"] = toss_progress
         disc["go_event_point"] = go_event_pt
@@ -323,16 +628,13 @@ def identify_screen(
         return ScreenObservation("unknown")
 
     canvas, _vp = _normalize_720p(frame)
+    ch_cur, cw_cur = int(canvas.shape[0]), int(canvas.shape[1])
+    eh_cur = max(0, ch_cur - 720)
+    dy_cur = eh_cur // 2
     home_tpl = navigation_template(Path(root)) if root is not None else None
-    has_home = bool(home_tpl is not None and _home_icon(canvas, home_tpl)) or (
-        # Fallback house icon check if root template not loaded
-        float((canvas[14:46, 1236:1268].min(axis=2) >= 185).mean()) >= 0.22
-        and not has_yellow_exclamation_badge(canvas, 1230, 5, 1275, 55)
-        and daily_screen.text_in(rows, (1010, 4, 1205, 52), 0.75) != ""
-        and float(canvas[14:46, 1236:1268].std()) >= 45.0
-    )
-    has_back = bool(_back_arrow(canvas))
     balances = read_balances(canvas, rows)
+    has_home = _detect_home_icon(canvas, rows, home_tpl, has_balances=balances is not None)
+    has_back = _detect_back_arrow(canvas)
     text = merged(rows)
 
     raw_cross = find_modal_pink_close_x(canvas)
@@ -344,20 +646,57 @@ def identify_screen(
         else None
     )
 
+    shop_top_txt = daily_screen.text_in(rows, (995, 2, 1218, 56), 0.75)
     badges = {
         "shop_free_pack": bool(
-            "免费包" in daily_screen.text_in(rows, (995, 2, 1218, 56), 0.75)
+            "免费包" in shop_top_txt
             and is_gold_yellow_button(canvas, (1005, 8, 1205, 48))
         ),
         "daily_goals": is_gold_yellow_button(canvas, (392, 6, 468, 48)),
     }
-    has_top_bar = balances is not None and not top_bar_truly_dimmed
+    has_top_bar = (
+        not top_bar_truly_dimmed
+        and (
+            balances is not None
+            or any(k in shop_top_txt for k in ("免费包", "全新促销", "商城", "商店"))
+        )
+    )
+    top_anchors = _locate_top_bar_anchors(
+        canvas,
+        rows,
+        has_home=has_home,
+        has_back=has_back,
+        top_bar_dimmed=top_bar_truly_dimmed,
+    )
+    bottom_anchors = _bottom_tab_anchors(rows, canvas_height=ch_cur, canvas_width=cw_cur)
+    tab_hits = set(bottom_anchors.keys())
 
-    # 1. Pack / reward reveal screen (including Trade Coins conversion reveal)
+    # 0. Concurrent account login / kick modal ("检测到并行存取行为" + "该账号从另一台设备登录")
+    #    NEVER expose modal_close_x here so generic navigation never auto-reconnects against user policy.
+    from .account_conflict import account_conflict_from_ocr
+
+    if account_conflict_from_ocr(rows)["detected"]:
+        return ScreenObservation(
+            "modal.account_conflict",
+            confidence=1.0,
+            modal_close_x=None,
+            balances=balances,
+            badges=badges,
+            discovered={"conflict_close_x": list(raw_cross) if raw_cross is not None else None},
+        )
+
+    # 1. Pack / reward reveal screen (including Trade Coins red-coin conversion reveal across split OCR lines)
     if (
         "你获得了这些奖励" in text
         or "点击任意位置跳过" in text
-        or ("多余的卡牌将被兑换为红币" in text and not has_top_bar)
+        or (
+            not has_top_bar
+            and (
+                "多余的卡牌将被兑换" in text
+                or "满级车辆的额外图纸" in text
+                or ("红币" in text and "继续" in text and len(tab_hits) < 2)
+            )
+        )
     ):
         return ScreenObservation(
             "reward.reveal",
@@ -366,30 +705,17 @@ def identify_screen(
             badges=badges,
         )
 
-    # 2. Clipboard Missions modal (成就 / 每日目标 / 赛季任务 / 狂飙寻宝)
-    top_tabs_txt = daily_screen.text_in(rows, (80, 82, 760, 152), 0.75)
-    if ("每日目标" in top_tabs_txt or "赛季任务" in top_tabs_txt) and ("成就" in top_tabs_txt or "连环目标" in text or "章节01" in text):
-        sub_id, disc = _discover_missions_modal(canvas, rows)
-        close_pt = modal_cross or (1208, 150)
-        return ScreenObservation(
-            sub_id,
-            confidence=0.95,
-            modal_close_x=close_pt,
-            balances=balances,
-            badges=badges,
-            discovered=disc,
-        )
-
-    # 2b. Shop Card Pack Preview / Claim Modal ("此包内可能包含的物品" + "掉落几率")
+    # 2a. Shop / Mission Card Pack Preview Modal ("此包内可能包含的物品" + "掉落几率")
+    #     Checked BEFORE Missions modal so pack previews opened from Daily Goals aren't misread via dimmed background tabs.
     if "此包内可能包含的物品" in text and "掉落几率" in text:
-        close_pt = modal_cross or (1176, 114)
-        modal_btn_txt = compact(daily_screen.text_in(rows, (465, 595, 785, 685), 0.72))
+        close_pt = modal_cross or (1176, 114 + dy_cur)
+        modal_btn_txt = compact(daily_screen.text_in(rows, (465, 595, 785, 685 + eh_cur), 0.72))
         modal_free_pt = None
         if modal_btn_txt == "免费":
             for r in rows:
                 if confidence(r) >= 0.90 and compact(r.get("text", "")) == "免费":
-                    pt = center(r.get("box"))
-                    if pt and 470 <= pt[0] <= 780 and 595 <= pt[1] <= 685:
+                    pt = _box_center(r.get("box"), canvas)
+                    if pt and 470 <= pt[0] <= 780 and 595 <= pt[1] <= 685 + eh_cur:
                         modal_free_pt = [int(round(pt[0])), int(round(pt[1]))]
                         break
         return ScreenObservation(
@@ -399,13 +725,45 @@ def identify_screen(
             balances=balances,
             badges=badges,
             discovered={
-                "pack_title": daily_screen.text_in(rows, (40, 75, 420, 142), 0.80),
+                "pack_title": daily_screen.text_in(rows, (40, 75, 420, 142 + eh_cur), 0.80),
                 "modal_free_point": modal_free_pt,
             },
         )
 
+    # 2b. Clipboard Missions modal (成就 / 每日目标 / 赛季任务 / 狂飙寻宝)
+    #     Multi-cue detection so opening on Season Tasks (any Chapter 01..N) or with occluded tabs
+    #     is NEVER misclassified as a generic promo modal.
+    mission_tabs = _extract_mission_tabs(canvas, rows)
+    has_season_chapter_modal = bool(
+        top_bar_truly_dimmed
+        and re.search(r"章节\s*0?\d", text)
+        and any(k in text for k in ("距赛季结束剩余", "完成任务以获得该奖励", "使用传奇通行证解锁"))
+    )
+    has_mission_body_cue = bool(
+        re.search(r"章节\s*0?\d", text)
+        or any(
+            k in text
+            for k in ("连环目标", "重置还需", "完成任务以获得该奖励", "距赛季结束剩余", "狂飙寻宝赛任务", "完成每日目标")
+        )
+    )
+    if len(mission_tabs) >= 2 or (len(mission_tabs) >= 1 and has_mission_body_cue) or has_season_chapter_modal:
+        sub_id, disc = _discover_missions_modal(canvas, rows, mission_tabs=mission_tabs)
+        close_pt = modal_cross or (1208, 150 + dy_cur)
+        m_anchors = dict(mission_tabs)
+        if disc.get("go_event_point"):
+            m_anchors["enter:season.treasure_hunt"] = list(disc["go_event_point"])
+        return ScreenObservation(
+            sub_id,
+            confidence=0.95,
+            modal_close_x=close_pt,
+            balances=balances,
+            badges=badges,
+            discovered=disc,
+            anchors=m_anchors,
+        )
+
     # 3. Other dimmed promo / info modal with verified pink X
-    if modal_cross is not None and 980 <= modal_cross[0] <= 1245 and 60 <= modal_cross[1] <= 265:
+    if modal_cross is not None and 980 <= modal_cross[0] <= 1245 and 60 <= modal_cross[1] <= 265 + dy_cur:
         return ScreenObservation(
             "modal.promo",
             confidence=0.90,
@@ -414,21 +772,35 @@ def identify_screen(
             badges=badges,
         )
 
-    # 4. Shop screen (左侧分类栏 + 卡牌包详情 / 免费福利 / 高级通行证 / 传奇商店)
-    left_shop_txt = daily_screen.text_in(rows, (45, 70, 215, 705), 0.78)
-    if (has_back or has_home) and sum(
-        k in left_shop_txt for k in ("卡牌包", "每日超能包", "限时商品包", "狂飙寻宝", "传奇商店", "高级通行证", "专享特惠")
-    ) >= 2:
+    # 4. Shop screen (左侧分类栏全高度识别 + 覆盖全部 20+ 商店分类，支持 16:10 与轻微黑边偏移)
+    left_shop_txt = daily_screen.text_in(rows, (12, 55, 255, ch_cur - 4), 0.65)
+    shop_excl_hits = sum(k in left_shop_txt for k in SHOP_EXCLUSIVE_TABS)
+    shop_shared_hits = sum(k in left_shop_txt for k in SHOP_SHARED_TABS)
+    shop_body_cue = any(
+        k in text
+        for k in ("购买商品包", "观看广告", "免费福利", "购买限制", "多种货币", "精选车辆", "卡牌包详情", "立刻获取")
+    )
+    is_shop_screen = (
+        len(tab_hits) < 3
+        and not top_bar_truly_dimmed
+        and (
+            shop_excl_hits >= 2
+            or (shop_excl_hits >= 1 and (shop_shared_hits >= 1 or has_back or has_home or has_top_bar))
+            or ((has_back or has_home or has_top_bar) and shop_shared_hits >= 1 and shop_body_cue)
+        )
+    )
+    if is_shop_screen:
         disc = _discover_shop_state(canvas, rows)
         return ScreenObservation(
             "shop.packs",
             confidence=0.96,
             has_top_bar=has_top_bar,
             has_home_icon=True,
-            has_back_arrow=has_back,
+            has_back_arrow=has_back or True,
             balances=balances,
             badges=badges,
             discovered=disc,
+            anchors=top_anchors,
         )
 
     # 5. Legend Pass inner rewards track
@@ -439,9 +811,9 @@ def identify_screen(
         claim_all_pt = None
         for r in rows:
             if confidence(r) >= 0.85 and compact(r.get("text", "")) == "全部领取":
-                pt = center(r.get("box"))
+                pt = _box_center(r.get("box"), canvas)
                 if pt and pt[0] >= 975 and pt[1] >= 625:
-                    btn_box = (pt[0] - 80, pt[1] - 22, min(1260, pt[0] + 80), min(710, pt[1] + 22))
+                    btn_box = (pt[0] - 80, pt[1] - 22, min(cw_cur - 12, pt[0] + 80), min(ch_cur - 8, pt[1] + 22))
                     if is_gold_yellow_button(canvas, btn_box):
                         claim_all_pt = (int(round(pt[0])), int(round(pt[1])))
                         break
@@ -454,6 +826,7 @@ def identify_screen(
             balances=balances,
             badges=badges,
             discovered={"claim_all_point": list(claim_all_pt) if claim_all_pt else None},
+            anchors=top_anchors,
         )
 
     # 6. Hall of Fame / Player Profile
@@ -466,6 +839,7 @@ def identify_screen(
             has_back_arrow=has_back,
             balances=balances,
             badges=badges,
+            anchors=top_anchors,
         )
 
     # 7. Garage vehicle list / selection / detail
@@ -478,6 +852,7 @@ def identify_screen(
             has_back_arrow=has_back,
             balances=balances,
             badges=badges,
+            anchors=top_anchors,
         )
     if has_back and "车辆选择" in daily_screen.text_in(rows, (35, 55, 260, 120), 0.80):
         return ScreenObservation(
@@ -488,6 +863,7 @@ def identify_screen(
             has_back_arrow=True,
             balances=balances,
             badges=badges,
+            anchors=top_anchors,
         )
     if has_back and "TOUCHDRIVE" in text.upper() and any(k in text for k in ("开始", "继续", "升级", "性能分")):
         return ScreenObservation(
@@ -498,9 +874,33 @@ def identify_screen(
             has_back_arrow=True,
             balances=balances,
             badges=badges,
+            anchors=top_anchors,
         )
 
-    # 8. Season Special Event / Domination / Weekend Rampage inner pages
+    # 8. Season Special Event / Domination / Weekend Rampage / Syndicate inner pages
+    if (has_back or has_home) and ("车手联会" in text or "清空危险度" in text or "危险度" in text):
+        # Strictly read-only escape classification (never interacts with Drive Syndicate controls)
+        return ScreenObservation(
+            "season.syndicate",
+            confidence=0.92,
+            has_top_bar=has_top_bar,
+            has_home_icon=has_home,
+            has_back_arrow=has_back,
+            balances=balances,
+            badges=badges,
+            anchors=top_anchors,
+        )
+    if has_back and "周末爆冲" in text and any(k in text for k in ("条件", "单人奖励", "开始", "继续")):
+        return ScreenObservation(
+            "season.weekend_rampage",
+            confidence=0.92,
+            has_top_bar=has_top_bar,
+            has_home_icon=has_home,
+            has_back_arrow=True,
+            balances=balances,
+            badges=badges,
+            anchors=top_anchors,
+        )
     if has_back and "进程" in daily_screen.text_in(rows, (55, 75, 185, 138), 0.78):
         if "章节1" in text and "章节2" in text:
             return ScreenObservation(
@@ -511,6 +911,7 @@ def identify_screen(
                 has_back_arrow=True,
                 balances=balances,
                 badges=badges,
+                anchors=top_anchors,
             )
         if re.search(r"\d{1,3}/\d{2,4}条件", text):
             return ScreenObservation(
@@ -521,8 +922,9 @@ def identify_screen(
                 has_back_arrow=True,
                 balances=balances,
                 badges=badges,
+                anchors=top_anchors,
             )
-    if has_back and "俱乐部奖励" in text and "单人奖励" in text and "继续" in daily_screen.text_in(rows, (960, 615, 1250, 710), 0.80):
+    if has_back and "俱乐部奖励" in text and "单人奖励" in text and "继续" in daily_screen.text_in(rows, (960, 615, 1250, 710 + eh_cur), 0.80):
         return ScreenObservation(
             "season.special_stage",
             confidence=0.92,
@@ -531,6 +933,7 @@ def identify_screen(
             has_back_arrow=True,
             balances=balances,
             badges=badges,
+            anchors=top_anchors,
         )
 
     # 8b. Season Treasure Hunt ("狂飙寻宝" Monopoly-style board screen)
@@ -539,9 +942,9 @@ def identify_screen(
         or ("准备就绪" in text and "完成的圈数" in text)
         or (re.search(r"\d{1,2}/\d{2}圈", text) and ("随机" in text or "准备就绪" in text or "任务" in text))
     ):
-        ready = "准备就绪" in daily_screen.text_in(rows, (950, 340, 1270, 465), 0.75)
-        rand_cnt_txt = daily_screen.text_in(rows, (1018, 238, 1122, 306), 0.72)
-        sel_cnt_txt = daily_screen.text_in(rows, (1188, 238, 1275, 306), 0.72)
+        ready = "准备就绪" in daily_screen.text_in(rows, (950, 340, 1270, 465 + eh_cur), 0.75)
+        rand_cnt_txt = daily_screen.text_in(rows, (1018, 238, 1122, 306 + eh_cur), 0.72)
+        sel_cnt_txt = daily_screen.text_in(rows, (1188, 238, 1275, 306 + eh_cur), 0.72)
         m_rc = re.search(r"(\d+)", rand_cnt_txt)
         m_sc = re.search(r"(\d+)", sel_cnt_txt)
         rand_coins = int(m_rc.group(1)) if m_rc else None
@@ -549,7 +952,7 @@ def identify_screen(
 
         lap_m = re.search(r"(\d{1,2}/\d{2})圈", text)
         toss_pt: list[int] | None = None
-        left_btn_txt = compact(daily_screen.text_in(rows, (965, 485, 1122, 568), 0.65))
+        left_btn_txt = compact(daily_screen.text_in(rows, (965, 485, 1122, 568 + eh_cur), 0.65))
         if (
             "随机" in left_btn_txt
             and "获取" not in left_btn_txt
@@ -557,17 +960,20 @@ def identify_screen(
         ):
             for r in rows:
                 if confidence(r) >= 0.72 and "随机" in compact(r.get("text", "")):
-                    pt = center(r.get("box"))
-                    if pt and 968 <= pt[0] <= 1120 and 485 <= pt[1] <= 568:
+                    pt = _box_center(r.get("box"), canvas)
+                    if pt and 968 <= pt[0] <= 1120 and 485 <= pt[1] <= 568 + eh_cur:
                         toss_pt = [int(round(pt[0])), int(round(pt[1]))]
                         break
         tasks_pt: list[int] | None = None
         for r in rows:
             if confidence(r) >= 0.80 and compact(r.get("text", "")) == "任务":
-                pt = center(r.get("box"))
-                if pt and 1030 <= pt[0] <= 1230 and 570 <= pt[1] <= 665:
+                pt = _box_center(r.get("box"), canvas)
+                if pt and 1030 <= pt[0] <= 1230 and 570 <= pt[1] <= 665 + eh_cur:
                     tasks_pt = [int(round(pt[0])), int(round(pt[1]))]
                     break
+        th_anchors = dict(top_anchors)
+        if tasks_pt is not None:
+            th_anchors["open:missions.treasure_from_board"] = list(tasks_pt)
         return ScreenObservation(
             "season.treasure_hunt",
             confidence=0.95,
@@ -582,21 +988,22 @@ def identify_screen(
                 "select_coins": sel_coins,
                 "lap_progress": lap_m.group(1) if lap_m else None,
                 "random_toss_point": toss_pt,
-                "tasks_button_point": tasks_pt or [1121, 610],
-                "tasks_yellow_badge": has_yellow_exclamation_badge(canvas, 1210, 560, 1266, 612),
+                "tasks_button_point": tasks_pt or [1121, 610 + dy_cur],
+                "tasks_yellow_badge": has_yellow_exclamation_badge(canvas, 1210, 560, 1266, 612 + eh_cur),
             },
+            anchors=th_anchors,
         )
 
     # 9. Daily Events horizontal gallery strip
     if (has_back or has_home) and "精选奖励" in text and any(
         re.search(r"\d+天\d+小时|\d+小时\d+分", compact(r.get("text", "")))
         for r in rows
-        if (pt := center(r.get("box"))) and pt[1] >= 450
+        if (pt := _box_center(r.get("box"), canvas)) and pt[1] >= 450
     ):
         tiles = [
             compact(r.get("text", ""))
             for r in rows
-            if confidence(r) >= 0.78 and (pt := center(r.get("box"))) and pt[1] >= 455
+            if confidence(r) >= 0.78 and (pt := _box_center(r.get("box"), canvas)) and pt[1] >= 455
         ]
         return ScreenObservation(
             "daily.gallery",
@@ -607,6 +1014,18 @@ def identify_screen(
             balances=balances,
             badges=badges,
             discovered={"header_title": daily_screen.text_in(rows, (55, 195, 520, 275), 0.80), "tile_tokens": tiles[:12]},
+            anchors=top_anchors,
+        )
+    if has_back and ("单人奖励" in text or "精选奖励" in text) and any(k in text for k in ("开始", "继续", "排行榜", "条件")):
+        return ScreenObservation(
+            "daily.event_hub",
+            confidence=0.90,
+            has_top_bar=has_top_bar,
+            has_home_icon=has_home,
+            has_back_arrow=True,
+            balances=balances,
+            badges=badges,
+            anchors=top_anchors,
         )
 
     # 10. Multiplayer & Duel inner lobbies
@@ -619,6 +1038,7 @@ def identify_screen(
             has_back_arrow=True,
             balances=balances,
             badges=badges,
+            anchors=top_anchors,
         )
     if has_back and is_mp_weekend_showdown(rows):
         return ScreenObservation(
@@ -629,6 +1049,7 @@ def identify_screen(
             has_back_arrow=True,
             balances=balances,
             badges=badges,
+            anchors=top_anchors,
         )
     if has_back and "系列赛分数" in text and "我的排名" in text:
         node = "mp.trial_lobby" if "试驾挑战" in text else "mp.classic_lobby"
@@ -640,13 +1061,16 @@ def identify_screen(
             has_back_arrow=True,
             balances=balances,
             badges=badges,
+            anchors=top_anchors,
         )
 
     # 11. Home screen with 6 bottom tabs (occlusion-tolerant quorum >= 3 tabs!)
-    tab_hits = _bottom_tab_hits(rows)
+    ch, cw, eh = ch_cur, cw_cur, eh_cur
     if not has_back and len(tab_hits) >= 3:
-        active = _active_home_tab_by_brightness(canvas)
+        active = _active_home_tab_by_brightness(canvas, bottom_anchors)
         disc: dict[str, Any] = {"visible_bottom_tabs": sorted(tab_hits)}
+        home_anchors = dict(top_anchors)
+        home_anchors.update(bottom_anchors)
         if active is None:
             if {"练习", "生涯"} <= {compact(r.get("text", "")) for r in rows if confidence(r) >= 0.80}:
                 active = "home.single"
@@ -658,15 +1082,29 @@ def identify_screen(
                 active = "home.multiplayer"
             elif any(k in text for k in ("周末爆冲", "特殊赛事", "称霸模式", "更多赛事")):
                 active = "home.season"
-            elif "查看" in daily_screen.text_in(rows, (950, 470, 1220, 565), 0.80):
+            elif "查看" in daily_screen.text_in(rows, (950, 470, 1220, 565 + eh), 0.80):
                 active = "home.pass"
             else:
                 active = "home.unknown_tab"
 
-        if active == "home.season":
+        if active == "home.daily":
+            for r in rows:
+                if confidence(r) >= 0.80 and "探索赛事" in compact(r.get("text", "")):
+                    pt = _box_center(r.get("box"), canvas)
+                    if pt and pt[0] >= 800 and pt[1] >= 420:
+                        home_anchors["enter:daily.gallery"] = [int(round(pt[0])), int(round(pt[1]))]
+                        break
+        elif active == "home.pass":
+            for r in rows:
+                if confidence(r) >= 0.80 and compact(r.get("text", "")) == "查看":
+                    pt = _box_center(r.get("box"), canvas)
+                    if pt and pt[0] >= 880 and pt[1] >= 420:
+                        home_anchors["enter:pass.rewards"] = [int(round(pt[0])), int(round(pt[1]))]
+                        break
+        elif active == "home.season":
             vehs = vehicles if vehicles is not None else (daily_screen.catalog(Path(root)) if root else ())
-            disc["season_sidebar"] = _discover_season_sidebar(rows, vehs)
-            disc["hero_title"] = daily_screen.text_in(rows, (440, 82, 920, 238), 0.78)
+            disc["season_sidebar"] = _discover_season_sidebar(rows, vehs, extra_h=eh)
+            disc["hero_title"] = daily_screen.text_in(rows, (440, 82, 920, 238 + eh // 2), 0.78)
         elif active == "home.club":
             joined = ("俱乐部赛季经验" in text or "达成里程碑" in text) and not re.search(
                 r"搜索俱乐部|创建俱乐部|加入俱乐部", text
@@ -675,8 +1113,8 @@ def identify_screen(
             if joined and "达成里程碑" in text:
                 for r in rows:
                     if confidence(r) >= 0.85 and compact(r.get("text", "")) == "领取":
-                        pt = center(r.get("box"))
-                        if pt and 955 <= pt[0] <= 1185 and 490 <= pt[1] <= 585:
+                        pt = _box_center(r.get("box"), canvas)
+                        if pt and 955 <= pt[0] <= 1185 and 490 <= pt[1] <= 585 + eh:
                             if is_gold_yellow_button(canvas, (pt[0] - 80, pt[1] - 24, pt[0] + 80, pt[1] + 24)):
                                 claim_pt = (int(round(pt[0])), int(round(pt[1])))
                                 break
@@ -693,6 +1131,7 @@ def identify_screen(
             balances=balances,
             badges=badges,
             discovered=disc,
+            anchors=home_anchors,
         )
 
     return ScreenObservation(
@@ -704,6 +1143,7 @@ def identify_screen(
         modal_close_x=modal_cross,
         balances=balances,
         badges=badges,
+        anchors=top_anchors,
     )
 
 
@@ -726,6 +1166,7 @@ class NavGraph:
                     kind="tap",
                     target_720p=pt,
                     anchor="center",
+                    v_anchor="bottom",
                     cost=1.0,
                     note=f"切换主页底栏至 {CANONICAL_NODES[dst_tab].title_zh}",
                 )
@@ -758,6 +1199,19 @@ class NavGraph:
                 note="右上角主页按钮返回大厅",
             )
         )
+        # 3b. Back-arrow fallback for deep sub-screens that lack a top-right Home icon
+        edges.append(
+            NavEdge(
+                edge_id="escape:back_arrow",
+                src="@has_back_arrow",
+                dst="home.unknown_tab",
+                kind="back_arrow",
+                target_720p=(38, 28),
+                anchor="left",
+                cost=2.2,
+                note="左上角返回箭头逐级退回",
+            )
+        )
         # 4. Modal pink close X returns to underlying Home / screen
         edges.append(
             NavEdge(
@@ -781,6 +1235,7 @@ class NavGraph:
                     kind="tap",
                     target_720p=(1060, 512),
                     anchor="center",
+                    v_anchor="bottom",
                     cost=1.6,
                     note="传奇通行证主页点击查看",
                 ),
@@ -791,6 +1246,7 @@ class NavGraph:
                     kind="tap",
                     target_720p=(1018, 535),
                     anchor="center",
+                    v_anchor="bottom",
                     cost=1.6,
                     note="每日赛事点击探索赛事",
                 ),
@@ -801,6 +1257,7 @@ class NavGraph:
                     kind="tap",
                     target_720p=(144, 110),
                     anchor="center",
+                    v_anchor="center",
                     cost=0.8,
                 ),
                 NavEdge(
@@ -810,6 +1267,7 @@ class NavGraph:
                     kind="tap",
                     target_720p=(311, 110),
                     anchor="center",
+                    v_anchor="center",
                     cost=0.8,
                 ),
                 NavEdge(
@@ -819,6 +1277,7 @@ class NavGraph:
                     kind="tap",
                     target_720p=(478, 110),
                     anchor="center",
+                    v_anchor="center",
                     cost=0.8,
                 ),
                 NavEdge(
@@ -828,6 +1287,7 @@ class NavGraph:
                     kind="tap",
                     target_720p=(647, 110),
                     anchor="center",
+                    v_anchor="center",
                     cost=0.8,
                 ),
                 NavEdge(
@@ -837,6 +1297,7 @@ class NavGraph:
                     kind="tap",
                     target_720p=(253, 646),
                     anchor="center",
+                    v_anchor="center",
                     cost=1.2,
                     note="狂飙寻宝任务页点击立即前往赛事",
                 ),
@@ -847,6 +1308,7 @@ class NavGraph:
                     kind="tap",
                     target_720p=(1121, 610),
                     anchor="center",
+                    v_anchor="center",
                     cost=1.0,
                     note="狂飙寻宝棋盘页点击任务",
                 ),
@@ -894,6 +1356,11 @@ class NavGraph:
             if is_initial
             else (is_missions or state_id in ("modal.promo", "shop.pack_detail"))
         )
+        has_back_btn = (
+            obs.has_back_arrow
+            if is_initial
+            else state_id in ("car.list", "car.detail", "duel.lobby", "mp.classic_lobby", "mp.trial_lobby", "mp.weekend_lobby", "daily.event_hub", "season.weekend_rampage", "season.syndicate")
+        )
 
         out: list[NavEdge] = []
         for e in self.edges:
@@ -908,6 +1375,8 @@ class NavGraph:
             elif e.src == "@has_top_bar" and has_top:
                 out.append(e)
             elif e.src == "@has_home_icon" and has_home_btn:
+                out.append(e)
+            elif e.src == "@has_back_arrow" and has_back_btn:
                 out.append(e)
             elif e.src == "@has_modal_close" and has_modal_x:
                 out.append(e)
@@ -1059,25 +1528,71 @@ class NavExplorer:
         port,
         root: Path,
         *,
+        bundle_root: Path | None = None,
+        storage=None,
         ocr_fn=None,
         sleep_fn=None,
         stop_check=None,
+        log_fn=None,
+        max_total_edges: int = 60,
     ) -> None:
         self.port = port
-        self.ocr_fn = ocr_fn or (lambda img: port.ocr(img, (0, 0, 1280, 720)))
-        self.root = Path(root)
-        self.sleep = sleep_fn or port.sleep
+        self.ocr_fn = ocr_fn or (lambda img: port.ocr(img, (0, 0, int(img.shape[1]), int(img.shape[0]))))
+        if storage is not None:
+            self.bundle_root = Path(storage.bundle_root)
+            self.root = Path(storage.data_root)
+        else:
+            self.root = Path(root)
+            self.bundle_root = Path(bundle_root) if bundle_root is not None else self.root
+        self._raw_sleep = sleep_fn or port.sleep
+        self._sleep_epoch = 0
+        self._last_obs_cache: tuple[int | None, int, float, np.ndarray, list[dict], ScreenObservation] | None = None
         self.stop_check = stop_check or port.stopping
+        self._log_fn = log_fn
+        self.max_total_edges = max(6, int(max_total_edges))
+        self.total_edges_executed = 0
+        self.last_nav_aborted = False
+        self.last_nav_abort_reason: str | None = None
         self.graph = NavGraph()
         self.store = NavIndexStore(self.root)
-        self.vehicles = daily_screen.catalog(self.root)
+        self.vehicles = daily_screen.catalog(self.bundle_root)
         self.floor_balances: tuple[int, int] | None = None
 
-    def observe(self) -> tuple[np.ndarray, list[dict], ScreenObservation]:
+    def sleep(self, seconds: float) -> Any:
+        self._sleep_epoch += 1
+        self._last_obs_cache = None
+        return self._raw_sleep(seconds)
+
+    def emit_log(self, message: str) -> None:
+        if self._log_fn is not None:
+            try:
+                self._log_fn(str(message))
+            except Exception:
+                pass
+
+    def invalidate_observation_cache(self) -> None:
+        self._last_obs_cache = None
+
+    def observe(self, *, reuse_if_unchanged: bool = False) -> tuple[np.ndarray, list[dict], ScreenObservation]:
+        port_epoch = getattr(self.port, "action_epoch", None)
+        if reuse_if_unchanged and port_epoch is not None and self._last_obs_cache is not None:
+            c_port_ep, c_sleep_ep, c_ts, c_frame, c_rows, c_obs = self._last_obs_cache
+            if (
+                c_port_ep == port_epoch
+                and c_sleep_ep == self._sleep_epoch
+                and (time.monotonic() - c_ts) <= 0.65
+            ):
+                return c_frame, c_rows, c_obs
+
         frame = self.port.capture()
         canvas, _vp = _normalize_720p(frame)
         rows = self.ocr_fn(canvas)
-        obs = identify_screen(frame, rows, root=self.root, vehicles=self.vehicles)
+        obs = identify_screen(canvas, rows, root=self.bundle_root, vehicles=self.vehicles)
+        if obs.node_id == "modal.account_conflict":
+            from .account_conflict import AccountConflictInterruption
+
+            self.store.record_observation(obs)
+            raise AccountConflictInterruption("concurrent_login_detected")
         if obs.balances is not None:
             if self.floor_balances is None:
                 self.floor_balances = obs.balances
@@ -1091,12 +1606,37 @@ class NavExplorer:
                     max(self.floor_balances[1], obs.balances[1]),
                 )
         self.store.record_observation(obs)
+        cur_port_epoch = getattr(self.port, "action_epoch", None)
+        if cur_port_epoch is not None:
+            self._last_obs_cache = (cur_port_epoch, self._sleep_epoch, time.monotonic(), frame, rows, obs)
         return frame, rows, obs
+
+    @staticmethod
+    def _resolve_live_anchor(obs: ScreenObservation, edge: NavEdge) -> tuple[int, int, str, str] | None:
+        """Resolve dynamic live OCR / template / icon-cluster anchor before falling back to 720p pixels."""
+        if edge.kind == "close_modal":
+            if obs.modal_close_x is None:
+                return None
+            return int(obs.modal_close_x[0]), int(obs.modal_close_x[1]), "center", "top"
+
+        # Lookup priority: exact edge_id anchor -> destination node anchor -> discovered mission_tabs
+        live_pt = (
+            obs.anchors.get(edge.edge_id)
+            or obs.anchors.get(edge.dst)
+            or (obs.discovered.get("mission_tabs") or {}).get(edge.dst)
+        )
+        if live_pt is not None and len(live_pt) >= 2:
+            # Live canvas coordinates from OCR/clusters already include any vertical/horizontal layout shift
+            return int(live_pt[0]), int(live_pt[1]), "center", "top"
+
+        if edge.target_720p is not None:
+            return int(edge.target_720p[0]), int(edge.target_720p[1]), edge.anchor, edge.v_anchor
+        return None
 
     def execute_edge(self, edge: NavEdge) -> ScreenObservation:
         if self.stop_check():
             raise RuntimeError("stopped")
-        frame1, rows1, obs1 = self.observe()
+        frame1, rows1, obs1 = self.observe(reuse_if_unchanged=True)
         if CRITICAL.search(merged(rows1)):
             raise RuntimeError("critical_popup_blocked")
         self.sleep(0.32)
@@ -1104,52 +1644,104 @@ class NavExplorer:
         if obs1.node_id != obs2.node_id:
             return obs2
 
-        if edge.kind == "close_modal":
-            if obs2.modal_close_x is None:
-                return obs2
-            tx, ty = obs2.modal_close_x
-            anchor = "center"
-        elif edge.target_720p is not None:
-            tx, ty = edge.target_720p
-            anchor = edge.anchor
-        else:
+        resolved = self._resolve_live_anchor(obs2, edge)
+        if resolved is None:
             return obs2
+        tx, ty, anchor, v_anchor = resolved
 
+        if edge.kind == "close_modal":
+            self.emit_log("关闭弹窗")
+        elif edge.kind == "home_icon":
+            self.emit_log("返回游戏主页")
+        elif edge.kind == "back_arrow":
+            self.emit_log("点击左上返回")
+        elif edge.edge_id.startswith("missions_tab:"):
+            dst_meta = CANONICAL_NODES.get(edge.dst)
+            self.emit_log(f"切换任务页签 → {dst_meta.title_zh if dst_meta else edge.dst}")
+        else:
+            dst_meta = CANONICAL_NODES.get(edge.dst)
+            dst_label = dst_meta.title_zh if dst_meta else edge.dst
+            self.emit_log(f"跳转 → {dst_label}")
         t0 = time.monotonic()
-        self.port.tap(tx, ty, anchor=anchor)
-        self.sleep(1.8)
-        for _ in range(6):
+        self.invalidate_observation_cache()
+        self.port.tap(tx, ty, anchor=anchor, v_anchor=v_anchor)
+        self.sleep(1.05)
+        obs_after = obs2
+        for poll in range(6):
             frame_after, _rows_after, obs_after = self.observe()
             if frame_after.mean() > 12 and obs_after.node_id != "unknown":
-                break
+                # Exit immediately once we genuinely transitioned off obs2, or after 2 polls if unchanged
+                if obs_after.node_id != obs2.node_id or poll >= 1:
+                    break
             self.sleep(0.45)
         elapsed_ms = int(round((time.monotonic() - t0) * 1000))
+        self.total_edges_executed += 1
         self.store.record_transition(obs2.node_id, edge.edge_id, obs_after.node_id, elapsed_ms)
         self.store.save()
         return obs_after
 
     def navigate_to(self, target_node: str, *, max_hops: int = 5) -> ScreenObservation:
+        self.last_nav_aborted = False
+        self.last_nav_abort_reason = None
+        hop_counts: dict[tuple[str, str], int] = {}
+        node_history: list[str] = []
+        no_op_streak = 0
         for _ in range(max_hops):
             if self.stop_check():
                 raise RuntimeError("stopped")
-            _f, _r, obs = self.observe()
+            if self.total_edges_executed >= self.max_total_edges:
+                self.last_nav_aborted = True
+                self.last_nav_abort_reason = "session_edge_budget_exceeded"
+                self.emit_log("已达本次会话导航步数上限，安全终止")
+                break
+            _f, _r, obs = self.observe(reuse_if_unchanged=True)
             if obs.node_id == target_node or (target_node == "home.*" and obs.is_home):
                 self.store.save()
                 return obs
+            if not node_history or node_history[-1] != obs.node_id:
+                node_history.append(obs.node_id)
+
             if (
                 obs.node_id in ("modal.promo", "shop.pack_detail")
                 and target_node != obs.node_id
                 and obs.modal_close_x is not None
             ):
-                self.execute_edge(
-                    NavEdge("escape:close_modal", "@has_modal_close", "home.unknown_tab", "close_modal")
-                )
-                continue
-            plan = self.graph.plan_route(obs, target_node)
-            if not plan:
+                edge = NavEdge("escape:close_modal", "@has_modal_close", "home.unknown_tab", "close_modal")
+            else:
+                plan = self.graph.plan_route(obs, target_node)
+                if not plan:
+                    self.last_nav_aborted = True
+                    self.last_nav_abort_reason = f"no_route:{obs.node_id}->{target_node}"
+                    break
+                edge = plan[0]
+
+            # 1. Immediate 2-cycle oscillation breaker (e.g. A -> B -> A repeating same hop)
+            key = (obs.node_id, edge.edge_id)
+            prev_attempts = hop_counts.get(key, 0)
+            if len(node_history) >= 3 and node_history[-3] == obs.node_id and prev_attempts >= 1:
+                other = node_history[-2]
+                self.last_nav_aborted = True
+                self.last_nav_abort_reason = f"oscillation:{obs.node_id}<->{other}"
+                self.emit_log(f"检测到页面往返循环（{obs.node_id} ↔ {other}），终止当前跳转")
                 break
-            self.execute_edge(plan[0])
-        _f, _r, final_obs = self.observe()
+            hop_counts[key] = prev_attempts + 1
+            if hop_counts[key] > 2:
+                self.last_nav_aborted = True
+                self.last_nav_abort_reason = f"repeat_hop:{obs.node_id}:{edge.edge_id}"
+                self.emit_log(f"检测到页面重复跳转（{obs.node_id}），停止重试")
+                break
+
+            obs_after = self.execute_edge(edge)
+            if obs_after.node_id == obs.node_id:
+                no_op_streak += 1
+                if no_op_streak >= 2:
+                    self.last_nav_aborted = True
+                    self.last_nav_abort_reason = f"stuck:{obs.node_id}"
+                    self.emit_log(f"连续点击仍停留在 {obs.node_id}，终止当前跳转")
+                    break
+            else:
+                no_op_streak = 0
+        _f, _r, final_obs = self.observe(reuse_if_unchanged=True)
         self.store.save()
         return final_obs
 

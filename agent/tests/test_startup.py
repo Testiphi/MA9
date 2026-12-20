@@ -238,6 +238,14 @@ class StartupTests(TestCase):
         with self.assertRaises(Halt):
             join.solo_receipt(f, words + [ui.word("¥6", 445, 378, .4)], set())
 
+        tall = cv2.copyMakeBorder(f, 0, 82, 0, 0, cv2.BORDER_CONSTANT)
+        tall[562:] = f[480:]
+        tall[480:562] = 0
+        words[-2:] = [ui.word("观看广告", 1076, 601), ui.word("错失机会", 1053, 734)]
+        self.assertEqual(join.solo_receipt(tall, words, set()), ("solo_decline", (1053, 734)))
+        with self.assertRaises(Halt):
+            join.solo_receipt(tall, words + [ui.word("购买", 810, 765)], set())
+
     def test_stop_while_waiting(self):
         def wait(_):
             self.ctx.tasker.stopping = True

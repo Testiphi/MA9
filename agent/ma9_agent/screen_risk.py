@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 
 from .screen_evidence import center, compact, confidence, merged
+from .viewport import infer_row_bounds, layout_of_frame, try_to_height_720p
 
 
 # Even a weak OCR read may veto an action. Only high-quality reads can permit one.
@@ -20,15 +21,17 @@ CRITICAL = re.compile(
 )
 
 
-def spend_text(rows):
+def spend_text(rows, *, frame=None):
     """Group touching words on one baseline. Retain every individual veto."""
+    rows = list(rows)
+    mw, mh = infer_row_bounds(rows, frame)
     lines, unknown, fragments = [], [], []
     for row in rows:
         value = compact(row.get("text")).upper()
         if not value:
             continue
         box = row.get("box")
-        point = center(box)
+        point = center(box, max_width=mw, max_height=mh)
         fragments.append((value, point))
         if point is None:
             unknown.append(value)
@@ -56,24 +59,30 @@ def spend_text(rows):
     return "|".join(texts)
 
 
-def store_grid(rows):
+def store_grid(rows, *, frame=None):
     """Store navigation rail remains visible even if icon-only prices fail OCR."""
+    rows = list(rows)
+    mw, mh = infer_row_bounds(rows, frame)
+    layout = layout_of_frame(frame)
+    x_limit = layout.x_to_canvas(265, "left")
     labels = {"限时商品包", "卡牌包", "外观自定义", "传奇商店", "每日超能包",
               "限时钜惠", "专享特惠", "新手专属", "热销", "货币"}
     return len({compact(r.get("text")) for r in rows
-                if (p := center(r.get("box"))) and p[0] < 265 and p[1] > 65
+                if (p := center(r.get("box"), max_width=mw, max_height=mh)) and p[0] < x_limit and p[1] > 65
                 and compact(r.get("text")) in labels}) >= 3
 
 
-def price_near(rows, row):
+def price_near(rows, row, *, frame=None):
     """Do not discard even a weak badge-shaped symbol next to a number."""
-    pt = center(row.get("box"))
+    rows = list(rows)
+    mw, mh = infer_row_bounds(rows, frame)
+    pt = center(row.get("box"), max_width=mw, max_height=mh)
     if not pt:
         return True
     for other in rows:
         if not re.fullmatch(r"\d[\d,.]*", compact(other.get("text"))):
             continue
-        q = center(other.get("box"))
+        q = center(other.get("box"), max_width=mw, max_height=mh)
         if not q or (abs(q[1]-pt[1]) <= 18 and
                      abs(q[0]-pt[0]) <= (row["box"][2]+other["box"][2])/2+20):
             return True
@@ -87,27 +96,37 @@ def _trial_badge_stars(rows, frame, token, hub):
     from .mp_event_screen import TRIAL_TIERS
     from .mp_hub import upper_entry
 
-    if compact(token.get("text")) != "¥" or not 0 < confidence(token) < .8:
+    canvas, layout = try_to_height_720p(frame)
+    if canvas is None or compact(token.get("text")) != "¥" or not 0 < confidence(token) < .8:
         return False
-    if hub and hub.world and upper_entry(rows):
+    mw, mh = canvas.shape[1], canvas.shape[0]
+    dy_mid = layout.extra_height // 2
+    if hub and hub.world and upper_entry(rows, frame=canvas):
         cx = hub.centers[Event.TRIAL]
     else:
         from .mp_closed import season_cards
-        trial = next((c for c in season_cards(frame, rows) if c.slot is Event.TRIAL), None)
+        trial = next((c for c in season_cards(canvas, rows) if c.slot is Event.TRIAL), None)
         if not trial:
             return False
         cx = trial.x
-    x, y = center(token["box"])
-    if (abs(abs(x-cx)-14) > 5 or abs(y-178) > 5
-            or not all(9 <= z <= 32 for z in token["box"][2:])
-            or not isolated_symbols(frame, rows)):
+    pt = center(token["box"], max_width=mw, max_height=mh)
+    if not pt:
         return False
-    ranks = [r for r in rows if confidence(r) >= .90 and (q := center(r.get("box")))
-             and abs(q[0]-cx) <= 18 and 206 <= q[1] <= 237 and r["box"][3] >= 24
+    x, y = pt
+    if (abs(abs(x-cx)-14) > 5 or abs(y-(178 + dy_mid)) > 5
+            or not all(9 <= z <= 32 for z in token["box"][2:])
+            or not isolated_symbols(canvas, rows)):
+        return False
+    ranks = [r for r in rows if confidence(r) >= .90 and (q := center(r.get("box"), max_width=mw, max_height=mh))
+             and abs(q[0]-cx) <= 18 and 206 + dy_mid <= q[1] <= 237 + dy_mid and r["box"][3] >= 24
              and compact(r["text"]) in TRIAL_TIERS]
     if len(ranks) != 1:
         return False
-    gold = cv2.inRange(frame[166:193, cx-36:cx+36], (75, 150, 180), (230, 255, 255))
+    y0, y1 = 166 + dy_mid, 193 + dy_mid
+    x0, x1 = max(0, int(cx) - 36), min(mw, int(cx) + 36)
+    if y1 > mh or x1 - x0 < 72:
+        return False
+    gold = cv2.inRange(canvas[y0:y1, x0:x1], (75, 150, 180), (230, 255, 255))
     shapes = sorted(cv2.connectedComponentsWithStats(gold)[2][1:], key=lambda b: b[0])
     if len(shapes) != 2:
         return False
@@ -123,18 +142,22 @@ def _trial_badge_stars(rows, frame, token, hub):
 
 def hub_price_recheck(rows, frame, *, paired_only=False):
     """Permit a fresh observation only. No price is removed from the input guard."""
-    if getattr(frame, "shape", ()) != (720, 1280, 3):
+    canvas, layout = try_to_height_720p(frame)
+    if canvas is None:
         return False
+    mw, mh = canvas.shape[1], canvas.shape[0]
+    dy_mid = layout.extra_height // 2
+    dx_mid = layout.active_left + layout.extra_width // 2
     suspects = [r for r in rows if SPEND.search(compact(r.get("text")).upper())]
     if len(suspects) != 1:
         return False
     token = suspects[0]
-    pt = center(token.get("box"))
+    pt = center(token.get("box"), max_width=mw, max_height=mh)
     if not pt:
         return False
     from .mp_hub import read_hub
-    hub = read_hub(rows)
-    if _trial_badge_stars(rows, frame, token, hub):
+    hub = read_hub(rows, frame=canvas)
+    if _trial_badge_stars(rows, canvas, token, hub):
         return True
     if paired_only:
         return False
@@ -143,34 +166,35 @@ def hub_price_recheck(rows, frame, *, paired_only=False):
     symbol = value in ("¥", "€", "$", "£") and 0 < confidence(token) < .55 and 9 <= w <= 32 and 9 <= h <= 32
     thin = (re.fullmatch(r"\d{1,2}[元円]", value) and 0 < confidence(token) < .25
             and h <= 8 and 2*h <= w <= 55)
-    balance = symbol and abs(pt[1]-28) <= 6 and any(abs(pt[0]-x) <= 7 for x in (497,650,826))
-    if not (balance or ((symbol or thin) and 160 <= pt[1] <= 295)):
+    bal_xs = tuple(layout.x_to_canvas(x, "right") for x in (497, 650, 826))
+    balance = symbol and abs(pt[1]-28) <= 6 and any(abs(pt[0]-x) <= 7 for x in bal_xs)
+    if not (balance or ((symbol or thin) and 160 + dy_mid <= pt[1] <= 295 + dy_mid)):
         return False
     rest = [r for r in rows if r is not token]
-    if (risk_words(rest) or store_grid(rows) or (not balance and price_near(rest, token))
+    if (risk_words(rest) or store_grid(rows, frame=canvas) or (not balance and price_near(rest, token, frame=canvas))
             or re.search("确认|确定|取消|是否|价格|售价|兑换|CONFIRM|CANCEL|PRICE", merged(rows))):
         return False
     from .currency_guard import is_forbidden_purchase_visual
     from .mp_event_pool import UPPER_TITLES
-    if is_forbidden_purchase_visual(frame):
+    if is_forbidden_purchase_visual(canvas):
         return False
     # Require independent title and rank evidence across the hub, plus a large
     # badge label adjacent to the thin fragment in the same column.
     titles = (*UPPER_TITLES, "试驾挑战", "大师系列赛", "周末系列赛", "对决", "擂台")
-    centers = (*hub.centers.values(), hub.arena.x) if hub else (210, 495, 780, 1065)
+    centers = (*hub.centers.values(), hub.arena.x) if hub else tuple(c + dx_mid for c in (210, 495, 780, 1065))
     cards, ranks = set(), set()
     badge = False
     for row in rest:
-        p = center(row.get("box"))
+        p = center(row.get("box"), max_width=mw, max_height=mh)
         if not p or confidence(row) < .9:
             continue
         text = compact(row.get("text"))
         col = min(centers, key=lambda x: abs(p[0]-x))
         if abs(p[0]-col) > 65:
             continue
-        if text in titles and 400 <= p[1] <= 475:
+        if text in titles and 400 + dy_mid <= p[1] <= 475 + dy_mid:
             cards.add(col)
-        if re.fullmatch(r"\d{1,6}", text) and 363 <= p[1] <= 395:
+        if re.fullmatch(r"\d{1,6}", text) and 363 + dy_mid <= p[1] <= 395 + dy_mid:
             ranks.add(col)
         if (abs(pt[0]-p[0]) <= 35 and 12 <= p[1]-pt[1] <= 48
                 and row["box"][3] >= 24 and re.fullmatch("[一-龥]{2,6}", text)):
@@ -180,8 +204,8 @@ def hub_price_recheck(rows, frame, *, paired_only=False):
         # Currency artwork beside a balance, never a proof that a transaction is safe.
         balances = {x for r in rest if confidence(r) >= .9 and
                     re.fullmatch(r"[0-9][0-9,]*[+]?", compact(r.get("text")))
-                    and (q := center(r.get("box"))) and abs(q[1]-28) <= 9
-                    for x in (497,650,826) if 35 <= q[0]-x <= 108}
+                    and (q := center(r.get("box"), max_width=mw, max_height=mh)) and abs(q[1]-28) <= 9
+                    for x in bal_xs if 35 <= q[0]-x <= 108}
         return len(confirmed) >= 3 and len(balances) == 3
     return badge and len(confirmed) >= 3 and any(abs(pt[0]-c) <= 45 for c in confirmed)
 
@@ -192,43 +216,55 @@ def vehicle_risk_rows(rows, frame, *, bgr=True):
     Preserve the original OCR for identity, audit and all action proofs. Neither a
     coordinate nor a clean risk result establishes permission to tap.
     """
+    canvas, layout = try_to_height_720p(frame)
     suspects = [r for r in rows if compact(r.get("text")) in ("¥", "£", "$", "€")
                 and 0 <= confidence(r, 1) < .55]
-    if len(suspects) != 1 or getattr(frame, "shape", None) != (720, 1280, 3):
+    if len(suspects) != 1 or canvas is None:
         return rows
+    mw, mh = canvas.shape[1], canvas.shape[0]
     token = suspects[0]
-    point = center(token.get("box"))
-    if not point or abs(point[1]-183) > 6 or not all(9 <= n <= 38 for n in token["box"][2:]):
+    point = center(token.get("box"), max_width=mw, max_height=mh)
+    star_y = int(round(layout.y_to_canvas(183, "top")))
+    if not point or abs(point[1]-star_y) > 6 or not all(9 <= n <= 38 for n in token["box"][2:]):
         return rows
-    centers = range(931, 1172, 48)
+    centers = tuple(int(round(layout.x_to_canvas(cx, "right"))) for cx in range(931, 1172, 48))
     x = min(centers, key=lambda cx: abs(cx-point[0]))
-    if abs(point[0]-x) > 6 or price_near(rows, token):
+    if abs(point[0]-x) > 6 or price_near(rows, token, frame=canvas):
         return rows
     for row in rows:
         if not re.search(r"\d", compact(row.get("text"))):
             continue
-        q = center(row.get("box"))
+        q = center(row.get("box"), max_width=mw, max_height=mh)
         if not q or (abs(q[1]-point[1]) <= 26 and abs(q[0]-point[0]) <= 76+row["box"][2]/2):
             return rows
     remaining = [r for r in rows if r is not token]
-    if (risk_words(remaining) or store_grid(rows)
+    if (risk_words(remaining) or store_grid(rows, frame=canvas)
             or re.search("确认|取消|价格|确定|是否|CONFIRM|CANCEL|PRICE", merged(rows))):
         return rows
     labels = {compact(r.get("text")): p for r in rows
-              if confidence(r) >= .85 and (p := center(r.get("box")))}
+              if confidence(r) >= .85 and (p := center(r.get("box"), max_width=mw, max_height=mh))}
     rx, ry = labels.get("性能分", (0, 0))
+    rx0, rx1 = layout.x_to_canvas(936, "right"), layout.x_to_canvas(1040, "right")
+    lx0, lx1 = layout.x_to_canvas(120, "left"), layout.x_to_canvas(250, "left")
     stats = ("最大速度", "加速", "操控性", "氮气")
-    if not (936 <= rx <= 1040 and 100 <= ry <= 130 and sum(
-            120 <= labels[k][0] <= 250 and abs(labels[k][1]-y) <= 16
-            for k, y in zip(stats, (262, 328, 394, 459)) if k in labels) >= 3):
+    stat_ys = (262, 328, 394, 459)
+    stat_hit_top = sum(
+        lx0 <= labels[k][0] <= lx1 and abs(labels[k][1]-y) <= 16
+        for k, y in zip(stats, stat_ys) if k in labels)
+    stat_hit_mid = sum(
+        lx0 <= labels[k][0] <= lx1 and abs(labels[k][1]-layout.y_to_canvas(y, "center")) <= 16
+        for k, y in zip(stats, stat_ys) if k in labels)
+    if not (rx0 <= rx <= rx1 and 100 <= ry <= 130 and max(stat_hit_top, stat_hit_mid) >= 3):
         return rows
 
     import cv2
     from .popup_vision import is_modal_top_bar_dimmed
     from .currency_guard import is_forbidden_purchase_visual
-    if is_modal_top_bar_dimmed(frame, bgr=bgr) or is_forbidden_purchase_visual(frame, bgr=bgr):
+    if is_modal_top_bar_dimmed(canvas, bgr=bgr) or is_forbidden_purchase_visual(canvas, bgr=bgr):
         return rows
-    strip = cv2.cvtColor(frame[168:199], cv2.COLOR_BGR2GRAY if bgr else cv2.COLOR_RGB2GRAY)
+    strip = cv2.cvtColor(canvas[168:199], cv2.COLOR_BGR2GRAY if bgr else cv2.COLOR_RGB2GRAY)
+    if x - 19 < 0 or x + 20 > mw:
+        return rows
     patch = strip[2:29, x-17:x+18]
     # Dark star surrounded by a bright rim. Compare shape across different
     # metal colours with normalized correlation and two pixels of alignment slack.
@@ -237,51 +273,59 @@ def vehicle_risk_rows(rows, frame, *, bgr=True):
         return rows
     matches = sum(cv2.matchTemplate(strip[:, cx-19:cx+20], patch,
                                     cv2.TM_CCOEFF_NORMED).max() >= .70
-                  for cx in centers if cx != x)
+                  for cx in centers if cx != x and 0 <= cx - 19 and cx + 20 <= mw)
     return remaining if matches >= 3 else rows
 
 
-def risk_record(rows, action, target):
+def risk_record(rows, action, target, *, frame=None):
     """Diagnostic only. A clean screen never grants an action."""
-    text = spend_text(rows)
+    rows = list(rows)
+    mw, mh = infer_row_bounds(rows, frame)
+    text = spend_text(rows, frame=frame)
     cues = SPEND.findall(text)
-    return dict(page=dict(cues=cues, store=store_grid(rows),
+    return dict(page=dict(cues=cues, store=store_grid(rows, frame=frame),
                           price=bool(re.search(r"[¥$€£]\d|\d(?:元|円|[¥$€£])", text))),
                 proposed=dict(action=action, target=target,
-                              nearby=[m for row in rows if target and (p := center(row.get("box")))
+                              nearby=[m for row in rows if target and (p := center(row.get("box"), max_width=mw, max_height=mh))
                                       and abs(p[0]-target[0])<=145 and abs(p[1]-target[1])<=45
                                       for m in SPEND.findall(merged([row]))]))
 
 
 def vehicle_art(rows, frame, *, bgr=True):
     """Only discount unpaired blue paint on a verified five-card information panel."""
-    if getattr(frame, "shape", ()) != (720, 1280, 3):
+    canvas, layout = try_to_height_720p(frame)
+    if canvas is None:
         return False
+    mw, mh = canvas.shape[1], canvas.shape[0]
+    dx_mid = layout.active_left + layout.extra_width / 2.0
+    dy_mid = layout.extra_height / 2.0
     located = [(compact(r.get("text")).upper(), p) for r in rows
-               if confidence(r) >= .55 and (p := center(r.get("box")))]
-    if not any(t in ("对手信息", "OPPONENTINFO") and abs(x-640)<100 and abs(y-150)<24
+               if confidence(r) >= .55 and (p := center(r.get("box"), max_width=mw, max_height=mh))]
+    if not any(t in ("对手信息", "OPPONENTINFO") and abs(x-(640 + dx_mid))<100 and abs(y-(150 + dy_mid))<24
                for t,(x,y) in located):
         return False
-    if SPEND.search(spend_text(rows)) or re.search(
+    if SPEND.search(spend_text(rows, frame=canvas)) or re.search(
             "确认|是否|取消|确定|CONFIRM|CANCEL|价格|立即刷新", merged(rows)):
         return False
     title = merged(rows)
     # The GP badge may merge into the club name. Require the two aligned
     # identity lines instead, never an arbitrary number elsewhere on screen.
-    id_block = (any(t=="用户ID" and 455<x<545 and 180<y<215 for t,(x,y) in located)
+    id_block = (any(t=="用户ID" and 455 + dx_mid < x < 545 + dx_mid and 180 + dy_mid < y < 215 + dy_mid for t,(x,y) in located)
                 and any(re.fullmatch(r"\d{5,10}|(?=[A-F0-9]*\d)[A-F0-9]{7}", t)
-                        and 475<x<575 and 220<y<252 for t,(x,y) in located))
+                        and 475 + dx_mid < x < 575 + dx_mid and 220 + dy_mid < y < 252 + dy_mid for t,(x,y) in located))
     if "用户ID" not in title or not ("邀请加入俱乐部" in title or (
             (id_block or re.search(r"GP(?:\d{3,5}|\d{1,2},\d{3})", title))
-            and any(t=="X" and 1125<=x<=1195 and 120<=y<=175 for t,(x,y) in located))):
+            and any(t=="X" and 1125 + dx_mid <= x <= 1195 + dx_mid and 120 + dy_mid <= y <= 175 + dy_mid for t,(x,y) in located))):
         return False
-    scores = {round((x-160)/219) for t,(x,y) in located
-              if abs(y-464)<17 and re.fullmatch(r"\d[,.]?\d{3}[RSABCD□]?|\d{3}[CD]",t)
-              and abs(x-160-219*round((x-160)/219))<42}
+    base_x = 160 + dx_mid
+    scores = {round((x - base_x)/219) for t,(x,y) in located
+              if abs(y-(464 + dy_mid))<17 and re.fullmatch(r"\d[,.]?\d{3}[RSABCD□]?|\d{3}[CD]",t)
+              and abs(x - base_x - 219*round((x - base_x)/219))<42}
     if scores != set(range(5)):
         return False
     # A live lime confirmation area vetoes even when the title is visible behind it.
-    patch = frame[510:596,694:989]
+    px0, py0, pw, ph = layout.roi_xywh_to_canvas((694, 510, 295, 86), "center", v_anchor="center")
+    patch = canvas[py0:py0+ph, px0:px0+pw]
     green = patch[:,:,1]
     blue = patch[:,:,0 if bgr else 2]
     return ((green > 215) & (blue < 120)).mean() < .06
@@ -312,11 +356,11 @@ def isolated_symbols(frame, rows, *, limit=1):
     from .currency_guard import is_forbidden_purchase_visual
     rows = list(rows)
     marks = [r for r in rows if compact(r.get("text")) in ("¥", "$", "€", "£")]
-    if (not 1 <= len(marks) <= limit or store_grid(rows)
+    if (not 1 <= len(marks) <= limit or store_grid(rows, frame=frame)
             or sorted(risk_words(rows)) != sorted(compact(r["text"]) for r in marks)
             or risk_words([r for r in rows if r not in marks])
             or re.search("确认|是否|确定|取消|价格|售价|兑换|重试|暂停|CONFIRM|CANCEL|PRICE", merged(rows))
-            or any(price_near(rows, mark) for mark in marks) or is_forbidden_purchase_visual(frame)):
+            or any(price_near(rows, mark, frame=frame) for mark in marks) or is_forbidden_purchase_visual(frame)):
         return ()
     return tuple(marks)
 
@@ -373,33 +417,39 @@ def untrusted_risk(raw, reliable):
 
 def garage_logo_rows(rows, frame):
     """Recognize two red diagonal strokes on the blue miniature above a card title."""
-    if getattr(frame,"shape",None)!=(720,1280,3):
+    canvas, layout = try_to_height_720p(frame)
+    if canvas is None:
         return rows
+    mw, mh = canvas.shape[1], canvas.shape[0]
+    dy_mid = layout.extra_height // 2
     suspects=[r for r in rows if compact(r.get("text"))=="£"]
     if len(suspects)!=1:
         return rows
     token=suspects[0]
-    pt=center(token.get("box"))
-    if not pt or not 0<confidence(token)<.50 or price_near(rows,token):
+    pt=center(token.get("box"), max_width=mw, max_height=mh)
+    if not pt or not 0<confidence(token)<.50 or price_near(rows,token,frame=canvas):
         return rows
     x,y=map(round,pt)
     w,h=token["box"][2:]
-    if not (8<=w<=14 and 5<=h<=9 and 65<x<1200):
+    if not (8<=w<=14 and 5<=h<=9 and 65<x<mw-80):
         return rows
-    if not (abs(y-229)<=3 or abs(y-471)<=3):
+    row_ys = (229, 471) if dy_mid == 0 else (229, 471, 229 + dy_mid, 471 + dy_mid)
+    center_y = min(row_ys, key=lambda cy: abs(y - cy))
+    if abs(y - center_y) > 3:
         return rows
     rest=[r for r in rows if r is not token]
     text=merged(rest)
     if ("车辆选择" not in text or "选择参与此赛事的车辆" not in text or risk_words(rest)
-            or store_grid(rows) or re.search("确认|确定|取消|是否|价格|售价|兑换|CONFIRM|CANCEL|PRICE",text)):
+            or store_grid(rows, frame=canvas) or re.search("确认|确定|取消|是否|价格|售价|兑换|CONFIRM|CANCEL|PRICE",text)):
         return rows
     labels=[r for r in rest if r.get("box") and abs(r["box"][0]-(x-51))<=6
             and confidence(r)>.7 and re.search("[A-Z]",compact(r.get("text")))]
     if not all(any(lo<=r["box"][1]-y<=hi for r in labels) for lo,hi in [(94,104),(111,120)]):
         return rows
     import numpy as np
-    center_y=229 if y<300 else 471
-    patch=frame[center_y-8:center_y+8,x-10:x+10].astype(np.int16)
+    if center_y - 8 < 0 or center_y + 8 > mh or x - 10 < 0 or x + 10 > mw:
+        return rows
+    patch=canvas[center_y-8:center_y+8,x-10:x+10].astype(np.int16)
     blue,green,red=np.moveaxis(patch,2,0)
     if ((blue-red>55)&(blue>120)).mean()<.75:
         return rows

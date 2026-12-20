@@ -27,6 +27,7 @@ class DriveSession:
     def __init__(self, context, root, source, capture, ocr, sleep, check):
         self.io = _EventGuard(context, capture, ocr, sleep, check, source)
         self.root = root
+        self.bundle_root = getattr(getattr(context, "storage", None), "bundle_root", root)
         self.label = drive_label(root)
         self.attempted = False
         self.returning = None
@@ -97,7 +98,7 @@ class DriveSession:
         from .gauntlet_daily_fsm import observe_gauntlet_screen
         def classify(sample):
             return observe_gauntlet_screen(sample.words, frame=sample.frame, bgr=True)
-        home = navigation_template(self.root)
+        home = navigation_template(self.bundle_root)
         if home is None:
             raise Halt("操控复核缺少主页图标")
         if _home_icon(first.frame, home):

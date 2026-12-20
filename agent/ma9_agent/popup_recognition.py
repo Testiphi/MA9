@@ -24,6 +24,7 @@ from .screen_evidence import confidence, merged as raw_text
 from .screen_risk import CRITICAL, untrusted_risk, store_grid, vehicle_art, vehicle_risk_rows
 from .td_hud_reader import is_race_hud_alive
 from .track_recognizer import mp_navigation_blocked
+from .viewport import Anchor, VAnchor, layout_of_frame
 
 
 FREE_REWARD_TITLES = (
@@ -37,6 +38,7 @@ class PopupObservation:
 
     def __init__(self, frame, words, *, bgr=True, min_confidence=.55):
         self.frame, self.bgr = frame, bgr
+        self.layout = layout_of_frame(frame)
         self.raw = [w for w in words if isinstance(w, dict)]
         self.reliable = [w for w in self.raw if str(w.get("text", "")).strip()
                          and confidence(w) >= min_confidence]
@@ -44,6 +46,33 @@ class PopupObservation:
         self.text = _norm_text(" ".join(self.observed))
         self.compact = self.text.replace(" ", "")
         self.all_text = raw_text(self.raw)
+
+    def _roi(
+        self,
+        roi_720p: tuple[int, int, int, int],
+        anchor: Anchor = "center",
+        v_anchor: VAnchor = "center",
+    ) -> tuple[int, int, int, int]:
+        return self.layout.roi_xywh_to_canvas(roi_720p, anchor, v_anchor=v_anchor)
+
+    def _pt(
+        self,
+        pt_720p: tuple[int, int],
+        anchor: Anchor = "center",
+        v_anchor: VAnchor = "center",
+    ) -> tuple[int, int]:
+        return self.layout.point_to_canvas(pt_720p, anchor, v_anchor=v_anchor)
+
+    def _find_word(
+        self,
+        keywords,
+        *,
+        roi: tuple[int, int, int, int] | None = None,
+        anchor: Anchor = "center",
+        v_anchor: VAnchor = "center",
+    ) -> tuple[int, int] | None:
+        mapped = self._roi(roi, anchor, v_anchor) if roi is not None else None
+        return _find_word_center(self.reliable, keywords, roi=mapped, frame=self.frame)
 
     @cached_property
     def hud(self):
@@ -63,7 +92,8 @@ class PopupObservation:
     def header_art(self):
         if not self.cross:
             return False
-        if abs(self.cross[0] - 863) <= 3 and abs(self.cross[1] - 220) <= 3 and season_banner_art(
+        bx, by = self._pt((863, 220), "center", "center")
+        if abs(self.cross[0] - bx) <= 3 and abs(self.cross[1] - by) <= 3 and season_banner_art(
             self.frame, self.raw, bgr=self.bgr
         ):
             return True
@@ -146,14 +176,14 @@ class PopupObservation:
                 category=PopupCategory.SYSTEM_CRITICAL,
                 action=PopupActionKind.HANDOFF_CALLER,
                 reason="concurrent_login_detected",
-                target=self.cross or (1090, 244),
+                target=self.cross or self._pt((1090, 244), "center", "center"),
                 observed_text=self.observed,
                 metadata={"account_conflict": conflict},
             )
 
     def daily_offer(self):
         if (self.bgr and not self.purchase_visual and "每日超能礼包" in self.text and _daily_ad_layout(self.frame)
-                and _daily_ad_text(self.raw)):
+                and _daily_ad_text(self.raw, frame=self.frame)):
             return PopupDetection(
                 kind=CommonPopupKind.FORBIDDEN_PURCHASE, category=PopupCategory.CURRENCY_SAFETY,
                 action=PopupActionKind.ABORT_SAFE, reason=DAILY_AD_CHECK, observed_text=self.observed,
@@ -163,9 +193,10 @@ class PopupObservation:
         if "级别" in self.compact and "现已解锁" in self.compact:
             # A free reward name is sometimes "蓝币". Only exclude that exact
             # isolated label inside the left reward artwork, never the button area.
+            reward_roi = self._roi((140, 210, 470, 55), "center", "center")
             pass_text = "".join(_norm_text(str(w["text"])).replace(" ", "") for w in self.reliable
                                 if not (_norm_text(str(w["text"])) == "蓝币"
-                                        and _in_roi(w, (140, 210, 470, 55))))
+                                        and _in_roi(w, reward_roi)))
             target = None if self.purchase_visual else _pass_unlock_target(self.frame, pass_text, self.cross, bgr=self.bgr)
             return PopupDetection(
                 kind=CommonPopupKind.FORBIDDEN_PURCHASE, category=PopupCategory.CURRENCY_SAFETY,
@@ -182,10 +213,14 @@ class PopupObservation:
             )
 
     def payment(self):
-        title_txt = _join_roi_text(self.reliable, PURCHASE_MODAL_ROIS_720P["title"])
-        body_txt = _join_roi_text(self.reliable, PURCHASE_MODAL_ROIS_720P["body"])
-        left_txt = _join_roi_text(self.reliable, PURCHASE_MODAL_ROIS_720P["left_btn"])
-        right_txt = _join_roi_text(self.reliable, PURCHASE_MODAL_ROIS_720P["right_btn"])
+        title_roi = self._roi(PURCHASE_MODAL_ROIS_720P["title"], "center", "center")
+        body_roi = self._roi(PURCHASE_MODAL_ROIS_720P["body"], "center", "center")
+        left_roi = self._roi(PURCHASE_MODAL_ROIS_720P["left_btn"], "center", "center")
+        right_roi = self._roi(PURCHASE_MODAL_ROIS_720P["right_btn"], "center", "center")
+        title_txt = _join_roi_text(self.reliable, title_roi)
+        body_txt = _join_roi_text(self.reliable, body_roi)
+        left_txt = _join_roi_text(self.reliable, left_roi)
+        right_txt = _join_roi_text(self.reliable, right_roi)
         # Fallback when unit-test / flat OCR supplies words without strict ROI geometry
         if not (title_txt or body_txt or left_txt or right_txt) and self.text:
             has_modal_words = any(
@@ -209,7 +244,8 @@ class PopupObservation:
             self.purchase_visual or title_txt or body_txt or left_txt or right_txt
         ):
             # Exclude refill modals (handled separately below)
-            header_u = _norm_text(title_txt or _join_roi_text(self.reliable, REFILL_MODAL_ROIS_720P["header"]))
+            refill_hdr_roi = self._roi(REFILL_MODAL_ROIS_720P["header"], "center", "center")
+            header_u = _norm_text(title_txt or _join_roi_text(self.reliable, refill_hdr_roi))
             is_refill_header = any(
                 k in header_u
                 for k in ("REFILL", "FAST FORWARD", "补充门票", "补充油量", "加满油", "加速加油", "立即加油")
@@ -235,10 +271,11 @@ class PopupObservation:
                 if not verdict.allowed:
                     if verdict.action == "click_cancel" and verdict.safe_dismiss_target is not None:
                         cancel_pt = (
-                            _find_word_center(
-                                self.reliable,
+                            self._find_word(
                                 ("CANCEL", "NO", "CLOSE", "取消", "关闭"),
                                 roi=PURCHASE_MODAL_ROIS_720P["left_btn"],
+                                anchor="center",
+                                v_anchor="center",
                             )
                             or verdict.safe_dismiss_target
                         )
@@ -277,8 +314,10 @@ class PopupObservation:
             k in self.text
             for k in ("FAST FORWARD", "REFILL TICKET", "REFILL FUEL", "补充门票", "补充油量", "加速加油", "立即加油", "加满油")
         ):
-            r_left = _join_roi_text(self.reliable, REFILL_MODAL_ROIS_720P["ticket_left_btn"])
-            r_right = _join_roi_text(self.reliable, REFILL_MODAL_ROIS_720P["ticket_right_btn"])
+            r_left_roi = self._roi(REFILL_MODAL_ROIS_720P["ticket_left_btn"], "center", "center")
+            r_right_roi = self._roi(REFILL_MODAL_ROIS_720P["ticket_right_btn"], "center", "center")
+            r_left = _join_roi_text(self.reliable, r_left_roi)
+            r_right = _join_roi_text(self.reliable, r_right_roi)
             verdict = evaluate_refill_modal(
                 r_left,
                 r_right,
@@ -288,6 +327,8 @@ class PopupObservation:
                 left_btn_roi=REFILL_MODAL_ROIS_720P["ticket_left_btn"],
                 right_btn_roi=REFILL_MODAL_ROIS_720P["ticket_right_btn"],
                 bgr=self.bgr,
+                anchor="center",
+                v_anchor="center",
             )
             if verdict.allowed and verdict.action == "free_full":
                 return PopupDetection(
@@ -295,7 +336,7 @@ class PopupObservation:
                     category=PopupCategory.CURRENCY_SAFETY,
                     action=PopupActionKind.CLICK_TARGET,
                     reason=verdict.reason,
-                    target=POPUP_COORDS_720P["refill_ticket_left"],
+                    target=self._pt(POPUP_COORDS_720P["refill_ticket_left"], "center", "center"),
                     currency_verdict=verdict,
                     observed_text=self.observed,
                 )
@@ -305,7 +346,7 @@ class PopupObservation:
                     category=PopupCategory.CURRENCY_SAFETY,
                     action=PopupActionKind.CLICK_TARGET,
                     reason=verdict.reason,
-                    target=POPUP_COORDS_720P["refill_ticket_right"],
+                    target=self._pt(POPUP_COORDS_720P["refill_ticket_right"], "center", "center"),
                     currency_verdict=verdict,
                     observed_text=self.observed,
                 )
@@ -338,7 +379,7 @@ class PopupObservation:
                 category=PopupCategory.CURRENCY_SAFETY,
                 action=PopupActionKind.CLICK_CLOSE_X,
                 reason="syndicate_hazard_full_avoid_blue_token",
-                target=self.close_target or POPUP_COORDS_720P["syndicate_hazard_close_x"],
+                target=self.close_target or self._pt(POPUP_COORDS_720P["syndicate_hazard_close_x"], "center", "center"),
                 observed_text=self.observed,
             )
 
@@ -355,7 +396,7 @@ class PopupObservation:
                 category=PopupCategory.SYSTEM_CRITICAL,
                 action=PopupActionKind.HANDOFF_CALLER,
                 reason="connection_error_popup",
-                target=_find_word_center(self.reliable, ("RETRY", "重试", "确定")) or self.close_target,
+                target=self._find_word(("RETRY", "重试", "确定")) or self.close_target,
                 observed_text=self.observed,
             )
 
@@ -372,7 +413,7 @@ class PopupObservation:
                 category=PopupCategory.SYSTEM_CRITICAL,
                 action=PopupActionKind.HANDOFF_CALLER,
                 reason="server_or_match_error_popup",
-                target=self.close_target or _find_word_center(self.reliable, ("X", "×", "确定", "重试", "RETRY", "OK")) or (1091, 241),
+                target=self.close_target or self._find_word(("X", "×", "确定", "重试", "RETRY", "OK")) or self._pt((1091, 241), "center", "center"),
                 observed_text=self.observed,
             )
 
@@ -383,8 +424,8 @@ class PopupObservation:
                 category=PopupCategory.INTERRUPTION,
                 action=PopupActionKind.CLICK_TARGET,
                 reason="disconnected_result_screen",
-                target=_find_word_center(self.reliable, ("NEXT", "CONTINUE", "继续", "下一步"))
-                or POPUP_COORDS_720P["disconnected_next"],
+                target=self._find_word(("NEXT", "CONTINUE", "继续", "下一步"))
+                or self._pt(POPUP_COORDS_720P["disconnected_next"], "right", "bottom"),
                 observed_text=self.observed,
             )
 
@@ -409,8 +450,8 @@ class PopupObservation:
                 category=PopupCategory.INTERRUPTION,
                 action=PopupActionKind.CLICK_TARGET,
                 reason="in_race_pause_menu_detected",
-                target=_find_word_center(self.reliable, ("RESUME", "返回游戏", "继续比赛", "恢复游戏"))
-                or POPUP_COORDS_720P["pause_resume"],
+                target=self._find_word(("RESUME", "返回游戏", "继续比赛", "恢复游戏"))
+                or self._pt(POPUP_COORDS_720P["pause_resume"], "right", "center"),
                 observed_text=self.observed,
             )
 
@@ -436,7 +477,7 @@ class PopupObservation:
                 category=PopupCategory.INTERRUPTION,
                 action=PopupActionKind.CLICK_TARGET,
                 reason="car_star_up_or_unlock_guard",
-                target=self.close_target or POPUP_COORDS_720P["back_top_left"],
+                target=self.close_target or self._pt(POPUP_COORDS_720P["back_top_left"], "left", "top"),
                 observed_text=self.observed,
             )
 
@@ -451,16 +492,16 @@ class PopupObservation:
                 category=PopupCategory.PROMO_GUIDE,
                 action=PopupActionKind.CHECK_AND_CONFIRM if reminder else PopupActionKind.CLICK_CLOSE_X,
                 reason="gauntlet_welcome_guide_popup",
-                target=None if reminder else self.close_target or POPUP_COORDS_720P["gauntlet_welcome_close_x"],
+                target=None if reminder else self.close_target or self._pt(POPUP_COORDS_720P["gauntlet_welcome_close_x"], "center", "center"),
                 checkbox_target=self.reminder_point() if reminder else None,
                 observed_text=self.observed,
             )
 
     def later(self):
         if "CHECK IT LATER" in self.text or "稍后查看" in self.text or "以后再看" in self.text:
-            later_pt = _find_word_center(self.reliable, ("CHECK IT LATER", "LATER", "稍后查看", "以后再看"))
+            later_pt = self._find_word(("CHECK IT LATER", "LATER", "稍后查看", "以后再看"))
             if later_pt is None:
-                later_pt = POPUP_COORDS_720P["check_it_later_a"]
+                later_pt = self._pt(POPUP_COORDS_720P["check_it_later_a"], "center", "center")
             return PopupDetection(
                 kind=CommonPopupKind.CHECK_IT_LATER_UNLOCK,
                 category=PopupCategory.PROMO_GUIDE,
@@ -480,7 +521,7 @@ class PopupObservation:
                 category=PopupCategory.REWARD_SETTLEMENT,
                 action=PopupActionKind.CLICK_TARGET,
                 reason="event_ended_reward_convert",
-                target=_find_word_center(self.reliable, ("CLAIM", "领取")) or POPUP_COORDS_720P["event_ended_claim"],
+                target=self._find_word(("CLAIM", "领取")) or self._pt(POPUP_COORDS_720P["event_ended_claim"], "center", "bottom"),
                 observed_text=self.observed,
             )
 
@@ -495,8 +536,8 @@ class PopupObservation:
                 category=PopupCategory.PROMO_GUIDE,
                 action=PopupActionKind.CHECK_AND_CONFIRM if reminder else PopupActionKind.CLICK_TARGET,
                 reason="welcome_to_club_popup",
-                target=None if reminder else (_find_word_center(self.reliable, ("OK", "确定", "知道了"))
-                                              or POPUP_COORDS_720P["welcome_club_ok"]),
+                target=None if reminder else (self._find_word(("OK", "确定", "知道了"))
+                                              or self._pt(POPUP_COORDS_720P["welcome_club_ok"], "right", "bottom")),
                 checkbox_target=self.reminder_point() if reminder else None,
                 observed_text=self.observed,
             )
@@ -521,8 +562,8 @@ class PopupObservation:
                 category=PopupCategory.PROMO_GUIDE,
                 action=PopupActionKind.CLICK_TARGET,
                 reason="club_milestone_claim_later",
-                target=_find_word_center(self.reliable, ("CLAIM LATER", "LATER", "稍后领取"))
-                or POPUP_COORDS_720P["club_milestone_later"],
+                target=self._find_word(("CLAIM LATER", "LATER", "稍后领取"))
+                or self._pt(POPUP_COORDS_720P["club_milestone_later"], "center", "bottom"),
                 observed_text=self.observed,
             )
 
@@ -536,8 +577,8 @@ class PopupObservation:
                     category=PopupCategory.REWARD_SETTLEMENT,
                     action=PopupActionKind.CLICK_TARGET,
                     reason="prime_pass_over_popup",
-                    target=_find_word_center(self.reliable, ("OK", "CLAIM", "确定", "领取"))
-                    or POPUP_COORDS_720P["prime_pass_over_ok"],
+                    target=self._find_word(("OK", "CLAIM", "确定", "领取"))
+                    or self._pt(POPUP_COORDS_720P["prime_pass_over_ok"], "center", "center"),
                     observed_text=self.observed,
                 )
 
@@ -554,14 +595,14 @@ class PopupObservation:
                 category=PopupCategory.REWARD_SETTLEMENT,
                 action=PopupActionKind.CLICK_TARGET,
                 reason="prime_box_unlocked_claim",
-                target=_find_word_center(self.reliable, ("CLAIM", "领取")) or POPUP_COORDS_720P["prime_box_claim"],
+                target=self._find_word(("CLAIM", "领取")) or self._pt(POPUP_COORDS_720P["prime_box_claim"], "center", "bottom"),
                 observed_text=self.observed,
             )
 
     @cached_property
     def reminder_line(self):
         if "不" in self.compact or "SHOW" in self.compact:
-            return reminder_words(self.raw)
+            return reminder_words(self.raw, frame=self.frame)
         return ()
 
     @cached_property
@@ -577,7 +618,7 @@ class PopupObservation:
             return self.reminder_line[0].point
         keys = (self.reminder_label,) if self.reminder_label else (
             "NEVER", "SHOW AGAIN", "不再提示", "不再提醒", "不再显示")
-        return _find_word_center(self.reliable, keys)
+        return self._find_word(keys)
 
     def reward_complete(self):
         if (
@@ -589,9 +630,9 @@ class PopupObservation:
                 category=PopupCategory.PROMO_GUIDE,
                 action=PopupActionKind.CHECK_AND_CONFIRM,
                 reason="all_rewards_completed_popup",
-                target=_find_word_center(self.reliable, ("OK", "CONTINUE", "确定", "继续"))
+                target=self._find_word(("OK", "CONTINUE", "确定", "继续"))
                 or self.close_target
-                or POPUP_COORDS_720P["mechanic_confirm"],
+                or self._pt(POPUP_COORDS_720P["mechanic_confirm"], "right", "bottom"),
                 checkbox_target=self.reminder_point(),
                 observed_text=self.observed,
             )
@@ -611,10 +652,10 @@ class PopupObservation:
             if cb_pt is not None:
                 checkbox_xy = (max(48, cb_pt[0] - 85), cb_pt[1])
             else:
-                checkbox_xy = POPUP_COORDS_720P["mechanic_checkbox"]
+                checkbox_xy = self._pt(POPUP_COORDS_720P["mechanic_checkbox"], "left", "bottom")
             confirm_xy = (
-                _find_word_center(self.reliable, ("GOT IT", "PLAY", "OK", "CONFIRM", "CONTINUE", "知道了", "确定", "确认", "开始", "继续"))
-                or POPUP_COORDS_720P["mechanic_confirm"]
+                self._find_word(("GOT IT", "PLAY", "OK", "CONFIRM", "CONTINUE", "知道了", "确定", "确认", "开始", "继续"))
+                or self._pt(POPUP_COORDS_720P["mechanic_confirm"], "right", "bottom")
             )
             return PopupDetection(
                 kind=CommonPopupKind.GAMEPLAY_MECHANIC_TIP,
@@ -633,7 +674,7 @@ class PopupObservation:
                 category=PopupCategory.PROMO_GUIDE,
                 action=PopupActionKind.SWIPE_TO_END_AND_CONFIRM,
                 reason="season_update_carousel_visual",
-                target=POPUP_COORDS_720P["carousel_confirm"],
+                target=self._pt(POPUP_COORDS_720P["carousel_confirm"], "center", "center"),
                 observed_text=self.observed,
             )
 
@@ -644,7 +685,7 @@ class PopupObservation:
                 category=PopupCategory.PROMO_GUIDE,
                 action=PopupActionKind.CLICK_CLOSE_X,
                 reason="yellow_promo_bundle_visual",
-                target=POPUP_COORDS_720P["yellow_promo_close_x"],
+                target=self._pt(POPUP_COORDS_720P["yellow_promo_close_x"], "center", "center"),
                 observed_text=self.observed,
             )
 
@@ -685,11 +726,12 @@ class PopupObservation:
                 bgr=self.bgr,
                 custom_picker=dynamic_reward_picker,
             )
-            confirm_pt = _find_word_center(
-                self.reliable,
+            confirm_pt = self._find_word(
                 ("确认", "CONFIRM", "CLAIM", "领取"),
                 roi=(450, 540, 380, 140),
-            ) or (640, 608)
+                anchor="center",
+                v_anchor="bottom",
+            ) or self._pt((640, 608), "center", "bottom")
             return PopupDetection(
                 kind=CommonPopupKind.SETTLEMENT_CONTINUE,
                 category=PopupCategory.REWARD_SETTLEMENT,
@@ -718,11 +760,12 @@ class PopupObservation:
             )
             and not self.spend_action
         ):
-            ok_pt = _find_word_center(
-                self.reliable,
+            ok_pt = self._find_word(
                 ("确定", "确认", "继续", "OK", "CONTINUE"),
                 roi=(460, 460, 360, 140),
-            ) or (640, 526)
+                anchor="center",
+                v_anchor="center",
+            ) or self._pt((640, 526), "center", "center")
             return PopupDetection(
                 kind=CommonPopupKind.SETTLEMENT_CONTINUE,
                 category=PopupCategory.REWARD_SETTLEMENT,
@@ -732,10 +775,11 @@ class PopupObservation:
                 observed_text=self.observed,
             )
         # 22a. Post-race ad-multiplier / rating-loss "错失机会 / MISS OUT" safe skip button
-        miss_pt = _find_word_center(
-            self.reliable,
+        miss_pt = self._find_word(
             ("错失机会", "MISS OUT", "NO THANKS"),
             roi=(840, 580, 430, 140),
+            anchor="right",
+            v_anchor="bottom",
         )
         if miss_pt is not None and not self.explicit_spend:
             return PopupDetection(
@@ -749,10 +793,11 @@ class PopupObservation:
         # 22b. Free reward showcase ("恭喜！你获得了这些奖励" / "名人堂 狂野之星组" + "继续")
         # Safe even when one of the awarded cards is free blue tokens ("蓝币 28").
         if self.free_reward:
-            congrats_pt = _find_word_center(
-                self.reliable,
+            congrats_pt = self._find_word(
                 ("CONTINUE", "NEXT", "CLAIM", "继续", "下一步", "确定", "领取"),
                 roi=(860, 580, 420, 140),
+                anchor="right",
+                v_anchor="bottom",
             )
             if congrats_pt is not None:
                 return PopupDetection(
@@ -770,13 +815,14 @@ class PopupObservation:
                     category=PopupCategory.REWARD_SETTLEMENT,
                     action=PopupActionKind.CLICK_TARGET,
                     reason="fullscreen_settlement_tap_continue",
-                    target=POPUP_COORDS_720P["settlement_tap_center"],
+                    target=self._pt(POPUP_COORDS_720P["settlement_tap_center"], "center", "bottom"),
                     observed_text=self.observed,
                 )
-            next_pt = _find_word_center(
-                self.reliable,
+            next_pt = self._find_word(
                 ("NEXT", "CONTINUE", "CLAIM", "下一步", "继续", "领取"),
                 roi=(860, 580, 420, 140),
+                anchor="right",
+                v_anchor="bottom",
             )
             if next_pt is not None:
                 return PopupDetection(
@@ -794,7 +840,7 @@ class PopupObservation:
         account = self.account()
         if account or self.hud or (not inspect_loading_overlay and self.blocked):
             return account
-        if store_grid(self.raw) and not CRITICAL.search(self.all_text):
+        if store_grid(self.raw, frame=self.frame) and not CRITICAL.search(self.all_text):
             return PopupDetection(
                 kind=CommonPopupKind.FORBIDDEN_PURCHASE, category=PopupCategory.CURRENCY_SAFETY,
                 action=PopupActionKind.ABORT_SAFE, reason="store_product_grid", observed_text=self.observed,

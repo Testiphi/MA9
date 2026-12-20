@@ -17,7 +17,16 @@ SCREEN: Area = (0, 0, 1280, 720)
 
 def back_arrow(frame):
     """The dark chevron on the white top-left corner. Never sufficient to authorize a tap."""
-    corner = frame[:48, :58]
+    from .viewport import try_to_height_720p
+
+    canvas, layout = try_to_height_720p(frame)
+    if canvas is not None:
+        x0 = max(0, min(canvas.shape[1] - 58, layout.active_left + layout.safe_inset_left))
+        corner = canvas[:48, x0:x0 + 58]
+    else:
+        corner = frame[:48, :58]
+    if corner.shape[0] < 48 or corner.shape[1] < 58:
+        return False
     return ((corner.min(axis=2) > 215).mean() > .90 and all(
         (corner[y:y+4, x:x+4].max(axis=2) < 100).mean() > .20
         for x, y in ((32, 28), (42, 16), (42, 40))))
@@ -103,8 +112,10 @@ class Evidence:
         if isinstance(rows, cls):
             return rows
         if frame is not None and getattr(frame, "ndim", 0) >= 2:
-            h, w = int(frame.shape[0]), int(frame.shape[1])
-            return cls.read(rows, max_width=max(1280, w), max_height=max(720, h))
+            from .viewport import ocr_bounds_for_frame
+
+            mw, mh = ocr_bounds_for_frame(frame)
+            return cls.read(rows, max_width=mw, max_height=mh)
         return cls.read(rows)
 
     def region(self, bounds: Area, threshold=.85):
@@ -126,6 +137,14 @@ class Evidence:
         return only(found) if strong else None
 
 
-def words_in(rows, area: Area, threshold=.85):
-    for word in Evidence.read(rows).region(area, threshold):
+def words_in(rows, area: Area, threshold=.85, *, frame=None):
+    if isinstance(rows, Evidence):
+        ev = rows
+    elif frame is not None:
+        ev = Evidence.for_frame(rows, frame)
+    else:
+        mw = max(1280, int(round(area[2])))
+        mh = max(720, int(round(area[3])))
+        ev = Evidence.read(rows, max_width=mw, max_height=mh)
+    for word in ev.region(area, threshold):
         yield word.text, *word.point

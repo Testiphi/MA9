@@ -25,6 +25,7 @@ from .popup_vision import (
 from .popup_recognition import classify_common_popup
 from .selection_runtime import frame_of, ocr_roi
 from .track_recognizer import mp_navigation_blocked
+from .viewport import full_frame_roi, layout_of_frame, ocr_bounds_for_frame, try_to_height_720p
 
 
 def club_later(frame, words, popup):
@@ -32,25 +33,30 @@ def club_later(frame, words, popup):
     from .currency_guard import is_forbidden_purchase_visual
     from .screen_evidence import Evidence, only
     from .screen_risk import CRITICAL, PRICE_OR_CONFIRMATION, reminder_conflict, risk_words, store_grid
+    canvas, layout = try_to_height_720p(frame)
     if (not popup or popup.kind != CommonPopupKind.CLUB_MILESTONE
-            or popup.action != PopupActionKind.CLICK_TARGET or getattr(frame, "shape", ()) != (720, 1280, 3)):
+            or popup.action != PopupActionKind.CLICK_TARGET or canvas is None):
         return
-    rows = Evidence.read(words)
-    if (not rows.unique((529, 71, 742, 110), {"你的俱乐部达成了"}, .9)
-            or not rows.unique((544, 110, 739, 156), {"该里程碑!", "该里程碑"}, .9)
+    rows = Evidence.for_frame(words, canvas)
+    if (not rows.unique(layout.bounds_ltrb_to_canvas((529, 71, 742, 110), "center", v_anchor="top"), {"你的俱乐部达成了"}, .9)
+            or not rows.unique(layout.bounds_ltrb_to_canvas((544, 110, 739, 156), "center", v_anchor="top"), {"该里程碑!", "该里程碑"}, .9)
             or risk_words(words) or reminder_conflict(rows) or CRITICAL.search(rows.all_text)
-            or PRICE_OR_CONFIRMATION.search(rows.all_text) or store_grid(words)
-            or is_forbidden_purchase_visual(frame) or "不再提示" in rows.all_text):
+            or PRICE_OR_CONFIRMATION.search(rows.all_text) or store_grid(words, frame=canvas)
+            or is_forbidden_purchase_visual(canvas) or "不再提示" in rows.all_text):
         return
-    controls = list(rows.region((0, 540, 1280, 720), 0))
+    controls = list(rows.region(layout.bounds_ltrb_to_canvas((0, 540, 1280, 720), "stretch", v_anchor="bottom"), 0))
     later = only(w for w in controls if w.text == "稍后领取")
     leave = only(w for w in controls if w.text == "前往领奖")
+    later_box = layout.bounds_ltrb_to_canvas((426, 582, 481, 616), "center", v_anchor="bottom")
+    leave_box = layout.bounds_ltrb_to_canvas((800, 582, 854, 616), "center", v_anchor="bottom")
     if (len(controls) != 2 or not later or not leave or min(later.score, leave.score) < .92
-            or not later.inside((426, 582, 481, 616)) or not leave.inside((800, 582, 854, 616))
+            or not later.inside(later_box) or not leave.inside(leave_box)
             or later.point != popup.target or rows.all_text.count("领取") != 1):
         return
-    white = frame[568:627, 310:590]
-    b, g, r = frame[568:627, 683:966].transpose(2, 0, 1)
+    wx, wy, ww, wh = layout.roi_xywh_to_canvas((310, 568, 280, 59), "center", v_anchor="bottom")
+    gx, gy, gw, gh = layout.roi_xywh_to_canvas((683, 568, 283, 59), "center", v_anchor="bottom")
+    white = canvas[wy:wy + wh, wx:wx + ww]
+    b, g, r = canvas[gy:gy + gh, gx:gx + gw].transpose(2, 0, 1)
     if (white.min(axis=2) >= 225).mean() >= .80 and ((b < 145) & (g > 205) & (r > 120)).mean() >= .78:
         return later.point
 
@@ -75,8 +81,11 @@ def navigation_wait(frame, words, popup):
                     and hub_price_recheck(words, frame, paired_only=True)):
                 return "recheck_price"
         return None
-    if any(confidence(r) >= .8 and (p := center(r.get("box")))
-           and 410 <= p[0] <= 880 and 584 <= p[1] <= 695
+    layout = layout_of_frame(frame)
+    mw, mh = ocr_bounds_for_frame(frame)
+    nl, nt, nr, nb = layout.bounds_ltrb_to_canvas((410, 584, 880, 695), "center", v_anchor="bottom")
+    if any(confidence(r) >= .8 and (p := center(r.get("box"), max_width=mw, max_height=mh))
+           and nl <= p[0] <= nr and nt <= p[1] <= nb
            and re.fullmatch(r"(?:你离开时)?所有(?:车辆|车)的?(?:汽油|油量)(?:已|已经)(?:加满|回满|恢复满)!?",
                             compact(r.get("text"))) for r in words):
         from .currency_guard import is_forbidden_purchase_visual
@@ -93,10 +102,10 @@ def hub_reference(frame, words):
     from .mp_stats import parse_top_bar_currencies
     from .screen_evidence import merged
     from .screen_risk import CRITICAL, store_grid
-    hub = read_hub(words)
+    hub = read_hub(words, frame=frame)
     ended = season_cards(frame, words)
     text = merged(words)
-    if (not (hub or ended) or store_grid(words) or CRITICAL.search(text) or is_forbidden_purchase_visual(frame)
+    if (not (hub or ended) or store_grid(words, frame=frame) or CRITICAL.search(text) or is_forbidden_purchase_visual(frame)
             or re.search("确认|取消|是否|确定|价格|售价|兑换|CONFIRM|CANCEL|PRICE", text)):
         return None
     balances = parse_top_bar_currencies(words, frame=frame)
@@ -121,7 +130,7 @@ def recheck_hub(context, frame, words, *, capture_fn, ocr_fn, sleep):
         fresh = capture_fn(context)
         if stopping(context):
             return None
-        rows = ocr_fn(context, fresh, (0, 0, 1280, 720))
+        rows = ocr_fn(context, fresh, full_frame_roi(fresh))
         if (stopping(context) or mp_navigation_blocked(fresh, rows)
                 or hub_reference(fresh, rows) != initial):
             return None
@@ -147,16 +156,24 @@ def close_verified_refill(context, frame, words, *, capture_fn, ocr_fn, sleep):
     second = capture_fn(context)
     if stopping(context):
         return "tasker_stopping"
-    read = ocr_fn(context, second, (0, 0, 1280, 720))
+    read = ocr_fn(context, second, full_frame_roi(second))
     det = classify_common_popup(read, frame=second, allow_settlement=True)
     if (stopping(context) or not det or det.kind != CommonPopupKind.REFILL_MODAL
             or _refill_proof(second, read) != proof):
         return "refill_changed"
     fresh = capture_fn(context)
     x, y = proof[1]
-    if (stopping(context) or _refill_cross(fresh) != (x, y)
-            or cv2.absdiff(fresh[115:590, 200:1210], second[115:590, 200:1210]).mean() > 2
-            or cv2.absdiff(fresh[y-30:y+30, x-30:x+30], second[y-30:y+30, x-30:x+30]).mean() > 1):
+    c_fresh, layout = try_to_height_720p(fresh)
+    c_second, _ = try_to_height_720p(second)
+    if c_fresh is None or c_second is None or c_fresh.shape != c_second.shape:
+        return "refill_changed"
+    mx, my, mw, mh = layout.roi_xywh_to_canvas((200, 115, 1010, 475), "center", v_anchor="center")
+    ch, cw = c_fresh.shape[:2]
+    y0, y1 = max(0, y - 30), min(ch, y + 30)
+    x0, x1 = max(0, x - 30), min(cw, x + 30)
+    if (stopping(context) or _refill_cross(c_fresh) != (x, y)
+            or cv2.absdiff(c_fresh[my:my + mh, mx:mx + mw], c_second[my:my + mh, mx:mx + mw]).mean() > 2
+            or cv2.absdiff(c_fresh[y0:y1, x0:x1], c_second[y0:y1, x0:x1]).mean() > 1):
         return "refill_changed"
     if stopping(context) or not click(context, x, y):
         return "refill_close_failed"
@@ -166,12 +183,10 @@ def close_verified_refill(context, frame, words, *, capture_fn, ocr_fn, sleep):
     after = capture_fn(context)
     if stopping(context) or _refill_cross(after) or mp_navigation_blocked(after):
         return "refill_close_unconfirmed"
-    observed = ocr_fn(context, after, (0, 0, 1280, 720))
+    observed = ocr_fn(context, after, full_frame_roi(after))
     if stopping(context) or classify_common_popup(observed, frame=after, allow_settlement=True):
         return "refill_close_unconfirmed"
     return None
-
-
 
 
 def close_verified_daily_ad(context, frame, *, capture_fn, ocr_fn, sleep):
@@ -179,6 +194,7 @@ def close_verified_daily_ad(context, frame, *, capture_fn, ocr_fn, sleep):
     def cross(image):
         if stopping(context) or not _daily_ad_layout(image):
             return None
+        layout = layout_of_frame(image)
         result = context.run_recognition("通用弹窗_关闭广告", image)
         best = getattr(result, "best_result", None)
         box = getattr(best, "box", None)
@@ -186,7 +202,8 @@ def close_verified_daily_ad(context, frame, *, capture_fn, ocr_fn, sleep):
                 or not box or tuple(box[2:]) != (39, 39)):
             return None
         x, y = int(box[0]) + 19, int(box[1]) + 19
-        return (x, y) if abs(x - 1080) <= 2 and abs(y - 118) <= 2 else None
+        rx, ry = layout.point_to_canvas((1080, 118), "center", v_anchor="center")
+        return (x, y) if abs(x - rx) <= 2 and abs(y - ry) <= 2 else None
 
     if not callable(getattr(context, "run_recognition", None)):
         return "daily_ad_no_recognition"
@@ -199,15 +216,21 @@ def close_verified_daily_ad(context, frame, *, capture_fn, ocr_fn, sleep):
     second = capture_fn(context)
     if stopping(context) or cross(second) != target or stopping(context):
         return "daily_ad_changed"
-    words = ocr_fn(context, second, (0, 0, 1280, 720))
+    words = ocr_fn(context, second, full_frame_roi(second))
     current = classify_common_popup(words, frame=second, allow_settlement=True)
     if stopping(context) or not current or current.reason != DAILY_AD_CHECK:
         return "daily_ad_changed"
     fresh = capture_fn(context)
-    if (stopping(context) or not _daily_ad_layout(fresh)
-            or cv2.absdiff(fresh[72:648, 154:1126], second[72:648, 154:1126]).mean() > 1
-            or cv2.absdiff(fresh[99:138, 1061:1100], second[99:138, 1061:1100]).mean() > 1
-            or cross(fresh) != target or stopping(context)):
+    c_fresh, layout = try_to_height_720p(fresh)
+    c_second, _ = try_to_height_720p(second)
+    if c_fresh is None or c_second is None or c_fresh.shape != c_second.shape:
+        return "daily_ad_changed"
+    bx, by, bw, bh = layout.roi_xywh_to_canvas((154, 72, 972, 576), "center", v_anchor="center")
+    px, py, pw, ph = layout.roi_xywh_to_canvas((1061, 99, 39, 39), "center", v_anchor="center")
+    if (stopping(context) or not _daily_ad_layout(c_fresh)
+            or cv2.absdiff(c_fresh[by:by + bh, bx:bx + bw], c_second[by:by + bh, bx:bx + bw]).mean() > 1
+            or cv2.absdiff(c_fresh[py:py + ph, px:px + pw], c_second[py:py + ph, px:px + pw]).mean() > 1
+            or cross(c_fresh) != target or stopping(context)):
         return "daily_ad_changed"
     if not click(context, *target):
         return "daily_ad_close_failed"
@@ -217,11 +240,11 @@ def close_verified_daily_ad(context, frame, *, capture_fn, ocr_fn, sleep):
     return "daily_ad_still_visible" if _daily_ad_layout(capture_fn(context)) else None
 
 
-
-
-def level_header(words):
+def level_header(words, *, frame=None):
     from .screen_evidence import Evidence
-    header = sorted(Evidence.read(words).region((450, 112, 841, 190), .9), key=lambda w: w.x)
+    layout = layout_of_frame(frame)
+    bounds = layout.bounds_ltrb_to_canvas((450, 112, 841, 190), "center", v_anchor="center")
+    header = sorted(Evidence.for_frame(words, frame).region(bounds, .9), key=lambda w: w.x)
     value = re.fullmatch(r"级别(\d{1,3})现已解锁", "".join(w.text for w in header))
     return int(value[1]) if value else None
 
@@ -231,29 +254,33 @@ def pass_toast(frame, words):
     from .currency_guard import is_forbidden_purchase_visual
     from .screen_evidence import Evidence
     from .screen_risk import CRITICAL, PRICE_OR_CONFIRMATION, reminder_conflict, risk_words, store_grid
-    rows = Evidence.read(words)
+    layout = layout_of_frame(frame)
+    rows = Evidence.for_frame(words, frame)
     # With three digits the level suffix wraps. OCR can merge the thin 一
     # into the line break. A partial first line alone is not a pass banner.
-    suffix = rows.unique((1140, 618, 1250, 663), {"一级别", "级别"}, .9)
+    suffix_bounds = layout.bounds_ltrb_to_canvas((1140, 618, 1250, 663), "right", v_anchor="bottom")
+    prog_bounds = layout.bounds_ltrb_to_canvas((892, 565, 1164, 651), "right", v_anchor="bottom")
+    done_bounds = layout.bounds_ltrb_to_canvas((208, 638, 348, 695), "left", v_anchor="bottom")
+    suffix = rows.unique(suffix_bounds, {"一级别", "级别"}, .9)
     progress = any(re.fullmatch(r"还差\d+点传奇点数就能达到(?:下一级)?", w.text)
                    or (suffix and 18 <= suffix.y-w.y <= 45
                        and re.fullmatch(r"还差\d+点传奇点数就能达到下", w.text))
-                   for w in rows.region((892, 565, 1164, 651), .88))
-    return bool(level_header(rows) and not risk_words(words)
+                   for w in rows.region(prog_bounds, .88))
+    return bool(level_header(rows, frame=frame) and not risk_words(words)
                 and not CRITICAL.search(rows.all_text) and not PRICE_OR_CONFIRMATION.search(rows.all_text)
-                and not reminder_conflict(rows) and not store_grid(words)
+                and not reminder_conflict(rows) and not store_grid(words, frame=frame)
                 and not is_forbidden_purchase_visual(frame)
-                and rows.unique((208, 638, 348, 695), {"已完成√", "已完成"}, .85)
+                and rows.unique(done_bounds, {"已完成√", "已完成"}, .85)
                 and progress)
 
 
 def close_level(io, sample):
     """Share the multiplayer close-only verifier across duel return paths."""
     from .gauntlet_guard import Halt
-    level = level_header(sample.words)
+    level = level_header(sample.words, frame=sample.frame)
     for _ in range(9):
         io.check()
-        if not level or level_header(sample.words) != level:
+        if not level or level_header(sample.words, frame=sample.frame) != level:
             raise Halt("season_reward_changed")
         if pass_toast(sample.frame, sample.words):
             io.wait(.55)
@@ -295,7 +322,7 @@ def close_verified_pass_unlock(context, frame, det, *, capture_fn, ocr_fn, sleep
     fresh = capture_fn(context)
     if stopping(context):
         return "tasker_stopping"
-    words = ocr_fn(context, fresh, (0, 0, 1280, 720))
+    words = ocr_fn(context, fresh, full_frame_roi(fresh))
     current = classify_common_popup(words, frame=fresh, allow_settlement=True)
     if (not current or current.reason != PASS_UNLOCK_CHECK or not current.target
             or any(abs(a - b) > 3 for a, b in zip(current.target, det.target)) or not proven(fresh)):
@@ -428,7 +455,7 @@ def _confirm_mechanic(context, *, capture_fn, ocr_fn, sleep, kind=CommonPopupKin
             frame = capture_fn(context)
             if stopping(context):
                 return None
-            words = ocr_fn(context, frame, (0, 0, 1280, 720))
+            words = ocr_fn(context, frame, full_frame_roi(frame))
             fresh = classify_common_popup(words, frame=frame, inspect_loading_overlay=True)
             if stopping(context) or not fresh or fresh.kind != kind:
                 return None
@@ -475,7 +502,7 @@ def confirm_popup(context: Any, det: PopupDetection, *, capture_fn, ocr_fn, slee
                 return None
             frame = capture_fn(context)
             if not stopping(context):
-                words = ocr_fn(context, frame, (0,0,1280,720))
+                words = ocr_fn(context, frame, full_frame_roi(frame))
                 last_sample[:] = [(frame, words)]
                 return frame, words
         point = recheck_star_notice(det, capture_notice)
@@ -507,15 +534,18 @@ def confirm_popup(context: Any, det: PopupDetection, *, capture_fn, ocr_fn, slee
             if stopping(context):
                 return "tasker_stopping"
             frame = capture_fn(context)
-            words = ocr_fn(context, frame, (0, 0, 1280, 720))
+            words = ocr_fn(context, frame, full_frame_roi(frame))
             fresh = classify_common_popup(words, frame=frame, allow_settlement=True,
                                           dynamic_reward_picker=dynamic_reward_picker)
             if fresh is None or fresh.reason != det.reason or fresh.action != det.action:
                 return "reward_screen_changed_or_guarded"
-            target = _find_word_center(words, ("确认", "CONFIRM", "CLAIM", "领取"), roi=(450, 540, 380, 140))
+            confirm_roi = layout_of_frame(frame).roi_xywh_to_canvas((450, 540, 380, 140), "center", v_anchor="bottom")
+            target = _find_word_center(words, ("确认", "CONFIRM", "CLAIM", "领取"), roi=confirm_roi, frame=frame)
             if target:
                 x, y = target
-                r, g, b = _normalize_frame_720p_rgb(frame)[y-22:y+22, x-76:x+76].transpose(2, 0, 1)
+                rgb = _normalize_frame_720p_rgb(frame)
+                rh, rw = rgb.shape[:2]
+                r, g, b = rgb[max(0, y-22):min(rh, y+22), max(0, x-76):min(rw, x+76)].transpose(2, 0, 1)
                 if np.mean((g > 180) & (r > 110) & (b < 120)) >= 0.30:
                     break
             sleep(0.20)
@@ -525,7 +555,7 @@ def confirm_popup(context: Any, det: PopupDetection, *, capture_fn, ocr_fn, slee
         frame = capture_fn(context)
         if stopping(context):
             return "tasker_stopping"
-        words = ocr_fn(context, frame, (0, 0, 1280, 720))
+        words = ocr_fn(context, frame, full_frame_roi(frame))
         fresh = classify_common_popup(words, frame=frame, allow_settlement=True)
         if not fresh or fresh.kind != det.kind or fresh.action != det.action or fresh.target != target:
             return "tip_changed_or_guarded"
@@ -574,7 +604,7 @@ def dismiss_common_popups(
                 detections=detections,
             )
         frame = capture_fn(context)
-        words = ocr_fn(context, frame, (0, 0, 1280, 720))
+        words = ocr_fn(context, frame, full_frame_roi(frame))
         det = classify_common_popup(
             words,
             frame=frame,
@@ -695,7 +725,7 @@ def dismiss_common_popups(
                 if stopping(context):
                     return PopupDismissOutcome(handled, False, None, "tasker_stopping", detections)
                 current = capture_fn(context)
-                rows = ocr_fn(context, current, (0, 0, 1280, 720))
+                rows = ocr_fn(context, current, full_frame_roi(current))
                 checked = club_later(current, rows, classify_common_popup(rows, frame=current))
                 if stopping(context):
                     return PopupDismissOutcome(handled, False, None, "tasker_stopping", detections)
@@ -707,7 +737,7 @@ def dismiss_common_popups(
                 if stopping(context):
                     return PopupDismissOutcome(handled, False, None, "tasker_stopping", detections)
                 fresh_frame = capture_fn(context)
-                fresh_words = ocr_fn(context, fresh_frame, (0, 0, 1280, 720))
+                fresh_words = ocr_fn(context, fresh_frame, full_frame_roi(fresh_frame))
                 fresh = classify_common_popup(fresh_words, frame=fresh_frame)
                 if stopping(context):
                     return PopupDismissOutcome(handled, False, None, "tasker_stopping", detections)
@@ -744,9 +774,12 @@ def dismiss_common_popups(
             continue
 
         if det.action is PopupActionKind.SWIPE_TO_END_AND_CONFIRM:
-            x1, y1 = POPUP_COORDS_720P["carousel_swipe_from"]
-            x2, y2 = POPUP_COORDS_720P["carousel_swipe_to"]
-            confirm_xy = det.target or POPUP_COORDS_720P["carousel_confirm"]
+            car_layout = layout_of_frame(frame)
+            x1, y1 = car_layout.point_to_canvas(POPUP_COORDS_720P["carousel_swipe_from"], "center", v_anchor="center")
+            x2, y2 = car_layout.point_to_canvas(POPUP_COORDS_720P["carousel_swipe_to"], "center", v_anchor="center")
+            confirm_xy = det.target or car_layout.point_to_canvas(
+                POPUP_COORDS_720P["carousel_confirm"], "center", v_anchor="center"
+            )
             confirmed = False
             cur_frame = frame
             for step in range(max(1, int(carousel_max_swipes))):
@@ -759,7 +792,7 @@ def dismiss_common_popups(
                         detections=detections,
                     )
                 if step > 0:
-                    words = ocr_fn(context, cur_frame, (0, 0, 1280, 720))
+                    words = ocr_fn(context, cur_frame, full_frame_roi(cur_frame))
                     fresh = classify_common_popup(words, frame=cur_frame, allow_settlement=True)
                     if fresh is None:
                         # Re-enter the outer loop without tapping a different page.

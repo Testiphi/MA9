@@ -90,7 +90,7 @@ def _guess_car_name(rows: list[dict], vehicles: Iterable[dict] | None = None) ->
                 if cand:
                     return cand
     latin = [
-        compact(r.get("text", ""))
+        " ".join(str(r.get("text", "")).split())
         for r in rows
         if r.get("confidence", 0.0) >= 0.85
         and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9\- ]{2,32}", str(r.get("text", "")).strip())
@@ -206,11 +206,20 @@ def archive_star_or_unlock(
     record_session_event(
         root,
         "star_or_unlock",
-        "车辆升星或可解锁",
+        f"{obs.label_zh}: {obs.car}",
         now=now,
         detail_kind=obs.kind,
         car=obs.car,
         screenshot=str(png_path.relative_to(Path(root)).as_posix()),
         source=source,
     )
+    try:
+        from .webhook_notifier import RoutineSessionSnapshot, notify_star_unlock_if_enabled
+
+        snap = RoutineSessionSnapshot.load(root, now=now)
+        snap.bump(star_unlocks=1, now=now)
+        snap.save(root, now=now)
+        notify_star_unlock_if_enabled(root, label_zh=obs.label_zh, car=obs.car)
+    except Exception:
+        pass
     return png_path

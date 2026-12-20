@@ -2,6 +2,7 @@
 import re
 
 from .gauntlet_guard import Halt
+from .viewport import full_frame_roi
 from .mp_control import stopping
 from .mp_result_screen import ResultObservation
 from .screen_evidence import merged
@@ -107,14 +108,14 @@ class JoinRace:
         screen.rows, screen.text, screen.frame = words, text, frame
         key = pos = None
         if result and (solo_time(text) or ResultObservation.read(words).values.get("race_time")):
-            key, pos = "solo_result", screen.button("继续", (885, 605, 1225, 708))
-        elif not result and screen.match("reward", (220, 15, 500, 130), .90):
+            key, pos = "solo_result", screen.button("继续", screen._bounds((885, 605, 1225, 708), "right", "bottom"))
+        elif not result and screen.match("reward", screen._bounds((220, 15, 500, 130), "left", "top"), .90):
             if any(t in text for t in ("观看广告", "三倍", "错失机会")):
-                key, pos = "solo_decline", screen.match("decline", (900, 606, 1200, 710), .94)
+                key, pos = "solo_decline", screen.match("decline", screen._bounds((900, 606, 1200, 710), "right", "bottom"), .94)
             elif "单人奖励" in text or "总金币" in text:
-                key, pos = "solo_reward", screen.match("go", (900, 606, 1200, 710), .91)
-        elif not result and screen.match("prize", (470, 0, 820, 135), .91):
-            key, pos = "solo_prize", screen.match("prize_next", (1020, 610, 1270, 714), .93)
+                key, pos = "solo_reward", screen.match("go", screen._bounds((900, 606, 1200, 710), "right", "bottom"), .91)
+        elif not result and screen.match("prize", screen._bounds((470, 0, 820, 135), "center", "top"), .91):
+            key, pos = "solo_prize", screen.match("prize_next", screen._bounds((1020, 610, 1270, 714), "right", "bottom"), .93)
         if pos:
             check_risk(frame, words)
             sample = Sample(frame, words, None, None)
@@ -122,11 +123,11 @@ class JoinRace:
                 from .mp_event_rewards import settlement_button
                 # Only the exact upper video label is expected on this page.
                 # Its lower refusal still requires a template AND a white labelled button.
-                ad = screen.button("观看广告", (900, 470, 1210, 575))
+                ad = screen.button("观看广告", screen._bounds((900, 470, 1210, 575), "right", "bottom"))
                 if not ad:
                     return "animation", None
                 rows = [w for w in words if not (w["text"].strip() == "观看广告"
-                        and tuple(w["box"][i]+w["box"][i+2]//2 for i in (0, 1)) == ad)]
+                        and tuple(round(w["box"][i]+w["box"][i+2]/2) for i in (0, 1)) == ad)]
                 reject_risk(sample, words=rows)
                 if settlement_button(frame, words, pos) != "skip_ad":
                     return "animation", None
@@ -146,7 +147,7 @@ class JoinRace:
         def gap(frame):
             if stopping(self.context):
                 return "stopped"
-            words = self.ocr(self.context, frame, (0, 0, 1280, 720))
+            words = self.ocr(self.context, frame, full_frame_roi(frame))
             try:
                 check_risk(frame, words)
             except Halt:
