@@ -18,8 +18,10 @@ from ma9_agent.device_port import CallableDevicePort, DevicePort, MaaDeviceAdapt
 from ma9_agent.models import League
 from ma9_agent.mp_classic_screen import read_mp_lobby_status
 from ma9_agent.mp_event_pool import Event
-from ma9_agent.mp_event_screen import read_event_lobby
+from ma9_agent.mp_event_screen import locate_entry, read_event_lobby
+from ma9_agent.mp_hub import read_hub, upper_entry
 from ma9_agent.race_strategy_schema import RaceStrategyCatalog
+from ma9_agent.td_race_adapter import project_td_coords
 from ma9_agent.track_recognizer import (
     TrackRecognizer,
     detect_mp_track_from_ocr,
@@ -36,6 +38,58 @@ def _word(text: str, cx: float, cy: float, w: float = 80, h: float = 28, conf: f
 
 
 class ViewportAndDevicePortTests(unittest.TestCase):
+    def test_template_scale_uses_normalized_height_not_raw_pixels(self) -> None:
+        from ma9_agent.viewport import template_scales
+        for w, h, expected in [(1920,1080,720),(3040,1904,802),(2400,1080,720),(2048,1536,960),
+                               (2436,1125,720),(2160,1440,853)]:
+            layout = ViewportLayout.from_frame(np.full((h,w,3), 45, dtype=np.uint8))
+            self.assertEqual(layout.canvas_height, expected)
+            scales = template_scales(layout.canvas_height)
+            self.assertEqual(len(scales), 1 if expected == 720 else 3)
+            self.assertEqual(scales[0], 1.)
+            self.assertAlmostEqual(scales[-1], expected / 720)
+            self.assertAlmostEqual(template_scales(expected, rounded=True)[-1], round(expected / 720, 4))
+            if len(scales) == 3:
+                self.assertAlmostEqual(scales[1]**2, scales[2])
+        self.assertEqual(template_scales(730), (1.0,))
+
+    def test_axis_exact_inverse_at_rounded_canvas_sizes(self) -> None:
+        from ma9_agent.viewport import canvas_point_to_controller, record_controller_layout
+        class Controller:
+            pass
+        for w, h in ((3040, 1904), (1922, 1094), (1608, 912), (1152, 720),
+                     (2160, 1440), (2456, 1080), (2048, 1536), (960, 540)):
+            with self.subTest(display=(w, h)):
+                raw = np.full((h, w, 3), 80, np.uint8)
+                layout = ViewportLayout.from_frame(raw)
+                cw, ch = layout.canvas_width, layout.canvas_height
+                self.assertEqual(layout.canvas_roi_to_raw((0, 0, cw, ch)), (0, 0, w, h))
+                taps = []
+                port = CallableDevicePort(capture_fn=lambda: raw, ocr_fn=lambda *_: [],
+                    tap_fn=lambda x, y, c: taps.append((x, y)) or True, map_inputs_to_raw=True)
+                port.capture()
+                ctrl = Controller()
+                record_controller_layout(ctrl, layout)
+                for anchor, v_anchor in (("left", "top"), ("center", "center"), ("right", "bottom")):
+                    point = (1060, 650)
+                    x, y = layout.point_to_canvas(point, anchor, v_anchor)
+                    expected = round(x*w/cw), round(y*h/ch)
+                    self.assertEqual(layout.point_to_raw(point, anchor, v_anchor), expected)
+                    self.assertEqual(canvas_point_to_controller(ctrl, x, y), expected)
+                    self.assertTrue(port.tap(x, y))
+                    self.assertTrue(port.tap(*point, anchor=anchor, v_anchor=v_anchor))
+                    self.assertEqual(taps[-2:], [expected, expected])
+
+    def test_cutout_and_pillarbox_overlap_only_once(self) -> None:
+        raw = np.full((720, 1600, 3), 50, np.uint8)
+        raw[:, :84] = raw[:, -50:] = 0
+        lt = ViewportLayout.from_frame(raw, safe_inset_left=60, safe_inset_right=72)
+        self.assertEqual(lt.x_to_canvas(198, "left"), 282)
+        self.assertEqual(lt.x_to_canvas(1082, "right"), 1330)
+        for edge in ("left", "right", "center", "stretch"):
+            for x in (50, 325, 1051):
+                self.assertAlmostEqual(x, lt.x_from_canvas(lt.x_to_canvas(x, edge), edge))
+
     def test_standard_and_ios_16_9_layouts(self) -> None:
         f720 = np.zeros((720, 1280, 3), dtype=np.uint8)
         canvas, layout = to_height_720p(f720)
@@ -111,6 +165,81 @@ class ViewportAndDevicePortTests(unittest.TestCase):
         self.assertIsInstance(maa_port, DevicePort)
         self.assertEqual(maa_port.capture().shape, (720, 1280, 3))
         self.assertTrue(maa_port.tap(500, 300, anchor="center"))
+
+    def test_tall_tablet_16_10_and_3_2_expand_projection(self) -> None:
+        # 16:10 capture (1024x641 -> 1280x801 isotropic Unity Expand canvas, extra_height=+81)
+        raw_16_10 = np.full((641, 1024, 3), 45, dtype=np.uint8)
+        canvas_16_10, layout_16_10 = to_height_720p(raw_16_10)
+        self.assertEqual(canvas_16_10.shape, (801, 1280, 3))
+        self.assertTrue(layout_16_10.is_tall)
+        self.assertFalse(layout_16_10.is_ultrawide)
+        self.assertEqual(layout_16_10.extra_height, 81)
+        self.assertEqual(layout_16_10.y_to_canvas(30, "top"), 30.0)
+        self.assertAlmostEqual(layout_16_10.y_to_canvas(416, "center"), 456.5)
+        self.assertEqual(layout_16_10.y_to_canvas(664, "bottom"), 745.0)
+        self.assertEqual(layout_16_10.y_from_canvas(745, "bottom"), 664.0)
+        td_16_10 = project_td_coords(layout_16_10)
+        self.assertEqual(td_16_10["brake_drift"], (198, 626))  # 545 + 81 bottom anchor
+        self.assertEqual(td_16_10["nitro"], (1082, 626))
+        self.assertEqual(td_16_10["swipe_left_from"], (760, 400))  # 360 + 40 center anchor
+
+        # 3:2 tablet capture (2420x1668 -> 1280x882 isotropic canvas, extra_height=+162)
+        raw_3_2 = np.full((1668, 2420, 3), 45, dtype=np.uint8)
+        canvas_3_2, layout_3_2 = to_height_720p(raw_3_2)
+        self.assertEqual(canvas_3_2.shape, (882, 1280, 3))
+        self.assertEqual(layout_3_2.extra_height, 162)
+
+        # MaaFramework ADB short-side=720 frame on 16:10 tablet: raw (720, 1152) -> canvas (800, 1280)
+        ctx = MagicMock()
+        ctx.tasker.stopping = False
+        ctx.tasker.controller.post_screencap.return_value.get.return_value = np.full((720, 1152, 3), 40, np.uint8)
+        ctx.tasker.controller.post_click.return_value.wait.return_value = SimpleNamespace(succeeded=True)
+        maa_16_10 = MaaDeviceAdapter(ctx)
+        self.assertEqual(maa_16_10.capture().shape, (800, 1280, 3))
+        # Canvas coordinate (535, 754) maps back by 1152/1280 = 0.9 -> (481, 679) inside 1152x720!
+        self.assertTrue(maa_16_10.tap(535, 754))
+        ctx.tasker.controller.post_click.assert_called_with(481, 679)
+        # 720p reference point (640, 660, bottom) -> canvas (640, 740) -> controller (576, 666)
+        self.assertTrue(maa_16_10.tap(640, 660, anchor="center", v_anchor="bottom"))
+        ctx.tasker.controller.post_click.assert_called_with(576, 666)
+
+    def test_cross_aspect_mp_hub_recognition_16_10_and_20_9(self) -> None:
+        # Real 16:10 (1280x801) Multiplayer Hub boxes where bottom tabs sit at y=737..767 (>720)
+        rows_16_10 = [
+            _word("幽灵系列赛", 353, 457, 172, 37),
+            _word("世界系列赛", 355, 495, 111, 23),
+            _word("11天22小时", 352, 128, 117, 26),
+            _word("试驾挑战", 640, 458, 138, 38),
+            _word("大师系列赛", 639, 497, 117, 28),
+            _word("04天22小时", 639, 129, 117, 22),
+            _word("对决", 923, 453, 80, 47),
+            _word("赛区V", 925, 487, 72, 32),
+            _word("多人", 798, 737, 57, 37),
+        ]
+        self.assertIsNotNone(read_hub(rows_16_10))
+        self.assertEqual(upper_entry(rows_16_10).text, "幽灵系列赛")
+        trial_16_10 = locate_entry(rows_16_10, Event.TRIAL)
+        self.assertIsNotNone(trial_16_10)
+        self.assertEqual((trial_16_10.title, trial_16_10.remaining), ("试驾挑战", "04天22小时"))
+
+        # 20:9 ultrawide (1600x720, dx=+160) Multiplayer Hub with frame passed
+        frame_20_9 = np.zeros((720, 1600, 3), dtype=np.uint8)
+        dx = 160
+        rows_20_9 = [
+            _word("幽灵系列赛", 355 + dx, 418, 165, 36),
+            _word("世界系列赛", 355 + dx, 455, 110, 26),
+            _word("11天22小时", 355 + dx, 91, 115, 24),
+            _word("试驾挑战", 640 + dx, 417, 135, 36),
+            _word("大师系列赛", 640 + dx, 452, 115, 26),
+            _word("04天22小时", 640 + dx, 91, 115, 24),
+            _word("对决", 925 + dx, 414, 78, 42),
+            _word("赛区V", 925 + dx, 447, 70, 30),
+            _word("多人", 798 + dx, 654, 55, 34),
+        ]
+        self.assertEqual(upper_entry(rows_20_9, frame=frame_20_9).point, (355 + dx, 418))
+        trial_20_9 = locate_entry(rows_20_9, Event.TRIAL, frame=frame_20_9)
+        self.assertIsNotNone(trial_20_9)
+        self.assertEqual(trial_20_9.point, (640 + dx, 417))
 
 
 class FullScreenMultiplayerRecognitionTests(unittest.TestCase):

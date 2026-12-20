@@ -395,5 +395,12 @@ def _publish(context, base, payload, images):
             if os.name == "nt":
                 draft.rename(target)
             else:
-                os.link(draft, target)
+                try:
+                    os.link(draft, target)
+                except PermissionError:
+                    # Android SELinux (untrusted_app) blocks hardlink syscalls inside app sandboxes;
+                    # O_CREAT|O_EXCL preserves os.link's atomic non-overwriting guarantee under the writer lock.
+                    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                    os.close(fd)
+                    os.replace(draft, target)
         return target.relative_to(base).as_posix()

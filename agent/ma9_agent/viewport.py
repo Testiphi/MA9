@@ -1,25 +1,46 @@
-"""Viewport normalization and anchor-aware ROI mapping for 16:9 and full-screen mobile displays.
+"""Viewport normalization and dual-axis anchor mapping for 16:9, ultrawide phones, and 16:10/3:2 tablets.
 
 Canonical reference coordinates in MA9 are authored against 1280x720 (16:9).
-On full-screen mobile/tablet devices (e.g. 18:9, 19.5:9, 20:9, 21:9, or iOS 1334x750),
-scaling uniformly to height=720 preserves 1:1 glyph and template proportions while shifting
-UI elements according to their horizontal anchor (left, center, right, or stretch) and any
-OS safe-area pillarbox bars.
+Verified against real Asphalt 9 CN mobile & tablet captures (19.5:9/20:9 phones 2532x1170..2781x1280,
+16:10 Android tablets 3040x1904/1280x802, and 3:2 tablets 2420x1668), Unity's CanvasScaler uses
+isotropic **Expand** scaling around 1280x720:
+- ``aspect >= 16:9`` (ultrawide phones): ``canvas_height = 720``, ``canvas_width >= 1280`` (extra X).
+- ``aspect < 16:9`` (16:10 / 3:2 / 4:3 tablets): ``canvas_width = 1280``, ``canvas_height > 720`` (extra Y).
+
+In both regimes pixels remain 1:1 isotropic (zero glyph/template stretching), while UI panels shift
+horizontally by ``Anchor`` (``left``, ``center``, ``right``, ``stretch``) and vertically by
+``VAnchor`` (``top``, ``center``, ``bottom``, ``stretch``).
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
+from weakref import WeakKeyDictionary
 
 import cv2
 import numpy as np
 
 Anchor = Literal["left", "center", "right", "stretch"]
+VAnchor = Literal["top", "center", "bottom", "stretch"]
 REF_WIDTH = 1280
 REF_HEIGHT = 720
 REF_ASPECT = REF_WIDTH / REF_HEIGHT
-MIN_LANDSCAPE_ASPECT = 1.50
-MAX_LANDSCAPE_ASPECT = 2.60
+MIN_LANDSCAPE_ASPECT = 1.25  # Covers 4:3 (1.33), 3:2 (1.45/1.50), and 16:10 (1.60) tablets
+MAX_LANDSCAPE_ASPECT = 2.60  # Covers 18:9, 19.5:9, 20:9, and 21:9 full-screen phones
+
+
+def template_scales(canvas_height: int, *, rounded: bool = False) -> tuple[float, ...]:
+    """Unity panel scales on a normalized canvas. Raw display heights are not valid here.
+
+    Width match, geometric mean and height match cover the three tablet
+    panel types. Preserve desktop pixel checks and existing 4-decimal cache keys.
+    """
+    if canvas_height <= 730:
+        return (1.0,)
+    ratio = canvas_height / REF_HEIGHT
+    if rounded:
+        return (1.0, round(ratio ** 0.5, 4), round(ratio, 4))
+    return (1.0, ratio ** 0.5, ratio)
 
 
 def detect_pillarbox_span(frame: np.ndarray, *, max_luma: int = 10) -> tuple[int, int]:
@@ -63,6 +84,7 @@ class ViewportLayout:
 
     @property
     def scale_to_720p(self) -> float:
+        """Isotropic scale factor from raw pixels to the normalized reference canvas."""
         return self.canvas_height / self.raw_height if self.raw_height else 1.0
 
     @property
@@ -72,6 +94,10 @@ class ViewportLayout:
     @property
     def extra_width(self) -> int:
         return self.active_width - REF_WIDTH
+
+    @property
+    def extra_height(self) -> int:
+        return self.canvas_height - REF_HEIGHT
 
     @property
     def is_standard_16_9(self) -> bool:
@@ -88,6 +114,14 @@ class ViewportLayout:
     def is_ultrawide(self) -> bool:
         return (self.raw_width / max(1, self.raw_height)) > REF_ASPECT + 0.03
 
+    @property
+    def is_tall_tablet(self) -> bool:
+        return (self.raw_width / max(1, self.raw_height)) < REF_ASPECT - 0.03
+
+    @property
+    def is_tall(self) -> bool:
+        return self.is_tall_tablet
+
     @classmethod
     def from_frame(
         cls,
@@ -95,7 +129,7 @@ class ViewportLayout:
         *,
         safe_inset_left: int = 0,
         safe_inset_right: int = 0,
-    ) -> ViewportLayout:
+    ) -> "ViewportLayout":
         if frame is None or getattr(frame, "ndim", 0) < 2:
             return cls(REF_WIDTH, REF_HEIGHT, REF_WIDTH, REF_HEIGHT, 0, REF_WIDTH)
         h, w = int(frame.shape[0]), int(frame.shape[1])
@@ -106,6 +140,12 @@ class ViewportLayout:
             return cls(w, h, REF_WIDTH, REF_HEIGHT, 0, REF_WIDTH, safe_inset_left, safe_inset_right)
         if not (MIN_LANDSCAPE_ASPECT <= ratio <= MAX_LANDSCAPE_ASPECT):
             raise ValueError(f"unsupported landscape aspect ratio {ratio:.3f} ({w}x{h})")
+        if ratio < REF_ASPECT:
+            # 16:10 / 3:2 / 4:3 tablets: Unity Expand fixes width=1280 and expands height > 720
+            scale = REF_WIDTH / w
+            ch = max(REF_HEIGHT, int(round(h * scale)))
+            return cls(w, h, REF_WIDTH, ch, 0, REF_WIDTH, safe_inset_left, safe_inset_right)
+        # 18:9 .. 21:9 full-screen phones: Unity Expand fixes height=720 and expands width > 1280
         scale = REF_HEIGHT / h
         cw = max(REF_WIDTH, int(round(w * scale)))
         raw_l, raw_r = detect_pillarbox_span(frame)
@@ -115,46 +155,82 @@ class ViewportLayout:
 
     def x_to_canvas(self, x_ref: float, anchor: Anchor = "left") -> float:
         if anchor == "left":
-            return self.active_left + self.safe_inset_left + x_ref
+            return max(self.active_left, self.safe_inset_left) + x_ref
         if anchor == "right":
-            return self.active_right - self.safe_inset_right - (REF_WIDTH - x_ref)
+            return min(self.active_right, self.canvas_width - self.safe_inset_right) - (REF_WIDTH - x_ref)
         if anchor == "center":
             return self.active_left + self.extra_width / 2.0 + x_ref
         return self.active_left + x_ref * (self.active_width / REF_WIDTH)
 
     def x_from_canvas(self, x_canvas: float, anchor: Anchor = "left") -> float:
         if anchor == "left":
-            return x_canvas - self.active_left - self.safe_inset_left
+            return x_canvas - max(self.active_left, self.safe_inset_left)
         if anchor == "right":
-            return REF_WIDTH - (self.active_right - self.safe_inset_right - x_canvas)
+            return REF_WIDTH - (min(self.active_right, self.canvas_width - self.safe_inset_right) - x_canvas)
         if anchor == "center":
             return x_canvas - self.active_left - self.extra_width / 2.0
         return (x_canvas - self.active_left) * (REF_WIDTH / self.active_width)
 
-    def point_to_canvas(self, pt_ref: tuple[int, int], anchor: Anchor = "left") -> tuple[int, int]:
+    def y_to_canvas(self, y_ref: float, v_anchor: VAnchor = "top") -> float:
+        if self.extra_height == 0 or v_anchor == "top":
+            return float(y_ref)
+        if v_anchor == "bottom":
+            return self.canvas_height - (REF_HEIGHT - y_ref)
+        if v_anchor == "center":
+            return self.extra_height / 2.0 + y_ref
+        return y_ref * (self.canvas_height / REF_HEIGHT)
+
+    def y_from_canvas(self, y_canvas: float, v_anchor: VAnchor = "top") -> float:
+        if self.extra_height == 0 or v_anchor == "top":
+            return float(y_canvas)
+        if v_anchor == "bottom":
+            return REF_HEIGHT - (self.canvas_height - y_canvas)
+        if v_anchor == "center":
+            return y_canvas - self.extra_height / 2.0
+        return y_canvas * (REF_HEIGHT / self.canvas_height)
+
+    def point_to_canvas(
+        self,
+        pt_ref: tuple[int, int],
+        anchor: Anchor = "left",
+        v_anchor: VAnchor = "top",
+    ) -> tuple[int, int]:
         x = int(round(self.x_to_canvas(pt_ref[0], anchor)))
-        y = int(round(pt_ref[1]))
+        y = int(round(self.y_to_canvas(pt_ref[1], v_anchor)))
         return (
             max(0, min(self.canvas_width - 1, x)),
             max(0, min(self.canvas_height - 1, y)),
         )
 
-    def point_to_raw(self, pt_ref: tuple[int, int], anchor: Anchor = "left") -> tuple[int, int]:
-        cx, cy = self.point_to_canvas(pt_ref, anchor)
-        inv = 1.0 / self.scale_to_720p
-        return (
-            max(0, min(self.raw_width - 1, int(round(cx * inv)))),
-            max(0, min(self.raw_height - 1, int(round(cy * inv)))),
-        )
+    def point_to_raw(
+        self,
+        pt_ref: tuple[int, int],
+        anchor: Anchor = "left",
+        v_anchor: VAnchor = "top",
+    ) -> tuple[int, int]:
+        return self.canvas_point_to_raw(self.point_to_canvas(pt_ref, anchor, v_anchor=v_anchor))
+
+    def canvas_point_to_raw(self, point: tuple[int, int]) -> tuple[int, int]:
+        """Invert the actual resize on each axis. Do not apply reference anchors a second time."""
+        x, y = point
+        # Keep the historical inverse-factor rounding on exact-aspect desktop captures.
+        sx, sy = self.raw_per_canvas_pixel
+        return (max(0, min(self.raw_width - 1, int(round(x * sx)))),
+                max(0, min(self.raw_height - 1, int(round(y * sy)))))
+
+    @property
+    def raw_per_canvas_pixel(self) -> tuple[float, float]:
+        return 1.0 / (self.canvas_width / self.raw_width), 1.0 / self.scale_to_720p
 
     def roi_xywh_to_canvas(
         self,
         roi_ref: tuple[int, int, int, int],
         anchor: Anchor = "left",
         *,
+        v_anchor: VAnchor = "top",
         pad_x: int = 0,
     ) -> tuple[int, int, int, int]:
-        """Map a ``(x, y, w, h)`` 1280x720 ROI into the 720p-height canvas."""
+        """Map a ``(x, y, w, h)`` 1280x720 ROI into the normalized Expand canvas."""
         x, y, w, h = roi_ref
         if anchor == "stretch":
             x0 = int(round(self.x_to_canvas(x, "stretch"))) - pad_x
@@ -162,10 +238,16 @@ class ViewportLayout:
         else:
             x0 = int(round(self.x_to_canvas(x, anchor))) - pad_x
             x1 = x0 + int(w) + 2 * pad_x
+        if v_anchor == "stretch":
+            y0 = int(round(self.y_to_canvas(y, "stretch")))
+            y1 = int(round(self.y_to_canvas(y + h, "stretch")))
+        else:
+            y0 = int(round(self.y_to_canvas(y, v_anchor)))
+            y1 = y0 + int(h)
         x0 = max(0, min(self.canvas_width - 1, x0))
         x1 = max(x0 + 1, min(self.canvas_width, x1))
-        y0 = max(0, min(self.canvas_height - 1, int(y)))
-        y1 = max(y0 + 1, min(self.canvas_height, int(y + h)))
+        y0 = max(0, min(self.canvas_height - 1, y0))
+        y1 = max(y0 + 1, min(self.canvas_height, y1))
         return x0, y0, x1 - x0, y1 - y0
 
     def bounds_ltrb_to_canvas(
@@ -173,16 +255,19 @@ class ViewportLayout:
         bounds_ref: tuple[int, int, int, int],
         anchor: Anchor = "left",
         *,
+        v_anchor: VAnchor = "top",
         expand_right_for_inset: int = 0,
     ) -> tuple[int, int, int, int]:
-        """Map half-open ``(left, top, right, bottom)`` bounds into the 720p-height canvas."""
+        """Map half-open ``(left, top, right, bottom)`` bounds into the normalized Expand canvas."""
         left, top, right, bottom = bounds_ref
-        x, y, w, h = self.roi_xywh_to_canvas((left, top, right - left, bottom - top), anchor)
+        x, y, w, h = self.roi_xywh_to_canvas(
+            (left, top, right - left, bottom - top), anchor, v_anchor=v_anchor
+        )
         r = min(self.canvas_width, x + w + max(0, int(expand_right_for_inset)))
         return x, y, r, y + h
 
     def canvas_roi_to_raw(self, roi_canvas: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
-        """Convert a ``(x, y, w, h)`` ROI on the 720p-height canvas into raw frame coordinates."""
+        """Convert a ``(x, y, w, h)`` ROI on the normalized canvas into raw frame coordinates."""
         if (self.raw_width, self.raw_height) == (self.canvas_width, self.canvas_height):
             x, y, w, h = roi_canvas
             x0 = max(0, min(self.raw_width - 1, int(x)))
@@ -190,17 +275,16 @@ class ViewportLayout:
             x1 = max(x0 + 1, min(self.raw_width, int(x + w)))
             y1 = max(y0 + 1, min(self.raw_height, int(y + h)))
             return x0, y0, x1 - x0, y1 - y0
-        inv = 1.0 / self.scale_to_720p
         x, y, w, h = roi_canvas
-        x0 = max(0, min(self.raw_width - 1, int(round(x * inv))))
-        y0 = max(0, min(self.raw_height - 1, int(round(y * inv))))
-        x1 = max(x0 + 1, min(self.raw_width, int(round((x + w) * inv))))
-        y1 = max(y0 + 1, min(self.raw_height, int(round((y + h) * inv))))
+        x0, y0 = self.canvas_point_to_raw((x, y))
+        sx, sy = self.raw_per_canvas_pixel
+        x1 = max(x0 + 1, min(self.raw_width, int(round((x + w) * sx))))
+        y1 = max(y0 + 1, min(self.raw_height, int(round((y + h) * sy))))
         return x0, y0, x1 - x0, y1 - y0
 
 
 def to_height_720p(frame: np.ndarray) -> tuple[np.ndarray, ViewportLayout]:
-    """Scale ``frame`` uniformly to height=720 without horizontal aspect distortion."""
+    """Normalize ``frame`` isotropically to Unity's 1280x720 Expand canvas (Wx720 or 1280xH)."""
     arr = np.asarray(frame)
     if arr.ndim != 3 or arr.shape[2] < 3:
         raise ValueError(f"expected HxWx3 image frame, got shape={arr.shape}")
@@ -210,3 +294,131 @@ def to_height_720p(frame: np.ndarray) -> tuple[np.ndarray, ViewportLayout]:
         return bgr, layout
     interp = cv2.INTER_AREA if arr.shape[0] > layout.canvas_height else cv2.INTER_LINEAR
     return cv2.resize(bgr, (layout.canvas_width, layout.canvas_height), interpolation=interp), layout
+
+
+def try_to_height_720p(frame: np.ndarray | None) -> tuple[np.ndarray | None, ViewportLayout]:
+    """Safely normalize ``frame`` to the Expand canvas, returning ``(None, default_layout)`` if invalid."""
+    if not isinstance(frame, np.ndarray) or frame.ndim != 3 or frame.shape[2] < 3:
+        return None, ViewportLayout.from_frame(None)
+    try:
+        return to_height_720p(frame)
+    except ValueError:
+        return None, ViewportLayout.from_frame(None)
+
+
+def to_canvas_rgb(frame: np.ndarray, *, bgr: bool = True) -> tuple[np.ndarray, ViewportLayout]:
+    """Normalize ``frame`` isotropically onto the Expand canvas and return ``(rgb, layout)``."""
+    canvas, layout = to_height_720p(frame)
+    return (canvas[:, :, ::-1] if bgr else canvas), layout
+
+
+def layout_of_frame(frame: np.ndarray | None) -> ViewportLayout:
+    """Return ``ViewportLayout`` for ``frame``, falling back to canonical 1280x720 if absent or invalid."""
+    if not isinstance(frame, np.ndarray) or frame.ndim < 2:
+        return ViewportLayout.from_frame(None)
+    try:
+        return ViewportLayout.from_frame(frame)
+    except ValueError:
+        return ViewportLayout.from_frame(None)
+
+
+def full_frame_roi(frame: np.ndarray | None) -> tuple[int, int, int, int]:
+    """Return full-frame ``(0, 0, w, h)`` OCR ROI for any aspect ratio (1280x720 fallback)."""
+    if isinstance(frame, np.ndarray) and frame.ndim >= 2:
+        h, w = int(frame.shape[0]), int(frame.shape[1])
+        if w > 0 and h > 0:
+            return (0, 0, w, h)
+    return (0, 0, REF_WIDTH, REF_HEIGHT)
+
+
+def ocr_bounds_for_frame(frame: np.ndarray | None) -> tuple[int, int]:
+    """Return ``(max_width, max_height)`` accepting both raw and Expand-canvas OCR boxes."""
+    if not isinstance(frame, np.ndarray) or frame.ndim < 2:
+        return (REF_WIDTH, REF_HEIGHT)
+    h, w = int(frame.shape[0]), int(frame.shape[1])
+    layout = layout_of_frame(frame)
+    return (max(REF_WIDTH, w, layout.canvas_width), max(REF_HEIGHT, h, layout.canvas_height))
+
+
+def infer_row_bounds(
+    rows: object,
+    frame: np.ndarray | None = None,
+    *,
+    cap_width: int = 2560,
+    cap_height: int = 1440,
+) -> tuple[int, int]:
+    """Compute ``(max_width, max_height)`` for OCR box validation across 16:9 / 16:10 / 3:2 / 20:9."""
+    mw, mh = ocr_bounds_for_frame(frame)
+    if frame is None and rows is not None:
+        for item in rows:
+            box = item.get("box") if hasattr(item, "get") else None
+            if not isinstance(box, (list, tuple)) or len(box) != 4:
+                continue
+            try:
+                x, y, w, h = float(box[0]), float(box[1]), float(box[2]), float(box[3])
+            except (TypeError, ValueError):
+                continue
+            if w > 0 and h > 0 and x >= 0 and y >= 0:
+                right, bottom = int(round(x + w)), int(round(y + h))
+                if mw < right <= cap_width:
+                    mw = right
+                if mh < bottom <= cap_height:
+                    mh = bottom
+    return mw, mh
+
+
+_CONTROLLER_LAYOUTS: WeakKeyDictionary[Any, ViewportLayout] = WeakKeyDictionary()
+
+
+def record_controller_layout(controller: Any, layout: ViewportLayout) -> None:
+    """Remember the latest raw->canvas ``ViewportLayout`` observed from a desktop controller."""
+    if controller is None:
+        return
+    try:
+        _CONTROLLER_LAYOUTS[controller] = layout
+    except TypeError:
+        pass
+
+
+def controller_layout(controller: Any) -> ViewportLayout | None:
+    """Return the last ``ViewportLayout`` recorded for ``controller``, if any."""
+    if controller is None:
+        return None
+    try:
+        return _CONTROLLER_LAYOUTS.get(controller)
+    except TypeError:
+        return None
+
+
+def canvas_point_to_controller(controller: Any, x: int, y: int) -> tuple[int, int]:
+    """Scale a normalized Expand-canvas coordinate back to desktop controller raw space.
+
+    When a desktop MaaFramework controller returns a non-16:9 frame whose raw dimensions differ
+    from its isotropic Expand canvas (for example ADB ``display_short_side=720`` returning
+    ``1152x720`` on a 16:10 tablet while recognition runs on ``1280x800``), inputs must be scaled
+    back into the controller's raw pixel space. Standard 16:9 and Android ``DevicePort`` proxies
+    pass through unchanged.
+    """
+    layout = controller_layout(controller)
+    if layout is None or (layout.raw_width, layout.raw_height) == (
+        layout.canvas_width,
+        layout.canvas_height,
+    ):
+        return int(x), int(y)
+    return layout.canvas_point_to_raw((x, y))
+
+
+def clamp_roi(
+    roi: tuple[int, int, int, int],
+    width: int,
+    height: int,
+) -> tuple[int, int, int, int]:
+    """Clamp an ``(x, y, w, h)`` ROI to valid positive bounds inside ``width x height``."""
+    x, y, w, h = (int(roi[0]), int(roi[1]), int(roi[2]), int(roi[3]))
+    if width <= 0 or height <= 0:
+        return x, y, max(1, w), max(1, h)
+    x0 = max(0, min(width - 1, x))
+    y0 = max(0, min(height - 1, y))
+    x1 = max(x0 + 1, min(width, x + w))
+    y1 = max(y0 + 1, min(height, y + h))
+    return x0, y0, x1 - x0, y1 - y0

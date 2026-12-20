@@ -40,19 +40,19 @@ from .selection_runtime import frame_of
 from .huawei_overlay import candidate as huawei_candidate
 from .td_hud_reader import TDHudFrameReading, TDHudReader, TDRouteIconDetector
 from .td_route_retry import RetryGuard, frame_for, route_retry_enabled, with_retry
-from .viewport import Anchor, ViewportLayout, to_height_720p
+from .viewport import Anchor, VAnchor, ViewportLayout, to_height_720p
 
 CONTACT_BRAKE = 1
 CONTACT_NITRO = 2
 CONTACT_ROUTE = 3
 
-TD_TOUCH_ANCHORS: dict[str, Anchor] = {
-    "brake_drift": "left",
-    "nitro": "right",
-    "swipe_left_from": "center",
-    "swipe_left_to": "center",
-    "swipe_right_from": "center",
-    "swipe_right_to": "center",
+TD_TOUCH_ANCHORS: dict[str, tuple[Anchor, VAnchor]] = {
+    "brake_drift": ("left", "bottom"),
+    "nitro": ("right", "bottom"),
+    "swipe_left_from": ("center", "center"),
+    "swipe_left_to": ("center", "center"),
+    "swipe_right_from": ("center", "center"),
+    "swipe_right_to": ("center", "center"),
 }
 
 
@@ -60,13 +60,13 @@ def project_td_coords(
     layout: ViewportLayout,
     base_coords: Mapping[str, tuple[int, int]] = TD_TOUCH_COORDS_720P,
 ) -> dict[str, tuple[int, int]]:
-    """Project canonical 1280x720 TouchDrive coordinates onto a 720p-height device canvas."""
+    """Project canonical 1280x720 TouchDrive coordinates onto a normalized Expand canvas."""
     if layout.is_standard_16_9:
         return dict(base_coords)
     projected: dict[str, tuple[int, int]] = {}
     for key, pt in base_coords.items():
-        anchor = TD_TOUCH_ANCHORS.get(key, "center")
-        projected[key] = layout.point_to_canvas(pt, anchor)
+        h_anchor, v_anchor = TD_TOUCH_ANCHORS.get(key, ("center", "center"))
+        projected[key] = layout.point_to_canvas(pt, h_anchor, v_anchor=v_anchor)
     return projected
 
 DEFAULT_SWIPE_DURATION_MS = 140

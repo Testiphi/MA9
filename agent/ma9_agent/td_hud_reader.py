@@ -64,8 +64,9 @@ def _crop_roi_720p_rgb(
     *,
     bgr: bool = True,
     anchor: str = "stretch",
+    v_anchor: str = "top",
 ) -> np.ndarray:
-    """Extract a canonical 1280x720 RGB crop from a 720p, 1080p, 16:9, or ultrawide (18:9..21:9) frame."""
+    """Extract a canonical 1280x720 RGB crop from 16:9, ultrawide (18:9..21:9), or tall (16:10/3:2) frames."""
     arr = np.asarray(frame)
     if arr.ndim != 3 or arr.shape[2] < 3:
         raise ValueError(f"Expected HxWx3 image frame, got shape={arr.shape}")
@@ -74,6 +75,26 @@ def _crop_roi_720p_rgb(
         roi = arr[y0:y1, x0:x1, :3]
     elif (w, h) == (1920, 1080):
         roi = arr[_Y_IDX_1080[y0:y1]][:, _X_IDX_1080[x0:x1], :3]
+    elif h > 0 and (w / h) < 1.72:
+        # < 16:9 tall tablet (e.g. 16:10 1280x802, 3:2 1280x882): Unity Expand keeps width=1280 1:1
+        # unstretched glyphs; shift vertically by v_anchor instead of squashing to 720!
+        from .viewport import to_height_720p
+
+        scaled, _vp = to_height_720p(arr[:, :, :3])
+        sh, sw = scaled.shape[:2]
+        if v_anchor == "bottom":
+            dy = max(0, sh - 720)
+        elif v_anchor == "center":
+            dy = max(0, (sh - 720) // 2)
+        else:
+            dy = 0
+        sy0 = max(0, min(sh, y0 + dy))
+        sy1 = sy0 + (y1 - y0)
+        if sy1 <= sh and x1 <= sw:
+            roi = scaled[sy0:sy1, x0:x1, :3]
+        else:
+            resized = cv2.resize(arr[:, :, :3], (1280, 720), interpolation=cv2.INTER_LINEAR)
+            roi = resized[y0:y1, x0:x1, :3]
     elif anchor != "stretch" and h > 0 and (w / h) > 1.82:
         from .viewport import to_height_720p
 

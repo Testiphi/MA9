@@ -9,6 +9,15 @@ from pathlib import Path
 
 import cv2
 
+from .viewport import layout_of_frame, template_scales
+
+
+def _is_canonical_expand_canvas(frame) -> bool:
+    if getattr(frame, "ndim", 0) != 3 or frame.shape[2] != 3:
+        return False
+    h, w = int(frame.shape[0]), int(frame.shape[1])
+    return (h == 720 and 1280 <= w <= 2160) or (w == 1280 and 720 <= h <= 1080)
+
 
 def model_key(title):
     return "".join(c for c in unicodedata.normalize("NFKD", title).casefold() if c.isalnum())
@@ -158,9 +167,15 @@ def choose_hint(root, scope, allowed, explicit=None, *, context=None, order=None
 
 def overlap_patches(frame, *, wide=False):
     """Both rows must carry enough texture for the chosen drag distance."""
-    start, end = (995, 1223) if wide else (666, 1010)
+    if not _is_canonical_expand_canvas(frame):
+        return []
+    layout = layout_of_frame(frame)
+    dx = int(round(layout.x_to_canvas(0, "center")))
+    r0, r1 = (995, 1223) if wide else (666, 1010)
+    start, end = r0 + dx, r1 + dx
     patches = []
-    for y in (263, 501):
+    for ref_y in (263, 501):
+        y = int(round(layout.y_to_canvas(ref_y, "center")))
         patch = frame[y : y + 103, start:end]
         if patch.size == 0 or cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY).std() < 12:
             return []
@@ -170,9 +185,11 @@ def overlap_patches(frame, *, wide=False):
 
 def displacement(before, after, *, wide=False):
     """Measure a leftward, overlapping drag. Two independent patches must agree."""
+    if not _is_canonical_expand_canvas(before) or after.shape != before.shape:
+        return None
     shifts = []
     for y, start, end, patch in overlap_patches(before, wide=wide):
-        scores = cv2.matchTemplate(after[y : y + 103, :end + 20], patch, cv2.TM_CCOEFF_NORMED)
+        scores = cv2.matchTemplate(after[y : y + 103, : min(after.shape[1], end + 20)], patch, cv2.TM_CCOEFF_NORMED)
         _, peak, _, (x, _) = cv2.minMaxLoc(scores)
         scores[:, max(0, x - 28) : x + 29] = -1
         if peak < 0.94 or peak - scores.max() < 0.025:
@@ -185,19 +202,23 @@ def displacement(before, after, *, wide=False):
 
 def stationary(before, after):
     """No OCR while coasting. Compare car bodies in both rows before another action."""
-    if before.shape != (720, 1280, 3) or after.shape != before.shape:
+    if not _is_canonical_expand_canvas(before) or after.shape != before.shape:
         return False
-    for y in (261, 502):
-        a, b = before[y:y+101], after[y:y+101]
-        if (cv2.absdiff(a[:,143:1191:2], b[:,143:1191:2]).max(axis=2)>18).mean() < .015:
+    layout = layout_of_frame(before)
+    dx = int(round(layout.x_to_canvas(0, "center")))
+    for ref_y in (261, 502):
+        y = int(round(layout.y_to_canvas(ref_y, "center")))
+        a, b = before[y : y + 101], after[y : y + 101]
+        if (cv2.absdiff(a[:, 143 + dx : 1191 + dx : 2], b[:, 143 + dx : 1191 + dx : 2]).max(axis=2) > 18).mean() < .015:
             continue
         # Animated foil highlights move while the car itself stays put.
         # Both halves must independently peak at zero, with detailed texture.
-        for x in (163, 671):
-            patch = a[:, x:x+448]
+        for rx in (163, 671):
+            x = rx + dx
+            patch = a[:, x : x + 448]
             if cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY).std() < 12:
                 return False
-            scores = cv2.matchTemplate(b[:, x-6:x+454], patch, cv2.TM_CCOEFF_NORMED)
+            scores = cv2.matchTemplate(b[:, x - 6 : x + 454], patch, cv2.TM_CCOEFF_NORMED)
             _, peak, _, point = cv2.minMaxLoc(scores)
             if point != (6, 0) or peak < .97:
                 return False
@@ -209,40 +230,65 @@ def stationary_with_wallet(before, after):
     if not stationary(before, after):
         return False
     # The animated free pack begins at x=1007, outside both balance fields.
-    wallet = cv2.absdiff(before[8:52, 635:1003], after[8:52, 635:1003])
+    layout = layout_of_frame(before)
+    x0, y0, x1, y1 = layout.bounds_ltrb_to_canvas((635, 8, 1003, 52), "right", v_anchor="top")
+    wallet = cv2.absdiff(before[y0:y1, x0:x1], after[y0:y1, x0:x1])
     return (wallet.max(axis=2) > 18).sum() <= 6
 
 
 def daily_head(frame):
     """Daily cards start at x=96, including blue and gold frames. Check both rows."""
-    if frame.shape != (720, 1280, 3):
+    if not _is_canonical_expand_canvas(frame):
         return False
-    for y in (210, 453):
-        band = frame[y : y + 186]
-        if (band[:, 49:89].max(axis=2) < 105).mean() < 0.92:
-            return False
-        edge = cv2.absdiff(band[:, 93:101], band[:, 87:95]).max(axis=2)
-        if (edge > 65).mean(axis=0).max() < 0.78:
-            return False
-    return True
+    layout = layout_of_frame(frame)
+    ch, cw = int(frame.shape[0]), int(frame.shape[1])
+    dx = int(round(layout.x_to_canvas(49, "left") - 49))
+    scales = template_scales(ch)
+    for sc in scales:
+        ok = True
+        m0, m1 = int(round(49 * sc)) + dx, int(round(89 * sc)) + dx
+        e0_a, e1_a = int(round(93 * sc)) + dx, int(round(101 * sc)) + dx
+        span = e1_a - e0_a
+        e0_b = int(round(87 * sc)) + dx
+        e1_b = e0_b + span
+        bh = int(round(186 * sc))
+        for ref_y in (210, 453):
+            y = int(round(layout.y_to_canvas(ref_y, "center"))) if sc == 1.0 else int(round(ref_y * sc))
+            band = frame[max(0, y) : min(ch, y + bh)]
+            if band.shape[0] < 150 or e1_a > cw or e1_b > cw:
+                ok = False
+                break
+            if (band[:, m0:m1].max(axis=2) < 105).mean() < 0.92:
+                ok = False
+                break
+            edge = cv2.absdiff(band[:, e0_a:e1_a], band[:, e0_b:e1_b]).max(axis=2)
+            if (edge > 65).mean(axis=0).max() < 0.78:
+                ok = False
+                break
+        if ok:
+            return True
+    return False
 
 
 def daily_card(frame, rows, number, shifted, title, catalog):
     from . import daily_event_screen as screen
     from .mp_event_selection import card_warning
 
+    layout = layout_of_frame(frame)
+    cw = layout.canvas_width
     col, row = divmod(slot_number(number) - 1, 2)
-    tx, ty = 236 + col * 475 - shifted, (314, 557)[row]
+    tx = int(round(layout.x_to_canvas(236, "left"))) + col * 475 - shifted
+    ty = int(round(layout.y_to_canvas((314, 557)[row], "center")))
     cards = [
         c
         for c in screen.fueled_cards(frame, rows)
-        if c.y == ty and abs(c.x - tx) <= 6 and 145 <= c.x <= 1050
+        if abs(c.y - ty) <= 2 and abs(c.x - tx) <= 6 and 145 <= c.x <= cw - 230
     ]
     if len(cards) != 1:
         return None
     card = cards[0]
     left, top = card.x - 140, card.y - 119
-    labels = screen.text_in(rows, (left, top, min(left + 460, 1280), top + 230), 0)
+    labels = screen.text_in(rows, (left, top, min(left + 460, cw), top + 230), 0)
     if re.search("购买|升星|升级|解锁|锁定|未拥有|广告|不可用|补充|补油|加油|钥匙", labels):
         return None
     if card_warning(frame, left, top):

@@ -43,21 +43,46 @@ sys.meta_path.insert(0, BlockMaaFinder())
 modules = [
     "ma9_agent.viewport",
     "ma9_agent.device_port",
+    "ma9_agent.android_host",
+    "ma9_agent.screen_evidence",
+    "ma9_agent.currency_guard",
+    "ma9_agent.mp_stats",
+    "ma9_agent.screen_risk",
+    "ma9_agent.popup_vision",
+    "ma9_agent.popup_recognition",
+    "ma9_agent.common_popups",
+    "ma9_agent.navigation",
     "ma9_agent.selection_runtime",
     "ma9_agent.mp_control",
     "ma9_agent.mp_observation",
+    "ma9_agent.mp_classic_screen",
+    "ma9_agent.mp_card_screen",
+    "ma9_agent.mp_detail_match",
     "ma9_agent.mp_runtime",
     "ma9_agent.mp_event_runtime",
+    "ma9_agent.vehicle_screen",
+    "ma9_agent.vehicle_detail_stars",
+    "ma9_agent.duel_home_zone",
+    "ma9_agent.duel_map_screen",
+    "ma9_agent.duel_vehicle_screen",
     "ma9_agent.duel_vehicle_runtime",
     "ma9_agent.duel_garage_survey",
+    "ma9_agent.gauntlet_progress",
+    "ma9_agent.gauntlet_guard",
+    "ma9_agent.gauntlet_controls",
+    "ma9_agent.gauntlet_daily_fsm",
     "ma9_agent.daily_loot",
+    "ma9_agent.daily_event_screen",
     "ma9_agent.daily_events",
+    "ma9_agent.n74_cards",
     "ma9_agent.n74",
     "ma9_agent.season_special",
     "ma9_agent.daily_condition_event",
     "ma9_agent.nav_index",
     "ma9_agent.free_rewards",
     "ma9_agent.treasure_hunt",
+    "ma9_agent.webhook_notifier",
+    "ma9_agent.daily_routine",
     "ma9_agent.td_hud_reader",
     "ma9_agent.td_race_adapter",
 ]
@@ -74,7 +99,7 @@ print("ANDROID_ZERO_MAA_OK", len(modules))
             check=False,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
-        self.assertIn("ANDROID_ZERO_MAA_OK 19", proc.stdout)
+        self.assertIn("ANDROID_ZERO_MAA_OK 44", proc.stdout)
 
     def test_storage_paths_isolate_apk_bundle_from_android_writable_sandbox(self) -> None:
         with TemporaryDirectory() as temp_dir:
@@ -112,6 +137,15 @@ print("ANDROID_ZERO_MAA_OK", len(modules))
             self.assertTrue(hit)
             self.assertGreaterEqual(score, 0.99)
             self.assertEqual(box, (1080, 640, tw, th))
+            for sc in (1., (802/720)**.5, 802/720):
+                sample = cv2.resize(tpl, None, fx=sc, fy=sc, interpolation=cv2.INTER_LINEAR)
+                sh, sw = sample.shape[:2]
+                tall = np.zeros((802, 1280, 3), dtype=np.uint8)
+                tall[722:722+sh, 1080:1080+sw] = sample
+                result = bridge.match_template(tall, tpl_rel, (1020, 692, 240, 110), .98)
+                self.assertTrue(result[0])
+                self.assertEqual(result[2], (1080, 722, sw, sh))
+                self.assertFalse(bridge.match_template(tall, tpl_rel, (140, 70, 30, 12), .98)[0])
 
     def test_android_20_9_ultrawide_td_projection_and_raw_pixel_dispatch(self) -> None:
         """Verify 2400x1080 (20:9 + 60px punch-hole inset) TD coords map accurately to native pixels."""

@@ -11,6 +11,7 @@ import cv2
 import numpy as np
 
 from .models import League, Rect
+from .viewport import to_height_720p
 
 
 LEAGUE_CENTERS = (560, 616, 671, 727, 782, 837, 893, 948, 1003)
@@ -24,26 +25,32 @@ def normalize(image: np.ndarray) -> np.ndarray:
 
 
 def selected_league(image: np.ndarray) -> League | None:
-    frame = normalize(image)
+    frame, layout = to_height_720p(image)
     matches = []
     for league, x in zip(League, LEAGUE_CENTERS):
-        blue, green, red = map(int, frame[132, x])
+        px, py = layout.point_to_canvas((x, 132), "center", v_anchor="top")
+        blue, green, red = map(int, frame[py, px])
         if red >= 190 and green < 80 and blue >= 55:
             matches.append(league)
     return matches[0] if len(matches) == 1 else None
 
 
 def detect_cards(image: np.ndarray) -> list[tuple[int, int, int, int]]:
-    frame = normalize(image).astype(np.int16)
+    canvas, layout = to_height_720p(image)
+    frame = canvas.astype(np.int16)
+    height, canvas_w = frame.shape[:2]
     boxes = []
-    for top in (195, 432):
+    for ref_top in (195, 432):
+        top = int(round(layout.y_to_canvas(ref_top, "center")))
+        if top < 7 or top + 232 >= height:
+            continue
         difference = np.linalg.norm(frame[top] - frame[top - 7], axis=1)
         mask = (difference > 70).astype(np.uint8)
         mask = cv2.morphologyEx(mask[None, :], cv2.MORPH_CLOSE, np.ones((1, 5), np.uint8))[0]
         boundaries = np.diff(np.r_[0, mask, 0].astype(np.int8))
         for left, right in zip(np.flatnonzero(boundaries == 1), np.flatnonzero(boundaries == -1)):
             width = int(right - left)
-            if not 446 <= width <= 460 or left < 2 or right > 1278:
+            if not 446 <= width <= 460 or left < 2 or right > canvas_w - 2:
                 continue
             inside = frame[top + 225, left + 60:right - 60]
             outside = frame[top + 232, left + 60:right - 60]
@@ -223,7 +230,7 @@ def read_page(image: np.ndarray, ocr: list[dict[str, Any]],
               catalog: list[dict[str, Any]],
               retry_ocr: Callable[[tuple[int, int, int, int]], list[dict[str, Any]]] | None = None
               ) -> list[dict[str, Any]]:
-    frame = normalize(image)
+    frame, _ = to_height_720p(image)
     league = selected_league(frame)
     result = []
     for x, y, width, height in detect_cards(frame):

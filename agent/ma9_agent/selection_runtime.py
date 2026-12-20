@@ -12,8 +12,17 @@ import numpy as np
 
 from .models import League
 from .selection_strategy import planned_vehicles
-from .vehicle_screen import (LEAGUE_CENTERS, normalize,
+from .vehicle_screen import (LEAGUE_CENTERS,
                              parse_fuel, read_page, selected_league)
+from .viewport import (
+    ViewportLayout,
+    canvas_point_to_controller,
+    clamp_roi,
+    controller_layout,
+    layout_of_frame,
+    record_controller_layout,
+    to_height_720p,
+)
 
 
 __all__ = ["frame_of", "ocr_roi", "scan_rank", "select_recommended", "_frame", "_ocr"]
@@ -22,6 +31,8 @@ __all__ = ["frame_of", "ocr_roi", "scan_rank", "select_recommended", "_frame", "
 def ocr_roi(context: Any, image: np.ndarray, roi: tuple[int, int, int, int]) -> list[dict[str, Any]]:
     from .device_port import AndroidContextBridge, DevicePort
 
+    if image is not None and getattr(image, "ndim", 0) >= 2:
+        roi = clamp_roi(roi, int(image.shape[1]), int(image.shape[0]))
     if isinstance(context, AndroidContextBridge):
         return context.port.ocr(image, roi)
     if isinstance(context, DevicePort):
@@ -40,7 +51,11 @@ def frame_of(context: Any) -> np.ndarray:
         return context.port.capture()
     if isinstance(context, DevicePort):
         return context.capture()
-    return normalize(context.tasker.controller.post_screencap().get(wait=True))
+    ctrl = context.tasker.controller
+    raw = ctrl.post_screencap().get(wait=True)
+    canvas, layout = to_height_720p(raw)
+    record_controller_layout(ctrl, layout)
+    return canvas
 
 
 # Compatibility for existing callers and their patch points. New integrations
@@ -49,12 +64,36 @@ _frame = frame_of
 _ocr = ocr_roi
 
 
+def _context_layout(context: Any, image: np.ndarray | None = None) -> ViewportLayout:
+    if image is not None:
+        return layout_of_frame(image)
+    from .device_port import AndroidContextBridge, DevicePort
+
+    if isinstance(context, AndroidContextBridge):
+        return context.port.layout_of()
+    if isinstance(context, DevicePort):
+        return context.layout_of()
+    ctrl = getattr(getattr(context, "tasker", None), "controller", None)
+    return controller_layout(ctrl) or ViewportLayout.from_frame(None)
+
+
 def _click(context: Any, x: int, y: int) -> bool:
-    return bool(context.tasker.controller.post_click(x, y).wait().succeeded)
+    ctrl = context.tasker.controller
+    cx, cy = canvas_point_to_controller(ctrl, int(x), int(y))
+    return bool(ctrl.post_click(cx, cy).wait().succeeded)
+
+
+def _swipe(context: Any, x1: int, y1: int, x2: int, y2: int, duration_ms: int) -> bool:
+    ctrl = context.tasker.controller
+    sx1, sy1 = canvas_point_to_controller(ctrl, int(x1), int(y1))
+    sx2, sy2 = canvas_point_to_controller(ctrl, int(x2), int(y2))
+    return bool(ctrl.post_swipe(sx1, sy1, sx2, sy2, int(duration_ms)).wait().succeeded)
 
 
 def _rank_start(context: Any, rank: League) -> bool:
-    if not _click(context, LEAGUE_CENTERS[int(rank)], 106):
+    layout = _context_layout(context)
+    tx, ty = layout.point_to_canvas((LEAGUE_CENTERS[int(rank)], 106), "center", v_anchor="top")
+    if not _click(context, tx, ty):
         return False
     for _ in range(15):
         time.sleep(.4)
@@ -70,7 +109,10 @@ def _rank_end(context: Any, rank: League) -> bool:
     if rank == League.LEGEND or not _rank_start(context, League(int(rank) + 1)):
         return False
     for _ in range(5):
-        if not context.tasker.controller.post_swipe(600, 420, 1000, 420, 320).wait().succeeded:
+        layout = _context_layout(context)
+        x1, y1 = layout.point_to_canvas((600, 420), "center", v_anchor="center")
+        x2, y2 = layout.point_to_canvas((1000, 420), "center", v_anchor="center")
+        if not _swipe(context, x1, y1, x2, y2, 320):
             return False
         time.sleep(.6)
         image = _frame(context)
@@ -97,7 +139,9 @@ def _read_records(context: Any, image: np.ndarray, rank: League,
             owned = context.run_recognition("多人准备_仅拥有已开启", image)
             if not owned or not owned.hit:
                 return image, [], False
-        words = _ocr(context, image, (0, 190, 1280, 480))
+        layout = _context_layout(context, image)
+        list_roi = layout.roi_xywh_to_canvas((0, 190, 1280, 480), "stretch", v_anchor="center")
+        words = _ocr(context, image, list_roi)
         records = read_page(image, words, catalog, retry_ocr=lambda roi: _ocr(context, image, roi))
         if records and all(item["vehicle"] is not None for item in records):
             return image, records, True
@@ -124,9 +168,13 @@ def scan_rank(context: Any, rank: League, catalog: list[dict[str, Any]],
         if not complete:
             return found, "ocr_incomplete", page - 1
         fingerprint = _fingerprint(records)
+        layout = _context_layout(context, image)
         if previous_image is not None:
-            first = cv2.resize(cv2.cvtColor(previous_image[190:665], cv2.COLOR_BGR2GRAY), (160, 60))
-            second = cv2.resize(cv2.cvtColor(image[190:665], cv2.COLOR_BGR2GRAY), (160, 60))
+            y0 = max(0, int(round(layout.y_to_canvas(190, "center"))))
+            y1 = min(int(image.shape[0]), int(round(layout.y_to_canvas(665, "center"))))
+            py1 = min(int(previous_image.shape[0]), y1)
+            first = cv2.resize(cv2.cvtColor(previous_image[y0:py1], cv2.COLOR_BGR2GRAY), (160, 60))
+            second = cv2.resize(cv2.cvtColor(image[y0:y1], cv2.COLOR_BGR2GRAY), (160, 60))
             distance = float(np.mean(cv2.absdiff(first, second)))
             repeats = repeats + 1 if fingerprint == previous_fingerprint and distance < 3 else 0
             if repeats >= 2:
@@ -142,7 +190,9 @@ def scan_rank(context: Any, rank: League, catalog: list[dict[str, Any]],
         previous_image, previous_fingerprint = image, fingerprint
         if page == max_pages:
             break
-        if not context.tasker.controller.post_swipe(1000, 420, 600, 420, 320).wait().succeeded:
+        x1, y1_s = layout.point_to_canvas((1000, 420), "center", v_anchor="center")
+        x2, y2_s = layout.point_to_canvas((600, 420), "center", v_anchor="center")
+        if not _swipe(context, x1, y1_s, x2, y2_s, 320):
             return found, "swipe_failed", page
         time.sleep(.55)
     return found, "page_limit", max_pages
@@ -158,7 +208,9 @@ def _detail_ready(context: Any) -> bool:
             continue
         # The list card establishes identity before the safe car-body click.
         # Long detail names scroll and can OCR as a different catalog variant.
-        fuel = parse_fuel(_ocr(context, image, (460, 623, 260, 70)))
+        layout = _context_layout(context, image)
+        fuel_roi = layout.roi_xywh_to_canvas((460, 623, 260, 70), "center", v_anchor="bottom")
+        fuel = parse_fuel(_ocr(context, image, fuel_roi))
         if fuel is None:
             continue
         if fuel <= 0:
@@ -170,7 +222,9 @@ def _detail_ready(context: Any) -> bool:
 
 
 def _back_to_list(context: Any) -> bool:
-    if not _click(context, 40, 30):
+    layout = _context_layout(context)
+    bx, by = layout.point_to_canvas((40, 30), "left", v_anchor="top")
+    if not _click(context, bx, by):
         return False
     for _ in range(15):
         time.sleep(.4)
@@ -213,9 +267,13 @@ def _search_and_open(context: Any, rank: League, expected_id: str,
         choice = next((card for card in visible if card["vehicle"] and card["vehicle"]["id"] == expected_id), None)
         if choice is not None:
             return _open_visible_card(context, choice)
+        layout = _context_layout(context, image)
         if previous_image is not None:
-            first = cv2.resize(cv2.cvtColor(previous_image[190:665], cv2.COLOR_BGR2GRAY), (160, 60))
-            second = cv2.resize(cv2.cvtColor(image[190:665], cv2.COLOR_BGR2GRAY), (160, 60))
+            y0 = max(0, int(round(layout.y_to_canvas(190, "center"))))
+            y1 = min(int(image.shape[0]), int(round(layout.y_to_canvas(665, "center"))))
+            py1 = min(int(previous_image.shape[0]), y1)
+            first = cv2.resize(cv2.cvtColor(previous_image[y0:py1], cv2.COLOR_BGR2GRAY), (160, 60))
+            second = cv2.resize(cv2.cvtColor(image[y0:y1], cv2.COLOR_BGR2GRAY), (160, 60))
             distance = float(np.mean(cv2.absdiff(first, second)))
             fingerprint = _fingerprint(visible)
             repeats = repeats + 1 if fingerprint == previous_fingerprint and distance < 3 else 0
@@ -225,7 +283,9 @@ def _search_and_open(context: Any, rank: League, expected_id: str,
         if page == max_pages - 1:
             break
         begin, end = ((600, 1000) if reverse else (1000, 600))
-        if not context.tasker.controller.post_swipe(begin, 420, end, 420, 320).wait().succeeded:
+        x1, y1_s = layout.point_to_canvas((begin, 420), "center", v_anchor="center")
+        x2, y2_s = layout.point_to_canvas((end, 420), "center", v_anchor="center")
+        if not _swipe(context, x1, y1_s, x2, y2_s, 320):
             return None
         time.sleep(.55)
     return None

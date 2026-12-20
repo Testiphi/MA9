@@ -15,7 +15,7 @@ from typing import Any, Callable, Mapping, Protocol, runtime_checkable
 import cv2
 import numpy as np
 
-from .viewport import Anchor, ViewportLayout, to_height_720p
+from .viewport import Anchor, VAnchor, ViewportLayout, template_scales, to_height_720p
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,7 +38,7 @@ class StoragePaths:
 
     @classmethod
     def android(cls, bundle_root: str | Path, data_root: str | Path) -> "StoragePaths":
-        return cls(bundle_root=Path(bundle_root), data_root=Path(data_root))
+        return cls(bundle_root=Path(bundle_root).resolve(), data_root=Path(data_root).resolve())
 
     @property
     def image_root(self) -> Path:
@@ -82,6 +82,46 @@ class StoragePaths:
             folder.mkdir(parents=True, exist_ok=True)
 
 
+def session_roots(context, root: Path) -> tuple[Path, Path]:
+    """Resolve immutable game assets and mutable journals without changing desktop paths."""
+    storage = getattr(context, "storage", None)
+    if isinstance(storage, StoragePaths):
+        return storage.bundle_root, storage.data_root
+    return root, root
+
+
+class ReceiptOverlay:
+    """Keep the capsule hidden only for the frames used to identify and settle a race."""
+
+    def __init__(self, context, sleep):
+        self.toggle = getattr(context, "set_overlay_stealth", None)
+        self.sleep = sleep
+        self.hidden = False
+
+    def hide(self):
+        if not self.hidden and callable(self.toggle):
+            self.hidden = bool(self.toggle(True))
+            if self.hidden:
+                self.sleep(.08)
+        return self.hidden
+
+    def restore(self):
+        if self.hidden:
+            self.hidden = False
+            self.toggle(False)
+
+    def gap(self, frame, capture, observe):
+        result = None
+        try:
+            if self.hide():
+                frame = capture()
+            result = observe(frame)
+            return result
+        finally:
+            if not (isinstance(result, str) and (result.startswith("receipt:") or result == "bo5_receipt")):
+                self.restore()
+
+
 @runtime_checkable
 class DevicePort(Protocol):
     """Minimal host-independent device capability surface (desktop ADB & Android local)."""
@@ -100,7 +140,15 @@ class DevicePort(Protocol):
     ) -> list[dict[str, Any]]:
         """Run OCR on ``image`` within ``(x, y, w, h)`` and return ``{text, confidence, box}`` dicts."""
 
-    def tap(self, x: int, y: int, *, contact: int = 0, anchor: Anchor | None = None) -> bool:
+    def tap(
+        self,
+        x: int,
+        y: int,
+        *,
+        contact: int = 0,
+        anchor: Anchor | None = None,
+        v_anchor: VAnchor = "top",
+    ) -> bool:
         """Tap ``(x, y)`` (or project from 1280x720 reference space when ``anchor`` is given)."""
 
     def swipe(
@@ -113,13 +161,30 @@ class DevicePort(Protocol):
         *,
         contact: int = 0,
         anchor: Anchor | None = None,
+        v_anchor: VAnchor = "top",
     ) -> bool:
         """Swipe from ``(x1, y1)`` to ``(x2, y2)`` over ``duration_ms``."""
 
-    def touch_down(self, x: int, y: int, *, contact: int = 0, anchor: Anchor | None = None) -> bool:
+    def touch_down(
+        self,
+        x: int,
+        y: int,
+        *,
+        contact: int = 0,
+        anchor: Anchor | None = None,
+        v_anchor: VAnchor = "top",
+    ) -> bool:
         """Press and hold ``contact`` at ``(x, y)``."""
 
-    def touch_move(self, x: int, y: int, *, contact: int = 0, anchor: Anchor | None = None) -> bool:
+    def touch_move(
+        self,
+        x: int,
+        y: int,
+        *,
+        contact: int = 0,
+        anchor: Anchor | None = None,
+        v_anchor: VAnchor = "top",
+    ) -> bool:
         """Move held ``contact`` to ``(x, y)``."""
 
     def touch_up(self, *, contact: int = 0) -> bool:
@@ -153,6 +218,7 @@ class MaaDeviceAdapter:
         self._safe_inset_left = safe_inset_left
         self._safe_inset_right = safe_inset_right
         self._last_layout: ViewportLayout | None = None
+        self.action_epoch: int = 0
 
     @property
     def supports_multitouch(self) -> bool:
@@ -166,6 +232,7 @@ class MaaDeviceAdapter:
         return bool(getattr(tasker, "stopping", False))
 
     def sleep(self, seconds: float) -> bool:
+        self.action_epoch += 1
         remaining = max(0.0, float(seconds))
         while remaining > 0.0:
             if self.stopping():
@@ -177,14 +244,20 @@ class MaaDeviceAdapter:
 
     def capture(self) -> np.ndarray:
         raw = self.context.tasker.controller.post_screencap().get(wait=True)
-        canvas, layout = to_height_720p(raw)
+        canvas, raw_layout = to_height_720p(raw)
         if self._safe_inset_left or self._safe_inset_right:
-            layout = ViewportLayout.from_frame(
-                canvas,
+            self._last_layout = ViewportLayout(
+                raw_width=raw_layout.raw_width,
+                raw_height=raw_layout.raw_height,
+                canvas_width=raw_layout.canvas_width,
+                canvas_height=raw_layout.canvas_height,
+                active_left=raw_layout.active_left,
+                active_right=raw_layout.active_right,
                 safe_inset_left=self._safe_inset_left,
                 safe_inset_right=self._safe_inset_right,
             )
-        self._last_layout = layout
+        else:
+            self._last_layout = raw_layout
         return canvas
 
     def layout_of(self, frame: np.ndarray | None = None) -> ViewportLayout:
@@ -206,11 +279,40 @@ class MaaDeviceAdapter:
         target_roi = roi if roi is not None else (0, 0, int(image.shape[1]), int(image.shape[0]))
         return ocr_roi(self.context, image, target_roi)
 
-    def tap(self, x: int, y: int, *, contact: int = 0, anchor: Anchor | None = None) -> bool:
+    def _to_controller_xy(
+        self,
+        x: int,
+        y: int,
+        anchor: Anchor | None,
+        v_anchor: VAnchor = "top",
+    ) -> tuple[int, int]:
+        layout = self.layout_of()
+        raw_matches_canvas = (layout.raw_width, layout.raw_height) == (
+            layout.canvas_width,
+            layout.canvas_height,
+        )
+        if anchor is not None or v_anchor != "top":
+            eff_anchor: Anchor = anchor or "left"
+            if raw_matches_canvas:
+                return layout.point_to_canvas((x, y), eff_anchor, v_anchor=v_anchor)
+            return layout.point_to_raw((x, y), eff_anchor, v_anchor=v_anchor)
+        if not raw_matches_canvas:
+            return layout.canvas_point_to_raw((x, y))
+        return int(x), int(y)
+
+    def tap(
+        self,
+        x: int,
+        y: int,
+        *,
+        contact: int = 0,
+        anchor: Anchor | None = None,
+        v_anchor: VAnchor = "top",
+    ) -> bool:
         if self.stopping():
             return False
-        if anchor is not None:
-            x, y = self.layout_of().point_to_canvas((x, y), anchor)
+        self.action_epoch += 1
+        x, y = self._to_controller_xy(x, y, anchor, v_anchor)
         ctrl = self.context.tasker.controller
         if contact:
             return bool(ctrl.post_click(int(x), int(y), contact=int(contact)).wait().succeeded)
@@ -226,13 +328,13 @@ class MaaDeviceAdapter:
         *,
         contact: int = 0,
         anchor: Anchor | None = None,
+        v_anchor: VAnchor = "top",
     ) -> bool:
         if self.stopping():
             return False
-        if anchor is not None:
-            layout = self.layout_of()
-            x1, y1 = layout.point_to_canvas((x1, y1), anchor)
-            x2, y2 = layout.point_to_canvas((x2, y2), anchor)
+        self.action_epoch += 1
+        x1, y1 = self._to_controller_xy(x1, y1, anchor, v_anchor)
+        x2, y2 = self._to_controller_xy(x2, y2, anchor, v_anchor)
         ctrl = self.context.tasker.controller
         if contact:
             return bool(
@@ -242,20 +344,34 @@ class MaaDeviceAdapter:
             )
         return bool(ctrl.post_swipe(int(x1), int(y1), int(x2), int(y2), int(duration_ms)).wait().succeeded)
 
-    def touch_down(self, x: int, y: int, *, contact: int = 0, anchor: Anchor | None = None) -> bool:
+    def touch_down(
+        self,
+        x: int,
+        y: int,
+        *,
+        contact: int = 0,
+        anchor: Anchor | None = None,
+        v_anchor: VAnchor = "top",
+    ) -> bool:
         if self.stopping():
             return False
-        if anchor is not None:
-            x, y = self.layout_of().point_to_canvas((x, y), anchor)
+        x, y = self._to_controller_xy(x, y, anchor, v_anchor)
         return bool(
             self.context.tasker.controller.post_touch_down(int(x), int(y), contact=int(contact)).wait().succeeded
         )
 
-    def touch_move(self, x: int, y: int, *, contact: int = 0, anchor: Anchor | None = None) -> bool:
+    def touch_move(
+        self,
+        x: int,
+        y: int,
+        *,
+        contact: int = 0,
+        anchor: Anchor | None = None,
+        v_anchor: VAnchor = "top",
+    ) -> bool:
         if self.stopping():
             return False
-        if anchor is not None:
-            x, y = self.layout_of().point_to_canvas((x, y), anchor)
+        x, y = self._to_controller_xy(x, y, anchor, v_anchor)
         return bool(
             self.context.tasker.controller.post_touch_move(int(x), int(y), contact=int(contact)).wait().succeeded
         )
@@ -278,6 +394,8 @@ class CallableDevicePort:
         touch_move_fn: Callable[[int, int, int], bool] | None = None,
         touch_up_fn: Callable[[int], bool] | None = None,
         stop_fn: Callable[[], bool] | None = None,
+        pause_wait_fn: Callable[[], bool] | None = None,
+        overlay_stealth_fn: Callable[[bool], None] | None = None,
         sleep_fn: Callable[[float], None] = time.sleep,
         map_inputs_to_raw: bool = False,
         supports_multitouch: bool = True,
@@ -292,6 +410,8 @@ class CallableDevicePort:
         self._touch_move_fn = touch_move_fn
         self._touch_up_fn = touch_up_fn
         self._stop_fn = stop_fn or (lambda: False)
+        self._pause_wait_fn = pause_wait_fn
+        self._overlay_stealth_fn = overlay_stealth_fn
         self._sleep_fn = sleep_fn
         self._map_inputs_to_raw = map_inputs_to_raw
         self._supports_multitouch = bool(supports_multitouch)
@@ -299,6 +419,18 @@ class CallableDevicePort:
         self._safe_inset_right = safe_inset_right
         self._last_layout: ViewportLayout | None = None
         self._held_points: dict[int, tuple[int, int]] = {}
+        self.action_epoch: int = 0
+
+    def update_safe_insets(self, left: int, right: int) -> None:
+        """Consume current-frame cutout measurements, including a 180-degree rotation."""
+        self._safe_inset_left = max(0, int(left))
+        self._safe_inset_right = max(0, int(right))
+
+    def _wait_if_paused(self) -> bool:
+        """Block cooperatively while host is paused; return True if stopping was triggered."""
+        if self._pause_wait_fn is not None and self._pause_wait_fn():
+            return True
+        return self.stopping()
 
     @property
     def supports_multitouch(self) -> bool:
@@ -308,16 +440,19 @@ class CallableDevicePort:
         return bool(self._stop_fn())
 
     def sleep(self, seconds: float) -> bool:
+        self.action_epoch += 1
         remaining = max(0.0, float(seconds))
         while remaining > 0.0:
-            if self.stopping():
+            if self._wait_if_paused():
                 return False
             step = min(0.1, remaining)
             self._sleep_fn(step)
             remaining -= step
-        return not self.stopping()
+        return not self._wait_if_paused()
 
     def capture(self) -> np.ndarray:
+        if self._wait_if_paused():
+            raise RuntimeError("stopped")
         raw = self._capture_fn()
         canvas, raw_layout = to_height_720p(raw)
         self._last_layout = ViewportLayout(
@@ -346,6 +481,8 @@ class CallableDevicePort:
         image: np.ndarray,
         roi: tuple[int, int, int, int] | None = None,
     ) -> list[dict[str, Any]]:
+        if self._wait_if_paused():
+            raise RuntimeError("stopped")
         h, w = int(image.shape[0]), int(image.shape[1])
         x, y, rw, rh = roi if roi is not None else (0, 0, w, h)
         x0 = max(0, min(w - 1, int(x)))
@@ -354,27 +491,33 @@ class CallableDevicePort:
         y1 = max(y0 + 1, min(h, int(y + rh)))
         return list(self._ocr_fn(image, (x0, y0, x1 - x0, y1 - y0)))
 
-    def _to_target_xy(self, x: int, y: int, anchor: Anchor | None) -> tuple[int, int]:
+    def _to_target_xy(self, x: int, y: int, anchor: Anchor | None, v_anchor: VAnchor = "top") -> tuple[int, int]:
         layout = self.layout_of()
-        if anchor is not None:
+        if anchor is not None or v_anchor != "top":
+            eff_anchor: Anchor = anchor or "left"
             if self._map_inputs_to_raw:
-                return layout.point_to_raw((x, y), anchor)
-            return layout.point_to_canvas((x, y), anchor)
+                return layout.point_to_raw((x, y), eff_anchor, v_anchor=v_anchor)
+            return layout.point_to_canvas((x, y), eff_anchor, v_anchor=v_anchor)
         if self._map_inputs_to_raw and (layout.raw_width, layout.raw_height) != (
             layout.canvas_width,
             layout.canvas_height,
         ):
-            inv = 1.0 / layout.scale_to_720p
-            return (
-                max(0, min(layout.raw_width - 1, int(round(x * inv)))),
-                max(0, min(layout.raw_height - 1, int(round(y * inv)))),
-            )
+            return layout.canvas_point_to_raw((x, y))
         return int(x), int(y)
 
-    def tap(self, x: int, y: int, *, contact: int = 0, anchor: Anchor | None = None) -> bool:
-        if self.stopping():
+    def tap(
+        self,
+        x: int,
+        y: int,
+        *,
+        contact: int = 0,
+        anchor: Anchor | None = None,
+        v_anchor: VAnchor = "top",
+    ) -> bool:
+        if self._wait_if_paused():
             return False
-        tx, ty = self._to_target_xy(x, y, anchor)
+        self.action_epoch += 1
+        tx, ty = self._to_target_xy(x, y, anchor, v_anchor)
         try:
             return bool(self._tap_fn(tx, ty, int(contact)))
         except TypeError:
@@ -390,30 +533,48 @@ class CallableDevicePort:
         *,
         contact: int = 0,
         anchor: Anchor | None = None,
+        v_anchor: VAnchor = "top",
     ) -> bool:
-        if self.stopping():
+        if self._wait_if_paused():
             return False
-        sx1, sy1 = self._to_target_xy(x1, y1, anchor)
-        sx2, sy2 = self._to_target_xy(x2, y2, anchor)
+        self.action_epoch += 1
+        sx1, sy1 = self._to_target_xy(x1, y1, anchor, v_anchor)
+        sx2, sy2 = self._to_target_xy(x2, y2, anchor, v_anchor)
         try:
             return bool(self._swipe_fn(sx1, sy1, sx2, sy2, int(duration_ms), int(contact)))
         except TypeError:
             return bool(self._swipe_fn(sx1, sy1, sx2, sy2, int(duration_ms)))
 
-    def touch_down(self, x: int, y: int, *, contact: int = 0, anchor: Anchor | None = None) -> bool:
+    def touch_down(
+        self,
+        x: int,
+        y: int,
+        *,
+        contact: int = 0,
+        anchor: Anchor | None = None,
+        v_anchor: VAnchor = "top",
+    ) -> bool:
         if self.stopping():
             return False
-        tx, ty = self._to_target_xy(x, y, anchor)
+        tx, ty = self._to_target_xy(x, y, anchor, v_anchor)
         slot = int(contact)
         self._held_points[slot] = (tx, ty)
         if self._touch_down_fn is not None:
             return bool(self._touch_down_fn(tx, ty, slot))
         return True
 
-    def touch_move(self, x: int, y: int, *, contact: int = 0, anchor: Anchor | None = None) -> bool:
+    def touch_move(
+        self,
+        x: int,
+        y: int,
+        *,
+        contact: int = 0,
+        anchor: Anchor | None = None,
+        v_anchor: VAnchor = "top",
+    ) -> bool:
         if self.stopping():
             return False
-        tx, ty = self._to_target_xy(x, y, anchor)
+        tx, ty = self._to_target_xy(x, y, anchor, v_anchor)
         slot = int(contact)
         self._held_points[slot] = (tx, ty)
         if self._touch_move_fn is not None:
@@ -426,6 +587,15 @@ class CallableDevicePort:
         if self._touch_up_fn is not None:
             return bool(self._touch_up_fn(slot))
         return True
+
+    def set_overlay_stealth(self, stealth: bool) -> bool:
+        if self._overlay_stealth_fn is not None:
+            try:
+                self._overlay_stealth_fn(bool(stealth))
+                return True
+            except Exception:
+                return False
+        return False
 
 
 class _DoneJob:
@@ -513,6 +683,12 @@ class AndroidContextBridge:
         if self._gui_log_fn is not None:
             self._gui_log_fn(message)
 
+    def set_overlay_stealth(self, stealth: bool) -> bool:
+        fn = getattr(self.port, "set_overlay_stealth", None)
+        if callable(fn):
+            return bool(fn(bool(stealth)))
+        return False
+
     def match_template(
         self,
         image: np.ndarray,
@@ -534,15 +710,23 @@ class AndroidContextBridge:
         x0, y0 = max(0, int(x)), max(0, int(y))
         x1, y1 = min(w, int(x + rw)), min(h, int(y + rh))
         patch = image[y0:y1, x0:x1]
-        th, tw = tpl.shape[:2]
-        if patch.shape[0] < th or patch.shape[1] < tw:
+        if x1 <= x0 or y1 <= y0:
             return False, 0.0, None
-        res = cv2.matchTemplate(patch, tpl, cv2.TM_CCOEFF_NORMED)
-        _min_v, max_v, _min_loc, max_loc = cv2.minMaxLoc(res)
-        score = float(max_v)
-        if score < threshold:
-            return False, score, None
-        return True, score, (x0 + int(max_loc[0]), y0 + int(max_loc[1]), tw, th)
+        best_score, box = -1.0, None
+        for scale in template_scales(h if w == 1280 else 720):
+            sample = tpl if scale == 1.0 else cv2.resize(tpl, None, fx=scale, fy=scale, interpolation=cv2.INTER_LINEAR)
+            th, tw = sample.shape[:2]
+            if patch.shape[0] < th or patch.shape[1] < tw:
+                continue
+            result = cv2.matchTemplate(patch, sample, cv2.TM_CCOEFF_NORMED)
+            _, score, _, (cx, cy) = cv2.minMaxLoc(result)
+            if score > best_score:
+                best_score, box = float(score), (x0 + cx, y0 + cy, tw, th)
+        if box is None:
+            return False, 0.0, None
+        if best_score < threshold:
+            return False, best_score, None
+        return True, best_score, box
 
 
 def as_device_port(context_or_port: Any, **kwargs: Any) -> DevicePort:
