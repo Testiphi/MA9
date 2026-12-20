@@ -13,7 +13,8 @@ from .currency_guard import has_blue_token_pixels
 from .screen_evidence import Evidence, confidence
 from .models import League
 from .mp_event_pool import UPPER_TITLES
-from .vehicle_screen import normalize, selected_league as _raw_selected_league
+from .vehicle_screen import selected_league as _raw_selected_league
+from .viewport import ViewportLayout, layout_of_frame, to_height_720p, try_to_height_720p
 
 
 # ---------------------------------------------------------------------------
@@ -149,21 +150,13 @@ class MPLobbyStatus:
 
 def _diamond_shield(frame):
     """Blue-minus-green spatial signature of the small intro shield at 720p."""
-    if frame is None or getattr(frame, "ndim", 0) != 3 or frame.shape[2] < 3:
+    canvas, layout = try_to_height_720p(frame)
+    if canvas is None:
         return False
-    if frame.shape == (720, 1280, 3):
-        patch = frame[288:344, 70:119].astype(np.float32)
-    else:
-        try:
-            from .viewport import to_height_720p
-
-            canvas, layout = to_height_720p(frame)
-            x0, y0, w0, h0 = layout.roi_xywh_to_canvas((70, 288, 49, 56), "left")
-            if w0 != 49 or h0 != 56:
-                return False
-            patch = canvas[y0 : y0 + h0, x0 : x0 + w0].astype(np.float32)
-        except ValueError:
-            return False
+    x0, y0, w0, h0 = layout.roi_xywh_to_canvas((70, 288, 49, 56), "left", v_anchor="center")
+    if w0 != 49 or h0 != 56:
+        return False
+    patch = canvas[y0 : y0 + h0, x0 : x0 + w0].astype(np.float32)
     observed = cv2.resize(patch[:, :, 0] - patch[:, :, 1], (7, 8), interpolation=cv2.INTER_AREA)
     expected = np.array([
         [1,1,3,21,6,1,1], [1,12,35,48,43,21,4], [14,25,46,23,33,40,27],
@@ -173,11 +166,11 @@ def _diamond_shield(frame):
                 and cv2.matchTemplate(observed, expected, cv2.TM_CCOEFF_NORMED)[0, 0] > .94)
 
 
-def _scale_ocr_rows_to_720p(
+def _scale_ocr_rows_to_canvas(
     rows: list[Mapping[str, Any]],
     frame: np.ndarray | None,
-) -> tuple[list[dict[str, Any]], int]:
-    """Project raw-resolution OCR boxes onto the 720p-height coordinate plane when needed."""
+) -> tuple[list[dict[str, Any]], ViewportLayout]:
+    """Project raw-resolution OCR boxes onto the isotropic Expand canvas when needed."""
     if frame is None or getattr(frame, "ndim", 0) < 2:
         max_x = max(
             (
@@ -187,16 +180,22 @@ def _scale_ocr_rows_to_720p(
             ),
             default=1280,
         )
-        return [dict(r) for r in rows], max(1280, max_x)
+        max_y = max(
+            (
+                int(float(r["box"][1]) + float(r["box"][3]))
+                for r in rows
+                if isinstance(r.get("box"), (list, tuple)) and len(r["box"]) == 4
+            ),
+            default=720,
+        )
+        cw, ch = max(1280, max_x), max(720, max_y)
+        return [dict(r) for r in rows], ViewportLayout(cw, ch, cw, ch, 0, cw)
+    layout = layout_of_frame(frame)
     h, w = int(frame.shape[0]), int(frame.shape[1])
-    if h <= 0 or w <= 0 or h == 720:
-        return [dict(r) for r in rows], max(1280, w)
-    from .viewport import REF_ASPECT
-
-    ratio = w / h
-    sy = 720.0 / h
-    sx = (1280.0 / w) if abs(ratio - REF_ASPECT) <= 0.03 else sy
-    canvas_w = 1280 if abs(ratio - REF_ASPECT) <= 0.03 else max(1280, int(round(w * sx)))
+    if (w, h) == (layout.canvas_width, layout.canvas_height) or h <= 0 or w <= 0:
+        return [dict(r) for r in rows], layout
+    sx = layout.canvas_width / float(w)
+    sy = layout.canvas_height / float(h)
     scaled: list[dict[str, Any]] = []
     for r in rows:
         item = dict(r)
@@ -209,7 +208,16 @@ def _scale_ocr_rows_to_720p(
                 float(box[3]) * sy,
             ]
         scaled.append(item)
-    return scaled, canvas_w
+    return scaled, layout
+
+
+def _scale_ocr_rows_to_720p(
+    rows: list[Mapping[str, Any]],
+    frame: np.ndarray | None,
+) -> tuple[list[dict[str, Any]], int]:
+    """Backward-compatible wrapper returning ``(scaled_rows, canvas_width)``."""
+    scaled, layout = _scale_ocr_rows_to_canvas(rows, frame)
+    return scaled, layout.canvas_width
 
 
 def read_mp_lobby_status(ocr_words: Iterable[Mapping[str, Any]], *, frame=None) -> MPLobbyStatus:
@@ -219,8 +227,10 @@ def read_mp_lobby_status(ocr_words: Iterable[Mapping[str, Any]], *, frame=None) 
         if isinstance(r, Mapping) and str(r.get("text", "")).strip()
         and confidence(r, 1.) >= .55
     ]
-    rows, canvas_w = _scale_ocr_rows_to_720p(raw_rows, frame)
+    rows, layout = _scale_ocr_rows_to_canvas(raw_rows, frame)
+    canvas_w, canvas_h = layout.canvas_width, layout.canvas_height
     extra_x = max(0, min(260, (canvas_w - 1280) // 2 + 90)) if canvas_w > 1280 else 0
+    extra_y = max(0, canvas_h - 720)
     texts = tuple(str(r["text"]).strip() for r in rows)
     merged = " ".join(texts)
 
@@ -237,14 +247,14 @@ def read_mp_lobby_status(ocr_words: Iterable[Mapping[str, Any]], *, frame=None) 
                or "CLASSIC SERIES" in header
                or ("典系列赛" in header and "典多人游戏" in header))
     # A rotating title alone also occurs on the right. Require the subtitle.
-    evidence = Evidence.read(rows, max_width=canvas_w, max_height=720)
+    evidence = Evidence.read(rows, max_width=canvas_w, max_height=canvas_h)
     labels = {w.text for w in evidence.region((0, 62, 540 + extra_x, 225), .90)}
     upper = "世界系列赛" in labels and any(title in labels for title in UPPER_TITLES)
     # The rule name can rotate. Require independent World Series, countdown,
     # tab and score anchors before accepting an unfamiliar mode.
     rotating = (evidence.unique((45, 169, 466 + extra_x, 211), {"世界系列赛"}, .90)
                 and any("结束倒计时" in w.text for w in evidence.region((45, 76, 410 + extra_x, 118)))
-                and {"排行榜", "里程碑", "奖励"} <= {w.text for w in evidence.region((45, 615, 785 + extra_x, 700))}
+                and {"排行榜", "里程碑", "奖励"} <= {w.text for w in evidence.region((45, 615 + extra_y, 785 + extra_x, 700 + extra_y))}
                 and "系列赛分数" in merged and "我的评级分" in merged)
     other = any(w.text in {"大师系列赛", "周末系列赛", "试驾挑战", "周末对决"}
                 for w in evidence.region((0, 62, 540 + extra_x, 225), 0))
@@ -254,14 +264,16 @@ def read_mp_lobby_status(ocr_words: Iterable[Mapping[str, Any]], *, frame=None) 
     score_xs: list[float] = []
     rank_xs: list[float] = []
     rating_xs: list[float] = []
+    rating_y0 = int(round(layout.y_to_canvas(270, "center")))
+    rating_y1 = int(round(layout.y_to_canvas(375, "center")))
     for w in evidence.words:
         ut = w.text.upper()
-        if 575 <= w.y <= 695:
+        if 575 + extra_y <= w.y <= 695 + extra_y:
             if "系列赛分数" in ut or ut in ("里程碑", "MILESTONES", "SERIESSCORE"):
                 score_xs.append(w.x)
             elif ut in ("我的排名", "排行榜", "RANKING", "LEADERBOARD"):
                 rank_xs.append(w.x)
-        elif 305 <= w.y <= 375 and ("我的评级分" in ut or ut in ("评级分", "RATING")):
+        elif 295 <= w.y <= rating_y1 and ("我的评级分" in ut or ut in ("评级分", "RATING")):
             rating_xs.append(w.x)
 
     score_cx = (sum(score_xs) / len(score_xs)) if score_xs else None
@@ -295,8 +307,8 @@ def read_mp_lobby_status(ocr_words: Iterable[Mapping[str, Any]], *, frame=None) 
         cx = (float(box[0]) + float(box[2]) / 2.0) if has_box else -1.0
         cy = (float(box[1]) + float(box[3]) / 2.0) if has_box else -1.0
 
-        # Rating region: mid-left (x=50..320+, y=270..370)
-        if not has_box or (50 <= cx <= rating_x_max and 270 <= cy <= 370):
+        # Rating region: mid-left (x=50..320+, y=270..370, expanding center-Y on <16:9)
+        if not has_box or (50 <= cx <= rating_x_max and min(270, rating_y0) <= cy <= max(370, rating_y1)):
             lg = parse_league_from_text(txt)
             if lg is not None and ocr_league is None:
                 ocr_league = lg
@@ -305,19 +317,19 @@ def read_mp_lobby_status(ocr_words: Iterable[Mapping[str, Any]], *, frame=None) 
                 if cand is not None:
                     rating = cand
 
-        # Giant league shield backdrop: upper-mid/right (x=520..1120+, y=75..340)
+        # Giant league shield backdrop: upper-mid/right (x=520..1120+, y=75..340+)
         # Reliable even under league demotion protection (e.g. 1,423 rating still in Emerald).
-        if has_box and 520 <= cx <= shield_x_max and 75 <= cy <= 340 and ocr_league is None:
+        if has_box and 520 <= cx <= shield_x_max and 75 <= cy <= 340 + extra_y // 2 and ocr_league is None:
             lg = parse_league_from_text(txt)
             if lg is not None:
                 ocr_league = lg
 
         # Bottom-left rank position
-        if has_box and rank_x_range[0] <= cx < rank_x_range[1] and 540 <= cy <= 615 and rank_pos is None:
+        if has_box and rank_x_range[0] <= cx < rank_x_range[1] and 540 + extra_y <= cy <= 615 + extra_y and rank_pos is None:
             rank_pos = _parse_comma_int(txt, lo=1, hi=5_000_000)
 
         # Bottom-mid milestone score
-        if has_box and score_x_range[0] <= cx <= score_x_range[1] and 540 <= cy <= 615 and milestone is None:
+        if has_box and score_x_range[0] <= cx <= score_x_range[1] and 540 + extra_y <= cy <= 615 + extra_y and milestone is None:
             milestone = _parse_comma_int(txt, lo=0, hi=500_000)
 
     if on_intro and milestone is None and rank_pos is None and rating is None and frame is not None:
@@ -386,17 +398,18 @@ def mp_car_list_league(frame: np.ndarray, *, bgr: bool = True) -> League | None:
     bottom-right neon-lime ``开始/继续`` button (which appears on Intro, Detail, and Result
     screens, never on the Car List).
     """
-    f = normalize(frame)
+    f, layout = to_height_720p(frame)
     if not bgr:
         f = f[:, :, ::-1]
     lg = _raw_selected_league(f)
     if lg is None:
         return None
-    bar = f[85:128, 535:1025]
+    bx, by, bw, bh = layout.roi_xywh_to_canvas((535, 85, 490, 43), "center", v_anchor="top")
+    bar = f[by : by + bh, bx : bx + bw]
     dark_bar_frac = float(np.mean((bar[:, :, 2] <= 55) & (bar[:, :, 1] <= 75) & (bar[:, :, 0] <= 110)))
     if dark_bar_frac < 0.55:
         return None
-    px, py, pw, ph = MP_DETAIL_PLAY_BTN_ROI_720P
+    px, py, pw, ph = layout.roi_xywh_to_canvas(MP_DETAIL_PLAY_BTN_ROI_720P, "right", v_anchor="bottom")
     if _lime_pixel_fraction(f[py : py + ph, px : px + pw]) >= 0.45:
         return None
     return lg
@@ -434,16 +447,16 @@ def read_mp_detail_status(
     require_verified_fuel: bool = False,
 ) -> MPDetailStatus:
     """Verify PLAY button, fuel, TouchDrive ON/OFF, and Star-Up/Unlock/Refill guards."""
-    f = normalize(frame)
+    f, layout = to_height_720p(frame)
     if not bgr:
         f = f[:, :, ::-1]
 
-    px, py, pw, ph = MP_DETAIL_PLAY_BTN_ROI_720P
+    px, py, pw, ph = layout.roi_xywh_to_canvas(MP_DETAIL_PLAY_BTN_ROI_720P, "right", v_anchor="bottom")
     lime_frac = _lime_pixel_fraction(f[py : py + ph, px : px + pw])
     play_lit = lime_frac >= 0.45
 
-    tx, ty, tw, th = MP_DETAIL_TD_ON_ROI_720P
-    ox, oy, ow, oh = MP_DETAIL_TD_OFF_ROI_720P
+    tx, ty, tw, th = layout.roi_xywh_to_canvas(MP_DETAIL_TD_ON_ROI_720P, "right", v_anchor="bottom")
+    ox, oy, ow, oh = layout.roi_xywh_to_canvas(MP_DETAIL_TD_OFF_ROI_720P, "right", v_anchor="bottom")
     td_on_frac = _lime_pixel_fraction(f[ty : ty + th, tx : tx + tw])
     td_off_frac = _lime_pixel_fraction(f[oy : oy + oh, ox : ox + ow])
     if td_on_frac >= 0.35 and td_on_frac > td_off_frac + 0.15:
@@ -452,6 +465,22 @@ def read_mp_detail_status(
         td_on = False
     else:
         td_on = None
+    if td_on is None and layout.is_tall:
+        ratio = f.shape[0] / 720.0
+        cw_f, ch_f = f.shape[1], f.shape[0]
+        for sc in (ratio ** 0.5, ratio):
+            sw, sh = int(round(68 * sc)), int(round(36 * sc))
+            sy = max(0, int(round(ch_f - (720 - 650) * sc)))
+            stx = max(0, int(round(cw_f - (1280 - 820) * sc)))
+            sox = max(0, int(round(cw_f - (1280 - 892) * sc)))
+            on_s = _lime_pixel_fraction(f[sy : min(ch_f, sy + sh), stx : min(cw_f, stx + sw)])
+            off_s = _lime_pixel_fraction(f[sy : min(ch_f, sy + sh), sox : min(cw_f, sox + sw)])
+            if on_s >= 0.35 and on_s > off_s + 0.15:
+                td_on = True
+                break
+            if off_s >= 0.35 and off_s > on_s + 0.15:
+                td_on = False
+                break
 
     raw = tuple(ocr_words or ())
     rows = [r for r in raw if isinstance(r, Mapping) and str(r.get("text", "")).strip()
@@ -461,7 +490,12 @@ def read_mp_detail_status(
     fuel_rows = []
     btn_texts: list[str] = []
     all_texts: list[str] = []
-    fx, fy, fw, fh = MP_DETAIL_FUEL_ROI_720P
+    fx, fy, fw, fh = layout.roi_xywh_to_canvas(MP_DETAIL_FUEL_ROI_720P, "center", v_anchor="bottom")
+    if layout.is_tall:
+        fx = max(0, fx - 24)
+        fy = max(0, fy - 14)
+        fw = min(f.shape[1] - fx, fw + 48)
+        fh = min(f.shape[0] - fy, fh + 18)
     for r in rows:
         txt = str(r["text"]).strip()
         all_texts.append(txt)
@@ -485,7 +519,7 @@ def read_mp_detail_status(
     btn_upper = btn_joined.upper()
     all_upper = " ".join(all_texts).upper()
 
-    evidence = Evidence.read(raw)
+    evidence = Evidence.for_frame(raw, f)
     fuel_values = {_parse_fuel_pair([{"text": w.text}]) for w in
                    evidence.region((fx, fy, fx+fw+1, fy+fh+1), 0)} - {(None, None)}
     blocked = len(fuel_values) > 1
@@ -520,7 +554,7 @@ def read_mp_detail_status(
             blocked = True
             blocked_reason = "currency_guard:price_on_play_button"
         elif not play_lit:
-            inner_btn_roi = (1000, 622, 210, 56)
+            inner_btn_roi = layout.roi_xywh_to_canvas((1000, 622, 210, 56), "right", v_anchor="bottom")
             blue_hit, _ = has_blue_token_pixels(f, inner_btn_roi, bgr=True, min_hits=8)
             if blue_hit:
                 blocked = True

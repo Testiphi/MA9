@@ -8,6 +8,7 @@ import cv2
 import numpy as np
 
 from .mp_stats import parse_settlement_rewards
+from .viewport import layout_of_frame
 from .popup_model import CommonPopupKind, PopupActionKind
 from .popup_recognition import classify_common_popup
 from .screen_evidence import compact, confidence
@@ -81,13 +82,16 @@ def _verified_loss_result(frame, words, before, *, repeat=False):
     return det, after, loss
 
 
-def _finish_identity(words):
+def _finish_identity(words, *, frame=None):
     """Require the player's placement and clock, not the winner's at the top."""
+    layout = layout_of_frame(frame)
     ranks, times = [], []
     for word in words:
         if len(word.get("box") or []) != 4 or word.get("confidence", 0) < .90:
             continue
         x, y, _, _ = word["box"]
+        x = layout.x_from_canvas(x, "left")
+        y = layout.y_from_canvas(y, "bottom")
         text = word["text"].strip()
         if 24 <= x <= 75 and 590 <= y <= 645 and re.fullmatch(r"第[1-8]", text):
             ranks.append(text)
@@ -103,25 +107,29 @@ def weak_rating_price(frame, words, popup):
     from .currency_guard import is_forbidden_purchase_visual
     from .screen_risk import risk_words, store_grid
     if (not popup or popup.kind != CommonPopupKind.FORBIDDEN_PURCHASE
-            or popup.reason != "unverified_spend" or not _finish_identity(words)
-            or risk_words(words) not in (("¥",), ("￥",)) or store_grid(words)):
+            or popup.reason != "unverified_spend" or not _finish_identity(words, frame=frame)
+            or risk_words(words) not in (("¥",), ("￥",)) or store_grid(words, frame=frame)):
         return None
     text = "".join(compact(w.get("text")) for w in words).upper()
     if (CRITICAL.search(text) or re.search("购买|支付|取消|确认|付款|价格|充值|花费|BUY|PAY|CANCEL", text)
             or is_forbidden_purchase_visual(frame)):
         return None
+    layout = layout_of_frame(frame)
     rating = button = False
     score = None
     for w in words:
         if len(w.get("box") or []) != 4:
             continue
         x, y, width, height = w["box"]
+        right_x = layout.x_from_canvas(x, "right")
+        x = layout.x_from_canvas(x, "left")
+        y = layout.y_from_canvas(y, "bottom")
         label = compact(w.get("text"))
         conf = float(w.get("confidence", 0))
         if 30 <= x <= 185 and 550 <= y <= 580 and conf >= .9 and re.fullmatch(
                 r"(?:你的排名)?评级分[：:][1-4],?\d{3}", label):
             rating = True
-        if 1010 <= x <= 1050 and 620 <= y <= 646 and conf >= .9 and label == "继续":
+        if 1010 <= right_x <= 1050 and 620 <= y <= 646 and conf >= .9 and label == "继续":
             button = True
         if (315 <= x <= 350 and 555 <= y <= 582 and x+width <= 405 and height <= 36
                 and 0 < conf < .80 and re.fullmatch(r"[￥¥][1-9]\d?", label)):
@@ -172,9 +180,9 @@ class ResultObservation:
     token: bool
 
     @classmethod
-    def read(cls, words):
+    def read(cls, words, *, frame=None):
         text = "".join(compact(w.get("text")) for w in words if confidence(w, 1.) >= .7).upper()
-        parsed = parse_settlement_rewards(words)
+        parsed = parse_settlement_rewards(words, frame=frame)
         standings = "你的用时" in text and "你的排名" in text
         rewards = "比赛奖励" in text or "总金币" in text
         result = (any(t in text for t in ("比赛奖励", "RACEREWARDS", "你的用时", "YOURTIME"))

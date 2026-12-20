@@ -4,6 +4,8 @@ from __future__ import annotations
 import time
 from typing import Any, Callable
 
+from .viewport import canvas_point_to_controller
+
 
 def stopping(context: Any) -> bool:
     return bool(getattr(getattr(context, "tasker", None), "stopping", False))
@@ -41,7 +43,8 @@ def click(context: Any, x: int, y: int) -> bool:
     controller = context.tasker.controller
     if stopping(context):
         return False
-    job = controller.post_click(int(x), int(y))
+    cx, cy = canvas_point_to_controller(controller, int(x), int(y))
+    job = controller.post_click(cx, cy)
     if job is None:
         return False
     result = job.wait() if hasattr(job, "wait") else job
@@ -55,9 +58,11 @@ def touch_swipe(context, start, end, duration_ms, *, contact=0, end_hold_ms=0, s
     wait = cancellable_sleep(context, sleep)
     if stopping(context):
         return False
+    mapped_start = canvas_point_to_controller(ctrl, int(start[0]), int(start[1]))
+    mapped_end = canvas_point_to_controller(ctrl, int(end[0]), int(end[1]))
     if observer is not None:
         observer("down", contact)
-    job = ctrl.post_touch_down(*start, contact=contact)
+    job = ctrl.post_touch_down(*mapped_start, contact=contact)
     try:
         if not job.wait().succeeded:
             return False
@@ -68,7 +73,7 @@ def touch_swipe(context, start, end, duration_ms, *, contact=0, end_hold_ms=0, s
             fraction = step / steps
             deadline = t0 + duration_ms * fraction / 1000
             wait(max(0, deadline - time.monotonic()))
-            point = tuple(round(a + (b - a) * fraction) for a, b in zip(start, end))
+            point = tuple(round(a + (b - a) * fraction) for a, b in zip(mapped_start, mapped_end))
             if stopping(context):
                 return False
             if observer is not None:

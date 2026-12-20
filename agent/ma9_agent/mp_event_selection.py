@@ -18,10 +18,12 @@ from .mp_event_pool import Access, Car, Event
 from .mp_event_screen import TRIAL_TIERS
 from .screen_evidence import Evidence, only, words_in
 from .vehicle_screen import detect_cards, read_page
+from .viewport import layout_of_frame
 
 
 def catalog_for_events(root):
-    with (root / "data/sources/国服_a9mmgj_top.csv").open(encoding="utf-8-sig", newline="") as f:
+    from .mp_car_selection import _cn_rank_catalog_path
+    with _cn_rank_catalog_path(root).open(encoding="utf-8-sig", newline="") as f:
         limits = {(r["title"], r["class"]): int(r["score"]) for r in csv.DictReader(f)}
     cars = json.loads((root / "data/generated/vehicle_catalog.json").read_bytes())["vehicles"]
     return {r["id"]: {**r, "maximum": limits[(r["title"], r["class"])]}
@@ -46,7 +48,7 @@ class ListObservation:
         cues = risk_words(sample.words)
         if len(cues) != 1 or cues[0] not in ("¥", "$", "€", "£"):
             return None
-        rows, frame = Evidence.read(sample.words), sample.frame
+        rows, frame = Evidence.for_frame(sample.words, sample.frame), sample.frame
         if (not sample.blue or sample.coins is None or is_forbidden_purchase_visual(frame)
                 or find_modal_pink_close_x(frame) or is_modal_top_bar_dimmed(frame)
                 or re.search("取消|确认|确定|价格|出售|解锁车辆|CANCEL|CONFIRM|PRICE", rows.all_text)):
@@ -128,13 +130,15 @@ def _lime(frame):
 
 def list_identity(sample, event, *, first):
     """Trial has five shield tabs. Weekend has a named leading divider and no league tabs."""
-    rows, frame = sample.words, sample.frame
-    if not any(t == "车辆选择" for t, _, _ in words_in(rows, (65, 65, 285, 128))):
+    rows, frame = Evidence.for_frame(sample.words, sample.frame), sample.frame
+    layout = layout_of_frame(frame)
+    if not any(t == "车辆选择" for t, _, _ in words_in(rows, layout.bounds_ltrb_to_canvas((65, 65, 285, 128), "left"))):
         raise Halt("event_list_missing")
-    icons = [float((frame[83:124, x-15:x+15, 2] > 110).mean()) for x in range(784, 1006, 55)]
+    centers = [round(layout.x_to_canvas(x, "center")) for x in range(784, 1006, 55)]
+    icons = [float((frame[83:124, x-15:x+15, 2] > 110).mean()) for x in centers]
     trial = all(v > .06 for v in icons)
     empty = all(v < .015 for v in icons)
-    dividers = [x for t, x, _ in words_in(rows, (0, 351, 289, 508), .8) if t == "周末对决"]
+    dividers = [x for t, x, _ in words_in(rows, layout.bounds_ltrb_to_canvas((0, 351, 289, 508), "left", v_anchor="center"), .8) if t == "周末对决"]
     if len(dividers) > 1:
         raise Halt("wrong_event_list")
     weekend = bool(dividers)
@@ -182,11 +186,12 @@ def card_warning(frame, x, y):
     return ((b < 44) & (g > 174) & (r > 160)).mean() > .55
 
 
-def _column_tier(rows, x, reread):
+def _column_tier(rows, x, reread, *, frame=None):
     """Bind the shield directly to its column. A gap or conflict cannot grant access."""
     if x < 117:
         return None
-    area = (x-117, 384, x-21, 428)
+    dy = layout_of_frame(frame).extra_height // 2
+    area = (x-117, 384+dy, x-21, 428+dy)
 
     def levels(evidence):
         return {w.text for w in evidence.region(area, 0) if w.text in TRIAL_TIERS}
@@ -197,7 +202,7 @@ def _column_tier(rows, x, reread):
     badge = only(w.text for w in rows.region(area, .85) if w.text in TRIAL_TIERS)
     if badge or not reread:
         return badge
-    local = Evidence.read(reread((x-117, 391, 96, 30)))
+    local = Evidence.for_frame(reread((x-117, 391+dy, 96, 30)), frame)
     if len(seen | levels(local)) != 1:
         return None
     return only(w.text for w in local.region(area, .90) if w.text in TRIAL_TIERS)
@@ -217,14 +222,14 @@ def series_origin(sample, event, *, numbered=False, reread=None):
         return False
     if event is Event.WEEKEND:
         return weekend
-    return _column_tier(Evidence.read(sample.words), x, reread) == TRIAL_TIERS[0]
+    return _column_tier(Evidence.for_frame(sample.words, sample.frame), x, reread, frame=sample.frame) == TRIAL_TIERS[0]
 
 
 def survey_page(sample, lobby, catalog, read_number, check, *, reread=None):
     """Only inspect complete, identified, fuelled cards. A listing is not launch authority."""
     f, rows = sample.frame, sample.words
     records = read_page(f, rows, list(catalog.values()))
-    rows = Evidence.read(rows)
+    rows = Evidence.for_frame(rows, f)
     if not records:
         raise Halt("no_complete_cards")
     tiers = {}
@@ -241,7 +246,7 @@ def survey_page(sample, lobby, catalog, read_number, check, *, reread=None):
         # its shield independently of the vehicle's eligibility.
         if lobby.event is Event.TRIAL:
             if x not in tiers:
-                tiers[x] = _column_tier(rows, x, reread)
+                tiers[x] = _column_tier(rows, x, reread, frame=f)
             item["required_league"] = tiers[x]
         labels = "".join(t for t, _, _ in words_in(rows, (x, y, x+w, y+h), 0))
         if not v or v["confidence"] < .87:
@@ -287,8 +292,12 @@ def detail_car(sample, listing, read_number, *, catalog=None, reread=None, evide
     evidence = evidence if evidence is not None else {}
     rows, f = sample.words, sample.frame
     detail = read_mp_detail_status(f, rows, require_verified_fuel=True)
-    rows = Evidence.read(rows)
-    button = list(words_in(rows, (956, 589, 1260, 703), 0))
+    rows = Evidence.for_frame(rows, f)
+    layout = layout_of_frame(f)
+    def area(box, anchor, vertical="bottom"):
+        return layout.bounds_ltrb_to_canvas(box, anchor, v_anchor=vertical)
+
+    button = list(words_in(rows, area((956, 589, 1260, 703), "right"), 0))
     evidence.update(lit=detail.play_button_lit, td=detail.touchdrive_on, stage="controls")
     if detail.blocked_reason == "conflicting_fuel":
         raise Halt("event_fuel_conflict")
@@ -297,21 +306,22 @@ def detail_car(sample, listing, read_number, *, catalog=None, reread=None, evide
         raise Halt("event_car_unavailable")
     if (not detail.play_button_lit or detail.touchdrive_on is not True
             or [t for t, _, _ in button if t != "开始"]
-            or [t for t, _, _ in words_in(rows, (1000, 611, 1210, 691), .9)] != ["开始"]):
+            or [t for t, _, _ in words_in(rows, area((1000, 611, 1210, 691), "right"), .9)] != ["开始"]):
         return None
     evidence["stage"] = "identity"
-    proof = event_title_proof(sample.words, listing, catalog, reread)
+    proof = event_title_proof(sample.words, listing, catalog, reread, frame=f)
     if not proof:
         return None
     evidence.update(title=proof, stage="touchdrive")
-    if not any(t.upper() == "TOUCHDRIVE" for t, _, _ in words_in(rows, (780, 590, 970, 649), .78)):
+    if not any(t.upper() == "TOUCHDRIVE" for t, _, _ in words_in(rows, area((780, 590, 970, 649), "right"), .78)):
         return None
-    grades = {t for t, _, _ in words_in(rows, (1036, 101, 1091, 164), .65) if t in tuple("DCBASR")}
+    grades = {t for t, _, _ in words_in(rows, area((1036, 101, 1091, 164), "right", "top"), .65) if t in tuple("DCBASR")}
     if grades and grades != {listing.grade}:
         raise Halt("event_grade_changed")
     evidence["stage"] = "score"
-    score, conflict = _numeric_field(rows, (812, 125, 1037, 163), .75,
-                                     (843, 125, 192, 33), read_number, current_score)
+    score_box = layout.roi_xywh_to_canvas((843, 125, 192, 33), "right", v_anchor="top")
+    score, conflict = _numeric_field(rows, area((812, 125, 1037, 163), "right", "top"), .75,
+                                     score_box, read_number, current_score)
     if conflict:
         raise Halt("event_score_conflict")
     if not score:
@@ -319,8 +329,9 @@ def detail_car(sample, listing, read_number, *, catalog=None, reread=None, evide
     if score != listing.score or not 0 < score <= listing.maximum:
         raise Halt("event_score_changed")
     evidence["stage"] = "fuel"
-    fuel, conflict = _fuel_evidence(rows, (475, 638, 692, 693), .65,
-                                    (515, 642, 65, 38), read_number)
+    fuel_box = layout.roi_xywh_to_canvas((515, 642, 65, 38), "center", v_anchor="bottom")
+    fuel, conflict = _fuel_evidence(rows, area((475, 638, 692, 693), "center"), .65,
+                                    fuel_box, read_number)
     if conflict:
         raise Halt("event_fuel_conflict")
     if fuel is None:
@@ -328,14 +339,15 @@ def detail_car(sample, listing, read_number, *, catalog=None, reread=None, evide
     if not fuel[0] or fuel != (listing.fuel, listing.capacity):
         raise Halt("event_fuel_changed")
     evidence["stage"] = "eligibility"
-    tags = [t for t, _, _ in words_in(rows, (65, 502, 403, 553), .82)]
+    tags = [t for t, _, _ in words_in(rows, area((65, 502, 403, 553), "left"), .82)]
+    l, t, r, b = area((108, 516, 340, 536), "left")
     if tags == ["免费试驾"]:
         access = Access.FREE
     elif tags == ["规定车辆"]:
         access = Access.REGULATED
     elif (not tags and not listing.fixed
-          and any(t == "升级" for t, _, _ in words_in(rows, (58, 602, 295, 693)))
-          and not (f[516:536, 108:340, 2] > 180).mean() > .45):
+          and any(t == "升级" for t, _, _ in words_in(rows, area((58, 602, 295, 693), "left")))
+          and not (f[t:b, l:r, 2] > 180).mean() > .45):
         access = Access.OWNED
     else:
         return None

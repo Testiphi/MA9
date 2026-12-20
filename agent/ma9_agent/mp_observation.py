@@ -52,7 +52,16 @@ class FrameReader:
         if cacheable and roi in self._cache:
             return self._cache[roi]
         node = OCR_NODES.get(roi)
-        if self.native and node and hasattr(context, "run_recognition"):
+        is_standard_frame = (
+            frame is None
+            or getattr(frame, "ndim", 0) < 2
+            or (int(frame.shape[0]), int(frame.shape[1])) == (720, 1280)
+        )
+        is_nonstandard_full = roi == FULL and not is_standard_frame
+        if is_nonstandard_full:
+            full_roi = (0, 0, int(frame.shape[1]), int(frame.shape[0]))
+            words = self._recognize(context, frame, full_roi)
+        elif self.native and is_standard_frame and node and hasattr(context, "run_recognition"):
             detail = context.run_recognition(node, frame)
             words = [dict(text=r.text, confidence=float(r.score), box=list(r.box))
                      for r in (detail.all_results or ())] if detail else []

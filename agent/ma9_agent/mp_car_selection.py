@@ -236,8 +236,17 @@ def anchor_league_right_end(
     return {"anchored": True, "via_next_tab": False, "league": target_league.label}
 
 
+def _cn_rank_catalog_path(root: Path) -> Path:
+    """Resolve CN rank CSV from either the desktop repo filename or the pure-ASCII Android asset alias."""
+    primary = root / "data/sources/国服_a9mmgj_top.csv"
+    if primary.is_file():
+        return primary
+    ascii_alias = root / "data/sources/cn_max_rank_catalog.csv"
+    return ascii_alias if ascii_alias.is_file() else primary
+
+
 def stock_ranks(root: Path):
-    path = root / "data/sources/国服_a9mmgj_top.csv"
+    path = _cn_rank_catalog_path(root)
     if not path.is_file():
         return {}
     with path.open(encoding="utf-8-sig", newline="") as fh:
@@ -247,7 +256,7 @@ def stock_ranks(root: Path):
 
 def max_rank_catalog(root: Path):
     """Use the CN full-upgrade score, never the current star tier's slash denominator."""
-    with (root / "data/sources/国服_a9mmgj_top.csv").open(encoding="utf-8-sig", newline="") as fh:
+    with _cn_rank_catalog_path(root).open(encoding="utf-8-sig", newline="") as fh:
         return [(_norm_car_key(r["title"]), int(r["score"]), len(r["stars_symbol"]))
                 for r in csv.DictReader(fh)]
 

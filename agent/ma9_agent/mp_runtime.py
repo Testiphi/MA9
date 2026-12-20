@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from .mp_hub import read_hub, upper_entry
+from .viewport import full_frame_roi, layout_of_frame
+from .device_port import ReceiptOverlay, session_roots
 from .mp_classic_screen import (
     CLASSIC_RATING_THRESHOLDS, MP_INTRO_RATING_ROI_720P, MP_INTRO_BOTTOM_ROI_720P,
     MP_DETAIL_FUEL_ROI_720P, MP_DETAIL_PLAY_BTN_ROI_720P, MP_DETAIL_TD_ON_ROI_720P,
@@ -159,12 +161,14 @@ MP_SETTLEMENT_CONTINUE_TAP_720P: tuple[int, int] = (1090, 655)
 def _enter_car_list_from_intro(
     context: Any,
     *,
+    intro_frame=None,
     capture_fn: Callable[[Any], np.ndarray] = frame_of,
     sleep: Callable[[float], None] = time.sleep,
 ) -> tuple[bool, np.ndarray]:
     """Tap Intro '开始' and wait cleanly up to ~15s for Car List to load without spam-tapping."""
     sleep = cancellable_sleep(context, sleep)
-    if not _tap(context, *MP_INTRO_START_TAP_720P):
+    point = layout_of_frame(intro_frame).point_to_canvas(MP_INTRO_START_TAP_720P, "right", v_anchor="bottom")
+    if not _tap(context, *point):
         return False, capture_fn(context)
     frame = capture_fn(context)
     # Intro and the live Start button share coordinates. Never repeat on colour alone.
@@ -184,7 +188,7 @@ def _return_via_home(context, root, frame, *, capture_fn, ocr_fn, sleep):
     for _ in range(2):
         if not _home_icon(frame, template) or _is_stopping(context):
             return frame
-        words = ocr_fn(context, frame, (0, 0, 1280, 720))
+        words = ocr_fn(context, frame, full_frame_roi(frame))
         lobby = read_mp_lobby_status(words, frame=frame)
         if (lobby.on_intro_screen and lobby.league is not None
                 or mp_navigation_blocked(frame, words)
@@ -193,7 +197,7 @@ def _return_via_home(context, root, frame, *, capture_fn, ocr_fn, sleep):
             return frame
         frame = capture_fn(context)
     if _home_icon(frame, template) and not mp_navigation_blocked(frame):
-        if _tap(context, 1250, 30):
+        if _tap(context, *layout_of_frame(frame).point_to_canvas((1250, 30), "right")):
             for _ in range(10):
                 sleep(.25)
                 if _is_stopping(context):
@@ -227,7 +231,7 @@ def _intro_observation(context, frame, words, *, capture_fn, ocr_fn, sleep):
         if _is_stopping(context):
             break
         frame = capture_fn(context)
-        words = ocr_fn(context, frame, (0, 0, 1280, 720))
+        words = ocr_fn(context, frame, full_frame_roi(frame))
     return frame, words, False
 
 
@@ -259,7 +263,7 @@ def _navigate_home_to_classic_intro(
 
     sleep = cancellable_sleep(context, sleep)
     cur_frame = capture_fn(context)
-    cur_words = ocr_fn(context, cur_frame, (0, 0, 1280, 720)) if not _is_stopping(context) else []
+    cur_words = ocr_fn(context, cur_frame, full_frame_roi(cur_frame)) if not _is_stopping(context) else []
     for _step in range(3):
         if _is_stopping(context):
             break
@@ -269,27 +273,27 @@ def _navigate_home_to_classic_intro(
             return cur_frame, cur_words, MPLobbyStatus(False, None, "guard")
         if selected_league(cur_frame) is not None:
             return cur_frame, cur_words, MPLobbyStatus(False, None, "car_list_already", None, None, None)
-        lobby = read_mp_lobby_status(cur_words)
+        lobby = read_mp_lobby_status(cur_words, frame=cur_frame)
         if lobby.on_intro_screen:
             return cur_frame, cur_words, lobby
 
         # Only the World Series column can enter MP1, including on a four-card weekend.
-        upper = upper_entry(cur_words)
+        upper = upper_entry(cur_words, frame=cur_frame)
         if upper:
             # The hub can reflow from four panels to three as an event ends.
             # Confirm the same target after a fresh, unobstructed observation.
             from .screen_risk import risk_words, store_grid
-            if risk_words(cur_words) or store_grid(cur_words):
+            if risk_words(cur_words) or store_grid(cur_words, frame=cur_frame):
                 return cur_frame, cur_words, MPLobbyStatus(False, None, "guard")
             sleep(.18)
             if _is_stopping(context):
                 break
             cur_frame = capture_fn(context)
-            cur_words = ocr_fn(context, cur_frame, (0, 0, 1280, 720))
+            cur_words = ocr_fn(context, cur_frame, full_frame_roi(cur_frame))
             cur_frame, cur_words, clear = _intro_observation(
                 context, cur_frame, cur_words, capture_fn=capture_fn, ocr_fn=ocr_fn, sleep=sleep)
-            second = upper_entry(cur_words)
-            if (not clear or not second or risk_words(cur_words) or store_grid(cur_words)
+            second = upper_entry(cur_words, frame=cur_frame)
+            if (not clear or not second or risk_words(cur_words) or store_grid(cur_words, frame=cur_frame)
                     or second.text != upper.text or abs(upper.x-second.x) > 5 or abs(upper.y-second.y) > 5):
                 return cur_frame, cur_words, MPLobbyStatus(False, None, "hub_changed")
             if not _tap(context, round(second.x), round(second.y) - 40):
@@ -301,17 +305,19 @@ def _navigate_home_to_classic_intro(
                 cur_frame = capture_fn(context)
                 if selected_league(cur_frame) is not None:
                     return cur_frame, cur_words, MPLobbyStatus(False, None, "car_list_entered", None, None, None)
-                cur_words = ocr_fn(context, cur_frame, (0, 0, 1280, 720))
-                lobby = read_mp_lobby_status(cur_words)
+                cur_words = ocr_fn(context, cur_frame, full_frame_roi(cur_frame))
+                lobby = read_mp_lobby_status(cur_words, frame=cur_frame)
                 if lobby.on_intro_screen:
                     return cur_frame, cur_words, lobby
             continue
 
-        if read_hub(cur_words):
+        if read_hub(cur_words, frame=cur_frame):
             return cur_frame, cur_words, MPLobbyStatus(False, None, "upper_unavailable")
 
         # 2. If on another Home tab, click the bottom "多人 / 多人游戏" tab and wait for Hub to appear
-        mp_tab_xy = _find_box(cur_words, ("多人", "MULTIPLAYER"), y_lo=610, y_hi=720)
+        layout = layout_of_frame(cur_frame)
+        mp_tab_xy = _find_box(cur_words, ("多人", "MULTIPLAYER"), y_lo=layout.canvas_height-110,
+                              y_hi=layout.canvas_height, x_hi=layout.active_right)
         if mp_tab_xy is not None:
             if not _tap(context, mp_tab_xy[0], mp_tab_xy[1]):
                 break
@@ -322,16 +328,16 @@ def _navigate_home_to_classic_intro(
                 cur_frame = capture_fn(context)
                 if selected_league(cur_frame) is not None:
                     return cur_frame, cur_words, MPLobbyStatus(False, None, "car_list_entered", None, None, None)
-                cur_words = ocr_fn(context, cur_frame, (0, 0, 1280, 720))
+                cur_words = ocr_fn(context, cur_frame, full_frame_roi(cur_frame))
                 if (
-                    read_mp_lobby_status(cur_words).on_intro_screen
-                    or upper_entry(cur_words) is not None
+                    read_mp_lobby_status(cur_words, frame=cur_frame).on_intro_screen
+                    or upper_entry(cur_words, frame=cur_frame) is not None
                 ):
                     break
             continue
         break
 
-    return cur_frame, cur_words, read_mp_lobby_status(cur_words)
+    return cur_frame, cur_words, read_mp_lobby_status(cur_words, frame=cur_frame)
 
 
 def _attempt_self_heal_to_mp(
@@ -374,10 +380,10 @@ def _attempt_self_heal_to_mp(
         frame = capture_fn(context)
         if selected_league(frame) is not None:
             return True
-        words = ocr_fn(context, frame, (0, 0, 1280, 720))
+        words = ocr_fn(context, frame, full_frame_roi(frame))
         if mp_navigation_blocked(frame, words):
             return False
-        if read_mp_lobby_status(words).on_intro_screen:
+        if read_mp_lobby_status(words, frame=frame).on_intro_screen:
             return True
         # Try clean OCR Home/Hub -> Classic Intro navigation before falling back to Back taps
         nav_frame, _nav_words, nav_lobby = _navigate_home_to_classic_intro(
@@ -452,7 +458,7 @@ def _verified_interrupt_target(context, frame, words, kind, *, capture_fn, ocr_f
     second = capture_fn(context)
     if _is_stopping(context):
         return None
-    read = ocr_fn(context, second, (0, 0, 1280, 720))
+    read = ocr_fn(context, second, full_frame_roi(second))
     det = _interruption(second, read)
     if not det or det.kind != kind or _is_stopping(context):
         return None
@@ -473,7 +479,7 @@ def _verify_match_error(context, frame, capture_fn, ocr_fn, code="server_3"):
     for _ in range(2):
         if _is_stopping(context) or not _match_error_x(frame):
             return None
-        words = ocr_fn(context, frame, (0, 0, 1280, 720))
+        words = ocr_fn(context, frame, full_frame_roi(frame))
         if _is_stopping(context) or not confirmed_rejection(frame, words, code):
             return None
         previous = frame
@@ -553,7 +559,17 @@ def run_mp_repeatable_loop(
     statistics + anonymized race tapes, emits GUI progress logs, and self-heals
     transient glitches across multi-round runs.
     """
-    debug = root / "debug"
+    root, data_root = session_roots(context, root)
+    mobile = root != data_root
+    if mobile:
+        if (max_rounds != 1 or upload_race_tape_enabled or continuation or track_active
+                or daily_binding or workflow_offset is not None or idle_recovery or rotate_on_empty):
+            raise ValueError("安卓多人仅开放单局本地记录")
+        for output in (unmatched_log_path, stats_path, race_tape_path):
+            if output is not None and not Path(output).resolve().is_relative_to(data_root.resolve()):
+                raise ValueError("多人记录必须写入宿主数据目录")
+        max_consecutive_errors = 0
+    debug = data_root / "debug"
     if series is not None:
         if continuation or daily_binding or track_active or player_league_override is not None or upload_race_tape_enabled:
             raise ValueError("event sessions cannot inherit classic bindings or uploads")
@@ -563,10 +579,11 @@ def run_mp_repeatable_loop(
     log_path = unmatched_log_path or (debug / "mp_unmatched_tracks.jsonl")
     live_stats_path = stats_path or (debug / "mp_session_stats.json")
     tape_path = race_tape_path or (debug / "race_tapes/mp_tapes.jsonl")
+    local_strategy = data_root / "config/mp_car_selection_strategy.json"
     base_car_strategy = (
         dict(selection_strategy)
         if selection_strategy is not None
-        else load_mp_car_selection_strategy(root)
+        else load_mp_car_selection_strategy(local_strategy if mobile and local_strategy.is_file() else root)
     )
     car_strategy = build_effective_car_strategy(
         base_car_strategy,
@@ -584,7 +601,7 @@ def run_mp_repeatable_loop(
         slots = interface_slots(context, scope="classic")
         if slots is None:
             slots = {league.label: cfg for league in League
-                     if (cfg := read_slots(root, "classic." + league.label))}
+                     if (cfg := read_slots(data_root, "classic." + league.label))}
         elif slots and not isinstance(slots, LeagueOrders):
             slots = {"current": slots}
         car_strategy["_car_slots"] = slots
@@ -619,7 +636,7 @@ def run_mp_repeatable_loop(
         max_attempts = min(max_attempts, continuation["attempt_limit"])
     errors = 0
     sleep = cancellable_sleep(context, sleep)
-    full = (0, 0, 1280, 720)
+    receipt_overlay = ReceiptOverlay(context, sleep)
     network = (CommonPopupKind.SERVER_ERROR.value, CommonPopupKind.CONNECTION_ERROR.value)
     rule = str(stop_rule or "none").strip().lower()
     if rule == FULL_AND_LEAGUE and target_league_enum is None:
@@ -673,7 +690,7 @@ def run_mp_repeatable_loop(
     controls = None
     if allow_start_race and auto_enable_td and race_runner_fn is None:
         from .drive_recovery import DriveSession
-        controls = DriveSession(context, root, display.event, checked_capture, checked_ocr, sleep, check)
+        controls = DriveSession(context, data_root, display.event, checked_capture, checked_ocr, sleep, check)
 
     def persist(label, func, *args):
         try:
@@ -712,7 +729,12 @@ def run_mp_repeatable_loop(
             if index:
                 sleep(0.12)
                 frame = checked_capture(context)
-                words = checked_ocr(context, frame, (590, 0, 450, 65))
+                layout = layout_of_frame(frame)
+                top = layout.roi_xywh_to_canvas((590, 0, 450, 65), "right")
+                if layout.is_ultrawide:
+                    left = min(top[0], round(layout.x_to_canvas(590, "stretch")))
+                    top = (left, 0, top[0]+top[2]-left, 65)
+                words = checked_ocr(context, frame, top)
             cur = parse_top_bar_currencies(words, frame=frame)
             value = cur["blue_tokens"]
             samples.append(value)
@@ -723,6 +745,11 @@ def run_mp_repeatable_loop(
                     break
         coins = coin_values[-1] if coin_values[-1] == coin_values[-2] else None
         stats.observe_currencies(coins=coins, readings=samples, stage=stage)
+        if mobile:
+            checkpoint_blue = stats.balance_snapshots[-1]["blue_tokens"]
+            if (type(checkpoint_blue) is not int or type(coins) is not int
+                    or coins < stats.coins_start or checkpoint_blue < stats.blue_tokens_start):
+                raise _MPBlocked("event_balance_unverified")
         if controls and controls.returning is not None and stage in ("intro", "detail"):
             controls.returned(stats.balance_snapshots[-1]["blue_tokens"], coins)
             event("drive_settings_returned", stage=stage)
@@ -758,7 +785,7 @@ def run_mp_repeatable_loop(
         event("recovery", reason=reason, consecutive=errors)
         if point:
             current = checked_capture(context)
-            observed = checked_ocr(context, current, full)
+            observed = checked_ocr(context, current, full_frame_roi(current))
             kind = CommonPopupKind(row["popup_outcome"]["handoff_kind"])
             verified = _verified_interrupt_target(context, current, observed, kind,
                                                   capture_fn=checked_capture, ocr_fn=checked_ocr)
@@ -799,7 +826,7 @@ def run_mp_repeatable_loop(
         for _ in range(2):
             sleep(.3)
             frame = checked_capture(context)
-            words = checked_ocr(context, frame, full)
+            words = checked_ocr(context, frame, full_frame_roi(frame))
             league = selected_league(frame)
             if (league is None or (previous is not None and league != previous)
                     or mp_navigation_blocked(frame, words) or classify_common_popup(words, frame=frame)
@@ -815,7 +842,8 @@ def run_mp_repeatable_loop(
         if len(rounds) == 1 and observations.native:
             # Model initialization and full-screen OCR are both synchronous. Split
             # them with a Stop checkpoint and retain this first sample for audit.
-            first = checked_ocr(context, frame, (686, 12, 106, 36))
+            first = checked_ocr(context, frame, layout_of_frame(frame).roi_xywh_to_canvas(
+                (686, 12, 106, 36), "right", v_anchor="top"))
             event("entry_sample", **parse_top_bar_currencies(first, frame=frame))
             frame = checked_capture(context)
             frame = _return_via_home(context, root, frame, **io)
@@ -851,8 +879,8 @@ def run_mp_repeatable_loop(
                 if not transitioning or selected_league(frame) is not None:
                     break
                 if not pop.handled_count:
-                    current = checked_ocr(context, frame, full)
-                    if read_mp_lobby_status(current).on_intro_screen:
+                    current = checked_ocr(context, frame, full_frame_roi(frame))
+                    if read_mp_lobby_status(current, frame=frame).on_intro_screen:
                         break
                     if any(k in str(w.get("text")) for w in current for k in ("多人", "经典系列赛", "TOUCHDRIVE")):
                         break
@@ -864,18 +892,18 @@ def run_mp_repeatable_loop(
             listed = selected_league(frame)
             if listed is not None:
                 row["initial_list_league"] = listed.label
-                if not _tap(context, *MP_DETAIL_BACK_TAP_720P):
+                if not _tap(context, *layout_of_frame(frame).point_to_canvas(MP_DETAIL_BACK_TAP_720P, "left")):
                     return "intro_back_failed"
                 for _ in range(12):
                     sleep(0.35)
                     frame = checked_capture(context)
                     if selected_league(frame) is None:
-                        words = checked_ocr(context, frame, full)
-                        if read_mp_lobby_status(words).on_intro_screen:
+                        words = checked_ocr(context, frame, full_frame_roi(frame))
+                        if read_mp_lobby_status(words, frame=frame).on_intro_screen:
                             break
                 else:
                     return "intro_probe_failed"
-            words = checked_ocr(context, frame, full)
+            words = checked_ocr(context, frame, full_frame_roi(frame))
             lobby = read_mp_lobby_status(words, frame=frame)
             if idle_recovery and not lobby.on_intro_screen and step == 0:
                 log("尚未确认多人上介绍页，先等待画面稳定，最多 6 秒")
@@ -887,7 +915,7 @@ def run_mp_repeatable_loop(
                         return "stopped_popup_guard"
                     sleep(intro_delay)
                     frame = checked_capture(context)
-                    words = checked_ocr(context, frame, full)
+                    words = checked_ocr(context, frame, full_frame_roi(frame))
                     if mp_navigation_blocked(frame, words):
                         return "race_in_progress"
                     frame, words, clear = _intro_observation(context, frame, words, **io)
@@ -899,17 +927,17 @@ def run_mp_repeatable_loop(
             if not lobby.on_intro_screen:
                 detail = read_mp_detail_status(frame, words)
                 if detail.touchdrive_on is not None and detail.fuel_cur is not None:
-                    if not _tap(context, *MP_DETAIL_BACK_TAP_720P):
+                    if not _tap(context, *layout_of_frame(frame).point_to_canvas(MP_DETAIL_BACK_TAP_720P, "left")):
                         return "detail_back_failed"
                     for _ in range(10):
                         sleep(0.35)
                         frame = checked_capture(context)
                         if selected_league(frame) is not None:
                             break
-                        probe = checked_ocr(context, frame, full)
+                        probe = checked_ocr(context, frame, full_frame_roi(frame))
                         if classify_common_popup(probe, frame=frame, allow_settlement=True):
                             return "stopped_popup_guard"
-                        if read_mp_lobby_status(probe).on_intro_screen:
+                        if read_mp_lobby_status(probe, frame=frame).on_intro_screen:
                             break
                     else:
                         return "detail_back_timeout"
@@ -952,7 +980,7 @@ def run_mp_repeatable_loop(
                 return "stopped_target_reached"
             # Recheck after slow OCR. Detail and Intro share identical Start coordinates.
             fresh = checked_capture(context)
-            fresh_words = checked_ocr(context, fresh, full)
+            fresh_words = checked_ocr(context, fresh, full_frame_roi(fresh))
             refreshed = read_mp_lobby_status(fresh_words, frame=fresh)
             if (not refreshed.on_intro_screen or refreshed.league != lobby.league
                     or (rule in FULL_SCORE_RULES
@@ -964,7 +992,7 @@ def run_mp_repeatable_loop(
             if hit:
                 row["stop_reason"] = reason
                 return "stopped_target_reached"
-            entered, frame = _enter_car_list_from_intro(context, capture_fn=checked_capture, sleep=sleep)
+            entered, frame = _enter_car_list_from_intro(context, intro_frame=fresh, capture_fn=checked_capture, sleep=sleep)
             if not entered or selected_league(frame) is None:
                 return "car_list_entry_failed"
             row["list_league"] = selected_league(frame).label
@@ -1026,12 +1054,12 @@ def run_mp_repeatable_loop(
             if is_race_hud_alive(frame, bgr=True).alive:
                 candidate = None
                 continue
-            words = checked_ocr(context, frame, full)
+            words = checked_ocr(context, frame, full_frame_roi(frame))
             det = classify_common_popup(words, frame=frame, allow_settlement=True,
                                         dynamic_reward_picker=reward_picker)
             if (row["result_confirmed"] and not conversion and not passive
                     and rating_recheck(row, frame, words, det)):
-                rating_pending, rating_clean, candidate = _finish_identity(words), None, None
+                rating_pending, rating_clean, candidate = _finish_identity(words, frame=frame), None, None
                 event("rating_price_recheck", confidence=row["rating_price_confidence"][-1])
                 if len(row["rating_price_confidence"]) == 1:
                     log("评级变化疑似被读成价格，暂停操作并重新识别")
@@ -1039,7 +1067,7 @@ def run_mp_repeatable_loop(
             if rating_pending:
                 if (not det or det.kind != CommonPopupKind.SETTLEMENT_CONTINUE
                         or det.reason != "bottom_right_settlement_continue"
-                        or not det.target or _finish_identity(words) != rating_pending
+                        or not det.target or _finish_identity(words, frame=frame) != rating_pending
                         or settlement_button(frame, words, det.target) != "standings"):
                     if det:
                         row["popup_outcome"] = det.to_dict()
@@ -1089,7 +1117,7 @@ def run_mp_repeatable_loop(
                 confirmed = row["result_confirmed"] and summary.get("stop_reason") == "screen:result"
                 # The HUD can vanish at the finish line before the results UI
                 # renders. Only the settlement OCR below may confirm a result.
-                identity = _finish_identity(words) if (
+                identity = _finish_identity(words, frame=frame) if (
                     row["entered"] and summary.get("stop_reason") == "hud_absent_after_race"
                     and (summary.get("accepted_progress") or 0) >= 99) else None
                 before = (row.get("lobby") or {}).get("rating")
@@ -1100,10 +1128,10 @@ def run_mp_repeatable_loop(
                     if lit is not None:
                         first = _verified_loss_result(lit, words, before)
                         if first and lit is not frame:
-                            fresh_words = checked_ocr(context, lit, full)
+                            fresh_words = checked_ocr(context, lit, full_frame_roi(lit))
                             verified = _verified_loss_result(lit, fresh_words, before, repeat=True)
                             if (not verified or verified[1:] != first[1:]
-                                    or (identity and _finish_identity(fresh_words) != identity)):
+                                    or (identity and _finish_identity(fresh_words, frame=lit) != identity)):
                                 first = None
                 if first:
                     sleep(.25)
@@ -1111,10 +1139,10 @@ def run_mp_repeatable_loop(
                     if second_frame is None:
                         row["popup_outcome"] = det.to_dict()
                         return "stopped_popup_guard"
-                    second_words = checked_ocr(context, second_frame, full)
+                    second_words = checked_ocr(context, second_frame, full_frame_roi(second_frame))
                     second = _verified_loss_result(second_frame, second_words, before, repeat=True)
                     if (second and first[1:] == second[1:]
-                            and (confirmed or _finish_identity(second_words) == identity)
+                            and (confirmed or _finish_identity(second_words, frame=second_frame) == identity)
                             and not is_race_hud_alive(second_frame, bgr=True).alive):
                         last = _next_loss_frame(context, second_frame, capture_fn=checked_capture, sleep=sleep)
                         if last is None or not _verified_loss_result(last, second_words, before, repeat=True):
@@ -1185,7 +1213,7 @@ def run_mp_repeatable_loop(
                     sleep(1.2)
                     continue
                 return "stopped_popup_guard"
-            result = ResultObservation.read(words)
+            result = ResultObservation.read(words, frame=frame)
             if series and row["result_confirmed"] and result.opening and not det:
                 # A multi-card reveal can outlast the normal settlement budget.
                 # Never tap the animation or renew the extended limit.
@@ -1228,7 +1256,7 @@ def run_mp_repeatable_loop(
                         if row.get(flag) or not verified_refusal(frame, words, det.target):
                             continue
                         fresh = checked_capture(context)
-                        read = checked_ocr(context, fresh, full)
+                        read = checked_ocr(context, fresh, full_frame_roi(fresh))
                         proof = classify_common_popup(read, frame=fresh, allow_settlement=True)
                         if (not proof or proof.kind != det.kind or proof.target != det.target
                                 or proof.reason != det.reason or rating_offer(read) != rating_offer(words)
@@ -1289,7 +1317,7 @@ def run_mp_repeatable_loop(
                 return "stopped_popup_guard"
             sleep(0.35)
             fresh = checked_capture(context)
-            fresh_words = checked_ocr(context, fresh, full)
+            fresh_words = checked_ocr(context, fresh, full_frame_roi(fresh))
             overlay = classify_common_popup(fresh_words, frame=fresh, allow_settlement=True,
                                             dynamic_reward_picker=reward_picker)
             if conversion and (overlay or mp_navigation_blocked(fresh, fresh_words)):
@@ -1348,7 +1376,7 @@ def run_mp_repeatable_loop(
         recovered = None
         for index in range(8):
             frame = checked_capture(context)
-            words = checked_ocr(context, frame, full)
+            words = checked_ocr(context, frame, full_frame_roi(frame))
             det = classify_common_popup(words, frame=frame, allow_settlement=True)
             if det and det.kind == CommonPopupKind.REFILL_MODAL:
                 return dismiss_refill(frame, words, key), frame, words
@@ -1411,7 +1439,9 @@ def run_mp_repeatable_loop(
                 sleep(.12)
                 continue
             if decision.wait == "button_fragment" or (
-                    decision.wait == "play_unlit" and bright_sweep(frame, MP_DETAIL_START_RACE_TAP_720P)):
+                    decision.wait == "play_unlit" and bright_sweep(
+                        frame, layout_of_frame(frame).point_to_canvas(
+                            MP_DETAIL_START_RACE_TAP_720P, "right", v_anchor="bottom"))):
                 require_pair = True
             if decision.wait is None:
                 if require_pair and not decision.failure:
@@ -1463,7 +1493,7 @@ def run_mp_repeatable_loop(
     def interrupt_screen(frame, stage, candidate=None):
         nonlocal errors, purchase_frame
         check()
-        words = checked_ocr(context, frame, full)
+        words = checked_ocr(context, frame, full_frame_roi(frame))
         verdict = recognize_interruption(
             frame, words, stage=stage, probe=candidate, classic=not series,
             read_score=series.confirmed_loading_score if series and stage == "matching" else None,
@@ -1495,7 +1525,7 @@ def run_mp_repeatable_loop(
                     r"购买|支付|充值|确认消费|确认花费|付款|BUY|PAYNOW|PURCHASE", text):
                 return "stopped_popup_guard"
             if verdict.response is Response.OBSERVE and not CRITICAL.search(text):
-                obs = ResultObservation.read(words)
+                obs = ResultObservation.read(words, frame=frame)
                 if obs.standings and obs.values.get("race_time"):
                     return "receipt:time:" + str(obs.values["race_time"])
                 if obs.rewards and obs.confirmed:
@@ -1615,7 +1645,7 @@ def run_mp_repeatable_loop(
         tokens = stats.blue_tokens_latest
         for _ in range(2):
             current = checked_capture(context)
-            words = checked_ocr(context, current, full)
+            words = checked_ocr(context, current, full_frame_roi(current))
             if classify_common_popup(words, frame=current, allow_settlement=True):
                 return "stopped_popup_guard"
             lobby = read_mp_lobby_status(words, frame=current)
@@ -1682,7 +1712,7 @@ def run_mp_repeatable_loop(
             raise _MPStop
         if sel["status"] == "detail_popup_guard" and sel.get("popup") == CommonPopupKind.REFILL_MODAL.value:
             fresh = checked_capture(context)
-            read = checked_ocr(context, fresh, full)
+            read = checked_ocr(context, fresh, full_frame_roi(fresh))
             current = classify_common_popup(read, frame=fresh, allow_settlement=True)
             if not current or current.kind != CommonPopupKind.REFILL_MODAL:
                 return "stopped_popup_guard"
@@ -1738,6 +1768,11 @@ def run_mp_repeatable_loop(
                 return "match_state_changed"
             pending_rejection = None
         check()
+        if mobile:
+            fuel = row["final_detail"].get("fuel_cur")
+            if (type(fuel) is not int or fuel <= 0 or fuel != row["detail_check"].get("fuel_cur")
+                    or not stats.balance_complete or stats.blue_tokens_spent != 0):
+                return "fuel_or_wallet_unverified"
         row["start_attempted"] = True
         if not checkpoint("start_pending"):
             return "progress_write_failed"
@@ -1745,7 +1780,12 @@ def run_mp_repeatable_loop(
         if series:
             series.before_start()
         event("start_attempt")
-        if not _tap(context, *MP_DETAIL_START_RACE_TAP_720P):
+        if mobile:
+            if getattr(context, "event_start_attempted", False):
+                return "duplicate_start_blocked"
+            context.event_start_attempted = True
+        start_point = layout_of_frame(frame).point_to_canvas(MP_DETAIL_START_RACE_TAP_720P, "right", v_anchor="bottom")
+        if not _tap(context, *start_point):
             return "start_click_failed"
         stats.start_operations += 1
         row["start_sent"] = True
@@ -1767,7 +1807,7 @@ def run_mp_repeatable_loop(
             from .gauntlet_trial import trial_strategy
             model = (sel.get("performance") or {}).get("model") or ""
             trial = {}
-            doc = trial_strategy(root, doc, trial, multiplayer_model=model)
+            doc = trial_strategy(data_root, doc, trial, multiplayer_model=model)
             if trial:
                 row["strategy_trial"] = trial
                 log(f"试跑 {trial['trial']} · {trial['trial_hash']}")
@@ -1798,7 +1838,8 @@ def run_mp_repeatable_loop(
                 enable_aerial_guard=enable_aerial_guard, smart_drive_fallback=smart_drive_fallback,
                 max_duration_s=max_race_duration_s, start_timeout_s=75.0, on_enter=entered_race,
                 **drive_io,
-                verify_settlement=True, on_hud_gap=lambda frame: interrupt_screen(frame, "race"),
+                verify_settlement=True, on_hud_gap=lambda frame: receipt_overlay.gap(
+                    frame, lambda: checked_capture(context), lambda clean: interrupt_screen(clean, "race")),
             )
         marks["exit"] = time.monotonic()
         rs = summary.to_dict() if hasattr(summary, "to_dict") else dict(summary)
@@ -1827,6 +1868,7 @@ def run_mp_repeatable_loop(
         if purchase_frame is not None:
             event("deferred_purchase_stop", result_confirmed=row["result_confirmed"])
             return "stopped_popup_guard"
+        receipt_overlay.hide()
         return settle()
 
     def tape():
@@ -2006,7 +2048,10 @@ def run_mp_repeatable_loop(
                 return finish("progress_write_failed")
             check()
             try:
-                status = play()
+                try:
+                    status = play()
+                finally:
+                    receipt_overlay.restore()
             except _MatchInterrupted as exc:
                 try:
                     status = handle_match_error(*exc.args)
@@ -2129,7 +2174,7 @@ def run_mp_repeatable_loop(
             # Never add local training contents to v2 telemetry or the live stats.
             row["local_training"] = persist(
                 "local_training", training_tape.save, context,
-                live_stats_path.parent if stats_path else root / "debug",
+                live_stats_path.parent if stats_path else data_root / "debug",
                 stats.session_id, series.mode if series else "classic_mp", row,
                 root / "data/generated/vehicle_catalog.json")
             training_tape = None

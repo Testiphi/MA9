@@ -12,6 +12,7 @@ from .car_slots import SlotOrder, series_positions, stationary_with_wallet
 from .common_popups import CommonPopupKind, classify_common_popup
 from .gauntlet_guard import DailyGuard, Halt, require_clear
 from .mp_control import touch_swipe
+from .viewport import layout_of_frame
 from .mp_event_pool import Event, order_eligible
 from .mp_event_rewards import SETTLEMENT_ANCHORS, promotion_card, receipt_ready, reward_layout, settlement_button
 from .mp_event_screen import (
@@ -38,11 +39,26 @@ def _split_loss_hint(words, before):
     return len(ratings) == len(losses) == 1 and ratings[0] + losses[0] == before
 
 
+def _panel(frame, box, horizontal, vertical):
+    y, x, w, h = box
+    x, y, w, h = layout_of_frame(frame).roi_xywh_to_canvas((x, y, w, h), horizontal, v_anchor=vertical)
+    return y, x, w, h
+
+
 def verify_anchors(fresh, frame, boxes, settlement=None):
+    if frame.shape != fresh.shape:
+        raise Halt("event_screen_changed")
     delta = cv2.absdiff(fresh, frame).mean(axis=2)
     anchors = SETTLEMENT_ANCHORS[settlement] if settlement else ((19, 494, 500, 26),)
-    for y, x, w, h in (*boxes, *anchors):
-        if (delta[y:y+h, x:x+w] > 40).mean() > .05:
+    projected = []
+    for box in anchors:
+        y, x, _, _ = box
+        horizontal = "right" if x >= 900 else "center" if x >= 470 else "left"
+        projected.append(_panel(frame, box, horizontal, "bottom" if y >= 490 else "top"))
+    # OCR / card boxes are already in canvas space, only fixed panels are projected.
+    for y, x, w, h in (*boxes, *projected):
+        if (min(x, y) < 0 or min(w, h) <= 0 or x+w > frame.shape[1] or y+h > frame.shape[0]
+                or (delta[y:y+h, x:x+w] > 40).mean() > .05):
             raise Halt("event_screen_changed")
 
 
@@ -289,12 +305,12 @@ class EventSession:
 
     def _intro(self, *, allow_hub=True, require_hub=False):
         first = self._entry_read("event_entry")
-        entry = locate_entry(first.words, self.event)
+        entry = locate_entry(first.words, self.event, frame=first.frame)
         if (entry and not allow_hub) or (require_hub and not entry):
             raise Halt("event_state_changed")
         if entry:
             other = self._entry_read("event_hub_verify")
-            second = locate_entry(other.words, self.event)
+            second = locate_entry(other.words, self.event, frame=other.frame)
             if not _same_entry(entry, second):
                 raise Halt("event_entry_changed")
             self._unchanged(other.frame, second.panels)
@@ -341,7 +357,7 @@ class EventSession:
                 fresh = self._unchanged(sample.frame, [(0, 0, 58, 52), (70, 94, 188, 63)])
                 if not _back_arrow(fresh) or not stationary_with_wallet(sample.frame, fresh):
                     raise Halt(failure)
-                self.guard.tap((40, 30), "event_list_back" if rejected else "empty_list_back")
+                self.guard.tap(layout_of_frame(fresh).point_to_canvas((40, 30), "left"), "event_list_back" if rejected else "empty_list_back")
                 self.guard.wait(2.1)
                 return
             previous = sample
@@ -389,7 +405,10 @@ class EventSession:
             else:
                 adjustment = max(-68, min(68, 188 - left))
                 end += adjustment - direction * 19
-        if not touch_swipe(self.guard.context, (start, 342), (end, 342), 410,
+        layout = layout_of_frame(fresh)
+        begin = layout.point_to_canvas((start, 342), "center", v_anchor="center")
+        finish = layout.point_to_canvas((end, 342), "center", v_anchor="center")
+        if not touch_swipe(self.guard.context, begin, finish, 410,
                            end_hold_ms=180, sleep=self.sleep):
             raise Halt("event_swipe_failed")
         self.guard.wait(.55)
@@ -422,7 +441,8 @@ class EventSession:
         return sample
 
     def _survey(self, row):
-        self.guard.tap((1110, 650), "intro_to_list")
+        layout = layout_of_frame(getattr(self.guard, "frame", None))
+        self.guard.tap(layout.point_to_canvas((1110, 650), "right", v_anchor="bottom"), "intro_to_list")
         self.guard.wait(2.15)
         pool, pages, excluded = {}, [], set()
         row["event_pages"] = pages
@@ -522,8 +542,11 @@ class EventSession:
             raise Halt("event_no_selection")
         for _ in range(4):
             _, frame, _ = self.verify("event_start_verify")
-            fresh = self._unchanged(frame, [(107, 174, 189, 54), (111, 943, 139, 46),
-                                            (644, 485, 110, 40), (610, 816, 144, 80)])
+            fresh = self._unchanged(frame, [
+                _panel(frame, (107, 174, 189, 54), "left", "top"),
+                _panel(frame, (111, 943, 139, 46), "right", "top"),
+                _panel(frame, (644, 485, 110, 40), "center", "bottom"),
+                _panel(frame, (610, 816, 144, 80), "right", "bottom")])
             if self._steady_start(frame, fresh):
                 return
             self.guard.wait(.25)
@@ -531,8 +554,11 @@ class EventSession:
 
     def _steady_start(self, frame, fresh):
         """A lime-to-white pulse can postpone input. It can never authorize a tap."""
-        button = fresh[634:669, 1060:1162]
-        delta = cv2.absdiff(button, frame[634:669, 1060:1162])
+        if fresh.shape != frame.shape:
+            raise Halt("event_screen_changed")
+        y, x, w, h = _panel(frame, (634, 1060, 102, 35), "right", "bottom")
+        button = fresh[y:y+h, x:x+w]
+        delta = cv2.absdiff(button, frame[y:y+h, x:x+w])
         if (delta.mean(axis=2) > 40).mean() <= .05:
             return True
         b, g, r = cv2.split(button)
@@ -618,7 +644,9 @@ class EventSession:
             if probe == self.lobby and _intro_button(again.frame):
                 # The showroom moves behind the translucent event title. Match
                 # the white series glyphs and the opaque countdown independently.
-                fresh = self._unchanged(again.frame, [(630, 80, 670, 40), (95, 181, 121, 21)])
+                fresh = self._unchanged(again.frame, [
+                    _panel(again.frame, (630, 80, 670, 40), "left", "bottom"),
+                    _panel(again.frame, (95, 181, 121, 21), "left", "top")])
                 old, new = (f[169:206, 68:235].min(axis=2) > 210 for f in (again.frame, fresh))
                 if (old != new).mean() > .05:
                     raise Halt("event_screen_changed")

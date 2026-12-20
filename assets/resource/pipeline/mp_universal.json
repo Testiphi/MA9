@@ -74,6 +74,33 @@
         "custom_action": "ma9_free_rewards",
         "custom_action_param": {"mode": "claim"}
     },
+    "通用_日常收尾入口": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "ma9_daily_routine",
+        "custom_action_param": {"stage": "tail"}
+    },
+    "日常_配置_串联": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "attach": {"run_treasure": true, "run_free_rewards": true, "send_digest": true}
+    },
+    "通用_推送测试入口": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "ma9_push_test",
+        "custom_action_param": {"stage": "push_test"}
+    },
+    "通用_配置_挂机推送": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "attach": {"enabled": false, "interval_minutes": 30}
+    },
+    "通用_配置_推送地址": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "attach": {"url": ""}
+    },
     "通用_配置_路线补划": {
         "recognition": "DirectHit", "action": "DoNothing", "attach": {"enable_route_retry": true}
     },

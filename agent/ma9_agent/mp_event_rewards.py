@@ -53,22 +53,29 @@ def rating_offer(words):
 
 def settlement_button(frame, words, target):
     """Return a deduplication key only for an enabled, labelled post-race control."""
+    from .viewport import layout_of_frame
+    layout = layout_of_frame(frame)
+    def bottom(rect):
+        return layout.bounds_ltrb_to_canvas(rect, "right", v_anchor="bottom")
+
     x, y = target
-    if not (972 <= x <= 1190 and 608 <= y <= 693):
+    l, t, r, b = bottom((972, 608, 1190, 693))
+    if not (l <= x <= r and t <= y <= b):
         return None
-    labels = list(words_in(words, (930, 600, 1264, 704), 0))
+    rows = Evidence.for_frame(words, frame)
+    label_area = bottom((930, 600, 1264, 704))
+    labels = list(words_in(rows, label_area, 0))
     if len(labels) != 1 or labels[0][0] not in ("继续", "错失机会", "领取", "下一步"):
         return None
     label, cx, cy = labels[0]
     if (abs(x - cx) > 5 or abs(y - cy) > 5
-            or not list(words_in(words, (930, 600, 1264, 704), .89))):
+            or not list(words_in(rows, label_area, .89))):
         return None
-    rows = Evidence.read(words)
     text = rows.all_text
     if (CRITICAL.search(text) or re.search(r"购买|消耗|支付|充值|点券|补票|补油|解锁车辆|车辆升星|花费|取消|"
                                           r"门票|加油|PURCHASE|SPEND|VOUCHER|REFILL|PAYNOW|CANCEL|BUY", text)):
         raise Halt("event_settlement_risk")
-    if any(SPEND.search(w.text) for w in rows.region((910, 590, 1280, 720), 0)):
+    if any(SPEND.search(w.text) for w in rows.region(bottom((910, 590, 1280, 720)), 0)):
         raise Halt("event_settlement_risk")
     b, g, r = cv2.split(frame[y-20:y+20, x-80:x+80])
     lime = ((g > 175) & (r > 119) & (b < 90)).mean() > .7
@@ -78,7 +85,7 @@ def settlement_button(frame, words, target):
         # lower refusal is eligible, including when the offer caption scrolls.
         offer = "观看广告" in text or (
             "比赛奖励" in text and "总金币" in text and "评级分" in text
-            and rows.unique((900, 480, 1190, 572), {"免费"}, .92))
+            and rows.unique(bottom((900, 480, 1190, 572)), {"免费"}, .92))
         return "skip_ad" if white and offer and not re.search(r"[¥￥$€£]|确认|付款", text) else None
     if "观看广告" in text or rating_offer(words):
         return None

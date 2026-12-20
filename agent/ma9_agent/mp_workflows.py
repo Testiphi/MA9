@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import time
 
+from .device_port import session_roots
 from .mp_control import stopping
 from .mp_car_policy import FULL_AND_LEAGUE, FULL_SCORE_RULES, combined_goal
 from .mp_event_pool import Event
@@ -154,6 +155,7 @@ def run_batches(context, root, catalog, *, repeat=False, coin_run=None, **kwargs
         raise ValueError("invalid continuous workflow")
     from .mp_stats import CoinRun
     coin_run = coin_run or CoinRun()
+    _, data_root = session_roots(context, root)
     count = 0
     while not stopping(context):
         # Keep the starting total immutable from the reporting batch's perspective.
@@ -162,6 +164,25 @@ def run_batches(context, root, catalog, *, repeat=False, coin_run=None, **kwargs
         earned = result.get("stats", {}).get("coins_earned")
         if type(earned) is int and earned >= 0:
             coin_run.earned += earned
+        done_now = result.get("completed_rounds")
+        if type(done_now) is int and done_now > 0:
+            try:
+                from .webhook_notifier import RoutineSessionSnapshot, notify_periodic_if_due
+
+                series_obj = kwargs.get("series")
+                ev = getattr(series_obj, "event", None)
+                field_name = (
+                    "mp_trial"
+                    if ev == Event.TRIAL
+                    else ("mp_weekend" if ev == Event.WEEKEND else "mp_classic")
+                )
+                task_name = ev.value if ev is not None else "多人上"
+                snap = RoutineSessionSnapshot.load(data_root)
+                snap.bump(task=task_name, **{field_name: done_now})
+                snap.save(data_root)
+                notify_periodic_if_due(data_root, current_task=task_name, context=context)
+            except Exception:
+                pass
         if not repeat:
             return result
         done = result.get("completed_rounds")
@@ -184,18 +205,31 @@ def run_batches(context, root, catalog, *, repeat=False, coin_run=None, **kwargs
     return None
 
 
+def _series_catalog(context, root):
+    from .runtime_config import RuntimeConfig
+
+    bundle_root, data_root = session_roots(context, root)
+    if bundle_root == data_root:
+        return RuntimeConfig.load(root).load_race_strategies("all_261")
+    # The mobile bundle deliberately contains no desktop player profile.
+    from .race_strategy_schema import load_race_strategies
+    return load_race_strategies(bundle_root / "data/generated/all_261_strategies_v2.json")
+
+
 def run_series(context, root, settings, *, workflow_blue=None, previous=None, rotate=False, coin_run=None, after_race=None):
     from .mp_event_runtime import EventSession
     from .mp_runtime import load_mp_car_selection_strategy
-    from .runtime_config import RuntimeConfig
-
     if stopping(context):
         return None
-    series = EventSession(settings.event, root, stop_at_limit=settings.limit, allow_weak=settings.allow_weak)
+    bundle_root, data_root = session_roots(context, root)
+    if data_root != bundle_root and (settings.allow_weak or settings.mode not in ("preview", "single") or rotate):
+        raise ValueError("安卓多人仅允许优先车预演或单局")
+    series = EventSession(settings.event, bundle_root, stop_at_limit=settings.limit, allow_weak=settings.allow_weak)
+    series.slot_root = data_root
     series.idle_recovery = rotate or settings.mode in ("idle", "idle_limit")
     if previous:
         series.title, series.last_score = previous["title"], previous["score"]
-    catalog = RuntimeConfig.load(root).load_race_strategies("all_261")
+    catalog = _series_catalog(context, root)
     return run_batches(context, root, catalog, series=series, after_race=after_race, repeat=settings.repeat, workflow_blue=workflow_blue,
                        coin_run=coin_run,
                        idle_recovery=series.idle_recovery, rotate_on_empty=rotate,
@@ -203,27 +237,31 @@ def run_series(context, root, settings, *, workflow_blue=None, previous=None, ro
                        selection_strategy=load_mp_car_selection_strategy(), upload_race_tape_enabled=False)
 
 
-def milestone_events(words):
+def milestone_events(words, *, frame=None):
     """Distinguish an absent weekend card from a failed read on a four-card hub."""
     from .mp_event_screen import locate_entry
     from .screen_evidence import Evidence
+    from .viewport import layout_of_frame
 
     from .mp_closed import closed_cards
-    layout = read_hub(words)
+    layout = read_hub(words, frame=frame)
     if not layout:
         return None
     ended = closed_cards(words)
-    trial = locate_entry(words, Event.TRIAL)
+    trial = locate_entry(words, Event.TRIAL, frame=frame)
     if not trial and Event.TRIAL not in ended:
         return None
     active = () if Event.TRIAL in ended else (Event.TRIAL,)
-    if locate_entry(words, Event.WEEKEND):
+    if locate_entry(words, Event.WEEKEND, frame=frame):
         return None if Event.WEEKEND in ended else (Event.WEEKEND, *active)
     trial_x = ended[Event.TRIAL].x if Event.TRIAL in ended else trial.point[0]
     if Event.WEEKEND in ended:
-        rows = Evidence.read(words)
-        if (abs(trial_x - 497) > 40 or Event.WEEKEND not in layout.centers
-                or rows.unique((690, 430, 876, 475), {"周末系列赛"}, 0)):
+        vp = layout_of_frame(frame)
+        rows = Evidence.for_frame(words, frame)
+        wk_bounds = vp.bounds_ltrb_to_canvas((690, 430, 876, 475), "center", v_anchor="center")
+        trial_ref = vp.x_to_canvas(497, "center")
+        if (abs(trial_x - trial_ref) > 40 or Event.WEEKEND not in layout.centers
+                or rows.unique(wk_bounds, {"周末系列赛"}, 0)):
             return None
         return active
     rows = Evidence.read(words)

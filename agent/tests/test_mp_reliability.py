@@ -1504,7 +1504,7 @@ class Reliability(IsolatedMPTest):
         work = self.outputs["stats_path"].parent
         builder.write_interface(work, builder.build_options())
         interface = json.loads((work / "interface.json").read_bytes())
-        self.assertEqual(len(interface["task"]), 16)
+        self.assertEqual(len(interface["task"]), 18)
         season = next(t for t in interface["task"] if t["entry"] == "赛季_N74入口")
         self.assertFalse(season["default_check"])
         self.assertEqual(season["option"], ["特赛模式","通用补划"])
@@ -1519,7 +1519,7 @@ class Reliability(IsolatedMPTest):
         self.assertTrue(all(task["group"][0] in groups for task in interface["task"]))
         options = interface["option"]
         common = interface["preset"][0]["task"]
-        self.assertEqual(len(common), 7)
+        self.assertEqual(len(common), 10)
         self.assertEqual(options["战利品模式"]["default_case"], "持续运行")
         loot = next(t for t in interface["task"] if t["entry"] == "每日车辆战利品_入口")
         self.assertTrue(loot["default_check"])

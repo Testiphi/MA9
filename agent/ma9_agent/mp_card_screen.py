@@ -12,7 +12,8 @@ import numpy as np
 from .mp_classic_screen import (
     MP_BLUEPRINT_CLOSE_ROI_720P, MP_OWNED_TOGGLE_ROI_720P, _parse_comma_int, selected_league,
 )
-from .vehicle_screen import detect_cards, normalize
+from .vehicle_screen import detect_cards
+from .viewport import to_height_720p, try_to_height_720p
 
 
 # ---------------------------------------------------------------------------
@@ -136,7 +137,7 @@ def _parse_card_title_from_ocr(
 ) -> str | None:
     x, y, w, h = card_box
     # Nameplate sits on the right-side blueprint/class sub-card: x in [x+265..x+455], y in [y+95..y+190]
-    tx0, ty0, tx1, ty1 = x + 255, y + 95, min(1280, x + w), y + 190
+    tx0, ty0, tx1, ty1 = x + 255, y + 95, x + w, y + 190
     hits: list[tuple[float, str]] = []
     for item in ocr_words:
         box = item.get("box")
@@ -160,10 +161,13 @@ def _parse_card_title_from_ocr(
 
 def find_league_dividers(frame: np.ndarray, *, bgr: bool = True) -> list[int]:
     """Detect x-positions of vertical dotted league dividers between rank sections."""
-    f = normalize(frame)
+    f, layout = to_height_720p(frame)
     if not bgr:
         f = f[:, :, ::-1]
-    band = f[200:640]  # 440px tall across both card rows
+    height, width = f.shape[:2]
+    y0 = max(0, int(round(layout.y_to_canvas(200, "center"))))
+    y1 = min(height, int(round(layout.y_to_canvas(640, "center"))))
+    band = f[y0:y1]  # 440px tall across both card rows
     b = band[:, :, 0]
     g = band[:, :, 1]
     r = band[:, :, 2]
@@ -171,13 +175,13 @@ def find_league_dividers(frame: np.ndarray, *, bgr: bool = True) -> list[int]:
     white = (r > 220) & (g > 220) & (b > 220)
 
     candidates: list[int] = []
-    for x in range(40, 1240, 4):
+    for x in range(40, max(41, width - 40), 4):
         dark_frac = float(np.mean(dark[:, x]))
         white_cnt = int(np.sum(white[:, x]))
         if dark_frac >= 0.55 and white_cnt >= 10:
             # Verify narrow dark channel around x (not inside a blue car card)
             left_x = max(0, x - 20)
-            right_x = min(1279, x + 20)
+            right_x = min(width - 1, x + 20)
             if float(np.mean(dark[:, left_x:right_x])) >= 0.45:
                 candidates.append(x)
 
@@ -193,12 +197,17 @@ def find_league_dividers(frame: np.ndarray, *, bgr: bool = True) -> list[int]:
 
 def _detect_visible_card_boxes(frame_bgr: np.ndarray) -> list[tuple[int, int, int, int, bool]]:
     """Detect both complete cards and right-edge clickable cards (>=340px visible)."""
-    full_boxes = detect_cards(frame_bgr)
+    canvas, layout = to_height_720p(frame_bgr)
+    full_boxes = detect_cards(canvas)
     results: list[tuple[int, int, int, int, bool]] = [(x, y, w, h, True) for x, y, w, h in full_boxes]
 
     # Also detect a right-edge partially clipped card whose car body + fuel + rating are visible
-    arr = frame_bgr.astype(np.int16)
-    for top in (195, 432):
+    arr = canvas.astype(np.int16)
+    height, canvas_w = arr.shape[:2]
+    for ref_top in (195, 432):
+        top = int(round(layout.y_to_canvas(ref_top, "center")))
+        if top < 7 or top + 232 >= height:
+            continue
         difference = np.linalg.norm(arr[top] - arr[top - 7], axis=1)
         mask = (difference > 70).astype(np.uint8)
         mask = cv2.morphologyEx(mask[None, :], cv2.MORPH_CLOSE, np.ones((1, 5), np.uint8))[0]
@@ -206,10 +215,10 @@ def _detect_visible_card_boxes(frame_bgr: np.ndarray) -> list[tuple[int, int, in
         for left, right in zip(np.flatnonzero(boundaries == 1), np.flatnonzero(boundaries == -1)):
             left_i, right_i = int(left), int(right)
             width = right_i - left_i
-            if right_i < 1276 or not (340 <= width < 446) or left_i < 2:
+            if right_i < canvas_w - 4 or not (340 <= width < 446) or left_i < 2:
                 continue
-            inside = arr[top + 225, left_i + 50 : min(1275, right_i - 20)]
-            outside = arr[top + 232, left_i + 50 : min(1275, right_i - 20)]
+            inside = arr[top + 225, left_i + 50 : min(canvas_w - 5, right_i - 20)]
+            outside = arr[top + 232, left_i + 50 : min(canvas_w - 5, right_i - 20)]
             if inside.size == 0 or float(np.median(np.linalg.norm(inside - outside, axis=1))) < 45:
                 continue
             if not any(ry == top and abs(rx - left_i) < 40 for rx, ry, _, _, _ in results):
@@ -219,10 +228,11 @@ def _detect_visible_card_boxes(frame_bgr: np.ndarray) -> list[tuple[int, int, in
 
 
 def _count_card_stars(frame_bgr: np.ndarray, left: int, top: int) -> tuple[int, int]:
+    height, width = frame_bgr.shape[:2]
     lit = slots = 0
     for idx in range(6):
         sx, sy = left + 18 + 20 * idx, top + 18
-        if not (4 <= sx < 1276 and 4 <= sy < 716):
+        if not (4 <= sx < width - 4 and 4 <= sy < height - 4):
             break
         patch = frame_bgr[sy - 4 : sy + 5, sx - 4 : sx + 5]
         r = patch[:, :, 2].astype(np.int16)
@@ -244,7 +254,7 @@ def _parse_card_rating_from_ocr(
 ) -> int | None:
     x, y, w, h = card_box
     # Rating box sits at top-left of card: (x+10..x+195, y+30..y+80)
-    rx0, ry0, rx1, ry1 = x + 10, y + 30, min(1280, x + 200), y + 85
+    rx0, ry0, rx1, ry1 = x + 10, y + 30, x + 200, y + 85
     for item in ocr_words:
         box = item.get("box")
         if not isinstance(box, (list, tuple)) or len(box) != 4:
@@ -271,9 +281,11 @@ def scan_mp_viewport(
     bgr: bool = True,
 ) -> dict[str, Any]:
     """Scan the current Multiplayer car-selection viewport for league, dividers, and cards."""
-    f = normalize(frame)
+    f, layout = to_height_720p(frame)
     if not bgr:
         f = f[:, :, ::-1]
+    _, canvas_w = f.shape[:2]
+    row_split = int(round(layout.y_to_canvas(300, "center")))
 
     league = selected_league(f)
     dividers = find_league_dividers(f, bgr=True)
@@ -282,8 +294,8 @@ def scan_mp_viewport(
 
     cards: list[MPCardVisual] = []
     for x, y, w, h, full in raw_boxes:
-        row = 0 if y < 300 else 1
-        pill = f[y + 185 : y + 215, x + 10 : min(1280, x + 85)]
+        row = 0 if y < row_split else 1
+        pill = f[y + 185 : y + 215, x + 10 : min(canvas_w, x + 85)]
         b, g, r = pill[:, :, 0], pill[:, :, 1], pill[:, :, 2]
         lime_px = int(np.sum((g >= 180) & (r >= 110) & (b <= 90)))
         if lime_px >= 350:
@@ -293,7 +305,7 @@ def scan_mp_viewport(
         else:
             fuel_status = "UNKNOWN"
 
-        top_strip = f[y + 8 : y + 16, x + 150 : min(1280, x + 250)]
+        top_strip = f[y + 8 : y + 16, x + 150 : min(canvas_w, x + 250)]
         gold_max = bool(
             top_strip.size > 0
             and top_strip[:, :, 2].mean() >= 190
@@ -301,7 +313,7 @@ def scan_mp_viewport(
             and top_strip[:, :, 0].mean() <= 80
         )
 
-        edge = f[y + 2 : y + 6, x + 50 : min(1280, x + 200)]
+        edge = f[y + 2 : y + 6, x + 50 : min(canvas_w, x + 200)]
         is_event_free_try = bool(
             edge.size > 0
             and edge[:, :, 2].mean() >= 180
@@ -317,7 +329,7 @@ def scan_mp_viewport(
             if (title and league_priorities)
             else None
         )
-        tap_x = min(1240, x + min(130, max(45, w // 3)))
+        tap_x = min(canvas_w - 40, x + min(130, max(45, w // 3)))
         tap_y = y + 125
 
         cards.append(
@@ -362,10 +374,10 @@ def filter_cards_left_of_divider(
 
 def is_owned_filter_enabled_visual(frame: np.ndarray, *, bgr: bool = True) -> bool:
     """Check whether the top-right 'owned only' car toggle is active (dark bg vs white bg)."""
-    f = normalize(frame)
+    f, layout = to_height_720p(frame)
     if not bgr:
         f = f[:, :, ::-1]
-    x, y, w, h = MP_OWNED_TOGGLE_ROI_720P
+    x, y, w, h = layout.roi_xywh_to_canvas(MP_OWNED_TOGGLE_ROI_720P, "right", v_anchor="top")
     patch = f[y : y + h, x : x + w]
     # When OFF: broad bright white tile (mean luminance > 170).
     # When ON: dark navy interior with white car outline (mean luminance < 130).
@@ -377,12 +389,12 @@ def is_owned_filter_enabled_visual(frame: np.ndarray, *, bgr: bool = True) -> bo
 
 def is_blueprint_modal_open(frame: np.ndarray, *, bgr: bool = True) -> bool:
     """Detect the accidental '从哪里能获得图纸?' modal via its top-right pink close triangle."""
-    f = normalize(frame)
+    f, layout = to_height_720p(frame)
     if not bgr:
         f = f[:, :, ::-1]
     if selected_league(f) is not None:
         return False
-    x, y, w, h = MP_BLUEPRINT_CLOSE_ROI_720P
+    x, y, w, h = layout.roi_xywh_to_canvas(MP_BLUEPRINT_CLOSE_ROI_720P, "center", v_anchor="center")
     patch = f[y : y + h, x : x + w]
     r = patch[:, :, 2].astype(np.int16)
     g = patch[:, :, 1].astype(np.int16)
@@ -396,14 +408,19 @@ def is_blueprint_modal_open(frame: np.ndarray, *, bgr: bool = True) -> bool:
 
 def _same_ordered_card(before, after, card):
     """On a repeated OCR match, independently verify the complete card and tap area."""
-    if before is None or not card.fully_visible or before.shape != (720, 1280, 3) or after.shape != before.shape:
+    if before is None or not card.fully_visible:
         return False
+    before_c, _ = try_to_height_720p(before)
+    after_c, _ = try_to_height_720p(after)
+    if before_c is None or after_c is None or after_c.shape != before_c.shape:
+        return False
+    canvas_h, canvas_w = before_c.shape[:2]
     x, y, w, h = card.box
     tx, ty = card.safe_target
-    if (w < 430 or h < 220 or x < 0 or y < 0 or x+w > 1280 or y+h > 720
+    if (w < 430 or h < 220 or x < 0 or y < 0 or x+w > canvas_w or y+h > canvas_h
             or not (x+40 <= tx < x+w-40 and y+35 <= ty < y+h-35)):
         return False
-    if (x, y, w, h, True) not in _detect_visible_card_boxes(after):
+    if (x, y, w, h, True) not in _detect_visible_card_boxes(after_c):
         return False
     # Animated highlights on neighboring cards can flip the six page pixels.
     # Require aligned content at identity, rank, fuel and touch regions.
@@ -411,8 +428,8 @@ def _same_ordered_card(before, after, card):
             (x, y, w, h, .99), (x+280, y+34, 150, 150, .985),
             (x+5, y+25, 120, 55, .995), (x+5, y+184, 90, 35, .995),
             (tx-40, ty-35, 80, 70, .995)):
-        a = before[top:top+height, left:left+width]
-        b = after[top:top+height, left:left+width]
+        a = before_c[top:top+height, left:left+width]
+        b = after_c[top:top+height, left:left+width]
         if a.std(axis=(0, 1)).max() < 8 or not cv2.matchTemplate(a, b, cv2.TM_CCOEFF_NORMED)[0, 0] >= minimum:
             return False
     return True

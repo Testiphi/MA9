@@ -12,8 +12,9 @@ from .screen_evidence import Evidence, center, confidence, only
 from .screen_risk import risk_words, vehicle_risk_rows
 from .mp_classic_screen import _DETAIL_PLAY_TOKENS, _parse_comma_int, read_mp_detail_status
 from .mp_card_screen import _norm_car_key
-from .vehicle_screen import normalize, normalize_vehicle_key
+from .vehicle_screen import normalize_vehicle_key
 from .vehicle_detail_stars import detail_star_check as detail_star_check
+from .viewport import infer_row_bounds, layout_of_frame, try_to_height_720p
 
 
 def performance_gate(catalog, title, rating, strength=None, *, list_only=False):
@@ -41,25 +42,34 @@ class Nameplate:
     conflict: bool
 
     @classmethod
-    def read(cls, words):
+    def read(cls, words, *, frame=None):
         if isinstance(words, cls):
             return words
+        layout = layout_of_frame(frame)
+        mw, mh = infer_row_bounds(words, frame)
+        rx0, ry0, rx1, ry1 = layout.bounds_ltrb_to_canvas((840, 108, 1050, 175), "right", v_anchor="top")
+        nx0, ny0, nx1, ny1 = layout.bounds_ltrb_to_canvas((150, 100, 480, 164), "left", v_anchor="top")
+        if layout.is_tall:
+            scale = layout.canvas_height / 720.0
+            ry1 = max(ry1, int(round(178 * scale)))
+            ny1 = max(ny1, int(round(168 * scale)))
+            nx1 = max(nx1, int(round(480 * scale)))
         names = []
         ratings = set()
         strong = False
         for word in words:
-            point = center(word.get("box"))
+            point = center(word.get("box"), max_width=mw, max_height=mh)
             if point is None:
                 continue
             x, y = point
             text = unicodedata.normalize("NFKC", str(word.get("text", "")))
             confident = confidence(word, 1.) >= .65
-            if 840 < x < 1050 and 108 < y < 175:
+            if rx0 < x < rx1 and ry0 < y < ry1:
                 value = _parse_comma_int(text.split("/")[0], lo=500, hi=6000)
                 if value:
                     ratings.add(value)
                     strong |= confident
-            if confident and 150 < x < 480 and 100 < y < 164:
+            if confident and nx0 < x < nx1 and ny0 < y < ny1:
                 names.append((y, word["box"][0], text))
         return cls(tuple(names), only(ratings) if strong else None, len(ratings) > 1)
 
@@ -104,7 +114,7 @@ def position_title(rows):
     return shown
 
 
-def event_title_proof(rows, expected, catalog, reread):
+def event_title_proof(rows, expected, catalog, reread, *, frame=None):
     """Prove the full title. A spelling hypothesis never supplies positive evidence.
 
     For a disputed glyph, require a unique catalog identity and two *exact*
@@ -113,12 +123,14 @@ def event_title_proof(rows, expected, catalog, reread):
     """
     key = normalize_vehicle_key
     expected_key = key(expected.title)
-    plate = Nameplate.read(rows)
+    plate = Nameplate.read(rows, frame=frame)
     shown = key(" ".join(t for _, _, t in sorted(plate.names)))
     if not shown or plate.conflict:
         return None
-    visible = Evidence.read(rows)
-    if not all(w.score >= .65 for w in visible.region((151, 101, 480, 164), 0)):
+    from .viewport import layout_of_frame
+    visible = Evidence.for_frame(rows, frame)
+    plate_roi = layout_of_frame(frame).bounds_ltrb_to_canvas((151, 101, 480, 164), "left")
+    if not all(w.score >= .65 for w in visible.region(plate_roi, 0)):
         return None
     if shown == expected_key:
         return "title"
@@ -498,7 +510,7 @@ def _verify_detail(frame, words, selection, *, name_rows=None):
     detail = read_mp_detail_status(frame, words, require_verified_fuel=True)
     previous = selection["detail"]
     card = selection["card"]
-    plate = Nameplate.read(words if name_rows is None else name_rows)
+    plate = Nameplate.read(words if name_rows is None else name_rows, frame=frame)
     names, rating = plate.names, plate.rating
     name = _norm_car_key(" ".join(t for _, _, t in sorted(names)))
     before = _norm_car_key(card.get("vehicle_title"))
@@ -566,21 +578,23 @@ def clipped_rating_retry(frame, words, selection, evidence, recognize):
     prior = selection["detail"]
     expected = selection["card"].get("rating")
     score = evidence.get("rating")
+    canvas, layout = try_to_height_720p(frame)
     if (type(expected) is not int or type(score) is not int or not 500 <= score < 1000 <= expected
             or expected % 1000 != score or selection["performance"].get("rating") != expected
             or not evidence.get("title_match") or evidence.get("blocked_reason")
             or not evidence.get("fuel_cur") or evidence.get("touchdrive_on") is not True
             or any(evidence.get(k) != prior.get(k) for k in ("fuel_cur", "fuel_max", "touchdrive_on"))
             or label_state(evidence.get("play_button_text"), _DETAIL_PLAY_TOKENS) == "conflict"
-            or frame.shape != (720,1280,3) or risk_words(vehicle_risk_rows(words, frame))):
+            or canvas is None or risk_words(vehicle_risk_rows(words, canvas))):
         return False
-    plate = Nameplate.read(words)
+    plate = Nameplate.read(words, frame=canvas)
     if plate.conflict or plate.rating != score:
         return False
     # Read the whole score, including the possible leading digit to the left of
     # the detected box. A maximum on the right of a slash is never a substitute.
+    rx, ry, rw, rh = layout.roi_xywh_to_canvas((821, 118, 219, 47), "right", v_anchor="top")
     for scale in (2, 3):
-        zoom = cv2.resize(frame[118:165,821:1040], None, fx=scale, fy=scale,
+        zoom = cv2.resize(canvas[ry:ry+rh, rx:rx+rw], None, fx=scale, fy=scale,
                           interpolation=cv2.INTER_CUBIC)
         rows = recognize(zoom, (0,0,zoom.shape[1],zoom.shape[0]))
         digits = [r for r in rows if re.search(r"[0-9]", str(r.get("text", "")))]

@@ -27,7 +27,8 @@ import uuid
 import urllib.request
 from urllib.parse import urlsplit
 
-from .currency_guard import has_blue_token_pixels
+from .currency_guard import has_blue_token_pixels, top_bar_currency_rois
+from .viewport import layout_of_frame
 
 
 def save_guard_frame(session: Path, attempt: int, reason: str, frame) -> str:
@@ -92,46 +93,68 @@ def _parse_int_token(text: str, *, lo: int, hi: int) -> int | None:
     return val if lo <= val <= hi else None
 
 
-def parse_top_bar_currencies(
-    ocr_words: Iterable[Mapping[str, Any]], *, frame=None,
+def _scan_top_bar_for_anchor(
+    rows: list[Mapping[str, Any]],
+    frame: Any,
+    anchor: str,
+    *,
+    layout: Any = None,
 ) -> dict[str, int | None]:
-    """Read (blue_tokens, coins) from the top lobby/garage currency bar (1280x720).
-
-    Calibrated top-bar boxes on 1280x720:
-      - Blue tokens: x in [640..820], y <= 75 (e.g. ``31,199+``)
-      - Coins/Credits: x in [820..1030], y <= 75 (e.g. ``8,732,980+``)
-    """
+    rois = top_bar_currency_rois(frame, anchor=anchor, layout=layout)  # type: ignore[arg-type]
+    blue_icon_roi = rois["blue_token_icon"]
+    bx0, by0, bw, bh = rois["blue_token_text"]
+    cx0, _cy0, cw, _ch = rois["coin_text"]
     blue_tokens: int | None = None
     coins: int | None = None
-    for row in ocr_words or ():
-        if not isinstance(row, Mapping):
-            continue
+    for row in rows:
         box = row.get("box")
         if not isinstance(box, (list, tuple)) or len(box) != 4:
             continue
         cx = float(box[0]) + float(box[2]) / 2.0
         cy = float(box[1]) + float(box[3]) / 2.0
-        if not 10 <= cy <= 54 or float(row.get("confidence", 1.0)) < 0.80:
+        if not by0 <= cy <= (by0 + bh) or float(row.get("confidence", 1.0)) < 0.80:
             continue
         txt = unicodedata.normalize("NFKC", str(row.get("text", ""))).replace(" ", "")
-        if not re.fullmatch(r"(?:\d{1,3}(?:,\d{3})+|\d{1,9})\+?", txt):
+        # Accept exact 3-digit thousands grouping with either ',' or OCR-confused '.' (balances are always integers)
+        if not re.fullmatch(r"(?:\d{1,3}(?:[,.]\d{3})+|\d{1,9})\+?", txt):
             continue
-        if not (txt.endswith("+") or "," in txt):
+        if not (txt.endswith("+") or "," in txt or "." in txt):
             continue
-        value = int(txt.rstrip("+").replace(",", ""))
-        if 695 <= cx <= 793 and value <= 50_000_000:
-            if frame is not None and not has_blue_token_pixels(frame, (638, 10, 46, 40), min_hits=5)[0]:
+        value = int(txt.rstrip("+").replace(",", "").replace(".", ""))
+        if bx0 <= cx <= (bx0 + bw) and value <= 50_000_000:
+            if frame is not None and not has_blue_token_pixels(frame, blue_icon_roi, min_hits=5)[0]:
                 continue
             if blue_tokens is not None and value != blue_tokens:
                 return {"blue_tokens": None, "coins": None}
             blue_tokens = value
-        elif 860 <= cx <= 997 and coins is None:
+        elif cx0 <= cx <= (cx0 + cw) and coins is None:
             coins = value
     return {"blue_tokens": blue_tokens, "coins": coins}
 
 
+def parse_top_bar_currencies(
+    ocr_words: Iterable[Mapping[str, Any]], *, frame=None, layout=None,
+) -> dict[str, int | None]:
+    """Read (blue_tokens, coins) from the top lobby/garage currency bar across aspect ratios.
+
+    Canonical 1280x720 top-bar boxes (anchored ``right + top`` on Unity Expand canvases,
+    with ``stretch + top`` fallback for flex-stretched ultrawide top bars):
+      - Blue tokens: x in [695..793], y in [10..54] (icon at [638..684])
+      - Coins/Credits: x in [860..997], y in [10..54]
+    """
+    rows = [row for row in (ocr_words or ()) if isinstance(row, Mapping)]
+    active_layout = layout if layout is not None else layout_of_frame(frame)
+    primary = _scan_top_bar_for_anchor(rows, frame, "right", layout=active_layout)
+    if primary["blue_tokens"] is not None or primary["coins"] is not None:
+        return primary
+    if active_layout.is_ultrawide:
+        return _scan_top_bar_for_anchor(rows, frame, "stretch", layout=active_layout)
+    return primary
+
+
 def parse_settlement_rewards(
     ocr_words: Iterable[Mapping[str, Any]],
+    *, frame=None,
 ) -> dict[str, Any]:
     """Extract earned coins, finish rank, and finish time from post-race settlement OCR."""
     rows = [
@@ -143,13 +166,15 @@ def parse_settlement_rewards(
     finish_rank: int | None = None
     race_time: str | None = None
 
+    layout = layout_of_frame(frame)
     # The winner's upper banner can precede the local player's bottom row.
     own = []
     for r in rows:
         box = r.get("box")
         if isinstance(box, (list, tuple)) and len(box) == 4:
             x, y, w, h = map(float, box)
-            if x + w / 2 < 510 and (y + h / 2 > 590 or
+            if 0 <= layout.x_from_canvas(x + w / 2, "left") < 510 and (
+                    layout.y_from_canvas(y + h / 2, "bottom") > 590 or
                     (y + h / 2 < 170 and ("比赛奖励" in merged or "总金币" in merged))):
                 own.append(str(r["text"]))
     local = " ".join(own) if own else ("" if "获胜者" in merged else merged)
@@ -167,7 +192,8 @@ def parse_settlement_rewards(
             if isinstance(box, (list, tuple)) and len(box) == 4:
                 cx = float(box[0]) + float(box[2]) / 2.0
                 cy = float(box[1]) + float(box[3]) / 2.0
-                if cx <= 320 and 490 <= cy <= 625:
+                if (0 <= layout.x_from_canvas(cx, "left") <= 320
+                        and 490 <= layout.y_from_canvas(cy, "bottom") <= 625):
                     val = _parse_int_token(str(r["text"]), lo=100, hi=250_000)
                     if val is not None:
                         coins = val
