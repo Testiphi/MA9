@@ -52,6 +52,19 @@ def _copy_file(src: Path, dst: Path) -> int:
     return src.stat().st_size
 
 
+def _stage_english_keys(src: Path, dst: Path, digest: str, *, from_submodule: bool) -> int:
+    """Reproduce the desktop vocabulary bytes from either Git checkout style."""
+    data = src.read_bytes()
+    # The pinned desktop file uses CRLF. Only the submodule can arrive as LF.
+    # Preserve every token (including a literal space) and reject mixed endings.
+    if from_submodule and b"\r" not in data:
+        data = data.replace(b"\n", b"\r\n")
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise ValueError("desktop English OCR asset mismatch: keys.txt")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    return dst.write_bytes(data)
+
+
 def stage_android_bundle(
     repo_root: Path,
     android_app_main: Path,
@@ -121,20 +134,23 @@ def stage_android_bundle(
     # different recognition head and vocabulary, with the desktop model pins.
     models = runpy.run_path(str(py_src / "ocr_models.py"))
     english = repo / "deps/runtime-bundle/mfa-skeleton/resource/model/ocr/english_v4"
-    # Fresh clones have the same pinned bytes in MaaCommonAssets. An existing
-    # portable bundle must still match its pins, even if it is incomplete.
+    # Only use MaaCommonAssets when the portable English model is absent.
     portable = english.exists()
     for fname, digest in models["ENGLISH_OCR_PINS"].items():
         src = english / fname
         if not portable:
             src = (ocr_src if fname == "det.onnx" else repo / "assets/MaaCommonAssets/OCR/ppocr_v4/en_us") / fname
+        dst = bundle_dst / "ocr/english_v4" / fname
+        if fname == "keys.txt":
+            ocr_bytes += _stage_english_keys(src, dst, digest, from_submodule=not portable)
+            continue
         if _sha256(src) != digest:
             raise ValueError(f"desktop English OCR asset mismatch: {fname}")
         if fname == "det.onnx":
             if ocr_hashes[fname] != digest:
                 raise ValueError("English OCR detector does not match primary detector")
             continue
-        ocr_bytes += _copy_file(src, bundle_dst / "ocr/english_v4" / fname)
+        ocr_bytes += _copy_file(src, dst)
     named_models = models["verified_ocr_models"](bundle_dst)
 
     stage_vision = runpy.run_path(str(py_src / "vision_rules.py"))["stage_rules"]

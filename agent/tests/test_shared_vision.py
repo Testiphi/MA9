@@ -99,6 +99,38 @@ class SharedPipelineTests(TestCase):
         cls.storage = StoragePaths.desktop(cls.root)
         cls.engine = VisionNodes(cls.storage.image_root.parent)
 
+    def test_english_keys_stage_identical_bytes_from_lf_and_crlf_checkouts(self):
+        from hashlib import sha256
+        from tools.prepare_android_bundle import _stage_english_keys
+
+        pinned = b"A\r\nb\r\n \r\n"
+        digest = sha256(pinned).hexdigest()
+        with TemporaryDirectory() as folder:
+            src = Path(folder) / "keys.txt"
+            dst = Path(folder) / "english_v4/keys.txt"
+            for raw, submodule in ((b"A\nb\n \n", True), (pinned, True), (pinned, False)):
+                with self.subTest(raw=raw, submodule=submodule):
+                    src.write_bytes(raw)
+                    size = _stage_english_keys(src, dst, digest, from_submodule=submodule)
+                    self.assertEqual((size, dst.read_bytes()), (len(pinned), pinned))
+                    self.assertEqual(src.read_bytes(), raw)
+
+    def test_english_keys_reject_altered_tokens_or_noncanonical_desktop_files(self):
+        from hashlib import sha256
+        from tools.prepare_android_bundle import _stage_english_keys
+
+        digest = sha256(b"A\r\nb\r\n \r\n").hexdigest()
+        with TemporaryDirectory() as folder:
+            src = Path(folder) / "keys.txt"
+            dst = Path(folder) / "english_v4/keys.txt"
+            for raw, submodule in ((b"A\nb\n \n", False), (b"A\r\nb\n \n", True),
+                                   (b"A\nB\n \n", True), (b"A\nb\n\n", True), (b"A\nb\n ", True)):
+                with self.subTest(raw=raw, submodule=submodule):
+                    src.write_bytes(raw)
+                    with self.assertRaisesRegex(ValueError, "asset mismatch: keys.txt"):
+                        _stage_english_keys(src, dst, digest, from_submodule=submodule)
+                    self.assertFalse(dst.exists())
+
     def test_two_packages_use_identical_observation_only_nodes(self):
         import json
         from tools.build_baseline_package import copy_pipelines
