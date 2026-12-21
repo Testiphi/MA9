@@ -1,17 +1,22 @@
 """One optional, interruptible return after a confirmed phone login."""
 from __future__ import annotations
 
+from .vision_nodes import recognize
+
 from .account_conflict import account_conflict_from_ocr
 from .common_popups import find_modal_pink_close_x
 from .gauntlet_guard import Halt, merged, require_clear
 from .screen_risk import SPEND
+from .viewport import layout_of_frame
 
 
 def conflict_corner(frame):
     # Cheap prefilter for loading and driving. Do not OCR every racing frame.
-    if getattr(frame, "shape", None) != (720, 1280, 3):
+    layout = layout_of_frame(frame)
+    if getattr(frame, "shape", None) != (layout.canvas_height, layout.canvas_width, 3):
         return False
-    b, g, r = frame[222:270:4, 1070:1120:4].mean(axis=(0, 1))
+    x, y, w, h = layout.roi_xywh_to_canvas((1070, 222, 50, 48), "center", v_anchor="center")
+    b, g, r = frame[y:y+h:4, x:x+w:4].mean(axis=(0, 1))
     return r > 190 and g < 100 and r-b > 75
 
 
@@ -22,7 +27,8 @@ def conflict_target(sample):
     if SPEND.search(text) or any(k in text for k in ("确认", "取消", "切换账号", "重试", "重新连接")):
         return None
     point = find_modal_pink_close_x(sample.frame)
-    if point and abs(point[0]-1090)<=18 and abs(point[1]-244)<=16:
+    cx, cy = layout_of_frame(sample.frame).point_to_canvas((1090, 244), "center", v_anchor="center")
+    if point and abs(point[0]-cx) <= 18 and abs(point[1]-cy) <= 16:
         return point
     return None
 
@@ -63,10 +69,11 @@ def delayed_return(io, minutes, classify, *, emit=print):
         if page.screen is not Screen.UNKNOWN:
             raise Halt("phone_return_unexpected")
         if not switched:
-            hit = io.context.run_recognition("对决_切换多人标签", sample.frame)
+            hit = recognize(io.context, "对决_切换多人标签", sample.frame)
             found = getattr(hit, "hit", False) is True
             if found and tab_seen:
-                io.tap((792, 671), "phone_tab_failed")
+                point = layout_of_frame(sample.frame).point_to_canvas((792, 671), "center", v_anchor="bottom")
+                io.tap(point, "phone_tab_failed")
                 switched = True
             tab_seen = found
     raise Halt("phone_return_timeout")

@@ -16,8 +16,8 @@ import cv2
 
 from . import daily_event_screen as screen
 from .daily_loot import guard_reason, read_balances, require
-from .n74_entry import season_label
-from .viewport import layout_of_frame, try_to_height_720p
+from .screen_risk import event_menu_warning
+from .viewport import action_layout, layout_of_frame, try_to_height_720p
 from .navigation import navigation_template, route
 
 KIND_SUBTITLES: dict[str, tuple[str, ...]] = {
@@ -25,6 +25,54 @@ KIND_SUBTITLES: dict[str, tuple[str, ...]] = {
     "special_event": ("特殊赛事",),
     "domination": ("称霸模式",),
 }
+
+
+def season_tab_text(rows, layout):
+    rect = layout.bounds_ltrb_to_canvas((285, 627, 423, 715), "center", v_anchor="bottom")
+    return screen.text_in(rows, rect, .82)
+
+
+def season_label(rows, *, frame=None):
+    return season_tab_text(rows, layout_of_frame(frame)) == "赛季赛事"
+
+
+def neighbor_tabs(rows, layout):
+    """These labels permit a passive recheck only."""
+    def tab(rect):
+        return screen.text_in(rows, layout.bounds_ltrb_to_canvas(rect, "center", v_anchor="bottom"), .82)
+    return tab((495, 627, 640, 715)) == "每日赛事" and tab((714, 627, 858, 715)) == "多人游戏"
+
+
+def season_tab_selected(frame, folder, layout):
+    """An unknown tab cannot confirm a previous selection or scroll."""
+    roi = layout.bounds_ltrb_to_canvas((310, 637, 398, 709), "center", v_anchor="bottom")
+    if screen.match(frame, folder, "selected", roi, .93, fixed_centers=True):
+        return True
+    if any(screen.match(frame, folder, path.stem, roi, .92, fixed_centers=True)
+           for path in folder.glob("unselected_*.png")):
+        return False
+    return None
+
+
+def hero_button(canvas, rows, layout, *, domination=False):
+    """Share positioning, keeping the narrower N74 colour and text proofs."""
+    def area(rect):
+        return layout.bounds_ltrb_to_canvas(rect, "right", v_anchor="bottom")
+    if domination:
+        label = screen.text_in(rows, area((1005, 498, 1195, 563)), .85)
+        if label != "开始":
+            return None
+        low, high, minimum = (0, 222, 162), (80, 255, 255), .80
+    else:
+        label = screen.text_in(rows, area((1000, 495, 1198, 566)), .82)
+        if label not in ("开始", "进入"):
+            return None
+        low, high, minimum = (0, 210, 150), (90, 255, 255), .75
+    x, y, r, b = area((1017, 510, 1181, 551))
+    patch = canvas[y:b, x:r]
+    if patch.shape != (41, 164, 3) or float((cv2.inRange(patch, low, high) > 0).mean()) < minimum:
+        return None
+    return label, layout.point_to_canvas((1100, 532), "right", v_anchor="bottom")
 
 
 def is_mp_weekend_showdown(rows: list[dict], *, frame=None) -> bool:
@@ -37,7 +85,7 @@ def is_mp_weekend_showdown(rows: list[dict], *, frame=None) -> bool:
     mp_cues = ("系列赛分数", "我的排名", "排行榜", "世界系列赛", "大师系列赛", "试驾挑战")
     return any(cue in joined for cue in mp_cues) or (
         screen.text_in(rows, layout_of_frame(frame).bounds_ltrb_to_canvas((714, 627, 858, 715), "center", v_anchor="bottom"), 0.80) == "多人游戏"
-        and screen.text_in(rows, (440, 155, 650, 238), 0.80) != "周末爆冲"
+        and screen.text_in(rows, layout_of_frame(frame).bounds_ltrb_to_canvas((440, 155, 650, 238), "left", v_anchor="top"), 0.80) != "周末爆冲"
     )
 
 
@@ -64,6 +112,14 @@ def match_catalog_car(raw_title: str, vehicles: Iterable[dict], target_car: str 
     return car
 
 
+def featured_vehicle(rows, layout, vehicles, *, overview=False, target=None):
+    """Read the header without binding a vehicle or writing a resume file."""
+    rect = (172, 68, 535, 152) if overview else (142, 72, 535, 160)
+    area = screen.overview_area(rows, layout, rect) if overview else layout.bounds_ltrb_to_canvas(rect, "left")
+    raw = screen.text_in(rows, area, .72)
+    return match_catalog_car(raw, vehicles, target_car=target)
+
+
 def observe_hero(
     rows: list[dict],
     frame,
@@ -87,16 +143,10 @@ def observe_hero(
     matched_sub = next((s for s in allowed_subs if s in sub), None)
     if not matched_sub:
         return None
-    def cta_area(rect):
-        return layout.bounds_ltrb_to_canvas(rect, "right", v_anchor="bottom")
-    cta = screen.text_in(rows, cta_area((1000, 495, 1198, 566)), 0.82)
-    if cta not in ("开始", "进入"):
+    button = hero_button(canvas, rows, layout, domination=kind == "domination")
+    if not button:
         return None
-    left, top, right, bottom = cta_area((1017, 510, 1181, 551))
-    green = cv2.inRange(canvas[top:bottom, left:right], (0, 210, 150), (90, 255, 255))
-    if float((green > 0).mean()) < 0.75:
-        return None
-    return SeasonHeroObservation(car=car, subtitle=matched_sub, cta=cta, cta_point=layout.point_to_canvas((1100, 532), "right", v_anchor="bottom"))
+    return SeasonHeroObservation(car=car, subtitle=matched_sub, cta=button[0], cta_point=button[1])
 
 
 def find_sidebar_card(
@@ -106,6 +156,7 @@ def find_sidebar_card(
     kind: str,
     target_car: str | None = None,
     frame=None,
+    read_line=None,
 ) -> tuple[str, tuple[int, int]] | None:
     """Locate a visible card in the ``赛季赛事`` left sidebar ``x in [35, 405], y in [65, 590]``."""
     allowed_subs = KIND_SUBTITLES.get(kind, ())
@@ -128,7 +179,17 @@ def find_sidebar_card(
             continue
         txt = screen.compact(r.get("text", ""))
         for s in allowed_subs:
-            if txt == s:
+            same = txt == s
+            if (not same and callable(read_line) and layout.canvas_height > 730
+                    and len(txt) == len(s)+1 and txt[1:] == s and txt[0].isalpha()
+                    and 60 <= w <= 142 and 18 <= h <= 38 and left <= x <= left+75):
+                # The edge of a car logo can enter the detected subtitle line.
+                # Require exact text twice within the detected line. All original
+                # rows remain available to the currency and confirmation guards.
+                from .ocr_regions import verified_lines
+                fields = ((x-3, y-3, w+5, h+5), (x-1, y-2, w+5, h+6))
+                same = verified_lines(read_line, fields) == (s, s)
+            if same:
                 sub_hits.append((cy, s))
                 break
 
@@ -169,24 +230,20 @@ def open_season_event(
     rows = getattr(s, "rows", [])
     if inside_predicate is not None and inside_predicate():
         return None
-    layout = layout_of_frame(s.frame)
-    def tabs(rect):
-        return layout.bounds_ltrb_to_canvas(rect, "center", v_anchor="bottom")
+    layout = action_layout(s.frame)
+    if layout is None:
+        return None
     if kind == "weekend_rampage" and is_mp_weekend_showdown(rows, frame=s.frame) and not season_label(rows, frame=s.frame):
         raise RuntimeError("season_mp_showdown_mismatch: 当前页面为多人游戏『周末对决』，非赛季赛事『周末爆冲』")
     home = navigation_template(getattr(s, "bundle_root", s.root))
     if not season_label(rows, frame=s.frame):
-        on_home_tabs = (
-            screen.text_in(rows, tabs((495, 627, 640, 715)), 0.82) == "每日赛事"
-            and screen.text_in(rows, tabs((714, 627, 858, 715)), 0.82) == "多人游戏"
-        ) or (
+        on_home_tabs = neighbor_tabs(rows, layout) or (
             getattr(s, "frame", None) is not None
             and route(s.frame, rows, "main", home) in (("ready", "main_tabs"), ("ready", "hub"))
         )
         if not on_home_tabs:
             return None
     folder = s.images / "navigation/home/season"
-    roi = tabs((310, 637, 398, 709))
     tab_point = layout.point_to_canvas((325, 666), "center", v_anchor="bottom")
     upper = layout.point_to_canvas((210, 160), "left", v_anchor="top")
     lower = layout.point_to_canvas((210, 520), "left", v_anchor="bottom")
@@ -200,6 +257,8 @@ def open_season_event(
     for attempt in range(26):
         if attempt:
             s.read(0.42)
+        require(action_layout(s.frame) == layout, "赛季入口画面尺寸变化")
+        require(not event_menu_warning(s.frame, s.rows), "赛季入口有价格、确认提示或商店，未操作")
         if inside_predicate is not None and inside_predicate():
             require(wallet is None or read_balances(s.frame, s.rows) == wallet, "赛季入口余额变化")
             return getattr(s, "featured_car", None)
@@ -220,11 +279,9 @@ def open_season_event(
         require(wallet is None or wallet == balance, "赛季入口余额变化")
         wallet = balance
 
-        if not screen.match(s.frame, folder, "selected", roi, 0.93):
-            if not switched_tab and any(
-                screen.match(s.frame, folder, file.stem, roi, 0.92)
-                for file in folder.glob("unselected_*.png")
-            ):
+        selected = season_tab_selected(s.frame, folder, layout)
+        if selected is not True:
+            if selected is False and not switched_tab:
                 candidate = ("切换赛季赛事", None, tab_point)
                 if candidate == previous_action:
                     s.save()
@@ -234,6 +291,8 @@ def open_season_event(
                     s.read(1.5)
                 else:
                     previous_action = candidate
+            else:
+                previous_action = None
             continue
 
         # 1. Check if the right hero banner already matches the target event.
@@ -245,6 +304,7 @@ def open_season_event(
                 s.tap(*hero.cta_point, f"{hero.car} {hero.subtitle}入口")
                 s.read(1.8)
                 for _ in range(8):
+                    require(not event_menu_warning(s.frame, s.rows), "赛季赛事有价格、确认提示或商店，未操作")
                     require(not guard_reason(s.frame, s.rows) or (inside_predicate and inside_predicate()),
                             f"进入{hero.subtitle}时检测到异常提示")
                     if (inside_predicate is None or inside_predicate()) and read_balances(s.frame, s.rows) == wallet:
@@ -255,7 +315,8 @@ def open_season_event(
             continue
 
         # 2. Scan visible left-sidebar cards dynamically.
-        card = find_sidebar_card(s.rows, s.vehicles, kind=kind, target_car=target_car, frame=s.frame)
+        card = find_sidebar_card(s.rows, s.vehicles, kind=kind, target_car=target_car, frame=s.frame,
+                                 read_line=lambda roi: s.reader.read(s.ctx, s.frame, roi, only_rec=True))
         if card is not None:
             car_name, pt = card
             candidate = ("选择赛事卡", car_name, pt)
@@ -275,7 +336,7 @@ def open_season_event(
             continue
 
         # 3. Scroll the left sidebar vertically to search remaining cards without fixed positions.
-        candidate = ("滚动赛事栏", str(scroll_dir), (210, 350))
+        candidate = ("滚动赛事栏", str(scroll_dir), (lower if scroll_dir < 0 else upper))
         if previous_action != candidate:
             previous_action = candidate
             continue

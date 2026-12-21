@@ -22,6 +22,16 @@ class SessionAuditTest(unittest.TestCase):
             self.assertFalse(out["reached_target"])
             self.assertFalse(out["consistent_counts"])
 
+    def test_target_stop_has_to_follow_the_final_completed_start(self):
+        target = dict(self.session, status="stopped_target_reached", stop_reason="里程碑已满")
+        self.assertFalse(summarize(target)["reached_target"])
+        target["rounds"][0]["stop_reason"] = target["stop_reason"]
+        self.assertTrue(summarize(target)["reached_target"])
+        for change in (dict(max_rounds=2), dict(stop_reason="其他"), dict(allow_start_race=False),
+                       dict(rounds=[dict(target["rounds"][0], settled=False)]),
+                       dict(rounds=[], completed_rounds=0)):
+            self.assertFalse(summarize(dict(target, **change))["reached_target"])
+
     def test_visual_commands_and_missing_metrics(self):
         self.session["rounds"][0]["race_summary"] = dict(control_events=[
             [0,0,"RL",0,"F"], [900,0,"RR",0,"F"], [1800,0,"RL",0,"S"], [2900,0,"RL",0,"F"]])

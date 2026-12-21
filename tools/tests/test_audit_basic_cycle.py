@@ -1,0 +1,213 @@
+from pathlib import Path
+import json
+import unittest
+from tempfile import TemporaryDirectory
+
+from ma9_agent.basic_cycle import BasicCycle
+from tools.audit_basic_cycle import audit
+
+
+class CycleAuditTests(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.reports=self.root/"reports"
+        self.reports.mkdir()
+        self.t=0
+
+    def run_once(self):
+        c=BasicCycle(self.root,"once","60m",clock=lambda:self.t)
+        for k in ("classic","trial","daily_loot"):
+            row = json.loads(c.take_json())
+            report=dict(mode="race",session=k)
+            loot=k=="daily_loot"
+            if loot:
+                report.update(rounds_requested=2,rounds_settled=2,race_in_flight=False,sessions=[k],
+                              balance_before=[200,9000],balance_after=[200,17400],coins_earned=8400)
+                for i in range(2):
+                    self.t+=1
+                    self.assertTrue(c.authorize_loot([200,9000+i*4200],i))
+                    c.settled_loot([200,13200+i*4200],i+1,4200*(i+1))
+                    self.assertTrue(audit(c.log)["consistent"])
+            else:
+                report.update(event=k,phase="stopped_target_reached",stats={"start_operations":0})
+            raw=json.dumps(dict(task_id=row["task_id"],report=report,status="completed" if loot else "skipped",ok=True))
+            (self.reports/(k+".json")).write_text(raw,"utf8")
+            c.accept_json(raw)
+        self.assertTrue(json.loads(c.take_json())["done"])
+        c.close()
+        return c.log
+
+    def test_preview_uses_verified_host_wallet_and_rejects_start(self):
+        c = BasicCycle(self.root, "check", "60m")
+        for k in ("classic", "trial", "daily_loot"):
+            item = json.loads(c.take_json())
+            if k == "daily_loot":
+                report = dict(mode="select", session=k, sessions=[k], rounds_settled=0,
+                              loot_selection=dict(car="KTM", fuel=3, tickets=0, blue=123, coins=9000))
+            else:
+                entry = dict(league="白金" if k == "classic" else "职业", rating=1322 if k == "classic" else 1219,
+                             title=None if k == "classic" else "试驾挑战", model="CAR", performance=3200,
+                             milestone=425, capacity=6, fuel=5, blue=123, coins=9000)
+                report = dict(mode="preview", event=k, session=k, phase="dry_run_ready", milestone=425,
+                              start_attempted=False, stats=dict(start_operations=0), selection_verified=entry)
+            raw = json.dumps(dict(task_id=item["task_id"], report=report, ok=True, status="completed"))
+            (self.reports/(k+".json")).write_text(raw, "utf8")
+            c.accept_json(raw)
+        c.close()
+        checked = audit(c.log, reports=self.reports)
+        self.assertTrue(checked["consistent"], checked["errors"])
+        self.assertEqual(checked["wallet"], [123, 9000])
+        file = self.reports/"classic.json"
+        original = file.read_bytes()
+        for attr, value in (("blue", 125), ("coins", 9500), ("milestone", 24), ("fuel", 0), ("rating", None)):
+            data = json.loads(original)
+            data["report"]["selection_verified"][attr] = value
+            file.write_text(json.dumps(data), "utf8")
+            self.assertFalse(audit(c.log, reports=self.reports)["consistent"])
+        data = json.loads(original)
+        data["report"]["start_attempted"] = True
+        file.write_text(json.dumps(data), "utf8")
+        self.assertFalse(audit(c.log, reports=self.reports)["consistent"])
+
+    def test_complete_and_tampered(self):
+        log=self.run_once()
+        result=audit(log,reports=self.reports)
+        self.assertTrue(result["consistent"],result["errors"])
+        self.assertEqual((result["rotations"],result["full_rotations"],result["coins"]),(1,0,8400))
+        p=self.reports/"daily_loot.json"
+        report=json.loads(p.read_bytes())
+        report["report"]["rounds_settled"]=1
+        p.write_text(json.dumps(report),"utf8")
+        self.assertFalse(audit(log,reports=self.reports)["consistent"])
+        self.assertTrue(audit(log)["consistent"])
+        p=log/"events.jsonl"
+        p.write_bytes(p.read_bytes().replace(b"13200",b"8100"))
+        self.assertFalse(audit(log)["consistent"])
+
+    def test_host_rating_and_wallet_must_match_each_settlement(self):
+        from agent.tests.test_basic_cycle import sample
+        cycle = BasicCycle(self.root, "once", "60m")
+        for i, key in enumerate(("classic","trial")):
+            task = json.loads(cycle.take_json())
+            row, stats = sample(key, rating=1326, blue=200, coins=9000+i*1000)
+            row["lobby"]["milestone_score"] = 50
+            self.assertIsNone(cycle.authorize_mp(key,row,stats))
+            stats.update(start_operations=1,matches_completed=1,blue_tokens_spent=0,
+                         balance_confidence="sampled",rating_start=1326,rating_latest=1320,
+                         rating_delta=-6,coins_earned=1000,blue_tokens_latest=200,coins_latest=10000+i*1000)
+            report = dict(mode="race",event=key,session=key,phase="completed",stats=stats,
+                          start_attempted=True,lobby=row["lobby"],rating_delta=-6,
+                          post_rating_verified=i==0,post_lobby=dict(row["lobby"],rating=1320, milestone_score=65))
+            raw = json.dumps(dict(task_id=task["task_id"],report=report,status="completed",ok=True))
+            (self.reports/(key+".json")).write_text(raw,"utf8")
+            cycle.accept_json(raw)
+        self.assertEqual(json.loads(cycle.take_json())["task_id"],"daily_loot")
+        report = dict(mode="race",sessions=["loot"],rounds_settled=0,rounds_requested=2,race_in_flight=False,
+                      coins_earned=0,balance_after=[200,11000])
+        raw = json.dumps(dict(task_id="daily_loot",report=report,status="skipped",ok=True))
+        (self.reports/"loot.json").write_text(raw,"utf8")
+        cycle.accept_json(raw)
+        cycle.close()
+
+        def result():
+            return audit(cycle.log,reports=self.reports)
+
+        audit_result = result()
+        self.assertTrue(audit_result["verified"],audit_result["errors"])
+        self.assertEqual(audit_result["wallet_delta"],[0,2000])
+        self.assertEqual(audit_result["blocked"],{"classic":"掉分保护","trial":"评级未确认"})
+        self.assertEqual(audit_result["ratings"][0]["delta"],-6)
+        self.assertIsNone(audit_result["ratings"][1]["after"])
+        self.assertFalse(audit(cycle.log)["verified"])
+        record = self.reports/"classic.json"
+        original = record.read_bytes()
+        for area,field,value in (("stats","coins_latest",9999),("stats","blue_tokens_start",100),
+                                 ("lobby","rating",1318),("post_lobby","league","黄金"),
+                                 ("stats","coins_earned",400),("stats","rating_delta",2)):
+            data = json.loads(original)
+            data["report"][area][field] = value
+            record.write_text(json.dumps(data),"utf8")
+            self.assertFalse(result()["consistent"], (area,field,value))
+
+    def test_queue_rejects_unlogged_start_or_swapped_ledger(self):
+        folder = self.run_once()
+        full = audit(folder,reports=self.reports)
+        self.assertTrue(full["verified"])
+        self.assertEqual(full["skipped"],{"classic":1,"trial":1,"daily_loot":0})
+        self.assertEqual(full["wallet_delta"],[0,8400])
+        log = folder/"events.jsonl"
+        original = log.read_bytes()
+        for kind, field, value in (("dispatch","mode","preview"),("reserve","lap",2),
+                                   ("settled","index",2), ("settled","gain",4300)):
+            rows = [json.loads(z) for z in original.splitlines()]
+            next(r for r in rows if r["event"]==kind)[field]=value
+            log.write_text("".join(json.dumps(r)+"\n" for r in rows),"utf8")
+            self.assertFalse(audit(folder,reports=self.reports)["verified"], (kind,field,value))
+        log.write_bytes(original)
+        report = self.reports/"daily_loot.json"
+        raw = report.read_bytes()
+        for field, value in (("balance_after",[200,20000]),("balance_before",[200,8000]),("coins_earned",7000)):
+            data = json.loads(raw)
+            data["report"][field] = value
+            report.write_text(json.dumps(data),"utf8")
+            self.assertFalse(audit(folder,reports=self.reports)["consistent"])
+
+    def test_business_records_are_separately_required_on_request(self):
+        from tools.tests.test_audit_daily_loot import race,write
+        log = self.run_once()
+        folder = self.root/"debug/daily_loot/daily_loot"
+        def verify():
+            return audit(log,reports=self.reports,debug_root=self.root/"debug")
+        self.assertFalse(verify()["consistent"])
+        write(folder,race(1)+race(2))
+        result = verify()
+        self.assertTrue(result["verified"],result["errors"])
+        self.assertEqual(result["business"]["daily_loot"]["actions"],28)
+        missing = race(2)
+        missing.pop(3)
+        write(folder,race(1)+missing)
+        self.assertFalse(verify()["verified"])
+        self.assertFalse(audit(log,debug_root=self.root/"debug")["verified"])
+
+    def test_timed_full_skip_requires_corroborating_zero_start_reports(self):
+        c = BasicCycle(self.root, "regular", "60m", clock=lambda: self.t, now=lambda: self.t)
+        for key, limit in (("classic", 34000), ("trial", 6000)):
+            self.assertEqual(json.loads(c.take_json())["params"]["event"], key)
+            stats = dict(session_id=key, start_operations=0, matches_completed=0,
+                         milestone_score_start=limit, milestone_score_latest=limit)
+            report = dict(mode="race", event=key, session=key, phase="stopped_target_reached",
+                          start_attempted=False, start_sent=False, milestone=limit, stats=stats)
+            raw = json.dumps(dict(task_id="multiplayer", report=report, status="skipped", ok=True))
+            (self.reports/(key+".json")).write_text(raw, "utf8")
+            c.accept_json(raw)
+        for i in (1, 2):
+            self.assertEqual(json.loads(c.take_json())["task_id"], "daily_loot")
+            session = "loot"+str(i)
+            report = dict(mode="race", sessions=[session], rounds_settled=0, rounds_requested=2,
+                          race_in_flight=False, coins_earned=0, balance_after=[200, 11000])
+            raw = json.dumps(dict(task_id="daily_loot", report=report, status="skipped", ok=True))
+            (self.reports/(session+".json")).write_text(raw, "utf8")
+            c.accept_json(raw)
+            self.t += 180
+        self.t += 7200
+        self.assertTrue(json.loads(c.take_json())["done"])
+        c.close()
+        result = audit(c.log, reports=self.reports)
+        self.assertTrue(result["verified"], result["errors"])
+        self.assertEqual(result["skipped"], dict(classic=1, trial=1, daily_loot=2))
+        self.assertFalse((c.base/"two_hours_ok.json").exists())
+        p = self.reports/"trial.json"
+        host = json.loads(p.read_bytes())
+        host["report"]["stats"]["milestone_score_start"] -= 1
+        p.write_text(json.dumps(host), "utf8")
+        self.assertFalse(audit(c.log, reports=self.reports)["verified"])
+
+    def test_incomplete_not_counted(self):
+        c=BasicCycle(self.root,"regular","60m")
+        c.take_json()
+        c.close()
+        result=audit(c.log)
+        self.assertEqual((result["state"],result["rotations"],result["task"]),("aborted",0,"classic"))
+        self.assertFalse(result["verified"])

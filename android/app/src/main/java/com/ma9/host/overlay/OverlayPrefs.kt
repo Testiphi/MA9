@@ -3,10 +3,11 @@ package com.ma9.host.overlay
 import android.content.Context
 import android.content.SharedPreferences
 import com.ma9.host.Ma9Application
+import com.ma9.host.runtime.OverlayConfigStore
 
 /**
  * Overlay-exclusive persisted UI & mobile hangup protection preferences.
- * Stored inside the shared app prefs without modifying OverlayConfigStore.kt.
+ * The task builder owns the shared account policy and its first-run default.
  */
 internal class OverlayPrefs(context: Context) {
 
@@ -22,12 +23,11 @@ internal class OverlayPrefs(context: Context) {
         const val CONFLICT_IMMEDIATE = "immediate"
         const val CONFLICT_30M = "30m"
         const val CONFLICT_60M = "60m"
-        val VALID_CONFLICT_POLICIES = setOf(CONFLICT_STOP, CONFLICT_IMMEDIATE, CONFLICT_30M, CONFLICT_60M)
+        val VALID_CONFLICT_POLICIES = OverlayConfigStore.VALID_CONFLICT_POLICIES
 
         private const val KEY_DOCK_MODE = "overlay_ui_dock_mode"
         private const val KEY_DIM_ON_RUN = "overlay_ui_dim_screen_on_run"
         private const val KEY_LOW_BATTERY_PCT = "overlay_ui_low_battery_stop_pct"
-        private const val KEY_CONFLICT_POLICY = "account_conflict_policy"
         private const val KEY_AUTO_RESET_STATS = "overlay_ui_auto_reset_daily_stats"
         private const val KEY_SHOW_ROADMAP = "overlay_ui_show_locked_roadmap"
         private const val KEY_LOG_FILTER = "overlay_ui_log_filter"
@@ -43,6 +43,7 @@ internal class OverlayPrefs(context: Context) {
         private const val KEY_BALL_Y_RATIO = "overlay_ui_ball_y_ratio"
     }
 
+    private val taskConfig = OverlayConfigStore(context)
     private val prefs: SharedPreferences =
         context.applicationContext.getSharedPreferences(Ma9Application.PREFS_NAME, Context.MODE_PRIVATE)
 
@@ -67,14 +68,8 @@ internal class OverlayPrefs(context: Context) {
 
     /** "stop" (不顶) | "immediate" (立刻) | "30m" (30分钟) | "60m" (60分钟). */
     var accountConflictPolicy: String
-        get() {
-            val raw = prefs.getString(KEY_CONFLICT_POLICY, CONFLICT_STOP) ?: CONFLICT_STOP
-            return if (raw in VALID_CONFLICT_POLICIES) raw else CONFLICT_STOP
-        }
-        set(value) {
-            val clean = if (value in VALID_CONFLICT_POLICIES) value else CONFLICT_STOP
-            prefs.edit().putString(KEY_CONFLICT_POLICY, clean).apply()
-        }
+        get() = taskConfig.accountConflictPolicy
+        set(value) { taskConfig.accountConflictPolicy = value }
 
     var autoResetDailyStats: Boolean
         get() = prefs.getBoolean(KEY_AUTO_RESET_STATS, true)

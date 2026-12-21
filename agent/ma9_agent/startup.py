@@ -94,12 +94,11 @@ class JoinRace:
 
     def solo_receipt(self, frame, words, sent):
         """Re-use the zero-ticket workflow's fixed controls, never a generic continue tap."""
-        from .daily_loot import Loot, solo_time
+        from .daily_loot import Loot, solo_headers, solo_time
         from .gauntlet_guard import Sample, reject_risk
         text = merged(words)
-        result = all(t in text for t in ("比赛结果", "你的用时", "时间")) and "你的排名" not in text
+        result, reward = solo_headers(text)
         prior = ("solo_result", "") in sent
-        reward = "比赛奖励" in text and "总金币" in text and "你的用时" in text
         if not result and not prior and not reward and "车辆战利品" not in text:
             return None
         if is_race_hud_alive(frame, bgr=True).alive or mp_navigation_blocked(frame, words):

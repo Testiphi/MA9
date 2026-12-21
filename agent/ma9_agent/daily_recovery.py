@@ -10,6 +10,7 @@ from .screen_risk import risk_words
 from .td_hud_reader import is_race_hud_alive
 from .track_recognizer import mp_navigation_blocked
 from .viewport import layout_of_frame
+from .vision import control_pixels
 
 
 BLOCKED = "daily_recovery_unverified"
@@ -94,7 +95,7 @@ def _home_control_ocr_fallback(session, frame, layout, *, template_selected=Fals
     # Active Home bottom tab tile has bright white fill (same rule as nav_index).
     y0, y1 = max(0, ch - 78), max(1, ch - 14)
     x0, x1 = max(0, tab_pt[0] - 70), min(cw, tab_pt[0] + 70)
-    patch = frame[y0:y1, x0:x1]
+    patch = control_pixels(frame, frame[y0:y1, x0:x1])
     tab_white = float((patch.min(axis=2) >= 210).mean()) if patch.size else 0.0
     daily_tab_active = bool(template_selected or tab_white >= 0.30)
     if daily_tab_active or explore_pt is not None:

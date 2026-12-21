@@ -1,9 +1,5 @@
 """Offline end-to-end tests for MA9 Android Standalone Host MVP (Phase 1: non-racing).
 
-On a fresh checkout, prepare the same OCR assets as the resource CI job:
-    git submodule update --init --depth 1 -- assets/MaaCommonAssets
-    python tools/configure.py
-
 Verifies:
   1. ImageReader RGBA_8888 (with rowStride padding) -> BGR conversion across 20:9 & 16:10.
   2. Bundle staging script (tools/prepare_android_bundle.py): zero personal data, exact OCR assets.
@@ -306,8 +302,10 @@ class AndroidMvpHostTests(unittest.TestCase):
                 self.assertEqual(stop_bridge.taps, [])
                 self.assertIn(res["status"], ("stopped", "completed", "event_inactive"))
 
-            # 5. Phase-2 racing tasks stay strictly locked in Phase 1
-            for locked in PHASE2_LOCKED_TASK_IDS:
+            # 5. Keep testing the gate even after all current pilots have been registered.
+            from unittest.mock import patch as patch_gate
+            with patch_gate("ma9_agent.android_host.PHASE2_LOCKED_TASK_IDS", ("gauntlet",)):
+                locked = "gauntlet"
                 res = json.loads(
                     run_chaquopy_task(str(bundle_root), str(data_root), locked, "{}", bridge)
                 )
@@ -439,7 +437,12 @@ class AndroidMvpHostTests(unittest.TestCase):
 
         self.assertEqual(PHASE1_TASK_IDS, ("screen_probe", "free_rewards", "treasure_hunt", "webhook_test"))
         self.assertEqual(PHASE2_PREP_TASK_IDS, ("latency_probe",))
-        self.assertEqual(PHASE2_PILOT_TASK_IDS, ("daily_loot", "daily_events"))
+        self.assertEqual(PHASE2_PILOT_TASK_IDS,
+                         ("daily_loot", "daily_events", "season_events", "multiplayer", "gauntlet"))
+        self.assertEqual(PHASE2_LOCKED_TASK_IDS, ())
+        store = (android_root / "app/src/main/java/com/ma9/host/runtime/OverlayConfigStore.kt").read_text("utf-8")
+        self.assertIn('TaskSlot("gauntlet", "擂台日常", "已进组 · 首场", unlocked = true)', store)
+        self.assertIn('"gauntlet" to RaceOptions("duel_event"', store)
         self.assertEqual(DEFAULT_ANDROID_FREE_REWARDS_TARGETS, ("shop", "daily_goals"))
 
     def test_nav_explorer_observe_cache_reuses_unchanged_and_invalidates_on_sleep_or_tap(self) -> None:
@@ -1043,7 +1046,7 @@ class AndroidMvpHostTests(unittest.TestCase):
             for event, klass in (("special", "SpecialEventSession"), ("rampage", "WeekendRampageSession")):
                 with patch("ma9_agent.season_special." + klass + ".play", preview), patch(
                         "ma9_agent.navigation.recover_navigation", return_value=True) as nav:
-                    result = sess_ok._run_ticket_event("season_events", {"event": event}, time.monotonic())
+                    result = sess_ok.run_task("season_events", {"event": event})
                     self.assertEqual(result.status, "completed", result.summary)
                     self.assertTrue(nav.call_args.kwargs["menu_only"])
                     self.assertEqual(nav.call_args.args[1], bundle_root)
@@ -1334,6 +1337,11 @@ class AndroidMvpHostTests(unittest.TestCase):
             {"text": "检测到并行存取行为", "confidence": 0.99, "box": [470, 268, 340, 36]},
             {"text": "该账号从另一台设备登录。", "confidence": 0.98, "box": [445, 392, 390, 30]},
         ]
+        self.assertIsNone(verified_conflict_close_target(conflict_frame, conflict_rows))
+        # A uniform tile is a veto. The white X must also be visible.
+        yy, xx = np.indices((18, 18))
+        ink = np.minimum(abs(xx-yy), abs(xx+yy-17)) <= 2
+        conflict_frame[278:296, 1073:1091][ink] = 245
         pt = verified_conflict_close_target(conflict_frame, conflict_rows)
         self.assertIsNotNone(pt)
         self.assertAlmostEqual(pt[0], 1082, delta=2)
@@ -1540,7 +1548,12 @@ class AndroidMvpHostTests(unittest.TestCase):
         for label in ("不顶", "立刻", "30分钟", "60分钟"):
             self.assertIn(label, tabs_kt)
             self.assertIn(label, codec_kt)
-        self.assertIn('"account_conflict_policy"', prefs_kt)
+        self.assertIn('get() = taskConfig.accountConflictPolicy', prefs_kt)
+        self.assertIn('taskConfig.accountConflictPolicy = value', prefs_kt)
+        self.assertIn('DEFAULT_CONFLICT_POLICY = "30m"', store_kt)
+        self.assertIn('if (!prefs.contains(KEY_ACCOUNT_CONFLICT_POLICY)) return DEFAULT_CONFLICT_POLICY', store_kt)
+        self.assertIn('as? String ?: return "stop"', store_kt)
+        self.assertIn("默认等 30 分钟再重连", tabs_kt)
         self.assertIn('"account_conflict_policy"', store_kt)
         self.assertIn("异地登录 / 顶号处理", tabs_kt)
 

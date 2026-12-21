@@ -45,7 +45,10 @@ class AssetBundleExtractor(private val context: Context) {
             stampFile.readText().trim() == expectedStamp &&
             File(ocrModelDir, "det.onnx").isFile &&
             File(ocrModelDir, "rec.onnx").isFile &&
-            File(ocrModelDir, "keys.txt").isFile
+            File(ocrModelDir, "keys.txt").isFile &&
+            File(ocrModelDir, "english_v4/rec.onnx").isFile &&
+            File(ocrModelDir, "english_v4/keys.txt").isFile &&
+            File(bundleRoot, "assets/resource/vision_rules.json").isFile
 
         if (!alreadyReady) {
             if (bundleRoot.exists()) {

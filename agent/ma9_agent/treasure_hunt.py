@@ -16,18 +16,25 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import date
 import json
-from pathlib import Path
-import re
 from typing import Any
 
-from . import daily_event_screen as daily_screen
-from .currency_guard import has_blue_token_pixels
-from .free_rewards import FreeRewardsSession
+from .free_rewards import FreeRewardsSession, settle_rewards, wait_missions_panel
 from .milestone_archive import archive_star_or_unlock, record_session_event
 from .nav_index import NavEdge, NavExplorer, ScreenObservation
-from .popup_vision import star_notice_later
-from .screen_evidence import center, compact, confidence, merged
-from .screen_risk import CRITICAL
+from .reward_controls import checked, random_toss
+from .screen_evidence import Evidence, compact, confidence
+from .season_entry import hero_button
+
+
+SAFE_TREASURE_STATUSES = frozenset(("ok", "daily_target_completed", "event_inactive", "insufficient_random_coins"))
+
+
+def treasure_stop_reason(status):
+    return {
+        "board_unreachable": "无法确认寻宝棋盘",
+        "toss_button_unsafe": "投币按钮或随机币余量未通过安全核验",
+        "toss_unverified": "投币后未能确认余量变化，已停止以防重复投币",
+    }.get(status, "未能验证寻宝结果")
 
 
 @dataclass
@@ -100,10 +107,6 @@ class TreasureHuntSession:
         self.claim_shop_free = bool(claim_shop_free)
         self.report = TreasureHuntReport(mode=mode, daily_toss_target=self.daily_toss_target)
 
-    def _tap(self, x720: int, y720: int, *, anchor: str = "center", v_anchor: str = "top") -> None:
-        self.explorer.invalidate_observation_cache()
-        self.explorer.port.tap(int(round(x720)), int(round(y720)), anchor=anchor, v_anchor=v_anchor)
-
     def _check_archive(self, frame, rows, source: str) -> None:
         saved = archive_star_or_unlock(
             self.explorer.root,
@@ -141,92 +144,10 @@ class TreasureHuntSession:
         require_transition: bool = True,
         prev_random_coins: int | None = None,
     ) -> ScreenObservation:
-        """Advance through ``你获得了这些奖励 / 点击任意位置跳过 / 继续 / 稍后查看`` back to ``expected_return_node``."""
-        prev_continue: tuple[int, int] | None = None
-        prev_star_later: tuple[int, int] | None = None
-        left_origin = not require_transition
-
-        for step in range(28):
-            if self.explorer.stop_check():
-                raise RuntimeError("stopped")
-            self.explorer.sleep(0.65 if step else 1.45)
-            frame, rows, obs = self.explorer.observe()
-            if frame.mean() <= 12:
-                left_origin = True
-                continue
-            self._check_archive(frame, rows, source=source)
-
-            text = merged(rows)
-            if CRITICAL.search(text):
-                raise RuntimeError("critical_popup_during_treasure_settle")
-            if re.search(r"确认消费|是否购买|点券不足|蓝币不足|购买商品包", text):
-                raise RuntimeError(f"unexpected_purchase_prompt_in_treasure: {text[:80]}")
-
-            cur_rc = obs.discovered.get("random_coins")
-            coin_consumed = (
-                prev_random_coins is not None
-                and cur_rc is not None
-                and cur_rc < prev_random_coins
-            )
-            if (
-                obs.node_id != expected_return_node
-                or "点击任意位置跳过" in text
-                or "你获得了这些奖励" in text
-                or "多余的卡牌将被兑换为红币" in text
-                or (expected_return_node == "season.treasure_hunt" and (not obs.discovered.get("ready") or coin_consumed))
-            ):
-                left_origin = True
-
-            # 1. Star-up readiness notice -> strictly white "稍后查看" (all aspect ratios)
-            star = star_notice_later(frame, rows)
-            if star is not None and star[0] is not None:
-                pt = star[0]
-                if prev_star_later and abs(pt[0] - prev_star_later[0]) <= 6 and abs(pt[1] - prev_star_later[1]) <= 6:
-                    self._tap(pt[0], pt[1])
-                    prev_star_later = None
-                    continue
-                prev_star_later = pt
-                continue
-            prev_star_later = None
-
-            # 2. Returned cleanly to expected screen
-            if obs.node_id == expected_return_node:
-                if "多余的卡牌将被兑换为红币" in text:
-                    continue
-                if expected_return_node == "season.treasure_hunt" and not obs.discovered.get("ready"):
-                    continue
-                min_wait_steps = 7 if expected_return_node == "season.treasure_hunt" else 4
-                if left_origin or step >= min_wait_steps:
-                    return obs
-                continue
-
-            # 3. Pack skip prompt
-            if "点击任意位置跳过" in text:
-                prev_continue = None
-                self._tap(640, 664, v_anchor="bottom")
-                continue
-
-            # 4. Two-frame stationary "继续" button (supports y > 720 on 16:10 / 3:2 tablets)
-            cont_pt = None
-            fh, fw = int(frame.shape[0]), int(frame.shape[1])
-            mw, mh = max(1280, fw), max(720, fh)
-            for r in rows:
-                if confidence(r) >= 0.84 and compact(r.get("text", "")) == "继续":
-                    pt = center(r.get("box"), max_width=mw, max_height=mh)
-                    if pt and pt[1] >= 550 and pt[0] >= 520:
-                        cont_pt = (int(round(pt[0])), int(round(pt[1])))
-                        break
-            if cont_pt is not None:
-                if prev_continue and abs(cont_pt[0] - prev_continue[0]) <= 8 and abs(cont_pt[1] - prev_continue[1]) <= 8:
-                    self._tap(cont_pt[0], cont_pt[1])
-                    prev_continue = None
-                else:
-                    prev_continue = cont_pt
-                continue
-            prev_continue = None
-
-        _f, _r, final_obs = self.explorer.observe()
-        return final_obs
+        return settle_rewards(
+            self.explorer, expected_return_node, source=source, archive=self._check_archive, treasure=True,
+            require_transition=require_transition, prev_random_coins=prev_random_coins,
+        )
 
     def _open_treasure_missions(self) -> ScreenObservation:
         self.explorer.emit_log("狂飙寻宝 · 打开寻宝任务")
@@ -236,11 +157,8 @@ class TreasureHuntSession:
         if obs.node_id == "missions.treasure":
             return obs
         if obs.node_id == "season.treasure_hunt":
-            tpt = obs.discovered.get("tasks_button_point")
-            if tpt is not None:
-                edge = NavEdge("open:missions.treasure_from_board", "season.treasure_hunt", "missions.treasure", "tap", (int(tpt[0]), int(tpt[1])), "center", "top")
-            else:
-                edge = NavEdge("open:missions.treasure_from_board", "season.treasure_hunt", "missions.treasure", "tap", (1121, 610), "center", "center")
+            edge = NavEdge("open:missions.treasure_from_board", obs.node_id, "missions.treasure",
+                           "tap", (1121, 610), "right", "center")
             return self.explorer.execute_edge(edge)
         obs = self.explorer.navigate_to("missions.treasure", max_hops=4)
         if obs.node_id.startswith("missions.") and obs.node_id != "missions.treasure":
@@ -266,35 +184,13 @@ class TreasureHuntSession:
         for _ in range(6):
             if self.explorer.stop_check():
                 raise RuntimeError("stopped")
-            prev_sig = None
-            stable = False
-            frame2, rows2, obs2 = self.explorer.observe(reuse_if_unchanged=True)
-            for poll in range(6):
-                if self.explorer.stop_check():
-                    raise RuntimeError("stopped")
-                if poll > 0:
-                    self.explorer.sleep(0.55)
-                    frame2, rows2, obs2 = self.explorer.observe()
-                if obs2.node_id != "missions.treasure":
-                    return obs2
-                cur_list = obs2.discovered.get("claimable_missions", [])
-                sig = FreeRewardsSession._mission_list_signature(cur_list)
-                if prev_sig is not None and sig == prev_sig:
-                    stable = True
-                    break
-                prev_sig = sig
-            if not stable:
-                return obs2
+            _, _, obs2, stable = wait_missions_panel(self.explorer, "missions.treasure",
+                                                     interval_s=.55, max_polls=6)
             claimable = obs2.discovered.get("claimable_missions", [])
-            if not claimable or not self.running:
+            if not stable or not claimable or not self.running:
                 return obs2
             target = claimable[0]
-            bx, by = target["center"]
-            nearby = daily_screen.text_in(rows2, (bx - 80, by - 24, bx + 65, by + 24), 0.45)
-            has_blue = has_blue_token_pixels(frame2, (max(0, bx - 85), max(0, by - 24), 150, 48), min_hits=2)[0]
-            if "领取" not in compact(nearby) or re.search(r"跳过|前往|购买|广告|[0-9]", nearby) or has_blue:
-                break
-            self._tap(bx, by)
+            self.explorer.tap_canvas(*target["center"])
             obs_after = self._settle_reward_popups("missions.treasure", source="狂飙寻宝任务奖励")
             label = target["label"] or "狂飙寻宝任务"
             self.report.missions_claimed.append(label)
@@ -308,63 +204,67 @@ class TreasureHuntSession:
         if current_obs.node_id == "season.treasure_hunt":
             return current_obs
         if current_obs.node_id == "missions.treasure":
-            gpt = current_obs.discovered.get("go_event_point")
-            if gpt is not None:
-                edge = NavEdge("enter:season.treasure_hunt", "missions.treasure", "season.treasure_hunt", "tap", (int(gpt[0]), int(gpt[1])), "center", "top")
-            else:
-                edge = NavEdge("enter:season.treasure_hunt", "missions.treasure", "season.treasure_hunt", "tap", (253, 646), "center", "center")
+            edge = NavEdge("enter:season.treasure_hunt", current_obs.node_id, "season.treasure_hunt",
+                           "tap", (253, 646), "center", "center")
             obs = self.explorer.execute_edge(edge)
             if obs.node_id == "season.treasure_hunt":
                 return obs
-        # Fallback via Season Events sidebar ("狂飙寻宝" -> "进入")
+        # The seasonal shortcut is only available with a unique treasure card.
         obs = self.explorer.navigate_to("home.season", max_hops=4)
-        if obs.node_id == "home.season":
-            self.explorer.port.swipe(210, 200, 210, 540, 420, anchor="center")
-            self.explorer.sleep(1.0)
-            for _ in range(3):
-                fs, rows_s, _ = self.explorer.observe()
-                sh, sw = int(fs.shape[0]), int(fs.shape[1])
-                eh_s = max(0, sh - 720)
-                card = next(
-                    (
-                        r
-                        for r in rows_s
-                        if ("狂飙寻宝" in compact(r.get("text", "")) or compact(r.get("text", "")) == "寻宝")
-                        and confidence(r) >= 0.76
-                        and r["box"][0] < 400
-                        and 85 <= r["box"][1] <= 590 + eh_s
-                    ),
-                    None,
-                )
-                if card is not None:
-                    cpt = center(card["box"], max_width=max(1280, sw), max_height=max(720, sh))
-                    if cpt:
-                        self._tap(cpt[0], max(95, cpt[1] - 18))
-                        self.explorer.sleep(1.3)
-                        fh, rows_h, _ = self.explorer.observe()
-                        hh, hw = int(fh.shape[0]), int(fh.shape[1])
-                        eh_h = max(0, hh - 720)
-                        ent = next(
-                            (
-                                r
-                                for r in rows_h
-                                if compact(r.get("text", "")) in ("进入", "查看", "继续")
-                                and confidence(r) >= 0.78
-                                and r["box"][0] >= 820
-                                and 430 <= r["box"][1] <= 630 + eh_h
-                            ),
-                            None,
-                        )
-                        if ent and (ept := center(ent["box"], max_width=max(1280, hw), max_height=max(720, hh))):
-                            self._tap(ept[0], ept[1])
-                            self.explorer.sleep(1.8)
-                            _fb, _rb, obsb = self.explorer.observe()
-                            return obsb
-                self.explorer.port.swipe(210, 520, 210, 180, 480, anchor="center")
-                self.explorer.sleep(1.1)
-        _f, _r, final_obs = self.explorer.observe()
-        return final_obs
+        if obs.node_id != "home.season":
+            return obs
+        for step in range(4):
+            frame, rows, obs = self.explorer.observe()
+            if obs.node_id != "home.season" or obs.layout is None:
+                return obs
+            card = self._season_target(frame, rows, obs)
+            if card is not None:
+                if not self._confirm_season_target(card):
+                    break
+                self.explorer.sleep(1.3)
+                frame, rows, obs = self.explorer.observe()
+                entry = self._season_target(frame, rows, obs, enter=True)
+                if entry is not None and self._confirm_season_target(entry, enter=True):
+                    self.explorer.sleep(1.8)
+                break
+            if step == 3:
+                break
+            y0, y1 = (200, 540) if step == 0 else (520, 180)
+            point = obs.layout.point_to_canvas((210, y0), "left", v_anchor="center")
+            if not checked(frame, rows, obs, "sidebar", point) or self.explorer.stop_check():
+                break
+            self.explorer.invalidate_observation_cache()
+            if self.explorer.port.swipe(210, y0, 210, y1, 480, anchor="left", v_anchor="center") is False:
+                raise RuntimeError("nav_swipe_failed")
+            self.explorer.sleep(1.1)
+        return self.explorer.observe()[2]
 
+    @staticmethod
+    def _season_target(frame, rows, obs, *, enter=False):
+        layout = obs.layout
+        if obs.node_id != "home.season" or layout is None:
+            return None
+        if enter:
+            title = compact(obs.discovered.get("hero_title"))
+            if "狂飙寻宝" not in title or any(k in title for k in ("车联", "特殊赛事", "周末爆冲", "称霸")):
+                return None
+            button = hero_button(frame, rows, layout)
+            if button is None or button[0] != "进入":
+                return None
+            return checked(frame, rows, obs, "enter", button[1], title)
+        area = layout.bounds_ltrb_to_canvas((35, 85, 405, 590+layout.extra_height), "left")
+        card = Evidence.for_frame(rows, frame).unique(area, ("狂飙寻宝", "寻宝"), .78)
+        if card is None:
+            return None
+        return checked(frame, rows, obs, "card", card.point, card.text)
+
+    def _confirm_season_target(self, first, *, enter=False):
+        self.explorer.sleep(.32)
+        current = self._season_target(*self.explorer.observe(), enter=enter)
+        if current is None or not current.stable_with(first):
+            return False
+        self.explorer.tap_canvas(*current.point)
+        return True
     def run(self) -> TreasureHuntReport:
         _f0, _r0, start_obs = self.explorer.observe()
         if start_obs.node_id in ("modal.promo", "shop.pack_detail") and start_obs.modal_close_x is not None:
@@ -439,42 +339,30 @@ class TreasureHuntSession:
             if self.explorer.stop_check():
                 raise RuntimeError("stopped")
             self.explorer.emit_log(f"狂飙寻宝 · 准备投币 {done_so_far + 1}/{target_cap}")
-            frame1, _rows1, b1 = self.explorer.observe(reuse_if_unchanged=True)
-            if b1.node_id != "season.treasure_hunt":
+            frame1, rows1, b1 = self.explorer.observe(reuse_if_unchanged=True)
+            first = random_toss(frame1, rows1, b1)
+            if first is None:
+                self.report.status = ("insufficient_random_coins" if b1.discovered.get("random_coins") == 0
+                                      else "toss_button_unsafe")
                 break
-            rc1 = b1.discovered.get("random_coins")
-            pt1 = b1.discovered.get("random_toss_point")
-            if not b1.discovered.get("ready") or pt1 is None or (rc1 is not None and rc1 <= 0):
-                self.report.status = "insufficient_random_coins"
-                break
-
-            self.explorer.sleep(0.38)
+            self.explorer.sleep(.38)
             frame2, rows2, b2 = self.explorer.observe()
-            rc2 = b2.discovered.get("random_coins")
-            pt2 = b2.discovered.get("random_toss_point")
-            if (
-                b2.node_id != "season.treasure_hunt"
-                or not b2.discovered.get("ready")
-                or pt2 is None
-                or (rc2 is not None and rc2 <= 0)
-                or abs(pt1[0] - pt2[0]) > 6
-                or abs(pt1[1] - pt2[1]) > 6
-            ):
-                self.report.status = "insufficient_random_coins"
-                break
-
-            btn_txt = compact(daily_screen.text_in(rows2, (pt2[0] - 70, pt2[1] - 25, pt2[0] + 70, pt2[1] + 25), 0.50))
-            has_blue = has_blue_token_pixels(frame2, (max(0, pt2[0] - 70), max(0, pt2[1] - 25), 140, 50), min_hits=2)[0]
-            if "随机" not in btn_txt or re.search(r"获取|购买|跳过|[¥￥$€£]", btn_txt) or has_blue:
+            second = random_toss(frame2, rows2, b2)
+            if second is None or not second.stable_with(first):
                 self.report.status = "toss_button_unsafe"
                 break
-
-            self._tap(pt2[0], pt2[1])
+            rc2 = b2.discovered["random_coins"]
+            self.explorer.tap_canvas(*second.point)
             obs_b = self._settle_reward_popups(
                 "season.treasure_hunt",
                 source="狂飙寻宝投币",
                 prev_random_coins=rc2,
             )
+            if (obs_b.node_id != "season.treasure_hunt" or not obs_b.discovered.get("ready")
+                    or obs_b.discovered.get("random_coins") != rc2-1):
+                # Never repeat a toss merely because the server has not yet updated the board.
+                self.report.status = "toss_unverified"
+                break
             self.report.tosses_performed += 1
             done_so_far += 1
             self._save_daily_local_tosses(done_so_far)
@@ -486,6 +374,11 @@ class TreasureHuntSession:
             )
             self.report.random_coins_after = obs_b.discovered.get("random_coins")
             self.report.lap_progress = obs_b.discovered.get("lap_progress") or self.report.lap_progress
+
+        if self.report.status not in SAFE_TREASURE_STATUSES:
+            self.report.end_balances = self.explorer.floor_balances
+            self.explorer.store.save()
+            return self.report
 
         # 3. Re-open 任务 from board to claim newly completed 投币 3/3 & 连环目标 x2
         obs_m_end = self._open_treasure_missions()
@@ -552,7 +445,9 @@ def run_treasure_hunt_task(context, root, log, args) -> bool:
     if current.get() is not None:
         from .mp_runtime import _emit_mp_gui_log
 
-        if args.mode == "inspect":
+        if rep.status not in SAFE_TREASURE_STATUSES:
+            _emit_mp_gui_log(context, gui_line("狂飙寻宝", treasure_stop_reason(rep.status), level="安全停止"))
+        elif args.mode == "inspect":
             _emit_mp_gui_log(context, gui_line("狂飙寻宝", "只读巡检完成，未投币", level="完成"))
         elif rep.status == "insufficient_random_coins":
             _emit_mp_gui_log(
@@ -571,5 +466,4 @@ def run_treasure_hunt_task(context, root, log, args) -> bool:
                 context,
                 gui_line("狂飙寻宝", f"今日投币 {prog}", f"领奖 {len(rep.missions_claimed)} 项", level="完成"),
             )
-    return True
-
+    return rep.status in SAFE_TREASURE_STATUSES

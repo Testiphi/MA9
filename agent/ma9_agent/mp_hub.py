@@ -6,10 +6,53 @@ import re
 
 from .mp_event_pool import Event, UPPER_TITLES
 from .screen_evidence import Evidence, Word, only
-from .viewport import ViewportLayout
+from .viewport import ViewportLayout, action_layout
 
+_CLOCK = re.compile(r"(?:(\d{1,2})天(\d{1,2})小时|(\d{1,2})小时(\d{1,2})分(?:钟)?)")
 _UNAVAILABLE = re.compile("赛事结束|已结束|未开放|不可用|尚未开始|即将开始|距离开始|敬请期待|领取|解锁|奖励已就绪")
 _TAB_HINTS = {"多人", "多人游戏", "赛季", "每日", "通行证", "单人", "俱乐部"}
+
+
+def home_neighbor_count(others):
+    """Count distinct non-MP slots. A split two-line caption is still one tab."""
+    return sum((
+        bool(others & {"通行证", "传奇通行证"}),
+        bool(others & {"赛季", "赛季赛事"}),
+        bool(others & {"每日", "每日赛事"}),
+        bool(others & {"俱乐部", "我的俱乐部"}),
+        bool(others & {"单人", "单人模式"}),
+    ))
+
+
+def selected_tab_fractions(frame):
+    """White MP tab and neighboring club tab, measured on this capture's control pixels."""
+    import cv2
+    from .viewport import try_to_height_720p
+    from .vision import control_pixels
+
+    canvas, layout = try_to_height_720p(frame)
+    if canvas is None:
+        return 0., 1.
+
+    def fraction(area):
+        x, y, w, h = layout.roi_xywh_to_canvas(area, "center", v_anchor="bottom")
+        patch = control_pixels(canvas, canvas[y:y+h, x:x+w])
+        if not patch.size:
+            return None
+        return cv2.countNonZero(cv2.inRange(patch, (220, 220, 220), (255, 255, 255))) / (w*h)
+
+    tab, club = fraction((690, 630, 120, 55)), fraction((875, 630, 135, 55))
+    return (tab, club) if tab is not None and club is not None else (0., 1.)
+
+
+def _countdown(words):
+    def valid(text):
+        match = _CLOCK.fullmatch(text)
+        if not match:
+            return False
+        days, hours, h, m = map(int, (v or 0 for v in match.groups()))
+        return hours < 24 and m < 60 and days + hours + h + m > 0
+    return only(t for t, _, _ in words if valid(t))
 
 
 def _hub_context(rows, frame=None) -> tuple[Evidence, int, int, int]:
@@ -80,9 +123,48 @@ def columns(arena_x, dx: int = 0):
     return {}
 
 
+def _world_and_arena(rows, arena, dx, dy_mid, dy_bot):
+    """Two cards only. Never infer the absent series from a partial three/four-card read."""
+    x, right = 497 + dx, 783 + dx
+    if (abs(arena.x - right) > 24 or abs(arena.y - (413 + dy_mid)) > 18
+            or not rows.unique((615 + dx, 605 + dy_bot, 948 + dx, 720 + dy_bot),
+                               {"多人", "多人游戏"}, .85)):
+        return None
+    body = tuple(rows.region((dx, 63 + dy_mid, 1280 + dx, 568 + dy_mid), 0))
+    if any(_UNAVAILABLE.search(w.text) or any(s in w.text for s in
+           ("大师系列赛", "试驾挑战", "周末", "未开放", "资格赛")) for w in body):
+        return None
+    world = only(w for w in body if w.text == "世界系列赛")
+    zone = only(w for w in body if w.text.startswith("赛区"))
+    left = only(w for w in body if abs(w.x - x) <= 55 and abs(w.y - arena.y) <= 19)
+    if (not left or left.text not in UPPER_TITLES or not world or not zone
+            or zone.text not in {"赛区IV", "赛区V"} or min(left.score, world.score, zone.score) < .90
+            or not 21 <= world.y - left.y <= 55 or not 21 <= zone.y - arena.y <= 55
+            or abs(world.y - zone.y) > 16 or abs(left.x - x) > 24 or abs(world.x - left.x) > 20
+            or abs(zone.x - arena.x) > 20 or abs(arena.x - left.x - 286) > 24):
+        return None
+    if any(w not in (world, left, arena, zone) and
+           ("系列赛" in w.text or w.text in (*UPPER_TITLES, "对决", "擂台")) for w in body):
+        return None
+    clocks = sorted((w for w in body if _CLOCK.fullmatch(w.text)), key=lambda w: w.x)
+    if len(clocks) != 2 or abs(clocks[0].y - clocks[1].y) > 8:
+        return None
+    for word, card in zip(clocks, (left, arena)):
+        if (word.score < .90 or not _countdown([(word.text, *word.point)])
+                or abs(word.x - card.x) > 24 or abs(word.y - 91 - dy_mid) > 15):
+            return None
+    return Hub(left, arena, {None: x}, True)
+
+
 def read_hub(rows, frame=None):
-    rows, dx, dy_mid, _ = _hub_context(rows, frame)
-    arena = rows.unique((850 + dx, 355 + dy_mid, 1160 + dx, 476 + dy_mid), {"对决", "擂台"}, .90)
+    rows, dx, dy_mid, dy_bot = _hub_context(rows, frame)
+    arena = rows.unique((735 + dx, 355 + dy_mid, 1160 + dx, 476 + dy_mid), {"对决", "擂台"}, .90)
+    if arena and "赛事结束" in rows.all_text and any(
+            w.text in {"赛事结束", "奖励已就绪", "领取"} for w in rows.region(
+                (arena.x-110, 64+dy_mid, arena.x+111, 564+dy_mid), 0)):
+        return None
+    if arena and arena.x < 850 + dx:
+        return _world_and_arena(rows, arena, dx, dy_mid, dy_bot)
     if not arena or not (centers := columns(arena.x, dx)):
         return None
     x = centers[None]
@@ -124,12 +206,103 @@ def read_hub(rows, frame=None):
     return Hub(left, arena, centers, bool(worlds))
 
 
+def world_with_closed_neighbor(rows, frame):
+    """Prove the world column even if the adjacent panel is an ended reward."""
+    if frame is None or isinstance(rows, Evidence):
+        return None
+    from .mp_closed import ended_right_card
+    if ended_right_card(frame, rows, allow_pulse=True) != 2:
+        return None
+    ev, dx, dy, _ = _hub_context(rows, frame)
+    body = tuple(ev.region((dx, 63+dy, 1280+dx, 568+dy), 0))
+    if any(any(tag in w.text for tag in ("试驾挑战", "周末", "大师系列赛", "资格赛", "尚未开放")) for w in body):
+        return None
+    left = only(w for w in body if w.text in UPPER_TITLES)
+    world = only(w for w in body if w.text == "世界系列赛")
+    if (not left or not world or abs(left.x-497-dx)>22 or abs(left.x-world.x)>20
+            or not 21 <= world.y-left.y <= 55 or card_unavailable(ev,left.x,frame=frame)):
+        return None
+    return left
+
+
+def active_pair_before_reward(rows, frame):
+    """The right reward hides its title. Prove both live columns independently."""
+    if frame is None or isinstance(rows, Evidence):
+        return None
+    from .mp_closed import ended_right_card
+    if ended_right_card(frame, rows, allow_pulse=True) != 3:
+        return None
+    ev, dx, dy, _ = _hub_context(rows, frame)
+    body = tuple(ev.region((dx, 63+dy, 1280+dx, 568+dy), 0))
+    if any(any(tag in w.text for tag in ("周末", "资格赛", "尚未开放", "擂台", "对决")) for w in body):
+        return None
+    def named(names):
+        return only(w for w in body if w.text in names)
+    left, world = named(UPPER_TITLES), named({"世界系列赛"})
+    trial, master = named({Event.TRIAL.value}), named({"大师系列赛"})
+    clock = only(w for w in body if abs(w.x-640-dx) < 55 and 65+dy <= w.y <= 130+dy
+                 and _CLOCK.fullmatch(w.text))
+    if (not clock or clock.score < .90 or not _countdown([(clock.text,*clock.point)])
+            or not all(w and w.score >= .90 for w in (left, world, trial, master))):
+        return None
+    for x, title, subtitle in ((355, left, world), (640, trial, master)):
+        if (abs(title.x-x-dx)>22 or abs(title.x-subtitle.x)>20 or not 21 <= subtitle.y-title.y <= 55
+                or card_unavailable(ev,title.x,frame=frame)):
+            return None
+    if abs(left.y-trial.y)>17 or abs(world.y-master.y)>15:
+        return None
+    return left, trial, master, clock
+
+
+def reward_neighbor_pending(words, frame):
+    """A pulse is a reason to wait, never evidence for an entry."""
+    from .screen_risk import PRICE_OR_CONFIRMATION, risk_words, store_grid
+    if frame is None or not action_layout(frame):
+        return False
+    rows, dx, dy, _ = _hub_context(words, frame)
+    text = rows.all_text
+    if ("赛事结束" not in text or "奖励已就绪" not in text or "世界系列赛" not in text
+            or "擂台" in text or "对决" in text or text.count("领取") > 1
+            or PRICE_OR_CONFIRMATION.search(text) or risk_words(words) or store_grid(words,frame=frame)):
+        return False
+    world = rows.unique((310+dx,430+dy,548+dx,480+dy), {"世界系列赛"}, .92)
+    return bool(world and any(abs(world.x-dx-x) < 19 for x in (355,497)))
+
+
+def stable_neighbor_entry(frame, words, read, locate, same):
+    """Require consecutive clear reads of one identity, restarting on a missing label."""
+    prior = seed = None
+    for i in range(10):
+        if i:
+            observed = read()
+            if not observed:
+                return None
+            frame, words = observed
+        if not reward_neighbor_pending(words, frame):
+            return None
+        current = locate(words, frame=frame)
+        if current is not None:
+            if seed is not None and not same(seed, current):
+                return None
+            if prior is not None and same(prior, current):
+                return current
+            seed = current
+        prior = current
+    return None
+
+
 def upper_entry(rows, frame=None):
     """Positive spatial evidence is required even for a familiar title."""
+    original = rows
     rows, dx, dy_mid, dy_bot = _hub_context(rows, frame)
     hub = read_hub(rows, frame=frame)
     if not hub:
-        return None
+        if "赛事结束" not in rows.all_text:
+            return None
+        pair = active_pair_before_reward(original, frame)
+        return pair[0] if pair else world_with_closed_neighbor(original, frame)
+    if Event.TRIAL not in hub.centers:
+        return hub.left if not card_unavailable(rows, hub.left.x, frame=frame) else None
     x = hub.centers[Event.TRIAL]
     trial = rows.unique((x - 48, 355 + dy_mid, x + 49, 462 + dy_mid), {Event.TRIAL.value}, .90)
     if not trial or abs(trial.y - hub.left.y) > 25:

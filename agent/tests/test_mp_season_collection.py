@@ -20,6 +20,24 @@ def lobby(*ended):
 
 
 class SeasonNavigation(TestCase):
+    def test_ended_card_geometry_is_independent_of_bottom_navigation(self):
+        import numpy as np
+        for w, h in ((1280,802),(1280,852),(1600,720)):
+            src, rows = lobby(355,640)
+            frame = np.zeros((h,w,3),np.uint8)
+            dx, dy = (w-1280)//2, (h-720)//2
+            frame[dy:dy+566,dx:dx+1280] = src[:566]
+            frame[h-100:,dx:dx+1280] = src[-100:]
+            for word in rows:
+                x, y, bw, bh = word["box"]
+                word["box"] = [x+dx, y+(h-720 if y>600 else dy), bw, bh]
+            with self.subTest(size=(w,h)):
+                self.assertEqual([c.claim for c in season_cards(frame,rows)],
+                                 [(dx+355,dy+527),(dx+640,dy+527)])
+                self.assertFalse(season_cards(frame,rows+[ui.word("领取",dx+933,dy+528)]))
+                frame[h-100:,dx+875:dx+1010] = 255
+                self.assertFalse(season_cards(frame,rows))
+
     def run_pages(self, pages, *, enabled=True, stop=False):
         ctrl = ui._FakeController()
         ctx = ui._FakeContext(ctrl)
@@ -63,6 +81,26 @@ class SeasonNavigation(TestCase):
         g, fresh = lobby(640)
         low = [dict(r, text="20,123+") if r["text"] == "22,345+" else r for r in fresh]
         self.assertEqual(self.run_pages([(f, rows)]*3+[(g, low)]), (False, [("click", 355, 527)]))
+
+    def test_placement_and_claim_use_opposite_bottom_anchors(self):
+        from ma9_agent.mp_closed import league_award
+        import numpy as np
+        for width, height in ((1280,720),(1280,802),(1280,852),(1600,720)):
+            dx, dy = width-1280, height-720
+            f = np.full((height,width,3),42,np.uint8)
+            f[616+dy:689+dy, 1018+dx:1241+dx] = (0,216,252)
+            words = [ui.word(t, x, y) for t, x, y in (
+                ("联赛奖励",292,53), ("联赛最终排名的奖励",331,156),
+                ("评级分",112,634+dy), ("排名",313,634+dy),
+                ("1,867",119,662+dy), ("11,592",372,663+dy), ("领取",1129+dx,652+dy))]
+            self.assertEqual(league_award(f,words), ((1129+dx,652+dy),(1867,11592)))
+            self.assertIsNone(league_award(f,words+[ui.word("购买",width-35, height-32,.05)]))
+            self.assertIsNone(league_award(f,words[:-1]+[ui.word("领取",812,652+dy)]))
+            if (width,height) == (1280,720):
+                padded = np.pad(f, ((0,0),(160,160),(0,0)))
+                shifted = [dict(r,box=[r["box"][0]+160,*r["box"][1:]]) for r in words]
+                self.assertEqual(league_award(padded,shifted), ((1289,652),(1867,11592)))
+                self.assertIsNone(league_award(padded,words))
 
     def test_league_reward_and_return_are_separate_verified_actions(self):
         f = ui.blank()

@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from .device_port import as_device_port
-from .free_rewards import FreeRewardsSession
+from .free_rewards import FreeRewardsSession, finish_reward_handoff
 from .milestone_archive import record_session_event
 from .nav_index import NavExplorer
 from .task_options import action_object, attachment
@@ -69,11 +69,9 @@ def ensure_home_handoff(
     """Safely return from any sub-page / free reveal screen to ``home.*`` before switching modes."""
     port = as_device_port(context_or_port)
     explorer = NavExplorer(port, Path(root), ocr_fn=ocr_fn)
-    obs = explorer.observe()[2]
+    obs = finish_reward_handoff(explorer, explorer.observe()[2])
     if obs.node_id == "reward.reveal":
-        port.tap(640, 660, anchor="center", v_anchor="bottom")
-        port.sleep(1.4)
-        obs = explorer.observe()[2]
+        return False
     if obs.is_home:
         return True
     final_obs = explorer.navigate_to("home.*", max_hops=max_hops)

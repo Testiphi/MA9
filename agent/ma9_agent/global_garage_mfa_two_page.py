@@ -424,14 +424,11 @@ def _run_collection(context, root, mode, *, monotonic, sleep, identity, qpc,
             # Original validated BGR reference, persisted before any OCR/parser.
             return {"frame": frame, "image": image}
         # Read the same validated host pixels; never controller cached_image.
-        from maa.pipeline import JOCR, JRecognitionType
+        from .selection_runtime import read_ocr_region
+        from .viewport import full_frame_roi
         state["stage"] = "capture.context_ocr"
-        detail = context.run_recognition_direct(JRecognitionType.OCR, JOCR(roi=OCR_ROI), image)
+        words = read_ocr_region(context, image, full_frame_roi(image), required=True)
         guard()
-        if detail is None:
-            raise RuntimeError("context_ocr_not_started")
-        words = [{"text": item.text, "confidence": float(item.score), "box": list(item.box)}
-                 for item in detail.all_results]
         if _segment is not None and _segment.owner.segment_limit in (8, 16, 32, 96):
             # Keep the original full-frame readings apart from name-atlas OCR.
             full_frame_words = copy.deepcopy(words)
@@ -446,13 +443,8 @@ def _run_collection(context, root, mode, *, monotonic, sleep, identity, qpc,
         if atlas is not None:
             guard()
             state["stage"] = "capture.context_name_ocr"
-            detail = context.run_recognition_direct(JRecognitionType.OCR,
-                JOCR(roi=(0, 0, atlas.shape[1], atlas.shape[0])), atlas)
+            enhanced = read_ocr_region(context, atlas, full_frame_roi(atlas), required="context_name_ocr_not_started")
             guard()
-            if detail is None:
-                raise RuntimeError("context_name_ocr_not_started")
-            enhanced = [{"text": item.text, "confidence": float(item.score), "box": list(item.box)}
-                        for item in detail.all_results]
             if _segment is not None and _segment.owner.segment_limit in (8, 16, 32, 96):
                 frame["name_atlas_ocr"] = f"frame-{logical_id:03d}.atlas-ocr.json"
                 _write_json(folder / frame["name_atlas_ocr"], {"words": enhanced, "mapping": mapping})
@@ -491,13 +483,9 @@ def _run_collection(context, root, mode, *, monotonic, sleep, identity, qpc,
                     guard()
                     started = monotonic()
                     state["stage"] = "capture.context_field_roi_ocr"
-                    detail = context.run_recognition_direct(JRecognitionType.OCR,
-                        JOCR(roi=(left, top, right-left, bottom-top)), image)
+                    local = read_ocr_region(context, image, (left, top, right-left, bottom-top),
+                                    required="context_field_roi_ocr_not_started")
                     guard()
-                    if detail is None:
-                        raise RuntimeError("context_field_roi_ocr_not_started")
-                    local = [{"text": item.text, "confidence": float(item.score), "box": list(item.box)}
-                             for item in detail.all_results]
                     updated, adoption = adopt_selective_roi(image, words, state["catalog"],
                         card, field, local, parser_flags=flags)
                     guard()

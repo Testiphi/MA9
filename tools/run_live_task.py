@@ -15,9 +15,13 @@ import time
 from pathlib import Path
 
 from maa.agent_client import AgentClient
-from maa.controller import AdbController
 from maa.resource import Resource
 from maa.tasker import Tasker
+
+if __package__:
+    from .desktop_device import desktop_controller, load_desktop_resource
+else:
+    from desktop_device import desktop_controller, load_desktop_resource
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,9 +39,8 @@ def main() -> int:
     debug.mkdir(exist_ok=True)
     Tasker.set_log_dir(str(debug / "live_maa"))
     resource = Resource()
-    if not resource.post_bundle(ROOT / "assets/resource").wait().succeeded:
-        raise RuntimeError("resource load failed")
-    controller = AdbController(args.adb, args.address)
+    load_desktop_resource(resource, ROOT / "assets/resource")
+    controller = desktop_controller(args.adb, args.address)
     controller.set_screenshot_target_short_side(720)
     if not controller.post_connection().wait().succeeded:
         raise RuntimeError("ADB connection failed")

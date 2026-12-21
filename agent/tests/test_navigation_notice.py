@@ -105,6 +105,52 @@ class NoticeTests(TestCase):
             self.assertFalse(ok)
             self.assertEqual(self.ctrl.actions, [])
 
+    def test_rookie_star_beside_closed_reward_needs_two_new_clean_frames(self):
+        import numpy as np
+        from types import SimpleNamespace
+        from ma9_agent.common_popups import hub_reference
+        from ma9_agent.daily_loot import Loot
+
+        for h in (720,802):
+            dy=(h-720)//2
+            f, wallet = ui.screen(np.zeros((h,1280,3),np.uint8))
+            f[h-90:h-35,690:810] = 255
+            f[512+dy:544+dy,825:1025] = (15,202,251)
+            for j, width in enumerate([2,2,3,6,12,12,10,8,8,8,8,4]):
+                f[173+dy+j,639-width//2:639-width//2+width] = (121,192,225)
+            base = [ui.word(t,x,y+dy) for t,x,y in (
+                ("幽灵系列赛",355,419),("世界系列赛",355,456),("10天01小时",355,90),
+                ("试驾挑战",640,418),("大师系列赛",640,455),("03天01小时",640,90),
+                ("赛事结束",925,92),("奖励已就绪",925,480),("领取",925,528))]
+            base.extend([*wallet,ui.word("多人",780,h-62),token("小白",.998,(600,193+dy,77,45))])
+            glyph = token("￥",.17,(629,169+dy,17,17))
+            rows = [*base,glyph]
+            self.assertTrue(hub_price_recheck(rows,f))
+            self.assertEqual(hub_reference(f,rows),hub_reference(f,base))
+            self.assertIsNotNone(hub_reference(f,rows))
+            self.assertEqual(classify_common_popup(rows,frame=f).kind.value,"forbidden_purchase")
+            for bad in ([*base,dict(glyph,confidence=.80)],[*rows,ui.word("确认购买",300,301,.01)],
+                        [*rows,ui.word("35",662,180+dy)], [w for w in rows if w["text"]!="领取"],
+                        [dict(w,text="职业") if w["text"]=="小白" else w for w in rows]):
+                self.assertFalse(hub_price_recheck(bad,f))
+            def review(pages):
+                state = SimpleNamespace(frame=f,rows=rows,ctx=self.ctx,n=0,record=lambda *_a,**_k:None)
+                def read():
+                    state.n += 1
+                    state.rows = next(pages)
+                state.read = read
+                with patch("ma9_agent.daily_loot.wait_or_stop"):
+                    return Loot._recheck_multiplayer_tab(state), state.n
+
+            self.assertEqual(review(iter([base,rows,base,base])),(True,4))
+            for pages in ([rows]*6,[base,[*base,ui.word("确认",505,530,.02)]],
+                          [base,[dict(w,text="1,220+") if w["text"]=="1,234+" else w for w in base]]):
+                with self.assertRaises(RuntimeError):
+                    review(iter(pages))
+            self.assertEqual(self.ctrl.actions,[])
+            f[166+dy:193+dy,608:662] = 0
+            self.assertFalse(hub_price_recheck(rows,f))
+
     def test_three_card_ranks_need_both_gold_stars_and_an_isolated_symbol(self):
         f, wallet = ui.screen(ui.blank())
         for x in (625, 654):

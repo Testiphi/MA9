@@ -13,6 +13,7 @@ from maa.agent.agent_server import AgentServer
 from maa.context import Context
 from maa.custom_action import CustomAction
 
+from ma9_agent.vision_nodes import recognize
 from ma9_agent.runtime_config import RuntimeConfig
 from ma9_agent.daily_event_options import daily_event_options
 from ma9_agent.mp_options import MP_UNIVERSAL_CONFIG_NODES, resolve_mp_loop_params
@@ -158,7 +159,7 @@ class SelectionDiagnoseAction(CustomAction):
 
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         del argv
-        frame = context.tasker.controller.post_screencap().get(wait=True)
+        frame = frame_of(context)
         checks = {
             "selection_owned_on": "多人准备_仅拥有已开启",
             "selection_owned_off": "多人准备_开启仅拥有",
@@ -166,7 +167,7 @@ class SelectionDiagnoseAction(CustomAction):
         }
         hits = {}
         for label, node in checks.items():
-            result = context.run_recognition(node, frame)
+            result = recognize(context, node, frame)
             hits[label] = bool(result and result.hit)
         if hits["selection_owned_on"] and not hits["selection_owned_off"]:
             state = "selection_owned_on"
@@ -197,12 +198,12 @@ class VehicleRecognizeAction(CustomAction):
     def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
         del argv
         config = RuntimeConfig.load(find_project_root())
-        frame = context.tasker.controller.post_screencap().get(wait=True)
+        frame = frame_of(context)
         states = {
             "owned_on": "多人准备_仅拥有已开启",
             "owned_off": "多人准备_开启仅拥有",
         }
-        matched = {key: bool((result := context.run_recognition(node, frame)) and result.hit)
+        matched = {key: bool((result := recognize(context, node, frame)) and result.hit)
                    for key, node in states.items()}
         state = "owned_on" if matched["owned_on"] else "owned_off" if matched["owned_off"] else "unknown"
         garage_path = config.project_root / "config/garage.json"
@@ -246,8 +247,8 @@ class SelectRecommendedAction(CustomAction):
         round_prefix = prefix.split("服务器恢复", 1)[0]
         server_close = round_prefix + "服务器错误关闭"
         if result["status"] not in {"selected", "fallback"}:
-            frame = context.tasker.controller.post_screencap().get(wait=True)
-            server = context.run_recognition(server_close, frame)
+            frame = frame_of(context)
+            server = recognize(context, "服务器错误关闭", frame)
             if server and server.hit:
                 result["status"] = "server_error"
         destination = config.project_root / "debug" / "selection_runtime.json"
@@ -1480,8 +1481,8 @@ class MPAllMilestonesAction(CustomAction):
         if stopping(context) or argv.node_name not in ("持续运行入口", "多人_全部刷满入口"):
             return False
         try:
-            from datetime import date
-            day = date.today()
+            from ma9_agent.daily_loot import game_date
+            day = game_date()
             params = json.loads(argv.custom_action_param or "{}")
             chain = params == {"mode": "all_then_loot"}
             if chain != (argv.node_name == "持续运行入口") or (not chain and params != {"mode": "all_milestones"}):
@@ -1509,7 +1510,7 @@ class MPAllMilestonesAction(CustomAction):
                     if not wake_and_prepare(context, root, option(context, "渠道", "channel", "自动"),
                                             multiplayer=True):
                         return False
-                    if date.today() != day:
+                    if game_date() != day:
                         raise RuntimeError("日期切换，请复核赛事")
                 elif not reach_multiplayer(context, root, "all", collect_ended=True):
                     return False
@@ -1527,7 +1528,7 @@ class MPAllMilestonesAction(CustomAction):
                     from ma9_agent.daily_loot import run
                     from ma9_agent.navigation import recover_navigation
                     stage("返回每日赛事", evidence="debug/mp_milestones/latest.json")
-                    if date.today() != day or not recover_navigation(context, root, "daily"):
+                    if game_date() != day or not recover_navigation(context, root, "daily"):
                         return False
                     _emit_mp_gui_log(context, "多人已刷满，转入车辆战利品循环" if report["status"] == "completed"
                                      else "多人仍有未完成项，转入车辆战利品循环")

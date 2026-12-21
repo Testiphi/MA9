@@ -5,7 +5,7 @@ import cv2
 import numpy as np
 
 from .currency_guard import is_forbidden_purchase_visual
-from .popup_vision import find_modal_pink_close_x, never_show_label, reminder_words
+from .popup_vision import modal_close_evidence, never_show_label, reminder_words
 from .screen_evidence import Evidence, center, compact, confidence, merged
 from .screen_risk import CRITICAL, SPEND, spend_text, store_grid
 
@@ -81,7 +81,8 @@ def passive_screen(frame, rows, *, bgr=True):
                 hits.append(r)
         return hits[0] if len(hits) == 1 else None
 
-    cross = find_modal_pink_close_x(frame, bgr=bgr)
+    close = modal_close_evidence(frame, bgr=bgr)
+    cross = close.point
     ignored = []
     if (cross and 1140 <= cross[0] < 1220 and 100 <= cross[1] < 165
             and at("信息", 635, 130) and at("欢迎来到对决模式", 640, 215)
@@ -91,11 +92,11 @@ def passive_screen(frame, rows, *, bgr=True):
         if reminder_words(rows) or any(never_show_label(r.get("text")) for r in rows):
             return None
         kind = "duel_info"
-    elif (not cross and at("恭喜!?", 250, 52) and at("擂台币", 468, 263)
+    elif (not close.candidate and at("恭喜!?", 250, 52) and at("擂台币", 468, 263)
           and at("蓝币", 710, 263) and at("[0-9]+", 405, 452) and at("[0-9]+", 650, 452)):
         ignored.append(at("蓝币", 710, 263))
         kind = "rank_countup"
-    elif (not cross and at("恭喜!?", 630, 45) and at("你获得了这些奖励", 640, 90)
+    elif (not close.candidate and at("恭喜!?", 630, 45) and at("你获得了这些奖励", 640, 90)
           and at("点击任意位置跳过", 640, 664)):
         for x in (640, 514):
             trade = at("交易价格:", x, 504)

@@ -15,7 +15,7 @@ from .common_popups import (CommonPopupKind, PopupActionKind, navigation_wait, c
 from .gauntlet_guard import DailyGuard, Halt, Sample, reject_risk
 from .mp_classic_screen import read_mp_lobby_status
 from .mp_event_pool import Event, canonical_goal
-from .mp_hub import upper_entry
+from .mp_hub import home_neighbor_count, read_hub, upper_entry
 from .mp_event_rewards import settlement_button, rating_offer, reward_badge_wait
 from .screen_risk import CRITICAL, PRICE_OR_CONFIRMATION, hub_price_recheck, reminder_conflict, review_delay, risk_words
 from .screen_evidence import Evidence, merged, only
@@ -27,7 +27,8 @@ from .mp_control import stopping
 from .selection_runtime import frame_of, ocr_roi
 from .td_hud_reader import is_race_hud_alive
 from .track_recognizer import mp_navigation_blocked
-from .viewport import full_frame_roi, layout_of_frame, try_to_height_720p
+from .viewport import action_layout, full_frame_roi, layout_of_frame, snapshot_canvas, template_scales, try_to_height_720p
+from .vision import best_template_peak, changed_fraction, control_pixels, stable_control as _stable_control
 
 
 def _home_point(frame) -> tuple[int, int]:
@@ -38,18 +39,34 @@ def _back_point(frame, ref=(40, 30)) -> tuple[int, int]:
     return layout_of_frame(frame).point_to_canvas(ref, "left", v_anchor="top")
 
 
-def _home_icon(frame, template):
+def _home_icon(frame, template, *, discovery=False):
+    """Verify the house at its top-right anchor. The looser index is read-only."""
     canvas, layout = try_to_height_720p(frame)
-    if template is None or canvas is None:
+    if (canvas is None or getattr(template, "shape", ()) != (46, 47, 3)
+            or not cv2.meanStdDev(template)[1].any()):
         return False
-    x0 = max(0, min(canvas.shape[1] - 60, int(round(layout.x_to_canvas(1220, "right")))))
-    region = canvas[:60, x0:x0 + 60]
-    if region.shape[0] < template.shape[0] or region.shape[1] < template.shape[1]:
+    x, y = layout.point_to_canvas((1250, 30), "right", v_anchor="top")
+    left = x - (42 if discovery else 30)
+    samples = {1.0: template}
+    for scale in template_scales(canvas.shape[0], rounded=True)[1:]:
+        samples[scale] = cv2.resize(template, (round(47 * scale), round(46 * scale)),
+                                    interpolation=cv2.INTER_LINEAR)
+    bounds = (left, 0, x + 30, 60)
+    peak = best_template_peak(canvas, bounds, template, samples.items(), fixed_centers=True)
+    if peak is None:
         return False
-    _, score, _, (x, y) = cv2.minMaxLoc(cv2.matchTemplate(region, template, cv2.TM_CCOEFF_NORMED))
-    h, w = template.shape[:2]
-    return (score >= .94 and abs(x-7) <= 2 and abs(y-7) <= 2
-            and cv2.absdiff(region[y:y+h, x:x+w], template).mean() < 14)
+    cx, cy = peak.center
+    if discovery:
+        if peak.score < .90 or not left + 23 <= cx <= x + 6 or abs(cy - y) > 5:
+            return False
+    elif peak.score < .94 or abs(cx - x) > 2 or abs(cy - y) > 2:
+        return False
+    l, t, w, h = peak.box
+    # Keep the raw spatial match. Only the final colour comparison needs
+    # the same measured white as the back arrow and the other tab controls.
+    patch = control_pixels(canvas, canvas[t:t+h, l:l+w])
+    diff = cv2.absdiff(patch, samples[peak.scale]).mean()
+    return bool(diff < (20 if discovery else 14))
 
 
 def navigation_template(root):
@@ -141,6 +158,34 @@ def _n74_stage_claim(frame, words, home, target):
             and not re.search("确定|确认|取消|是否|放弃|恭喜|比赛结果|广告|售价|燃油|试驾|支付|礼包|CONFIRM|CANCEL", merged(words)))
 
 
+def _season_pack_close(frame, words, popup):
+    """Only the live X of a verified Special Event drop table can close it."""
+    if (not popup or popup.kind != CommonPopupKind.GENERIC_MODAL_CLOSE_X
+            or popup.action != PopupActionKind.CLICK_CLOSE_X or not popup.target):
+        return
+    from .nav_index import control_allowed
+    from .popup_vision import find_modal_pink_close_x
+    from .screen_risk import store_grid
+
+    ev = Evidence.for_frame(words, frame)
+    if (risk_words(words) or PRICE_OR_CONFIRMATION.search(ev.all_text) or store_grid(words, frame=frame)
+            or re.search("免费|购买|领取|放弃|刷新|支付|消耗|再开|再抽|跳过|BUY|CLAIM", ev.all_text)
+            or not control_allowed(frame, words, popup.target)):
+        return
+    layout = layout_of_frame(frame)
+    for name, bounds in (("特殊赛事包", (85, 138, 225, 196)),
+                         ("此包内可能包含的物品", (95, 190, 265, 237)),
+                         ("掉落几率", (980, 208, 1140, 265))):
+        word = only(w for w in ev.words if w.text == name)
+        region = layout.bounds_ltrb_to_canvas(bounds, "center", v_anchor="center")
+        if not word or word.score < .90 or not word.inside(region):
+            return
+    x, y = popup.target
+    l, t, r, b = layout.bounds_ltrb_to_canvas((1140, 143, 1218, 202), "center", v_anchor="center")
+    if l <= x < r and t <= y < b and find_modal_pink_close_x(frame) == popup.target:
+        return popup.target
+
+
 def _event_unlock_later(frame, words, popup):
     """Only the white defer button on the full-page Special Events unlock."""
     canvas, layout = try_to_height_720p(frame)
@@ -174,7 +219,7 @@ def _event_unlock_later(frame, words, popup):
         return later
 
 
-def route(frame, words, goal, home, *, waking=False):
+def route(frame, words, goal, home, *, waking=False, skip_unlisted=False):
     goal = canonical_goal(goal)
     layout = layout_of_frame(frame)
     ev = Evidence.for_frame(words, frame)
@@ -201,12 +246,12 @@ def route(frame, words, goal, home, *, waking=False):
         clue = _home_symbol_recheck(frame, words, waking=waking)
         if clue:
             return clue, None
-    if reward_badge_wait(words, popup) or weak_rating_price(frame, words, popup) is not None:
+    if reward_badge_wait(words, popup, frame=frame) or weak_rating_price(frame, words, popup) is not None:
         return "recheck_price", None
     wait = navigation_wait(frame, words, popup)
     if wait:
         return wait, None
-    if not popup and rating_offer(words):
+    if not popup and rating_offer(words, frame=frame):
         return "animation", None
     if "点击任意位置跳过" in merged(words):
         from .passive_screen import reward_reveal, reveal_symbol_wait
@@ -236,6 +281,9 @@ def route(frame, words, goal, home, *, waking=False):
         return "dismiss", popup.kind
     if goal == "gauntlet":
         from .gauntlet_controls import winning_dialog
+        from .mp_closed import ended_right_card
+        if skip_unlisted and not popup and ended_right_card(frame, words):
+            return "ready", "right_card_ended"
         if winning_dialog(words):
             # The daily loop verifies the previous series and both time columns.
             return "ready", "winning_finish_dialog"
@@ -268,8 +316,14 @@ def route(frame, words, goal, home, *, waking=False):
         from .common_popups import club_later
         point = club_later(frame, words, popup)
         return ("club_later", point) if point else ("animation", None)
+    if popup and popup.reason == "season_welcome_notice":
+        if popup.action == PopupActionKind.CLICK_TARGET and popup.target:
+            return "event_unlock_later", popup.target
+        return "animation", None
     # Use navigation's three-frame control check. A generic "later" OCR
     # detection or a fallback coordinate alone never grants this action.
+    if goal == "main" and (close := _season_pack_close(frame, words, popup)):
+        return "season_pack_close", close
     if later := _event_unlock_later(frame, words, popup):
         return "event_unlock_later", later
     if popup and (is_checkbox_guide(popup) or
@@ -289,10 +343,18 @@ def route(frame, words, goal, home, *, waking=False):
         if _back_arrow(frame):
             return "back_menu", back_pt
     hub = milestone_events(words, frame=frame)
+    if skip_unlisted and isinstance(goal, Event) and hub is None and not popup:
+        from .mp_hub import world_with_closed_neighbor
+        if world_with_closed_neighbor(words, frame):
+            return "ready", "event_absent"
     if hub is not None and (goal == "classic" or isinstance(goal, Event)):
         from .mp_closed import closed_cards
-        if (None if goal == "classic" else goal) in closed_cards(words):
+        if (None if goal == "classic" else goal) in closed_cards(words, frame=frame):
             return "ready", "event_ended"
+        if skip_unlisted and isinstance(goal, Event) and goal not in hub:
+            layout_hub = read_hub(words, frame=frame)
+            if layout_hub and goal not in layout_hub.centers:
+                return "ready", "event_absent"
     mp_tab_area = layout.bounds_ltrb_to_canvas((660 - tab_pad, 605, 908 + tab_pad, 720), "center", v_anchor="bottom")
     daily_tab_area = layout.bounds_ltrb_to_canvas((440 - tab_pad, 605, 680 + tab_pad, 720), "center", v_anchor="bottom")
     if goal == "classic" and upper_entry(words, frame=frame) and any(
@@ -320,13 +382,7 @@ def route(frame, words, goal, home, *, waking=False):
     tab = [(x, y) for t, x, y in words_in(ev, mp_click_area, .85)
            if t in ("多人", "多人游戏", "MULTIPLAYER")]
     others = {t for t, _, _ in words_in(ev, all_tabs_area, .8)}
-    distinct_home_slots = sum((
-        bool(others & {"通行证", "传奇通行证"}),
-        bool(others & {"赛季", "赛季赛事"}),
-        bool(others & {"每日", "每日赛事"}),
-        bool(others & {"俱乐部", "我的俱乐部"}),
-        bool(others & {"单人", "单人模式"}),
-    ))
+    distinct_home_slots = home_neighbor_count(others)
     if (len(tab) == 1 and len(others & {"每日", "赛事", "通行证", "俱乐部", "单人", "单人模式", "赛季"}) >= 2) or (
         len(tab) == 0 and goal in ("main", "daily") and distinct_home_slots >= 3
     ):
@@ -358,18 +414,14 @@ def route(frame, words, goal, home, *, waking=False):
     return None
 
 
-def _stable_control(images, box):
-    y, x, width, height = box
-    samples = [image[y:y+height, x:x+width] for image in images]
-    return all((cv2.absdiff(a, b).mean(axis=2) > 40).mean() <= .08
-               for a, b in zip(samples, samples[1:]))
-
-
 def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sleep=time.sleep,
                        monotonic=time.monotonic, report=None, interrupted=False, startup=None, huawei=False,
                        checkpoint=None, menu_only=False, collect_ended=False):
     """Own only free transitions before a new task. No Start, account or wallet action."""
     from .mp_runtime import _emit_mp_gui_log
+
+    from .device_port import CaptureOverlay
+    from .popup_vision import daily_offer_layout
 
     goal = canonical_goal(goal)
     native = capture is frame_of
@@ -377,6 +429,7 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
     claims = SeasonCollection() if collect_ended and not menu_only else None
     folder = getattr(getattr(context, "storage", None), "data_root", root) / "debug/navigation"
     guard = DailyGuard(context, capture, ocr, sleep, folder if native else None, checkpoint=checkpoint)
+    offer_overlay = CaptureOverlay(context, guard.wait)
     home = navigation_template(root)
     started = monotonic()
     trace = report if report is not None else {}
@@ -398,13 +451,15 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
     ads = []
     repeated_ad = 0
     price_rechecks = 0
-    price_reference = None
+    price_reference = grid_review = None
     season_reference = None
+    reward_reference = None
     banner_wallet = None
     reveal_seconds = 0.
     last_reveal = None
     reported_clues = set()
-    cup_home = None
+    cup_home = gallery_reference = None
+    gallery_index = 0
     notice_started = None
     labels = dict(back="返回上一级", home="返回游戏首页", tab="进入多人游戏", garage_tab="进入车库",
                   standings="继续上一局结算", rewards="继续比赛奖励", skip_ad="跳过广告", showcase="继续免费奖励页")
@@ -415,14 +470,14 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
 
     def hold_for_price(key):
         nonlocal previous, ready_since, price_rechecks
-        if key not in ("recheck_price", "recheck_star", "recheck_wallet"):
+        if key not in ("recheck_price", "recheck_star", "recheck_wallet", "recheck_token"):
             return False
         previous = ready_since = None
         price_rechecks += 1
         step.update(page_risk="unverified_spend", retry=price_rechecks)
         if key not in reported_clues:
             reported_clues.add(key)
-            clue = {"recheck_star":"车辆星级处疑似货币符号","recheck_wallet":"顶部余额图标疑似货币符号"}.get(key,"疑似价格提示")
+            clue = {"recheck_token":"单人条件奖励含蓝币字样", "recheck_star":"车辆星级处疑似货币符号","recheck_wallet":"顶部余额图标疑似货币符号"}.get(key,"疑似价格提示")
             _emit_mp_gui_log(context, f"{prefix} · {hint} · {clue}，暂停点击并重新识别")
         if price_rechecks > 6:
             raise Halt("popup:unverified_price_persisted")
@@ -439,7 +494,8 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
             raise Halt("导航超时")
 
     def inspect(frame, *, first=False):
-        nonlocal hint, cup_home, price_reference, season_reference, banner_wallet
+        nonlocal gallery_reference, gallery_index
+        nonlocal hint, cup_home, price_reference, season_reference, banner_wallet, reward_reference, grid_review
         words = ocr(context, frame, full_frame_roi(frame))
         check()
         if (goal == "gauntlet" and "对手信息" in merged(words) and "用户ID" in merged(words)
@@ -448,6 +504,26 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
             check()
         hint = _menu_hint(frame, words, home)
         step["screen"] = hint
+        if (goal == "classic" and menu_only and not price_reference and not (join and join.pending)
+                and (grid_review or "车辆选择" in merged(words) and risk_words(words))):
+            from .car_slots import stationary_with_wallet
+            from .mp_slot_screen import grid_reference
+            popup = classify_common_popup(words, frame=frame, allow_settlement=True)
+            suspect = bool(popup and popup.kind == CommonPopupKind.FORBIDDEN_PURCHASE
+                           and popup.reason == "unverified_spend")
+            reference = grid_reference(frame, words, suspect=suspect) if _home_icon(frame, home) else None
+            if grid_review and (not reference or reference != grid_review[0]
+                                or not stationary_with_wallet(grid_review[1], frame)):
+                raise Halt("popup:unverified_spend")
+            if suspect and reference:
+                if not grid_review:
+                    frozen = snapshot_canvas(frame)
+                    if frozen is None:
+                        raise Halt("popup:unverified_spend")
+                    grid_review = reference, frozen
+                return "recheck_price", None
+            if grid_review and (popup or risk_words(words)):
+                raise Halt("popup:unverified_spend")
         # Keep this binding through the final pre-input capture. A different
         # clean page cannot settle a suspicion about an earlier hub.
         if price_reference and hub_reference(frame, words) != price_reference:
@@ -484,12 +560,52 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
                 raise Halt("popup:unverified_spend")
             point, season_reference = proof
             return "season_claim", point
-        # A completed cup can be followed by the zero-ticket task. Never
+        # A stage may be left on screen between queue items. A positive
+        # token caption can only reset the clean-frame count, never grant a tap.
+        if reward_reference or (menu_only and not result and not price_reference
+                                and "单人奖励" in merged(words) and "蓝币" in merged(words)):
+            from .season_special import return_reward_reference
+            reference = (return_reward_reference(root, frame, words, reward_reference)
+                         if not result and _home_icon(frame, home) else None)
+            if reward_reference and reference != reward_reference:
+                raise Halt("赛季奖励卡、票数或余额发生变化，未操作")
+            if reference:
+                reward_reference = reference
+                if risk_words(words):
+                    return "recheck_token", None
+                result = route(frame, words, goal, home, waking=bool(join))
+                if result != ("home", _home_point(frame)):
+                    raise Halt("未连续确认赛季条件页的主页图标")
+        if gallery_reference or (menu_only and not result and join and not join.pending
+                and (goal == "classic" or isinstance(goal, Event)) and "精选奖励" in merged(words)
+                and "级杯" in merged(words) and _home_icon(frame, home)):
+            from .daily_loot import cup_gallery_home
+            try:
+                gallery = cup_gallery_home(root, frame, words, lambda g: ocr(context, g, full_frame_roi(g)),
+                                           previous=gallery_reference, index=gallery_index)
+            except RuntimeError as exc:
+                raise Halt("杯赛卡包或价格未确认，未操作") from exc
+            if gallery_reference and (not gallery or result or not _home_icon(frame, home)):
+                raise Halt("杯赛页面、票数或余额变化，未操作")
+            if gallery:
+                gallery_reference, clean = gallery
+                if not clean:
+                    return "recheck_price", None
+                gallery_index += 1
+                # A gallery's 领取 can resemble a settlement control. Neither
+                # page may send that input here. All route vetoes still apply.
+                checked = route(frame, clean, goal, home, waking=True, skip_unlisted=True)
+                if checked not in (None, ("home", _home_point(frame))):
+                    raise Halt("杯赛返回入口未确认，未操作")
+                step["screen"] = "每日赛事 · 已核实杯赛列表"
+                return "cup_home", _home_point(frame)
+        # A completed cup can precede another task in either queue. Never
         # strip reward captions in generic navigation or for any other tap.
-        if (not result and (not join or not join.pending) and goal in ("main", "daily", "all")
+        if (not result and (not join or not join.pending)
+                and (goal in ("main", "daily", "all", "gauntlet", "classic", "garage") or isinstance(goal, Event))
                 and "级杯" in merged(words) and "蓝币" in merged(words) and _home_icon(frame, home)):
             from .daily_events import cup_home_evidence
-            proof = cup_home_evidence(root, frame, words)
+            proof = cup_home_evidence(root, frame, words, reread=lambda roi: ocr(context, frame, roi))
             if proof:
                 hub, checked = proof
                 if cup_home and cup_home != hub:
@@ -500,14 +616,17 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
                     step["screen"] = f"{hub.title} 级杯 · 已核实三栏单人奖励"
                     return "cup_home", home_pt
         cup_home = None
-        result = result or route(frame, words, goal, home, waking=bool(join and not join.pending)) or ("unknown", None)
+        result = result or route(frame, words, goal, home, waking=bool(join and not join.pending),
+                                 skip_unlisted=menu_only) or ("unknown", None)
+        if grid_review and result != ("home", _home_point(frame)):
+            raise Halt("popup:unverified_spend")
         if menu_only and result[0] in ("standings", "rewards", "skip_ad", "showcase"):
             raise Halt("daily_recovery_unverified")
         if result[0] == "recheck_price" and hub_price_recheck(words, frame):
             price_reference = hub_reference(frame, words)
             if not price_reference:
                 raise Halt("popup:unverified_spend")
-        elif price_reference and (risk_words(words) or result[0] in ("dismiss", "huawei", "event_unlock_later", "club_later")):
+        elif price_reference and (risk_words(words) or result[0] in ("dismiss", "huawei", "event_unlock_later", "club_later", "season_pack_close")):
             raise Halt("popup:unverified_spend")
         if claims and not (join and join.pending):
             result = claims.observe(frame, words, result)
@@ -522,11 +641,18 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
                 guard.wait(review_delay(.35, price_rechecks) if price_reference else .35)
             check()
             frame = guard.capture("navigation")
+            frame = offer_overlay.clean_panel(frame, lambda: guard.capture("offer_clean"), daily_offer_layout)
+            if frame is None:
+                raise Halt("登录礼包画面变化，未操作")
+            if offer_overlay.hidden:
+                trace["clean_offer"] = True
             signature = hashlib.sha256(cv2.resize(frame, (32,18), interpolation=cv2.INTER_AREA)).hexdigest()[:12]
             step = dict(attempt=attempt+1, elapsed=round(monotonic()-started, 2), frame=signature,
                         page_risk="unverified", action_risk="no_input")
             steps.append(step)
             key, target = inspect(frame, first=True)
+            if offer_overlay.hidden and key != "dismiss":
+                raise Halt("登录礼包未确认，未操作")
             if (join or (claims and claims.pending)) and (key, target) == ("animation", "pack_reveal"):
                 now = monotonic()
                 if last_reveal is not None:
@@ -623,7 +749,7 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
                 y_bot = int(round(layout_of_frame(frame).y_to_canvas(610, "bottom")))
                 sample = cv2.resize(frame[64:y_bot], (64, 28), interpolation=cv2.INTER_AREA)
                 page_id = next((i for i, old in enumerate(menu_pages)
-                                if (cv2.absdiff(old, sample).mean(axis=2) > 28).mean() < .12),
+                                if changed_fraction(old, sample, 28) < .12),
                                len(menu_pages))
                 identity = key, str(page_id)
                 if (identity == last and key == "home" and unchanged >= 2
@@ -645,10 +771,17 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
                     isinstance(target, tuple) and isinstance(old[1], tuple)
                     and max(abs(a-b) for a,b in zip(old[1], target)) <= 4)))
 
-            if not agrees(previous):
+            # Preserve each proof before the next capture can recycle its buffer.
+            frame = snapshot_canvas(frame)
+            if frame is None:
+                raise Halt("导航画面尺寸无效")
+            if not agrees(previous) or action_layout(previous[2]) != action_layout(frame):
                 previous = key, target, frame
                 continue
             fresh = guard.capture("navigation_verify")
+            if action_layout(fresh) != action_layout(frame):
+                previous = None
+                continue
             step.update(verify_stage="before_input", initial_screen=hint)
             verified = inspect(fresh)
             step["verify_page"] = verified[0]
@@ -665,7 +798,10 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
                 outcome = dismiss_common_popups(context, max_rounds=1, expected_kind=target,
                                                 allow_generic_close_x=False, stop_on_spend=True, allow_settlement=True,
                                                 capture_fn=capture, ocr_fn=ocr, sleep=sleep)
+                offer_overlay.restore()
                 if outcome.aborted or outcome.handoff_kind or not outcome.handled_count:
+                    if trace.get("clean_offer"):
+                        step["offer_stop"] = outcome.stop_reason
                     raise Halt("提示页已变化，请检查当前画面")
             else:
                 x, y = target
@@ -691,7 +827,8 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
                     join.pending = False
                     trace["prior_settlement"] = key
             step.update(action=key, action_risk="verified_free")
-            price_reference = None
+            price_reference = reward_reference = grid_review = gallery_reference = None
+            gallery_index = 0
             banner_wallet = None
             last_action = labels.get("back" if key.startswith("back_") else key, "关闭已核实提示")
             _emit_mp_gui_log(context, f"{prefix} · {hint} · {last_action}")
@@ -714,6 +851,7 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
                 trace["failure"] = guard.evidence(exc.status, exc.reason)
         return False
     finally:
+        offer_overlay.restore()
         trace.update(elapsed_s=round(monotonic()-started, 2), huawei_closed=len(ads),
                      actions=len(sent)+sum(s.get("action") in ("hms_today","hms_close") for s in steps))
         if native:

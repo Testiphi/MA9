@@ -1,4 +1,4 @@
-"""Geometry and negative evidence specific to the MP1 owned vehicle grid at 720p."""
+"""Geometry and negative evidence for the classic MP vehicle grid."""
 from __future__ import annotations
 
 import hashlib
@@ -7,10 +7,46 @@ import re
 
 from .car_slots import stationary
 from .models import League
+from .vehicle_screen import car_row_tops
+from .viewport import layout_of_frame
 from .mp_card_screen import is_owned_filter_enabled_visual, is_blueprint_modal_open
 from .mp_classic_screen import selected_league
 from .screen_evidence import Evidence, center, compact, only
 from .screen_risk import SPEND, price_near, risk_words, spend_text, store_grid
+
+
+def grid_reference(frame, rows, *, suspect=False):
+    """Bind a passive home-button recheck to one MP grid. No words are removed."""
+    from .common_popups import is_modal_top_bar_dimmed
+    from .mp_card_screen import scan_mp_viewport
+    from .mp_stats import parse_top_bar_currencies
+    from .screen_risk import weak_receipt_symbol
+
+    tier = selected_league(frame)
+    if tier is None or is_modal_top_bar_dimmed(frame) or is_blueprint_modal_open(frame):
+        return None
+    evidence = Evidence.for_frame(rows, frame)
+    area = layout_of_frame(frame).bounds_ltrb_to_canvas((80, 62, 340, 122), "left", v_anchor="top")
+    if (not evidence.unique(area, {"车辆选择"}, .85)
+            or "选择参与此赛事的车辆" not in evidence.all_text):
+        return None
+    if suspect and not weak_receipt_symbol(frame, rows):
+        return None
+    wallet = parse_top_bar_currencies(rows, frame=frame)
+    if None in (wallet["blue_tokens"], wallet["coins"]):
+        return None
+    cards = [card for card in scan_mp_viewport(frame)["cards"] if card.fully_visible]
+    if {card.row for card in cards} != {0, 1}:
+        return None
+    if suspect:
+        mark = only(w for w in evidence.words if w.text in ("¥", "$", "£", "€"))
+        # A small logo on the card illustration only. A price, a second mark
+        # or any dialog remains a stop, even at very low OCR confidence.
+        if not mark or max(mark.width, mark.height) > 34 or not any(
+                x + .68*w < mark.x < x + .80*w and y + .06*h < mark.y < y + .22*h
+                for x, y, w, h in (card.box for card in cards)):
+            return None
+    return tier, is_owned_filter_enabled_visual(frame), wallet["blue_tokens"], wallet["coins"]
 
 
 def _elite_shield(frame, rows):
@@ -61,14 +97,19 @@ BADGE_OFFSET = 69
 
 
 def _gutter(frame, x):
-    return 32 <= x <= 1248 and all(
+    layout = layout_of_frame(frame)
+    top, bottom = car_row_tops(layout)
+    return 32 <= x <= layout.canvas_width - 32 and all(
         (frame[y:b, x-30:x+31].max(axis=2) < 130).mean() > .92
-        for y, b in ((231, 359), (478, 645)))
+        for y, b in ((top+36, top+164), (bottom+46, bottom+213)))
 
 
 def league_markers(frame, rows):
     labels = {tier.label: tier for tier in League}
-    return [(labels[w.text], round(w.x)) for w in Evidence.read(rows).region((30, 392, 1250, 442), .60)
+    layout = layout_of_frame(frame)
+    y = round(layout.y_to_canvas(392, "center"))
+    area = (30, y, layout.canvas_width - 30, y+50)
+    return [(labels[w.text], round(w.x)) for w in Evidence.for_frame(rows, frame).region(area, .60)
             if w.text in labels and _gutter(frame, round(w.x))]
 
 
@@ -123,12 +164,13 @@ def reverse_shorter(tier, ordinal, columns):
 def last_column(frame, view, offset, columns):
     """Verify parity at the tail before converting a user-provided total."""
     x = FIRST + (columns-1) * PITCH - offset
-    if not 2 <= x <= 818:
+    if not 2 <= x <= frame.shape[1]-462:
         return None
     cards = {c.box[1] for c in view["cards"] if c.fully_visible and abs(c.box[0]-x) <= 7}
-    if 195 not in cards:
+    top, bottom = car_row_tops(layout_of_frame(frame))
+    if top not in cards:
         return None
-    if 432 in cards:
+    if bottom in cards:
         return 2*columns
-    if (frame[460:642, x+30:x+418].max(axis=2) < 130).mean() > .98:
+    if (frame[bottom+28:bottom+210, x+30:x+418].max(axis=2) < 130).mean() > .98:
         return 2*columns-1

@@ -11,6 +11,7 @@ from vehicle_search import swipe_timing
 ROOT = Path(__file__).resolve().parents[1]
 import sys
 sys.path.insert(0, str(ROOT / "agent"))
+from ma9_agent.vision_rules import SERVER_GUARD  # noqa: E402
 from ma9_agent.garage_profile import load_profile  # noqa: E402
 from ma9_agent.selection_strategy import load_strategy, planned_vehicles  # noqa: E402
 
@@ -80,9 +81,7 @@ def main():
         assert image.size == (1280, 720)
         for key, crop in {"server_title": (192, 227, 351, 265), "server_close": (1074, 224, 1113, 265)}.items():
             image.convert("RGB").crop(crop).save(image_folder / f"{key}.png")
-    server_guard = {"recognition": "And", "box_index": 0, "all_of": [
-        {"recognition": "TemplateMatch", "template": "navigation/loop/server_close.png", "roi": [1060, 210, 65, 70], "threshold": 0.9},
-        {"recognition": "TemplateMatch", "template": "navigation/loop/server_title.png", "roi": [180, 215, 185, 65], "threshold": 0.9}]}
+    server_guard = SERVER_GUARD
     with Image.open(ROOT / "captures/Lamborghini Huracan Sterrato_图纸获取.png") as image:
         image.convert("RGB").crop((66, 354, 365, 459)).save(image_folder / "blueprint_heading.png")
         image.convert("RGB").crop((1159, 66, 1195, 102)).save(image_folder / "blueprint_close.png")

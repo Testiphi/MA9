@@ -7,11 +7,14 @@ from pathlib import Path
 import sys
 import time
 
-from maa.controller import AdbController
 from maa.custom_action import CustomAction
 from maa.resource import Resource
 from maa.tasker import Tasker
-from maa.toolkit import Toolkit
+
+if __package__:
+    from .desktop_device import desktop_controller, load_desktop_resource
+else:
+    from desktop_device import desktop_controller, load_desktop_resource
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "agent"))
@@ -31,25 +34,13 @@ def main() -> int:
     p.add_argument("--no-shop-free", action="store_true", help="Skip checking Shop daily free random coin")
     args = p.parse_args()
 
-    devs = Toolkit.find_adb_devices()
-    dev = next((d for d in devs if args.address in d.address), devs[0] if devs else None)
-    if dev is None and not args.adb:
-        raise SystemExit("No ADB device found; pass --adb and --address")
-
-    adb_path = Path(args.adb) if args.adb else dev.adb_path
-    ctrl = AdbController(
-        adb_path=adb_path,
-        address=args.address,
-        screencap_methods=dev.screencap_methods if dev else 0,
-        input_methods=dev.input_methods if dev else 0,
-        config=dev.config if dev else {},
-    )
+    ctrl = desktop_controller(args.adb, args.address)
     if not ctrl.post_connection().wait().succeeded:
         raise SystemExit(f"Failed to connect ADB at {args.address}")
 
     Tasker.set_log_dir(str(ROOT / "debug/maafw/treasure_hunt"))
     res = Resource()
-    res.post_bundle(str(ROOT / "assets/resource")).wait()
+    load_desktop_resource(res, ROOT / "assets/resource")
     res.override_pipeline(
         {"treasure_hunt_entry": {"recognition": "DirectHit", "action": "Custom", "custom_action": "ma9_treasure_hunt_cli"}}
     )

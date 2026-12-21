@@ -42,10 +42,11 @@ from .n74 import (
     progress_percent,
     ramp_ends,
 )
-from .n74_cards import badge
+from .n74_cards import badge, condition_count
 from .race_strategy_schema import validate_track_strategy_v2
+from .screen_risk import event_menu_warning
 from .season_entry import match_catalog_car
-from .season_special import CARD_STRIP_SWIPE_Y, DynamicSeasonBase
+from .season_special import DynamicSeasonBase
 from .viewport import layout_of_frame, try_to_height_720p
 
 
@@ -193,50 +194,27 @@ def parse_daily_condition_cards(
         if 80 <= cx <= canvas_w - 30 and 456 + dy <= cy <= 509 + dy:
             txt = screen.compact(r.get("text", ""))
             if txt:
-                pill_tokens.append((cx, float(x), txt, float(r.get("confidence", 0))))
+                pill_tokens.append((cx, float(x), txt, cy))
     pill_tokens.sort(key=lambda item: item[1])
 
-    merged_pills: list[tuple[float, str]] = []
-    for cx, left_x, txt, _conf in pill_tokens:
+    merged_pills: list[tuple[float, str, float]] = []
+    for cx, left_x, txt, cy in pill_tokens:
         if merged_pills and abs(cx - merged_pills[-1][0]) <= 64:
-            prev_cx, prev_txt = merged_pills[-1]
-            merged_pills[-1] = ((prev_cx + cx) / 2.0, prev_txt + txt)
+            prev_cx, prev_txt, prev_cy = merged_pills[-1]
+            merged_pills[-1] = ((prev_cx + cx) / 2.0, prev_txt + txt, (prev_cy + cy) / 2.0)
         else:
-            merged_pills.append((cx, txt))
+            merged_pills.append((cx, txt, cy))
 
     goals: dict[str, list[int]] = {}
     meta: dict[str, dict[str, Any]] = {}
 
-    for mid, raw_counter in merged_pills:
+    for mid, raw_counter, counter_y in merged_pills:
         if not (135 <= mid <= canvas_w - 45):
             continue
-        m = re.fullmatch(r"[^\d]*(\d{1,3})/(\d{1,3})", raw_counter)
-        if not m and frame is not None and directory is not None:
-            full = re.fullmatch(r"[√✓✔/V1]?([1-9]\d?)1([1-9]\d?)", raw_counter)
-            if (
-                full
-                and full.group(1) == full.group(2)
-                and screen.match(frame, directory, "earned_tick", (int(mid) - 56, 456 + dy, int(mid), 513 + dy), 0.94)
-            ):
-                m = full
-        if not m:
+        pair = condition_count(raw_counter, frame, directory, mid, (456+dy, 513+dy), daily=True)
+        if pair is None:
             continue
-        a, b = int(m.group(1)), int(m.group(2))
-        if (
-            frame is not None
-            and directory is not None
-            and 1 <= b <= 99
-            and str(a) == f"1{b}"
-            and raw_counter.endswith(f"1{b}/{b}")
-            and screen.match(frame, directory, "earned_tick", (int(mid) - 56, 456 + dy, int(mid), 513 + dy), 0.94)
-        ):
-            a = b
-        if a > b and str(a).startswith(("3", "5")) and len(str(a)) >= 2:
-            trimmed = int(str(a)[1:])
-            if trimmed <= b:
-                a = trimmed
-        if not (0 <= a <= b and b > 0):
-            continue
+        a, b = pair
 
         # Sort caption lines top-to-bottom first, then left-to-right within the same line!
         words = screen.region(rows, (max(18, mid - 148), 495 + dy, min(canvas_w - 4, mid + 148), 592 + dy), 0.55)
@@ -247,8 +225,8 @@ def parse_daily_condition_cards(
         if not caption or caption.endswith(":"):
             continue
 
-        pill_color = badge(frame, round(mid)) if (frame is not None and 85 <= round(mid) <= canvas_w - 55) else "blue"
-        locked = bool(frame is not None and a == 0 and pill_color == "red")
+        pill_color = badge(frame, round(mid), counter_y=counter_y) if frame is not None else None
+        locked = bool(frame is not None and a == 0 and pill_color != "blue")
 
         # Case A: Vehicle-specific timed record ("使用 <CAR> 打破 <TIME> 纪录")
         m_car_time = re.fullmatch(
@@ -463,7 +441,7 @@ class DailyConditionEventSession(DynamicSeasonBase):
             state_dir.mkdir(parents=True, exist_ok=True)
             self.state = state_dir / "resume.json"
             self.label = f"条件赛事·{clean}"
-            self.record("daily_condition_bound", event_title=clean, state=str(self.state))
+            self.record("daily_condition_bound", event_title=clean, state=self.state.relative_to(self.base_state_dir.parent).as_posix())
 
     def featured_header(self, *, overview: bool = False) -> bool:
         del overview
@@ -485,7 +463,7 @@ class DailyConditionEventSession(DynamicSeasonBase):
             return False
         if self._car_detail_open() or self._in_car_list() or self.gallery():
             return False
-        if "单人奖励" not in screen.text_in(self.rows, self._bounds((660, 155, 1235, 238), "right", "top"), 0.72):
+        if not screen.solo_panel(self.rows, self.layout()):
             return False
         if not self.featured_header(overview=False):
             return False
@@ -496,11 +474,72 @@ class DailyConditionEventSession(DynamicSeasonBase):
         goals, _meta = parse_daily_condition_cards(self.rows, canvas, self.vehicles, self.directory)
         return len(goals) >= 1
 
+    def _clipped_pack_caption(self, rows, edge, packs):
+        """Prove a clipped reward by two visible copies, never by its suffix alone."""
+        from .screen_risk import price_near
+        x, y, w, h = edge["box"]
+        layout = self.layout()
+        top = layout.y_to_canvas(250, "center")
+        bottom = layout.y_to_canvas(312, "center")
+        if (len(packs) < 2 or x not in (0, 1) or not 22 <= w <= 56 or not 14 <= h <= 38
+                or not top <= y+h/2 <= bottom or edge.get("confidence", 0) < .90
+                or price_near(rows, edge, frame=self.frame)
+                or not screen.solo_panel(rows, layout)
+                or not self.button("比赛", self._bounds((965, 615, 1240, 710), "right", "bottom"))
+                or screen.ticket_cost(self.frame, self.directory) not in (1, 2)
+                or not read_balances(self.frame, rows)):
+            return False
+
+        def match(patch, search):
+            if (min(patch.shape[:2]) < 12 or patch.std() < 12
+                    or any(a > b for a, b in zip(patch.shape[:2], search.shape[:2]))):
+                return 0., (0, 0)
+            scores = cv2.matchTemplate(search, patch, cv2.TM_CCOEFF_NORMED)
+            _, score, _, pos = cv2.minMaxLoc(scores)
+            return score, pos
+
+        # Templates come from this very frame, so no resizing is needed.
+        # Derive each translation from the title. Locked cards can have a
+        # different pitch. Verify the same translation on the progress bar.
+        frame = self.frame
+        header = frame[y:y+h, x:x+w]
+        band = self._bounds((0, 451, 82, 496), "left", "center")
+        peers, aligned = {}, set()
+        for other in packs:
+            l, t, b, a = other["box"]
+            if (other.get("confidence", 0) < .90 or l < 140 or b < w+15 or abs(t+a/2-y-h/2) > 4):
+                continue
+            left = l+b-w-8
+            score, (dx, dy) = match(header, frame[y-3:y+h+3, left:l+b+8])
+            if score < .91 or abs(dy-3) > 1:
+                continue
+            offset = left+dx-x
+            cx = round(l+b/2)
+            if abs(cx-offset) > 18:
+                continue
+            pills = screen.region(rows, (cx-46, band[1], cx+46, band[3]+12), .80)
+            if not 1 <= len(pills) <= 3 or pills[-1][0]-pills[0][0] > 4:
+                continue
+            raw = "".join(t for _, _, t in sorted(pills, key=lambda item: item[1]))
+            if (not re.fullmatch(r"\d{1,3}/[1-9]\d{0,2}", raw)
+                    or not condition_count(raw, frame, self.directory, cx, (band[1], band[3]+12), daily=True)):
+                continue
+            key = screen.compact(other["text"])
+            peers.setdefault(key, set()).add(cx)
+            cy = round(pills[0][0])
+            if score < .95 or not badge(frame, cx, counter_y=cy):
+                continue
+            patch = frame[cy-26:cy+13, :band[2]]
+            score, (dx, dy) = match(patch, frame[cy-28:cy+15, offset-3:offset+band[2]+3])
+            if score >= .95 and abs(dx-3) <= 1 and abs(dy-2) <= 1:
+                aligned.add(key)
+        return any(max(peers[k])-min(peers[k]) > 180 for k in aligned)
+
     def _filter_verified_blue_reward_rows(self, rows: list[dict]) -> list[dict]:
         """Exclude verified card reward captions (e.g. ``28 蓝币``, ``冬至礼包``) on a verified condition hub."""
         if self.frame is None or not _back_arrow(self.frame):
             return rows
-        from .screen_risk import price_near
+        from .screen_risk import PRICE_OR_CONFIRMATION, SPEND, price_near
 
         layout = self.layout()
         canvas_w = layout.canvas_width
@@ -512,6 +551,7 @@ class DailyConditionEventSession(DynamicSeasonBase):
             and 454 + dy_c <= (r["box"][1] + r["box"][3] / 2.0) <= 510 + dy_c
             and "/" in screen.compact(r.get("text", ""))
         ]
+        packs = []
         out: list[dict] = []
         for row in rows:
             box = row.get("box")
@@ -550,17 +590,25 @@ class DailyConditionEventSession(DynamicSeasonBase):
                 and "充值" not in cap
                 and "购买" not in cap
                 and "特惠" not in cap
+                and not PRICE_OR_CONFIRMATION.search(cap.upper())
+                and not SPEND.search(cap[:-2].upper())
                 and w <= 170
                 and h <= 38
                 and 250 + dy_c <= cy <= 312 + dy_c
                 and any(abs(pcx - cx) <= 85 for pcx in pill_cxs)
-                and not price_near(rows, row)
+                and not price_near(rows, row, frame=self.frame)
             ):
+                packs.append(row)
                 continue
             out.append(row)
+        edges = [r for r in out if screen.compact(r.get("text", "")) == "礼包"]
+        if (len(edges) == 1 and len(edges[0].get("box") or ()) == 4
+                and self._clipped_pack_caption(rows, edges[0], packs)):
+            out.remove(edges[0])
         return out
 
     def safe(self, cup=False):
+        require(not event_menu_warning(self.frame, self.rows), "条件赛事有价格、确认提示或商店，未操作")
         if "精选奖励" in self.text and self.gallery():
             return self.check_gallery()
         if "车辆选择" in self.text or (cup and self.any_hub() and self.title() in tuple(screen.GRADES)):
@@ -571,27 +619,86 @@ class DailyConditionEventSession(DynamicSeasonBase):
             return super().safe(False)
         require(not reason, f"检测到{reason}，未操作")
 
+    def _recheck_star_panel(self, mark, state):
+        """Read a second full view. A star candidate itself never clears a warning."""
+        from .n74_cards import daily_star_column
+        from .ocr_regions import padded_frame_rows
+
+        x, count, balance, title = state
+        _, y, _, h = mark["box"]
+        if (not getattr(self, "reader", None) or not 0 < mark.get("confidence", 0) < .60
+                or daily_star_column(self.frame, x, mark_y=y+h/2, strict=True) != count):
+            return False
+        verified = padded_frame_rows(self.reader, self.ctx, self.frame)
+        if not verified:
+            return False
+        reason = guard_reason(self.frame, self._filter_verified_blue_reward_rows(verified))
+        require(not event_menu_warning(self.frame, verified) and not condition_dialog(verified),
+                "星级复核发现价格、商店或确认提示")
+        if reason == "¥":
+            return False
+        require(not reason, f"星级复核发现{reason}，未操作")
+        tickets = screen.tickets(self.frame, self.rows, self.directory)
+        if (tickets is None or screen.tickets(self.frame, verified, self.directory) != tickets
+                or screen.ticket_cost(self.frame, self.directory) is None
+                or read_balances(self.frame, verified) != balance
+                or screen.text_in(verified, self._bounds((35, 112, 760, 178), "left", "top"), .78) != title):
+            return False
+        original = parse_daily_condition_cards(self.rows, self.frame, self.vehicles, self.directory)
+        if not original[0] or parse_daily_condition_cards(verified, self.frame, self.vehicles, self.directory) != original:
+            return False
+        self.rows = verified
+        self.text = "".join(r["text"].replace(" ", "") for r in verified)
+        self.record("star_panel_verified", frame=self.n, count=count, cards=len(original[0]))
+        return True
+
     def stable(self, expected=None):
-        """Stationary balance confirmation on the Daily Condition Event hub."""
-        del expected
-        seen = 0
-        last_bal = None
+        """Require two fresh, clean readings even when a star is mistaken for a price."""
+        from .n74_cards import daily_star_column
+        from .screen_risk import isolated_symbols, review_delay
+        from .vision import stable_control
+        from .viewport import snapshot_canvas
+
+        previous = wallet = held = None
         for attempt in range(8):
             if attempt:
-                self.read(0.35)
+                self.read(review_delay(.28, attempt) if held else .35)
+            require(not event_menu_warning(self.frame, self.rows), "条件赛事有价格、确认提示或商店，未操作")
             rows = self._filter_verified_blue_reward_rows(self.rows)
             reason = guard_reason(self.frame, rows)
-            require(not reason, f"检测到{reason}，未操作")
             require(not condition_dialog(rows), "检测到确认对话框，未操作")
             bal = read_balances(self.frame, self.rows)
-            if bal and self.condition_page() and (last_bal is None or bal == last_bal):
-                seen += 1
-                last_bal = bal
-                if seen >= 2:
+            if reason == "¥" and bal and self.condition_page():
+                marks = isolated_symbols(self.frame, rows)
+                if len(marks) == 1:
+                    l, t, w, h = marks[0]["box"]
+                    x = round(l+w/2)
+                    count = daily_star_column(self.frame, x, mark_y=t+h/2)
+                    state = (x, count, bal, self.event_title_zh)
+                    if (count and 15 <= w <= 34 and 15 <= h <= 34 and held in (None, state)
+                            and wallet in (None, bal)):
+                        repeat = held is not None
+                        held = state
+                        self.record("star_recheck", frame=self.n, count=count)
+                        if not repeat or not self._recheck_star_panel(marks[0], state):
+                            previous = None
+                            continue
+                        reason = guard_reason(self.frame, self._filter_verified_blue_reward_rows(self.rows))
+            require(not reason, f"检测到{reason}，未操作")
+            if not bal or not self.condition_page():
+                previous = None
+                continue
+            if held:
+                x, count, before, title = held
+                require(bal == before and self.event_title_zh == title
+                        and daily_star_column(self.frame, x) == count, "星级复核时页面变化")
+            require(wallet in (None, bal), "条件赛事余额变化")
+            wallet = bal
+            if previous is not None:
+                x0, y0, x1, y1 = self._bounds((988, 628, 1208, 695), "right", "bottom")
+                if stable_control((previous, self.frame), (y0, x0, x1-x0, y1-y0)):
                     return bal
-            else:
-                seen = 0
-                last_bal = bal
+            previous = snapshot_canvas(self.frame)
         raise RuntimeError("未连续确认每日条件赛事页与余额")
 
     def wait_return_animation(self):
@@ -606,40 +713,60 @@ class DailyConditionEventSession(DynamicSeasonBase):
         raise RuntimeError("unsafe settlement")
 
     def scan_pages(self) -> dict[str, list[int]]:
-        self.stable()
+        from .viewport import snapshot_canvas
+        from .vision import changed_fraction, stable_control
+
+        wallet = self.stable()
+        event = self.event_title_zh
         goals: dict[str, list[int]] = {}
         merged_meta: dict[str, dict[str, Any]] = {}
-        # Reset horizontal strip to the leftmost card safely at y=335
-        for _ in range(3):
-            self.swipe(self._pt((260, CARD_STRIP_SWIPE_Y), "center", "center"), self._pt((1120, CARD_STRIP_SWIPE_Y), "center", "center"), 520)
-            self.stable()
 
-        stagnant = 0
-        for step in range(7):
-            self.stable()
+        def move(start, end, duration):
+            before = snapshot_canvas(self.frame)
+            self._scroll_cards(start, end, duration)
+            require(self.stable() == wallet and self.event_title_zh == event, "扫描时赛事或余额变化")
+            x0, y0, x1, y1 = self._bounds((55, 452, 1225, 583), "stretch", "center")
+            # A pale counter sliding across another pale card can have very
+            # few high-contrast changes. Check its low-contrast strokes too.
+            return (stable_control((before, self.frame), (y0, x0, x1-x0, y1-y0))
+                    and changed_fraction(before[y0:y1,x0:x1], self.frame[y0:y1,x0:x1], 23) <= .035)
+
+        # A fixed swipe count misses the last cards of long festivals and
+        # wastes time when the strip is already at the beginning.
+        for _ in range(16):
+            if move(260, 1120, 520):
+                break
+        else:
+            raise RuntimeError("未确认条件卡首屏")
+
+        fixed = False
+        previous = None
+        for step in range(18):
             page_goals, page_meta = parse_daily_condition_cards(
                 self.rows, self.frame, self.vehicles, self.directory
             )
+            require(page_goals, "当前页条件卡未确认")
+            require(all(goals[k] == page_goals[k] for k in goals.keys() & page_goals.keys()),
+                    "扫描时条件计数不一致")
             self.record("daily_condition_cards", page=step, goals=page_goals)
-            new_keys = set(page_goals) - set(goals)
+            if getattr(self.args, "evidence", False):
+                self.save()
             goals.update(page_goals)
             for k, m in page_meta.items():
                 if k not in merged_meta or m.get("locked"):
                     merged_meta[k] = m
-            if step >= 1 and not new_keys:
-                stagnant += 1
-                if stagnant >= 1:
-                    break
-            else:
-                stagnant = 0
-            self.swipe(self._pt((1080, CARD_STRIP_SWIPE_Y), "center", "center"), self._pt((240, CARD_STRIP_SWIPE_Y), "center", "center"), 780)
+            if fixed and previous == page_goals:
+                break
+            previous = page_goals
+            fixed = move(1080, 240, 780)
+        else:
+            raise RuntimeError("未确认条件卡末页")
 
         self.goal_meta = merged_meta
         self.percent = None
         cost = screen.ticket_cost(self.frame, self.directory)
-        if cost in (1, 2):
-            self.default_hub_price = cost
-            self.stage_price = cost
+        require(cost in (1, 2), "未确认条件赛事单场票价")
+        self.default_hub_price = self.stage_price = cost
         return goals
 
     def scan(self, prior=None) -> dict[str, list[int]]:
@@ -709,17 +836,11 @@ class DailyConditionEventSession(DynamicSeasonBase):
 
                 if matched_cards:
                     _, chosen, chosen_car = matched_cards[0]
-                    self.read(0.25)
-                    self.safe()
-                    require(self.car_list(), "复核时已离开车辆列表")
-                    again = [
-                        c
-                        for c in screen.fueled_cards(self.frame, self.rows)
-                        if abs(c.x - chosen.x) <= 6 and abs(c.y - chosen.y) <= 6
-                    ]
-                    if len(again) == 1:
-                        require(read_balances(self.frame, self.rows) == self.base.balance, "车辆复核时余额变化")
-                        self.tap(again[0].x, again[0].y, f"选择条件赛车辆 {chosen_car or again[0].title}")
+                    verified = self._recheck_fueled_card(
+                        chosen, identify=identify_condition_car, expected=chosen_car)
+                    if verified:
+                        self._selected_car = chosen_car
+                        self.tap(verified.x, verified.y, f"选择条件赛车辆 {chosen_car or verified.title}")
                         self.read(2.0)
                         return True
                     continue
@@ -740,6 +861,7 @@ class DailyConditionEventSession(DynamicSeasonBase):
             self.last_unit_due = None
             self.car_stars = None
             self.opened_from_car_list = False
+            self._selected_car = None
             self.assigned = None
             self.base = self.snapshot()
             pos = self.button("比赛", self._bounds((965, 615, 1240, 710), "right", "bottom"))
@@ -756,13 +878,15 @@ class DailyConditionEventSession(DynamicSeasonBase):
                     self.back()
                     return False
             self.safe()
-            car = candidate_car(self.rows, self.vehicles)
+            # A list match nominates a candidate only. Full, independent
+            # detail-name coverage and two agreeing readings remain mandatory.
+            car = self._selected_car or candidate_car(self.rows, self.vehicles, frame=self.frame)
             for _ in range(6):
                 if car:
                     break
                 self.read(0.45)
                 self.safe()
-                car = candidate_car(self.rows, self.vehicles)
+                car = candidate_car(self.rows, self.vehicles, frame=self.frame)
             require(car, "每日条件赛车型未确认")
             self.assigned = car
             if self.unavailable() or not self.verify_car(car):
@@ -827,7 +951,9 @@ class DailyConditionEventSession(DynamicSeasonBase):
             self.read(1.8)
 
         if not self.gallery():
-            DailyEvents.home_to_gallery(self, allow_hub=False)
+            # Enter from the main menu through the same checked route as cups.
+            # A return from a scanned event must still land on the daily list.
+            DailyEvents.home_to_gallery(self, allow_hub=not skip_titles)
         require(self.gallery(), "未进入每日赛事列表")
 
         def title():

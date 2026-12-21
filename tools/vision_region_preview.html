@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src blob:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>MA9 · 屏幕比例与识别区域</title>
+<style>
+  :root{color-scheme:light dark;--bg:light-dark(#f6f7f9,#101317);--paper:light-dark(#fff,#191d22);--ink:light-dark(#1a2b37,#edf1f6);--sub:light-dark(#52626f,#abb8c6);--rule:light-dark(#dce2e6,#38424b);--live:light-dark(#006b5c,#64e3c8);--past:light-dark(#a75310,#ffbd78);--tint:color-mix(in srgb,var(--live) 9%,var(--paper));font:15px/1.55 "Microsoft YaHei","PingFang SC",system-ui,sans-serif;color:var(--ink);background:var(--bg)}
+  *{box-sizing:border-box}
+  body{margin:0 auto;width:min(1240px,100%);padding:26px 30px 18px}
+  header,.row,nav,.meta{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  header,.row{justify-content:space-between}
+  h1,h2,p{margin:0}
+  h1{font-size:clamp(21px,2.6vw,29px);font-weight:650;letter-spacing:.01em}
+  h2{font-size:16px;font-weight:600}
+  .brand{color:var(--live);font-weight:750;margin-right:12px;letter-spacing:-.04em;font-style:italic}
+  button,select,input{font:inherit;color:inherit}
+  button,select,.local{min-height:38px;padding:6px 13px;background:var(--paper);border:1px solid var(--rule);border-radius:8px}
+  button,.local,select{cursor:pointer}
+  button:hover,.local:hover,select:hover{border-color:var(--live)}
+  button[aria-pressed=true]{background:var(--ink);color:var(--paper);border-color:var(--ink);font-weight:600}
+  .local{display:inline-flex;align-items:center;gap:8px;position:relative;color:var(--live);font-weight:600}
+  .local input{width:1px;height:1px;opacity:0;position:absolute}
+  .local:focus-within{outline:2px solid var(--live);outline-offset:3px}
+  .sub,.meta{color:var(--sub);font-size:13px}
+  nav{gap:6px;margin:24px 0 15px}
+  nav button{min-width:68px;font-variant-numeric:tabular-nums}
+  main{display:grid;grid-template-columns:minmax(0,1fr) minmax(280px,320px);gap:16px;align-items:start}
+  main>*{min-width:0}
+  section,aside{border-radius:16px;border:1px solid var(--rule);background:var(--paper);padding:19px}
+  #screen{position:relative;width:100%;margin:14px 0 16px;background-color:var(--bg);isolation:isolate;overflow:hidden;outline:1px solid var(--rule);border-radius:6px;aspect-ratio:1280/802}
+  #screen:before{content:"";position:absolute;inset:0;background-image:linear-gradient(to right,var(--rule) 1px,transparent 1px),linear-gradient(to bottom,var(--rule) 1px,transparent 1px);background-size:6.25% 11.1111%;opacity:.5}
+  #screen img,#layer{position:absolute;inset:0;width:100%;height:100%}
+  #screen img{object-fit:fill}
+  #layer{pointer-events:none}
+  #screen.photo{--live:#54f7d5;--past:#ffbd70}
+  .zone{position:absolute;border:2px solid var(--live);background:color-mix(in srgb,var(--live) 12%,transparent)}
+  .old{background:none;border:2px dashed var(--past)}
+  .photo .zone{box-shadow:0 0 0 1px #131e2a8c}
+  .axis{position:absolute;background:var(--rule)}
+  .index{position:absolute;min-width:22px;height:22px;padding:0 4px;background:var(--live);color:var(--paper);border-radius:5px;text-align:center;line-height:22px;font-weight:600;font-size:13px}
+  .photo .index{color:#102f32}
+  .legend{display:inline-flex;align-items:center;gap:6px}
+  .legend:before{content:"";width:17px;border-top:2px solid var(--live)}
+  .legend.dash:before{border-top:2px dashed var(--past)}
+  .meta{gap:16px}
+  #canvasSize,.num,output{font-variant-numeric:tabular-nums}
+  #canvasSize{font-size:18px;letter-spacing:.02em}
+  #scale{font-size:13px;overflow-wrap:anywhere}
+  #mode,#part{width:100%;min-width:0;max-width:100%;text-overflow:ellipsis;margin:8px 0 4px}
+  #partLabel{display:block;margin-top:8px}
+  #desc{margin:8px 0 2px}
+  .metric{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px;padding:13px 0;border-top:1px solid var(--rule);align-items:start}
+  .metric:first-child{margin-top:14px}
+  .metric:last-child{padding-bottom:0}
+  .key{font:600 13px/24px system-ui;text-align:center;color:var(--live);background:var(--tint);width:24px;border-radius:6px}
+  .metric b{display:block;font-size:14px;font-weight:600}
+  .metric small{color:var(--sub);font-size:12px;display:block}
+  output{color:var(--live);white-space:nowrap;font-size:14px}
+  #warning{padding:12px 0;color:var(--past);font-weight:500}
+  footer{margin-top:14px}
+  [hidden]{display:none!important}
+  @media(max-width:900px){body{padding:18px 15px}main{grid-template-columns:minmax(0,1fr)}section,aside{padding:16px}.meta{gap:10px}}
+  @media(max-width:520px){body{padding:15px 11px}section,aside{padding:13px}.local,nav button,select{min-height:44px}nav{margin:16px 0 12px;gap:5px}nav button{min-width:0;flex:1 0 21%;padding:5px 7px}#canvasSize{font-size:16px}.meta{font-size:12px}.zone{border-width:1.5px}}
+</style>
+<header>
+  <h1><span class="brand">MA9</span>屏幕比例与识别区域</h1>
+  <div class="row">
+    <button id="clear" hidden>移除底图</button>
+    <label class="local"><svg aria-hidden="true" width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="1.5" y="2" width="17" height="16" rx="3"/><circle cx="6" cy="7" r="1.8"/><path d="m3 16 5-5 3 3 3-5 4 5"/></svg>选择本地 PNG<input id="png" type="file" accept="image/png"></label>
+    <span class="sub">不上传，不保存</span>
+  </div>
+</header>
+<nav aria-label="切换屏幕比例" id="devices"></nav>
+<main>
+  <section aria-label="区域投影">
+    <div class="row"><h2 id="canvasSize"></h2><span class="meta"><span class="legend dash">原始 720p 框</span><span class="legend">当前识别框</span></span></div>
+    <div id="screen" role="img" aria-label="识别框坐标"><img id="photo" hidden alt=""><div id="layer"></div></div>
+    <div class="row"><span id="scale"></span><span class="sub" id="kind"></span></div>
+    <p id="warning" role="alert" hidden></p>
+  </section>
+  <aside>
+    <h2><label for="mode">识别节点</label></h2>
+    <select id="mode"></select>
+    <label id="partLabel" hidden><span class="sub">组合条件内的区域</span><select id="part"></select></label>
+    <p class="sub" id="desc"></p>
+    <div id="metrics" aria-live="polite"></div>
+  </aside>
+</main>
+<footer class="row sub"><span id="counts"></span><span>只核对区域位置。浮窗遮挡、文字识别和点击安全需另行验证。</span></footer>
+<script>
+"use strict";
+const D=/*REGIONS*/null;
+const $=id=>document.getElementById(id);
+const names=Object.keys(D.nodes);
+const examples=[["通用弹窗_逐级返回",0,"左上返回"],["MPReadEntryToken",0,"顶栏余额"],["语言切换_选择简体中文",2,"居中选项"],["每日赛事_已选中",0,"底栏每日赛事"]];
+const sizeIndex=(w,h)=>D.sizes.findIndex(s=>s[0]===w && s[1]===h);
+const presets=D.devices.map(([label,w,h])=>[label,sizeIndex(w,h)]);
+const option=(root,label,value)=>root.add(new Option(label,value));
+const fmt=n=>n>0?"+"+n:String(n);
+const dim=(w,h)=>w+" × "+h;
+const point=(x,y)=>x+"，"+y;
+const area=(a,b,c,d)=>"("+point(a,b)+")　"+dim(c,d);
+let active=presets[1][1], fileUrl=null, generation=0;
+const setNotice=msg=>{$("warning").textContent=msg;$("warning").hidden=!msg;};
+function resetImage(){
+  generation++;
+  if(fileUrl)URL.revokeObjectURL(fileUrl);
+  fileUrl=null;
+  $("photo").removeAttribute("src"); $("photo").hidden=true; $("screen").classList.remove("photo");
+  $("clear").hidden=true; $("png").value=""; setNotice("");
+}
+for(const [label,i] of presets){
+  const button=document.createElement("button");button.type="button";button.textContent=label;
+  button.onclick=()=>{resetImage();active=i;render();};
+  $("devices").append(button);
+}
+option($("mode"),"示例 · 顶部、居中与底部","-1");
+names.forEach((n,i)=>option($("mode"),n,i));
+$("counts").textContent=names.length+" 个节点　"+D.entries.length+" 组区域　"+(D.sizes.length-D.samples.length)+" 种画布尺寸";
+function changeNode(){
+  $("part").replaceChildren();
+  const ids=D.nodes[names[+$("mode").value]]||[];
+  ids.forEach((i,n)=>{
+    const [kind,anchor,box]=D.entries[i];
+    option($("part"),(n+1)+"  "+kind+" / "+anchor+" / "+box[2]+"×"+box[3],n);
+  });
+  $("partLabel").hidden=ids.length<2;
+  render();
+}
+$("mode").onchange=changeNode; $("part").onchange=render;
+$("clear").onclick=()=>{resetImage();active=presets[1][1];render();};
+function box(klass,x,y,w,h){
+  const el=document.createElement("div");el.className=klass;
+  const [W,H]=D.sizes[active];
+  Object.assign(el.style,{left:100*x/W+"%",top:100*y/H+"%",width:100*w/W+"%",height:100*h/H+"%"});
+  $("layer").append(el);
+}
+function render(){
+  const [W,H,left,right]=D.sizes[active];
+  const screen=$("screen"),layer=$("layer"),metrics=$("metrics");
+  const name=names[+$("mode").value];
+  $("canvasSize").textContent=dim(W,H)+" 画布";
+  $("scale").textContent="模板倍率　"+D.scales[H].map(s=>s.toString()+"×").join("  /  ");
+  $("kind").textContent=fileUrl?"本地原图 · "+dim($("photo").naturalWidth,$("photo").naturalHeight):"区域示意";
+  Array.from($("devices").children).forEach((b,i)=>b.setAttribute("aria-pressed",String(active===presets[i][1])));
+  screen.style.aspectRatio=W+"/"+H;
+  const rows=name?[[name,+$("part").value,"当前区域"]]:examples;
+  $("desc").textContent=name?"左上角坐标与宽高，单位为画布像素。":"取自不同页面的四个区域。右侧是水平和垂直位移。";
+  layer.replaceChildren();metrics.replaceChildren();
+  if(!fileUrl){
+    box("axis",W/2,0,1.5,H);box("axis",0,H/2,W,1.5);
+  }
+  if(left)box("old zone",0,0,left,H);
+  if(right<W)box("old zone",right,0,W-right,H);
+  const labels=[];
+  rows.forEach(([node,slot,label],n)=>{
+    const [kind,anchor,base,series]=D.entries[D.nodes[node][slot]];
+    const delta=D.offsets[series][active], here=base.map((v,k)=>v+delta[k]);
+    const [x,y,w,h]=here, key=String.fromCharCode(65+n);
+    if(delta.some(Boolean))box("zone old",...base);
+    box("zone",...here);
+    const badge=document.createElement("span");badge.className="index";badge.textContent=key;
+    const nearRight=x+w>W*.87;
+    badge.style.left=nearRight?"max(2px, calc("+100*x/W+"% - 26px))":"min(calc(100% - 23px),calc("+100*(x+w)/W+"% + 4px))";
+    badge.style.top="clamp(1px,calc("+100*(y+h/2)/H+"% - 11px),calc(100% - 23px))";
+    layer.append(badge);
+    const row=document.createElement("div");row.className="metric";
+    const index=document.createElement("span");index.className="key";index.textContent=key;
+    const body=document.createElement("div"), heading=document.createElement("b"), text=document.createElement("small");
+    heading.textContent=name?kind+"区域":label;
+    text.textContent=anchor+"　"+dim(w,h);
+    body.append(heading,text);
+    const offset=document.createElement("output");offset.textContent=point(fmt(delta[0]),fmt(delta[1]));
+    offset.setAttribute("aria-label","水平位移 "+delta[0]+"，垂直位移 "+delta[1]);
+    row.append(index,body,offset);metrics.append(row);
+    if(name){
+      for(const [title,value] of [["720p 原始框",base],["当前识别框",here]]){
+        const info=document.createElement("div");info.className="metric";
+        const detail=document.createElement("div");detail.className="num";detail.textContent=area(...value);
+        const caption=document.createElement("small");caption.textContent=title;
+        detail.prepend(caption);info.append(detail);metrics.append(info);
+      }
+    }
+    labels.push(key+" "+label+" "+area(...here));
+  });
+  screen.setAttribute("aria-label",labels.join("。"));
+}
+// Only a local projection preview. The Python tool measures content bounds for letterboxed captures.
+function roundEven(x){
+  const m=Math.floor(x);
+  return x-m===0.5?m+(m%2):Math.round(x);
+}
+function hasEdgeBar(photo){
+  const w=photo.naturalWidth,h=photo.naturalHeight,y=Math.floor(h*.1),height=Math.floor(h*.9)-y;
+  const canvas=document.createElement("canvas");canvas.width=1;canvas.height=height;
+  const ctx=canvas.getContext("2d",{willReadFrequently:true});
+  return [0,w-1].some(x=>{
+    ctx.drawImage(photo,x,y,1,height,0,0,1,height);
+    const buf=ctx.getImageData(0,0,1,height).data;
+    for(let i=0;i<buf.length;i+=4)if(Math.max(buf[i],buf[i+1],buf[i+2])>10)return false;
+    return true;
+  });
+}
+async function localLayout(file,photo){
+  if(D.samples.length && window.crypto?.subtle){
+    const digest=await crypto.subtle.digest("SHA-256",await file.arrayBuffer());
+    const hex=Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,"0")).join("");
+    const measured=D.samples.find(s=>s[0]===hex);
+    if(measured)return measured[1];
+  }
+  const w=photo.naturalWidth,h=photo.naturalHeight,ratio=w/h;
+  const [lo,hi,W,H]=D.bounds;
+  if(ratio<lo || ratio>hi)throw new Error("请选择支持的横屏原图，宽高比应在 "+lo+" 到 "+hi+" 之间。");
+  if(Math.abs(ratio-W/H)<=.03)return sizeIndex(W,H);
+  if(ratio>W/H && hasEdgeBar(photo))throw new Error("检测到可能的系统黑边。请用生成工具的 --sample 选项在本地测量这张原图，已停止叠加。");
+  return ratio>W/H?sizeIndex(roundEven(w*(H/h)),H):sizeIndex(W,roundEven(h*(W/w)));
+}
+$("png").onchange=async event=>{
+  const file=event.target.files[0];
+  if(!file)return;
+  resetImage();render();
+  const serial=generation;
+  let url=null;
+  try{
+    const head=new DataView(await file.slice(0,24).arrayBuffer());
+    if(head.byteLength<24 || head.getUint32(0)!==0x89504e47 || head.getUint32(4)!==0x0d0a1a0a)
+      throw new Error("仅支持原始 PNG 截图。");
+    if(head.getUint32(16)*head.getUint32(20)>40000000)throw new Error("截图超过 4,000 万像素，已停止加载。");
+    url=URL.createObjectURL(file);
+    const img=new Image();img.src=url;await img.decode();
+    const i=await localLayout(file,img);
+    if(i<0)throw new Error("没有找到对应的规范化画布。");
+    if(serial!==generation)return;
+    active=i;fileUrl=url;url=null;
+    img.id="photo";img.alt="";$("photo").replaceWith(img);
+    $("screen").classList.add("photo");$("clear").hidden=false;render();
+  }catch(error){
+    if(serial===generation)setNotice(error instanceof DOMException?"图片无法解码。":error.message);
+  }finally{
+    if(url)URL.revokeObjectURL(url);
+  }
+};
+changeNode();
+</script>
+</html>

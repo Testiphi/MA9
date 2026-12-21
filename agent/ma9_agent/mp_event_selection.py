@@ -5,7 +5,6 @@ import csv
 from dataclasses import dataclass
 import json
 import re
-import unicodedata
 
 import cv2
 import numpy as np
@@ -17,8 +16,10 @@ from .screen_risk import risk_words
 from .mp_event_pool import Access, Car, Event
 from .mp_event_screen import TRIAL_TIERS
 from .screen_evidence import Evidence, only, words_in
-from .vehicle_screen import detect_cards, read_page
-from .viewport import layout_of_frame
+from .vehicle_screen import card_patch, card_region, card_roi, detect_cards, read_page
+from .viewport import action_layout, layout_of_frame
+from .vehicle_screen import current_score
+from .vision import changed_fraction
 
 
 def catalog_for_events(root):
@@ -80,17 +81,6 @@ class ListObservation:
         delta = cv2.absdiff(frame, other)
         return (delta[y:y+h, x:x+w].mean() < 8
                 and (delta[75:662].mean(axis=2) > 35).mean() < .02)
-
-
-def current_score(text):
-    """Read a complete score only. Never take the trailing star cap as a score."""
-    clean = unicodedata.normalize("NFKC", str(text)).strip()
-    if not re.fullmatch(r"\d[,.]?\d{3}(?:/\d[,.]?\d{3})?", clean):
-        return None
-    numbers = [int(n.replace(",", "").replace(".", "")) for n in clean.split("/")]
-    if len(numbers) == 2 and numbers[0] > numbers[1]:
-        return None
-    return numbers[0] if 1000 <= numbers[0] <= 6000 else None
 
 
 def _fuel(text):
@@ -164,8 +154,7 @@ class Listing:
 
     @property
     def point(self):
-        x, y, _, _ = self.box
-        return x + 144, y + 125
+        return card_roi(self.box, 144, 125, 0, 0)[:2]
 
     def same(self, other):
         return bool(other and self.vehicle_id == other.vehicle_id and self.score == other.score
@@ -176,17 +165,52 @@ def _blocked_label(text):
     return re.search(r"升星|升级|解锁|锁定|未拥有|尚未获得|钥匙|购买|补充|加油|补油|门票|不可用|缺少|广告", text)
 
 
-def card_warning(frame, x, y):
+def card_warning(frame, x, y, height=227):
     """Veto the solid lime unlock or yellow star-up ribbon even with missing OCR.
 
     Normal gold cards have a gradient and the regulated-car ribbon is orange.
     Colour can only exclude a card, it can never make it playable.
     """
-    b, g, r = np.moveaxis(frame[y+3:y+25, x+8:x+191], 2, 0)
+    b, g, r = np.moveaxis(card_patch(frame, (x, y, 0, height), 8, 3, 183, 22), 2, 0)
     return ((b < 44) & (g > 174) & (r > 160)).mean() > .55
 
 
-def _column_tier(rows, x, reread, *, frame=None):
+def _read_shield_line(frame, x, dy, read_line, proof=None):
+    """Locate the white two-character line, excluding the crest, stars and pistons."""
+    if frame is None or not read_line or not action_layout(frame):
+        return None
+    left, top = x-95, 394+dy
+    patch = frame[top:top+27, left:left+51, :3]
+    if patch.shape != (27, 51, 3):
+        return None
+    ink = patch.min(axis=2) > 145
+    ys, xs = np.where(ink)
+    if not 85 <= len(xs) <= 340:
+        return None
+    w, h = int(np.ptp(xs))+1, int(np.ptp(ys))+1
+    if (not 26 <= w <= 39 or not 14 <= h <= 20 or xs.min() < 4 or ys.min() < 2
+            or xs.max()+4 >= 51 or ys.max()+2 >= 27 or abs(xs.min()+xs.max()-50) > 6):
+        return None
+    # A detector can split or join the glyphs. Two reads with different
+    # padding must agree exactly, independent of a subsequent fresh frame.
+    x0, y0 = left+int(xs.min()), top+int(ys.min())
+    regions = ((x0-4, y0-2, w+7, h+4), (x0-5, y0-3, w+8, h+5))
+    values = []
+    for roi in regions:
+        lines = read_line(roi)
+        if risk_words(lines):
+            raise Halt("event_region_risk")
+        label = lines[0].get("text") if len(lines) == 1 else None
+        conf = lines[0].get("confidence", 0) if len(lines) == 1 else 0
+        if proof is not None:
+            proof.setdefault("ink", []).append([label if label in TRIAL_TIERS else None, round(conf, 3)])
+        if label not in TRIAL_TIERS or conf < .93:
+            return None
+        values.append(label)
+    return values[0] if values[0] == values[1] else None
+
+
+def _column_tier(rows, x, reread, *, frame=None, read_line=None, proof=None):
     """Bind the shield directly to its column. A gap or conflict cannot grant access."""
     if x < 117:
         return None
@@ -197,18 +221,33 @@ def _column_tier(rows, x, reread, *, frame=None):
         return {w.text for w in evidence.region(area, 0) if w.text in TRIAL_TIERS}
 
     seen = levels(rows)
+    if proof is not None:
+        proof["full"] = sorted(seen)
     if len(seen) > 1:
         return None
     badge = only(w.text for w in rows.region(area, .85) if w.text in TRIAL_TIERS)
     if badge or not reread:
         return badge
-    local = Evidence.for_frame(reread((x-117, 391+dy, 96, 30)), frame)
-    if len(seen | levels(local)) != 1:
+    # Keep the crest and dotted separator out of the two-character label.
+    crop = (x-105, 388+dy, 72, 38) if dy > 5 else (x-117, 391+dy, 96, 30)
+    region = reread(crop)
+    if risk_words(region):
+        raise Halt("event_region_risk")
+    local = Evidence.for_frame(region, frame)
+    observed = seen | levels(local)
+    if proof is not None:
+        proof["crop"] = sorted(levels(local))
+    if len(observed) > 1:
         return None
-    return only(w.text for w in local.region(area, .90) if w.text in TRIAL_TIERS)
+    badge = only(w.text for w in local.region(area, .90) if w.text in TRIAL_TIERS)
+    if badge:
+        return badge
+    # Never infer a tier from column order or turn a weak label into authority.
+    direct = _read_shield_line(frame, x, dy, read_line, proof)
+    return direct if direct and (not observed or observed == {direct}) else None
 
 
-def series_origin(sample, event, *, numbered=False, reread=None):
+def series_origin(sample, event, *, numbered=False, reread=None, read_line=None, proof=None):
     """Require the first complete column's own tier marker, not a player's current tier."""
     from .car_slots import series_head_x
     weekend = list_identity(sample, event, first=False)
@@ -218,27 +257,36 @@ def series_origin(sample, event, *, numbered=False, reread=None):
     if not boxes:
         raise Halt("no_complete_cards")
     x = min(box[0] for box in boxes)
+    if proof is not None:
+        proof["column"] = x
     if not series_head_x(x) and (numbered or abs(x - 410) > 8):
         return False
     if event is Event.WEEKEND:
         return weekend
-    return _column_tier(Evidence.for_frame(sample.words, sample.frame), x, reread, frame=sample.frame) == TRIAL_TIERS[0]
+    tier = _column_tier(Evidence.for_frame(sample.words, sample.frame), x, reread, frame=sample.frame,
+                        read_line=read_line, proof=proof)
+    if proof is not None:
+        proof["tier"] = tier
+    return tier == TRIAL_TIERS[0]
 
 
-def survey_page(sample, lobby, catalog, read_number, check, *, reread=None):
+def survey_page(sample, lobby, catalog, read_number, check, *, reread=None, read_line=None):
     """Only inspect complete, identified, fuelled cards. A listing is not launch authority."""
     f, rows = sample.frame, sample.words
-    records = read_page(f, rows, list(catalog.values()))
+    records = read_page(f, rows, list(catalog.values()), retry_ocr=reread)
     rows = Evidence.for_frame(rows, f)
     if not records:
         raise Halt("no_complete_cards")
-    tiers = {}
+    tiers, proofs = {}, {}
     result = []
     for rec in records:
         check()
-        x, y, w, h = rec["card"]
+        box = rec["card"]
+        x, y, w, h = box
         v = rec["vehicle"]
         item = dict(box=rec["card"], title=v["title"] if v else None, reason=None)
+        if f.shape[0] > 730:
+            item["canvas_height"] = f.shape[0]
         if v:
             item.update(vehicle_id=v["id"], grade=catalog[v["id"]]["class"],
                         identity_confidence=v["confidence"])
@@ -246,33 +294,41 @@ def survey_page(sample, lobby, catalog, read_number, check, *, reread=None):
         # its shield independently of the vehicle's eligibility.
         if lobby.event is Event.TRIAL:
             if x not in tiers:
-                tiers[x] = _column_tier(rows, x, reread, frame=f)
+                proofs[x] = {}
+                tiers[x] = _column_tier(rows, x, reread, frame=f, read_line=read_line, proof=proofs[x])
             item["required_league"] = tiers[x]
         labels = "".join(t for t, _, _ in words_in(rows, (x, y, x+w, y+h), 0))
         if not v or v["confidence"] < .87:
             item["reason"] = "identity_unknown"
-        elif _blocked_label(labels) or card_warning(f, x, y):
+        elif _blocked_label(labels) or card_warning(f, x, y, h):
             item["reason"] = "locked_or_upgrade"
-        elif _lime(f[y+190:y+212, x+12:x+71]) < .43:
+        elif _lime(card_patch(f, box, 12, 190, 59, 22)) < .43:
             item["reason"] = "no_fuel_indicator"
         elif lobby.event is Event.TRIAL:
             required = tiers[x]
             if not required or lobby.league not in TRIAL_TIERS:
                 item["reason"] = "league_unverified"
+                proof = proofs[x]
+                item["shield_reads"] = proof
+                # A detector miss can request another observation, never access.
+                # Even a weak, conflicting or unreadably cropped tier remains a veto.
+                if (lobby.league in TRIAL_TIERS and proof.get("full") == proof.get("crop") == []
+                        and not any(label for label, _ in proof.get("ink", ()))):
+                    item["shield_missing"] = True
             elif TRIAL_TIERS.index(required) > TRIAL_TIERS.index(lobby.league):
                 item["reason"] = "higher_league"
-        if item["reason"]:
+        if item["reason"] and not item.get("shield_missing"):
             result.append((item, None))
             continue
         car = catalog[v["id"]]
-        fuel, conflict = _fuel_evidence(rows, (x+6, y+177, x+97, y+224), .7,
-                                        (x+30, y+183, 45, 35), read_number)
+        fuel, conflict = _fuel_evidence(rows, card_region(box, 6, 177, 97, 224), .7,
+                                        card_roi(box, 30, 183, 45, 35), read_number)
         if conflict or not fuel or not fuel[0]:
             item.update(reason="conflicting_fuel" if conflict else "fuel_unverified", fuel=fuel)
             result.append((item, None))
             continue
-        score, conflict = _numeric_field(rows, (x+10, y+28, x+201, y+86), .8,
-                                         (x+24, y+34, 69, 31), read_number, current_score)
+        score, conflict = _numeric_field(rows, card_region(box, 10, 28, 201, 86), .8,
+                                         card_roi(box, 24, 34, 69, 31), read_number, current_score)
         if conflict:
             item["reason"] = "conflicting_score"
         elif score is None or score > car["maximum"]:
@@ -287,7 +343,7 @@ def survey_page(sample, lobby, catalog, read_number, check, *, reread=None):
 
 def detail_car(sample, listing, read_number, *, catalog=None, reread=None, evidence=None):
     """Require the detail's exact identity, affirmative PLAY, TouchDrive and live fuel."""
-    from .mp_detail_match import event_title_proof
+    from .mp_detail_match import event_title_proof, event_title_phase
     from .mp_classic_screen import read_mp_detail_status
     evidence = evidence if evidence is not None else {}
     rows, f = sample.words, sample.frame
@@ -304,12 +360,14 @@ def detail_car(sample, listing, read_number, *, catalog=None, reread=None, evide
     if (detail.blocked_reason or any(_blocked_label(t) for t, _, _ in button)
             or any(t in TRIAL_TIERS for t, _, _ in button)):
         raise Halt("event_car_unavailable")
+    if detail.touchdrive_on is True:
+        evidence["plate"] = event_title_phase(sample.words, listing, f)
     if (not detail.play_button_lit or detail.touchdrive_on is not True
             or [t for t, _, _ in button if t != "开始"]
             or [t for t, _, _ in words_in(rows, area((1000, 611, 1210, 691), "right"), .9)] != ["开始"]):
         return None
     evidence["stage"] = "identity"
-    proof = event_title_proof(sample.words, listing, catalog, reread, frame=f)
+    proof = event_title_proof(sample.words, listing, catalog, reread, frame=f, trace=evidence)
     if not proof:
         return None
     evidence.update(title=proof, stage="touchdrive")
@@ -339,15 +397,25 @@ def detail_car(sample, listing, read_number, *, catalog=None, reread=None, evide
     if not fuel[0] or fuel != (listing.fuel, listing.capacity):
         raise Halt("event_fuel_changed")
     evidence["stage"] = "eligibility"
-    tags = [t for t, _, _ in words_in(rows, area((65, 502, 403, 553), "left"), .82)]
-    l, t, r, b = area((108, 516, 340, 536), "left")
+    # Fixed-layout clients attach the ribbon to the footer. Expanded layouts
+    # put it next to the centred stats panel. Conflicts veto both readings.
+    positions = ("bottom", "center") if layout.is_tall else ("bottom",)
+    tags, marked = [], False
+    for anchor in positions:
+        zone = area((65,502,403,553), "left", anchor)
+        for label in words_in(rows, zone, .82):
+            if label not in tags:
+                tags.append(label)
+        l,t,r,b = area((108,516,340,536), "left", anchor)
+        marked |= (f[t:b,l:r,2] > 180).mean() > .45
+    tags = [text for text, _, _ in tags]
     if tags == ["免费试驾"]:
         access = Access.FREE
     elif tags == ["规定车辆"]:
         access = Access.REGULATED
     elif (not tags and not listing.fixed
           and any(t == "升级" for t, _, _ in words_in(rows, area((58, 602, 295, 693), "left")))
-          and not (f[t:b, l:r, 2] > 180).mean() > .45):
+          and not marked):
         access = Access.OWNED
     else:
         return None
@@ -359,10 +427,12 @@ def detail_car(sample, listing, read_number, *, catalog=None, reread=None, evide
 def _card_still_safe(frame, fresh, card):
     """Protect the small status ribbon and fuel tile that a whole-page diff may miss."""
     x, y, _, _ = card.box
-    if card_warning(fresh, x, y) or card.box not in detect_cards(fresh):
+    layout = action_layout(frame)
+    if (layout is None or action_layout(fresh) != layout
+            or card_warning(fresh, x, y, card.box[3]) or card.box not in detect_cards(fresh)):
         return False
     for left, top, w, h in ((6, 2, 199, 69), (10, 185, 76, 31), (86, 94, 116, 62)):
-        roi = slice(y+top, y+top+h), slice(x+left, x+left+w)
-        if (cv2.absdiff(frame[roi], fresh[roi]).mean(axis=2) > 40).mean() > .05:
+        region = card.box, left, top, w, h
+        if changed_fraction(card_patch(frame, *region), card_patch(fresh, *region)) > .05:
             return False
     return True

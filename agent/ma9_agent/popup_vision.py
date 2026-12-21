@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from typing import Any, Callable, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping, NamedTuple
 
 import cv2
 import numpy as np
@@ -17,6 +17,7 @@ from .viewport import (
     infer_row_bounds,
     layout_of_frame,
     to_canvas_rgb,
+    template_scales,
     try_to_height_720p,
 )
 
@@ -97,43 +98,129 @@ def is_modal_top_bar_dimmed(frame: np.ndarray, *, bgr: bool = True) -> bool:
     return dim_cnt >= 3
 
 
-def find_modal_pink_close_x(frame: np.ndarray, *, bgr: bool = True) -> tuple[int, int] | None:
-    """Locate a pink/red modal close-X button in the upper-right on a dimmed backdrop."""
+class CloseEvidence(NamedTuple):
+    """A weak shape may still veto other actions. Only point is a verified cross."""
+    candidate: bool = False
+    point: tuple[int, int] | None = None
+    # Only a non-interactive, X-free colour component. May verify background
+    # art such as a tail light, never an input or an ambiguous dialog.
+    artwork_center: tuple[int, int] | None = None
+
+
+def _diagonal_cross(mask):
+    """Test both strokes in a tight binary glyph. Reject plus, question mark, bar and solid tile."""
+    h, w = mask.shape
+    if min(h, w) < 12 or max(h, w) > 55 or abs(w-h) > max(3, .13*max(h, w)):
+        return False
+    # Check occupancy along both diagonals and reject off-stroke ink.
+    glyph = cv2.resize(mask, (25, 25), interpolation=cv2.INTER_NEAREST)
+    y, x = np.nonzero(glyph)
+    if not 85 <= len(x) <= 305:
+        return False
+    if np.mean(np.minimum(abs(x-y), abs(x+y-24)) <= 4) < .94:
+        return False
+    expanded = cv2.dilate(glyph, np.ones((3, 3), np.uint8))
+    return min(np.count_nonzero(expanded.diagonal()), np.count_nonzero(expanded[:, ::-1].diagonal())) >= 23
+
+
+def _close_glyph(rgb, mask, area):
+    """Accept white X on a pink square/sloped tab, or red X on yellow."""
+    h, w = mask.shape
+    fill = area / (h*w)
+    if .12 <= fill <= .48 and _diagonal_cross(mask):
+        gold = cv2.inRange(rgb, (195, 135, 0), (255, 255, 80))
+        return cv2.countNonZero(gold) >= .45*w*h
+    if not (.61 <= fill <= .96):
+        return False
+    if .88 <= w/h <= 1.14:
+        mx = .5
+    elif 1.40 <= w/h <= 1.88 and fill <= .86:
+        mx = .66
+    else:
+        return False
+
+    return sum(.30*h <= gh <= .76*h and abs(x+gw/2-w*mx) <= .10*w and abs(y+gh/2-h/2) <= .10*h
+               for x, y, gw, gh in white_crosses(rgb)) == 1
+
+
+def white_crosses(patch):
+    """Tight white diagonal glyphs only. Colour and placement are verified by the caller."""
+    white = cv2.inRange(patch, (181, 181, 181), (255, 255, 255))
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(white)
+    for n, (x, y, gw, gh, ink) in enumerate(stats[1:], 1):
+        if ink >= 40 and _diagonal_cross((labels[y:y+gh, x:x+gw] == n).astype(np.uint8)):
+            yield int(x), int(y), int(gw), int(gh)
+
+
+def _pink_mask(patch):
+    pink = cv2.inRange(patch, (185, 0, 35), (255, 75, 155))
+    if cv2.countNonZero(pink) >= 24:
+        pink[cv2.subtract(patch[:, :, 0], patch[:, :, 1]) < 115] = 0
+    return pink
+
+
+def _edge_glyph(rgb, left, top, component, bounds):
+    """Complete the same connected component, never move or widen the allowed target."""
+    h, w = component.shape
+    x0, y0 = max(0, left-80), max(0, top-55)
+    patch = rgb[y0:top+h+55, x0:left+w+80]
+    _, labels, stats, centers = cv2.connectedComponentsWithStats(_pink_mask(patch))
+    yy, xx = np.nonzero(component)
+    idx = labels[top-y0+yy[0], left-x0+xx[0]]
+    if not idx:
+        return False
+    x, y, w, h, area = map(int, stats[idx])
+    cx, cy = centers[idx]
+    l, t, r, b = bounds
+    if not (l <= x0+cx < r and t <= y0+cy < b and w <= 160 and h <= 110):
+        return False
+    shape = (labels[y:y+h, x:x+w] == idx).astype(np.uint8)
+    return _close_glyph(patch[y:y+h, x:x+w], shape, area)
+
+
+def modal_close_evidence(frame: np.ndarray, *, bgr: bool = True) -> CloseEvidence:
+    """Locate a single visible X. Keep the old broad colour detector for vetoes only."""
     if not is_modal_top_bar_dimmed(frame, bgr=bgr):
-        return None
+        return CloseEvidence()
     rgb, layout = to_canvas_rgb(frame, bgr=bgr)
-
-    # Scan upper-right modal close-X zone across centered and right/stretched modals.
-    ch, cw = rgb.shape[:2]
-    x0 = max(0, int(round(layout.x_to_canvas(806, "center"))))
-    x1 = min(cw, int(round(layout.x_to_canvas(1260, "right"))))
-    y0 = max(0, int(round(layout.y_to_canvas(73, "top"))))
-    y1 = min(ch, int(round(layout.y_to_canvas(334, "center"))))
-    patch = rgb[y0:y1, x0:x1].astype(np.int16)
-    r, g, b = patch[:, :, 0], patch[:, :, 1], patch[:, :, 2]
-    pink = (r >= 185) & (g <= 75) & (b >= 35) & (b <= 155) & ((r - g) >= 115)
-    if int(pink.sum()) < 24:
-        return None
-
-    # Find connected component matching a compact close-X button (~20..85px square)
-    num_labels, _labels, stats, centroids = cv2.connectedComponentsWithStats(
-        pink.astype(np.uint8), connectivity=8
-    )
-    best: tuple[int, int, int] | None = None
-    for idx in range(1, num_labels):
-        area = int(stats[idx, cv2.CC_STAT_AREA])
-        bw = int(stats[idx, cv2.CC_STAT_WIDTH])
-        bh = int(stats[idx, cv2.CC_STAT_HEIGHT])
-        if area < 24 or bw < 14 or bh < 14 or bw > 160 or bh > 110:
+    x0 = max(0, round(layout.x_to_canvas(806, "center")))
+    x1 = min(rgb.shape[1], round(layout.x_to_canvas(1260, "right")))
+    y0 = max(0, round(layout.y_to_canvas(73, "top")))
+    y1 = min(rgb.shape[0], round(layout.y_to_canvas(334, "center")))
+    patch = rgb[y0:y1, x0:x1]
+    if not patch.size:
+        return CloseEvidence()
+    pink = _pink_mask(patch)
+    if cv2.countNonZero(pink) < 24:
+        return CloseEvidence()
+    _, labels, stats, centroids = cv2.connectedComponentsWithStats(pink, connectivity=8)
+    largest, best, verified = 0, None, []
+    for idx, stat in enumerate(stats[1:], 1):
+        x, y, w, h, area = map(int, stat)
+        if (area < 24 or min(w, h) < 14 or w > 160 or h > 110
+                or max(w, h) / min(w, h) > 2.8):
             continue
-        aspect = max(bw, bh) / max(1, min(bw, bh))
-        if aspect > 2.8:
-            continue
-        cx = x0 + int(round(float(centroids[idx][0])))
-        cy = y0 + int(round(float(centroids[idx][1])))
-        if best is None or area > best[0]:
-            best = (area, cx, cy)
-    return (best[1], best[2]) if best is not None else None
+        if area > largest:
+            largest, best = area, idx
+        component = (labels[y:y+h, x:x+w] == idx).astype(np.uint8)
+        if x == 0 or y == 0 or x+w == x1-x0 or y+h == y1-y0:
+            hit = _edge_glyph(rgb, x+x0, y+y0, component, (x0, y0, x1, y1))
+        else:
+            hit = _close_glyph(patch[y:y+h, x:x+w], component, area)
+        if hit:
+            verified.append(idx)
+    # Never promote a smaller colour patch or choose between stacked dialogs.
+    if best is None:
+        return CloseEvidence()
+    cx, cy = centroids[best]
+    center = x0 + round(float(cx)), y0 + round(float(cy))
+    if not verified:
+        return CloseEvidence(True, artwork_center=center)
+    return CloseEvidence(True, point=center if verified == [best] else None)
+
+
+def find_modal_pink_close_x(frame: np.ndarray, *, bgr: bool = True) -> tuple[int, int] | None:
+    return modal_close_evidence(frame, bgr=bgr).point
 
 
 def season_hero_art(frame, rows, cross, *, bgr=True):
@@ -172,6 +259,49 @@ def season_hero_art(frame, rows, cross, *, bgr=True):
     if "信息" not in hero_text or not any(k in hero_text for k in ("进入", "开始")):
         return False
     return any(k in hero_text for k in ("已就绪", "挑战结束于", "时间还剩", "赛事结束倒计时"))
+
+
+def season_welcome_notice(frame, rows, *, bgr=True):
+    """Recognize a foreground season announcement, never its dimmed background tabs.
+
+    Return no action for a partial or risky dialog. Only the white defer button
+    can be reported, and it must be a real, uniquely positioned OCR observation.
+    """
+    from .screen_evidence import Evidence, only
+    from .screen_risk import PRICE_OR_CONFIRMATION, risk_words, store_grid
+
+    canvas, layout = try_to_height_720p(frame)
+    if canvas is None or not is_modal_top_bar_dimmed(canvas, bgr=bgr):
+        return None
+    evidence = Evidence.for_frame(rows, canvas)
+
+    def zone(rect):
+        return layout.bounds_ltrb_to_canvas(rect, "center", v_anchor="center")
+
+    header = evidence.unique(zone((535, 132, 745, 203)), ("欢迎来到",), .86)
+    title = only(w for w in evidence.region(zone((390, 180, 890, 260)), .82)
+                 if "赛季" in w.text)
+    if not header or not title:
+        return None
+    later = only(w for w in evidence.words if w.text == "稍后查看")
+    now = only(w for w in evidence.words if w.text.rstrip("!") in ("立刻查看", "立即查看"))
+    if (not later or not now or later.score < .93 or now.score < .90
+            or not later.inside(zone((257, 493, 391, 564)))
+            or not now.inside(zone((875, 493, 1027, 564))) or abs(later.y-now.y) > 8
+            or risk_words(rows) or store_grid(rows, frame=canvas)
+            or PRICE_OR_CONFIRMATION.search(evidence.all_text)
+            or is_forbidden_purchase_visual(canvas, bgr=bgr)
+            or re.search("同意|账号|登录|授权|领取|升星|解锁|退出|再抽|查看广告", evidence.all_text)):
+        return None, title.text
+    image = canvas if bgr else canvas[:, :, ::-1]
+    lx, ly = later.point
+    rx, ry = now.point
+    white = image[ly-20:ly+20, lx-88:lx+88]
+    gold = image[ry-20:ry+20, rx-88:rx+88]
+    if (white.shape == gold.shape == (40, 176, 3) and (white.min(axis=2) > 220).mean() >= .76
+            and cv2.countNonZero(cv2.inRange(gold, (0, 130, 190), (80, 240, 255))) >= .70*40*176):
+        return later.point, title.text
+    return None, title.text
 
 
 def season_banner_art(frame, rows, *, bgr=True):
@@ -499,11 +629,166 @@ def _refill_proof(frame, words):
     return (headers[0], point) if point else None
 
 
-def _daily_ad_layout(frame):
-    """Only the observed full-size yellow campaign, never a payment sheet."""
+class DailyOfferLayout(NamedTuple):
+    scale: float
+    cx: int
+    cy: int
+
+    def project(self, x, y):
+        return (round(self.cx + (x-640)*self.scale), round(self.cy + (y-360)*self.scale))
+
+    def roi(self, rect):
+        x, y, w, h = rect
+        l, t = self.project(x, y)
+        r, b = self.project(x+w, y+h)
+        return l, t, r-l, b-t
+
+    def reference(self, canvas):
+        if self.scale == 1.0:
+            return canvas
+        s = self.scale
+        inverse = np.array(((s, 0., self.cx-640*s), (0., s, self.cy-360*s)))
+        return cv2.warpAffine(canvas, inverse, (1280, 720), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP)
+
+
+_LEAGUE_PANEL = "eb6775f6c3b9e9d5a56f053bc427e4d4f62e5ff245757bfeff63019545432aa4"
+
+
+def league_offer_layout(frame):
+    """Measure this campaign by its CTA size. It remains a forbidden purchase."""
+    from .viewport import action_layout
+    from .vision import control_pixels
+    layout = action_layout(frame)
+    if not layout or not is_modal_top_bar_dimmed(frame) or is_forbidden_purchase_visual(frame):
+        return None
+    cx, cy = layout.point_to_canvas((640, 360), "center", v_anchor="center")
+    mask = cv2.inRange(frame, (0, 210, 130), (70, 255, 210))
+    candidates = []
+    for x, y, w, h, size in cv2.connectedComponentsWithStats(mask)[2][1:]:
+        if size < 12000 or size < w*h*.70:
+            continue
+        for scale in template_scales(layout.canvas_height):
+            if (abs(w-252*scale) > 4 or abs(h-78*scale) > 3
+                    or abs(x+w/2-cx-319*scale) > 3):
+                continue
+            mid = round(y+h/2-220*scale)
+            if abs(mid-cy) > layout.extra_height/2+2:
+                continue
+            panel = DailyOfferLayout(scale, cx, mid)
+            l, t, bw, bh = panel.roi((154, 72, 972, 576))
+            if l < 0 or t < 0 or l+bw > frame.shape[1] or t+bh > frame.shape[0]:
+                continue
+            # White 30 px X, both diagonals and a dark, empty border.
+            left, top, width, height = panel.roi((1065, 95, 40, 40))
+            patch = control_pixels(frame, frame[top:top+height, left:left+width])
+            white = cv2.resize(patch, (40, 40), interpolation=cv2.INTER_AREA).min(axis=2) >= 200
+            if (206 <= white.sum() <= 320 and min(np.trace(white), np.trace(white[:, ::-1])) >= 25
+                    and white[4:36, 4:36].sum() == white.sum()):
+                candidates.append(panel)
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def league_offer_text(words, frame, panel):
+    """Only whitelist the advertised title and CTA at their measured positions."""
+    from .screen_evidence import Evidence, compact
+    from .screen_risk import CRITICAL, PRICE_OR_CONFIRMATION, SPEND, spend_text, store_grid
+
+    if not panel or store_grid(words, frame=frame):
+        return False
+    ev = Evidence.for_frame(words, frame)
+    if sum(bool(compact(w.get("text"))) for w in words) != len(ev.words):
+        return False
+
+    def box(rect):
+        x, y, w, h = panel.roi(rect)
+        return x, y, x+w, y+h
+
+    caption = ev.unique(box((247, 512, 210, 78)), {"联赛礼包限时特惠!", "联赛礼包限时特惠"}, .94)
+    action = ev.unique(box((897, 550, 130, 60)), {"立即购买"}, .96)
+    if (not caption or not action or not ev.unique(box((460, 90, 231, 98)), {"引爆赛场"}, .88)
+            or not ev.unique(box((392, 251, 88, 48)), {"黄金"}, .92)
+            or not ev.unique(box((496, 305, 79, 45)), {"白金"}, .92)
+            or not ev.unique(box((584, 252, 99, 47)), {"翡翠"}, .92)
+            or any(w != action for w in ev.region(box((795, 498, 317, 139)), 0))):
+        return False
+    marks = list(ev.region(box((1030, 79, 92, 90)), 0))
+    x, y = panel.project(1085, 115)
+    if len(marks) > 1 or any(
+            abs(w.x-x) > 5 or abs(w.y-y) > 5 or not 20 <= min(w.width, w.height)
+            or max(w.width, w.height) > 44*panel.scale
+            or (w.text not in ("X", "x", "×") and not (w.text in ("十", "+") and w.score < .45))
+            for w in marks):
+        return False
+    # Android can read the tiny emblem on a rank as a digit. Amounts elsewhere veto the X.
+    badges = tuple((235+100.5*i, 251+43*(i%2)) for i in range(9))
+    for word in ev.region(box((154, 72, 972, 576)), 0):
+        if any(ch.isdigit() for ch in word.text) and not (
+                word.text in ("5", "9", "9-") and max(word.width, word.height) <= 52*panel.scale
+                and any(abs(word.x-x) <= 10*panel.scale and abs(word.y-y) <= 10*panel.scale
+                        for x, y in (panel.project(round(b[0]), b[1]) for b in badges))):
+            return False
+    # A confirmation, other offer, price or account/network warning anywhere vetoes even X.
+    raw = ev.all_text
+    signals = (raw+"|"+spend_text(words, frame=frame)).upper()
+    if (CRITICAL.search(signals) or PRICE_OR_CONFIRMATION.search(signals)
+            or re.search(r"付费|现金|人民币|授权|账号|隐私|验证码|订阅|续订|元|円|[¥￥$€£]", signals)
+            or raw.count("礼包") != 1 or raw.count("购买") != 1):
+        return False
+    return not SPEND.search(signals.replace(caption.text, "").replace(action.text, ""))
+
+
+def league_offer_proof(frame, storage):
+    """Compare the complete static campaign to the pinned low-resolution reference."""
+    from .vision import load_template, control_pixels
+    panel = league_offer_layout(frame)
+    if panel is None or storage is None:
+        return None
+    art = load_template(storage.image_root, "daily_events/league_panel.png", _LEAGUE_PANEL)
+    if art is None or art.shape != (96, 162, 3):
+        return None
+    x, y, w, h = panel.roi((154, 72, 972, 576))
+    body = control_pixels(frame, frame[y:y+h, x:x+w])
+    observed = cv2.resize(body, (162, 96), interpolation=cv2.INTER_AREA)
+    if (cv2.matchTemplate(observed, art, cv2.TM_CCOEFF_NORMED).item() < .985
+            or cv2.absdiff(observed, art).mean() > 5.):
+        return None
+    return panel
+
+
+def daily_offer_layout(frame):
+    """Locate the one known campaign. Its centre can move independently of the viewport."""
     canvas, layout = try_to_height_720p(frame)
     if canvas is None or not is_modal_top_bar_dimmed(canvas):
-        return False
+        return None
+    cx, cy = layout.point_to_canvas((640, 360), "center", v_anchor="center")
+    if _reference_daily_offer(canvas, layout):
+        return DailyOfferLayout(1., cx, cy)
+    scales = template_scales(layout.canvas_height)
+    if len(scales) == 1:
+        return None
+    # Measure the extent of a single connected yellow background. Do not
+    # use the extrema of all yellow objects, or a loose search for a pink X.
+    yellow = cv2.inRange(canvas, (0, 164, 209), (57, 255, 255))
+    candidates = []
+    for x, y, w, h, area in cv2.connectedComponentsWithStats(yellow)[2][1:]:
+        if area < 300000 or abs(x + w/2 - cx) > 3 or abs(y + h/2 - cy) > (layout.canvas_height-720)/2:
+            continue
+        for scale in scales[1:]:
+            if abs(w - 972*scale) > 5 or abs(h - 576*scale) > 4:
+                continue
+            panel = DailyOfferLayout(scale, cx, round(y + h/2))
+            canonical = panel.reference(canvas)
+            if _reference_daily_offer(canonical, layout_of_frame(canonical)):
+                candidates.append(panel)
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def _daily_ad_layout(frame):
+    return daily_offer_layout(frame) is not None
+
+
+def _reference_daily_offer(canvas, layout):
+    """Only the observed full-size yellow campaign, never a payment sheet."""
     for x, y in ((170, 93), (1100, 626), (1062, 100), (1098, 137)):
         cx, cy = layout.point_to_canvas((x, y), "center", v_anchor="center")
         b, g, r = canvas[cy, cx]
@@ -521,34 +806,164 @@ def _daily_ad_layout(frame):
             and np.trace(pink) >= 25 and np.trace(pink[:, ::-1]) >= 25)
 
 
+_OFFER_ART = ((558, 294, 164, 160), (916, 324, 164, 160), (746, 328, 350, 165))
+_VEHICLE_DIGEST = "d9d74de91f6ebec592261f4b697670f065bef7325db8f22eb91bb7ecaa824f1f"
+_OFFER_DIGEST = "f1cd7d24486cf66b713b6b74e43f069f8ee623dc4a8deab471a2da9817f14201"
+
+
 def _daily_ad_text(words, *, frame=None):
-    layout = layout_of_frame(frame)
+    # A candidate remains FORBIDDEN_PURCHASE. Only the dedicated closure
+    # path may verify artwork against pinned assets and recheck the cross.
+    return daily_ad_artifacts(words, frame) is not None
+
+
+def daily_ad_artifacts(words, frame):
+    """Return regions needing a pixel check. None means no action, even with a visible X."""
+    from .screen_risk import CRITICAL, PRICE_OR_CONFIRMATION, SPEND, spend_text, store_grid
+    from .screen_evidence import confidence
+
+    layout = daily_offer_layout(frame)
+    if layout is None:
+        return None
     required = {
-        "每日超能礼包": layout.roi_xywh_to_canvas((608, 140, 64, 60), "center", v_anchor="center"),
-        "超值特惠每日仅此一次!": layout.roi_xywh_to_canvas((606, 207, 68, 46), "center", v_anchor="center"),
-        "立即购买": layout.roi_xywh_to_canvas((610, 550, 60, 68), "center", v_anchor="center"),
+        "每日超能礼包": layout.roi((608, 140, 64, 60)),
+        "超值特惠每日仅此一次!": layout.roi((606, 207, 68, 46)),
+        "立即购买": layout.roi((610, 550, 60, 68)),
     }
-    artifact_roi = layout.roi_xywh_to_canvas((975, 385, 50, 45), "center", v_anchor="center")
-    panel_roi = layout.roi_xywh_to_canvas((154, 72, 972, 576), "center", v_anchor="center")
-    cross_roi = layout.roi_xywh_to_canvas((1053, 92, 55, 53), "center", v_anchor="center")
-    seen = set()
+    if store_grid(words, frame=frame):
+        return None
+    panel = layout.roi((154, 72, 972, 576))
+    cross = layout.roi((1053, 92, 55, 53))
+    art = [layout.roi(rect) for rect in _OFFER_ART]
+    seen, regions = set(), []
     for word in words:
         text = _norm_text(word.get("text", "")).replace(" ", "")
         if not text:
             continue
         if text in required:
-            if (text in seen or word.get("confidence", 0) < .90
-                    or not _in_roi(word, required[text])):
-                return False
+            if text in seen or confidence(word) < .90 or not _in_roi(word, required[text]):
+                return None
             seen.add(text)
-        elif (text == "9" and word.get("confidence", 1) < .2 and _in_roi(word, artifact_roi)):
-            # A faint OCR artifact over the white car in the archived full frame.
             continue
-        elif (re.search(r"购买|支付|充值|点券|蓝币|确认|取消|消耗|花费|确定|元|￥|¥|\$|€|£|BUY|PAY|SPEND|CANCEL|PURCHASE", text)
-              or (_in_roi(word, panel_roi)
-                  and not (text in ("X", "×") and _in_roi(word, cross_roi)))):
+        # Even a faint currency mark anywhere is decisive. Never exempt a
+        # monetary word, a confirmation, a multi-character amount or a price.
+        if (CRITICAL.search(text) or PRICE_OR_CONFIRMATION.search(text)
+                or re.search(r"购买|支付|充值|点券|蓝币|确认|取消|消耗|花费|付款|确定|元|円|￥|¥|\$|€|£|BUY|PAY|SPEND|CANCEL|PURCHASE", text)):
+            return None
+        if len(word.get("box") or ()) != 4:
+            return None
+        if not _in_roi(word, panel) or (text in ("X", "×") and _in_roi(word, cross)):
+            continue
+        if not text.isascii() or confidence(word, -1) < 0:
+            return None
+        x, y, w, h = word["box"]
+        # The OCR detector sometimes boxes the entire car. Only a low-confidence
+        # letter shape spanning this single known motif can request a visual check.
+        # Never admit digits, prices, currency glyphs or a word near a button.
+        l, t, rw, rh = art[2]
+        if (text.isalpha() and len(text) <= 2 and text.upper() not in {"OK", "NO", "GO", "AD"}
+                and confidence(word) < .35
+                and l <= x < x+w <= l+rw and t <= y < y+h <= t+rh
+                and w >= .85*rw and h >= .7*rh):
+            regions.append(2)
+            continue
+        if len(text) != 1:
+            return None
+        region = next((i for i, (l, t, rw, rh) in enumerate(art[:2])
+                       if l <= x < x+w <= l+rw and t <= y < y+h <= t+rh), None)
+        if region == 0 and max(w, h) <= 14 and confidence(word) < .90:
+            regions.append(region)
+        elif region == 1 and confidence(word) < .20 and w >= 95 and h >= 55:
+            regions.append(region)
+        else:
+            return None
+    if seen != required.keys() or len(regions) != len(set(regions)):
+        return None
+    # The three exact, positioned campaign labels above are not permission
+    # to ignore another price, even when its OCR has split into single glyphs.
+    other = [r for r in words if _norm_text(r.get("text", "")).replace(" ", "") not in required]
+    grouped = spend_text(other, frame=frame)
+    if any(rule.search(grouped) for rule in (SPEND, PRICE_OR_CONFIRMATION, CRITICAL)):
+        return None
+    if layout.scale != 1.:
+        # Always verify the vehicle on scaled panels, even without OCR noise.
+        # Thus a letter box appearing between captures cannot change the proof.
+        regions.append(2)
+    return tuple(sorted(set(regions)))
+
+
+def _offer_pixels(frame, panel):
+    """Measure white on three independent parts of this particular offer only."""
+    from .vision import _reference_curve
+
+    # No colour adjustment is needed on ordinary captures.
+    if cv2.countNonZero(cv2.inRange(frame, (255, 255, 255), (255, 255, 255))):
+        return frame
+    peak = None
+    for rect, minimum in (((222, 275, 260, 205), 4), (_OFFER_ART[2], 150), ((490, 205, 300, 45), 100)):
+        x, y, w, h = panel.roi(rect)
+        patch = frame[y:y+h, x:x+w]
+        if patch.shape[:2] != (h, w):
+            return None
+        high = tuple(map(int, patch.max(axis=(0, 1))))
+        if peak is not None and high != peak:
+            return None
+        if cv2.countNonZero(cv2.inRange(patch, high, high)) < minimum:
+            return None
+        peak = high
+    b, g, r = peak
+    if not (r == 255 and 212 <= g <= 250 and 164 <= b <= g-7):
+        return None
+    if cv2.countNonZero(cv2.inRange(frame, (0, 0, 0), peak)) != frame.shape[0]*frame.shape[1]:
+        return None
+    return cv2.LUT(frame, _reference_curve(peak))
+
+
+def verify_offer_art(frame, regions, storage):
+    """Demand agreement of the whole motif and its local strokes, not an OCR typo list."""
+    from .vision import load_template
+
+    if regions is None:
+        return False
+    if not regions:
+        return True
+    if storage is None:
+        return False
+    panel = daily_offer_layout(frame)
+    if panel is None:
+        return False
+    if panel.scale != 1.:
+        frame = _offer_pixels(frame, panel)
+        if frame is None:
             return False
-    return seen == required.keys()
+        frame = panel.reference(frame)
+    layout = layout_of_frame(frame)
+    for i in regions:
+        if i not in (0, 1, 2):
+            return False
+        x, y, w, h = layout.roi_xywh_to_canvas(_OFFER_ART[i], "center", v_anchor="center")
+        if i == 2:
+            atlas = load_template(storage.image_root, "daily_events/offer_vehicle.png", _VEHICLE_DIGEST)
+            if atlas is None or atlas.shape != (h, w, 3):
+                return False
+            expected = atlas[:, :, 0]
+        else:
+            atlas = load_template(storage.image_root, "daily_events/offer_art.png", _OFFER_DIGEST)
+            if atlas is None or atlas.shape != (160, 328, 3):
+                return False
+            expected = atlas[:, i*w:(i+1)*w, 0]
+        pad = 1 if panel.scale != 1. else 0
+        patch = frame[y-pad:y+h+pad, x-pad:x+w+pad]
+        if patch.shape != (h+2*pad, w+2*pad, 3):
+            return False
+        observed = cv2.GaussianBlur(cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY), (3, 3), 0)
+        expected = cv2.GaussianBlur(expected, (3, 3), 0)
+        _, score, _, (dx, dy) = cv2.minMaxLoc(cv2.matchTemplate(observed, expected, cv2.TM_CCOEFF_NORMED))
+        observed = observed[dy:dy+h, dx:dx+w]
+        diff = cv2.absdiff(observed, expected)
+        if not score >= .99 or diff.mean() > 6 or cv2.blur(diff, (5, 5)).max() > 44:
+            return False
+    return True
 
 
 def _pass_unlock_target(frame, text, close, *, bgr):

@@ -26,6 +26,7 @@ import com.ma9.host.runtime.EmergencyStopBus
 import com.ma9.host.runtime.HostRunState
 import com.ma9.host.runtime.OverlayConfigStore
 import com.ma9.host.runtime.PythonBridge
+import com.ma9.host.runtime.LootRunLedger
 import com.ma9.host.runtime.QueueRunPolicy
 import com.ma9.host.ui.MainActivity
 import org.json.JSONObject
@@ -116,9 +117,22 @@ class Ma9ForegroundService : Service() {
                 "screen_probe" -> "页面自检"
                 "latency_probe" -> "延迟与多指校准"
                 "gauntlet" -> if (mode == "race") "擂台日常（现有券首场）" else "擂台日常（预演）"
-                "multiplayer" -> if (mode == "race") "多人游戏（实车 1 局）" else "多人游戏（预演）"
+                "basic_cycle" -> if (mode == "race") "三项轮转" else "三项预演"
+                "multiplayer" -> {
+                    val event = when (params?.optString("event")) {
+                        "classic" -> "多人上"
+                        "trial" -> "多人中"
+                        "weekend" -> "多人右"
+                        else -> "多人游戏"
+                    }
+                    event + if (mode == "race") "（实车 1 局）" else "（预演）"
+                }
                 "season_events" -> if (mode == "race") "赛季特赛（实车 1 局）" else "赛季特赛（预演）"
-                "daily_events" -> if (mode == "race") "每日赛事（实车 1 局）" else "每日赛事（预演）"
+                "daily_events" -> when (mode) {
+                    "race" -> "每日赛事（实车 1 局）"
+                    "settle" -> "每日赛事（仅续结算）"
+                    else -> "每日赛事（预演）"
+                }
                 "daily_loot" -> when (mode) {
                     "race" -> "车辆战利品（实车）"
                     "select" -> "车辆战利品（预演）"
@@ -313,7 +327,7 @@ class Ma9ForegroundService : Service() {
             context = this,
             callbacks = object : FloatingOverlayController.HostCallbacks {
                 override fun onRunSingleTask(taskId: String, params: JSONObject) {
-                    enqueueQueue(listOf(OverlayConfigStore.QueuedTask(taskId, params)))
+                    enqueueQueue(listOf(OverlayConfigStore.QueuedTask(taskId, params)), fromOverlay = true)
                 }
 
                 override fun onRunQueue(items: List<OverlayConfigStore.QueuedTask>) {
@@ -538,7 +552,18 @@ class Ma9ForegroundService : Service() {
         return "队列（${items.size}项）"
     }
 
-    private fun enqueueQueue(items: List<OverlayConfigStore.QueuedTask>) {
+    private fun enqueueQueue(items: List<OverlayConfigStore.QueuedTask>, fromOverlay: Boolean = false) {
+        val cycleRequest = items.firstOrNull { it.taskId == "basic_cycle" }?.params
+        if (cycleRequest != null) {
+            val kind = cycleRequest.optString("kind")
+            val live = kind in setOf("once", "regular", "night", "test")
+            if (!fromOverlay || items.size != 1 || (!live && kind != "preview") ||
+                (kind in setOf("test", "preview") && !com.ma9.host.BuildConfig.DEBUG) ||
+                cycleRequest.opt("mode") != (if (live) "race" else "preview")) {
+                broadcastLog("[轮转] 请从悬浮窗多人项目单独启动")
+                return
+            }
+        }
         if (items.isEmpty()) {
             broadcastLog("[宿主] 未勾选任何可执行任务，请在任务列表至少勾选一项")
             return
@@ -550,14 +575,14 @@ class Ma9ForegroundService : Service() {
                 broadcastLog("[宿主] 无法启动「$lbl」：请先在主界面点击「启动录屏与悬浮窗」")
                 return
             }
-            if (item.taskId in setOf("free_rewards", "treasure_hunt", "daily_loot", "daily_events", "season_events", "multiplayer", "gauntlet") &&
+            if (item.taskId in setOf("free_rewards", "treasure_hunt", "daily_loot", "daily_events", "season_events", "multiplayer", "gauntlet", "basic_cycle") &&
                 item.params.optString("mode") != "inspect" &&
                 !inputBackend.isReady()
             ) {
                 broadcastLog("[宿主] 无法启动「$lbl」：请先在权限页授权 Shizuku 或开启无障碍服务")
                 return
             }
-            if (item.taskId in setOf("daily_loot", "daily_events", "season_events", "multiplayer", "gauntlet") &&
+            if (item.taskId in setOf("daily_loot", "daily_events", "season_events", "multiplayer", "gauntlet", "basic_cycle") &&
                 item.params.optString("mode") == "race" &&
                 !Ma9Application.shizukuBackend.isReady()
             ) {
@@ -579,7 +604,7 @@ class Ma9ForegroundService : Service() {
 
         val queueCopy = items.map { OverlayConfigStore.QueuedTask(it.taskId, JSONObject(it.params.toString())) }
         isTaskRunning = true
-        lastQueue = queueCopy
+        lastQueue = if (cycleRequest == null) queueCopy else emptyList()
         lastTaskId = if (queueCopy.size == 1) queueCopy[0].taskId else "queue"
         lastTaskLabelCache = queueSummaryLabel(queueCopy)
         activeQueueTotal = queueCopy.size
@@ -601,6 +626,7 @@ class Ma9ForegroundService : Service() {
             var finalDetail = "已结束"
             val completedSummaries = mutableListOf<String>()
             val policy = QueueRunPolicy()
+            var rotation: com.chaquo.python.PyObject? = null
             try {
                 // Allow UI thread + SurfaceFlinger VirtualDisplay to finish collapsing expanded console
                 // before Python captures Frame 1 (prevents stale expanded-console text in Frame 1 OCR).
@@ -608,7 +634,35 @@ class Ma9ForegroundService : Service() {
                 if (!::sandbox.isInitialized) {
                     sandbox = AssetBundleExtractor(this).ensurePrepared()
                 }
-                for ((idx, item) in queueCopy.withIndex()) {
+                val tasks = if (cycleRequest == null) queueCopy.asSequence() else {
+                    val cycle = com.chaquo.python.Python.getInstance().getModule("ma9_agent.basic_cycle")
+                        .callAttr("new_cycle", sandbox.dataRoot.absolutePath, cycleRequest.getString("kind"),
+                            cycleRequest.getString("account_conflict_policy"), com.ma9.host.BuildConfig.DEBUG)
+                    rotation = cycle
+                    sequence {
+                        while (true) {
+                            if (EmergencyStopBus.waitIfPausedOrStopping()) {
+                                finalDetail = "轮转已停止"
+                                break
+                            }
+                            val next = JSONObject(cycle.callAttr("take_json").toString())
+                            if (next.optBoolean("done")) {
+                                finalDetail = next.getString("summary")
+                                broadcastLog("[轮转] $finalDetail")
+                                break
+                            }
+                            if (next.has("wait")) {
+                                val ms = (next.getDouble("wait") * 1000).toLong().coerceIn(1L, 5000L)
+                                if (!EmergencyStopBus.isStopping()) Thread.sleep(ms)
+                                continue
+                            }
+                            val task = OverlayConfigStore.QueuedTask(next.getString("task_id"), next.getJSONObject("params"))
+                            broadcastLog("[轮转] 第${next.getInt("lap")}轮 · ${taskLabelOf(task.taskId, task.params)}")
+                            yield(task)
+                        }
+                    }
+                }
+                for ((idx, item) in tasks.withIndex()) {
                     if (EmergencyStopBus.waitIfPausedOrStopping()) {
                         finalDetail = "已停止（${reasonLabelOf(EmergencyStopBus.lastReason)}）· 点↻可重开"
                         break
@@ -627,6 +681,12 @@ class Ma9ForegroundService : Service() {
                     } else {
                         ocrEngine ?: RapidOcrEngine(sandbox.ocrModelDir).also { ocrEngine = it }
                     }
+                    val params = JSONObject(item.params.toString())
+                    val recovering = item.taskId == "daily_events" && params.optString("mode") == "settle"
+                    val live = params.optString("mode") == "race" || recovering
+                    val loot = if (live && item.taskId == "daily_loot") {
+                        LootRunLedger(params.optInt("rounds", 1), overlayController::recordLootProgress)
+                    } else null
                     val bridge = PythonBridge(
                         sandbox = sandbox,
                         captureManager = captureManager,
@@ -634,6 +694,9 @@ class Ma9ForegroundService : Service() {
                         inputBackend = inputBackend,
                         overlayDisplayBoundsProvider = { overlayController.getOverlayBoundsInDisplay() },
                         overlayStealthSetter = { stealth -> overlayController.setCaptureStealth(stealth) },
+                        onLootConfirmed = { session, rounds, coins, rate ->
+                            check(loot?.observe(session, rounds, coins, rate) == true) { "战利品结算进度不一致" }
+                        },
                         onLogMessage = { line ->
                             if (EmergencyStopBus.currentState() == HostRunState.RUNNING) {
                                 overlayController.updateStatusLine(line)
@@ -642,17 +705,28 @@ class Ma9ForegroundService : Service() {
                             broadcastLog(line)
                         },
                     )
-                    val params = JSONObject(item.params.toString())
                     if (params.has("account_conflict_policy")) {
                         params.put("max_conflict_reconnects", 1)
                         if (policy.reconnectUsed) params.put("account_conflict_policy", "stop")
                     }
-                    policy.begin(item.taskId, params.optString("mode"))
-                    val result = bridge.runTask(item.taskId, params)
+                    policy.begin(item.taskId, if (recovering) "race" else params.optString("mode"))
+                    val result = bridge.runTask(item.taskId, params, rotation)
                     val report = result.optJSONObject("report")
                     val status = result.optString("status")
+                    val proof = when {
+                        result.opt("task_id") != item.taskId -> false
+                        loot != null -> report != null && report.opt("mode") == "race" &&
+                            report.opt("rounds_requested") == (params.opt("rounds") ?: 1) &&
+                            loot.observe(report.optJSONArray("sessions")?.opt(0),
+                                report.opt("rounds_settled"), report.opt("coins_earned"), report.opt("coins_per_hour"))
+                        live && item.taskId in setOf("daily_events", "season_events") ->
+                            ticketReportMatches(params, report, status)
+                        live && item.taskId in setOf("multiplayer", "gauntlet") ->
+                            competitiveReportMatches(item.taskId, params, report, status)
+                        else -> true
+                    }
                     val ok = policy.accept(
-                        item.taskId, result.opt("task_id"), result.opt("ok"), result.opt("status"),
+                        item.taskId, result.opt("task_id"), if (proof) result.opt("ok") else false, result.opt("status"),
                         report?.optInt("conflict_detections", 0) ?: 0,
                         report?.opt("race_in_flight"), report?.opt("rounds_settled"),
                     )
@@ -683,7 +757,21 @@ class Ma9ForegroundService : Service() {
                         }
                         break
                     }
-                    completedSummaries.add("${taskLabelOf(item.taskId, item.params)}：$summary")
+                    if (status == "completed" && loot != null) overlayController.recordLootComplete()
+                    if (status == "completed" && live &&
+                        item.taskId in setOf("daily_events", "season_events") && report != null) {
+                        overlayController.recordTicketResult(item.taskId, report)
+                    }
+                    if (status == "completed" && live &&
+                        item.taskId in setOf("multiplayer", "gauntlet") && report != null) {
+                        overlayController.recordCompetitiveResult(item.taskId, report)
+                    }
+                    if (rotation != null) {
+                        val protection = rotation.callAttr("accept_json", result.toString()).toString()
+                        if (protection.isNotBlank()) broadcastLog("[轮转] $protection")
+                    } else {
+                        completedSummaries.add("${taskLabelOf(item.taskId, item.params)}：$summary")
+                    }
                     broadcastLog("[完成] $stepLabel · $summary")
                     finalDetail = if (queueCopy.size > 1) {
                         "队列完成（${completedSummaries.size}/${queueCopy.size}）：$summary"
@@ -701,12 +789,16 @@ class Ma9ForegroundService : Service() {
                 }
                 broadcastLog("[异常] $stepLabel · $finalDetail")
             } finally {
+                runCatching { rotation?.callAttr("close") }.onFailure {
+                    finalDetail = "轮转记录未保存，请核对战绩"
+                    broadcastLog("[轮转] $finalDetail")
+                }
                 runCatching { overlayController.setCaptureStealth(false) }
                 runCatching { inputBackend.releaseAll() }
                 activeTaskId = null
                 activeQueueIndex = 0
                 activeQueueTotal = 0
-                if (!policy.canReplay) {
+                if (!policy.canReplay || cycleRequest != null) {
                     lastQueue = emptyList()
                     lastTaskId = null
                     finalDetail = finalDetail.removeSuffix("· 点↻可重开").trimEnd() + " · 请从任务页重新选择"
@@ -715,6 +807,76 @@ class Ma9ForegroundService : Service() {
                 EmergencyStopBus.markStopped(finalDetail)
                 runningFlag.set(false)
             }
+        }
+    }
+
+    private fun competitiveReportMatches(
+        task: String, params: JSONObject, report: JSONObject?, status: String,
+    ): Boolean {
+        if (params.opt("mode") != "race" || params.opt("rounds") != 1 || report == null ||
+            report.opt("mode") != "race" || report.opt("event") != params.opt("event")) return false
+        val series = params.opt("event") as? String ?: return false
+        val stats = report.optJSONObject("stats")
+        if (status == "skipped") {
+            return when (task) {
+                "multiplayer" -> series in setOf("classic", "trial", "weekend") &&
+                    (!report.has("stats") || stats?.opt("start_operations") == 0)
+                "gauntlet" -> series == "ranked" && !report.has("ticket_debit") &&
+                    (!report.has("races") || report.optJSONArray("races")?.length() == 0)
+                else -> false
+            }
+        }
+        val session = report.opt("session") as? String ?: return false
+        if (status != "completed" || session.isBlank()) return false
+        return when (task) {
+            "multiplayer" -> series in setOf("classic", "trial", "weekend") &&
+                stats != null && stats.opt("session_id") == session &&
+                stats.opt("start_operations") == 1 && stats.opt("matches_completed") == 1 &&
+                stats.opt("balance_confidence") == "sampled" && stats.opt("blue_tokens_spent") == 0 &&
+                (stats.opt("coins_earned") as? Int ?: -1) >= 0
+            "gauntlet" -> {
+                val races = report.optJSONArray("races") ?: return false
+                val row = races.optJSONObject(0) ?: return false
+                val debit = report.optJSONArray("ticket_debit") ?: return false
+                val before = debit.opt(0) as? Int ?: return false
+                val after = debit.opt(1) as? Int ?: return false
+                val blue = report.opt("blue_before") as? Int ?: return false
+                val balance = report.opt("blue_after") as? Int ?: return false
+                series == "ranked" && report.opt("refreshes") == 0 && blue >= 0 && balance >= blue &&
+                    races.length() == 1 && row.opt("verified") == true && row.opt("race_slot") == 1 &&
+                    debit.length() == 2 && before > 0 && after == before - 1
+            }
+            else -> false
+        }
+    }
+
+    private fun ticketReportMatches(params: JSONObject, report: JSONObject?, status: String): Boolean {
+        val mode = params.optString("mode")
+        if (mode !in setOf("race", "settle") || report == null || report.opt("mode") != mode ||
+            report.opt("event") != params.opt("event") ||
+            (report.opt("session") as? String).isNullOrBlank()) return false
+        if (mode == "settle" && (status != "completed" || params.opt("rounds") != 0 ||
+                params.optString("event") !in setOf("hunt","D","C","B","A","S") || report.opt("resumed_from") != report.opt("session") ||
+                report.optJSONArray("receipts")?.optJSONObject(0)?.opt("resumed_from") != report.opt("session"))) return false
+        val stageEvent = when (params.opt("event")) {
+            "condition", "rampage", "special" -> true
+            "hunt", "D", "C", "B", "A", "S" -> false
+            else -> return false
+        }
+        val receipts = report.optJSONArray("receipts") ?: return false
+        if (status == "skipped") return receipts.length() == 0 && !report.has("settlement")
+        if (status != "completed" || receipts.length() != 1) return false
+        val row = receipts.optJSONObject(0) ?: return false
+        val settlement = report.optJSONObject("settlement") ?: return false
+        val used = settlement.opt("tickets_used") as? Int ?: return false
+        val left = settlement.opt("tickets_left") as? Int ?: return false
+        val coins = settlement.opt("coins") as? Int ?: return false
+        if (used !in 0..2 || left !in 0..10 || coins < 0 || row.opt("coins") != coins) return false
+        return when (row.opt("event")) {
+            "race_receipt" -> !stageEvent && used > 0 &&
+                row.opt("tickets_used") == used && row.opt("tickets_left") == left
+            "receipt" -> stageEvent && row.opt("price") == used && row.opt("tickets") == left
+            else -> false
         }
     }
 

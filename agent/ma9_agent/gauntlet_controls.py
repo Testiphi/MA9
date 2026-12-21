@@ -75,21 +75,32 @@ def race_button_lit(frame, point, *, start):
     return bool(start and orange.mean() >= .45)
 
 
-def leave_challenge_history(io, sample, classify):
-    from .mp_event_screen import _back_arrow
+def history_headers(frame, words):
+    """Require the history title and both distinct column headers in their own regions."""
     labels = (
         ("挑战日志", (65, 80, 165, 66), "left", "top"),
         ("我的挑战", (280, 150, 210, 70), "center", "top"),
         ("被对手挑战", (815, 150, 250, 70), "center", "top"),
     )
+    found = []
+    for label, roi, anchor, v_anchor in labels:
+        area = _roi(frame, roi, anchor, v_anchor)
+        hits = [r for r in words if credible(r) and compact(r["text"]) == label
+                and inside(center(r, frame=frame), area)]
+        if len(hits) != 1:
+            return ()
+        found.extend(hits)
+    return tuple(found)
+
+
+def leave_challenge_history(io, sample, classify):
+    from .mp_event_screen import _back_arrow
 
     def verify(current):
         require_clear(current, allow_close_x=False)
         if (classify(current).reason != "challenge_history" or _pending_prompt(current.words)
                 or not _back_arrow(current.frame)
-                or not all(any(credible(r) and compact(r["text"]) == label
-                               for r in _rows(current, _roi(current.frame, roi, anchor, v_anchor)))
-                           for label, roi, anchor, v_anchor in labels)):
+                or not history_headers(current.frame, current.words)):
             raise Halt("challenge_history_unverified")
 
     verify(sample)

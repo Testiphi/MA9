@@ -48,13 +48,20 @@ def summarize(session):
                              phases_s=r.get("phases_s"), visual_route=_route_metrics(r)))
     starts = sum(r.get("start_sent") is True for r in session["rounds"])
     verified = len(completed) == session["completed_rounds"] == stats["matches_completed"]
-    full = (verified and session["status"] == "completed" and session["allow_start_race"] is True
+    # A milestone can be reached on the final settled race. An intro-only
+    # stop or an earlier milestone does not satisfy a requested race count.
+    reached = (session["status"] == "completed" or
+               (session["status"] == "stopped_target_reached" and completed
+                and completed[-1] is session["rounds"][-1] and session.get("stop_reason")
+                and completed[-1].get("stop_reason") == session["stop_reason"]))
+    full = (verified and bool(reached) and session["allow_start_race"] is True
             and starts == len(completed) == session["max_rounds"] and starts > 0)
     return dict(session=stats["session_id"], status=session["status"], target=session["max_rounds"],
                 starts=starts, completed=len(completed), longest_completed_start_streak=longest,
                 consistent_counts=verified, reached_target=full, phase_samples=len(traces),
                 averages_s={k: round(mean(t[k] for t in traces), 2) for k in PHASES} if traces else None,
                 blue_tokens={key: stats.get("blue_tokens_" + key) for key in ("start", "latest", "spent", "gained")},
+                coin_balances=[stats.get(k) for k in ("coins_start", "coins_latest", "coins_earned")],
                 observed_decreases=stats.get("observed_decreases"), attempts=attempts)
 
 

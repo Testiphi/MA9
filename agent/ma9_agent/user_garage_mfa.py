@@ -32,13 +32,8 @@ def deep_enabled(context):
 
 
 def image_words(context, image, roi, model="", *, only_rec=False):
-    from maa.pipeline import JOCR, JRecognitionType
-    parameter = JOCR(roi=roi, model=model, only_rec=only_rec)
-    result = context.run_recognition_direct(JRecognitionType.OCR, parameter, image)
-    if result is None:
-        raise RuntimeError("saved_image_ocr_not_started")
-    return [{"text": item.text, "confidence": float(item.score), "box": list(item.box)}
-            for item in result.all_results]
+    from .selection_runtime import read_ocr_region
+    return read_ocr_region(context, image, roi, model=model, only_rec=only_rec, required="saved_image_ocr_not_started")
 
 
 def gui_message(context, text):

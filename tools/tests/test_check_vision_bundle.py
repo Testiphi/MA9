@@ -1,0 +1,81 @@
+from hashlib import sha256
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import patch
+from zipfile import ZipFile
+
+from tools import check_vision_bundle as pair
+from tools import replay_cycle_vision as replay
+
+
+class PairTests(TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.apk = root/"mobile.apk"
+        self.pc = root/"portable"
+        self.agent = self.pc/"agent/ma9-agent/ma9-agent.exe"
+        self.agent.parent.mkdir(parents=True)
+        self.agent.write_bytes(b"example archive")
+        self.cases = root/"cases.json"
+        self.cases.write_bytes(b'[{"kind":"choice","expected":[true]}]')
+        self.models = ("det.onnx","rec.onnx","keys.txt","english_v4/rec.onnx","english_v4/keys.txt")
+        with ZipFile(self.apk,"x") as archive:
+            for name in self.models:
+                archive.writestr(pair.BUNDLE+"ocr/"+name, name.encode())
+            archive.writestr(pair.BUNDLE+"ocr/unexpected.dat", b"must not be extracted")
+        self.mobile = dict(apk=self.apk.name, desktop=self.pc.name, passed=True)
+        self.desktop = dict(desktop=self.pc.name, passed=True)
+
+    def run_pair(self, replay_result):
+        proc = SimpleNamespace(stdout=json.dumps(self.mobile).encode())
+        with patch("subprocess.run", return_value=proc) as command, \
+                patch.object(pair,"check_desktop",return_value=self.desktop), \
+                patch.object(pair,"replay_packed", side_effect=replay_result):
+            result = pair.check_pair(self.apk,self.pc,android_python="python-test",cases=self.cases)
+        self.assertEqual(command.call_args.args[0][0], "python-test")
+        self.assertTrue(command.call_args.kwargs["check"])
+        return result
+
+    def test_combined_pass_is_bound_to_both_binaries(self):
+        report = self.run_pair(lambda *_:dict(passed=True))
+        self.assertTrue(report["passed"])
+        self.assertEqual(report["apk_sha256"],sha256(self.apk.read_bytes()).hexdigest())
+        self.assertEqual(report["agent_sha256"],sha256(self.agent.read_bytes()).hexdigest())
+        self.assertFalse(self.run_pair(lambda *_:dict(passed=False))["passed"])
+
+    def test_wrong_interpreter_result_or_package_replacement_is_rejected(self):
+        def replacement(*args):
+            self.agent.write_bytes(b"different archive")
+            return dict(passed=True)
+        with self.assertRaisesRegex(ValueError, "变动"):
+            self.run_pair(replacement)
+        self.mobile["desktop"] = "other"
+        with self.assertRaisesRegex(ValueError, "对应"):
+            self.run_pair(lambda *_:self.fail("wrong pair must not start OCR"))
+        self.mobile["desktop"] = self.pc.name
+        self.desktop["passed"] = False
+        with self.assertRaisesRegex(ValueError, "桌面"):
+            self.run_pair(lambda *_:self.fail("desktop not verified"))
+
+    def test_uses_only_the_models_in_the_approved_apk(self):
+        folders = []
+        def engines(resource, models):
+            folders.append(models)
+            self.assertEqual(resource,self.pc/"resource")
+            self.assertEqual({p.relative_to(models).as_posix() for p in models.rglob("*") if p.is_file()},
+                             set(self.models))
+            for name in self.models:
+                self.assertEqual((models/name).read_bytes(),name.encode())
+            return object(),object()
+        with patch.object(replay,"engines",side_effect=engines), \
+                patch.object(replay,"compare",return_value=dict(passed=True)) as compare:
+            result = pair.replay_packed(self.apk,self.pc,self.cases)
+        self.assertEqual(result["cases_sha256"],sha256(self.cases.read_bytes()).hexdigest())
+        self.assertEqual(compare.call_args.args[0],json.loads(self.cases.read_bytes()))
+        self.assertEqual(len(folders),1)
+        self.assertFalse(folders[0].exists())

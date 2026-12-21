@@ -3,6 +3,7 @@ param(
     [string]$BuildType = "debug",
     [switch]$FullData,
     [switch]$StageOnly,
+    [switch]$Offline,
     [switch]$UseSystemProxy
 )
 
@@ -39,16 +40,23 @@ function Read-LocalProperty([string]$Key) {
     return $null
 }
 
+$buildVolumes = @([System.IO.DriveInfo]::GetDrives() | Where-Object {
+    $_.DriveType -eq [System.IO.DriveType]::Fixed -and $_.IsReady
+} | ForEach-Object { $_.RootDirectory.FullName } | Sort-Object)
+$preferredVolumes = @($buildVolumes | Sort-Object -Descending)
+
 function Find-Jdk17 {
     $candidates = New-Object System.Collections.Generic.List[string]
     if ($env:JAVA_HOME) { $candidates.Add($env:JAVA_HOME) }
-    foreach ($base in @("C:\Program Files\Eclipse Adoptium", "C:\Program Files\Java", "C:\Program Files\Microsoft")) {
+    $programs = [Environment]::GetFolderPath("ProgramFiles")
+    foreach ($vendor in @("Eclipse Adoptium", "Java", "Microsoft")) {
+        $base = Join-Path $programs $vendor
         if (Test-Path $base) {
             Get-ChildItem -Path $base -Directory -ErrorAction SilentlyContinue | ForEach-Object { $candidates.Add($_.FullName) }
         }
     }
     # Reuse HBuilderX bundled Amazon Corretto JDK 17 if installed
-    foreach ($drive in @("C:\", "D:\", "E:\")) {
+    foreach ($drive in $buildVolumes) {
         foreach ($sub in @("HBuilderX", "Software\HBuilderX*")) {
             $matches = Get-ChildItem -Path (Join-Path $drive $sub) -Directory -ErrorAction SilentlyContinue
             foreach ($m in $matches) {
@@ -81,7 +89,7 @@ function Find-AndroidSdk {
     foreach ($c in @($env:ANDROID_HOME, $env:ANDROID_SDK_ROOT, (Read-LocalProperty "sdk.dir"), (Join-Path $env:LOCALAPPDATA "Android\Sdk"))) {
         if ($c) { $candidates.Add($c) }
     }
-    foreach ($drive in @("E:\", "D:\", "C:\")) {
+    foreach ($drive in $preferredVolumes) {
         $portable = Join-Path $drive "Software\AndroidBuild\sdk"
         if (Test-Path $portable) { $candidates.Add($portable) }
     }
@@ -98,7 +106,7 @@ function Find-GradleCmd {
     if (Test-Path $gradlew) { return $gradlew }
     $g = Get-Command gradle -ErrorAction SilentlyContinue
     if ($g) { return $g.Source }
-    foreach ($drive in @("E:\", "D:\", "C:\")) {
+    foreach ($drive in $preferredVolumes) {
         $gRoot = Join-Path $drive "Software\AndroidBuild\gradle"
         if (Test-Path $gRoot) {
             $bat = Get-ChildItem -Path $gRoot -Filter "gradle.bat" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -112,7 +120,7 @@ function Find-BuildPython310 {
     foreach ($c in @($env:MA9_BUILD_PYTHON, (Read-LocalProperty "ma9.buildPython"))) {
         if ($c -and (Test-Path $c)) { return $c }
     }
-    foreach ($drive in @("E:\", "D:\", "C:\")) {
+    foreach ($drive in $preferredVolumes) {
         $portable = Join-Path $drive "Software\AndroidBuild\python310\python.exe"
         if (Test-Path $portable) { return $portable }
     }
@@ -168,7 +176,7 @@ if (-not $gradleCmd) {
 Write-Host "  GRADLE           = $gradleCmd"
 
 if (-not $env:GRADLE_USER_HOME) {
-    foreach ($drive in @("E:\", "D:\", "C:\")) {
+    foreach ($drive in $preferredVolumes) {
         $gh = Join-Path $drive "Software\AndroidBuild\gradle-home"
         if (Test-Path $gh) {
             $env:GRADLE_USER_HOME = $gh
@@ -187,6 +195,10 @@ if ($buildPy) {
 }
 
 $gradleArgs = @()
+if ($Offline) {
+    $gradleArgs += "--offline"
+    $env:PIP_NO_INDEX = "1"
+}
 if ($UseSystemProxy) {
     $px = Get-OptionalSystemProxy
     if ($px) {

@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 
 from .gauntlet_guard import compact, merged
-from .gauntlet_controls import credible
+from .gauntlet_controls import credible, history_headers
 
 _DEFENSE = ("未能提升", "已提升")
 _OUTCOME = r"获胜|胜利|失利|失败|已完成|WON|VICTORY|LOST|DEFEAT|COMPLETED|" + "|".join(_DEFENSE)
@@ -51,7 +51,7 @@ def _race_receipt(words, *, attack):
                 car_words=region((845,145,305,60)))
 
 
-def result_problem(words):
+def result_problem(words, *, frame=None):
     """An abandoned attack can have a regular loss heading and a Continue button."""
     text = merged(words)
     titles = [pattern for pattern in (_WON, _LOST, _QUALIFIED) if pattern.search(text)]
@@ -62,6 +62,12 @@ def result_problem(words):
     if len(titles) > 1:
         return "bo5_result_conflicting_titles"
     if titles and not titles[0].search(merged(row for row in words if credible(row))):
+        # A column ending in “挑战” and the next row's “失败” do not form a race title.
+        # Preserve incomplete/conflicting results, genuine titles, and every price cue.
+        headers = history_headers(frame, words)
+        if headers and not titles[0].search("".join(
+                compact(r["text"]) + (" " if r in headers else "") for r in words)):
+            return None
         return "bo5_result_weak_title"
     return None
 

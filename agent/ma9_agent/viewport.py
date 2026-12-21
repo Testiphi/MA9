@@ -13,9 +13,10 @@ horizontally by ``Anchor`` (``left``, ``center``, ``right``, ``stretch``) and ve
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from math import ceil, floor
 from typing import Any, Literal
-from weakref import WeakKeyDictionary
+from weakref import ReferenceType, WeakKeyDictionary, ref
 
 import cv2
 import numpy as np
@@ -54,7 +55,9 @@ def detect_pillarbox_span(frame: np.ndarray, *, max_luma: int = 10) -> tuple[int
     # Sample middle 80% of height so top/bottom dark bars cannot look like a side pillarbox.
     y0, y1 = int(h * 0.10), max(int(h * 0.10) + 1, int(h * 0.90))
     band = frame[y0:y1, :, :3]
-    col_peak = band.max(axis=(0, 2))
+    # Two contiguous reductions yield exactly the same per-column maxima.
+    # A joint reduction over separated axes is costly on mobile-width frames.
+    col_peak = band.max(axis=0).max(axis=1)
     max_bar = int(round((w - h * REF_ASPECT) * 0.65))
     if max_bar <= 2:
         return 0, w
@@ -283,17 +286,93 @@ class ViewportLayout:
         return x0, y0, x1 - x0, y1 - y0
 
 
-def to_height_720p(frame: np.ndarray) -> tuple[np.ndarray, ViewportLayout]:
-    """Normalize ``frame`` isotropically to Unity's 1280x720 Expand canvas (Wx720 or 1280xH)."""
+@dataclass(frozen=True, slots=True)
+class _Capture:
+    owner: ReferenceType
+    shape: tuple[int, ...]
+    layout: ViewportLayout | None
+    overlay: tuple[int, int, int, int] | None
+    white: tuple[int, int, int] | None = None
+    measured: bool = False
+
+
+# An ndarray is unhashable. Keep only a weak identity reference, never pixels
+# or OCR. Copies, resized crops and recycled object ids cannot inherit a mask.
+_CAPTURES: dict[int, _Capture] = {}
+
+
+def _capture_info(frame):
+    item = _CAPTURES.get(id(frame))
+    if item and item.owner() is frame and frame.shape == item.shape:
+        return item
+    return None
+
+
+def bind_capture(frame, *, layout=None, overlay=None):
+    """Attach capture-time geometry to exactly this array, until it is released."""
+    key = id(frame)
+
+    def discard(owner):
+        current = _CAPTURES.get(key)
+        if current and current.owner is owner:
+            _CAPTURES.pop(key, None)
+
+    _CAPTURES[key] = _Capture(ref(frame, discard), frame.shape, layout, overlay)
+    return frame
+
+
+def capture_white_point(frame, measure):
+    """Memoize three channel ceilings for the current capture only, never a crop or a recycled frame."""
+    item = _capture_info(frame)
+    if item is None or item.layout is None:
+        return measure(frame)
+    if item.measured:
+        return item.white
+    white = measure(frame)
+    if _capture_info(frame) is item:
+        _CAPTURES[id(frame)] = replace(item, white=white, measured=True)
+    return white
+
+
+def capture_overlay(frame):
+    item = _capture_info(frame)
+    return item.overlay if item else None
+
+
+def capture_canvas(frame, *, safe_inset_left=0, safe_inset_right=0):
+    """Start a new observation. Re-measure even when a controller recycles its array."""
+    layout = ViewportLayout.from_frame(frame, safe_inset_left=safe_inset_left, safe_inset_right=safe_inset_right)
+    canvas = _resized_canvas(frame, layout)
+    overlay = capture_overlay(frame)
+    normalized = layout
+    if (layout.raw_width, layout.raw_height) != (layout.canvas_width, layout.canvas_height):
+        normalized = replace(layout, raw_width=layout.canvas_width, raw_height=layout.canvas_height)
+        if overlay is not None:
+            sx, sy = layout.raw_per_canvas_pixel
+            left, top, right, bottom = overlay
+            overlay = (floor(left/sx), floor(top/sy), ceil(right/sx), ceil(bottom/sy))
+    bind_capture(canvas, layout=normalized, overlay=overlay)
+    return canvas, layout
+
+
+def _resized_canvas(frame, layout):
     arr = np.asarray(frame)
     if arr.ndim != 3 or arr.shape[2] < 3:
         raise ValueError(f"expected HxWx3 image frame, got shape={arr.shape}")
-    layout = ViewportLayout.from_frame(arr)
     bgr = arr if arr.shape[2] == 3 else arr[:, :, :3]
     if (arr.shape[1], arr.shape[0]) == (layout.canvas_width, layout.canvas_height):
-        return bgr, layout
+        return bgr
     interp = cv2.INTER_AREA if arr.shape[0] > layout.canvas_height else cv2.INTER_LINEAR
-    return cv2.resize(bgr, (layout.canvas_width, layout.canvas_height), interpolation=interp), layout
+    return cv2.resize(bgr, (layout.canvas_width, layout.canvas_height), interpolation=interp)
+
+
+def to_height_720p(frame: np.ndarray) -> tuple[np.ndarray, ViewportLayout]:
+    """Keep capture geometry for one observation. Arbitrary caller arrays are never cached."""
+    item = _capture_info(frame)
+    if item and item.layout is not None:
+        return frame, item.layout
+    layout = ViewportLayout.from_frame(frame)
+    return _resized_canvas(frame, layout), layout
 
 
 def try_to_height_720p(frame: np.ndarray | None) -> tuple[np.ndarray | None, ViewportLayout]:
@@ -316,10 +395,36 @@ def layout_of_frame(frame: np.ndarray | None) -> ViewportLayout:
     """Return ``ViewportLayout`` for ``frame``, falling back to canonical 1280x720 if absent or invalid."""
     if not isinstance(frame, np.ndarray) or frame.ndim < 2:
         return ViewportLayout.from_frame(None)
+    item = _capture_info(frame)
+    if item and item.layout is not None:
+        return item.layout
     try:
         return ViewportLayout.from_frame(frame)
     except ValueError:
         return ViewportLayout.from_frame(None)
+
+
+def action_layout(frame: np.ndarray | None) -> ViewportLayout | None:
+    """Geometry of a normalized BGR observation. Never authorize a fallback layout."""
+    if (not isinstance(frame, np.ndarray) or frame.ndim != 3 or frame.shape[2] != 3
+            or frame.dtype != np.uint8):
+        return None
+    layout = layout_of_frame(frame)
+    if frame.shape[:2] != (layout.canvas_height, layout.canvas_width):
+        return None
+    if (layout.active_width < REF_WIDTH or min(layout.safe_inset_left, layout.safe_inset_right) < 0
+            or max(layout.active_left, layout.safe_inset_left) >=
+            min(layout.active_right, layout.canvas_width - layout.safe_inset_right)):
+        return None
+    return layout
+
+
+def snapshot_canvas(frame: np.ndarray | None) -> np.ndarray | None:
+    """Keep this capture's pixels and geometry even if its array gets reused."""
+    layout = action_layout(frame)
+    if layout is None:
+        return None
+    return bind_capture(frame.copy(), layout=layout, overlay=capture_overlay(frame))
 
 
 def full_frame_roi(frame: np.ndarray | None) -> tuple[int, int, int, int]:

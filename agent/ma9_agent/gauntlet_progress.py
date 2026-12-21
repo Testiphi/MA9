@@ -6,6 +6,7 @@ from pathlib import Path
 import cv2
 
 from .screen_evidence import center, compact, confidence
+from .gauntlet_counters import glove_field, glove_rows, review_gloves
 from .gauntlet_guard import Halt
 from .viewport import layout_of_frame, ocr_bounds_for_frame, try_to_height_720p
 
@@ -22,32 +23,56 @@ def located(row, bounds, *, frame=None):
     return p and bounds[0] <= p[0] < bounds[2] and bounds[1] <= p[1] < bounds[3]
 
 
+def _counter_region(frame, reward):
+    layout = layout_of_frame(frame)
+    field = glove_field(frame, reward=reward)
+    if field and layout.canvas_height > 730:
+        # The card can scale around its center while the HUD stays edge anchored.
+        # Only follow the unique icon and its contiguous digit run, never a wider OCR search.
+        icon, ink = field
+        x, y, _, h = icon
+        return (x, y, ink[-1][0]+ink[-1][2], y+h), field
+    rect = (layout.bounds_ltrb_to_canvas(REWARD, "center", v_anchor="center") if reward else
+            layout.bounds_ltrb_to_canvas(BOARD, "left", v_anchor="bottom"))
+    return rect, field
+
+
 def live_progress(rows, *, reward=False, frame=None):
     # Even a faint competing read is a veto. Never correct letters into spend evidence.
     candidates = [r for r in rows if "/22" in compact(r.get("text"))]
     if len(candidates) != 1:
         return None
     row = candidates[0]
-    layout = layout_of_frame(frame)
-    bounds = (
-        layout.bounds_ltrb_to_canvas(REWARD, "center", v_anchor="center")
-        if reward
-        else layout.bounds_ltrb_to_canvas(BOARD, "left", v_anchor="bottom")
-    )
-    if confidence(row) < .90 or not located(row, bounds, frame=frame):
+    bounds, field = _counter_region(frame, reward)
+    label = compact(row.get("text"))
+    match = COUNTER.fullmatch(label)
+    if not match or confidence(row) < .90 or not located(row, bounds, frame=frame):
         return None
-    match = COUNTER.fullmatch(compact(row.get("text")))
-    return (int(match[1]), 22) if match else None
+    if not field and frame is not None and row.get("source") != "two_scale_progress":
+        # An occluded icon cannot disprove a detached digit just before the fraction.
+        x, y, _, h = row["box"]
+        for other in rows:
+            if other is row or not re.fullmatch(r"[0-9]{1,2}", compact(other.get("text"))):
+                continue
+            if not located(other, bounds, frame=frame):
+                continue
+            l, t, w, height = other["box"]
+            if x-h <= l < x and x-h/2 <= l+w <= x+h and abs(t+height/2-y-h/2) < h/2:
+                return None
+    if field:
+        # A high score on the suffix alone does not prove that the numerator is complete.
+        parts = glove_rows(rows, field)
+        if len(field[1]) != len(label) or row not in parts:
+            return None
+        if any(r is not row and re.fullmatch(r"[0-9]{1,2}", compact(r.get("text"))) for r in parts):
+            return None
+    return int(match[1]), 22
 
 
 def recover_counter(io, frame, rows, *, reward):
     """Recover missing/split glyphs, never overwrite a whole or conflicting fraction."""
     layout = layout_of_frame(frame)
-    bounds = (
-        layout.bounds_ltrb_to_canvas(REWARD, "center", v_anchor="center")
-        if reward
-        else layout.bounds_ltrb_to_canvas(BOARD, "left", v_anchor="bottom")
-    )
+    bounds, field = _counter_region(frame, reward)
     fractions = [row for row in rows if "/22" in compact(row.get("text"))]
     if len(fractions) > 1:
         return rows
@@ -59,6 +84,8 @@ def recover_counter(io, frame, rows, *, reward):
             return rows
         if label != "/22":
             if not COUNTER.fullmatch(label) or not .70 <= confidence(row) < .90:
+                if field:
+                    return review_gloves(io, frame, rows, field, row, COUNTER)
                 return rows
             weak = label
     if reward:

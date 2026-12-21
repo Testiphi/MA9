@@ -7,14 +7,22 @@ from . import daily_event_screen as screen
 from .daily_loot import read_balances, require
 from .screen_evidence import Evidence
 from .screen_risk import risk_words, store_grid
+from .viewport import layout_of_frame
 
 
 def chapter_tickets(frame, rows, directory):
     """Return the actual fraction and time until the next ticket, never a quote."""
-    icon = screen.match(frame, directory, "tickets", (853, 112, 927, 170), .93)
-    if not icon or abs(icon[0]-896) > 3 or abs(icon[1]-140) > 3:
+    layout = layout_of_frame(frame)
+
+    def area(rect):
+        return layout.bounds_ltrb_to_canvas(rect, "right", v_anchor="top")
+
+    icon = screen.match(frame, directory, "tickets", area((853, 112, 927, 170)), .93)
+    cx, cy = layout.point_to_canvas((896, 140), "right", v_anchor="top")
+    if not icon or abs(icon[0]-cx) > 3 or abs(icon[1]-cy) > 3:
         return None
-    parts = sorted(Evidence.read(rows).region((921,119,1032,162), 0), key=lambda w: w.width)
+    parts = sorted(Evidence.for_frame(rows, frame).region(area((921, 119, 1032, 162)), 0),
+                   key=lambda w: w.width)
     if len(parts) not in (1,2):
         return None
     line = parts[-1]
@@ -25,9 +33,9 @@ def chapter_tickets(frame, rows, directory):
         # The first zero sometimes gets its own overlapping box. Only a
         # consistent zero can extend the wait, never increase the count.
         small = parts[0]
-        if not (abs(small.y-line.y) <= 4 and small.width <= 25 and 927 <= small.x <= 946):
+        if not (abs(small.y-line.y) <= 4 and small.width <= 25 and 927 <= layout.x_from_canvas(small.x, "right") <= 946):
             return None
-        if (small.text == "0" and small.score >= .85 and 920 <= line.x-line.width/2 <= 940
+        if (small.text == "0" and small.score >= .85 and 920 <= layout.x_from_canvas(line.x-line.width/2, "right") <= 940
                 and text in ("/10+", "0/10+")):
             text = "0/10+"
         elif not (small.text == "-" and small.score < .4 and small.width <= 12
@@ -39,11 +47,12 @@ def chapter_tickets(frame, rows, directory):
     tickets = int(count[1])
     if tickets >= 2:
         return tickets, None
-    if screen.text_in(rows, (820, 78, 911, 117), .8) != "补充:":
+    if screen.text_in(rows, area((820, 78, 911, 117)), .8) != "补充:":
         return None
-    text = screen.text_in(rows, (911, 78, 1029, 117), .9)
+    timer_area = area((911, 78, 1029, 117))
+    text = screen.text_in(rows, timer_area, .9)
     timer = re.fullmatch(r"(?:([0-9]{1,2})分)?([0-5]?[0-9])秒", text)
-    if timer and len(screen.region(rows, (911, 78, 1029, 117), 0)) == 1:
+    if timer and len(screen.region(rows, timer_area, 0)) == 1:
         seconds = int(timer[1] or 0) * 60 + int(timer[2])
         if 0 < seconds <= 600:
             return tickets, seconds
@@ -65,7 +74,8 @@ def wait_at_chapter(session, *, receipt=None):
     require(s.gate == (21, None) and s.auto and s.racing and s.remaining > 0
             and not s.refill.enabled and not s.refill.spent, "未核实活动票")
     progress = (s.done, s.total)
-    cards = stage_cards(s.rows)
+    layout = layout_of_frame(s.frame)
+    cards = stage_cards(s.rows, frame=s.frame)
     balance = read_balances(s.frame, s.rows)
     require(cards and balance and progress[1] == 428, "N74章节未确认")
     expected = None
@@ -80,7 +90,8 @@ def wait_at_chapter(session, *, receipt=None):
                 and not risk_words(s.rows), "未核实活动票")
         require(tuple(s.overview()) == progress, "章节进度变化")
         require(read_balances(s.frame, s.rows) == balance, "余额变化")
-        fresh = stage_cards(s.rows)
+        require(layout_of_frame(s.frame) == layout, "章节画面尺寸变化")
+        fresh = stage_cards(s.rows, frame=s.frame)
         require(cards.keys() == fresh.keys() and all(abs(fresh[k]-x) <= 3 for k,x in cards.items()),
                 "N74章节未确认")
         return chapter_tickets(s.frame, s.rows, s.directory)

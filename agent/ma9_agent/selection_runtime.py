@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from .vision_nodes import recognize
+
 import json
 import time
 from pathlib import Path
@@ -17,11 +19,10 @@ from .vehicle_screen import (LEAGUE_CENTERS,
 from .viewport import (
     ViewportLayout,
     canvas_point_to_controller,
-    clamp_roi,
     controller_layout,
     layout_of_frame,
     record_controller_layout,
-    to_height_720p,
+    capture_canvas,
 )
 
 
@@ -29,19 +30,43 @@ __all__ = ["frame_of", "ocr_roi", "scan_rank", "select_recommended", "_frame", "
 
 
 def ocr_roi(context: Any, image: np.ndarray, roi: tuple[int, int, int, int]) -> list[dict[str, Any]]:
-    from .device_port import AndroidContextBridge, DevicePort
+    """The three-argument desktop and injected-reader contract."""
+    return read_ocr_region(context, image, roi)
 
-    if image is not None and getattr(image, "ndim", 0) >= 2:
-        roi = clamp_roi(roi, int(image.shape[1]), int(image.shape[0]))
+
+def read_ocr_region(context: Any, image: np.ndarray, roi: tuple[int, int, int, int], *,
+                    model="", only_rec=False, required=False, node=None) -> list[dict[str, Any]]:
+    """One canvas coordinate and model contract, including the direct line reader.
+
+    Named desktop OCR nodes are only a faster transport of the exact same
+    request. Arbitrary ROIs never inherit parameters from a nearby node.
+    """
+    from .device_port import AndroidContextBridge, CallableDevicePort, MaaDeviceAdapter, DevicePort
+    from .vision import ocr_rows
+
+    from .ocr_pipeline import request_roi
+    roi = request_roi(image, roi, model=model, only_rec=only_rec)
+    if hasattr(type(context), "observe_ocr"):
+        if only_rec or model or node:
+            raise PermissionError("survey only allows direct OCR")
+        return context.observe_ocr(image, roi)
     if isinstance(context, AndroidContextBridge):
-        return context.port.ocr(image, roi)
-    if isinstance(context, DevicePort):
-        return context.ocr(image, roi)
-    from maa.pipeline import JOCR, JRecognitionType
-
-    detail = context.run_recognition_direct(JRecognitionType.OCR, JOCR(roi=roi), image)
-    return ([{"text": item.text, "confidence": float(item.score), "box": list(item.box)}
-             for item in detail.all_results] if detail else [])
+        context = context.port
+    if isinstance(context, MaaDeviceAdapter):
+        context = context.context
+    if isinstance(context, CallableDevicePort) or (not hasattr(type(context), "run_recognition_direct")
+                                                  and isinstance(context, DevicePort)):
+        options = {"model": model, "only_rec": only_rec} if model or only_rec else {}
+        return context.ocr(image, roi, **options)
+    if node and not model and callable(getattr(context, "run_recognition", None)):
+        detail = context.run_recognition(node, image)
+    else:
+        from maa.pipeline import JOCR, JRecognitionType
+        param = JOCR(roi=roi, only_rec=only_rec, model=model)
+        detail = context.run_recognition_direct(JRecognitionType.OCR, param, image)
+    if required and detail is None:
+        raise RuntimeError(required if isinstance(required, str) else "context_ocr_not_started")
+    return ocr_rows(detail.all_results if detail else ())
 
 
 def frame_of(context: Any) -> np.ndarray:
@@ -53,7 +78,7 @@ def frame_of(context: Any) -> np.ndarray:
         return context.capture()
     ctrl = context.tasker.controller
     raw = ctrl.post_screencap().get(wait=True)
-    canvas, layout = to_height_720p(raw)
+    canvas, layout = capture_canvas(raw)
     record_controller_layout(ctrl, layout)
     return canvas
 
@@ -98,7 +123,7 @@ def _rank_start(context: Any, rank: League) -> bool:
     for _ in range(15):
         time.sleep(.4)
         image = _frame(context)
-        result = context.run_recognition("多人准备_仅拥有已开启", image)
+        result = recognize(context, "多人准备_仅拥有已开启", image)
         if selected_league(image) == rank and result and result.hit:
             return True
     return False
@@ -116,7 +141,7 @@ def _rank_end(context: Any, rank: League) -> bool:
             return False
         time.sleep(.6)
         image = _frame(context)
-        owned = context.run_recognition("多人准备_仅拥有已开启", image)
+        owned = recognize(context, "多人准备_仅拥有已开启", image)
         if selected_league(image) == rank and owned and owned.hit:
             return True
     return False
@@ -136,7 +161,7 @@ def _read_records(context: Any, image: np.ndarray, rank: League,
             image = _frame(context)
             if selected_league(image) != rank:
                 return image, [], False
-            owned = context.run_recognition("多人准备_仅拥有已开启", image)
+            owned = recognize(context, "多人准备_仅拥有已开启", image)
             if not owned or not owned.hit:
                 return image, [], False
         layout = _context_layout(context, image)
@@ -161,7 +186,7 @@ def scan_rank(context: Any, rank: League, catalog: list[dict[str, Any]],
         current = selected_league(image)
         if current != rank:
             return found, "league_boundary" if current is not None else "rank_unknown", page - 1
-        result = context.run_recognition("多人准备_仅拥有已开启", image)
+        result = recognize(context, "多人准备_仅拥有已开启", image)
         if not result or not result.hit:
             return found, "owned_filter_lost", page - 1
         image, records, complete = _read_records(context, image, rank, catalog)
@@ -203,7 +228,7 @@ def _detail_ready(context: Any) -> bool:
         if attempt:
             time.sleep(.6)
         image = _frame(context)
-        detail = context.run_recognition("多人运行时_车辆详情通用", image)
+        detail = recognize(context, "多人运行时_车辆详情通用", image)
         if not detail or not detail.hit:
             continue
         # The list card establishes identity before the safe car-body click.
@@ -215,7 +240,7 @@ def _detail_ready(context: Any) -> bool:
             continue
         if fuel <= 0:
             return False
-        if any((result := context.run_recognition(node, image)) and result.hit
+        if any((result := recognize(context, node, image)) and result.hit
                for node in ("TouchDrive_已开启", "TouchDrive_点击开")):
             return True
     return False
@@ -229,7 +254,7 @@ def _back_to_list(context: Any) -> bool:
     for _ in range(15):
         time.sleep(.4)
         image = _frame(context)
-        result = context.run_recognition("多人准备_仅拥有已开启", image)
+        result = recognize(context, "多人准备_仅拥有已开启", image)
         if result and result.hit:
             return True
     return False
@@ -258,7 +283,7 @@ def _search_and_open(context: Any, rank: League, expected_id: str,
         image = _frame(context)
         if selected_league(image) != rank:
             return None
-        owned = context.run_recognition("多人准备_仅拥有已开启", image)
+        owned = recognize(context, "多人准备_仅拥有已开启", image)
         if not owned or not owned.hit:
             return None
         image, visible, complete = _read_records(context, image, rank, catalog)
@@ -358,7 +383,7 @@ def select_recommended(context: Any, root: Path, player_league: str,
             report["vehicle_name"] = car["title"]
             return report
         image = _frame(context)
-        if not (result := context.run_recognition("多人准备_仅拥有已开启", image)) or not result.hit:
+        if not (result := recognize(context, "多人准备_仅拥有已开启", image)) or not result.hit:
             report["status"] = "unexpected_screen"
             return report
     return report

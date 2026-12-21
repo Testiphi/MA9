@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 
 from .currency_guard import has_blue_token_pixels
-from .screen_evidence import Evidence, confidence
+from .screen_evidence import Evidence, confidence, score_integer
 from .models import League
 from .mp_event_pool import UPPER_TITLES
 from .vehicle_screen import selected_league as _raw_selected_league
@@ -113,14 +113,7 @@ def infer_league_from_rating(rating: int | None) -> League | None:
 
 
 def _parse_comma_int(text: str, *, lo: int, hi: int) -> int | None:
-    for m in re.finditer(r"\d[\d,.]*", unicodedata.normalize("NFKC", text)):
-        raw = m.group(0).replace(",", "").replace(".", "")
-        if not raw.isdigit():
-            continue
-        val = int(raw)
-        if lo <= val <= hi:
-            return val
-    return None
+    return score_integer(text, lo=lo, hi=hi)
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,6 +139,79 @@ class MPLobbyStatus:
             "milestone_score": self.milestone_score,
             "observed_text": list(self.observed_text),
         }
+
+
+def _adjacent_shield(frame, inferred, bundle_root):
+    """During demotion protection the small badge may still show the next league."""
+    if bundle_root is None or inferred not in (League.BRONZE, League.SILVER, League.GOLD):
+        return None
+    from .device_port import StoragePaths
+    from .viewport import template_scales
+    from .vision import match_template
+
+    canvas, layout = try_to_height_720p(frame)
+    if canvas is None:
+        return None
+    candidate = League(int(inferred) + 1)
+    folder = StoragePaths.desktop(bundle_root).image_root
+    # Cover the left-anchored badge at all panel scales, never the background
+    # league art or bottom milestone. A unique full-colour shape is mandatory.
+    scale = template_scales(layout.canvas_height)[-1]
+    roi = layout.roi_xywh_to_canvas((49, 360 - round(92 * scale), round(106 * scale), round(109 * scale)),
+                                    "left", v_anchor="center")
+    hit, _, box = match_template(canvas, folder, f"navigation/loop/player_{candidate.label}.png",
+                                 roi, .94, unique=True)
+    if hit and box:
+        return candidate
+    return None
+
+
+def _starting_shield(frame, evidence, bundle_root):
+    """Resolve the small starting-league badge only beside the first-race caption."""
+    from .device_port import StoragePaths
+    from .vision import control_pixels, load_template, match_template
+
+    canvas, layout = try_to_height_720p(frame)
+    if canvas is None or bundle_root is None:
+        return None
+    caption = evidence.unique(layout.bounds_ltrb_to_canvas((108, 266, 390, 359), "left", v_anchor="top"),
+                              {"从这个联赛"}, .90)
+    if not caption:
+        return None
+    # The two lines of text stay to the right of the shield. Anchor to
+    # their observed edge, not the centre of the moving background.
+    edge = round(caption.x - caption.width / 2)
+    top = max(0, round(caption.y) - 55)
+    left = max(0, edge - 77)
+    area = canvas[top:round(caption.y) + 71, left:edge + 9]
+    area = control_pixels(canvas, area)
+    folder = StoragePaths.desktop(bundle_root).image_root
+    scores = []
+    for league in (League.SILVER, League.GOLD, League.PLATINUM):
+        path = f"navigation/loop/player_{league.label}.png"
+        tpl = load_template(folder, path, None)
+        if tpl is None:
+            return None
+        # Search in the full canvas so the shared matcher uses all tablet
+        # scales. Only this small region is used for colour verification.
+        roi = (left, top, area.shape[1], area.shape[0])
+        hit, score, box = match_template(canvas, folder, path, roi, .95, unique=True, smooth=7)
+        scores.append((score, league, box if hit else None, tpl))
+    scores.sort(key=lambda k: k[0], reverse=True)
+    score, league, box, tpl = scores[0]
+    if not box or score - scores[1][0] < .09:
+        return None
+    x, y, w, h = box
+    if not (-6 <= edge - x - w <= 16 and 0 < y+h/2 - caption.y <= 26):
+        return None
+    observed = area[y-top:y-top+h, x-left:x-left+w]
+    if observed.shape[:2] != (h, w):
+        return None
+    original = cv2.resize(tpl, (w, h), interpolation=cv2.INTER_LINEAR)
+    # An unrelated silhouette of similar colour cannot replace the raw crest.
+    if cv2.absdiff(observed, original).mean() > 28:
+        return None
+    return league
 
 
 def _diamond_shield(frame):
@@ -220,13 +286,37 @@ def _scale_ocr_rows_to_720p(
     return scaled, layout.canvas_width
 
 
-def read_mp_lobby_status(ocr_words: Iterable[Mapping[str, Any]], *, frame=None) -> MPLobbyStatus:
+def _disputed_milestone(frame, row, read_line):
+    """A single letter inside a score is only a crop hint. Two models must read all digits."""
+    token = unicodedata.normalize("NFKC", row["text"]).strip().replace(",", "").replace(".", "")
+    if (not read_line or frame is None or not re.fullmatch(r"[0-9]{0,4}[A-Za-z][0-9]{0,4}", token)
+            or not 3 <= len(token) <= 5):
+        return None
+    image, layout = try_to_height_720p(frame)
+    if image is None:
+        return None
+    x, y, w, h = (round(v) for v in row["box"])
+    if (not 42 <= w <= 195 or not 24 <= h <= 60 or x < 3 or y < 2
+            or x+w+3 > layout.canvas_width or y+h+2 > layout.canvas_height):
+        return None
+    roi = x-3, y-2, w+6, h+4
+    result = []
+    for model in ("", "english_v4"):
+        reads = read_line(image, roi, model)
+        if len(reads) != 1 or confidence(reads[0], 0) < .95:
+            return None
+        score = score_integer(str(reads[0].get("text") or ""), lo=1, hi=34000)
+        if score is None or len(str(score)) != len(token) or any(
+                a.isdigit() and a != b for a, b in zip(token, str(score))):
+            return None
+        result.append(score)
+    return result[0] if result[0] == result[1] else None
+
+
+def read_mp_lobby_status(ocr_words: Iterable[Mapping[str, Any]], *, frame=None, bundle_root=None, read_score=None) -> MPLobbyStatus:
     """Read league, rating, rank position, and milestone score from Classic Series intro OCR."""
-    raw_rows = [
-        r for r in (ocr_words or ())
-        if isinstance(r, Mapping) and str(r.get("text", "")).strip()
-        and confidence(r, 1.) >= .55
-    ]
+    all_rows = [r for r in (ocr_words or ()) if isinstance(r, Mapping) and str(r.get("text", "")).strip()]
+    raw_rows = [r for r in all_rows if confidence(r, 1.) >= .55]
     rows, layout = _scale_ocr_rows_to_canvas(raw_rows, frame)
     canvas_w, canvas_h = layout.canvas_width, layout.canvas_height
     extra_x = max(0, min(260, (canvas_w - 1280) // 2 + 90)) if canvas_w > 1280 else 0
@@ -298,6 +388,7 @@ def read_mp_lobby_status(ocr_words: Iterable[Mapping[str, Any]], *, frame=None) 
     rating: int | None = None
     rank_pos: int | None = None
     milestone: int | None = None
+    score_fields = []
     ocr_league: League | None = None
 
     for r in rows:
@@ -326,22 +417,47 @@ def read_mp_lobby_status(ocr_words: Iterable[Mapping[str, Any]], *, frame=None) 
 
         # Bottom-left rank position
         if has_box and rank_x_range[0] <= cx < rank_x_range[1] and 540 + extra_y <= cy <= 615 + extra_y and rank_pos is None:
-            rank_pos = _parse_comma_int(txt, lo=1, hi=5_000_000)
+            # OCR can join the podium pictogram to the caption as "1我的排名".
+            if re.sub(r"\s+", "", txt) != "1我的排名":
+                rank_pos = _parse_comma_int(txt, lo=1, hi=5_000_000)
 
         # Bottom-mid milestone score
-        if has_box and score_x_range[0] <= cx <= score_x_range[1] and 540 + extra_y <= cy <= 615 + extra_y and milestone is None:
-            milestone = _parse_comma_int(txt, lo=0, hi=500_000)
+        if has_box and score_x_range[0] <= cx <= score_x_range[1] and 540 + extra_y <= cy <= 615 + extra_y and any(c.isdigit() for c in txt):
+            score_fields.append(r)
 
-    if on_intro and milestone is None and rank_pos is None and rating is None and frame is not None:
+    if len(score_fields) == 1:
+        milestone = _parse_comma_int(str(score_fields[0]["text"]), lo=0, hi=500_000)
+        if milestone is None and on_intro and rating and score_xs:
+            milestone = _disputed_milestone(frame, score_fields[0], read_score)
+
+    starting = None
+    if on_intro and milestone in (None, 0) and rank_pos is None and rating is None and frame is not None:
         from .mp_event_screen import _single_zero, rank_dashes
 
-        dx = int(round(score_cx - 408)) if score_cx is not None else 0
-        if rank_dashes(frame, offset_x=max(0, dx)) and _single_zero(frame, offset_x=max(0, dx)):
+        dx = max(0, int(round(score_cx - 408))) if score_cx is not None else 0
+        if rank_dashes(frame, offset_x=dx) and _single_zero(frame, offset_x=dx):
+            # Never manufacture a zero against a faint contradictory number.
+            checked, _ = _scale_ocr_rows_to_canvas(all_rows, frame)
+            fields = Evidence.read(checked, max_width=canvas_w, max_height=canvas_h)
+            rank_area = (70+dx, 543+extra_y, 287+dx, 590+extra_y)
+            score_area = (300+dx, 543+extra_y, 525+dx, 590+extra_y)
+            if (any(any(c.isdigit() for c in w.text) for w in fields.region(rank_area, 0))
+                    or any(w.text != "0" and any(c.isdigit() for c in w.text)
+                           for w in fields.region(score_area, 0))):
+                return MPLobbyStatus(on_intro, None, "unranked_conflict", observed_text=texts[:24])
             milestone = 0
+            if upper and bundle_root is not None:
+                starting = _starting_shield(frame, evidence, bundle_root)
 
     inferred = infer_league_from_rating(rating)
-    if ocr_league is not None:
+    if starting is not None and ocr_league not in (None, starting):
+        league, source = None, "shield_conflict"
+    elif starting is not None:
+        league, source = starting, "starting_shield"
+    elif ocr_league is not None:
         league, source = ocr_league, "ocr_badge"
+    elif on_intro and (badge := _adjacent_shield(frame, inferred, bundle_root)) is not None:
+        league, source = badge, "league_shield"
     elif on_intro and inferred == League.EMERALD and _diamond_shield(frame):
         league, source = League.DIAMOND, "diamond_shield"
     elif inferred is not None:
@@ -439,6 +555,65 @@ def _parse_fuel_pair(ocr_words: Iterable[Mapping[str, Any]]) -> tuple[int | None
     return None, None
 
 
+FUEL_READ_ROI = (478, 629, 178, 68)
+
+
+def _fuel_box(layout):
+    x, y, w, h = layout.roi_xywh_to_canvas(MP_DETAIL_FUEL_ROI_720P, "center", v_anchor="bottom")
+    if layout.is_tall:
+        x, y = max(0, x - 24), max(0, y - 14)
+        w, h = min(layout.canvas_width - x, w + 48), min(layout.canvas_height - y, h + 18)
+    return x, y, w, h
+
+
+def detail_fuel_rows(frame, rows, read_roi, *, detail=None, pulse=False):
+    """Only supplement a missing fraction. Never decode a slash from a digit like 575."""
+    from .screen_evidence import center, compact, merged, only
+    from .screen_risk import PRICE_OR_CONFIRMATION, risk_words
+
+    layout = layout_of_frame(frame)
+    x, y, w, h = _fuel_box(layout)
+    area = (x, y, x+w+1, y+h+1)
+    prior = [word.text for word in Evidence.for_frame(rows, frame).region(area, 0)
+             if re.search(r"\d", word.text)]
+    # A faint fraction, a zero or several readings are not missing evidence.
+    if len(prior) > 1 or (prior and (not prior[0].isascii() or not prior[0].isdigit()
+                                   or prior[0].startswith("0"))):
+        return []
+    if detail is None:
+        detail = read_mp_detail_status(frame, rows, require_verified_fuel=True)
+    # A pulse may prompt two local reads to decide whether to wait. It never lights Play.
+    if (detail.fuel_cur is not None or detail.blocked_reason or not (detail.play_button_lit or pulse)
+            or detail.touchdrive_on is None or (detail.play_button_text or "").upper() not in _DETAIL_PLAY_TOKENS
+            or risk_words(rows) or PRICE_OR_CONFIRMATION.search(merged(rows))):
+        return []
+    found = []
+    for zone in (FUEL_READ_ROI, (501, 635, 108, 56)):
+        roi = layout.roi_xywh_to_canvas(zone, "center", v_anchor="bottom")
+        local = list(read_roi(roi) or ())
+        if risk_words(local) or PRICE_OR_CONFIRMATION.search(merged(local)):
+            return []
+        word = only(r for r in local if re.search(r"\d", compact(r.get("text"))))
+        if not word or confidence(word) < .90:
+            return []
+        pt = center(word.get("box"), max_width=layout.canvas_width, max_height=layout.canvas_height)
+        left, top, width, height = roi
+        if not pt or not (left <= pt[0] < left+width and top <= pt[1] < top+height):
+            return []
+        text = compact(word.get("text"))
+        if not re.fullmatch(r"[0-9]{1,2}/[0-9]{1,2}", text):
+            return []
+        cur, cap = _parse_fuel_pair([word])
+        if cur is None or text != f"{cur}/{cap}":
+            return []
+        if prior and not re.fullmatch(fr"{cur}[0-9]?{cap}", prior[0]):
+            return []
+        if found and (text != found[0] or max(abs(a-b) for a, b in zip(pt, found[1])) > 8):
+            return []
+        found = (text, pt, word)
+    return [found[2]]
+
+
 def read_mp_detail_status(
     frame: np.ndarray,
     ocr_words: Iterable[Mapping[str, Any]] = (),
@@ -490,12 +665,7 @@ def read_mp_detail_status(
     fuel_rows = []
     btn_texts: list[str] = []
     all_texts: list[str] = []
-    fx, fy, fw, fh = layout.roi_xywh_to_canvas(MP_DETAIL_FUEL_ROI_720P, "center", v_anchor="bottom")
-    if layout.is_tall:
-        fx = max(0, fx - 24)
-        fy = max(0, fy - 14)
-        fw = min(f.shape[1] - fx, fw + 48)
-        fh = min(f.shape[0] - fy, fh + 18)
+    fx, fy, fw, fh = _fuel_box(layout)
     for r in rows:
         txt = str(r["text"]).strip()
         all_texts.append(txt)
@@ -527,7 +697,9 @@ def read_mp_detail_status(
     if blocked:
         fuel_cur, fuel_max = None, None
     raw_button = "".join(w.text.upper() for w in evidence.region((px-20, py-20, px+pw+21, py+ph+21), 0))
-    if re.search(r"购买|点券|蓝币|充值|支付|消耗|加油|补票|补油|花费|[¥$£€]|PURCHASE|REFILL|VOUCHER|PAYNOW", evidence.all_text):
+    from .screen_risk import event_menu_warning
+    if (re.search(r"购买|点券|蓝币|充值|支付|消耗|消费|加油|补票|补油|花费|[¥￥$£€]|PURCHASE|REFILL|VOUCHER|PAYNOW", evidence.all_text)
+            or event_menu_warning(f, (r for r in raw if isinstance(r, Mapping)))):
         blocked, blocked_reason = True, "spend_prompt"
     if re.search(r"\d", raw_button):
         blocked, blocked_reason = True, "currency_guard:price_on_play_button"

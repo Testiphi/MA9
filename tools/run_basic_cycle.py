@@ -1,0 +1,110 @@
+"""Foreground desktop exercise of the same cycle as the overlay, with no full-score override."""
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "agent"))
+
+
+def run_cycle(context, root, log, args):
+    from ma9_agent.android_host import AndroidHostSession
+    from ma9_agent.basic_cycle import BasicCycle
+    from ma9_agent.webhook_notifier import WebhookConfig
+
+    if args.mode not in ("check", "once", "regular"):
+        raise ValueError("桌面验证只接受预演、常规一轮、常规两小时")
+    placement = getattr(args, "trial_placement_once", False) is True
+    excluded = tuple(getattr(args, "skip_mp", ()) or ())
+    if any(key not in ("classic", "trial") for key in excluded) or (placement and "trial" in excluded):
+        raise ValueError("已跳过的多人项目不可申请定级")
+    if placement and args.mode != "once":
+        raise ValueError("首次定级只能配合显式单轮验收")
+    if placement and (root / "debug/basic_cycle/trial_placement_used.json").exists():
+        raise ValueError("本次首次定级授权已使用")
+    if WebhookConfig.load(root, context).enabled:
+        raise ValueError("本地验证不使用外部推送")
+    def stop():
+        return (log / "STOP").exists() or bool(args.stop_file and args.stop_file.exists())
+
+    host = AndroidHostSession(root, root, desktop_context=context, stop_fn=stop, log_fn=print)
+    # One process owns one worker. FINISH is a graceful boundary, STOP is immediate.
+    reconnect_used = False
+    # Exclusions apply to the fresh checks and carry forward through every lap.
+    # They confer no start permission and cannot resume an earlier worker.
+    check_stops = dict.fromkeys(excluded, "本轮指定跳过")
+    preview = None
+    for kind in (["check"] if args.mode == "check" else ["check", args.mode]):
+        policy = "stop" if reconnect_used else args.account_conflict_policy
+        cycle = BasicCycle(root, kind, policy)
+        print(f"[三项轮转] {kind} · {cycle.log.name}", flush=True)
+        context.basic_cycle = cycle
+        try:
+            if placement and kind == "once":
+                cycle.allow_trial_placement_once(preview)
+                check_stops.pop("trial", None)
+            for event, reason in check_stops.items():
+                cycle.stop_event(event, reason)
+            while not host.port.stopping():
+                if (log / "FINISH").exists():
+                    cycle.record("finish_requested")
+                    print("[三项轮转] 已在任务边界停止", flush=True)
+                    return True
+                job = json.loads(cycle.take_json())
+                if job.get("done"):
+                    print(job["summary"], flush=True)
+                    break
+                if "wait" in job:
+                    time.sleep(min(1., job["wait"]))
+                    continue
+                params = job["params"]
+                print(f"[三项轮转] 第{job['lap']}轮 · {job['task_id']} · {params.get('event','')} · {params['mode']}",
+                      flush=True)
+                result = host.run_task(job["task_id"], params)
+                print(result.summary, flush=True)
+                if not result.ok or result.status not in ("completed", "skipped"):
+                    cycle.record("safety_stop", status=result.status, reason=result.stop_reason)
+                    return False
+                hint = cycle.accept_json(result.to_json())
+                if hint:
+                    print(hint, flush=True)
+            if host.port.stopping():
+                return False
+            if kind == "check":
+                check_stops = dict(cycle.blocked)
+                preview = cycle
+            reconnect_used = reconnect_used or cycle.reconnect_used
+        finally:
+            cycle.close()
+            context.basic_cycle = None
+    return True
+
+
+def main():
+    if __package__:
+        from .run_daily_events import run_device
+    else:
+        from run_daily_events import run_device
+
+    parser = argparse.ArgumentParser(description="多人上 → 多人中 → 车辆战利品，常规满分跳过")
+    parser.add_argument("--adb", required=True)
+    parser.add_argument("--address", required=True)
+    parser.add_argument("--mode", choices=["check", "once", "regular"], default="check",
+                        help="仅预演 / 预演后常规一轮 / 预演后两小时")
+    parser.add_argument("--account-conflict-policy", choices=["stop", "60m"], default="stop")
+    parser.add_argument("--skip-mp", action="append", choices=("classic", "trial"), default=[],
+                        help="整轮跳过指定多人项目，预演和实车都不下发，可重复指定")
+    parser.add_argument("--trial-placement-once", action="store_true",
+                        help="仅限明确授权的电脑单轮验收，预演核对后允许未排名试驾首次定级 1 局")
+    parser.add_argument("--stop-file", type=Path)
+    args = parser.parse_args()
+    args.log_dir = ROOT / "debug" / "desktop_cycle"
+    return run_device(args, run_cycle)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

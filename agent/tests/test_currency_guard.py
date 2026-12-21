@@ -60,6 +60,33 @@ def _synthetic_spend_modal_bgr() -> np.ndarray:
 
 
 class CurrencyGuardPixelTest(unittest.TestCase):
+    def test_trade_hollow_t_requires_complete_rim_cap_and_stem(self):
+        from ma9_agent.currency_guard import _hollow_trade_center
+        import numpy as np
+        symbol = np.zeros((23,50),np.uint8)
+        symbol[1:19,27:45] = 255
+        symbol[5:7,31:42] = 0
+        symbol[7:16,35:38] = 0
+        self.assertEqual(_hollow_trade_center(symbol),(36,10))
+        for fault in ("wrong_stem","open","split","extra_hole","solid","plus","other_icon"):
+            bad = symbol.copy()
+            if fault == "wrong_stem":
+                bad[7:16,35:38] = 255
+                bad[7:16,31:34] = 0
+            if fault == "open":
+                bad[:7,35] = 0
+            if fault == "split":
+                bad[8,35:38] = 255
+            if fault == "extra_hole":
+                bad[12,29] = 0
+            if fault == "solid":
+                bad[1:19,27:45] = 255
+            if fault == "plus":
+                bad[2:5,35:38] = 0
+            if fault == "other_icon":
+                bad[5:13,1:8] = 255
+            self.assertIsNone(_hollow_trade_center(bad), fault)
+
     def test_blue_token_pixel_detection_and_noise_rejection(self) -> None:
         img = _blank_bgr()
         roi = GAUNTLET_REFRESH_ROIS_720P["refresh_blue_scan"]

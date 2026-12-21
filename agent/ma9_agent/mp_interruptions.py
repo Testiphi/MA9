@@ -17,7 +17,8 @@ from .popup_vision import (
 from .popup_vision import mechanic_controls_visible
 from .mp_loading import passive_match_wait
 from .screen_evidence import center, compact, confidence, merged, only
-from .screen_risk import CRITICAL, SPEND
+from .screen_risk import CRITICAL, PRICE_OR_CONFIRMATION, SPEND, spend_text, store_grid
+from .viewport import action_layout
 from .td_hud_reader import is_race_hud_alive
 
 
@@ -28,13 +29,20 @@ def _interruption(frame, words):
                                  inspect_loading_overlay=True)
 
 
+def _blocked_control(frame, words):
+    # A dialog can be visually correct while a faint second line is a
+    # confirmation, purchase or account-conflict prompt. Retain both orders.
+    cues = merged(words) + "|" + spend_text(words, frame=frame)
+    return bool(SPEND.search(cues) or PRICE_OR_CONFIRMATION.search(cues) or store_grid(words, frame=frame)
+                or re.search("PAY|并行存取|其他设备|另一台设备|异地登录|重新登录|[账帐]号|顶号|LOGGEDINELSEWHERE", cues))
+
+
 def _explicit_control(frame, words, kind):
     """Return only a labelled retry/resume button, never a fallback coordinate."""
-    if frame.shape != (720, 1280, 3) or is_race_hud_alive(frame, bgr=True).alive:
+    layout = action_layout(frame)
+    if layout is None or is_race_hud_alive(frame, bgr=True).alive or _blocked_control(frame, words):
         return None
     text = merged(words)
-    if SPEND.search(text) or "PAY" in text:
-        return None
     if kind == CommonPopupKind.SERVER_ERROR:
         if not any(name in text for name in ("服务器错误", "未能找到对手", "SERVERERROR", "NOOPPONENTSWEREFOUND")):
             return None
@@ -44,18 +52,18 @@ def _explicit_control(frame, words, kind):
                 or not re.search(r"连接失败|连接错误|连接中断|无法连接|CONNECTIONERROR|CONNECTIONFAILED", text)):
             return None
         labels = {"重试", "RETRY", "重新连接", "RECONNECT"}
-        bounds = (440, 405, 840, 606)
+        bounds = layout.bounds_ltrb_to_canvas((440, 405, 840, 606), "center", v_anchor="center")
     elif kind == CommonPopupKind.IN_RACE_PAUSE_MENU:
         if not is_in_race_pause_menu_visual(frame) or not any(t in text for t in ("退出比赛", "QUIT")):
             return None
         labels = {"继续比赛", "返回游戏", "恢复游戏", "RESUME"}
-        bounds = (960, 175, 1220, 258)
+        bounds = layout.bounds_ltrb_to_canvas((960, 175, 1220, 258), "right", v_anchor="center")
     else:
         return None
     item = only(w for w in words if compact(w.get("text")).upper() in labels)
     if item is None or confidence(item) < .85:
         return None
-    point = center(item.get("box"))
+    point = center(item.get("box"), max_width=layout.canvas_width, max_height=layout.canvas_height)
     if not point:
         return None
     x, y = map(round, point)
@@ -66,13 +74,16 @@ def _explicit_control(frame, words, kind):
 
 def _match_error_x(frame):
     # Only the observed error (3) layout. Never use the generic fallback point.
-    if frame.shape != (720, 1280, 3):
+    layout = action_layout(frame)
+    if layout is None:
         return None
-    b, g, r = cv2.split(frame[211:278, 1030:1130])
+    x, y, right, bottom = layout.bounds_ltrb_to_canvas((1030, 211, 1130, 278), "center", v_anchor="center")
+    b, g, r = cv2.split(frame[y:bottom, x:right])
     if np.count_nonzero((r > 185) & (g < 75) & (b < 155)) < 800:
         return None
     pt = find_modal_pink_close_x(frame)
-    if pt and 1068 <= pt[0] <= 1098 and 233 <= pt[1] <= 259 and not is_race_hud_alive(frame, bgr=True).alive:
+    l, t, r, b = layout.bounds_ltrb_to_canvas((1068, 233, 1098, 259), "center", v_anchor="center")
+    if pt and l <= pt[0] <= r and t <= pt[1] <= b and not is_race_hud_alive(frame, bgr=True).alive:
         return pt
     return None
 
@@ -102,17 +113,24 @@ class MatchProbe:
 
     def reset(self):
         self.previous = None
+        self.previous_layout = None
         self.last_probe = None
 
     def inspect(self, frame, now, *, tutorial):
-        if is_race_hud_alive(frame, bgr=True).alive:
+        layout = action_layout(frame)
+        if layout is None or is_race_hud_alive(frame, bgr=True).alive:
+            self.reset()
             return Probe.NONE
         if _match_error_x(frame):
+            self.reset()
             return Probe.ERROR_LAYOUT
         if tutorial and mechanic_controls_visible(frame):
+            self.reset()
             return Probe.TUTORIAL
-        panel = frame[200:450:4, 250:1030:4]
-        old = self.previous
+        x, y, r, b = layout.bounds_ltrb_to_canvas((250, 200, 1030, 450), "center", v_anchor="center")
+        panel = frame[y:b:4, x:r:4]
+        old = self.previous if self.previous_layout == layout else None
+        self.previous_layout = layout
         self.previous = panel.copy()
         if (old is not None and old.shape == panel.shape and panel.size
                 and (self.last_probe is None or now - self.last_probe >= 3)
@@ -192,5 +210,4 @@ def confirmed_rejection(frame, words, code):
     det = _interruption(frame, words)
     if not det or det.kind != CommonPopupKind.SERVER_ERROR or _rejection_code(det) != code:
         return False
-    text = merged(words)
-    return not SPEND.search(text) and not re.search("确认|确定|PAY", text)
+    return not _blocked_control(frame, words)

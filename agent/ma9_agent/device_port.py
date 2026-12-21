@@ -12,10 +12,9 @@ from pathlib import Path
 import time
 from typing import Any, Callable, Mapping, Protocol, runtime_checkable
 
-import cv2
 import numpy as np
 
-from .viewport import Anchor, VAnchor, ViewportLayout, template_scales, to_height_720p
+from .viewport import Anchor, VAnchor, ViewportLayout, capture_canvas
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,8 +89,8 @@ def session_roots(context, root: Path) -> tuple[Path, Path]:
     return root, root
 
 
-class ReceiptOverlay:
-    """Keep the capsule hidden only for the frames used to identify and settle a race."""
+class CaptureOverlay:
+    """Own one temporary hide request. A caller already observing a clean frame keeps ownership."""
 
     def __init__(self, context, sleep):
         self.toggle = getattr(context, "set_overlay_stealth", None)
@@ -109,6 +108,28 @@ class ReceiptOverlay:
         if self.hidden:
             self.hidden = False
             self.toggle(False)
+
+    def clean_panel(self, frame, capture, locate):
+        """Observe an unobscured panel before OCR; the dirty frame never authorizes input."""
+        from .viewport import action_layout, capture_overlay
+
+        if not callable(self.toggle) or self.hidden or capture_overlay(frame) is None:
+            return frame
+        panel = locate(frame)
+        if panel is None:
+            return frame
+        geometry = action_layout(frame)
+        if geometry is None or not self.hide():
+            return None
+        fresh = capture()
+        if (capture_overlay(fresh) is not None or action_layout(fresh) != geometry
+                or locate(fresh) != panel):
+            return None
+        return fresh
+
+
+class ReceiptOverlay(CaptureOverlay):
+    """Keep the capsule hidden only for the frames used to identify and settle a race."""
 
     def gap(self, frame, capture, observe):
         result = None
@@ -137,6 +158,9 @@ class DevicePort(Protocol):
         self,
         image: np.ndarray,
         roi: tuple[int, int, int, int] | None = None,
+        *,
+        model: str = "",
+        only_rec: bool = False,
     ) -> list[dict[str, Any]]:
         """Run OCR on ``image`` within ``(x, y, w, h)`` and return ``{text, confidence, box}`` dicts."""
 
@@ -244,20 +268,8 @@ class MaaDeviceAdapter:
 
     def capture(self) -> np.ndarray:
         raw = self.context.tasker.controller.post_screencap().get(wait=True)
-        canvas, raw_layout = to_height_720p(raw)
-        if self._safe_inset_left or self._safe_inset_right:
-            self._last_layout = ViewportLayout(
-                raw_width=raw_layout.raw_width,
-                raw_height=raw_layout.raw_height,
-                canvas_width=raw_layout.canvas_width,
-                canvas_height=raw_layout.canvas_height,
-                active_left=raw_layout.active_left,
-                active_right=raw_layout.active_right,
-                safe_inset_left=self._safe_inset_left,
-                safe_inset_right=self._safe_inset_right,
-            )
-        else:
-            self._last_layout = raw_layout
+        canvas, self._last_layout = capture_canvas(
+            raw, safe_inset_left=self._safe_inset_left, safe_inset_right=self._safe_inset_right)
         return canvas
 
     def layout_of(self, frame: np.ndarray | None = None) -> ViewportLayout:
@@ -273,11 +285,14 @@ class MaaDeviceAdapter:
         self,
         image: np.ndarray,
         roi: tuple[int, int, int, int] | None = None,
+        *,
+        model: str = "",
+        only_rec: bool = False,
     ) -> list[dict[str, Any]]:
-        from .selection_runtime import ocr_roi
+        from .selection_runtime import read_ocr_region
 
         target_roi = roi if roi is not None else (0, 0, int(image.shape[1]), int(image.shape[0]))
-        return ocr_roi(self.context, image, target_roi)
+        return read_ocr_region(self.context, image, target_roi, model=model, only_rec=only_rec)
 
     def _to_controller_xy(
         self,
@@ -387,7 +402,7 @@ class CallableDevicePort:
         self,
         *,
         capture_fn: Callable[[], np.ndarray],
-        ocr_fn: Callable[[np.ndarray, tuple[int, int, int, int]], list[dict[str, Any]]],
+        ocr_fn: Callable[..., list[dict[str, Any]]],
         tap_fn: Callable[..., bool] | None = None,
         swipe_fn: Callable[..., bool] | None = None,
         touch_down_fn: Callable[[int, int, int], bool] | None = None,
@@ -454,17 +469,8 @@ class CallableDevicePort:
         if self._wait_if_paused():
             raise RuntimeError("stopped")
         raw = self._capture_fn()
-        canvas, raw_layout = to_height_720p(raw)
-        self._last_layout = ViewportLayout(
-            raw_width=raw_layout.raw_width,
-            raw_height=raw_layout.raw_height,
-            canvas_width=raw_layout.canvas_width,
-            canvas_height=raw_layout.canvas_height,
-            active_left=raw_layout.active_left,
-            active_right=raw_layout.active_right,
-            safe_inset_left=self._safe_inset_left,
-            safe_inset_right=self._safe_inset_right,
-        )
+        canvas, self._last_layout = capture_canvas(
+            raw, safe_inset_left=self._safe_inset_left, safe_inset_right=self._safe_inset_right)
         return canvas
 
     def layout_of(self, frame: np.ndarray | None = None) -> ViewportLayout:
@@ -480,16 +486,20 @@ class CallableDevicePort:
         self,
         image: np.ndarray,
         roi: tuple[int, int, int, int] | None = None,
+        *,
+        model: str = "",
+        only_rec: bool = False,
     ) -> list[dict[str, Any]]:
         if self._wait_if_paused():
             raise RuntimeError("stopped")
-        h, w = int(image.shape[0]), int(image.shape[1])
-        x, y, rw, rh = roi if roi is not None else (0, 0, w, h)
-        x0 = max(0, min(w - 1, int(x)))
-        y0 = max(0, min(h - 1, int(y)))
-        x1 = max(x0 + 1, min(w, int(x + rw)))
-        y1 = max(y0 + 1, min(h, int(y + rh)))
-        return list(self._ocr_fn(image, (x0, y0, x1 - x0, y1 - y0)))
+        from .ocr_pipeline import request_roi
+        from .vision import ocr_rows
+        roi = request_roi(image, roi, model=model, only_rec=only_rec)
+        options = {"model": model, "only_rec": only_rec} if model or only_rec else {}
+        rows = self._ocr_fn(image, roi, **options)
+        if self._wait_if_paused():
+            raise RuntimeError("stopped")
+        return ocr_rows(rows)
 
     def _to_target_xy(self, x: int, y: int, anchor: Anchor | None, v_anchor: VAnchor = "top") -> tuple[int, int]:
         layout = self.layout_of()
@@ -689,6 +699,10 @@ class AndroidContextBridge:
             return bool(fn(bool(stealth)))
         return False
 
+    def run_recognition(self, name, image):
+        from .vision_nodes import recognize
+        return recognize(self, name, image)
+
     def match_template(
         self,
         image: np.ndarray,
@@ -696,37 +710,10 @@ class AndroidContextBridge:
         roi: tuple[int, int, int, int] | None = None,
         threshold: float = 0.9,
     ) -> tuple[bool, float, tuple[int, int, int, int] | None]:
-        """Pure-OpenCV template matcher replacing ``JTemplateMatch`` when ``maa`` is absent."""
+        from .vision import match_template
         if self.storage is None:
             return False, 0.0, None
-        tpl_path = self.storage.image_root / template_rel
-        if not tpl_path.is_file():
-            return False, 0.0, None
-        tpl = cv2.imread(str(tpl_path), cv2.IMREAD_COLOR)
-        if tpl is None:
-            return False, 0.0, None
-        h, w = image.shape[:2]
-        x, y, rw, rh = roi if roi is not None else (0, 0, w, h)
-        x0, y0 = max(0, int(x)), max(0, int(y))
-        x1, y1 = min(w, int(x + rw)), min(h, int(y + rh))
-        patch = image[y0:y1, x0:x1]
-        if x1 <= x0 or y1 <= y0:
-            return False, 0.0, None
-        best_score, box = -1.0, None
-        for scale in template_scales(h if w == 1280 else 720):
-            sample = tpl if scale == 1.0 else cv2.resize(tpl, None, fx=scale, fy=scale, interpolation=cv2.INTER_LINEAR)
-            th, tw = sample.shape[:2]
-            if patch.shape[0] < th or patch.shape[1] < tw:
-                continue
-            result = cv2.matchTemplate(patch, sample, cv2.TM_CCOEFF_NORMED)
-            _, score, _, (cx, cy) = cv2.minMaxLoc(result)
-            if score > best_score:
-                best_score, box = float(score), (x0 + cx, y0 + cy, tw, th)
-        if box is None:
-            return False, 0.0, None
-        if best_score < threshold:
-            return False, best_score, None
-        return True, best_score, box
+        return match_template(image, self.storage.image_root, template_rel, roi, threshold)
 
 
 def as_device_port(context_or_port: Any, **kwargs: Any) -> DevicePort:

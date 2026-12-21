@@ -9,6 +9,8 @@ from unittest.mock import patch
 import cv2
 import numpy as np
 
+from popup_fixtures import paint_close
+
 from test_mp_runtime import (IsolatedMPTest, ROOT, _FakeContext, _FakeController, _make_detail_frame,
                              _make_list_frame)
 from test_td_race_adapter import FakeController
@@ -74,6 +76,78 @@ class Reliability(IsolatedMPTest):
         frame[573:592,335:351] = 0
         self.assertIsNone(mp._verified_loss_result(frame, result, 1646))
 
+    def test_first_series_requires_a_unique_shield_caption_dashes_and_zero(self):
+        from ma9_agent.models import League
+        from ma9_agent.mp_classic_screen import read_mp_lobby_status
+        from ma9_agent.viewport import template_scales
+        from ma9_agent.vision import load_template
+        from ma9_agent.device_port import StoragePaths
+        from test_mp_event_runtime import word
+
+        folder = StoragePaths.desktop(ROOT).image_root
+        for w, h in ((1280,720), (1600,720), (1280,802), (1280,960)):
+            dy = h - 720
+            rows = [word("幽灵系列赛", 156, 146), word("世界系列赛", 150, 187),
+                    word("排行榜", 178, 650+dy), word("里程碑", 406, 650+dy),
+                    word("1我的排名", 132, 603+dy), word("系列赛分数", 367, 603+dy)]
+            for scale in template_scales(h):
+                for league in (League.GOLD, League.PLATINUM, League.SILVER):
+                    f = np.full((h, w, 3), 26, np.uint8)
+                    f[571+dy:575+dy,80:90] = 255
+                    f[571+dy:575+dy,94:104] = 255
+                    f[559+dy:588+dy,315:333] = 255
+                    f[562+dy:584+dy,320:329] = 0
+                    logo = load_template(folder, f"navigation/loop/player_{league.label}.png", None)
+                    logo = cv2.resize(logo, None, fx=scale, fy=scale)
+                    bh,bw = logo.shape[:2]
+                    f[291:291+bh,78:78+bw] = logo
+                    caption = word("从这个联赛", 78+bw+14, 305)
+                    def observe(extra):
+                        return read_mp_lobby_status(rows + extra, frame=f, bundle_root=ROOT)
+                    good = observe([caption])
+                    self.assertEqual((good.league, good.league_source, good.rank_position, good.milestone_score),
+                                     (league, "starting_shield", None, 0), (w,h,scale,league))
+                    self.assertIsNone(observe([]).league)
+                    self.assertIsNone(observe([caption, dict(caption, confidence=.96)]).league)
+                    for alt in (word("青铜", 95, 318), word("1,600", 370, 570+dy, .05),
+                                word("63", 121, 568+dy, .06)):
+                        self.assertIsNone(observe([caption, alt]).league)
+                    f[571+dy:575+dy,80:90] = 0
+                    self.assertIsNone(observe([caption]).league)
+                    f[571+dy:575+dy,80:90] = 255
+                    f[291:291+bh,78:78+bw] = (20,156,255)
+                    self.assertIsNone(observe([caption]).league)
+
+    def test_adjacent_badge_offsets_demotion_only_on_verified_intro(self):
+        from ma9_agent.models import League
+        from ma9_agent.mp_classic_screen import read_mp_lobby_status
+        from ma9_agent.viewport import template_scales
+        from ma9_agent.vision import load_template
+        from ma9_agent.device_port import StoragePaths
+
+        root = ROOT
+        badge = load_template(StoragePaths.desktop(root).image_root, "navigation/loop/player_黄金.png", None)
+        self.assertIsNotNone(badge)
+        for width, height in ((1280,720), (1600,720), (1280,802), (1280,960)):
+            for sc in template_scales(height):
+                with self.subTest(width=width, height=height, scale=sc):
+                    frame = np.full((height, width, 3), 26, np.uint8)
+                    token = cv2.resize(badge, None, fx=sc, fy=sc, interpolation=cv2.INTER_LINEAR)
+                    top, left = round(height/2-69*sc), round(78*sc)
+                    frame[top:top+token.shape[0],left:left+token.shape[1]] = token
+                    rows = words("经典系列赛", "排行榜", "里程碑") + [
+                        dict(text="1,175", box=[round(120*sc), height//2-65,75,30])]
+                    def observe(lines):
+                        return read_mp_lobby_status(lines, frame=frame, bundle_root=root)
+                    self.assertEqual(observe(rows).league, League.GOLD)
+                    self.assertEqual(observe(rows).league_source, "league_shield")
+                    self.assertEqual(observe(rows[-1:]).league, League.SILVER)
+                    self.assertEqual(observe(rows + words("白银")).league, League.SILVER)
+                    frame[:, :] = 26
+                    self.assertEqual(observe(rows).league, League.SILVER)
+                    frame[top:top+token.shape[0],left:left+token.shape[1]] = (12,152,252)
+                    self.assertEqual(observe(rows).league, League.SILVER)
+
     def test_diamond_badge_only_corrects_neighboring_rating_fallback(self):
         from unittest.mock import patch
         items = words("经典系列赛", "排行榜","里程碑") + [dict(text="1,611", box=[90,300,60,30])]
@@ -104,7 +178,7 @@ class Reliability(IsolatedMPTest):
 
     def test_match_error_requires_stable_modal_and_clean_server_message(self):
         frame = BLANK.copy()
-        frame[214:278, 1040:1124] = (90, 0, 240)
+        paint_close(frame, 1082, 246, size=64)
         ctx = _FakeContext(_FakeController())
         def verify(lines, fresh=frame):
             return mp._verify_match_error(ctx, frame, lambda _: fresh, lambda *_: lines)
@@ -285,8 +359,14 @@ class Reliability(IsolatedMPTest):
                  refill=None,
                  loading=None,
                  match_error=False,
-                 intro_base=1010, milestones=None, intro_league="青铜", score_frames=None, **options):
+                 intro_base=1010, milestones=None, intro_league="青铜", score_frames=None,
+                 settlement_pages=None, **options):
         state = {"screen": INTRO, "idx": 0}
+        pages = list(settlement_pages or ())
+
+        def advance():
+            pages.pop(0)
+            state["screen"] = pages[0][0] if pages else INTRO
         guide = None
         if isinstance(loading,tuple):
             guide = BLANK.copy()
@@ -298,11 +378,15 @@ class Reliability(IsolatedMPTest):
             from test_popup_tool import refill_fixture
             refill_page, refill_words = refill_fixture()
         modal = BLANK.copy()
-        modal[214:278, 1040:1124] = (90, 0, 240)
+        paint_close(modal, 1082, 246, size=64)
         detail = DETAIL.copy() if match_error else DETAIL
         if match_error:
             detail[18:43, 648:673] = INTRO[18:43, 648:673]
         def click(kind, x, y):
+            if pages and state["screen"] is pages[0][0]:
+                self.assertEqual(pages[0][2], (x, y))
+                advance()
+                return
             if guide is not None and state["screen"] is guide:
                 if (x,y)==(170,660):
                     guide[655:665,163:177] = 255
@@ -358,7 +442,16 @@ class Reliability(IsolatedMPTest):
         ctx = _FakeContext(ctrl)
         self.ctrl = ctrl
         self.ctx = ctx
+        if pages:
+            from ma9_agent.device_port import StoragePaths
+            ctx.storage = StoragePaths.desktop(ROOT)
+
         def ocr(_, frame, roi):
+            if pages and frame is pages[0][0]:
+                _, labels, target = pages[0]
+                if target is None:
+                    advance()
+                return labels
             if guide is not None and frame is guide:
                 return [dict(text=t,confidence=.99,box=b) for t,b in (
                     (loading[state["lesson"]],[410,157,200,40]),("不再提示",[200,640,160,40]),
@@ -459,6 +552,8 @@ class Reliability(IsolatedMPTest):
                 score = milestones[state["idx"]] if milestones else None
                 metric = [{"text": str(score), "box": [330, 556, 87, 30]}] if score is not None else []
                 league = intro_league[state["idx"]] if isinstance(intro_league, tuple) else intro_league
+                if settlement_pages:
+                    metric.append(dict(text="7,500+", box=[872, 16, 90, 27]))
                 return words("经典系列赛", "排行榜", "里程碑", league) + metric + [
                     {"text": str(intro_base + 10 * state["idx"]), "box": [90, 300, 60, 30]},
                     {"text": "31,465+", "box": [700, 16, 85, 27]}]
@@ -482,6 +577,8 @@ class Reliability(IsolatedMPTest):
             outcome = results[state["idx"]]
             state["idx"] += 1
             state["screen"] = BLANK if outcome == "timeout" else INTRO
+            if pages:
+                state["screen"] = pages[0][0]
             if late_loss:
                 state["screen"] = state["loss"] = BLANK.copy()
                 state["loss"][610:680,910:1180] = (20,245,190)
@@ -562,6 +659,103 @@ class Reliability(IsolatedMPTest):
             out = self.simulate(["huawei"],target=2)
             self.assertEqual(out["stats"]["start_operations"],1)
             self.assertEqual(out["status"],"huawei_recovery_failed")
+
+    def simulate_placement(self, pages):
+        from dataclasses import replace
+        import sys
+        real_lobby = mp.read_mp_lobby_status
+
+        def starting_shield(*args, **kwargs):
+            lobby = real_lobby(*args, **kwargs)
+            return replace(lobby, league_source="starting_shield") if lobby.on_intro_screen else lobby
+
+        with patch.object(mp, "read_mp_lobby_status", side_effect=starting_shield), patch.object(
+                sys.modules[__name__], "LIST", _make_list_frame(League.GOLD)):
+            return self.simulate(["placement"], intro_league="黄金", settlement_pages=pages)
+
+    def test_late_milestone_carousel_allows_only_earned_static_cards(self):
+        from mp_promotion_fixtures import label, result, receipt
+        def pages(extra=None):
+            button = BLANK.copy()
+            button[610:686,982:1232] = 252
+            decline = button, [label("观看广告",1080,513), label("错失机会",1100,653)], (1100,653)
+            f, labels, target = receipt()
+            labels = labels[:3]
+            for i in range(3):
+                x = 74+283*i
+                labels.extend([label("MODEL"+str(i),x,468), label("交易价格:",x,504), label("50",x,528)])
+                stamp = f[521:536,x-20:x-5]
+                stamp[:] = (55, 30, 240)
+                stamp[2:5,3:13] = stamp[5:13,7:9] = 0
+            if extra:
+                labels.append(label(extra,700,556,.05))
+            return [result(),decline]+[(BLANK.copy(), [], None) for _ in range(30)]+[(f,labels,target)]
+
+        out = self.simulate_placement(pages())
+        row = out["rounds"][0]
+        self.assertEqual(out["status"], "completed", (self.ctrl.actions,row.get("popup_outcome"),row.get("popup_failure")))
+        self.assertTrue(row["milestone_pack_closed"])
+        self.assertGreater(row["settlement_observations"],30)
+        self.assertEqual(self.ctrl.actions.count(("click",1153,658)),1)
+        for word in ("确认", "购买", "￥6"):
+            blocked = self.simulate_placement(pages(word))
+            self.assertNotEqual(blocked["status"],"completed")
+            self.assertNotIn(("click",1153,658),self.ctrl.actions)
+
+    def test_late_placement_chests_skip_no_animation_and_verify_each_receipt(self):
+        from mp_promotion_fixtures import placement
+        batch = self.simulate_placement(placement())
+        self.assertEqual(batch["status"], "completed")
+        self.assertEqual(batch["stats"]["start_operations"], 1)
+        row = batch["rounds"][0]
+        self.assertEqual(row["promotion_claims"], ["黄金", "白银", "青铜"])
+        self.assertEqual(row["promotion_receipts"], ["cards", "coins"])
+        self.assertTrue(row["settled"] and row["returned"])
+        self.assertGreater(row["settlement_observations"], 80)
+        self.assertEqual(self.ctrl.actions[-5:], [("click",1129,652)] * 3 + [("click",1153,658)] * 2)
+
+    def test_placement_rejects_repeated_tier_price_and_unverified_receipt(self):
+        from mp_promotion_fixtures import chest, label, receipt, result
+        for kind in ("repeat", "jump", "extra", "price", "missing_icon", "repeat_receipt", "trade_price"):
+            with self.subTest(kind=kind):
+                pages = [result(), chest("黄金")]
+                expected = 0
+                if kind == "repeat":
+                    pages.append(chest("黄金"))
+                elif kind == "jump":
+                    pages.append(chest("青铜"))
+                elif kind == "extra":
+                    pages[1][1].append(label("确认", 812, 550, .02))
+                elif kind == "price":
+                    pages[1][1].append(label("¥5", 1102, 652, .01))
+                else:
+                    pages.append(receipt(cards=True))
+                    if kind == "missing_icon":
+                        pages[-1][0][521:536,620:635] = 0
+                    elif kind == "trade_price":
+                        pages[-1][1].append(label("价格", 1100, 614, .01))
+                    else:
+                        pages.append(receipt(cards=True))
+                        expected = 1
+                batch = self.simulate_placement(pages)
+                self.assertEqual(batch["status"], "stopped_popup_guard")
+                self.assertEqual(batch["stats"]["matches_completed"], 0)
+                self.assertEqual(self.ctrl.actions.count(("click",1129,652)), 0 if kind in ("extra","price") else 1)
+                self.assertEqual(self.ctrl.actions.count(("click",1153,658)), expected)
+
+    def test_placement_rechecks_weak_trade_glyph_without_input(self):
+        from mp_promotion_fixtures import chest, receipt, result
+        frame, rows, _ = receipt(cards=True)
+        rows[-1].update(text="£20", confidence=.76)
+        pending = frame, rows, None
+        batch = self.simulate_placement([result(), chest("黄金"), pending, receipt(cards=True), receipt()])
+        self.assertEqual(batch["status"], "completed")
+        self.assertEqual(batch["rounds"][0]["promotion_rechecks"], 1)
+        self.assertEqual(self.ctrl.actions.count(("click",1153,658)), 2)
+        rows[-1]["confidence"] = .98
+        batch = self.simulate_placement([result(), chest("黄金"), pending, receipt(cards=True)])
+        self.assertEqual(batch["status"], "stopped_popup_guard")
+        self.assertNotIn(("click",1153,658), self.ctrl.actions)
 
     def test_promotion_conversion_is_read_only_until_confirmed_return(self):
         for suffix, expected in (("", "completed"), ("_stuck", "stopped_popup_guard"),
@@ -1355,6 +1549,27 @@ class Reliability(IsolatedMPTest):
         self.assertEqual(banner.call_count, 1)
         self.assertNotIn("purchase_guard", out["rounds"][0])
 
+    def test_capture_timeout_prevents_match_and_does_not_consume_attempt(self):
+        from ma9_agent import td_race_adapter as td
+
+        original = td.check_drive_capture
+
+        def slow(context, capture, record):
+            ns = iter(i * 250_000_000 for i in range(10))
+            original(context, capture, record, clock=lambda: next(ns))
+
+        with patch.object(td, "check_drive_capture", side_effect=slow), \
+                patch.object(mp, "run_td_strategy_race") as drive:
+            out = self.simulate([], real_runner=True)
+        drive.assert_not_called()
+        self.assertEqual(out["status"], "drive_capture_unverified")
+        self.assertEqual(out["stats"]["start_operations"], 0)
+        self.assertEqual(out["stats"]["matches_started"], 0)
+        row, = out["rounds"]
+        self.assertFalse(row["start_attempted"])
+        self.assertEqual(row["capture_preflight"]["samples_us"], [250000]*5)
+        self.assertNotIn("detail_check", row)
+
     def test_real_runner_error_after_enter_counts_participation(self):
         def fail_after_hud(*args, **kwargs):
             kwargs["on_enter"]()
@@ -1665,7 +1880,9 @@ class Reliability(IsolatedMPTest):
         from ma9_agent.common_popups import PASS_UNLOCK_CHECK
         image = cv2.imdecode(np.fromfile(ROOT / "captures/多人游戏_结算_通行证升级.png", np.uint8), 1)
         frame = cv2.resize(image, (1280, 720))
-        words_pass = words("级别", "49", "现已解锁", "领取", "购买赛季通行证")
+        words_pass = [dict(text=text, confidence=.99, box=box) for text, box in (
+            ("级别", [482,132,83,46]), ("49", [554,121,92,61]), ("现已解锁", [633,131,163,51]),
+            ("领取", [351,538,60,35]), ("购买赛季通行证", [805,541,186,32]))]
         node = json.loads((ROOT / "assets/resource/pipeline/race_screens.json").read_bytes())["多人结算_通行证升级关闭"]
         def native(name, im):
             self.assertEqual(name, "多人结算_通行证升级关闭")
@@ -1937,6 +2154,42 @@ class Reliability(IsolatedMPTest):
                     self.assertEqual(tap.call_count, int(mode == "failed_click"))
                     self.assertEqual(out["status"], "stopped" if mode == "stop" else "ordered_viewport_changed")
 
+    def test_single_maximum_before_partial_rank_needs_two_full_fractions(self):
+        from test_mp_event_runtime import word
+        card = mp.MPCardVisual(0,(410,195,454,227),True,"HAS_OIL",1000,False,False,5,5,3676,
+                               (540,320),vehicle_title="TEST EB110")
+        for case in ("complete","changed","different_model","weak","price","missing","other_cap"):
+            with self.subTest(case=case):
+                control = _FakeController()
+                samples = []
+                def ocr(_, frame, area):
+                    if not control.actions:
+                        return []
+                    if area != (0,0,1280,720):
+                        return [word("开始",1105,649),word("5/5",545,662)]
+                    samples.append(True)
+                    second = len(samples) == 3
+                    current = "3,766" if len(samples) == 1 else "3,676/3,766"
+                    if second:
+                        current = {"changed":"3,675/3,766","other_cap":"3,676/3,767",
+                                   "missing":"3,676"}.get(case,current)
+                    name = "EB112" if second and case == "different_model" else "EB110"
+                    rows = [word("TEST",215,119), word(name,212,147),
+                            word(current,945,138,.74 if second and case=="weak" else .997)]
+                    if case == "price" and second:
+                        rows.append(word("确认购买",650,405))
+                    return rows
+                with patch.object(car_selection,"scan_mp_viewport",return_value={"cards":[card],"dividers":[]}):
+                    out = mp.select_mp_car_smart(_FakeContext(control),League.BRONZE,
+                        rank_catalog=[("TEST EB110",3766,5)],
+                        capture_fn=lambda _: DETAIL if control.actions else LIST,ocr_fn=ocr,sleep=lambda _:None)
+                self.assertEqual(control.actions,[("click",540,320)])
+                self.assertEqual(len(samples),3)
+                self.assertEqual(out["status"]=="selected_ready",case=="complete",out)
+                if case=="complete":
+                    self.assertTrue(out["performance"]["cap_rechecked"])
+                    self.assertEqual(out["performance"]["rating"],3676)
+
     def test_rejected_ordered_detail_discards_coordinates(self):
         state = {"detail": False, "sweep": 0}
         def click(_, x, y):
@@ -1950,7 +2203,7 @@ class Reliability(IsolatedMPTest):
                       for i,x in enumerate((210, 360 if state["sweep"] == 1 else 510))], "dividers": []}
         ctrl = _FakeController(on_action=click)
         ctx = _FakeContext(ctrl)
-        def identity(*_):
+        def identity(*_, frame=None):
             return [(120, 180, "TEST")], 3600 if state["sweep"] == 1 else 3601
         with patch.object(car_selection, "scan_mp_viewport", side_effect=viewport), \
              patch.object(car_selection, "anchor_league_right_end", side_effect=anchor), \

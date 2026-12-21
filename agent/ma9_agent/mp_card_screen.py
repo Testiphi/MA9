@@ -12,7 +12,7 @@ import numpy as np
 from .mp_classic_screen import (
     MP_BLUEPRINT_CLOSE_ROI_720P, MP_OWNED_TOGGLE_ROI_720P, _parse_comma_int, selected_league,
 )
-from .vehicle_screen import detect_cards
+from .vehicle_screen import card_patch, card_region, card_roi, car_row_tops, visible_card_boxes
 from .viewport import to_height_720p, try_to_height_720p
 
 
@@ -137,7 +137,8 @@ def _parse_card_title_from_ocr(
 ) -> str | None:
     x, y, w, h = card_box
     # Nameplate sits on the right-side blueprint/class sub-card: x in [x+265..x+455], y in [y+95..y+190]
-    tx0, ty0, tx1, ty1 = x + 255, y + 95, x + w, y + 190
+    tx0, ty0, _, ty1 = card_region(card_box, 255, 95, 454, 190)
+    tx1 = x + w
     hits: list[tuple[float, str]] = []
     for item in ocr_words:
         box = item.get("box")
@@ -167,23 +168,20 @@ def find_league_dividers(frame: np.ndarray, *, bgr: bool = True) -> list[int]:
     height, width = f.shape[:2]
     y0 = max(0, int(round(layout.y_to_canvas(200, "center"))))
     y1 = min(height, int(round(layout.y_to_canvas(640, "center"))))
-    band = f[y0:y1]  # 440px tall across both card rows
-    b = band[:, :, 0]
-    g = band[:, :, 1]
-    r = band[:, :, 2]
-    dark = (r < 45) & (g < 65) & (b < 95)
-    white = (r > 220) & (g > 220) & (b > 220)
-
-    candidates: list[int] = []
-    for x in range(40, max(41, width - 40), 4):
-        dark_frac = float(np.mean(dark[:, x]))
-        white_cnt = int(np.sum(white[:, x]))
-        if dark_frac >= 0.55 and white_cnt >= 10:
-            # Verify narrow dark channel around x (not inside a blue car card)
-            left_x = max(0, x - 20)
-            right_x = min(width - 1, x + 20)
-            if float(np.mean(dark[:, left_x:right_x])) >= 0.45:
-                candidates.append(x)
+    from .vision import control_pixels
+    band = f[y0:y1]
+    dark = cv2.inRange(band, (0, 0, 0), (94, 64, 44))
+    # Test only the sampled columns for white dashes. Preserve the raw dark
+    # channel and both density tests, including their exact integer cutoffs.
+    sampled = control_pixels(f, band[:, 40:width-40:4])
+    white = cv2.inRange(sampled, (221, 221, 221), (255, 255, 255))
+    hits = ((np.count_nonzero(dark[:, 40:width-40:4], axis=0) * 100 >= 55 * band.shape[0])
+            & (np.count_nonzero(white, axis=0) >= 10))
+    candidates = []
+    for col in np.flatnonzero(hits):
+        x = 40 + int(col) * 4
+        if cv2.countNonZero(dark[:, x-20:x+20]) * 100 >= 45 * 40 * band.shape[0]:
+            candidates.append(x)
 
     # Cluster adjacent hits within 30px into divider centers
     dividers: list[int] = []
@@ -196,42 +194,14 @@ def find_league_dividers(frame: np.ndarray, *, bgr: bool = True) -> list[int]:
 
 
 def _detect_visible_card_boxes(frame_bgr: np.ndarray) -> list[tuple[int, int, int, int, bool]]:
-    """Detect both complete cards and right-edge clickable cards (>=340px visible)."""
-    canvas, layout = to_height_720p(frame_bgr)
-    full_boxes = detect_cards(canvas)
-    results: list[tuple[int, int, int, int, bool]] = [(x, y, w, h, True) for x, y, w, h in full_boxes]
-
-    # Also detect a right-edge partially clipped card whose car body + fuel + rating are visible
-    arr = canvas.astype(np.int16)
-    height, canvas_w = arr.shape[:2]
-    for ref_top in (195, 432):
-        top = int(round(layout.y_to_canvas(ref_top, "center")))
-        if top < 7 or top + 232 >= height:
-            continue
-        difference = np.linalg.norm(arr[top] - arr[top - 7], axis=1)
-        mask = (difference > 70).astype(np.uint8)
-        mask = cv2.morphologyEx(mask[None, :], cv2.MORPH_CLOSE, np.ones((1, 5), np.uint8))[0]
-        boundaries = np.diff(np.r_[0, mask, 0].astype(np.int8))
-        for left, right in zip(np.flatnonzero(boundaries == 1), np.flatnonzero(boundaries == -1)):
-            left_i, right_i = int(left), int(right)
-            width = right_i - left_i
-            if right_i < canvas_w - 4 or not (340 <= width < 446) or left_i < 2:
-                continue
-            inside = arr[top + 225, left_i + 50 : min(canvas_w - 5, right_i - 20)]
-            outside = arr[top + 232, left_i + 50 : min(canvas_w - 5, right_i - 20)]
-            if inside.size == 0 or float(np.median(np.linalg.norm(inside - outside, axis=1))) < 45:
-                continue
-            if not any(ry == top and abs(rx - left_i) < 40 for rx, ry, _, _, _ in results):
-                results.append((left_i, top, width, 227, False))
-    results.sort(key=lambda item: (item[1], item[0]))
-    return results
+    return visible_card_boxes(frame_bgr, partial=True)
 
 
-def _count_card_stars(frame_bgr: np.ndarray, left: int, top: int) -> tuple[int, int]:
+def _count_card_stars(frame_bgr: np.ndarray, left: int, top: int, card_height=227) -> tuple[int, int]:
     height, width = frame_bgr.shape[:2]
     lit = slots = 0
     for idx in range(6):
-        sx, sy = left + 18 + 20 * idx, top + 18
+        sx, sy = card_roi((left, top, 0, card_height), 18 + 20 * idx, 18, 0, 0)[:2]
         if not (4 <= sx < width - 4 and 4 <= sy < height - 4):
             break
         patch = frame_bgr[sy - 4 : sy + 5, sx - 4 : sx + 5]
@@ -254,7 +224,7 @@ def _parse_card_rating_from_ocr(
 ) -> int | None:
     x, y, w, h = card_box
     # Rating box sits at top-left of card: (x+10..x+195, y+30..y+80)
-    rx0, ry0, rx1, ry1 = x + 10, y + 30, x + 200, y + 85
+    rx0, ry0, rx1, ry1 = card_region(card_box, 10, 30, 200, 85)
     for item in ocr_words:
         box = item.get("box")
         if not isinstance(box, (list, tuple)) or len(box) != 4:
@@ -270,6 +240,42 @@ def _parse_card_rating_from_ocr(
         if val is not None:
             return val
     return None
+
+
+def recheck_gold_card_rating(frame, card, catalog, read_line):
+    """A three-digit suffix is not a score. Accept only two exact numeric reads."""
+    if (not card.fully_visible or not card.gold_max or card.is_event_free_try
+            or type(card.rating) is not int or not 500 <= card.rating <= 999 or not catalog):
+        return card
+    key = _norm_car_key(card.vehicle_title)
+    matches = [maximum for name, maximum, _ in catalog if name == key]
+    disputed = not matches and re.search(r"[A-Za-z]I[a-z]", card.vehicle_title or "")
+    if not disputed and (len(matches) != 1 or not 1000 <= matches[0] <= 6000 or matches[0] % 1000 != card.rating):
+        return card
+    from .viewport import action_layout
+    if not action_layout(frame):
+        return card
+    roi = card_roi(card.box, 24, 34, 69, 32)
+    values = []
+    for model in ("", "english_v4"):
+        lines = read_line(frame, roi, model)
+        if len(lines) != 1 or lines[0].get("confidence", 0) < .95:
+            return card
+        text = unicodedata.normalize("NFKC", str(lines[0].get("text") or "")).strip()
+        if not re.fullmatch("[1-6],?[0-9]{3}", text):
+            return card
+        values.append(int(text.replace(",", "")))
+    if values[0] != values[1] or values[0] % 1000 != card.rating or values[0] > 6000:
+        return card
+    if disputed:
+        from .mp_detail_match import confirms_list_rating
+        if not confirms_list_rating(frame, card.to_dict(), catalog, values[0],
+                                    lambda pixels, rect: read_line(pixels, rect, "english_v4")):
+            return card
+    elif values[0] != matches[0]:
+        return card
+    from dataclasses import replace
+    return replace(card, rating=values[0])
 
 
 def scan_mp_viewport(
@@ -295,17 +301,18 @@ def scan_mp_viewport(
     cards: list[MPCardVisual] = []
     for x, y, w, h, full in raw_boxes:
         row = 0 if y < row_split else 1
-        pill = f[y + 185 : y + 215, x + 10 : min(canvas_w, x + 85)]
+        box = (x, y, w, h)
+        pill = card_patch(f, box, 10, 185, 75, 30)
         b, g, r = pill[:, :, 0], pill[:, :, 1], pill[:, :, 2]
         lime_px = int(np.sum((g >= 180) & (r >= 110) & (b <= 90)))
-        if lime_px >= 350:
+        if lime_px >= 350 * (h / 227) ** 2:
             fuel_status = "HAS_OIL"
-        elif lime_px <= 120:
+        elif lime_px <= 120 * (h / 227) ** 2:
             fuel_status = "NO_OIL"
         else:
             fuel_status = "UNKNOWN"
 
-        top_strip = f[y + 8 : y + 16, x + 150 : min(canvas_w, x + 250)]
+        top_strip = card_patch(f, box, 150, 8, 100, 8)
         gold_max = bool(
             top_strip.size > 0
             and top_strip[:, :, 2].mean() >= 190
@@ -313,7 +320,7 @@ def scan_mp_viewport(
             and top_strip[:, :, 0].mean() <= 80
         )
 
-        edge = f[y + 2 : y + 6, x + 50 : min(canvas_w, x + 200)]
+        edge = card_patch(f, box, 50, 2, 150, 4)
         is_event_free_try = bool(
             edge.size > 0
             and edge[:, :, 2].mean() >= 180
@@ -321,7 +328,7 @@ def scan_mp_viewport(
             and 40 <= edge[:, :, 0].mean() <= 120
         )
 
-        stars_lit, stars_total = _count_card_stars(f, x, y)
+        stars_lit, stars_total = _count_card_stars(f, x, y, h)
         rating = _parse_card_rating_from_ocr(ocr_list, (x, y, w, h)) if ocr_list else None
         title = _parse_card_title_from_ocr(ocr_list, (x, y, w, h)) if ocr_list else None
         prio_idx = (
@@ -329,8 +336,8 @@ def scan_mp_viewport(
             if (title and league_priorities)
             else None
         )
-        tap_x = min(canvas_w - 40, x + min(130, max(45, w // 3)))
-        tap_y = y + 125
+        tap_x, tap_y = card_roi(box, min(130, max(45, w // 3)), 125, 0, 0)[:2]
+        tap_x = min(canvas_w - 40, tap_x)
 
         cards.append(
             MPCardVisual(
@@ -353,6 +360,8 @@ def scan_mp_viewport(
     return {
         "selected_league": league.label if league is not None else None,
         "selected_league_enum": league,
+        "row_tops": tuple(next((c.box[1] for c in cards if c.row == r and c.fully_visible), ref)
+                          for r, ref in enumerate(car_row_tops(layout))),
         "dividers": dividers,
         "cards": cards,
     }
@@ -378,7 +387,8 @@ def is_owned_filter_enabled_visual(frame: np.ndarray, *, bgr: bool = True) -> bo
     if not bgr:
         f = f[:, :, ::-1]
     x, y, w, h = layout.roi_xywh_to_canvas(MP_OWNED_TOGGLE_ROI_720P, "right", v_anchor="top")
-    patch = f[y : y + h, x : x + w]
+    from .vision import control_pixels
+    patch = control_pixels(f, f[y : y + h, x : x + w])
     # When OFF: broad bright white tile (mean luminance > 170).
     # When ON: dark navy interior with white car outline (mean luminance < 130).
     white_frac = float(np.mean(np.all(patch >= 220, axis=2)))
@@ -425,8 +435,8 @@ def _same_ordered_card(before, after, card):
     # Animated highlights on neighboring cards can flip the six page pixels.
     # Require aligned content at identity, rank, fuel and touch regions.
     for left, top, width, height, minimum in (
-            (x, y, w, h, .99), (x+280, y+34, 150, 150, .985),
-            (x+5, y+25, 120, 55, .995), (x+5, y+184, 90, 35, .995),
+            (x, y, w, h, .99), (*card_roi(card.box, 280, 34, 150, 150), .985),
+            (*card_roi(card.box, 5, 25, 120, 55), .995), (*card_roi(card.box, 5, 184, 90, 35), .995),
             (tx-40, ty-35, 80, 70, .995)):
         a = before_c[top:top+height, left:left+width]
         b = after_c[top:top+height, left:left+width]

@@ -16,6 +16,7 @@ class PythonBridge(
     private val inputBackend: InputBackend,
     private val overlayDisplayBoundsProvider: () -> IntArray? = { null },
     private val overlayStealthSetter: (Boolean) -> Unit = {},
+    private val onLootConfirmed: (String, Int, Int, Int) -> Unit = { _, _, _, _ -> },
     private val onLogMessage: (String) -> Unit,
 ) {
     /**
@@ -32,8 +33,13 @@ class PythonBridge(
             val frame = captureManager.captureFrame()
             lastRgbaBytes = frame.rgbaBytes
             captureEpoch = epoch
-            return intArrayOf(frame.width, frame.height, frame.rowStride,
+            // Freeze the overlay area with the frame, before any UI transition.
+            val overlay = captureManager.scaleRectToCapture(
+                overlayDisplayBoundsProvider(), cw = frame.width, ch = frame.height
+            )
+            val meta = intArrayOf(frame.width, frame.height, frame.rowStride,
                 captureManager.safeInsetLeft720p, captureManager.safeInsetRight720p)
+            return if (overlay == null) meta else meta + overlay
         }
 
         fun takeLastRgbaBytes(): ByteArray = lastRgbaBytes
@@ -43,19 +49,16 @@ class PythonBridge(
             captureManager.displayHeight,
         )
 
-        fun ocrBgr(
-            bgrBytes: ByteArray,
-            imgW: Int,
-            imgH: Int,
-            roiX: Int,
-            roiY: Int,
-            roiW: Int,
-            roiH: Int,
-        ): String {
-            val engine = ocrEngine ?: return "[]"
-            val excludeRect = captureManager.scaleRectToCapture(overlayDisplayBoundsProvider(), cw = imgW, ch = imgH)
-            return engine.recognizeBgrRoiJson(bgrBytes, imgW, imgH, roiX, roiY, roiW, roiH, excludeRect)
-        }
+        fun ocrDetectBgr(pixels: ByteArray, width: Int, height: Int, threshold: Double): ByteArray =
+            checkNotNull(ocrEngine) { "OCR 未就绪" }.detectBgr(pixels, width, height, threshold.toFloat())
+
+        fun ocrLinesBgr(
+            pixels: ByteArray,
+            widths: IntArray,
+            padded: Int,
+            model: String,
+            classes: Int,
+        ): ByteArray = checkNotNull(ocrEngine) { "OCR 未就绪" }.linesBgr(pixels, widths, padded, model, classes)
 
         private fun mayInput() = EmergencyStopBus.inputAllowedSince(captureEpoch) &&
             captureManager.isCaptureCurrent()
@@ -109,6 +112,9 @@ class PythonBridge(
 
         fun onLog(message: String) = onLogMessage(message)
 
+        fun onLootProgress(session: String, rounds: Int, coins: Int, rate: Int) =
+            onLootConfirmed(session, rounds, coins, rate)
+
         fun getSupportsMultitouch(): Boolean = inputBackend.supportsMultitouch
 
         fun getInputBackendName(): String = inputBackend.name
@@ -120,7 +126,7 @@ class PythonBridge(
         fun setOverlayStealth(stealth: Boolean) = overlayStealthSetter(stealth)
     }
 
-    fun runTask(taskId: String, params: JSONObject = JSONObject()): JSONObject {
+    fun runTask(taskId: String, params: JSONObject = JSONObject(), cycle: com.chaquo.python.PyObject? = null): JSONObject {
         val py = Python.getInstance()
         val mod = py.getModule("ma9_agent.android_host")
         val rawJson = mod.callAttr(
@@ -130,6 +136,7 @@ class PythonBridge(
             taskId,
             params.toString(),
             KotlinHostCallbacks(),
+            cycle,
         ).toString()
         return JSONObject(rawJson)
     }

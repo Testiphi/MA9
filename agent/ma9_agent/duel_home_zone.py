@@ -10,7 +10,8 @@ from typing import Any
 import numpy as np
 
 from .selection_runtime import frame_of, ocr_roi
-from .viewport import layout_of_frame, try_to_height_720p
+from .viewport import full_frame_roi, layout_of_frame, snapshot_canvas, try_to_height_720p
+from .vision import stable_control
 
 HOME_ROI = (70, 350, 1140, 360)
 ZONE_LABELS = {"赛区V": "五区", "赛区IV": "四区"}
@@ -74,12 +75,8 @@ def observe_home_zone(frame: Any, *, ocr: Iterable[Any]) -> dict[str, Any]:
     # The selected 多人游戏 tile has a broad white interior in both frozen
     # native samples; the neighboring club tile is dark. No OCR text alone
     # can pass the page gate.
-    tx, ty, tw, th = layout.roi_xywh_to_canvas((690, 630, 120, 55), "center", v_anchor="bottom")
-    nx, ny, nw, nh = layout.roi_xywh_to_canvas((875, 630, 135, 55), "center", v_anchor="bottom")
-    white = np.all(canvas[ty:ty + th, tx:tx + tw] >= 220, axis=2)
-    white_fraction = float(np.mean(white)) if white.size else 0.0
-    neighbor_patch = np.all(canvas[ny:ny + nh, nx:nx + nw] >= 220, axis=2)
-    neighbor = float(np.mean(neighbor_patch)) if neighbor_patch.size else 0.0
+    from .mp_hub import selected_tab_fractions
+    white_fraction, neighbor = selected_tab_fractions(canvas)
     evidence: dict[str, Any] = {"selected_tab_white_fraction": round(white_fraction, 4),
                                 "neighbor_white_fraction": round(neighbor, 4), "rows": []}
     if white_fraction < 0.80 or neighbor > 0.35:
@@ -88,6 +85,22 @@ def observe_home_zone(frame: Any, *, ocr: Iterable[Any]) -> dict[str, Any]:
         rows = list(ocr)
     except (TypeError, ValueError):
         rows = []
+    # Two cards are closer to the center than any three/four-card crop.
+    # Require the full hub proof, including both countdowns and the zone line.
+    from .mp_hub import read_hub
+    from .screen_evidence import Evidence, only
+    # Legacy 3/4 card evidence remains below, including rows with invalid scores.
+    panel = Evidence.for_frame([r for r in rows if isinstance(r, Mapping)], canvas)
+    hub = read_hub(panel, canvas)
+    if hub and len(hub.centers) == 1 and hub.arena.text == "对决":
+        world = only(w for w in panel.words if w.text == "世界系列赛")
+        zone = only(w for w in panel.words if w.text.startswith("赛区") or w.text in ("V", "IV", "VI", "V1"))
+        if not world or not zone or zone.text not in ZONE_LABELS or min(world.score, zone.score) < .9:
+            return _result("rejected", "zone_missing_or_conflicting", None, evidence)
+        evidence.update(left_anchor=True, right_anchor=True, layout_mode="2_card",
+                        classic_card_center=list(world.point), duel_card_center=list(hub.arena.point),
+                        zone_lines=[zone.text])
+        return _result("verified", "home_zone_verified", ZONE_LABELS[zone.text], evidence)
     left_bounds = layout.bounds_ltrb_to_canvas(_LEFT_ANCHOR_BOUNDS, "center", v_anchor="center")
     right_bounds = layout.bounds_ltrb_to_canvas(_RIGHT_ANCHOR_BOUNDS, "center", v_anchor="center")
     zone_bounds = layout.bounds_ltrb_to_canvas(_ZONE_LINE_BOUNDS, "center", v_anchor="center")
@@ -148,6 +161,33 @@ def observe_home_zone(frame: Any, *, ocr: Iterable[Any]) -> dict[str, Any]:
     return _result("verified", "home_zone_verified", ZONE_LABELS[label], evidence)
 
 
+def duel_home_rank(frame, rows, target):
+    """Read the arena card alone. A neighbor's rank never establishes arena eligibility."""
+    import re
+    from .mp_hub import read_hub
+    from .screen_evidence import Evidence, only
+    from .screen_risk import PRICE_OR_CONFIRMATION, risk_words
+
+    if not target or risk_words(rows):
+        return None
+    ev = Evidence.for_frame(rows, frame)
+    if PRICE_OR_CONFIRMATION.search(ev.all_text):
+        return None
+    hub = read_hub(ev, frame)
+    if not hub or hub.arena.point != tuple(target) or hub.arena.text != "对决":
+        return None
+    x, y = target
+    badge = only(ev.region((x-119, y-202, x+120, y-142), 0))
+    if (not badge or badge.score < .90 or abs(badge.x-x) > 27
+            or abs(badge.y-y+171) > 16):
+        return None
+    if badge.text in ("未取得排名", "UNRANKED"):
+        return "unranked"
+    if re.fullmatch(r"第[1-9][0-9]{0,5}名", badge.text):
+        return badge.text
+    return None
+
+
 def read_stable_home_zone(context: Any, *, attempts: int = 20,
                           timeout: float = 30.0, interval: float = .3) -> dict[str, Any]:
     if type(attempts) is not int or not 2 <= attempts <= 120:
@@ -160,7 +200,7 @@ def read_stable_home_zone(context: Any, *, attempts: int = 20,
         raise ValueError("interval must be finite and in [0, 1]")
     started = time.monotonic()
     deadline = started + timeout
-    previous: str | None = None
+    previous = last_frame = None
     latest = None
     errors: list[str] = []
     samples = 0
@@ -170,14 +210,18 @@ def read_stable_home_zone(context: Any, *, attempts: int = 20,
         samples += 1
         try:
             frame = frame_of(context)
-            roi = layout_of_frame(frame).roi_xywh_to_canvas(HOME_ROI, "stretch", v_anchor="center")
-            latest = observe_home_zone(frame, ocr=ocr_roi(context, frame, roi))
+            latest = observe_home_zone(frame, ocr=ocr_roi(context, frame, full_frame_roi(frame)))
             zone = latest["selected_zone"] if latest["zone_verified"] else None
-            if zone is not None and zone == previous:
+            evidence = latest["evidence"]
+            target = evidence.get("duel_card_center")
+            key = (zone, layout_of_frame(frame), evidence.get("layout_mode"), target)
+            if zone is not None and target and key == previous and stable_control(
+                    (last_frame, frame), (target[1]-16, target[0]-42, 84, 32)):
                 return {**latest, "stable": True, "samples": samples, "latest": latest,
                         "errors": errors, "elapsed_seconds": round(time.monotonic()-started, 3),
                         "source": "runtime_capture"}
-            previous = zone
+            previous = key
+            last_frame = snapshot_canvas(frame) if zone else None
         except Exception as error:  # a failed frame breaks the consecutive pair
             previous = None
             if len(errors) < MAX_ERRORS:

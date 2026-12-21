@@ -98,8 +98,16 @@ class Replay(CustomController):
 
 
 def exercise(work, pkg, tasker, ctrl):
-    interface = json.loads((pkg / "interface.json").read_bytes())
-    entry, = [t["entry"] for t in interface["task"] if t.get("label") == "处理弹窗"]
+    # The player menu no longer exposes this diagnostic. Bind to its packaged
+    # entry directly and verify that it still has only the safe popup action.
+    entry = "通用弹窗_入口"
+    nodes = [node for path in (pkg / "resource/pipeline").glob("*.json")
+             for name, node in json.loads(path.read_bytes()).items() if name == entry]
+    if (len(nodes) != 1 or nodes[0].get("custom_action") != "ma9_popup_dismiss_safe"
+            or nodes[0].get("action") != "Custom" or nodes[0].get("recognition") != "DirectHit"
+            or nodes[0].get("custom_action_param") != {"return_home": True}
+            or any(nodes[0].get(key) for key in ("next", "on_error", "interrupt"))):
+        raise ValueError("missing or altered safe popup replay entry")
     report = pkg / "debug/popup_dismiss_live.json"
     failed = 0
     for name, (reason, target) in CASES.items():

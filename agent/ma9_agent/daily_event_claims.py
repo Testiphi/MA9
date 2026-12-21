@@ -61,18 +61,7 @@ def risk(frame, rows):
 
 
 def rank_labels(rows):
-    # The token column is before the coins in special events and after them
-    # in class cups. Permit only amount + caption in the same column.
-    filtered = []
-    for row in rows:
-        x, y, w, h = row["box"]
-        if (screen.compact(row["text"]) == "蓝币" and 18 <= w <= 65 and 10 <= h <= 38
-                and 254 < y+h/2 < 612 and min(abs(x-683), abs(x-1013)) < 14):
-            price = screen.text_in(rows, (x-9, y-29, x+123, y+5), .80)
-            if re.fullmatch(r"\d{1,4}枚", price):
-                continue
-        filtered.append(row)
-    return filtered
+    return screen.ranked_reward_labels(rows, closed=True)
 
 
 def ranking(frame, rows, directory, *, claimed=False):

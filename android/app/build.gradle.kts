@@ -24,8 +24,8 @@ android {
         applicationId = "com.ma9.host"
         minSdk = 26
         targetSdk = 34
-        versionCode = 41
-        versionName = "0.5.16-gui"
+        versionCode = 101
+        versionName = "0.5.76-gui"
 
         ndk {
             // Modern Android phones & tablets (keeps APK size compact with Chaquopy + ONNX Runtime)

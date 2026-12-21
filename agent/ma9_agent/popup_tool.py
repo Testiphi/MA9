@@ -1,6 +1,8 @@
 """Bounded, guarded return to Home for the standalone MFA popup task."""
 from __future__ import annotations
 
+from .vision_nodes import recognize
+
 import time
 
 import cv2
@@ -13,6 +15,7 @@ from .mp_control import cancellable_sleep, click, stopping
 from .mp_runtime import _verified_interrupt_target
 from .selection_runtime import frame_of, ocr_roi
 from .track_recognizer import mp_navigation_blocked
+from .viewport import full_frame_roi, layout_of_frame
 
 
 def run_popup_tool(context, *, capture_fn=frame_of, ocr_fn=ocr_roi, sleep=time.sleep, limit=16):
@@ -28,7 +31,7 @@ def run_popup_tool(context, *, capture_fn=frame_of, ocr_fn=ocr_roi, sleep=time.s
     def hit(node, image):
         if stopping(context):
             return False
-        return bool(getattr(context.run_recognition("通用弹窗_" + node, image), "hit", False))
+        return bool(getattr(recognize(context, "通用弹窗_" + node, image), "hit", False))
 
     def read():
         if stopping(context):
@@ -36,7 +39,7 @@ def run_popup_tool(context, *, capture_fn=frame_of, ocr_fn=ocr_roi, sleep=time.s
         frame = capture_fn(context)
         if stopping(context) or mp_navigation_blocked(frame):
             return None, [], None
-        words = ocr_fn(context, frame, (0, 0, 1280, 720))
+        words = ocr_fn(context, frame, full_frame_roi(frame))
         if mp_navigation_blocked(None, words):
             return None, [], None
         det = classify_common_popup(words, frame=frame, allow_settlement=True, inspect_loading_overlay=True)
@@ -45,12 +48,15 @@ def run_popup_tool(context, *, capture_fn=frame_of, ocr_fn=ocr_roi, sleep=time.s
     def navigation(frame, words):
         if stopping(context):
             return "unknown", None
-        ad = context.run_recognition("通用弹窗_关闭广告", frame)
+        layout = layout_of_frame(frame)
+        ad = recognize(context, "通用弹窗_关闭广告", frame)
         if getattr(ad, "hit", False):
             box = getattr(getattr(ad, "best_result", None), "box", None)
             if box and len(box) == 4:
                 x, y = round(box[0]+box[2]/2), round(box[1]+box[3]/2)
-                if 1000 <= x <= 1160 and 70 <= y <= 180:
+                left, top, right, bottom = layout.bounds_ltrb_to_canvas(
+                    (1000, 70, 1160, 180), "center", v_anchor="center")
+                if left <= x <= right and top <= y <= bottom:
                     return "close_ad", (x, y)
             return "unknown", None
         if hit("车库外观领取", frame):
@@ -59,13 +65,15 @@ def run_popup_tool(context, *, capture_fn=frame_of, ocr_fn=ocr_roi, sleep=time.s
                 if (str(item.get("text", "")).strip() == "立即领取" and item.get("confidence", 0) >= .9
                         and box and len(box) == 4):
                     x, y = round(box[0]+box[2]/2), round(box[1]+box[3]/2)
-                    if 900 <= x <= 1020 and 545 <= y <= 595:
+                    left, top, right, bottom = layout.bounds_ltrb_to_canvas(
+                        (900, 545, 1020, 595), "center", v_anchor="center")
+                    if left <= x <= right and top <= y <= bottom:
                         return "garage_claim", (x, y)
             return "unverified_claim", None
         if hit("已到主页", frame):
             return "home", None
         if hit("逐级返回", frame):
-            return "back", (40, 30)
+            return "back", layout.point_to_canvas((40, 30), "left", v_anchor="top")
         return "unknown", None
 
     for _ in range(limit):

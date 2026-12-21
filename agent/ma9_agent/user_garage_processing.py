@@ -18,6 +18,7 @@ import unicodedata
 import os
 
 from .garage_profile import empty_profile, save_profile, load_profile, owned_vehicle_ids
+from .ocr_models import verified_ocr_models
 
 
 def load(path):
@@ -26,18 +27,6 @@ def load(path):
 
 def sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
-
-
-def verified_ocr_models(root):
-    extra = Path(root) / 'resource/model/ocr/english_v4'
-    model_pins = {'rec.onnx': 'af88197ae6ab9f391e59f3f26ad8a6851c1cbbebb91d37834fb7bc21f779a8d7',
-                  'det.onnx': '8c3b7ee97913a7942b8565669dc9acbe8846fbbaf4b63e1d7fdb339005574a33',
-                  'keys.txt': 'f27a6aa993c9cb67a588e7ea9aea90bb96b8e51dec6ce98bd7e76c104c1829fe'}
-    if extra.is_dir():
-        if any(not (extra/name).is_file() or sha(extra/name) != digest for name,digest in model_pins.items()):
-            raise ValueError('named English OCR model provenance changed')
-        return {'english_v4': model_pins}
-    return {}
 
 
 def effective_catalog(root):

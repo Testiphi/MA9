@@ -1,6 +1,8 @@
 """Bounded verified popup actions and backwards-compatible recognition exports."""
 from __future__ import annotations
 
+from .vision_nodes import has_recognizer, recognize
+
 from dataclasses import dataclass, field
 import time
 import re
@@ -105,12 +107,16 @@ def hub_reference(frame, words):
     hub = read_hub(words, frame=frame)
     ended = season_cards(frame, words)
     text = merged(words)
-    if (not (hub or ended) or store_grid(words, frame=frame) or CRITICAL.search(text) or is_forbidden_purchase_visual(frame)
+    from .screen_risk import reward_neighbor_reference
+    neighbor = reward_neighbor_reference(words, frame) if not hub else None
+    if (not (hub or ended or neighbor) or store_grid(words, frame=frame) or CRITICAL.search(text) or is_forbidden_purchase_visual(frame)
             or re.search("确认|取消|是否|确定|价格|售价|兑换|CONFIRM|CANCEL|PRICE", text)):
         return None
     balances = parse_top_bar_currencies(words, frame=frame)
     if None in balances.values():
         return None
+    if neighbor:
+        return "trial_reward_neighbor", neighbor, balances
     if ended:
         return "season", tuple(c.x for c in ended), "赛区IV" in text, balances
     return hub.left.text, hub.arena.text, hub.centers, hub.world, balances
@@ -189,13 +195,63 @@ def close_verified_refill(context, frame, words, *, capture_fn, ocr_fn, sleep):
     return None
 
 
-def close_verified_daily_ad(context, frame, *, capture_fn, ocr_fn, sleep):
+def _close_league_offer(context, frame, words, capture_fn, ocr_fn, sleep):
+    from .popup_vision import league_offer_proof, league_offer_text, league_offer_layout
+    from .viewport import snapshot_canvas
+    from .vision_nodes import recognition_storage
+
+    storage = recognition_storage(context) or getattr(context, "storage", None)
+    first = snapshot_canvas(frame)
+    if first is None or stopping(context):
+        return "daily_ad_changed"
+    panel = league_offer_proof(first, storage)
+    if not panel or not league_offer_text(words, first, panel):
+        return "daily_ad_unverified_art"
+    sleep(.25)
+    if stopping(context):
+        return "tasker_stopping"
+    second = snapshot_canvas(capture_fn(context))
+    if second is None or second.shape != first.shape or league_offer_proof(second, storage) != panel:
+        return "daily_ad_changed"
+    labels = ocr_fn(context, second, full_frame_roi(second))
+    current = classify_common_popup(labels, frame=second, allow_settlement=True)
+    if (stopping(context) or not current or current.reason != DAILY_AD_CHECK
+            or not league_offer_text(labels, second, panel)):
+        return "daily_ad_changed"
+    last = capture_fn(context)
+    if (stopping(context) or getattr(last, "shape", None) != first.shape
+            or league_offer_proof(last, storage) != panel):
+        return "daily_ad_changed"
+    for rect in ((154,72,972,576), (1065,95,40,40)):
+        x, y, w, h = panel.roi(rect)
+        initial = first[y:y+h,x:x+w]
+        if any(cv2.absdiff(initial, img[y:y+h,x:x+w]).mean() > 1 for img in (second, last)):
+            return "daily_ad_changed"
+    if stopping(context) or not click(context, *panel.project(1085,115)):
+        return "daily_ad_close_failed"
+    sleep(.8)
+    if stopping(context):
+        return "tasker_stopping"
+    return "daily_ad_still_visible" if league_offer_layout(capture_fn(context)) else None
+
+
+def close_verified_daily_ad(context, frame, *, capture_fn, ocr_fn, sleep, first_words=None):
     """Recognition only. Never invoke the pipeline action or use the offer button."""
-    def cross(image):
-        if stopping(context) or not _daily_ad_layout(image):
+    from .popup_vision import daily_offer_layout
+    from .viewport import action_layout
+
+    geometry = action_layout(frame)
+    panel = daily_offer_layout(frame)
+    if panel is None and first_words and any("联赛礼包" in str(w.get("text")) for w in first_words):
+        return _close_league_offer(context, frame, first_words, capture_fn, ocr_fn, sleep)
+
+    def cross(image, *, initial=False):
+        if (stopping(context) or panel is None or geometry is None or action_layout(image) != geometry
+                or (not initial and daily_offer_layout(image) != panel)):
             return None
-        layout = layout_of_frame(image)
-        result = context.run_recognition("通用弹窗_关闭广告", image)
+        reference = panel.reference(image)
+        layout = layout_of_frame(reference)
+        result = recognize(context, "通用弹窗_关闭广告", reference)
         best = getattr(result, "best_result", None)
         box = getattr(best, "box", None)
         if (not getattr(result, "hit", False) or getattr(best, "score", 0) < .93
@@ -203,13 +259,25 @@ def close_verified_daily_ad(context, frame, *, capture_fn, ocr_fn, sleep):
             return None
         x, y = int(box[0]) + 19, int(box[1]) + 19
         rx, ry = layout.point_to_canvas((1080, 118), "center", v_anchor="center")
-        return (x, y) if abs(x - rx) <= 2 and abs(y - ry) <= 2 else None
+        if abs(x - rx) > 2 or abs(y - ry) > 2:
+            return None
+        return (x, y) if panel.scale == 1. else panel.project(x, y)
 
-    if not callable(getattr(context, "run_recognition", None)):
+    if not has_recognizer(context):
         return "daily_ad_no_recognition"
-    target = cross(frame)
+    from .popup_vision import daily_ad_artifacts, verify_offer_art
+    from .vision_nodes import recognition_storage
+    from .viewport import snapshot_canvas
+
+    target = cross(frame, initial=True)
     if not target or stopping(context):
         return "daily_ad_no_cross"
+    if first_words is None:
+        first_words = ocr_fn(context, frame, full_frame_roi(frame))
+    regions = daily_ad_artifacts(first_words, frame)
+    storage = recognition_storage(context)
+    if not verify_offer_art(frame, regions, storage):
+        return "daily_ad_unverified_art"
     sleep(.2)
     if stopping(context):
         return "tasker_stopping"
@@ -220,17 +288,20 @@ def close_verified_daily_ad(context, frame, *, capture_fn, ocr_fn, sleep):
     current = classify_common_popup(words, frame=second, allow_settlement=True)
     if stopping(context) or not current or current.reason != DAILY_AD_CHECK:
         return "daily_ad_changed"
+    if daily_ad_artifacts(words, second) != regions or not verify_offer_art(second, regions, storage):
+        return "daily_ad_changed"
+    # Some capture backends reuse an ndarray. Freeze before the third capture.
+    c_second = snapshot_canvas(second)
     fresh = capture_fn(context)
-    c_fresh, layout = try_to_height_720p(fresh)
-    c_second, _ = try_to_height_720p(second)
+    c_fresh, _ = try_to_height_720p(fresh)
     if c_fresh is None or c_second is None or c_fresh.shape != c_second.shape:
         return "daily_ad_changed"
-    bx, by, bw, bh = layout.roi_xywh_to_canvas((154, 72, 972, 576), "center", v_anchor="center")
-    px, py, pw, ph = layout.roi_xywh_to_canvas((1061, 99, 39, 39), "center", v_anchor="center")
-    if (stopping(context) or not _daily_ad_layout(c_fresh)
+    bx, by, bw, bh = panel.roi((154, 72, 972, 576))
+    px, py, pw, ph = panel.roi((1061, 99, 39, 39))
+    if (stopping(context) or cross(c_fresh) != target or not verify_offer_art(c_fresh, regions, storage)
             or cv2.absdiff(c_fresh[by:by + bh, bx:bx + bw], c_second[by:by + bh, bx:bx + bw]).mean() > 1
             or cv2.absdiff(c_fresh[py:py + ph, px:px + pw], c_second[py:py + ph, px:px + pw]).mean() > 1
-            or cross(c_fresh) != target or stopping(context)):
+            or stopping(context)):
         return "daily_ad_changed"
     if not click(context, *target):
         return "daily_ad_close_failed"
@@ -287,10 +358,12 @@ def close_level(io, sample):
             sample = io.read("pass_notice")
             continue
         det = classify_common_popup(sample.words, frame=sample.frame, allow_settlement=True)
+        det = pass_close_candidate(io.context, sample.frame, sample.words, det)
         if not det or det.reason != PASS_UNLOCK_CHECK:
             raise Halt("popup:unverified_spend")
         io.evidence("observe", "pass_unlock")
         failure = close_verified_pass_unlock(io.context, sample.frame, det,
+                    first_words=sample.words,
                     capture_fn=lambda _: io.capture("pass_verify"), ocr_fn=io.ocr_fn, sleep=io.wait)
         if failure:
             raise Halt("popup:" + failure)
@@ -298,10 +371,144 @@ def close_level(io, sample):
     raise Halt("season_reward_unverified")
 
 
-def close_verified_pass_unlock(context, frame, det, *, capture_fn, ocr_fn, sleep):
-    """Check all four native templates twice via recognition only. Return failure or None."""
-    recognize = getattr(context, "run_recognition", None)
-    if not callable(recognize) or det.reason != PASS_UNLOCK_CHECK or not det.target:
+def _pass_level(context, frame, words):
+    """Re-read a weak or extra digit between the two verified yellow captions only."""
+    level = level_header(words, frame=frame)
+    if (level and level < 100) or context is None:
+        return level
+    from .screen_evidence import Evidence, compact
+    from .selection_runtime import read_ocr_region
+    layout = layout_of_frame(frame)
+    area = layout.bounds_ltrb_to_canvas((450, 112, 841, 190), "center", v_anchor="center")
+    header = sorted(Evidence.for_frame(words, frame).region(area, 0), key=lambda w: w.x)
+    if len(header) != 3:
+        return None
+    left, digits, right = header
+    if (left.text != "级别" or right.text != "现已解锁" or min(left.score, right.score) < .90
+            or digits.score < .6 or not re.fullmatch(r"\d{2,3}", digits.text)):
+        return None
+    # The white level counter is bounded by yellow words. Count its glyphs
+    # before resolving a leading stroke merged into either OCR result.
+    from .vision import control_pixels
+    x, y, width, height = layout.roi_xywh_to_canvas((490, 112, 338, 70), "center", v_anchor="center")
+    crop = control_pixels(frame, frame[y:y+height, x:x+width])
+    white = cv2.inRange(crop, (160,160,160), (255,255,255))
+    shapes = sorted((int(l), int(t), int(w), int(h))
+                    for l,t,w,h,n in cv2.connectedComponentsWithStats(white)[2][1:] if n >= 45)
+    if len(shapes) == 3:
+        return level if level and level >= 100 else None
+    if (len(shapes) != 2 or any(not (12 <= w <= 38 and 40 <= h <= 55) for l,t,w,h in shapes)
+            or abs(shapes[0][1]-shapes[1][1]) > 3):
+        return None
+    l, t, _, h = shapes[0]
+    r, _, w, _ = shapes[1]
+    if not 32 <= r-l <= 49 or abs(digits.x-x-(l+r+w)//2) > 7 or abs(digits.y-y-t-h//2) > 7:
+        return None
+    roi = (x+l-8, y+t-8, r+w-l+13, h+11)
+    values = []
+    for model in ("", "english_v4"):
+        lines = read_ocr_region(context, frame, roi, only_rec=True, model=model)
+        if len(lines) != 1 or lines[0].get("confidence", 0) < .95:
+            return None
+        values.append(compact(lines[0].get("text")))
+    if (values[0] == values[1] and re.fullmatch(r"\d{2}", values[0])
+            and digits.text in (values[0], "1"+values[0])):
+        return int(values[0])
+
+
+def _pass_controls(frame, words, *, context=None):
+    """Return the level after checking both columns. Neither button can be clicked."""
+    from .screen_evidence import Evidence, compact, only
+    from .screen_risk import CRITICAL, PRICE_OR_CONFIRMATION, reminder_conflict, risk_words, store_grid
+    from .viewport import action_layout
+    layout = action_layout(frame)
+    if not layout or not is_modal_top_bar_dimmed(frame):
+        return False
+    ev = Evidence.for_frame(words, frame)
+    if (sum(bool(compact(r.get("text"))) for r in words) != len(ev.words)
+            or CRITICAL.search(ev.all_text) or PRICE_OR_CONFIRMATION.search(ev.all_text)
+            or reminder_conflict(ev) or risk_words(words) != ("购买",) or store_grid(words, frame=frame)
+            or any(re.search(r"\d[.]\d{1,2}(?!\d)", w.text) for w in ev.words)
+            or ev.all_text.count("购买") != 1 or ev.all_text.count("领取") != 1):
+        return False
+    for x, text in ((381, "领取"), (899, "购买赛季通行证")):
+        area = layout.bounds_ltrb_to_canvas((x-142, 509, x+143, 606), "center", v_anchor="center")
+        button = only(ev.region(area, 0))
+        cx, cy = layout.point_to_canvas((x, 558), "center", v_anchor="center")
+        if (not button or button.score < .92 or button.text != text or not button.inside(area)
+                or abs(button.x-cx) > 16 or abs(button.y-cy) > 12):
+            return False
+    return _pass_level(context, frame, words)
+
+
+_PASS_TOKEN_CARD = "0378f27c91b1a7dddfd0ed0b08c3b3f485bc73afa98d830a871c02fd1be744e2"
+
+
+def pass_close_candidate(context, frame, words, det):
+    """Resolve one title on a locked reward tile, strictly for the verified X.
+
+    Keep the full safety classification and OCR evidence for every other
+    consumer. A price, amount on the same line, or any other veto survives.
+    """
+    if (not det or det.reason != "unverified_season_pass"
+            or det.kind != CommonPopupKind.FORBIDDEN_PURCHASE
+            or det.action != PopupActionKind.ABORT_SAFE):
+        return det
+    from dataclasses import replace
+    from .screen_evidence import compact
+    from .viewport import action_layout
+    from .vision import load_template, match_template
+    from .vision_nodes import recognition_storage
+    layout = action_layout(frame)
+    badges = [w for w in words if compact(w.get("text")) == "蓝币"]
+    if (not layout or len(badges) != 1 or badges[0].get("confidence", 0) < .90
+            or len(badges[0].get("box") or ()) != 4):
+        return det
+    badge, = badges
+    remaining = [w for w in words if w is not badge]
+    level = _pass_controls(frame, remaining, context=context)
+    if not level:
+        return det
+    storage = recognition_storage(context)
+    if storage is None:
+        return det
+    roi = layout.roi_xywh_to_canvas((875, 199, 248, 234), "center", v_anchor="center")
+    hit, _, box = match_template(frame, storage.image_root, "daily_events/pass_token_card.png",
+                                 roi, .985, unique=True, digest=_PASS_TOKEN_CARD)
+    if not hit:
+        return det
+    x, y, width, height = box
+    # The outer border shimmers. Verify the static icon and the white ribbon
+    # separately so a good icon cannot conceal an edited caption or vice versa.
+    ref = load_template(storage.image_root, "daily_events/pass_token_card.png", _PASS_TOKEN_CARD)
+    if ref is None or ref.shape != (160, 163, 3):
+        return det
+    observed = cv2.resize(frame[y:y+height, x:x+width], (163,160), interpolation=cv2.INTER_AREA)
+    for area in (np.s_[0:24,117:163], np.s_[33:143,12:143]):
+        if not cv2.matchTemplate(observed[area], ref[area], cv2.TM_CCOEFF_NORMED).item() >= .98:
+            return det
+    bx, by, bw, bh = badge["box"]
+    # Tiny white ribbon at the upper right of the illustration, not a balance
+    # or an offer. Never ignore a number next to this label, even a weak one.
+    if not (.70*width <= bx-x and bx+bw-x <= 1.07*width and .16*width <= bw <= .33*width
+            and -.065*height <= by-y and by+bh-y <= .15*height and .06*height <= bh):
+        return det
+    for word in remaining:
+        if not compact(word.get("text")):
+            continue
+        l, t, w, h = word["box"]
+        if l+w > x and l < x+width+24 and t+h > by-4 and t < by+bh+4:
+            return det
+    candidate = classify_common_popup(remaining, frame=frame, allow_settlement=True)
+    if not candidate or candidate.reason != PASS_UNLOCK_CHECK or not candidate.target:
+        return det
+    return replace(det, target=candidate.target, reason=PASS_UNLOCK_CHECK,
+                   metadata={**det.metadata, "pass_reward_art": box, "pass_level": level})
+
+
+def close_verified_pass_unlock(context, frame, det, *, capture_fn, ocr_fn, sleep, first_words=None):
+    """Check all four shared templates twice via recognition only. Return failure or None."""
+    if not has_recognizer(context) or det.reason != PASS_UNLOCK_CHECK or not det.target:
         return "pass_proof_missing"
 
     def proven(image):
@@ -310,10 +517,23 @@ def close_verified_pass_unlock(context, frame, det, *, capture_fn, ocr_fn, sleep
         # The pipeline node is an AND of level prefix, unlocked suffix, free
         # claim label and X. Do not run its action or its next nodes.
         try:
-            return bool(getattr(recognize("多人结算_通行证升级关闭", image), "hit", False))
+            return bool(getattr(recognize(context, "多人结算_通行证升级关闭", image), "hit", False))
         except Exception:
             return False
 
+    art = det.metadata.get("pass_reward_art")
+    if first_words is None:
+        return "pass_controls_unverified"
+    if art:
+        raw = classify_common_popup(first_words, frame=frame, allow_settlement=True)
+        first = pass_close_candidate(context, frame, first_words, raw)
+        if not first or first.target != det.target or first.metadata.get("pass_reward_art") != art:
+            return "pass_controls_unverified"
+        level = first.metadata.get("pass_level")
+    else:
+        level = _pass_controls(frame, first_words, context=context)
+    if not level:
+        return "pass_controls_unverified"
     if not proven(frame) or stopping(context):
         return "pass_templates_missing"
     sleep(0.18)
@@ -324,8 +544,17 @@ def close_verified_pass_unlock(context, frame, det, *, capture_fn, ocr_fn, sleep
         return "tasker_stopping"
     words = ocr_fn(context, fresh, full_frame_roi(fresh))
     current = classify_common_popup(words, frame=fresh, allow_settlement=True)
+    current = pass_close_candidate(context, fresh, words, current)
     if (not current or current.reason != PASS_UNLOCK_CHECK or not current.target
+            or current.metadata.get("pass_reward_art") != art
             or any(abs(a - b) > 3 for a, b in zip(current.target, det.target)) or not proven(fresh)):
+        return "pass_screen_changed"
+    from .vision import stable_control
+    x, y = det.target
+    current_level = current.metadata.get("pass_level") if art else _pass_controls(fresh, words, context=context)
+    if (current_level != level
+            or (art and not stable_control((frame, fresh), (art[1], art[0], art[2], art[3])))
+            or not stable_control((frame, fresh), (y-22, x-22, 44, 44))):
         return "pass_screen_changed"
     if stopping(context) or not click(context, *current.target):
         return "pass_close_failed"
@@ -528,27 +757,38 @@ def confirm_popup(context: Any, det: PopupDetection, *, capture_fn, ocr_fn, slee
         return "tasker_stopping"
     target = det.target
     if det.reason == "settlement_dynamic_reward_pick_one":
+        # Legacy popup streams can provide just a text transcript and button.
+        # A match worker always uses the full visual card proof instead.
+        from .viewport import snapshot_canvas
+        from .vision import stable_control
         if det.checkbox_target is None:
             return "missing_reward_choice"
-        for _ in range(4):
+        previous = None
+        for _ in range(5):
             if stopping(context):
                 return "tasker_stopping"
             frame = capture_fn(context)
             words = ocr_fn(context, frame, full_frame_roi(frame))
             fresh = classify_common_popup(words, frame=frame, allow_settlement=True,
                                           dynamic_reward_picker=dynamic_reward_picker)
-            if fresh is None or fresh.reason != det.reason or fresh.action != det.action:
+            if (not fresh or fresh.reason != det.reason or fresh.action != det.action
+                    or fresh.checkbox_target != det.checkbox_target):
                 return "reward_screen_changed_or_guarded"
-            confirm_roi = layout_of_frame(frame).roi_xywh_to_canvas((450, 540, 380, 140), "center", v_anchor="bottom")
+            confirm_roi = layout_of_frame(frame).roi_xywh_to_canvas((450,540,380,140), "center", v_anchor="bottom")
             target = _find_word_center(words, ("确认", "CONFIRM", "CLAIM", "领取"), roi=confirm_roi, frame=frame)
             if target:
-                x, y = target
+                x,y = target
                 rgb = _normalize_frame_720p_rgb(frame)
-                rh, rw = rgb.shape[:2]
-                r, g, b = rgb[max(0, y-22):min(rh, y+22), max(0, x-76):min(rw, x+76)].transpose(2, 0, 1)
-                if np.mean((g > 180) & (r > 110) & (b < 120)) >= 0.30:
-                    break
-            sleep(0.20)
+                r,g,b = rgb[y-22:y+22, x-76:x+76].transpose(2,0,1)
+                if np.mean((g > 180) & (r > 110) & (b < 120)) >= .30:
+                    if (previous is not None and previous[0] == target
+                            and stable_control([previous[1], frame], (y-22,x-76,152,44))):
+                        break
+                    previous = target,snapshot_canvas(frame)
+                    sleep(.20)
+                    continue
+            previous = None
+            sleep(.20)
         else:
             return "reward_confirm_unlit"
     elif det.checkbox_target is not None:
@@ -562,6 +802,49 @@ def confirm_popup(context: Any, det: PopupDetection, *, capture_fn, ocr_fn, slee
     if target is None or not click(context, *target):
         return "confirm_click_failed"
     return None
+
+
+def recheck_dismissal(context, frame, words, det, *, capture_fn, ocr_fn, sleep,
+                      allow_settlement=False, allow_generic_close_x=True, dynamic_reward_picker=None):
+    """Require two independently safe observations for close-X and defer controls.
+
+    The check has no tap side effect. Refill, club, game guides and rewards
+    retain their own stricter verifiers.
+    """
+    if det.action != PopupActionKind.CLICK_CLOSE_X and det.kind != CommonPopupKind.CHECK_IT_LATER_UNLOCK:
+        return True
+    from .currency_guard import is_forbidden_purchase_visual
+    from .screen_evidence import merged
+    from .screen_risk import PRICE_OR_CONFIRMATION, risk_words, store_grid
+    from .viewport import snapshot_canvas
+    from .vision import stable_control
+
+    def safe(image, rows):
+        return (image is not None and not risk_words(rows) and not PRICE_OR_CONFIRMATION.search(merged(rows))
+                and not store_grid(rows, frame=image) and not is_forbidden_purchase_visual(image)
+                and not mp_navigation_blocked(image, rows))
+
+    if stopping(context) or not det.target or not safe(frame, words):
+        return False
+    first = snapshot_canvas(frame)
+    if first is None:
+        return False
+    sleep(.22)
+    if stopping(context):
+        return False
+    fresh = capture_fn(context)
+    x, y = det.target
+    if stopping(context) or not stable_control((first, fresh), (y-18, x-24, 48, 36)):
+        return False
+    observed = ocr_fn(context, fresh, full_frame_roi(fresh))
+    if stopping(context) or not safe(fresh, observed):
+        return False
+    check = classify_common_popup(observed, frame=fresh, allow_settlement=allow_settlement,
+                                  allow_generic_close_x=allow_generic_close_x,
+                                  dynamic_reward_picker=dynamic_reward_picker)
+    return bool(check and check.action == det.action and check.kind == det.kind
+                and check.reason == det.reason and check.target == det.target
+                and check.metadata == det.metadata and not stopping(context))
 
 
 def dismiss_common_popups(
@@ -650,14 +933,18 @@ def dismiss_common_popups(
         event_log("PUP", 1, "popup", kind=det.kind.value, action=det.action.value)
 
         if stop_on_spend and det.reason == DAILY_AD_CHECK:
-            reason = close_verified_daily_ad(context, frame, capture_fn=capture_fn, ocr_fn=ocr_fn, sleep=sleep)
+            reason = close_verified_daily_ad(context, frame, first_words=words, capture_fn=capture_fn,
+                                             ocr_fn=ocr_fn, sleep=sleep)
             detections[-1]["daily_ad_close"] = reason or "verified_x_only"
             if reason:
                 return PopupDismissOutcome(handled, True, det.kind.value, reason, detections)
             handled += 1
             continue
+        if stop_on_spend and allow_settlement:
+            det = pass_close_candidate(context, frame, words, det)
         if stop_on_spend and det.reason == PASS_UNLOCK_CHECK:
             reason = close_verified_pass_unlock(context, frame, det, capture_fn=capture_fn,
+                                                first_words=words,
                                                 ocr_fn=ocr_fn, sleep=sleep)
             if stopping(context):
                 return PopupDismissOutcome(handled, False, None, "tasker_stopping", detections)
@@ -717,6 +1004,13 @@ def dismiss_common_popups(
                     stop_reason="missing_click_target",
                     detections=detections,
                 )
+            if not recheck_dismissal(context, frame, words, det, capture_fn=capture_fn,
+                                     ocr_fn=ocr_fn, sleep=sleep, allow_settlement=allow_settlement,
+                                     allow_generic_close_x=allow_generic_close_x,
+                                     dynamic_reward_picker=dynamic_reward_picker):
+                if stopping(context):
+                    return PopupDismissOutcome(handled, False, None, "tasker_stopping", detections)
+                return PopupDismissOutcome(handled, True, det.kind.value, "popup_changed", detections)
             if det.kind == CommonPopupKind.CLUB_MILESTONE:
                 point = club_later(frame, words, det)
                 if not point:

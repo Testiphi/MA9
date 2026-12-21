@@ -71,7 +71,7 @@ internal class OverlayConsoleTabs(
     }
 
     companion object {
-        private val QUEUE_TASK_IDS = setOf("free_rewards", "treasure_hunt", "daily_loot", "daily_events", "season_events", "multiplayer", "gauntlet")
+        private val QUEUE_TASK_IDS = OverlayConfigStore.BUSINESS_TASK_IDS
     }
 
     // Tab 1 refs
@@ -621,10 +621,31 @@ internal class OverlayConsoleTabs(
                     else -> "现有票油 1 局"
                 }
                 host.addView(OverlayWidgets.makeFieldLabel(context,
-                    if (slot.taskId == "gauntlet") "预演不扣券 · 实车需端侧车库，首场后停" else "选择赛事 · 切换后先预演"))
+                    when (slot.taskId) {
+                        "gauntlet" -> "预演不扣券 · 实车需端侧车库，首场后停"
+                        "multiplayer" -> "上栏系列赛 · 中栏试驾挑战 · 右栏周末对决"
+                        else -> "选择赛事 · 切换后先预演"
+                    }))
                 for (row in events.toList().chunked(5).filter { events.size > 1 }) {
                     host.addView(OverlayWidgets.makeSegmentedControl(context, row, selected) { key ->
                         config.selectRaceEvent(slot.taskId, key)
+                        refreshTasksUi()
+                        actions.onConfigMutated()
+                    })
+                }
+                if (slot.taskId == "season_events" && selected == "special") {
+                    val position = config.specialStage
+                    host.addView(OverlayWidgets.makeFieldLabel(context, "目标阶段 · 更改后先预演"))
+                    host.addView(OverlayWidgets.makeSegmentedControl(context, listOf(
+                        "resume" to "按断点", "prev" to "−", "pin" to (if (position > 0) config.stageLabel() else "指定 1"),
+                        "next" to "＋",
+                    ), if (position > 0) "pin" else "resume") { key ->
+                        config.specialStage = when (key) {
+                            "resume" -> 0
+                            "prev" -> (position - 1).coerceAtLeast(0)
+                            "next" -> (position + 1).coerceAtMost(25)
+                            else -> position.coerceAtLeast(1)
+                        }
                         refreshTasksUi()
                         actions.onConfigMutated()
                     })
@@ -636,7 +657,36 @@ internal class OverlayConsoleTabs(
                     refreshTasksUi()
                     actions.onConfigMutated()
                 })
-                host.addView(makeSecondarySingleRunRow("仅跑「${slot.title}」", slot.taskId))
+                val lane = makeSecondarySingleRunRow("仅跑「${slot.title}」", slot.taskId)
+                if (slot.taskId == "multiplayer" && mode == "preview" && selected in setOf("classic", "trial") &&
+                    (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+                    lane.addView(OverlayWidgets.makeButton(
+                        context = context, label = "满分预演（不发车）",
+                        bgHex = OverlayTheme.BTN_SECONDARY, pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
+                        fgHex = OverlayTheme.ACCENT_SKY, heightDp = 32f, hPadDp = 10f, textSizeSp = 11.5f,
+                        onClick = {
+                            val p = config.buildParamsFor("multiplayer")
+                            if (p.optString("mode") == mode && p.optString("event") == selected) {
+                                actions.onRunSingleTask("multiplayer", p.put("full_milestone_trial", true))
+                            }
+                        },
+                    ), 0)
+                }
+                if (slot.taskId == "daily_events" && selected in setOf("hunt","D","C","B","A","S") && mode == "preview") {
+                    lane.addView(OverlayWidgets.makeButton(
+                        context = context, label = "仅续上局结算（不发车）",
+                        bgHex = OverlayTheme.BTN_SECONDARY, pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
+                        fgHex = OverlayTheme.ACCENT_SKY, heightDp = 32f, hPadDp = 10f, textSizeSp = 11.5f,
+                        onClick = {
+                            actions.onRunSingleTask("daily_events", config.buildParamsFor("daily_events")
+                                .put("event", selected).put("mode", "settle").put("rounds", 0))
+                        },
+                    ), 0)
+                }
+                host.addView(lane)
+                if (slot.taskId == "multiplayer" && selected in setOf("classic", "trial")) {
+                    appendBasicCycle(host, mode)
+                }
             }
             "daily_loot" -> {
                 host.addView(OverlayWidgets.makeFieldLabel(context, "运行档位"))
@@ -686,6 +736,7 @@ internal class OverlayConsoleTabs(
                         listOf("0" to "不限", "15" to "15", "30" to "30", "60" to "60", "120" to "120"),
                         config.lootBudgetMinutes.toString()) { value ->
                         config.lootBudgetMinutes = value.toInt()
+                        refreshTasksUi()
                         actions.onConfigMutated()
                     })
                     if (config.dailyLootRounds == -1) {
@@ -730,6 +781,42 @@ internal class OverlayConsoleTabs(
                 }
                 host.addView(makeSecondarySingleRunRow("仅跑「车辆战利品」", "daily_loot"))
             }
+        }
+    }
+
+    // These are direct worker commands. A saved plan, preset or restart cannot include them.
+    private fun appendBasicCycle(host: LinearLayout, mode: String) {
+        val debug = com.ma9.host.BuildConfig.DEBUG
+        if (mode == "preview" && !debug) return
+        host.addView(OverlayWidgets.makeFieldLabel(context, "多人上 1 → 多人中 1 → 0 票战利品 2"))
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+        }
+        fun add(kind: String, label: String, dst: LinearLayout = row) {
+            dst.addView(OverlayWidgets.makeButton(
+                context = context, label = label,
+                bgHex = OverlayTheme.BTN_SECONDARY, pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
+                fgHex = OverlayTheme.ACCENT_SKY, heightDp = 32f, hPadDp = 10f, textSizeSp = 11.5f,
+                onClick = {
+                    if (config.buildParamsFor("multiplayer").optString("mode") == mode) {
+                        actions.onRunSingleTask("basic_cycle", JSONObject().put("mode", mode).put("kind", kind)
+                            .put("account_conflict_policy", config.accountConflictPolicy))
+                    }
+                },
+            ))
+        }
+        if (mode == "preview") {
+            add("preview", "三项满分预演（不发车）")
+        } else {
+            add("once", "常规一轮")
+            add("regular", "常规 2 小时")
+            add("night", "常规 8 小时")
+        }
+        host.addView(row)
+        if (mode == "race" && debug) {
+            host.addView(OverlayWidgets.makeFieldLabel(context, "仅本次可越过满分 · 掉分停该项 · 需预演"))
+            add("test", "满分保护测试 2 小时（仅一次）", host)
         }
     }
 
@@ -896,10 +983,15 @@ internal class OverlayConsoleTabs(
             ),
             metricLp(startDp = 6f),
         )
-        body.addView(makeKeyValueLine("每日赛事", "已结算 ${snap.dailyRaces} 局", OverlayTheme.TEXT_PRIMARY))
+        fun raceTotals(rounds: Int, coins: Long, used: Int): String =
+            if (rounds == 0) "已结算 0 局" else "${rounds} 局 · 金币 +${coins} · 用 ${used} 票"
+        body.addView(makeKeyValueLine("每日赛事", raceTotals(snap.dailyRaces, snap.dailyCoins, snap.dailyTickets), OverlayTheme.TEXT_PRIMARY))
         body.addView(makeKeyValueLine("擂台日常", "已核验 ${snap.duelRaces} 场", OverlayTheme.TEXT_PRIMARY))
-        body.addView(makeKeyValueLine("多人游戏", "已结算 ${snap.mpRaces} 局", OverlayTheme.TEXT_PRIMARY))
-        body.addView(makeKeyValueLine("赛季特赛", "已结算 ${snap.seasonRaces} 局", OverlayTheme.TEXT_PRIMARY))
+        val lastScore = snap.mpLastRatingDelta?.let { " · 上局评级 " + (if (it > 0) "+" else "") + it }.orEmpty()
+        val mpSummary = if (snap.mpRaces == 0) "已结算 0 局"
+            else "${snap.mpRaces} 局 · 金币 +${snap.mpCoins}$lastScore"
+        body.addView(makeKeyValueLine("多人游戏", mpSummary, OverlayTheme.TEXT_PRIMARY))
+        body.addView(makeKeyValueLine("赛季特赛", raceTotals(snap.seasonRaces, snap.seasonCoins, snap.seasonTickets), OverlayTheme.TEXT_PRIMARY))
         body.addView(row2, OverlayWidgets.vMargin(context, bottomDp = 10f))
 
         // Daily reset controls
@@ -1655,7 +1747,7 @@ internal class OverlayConsoleTabs(
         guardCard.addView(
             OverlayWidgets.makeNote(
                 context,
-                "检测到「并行存取 / 另一设备登录」时的策略（默认「不顶」保留现场防抢号；等待期间可随时暂停或停止取消）",
+                "检测到其他设备登录时，默认等 30 分钟再重连。每轮队列最多重连一次，等待期间可暂停或停止。",
             ),
             OverlayWidgets.vMargin(context, topDp = 2f, bottomDp = 5f),
         )

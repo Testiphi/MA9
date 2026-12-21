@@ -54,6 +54,29 @@ class ClassicHandoff(unittest.TestCase):
         f, w = data
         return SlotNavigator(self.ctx, lambda _: f, ocr or (lambda *_: w), sleep, {}, 8)
 
+    def test_owned_heart_can_precede_a_late_bronze_reset_without_a_second_toggle(self):
+        initial = grid(owned=False)
+        for late in (League.BRONZE, League.PLATINUM):
+            with self.subTest(late=late):
+                self.control.actions.clear()
+                nav = self.navigator(initial)
+                sequence = [(TIER,False),(TIER,False),(TIER,True),(late,True),(late,True)]
+                def read(allowed=None, *, owned=True):
+                    tier, enabled = sequence.pop(0)
+                    self.assertEqual(owned,enabled)
+                    if allowed is not None:
+                        self.assertIn(tier,allowed)
+                    nav.frame,nav.rows = grid(tier,owned=enabled)
+                    return tier
+                nav.sample = read
+                if late == League.BRONZE:
+                    self.assertIs(nav.enable_owned(initial[0]),nav.frame)
+                    self.assertFalse(sequence)
+                else:
+                    with self.assertRaisesRegex(SlotBlocked,"position_obstructed"):
+                        nav.enable_owned(initial[0])
+                self.assertEqual(self.control.actions,[("click",*MP_OWNED_TOGGLE_TAP_720P)])
+
     def test_named_divider_can_have_a_nondefault_offset_and_needs_two_reads(self):
         for x in (210, 413, 663):
             with self.subTest(x=x):

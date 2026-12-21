@@ -38,6 +38,43 @@ fun main() {
         check(paid.accept("daily_loot", "daily_loot", true, "completed", 0, false, 1))
         check(!paid.canReplay)
     }
+    val credits = mutableListOf<List<Int>>()
+    fun ledger(n: Int = -1) = LootRunLedger(n) { rounds, coins, rate ->
+        credits.add(listOf(rounds, coins, rate))
+    }
+    val run = ledger()
+    check(run.observe("first", 1, 4200, 100800))
+    check(run.observe("first", 1, 4200, 100800))
+    check(run.observe("first", 3, 9600, 45000))
+    check(run.observe("first", 3, 9600, 45000))
+    check(credits == listOf(listOf(1,4200,100800), listOf(2,5400,45000)))
+    // A daily reset clears the UI total, while the worker retains its cursor.
+    credits.clear()
+    check(run.observe("first", 4, 12800, 41000))
+    check(credits == listOf(listOf(1,3200,41000)))
+    check(!run.observe("other", 5, 12800, 41000))
+    check(!run.observe("first", 5, 12800, 41000))
+    credits.clear()
+    val longRun = ledger()
+    repeat(800) {
+        val n = it + 1
+        repeat(3) { check(longRun.observe("same", n, 4200*n, 1680000)) }
+    }
+    check(credits.size == 800 && credits.sumOf { it[1] } == 3360000)
+    check(!longRun.observe("same", 799, 4200*799, 1680000))
+    credits.clear()
+    check(ledger(1).observe("empty", 0, 0, 0))
+    check(!ledger(1).observe("empty", 2, 4200, 1))
+    check(!ledger(1).observe("empty", 1, 20001, 1))
+    check(!ledger().observe(null, 1, 1, 1))
+    check(!ledger().observe("", 1, 1, 1))
+    for (bad in listOf(null, true, "1", -1, 0.5)) {
+        check(!ledger().observe("first", bad, 10, 1))
+        check(!ledger().observe("first", 1, bad, 1))
+        check(!ledger().observe("first", 1, 10, bad))
+    }
+    check(credits.isEmpty())
+
     with(EmergencyStopBus) {
         repeat(100) { index ->
             resetForNewRun()

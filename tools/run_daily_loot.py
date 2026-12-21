@@ -4,10 +4,14 @@ import sys
 import time
 from pathlib import Path
 
-from maa.controller import AdbController
 from maa.custom_action import CustomAction
 from maa.resource import Resource
 from maa.tasker import Tasker
+
+if __package__:
+    from .desktop_device import desktop_controller, load_desktop_resource
+else:
+    from desktop_device import desktop_controller, load_desktop_resource
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "agent"))
@@ -88,6 +92,7 @@ def main():
     parser.add_argument("--track")
     parser.add_argument("--auto-navigate", action="store_true",
                         help="Use the player workflow to return to daily events before selecting loot")
+    parser.add_argument("--evidence", action="store_true", help="Keep extra source garage and settlement frames")
     parser.add_argument("--esc-stop",action="store_true",help="Stop this foreground source run on Esc (Windows)")
     parser.add_argument("--cars", nargs="+", choices=["ds","ktm","zl1","leaf"])
     parser.add_argument("--car-order", help="Only these positions, in order, e.g. 3,1,5")
@@ -97,6 +102,8 @@ def main():
     parser.add_argument("--manual-23028",action="store_true")
     parser.add_argument("--compare-rail",choices=["ABBA","BAAB"])
     args = parser.parse_args()
+    if args.package and args.evidence:
+        parser.error("--evidence is a source-run diagnostic")
     if args.car_order is not None:
         if args.package or args.cars or args.car_slot is not None or args.mode not in ("preview", "race"):
             parser.error("--car-order requires a source preview/race without another car selection")
@@ -136,20 +143,14 @@ def main():
                 return False
 
     bundle = args.package.resolve()/"resource" if args.package else ROOT/"assets/resource"
-    if not resource.post_bundle(bundle).wait().succeeded:
-        raise RuntimeError("resource load failed")
+    load_desktop_resource(resource, bundle)
     if not args.package:
         if not resource.register_custom_action("ma9_daily_loot", Daily()):
             raise RuntimeError("register failed")
         if not resource.override_pipeline({"DailyLoot": dict(recognition="DirectHit", action="Custom",
                                                             custom_action="ma9_daily_loot")}):
             raise RuntimeError("pipeline failed")
-    mumu = Path(args.adb).resolve().parent.parent
-    if args.address == "127.0.0.1:16384" and mumu.name == "MuMuPlayer":
-        device = AdbController(args.adb, args.address, screencap_methods=64,
-                               config={"extras":{"mumu":{"enable":True,"index":0,"path":mumu.as_posix()}}})
-    else:
-        device = AdbController(args.adb, args.address)
+    device = desktop_controller(args.adb, args.address)
     device.set_screenshot_target_short_side(720)
     if not device.post_connection().wait().succeeded:
         raise RuntimeError("connection failed")

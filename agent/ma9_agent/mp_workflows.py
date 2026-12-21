@@ -224,17 +224,23 @@ def run_series(context, root, settings, *, workflow_blue=None, previous=None, ro
     bundle_root, data_root = session_roots(context, root)
     if data_root != bundle_root and (settings.allow_weak or settings.mode not in ("preview", "single") or rotate):
         raise ValueError("安卓多人仅允许优先车预演或单局")
-    series = EventSession(settings.event, bundle_root, stop_at_limit=settings.limit, allow_weak=settings.allow_weak)
+    # The mobile preview mirrors the one-round policy, including full milestones.
+    local_pilot = data_root != bundle_root or getattr(context, "basic_cycle", None) is not None
+    series = EventSession(settings.event, bundle_root, stop_at_limit=settings.limit or local_pilot,
+                          allow_weak=settings.allow_weak)
     series.slot_root = data_root
     series.idle_recovery = rotate or settings.mode in ("idle", "idle_limit")
     if previous:
         series.title, series.last_score = previous["title"], previous["score"]
     catalog = _series_catalog(context, root)
+    # Single-device pilots never retry a failed launch or trade safety for a weaker car.
+    pilot = {"max_consecutive_errors": 0, "allow_lower_league_fallback": False,
+             "allow_rank_fallback": False, "auto_enable_td": settings.live} if local_pilot else {}
     return run_batches(context, root, catalog, series=series, after_race=after_race, repeat=settings.repeat, workflow_blue=workflow_blue,
                        coin_run=coin_run,
                        idle_recovery=series.idle_recovery, rotate_on_empty=rotate,
                        allow_start_race=settings.live, max_rounds=RUN_LENGTHS[settings.mode],
-                       selection_strategy=load_mp_car_selection_strategy(), upload_race_tape_enabled=False)
+                       selection_strategy=load_mp_car_selection_strategy(), upload_race_tape_enabled=False, **pilot)
 
 
 def milestone_events(words, *, frame=None):
@@ -247,7 +253,9 @@ def milestone_events(words, *, frame=None):
     layout = read_hub(words, frame=frame)
     if not layout:
         return None
-    ended = closed_cards(words)
+    if Event.TRIAL not in layout.centers:
+        return ()  # A verified World + Duel pair, without any rotating series.
+    ended = closed_cards(words, frame=frame)
     trial = locate_entry(words, Event.TRIAL, frame=frame)
     if not trial and Event.TRIAL not in ended:
         return None
@@ -264,9 +272,11 @@ def milestone_events(words, *, frame=None):
                 or rows.unique(wk_bounds, {"周末系列赛"}, 0)):
             return None
         return active
-    rows = Evidence.read(words)
+    rows = Evidence.for_frame(words, frame)
     left, right = layout.left, layout.arena
-    if Event.WEEKEND in layout.centers or any("周末" in w.text for w in rows.region((0, 140, 1280, 515), 0)):
+    vp = layout_of_frame(frame)
+    strip = vp.bounds_ltrb_to_canvas((0, 140, 1280, 515), "center", v_anchor="center")
+    if Event.WEEKEND in layout.centers or any("周末" in w.text for w in rows.region(strip, 0)):
         return None
     # A missing fourth title must not turn the second column into the middle.
     if abs(2 * trial_x - left.x - right.x) <= 60:
@@ -294,13 +304,13 @@ class MilestoneNavigation:
                 self.guard.wait(.3)
             sample = self.guard.read("milestone_hub")
             require_clear(sample)
-            events = milestone_events(sample.words)
+            events = milestone_events(sample.words, frame=sample.frame)
             wallet = sample.blue, sample.coins
-            closed = set(closed_cards(sample.words))
+            closed = set(closed_cards(sample.words, frame=sample.frame))
             identity = None
             if identify and events is not None:
-                layout = read_hub(sample.words)
-                identity = (layout.left.text, tuple(locate_entry(sample.words, e).title for e in events))
+                layout = read_hub(sample.words, frame=sample.frame)
+                identity = (layout.left.text, tuple(locate_entry(sample.words, e, frame=sample.frame).title for e in events))
             observed = (events, wallet, closed, identity)
             if events is not None and None not in wallet and previous == observed:
                 if identify and self.hub_identity not in (None, identity):
@@ -350,7 +360,7 @@ class MilestoneNavigation:
                 elif listing:
                     current = selected_league(frame)
                 else:
-                    lobby = read_mp_lobby_status(words, frame=frame)
+                    lobby = read_mp_lobby_status(words, frame=frame, bundle_root=self.root)
                     current = ((lobby.league, lobby.rating, lobby.milestone_score)
                                if lobby.on_intro_screen and lobby.league is not None
                                and lobby.milestone_score == item["score"] else None)

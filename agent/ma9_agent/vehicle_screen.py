@@ -11,10 +11,26 @@ import cv2
 import numpy as np
 
 from .models import League, Rect
-from .viewport import to_height_720p
+from .viewport import template_scales, to_height_720p
 
 
 LEAGUE_CENTERS = (560, 616, 671, 727, 782, 837, 893, 948, 1003)
+
+
+def score_parts(text):
+    """The first number is current performance. The optional second number is the star cap."""
+    clean = unicodedata.normalize("NFKC", str(text)).strip()
+    if not re.fullmatch(r"\d[,.]?\d{3}(?:/\d[,.]?\d{3})?", clean):
+        return ()
+    parts = tuple(int(n.replace(",", "").replace(".", "")) for n in clean.split("/"))
+    if not 1000 <= parts[0] <= 6000 or parts[0] > parts[-1]:
+        return ()
+    return parts
+
+
+def current_score(text):
+    parts = score_parts(text)
+    return parts[0] if parts else None
 
 
 def normalize(image: np.ndarray) -> np.ndarray:
@@ -35,29 +51,112 @@ def selected_league(image: np.ndarray) -> League | None:
     return matches[0] if len(matches) == 1 else None
 
 
-def detect_cards(image: np.ndarray) -> list[tuple[int, int, int, int]]:
-    canvas, layout = to_height_720p(image)
-    frame = canvas.astype(np.int16)
+def car_row_tops(layout):
+    return tuple(round(layout.y_to_canvas(y, "center")) for y in (195, 432))
+
+
+def card_roi(box, left, top, width, height):
+    """Project a local 454 x 227 card field. Never use the clipped width as scale."""
+    x, y, _, h = box[:4]
+    s = h / 227
+    x0, y0 = round(left * s), round(top * s)
+    return x + x0, y + y0, round((left + width) * s) - x0, round((top + height) * s) - y0
+
+
+def card_region(box, left, top, right, bottom):
+    x, y, w, h = card_roi(box, left, top, right - left, bottom - top)
+    return x, y, x + w, y + h
+
+
+def card_patch(frame, box, left, top, width, height):
+    x, y, w, h = card_roi(box, left, top, width, height)
+    return frame[y:y+h, x:x+w]
+
+
+def _tall_card_boxes(frame, layout, partial):
+    """Measure the card at the central gutter. Both long edges must be present."""
+    fh, fw = frame.shape[:2]
+    # Unity interpolates between the reference and height scales. The actual
+    # edges give a better scale than snapping the entire viewport to a preset.
+    scales = template_scales(fh)
+    upper, lower = car_row_tops(layout)
+    ceiling = round(227 * max(scales))
+    rows = []
+    for index, ref in enumerate((upper, lower)):
+        start = ref + 227 - ceiling - 2 if index == 0 else ref
+        if start < 7 or ref + 232 >= fh:
+            continue
+        band = np.subtract(frame[start:ref+3], frame[start-7:ref-4], dtype=np.int16)
+        mask = (np.linalg.norm(band, axis=2) > 70).astype(np.uint8)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((1, 5), np.uint8))
+        row = []
+        for top, line in enumerate(mask, start):
+            edges = np.diff(np.r_[0, line, 0].astype(np.int8))
+            for l, r in zip(np.flatnonzero(edges == 1), np.flatnonzero(edges == -1)):
+                l, r = int(l), int(r)
+                w = r - l
+                if l < 2 or w < 340 or w > ceiling * 2 + 6:
+                    continue
+                complete = r <= fw - 2 and w >= 446
+                if not complete and not (partial and r >= fw - 4):
+                    continue
+                if complete:
+                    h = 227 if w <= 460 else (w+1)//2
+                elif row or rows:
+                    h = (row or rows)[0][3]
+                else:
+                    h = 227 if index else upper + 227 - top
+                if not 225 <= h <= ceiling + 3 or (index == 0 and abs(top+h-upper-227) > 3):
+                    continue
+                if any(abs(l - box[0]) < 8 for box in row):
+                    continue
+                if top + h + 5 >= fh:
+                    continue
+                a, b = (l+60, r-60) if complete else (l+50, min(fw-5, r-20))
+                edge = np.subtract(frame[top+h-2, a:b], frame[top+h+5, a:b], dtype=np.int16)
+                if edge.size and float(np.median(np.linalg.norm(edge, axis=1))) >= 45:
+                    row.append((l, top, w, h, complete))
+        rows.extend(sorted(row))
+    sizes = [b[3] for b in rows if b[4]]
+    if sizes and max(sizes) - min(sizes) > 3:
+        return []
+    return rows
+
+
+def visible_card_boxes(image: np.ndarray, *, partial=False) -> list[tuple[int, int, int, int, bool]]:
+    """One pass over both card edges. Only the compared scan lines need signed pixels."""
+    frame, layout = to_height_720p(image)
     height, canvas_w = frame.shape[:2]
+    if height > 730:
+        return _tall_card_boxes(frame, layout, partial)
     boxes = []
-    for ref_top in (195, 432):
-        top = int(round(layout.y_to_canvas(ref_top, "center")))
+    for top in car_row_tops(layout):
         if top < 7 or top + 232 >= height:
             continue
-        difference = np.linalg.norm(frame[top] - frame[top - 7], axis=1)
-        mask = (difference > 70).astype(np.uint8)
+        delta = np.subtract(frame[top], frame[top-7], dtype=np.int16)
+        mask = (np.linalg.norm(delta, axis=1) > 70).astype(np.uint8)
         mask = cv2.morphologyEx(mask[None, :], cv2.MORPH_CLOSE, np.ones((1, 5), np.uint8))[0]
         boundaries = np.diff(np.r_[0, mask, 0].astype(np.int8))
         for left, right in zip(np.flatnonzero(boundaries == 1), np.flatnonzero(boundaries == -1)):
-            width = int(right - left)
-            if not 446 <= width <= 460 or left < 2 or right > canvas_w - 2:
+            left, right = int(left), int(right)
+            if left < 2:
                 continue
-            inside = frame[top + 225, left + 60:right - 60]
-            outside = frame[top + 232, left + 60:right - 60]
-            if float(np.median(np.linalg.norm(inside - outside, axis=1))) < 45:
+            width = right - left
+            full = 446 <= width <= 460 and right <= canvas_w - 2
+            if full:
+                start, end = left + 60, right - 60
+            elif partial and right >= canvas_w - 4 and 340 <= width < 446:
+                start, end = left + 50, min(canvas_w - 5, right - 20)
+            else:
                 continue
-            boxes.append((int(left), top, width, 227))
-    return sorted(boxes, key=lambda box: (box[1], box[0]))
+            edge = np.subtract(frame[top+225, start:end], frame[top+232, start:end], dtype=np.int16)
+            if edge.size and float(np.median(np.linalg.norm(edge, axis=1))) >= 45:
+                boxes.append((left, top, width, 227, full))
+    return boxes
+
+
+def detect_cards(image: np.ndarray) -> list[tuple[int, int, int, int]]:
+    return [box[:4] for box in visible_card_boxes(image)]
 
 
 CAR_BRAND_ALIAS_GROUPS: tuple[tuple[str, ...], ...] = (
@@ -234,8 +333,9 @@ def read_page(image: np.ndarray, ocr: list[dict[str, Any]],
     league = selected_league(frame)
     result = []
     for x, y, width, height in detect_cards(frame):
-        name_roi = (x + 305, y + 122, 135, 52)
-        fuel_roi = (x + 8, y + 177, 90, 48)
+        box = x, y, width, height
+        name_roi = card_roi(box, 305, 122, 135, 52)
+        fuel_roi = card_roi(box, 8, 177, 90, 48)
         names = [item for item in ocr if _inside(item, name_roi)]
         fuels = [item for item in ocr if _inside(item, fuel_roi)]
         card_catalog = filter_catalog_for_lego(

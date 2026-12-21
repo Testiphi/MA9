@@ -31,8 +31,10 @@ class MobileEnduranceTests(TestCase):
         self.starts = []
         self.wallet = (300, 50000)
         self.logs = []
+        self.credits = []
         self.session = AndroidHostSession(self.bundle, self.data, supports_multitouch=True,
-                                          log_fn=self.logs.append)
+                                          log_fn=self.logs.append,
+                                          loot_progress_fn=lambda *values: self.credits.append(values))
         self.clock = SimpleNamespace(monotonic=lambda: self.time, sleep=lambda _: None)
         for module in (android_host, daily_loot):
             stack.enter_context(patch.object(module, "time", self.clock))
@@ -80,6 +82,9 @@ class MobileEnduranceTests(TestCase):
         self.assertEqual(len(self.starts), 800)
         self.assertEqual(result.report["rounds_settled"], 800)
         self.assertEqual(result.report["coins_earned"], 3360000)
+        self.assertEqual(len(self.credits), 800)
+        self.assertEqual(self.credits[-1], (result.report["sessions"][0], 800, 3360000, 1680000))
+        self.assertEqual(result.report["coins_per_hour"], self.credits[-1][-1])
         self.assertFalse(result.report["race_in_flight"])
         self.assertEqual(result.report["balance_after"], self.wallet)
         self.assertIn("时限", result.report["limit_reason"])
@@ -108,8 +113,36 @@ class MobileEnduranceTests(TestCase):
         self.assertEqual(result.report["rounds_settled"], 2)
         self.assertEqual(result.report["coins_earned"], 8400)
         self.assertEqual(len(set(result.report["sessions"])), 2)
+        session = result.report["sessions"][0]
+        self.assertEqual(self.credits, [(session, 1, 4200, 1680000), (session, 2, 8400, round(3600*8400/905))])
+        self.assertTrue(any("完成 2 局，累计 8400 金币" in line for line in self.logs))
+        self.assertEqual(sum("完成 1 局，累计" in line for line in self.logs), 1)
         self.assertEqual(result.report["conflict_detections"], 1)
         self.assertEqual(result.status, "completed")
+
+    def test_reconnect_longer_than_budget_never_reopens_the_event(self):
+        def offline(*args, **kw):
+            self.time += 1800
+            return True, "reconnected"
+
+        self.reconnect.side_effect = offline
+        with patch.object(Loot, "read", side_effect=AccountConflictInterruption("concurrent_login")) as read:
+            result = self.session.run_task("daily_loot", dict(mode="race", rounds=2,
+                account_conflict_policy="30m", budget_minutes=15, skip_cooldown=True))
+        self.reconnect.assert_called_once()
+        read.assert_called_once()
+        self.assertTrue(result.ok)
+        self.assertEqual((result.status, result.elapsed_s), ("skipped", 1800))
+        self.assertEqual(result.report["rounds_settled"], 0)
+        self.assertEqual(result.report["conflict_detections"], 1)
+        self.assertIn("时限", result.report["limit_reason"])
+        self.assertEqual(self.starts, [])
+        self.assertEqual(self.credits, [])
+        records = []
+        for folder in result.report["sessions"]:
+            raw = (self.data / "debug/daily_loot" / folder / "events.jsonl").read_text("utf8")
+            records.append([json.loads(line)["event"] for line in raw.splitlines()])
+        self.assertEqual(records, [["stopped"], ["start_budget_reached", "queue_handoff"]])
 
     def test_reconnect_never_repeats_in_flight_race(self):
         def settle(s, before):
@@ -124,6 +157,30 @@ class MobileEnduranceTests(TestCase):
         self.assertEqual(result.report["rounds_settled"], 1)
         self.assertEqual(result.report["coins_earned"], 4200)
         self.assertTrue(result.report["race_in_flight"])
+        self.assertEqual(len(self.credits), 1)
+        self.assertEqual(self.credits[0][1:3], (1, 4200))
+
+    def test_invalid_payout_does_not_advance_stats_or_emit_a_settlement(self):
+        def malicious(s, before):
+            return before[0], before[1]+20001
+        with patch.object(Loot, "settle", malicious):
+            result = self.run_loot(2)
+        self.assertFalse(result.ok)
+        self.assertTrue(result.report["race_in_flight"])
+        self.assertFalse(self.credits)
+        self.assertFalse(any("累计" in line for line in self.logs))
+        self.assertEqual(len(self.starts), 1)
+
+    def test_confirmation_sink_failure_never_replays_a_confirmed_race(self):
+        def failed(*_):
+            raise RuntimeError("stats_failed")
+        self.session._loot_progress_fn = failed
+        result = self.run_loot(2)
+        self.assertFalse(result.ok)
+        self.assertEqual(result.report["rounds_settled"], 1)
+        self.assertEqual(result.report["coins_earned"], 4200)
+        self.assertFalse(result.report["race_in_flight"])
+        self.assertEqual(len(self.starts), 1)
 
     def test_attempt_may_have_reached_device_when_input_throws(self):
         with patch.object(Loot, "tap", side_effect=AccountConflictInterruption("concurrent_login")) as tap:
@@ -132,6 +189,7 @@ class MobileEnduranceTests(TestCase):
         self.assertEqual(result.status, "safety_stopped")
         self.assertTrue(result.report["race_in_flight"])
         self.assertEqual(result.report["rounds_settled"], 0)
+        self.assertFalse(self.credits)
 
     def test_drift_on_reconnect_cannot_start_again(self):
         def choose(s, order):

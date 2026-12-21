@@ -16,6 +16,8 @@ from .duel_vehicle_screen import (_current_rating, is_duel_card_assigned_purple,
 from .mp_control import stopping, touch_swipe, wait_or_stop
 from .selection_runtime import _click, frame_of, ocr_roi
 from .vehicle_screen import match_vehicle
+from .vision_nodes import template_hit
+from .viewport import layout_of_frame
 from .vehicle_detail_stars import detail_stars as _detail_stars, confirmed_star_row as _confirmed_star_row
 
 
@@ -73,11 +75,6 @@ class GuardedDuelScan:
     @property
     def tasker(self):
         return self.source.tasker
-
-    def run_recognition_direct(self, *args):
-        if stopping(self):
-            raise RuntimeError("stopped")
-        return self.source.run_recognition_direct(*args)
 
 
 def _frame(context):
@@ -828,7 +825,7 @@ def _result(status: str, pages: int, vehicles: list[dict[str, Any]],
 
 def _active_select_button(frame: np.ndarray) -> bool:
     """Reject a dimmed detail page even if its old button text still matches."""
-    x, y, w, h = SELECT_ACTIVE_ROI
+    x, y, w, h = layout_of_frame(frame).roi_xywh_to_canvas(SELECT_ACTIVE_ROI, "right", v_anchor="bottom")
     button = frame[y:y+h, x:x+w]
     blue, green, red = (float(button[:, :, index].mean()) for index in range(3))
     bright_green = float((button[:, :, 1] > 180).mean())
@@ -837,27 +834,17 @@ def _active_select_button(frame: np.ndarray) -> bool:
 
 def _select_button_ready(context: Any, frame: np.ndarray) -> bool:
     """Require the detail button's template in its fixed ROI and active colour."""
-    from .device_port import AndroidContextBridge
-
-    if isinstance(context, AndroidContextBridge):
-        hit, _score, _box = context.match_template(
-            frame, SELECT_BUTTON_TEMPLATE, roi=SELECT_BUTTON_ROI, threshold=.9
-        )
-        return bool(hit and _active_select_button(frame))
+    roi = layout_of_frame(frame).roi_xywh_to_canvas(SELECT_BUTTON_ROI, "right", v_anchor="bottom")
+    source = context.source if isinstance(context, GuardedDuelScan) else context
     try:
-        from maa.pipeline import JRecognitionType, JTemplateMatch
-
-        detail = context.run_recognition_direct(
-            JRecognitionType.TemplateMatch,
-            JTemplateMatch(template=[SELECT_BUTTON_TEMPLATE], roi=SELECT_BUTTON_ROI,
-                           threshold=[.9]),
-            frame)
+        if stopping(context) or not template_hit(source, frame, SELECT_BUTTON_TEMPLATE, roi, .9):
+            return False
     except Exception:
         return False
-    if not (detail and detail.hit and _active_select_button(frame)):
+    if stopping(context) or not _active_select_button(frame):
         return False
     if isinstance(context, GuardedDuelScan):
-        labels = {row["text"].strip() for row in _ocr(context, frame, SELECT_BUTTON_ROI)
+        labels = {row["text"].strip() for row in _ocr(context, frame, roi)
                   if row.get("confidence", 0) >= .90}
         return labels == {"选择"}
     return True

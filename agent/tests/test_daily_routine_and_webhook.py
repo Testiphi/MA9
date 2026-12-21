@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 import json
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -78,8 +78,11 @@ class WebhookAndRoutineTests(unittest.TestCase):
         self.assertEqual(detect_provider("https://hooks.slack.com/services/T/B/X"), "slack")
         self.assertEqual(detect_provider("https://hooks.example.org/ma9"), "custom")
 
-        scrubbed = redact_notification_text(r"日志位于 D:\sample\game\debug\player-stop.json 与 /home/user/secret.json")
-        self.assertNotIn(r"D:\sample", scrubbed)
+        local = PureWindowsPath("Z:", "\\", "sample-account")
+        sample = local / "debug" / "player-stop.json"
+        self.assertTrue(sample.is_absolute())
+        scrubbed = redact_notification_text(f"日志位于 {sample} 与 /home/user/secret.json")
+        self.assertNotIn(str(local), scrubbed)
         self.assertNotIn("/home/user", scrubbed)
         self.assertIn("<本地路径>", scrubbed)
 
@@ -94,9 +97,9 @@ class WebhookAndRoutineTests(unittest.TestCase):
             ("slack", "text"),
             ("custom", "event"),
         ):
-            payload = build_provider_payload(prov, "MA9 提醒", r"路径 C:\Users\test\a.json")
+            payload = build_provider_payload(prov, "MA9 提醒", f"路径 {sample}")
             self.assertIn(key, payload)
-            self.assertNotIn(r"C:\Users", json.dumps(payload, ensure_ascii=False))
+            self.assertNotIn(local.name, json.dumps(payload, ensure_ascii=False))
 
         # Verify ntfy topic URL normalization, Bark trailing slash cleanup, and Feishu/DingTalk HMAC signing
         ntfy_url, ntfy_body = prepare_channel_request("ntfy", "https://ntfy.sh/my_topic", "标题", "内容")

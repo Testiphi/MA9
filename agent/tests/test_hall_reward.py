@@ -12,6 +12,55 @@ from ma9_agent.hall_reward import reward_images
 
 
 class HallRewardTests(unittest.TestCase):
+    def test_passive_animation_never_yields_a_target_and_separates_coin_sources(self):
+        from unittest.mock import Mock
+        from ma9_agent.daily_loot import Loot
+        from ma9_agent.hall_reward import hall_cards, preview_coins
+        from ma9_agent.viewport import template_scales
+        from test_mp_event_runtime import word
+        for h in (720, 802):
+            for scale in template_scales(h):
+                def card(t,x,y):
+                    return word(t,x,h//2+round((y-360)*scale))
+                frame = np.zeros((h,1280,3),np.uint8)
+                titles = [word("名人堂",220,55),word("狂野之星组",255,98)]
+                intro = titles+[card("金币",154,224),card("48,888",77,455),
+                                card("交易价格：",355,504),word("点击任意位置跳过",640,h-55)]
+                end = titles+[card("金币",336,242),card("88,000",253,475),card("蓝币",738,241),
+                              card("28",651,476),word("继续",1156,h-62)]
+                self.assertEqual(preview_coins(frame,intro),48888)
+                self.assertIsNone(preview_coins(frame,intro+[word("购买",520,250,.03)]))
+                self.assertIsNone(hall_cards(frame,intro))
+                target=(1156,h-62)
+                with patch("ma9_agent.hall_reward.screen.match",return_value=target):
+                    self.assertEqual(hall_cards(frame,end),dict(coins=88000,tokens=28,target=target))
+                    self.assertIsNone(hall_cards(frame,end+[word("确认",520,250,.04)]))
+                    session=Loot.__new__(Loot)
+                    session.frame,session.rows=frame,intro
+                    session.text="名人堂狂野之星组"
+                    session.tap,session.record,session.images=Mock(),Mock(),Path(".")
+                    sequence=iter([intro]*11+[end,end,[]])
+                    def read(delay):
+                        session.rows=next(sequence)
+                    session.read=read
+                    self.assertTrue(session.hall_reward())
+                    session.tap.assert_called_once_with(*target,"名人堂免费奖励继续")
+                    self.assertEqual(session.without_hall((128,151088)),(100,14200))
+                    self.assertEqual(session.hall["card_coins"],88000)
+                    self.assertEqual(session.hall["preview_coins"],48888)
+
+    def test_conflicting_passive_coins_cannot_be_deducted(self):
+        from unittest.mock import Mock
+        from ma9_agent.daily_loot import Loot
+        session=Loot.__new__(Loot)
+        session.text="名人堂狂野之星组"
+        session.frame,session.rows,session.images=None,[],None
+        session.read,session.tap=Mock(),Mock()
+        with patch("ma9_agent.hall_reward.preview_coins",side_effect=[12000,12000,13000,13000]):
+            with self.assertRaisesRegex(RuntimeError,"奖励不一致"):
+                session.hall_reward()
+        session.tap.assert_not_called()
+
     def test_images_stay_in_the_current_package(self):
         with TemporaryDirectory() as temp:
             root = Path(temp).resolve()

@@ -24,6 +24,41 @@ def rows(label="赛区 V"):
 
 
 class HomeZoneTest(unittest.TestCase):
+    def test_two_card_hub_requires_complete_zone_clocks_and_own_rank(self):
+        from ma9_agent.gauntlet_daily_fsm import observe_gauntlet_screen, _ranked_home_pair
+        from ma9_agent.gauntlet_guard import Halt, Sample
+        for width, height in ((1280,720),(1280,802),(1280,852),(1600,720)):
+            dx, dy = (width-1280)//2, (height-720)//2
+            def label(t,x,y):
+                return dict(text=t, box=[x+dx-30,y+dy-10,60,20], confidence=.98)
+            f = np.zeros((height,width,3),np.uint8)
+            f[630+dy*2:685+dy*2,690+dx:810+dx] = 252
+            w = [label("经典系列赛",497,414), label("世界系列赛",497,448),
+                 label("对决",783,414), label("赛区V",783,448),label("04天17小时",497,91),
+                 label("04天17小时",783,91),label("多人游戏",780,656+dy),label("第12名",497,243)]
+            t = (783+dx,414+dy)
+            with self.subTest(width=width,height=height):
+                self.assertIsNone(zone.duel_home_rank(f,w,t))
+                u = w+[label("未取得排名",783,243)]
+                first = observe_gauntlet_screen(u,frame=f)
+                self.assertEqual(first.home_layout_mode, "2_card")
+                self.assertEqual(first.home_duel_target,t)
+                sample = Sample(f,u,3200,150000)
+                self.assertEqual(_ranked_home_pair(sample,first,sample,first),"unranked")
+                ranked = w+[label("第45名",783,243)]
+                other = Sample(f,ranked,3200,150000)
+                self.assertEqual(_ranked_home_pair(other,first,other,first),"第45名")
+                for bad in (ranked,u+[label("价格",70,110)],w,w+[label("第0名",783,243)],
+                            u+[label("第45名",783,243)],u+[label("赛区IV",785,442)]):
+                    with self.assertRaises(Halt):
+                        _ranked_home_pair(sample,first,Sample(f,bad,3200,150000),first)
+                with self.assertRaises(Halt):
+                    _ranked_home_pair(sample,first,Sample(f,u,3199,150000),first)
+                for i in range(7):
+                    self.assertFalse(zone.observe_home_zone(f,ocr=u[:i]+u[i+1:])["zone_verified"])
+                f[630+dy*2:685+dy*2,875+dx:1010+dx] = 245
+                self.assertFalse(zone.observe_home_zone(f,ocr=u)["zone_verified"])
+
     def test_valid_v_iv_unicode_and_duplicate(self):
         for label, expected in (("赛区 V", "五区"), ("赛区Ⅳ", "四区")):
             with self.subTest(label=label):

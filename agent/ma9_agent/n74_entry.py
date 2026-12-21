@@ -7,12 +7,8 @@ import cv2
 from . import daily_event_screen as screen
 from .daily_loot import guard_reason, read_balances, require
 from .navigation import navigation_template, route
-
-
-def season_label(rows, *, frame=None):
-    from .viewport import layout_of_frame
-    rect = layout_of_frame(frame).bounds_ltrb_to_canvas((285, 627, 423, 715), "center", v_anchor="bottom")
-    return screen.text_in(rows, rect, 0.82) == "赛季赛事"
+from .season_entry import hero_button, neighbor_tabs, season_label, season_tab_selected, season_tab_text
+from .viewport import action_layout
 
 
 def _season_clock(frame, rows):
@@ -28,7 +24,8 @@ def _season_clock(frame, rows):
     from .popup_vision import _join_roi_text
     from .screen_risk import risk_words, store_grid
 
-    if (frame.shape != (720, 1280, 3) or not season_label(rows) or risk_words(rows)
+    layout = action_layout(frame)
+    if (layout is None or not layout.is_standard_16_9 or not season_label(rows, frame=frame) or risk_words(rows)
             or store_grid(rows) or huawei_overlay.candidate(frame)):
         return None
     obs = PopupObservation(frame, rows)
@@ -37,7 +34,8 @@ def _season_clock(frame, rows):
                          r"不再|重试|暂停|退出|CANCEL|CONFIRM|PRICE|LOGIN|ACCOUNT|SIGNIN|RETRY", obs.all_text)):
         return None
     popup = classify_common_popup(rows, frame=frame, allow_settlement=False)
-    if (not popup or popup.reason != "forbidden_purchase_close_x" or popup.target != (1088, 300)
+    if (not popup or popup.reason != "forbidden_purchase_no_safe_dismiss" or popup.target is not None
+            or obs.close_evidence.artwork_center != (1088, 300)
             or not popup.currency_verdict
             or popup.currency_verdict.status != SpendDecisionStatus.BLOCKED_PRICE_BUTTON
             or {k for k, v in popup.currency_verdict.evidence.items() if v} != {"right_looks_like_price"}):
@@ -74,8 +72,13 @@ def _season_clock(frame, rows):
 def panel(rows, frame):
     """Left thumbnails and right hero are independent. Only the hero owns Start."""
 
-    def label(rect):
-        return screen.text_in(rows, rect, 0.85).upper().replace("VISI0N", "VISION").replace("0WL", "OWL")
+    layout = action_layout(frame)
+    if layout is None:
+        return None
+
+    def label(rect, anchor="left"):
+        area = layout.bounds_ltrb_to_canvas(rect, anchor, v_anchor="top")
+        return screen.text_in(rows, area, 0.85).upper().replace("VISI0N", "VISION").replace("0WL", "OWL")
 
     hero = label((446, 86, 890, 171))
     cards = [
@@ -89,45 +92,44 @@ def panel(rows, frame):
     if hero in ("ASPARKOWLSP600", "OWLSP600"):
         # Only the named N74 thumbnail may be selected. The other panel's
         # start button must never be used to discover the event identity.
-        return "N74赛事卡", (212, cards[0] + 104)
+        return "N74赛事卡", layout.point_to_canvas((212, cards[0] + 104), "left", v_anchor="top")
     if hero != "HYUNDAINVISION74" or label((445, 192, 609, 242)) != "称霸模式":
         return None
-    if (
-        not re.fullmatch("章节[1-4]", label((1047, 156, 1212, 197)))
-        or label((1031, 201, 1206, 236)) != "我的排名"
-        or label((1005, 498, 1195, 563)) != "开始"
-    ):
+    if (not re.fullmatch("章节[1-4]", label((1047, 156, 1212, 197), "right"))
+            or label((1031, 201, 1206, 236), "right") != "我的排名"):
         return None
-    green = cv2.inRange(frame[510:551, 1017:1181], (0, 222, 162), (80, 255, 255))
-    if (green > 0).mean() >= 0.80:
-        return "N74章节入口", (1100, 532)
+    button = hero_button(frame, rows, layout, domination=True)
+    if button:
+        return "N74章节入口", button[1]
 
 
 def open_from_home(s):
     rows = getattr(s, "rows", [])
-    if not season_label(rows):
+    layout = action_layout(getattr(s, "frame", None))
+    if layout is None:
+        return False
+    if not season_label(rows, frame=s.frame):
         # A moving glint can hide part or all of the season tab label.
         # The neighbouring tabs only permit waiting. Every action below
         # still needs the full label twice and the original safety checks.
-        if (screen.text_in(rows, (285, 627, 423, 715), .82) not in ("", "赛赛事", "赛季事")
-                or screen.text_in(rows, (495, 627, 640, 715), .82) != "每日赛事"
-                or screen.text_in(rows, (714, 627, 858, 715), .82) != "多人游戏"):
+        if season_tab_text(rows, layout) not in ("", "赛赛事", "赛季事") or not neighbor_tabs(rows, layout):
             return False
     home = navigation_template(getattr(s, "bundle_root", s.root))
     folder = s.images / "navigation/home/season"
-    roi = (310, 637, 398, 709)
+    tab_point = layout.point_to_canvas((325, 666), "center", v_anchor="bottom")
     previous = wallet = None
     sent = set()
     clocks = []
     for attempt in range(16):
         if attempt:
             s.read(0.42)
+        require(action_layout(s.frame) == layout, "赛季入口画面尺寸变化")
         reason = guard_reason(s.frame, s.rows)
         if reason:
             previous = None
             tick = None
-            if (reason == "forbidden_purchase_close_x" and "N74赛事卡" not in sent
-                    and screen.match(s.frame, folder, "selected", roi, .93)):
+            if (reason == "forbidden_purchase_no_safe_dismiss" and "N74赛事卡" not in sent
+                    and layout.is_standard_16_9 and season_tab_selected(s.frame, folder, layout)):
                 tick = _season_clock(s.frame, s.rows)
             balance = read_balances(s.frame, s.rows) if tick else None
             if not balance:
@@ -147,7 +149,7 @@ def open_from_home(s):
         clocks.clear()
         # Multiplayer is also a home tab. Its own hub recognition takes
         # precedence in navigation even when the season tab is visible.
-        if not season_label(s.rows) or route(s.frame, s.rows, "main", home) not in (
+        if not season_label(s.rows, frame=s.frame) or route(s.frame, s.rows, "main", home) not in (
             ("ready", "main_tabs"), ("ready", "hub")
         ):
             previous = None
@@ -160,12 +162,11 @@ def open_from_home(s):
             require(wallet == balance, "赛季入口余额变化")
         wallet = balance
         action = None
-        if screen.match(s.frame, folder, "selected", roi, 0.93):
+        selected = season_tab_selected(s.frame, folder, layout)
+        if selected is True:
             action = panel(s.rows, s.frame)
-        elif any(
-            screen.match(s.frame, folder, file.stem, roi, 0.92) for file in folder.glob("unselected_*.png")
-        ):
-            action = "切换赛季赛事", (325, 666)
+        elif selected is False:
+            action = "切换赛季赛事", tab_point
         if not action or action != previous or action[0] in sent:
             previous = action
             continue

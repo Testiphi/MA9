@@ -36,6 +36,7 @@ from .gauntlet_daily_fsm import (
 from .gauntlet_guard import FULL, DailyGuard, GuardedHook, Halt, reject_risk
 from .gauntlet_race_guard import RaceMonitor
 from .mp_control import stopping
+from .viewport import full_frame_roi
 from .device_port import ReceiptOverlay, session_roots
 from .mea_strategy import MEAStrategyPlanner
 from .race_strategy_schema import DEFAULT_ALLOWED_LIVE_STATUSES, RaceStrategyCatalog
@@ -206,6 +207,20 @@ def preview_attack_lineup(obs: GauntletObservation, *, planner: MEAStrategyPlann
     return dict(result, targets=targets, failed_reason=None)
 
 
+def _attack_words(context, image, roi, *, ocr, guard, stage):
+    """Honor the old full-screen sentinel and the actual expanded canvas equally."""
+    canvas = full_frame_roi(image)
+    full = roi is None or tuple(roi) in (FULL, canvas)
+    words = ocr(context, image, canvas if full else roi)
+    if full and guard is not None:
+        from .gauntlet_guard import garage_edge_words
+        sample = guard.observe(image, words, "attack_" + stage)
+        if stage == "scan":
+            words = garage_edge_words(image, words)
+        reject_risk(sample, words=words)
+    return words
+
+
 def make_attack_lineup_hook(
     *,
     planner: MEAStrategyPlanner,
@@ -265,19 +280,18 @@ def make_attack_lineup_hook(
 
         def read(ctx, image, roi):
             nonlocal failure
-            words = ocr_fn(ctx, image, roi)
-            if guard is not None and roi == FULL:
-                try:
-                    from .gauntlet_guard import garage_edge_words
-                    sample = guard.observe(image, words, "attack_" + runner.stage)
-                    if runner.stage == "scan":
-                        words = garage_edge_words(image, words)
-                    reject_risk(sample, words=words)
-                except Halt as exc:
-                    # Even a nested scanner that catches the exception must not retry.
-                    failure = exc
-                    runner.block(exc.reason)
-            return words
+            try:
+                # A digit reread covers its entire magnified patch, never a
+                # second screen. Only a previously guarded capture may supply it.
+                if (runner.frame is not None and image is not runner.frame
+                        and runner.full_rows and roi is not None
+                        and tuple(roi) == full_frame_roi(image) and roi[2] < 1280 and roi[3] < 720):
+                    return ocr_fn(ctx, image, roi)
+                return _attack_words(ctx, image, roi, ocr=ocr_fn, guard=guard, stage=runner.stage)
+            except Halt as exc:
+                # Even a nested scanner that catches the exception must not retry.
+                failure = exc
+                runner.block(exc.reason)
 
         runner = AttackSlotRunner(
             context, catalog=vehicle_catalog, owned=owned_set, scan_fn=scan_fn,

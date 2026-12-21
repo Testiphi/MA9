@@ -72,6 +72,14 @@ def store_grid(rows, *, frame=None):
                 and compact(r.get("text")) in labels}) >= 3
 
 
+def event_menu_warning(frame, rows):
+    """Check the original menu before removing any reward or car-name labels."""
+    rows = list(rows)
+    return bool(PRICE_OR_CONFIRMATION.search(spend_text(rows, frame=frame))
+                or PRICE_OR_CONFIRMATION.search(merged(rows))
+                or store_grid(rows, frame=frame))
+
+
 def price_near(rows, row, *, frame=None):
     """Do not discard even a weak badge-shaped symbol next to a number."""
     rows = list(rows)
@@ -89,8 +97,34 @@ def price_near(rows, row, *, frame=None):
     return False
 
 
+def reward_neighbor_reference(rows, frame):
+    """Read-only identity of the two live series beside an ended reward.
+
+    A single uncertain currency glyph may obscure the trial crest. No filtered
+    rows or target ever leave this helper. Actual inputs still require clean OCR.
+    """
+    from .mp_hub import active_pair_before_reward
+    from .mp_event_screen import TRIAL_TIERS
+    from .screen_evidence import Evidence
+    canvas, layout = try_to_height_720p(frame)
+    if canvas is None:
+        return None
+    marks = isolated_symbols(canvas, rows) if risk_words(rows) else ()
+    if marks and (compact(marks[0].get("text")) != "¥" or not 0 < confidence(marks[0]) < .55):
+        return None
+    pair = active_pair_before_reward([w for w in rows if w not in marks], canvas)
+    if not pair:
+        return None
+    left, trial, master, _ = pair
+    area = layout.bounds_ltrb_to_canvas((588, 193, 692, 237), "center", v_anchor="center")
+    rank = Evidence.for_frame(rows, canvas).unique(area, TRIAL_TIERS, .90)
+    if not rank or rank.height < 24:
+        return None
+    return left.text, trial.text, master.text, rank.text
+
+
 def _trial_badge_stars(rows, frame, token, hub):
-    """Check the two small gold stars above the trial rank. Wait only."""
+    """Check a single rookie star or the two smaller gold stars. Wait only."""
     import cv2
     from .mp_event_pool import Event
     from .mp_event_screen import TRIAL_TIERS
@@ -101,26 +135,30 @@ def _trial_badge_stars(rows, frame, token, hub):
         return False
     mw, mh = canvas.shape[1], canvas.shape[0]
     dy_mid = layout.extra_height // 2
-    if hub and hub.world and upper_entry(rows, frame=canvas):
+    if hub and hub.world and Event.TRIAL in hub.centers and upper_entry(rows, frame=canvas):
         cx = hub.centers[Event.TRIAL]
     else:
         from .mp_closed import season_cards
         trial = next((c for c in season_cards(canvas, rows) if c.slot is Event.TRIAL), None)
-        if not trial:
+        if trial:
+            cx = trial.x
+        elif reward_neighbor_reference(rows, canvas):
+            cx = round(layout.x_to_canvas(640, "center"))
+        else:
             return False
-        cx = trial.x
     pt = center(token["box"], max_width=mw, max_height=mh)
     if not pt:
         return False
     x, y = pt
-    if (abs(abs(x-cx)-14) > 5 or abs(y-(178 + dy_mid)) > 5
+    single = abs(x-cx) <= 5 and confidence(token) < .55
+    if ((not single and abs(abs(x-cx)-14) > 5) or abs(y-(178 + dy_mid)) > 5
             or not all(9 <= z <= 32 for z in token["box"][2:])
             or not isolated_symbols(canvas, rows)):
         return False
     ranks = [r for r in rows if confidence(r) >= .90 and (q := center(r.get("box"), max_width=mw, max_height=mh))
              and abs(q[0]-cx) <= 18 and 206 + dy_mid <= q[1] <= 237 + dy_mid and r["box"][3] >= 24
              and compact(r["text"]) in TRIAL_TIERS]
-    if len(ranks) != 1:
+    if len(ranks) != 1 or (single and compact(ranks[0]["text"]) != TRIAL_TIERS[0]):
         return False
     y0, y1 = 166 + dy_mid, 193 + dy_mid
     x0, x1 = max(0, int(cx) - 36), min(mw, int(cx) + 36)
@@ -128,9 +166,10 @@ def _trial_badge_stars(rows, frame, token, hub):
         return False
     gold = cv2.inRange(canvas[y0:y1, x0:x1], (75, 150, 180), (230, 255, 255))
     shapes = sorted(cv2.connectedComponentsWithStats(gold)[2][1:], key=lambda b: b[0])
-    if len(shapes) != 2:
+    positions = (35,) if single else (21, 50)
+    if len(shapes) != len(positions):
         return False
-    for expected, (left, top, w, h, area) in zip((21, 50), shapes):
+    for expected, (left, top, w, h, area) in zip(positions, shapes):
         if (abs(left+w/2-expected) > 2 or abs(top+h/2-12) > 2
                 or not 12 <= w <= 15 or not 11 <= h <= 15 or not 70 <= area <= 108):
             return False
@@ -289,6 +328,47 @@ def risk_record(rows, action, target, *, frame=None):
                               nearby=[m for row in rows if target and (p := center(row.get("box"), max_width=mw, max_height=mh))
                                       and abs(p[0]-target[0])<=145 and abs(p[1]-target[1])<=45
                                       for m in SPEND.findall(merged([row]))]))
+
+
+def filter_brand_art(rows, frame, *, bgr=True):
+    """Identify the static brand grid behind the two sort switches.
+
+    The blue strokes of the third-row logo overlap the generic price ROI.
+    Require *every byte* of the entire prospective button to match the clean
+    artwork. Another renderer or even one extra pixel fails closed. This proof
+    can only disambiguate unpaired paint, never a label, amount or modal.
+    """
+    from hashlib import sha256
+    from .currency_guard import PURCHASE_MODAL_ROIS_720P
+    from .screen_evidence import Evidence
+
+    if getattr(frame, "shape", ()) != (720, 1280, 3):
+        return False
+    words = Evidence.for_frame(rows, frame)
+    if not words.unique((42, 70, 245, 126), {"筛选条件"}, .9):
+        return False
+    if (event_menu_warning(frame, rows) or risk_words(rows)
+            or re.search(r"购买|刷新|交易|是否|解锁|跳过|立即|收取|获得|券|付费|花费|[¥￥$€£]", merged(rows))):
+        return False
+    for rect, labels in (
+        ((44, 122, 205, 173), {"品牌"}),
+        ((44, 183, 205, 240), {"已拥有"}),
+        ((44, 256, 235, 301), {"排序方式"}),
+        ((40, 299, 148, 329), {"升序", "降序"}),
+        ((44, 331, 215, 378), {"星级"}),
+        ((44, 390, 215, 455), {"性能分"}),
+        ((66, 570, 353, 640), {"完成"}),
+    ):
+        if not words.unique(rect, labels, .85):
+            return False
+    x, y, w, h = PURCHASE_MODAL_ROIS_720P["right_btn"]
+    if any(token.text.upper() != "ARTEGA" or abs(token.x-x) > 4 or abs(token.y-(y+30)) > 4
+           for token in words.region((x, y, x+w, y+h), 0)):
+        return False
+    pixels = frame[y:y+h, x:x+w]
+    if not bgr:
+        pixels = pixels[..., ::-1]
+    return sha256(pixels.tobytes()).hexdigest() == "f789dcdf49fc7154b91157f7d4888edc0043b74c9005e56f493c99454be56552"
 
 
 def vehicle_art(rows, frame, *, bgr=True):

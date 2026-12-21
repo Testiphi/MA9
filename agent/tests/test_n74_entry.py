@@ -46,8 +46,14 @@ class SeasonEntryTests(unittest.TestCase):
 
     def test_season_countdown_cannot_clear_any_other_risk(self):
         rows = self.season()
-        self.assertEqual(entry.guard_reason(self.frame, rows), "forbidden_purchase_close_x")
+        from ma9_agent.common_popups import classify_common_popup
+        self.assertEqual(entry.guard_reason(self.frame, rows), "forbidden_purchase_no_safe_dismiss")
+        self.assertIsNone(classify_common_popup(rows, frame=self.frame).target)
         self.assertEqual(entry._season_clock(self.frame, rows), 40115)
+        from popup_fixtures import paint_close
+        stacked = self.frame.copy()
+        paint_close(stacked, 1000, 190)
+        self.assertIsNone(entry._season_clock(stacked, rows))
         for i in range(len(rows)):
             self.assertIsNone(entry._season_clock(self.frame, rows[:i] + rows[i+1:]))
         for word in ("取消", "￥", "充值", "购买", "是否", "并行存取", "价格", "其他设备", "授权", "不再显示"):

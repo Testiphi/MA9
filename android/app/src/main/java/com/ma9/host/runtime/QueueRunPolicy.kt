@@ -43,3 +43,39 @@ internal class QueueRunPolicy {
         return true
     }
 }
+
+/**
+ * Per invocation, kept across account reconnects. Final reports may repeat a live
+ * callback or recover a missing callback. Only newly verified deltas reach the UI.
+ */
+internal class LootRunLedger(
+    private val requested: Int,
+    private val credit: (Int, Int, Int) -> Unit,
+) {
+    private var session: String? = null
+    private var rounds = 0
+    private var coins = 0
+    private var rate = 0
+    private var valid = true
+
+    fun observe(id: Any?, settled: Any?, earned: Any?, perHour: Any?): Boolean {
+        if (!valid) return false
+        if (id !is String || id.isBlank() || (session != null && id != session) ||
+            settled !is Int || earned !is Int || perHour !is Int ||
+            (requested != -1 && (requested !in 1..20 || settled > requested)) ||
+            settled < rounds || earned < coins || perHour < 0 ||
+            earned - coins > 20000L * (settled - rounds) ||
+            (settled == rounds && perHour != rate)
+        ) {
+            valid = false
+            return false
+        }
+        session = id
+        if (settled == rounds) return true
+        credit(settled - rounds, earned - coins, perHour)
+        rounds = settled
+        coins = earned
+        rate = perHour
+        return true
+    }
+}

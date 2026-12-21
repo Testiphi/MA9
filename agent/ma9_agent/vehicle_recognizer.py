@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from .vision_nodes import recognize
+
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -42,7 +44,7 @@ def recognize_visible(context: Any, frame: Any, candidates: list[VehicleCandidat
     """Return name boxes and conservative click suggestions; never send input."""
     results: list[dict[str, Any]] = []
     for candidate in candidates:
-        detail = context.run_recognition(candidate.entry, frame)
+        detail = recognize(context, candidate.entry, frame)
         if not detail or not detail.hit or detail.box is None:
             continue
         x, y, width, height = map(int, detail.box)

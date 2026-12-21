@@ -1,43 +1,46 @@
-# MA9 安卓独立宿主（MVP 第一阶段 · 手机一键收菜）
+# MA9 安卓独立宿主
 
-本目录为独立于 Windows/MFA 桌面端的原生安卓宿主工程，采用 **Kotlin + Chaquopy + ONNX Runtime (PP-OCRv5) + MediaProjection + AccessibilityService** 架构，零重写复用 [agent/ma9_agent](../agent/ma9_agent) 核心业务模块（44 个核心模块已通过零 `maa` 依赖校验）。
+在安卓设备上完成截屏、识别、选车、驾驶和结算，运行期间无需连接电脑。Kotlin 管理录屏、触控、前台服务和悬浮窗。Chaquopy 加载[两端共用的 Python 业务代码](../agent/ma9_agent/)，端侧通过 ONNX Runtime 运行 OCR。
 
----
+## 首次使用
 
-## 一、分阶段范围
+1. 在 MA9 首页开启悬浮窗与无障碍。竞速前启动 Shizuku 并授权 MA9，确认首页显示多指服务就绪。
+2. 启动录屏并选择共享整个屏幕，切到游戏。可在悬浮窗的「工具」中做页面自检、延迟与多指校准。平板分辨率、画幅或系统显示设置变化后，先重新预演。
+3. 在「任务」中选择预演，核对车型、性能分、剩余油量和票价。预演只检查到发车前。实车仅使用现有资源。车辆战利品只允许 0 票入口。
+4. 运行时可从「战绩」和「日志」核对进展。需要立即停止时，可用音量下键、悬浮窗或通知栏停止按钮。停止后先核对当前游戏画面，避免重复发车。
 
-### 第一阶段（当前已实现 · 低风险非竞速版）
-无需 Root、无需 Shizuku、无需多点触控，开放 4 项安全入口：
-1. **页面自检（`screen_probe`）**：只读截屏 + 端侧 PP-OCRv5 识别 + `ViewportLayout` 宽高比/挖孔安全区与 `nav_index` 页面节点诊断，零点击。
-2. **免费福利（`free_rewards`）**：复用 `FreeRewardsSession`（`claim` / `inspect`），自动巡检并领取商店白名单免费包（严格排除车手联会）、每日目标、俱乐部里程碑与传奇通行证免费档。
-3. **狂飙寻宝（`treasure_hunt`）**：复用 `TreasureHuntSession`（`run` / `inspect`），每日顺带领取免费随机币与任务币、投满 3 枚普通随机币并回领进度奖励。
-4. **推送配置与测试（`webhook_test`）**：应用沙盒内读写 `config/webhook.json`，原生直连企业微信 / 飞书 / 钉钉 / Bark / Server酱 / ntfy / Discord / Slack / 通用 JSON 九类通道。
+## 基础循环
 
-安全底线：
-- **硬件级紧急停止**：无障碍服务监听实体 **音量下键（`KEYCODE_VOLUME_DOWN`）**，联合悬浮窗红色 `■ 停止` 按钮与通知栏停止按钮写入原子标志 `EmergencyStopBus`，Python `CallableDevicePort.stopping()` 实时感知并安全收尾。
-- **避让计分板悬浮窗**：默认停靠横屏顶栏中偏左空隙，避开左上角返回/进度计分板与右上角双币/主页图标，任务启动后自动收起快捷栏，并支持拖拽避让异形挖孔。
-- **沙盒双根隔离**：只读资源（`data/`、`assets/resource/image/`、`ocr/`）解包至 `noBackupFilesDir/ma9_bundle`；配置、断点与运行日志统一写入 `filesDir/ma9_data/{config,debug,output,logs}`。
+在多人任务的实车参数区选择「常规一轮」或「常规 2 小时」。每轮按多人上 1 局、多人中 1 局、车辆战利品 2 局执行。多人项目达到里程碑上限后跳过。降段、掉分或无法确认赛后评级时停掉对应项目。结算和余额核对失败时停止循环，保留现场。
 
-### 第二阶段（架构已预留 · 实时驾驶版）
-- 已预留 [ShizukuInputBackend.kt](app/src/main/java/com/ma9/host/input/ShizukuInputBackend.kt) 三槽多指触控接口（`contact 1/2/3`）及 `MaaTDTouchActuator` 无障碍单手势「漂移瞬放重按」兜底；
-- 待完成真机 Shizuku 通道联调与端侧截屏帧延迟校准后，逐步开放 `车辆战利品`、`每日/赛季赛事`、`多人` 与 `擂台`。
+- 多人上按经典系列赛识别，多人中按试驾挑战的分栏和试驾标签识别。车名横滚时等待重新核验。残缺车名不能授权发车。
+- 战利品逐局读取加载页。周表只用于交叉检查。确认目标车缺油时按可用车或冷却策略处理，不购买补给。达到时间预算后停止发新局，已开始的比赛照常结算。
+- 「常规 8 小时」需要已有完整的两小时验收记录。调试版的一次性满分测试只用于经过授权的设备验收，不能通过普通方案导入、重启或者重复点击续用。
+- 顶号后是否重连由「设置」决定。可选不顶、立即、等待 30 或 60 分钟。免费福利、狂飙寻宝、每日赛事和赛季特赛也有单项入口，各自遵守独立的资源和领奖限制。
 
----
+## 开发与构建
 
-## 二、端侧构建与打包说明（含 HBuilderX 环境说明）
+在仓库根目录初始化子模块并准备 Python 虚拟环境。首次运行 `tools/configure.py` 导入中文 OCR 模型。没有桌面运行包时，会从同一子模块提取并校验英文识别模型。安卓工程使用 JDK 17、Gradle 8.7、Android SDK 34、Chaquopy Python 3.10，目标 ABI 为 arm64-v8a。构建脚本可读取环境变量和本机 `local.properties`。HBuilderX 自带的 JDK 也可使用。
 
-1. **资源同步（纯离线，不含任何个人数据）**：
-   ```powershell
-   .\.venv\Scripts\python.exe -X utf8 -B tools\prepare_android_bundle.py
-   ```
-   将自动把干净的 `ma9_agent/*.py`、`data/generated/vehicle_catalog.json`、`assets/resource/image/` 与仓内 PP-OCRv5 模型（`det.onnx` / `rec.onnx` / `keys.txt`）同步至 `android/app/src/main/python/` 与 `android/app/src/main/assets/ma9_bundle/`（已在 `android/.gitignore` 忽略，不污染 Git）。
+```powershell
+git submodule update --init --recursive
+if ($LASTEXITCODE -ne 0) { throw "初始化子模块失败" }
+.\.venv\Scripts\python.exe -X utf8 -B tools\configure.py
+if ($LASTEXITCODE -ne 0) { throw "配置 OCR 模型失败" }
+powershell -ExecutionPolicy Bypass -File .\android\build_apk.ps1 -BuildType debug -FullData -Offline
+$buildExit = $LASTEXITCODE
+gradle --stop
+gradle --status
+if ($buildExit -ne 0) { throw "APK 构建失败" }
+```
 
-2. **关于本机 HBuilderX 与 Gradle/Chaquopy**：
-   - 本工程使用 **Chaquopy Gradle 插件** 内嵌 CPython 3.10（匹配 Chaquopy 官方 `arm64-v8a` `opencv-python-headless==4.5.1.48` + `numpy==1.26.2` 预编译轮子），需通过 **Android Gradle** 编译 APK（HBuilderX 的 uni-app 云/本地打包通道不支持 Chaquopy Gradle 插件）。
-   - `android/build_apk.ps1` 会自动探测并复用本机 HBuilderX 内置的 **Amazon Corretto OpenJDK 17**、便携目录 `Software\AndroidBuild\{sdk,gradle,gradle-home,python310}`（或 `local.properties` / `ANDROID_HOME`），一键编译：
-   ```powershell
-   .\android\build_apk.ps1 -BuildType debug
-   # 若直连 Google Maven / SDK 受限，可显式透传系统代理（默认不走代理）：
-   .\android\build_apk.ps1 -BuildType debug -UseSystemProxy
-   ```
-   或直接用 Android Studio 打开 `android/` 目录点击 **Build APK**。
+上面的命令要求 Gradle 已加入 PATH 并使用相同的 JDK 和 Gradle 用户目录。首次构建若尚无缓存，先准备 Gradle 与 Python 依赖。仅同步资源可使用 `-StageOnly`。完整竞速构建须带 `-FullData`。
+
+[资源准备脚本](../tools/prepare_android_bundle.py)同步业务代码、车辆与赛道数据、识别规则、模板和 OCR 模型。生成目录已忽略。只读资源解包至 `noBackupFilesDir/ma9_bundle`。配置、断点、日志和驾驶磁带写入 `filesDir/ma9_data`。本机配置、密钥、日志、个人截图与 APK 不入库。
+
+## 两端共用的验证入口
+
+- 修改识别或业务规则时，先改[共用层](../agent/ma9_agent/)，将原图反例转换为离线回归。画布坐标使用 [ViewportLayout](../agent/ma9_agent/viewport.py) 的水平和垂直锚点。高屏模板检查原始尺度、画布高度比例的平方根和高度比例。
+- [构建核对工具](../tools/check_vision_bundle.py)的 `--pair` 比较实际 APK 与桌面包，`--cycle-cases` 可再读本地标注清单。原图和清单不随安装包发布。[节点回放](../tools/replay_vision_nodes.py)支持真实截图、跨比例合成画布与缺失控件反例。
+- [桌面基础循环](../tools/run_basic_cycle.py)和[端侧调度](../agent/ma9_agent/android_host.py)共用[轮转规则](../agent/ma9_agent/basic_cycle.py)。[循环核对](../tools/audit_basic_cycle.py)可对照会话、宿主回执与业务日志。[战利品核对](../tools/audit_daily_loot.py)逐局检查选车、发车、地图、驾驶、结算和收益。
+- 推送由用户在本机配置。开发回归通过模拟请求检查负载和脱敏，默认不向外部发送通知。

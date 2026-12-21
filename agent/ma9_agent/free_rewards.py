@@ -15,21 +15,16 @@ Every tap requires two-frame stationary confirmation and non-decreasing ``(blue_
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from pathlib import Path
 import re
-import time
 from typing import Any
 
 import cv2
 
-from . import daily_event_screen as daily_screen
-from .currency_guard import has_blue_token_pixels
 from .milestone_archive import archive_star_or_unlock, record_session_event
-from .nav_index import NavEdge, NavExplorer, ScreenObservation, is_gold_yellow_button
-from .popup_vision import star_notice_later
-from .screen_evidence import center, compact, confidence, merged
-from .screen_risk import CRITICAL
-from .viewport import ViewportLayout
+from .nav_index import NavEdge, NavExplorer, ScreenObservation
+from .reward_controls import checked, free_pack, milestone, mission_claim, reward_control
+from .screen_evidence import compact, confidence, merged, only
+from .screen_risk import CRITICAL, spend_text
 
 
 @dataclass
@@ -74,6 +69,97 @@ class FreeRewardsReport:
         }
 
 
+def settle_rewards(explorer, expected, *, source, archive, treasure=False, allow_pack=False,
+                   require_transition=True, prev_random_coins=None, handoff=False):
+    """Shared, bounded reward loop. A blank, blocked or unrelated frame breaks a pair."""
+    stealth = getattr(explorer.port, "set_overlay_stealth", None)
+    hidden = bool(callable(stealth) and stealth(True))
+    previous = None
+    left_origin = not require_transition
+    try:
+        for step in range(28 if treasure else 32):
+            if explorer.stop_check():
+                raise RuntimeError("stopped")
+            explorer.sleep(.65 if step else 1.45)
+            frame, rows, obs = explorer.observe()
+            if frame.mean() <= 12:
+                left_origin = True
+                previous = None
+                continue
+            if archive is not None:
+                archive(frame, rows, source=source)
+            text = merged(rows)
+            if CRITICAL.search(text) or CRITICAL.search(spend_text(rows, frame=frame)):
+                raise RuntimeError("critical_popup_during_reward_settle")
+            if (re.search(r"确认消费|是否购买|点券不足|蓝币不足", text)
+                    or ((treasure or obs.node_id != "shop.packs") and "购买商品包" in text)):
+                raise RuntimeError("unexpected_purchase_prompt_during_reward_settle")
+
+            on_target = obs.node_id == expected if treasure else obs.node_id.startswith(expected)
+            on_board = treasure and expected == "season.treasure_hunt"
+            count = obs.discovered.get("random_coins")
+            busy = on_board and not obs.discovered.get("ready")
+            banner = "多余的卡牌将被兑换为红币" in text
+            if (not on_target or busy or banner
+                    or (on_board and prev_random_coins is not None and count is not None and count < prev_random_coins)):
+                left_origin = True
+
+            current = reward_control(frame, rows, obs, allow_pack=allow_pack)
+            if current is not None:
+                if current.stable_with(previous):
+                    explorer.tap_canvas(*current.point)
+                    previous = None
+                else:
+                    previous = current
+                continue
+            previous = None
+            if handoff and obs.node_id not in ("reward.reveal", "unknown"):
+                return obs
+            if on_target and not busy and not banner and (treasure or obs.balances is not None):
+                min_wait = (7 if on_board else 4) if treasure else 3
+                if left_origin or step >= min_wait:
+                    return obs
+        return explorer.observe()[2]
+    finally:
+        if hidden:
+            stealth(False)
+
+
+def finish_reward_handoff(explorer, obs):
+    """Recover a pending reveal without granting permission for any new pack."""
+    if obs.node_id != "reward.reveal":
+        return obs
+    return settle_rewards(explorer, "home.", source="奖励收尾", archive=None,
+                          require_transition=False, handoff=True)
+
+
+def wait_missions_panel(explorer, expected_node, *, interval_s=.60, max_polls=7):
+    """Both mission tabs need the same complete list, geometry and safe control twice."""
+    previous = None
+    frame, rows, obs = explorer.observe(reuse_if_unchanged=True)
+    for poll in range(max_polls):
+        if explorer.stop_check():
+            raise RuntimeError("stopped")
+        if poll:
+            explorer.sleep(interval_s)
+            frame, rows, obs = explorer.observe()
+        if obs.node_id != expected_node or obs.layout is None:
+            return frame, rows, obs, False
+        claims = obs.discovered.get("claimable_missions", [])
+        signature = tuple((x // 8, y // 8, compact(c.get("label")))
+                          for c in claims for x, y in (c["center"],))
+        target = mission_claim(frame, rows, obs)
+        if previous is not None:
+            last_layout, last_list, last_target = previous
+            if obs.layout == last_layout and signature == last_list:
+                if not claims or (target is not None and target.stable_with(last_target)):
+                    return frame, rows, obs, True
+            else:
+                explorer.emit_log("任务列表已刷新，等待稳定")
+        previous = obs.layout, signature, target
+    return frame, rows, obs, False
+
+
 class FreeRewardsSession:
     # Explicit Shop free-pack tab allowlist ("车手联会" / "车联" deliberately excluded per boundary)
     DEFAULT_SHOP_TABS: tuple[str, ...] = ("卡牌包", "狂飙寻宝", "特殊赛事", "多人游戏")
@@ -95,10 +181,6 @@ class FreeRewardsSession:
         self.allowed_shop_tabs = tuple(shop_tabs) if shop_tabs is not None else self.DEFAULT_SHOP_TABS
         self.report = FreeRewardsReport(mode=mode)
 
-    def _tap_720p(self, _frame, x720: int, y720: int, *, anchor: str = "center", v_anchor: str = "top") -> None:
-        self.explorer.invalidate_observation_cache()
-        self.explorer.port.tap(x720, y720, anchor=anchor, v_anchor=v_anchor)
-
     def _swipe_720p(
         self,
         _frame,
@@ -111,7 +193,10 @@ class FreeRewardsSession:
         anchor: str = "center",
     ) -> None:
         self.explorer.invalidate_observation_cache()
-        self.explorer.port.swipe(x0, y0, x1, y1, duration_ms, anchor=anchor)
+        if self.explorer.stop_check():
+            raise RuntimeError("stopped")
+        if self.explorer.port.swipe(x0, y0, x1, y1, duration_ms, anchor=anchor) is False:
+            raise RuntimeError("nav_swipe_failed")
 
     def _check_archive(self, frame, rows, source: str) -> None:
         saved = archive_star_or_unlock(
@@ -126,123 +211,8 @@ class FreeRewardsSession:
             self.report.archived_screenshots.append(rel)
 
     def _settle_pack_opening(self, expected_return_prefix: str, *, source: str) -> ScreenObservation:
-        """Advance through Shop pack-detail modal, card-pack carousels, and ``继续`` screens back to ``expected_return_prefix``."""
-        stealth_fn = getattr(self.explorer.port, "set_overlay_stealth", None)
-        stealth_active = bool(callable(stealth_fn) and stealth_fn(True))
-        try:
-            return self._settle_pack_opening_inner(expected_return_prefix, source=source)
-        finally:
-            if stealth_active:
-                stealth_fn(False)
-
-    def _settle_pack_opening_inner(self, expected_return_prefix: str, *, source: str) -> ScreenObservation:
-        prev_continue: tuple[int, int] | None = None
-        prev_star_later: tuple[int, int] | None = None
-        prev_modal_free: tuple[int, int] | None = None
-        left_origin = False
-
-        for step in range(32):
-            if self.explorer.stop_check():
-                raise RuntimeError("stopped")
-            self.explorer.sleep(0.65 if step else 1.45)
-            frame, rows, obs = self.explorer.observe()
-            if frame.mean() <= 12:
-                left_origin = True
-                continue
-            self._check_archive(frame, rows, source=source)
-
-            text = merged(rows)
-            if CRITICAL.search(text):
-                raise RuntimeError("critical_popup_during_pack_settle")
-            if re.search(r"确认消费|是否购买|点券不足|蓝币不足", text) or (
-                obs.node_id != "shop.packs" and "购买商品包" in text
-            ):
-                raise RuntimeError(f"unexpected_purchase_prompt_during_settle: {text[:80]}")
-
-            if (
-                not obs.node_id.startswith(expected_return_prefix)
-                or "此包内可能包含的物品" in text
-                or "点击任意位置跳过" in text
-                or "你获得了这些奖励" in text
-                or "多余的卡牌将被兑换为红币" in text
-            ):
-                left_origin = True
-
-            # 0. Two-step Shop card pack preview modal ("此包内可能包含的物品" + bottom "免费")
-            fh, fw = int(frame.shape[0]), int(frame.shape[1])
-            eh = max(0, fh - 720)
-            if obs.node_id == "shop.pack_detail" or ("此包内可能包含的物品" in text and "掉落几率" in text):
-                prev_continue = None
-                mfree = obs.discovered.get("modal_free_point")
-                btn_txt = compact(daily_screen.text_in(rows, (465, 590, 785, 690 + eh), 0.50))
-                has_blue = has_blue_token_pixels(frame, (465, 590, 320, 100 + eh), min_hits=3)[0]
-                if (
-                    mfree is not None
-                    and btn_txt == "免费"
-                    and not has_blue
-                    and not re.search(r"[0-9¥￥$€£]|购买|广告", btn_txt)
-                ):
-                    pt_m = (int(mfree[0]), int(mfree[1]))
-                    if prev_modal_free and abs(pt_m[0] - prev_modal_free[0]) <= 6 and abs(pt_m[1] - prev_modal_free[1]) <= 6:
-                        self._tap_720p(frame, pt_m[0], pt_m[1])
-                        prev_modal_free = None
-                    else:
-                        prev_modal_free = pt_m
-                else:
-                    # Never tap a priced/cooldown modal button; close via pink X
-                    prev_modal_free = None
-                    cx_x, cy_x = obs.modal_close_x or (1176, 114 + eh // 2)
-                    self._tap_720p(frame, cx_x, cy_x)
-                continue
-            prev_modal_free = None
-
-            # 1. Handle star-up readiness notice strictly via white "稍后查看" (all aspect ratios)
-            star = star_notice_later(frame, rows)
-            if star is not None and star[0] is not None:
-                pt = star[0]
-                if prev_star_later and abs(pt[0] - prev_star_later[0]) <= 6 and abs(pt[1] - prev_star_later[1]) <= 6:
-                    self._tap_720p(frame, pt[0], pt[1])
-                    prev_star_later = None
-                    continue
-                prev_star_later = pt
-                continue
-            prev_star_later = None
-
-            # 2. Returned cleanly to target screen with readable balances
-            if obs.node_id.startswith(expected_return_prefix) and obs.balances is not None:
-                if "多余的卡牌将被兑换为红币" in text:
-                    # Wait for Trade Coins bottom banner to fade out so buttons at y=594 are clear
-                    continue
-                if left_origin or step >= 3:
-                    return obs
-                continue
-
-            # 3. Card reveal skip prompt ("点击任意位置跳过")
-            if "点击任意位置跳过" in text:
-                prev_continue = None
-                self._tap_720p(frame, 640, 664, v_anchor="bottom")
-                continue
-
-            # 4. Bottom-right or center "继续" button on "你获得了这些奖励" / Trade Coins / milestone reveal
-            cont_pt = None
-            mw, mh = max(1280, fw), max(720, fh)
-            for r in rows:
-                if confidence(r) >= 0.84 and compact(r.get("text", "")) == "继续":
-                    pt = center(r.get("box"), max_width=mw, max_height=mh)
-                    if pt and pt[1] >= 560 and pt[0] >= 520:
-                        cont_pt = (int(round(pt[0])), int(round(pt[1])))
-                        break
-            if cont_pt is not None:
-                if prev_continue and abs(cont_pt[0] - prev_continue[0]) <= 8 and abs(cont_pt[1] - prev_continue[1]) <= 8:
-                    self._tap_720p(frame, cont_pt[0], cont_pt[1])
-                    prev_continue = None
-                else:
-                    prev_continue = cont_pt
-                continue
-            prev_continue = None
-
-        _f, _r, final_obs = self.explorer.observe()
-        return final_obs
+        return settle_rewards(self.explorer, expected_return_prefix, source=source, archive=self._check_archive,
+                              allow_pack=self.claiming and expected_return_prefix == "shop.packs")
 
     def _claim_visible_shop_free_on_tab(self, tab_title: str, *, expect_free: bool = False) -> int:
         """Claim all verified gold-yellow ``免费`` buttons on the active Shop tab.
@@ -261,7 +231,8 @@ class FreeRewardsSession:
             if obs1.node_id != "shop.packs":
                 break
             active_now = str(obs1.discovered.get("active_tab") or "")
-            if "车手联会" in active_now or "车联" in active_now:
+            if (tab_title not in self.allowed_shop_tabs or tab_title != active_now
+                    or "车手联会" in active_now or "车联" in active_now):
                 break
             free_btns = obs1.discovered.get("free_buttons", [])
             if free_btns:
@@ -270,25 +241,17 @@ class FreeRewardsSession:
                         {"tab": tab_title, "count": len(free_btns)}
                     )
                     return len(free_btns)
-                target_cx, target_cy = free_btns[0]["center"]
-                # Two-frame stationary confirmation + strict text safety check
-                self.explorer.sleep(0.38)
+                first = free_pack(frame1, rows1, obs1, tab_title, self.allowed_shop_tabs)
+                if first is None:
+                    break
+                self.explorer.sleep(.38)
                 frame2, rows2, obs2 = self.explorer.observe()
-                if obs2.node_id != "shop.packs":
+                second = free_pack(frame2, rows2, obs2, tab_title, self.allowed_shop_tabs)
+                if second is None or not second.stable_with(first):
                     break
-                match2 = [
-                    b
-                    for b in obs2.discovered.get("free_buttons", [])
-                    if abs(b["center"][0] - target_cx) <= 6 and abs(b["center"][1] - target_cy) <= 6
-                ]
-                if not match2:
-                    continue
-                bx, by = match2[0]["center"]
-                nearby_txt = daily_screen.text_in(rows2, (bx - 80, by - 22, bx + 80, by + 22), 0.50)
-                if compact(nearby_txt) != "免费" or re.search(r"[0-9¥￥$€£]|购买|广告", nearby_txt):
-                    break
+                bx, by = second.point
                 self.explorer.emit_log(f"商店 · 领取 {tab_title} 免费包")
-                self._tap_720p(frame2, bx, by)
+                self.explorer.tap_canvas(bx, by)
                 self._settle_pack_opening("shop.packs", source=f"商店免费包:{tab_title}")
                 label = f"{tab_title}:免费包"
                 self.report.shop_free_claimed.append(label)
@@ -300,14 +263,16 @@ class FreeRewardsSession:
             divider_near_right = any(
                 "免费福利" in compact(r.get("text", ""))
                 and confidence(r) >= 0.70
-                and (r.get("box") or [0])[0] >= 880
+                and (r.get("box") or [0])[0] >= obs1.layout.x_to_canvas(880, "right")
                 for r in rows1
             )
             if swipes_done >= max_swipes:
                 break
             self.explorer.emit_log(f"商店 · 慢速滑动查看 {tab_title}")
             fh, fw = int(frame1.shape[0]), int(frame1.shape[1])
-            before_crop = frame1[200 : max(201, fh - 40), 260 : max(261, fw - 20)].copy()
+            left = round(obs1.layout.x_to_canvas(260, "left"))
+            right = round(obs1.layout.x_to_canvas(1260, "right"))
+            before_crop = frame1[200:fh-40, left:right].copy()
             if divider_near_right:
                 self._swipe_720p(frame1, 960, 295, 660, 295, 560)
             else:
@@ -316,10 +281,11 @@ class FreeRewardsSession:
             self.explorer.sleep(0.95)
             swipes_done += 1
             frame_after, _rows_after, obs_after = self.explorer.observe()
-            if obs_after.node_id != "shop.packs":
+            if (obs_after.node_id != "shop.packs" or obs_after.layout != obs1.layout
+                    or obs_after.discovered.get("active_tab") != tab_title):
                 break
             if not obs_after.discovered.get("free_buttons") and frame_after.shape == frame1.shape:
-                after_crop = frame_after[200 : max(201, fh - 40), 260 : max(261, fw - 20)]
+                after_crop = frame_after[200:fh-40, left:right]
                 if float(cv2.absdiff(before_crop, after_crop).mean()) < 3.0:
                     # Hit right end: if this tab was flagged with a free badge and nothing claimed yet,
                     # do up to 2 controlled back-drags in case the card was already scrolled off the left edge.
@@ -355,9 +321,6 @@ class FreeRewardsSession:
                 )
                 self.explorer.emit_log(f"商店 · 优先检查当前分类 {landing_tab}")
                 self._claim_visible_shop_free_on_tab(landing_tab, expect_free=landing_has_badge)
-        elif not landing_tab and obs.discovered.get("free_buttons"):
-            self.explorer.emit_log("商店 · 发现当前页免费福利，优先领取")
-            self._claim_visible_shop_free_on_tab("当前分类", expect_free=True)
 
         for sidebar_pass in range(2):
             frame, _rows, obs = self.explorer.observe(reuse_if_unchanged=True)
@@ -385,15 +348,21 @@ class FreeRewardsSession:
                 f_cur, _r_cur, obs_cur = self.explorer.observe(reuse_if_unchanged=True)
                 if obs_cur.node_id != "shop.packs":
                     break
-                live_tab = next(
-                    (t for t in obs_cur.discovered.get("shop_tabs", []) if t["title"] == title),
-                    None,
-                )
+                live_tab = only(t for t in obs_cur.discovered.get("shop_tabs", []) if t["title"] == title)
                 if live_tab is None:
                     continue
                 if str(obs_cur.discovered.get("active_tab") or "") != title:
+                    first = checked(f_cur, _r_cur, obs_cur, "tab", live_tab["center"], title)
+                    if first is None:
+                        continue
+                    self.explorer.sleep(.32)
+                    frame2, rows2, obs2 = self.explorer.observe()
+                    next_tab = only(t for t in obs2.discovered.get("shop_tabs", []) if t["title"] == title)
+                    second = next_tab and checked(frame2, rows2, obs2, "tab", next_tab["center"], title)
+                    if not second or not second.stable_with(first):
+                        continue
                     self.explorer.emit_log(f"商店 · 切换分类 {title}")
-                    self._tap_720p(f_cur, live_tab["center"][0], live_tab["center"][1], anchor="left")
+                    self.explorer.tap_canvas(*second.point)
                     self.explorer.sleep(0.95)
                 self._claim_visible_shop_free_on_tab(title, expect_free=has_badge or shop_badge_lit)
 
@@ -405,48 +374,6 @@ class FreeRewardsSession:
                     self.explorer.sleep(0.95)
 
         self.explorer.navigate_to("home.*")
-
-    @staticmethod
-    def _mission_list_signature(claimable: list[dict[str, Any]]) -> tuple[tuple[int, int, str], ...]:
-        """Full-panel signature across ALL claimable rows so multi-device sync shrinkage resets stability."""
-        return tuple(
-            (
-                int(round(c["center"][0])) // 8,
-                int(round(c["center"][1])) // 8,
-                compact(c.get("label", ""))[:16],
-            )
-            for c in claimable
-        )
-
-    def _wait_missions_panel_stable(
-        self,
-        expected_node: str,
-        *,
-        interval_s: float = 0.60,
-        max_polls: int = 7,
-    ) -> tuple[Any, list[dict], ScreenObservation, bool]:
-        """Wait until the entire claimable-mission list stays unchanged across 2 consecutive fresh reads.
-
-        Guards against multi-device server-sync lag where stale gold ``领取`` rows pop out one by one
-        right after opening ``每日目标``.
-        """
-        prev_sig: tuple[tuple[int, int, str], ...] | None = None
-        frame, rows, obs = self.explorer.observe(reuse_if_unchanged=True)
-        for poll in range(max_polls):
-            if self.explorer.stop_check():
-                raise RuntimeError("stopped")
-            if poll > 0:
-                self.explorer.sleep(interval_s)
-                frame, rows, obs = self.explorer.observe()
-            if obs.node_id != expected_node:
-                return frame, rows, obs, False
-            sig = self._mission_list_signature(obs.discovered.get("claimable_missions", []))
-            if prev_sig is not None and sig == prev_sig:
-                return frame, rows, obs, True
-            if prev_sig is not None and sig != prev_sig:
-                self.explorer.emit_log("每日目标 · 检测到多端同步刷新，等待列表稳定...")
-            prev_sig = sig
-        return frame, rows, obs, False
 
     def process_daily_goals(self) -> None:
         self.explorer.emit_log("免费福利 · 检查每日目标")
@@ -466,7 +393,7 @@ class FreeRewardsSession:
             return
 
         for _ in range(7):
-            frame2, rows2, obs2, stable = self._wait_missions_panel_stable("missions.daily_goals")
+            frame2, rows2, obs2, stable = wait_missions_panel(self.explorer, "missions.daily_goals")
             if obs2.node_id != "missions.daily_goals":
                 break
             if not stable:
@@ -480,13 +407,8 @@ class FreeRewardsSession:
                 break
             target = claimable[0]
             bx, by = target["center"]
-            btn_txt = daily_screen.text_in(rows2, (bx - 55, by - 22, bx + 55, by + 22), 0.50)
-            if "领取" not in compact(btn_txt) or "广告" in btn_txt or "前往" in btn_txt or "跳过" in btn_txt:
-                break
-            if not is_gold_yellow_button(frame2, (max(960, bx - 70), max(155, by - 20), min(int(frame2.shape[1]) - 8, bx + 45), min(int(frame2.shape[0]) - 8, by + 20))):
-                break
             self.explorer.emit_log("每日目标 · 点击领取")
-            self._tap_720p(frame2, bx, by)
+            self.explorer.tap_canvas(bx, by)
             self.explorer.sleep(1.0)
             # Check if claiming triggered the combo daily pack reveal
             _fa, _ra, obsa = self.explorer.observe()
@@ -512,7 +434,7 @@ class FreeRewardsSession:
             return
 
         for _ in range(5):
-            frame1, _rows1, obs1 = self.explorer.observe(reuse_if_unchanged=True)
+            frame1, rows1, obs1 = self.explorer.observe(reuse_if_unchanged=True)
             if obs1.node_id != "home.club":
                 break
             pt1 = obs1.discovered.get("club_milestone_point")
@@ -521,18 +443,15 @@ class FreeRewardsSession:
             if not self.claiming:
                 self.report.inspected_available["club_milestone_ready"] = True
                 break
-            self.explorer.sleep(0.38)
-            frame2, rows2, obs2 = self.explorer.observe()
-            pt2 = obs2.discovered.get("club_milestone_point")
-            if obs2.node_id != "home.club" or not pt2:
+            first = milestone(frame1, rows1, obs1)
+            if first is None:
                 break
-            if abs(pt1[0] - pt2[0]) > 6 or abs(pt1[1] - pt2[1]) > 6:
-                continue
-            eh_club = max(0, int(frame2.shape[0]) - 720)
-            if re.search(r"购买|消费|点券|[¥￥$€£]", daily_screen.text_in(rows2, (920, 470, 1210, 600 + eh_club), 0.50)):
+            self.explorer.sleep(.38)
+            second = milestone(*self.explorer.observe())
+            if second is None or not second.stable_with(first):
                 break
             self.explorer.emit_log("俱乐部 · 领取里程碑")
-            self._tap_720p(frame2, pt2[0], pt2[1])
+            self.explorer.tap_canvas(*second.point)
             self._settle_pack_opening("home.club", source="俱乐部里程碑")
             self.report.club_milestones_claimed += 1
             record_session_event(self.explorer.root, "club_milestone", "领取俱乐部里程碑")
@@ -550,18 +469,12 @@ class FreeRewardsSession:
             if not self.claiming:
                 self.report.inspected_available["legend_pass_claim_all"] = True
             else:
-                self.explorer.sleep(0.38)
-                frame2, rows2, obs2 = self.explorer.observe()
-                pt2 = obs2.discovered.get("claim_all_point")
-                if (
-                    obs2.node_id == "pass.rewards"
-                    and pt2
-                    and abs(pt1[0] - pt2[0]) <= 6
-                    and abs(pt1[1] - pt2[1]) <= 6
-                ):
-                    btn_txt = compact(daily_screen.text_in(rows2, (pt2[0] - 85, pt2[1] - 24, pt2[0] + 85, pt2[1] + 24), 0.60))
-                    if btn_txt == "全部领取" and pt2[0] >= 975 and pt2[1] >= 625:
-                        self._tap_720p(frame2, pt2[0], pt2[1])
+                first = milestone(*self.explorer.observe(reuse_if_unchanged=True))
+                if first is not None and first.page == "pass.rewards":
+                    self.explorer.sleep(.38)
+                    second = milestone(*self.explorer.observe())
+                    if second is not None and second.stable_with(first):
+                        self.explorer.tap_canvas(*second.point)
                         self._settle_pack_opening("pass.rewards", source="传奇通行证免费奖励")
                         self.report.legend_pass_claimed = True
                         record_session_event(self.explorer.root, "legend_pass", "领取通行证免费奖励")
@@ -582,6 +495,10 @@ class FreeRewardsSession:
 
     def run(self) -> FreeRewardsReport:
         _f, _r, start_obs = self.explorer.observe()
+        start_obs = finish_reward_handoff(self.explorer, start_obs)
+        if start_obs.node_id == "reward.reveal":
+            self.report.status = "nav_stalled"
+            return self.report
         if start_obs.node_id == "modal.promo" and start_obs.modal_close_x is not None:
             start_obs = self.explorer.navigate_to("home.*")
         self.report.start_balances = self.explorer.floor_balances
@@ -645,13 +562,11 @@ def run_free_rewards_task(context, root, log, args) -> bool:
     explorer = NavExplorer(port, root, storage=storage)
     session = FreeRewardsSession(explorer, mode=args.mode, targets=args.targets)
     rep = session.run()
-    if not port.stopping():
-        cur_obs = explorer.observe()[2]
+    if not port.stopping() and rep.status == "completed":
+        cur_obs = finish_reward_handoff(explorer, explorer.observe(reuse_if_unchanged=True)[2])
         if cur_obs.node_id == "reward.reveal":
-            port.tap(640, 660, anchor="center", v_anchor="bottom")
-            port.sleep(1.2)
-            cur_obs = explorer.observe()[2]
-        if not cur_obs.is_home:
+            rep.status = "nav_stalled"
+        elif not cur_obs.is_home:
             explorer.navigate_to("home.*", max_hops=6)
     (log / "report.json").write_text(
         json.dumps(rep.to_dict(), ensure_ascii=False, indent=2) + "\n",
@@ -660,7 +575,9 @@ def run_free_rewards_task(context, root, log, args) -> bool:
     if current.get() is not None:
         from .mp_runtime import _emit_mp_gui_log
 
-        if args.mode == "inspect":
+        if rep.status != "completed":
+            _emit_mp_gui_log(context, gui_line("免费福利", "导航受阻，已停止领取", level="安全停止"))
+        elif args.mode == "inspect":
             _emit_mp_gui_log(context, gui_line("免费福利", "只读巡检完成，未领取", level="完成"))
         else:
             detail = (
@@ -668,5 +585,5 @@ def run_free_rewards_task(context, root, log, args) -> bool:
                 f"俱乐部 {rep.club_milestones_claimed} · 通行证 {int(rep.legend_pass_claimed)}"
             )
             _emit_mp_gui_log(context, gui_line("免费福利", "本轮免费项已检查", detail, level="完成"))
-    return True
+    return rep.status == "completed"
 

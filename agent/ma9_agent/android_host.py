@@ -7,9 +7,9 @@ MVP Phase 1 (low-risk non-racing mode):
   - ``treasure_hunt``: run (or inspect) daily 3 random-coin tosses + mission claim loop.
   - ``webhook_test``: read/save local notification config and run connectivity self-test.
 
-MVP Phase 2 (reserved):
-  - Real-time TouchDrive modes (daily loot / daily & season events / multiplayer / gauntlet)
-    will unlock once Shizuku multi-touch input + on-device capture latency calibration land.
+Phase 2:
+  - Shared TouchDrive modes require Shizuku for live input. Arena attacks also require
+    an enrolled account, existing ticket and a local verified garage.
 """
 from __future__ import annotations
 
@@ -31,10 +31,10 @@ from .account_conflict import (
     normalize_conflict_policy,
 )
 from .device_port import AndroidContextBridge, CallableDevicePort, StoragePaths
-from .free_rewards import FreeRewardsSession
+from .free_rewards import FreeRewardsSession, finish_reward_handoff
 from .nav_index import NavExplorer, identify_screen
-from .treasure_hunt import TreasureHuntSession
-from .viewport import ViewportLayout, template_scales, to_height_720p
+from .treasure_hunt import SAFE_TREASURE_STATUSES, TreasureHuntSession, treasure_stop_reason
+from .viewport import template_scales
 from .webhook_notifier import (
     DEFAULT_EVENTS,
     WEBHOOK_CONFIG_REL,
@@ -61,6 +61,9 @@ PHASE2_PREP_TASK_IDS: tuple[str, ...] = (
 PHASE2_PILOT_TASK_IDS: tuple[str, ...] = (
     "daily_loot",
     "daily_events",
+    "season_events",
+    "multiplayer",
+    "gauntlet",
 )
 
 # Default Android free-rewards targets: hold club & Legend Pass rewards by default to avoid resource overflow
@@ -69,12 +72,8 @@ DEFAULT_ANDROID_FREE_REWARDS_TARGETS: tuple[str, ...] = (
     "daily_goals",
 )
 
-# Keep successive modes gated during the previous pilot's device acceptance.
-PHASE2_LOCKED_TASK_IDS: tuple[str, ...] = (
-    "season_events",
-    "multiplayer",
-    "gauntlet",
-)
+# Per-mode safety checks still gate every preview and start.
+PHASE2_LOCKED_TASK_IDS: tuple[str, ...] = ()
 
 LATENCY_CALIBRATION_REL = "config/android_latency.json"
 
@@ -109,32 +108,74 @@ def bgr_to_jpeg_bytes(image: np.ndarray, *, quality: int = 85) -> bytes:
     return encoded.tobytes()
 
 
-def decode_ocr_json(payload: str | list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+def decode_ocr_json(payload: str | list[dict[str, Any]] | None, *, strict=False) -> list[dict[str, Any]]:
     """Parse OCR rows emitted by Kotlin RapidOCR ONNX into MA9's canonical ``{text, confidence, box}`` format."""
-    if payload is None:
-        return []
+    from .vision import ocr_rows
     raw = json.loads(payload) if isinstance(payload, str) else payload
     if not isinstance(raw, list):
+        if strict:
+            raise ValueError("OCR 未返回有效列表")
         return []
-    out: list[dict[str, Any]] = []
-    for item in raw:
-        if not isinstance(item, Mapping):
+    return ocr_rows(raw, strict=strict)
+
+
+def _checked_hunt_marker(root, source, first_report, now, *, cup=False):
+    """A crash after a prize tap permits wallet reads only, never another tap."""
+    markers = root / "daily_events_pending"
+    continued = markers / (source + ".continued")
+    if (markers / (source + ".settled")).exists():
+        raise RuntimeError("该局已经结算，未重复计入")
+    # The marker is written exclusively before the tap. Cross-check both ways
+    # so a missing, truncated or unrelated marker cannot authorize a replay.
+    tapped = []
+    kind = "resume_cup" if cup else "resume_hunt"
+    allowed = (["prize"], ["prize", "查看单人奖励"]) if cup else (["prize"],)
+    for path in (root / "daily_events_recovery").glob("android-*/events.jsonl"):
+        key = path.parent.name
+        if key[8:] < first_report:
             continue
-        text = str(item.get("text", "")).strip()
-        box = item.get("box")
-        if not text or not isinstance(box, (list, tuple)) or len(box) != 4:
-            continue
-        try:
-            conf = float(item.get("confidence", 0.0))
-            bx, by, bw, bh = (float(box[0]), float(box[1]), float(box[2]), float(box[3]))
-        except (TypeError, ValueError):
-            continue
-        if bw <= 0 or bh <= 0:
-            continue
-        ix, iy = int(round(bx)), int(round(by))
-        iw, ih = max(1, int(round(bw))), max(1, int(round(bh)))
-        out.append({"text": text, "confidence": max(0.0, min(1.0, conf)), "box": [ix, iy, iw, ih]})
-    return out
+        records = [json.loads(line) for line in path.read_text("utf8").splitlines()]
+        if (not records or records[0].get("event") != kind or records[0].get("source") != source
+                or datetime.strptime(key, "android-%Y%m%d-%H%M%S-%f") > now
+                or any(row["event"] not in (kind, "observation", "tap", "hub", "stopped")
+                       for row in records)):
+            raise RuntimeError("原局后存在其他结算记录，未继续")
+        actions = [row.get("action") for row in records if row["event"] == "tap"]
+        if actions:
+            if (records[0].get("already_continued") is not False or actions not in allowed
+                    or any(row.get("reason") == "tap failed" for row in records)):
+                raise RuntimeError("原局继续操作无法核对，未重复点击")
+            tapped.append(key)
+    marked = [continued.read_text("utf8")] if continued.exists() else []
+    if sorted(tapped) != marked:
+        raise RuntimeError("原局继续标记与日志不符，未重复点击")
+    markers.mkdir(exist_ok=True)
+    return continued
+
+
+def _ticket_settlement(records, *, race, attempted):
+    """Pair exactly one authorized launch with its own verified settlement, in order."""
+    starts = [(i, row) for i, row in enumerate(records) if row.get("event") == "authorized_start"]
+    ends = [(i, row) for i, row in enumerate(records) if row.get("event") in ("receipt", "race_receipt")]
+    if not starts and not ends and not attempted:
+        return None
+    if not (race and attempted and len(starts) == len(ends) == 1 and starts[0][0] < ends[0][0]):
+        raise RuntimeError("发车与单局结算凭据未能一一核对")
+    start, end = starts[0][1], ends[0][1]
+    price, tickets = start.get("price"), start.get("tickets")
+    used, left = (end.get("tickets_used"), end.get("tickets_left")) if end["event"] == "race_receipt" else (
+        end.get("price"), end.get("tickets"))
+    before, after, coins = start.get("balance"), end.get("balance"), end.get("coins")
+    if (not start.get("car") or start["car"] != end.get("car")
+            or not all(type(n) is int for n in (price, tickets, used, left, coins))
+            or not 0 <= used == price <= 2 or not price <= tickets <= 10
+            or not tickets - price <= left <= min(10, tickets - price + 1)
+            or not all(isinstance(v, (list, tuple)) and len(v) == 2
+                       and all(type(n) is int and n >= 0 for n in v) for v in (before, after))
+            or after[0] < before[0] or not 0 <= coins <= after[1] - before[1]):
+        raise RuntimeError("结算凭据与发车前车型、票数或余额不符")
+    # Exclude any separate Hall of Fame bonus from the race total.
+    return dict(tickets_used=used, tickets_left=left, coins=coins, time=end.get("time"))
 
 
 @dataclass
@@ -164,6 +205,25 @@ class AndroidTaskResult:
         return json.dumps(self.to_dict(), ensure_ascii=False)
 
 
+class _FullScorePreview:
+    """Read-only inspection. Neither a persisted option nor a live-start capability."""
+
+    def __init__(self, event):
+        from .mp_event_pool import Event
+        from .mp_event_screen import CLASSIC_LIMIT, LIMITS
+        if event not in ("classic", "trial"):
+            raise ValueError("只核验多人上或多人中")
+        self.event = event
+        self.limit = CLASSIC_LIMIT if event == "classic" else LIMITS[Event.TRIAL]
+
+    def verify(self, row, stats):
+        if (row.get("start_attempted") or row.get("start_sent")
+                or stats.get("start_operations") != 0):
+            raise RuntimeError("预演出现发车信号")
+        from .basic_cycle import selection_evidence
+        return selection_evidence(self.event, row, stats, expected_milestone=self.limit)
+
+
 class AndroidHostSession:
     """High-level coordinator bridging Kotlin host capabilities to MA9's zero-``maa`` Python core."""
 
@@ -173,7 +233,7 @@ class AndroidHostSession:
         data_root: str | Path,
         *,
         capture_fn: Callable[[], np.ndarray] | None = None,
-        ocr_fn: Callable[[np.ndarray, tuple[int, int, int, int]], list[dict[str, Any]]] | None = None,
+        ocr_fn: Callable[..., list[dict[str, Any]]] | None = None,
         tap_fn: Callable[..., bool] | None = None,
         swipe_fn: Callable[..., bool] | None = None,
         touch_down_fn: Callable[[int, int, int], bool] | None = None,
@@ -185,14 +245,21 @@ class AndroidHostSession:
         display_size_fn: Callable[[], tuple[int, int]] | None = None,
         sleep_fn: Callable[[float], None] = time.sleep,
         log_fn: Callable[[str], None] | None = None,
+        loot_progress_fn: Callable[[str, int, int, int], None] | None = None,
         supports_multitouch: bool = False,
         input_backend_name: str | None = None,
+        desktop_context: Any = None,
         safe_inset_left: int = 0,
         safe_inset_right: int = 0,
     ) -> None:
-        self.storage = StoragePaths.android(bundle_root=bundle_root, data_root=data_root)
+        self.desktop = desktop_context is not None
+        if self.desktop and Path(bundle_root).resolve() != Path(data_root).resolve():
+            raise ValueError("桌面轮转使用同一工作目录")
+        self.storage = (StoragePaths.desktop(bundle_root) if self.desktop else
+                        StoragePaths.android(bundle_root=bundle_root, data_root=data_root))
         self.storage.ensure_writable_dirs()
         self._log_fn = log_fn
+        self._loot_progress_fn = loot_progress_fn
         self._stop_fn = stop_fn or (lambda: False)
         self._display_size_fn = display_size_fn
         self._input_backend_name = (
@@ -200,6 +267,15 @@ class AndroidHostSession:
             if input_backend_name
             else ("shizuku_multitouch" if supports_multitouch else "accessibility")
         )
+        if self.desktop:
+            # The desktop controller already owns frame transforms and holds
+            # contacts natively. Keep the exact same business/report gates.
+            from .device_port import MaaDeviceAdapter
+            self.port = MaaDeviceAdapter(desktop_context, stop_fn=stop_fn)
+            self._stop_fn = self.port.stopping
+            self.context = desktop_context
+            self._input_backend_name = "maafw"
+            return
         self.port = CallableDevicePort(
             capture_fn=capture_fn or self._missing_capture,
             ocr_fn=ocr_fn or (lambda _img, _roi: []),
@@ -236,7 +312,7 @@ class AndroidHostSession:
 
     def _save_run_report(self, result: AndroidTaskResult) -> Path | None:
         try:
-            runs_dir = self.storage.debug_dir / "android_runs"
+            runs_dir = self.storage.debug_dir / ("desktop_runs" if self.desktop else "android_runs")
             runs_dir.mkdir(parents=True, exist_ok=True)
             stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
             out_path = runs_dir / f"{stamp}_{result.task_id}.json"
@@ -255,11 +331,14 @@ class AndroidHostSession:
         *,
         opener_fn: Callable[..., Any] | None = None,
     ) -> AndroidTaskResult:
-        """Execute one Phase-1 MVP task and return a structured result without crashing the host."""
+        """Run one gated task and return a structured result without crashing the host."""
         tid = str(task_id or "").strip().lower()
         opts = dict(params or {})
         started = time.monotonic()
 
+        if self.desktop and (tid not in ("daily_loot", "multiplayer") or
+                opts.get("full_milestone_trial") or not getattr(self.context, "basic_cycle", None)):
+            raise ValueError("桌面轮转只允许常规多人和战利品")
         if tid in PHASE2_LOCKED_TASK_IDS:
             return AndroidTaskResult(
                 ok=False,
@@ -335,6 +414,7 @@ class AndroidHostSession:
                         self.port,
                         self.storage,
                         conflict_policy,
+                        context=self.context,
                         log_fn=self._emit_log,
                         attempt=reconnect_attempts,
                         max_reconnects=max_reconnects,
@@ -454,7 +534,8 @@ class AndroidHostSession:
         t_ocr = time.monotonic()
         rows = self.port.ocr(canvas, (0, 0, int(canvas.shape[1]), int(canvas.shape[0])))
         ocr_ms = int(round((time.monotonic() - t_ocr) * 1000))
-        obs = identify_screen(canvas, rows, root=self.storage.bundle_root)
+        obs = identify_screen(canvas, rows, root=self.storage.bundle_root,
+                              read_line=lambda roi: self.port.ocr(canvas, roi, only_rec=True))
         raw_w, raw_h = (layout.raw_width, layout.raw_height)
         if self._display_size_fn is not None:
             try:
@@ -637,10 +718,21 @@ class AndroidHostSession:
                                      inspect_only=not live, allow_start_race=live, one_race=live,
                                      prefer_revenge=False, max_steps=28, daily_coin_refresh_limit=0,
                                      max_coin_refresh_cost=0, allow_strategy_statuses=("verified_live", "scouted"))
+        log = self.storage.debug_dir / "gauntlet" / datetime.now().strftime("android-%Y%m%d-%H%M%S-%f")
+        log.mkdir(parents=True)
+
+        def skip_garage(reason, message):
+            record = dict(mode=mode, session=log.name, phase="skipped", reason=reason, screen=None,
+                          races=[], refreshes=0, starts_race=False)
+            with (log / "events.jsonl").open("x", encoding="utf8") as out:
+                out.write(json.dumps(dict(event="summary", **record), ensure_ascii=False) + "\n")
+            self._emit_log("[擂台日常] " + message)
+            return AndroidTaskResult(True, tid, "skipped", message, elapsed_s=time.monotonic()-started,
+                                     report=dict(event="ranked", **record))
+
         hooks = {}
         if live and not (data / "config/garage.json").is_file():
-            return AndroidTaskResult(True, tid, "skipped", "未找到端侧核验车库，未刷新或扣券",
-                                     elapsed_s=time.monotonic()-started)
+            return skip_garage("missing_garage", "未找到端侧核验车库，未刷新或扣券")
         catalog = _series_catalog(self.context, bundle)
         strategy = json.loads((bundle / "data/generated/duel_mea_strategy.json").read_bytes())
         if live:
@@ -649,15 +741,12 @@ class AndroidHostSession:
                 mixed_defense=False, allow_auto_select_fallback=False,
                 allowed_strategy_statuses=policy.allow_strategy_statuses, check_stopping=self._stop_fn)
             if hooks["owned_count"] < 5:
-                return AndroidTaskResult(True, tid, "skipped", "端侧已确认车辆不足 5 辆，未刷新或扣券",
-                                         elapsed_s=time.monotonic()-started)
+                return skip_garage("insufficient_cars", "端侧已确认车辆不足 5 辆，未刷新或扣券")
         self._emit_log("[擂台日常] " + ("现有券进攻 1 场，不刷新" if live else "预演，停在挑战扣券前"))
         if not recover_navigation(self.context, bundle, "gauntlet", startup="stop", menu_only=True):
             if self._probe_live_account_conflict():
                 raise AccountConflictInterruption("concurrent_login_detected")
             raise RuntimeError("擂台入口未确认，保留当前画面")
-        log = self.storage.debug_dir / "gauntlet" / datetime.now().strftime("android-%Y%m%d-%H%M%S-%f")
-        log.mkdir(parents=True)
         summary = run_gauntlet_daily_loop(
             self.context, policy, strategy_data=strategy, strategy_catalog=catalog,
             attack_lineup_hook=hooks.get("attack_lineup_hook"), race_runner_hook=hooks.get("race_runner_hook"),
@@ -671,6 +760,7 @@ class AndroidHostSession:
             for step in summary.history:
                 out.write(json.dumps(step, ensure_ascii=False, default=str) + "\n")
             out.write(json.dumps(dict(event="summary", **record), ensure_ascii=False, default=str) + "\n")
+        record["event"] = "ranked"
         if self._stop_fn() or summary.status == "stopped":
             raise RuntimeError("stop")
         if summary.status.startswith("stop_") and self._probe_live_account_conflict():
@@ -679,16 +769,24 @@ class AndroidHostSession:
         if summary.coin_refreshes_used or any(step.get("action") in (
                 "refresh_opponents", "ticket_fill", "daily_blue_tickets") for step in summary.history):
             raise RuntimeError("擂台守卫发现未授权操作")
-        if (not debit and not races and summary.status in ("stop_no_tickets", "stop_daily_done", "stop_saved_tickets")):
+        if not debit and not races and summary.status == "stop_event_ended":
+            status, text = "skipped", "右侧赛事已结束，未领取、刷新或扣券"
+        elif not debit and not races and summary.status == "stop_unranked":
+            status, text = "skipped", "尚未取得擂台排名，未进入资格赛、刷新或扣券"
+        elif not debit and not races and summary.status in ("stop_no_tickets", "stop_daily_done", "stop_saved_tickets"):
             status, text = "skipped", "无可用挑战或已完成，未扣券"
         elif (not live and not debit and not races and summary.last_screen == "challenge_opponents"
               and summary.stop_reason == "opponent_challenge_blocked_by_policy"):
             status, text = "completed", "预演完成，停在挑战前，未扣券"
         elif (live and summary.stop_reason == "race_breakpoint" and len(debit) == len(races) == 1
-              and isinstance(debit[0], list) and len(debit[0]) == 2 and debit[0][0] == debit[0][1]+1
-              and races[0].get("verified") is True and races[0].get("race_slot") == 1
+              and isinstance(debit[0], list) and len(debit[0]) == 2
+              and all(type(value) is int and value >= 0 for value in debit[0])
+              and debit[0][0] == debit[0][1]+1
+              and races[0].get("verified") is True and type(races[0].get("race_slot")) is int
+              and races[0]["race_slot"] == 1
               and summary.blue_token_readings >= 2 and type(summary.blue_tokens_latest) is int
               and type(summary.blue_tokens_baseline) is int and summary.blue_tokens_latest >= summary.blue_tokens_baseline):
+            record["ticket_debit"] = debit[0]
             status, text = "completed", "已核验结算 1 局 · 本轮消耗 1 张已有挑战券，保留后续场次"
             from .webhook_notifier import RoutineSessionSnapshot
             snapshot = RoutineSessionSnapshot.load(data)
@@ -723,6 +821,21 @@ class AndroidHostSession:
         if self._probe_live_account_conflict():
             raise AccountConflictInterruption("concurrent_login_detected")
         label, goal = options[event]
+        cycle = getattr(self.context, "basic_cycle", None)
+        pilot = None
+        if cycle is not None and (cycle.score_preview or cycle.protected):
+            if self.desktop:
+                raise ValueError("桌面端禁用满分测试")
+            if (cycle.pending != event or live != cycle.protected or cycle.expired()
+                    or cycle.protected and (not cycle.duration or event in cycle.blocked)):
+                raise ValueError("满分验证不属于当前轮转项目")
+            pilot = _FullScorePreview(event)
+            self._emit_log(f"[{label}] " + ("两小时逐局评级保护" if live else "满分预演 · 不发车"))
+        elif opts.get("full_milestone_trial") is True:
+            if live:
+                raise ValueError("满分核验只允许预演")
+            pilot = _FullScorePreview(event)
+            self._emit_log(f"[{label}] 满分预演 · 不发车")
         trace = {}
         self._emit_log(f"[多人游戏] {label} · " + ("仅用现有燃油 1 局" if live else "预演，不发车"))
         root = self.storage.bundle_root
@@ -731,46 +844,102 @@ class AndroidHostSession:
                 raise AccountConflictInterruption("concurrent_login_detected")
             raise RuntimeError("多人入口未确认，保留当前画面")
         report = dict(event=event, mode=mode)
-        if trace.get("destination") == "event_ended":
-            return AndroidTaskResult(True, tid, "skipped", label+" · 本期已结束，跳过",
+        destination = trace.get("destination")
+        if destination in ("event_ended", "event_absent"):
+            report.update(phase=destination, starts=0)
+            reason = "本期已结束" if destination == "event_ended" else "本期未列出该系列赛"
+            return AndroidTaskResult(True, tid, "skipped", f"{label} · {reason}，跳过",
                                      elapsed_s=time.monotonic()-started, report=report)
-        if event == "classic":
-            result = run_batches(self.context, root, _series_catalog(self.context, root), max_rounds=1,
-                                 allow_start_race=live, auto_enable_td=live, stop_rule="series_full",
-                                 allow_lower_league_fallback=False, allow_rank_fallback=False,
-                                 max_consecutive_errors=0, upload_race_tape_enabled=False)
-        else:
-            result = run_series(self.context, root, SeriesSettings(goal, "single" if live else "preview", False))
+        self.context.mp_single_trial = pilot
+        try:
+            if event == "classic":
+                result = run_batches(self.context, root, _series_catalog(self.context, root), max_rounds=1,
+                                     allow_start_race=live, auto_enable_td=live, stop_rule="series_full",
+                                     allow_lower_league_fallback=False, allow_rank_fallback=False,
+                                     max_consecutive_errors=0, upload_race_tape_enabled=False)
+            else:
+                result = run_series(self.context, root, SeriesSettings(goal, "single" if live else "preview", False))
+        finally:
+            self.context.mp_single_trial = None
         if self._stop_fn() or not result or result.get("status") == "stopped":
             raise RuntimeError("stop")
         status = result.get("status")
         stats, rounds = result.get("stats") or {}, result.get("rounds") or []
         row = rounds[-1] if rounds else {}
-        report.update(stats=stats, phase=status, result=row.get("settlement_rewards"),
+        detail = row.get("detail_check") or {}
+        def standing(name):
+            return {k: (row.get(name) or {}).get(k) for k in ("league", "rating", "milestone_score", "title")}
+
+        report.update(stats=stats, session=stats.get("session_id"), phase=status, result=row.get("settlement_rewards"),
+                      lobby=standing("lobby"), post_lobby=standing("post_lobby"),
+                      post_rating_verified=row.get("post_rating_verified") is True,
+                      start_attempted=row.get("start_attempted") is True,
+                      start_sent=row.get("start_sent") is True,
+                      pre_input_blocked=row.get("pre_input_blocked") is True,
+                      fuel=detail.get("fuel_cur"), capacity=detail.get("fuel_max"),
+                      league=row.get("player_league"), milestone=stats.get("milestone_score_latest"),
+                      capture_preflight=row.get("capture_preflight"),
+                      card_counts=(row.get("selection") or {}).get("card_counts"),
                       car=((row.get("selection") or {}).get("card") or {}).get("vehicle_title"),
                       rating_delta=stats.get("rating_delta"))
-        sent = getattr(self.context, "event_start_attempted", False) or any(
+        context_attempted = getattr(self.context, "event_start_attempted", False)
+        sent = context_attempted or any(
             r.get("start_attempted") or r.get("start_sent") for r in rounds)
         if status == "account_conflict" or (status not in ("completed", "dry_run_ready")
                 and self._probe_live_account_conflict()):
             raise AccountConflictInterruption("concurrent_login_detected")
         if result.get("diagnostics"):
             raise RuntimeError("多人记录保存异常，未继续")
+        if type(stats.get("start_operations")) is not int:
+            raise RuntimeError("多人发车次数未确认")
+        if (cycle is not None and live and not sent and stats.get("start_operations") == 0
+                and status in ("league_unknown", "stop_metric_unknown", "event_score_unverified")):
+            status = cycle.stop_event(event, "赛前段位或分数未确认")
         if (not sent and stats.get("start_operations") == 0 and status in (
                 "stopped_target_reached", "event_no_available_car", "event_no_recommended_car",
-                "selection_failed:no_playable_car_found")):
-            summary, final = label+" · 已达目标或没有可用车辆，跳过", "skipped"
+                "selection_failed:no_playable_car_found", "cycle_deadline", "cycle_score_stop")):
+            reason = {"cycle_deadline": "已到发车时限", "cycle_score_stop": "触发评级保护"}.get(status, "没有可用车辆")
+            if status == "stopped_target_reached":
+                score = report.get("milestone")
+                reason = f"里程碑已达标（{score}）" if type(score) is int else "已达目标"
+            summary, final = f"{label} · {reason}，跳过", "skipped"
         elif (not live and not sent and status == "dry_run_ready" and len(rounds) == 1
               and not row.get("start_blocker") and stats.get("start_operations") == 0
               and type((row.get("detail_check") or {}).get("fuel_cur")) is int
               and row["detail_check"]["fuel_cur"] > 0):
-            summary, final = label+" · 预演完成，未发车", "completed"
+            if pilot is not None:
+                report["selection_verified"] = pilot.verify(row, stats)
+                if cycle is not None and cycle.score_preview:
+                    from .basic_cycle import selection_evidence
+                    if (row.get("preview_final_verified") is not True
+                            or report["selection_verified"] != selection_evidence(
+                                event, row, stats, expected_milestone=pilot.limit, final=True)):
+                        raise RuntimeError("三项预演前后车辆详情不一致")
+                    report["preview_final_verified"] = True
+                report["full_milestone_trial"] = True
+            elif cycle is not None and cycle.preview:
+                from .basic_cycle import selection_evidence
+                unranked = event == "trial" and (row.get("lobby") or {}).get("unranked") is True
+                report["selection_verified"] = selection_evidence(event, row, stats, unranked_preview=unranked)
+                if unranked:
+                    report["phase"] = "unranked_preview"
+            fuel = str(report["fuel"])
+            if type(report["capacity"]) is int:
+                fuel += f"/{report['capacity']}"
+            car = f" · {report['car']}" if report["car"] else ""
+            summary, final = f"{label}{car} · 油 {fuel} · 预演完成，未发车", "completed"
+            if report.get("phase") == "unranked_preview":
+                summary, final = f"{label}{car} · 油 {fuel} · 预演完成，未排名跳过实车", "skipped"
         elif (live and sent and status in ("completed", "stopped_target_reached")
+              and all(type(n) is int for n in (result.get("completed_rounds"),
+                  stats.get("matches_completed"), stats.get("blue_tokens_spent")))
               and len(rounds) == result.get("completed_rounds") == stats.get("start_operations")
               == stats.get("matches_completed") == 1
+              and isinstance(report["session"], str) and report["session"].strip()
+              and type(stats.get("coins_earned")) is int and stats["coins_earned"] >= 0
               and stats.get("blue_tokens_spent") == 0 and stats.get("balance_confidence") == "sampled"
               and row.get("status") == "completed" and not row.get("purchase_guard")
-              and all(row.get(key) is True for key in ("start_sent", "entered", "race_finished",
+              and all(row.get(key) is True for key in ("start_attempted", "start_sent", "entered", "race_finished",
                                                        "result_confirmed", "settled", "returned"))
               and {"result_screen", "settlement_ocr"}.intersection(row.get("result_evidence") or [])):
             delta = stats.get("rating_delta")
@@ -781,10 +950,113 @@ class AndroidHostSession:
                 summary += f" · 里程碑 {stats['milestone_score_latest']}"
         else:
             reason = "已尝试发车，未重试" if sent else "未发车"
-            return AndroidTaskResult(False, tid, "safety_stopped", f"{label} · {reason} · {status}",
+            if (report["pre_input_blocked"] and row.get("start_sent") is False and len(rounds) == 1
+                    and not context_attempted and stats["start_operations"] == 0):
+                reason = "最终校验未通过，未点开始"
+            detail = {
+                "drive_capture_unverified": "截图无法满足驾驶时限",
+                "fuel_or_wallet_unverified": "油量或余额未核实",
+                "event_balance_unverified": "赛事余额未核实",
+                "event_intro_changed": "赛事介绍页已变化",
+                "event_intro_unverified": "赛事介绍页未确认",
+                "event_screen_changed": "赛事页面已变化",
+                "event_start_unstable": "车名或开始按钮仍在变化",
+                "event_reward_changed": "晋级奖励复核不一致",
+                "event_reward_receipt_missing": "缺少晋级奖励回执",
+                "stopped_popup_guard": "检测到弹窗，保留现场",
+                "event_list_limit": "未确认车池末页",
+                "event_list_stalled": "车池未翻页且未确认末页",
+                "event_list_gap": "前后两页缺少重叠车辆",
+                "event_detail_unverified": "系列赛车辆详情未核实",
+                "no_complete_cards": "未识别到完整车卡",
+                "selection_failed:no_complete_cards": "未识别到完整车卡",
+                "vehicle_unverified": "未核实车型",
+                "vehicle_changed": "选车后车型已变化",
+                "start_blocked": "发车条件未满足",
+            }.get(status, status)
+            return AndroidTaskResult(False, tid, "safety_stopped", f"{label} · {reason} · {detail}",
                                      str(status), time.monotonic()-started, report=report)
         self._emit_log("[多人游戏] " + summary)
         return AndroidTaskResult(True, tid, final, summary, elapsed_s=time.monotonic()-started, report=report)
+
+    def _resume_daily_reward(self, started, event):
+        from dataclasses import asdict
+        from types import SimpleNamespace
+        from .daily_events import DailyEvents, pending_hunt_reward, pending_cup_reward, verify_receipt
+
+        if self._stop_fn():
+            raise RuntimeError("stop")
+        root = self.storage.debug_dir
+        source = max((root / "daily_events").glob("android-*"), default=None)
+        if not source or not source.is_dir():
+            raise RuntimeError("没有待续结算的每日赛事记录")
+        began = datetime.strptime(source.name, "android-%Y%m%d-%H%M%S-%f")
+        now = datetime.now()
+        if not 0 <= (now-began).total_seconds() <= 1800:
+            raise RuntimeError("原局记录已过期")
+        original = [json.loads(line) for line in (source / "events.jsonl").read_text("utf8").splitlines()]
+        cup = event != "hunt"
+        before, timer = (pending_cup_reward(original, source.name, event) if cup
+                         else pending_hunt_reward(original, source.name))
+        reports = sorted((root / "android_runs").glob("*.json"))
+        reports = [p for p in reports if p.name[:22] >= source.name[8:]]
+        if not reports or any(not p.name.endswith("_daily_events.json") for p in reports):
+            raise RuntimeError("原局后存在其他任务，未续结算")
+        runs = [json.loads(p.read_text("utf8")) for p in reports]
+        reported = datetime.strptime(reports[0].name[:22], "%Y%m%d-%H%M%S-%f")
+        elapsed = runs[0].get("elapsed_s")
+        if (runs[0].get("stop_reason") != next(r["reason"] for r in original if r["event"] == "stopped")
+                or not began <= reported <= now or reports[-1].name[:22] > now.strftime("%Y%m%d-%H%M%S-%f")
+                or type(elapsed) not in (int, float) or not original[-1]["elapsed"] - 1 <= elapsed <= 1800
+                or (reported-began).total_seconds() + 1 < original[-1]["elapsed"]
+                or any(r.get("status") != "safety_stopped" or r.get("task_id") != "daily_events"
+                       or r.get("ok") is not False for r in runs)):
+            raise RuntimeError("原局停机凭据不符")
+        continued = _checked_hunt_marker(root, source.name, reports[0].name[:22], now, cup=cup)
+        finished = continued.with_suffix(".settled")
+        if self._probe_live_account_conflict():
+            raise AccountConflictInterruption("concurrent_login_detected")
+        log = root / "daily_events_recovery" / datetime.now().strftime("android-%Y%m%d-%H%M%S-%f")
+        log.mkdir(parents=True)
+        args = SimpleNamespace(event=event, mode="preview", rounds=0, refill=False)
+        session = DailyEvents(self.context, self.storage.data_root, log, args)
+        self._emit_log("[每日赛事] 仅续原局结算，不发车")
+        try:
+            if any(session.refill.pending()):
+                raise RuntimeError("存在待核对的补票记录，未继续")
+            start = next(r for r in original if r["event"] == "authorized_start")
+            if cup:
+                card = session.saved_cup_prize(source, original, timer)
+                if not card:
+                    raise RuntimeError("原局卡片无法核验")
+                after = session.resume_daily_reward(before, source.name, continued, prize_card=card)
+            else:
+                after = session.resume_hunt_reward(before, source.name, continued)
+            ready = SimpleNamespace(car=start["car"], tickets=start["tickets"])
+            won, tokens = verify_receipt(before, after, ready)
+            coins = after.balance[1]-before.balance[1]
+            if coins <= 0 or self.context.event_start_attempted:
+                raise RuntimeError("原局金币或发车状态不符")
+            receipt = dict(round=1, title=before.title, car=ready.car, time=timer, tokens=tokens,
+                           cup_win=won if cup else None,
+                           tickets_used=before.price, tickets_left=after.tickets, coins=coins,
+                           balance=after.balance, resumed_from=source.name)
+            row = dict(event="race_receipt", **receipt)
+            checked = _ticket_settlement([*original, row], race=True, attempted=True)
+            with finished.open("x", encoding="utf8") as handle:
+                handle.write(log.name)
+            session.record("race_receipt", **receipt)
+        except Exception as exc:
+            session.record("stopped", reason=str(exc), frame=session.n)
+            if session.n and not self._stop_fn():
+                session.save()
+            raise
+        report = dict(mode="settle", event=event, session=source.name, resumed_from=source.name,
+                      recovery_session=log.name, first_hub=asdict(before), last_hub=asdict(after),
+                      receipts=[row], settlement=checked)
+        summary = f"仅续结算 1 局 · 金币 +{coins} · 原局用 {before.price} 票 · 未再次发车"
+        return AndroidTaskResult(True, "daily_events", "completed", summary,
+                                 elapsed_s=time.monotonic()-started, report=report)
 
     def _run_ticket_event(self, tid: str, opts: dict[str, Any], started: float) -> AndroidTaskResult:
         from types import SimpleNamespace
@@ -796,6 +1068,10 @@ class AndroidHostSession:
         group = "赛季特赛" if season else "每日赛事"
         mode = opts.get("mode", "preview")
         event = opts.get("event", "special" if season else "D")
+        if (tid == "daily_events" and event in ("hunt", *"DCBAS") and mode == "settle"
+                and type(opts.get("rounds")) is int and opts["rounds"] == 0
+                and not any(opts.get(k) for k in ("refill", "claim_old", "retry_close", "wait_recovery", "auto"))):
+            return self._resume_daily_reward(started, event)
         choices = ("special", "rampage") if season else (*"DCBAS", "hunt", "condition")
         if (mode not in ("preview", "race") or event not in choices
                 or any(opts.get(k) for k in ("refill", "claim_old", "retry_close", "wait_recovery"))
@@ -856,9 +1132,21 @@ class AndroidHostSession:
         from dataclasses import asdict, is_dataclass
         if is_dataclass(session.ready):
             report["vehicle"] = asdict(session.ready)
-        if race and self.context.event_start_attempted and len(receipts) != 1:
-            raise RuntimeError("发车后未取得唯一结算凭据")
-        skipped = not receipts if race else not session.ready
+        if season:
+            report["stage"] = dict(
+                featured_car=getattr(session, "featured_car", None), level=getattr(session, "level", None),
+                price=getattr(session, "stage_price", None) if session.ready else None,
+                unlimited_fuel=bool(getattr(session, "unlimited_fuel", False)),
+                progress=getattr(session, "percent", None),
+            )
+            for key in ("capture_preflight", "drive"):
+                row = next((r for r in records if r.get("event") == key), None)
+                if row:
+                    report[key] = row
+        settlement = _ticket_settlement(records, race=race, attempted=self.context.event_start_attempted)
+        if settlement is not None:
+            report["settlement"] = settlement
+        skipped = settlement is None if race else not session.ready
         if skipped:
             hint = "无可用目标或票油不足，跳过"
             if any(row.get("message") == "指定车蓝币任务已全部完成" for row in records):
@@ -867,6 +1155,15 @@ class AndroidHostSession:
             summary = label + " · " + hint
         else:
             summary = label + (" · 已核验结算 1 局" if race else " · 预演完成，未发车")
+            if season and not race and "vehicle" in report:
+                car, stage = report["vehicle"], report["stage"]
+                fuel = "无限试驾" if stage["unlimited_fuel"] else f"油 {car['fuel']}/{car['capacity']}"
+                summary = (f"{label} · 阶段 {stage['level']} · {car['car']} · {fuel}"
+                           f" · 单场 {stage['price']} 票 · 预演未发车")
+            if settlement:
+                summary += f" · 金币 +{settlement['coins']} · 用 {settlement['tickets_used']} 票"
+                if settlement["time"]:
+                    summary += f" · 用时 {settlement['time']}"
         self._emit_log(f"[{group}] " + summary)
         return AndroidTaskResult(True, tid, "skipped" if skipped else "completed", summary,
                                  elapsed_s=time.monotonic() - started, report=report)
@@ -935,11 +1232,13 @@ class AndroidHostSession:
                 cal_profile = None
 
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-        run_log_dir = self.storage.debug_dir / "daily_loot" / f"android-{stamp}"
+        prefix = "desktop" if self.desktop else "android"
+        run_log_dir = self.storage.debug_dir / "daily_loot" / f"{prefix}-{stamp}"
         run_log_dir.mkdir(parents=True, exist_ok=True)
         if mode == "race":
             if self._loot_progress is None:
-                self._loot_progress = daily_loot.LootRunProgress(rounds)
+                self._loot_progress = daily_loot.LootRunProgress(
+                    rounds, started=started, on_settled=self._loot_progress_fn)
             self._loot_progress.sessions.append(run_log_dir.name)
             rounds = self._loot_progress.remaining
         race_label = "0票连续实车" if rounds == -1 else f"0票实车 {rounds} 局"
@@ -969,6 +1268,10 @@ class AndroidHostSession:
             require_milestones=False,
             restart_missing=False,
         )
+        cycle = getattr(self.context, "basic_cycle", None)
+        if cycle is not None and mode == "race" and cycle.duration:
+            deadline = time.monotonic() + cycle.remaining()
+            args.start_deadline = min(args.start_deadline or deadline, deadline)
         completed = bool(daily_loot.run(self.context, self.storage.data_root, run_log_dir, args))
         summary = (
             f"车辆战利品 · {mode_zh}完成"
@@ -998,6 +1301,7 @@ class AndroidHostSession:
                 "mode": mode,
                 "rounds_requested": rounds,
                 "rounds_settled": settled,
+                "loot_selection": getattr(args, "loot_selection", None),
                 "budget_minutes": minutes,
                 "limit_reason": limit,
                 "input_backend": self._input_backend_name,
@@ -1037,12 +1341,10 @@ class AndroidHostSession:
         rep = session.run()
         rep_status = str(getattr(rep, "status", "completed") or "completed")
         if not self.port.stopping() and rep_status == "completed":
-            cur_obs = explorer.observe(reuse_if_unchanged=True)[2]
+            cur_obs = finish_reward_handoff(explorer, explorer.observe(reuse_if_unchanged=True)[2])
             if cur_obs.node_id == "reward.reveal":
-                self.port.tap(640, 660, anchor="center", v_anchor="bottom")
-                self.port.sleep(1.2)
-                cur_obs = explorer.observe()[2]
-            if not cur_obs.is_home:
+                rep_status = rep.status = "nav_stalled"
+            elif not cur_obs.is_home:
                 explorer.navigate_to("home.*", max_hops=4)
         if mode == "inspect":
             summary = f"只读巡检完成，未执行领取{hold_note}"
@@ -1095,10 +1397,9 @@ class AndroidHostSession:
                 else f"{rep.tosses_performed}/{daily_target}"
             )
             summary = f"今日投币 {prog} · 本次投币 {rep.tosses_performed} 次 · 领奖 {len(rep.missions_claimed)} 项"
-        safe = rep.status in ("ok", "daily_target_completed", "event_inactive", "insufficient_random_coins")
+        safe = rep.status in SAFE_TREASURE_STATUSES
         if not safe:
-            summary = {"board_unreachable": "无法确认寻宝棋盘", "toss_button_unsafe": "投币按钮未通过安全核验"}.get(
-                rep.status, "未能验证寻宝结果")
+            summary = treasure_stop_reason(rep.status)
         self._emit_log("[狂飙寻宝] " + ("完成 · " if safe else "停止 · ") + summary)
         return AndroidTaskResult(
             ok=safe,
@@ -1243,18 +1544,48 @@ def notify_safety_stop_json(data_root: str | Path, reason: str, task_label: str 
     return json.dumps({"ok": ok, "sent": ok, "reason": status}, ensure_ascii=False)
 
 
+def _bridge_ocr(bridge, image, roi, *, only_rec=False, model=""):
+    """Transfer only requested pixels. Restore canvas coordinates exactly once."""
+    if model not in ("", "english_v4"):
+        raise ValueError("未登记的 OCR 模型")
+    if image.ndim != 3 or image.shape[2] != 3 or image.dtype != np.uint8:
+        raise ValueError("OCR 需要 BGR 图像")
+    h, w = image.shape[:2]
+    x, y, rw, rh = map(int, roi)
+    if x < 0 or y < 0 or min(rw, rh) < 1 or x+rw > w or y+rh > h:
+        raise ValueError("OCR 范围越界")
+    if hasattr(bridge, "ocrCropBgr"):
+        crop = image[y:y+rh, x:x+rw]
+        raw = np.ascontiguousarray(crop, dtype=np.uint8).tobytes()
+        result = bridge.ocrCropBgr(raw, w, h, x, y, rw, rh, only_rec, model)
+        rows = decode_ocr_json(str(result), strict=True)
+        for row in rows:
+            bx, by, bw, bh = row["box"]
+            if min(bx, by) < 0 or bx+bw > rw or by+bh > rh:
+                raise ValueError("OCR 框超出裁剪范围")
+            row["box"] = [x+bx, y+by, bw, bh]
+        return rows
+    # Older diagnostic bridges take the complete canvas with absolute offsets.
+    if only_rec or model:
+        raise RuntimeError("当前桥接不支持单行直读或指定模型")
+    raw = np.ascontiguousarray(image, dtype=np.uint8).tobytes()
+    return decode_ocr_json(str(bridge.ocrBgr(raw, w, h, x, y, rw, rh)), strict=True)
+
+
 def run_chaquopy_task(
     bundle_root: str,
     data_root: str,
     task_id: str,
     params_json: str,
     bridge_obj: Any,
+    cycle=None,
 ) -> str:
     """Single Chaquopy-friendly entrypoint invoked from Kotlin ``PythonBridge.kt``.
 
     Expected methods on ``bridge_obj`` (Java/Kotlin object):
       - ``captureRgbaBytes() -> ByteArray`` (or ``captureMetadata() -> IntArray[w, h, rowStride]``)
-      - ``ocrJpegOrRgba(bgrBytes: ByteArray, w: Int, h: Int, x: Int, y: Int, rw: Int, rh: Int) -> String`` (JSON)
+      - ``ocrDetectBgr(pixels, w, h, threshold)`` returns sparse detector output
+      - ``ocrLinesBgr(pixels, widths, padded, model, classes)`` returns CTC winners
       - ``tap(x: Int, y: Int, contact: Int) -> Boolean``
       - ``swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int, contact: Int) -> Boolean``
       - ``isStopping() -> Boolean``
@@ -1265,19 +1596,23 @@ def run_chaquopy_task(
     """
     params = json.loads(params_json) if params_json else {}
 
+    from .ocr_pipeline import BridgeOcr
+    from .viewport import bind_capture, capture_overlay
+    engine = BridgeOcr(bridge_obj, Path(bundle_root) / "ocr") if hasattr(bridge_obj, "ocrDetectBgr") else None
+
     def _capture() -> np.ndarray:
         meta = bridge_obj.captureFrameMeta()
+        exclusion = tuple(int(meta[i]) for i in range(5, 9)) if len(meta) >= 9 else None
         if len(meta) >= 5:
             session.port.update_safe_insets(int(meta[3]), int(meta[4]))
         raw = bytes(bridge_obj.takeLastRgbaBytes())
-        return rgba_bytes_to_bgr(raw, int(meta[0]), int(meta[1]), int(meta[2]))
+        frame = rgba_bytes_to_bgr(raw, int(meta[0]), int(meta[1]), int(meta[2]))
+        return bind_capture(frame, overlay=exclusion)
 
-    def _ocr(image: np.ndarray, roi: tuple[int, int, int, int]) -> list[dict[str, Any]]:
-        h, w = int(image.shape[0]), int(image.shape[1])
-        x, y, rw, rh = roi
-        raw_bgr = np.ascontiguousarray(image, dtype=np.uint8).tobytes()
-        raw_json = bridge_obj.ocrBgr(raw_bgr, w, h, int(x), int(y), int(rw), int(rh))
-        return decode_ocr_json(str(raw_json))
+    def _read_ocr(image, roi, **options):
+        if engine is None:
+            return _bridge_ocr(bridge_obj, image, roi, **options)
+        return engine(image, roi, exclude=capture_overlay(image), **options)
 
     touch_down_fn = (
         (lambda x, y, c: bool(bridge_obj.touchDown(int(x), int(y), int(c))))
@@ -1311,12 +1646,17 @@ def run_chaquopy_task(
         else None
     )
 
+    def _input_tap(x, y, c=0):
+        if cycle is not None and not cycle.permit_tap():
+            return False
+        return bool(bridge_obj.tap(int(x), int(y), int(c)))
+
     session = AndroidHostSession(
         bundle_root=bundle_root,
         data_root=data_root,
         capture_fn=_capture,
-        ocr_fn=_ocr,
-        tap_fn=lambda x, y, c=0: bool(bridge_obj.tap(int(x), int(y), int(c))),
+        ocr_fn=_read_ocr,
+        tap_fn=_input_tap,
         swipe_fn=lambda x1, y1, x2, y2, ms, c=0: bool(
             bridge_obj.swipe(int(x1), int(y1), int(x2), int(y2), int(ms), int(c))
         ),
@@ -1328,6 +1668,7 @@ def run_chaquopy_task(
         overlay_stealth_fn=overlay_stealth_fn,
         display_size_fn=display_size_fn,
         log_fn=lambda msg: bridge_obj.onLog(str(msg)),
+        loot_progress_fn=getattr(bridge_obj, "onLootProgress", None),
         supports_multitouch=bool(bridge_obj.getSupportsMultitouch()),
         input_backend_name=(
             str(bridge_obj.getInputBackendName())
@@ -1337,4 +1678,8 @@ def run_chaquopy_task(
         safe_inset_left=int(bridge_obj.getSafeInsetLeft()),
         safe_inset_right=int(bridge_obj.getSafeInsetRight()),
     )
+    if cycle is not None:
+        if task_id not in ("daily_loot", "multiplayer"):
+            raise ValueError("非法轮转子任务")
+        session.context.basic_cycle = cycle
     return session.run_task(task_id, params).to_json()

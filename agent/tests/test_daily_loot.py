@@ -353,6 +353,38 @@ class DailyLootTests(unittest.TestCase):
                 s.drive(None)
         self.assertEqual(toggles, [True, False, True, False])
 
+    def test_transient_hub_before_earned_blueprints_never_skips_the_price_gate(self):
+        # A real hub can flash before the pack animation, even in the middle
+        # of the final two-wallet read. Neither stage may tap the animation.
+        s = self.s
+        for count in (1, 3):
+            s.frame = np.zeros((720, 1280, 3), np.uint8)
+            s.text = "比赛结果你的用时00:22:899时间"
+            s.rows = [dict(text="继续",confidence=.98,box=[1000,630,100,40])]
+            s.tap.reset_mock()
+            s.race_time = None
+            s.hub = lambda: s.text == "hub"
+            s.amounts = Mock(return_value=(200, 5300))
+            s.hall_reward = Mock(return_value=False)
+            frames = iter(["hub"]*count+["opening", "cards", "cards"]+["hub"]*4)
+            def read(delay):
+                label = next(frames)
+                if label == "hub":
+                    s.frame.fill(0)
+                    s.text, s.rows = label, []
+                else:
+                    self.trade_card(final=label=="cards")
+            s.read.side_effect = read
+            self.assertEqual(s.settle((200,1100)),(200,5300))
+            self.assertEqual([x.args[-1] for x in s.tap.call_args_list], ["result","prize"])
+        self.trade_card()
+        s.rows.append(dict(text="确认购买",confidence=.99,box=[90,100,120,22]))
+        s.text += "确认购买"
+        s.tap.reset_mock()
+        with self.assertRaises(RuntimeError):
+            s.stable_hub_balance((200,1100))
+        s.tap.assert_not_called()
+
     def test_verified_trade_art_waits_for_two_final_frames(self):
         scene = self.trade_card(final=False)
         self.assertIsNone(scene.trade_prize()[1])
@@ -445,6 +477,42 @@ class DailyLootTests(unittest.TestCase):
             self.assertNotIn("guide_checkbox",[c.args[-1] for c in s.tap.call_args_list])
             self.assertEqual(sum(c.args[-1]=="guide_confirm" for c in s.tap.call_args_list),
                              int(len(frames)==6))
+
+    def test_settlement_wait_keeps_cup_recovery_and_explicit_evidence(self):
+        s = self.s
+        s.hub = lambda: s.text == "hub"
+        s.stable_hub_balance = Mock(return_value=(100, 4400))
+        s.match = Mock(return_value=None)
+        s.rows = [dict(text="继续", confidence=.98, box=[1000,630,100,40])]
+        for mode, evidence, saved in (("daily_car_loot", False, False),
+                                      ("daily_car_loot", True, True),
+                                      ("daily_cup", False, True),
+                                      ("daily_credits", False, True)):
+            with self.subTest(mode=mode, evidence=evidence):
+                s.tape_mode = mode
+                s.args = SimpleNamespace(evidence=evidence)
+                s.text = "比赛结果你的用时01:19:852时间"
+                s.save.reset_mock()
+                s.record.reset_mock()
+                s.tap.reset_mock()
+                frames = iter(["动画"] * 5 + ["hub"] * 3)
+                s.read.side_effect = lambda _: setattr(s, "text", next(frames))
+                self.assertEqual(s.settle((100, 200)), (100, 4400))
+                self.assertEqual([c.args[-1] for c in s.tap.call_args_list], ["result"])
+                self.assertEqual(s.save.call_count, int(saved))
+                if not saved:
+                    s.record.assert_any_call("settlement_wait", step=5, frame=s.n, seen=["result"])
+
+    def test_normal_logging_still_captures_unsafe_stop_frame(self):
+        from ma9_agent import daily_loot
+        s = self.s
+        s.text = "确认消费"
+        s.loop = lambda args: s.settle((100,200))
+        with patch.object(daily_loot, "Loot", return_value=s), patch.object(daily_loot, "_prepare_loot"):
+            with self.assertRaisesRegex(RuntimeError, "unsafe settlement"):
+                daily_loot.run(None, ROOT, ROOT, SimpleNamespace(mode="race", evidence=False))
+        s.save.assert_called_once_with()
+        s.tap.assert_not_called()
 
     def test_star_notice_only_once_after_confirmed_result_and_prize(self):
         s = self.s
@@ -549,6 +617,49 @@ class DailyLootTests(unittest.TestCase):
         self.assertEqual(s.settle.call_count,101)
         self.assertEqual(s.drive.call_count,102)
 
+    def test_china_day_shared_between_loot_and_credits_on_foreign_hosts(self):
+        from datetime import date, datetime, timedelta, timezone
+        from ma9_agent import daily_loot as loot, daily_credits as credits
+        # 00:15 in Tokyo is still 23:15 the previous day in the CN game.
+        instant = datetime(2026,12,22,0,15,tzinfo=timezone(timedelta(hours=9)))
+        with patch.object(loot, "datetime") as clock:
+            clock.now.side_effect = lambda zone: instant.astimezone(zone)
+            progress = loot.LootRunProgress(2)
+            progress.observe_hub((30, 4000))
+            self.assertEqual(progress.day, date(2026,12,21))
+            self.assertEqual(credits.game_day(), "2026-12-21")
+            progress.begin()
+            instant += timedelta(minutes=45)
+            self.assertEqual(credits.game_day(), "2026-12-22")
+            progress.confirm((30,8200), (30,8200))
+            self.assertEqual(progress.settled, 1)
+            with self.assertRaisesRegex(RuntimeError, "日期"):
+                progress.begin()
+            self.assertFalse(progress.in_flight)
+            self.s.session_day = progress.day
+            with self.assertRaisesRegex(RuntimeError, "日期"):
+                self.s.start_race()
+            self.s.tap.assert_not_called()
+
+    def test_finite_loot_rechecks_day_after_selection_and_before_start(self):
+        from datetime import date, timedelta
+        s = self.s
+        s.navigate = s.guard = s.garage = Mock()
+        s.hub = Mock(return_value=True)
+        s.amounts = Mock(return_value=(3, 0))
+        s.choose = Mock(return_value="ktm")
+        s.drive = Mock()
+        day = date(2026,12,21)
+        with patch("ma9_agent.daily_loot.game_date", return_value=day) as today:
+            def verify(*_):
+                today.return_value = day + timedelta(days=1)
+                return 2
+            s.verify = verify
+            with self.assertRaisesRegex(RuntimeError, "日期"):
+                s.loop(SimpleNamespace(track="喧闹铁路", mode="race", rounds=2))
+        s.drive.assert_not_called()
+        s.tap.assert_not_called()
+
     def test_continuous_rollover_no_start(self):
         from datetime import date
         s=self.s
@@ -597,10 +708,10 @@ class DailyLootTests(unittest.TestCase):
         s.read.assert_not_called()
 
     def test_refill_wait_no_reset_or_payment(self):
-        from datetime import date
+        from ma9_agent.daily_loot import game_date
         s=self.s
         s.drained={"ktm"}
-        s.session_day=date.today()
+        s.session_day=game_date()
         s.guard=Mock()
         s.garage_visible=Mock(return_value=True)
         s.match=Mock(return_value=(790,529))

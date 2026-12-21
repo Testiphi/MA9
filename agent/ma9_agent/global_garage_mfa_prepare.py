@@ -219,16 +219,10 @@ def run_prepare_owned(context, root, *, monotonic=time.monotonic, sleep=time.sle
         page = classify_page(image)["page"]
         items = []
         if page == PAGE_FILTER_PANEL:
-            from maa.pipeline import JOCR, JRecognitionType
-            detail = context.run_recognition_direct(JRecognitionType.OCR,
-                JOCR(roi=PANEL_OCR_ROI), image)
+            from .selection_runtime import read_ocr_region
+            # All drivers return full-frame coordinates.
+            items = read_ocr_region(context, image, PANEL_OCR_ROI, required=True)
             guard()
-            if detail is None:
-                raise RuntimeError("context_ocr_not_started")
-            # MaaFramework v5.13.0 OCRer::analyze adds roi_.x/y to every
-            # result box. The SDK already returns full-frame coordinates.
-            items = [{"text": item.text, "confidence": float(item.score),
-                      "box": list(item.box)} for item in detail.all_results]
             frames[-1]["ocr_scope"] = {"page": page, "roi": list(PANEL_OCR_ROI),
                                        "box_space": "full_frame"}
         else:

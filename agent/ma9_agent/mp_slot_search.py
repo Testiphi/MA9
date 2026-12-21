@@ -13,10 +13,12 @@ from .mp_control import click, stopping, touch_swipe
 from .mp_event_selection import card_warning
 from .mp_slot_screen import (FIRST, GAP, PITCH, classic_origin, last_column, measured_columns,
                              position_rows, reverse_shorter, validated_view)
+from .viewport import full_frame_roi
 from .mp_stats import parse_top_bar_currencies
 from .screen_evidence import Evidence, merged
 from .screen_risk import PRICE_OR_CONFIRMATION, isolated_symbols, review_wallet
 from .vehicle_screen import LEAGUE_CENTERS
+from .viewport import layout_of_frame
 
 
 class SlotBlocked(Exception):
@@ -71,7 +73,7 @@ class SlotNavigator:
                 clean = 0
                 continue
             self.check()
-            raw = self.ocr(self.context, fresh, (0, 0, 1280, 720))
+            raw = self.ocr(self.context, fresh, full_frame_roi(fresh))
             self.check()
             reads += 1
             rows = position_rows(frame, raw, previous, old_rows)
@@ -126,14 +128,23 @@ class SlotNavigator:
         if not stationary(first, self.frame):
             raise SlotBlocked("position_obstructed")
         self._verify_control(False)
-        if not click(self.context, *MP_OWNED_TOGGLE_TAP_720P):
+        target = layout_of_frame(self.frame).point_to_canvas(MP_OWNED_TOGGLE_TAP_720P, "right", v_anchor="top")
+        if not click(self.context, *target):
             self.check()
             raise SlotBlocked("card_click_failed")
         self.sleep(1.4)
         current = self.sample()
         first = self.frame
         self.sleep(.18)
-        self.sample({current})
+        settled = self.sample()
+        if settled != current:
+            # The heart turns white before an asynchronous reset to Bronze.
+            # Discard the old tier. A second, guarded Bronze read is mandatory.
+            if current != tier or settled != League.BRONZE:
+                raise SlotBlocked("position_obstructed")
+            first = self.frame
+            self.sleep(.18)
+            self.sample({settled})
         if not stationary(first, self.frame):
             raise SlotBlocked("position_obstructed")
         return self.frame
@@ -146,7 +157,9 @@ class SlotNavigator:
 
         def reselect(_, attempt):
             self._verify_control(True)
-            if not click(self.context, LEAGUE_CENTERS[int(tier)], 106):
+            target = layout_of_frame(self.frame).point_to_canvas(
+                (LEAGUE_CENTERS[int(tier)], 106), "center", v_anchor="top")
+            if not click(self.context, *target):
                 self.check()
                 raise SlotBlocked("card_click_failed")
             self.sleep(.38)
@@ -178,8 +191,10 @@ class SlotNavigator:
             x1, x2 = x2, x1
         old = self.frame
         self.check()
-        y = MP_SAFE_SWIPE_Y_720P
-        if not touch_swipe(self.context, (x1, y), (x2, y), 130, end_hold_ms=149, sleep=self.sleep):
+        layout = layout_of_frame(old)
+        begin, end = (layout.point_to_canvas((x, MP_SAFE_SWIPE_Y_720P), "center", v_anchor="center")
+                      for x in (x1, x2))
+        if not touch_swipe(self.context, begin, end, 130, end_hold_ms=149, sleep=self.sleep):
             self.check()
             raise SlotBlocked("ordered_swipe_failed")
         self.sleep(.055)
@@ -200,7 +215,7 @@ class SlotNavigator:
         goal = FIRST + ((number-1)//2) * PITCH
         if self.landing:
             previous, offset, view, direction, origin = self.landing
-            if previous == tier and 0 <= goal-offset <= 820:
+            if previous == tier and 0 <= goal-offset <= self.frame.shape[1]-460:
                 self.check()
                 self.trace.append(dict(league=tier.label, ordinal=number, direction=direction,
                                        origin=origin, columns=columns, shifts=[], same_view=True))
@@ -237,7 +252,8 @@ class SlotNavigator:
                     return None
             view = validated_view(self.frame, self.view, self.rows, tier, offset)
             x = goal - offset
-            if 0 <= x <= 820:
+            last_x = self.frame.shape[1] - 460
+            if 0 <= x <= last_x:
                 if tab != tier:
                     return None
                 self.landing = tier, offset, view, trace["direction"], origin
@@ -245,13 +261,13 @@ class SlotNavigator:
                 if car and not card_warning(self.frame, *car.box[:2]):
                     return car
                 return None
-            if (reverse and x > 820) or (not reverse and (x < 0 or tab != tier)):
+            if (reverse and x > last_x) or (not reverse and (x < 0 or tab != tier)):
                 return None
             if not reverse and any(max(85, FIRST-offset-18) <= d <= x+450 for d in view["dividers"]):
                 return None
             if step == self.page_limit*2:
                 break
-            wide = (step == 0 or x < -465) if reverse else x >= 1030
+            wide = (step == 0 or x < -465) if reverse else x >= last_x + 210
             delta, tab = self.drag(reverse, wide, tier)
             if delta is None:
                 return None

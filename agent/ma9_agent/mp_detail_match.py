@@ -74,8 +74,19 @@ class Nameplate:
         return cls(tuple(names), only(ratings) if strong else None, len(ratings) > 1)
 
 
-def detail_identity(words):
-    plate = Nameplate.read(words)
+def detail_score_field(frame, rows):
+    """Only one complete high-quality number or fraction in the right-hand nameplate."""
+    from .vehicle_screen import score_parts
+    layout = layout_of_frame(frame)
+    area = layout.bounds_ltrb_to_canvas((840, 108, 1050, 175), "right", v_anchor="top")
+    if layout.is_tall:
+        area = (*area[:3], round(178 * layout.canvas_height / 720))
+    token = only(w for w in Evidence.for_frame(rows, frame).region(area, 0) if re.search(r"\d", w.text))
+    return score_parts(token.text) if token and token.score >= .94 else ()
+
+
+def detail_identity(words, *, frame=None):
+    plate = Nameplate.read(words, frame=frame)
     return list(plate.names), plate.rating
 
 
@@ -114,7 +125,105 @@ def position_title(rows):
     return shown
 
 
-def event_title_proof(rows, expected, catalog, reread, *, frame=None):
+def nameplate_area(layout):
+    x0, y0, x1, y1 = layout.bounds_ltrb_to_canvas((142, 98, 482, 170), "left", v_anchor="top")
+    if layout.is_tall:
+        y1 = round(170 * layout.canvas_height / 720)
+        x1 = min(layout.canvas_width, round(layout.x_to_canvas(
+            round(482*layout.canvas_height/720), "left")))
+    return x0, y0, x1, y1
+
+
+def moving_nameplate(frame):
+    """Detect separated or offset white title strips. This can only postpone verification."""
+    import cv2
+    from .viewport import action_layout
+
+    layout = action_layout(frame)
+    if not layout:
+        return None
+    x0, y0, x1, y1 = nameplate_area(layout)
+    roi = frame[y0:y1, x0:x1, :3]
+    if not roi.size:
+        return None
+    white = (roi.min(axis=2) > 168).astype(np.uint8)
+    strips = [(int(x), int(y+h//2), int(w), int(h))
+              for x,y,w,h,n in cv2.connectedComponentsWithStats(white)[2][1:]
+              if w >= 34 and 13 <= h <= 36 and .39 <= n / (w*h) <= .91]
+    if len(strips) < 2:
+        return None
+    strips.sort(key=lambda s: s[1])
+    left, top, _, height = strips[0]
+    # A moving model may wrap into two white blocks under the brand.
+    models = [s for s in strips[1:] if 15 <= s[1]-top <= 38]
+    return (len(models) > 1 or abs(models[0][0]-left) > max(3, round(height*.18))) if models else None
+
+
+def event_title_phase(rows, expected, frame):
+    """Classify a moving plate for bounded *observation only*. Never approve a car."""
+    plate = Nameplate.read(rows, frame=frame)
+    if (plate.conflict or plate.rating != expected.score or risk_words(rows)
+            or len(plate.names) < 2):
+        return None
+    key = normalize_vehicle_key
+    brand, model = sorted(plate.names)[-2:]
+    make, label = key(brand[2]), key(model[2])
+    title = key(expected.title)
+    if not (make and title.startswith(make) and 15 <= model[0] - brand[0] <= 38):
+        return None
+    target = title[len(make):]
+    if label == target:
+        return "full"
+    if len(label) >= 6 and (target.startswith(label) or target.endswith(label)):
+        return "scroll"
+    return None
+
+
+def _exact_two_lines(frame, visible, reread, expected_key, weak, trace):
+    """A tall canvas may place background art above the two white name strips."""
+    from .viewport import action_layout
+
+    layout = action_layout(frame)
+    if not layout or not layout.is_tall or not reread:
+        return False
+    box = layout.bounds_ltrb_to_canvas((150, 100, 480, 164), "left", v_anchor="top")
+    top = sorted(visible.region((box[0], box[1], round(box[2]*layout.canvas_height/720),
+                                 round(168*layout.canvas_height/720)), .65), key=lambda w: w.y)
+    trace["title_lines"] = [(w.x, w.y, w.width, w.height, round(w.score, 3)) for w in top[:3]]
+    trace["noise_xy"] = [w.point for w in weak[:3]]
+    if len(top) != 2 or min(w.score for w in top) < .90:
+        return False
+    brand, model = top
+    left = round(brand.x-brand.width/2)
+    if (not 17 <= model.y-brand.y <= 36 or not 156 <= left <= 215
+            or abs(left-model.x+model.width/2) > 12 or not 10 <= brand.height <= 36):
+        return False
+    y0 = round(brand.y-brand.height/2)-2
+    if any(w.y >= y0 for w in weak):
+        return False
+    y1 = round(model.y+model.height/2)+3
+    x0 = min(left-10, round(model.x-model.width/2)-10)
+    x1 = max(round(model.x+model.width/2)+18, round(layout.x_to_canvas(480, "left")))
+    if x0 < 140 or x1 > layout.canvas_width or y0 < 100 or y1 > 205:
+        return False
+    for w in top:
+        x,y = w.point
+        pixels = frame[y-7:y+7, x-round(w.width*.42):x+round(w.width*.42), :3]
+        if (not pixels.size or (pixels.min(axis=2) > 162).mean() < .28
+                or (pixels.max(axis=2) < 95).mean() < .08):
+            return False
+    local = reread((x0,y0,x1-x0,y1-y0))
+    trace["title_crop"] = len(local)
+    if risk_words(local):
+        return False
+    checked = sorted(Evidence.for_frame(local, frame).words, key=lambda w: w.y)
+    return (len(checked) == 2 and len(local) == 2
+            and all(a.text == b.text and b.score >= .90 and abs(a.y-b.y) <= 5
+                    and abs(a.x-b.x) <= 10 for a,b in zip(top, checked))
+            and normalize_vehicle_key(" ".join(w.text for w in checked)) == expected_key)
+
+
+def event_title_proof(rows, expected, catalog, reread, *, frame=None, trace=None):
     """Prove the full title. A spelling hypothesis never supplies positive evidence.
 
     For a disputed glyph, require a unique catalog identity and two *exact*
@@ -127,10 +236,20 @@ def event_title_proof(rows, expected, catalog, reread, *, frame=None):
     shown = key(" ".join(t for _, _, t in sorted(plate.names)))
     if not shown or plate.conflict:
         return None
+    if moving_nameplate(frame):
+        if trace is not None:
+            trace["title_shift"] = True
+        return None
     from .viewport import layout_of_frame
     visible = Evidence.for_frame(rows, frame)
     plate_roi = layout_of_frame(frame).bounds_ltrb_to_canvas((151, 101, 480, 164), "left")
-    if not all(w.score >= .65 for w in visible.region(plate_roi, 0)):
+    weak = [w for w in visible.region(plate_roi, 0) if w.score < .65]
+    if weak:
+        trace = trace if trace is not None else {}
+        trace["title_noise"] = len(weak)
+        if (shown == expected_key and not risk_words(rows)
+                and _exact_two_lines(frame, visible, reread, expected_key, weak, trace)):
+            return "title_rechecked"
         return None
     if shown == expected_key:
         return "title"
@@ -247,6 +366,101 @@ def list_glyph_hint(label, catalog):
     return None
 
 
+def _list_stem_proof(raw, make, shown, model, title, card, max_rank, catalog, printed):
+    """A mixed-case card can read a lower-case l as I. Reject non-unique models."""
+    if (not card.get("fully_visible") or shown != model or not raw.startswith(make + " ")
+            or len(raw) != len(title) or max_rank is None):
+        return False
+    i = only(i for i, (x, y) in enumerate(zip(raw, title)) if x != y)
+    if (i is None or not len(make)+1 < i < len(title)-1 or (raw[i], title[i]) != ("I", "L")
+            or not title[i-1].isalpha() or not title[i+1].isalpha()):
+        return False
+    # This is an OCR error in a mixed-case word, not a general I/L alias.
+    listed = str(card.get("vehicle_title") or "")
+    if (len(listed) != len(raw) or listed[i] != "I" or len(printed) != len(model)
+            or printed[i-len(make)-1] != "l"):
+        return False
+    # Collision rejection only. Never use folding to choose a slot, model, or rating.
+    key = model.replace(" ", "").replace("I", "L")
+    return [(name, score) for name, score, _ in catalog
+            if key in name.replace(" ", "").replace("I", "L")] == [(title, max_rank)]
+
+
+def _read_list_model(frame, card, recognize):
+    import cv2
+    from .vehicle_screen import card_roi
+    from .viewport import action_layout
+    if not action_layout(frame) or not card.get("fully_visible"):
+        return None
+    box = card.get("box")
+    if not box or len(box) != 4:
+        return None
+    x, y, w, h = box
+    if (x < 0 or y < 0 or x+w > frame.shape[1] or y+h > frame.shape[0]
+            or abs(w-2*h) > 5 or h < 210):
+        return None
+    # Use the dark ink on the white model line, not the tiny thumbnail in the detail.
+    x0, y0, rw, rh = card_roi(box,315,149,110,14)
+    patch = frame[y0:y0+rh,x0:x0+rw]
+    ys, xs = np.where(cv2.cvtColor(patch,cv2.COLOR_BGR2GRAY) < 140)
+    if not len(xs) or np.ptp(ys) < rh*.43 or np.ptp(xs) < rw*.48:
+        return None
+    pad = round(5*h/227)
+    _, top, _, height = card_roi(box,315,147,110,18)
+    roi = x0+int(xs.min())-pad, top, int(np.ptp(xs))+1+2*pad, height
+    if roi[0] < x or roi[0]+roi[2] > x+w:
+        return None
+    lines = recognize(frame, roi)
+    if len(lines) != 1 or lines[0].get("confidence",0) < .92:
+        return None
+    return str(lines[0].get("text") or "").strip()
+
+
+def confirms_list_rating(frame, card, catalog, rating, recognize):
+    """A separate line can support a numeric recheck, never identify a car by score."""
+    printed = _read_list_model(frame, card, recognize)
+    model = _norm_car_key(printed)
+    if not printed or len(model.replace(" ", "")) < 7:
+        return False
+    raw = _norm_car_key(card.get("vehicle_title"))
+    matches = [(name, score) for name, score, _ in catalog if name.endswith(" " + model)]
+    if len(matches) != 1 or matches[0][1] != rating:
+        return False
+    title = matches[0][0]
+    make = title[:-(len(model)+1)]
+    return _list_stem_proof(raw, make, model, model, title, card, rating, catalog, printed)
+
+
+def checked_list_title(frame, selection, catalog, recognize):
+    """Resolve a single disputed list stem by reading the actual line in English.
+
+    This cannot pick a car. The selected whole card, the initial full detail,
+    current rating and unique catalog entry must all be independently known.
+    """
+    from .viewport import action_layout
+    card = selection.get("card") or {}
+    actual = str(card.get("vehicle_title") or "")
+    if not (frame is not None and card.get("fully_visible") and re.search(r"[A-Za-z]I[a-z]", actual)):
+        return None
+    perf = selection.get("performance") or {}
+    title = perf.get("model")
+    raw = _norm_car_key(actual)
+    score = card.get("rating")
+    if (not title or raw == title or not action_layout(frame) or perf.get("reason") or perf.get("rank_fallback")
+            or not score or score != perf.get("rating") or selection.get("initial_detail_title") != title):
+        return None
+    printed = _read_list_model(frame, card, recognize)
+    if not printed:
+        return None
+    model = _norm_car_key(printed)
+    if len(model.replace(" ","")) < 7 or not title.endswith(" "+model):
+        return None
+    make = title[:-(len(model)+1)]
+    if not _list_stem_proof(raw,make,model,model,title,card,perf.get("max_rank"),catalog,printed):
+        return None
+    return title
+
+
 def model_glyph_evidence(rows, selection, catalog):
     """One exact source plus an independent, high-quality read from the detail panel."""
     card, perf = selection["card"], selection.get("performance") or {}
@@ -262,12 +476,13 @@ def model_glyph_evidence(rows, selection, catalog):
     model = title[len(make)+1:]
     raw = _norm_car_key(card.get("vehicle_title"))
     listed = raw.removeprefix(make + " ")
+    stem = _list_stem_proof(raw, make, shown, model, title, card, perf.get("max_rank"), catalog, sorted(plate.names)[1][2])
     if len(model.replace(" ", "")) < 7 or not (
-            (listed == model and _one_model_glyph(shown, model))
+            stem or (listed == model and _one_model_glyph(shown, model))
             or (shown == model and _one_model_glyph(listed, model))):
         return False
     brand, label, badge = _labels(rows)
-    if not brand or not label or min(brand.score, label.score) < .88:
+    if not brand or not label or min(brand.score, label.score) < (.94 if stem else .88):
         return False
     # An independently visible miniature may corroborate, never contradict.
     if badge and badge.score >= .88 and _norm_car_key(badge.text).replace(" ", "") not in (
@@ -275,6 +490,27 @@ def model_glyph_evidence(rows, selection, catalog):
         return False
     return (make + " " + shown == selection.get("initial_detail_title")
             and _unique_model(model, title, catalog))
+
+
+def repeated_model_proof(rows, selection, catalog, evidence, *, previous=False):
+    """A full canonical detail can resolve a single list glyph, never a rating alone.
+
+    When the initial OCR is weak, collect a new pair of independent matching
+    observations. A second spelling or a conflicting score cannot seed the pair.
+    """
+    if not model_glyph_evidence(rows, selection, catalog):
+        return False, False
+    perf = selection.get("performance") or {}
+    exact = (selection["card"].get("fully_visible") is True
+             and selection.get("initial_detail_title") == perf.get("model")
+             and evidence.get("rating") == perf.get("rating") and not perf.get("rank_fallback"))
+    if not selection.get("_model_seed") and not (previous and exact):
+        return False, exact
+    evidence.update(title_match=True, repeated_model_glyph=True)
+    if exact:
+        evidence["model_and_rating_match"] = True
+        evidence["catalog_title_verified"] = perf["model"]
+    return True, False
 
 
 def _repeated_detail_zero_match(words, selection, catalog):
@@ -524,6 +760,13 @@ def _verify_detail(frame, words, selection, *, name_rows=None):
     model = _norm_car_key(" ".join(t for y, x, t in sorted(names) if 132 <= y <= 162))
     model_and_rating = bool(rating and rating == card.get("rating") and len(key(model)) >= 4
                             and (before == model or before.endswith(" " + model)))
+    # Short designations (e.g. IE) cannot identify a car on their own.
+    # Bind the complete two-line plate to the full card and catalogue entry.
+    if (not model_and_rating and len(names) == 2 and 2 <= len(key(model)) < 4
+            and len(key(name)) >= 6 and name.endswith(" "+model)
+            and name == before == (selection.get("performance") or {}).get("model")
+            and rating and rating == card.get("rating") == selection["performance"].get("rating")):
+        model_and_rating = True
     title_ok = title_ok or model_and_rating
     evidence = dict(detail.to_dict(), rating=rating, title_match=title_ok,
                     model_and_rating_match=model_and_rating)

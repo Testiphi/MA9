@@ -18,6 +18,68 @@ def selection(title, card):
 
 
 class TitleEvidenceTests(TestCase):
+    def test_short_model_needs_both_lines_the_card_and_a_matching_score(self):
+        from test_mp_event_runtime import details
+        from ma9_agent.mp_detail_match import _verify_detail
+        f, original = details()
+        base = [w for w in original if w["text"] not in ("ZENVO","AURORA AGIL","4,393")]
+        sel = selection("APOLLO IE","APOLLO IE")
+        sel["detail"] = dict(touchdrive_on=True,fuel_cur=4,fuel_max=4)
+        for brand,model,score,ok in (("APOLLO","IE","4,277",True),("APOLLO","I","4,277",False),
+                                      ("APOLLO","IE","4,276",False),("OTHER","IE","4,277",False)):
+            _, proof = _verify_detail(f, base+plate(brand,model,score), sel)
+            self.assertIs(proof["model_and_rating_match"],ok)
+        sel["performance"]["model"] = "APOLLO IE SE"
+        self.assertFalse(_verify_detail(f,base+plate("APOLLO","IE"),sel)[1]["model_and_rating_match"])
+
+    def test_independent_english_model_line_needs_exact_unique_catalog_and_score(self):
+        import numpy as np
+        from ma9_agent.mp_detail_match import checked_list_title
+        from ma9_agent.vehicle_screen import card_roi
+        title="EXAMPLE Q77 ULTIMATE"
+        catalog=[(title,4500,6)]
+        sel=selection(title,"EXAMPLE Q77 UItimate")
+        sel["performance"]["max_rank"]=4500
+        for h,card_h in ((720,227),(802,236)):
+            f=np.full((h,1280,3),255,np.uint8)
+            box=(120,215,2*card_h,card_h)
+            sel["card"].update(box=box,fully_visible=True)
+            x,y,w,hh=card_roi(box,322,149,94,13)
+            f[y:y+hh,x:x+w]=26
+            def read(frame,roi):
+                self.assertIs(frame,f)
+                self.assertTrue(x-8<roi[0]<x and y-5<roi[1]<=y)
+                return [word("Q77 Ultimate",0,0,.96)]
+            self.assertEqual(checked_list_title(f,sel,catalog,read),title)
+            for changed in (dict(fully_visible=False),dict(rating=3000),dict(vehicle_title="EXAMPLE Q78 UItimate")):
+                self.assertIsNone(checked_list_title(f,dict(sel,card=dict(sel["card"],**changed)),catalog,read))
+            self.assertIsNone(checked_list_title(f,sel,catalog+[(title+" SE",4700,6)],read))
+            for text,confidence in (("Q77 UItimate",.99),("Q77 Ultimate",.89),("Q78 Ultimate",.99)):
+                self.assertIsNone(checked_list_title(f,sel,catalog,lambda *_:[word(text,0,0,confidence)]))
+
+    def test_repeated_full_title_can_rebuild_a_missed_initial_glyph_proof(self):
+        from ma9_agent.mp_detail_match import repeated_model_proof
+        title = "EXAMPLE Q77 ULTIMATE"
+        catalog = [(title, 4500, 6)]
+        sel = selection(title, "EXAMPLE Q77 UItimate")
+        sel["card"]["fully_visible"] = True
+        sel["performance"]["max_rank"] = 4500
+        rows = plate("EXAMPLE", "Q77 Ultimate")
+        def proof(sample, pending, *, cars=catalog, chosen=sel):
+            detail = dict(rating=4277, model_and_rating_match=False)
+            decision = repeated_model_proof(sample, chosen, cars, detail, previous=pending)
+            self.assertEqual(detail["model_and_rating_match"],decision[0])
+            return decision
+        self.assertEqual(proof(rows, False), (False,True))
+        self.assertEqual(proof(rows, True), (True,False))
+        for sample in (plate("EXAMPLE","Q77 Ultimate","4,278"),plate("EXAMPLE","Q77 Ultimate SE"),
+                       rows+[word("E88",104,185)],rows+[word("4,299",910,132,.05)],
+                       [rows[0],dict(rows[1],confidence=.91),rows[2]]):
+            self.assertEqual(proof(sample, True), (False,False))
+        self.assertEqual(proof(rows,True,cars=catalog+[(title+" SE",4600,6)]), (False,False))
+        self.assertEqual(proof(rows,True,chosen=dict(sel,card=dict(sel["card"],fully_visible=False))),
+                         (False,False))
+
     def test_edge_make_needs_complete_unique_model_and_independent_rating(self):
         from ma9_agent.mp_detail_match import clipped_make_proof
         sel = selection("EXAMPLE Q72", "Z Q72")
@@ -61,6 +123,28 @@ class TitleEvidenceTests(TestCase):
                         [rows[0],dict(rows[1],confidence=.6),rows[2]]):
                 self.assertFalse(model_glyph_evidence(bad,sel,catalog))
             self.assertFalse(model_glyph_evidence(rows,dict(sel,initial_detail_title=""),catalog))
+
+    def test_mixed_case_list_stem_requires_exact_full_detail_and_unique_rank(self):
+        title = "EXAMPLE Q77 ULTIMATE"
+        catalog = [(title, 4500, 6)]
+        sel = selection(title, "EXAMPLE Q77 UItimate")
+        sel["card"]["fully_visible"] = True
+        sel["performance"]["max_rank"] = 4500
+        rows = plate("EXAMPLE", "Q77 Ultimate")
+        self.assertTrue(model_glyph_evidence(rows, sel, catalog))
+        self.assertIsNone(list_glyph_hint(sel["card"]["vehicle_title"], catalog))
+        for name in ("OTHER Q77 ULTIMATE", title+" SE", "EXAMPLE Q77 UITIMATE"):
+            self.assertFalse(model_glyph_evidence(rows, sel, catalog+[(name,4500,6)]))
+        for change in (dict(fully_visible=False), dict(rating=4276),
+                       dict(vehicle_title="OTHER Q77 UItimate"), dict(vehicle_title="EXAMPLE Q77 UltimatI"),
+                       dict(vehicle_title="EXAMPLE Q7I UItimate"), dict(vehicle_title="EXAMPLE Q77 Uitimate")):
+            self.assertFalse(model_glyph_evidence(rows, dict(sel,card=dict(sel["card"],**change)), catalog))
+        for bad in (plate("OTHER","Q77 Ultimate"), plate("EXAMPLE","Q77 ULTIMATE"),
+                    plate("EXAMPLE","Q77 UItimate"), plate("EXAMPLE","Q77 Ultimate","4,279"),
+                    [rows[0],dict(rows[1],confidence=.92),rows[2]], rows+[word("Q77 SE",100,185)]):
+            self.assertFalse(model_glyph_evidence(bad, sel, catalog))
+        self.assertFalse(model_glyph_evidence(rows, sel, [(title,4499,6)]))
+        self.assertFalse(model_glyph_evidence(rows, dict(sel, initial_detail_title=""), catalog))
 
     def test_internal_zero_never_normalizes_numbers_or_ambiguous_variants(self):
         title = "EXAMPLE MOTORSPORT 100"

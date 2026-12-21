@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from .vision_nodes import recognize
+
 import json
 import time
 from pathlib import Path
@@ -91,7 +93,7 @@ def _run_task(context: Any, entry: str) -> None:
 
 
 def _recognition_hit(context: Any, node: str) -> bool:
-    result = context.run_recognition(node, _frame(context))
+    result = recognize(context, node, _frame(context))
     return bool(result and result.hit)
 
 

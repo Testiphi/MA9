@@ -19,6 +19,11 @@ from maa.controller import AdbController
 from maa.resource import Resource
 from maa.tasker import Tasker
 
+if __package__:
+    from .desktop_device import load_desktop_resource
+else:
+    from desktop_device import load_desktop_resource
+
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "agent"))
@@ -81,8 +86,7 @@ def main() -> int:
 
     Tasker.set_log_dir(str(debug / "live_maa"))
     resource = Resource()
-    if not resource.post_bundle(ROOT / "assets/resource").wait().succeeded:
-        raise RuntimeError("resource load failed")
+    load_desktop_resource(resource, ROOT / "assets/resource")
     controller = AdbController(args.adb, args.address)
     controller.set_screenshot_target_short_side(720)
     if not controller.post_connection().wait().succeeded:

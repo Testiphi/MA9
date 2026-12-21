@@ -47,7 +47,8 @@ def run_probe(context, root: Path, *, monotonic=time.monotonic, sleep=time.sleep
     })
     runner = None
     try:
-        from maa.pipeline import JOCR, JRecognitionType
+        from .selection_runtime import read_ocr_region
+        from .viewport import full_frame_roi
         controller = context.tasker.controller
         # Match the existing MFA display_short_side=720 contract. Device
         # resolution is untouched; PNG, OCR and observations share this frame.
@@ -58,12 +59,7 @@ def run_probe(context, root: Path, *, monotonic=time.monotonic, sleep=time.sleep
 
         def ocr(image):
             # Do not post a nested Tasker task from its CustomAction callback.
-            detail = context.run_recognition_direct(
-                JRecognitionType.OCR, JOCR(roi=(0, 0, 1280, 720)), image)
-            if detail is None:
-                raise RuntimeError("context_ocr_not_started")
-            return [{"text": item.text, "confidence": float(item.score),
-                     "box": list(item.box)} for item in detail.all_results]
+            return read_ocr_region(context, image, full_frame_roi(image), required=True)
 
         runner = LiveDiagnosticRunner(
             session_id=session, session_dir=folder, frames=2, interval_ms=1000,

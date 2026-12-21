@@ -5,10 +5,14 @@ import sys
 import time
 import traceback
 
-from maa.controller import AdbController
 from maa.custom_action import CustomAction
 from maa.resource import Resource
 from maa.tasker import Tasker
+
+if __package__:
+    from .desktop_device import desktop_controller, load_desktop_resource
+else:
+    from desktop_device import desktop_controller, load_desktop_resource
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT/"agent"))
@@ -20,7 +24,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--adb", required=True)
     p.add_argument("--address", required=True)
-    p.add_argument("--event", choices=["hunt", "cups", *"DCBAS"], required=True)
+    p.add_argument("--event", choices=["hunt", "cups", "credits", *"DCBAS"], required=True)
     p.add_argument("--mode", choices=["inspect", "find", "preview", "race", "claim"], default="inspect")
     p.add_argument("--rounds", type=int, choices=range(1, 26))
     p.add_argument("--refill", action="store_true", help="Buy one refill only if short (maximum 50 blue tokens)")
@@ -49,6 +53,12 @@ def main():
     if args.hunt_car is not None and args.event != "hunt":
         p.error("--hunt-car requires --event hunt")
     args.rounds = args.rounds or 0
+    if args.event == "credits":
+        from ma9_agent.daily_credits import validate_options
+        try:
+            validate_options(args)
+        except ValueError as exc:
+            p.error(str(exc))
     return run_device(args, run)
 
 
@@ -72,8 +82,7 @@ def run_device(args, run_action):
         return 2
     Tasker.set_log_dir(str(log))
     resource = Resource()
-    if not resource.post_bundle(ROOT/"assets/resource").wait().succeeded:
-        raise RuntimeError("resource load failed")
+    load_desktop_resource(resource, ROOT/"assets/resource")
     if not resource.register_custom_action("ma9_daily_events", Action()):
         raise RuntimeError("action registration failed")
     entry = "DailyEventProbe"
@@ -82,12 +91,7 @@ def run_device(args, run_action):
         raise RuntimeError("pipeline failed")
     if stopped():
         return 2
-    mumu = Path(args.adb).resolve().parent.parent
-    kwargs = {}
-    if args.address == "127.0.0.1:16384" and mumu.name == "MuMuPlayer":
-        kwargs = dict(screencap_methods=64, config={"extras": {"mumu": {
-            "enable": True, "index": 0, "path": mumu.as_posix()}}})
-    device = AdbController(args.adb, args.address, **kwargs)
+    device = desktop_controller(args.adb, args.address)
     device.set_screenshot_target_short_side(720)
     task = Tasker()
     if not device.post_connection().wait().succeeded or not task.bind(resource, device):

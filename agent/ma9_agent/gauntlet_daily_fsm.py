@@ -654,6 +654,16 @@ def card_profile(words, frame=None, raw_words=()):
             return None
         ranks.append(int(re.sub("[,.]", "", match[1])))
         grades.append(match[2])
+    return _finish_profile(ranks, grades, frame, raw_words)
+
+
+def _finish_profile(ranks, grades, frame, raw_words, *, badges=None):
+    from .gauntlet_controls import center
+    from .gauntlet_guard import compact
+    layout = layout_of_frame(frame)
+    dx = int(round(layout.x_to_canvas(0, "center")))
+    dy = int(round(layout.y_to_canvas(0, "center")))
+    cy = 464 + dy
     if (isinstance(frame, np.ndarray) and frame.ndim == 3 and frame.shape[2] == 3
             and 477 + dy <= frame.shape[0] and "" in grades):
         # Compare against two independently read plaques in this same modal.
@@ -661,8 +671,12 @@ def card_profile(words, frame=None, raw_words=()):
         # crop and two independent reference votes as four-digit plaques.
         starts = [base_x + dx - (20 if rank < 1000 else 0)
                   for base_x, rank in zip((198, 417, 636, 855, 1074), ranks)]
-        if all(0 <= sx + 3 and sx + 28 <= frame.shape[1] for sx in starts):
-            glyphs = [frame[451+dy:477+dy, sx+3:sx+28].astype(float).ravel() for sx in starts]
+        if badges:
+            starts = [x+(w-31)//2 for x, _, w, _ in badges]
+            cy = round(sum(y+h/2 for _, y, _, h in badges)/len(badges))
+        if (13 <= cy <= frame.shape[0]-13
+                and all(0 <= sx + 3 and sx + 28 <= frame.shape[1] for sx in starts)):
+            glyphs = [frame[cy-13:cy+13, sx+3:sx+28].astype(float).ravel() for sx in starts]
             original = tuple(grades)
             for i, grade in enumerate(original):
                 if grade or glyphs[i].std() < 55:
@@ -839,7 +853,7 @@ def observe_gauntlet_screen(
             observed_text=observed_tuple,
         )
 
-    problem = result_problem([r for r in ocr_words or () if isinstance(r, dict)])
+    problem = result_problem(ocr_words, frame=frame)
     if problem:
         return GauntletObservation(GauntletScreenState.BO5_BLOCKED_RESULT, problem,
                                     observed_text=observed_tuple)
@@ -864,17 +878,6 @@ def observe_gauntlet_screen(
                 home_layout_mode=ev.get("layout_mode"),
                 observed_text=observed_tuple,
             )
-
-    # Extract common top/bottom counters early so every screen carries them
-    vp = layout_of_frame(frame)
-    tickets = parse_ticket_fraction(reliable)
-    t_cur, t_max = tickets if tickets is not None else (None, None)
-    reward_header_bounds = vp.bounds_ltrb_to_canvas((480, 125, 800, 225), "center", v_anchor="top")
-    gloves = (parse_stable_gloves(reliable) if frame is None else
-              live_progress(ocr_words, reward=any(_norm_upper(r["text"]) == "每日挑战奖励"
-                                                   and located(r, reward_header_bounds, frame=frame)
-                                                   for r in reliable), frame=frame))
-    g_cur, g_max = gloves if gloves is not None else (None, None)
 
     # 3. Opponent info modal (read 5 car ratings cleanly before falling through)
     if is_opp_info_modal:
@@ -903,13 +906,20 @@ def observe_gauntlet_screen(
             reason="opponent_info_modal_observed",
             evidence_sources=sources,
             selected_zone=zone,
-            tickets_cur=t_cur,
-            tickets_max=t_max,
-            gloves_cur=g_cur,
-            gloves_max=g_max,
             opponent_profile=opp,
             observed_text=observed_tuple,
         )
+
+    # A profile obscures the underlying board. Its counters are not current evidence.
+    vp = layout_of_frame(frame)
+    tickets = parse_ticket_fraction(reliable)
+    t_cur, t_max = tickets if tickets is not None else (None, None)
+    reward_header_bounds = vp.bounds_ltrb_to_canvas((480, 125, 800, 225), "center", v_anchor="top")
+    gloves = (parse_stable_gloves(reliable) if frame is None else
+              live_progress(ocr_words, reward=any(_norm_upper(r["text"]) == "每日挑战奖励"
+                                                   and located(r, reward_header_bounds, frame=frame)
+                                                   for r in reliable), frame=frame))
+    g_cur, g_max = gloves if gloves is not None else (None, None)
 
     # 4. Qualification restart confirmation dialog (CN: 重新开始 + 确认/取消)
     if (
@@ -1044,6 +1054,12 @@ def observe_gauntlet_screen(
             attack_summary_won=won,
             observed_text=observed_tuple,
         )
+
+    # A solo cup shows the race button and the best time on the same line.
+    # OCR order can concatenate them into a bogus "比赛00" BO5 heading.
+    if ("单人奖励" in merged and "排名奖励" in merged and re.search(r"[DCBAS]级杯", merged)):
+        return GauntletObservation(GauntletScreenState.UNKNOWN, "solo_cup_rewards",
+                                   observed_text=observed_tuple)
 
     # 6b. BO5 single-race result screen ("比赛#3 获胜" + "下一场比赛" / "返回大厅")
     size = (frame.shape[1], frame.shape[0]) if frame is not None else image_size
@@ -1209,6 +1225,16 @@ def observe_gauntlet_screen(
     if button_rows and sum(_norm_upper(t) == "挑战1" for t in observed_tuple) == 3:
         from .gauntlet_controls import refresh_label
         refresh_text = refresh_label(button_rows, frame)
+    if frame is not None:
+        # The daily home tile can say 挑战限时. Its bottom navigation is
+        # never a set of opponents, even when a tab falls inside the refresh ROI.
+        from .mp_hub import home_neighbor_count
+        from .screen_evidence import Evidence
+        bounds = layout_of_frame(frame).bounds_ltrb_to_canvas((0, 610, 1280, 720), "stretch", v_anchor="bottom")
+        tabs = {w.text for w in Evidence.for_frame(reliable, frame).region(bounds, .8)}
+        if tabs & {"多人", "多人游戏", "MULTIPLAYER"} and home_neighbor_count(tabs) >= 3:
+            return GauntletObservation(GauntletScreenState.UNKNOWN, "home_navigation_tabs",
+                                       observed_text=observed_tuple)
     if (
         ("挑战" in merged or "CHALLENGE" in merged or "OPPONENTS" in merged)
         # The racing HUD says 要挑战的对手时间 above the target time.
@@ -1974,6 +2000,73 @@ def verify_bo5_result(obs, decision):
     raise Halt("bo5_finish_receipt_unverified", "stop_hook_failed")
 
 
+def observe_daily_sample(io, sample, strategy_data):
+    """Use one observation path for the runtime and read-only replay."""
+    io.check()
+    obs = observe_gauntlet_screen(sample.words, frame=sample.frame, strategy_data=strategy_data, bgr=True)
+    if obs.screen is GauntletScreenState.OPPONENT_INFO_MODAL and not obs.popup:
+        obs = _review_profile(io, sample, obs, strategy_data)
+    obs = review_attack_headers(io, sample, obs, strategy_data)
+    io.check()
+    return obs
+
+
+def _review_profile(io, sample, obs, strategy_data):
+    """Complete only missing fields. Never alter the words used by the guard."""
+    from .gauntlet_controls import find_modal_pink_close_x, nearby
+    from .gauntlet_plaques import corroborate_grades, grade_bank, review_scores
+    from .gauntlet_guard import merged, reject_risk
+    from .vision_nodes import recognition_storage
+
+    profile = obs.opponent_profile
+    if profile is None and "mea_map_layout" in obs.evidence_sources:
+        return obs  # Two complete readings disagreed about a score.
+    if profile is not None and "" not in profile.grades:
+        return obs
+    frame = sample.frame
+    storage = recognition_storage(getattr(io, "context", None))
+    if profile is not None and storage is None:
+        return obs
+    reject_risk(sample)
+    scores = review_scores(io, sample)
+    if not scores:
+        return obs
+    sources = obs.evidence_sources
+    if profile is None:
+        profile = _finish_profile([v for v, _, _ in scores], [g for _, g, _ in scores],
+                                  frame, sample.words, badges=[b for _, _, b in scores])
+        if profile is None:
+            return obs
+        sources += ("score_plaques",)
+
+    reliable = [r for r in sample.words if r.get("confidence", 0) >= .55]
+    slots = None
+    if strategy_data:
+        parsed = parse_ma9_gauntlet_screen(frame.shape[1::-1], reliable, strategy_data)
+        if parsed.get("layout") == "opponent_preview":
+            slots = parsed["slots"]
+            for slot, rank, grade in zip(slots, profile.ranks, profile.grades):
+                if slot.get("opponent_rank") not in (None, rank):
+                    return obs
+                if grade and slot.get("opponent_class") not in (None, "", grade):
+                    return obs
+            profile = matchup_profile(profile, slots, strategy_data)
+    if storage is not None and "" in profile.grades and "用户ID" in merged(reliable):
+        close = layout_of_frame(frame).point_to_canvas((1159, 153), "center", v_anchor="center")
+        if nearby(find_modal_pink_close_x(frame), close, 12):
+            grades = corroborate_grades(frame, sample.words, profile, scores, grade_bank(storage.image_root))
+            direct = card_profile(reliable, frame, sample.words)
+            if (grades and (not slots or len(slots) == 5 and all(
+                    slot.get("opponent_class") in (None, "", grade) for slot, grade in zip(slots, grades)))
+                    and (not direct or direct.ranks == profile.ranks and all(
+                        not known or known == grade for known, grade in zip(direct.grades, grades)))):
+                profile = replace(profile, grades=grades)
+                sources += ("grade_tiles",)
+    if sources == obs.evidence_sources:
+        return obs
+    return replace(obs, opponent_profile=profile, evidence_sources=sources)
+
+
 def review_attack_headers(io, sample, obs, strategy_data):
     """Only enrich a consistent attack snapshot. Keep original words for all guards."""
     if (obs.screen is not GauntletScreenState.ATTACK_SQUAD or not obs.layout_result
@@ -1996,6 +2089,62 @@ def review_attack_headers(io, sample, obs, strategy_data):
             and all(not a or a == b for a,b in zip(old["tracks"], snap["tracks"]))):
         return retry
     return obs
+
+
+def _ended_home_pair(io, sample, classify):
+    """Wait out the gold button's periodic shine. No target, claim or other input."""
+    from .mp_closed import ended_right_card
+    from .vision import stable_control
+    from .viewport import snapshot_canvas
+
+    baseline = sample.blue, sample.coins
+    expected = last = None
+    for attempt in range(9):
+        if attempt:
+            io.wait(.25 + .13 * (attempt % 3))
+            sample = io.read("ended_right_card_recheck")
+            view = classify(sample)
+            if view.popup or view.screen is not GauntletScreenState.UNKNOWN:
+                raise Halt("已结束的赛事卡片发生变化")
+        reject_risk(sample)
+        if io.decrease or None in baseline or (sample.blue, sample.coins) != baseline:
+            raise Halt("已结束的赛事余额发生变化")
+        n = ended_right_card(sample.frame, sample.words)
+        if not n:
+            last = None
+            continue
+        if expected is not None and n != expected:
+            raise Halt("已结束的赛事卡片位置变化")
+        expected = n
+        if last is not None:
+            x = {2: 783, 3: 925, 4: 1067}[n]
+            x, y = layout_of_frame(sample.frame).point_to_canvas((x, 484), "center", v_anchor="center")
+            if stable_control((last, sample.frame), (y-14, x-47, 94, 28)):
+                return n, attempt+1
+        last = snapshot_canvas(sample.frame)
+    raise Halt("未能连续确认右侧赛事已结束")
+
+
+def _ranked_home_pair(first, before, second, after):
+    """Accept a stable arena rank, or explicit non-participation, without entering a qualifier."""
+    from .duel_home_zone import duel_home_rank
+    from .vision import stable_control
+
+    target = before.home_duel_target
+    if (not target or before.popup or after.popup
+            or before.screen is not GauntletScreenState.HOME_DUEL_CARD or after.screen is not before.screen
+            or before.selected_zone not in ("五区", "四区") or before.selected_zone != after.selected_zone
+            or before.home_layout_mode not in ("2_card", "3_card", "4_card")
+            or before.home_layout_mode != after.home_layout_mode or target != after.home_duel_target
+            or None in (first.blue, first.coins) or (first.blue, first.coins) != (second.blue, second.coins)):
+        raise Halt("擂台入口、赛区或余额未连续确认")
+    rank = duel_home_rank(first.frame, first.words, target)
+    x, y = target
+    if (not rank or duel_home_rank(second.frame, second.words, target) != rank
+            or not stable_control((first.frame, second.frame), (y-16, x-30, 60, 32))
+            or not stable_control((first.frame, second.frame), (y-182, x-54, 108, 24))):
+        raise Halt("未连续确认擂台排名，未进入或提交资格赛")
+    return rank
 
 
 def ranked_attack_boundary(obs, decision, *, live, debit, owned_count):
@@ -2081,12 +2230,7 @@ def run_gauntlet_daily_loop(
         io.check()
 
     def classify(sample):
-        io.check()
-        obs = observe_gauntlet_screen(sample.words, frame=sample.frame,
-                                      strategy_data=strategy_data, bgr=True)
-        obs = review_attack_headers(io, sample, obs, strategy_data)
-        io.check()
-        return obs
+        return observe_daily_sample(io, sample, strategy_data)
 
     completed_gloves = None
     seen_guides = set()
@@ -2238,6 +2382,9 @@ def run_gauntlet_daily_loop(
                     or (sample.blue, sample.coins) != (fresh.blue, fresh.coins)
                     or sample.frame.shape != fresh.frame.shape):
                 raise Halt("擂台入口二次核对不一致")
+            if (action is GauntletActionKind.ENTER_DUEL_FROM_HOME
+                    and _ranked_home_pair(sample, obs, fresh, page) == "unranked"):
+                raise Halt("擂台排名变化，未进入资格赛")
             x, y = decision.target
             if not (20 <= x < fresh.frame.shape[1]-20 and 16 <= y < fresh.frame.shape[0]-16):
                 raise Halt("擂台入口超出可用画布")
@@ -2541,6 +2688,14 @@ def run_gauntlet_daily_loop(
                 sample, obs = recheck_profile_art(io, sample, obs, classify)
             last_screen = obs.screen.value
             if ranked_only:
+                if (obs.screen is GauntletScreenState.UNKNOWN and not obs.popup
+                        and not (review_pending or resume_proof or io.decrease)
+                        and all(t in screen_text(sample.words) for t in ("赛事结束", "奖励已就绪", "领取", "世界系列赛"))):
+                    count, reads = _ended_home_pair(io, sample, classify)
+                    stop_status, stop_reason = "stop_event_ended", "right_card_ended"
+                    history.append(dict(step=step_idx, action="inspect_ended_card", reason=stop_reason,
+                                        screen=last_screen, starts_race=False, cards=count, reads=reads))
+                    break
                 if obs.popup or obs.screen not in (
                         GauntletScreenState.HOME_DUEL_CARD, GauntletScreenState.RANKED_LOBBY,
                         GauntletScreenState.CHALLENGE_OPPONENTS, GauntletScreenState.OPPONENT_INFO_MODAL,
@@ -2552,6 +2707,22 @@ def run_gauntlet_daily_loop(
                     raise Halt("对手详情未绑定本轮检查")
                 if review_pending or resume_proof or io.decrease:
                     raise Halt("存在待核对的进度、操控或余额变化")
+                if obs.screen is GauntletScreenState.HOME_DUEL_CARD:
+                    reject_risk(sample)
+                    io.wait(.25)
+                    fresh = io.read("ranked_home_recheck")
+                    follow = classify(fresh)
+                    reject_risk(fresh, popup=follow.popup)
+                    rank = _ranked_home_pair(sample, obs, fresh, follow)
+                    if io.decrease:
+                        raise Halt("擂台入口存在余额变化")
+                    if rank == "unranked":
+                        stop_status, stop_reason = "stop_unranked", "arena_not_ranked"
+                        history.append(dict(step=step_idx, action="inspect_home_rank", reason=stop_reason,
+                                            observation=follow.to_dict(), screen=last_screen, starts_race=False,
+                                            rank=rank, reads=2))
+                        break
+                    sample, obs = fresh, follow
             title = screen_text(sample.words)
             if (not history and review_pending and not resume_proof and record.get("schema_version") == 1
                     and not active_policy.one_race and not active_policy.defense_only

@@ -32,6 +32,65 @@ import numpy as np
 from .viewport import Anchor, VAnchor, layout_of_frame, to_canvas_rgb
 
 
+def _hollow_trade_center(mask):
+    """Validate the entire rim and the connected cap and stem of the negative T."""
+    count, _, stats, _ = cv2.connectedComponentsWithStats(mask)
+    if count != 2:
+        return None
+    l, t, w, h, n = map(int, stats[1])
+    if (not 15 <= w <= 19 or abs(w-h) > 1 or not .73 <= n/(w*h) <= .90
+            or min(l,t) <= 0 or l+w >= mask.shape[1] or t+h >= mask.shape[0]):
+        return None
+    # Padding joins the exterior. A split stroke, open edge or extra hole fails.
+    inverse = cv2.bitwise_not(mask[t:t+h,l:l+w])
+    num, labels, parts, _ = cv2.connectedComponentsWithStats(cv2.copyMakeBorder(
+        inverse, 1,1,1,1,cv2.BORDER_CONSTANT,value=255))
+    if num != 3:
+        return None
+    x, y, bw, bh, _ = map(int, parts[2])
+    if (not .48*w <= bw <= .76*w or not .48*h <= bh <= .76*h
+            or abs(x-1+bw/2-w/2) > 1.4 or not 2 <= y-1 <= 5 or not 2 <= h-y+1-bh <= 5):
+        return None
+    hole = labels[y:y+bh,x:x+bw] == 2
+    widths = hole.sum(axis=1)
+    cap = int(np.count_nonzero(widths >= bw-2))
+    if (not 2 <= cap <= 4 or not np.all(widths[:cap] >= bw-2)
+            or not np.all((widths[cap:] >= 1) & (widths[cap:] <= 4))
+            or np.median(widths[cap:]) < 2):
+        return None
+    for line in hole:
+        xs = np.flatnonzero(line)
+        if xs[-1]-xs[0]+1 != len(xs) or abs(xs[0]+xs[-1]+1-bw) > 3:
+            return None
+    return l+w//2, t+h//2
+
+
+def red_trade_icon(canvas, x, y0, scales):
+    """Return the centre x of a hollow trade-token T, never a spend decision."""
+    mw = canvas.shape[1]
+    if y0 < 0 or not 0 <= x < mw:
+        return None
+    stamp = np.full((15,15),255,np.uint8)
+    stamp[2:5,3:13] = stamp[5:13,7:9] = 0
+    red = cv2.inRange(canvas[y0:y0+23, max(0, x-46):min(mw, x+4)],(0,0,171),(149,99,255))
+    if red.shape[0] < 15 or red.shape[1] < 15:
+        return None
+    for sc in scales:
+        size = round(15 * sc)
+        tpl = stamp if size == 15 else cv2.resize(stamp, (size, size))
+        _, score, _, loc = cv2.minMaxLoc(cv2.matchTemplate(red, tpl, cv2.TM_CCOEFF_NORMED))
+        icon = max(0, x-46) + loc[0] + size // 2
+        if score >= .86 and abs(icon-(x-13)) <= 12 and abs(loc[1]+size//2-11) <= 2:
+            return icon
+    if canvas.shape[0] > 730:
+        point = _hollow_trade_center(red)
+        if point is not None:
+            icon = max(0, x-46) + point[0]
+            if abs(icon-(x-13)) <= 5 and abs(point[1]-11) <= 2:
+                return icon
+    return None
+
+
 # Canonical 1280x720 ROIs scaled from calibrated 16:9 UI layout
 TOP_BAR_CURRENCY_ROIS_720P: dict[str, tuple[int, int, int, int]] = {
     "blue_token_icon": (638, 10, 46, 40),

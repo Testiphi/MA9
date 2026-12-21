@@ -313,10 +313,25 @@ def series_positions(pages, trial):
         columns = []
         for info in sorted(page, key=lambda item: item["box"][0]):
             x, y, width, height = info["box"]
-            if not 446 <= width <= 460 or height < 220 or y not in (195, 432):
+            fh = info.get("canvas_height", 720)
+            if type(fh) is not int or fh < 720 or fh > 1280:
                 return {}
+            if fh > 730:
+                dy = (fh - 720) // 2
+                if (not 227 <= height <= round(227 * fh / 720) + 3
+                        or abs(width - 2 * height) > 8):
+                    return {}
+                if abs(y + height - (422 + dy)) <= 4:
+                    y = 195
+                elif abs(y - (432 + dy)) <= 3:
+                    y = 432
+                else:
+                    return {}
+            elif not 446 <= width <= 460 or height < 220 or y not in (195, 432):
+                return {}
+            pitch = (591 if trial else 463) + (2 * (height - 227) if fh > 730 else 0)
             if not columns or x - columns[-1][0] > 6:
-                if columns and abs(x - columns[-1][0] - (591 if trial else 463)) > 8:
+                if columns and abs(x - columns[-1][0] - pitch) > 8:
                     return {}
                 columns.append((x, {}))
             cars = columns[-1][1]
@@ -402,7 +417,7 @@ def classic_card(view, ordinal, offset, *, direct=False):
     cards = [
         c
         for c in view["cards"]
-        if c.fully_visible and abs(c.box[0] - x) <= 7 and c.box[1] == (195, 432)[row]
+        if c.fully_visible and abs(c.box[0] - x) <= 7 and c.box[1] == view.get("row_tops", (195, 432))[row]
     ]
     if len(cards) != 1 or any(max(85, 210-offset-18) <= d <= x + 450 for d in view["dividers"]):
         return None

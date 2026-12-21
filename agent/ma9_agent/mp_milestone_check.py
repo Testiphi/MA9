@@ -31,9 +31,9 @@ def _upper_score(nav, events):
         if attempt:
             guard.wait(.25)
         sample = _sample(nav)
-        card = upper_entry(sample.words)
+        card = upper_entry(sample.words, frame=sample.frame)
         if (not card or risk_words(sample.words) or store_grid(sample.words)
-                or milestone_events(sample.words) != events or card.text != nav.hub_identity[0]):
+                or milestone_events(sample.words, frame=sample.frame) != events or card.text != nav.hub_identity[0]):
             raise Halt("event_cycle_changed")
         if previous and abs(card.x-previous.x) <= 3 and abs(card.y-previous.y) <= 3:
             x, y = card.point
@@ -50,7 +50,7 @@ def _upper_score(nav, events):
         if attempt:
             guard.wait(.35)
         sample = _sample(nav)
-        lobby = read_mp_lobby_status(sample.words, frame=sample.frame)
+        lobby = read_mp_lobby_status(sample.words, frame=sample.frame, bundle_root=getattr(nav, "root", None))
         if not lobby.on_intro_screen or lobby.league is None or lobby.milestone_score is None:
             previous = None
             continue

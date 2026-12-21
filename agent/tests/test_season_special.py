@@ -61,6 +61,173 @@ def _load_live(stem: str):
 
 
 class SeasonSpecialUnitTests(unittest.TestCase):
+
+    @staticmethod
+    def compact_strip(h=802, scale=802/720, offset=0):
+        f = np.zeros((h, 1280, 3), np.uint8)
+        rows = []
+        w, height, gap = round(281*scale), round(329*scale), round(15*scale)
+        top = round(h/2 - 103*scale)
+        left = (1280 - 3*w - 2*gap)//2 + offset
+        for i, label in enumerate(("完成比赛", "完美氮气:3", "打破比赛用时纪录:01:34.500")):
+            x = left+i*(w+gap)
+            cv2.rectangle(f, (x, top), (x+w-1, top+height-1), (125, 78, 34), 1)
+            cx = x+w//2
+            rows += [_row(cx-20, top+round(.53*height)-10, 40, 20, "0/4"),
+                     _row(cx-60, top+round(.71*height)-10, 120, 20, label),
+                     _row(cx-45, top+round(.90*height)-10, 90, 20, "跳过 20")]
+        return f, rows
+
+    def test_centered_strip_rejects_clipped_card_missing_count_or_wrong_button(self):
+        from ma9_agent.n74_cards import condition_card_frames, centered_card_strip
+        from ma9_agent.viewport import template_scales
+        for h in (720, 802):
+            for scale in template_scales(h):
+                f, rows = self.compact_strip(h, scale)
+                frames = condition_card_frames(f)
+                self.assertTrue(centered_card_strip(f, rows, frames), (h, scale, frames))
+                for i in (0, 2, 3, 5, 6, 8):
+                    self.assertFalse(centered_card_strip(f, rows[:i]+rows[i+1:], frames))
+                    self.assertFalse(centered_card_strip(f, rows+[rows[i]], frames))
+                x, y, w, height = frames[-1]
+                f[y:y+height, x+w+round(15*scale)] = (125, 78, 34)
+                self.assertFalse(centered_card_strip(f, rows, condition_card_frames(f)))
+                f, rows = self.compact_strip(h, scale, 42)
+                self.assertFalse(centered_card_strip(f, rows, condition_card_frames(f)))
+
+    def test_centered_strip_two_full_passes_no_swipe_and_engine_order_independent(self):
+        s = object.__new__(SpecialEventSession)
+        s.frame, s.rows = self.compact_strip()
+        s.text, s.level, s.directory = "单人奖励", 2, DAILY_DIR
+        s.long_strip_reset = False
+        s.record = MagicMock()
+        s.read = MagicMock(side_effect=lambda pause: s.rows.reverse())
+        s.stage = MagicMock(return_value=2)
+        s.stable, s.save, s.swipe, s.tap = MagicMock(), MagicMock(), MagicMock(), MagicMock()
+        expected = {"完成比赛": [0, 4], "完美氮气:3": [0, 4], "打破比赛用时纪录:01:34.500": [0, 4]}
+        self.assertEqual(list(s.scan().items()), list(expected.items()))
+        self.assertEqual(s.read.call_count, 2)
+        s.record.assert_any_call("two_pass_strip_verified", stage=2, cards=3)
+        s.swipe.assert_not_called()
+        s.tap.assert_not_called()
+        def moved(_):
+            s.frame, s.rows = self.compact_strip(offset=6)
+        s.read.side_effect = moved
+        with self.assertRaisesRegex(RuntimeError, "位置或数量"):
+            s.scan()
+        s.swipe.assert_not_called()
+        s.tap.assert_not_called()
+
+    def test_scrolling_avoids_pack_art_and_paid_skip(self):
+        s = object.__new__(SpecialEventSession)
+        s.swipe = MagicMock()
+        for h, scale in ((720, 1.), (802, 802/720)):
+            s.frame, s.rows = self.compact_strip(h, scale, 42)
+            s._scroll_cards(290, 1120)
+            y = round(h/2 - 103*scale) + 8
+            s.swipe.assert_called_with((290, y), (1120, y), 530)
+
+
+    def test_special_overview_separates_two_line_title_count_and_percent(self):
+        from ma9_agent.viewport import template_scales
+        for w, h in ((1280, 720), (1600, 720), (1280, 802), (1280, 960)):
+            for scale in template_scales(h):
+                s = object.__new__(SpecialEventSession)
+                s.frame = np.zeros((h, w, 3), np.uint8)
+                s.safe = MagicMock()
+                s._in_car_list = MagicMock(return_value=False)
+                s.featured_car = "Nissan Skyline GT-R R34"
+                s.target_car, s.vehicles = None, self.vehicles
+                s.expected_total = None
+                def word(x, y, width, height, text):
+                    return _row(*(round(v * scale) for v in (x, y, width, height)), text)
+                s.rows = [word(100, 96, 46, 27, "进程"), word(196, 78, 106, 27, "NISSAN"),
+                          word(196, 107, 292, 35, "SKYLINE GT-R R34"),
+                          word(76, 124, 97, 33, "6.56%"), word(217, 146, 143, 32, "24/366条件")]
+                s.text = "".join(r["text"] for r in s.rows)
+                self.assertTrue(s.is_overview(), (w, h, scale))
+                self.assertEqual(s.overview(), [24, 366])
+                s.rows[-2]["text"] = "7.56%"
+                with self.assertRaisesRegex(RuntimeError, "百分比"):
+                    s.overview()
+                s.rows[-2]["text"] = "6.56%"
+                s.rows[-1]["text"] = "24/386条件"
+                with self.assertRaises(RuntimeError):
+                    s.overview()
+                s.rows[-1]["text"] = "24/366条件"
+                s.rows.append(word(242, 146, 145, 32, "25/366条件"))
+                with self.assertRaises(RuntimeError):
+                    s.overview()
+
+    def test_stage_badge_and_count_follow_the_same_tag_at_three_scales(self):
+        from ma9_agent.n74 import required_count
+        from ma9_agent.viewport import template_scales
+        left = 412
+        for w, h in ((1280, 720), (1600, 720), (1680, 720), (1280, 802),
+                     (1280, 864), (1280, 960), (1280, 1024)):
+            for scale in template_scales(h):
+                with self.subTest(width=w, height=h, scale=scale):
+                    def x(n):
+                        return left + round(n * scale)
+                    def y(n):
+                        return round(h / 2 + (n - 360) * scale)
+                    image = np.full((h, w, 3), 24, np.uint8)
+                    rows = [_row(left, y(226), round(62*scale), round(24*scale), "阶段2"),
+                            _row(x(116), y(382), round(24*scale), round(24*scale), "12")]
+                    self.assertEqual(stage_cards(rows, frame=image), {2: left})
+                    self.assertEqual(required_conditions(rows, left, frame=image), 12)
+                    self.assertEqual(required_count(rows, left, frame=image), 12)
+                    self.assertIsNone(required_conditions(rows, left, max_total=11, frame=image))
+                    image[y(369):y(417), x(180):x(220)] = (155, 95, 5)
+                    self.assertFalse(stage_card_padlocked(image, left))
+                    image[y(383):y(404), x(191):x(209)] = 244
+                    self.assertTrue(stage_card_padlocked(image, left))
+                    self.assertFalse(stage_card_padlocked(image, left - 250))
+
+    def test_ambiguous_tags_or_gate_numbers_are_not_combined(self):
+        im = np.full((960, 1280, 3), 26, np.uint8)
+        self.assertEqual(stage_cards([_row(340,302,78,30,"阶段2"),
+                                      _row(372,302,78,30,"阶段2")], frame=im), {})
+        with self.assertRaisesRegex(RuntimeError, "阶段门槛"):
+            required_conditions([_row(520,500,18,24,"2"), _row(602,505,18,24,"5")], 412, frame=im)
+
+    def test_fresh_stage_cropped_by_three_pixels_cannot_receive_a_tap(self):
+        s = object.__new__(SpecialEventSession)
+        s.frame = np.full((802, 1280, 3), 25, np.uint8)
+        s.done, s.total = 24, 366
+        s.overview = lambda: [24, 366]
+        s.save, s.tap, s.record = MagicMock(), MagicMock(), MagicMock()
+        s.rows = [_row(1018, 250, 72, 31, "阶段2")]
+        s.read = lambda delay: setattr(s, "rows", [_row(1021, 250, 72, 31, "阶段2")])
+        s.swipe = MagicMock(side_effect=RuntimeError("应滚动"))
+        with self.assertRaisesRegex(RuntimeError, "应滚动"):
+            s.enter(2)
+        s.record.assert_any_call("gate_recheck", stage=2)
+        s.tap.assert_not_called()
+
+    def test_clipped_stage_number_cannot_authorize_a_card(self):
+        from ma9_agent.season_special import stage_gate_visible
+        from ma9_agent.viewport import layout_of_frame
+        im = np.zeros((802, 1280, 3), np.uint8)
+        self.assertFalse(stage_gate_visible(layout_of_frame(im), 1133))
+        self.assertIsNone(required_conditions([_row(1260, 426, 19, 25, "2")], 1133, frame=im))
+        self.assertTrue(stage_gate_visible(layout_of_frame(im), 738))
+        self.assertEqual(required_conditions([_row(850, 426, 32, 25, "25")], 738, frame=im), 25)
+
+    def test_sidebar_artifacts_require_two_exact_local_readings(self):
+        im = np.zeros((802, 1280, 3), np.uint8)
+        rows = [_row(66,478,67,19,"NISSAN"), _row(65,495,179,23,"SKYLINE GT-R R34"),
+                _row(66,534,90,23,"仅特殊赛事")]
+        def find(*texts):
+            it = iter(texts)
+            return find_sidebar_card(rows, self.vehicles, kind="special_event", frame=im,
+                                     read_line=lambda roi: [_row(*roi, next(it), .99)])
+        self.assertEqual(find("特殊赛事", "特殊赛事")[0], "Nissan Skyline GT-R R34")
+        self.assertIsNone(find("特殊赛事", "周末爆冲"))
+        self.assertIsNone(find("特殊赛事", "仅特殊赛事"))
+        rows[-1]["text"] = "9特殊赛事"
+        self.assertIsNone(find())
+
     @classmethod
     def setUpClass(cls) -> None:
         cls.vehicles = screen.catalog(ROOT)

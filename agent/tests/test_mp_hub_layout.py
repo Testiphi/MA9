@@ -59,7 +59,48 @@ def inspect_master(controller, first, second):
     return EventSession(Event("大师系列赛"), ROOT).inspect_intro(guard, (1234, 22345))
 
 
+def world_pair(dx=0, dy=0):
+    labels = (("幽灵系列赛", 497, 416), ("世界系列赛", 496, 452), ("10天12小时", 497, 91),
+              ("对决", 783, 412), ("赛区V", 782, 446), ("06天19小时", 782, 91))
+    return [word(t, x+dx, y+dy//2) for t, x, y in labels] + [word("多人", 799+dx, 656+dy)]
+
+
 class HubLayoutTests(TestCase):
+    def test_world_and_arena_pair_never_borrows_the_middle_or_weekend_column(self):
+        import numpy as np
+        for w, h in ((1280, 720), (1280, 802), (1280, 960), (1600, 720)):
+            dx, dy = (w - 1280)//2, h - 720
+            f = np.zeros((h, w, 3), np.uint8)
+            rows = world_pair(dx, dy)
+            self.assertEqual(upper_entry(rows, f).point, (497 + dx, 416 + dy//2))
+            self.assertEqual(milestone_events(rows, frame=f), ())
+            self.assertEqual(route(f, rows, "classic", None), ("ready", "hub"))
+            for goal in (Event.TRIAL, Event.WEEKEND):
+                self.assertIsNone(locate_entry(rows, goal, frame=f))
+                self.assertEqual(route(f, rows, goal, None, skip_unlisted=True), ("ready", "event_absent"))
+                self.assertNotEqual(route(f, rows, goal, None), ("ready", "hub"))
+        self.assertEqual(route(blank(), hub(), Event.WEEKEND, None, skip_unlisted=True), ("ready", "event_absent"))
+
+    def test_two_cards_reject_missing_anchors_motion_conflicts_and_price_before_input(self):
+        rows = world_pair()
+        for i in range(len(rows)):
+            self.assertIsNone(read_hub(rows[:i] + rows[i+1:]))
+            self.assertIsNone(upper_entry(rows[:i] + [dict(rows[i], confidence=.5)] + rows[i+1:]))
+        for extra in (word("试驾挑战", 497, 418, .05), word("02天01小时", 216, 91),
+                      word("周末系列赛", 781, 452, .1), word("对决", 1067, 413),
+                      word("赛区IV", 782, 446), word("领取", 496, 521),
+                      word("大师系列赛", 635, 449), word("赛事结束", 497, 91)):
+            self.assertIsNone(read_hub(rows + [extra]), extra)
+        for i, label in ((0, "试驾挑战"), (2, "00天00小时"), (4, "赛区VI"), (5, "00天25小时")):
+            self.assertIsNone(read_hub(rows[:i] + [dict(rows[i], text=label)] + rows[i+1:]))
+        ctx = _FakeContext(_FakeController())
+        for other in (hub(), rows + [word("购买", 800, 525)]):
+            reads = iter((rows, other))
+            with patch("ma9_agent.mp_runtime._tap") as tap:
+                _navigate_home_to_classic_intro(ctx, [], capture_fn=lambda _: blank(),
+                    ocr_fn=lambda *_: next(reads), sleep=lambda _: None)
+                tap.assert_not_called()
+
     def test_ghost_world_and_trial_master_are_different_home_cards(self):
         rows = ghost_home()
         self.assertEqual(upper_entry(rows).point, (354, 416))

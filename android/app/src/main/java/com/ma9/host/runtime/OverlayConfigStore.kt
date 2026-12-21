@@ -50,6 +50,7 @@ class OverlayConfigStore(context: Context) {
         private const val KEY_PANEL_ALPHA = "overlay_panel_alpha"
         private const val KEY_SELECTED_TASK = "overlay_selected_task"
         const val KEY_ACCOUNT_CONFLICT_POLICY = "account_conflict_policy"
+        const val DEFAULT_CONFLICT_POLICY = "30m"
 
         val VALID_CONFLICT_POLICIES = setOf("stop", "immediate", "30m", "60m")
 
@@ -66,6 +67,8 @@ class OverlayConfigStore(context: Context) {
                 "classic" to "多人上", "trial" to "多人中", "weekend" to "多人右")),
         )
 
+        val BUSINESS_TASK_IDS = setOf("free_rewards", "treasure_hunt", "daily_loot") + RACE_OPTIONS.keys
+
         val ALL_TASK_SLOTS: List<TaskSlot> = listOf(
             TaskSlot("free_rewards", "免费福利", "收菜", unlocked = true),
             TaskSlot("treasure_hunt", "狂飙寻宝", "收菜", unlocked = true),
@@ -73,27 +76,9 @@ class OverlayConfigStore(context: Context) {
             TaskSlot("latency_probe", "延迟与多指校准", "工具", unlocked = true),
             TaskSlot("screen_probe", "页面自检", "工具", unlocked = true),
             TaskSlot("daily_events", "每日赛事", "限 1 局", unlocked = true),
-            TaskSlot(
-                "season_events",
-                "赛季特赛",
-                "二期锁",
-                unlocked = false,
-                lockedHint = "特殊赛事 / 周末爆冲：待第二阶段驾驶闭环稳定后开放。",
-            ),
-            TaskSlot(
-                "multiplayer",
-                "多人游戏",
-                "二期锁",
-                unlocked = false,
-                lockedHint = "多人上、试驾挑战和周末对决待实机验证。",
-            ),
-            TaskSlot(
-                "gauntlet",
-                "擂台日常",
-                "二期锁",
-                unlocked = false,
-                lockedHint = "仅限已进组且有券，端侧车库和实车待验证。",
-            ),
+            TaskSlot("season_events", "赛季特赛", "限 1 局", unlocked = true),
+            TaskSlot("multiplayer", "多人游戏", "限 1 局", unlocked = true),
+            TaskSlot("gauntlet", "擂台日常", "已进组 · 首场", unlocked = true),
         )
 
         fun serializeQueue(items: List<QueuedTask>): String {
@@ -199,6 +184,17 @@ class OverlayConfigStore(context: Context) {
             .putString(key + "_mode", if (mode == "race") "race" else "preview").apply()
     }
 
+    var specialStage: Int
+        get() = prefs.getInt("season_special_stage", 0).takeIf { it in 1..25 } ?: 0
+        set(value) {
+            require(value in 0..25)
+            if (specialStage == value) return
+            prefs.edit().putInt("season_special_stage", value)
+                .putString(RACE_OPTIONS.getValue("season_events").key + "_mode", "preview").apply()
+        }
+
+    fun stageLabel() = if (specialStage == 0) "按断点" else "第 $specialStage 阶段"
+
     var dailyLootMode: String
         get() = prefs.getString(KEY_LOOT_MODE, "select") ?: "select"
         set(value) {
@@ -246,7 +242,8 @@ class OverlayConfigStore(context: Context) {
 
     var accountConflictPolicy: String
         get() {
-            val raw = prefs.getString(KEY_ACCOUNT_CONFLICT_POLICY, "stop") ?: "stop"
+            if (!prefs.contains(KEY_ACCOUNT_CONFLICT_POLICY)) return DEFAULT_CONFLICT_POLICY
+            val raw = prefs.all[KEY_ACCOUNT_CONFLICT_POLICY] as? String ?: return "stop"
             return if (raw in VALID_CONFLICT_POLICIES) raw else "stop"
         }
         set(value) {
@@ -304,6 +301,11 @@ class OverlayConfigStore(context: Context) {
             .put("account_conflict_policy", accountConflictPolicy)
         in RACE_OPTIONS -> JSONObject().put("mode", raceMode(taskId)).put("event", raceEvent(taskId))
             .put("rounds", 1).put("account_conflict_policy", accountConflictPolicy).put("max_conflict_reconnects", 1)
+            .apply {
+                if (taskId == "season_events" && raceEvent(taskId) == "special" && specialStage > 0) {
+                    put("stage", specialStage)
+                }
+            }
         "daily_loot" -> JSONObject()
             .put("mode", dailyLootMode)
             .put("rounds", dailyLootRounds)
@@ -340,6 +342,7 @@ class OverlayConfigStore(context: Context) {
         }
         "treasure_hunt" -> if (treasureHuntMode == "inspect") "只读巡检" else "投普通币 3/3"
         in RACE_OPTIONS -> RACE_OPTIONS.getValue(taskId).events.getValue(raceEvent(taskId)) +
+            (if (taskId == "season_events" && raceEvent(taskId) == "special") " · " + stageLabel() else "") +
             if (raceMode(taskId) == "race") " · 实车 1 局" else " · 预演"
         "daily_loot" -> {
             val m = when (dailyLootMode) {

@@ -4,9 +4,12 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+if __package__:
+    from .run_daily_events import ROOT, run_device
+else:
+    from run_daily_events import ROOT, run_device
 from ma9_agent.n74_options import refill_budget, ticket_wait_budget, wait_budget
 from ma9_agent.season_special import run_season_event
-from run_daily_events import ROOT, run_device
 
 
 def main() -> int:

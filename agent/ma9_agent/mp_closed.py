@@ -5,7 +5,8 @@ from dataclasses import dataclass
 
 from .gauntlet_guard import Halt, require_clear
 from .mp_event_pool import Event
-from .mp_hub import columns, read_hub
+from .mp_hub import _hub_context, columns, read_hub, selected_tab_fractions
+from .viewport import action_layout
 from .screen_evidence import Evidence
 
 LABEL = {None: "多人上", Event.TRIAL: "多人中", Event.WEEKEND: "多人右"}
@@ -17,10 +18,17 @@ class ClosedCard:
     x: int
     claim: tuple[int, int] | None
 
+    @property
+    def claim_key(self):
+        return {None: "season_upper", Event.TRIAL: "season_trial"}.get(self.slot)
+
 
 def _gold_button(frame, point):
     x, y = point
-    b, g, r = frame[y-16:y+16, x-100:x+100].transpose(2, 0, 1)
+    from .vision import control_pixels
+    if not (100 <= x <= frame.shape[1]-100 and 16 <= y <= frame.shape[0]-16):
+        return False
+    b, g, r = control_pixels(frame, frame[y-16:y+16, x-100:x+100]).transpose(2, 0, 1)
     return ((b < 65) & (g > 175) & (r > 220)).mean() >= .78
 
 
@@ -38,16 +46,22 @@ def league_award(frame, words):
     from .gauntlet_guard import Sample, reject_risk
     from .screen_evidence import only
     from .screen_risk import PRICE_OR_CONFIRMATION, risk_words
-    rows = Evidence.read(words)
-    if (not rows.unique((210, 24, 407, 78), {"联赛奖励"}, .94)
-            or not rows.unique((231, 130, 460, 178), {"联赛最终排名的奖励"}, .94)
-            or not rows.unique((66, 606, 170, 647), {"评级分"}, .93)
-            or not rows.unique((250, 606, 394, 647), {"排名"}, .93)):
+    view = action_layout(frame)
+    if not view:
         return
-    rating, rank = _placement(rows, 116, 663), _placement(rows, 372, 663)
-    button = only(rows.region((860, 585, 1280, 720), 0))
+    rows = Evidence.for_frame(words, frame)
+    rect = view.bounds_ltrb_to_canvas
+    if (not rows.unique(rect((210, 24, 407, 78), "left"), {"联赛奖励"}, .94)
+            or not rows.unique(rect((231, 130, 460, 178), "left"), {"联赛最终排名的奖励"}, .94)
+            or not rows.unique(rect((66, 606, 170, 647), "left", v_anchor="bottom"), {"评级分"}, .93)
+            or not rows.unique(rect((250, 606, 394, 647), "left", v_anchor="bottom"), {"排名"}, .93)):
+        return
+    rating = _placement(rows, *view.point_to_canvas((116, 663), "left", "bottom"))
+    rank = _placement(rows, *view.point_to_canvas((372, 663), "left", "bottom"))
+    button = only(rows.region(rect((860, 585, 1280, 720), "right", v_anchor="bottom"), 0))
     if (not rating or not rank or not button or button.score < .95 or button.text != "领取"
-            or not button.inside((1092, 630, 1166, 676)) or not _gold_button(frame, button.point)
+            or not button.inside(rect((1092, 630, 1166, 676), "right", v_anchor="bottom"))
+            or not _gold_button(frame, button.point)
             or rows.all_text.count("领取") != 1 or PRICE_OR_CONFIRMATION.search(rows.all_text)
             or risk_words(words) or any(k in rows.all_text for k in ("升星", "升级", "解锁", "再抽", "商店"))):
         return
@@ -58,6 +72,64 @@ def league_award(frame, words):
     return button.point, (rating, rank)
 
 
+def _pulsing_closed_badge(frame, point):
+    """A highlighted reward can certify an adjacent boundary, never a click."""
+    from .vision import control_pixels
+    x, y = point
+    if not (128 <= x <= frame.shape[1]-128 and 26 <= y <= frame.shape[0]-26):
+        return False
+    b, g, r = control_pixels(frame, frame[y-26:y+26,x-128:x+128]).astype("int16").transpose(2,0,1)
+    # During the pulse saturated gold fades towards white. Require the same
+    # warm ramp, bounded on all four sides by the purple card body.
+    gold = (r >= 248) & (g >= 207) & (b < 212) & (r-g >= 5) & (g-b >= 33) & (abs(6*g-b-1290) <= 41)
+    violet = (b > 72) & (r > 54) & (b-g > 42) & (r-g > 32)
+    return (gold[11:41,28:228].mean() >= .82
+            and min(violet[:2,24:-24].mean(),violet[-2:,24:-24].mean(),
+                    violet[10:42,3:8].mean(),violet[10:42,-8:-3].mean()) > .74)
+
+
+def ended_right_card(frame, words, *, allow_pulse=False):
+    """Read-only boundary for a final card replaced by a season reward, never a claim."""
+    from .mp_event_pool import UPPER_TITLES
+    from .mp_hub import _countdown
+    from .screen_evidence import words_in
+    from .screen_risk import PRICE_OR_CONFIRMATION, risk_words, store_grid
+
+    if not action_layout(frame) or risk_words(words) or store_grid(words, frame=frame):
+        return None
+    rows, dx, dy, bottom = _hub_context(words, frame)
+    if ("赛事结束" not in rows.all_text or any(rows.all_text.count(t) != 1 for t in ("领取", "赛事结束", "奖励已就绪"))
+            or PRICE_OR_CONFIRMATION.search(rows.all_text)
+            or not rows.unique((664+dx, 612+bottom, 915+dx, 710+bottom), {"多人", "多人游戏"}, .85)):
+        return None
+    tab, neighbor = selected_tab_fractions(frame)
+    if tab < .80 or neighbor > .35:
+        return None
+    world = rows.unique((140+dx, 430+dy, 580+dx, 480+dy), {"世界系列赛"}, .92)
+    if not world:
+        return None
+    for centers in ((497,783), (355,640,925), (211,497,783,1067)):
+        if abs(world.x-centers[0]-dx) < 19:
+            break
+    else:
+        return None
+    x, left = centers[-1]+dx, centers[0]+dx
+    if (not rows.unique((left-50, 388+dy, left+51, 439+dy), set(UPPER_TITLES), .90)
+            or not _countdown(words_in(rows, (left-54, 64+dy, left+55, 125+dy), .90))
+            or not rows.unique((x-42, 64+dy, x+43, 125+dy), {"赛事结束"}, .92)
+            or not rows.unique((x-49, 463+dy, x+50, 503+dy), {"奖励已就绪"}, .92)):
+        return None
+    button = rows.unique((x-18, 507+dy, x+19, 549+dy), {"领取"}, .95)
+    if (not button or not (_gold_button(frame, button.point) or
+                           (allow_pulse and _pulsing_closed_badge(frame, button.point)))
+            or any(w != button for w in rows.region((x-118, 505+dy, x+119, 550+dy), 0))
+            or any(w.text.startswith(("赛区", "对决", "擂台")) for w in rows.region(
+                (x-125, 75+dy, x+126, 493+dy), 0))):
+        return None
+    # Return a layout key only. Never expose the button coordinates to an action.
+    return len(centers)
+
+
 def season_cards(frame, words):
     """When season results hide both series titles, bind each claim to its own column.
 
@@ -65,34 +137,36 @@ def season_cards(frame, words):
     """
     from .mp_event_screen import _countdown
     from .screen_evidence import words_in
-    rows = Evidence.read(words)
-    if ("奖励已就绪" not in rows.all_text or "周末" in rows.all_text
-            or getattr(frame, "shape", ()) != (720, 1280, 3)
-            or not rows.unique((665, 605, 908, 720), {"多人", "多人游戏"}, .85)
-            or (frame[630:685, 690:810].min(axis=2) >= 220).mean() < .80
-            or (frame[630:685, 875:1010].min(axis=2) >= 220).mean() > .35):
+    if not action_layout(frame):
         return ()
-    arena = rows.unique((30, 355, 1250, 492), {"对决", "擂台"}, .90)
-    if (not arena or abs(arena.x-925) > 24 or abs(arena.y-415) > 16
-            or not _countdown(words_in(rows, (870, 64, 981, 126), .90))
-            or not rows.unique((878, 430, 971, 480), {"赛区V", "赛区IV"}, .90)):
+    rows, dx, dy, bottom = _hub_context(words, frame)
+    if ("奖励已就绪" not in rows.all_text or "周末" in rows.all_text
+            or not rows.unique((665+dx, 605+bottom, 908+dx, 720+bottom), {"多人", "多人游戏"}, .85)):
+        return ()
+    tab, club = selected_tab_fractions(frame)
+    if tab < .80 or club > .35:
+        return ()
+    arena = rows.unique((30+dx, 355+dy, 1250+dx, 492+dy), {"对决", "擂台"}, .90)
+    if (not arena or abs(arena.x-925-dx) > 24 or abs(arena.y-415-dy) > 16
+            or not _countdown(words_in(rows, (870+dx, 64+dy, 981+dx, 126+dy), .90))
+            or not rows.unique((878+dx, 430+dy, 971+dx, 480+dy), {"赛区V", "赛区IV"}, .90)):
         return ()
     cards = []
-    for slot, x in columns(arena.x).items():
-        area = (x-125, 64, x+126, 565)
+    for slot, x in columns(arena.x, dx).items():
+        area = (x-125, 64+dy, x+126, 565+dy)
         local = list(rows.region(area, 0))
-        end = rows.unique((x-42, 65, x+43, 125), {"赛事结束"}, .90)
+        end = rows.unique((x-42, 65+dy, x+43, 125+dy), {"赛事结束"}, .90)
         if not end:
             # After a claim the other column can already show the new season.
             title = "世界系列赛" if slot is None else "大师系列赛"
-            if (not rows.unique((x-48, 430, x+49, 485), {title}, .90)
+            if (not rows.unique((x-48, 430+dy, x+49, 485+dy), {title}, .90)
                     or any(w.text in {"领取", "赛事结束", "奖励已就绪"} for w in local)):
                 return ()
             continue
-        button = rows.unique((x-20, 507, x+21, 548), {"领取"}, .95)
-        if (not button or not rows.unique((x-48, 464, x+49, 504), {"奖励已就绪"}, .90)
-                or any(w != end and w.y < 125 and any(k in w.text for k in ("小时", "分", "天")) for w in local)
-                or any(w != button and 504 <= w.y <= 550 for w in local)
+        button = rows.unique((x-20, 507+dy, x+21, 548+dy), {"领取"}, .95)
+        if (not button or not rows.unique((x-48, 464+dy, x+49, 504+dy), {"奖励已就绪"}, .90)
+                or any(w != end and w.y < 125+dy and any(k in w.text for k in ("小时", "分", "天")) for w in local)
+                or any(w != button and 504+dy <= w.y <= 550+dy for w in local)
                 or not _gold_button(frame, button.point)):
             return ()
         cards.append(ClosedCard(slot, x, button.point))
@@ -143,9 +217,9 @@ class SeasonCollection:
             raise Halt("popup:unverified_spend")
         require_clear(Sample(frame, words, None, None))
         if self.pending:
-            if any(card.x == self.pending for card in cards):
+            if any(card.claim_key == self.pending for card in cards):
                 return "animation", None
-            if (not cards and not read_hub(words)) or (self.before and any(
+            if (not cards and not read_hub(words, frame=frame)) or (self.before and any(
                     reference[-1][key] < value for key, value in self.before[-1].items())):
                 raise Halt("popup:unverified_spend")
             self.pending = self.before = None
@@ -154,45 +228,48 @@ class SeasonCollection:
             return result
         if self.before and reference != self.before:
             raise Halt("popup:unverified_spend")
-        if any(card.x in self.collected for card in cards):
+        if any(card.claim_key in self.collected for card in cards):
             raise Halt("导航页面循环")
         self.before = reference
         card = cards[0]
-        rank = _placement(Evidence.read(words), card.x, 381)
+        evidence, _, dy, _ = _hub_context(words, frame)
+        rank = _placement(evidence, card.x, 381+dy)
         if self.placement and self.placement != rank:
             return "unknown", None
         self.placement = rank
-        return "season_upper" if card.slot is None else "season_trial", card.claim
+        return card.claim_key, card.claim
 
     def sent(self, key):
         if key == "league_claim":
-            self.pending = self.pending or -1  # resumed at the final-placement page
+            self.pending = self.pending or key  # resumed at the final-placement page
             return
-        self.pending = 355 if key == "season_upper" else 640
-        self.collected.add(self.pending)
+        self.pending = key
+        self.collected.add(key)
 
 
-def closed_cards(words):
+def closed_cards(words, *, frame=None):
     """Require column identity independently of the ended label. Never bind the duel card."""
-    rows = Evidence.read(words)
-    arena = rows.unique((860, 365, 1150, 467), {"对决", "擂台"}, .90)
-    if not arena or not rows.unique((665, 605, 908, 720), {"多人", "多人游戏"}, .85):
+    if frame is not None and not action_layout(frame):
         return {}
-    centers = columns(arena.x)
+    rows, dx, dy, base = _hub_context(words, frame)
+    arena = rows.unique((860+dx, 365+dy, 1150+dx, 467+dy), {"对决", "擂台"}, .90)
+    if not arena or not rows.unique((665+dx, 605+base, 908+dx, 720+base), {"多人", "多人游戏"}, .85):
+        return {}
+    centers = columns(arena.x, dx)
     cards = {}
     for slot, x in centers.items():
         def label(names, top, bottom, width=48):
-            return rows.unique((x-width, top, x+width, bottom), names, .90)
+            return rows.unique((x-width, top+dy, x+width, bottom+dy), names, .90)
         if not label({"赛事结束"}, 65, 125):
             continue
-        if any("小时" in w.text or "分" in w.text or "天" in w.text for w in rows.region((x-100, 65, x+100, 125), 0)):
+        if any("小时" in w.text or "分" in w.text or "天" in w.text for w in rows.region((x-100, 65+dy, x+100, 125+dy), 0)):
             continue
         if slot is Event.WEEKEND:
             identity = label({slot.value}, 155, 305)
         elif slot is Event.TRIAL:
             identity = label({slot.value}, 155, 439)
         else:
-            identity = read_hub(rows)
+            identity = read_hub(rows, frame=frame)
         if not identity:
             continue
         ready = label({"奖励已就绪"}, 464, 504)
@@ -208,22 +285,26 @@ def claim_weekend(nav, events):
     before = nav.wallet
     if Event.WEEKEND not in nav.closed or not before or Event.WEEKEND in events:
         raise Halt("周末奖励状态未确认")
-    previous = None
+    from .vision import stable_control
+    from .viewport import snapshot_canvas
+    previous = previous_frame = None
     for attempt in range(2):
         if attempt:
             guard.wait(.35)
         sample = guard.read("weekend_reward_check")
         require_clear(sample)
-        cards = closed_cards(sample.words)
+        cards = closed_cards(sample.words, frame=sample.frame)
         card = cards.get(Event.WEEKEND)
         if (not card or not card.claim or set(cards) != nav.closed
-                or milestone_events(sample.words) != events or (sample.blue, sample.coins) != before):
+                or milestone_events(sample.words, frame=sample.frame) != events or (sample.blue, sample.coins) != before):
             raise Halt("周末奖励或余额发生变化，未领取")
         if not _gold_button(sample.frame, card.claim):
             raise Halt("周末领取按钮未确认")
-        if previous and max(abs(old-new) for old, new in zip(previous, card.claim)) > 3:
+        x, y = card.claim
+        if previous and (max(abs(old-new) for old, new in zip(previous, card.claim)) > 3
+                         or not stable_control((previous_frame, sample.frame), (y-16, x-100, 200, 32))):
             raise Halt("周末领取按钮位置变化")
-        previous = card.claim
+        previous, previous_frame = card.claim, snapshot_canvas(sample.frame)
     guard.check()
     guard.tap(previous, "claim_weekend_reward")
     stable = None
@@ -231,10 +312,11 @@ def claim_weekend(nav, events):
         guard.wait(.55)
         sample = guard.read("weekend_reward_return")
         require_clear(sample)
-        rows = Evidence.read(sample.words)
-        if (not rows.unique((890, 365, 960, 466), {"对决", "擂台"}, .90)
-                or "周末" in rows.all_text or milestone_events(sample.words) != events
-                or set(closed_cards(sample.words)) != nav.closed - {Event.WEEKEND}
+        rows, dx, dy, _ = _hub_context(sample.words, sample.frame)
+        if (not action_layout(sample.frame)
+                or not rows.unique((890+dx, 365+dy, 960+dx, 466+dy), {"对决", "擂台"}, .90)
+                or "周末" in rows.all_text or milestone_events(sample.words, frame=sample.frame) != events
+                or set(closed_cards(sample.words, frame=sample.frame)) != nav.closed - {Event.WEEKEND}
                 or None in (sample.blue, sample.coins)):
             stable = None
             continue

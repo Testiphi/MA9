@@ -341,7 +341,8 @@ class MPSessionStats:
     def observe_rating(self, rating: int | None) -> None:
         if rating is not None:
             val = int(rating)
-            if self.rating_start is None:
+            # A first placement has no pre-race rating. Never report a fictitious zero delta.
+            if self.rating_start is None and self.league_start != "未排名":
                 self.rating_start = val
             self.rating_latest = val
             self.rating_min = val if self.rating_min is None else min(self.rating_min, val)

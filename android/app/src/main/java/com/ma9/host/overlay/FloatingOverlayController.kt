@@ -59,7 +59,7 @@ class FloatingOverlayController(
     private enum class OverlayMode { BALL, PILL, EXPANDED }
 
     companion object {
-        private val BUSINESS_TASK_IDS = setOf("free_rewards", "treasure_hunt", "daily_loot", "daily_events", "season_events", "multiplayer", "gauntlet")
+        private val BUSINESS_TASK_IDS = OverlayConfigStore.BUSINESS_TASK_IDS
     }
 
     private val themedContext = ContextThemeWrapper(
@@ -324,6 +324,39 @@ class FloatingOverlayController(
                 checkedCount = buildBusinessQueue().size,
             )
             updateFooterTicker(message)
+        }
+    }
+
+    fun recordLootProgress(rounds: Int, coins: Int, rate: Int) {
+        mainHandler.post {
+            stats.recordLootProgress(rounds, coins, rate)
+            if (isExpanded && activeTab == OverlayConsoleTabs.ConsoleTab.STATS) consoleTabs?.refreshStatsUi()
+        }
+    }
+
+    fun recordLootComplete() {
+        mainHandler.post { stats.recordLootComplete() }
+    }
+
+    fun recordCompetitiveResult(taskId: String, report: JSONObject) {
+        val session = report.opt("session") as? String ?: return
+        val result = report.optJSONObject("stats")
+        val coins = if (taskId == "multiplayer") result?.opt("coins_earned") as? Int ?: return else 0
+        val delta = result?.opt("rating_delta") as? Int
+        mainHandler.post {
+            stats.recordCompetitiveResult(taskId, session, coins, delta)
+            if (isExpanded && activeTab == OverlayConsoleTabs.ConsoleTab.STATS) consoleTabs?.refreshStatsUi()
+        }
+    }
+
+    fun recordTicketResult(taskId: String, report: JSONObject) {
+        val settlement = report.optJSONObject("settlement") ?: return
+        val session = report.opt("session") as? String ?: return
+        val coins = settlement.opt("coins") as? Int ?: return
+        val used = settlement.opt("tickets_used") as? Int ?: return
+        mainHandler.post {
+            stats.recordTicketResult(taskId, session, coins, used)
+            if (isExpanded && activeTab == OverlayConsoleTabs.ConsoleTab.STATS) consoleTabs?.refreshStatsUi()
         }
     }
 

@@ -9,6 +9,8 @@ from types import SimpleNamespace
 
 import numpy as np
 
+from popup_fixtures import paint_close
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "agent"))
 
@@ -39,11 +41,9 @@ def _blank_bgr() -> np.ndarray:
     return np.zeros((720, 1280, 3), dtype=np.uint8)
 
 
-def _frame_with_pink_close_x(cx: int = 1090, cy: int = 210) -> np.ndarray:
+def _frame_with_pink_close_x(cx: int = 1090, cy: int = 210, *, glyph=True) -> np.ndarray:
     img = _blank_bgr()
-    # Dimmed top bar (<= 105) already satisfied by zeros
-    # Pink close-X square ~36x36 -> RGB(230, 40, 90) -> BGR(90, 40, 230)
-    img[cy - 18 : cy + 18, cx - 18 : cx + 18] = (90, 40, 230)
+    paint_close(img, cx, cy, glyph=glyph)
     return img
 
 
@@ -54,7 +54,10 @@ def _frame_yellow_promo() -> np.ndarray:
     for x, y in ((192, 96), (1103, 96), (192, 614), (1103, 614)):
         img[y - 20 : y + 20, x - 20 : x + 20] = (30, 215, 245)
     # Red X at (1079,117) RGB(220,45,60) -> BGR(60,45,220)
-    img[95:140, 1058:1102] = (60, 45, 220)
+    img[95:140, 1058:1102] = (30, 215, 245)
+    for d in range(-13, 14):
+        for x in (1079 + d, 1079 - d):
+            img[116+d:119+d, x-1:x+2] = (60, 45, 220)
     return img
 
 
@@ -281,6 +284,177 @@ class DismissCommonPopupsRuntimeTest(unittest.TestCase):
         ctx = SimpleNamespace(tasker=SimpleNamespace(controller=ctrl))
         return ctx, ctrl
 
+    def test_token_on_locked_pass_artwork_still_forbids_both_buttons(self):
+        import cv2
+        from unittest.mock import patch
+        from ma9_agent import common_popups as pop
+        from ma9_agent.device_port import StoragePaths
+        from ma9_agent.vision_nodes import VisionNodes
+
+        ctx, _ = self._make_context()
+        storage = StoragePaths.desktop(ROOT)
+        ctx.run_recognition = VisionNodes(storage.image_root.parent).recognize
+        source = cv2.imdecode(np.fromfile(ROOT/"captures/多人游戏_结算_通行证升级.png",np.uint8),1)
+        img = cv2.resize(source,(1280,720))
+        img[234:394,919:1082] = cv2.imdecode(
+            np.fromfile(storage.image_root/"daily_events/pass_token_card.png", np.uint8), 1)
+        labels = [_word("级别",(482,132,83,46)), _word("108",(556,123,90,60),.87),
+                  _word("现已解锁",(633,131,163,51)), _word("领取",(351,538,60,35)),
+                  _word("购买赛季通行证",(805,541,186,32)), _word("蓝币",(1044,227,46,21))]
+        def detect(f, rows):
+            raw = classify_common_popup(rows, frame=f, allow_settlement=True)
+            self.assertIsNone(raw.target)
+            self.assertEqual(raw.action, PopupActionKind.ABORT_SAFE)
+            return pop.pass_close_candidate(ctx, f, rows, raw)
+
+        with patch("ma9_agent.vision_nodes.recognition_storage", return_value=storage), patch(
+                "ma9_agent.selection_runtime.read_ocr_region", return_value=[_word("08",conf=.99)]) as local:
+            det = detect(img, labels)
+            self.assertEqual(det.metadata.get("pass_level"), 8)
+            self.assertIn("蓝币", det.observed_text)
+            self.assertEqual(det.action, PopupActionKind.ABORT_SAFE)
+            self.assertEqual([call.kwargs["model"] for call in local.call_args_list], ["","english_v4"])
+            self.assertTrue(all(call.kwargs["only_rec"] for call in local.call_args_list))
+            strong = labels.copy()
+            strong[1] = _word("108",(550,116,99,69),.92)
+            self.assertEqual(detect(img, strong).metadata.get("pass_level"), 8)
+            three = img.copy()
+            three[133:177, 535:550] = 255
+            self.assertEqual(detect(three, strong).metadata.get("pass_level"), 108)
+            for fault in ("确认","是否","续费","1元","取消","购买","￥","9.90","蓝币","重试","断开连接","3"):
+                self.assertIsNone(detect(img, labels+[_word(fault,(990,225,32,22),.02)]).target, fault)
+            for fault in (_word("蓝币",(1044,227,46,21),.12), _word("蓝币",(912,543,46,21)),
+                          _word("蓝币100",(1044,227,46,21))):
+                self.assertIsNone(detect(img, labels[:-1]+[fault]).target)
+            wrong = img.copy()
+            wrong[252:400,916:1086] = 0
+            self.assertIsNone(detect(wrong, labels).target)
+            local.side_effect = [[_word("08")], [_word("09")]]
+            self.assertIsNone(detect(img, labels).target)
+            local.side_effect = None
+            for mode in ("ok","level","price","tile","missing_first"):
+                frames = iter([wrong if mode=="tile" else img.copy(), np.zeros_like(img)])
+                second = list(labels)
+                if mode=="level":
+                    second[1] = _word("09",(556,123,90,60))
+                if mode=="price":
+                    second.append(_word("价格",(62,55,58,22),.02))
+                with patch("ma9_agent.common_popups.click", return_value=True) as tap:
+                    reason = pop.close_verified_pass_unlock(
+                        ctx, img, det, capture_fn=lambda _:next(frames), sleep=lambda _:None,
+                        first_words=None if mode=="missing_first" else labels, ocr_fn=lambda *_:second)
+                    if mode=="ok":
+                        self.assertIsNone(reason)
+                        tap.assert_called_once_with(ctx,*det.target)
+                    else:
+                        self.assertTrue(reason, mode)
+                        tap.assert_not_called()
+
+    def test_solo_pass_closes_only_when_both_buttons_and_cross_are_unchanged(self):
+        import cv2
+        from unittest.mock import patch
+        from ma9_agent.common_popups import PASS_UNLOCK_CHECK, close_verified_pass_unlock
+        from ma9_agent.vision_nodes import VisionNodes
+        ctx, _ = self._make_context()
+        ctx.run_recognition = VisionNodes(ROOT/"assets/resource").recognize
+        original = cv2.imdecode(np.fromfile(ROOT/"captures/多人游戏_结算_通行证升级.png",np.uint8),1)
+        f = cv2.resize(original,(1280,720))
+        labels = [_word("级别",(482,132,83,46)),_word("49",(554,121,92,61)),
+                  _word("现已解锁",(633,131,163,51)),_word("领取",(351,538,60,35)),
+                  _word("购买赛季通行证",(805,541,186,32))]
+        popup = classify_common_popup(labels,frame=f,allow_settlement=True)
+        self.assertEqual(popup.reason,PASS_UNLOCK_CHECK)
+
+        def close(words=labels, final=f):
+            frames = iter([final,np.zeros_like(f)])
+            with patch("ma9_agent.common_popups.click",return_value=True) as tap:
+                failure = close_verified_pass_unlock(ctx,f,popup,first_words=labels,
+                        capture_fn=lambda _:next(frames),ocr_fn=lambda *_:words,sleep=lambda _:None)
+                if failure:
+                    tap.assert_not_called()
+                else:
+                    tap.assert_called_once_with(ctx,*popup.target)
+                return failure
+
+        self.assertIsNone(close())
+        self.assertTrue(close(labels[:-1]))
+        self.assertTrue(close(labels[:-1]+[_word("购买赛季通行证",(354,541,186,32))]))
+        for cue in ("购买","价格","1元","是否","确认","取消","断开连接","¥","领取","重试"):
+            self.assertTrue(close(labels+[_word(cue,(502,280,45,22),.01)]),cue)
+        no_cross = f.copy()
+        no_cross[115:170,1080:1146] = 0
+        self.assertTrue(close(final=no_cross))
+
+    def test_league_offer_only_allows_the_verified_white_cross(self):
+        import cv2
+        from unittest.mock import patch
+        from ma9_agent.common_popups import DAILY_AD_CHECK, close_verified_daily_ad
+        from ma9_agent.device_port import StoragePaths
+        from ma9_agent.popup_vision import DailyOfferLayout
+        from ma9_agent.viewport import template_scales
+
+        ctx, _ = self._make_context()
+        ctx.storage = StoragePaths.desktop(ROOT)
+        ref = ctx.storage.image_root / "daily_events/league_panel.png"
+        art = cv2.imdecode(np.frombuffer(ref.read_bytes(), np.uint8), 1)
+        for width, height in ((1280,720),(1600,720),(1280,802),(1280,852)):
+            for scale in template_scales(height):
+                panel = DailyOfferLayout(scale, width//2, height//2)
+                x, y, w, h = panel.roi((154,72,972,576))
+                f = np.full((height, width, 3), 12, np.uint8)
+                f[y:y+h,x:x+w] = cv2.resize(art, (w,h), interpolation=cv2.INTER_NEAREST)
+
+                def paint(rect, value):
+                    l, t, bw, bh = panel.roi(rect)
+                    f[t:t+bh,l:l+bw] = value
+
+                paint((1064,94,42,42), (64,15,32))
+                l, t, bw, bh = panel.roi((833,541,252,78))
+                inner = f[t:t+bh,l:l+bw]
+                text_mask = inner[:,:,1] < 135
+                text_mask[:8, :] = text_mask[-8:, :] = False
+                text_mask[:, :8] = text_mask[:, -8:] = False
+                paint((826,534,266,92), (40,12,24))
+                paint((833,541,252,78), (0,252,167))
+                inner[text_mask] = (48,37,15)
+                l, t, bw, bh = panel.roi((1065,95,40,40))
+                v, u = np.indices((bh,bw))
+                white = (np.abs(v-u) <= 2*scale) | (np.abs(v+u-bw+1) <= 2*scale)
+                pad = round(5*scale)
+                white[:pad,:] = white[-pad:,:] = white[:,:pad] = white[:,-pad:] = False
+                f[t:t+bh,l:l+bw][white] = 255
+                labels = [dict(text=t, box=panel.roi((px-15,py-13,30,26)), confidence=score)
+                          for t,px,py,score in (("联赛礼包限时特惠!",346,551,.99), ("引爆赛场",572,144,.95),
+                                               ("立即购买",958,581,.99), ("黄金",435,284,.99),
+                                               ("白金",536,329,.99), ("翡翠",634,284,.99), ("十",1084,115,.19))]
+                popup = classify_common_popup(labels,frame=f,allow_settlement=True)
+                self.assertEqual(popup.kind,CommonPopupKind.FORBIDDEN_PURCHASE)
+                self.assertEqual(popup.action,PopupActionKind.ABORT_SAFE)
+                self.assertIsNone(popup.target)
+                self.assertEqual(popup.reason,DAILY_AD_CHECK)
+
+                def close(first=f, second=labels, last=f):
+                    frames = iter([f.copy(),last,np.zeros_like(f)])
+                    with patch("ma9_agent.common_popups.click", return_value=True) as tap:
+                        failure = close_verified_daily_ad(ctx,first,first_words=labels,capture_fn=lambda _:next(frames),
+                                                          ocr_fn=lambda *_:second,sleep=lambda _:None)
+                        if failure:
+                            tap.assert_not_called()
+                        else:
+                            tap.assert_called_once_with(ctx,*panel.project(1085,115))
+                        return failure
+
+                self.assertIsNone(close())
+                hidden = f.copy()
+                px,py = panel.project(1085,115)
+                hidden[py-24:py+24,px-24:px+24] = 0
+                self.assertTrue(close(last=hidden))
+                wrong = f.copy()
+                wrong[y+h//3:y+2*h//3,x+44:x+w-44] = 31
+                self.assertTrue(close(first=wrong))
+                for veto in ("确认", "￥6", "价格", "6元", "购买", "支付", "重连", "授权", "取消", "续订", "6", "9.9"):
+                    self.assertTrue(close(second=labels+[dict(text=veto,box=[480,260,60,20],confidence=.01)]),veto)
+
     def test_shifted_spend_offer_preempts_claim_retry_and_close(self):
         cases = (
             ("危险度 已满", True, CommonPopupKind.SYNDICATE_HAZARD_FULL),
@@ -336,8 +510,8 @@ class DismissCommonPopupsRuntimeTest(unittest.TestCase):
         guide[650:670, 205:300] = 255
         checked = guide.copy()
         checked[655:665, 163:177] = 255
-        frames = [_frame_yellow_promo(), guide, guide, guide, checked, _blank_bgr()]
-        words_seq = [[]] + [[_word("不再提示", (200, 640, 120, 40)),
+        frames = [_frame_yellow_promo(), _frame_yellow_promo(), guide, guide, guide, checked, _blank_bgr()]
+        words_seq = [[], []] + [[_word("不再提示", (200, 640, 120, 40)),
                              _word("知道了", (1100, 640, 100, 40))]] * 4 + [[]]
         idx = {"n": 0}
 
@@ -488,7 +662,7 @@ class DismissCommonPopupsRuntimeTest(unittest.TestCase):
         import cv2
         from ma9_agent.common_popups import confirm_popup
 
-        guide = _frame_with_pink_close_x(1184,129)
+        guide = _frame_with_pink_close_x(1184,129, glyph=False)
         guide[638:682,148:192] = 170
         guide[640:680,150:190] = 0
         guide[650:670,205:300] = 255

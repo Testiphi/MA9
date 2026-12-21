@@ -33,8 +33,14 @@ internal class OverlayStatsTracker(
         val treasureTosses: Int,
         val duelRaces: Int,
         val mpRaces: Int,
+        val mpCoins: Long,
+        val mpLastRatingDelta: Int?,
         val seasonRaces: Int,
         val dailyRaces: Int,
+        val dailyCoins: Long,
+        val dailyTickets: Int,
+        val seasonCoins: Long,
+        val seasonTickets: Int,
         val lootRaces: Int,
         val lootCoins: Int,
         val lootCoinsPerHour: Int,
@@ -52,8 +58,14 @@ internal class OverlayStatsTracker(
         private const val KEY_TREASURE_TOSSES = "overlay_stats_treasure_tosses"
         private const val KEY_DUEL_RACES = "overlay_stats_duel_races"
         private const val KEY_MP_RACES = "overlay_stats_mp_races"
+        private const val KEY_MP_COINS = "overlay_stats_mp_coins"
+        private const val KEY_MP_DELTA = "overlay_stats_mp_last_delta"
         private const val KEY_SEASON_RACES = "overlay_stats_season_races"
         private const val KEY_DAILY_RACES = "overlay_stats_daily_races"
+        private const val KEY_DAILY_COINS = "overlay_stats_daily_coins"
+        private const val KEY_DAILY_TICKETS = "overlay_stats_daily_tickets"
+        private const val KEY_SEASON_COINS = "overlay_stats_season_coins"
+        private const val KEY_SEASON_TICKETS = "overlay_stats_season_tickets"
         private const val KEY_LOOT_RACES = "overlay_stats_loot_races"
         private const val KEY_LOOT_COINS = "overlay_stats_loot_coins"
         private const val KEY_LOOT_CPH = "overlay_stats_loot_cph"
@@ -67,7 +79,6 @@ internal class OverlayStatsTracker(
         private val REGEX_SHOP = Regex("""商店\s*(\d+)""")
         private val REGEX_GOAL = Regex("""目标\s*(\d+)""")
         private val REGEX_TOSS = Regex("""投币\s*(\d+)\s*次""")
-        private val REGEX_LOOT = Regex("""完成\s*(\d+)\s*局，累计\s*(\d+)\s*金币，约\s*(\d+)\s*金币/小时""")
         private val REGEX_VIEWPORT = Regex("""(\d{3,4}[×x]\d{3,4})""")
     }
 
@@ -111,8 +122,14 @@ internal class OverlayStatsTracker(
             .putInt(KEY_TREASURE_TOSSES, 0)
             .putInt(KEY_DUEL_RACES, 0)
             .putInt(KEY_MP_RACES, 0)
+            .putLong(KEY_MP_COINS, 0L)
+            .putString(KEY_MP_DELTA, "")
             .putInt(KEY_SEASON_RACES, 0)
             .putInt(KEY_DAILY_RACES, 0)
+            .putLong(KEY_DAILY_COINS, 0L)
+            .putInt(KEY_DAILY_TICKETS, 0)
+            .putLong(KEY_SEASON_COINS, 0L)
+            .putInt(KEY_SEASON_TICKETS, 0)
             .putInt(KEY_LOOT_RACES, 0)
             .putInt(KEY_LOOT_COINS, 0)
             .putInt(KEY_LOOT_CPH, 0)
@@ -137,7 +154,70 @@ internal class OverlayStatsTracker(
         }
     }
 
-    private var lastLootTotal = 0
+    // Only the accepted structured result counts. Console messages can be duplicated or shortened.
+    fun recordTicketResult(taskId: String, session: String, coins: Int, used: Int) {
+        val (raceKey, coinKey, ticketKey) = when (taskId) {
+            "daily_events" -> Triple(KEY_DAILY_RACES, KEY_DAILY_COINS, KEY_DAILY_TICKETS)
+            "season_events" -> Triple(KEY_SEASON_RACES, KEY_SEASON_COINS, KEY_SEASON_TICKETS)
+            else -> return
+        }
+        if (session.isBlank() || coins < 0 || used !in 0..2) return
+        val lastKey = "${raceKey}_last_session"
+        if (prefs.getString(lastKey, null) == session) return
+        ensureDateCurrent()
+        val edit = prefs.edit()
+            .putString(lastKey, session)
+            .putInt(raceKey, prefs.getInt(raceKey, 0) + 1)
+            .putLong(coinKey, prefs.getLong(coinKey, 0L) + coins)
+            .putInt(ticketKey, prefs.getInt(ticketKey, 0) + used)
+            .putInt(KEY_RUNS_OK, prefs.getInt(KEY_RUNS_OK, 0) + 1)
+            .putString(KEY_LAST_NODE, "结算·返回赛事详情")
+        markTaskDone(taskId, edit)
+        edit.apply()
+    }
+
+    fun recordCompetitiveResult(task: String, session: String, coins: Int, delta: Int?) {
+        val key = when (task) {
+            "multiplayer" -> KEY_MP_RACES
+            "gauntlet" -> KEY_DUEL_RACES
+            else -> return
+        }
+        val lastKey = key + "_last_session"
+        if (session.isBlank() || coins < 0 || prefs.getString(lastKey, null) == session) return
+        ensureDateCurrent()
+        val edit = prefs.edit()
+            .putString(lastKey, session)
+            .putInt(key, prefs.getInt(key, 0) + 1)
+            .putInt(KEY_RUNS_OK, prefs.getInt(KEY_RUNS_OK, 0) + 1)
+        if (task == "multiplayer") {
+            edit.putLong(KEY_MP_COINS, prefs.getLong(KEY_MP_COINS, 0L) + coins)
+                .putString(KEY_MP_DELTA, delta?.toString().orEmpty())
+                .putString(KEY_LAST_NODE, "多人游戏·已结算返回")
+        } else {
+            edit.putString(KEY_LAST_NODE, "擂台日常·首场已结算")
+        }
+        markTaskDone(task, edit)
+        edit.apply()
+    }
+
+    // Credited on the UI thread once per verified delta, even if the next race stops.
+    fun recordLootProgress(rounds: Int, coins: Int, rate: Int) {
+        if (rounds <= 0 || coins < 0 || coins > 20000L * rounds || rate < 0) return
+        ensureDateCurrent()
+        prefs.edit()
+            .putInt(KEY_LOOT_RACES, prefs.getInt(KEY_LOOT_RACES, 0) + rounds)
+            .putInt(KEY_LOOT_COINS, prefs.getInt(KEY_LOOT_COINS, 0) + coins)
+            .putInt(KEY_LOOT_CPH, rate)
+            .putString(KEY_LAST_NODE, "结算·返回战利品单项页")
+            .apply()
+    }
+
+    fun recordLootComplete() {
+        ensureDateCurrent()
+        val edit = prefs.edit().putInt(KEY_RUNS_OK, prefs.getInt(KEY_RUNS_OK, 0) + 1)
+        markTaskDone("daily_loot", edit)
+        edit.apply()
+    }
 
     fun onLogLine(line: String) {
         ensureDateCurrent()
@@ -177,39 +257,6 @@ internal class OverlayStatsTracker(
             }
             edit.putInt(KEY_RUNS_OK, prefs.getInt(KEY_RUNS_OK, 0) + 1)
             dirty = true
-        }
-
-        val raceId = inferTaskIdFromLog(line)
-        if (raceId != null && raceId in OverlayConfigStore.RACE_OPTIONS && line.contains("已核验结算 1 局")) {
-            val key = when (raceId) {
-                "gauntlet" -> KEY_DUEL_RACES
-                "multiplayer" -> KEY_MP_RACES
-                "season_events" -> KEY_SEASON_RACES
-                else -> KEY_DAILY_RACES
-            }
-            edit.putInt(key, prefs.getInt(key, 0) + 1)
-            markTaskDone(raceId, edit)
-            edit.putInt(KEY_RUNS_OK, prefs.getInt(KEY_RUNS_OK, 0) + 1)
-            dirty = true
-        }
-        // Parse Daily Loot settled race progress
-        if (line.contains("[车辆战利品]")) {
-            val m = REGEX_LOOT.find(line)
-            if (m != null) {
-                val coins = m.groupValues[2].toIntOrNull() ?: 0
-                val cph = m.groupValues[3].toIntOrNull() ?: 0
-                edit.putInt(KEY_LOOT_RACES, prefs.getInt(KEY_LOOT_RACES, 0) + 1)
-                val delta = coins - if (m.groupValues[1] == "1") 0 else lastLootTotal
-                if (delta > 0) edit.putInt(KEY_LOOT_COINS, prefs.getInt(KEY_LOOT_COINS, 0) + delta)
-                lastLootTotal = coins
-                if (cph > 0) edit.putInt(KEY_LOOT_CPH, cph)
-                dirty = true
-            }
-            if (m == null && line.contains("0票实车") && line.contains("完成") && !line.contains("提前结束") && !line.contains("终止原因")) {
-                markTaskDone("daily_loot", edit)
-                edit.putInt(KEY_RUNS_OK, prefs.getInt(KEY_RUNS_OK, 0) + 1)
-                dirty = true
-            }
         }
 
         // Parse safety stop / failure lines
@@ -266,15 +313,15 @@ internal class OverlayStatsTracker(
     fun snapshot(): DailyStatsSnapshot {
         ensureDateCurrent()
         val dataRoot = File(context.filesDir, "ma9_data")
-        var diskLootRaces = 0
         var diskNode = ""
         runCatching {
             val sessionFile = File(dataRoot, "debug/routine_session.json")
             if (sessionFile.isFile) {
                 val obj = JSONObject(sessionFile.readText(Charsets.UTF_8))
-                diskLootRaces = obj.optInt("loot_races", 0)
+                // The notification session can span midnight and manual resets.
                 val cur = obj.optString("current_task", "").trim()
-                if (cur.isNotEmpty() && cur != "待机") diskNode = cur
+                if (obj.optString("updated_iso").take(10) == todayKey() &&
+                    cur.isNotEmpty() && cur != "待机") diskNode = cur
             }
         }
 
@@ -306,9 +353,15 @@ internal class OverlayStatsTracker(
             treasureTosses = prefs.getInt(KEY_TREASURE_TOSSES, 0),
             duelRaces = prefs.getInt(KEY_DUEL_RACES, 0),
             mpRaces = prefs.getInt(KEY_MP_RACES, 0),
+            mpCoins = prefs.getLong(KEY_MP_COINS, 0L),
+            mpLastRatingDelta = prefs.getString(KEY_MP_DELTA, "")?.toIntOrNull(),
             seasonRaces = prefs.getInt(KEY_SEASON_RACES, 0),
             dailyRaces = prefs.getInt(KEY_DAILY_RACES, 0),
-            lootRaces = maxOf(prefs.getInt(KEY_LOOT_RACES, 0), diskLootRaces),
+            dailyCoins = prefs.getLong(KEY_DAILY_COINS, 0L),
+            dailyTickets = prefs.getInt(KEY_DAILY_TICKETS, 0),
+            seasonCoins = prefs.getLong(KEY_SEASON_COINS, 0L),
+            seasonTickets = prefs.getInt(KEY_SEASON_TICKETS, 0),
+            lootRaces = prefs.getInt(KEY_LOOT_RACES, 0),
             lootCoins = prefs.getInt(KEY_LOOT_COINS, 0),
             lootCoinsPerHour = prefs.getInt(KEY_LOOT_CPH, 0),
             runsCompleted = prefs.getInt(KEY_RUNS_OK, 0),
@@ -370,12 +423,14 @@ internal class OverlayStatsTracker(
             "每日赛事·赛事列表", "每日赛事·单项详情", "狂飙寻宝·棋盘主界面", "选车·车辆选择页",
             "选车·车辆详情页", "选车·等待自然回油", "选车·油量耗尽", "比赛·零票发车",
             "比赛·读取赛道", "比赛·局内驾驶", "结算·比赛结果", "结算·比赛奖励", "结算·拒绝广告",
-            "结算·卡包奖励展示", "系统弹窗·异地登录顶号",
+            "结算·卡包奖励展示", "系统弹窗·异地登录顶号", "比赛·现有票油发车", "结算·返回赛事详情",
+            "结算·稍后升星", "赛季特赛·阶段选择", "赛季特赛·阶段详情", "赛事·规则说明",
         )
         for (n in knownNodes) {
             if (line.contains(n)) return n
         }
         return when {
+            line.contains("顶号剩") -> "系统弹窗·异地登录顶号"
             line.contains("另一台设备登录") || line.contains("另一设备登录") -> "系统弹窗·异地登录顶号"
             line.contains("已进入 0 票战利品入口") -> "每日赛事·战利品详情"
             line.contains("已进入选车列表") -> "选车·车辆选择页"
@@ -412,7 +467,9 @@ internal object OverlayConfigCodec {
             val id = slot.taskId
             if (!slot.unlocked || id !in OverlayConfigStore.RACE_OPTIONS) continue
             queue.put(id, config.isTaskChecked(id))
-            root.put(id, JSONObject().put("event", config.raceEvent(id)).put("mode", config.raceMode(id)))
+            val race = JSONObject().put("event", config.raceEvent(id)).put("mode", config.raceMode(id))
+            if (id == "season_events" && config.raceEvent(id) == "special") race.put("stage", config.specialStage)
+            root.put(id, race)
         }
         root.put("queue", queue)
 
@@ -484,7 +541,10 @@ internal object OverlayConfigCodec {
             val options = OverlayConfigStore.RACE_OPTIONS.getValue(id).events
             val event = obj.optJSONObject(id)
             val selected = event?.optString("event").orEmpty()
-            val valid = selected in options
+            val special = id == "season_events" && selected == "special"
+            val target = if (special && event?.has("stage") == true) event.opt("stage") else 0
+            val valid = selected in options && target is Int && target in 0..25
+            if (special && !valid) diffs.add("阶段无效，已取消勾选赛季特赛")
             val checked = valid && obj.optJSONObject("queue")?.optBoolean(id, false) == true
             val oldMode = config.raceMode(id)
             val oldEvent = config.raceEvent(id)
@@ -496,7 +556,15 @@ internal object OverlayConfigCodec {
                 diffs.add(slot.title + "改为 " + options[selected])
                 config.selectRaceEvent(id, selected)
             }
-            val mode = if (valid && event?.optString("mode") == "race") "race" else "preview"
+            val changedStage = special && valid && config.specialStage != target
+            if (changedStage) {
+                config.specialStage = target as Int
+                diffs.add("特殊赛事改为" + config.stageLabel())
+            }
+            val changedEvent = valid && selected != oldEvent
+            val wantsRace = event?.optString("mode") == "race"
+            val mode = if (valid && !changedEvent && !changedStage && wantsRace) "race" else "preview"
+            if (wantsRace && (changedEvent || changedStage)) diffs.add(slot.title + "目标已变更，先预演")
             if (oldMode != mode) diffs.add(slot.title + if (mode == "race") "实车 1 局" else "预演")
             config.selectRaceMode(id, mode)
         }

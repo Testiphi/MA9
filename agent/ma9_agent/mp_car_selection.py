@@ -8,6 +8,8 @@ from typing import Any, Callable, Mapping, Sequence
 
 import numpy as np
 
+from . import ocr_regions
+from .viewport import full_frame_roi, layout_of_frame
 from .mp_classic_screen import (
     MP_DETAIL_TD_ON_TAP_720P,
     MP_DETAIL_BACK_TAP_720P,
@@ -15,7 +17,7 @@ from .mp_classic_screen import (
     MP_SAFE_SWIPE_Y_720P,
     MPDetailStatus,
     selected_league,
-    read_mp_detail_status,
+    read_mp_detail_status, detail_fuel_rows,
 )
 from .mp_card_screen import (
     MPCardVisual,
@@ -26,12 +28,12 @@ from .mp_card_screen import (
     is_blueprint_modal_open,
     _same_ordered_card,
 )
-from .mp_detail_match import (detail_identity, position_title, _unique_model_label, performance_gate, rolling_title,
+from .mp_detail_match import (detail_identity, detail_score_field, position_title, _unique_model_label, performance_gate, rolling_title,
                               exact_make_reread, clipped_make_proof, list_make_candidate, model_glyph_evidence, list_glyph_hint)
 from .common_popups import classify_common_popup, is_modal_top_bar_dimmed
 from .models import League
 from .mp_control import cancellable_sleep, click as _tap, stopping as _is_stopping, touch_swipe
-from .selection_runtime import frame_of, ocr_roi
+from .selection_runtime import _context_layout, frame_of, ocr_roi
 from .vehicle_screen import LEAGUE_CENTERS
 from .vehicle_selector import PageTracker, SelectionStatus, pixel_fingerprint_2x3
 from .mp_car_policy import _fuel_rank
@@ -66,7 +68,8 @@ def _same_weak_detail(frame, rows, model, rating, fuel):
     if (not detail.play_button_lit and not detail.blocked_by_star_up_or_unlock
             and not detail.blocked_reason and detail.touchdrive_on is not None
             and detail.play_button_text in _DETAIL_PLAY_TOKENS):
-        x, y, w, h = MP_DETAIL_PLAY_BTN_ROI_720P
+        x, y, w, h = layout_of_frame(frame).roi_xywh_to_canvas(
+            MP_DETAIL_PLAY_BTN_ROI_720P, "right", v_anchor="bottom")
         b, g, r = frame[y:y+h,x:x+w].transpose(2,0,1)
         if ((b>=96)&(b<=165)&(g>=245)&(r>=205)&(r<=238)).mean()>.80:
             return None
@@ -147,10 +150,21 @@ def _recover_from_blueprint_modal(
 ) -> np.ndarray:
     """If a swipe accidentally opened the blueprint info modal, close it and recapture."""
     if is_blueprint_modal_open(frame, bgr=True):
-        _tap(context, *MP_BLUEPRINT_CLOSE_TAP_720P)
+        _tap(context, *layout_of_frame(frame).point_to_canvas(MP_BLUEPRINT_CLOSE_TAP_720P, "center", v_anchor="center"))
         sleep(0.75)
         return capture_fn(context)
     return frame
+
+
+def _league_tab(context, tier):
+    return _context_layout(context).point_to_canvas((LEAGUE_CENTERS[int(tier)], 106), "center", v_anchor="top")
+
+
+def _grid_swipe(context, sleep, *, toward_end=False):
+    layout = _context_layout(context)
+    start, end = (layout.point_to_canvas((x, MP_SAFE_SWIPE_Y_720P), "center", v_anchor="center")
+                  for x in ((1060, 220) if toward_end else (240, 1020)))
+    return no_inertia_swipe(context, *start, *end, sleep=sleep)
 
 
 def anchor_league_right_end(
@@ -167,7 +181,7 @@ def anchor_league_right_end(
 
     if target_league < League.LEGEND:
         next_league = League(int(target_league) + 1)
-        if not _tap(context, LEAGUE_CENTERS[int(next_league)], 106):
+        if not _tap(context, *_league_tab(context, next_league)):
             return {"anchored": False, "via_next_tab": False, "league": target_league.label}
         sleep(0.9)
         frame = _recover_from_blueprint_modal(context, capture_fn(context), capture_fn=capture_fn, sleep=sleep)
@@ -193,7 +207,7 @@ def anchor_league_right_end(
                 break
             if cur is None:
                 break
-            if not no_inertia_swipe(context, 240, MP_SAFE_SWIPE_Y_720P, 1020, MP_SAFE_SWIPE_Y_720P, sleep=sleep):
+            if not _grid_swipe(context, sleep):
                 return {"anchored": False, "via_next_tab": False, "league": target_league.label}
             frame = _recover_from_blueprint_modal(context, capture_fn(context), capture_fn=capture_fn, sleep=sleep)
             if selected_league(frame) == target_league:
@@ -207,7 +221,7 @@ def anchor_league_right_end(
     # Fallback / LEGEND: click target tab then scroll right until viewport stabilizes
     if _is_stopping(context):
         return {"anchored": False, "via_next_tab": False, "league": target_league.label}
-    _tap(context, LEAGUE_CENTERS[int(target_league)], 106)
+    _tap(context, *_league_tab(context, target_league))
     sleep(0.9)
     cur_frame = _recover_from_blueprint_modal(context, capture_fn(context), capture_fn=capture_fn, sleep=sleep)
     if selected_league(cur_frame) is None:
@@ -217,13 +231,13 @@ def anchor_league_right_end(
     for _ in range(10):
         if _is_stopping(context):
             return {"anchored": False, "via_next_tab": False, "league": target_league.label}
-        no_inertia_swipe(context, 1060, MP_SAFE_SWIPE_Y_720P, 220, MP_SAFE_SWIPE_Y_720P, sleep=sleep)
+        _grid_swipe(context, sleep, toward_end=True)
         cur_frame = _recover_from_blueprint_modal(context, capture_fn(context), capture_fn=capture_fn, sleep=sleep)
         cur_lg = selected_league(cur_frame)
         if cur_lg is None:
             break
         if cur_lg > target_league:
-            no_inertia_swipe(context, 240, MP_SAFE_SWIPE_Y_720P, 1020, MP_SAFE_SWIPE_Y_720P, sleep=sleep)
+            _grid_swipe(context, sleep)
             return {"anchored": True, "via_next_tab": True, "league": target_league.label}
         cur_sig = pixel_fingerprint_2x3(cur_frame, bgr=True)
         if cur_sig == prev_sig:
@@ -272,12 +286,13 @@ def ensure_touchdrive_on_detail(
     """If TouchDrive is explicitly OFF on the detail screen, tap ON and re-verify."""
     if detail.touchdrive_on is not False:
         return detail
-    if not _tap(context, *MP_DETAIL_TD_ON_TAP_720P):
+    if not _tap(context, *_context_layout(context).point_to_canvas(MP_DETAIL_TD_ON_TAP_720P, "right", v_anchor="bottom")):
         return detail
     sleep(0.45)
     frame = capture_fn(context)
-    words = ocr_fn(context, frame, (450, 580, 810, 130))
-    return read_mp_detail_status(frame, words, bgr=True)
+    words = ocr_fn(context, frame, ocr_regions.on_frame(frame, ocr_regions.DETAIL))
+    fuel = detail_fuel_rows(frame, words, lambda roi: ocr_fn(context, frame, roi))
+    return read_mp_detail_status(frame, [*words, *fuel], require_verified_fuel=True)
 
 
 def select_mp_car_smart(
@@ -347,8 +362,30 @@ def select_mp_car_smart(
     fallback_pool = {}
     floors = strat.get("_stock_ranks", {})
     observations = strat.get("_observations")
+    card_counts = dict(pages=0, complete=0, fuel_known=0)
+
+    def read_cards(image, **kwargs):
+        from .mp_card_screen import recheck_gold_card_rating
+        from .selection_runtime import read_ocr_region
+
+        def line(pixels, roi, model):
+            return read_ocr_region(context, pixels, roi, only_rec=True, model=model)
+
+        page = scan_mp_viewport(image, **kwargs)
+        if rank_catalog:
+            page["cards"] = [recheck_gold_card_rating(image, card, rank_catalog, line)
+                             for card in page["cards"]]
+        return page
+
+    def count_cards(cards):
+        card_counts["pages"] += 1
+        for card in cards:
+            if card.fully_visible:
+                card_counts["complete"] += 1
+                card_counts["fuel_known"] += int(card.fuel_status in ("HAS_OIL", "NO_OIL"))
 
     def observe(cards):
+        count_cards(cards)
         if observations is None or not rank_catalog:
             return
         for c in cards:
@@ -376,8 +413,8 @@ def select_mp_car_smart(
         return glyph_hints[card.vehicle_title]
 
     def eligible_card(card, league, page):
-        # Negative prefilter only. Never authorize a race on list OCR.
-        if card.fuel_status != "HAS_OIL":
+        # A cropped neighbour can borrow a visible car's name or fuel.
+        if not card.fully_visible or card.fuel_status != "HAS_OIL":
             return False
         skip = strat.get("_refill_skip")
         if skip and (card.rating == skip["rating"] or
@@ -419,6 +456,7 @@ def select_mp_car_smart(
         nonlocal star_up_skips
         if _is_stopping(context):
             return "stopped"
+        list_sample = None
         # Anti-stale-frame guard: verify the list hasn't shifted/reset during OCR
         if expected_league is not None or expected_sig is not None:
             fresh = capture_fn(context)
@@ -433,6 +471,7 @@ def select_mp_car_smart(
                     return "ordered_resample"
             elif expected_sig is not None and pixel_fingerprint_2x3(fresh, bgr=True) != expected_sig:
                 return "ordered_resample" if ordered else "viewport_shifted"
+            list_sample = fresh
         if not _tap(context, *card.safe_target):
             if _is_stopping(context):
                 return "stopped"
@@ -451,13 +490,17 @@ def select_mp_car_smart(
                 break
             if selected_league(det_frame) is not None and wait_idx < 3:
                 continue
-            det_words = ocr_fn(context, det_frame, (450, 580, 810, 130))
+            det_words = ocr_fn(context, det_frame, ocr_regions.on_frame(det_frame, ocr_regions.DETAIL))
             det = read_mp_detail_status(
                 det_frame,
                 det_words,
                 bgr=True,
                 require_verified_fuel=require_verified_fuel,
             )
+            if det.fuel_cur is None and not det.blocked_reason:
+                fuel = detail_fuel_rows(det_frame, det_words, lambda roi: ocr_fn(context, det_frame, roi), detail=det)
+                if fuel:
+                    det = read_mp_detail_status(det_frame, [*det_words, *fuel], require_verified_fuel=True)
             if det.playable:
                 break
             if det.blocked_by_star_up_or_unlock and not str(det.blocked_reason or "").startswith("currency_guard:"):
@@ -482,7 +525,7 @@ def select_mp_car_smart(
         if not det.playable and is_modal_top_bar_dimmed(det_frame) and not is_blueprint_modal_open(det_frame):
             if _is_stopping(context):
                 return "stopped"
-            seen = ocr_fn(context, det_frame, (0, 0, 1280, 720))
+            seen = ocr_fn(context, det_frame, full_frame_roi(det_frame))
             overlay = classify_common_popup(seen, frame=det_frame, allow_settlement=True)
             if overlay:
                 return dict(status="detail_popup_guard", starts_race=False, attempts=attempts,
@@ -493,19 +536,39 @@ def select_mp_car_smart(
         performance = None
         initial_title = None
         if det.playable and rank_catalog is not None:
+            pending_cap = None
             for rank_read in range(3):
                 if _is_stopping(context):
                     return "stopped"
                 fresh = capture_fn(context)
-                full_words = ocr_fn(context, fresh, (0, 0, 1280, 720))
+                full_words = ocr_fn(context, fresh, full_frame_roi(fresh))
                 overlay = classify_common_popup(full_words, frame=fresh, allow_settlement=True)
                 if overlay:
                     return dict(status="detail_popup_guard", starts_race=False, attempts=attempts,
                                 card=card.to_dict(), popup=overlay.kind.value, popup_reason=overlay.reason)
-                names, rank = detail_identity(full_words)
+                names, rank = detail_identity(full_words, frame=fresh)
                 title = position_title(full_words) if slot_model else " ".join(t for _, _, t in sorted(names))
                 initial_title = _norm_car_key(title)
                 performance = performance_gate(rank_catalog, title, rank)
+                # The animated score can initially show only the cap. Never infer
+                # the current value from the card or accept a conflicting fraction.
+                if (rank_read == 0 and not slot_model and card.rating and rank and card.rating < rank
+                        and not performance["reason"] and rank == performance.get("max_rank")
+                        and initial_title == performance["model"]
+                        and detail_score_field(fresh, full_words) == (rank,)):
+                    pending_cap = (initial_title, rank)
+                    sleep(.2)
+                    continue
+                if pending_cap:
+                    if (initial_title != pending_cap[0] or rank != card.rating
+                            or detail_score_field(fresh, full_words) != (card.rating, pending_cap[1])
+                            or performance.get("model") != initial_title):
+                        return dict(status="position_detail_changed", starts_race=False, attempts=attempts,
+                                    card=card.to_dict(), league=league_label)
+                    if rank_read < 2:
+                        sleep(.16)
+                        continue
+                    performance["cap_rechecked"] = True
                 if not slot_model and performance["reason"] == "unknown_max_rank" and rank and card.rating == rank:
                     performance = performance_gate(rank_catalog, card.vehicle_title, rank)
                 if performance["reason"] not in ("unknown_max_rank", "rating_unverified"):
@@ -551,7 +614,7 @@ def select_mp_car_smart(
                         if _is_stopping(context):
                             return "stopped"
                         det_frame = capture_fn(context)
-                        lines = ocr_fn(context, det_frame, (0, 0, 1280, 720))
+                        lines = ocr_fn(context, det_frame, full_frame_roi(det_frame))
                     proof = _same_weak_detail(det_frame, lines, slot_model, card.rating, det.fuel_cur)
                     if proof is False:
                         return "position_detail_changed"
@@ -566,7 +629,7 @@ def select_mp_car_smart(
                 if _is_stopping(context):
                     return "stopped"
                 checked = capture_fn(context)
-                lines = ocr_fn(context, checked, (0, 0, 1280, 720))
+                lines = ocr_fn(context, checked, full_frame_roi(checked))
                 if (classify_common_popup(lines, frame=checked, allow_settlement=False)
                         or detail_identity(lines)[1] != card.rating or position_title(lines) != slot_model):
                     return "position_detail_changed"
@@ -604,6 +667,16 @@ def select_mp_car_smart(
                 "attempts": attempts,
             }
             if performance and initial_title != _norm_car_key(card.vehicle_title):
+                from .mp_detail_match import checked_list_title
+                from .selection_runtime import read_ocr_region
+                verified = checked_list_title(
+                    list_sample, selected, rank_catalog,
+                    lambda image, roi: read_ocr_region(context, image, roi, only_rec=True, model="english_v4"))
+                if verified:
+                    selected["list_title_raw"] = card.vehicle_title
+                    selected["card"]["vehicle_title"] = verified
+                    selected["list_title_source"] = "english_v4"
+                    return selected
                 seed = []
                 rolling_title(full_words, selected, rank_catalog, seed)
                 if seed:
@@ -619,7 +692,8 @@ def select_mp_car_smart(
             star_up_skips += 1
         # Return to car list and poll until car-list league bar is settled (avoid swallowed taps)
         if is_blueprint_modal_open(det_frame, bgr=True):
-            if not _tap(context, *MP_BLUEPRINT_CLOSE_TAP_720P):
+            close = layout_of_frame(det_frame).point_to_canvas(MP_BLUEPRINT_CLOSE_TAP_720P, "center", v_anchor="center")
+            if not _tap(context, *close):
                 return "stopped" if _is_stopping(context) else "viewport_shifted"
             for _ in range(6):
                 if _is_stopping(context):
@@ -629,7 +703,8 @@ def select_mp_car_smart(
                     sleep(0.20)
                     break
         elif selected_league(det_frame) is None:
-            if not _tap(context, *MP_DETAIL_BACK_TAP_720P):
+            back = layout_of_frame(det_frame).point_to_canvas(MP_DETAIL_BACK_TAP_720P, "left", v_anchor="top")
+            if not _tap(context, *back):
                 return "stopped" if _is_stopping(context) else "viewport_shifted"
             for _ in range(6):
                 if _is_stopping(context):
@@ -646,8 +721,8 @@ def select_mp_car_smart(
     if allow_fast_reuse and not toggled_owned and selected_league(frame) == player_league:
         prio_list = list(leagues_map.get(player_league.label, ()))
         sig0 = pixel_fingerprint_2x3(frame, bgr=True)
-        words0 = ocr_fn(context, frame, (0, 190, 1280, 480))
-        vp0 = scan_mp_viewport(
+        words0 = ocr_fn(context, frame, ocr_regions.on_frame(frame, ocr_regions.CAR_LIST))
+        vp0 = read_cards(
             frame,
             ocr_words=words0,
             league_priorities=prio_list,
@@ -718,8 +793,7 @@ def select_mp_car_smart(
                         return "stopped"
                     if not clean_list(capture_fn(context)):
                         return None
-                    if not no_inertia_swipe(context, 240, MP_SAFE_SWIPE_Y_720P, 1020,
-                                            MP_SAFE_SWIPE_Y_720P, sleep=sleep):
+                    if not _grid_swipe(context, sleep):
                         return "stopped" if _is_stopping(context) else "ordered_swipe_failed"
                     trace["swipes"] += 1
             if stage == "settled":
@@ -731,14 +805,15 @@ def select_mp_car_smart(
             fresh = capture_fn(context)
             if not clean_list(fresh):
                 return None
-            words = ocr_fn(context, fresh, (0, 190, 1280, 480))
+            words = ocr_fn(context, fresh, ocr_regions.on_frame(fresh, ocr_regions.CAR_LIST))
             if _is_stopping(context):
                 return "stopped"
-            view = scan_mp_viewport(fresh, ocr_words=words, league_priorities=priorities,
+            view = read_cards(fresh, ocr_words=words, league_priorities=priorities,
                                     name_aliases=name_aliases, bgr=True)
             cards = view["cards"]
             if current:
                 cards = filter_cards_left_of_divider(cards, view["dividers"])
+            count_cards(cards)
             matches = [c for c in cards if c.fully_visible and c.rating in (None, hint["rating"])
                        and (performance_gate(rank_catalog, c.vehicle_title, c.rating).get("model") == hint["model"]
                             or _unique_model_label(c.vehicle_title, hint["model"], rank_catalog)
@@ -875,14 +950,15 @@ def select_mp_car_smart(
                 if selected_league(fresh) != target:
                     break
                 sig = pixel_fingerprint_2x3(fresh, bgr=True)
-                words = ocr_fn(context, fresh, (0, 190, 1280, 480))
+                words = ocr_fn(context, fresh, ocr_regions.on_frame(fresh, ocr_regions.CAR_LIST))
                 if _is_stopping(context):
                     return "stopped"
-                vp = scan_mp_viewport(fresh, ocr_words=words, league_priorities=priorities,
+                vp = read_cards(fresh, ocr_words=words, league_priorities=priorities,
                                       name_aliases=name_aliases, bgr=True)
                 cards = vp["cards"]
                 if page == 0 and anchor.get("via_next_tab"):
                     cards = filter_cards_left_of_divider(cards, vp["dividers"])
+                count_cards(cards)
                 candidates = sorted((c for c in cards if eligible_card(c, target.label, page)
                                      and c.priority_index is not None and c.priority_index not in rejected),
                                     key=lambda c: c.rank_sort_key(), reverse=True)
@@ -910,10 +986,10 @@ def select_mp_car_smart(
                         updated = capture_fn(context)
                         if selected_league(updated) != target:
                             return "ordered_viewport_changed"
-                        new_words = ocr_fn(context, updated, (0, 190, 1280, 480))
+                        new_words = ocr_fn(context, updated, ocr_regions.on_frame(updated, ocr_regions.CAR_LIST))
                         if _is_stopping(context):
                             return "stopped"
-                        new_view = scan_mp_viewport(updated, ocr_words=new_words, league_priorities=priorities,
+                        new_view = read_cards(updated, ocr_words=new_words, league_priorities=priorities,
                                                     name_aliases=name_aliases, bgr=True)
                         visible = new_view["cards"]
                         if page == 0 and anchor.get("via_next_tab"):
@@ -954,8 +1030,7 @@ def select_mp_car_smart(
                     before = capture_fn(context)
                     if selected_league(before) != target:
                         return "ordered_viewport_changed"
-                    if not no_inertia_swipe(context, 240, MP_SAFE_SWIPE_Y_720P, 1020,
-                                            MP_SAFE_SWIPE_Y_720P, sleep=sleep):
+                    if not _grid_swipe(context, sleep):
                         return "stopped" if _is_stopping(context) else "ordered_swipe_failed"
             if restart_after_detail:
                 if len(rejected) == len(priorities):
@@ -1019,8 +1094,8 @@ def select_mp_car_smart(
             if cur_lg != target_league:
                 break
             page_sig = pixel_fingerprint_2x3(frame, bgr=True)
-            words = ocr_fn(context, frame, (0, 190, 1280, 480))
-            vp = scan_mp_viewport(
+            words = ocr_fn(context, frame, ocr_regions.on_frame(frame, ocr_regions.CAR_LIST))
+            vp = read_cards(
                 frame,
                 ocr_words=words,
                 league_priorities=prio_list,
@@ -1064,7 +1139,7 @@ def select_mp_car_smart(
             if stall in (SelectionStatus.PAGE_STALLED, SelectionStatus.PAGE_REVISITED):
                 break
             # Swipe finger left-to-right along safe gap to scan lower-rating cars toward the left
-            no_inertia_swipe(context, 240, MP_SAFE_SWIPE_Y_720P, 1020, MP_SAFE_SWIPE_Y_720P, sleep=sleep)
+            _grid_swipe(context, sleep)
 
         if fallback_target is None and strat.get("_car_slots"):
             chosen = numbered_search(target_league, prio_list)
@@ -1075,7 +1150,9 @@ def select_mp_car_smart(
                             star_up_skips=star_up_skips, attempts=attempts)
 
     return {
-        "status": "no_playable_car_found",
+        "status": ("no_complete_cards" if card_counts["pages"] and not card_counts["complete"]
+                   else "no_playable_car_found"),
+        "card_counts": card_counts,
         "ordered_search": search_log,
         "starts_race": False,
         "league": player_league.label,

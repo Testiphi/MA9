@@ -42,6 +42,237 @@ def cup():
 
 
 class TestEventScreen(unittest.TestCase):
+    def test_ranked_footer_token_requires_complete_reward_row(self):
+        for height in (754, 802, 854, 960):
+            f = np.zeros((height,1280,3), np.uint8)
+            dy = height-720
+            y = 587+dy
+            rows = [row("排名奖励",1097,218), row("排行榜",180,660+dy),
+                    row("前100%",129,y-18), row("10,000",730,y-12),
+                    row("金币",698,y+13), row("20枚",1041,y-11), row("蓝币",1040,y+13)]
+            def read(words, **kw):
+                return reward_labels(f, words, IMAGES, True, **kw)
+            self.assertEqual(read(rows), rows[:-1])
+            for idx in range(6):
+                bad = rows[:idx]+rows[idx+1:]
+                self.assertIn(rows[-1], read(bad))
+            for bad in (rows+[row("20枚",1041,y-11)], rows+[rows[-1]], rows[:-2]+[
+                        row("20枚",1055,y-11),rows[-1]],rows[:-2]+[row("20枚",1041,y-11,.83),rows[-1]]):
+                self.assertIn(rows[-1], read(bad))
+            for txt in ("确认", "购买", "价格", "蓝币", "£20"):
+                extra = row(txt,412,y)
+                self.assertIn(extra, read(rows+[extra]))
+            noisy = rows[:4]+[row("金市",698,y+13,.88)]+rows[5:]
+            self.assertIn(rows[-1], read(noisy))
+            for second, score, accept in (("金币",.99,True), ("金市",.99,False), ("金币",.96,False)):
+                answers = iter(["金币", second])
+                def line(roi):
+                    return [dict(text=next(answers), confidence=score, box=roi)]
+                self.assertEqual(rows[-1] not in read(noisy, read_line=line), accept)
+
+    def test_ranked_switch_requires_unchanged_wallet_and_static_tab(self):
+        s0 = object.__new__(DailyEvents)
+        s0.frame = np.zeros((802,1280,3),np.uint8)
+        s0.text = "排名奖励单人奖励"
+        s0.rows = []
+        s0.safe = s0.check = s0.read = Mock()
+        s0.hub_button = s0.ranking = Mock(return_value=True)
+        s0.title = Mock(return_value="D")
+        s0.tap = Mock()
+        for delta, shift, still in ((1,0,True), (0,4,True), (0,0,False), (0,0,True)):
+            s0.tap.reset_mock()
+            s0.button = Mock(side_effect=[(810,220),(810+shift,220)])
+            with patch("ma9_agent.daily_events.read_balances", side_effect=[(99,20),(99,20+delta)]), \
+                    patch("ma9_agent.daily_events.stable_control", return_value=still):
+                if delta or shift or not still:
+                    with self.assertRaises(RuntimeError):
+                        s0._show_solo_rewards()
+                    s0.tap.assert_not_called()
+                else:
+                    s0._show_solo_rewards()
+                    s0.tap.assert_called_once_with(810,220,"查看单人奖励")
+
+    def test_cup_name_needs_exact_condition_and_isolated_model(self):
+        def sample(original="Ginetto G60"):
+            f, w = cup()
+            # One printed line, with a 12 px gap separating the condition from the car.
+            w[9:11] = [dict(text="使用该车辆赢得比赛："+original, box=[393,529,256,20], confidence=.96)]
+            f[531:548,396:541:3] = 226
+            f[531:548,553:647:3] = 226
+            return f, w
+
+        full = dict(text="使用该车辆赢得比赛：Ginetta G60", box=[395,529,254,20], confidence=.97)
+        name = dict(text="Ginetta G60", box=[553,530,94,19], confidence=.99)
+        for mode in ("ok", "no_image", "wrong_name", "second_bad", "risk", "digit", "abbrev",
+                     "ambiguous", "off_column", "weak", "moved", "original_price"):
+            original = {"digit": "Ginetta G61", "abbrev": "G60", "original_price": "Ginetta G60￥"}.get(mode)
+            f, w = sample(original or "Ginetto G60")
+            first = [full]
+            second = [name]
+            if mode == "no_image":
+                f[525:555,390:656] = 0
+            if mode == "wrong_name":
+                first = [dict(full, text="使用该车辆赢得比赛：KTM X-Bow GTX")]
+            if mode == "second_bad":
+                second = [dict(name, text="Ginetto G60")]
+            if mode == "risk":
+                second += [row("价格", 630, 535, .1)]
+            if mode == "ambiguous":
+                w.append(row("G60", 534, 538, .1))
+            if mode == "off_column":
+                first = [dict(full, box=[695,529,254,20])]
+            if mode == "weak":
+                second = [dict(name, confidence=.51)]
+            if mode == "moved":
+                second = [dict(name, box=[553,539,94,19])]
+            read = Mock(side_effect=[first, second])
+            with self.subTest(mode=mode):
+                self.assertFalse(s.cup_goals(f, w, IMAGES, CARS, "D"))
+                self.assertEqual(s.cup_goals(f, w, IMAGES, CARS, "D", reread=read), CUP if mode=="ok" else ())
+                if mode == "ok":
+                    self.assertEqual(read.call_count, 2)
+                    self.assertEqual(read.call_args_list[0].args[0], (389,512,268,66))
+                    self.assertGreater(read.call_args_list[1].args[0][0], 540)
+
+
+    def test_loot_zero_ticket_detail_can_only_return_after_recheck(self):
+        for h, width in ((720, 1280), (802, 1280), (720, 1600)):
+            obj = object.__new__(DailyEvents)
+            obj.images, obj.directory = IMAGES.parent, IMAGES
+            obj.text = "性能分TOUCHDRIVE开始今"
+            obj.rows = [row("开始今", width-180, h-70)]
+            obj.frame = np.full((h, width, 3), 48, np.uint8)
+            for name, x, y in (("class_d", width-234, 115), ("start_zero", width-167, h-82)):
+                p = obj.images/"daily_loot"/(name+".png")
+                ref = cv2.imdecode(np.frombuffer(p.read_bytes(), np.uint8), 1)
+                obj.frame[y:y+ref.shape[0], x:x+ref.shape[1]] = ref
+            obj.safe, obj.read, obj.tap, obj.record = Mock(), Mock(), Mock(), Mock()
+            with patch("ma9_agent.daily_events._back_arrow", return_value=True), patch(
+                    "ma9_agent.daily_events.read_balances", return_value=(125, 7400)):
+                self.assertTrue(all(obj.zero_detail_marks()))
+                self.assertIsNone(s.ticket_cost(obj.frame, IMAGES, True))
+                self.assertTrue(obj._detail_for_return())
+                obj.record.assert_called_once_with("detail_return_verified", reads=2, price=0)
+                clean = obj.frame.copy()
+                for fault in ("price", "grade", "cost", "unstable", "conflict"):
+                    obj.frame = clean.copy()
+                    obj.rows = [row("开始今", width-180, h-70)]
+                    obj.read.side_effect = None
+                    if fault == "price":
+                        obj.rows.append(row("¥", width-150, h-60, .05))
+                    elif fault == "conflict":
+                        obj.rows = [row("开始2", width-180, h-70)]
+                    elif fault == "grade":
+                        obj.frame[:230] = 0
+                    elif fault == "cost":
+                        obj.frame[h-110:] = 0
+                    else:
+                        def sweep(*_):
+                            obj.frame[h-98:h-40,width-199:width-178] ^= 255
+                        obj.read.side_effect = sweep
+                    with self.subTest(height=h, width=width, fault=fault), self.assertRaises(RuntimeError):
+                        obj._detail_for_return()
+                obj.tap.assert_not_called()
+
+    def test_fused_ticket_line_discards_frame_and_resets_stability(self):
+        for h, width in ((720, 1280), (802, 1280), (720, 1600)):
+            obj = object.__new__(DailyEvents)
+            obj.frame = np.zeros((h, width, 3), np.uint8)
+            obj.text = "性能分TOUCHDRIVE开始"
+            obj.directory, obj.safe, obj.tap, obj.record = IMAGES, Mock(), Mock(), Mock()
+            fused = dict(text="开始今！", confidence=.86, box=[width-233, h-96, 108, 48])
+            clean = [dict(fused, text="开始今1")]
+            layout = obj.layout()
+            self.assertTrue(s.obscured_single_ticket_label(layout, [fused], 1))
+            self.assertIsNone(s.verified_start_rows(layout, [fused], 1))
+            for invalid in (0, True, 2, None):
+                self.assertFalse(s.obscured_single_ticket_label(layout, [fused], invalid))
+            for bad in ([dict(fused, text="开始今2")], [dict(fused, text="开始今！9元")],
+                        [dict(fused, confidence=.2)], [dict(fused, box=[width-202, h-96, 38, 48])],
+                        [fused, row("2", width-103, h-72, .1)], [fused, fused]):
+                self.assertFalse(s.obscured_single_ticket_label(layout, bad, 1))
+            with patch("ma9_agent.daily_events._back_arrow", return_value=True), patch(
+                    "ma9_agent.daily_events.read_balances", return_value=(55, 100)), patch(
+                    "ma9_agent.daily_events.screen.ticket_cost", return_value=1):
+                obj.rows = clean
+                fresh = iter(([fused], clean, clean))
+                obj.read = Mock(side_effect=lambda _: setattr(obj, "rows", next(fresh)))
+                self.assertTrue(obj._detail_for_return())
+                self.assertEqual(obj.read.call_count, 3)
+                obj.record.assert_called_with("detail_return_verified", reads=4, price=1)
+                obj.rows, obj.read = [fused], Mock()
+                with self.assertRaisesRegex(RuntimeError, "未稳定"):
+                    obj._detail_for_return()
+                self.assertEqual(obj.read.call_count, 7)
+                obj.safe.side_effect = RuntimeError("购买")
+                obj.read.reset_mock()
+                with self.assertRaisesRegex(RuntimeError, "购买"):
+                    obj._detail_for_return()
+                obj.read.assert_not_called()
+                obj.tap.assert_not_called()
+
+    def test_preview_return_waits_on_glare_and_vetoes_changes(self):
+        for h in (720, 802):
+            obj = object.__new__(DailyEvents)
+            obj.frame = np.zeros((h, 1280, 3), np.uint8)
+            obj.text = "性能分TOUCHDRIVE开始2"
+            obj.rows = [row("开始2", 1098, h-70)]
+            obj.directory, obj.safe, obj.tap, obj.read, obj.record = IMAGES, Mock(), Mock(), Mock(), Mock()
+            with patch("ma9_agent.daily_events._back_arrow", return_value=True), patch(
+                    "ma9_agent.daily_events.read_balances", return_value=(55, 100)) as wallet, patch(
+                    "ma9_agent.daily_events.screen.ticket_cost") as cost:
+                cost.side_effect = [None, 2, None, 2, 2]
+                self.assertTrue(obj._detail_for_return())
+                self.assertEqual(obj.read.call_count, 4)
+                for bad in ([None]*8, [2, 1], [1]):
+                    cost.side_effect = bad
+                    with self.assertRaises(RuntimeError):
+                        obj._detail_for_return()
+                cost.side_effect = [None, 2]
+                wallet.side_effect = [(55, 100), (55, 100), (54, 100)]
+                with self.assertRaisesRegex(RuntimeError, "余额变化"):
+                    obj._detail_for_return()
+                cost.side_effect = [2]
+                obj.safe.side_effect = RuntimeError("购买")
+                wallet.side_effect = None
+                with self.assertRaisesRegex(RuntimeError, "购买"):
+                    obj._detail_for_return()
+                obj.tap.assert_not_called()
+
+    def test_ticket_detail_icon_merges_share_the_strongest_vetoes(self):
+        from ma9_agent.season_special import detail_tickets
+        for h, w in ((720, 1280), (802, 1280), (720, 1600), (960, 1280)):
+            f = np.full((h, w, 3), 24, dtype=np.uint8)
+            dx = w - 1280
+            paste(f, "detail_tickets", 1030+dx, 160)
+            word = row("A10/10+", 1114+dx, 182, .98)
+            for read in (lambda img, rows, root: s.tickets(img, rows, root, True), detail_tickets):
+                self.assertEqual(read(f, [word], IMAGES), 10)
+                for extra in ("7/10", "4", "确认", "价格", "购买", "$"):
+                    self.assertIsNone(read(f, [word, row(extra, 1061+dx, 178, .08)], IMAGES))
+                for bad in (dict(word, confidence=.89), dict(word, text="A11/10+"),
+                            dict(word, text="A10/9+"), dict(word, text="A10/10-")):
+                    self.assertIsNone(read(f, [bad], IMAGES))
+                self.assertIsNone(read(np.zeros_like(f), [word], IMAGES))
+
+    def test_thin_leading_one_cannot_become_zero_tickets(self):
+        for h, w in ((720, 1280), (802, 1280), (720, 1600), (960, 1280)):
+            frame = np.full((h, w, 3), 18, dtype=np.uint8)
+            dx = w - 1280
+            paste(frame, "tickets", 1076+dx, 90)
+            icon = s.match(frame, IMAGES, "tickets", (1030+dx, 68, 1153+dx, 152), .85)
+            x, y = icon
+            original = [row("0/10", 1160+dx, 110, .999)]
+            cv2.rectangle(frame, (x+44, y-10), (x+56, y+10), (0, 230, 185), 2)
+            self.assertEqual(s.tickets(frame, original, IMAGES), 0)
+            frame[y-10:y+11, x+31:x+34] = (0, 230, 185)
+            self.assertIsNone(s.tickets(frame, original, IMAGES))
+            self.assertIsNone(s.tickets(frame, [], IMAGES))
+            full = [row("10/10+", 1160+dx, 110, .99)]
+            self.assertEqual(s.tickets(frame, full, IMAGES), 10)
+            self.assertIsNone(s.tickets(frame, full+original, IMAGES))
+            self.assertIsNone(s.tickets(frame, full+[row("4", 1108+dx, 111, .11)], IMAGES))
+
     def test_tablet_split_meter_and_conflicts(self):
         f = np.zeros((802, 1280, 3), dtype="uint8")
         paste(f, "tickets", 1076, 90)
@@ -158,12 +389,41 @@ class TestEventScreen(unittest.TestCase):
             self.assertEqual(s1.reader.read.call_args[0][-1], (0, 0, 1280, 802))
             s1.tap.assert_not_called()
 
+    def test_gallery_home_rechecks_the_pack_and_never_uses_a_claim_as_a_target(self):
+        from ma9_agent.daily_loot import cup_gallery_home
+        f = np.full((802,1280,3), 127, dtype="uint8")
+        paste(f, "tickets", 1076, 90)
+        paste(f, "cup_pack_x2_tablet_d", 1206, 413)
+        common = [row("D级杯", 158, 222), row("精选奖励", 1160, 250), row("7/10", 1160, 110),
+                  row("领取", 920, 756)]
+        suspect = common + [row("$x2",1219,421,.67)]
+        clean = common + [row("x2",1219,421,.94)]
+        with patch("ma9_agent.daily_loot.read_balances", return_value=(500,1000)):
+            read = Mock(return_value=clean)
+            proof, first = cup_gallery_home(ROOT,f,suspect,read)
+            self.assertIsNone(first)
+            read.assert_not_called()
+            self.assertEqual(proof, ("D",(500,1000),7))
+            for i in range(3):
+                self.assertEqual(cup_gallery_home(ROOT,f,suspect,read,previous=proof,index=i), (proof,clean))
+            for extra in ("确认","购买","支付","¥9.9","价格","续费"):
+                self.assertIsNone(cup_gallery_home(ROOT,f,suspect+[row(extra,201,434,.4)],read,previous=proof))
+            self.assertIsNone(cup_gallery_home(ROOT,f,suspect,read,previous=("D",(500,1000),6)))
+            with self.assertRaises(RuntimeError):
+                cup_gallery_home(ROOT,f,suspect,lambda _: clean+[row("兑换",230,450)],previous=proof)
+
     def test_s_pack_requires_positive_multiplier_and_identity_on_both_reads(self):
+        self._check_pack_replay("S")
+
+    def test_d_pack_requires_positive_multiplier_and_identity_on_both_reads(self):
+        self._check_pack_replay("D")
+
+    def _check_pack_replay(self, grade):
         session = DailyEvents(None, ROOT, ROOT, SimpleNamespace(event="S", rounds=0))
         session.frame = np.full((802,1280,3), 127, dtype="uint8")
         paste(session.frame, "tickets", 1076, 90)
-        paste(session.frame, "cup_pack_x2_tablet_s", 1206, 413)
-        common = [row("S级杯", 158, 222), row("精选奖励", 1160, 250), row("9/10+", 1160, 110)]
+        paste(session.frame, "cup_pack_x2_tablet_"+grade.lower(), 1206, 413)
+        common = [row(grade+"级杯", 158, 222), row("精选奖励", 1160, 250), row("9/10+", 1160, 110)]
         weak = common + [row("$x2", 1219, 421, .68)]
         session.text = "".join(r["text"] for r in weak)
         session.read, session.record, session.tap = Mock(), Mock(), Mock()
@@ -209,6 +469,35 @@ class TestEventScreen(unittest.TestCase):
                 self.assertIsNone(confirm([row(text, 222, 541)], [valid]))
             img[522:555, 225:266] = 0
             self.assertIsNone(confirm([row("20/",222,541)], [valid]))
+
+    def test_tall_half_cup_requires_arrow_fraction_and_independent_digits(self):
+        raw = dict(text="31/2", box=[858,521,76,36], confidence=.80)
+        valid = dict(text="1/2", box=[886,518,49,36], confidence=.984)
+        rect = (828, 509, 982, 569)
+        img = np.zeros((802,1280,3), np.uint8)
+        badge = s._template(IMAGES, "one_of_two")
+        img[517:563,856:943] = cv2.resize(badge,(87,46))
+        def confirm(words, local, frame=img):
+            return s._half_cup_counter(frame, words, IMAGES, rect, 905, 56, local)
+        for text in ("31/2", "的1/2", "の1/2"):
+            reading = [dict(raw, text=text)]
+            crop = Mock(return_value=[valid])
+            self.assertEqual(confirm(reading, crop), (1,2))
+            crop.assert_called_once_with((886,510,70,63))
+            for bad in ([], [dict(valid,text="0/2")], [dict(valid,text="1/3")],
+                        [dict(valid,confidence=.94)], [dict(valid,box=[861,518,60,36])],
+                        [valid,row("购买",893,540)]):
+                self.assertIsNone(confirm(reading, lambda roi: bad))
+        for bad in ("1/3", "0/2", "的2/2", "¥1/2", "购买1/2", "21/2", "3/2"):
+            self.assertIsNone(confirm([dict(raw,text=bad)],lambda _: [valid]))
+        for words in ([raw,row("0/2",906,541,.1)], [raw,raw], [dict(raw,confidence=.60)],
+                      [dict(raw,box=[886,518,49,36])]):
+            self.assertIsNone(confirm(words,lambda _: [valid]))
+        for left, right in ((866,887),(891,901),(916,930)):
+            damaged = img.copy()
+            damaged[530:553,left:right] = (24,233,185)
+            self.assertIsNone(confirm([raw],lambda _: [valid],damaged))
+        self.assertIsNone(confirm([raw],None))
 
     def test_tablet_completed_counter_never_overrides_conflicting_fraction(self):
         f = np.zeros((802, 1280, 3), dtype="uint8")
@@ -410,6 +699,9 @@ class TestEventScreen(unittest.TestCase):
         paste(f, "one_of_two", 783, 463)
         got = s.cup_goals(f, w, IMAGES, CARS, "D")
         self.assertEqual(got[-1], replace(CUP[-1], done=1))
+        w[-3]["text"] = "的1/2"
+        self.assertEqual(s.cup_goals(f, w, IMAGES, CARS, "D"), got)
+        self.assertFalse(s.cup_goals(f, w+[row("0/2", 822, 484, .1)], IMAGES, CARS, "D"))
         w[-3]["text"] = "の2/2"
         self.assertFalse(s.cup_goals(f, w, IMAGES, CARS, "D"))
 
@@ -462,6 +754,99 @@ class TestEventScreen(unittest.TestCase):
         for rows in (w[1:], w+[row("00:42.222", 1110, 207)], [row("01:25.043", 1110, 210, .75)],
                      [row("01:25.152", 1110, 210)], [row("00:00.000", 1110, 210)]):
             self.assertIsNone(result_gap_ms(rows, "01:25.151"))
+
+    def test_marquee_wrap_needs_an_intact_blueprint_and_exact_endpoints(self):
+        car = "Automobili Pininfarina Battista Edizione Nino Farina"
+        for variant in ("valid", "other_photo", "wrong_head", "weak", "overlap", "other_rating", "gap",
+                        "missing_figure", "other_tail"):
+            with self.subTest(variant=variant):
+                frame = np.zeros((720,1280,3),np.uint8)
+                thumb = frame[101:172,78:147]
+                thumb[:] = np.random.default_rng(340).integers(0,255,thumb.shape,dtype=np.uint8)
+                scroll = s.ScrollingTitle()
+                def read(brand, model, extra=None, rating="3,030", score=.98):
+                    fields = [dict(text=brand,box=[172,109,222,23],confidence=.98),
+                              dict(text=model,box=[172,133,152,27],confidence=score),
+                              row(rating,987,148)]
+                    if extra:
+                        fields.append(extra)
+                    return scroll.prove(fields,car,CARS,frame=frame)
+                self.assertIsNone(read("TOMOBILI PININFARINA", "BATTISTA EDIZIONE"))
+                if variant != "gap":
+                    self.assertIsNone(read("AUTOMOBILI PININF", "EDIZIONE NINO FARI"))
+                if variant == "other_photo":
+                    thumb[:] = 255-thumb
+                elif variant == "missing_figure":
+                    thumb[:] = 0
+                head = dict(text="BX" if variant=="wrong_head" else "BA",
+                            box=[224 if variant=="overlap" else 373,131,39,33],confidence=.98)
+                self.assertIsNone(read("AUTOMOBILI PININFARI", "NINO FARINO" if variant=="other_tail" else "NINO FARINA",
+                                       head, "3,040" if variant=="other_rating" else "3,030",
+                                       .82 if variant=="weak" else .98))
+                self.assertFalse(scroll.proved)
+                self.assertEqual(read("TOMOBILI PININFARINA", "BATTISTA EDIZI"), 3030 if variant=="valid" else None)
+
+    def test_two_name_strips_on_tall_panels_do_not_include_stars(self):
+        from ma9_agent.n74 import candidate_car
+        car = "Automobili Pininfarina Battista Edizione Nino Farina"
+        for height in (754,802,854,960):
+            for factor in s.template_scales(height):
+                with self.subTest(height=height,factor=factor):
+                    frame = np.zeros((height,1280,3),np.uint8)
+                    scroll = s.ScrollingTitle()
+                    def observe(brand, model):
+                        fields = [row(brand,266,round(119*factor)),row(model,265,round(146*factor)),
+                                  row("3,030",987,round(148*factor)),row("日",452,round(96*factor))]
+                        return fields,scroll.prove(fields,car,CARS,frame=frame)
+                    self.assertIsNone(observe("Automobili Pininfarin","TA EDIZIONE NINO F")[1])
+                    self.assertIsNone(observe("Tomobili Pininfarina","NE NINO FARINA")[1])
+                    fields,rating = observe("Automobili Pininf","BATTISTA EDIZIONE")
+                    self.assertEqual(rating,3030)
+                    self.assertEqual(candidate_car(fields,CARS,frame=frame),car)
+
+    def test_full_title_is_not_carried_to_another_blueprint_or_visible_typo(self):
+        car = "Automobili Pininfarina Battista Edizione Nino Farina"
+        scroll = s.ScrollingTitle()
+        frame = np.zeros((720,1280,3),np.uint8)
+        frame[101:172,78:147] = np.random.default_rng(901).integers(0,255,(71,69,3),dtype=np.uint8)
+        def read(brand,model, *, x=170):
+            words = [dict(text=brand,box=[x,108,181,23],confidence=.98),
+                     dict(text=model,box=[211,132,197,26],confidence=.98),row("3,030",976,149)]
+            return scroll.prove(words, car, CARS, frame=frame)
+        self.assertIsNone(read("DBILI PININFARINA","BATTISTA EDIZI"))
+        self.assertIsNone(read("Automobili Pininfarin","TA EDIZIONE NINO F"))
+        self.assertIsNone(read("Tomobili Pininfarina","NE NINO FARINA"))
+        self.assertEqual(read("Automobili Pininf","BATTISTA EDIZIONE"),3030)
+        self.assertEqual(read("DBILI PININFARINA","BATTISTA EDIZI"),3030)
+        self.assertIsNone(read("DBILI PININFARINA","BATTISTA EDIZI", x=184))
+        self.assertIsNone(read("MOBILI PININFARINA","BATTISTX EDIZI"))
+        self.assertIsNone(read("MOBILI PININFARINA","BATTISTA"))
+        frame[101:172,78:147] = 255-frame[101:172,78:147]
+        self.assertIsNone(read("Automobili Pininf","BATTISTA EDIZIONE"))
+
+    def test_two_moving_name_rows_need_complete_unique_coverage(self):
+        car = "Automobili Pininfarina Battista Edizione Nino Farina"
+        def read(scroll, brand, model, rating="3,030", score=.98, catalog=CARS):
+            words = [row(brand,266,119), row(model,265,145,score), row(rating,987,148)]
+            return scroll.prove(words, car, catalog)
+        a = "Automobili Pininfarin", "TA EDIZIONE NINO F"
+        b = "Tomobili Pininfarina", "NE NINO FARINA"
+        c = "Automobili Pininf", "BATTISTA EDIZIONE"
+        for variant in ("valid","gap","no_suffix","weak","other_rating","ambiguous","wrong_brand"):
+            with self.subTest(variant=variant):
+                scroll = s.ScrollingTitle()
+                if variant != "gap":
+                    self.assertIsNone(read(scroll, *a))
+                if variant != "no_suffix":
+                    self.assertIsNone(read(scroll, *b, rating="3,040" if variant=="other_rating" else "3,030",
+                                           score=.82 if variant=="weak" else .98))
+                extra = ({"title":"Another Battista Edizione"},) if variant=="ambiguous" else ()
+                value = read(scroll,"Fakebrandname" if variant=="wrong_brand" else c[0],c[1],catalog=(*CARS,*extra))
+                self.assertEqual(value, 3030 if variant=="valid" else None)
+                if value:
+                    self.assertIsNone(read(scroll, c[0],"BATTISTA"))
+                    self.assertIsNone(read(scroll, *c, rating="3,040"))
+                    self.assertIsNone(read(scroll, *c))
 
     def test_scrolling_name_requires_unique_prefix_suffix_and_same_rating(self):
         car = "Donkervoort D8 GTO Individual Series"

@@ -8,9 +8,10 @@ import cv2
 import numpy as np
 
 from .mp_event_pool import Event
-from .viewport import layout_of_frame
-from .mp_hub import _hub_context, card_unavailable, read_hub
-from .screen_evidence import Evidence, back_arrow as _back_arrow, only, words_in
+from .viewport import action_layout, layout_of_frame
+from .vision import changed_fraction, control_pixels
+from .mp_hub import _CLOCK, _countdown, _hub_context, card_unavailable, read_hub
+from .screen_evidence import Evidence, back_arrow as _back_arrow, only, words_in, score_integer
 
 
 CLASSIC_LIMIT = 34000
@@ -19,27 +20,12 @@ SERIES = {Event.TRIAL: "大师系列赛", Event.WEEKEND: "周末系列赛"}
 TRIAL_TIERS = ("小白", "菜鸟", "职业", "精英", "大师")
 # The CN trial league info panel. Never use the moving tab highlight as player rank.
 TRIAL_RATINGS = (1000, 1050, 1150, 1450, 1750)
-_CLOCK = re.compile(r"(?:(\d{1,2})天(\d{1,2})小时|(\d{1,2})小时(\d{1,2})分(?:钟)?)")
 _CLOSED = re.compile("暂未开放|未开放|已结束|即将开始|尚未开始|解锁赛事|不可用|距离开始|敬请期待")
-
-
-def _countdown(words):
-    def valid(text):
-        match = _CLOCK.fullmatch(text)
-        if not match:
-            return False
-        days, hours, h, m = map(int, (v or 0 for v in match.groups()))
-        return hours < 24 and m < 60 and days + hours + h + m > 0
-    return only(t for t, _, _ in words if valid(t))
 
 
 def _number(rows, area, *, low=0, high=500000, threshold=.82):
     def parse(text):
-        if re.fullmatch(r"(?:\d{1,3}(?:[,\.]\d{3})+|\d{1,7})", text):
-            value = int(text.replace(",", "").replace(".", ""))
-            if low <= value <= high:
-                return value
-        return None
+        return score_integer(text, lo=low, hi=high)
     return Evidence.read(rows).value(area, parse, threshold)
 
 
@@ -64,7 +50,14 @@ class Entry:
 
 def locate_entry(rows, event: Event, frame=None) -> Entry | None:
     """Locate a series by its subtitle and independent badge/title, never by ordinal."""
+    original = rows
     rows, dx, dy_mid, dy_bot = _hub_context(rows, frame)
+    if event is Event.TRIAL and "赛事结束" in rows.all_text:
+        from .mp_hub import active_pair_before_reward
+        pair = active_pair_before_reward(original, frame)
+        if pair:
+            _, title, series, clock = pair
+            return Entry(event, title.text, clock.text, title.point, series.point, clock.point)
     if _closed(rows):
         return None
     bottom = {t for t, _, _ in words_in(rows, (0, 605 + dy_bot, 1280 + max(0, dx * 2), 720 + dy_bot))}
@@ -302,7 +295,7 @@ def _intro_button(frame):
     layout = layout_of_frame(frame)
     for x in (80, 312, 547):
         l, t, r, b = layout.bounds_ltrb_to_canvas((x, 632, x+193, 669), "left", v_anchor="bottom")
-        if (frame[t:b, l:r].min(axis=2) > 194).mean() < .72:
+        if (control_pixels(frame, frame[t:b, l:r]).min(axis=2) > 194).mean() < .72:
             return False
     l, t, r, b = layout.bounds_ltrb_to_canvas((1010, 634, 1210, 667), "right", v_anchor="bottom")
     b, g, r = cv2.split(frame[t:b, l:r])
@@ -318,10 +311,11 @@ def _tail(frame, boxes):
 
 
 def _same_view(left, right):
-    if left.shape != right.shape:
+    layout = action_layout(left)
+    if layout is None or action_layout(right) != layout:
         return False
-    dy = layout_of_frame(left).extra_height // 2
-    return (cv2.absdiff(left[195+dy:658+dy], right[195+dy:658+dy]).mean(axis=2) > 42).mean() < .045
+    dy = layout.extra_height // 2
+    return changed_fraction(left[195+dy:658+dy], right[195+dy:658+dy], 42) < .045
 
 
 def _same_body(left, right, old, new):

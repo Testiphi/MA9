@@ -10,6 +10,7 @@ import re
 
 from .game_client import wake
 from .mp_control import stopping
+from .viewport import full_frame_roi
 from .mp_stats import atomic_json, parse_top_bar_currencies
 
 
@@ -132,8 +133,8 @@ def verify_lobby(context, plan, root):
         frame = frame_of(context)
         if stopping(context):
             raise Refused("已停止")
-        words = ocr_roi(context, frame, (0, 0, 1280, 720))
-        lobby = read_mp_lobby_status(words, frame=frame)
+        words = ocr_roi(context, frame, full_frame_roi(frame))
+        lobby = read_mp_lobby_status(words, frame=frame, bundle_root=root)
         if (stopping(context) or classify_common_popup(words, frame=frame, allow_settlement=True)
                 or not lobby.on_intro_screen or lobby.league is None or lobby.league.label != plan["league"]
                 or lobby.rating != plan["rating"]

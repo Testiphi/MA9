@@ -14,14 +14,14 @@ from .currency_guard import (
 )
 from .popup_model import CommonPopupKind, PopupActionKind, PopupCategory, PopupDetection, POPUP_COORDS_720P
 from .popup_vision import (
-    DAILY_AD_CHECK, PASS_UNLOCK_CHECK, _daily_ad_layout, _daily_ad_text, _find_word_center,
+    DAILY_AD_CHECK, PASS_UNLOCK_CHECK, _daily_ad_text, _find_word_center,
     _in_roi, _is_concurrent_login_text, _join_roi_text, _norm_text, _pass_unlock_target,
-    _refill_proof, find_modal_pink_close_x, is_in_race_pause_menu_visual, is_modal_top_bar_dimmed,
+    _refill_proof, CloseEvidence, modal_close_evidence, is_in_race_pause_menu_visual, is_modal_top_bar_dimmed,
     is_season_carousel_visual, is_syndicate_hazard_full_visual, is_yellow_promo_visual, never_show_label,
-    pick_dynamic_reward_card, reminder_words, season_banner_art, season_hero_art, star_notice_later,
+    pick_dynamic_reward_card, reminder_words, season_banner_art, season_hero_art, season_welcome_notice, star_notice_later,
 )
 from .screen_evidence import confidence, merged as raw_text
-from .screen_risk import CRITICAL, untrusted_risk, store_grid, vehicle_art, vehicle_risk_rows
+from .screen_risk import CRITICAL, untrusted_risk, store_grid, filter_brand_art, vehicle_art, vehicle_risk_rows
 from .td_hud_reader import is_race_hud_alive
 from .track_recognizer import mp_navigation_blocked
 from .viewport import Anchor, VAnchor, layout_of_frame
@@ -83,10 +83,14 @@ class PopupObservation:
         return self.hud or mp_navigation_blocked(self.frame, self.reliable, bgr=self.bgr)
 
     @cached_property
-    def cross(self):
+    def close_evidence(self):
         if self.frame is not None and not self.hud:
-            return find_modal_pink_close_x(self.frame, bgr=self.bgr)
-        return None
+            return modal_close_evidence(self.frame, bgr=self.bgr)
+        return CloseEvidence()
+
+    @property
+    def cross(self):
+        return self.close_evidence.point
 
     @cached_property
     def header_art(self):
@@ -182,8 +186,12 @@ class PopupObservation:
             )
 
     def daily_offer(self):
-        if (self.bgr and not self.purchase_visual and "每日超能礼包" in self.text and _daily_ad_layout(self.frame)
-                and _daily_ad_text(self.raw, frame=self.frame)):
+        if not self.bgr or self.purchase_visual:
+            return None
+        from .popup_vision import league_offer_layout, league_offer_text
+        if (("每日超能礼包" in self.text and _daily_ad_text(self.raw, frame=self.frame))
+                or ("联赛礼包" in self.text and league_offer_text(
+                    self.raw, self.frame, league_offer_layout(self.frame)))):
             return PopupDetection(
                 kind=CommonPopupKind.FORBIDDEN_PURCHASE, category=PopupCategory.CURRENCY_SAFETY,
                 action=PopupActionKind.ABORT_SAFE, reason=DAILY_AD_CHECK, observed_text=self.observed,
@@ -253,20 +261,25 @@ class PopupObservation:
             if not is_refill_header:
                 has_modal_or_price_cue = bool(
                     self.purchase_visual
-                    or self.close_target is not None
+                    or self.close_evidence.candidate
                     or self.explicit_spend
                     or any(k in _norm_text(left_txt) for k in ("CANCEL", "NO", "CLOSE", "取消", "关闭"))
                     or bool(re.search(r"\d+", right_txt))
                 )
+                # A brand caption can touch the left edge of the price ROI.
+                # No digit, currency or action label is ever an artwork label.
+                brand = (not self.purchase_visual and not self.explicit_spend
+                         and "筛选条件" in self.text and _norm_text(right_txt) in ("", "ARTEGA")
+                         and filter_brand_art(self.raw, self.frame, bgr=self.bgr))
                 verdict = evaluate_purchase_popup(
                     title_txt,
                     body_txt,
                     left_txt,
-                    right_txt,
+                    "" if brand else right_txt,
                     visual_hit=self.purchase_visual,
                     frame=self.frame if (has_modal_or_price_cue and (self.purchase_visual or self.dimmed)) else None,
                     bgr=self.bgr,
-                    verified_art=not self.purchase_visual and vehicle_art(self.raw, self.frame, bgr=self.bgr),
+                    verified_art=brand or (not self.purchase_visual and vehicle_art(self.raw, self.frame, bgr=self.bgr)),
                 )
                 if not verdict.allowed:
                     if verdict.action == "click_cancel" and verdict.safe_dismiss_target is not None:
@@ -377,9 +390,9 @@ class PopupObservation:
             return PopupDetection(
                 kind=CommonPopupKind.SYNDICATE_HAZARD_FULL,
                 category=PopupCategory.CURRENCY_SAFETY,
-                action=PopupActionKind.CLICK_CLOSE_X,
+                action=PopupActionKind.CLICK_CLOSE_X if self.close_target else PopupActionKind.ABORT_SAFE,
                 reason="syndicate_hazard_full_avoid_blue_token",
-                target=self.close_target or self._pt(POPUP_COORDS_720P["syndicate_hazard_close_x"], "center", "center"),
+                target=self.close_target,
                 observed_text=self.observed,
             )
 
@@ -490,22 +503,39 @@ class PopupObservation:
             return PopupDetection(
                 kind=CommonPopupKind.GAUNTLET_WELCOME_GUIDE,
                 category=PopupCategory.PROMO_GUIDE,
-                action=PopupActionKind.CHECK_AND_CONFIRM if reminder else PopupActionKind.CLICK_CLOSE_X,
+                action=(PopupActionKind.CHECK_AND_CONFIRM if reminder else
+                        PopupActionKind.CLICK_CLOSE_X if self.close_target else PopupActionKind.ABORT_SAFE),
                 reason="gauntlet_welcome_guide_popup",
-                target=None if reminder else self.close_target or self._pt(POPUP_COORDS_720P["gauntlet_welcome_close_x"], "center", "center"),
+                target=None if reminder else self.close_target,
                 checkbox_target=self.reminder_point() if reminder else None,
                 observed_text=self.observed,
             )
 
     def later(self):
-        if "CHECK IT LATER" in self.text or "稍后查看" in self.text or "以后再看" in self.text:
-            later_pt = self._find_word(("CHECK IT LATER", "LATER", "稍后查看", "以后再看"))
-            if later_pt is None:
-                later_pt = self._pt(POPUP_COORDS_720P["check_it_later_a"], "center", "center")
+        # The single-claim season rollover also says 欢迎来到新赛季.
+        # Only the two-control announcement can be deferred here.
+        if ("欢迎来到" in self.all_text and "赛季" in self.all_text
+                and any(k in self.all_text for k in ("稍后查看", "立即查看", "立刻查看"))):
+            welcome = season_welcome_notice(self.frame, self.raw, bgr=self.bgr)
+            point, title = welcome or (None, None)
             return PopupDetection(
                 kind=CommonPopupKind.CHECK_IT_LATER_UNLOCK,
                 category=PopupCategory.PROMO_GUIDE,
-                action=PopupActionKind.CLICK_TARGET,
+                action=PopupActionKind.CLICK_TARGET if point else PopupActionKind.ABORT_SAFE,
+                reason="season_welcome_notice",
+                target=point,
+                metadata={"season_title": title},
+                observed_text=self.observed,
+            )
+        if "CHECK IT LATER" in self.text or "稍后查看" in self.text or "以后再看" in self.text:
+            from .screen_evidence import Evidence, only
+            words = Evidence.for_frame(self.raw, self.frame)
+            later = only(w for w in words.words if w.text.upper() in ("CHECKITLATER", "LATER", "稍后查看", "以后再看"))
+            later_pt = later.point if later is not None and later.score >= .90 else None
+            return PopupDetection(
+                kind=CommonPopupKind.CHECK_IT_LATER_UNLOCK,
+                category=PopupCategory.PROMO_GUIDE,
+                action=PopupActionKind.CLICK_TARGET if later_pt else PopupActionKind.ABORT_SAFE,
                 reason="check_it_later_promo_or_unlock",
                 target=later_pt,
                 observed_text=self.observed,
@@ -588,7 +618,7 @@ class PopupObservation:
             and "TIER" not in self.text
             and "等级" not in self.text
             and ("CLAIM" in self.text or "领取" in self.text)
-            and self.close_target is None
+            and self.close_target is None and not self.close_evidence.candidate
         ):
             return PopupDetection(
                 kind=CommonPopupKind.PRIME_BOX_UNLOCKED,
@@ -680,12 +710,16 @@ class PopupObservation:
 
     def promo(self):
         if self.frame is not None and is_yellow_promo_visual(self.frame, bgr=self.bgr):
+            expected = self._pt(POPUP_COORDS_720P["yellow_promo_close_x"], "center", "center")
+            close = self.close_target
+            if close and max(abs(a-b) for a, b in zip(close, expected)) > 10:
+                close = None
             return PopupDetection(
                 kind=CommonPopupKind.YELLOW_PROMO_POPUP,
                 category=PopupCategory.PROMO_GUIDE,
-                action=PopupActionKind.CLICK_CLOSE_X,
+                action=PopupActionKind.CLICK_CLOSE_X if close else PopupActionKind.ABORT_SAFE,
                 reason="yellow_promo_bundle_visual",
-                target=self._pt(POPUP_COORDS_720P["yellow_promo_close_x"], "center", "center"),
+                target=close,
                 observed_text=self.observed,
             )
 

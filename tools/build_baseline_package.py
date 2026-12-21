@@ -20,6 +20,7 @@ import importlib.util
 import json
 import os
 import re
+import runpy
 import shutil
 import struct
 import subprocess
@@ -54,11 +55,7 @@ COHORT_PINS = {
 }
 WITNESS_SHA = "8f114c29585d4966ead4e3f74cb155779dc77007d0f52c64bf8e76c00e103b90"
 COHORT_RECEIPT_SHA = "64fc6a1a3418dfd61b28a29d38f1bf58eb434db4c89416bf966be276f176dbbc"
-ENGLISH_OCR_PINS = {
-    "rec.onnx": "af88197ae6ab9f391e59f3f26ad8a6851c1cbbebb91d37834fb7bc21f779a8d7",
-    "det.onnx": "8c3b7ee97913a7942b8565669dc9acbe8846fbbaf4b63e1d7fdb339005574a33",
-    "keys.txt": "f27a6aa993c9cb67a588e7ea9aea90bb96b8e51dec6ce98bd7e76c104c1829fe",
-}
+ENGLISH_OCR_PINS = runpy.run_path(str(ROOT / "agent/ma9_agent/ocr_models.py"))["ENGLISH_OCR_PINS"]
 TOP_FILES = (
     "MFAAvalonia.exe",
     "MFAAvalonia.dll",
@@ -1939,6 +1936,9 @@ def copy_pipelines(out: Path) -> None:
         data = read_json(src_dir / name)
         write_json(dst_dir / name, {key: data[key] for key in kept_nodes})
     write_json(dst_dir / "user_garage.json", USER_GARAGE_PIPELINE)
+    # Same observation-only projection as Android. Leave the MFA task graph trimmed.
+    stage_vision = runpy.run_path(str(ROOT / "agent/ma9_agent/vision_rules.py"))["stage_rules"]
+    stage_vision(ROOT / "assets/resource", out / "resource")
 
 
 def write_coverage_manifest(out: Path, version="v0.1.0-baseline") -> None:
@@ -2359,6 +2359,8 @@ def main(argv=None) -> int:
         "--hidden-import",
         "ma9_agent.mp_runtime",
         "--hidden-import",
+        "ma9_agent.basic_cycle",
+        "--hidden-import",
         "ma9_agent.mp_stats",
         "--hidden-import",
         "ma9_agent.season_special",
@@ -2368,6 +2370,10 @@ def main(argv=None) -> int:
         "ma9_agent.viewport",
         "--hidden-import",
         "ma9_agent.device_port",
+        "--hidden-import",
+        "ma9_agent.vision_nodes",
+        "--hidden-import",
+        "ma9_agent.vision_rules",
         "--hidden-import",
         "ma9_agent.milestone_archive",
         "--hidden-import",

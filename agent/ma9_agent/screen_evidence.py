@@ -8,11 +8,21 @@ from __future__ import annotations
 from dataclasses import dataclass
 from math import isfinite
 from typing import Iterable, Mapping
+import re
 import unicodedata
 
 
 Area = tuple[int, int, int, int]
 SCREEN: Area = (0, 0, 1280, 720)
+
+
+def score_integer(text: str, *, lo: int, hi: int) -> int | None:
+    """Accept only a complete integer or grouped thousands, never an OCR suffix."""
+    token = unicodedata.normalize("NFKC", text).strip()
+    if not re.fullmatch(r"(?:[0-9]{1,3}(?:[,.][0-9]{3})+|[0-9]{1,7})", token):
+        return None
+    value = int(token.replace(",", "").replace(".", ""))
+    return value if lo <= value <= hi else None
 
 
 def back_arrow(frame):
@@ -21,12 +31,17 @@ def back_arrow(frame):
 
     canvas, layout = try_to_height_720p(frame)
     if canvas is not None:
-        x0 = max(0, min(canvas.shape[1] - 58, layout.active_left + layout.safe_inset_left))
+        x0 = max(0, min(canvas.shape[1] - 58, round(layout.x_to_canvas(0, "left"))))
         corner = canvas[:48, x0:x0 + 58]
     else:
         corner = frame[:48, :58]
     if corner.shape[0] < 48 or corner.shape[1] < 58:
         return False
+    from .vision import control_pixels
+
+    # A warm projection may lower all blue values. Only the visual control
+    # uses a measured white point; OCR and risk inspection retain the raw frame.
+    corner = control_pixels(canvas, corner)
     return ((corner.min(axis=2) > 215).mean() > .90 and all(
         (corner[y:y+4, x:x+4].max(axis=2) < 100).mean() > .20
         for x, y in ((32, 28), (42, 16), (42, 40))))

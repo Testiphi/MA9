@@ -51,6 +51,38 @@ class ClosedTests(TestCase):
             self.assertEqual(result["events"], [])
             self.g.tap.assert_not_called()
 
+    def test_ended_weekend_and_return_use_the_same_canvas(self):
+        import numpy as np
+        for width, height in ((1280,802), (1280,852), (1600,720)):
+            dx, dy = (width-1280)//2, (height-720)//2
+
+            def shifted(ended):
+                sample = hub(ended)
+                frame = np.zeros((height,width,3),np.uint8)
+                frame[dy:dy+720, dx:dx+1280] = sample.frame
+                for w in sample.words:
+                    w["box"][0] += dx
+                    w["box"][1] += 2*dy if w["text"] == "多人" else dy
+                return Sample(frame, sample.words, sample.blue, sample.coins)
+
+            before, after = shifted(True), shifted(False)
+            cards = closed_cards(before.words, frame=before.frame)
+            self.assertEqual(cards[Event.WEEKEND].claim, (782+dx,527+dy))
+            self.assertEqual(milestone_events(before.words, frame=before.frame), (Event.TRIAL,))
+            nav = MilestoneNavigation(None, Path("."))
+            ctrl = nav.guard = Mock()
+            ctrl.read.side_effect = [before]*4 + [after]*2
+            claim_weekend(nav, nav.hub())
+            ctrl.tap.assert_called_once_with((782+dx,527+dy), "claim_weekend_reward")
+            self.assertFalse(nav.closed)
+            changed = shifted(True)
+            changed.frame[511+dy:543+dy,685+dx:715+dx] = 0
+            ctrl.reset_mock()
+            ctrl.read.side_effect = [before]*3+[changed]
+            with self.assertRaises(Halt):
+                claim_weekend(nav, nav.hub())
+            ctrl.tap.assert_not_called()
+
     def test_claim_once_and_verify_return(self):
         self.g.read.side_effect = [self.before]*3 + [self.after]*2
         claim_weekend(self.nav, self.events)

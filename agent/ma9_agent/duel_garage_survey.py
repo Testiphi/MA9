@@ -180,21 +180,14 @@ class _SurveyContext:
         with (self.run_dir / "frames.jsonl").open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(item, ensure_ascii=False) + "\n")
 
-    def run_recognition_direct(self, recognition_type: Any, params: Any, frame: Any) -> Any:
-        from maa.pipeline import JRecognitionType
-
-        if recognition_type != JRecognitionType.OCR:
-            raise PermissionError("survey only allows direct OCR")
-        result = self.source.run_recognition_direct(recognition_type, params, frame)
-        words = []
-        for row in result.all_results if result else []:
-            words.append({"text": row.text, "confidence": float(row.score),
-                          "box": list(row.box)})
+    def observe_ocr(self, image, roi):
+        from .selection_runtime import ocr_roi
+        words = ocr_roi(self.source, image, roi)
         item = {"frame": self.current_frame, "class": self.active_class,
-                "roi": list(params.roi), "words": words}
+                "roi": list(roi), "words": words}
         with (self.run_dir / "ocr.jsonl").open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(item, ensure_ascii=False) + "\n")
-        return result
+        return words
 
     def __getattr__(self, name: str) -> Any:
         raise PermissionError(f"survey forbids context.{name}")
@@ -202,9 +195,13 @@ class _SurveyContext:
 
 def _entrance_guard(proxy: _SurveyContext) -> bool:
     from .selection_runtime import _frame, _ocr
+    from .vision import InvalidOcr
     for _ in range(2):
         frame = _frame(proxy)
-        words = _ocr(proxy, frame, (20, 55, 740, 95))
+        try:
+            words = _ocr(proxy, frame, (20, 55, 740, 95))
+        except InvalidOcr:
+            return False
         height, width = frame.shape[:2]
         def valid(row: dict[str, Any], top: int, bottom: int) -> bool:
             box = row.get("box")

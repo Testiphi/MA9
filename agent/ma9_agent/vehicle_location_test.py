@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from .vision_nodes import recognize
+
 import time
 from typing import Any
 
@@ -10,7 +12,8 @@ import numpy as np
 
 from .garage_profile import owned_vehicle_ids
 from .models import League
-from .selection_runtime import _back_to_list, _click, _frame, _ocr, _rank_start
+from .selection_runtime import (_back_to_list, _click, _frame, _ocr, _rank_start, _context_layout,
+                                _swipe as swipe_canvas)
 from .selection_strategy import vehicle_index
 from .vehicle_screen import match_vehicle, read_page, selected_league
 
@@ -20,13 +23,16 @@ SWIPE_DURATION = 320
 
 
 def _hit(context: Any, name: str, image: np.ndarray) -> bool:
-    result = context.run_recognition(name, image)
+    result = recognize(context, name, image)
     return bool(result and result.hit)
 
 
 def _swipe(context: Any, direction: str) -> bool:
     x1, x2 = (1000, 600) if direction == "start" else (600, 1000)
-    return bool(context.tasker.controller.post_swipe(x1, 420, x2, 420, SWIPE_DURATION).wait().succeeded)
+    layout = _context_layout(context)
+    start = layout.point_to_canvas((x1, 420), "center", v_anchor="center")
+    end = layout.point_to_canvas((x2, 420), "center", v_anchor="center")
+    return swipe_canvas(context, *start, *end, SWIPE_DURATION)
 
 
 def _ensure_owned_on(context: Any) -> bool:
@@ -35,7 +41,8 @@ def _ensure_owned_on(context: Any) -> bool:
         return True
     if not _hit(context, "多人准备_开启仅拥有", image):
         return False
-    if not _click(context, 1128, 106):
+    point = _context_layout(context, image).point_to_canvas((1128, 106), "right", v_anchor="top")
+    if not _click(context, *point):
         return False
     for _ in range(15):
         time.sleep(.4)
@@ -69,7 +76,8 @@ def _detail_check(context: Any, vehicle_id: str,
         if not _hit(context, "多人运行时_车辆详情通用", image):
             continue
         # The name may scroll, so the list-card OCR is the primary identity.
-        recognized = match_vehicle(_ocr(context, image, (107, 77, 347, 90)), catalog)
+        roi = _context_layout(context, image).roi_xywh_to_canvas((107, 77, 347, 90), "left", v_anchor="top")
+        recognized = match_vehicle(_ocr(context, image, roi), catalog)
         if recognized and recognized["id"] != vehicle_id and recognized["confidence"] >= .95:
             return {"status": "wrong_detail", "detail_vehicle": recognized["title"]}
         return {"status": "found", "detail_name_verified": bool(recognized and recognized["id"] == vehicle_id)}
@@ -107,7 +115,8 @@ def locate_once(context: Any, vehicle_id: str, rank: League, direction: str,
                 image = _frame(context)
                 if selected_league(image) != rank or not _hit(context, "多人准备_仅拥有已开启", image):
                     return {"status": "unexpected_screen", "pages": page}
-            words = _ocr(context, image, (0, 190, 1280, 480))
+            roi = _context_layout(context, image).roi_xywh_to_canvas((0, 190, 1280, 480), "stretch", v_anchor="center")
+            words = _ocr(context, image, roi)
             cards = read_page(image, words, catalog, retry_ocr=lambda roi: _ocr(context, image, roi))
             if cards and all(card["vehicle"] is not None for card in cards):
                 break

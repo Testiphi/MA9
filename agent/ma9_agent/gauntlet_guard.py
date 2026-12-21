@@ -550,6 +550,9 @@ class DailyGuard:
                     words = [r for r in words if not counter(r)]
                     words.append(dict(text=reads[0], box=[490+dx_center+shift,132,80,34], confidence=.90,
                                       source="two_scale_ticket"))
+            elif len(header) == 2:
+                from .gauntlet_counters import review_ticket_parts
+                words = review_ticket_parts(self, frame, words, header)
         from .gauntlet_progress import recover_counter, located
         reward_bounds = layout.bounds_ltrb_to_canvas((480, 125, 800, 225), "center", v_anchor="top")
         reward = any(compact(w.get("text")) == "每日挑战奖励" and located(w, reward_bounds, frame=frame)
@@ -673,6 +676,9 @@ class DailyGuard:
                 or not nearby(find_modal_pink_close_x(frame), close_pt, 12)):
             return words
 
+        from .gauntlet_plaques import review_short_fields
+        words = review_short_fields(self, frame, words)
+
         def probe(crop, factor):
             self.check()
             zoom = cv2.resize(crop, None, fx=factor, fy=factor, interpolation=cv2.INTER_CUBIC)
@@ -785,15 +791,49 @@ class DailyGuard:
             break
         if any(compact(r.get("text", ""))=="X" and nearby(center(r, frame=frame),close_pt,30) for r in reliable):
             return words
+        rx, ry = 1125+dx, 120+dy
         for factor in (3, 4):
-            rows = probe(frame[120+dy:184+dy,1125+dx:1193+dx], factor)
-            if (len(rows)!=1 or compact(rows[0]["text"])!="X" or rows[0].get("confidence", 0)<.8
-                    or not center(rows[0]) or not nearby(tuple(v/factor for v in center(rows[0])), (34,33),12)):
+            rows = probe(frame[ry:ry+64, rx:rx+68], factor)
+            if risk_words(rows) or any(compact(r.get("text", "")) not in ("", "X") for r in rows):
                 return words
-        box = [round(v/factor) for v in rows[0]["box"]]
-        box[0] += 1125 + dx
-        box[1] += 120 + dy
-        return [*words, dict(rows[0], box=box, source="two_scale_profile_close")]
+            if (len(rows)!=1 or compact(rows[0]["text"])!="X" or not .8 <= confidence(rows[0]) <= 1
+                    or not center(rows[0]) or not nearby(tuple(v/factor for v in center(rows[0])), (34,33),12)):
+                break
+        else:
+            box = [round(v/4) for v in rows[0]["box"]]
+            box[0] += rx
+            box[1] += ry
+            return [*words, dict(rows[0], box=box, source="two_scale_profile_close")]
+
+        # When the original X was faint, look for exactly the same two white
+        # strokes on the verified tab. Keep all original OCR and all vetoes.
+        from .popup_vision import white_crosses
+        nearby_text = [r for r in words if nearby(center(r, frame=frame), close_pt, 30)]
+        if (len(nearby_text) != 1 or compact(nearby_text[0]["text"]) != "X"
+                or not .4 <= confidence(nearby_text[0]) < .55):
+            return words
+        glyphs = list(white_crosses(frame[ry:ry+64, rx:rx+68]))
+        if len(glyphs) != 1:
+            return words
+        x, y, w, h = glyphs[0]
+        gx, gy = rx+x, ry+y
+        if not nearby((gx+w/2, gy+h/2), center(nearby_text[0], frame=frame), 6):
+            return words
+        pad = 4*((max(w, h)+7)//8)  # Half a glyph, rounded up to four pixels.
+        patch = frame[gy-pad:gy+h+pad, gx-pad:gx+w+pad]
+        if patch.shape[:2] != (h+2*pad, w+2*pad):
+            return words
+        ink = cv2.inRange(patch, (181, 181, 181), (255, 255, 255))
+        if cv2.countNonZero(ink) != cv2.countNonZero(ink[pad:pad+h, pad:pad+w]):
+            return words
+        tile = cv2.cvtColor(cv2.bitwise_not(ink), cv2.COLOR_GRAY2BGR)
+        for factor in (3, 4):
+            rows = probe(tile, factor)
+            if (len(rows) != 1 or compact(rows[0]["text"]) != "X" or not .8 <= confidence(rows[0]) <= 1
+                    or not center(rows[0]) or not nearby(tuple(v/factor for v in center(rows[0])),
+                                                        (pad+w/2, pad+h/2), 6)):
+                return words
+        return [*words, dict(rows[0], box=[gx, gy, w, h], source="two_scale_profile_glyph")]
 
     def profile_scores(self, frame, words):
         """Read truncated numerals inside their own plaques, leaving grades untouched."""

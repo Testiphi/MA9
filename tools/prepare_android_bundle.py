@@ -9,6 +9,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import runpy
 import shutil
 from typing import Any
 
@@ -116,8 +117,31 @@ def stage_android_bundle(
         ocr_bytes += _copy_file(src_file, bundle_dst / "ocr" / fname)
         ocr_hashes[fname] = _sha256(src_file)
 
+    # The desktop garage reader shares the primary detector. Stage only its
+    # different recognition head and vocabulary, with the desktop model pins.
+    models = runpy.run_path(str(py_src / "ocr_models.py"))
+    english = repo / "deps/runtime-bundle/mfa-skeleton/resource/model/ocr/english_v4"
+    # Fresh clones have the same pinned bytes in MaaCommonAssets. An existing
+    # portable bundle must still match its pins, even if it is incomplete.
+    portable = english.exists()
+    for fname, digest in models["ENGLISH_OCR_PINS"].items():
+        src = english / fname
+        if not portable:
+            src = (ocr_src if fname == "det.onnx" else repo / "assets/MaaCommonAssets/OCR/ppocr_v4/en_us") / fname
+        if _sha256(src) != digest:
+            raise ValueError(f"desktop English OCR asset mismatch: {fname}")
+        if fname == "det.onnx":
+            if ocr_hashes[fname] != digest:
+                raise ValueError("English OCR detector does not match primary detector")
+            continue
+        ocr_bytes += _copy_file(src, bundle_dst / "ocr/english_v4" / fname)
+    named_models = models["verified_ocr_models"](bundle_dst)
+
+    stage_vision = runpy.run_path(str(py_src / "vision_rules.py"))["stage_rules"]
+    vision = stage_vision(repo / "assets/resource", bundle_dst / "assets/resource")
     manifest = {
         "schema_version": 1,
+        "vision": vision,
         "stage": "mvp_phase1_non_racing" if not full_data else "phase2_full_data",
         "personal_data_included": False,
         "python_modules": py_count,
@@ -128,7 +152,8 @@ def stage_android_bundle(
         "image_bytes": img_bytes,
         "ocr_bytes": ocr_bytes,
         "ocr_sha256": ocr_hashes,
-        "total_bytes": py_bytes + data_bytes + img_bytes + ocr_bytes,
+        "named_ocr_sha256": named_models,
+        "total_bytes": py_bytes + data_bytes + img_bytes + ocr_bytes + vision["bytes"],
     }
     (bundle_dst / "bundle_manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",

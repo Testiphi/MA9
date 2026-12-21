@@ -3,7 +3,10 @@
 import argparse
 from pathlib import Path
 
-from run_daily_events import ROOT, run_device
+if __package__:
+    from .run_daily_events import ROOT, run_device
+else:
+    from run_daily_events import ROOT, run_device
 from ma9_agent.n74 import run
 from ma9_agent.n74_options import refill_budget, ticket_wait_budget, wait_budget
 

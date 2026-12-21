@@ -243,7 +243,7 @@ def daily_quote(sample, count, baseline, *, io=None):
 def ticket_progress(sample):
     """Only a single explicit live progress counter can support opening a quote."""
     from .gauntlet_progress import live_progress
-    progress = live_progress(sample.words)
+    progress = live_progress(sample.words, frame=sample.frame)
     if not progress or progress[0] >= 22:
         raise Halt("daily_progress_unverified")
     return progress[0]
@@ -282,7 +282,7 @@ def fill_defense_ticket(io, sample, classify, *, day, expected_count):
 
     def finished(current):
         check_day()
-        progress = live_progress(current.words)
+        progress = live_progress(current.words, frame=current.frame)
         if (not progress or progress[0] < 22
                 or completion(io.budget.folder.parent, day) != progress[0]):
             raise Halt("daily_progress_unverified")

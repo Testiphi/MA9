@@ -1,7 +1,25 @@
 """N74 condition cards with a minimum car-star requirement."""
+import re
+
 import cv2
 
+from .vision import control_pixels
+
 from .viewport import layout_of_frame, ocr_bounds_for_frame, try_to_height_720p, template_scales
+
+
+def token_reward(frame, directory, *, row=None, center=None):
+    """The printed token illustration. This never identifies a navigation action."""
+    from . import daily_event_screen as screen
+    dy = round(layout_of_frame(frame).y_to_canvas(266, "center") - 266)
+    if row is not None:
+        x, y, w, h = row["box"]
+        center = int(x+w/2-52)
+        if row["text"] != "蓝币" or w > 55 or h >= 25 or not 265+dy < y+h/2 < 295+dy:
+            return None
+    if center is None or center <= 145:
+        return None
+    return screen.match(frame, directory, "token", (center-78, 277+dy, center+78, 430+dy), .94)
 
 
 def earned_token_tab(frame, rows, row, center, token, tick):
@@ -42,6 +60,66 @@ def earned_token_tab(frame, rows, row, center, token, tick):
     return True if present == 4 and score >= .5 else None
 
 
+def condition_card_frames(frame):
+    """Find intact rectangular card borders, independent of the reward artwork."""
+    canvas, layout = try_to_height_720p(frame)
+    if canvas is None:
+        return ()
+    mid = layout.y_to_canvas(360, "center")
+    scales = template_scales(layout.canvas_height)
+    top = max(0, round(mid - 115 * max(scales)))
+    bottom = round(mid + 237 * max(scales))
+    mask = cv2.inRange(canvas[top:bottom], (82, 42, 15), (190, 112, 68))
+    frames = []
+    for contour in cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]:
+        x, y, w, h = cv2.boundingRect(contour)
+        y += top
+        if w < 270 or h < 318 or cv2.contourArea(contour) < .965*w*h:
+            continue
+        if any(abs(w - 281*s) <= 5 and abs(h - 329*s) <= 5
+               and abs(y - (mid - 103*s)) <= 6 for s in scales):
+            frames.append((x, y, w, h))
+    return tuple(sorted(frames))
+
+
+def centered_card_strip(frame, rows, frames):
+    """Prove a complete short row. Never infer a missing condition from a button."""
+    from .screen_evidence import Evidence
+
+    if len(frames) != 3:
+        return False
+    left, top, width, height = frames[0]
+    canvas, layout = try_to_height_720p(frame)
+    if canvas is None:
+        return False
+    end = frames[-1][0] + frames[-1][2]
+    right = layout.canvas_width - end
+    if min(left, right) < 90 or abs(left - right) > 25:
+        return False
+    # A fourth card can expose a single vertical edge with no OCR text.
+    for edge in (left - .055*width, end + .055*width):
+        x0 = round(edge)-9
+        band = canvas[top:top+height, x0:x0+19]
+        if band.shape[:2] != (height, 19):
+            return False
+        border = cv2.inRange(band, (82, 42, 15), (190, 112, 68))
+        if border.any(axis=1).mean() > .70:
+            return False
+    ev = Evidence.for_frame(rows, frame)
+    for i, (x, y, w, h) in enumerate(frames):
+        if (abs(y-top) > 3 or abs(w-width) > 3 or abs(h-height) > 3
+                or (i and abs(x-frames[i-1][0]-frames[i-1][2]-.055*w) > 5)):
+            return False
+        cx = x+w/2
+        counts = [a for a in ev.region((cx-28, y+.47*h, cx+28, y+.59*h), .75)
+                  if re.fullmatch(r":?\d{1,2}/[1-9]\d?", a.text)]
+        buttons = [a for a in ev.region((cx-35, y+.83*h, cx+35, y+.96*h), .80)
+                   if re.fullmatch(r"跳过\d{0,3}", a.text)]
+        if len(counts) != 1 or len(buttons) != 1:
+            return False
+    return True
+
+
 def card_swipe_end(frame, step):
     canvas, layout = try_to_height_720p(frame)
     dy = int(round(layout.y_to_canvas(519, "center") - 519))
@@ -74,19 +152,100 @@ def requirement_stars(frame, x):
     if canvas is None or not 141 <= x <= canvas.shape[1] - 31:
         return 0
     dy = int(round(layout.y_to_canvas(218, "center") - 218))
-    icon = cv2.inRange(canvas[218+dy:262+dy, x-21:x+22], (209, 209, 209), (255, 255, 255))
-    if not 775 <= cv2.countNonZero(icon) <= 900:
+    panel = control_pixels(canvas, canvas[218+dy:410+dy, x-21:x+22])
+    return _column_count(panel)
+
+
+def counter_stars(frame, counter_x):
+    """Scale only the panel attached to this counter, never the currency exclusion rules."""
+    canvas, layout = try_to_height_720p(frame)
+    if canvas is None:
+        return 0
+    counts = {requirement_stars(canvas, counter_x-174)}
+    mid = layout.y_to_canvas(360, "center")
+    for scale in template_scales(layout.canvas_height)[1:]:
+        x = counter_x - round(174*scale)
+        if not 141 <= x <= canvas.shape[1] - round(31*scale):
+            continue
+        top = round(mid-142*scale)
+        left = x-round(21*scale)
+        h, w = round(192*scale), round(43*scale)
+        tile = canvas[top:top+h, left:left+w]
+        if tile.shape[:2] != (h, w):
+            continue
+        panel = cv2.resize(control_pixels(canvas, tile), (43, 192), interpolation=cv2.INTER_NEAREST_EXACT)
+        counts.add(_column_count(panel))
+    counts.discard(0)
+    return counts.pop() if len(counts) == 1 else 0
+
+
+def daily_star_column(frame, x, *, mark_y=None, strict=False):
+    """Locate a holiday card's information icon and its vertical stack. Observation only."""
+    canvas, layout = try_to_height_720p(frame)
+    if canvas is None:
+        return 0
+    counts = set()
+    for scale in template_scales(layout.canvas_height):
+        mid = layout.y_to_canvas(360, "center")
+        top = round(mid-124*scale)
+        left = x-round(21*scale)
+        h, w = round(192*scale), round(43*scale)
+        if min(left, top) < 0 or left+w > layout.canvas_width or top+h > layout.canvas_height:
+            continue
+        tile = control_pixels(canvas, canvas[top:top+h, left:left+w])
+        panel = cv2.resize(tile, (43, 192), interpolation=cv2.INTER_NEAREST_EXACT)
+        count = _column_count(panel, daily=True, strict=strict)
+        if count >= 2 and (mark_y is None or any(
+                abs(mark_y-top-(57+21*j)*scale) <= 4 for j in range(count))):
+            counts.add(count)
+    return counts.pop() if len(counts) == 1 else 0
+
+
+def _repeated_gold_stars(mask, boxes):
+    """Require several matching concave silhouettes with two horizontal arms."""
+    if len(boxes) < 3:
+        return False
+    reference = None
+    for left, top, w, h, _ in boxes:
+        shape = mask[top:top+h, left:left+w]
+        edges = cv2.findContours(shape, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0]
+        if len(edges) != 1:
+            return False
+        edge, = edges
+        hull = cv2.contourArea(cv2.convexHull(edge))
+        if not hull or not .58 <= cv2.contourArea(edge)/hull <= .86:
+            return False
+        icon = cv2.resize(shape, (16,16), interpolation=cv2.INTER_NEAREST_EXACT)
+        widths = [cv2.countNonZero(line) for line in icon]
+        if max(widths[4:8]) < 14 or max(widths[:3]) > 8 or max(widths[9:12]) > 13:
+            return False
+        if reference is not None:
+            overlap = cv2.countNonZero(cv2.bitwise_and(reference, icon))
+            if overlap < .78 * cv2.countNonZero(cv2.bitwise_or(reference, icon)):
+                return False
+        else:
+            reference = icon
+    return True
+
+
+def _column_count(panel, *, daily=False, strict=False):
+    icon = cv2.inRange(panel[:44], (209, 209, 209), (255, 255, 255))
+    lo, hi = (725, 780) if daily else (775, 900)
+    origin, pitch = (10, 21) if daily else (14, 22.4)
+    if not lo <= cv2.countNonZero(icon) <= hi:
         return 0
     # The highlight can turn the gold fill white. Its outline stays in
     # the same position. Exclude the thin vertical rule below the stars.
-    bright = cv2.inRange(canvas[265+dy:410+dy, x-16:x+17], (0, 196, 215), (255, 255, 255))
+    bright = cv2.inRange(panel[47:, 5:38], (0, 196, 215), (255, 255, 255))
     boxes = [box for box in cv2.connectedComponentsWithStats(bright)[2][1:] if box[2] > 4]
     if not 1 <= len(boxes) <= 6:
         return 0
     for i, (left, top, w, h, area) in enumerate(sorted(boxes, key=lambda b: b[1])):
-        if (abs(left + w/2 - 16) > 5 or abs(top + h/2 - (14 + 22.4*i)) > 2
+        if (abs(left + w/2 - 16) > 5 or abs(top + h/2 - (origin + pitch*i)) > 2
                 or not 14 <= w <= 18 or not 13 <= h <= 18 or not 104 <= area <= 182):
             return 0
+    if strict and not _repeated_gold_stars(bright, boxes):
+        return 0
     return len(boxes)
 
 
@@ -201,17 +360,65 @@ def star_columns(frame, rows, *, verify_column=None):
     return tuple(columns)
 
 
-def badge(frame, x):
-    """Return the observed state, not a guess from the player's garage."""
-    canvas, layout = try_to_height_720p(frame)
-    if canvas is None:
+def condition_count(raw, frame, directory, column, tick_band, *, daily=False):
+    """Read one condition counter, using a real check mark for ambiguous completed goals.
+
+    Daily events can use three digits. Neither a plausible fraction nor a
+    quantity followed by a price unit may be shortened to pass this check.
+    """
+    from . import daily_event_screen as screen
+    from .screen_risk import PRICE_OR_CONFIRMATION, SPEND
+
+    if SPEND.search(raw.upper()) or PRICE_OR_CONFIRMATION.search(raw.upper()):
         return None
-    dy = int(round(layout.y_to_canvas(466, "center") - 466))
+
+    def tick_present():
+        if frame is None or directory is None:
+            return False
+        x = int(column)
+        return bool(screen.match(frame, directory, "earned_tick", (x-56, tick_band[0], x, tick_band[1]), .94))
+
+    digits = r"\d{1,3}" if daily else r"\d{1,2}"
+    fraction = re.fullmatch(rf"[^\d]*({digits})/({digits})", raw)
+    if not fraction:
+        single = r"[1-9]\d?" if daily else r"[1-9]"
+        full = re.fullmatch(rf"[√✓✔/V1]?({single})1({single})", raw)
+        if not full or full[1] != full[2] or not tick_present():
+            return None
+        return int(full[1]), int(full[2])
+
+    done, total = map(int, fraction.groups())
+    if total < 1:
+        return None
+    if done <= total:
+        return done, total
+    # A preceding tick can be read as a 1, a repeat icon as a 3 or 5.
+    if (str(done) == f"1{total}" and (daily or raw == f"1{total}/{total}")
+            and raw.endswith(f"1{total}/{total}") and tick_present()):
+        return total, total
+    numerator = fraction[1]
+    if (len(numerator) > 1 and numerator.startswith(("3", "5"))
+            and (daily or total < 10) and int(numerator[1:]) <= total):
+        return int(numerator[1:]), total
+    return None
+
+
+def badge(frame, x, *, counter_y=None):
+    """Read the coloured progress pill at the measured row, keeping scale conflicts closed."""
+    canvas, layout = try_to_height_720p(frame)
+    if canvas is None or not 0 <= x < canvas.shape[1]:
+        return None
     states = set()
     for scale in template_scales(layout.canvas_height):
-        top, bottom = (round(360 + dy + offset * scale) for offset in (106, 144))
+        if counter_y is None:
+            center = layout.y_to_canvas(360, "center") + 125 * scale
+        else:
+            center = counter_y
+        top, bottom = round(center - 19*scale), round(center + 19*scale)
         half = round(25 * scale)
-        area = canvas[top:bottom, max(0, x-half):min(canvas.shape[1], x+half)]
+        if top < 0 or bottom > canvas.shape[0] or x < half or x+half > canvas.shape[1]:
+            continue
+        area = control_pixels(canvas, canvas[top:bottom, x-half:x+half])
         if area.size == 0:
             continue
         if (cv2.inRange(area, (155, 87, 0), (179, 112, 16)) > 0).mean() >= .65:

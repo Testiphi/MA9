@@ -279,7 +279,11 @@ internal class CompactPillView(
             }
             HostRunState.RUNNING -> {
                 val core = cleaned.ifEmpty { taskLabel.ifEmpty { "运行中" } }
-                if (qPrefix.isNotEmpty() && core.startsWith("[")) core else "$qPrefix$core"
+                when {
+                    core.startsWith("顶号剩") -> core.substringBefore(" · ")
+                    core.startsWith("[") -> core
+                    else -> "$qPrefix$core"
+                }
             }
             HostRunState.PAUSED -> "暂停 · ${taskLabel.ifEmpty { cleaned.ifEmpty { "等待继续" } }}"
             HostRunState.STOPPING -> "停止中..."

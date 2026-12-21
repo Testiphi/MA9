@@ -14,6 +14,8 @@ emulator. Held touches are always released in a ``finally`` block.
 
 from __future__ import annotations
 
+from .vision_nodes import has_recognizer, recognize
+
 from .ma9_log import log as event_log
 
 from .mp_control import cancellable_sleep, stopping, touch_swipe
@@ -73,6 +75,28 @@ DEFAULT_SWIPE_DURATION_MS = 140
 DEFAULT_DOUBLE_TAP_GAP_S = 0.06
 DEFAULT_NITRO_CUT_HOLD_S = 0.035
 HUD_AGE_LIMIT_MS = 250
+
+
+class DriveCaptureError(RuntimeError):
+    """No safe driving time remains even before HUD recognition."""
+
+
+def check_drive_capture(context, capture, record, *, clock=time.perf_counter_ns):
+    """A slow capture alone can consume the whole driving deadline. Never count OCR time here."""
+    samples = []
+    for _ in range(5):
+        start = clock()
+        frame = capture(context)
+        elapsed = clock() - start
+        if frame is None or elapsed < 0:
+            raise DriveCaptureError("发车前截图无效，未开赛")
+        samples.append(elapsed)
+    median = sorted(samples)[2]
+    record("capture_preflight", samples_us=[n // 1000 for n in samples],
+           median_ms=round(median / 1e6, 2), limit_ms=HUD_AGE_LIMIT_MS)
+    if median >= HUD_AGE_LIMIT_MS * 1_000_000:
+        raise DriveCaptureError(f"截图中位耗时 {median / 1e6:.0f} 毫秒，已超过驾驶时限，请检查截图方式，未开赛")
+
 
 # Ordered screen-recognition checks matching MA9's race_screens.json nodes.
 _SCREEN_RECOGNITION_ORDER: tuple[tuple[str, ScreenState], ...] = (
@@ -354,14 +378,13 @@ class MaaTDTouchActuator:
 
 def default_race_screen_classifier(context: Any, frame: np.ndarray) -> ScreenState:
     """Classify a frame using MA9's existing ``race_screens.json`` recognition nodes."""
-    run_rec = getattr(context, "run_recognition", None)
-    if not callable(run_rec):
+    if not has_recognizer(context):
         return ScreenState.UNKNOWN
     for node_name, state in _SCREEN_RECOGNITION_ORDER:
         if stopping(context):
             break
         try:
-            detail = run_rec(node_name, frame)
+            detail = recognize(context, node_name, frame)
         except Exception:
             continue
         if detail is not None and getattr(detail, "hit", False):

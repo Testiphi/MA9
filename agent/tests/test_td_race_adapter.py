@@ -163,6 +163,25 @@ class MaaTDTouchActuatorTest(unittest.TestCase):
 
 
 class TDRaceAdapterLoopTest(unittest.TestCase):
+    def test_capture_budget_rejects_sustained_delay_before_race(self):
+        from ma9_agent.td_race_adapter import check_drive_capture
+        for durations, blocked in (((242, 292, 279, 305, 288), True), ((250, 250, 250, 11, 12), True),
+                                   ((13, 12, 286, 11, 14), False)):
+            ticks = iter(t for ms in durations for t in (0, ms * 1_000_000))
+            rows = []
+            def run():
+                check_drive_capture(None, lambda ctx: object(), lambda k, **kw: rows.append(kw),
+                                    clock=lambda: next(ticks))
+            if blocked:
+                with self.assertRaisesRegex(RuntimeError, "未开赛"):
+                    run()
+            else:
+                run()
+            self.assertEqual(rows[0]["median_ms"], sorted(durations)[2])
+            self.assertEqual(rows[0]["samples_us"], [v*1000 for v in durations])
+        with self.assertRaisesRegex(RuntimeError, "截图无效"):
+            check_drive_capture(None, lambda ctx: None, None)
+
     def _sample_strategy(self) -> dict:
         return {
             "schema_version": STRATEGY_V2_SCHEMA_VERSION,
