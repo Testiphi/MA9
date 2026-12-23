@@ -111,7 +111,7 @@ DAILY = Chart("daily", "ready", {s.name: s for s in (
           poll=1.0, frames=4),
     State("collect", on=dict(_RESULTS, **BUSY, **_BACK), waits=F({"reveal"}),
           exits=F({"reconcile"}), effects=SETTLE_EFFECTS, budget=Budget(180, inputs=14), exhausted=Go("reconcile")),
-)}, dict(INTERRUPTS, server_error=Interrupt(press("X", Effect.DISMISS))), reconcile="reconcile")
+)}, dict(INTERRUPTS, server_error=Interrupt(press("X", Effect.DISMISS))), reconcile="reconcile", taken="conflict")
 
 
 class DailyJob:

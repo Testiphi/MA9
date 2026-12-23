@@ -25,7 +25,7 @@ from .chart import Outcome
 from .gateway import Stopped
 from .ledger import UNRESOLVED, StartLedger
 from .recovery import (ACCOUNT, DAY, HOUR, REFRESH, SHARED, Fault, FaultError, Recovery, Step, day_start, game_day,
-                       next_game_day)
+                       next_game_day, typed)
 
 
 class SystemClock:
@@ -119,7 +119,7 @@ class Rest:
 
 class Campaign:
     LONGEST_PARK = 2 * DAY
-    UNREADABLE = 1800.0      # Rest when the account record is damaged. It may have said so.
+    UNREADABLE = 1800.0      # Rest when the account record is damaged or gone. It may have said so.
 
     def __init__(self, plans: Iterable[Plan], ledger: StartLedger, clock, store: Path, *,
                  restart: Callable[[], bool], stopping: Callable[[], bool] = lambda: False, preview=False,
@@ -132,8 +132,10 @@ class Campaign:
         self.restart, self.stopping, self.journal = restart, stopping, journal
         self.account = self.store.with_name("account.json")   # One for the installation, next to any board.
         self._recorded: dict | None = None
-        saved, shared = self._load(), self._load_account()
+        saved = self._load()
+        shared = self._load_account(saved.get("jobs", {}))
         self.rest = Rest(**shared.get("rest", {}))
+        self._awake = self.clock.monotonic() + self.rest.left(self.clock.wall())   # Correcting the host clock ends no wait.
         self.recovery = recovery or Recovery(**(dict(ladders=ladders) if ladders else {}),
                                              state={**saved.get("recovery", {}), **shared.get("recovery", {})})
         jobs = saved.get("jobs", {})
@@ -149,7 +151,7 @@ class Campaign:
     def _load(self) -> dict:
         try:
             data = json.loads(self.store.read_bytes())
-            {n: Slot(**s) for n, s in data["jobs"].items()}
+            {n: typed(Slot, s) for n, s in data["jobs"].items()}
             Recovery(state=data.get("recovery"))
             return data
         except FileNotFoundError:
@@ -159,23 +161,27 @@ class Campaign:
             self.journal("board_unreadable", error=type(exc).__name__)
             return {}
 
-    def _load_account(self) -> dict:
+    def _load_account(self, jobs: Mapping[str, Mapping]) -> dict:
         try:
             data = json.loads(self.account.read_bytes())
-            Rest(**data["rest"])
+            typed(Rest, data["rest"])
             Recovery(state=data["recovery"])
             return data
-        except FileNotFoundError:
-            return {}
+        except FileNotFoundError as exc:
+            if all(slot.get("reason") != Fault.SESSION.value for slot in jobs.values()):
+                return {}
+            lost = exc       # The board still remembers a conflict, so somebody removed the record of it.
         except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
-            self.journal("account_unreadable", error=type(exc).__name__)
-            return dict(rest=dict(until=self.clock.wall() + self.UNREADABLE, longest=self.UNREADABLE,
-                                  reason="account_unreadable"))
+            lost = exc
+        self.journal("account_unreadable", error=type(lost).__name__)
+        return dict(rest=dict(until=self.clock.wall() + self.UNREADABLE, longest=self.UNREADABLE,
+                              reason="account_unreadable"))
 
     def _save(self):
         from ..mp_stats import atomic_json
 
-        saved, limits = self.clock.wall(), self.recovery.state()
+        saved, limits, income = self.clock.wall(), self.recovery.state(), self.ledger.income()
+        others = {n: {**s, "rounds": income.get(n, (0, 0))[0]} for n, s in self._others.items()}
         shared = {k: v for k, v in limits.items() if k.startswith(ACCOUNT)}
         try:
             # First, and in one piece. A wait and the attempt it used up are never on the disk without each other.
@@ -185,7 +191,7 @@ class Campaign:
                 self._recorded = record
             atomic_json(self.store, dict(version=3, saved=saved, refreshed=self.refreshed,
                                          recovery={k: v for k, v in limits.items() if k not in shared},
-                                         jobs={**self._others, **{n: asdict(s) for n, s in self.board.items()}}))
+                                         jobs={**others, **{n: asdict(s) for n, s in self.board.items()}}))
         except OSError as exc:
             raise FaultError(Fault.HOST, f"board not saved: {type(exc).__name__}") from exc
 
@@ -211,7 +217,7 @@ class Campaign:
         """The best job that may run now, or how long until one may."""
         if self._locked():
             return None, HOUR
-        if (rest := self.rest.left(now)) > 0:
+        if (rest := max(self.rest.left(now), self._awake - self.clock.monotonic())) > 0:
             return None, min(rest, HOUR)     # Also for a start that is not accounted for. Watching can sign in too.
         owner = self.ledger.current.job if self.ledger.in_flight else None
         if owner:
@@ -364,6 +370,7 @@ class Campaign:
         until = next_game_day(now) if plan.step is Step.PARK_DAY else now + plan.delay
         if parked and fault in SHARED and until > self.rest.until:
             self.rest = Rest(until, until - now, fault.value)
+            self._awake = self.clock.monotonic() + until - now
         self._save()  # The budget is spent before the step, also if the step kills the process.
         if parked:
             for each in self.board.values() if fault in SHARED else (slot,):

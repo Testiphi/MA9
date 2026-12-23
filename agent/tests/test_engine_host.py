@@ -193,6 +193,7 @@ class DailyTests(unittest.TestCase):
         """A lost device raises the same kind of exception, and restarting the client may help there."""
         for error, fault in ((OSError(errno.ENOSPC, "full"), Fault.HOST), (OSError(errno.EIO, "disk"), Fault.HOST),
                              (OSError(errno.EHOSTUNREACH, "adb"), Fault.TRANSIENT), (ConnectionResetError(10054, "adb"), Fault.TRANSIENT),
+                             (FileNotFoundError(errno.ENOENT, "one picture of one event"), Fault.TRANSIENT),
                              (TimeoutError(110, "adb"), Fault.TRANSIENT), (OSError("adb"), Fault.TRANSIENT)):
             outcome, rig, _ = self.round((), error)
             self.assertEqual((outcome.fault, self.phases(rig)), (fault, []), repr(error))
@@ -292,8 +293,36 @@ class DailyTests(unittest.TestCase):
                               "blue balance changed": Fault.WALLET, "balance drift": Fault.WALLET,
                               "unverified payout": Fault.WALLET, "车辆列表复核时页面或余额变化": Fault.TRANSIENT,
                               "unstable hub or balance": Fault.TRANSIENT, "车辆列表复核前余额不可读": Fault.TRANSIENT,
-                              "未识别页面": Fault.TRANSIENT}.items():
+                              "popup guard: concurrent_login": Fault.SESSION, "popup:concurrent_login": Fault.SESSION,
+                              "account_conflict": Fault.SESSION, "未识别页面": Fault.TRANSIENT}.items():
             self.assertEqual(classify(reason), fault, reason)
+
+    def test_a_full_disk_at_the_receipt_itself_does_not_lose_the_round(self):
+        """The real sessions write their receipt down before they keep it."""
+        def record(session, event, **info):
+            if event in ("race_receipt", "payout"):
+                raise OSError(errno.ENOSPC, "No space left on device")
+        outcome, rig, _ = self.round(record=record)
+        self.assertEqual((outcome.fault, self.phases(rig), rig.ledger.income()),
+                         (Fault.HOST, [L.BOOKED], {"daily.cups": (1, 2500)}))
+
+        def loop(session, args):
+            session.start_race()
+            session.record("strategy_bound")
+            session.drive(None)
+            session.settle((500, 1))
+            session.record("payout", amount=2500)
+            session.run_progress.confirm((500, 2501), (500, 2501))
+        fake = type("Loot", (Session,), dict(taps=[], record=record, loop=loop, slot_balance=(500, 1),
+                                             settle=lambda session, before: (500, 2501)))
+        rig = Rig([spec(p.name) for p in multiplayer_pages()], lambda: Screen("menu") if "start" in fake.taps else CAR_PAGE)
+        self.addCleanup(rig.close)
+        port = DailyHost(SimpleNamespace(context=context(), root=ROOT, data_root=ROOT, folder=rig.folder, clock=rig.clock,
+                                         observer=rig.gateway.observer, stopping=lambda: rig.stop, journal=rig.journal))
+        with mock.patch.object(daily_loot, "Loot", fake), mock.patch.object(daily_loot, "_prepare_loot"):
+            outcome = DailyJob("daily.loot", rig.gateway, rig.clock, port, journal=rig.journal).run()
+        self.assertEqual((outcome.fault, self.phases(rig), rig.ledger.income()),
+                         (Fault.HOST, [L.BOOKED], {"daily.loot": (1, 2500)}))
 
 
 class RealSessionTests(unittest.TestCase):
@@ -364,7 +393,10 @@ class ClassicTests(unittest.TestCase):
         empty = dict(status="no_playable_car_found", card_counts=dict(pages=2, complete=9, fuel_known=9, no_oil=9))
         self.assertEqual(self.choose(**empty)[0].choice, Choice.EMPTY)
         for status in ("not_on_car_list", "no_complete_cards", "detail_popup_guard", "position_obstructed"):
-            self.assertEqual(self.choose(status=status)[0].choice, Choice.UNSURE, status)
+            picked = self.choose(status=status)[0]
+            self.assertEqual((picked.choice, picked.fault), (Choice.UNSURE, Fault.TRANSIENT), status)
+        picked = self.choose(status="account_conflict")[0]
+        self.assertEqual((picked.choice, picked.fault), (Choice.UNSURE, Fault.SESSION))
         with self.assertRaises(Stopped):
             self.choose(status="stopped")
 

@@ -11,10 +11,11 @@ when that does not settle it.
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, fields, replace
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 import errno
+import math
 from typing import Any, Mapping
 
 HOUR = 3600.0
@@ -59,20 +60,33 @@ class FaultError(RuntimeError):
         self.fault, self.reason = fault, reason
 
 
-_LINES = {getattr(errno, name) for name in ("ENETDOWN", "ENETUNREACH", "ENETRESET", "EHOSTDOWN", "EHOSTUNREACH",
-                                            "ENOTCONN", "ENOBUFS", "ETIMEDOUT") if hasattr(errno, name)}
+# A lost line to the device, a missing picture, a folder that is already there. None of them is a failing disk.
+_HARMLESS = {getattr(errno, name) for name in ("ENETDOWN", "ENETUNREACH", "ENETRESET", "EHOSTDOWN", "EHOSTUNREACH",
+                                               "ENOTCONN", "ENOBUFS", "ETIMEDOUT", "ENOENT", "EEXIST")
+             if hasattr(errno, name)}
 
 
 def storage_failed(exc: BaseException | None) -> bool:
-    """Did our own files cause this, also behind the exception that reports it? A lost device is something else."""
+    """Did a write of our own files cause this, also behind the exception that reports it?"""
     seen: set[int] = set()
     while exc is not None and id(exc) not in seen:
-        if (isinstance(exc, OSError) and exc.errno is not None and exc.errno not in _LINES
+        if (isinstance(exc, OSError) and exc.errno is not None and exc.errno not in _HARMLESS
                 and not isinstance(exc, (ConnectionError, TimeoutError, InterruptedError))):
             return True
         seen.add(id(exc))
         exc = exc.__cause__ or exc.__context__
     return False
+
+
+def typed(cls, values: Mapping[str, Any]):
+    """A saved record. A field with another kind of value than its default is damage, like one that is unknown."""
+    made = cls(**values)
+    for f in fields(cls):
+        value, kind = getattr(made, f.name), type(f.default)
+        fits = type(value) in (int, float) and math.isfinite(value) if kind is float else type(value) is kind
+        if not fits:
+            raise ValueError(f"{cls.__name__}.{f.name}")
+    return made
 
 
 class Step(str, Enum):
@@ -132,6 +146,8 @@ HARD = frozenset({Fault.WALLET, Fault.SPENDING, Fault.SESSION, Fault.HOST})
 # With a start that is not accounted for. Every look only watches, and the waits outlast any race.
 LOOK_AGAIN = (Rung(Step.RETRY, 5, 6 * HOUR, (10, 60, 300, 600, 1200)), *HALT)
 _WATCHED = frozenset({Fault.TRANSIENT, Fault.LOST, Fault.STUCK, Fault.NETWORK, Fault.CLIENT, Fault.BUG})
+# What another device can also look like, and what may lead to a new sign-in.
+SYMPTOMS = _WATCHED | {Fault.SPENDING}
 
 
 def ladders(*, conflict="30m", retry_refused=False) -> Mapping[Fault, tuple[Rung, ...]]:
@@ -159,21 +175,32 @@ class Recovery:
         if any(len({r.step for r in ladder}) < len(ladder) for ladder in ladders.values()):
             raise ValueError("a ladder uses one step twice")  # Budgets are kept per step.
         self.ladders = ladders
-        self._used: dict[str, deque] = {k: deque(v) for k, v in (state or {}).items()}
+        self._used: dict[str, deque] = {k: deque(map(float, v)) for k, v in (state or {}).items()}
+
+    def _spent(self, scope: str, kind: str, rung: Rung, now: float) -> deque:
+        """The uses of a step that still count."""
+        used = self._used.setdefault(f"{scope}|{kind}|{rung.step.value}", deque())
+        while used and not 0 <= now - used[0] < rung.window:
+            used.popleft()  # Also drops marks from the future after a clock correction.
+        return used
 
     def plan(self, job: str, fault: Fault, now: float, *, open_start=False, waited=True) -> Plan:
-        """``waited`` says that the wait for this very conflict is over. Without it nobody is signed in again."""
+        """``waited`` says that the wait for this very conflict is over. Without it nobody is signed in again.
+
+        Waiting costs nothing, so it is not limited while the one attempt to sign in was not used.
+        """
         scope, kind, ladder = "*" if fault in SHARED else job, fault.value, self.ladders[fault]
         if fault is Fault.SESSION and not waited and any(r.step is Step.PARK for r in ladder):
-            ladder = tuple(r for r in ladder if r.step is not Step.RESTART)
+            unused = not open_start and any(r.step is Step.RESTART and len(self._spent(scope, kind, r, now)) < r.limit
+                                            for r in ladder)
+            ladder = tuple(replace(r, limit=10 ** 6) if unused and r.step is Step.PARK else r
+                           for r in ladder if r.step is not Step.RESTART)
         if open_start:
             # One budget for all of them, so that changing symptoms do not add up to endless looking.
             waiting = tuple(r for r in ladder if r.step is Step.PARK) if fault is Fault.SESSION else ()
             scope, kind, ladder = (job, "open_start", LOOK_AGAIN) if fault in _WATCHED else (scope, kind, (*waiting, *HALT))
         for rung in ladder:
-            used = self._used.setdefault(f"{scope}|{kind}|{rung.step.value}", deque())
-            while used and not 0 <= now - used[0] < rung.window:
-                used.popleft()  # Also drops marks from the future after a clock correction.
+            used = self._spent(scope, kind, rung, now)
             if rung.step is Step.HALT or len(used) < rung.limit:
                 used.append(now)
                 return Plan(rung.step, rung.delays[min(len(used), len(rung.delays)) - 1], len(used))

@@ -98,6 +98,7 @@ class Host:
         """Read one frame that an activity already captured."""
         return self.catalog.read(Observation(0, self.clock.monotonic(), frame, tuple(self.read(frame))))
 
+
     def restart(self) -> bool:
         """Close and reopen the same client. Sends nothing to whatever dialog is open."""
         from .. import game_client
@@ -208,7 +209,7 @@ class ClassicHost(RaceHost):
         # The existing classifier separates "the list was read and nothing can race" from "not sure".
         verdict = classify_selection_outcome("classic", "selection_failed:" + status, dict(selection=found))
         empty = verdict is not None and verdict.kind != AVAIL_RECOGNITION_UNCERTAIN
-        return Selection(Choice.EMPTY if empty else Choice.UNSURE, status)
+        return Selection(Choice.EMPTY, status) if empty else _unsure(status)
 
 
 @dataclass
@@ -242,7 +243,7 @@ class SeriesHost(RaceHost):
             verdict = (classify_selection_outcome(self.event.name.lower(), reason, row)
                        if reason in EMPTY_EVENT_STATUSES else None)
             empty = verdict is not None and verdict.kind != AVAIL_RECOGNITION_UNCERTAIN
-            return Selection(Choice.EMPTY if empty else Choice.UNSURE, reason)
+            return Selection(Choice.EMPTY, reason) if empty else _unsure(reason)
         if not ready:
             return Selection(Choice.UNSURE, "score_limit_reached")
         car = session.car
@@ -287,7 +288,7 @@ _FAULTS = (
     # A balance that does not fit. Not when the sentence names another possible cause as well.
     (Fault.WALLET, "^(?!.*(?:页面|画面|票|油量|入口、))(?=.*(?:余额|蓝币或金币|balance|payout))"
                    ".*(?:变化|下降|异常|不一致|不符|changed|drift|unverified)"),
-    (Fault.SESSION, "登录|顶号|其他设备|账号|account_conflict"),
+    (Fault.SESSION, "登录|顶号|其他设备|账号|account_conflict|concurrent_login"),
     (Fault.NETWORK, "网络|连接|断开|服务器|server_"),
     (Fault.SPENDING, "购买|消费|价格|充值|广告|popup:|unverified_spend|扣款"),
     (Fault.STUCK, "超时|未响应|timeout"),
@@ -300,6 +301,12 @@ _ON_BALANCE = re.compile("余额|蓝币|金币|balance|payout|wallet")
 def classify(reason: str) -> Fault:
     """Sessions report failures as sentences. This is the one place that reads them."""
     return next((fault for fault, words in _FAULTS if re.search(words, reason)), Fault.TRANSIENT)
+
+
+def _unsure(reason: str) -> Selection:
+    """Whatever stopped a selection is still on the screen and is read again. A conflict must not be missed there."""
+    fault = classify(reason)
+    return Selection(Choice.UNSURE, reason, fault=fault if fault is Fault.SESSION else Fault.TRANSIENT)
 
 
 def _balance_before(session) -> Balance | None:
@@ -321,6 +328,7 @@ def _hooked(base, hooks: Hooks):
         _inputs = None       # Inputs sent by the start_race call that is running.
         start_sent = False
         payout = None        # What the race added to the coins, as the session verified it.
+        receipt = None       # The verified receipt of an event race, or its amount in the car loot.
 
         def start_race(self):
             self._inputs = 0
@@ -351,8 +359,10 @@ def _hooked(base, hooks: Hooks):
             if mapped or event == "drive" and (getattr(self, "summary", None) or {}).get("race_started"):
                 hooks.entered()
             elif event == "race_receipt":
-                self.payout = info.get("coins")
-            return super().record(event, **info)
+                self.payout, self.receipt = info.get("coins"), info
+            elif event == "payout":
+                self.payout, self.receipt = info.get("amount"), info
+            return super().record(event, **info)     # Last. A full disk does not undo what was verified.
 
         def drive(self, strategy):
             done = super().drive(strategy)
@@ -471,10 +481,24 @@ class DailyHost:
                                          cars=None, car_slot=None, car_order=None, auto_navigate=True, evidence=False,
                                          require_milestones=False, restart_missing=False, run_progress=progress,
                                          start_deadline=None, skip_cooldown=True), **self.options})
-        session = self._session = _hooked(loot.Loot, hooks)(self.host.context, self.host.data_root, folder)
-        self._round = lambda: Played("round", facts=dict(
-            _earned(session, progress.earned), race_time=getattr(session, "race_time", None)),
-            after=progress.wallet) if progress.settled else None
+        class Session(_hooked(loot.Loot, hooks)):
+            returned = None      # Both balances after the race, as the session verified them.
+
+            def settle(self, *args, **options):
+                self.returned = super().settle(*args, **options)
+                return self.returned
+
+        session = self._session = Session(self.host.context, self.host.data_root, folder)
+
+        def verified():
+            """The session writes its payout down before it counts it, so a full disk can come in between."""
+            if not progress.settled and not (session.receipt and session.returned):
+                return None
+            return Played("round", facts=dict(_earned(session, session.payout),
+                                              race_time=getattr(session, "race_time", None)),
+                          after=progress.wallet if progress.settled else session.returned)
+
+        self._round = verified
         session.read()
         loot._prepare_loot(self.host.context, session, args)
         session.stage = "entry"
@@ -502,9 +526,9 @@ class DailyHost:
 
         session = self._session = Session(self.host.context, self.host.data_root, folder, args)
         self._round = lambda: Played("round", facts=dict(
-            _earned(session, session.payout), race_time=session.receipts[-1].get("time"),
-            tickets_left=session.receipts[-1].get("tickets_left")),
-            after=(getattr(session, "after", None) or session.base).balance) if session.receipts else None
+            _earned(session, session.payout), race_time=session.receipt.get("time"),
+            tickets_left=session.receipt.get("tickets_left")),
+            after=(getattr(session, "after", None) or session.base).balance) if session.receipt else None
         session.play()
         if self.preview:
             return Played("preview")

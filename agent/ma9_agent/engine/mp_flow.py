@@ -49,6 +49,7 @@ class Selection:
     reason: str = ""
     score: int | None = None
     facts: Mapping[str, Any] = field(default_factory=dict)
+    fault: Fault = Fault.TRANSIENT     # What an unsure answer is a symptom of, if the selection could tell.
 
 
 class MultiplayerPort(Protocol):
@@ -177,7 +178,7 @@ def choose(run):
         return Go("launch")
     if picked.choice is Choice.EMPTY:
         return Finish("empty", dict(reason=picked.reason))
-    return Fail(Fault.TRANSIENT, "choice:" + picked.reason)
+    return Fail(picked.fault, "choice:" + picked.reason)
 
 
 def at_detail(run, now):
@@ -199,6 +200,7 @@ def at_detail(run, now):
 
 
 REFUSAL = 5       # Identical frames of the dialog.
+QUICK = 10.0      # Seconds in which no race can be loaded, driven and over.
 
 
 def accepted(then: str | None = None):
@@ -206,17 +208,23 @@ def accepted(then: str | None = None):
     def handle(run, now):
         if not now.facts.get("matchmaking"):
             return Wait("something_is_loading")     # Also shown by a client that starts or changes pages.
+        run.idle_until = now.obs.at
         if run.race and run.race.phase in (L.ARMED, L.PRESSED):
             run.saw(L.ACCEPTED)
         return Go(then) if then else Wait("race_accepted")
     return handle
 
 
+def entered(run):
+    """A race is in view. Of one whose result was seen before this says nothing new."""
+    if run.race and run.race.phase in (L.ARMED, L.PRESSED, L.ACCEPTED):
+        run.saw(L.ENTERED)
+
+
 def loaded(then: str | None = None):
     """The track or the race itself is in view. No message of the server can undo this start any more."""
     def handle(run, now):
-        if run.race and run.race.phase in (L.ARMED, L.PRESSED, L.ACCEPTED):
-            run.saw(L.ENTERED)
+        entered(run)
         return Go(then) if then else Wait("race_loaded")
     return handle
 
@@ -225,11 +233,14 @@ def refused(run, now):
     """The server said there is no match. This is the only way a start is not counted.
 
     It also allows the next start at once, so it takes the longest look of all. The dialog waits for its close mark.
-    Once the race was loaded the same dialog only means that its result is lost.
+    Once the race was loaded the same dialog only means that its result is lost. The same holds when this run did
+    not see the search, or its own tap, just before it. Then a whole race may lie in between, so the dialog is only
+    closed and the start stays open.
     """
     if not now.facts["code"] or run.streak < REFUSAL:
         return Wait("unreadable_refusal")
-    if run.race and run.race.phase in (L.ARMED, L.PRESSED, L.ACCEPTED):
+    if (run.race and run.race.phase in (L.ARMED, L.PRESSED, L.ACCEPTED)
+            and run.arrived - run.idle_until <= QUICK):
         run.saw(L.REJECTED, code=now.facts["code"])
         return Go("refused")
     return Press("X", Effect.DISMISS)
@@ -239,7 +250,7 @@ def drive(run):
     # Without its own fresh start this run meets a race that is already under way.
     joining = run.permit is None or run.memo.driven
     run.memo.driven = True
-    outcome = run.memo.port.drive(lambda: run.saw(L.ENTERED), joining=joining)
+    outcome = run.memo.port.drive(lambda: entered(run), joining=joining)
     run.log("drive", outcome=outcome.value, joining=joining)
     return Go("settle" if outcome is Drive.FINISHED else "reconcile")
 
@@ -319,7 +330,8 @@ STATES = {s.name: s for s in (
                              **{p: lambda run, now: Fail(Fault.REFUSED, "match_refused") for p in (*MENUS, "menu")}),
           effects=F({Effect.DISMISS}), budget=Budget(30), exhausted=Fail(Fault.REFUSED, "match_refused")),
     State("drive", run=drive, exits=F({"settle", "reconcile"})),
-    State("settle", on=dict(RESULTS, **BUSY, **{p: returned for p in MENUS}), waits=F({"reveal"}), exits=F({"reconcile"}), effects=SETTLE_EFFECTS,
+    State("settle", on=dict(RESULTS, **BUSY, **{p: returned for p in MENUS}), waits=F({"reveal"}),
+          exits=F({"reconcile"}), effects=SETTLE_EFFECTS,
           budget=Budget(240, inputs=16), exhausted=Go("reconcile")),
     State("reconcile", on=dict(matching=accepted("matching"), loading=loaded("drive"), race=loaded("drive"),
                                reveal=go("settle"),
@@ -338,7 +350,7 @@ INTERRUPTS = dict(
     conflict=Interrupt(lambda run, now: Fail(Fault.SESSION, "account_in_use"), effects=F()),
 )
 
-MULTIPLAYER = Chart("multiplayer", "approach", STATES, INTERRUPTS, reconcile="reconcile")
+MULTIPLAYER = Chart("multiplayer", "approach", STATES, INTERRUPTS, reconcile="reconcile", taken="conflict")
 
 
 _RULES = {CLASSIC: "classic", Event.WEEKEND.value: "weekend"}

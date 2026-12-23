@@ -85,6 +85,14 @@ class CampaignTests(unittest.TestCase):
         self.assertGreater(len(waits), 3)
         self.assertGreater(week.crashes, 20)
 
+    def test_a_conflict_that_an_activity_met_is_waited_for_as_well(self):
+        """Selections mostly fail for other reasons here, so their retries are used up when the conflict comes."""
+        for seed in range(6):
+            week = self.check(simulate(seed, 1.5, only(conflict=.02, unsure=.85), person=1.0, daily=("cups",)))
+            self.assertGreater(week.restarts, 0)
+        waits = [f for e, f in week.rig.events if e == "recover" and f["fault"] == "session"]
+        self.assertGreater(len(waits), 1)
+
     def test_the_process_may_die_around_every_write(self):
         """Before, during and after each line of the ledger and each save of the board."""
         week = self.check(simulate(8, 1, only(write_crash=.12)))
@@ -166,6 +174,7 @@ class CampaignTests(unittest.TestCase):
         """Without this the checks above could pass because they look at nothing."""
         def forget(ledger):
             ledger._open, ledger._torn = None, False
+            ledger._size = ledger.path.stat().st_size if ledger.path.exists() else 0
 
         real_settle = L.StartLedger.settle
         broken = (
@@ -213,7 +222,7 @@ class AfterTheStartTests(unittest.TestCase):
                      server_error=dict(code="server_3"), unread=dict(code=None),
                      matching=dict(matchmaking=True), booting=dict(matchmaking=False),
                      rewards=dict(coins_earned=2500, race_time="01:20.000", finish_rank=2)).get(page, {})
-        page = dict(paid="lobby", unread="server_error", booting="matching").get(page, page)
+        page = dict(paid="lobby", unread="server_error", booting="matching", dark=None).get(page, page)
         return Screen(page, facts, sim.BUTTONS.get(page, ()))
 
     def test_a_menu_that_is_misread_twice_does_not_end_a_race(self):
@@ -232,11 +241,26 @@ class AfterTheStartTests(unittest.TestCase):
         for phase in (L.PRESSED, L.ACCEPTED):
             outcome, entry = self.finish(("server_error", 4), ("race", 6), ("rewards", 10), ("paid", 1), phase=phase)
             self.assertEqual((outcome.result, entry.phase), ("round", L.BOOKED))
-            outcome, entry = self.finish(("server_error", 40), ("lobby", 1), phase=phase)
+            outcome, entry = self.finish(("matching", 8), ("server_error", 40), ("lobby", 1), phase=phase)
             self.assertEqual((outcome.result, entry.phase), ("match_refused", L.REJECTED))
         outcome, entry = self.finish(("unread", 1), phase=L.PRESSED)
         self.assertEqual((outcome.kind, entry.phase), ("failed", L.UNRESOLVED))
 
+    def test_a_refusal_only_answers_for_a_start_that_was_just_seen_waiting(self):
+        """An independent review found it: a late message of the server allowed a second start after a whole race."""
+        for phase, last in ((L.PRESSED, L.UNRESOLVED), (L.ACCEPTED, L.UNCREDITED)):
+            for before in ((), (("dark", 40),)):      # Another process, which did not see the search at all.
+                outcome, entry = self.finish(*before, ("server_error", 10), ("lobby", 1), phase=phase)
+                self.assertEqual(entry.phase, last, (phase, before))
+        for unseen, phase in ((4, L.REJECTED), (60, L.UNCREDITED)):    # Frames without a word since the search.
+            outcome, entry = self.finish(("matching", 8), ("dark", unseen), ("server_error", 10), ("lobby", 1),
+                                         phase=L.PRESSED)
+            self.assertEqual(entry.phase, phase, unseen)
+
+    def test_a_race_in_view_after_its_result_is_only_watched(self):
+        for page in ("loading", "race"):
+            outcome, entry = self.finish((page, 6), ("lobby", 1), phase=L.FINISHED, drive=Drive.LOST)
+            self.assertEqual((outcome.result, entry.phase), ("uncredited", L.UNCREDITED), page)
     def test_a_race_without_a_receipt_is_over_after_fifteen_unbroken_seconds_in_the_menus(self):
         """Counted from the last frame that said anything else. One such frame is enough to begin again."""
         finish = lambda *shows: self.finish(*shows, phase=L.ENTERED, drive=Drive.LOST)

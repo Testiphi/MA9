@@ -1,6 +1,7 @@
 """The state loop, its graph checker, the fault ladders and the long-run scheduler."""
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 import unittest
 from unittest import mock
@@ -645,7 +646,8 @@ class CampaignTests(unittest.TestCase):
         for between in ("round", "empty"):        # Somebody signed in after the wait, and the game was used again.
             job = self.job(lambda n: failed(Fault.SESSION) if n != 2 else done(between))
             report = self.campaign(job).run(seconds=DAY)
-            self.assertEqual((report.status, len(job.runs), self.restarts), ("halted", 3, []), between)
+            self.assertEqual((report.status, len(job.runs), len(self.restarts)), ("halted", 5, 1), between)
+            self.assertGreaterEqual(self.restarts.pop() - job.runs[2], 1800)
             self.clock.now += 2 * DAY
         self.campaign(self.job(failed(Fault.SESSION))).run(seconds=60)
         self.rig.ledger.arm(self.rig.ledger.reserve("a"))
@@ -654,7 +656,30 @@ class CampaignTests(unittest.TestCase):
         self.assertEqual(self.campaign(self.job(done())).run(seconds=60).status, "halted")
         self.rig.ledger.release(self.rig.ledger.current.id)      # A person was here, and so signed in.
         job = self.job(failed(Fault.SESSION))
-        self.assertEqual((self.campaign(job).run(seconds=DAY).status, len(job.runs), self.restarts), ("halted", 1, []))
+        self.assertEqual((self.campaign(job).run(seconds=DAY).status, len(job.runs), len(self.restarts)), ("halted", 3, 1))
+        self.assertGreaterEqual(self.restarts[0] - job.runs[0], 1800)
+
+    def test_a_dialog_that_nobody_answered_is_waited_for_again(self):
+        """The host slept longer than the wait. Nothing was signed in meanwhile, so the one attempt is still there."""
+        self.campaign(self.job(failed(Fault.SESSION))).run(seconds=600)
+        self.clock.now += 3 * HOUR
+        job = self.job(lambda n: failed(Fault.SESSION) if n < 3 else done())
+        report = self.campaign(job).run(seconds=2 * HOUR)
+        self.assertEqual((report.status, len(self.restarts)), ("deadline", 1))
+        self.assertGreaterEqual(self.restarts[0] - job.runs[0], 1800)
+
+    def test_a_correction_of_the_host_clock_does_not_end_a_wait(self):
+        began = self.clock.monotonic()
+
+        def corrected():
+            if self.clock.monotonic() > began + 400:
+                self.clock.offset, self.clock.on_sleep = self.clock.offset + 1860, lambda: None
+        self.clock.on_sleep = corrected
+        elapsed = []
+        job = self.job(lambda n: elapsed.append(self.clock.monotonic()) or (failed(Fault.SESSION) if n < 3 else done()), seconds=5)
+        self.campaign(job).run(seconds=HOUR)
+        self.assertEqual(len(self.restarts), 1)
+        self.assertGreaterEqual(elapsed[1] - elapsed[0], 1800)
 
     def account(self, **changes):
         path = self.rig.folder / "account.json"
@@ -683,7 +708,10 @@ class CampaignTests(unittest.TestCase):
     def test_a_damaged_account_record_means_waiting_and_a_corrected_clock_does_not(self):
         self.campaign(self.job(done("empty"))).run(seconds=60)
         path = self.rig.folder / "account.json"
-        for text in ("", "{", "[]", "{}", '{"rest": {"until": 1}}', '{"rest": {"x": 1}, "recovery": {}}'):
+        rest = '{"rest": {"until": %s, "longest": %s, "reason": ""}, "recovery": %s}'
+        for text in ("", "{", "[]", "{}", '{"rest": {"until": 1}}', '{"rest": {"x": 1}, "recovery": {}}',
+                     rest % ("null", 1, "{}"), rest % ('"1"', 1, "{}"), rest % ("NaN", 1, "{}"), rest % (1, "Infinity", "{}"),
+                     rest % (1, 1, '{"*|session|park": 5}'), rest % (1, 1, '{"*|session|park": ["x"]}')):
             path.write_text(text, "utf-8")
             began, job = self.clock.wall(), self.job(done(), "new")
             self.campaign(job).run(seconds=HOUR)
@@ -693,6 +721,32 @@ class CampaignTests(unittest.TestCase):
         self.campaign(job).run(seconds=HOUR)
         self.assertEqual(round(job.runs[0] - began), 1800)
 
+    def test_a_removed_account_record_is_noticed_while_the_board_remembers_the_conflict(self):
+        self.campaign(self.job(failed(Fault.SESSION))).run(seconds=60)
+        (self.rig.folder / "account.json").unlink()
+        began, job = self.clock.wall(), self.job(failed(Fault.CLIENT), "new")
+        self.campaign(job).run(seconds=HOUR)
+        self.assertGreaterEqual(job.runs[0] - began, 1800)
+
+    def test_whatever_a_fault_was_called_a_conflict_on_the_screen_comes_first(self):
+        """An independent review found it: a conflict met by an activity was signed away within a second."""
+        for shown, name in ((lambda: Screen("notice"), None), (lambda: Screen(None), None),
+                            (lambda: Screen("shop"), Fault.SESSION),
+                            (lambda: Screen("shop" if self.rig.gateway.observer.seq % 2 else None), Fault.SESSION)):
+            for fault in (Fault.TRANSIENT, Fault.STUCK, Fault.CLIENT, Fault.NETWORK, Fault.BUG, Fault.SPENDING, Fault.LOST):
+                self.rig.screen = shown
+                kept = replace(chart(), taken="shop")
+                with mock.patch.object(Engine, "_round", lambda engine, job, memo: failed(fault)):
+                    outcome = Engine(kept, self.rig.gateway, self.clock).run("a")
+                self.assertEqual(outcome.fault, name or fault)
+            for outcome in (failed(Fault.WALLET), failed(Fault.HOST), failed(Fault.START_UNKNOWN), failed(Fault.REFUSED), done()):
+                with mock.patch.object(Engine, "_round", lambda engine, job, memo: outcome):
+                    self.assertIs(Engine(kept, self.rig.gateway, self.clock).run("a"), outcome)
+            with mock.patch.object(Engine, "_round", lambda engine, job, memo: done("missing")):     # May restart too.
+                self.assertEqual(Engine(kept, self.rig.gateway, self.clock).run("a").fault, name)
+        self.rig.screen = mock.Mock(side_effect=RuntimeError("no device"))
+        with mock.patch.object(Engine, "_round", lambda engine, job, memo: failed(Fault.CLIENT)):
+            self.assertEqual(Engine(kept, self.rig.gateway, self.clock).run("a").fault, Fault.CLIENT)
     def test_the_wait_and_the_budget_reach_the_disk_together(self):
         """Whatever write the process dies at, the next one either knows both or neither."""
         from ma9_agent import mp_stats
@@ -738,6 +792,10 @@ class CampaignTests(unittest.TestCase):
         self.assertEqual(self.campaign(self.job(done("empty"))).board["a"].rounds, 5)
         board.unlink()
         self.assertEqual(self.campaign(self.job(done("empty"))).board["a"].rounds, 5)
+        self.campaign(self.job(done("empty")), self.job(done("empty"), "b")).run(seconds=1)
+        book(ledger, "b")
+        self.campaign(self.job(done("empty"))).run(seconds=1)      # Without the job of the last race.
+        self.assertEqual(json.loads(board.read_text("utf-8"))["jobs"]["b"]["rounds"], 2)
         claims = FakeJob("a", lambda n: done("empty"), self.rig)       # A job that says so is not a source.
         claims.run = lambda: self.clock.sleep(300) or done()
         self.assertEqual(self.campaign(claims).run(seconds=600).rounds, dict(a=0))

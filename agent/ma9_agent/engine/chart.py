@@ -15,11 +15,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
 
-from .evidence import Sighting, frozen
+from .evidence import Sighting, Tracker, frozen
 from .gateway import Dispatch, Effect, Gateway, Stopped, Verdict
 from .ledger import UNRESOLVED, Balance, Entry, LedgerError, Permit, Receipt, StartBlocked, StartWithheld
 from .purse import Purse, balance_of
-from .recovery import Fault, FaultError, storage_failed
+from .recovery import SYMPTOMS, Fault, FaultError, storage_failed
 
 
 # ---- Decisions. A handler returns exactly one. -----------------------------------------------
@@ -101,6 +101,7 @@ class Chart:
     states: Mapping[str, State]
     interrupts: Mapping[str, Interrupt] = field(default_factory=dict)
     reconcile: str | None = None    # The only state that may follow a start with an unknown outcome.
+    taken: str | None = None        # The page that says that another device uses the account.
     relocations: int = 3            # Times a run may find itself on a known page it did not expect.
     visits: int = 4                 # Entries into one state per run. More means the graph is going in circles.
     seconds: float = 1500.0
@@ -130,6 +131,7 @@ class Chart:
                 out += [f"{where}: unknown page {p}" for p in sorted(seen - set(pages))]
         if pages is not None:
             out += [f"{self.name}: unknown interrupt page {p}" for p in sorted(set(self.interrupts) - set(pages))]
+            out += [f"{self.name}: unknown page {self.taken}"] if self.taken and self.taken not in pages else []
         shared = {e for i in self.interrupts.values() for e in i.exits}
         out += [f"{self.name}: unknown interrupt exit {e}" for e in sorted(shared - set(states))]
         if any(i.frames < 2 for i in self.interrupts.values()):
@@ -200,6 +202,7 @@ class Run:
         self.start = self.race.id if self.race else None
         self.entered = 0.0
         self.watched = 0.0   # Seconds in which every single frame led to the handler that is asked now, without a gap.
+        self.idle_until = float("-inf")   # Until when this run knows that its start had not become a race yet.
 
     @property
     def race(self) -> Entry | None:
@@ -219,6 +222,11 @@ class Run:
     def streak(self) -> int:
         """Consecutive frames that show this very page."""
         return self._engine.gateway.tracker.streak
+
+    @property
+    def arrived(self) -> float:
+        """When the first of these frames was taken."""
+        return self._engine.gateway.tracker.since
 
     def saw(self, phase: str, **facts) -> None:
         """Record what the game showed about the open start."""
@@ -251,7 +259,7 @@ class Engine:
     STRAY_FRAMES = 3
     COOLDOWN = 1.2       # A pressed page needs time to react before it is judged again.
     BLIND = 20.0         # Seconds without any stable known page, after which the screen counts as unreadable.
-    GAP = 5.0            # Seconds between two frames after which nobody knows what happened in between.
+    GAP = Tracker.GAP    # Seconds between two frames after which nobody knows what happened in between.
 
     def __init__(self, chart: Chart, gateway: Gateway, clock, *, preview=False, journal=lambda event, **fields: None):
         self.chart = chart.checked(gateway.observer.catalog.pages)
@@ -261,6 +269,26 @@ class Engine:
         self._delegated: frozenset[Effect] = frozenset()   # What the activity that is running now may send by itself.
 
     def run(self, job: str, memo=None) -> Outcome:
+        """One round. Whatever went wrong, the last question is whether somebody else took the account over.
+
+        An activity can meet that dialog as well and call it something else. The client may be restarted for most
+        faults, and for an event that is missing, and that would sign in again without any wait.
+        """
+        outcome = self._round(job, memo)
+        if self.chart.taken and (outcome.fault in SYMPTOMS or outcome.result == "missing"):
+            try:
+                if self.gateway.observer.shows(self.chart.taken):
+                    self.journal("account_in_use", instead_of=outcome.result)
+                    outcome = Outcome("failed", "account_in_use", outcome.state, Fault.SESSION)
+            except Stopped:
+                outcome = Outcome("stopped", "stopped", outcome.state)
+            except (RuntimeError, OSError) as exc:
+                self.journal("no_picture", error=type(exc).__name__)   # Then only a restart can help.
+        if outcome.fault is Fault.SESSION:
+            self.gateway.purse.reconnect()  # Whoever took the account over may also spend from it.
+        return outcome
+
+    def _round(self, job: str, memo) -> Outcome:
         ledger = self.gateway.ledger
         self._interrupted: dict[str, int] = {}
         self._relocated = 0
@@ -304,8 +332,6 @@ class Engine:
                 pass  # Reopening the ledger cancels an unarmed entry anyway.
 
     def _end(self, outcome: Outcome) -> Outcome:
-        if outcome.fault is Fault.SESSION:
-            self.gateway.purse.reconnect()  # Whoever took the account over may also spend from it.
         self.journal("end", kind=outcome.kind, result=outcome.result, state=outcome.state,
                      fault=outcome.fault.value if outcome.fault else None)
         return outcome
@@ -339,6 +365,8 @@ class Engine:
         run.permit.expired = lambda: "run_deadline" if self.clock.monotonic() >= self._deadline else None
         result = deliver(run.permit)
         run.launched = result.dispatched
+        if run.launched:
+            run.idle_until = self.clock.monotonic()
         return result
 
     @staticmethod
