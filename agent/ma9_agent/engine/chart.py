@@ -245,6 +245,8 @@ class Engine:
         except StartBlocked as exc:
             return self._end(Outcome("failed", str(exc), self._name, Fault.START_UNKNOWN))
         except Exception as exc:
+            if self.gateway.observer.stopping():  # Services answer a stop request with exceptions of their own.
+                return self._end(Outcome("stopped", "stopped", self._name))
             import traceback
             frames = traceback.extract_tb(exc.__traceback__)[-4:]
             where = [f"{f.filename.replace(chr(92), '/').rsplit('/', 1)[-1]}:{f.lineno}" for f in frames]
