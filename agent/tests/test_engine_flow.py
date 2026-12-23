@@ -49,13 +49,14 @@ class CampaignTests(unittest.TestCase):
         by_hand = {"scare", "lost_start", "client_crash", "freeze", "conflict", "process_crash"}
         for name, rate in ALONE.items():
             with self.subTest(name):
-                week = self.check(simulate(3, .3, only(**{name: rate}), person=2.0))
+                week = self.check(simulate(3, .3, only(**{name: rate}), person=2.0, retry_refused=True))
                 self.assertGreater(sum(week.rounds.values()), 0)
                 if name not in by_hand:
                     self.assertEqual((week.status, week.halts), ("deadline:deadline", []))
 
     def test_eight_days_with_every_fault_at_once(self):
-        week = self.check(simulate(5, 8))
+        """Somebody comes by six hours after each halt, and refused matches are tried again. Neither is the default."""
+        week = self.check(simulate(5, 8, person=6.0, retry_refused=True))
         self.assertGreater(sum(week.rounds.values()), 800)
         cups = Counter(sim.game_day(e.opened) for e in week.starts.values()
                        if e.job == "daily.cups" and e.phase not in (L.CANCELLED, L.REJECTED))
@@ -67,9 +68,26 @@ class CampaignTests(unittest.TestCase):
         self.assertGreater(week.restarts, 0)
         self.assertEqual([f for e, f in week.rig.events if e == "exception"], [])
 
+    def test_eight_days_without_the_help_of_anybody_end_with_the_first_halt(self):
+        """Every kind of fault at its usual rate, and nothing but the defaults."""
+        for seed in range(6):
+            week = self.check(simulate(seed, 8, person=None))
+            total = week.summary()
+            self.assertEqual((len(week.halts), total["released"], week.status.split(":")[0]), (1, 0, "halted"))
+            self.assertLessEqual(total["refused_halts"], 1)
+            self.assertEqual(total["races"], total["booked"] + total["uncredited"] + total["unresolved"]
+                             + week.count(L.PRESSED, L.ACCEPTED, L.ENTERED, L.FINISHED), total)
+
+    def test_after_a_conflict_nothing_touches_the_game_for_half_an_hour(self):
+        """``simulate`` reports a violation, whatever process or job comes next."""
+        week = self.check(simulate(3, 2, only(conflict=.004, write_crash=.03, process_crash=.0005), person=1.0))
+        waits = [f for e, f in week.rig.events if e == "recover" and f["fault"] == "session"]
+        self.assertGreater(len(waits), 3)
+        self.assertGreater(week.crashes, 20)
+
     def test_the_process_may_die_around_every_write(self):
         """Before, during and after each line of the ledger and each save of the board."""
-        week = self.check(simulate(8, .5, only(write_crash=.12)))
+        week = self.check(simulate(8, 1, only(write_crash=.12)))
         self.assertGreater(week.crashes, 80)
         self.assertGreater(week.count(L.BOOKED), 10)
         self.assertGreater(week.count(L.CANCELLED), 3)
@@ -107,7 +125,7 @@ class CampaignTests(unittest.TestCase):
         self.assertTrue(all("--resolve-start" in reason for _, reason in week.halts))
 
     def test_by_default_a_refused_match_and_a_second_conflict_end_the_run(self):
-        week = self.check(simulate(3, 1, only(refused=.3), person=None, retry_refused=False))
+        week = self.check(simulate(3, 1, only(refused=.3), person=None))
         self.assertEqual(week.status, "halted:refused: match_refused")
         self.assertEqual((week.count(L.REJECTED), week.restarts), (1, 0))
         week = self.check(simulate(3, 2, only(conflict=.01), person=None, conflict="immediate"))
@@ -218,6 +236,22 @@ class AfterTheStartTests(unittest.TestCase):
             self.assertEqual((outcome.result, entry.phase), ("match_refused", L.REJECTED))
         outcome, entry = self.finish(("unread", 1), phase=L.PRESSED)
         self.assertEqual((outcome.kind, entry.phase), ("failed", L.UNRESOLVED))
+
+    def test_a_race_without_a_receipt_is_over_after_fifteen_unbroken_seconds_in_the_menus(self):
+        """Counted from the last frame that said anything else. One such frame is enough to begin again."""
+        finish = lambda *shows: self.finish(*shows, phase=L.ENTERED, drive=Drive.LOST)
+        outcome, entry = finish(("lobby", 1))
+        self.assertEqual((outcome.result, entry.phase), ("uncredited", L.UNCREDITED))
+        plain = entry.updated - entry.opened
+        self.assertGreaterEqual(plain, 15)
+        for other in ("unread", "notice", "matching", "purchase"):
+            outcome, entry = finish(*[("lobby", 20), (other, 1)] * 3, ("lobby", 1))
+            self.assertEqual((outcome.result, entry.phase), ("uncredited", L.UNCREDITED), other)
+            self.assertGreater(entry.updated - entry.opened, plain + 10, other)
+        for other in ("unread", "race", "matching"):     # It never gets that long, so nobody knows.
+            outcome, entry = finish(*[("lobby", 20), (other, 1)] * 60)
+            self.assertIn(entry.phase, (L.ENTERED, L.FINISHED, L.UNRESOLVED), other)
+            self.assertEqual(outcome.kind, "failed", other)
 
     def test_a_start_is_not_refused_any_more_once_its_race_was_loaded(self):
         for page in ("loading", "race"):

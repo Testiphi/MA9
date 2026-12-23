@@ -5,7 +5,7 @@ import json
 import unittest
 from unittest import mock
 
-from engine_kit import EPOCH, Rig, Screen, VirtualClock, spec
+from engine_kit import EPOCH, Rig, Screen, VirtualClock, car, spec
 from ma9_agent.engine import ledger as L
 from ma9_agent.engine.campaign import REFRESH, Campaign, Plan, day_start, game_day, next_game_day
 from ma9_agent.engine.chart import (Budget, Chart, ChartError, Engine, Fail, Finish, Go, Interrupt, Outcome, Press,
@@ -80,7 +80,8 @@ class World:
         while self.pending and self.pending[0][0] <= self.rig.clock.now:
             self.page = self.pending.pop(0)[1]
         page = self.popups[-1] if self.popups else self.page
-        return Screen(page, buttons=self.BUTTONS.get(page, ()))
+        buttons = self.BUTTONS.get(page, ())
+        return car(BEFORE, buttons=buttons) if page == "detail" else Screen(page, buttons=buttons)
 
     def tap(self, x, y):
         label = self.rig.taps[-1]
@@ -172,7 +173,7 @@ class EngineTests(unittest.TestCase):
         launch = State("launch", run=act, exits=frozenset({"race"}), effects=frozenset(effects))
         world = World(self, home=State("home", on=dict(home=lambda r, n: Go("launch")), exits=frozenset({"launch"})),
                       launch=launch, **options)
-        world.screen, screen = lambda: Screen(world.page, buttons=("开始",), words=("开始",)), world.screen
+        world.screen, screen = lambda: car(BEFORE, "开始", page=world.page, buttons=("开始",)), world.screen
         world.rig.screen = world.screen
         return world
 
@@ -213,6 +214,87 @@ class EngineTests(unittest.TestCase):
         world = self.activity(act, Effect.START_RACE)
         self.assertEqual((world.run().fault, len(taps), world.phases), (Fault.START_UNKNOWN, 1, [L.BOOKED]))
 
+    def test_the_right_to_start_ends_with_the_activity_that_has_it(self):
+        """Neither a popup in front of its state nor a request that comes later may use it."""
+        kept, taps = [], []
+
+        def later(run, now):
+            self.launch(run, taps)
+            return Fail(Fault.HOST, "sent")
+
+        def act(run):
+            kept.append(run)
+            return Wait()
+        world = self.activity(act, Effect.START_RACE)
+        world.chart = Chart("demo", "home", world.chart.states, reconcile="reconcile",
+                            interrupts={**world.chart.interrupts, "notice": Interrupt(later)})
+        pages = iter(["home"] * 6)
+        world.rig.screen = lambda: car(BEFORE, "开始", page=next(pages, "notice"))
+        self.assertEqual((world.run().fault, taps, len(kept)), (Fault.BUG, [], 1))   # A popup.
+        self.assertRaises(ChartError, self.launch, kept[-1], taps)        # Its own run, after the end.
+        self.assertEqual((taps, world.rig.ledger.used()), ([], 0))
+
+    def test_every_frame_before_a_start_has_to_prove_the_car_page(self):
+        good = dict(touchdrive=True, fuel=2)
+        for changes, page in ((dict(touchdrive=False), None), (dict(touchdrive=None), None), (dict(fuel=0), None),
+                              (dict(coins=None), None), (dict(blue_tokens=601), None), (dict(coins=5001), None)):
+            for last in (1, 2, 3, 4):          # Good frames first, then the ones that say something else.
+                taps, shown = [], []
+
+                def screen():
+                    shown.append(1)
+                    return car(BEFORE, "开始", page="home", **{**good, **(changes if len(shown) >= last else {})})
+
+                def act(run):
+                    shown.clear()
+                    self.launch(run, taps)
+                world = self.activity(act, Effect.START_RACE)
+                world.rig.screen = screen
+                self.assertEqual((world.run().kind, taps, world.rig.ledger.used()), ("failed", [], 0), (changes, last))
+
+    def test_a_balance_that_falls_right_before_the_start_ends_the_run(self):
+        taps = []
+        world = self.activity(lambda run: self.launch(run, taps), Effect.START_RACE)
+        world.rig.screen = lambda: car((599, 5000), "开始", page="home")
+        self.assertEqual((world.run().fault, taps, world.rig.ledger.used()), (Fault.WALLET, [], 0))
+
+    def test_a_new_session_during_the_proof_ends_the_permit(self):
+        taps = []
+
+        def act(run):
+            world.rig.screen = lambda: world.rig.gateway.purse.reconnect() or car(BEFORE, "开始", page="home")
+            self.launch(run, taps)
+        world = self.activity(act, Effect.START_RACE)
+        outcome = world.run()
+        self.assertEqual((outcome.kind, taps, world.rig.ledger.used()), ("failed", [], 0))
+
+    def test_the_time_of_a_run_can_end_while_the_start_is_written(self):
+        for slow, sent in ((0.0, [1]), (200.0, [])):
+            taps = []
+
+            def act(run):
+                world.rig.clock.sleep(1400)
+                return self.launch(run, taps)
+            world = self.activity(act, Effect.START_RACE)
+            real = world.rig.ledger._write
+
+            def write(entry):
+                real(entry)
+                world.rig.clock.sleep(slow * (entry.phase == L.ARMED))
+            with mock.patch.object(world.rig.ledger, "_write", write):
+                world.run()
+            self.assertEqual(taps, sent, slow)
+            if not sent:
+                self.assertEqual((world.rig.ledger.current.phase, world.rig.ledger.current.facts["reason"]),
+                                 (L.UNRESOLVED, "not_sent:run_deadline"))
+
+    def test_a_storage_fault_in_a_handler_is_not_a_mistake_of_the_chart(self):
+        for error, fault in ((OSError(28, "full"), Fault.HOST), (KeyError("x"), Fault.BUG), (ConnectionResetError(10054, "x"), Fault.BUG)):
+            def broken(run, now):
+                raise error
+            world = World(self, home=State("home", on=dict(home=broken), exits=frozenset({"launch"})))
+            self.assertEqual(world.run().fault, fault, repr(error))
+
     def test_a_start_needs_the_balance_before_it(self):
         for before, fault in ((None, Fault.TRANSIENT), ((599, 5000), Fault.WALLET), ((600, 4999), Fault.WALLET)):
             taps = []
@@ -250,7 +332,7 @@ class EngineTests(unittest.TestCase):
                 except FaultError:
                     continue
             return Fail(Fault.TRANSIENT, "enough")
-        rig = Rig([spec("menu")], lambda: Screen("menu", words=(self.word,) if self.word else ()))
+        rig = Rig([spec("menu")], lambda: car((500, 3400), *filter(None, [self.word]), page="menu"))
         self.addCleanup(rig.close)
         chart = Chart("held", "act", {"act": State("act", run=act, effects=frozenset({Effect.START_RACE}))})
         with mock.patch.object(Chart, "checked", lambda chart, pages=None: chart):
@@ -412,14 +494,29 @@ class RecoveryTests(unittest.TestCase):
                          [Step.RESTART, Step.RESTART, Step.PARK])
 
 
+def book(ledger, job, coins=2500):
+    """One race of this job with everything a receipt needs, whatever time it is."""
+    with mock.patch.object(ledger, "veto", lambda: None):
+        permit = ledger.reserve(job, before=(600, 5000), session="s")
+        ledger.arm(permit)
+        for phase in (L.PRESSED, L.ENTERED, L.FINISHED):
+            ledger.advance(phase)
+        ledger.settle(L.Receipt(job, "s", permit.entry.id, coins, (600, 5000 + coins)))
+
+
 class FakeJob:
-    def __init__(self, name, script, clock, seconds=300):
-        self.name, self.script, self.clock, self.seconds, self.runs = name, script, clock, seconds, []
+    """Ends as its script says. A round is in the ledger, because nothing else counts."""
+
+    def __init__(self, name, script, rig, seconds=300):
+        self.name, self.script, self.rig, self.seconds, self.runs = name, script, rig, seconds, []
 
     def run(self):
-        self.runs.append(self.clock.wall())
-        self.clock.sleep(self.seconds)
-        return self.script(len(self.runs))
+        self.runs.append(self.rig.clock.wall())
+        self.rig.clock.sleep(self.seconds)
+        outcome = self.script(len(self.runs))
+        if outcome.result == "round":
+            book(self.rig.ledger, self.name)
+        return outcome
 
 
 def done(result="round", **facts):
@@ -435,6 +532,9 @@ class CampaignTests(unittest.TestCase):
         self.rig = Rig(SPECS)
         self.addCleanup(self.rig.close)
         self.clock, self.restarts = self.rig.clock, []
+        quick = mock.patch("os.fsync")      # Thousands of saves. What reaches the disk is tested with the ledger.
+        quick.start()
+        self.addCleanup(quick.stop)
 
     def campaign(self, *jobs, restart=True, stopping=lambda: False, preview=False, ladders=None, **options):
         plans = [Plan(j, priority=i, **options) for i, j in enumerate(jobs)]
@@ -443,7 +543,7 @@ class CampaignTests(unittest.TestCase):
                         preview=preview, ladders=ladders)
 
     def job(self, script, name="a", seconds=300):
-        return FakeJob(name, script if callable(script) else lambda n: script, self.clock, seconds)
+        return FakeJob(name, script if callable(script) else lambda n: script, self.rig, seconds)
 
     def at(self, hour, minute=0, day=1):
         """Move to a time of the China calendar, one day after the start of the test by default."""
@@ -539,6 +639,125 @@ class CampaignTests(unittest.TestCase):
         self.assertGreaterEqual(a.runs[1] - a.runs[0], 1800)
         report = self.campaign(self.job(failed(Fault.SESSION))).run(seconds=DAY)
         self.assertEqual((report.status, len(self.restarts)), ("halted", 1))
+
+    def test_a_new_conflict_never_uses_the_wait_of_an_old_one(self):
+        """Found by the simulation. The client was signed in again within a second of the second conflict."""
+        for between in ("round", "empty"):        # Somebody signed in after the wait, and the game was used again.
+            job = self.job(lambda n: failed(Fault.SESSION) if n != 2 else done(between))
+            report = self.campaign(job).run(seconds=DAY)
+            self.assertEqual((report.status, len(job.runs), self.restarts), ("halted", 3, []), between)
+            self.clock.now += 2 * DAY
+        self.campaign(self.job(failed(Fault.SESSION))).run(seconds=60)
+        self.rig.ledger.arm(self.rig.ledger.reserve("a"))
+        self.rig.ledger.advance(L.UNRESOLVED)
+        self.clock.now += 2000
+        self.assertEqual(self.campaign(self.job(done())).run(seconds=60).status, "halted")
+        self.rig.ledger.release(self.rig.ledger.current.id)      # A person was here, and so signed in.
+        job = self.job(failed(Fault.SESSION))
+        self.assertEqual((self.campaign(job).run(seconds=DAY).status, len(job.runs), self.restarts), ("halted", 1, []))
+
+    def account(self, **changes):
+        path = self.rig.folder / "account.json"
+        path.write_text(json.dumps({**json.loads(path.read_text("utf-8")), **changes}), "utf-8")
+
+    def test_the_wait_after_a_conflict_belongs_to_the_account_and_not_to_a_job_or_a_board(self):
+        began = self.clock.wall()
+        self.campaign(self.job(failed(Fault.SESSION))).run(seconds=60)
+        for name in ("b", "a", "c"):
+            (self.rig.folder / "board.json").unlink(missing_ok=True)
+            job = self.job(done(), name)
+            self.campaign(job, preview=name == "b").run(seconds=300)
+            self.assertEqual(job.runs, [], name)
+        self.campaign(job := self.job(done(), "c")).run(seconds=HOUR)
+        self.assertGreaterEqual(job.runs[0] - began, 1800)       # And then it goes on by itself.
+        self.assertLess(job.runs[0] - began, 2700)
+
+    def test_a_conflict_with_an_open_start_waits_and_never_signs_in(self):
+        self.rig.ledger.arm(self.rig.ledger.reserve("a"))
+        self.rig.ledger.advance(L.PRESSED)
+        job = self.job(failed(Fault.SESSION))
+        report = self.campaign(job).run(seconds=DAY)
+        self.assertEqual((report.status, len(job.runs), self.restarts), ("halted", 2, []))
+        self.assertGreaterEqual(job.runs[1] - job.runs[0], 1800)
+
+    def test_a_damaged_account_record_means_waiting_and_a_corrected_clock_does_not(self):
+        self.campaign(self.job(done("empty"))).run(seconds=60)
+        path = self.rig.folder / "account.json"
+        for text in ("", "{", "[]", "{}", '{"rest": {"until": 1}}', '{"rest": {"x": 1}, "recovery": {}}'):
+            path.write_text(text, "utf-8")
+            began, job = self.clock.wall(), self.job(done(), "new")
+            self.campaign(job).run(seconds=HOUR)
+            self.assertGreaterEqual(job.runs[0] - began, 1800, text)
+        self.account(rest=dict(until=self.clock.wall() + 400 * DAY, longest=1800.0, reason="session"))
+        began, job = self.clock.wall(), self.job(done(), "new")
+        self.campaign(job).run(seconds=HOUR)
+        self.assertEqual(round(job.runs[0] - began), 1800)
+
+    def test_the_wait_and_the_budget_reach_the_disk_together(self):
+        """Whatever write the process dies at, the next one either knows both or neither."""
+        from ma9_agent import mp_stats
+
+        class Killed(BaseException):
+            pass
+        for deadly in range(1, 9):
+            for name in ("account.json", "board.json"):
+                (self.rig.folder / name).unlink(missing_ok=True)
+            count, real = [], mp_stats.atomic_json
+
+            def write(path, data):
+                count.append(path.name)
+                if len(count) == deadly:
+                    raise Killed
+                real(path, data)
+            began, job = self.clock.wall(), self.job(failed(Fault.SESSION))
+            with mock.patch.object(mp_stats, "atomic_json", write):
+                try:
+                    self.campaign(job).run(seconds=600)
+                except Killed:
+                    pass
+            self.campaign(again := self.job(failed(Fault.SESSION), "b")).run(seconds=600)
+            self.assertEqual(self.restarts, [], deadly)
+            path = self.rig.folder / "account.json"
+            data = json.loads(path.read_text("utf-8"))
+            self.assertEqual(data["rest"]["until"] > began, bool(data["recovery"]), deadly)
+            self.assertTrue(data["recovery"])
+
+    def test_the_numbers_shown_come_from_the_ledger(self):
+        ledger, board = self.rig.ledger, self.rig.folder / "board.json"
+        for name, count in (("a", 3), ("b", 1)):
+            for _ in range(count):
+                book(ledger, name)
+        campaign = self.campaign(self.job(done("empty")), self.job(done("empty"), "b"))
+        self.assertEqual({n: s.rounds for n, s in campaign.board.items()}, dict(a=3, b=1))
+        report = self.campaign(self.job(lambda n: done() if n < 3 else done("empty"))).run(seconds=700)
+        self.assertEqual((report.rounds, report.board["a"]["rounds"]), (dict(a=2), 5))
+        data = json.loads(board.read_text("utf-8"))
+        self.assertEqual(data["jobs"]["a"]["rounds"], 5)
+        data["jobs"]["a"]["rounds"] = 99
+        board.write_text(json.dumps(data), "utf-8")
+        self.assertEqual(self.campaign(self.job(done("empty"))).board["a"].rounds, 5)
+        board.unlink()
+        self.assertEqual(self.campaign(self.job(done("empty"))).board["a"].rounds, 5)
+        claims = FakeJob("a", lambda n: done("empty"), self.rig)       # A job that says so is not a source.
+        claims.run = lambda: self.clock.sleep(300) or done()
+        self.assertEqual(self.campaign(claims).run(seconds=600).rounds, dict(a=0))
+
+    def test_what_another_campaign_parked_stays_parked(self):
+        self.campaign(self.job(done("goal")), self.job(done("goal"), "b")).run(seconds=600)
+        self.campaign(self.job(done("goal"))).run(seconds=60)
+        again = self.job(done(), "b")
+        self.campaign(again).run(seconds=600)
+        self.assertEqual(again.runs, [])
+
+    def test_a_storage_fault_ends_the_run_and_the_income_stays(self):
+        def play(n):
+            if n < 3:
+                return done()
+            book(self.rig.ledger, "a")
+            return failed(Fault.HOST, "OSError")
+        job, other = self.job(play), self.job(done(), "b")
+        report = self.campaign(job, other).run(seconds=DAY)
+        self.assertEqual((report.status, report.rounds, other.runs, self.restarts), ("halted", dict(a=3, b=0), [], []))
 
     def test_a_refused_match_can_be_retried_by_choice(self):
         job = self.job(lambda n: failed(Fault.REFUSED) if n == 1 else done())
@@ -648,7 +867,7 @@ class CampaignTests(unittest.TestCase):
         self.assertEqual(len(self.restarts), 1)
 
     def test_a_corrected_host_clock_cannot_park_forever(self):
-        job = FakeJob("a", lambda n: done(), self.clock)
+        job = FakeJob("a", lambda n: done(), self.rig)
         campaign = self.campaign(job)
         campaign.board["a"].parked_until = self.clock.wall() + 400 * DAY
         campaign.run(seconds=3 * DAY)

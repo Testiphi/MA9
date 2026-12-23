@@ -2,8 +2,8 @@
 
 Tests 01 to 16 and the three controls were written by the reviewer of pull request 1. Their assertions are
 unchanged. Only the way they reach the engine follows its interfaces: an activity now names the place of its
-Start button and the balance before it, the page under it has to show that button, and the balance of the
-account is kept in one place.
+Start button and the balance before it, the page under it has to show that button, the same balance and
+TouchDrive switched on, and the balance of the account is kept in one place.
 """
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from engine_kit import Rig, Screen, VirtualClock, spec
+from engine_kit import Rig, Screen, VirtualClock, car, spec
 import test_engine_host as adapters
 import test_engine_pages as pictures
 from ma9_agent import daily_events
@@ -37,8 +37,8 @@ class ProcessDied(BaseException):
     pass
 
 
-CAR_PAGE = Screen("detail", words=("开始",))   # Its Start button is at START.
 START, BALANCE = (640, 312), (500, 1)
+CAR_PAGE = car(BALANCE, "开始")   # Its Start button is at START.
 
 
 class ReviewTests(unittest.TestCase):

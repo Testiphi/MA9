@@ -16,7 +16,7 @@ import mp_promotion_fixtures as drawn
 from ma9_agent.device_port import AndroidContextBridge, CallableDevicePort, StoragePaths
 from ma9_agent.engine import ledger as L
 from ma9_agent.engine.evidence import Observation, PageCatalog, Risk
-from ma9_agent.engine.gateway import Effect, Gateway, Observer, Verdict
+from ma9_agent.engine.gateway import Effect, Gateway, Observer, Verdict, changed_cells
 from ma9_agent.engine.host import Host
 from ma9_agent.engine.ledger import StartLedger
 from ma9_agent.engine.mp_flow import Choice, MultiplayerJob, Drive, Selection
@@ -48,6 +48,53 @@ def trade_card():
     """No capture in the repository shows an earned card with a trade value, so this one is drawn."""
     frame, rows, _ = drawn.receipt(cards=True)
     return frame, tuple(rows)
+
+
+def mixed_cards(height, dx, *, coins="88,000", tokens="28", glare=False, damage=False, local="48"):
+    """Blueprint, gold and tokens in one scrolled row, drawn like the archived captures that are not public.
+
+    With ``glare`` the red T is read as a pound sign. ``local`` is what the line reader then sees.
+    """
+    frame, rows, _ = drawn.receipt()
+    base, dy = frame, (height - 720) // 2
+    frame = np.zeros((height, 1280, 3), np.uint8)
+    frame[:140], frame[-140:] = base[:140], base[-140:]
+    word = lambda text, x, y, w=52, c=.99: dict(text=text, box=[x - w // 2, y - 11, w, 22], confidence=c)
+    x = 74 + dx
+    rows = [*rows[:2], word("继续", 1154, height - 62), word("史诗卡牌", x, 192 + dy), word("图纸", x + 84, 224 + dy),
+            word("x1", x + 76, 249 + dy), word("交易价格：", x, 504 + dy),
+            word("£48", x + 2, 528 + dy, 54, .74) if glare else word("T48", x + 2, 528 + dy)]
+    if glare:
+        frame[494 + dy:514 + dy, max(0, x - 35):x + 35] = (64, 0, 255)
+        frame[500 + dy:504 + dy, x - 31:x + 19] = 255
+        frame[520 + dy:536 + dy, x + 1:x + 19] = (0, 210, 241)
+    frame[521 + dy:536 + dy, x - 21:x - 6] = (83, 0, 255)
+    frame[523 + dy:526 + dy, x - 18:x - 8] = 0
+    frame[526 + dy:534 + dy, x - 14:x - 12] = 0
+    if damage:
+        frame[523 + dy:535 + dy, x - 15:x - 11] = (64, 0, 255)
+    images = StoragePaths.desktop(ROOT).image_root
+    for left, title, value, art in ((x + 283, "金币", coins, "navigation/loop/award_credits.png"),
+                                    (x + 566, "蓝币", tokens, "daily_events/award_token.png")):
+        art = cv2.imdecode(np.fromfile(images / art, np.uint8), 1)
+        top, side = 334 + dy - art.shape[0] // 2, left + 4 - art.shape[1] // 2
+        frame[top:top + art.shape[0], side:side + art.shape[1]] = art
+        rows += [word(title, left + 80, 224 + dy), word(value, left, 455 + dy)]
+    LINES[frame.tobytes()] = local, 515 + dy
+    return frame, tuple(rows)
+
+
+LINES = {}
+
+
+def read_line(frame, roi):
+    """The line reader, for the caption and the amount below it."""
+    local, middle = LINES[frame.tobytes()]
+    return [dict(text="交易价格：" if roi[1] + roi[3] / 2 < middle else local, box=roi, confidence=.996)]
+
+
+MIXED = PageCatalog(multiplayer_pages(ROOT, read_line))
+look = lambda frame, rows: MIXED.read(Observation(1, 0.0, frame, tuple(rows)))
 
 
 PAGES = {
@@ -129,6 +176,79 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(look(rows, plain).risk.level, Risk.ASK)
         for missing in ("图纸", "20", "稀有卡牌"):
             self.assertEqual(look([r for r in rows if r["text"] != missing]).risk.level, Risk.ASK, missing)
+
+    def test_a_mixed_row_of_earned_cards_is_explained_wherever_it_rests(self):
+        for height in (720, 802):
+            for dx in (-39, -35, -33, -17, 0, 8, 75, 218):
+                frame, rows = mixed_cards(height, dx)
+                seen = look(frame, rows)
+                self.assertEqual((seen.page, seen.risk.level, seen.read.identity[1:], seen.read.provisional),
+                                 ("receipt", Risk.CLEAR, ("48", 88000, (28,)), False), (height, dx, seen.risk, seen.note))
+                self.assertEqual(seen.raw.level, Risk.NOUN)
+                self.assertEqual(set(seen.read.controls), {"继续"})
+
+    def test_a_mixed_row_that_is_not_proven_stays_a_warning(self):
+        for dx in (-33, 0):
+            self.unproven(dx)
+
+    def unproven(self, dx):
+        frame, rows = mixed_cards(802, dx)
+        dark = lambda left, top, w, h: (lambda f: f.__setitem__((slice(top, top + h), slice(left, left + w)), 0) or f)(frame.copy())
+        for name, image in (("no red T", dark(50 + dx, 560, 20, 18)), ("no gold art", dark(293 + dx, 330, 144, 98)),
+                            ("no token art", dark(573 + dx, 330, 144, 98)), ("no heading art", dark(470, 0, 350, 135)),
+                            ("no button art", dark(1020, 690, 250, 104))):
+            self.assertGreaterEqual(look(image, rows).risk.level, Risk.ASK, name)
+        for text in ("你获得了这些奖励", "恭喜!", "图纸", "x1", "T48", "史诗卡牌", "金币", "88,000", "28"):
+            self.assertGreaterEqual(look(frame, [r for r in rows if r["text"] != text]).risk.level, Risk.ASK, text)
+        for text in ("购买", "支付", "确认", "价格", "交易价格:", "¥6", "£6", "点券", "充值", "广告", "蓝币", "兑换", "确定"):
+            for x, y in ((90 + dx, 590), (74 + dx, 640), (640, 401), (840, 500), (1000, 240), (640, 740)):
+                seen = look(frame, [*rows, drawn.label(text, x, y)])
+                button = seen.read.controls.get("继续")
+                self.assertTrue(seen.page != "receipt" or not button or seen.risk.level > Risk.GLYPH, (text, x, y))
+        moved = [dict(r, box=[r["box"][0] + 40 * (r["text"] == "蓝币"), *r["box"][1:]]) for r in rows]
+        self.assertGreaterEqual(look(frame, moved).risk.level, Risk.NOUN)      # The title of no card.
+        store = frame.copy()
+        store[560:640, 900:1200] = (30, 230, 190)                              # A green purchase button.
+        self.assertGreaterEqual(look(store, rows).risk.level, Risk.ASK)
+
+    def pressed(self, *frames, visual=None):
+        """Show these frames one after another, the last one for good, and press Continue whenever that is possible."""
+        later, taps, clock, temp = list(frames), [], VirtualClock(), Rig([])
+        self.addCleanup(temp.close)
+
+        def capture():
+            clock.sleep(.2)
+            self.now = later.pop(0) if len(later) > 1 else later[0]
+            return self.now[0]
+        gateway = Gateway(Observer(capture, lambda frame: self.now[1], MIXED, clock, lambda: False),
+                          lambda x, y: taps.append((x, y)) or True, StartLedger(temp.folder / "s.jsonl", clock.wall))
+        held = []
+        for _ in range(12):
+            gateway.look()
+            result = gateway.press("继续", Effect.CONTINUE)
+            if result.dispatched:
+                break
+            held.append(result.reason)
+        return taps, held
+
+    def test_the_mixed_row_is_acknowledged_once_and_never_on_a_disproved_currency_sign(self):
+        clean, glare = mixed_cards(802, -33), mixed_cards(802, -33, glare=True)
+        seen = look(*glare)
+        self.assertEqual((seen.risk.level, seen.raw.level, seen.read.provisional), (Risk.CLEAR, Risk.DIALOG, True))
+        self.assertEqual(len(self.pressed(clean)[0]), 1)
+        self.assertEqual(len(self.pressed(glare, glare, clean, clean)[0]), 1)   # They confirm it, a clean one decides.
+        taps, held = self.pressed(glare)
+        self.assertEqual((taps, set(held)), ([], {"unstable", "provisional"}))
+        for fault in (dict(damage=True), dict(local="£48"), dict(local="49")):
+            frame, rows = mixed_cards(802, -33, glare=True, **fault)
+            self.assertGreaterEqual(look(frame, rows).risk.level, Risk.ASK, fault)
+            self.assertEqual(self.pressed((frame, rows))[0], [], fault)
+        self.assertEqual(self.pressed(mixed_cards(802, -33, coins="88,000"), mixed_cards(802, -33, coins="89,000"),
+                                      mixed_cards(802, -33, coins="88,000"), (clean[0] * 0, ()))[0], [])
+
+    def test_without_the_line_reader_a_currency_sign_is_never_explained(self):
+        frame, rows = mixed_cards(802, -33, glare=True)
+        self.assertGreaterEqual(CATALOG.read(Observation(1, 0.0, frame, rows)).risk.level, Risk.ASK)
 
     def test_nothing_is_recognised_without_text(self):
         for name in ("结算_通行证升级", "车辆详情_Ferrari J50_可开始_TouchDrive开"):
@@ -252,6 +372,53 @@ class ReplayTests(unittest.TestCase):
             self.assertEqual(film.gateway.press("X", effect).verdict, Verdict.VETO)
         self.assertEqual(film.pressed, [])
         self.assertEqual(film.gateway.press("X", Effect.DISMISS).verdict, Verdict.SENT)
+
+
+class PictureTests(unittest.TestCase):
+    """The comparison of whole pictures on a real car page. Two captures of it at rest differ in badges at most."""
+
+    def test_nothing_that_could_be_a_dialog_is_too_small_or_too_faint(self):
+        frame = shot(J50)[0]
+        self.assertEqual(changed_cells(frame, frame.copy()), frozenset())
+        noise = np.random.default_rng(1).integers(-6, 7, frame.shape)
+        self.assertEqual(changed_cells(frame, np.clip(frame.astype(int) + noise, 0, 255).astype(np.uint8)), frozenset())
+        for x in range(60, 1200, 190):
+            for y in range(120, 700, 95):
+                later = frame.copy()
+                cv2.putText(later, "BUY", (x, y), cv2.FONT_HERSHEY_SIMPLEX, .8, (255, 255, 255) if frame[y - 8, x].mean() < 128 else (0, 0, 0), 2)
+                self.assertTrue(changed_cells(frame, later), (x, y))
+        veil = (frame * .8).astype(np.uint8)           # The page darkens when a dialog opens.
+        self.assertGreater(len(changed_cells(frame, veil)), 200)
+        self.assertEqual(len(changed_cells(frame, frame[:700])), 64 * 36)
+
+    def test_the_switch_of_touchdrive_is_a_change(self):
+        """Everywhere else these two captures, taken at different times, differ in a badge or two."""
+        cells = changed_cells(shot(J50)[0], shot("车辆详情_Ferrari J50_可开始_TouchDrive关")[0])
+        switch = {(x, y) for x, y in cells if 41 <= x <= 47 and 32 <= y <= 34}
+        self.assertEqual((len(switch), cells - switch), (21, {(12, 2), (13, 2), (14, 2), (10, 8)}))
+        self.assertGreater(len(switch), Gateway.BADGES)
+
+    def test_a_dialog_anywhere_stops_a_slow_start_and_a_page_at_rest_does_not(self):
+        frame, rows = shot(J50)
+        for place in (None, (40, 100), (900, 40), (560, 330), (60, 620)):
+            film = Film(self, J50)
+            later = frame.copy()
+            if place:
+                cv2.rectangle(later, place, (place[0] + 200, place[1] + 60), (40, 18, 100), -1)
+            count = []
+
+            def capture():
+                film.clock.sleep(.03)
+                count.append(1)
+                return later if len(count) == 5 else frame       # The one after the last reading.
+            film.gateway.observer._capture = capture
+            film.gateway.observer._recognize = lambda image: film.clock.sleep(.31) or rows
+            for _ in range(3):
+                film.gateway.look()
+            permit, sent = film.ledger.reserve("classic"), []
+            film.gateway._tap = lambda x, y: sent.append((x, y)) or True
+            result = film.gateway.press("发车", Effect.START_RACE, permit)
+            self.assertEqual((len(sent), result.reason), (0, "changed_while_reading") if place else (1, ""), place)
 
 
 class MatchingTests(unittest.TestCase):

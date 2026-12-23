@@ -1,4 +1,5 @@
 """The adapters around existing selection, driving and daily sessions. No device and no MaaFramework."""
+import errno
 from pathlib import Path
 import subprocess
 import sys
@@ -6,7 +7,7 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-from engine_kit import Rig, Screen, spec
+from engine_kit import Rig, Screen, car, spec
 from ma9_agent import daily_events, daily_loot
 from ma9_agent.engine import ledger as L
 from ma9_agent.engine.campaign import Campaign, Plan, day_start
@@ -83,13 +84,14 @@ class Session:
             raise self.error
 
 
-CAR_PAGE = Screen("detail", words=("开始",))   # The word is where the fake session taps.
+CAR_PAGE = car((500, 1), "开始")   # The word is where the fake session taps.
 
 
 class DailyTests(unittest.TestCase):
     def round(self, script=Session.script, error=None, page=CAR_PAGE, **fields):
         self.session = type("Fake", (Session,), dict(script=script, error=error, taps=[], **fields))
-        rig = Rig([spec(p.name) for p in multiplayer_pages()], lambda: page)
+        after = Screen("menu") if page is CAR_PAGE else page
+        rig = Rig([spec(p.name) for p in multiplayer_pages()], lambda: after if "start" in self.session.taps else page)
         self.addCleanup(rig.close)
         self.port = DailyHost(SimpleNamespace(
             context=context(event_start_attempted=True), root=ROOT, data_root=ROOT, folder=rig.folder, clock=rig.clock,
@@ -173,8 +175,27 @@ class DailyTests(unittest.TestCase):
             outcome, rig, _ = self.round(error=error)
             self.assertEqual((outcome.result, self.phases(rig)), ("round", [L.BOOKED]))
             self.assertIn("after_the_round", [e for e, _ in rig.events])
-        outcome, rig, _ = self.round(error=RuntimeError("账号在其他设备登录"))
-        self.assertEqual((outcome.fault, rig.ledger.in_flight), (Fault.SESSION, True))    # That one comes first.
+
+    def test_a_hard_fault_after_a_verified_round_is_reported_and_the_round_counts(self):
+        full = OSError(errno.ENOSPC, "No space left on device")
+        hidden = RuntimeError("无法确认每日赛事入口")
+        hidden.__cause__ = full
+        for error, fault in ((full, Fault.HOST), (hidden, Fault.HOST), (PermissionError(errno.EACCES, "denied"), Fault.HOST),
+                             (RuntimeError("账号在其他设备登录"), Fault.SESSION), (RuntimeError("活动票扣款待核对"), Fault.SPENDING)):
+            outcome, rig, _ = self.round(error=error)
+            self.assertEqual((outcome.fault, self.phases(rig), rig.ledger.income()),
+                             (fault, [L.BOOKED], {"daily.cups": (1, 2500)}), repr(error))
+        with mock.patch.object(DailyHost, "_steady_balance", lambda port: None):
+            outcome, rig, _ = self.round(error=RuntimeError("赛后余额下降，暂停"))
+        self.assertEqual((outcome.fault, rig.ledger.in_flight), (Fault.WALLET, True))   # Its receipt is worth nothing.
+
+    def test_a_storage_fault_is_one_in_every_activity(self):
+        """A lost device raises the same kind of exception, and restarting the client may help there."""
+        for error, fault in ((OSError(errno.ENOSPC, "full"), Fault.HOST), (OSError(errno.EIO, "disk"), Fault.HOST),
+                             (OSError(errno.EHOSTUNREACH, "adb"), Fault.TRANSIENT), (ConnectionResetError(10054, "adb"), Fault.TRANSIENT),
+                             (TimeoutError(110, "adb"), Fault.TRANSIENT), (OSError("adb"), Fault.TRANSIENT)):
+            outcome, rig, _ = self.round((), error)
+            self.assertEqual((outcome.fault, self.phases(rig)), (fault, []), repr(error))
 
     def test_an_unwritable_ledger_ends_everything(self):
         with mock.patch("os.fsync", side_effect=OSError("disk full")):
@@ -187,10 +208,16 @@ class DailyTests(unittest.TestCase):
 
     def test_the_start_of_a_session_needs_the_same_proof_as_any_other(self):
         for name, page, fault in (
-                ("no button", Screen("detail"), Fault.TRANSIENT), ("another page", Screen("home", words=("开始",)), Fault.TRANSIENT),
-                ("a price", Screen("detail", words=("开始", "¥6")), Fault.TRANSIENT),
-                ("a question", Screen("detail", words=("开始", "是否")), Fault.TRANSIENT),
-                ("a purchase", Screen("detail", words=("开始", "购买", "确定")), Fault.SPENDING)):
+                ("no button", car((500, 1)), Fault.TRANSIENT), ("another page", car((500, 1), "开始", page="menu"), Fault.TRANSIENT),
+                ("a price", car((500, 1), "开始", "¥6"), Fault.TRANSIENT),
+                ("a question", car((500, 1), "开始", "是否"), Fault.TRANSIENT),
+                ("a purchase", car((500, 1), "开始", "购买", "确定"), Fault.SPENDING),
+                ("TouchDrive off", car((500, 1), "开始", touchdrive=False), Fault.TRANSIENT),
+                ("TouchDrive unknown", car((500, 1), "开始", touchdrive=None), Fault.TRANSIENT),
+                ("no fuel", car((500, 1), "开始", fuel=0), Fault.TRANSIENT),
+                ("no balance", car((500, None), "开始"), Fault.TRANSIENT),
+                ("another balance", car((501, 1), "开始"), Fault.TRANSIENT),
+                ("a smaller balance", car((499, 1), "开始"), Fault.WALLET)):
             with self.subTest(name):
                 outcome, rig, session = self.round(page=page)
                 self.assertEqual((outcome.fault, session.taps, self.phases(rig)), (fault, ["open"], [L.CANCELLED]))

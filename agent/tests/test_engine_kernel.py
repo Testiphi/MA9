@@ -230,6 +230,88 @@ class GatewayTests(unittest.TestCase):
                 rig.gateway.press("开始", Effect.START_RACE, permit)
         self.assertEqual(rig.taps, [])
 
+    def test_everything_is_asked_again_after_the_start_was_written(self):
+        """The entry stays open in each case. The process knows that nothing was sent, a person has to release it."""
+        def slow(rig, permit):
+            rig.clock.sleep(30)
+
+        def stop(rig, permit):
+            rig.stop = True
+
+        def late(rig, permit):
+            rig.ledger.veto = lambda: "deadline"
+
+        def expired(rig, permit):
+            permit.expired = lambda: "run_deadline"
+
+        def covered(rig, permit):
+            rig.clock.sleep(1)
+            self.shown = Screen("shop", buttons=("X",))
+
+        def other_word(rig, permit):
+            rig.clock.sleep(1)
+            self.shown = Screen("page", buttons=("开始",), words=("购买",))
+        for change, raised, reason in ((slow, None, None), (stop, Stopped, "stopped"), (late, L.StartWithheld, "deadline"),
+                                       (expired, L.StartWithheld, "run_deadline"), (covered, L.StartBlocked, "page_changed"),
+                                       (other_word, L.StartBlocked, "page_changed")):
+            with self.subTest(change.__name__):
+                rig = self.rig("page", "开始")
+                rig.settle()
+                permit, real = rig.ledger.reserve("t"), rig.ledger._write
+
+                def write(entry):
+                    real(entry)
+                    if entry.phase == L.ARMED:
+                        change(rig, permit)
+                rig.ledger._write = write
+                press = lambda: rig.gateway.press("开始", Effect.START_RACE, permit)
+                if raised is None:
+                    self.assertTrue(press().dispatched)
+                    self.assertEqual((len(rig.taps), permit.entry.phase), (1, L.PRESSED))
+                    continue
+                self.assertRaises(raised, press)
+                entry = rig.open().ledger.current
+                self.assertEqual((rig.taps, entry.phase, entry.facts["reason"]), ([], L.UNRESOLVED, f"not_sent:{reason}"))
+                self.assertRaises(L.StartBlocked, rig.ledger.reserve, "t")
+
+    def test_a_doubt_of_the_permit_counts_on_every_frame(self):
+        for doubtful in (1, 2, 3, 4):        # Which of the four frames before the tap leaves a doubt.
+            rig = self.rig("page", "开始")
+            rig.settle(3)
+            permit = rig.ledger.reserve("t")
+            permit.doubt = lambda seen: "not_sure" if seen.obs.seq == doubtful else None
+            result = rig.gateway.press("开始", Effect.START_RACE, permit)
+            self.assertEqual((result.verdict, rig.taps, permit.entry.phase), (Verdict.HOLD, [], L.RESERVED), doubtful)
+
+    def test_a_page_that_never_rests_can_still_be_left(self):
+        """Its animation is excused after it was read again. A Start gets no such excuse, except for a few badges."""
+        def busy(cells, effect):
+            rig = self.rig("page", "进入", "开始")
+            rig.reading, count = .5, []
+            rig.gateway._changed = lambda a, b: frozenset((x, 0) for x in range(cells))
+            for _ in range(8):
+                rig.settle(4)
+                permit = rig.ledger.reserve("t") if effect is Effect.START_RACE else None
+                count.append(rig.gateway.press("开始" if permit else "进入", effect, permit).verdict)
+                if permit:
+                    rig.ledger.cancel_unarmed("again")
+                if rig.taps:
+                    break
+            return len(count) if rig.taps else None
+        self.assertEqual((busy(0, Effect.OPEN), busy(60, Effect.OPEN)), (1, 1))
+        self.assertEqual((busy(0, Effect.START_RACE), busy(12, Effect.START_RACE), busy(13, Effect.START_RACE)), (1, 1, None))
+
+    def test_something_new_beside_an_animation_is_not_excused(self):
+        rig = self.rig("page", "进入")
+        rig.reading = .5
+        always, new = frozenset({(5, 5)}), frozenset({(30, 20)})
+        differs = iter([always | new])           # The last picture, then the frames that were read.
+        rig.gateway._changed = lambda a, b: next(differs, always)
+        rig.settle(3)
+        self.assertEqual(rig.gateway.press("进入", Effect.OPEN).reason, "changed_while_reading")
+        rig.settle(3)
+        self.assertTrue(rig.gateway.press("进入", Effect.OPEN).dispatched)      # Now it was read as well.
+
     def test_a_device_error_after_the_tap_leaves_the_start_open(self):
         rig = self.rig("page", "开始")
         rig.settle()
@@ -389,8 +471,7 @@ class LedgerTests(unittest.TestCase):
     def test_every_part_of_a_receipt_has_to_agree(self):
         good = (L.PRESSED, L.ENTERED, L.FINISHED)
         for reason, phases, facts, changes in (
-                ("another_start", good, {}, dict(job="b")), ("another_start", good, {}, dict(start=99)),
-                ("another_start", good, {}, dict(start=None)), ("another_session", good, {}, dict(session="t")),
+                ("another_session", good, {}, dict(session="t")),
                 ("another_session", good, dict(session=None), dict(session=None)),
                 ("delivery_unconfirmed", (L.FINISHED,), {}, {}), ("no_result", good[:2], {}, {}),
                 ("no_result", good, {}, dict(coins=None)), ("no_income", good, {}, dict(coins=0)),
@@ -403,6 +484,18 @@ class LedgerTests(unittest.TestCase):
                 entry = ledger.settle(self.receipt(self.start(ledger, *phases, **facts), **changes))
                 self.assertEqual((entry.phase, entry.facts["reason"]), (L.UNCREDITED, reason))
                 self.assertEqual((ledger.income(), ledger.used("a"), ledger.in_flight), ({}, 1, False))
+
+    def test_a_receipt_of_another_race_cannot_close_this_one(self):
+        for phases in ((L.PRESSED, L.ENTERED), (L.PRESSED, L.ENTERED, L.FINISHED)):
+            for changes in (dict(job="b"), dict(start=99), dict(start=None)):
+                with self.subTest(phases=phases, changes=changes):
+                    self.path.unlink(missing_ok=True)
+                    ledger = self.open()
+                    receipt = self.receipt(self.start(ledger, *phases), **changes)
+                    self.assertRaises(L.StartBlocked, ledger.settle, receipt)
+                    ledger = self.open()
+                    self.assertEqual((ledger.current.phase, ledger.income()), (phases[-1], {}))
+                    self.assertRaises(L.StartBlocked, ledger.reserve, "b")
 
     def test_a_remark_is_kept_with_a_race_that_is_over(self):
         ledger = self.open()
@@ -495,6 +588,17 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual((list(again.entries), again.in_flight), ([21], True))
         again.release(21)
         self.assertEqual(self.open().reserve("a").entry.id, 22)
+
+    def test_compaction_does_not_forget_what_was_counted(self):
+        ledger = self.open()
+        for number, job in enumerate("aababbaaab"):
+            ledger.settle(self.receipt(self.start(ledger, L.PRESSED, L.FINISHED, job=job), job=job, marks=(number,)))
+        before, day = ledger.income(), self.now
+        self.assertEqual(before, dict(a=(6, 15000), b=(4, 10000)))
+        for keep in (5, 2, 1):
+            small = self.open(keep=keep, limit=100)
+            self.assertEqual((len(small.entries), small.income()), (keep, before))
+        self.assertEqual(self.open().income(since=day), dict(b=(1, 2500)))   # Only entries that are still there have a date.
 
 
 if __name__ == "__main__":

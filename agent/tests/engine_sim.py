@@ -6,8 +6,11 @@ checked against that while it is written, and both sides are compared once more
 at the end, so a mistake cannot hide behind the engine's own records.
 
 The process can die at any frame, around every tap, and before, during and
-after every single write to the ledger or the board. When the engine halts, a
-person comes by hours later, restarts the client and releases an open start.
+after every single write to the ledger, the account record or the board.
+
+A halt is the end of a run, unless a ``person`` is simulated. That one comes by
+hours later, restarts the client and releases an open start. Results with and
+without a person say different things, so they are always reported apart.
 """
 from __future__ import annotations
 
@@ -26,6 +29,7 @@ from ma9_agent.engine.daily_flow import DailyJob, Played
 from ma9_agent.engine.mp_flow import Choice, MultiplayerJob, Drive, Goal, Selection
 from ma9_agent.engine.mp_pages import CLASSIC, multiplayer_pages
 from ma9_agent.engine.recovery import Fault, ladders
+from ma9_agent.mp_stats import atomic_json
 
 
 class Crash(BaseException):
@@ -111,6 +115,7 @@ class Game:
         self.violations: list[str] = []
         self.accepted: list[int | None] = []
         self.start_taps = self.rounds = 0
+        self.conflict_seen: float | None = None        # When the engine first saw that somebody else is playing.
         self.entry_of = lambda: None
 
     def hit(self, rate):
@@ -197,7 +202,7 @@ class Game:
 
     def restart(self):
         self._kill()
-        self.dead = False
+        self.dead, self.conflict_seen = False, None
         self.absent = None if self.absent == "a restart" else self.absent
         self.clock.sleep(25)
         self._go((3, "booting"), (self.rng.uniform(5, 40), "home"))
@@ -217,17 +222,19 @@ class Game:
             raise Crash
         self.advance()
         page = self.overlays[-1] if self.overlays else self.page
+        if page == "conflict" and self.conflict_seen is None:
+            self.conflict_seen = self.clock.monotonic()
         if self.hit(self.rates.blank):
             return Screen(None)
         if self.hit(self.rates.misread):
             page = self.rng.choice([p.name for p in SPECS])
-        words, booting = START_WORD if page == "start" else WORDS_ON.get(page, ()), page == "booting"
-        page = "matching" if booting else "menu" if page in ("cars", "start") else page
+        words, booting, printed = START_WORD if page == "start" else WORDS_ON.get(page, ()), page == "booting", page == "start"
+        page = "matching" if booting else {"cars": "menu", "start": "detail"}.get(page, page)
         if self.hit(self.rates.glyph):
             words += ("€",)
         if self.hit(self.rates.scare):
             words += ("购买", "确定")
-        facts, buttons = self._facts(page), BUTTONS.get(page, ())
+        facts, buttons = self._facts(page), () if printed else BUTTONS.get(page, ())
         if page == "matching":
             facts["matchmaking"] = not booting
         if page == "hub":  # A neighbouring card is sometimes illegible, or even looks closed on one frame.
@@ -488,10 +495,11 @@ class Audit:
             self.may_die()
         return write
 
-    def board(self, real):
-        def save(campaign):
+    def saves(self, real):
+        """Of the account record and of the board. The process can also die between the two."""
+        def save(path, data):
             self.may_die()
-            real(campaign)
+            real(path, data)
             self.may_die()
         return save
 
@@ -530,6 +538,14 @@ class Week:
     def rounds(self):
         return Counter(e.job for e in self.starts.values() if e.phase == L.BOOKED)
 
+    def summary(self) -> dict:
+        """What a run is judged by. Every number comes from the ledger or the model, none from the board."""
+        halts = Counter(reason.split(":")[0].split(" ")[0] for _, reason in self.halts)
+        return dict(status=self.status[:60], days=round(self.rig.clock.now / 86400, 2), races=len(self.game.accepted),
+                    booked=self.count(L.BOOKED), uncredited=self.count(L.UNCREDITED), refused=self.count(L.REJECTED),
+                    released=self.count(L.RELEASED), unresolved=self.count(L.UNRESOLVED), halts=dict(halts),
+                    refused_halts=halts["refused"], crashes=self.crashes, restarts=self.restarts, problems=problems(self))
+
 
 def simulate(seed=0, days=8.0, rates=None, *, goal=Goal(), daily=("loot", "cups"), series=(WEEKEND, TRIAL), classic=True,
              person: float | None = 6.0, protect=False, fsync=False, **recovery) -> Week:
@@ -539,6 +555,7 @@ def simulate(seed=0, days=8.0, rates=None, *, goal=Goal(), daily=("loot", "cups"
     """
     began = time.perf_counter()
     rig = Rig(SPECS)
+    rig.reading = .31        # Long enough that every input needs one more look at the pixels.
     game = Game(rig.clock, seed, rates)
     game.protect = protect
     rig.screen = game.screen
@@ -547,11 +564,14 @@ def simulate(seed=0, days=8.0, rates=None, *, goal=Goal(), daily=("loot", "cups"
     restarts = []
     keep = lambda event, **fields: rig.events.append((event, fields)) if event in KEPT else None
     rig.journal = keep
-    recovery = ladders(**{**dict(retry_refused=True), **recovery})
+    patient = "conflict" not in recovery
+    recovery = ladders(**recovery)
 
     def restart():
         if rig.ledger.in_flight:
             audit.problems.append("client restarted with an open start")
+        if patient and game.conflict_seen is not None and rig.clock.monotonic() - game.conflict_seen < 1800:
+            audit.problems.append("signed in again within 30 minutes of a conflict")
         restarts.append(rig.clock.now)
         rig.gateway.purse.reconnect()
         return game.restart()
@@ -582,7 +602,7 @@ def simulate(seed=0, days=8.0, rates=None, *, goal=Goal(), daily=("loot", "cups"
 
     with mock.patch("os.fsync", os.fsync if fsync else lambda fd: None), \
             mock.patch.object(L.StartLedger, "_write", audit.ledger(L.StartLedger._write)), \
-            mock.patch.object(Campaign, "_save", audit.board(Campaign._save)):
+            mock.patch("ma9_agent.mp_stats.atomic_json", audit.saves(atomic_json)):
         absent = False
         while True:
             try:
@@ -627,23 +647,25 @@ def problems(week: Week) -> list[str]:
     for entry in week.starts.values():
         if entry.phase == L.BOOKED and entry.facts["coins"] != game.paid.get(entry.id):
             out.append(f"start {entry.id} was booked with {entry.facts['coins']}, paid {game.paid.get(entry.id)}")
+    shown = {name: slot["rounds"] for name, slot in week.board.items() if slot["rounds"]}
+    if shown != dict(week.rounds):
+        out.append(f"the board shows {shown}, the ledger has {dict(week.rounds)}")
     if game.blue != 22606 + game.earned - game.elsewhere:
         out.append("blue tokens changed")
     return out
 
 
+MODES = dict(alone=dict(person=None), person=dict(person=6.0), retry=dict(person=6.0, retry_refused=True))
+
+
 if __name__ == "__main__":
     import sys
 
-    seed, days = int(sys.argv[1]), float(sys.argv[2]) if len(sys.argv) > 2 else 8.0
-    week = simulate(seed, days)
-    faults = Counter(f["fault"] for e, f in week.rig.events if e == "recover")
-    steps = Counter(f["step"] for e, f in week.rig.events if e == "recover")
-    phases = Counter(e.phase for e in week.starts.values())
-    lost = Counter(e.facts["reason"] for e in week.starts.values() if e.phase == L.UNCREDITED)
-    print(f"seed {seed} {week.status} booked={dict(week.rounds)} server={len(week.game.accepted)} crashes={week.crashes} "
-          f"restarts={week.restarts} halts={len(week.halts)} faults={dict(faults)} steps={dict(steps)} "
-          f"ledger={dict(phases)} uncredited={dict(lost)} problems={problems(week)} {week.elapsed:.1f}s")
+    # alone: the first halt is the end. person: somebody comes six hours after each halt.
+    # retry: as person, and a refused match is tried again, which is not the default.
+    mode, seed, days = sys.argv[1], int(sys.argv[2]), float(sys.argv[3]) if len(sys.argv) > 3 else 8.0
+    week = simulate(seed, days, **MODES[mode])
+    print(mode, f"seed={seed}", *(f"{k}={v}" for k, v in week.summary().items()), f"{week.elapsed:.1f}s")
     if "-v" in sys.argv:
         for event, fields in week.rig.events:
             if event in ("exception", "recover"):

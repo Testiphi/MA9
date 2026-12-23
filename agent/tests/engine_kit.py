@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+from zlib import crc32
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -43,6 +44,17 @@ class Screen:
     buttons: tuple[str, ...] = ()
     words: tuple[str, ...] = ()
     moved: int = 0      # Differs while a control is still animating.
+
+
+def car(balance, *words, page="detail", buttons=(), **facts):
+    """A car page that proves everything a start needs. ``words`` are printed where a session expects its button."""
+    blue, coins = balance
+    return Screen(page, dict(dict(blue_tokens=blue, coins=coins, touchdrive=True), **facts), buttons, words)
+
+
+def differing(before, after):
+    """Like the comparison of two pictures. Every other screen differs in a place of its own."""
+    return frozenset() if before == after else frozenset({(crc32(repr(after).encode()), 0)})
 
 
 def rows(*words):
@@ -85,7 +97,7 @@ class Rig:
         self.ledger = StartLedger(self.folder / "starts.jsonl", self.clock.wall)
         observer = Observer(self._capture, self._read, self.catalog, self.clock, lambda: self.stop)
         self.gateway = Gateway(observer, self._press, self.ledger, journal=self.journal,
-                               moved=lambda a, b, box: (a.page, a.moved) != (b.page, b.moved))
+                               moved=lambda a, b, box: (a.page, a.moved) != (b.page, b.moved), changed=differing)
         return self
 
     def _capture(self):
