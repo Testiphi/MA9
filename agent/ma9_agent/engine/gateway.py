@@ -7,12 +7,15 @@ no effect for spending, so a purchase cannot be asked for by name.
 Evidence is a run of frames that agree on the page, on the control and on every
 risk word of the whole frame. The frame before the input is read completely
 once more. When reading it took a while, the whole picture is compared with a
-newer capture, so a dialog that opened meanwhile stops the input wherever it is.
-Whatever looks different there has to look like it did on a frame that was read.
+newer capture, so whatever opened meanwhile stops the input wherever it is. A
+place that looks like on none of the frames that were read has to be read now.
+No place and no animation is exempt from that.
+
+The last of these checks runs right in front of the device: behind the logs of
+an activity on both hosts, and on Android also behind a pause of the player.
 """
 from __future__ import annotations
 
-from collections import Counter
 from dataclasses import dataclass, replace
 from enum import Enum
 from itertools import product
@@ -22,10 +25,13 @@ import re
 
 from ..screen_evidence import compact, only
 from ..screen_risk import SPEND
+from ..settlement_watch import SettlementWindow
 from ..viewport import layout_of_frame
+from .closeup import SCALES, add_rows
 from .evidence import Control, Observation, PageCatalog, Risk, Sighting, Tracker
-from .ledger import PRESSED, UNRESOLVED, Permit, StartBlocked, StartLedger, StartWithheld
+from .ledger import PRESSED, UNRESOLVED, LedgerError, Permit, StartBlocked, StartLedger, StartWithheld
 from .purse import Purse
+from .recovery import Fault, FaultError, storage_failed
 
 
 class Effect(str, Enum):
@@ -56,7 +62,8 @@ POLICIES: Mapping[Effect, Policy] = {
 _HAZARD_LABEL = re.compile(_CLOSE)
 _START_LABEL = POLICIES[Effect.START_RACE].labels
 # Daily events print the ticket icon and its number behind the word. Their session has verified both.
-_START_WORD = re.compile(r"(?:开始(?:比赛)?|PLAY|START)[今令又A]?!?[012]?")
+_START_WORD = re.compile(r"(?:开始(?:比赛)?|PLAY|START)[今令又A]?!?([012])?")
+PULSE = "start_in_pulse"   # The only doubt that says nothing against a start. The next frame decides.
 # Labels are short, so this list can be far broader than one applied to a whole frame.
 # "跳过" is left out on purpose: it is a page of its own, declared by the workflow that owns it.
 _SPENDING_LABEL = re.compile(
@@ -83,6 +90,23 @@ class Dispatch:
 
 
 @dataclass(frozen=True)
+class Request:
+    """What a workflow asks for, and how its control is found on a frame."""
+
+    name: str
+    effect: Effect
+    permit: Permit | None
+    find: Callable[[Sighting], Control | None]
+
+    def target(self, seen: Sighting) -> Control | None:
+        """With a permit a control only exists on frames that leave no doubt about its start."""
+        return None if self.permit and self.permit.doubt(seen) else self.find(seen)
+
+    def idle(self, seen: Sighting) -> bool:
+        return self.permit is not None and self.permit.doubt(seen) == PULSE
+
+
+@dataclass(frozen=True)
 class Proof:
     """A control that may be pressed, and what was seen for it."""
 
@@ -92,20 +116,33 @@ class Proof:
     at: float        # When the latest picture was taken that agrees with them.
 
 
+class Outdated(RuntimeError):
+    """The page changed before an input that is not a start reached the device. Nothing was sent."""
+
+
 class Stopped(RuntimeError):
     """The player or host asked to stop. Never treated as a failure."""
+
+
+def _no_picture(exc: Exception) -> bool:
+    """One capture or one reading failed. That says nothing about the run, and nothing was sent because of it."""
+    return (isinstance(exc, (RuntimeError, OSError, ValueError)) and not storage_failed(exc)
+            and not isinstance(exc, (Stopped, Outdated, LedgerError, StartBlocked, FaultError)))
 
 
 class Observer:
     """Owns capture and OCR, and numbers every frame."""
 
     SLOW = .5            # Seconds a capture usually stays below.
+    QUICK = .18          # A device that reads a frame in this time reads a changed one completely.
 
     def __init__(self, capture: Callable[[], Any], recognize: Callable[[Any], list], catalog: PageCatalog,
-                 clock, stopping: Callable[[], bool]):
-        self._capture, self._recognize = capture, recognize
+                 clock, stopping: Callable[[], bool], *, parts: Callable[[Any, list, float], list | None] | None = None):
+        # ``recognize(frame)`` reads a whole frame, ``parts(frame, places, scale)`` only some places of it, enlarged.
+        self._capture, self._recognize, self._parts = capture, recognize, parts
         self.catalog, self.clock, self.stopping = catalog, clock, stopping
         self.seq = 0
+        self.reading = math.inf        # Seconds the latest complete reading took.
 
     def check(self):
         if self.stopping():
@@ -123,10 +160,52 @@ class Observer:
 
     def look(self) -> Sighting:
         """One frame, read completely."""
-        shot = self.glance()
+        return self._read(self.glance())
+
+    def _read(self, shot: Observation) -> Sighting:
+        began = self.clock.monotonic()
         rows = tuple(self._recognize(shot.frame))
+        self.reading = self.clock.monotonic() - began
         self.check()
-        return self.catalog.read(Observation(shot.seq, shot.at, shot.frame, rows))
+        return self.catalog.read(replace(shot, rows=rows))
+
+    def identify(self, frame) -> Sighting:
+        """Read a frame that an activity captured. It never counts as a frame of the engine."""
+        rows = tuple(self._recognize(frame))
+        self.check()
+        return self.catalog.read(Observation(0, self.clock.monotonic(), frame, rows))
+
+    def reread(self, seen: Sighting, fresh: Observation, cells: Cells, box=None) -> Sighting | None:
+        """The newer picture, as good as read completely.
+
+        A slow device reads only where it differs from the frames that were read before, and a second time larger if the
+        picture is still new enough then. Every word that touches such a place is read again as a whole. The page, its
+        controls and all risk words are then judged from the beginning. ``box`` is read again in any case. None when the
+        host cannot read a part of a frame.
+        """
+        if self._parts is None:
+            return None
+        if self.reading <= self.QUICK:
+            return self._read(fresh)
+        if box:
+            x, y, w, h = box
+            cells |= _box_cells((x, y, x + w, y + h), fresh.frame.shape)
+        places = _areas(cells, fresh.frame.shape, [r["box"] for r in seen.obs.rows if r.get("box")])
+        rows = [r for r in seen.obs.rows if not any(_overlap(p, r.get("box")) for p in places)]
+        new = []
+        for scale in SCALES if places else ():
+            began = self.clock.monotonic()
+            found = self._parts(fresh.frame, places, scale)
+            self.check()
+            if found is None:
+                if scale == SCALES[0]:
+                    return self._read(fresh)     # Too much of the picture is new.
+                break
+            new = add_rows(new, found)
+            now = self.clock.monotonic()
+            if now + (now - began) - fresh.at > self.QUICK:
+                break
+        return self.catalog.read(replace(fresh, rows=(*rows, *new)))
 
     def shows(self, page: str, *, looks=5) -> bool:
         """Is this page open? For pages that forbid something, so a single frame that says so is enough."""
@@ -155,37 +234,112 @@ GRID = 64, 36        # Cells of 20 pixels on the 720p canvas. A short word fills
 Cells = frozenset    # Of (column, row).
 
 
-def changed_cells(before, after, *, limit=12.0) -> Cells:
-    """Where the whole picture differs. A resting page of the game differs nowhere, apart from its badges."""
+def changed_cells(before, after, *, limit=12.0, level=16, strokes=6) -> Cells:
+    """Where the whole picture differs. A resting page of the game differs nowhere, apart from its badges.
+
+    The mean of a cell shows a shade. A faint word covers little of a cell and hides in it, so the pixels that differ
+    clearly are counted as well: fewer than ``strokes`` of them were never legible for the OCR of the project.
+    """
     import cv2
     import numpy as np
 
     if before.shape != after.shape:
         return Cells(product(range(GRID[0]), range(GRID[1])))
-    rows, columns = np.nonzero(cv2.resize(cv2.absdiff(before, after), GRID, interpolation=cv2.INTER_AREA)
-                               .max(axis=2) > limit)
+    apart = cv2.absdiff(before, after)
+    clear = (apart.max(axis=2) > level).astype(np.float32)
+    share = cv2.resize(clear, GRID, interpolation=cv2.INTER_AREA) * (clear.size / (GRID[0] * GRID[1]))
+    shade = cv2.resize(apart, GRID, interpolation=cv2.INTER_AREA).max(axis=2)
+    rows, columns = np.nonzero((shade > limit) | (share > strokes - .5))
     return Cells(zip(columns.tolist(), rows.tolist()))
+
+
+def _box_cells(bounds, shape) -> Cells:
+    across, down = GRID[0] / shape[1], GRID[1] / shape[0]
+    left, top, right, bottom = bounds
+    return Cells(product(range(max(0, math.floor(left * across)), min(GRID[0], math.ceil(right * across))),
+                         range(max(0, math.floor(top * down)), min(GRID[1], math.ceil(bottom * down)))))
 
 
 def lively_cells(seen: Sighting) -> Cells:
     """The places of this page that are known to shimmer by themselves."""
     if not seen.spec.lively:
         return Cells()
-    layout, (height, width) = layout_of_frame(seen.obs.frame), seen.obs.frame.shape[:2]
-    out = set()
-    for area, anchor in seen.spec.lively:
-        l, t, r, b = layout.bounds_ltrb_to_canvas(area, anchor, v_anchor="top")
-        across, down = GRID[0] / width, GRID[1] / height
-        out.update(product(range(math.floor(l * across), math.ceil(r * across)),
-                           range(math.floor(t * down), math.ceil(b * down))))
-    return Cells(out)
+    frame = seen.obs.frame
+    place = layout_of_frame(frame).bounds_ltrb_to_canvas
+    return Cells().union(*(_box_cells(place(area, anchor, v_anchor=vertical), frame.shape)
+                           for area, anchor, vertical in seen.spec.lively))
+
+
+def _overlap(place, box) -> bool:
+    if not box:
+        return False
+    x, y, w, h = box
+    return place[0] < x + w and x < place[2] and place[1] < y + h and y < place[3]
+
+
+def _areas(cells: Cells, shape, boxes) -> list[tuple[int, int, int, int]]:
+    """Few rectangles around these cells, with a cell of margin, that cut through no word of ``boxes``."""
+    import cv2
+    import numpy as np
+
+    mask = np.zeros(GRID[::-1], np.uint8)
+    for column, row in cells:
+        mask[row, column] = 1
+    _, _, stats, _ = cv2.connectedComponentsWithStats(cv2.dilate(mask, np.ones((3, 3), np.uint8)))
+    across, down = shape[1] / GRID[0], shape[0] / GRID[1]
+    todo = [(math.floor(x * across), math.floor(y * down), math.ceil((x + w) * across), math.ceil((y + h) * down))
+            for x, y, w, h, _ in stats[1:].tolist()]
+    boxes, done = list(boxes), []
+    while todo:
+        place = todo.pop()
+        touched = [b for b in boxes if _overlap(place, b)]
+        others = [p for p in (*todo, *done) if _overlap(place, (p[0], p[1], p[2] - p[0], p[3] - p[1]))]
+        if not touched and not others:
+            done.append(place)
+            continue
+        boxes = [b for b in boxes if b not in touched]
+        todo, done = [p for p in todo if p not in others], [p for p in done if p not in others]
+        around = [place, *others, *((x - 4, y - 4, x + w + 4, y + h + 4) for x, y, w, h in touched)]
+        todo.append((max(0, min(p[0] for p in around)), max(0, min(p[1] for p in around)),
+                     min(shape[1], max(p[2] for p in around)), min(shape[0], max(p[3] for p in around))))
+    return done
+
+
+class _LastCheck(SettlementWindow):
+    """Asked by either host immediately before an input leaves for the device, however long its caller took.
+
+    The kernel already has such a place for the inputs of a settlement: ``mp_control.click`` asks after everything
+    it prepares, and the port of Android asks again after a pause.
+    """
+
+    def __init__(self, ask: Callable[[], Any]):
+        super().__init__(math.inf)
+        self._ask, self.passed, self.refused = ask, False, None
+
+    def check(self):
+        pass         # The time limits of the run are part of the question.
+
+    def ask(self):
+        try:
+            self._ask()
+        except Exception as exc:
+            self.refused = exc     # Also when the activity catches it.
+            raise
+
+    def check_input(self, kind=None):
+        if self.refused:
+            raise self.refused
+        if kind is not None and self.passed:
+            raise RuntimeError("one permission sends one input")
+        self.ask()
+        self.passed = True
 
 
 class Gateway:
     DANGER_FRAMES = 3    # Not pressing is always safe, so one bad frame never ends a run.
     SPENDING = frozenset({"spending_label", "hazard_page", "spending_dialog"})
     AGED = .25           # Seconds after which evidence needs another look at the pixels.
-    RESTLESS = 3         # Times a place has to change on a page without a Start before that counts as an animation.
+    REREADS = 3          # Times a picture that keeps changing is read again before the input is given up for now.
     LOOKS = 12           # Frames an activity may use to prove its Start button.
 
     def __init__(self, observer: Observer, tap: Callable[[int, int], bool], ledger: StartLedger,
@@ -193,52 +347,53 @@ class Gateway:
         self.observer, self._tap, self.ledger = observer, tap, ledger
         self.tracker, self.purse = Tracker(), Purse()
         self._moved, self._changed, self._journal = moved, changed, journal
-        self._moves: tuple[str | None, Counter] = None, Counter()   # How often each place of this page changed late.
 
     def look(self) -> Sighting:
-        sighting = self.observer.look()
+        return self._saw(self.observer.look())
+
+    def _saw(self, sighting: Sighting) -> Sighting:
         self.tracker.push(sighting)
+        self.purse.watch(sighting)
         return sighting
 
     def foreign_input(self):
         """Something else sent inputs. Earlier sightings no longer apply."""
         self.tracker.reset()
-        self._moves = None, Counter()
+        self.purse.interrupt()
 
     def review(self, control: str, effect: Effect, permit: Permit | None = None) -> Dispatch:
         """Every precondition of an input, in one place and without side effects."""
-        return self._review(lambda seen: seen.read.controls.get(control), control, effect, permit)
+        return self._review(_named(control, effect, permit))
 
     def press(self, control: str, effect: Effect, permit: Permit | None = None) -> Dispatch:
         """Press a control of the current page. A start needs a permit, and nothing else may have one."""
-        return self._deliver(lambda seen: seen.read.controls.get(control), control, effect, permit,
-                             lambda target: self._tap(*target.point))
+        return self._deliver(_named(control, effect, permit), lambda target: self._tap(*target.point))
 
     def start_at(self, point: tuple[int, int], pages: frozenset[str], permit: Permit,
                  send: Callable[[], Any]) -> Dispatch:
         """Start for an activity that sends the tap itself. The same proof, only the button is named by its place."""
         self.foreign_input()
+        request = Request("start", Effect.START_RACE, permit, lambda seen: _start_word(seen, point, pages, permit.price))
         result = Dispatch(Verdict.HOLD, "not_seen")
         for _ in range(self.LOOKS):
             if (seen := self.look()).page in pages:
                 self.purse.read(seen.facts)   # Raises when the account has less than the activity believes.
-            result = self._deliver(lambda seen: _start_word(seen, point, pages), "start", Effect.START_RACE, permit,
-                                   lambda target: send())
+            result = self._deliver(request, lambda target: send())
             if result.verdict is not Verdict.HOLD:
                 break
             self.observer.clock.sleep(.2)
         return result
 
-    def _review(self, find, name: str, effect: Effect, permit: Permit | None) -> Dispatch:
-        now, policy = self.tracker.last, POLICIES[effect]
+    def _review(self, request: Request) -> Dispatch:
+        now, permit, effect = self.tracker.last, request.permit, request.effect
+        policy = POLICIES[effect]
         hold = lambda reason: Dispatch(Verdict.HOLD, reason)
         veto = lambda reason: Dispatch(Verdict.VETO, reason)
         if now is None or now.page is None or now.spec is None:
             return hold("no_page")
-        find = _proven(find, permit)
-        target = find(now)
+        target = request.target(now)
         if target is None:
-            return hold(permit and permit.doubt(now) or f"no_control:{name}")
+            return hold(permit and permit.doubt(now) or f"no_control:{request.name}")
         label = target.label.strip().upper()
         starting = effect is Effect.START_RACE
         if starting != (permit is not None):
@@ -259,117 +414,177 @@ class Gateway:
                 return veto("spending_dialog")
             if risk.level > policy.risk:
                 return hold("risk:" + ",".join(risk.words))
-        frames = self.tracker.agreeing(find, strict=starting)
+        frames = self.tracker.agreeing(request.target, strict=starting, idle=request.idle)
         # A tolerated word still costs one more agreeing frame than a clean page.
         if (len(frames) < policy.frames + (risk.level > Risk.CLEAR)
                 or now.obs.at - frames[-1].obs.at < policy.span):
             return hold("unstable")
         return Dispatch(Verdict.SENT)
 
-    def _deliver(self, find, name: str, effect: Effect, permit: Permit | None,
-                 send: Callable[[Control], Any]) -> Dispatch:
-        proof = self._prove(find, name, effect, permit)
+    def _deliver(self, request: Request, send: Callable[[Control], Any]) -> Dispatch:
+        proof = self._prove(request)
         if isinstance(proof, Dispatch):
             return proof
-        self._journal("press", page=proof.seen.page, control=name, label=proof.target.label, effect=effect.value)
-        if permit is None:
-            return self._send(lambda: send(proof.target))
-        self.ledger.arm(permit)  # Raises, and so prevents the input, unless this is durable.
-        target = self._confirm(permit, proof, lambda: self._prove(find, name, effect, permit))
-        sent = self._send(lambda: send(target))
-        if sent.verdict is Verdict.SENT:
+        self._journal("press", page=proof.seen.page, control=request.name, label=proof.target.label,
+                      effect=request.effect.value)
+        if request.permit is None:
+            def ask():
+                nonlocal proof
+                self.observer.check()
+                try:
+                    fresh = self._current(proof, request)
+                except Exception as exc:
+                    if _no_picture(exc):
+                        raise Outdated from exc
+                    raise
+                if isinstance(fresh, Dispatch) or not fresh.target.same(proof.target):
+                    raise Outdated
+                proof = fresh
+        else:
+            if reason := request.permit.expired():
+                raise StartWithheld(reason)      # Proving it took until now. Nothing was recorded yet.
+            self.ledger.arm(request.permit)  # Raises, and so prevents the input, unless this is durable.
+            proof = self._confirm(request, proof)
+
+            def ask():
+                nonlocal proof
+                proof = self._confirm(request, proof, proof.target)
+        sent = self._send(lambda: send(proof.target), ask)
+        if sent.verdict is Verdict.SENT and request.permit:
             self.ledger.advance(PRESSED)
         return sent
 
-    def _prove(self, find, name: str, effect: Effect, permit: Permit | None) -> Proof | Dispatch:
+    def _prove(self, request: Request) -> Proof | Dispatch:
         """One more complete look on top of the frames so far, and a last one at the pixels if that took a while."""
-        verdict = self._review(find, name, effect, permit)
+        verdict = self._review(request)
         if not verdict.dispatched:
             return verdict
-        seen = self.look()
-        verdict = self._review(find, name, effect, permit)  # Any change started the count over and holds here.
+        self.look()
+        proof = self._proof(request)  # Any change started the count over and holds here.
+        return proof if isinstance(proof, Dispatch) else self._current(proof, request)
+
+    def _proof(self, request: Request) -> Proof | Dispatch:
+        """What the frames so far prove, the latest of them included."""
+        verdict = self._review(request)
         if not verdict.dispatched:
             return verdict
+        seen = self.tracker.last
         if seen.read.provisional:
             return Dispatch(Verdict.HOLD, "provisional")
-        read = tuple(s.obs.frame for s in self.tracker.agreeing(_proven(find, permit), strict=permit is not None))
-        proof = Proof(seen, find(seen), read, seen.obs.at)
-        return self._current(proof, effect) or Dispatch(Verdict.HOLD, "changed_while_reading")
+        frames = self.tracker.agreeing(request.target, strict=request.permit is not None, idle=request.idle)
+        return Proof(seen, request.target(seen), tuple(s.obs.frame for s in frames), seen.obs.at)
 
-    def _current(self, proof: Proof, effect: Effect) -> Proof | None:
-        """The same proof, no older than a moment. None when the picture has changed since.
+    def _current(self, proof: Proof, request: Request) -> Proof | Dispatch:
+        """The same proof, no older than a moment.
 
-        Whatever looks different has to look as it did on one of the frames that were read. A badge that blinks does.
-        Anything new does not, wherever it is, unless the page declares that this place shimmers by itself. Pages
-        without a Start can have large animations. There a place is also excused after it changed again and again
-        while the page was read completely in between and nothing was wrong with it, so no page waits forever.
+        Every place of a newer picture has to look as on one of the frames that were read, as a badge that blinks does.
+        Any other place is new, and is read before anything is sent, with the same veto of the whole frame. Next to a
+        Start only the places that are known to shimmer may be read so. Everything else there starts over.
         """
-        if self.observer.clock.monotonic() - proof.at <= self.AGED:
-            return proof
-        seen, fresh = proof.seen, self.observer.glance()
-        news = Cells.intersection(*(self._changed(frame, fresh.frame) for frame in proof.read))
-        news -= news and lively_cells(seen)
-        if effect is not Effect.START_RACE:
-            page, moves = self._moves if self._moves[0] == seen.page else (seen.page, Counter())
-            moves.update(news)
-            self._moves = page, moves
-            news = Cells(cell for cell in news if moves[cell] <= self.RESTLESS)
-        # The dialog that is being closed is supposed to look like one.
-        offered = not seen.spec.hazard and self.observer.catalog.visual(fresh.frame)
-        if not news and not offered and not self._moved(seen.obs.frame, fresh.frame, proof.target.box):
-            return replace(proof, at=fresh.at)
-        self._journal("changed", page=seen.page, effect=effect.value, cells=len(news), some=sorted(news)[:6])
-        self.tracker.reset()
-        return None
+        clock, starting = self.observer.clock, request.effect is Effect.START_RACE
+        for _ in range(self.REREADS):
+            if clock.monotonic() - proof.at <= self.AGED:
+                return proof
+            seen, fresh = proof.seen, self.observer.glance()
+            news = Cells.intersection(*(self._changed(frame, fresh.frame) for frame in proof.read))
+            moved = self._moved(seen.obs.frame, fresh.frame, proof.target.box)
+            # The dialog that is being closed is supposed to look like one.
+            offered = not seen.spec.hazard and self.observer.catalog.visual(fresh.frame)
+            if not (news or moved or offered):
+                return replace(proof, at=fresh.at)
+            again = None
+            if not offered and not (starting and news - lively_cells(seen)):
+                again = self.observer.reread(seen, fresh, news, proof.target.box if moved else None)
+            if again is None:
+                self._journal("changed", page=seen.page, effect=request.effect.value, cells=len(news),
+                              some=sorted(news)[:6])
+                self.tracker.reset()
+                return Dispatch(Verdict.HOLD, "changed_while_reading")
+            self.tracker.push(again)    # Not the purse: the balance on it was compared, but not read once more.
+            proof = self._proof(request)
+            if isinstance(proof, Dispatch):
+                return proof
+        return proof if clock.monotonic() - proof.at <= self.AGED else Dispatch(Verdict.HOLD, "keeps_changing")
 
-    def _confirm(self, permit: Permit, proof: Proof | Dispatch, again: Callable[[], Proof | Dispatch]) -> Control:
-        """Recording a start takes time as well, so everything that can forbid it is asked once more.
+    def _confirm(self, request: Request, proof: Proof, target: Control | None = None) -> Proof:
+        """Recording a start and handing it over take time as well, so everything that can forbid it is asked again.
 
         Nothing was sent yet. If only the picture changed, the page may be proven again from the beginning for a
-        while. A start that is not sent in the end stays open: this process knows, but only a person releases it.
+        while, with the button where the tap will land. A start that is not sent in the end stays open: this process
+        knows, but only a person releases it.
         """
+        permit = request.permit
         try:
             for _ in range(self.LOOKS):
-                proof = proof if isinstance(proof, Dispatch) else self._current(proof, Effect.START_RACE)
-                self.observer.check()
-                if reason := self.ledger.veto() or permit.expired():
-                    break
-                if isinstance(proof, Proof):
-                    return proof.target
-                reason = "page_changed"
-                self.observer.clock.sleep(.2)
-                self.look()
-                proof = again()
+                try:
+                    if isinstance(proof, Proof):
+                        proof = self._current(proof, request)
+                    self.observer.check()
+                    if reason := self.ledger.veto() or permit.expired():
+                        break
+                    if isinstance(proof, Proof) and (target is None or proof.target.same(target)):
+                        return proof
+                    reason = "page_changed"
+                    self.observer.clock.sleep(.2)
+                    self.look()
+                    proof = self._prove(request)
+                except Exception as exc:
+                    if not _no_picture(exc):
+                        raise
+                    self._journal("no_picture", error=type(exc).__name__)
+                    reason, proof = "no_picture", Dispatch(Verdict.HOLD, "no_picture")
         except Stopped:
             reason = "stopped"
         self.ledger.advance(UNRESOLVED, reason=f"not_sent:{reason}")
         self._journal("not_sent", id=permit.entry.id, reason=reason)
         if reason == "stopped":
             raise Stopped
-        raise (StartBlocked if reason == "page_changed" else StartWithheld)(f"not_sent:{reason}")
+        raise (StartBlocked if reason in ("page_changed", "no_picture") else StartWithheld)(f"not_sent:{reason}")
 
-    def _send(self, send: Callable[[], Any]) -> Dispatch:
-        self.foreign_input()
+    def _send(self, send: Callable[[], Any], ask: Callable[[], None]) -> Dispatch:
+        """Hand the input over. ``ask`` runs here, and again at the last point before the device."""
+        last = _LastCheck(ask)
         try:
-            return Dispatch(Verdict.SENT if send() else Verdict.UNSURE)
-        except Stopped:
+            last.ask()
+            with last:
+                try:
+                    done = send()
+                finally:
+                    if last.refused:       # Whatever the activity made of it.
+                        raise last.refused
+            if not done:
+                self.observer.check()      # A host that was told to stop answers no as well.
+            return Dispatch(Verdict.SENT if done else Verdict.UNSURE)
+        except Outdated:
+            return Dispatch(Verdict.HOLD, "changed_while_reading")
+        except (Stopped, StartBlocked, LedgerError, FaultError):
             raise
         except Exception as exc:
-            # The device may have acted before failing to answer.
             self._journal("press_error", error=type(exc).__name__)
+            if storage_failed(exc):
+                raise FaultError(Fault.HOST, f"storage_failed:{type(exc).__name__}") from exc
+            if exc is last.refused:
+                raise          # The question itself failed, so nothing was sent. A start stays recorded.
+            # The device may have acted before failing to answer.
             return Dispatch(Verdict.UNSURE, type(exc).__name__)
+        finally:
+            self.tracker.reset()
 
 
-def _proven(find: Callable[[Sighting], Control | None], permit: Permit | None):
-    """With a permit a control only exists on frames that leave no doubt about its start."""
-    return find if permit is None else lambda seen: None if permit.doubt(seen) else find(seen)
+def _named(control: str, effect: Effect, permit: Permit | None) -> Request:
+    return Request(control, effect, permit, lambda seen: seen.read.controls.get(control))
 
 
-def _start_word(seen: Sighting, point: tuple[int, int], pages: frozenset[str]) -> Control | None:
+def _start_word(seen: Sighting, point: tuple[int, int], pages: frozenset[str], price: int | None) -> Control | None:
     """The printed Start button around one point, only on the pages where its activity expects it."""
     if seen.page not in pages:
         return None
     x, y = point
     word = only(w for w in seen.obs.evidence.region((x - 110, y - 45, x + 130, y + 45), .65)
                 if _START_WORD.fullmatch(compact(w.text).upper()))
-    return Control("开始", word.point, (round(word.width) + 24, round(word.height) + 16)) if word else None
+    if not word:
+        return None
+    printed = _START_WORD.fullmatch(compact(word.text).upper())[1]
+    if None not in (printed, price) and int(printed) != price:
+        return None
+    return Control("开始", word.point, (round(word.width) + 24, round(word.height) + 16))
