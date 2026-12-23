@@ -2,7 +2,7 @@
 
 基线 `52e04018`（`codex/r31-verified`），分支 `refactor/game-state-machine`。
 
-这个分支新增了一套独立的状态机内核 `agent/ma9_agent/engine/`，用它跑通了经典多人和三类每日赛事（寻车、杯赛、狩猎）。现有生产入口（`main.py`、pipeline、`interface.json`）没有改动，内核通过单独的 Agent 启动。唯一改到的生产文件是 `global_garage_screen.py`，改动不影响输出。
+这个分支新增了一套独立的状态机内核 `agent/ma9_agent/engine/`，用它跑通了经典多人、试驾挑战、周末对决和三类每日赛事（寻车、杯赛、狩猎）。现有生产入口（`main.py`、pipeline、`interface.json`）没有改动，内核通过单独的 Agent 启动。唯一改到的生产文件是 `global_garage_screen.py`，改动不影响输出。
 
 **还没有在真实设备上跑过。** 下面的结论都来自离线验证，上机步骤见“融合方案”。
 
@@ -83,15 +83,39 @@ reserved → armed → pressed → accepted → entered → finished → settled
 ### 状态图
 
 ```
-经典多人  approach → lobby → choose → launch → matching → drive → settle
+多人赛事  approach → lobby → choose → launch → matching → drive → settle
                                                   │         └────────┴→ reconcile
                                                   └→ refused / reconcile
 每日赛事  ready → play → reconcile ⇄ collect
 ```
 
+经典、试驾和周末赛共用同一张多人图，差别只有三处：大厅里点哪张卡片、介绍页怎么读、由谁选车。前两处写在页面识别里，选车由适配器负责。
+
 `reconcile`（对账）是新进程发现有未结清记录时的唯一入口。它只观察，不发出自己的点击。
 
 `Chart.problems()` 在启动时检查整张图：未知出口、到不了的状态、没有上限的预算、单帧状态、发车之后能再次回到发车状态的路径、能发车的中断。有任何一项就拒绝运行。
+
+### 试驾挑战和周末对决
+
+`host.SeriesHost` 直接调用现有的 `EventSession`，没有改它的代码。分工如下：
+
+- **`EventSession`** 从介绍页打开车辆列表，巡检车池，选车，核对详情页。它在发车前停下，不会按“开始”。
+- **状态图** 随后重新确认详情页：连续 3 帧、性能分与选中的车一致、自动驾驶已开、有油。通过后才经账本发车。
+- **每局新建一个会话。** 赛事换期后标题和分数都会变，沿用旧会话会被误判为“赛事周期改变”。
+
+| 情况 | 处理 |
+|---|---|
+| 分数已满（试驾 6000，周末 3000） | 停到第二天再看一次。换期后分数归零，会自动继续 |
+| 大厅里没有这张卡片，或显示已结束 | 连续 3 帧确认后停放 2 小时。只是没读清则继续等，不算关闭 |
+| 车池全部没油，或没有符合条件的车 | 必须有完整巡检的证据才算，按 5 分钟到 1 小时递增停放 |
+| 巡检中断、读数前后不一致 | 不猜原因，退回状态图按当前画面处理，再重试 |
+| 匹配被拒 | 关闭提示后回到赛事车辆列表，这次不计发车 |
+| 试驾晋级奖励 | 整页每个文字都对得上才按“领取”，之后的蓝币和金币回执照常继续 |
+| 自动驾驶被关掉 | 用经典选车同一个函数打开，再重新核对 |
+
+默认允许使用低于满改 90% 的车，与现有的“一键持续运行”一致。只想用强车时加 `--strong-cars-only`，或传 `allow_weak: false`。
+
+任务顺序是每日赛事、试驾和周末赛、经典多人。试驾与周末赛之间按传入的先后排。
 
 ### 故障怎么恢复
 
@@ -122,15 +146,16 @@ Saleen、Praga、AMG、Halloween、DS、Arash、Countach、RTR、MKII 仍各有�
 
 | 内容 | 结果 |
 |---|---|
-| 全量测试 | 3307 个。有 3 个失败，改动前同样失败，见下 |
-| 新增测试 | 104 个，Python 3.12 下全部通过。安卓对应的 3.10（numpy 1.26.2）下跑了内核和车库的 102 个，也都通过 |
-| 一周模拟 | 8 个随机种子 × 8 天，每次 842～1219 场，全部跑到结束，没有违反约束 |
+| 全量测试 | 3325 个。有 3 个失败，改动前同样失败，见下 |
+| 新增测试 | 122 个，Python 3.12 下全部通过。安卓对应的 3.10（numpy 1.26.2）下跑了内核和车库的 120 个，也都通过 |
+| 一周模拟 | 12 个随机种子 × 8 天，每次 1174～2159 场，全部跑到结束，没有违反约束 |
+| 试驾和周末赛 | 真实的 `EventSession` 在内核里跑完整一局，从主页到结算返回。介绍页、车辆列表、详情页和晋级奖励用的是现有测试的合成画面，匹配到结算用真实截图 |
 | 真实截图回放 | 仓库里 30 张截图组成一整场：主页 → 发车 → 结算 → 通行证购买页（只按 X）→ 降段 → 大厅，每个按钮只按一次 |
 | 安卓桥接 | 同一整场回放经 `AndroidContextBridge` 跑通：1920×1080 物理像素点击，账本写入私有数据目录 |
 | 真实 MaaFramework + OCR 模型 | 用自定义控制器播放截图跑通一场，点击都落在正确按钮上 |
 | 车库新旧对比 | 12000 张带随机损坏的合成卡片，每个输出字段都相同 |
 
-模拟器同时注入 16 种故障，包括丢点击、弹窗、发车丢失、结果页丢失、客户端崩溃和卡死、账号冲突、误读、假消费词和进程被杀。它单独记录“服务器”上真实发生的比赛，再与账本对比，检查是否有重复发车、漏记或消费。去掉账本的历史加载后，检查能立刻报错，说明它确实有效。
+模拟器同时注入 17 种故障，包括丢点击、弹窗、发车丢失、结果页丢失、客户端崩溃和卡死、账号冲突、误读、大厅卡片读不清、假消费词和进程被杀。它也模拟赛事日历：周末赛只在周六、周日开放，试驾每周一换期，满分后再发车会被记为违规。它单独记录“服务器”上真实发生的比赛，再与账本对比，检查是否有重复发车、漏记或消费。去掉账本的历史加载后，检查能立刻报错，说明它确实有效。
 
 改动前就失败的三个测试：
 
@@ -145,7 +170,7 @@ Saleen、Praga、AMG、Halloween、DS、Arash、Countach、RTR、MKII 仍各有�
 | 步骤 | 做什么 | 通过标准 |
 |---|---|---|
 | 1 | 合入本分支。生产入口不变 | 现有测试通过；在存有截图的机器上运行 `garage_labels.py compare`，差异为 0 |
-| 2 | 真机预演：`python tools/run_engine.py --address 127.0.0.1:16384 --daily loot cups hunt` | 每个任务停在发车前；`debug/engine/journal.jsonl` 里没有 `veto` 和 `relocated` |
+| 2 | 真机预演：`python tools/run_engine.py --address 127.0.0.1:16384 --daily loot cups hunt --series weekend trial` | 每个任务停在发车前；`debug/engine/journal.jsonl` 里没有 `veto` 和 `relocated` |
 | 3 | 真机短跑，加 `--live --hours 2` | 账本里的发车次数与游戏记录一致，没有 `unresolved` |
 | 4 | 连续跑 24 小时，再跑一周 | 没有 `halted`；每个 `unresolved` 都能在日志里找到原因 |
 | 5 | 在 `runtime_action.py` 的 `ma9_mp_loop_run` 里加开关，选择时调用 `host.run_campaign`。安卓传入自己的 context | 两端行为一致。桌面打包清单要包含 `engine` 子目录 |
@@ -166,16 +191,17 @@ Saleen、Praga、AMG、Halloween、DS、Arash、Countach、RTR、MKII 仍各有�
 
 - `global_garage_screen.py`：如果主线新增了内嵌图片，合并时用 `tools/garage_labels.py` 转成数据。
 - `tools/check_vision_bundle.py`：现在会检查子目录里的模块。
-- 其余都是新文件。内核会调用 `select_mp_car_smart`、`run_td_strategy_race`、`recognize_mp_track_before_race`、`Loot` 和 `DailyEvents`，主线修改它们的签名时会被 `test_engine_host.py` 发现。
+- 其余都是新文件。内核会调用 `select_mp_car_smart`、`run_td_strategy_race`、`recognize_mp_track_before_race`、`EventSession`、`Loot` 和 `DailyEvents`，主线修改它们的签名时会被 `test_engine_host.py` 和 `test_engine_series.py` 发现。
 
 ## 7. 遗留风险
 
 - 没有真机数据，两端都是。点击后的等待时间、动画长度和页面覆盖率都要在步骤 2、3 校准。
 - 里程碑的“免费三选一”奖励页没有识别，会被当成卡住，处理方式是重启客户端。
-- 试驾和周末赛的 `EventSession` 还没有接入。
+- 试驾和周末赛的介绍页、车辆列表和晋级奖励页，仓库里没有真实截图，只用合成画面验证过。步骤 2 预演时要重点看这几页。
+- 周末赛结束后的奖励不会自动领取，仍由现有的“领取周末奖励”任务负责。
 - 每日赛事自己的页面不在页面目录里，仍由原会话识别。内核只接管发车、弹窗、结算和对账。
 - 对决防守页会被识别为车辆详情页。内核只会给自己选好的车发车，所以不会在那里发车，但会多走一次返回。
-- 发车结果不明时，这一次按已用计算，该赛事当天停止。这是有意偏保守，代价是该赛事当天剩余的时间不再运行。
+- 发车结果不明时，这一次按已用计算，该赛事当天停止。这是有意偏保守，代价是该赛事当天剩余的时间不再运行。周末赛只开两三天，受影响最大：12 次模拟里有 1 次只跑了 21 场，其余都在 48 场以上（满分约需 50 场）。
 - 本机 3.10 环境用的是 OpenCV 4.5.5，安卓用 4.5.1，后者没有 Python 3.10 的 Windows 安装包。
 - 每日会话的失败原因是一句话，由 `host.classify` 按关键词归类。改这些文案时要一起检查。
 
@@ -187,6 +213,7 @@ python agent/tests/engine_sim.py 101 8
 python tools/garage_labels.py check
 python tools/garage_labels.py compare --base 52e04018 --frames 截图目录 --ocr rows.json
 python tools/run_engine.py --address 127.0.0.1:16384
+python tools/run_engine.py --address 127.0.0.1:16384 --no-classic --series weekend trial
 ```
 
 状态文件都在 `debug/engine/`：`starts.jsonl` 是发车账本，不要手工删除；`board.json` 是任务进度；`journal.jsonl` 是日志，不含画面和账号信息。
