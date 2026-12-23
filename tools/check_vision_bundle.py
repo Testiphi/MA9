@@ -22,7 +22,8 @@ RESOURCE = BUNDLE + "assets/resource/"
 
 
 def verify_modules(archive, source):
-    expected = {f"ma9_agent/{path.stem}.pyc": path for path in source.glob("*.py")}
+    expected = {f"ma9_agent/{path.relative_to(source).with_suffix('.pyc').as_posix()}": path
+                for path in source.rglob("*.py")}
     present = [key for key in archive.namelist() if key.startswith("ma9_agent/") and key.endswith(".pyc")]
     if set(present) != expected.keys() or len(present) != len(expected):
         raise ValueError("APK Python 模块增减或重复 " + str(sorted(set(present) ^ expected.keys())))
@@ -48,9 +49,10 @@ def check_desktop(portable, *, root=ROOT):
     # Host, standalone diagnostics, package and editor entrypoints only.
     external = {"android_host", "global_garage_mfa_probe", "ma9_pack", "selection_editor"}
     count = 0
-    for path in sorted((root / "agent/ma9_agent").glob("*.py")) + [root / "agent/runtime_action.py"]:
+    engine = root / "agent/ma9_agent/engine"  # Packaged on the desktop only once an entry imports it.
+    for path in sorted((root / "agent/ma9_agent").rglob("*.py")) + [root / "agent/runtime_action.py"]:
         key = ".".join(path.relative_to(root / "agent").with_suffix("").parts).removesuffix(".__init__")
-        if key not in reader.toc and path.stem in external:
+        if key not in reader.toc and (path.stem in external or engine in path.parents):
             continue
         compiled = reader.extract(key)
         if not isinstance(compiled, CodeType) or compiled != compile(
