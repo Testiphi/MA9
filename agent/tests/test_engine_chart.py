@@ -3,38 +3,37 @@ from __future__ import annotations
 
 import json
 import unittest
+from unittest import mock
 
 from engine_kit import EPOCH, Rig, Screen, VirtualClock, spec
 from ma9_agent.engine import ledger as L
-from ma9_agent.engine.campaign import Campaign, Plan, game_day, next_game_day
+from ma9_agent.engine.campaign import REFRESH, Campaign, Plan, day_start, game_day, next_game_day
 from ma9_agent.engine.chart import (Budget, Chart, ChartError, Engine, Fail, Finish, Go, Interrupt, Outcome, Press,
                                     State, Wait)
 from ma9_agent.engine.gateway import Effect
-from ma9_agent.engine.recovery import DAY, HOUR, LADDERS, Fault, FaultError, Recovery, Rung, Step
+from ma9_agent.engine.recovery import (CONFLICTS, DAY, HARD, HOUR, LADDERS, Fault, FaultError, Recovery, Rung, Step,
+                                       ladders)
 
 SPECS = [spec(n) for n in ("home", "hub", "detail", "race", "result")] + [
     spec("notice", modal=True), spec("refused", modal=True), spec("shop", modal=True, hazard=True)]
 
 
-def states(**changes):
-    def launch(run, now):
-        if run.permit is None:
-            run.reserve()
-        return Press("开始", Effect.START_RACE, then="race")
+BEFORE = (600, 5000)
 
+
+def states(**changes):
     def raced(run, now):
-        run.ledger.advance(L.ENTERED)
+        run.saw(L.ENTERED)
         return Wait()
 
     def result(run, now):
-        run.ledger.advance(L.FINISHED)
-        run.ledger.advance(L.SETTLED)
-        return Finish("round")
+        run.saw(L.FINISHED)
+        return Finish("round" if run.settle(coins=2500, after=(600, 7500)).phase == L.BOOKED else "uncredited")
 
     table = dict(
         home=State("home", on=dict(home=lambda r, n: Press("进入", Effect.OPEN), hub=lambda r, n: Go("launch")),
                    exits=frozenset({"launch"}), effects=frozenset({Effect.OPEN})),
-        launch=State("launch", on=dict(detail=launch), waits=frozenset({"hub"}), exits=frozenset({"race"}),
+        launch=State("launch", on=dict(detail=press_start), waits=frozenset({"hub"}), exits=frozenset({"race"}),
                      effects=frozenset({Effect.START_RACE}), exhausted=Fail(Fault.TRANSIENT, "no_detail")),
         race=State("race", on=dict(race=raced, result=result), waits=frozenset({"detail"}),
                    exits=frozenset({"reconcile"}), exhausted=Go("reconcile")),
@@ -42,15 +41,19 @@ def states(**changes):
                         waits=frozenset({"detail", "home", "hub"}), exits=frozenset({"race"}), budget=Budget(20),
                         exhausted=Fail(Fault.START_UNKNOWN, "no_race")),
         refused=State("refused", on=dict(refused=lambda r, n: Press("X", Effect.DISMISS),
-                                         home=lambda r, n: Fail(Fault.NETWORK, "refused")),
+                                         home=lambda r, n: Fail(Fault.REFUSED, "refused")),
                       effects=frozenset({Effect.DISMISS})),
     )
     table.update(changes)
     return table
 
 
+def press_start(run, now):
+    return Press("开始", Effect.START_RACE, then="race", facts=dict(before=BEFORE))
+
+
 def refuse(run, now):
-    run.ledger.advance(L.REJECTED)
+    run.saw(L.REJECTED)
     return Go("refused")
 
 
@@ -91,8 +94,12 @@ class World:
             self.pending = [(self.rig.clock.now + d, p) for d, p in self.route.get((page, label), [])]
         return True
 
-    def run(self):
-        return Engine(self.chart, self.rig.gateway, self.rig.clock, journal=self.rig.journal).run("demo")
+    def run(self, job="demo", **options):
+        return Engine(self.chart, self.rig.gateway, self.rig.clock, journal=self.rig.journal, **options).run(job)
+
+    @property
+    def phases(self):
+        return [e.phase for e in self.rig.ledger.entries.values()]
 
 
 class EngineTests(unittest.TestCase):
@@ -133,22 +140,138 @@ class EngineTests(unittest.TestCase):
         self.assertEqual([e.phase for e in world.rig.ledger.entries.values()], [L.UNRESOLVED])
         self.assertEqual(world.rig.ledger.used("demo"), 1)
 
-    def test_a_new_process_resumes_an_open_race_without_pressing_start(self):
+    def test_a_new_process_accounts_for_an_open_race_without_pressing_start(self):
         world = World(self)
-        world.rig.ledger.arm(world.rig.ledger.reserve("demo"))
+        world.rig.ledger.arm(world.rig.ledger.reserve("demo", before=BEFORE, session=world.rig.gateway.purse.session))
         world.rig.open()
         world.page, world.pending = "race", [(10, "result")]
-        self.assertEqual(world.run().result, "round")
-        self.assertEqual(world.starts, 0)
+        self.assertEqual(world.run().result, "uncredited")   # Its receipt belongs to a session that is gone.
+        self.assertEqual((world.starts, world.phases), (0, [L.UNCREDITED]))
+
+    def test_an_open_start_is_only_answered_for_by_its_own_job(self):
+        for job, phase, preview in (("other", L.PRESSED, False), ("demo", L.UNRESOLVED, False), ("demo", L.ENTERED, True)):
+            with self.subTest(job=job, phase=phase, preview=preview):
+                world = World(self)
+                world.rig.ledger.arm(world.rig.ledger.reserve("demo"))
+                world.rig.ledger.advance(phase)
+                world.page = "result"
+                self.assertEqual(world.run(job, preview=preview).fault, Fault.START_UNKNOWN)
+                self.assertEqual((world.rig.taps, world.phases), ([], [phase]))
 
     def test_a_refused_match_closes_the_start_through_the_declared_exit(self):
         world = World(self)
         world.route["detail", "开始"] = [(1, "refused")]
         world.route["refused", "X"] = [(1, "home")]
         outcome = world.run()
-        self.assertEqual((outcome.fault, outcome.result), (Fault.NETWORK, "refused"))
+        self.assertEqual((outcome.fault, outcome.result), (Fault.REFUSED, "refused"))
         self.assertEqual(world.rig.ledger.used(), 0)
         self.assertEqual(world.starts, 1)
+
+    def activity(self, act, *effects, **options):
+        """A chart whose first state is an activity that may ask for a start by itself."""
+        launch = State("launch", run=act, exits=frozenset({"race"}), effects=frozenset(effects))
+        world = World(self, home=State("home", on=dict(home=lambda r, n: Go("launch")), exits=frozenset({"launch"})),
+                      launch=launch, **options)
+        world.screen, screen = lambda: Screen(world.page, buttons=("开始",), words=("开始",)), world.screen
+        world.rig.screen = world.screen
+        return world
+
+    def launch(self, run, taps, **facts):
+        return run.launch(lambda: taps.append(1) or True, at=(640, 312), pages=frozenset({"home"}),
+                          **{**dict(before=BEFORE), **facts})
+
+    def test_only_a_declared_state_may_start_whoever_asks(self):
+        for effects, preview, sent in (((), False, 0), ((Effect.OPEN,), False, 0), ((Effect.START_RACE,), True, 0),
+                                       ((Effect.START_RACE,), False, 1)):
+            taps = []
+
+            def act(run):
+                self.launch(run, taps)
+                run.saw(L.FINISHED)
+                run.settle(coins=1, after=(600, 5001))
+                return Finish("round")
+            world = self.activity(act, *effects)
+            outcome = world.run(preview=preview)
+            self.assertEqual((len(taps), outcome.fault), (sent, None if sent else Fault.BUG), (effects, preview))
+            self.assertEqual(world.phases, [L.BOOKED] * sent)
+
+    def test_a_page_handler_may_not_start_in_another_state(self):
+        world = World(self, home=State("home", on=dict(home=press_start), exits=frozenset({"launch"}),
+                                       effects=frozenset({Effect.OPEN})))
+        self.assertEqual((world.run().fault, world.rig.taps, world.phases), (Fault.BUG, [], []))
+        world = World(self)
+        self.assertEqual((world.run(preview=True).fault, world.starts, world.phases), (Fault.BUG, 0, []))
+
+    def test_a_run_never_asks_for_a_second_start(self):
+        taps = []
+
+        def act(run):
+            self.launch(run, taps)
+            run.saw(L.FINISHED)
+            run.settle(coins=1, after=(600, 5001))
+            self.launch(run, taps)
+        world = self.activity(act, Effect.START_RACE)
+        self.assertEqual((world.run().fault, len(taps), world.phases), (Fault.START_UNKNOWN, 1, [L.BOOKED]))
+
+    def test_a_start_needs_the_balance_before_it(self):
+        for before, fault in ((None, Fault.TRANSIENT), ((599, 5000), Fault.WALLET), ((600, 4999), Fault.WALLET)):
+            taps = []
+            world = self.activity(lambda run: self.launch(run, taps, before=before), Effect.START_RACE)
+            world.rig.gateway.purse.check(BEFORE)
+            self.assertEqual((world.run().fault, taps, world.phases), (fault, [], []))
+
+    def test_time_and_stop_are_checked_when_the_start_is_sent(self):
+        """An activity can take longer than the run has left."""
+        for late, result in (("deadline", "withheld"), ("run", "run_deadline"), ("stop", "stopped"), ("proof", "withheld")):
+            taps = []
+
+            def act(run):
+                world.rig.clock.sleep(1400 if late != "run" else 1600)
+                if late == "stop":
+                    world.rig.stop = True
+                return self.launch(run, taps)
+            world = self.activity(act, Effect.START_RACE)
+            ledger, clock = world.rig.ledger, world.rig.clock
+            limit = dict(deadline=1300, proof=clock.now + 1401).get(late)   # The last one ends during the proof.
+            ledger.veto = lambda: "deadline" if limit and clock.now >= limit else None
+            outcome = world.run()
+            self.assertEqual((outcome.result, taps, ledger.used(), ledger.in_flight), (result, [], 0, False), late)
+            # The campaign goes on after a run that took too long, so that one has to count as a failure.
+            self.assertEqual(outcome.fault, Fault.STUCK if late == "run" else None)
+
+    def test_a_start_that_was_held_is_recorded_as_it_was_sent(self):
+        balances, self.word = [(500, 1000), (500, 3400)], ""
+
+        def act(run):
+            for balance, word in zip(balances, ("", "开始")):
+                self.word = word
+                try:
+                    run.launch(lambda: True, at=(640, 312), pages=frozenset({"menu"}), before=balance)
+                except FaultError:
+                    continue
+            return Fail(Fault.TRANSIENT, "enough")
+        rig = Rig([spec("menu")], lambda: Screen("menu", words=(self.word,) if self.word else ()))
+        self.addCleanup(rig.close)
+        chart = Chart("held", "act", {"act": State("act", run=act, effects=frozenset({Effect.START_RACE}))})
+        with mock.patch.object(Chart, "checked", lambda chart, pages=None: chart):
+            Engine(chart, rig.gateway, rig.clock).run("a")
+        self.assertEqual((rig.ledger.current.phase, rig.ledger.current.facts["before"]), (L.PRESSED, (500, 3400)))
+
+    def test_a_state_is_not_entered_after_the_time_is_up_unless_a_race_is_running(self):
+        world = World(self)
+        world.rig.ledger.veto = lambda: "deadline" if "进入" in world.rig.taps else None
+        self.assertEqual((world.run().result, world.rig.taps), ("withheld", ["进入"]))
+        world = World(self)
+        world.rig.ledger.veto = lambda: "deadline" if world.starts else None
+        self.assertEqual((world.run().result, world.phases), ("round", [L.BOOKED]))
+
+    def test_a_session_fault_expires_the_receipts_of_the_session(self):
+        def activity(run):
+            raise FaultError(Fault.SESSION, "taken")
+        world = World(self, home=State("home", run=activity, exits=frozenset({"launch"})))
+        before = world.rig.gateway.purse.session
+        self.assertEqual(world.run().fault, Fault.SESSION)
+        self.assertNotEqual(world.rig.gateway.purse.session, before)
 
     def test_an_unexpected_known_page_restarts_from_the_beginning(self):
         world = World(self)
@@ -237,11 +360,48 @@ class RecoveryTests(unittest.TestCase):
         rare = Recovery()
         self.assertEqual({rare.plan("j", Fault.STUCK, EPOCH + i * 2 * HOUR).step for i in range(84)}, {Step.RETRY})
 
-    def test_money_and_storage_always_need_a_person(self):
-        for fault in (Fault.WALLET, Fault.HOST):
-            self.assertEqual(Recovery().plan("j", fault, EPOCH).step, Step.HALT)
+    def test_money_storage_and_unknown_starts_always_need_a_person(self):
+        for fault in (Fault.WALLET, Fault.HOST, Fault.START_UNKNOWN):
+            self.assertEqual([Recovery().plan("j", fault, EPOCH, open_start=o).step for o in (False, True)], [Step.HALT] * 2)
         self.assertNotIn(Step.RETRY, [r.step for r in LADDERS[Fault.SPENDING]])
-        self.assertNotIn(Step.RETRY, [r.step for r in LADDERS[Fault.START_UNKNOWN]])
+
+    def test_an_account_conflict_waits_then_takes_over_once_a_day(self):
+        def steps(choice, times):
+            recovery = Recovery(ladders(conflict=choice))
+            return [(p.step, p.delay) for p in (recovery.plan("j", Fault.SESSION, EPOCH + t) for t in times)]
+        halt, restart = (Step.HALT, 0.0), (Step.RESTART, 0.0)
+        self.assertEqual(steps("stop", (0,)), [halt])
+        self.assertEqual(steps("immediate", (0, HOUR)), [restart, halt])
+        self.assertEqual(steps("30m", (0, 1800, 2 * HOUR)), [(Step.PARK, 1800), restart, halt])
+        self.assertEqual(steps("60m", (0, 3600, 2 * HOUR)), [(Step.PARK, 3600), restart, halt])
+        self.assertEqual(LADDERS[Fault.SESSION], CONFLICTS["30m"])
+
+    def test_a_refused_match_ends_the_run_unless_the_player_chose_otherwise(self):
+        self.assertEqual(Recovery().plan("j", Fault.REFUSED, EPOCH).step, Step.HALT)
+        self.assertEqual(Recovery(ladders(retry_refused=True)).plan("j", Fault.REFUSED, EPOCH).step, Step.RETRY)
+        for bad in (dict(conflict="10m"), dict(conflict=None), dict(retry_refused=1)):
+            with self.assertRaises(ValueError):
+                ladders(**bad)
+
+    def test_with_an_open_start_the_client_is_never_restarted(self):
+        for fault in Fault:
+            recovery = Recovery()
+            plans = [recovery.plan("j", fault, EPOCH + i, open_start=True) for i in range(8)]
+            self.assertNotIn(Step.RESTART, [p.step for p in plans], fault)
+            self.assertEqual(plans[-1].step, Step.HALT, fault)
+            if fault in HARD - {Fault.SESSION}:
+                self.assertEqual(plans[0].step, Step.HALT, fault)
+
+    def test_looking_again_has_one_budget_for_every_symptom_and_outlasts_a_race(self):
+        recovery = Recovery()
+        plans = [recovery.plan("j", f, EPOCH + i, open_start=True)
+                 for i, f in enumerate((Fault.STUCK, Fault.CLIENT, Fault.NETWORK, Fault.BUG, Fault.LOST, Fault.STUCK))]
+        self.assertEqual([p.step for p in plans], [Step.RETRY] * 5 + [Step.HALT])
+        self.assertGreater(sum(p.delay for p in plans), 1800)
+
+    def test_a_ladder_with_one_step_twice_is_rejected(self):
+        with self.assertRaises(ValueError):
+            Recovery({**LADDERS, Fault.LOST: (Rung(Step.RETRY), Rung(Step.RETRY))})
 
     def test_limits_survive_a_restart_and_are_shared_for_device_faults(self):
         first = Recovery()
@@ -276,69 +436,216 @@ class CampaignTests(unittest.TestCase):
         self.addCleanup(self.rig.close)
         self.clock, self.restarts = self.rig.clock, []
 
-    def campaign(self, *jobs, restart=True, **options):
+    def campaign(self, *jobs, restart=True, stopping=lambda: False, preview=False, ladders=None, **options):
         plans = [Plan(j, priority=i, **options) for i, j in enumerate(jobs)]
-        return Campaign(plans, self.rig.ledger, self.clock, self.rig.folder / "board.json",
-                        restart=lambda: self.restarts.append(self.clock.wall()) or restart, journal=self.rig.journal)
+        return Campaign(plans, self.rig.ledger, self.clock, self.rig.folder / "board.json", stopping=stopping,
+                        restart=lambda: self.restarts.append(self.clock.wall()) or restart, journal=self.rig.journal,
+                        preview=preview, ladders=ladders)
+
+    def job(self, script, name="a", seconds=300):
+        return FakeJob(name, script if callable(script) else lambda n: script, self.clock, seconds)
+
+    def at(self, hour, minute=0, day=1):
+        """Move to a time of the China calendar, one day after the start of the test by default."""
+        self.clock.now += day_start(self.clock.wall()) + day * DAY + hour * HOUR + minute * 60 - self.clock.wall()
 
     def test_game_day_is_china_time(self):
         self.assertEqual(game_day(1_798_041_599), "2026-12-23")
         self.assertEqual(game_day(1_798_041_600), "2026-12-24")
         self.assertEqual(game_day(next_game_day(EPOCH)), "2026-12-24")
+        self.assertEqual(next_game_day(EPOCH), 1_798_041_600 + REFRESH)
 
     def test_empty_backs_off_while_another_job_runs(self):
-        empty = FakeJob("a", lambda n: done("empty"), self.clock)
-        busy = FakeJob("b", lambda n: done(), self.clock)
+        empty, busy = self.job(done("empty")), self.job(done(), "b")
         report = self.campaign(empty, busy).run(seconds=6 * HOUR)
         self.assertEqual(report.status, "deadline")
         self.assertGreater(report.rounds["b"], 60)
         self.assertLess(len(empty.runs), 12)
 
     def test_a_daily_goal_returns_after_the_reset(self):
-        job = FakeJob("a", lambda n: done("goal"), self.clock)
+        job = self.job(done("goal"))
         self.campaign(job).run(seconds=3 * DAY)
         self.assertEqual(len({game_day(t) for t in job.runs}), len(job.runs))
         self.assertGreaterEqual(len(job.runs), 3)
 
-    def test_an_unknown_start_parks_its_own_event_only(self):
-        lost = FakeJob("a", lambda n: failed(Fault.START_UNKNOWN), self.clock)
-        other = FakeJob("b", lambda n: done(), self.clock)
-        self.campaign(lost, other).run(seconds=10 * HOUR)
-        self.assertEqual(len(lost.runs), 1)
-        self.assertGreater(len(other.runs), 100)
-
-    def test_a_real_loss_halts_everything(self):
-        report = self.campaign(FakeJob("a", lambda n: failed(Fault.WALLET), self.clock)).run(seconds=DAY)
-        self.assertEqual((report.status, self.restarts), ("halted", []))
+    def test_faults_that_need_a_person_halt_everything(self):
+        for fault in (Fault.WALLET, Fault.HOST, Fault.START_UNKNOWN, Fault.REFUSED):
+            other = self.job(done(), "b")
+            report = self.campaign(self.job(failed(fault)), other).run(seconds=DAY)
+            self.assertEqual((report.status, self.restarts, other.runs), ("halted", [], []), fault)
 
     def test_a_dead_client_halts_after_bounded_restarts(self):
-        report = self.campaign(FakeJob("a", lambda n: failed(Fault.CLIENT), self.clock), restart=False).run(
-            seconds=7 * DAY)
+        report = self.campaign(self.job(failed(Fault.CLIENT)), restart=False).run(seconds=7 * DAY)
         self.assertEqual(report.status, "halted")
         self.assertLess(len(self.restarts), 60)
 
-    def test_three_unread_results_in_a_row_restart_the_client(self):
-        job = FakeJob("a", lambda n: done(confirmed=n > 3), self.clock)
-        self.campaign(job).run(seconds=6000)
+    def test_three_races_without_a_receipt_restart_the_client(self):
+        self.campaign(self.job(lambda n: done("round" if n > 3 else "uncredited"))).run(seconds=6000)
         self.assertEqual(len(self.restarts), 1)
 
-    def test_a_new_process_keeps_limits_and_parking(self):
-        job = FakeJob("a", lambda n: failed(Fault.START_UNKNOWN), self.clock)
-        self.campaign(job).run(seconds=HOUR)
-        self.campaign(job).run(seconds=HOUR)
-        self.assertEqual(len(job.runs), 1)
+    def test_an_uncredited_race_is_not_a_round(self):
+        report = self.campaign(self.job(lambda n: done("uncredited" if n % 2 else "round"))).run(seconds=3000)
+        self.assertEqual((report.rounds, self.restarts), (dict(a=5), []))
+
+    def open_start(self, job, phase=L.PRESSED):
+        self.rig.ledger.arm(self.rig.ledger.reserve(job))
+        return self.rig.ledger.advance(phase)
 
     def test_an_open_start_is_reconciled_by_its_owner_first(self):
-        def close(n):
-            if self.rig.ledger.in_flight:
-                self.rig.ledger.advance(L.UNRESOLVED)
-            return done("goal")
-        self.rig.ledger.arm(self.rig.ledger.reserve("b"))
+        self.open_start("b", L.FINISHED)
         order = []
-        a = FakeJob("a", lambda n: order.append("a") or done("goal"), self.clock)
-        b = FakeJob("b", lambda n: order.append("b") or close(n), self.clock)
-        self.campaign(a, b).run(seconds=600)
-        self.assertEqual(order[0], "b")
+
+        def close(n):
+            order.append("b")
+            if self.rig.ledger.in_flight:
+                self.rig.ledger.advance(L.UNCREDITED)
+            return done("goal")
+        self.campaign(self.job(lambda n: order.append("a") or done("goal")), self.job(close, "b")).run(seconds=900)
+        self.assertEqual(order, ["b", "a"])
+
+    def test_no_job_runs_and_no_client_restarts_while_a_start_is_unresolved(self):
+        """Not after a restart of the process, not on another day and not without the board."""
+        entry = self.open_start("a", L.UNRESOLVED)
+        for change in (lambda: None, self.rig.open, lambda: self.at(9), lambda: (self.rig.folder / "board.json").unlink(),
+                       lambda: (self.rig.folder / "board.json").write_text("broken")):
+            change()
+            jobs = [self.job(done(), n) for n in "ab"]
+            report = self.campaign(*jobs).run(seconds=2 * DAY)
+            self.assertEqual((report.status, [j.runs for j in jobs], self.restarts), ("halted", [[], []], []))
+            self.assertIn(f"--resolve-start {entry.id}", report.reason)
+        self.rig.ledger.release(entry.id)
+        self.assertGreater(self.campaign(self.job(done())).run(seconds=HOUR).rounds["a"], 5)
+
+    def test_a_start_of_a_job_that_is_not_part_of_the_campaign_locks_it(self):
+        for phase in (L.PRESSED, L.ENTERED, L.FINISHED):
+            entry, job = self.open_start("gone", phase), self.job(done())
+            self.assertEqual((self.campaign(job).run(seconds=DAY).status, job.runs), ("halted", []))
+            self.rig.ledger.release(entry.id)
+        self.open_start("a")       # A rehearsal cannot account for it either.
+        self.assertEqual((self.campaign(job, preview=True).run(seconds=DAY).status, job.runs), ("halted", []))
+
+    def test_an_open_start_is_looked_at_a_few_times_and_never_restarted(self):
+        self.open_start("a", L.ENTERED)
+        symptoms = (Fault.STUCK, Fault.CLIENT, Fault.NETWORK, Fault.BUG)
+        job, other = self.job(lambda n: failed(symptoms[n % 4])), self.job(done(), "b")
+        report = self.campaign(job, other).run(seconds=DAY)
+        self.assertEqual((report.status, len(job.runs), other.runs, self.restarts), ("halted", 6, [], []))
+        self.assertIn("--resolve-start", report.reason)
+
+    def test_a_taken_account_is_left_alone_for_half_an_hour_and_taken_back_once(self):
+        a, b = self.job(lambda n: failed(Fault.SESSION) if n < 3 else done()), self.job(done(), "b")
+        self.campaign(a, b).run(seconds=6000)
+        self.assertEqual((len(self.restarts), b.runs), (1, []))
+        self.assertGreaterEqual(a.runs[1] - a.runs[0], 1800)
+        report = self.campaign(self.job(failed(Fault.SESSION))).run(seconds=DAY)
+        self.assertEqual((report.status, len(self.restarts)), ("halted", 1))
+
+    def test_a_refused_match_can_be_retried_by_choice(self):
+        job = self.job(lambda n: failed(Fault.REFUSED) if n == 1 else done())
+        self.assertEqual(self.campaign(job, ladders=ladders(retry_refused=True)).run(seconds=HOUR).status, "deadline")
+        self.assertGreater(len(job.runs), 5)
+
+    def test_a_fallen_rating_ends_the_job_for_this_run_and_today(self):
+        for result in ("round", "guarded", "uncredited"):
+            a, b = self.job(done(result, guard="降段保护")), self.job(done(), "b")
+            report = self.campaign(a, b).run(seconds=2 * DAY)
+            self.assertEqual((len(a.runs), report.status), (1, "deadline"), result)
+            self.assertGreater(len(b.runs), 100)
+            again = self.job(done())     # A new process on the same day would come back to the lower league.
+            campaign = self.campaign(again)
+            campaign.board["a"].parked_until = next_game_day(self.clock.wall())
+            campaign.run(seconds=600)
+            self.assertEqual(again.runs, [])
+            (self.rig.folder / "board.json").unlink()
+
+    def test_a_campaign_whose_jobs_all_ended_says_why(self):
+        report = self.campaign(self.job(done("guarded", guard="降段保护"))).run(seconds=2 * DAY)
+        self.assertEqual((report.status, report.reason), ("finished", "a: 降段保护"))
+
+    def test_a_rehearsal_ends_every_job_and_leaves_no_trace(self):
+        jobs = [self.job(done("preview"), n) for n in "ab"]
+        self.assertEqual(self.campaign(*jobs, preview=True).run(seconds=DAY).status, "finished")
+        self.assertEqual([len(j.runs) for j in jobs], [1, 1])
+        real = self.job(done())
+        self.campaign(real).run(seconds=600)
+        self.assertTrue(real.runs)
+
+    def test_no_job_begins_after_the_time_is_up_and_the_veto_ends_with_the_run(self):
+        seen, ledger = [], self.rig.ledger
+
+        def script(n):
+            seen.append(ledger.veto())
+            return done("withheld" if ledger.veto() else "round")
+        report = self.campaign(self.job(script)).run(seconds=1000)
+        self.assertEqual((seen, report.status, report.rounds), ([None, None, None, "deadline"], "deadline", dict(a=3)))
+        self.assertIsNone(ledger.veto())
+        stop = []
+        job = self.job(lambda n: stop.append(1) or seen.append(ledger.veto()) or done("withheld"))
+        self.assertEqual(self.campaign(job, stopping=lambda: bool(stop)).run().status, "stopped")
+        self.assertEqual(seen[-1], "stopped")
+
+    # ---- Events around midnight. ---------------------------------------------------------------
+
+    def test_a_reached_goal_ends_the_run_and_not_the_next_one(self):
+        """The next run may have another goal. Without a new one it only looks once."""
+        for _ in range(2):
+            job = self.job(done("goal"))
+            campaign = self.campaign(job)
+            campaign.plans = [Plan(job, goal_is_daily=False)]
+            self.assertEqual((campaign.run().status, len(job.runs)), ("finished", 1))
+
+    def minutes(self, times):
+        """Minutes since the last midnight in China."""
+        return [round((t - day_start(t)) / 60) for t in times]
+
+    def test_a_missing_event_is_looked_for_again_then_the_client_restarts_once_a_day(self):
+        self.at(10)
+        job = self.job(done("missing"), seconds=60)
+        self.campaign(job, closed_delay=6 * HOUR).run(seconds=5 * HOUR)
+        self.assertEqual(self.minutes(job.runs), [600, 601, 602])
+        self.assertEqual(self.minutes(self.restarts), [602])
+        more = self.job(done("missing"), "b", seconds=60)         # The restart is shared by all events.
+        self.campaign(more).run(seconds=HOUR)
+        self.assertEqual((len(more.runs), len(self.restarts)), (2, 1))
+        self.at(10)
+        self.campaign(self.job(done("missing"), "b", seconds=60)).run(seconds=HOUR)
+        self.assertEqual(len(self.restarts), 2)
+
+    def test_nothing_is_concluded_before_the_daily_refresh(self):
+        for result in ("missing", "closed", "goal"):
+            with self.subTest(result):
+                self.restarts.clear()
+                self.at(0, 1)
+                job = self.job(lambda n: done(result if n == 1 else "round"), seconds=30)
+                self.campaign(job).run(seconds=600)
+                self.assertEqual((self.minutes(job.runs[:2]), self.restarts), ([1, 5], []))
+                (self.rig.folder / "board.json").unlink()
+
+    def test_an_event_of_the_new_day_is_not_entered_before_the_refresh(self):
+        self.at(23, 50)
+        daily, other = self.job(done(), seconds=60), self.job(done(), "b", seconds=60)
+        campaign = self.campaign(daily, other)
+        campaign.plans = [Plan(daily, priority=0, renewed_daily=True), Plan(other, priority=1)]
+        campaign.run(seconds=1800)
+        times = self.minutes(daily.runs)
+        self.assertFalse([t for t in times if t < 5])
+        self.assertEqual(self.minutes(other.runs), [0, 1, 2, 3, 4])
+        self.assertIn(5, times)
+
+    def test_a_restart_for_a_missing_event_is_spent_before_it_is_tried(self):
+        class Killed(BaseException):
+            pass
+
+        def restart():
+            self.restarts.append(1)
+            raise Killed
+        self.at(10)
+        campaign = self.campaign(self.job(done("missing"), seconds=60))
+        campaign.restart = restart
+        with self.assertRaises(Killed):
+            campaign.run()
+        self.campaign(self.job(done("missing"), seconds=60)).run(seconds=5 * HOUR)
+        self.assertEqual(len(self.restarts), 1)
 
     def test_a_corrected_host_clock_cannot_park_forever(self):
         job = FakeJob("a", lambda n: done(), self.clock)

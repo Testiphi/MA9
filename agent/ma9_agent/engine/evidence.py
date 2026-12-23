@@ -1,12 +1,14 @@
 """What one capture proves. One frame in, one page verdict out.
 
 Recognizers answer "which page is this, and which labelled controls does it
-offer". They never decide what to do. Risk words are graded here once, against
-the vocabulary the page itself declares, instead of being re-checked by every
-workflow with its own exceptions.
+offer". They never decide what to do. Risk words are graded here once for the
+whole frame, instead of being re-checked by every workflow with its own
+exceptions. A page may explain single rows whose meaning it can prove, such as
+the token card of a receipt. It cannot switch off a word for the whole frame.
 """
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass, field
 from enum import IntEnum
 from functools import cached_property
@@ -19,13 +21,14 @@ from ..screen_risk import PRICE_OR_CONFIRMATION, SPEND, price_near, spend_text, 
 
 
 class Risk(IntEnum):
-    """How strongly a frame suggests spending, after the page's own words are removed."""
+    """How strongly a frame suggests spending or asks for a decision."""
 
     CLEAR = 0
     GLYPH = 1   # A lone currency symbol. OCR invents these over artwork and avatars.
-    NOUN = 2    # A currency or advert is mentioned, nothing is offered.
-    OFFER = 3   # A spending verb, or a symbol attached to a number.
-    DIALOG = 4  # An offer together with a confirmation, or a purchase panel in pixels.
+    ASK = 2     # A price caption or a confirmation, with nothing offered. Notices look like this.
+    NOUN = 3    # A currency or advert is mentioned, nothing is offered.
+    OFFER = 4   # A spending verb, or a symbol attached to a number.
+    DIALOG = 5  # An offer together with a confirmation, or a purchase panel in pixels.
 
 
 _SYMBOL = re.compile(r"[¥￥$€£]|\d(?:元|円)")
@@ -38,18 +41,19 @@ class RiskReport:
     words: tuple[str, ...] = ()
 
 
-def assess_risk(rows, frame=None, *, vocabulary=frozenset(), visual=None) -> RiskReport:
-    """Grade negative evidence. ``vocabulary`` is content the identified page always prints."""
-    if visual is None:
-        from ..currency_guard import is_forbidden_purchase_visual
-        visual = is_forbidden_purchase_visual
-    rows = [r for r in rows if isinstance(r, Mapping)]
+def purchase_visual(frame) -> bool:
+    from ..currency_guard import is_forbidden_purchase_visual
+
+    return is_forbidden_purchase_visual(frame)
+
+
+def assess_risk(rows, frame=None, *, explained=(), visual=None) -> RiskReport:
+    """Grade negative evidence. ``explained`` are rows of this very frame whose meaning a page proved."""
+    rows = [r for r in rows if isinstance(r, Mapping) and not any(r is e for e in explained)]
     level, words = Risk.CLEAR, []
     cues = spend_text(rows, frame=frame)
     for hit in SPEND.finditer(cues):
         word = hit.group()
-        if word in vocabulary:
-            continue
         if _SYMBOL.fullmatch(word):
             # Attached to an amount it is a price, on its own it is noise.
             source = [r for r in rows if word[-1] in compact(r.get("text"))]
@@ -60,14 +64,14 @@ def assess_risk(rows, frame=None, *, vocabulary=frozenset(), visual=None) -> Ris
             grade = Risk.NOUN if _NOUN.fullmatch(word) else Risk.OFFER
         words.append(word)
         level = max(level, grade)
-    if level is Risk.OFFER:
-        asks = {m.group() for m in PRICE_OR_CONFIRMATION.finditer(cues + "|" + merged(rows))}
-        if asks - set(vocabulary):
-            level = Risk.DIALOG
-    if store_grid(rows, frame=frame) or (frame is not None and visual(frame)):
+    asks = [m.group() for m in PRICE_OR_CONFIRMATION.finditer(cues + "|" + merged(rows))]
+    if asks:
+        words += asks
+        level = Risk.DIALOG if level >= Risk.OFFER else max(level, Risk.ASK)
+    if store_grid(rows, frame=frame) or (frame is not None and (visual or purchase_visual)(frame)):
         level = Risk.DIALOG
         words.append("purchase_panel")
-    return RiskReport(level, tuple(dict.fromkeys(words)))
+    return RiskReport(level, tuple(sorted(set(words))))
 
 
 @dataclass(frozen=True)
@@ -136,8 +140,7 @@ class PageRead:
     identity: tuple = ()
     facts: Mapping[str, Any] = field(default_factory=dict)
     controls: Mapping[str, Control] = field(default_factory=dict)
-    vocabulary: frozenset[str] = frozenset()
-    explained: tuple[Mapping, ...] = ()   # Rows whose meaning the page layout itself proves.
+    explained: tuple[Mapping, ...] = ()   # Single rows whose meaning the page proves by layout or pixels.
 
 
 @dataclass(frozen=True)
@@ -158,6 +161,7 @@ class Sighting:
     read: PageRead = PageRead()
     spec: PageSpec | None = None
     risk: RiskReport = RiskReport(Risk.CLEAR)
+    raw: RiskReport = RiskReport(Risk.CLEAR)   # The same frame without any explanation.
     note: str = ""
 
     @property
@@ -174,7 +178,7 @@ class PageCatalog:
 
     def __init__(self, pages: Iterable[PageSpec], *, visual=None):
         self.pages = {p.name: p for p in pages}
-        self._visual = visual
+        self.visual = visual or purchase_visual   # Also asked about frames that were not read.
         for page in self.pages.values():
             unknown = page.covers - set(self.pages)
             if unknown:
@@ -194,38 +198,55 @@ class PageCatalog:
         if len(best) != 1:
             return Sighting(obs, note="conflict:" + ",".join(sorted(h[0].name for h in best)) if best else "unknown")
         spec, found = best[0]
-        rest = [r for r in obs.rows if not any(r is e for e in found.explained)]
-        risk = assess_risk(rest, obs.frame, vocabulary=found.vocabulary, visual=self._visual)
-        return Sighting(obs, spec.name, found, spec, risk)
+        raw = assess_risk(obs.rows, obs.frame, visual=self.visual)
+        risk = assess_risk(obs.rows, obs.frame, explained=found.explained, visual=self.visual) if found.explained else raw
+        return Sighting(obs, spec.name, found, spec, risk, raw)
 
 
 class Tracker:
-    """Counts consecutive, distinct captures of one identical page. Any input starts it over."""
+    """The latest sightings of one identical page. Another page or any input starts over."""
+
+    NEAR = 12        # Pixels the text box of a resting button may jitter.
 
     def __init__(self):
         self.reset()
 
     def reset(self):
         self.last: Sighting | None = None
-        self.streak = 0
+        self.streak = 0      # Distinct captures of this page, whatever else was on them.
         self.danger = 0      # Consecutive sightings that look like a purchase dialog.
-        self.since = 0.0
+        self._seen: deque[Sighting] = deque(maxlen=12)
 
     def push(self, sighting: Sighting) -> int:
         last = self.last
         if sighting.page is None:
             self.reset()
         elif last is None or last.key != sighting.key:
-            self.streak, self.since = 1, sighting.obs.at
+            self._seen.clear()
+            self._seen.append(sighting)
+            self.streak = 1
         elif sighting.obs.seq > last.obs.seq:
+            self._seen.append(sighting)
             self.streak += 1
         self.danger = self.danger + 1 if sighting.risk.level >= Risk.DIALOG else 0
         self.last = sighting
         return self.streak
 
-    @property
-    def span(self) -> float:
-        return self.last.obs.at - self.since if self.last and self.streak else 0.0
+    def steady(self, find: Callable[[Sighting], Control | None]) -> tuple[int, float]:
+        """How many of the latest frames, over how many seconds, agree on this control and on every risk word.
+
+        A frame without the control, with another label or place, or with any other word that could
+        mean spending does not count, and neither does anything before it.
+        """
+        newest, count, since = self.last, 0, 0.0
+        target = find(newest) if newest and self._seen else None
+        for seen in reversed(self._seen if target else ()):
+            each = find(seen)
+            if (each is None or each.label != target.label or (seen.risk, seen.raw) != (newest.risk, newest.raw)
+                    or max(abs(a - b) for a, b in zip(each.point, target.point)) > self.NEAR):
+                break
+            count, since = count + 1, seen.obs.at
+        return count, newest.obs.at - since if count else 0.0
 
 
 class Vote:

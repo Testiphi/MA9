@@ -7,6 +7,7 @@ from maa.custom_action import CustomAction
 from maa.tasker import Tasker
 
 from ma9_agent.engine.host import run_campaign
+from ma9_agent.engine.ledger import LedgerError, StartBlocked
 from ma9_agent.mp_continuation import Refused, exclusive
 from runtime_action import find_project_root
 
@@ -21,7 +22,7 @@ class EngineRun(CustomAction):
             with exclusive(root / "debug"):  # The same lock as the existing multiplayer loops.
                 report = run_campaign(context, root, json.loads(argv.custom_action_param or "{}"),
                                       log=lambda line: print(line, flush=True))
-        except (Refused, ValueError) as error:
+        except (Refused, ValueError, LedgerError, StartBlocked) as error:
             print(f"engine_refused: {error}", flush=True)
             return False
         print(json.dumps(dict(event="report", status=report.status, reason=report.reason, rounds=report.rounds),

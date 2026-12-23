@@ -8,6 +8,9 @@
 ``reconcile`` is where a round ends up when nobody knows whether a race is
 running, including the first moment of a new process. It only watches.
 
+Coming back to the menus ends a race. It counts as a round only when its result
+pages were read and exactly this start's income arrived in the balance.
+
 The series differ in their hub card, their introduction and in how a car is
 chosen. The first two are pages, the last one is the port of the job.
 """
@@ -15,14 +18,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
+from types import MappingProxyType
 from typing import Any, Callable, Mapping, Protocol
 
+from ..mp_event_pool import Event
 from . import ledger as L
 from .chart import Budget, Chart, Engine, Fail, Finish, Go, Interrupt, Outcome, Press, State, Wait
 from .evidence import Vote
 from .gateway import Effect, Gateway
 from .mp_pages import CLASSIC
-from .recovery import Fault
+from .recovery import DAY, Fault, next_game_day
 
 F = frozenset
 
@@ -72,21 +77,15 @@ class Goal:
                 and (self.rating is None or facts.get("rating") is not None))
 
 
-class Wallet:
-    """Blue tokens may only rise. A drop counts once three readings in a row agree on it."""
+def rating_loss(kind: str, before: Mapping, after: Mapping) -> str | None:
+    """Why the series must not go on after this race. A gain never buys a later loss."""
+    if kind != "weekend":
+        from ..basic_cycle import rating_guard  # The rule of the existing rotation.
 
-    def __init__(self):
-        self.best: int | None = None
-        self._vote = Vote(3)
-
-    def dropped(self, facts: Mapping) -> bool:
-        value = self._vote.push(facts.get("blue_tokens"))
-        if value is None:
-            return False
-        if self.best is not None and value < self.best:
-            return True
-        self.best = value
-        return False
+        return rating_guard(kind, before, after)
+    if before.get("title") != after.get("title"):   # The weekend series has a rating, but no leagues.
+        return "系列赛已变化"
+    return "掉分保护" if after["rating"] < before["rating"] else None
 
 
 @dataclass
@@ -95,13 +94,14 @@ class Round:
 
     port: MultiplayerPort
     goal: Goal
-    wallet: Wallet
+    guard: str | None = None    # Whose rule protects the rating: classic, trial or weekend.
     series: str = CLASSIC       # The name of its hub card, which its introduction repeats.
     preview: bool = False
     shut: Vote = field(default_factory=lambda: Vote(3))
     lobby: dict = field(default_factory=dict)
     selection: Selection | None = None
     result: dict = field(default_factory=dict)
+    driven: bool = False        # The driver had this race before, so it is already under way.
 
 
 # ---- Handlers. -------------------------------------------------------------------------------
@@ -120,6 +120,7 @@ def wait(run, now):
 
 def at_hub(run, now):
     memo = run.memo
+    run.purse.read(now.facts)
     if memo.shut.push(memo.series in now.facts["closed"] or None):
         return Finish("closed")
     return Press(memo.series, Effect.OPEN)  # Held as long as the card is not legible.
@@ -133,15 +134,40 @@ def at_lobby(run, now):
     memo, facts = run.memo, now.facts
     if facts["series"] != memo.series:
         return Fail(Fault.LOST, "another_series")
-    if memo.wallet.dropped(facts):
-        return Fail(Fault.WALLET, "blue_tokens_dropped")
+    run.purse.read(facts)
     if not facts["league"] or not memo.goal.readable(facts):
         return Wait("league_or_goal_unreadable")
+    if memo.guard:
+        if facts["rating"] is None and memo.series == CLASSIC:
+            return Wait("rating_unreadable")  # Only a rotating series starts without a rating.
+        if loss := judge(run, facts):
+            return Finish("guarded", dict(facts, guard=loss))
     memo.lobby = dict(facts)
     if memo.goal.reached(facts):
         return Finish("goal", facts)
     # The session of a rotating series compares its introduction with the car list, so it opens the list itself.
     return Press("选车", Effect.OPEN) if now.page == "lobby" else Go("choose")
+
+
+def judge(run, facts) -> str | None:
+    """Compare the standing before the last race with the first one that can be read after it.
+
+    The start recorded the first, and its entry also remembers the answer. A process that dies in between
+    therefore neither skips the comparison nor forgets a loss before the day is over.
+    """
+    kind, last = getattr(run.memo, "guard", None), run.last_race
+    if not kind or last is None:
+        return None
+    now, known = run.clock.wall(), last.facts.get("guard")
+    if known is not None:
+        return known if known and now < next_game_day(last.updated) else None
+    if facts.get("rating") is None or not facts.get("league"):
+        return None                 # Left for the next introduction. No start happens before that one.
+    if last.facts.get("rating") is None or now - last.updated > DAY:
+        return None                 # The first rating of a cycle, or a race too old to explain a change.
+    loss = rating_loss(kind, last.facts, facts)
+    run.remark(last, guard=loss or "")
+    return loss
 
 
 def choose(run):
@@ -157,79 +183,119 @@ def choose(run):
 def at_detail(run, now):
     """The car page proves the start by itself. Nothing was pressed since the car was chosen."""
     memo, facts = run.memo, now.facts
-    if memo.wallet.dropped(facts):
-        return Fail(Fault.WALLET, "blue_tokens_dropped")
+    balance = run.purse.read(facts)
     if facts["touchdrive"] is not True or facts["fuel"] == 0:
         return Fail(Fault.TRANSIENT, "car_not_ready")
     if None not in (facts["score"], memo.selection.score) and facts["score"] != memo.selection.score:
         return Fail(Fault.TRANSIENT, "another_car")
     if not facts["playable"]:
         return Wait("start_not_lit")
+    if balance is None:
+        return Wait("balance_unsteady")
     if memo.preview:
         return Finish("preview", facts)
-    if run.permit is None:
-        run.reserve(league=memo.lobby.get("league"), rating=memo.lobby.get("rating"), score=memo.selection.score)
-    return Press("发车", Effect.START_RACE, then="matching")
+    return Press("发车", Effect.START_RACE, then="matching", facts=dict(
+        before=balance, score=memo.selection.score, **{k: memo.lobby.get(k) for k in ("title", "league", "rating")}))
+
+
+REFUSAL = 5       # Identical frames of the dialog.
 
 
 def accepted(then: str | None = None):
-    """The game answers a start with these pages. A crash later on no longer makes it doubtful."""
+    """The game looks for opponents. A crash later on no longer makes the start doubtful."""
     def handle(run, now):
-        entry = run.ledger.current
-        if entry and entry.phase in (L.ARMED, L.PRESSED):
-            run.ledger.advance(L.ACCEPTED)
+        run.back = None
+        if not now.facts.get("matchmaking"):
+            return Wait("something_is_loading")     # Also shown by a client that starts or changes pages.
+        if run.race and run.race.phase in (L.ARMED, L.PRESSED):
+            run.saw(L.ACCEPTED)
         return Go(then) if then else Wait("race_accepted")
     return handle
 
 
+def loaded(then: str | None = None):
+    """The track or the race itself is in view. No message of the server can undo this start any more."""
+    def handle(run, now):
+        run.back = None
+        if run.race and run.race.phase in (L.ARMED, L.PRESSED, L.ACCEPTED):
+            run.saw(L.ENTERED)
+        return Go(then) if then else Wait("race_loaded")
+    return handle
+
+
 def refused(run, now):
-    """The server said there is no match. This is the only way a start is not counted."""
-    entry = run.ledger.current
-    if not now.facts["code"]:
+    """The server said there is no match. This is the only way a start is not counted.
+
+    It also allows the next start at once, so it takes the longest look of all. The dialog waits for its close mark.
+    Once the race was loaded the same dialog only means that its result is lost.
+    """
+    if not now.facts["code"] or run.streak < REFUSAL:
         return Wait("unreadable_refusal")
-    if entry and entry.phase in (L.ARMED, L.PRESSED, L.ACCEPTED):
-        run.ledger.advance(L.REJECTED, code=now.facts["code"])
+    if run.race and run.race.phase in (L.ARMED, L.PRESSED, L.ACCEPTED):
+        run.saw(L.REJECTED, code=now.facts["code"])
         return Go("refused")
     return Press("X", Effect.DISMISS)
 
 
 def drive(run):
     # Without its own fresh start this run meets a race that is already under way.
-    joining = run.permit is None or run.ledger.current.phase == L.ENTERED
-    outcome = run.memo.port.drive(lambda: run.ledger.advance(L.ENTERED), joining=joining)
+    joining = run.permit is None or run.memo.driven
+    run.memo.driven = True
+    outcome = run.memo.port.drive(lambda: run.saw(L.ENTERED), joining=joining)
     run.log("drive", outcome=outcome.value, joining=joining)
     return Go("settle" if outcome is Drive.FINISHED else "reconcile")
-
-
-def seen_result(run) -> dict:
-    return {k: v for k, v in run.memo.result.items() if k in ("finish_rank", "coins_earned", "race_time")}
 
 
 def result(control: str, effect: Effect):
     """A result page can only belong to the open start, because no second one can exist."""
     def handle(run, now):
-        run.memo.result.update(now.facts)
-        if run.ledger.in_flight:
-            run.ledger.advance(L.FINISHED)
+        run.memo.result.update({k: v for k, v in now.facts.items() if v is not None})
+        if run.race:
+            run.saw(L.FINISHED)
         return Press(control, effect)
     return handle
 
 
+def busy(run, now):
+    """The race is in view, so a menu seen before was not the end of it."""
+    run.back = None
+    return Wait("race_running")
+
+
+PAYOUT = 15.0     # Seconds the balance may lag behind the menus, and that a missing result is waited for.
+
+
 def returned(run, now):
-    """Back in the menus. Settles a start the game certainly took, and nothing else."""
-    entry = run.ledger.current
+    """Back in the menus, so the race is over. That says nothing yet about its receipt."""
+    memo, entry = run.memo, run.race
+    balance = run.purse.read(now.facts)   # A fall is raised here, before anything is settled.
     if entry is None:
-        return Finish("round", dict(run.memo.result, confirmed=bool(run.memo.result)))
+        return Finish("uncredited", dict(reason="no_open_start"))
     if not entry.certain:
         return Wait("no_evidence_of_a_race")
-    confirmed = entry.phase == L.FINISHED
-    run.ledger.advance(L.SETTLED, confirmed=confirmed, **seen_result(run))
-    return Finish("round", dict(entry.facts, confirmed=confirmed))
+    run.back = run.back or run.clock.monotonic()
+    coins, before = memo.result.get("coins_earned"), entry.facts.get("before")
+    arrived = None not in (balance, coins, before) and balance[1] - before[1] >= coins
+    if not arrived and run.clock.monotonic() - run.back < PAYOUT:
+        return Wait("receipt_incomplete")
+    return settled(run, coins, balance, now.facts)
+
+
+def settled(run, coins, balance, facts=MappingProxyType({}), *, source="result"):
+    """Close the race. Only the ledger decides whether it was a round or merely a race that is over."""
+    result = run.memo.result
+    time = "".join(filter(str.isdigit, result.get("race_time") or ""))  # Its separators are read as either mark.
+    marks = (time, result.get("finish_rank")) if time else ()
+    entry = run.settle(coins=coins, after=balance, marks=marks, source=source)
+    return Finish("round" if entry.phase == L.BOOKED else "uncredited",
+                  dict(result, coins=entry.facts.get("coins"), reason=entry.facts.get("reason"),
+                       guard=judge(run, facts)))
 
 
 RESULTS = dict(standings=result("继续", Effect.CONTINUE), rewards=result("继续", Effect.CONTINUE),
                offer=result("错失机会", Effect.DISMISS), receipt=press("继续", Effect.CONTINUE),
                promotion=press("领取", Effect.CONTINUE))
+BUSY = dict(race=busy, matching=busy, loading=busy)
 MENUS = ("home", "hub", "lobby", "series", "garage", "detail")
 SETTLE_EFFECTS = F({Effect.CONTINUE, Effect.DISMISS})
 
@@ -245,18 +311,17 @@ STATES = {s.name: s for s in (
     State("choose", run=choose, exits=F({"launch"})),
     State("launch", on=dict(detail=at_detail), exits=F({"matching"}), effects=F({Effect.START_RACE}),
           budget=Budget(25, inputs=1), exhausted=Fail(Fault.TRANSIENT, "start_not_ready")),
-    State("matching", on=dict(matching=accepted(), loading=accepted("drive"), race=accepted("drive"),
+    State("matching", on=dict(matching=accepted(), loading=loaded("drive"), race=loaded("drive"),
                               server_error=refused),
-          waits=F({"menu", *MENUS}), exits=F({"drive", "refused", "reconcile"}),
+          waits=F({"menu", *MENUS}), exits=F({"drive", "refused", "reconcile"}), effects=F({Effect.DISMISS}),
           budget=Budget(150), exhausted=Go("reconcile"), poll=.25),
     State("refused", on=dict(server_error=press("X", Effect.DISMISS),
-                             **{p: lambda run, now: Fail(Fault.NETWORK, "match_refused") for p in (*MENUS, "menu")}),
-          effects=F({Effect.DISMISS}), budget=Budget(30), exhausted=Fail(Fault.NETWORK, "match_refused")),
+                             **{p: lambda run, now: Fail(Fault.REFUSED, "match_refused") for p in (*MENUS, "menu")}),
+          effects=F({Effect.DISMISS}), budget=Budget(30), exhausted=Fail(Fault.REFUSED, "match_refused")),
     State("drive", run=drive, exits=F({"settle", "reconcile"})),
-    State("settle", on=dict(RESULTS, **{p: returned for p in MENUS}),
-          waits=F({"reveal", "race", "matching", "loading"}), exits=F({"reconcile"}), effects=SETTLE_EFFECTS,
+    State("settle", on=dict(RESULTS, **BUSY, **{p: returned for p in MENUS}), waits=F({"reveal"}), exits=F({"reconcile"}), effects=SETTLE_EFFECTS,
           budget=Budget(240, inputs=16), exhausted=Go("reconcile")),
-    State("reconcile", on=dict(matching=accepted("matching"), loading=accepted("drive"), race=accepted("drive"),
+    State("reconcile", on=dict(matching=accepted("matching"), loading=loaded("drive"), race=loaded("drive"),
                                reveal=go("settle"),
                                **{p: go("settle") for p in RESULTS}, **{p: returned for p in MENUS}),
           waits=F({"menu"}), exits=F({"matching", "drive", "settle"}), budget=Budget(45),
@@ -276,14 +341,18 @@ INTERRUPTS = dict(
 MULTIPLAYER = Chart("multiplayer", "approach", STATES, INTERRUPTS, reconcile="reconcile")
 
 
+_RULES = {CLASSIC: "classic", Event.WEEKEND.value: "weekend"}
+
+
 class MultiplayerJob:
-    """Builds a fresh round for the campaign. Only the wallet baseline outlives a round."""
+    """Builds a fresh round for the campaign. Nothing outlives a round except in the ledger."""
 
     def __init__(self, gateway: Gateway, clock, port: MultiplayerPort, goal: Goal = Goal(), *, name="classic",
-                 series=CLASSIC, preview=False, journal=lambda event, **fields: None):
+                 series=CLASSIC, preview=False, protect=True, journal=lambda event, **fields: None):
         self.name, self.port, self.goal, self.series, self.preview = name, port, goal, series, preview
-        self.wallet = Wallet()
-        self.engine = Engine(MULTIPLAYER, gateway, clock, journal=journal)
+        # A rehearsal leaves the books of real races alone.
+        self.guard = _RULES.get(series, "trial") if protect and not preview else None
+        self.engine = Engine(MULTIPLAYER, gateway, clock, preview=preview, journal=journal)
 
     def run(self) -> Outcome:
-        return self.engine.run(self.name, Round(self.port, self.goal, self.wallet, self.series, self.preview))
+        return self.engine.run(self.name, Round(self.port, self.goal, self.guard, self.series, self.preview))

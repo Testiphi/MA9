@@ -1,8 +1,8 @@
 """Connects the engine to a real context on either host. The only module here that knows them.
 
 Existing selection, driving and daily sessions are reused as activities. They
-receive the engine's capture and stop checks, and none of them can send Start
-except through the ledger.
+receive the engine's capture and stop checks. The daily sessions press Start
+themselves, so their tap is handed to the engine, which decides about it.
 """
 from __future__ import annotations
 
@@ -21,14 +21,14 @@ from ..mp_event_screen import LIMITS
 from ..mp_stats import parse_top_bar_currencies
 from ..selection_runtime import frame_of, ocr_roi
 from ..viewport import full_frame_roi
-from .campaign import Campaign, Plan, SystemClock
+from .campaign import Campaign, Plan, SystemClock, game_day
 from .daily_flow import DailyJob, Hooks, Played
-from .evidence import Observation, PageCatalog
+from .evidence import Observation, PageCatalog, Vote
 from .gateway import Gateway, Observer, Stopped
-from .ledger import StartLedger
+from .ledger import Balance, LedgerError, StartBlocked, StartLedger
 from .mp_flow import Choice, Drive, Goal, MultiplayerJob, Selection
 from .mp_pages import multiplayer_pages
-from .recovery import Fault
+from .recovery import HARD, HOUR, Fault, FaultError, ladders
 
 # Pages that end an unattended drive. Each has an owner in the chart, which then rejoins the race.
 _DRIVE_BREAKS = {"pause", "connection_error", "server_error", "conflict"}
@@ -52,7 +52,8 @@ class Journal:
                 stream.write(line + "\n")
         except OSError:
             pass  # Diagnostics never decide whether a race is safe. The ledger does.
-        if self.log and event in ("job", "job_end", "recover", "idle", "campaign_end", "relocated", "veto"):
+        if self.log and event in ("job", "job_end", "recover", "idle", "campaign_end", "relocated", "veto",
+                                  "uncredited", "guarded"):
             self.log(line)
 
 
@@ -67,8 +68,8 @@ class Host:
         self.journal = Journal(self.folder / "journal.jsonl", log)
         self.ledger = StartLedger(self.folder / "starts.jsonl", self.clock.wall)
         self.catalog = PageCatalog(multiplayer_pages(self.root))
-        observer = Observer(self.capture, self.read, self.catalog, self.clock, self.stopping)
-        self.gateway = Gateway(observer, self.tap, self.ledger, journal=self.journal)
+        self.observer = Observer(self.capture, self.read, self.catalog, self.clock, self.stopping)
+        self.gateway = Gateway(self.observer, self.tap, self.ledger, journal=self.journal)
 
     def stopping(self) -> bool:
         return stopping(self.context)
@@ -97,11 +98,15 @@ class Host:
         """Close and reopen the same client. Sends nothing to whatever dialog is open."""
         from .. import game_client
 
-        done = game_client.restart_current(self.context, confirm=lambda: True, checkpoint=lambda: None)
+        if self.ledger.in_flight:
+            return False
+        done = game_client.restart_current(self.context, confirm=lambda: not self.ledger.in_flight,
+                                           checkpoint=lambda: None)
         if not done and getattr(self.context, "daily_game_port", None) is None:
             done = game_client.wake(self.context).get("status") == "launched"
         self.journal("client_restart", done=bool(done))
         if done:
+            self.gateway.purse.reconnect()
             self.clock.sleep(20)
         return bool(done)
 
@@ -275,6 +280,9 @@ class SeriesHost(RaceHost):
 # ---- Daily events. ---------------------------------------------------------------------------
 
 _FAULTS = (
+    # A balance that does not fit. Not when the sentence names another possible cause as well.
+    (Fault.WALLET, "^(?!.*(?:页面|画面|票|油量|入口、))(?=.*(?:余额|蓝币或金币|balance|payout))"
+                   ".*(?:变化|下降|异常|不一致|不符|changed|drift|unverified)"),
     (Fault.SESSION, "登录|顶号|其他设备|账号|account_conflict"),
     (Fault.NETWORK, "网络|连接|断开|服务器|server_"),
     (Fault.SPENDING, "购买|消费|价格|充值|广告|popup:|unverified_spend|扣款"),
@@ -282,16 +290,33 @@ _FAULTS = (
 )
 
 
+_ON_BALANCE = re.compile("余额|蓝币|金币|balance|payout|wallet")
+
+
 def classify(reason: str) -> Fault:
     """Sessions report failures as sentences. This is the one place that reads them."""
     return next((fault for fault, words in _FAULTS if re.search(words, reason)), Fault.TRANSIENT)
 
 
+def _balance_before(session) -> Balance | None:
+    """What a session compared with the car page just before its start."""
+    return getattr(session, "slot_balance", None) or getattr(getattr(session, "base", None), "balance", None)
+
+
+def _earned(session, payout: int | None) -> dict:
+    """The coins on the result page, read twice. Without them only the balance says what the race brought."""
+    coins = getattr(session, "receipt_coins", None)
+    known = type(coins) is int
+    return dict(coins_earned=coins if known else payout, source="result" if known else "balance")
+
+
 def _hooked(base, hooks: Hooks):
-    """A session class whose Start button belongs to the ledger."""
+    """A session class whose Start button belongs to the engine."""
 
     class Session(base):
-        _inputs = None  # Inputs sent by the start_race call that is running.
+        _inputs = None       # Inputs sent by the start_race call that is running.
+        start_sent = False
+        payout = None        # What the race added to the coins, as the session verified it.
 
         def start_race(self):
             self._inputs = 0
@@ -307,11 +332,22 @@ def _hooked(base, hooks: Hooks):
             if self._inputs > 1:
                 raise ValueError("start_race sent a second input")  # Its only input is Start.
             send = super().tap
-            hooks.launch(lambda: send(x, y, why) is not False)
+
+            def deliver():
+                self.start_sent = True
+                return send(x, y, why) is not False
+
+            hooks.launch(deliver, at=(x, y), before=_balance_before(self))
 
         def record(self, event, **info):
-            if event == "strategy_bound":
-                hooks.entered()  # The loading screen of this race was read.
+            # The session goes on without a map, also when its Start never arrived. Only what was read counts:
+            # a map while the button is gone, or the display of the running race.
+            mapped = (event == "strategy_bound" and getattr(self, "map_source", "unreadable") != "unreadable"
+                      and "开始" not in getattr(self, "text", ""))
+            if mapped or event == "drive" and (getattr(self, "summary", None) or {}).get("race_started"):
+                hooks.entered()
+            elif event == "race_receipt":
+                self.payout = info.get("coins")
             return super().record(event, **info)
 
         def drive(self, strategy):
@@ -327,11 +363,16 @@ def _hooked(base, hooks: Hooks):
 class DailyHost:
     """One round of car loot, a cup or the hunt, played by its existing session."""
 
+    MISSING = "daily_loot_unavailable"            # The session looked at the whole gallery.
+
     host: Host
     event: str = "loot"                           # loot, cups, hunt or a single cup grade.
     options: Mapping[str, Any] = field(default_factory=dict)
     preview: bool = False
-    _blue: int | None = field(default=None, init=False)
+    _day: str | None = field(default=None, init=False)   # The game day of the event page that may still be open.
+    _stale: bool = field(default=False, init=False)      # It did not show an event that should be there.
+    _session: Any = field(default=None, init=False)
+    _round: Any = field(default=None, init=False)        # Asks the session for a round that it verified.
 
     def play(self, hooks: Hooks) -> Played:
         folder = self.host.folder / "daily" / f"{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns() % 10 ** 9:09d}"
@@ -339,30 +380,80 @@ class DailyHost:
         # The ledger replaces the older one-shot flag, which would block every later round.
         self.host.context.event_start_attempted = False
         play = self._loot if self.event == "loot" else self._event
+        self._session, self._round = None, lambda: None
         try:
+            self._leave_old_page()
             return play(hooks, folder)
-        except Stopped:
+        except (Stopped, FaultError, StartBlocked, LedgerError):
             raise
         except Exception as exc:
-            reason = str(exc) or type(exc).__name__
-            if self.host.stopping() or reason.strip().lower() in ("stop", "stopped"):
-                raise Stopped from exc
-            from ..daily_loot import LootLimitReached
-            if isinstance(exc, LootLimitReached):
-                return Played("empty", reason)
-            if not isinstance(exc, (RuntimeError, OSError)):
-                raise
-            return Played("failed", reason[:120], classify(reason))
+            return self._broke_off(hooks, exc)
 
-    def _wallet(self, balance) -> Played | None:
-        """Sessions already compare every balance. This catches a drop between two sessions."""
-        blue = balance[0] if balance else None
-        if blue is None:
-            return None
-        if self._blue is not None and blue < self._blue:
-            return Played("failed", "blue_tokens_dropped", Fault.WALLET)
-        self._blue = blue
+    def _broke_off(self, hooks: Hooks, exc: Exception) -> Played:
+        from ..daily_loot import LootLimitReached
+        from ..gauntlet_guard import Halt
+
+        reason = str(exc) or type(exc).__name__
+        if (self.host.stopping() or getattr(exc, "status", None) == "stopped"
+                or reason.strip().lower() in ("stop", "stopped")):
+            raise Stopped from exc
+        if isinstance(exc, LootLimitReached):
+            return Played("empty", reason)
+        if reason == self.MISSING:
+            self._stale = True
+            return Played("missing", reason)
+        fault = classify(reason) if isinstance(exc, (RuntimeError, OSError, Halt)) else Fault.BUG
+        if _ON_BALANCE.search(reason):
+            fault = self._weigh(hooks, reason, fault)
+        if fault not in HARD and (done := self._round()):
+            # Its receipt was verified before something else went wrong. That will show again, the race will not.
+            self.host.journal("after_the_round", reason=reason[:120], fault=fault.value)
+            return done
+        if fault is Fault.BUG:
+            raise exc
+        return Played("failed", reason[:120], fault)
+
+    def _weigh(self, hooks: Hooks, reason: str, fault: Fault) -> Fault:
+        """A sentence about the balance. The numbers decide what it means, and a fall is raised right here."""
+        session = self._session
+        for pair in (_balance_before(session), getattr(getattr(session, "after", None), "balance", None)):
+            if pair:
+                hooks.balance(pair)
+        now = self._steady_balance()
+        if now:
+            hooks.balance(now)
+        if fault is Fault.WALLET and "下降" not in reason and (now or not getattr(session, "start_sent", False)):
+            # Nothing is missing. Or nothing was started, and the next look at a balance compares it again.
+            return Fault.TRANSIENT
+        return fault
+
+    def _steady_balance(self) -> Balance | None:
+        """Both balances on the page where the session stopped, if they are there."""
+        from ..daily_loot import read_balances
+
+        vote = Vote(3)
+        try:
+            for _ in range(8):
+                frame = self.host.capture()
+                if pair := vote.push(read_balances(frame, self.host.read(frame))):
+                    return pair
+                self.host.clock.sleep(.35)
+        except Stopped:
+            raise
+        except (RuntimeError, OSError):
+            pass    # The device does not answer. What the session said is all there is.
         return None
+
+    def _leave_old_page(self) -> None:
+        """An event page that stayed open over midnight, or that missed its event, must not be trusted again."""
+        today = game_day(self.host.clock.wall())
+        if self._stale or self._day not in (None, today):
+            from ..navigation import recover_navigation
+
+            if not recover_navigation(self.host.context, self.host.root, "main", startup="stop", menu_only=True,
+                                      checkpoint=self.host.observer.check):
+                raise RuntimeError("main_menu_not_reached")
+        self._day, self._stale = today, False
 
     def _loot(self, hooks, folder) -> Played:
         from .. import daily_loot as loot
@@ -372,16 +463,17 @@ class DailyHost:
                                          cars=None, car_slot=None, car_order=None, auto_navigate=True, evidence=False,
                                          require_milestones=False, restart_missing=False, run_progress=progress,
                                          start_deadline=None, skip_cooldown=True), **self.options})
-        session = _hooked(loot.Loot, hooks)(self.host.context, self.host.data_root, folder)
+        session = self._session = _hooked(loot.Loot, hooks)(self.host.context, self.host.data_root, folder)
+        self._round = lambda: Played("round", facts=dict(
+            _earned(session, progress.earned), race_time=getattr(session, "race_time", None)),
+            after=progress.wallet) if progress.settled else None
         session.read()
         loot._prepare_loot(self.host.context, session, args)
         session.stage = "entry"
         session.loop(args)
         if self.preview:
             return Played("preview", facts=dict(getattr(args, "loot_selection", None) or {}))
-        return (self._wallet(progress.wallet)
-                or (Played("round", facts=dict(coins_earned=progress.earned)) if progress.settled
-                    else Played("empty", "no_car_with_fuel")))
+        return self._round() or Played("empty", "no_car_with_fuel", after=progress.wallet)
 
     def _event(self, hooks, folder) -> Played:
         from .. import daily_events as events
@@ -392,57 +484,86 @@ class DailyHost:
                                   **self.options})
         if args.refill:
             raise ValueError("the engine never buys tickets")
-        session = _hooked(events.DailyEvents, hooks)(self.host.context, self.host.data_root, folder, args)
+        complete = []       # One answer per visited event: is there nothing left to win?
+
+        class Session(_hooked(events.DailyEvents, hooks)):
+            def play_event(self):
+                going_on = super().play_event()
+                complete.append(bool(self.base.goals) and not any(g.pending for g in self.base.goals))
+                return going_on
+
+        session = self._session = Session(self.host.context, self.host.data_root, folder, args)
+        self._round = lambda: Played("round", facts=dict(
+            _earned(session, session.payout), race_time=session.receipts[-1].get("time"),
+            tickets_left=session.receipts[-1].get("tickets_left")),
+            after=(getattr(session, "after", None) or session.base).balance) if session.receipts else None
         session.play()
         if self.preview:
             return Played("preview")
-        base = session.base
-        if failed := self._wallet(base.balance if base else None):
-            return failed
-        if session.receipts:
-            return Played("round", facts=dict(tickets_left=base.tickets if base else None))
-        goals = getattr(base, "goals", None)
-        return Played("goal" if goals and not any(g.pending for g in goals) else "empty")
+        if done := self._round():
+            return done
+        # A cup that was passed over may still have something to win. Fuel and tickets come back during the day.
+        everything = len(complete) == (len(events.screen.GRADES) if self.event == "cups" else 1) and all(complete)
+        return Played("goal" if everything else "empty", after=session.base.balance if session.base else None)
 
 
 def build_campaign(host: Host, *, classic: Mapping[str, Any] | None = None, daily: tuple[str, ...] = (),
                    series: Mapping[str, Mapping[str, Any]] = MappingProxyType({}), strategies=None,
-                   preview=False) -> Campaign:
-    """Daily events first, because their day ends, then the series that end within days. Classic fills the rest."""
-    plans = [Plan(DailyJob(f"daily.{event}", host.gateway, host.clock, DailyHost(host, event, preview=preview),
-                           journal=host.journal), priority=10 + i)
-             for i, event in enumerate(daily)]
+                   preview=False, protect_rating=True, **recovery) -> Campaign:
+    """The rotating series first, until their score is full or their fuel is empty. Then the daily events.
+
+    Classic only runs when it is asked for, and fills the rest.
+    """
+    shared = dict(preview=preview, journal=host.journal)
+    plans = []
     for i, (name, options) in enumerate(series.items()):
         # A full score is looked at again every day, because a new cycle starts from zero.
         port = SeriesHost(host, strategies, event=SERIES[name], **options)
         plans.append(Plan(MultiplayerJob(host.gateway, host.clock, port, Goal(milestone=LIMITS[port.event]),
-                                         name=f"series.{name}", series=port.event.value, preview=preview,
-                                         journal=host.journal), priority=20 + i, closed_delay=2 * 3600.0))
+                                         name=f"series.{name}", series=port.event.value, protect=protect_rating,
+                                         **shared), priority=10 + i, closed_delay=2 * HOUR))
+    plans += [Plan(DailyJob(f"daily.{event}", host.gateway, host.clock, DailyHost(host, event, preview=preview),
+                            **shared), priority=20 + i, renewed_daily=True)
+              for i, event in enumerate(daily)]
     if classic is not None:
         options = dict(classic)
         goal = Goal(options.pop("milestone", None), options.pop("rating", None), frozenset(options.pop("leagues", ())))
         port = ClassicHost(host, strategies, **options)
-        plans.append(Plan(MultiplayerJob(host.gateway, host.clock, port, goal, preview=preview, journal=host.journal),
+        plans.append(Plan(MultiplayerJob(host.gateway, host.clock, port, goal, protect=protect_rating, **shared),
                           priority=50, goal_is_daily=False))
-    return Campaign(plans, host.ledger, host.clock, host.folder / "board.json", restart=host.restart,
-                    stopping=host.stopping, journal=host.journal)
+    # A rehearsal keeps its own board, so what it parks or finishes never holds back a real run.
+    store = host.folder / ("preview.json" if preview else "board.json")
+    return Campaign(plans, host.ledger, host.clock, store, restart=host.restart, stopping=host.stopping,
+                    preview=preview, ladders=ladders(**recovery), journal=host.journal)
+
+
+_OPTIONS = {"classic", "daily", "series", "hours", "preview", "conflict", "retry_refused", "protect_rating",
+            "resolve_start"}
 
 
 def run_campaign(context, root: Path, options: Mapping[str, Any], *, log=None):
     """The entry point for a host action. Anything unknown is refused, and starting needs a clear ``preview=False``."""
     from ..runtime_config import RuntimeConfig
 
-    unknown = set(options) - {"classic", "daily", "series", "hours", "preview"}
-    hours = options.get("hours", 1.0)
+    unknown = set(options) - _OPTIONS
+    hours, resolve = options.get("hours", 1.0), options.get("resolve_start")
+    protect = options.get("protect_rating", True)
     if unknown or isinstance(hours, bool) or not isinstance(hours, (int, float)) or not 0 < hours <= 24 * 14:
         raise ValueError(f"invalid engine options: {sorted(unknown) or 'hours'}")
+    if type(protect) is not bool or resolve is not None and type(resolve) is not int:
+        raise ValueError("invalid engine options: protect_rating or resolve_start")
+    recovery = {k: options[k] for k in ("conflict", "retry_refused") if options.get(k) is not None}
+    ladders(**recovery)  # Refuses a wrong choice before anything is touched.
     daily = tuple(options.get("daily") or ())
     series = {name: dict(chosen or {}) for name, chosen in dict(options.get("series") or {}).items()}
     if (set(daily) - {"loot", "cups", "hunt"} or set(series) - set(SERIES)
             or (options.get("classic") is None and not daily and not series)):
         raise ValueError("invalid engine options: jobs")
     host = Host(context, root, log=log)
+    if resolve is not None:
+        released = host.ledger.release(resolve)  # Raises when this is not the open start.
+        host.journal("start_released", id=released.id, job=released.job, was=released.facts["was"])
     strategies = RuntimeConfig.load(host.root).load_race_strategies("all_261")
-    campaign = build_campaign(host, classic=options.get("classic"), daily=daily, series=series,
-                              strategies=strategies, preview=options.get("preview", True) is not False)
-    return campaign.run(seconds=hours * 3600)
+    campaign = build_campaign(host, classic=options.get("classic"), daily=daily, series=series, strategies=strategies,
+                              preview=options.get("preview", True) is not False, protect_rating=protect, **recovery)
+    return campaign.run(seconds=hours * HOUR)

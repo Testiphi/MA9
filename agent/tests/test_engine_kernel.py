@@ -1,4 +1,4 @@
-"""Page verdicts, the input gateway and the start ledger."""
+"""Page verdicts, the input gateway, the purse and the start ledger."""
 from __future__ import annotations
 
 import json
@@ -11,24 +11,29 @@ from engine_kit import EPOCH, Rig, Screen, rows, spec
 from ma9_agent.engine import ledger as L
 from ma9_agent.engine.evidence import (Observation, PageCatalog, PageRead, PageSpec, Risk, Vote, assess_risk)
 from ma9_agent.engine.gateway import Effect, POLICIES, Stopped, Verdict
+from ma9_agent.engine.purse import Purse, balance_of
+from ma9_agent.engine.recovery import Fault, FaultError
 
 
-def risk(*words, vocabulary=()):
-    return assess_risk(rows(*words), vocabulary=frozenset(vocabulary), visual=lambda f: False)
+def risk(*words, explained=()):
+    found = rows(*words)
+    return assess_risk(found, explained=[found[i] for i in explained], visual=lambda f: False)
 
 
 class RiskTests(unittest.TestCase):
-    def test_grades_what_is_left_after_the_page_vocabulary(self):
-        self.assertEqual(risk("经典系列赛", "继续").level, Risk.CLEAR)
-        self.assertEqual(risk("€").level, Risk.GLYPH)
-        self.assertEqual(risk("€30").level, Risk.OFFER)
-        self.assertEqual(risk("观看广告").level, Risk.NOUN)
-        self.assertEqual(risk("观看广告", vocabulary={"广告"}).level, Risk.CLEAR)
-        self.assertEqual(risk("购买").level, Risk.OFFER)
-        self.assertEqual(risk("购买", "确定").level, Risk.DIALOG)
+    def test_grades(self):
+        for words, level in ((("经典系列赛", "继续"), Risk.CLEAR), (("€",), Risk.GLYPH), (("确定",), Risk.ASK),
+                             (("价格",), Risk.ASK), (("观看广告",), Risk.NOUN), (("€30",), Risk.OFFER),
+                             (("购买",), Risk.OFFER), (("购买", "确定"), Risk.DIALOG)):
+            self.assertEqual(risk(*words).level, level, words)
+        self.assertEqual(list(Risk), sorted(Risk))
 
-    def test_vocabulary_never_hides_another_word(self):
-        self.assertGreaterEqual(risk("观看广告", "购买", vocabulary={"广告"}).level, Risk.OFFER)
+    def test_an_explanation_covers_one_row_and_not_its_word(self):
+        self.assertEqual(risk("观看广告", explained=[0]).level, Risk.CLEAR)
+        self.assertEqual(risk("观看广告", "观看广告", explained=[0]).level, Risk.NOUN)
+        self.assertEqual(risk("观看广告", "购买", explained=[0]).level, Risk.OFFER)
+        copy = [dict(r) for r in rows("观看广告")]   # Equal text in another row object explains nothing.
+        self.assertEqual(assess_risk(rows("观看广告"), explained=copy, visual=lambda f: False).level, Risk.NOUN)
 
     def test_purchase_pixels_need_no_text(self):
         self.assertEqual(assess_risk([], object(), visual=lambda f: True).level, Risk.DIALOG)
@@ -62,7 +67,7 @@ class CatalogTests(unittest.TestCase):
 
 
 class GatewayTests(unittest.TestCase):
-    SPECS = [spec("page"), spec("receipt", vocabulary={"蓝币"}), spec("shop", modal=True, hazard=True)]
+    SPECS = [spec("page"), spec("receipt", explains=("蓝币",)), spec("shop", modal=True, hazard=True)]
 
     def rig(self, page="page", *buttons, **screen):
         self.shown = Screen(page, buttons=buttons, **screen)
@@ -81,8 +86,33 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(rig.gateway.press("进入", Effect.OPEN).reason, "unstable")
         self.assertEqual(rig.gateway.press("缺失", Effect.OPEN).verdict, Verdict.HOLD)
         rig.settle(1)
+        before = rig.gateway.observer.seq
         self.assertEqual(rig.gateway.press("进入", Effect.OPEN).verdict, Verdict.SENT)
+        self.assertEqual(rig.gateway.observer.seq, before + 1)   # One more complete reading belongs to every input.
         self.assertEqual(rig.taps, ["进入"])
+
+    def test_frames_agree_on_the_control_and_on_every_risk_word(self):
+        """The page alone was enough before. What changes here is a button, a place or a word."""
+        still = dict(buttons=("进入",))
+        for change in (dict(buttons=("登入#进入",)), dict(buttons=("别处", "别处", "进入")), dict(still, words=("€",))):
+            rig = self.rig("page", "进入")
+            rig.settle(3)
+            self.shown = Screen("page", **change)
+            rig.settle(1)
+            self.assertEqual(rig.gateway.press("进入", Effect.OPEN).reason, "unstable", change)
+            self.shown = Screen("page", **still)
+            rig.settle(1)
+            self.assertEqual(rig.gateway.press("进入", Effect.OPEN).reason, "unstable", change)
+            self.assertEqual(rig.taps, [])
+
+    def test_a_change_during_the_last_look_is_noticed(self):
+        for change in (Screen(None), Screen("shop", buttons=("X",)), Screen("page", buttons=("进入",), words=("€",)),
+                       Screen("page", buttons=("进入",), words=("购买", "确定")), Screen("page")):
+            rig = self.rig("page", "进入")
+            rig.settle(4)
+            self.shown = change
+            self.assertEqual(rig.gateway.press("进入", Effect.OPEN).verdict, Verdict.HOLD, change)
+            self.assertEqual(rig.taps, [])
 
     def test_one_sighting_authorizes_at_most_one_input(self):
         rig = self.rig("page", "进入")
@@ -99,6 +129,12 @@ class GatewayTests(unittest.TestCase):
                 permit = rig.ledger.reserve("t") if effect is Effect.START_RACE else None
                 self.assertEqual(rig.gateway.press(label, effect, permit).verdict, Verdict.VETO, (label, effect))
                 self.assertEqual(rig.taps, [])
+
+    def test_a_permit_belongs_to_a_start_and_to_nothing_else(self):
+        for effect in set(Effect) - {Effect.START_RACE}:
+            rig = self.rig("page", "返回")
+            rig.settle()
+            self.assertEqual(rig.gateway.press("返回", effect, rig.ledger.reserve("t")).reason, "start_permit")
 
     def test_purchase_dialog_accepts_only_its_close_control(self):
         rig = self.rig("shop", "X", "确定", "继续", words=("购买", "确定", "¥30"))
@@ -125,17 +161,51 @@ class GatewayTests(unittest.TestCase):
         rig.settle(1)
         self.assertTrue(rig.gateway.press("继续", Effect.CONTINUE).dispatched)
 
-    def test_a_race_does_not_start_next_to_any_risk(self):
-        rig = self.rig("page", "开始", words=("€",))
-        rig.settle(8)
-        self.assertEqual(rig.gateway.press("开始", Effect.START_RACE, rig.ledger.reserve("t")).verdict, Verdict.HOLD)
+    def test_an_explained_word_allows_a_receipt_but_never_a_start(self):
+        rig = self.rig("receipt", "继续", "开始", words=("蓝币",))
+        rig.settle(4)
+        self.assertEqual(rig.gateway.review("开始", Effect.START_RACE, rig.ledger.reserve("t")).verdict, Verdict.HOLD)
+        self.assertTrue(rig.gateway.press("继续", Effect.CONTINUE).dispatched)
 
-    def test_a_moving_control_is_not_pressed(self):
-        rig = self.rig("page", "进入")
-        rig.settle()
-        self.shown = Screen("page", buttons=("进入",), moved=1)
-        self.assertEqual(rig.gateway.press("进入", Effect.OPEN).reason, "control_moved")
-        self.assertEqual(rig.taps, [])
+    def test_a_race_does_not_start_next_to_any_risk(self):
+        for word in ("€", "确定", "蓝币", "购买"):
+            rig = self.rig("page", "开始", words=(word,))
+            rig.settle(8)
+            self.assertEqual(rig.gateway.press("开始", Effect.START_RACE, rig.ledger.reserve("t")).verdict, Verdict.HOLD)
+
+    def test_after_a_slow_reading_the_pixels_are_compared_once_more(self):
+        moved, covered = Screen("page", buttons=("进入",), moved=1), Screen("shop", buttons=("X",))
+        for change in (moved, covered):
+            rig = self.rig("page", "进入")
+            rig.settle(3)
+            rig.reading = 1.0
+            real, count = rig.screen, []
+            rig.screen = lambda: count.append(1) or (change if len(count) == 2 else real())
+            rig.catalog.visual = lambda frame: frame.page == "shop"
+            self.assertEqual(rig.gateway.press("进入", Effect.OPEN).reason, "changed_while_reading")
+            self.assertEqual((len(count), rig.taps), (2, []))
+            rig.settle(2)
+            self.assertTrue(rig.gateway.press("进入", Effect.OPEN).dispatched)
+
+    def start_at(self, rig, page="page", point=(640, 312), send=None, pages=frozenset({"page"})):
+        permit, sent = rig.ledger.reserve("t"), []
+        return rig.gateway.start_at(point, pages, permit, send or (lambda: sent.append(1) or True)), permit, sent
+
+    def test_a_delegated_start_is_proven_like_any_other(self):
+        rig = self.rig("page", words=("开始",))
+        result, permit, sent = self.start_at(rig)
+        self.assertEqual((result.verdict, sent, permit.entry.phase), (Verdict.SENT, [1], L.PRESSED))
+        for shown, options in ((Screen("page"), {}), (Screen("receipt", words=("开始",)), {}),
+                               (Screen("page", words=("开始", "€")), {}), (Screen("page", words=("开始", "确定")), {}),
+                               (Screen("page", words=("开始",)), dict(point=(200, 312))),
+                               (Screen("page", words=("重新开始",)), {}), (Screen("page", words=("购买开始",)), {})):
+            rig = self.rig("page")
+            self.shown = shown
+            result, permit, sent = self.start_at(rig, **options)
+            self.assertEqual((result.verdict, sent, permit.entry.phase), (Verdict.HOLD, [], L.RESERVED), shown)
+        rig = self.rig("page", words=("开始", "购买", "确定"))
+        result, _, sent = self.start_at(rig)
+        self.assertEqual((result.verdict, result.reason, sent), (Verdict.VETO, "spending_dialog", []))
 
     def test_start_is_on_disk_before_the_tap_and_only_with_a_permit(self):
         rig = self.rig("page", "开始")
@@ -179,6 +249,49 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(rig.taps, [])
 
 
+class PurseTests(unittest.TestCase):
+    def balance(self, blue=600, coins=5000):
+        return dict(blue_tokens=blue, coins=coins)
+
+    def steady(self, purse, **facts):
+        return [purse.read(self.balance(**facts)) for _ in range(3)][-1]
+
+    def test_both_numbers_or_nothing(self):
+        self.assertEqual(balance_of(self.balance()), (600, 5000))
+        for facts in ({}, dict(coins=5000), dict(blue_tokens=600), dict(blue_tokens=600, coins=None),
+                      dict(blue_tokens=600, coins=-1), dict(blue_tokens=True, coins=1), dict(blue_tokens="600", coins=1)):
+            self.assertIsNone(balance_of(facts))
+
+    def test_a_number_is_believed_after_three_equal_readings_of_the_pair(self):
+        purse = Purse()
+        self.assertEqual([purse.read(f) for f in (self.balance(), self.balance(), self.balance(coins=5001))], [None] * 3)
+        self.assertEqual([purse.read(f) for f in (self.balance(), self.balance(), {}, self.balance())], [None] * 4)
+        self.assertEqual(self.steady(Purse()), (600, 5000))
+
+    def test_any_steady_fall_is_a_fault_and_a_misread_is_not(self):
+        for facts, reason in ((dict(blue=599), "blue_tokens_dropped"), (dict(coins=4999), "coins_dropped"),
+                              (dict(blue=700, coins=0), "coins_dropped"), (dict(blue=0, coins=9999), "blue_tokens_dropped")):
+            purse = Purse()
+            self.steady(purse)
+            purse.read(self.balance(**facts))
+            self.steady(purse)
+            for _ in range(2):                      # A fall repeats itself, however often it is reported.
+                with self.assertRaises(FaultError) as caught:
+                    self.steady(purse, **facts)
+                self.assertEqual((caught.exception.fault, caught.exception.reason), (Fault.WALLET, reason))
+
+    def test_a_new_sign_in_begins_with_its_own_baseline(self):
+        purse = Purse()
+        self.steady(purse)
+        first = purse.session
+        purse.reconnect()
+        self.assertNotEqual(purse.session, first)
+        self.assertEqual(self.steady(purse, blue=1), (1, 5000))
+
+
+BEFORE = (600, 5000)
+
+
 class LedgerTests(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory()
@@ -188,64 +301,200 @@ class LedgerTests(unittest.TestCase):
     def open(self, **options):
         return L.StartLedger(self.path, lambda: self.now, **options)
 
-    def test_an_open_start_blocks_every_other_one_also_after_a_restart(self):
-        for phase in (L.ARMED, L.PRESSED, L.ENTERED, L.FINISHED):
+    def start(self, ledger, *phases, job="a", **facts):
+        """A start that went through these phases after it was armed."""
+        permit = ledger.reserve(job, **{**dict(session="s", before=BEFORE), **facts})
+        ledger.arm(permit)
+        for phase in phases:
+            ledger.advance(phase)
+        return permit.entry
+
+    def receipt(self, entry, **changes):
+        return L.Receipt(**{**dict(job="a", session="s", start=entry.id, coins=2500, after=(600, 7500)), **changes})
+
+    def phases(self):
+        return [json.loads(line)["phase"] for line in self.path.read_text("utf-8").splitlines()]
+
+    OPEN = ((), (L.PRESSED,), (L.PRESSED, L.ACCEPTED), (L.PRESSED, L.ENTERED), (L.PRESSED, L.FINISHED), (L.UNRESOLVED,))
+
+    def test_an_open_start_blocks_every_other_one_in_every_process_on_every_day(self):
+        for phases in self.OPEN:
             self.path.unlink(missing_ok=True)
             ledger = self.open()
-            ledger.arm(ledger.reserve("a"))
-            if phase != L.ARMED:
-                ledger.advance(phase) if phase != L.ENTERED else ledger.advance(L.PRESSED)
-            for book in (ledger, self.open()):
-                with self.assertRaises(L.StartBlocked):
-                    book.reserve("b")
-                self.assertTrue(book.in_flight)
+            self.start(ledger, *phases)
+            for wait in (0, 0, 86400, 30 * 86400):
+                self.now += wait
+                for job in ("a", "b"):
+                    with self.assertRaises(L.StartBlocked):
+                        ledger.reserve(job)
+                self.assertTrue(ledger.in_flight)
+                ledger = self.open()
+
+    def test_an_unresolved_start_is_released_by_a_person_only(self):
+        ledger = self.open()
+        entry = self.start(ledger, L.UNRESOLVED)
+        for phase in {*L.NEXT, *L.CLOSED} - {L.UNRESOLVED}:
+            with self.assertRaises(L.StartBlocked):
+                ledger.advance(phase)
+        with self.assertRaises(L.StartBlocked):
+            ledger.settle(self.receipt(entry))
+        for number in (entry.id + 1, 0):
+            with self.assertRaises(L.StartBlocked):
+                ledger.release(number)
+        self.assertEqual(self.open().current.phase, L.UNRESOLVED)
+        ledger.release(entry.id, "looked")
+        again = self.open()
+        self.assertEqual((again.in_flight, again.used("a"), again.entries[1].phase), (False, 1, L.RELEASED))
+        self.assertEqual(again.entries[1].facts["was"], L.UNRESOLVED)
+        with self.assertRaises(L.StartBlocked):
+            again.release(entry.id)
+        again.reserve("b")
 
     def test_a_crash_before_arming_never_reached_the_game(self):
         self.open().reserve("a")
         again = self.open()
-        self.assertFalse(again.in_flight)
-        self.assertEqual(again.used("a"), 0)
+        self.assertEqual((again.in_flight, again.used("a")), (False, 0))
         again.reserve("a")
 
     def test_only_a_read_refusal_is_not_counted(self):
         ledger = self.open()
-        for phase, used in ((L.REJECTED, 0), (L.UNRESOLVED, 1), (L.FINISHED, 2)):
-            ledger.arm(ledger.reserve("a"))
-            ledger.advance(phase)
-            if phase == L.FINISHED:
-                ledger.advance(L.SETTLED)
-            self.assertEqual(ledger.used("a"), used)
+        for phases, close, used in (((), lambda e: ledger.advance(L.REJECTED), 0),
+                                    ((L.UNRESOLVED,), lambda e: ledger.release(e.id), 1),
+                                    ((L.PRESSED, L.ENTERED), lambda e: ledger.settle(self.receipt(e)), 2),
+                                    ((L.PRESSED, L.FINISHED), lambda e: ledger.settle(self.receipt(e)), 3)):
+            close(self.start(ledger, *phases))
+            self.assertEqual((ledger.used("a"), ledger.used("b")), (used, 0))
 
-    def test_closed_entries_never_reopen(self):
-        for closed in L.CLOSED:
-            self.assertNotIn(closed, L.NEXT)
+    def test_closed_entries_never_reopen_and_nothing_goes_back(self):
+        self.assertFalse(L.CLOSED & set(L.NEXT))
+        self.assertTrue(all({*L.NEXT, *L.CLOSED} >= after for after in L.NEXT.values()))
         ledger = self.open()
-        permit = ledger.reserve("a")
-        ledger.arm(permit)
-        ledger.advance(L.ENTERED)
-        for phase in (L.REJECTED, L.CANCELLED, L.ARMED):
+        self.start(ledger, L.PRESSED, L.ENTERED)
+        for phase in (L.REJECTED, L.CANCELLED, L.ARMED, L.ACCEPTED, L.UNRESOLVED):
+            with self.assertRaises(L.StartBlocked):
+                ledger.advance(phase)
+        for phase in (L.VERIFIED, L.BOOKED):   # The caller cannot claim these, whatever it saw.
+            ledger.advance(L.FINISHED)
             with self.assertRaises(L.StartBlocked):
                 ledger.advance(phase)
 
+    def test_a_race_is_booked_after_its_receipt_was_verified(self):
+        ledger = self.open()
+        entry = ledger.settle(self.receipt(self.start(ledger, L.PRESSED, L.ENTERED, L.FINISHED), marks=("0120000", 2)))
+        self.assertEqual(self.phases()[-3:], [L.FINISHED, L.VERIFIED, L.BOOKED])
+        self.assertEqual((entry.phase, entry.facts["coins"], entry.facts["net"]), (L.BOOKED, 2500, 2500))
+        self.assertEqual((ledger.income(), ledger.income(since=self.now + 1)), ({"a": (1, 2500)}, {}))
+        self.assertEqual(self.open().income(), {"a": (1, 2500)})
+
+    def test_every_part_of_a_receipt_has_to_agree(self):
+        good = (L.PRESSED, L.ENTERED, L.FINISHED)
+        for reason, phases, facts, changes in (
+                ("another_start", good, {}, dict(job="b")), ("another_start", good, {}, dict(start=99)),
+                ("another_start", good, {}, dict(start=None)), ("another_session", good, {}, dict(session="t")),
+                ("another_session", good, dict(session=None), dict(session=None)),
+                ("delivery_unconfirmed", (L.FINISHED,), {}, {}), ("no_result", good[:2], {}, {}),
+                ("no_result", good, {}, dict(coins=None)), ("no_income", good, {}, dict(coins=0)),
+                ("no_income", good, {}, dict(coins=0, after=BEFORE)), ("balance_unreadable", good, {}, dict(after=None)),
+                ("balance_unreadable", good, dict(before=None), {}), ("balance_disagrees", good, {}, dict(after=(599, 7500))),
+                ("balance_disagrees", good, {}, dict(after=(600, 7499))), ("balance_disagrees", good, {}, dict(after=BEFORE))):
+            with self.subTest(reason=reason, changes=changes):
+                self.path.unlink(missing_ok=True)
+                ledger = self.open()
+                entry = ledger.settle(self.receipt(self.start(ledger, *phases, **facts), **changes))
+                self.assertEqual((entry.phase, entry.facts["reason"]), (L.UNCREDITED, reason))
+                self.assertEqual((ledger.income(), ledger.used("a"), ledger.in_flight), ({}, 1, False))
+
+    def test_a_remark_is_kept_with_a_race_that_is_over(self):
+        ledger = self.open()
+        entry = self.start(ledger, L.PRESSED, L.ENTERED, L.FINISHED)
+        self.assertIsNone(ledger.last("a"))
+        self.assertRaises(L.StartBlocked, ledger.remark, entry, guard="lost")      # It is still open.
+        ledger.settle(self.receipt(entry))
+        self.now += 60
+        ledger.remark(entry, guard="lost")
+        for changes in (dict(guard=""), dict(coins=9), dict(before=None)):         # Nothing recorded changes.
+            self.assertRaises(L.StartBlocked, ledger.remark, entry, **changes)
+        ledger.cancel_unarmed(ledger.reserve("a").entry.job)
+        for again in (ledger, self.open()):
+            last = again.last("a")
+            self.assertEqual((last.id, last.phase, last.facts["guard"], last.updated), (1, L.BOOKED, "lost", self.now))
+            self.assertEqual((again.income(), again.used(), again.last("b")), ({"a": (1, 2500)}, 1, None))
+
+    def test_the_same_result_is_booked_once(self):
+        ledger, good = self.open(), (L.PRESSED, L.ENTERED, L.FINISHED)
+        seen = [ledger.settle(self.receipt(self.start(ledger, *good, job=job), job=job, marks=marks)).phase
+                for job, marks in (("a", ("0120000", 2)), ("a", ("0120000", 2)), ("a", ("0120001", 2)),
+                                   ("b", ("0120000", 2)), ("a", ()), ("a", ()), ("a", ("0120001", 2)))]
+        # Only the race before can leave its pages behind. A time that comes back later is another race.
+        self.assertEqual(seen, [L.BOOKED, L.UNCREDITED, L.BOOKED, L.BOOKED, L.BOOKED, L.BOOKED, L.BOOKED])
+
+    def test_a_crash_between_verifying_and_booking_books_it_once(self):
+        ledger = self.open()
+        entry, real = self.start(ledger, L.PRESSED, L.ENTERED, L.FINISHED), ledger._write
+
+        def crash(line):
+            if line.phase == L.BOOKED:
+                raise L.LedgerError("killed")
+            real(line)
+        ledger._write = crash
+        with self.assertRaises(L.LedgerError):
+            ledger.settle(self.receipt(entry))
+        self.assertEqual(self.phases()[-1], L.VERIFIED)
+        for _ in range(3):
+            again = self.open()
+            self.assertEqual((again.income(), again.in_flight), ({"a": (1, 2500)}, False))
+        self.assertEqual(self.phases().count(L.BOOKED), 1)
+
+    def test_a_withheld_start_never_reaches_the_tap(self):
+        ledger = self.open()
+        permit = ledger.reserve("a")
+        ledger.veto = lambda: "deadline"
+        with self.assertRaises(L.StartWithheld):
+            ledger.arm(permit)
+        self.assertEqual((permit.used, ledger.in_flight), (False, False))
+        ledger.cancel_unarmed("deadline")
+        with self.assertRaises(L.StartWithheld):
+            ledger.reserve("a")
+        self.assertEqual(ledger.used("a"), 0)
+
     def test_a_torn_last_line_is_dropped_and_a_damaged_one_blocks(self):
         ledger = self.open()
-        ledger.arm(ledger.reserve("a"))
+        self.start(ledger)
         whole = self.path.read_bytes()
         self.path.write_bytes(whole + b'{"id":1,"pha')
         self.assertEqual(self.open().current.phase, L.ARMED)
         self.assertEqual(self.path.read_bytes(), whole)
-        self.path.write_bytes(b"x\n" + whole)
-        with self.assertRaises(L.LedgerError):
-            self.open()
+        for damaged in (b"x\n" + whole, whole.replace(b'"armed"', b'"settled"'), whole + whole.replace(b'"id":1', b'"id":2')):
+            self.path.write_bytes(damaged)
+            with self.assertRaises(L.LedgerError):
+                self.open()
 
-    def test_compaction_keeps_recent_history(self):
+    def test_nothing_is_written_behind_half_a_line(self):
+        """A full disk or an interrupt. The process may go on for a while, and its next line would damage both."""
+        for error in (OSError, KeyboardInterrupt):
+            self.path.unlink(missing_ok=True)
+            ledger = self.open()
+            self.start(ledger, L.PRESSED)
+            with mock.patch.object(ledger, "_line", lambda entry: b'{"id":1,"pha'), \
+                    mock.patch("ma9_agent.engine.ledger.os.fsync", side_effect=error):
+                with self.assertRaises(L.LedgerError if error is OSError else error):
+                    ledger.advance(L.ENTERED)
+            with self.assertRaises(L.LedgerError):
+                ledger.advance(L.ENTERED)
+            self.assertEqual(ledger.current.phase, L.PRESSED)
+            self.assertEqual(self.open().advance(L.ENTERED).phase, L.ENTERED)
+
+    def test_compaction_keeps_recent_history_and_the_open_start(self):
         ledger = self.open()
         for _ in range(20):
-            ledger.arm(ledger.reserve("a"))
-            ledger.advance(L.UNRESOLVED)
+            ledger.release(self.start(ledger, L.UNRESOLVED).id)
+        self.start(ledger, L.UNRESOLVED)
         small = self.open(keep=5, limit=100)
-        self.assertEqual(len(small.entries), 5)
-        self.assertEqual(self.open().reserve("a").entry.id, 21)
+        self.assertEqual((len(small.entries), small.current.id), (5, 21))
+        again = self.open(keep=1, limit=100)
+        self.assertEqual((list(again.entries), again.in_flight), ([21], True))
+        again.release(21)
+        self.assertEqual(self.open().reserve("a").entry.id, 22)
 
 
 if __name__ == "__main__":

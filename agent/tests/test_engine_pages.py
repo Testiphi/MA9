@@ -12,6 +12,7 @@ import cv2
 import numpy as np
 
 from engine_kit import Rig, VirtualClock
+import mp_promotion_fixtures as drawn
 from ma9_agent.device_port import AndroidContextBridge, CallableDevicePort, StoragePaths
 from ma9_agent.engine import ledger as L
 from ma9_agent.engine.evidence import Observation, PageCatalog, Risk
@@ -43,6 +44,12 @@ def read(name):
     return _seen[name]
 
 
+def trade_card():
+    """No capture in the repository shows an earned card with a trade value, so this one is drawn."""
+    frame, rows, _ = drawn.receipt(cards=True)
+    return frame, tuple(rows)
+
+
 PAGES = {
     "主页未选中_无奖励": ("home", {}), "传奇通行证_主页选中_有奖励": ("home", {}),
     "主页选中_白金": ("hub", dict(closed=("试驾挑战", "周末对决"))),
@@ -60,7 +67,7 @@ PAGES = {
     "车辆详情_Porsche Panamera Turbo S_无燃油_TouchDrive开": ("detail", dict(playable=False, fuel=0)),
     "车辆详情_Renault TREZOR_不可开始_缺图纸": ("menu", {}),
     "车辆详情_Ferrari 599XX EVO_段位不可用_黄金": ("menu", {}),
-    "匹配中": ("matching", {}), "赛道加载_沙漠高速_沙漠狂奔": ("loading", {}),
+    "匹配中": ("matching", dict(matchmaking=True)), "赛道加载_沙漠高速_沙漠狂奔": ("loading", {}),
     "赛道加载_神山垭口_坠落": ("loading", {}), "比赛中_神山垭口_坠落_进度18": ("race", {}),
     "比赛中_神山垭口_坠落_进度91": ("race", {}),
     "结算_成绩": ("standings", dict(finish_rank=6, race_time="01:35.132")),
@@ -90,9 +97,38 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(set(seen.read.controls), {"X"})
 
     def test_a_hallucinated_currency_sign_is_noise_and_not_an_offer(self):
-        """OCR reads a euro sign into the demotion badge. No price stands next to it."""
+        """OCR reads a euro sign into the demotion badge. No price stands next to it, only the button of the page."""
         seen = read("段位_降级_到白银")
-        self.assertEqual((seen.risk.level, seen.risk.words), (Risk.GLYPH, ("€",)))
+        self.assertEqual((seen.risk.level, seen.risk.words), (Risk.ASK, ("€", "确定")))
+
+    def test_an_earned_token_card_is_explained_and_nothing_else_is(self):
+        """The title belongs to the card because its amount is printed under it. Any other word stays a warning."""
+        frame, rows = shot("名人堂奖励")
+        look = lambda words: CATALOG.read(Observation(1, 0.0, frame, tuple(words)))
+        self.assertEqual((look(rows).risk.level, look(rows).raw.level), (Risk.CLEAR, Risk.NOUN))
+        amount = [r for r in rows if r["text"] != "28"]
+        self.assertEqual(look(amount).risk.level, Risk.NOUN)
+        title = next(r for r in rows if r["text"] == "蓝币")
+        beside = lambda text, dx: dict(text=text, confidence=.9, box=[title["box"][0] + dx, title["box"][1], 60, 24])
+        for extra, level in ((beside("使用", -70), Risk.NOUN), (beside("蓝币", 300), Risk.NOUN), (beside("购买", 200), Risk.OFFER),
+                             (beside("确认", 200), Risk.ASK), (beside("价格", 200), Risk.ASK), (beside("¥6", 200), Risk.OFFER)):
+            self.assertGreaterEqual(look([*rows, extra]).risk.level, level, extra)
+
+    def test_a_trade_value_is_explained_only_on_a_card_whose_every_mark_was_found(self):
+        frame, rows = trade_card()
+        look = lambda words, image=frame: CATALOG.read(Observation(1, 0.0, image, tuple(words)))
+        seen = look(rows)
+        self.assertEqual((seen.page, seen.risk.level, seen.raw.level), ("receipt", Risk.CLEAR, Risk.ASK))
+        caption = next(r for r in rows if r["text"] == "交易价格:")["box"]
+        for text in ("购买", "支付", "充值", "广告", "确认", "¥6", "交易价格:"):
+            for dx, dy in ((0, 48), (90, 0), (-90, 24)):    # Next to the caption, where the first version was blind.
+                extra = dict(text=text, confidence=.9, box=[caption[0] + dx, caption[1] + dy, 60, 24])
+                self.assertGreater(look([*rows, extra]).risk.level, Risk.GLYPH, (text, dx, dy))
+        plain = frame.copy()
+        plain[caption[1] + 20:caption[1] + 70, caption[0] - 60:caption[0] + 160] = 0   # Without the red mark.
+        self.assertEqual(look(rows, plain).risk.level, Risk.ASK)
+        for missing in ("图纸", "20", "稀有卡牌"):
+            self.assertEqual(look([r for r in rows if r["text"] != missing]).risk.level, Risk.ASK, missing)
 
     def test_nothing_is_recognised_without_text(self):
         for name in ("结算_通行证升级", "车辆详情_Ferrari J50_可开始_TouchDrive开"):
@@ -163,9 +199,12 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual((outcome.kind, outcome.result), ("finished", "round"), film.events[-5:])
         self.assertEqual(film.pressed, list(Film.ROUTE))  # Every button exactly once, in this order.
         entry, = film.ledger.entries.values()
-        self.assertEqual(entry.phase, L.SETTLED)
-        self.assertEqual({k: entry.facts[k] for k in ("finish_rank", "coins_earned", "confirmed")},
-                         dict(finish_rank=6, coins_earned=2520, confirmed=True))
+        self.assertEqual(entry.phase, L.BOOKED)
+        self.assertEqual({k: entry.facts[k] for k in ("coins", "net", "marks", "before", "after")},
+                         dict(coins=2520, net=10800, marks=["0135132", 6], before=(22606, 17743118),
+                              after=[22606, 17753918]))
+        # The captures come from a demotion. The race counts, and the series stops.
+        self.assertEqual(outcome.facts["guard"], "降段保护")
 
     def test_the_same_race_through_the_android_bridge(self):
         """A 1920x1080 phone, taps in its own pixels, and a read-only bundle beside a private data folder."""
@@ -186,7 +225,7 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(film.pressed, list(Film.ROUTE))
         self.assertTrue(any(x > 1280 or y > 720 for x, y in taps))
         entry, = StartLedger(film.temp.folder / "debug/engine/starts.jsonl", film.clock.wall).entries.values()
-        self.assertEqual((entry.phase, entry.facts["confirmed"]), (L.SETTLED, True))
+        self.assertEqual((entry.phase, entry.facts["coins"]), (L.BOOKED, 2520))
 
     def test_the_start_page_of_a_stranger_is_left_and_not_pressed(self):
         """A car page this run did not choose is only something to go back from."""
@@ -213,6 +252,17 @@ class ReplayTests(unittest.TestCase):
             self.assertEqual(film.gateway.press("X", effect).verdict, Verdict.VETO)
         self.assertEqual(film.pressed, [])
         self.assertEqual(film.gateway.press("X", Effect.DISMISS).verdict, Verdict.SENT)
+
+
+class MatchingTests(unittest.TestCase):
+    def test_only_words_about_opponents_say_that_a_start_was_taken(self):
+        """A client that starts, or changes pages, says that it is loading too."""
+        frame = np.zeros((720, 1280, 3), np.uint8)
+        for words, named in ((["正在载入"], False), (["正在载入资源 45%"], False), (["正在载入比赛"], True),
+                             (["正在搜索玩家"], True), (["等待其他玩家"], True), (["正在寻找对手"], True)):
+            rows = tuple(dict(text=w, confidence=.99, box=[500, 600, 280, 30]) for w in words)
+            seen = CATALOG.read(Observation(0, 0.0, frame, rows))
+            self.assertEqual((seen.page, seen.facts), ("matching", dict(matchmaking=named)), words)
 
 
 if __name__ == "__main__":

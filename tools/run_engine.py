@@ -1,10 +1,18 @@
 """Run the state machine engine against one connected emulator.
 
 Without --live no race is started. Every job ends before its Start button.
+Without a choice of jobs it plays the trial series until its score is full or
+its cars are empty, and then car loot. Classic only runs with --classic.
 
     python tools/run_engine.py --address 127.0.0.1:16384
-    python tools/run_engine.py --address 127.0.0.1:16384 --series weekend trial
-    python tools/run_engine.py --address 127.0.0.1:16384 --daily loot cups hunt --hours 24 --live
+    python tools/run_engine.py --address 127.0.0.1:16384 --series weekend trial --daily loot cups hunt
+    python tools/run_engine.py --address 127.0.0.1:16384 --hours 24 --live
+
+When a start could not be accounted for, everything stays locked. Look at the
+game first. Only when no race is running, repeat the command with the number
+from the message:
+
+    python tools/run_engine.py --address 127.0.0.1:16384 --hours 24 --live --resolve-start 12
 """
 from __future__ import annotations
 
@@ -29,14 +37,24 @@ def parse(argv=None) -> argparse.Namespace:
                         help="trial and weekend, in the order they should be played")
     parser.add_argument("--strong-cars-only", action="store_true",
                         help="in a series, wait for fuel instead of using a car below 90%% of its maximum")
-    parser.add_argument("--no-classic", action="store_true")
-    parser.add_argument("--rating", type=int)
-    parser.add_argument("--milestone", type=int)
+    parser.add_argument("--classic", action="store_true", help="also play the classic series, after all others")
+    parser.add_argument("--rating", type=int, help="stop classic at this rating")
+    parser.add_argument("--milestone", type=int, help="stop classic at this score")
+    parser.add_argument("--conflict", default="30m", choices=("30m", "60m", "immediate", "stop"),
+                        help="how long to wait before signing in again when another device took the account over")
+    parser.add_argument("--retry-refused", action="store_true",
+                        help="try again after the server refused a match, instead of stopping")
+    parser.add_argument("--allow-rating-loss", action="store_true",
+                        help="go on with a series after its rating or league fell")
+    parser.add_argument("--resolve-start", type=int, metavar="ID",
+                        help="a person checked that no race of this start is running")
     parser.add_argument("--hours", type=float, default=1.0)
     parser.add_argument("--live", action="store_true", help="really start races")
     args = parser.parse_args(argv)
-    if args.no_classic and not args.daily and not args.series:
-        parser.error("nothing to run")
+    if not args.classic and (args.rating is not None or args.milestone is not None):
+        parser.error("--rating and --milestone belong to --classic")
+    if not args.classic and not args.daily and not args.series:
+        args.series, args.daily = ["trial"], ["loot"]
     if not 0 < args.hours <= 24 * 14:
         parser.error("--hours must be between 0 and 336")
     return args
@@ -45,9 +63,11 @@ def parse(argv=None) -> argparse.Namespace:
 def options(args: argparse.Namespace) -> dict:
     """What the Agent receives. ``preview`` is always explicit."""
     goal = {k: v for k, v in (("rating", args.rating), ("milestone", args.milestone)) if v is not None}
-    return dict(classic=None if args.no_classic else goal, daily=list(args.daily),
+    return dict(classic=goal if args.classic else None, daily=list(args.daily),
                 series={name: dict(allow_weak=not args.strong_cars_only) for name in args.series},
-                hours=args.hours, preview=not args.live)
+                hours=args.hours, preview=not args.live, conflict=args.conflict, retry_refused=args.retry_refused,
+                protect_rating=not args.allow_rating_loss,
+                **({} if args.resolve_start is None else dict(resolve_start=args.resolve_start)))
 
 
 def main() -> int:

@@ -9,6 +9,7 @@ from unittest import mock
 from engine_kit import Rig, Screen, spec
 from ma9_agent import daily_events, daily_loot
 from ma9_agent.engine import ledger as L
+from ma9_agent.engine.campaign import Campaign, Plan, day_start
 from ma9_agent.engine.daily_flow import DailyJob
 from ma9_agent.engine.gateway import Stopped
 from ma9_agent.engine.host import ClassicHost, DailyHost, Host, _hooked, build_campaign, classify, run_campaign
@@ -30,6 +31,10 @@ class Session:
     script = ("start", "enter", "finish", "settle")
     error = None
     taps = []
+    coins, closing = 2500, (515, 2501)
+    receipt_coins = 2500                        # On the result page.
+    map_source, text, summary = "loading_ocr", "", {}
+    goals = {}                                  # Of each visited cup. True when something is left to win.
 
     def __init__(self, ctx, root, log, args=None):
         self.args, self.stage = args, ""
@@ -39,6 +44,9 @@ class Session:
     def read(self):
         pass
 
+    def play_event(self):
+        return True
+
     def tap(self, x, y, why):
         self.taps.append(why)
 
@@ -46,7 +54,7 @@ class Session:
         pass
 
     def start_race(self):
-        self.tap(1, 2, "start")
+        self.tap(640, 312, "start")
 
     def drive(self, strategy):
         return True
@@ -60,31 +68,132 @@ class Session:
                 self.record("strategy_bound")
             elif step == "finish":
                 self.drive(None)
+            elif step == "hud":
+                self.summary = dict(race_started=True)
+                self.record("drive")
+            elif step == "cups":
+                for pending in self.goals:
+                    self.base.goals = (SimpleNamespace(pending=pending),)
+                    self.play_event()
             elif step == "settle":
-                self.receipts.append(1)
+                self.base.balance = self.closing
+                self.record("race_receipt", coins=self.coins)
+                self.receipts.append(dict(time="01:20.000"))
         if self.error:
             raise self.error
 
 
+CAR_PAGE = Screen("detail", words=("开始",))   # The word is where the fake session taps.
+
+
 class DailyTests(unittest.TestCase):
-    def round(self, script=Session.script, error=None, pages=("menu",)):
-        session = type("Fake", (Session,), dict(script=script, error=error, taps=[]))
-        rig = Rig([spec(p.name) for p in multiplayer_pages()], lambda: Screen(pages[0]))
+    def round(self, script=Session.script, error=None, page=CAR_PAGE, **fields):
+        self.session = type("Fake", (Session,), dict(script=script, error=error, taps=[], **fields))
+        rig = Rig([spec(p.name) for p in multiplayer_pages()], lambda: page)
         self.addCleanup(rig.close)
-        host = SimpleNamespace(context=context(event_start_attempted=True), data_root=ROOT, folder=rig.folder,
-                               stopping=lambda: rig.stop)
-        job = DailyJob("daily.cups", rig.gateway, rig.clock, DailyHost(host, "cups"), journal=rig.journal)
-        with mock.patch.object(daily_events, "DailyEvents", session):
-            outcome = job.run()
-        return outcome, rig, session
+        self.port = DailyHost(SimpleNamespace(
+            context=context(event_start_attempted=True), root=ROOT, data_root=ROOT, folder=rig.folder, clock=rig.clock,
+            observer=rig.gateway.observer, stopping=lambda: rig.stop, journal=rig.journal), "cups")
+        self.job = DailyJob("daily.cups", rig.gateway, rig.clock, self.port, journal=rig.journal)
+        return self.play(), rig, self.session
+
+    def play(self):
+        with mock.patch.object(daily_events, "DailyEvents", self.session):
+            return self.job.run()
 
     def phases(self, rig):
         return [e.phase for e in rig.ledger.entries.values()]
 
-    def test_a_complete_round_is_settled(self):
+    def test_a_complete_round_is_booked_with_its_receipt(self):
         outcome, rig, session = self.round()
-        self.assertEqual((outcome.result, outcome.facts["tickets_left"]), ("round", 3))
-        self.assertEqual((self.phases(rig), session.taps), ([L.SETTLED], ["open", "start"]))
+        self.assertEqual((outcome.result, outcome.facts["coins"]), ("round", 2500))
+        self.assertEqual((self.phases(rig), session.taps), ([L.BOOKED], ["open", "start"]))
+        entry, = rig.ledger.entries.values()
+        self.assertEqual((entry.facts["before"], entry.facts["after"], entry.facts["net"]), ((500, 1), [515, 2501], 2500))
+
+    def test_a_round_whose_coins_did_not_arrive_does_not_count(self):
+        for closing, reason in (((500, 1), "balance_disagrees"), ((500, 2500), "balance_disagrees")):
+            outcome, rig, _ = self.round(closing=closing)
+            self.assertEqual((outcome.result, outcome.facts["reason"], self.phases(rig)),
+                             ("uncredited", reason, [L.UNCREDITED]))
+
+    def test_a_fallen_balance_comes_before_the_round(self):
+        for closing in ((499, 5000), (500, 0)):
+            outcome, rig, _ = self.round(closing=closing)
+            self.assertEqual((outcome.fault, rig.ledger.in_flight), (Fault.WALLET, True), closing)
+
+    def test_a_balance_that_does_not_fit_is_settled_by_the_numbers(self):
+        """The sessions only say that something is wrong. A fall must stop everything, a misread must not."""
+        for sentence, seen, fault, phase in (
+                ("赛后余额下降，暂停", None, Fault.WALLET, L.ENTERED), ("blue balance changed", None, Fault.WALLET, L.ENTERED),
+                ("结算余额异常", None, Fault.WALLET, L.ENTERED), ("寻车赛事蓝币余额变化，请核对", (400, 1), Fault.WALLET, L.ENTERED),
+                ("复核期间奖励卡、余额或票数变化", (500, 0), Fault.WALLET, L.ENTERED),
+                ("blue balance changed", (510, 1), None, L.UNCREDITED), ("复核期间奖励卡、余额或票数变化", None, None, L.UNCREDITED)):
+            with self.subTest(sentence, seen=seen), mock.patch.object(DailyHost, "_steady_balance", lambda port: seen):
+                outcome, rig, _ = self.round(("start", "enter"), RuntimeError(sentence))
+                self.assertEqual((outcome.fault, self.phases(rig)), (fault, [phase]))
+        for sentence, seen, fault in (("选车时余额不一致", None, Fault.TRANSIENT), ("选车时余额不一致", (500, 1), Fault.TRANSIENT),
+                                      ("选车时余额不一致", (499, 1), Fault.WALLET), ("切换杯赛后余额变化", (500, 0), Fault.WALLET)):
+            with self.subTest(sentence, seen=seen), mock.patch.object(DailyHost, "_steady_balance", lambda port: seen):
+                outcome, rig, _ = self.round((), RuntimeError(sentence))
+                self.assertEqual((outcome.fault, self.phases(rig)), (fault, []))
+                self.assertEqual(rig.gateway.purse.known, (500, 1))    # The next look compares with this one.
+
+    def test_the_balance_is_read_from_the_page_that_is_left(self):
+        for readings, pair in (([(5, 1)] * 3, (5, 1)), ([(5, 1), (4, 1)] * 4, None), ([None] * 8, None),
+                               ([None, (5, 1), None, (6, 1), (6, 1), (6, 1)], (6, 1))):
+            looks = iter(readings)
+            host = SimpleNamespace(capture=lambda: "frame", read=lambda frame: [], clock=SimpleNamespace(sleep=lambda s: None))
+            with mock.patch.object(daily_loot, "read_balances", lambda frame, rows: next(looks)):
+                self.assertEqual(DailyHost(host)._steady_balance(), pair)
+        host.capture = mock.Mock(side_effect=RuntimeError("no frame"))
+        self.assertIsNone(DailyHost(host)._steady_balance())
+        host.capture.side_effect = Stopped
+        self.assertRaises(Stopped, DailyHost(host)._steady_balance)
+
+    def test_a_start_needs_something_that_was_read_before_it_counts_as_entered(self):
+        for fields, phase in ((dict(map_source="unreadable"), L.UNRESOLVED), (dict(text="性能分 开始"), L.UNRESOLVED),
+                              (dict(), L.UNCREDITED)):
+            _, rig, _ = self.round(("start", "enter"), RuntimeError("race uncertain"), **fields)
+            self.assertEqual(self.phases(rig), [phase], fields)
+        _, rig, _ = self.round(("start", "enter", "hud"), RuntimeError("race uncertain"), map_source="unreadable")
+        self.assertEqual(self.phases(rig), [L.UNCREDITED])       # The display of the race was there.
+
+    def test_the_coins_come_from_the_result_page(self):
+        for fields, expected in ((dict(coins=2600, closing=(500, 2601)), ("round", 2500, "result")),
+                                 (dict(receipt_coins=None), ("round", 2500, "balance")),
+                                 (dict(receipt_coins=None, coins=0, closing=(500, 1)), ("uncredited", None, None)),
+                                 (dict(coins=0, closing=(500, 1)), ("uncredited", None, None))):
+            outcome, rig, _ = self.round(**fields)
+            entry, = rig.ledger.entries.values()
+            self.assertEqual((outcome.result, entry.facts.get("coins"), entry.facts.get("source")), expected, fields)
+
+    def test_a_verified_round_survives_a_later_failure(self):
+        for error in (RuntimeError("赛道未能连续确认，本局已结算"), RuntimeError("无法确认每日赛事入口"), KeyError("x")):
+            outcome, rig, _ = self.round(error=error)
+            self.assertEqual((outcome.result, self.phases(rig)), ("round", [L.BOOKED]))
+            self.assertIn("after_the_round", [e for e, _ in rig.events])
+        outcome, rig, _ = self.round(error=RuntimeError("账号在其他设备登录"))
+        self.assertEqual((outcome.fault, rig.ledger.in_flight), (Fault.SESSION, True))    # That one comes first.
+
+    def test_an_unwritable_ledger_ends_everything(self):
+        with mock.patch("os.fsync", side_effect=OSError("disk full")):
+            outcome, rig, session = self.round()
+        self.assertEqual((outcome.fault, session.taps), (Fault.HOST, ["open"]))
+
+    def test_the_cups_are_done_when_every_one_of_them_is(self):
+        for goals, result in (([False] * 5, "goal"), ([True] * 4 + [False], "empty"), ([False] * 4, "empty"), ([], "empty")):
+            self.assertEqual(self.round(("cups",), goals=goals)[0].result, result, goals)
+
+    def test_the_start_of_a_session_needs_the_same_proof_as_any_other(self):
+        for name, page, fault in (
+                ("no button", Screen("detail"), Fault.TRANSIENT), ("another page", Screen("home", words=("开始",)), Fault.TRANSIENT),
+                ("a price", Screen("detail", words=("开始", "¥6")), Fault.TRANSIENT),
+                ("a question", Screen("detail", words=("开始", "是否")), Fault.TRANSIENT),
+                ("a purchase", Screen("detail", words=("开始", "购买", "确定")), Fault.SPENDING)):
+            with self.subTest(name):
+                outcome, rig, session = self.round(page=page)
+                self.assertEqual((outcome.fault, session.taps, self.phases(rig)), (fault, ["open"], [L.CANCELLED]))
 
     def test_nothing_to_play(self):
         outcome, rig, _ = self.round(())
@@ -93,13 +202,18 @@ class DailyTests(unittest.TestCase):
     def test_a_second_start_in_one_run_is_never_sent(self):
         outcome, rig, session = self.round(("start", "enter", "finish", "start"))
         self.assertEqual(session.taps.count("start"), 1)
-        self.assertEqual((outcome.result, self.phases(rig)), ("round", [L.SETTLED]))  # Reconciled from the menu.
+        self.assertEqual((outcome.fault, rig.ledger.current.phase), (Fault.START_UNKNOWN, L.FINISHED))
 
     def test_a_break_after_the_start_is_accounted_for_by_the_chart(self):
         outcome, rig, _ = self.round(("start",), RuntimeError("赛道未确认"))
         self.assertEqual((outcome.fault, self.phases(rig)), (Fault.START_UNKNOWN, [L.UNRESOLVED]))
         outcome, rig, _ = self.round(("start", "enter"), RuntimeError("赛道未确认"))
-        self.assertEqual((outcome.result, self.phases(rig)), ("round", [L.SETTLED]))
+        self.assertEqual((outcome.result, self.phases(rig)), ("uncredited", [L.UNCREDITED]))
+
+    def test_a_hard_fault_after_the_start_is_not_covered_by_the_menu(self):
+        for sentence, fault in (("账号在其他设备登录", Fault.SESSION), ("活动票扣款待核对", Fault.SPENDING)):
+            outcome, rig, _ = self.round(("start", "enter"), RuntimeError(sentence))
+            self.assertEqual((outcome.fault, self.phases(rig)), (fault, [L.ENTERED]))
 
     def test_a_break_before_the_start_costs_nothing(self):
         for error, fault in ((RuntimeError("网络异常"), Fault.NETWORK), (OSError("adb"), Fault.TRANSIENT),
@@ -108,12 +222,49 @@ class DailyTests(unittest.TestCase):
                 outcome, rig, _ = self.round((), error)
                 self.assertEqual((outcome.fault, self.phases(rig)), (fault, []))
 
+    def test_an_old_event_page_is_left_before_it_is_read_again(self):
+        _, rig, _ = self.round(())
+        with mock.patch("ma9_agent.navigation.recover_navigation", return_value=True) as leave:
+            self.play()
+            leave.assert_not_called()
+            rig.clock.now += 86400
+            self.play()
+            self.session.error = RuntimeError(DailyHost.MISSING)
+            self.assertEqual(self.play().result, "missing")
+            self.assertEqual(leave.call_count, 1)
+            self.session.error = None
+            self.play()
+            self.assertEqual((leave.call_count, leave.call_args.args[2]), (2, "main"))
+
+    def test_a_missing_event_is_looked_for_after_the_refresh_and_restarts_the_client_once(self):
+        _, rig, _ = self.round((), RuntimeError(DailyHost.MISSING))
+        rig.clock.now += day_start(rig.clock.wall()) + 86400 - 120 - rig.clock.wall()  # 23:58.
+        restarts, visits = [], []
+        campaign = Campaign([Plan(self.job, renewed_daily=True)], rig.ledger, rig.clock, rig.folder / "board.json",
+                            restart=lambda: restarts.append(rig.clock.wall()) or True, journal=rig.journal)
+        campaign.board["daily.cups"].rechecked = campaign.refreshed = "yesterday was used up"
+        run = self.job.run
+        self.job.run = lambda: visits.append(rig.clock.wall()) or run()
+        midnight = day_start(rig.clock.wall()) + 86400
+        with mock.patch("ma9_agent.navigation.recover_navigation", return_value=True), \
+                mock.patch.object(daily_events, "DailyEvents", self.session):
+            campaign.run(seconds=1200)
+        after = [round(t - midnight) for t in visits if t > midnight - 1]
+        self.assertGreaterEqual(min(after), 300)
+        self.assertEqual(len(restarts), 2)          # One for the evening before, one for the new day.
+        self.assertGreater(restarts[1], midnight + 300)
+        self.assertEqual(len([t for t in visits if t > midnight]), 3)  # First look, second look, after the restart.
+
     def test_a_stop_is_not_a_failure(self):
         self.assertEqual(self.round((), RuntimeError("stop"))[0].kind, "stopped")
 
     def test_sentences_become_kinds(self):
         for reason, fault in {"账号在其他设备登录": Fault.SESSION, "与服务器断开连接": Fault.NETWORK,
                               "活动票扣款待核对": Fault.SPENDING, "等待车库超时": Fault.STUCK,
+                              "赛后余额下降，暂停": Fault.WALLET, "开赛前蓝币或金币与赛事页不符": Fault.WALLET,
+                              "blue balance changed": Fault.WALLET, "balance drift": Fault.WALLET,
+                              "unverified payout": Fault.WALLET, "车辆列表复核时页面或余额变化": Fault.TRANSIENT,
+                              "unstable hub or balance": Fault.TRANSIENT, "车辆列表复核前余额不可读": Fault.TRANSIENT,
                               "未识别页面": Fault.TRANSIENT}.items():
             self.assertEqual(classify(reason), fault, reason)
 
@@ -123,7 +274,13 @@ class RealSessionTests(unittest.TestCase):
 
     def start(self, kind, **fields):
         order = []
-        hooks = SimpleNamespace(launch=lambda send: (order.append("ledger"), send()))
+
+        def launch(send, *, at, before):
+            self.assertEqual((at, before), ((1060, 650), (500, 1)))  # What the engine needs to check it.
+            order.append("ledger")
+            send()
+
+        hooks = SimpleNamespace(launch=launch)
         session = object.__new__(_hooked(kind, hooks))
         session.__dict__.update(ctx=context(), frame=None, run_progress=None, check=lambda: None,
                                 check_start_budget=lambda: None, record=lambda *a, **k: None,
@@ -135,13 +292,13 @@ class RealSessionTests(unittest.TestCase):
         self.assertEqual(order, ["ledger", "tap", "tap"])
 
     def test_loot(self):
-        self.start(daily_loot.Loot)
+        self.start(daily_loot.Loot, slot_balance=(500, 1))
 
     def test_events(self):
         ready = SimpleNamespace(car="x", fuel=1, tickets=2)
         self.start(daily_events.DailyEvents, racing=True, remaining=1, start_reads=1, hunt=False, ready=ready,
                    plate_proof=SimpleNamespace(proved=False),
-                   base=SimpleNamespace(price=1), read=lambda *a: None, _launch_observation=lambda: ready,
+                   base=SimpleNamespace(price=1, balance=(500, 1)), read=lambda *a: None, _launch_observation=lambda: ready,
                    authorize_start=lambda: None)
 
     def test_a_second_input_inside_the_start_is_refused(self):
@@ -152,7 +309,7 @@ class RealSessionTests(unittest.TestCase):
                 self.tap(1, 2, "start")
                 self.tap(1, 2, "again")
 
-        session = _hooked(Twice, SimpleNamespace(launch=lambda send: send()))(None, None, None)
+        session = _hooked(Twice, SimpleNamespace(launch=lambda send, **_: send()))(None, None, None)
         with self.assertRaisesRegex(ValueError, "second input"):
             session.start_race()
         self.assertEqual(session.taps, ["start"])
@@ -224,24 +381,68 @@ class ClassicTests(unittest.TestCase):
                                   strategies=self.catalog)
         self.assertEqual([p.job.name for p in campaign.plans], ["daily.loot", "daily.cups", "daily.hunt", "classic"])
 
+    def test_a_rehearsal_keeps_its_own_board_and_never_starts(self):
+        for preview in (False, True):
+            campaign = build_campaign(self.host, classic={}, daily=("loot",), strategies=self.catalog, preview=preview)
+            self.assertEqual((campaign.preview, campaign.store.name), (preview, "preview.json" if preview else "board.json"))
+            self.assertEqual({p.job.engine.preview for p in campaign.plans}, {preview})
+
     def test_nothing_starts_without_an_explicit_choice(self):
         from tools.run_engine import options, parse
 
-        plain, live = (options(parse(["--address", "x", *extra])) for extra in ((), ("--live", "--daily", "loot")))
-        self.assertEqual((plain["preview"], live["preview"], plain["series"]), (True, False, {}))
-        chosen = options(parse(["--address", "x", "--no-classic", "--series", "weekend", "trial", "--strong-cars-only"]))
-        self.assertEqual((chosen["classic"], list(chosen["series"].items())),
-                         (None, [("weekend", dict(allow_weak=False)), ("trial", dict(allow_weak=False))]))
+        chosen = lambda *extra: options(parse(["--address", "x", *extra]))
+        plain, live = chosen(), chosen("--live", "--daily", "loot")
+        self.assertEqual((plain["preview"], live["preview"]), (True, False))
+        self.assertEqual((plain["classic"], list(plain["series"]), plain["daily"]), (None, ["trial"], ["loot"]))
+        self.assertEqual((plain["conflict"], plain["retry_refused"], plain["protect_rating"]), ("30m", False, True))
+        self.assertNotIn("resolve_start", plain)
+        self.assertEqual(chosen("--resolve-start", "12")["resolve_start"], 12)
+        both = chosen("--series", "weekend", "trial", "--strong-cars-only")
+        self.assertEqual((both["classic"], both["daily"], list(both["series"].items())),
+                         (None, [], [("weekend", dict(allow_weak=False)), ("trial", dict(allow_weak=False))]))
         for given, preview in ((dict(classic={}), True), (dict(classic={}, preview=None), True), (plain, True),
-                               (live, False), (chosen, True)):
+                               (live, False), (both, True)):
             with mock.patch("ma9_agent.engine.host.build_campaign") as build:
                 with mock.patch("ma9_agent.engine.host.Host", return_value=self.host):
                     run_campaign(self.host.context, ROOT, given)
             self.assertIs(build.call_args.kwargs["preview"], preview)
         for bad in ({}, dict(classic={}, spend=1), dict(classic={}, hours=0), dict(classic={}, hours=True),
-                    dict(daily=["shop"]), dict(series=dict(duel={})), dict(series=["trial"])):
+                    dict(daily=["shop"]), dict(series=dict(duel={})), dict(series=["trial"]),
+                    dict(classic={}, conflict="now"), dict(classic={}, retry_refused=1),
+                    dict(classic={}, protect_rating=None), dict(classic={}, resolve_start="12")):
             with self.assertRaises(ValueError):
                 run_campaign(self.host.context, ROOT, bad)
+
+    def test_only_the_named_start_is_released_by_a_person(self):
+        ledger = self.host.ledger
+        ledger.arm(ledger.reserve("series.trial"))
+        ledger.advance(L.UNRESOLVED)
+        given = dict(classic={}, preview=False)
+        with mock.patch("ma9_agent.engine.host.Host", return_value=self.host), \
+                mock.patch("ma9_agent.engine.host.ClassicHost.choose", side_effect=AssertionError):
+            report = run_campaign(self.host.context, ROOT, given)
+            self.assertEqual(report.status, "halted")
+            self.assertIn("--resolve-start 1", report.reason)
+            with self.assertRaises(L.StartBlocked):
+                run_campaign(self.host.context, ROOT, dict(given, resolve_start=2))
+            self.assertTrue(ledger.in_flight)
+            with mock.patch("ma9_agent.engine.host.build_campaign"):
+                run_campaign(self.host.context, ROOT, dict(given, resolve_start=1))
+        self.assertEqual((ledger.entries[1].phase, ledger.entries[1].facts["was"]), (L.RELEASED, L.UNRESOLVED))
+        self.assertEqual(ledger.used("series.trial"), 1)
+
+    def test_a_restart_signs_in_again_and_never_happens_with_an_open_start(self):
+        purse = self.host.gateway.purse
+        purse.check((600, 5))
+        session = purse.session
+        with mock.patch("ma9_agent.game_client.restart_current", return_value=True) as restart, \
+                mock.patch.object(self.host.clock, "sleep"):
+            self.assertTrue(self.host.restart())
+            self.assertNotEqual(purse.session, session)
+            purse.check((500, 1))  # A new baseline, not a loss.
+            self.host.ledger.arm(self.host.ledger.reserve("classic"))
+            self.assertFalse(self.host.restart())
+        self.assertEqual(restart.call_count, 1)
 
     def test_the_engine_needs_no_maaframework(self):
         code = ("import sys; sys.modules['maa'] = None\n"

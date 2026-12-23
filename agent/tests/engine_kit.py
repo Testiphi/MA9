@@ -49,8 +49,11 @@ def rows(*words):
     return [dict(text=w, confidence=.99, box=[600, 300 + 40 * i, 80, 24]) for i, w in enumerate(words)]
 
 
-def spec(name, *, vocabulary=(), **options) -> PageSpec:
-    """A page that is recognized whenever the scripted screen says so."""
+def spec(name, *, explains=(), unless=(), **options) -> PageSpec:
+    """A page that is recognized whenever the scripted screen says so.
+
+    It can prove the rows it ``explains``, except next to a word of ``unless``.
+    """
     def read(obs):
         screen = obs.frame
         if screen.page != name:
@@ -58,7 +61,8 @@ def spec(name, *, vocabulary=(), **options) -> PageSpec:
         controls = {}
         for i, (label, key) in enumerate(b.split("#") if "#" in b else (b, b) for b in screen.buttons):
             controls[key] = Control(label, (100 + 10 * i, 100), navigates=key == "选车")
-        return PageRead(tuple(sorted(screen.facts.items())), screen.facts, controls, frozenset(vocabulary))
+        return PageRead(tuple(sorted(screen.facts.items())), screen.facts, controls,
+                        tuple(r for r in obs.rows if r["text"] in explains and not {*unless} & {*screen.words}))
     return PageSpec(name, read, **options)
 
 
@@ -70,6 +74,7 @@ class Rig:
         self.folder = Path(folder or self.temp.name)
         self.clock, self.screen, self.tap = VirtualClock(), screen, tap
         self.stop = False
+        self.reading = 0.0   # Seconds one OCR pass takes.
         self.events = []
         self.taps = []
         self.catalog = PageCatalog(specs, visual=lambda frame: False)
@@ -78,7 +83,7 @@ class Rig:
     def open(self):
         """Also what a new process does: everything is rebuilt from disk."""
         self.ledger = StartLedger(self.folder / "starts.jsonl", self.clock.wall)
-        observer = Observer(self._capture, lambda s: rows(*s.words), self.catalog, self.clock, lambda: self.stop)
+        observer = Observer(self._capture, self._read, self.catalog, self.clock, lambda: self.stop)
         self.gateway = Gateway(observer, self._press, self.ledger, journal=self.journal,
                                moved=lambda a, b, box: (a.page, a.moved) != (b.page, b.moved))
         return self
@@ -87,6 +92,10 @@ class Rig:
         self.clock.now += .12
         self.shown = self.screen()
         return self.shown
+
+    def _read(self, screen):
+        self.clock.now += self.reading
+        return rows(*screen.words)
 
     def _press(self, x, y):
         # The point belongs to the frame the gateway just checked, not to whatever is shown now.

@@ -1,11 +1,17 @@
 """A small model of the game with faults, for running whole weeks in virtual time.
 
-It knows what the server knows: whether a race exists, what was paid and which
-taps really arrived. The engine sees only screens. The two are compared at the
-end, so a mistake cannot hide behind the engine's own records.
+It knows what the server knows: whether a race exists, what it paid and which
+taps really arrived. The engine sees only screens. Every line of the ledger is
+checked against that while it is written, and both sides are compared once more
+at the end, so a mistake cannot hide behind the engine's own records.
+
+The process can die at any frame, around every tap, and before, during and
+after every single write to the ledger or the board. When the engine halts, a
+person comes by hours later, restarts the client and releases an open start.
 """
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date
 import os
@@ -15,29 +21,29 @@ from unittest import mock
 
 from engine_kit import EPOCH, Rig, Screen, spec
 from ma9_agent.engine import ledger as L
-from ma9_agent.engine.campaign import Campaign, Plan, game_day
+from ma9_agent.engine.campaign import REFRESH, Campaign, Plan, game_day, next_game_day
 from ma9_agent.engine.daily_flow import DailyJob, Played
 from ma9_agent.engine.mp_flow import Choice, MultiplayerJob, Drive, Goal, Selection
 from ma9_agent.engine.mp_pages import CLASSIC, multiplayer_pages
-from ma9_agent.engine.recovery import Fault
+from ma9_agent.engine.recovery import Fault, ladders
 
 
 class Crash(BaseException):
     """The agent process dies. Nothing after this line runs."""
 
 
-# Same names, layers and vocabulary rules as the real catalogue, read from scripted screens.
-WORDS = dict(offer={"广告"}, rewards={"蓝币"}, receipt={"蓝币"}, promotion={"蓝币"}, league_change={"确定"}, notice={"确定", "取消"},
-             menu={"购买", "充值", "广告", "礼包"})
-SPECS = [spec(p.name, modal=p.modal, hazard=p.hazard, vocabulary=WORDS.get(p.name, ()))
-         for p in multiplayer_pages()]
+# Same names, layers and explanations as the real catalogue, read from scripted screens.
+EXPLAINS = dict(receipt=dict(explains=("蓝币",)), promotion=dict(explains=("蓝币",)),
+                menu=dict(explains=("购买", "充值"), unless=("确定",)))
+SPECS = [spec(p.name, modal=p.modal, hazard=p.hazard, **EXPLAINS.get(p.name, {})) for p in multiplayer_pages()]
 
 BUTTONS = dict(home=("多人",), hub=("经典系列赛",), lobby=("开始#选车", "返回"), series=("返回",), garage=("返回",), detail=("开始#发车", "返回"),
                menu=("返回",), standings=("继续",), rewards=("继续",), offer=("错失机会",), receipt=("继续",), promotion=("领取",),
                solo_result=("继续",), league_change=("确定",), notice=("X#关闭",), purchase=("X", "确定"),
                connection_error=("重试",), server_error=("X",), pause=("继续比赛",))
-WORDS_ON = dict(purchase=("购买", "确定", "¥30"), offer=("观看广告",), rewards=("蓝币",), menu=("购买", "充值"),
+WORDS_ON = dict(purchase=("购买", "确定", "¥30"), offer=("观看广告",), receipt=("蓝币",), menu=("购买", "充值"),
                 promotion=("蓝币",), league_change=("确定",))
+START_WORD, START_POINT = ("开始",), (640, 312)   # The Start button of a daily event and where it is printed.
 TRIAL, WEEKEND = "试驾挑战", "周末对决"
 LIMITS = {TRIAL: 6000, WEEKEND: 3000}
 
@@ -50,11 +56,11 @@ class Rates:
     slow: float = .05
     popup: float = .04
     refused: float = .04
-    lost_start: float = .004
+    lost_start: float = .002
     no_result: float = .02
-    client_crash: float = .0015
-    freeze: float = .0015
-    conflict: float = .0004
+    client_crash: float = .0003
+    freeze: float = .0002
+    conflict: float = .0002
     blank: float = .01
     misread: float = .006
     glyph: float = .02
@@ -63,6 +69,10 @@ class Rates:
     tap_error: float = .002
     unsure: float = .03
     dim: float = .05
+    late_pay: float = .04
+    missing: float = .15
+    write_crash: float = .0006
+    gives_up: float = .0005      # Of a daily session, per frame of a race.
 
     @classmethod
     def none(cls):
@@ -73,7 +83,9 @@ class Rates:
 class Race:
     entry: int | None
     kind: str
+    coins: int
     entered: bool = False
+    over: bool = False      # It has a result. Only its pages are left.
 
 
 class Game:
@@ -85,8 +97,14 @@ class Game:
         self.fuel = {CLASSIC: [[4, 0.0] for _ in range(cars)], **{s: [[4, 0.0] for _ in range(3)] for s in LIMITS}}
         self.loot_fuel = [6, 0.0]
         self.cups = 5
-        self.day = game_day(clock.wall())
-        self.coins, self.blue, self.earned = 10 ** 6, 22606, 0
+        self.day = game_day(clock.wall() - REFRESH)
+        self.coins, self.blue, self.earned, self.elsewhere = 10 ** 6, 22606, 0, 0
+        self.late: list[tuple[float, int]] = []        # Income the top bar does not show yet.
+        self.paid: dict[int | None, int] = {}          # What each race really brought.
+        self.result = 0                                # Coins on the open result pages.
+        self.absent: str | None = None                 # What brings a missing event back.
+        self.fallen: dict[str, float] = {}             # Until when a series whose rating fell must rest.
+        self.protect = False
         self.series = CLASSIC  # Whose introduction, cars or race are open.
         self.rating = {CLASSIC: 1175, **{s: 1000 for s in LIMITS}}
         self.milestone = {s: 0 for s in self.rating}
@@ -107,9 +125,10 @@ class Game:
                 tank[0], tank[1] = tank[0] + 1, tank[1] + 2400
             if tank[0] >= 6:
                 tank[1] = now
-        today = game_day(self.clock.wall())
+        today = game_day(self.clock.wall() - REFRESH)
         if today != self.day:
             self.day, self.cups = today, 5
+            self.absent = self.rng.choice(("another look", "a restart")) if self.hit(self.rates.missing) else None
             self.overlays.append("notice")
             for name in LIMITS:
                 if date.fromisoformat(today).weekday() == {TRIAL: 0, WEEKEND: 5}[name]:
@@ -131,34 +150,57 @@ class Game:
         self.page = page
         if page == "race":
             self.race.entered = True
-        if page in ("lobby", "series", "home", "menu") and self.race:
-            self.race = None
-            self.rounds += 1
+        if self.race and page in ("standings", "solo_result", "lobby", "series", "home", "menu"):
+            self._pay()
+            if page not in ("standings", "solo_result"):
+                self.race = None
+                self.rounds += 1
         if self.hit(self.rates.client_crash):
             self._kill()
         elif self.hit(self.rates.freeze):
             self.stuck = True
         elif self.hit(self.rates.conflict):
             self.overlays, self.pending, self.race = ["conflict"], [], None
-            self.conflict_until = self.clock.monotonic() + 2400
+            self.blue, self.elsewhere = self.blue - 10, self.elsewhere + 10   # Whoever took it over also spends.
+            self.coins -= 4000
         elif self.hit(self.rates.popup):
             if page in ("race",):
                 self.overlays.append(self.rng.choice(("pause", "connection_error")))
             elif page not in ("matching", "loading"):
                 self.overlays.append(self.rng.choice(("notice", "purchase", "connection_error")))
 
+    def _pay(self):
+        """The server credits a race when it ends, whether or not anybody sees the result."""
+        race = self.race
+        if race.over:
+            return
+        race.over, self.result, self.paid[race.entry] = True, race.coins, race.coins
+        self.coins += race.coins
+        if self.hit(self.rates.late_pay):
+            self.late.append((self.clock.monotonic() + self.rng.uniform(5, 30), race.coins))
+        if race.kind in self.fuel:
+            change = self.rng.randint(-12, 14)
+            self.rating[race.kind] += change
+            self.milestone[race.kind] += 60
+            if change < 0:
+                self.fallen[race.kind] = next_game_day(self.clock.wall())
+
+    def wallet(self):
+        self.late = [(at, coins) for at, coins in self.late if at > self.clock.monotonic()]
+        return self.blue, self.coins - sum(coins for _, coins in self.late)
+
     def _kill(self):
         self.page, self.pending, self.overlays, self.race, self.stuck = None, [], [], None, False
         self.dead = True
 
     dead = False
-    conflict_until = 0.0
 
     def restart(self):
         self._kill()
         self.dead = False
+        self.absent = None if self.absent == "a restart" else self.absent
         self.clock.sleep(25)
-        self._go((self.rng.uniform(5, 40), "home"))
+        self._go((3, "booting"), (self.rng.uniform(5, 40), "home"))
         return True
 
     def _go(self, *steps):
@@ -179,13 +221,15 @@ class Game:
             return Screen(None)
         if self.hit(self.rates.misread):
             page = self.rng.choice([p.name for p in SPECS])
-        page = "menu" if page == "cars" else page
-        words = WORDS_ON.get(page, ())
+        words, booting = START_WORD if page == "start" else WORDS_ON.get(page, ()), page == "booting"
+        page = "matching" if booting else "menu" if page in ("cars", "start") else page
         if self.hit(self.rates.glyph):
             words += ("€",)
         if self.hit(self.rates.scare):
             words += ("购买", "确定")
         facts, buttons = self._facts(page), BUTTONS.get(page, ())
+        if page == "matching":
+            facts["matchmaking"] = not booting
         if page == "hub":  # A neighbouring card is sometimes illegible, or even looks closed on one frame.
             dim = {n: self.hit(self.rates.dim) and self.rng.choice(("closed", "gone")) for n in LIMITS}
             facts["closed"] = tuple(n for n in LIMITS if dim[n] == "closed" or not dim[n] and not self.open(n))
@@ -193,18 +237,18 @@ class Game:
         return Screen(page, facts, buttons, words)
 
     def _facts(self, page):
-        wallet = dict(blue_tokens=self.blue, coins=self.coins)
-        if page == "hub":
+        wallet = dict(zip(("blue_tokens", "coins"), self.wallet()))
+        if page in ("home", "hub", "garage"):
             return wallet
         if page in ("lobby", "series"):
             name = CLASSIC if page == "lobby" else self.series
-            return dict(wallet, series=name, league="黄金", rating=self.rating[name], milestone=self.milestone[name])
+            return dict(wallet, series=name, title=name, league="黄金" if page == "lobby" else "小白", rating=self.rating[name], milestone=self.milestone[name])
         if page == "detail":
             return dict(wallet, fuel=3, tank=6, touchdrive=True, score=3000, playable=True, blocked=None)
         if page == "server_error":
             return dict(code="server_3")
         if page in ("standings", "rewards", "offer", "solo_result"):
-            return dict(finish_rank=2, race_time="01:20.000", **({} if page == "standings" else {"coins_earned": 2500}))
+            return dict(finish_rank=2, race_time=f"01:{self.start_taps // 1000:02}.{self.start_taps % 1000:03}", **({} if page == "standings" else {"coins_earned": self.result}))
         return {}
 
     def tap(self, label):
@@ -249,11 +293,6 @@ class Game:
             extra = "promotion" if self.race and self.race.kind == TRIAL else "receipt"
             after = self.rng.choice(("offer", extra, home, home)) if page == "rewards" else home
             steps = [(1.5, after)]
-            if page == "rewards" and self.race:
-                self.coins += 2500
-                if self.race.kind in self.fuel:
-                    self.rating[self.race.kind] += self.rng.randint(-12, 14)
-                    self.milestone[self.race.kind] += 60
         elif page == "hub":
             if not self.open(label):
                 return
@@ -280,9 +319,11 @@ class Game:
             self._go((self.rng.uniform(3, 30), "matching"))
             self.overlays.append("server_error")
             return
+        if self.protect and self.clock.wall() < self.fallen.get(kind, 0):
+            self.violations.append("raced again after a loss")
         if self.milestone.get(kind, 0) >= LIMITS.get(kind, 10 ** 9):
             self.violations.append("raced past a full score")
-        self.race = Race(self.entry_of(), kind)
+        self.race = Race(self.entry_of(), kind, self.rng.randrange(1500, 3000))
         self.accepted.append(self.race.entry)
         length = self.rng.uniform(55, 110)
         after = "standings" if multiplayer else "solo_result"
@@ -379,7 +420,10 @@ class SimDaily:
             return Played("empty")
         if self.event == "cups" and game.cups <= 0:
             return Played("goal")
-        game.page, game.pending = "menu", []
+        if self.event == "cups" and game.absent:
+            game.absent = None if game.absent == "another look" else game.absent
+            return Played("missing")
+        game.page, game.pending = "start", []
         if self.event == "loot":
             game.loot_fuel[0] -= 1
         else:
@@ -393,7 +437,8 @@ class SimDaily:
                 game.start(self.event)
             if game.hit(game.rates.process_crash * 50):
                 raise Crash
-        hooks.launch(press)
+            return True
+        hooks.launch(press, at=START_POINT, before=game.wallet())
         waited = 0
         while game.screen().page != "race":
             game.clock.sleep(1.0)
@@ -401,20 +446,68 @@ class SimDaily:
             if waited > 60:
                 return Played("failed", "赛道未确认")
         hooks.entered()
-        while (page := game.screen().page) not in ("solo_result", "menu"):
+        while (page := game.screen().page) not in ("solo_result", "menu") or not game.race or not game.race.over:
+            if page == "menu" == game.page and not game.race:
+                return Played("failed", "结算缺失")
             game.clock.sleep(1.0)
             waited += 1
-            if waited > 260 or page == "conflict" or game.hit(.0005):
+            if waited > 260 or page == "conflict" or game.hit(game.rates.gives_up):
                 return Played("failed", "race uncertain")
         hooks.finished()
         for _ in range(60):
             game.clock.sleep(1.5)
             page = game.screen().page
             if game.page == "menu" and not game.race:
-                return Played("round", facts=dict(coins_earned=2500))
+                return Played("round", facts=dict(coins_earned=game.result), after=game.wallet())
             if page and page == game.page and not game.overlays and page in BUTTONS:
                 game.tap(BUTTONS[page][0])
         return Played("failed", "结算超时")
+
+
+class Audit:
+    """Watches every durable write, lets the process die around it and compares it with the game."""
+
+    def __init__(self, game):
+        self.game, self.phase, self.lines = game, {}, []
+        self.problems: list[str] = []
+
+    def may_die(self):
+        if self.game.hit(self.game.rates.write_crash / 3):
+            raise Crash
+
+    def ledger(self, real):
+        def write(ledger, entry):
+            self.may_die()
+            if self.game.hit(self.game.rates.write_crash / 3):   # Only the beginning of the line gets there.
+                line = ledger._line(entry)
+                part = line[:self.game.rng.randrange(1, len(line))]
+                with mock.patch.object(ledger, "_line", lambda entry: part), mock.patch("os.fsync", side_effect=Crash):
+                    real(ledger, entry)
+            real(ledger, entry)
+            self.check(entry)
+            self.may_die()
+        return write
+
+    def board(self, real):
+        def save(campaign):
+            self.may_die()
+            real(campaign)
+            self.may_die()
+        return save
+
+    def check(self, entry):
+        others = {i: p for i, p in self.phase.items() if i != entry.id and p not in L.CLOSED}
+        if others:
+            self.problems.append(f"start {entry.id} is {entry.phase} next to {others}")
+        if self.phase.get(entry.id) == entry.phase in L.CLOSED:
+            return    # A remark about a race that is over.
+        if self.phase.get(entry.id) in L.CLOSED:
+            self.problems.append(f"start {entry.id} was closed and became {entry.phase}")
+        race = self.game.race
+        if entry.phase in L.CLOSED and race and race.entry == entry.id and not race.over:
+            self.problems.append(f"start {entry.id} became {entry.phase} while its race was running")
+        self.phase[entry.id] = entry.phase
+        self.lines.append((self.game.clock.now, entry.id, entry.job, entry.phase))
 
 
 @dataclass
@@ -422,96 +515,140 @@ class Week:
     status: str
     game: Game
     rig: Rig
-    rounds: dict
+    audit: Audit
     crashes: int
     restarts: int
+    halts: list             # Why a person had to come by, and when.
     elapsed: float
-    starts: dict            # Every ledger entry ever written. The ledger itself drops the oldest settled ones.
+    starts: dict            # Every ledger entry ever written. The ledger itself drops the oldest closed ones.
     board: dict = field(default_factory=dict)
 
+    def count(self, *phases, job=None):
+        return sum(e.phase in phases and job in (None, e.job) for e in self.starts.values())
 
-def simulate(seed=0, days=8.0, rates=None, *, goal=Goal(), daily=("loot", "cups"), series=(WEEKEND, TRIAL),
-             fsync=False) -> Week:
-    """Run a whole campaign, restarting the agent whenever its process dies."""
+    @property
+    def rounds(self):
+        return Counter(e.job for e in self.starts.values() if e.phase == L.BOOKED)
+
+
+def simulate(seed=0, days=8.0, rates=None, *, goal=Goal(), daily=("loot", "cups"), series=(WEEKEND, TRIAL), classic=True,
+             person: float | None = 6.0, protect=False, fsync=False, **recovery) -> Week:
+    """Run a whole campaign, restarting the agent whenever its process dies.
+
+    ``person`` is the number of hours until somebody reacts to a halt. Without one the first halt is the end.
+    """
     began = time.perf_counter()
     rig = Rig(SPECS)
     game = Game(rig.clock, seed, rates)
+    game.protect = protect
     rig.screen = game.screen
     rig.tap = lambda x, y: game.tap(rig.taps[-1])
-    restarts, crashes, rounds, starts, end = 0, 0, {}, {}, days * 86400
+    audit, crashes, halts, starts, end = Audit(game), 0, [], {}, days * 86400
+    restarts = []
     keep = lambda event, **fields: rig.events.append((event, fields)) if event in KEPT else None
     rig.journal = keep
+    recovery = ladders(**{**dict(retry_refused=True), **recovery})
 
     def restart():
-        nonlocal restarts
-        restarts += 1
+        if rig.ledger.in_flight:
+            audit.problems.append("client restarted with an open start")
+        restarts.append(rig.clock.now)
+        rig.gateway.purse.reconnect()
         return game.restart()
 
-    with mock.patch("os.fsync", os.fsync if fsync else lambda fd: None), \
-            mock.patch("ma9_agent.engine.campaign.CHINA", tz()):
-        while True:
-            starts.update(rig.ledger.entries)
-            rig.open()
-            game.entry_of = lambda: rig.ledger.current.id if rig.ledger.current else None
-            jobs = [Plan(DailyJob(f"daily.{e}", rig.gateway, rig.clock, SimDaily(game, e), journal=keep), priority=i)
-                    for i, e in enumerate(daily)]
-            jobs += [Plan(MultiplayerJob(rig.gateway, rig.clock, SimSeries(game), Goal(milestone=LIMITS[name]),
-                                         name=name, series=name, journal=keep), priority=20 + i, closed_delay=7200.0)
-                     for i, name in enumerate(series)]
-            jobs.append(Plan(MultiplayerJob(rig.gateway, rig.clock, SimClassic(game), goal, journal=keep),
+    def play():
+        rig.open()
+        game.entry_of = lambda: rig.ledger.current.id if rig.ledger.current else None
+        shared = dict(journal=keep)
+        jobs = [Plan(MultiplayerJob(rig.gateway, rig.clock, SimSeries(game), Goal(milestone=LIMITS[name]), name=name,
+                                    series=name, protect=protect, **shared), priority=10 + i, closed_delay=7200.0)
+                for i, name in enumerate(series)]
+        jobs += [Plan(DailyJob(f"daily.{e}", rig.gateway, rig.clock, SimDaily(game, e), **shared), priority=20 + i,
+                      renewed_daily=True) for i, e in enumerate(daily)]
+        if classic:
+            jobs.append(Plan(MultiplayerJob(rig.gateway, rig.clock, SimClassic(game), goal, protect=protect, **shared),
                              priority=50, goal_is_daily=False))
-            campaign = Campaign(jobs, rig.ledger, rig.clock, rig.folder / "board.json", restart=restart, journal=keep)
+        campaign = Campaign(jobs, rig.ledger, rig.clock, rig.folder / "board.json", restart=restart, journal=keep,
+                            ladders=recovery)
+        return campaign.run(seconds=end - rig.clock.now)
+
+    def come_by():
+        """Look at the game, make sure that no race is running, and only then release the start."""
+        rig.clock.now += person * 3600
+        game.restart()
+        rig.open()
+        if rig.ledger.in_flight:
+            rig.ledger.release(rig.ledger.current.id)
+
+    with mock.patch("os.fsync", os.fsync if fsync else lambda fd: None), \
+            mock.patch.object(L.StartLedger, "_write", audit.ledger(L.StartLedger._write)), \
+            mock.patch.object(Campaign, "_save", audit.board(Campaign._save)):
+        absent = False
+        while True:
             try:
-                report = campaign.run(seconds=end - rig.clock.now)
+                if absent:
+                    come_by()
+                    absent = False
+                report = play()
             except Crash:
                 crashes += 1
                 rig.clock.now += 45
-                rounds = {n: s.rounds for n, s in campaign.board.items()}
-                continue
-            rounds = {n: s["rounds"] for n, s in report.board.items()}
-            return Week(f"{report.status}:{report.reason}", game, rig, rounds, crashes, restarts,
-                        time.perf_counter() - began, {**starts, **rig.ledger.entries}, dict(report.board))
+            else:
+                if report.status == "halted":
+                    halts.append((round(rig.clock.now), report.reason))
+                    absent = person is not None and rig.clock.now + person * 3600 < end
+                if not absent:
+                    starts.update(rig.ledger.entries)
+                    return Week(f"{report.status}:{report.reason}", game, rig, audit, crashes, len(restarts), halts,
+                                time.perf_counter() - began, starts, dict(report.board))
+            starts.update(rig.ledger.entries)
 
 
-KEPT = {"recover", "job_end", "campaign_end", "exception"}
-
-
-def tz():
-    from datetime import timedelta, timezone
-    return timezone(timedelta(hours=8))
+KEPT = {"recover", "guarded", "job_end", "campaign_end", "exception"}
 
 
 def problems(week: Week) -> list[str]:
-    """Compare the server's truth with the engine's books."""
-    game, starts = week.game, week.starts
-    out = list(dict.fromkeys(game.violations))
-    armed = [e for e in starts.values() if e.phase in L.CONSUMED or e.phase == L.REJECTED]
-    if game.start_taps > len(armed):
-        out.append(f"{game.start_taps} start taps for {len(armed)} recorded starts")
+    """Compare what the server accepted and paid with what the engine calls open, over and booked."""
+    game, audit = week.game, week.audit
+    out = [*dict.fromkeys(game.violations), *dict.fromkeys(audit.problems)]
+    tapped = {i for _, i, _, phase in audit.lines if phase == L.ARMED}
+    if game.start_taps > len(tapped):
+        out.append(f"{game.start_taps} start taps for {len(tapped)} recorded starts")
     if None in game.accepted or len(set(game.accepted)) != len(game.accepted):
         out.append("a race without its own ledger entry")
     for entry in filter(None, game.accepted):
-        phase = starts[entry].phase if entry in starts else "missing"
+        phase = audit.phase.get(entry, "missing")
         if phase not in L.CONSUMED:
             out.append(f"race {entry} was not counted ({phase})")
-    if game.blue != 22606 + game.earned:
+    booked = Counter(i for _, i, _, phase in audit.lines if phase == L.BOOKED)
+    out += [f"start {i} was booked {n} times" for i, n in booked.items() if n > 1]
+    if set(booked) != {e.id for e in week.starts.values() if e.phase == L.BOOKED}:
+        out.append("the books differ from what was written to them")
+    for entry in week.starts.values():
+        if entry.phase == L.BOOKED and entry.facts["coins"] != game.paid.get(entry.id):
+            out.append(f"start {entry.id} was booked with {entry.facts['coins']}, paid {game.paid.get(entry.id)}")
+    if game.blue != 22606 + game.earned - game.elsewhere:
         out.append("blue tokens changed")
     return out
 
 
 if __name__ == "__main__":
     import sys
-    from collections import Counter
 
     seed, days = int(sys.argv[1]), float(sys.argv[2]) if len(sys.argv) > 2 else 8.0
     week = simulate(seed, days)
     faults = Counter(f["fault"] for e, f in week.rig.events if e == "recover")
     steps = Counter(f["step"] for e, f in week.rig.events if e == "recover")
     phases = Counter(e.phase for e in week.starts.values())
-    print(f"seed {seed} {week.status} rounds={week.rounds} server={len(week.game.accepted)} crashes={week.crashes} "
-          f"restarts={week.restarts} faults={dict(faults)} steps={dict(steps)} ledger={dict(phases)} "
-          f"problems={problems(week)} {week.elapsed:.1f}s")
+    lost = Counter(e.facts["reason"] for e in week.starts.values() if e.phase == L.UNCREDITED)
+    print(f"seed {seed} {week.status} booked={dict(week.rounds)} server={len(week.game.accepted)} crashes={week.crashes} "
+          f"restarts={week.restarts} halts={len(week.halts)} faults={dict(faults)} steps={dict(steps)} "
+          f"ledger={dict(phases)} uncredited={dict(lost)} problems={problems(week)} {week.elapsed:.1f}s")
     if "-v" in sys.argv:
         for event, fields in week.rig.events:
-            if event in ("exception",) or event == "recover":
+            if event in ("exception", "recover"):
                 print(event, fields)
+        for entry in week.starts.values():
+            if entry.phase == L.UNCREDITED:
+                print(entry.job, entry.facts["reason"], [line[3] for line in week.audit.lines if line[1] == entry.id])
+        print(*week.halts, sep="\n")

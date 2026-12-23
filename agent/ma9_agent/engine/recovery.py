@@ -3,23 +3,44 @@
 Every failure has a kind, and every kind has exactly one ladder. Limits apply
 to a sliding window rather than to the whole session. A week-long run therefore
 survives any number of isolated faults, while a burst still escalates quickly.
+
+While a start is not accounted for, the ladder of the fault does not apply. The
+client is never restarted then. It is only looked at again, and a person decides
+when that does not settle it.
 """
 from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Any, Mapping
 
 HOUR = 3600.0
 DAY = 24 * HOUR
+CHINA = timezone(timedelta(hours=8))
+REFRESH = 300.0   # The game itself refreshes its events a few minutes after midnight.
+
+
+def game_day(wall: float) -> str:
+    """The CN game calendar, independent of the zone of the host."""
+    return datetime.fromtimestamp(wall, CHINA).date().isoformat()
+
+
+def day_start(wall: float) -> float:
+    return datetime.fromtimestamp(wall, CHINA).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+
+
+def next_game_day(wall: float) -> float:
+    return day_start(wall) + DAY + REFRESH
 
 
 class Fault(str, Enum):
     TRANSIENT = "transient"          # Evidence never became good enough. Nothing is known to be wrong.
     LOST = "lost"                    # A known page that this workflow cannot use.
     STUCK = "stuck"                  # No progress within the budget.
-    NETWORK = "network"              # Connection or matchmaking refused, nothing started.
+    NETWORK = "network"              # The connection failed, nothing started.
+    REFUSED = "refused"              # The server turned a match down and said so.
     SESSION = "session"              # Another device took over the account.
     CLIENT = "client"                # The game is not running or not in the foreground.
     SPENDING = "spending"            # The next input might have cost something.
@@ -54,6 +75,14 @@ class Rung:
 
 
 HALT = (Rung(Step.HALT),)
+# What to do when another device takes the account over. Signing in again takes it back from whoever is
+# using it, so it happens once, after a wait. The second time in a day needs a person.
+CONFLICTS: Mapping[str, tuple[Rung, ...]] = {
+    "stop": HALT,
+    "immediate": (Rung(Step.RESTART, 1, DAY), *HALT),
+    "30m": (Rung(Step.PARK, 1, DAY, (1800,)), Rung(Step.RESTART, 1, DAY), *HALT),
+    "60m": (Rung(Step.PARK, 1, DAY, (3600,)), Rung(Step.RESTART, 1, DAY), *HALT),
+}
 LADDERS: Mapping[Fault, tuple[Rung, ...]] = {
     Fault.TRANSIENT: (Rung(Step.RETRY, 3, HOUR, (3, 15, 60)), Rung(Step.RESTART, 2, 6 * HOUR),
                       Rung(Step.PARK, 6, DAY, (1800,)), Rung(Step.PARK_DAY)),
@@ -66,14 +95,13 @@ LADDERS: Mapping[Fault, tuple[Rung, ...]] = {
     # The parks together outlast the restart window, so a client that keeps crashing gets new attempts.
     Fault.CLIENT: (Rung(Step.RESTART, 6, 6 * HOUR, (0, 5, 30, 120)), Rung(Step.PARK, 16, DAY, (1800,)),
                    Rung(Step.HALT)),
-    # Logging in again takes the account back from whoever is using it, so give them time first.
-    Fault.SESSION: (Rung(Step.PARK, 1, 6 * HOUR, (3600,)), Rung(Step.RESTART, 1, 6 * HOUR),
-                    Rung(Step.PARK, 4, DAY, (3 * HOUR,)), Rung(Step.PARK_DAY, 2, 7 * DAY), Rung(Step.HALT)),
+    # A refusal can also mean a restriction of the account. ``ladders`` can treat it like the network instead.
+    Fault.REFUSED: HALT,
+    Fault.SESSION: CONFLICTS["30m"],
     # Restarting the client abandons a dialog without touching it.
     Fault.SPENDING: (Rung(Step.RESTART, 3, DAY, (2,)), Rung(Step.PARK_DAY, 3, 7 * DAY), Rung(Step.HALT)),
-    # The lost race stays counted. The same event waits for a new day, others may go on.
-    # This allows at most one doubtful start per event and day.
-    Fault.START_UNKNOWN: (Rung(Step.PARK_DAY, 1, HOUR), Rung(Step.HALT)),
+    # The ledger keeps every other start locked, so there is nothing left to do without a person.
+    Fault.START_UNKNOWN: HALT,
     Fault.BUG: (Rung(Step.RETRY, 1, HOUR, (5,)), Rung(Step.RESTART, 1, 6 * HOUR), Rung(Step.PARK_DAY, 3, 7 * DAY),
                 Rung(Step.HALT)),
     Fault.WALLET: HALT,
@@ -81,6 +109,19 @@ LADDERS: Mapping[Fault, tuple[Rung, ...]] = {
 }
 # These describe the device or the account. Changing the job does not make them go away.
 SHARED = frozenset({Fault.CLIENT, Fault.SESSION})
+# Coming back to a menu does not undo these, and no later success may cover them.
+HARD = frozenset({Fault.WALLET, Fault.SPENDING, Fault.SESSION, Fault.HOST})
+# With a start that is not accounted for. Every look only watches, and the waits outlast any race.
+LOOK_AGAIN = (Rung(Step.RETRY, 5, 6 * HOUR, (10, 60, 300, 600, 1200)), *HALT)
+_WATCHED = frozenset({Fault.TRANSIENT, Fault.LOST, Fault.STUCK, Fault.NETWORK, Fault.CLIENT, Fault.BUG})
+
+
+def ladders(*, conflict="30m", retry_refused=False) -> Mapping[Fault, tuple[Rung, ...]]:
+    """The table with the choices a player may make. Everything else is fixed."""
+    if conflict not in CONFLICTS or type(retry_refused) is not bool:
+        raise ValueError("invalid recovery options")
+    return {**LADDERS, Fault.SESSION: CONFLICTS[conflict],
+            Fault.REFUSED: LADDERS[Fault.NETWORK] if retry_refused else HALT}
 
 
 @dataclass(frozen=True)
@@ -97,13 +138,19 @@ class Recovery:
         missing = [f.value for f in Fault if not ladders.get(f)]
         if missing:
             raise ValueError(f"no recovery for {missing}")
+        if any(len({r.step for r in ladder}) < len(ladder) for ladder in ladders.values()):
+            raise ValueError("a ladder uses one step twice")  # Budgets are kept per step.
         self.ladders = ladders
         self._used: dict[str, deque] = {k: deque(v) for k, v in (state or {}).items()}
 
-    def plan(self, job: str, fault: Fault, now: float) -> Plan:
-        scope = "*" if fault in SHARED else job
-        for index, rung in enumerate(self.ladders[fault]):
-            used = self._used.setdefault(f"{scope}|{fault.value}|{index}|{rung.step.value}", deque())
+    def plan(self, job: str, fault: Fault, now: float, *, open_start=False) -> Plan:
+        scope, kind, ladder = "*" if fault in SHARED else job, fault.value, self.ladders[fault]
+        if open_start:
+            # One budget for all of them, so that changing symptoms do not add up to endless looking.
+            waiting = tuple(r for r in ladder if r.step is Step.PARK) if fault is Fault.SESSION else ()
+            scope, kind, ladder = (job, "open_start", LOOK_AGAIN) if fault in _WATCHED else (scope, kind, (*waiting, *HALT))
+        for rung in ladder:
+            used = self._used.setdefault(f"{scope}|{kind}|{rung.step.value}", deque())
             while used and not 0 <= now - used[0] < rung.window:
                 used.popleft()  # Also drops marks from the future after a clock correction.
             if rung.step is Step.HALT or len(used) < rung.limit:
@@ -112,7 +159,7 @@ class Recovery:
         return Plan(Step.HALT, 0.0, 1)
 
     def succeeded(self, job: str) -> None:
-        """A finished round proves the simple retries worked. Rarer steps keep their own window."""
+        """A counted round proves the simple retries worked. Rarer steps keep their own window."""
         for key in [k for k in self._used if k.startswith(job + "|") and k.endswith("|" + Step.RETRY.value)]:
             del self._used[key]
 

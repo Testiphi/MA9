@@ -1,8 +1,8 @@
 """Pages of the multiplayer series, from the hub to the settled result.
 
-Each reader proves one page and lists its controls. The words a page always
-prints are declared here, next to the page, so that no workflow needs its own
-exception for a blue token on a receipt or an advert it is about to decline.
+Each reader proves one page and lists its controls. Where a page prints words
+that also belong to a shop, its reader may explain the single rows it can prove,
+such as the title of an earned token card. Every other word stays a warning.
 """
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from ..gauntlet_guard import Sample
 from ..mp_classic_screen import read_mp_detail_status, read_mp_lobby_status, selected_league
 from ..mp_detail_match import detail_identity
 from ..mp_event_pool import Event
-from ..mp_event_rewards import promotion_card
+from ..mp_event_rewards import _trade_strip, promotion_card
 from ..mp_event_screen import SERIES, locate_entry, read_event_lobby
 from ..mp_hub import card_unavailable, home_neighbor_count, read_hub
 from ..mp_interruptions import QUEUE_EMPTY, _explicit_control, _match_error_x, _rejection_code, empty_queue_notice
@@ -24,7 +24,8 @@ from ..mp_stats import parse_top_bar_currencies
 from ..popup_model import CommonPopupKind as Kind, PopupActionKind as Action
 from ..popup_recognition import classify_common_popup
 from ..popup_vision import find_modal_pink_close_x
-from ..screen_evidence import back_arrow, compact, only
+from ..screen_evidence import back_arrow, center, compact, only
+from ..screen_risk import PRICE_OR_CONFIRMATION
 from ..td_hud_reader import is_race_hud_alive
 from ..track_recognizer import detect_mp_match_phase, mp_navigation_blocked
 from ..viewport import layout_of_frame
@@ -36,7 +37,7 @@ CLASSIC = "经典系列赛"
 _CLOCK = re.compile(r"(?:\d{1,2}天\d{1,2}小时|\d{1,2}小时\d{1,2}分(?:钟)?)")
 _CLOSED = re.compile("赛事结束|已结束|未开放|不可用|尚未开始|即将开始|敬请期待|领取|解锁|奖励已就绪")
 _ELSEWHERE = re.compile("异地登录|其他设备|另一台设备|并行存取|顶号|LOGGEDINELSEWHERE")
-_SHOP_WORDS = frozenset({"购买", "充值", "广告", "礼包", "门票", "蓝币", "代币", "点券", "支付", "消耗"})
+_SHOP = re.compile("购买|充值|广告|礼包|门票|蓝币|代币|点券|支付|消耗")
 
 
 # ---- Readings shared by several pages of one frame. ------------------------------------------
@@ -193,7 +194,12 @@ def detail(obs: Observation):
 def menu(obs: Observation):
     """Any other page with the game's own back arrow. Going back is all it offers."""
     controls = _back(obs)
-    return PageRead(("menu",), {}, controls, _SHOP_WORDS) if controls else None
+    if not controls:
+        return None
+    # Shops and event lists print such words all the time. Next to a question or a price they stay a warning.
+    plain = () if PRICE_OR_CONFIRMATION.search(obs.text) else tuple(
+        r for r in obs.rows if _SHOP.search(text := compact(r.get("text"))) and not re.search("[¥￥$€£]", text))
+    return PageRead(("menu",), {}, controls, plain)
 
 
 # ---- From the start to the finish. -----------------------------------------------------------
@@ -202,10 +208,18 @@ def _phase(obs: Observation) -> str:
     return "unknown" if obs.frame is None else detect_mp_match_phase(obs.rows, frame=obs.frame)
 
 
+_MATCHMAKING = re.compile("寻找对手|正在匹配|其他玩家和地点|载入比赛|WAITINGFOROTHERPLAYERS|LOADINGRACE")
+
+
 def matching(obs: Observation):
-    if obs.once(_hud) or obs.once(_phase) == "track_banner_ready":
+    """Something is loading, so nothing is pressed. Only words about opponents also say that a start was taken."""
+    phase = obs.once(_phase)
+    if obs.once(_hud) or phase == "track_banner_ready":
         return None
-    return PageRead() if obs.once(_phase) != "unknown" or mp_navigation_blocked(obs.frame, obs.rows) else None
+    named = phase in ("searching_players", "waiting_players") or bool(_MATCHMAKING.search(obs.text.upper()))
+    if not named and phase == "unknown" and not mp_navigation_blocked(obs.frame, obs.rows):
+        return None
+    return PageRead((named,), dict(matchmaking=named))
 
 
 def loading(obs: Observation):
@@ -264,7 +278,7 @@ def rewards(obs: Observation):
     if not seen.rewards or not seen.confirmed or offer(obs) is not None:
         return None
     button = _continue(obs)
-    return PageRead((), seen.values, {"继续": button} if button else {}, frozenset({"蓝币"}))
+    return PageRead((seen.values.get("coins_earned"),), seen.values, {"继续": button} if button else {})
 
 
 def offer(obs: Observation):
@@ -272,22 +286,35 @@ def offer(obs: Observation):
     refuse = _continue(obs, "错失机会")
     if not refuse or not obs.once(_result).rewards:
         return None
-    return PageRead((), obs.once(_result).values, {"错失机会": refuse}, frozenset({"广告", "WATCHAD", "蓝币"}))
+    values = obs.once(_result).values
+    return PageRead((values.get("coins_earned"),), values, {"错失机会": refuse})
 
 
 _RECEIPT = re.compile("你获得了这些奖励|赛季完赛奖励|晋级宝箱|名人堂|恭喜")
 
 
-def _trade_strip(obs: Observation) -> tuple:
-    """The value printed under each "trade price" caption of an earned blueprint card."""
-    captions = [w for w in obs.evidence.words if w.text.startswith("交易价格")]
-    def near(row):
-        box = row.get("box")
-        if not isinstance(box, (list, tuple)) or len(box) != 4:
-            return False
-        x, y = box[0] + box[2] / 2, box[1] + box[3] / 2
-        return any(abs(x - c.x) <= 60 and -6 <= y - c.y <= 34 for c in captions)
-    return tuple(r for r in obs.rows if captions and near(r))
+def _token_titles(obs: Observation) -> tuple:
+    """The title of an earned token card. The plain amount printed low on the same card proves it."""
+    words = obs.evidence.words
+    proven = [t for t in words if t.text == "蓝币" and t.score >= .85
+              and not any(w is not t and abs(w.y - t.y) <= 16 and abs(w.x - t.x) < (w.width + t.width) / 2 + 60 for w in words)
+              and only(w for w in words if w.score >= .85 and re.fullmatch(r"[1-9]\d{0,2}", w.text)
+                       and -110 <= w.x - t.x <= 20 and 190 <= w.y - t.y <= 260)]
+    return _rows_of(obs, proven)
+
+
+def _trade_captions(obs: Observation) -> tuple:
+    """The caption over the passive trade value of an earned card, each proven by the existing card reader."""
+    if obs.frame is None:
+        return ()
+    return _rows_of(obs, [w for w in obs.evidence.words if w.text == "交易价格:"
+                          and _trade_strip(obs.frame, obs.evidence, w, min_x=48)])
+
+
+def _rows_of(obs: Observation, words) -> tuple:
+    places = {(w.text, w.x, w.y) for w in words}
+    return tuple(r for r in obs.rows if (point := center(r.get("box"), max_width=10 ** 5, max_height=10 ** 5))
+                 and (compact(r.get("text")), *point) in places)
 
 
 def receipt(obs: Observation):
@@ -297,7 +324,7 @@ def receipt(obs: Observation):
     button = _continue(obs, "继续", "领取", "下一步")
     if not button:
         return None
-    return PageRead((button.label,), {}, {"继续": button}, frozenset({"蓝币"}), _trade_strip(obs))
+    return PageRead((button.label,), {}, {"继续": button}, (*_token_titles(obs), *_trade_captions(obs)))
 
 
 def promotion(obs: Observation, root: Path | None = None):
@@ -309,7 +336,8 @@ def promotion(obs: Observation, root: Path | None = None):
     if not seen:
         return None
     return PageRead((seen.league, seen.amount), dict(league=seen.league, blue_award=seen.amount),
-                    {"领取": Control("领取", seen.target)}, frozenset({"蓝币"}))
+                    {"领取": Control("领取", seen.target)},
+                    tuple(r for r in obs.rows if compact(r.get("text")) == "蓝币"))  # Counted by promotion_card.
 
 
 def reveal(obs: Observation):
@@ -321,7 +349,7 @@ def league_change(obs: Observation):
     if not re.search("你已降级|你已升级|你已晋级|恭喜晋级", obs.text):
         return None
     button = obs.button({"确定"}, (520, 490, 760, 565), anchor="center", v_anchor="center")
-    return PageRead((), {}, {"确定": button} if button else {}, frozenset({"确定"}))
+    return PageRead((), {}, {"确定": button} if button else {})
 
 
 # ---- Overlays that can appear anywhere. ------------------------------------------------------
@@ -355,8 +383,10 @@ def server_error(obs: Observation):
     if not code and not (popup and popup.kind == Kind.SERVER_ERROR):
         return None
     point = _match_error_x(obs.frame) if obs.frame is not None else None
-    vocabulary = {"花费"} if code == QUEUE_EMPTY else set()  # "This may take more time."
-    return PageRead((code,), dict(code=code), {"X": _icon("X", point)} if point else {}, frozenset(vocabulary))
+    # "This may take more time" uses the word for spending. The notice was recognized as a whole.
+    wait = tuple(r for r in obs.rows if "花费" in compact(r.get("text")) and "时间" in compact(r.get("text")))
+    return PageRead((code,), dict(code=code), {"X": _icon("X", point)} if point else {},
+                    wait if code == QUEUE_EMPTY else ())
 
 
 def pause(obs: Observation):
@@ -403,7 +433,7 @@ def notice(obs: Observation):
     else:
         control = _labelled(obs, popup.target)
     return PageRead((popup.kind.value, popup.reason), dict(kind=popup.kind.value),
-                    {"关闭": control} if control else {}, frozenset({"确定", "取消"}))
+                    {"关闭": control} if control else {})
 
 
 _PAGES: tuple[PageSpec, ...] = (

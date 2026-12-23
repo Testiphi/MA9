@@ -107,13 +107,21 @@ class PageTests(unittest.TestCase):
             self.assertEqual(see(frame, silent).page, "purchase")
 
 
+def paid(board, coins="24,865+"):
+    """The same page after a race. The reward page shows 2,520 coins, and the drawn boards begin with 22,345."""
+    frame, rows = board
+    changed = [dict(r, text=coins) if r["text"] == "22,345+" else r for r in rows]
+    assert changed != rows
+    return frame, changed
+
+
 class Table:
     """Boards of one series round behind an Android port. Only expected taps move it on."""
 
     def __init__(self, case, event=Event.TRIAL, *, score=0, final=60, **options):
         self.case, self.event, self.clock, self.taps = case, event, VirtualClock(), []
         self.boards = dict(home=shot("主页未选中_无奖励"), intro=intro(event, score, score > 0), list=selection(event),
-                           detail=details(), done=intro(event, final, True), promotion=cards(PROMOTION, (0, 201, 255)),
+                           detail=details(), done=paid(intro(event, final, True)), promotion=cards(PROMOTION, (0, 201, 255)),
                            tokens=cards(TOKENS, 255))
         self.boards["hub"] = shot("主页选中_无奖励") if event is Event.TRIAL else weekend_hub()
         arrow = self.boards["list"][0]
@@ -188,8 +196,21 @@ class RoundTests(unittest.TestCase):
                                                               "结算_奖励"])
                 self.assertEqual([at for _, at in table.taps[1:5]], [card, (1110, 650), (554, 320), (1110, 650)])
                 entry, = table.host.ledger.entries.values()
-                self.assertEqual((entry.phase, entry.job, entry.facts["score"], entry.facts["confirmed"]),
-                                 (L.SETTLED, "series", 4393, True))
+                self.assertEqual((entry.phase, entry.job, entry.facts["score"], entry.facts["coins"], entry.facts["net"]),
+                                 (L.BOOKED, "series", 4393, 2520, 2520))
+
+    def test_a_round_without_its_income_is_not_counted(self):
+        table = Table(self)
+        table.boards["done"] = intro(Event.TRIAL, 60, True)   # The balance from before the race.
+        outcome = table.run()
+        self.assertEqual((outcome.result, outcome.facts["reason"], table.phases),
+                         ("uncredited", "balance_disagrees", [L.UNCREDITED]))
+
+    def test_a_smaller_balance_after_the_race_is_a_loss_and_not_a_round(self):
+        table = Table(self)
+        table.boards["done"] = paid(intro(Event.TRIAL, 60, True), "12,345+")
+        outcome = table.run()
+        self.assertEqual((outcome.fault, outcome.result, table.phases), (Fault.WALLET, "coins_dropped", [L.FINISHED]))
 
     def test_a_promotion_is_claimed_once_on_the_way_back(self):
         table = Table(self)
@@ -255,9 +276,9 @@ class RoundTests(unittest.TestCase):
         race = table.after["detail"]
         table.after.update(detail=("匹配中", "服务器错误"), 服务器错误="list")
         outcome = table.run()
-        self.assertEqual((outcome.fault, table.phases, table.page), (Fault.NETWORK, [L.REJECTED], "list"))
+        self.assertEqual((outcome.fault, table.phases, table.page), (Fault.REFUSED, [L.REJECTED], "list"))
         table.after["detail"] = race
-        self.assertEqual((table.run().result, table.phases), ("round", [L.REJECTED, L.SETTLED]))
+        self.assertEqual((table.run().result, table.phases), ("round", [L.REJECTED, L.BOOKED]))
 
     def test_touchdrive_is_switched_on_when_the_session_finds_it_off(self):
         table = Table(self)
@@ -281,13 +302,13 @@ class RoundTests(unittest.TestCase):
 
 
 class CampaignTests(unittest.TestCase):
-    def test_series_run_after_daily_events_and_before_classic(self):
+    def test_series_run_before_daily_events_and_classic_comes_last(self):
         table = Table(self)
         campaign = build_campaign(table.host, classic={}, daily=("loot",), strategies=table.port.catalog,
                                   series=dict(weekend={}, trial=dict(allow_weak=False)))
         self.assertEqual([p.job.name for p in campaign.plans],
-                         ["daily.loot", "series.weekend", "series.trial", "classic"])
-        weekend, trial = campaign.plans[1:3]
+                         ["series.weekend", "series.trial", "daily.loot", "classic"])
+        weekend, trial = campaign.plans[:2]
         self.assertEqual((weekend.job.series, weekend.job.goal.milestone, weekend.job.port.allow_weak),
                          (WEEKEND, 3000, True))
         self.assertEqual((trial.job.series, trial.job.goal.milestone, trial.job.port.allow_weak), (TRIAL, 6000, False))
