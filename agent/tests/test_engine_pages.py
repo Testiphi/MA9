@@ -16,7 +16,7 @@ import mp_promotion_fixtures as drawn
 from ma9_agent.device_port import AndroidContextBridge, CallableDevicePort, StoragePaths
 from ma9_agent.engine import ledger as L
 from ma9_agent.engine.evidence import Observation, PageCatalog, Risk
-from ma9_agent.engine.gateway import Effect, Gateway, Observer, Verdict, changed_cells
+from ma9_agent.engine.gateway import Effect, Gateway, Observer, Verdict, changed_cells, lively_cells
 from ma9_agent.engine.host import Host
 from ma9_agent.engine.ledger import StartLedger
 from ma9_agent.engine.mp_flow import Choice, MultiplayerJob, Drive, Selection
@@ -35,6 +35,12 @@ def shot(name):
         frame = cv2.imdecode(np.fromfile(ROOT / path, np.uint8), cv2.IMREAD_COLOR)
         _shots[name] = frame, tuple(dict(text=t, confidence=c, box=[x, y, w, h]) for t, c, x, y, w, h in ROWS[path])
     return _shots[name]
+
+
+def capture(name):
+    """The pixels of any committed capture, also of one without archived text."""
+    path, = (ROOT / "captures").glob(f"*{name}.png")
+    return cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_COLOR)
 
 
 def read(name):
@@ -194,11 +200,16 @@ class CatalogTests(unittest.TestCase):
     def unproven(self, dx):
         frame, rows = mixed_cards(802, dx)
         dark = lambda left, top, w, h: (lambda f: f.__setitem__((slice(top, top + h), slice(left, left + w)), 0) or f)(frame.copy())
-        for name, image in (("no red T", dark(50 + dx, 560, 20, 18)), ("no gold art", dark(293 + dx, 330, 144, 98)),
-                            ("no token art", dark(573 + dx, 330, 144, 98)), ("no heading art", dark(470, 0, 350, 135)),
-                            ("no button art", dark(1020, 690, 250, 104))):
-            self.assertGreaterEqual(look(image, rows).risk.level, Risk.ASK, name)
-        for text in ("你获得了这些奖励", "恭喜!", "图纸", "x1", "T48", "史诗卡牌", "金币", "88,000", "28"):
+        damaged = [("no gold art", dark(293 + dx, 330, 144, 98)), ("no token art", dark(573 + dx, 330, 144, 98)),
+                   ("no heading art", dark(470, 0, 350, 135)), ("no button art", dark(1020, 690, 250, 104))]
+        missing = "你获得了这些奖励", "恭喜!", "图纸", "x1", "史诗卡牌", "金币", "88,000"
+        if dx < 0:      # The first card is cut off, so it needs the reading of the whole row and all that this needs.
+            for name, image in damaged:
+                self.assertGreaterEqual(look(image, rows).risk.level, Risk.ASK, name)
+            for text in missing:
+                self.assertGreaterEqual(look(frame, [r for r in rows if r["text"] != text]).risk.level, Risk.ASK, text)
+        self.assertGreaterEqual(look(dark(50 + dx, 560, 20, 18), rows).risk.level, Risk.ASK, "no red T")
+        for text in ("T48", "28"):      # Each of them is what proves the words of its own card.
             self.assertGreaterEqual(look(frame, [r for r in rows if r["text"] != text]).risk.level, Risk.ASK, text)
         for text in ("购买", "支付", "确认", "价格", "交易价格:", "¥6", "£6", "点券", "充值", "广告", "蓝币", "兑换", "确定"):
             for x, y in ((90 + dx, 590), (74 + dx, 640), (640, 401), (840, 500), (1000, 240), (640, 740)):
@@ -210,6 +221,21 @@ class CatalogTests(unittest.TestCase):
         store = frame.copy()
         store[560:640, 900:1200] = (30, 230, 190)                              # A green purchase button.
         self.assertGreaterEqual(look(store, rows).risk.level, Risk.ASK)
+
+    def test_other_rows_of_cards_pass_when_each_card_proves_its_own_words(self):
+        """Which rows the game shows is not known. One that nobody can leave would end the whole run."""
+        frame, rows = mixed_cards(720, 0)
+        gold = {"金币", "88,000"}
+        two = [r for r in rows if r["text"] not in gold]
+        seen = look(frame, two)                                   # A blueprint and tokens, without any gold.
+        self.assertEqual((seen.page, seen.risk.level, set(seen.read.controls)), ("receipt", Risk.CLEAR, {"继续"}))
+        more = [*rows, *(dict(r, box=[r["box"][0] - 283, *r["box"][1:]]) for r in rows if r["text"] in ("蓝币", "28"))]
+        self.assertEqual(look(frame, [r for r in more if r["text"] not in gold]).risk.level, Risk.CLEAR)   # Tokens twice.
+        for text, x, y in (("蓝币", 640, 600), ("交易价格:", 400, 600), ("确认", 640, 600), ("购买", 640, 600)):
+            self.assertGreaterEqual(look(frame, [*two, drawn.label(text, x, y)]).risk.level, Risk.ASK, text)
+        store = frame.copy()
+        store[500:580, 900:1200] = (30, 230, 190)
+        self.assertGreaterEqual(look(store, two).risk.level, Risk.ASK)
 
     def pressed(self, *frames, visual=None):
         """Show these frames one after another, the last one for good, and press Continue whenever that is possible."""
@@ -392,33 +418,80 @@ class PictureTests(unittest.TestCase):
         self.assertEqual(len(changed_cells(frame, frame[:700])), 64 * 36)
 
     def test_the_switch_of_touchdrive_is_a_change(self):
-        """Everywhere else these two captures, taken at different times, differ in a badge or two."""
+        """Everywhere else these two captures, taken at different times, only differ where the page glows by itself."""
+        glow = lively_cells(read(J50))
         cells = changed_cells(shot(J50)[0], shot("车辆详情_Ferrari J50_可开始_TouchDrive关")[0])
         switch = {(x, y) for x, y in cells if 41 <= x <= 47 and 32 <= y <= 34}
         self.assertEqual((len(switch), cells - switch), (21, {(12, 2), (13, 2), (14, 2), (10, 8)}))
-        self.assertGreater(len(switch), Gateway.BADGES)
+        self.assertEqual(cells - glow, switch)
+        full, part = (capture("TVR Sagaris_可开始_" + name) for name in ("TouchDrive开", "未满油_TouchDrive开"))
+        self.assertEqual({y for x, y in changed_cells(full, part) - glow}, {30, 31, 32, 33})     # The line about the fuel.
+
+    def test_nothing_that_counts_is_printed_where_the_page_glows(self):
+        frame, glow = shot(J50)[0], lively_cells(read(J50))
+        self.assertEqual(len(glow), 43)
+        for what, x, y in (("tokens", 560, 38), ("tokens", 584, 38), ("coins", 866, 38), ("coins", 960, 38),
+                           ("score", 1000, 150), ("fuel", 480, 630), ("fuel", 660, 630), ("start", 1080, 660)):
+            other = frame.copy()
+            cv2.putText(other, "8", (x, y), cv2.FONT_HERSHEY_SIMPLEX, .7, (0, 0, 255), 2)
+            self.assertTrue(changed_cells(frame, other) - glow, what)
+        for control in read(J50).read.controls.values():
+            x, y, w, h = control.box
+            self.assertFalse(glow & {(i // 20, j // 20) for i in range(x, x + w) for j in range(y, y + h)}, control)
+
+    def slow_start(self, picture, rows, reading=.31):
+        """One start on a device that reads slowly. ``picture(n)`` is what capture number n shows."""
+        film, count, sent = Film(self, J50), [], []
+
+        def capture():
+            film.clock.sleep(.03)
+            count.append(1)
+            return picture(len(count))
+        film.gateway.observer._capture = capture
+        film.gateway.observer._recognize = lambda image: film.clock.sleep(reading) or rows
+        for _ in range(3):
+            film.gateway.look()
+        film.gateway._tap = lambda x, y: sent.append((x, y)) or True
+        result = film.gateway.press("发车", Effect.START_RACE, film.ledger.reserve("classic"))
+        return len(sent), result.reason
+
+    HELD, SENT = (0, "changed_while_reading"), (1, "")
 
     def test_a_dialog_anywhere_stops_a_slow_start_and_a_page_at_rest_does_not(self):
         frame, rows = shot(J50)
         for place in (None, (40, 100), (900, 40), (560, 330), (60, 620)):
-            film = Film(self, J50)
             later = frame.copy()
             if place:
                 cv2.rectangle(later, place, (place[0] + 200, place[1] + 60), (40, 18, 100), -1)
-            count = []
+            result = self.slow_start(lambda n: later if n == 5 else frame, rows)      # The one after the last reading.
+            self.assertEqual(result, self.HELD if place else self.SENT, place)
 
-            def capture():
-                film.clock.sleep(.03)
-                count.append(1)
-                return later if len(count) == 5 else frame       # The one after the last reading.
-            film.gateway.observer._capture = capture
-            film.gateway.observer._recognize = lambda image: film.clock.sleep(.31) or rows
-            for _ in range(3):
-                film.gateway.look()
-            permit, sent = film.ledger.reserve("classic"), []
-            film.gateway._tap = lambda x, y: sent.append((x, y)) or True
-            result = film.gateway.press("发车", Effect.START_RACE, permit)
-            self.assertEqual((len(sent), result.reason), (0, "changed_while_reading") if place else (1, ""), place)
+    def test_a_place_that_blinks_may_only_look_as_it_did_on_a_frame_that_was_read(self):
+        """An independent review found it: a price in the last picture was sent, because its place had blinked."""
+        frame, rows = shot(J50)
+        lit, price = frame.copy(), frame.copy()
+        cv2.rectangle(lit, (470, 610), (670, 640), (90, 160, 90), -1)
+        cv2.putText(price, "BUY $99", (480, 636), cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 255, 255), 2)
+        self.assertLess(len(changed_cells(frame, lit)), 30)
+        for last, result in ((frame, self.SENT), (lit, self.SENT), (price, self.HELD)):
+            self.assertEqual(self.slow_start(lambda n: last if n == 5 else (frame, lit)[n % 2], rows), result)
+        self.assertEqual(self.slow_start(lambda n: lit if n == 5 else frame, rows), self.HELD)     # Never read.
+
+    def test_the_glow_of_real_car_pages_never_holds_a_start(self):
+        """Its pixels come from every capture of a car page, so no two frames look the same."""
+        frame, rows = shot(J50)
+        looks = []
+        for path in sorted((ROOT / "captures").glob("*车辆详情*TouchDrive*.png")):
+            other = cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_COLOR)
+            if other.shape == frame.shape:
+                looks.append(frame.copy())
+                for l, r, b in ((228, 316, 60), (366, 388, 20), (450, 472, 20), (604, 624, 20)):
+                    looks[-1][:b, l:r] = other[:b, l:r]
+        self.assertGreater(len(looks), 30)
+        self.assertGreater(np.mean([len(changed_cells(a, b)) > 12 for a, b in zip(looks, looks[7:])]), .2)
+        for start in range(0, len(looks), 5):
+            for reading in (.31, 1.0):
+                self.assertEqual(self.slow_start(lambda n: looks[(start + n * 3) % len(looks)], rows, reading), self.SENT)
 
 
 class MatchingTests(unittest.TestCase):

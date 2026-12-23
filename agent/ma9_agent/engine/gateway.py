@@ -8,17 +8,21 @@ Evidence is a run of frames that agree on the page, on the control and on every
 risk word of the whole frame. The frame before the input is read completely
 once more. When reading it took a while, the whole picture is compared with a
 newer capture, so a dialog that opened meanwhile stops the input wherever it is.
+Whatever looks different there has to look like it did on a frame that was read.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, replace
 from enum import Enum
-from itertools import pairwise, product
+from itertools import product
+import math
 from typing import Any, Callable, Mapping
 import re
 
 from ..screen_evidence import compact, only
 from ..screen_risk import SPEND
+from ..viewport import layout_of_frame
 from .evidence import Control, Observation, PageCatalog, Risk, Sighting, Tracker
 from .ledger import PRESSED, UNRESOLVED, Permit, StartBlocked, StartLedger, StartWithheld
 from .purse import Purse
@@ -78,12 +82,24 @@ class Dispatch:
         return self.verdict in (Verdict.SENT, Verdict.UNSURE)
 
 
+@dataclass(frozen=True)
+class Proof:
+    """A control that may be pressed, and what was seen for it."""
+
+    seen: Sighting
+    target: Control
+    read: tuple      # Every frame that was read for it, the newest first.
+    at: float        # When the latest picture was taken that agrees with them.
+
+
 class Stopped(RuntimeError):
     """The player or host asked to stop. Never treated as a failure."""
 
 
 class Observer:
     """Owns capture and OCR, and numbers every frame."""
+
+    SLOW = .5            # Seconds a capture usually stays below.
 
     def __init__(self, capture: Callable[[], Any], recognize: Callable[[Any], list], catalog: PageCatalog,
                  clock, stopping: Callable[[], bool]):
@@ -98,10 +114,12 @@ class Observer:
     def glance(self) -> Observation:
         """Pixels only. Good for confirming a button did not move, never for a new decision."""
         self.check()
+        began = self.clock.monotonic()
         frame = self._capture()
         self.check()
         self.seq += 1
-        return Observation(self.seq, self.clock.monotonic(), frame)
+        at = self.clock.monotonic()      # A slow device may have taken the picture as early as it was asked for.
+        return Observation(self.seq, began if at - began > self.SLOW else at, frame)
 
     def look(self) -> Sighting:
         """One frame, read completely."""
@@ -109,6 +127,14 @@ class Observer:
         rows = tuple(self._recognize(shot.frame))
         self.check()
         return self.catalog.read(Observation(shot.seq, shot.at, shot.frame, rows))
+
+    def shows(self, page: str, *, looks=5) -> bool:
+        """Is this page open? For pages that forbid something, so a single frame that says so is enough."""
+        for _ in range(looks):
+            if self.look().page == page:
+                return True
+            self.clock.sleep(.3)
+        return False
 
 
 def patch_changed(before, after, box, *, limit=14.0) -> bool:
@@ -130,7 +156,7 @@ Cells = frozenset    # Of (column, row).
 
 
 def changed_cells(before, after, *, limit=12.0) -> Cells:
-    """Where the whole picture differs. A resting page of the game differs nowhere, apart from a badge or two."""
+    """Where the whole picture differs. A resting page of the game differs nowhere, apart from its badges."""
     import cv2
     import numpy as np
 
@@ -141,15 +167,25 @@ def changed_cells(before, after, *, limit=12.0) -> Cells:
     return Cells(zip(columns.tolist(), rows.tolist()))
 
 
-def _grown(cells: Cells) -> Cells:
-    return Cells((x + i, y + j) for x, y in cells for i, j in product((-1, 0, 1), repeat=2))
+def lively_cells(seen: Sighting) -> Cells:
+    """The places of this page that are known to shimmer by themselves."""
+    if not seen.spec.lively:
+        return Cells()
+    layout, (height, width) = layout_of_frame(seen.obs.frame), seen.obs.frame.shape[:2]
+    out = set()
+    for area, anchor in seen.spec.lively:
+        l, t, r, b = layout.bounds_ltrb_to_canvas(area, anchor, v_anchor="top")
+        across, down = GRID[0] / width, GRID[1] / height
+        out.update(product(range(math.floor(l * across), math.ceil(r * across)),
+                           range(math.floor(t * down), math.ceil(b * down))))
+    return Cells(out)
 
 
 class Gateway:
     DANGER_FRAMES = 3    # Not pressing is always safe, so one bad frame never ends a run.
     SPENDING = frozenset({"spending_label", "hazard_page", "spending_dialog"})
     AGED = .25           # Seconds after which evidence needs another look at the pixels.
-    BADGES = 12          # Cells that may keep moving on a page with a Start. Anything larger could be a dialog.
+    RESTLESS = 3         # Times a place has to change on a page without a Start before that counts as an animation.
     LOOKS = 12           # Frames an activity may use to prove its Start button.
 
     def __init__(self, observer: Observer, tap: Callable[[int, int], bool], ledger: StartLedger,
@@ -157,7 +193,7 @@ class Gateway:
         self.observer, self._tap, self.ledger = observer, tap, ledger
         self.tracker, self.purse = Tracker(), Purse()
         self._moved, self._changed, self._journal = moved, changed, journal
-        self._restless: tuple[str | None, Cells] = None, Cells()   # What moved on this page before it was read again.
+        self._moves: tuple[str | None, Counter] = None, Counter()   # How often each place of this page changed late.
 
     def look(self) -> Sighting:
         sighting = self.observer.look()
@@ -167,7 +203,7 @@ class Gateway:
     def foreign_input(self):
         """Something else sent inputs. Earlier sightings no longer apply."""
         self.tracker.reset()
-        self._restless = None, Cells()
+        self._moves = None, Counter()
 
     def review(self, control: str, effect: Effect, permit: Permit | None = None) -> Dispatch:
         """Every precondition of an input, in one place and without side effects."""
@@ -232,6 +268,21 @@ class Gateway:
 
     def _deliver(self, find, name: str, effect: Effect, permit: Permit | None,
                  send: Callable[[Control], Any]) -> Dispatch:
+        proof = self._prove(find, name, effect, permit)
+        if isinstance(proof, Dispatch):
+            return proof
+        self._journal("press", page=proof.seen.page, control=name, label=proof.target.label, effect=effect.value)
+        if permit is None:
+            return self._send(lambda: send(proof.target))
+        self.ledger.arm(permit)  # Raises, and so prevents the input, unless this is durable.
+        target = self._confirm(permit, proof, lambda: self._prove(find, name, effect, permit))
+        sent = self._send(lambda: send(target))
+        if sent.verdict is Verdict.SENT:
+            self.ledger.advance(PRESSED)
+        return sent
+
+    def _prove(self, find, name: str, effect: Effect, permit: Permit | None) -> Proof | Dispatch:
+        """One more complete look on top of the frames so far, and a last one at the pixels if that took a while."""
         verdict = self._review(find, name, effect, permit)
         if not verdict.dispatched:
             return verdict
@@ -241,62 +292,56 @@ class Gateway:
             return verdict
         if seen.read.provisional:
             return Dispatch(Verdict.HOLD, "provisional")
-        target, checked = find(seen), seen.obs.at
-        read = [s.obs.frame for s in self.tracker.agreeing(_proven(find, permit), strict=permit is not None)]
-        still = lambda: self._still(seen, target, read, effect)
-        if self._aged(checked):
-            checked = still()    # Reading took a while. Nothing may have moved or opened since.
-            if checked is None:
-                return Dispatch(Verdict.HOLD, "changed_while_reading")
-        self._journal("press", page=seen.page, control=name, label=target.label, effect=effect.value)
-        if permit is None:
-            return self._send(lambda: send(target))
-        self.ledger.arm(permit)  # Raises, and so prevents the input, unless this is durable.
-        self._confirm(permit, lambda: not self._aged(checked) or still() is not None)
-        sent = self._send(lambda: send(target))
-        if sent.verdict is Verdict.SENT:
-            self.ledger.advance(PRESSED)
-        return sent
+        read = tuple(s.obs.frame for s in self.tracker.agreeing(_proven(find, permit), strict=permit is not None))
+        proof = Proof(seen, find(seen), read, seen.obs.at)
+        return self._current(proof, effect) or Dispatch(Verdict.HOLD, "changed_while_reading")
 
-    def _aged(self, at: float) -> bool:
-        return self.observer.clock.monotonic() - at > self.AGED
+    def _current(self, proof: Proof, effect: Effect) -> Proof | None:
+        """The same proof, no older than a moment. None when the picture has changed since.
 
-    def _still(self, seen: Sighting, target: Control, read: list, effect: Effect) -> float | None:
-        """Take one more picture and compare all of it with the frame that was read. None when they differ.
-
-        Only what already moved while the page was being read may move again. Next to a Start that may not be more
-        than a few badges. Other pages can have large animations, so for them a place is also excused when it changed
-        before and the page was read completely since, and nothing was wrong with it. That way no page waits forever.
+        Whatever looks different has to look as it did on one of the frames that were read. A badge that blinks does.
+        Anything new does not, wherever it is, unless the page declares that this place shimmers by itself. Pages
+        without a Start can have large animations. There a place is also excused after it changed again and again
+        while the page was read completely in between and nothing was wrong with it, so no page waits forever.
         """
-        fresh = self.observer.glance()
-        late = self._changed(seen.obs.frame, fresh.frame)
-        moving = Cells().union(*(self._changed(a, b) for a, b in pairwise(read)))
-        if effect is Effect.START_RACE:
-            moving = moving if len(moving) <= self.BADGES else Cells()
-        elif self._restless[0] == seen.page:
-            moving |= self._restless[1]
-        news = late - _grown(moving)
-        if (not news and not self._moved(seen.obs.frame, fresh.frame, target.box)
-                and not self.observer.catalog.visual(fresh.frame)):
-            return fresh.at
+        if self.observer.clock.monotonic() - proof.at <= self.AGED:
+            return proof
+        seen, fresh = proof.seen, self.observer.glance()
+        news = Cells.intersection(*(self._changed(frame, fresh.frame) for frame in proof.read))
+        news -= news and lively_cells(seen)
+        if effect is not Effect.START_RACE:
+            page, moves = self._moves if self._moves[0] == seen.page else (seen.page, Counter())
+            moves.update(news)
+            self._moves = page, moves
+            news = Cells(cell for cell in news if moves[cell] <= self.RESTLESS)
+        # The dialog that is being closed is supposed to look like one.
+        offered = not seen.spec.hazard and self.observer.catalog.visual(fresh.frame)
+        if not news and not offered and not self._moved(seen.obs.frame, fresh.frame, proof.target.box):
+            return replace(proof, at=fresh.at)
         self._journal("changed", page=seen.page, effect=effect.value, cells=len(news), some=sorted(news)[:6])
         self.tracker.reset()
-        self._restless = seen.page, moving | late
         return None
 
-    def _confirm(self, permit: Permit, unchanged: Callable[[], bool]) -> None:
+    def _confirm(self, permit: Permit, proof: Proof | Dispatch, again: Callable[[], Proof | Dispatch]) -> Control:
         """Recording a start takes time as well, so everything that can forbid it is asked once more.
 
-        The entry stays open. This process knows that nothing was sent, but only a person releases a start.
+        Nothing was sent yet. If only the picture changed, the page may be proven again from the beginning for a
+        while. A start that is not sent in the end stays open: this process knows, but only a person releases it.
         """
         try:
-            reason = None if unchanged() else "page_changed"
-            self.observer.check()
-            reason = reason or self.ledger.veto() or permit.expired()
+            for _ in range(self.LOOKS):
+                proof = proof if isinstance(proof, Dispatch) else self._current(proof, Effect.START_RACE)
+                self.observer.check()
+                if reason := self.ledger.veto() or permit.expired():
+                    break
+                if isinstance(proof, Proof):
+                    return proof.target
+                reason = "page_changed"
+                self.observer.clock.sleep(.2)
+                self.look()
+                proof = again()
         except Stopped:
             reason = "stopped"
-        if reason is None:
-            return
         self.ledger.advance(UNRESOLVED, reason=f"not_sent:{reason}")
         self._journal("not_sent", id=permit.entry.id, reason=reason)
         if reason == "stopped":

@@ -283,8 +283,53 @@ class GatewayTests(unittest.TestCase):
             result = rig.gateway.press("开始", Effect.START_RACE, permit)
             self.assertEqual((result.verdict, rig.taps, permit.entry.phase), (Verdict.HOLD, [], L.RESERVED), doubtful)
 
+    def test_a_slow_look_never_keeps_a_purchase_page_open(self):
+        """The dialog that is being closed looks like one on the last picture too."""
+        rig = self.rig("shop", "X", words=("购买", "确定"))
+        rig.catalog.visual, rig.reading = lambda frame: frame.page == "shop", 1.0
+        rig.settle(3)
+        self.assertTrue(rig.gateway.press("X", Effect.DISMISS).dispatched)
+
+    def test_the_page_may_be_proven_again_while_nothing_was_sent(self):
+        """A change right after the record is not final. The same permit is still unused."""
+        for back in (True, False):
+            rig = self.rig("page", "开始")
+            rig.settle()
+            clean, permit, real = self.shown, rig.ledger.reserve("t"), rig.ledger._write
+
+            def write(entry):
+                real(entry)
+                if entry.phase == L.ARMED:
+                    rig.clock.sleep(1)
+                    self.shown = Screen("page", buttons=("开始",), words=("购买",))
+                    armed.append(rig.clock.now)
+            armed, rig.ledger._write = [], write
+            rig.clock.on_sleep = lambda: setattr(self, "shown", clean) if back and armed and rig.clock.now > armed[0] + .5 else None
+            press = lambda: rig.gateway.press("开始", Effect.START_RACE, permit)
+            if back:
+                self.assertTrue(press().dispatched)
+                self.assertGreater(rig.clock.now, armed[0] + 1)      # The whole proof, not one lucky frame.
+            else:
+                self.assertRaises(L.StartBlocked, press)
+            self.assertEqual((len(rig.taps), len(armed), permit.entry.phase),
+                             (back, 1, L.PRESSED if back else L.UNRESOLVED))
+
+    def test_a_start_is_not_proven_across_a_gap(self):
+        for pause, enough in ((1, True), (600, False)):
+            rig = self.rig("page", "开始")
+            rig.settle(3)
+            rig.clock.sleep(pause)
+            self.assertEqual(rig.gateway.press("开始", Effect.START_RACE, rig.ledger.reserve("t")).dispatched, enough)
+
+    def test_a_slow_capture_is_as_old_as_its_beginning(self):
+        rig = self.rig("page")
+        for seconds, age in ((.2, 0), (1.5, 1.5)):
+            rig.gateway.observer._capture = lambda: rig.clock.sleep(seconds) or self.shown
+            seen = rig.gateway.observer.glance()
+            self.assertAlmostEqual(rig.clock.now - seen.at, age)
+
     def test_a_page_that_never_rests_can_still_be_left(self):
-        """Its animation is excused after it was read again. A Start gets no such excuse, except for a few badges."""
+        """A place that changed three times, with a complete reading in between, is an animation. Not next to a Start."""
         def busy(cells, effect):
             rig = self.rig("page", "进入", "开始")
             rig.reading, count = .5, []
@@ -298,19 +343,24 @@ class GatewayTests(unittest.TestCase):
                 if rig.taps:
                     break
             return len(count) if rig.taps else None
-        self.assertEqual((busy(0, Effect.OPEN), busy(60, Effect.OPEN)), (1, 1))
-        self.assertEqual((busy(0, Effect.START_RACE), busy(12, Effect.START_RACE), busy(13, Effect.START_RACE)), (1, 1, None))
+        self.assertEqual((busy(0, Effect.OPEN), busy(60, Effect.OPEN)), (1, 4))
+        self.assertEqual((busy(0, Effect.START_RACE), busy(1, Effect.START_RACE)), (1, None))
 
     def test_something_new_beside_an_animation_is_not_excused(self):
         rig = self.rig("page", "进入")
         rig.reading = .5
         always, new = frozenset({(5, 5)}), frozenset({(30, 20)})
-        differs = iter([always | new])           # The last picture, then the frames that were read.
-        rig.gateway._changed = lambda a, b: next(differs, always)
-        rig.settle(3)
-        self.assertEqual(rig.gateway.press("进入", Effect.OPEN).reason, "changed_while_reading")
-        rig.settle(3)
-        self.assertTrue(rig.gateway.press("进入", Effect.OPEN).dispatched)      # Now it was read as well.
+        for shown, sent in ((always, False), (always, False), (always, False), (always, True),
+                            (always | new, False), (always, False)):
+            rig.gateway._changed = lambda a, b: shown
+            rig.settle(3)
+            self.assertEqual(rig.gateway.press("进入", Effect.OPEN).dispatched, sent, shown)   # A tap starts over.
+        rig = self.rig("page", "进入")
+        rig.reading = .5
+        for shown, sent in ((always, False), (always, False), (always, False), (always | new, False), (always, True)):
+            rig.gateway._changed = lambda a, b: shown
+            rig.settle(3)
+            self.assertEqual(rig.gateway.press("进入", Effect.OPEN).dispatched, sent, shown)
 
     def test_a_device_error_after_the_tap_leaves_the_start_open(self):
         rig = self.rig("page", "开始")
@@ -399,6 +449,31 @@ class LedgerTests(unittest.TestCase):
 
     OPEN = ((), (L.PRESSED,), (L.PRESSED, L.ACCEPTED), (L.PRESSED, L.ENTERED), (L.PRESSED, L.FINISHED), (L.UNRESOLVED,))
 
+    def test_two_processes_with_one_file_never_both_arm_a_start(self):
+        for first in ("reserve", "arm", "between"):
+            self.path.unlink(missing_ok=True)
+            one, other = self.open(), self.open()
+            permit = one.reserve("a")
+            if first == "reserve":
+                self.assertRaises(L.LedgerError, other.reserve, "b")
+            elif first == "arm":
+                other = self.open()                    # It cancels what it finds unarmed.
+                self.assertRaises(L.LedgerError, one.arm, permit)
+                other.arm(other.reserve("b"))
+            else:                                      # Both have looked, and then both write.
+                other, real, calls = self.open(), L.os.fsync, []
+
+                def write_too(handle):
+                    real(handle)
+                    if not calls:
+                        calls.append(1)
+                        with self.path.open("ab") as stream:
+                            stream.write(b'{"id":2,"job":"b","phase":"reserved","opened":1.0,"updated":1.0,"facts":{}}\n')
+                one = self.open()
+                with mock.patch("ma9_agent.engine.ledger.os.fsync", write_too):
+                    self.assertRaises(L.LedgerError, one.reserve, "a")
+            with self.assertRaises((L.LedgerError, L.StartBlocked)):    # And it stays that way in this process.
+                one.arm(one.reserve("a"))
     def test_an_open_start_blocks_every_other_one_in_every_process_on_every_day(self):
         for phases in self.OPEN:
             self.path.unlink(missing_ok=True)

@@ -281,17 +281,24 @@ class StartLedger:
             raise LedgerError("an earlier line of the start ledger is incomplete")
         self._torn = True   # Also after an interrupt. Another line behind half a one would damage both.
         try:
+            line = self._line(entry)
             self.path.parent.mkdir(parents=True, exist_ok=True)
             with self.path.open("ab") as stream:
-                stream.write(self._line(entry))
-                stream.flush()
-                os.fsync(stream.fileno())
+                before = os.fstat(stream.fileno()).st_size
+                if before == self._size:
+                    stream.write(line)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                after = os.fstat(stream.fileno()).st_size
         except (OSError, TypeError, ValueError) as exc:
             raise LedgerError(f"start ledger not written: {type(exc).__name__}") from exc
-        self._torn = False
+        # Compared after writing as well. Of two processes that write at once, at least one stops before its tap.
+        if (before, after) != (self._size, self._size + len(line)):
+            raise LedgerError("another process writes the start ledger")
+        self._size, self._torn = after, False
 
     def _load(self):
-        self._open, self._torn = None, False
+        self._open, self._torn, self._size = None, False, 0
         if not self.path.exists():
             return
         try:
@@ -300,6 +307,7 @@ class StartLedger:
             raise LedgerError("start ledger not readable") from exc
         lines = raw.split(b"\n")
         torn = lines.pop()  # Empty after a complete final line.
+        self._size = len(raw) - len(torn)
         for number, line in enumerate(lines):
             try:
                 item: Mapping = json.loads(line)
@@ -333,7 +341,8 @@ class StartLedger:
                 stream.writelines(map(self._line, recent.values()))
                 stream.flush()
                 os.fsync(stream.fileno())
+                size = stream.tell()
             temp.replace(self.path)
         except OSError as exc:
             raise LedgerError("start ledger not compacted") from exc
-        self.entries, self.carried = recent, carried
+        self.entries, self.carried, self._size = recent, carried, size

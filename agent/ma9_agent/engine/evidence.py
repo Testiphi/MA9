@@ -151,6 +151,8 @@ class PageSpec:
     modal: bool = False              # An overlay hides whatever base page is still legible behind it.
     hazard: bool = False             # A spending dialog. Closing it is the only input it may receive.
     covers: frozenset[str] = frozenset()  # Pages of the same layer this one is a stricter reading of.
+    # Places that shimmer by themselves, as (720p area, anchor). Nothing that matters is ever printed there.
+    lively: tuple[tuple[tuple[int, int, int, int], str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -208,6 +210,7 @@ class Tracker:
     """The latest sightings of one identical page. Another page or any input starts over."""
 
     NEAR = 12        # Pixels the text box of a resting button may jitter.
+    GAP = 5.0        # Seconds between two frames after which nobody knows what happened in between.
 
     def __init__(self):
         self.reset()
@@ -216,6 +219,7 @@ class Tracker:
         self.last: Sighting | None = None
         self.streak = 0      # Distinct captures of this page, whatever else was on them.
         self.danger = 0      # Consecutive sightings that look like a purchase dialog.
+        self.since = 0.0     # When the first of these captures was taken.
         self._seen: deque[Sighting] = deque(maxlen=12)
 
     def push(self, sighting: Sighting) -> int:
@@ -225,7 +229,7 @@ class Tracker:
         elif last is None or last.key != sighting.key:
             self._seen.clear()
             self._seen.append(sighting)
-            self.streak = 1
+            self.streak, self.since = 1, sighting.obs.at
         elif sighting.obs.seq > last.obs.seq:
             self._seen.append(sighting)
             self.streak += 1
@@ -237,8 +241,8 @@ class Tracker:
         """The latest frames, newest first, that agree on this control and on every risk word.
 
         A frame without the control, with another label or place, or with any other word that could
-        mean spending does not count, and neither does anything before it. ``strict`` compares the
-        words that a page explained as well.
+        mean spending does not count, and neither does anything before it or before a gap.
+        ``strict`` compares the words that a page explained as well.
         """
         newest, frames = self.last, []
         target = find(newest) if newest and self._seen else None
@@ -246,6 +250,7 @@ class Tracker:
             each = find(seen)
             if (each is None or each.label != target.label or seen.risk != newest.risk
                     or (strict and seen.raw != newest.raw)
+                    or (frames and frames[-1].obs.at - seen.obs.at > self.GAP)
                     or max(abs(a - b) for a, b in zip(each.point, target.point)) > self.NEAR):
                 break
             frames.append(seen)

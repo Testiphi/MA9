@@ -330,13 +330,18 @@ def _coloured_button(frame) -> bool:
     return bool(cv2.erode(mask, np.ones((17, 58), np.uint8)).any())
 
 
+def _passive(obs: Observation) -> bool:
+    """Nothing on this page asks for a decision, and it has no coloured button."""
+    return obs.frame is not None and not _NOT_PASSIVE.search(obs.text.upper()) and not _coloured_button(obs.frame)
+
+
 def _mixed_cards(obs: Observation, root: Path | None, read_line):
     """A blueprint with a trade value beside earned gold and tokens, as the daily sessions already prove it.
 
     The row scrolls, so its first caption can stand at the very edge. The place, the artwork, the red T and every
     amount are checked by the existing reader. What it returns accounts for exactly these rows and for nothing else.
     """
-    if obs.frame is None or root is None or _NOT_PASSIVE.search(obs.text.upper()) or _coloured_button(obs.frame):
+    if root is None or not _passive(obs):
         return None
     area = layout_of_frame(obs.frame).bounds_ltrb_to_canvas
     heading = obs.evidence.unique(area((620, 82, 660, 102), "center", v_anchor="top"), {"你获得了这些奖励"}, .90)
@@ -366,11 +371,17 @@ def receipt(obs: Observation, root: Path | None = None, read_line=None):
     button = _continue(obs, "继续", "领取", "下一步")
     if not button:
         return None
+    each = *_token_titles(obs), *_trade_captions(obs)
     if "交易价格" in obs.text and "蓝币" in obs.text:
-        # Only the reading of the whole row accounts for both. Without it neither of them is explained.
-        amounts, rows, provisional = _mixed_cards(obs, root, read_line) or ((), (), False)
-        return PageRead((button.label, *amounts), {}, {"继续": button}, rows, provisional)
-    return PageRead((button.label,), {}, {"继续": button}, (*_token_titles(obs), *_trade_captions(obs)))
+        # Either the whole row is read as one, or every single card proves its own words. Anything between the two
+        # leaves all of them unexplained.
+        if mixed := _mixed_cards(obs, root, read_line):
+            amounts, rows, provisional = mixed
+            return PageRead((button.label, *amounts), {}, {"继续": button}, rows, provisional)
+        words = [r for r in obs.rows if re.search("交易价格|蓝币", compact(r.get("text")))]
+        if not _passive(obs) or len(words) != len(each):
+            each = ()
+    return PageRead((button.label,), {}, {"继续": button}, each)
 
 
 def promotion(obs: Observation, root: Path | None = None):
@@ -482,11 +493,17 @@ def notice(obs: Observation):
                     {"关闭": control} if control else {})
 
 
+# On 41 real captures of car pages: the glow of the crown tab, the three marks beside it, the bar under the car card
+# and the mark on the garage. The balances, the fuel, the notices and the buttons are all printed elsewhere.
+_CAR_GLOW = tuple(((*area,), anchor) for *area, anchor in (
+    (228, 0, 316, 60, "left"), (366, 0, 388, 20, "left"), (450, 0, 472, 20, "left"), (604, 0, 624, 20, "left"),
+    (175, 163, 360, 194, "left"), (1196, 104, 1216, 120, "right")))
+
 _PAGES: tuple[PageSpec, ...] = (
     PageSpec("home", home, covers=frozenset({"menu"})),
     PageSpec("hub", hub, covers=frozenset({"home", "menu"})),
     PageSpec("garage", garage, covers=frozenset({"menu"})),
-    PageSpec("detail", detail, covers=frozenset({"menu"})),
+    PageSpec("detail", detail, covers=frozenset({"menu"}), lively=_CAR_GLOW),
     PageSpec("menu", menu),
     PageSpec("matching", matching, covers=frozenset({"menu"})),
     PageSpec("loading", loading, covers=frozenset({"menu"})),
