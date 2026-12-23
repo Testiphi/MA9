@@ -1,0 +1,248 @@
+"""What one capture proves. One frame in, one page verdict out.
+
+Recognizers answer "which page is this, and which labelled controls does it
+offer". They never decide what to do. Risk words are graded here once, against
+the vocabulary the page itself declares, instead of being re-checked by every
+workflow with its own exceptions.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import IntEnum
+from functools import cached_property
+from types import MappingProxyType
+from typing import Any, Callable, Iterable, Mapping
+import re
+
+from ..screen_evidence import Evidence, compact, confidence, merged
+from ..screen_risk import PRICE_OR_CONFIRMATION, SPEND, price_near, spend_text, store_grid
+
+
+class Risk(IntEnum):
+    """How strongly a frame suggests spending, after the page's own words are removed."""
+
+    CLEAR = 0
+    GLYPH = 1   # A lone currency symbol. OCR invents these over artwork and avatars.
+    NOUN = 2    # A currency or advert is mentioned, nothing is offered.
+    OFFER = 3   # A spending verb, or a symbol attached to a number.
+    DIALOG = 4  # An offer together with a confirmation, or a purchase panel in pixels.
+
+
+_SYMBOL = re.compile(r"[¥￥$€£]|\d(?:元|円)")
+_NOUN = re.compile(r"蓝币|代币|广告|礼包|门票|WATCHAD|TOKENS?|TICKETS?")
+
+
+@dataclass(frozen=True)
+class RiskReport:
+    level: Risk
+    words: tuple[str, ...] = ()
+
+
+def assess_risk(rows, frame=None, *, vocabulary=frozenset(), visual=None) -> RiskReport:
+    """Grade negative evidence. ``vocabulary`` is content the identified page always prints."""
+    if visual is None:
+        from ..currency_guard import is_forbidden_purchase_visual
+        visual = is_forbidden_purchase_visual
+    rows = [r for r in rows if isinstance(r, Mapping)]
+    level, words = Risk.CLEAR, []
+    cues = spend_text(rows, frame=frame)
+    for hit in SPEND.finditer(cues):
+        word = hit.group()
+        if word in vocabulary:
+            continue
+        if _SYMBOL.fullmatch(word):
+            # Attached to an amount it is a price, on its own it is noise.
+            source = [r for r in rows if word[-1] in compact(r.get("text"))]
+            priced = any(re.search(r"\d", compact(r.get("text"))) or price_near(rows, r, frame=frame)
+                         for r in source)
+            grade = Risk.OFFER if priced else Risk.GLYPH
+        else:
+            grade = Risk.NOUN if _NOUN.fullmatch(word) else Risk.OFFER
+        words.append(word)
+        level = max(level, grade)
+    if level is Risk.OFFER:
+        asks = {m.group() for m in PRICE_OR_CONFIRMATION.finditer(cues + "|" + merged(rows))}
+        if asks - set(vocabulary):
+            level = Risk.DIALOG
+    if store_grid(rows, frame=frame) or (frame is not None and visual(frame)):
+        level = Risk.DIALOG
+        words.append("purchase_panel")
+    return RiskReport(level, tuple(dict.fromkeys(words)))
+
+
+@dataclass(frozen=True)
+class Control:
+    """A labelled button on the current page. Workflows name it, never its coordinates."""
+
+    label: str
+    point: tuple[int, int]
+    size: tuple[int, int] = (120, 44)
+    navigates: bool = False   # A "Start" that is proven to only open the next page.
+
+    @property
+    def box(self) -> tuple[int, int, int, int]:
+        w, h = self.size
+        return self.point[0] - w // 2, self.point[1] - h // 2, w, h
+
+
+@dataclass(frozen=True)
+class Observation:
+    """One capture and its OCR. ``seq`` increases with every capture, including pixel-only ones."""
+
+    seq: int
+    at: float
+    frame: Any = None
+    rows: tuple[Mapping, ...] = ()
+
+    @cached_property
+    def text(self) -> str:
+        return merged(self.rows)
+
+    @cached_property
+    def evidence(self) -> Evidence:
+        return Evidence.for_frame(self.rows, self.frame)
+
+    def once(self, read: Callable[["Observation"], Any]):
+        """Share one expensive reading of this frame between several page readers."""
+        cache = self.__dict__.setdefault("_shared", {})
+        if read not in cache:
+            cache[read] = read(self)
+        return cache[read]
+
+    def has(self, *labels: str) -> bool:
+        return all(label in self.text for label in labels)
+
+    def word(self, labels, area, *, anchor="left", v_anchor="top", threshold=.85):
+        """The only confident word in a 720p reference area, projected onto this canvas."""
+        from ..viewport import layout_of_frame
+
+        labels = {labels} if isinstance(labels, str) else set(labels)
+        bounds = layout_of_frame(self.frame).bounds_ltrb_to_canvas(area, anchor, v_anchor=v_anchor)
+        return self.evidence.unique(bounds, labels, threshold)
+
+    def button(self, labels, area, **where) -> Control | None:
+        hit = self.word(labels, area, **where)
+        return Control(hit.text, hit.point, (round(hit.width) + 24, round(hit.height) + 16)) if hit else None
+
+
+def frozen(values: Mapping | None) -> Mapping:
+    return MappingProxyType(dict(values or {}))
+
+
+@dataclass(frozen=True)
+class PageRead:
+    """A positive identification. ``identity`` must repeat on the next frame to count as stable."""
+
+    identity: tuple = ()
+    facts: Mapping[str, Any] = field(default_factory=dict)
+    controls: Mapping[str, Control] = field(default_factory=dict)
+    vocabulary: frozenset[str] = frozenset()
+    explained: tuple[Mapping, ...] = ()   # Rows whose meaning the page layout itself proves.
+
+
+@dataclass(frozen=True)
+class PageSpec:
+    name: str
+    read: Callable[[Observation], PageRead | None]
+    modal: bool = False              # An overlay hides whatever base page is still legible behind it.
+    hazard: bool = False             # A spending dialog. Closing it is the only input it may receive.
+    covers: frozenset[str] = frozenset()  # Pages of the same layer this one is a stricter reading of.
+
+
+@dataclass(frozen=True)
+class Sighting:
+    """The verdict for one observation. ``page`` is None when nothing, or too much, matched."""
+
+    obs: Observation
+    page: str | None = None
+    read: PageRead = PageRead()
+    spec: PageSpec | None = None
+    risk: RiskReport = RiskReport(Risk.CLEAR)
+    note: str = ""
+
+    @property
+    def facts(self):
+        return self.read.facts
+
+    @property
+    def key(self):
+        return (self.page, self.read.identity)
+
+
+class PageCatalog:
+    """All pages are evaluated against one frame. Order never decides between two matches."""
+
+    def __init__(self, pages: Iterable[PageSpec], *, visual=None):
+        self.pages = {p.name: p for p in pages}
+        self._visual = visual
+        for page in self.pages.values():
+            unknown = page.covers - set(self.pages)
+            if unknown:
+                raise ValueError(f"{page.name} covers unknown pages {sorted(unknown)}")
+
+    def read(self, obs: Observation) -> Sighting:
+        hits = []
+        for spec in self.pages.values():
+            try:
+                found = spec.read(obs)
+            except Exception as exc:  # A broken reader must not let another page be acted on.
+                return Sighting(obs, note=f"reader_error:{spec.name}:{type(exc).__name__}")
+            if found is not None:
+                hits.append((spec, found))
+        layer = [h for h in hits if h[0].modal] or hits
+        best = [h for h in layer if not any(h[0].name in o[0].covers for o in layer if o is not h)]
+        if len(best) != 1:
+            return Sighting(obs, note="conflict:" + ",".join(sorted(h[0].name for h in best)) if best else "unknown")
+        spec, found = best[0]
+        rest = [r for r in obs.rows if not any(r is e for e in found.explained)]
+        risk = assess_risk(rest, obs.frame, vocabulary=found.vocabulary, visual=self._visual)
+        return Sighting(obs, spec.name, found, spec, risk)
+
+
+class Tracker:
+    """Counts consecutive, distinct captures of one identical page. Any input starts it over."""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.last: Sighting | None = None
+        self.streak = 0
+        self.danger = 0      # Consecutive sightings that look like a purchase dialog.
+        self.since = 0.0
+
+    def push(self, sighting: Sighting) -> int:
+        last = self.last
+        if sighting.page is None:
+            self.reset()
+        elif last is None or last.key != sighting.key:
+            self.streak, self.since = 1, sighting.obs.at
+        elif sighting.obs.seq > last.obs.seq:
+            self.streak += 1
+        self.danger = self.danger + 1 if sighting.risk.level >= Risk.DIALOG else 0
+        self.last = sighting
+        return self.streak
+
+    @property
+    def span(self) -> float:
+        return self.last.obs.at - self.since if self.last and self.streak else 0.0
+
+
+class Vote:
+    """A number is believed after ``need`` equal consecutive readings. A gap starts over."""
+
+    def __init__(self, need=2):
+        self.need, self.value, self.count = need, None, 0
+
+    def push(self, value):
+        if value is None:
+            self.value, self.count = None, 0
+        elif value == self.value:
+            self.count += 1
+        else:
+            self.value, self.count = value, 1
+        return self.value if self.count >= self.need else None
+
+
+__all__ = ["Control", "Observation", "PageCatalog", "PageRead", "PageSpec", "Risk", "RiskReport",
+           "Sighting", "Tracker", "Vote", "assess_risk", "compact", "confidence", "frozen"]
