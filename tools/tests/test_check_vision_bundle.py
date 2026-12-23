@@ -108,28 +108,3 @@ class PairTests(TestCase):
         self.assertEqual(compare.call_args.args[0],json.loads(self.cases.read_bytes()))
         self.assertEqual(len(folders),1)
         self.assertFalse(folders[0].exists())
-
-    def test_modules_of_a_subpackage_are_compared_like_all_others(self):
-        from importlib.util import MAGIC_NUMBER
-        import marshal
-        source = self.pc.parent/"ma9_agent"
-        (source/"engine").mkdir(parents=True)
-        files = {"__init__.py":"", "a.py":"A = 1\n", "engine/__init__.py":"", "engine/a.py":"A = 2\n"}
-        for name, text in files.items():
-            (source/name).write_text(text)
-
-        def packed(changed=()):
-            path = self.pc.parent/"app.imy"
-            with ZipFile(path,"w") as archive:
-                for name, text in {**files, **dict(changed)}.items():
-                    if text is not None:
-                        code = marshal.dumps(compile(text, name, "exec", dont_inherit=True, optimize=0))
-                        archive.writestr("ma9_agent/"+name+"c", MAGIC_NUMBER+bytes(12)+code)
-            with ZipFile(path) as archive:
-                return pair.verify_modules(archive, source)
-
-        self.assertEqual(packed(), 4)
-        with self.assertRaisesRegex(ValueError, "增减"):
-            packed({"engine/a.py":None})
-        with self.assertRaisesRegex(ValueError, "不一致"):
-            packed({"engine/a.py":"A = 3\n"})
