@@ -10,10 +10,13 @@ from functools import partial
 from pathlib import Path
 import re
 
+from ..button_frames import play_pulse
+from ..daily_event_screen import (confirm_full_detail_meter, image_folder, match as art, ticket_cost, tickets,
+                                  verified_start_rows)
 from ..device_port import StoragePaths
 from ..gauntlet_guard import Sample
-from ..mp_classic_screen import read_mp_detail_status, read_mp_lobby_status, selected_league
-from ..mp_detail_match import detail_identity
+from ..mp_classic_screen import detail_fuel_rows, read_mp_detail_status, read_mp_lobby_status, selected_league
+from ..mp_detail_match import detail_identity, position_title
 from ..mp_event_pool import Event
 from ..mp_event_rewards import _receipt_marks, _trade_strip, promotion_card, trade_with_currencies
 from ..mp_event_screen import SERIES, locate_entry, read_event_lobby
@@ -177,18 +180,98 @@ def _score(obs: Observation):
     return int(text.replace(",", "")) if re.fullmatch(r"\d,\d{3}", text) else None
 
 
-def detail(obs: Observation):
+_CAPTIONS = "最大速度", "加速", "操控性", "氮气"
+_FIGURE = re.compile(r"\D?(\d{2,3}\.\d{1,2})")   # A small arrow in front of it is sometimes read as a letter.
+
+
+def _figures(obs: Observation) -> tuple[str, ...] | None:
+    """The four performance values beside their captions. Together they tell any two cars apart.
+
+    A page without a single caption has no such panel. There the printed name stands in, next to a legible score.
+    """
+    scale, found = layout_of_frame(obs.frame).canvas_height / 720, []
+    words = [w for w in obs.evidence.words if w.score >= .80]
+    if not any(w.text in _CAPTIONS for w in words):
+        name = position_title(obs.rows)
+        return (name,) if len(name) >= 4 and _score(obs) else None
+    for caption in _CAPTIONS:
+        name = only(w for w in words if w.text == caption)
+        value = name and only(m[1] for w in words if 0 < w.x - name.x < 300 * scale and abs(w.y - name.y) < 20 * scale
+                              and (m := _FIGURE.fullmatch(w.text)))
+        if not value:
+            return None
+        found.append(value)
+    return tuple(found)
+
+
+_START_AREA = (972, 608, 1240, 693)
+
+
+def _start(obs: Observation, images: Path | None):
+    """The printed Start, the tickets it takes, and the rows without their number.
+
+    That number is a price, so it is measured on the pixels as well, and both have to agree. Otherwise it stays in
+    the rows, where every number on this button blocks it. A start for nothing may still print the mark of a ticket.
+    """
+    price, rows = ticket_cost(obs.frame, images / "daily_events", True) if images else None, obs.rows
+    if price:
+        rows = verified_start_rows(layout_of_frame(obs.frame), obs.rows, price) or obs.rows
+    plain = obs.button({"开始", "开始比赛", "PLAY"}, _START_AREA, **RIGHT_BOTTOM)
+    printed = {f"开始{mark}{number}" for mark in ("", *"今令又A") for number in ("", price or "")}
+    return plain or obs.button(printed, _START_AREA, threshold=.65, **RIGHT_BOTTOM), price, rows
+
+
+def _pulsing(frame, start: Control | None) -> bool:
+    """The light of a usable Start runs from lime to white and back. The kernel knows its pale end, not the way there."""
+    if start is None or play_pulse(frame, start.point):
+        return start is not None
+    x, y = start.point
+    b, g, r = (frame[y - 15:y + 15, x - 54:x + 54, i].astype(float) for i in range(3))
+    on_the_way = (b >= 30) & (b < 225) & (g >= 240) & (abs(r - 195 - (b - 18) * 60 / 237) <= 10)
+    return bool(on_the_way.size and on_the_way.mean() >= .65)
+
+
+def _fuel(obs: Observation, seen, start: Control | None, images: Path | None, read_part) -> list:
+    """What the kernel accepts instead of a number that the reading of the whole frame missed. Never of a doubtful one."""
+    if images and art(obs.frame, images / "daily_loot", "full6", layout_of_frame(obs.frame).bounds_ltrb_to_canvas(
+            (500, 630, 595, 696), "center", v_anchor="bottom"), .993):
+        box = layout_of_frame(obs.frame).roi_xywh_to_canvas((519, 647, 52, 33), "center", v_anchor="bottom")
+        return [dict(text="6/6", confidence=1.0, box=list(box))]
+    return detail_fuel_rows(obs.frame, obs.rows, partial(read_part, obs.frame), detail=seen,
+                            pulse=_pulsing(obs.frame, start)) if read_part else []
+
+
+def _tickets(obs: Observation, images: Path, read_line, read_part) -> int | None:
+    """The meter beside the score, with every fallback of the sessions that pay from it."""
+    where = obs.frame, obs.rows, images / "daily_events"
+    line, part = (read and partial(read, obs.frame) for read in (read_line, read_part))
+    left = tickets(*where, True, reread=part, read_line=line)
+    return 10 if left is None and confirm_full_detail_meter(*where, line, previous=10) else left
+
+
+def detail(obs: Observation, *, root: Path | None = None, read_line=None, read_part=None):
+    """The page of one car, from which a race starts. ``playable`` needs a lit button, known fuel and a car that can
+    be told from others. ``pulse`` is the pale moment of such a button, in which nothing is certain yet."""
     if obs.frame is None or "TOUCHDRIVE" not in obs.text or obs.once(_result).confirmed:
         return None
-    seen = read_mp_detail_status(obs.frame, obs.rows, require_verified_fuel=True)
+    images = image_folder(root) if root else None
+    start, price, rows = _start(obs, images)
+    seen = read_mp_detail_status(obs.frame, rows, require_verified_fuel=True)
     if seen.touchdrive_on is None:
         return None
-    start = obs.button({"开始", "开始比赛", "PLAY"}, (972, 608, 1240, 693), **RIGHT_BOTTOM) if seen.playable else None
-    score = _score(obs)
+    if seen.fuel_cur is None and not seen.blocked_reason and (more := _fuel(obs, seen, start, images, read_part)):
+        seen = read_mp_detail_status(obs.frame, [*rows, *more], require_verified_fuel=True)
+    score, figures = _score(obs), _figures(obs)
+    usable = figures is not None and start is not None and not seen.blocked_reason and bool(seen.fuel_cur)
+    playable = bool(usable and seen.playable)
+    tickets = _tickets(obs, images, read_line, read_part) if price else None
     facts = dict(obs.once(_wallet), fuel=seen.fuel_cur, tank=seen.fuel_max, touchdrive=seen.touchdrive_on,
-                 score=score, playable=seen.playable and start is not None, blocked=seen.blocked_reason)
-    return PageRead((seen.fuel_cur, seen.fuel_max, seen.touchdrive_on, score, facts["playable"]), facts,
-                    {**_back(obs), **({"发车": start} if start else {})})
+                 score=score, figures=figures, price=price, tickets=tickets, playable=playable, blocked=seen.blocked_reason,
+                 pulse=bool(usable and not playable and _pulsing(obs.frame, start)))
+    # Only a start for nothing has a name here. An activity that pays with tickets points at its button itself.
+    offered = playable and not price and start.label in ("开始", "开始比赛", "PLAY")
+    return PageRead((seen.fuel_cur, seen.fuel_max, seen.touchdrive_on, score, figures, price), facts,
+                    {**_back(obs), **({"发车": start} if offered else {})})
 
 
 def menu(obs: Observation):
@@ -493,17 +576,16 @@ def notice(obs: Observation):
                     {"关闭": control} if control else {})
 
 
-# On 41 real captures of car pages: the glow of the crown tab, the three marks beside it, the bar under the car card
-# and the mark on the garage. The balances, the fuel, the notices and the buttons are all printed elsewhere.
-_CAR_GLOW = tuple(((*area,), anchor) for *area, anchor in (
-    (228, 0, 316, 60, "left"), (366, 0, 388, 20, "left"), (450, 0, 472, 20, "left"), (604, 0, 624, 20, "left"),
-    (175, 163, 360, 194, "left"), (1196, 104, 1216, 120, "right")))
+# On 41 real captures of car pages: the glow of the crown tab, the three marks beside it, the card of the class, the bar
+# under it, the mark on the garage, the time until the next fuel, which counts every second, and the pulse of Start.
+_CAR_GLOW = (*(((*area,), "left", "top") for area in (
+    (228, 0, 316, 60), (366, 0, 388, 20), (450, 0, 472, 20), (604, 0, 624, 20), (60, 78, 170, 204), (175, 163, 360, 194))),
+    ((1184, 104, 1216, 124), "right", "top"), ((470, 608, 712, 633), "center", "bottom"), ((979, 607, 1238, 691), "right", "bottom"))
 
 _PAGES: tuple[PageSpec, ...] = (
     PageSpec("home", home, covers=frozenset({"menu"})),
     PageSpec("hub", hub, covers=frozenset({"home", "menu"})),
     PageSpec("garage", garage, covers=frozenset({"menu"})),
-    PageSpec("detail", detail, covers=frozenset({"menu"}), lively=_CAR_GLOW),
     PageSpec("menu", menu),
     PageSpec("matching", matching, covers=frozenset({"menu"})),
     PageSpec("loading", loading, covers=frozenset({"menu"})),
@@ -522,9 +604,12 @@ _PAGES: tuple[PageSpec, ...] = (
 )
 
 
-def multiplayer_pages(root: Path | None = None, read_line=None) -> tuple[PageSpec, ...]:
-    """``root`` holds the league shields and the reward artwork. ``read_line(frame, roi)`` reads one single line."""
-    return _PAGES + (PageSpec("receipt", partial(receipt, root=root, read_line=read_line)),
+def multiplayer_pages(root: Path | None = None, read_line=None, read_part=None) -> tuple[PageSpec, ...]:
+    """``root`` holds the league shields, the tickets and the reward artwork. ``read_line(frame, roi)`` reads one
+    single line, ``read_part(frame, roi)`` everything in a part of a frame."""
+    car = partial(detail, root=root, read_line=read_line, read_part=read_part)
+    return _PAGES + (PageSpec("detail", car, covers=frozenset({"menu"}), lively=_CAR_GLOW),
+                     PageSpec("receipt", partial(receipt, root=root, read_line=read_line)),
                      PageSpec("reveal", reveal, covers=frozenset({"receipt"})),
                      PageSpec("lobby", partial(lobby, root=root), covers=frozenset({"menu"})),
                      PageSpec("series", series, covers=frozenset({"lobby", "menu"})),

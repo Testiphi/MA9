@@ -15,8 +15,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
 
-from .evidence import Sighting, Tracker, frozen
-from .gateway import Dispatch, Effect, Gateway, Stopped, Verdict
+from .evidence import Car, Sighting, Tracker, frozen
+from .gateway import PULSE, Dispatch, Effect, Gateway, Stopped, Verdict
 from .ledger import UNRESOLVED, Balance, Entry, LedgerError, Permit, Receipt, StartBlocked, StartWithheld
 from .purse import Purse, balance_of
 from .recovery import SYMPTOMS, Fault, FaultError, storage_failed
@@ -198,6 +198,7 @@ class Run:
         self._engine, self._ledger = engine, engine.gateway.ledger
         self.job, self.memo, self.clock, self.log = job, memo, engine.clock, engine.journal
         self.permit: Permit | None = None
+        self.car: Car | None = None               # The one that the start was asked for.
         self.launched = self._ledger.in_flight    # A run sends at most one start, and none after an open one.
         self.start = self.race.id if self.race else None
         self.entered = 0.0
@@ -240,10 +241,20 @@ class Run:
     def remark(self, entry: Entry, **facts) -> None:
         self._ledger.remark(entry, **facts)
 
-    def launch(self, send: Callable[[], Any], *, at: tuple[int, int] | None = None,
-               pages: frozenset[str] = frozenset(), **facts) -> Dispatch:
-        """The start of an activity that owns its Start button. It hands over the tap instead of sending it."""
-        result = self._engine._start(self, facts, self._engine._delegated,
+    def launch(self, send: Callable[[], Any], *, at: tuple[int, int] | None = None, pages: frozenset[str] = frozenset(),
+               car: Car | None = None, shown: Any = None, **facts) -> Dispatch:
+        """The start of an activity that owns its Start button. It hands over the tap instead of sending it.
+
+        ``car`` is what the activity verified, ``shown`` the frame on which it did. The engine reads that frame
+        itself. Without either, the first frame that proves a start names the car.
+        """
+        if shown is not None:
+            seen = self._engine.gateway.observer.identify(shown)
+            read = Car.of(seen.facts)
+            if seen.page not in pages or car and read.doubt(car) == "another_car":
+                raise FaultError(Fault.TRANSIENT, "start_not_proven:chosen_car_not_confirmed")
+            car = read.or_else(car) if car else read
+        result = self._engine._start(self, dict(facts, car=car), self._engine._delegated,
                                      lambda permit: self._engine.gateway.start_at(at, pages, permit, send))
         if not result.dispatched:
             spending = result.verdict is Verdict.VETO and result.reason in self._engine.gateway.SPENDING
@@ -357,10 +368,14 @@ class Engine:
         if not facts.get("before"):
             raise FaultError(Fault.TRANSIENT, "balance_before_start_unknown")
         run.purse.check(facts["before"])
+        tickets, price = facts.get("tickets"), facts.get("price")
+        if price and (tickets is None or tickets < price):
+            raise FaultError(Fault.TRANSIENT, "tickets_missing")
+        run.car = facts.get("car")
         if run.permit is None:
             run.permit = self.gateway.ledger.reserve(run.job, session=run.purse.session, **facts)
             run.start = run.permit.entry.id
-        run.permit.facts = dict(facts)
+        run.permit.facts, run.permit.price = dict(facts), price
         run.permit.doubt = lambda seen: self._doubt(run, facts["before"], seen)
         run.permit.expired = lambda: "run_deadline" if self.clock.monotonic() >= self._deadline else None
         result = deliver(run.permit)
@@ -372,13 +387,26 @@ class Engine:
     @staticmethod
     def _doubt(run: Run, before: Balance, seen: Sighting) -> str | None:
         """What this frame of a car page leaves unproven. A button and the word on it are not enough."""
+        facts, car = seen.facts, Car.of(seen.facts)
         if run.permit.entry.facts.get("session") != run.purse.session:
             return "another_session"
-        if seen.facts.get("touchdrive") is not True:
+        if facts.get("touchdrive") is not True:
             return "touchdrive_not_on"
-        if seen.facts.get("fuel") == 0:
-            return "no_fuel"
-        return None if balance_of(seen.facts) == tuple(before) else "balance_not_confirmed"
+        if not all(type(n) is int for n in (car.fuel, car.tank)) or not 0 < car.fuel <= car.tank:
+            return "fuel_not_confirmed"
+        if balance_of(facts) != tuple(before):
+            return "balance_not_confirmed"
+        if doubt := car.doubt(run.car or car):
+            return doubt
+        price, tickets = (run.permit.facts.get(name) or 0 for name in ("price", "tickets"))
+        if (facts.get("price") or 0) != price:
+            return "another_price"
+        if price and (facts.get("tickets") not in (tickets, tickets + 1) or tickets < price):
+            return "tickets_not_confirmed"          # One may have come back by itself.
+        if facts.get("playable") is not True:
+            return PULSE if facts.get("pulse") is True else "start_not_usable"
+        run.car = run.car or car
+        return None
 
     def _loop(self, run: Run, name: str) -> Outcome:
         clock, ledger = self.clock, self.gateway.ledger
@@ -493,7 +521,7 @@ class Engine:
                 return Fail(fault, f"{now.page}:{result.reason}")
             if result.verdict is Verdict.HOLD:
                 held += 1
-                if result.reason not in ("unstable", "changed_while_reading"):   # The gateway describes the change.
+                if result.reason not in ("unstable", PULSE, "changed_while_reading", "keeps_changing"):
                     self.journal("hold", state=state.name, page=now.page, reason=result.reason)
                 continue
             if interrupt is not None:
@@ -525,6 +553,6 @@ class Engine:
         if self._relocated > self.chart.relocations or self._name == self.chart.start:
             return Fail(Fault.LOST, f"unexpected:{now.page}")
         self.gateway.ledger.cancel_unarmed("relocated")
-        run.permit = None
+        run.permit = run.car = None
         self._relocating = True
         return Go(self.chart.start)

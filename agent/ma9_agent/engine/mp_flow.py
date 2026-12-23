@@ -24,7 +24,7 @@ from typing import Any, Callable, Mapping, Protocol
 from ..mp_event_pool import Event
 from . import ledger as L
 from .chart import Budget, Chart, Engine, Fail, Finish, Go, Interrupt, Outcome, Press, State, Wait
-from .evidence import Vote
+from .evidence import Car, Vote
 from .gateway import Effect, Gateway
 from .mp_pages import CLASSIC
 from .recovery import DAY, Fault, next_game_day
@@ -50,6 +50,7 @@ class Selection:
     score: int | None = None
     facts: Mapping[str, Any] = field(default_factory=dict)
     fault: Fault = Fault.TRANSIENT     # What an unsure answer is a symptom of, if the selection could tell.
+    car: Car | None = None             # Of a ready one: the car on the page that the selection saw last.
 
 
 class MultiplayerPort(Protocol):
@@ -122,7 +123,7 @@ def wait(run, now):
 def at_hub(run, now):
     memo = run.memo
     run.purse.read(now.facts)
-    if memo.shut.push(memo.series in now.facts["closed"] or None):
+    if memo.shut.push(run.arrived if memo.series in now.facts["closed"] else None):   # Frames without a break.
         return Finish("closed")
     return Press(memo.series, Effect.OPEN)  # Held as long as the card is not legible.
 
@@ -183,20 +184,25 @@ def choose(run):
 
 def at_detail(run, now):
     """The car page proves the start by itself. Nothing was pressed since the car was chosen."""
-    memo, facts = run.memo, now.facts
+    memo, facts, picked = run.memo, now.facts, run.memo.selection
     balance = run.purse.read(facts)
     if facts["touchdrive"] is not True or facts["fuel"] == 0:
         return Fail(Fault.TRANSIENT, "car_not_ready")
-    if None not in (facts["score"], memo.selection.score) and facts["score"] != memo.selection.score:
-        return Fail(Fault.TRANSIENT, "another_car")
+    car, chosen = Car.of(facts), picked.car or Car(None, picked.score, None, None)
+    doubt = car.doubt(chosen)
+    if doubt == "another_car":
+        return Fail(Fault.TRANSIENT, doubt)
     if not facts["playable"]:
         return Wait("start_not_lit")
+    if doubt:
+        return Wait(doubt)
     if balance is None:
         return Wait("balance_unsteady")
     if memo.preview:
         return Finish("preview", facts)
     return Press("发车", Effect.START_RACE, then="matching", facts=dict(
-        before=balance, score=memo.selection.score, **{k: memo.lobby.get(k) for k in ("title", "league", "rating")}))
+        before=balance, car=car.or_else(chosen), score=picked.score,
+        **{k: memo.lobby.get(k) for k in ("title", "league", "rating")}))
 
 
 REFUSAL = 5       # Identical frames of the dialog.
@@ -256,10 +262,11 @@ def drive(run):
 
 
 def result(control: str, effect: Effect):
-    """A result page can only belong to the open start, because no second one can exist."""
+    """A result page belongs to the open start, because no second one can exist. Without one it is left over from
+    an older race, and what it says must not become the receipt of the next."""
     def handle(run, now):
-        run.memo.result.update({k: v for k, v in now.facts.items() if v is not None})
         if run.race:
+            run.memo.result.update({k: v for k, v in now.facts.items() if v is not None})
             run.saw(L.FINISHED)
         return Press(control, effect)
     return handle
@@ -289,6 +296,8 @@ def returned(run, now):
     arrived = None not in (balance, coins, before) and balance[1] - before[1] >= coins
     if not arrived and run.watched < PAYOUT:
         return Wait("receipt_incomplete")
+    if entry.phase != L.FINISHED:
+        run.saw(L.FINISHED, witness="menus")    # Nothing but menus for all that time ends a race. It earns nothing.
     return settled(run, coins, balance, now.facts)
 
 

@@ -22,8 +22,9 @@ from ..mp_stats import parse_top_bar_currencies
 from ..selection_runtime import frame_of, ocr_roi, read_ocr_region
 from ..viewport import full_frame_roi
 from .campaign import Campaign, Plan, SystemClock, game_day
+from .closeup import read_places
 from .daily_flow import DailyJob, Hooks, Played
-from .evidence import Observation, PageCatalog, Vote
+from .evidence import Car, PageCatalog, Sighting, Vote
 from .gateway import Gateway, Observer, Stopped
 from .ledger import Balance, LedgerError, StartBlocked, StartLedger
 from .mp_flow import Choice, Drive, Goal, MultiplayerJob, Selection
@@ -67,8 +68,10 @@ class Host:
         self.clock = SystemClock(self.stopping)
         self.journal = Journal(self.folder / "journal.jsonl", log)
         self.ledger = StartLedger(self.folder / "starts.jsonl", self.clock.wall)
-        self.catalog = PageCatalog(multiplayer_pages(self.root, self.read_line))
-        self.observer = Observer(self.capture, self.read, self.catalog, self.clock, self.stopping)
+        self.catalog = PageCatalog(multiplayer_pages(self.root, self.read_line, self.read_part))
+        self.shown = None        # The latest frame, whoever asked for it.
+        self.observer = Observer(self.capture, self.read, self.catalog, self.clock, self.stopping,
+                                 parts=lambda *places: read_places(self.read, *places))
         self.gateway = Gateway(self.observer, self.tap, self.ledger, journal=self.journal)
 
     def stopping(self) -> bool:
@@ -77,7 +80,8 @@ class Host:
     def capture(self, _=None):
         if self.stopping():
             raise Stopped
-        return frame_of(self.context)
+        self.shown = frame_of(self.context)
+        return self.shown
 
     def read(self, frame) -> list[dict]:
         return ocr_roi(self.context, frame, full_frame_roi(frame))
@@ -87,6 +91,9 @@ class Host:
             raise Stopped
         return ocr_roi(self.context, frame, roi)
 
+    def read_part(self, frame, roi) -> list[dict]:
+        return self.read_area(None, frame, roi)
+
     def read_line(self, frame, roi) -> list[dict]:
         """One line of known place, without looking for text first."""
         return read_ocr_region(self.context, frame, roi, only_rec=True)
@@ -94,24 +101,36 @@ class Host:
     def tap(self, x: int, y: int) -> bool:
         return click(self.context, x, y)
 
-    def identify(self, frame):
+    def identify(self, frame) -> Sighting:
         """Read one frame that an activity already captured."""
-        return self.catalog.read(Observation(0, self.clock.monotonic(), frame, tuple(self.read(frame))))
+        return self.observer.identify(frame)
 
+    def chosen(self, claim: Car, reason: str, facts: Mapping[str, Any]) -> Selection:
+        """The answer of a selection that is ready. The engine reads the car on the last frame of it as well."""
+        seen = self.identify(self.shown)
+        car = Car.of(seen.facts)
+        if seen.page != "detail" or car.figures is None or car.doubt(claim) == "another_car":
+            return Selection(Choice.UNSURE, "chosen_car_not_confirmed")
+        return Selection(Choice.READY, reason, claim.score, facts, car=car.or_else(claim))
 
     def restart(self) -> bool:
         """Close and reopen the same client. Sends nothing to whatever dialog is open."""
         from .. import game_client
 
+        done, closing = False, []
         if self.ledger.in_flight:
             return False
-        done = game_client.restart_current(self.context, confirm=lambda: not self.ledger.in_flight,
-                                           checkpoint=lambda: None)
-        if not done and getattr(self.context, "daily_game_port", None) is None:
-            done = game_client.wake(self.context).get("status") == "launched"
+        try:
+            done = game_client.restart_current(self.context, checkpoint=lambda: None,
+                                               confirm=lambda: not self.ledger.in_flight and not closing.append(True))
+            if not done and getattr(self.context, "daily_game_port", None) is None:
+                done = game_client.wake(self.context).get("status") == "launched"
+        finally:
+            # Also when it takes too long to come back: once it was closed, what the account did since is not a loss.
+            if done or closing:
+                self.gateway.purse.reconnect()
         self.journal("client_restart", done=bool(done))
         if done:
-            self.gateway.purse.reconnect()
             self.clock.sleep(20)
         return bool(done)
 
@@ -202,10 +221,10 @@ class ClassicHost(RaceHost):
         if status == "stopped":
             raise Stopped
         if status == "selected_ready":
-            performance = found.get("performance") or {}
+            performance, detail = found.get("performance") or {}, found.get("detail") or {}
             score = performance.get("rating")
-            return Selection(Choice.READY, status, score if type(score) is int else None,
-                             dict(league=found.get("league"), max_score=performance.get("max_rank")))
+            claim = Car(None, score if type(score) is int else None, detail.get("fuel_max"), detail.get("fuel_cur"))
+            return host.chosen(claim, status, dict(league=found.get("league"), max_score=performance.get("max_rank")))
         # The existing classifier separates "the list was read and nothing can race" from "not sure".
         verdict = classify_selection_outcome("classic", "selection_failed:" + status, dict(selection=found))
         empty = verdict is not None and verdict.kind != AVAIL_RECOGNITION_UNCERTAIN
@@ -247,8 +266,8 @@ class SeriesHost(RaceHost):
         if not ready:
             return Selection(Choice.UNSURE, "score_limit_reached")
         car = session.car
-        return Selection(Choice.READY, "selected_ready", car.score,
-                         dict(league=session.lobby.label, max_score=car.maximum, cars=row.get("event_candidates")))
+        return self.host.chosen(Car(None, car.score, session.listing.capacity, car.fuel), "selected_ready", dict(
+            league=session.lobby.label, max_score=car.maximum, cars=row.get("event_candidates")))
 
     def _prepare(self, session, row) -> bool:
         """Leaves the page of a verified car open. Nothing here can press Start."""
@@ -292,6 +311,7 @@ _FAULTS = (
     (Fault.NETWORK, "网络|连接|断开|服务器|server_"),
     (Fault.SPENDING, "购买|消费|价格|充值|广告|popup:|unverified_spend|扣款"),
     (Fault.STUCK, "超时|未响应|timeout"),
+    (Fault.HOST, "low_disk_space"),              # Of a recording. What the ledger needs would be next.
 )
 
 
@@ -312,6 +332,17 @@ def _unsure(reason: str) -> Selection:
 def _balance_before(session) -> Balance | None:
     """What a session compared with the car page just before its start."""
     return getattr(session, "slot_balance", None) or getattr(getattr(session, "base", None), "balance", None)
+
+
+def _verified_car(session) -> dict:
+    """The car, the fuel and the tickets a session verified just before its start, and the frame that showed them.
+    Without them there is no start."""
+    if ready := getattr(session, "ready", None):         # An event race.
+        car, tickets, price = Car(None, ready.rating, ready.capacity, ready.fuel), ready.tickets, session.base.price
+    else:                                                # The car loot costs no tickets.
+        fuel = session.fuel_detail
+        car, tickets, price = Car(None, session.car_detail["rating"], fuel["fuel_max"], fuel["fuel_cur"]), None, 0
+    return dict(car=car, tickets=tickets, price=price, shown=getattr(session, "frame", None))
 
 
 def _earned(session, payout: int | None) -> dict:
@@ -349,7 +380,7 @@ def _hooked(base, hooks: Hooks):
                 self.start_sent = True
                 return send(x, y, why) is not False
 
-            hooks.launch(deliver, at=(x, y), before=_balance_before(self))
+            hooks.launch(deliver, at=(x, y), before=_balance_before(self), **_verified_car(self))
 
         def record(self, event, **info):
             # The session goes on without a map, also when its Start never arrived. Only what was read counts:
@@ -453,7 +484,7 @@ class DailyHost:
         try:
             for _ in range(8):
                 frame = self.host.capture()
-                if pair := vote.push(read_balances(frame, self.host.read(frame))):
+                if pair := vote.push(read_balances(frame, self.host.read(frame)), self.host.clock.monotonic()):
                     return pair
                 self.host.clock.sleep(.35)
         except Stopped:
@@ -484,15 +515,17 @@ class DailyHost:
         class Session(_hooked(loot.Loot, hooks)):
             returned = None      # Both balances after the race, as the session verified them.
 
-            def settle(self, *args, **options):
-                self.returned = super().settle(*args, **options)
+            def settle(self, before, *args, **options):
+                self.returned = super().settle(before, *args, **options)
+                if self.returned:       # The session tells its payout later, and only if its recording was stored.
+                    self.payout = self.race_wallet(self.returned)[1] - before[1]
                 return self.returned
 
         session = self._session = Session(self.host.context, self.host.data_root, folder)
 
         def verified():
-            """The session writes its payout down before it counts it, so a full disk can come in between."""
-            if not progress.settled and not (session.receipt and session.returned):
+            """The session has read both balances. It counts the round later, so a full disk can come in between."""
+            if not progress.settled and not session.returned:
                 return None
             return Played("round", facts=dict(_earned(session, session.payout),
                                               race_time=getattr(session, "race_time", None)),

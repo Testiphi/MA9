@@ -40,7 +40,8 @@ class Played:
 class Hooks:
     """The moments a session has to report.
 
-    ``launch(send, at=(x, y), before=(blue, coins))`` asks for the start. The tap in ``send`` is only
+    ``launch(send, at=(x, y), before=(blue, coins))`` asks for the start. A session also names the ``car`` that it
+    verified, the frame on which that was ``shown``, its ``tickets`` and the ``price``. The tap in ``send`` is only
     called when the engine agrees, and an exception ends the round when it does not. ``entered`` and ``finished``
     are for what was seen, not for what should have happened by now. ``balance`` takes every verified pair, above all
     after a failure, and raises when one of them fell.
@@ -63,8 +64,8 @@ class DailyRound:
 
 
 def play(run):
-    def launch(send, *, at=None, before=None):
-        return run.launch(send, at=at, pages=CAR_PAGES, before=before)
+    def launch(send, *, at=None, before=None, **chosen):
+        return run.launch(send, at=at, pages=CAR_PAGES, before=before, **chosen)
 
     played = run.memo.port.play(Hooks(launch, lambda: run.saw(L.ENTERED), lambda: run.saw(L.FINISHED),
                                       run.purse.check))
