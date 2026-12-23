@@ -45,6 +45,7 @@ REQUIRED_RUNTIME_MARKERS = (
 )
 
 FRAMEWORK_VERSION = "v5.13.0+ma9-focus-atomic"
+DEFAULT_VERSION = "v0.5.76-gui"
 COHORT_PINS = {
     "framework": ("MaaFramework.dll", "600c5383aeb7e9e42a1aa13a3fa6f79bfeace786a515daa9461725538cfa42a8"),
     "adb_control_unit": ("MaaAdbControlUnit.dll", "9cfd07c645d09c43067298e0372814dbca4b1410432cab6e140ab5d5cbc2a158"),
@@ -62,8 +63,6 @@ TOP_FILES = (
     "MFAAvalonia.deps.json",
     "MFAAvalonia.runtimeconfig.json",
     "libloader.dll",
-    "LICENSE",
-    "NOTICE",
     "appsettings.json",
     "ma9-selection.exe",
 )
@@ -97,6 +96,7 @@ TASK_DISPLAY = {
     "国服_开始唤醒": ("启动", "开始唤醒"),
     "多人_通用循环入口": ("多人", "多人上"),
     "多人_全部刷满入口": ("多人", "全部刷满"),
+    "多人_三项轮转入口": ("推荐", "三项轮转"),
     **{f"多人_{name}入口": ("多人", "多人中" if name == "试驾挑战" else "多人右") for name in ROTATING_SERIES},
     "多人运行时_状态只读诊断": ("多人", "段位与车辆"),
     "多人运行时_数据自检": ("诊断", "环境检查"),
@@ -127,6 +127,8 @@ TASKS: list[tuple[str, str, bool, list[str] | None, str]] = [
     ("多人里程碑全部刷满", "多人_全部刷满入口", False, ["刷满之后"],
      "自动尝试返回多人主页。周末开放时先刷 3000 分，再刷试驾 6000 分、多人上 34000 分。"
      "实机会耗油并影响评级。满分跳过，缺油先换项，都无车再等自然回油。不购买、不补油。"),
+    ("三项轮转", "多人_三项轮转入口", False, ["三项轮转模式", "三项轮转顶号", "三项轮转范围"],
+     "全三项按多人上 1 → 多人中 1 → 0 票战利品 2 轮转。跳过多人上后，十局和两小时优先刷多人中里程碑。默认预演，不发车。"),
     (
         "多人状态只读诊断（段位/选车/详情）",
         "多人运行时_状态只读诊断",
@@ -442,6 +444,39 @@ def copy_agent_binaries(source: Path, target: Path) -> None:
             shutil.copy2(file, dst)
 
 
+_REWARD_FIELDS = ("多人_优先图纸","多人_优先车贴")
+_REWARD_HELP = ("从左选第一张不折红币的卡，整排均折红币时取最高值。"
+                "可按级别和昵称指定车型。找不到车或车型已折红币时沿用默认选择。")
+
+
+def _reward_options() -> dict:
+    """Use the same public catalogue and player nicknames as the overlay."""
+    vehicles = read_json(ROOT / CATALOG)["vehicles"]
+    names = read_json(ROOT / "data/sources/planner_names.json")
+    options = {}
+    for field in _REWARD_FIELDS:
+        label = field.removeprefix("多人_")
+        node = "多人_配置_"+label
+        auto = {"name":"自动", "pipeline_override":{node:{"attach":{"car":""}}}}
+        groups = [auto]
+        for grade in "DCBASR":
+            key = field+"_"+grade
+            cases = [auto]
+            for car in sorted((c for c in vehicles if c["class"]==grade), key=lambda c:c["title"].casefold()):
+                title = car["title"]
+                aliases = names.get(title) or []
+                caption = f"{aliases[0]} · {title}" if aliases else title
+                cases.append({"name":car["id"],"label":caption,
+                              "pipeline_override":{node:{"attach":{"car":car["id"]}}}})
+            if len(cases)>1:
+                groups.append({"name":grade+" 级","option":[key]})
+                options[key] = {"type":"select", "label":grade+" 级"+label[-2:]+"车型",
+                                "default_case":"自动", "cases":cases}
+        options[field] = {"type":"select","label":label,"description":_REWARD_HELP,
+                          "default_case":"自动","cases":groups}
+    return options
+
+
 def _build_mp_universal_options() -> dict:
     """Build MAA + reference style universal Multiplayer options using isolated config nodes."""
     leagues = ("青铜", "白银", "黄金", "白金", "翡翠", "钻石", "精英", "宗师", "传奇")
@@ -484,6 +519,7 @@ def _build_mp_universal_options() -> dict:
         }
 
     return {
+        **_reward_options(),
         "多人_运行模式": {
             "type": "select",
             "label": "多人上 · 运行",
@@ -796,11 +832,11 @@ def _build_mp_universal_options() -> dict:
         "多人_动态奖励": {
             "type": "select",
             "label": "动态奖励选卡",
-            "description": "优先选没有红币标记的图纸。",
+            "description": _REWARD_HELP,
             "default_case": "避红币最左卡",
             "cases": [
                 {
-                    "name": "避红币最左卡", "label": "按未拥有从左选起",
+                    "name": "避红币最左卡", "label": "非红币最左 · 全红取最高",
                     "pipeline_override": {
                         "多人_配置_动态奖励": {"attach": {"dynamic_reward_mode": "avoid_red_trade"}}
                     },
@@ -825,12 +861,16 @@ def _build_mp_universal_options() -> dict:
                         "多人_配置_动态奖励": {"attach": {"dynamic_reward_mode": "fixed_slot"}}
                     },
                 },
+                {
+                    "name": "按车辆昵称", "option": list(_REWARD_FIELDS),
+                    "pipeline_override": {"多人_配置_动态奖励": {"attach": {"dynamic_reward_mode": "catalog"}}},
+                },
             ],
         },
         "多人_动态奖励车名": {
             "type": "input",
             "label": "优先领奖车型名",
-            "description": "英文车名关键词用逗号隔开，未匹配时按未拥有从左选起。",
+            "description": "英文车名关键词用逗号隔开，按顺序匹配。"+_REWARD_HELP,
             "inputs": [
                 {
                     "name": "dynamic_reward_cars",
@@ -1411,7 +1451,52 @@ def build_options() -> dict:
         "type": "select", "label": "运行方式", "default_case": "持续运行",
         "cases": [{"name": label, "pipeline_override": {
             "每日车辆战利品_入口": {"custom_action_param": {"rounds": n}}}}
-                  for label, n in (("预演（不发车）", 0), ("持续运行", -1))]}
+                  for label, n in (("预演（不发车）", 0), ("持续运行", -1), ("10 局", 10))]}
+    options["三项轮转模式"] = {
+        "type": "select",
+        "label": "轮转方式",
+        "default_case": "预演（不发车）",
+        "description": "全三项默认顺序为多人上 1 → 多人中 1 → 0 票战利品 2。预演只核对，不发车。满 10 局按结算总数停机，不预留第 11 局。",
+        "cases": [
+            {
+                "name": label,
+                **({"option": list(_REWARD_FIELDS)} if kind != "check" else {}),
+                "pipeline_override": {
+                    "三项轮转_配置_模式": {"attach": {"kind": kind, "target_races": target_races}}
+                },
+            }
+            for label, kind, target_races in (
+                ("预演（不发车）", "check", None),
+                ("常规一轮", "once", None),
+                ("满 10 局停", "regular", 10),
+                ("常规 2 小时", "regular", None),
+                ("常规 8 小时", "night", None),
+            )
+        ],
+    }
+    options["三项轮转范围"] = {
+        "type": "select", "label": "轮转范围", "default_case": "全三项",
+        "description": "跳过多人上时，满 10 局和常规 2 小时优先跑多人中。确认缺油或无合适车，先跑 2 局战利品再检查。满分或掉分保护后只跑战利品。指定跳项不能解锁八小时。",
+        "cases": [
+            {"name": label, "pipeline_override": {"三项轮转_配置_范围": {"attach": {"scope": scope}}}}
+            for label, scope in (("全三项", "all"), ("跳过多人上", "skip_classic"),
+                                 ("跳过多人中", "skip_trial"), ("仅战利品", "loot_only"))
+        ],
+    }
+    options["三项轮转顶号"] = {
+        "type": "select",
+        "label": "顶号处理",
+        "default_case": "等 30 分钟",
+        "description": "默认等 30 分钟后复核账号状态，整轮最多重连一次。选择不顶时立即停机。",
+        "cases": [
+            {
+                "name": label,
+                **({"label": "不顶"} if policy == "stop" else {}),
+                "pipeline_override": {"三项轮转_配置_顶号": {"attach": {"policy": policy}}},
+            }
+            for label, policy in (("不顶（默认）", "stop"), ("等 30 分钟", "30m"), ("等 60 分钟", "60m"))
+        ],
+    }
     options["战利品开始条件"] = {
         "type": "select", "label": "开始条件", "default_case": "直接开始（默认）",
         "description": "先检查当前开放的多人赛事，全部刷满才刷金币。未开放或已结束的赛事不计。",
@@ -1711,7 +1796,7 @@ def _client_resources(out: Path) -> list[dict]:
     return resources
 
 
-def write_interface(out: Path, options: dict, version="v0.1.0-baseline") -> None:
+def write_interface(out: Path, options: dict, version=DEFAULT_VERSION) -> None:
     from copy import deepcopy
 
     options = deepcopy(options)
@@ -1818,7 +1903,7 @@ def write_interface(out: Path, options: dict, version="v0.1.0-baseline") -> None
 
     add("用户车库_自动扫描识别并导出", "车库扫描", "扫描已拥有车辆并导出个人车库。", "工具")
     add("国服_开始唤醒", "开始唤醒", "启动游戏并返回主页，遇到比赛会接管驾驶。", "推荐")
-    for driving_entry in ("赛季_特殊赛事入口", "赛季_周末爆冲入口", "每日条件_入口"):
+    for driving_entry in ("赛季_特殊赛事入口", "赛季_周末爆冲入口", "每日条件_入口", "多人_三项轮转入口"):
         s_name, s_keys = entries[driving_entry]
         entries[driving_entry] = (s_name, [*s_keys, "通用补划"])
     add("赛季_特殊赛事入口", "特殊赛事", "自动推进和回补，跳过未开放阶段与缺油车辆。", "赛季赛事")
@@ -1828,6 +1913,7 @@ def write_interface(out: Path, options: dict, version="v0.1.0-baseline") -> None
     add("通用_免费福利入口", "免费福利", "只领免费奖励，跳过付费与广告。", "工具")
     add("通用_日常收尾入口", "日常收尾", "补满每日 3 次寻宝投币并收齐免费奖励。", "推荐")
     add("通用_推送测试入口", "推送测试", "发送一条测试消息，检查推送地址是否可用。", "工具")
+    add("多人_三项轮转入口", "三项轮转", "全三项按 1 → 1 → 2 轮转。跳过多人上时，十局和两小时优先跑多人中。", "推荐")
     # MFA can persist index 0 for every unspecified option on an unopened task.
     # Bind the displayed choices by name before cloning them into the queue.
     for task, profile in zip(tasks, presets, strict=True):
@@ -1867,7 +1953,7 @@ def write_interface(out: Path, options: dict, version="v0.1.0-baseline") -> None
                by_label["车库扫描"], by_label["N74称霸"],
                by_label["特殊赛事"], by_label["周末爆冲（赛季）"],
                by_label["条件赛事"], by_label["狂飙寻宝"], by_label["免费福利"],
-               by_label["日常收尾"], by_label["推送测试"]]
+               by_label["日常收尾"], by_label["推送测试"], by_label["三项轮转"]]
     order = [item["name"] for item in queue]
     tasks.sort(key=lambda t: order.index(t["name"]) if t["name"] in order else len(order))
     for task in tasks:
@@ -1879,6 +1965,7 @@ def write_interface(out: Path, options: dict, version="v0.1.0-baseline") -> None
         "条件赛事模式", "条件赛事目标", "条件赛事关键词", "条件赛事场数", "条件赛事补票",
         "狂飙寻宝模式", "免费福利模式",
         "日常收尾内容", "挂机推送", "推送地址", "简报间隔",
+        "三项轮转模式", "三项轮转顶号",
     )
     used = {}
     # This traversal uses a stack. Visiting the new controls first would move
@@ -1894,6 +1981,7 @@ def write_interface(out: Path, options: dict, version="v0.1.0-baseline") -> None
             "通用_免费福利入口",
             "通用_日常收尾入口",
             "通用_推送测试入口",
+            "多人_三项轮转入口",
         )
         for key in task.get("option", [])
         if key not in loot_options
@@ -1905,8 +1993,15 @@ def write_interface(out: Path, options: dict, version="v0.1.0-baseline") -> None
             for case in options[key].get("cases", []):
                 if key == "多人_达标停止" and case["name"] == "满分且达到目标段位":
                     continue  # Reuses the target already reached from the legacy cases.
-                pending.extend(case.get("option", []))
+                pending.extend(child for child in case.get("option", []) if child not in _REWARD_FIELDS)
     used.update((key, options[key]) for key in appended_options)
+    # MFA also remembers option indices. Append the two selectors and their
+    # grade menus as a unit so no previously saved selection shifts.
+    for field in _REWARD_FIELDS:
+        used[field] = options[field]
+        for case in options[field]["cases"]:
+            used.update((key, options[key]) for key in case.get("option", []))
+    used["三项轮转范围"] = options["三项轮转范围"]
     write_json(
         out / "interface.json",
         {
@@ -1941,7 +2036,7 @@ def copy_pipelines(out: Path) -> None:
     stage_vision(ROOT / "assets/resource", out / "resource")
 
 
-def write_coverage_manifest(out: Path, version="v0.1.0-baseline") -> None:
+def write_coverage_manifest(out: Path, version=DEFAULT_VERSION) -> None:
     sources: dict[str, str] = {}
     compiled: dict[str, str] = {}
     driver = hashlib.sha256()
@@ -2005,6 +2100,7 @@ def assemble(out: Path, bundle: Path, work: Path) -> None:
 
     for name in TOP_FILES:
         shutil.copy2(skel / name, out / name)
+    runpy.run_path(str(ROOT / "tools/package_notices.py"))["stage"](ROOT, out)
     copy_tree(
         skel / "libs",
         out / "libs",
@@ -2114,6 +2210,7 @@ def validate_schemas(out: Path) -> None:
 
 
 def validate_package(out: Path, work: Path) -> dict:
+    runpy.run_path(str(ROOT / "tools/package_notices.py"))["verify"](ROOT, portable=out)
     validate_schemas(out)
     pipeline_dir = out / "resource/pipeline"
     nodes: dict[str, tuple[str, dict]] = {}
@@ -2283,7 +2380,7 @@ def main(argv=None) -> int:
     parser.add_argument("--strategy-trial-1214", action="store_true", help="include dated A9RL trial profile")
     parser.add_argument("--pack", action="store_true", help="also produce a verified MA9P resource archive")
     parser.add_argument("--keep-work", action="store_true", help="keep PyInstaller staging dir after build")
-    parser.add_argument("--version", default="v0.1.0-baseline", help="Display version and manifest version")
+    parser.add_argument("--version", default=DEFAULT_VERSION, help="Display version and manifest version")
     args = parser.parse_args(argv)
     version = args.version
     if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?", version):
@@ -2360,6 +2457,12 @@ def main(argv=None) -> int:
         "ma9_agent.mp_runtime",
         "--hidden-import",
         "ma9_agent.basic_cycle",
+        "--hidden-import",
+        "ma9_agent.cycle_policy",
+        "--hidden-import",
+        "ma9_agent.pack_recovery",
+        "--hidden-import",
+        "ma9_agent.android_host",
         "--hidden-import",
         "ma9_agent.mp_stats",
         "--hidden-import",

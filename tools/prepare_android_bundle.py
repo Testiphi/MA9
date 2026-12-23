@@ -155,7 +155,11 @@ def stage_android_bundle(
 
     stage_vision = runpy.run_path(str(py_src / "vision_rules.py"))["stage_rules"]
     vision = stage_vision(repo / "assets/resource", bundle_dst / "assets/resource")
+    stage_notices = runpy.run_path(str(repo / "tools/package_notices.py"))["stage"]
+    notices, notice_bytes = stage_notices(repo, bundle_dst)
     manifest = {
+        "notice_sha256": notices,
+        "notice_bytes": notice_bytes,
         "schema_version": 1,
         "vision": vision,
         "stage": "mvp_phase1_non_racing" if not full_data else "phase2_full_data",
@@ -169,7 +173,7 @@ def stage_android_bundle(
         "ocr_bytes": ocr_bytes,
         "ocr_sha256": ocr_hashes,
         "named_ocr_sha256": named_models,
-        "total_bytes": py_bytes + data_bytes + img_bytes + ocr_bytes + vision["bytes"],
+        "total_bytes": py_bytes + data_bytes + img_bytes + ocr_bytes + vision["bytes"] + notice_bytes,
     }
     (bundle_dst / "bundle_manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",

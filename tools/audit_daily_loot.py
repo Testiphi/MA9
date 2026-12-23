@@ -24,8 +24,36 @@ def _nonnegative(value):
     return type(value) is int and value >= 0
 
 
-def _balance_pair(report, coins):
+def _balance_pair(report, coins, rounds=()):
     start, end = report.get("balance_before"), report.get("balance_after")
+    breaks = report.get("wallet_breaks", [])
+    rebases = report.get("wallet_rebases", [])
+    if not isinstance(breaks, list) or not isinstance(rebases, list) or len(breaks) != len(rebases):
+        return None
+    if breaks:
+        if report.get("conflict_detections") != len(breaks) or len(report.get("sessions") or []) <= len(breaks):
+            return None
+        total = [0, 0]
+        offset = 0
+        for boundary, proof in zip(breaks, rebases):
+            if not isinstance(boundary, dict) or not isinstance(proof, dict):
+                return None
+            count = boundary.get("settled")
+            baseline = boundary.get("baseline")
+            if (not _nonnegative(count) or not offset <= count <= len(rounds)
+                    or baseline != proof.get("wallet") or not isinstance(baseline, (list, tuple))
+                    or len(baseline) != 2 or not all(_nonnegative(n) for n in baseline)):
+                return None
+            if count:
+                segment = _balance_pair(dict(balance_before=start, balance_after=boundary.get("previous")),
+                                        sum(r["gain"] for r in rounds[offset:count]))
+                if segment is None:
+                    return None
+                total = [a+b for a,b in zip(total, segment)]
+            start, offset = baseline, count
+        last = _balance_pair(dict(balance_before=start, balance_after=end),
+                             sum(r["gain"] for r in rounds[offset:]))
+        return [a+b for a,b in zip(total,last)] if last is not None else None
     if not all(isinstance(pair, (list,tuple)) and len(pair) == 2
                and all(_nonnegative(value) for value in pair) for pair in (start,end)):
         return None
@@ -156,7 +184,7 @@ def audit(logs, *, expected=None, host=None):
     if expected is not None and (partial or starts != len(rounds) or expected != len(rounds)):
         errors.append("实车、回执或要求的局数不一致")
     if report is not None:
-        delta = _balance_pair(report, coins)
+        delta = _balance_pair(report, coins, rounds)
         if delta is None:
             errors.append("宿主余额缺失、下降或小于本次收益")
         if (report.get("sessions") != names or report.get("rounds_settled") != len(rounds)

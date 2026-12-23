@@ -60,6 +60,31 @@ def check_desktop(portable, *, root=ROOT):
     return dict(desktop=portable.name, compiled_modules=count, passed=True)
 
 
+def verify_racing_data(package, metadata, root, portable=None):
+    """Check the public racing allowlist including Android filename aliases."""
+    pairs = runpy.run_path(str(ROOT/"tools/prepare_android_bundle.py"))["PHASE2_DATA_FILES"]
+    prefix = BUNDLE + "data/"
+    names = [p.filename for p in package.infolist() if not p.is_dir() and p.filename.startswith(prefix)]
+    if (metadata.get("stage") != "phase2_full_data" or metadata.get("data_files") != len(pairs)
+            or sorted(names) != sorted(prefix+dest for _, dest in pairs)):
+        raise ValueError("竞赛数据清单不完整或含额外文件，请使用 -FullData 构包")
+    digests, size, compared = {}, 0, 0
+    for src, dest in pairs:
+        data = package.read(prefix+dest)
+        if not data or data != (root/"data"/src).read_bytes():
+            raise ValueError(f"APK 竞赛数据与源码不同 {dest}")
+        if portable and (portable/"data"/src).is_file():
+            if data != (portable/"data"/src).read_bytes():
+                raise ValueError(f"双端竞赛数据不同 {dest}")
+            compared += 1
+        size += len(data)
+        digests[dest] = sha256(data).hexdigest()
+    if size != metadata.get("data_bytes"):
+        raise ValueError("竞赛数据字节数不符")
+    return dict(stage=metadata["stage"], data_files=len(pairs), data_bytes=size,
+                shared_files=compared, sha256=digests)
+
+
 def check(apk, portable=None, *, root=ROOT):
     source = root / "agent/ma9_agent"
     rules = runpy.run_path(str(source / "vision_rules.py"))
@@ -71,6 +96,9 @@ def check(apk, portable=None, *, root=ROOT):
         metadata = json.loads(package.read(BUNDLE + "bundle_manifest.json"))
         if metadata.get("personal_data_included") is not False:
             raise ValueError("缺少纯净资源标识")
+        racing = verify_racing_data(package, metadata, root, portable) if portable else None
+        verify_notices = runpy.run_path(str(root / "tools/package_notices.py"))["verify"]
+        notices = verify_notices(root, portable, package, metadata)
         with ZipFile(BytesIO(package.read("assets/chaquopy/app.imy"))) as modules:
             count = verify_modules(modules, source)
         raw_rules = package.read(RESOURCE + rules["FILENAME"])
@@ -130,10 +158,10 @@ def check(apk, portable=None, *, root=ROOT):
                     raise ValueError(f"英文车型模型或字典不同 {name}")
         if count != metadata["python_modules"] or len(local) != metadata["image_files"]:
             raise ValueError("打包清单计数不一致")
-        return dict(apk=apk.name, desktop=portable.name if portable else "source",
+        return dict(apk=apk.name, desktop=portable.name if portable else "source", racing_data=racing,
                     python_modules=count, images=len(local), ocr_assets=len(models), named_ocr_models=list(named),
                     nodes=len(expected["nodes"]), templates=len(expected["images"]),
-                    vision_sha256=digest, passed=True)
+                    vision_sha256=digest, notice_sha256=notices, passed=True)
 
 
 def replay_packed(apk, portable, cases):

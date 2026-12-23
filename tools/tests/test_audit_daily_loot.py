@@ -43,6 +43,23 @@ class LootAuditTests(unittest.TestCase):
         self.folder = Path(tmp.name)/"race-a"
         self.next = Path(tmp.name)/"race-b"
 
+    def test_offline_changes_cannot_cover_an_online_shortfall(self):
+        write(self.folder, race(1))
+        write(self.next, race(2))
+        host = receipt(["race-a", "race-b"])
+        report = host["report"]
+        report.update(conflict_detections=1, balance_after=[40, 5200],
+                      wallet_breaks=[dict(settled=1, previous=[200, 13200], baseline=[40, 1000])],
+                      wallet_rebases=[dict(wallet=[40, 1000], offline_seconds=1800)])
+        result = audit([self.folder, self.next], host=host)
+        self.assertTrue(result["verified"], result["errors"])
+        self.assertEqual(result["wallet_delta"], [0, 8400])
+        report["balance_after"][0] -= 1
+        self.assertFalse(audit([self.folder, self.next], host=host)["verified"])
+        report["balance_after"] = [40, 99999]
+        report["wallet_breaks"][0]["previous"][1] -= 1
+        self.assertFalse(audit([self.folder, self.next], host=host)["verified"])
+
     def test_two_sessions_reconnect_once_and_wallet(self):
         write(self.folder,race(1))
         write(self.next,race(2))

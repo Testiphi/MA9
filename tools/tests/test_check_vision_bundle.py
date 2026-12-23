@@ -31,6 +31,35 @@ class PairTests(TestCase):
         self.mobile = dict(apk=self.apk.name, desktop=self.pc.name, passed=True)
         self.desktop = dict(desktop=self.pc.name, passed=True)
 
+    def test_pair_requires_full_racing_data_and_ascii_aliases(self):
+        from tools.prepare_android_bundle import PHASE2_DATA_FILES
+        root = self.pc.parent
+        payloads = {}
+        for src, dest in PHASE2_DATA_FILES:
+            path = root/"data"/src
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(src.encode())
+            payloads[pair.BUNDLE+"data/"+dest] = path.read_bytes()
+        meta = dict(stage="phase2_full_data", data_files=len(payloads), data_bytes=sum(map(len,payloads.values())))
+        def verify(data, metadata):
+            with ZipFile(self.apk,"w") as z:
+                for name, content in data.items():
+                    z.writestr(name, content)
+            with ZipFile(self.apk) as z:
+                return pair.verify_racing_data(z, metadata, root)
+        self.assertEqual(verify(payloads,meta)["data_files"],len(payloads))
+        for field, value in (("stage","mvp_phase1_non_racing"),("data_files",1),("data_bytes",0)):
+            with self.assertRaises(ValueError):
+                verify(payloads,dict(meta,**{field:value}))
+        bad = payloads.copy()
+        alias = pair.BUNDLE+"data/sources/cn_max_rank_catalog.csv"
+        bad[alias] = b"x"*len(bad[alias])
+        with self.assertRaises(ValueError):
+            verify(bad,meta)
+        del bad[alias]
+        with self.assertRaises(ValueError):
+            verify(bad,meta)
+
     def run_pair(self, replay_result):
         proc = SimpleNamespace(stdout=json.dumps(self.mobile).encode())
         with patch("subprocess.run", return_value=proc) as command, \
