@@ -6,7 +6,7 @@ themselves, so their tap is handed to the engine, which decides about it.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import json
 from pathlib import Path
 import re
@@ -19,7 +19,7 @@ from ..mp_control import click, stopping
 from ..mp_event_pool import Event
 from ..mp_event_screen import LIMITS
 from ..mp_stats import parse_top_bar_currencies
-from ..selection_runtime import frame_of, ocr_roi
+from ..selection_runtime import frame_of, ocr_roi, read_ocr_region
 from ..viewport import full_frame_roi
 from .campaign import Campaign, Plan, SystemClock, game_day
 from .daily_flow import DailyJob, Hooks, Played
@@ -28,7 +28,7 @@ from .gateway import Gateway, Observer, Stopped
 from .ledger import Balance, LedgerError, StartBlocked, StartLedger
 from .mp_flow import Choice, Drive, Goal, MultiplayerJob, Selection
 from .mp_pages import multiplayer_pages
-from .recovery import HARD, HOUR, Fault, FaultError, ladders
+from .recovery import HOUR, Fault, FaultError, ladders, storage_failed
 
 # Pages that end an unattended drive. Each has an owner in the chart, which then rejoins the race.
 _DRIVE_BREAKS = {"pause", "connection_error", "server_error", "conflict"}
@@ -67,7 +67,7 @@ class Host:
         self.clock = SystemClock(self.stopping)
         self.journal = Journal(self.folder / "journal.jsonl", log)
         self.ledger = StartLedger(self.folder / "starts.jsonl", self.clock.wall)
-        self.catalog = PageCatalog(multiplayer_pages(self.root))
+        self.catalog = PageCatalog(multiplayer_pages(self.root, self.read_line))
         self.observer = Observer(self.capture, self.read, self.catalog, self.clock, self.stopping)
         self.gateway = Gateway(self.observer, self.tap, self.ledger, journal=self.journal)
 
@@ -86,6 +86,10 @@ class Host:
         if self.stopping():
             raise Stopped
         return ocr_roi(self.context, frame, roi)
+
+    def read_line(self, frame, roi) -> list[dict]:
+        """One line of known place, without looking for text first."""
+        return read_ocr_region(self.context, frame, roi, only_rec=True)
 
     def tap(self, x: int, y: int) -> bool:
         return click(self.context, x, y)
@@ -402,13 +406,17 @@ class DailyHost:
         if reason == self.MISSING:
             self._stale = True
             return Played("missing", reason)
-        fault = classify(reason) if isinstance(exc, (RuntimeError, OSError, Halt)) else Fault.BUG
+        if storage_failed(exc):
+            fault = Fault.HOST       # Whatever the sentence says.
+        else:
+            fault = classify(reason) if isinstance(exc, (RuntimeError, OSError, Halt)) else Fault.BUG
         if _ON_BALANCE.search(reason):
             fault = self._weigh(hooks, reason, fault)
-        if fault not in HARD and (done := self._round()):
-            # Its receipt was verified before something else went wrong. That will show again, the race will not.
+        if fault is not Fault.WALLET and (done := self._round()):
+            # Its receipt was verified before something else went wrong, so the race counts. The flow then reports
+            # a fault that no success may cover. Any other will show again.
             self.host.journal("after_the_round", reason=reason[:120], fault=fault.value)
-            return done
+            return replace(done, fault=fault, reason=reason[:120])
         if fault is Fault.BUG:
             raise exc
         return Played("failed", reason[:120], fault)

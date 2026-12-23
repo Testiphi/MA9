@@ -15,7 +15,7 @@ from ..gauntlet_guard import Sample
 from ..mp_classic_screen import read_mp_detail_status, read_mp_lobby_status, selected_league
 from ..mp_detail_match import detail_identity
 from ..mp_event_pool import Event
-from ..mp_event_rewards import _trade_strip, promotion_card
+from ..mp_event_rewards import _receipt_marks, _trade_strip, promotion_card, trade_with_currencies
 from ..mp_event_screen import SERIES, locate_entry, read_event_lobby
 from ..mp_hub import card_unavailable, home_neighbor_count, read_hub
 from ..mp_interruptions import QUEUE_EMPTY, _explicit_control, _match_error_x, _rejection_code, empty_queue_notice
@@ -317,13 +317,59 @@ def _rows_of(obs: Observation, words) -> tuple:
                  and (compact(r.get("text")), *point) in places)
 
 
-def receipt(obs: Observation):
+_NOT_PASSIVE = re.compile("确认|确定|是否|取消|重试|领取|账号|解锁|再抽|兑换|售价|放弃|CONFIRM|CANCEL|PRICE")
+
+
+def _coloured_button(frame) -> bool:
+    """A yellow or green button under the cards. A row of earned cards has none, a shop does."""
+    import cv2
+    import numpy as np
+
+    _, top = layout_of_frame(frame).point_to_canvas((640, 395), "center", v_anchor="center")
+    mask = cv2.inRange(frame[round(top):], (0, 190, 135), (110, 255, 255))
+    return bool(cv2.erode(mask, np.ones((17, 58), np.uint8)).any())
+
+
+def _mixed_cards(obs: Observation, root: Path | None, read_line):
+    """A blueprint with a trade value beside earned gold and tokens, as the daily sessions already prove it.
+
+    The row scrolls, so its first caption can stand at the very edge. The place, the artwork, the red T and every
+    amount are checked by the existing reader. What it returns accounts for exactly these rows and for nothing else.
+    """
+    if obs.frame is None or root is None or _NOT_PASSIVE.search(obs.text.upper()) or _coloured_button(obs.frame):
+        return None
+    area = layout_of_frame(obs.frame).bounds_ltrb_to_canvas
+    heading = obs.evidence.unique(area((620, 82, 660, 102), "center", v_anchor="top"), {"你获得了这些奖励"}, .90)
+    greeting = obs.evidence.unique(area((598, 36, 662, 60), "center", v_anchor="top"), {"恭喜", "恭喜!"}, .80)
+    if not heading or not greeting or not _receipt_marks(obs.frame, StoragePaths.desktop(root)):
+        return None
+    seen = trade_with_currencies(obs.frame, list(obs.rows), StoragePaths.desktop(root).image_root,
+                                 read_line=read_line and partial(read_line, obs.frame))
+    trade = seen and (seen.trade or seen.reference)
+    if not trade:
+        return None     # Without a trade value that is proven somehow, its words stay warnings.
+    words = obs.evidence.words
+    caption = only(w for w in words if w.text == "交易价格:")
+    value = only(w for w in words if re.fullmatch(rf"[T£]?{re.escape(trade[2])}", w.text)
+                 and abs(w.x - caption.x) <= 20 and 10 <= w.y - caption.y <= 40)
+    if not value:
+        return None
+    rows = _rows_of(obs, [caption, value, *(w for w in words if w.text == "蓝币")])
+    # An amount whose sign was read as a currency, and only then disproved, is never the last word before an input.
+    return (trade[2], seen.currencies.coins, seen.currencies.tokens), rows, seen.trade is None
+
+
+def receipt(obs: Observation, root: Path | None = None, read_line=None):
     """Something already earned. It has one button, and that button only acknowledges it."""
     if not _RECEIPT.search(obs.text) or obs.once(_result).confirmed or obs.once(_tabs) >= 3:
         return None
     button = _continue(obs, "继续", "领取", "下一步")
     if not button:
         return None
+    if "交易价格" in obs.text and "蓝币" in obs.text:
+        # Only the reading of the whole row accounts for both. Without it neither of them is explained.
+        amounts, rows, provisional = _mixed_cards(obs, root, read_line) or ((), (), False)
+        return PageRead((button.label, *amounts), {}, {"继续": button}, rows, provisional)
     return PageRead((button.label,), {}, {"继续": button}, (*_token_titles(obs), *_trade_captions(obs)))
 
 
@@ -449,8 +495,6 @@ _PAGES: tuple[PageSpec, ...] = (
     PageSpec("solo_result", solo_result),
     PageSpec("rewards", rewards, covers=frozenset({"solo_result"})),
     PageSpec("offer", offer, covers=frozenset({"solo_result"})),
-    PageSpec("receipt", receipt),
-    PageSpec("reveal", reveal, covers=frozenset({"receipt"})),
     PageSpec("league_change", league_change, modal=True),
     PageSpec("conflict", conflict, modal=True),
     PageSpec("connection_error", connection_error, modal=True),
@@ -461,8 +505,10 @@ _PAGES: tuple[PageSpec, ...] = (
 )
 
 
-def multiplayer_pages(root: Path | None = None) -> tuple[PageSpec, ...]:
-    """``root`` holds the league shields and the reward artwork."""
-    return _PAGES + (PageSpec("lobby", partial(lobby, root=root), covers=frozenset({"menu"})),
+def multiplayer_pages(root: Path | None = None, read_line=None) -> tuple[PageSpec, ...]:
+    """``root`` holds the league shields and the reward artwork. ``read_line(frame, roi)`` reads one single line."""
+    return _PAGES + (PageSpec("receipt", partial(receipt, root=root, read_line=read_line)),
+                     PageSpec("reveal", reveal, covers=frozenset({"receipt"})),
+                     PageSpec("lobby", partial(lobby, root=root), covers=frozenset({"menu"})),
                      PageSpec("series", series, covers=frozenset({"lobby", "menu"})),
                      PageSpec("promotion", partial(promotion, root=root)))
