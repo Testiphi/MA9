@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from enum import IntEnum
 from functools import cached_property
 from types import MappingProxyType
-from typing import Any, Callable, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping, NamedTuple
 import re
 
 from ..screen_evidence import Evidence, compact, confidence, merged
@@ -83,10 +83,41 @@ class Control:
     size: tuple[int, int] = (120, 44)
     navigates: bool = False   # A "Start" that is proven to only open the next page.
 
+    NEAR = 12        # Pixels the text box of a resting button may jitter. Not a field.
+
     @property
     def box(self) -> tuple[int, int, int, int]:
         w, h = self.size
         return self.point[0] - w // 2, self.point[1] - h // 2, w, h
+
+    def same(self, other: "Control | None") -> bool:
+        return (other is not None and other.label == self.label
+                and max(abs(a - b) for a, b in zip(self.point, other.point)) <= self.NEAR)
+
+
+class Car(NamedTuple):
+    """What tells one car page from another, and what its start would use. Saved with the start."""
+
+    figures: tuple | None    # Its printed performance values. Two cars may well share a score and a tank.
+    score: int | None
+    tank: int | None
+    fuel: int | None
+
+    @classmethod
+    def of(cls, facts: Mapping) -> "Car":
+        return cls(*(facts.get(name) for name in ("figures", "score", "tank", "fuel")))
+
+    def or_else(self, chosen: "Car") -> "Car":
+        """The same car, with what was legible only on the other page."""
+        return Car(*(now if now is not None else then for now, then in zip(self, chosen)))
+
+    def doubt(self, chosen: "Car") -> str | None:
+        """Why this page does not show the chosen car. A value that one of them could not read decides nothing.
+        Fuel comes back by itself, so the same car may have more of it, but never less."""
+        pairs = [pair for pair in zip(self[:3], chosen[:3]) if None not in pair]
+        if any(now != then for now, then in pairs) or None not in (self.fuel, chosen.fuel) and self.fuel < chosen.fuel:
+            return "another_car"
+        return None if any(None not in pair for pair in zip(self[:2], chosen[:2])) else "car_unreadable"
 
 
 @dataclass(frozen=True)
@@ -151,8 +182,9 @@ class PageSpec:
     modal: bool = False              # An overlay hides whatever base page is still legible behind it.
     hazard: bool = False             # A spending dialog. Closing it is the only input it may receive.
     covers: frozenset[str] = frozenset()  # Pages of the same layer this one is a stricter reading of.
-    # Places that shimmer by themselves, as (720p area, anchor). Nothing that matters is ever printed there.
-    lively: tuple[tuple[tuple[int, int, int, int], str], ...] = ()
+    # Places that shimmer by themselves, as (720p area, anchor, vertical anchor). They may change without the
+    # evidence starting over, but only when what they show now was read as well.
+    lively: tuple[tuple[tuple[int, int, int, int], str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -209,7 +241,6 @@ class PageCatalog:
 class Tracker:
     """The latest sightings of one identical page. Another page or any input starts over."""
 
-    NEAR = 12        # Pixels the text box of a resting button may jitter.
     GAP = 5.0        # Seconds between two frames after which nobody knows what happened in between.
 
     def __init__(self):
@@ -226,7 +257,7 @@ class Tracker:
         last = self.last
         if sighting.page is None:
             self.reset()
-        elif last is None or last.key != sighting.key:
+        elif last is None or last.key != sighting.key or sighting.obs.at - last.obs.at > self.GAP:
             self._seen.clear()
             self._seen.append(sighting)
             self.streak, self.since = 1, sighting.obs.at
@@ -237,41 +268,45 @@ class Tracker:
         self.last = sighting
         return self.streak
 
-    def agreeing(self, find: Callable[[Sighting], Control | None], *, strict=False) -> list[Sighting]:
+    def agreeing(self, find: Callable[[Sighting], Control | None], *, strict=False,
+                 idle: Callable[[Sighting], bool] = lambda seen: False) -> list[Sighting]:
         """The latest frames, newest first, that agree on this control and on every risk word.
 
         A frame without the control, with another label or place, or with any other word that could
         mean spending does not count, and neither does anything before it or before a gap.
-        ``strict`` compares the words that a page explained as well.
+        ``strict`` compares the words that a page explained as well. A frame on which the control is only ``idle``,
+        such as a button in the pale phase of its pulse, does not count either, but it interrupts nothing.
         """
         newest, frames = self.last, []
         target = find(newest) if newest and self._seen else None
         for seen in reversed(self._seen if target else ()):
-            each = find(seen)
-            if (each is None or each.label != target.label or seen.risk != newest.risk
-                    or (strict and seen.raw != newest.raw)
-                    or (frames and frames[-1].obs.at - seen.obs.at > self.GAP)
-                    or max(abs(a - b) for a, b in zip(each.point, target.point)) > self.NEAR):
+            if seen.risk != newest.risk or (strict and seen.raw != newest.raw):
+                break
+            if idle(seen):
+                continue
+            if not target.same(find(seen)):
                 break
             frames.append(seen)
         return frames
 
 
 class Vote:
-    """A number is believed after ``need`` equal consecutive readings. A gap starts over."""
+    """A number is believed after ``need`` equal consecutive readings. An unreadable one or a gap starts over."""
 
     def __init__(self, need=2):
-        self.need, self.value, self.count = need, None, 0
+        self.need, self.value, self.count, self.at = need, None, 0, None
 
-    def push(self, value):
+    def push(self, value, at: float | None = None):
+        gap = None not in (at, self.at) and at - self.at > Tracker.GAP
+        self.at = at
         if value is None:
             self.value, self.count = None, 0
-        elif value == self.value:
+        elif value == self.value and not gap:
             self.count += 1
         else:
             self.value, self.count = value, 1
         return self.value if self.count >= self.need else None
 
 
-__all__ = ["Control", "Observation", "PageCatalog", "PageRead", "PageSpec", "Risk", "RiskReport",
+__all__ = ["Car", "Control", "Observation", "PageCatalog", "PageRead", "PageSpec", "Risk", "RiskReport",
            "Sighting", "Tracker", "Vote", "assess_risk", "compact", "confidence", "frozen"]

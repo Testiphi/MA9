@@ -16,6 +16,7 @@ from datetime import datetime, timedelta, timezone
 from enum import Enum
 import errno
 import math
+import re
 from typing import Any, Mapping
 
 HOUR = 3600.0
@@ -66,10 +67,16 @@ _HARMLESS = {getattr(errno, name) for name in ("ENETDOWN", "ENETUNREACH", "ENETR
              if hasattr(errno, name)}
 
 
+# What numpy says instead of an error number when a picture does not fit on the disk.
+_SHORT = re.compile(r"\d+ requested and \d+ written")
+
+
 def storage_failed(exc: BaseException | None) -> bool:
     """Did a write of our own files cause this, also behind the exception that reports it?"""
     seen: set[int] = set()
     while exc is not None and id(exc) not in seen:
+        if isinstance(exc, OSError) and exc.errno is None and _SHORT.fullmatch(str(exc)):
+            return True
         if (isinstance(exc, OSError) and exc.errno is not None and exc.errno not in _HARMLESS
                 and not isinstance(exc, (ConnectionError, TimeoutError, InterruptedError))):
             return True

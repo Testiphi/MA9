@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import Mapping
 import uuid
 
-from .evidence import Vote
+from .evidence import Sighting, Vote
 from .ledger import Balance
 from .recovery import Fault, FaultError
 
@@ -30,14 +30,26 @@ class Purse:
         account since, so the first steady reading becomes the baseline and earlier receipts expire."""
         self.session = uuid.uuid4().hex[:12]
         self.known: Balance | None = None
-        self._vote = Vote(self.STEADY)
+        self.interrupt()
+
+    def interrupt(self) -> None:
+        """Whatever was read before does not count towards a steady balance any more."""
+        self._vote, self._latest, self._steady = Vote(self.STEADY), None, None
+
+    def watch(self, sighting: Sighting) -> None:
+        """Every frame that was read, also one of an unknown page, of a popup or after a gap. Those start over."""
+        self._push(sighting.facts, sighting.obs.at)
+
+    def _push(self, facts: Mapping, at: float | None = None) -> None:
+        self._latest, self._steady = facts, self._vote.push(balance_of(facts), at)
 
     def read(self, facts: Mapping) -> Balance | None:
-        """The balance on a page once it is steady. Raises when it fell."""
-        value = self._vote.push(balance_of(facts))
-        if value is not None:
-            self.check(value)
-        return value
+        """The balance on the page that was seen last, once it is steady. Raises when it fell."""
+        if facts is not self._latest:
+            self._push(facts)
+        if self._steady is not None:
+            self.check(self._steady)
+        return self._steady
 
     def check(self, balance: Balance) -> None:
         """Compare a balance that is already verified."""

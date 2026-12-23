@@ -5,9 +5,9 @@ process that dies in between still knows a race may be running. While one entry
 is open no second permit exists, for any job, in any process, on any day.
 
     reserved -> armed -> pressed -> accepted -> entered -> finished -> verified -> booked
-        |         |         |           |          |           |
-     cancelled    +---------+-----------+-> rejected           |
-                  |         |           +----------+-----------+-> uncredited
+        |         |         |           |                      |
+     cancelled    +---------+-----------+-> rejected           +-> uncredited
+                  |         |
                   +---------+-> unresolved -> released
 
 Four questions are answered one by one, each with its own line on the disk:
@@ -15,7 +15,8 @@ Four questions are answered one by one, each with its own line on the disk:
 - May another race start? Not while any entry is open.
 - Did the game take this start? ``accepted`` or later. ``rejected`` is a refusal that was read.
 - Did its race begin? ``entered`` when it was loaded. From here no message can take it back.
-- Is the race over? ``finished`` when its result was seen.
+- Is the race over? ``finished`` when its result was seen, or the menus for long enough. Only this ends a race.
+  No receipt can stand in for it, least of all one that does not fit.
 - Did its income arrive? ``verified`` after every part of the receipt agreed, then ``booked``.
   A race that ended without such a receipt is ``uncredited``. It was used, but it does not count.
 
@@ -40,8 +41,8 @@ NEXT = {
     RESERVED: {ARMED, CANCELLED},
     ARMED: {PRESSED, ACCEPTED, ENTERED, FINISHED, REJECTED, UNRESOLVED},
     PRESSED: {ACCEPTED, ENTERED, FINISHED, REJECTED, UNRESOLVED},
-    ACCEPTED: {ENTERED, FINISHED, REJECTED, UNCREDITED},
-    ENTERED: {FINISHED, UNCREDITED},
+    ACCEPTED: {ENTERED, FINISHED, REJECTED},
+    ENTERED: {FINISHED},
     FINISHED: {VERIFIED, UNCREDITED},
     VERIFIED: {BOOKED},
     UNRESOLVED: set(),          # Nothing the program sees later may answer for a person.
@@ -87,7 +88,7 @@ class Entry:
 class Permit:
     """Issued once per entry. The gateway consumes it immediately before the tap."""
 
-    __slots__ = ("entry", "used", "facts", "doubt", "expired")
+    __slots__ = ("entry", "used", "facts", "doubt", "expired", "price")
 
     def __init__(self, entry: Entry):
         self.entry, self.used = entry, False
@@ -95,6 +96,7 @@ class Permit:
         # Set by the engine: what a frame leaves unproven about this start, and why it may not be sent any more.
         self.doubt: Callable[[Any], str | None] = lambda seen: None
         self.expired: Callable[[], str | None] = lambda: None
+        self.price: int | None = None        # Tickets that the button may name, if its activity knows them.
 
 
 @dataclass(frozen=True)
@@ -201,15 +203,18 @@ class StartLedger:
         return entry
 
     def settle(self, receipt: Receipt) -> Entry:
-        """Close a race that is certainly over. It counts only when its whole receipt agrees.
+        """Close a race that is recorded as over. It counts only when its whole receipt agrees.
 
-        A receipt of another job or start says nothing about this race, so it cannot close it either.
+        That it is over and that it earned something are two questions. A receipt answers only the second one, so
+        without an end on record it closes nothing, whatever it says. The same goes for one of another job or start.
         """
         entry = self._open
         if entry is None or not entry.certain:
             raise StartBlocked("no race to settle")
         if receipt.job != entry.job or receipt.start != entry.id:
             raise StartBlocked(f"start {entry.id} of {entry.job} is open, not {receipt.start} of {receipt.job}")
+        if entry.phase != FINISHED:
+            raise StartBlocked(f"nothing proves that the race of start {entry.id} is over")
         if objection := self._objection(entry, receipt):
             self._move(entry, UNCREDITED, reason=objection, marks=list(receipt.marks))
             return entry
@@ -225,7 +230,7 @@ class StartLedger:
             return "another_session"
         if not entry.facts.get("delivered"):
             return "delivery_unconfirmed"
-        if entry.phase != FINISHED or receipt.coins is None:
+        if receipt.coins is None:
             return "no_result"
         if receipt.coins <= 0:
             return "no_income"      # Agrees with every balance, so it proves nothing.
