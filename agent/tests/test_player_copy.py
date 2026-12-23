@@ -59,6 +59,9 @@ class PlayerInterfaceTest(unittest.TestCase):
         free_task = by_entry["通用_免费福利入口"]
         routine_task = by_entry["通用_日常收尾入口"]
         push_test_task = by_entry["通用_推送测试入口"]
+        cycle_task = by_entry["多人_三项轮转入口"]
+        milestones_task = by_entry["多人_全部刷满入口"]
+        self.assertEqual(milestones_task["label"], "里程碑刷满")
         legacy["task"] = [
             t for t in legacy["task"]
             if t["entry"] not in {
@@ -69,6 +72,7 @@ class PlayerInterfaceTest(unittest.TestCase):
                 "通用_免费福利入口",
                 "通用_日常收尾入口",
                 "通用_推送测试入口",
+                "多人_三项轮转入口",
             }
         ]
         self.assertEqual((special_task["name"], special_task["entry"], special_task["label"], special_task["option"]),
@@ -86,6 +90,9 @@ class PlayerInterfaceTest(unittest.TestCase):
                          ("日常收尾", "通用_日常收尾入口", "日常收尾", ["日常收尾内容", "挂机推送"]))
         self.assertEqual((push_test_task["name"], push_test_task["entry"], push_test_task["label"], push_test_task["option"]),
                          ("推送测试", "通用_推送测试入口", "推送测试", ["挂机推送"]))
+        self.assertEqual((cycle_task["name"], cycle_task["entry"], cycle_task["label"], cycle_task["option"]),
+                         ("三项轮转", "多人_三项轮转入口", "三项轮转", ["三项轮转模式", "三项轮转顶号", "三项轮转范围", "通用补划"]))
+        cycle_preset = legacy["preset"].pop()
         push_test_preset = legacy["preset"].pop()
         routine_preset = legacy["preset"].pop()
         free_preset = legacy["preset"].pop()
@@ -95,14 +102,74 @@ class PlayerInterfaceTest(unittest.TestCase):
         special_preset = legacy["preset"].pop()
         self.assertEqual(
             (special_preset["label"], rampage_preset["label"], dc_preset["label"], th_preset["label"],
-             free_preset["label"], routine_preset["label"], push_test_preset["label"]),
-            ("特殊赛事", "周末爆冲（赛季）", "条件赛事", "狂飙寻宝", "免费福利", "日常收尾", "推送测试"),
+             free_preset["label"], routine_preset["label"], push_test_preset["label"], cycle_preset["label"]),
+            ("特殊赛事", "周末爆冲（赛季）", "条件赛事", "狂飙寻宝", "免费福利", "日常收尾", "推送测试", "三项轮转"),
         )
         for queue_preset in legacy["preset"][:2]:
             queue_preset["task"] = [
                 t for t in queue_preset["task"]
                 if t["name"] not in ("免费福利", "每日条件赛事", "日常收尾")
             ]
+        cycle_mode = legacy["option"].pop("三项轮转模式")
+        cycle_policy = legacy["option"].pop("三项轮转顶号")
+        scope = legacy["option"].pop("三项轮转范围")
+        self.assertEqual(scope["default_case"], "全三项")
+        catalog = legacy["option"]["多人_动态奖励"]["cases"].pop()
+        self.assertEqual(catalog["name"], "按车辆昵称")
+        fields = ["多人_优先图纸", "多人_优先车贴"]
+        self.assertEqual(catalog["option"], fields)
+        self.assertNotIn("option", cycle_mode["cases"][0])
+        for case in cycle_mode["cases"][1:]:
+            self.assertEqual(case["option"], fields)
+        vehicles = {v["id"]: v for v in json.loads(read("data/generated/vehicle_catalog.json"))["vehicles"]}
+        appended = []
+        for field in fields:
+            top = legacy["option"].pop(field)
+            appended.append(field)
+            self.assertEqual(top["default_case"], "自动")
+            node = field.replace("多人_", "多人_配置_")
+            self.assertEqual(top["cases"][0]["pipeline_override"][node]["attach"], {"car": ""})
+            seen = set()
+            for group in top["cases"][1:]:
+                key, = group["option"]
+                appended.append(key)
+                menu = legacy["option"].pop(key)
+                self.assertEqual(menu["default_case"], "自动")
+                for case in menu["cases"][1:]:
+                    car_id = case["name"]
+                    car = vehicles[car_id]
+                    self.assertEqual(group["name"], car["class"] + " 级")
+                    self.assertIn(car["title"], case["label"])
+                    self.assertEqual(case["pipeline_override"][node]["attach"], {"car": car_id})
+                    self.assertNotIn(car_id, seen)
+                    seen.add(car_id)
+            self.assertEqual(seen, set(vehicles))
+        appended.append("三项轮转范围")
+        self.assertEqual(list(self.ui["option"])[-len(appended):], appended)
+        self.assertEqual((cycle_mode["label"], cycle_mode["default_case"]), ("轮转方式", "预演（不发车）"))
+        self.assertEqual(
+            [c["name"] for c in cycle_mode["cases"]],
+            ["预演（不发车）", "常规一轮", "满 10 局停", "常规 2 小时", "常规 8 小时"],
+        )
+        self.assertEqual(
+            [c["pipeline_override"]["三项轮转_配置_模式"]["attach"] for c in cycle_mode["cases"]],
+            [
+                {"kind": "check", "target_races": None},
+                {"kind": "once", "target_races": None},
+                {"kind": "regular", "target_races": 10},
+                {"kind": "regular", "target_races": None},
+                {"kind": "night", "target_races": None},
+            ],
+        )
+        self.assertEqual((cycle_policy["label"], cycle_policy["default_case"]), ("顶号处理", "等 30 分钟"))
+        self.assertEqual(cycle_policy["cases"][0]["label"], "不顶")
+        self.assertEqual([c["name"] for c in cycle_policy["cases"]], ["不顶（默认）", "等 30 分钟", "等 60 分钟"])
+        loot_ten = legacy["option"]["战利品模式"]["cases"].pop()
+        self.assertEqual(loot_ten["name"], "10 局")
+        self.assertEqual(
+            loot_ten["pipeline_override"],
+            {"每日车辆战利品_入口": {"custom_action_param": {"rounds": 10}}},
+        )
         for added_opt in (
             "特殊赛事模式", "特殊赛事目标", "特殊赛事指定车型", "特殊赛事阶段", "特殊赛事指定阶段",
             "周末爆冲模式", "周末爆冲目标", "周末爆冲指定车型", "周末爆冲场数", "周末爆冲自定义场数", "周末爆冲补票",
@@ -183,7 +250,7 @@ class PlayerInterfaceTest(unittest.TestCase):
     def test_player_guides_match_generated_names_and_menu_paths(self):
         guides = {
             "README.md": ("默认", "安卓端", "自定义", "多人上", "仅选车预演", "一键持续运行", "车库扫描"),
-            "README.zh-CN.md": ("选车方案", "按未拥有从左选起", "补充滑动", "通用智能驾驶", "账号冲突",
+            "README.zh-CN.md": ("选车方案", "非红币最左 · 全红取最高", "按车辆昵称", "补充滑动", "通用智能驾驶", "账号冲突",
                                "特赛 · 票券预算", "自动推进 · 现有票", "现有票 · 等回油最多 60 分钟"),
             "docs/guide/gauntlet.md": ("资格赛进组", "自动进组（默认）", "下防（进组即停）", "实战（下防和进攻）",
                                        "金币刷新", "每日购票", "领取周末奖励", "卡擂台（周日进组）", "进组时间（北京时间）"),

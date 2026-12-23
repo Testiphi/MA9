@@ -338,6 +338,16 @@
         "action": "DoNothing",
         "attach": {}
     },
+    "多人_配置_优先图纸": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "attach": {"car": ""}
+    },
+    "多人_配置_优先车贴": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "attach": {"car": ""}
+    },
     "多人_配置_段位锁定": {
         "recognition": "DirectHit",
         "action": "DoNothing",
@@ -398,5 +408,26 @@
     },
     "每日车辆战利品_重启": {
         "recognition": "DirectHit", "action": "DoNothing", "attach": {"restart_missing": false}
+    },
+    "多人_三项轮转入口": {
+        "recognition": "DirectHit",
+        "action": "Custom",
+        "custom_action": "ma9_basic_cycle_run",
+        "custom_action_param": {"entry": "basic_cycle"}
+    },
+    "三项轮转_配置_模式": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "attach": {"kind": "check", "target_races": null}
+    },
+    "三项轮转_配置_顶号": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "attach": {"policy": "30m"}
+    },
+    "三项轮转_配置_范围": {
+        "recognition": "DirectHit",
+        "action": "DoNothing",
+        "attach": {"scope": "all"}
     }
 }

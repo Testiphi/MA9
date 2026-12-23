@@ -74,6 +74,11 @@ STOP_MESSAGES = {
     "mp_goals_unverified": ("出现异常", "未能核实多人里程碑，未开始刷金币"),
     "mp_no_open_events": ("正常停止", "当前没有开放的多人赛事，未开始刷金币"),
     "daily_loot_unavailable": ("出现异常", "未找到每日车辆战利品，请核对赛事列表"),
+    "daily_loot_card_unverified": ("出现异常", "找到了战利品卡，但未能连续核实零票标记，未发车"),
+    "daily_reset_pending": ("出现异常", "跨日赛事仍在结算，未重启游戏"),
+    "daily_gallery_incomplete": ("出现异常", "未能从左到右连续核对至少十张赛卡，未重启游戏"),
+    "daily_restart_used": ("出现异常", "今日已尝试刷新战利品，不再重启游戏"),
+    "daily_restart_unverified": ("出现异常", "未能核实同一客户端和重连余额，已停止刷新"),
     "daily_recovery_unverified": ("出现异常", "未能确认每日赛事或余额，已停止恢复"),
     "garage_reset_unverified": ("出现异常", "未能确认选车列表已复位，已停止选车"),
     "garage_detail_unverified": ("出现异常", "未能确认车辆详情，已停止扫描"),
@@ -85,6 +90,16 @@ STOP_MESSAGES = {
     "unexpected_purchase_prompt_in_treasure": ("出现异常", "寻宝出现消费提示，已停止操作"),
     "insufficient_random_coins": ("正常停止", "寻宝随机币不足，已停止投币"),
     "webhook_send_failed": ("出现异常", "推送发送失败，请检查推送地址与网络"),
+    "selection_recognition_uncertain": ("出现异常", "选车页存在识别不明，已停止等待复核"),
+    "suspected_start_no_resend": ("出现异常", "疑似已发车且未核实结算，禁止重发"),
+    "pack_recovery_already_settled": ("正常停止", "原局卡包已完成续收，无需重复记账"),
+    "pack_recovery_already_attempted": ("出现异常", "原局卡包已尝试点击继续，请人工核对画面"),
+    "races_target_reached": ("完成", "已达设定已结算局数，停止轮转"),
+    "finish_requested": ("正常停止", "已按在途收尾要求停机，未预留新局"),
+    "deadline_in_flight_drained": ("正常停止", "在途比赛已收尾，到时未预留新局"),
+    "cycle_target_reached": ("完成", "已达目标局数，不再预留下一局"),
+    "cycle_finish_requested": ("正常停止", "已请求在途收尾，不再预留下一局"),
+    "cycle_emergency_stop": ("出现异常", "轮转触发急停，已停止发车"),
 }
 _UNKNOWN = ("出现异常", "未能确认任务安全完成，请核对当前页面")
 _MODULES = {"战利品": "车辆战利品", "多人中": "试驾挑战（多人中）", "多人右": "周末对决（多人右）",
@@ -136,7 +151,7 @@ def gui_display(text):
     if tag:
         return gui_line(tag[1], text[tag.end():])
     module, sep, body = text.partition(" · ")
-    if sep and module in ("开始唤醒", "模式导航", "华为端", "擂台", "里程碑刷满", "多人上", "多人中", "多人右",
+    if sep and module in ("开始唤醒", "模式导航", "华为端", "擂台", "里程碑刷满", "三项轮转", "多人上", "多人中", "多人右",
                           "试驾挑战", "周末对决", "车辆战利品", "战利品", "N74", "N74称霸", "寻车赛事",
                           "特赛", "特殊赛事", "周末爆冲", "条件赛事", "每日条件赛", "狂飙寻宝", "免费福利",
                           "日常收尾", "推送测试"):

@@ -53,7 +53,7 @@ class ClassicOptionsTest(unittest.TestCase):
             if "cases" in spec:
                 case = spec["cases"][indices.get(name, 0)]
                 pending.extend(case.get("option", ()))
-                values = case["pipeline_override"]
+                values = case.get("pipeline_override", {})  # Grade submenus only expose child options.
             else:
                 item, = spec["inputs"]
                 field = item["name"]
@@ -153,7 +153,7 @@ class ClassicOptionsTest(unittest.TestCase):
     def test_every_active_stop_reward_round_and_car_branch_after_profile_changes(self):
         expected = [(), ("league",), ("rating",), ("milestone",), ("rank",), ("league", "rank"),
                     ("league", "rank"), (), ()]
-        for rounds, rule, reward, cars in product(range(3), range(9), range(4), range(4)):
+        for rounds, rule, reward, cars in product(range(3), range(9), range(5), range(4)):
             with self.subTest(rounds=rounds, rule=rule, reward=reward, cars=cars):
                 self.configure({"运行模式": 1, "达标停止": rule, "动态奖励": reward, "动态奖励卡位": 4,
                                 "选车方案": cars, "循环方式": rounds})
@@ -166,9 +166,23 @@ class ClassicOptionsTest(unittest.TestCase):
                 self.assertEqual({k for k in result if k.startswith("stop_target_")},
                                  {"stop_target_" + t for t in expected[rule]})
                 self.assertEqual("dynamic_reward_cars" in result, reward == 1)
+                self.assertEqual("reward_choices" in result, reward == 4)
                 self.assertEqual(result["dynamic_reward_slot"], 5 if reward == 3 else 1)
                 self.assertEqual("custom_priority_cars" in result, cars == 3)
                 self.assertIs(result["upload_race_tape_enabled"], False)
+
+    def test_catalog_reward_profile_keeps_kinds_separate_and_clears_stale_ids(self):
+        self.configure({"运行模式": 1, "动态奖励": 4, "优先图纸": 2, "优先图纸_C": 3,
+                        "优先车贴": 3, "优先车贴_B": 2})
+        self.assertEqual(self.result()["reward_choices"], {
+            "blueprint": self.options["多人_优先图纸_C"]["cases"][3]["name"],
+            "decal": self.options["多人_优先车贴_B"]["cases"][2]["name"]})
+        self.configure({"运行模式": 1, "动态奖励": 0})
+        self.assertNotIn("reward_choices", self.result())
+        self.configure({"运行模式": 0, "动态奖励": 4})
+        self.assertNotIn("reward_choices", self.result())
+        self.configure({"运行模式": 1, "动态奖励": 4})
+        self.assertEqual(self.result()["reward_choices"], {})
 
     def test_hidden_live_actions_and_attachment_from_an_unrelated_control(self):
         self.configure({"运行模式": 1, "循环方式": 2, "高级设置": 1, "跑图磁带": 2,
@@ -423,3 +437,85 @@ class TicketModeTest(unittest.TestCase):
                 self.assertFalse(run_ticket_task(self.ctx, self.root, args, "daily_events"))
             run.assert_not_called()
             self.ctx.get_node_data.assert_not_called()
+
+    def test_basic_cycle_formal_mfa_options_and_loot_ten_rounds(self):
+        from ma9_agent.basic_cycle import resolve_basic_cycle_options
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            builder.write_interface(root, builder.build_options())
+            ui = builder.read_json(root / "interface.json")
+
+        # 1. Verify daily_loot 10-race option decodes cleanly from MFA case index 2
+        self.assertEqual(ui["version"], "v0.5.76-gui")
+        self.assertEqual(ui["option"]["三项轮转顶号"]["default_case"], "等 30 分钟")
+        loot_cases = ui["option"]["战利品模式"]["cases"]
+        self.assertEqual([c["name"] for c in loot_cases], ["预演（不发车）", "持续运行", "10 局"])
+        ten_raw = json.dumps(loot_cases[2]["pipeline_override"]["每日车辆战利品_入口"]["custom_action_param"])
+        nodes = {
+            "每日车辆战利品_赛道": {"attach": {"track": ""}},
+            "每日车辆战利品_开始条件": {"attach": {"require_milestones": False}},
+            "每日车辆战利品_重启": {"attach": {"restart_missing": False}},
+        }
+        ctx = SimpleNamespace(get_node_data=nodes.get)
+        decoded_loot = daily_loot_options(ctx, ten_raw)
+        self.assertEqual((decoded_loot.mode, decoded_loot.rounds), ("race", 10))
+
+        # 2. Verify all formal MFA 三项轮转 cases decode without inheriting historical overrides
+        mode_cases = ui["option"]["三项轮转模式"]["cases"]
+        policy_cases = ui["option"]["三项轮转顶号"]["cases"]
+        scopes = ui["option"]["三项轮转范围"]
+        self.assertEqual(scopes["default_case"], "全三项")
+        self.assertEqual([x["name"] for x in scopes["cases"]], ["全三项", "跳过多人上", "跳过多人中", "仅战利品"])
+        expected_modes = [
+            ("预演（不发车）", "check", None),
+            ("常规一轮", "once", None),
+            ("满 10 局停", "regular", 10),
+            ("常规 2 小时", "regular", None),
+            ("常规 8 小时", "night", None),
+        ]
+        for case, (name, exp_kind, exp_target) in zip(mode_cases, expected_modes, strict=True):
+            self.assertEqual(case["name"], name)
+            for p_case in policy_cases:
+                cfg_nodes = {}
+                cfg_nodes.update(case["pipeline_override"])
+                cfg_nodes.update(p_case["pipeline_override"])
+                ctx = SimpleNamespace(get_node_data=cfg_nodes.get)
+                for scope, expected in zip(scopes["cases"], ("all","skip_classic","skip_trial","loot_only"), strict=True):
+                    cfg_nodes.update(scope["pipeline_override"])
+                    cfg = resolve_basic_cycle_options(ctx, '{"entry":"basic_cycle"}')
+                    self.assertEqual(cfg.scope, expected)
+                    self.assertEqual(cfg.kind, exp_kind)
+                    self.assertEqual(cfg.target_races, exp_target)
+                    self.assertEqual(cfg.policy, p_case["pipeline_override"]["三项轮转_配置_顶号"]["attach"]["policy"])
+        for bad in (None, {}, {"scope": "all", "historical": True}, {"scope": ["classic"]}, {"scope": "test"}):
+            cfg_nodes["三项轮转_配置_范围"] = None if bad is None else {"attach": bad}
+            with self.assertRaisesRegex(ValueError, "轮转范围"):
+                resolve_basic_cycle_options(ctx, '{"entry":"basic_cycle"}')
+
+        # 3. Historical full-score overrides, invalid target_races, and wrong entry must be rejected
+        for bad_mode in (
+            {"kind": "test", "target_races": None},
+            {"kind": "preview", "target_races": None},
+            {"kind": "check", "target_races": 10},
+            {"kind": "regular", "target_races": 0},
+            {"kind": "regular", "target_races": 101},
+        ):
+            bad_nodes = {
+                "三项轮转_配置_模式": {"attach": bad_mode},
+                "三项轮转_配置_范围": {"attach": {"scope": "all"}},
+                "三项轮转_配置_顶号": {"attach": {"policy": "stop"}},
+            }
+            with self.assertRaises(ValueError):
+                resolve_basic_cycle_options(SimpleNamespace(get_node_data=bad_nodes.get), '{"entry":"basic_cycle"}')
+        with self.assertRaises(ValueError):
+            resolve_basic_cycle_options(
+                SimpleNamespace(
+                    get_node_data={
+                        "三项轮转_配置_模式": {"attach": {"kind": "check", "target_races": None}},
+                        "三项轮转_配置_范围": {"attach": {"scope": "all"}},
+                        "三项轮转_配置_顶号": {"attach": {"policy": "immediate"}},
+                    }.get
+                ),
+                '{"entry":"basic_cycle"}',
+            )

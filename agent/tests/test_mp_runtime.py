@@ -499,6 +499,20 @@ class MPRuntimeTest(IsolatedMPTest):
         tape = RaceTapeRecord(1, "2026-12-12T03:00:00", "classic_mp", "翡翠", 4375, 6, True, "樱花港", "工业革命", True, "scouted", 99, 12, 0, 81.9, 4, "01:21:899", {"nitro_tap": 3}, "finished_race")
         self.assertEqual(upload_race_tape(None, tape), {"uploaded": False, "reason": "disabled", "count": 0})
 
+    def test_world_series_intro_wipe_is_not_a_league_underline(self) -> None:
+        from ma9_agent.mp_runtime import mp_car_list_league
+        from ma9_agent.vehicle_screen import selected_league as raw_league
+        for height in (720, 802):
+            image = np.full((height,1280,3), (17,10,10), dtype=np.uint8)
+            image[120:345,4:570] = (78,0,255)
+            image[57:176,1040:1122] = (78,0,255)
+            self.assertIsNotNone(raw_league(image))
+            self.assertIsNone(mp_car_list_league(image))
+            self.assertIsNone(mp_car_list_league(image[:,:,::-1], bgr=False))
+            image[:] = (17,10,10)
+            image[130:135,545:576] = (78,0,255)
+            self.assertIsNotNone(mp_car_list_league(image))
+
     def test_mp_car_list_league_rejects_post_race_confetti_false_positive(self) -> None:
         from ma9_agent.mp_runtime import mp_car_list_league
 
@@ -551,7 +565,8 @@ class MPRuntimeTest(IsolatedMPTest):
         self.assertEqual(build_dynamic_reward_picker("fixed_slot", 4)(cands), 3)
         self.assertEqual(build_dynamic_reward_picker("fixed_slot", 99)(cands), 4)
         self.assertEqual(build_dynamic_reward_picker("by_car_name", preferred_cars="MC12, GR SUPRA 2023")(cands), 3)
-        self.assertEqual(build_dynamic_reward_picker("by_car_name", preferred_cars="BOHEMA, CLK-GTR")(cands), 4)
+        # A maxed favourite cannot displace an unconverted blueprint.
+        self.assertIsNone(build_dynamic_reward_picker("by_car_name", preferred_cars="BOHEMA, CLK-GTR")(cands))
         self.assertIsNone(build_dynamic_reward_picker("by_car_name", preferred_cars="UNKNOWN CAR")(cands))
 
         # 3. Auto-stop conditions

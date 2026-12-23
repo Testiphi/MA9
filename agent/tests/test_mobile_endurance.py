@@ -104,6 +104,11 @@ class MobileEnduranceTests(TestCase):
                 self.time += 887
                 raise AccountConflictInterruption("concurrent_login")
             return order[0]
+        def online(*args, **kw):
+            kw["on_stable_wallet"](self.wallet)
+            return True, "already_online"
+
+        self.reconnect.side_effect = online
         with patch.object(Loot, "choose", choose):
             result = self.run_loot(5, budget_minutes=15)
         self.reconnect.assert_called_once()
@@ -123,6 +128,7 @@ class MobileEnduranceTests(TestCase):
     def test_reconnect_longer_than_budget_never_reopens_the_event(self):
         def offline(*args, **kw):
             self.time += 1800
+            kw["on_stable_wallet"](self.wallet)
             return True, "reconnected"
 
         self.reconnect.side_effect = offline
@@ -191,7 +197,55 @@ class MobileEnduranceTests(TestCase):
         self.assertEqual(result.report["rounds_settled"], 0)
         self.assertFalse(self.credits)
 
-    def test_drift_on_reconnect_cannot_start_again(self):
+    def test_verified_reconnect_excludes_offline_spending_and_wait_time(self):
+        def choose(s, order):
+            if len(self.starts) == 1 and not self.reconnect.called:
+                raise AccountConflictInterruption("concurrent_login")
+            return order[0]
+
+        def offline(*args, **kw):
+            self.time += 1800
+            self.wallet = (220, 1000)
+            kw["on_stable_wallet"](self.wallet)
+            return True, "reconnected"
+
+        self.reconnect.side_effect = offline
+        with patch.object(Loot, "choose", choose):
+            result = self.run_loot(2)
+        self.assertTrue(result.ok, result.summary)
+        self.assertEqual(self.starts, [1000, 2809])
+        self.assertEqual(result.report["coins_earned"], 8400)
+        self.assertEqual(result.report["balance_after"], (220, 5200))
+        self.assertEqual(result.report["coins_per_hour"], 1680000)
+        self.assertEqual(result.report["wallet_rebases"], [dict(wallet=(220, 1000), offline_seconds=1800)])
+
+    def _reject_ambiguous_reconnect(self, copies):
+        def choose(s, order):
+            if not self.reconnect.called:
+                raise AccountConflictInterruption("concurrent_login")
+            return order[0]
+
+        def online(*args, **kw):
+            for _ in range(copies):
+                kw["on_stable_wallet"](self.wallet)
+            return True, "already_online"
+
+        self.reconnect.side_effect = online
+        with patch.object(Loot, "choose", choose):
+            result = self.run_loot(2)
+        self.assertFalse(result.ok)
+        self.assertEqual(result.status, "safety_stopped")
+        self.assertIn("余额", result.summary)
+        self.assertEqual(self.starts, [])
+        self.assertEqual(self.credits, [])
+
+    def test_unchanged_wallet_still_requires_a_confirmed_baseline(self):
+        self._reject_ambiguous_reconnect(0)
+
+    def test_duplicate_wallet_callbacks_do_not_establish_a_baseline(self):
+        self._reject_ambiguous_reconnect(2)
+
+    def test_drift_without_verified_reconnect_wallet_cannot_start_again(self):
         def choose(s, order):
             if len(self.starts) == 1:
                 self.wallet = (299, self.wallet[1])

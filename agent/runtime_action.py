@@ -1440,6 +1440,7 @@ class MPLoopRunAction(CustomAction):
             dynamic_reward_mode=str(params.get("dynamic_reward_mode", "avoid_red_trade")),
             dynamic_reward_slot=max(1, min(5, _optional_int(params.get("dynamic_reward_slot")) or 1)),
             dynamic_reward_cars=params.get("dynamic_reward_cars"),
+            reward_choices=params.get("reward_choices"),
             record_race_tape=bool(params.get("record_race_tape", True)),
             upload_race_tape_enabled=params.get("upload_race_tape_enabled") is True,
             upload_race_tape_url=str(params.get("upload_race_tape_url") or "").strip() or None,
@@ -1638,3 +1639,68 @@ class MPEventRunAction(CustomAction):
         return (status == "stopped_target_reached" and settings.limit
                 or (status == "completed" and not settings.repeat
                     and result["completed_rounds"] == result["max_rounds"]))
+
+
+@AgentServer.custom_action("ma9_basic_cycle_run")
+class BasicCycleRunAction(CustomAction):
+    """Formal desktop MFA three-task rotation reusing BasicCycle and AndroidHostSession."""
+
+    @player_action("三项轮转")
+    def run(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        from ma9_agent.android_host import AndroidHostSession
+        from ma9_agent.basic_cycle import resolve_basic_cycle_options, run_basic_cycle_session
+        from ma9_agent.mp_continuation import Refused, exclusive
+        from ma9_agent.mp_control import stopping
+        from ma9_agent.mp_runtime import _emit_mp_gui_log
+        from ma9_agent.player_workflow import current, gui_line, reported_stop, stage
+
+        if stopping(context) or argv.node_name != "多人_三项轮转入口":
+            return False
+        root = find_project_root()
+        try:
+            cfg = resolve_basic_cycle_options(context, argv.custom_action_param)
+        except (ValueError, KeyError, TypeError) as exc:
+            _emit_mp_gui_log(context, gui_line("三项轮转", str(exc) or "三项轮转选项无效", level="出现异常"))
+            return False
+        try:
+            with exclusive(root / "debug"):
+                stage("三项轮转执行")
+                host = AndroidHostSession(
+                    root,
+                    root,
+                    desktop_context=context,
+                    stop_fn=lambda: stopping(context),
+                    log_fn=lambda msg: _emit_mp_gui_log(context, msg),
+                )
+                outcome = run_basic_cycle_session(
+                    host,
+                    root,
+                    cfg.kind,
+                    cfg.policy,
+                    target_races=cfg.target_races,
+                    reward_choices=cfg.reward_choices,
+                    scope=cfg.scope,
+                    stop_fn=lambda: stopping(context),
+                    log_fn=lambda msg: _emit_mp_gui_log(context, msg),
+                )
+        except (Refused, ValueError, OSError, TypeError, RuntimeError) as exc:
+            state = current.get()
+            if state is not None:
+                state["reason"] = str(exc)
+            return False
+        stage(
+            "三项轮转结束",
+            reason=outcome["stop_reason"],
+            stop_category=outcome["stop_category"],
+            evidence=outcome["summary_path"],
+            completed=outcome["total_settled"],
+        )
+        if outcome["ok"]:
+            level = "完成" if outcome["stop_category"] == "target_reached" else "正常停止"
+            _emit_mp_gui_log(context, gui_line("三项轮转", outcome["summary"], level=level))
+            reported_stop.set(outcome["stop_reason"])
+            return not stopping(context)
+        state = current.get()
+        if state is not None:
+            state["reason"] = outcome["stop_reason"] or "cycle_emergency_stop"
+        return False
