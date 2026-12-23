@@ -1,0 +1,117 @@
+"""One race through the real MaaFramework: real OCR, real controller calls, captures instead of a device."""
+from pathlib import Path
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+import cv2
+import numpy as np
+
+from test_engine_pages import Film, J50, ROOT, read
+from ma9_agent.engine import ledger as L
+from ma9_agent.engine.mp_flow import Choice, Drive, Selection
+
+try:
+    from maa.controller import CustomController
+    from maa.custom_action import CustomAction
+    from maa.resource import Resource
+    from maa.tasker import Tasker
+except ImportError:
+    CustomController = None
+MODEL = ROOT / "assets/resource/model/ocr/rec.onnx"
+
+
+@unittest.skipUnless(CustomController and MODEL.exists(), "needs MaaFramework and the OCR model")
+class FrameworkTests(unittest.TestCase):
+    def test_one_race_with_real_recognition(self):
+        case, images = self, {}
+
+        class Screen(CustomController):
+            """Shows captures at 1920x1080 and follows the same route as the replay."""
+
+            name, later, pressed = "主页选中_白金", [], []
+
+            def screencap(self):
+                while self.later and self.later[0][0] <= time.monotonic():
+                    self.name = self.later.pop(0)[1]
+                if self.name not in images:
+                    path, = [p for p in (ROOT / "captures").glob("*.png") if p.stem in (self.name, "多人游戏_" + self.name)]
+                    images[self.name] = cv2.resize(cv2.imdecode(np.fromfile(path, np.uint8), 1), (1920, 1080))
+                return images[self.name]
+
+            def show(self, *names):
+                self.later = [(time.monotonic() + .8 * i, n) for i, n in enumerate(names)]
+
+            def click(self, x, y):
+                for control, target in read(self.name).read.controls.items():
+                    left, top, w, h = (v * 1.5 for v in target.box)
+                    if left <= x <= left + w and top <= y <= top + h:
+                        self.pressed.append((self.name, control))
+                        after = Film.ROUTE[self.name, control]
+                        self.show(*((after,) if isinstance(after, str) else after))
+                        return True
+                case.fail(f"tap at {x},{y} hits nothing on {self.name}")
+
+            def get_features(self):
+                return 0  # Plain clicks.
+
+            def request_uuid(self):
+                return "captures"
+
+            def _ok(self, *args):
+                return True
+
+            def _no(self, *args):
+                case.fail("unexpected device operation")
+
+            connect = _ok
+            start_app = stop_app = swipe = touch_down = touch_move = touch_up = _no
+            click_key = input_text = key_down = key_up = _no
+
+        screen, done = Screen(), []
+
+        def choose(port, league):
+            screen.show(J50)
+            return Selection(Choice.READY, "selected_ready", 3229)
+
+        def drive(port, entered, *, joining):
+            entered()
+            screen.show("结算_成绩")
+            return Drive.FINISHED
+
+        class Run(CustomAction):
+            def run(self, context, argv):
+                from ma9_agent.engine import host as adapters
+
+                try:
+                    host = adapters.Host(context, ROOT, folder=Path(folder))
+                    port = mock.Mock(choose=lambda league: choose(None, league),
+                                     drive=lambda entered, joining: drive(None, entered, joining=joining))
+                    job = adapters.ClassicJob(host.gateway, host.clock, port, journal=host.journal)
+                    done.append((job.run(), host.ledger))
+                except Exception as error:  # An exception inside the callback would only be printed.
+                    done.append((error, None))
+                return True
+
+        with tempfile.TemporaryDirectory() as folder:
+            Tasker.set_log_dir(folder)
+            resource, tasker = Resource(), Tasker()
+            self.assertTrue(resource.post_bundle(ROOT / "assets/resource").wait().succeeded)
+            resource.register_custom_action("engine_test", Run())
+            screen.set_screenshot_target_short_side(720)
+            self.assertTrue(screen.post_connection().wait().succeeded)
+            self.assertTrue(tasker.bind(resource, screen))
+            node = dict(T=dict(recognition="DirectHit", action="Custom", custom_action="engine_test"))
+            self.assertTrue(tasker.post_task("T", node).wait().succeeded)
+            outcome, ledger = done[0]
+            self.assertEqual((getattr(outcome, "kind", outcome), outcome.result), ("finished", "round"))
+            self.assertEqual(screen.pressed, list(Film.ROUTE)[1:])
+            entry, = ledger.entries.values()
+            self.assertEqual((entry.phase, entry.facts["finish_rank"], entry.facts["coins_earned"]),
+                             (L.SETTLED, 6, 2520))
+            Tasker.set_log_dir(str(ROOT / "debug"))
+
+
+if __name__ == "__main__":
+    unittest.main()
