@@ -5,6 +5,7 @@ import time
 from typing import Any, Callable
 
 from .viewport import canvas_point_to_controller
+from .settlement_watch import before_input
 
 
 def stopping(context: Any) -> bool:
@@ -44,6 +45,12 @@ def click(context: Any, x: int, y: int) -> bool:
     if stopping(context):
         return False
     cx, cy = canvas_point_to_controller(controller, int(x), int(y))
+    # On Android this gate lives inside the bridge after its cooperative pause.
+    # Formal MFA posts directly to the controller, with no bridge callback.
+    cycle = getattr(context, "basic_cycle", None)
+    if getattr(cycle, "desktop_dispatch", False) is True and not cycle.permit_tap():
+        return False
+    before_input("tap")
     job = controller.post_click(cx, cy)
     if job is None:
         return False
@@ -60,6 +67,7 @@ def touch_swipe(context, start, end, duration_ms, *, contact=0, end_hold_ms=0, s
         return False
     mapped_start = canvas_point_to_controller(ctrl, int(start[0]), int(start[1]))
     mapped_end = canvas_point_to_controller(ctrl, int(end[0]), int(end[1]))
+    before_input("swipe")
     if observer is not None:
         observer("down", contact)
     job = ctrl.post_touch_down(*mapped_start, contact=contact)

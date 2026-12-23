@@ -98,6 +98,65 @@ def _rejection_code(det):
     return None
 
 
+QUEUE_EMPTY = "no_opponents_low_population"
+_EMPTY_NOTICE = (
+    ("未找到对手", 267, 244, 156),
+    ("未找到对手。请稍后重试。", 633, 357, 274),
+    ("免责声明:由于游戏在此时段在线人数较低,可能需要花费更多时间才能找到对手。游戏向", 640, 396, 936),
+    ("更广范围受众开放后将会大幅改善该体验。", 634, 435, 432),
+)
+
+
+def empty_queue_notice(frame, words, *, settled=False):
+    """The four-line rejection shown before race entry. Never a retry control."""
+    from .currency_guard import is_forbidden_purchase_visual
+    from .screen_risk import risk_words
+    layout = action_layout(frame)
+    if (not layout or layout.canvas_width != 1280 or layout.canvas_height not in (720, 802)
+            or not _match_error_x(frame) or not is_modal_top_bar_dimmed(frame)
+            or is_forbidden_purchase_visual(frame) or store_grid(words, frame=frame)
+            or risk_words(words) != ("花费",)):
+        return False
+    dy = layout.extra_height // 2
+    # The appearance animation briefly lightens the whole panel. It can
+    # request fresh samples, but only the fully darkened panel can close.
+    if settled:
+        for y, x, h, w, bgr in ((221, 380, 41, 620, (35, 20, 10)),
+                               (293, 171, 40, 932, (89, 48, 17)),
+                               (475, 157, 25, 898, (92, 47, 16))):
+            mean = frame[y+dy:y+dy+h, x:x+w, :3].mean(axis=(0, 1))
+            if np.max(np.abs(mean - bgr)) > 18:
+                return False
+    remaining = {text: (x, y, width) for text, x, y, width in _EMPTY_NOTICE}
+    explanation = None
+    close_seen = False
+    for word in words:
+        pt = center(word.get("box"), max_height=layout.canvas_height)
+        if not pt:
+            return False
+        x, y = pt[0], pt[1] - dy
+        text = compact(word.get("text"))
+        if not (150 <= x <= 1130 and 208 <= y <= 512):
+            continue
+        if (not close_seen and text in ("+", "X", "×") and 1068 <= x <= 1103
+                and 229 <= y <= 260 and max(word["box"][2:]) <= 34):
+            close_seen = True
+            continue
+        if text not in remaining or confidence(word) < .97:
+            return False
+        cx, cy, width = remaining.pop(text)
+        if (abs(x-cx) > 9 or abs(y-cy) > 6 or abs(word["box"][2]-width) > 14
+                or not 20 <= word["box"][3] <= 42):
+            return False
+        if text == _EMPTY_NOTICE[2][0]:
+            explanation = word
+    # Only the exact disclaimer says "花费更多时间". Retain every other
+    # character, even weak OCR outside the dialog, for all normal vetoes.
+    if remaining or explanation is None or CRITICAL.search(merged(words)):
+        return False
+    return not _blocked_control(frame, [w for w in words if w is not explanation])
+
+
 class Probe(Enum):
     NONE = auto()
     TUTORIAL = auto()
@@ -187,6 +246,8 @@ def recognize_interruption(frame, words, *, stage, probe=None, read_score=None, 
     if det and det.reason == "unverified_interruption":
         return Interruption(Response.STOP, det, "stopped_popup_guard")
     if stage == "matching":
+        if error_layout and det is None and empty_queue_notice(frame, words):
+            return Interruption(Response.VERIFY_REJECTION, None, QUEUE_EMPTY)
         if error_layout and kind == CommonPopupKind.SERVER_ERROR:
             code = _rejection_code(det)
             if code:
@@ -208,6 +269,8 @@ def confirmed_rejection(frame, words, code):
     if not code or not _match_error_x(frame):
         return False
     det = _interruption(frame, words)
+    if code == QUEUE_EMPTY:
+        return det is None and empty_queue_notice(frame, words, settled=True)
     if not det or det.kind != CommonPopupKind.SERVER_ERROR or _rejection_code(det) != code:
         return False
     return not _blocked_control(frame, words)

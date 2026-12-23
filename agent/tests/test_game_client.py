@@ -47,6 +47,26 @@ class ClientWakeTest(unittest.TestCase):
     def restart(self, confirm=lambda: True):
         return game.restart_current(self.ctx, confirm=confirm, checkpoint=lambda: None)
 
+    @patch("ma9_agent.mp_control.wait_or_stop")
+    def test_mobile_bound_port_never_falls_back_or_retries(self, sleep):
+        vivo = "com.aligames.kuang.kybc.vivo"
+        for failure in ("unknown", "denied", "close", "reopen", "switched", "success"):
+            calls = []
+            def inspect():
+                if failure == "unknown":
+                    return "other.app"
+                if failure == "switched" and "open" in calls:
+                    return game.CLIENTS["华为"][0]
+                return vivo
+            self.ctx.daily_game_port = SimpleNamespace(inspect=inspect,
+                close=lambda: calls.append("close") or failure != "close",
+                reopen=lambda: calls.append("open") or failure != "reopen")
+            result = self.restart(lambda: failure != "denied")
+            self.assertEqual(result, "Vivo" if failure == "success" else None)
+            self.assertEqual(calls, [] if failure in ("unknown", "denied") else
+                             ["close"] if failure == "close" else ["close", "open"])
+            self.assertFalse(self.sent or self.closed)
+
     def test_restart_is_bound_to_the_confirmed_foreground_and_launcher(self):
         for name, pair in self.clients.items():
             with self.subTest(name=name):

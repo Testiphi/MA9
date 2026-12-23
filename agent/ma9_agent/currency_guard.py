@@ -82,12 +82,13 @@ def red_trade_icon(canvas, x, y0, scales):
         icon = max(0, x-46) + loc[0] + size // 2
         if score >= .86 and abs(icon-(x-13)) <= 12 and abs(loc[1]+size//2-11) <= 2:
             return icon
-    if canvas.shape[0] > 730:
-        point = _hollow_trade_center(red)
-        if point is not None:
-            icon = max(0, x-46) + point[0]
-            if abs(icon-(x-13)) <= 5 and abs(point[1]-11) <= 2:
-                return icon
+    # The same rasterized stamp can span 15–19 pixels on either canvas.
+    # Verify the enclosed T and its location instead of inferring scale from height.
+    point = _hollow_trade_center(red)
+    if point is not None:
+        icon = max(0, x-46) + point[0]
+        if abs(icon-(x-13)) <= 5 and abs(point[1]-11) <= 2:
+            return icon
     return None
 
 

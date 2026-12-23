@@ -10,7 +10,7 @@ import numpy as np
 
 from .screen_evidence import Evidence, center, confidence, only
 from .screen_risk import risk_words, vehicle_risk_rows
-from .mp_classic_screen import _DETAIL_PLAY_TOKENS, _parse_comma_int, read_mp_detail_status
+from .mp_classic_screen import _DETAIL_PLAY_TOKENS, _parse_comma_int, detail_label_state, read_mp_detail_status
 from .mp_card_screen import _norm_car_key
 from .vehicle_screen import normalize_vehicle_key
 from .vehicle_detail_stars import detail_star_check as detail_star_check
@@ -159,10 +159,14 @@ def moving_nameplate(frame):
     return (len(models) > 1 or abs(models[0][0]-left) > max(3, round(height*.18))) if models else None
 
 
-def event_title_phase(rows, expected, frame):
+def event_title_phase(rows, expected, frame, *, reviewed_score=None):
     """Classify a moving plate for bounded *observation only*. Never approve a car."""
     plate = Nameplate.read(rows, frame=frame)
-    if (plate.conflict or plate.rating != expected.score or risk_words(rows)
+    # The full page may split 4,061 into two fragments. Reuse the same
+    # frame's narrow score read only when a complete rating is absent.
+    rating = plate.rating if plate.rating is not None else reviewed_score
+    if (plate.conflict or rating != expected.score or risk_words(rows)
+            or (reviewed_score is not None and reviewed_score != expected.score)
             or len(plate.names) < 2):
         return None
     key = normalize_vehicle_key
@@ -492,8 +496,8 @@ def model_glyph_evidence(rows, selection, catalog):
             and _unique_model(model, title, catalog))
 
 
-def repeated_model_proof(rows, selection, catalog, evidence, *, previous=False):
-    """A full canonical detail can resolve a single list glyph, never a rating alone.
+def repeated_model_proof(rows, selection, catalog, evidence, *, previous=False, frame=None):
+    """Resolve a single glyph only with a full canonical name from the other view.
 
     When the initial OCR is weak, collect a new pair of independent matching
     observations. A second spelling or a conflicting score cannot seed the pair.
@@ -501,8 +505,20 @@ def repeated_model_proof(rows, selection, catalog, evidence, *, previous=False):
     if not model_glyph_evidence(rows, selection, catalog):
         return False, False
     perf = selection.get("performance") or {}
+    canonical = selection.get("initial_detail_title") == perf.get("model")
+    if (not canonical and frame is not None and not selection.get("car_slot")
+            and _repeated_detail_zero_match(rows, selection, catalog)):
+        # The card has the exact make and model. Both independently printed
+        # detail names must agree on the same embedded zero, never a numeral.
+        brand, label, miniature = _labels(rows)
+        scores = detail_score_field(frame, rows)
+        canonical = bool(brand and brand.score >= .95 and label and miniature
+                         and label.text.upper() == miniature.text.upper()
+                         and min(label.score, miniature.score) >= .90
+                         and scores and scores[0] == perf.get("rating")
+                         and scores[-1] <= (perf.get("max_rank") or 0))
     exact = (selection["card"].get("fully_visible") is True
-             and selection.get("initial_detail_title") == perf.get("model")
+             and canonical
              and evidence.get("rating") == perf.get("rating") and not perf.get("rank_fallback"))
     if not selection.get("_model_seed") and not (previous and exact):
         return False, exact
@@ -584,15 +600,156 @@ def exact_make_reread(rows, selection, catalog):
             and list_make_candidate(card.get("vehicle_title"), title, catalog))
 
 
-def rolling_title(rows, selection, catalog, coverage):
+def miniature_model(frame, rows, selection, catalog, read_line):
+    """Join a clipped marquee head to a separately printed, overlapping suffix."""
+    from .screen_evidence import compact
+    from .viewport import action_layout
+    layout = action_layout(frame)
+    card = selection["card"]
+    expected = selection["performance"]
+    title = expected.get("model")
+    if (not layout or not title or expected.get("reason") or selection.get("car_slot")
+            or not card.get("fully_visible") or _norm_car_key(card.get("vehicle_title")) != title
+            or not expected.get("rating") or expected["rating"] != card.get("rating")
+            or detail_score_field(frame, rows) != (expected["rating"], expected.get("max_rank"))):
+        return None
+    plate = Nameplate.read(rows, frame=frame)
+    if plate.conflict or plate.rating != expected["rating"] or len(plate.names) != 2:
+        return None
+    ev = Evidence.for_frame(rows, frame)
+    # The vehicle artwork and title are positioned vertically together.
+    offset = round((layout.canvas_height-720)/6) if layout.is_tall else 0
+    def area(bounds):
+        x0, y0, x1, y1 = layout.bounds_ltrb_to_canvas(bounds, "left", v_anchor="top")
+        return x0, y0+offset, x1, y1+offset
+    brand = only(ev.region(area((151, 105, 480, 132)), 0))
+    label = only(ev.region(area((151, 132, 480, 164)), 0))
+    make = _norm_car_key(sorted(plate.names)[0][2])
+    if (not brand or not label or brand.score < .95 or label.score < .85
+            or not make or not title.startswith(make+" ") or compact(make) != brand.text.upper()):
+        return None
+    model = compact(title[len(make)+1:])
+    head = label.text.upper()
+    if not (12 <= len(head) < len(model) and model.startswith(head)):
+        return None
+    if any(w.score >= .90 and w.text.upper() not in model
+           for w in ev.region(area((65, 175, 150, 194)), 0)):
+        return None
+
+    def line(bounds, minimum):
+        x, y, x1, y1 = area(bounds)
+        roi = (x, y, x1-x, y1-y)
+        local = read_line(roi)
+        if (not local or len(local) != 1 or risk_words(local) or confidence(local[0]) < minimum
+                or tuple(local[0].get("box") or ()) != roi):
+            return "", 0
+        return compact(local[0].get("text")).upper(), confidence(local[0])
+
+    if line((156, 129, 481, 164), .95)[0] != head:
+        return None
+    tail, score = line((88, 182, 152, 191), .80)
+    if score < .90:
+        # The left edge can cut through a letter on the small card. A weak
+        # read can only trigger a narrower independent read. Neither a strong
+        # mismatch nor a competing catalogue title can enter this path.
+        if (len(tail) < 15 or not tail.isascii() or not tail.isalnum()
+                or any(tail in compact(t) for t, _, _ in catalog)):
+            return None
+        inner, _ = line((94, 183, 147, 190), .90)
+        if (len(inner) < 14 or not 1 <= len(tail)-len(inner) <= 3
+                or tail[-len(inner)+1:-1] != inner[1:-1]
+                or line((93, 183, 147, 191), .90)[0] != inner):
+            return None
+        tail = inner
+    if not (12 <= len(tail) <= len(model) and model.endswith(tail)
+            and len(head)+len(tail)-len(model) >= 8 and model.count(tail) == 1):
+        return None
+    # Each piece must identify this one catalogue model independently.
+    if any([t for t, _, _ in catalog if part in compact(t)] != [title] for part in (head, tail)):
+        return None
+    return title
+
+
+def _marquee_occlusion(parts, pieces, full, coverage, catalog, scale):
+    """Hold an overlapping read across clipped edge glyphs. Never add letters."""
+    if not coverage or not parts:
+        return False
+
+    def seen(start, end):
+        return max(0, min(coverage[2], end) - max(coverage[1], start))
+
+    def overlaps(text, minimum=8):
+        if full.count(text) != 1:
+            return False
+        start = full.index(text)
+        return seen(start, start+len(text)) >= minimum
+
+    if len(parts) > 1:
+        # At the wrap the two clipped edges are the OUTER edges of the
+        # viewport. Both sides of the gap must agree with the same title.
+        if len(parts) > 3:
+            return False
+        left, right = parts[0], parts[-1]
+        if (abs(left.x - left.width/2 - 172*scale) > 12*scale
+                or abs(right.x + right.width/2 - 410*scale) > 12*scale):
+            return False
+        # A single entering/exiting glyph can be split into several OCR
+        # boxes. Treat only the outermost glyph width as missing, never
+        # discard a word in the middle or accept the remaining line here.
+        def sliver(w):
+            return len(w.text.strip()) == 1 and (
+                w.x + w.width/2 <= 196*scale or w.x - w.width/2 >= 386*scale)
+        visible = [(w, part) for w, part in zip(parts, pieces) if not sliver(w)]
+        if len(visible) == 1:
+            w, piece = visible[0]
+            aligned = full.endswith if w is left else full.startswith
+            return w.score >= .90 and aligned(piece) and overlaps(piece)
+        if (len(visible) != 2 or min(w.score for w, _ in visible) < .65
+                or max(w.score for w, _ in visible) < .90):
+            return False
+        (_, tail), (_, head) = visible
+        tail = tail if full.endswith(tail) else tail[1:]
+        head = head if full.startswith(head) else head[:-1]
+        if (not tail or not head or not full.endswith(tail) or not full.startswith(head)
+                or not 9 <= len(head) + len(tail) <= len(full)):
+            return False
+        return seen(len(full)-len(tail), len(full)) + seen(0, len(head)) >= 4
+
+    part, = pieces
+    score = parts[0].score
+    if score < .85 or len(part) < 10:
+        return False
+    hits = sum(part in t.replace(" ", "") for t, _, _ in catalog)
+    if part in full:
+        return (score < .90 and coverage[1:3] != [0, len(full)] and len(part) >= 12
+                and hits == 1 and overlaps(part))
+    if hits:
+        return False
+    # Either edge can be cut through the middle of a glyph. A substitution
+    # inside the visible word, or a real alternative model, breaks the chain.
+    clipped_left = abs(parts[0].x - parts[0].width/2 - 172*scale) <= 12*scale
+    candidates = (part[:-1], part[1:], part[1:-1]) if clipped_left else (part[:-1],)
+    return any(overlaps(inner, 4 if score >= .90 else 8) for inner in candidates if len(inner) >= 9)
+
+
+
+def rolling_title(rows, selection, catalog, coverage, *, frame=None):
     """Join overlapping exact slices within a single uninterrupted vehicle selection."""
-    plate = Nameplate.read(rows)
+    plate = Nameplate.read(rows, frame=frame)
     expected = selection["performance"]
     card = selection["card"]
-    brand, label, _ = _labels(rows)
+    ev = Evidence.for_frame(rows, frame)
+    layout = layout_of_frame(frame)
+    dy = round((layout.canvas_height-720)/6) if layout.is_tall else 0
+    def band(y0, y1):
+        l, t, r, b = layout.bounds_ltrb_to_canvas((151, y0, 480, y1), "left", v_anchor="top")
+        return ev.region((l, t+dy, r, b+dy), 0)
+    brand = only(band(105, 132))
+    parts = sorted(band(132, 164), key=lambda w: w.x)
     if (plate.conflict or not plate.rating or plate.rating != expected["rating"]
             or plate.rating != card.get("rating") or expected.get("reason")
-            or not brand or brand.score < .90 or len(plate.names) not in (2, 3)):
+            or not brand or brand.score < .90 or len(plate.names) not in (2, 3)
+            or len(plate.names) != 1 + sum(w.score >= .65 for w in parts)):
         coverage.clear()
         return False
     make = _norm_car_key(sorted(plate.names)[0][2])
@@ -605,37 +762,36 @@ def rolling_title(rows, selection, catalog, coverage):
         coverage.clear()
         return False
     full = model.replace(" ", "")
-    if not label:
-        # The marquee wraps. Only accept exact tail + head on a fully proven title.
-        parts = sorted(Evidence.read(rows).region((151,132,480,164), 0), key=lambda w: w.x)
-        if (len(parts) == 2 and len(plate.names) == 3 and min(w.score for w in parts) >= .90
-                and coverage and coverage[3] >= 2 and coverage[:3] == [make, 0, len(full)]):
-            tail, head = [_norm_car_key(w.text).replace(" ", "") for w in parts]
-            if min(len(tail),len(head)) >= 4 and full.endswith(tail) and full.startswith(head):
-                return True
+    pieces = [_norm_car_key(w.text).replace(" ", "") for w in parts]
+    if coverage and coverage[0] != make:
         coverage.clear()
+    wrap = len(pieces) == 2
+    exact = (len(pieces) == 1 and len(pieces[0]) >= 7 and full.count(pieces[0]) == 1)
+    if wrap:
+        tail, head = pieces
+        exact = bool(tail and head and len(tail)+len(head) <= len(full)
+                     and full.endswith(tail) and full.startswith(head))
+    if (not exact or len(plate.names) != len(parts)+1 or min(w.score for w in parts) < .90):
+        if not _marquee_occlusion(parts, pieces, full, coverage, catalog, layout.canvas_height/720):
+            coverage.clear()
         return False
-    if label.score < .90 or len(plate.names) != 2:
-        coverage.clear()
-        return False
-    part = _norm_car_key(label.text).replace(" ", "")
-    if len(part) < 7 or full.count(part) != 1:
-        # An unreadable trailing edge cannot extend coverage or approve this frame.
-        if (coverage and coverage[0] == make and len(part) >= 10
-                and full.count(part[:-1]) == 1 and part not in full
-                and not any(part in t.replace(" ", "") for t, _, _ in catalog)):
-            return False
-        coverage.clear()
-        return False
-    start = full.index(part)
-    end = start + len(part)
-    if coverage and (coverage[0] != make or min(coverage[2], end) - max(coverage[1], start) < 4):
-        coverage.clear()
-    if not coverage:
-        coverage[:] = [make, start, end, 1]
-    elif start < coverage[1] or end > coverage[2]:
-        coverage[:] = [make, min(start, coverage[1]), max(end, coverage[2]), coverage[3]+1]
-    return coverage[1] == 0 and coverage[2] == len(full) and coverage[3] >= 2
+
+    def complete():
+        return bool(coverage and coverage[1:3] == [0, len(full)] and coverage[3] >= 2)
+
+    if wrap and complete():
+        return min(map(len, pieces)) >= 4 or max(map(len, pieces)) >= 7
+    for piece in pieces:
+        if len(piece) < 7 or full.count(piece) != 1:
+            continue
+        start = full.index(piece)
+        end = start + len(piece)
+        if not coverage or min(coverage[2], end) - max(coverage[1], start) < 4:
+            coverage[:] = [make, start, end, 1]
+        elif start < coverage[1] or end > coverage[2]:
+            coverage[:] = [make, min(start, coverage[1]), max(end, coverage[2]), coverage[3]+1]
+    return complete()
+
 
 
 def clipped_make_proof(rows, selection, catalog):
@@ -760,6 +916,16 @@ def _verify_detail(frame, words, selection, *, name_rows=None):
     model = _norm_car_key(" ".join(t for y, x, t in sorted(names) if 132 <= y <= 162))
     model_and_rating = bool(rating and rating == card.get("rating") and len(key(model)) >= 4
                             and (before == model or before.endswith(" " + model)))
+    if model_and_rating and len(names) >= 2:
+        # A scrolling suffix is not the whole model. The list can itself
+        # drop the leading word of the make. Use the catalogue spelling
+        # only as an additional veto, never to supply missing letters.
+        make = _norm_car_key(sorted(names)[0][2])
+        canonical = (selection.get("performance") or {}).get("model") or ""
+        for title in (before, canonical):
+            if (make and title.startswith(make+" ") and (title == before or title.endswith(" "+before))
+                    and key(name) != key(title)):
+                model_and_rating = False
     # Short designations (e.g. IE) cannot identify a car on their own.
     # Bind the complete two-line plate to the full card and catalogue entry.
     if (not model_and_rating and len(names) == 2 and 2 <= len(key(model)) < 4
@@ -852,7 +1018,7 @@ def clipped_rating_retry(frame, words, selection, evidence, recognize):
     return True
 
 
-def resolve_detail(failure, evidence, words, selection, catalog, previous, index):
+def resolve_detail(failure, evidence, words, selection, catalog, previous, index, *, limit=8, frame=None):
     """Adjudicate a single verification. Only uncertainty can request more evidence."""
     if failure not in (None, "vehicle_changed", "vehicle_unverified", "unsafe_detail"):
         return DetailDecision(failure)
@@ -867,19 +1033,19 @@ def resolve_detail(failure, evidence, words, selection, catalog, previous, index
         else:
             fragment = _scroll_fragment(plate, selection, catalog)
             if _scroll_pair(previous, fragment):
-                evidence.update(title_match=True, scrolling_pair=[previous[2], fragment[2]])
+                evidence.update(title_match=True, model_and_rating_match=True, scrolling_pair=[previous[2], fragment[2]])
                 failure = None
-            elif index < 7:
+            elif index + 1 < limit:
                 return DetailDecision(failure, "identity_retry", .1 if fragment else .4, fragment)
-    if failure == "vehicle_unverified" and index < 7:
+    if failure == "vehicle_unverified" and index + 1 < limit:
         return DetailDecision(failure, "identity_retry", .4)
     rating = evidence["rating"]
-    if failure == "unsafe_detail" and index < 7:
+    if failure == "unsafe_detail" and index + 1 < limit:
         label = (evidence["play_button_text"] or "").upper()
         same_car = (evidence["title_match"] or (rating is not None and rating == selection["card"].get("rating"))
                     or _missing_card_rank_match(plate, selection, catalog))
-        from .button_frames import label_state, retry_delay
-        state = label_state(label, _DETAIL_PLAY_TOKENS)
+        from .button_frames import retry_delay
+        state = detail_label_state(frame, words, label)
         # A missing list score and a scrolling title can coincide with the
         # sweep. The independent detail score buys time, never a Start proof.
         expected = (selection.get("performance") or {}).get("rating")

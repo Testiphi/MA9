@@ -1,0 +1,92 @@
+"""Two optional catalogue choices shared by single multiplayer and rotation."""
+from __future__ import annotations
+
+from functools import lru_cache
+import json
+from pathlib import Path
+import re
+import unicodedata
+
+from .task_options import attachment
+
+KINDS = {"blueprint":"图纸", "decal":"车贴"}
+
+
+def checked_choices(values):
+    if values is None:
+        return {}
+    if not isinstance(values, dict) or set(values).difference(KINDS):
+        raise ValueError("动态奖励设置无效")
+    chosen = {}
+    for kind,value in values.items():
+        if value == "":
+            continue
+        if not isinstance(value,str) or not re.fullmatch("car_[0-9a-f]{16}",value):
+            raise ValueError("动态奖励车型编号无效")
+        chosen[kind] = value
+    return chosen
+
+
+def interface_choices(context):
+    return checked_choices({
+        kind:attachment(context,"多人_配置_优先"+label,keys=("car",),
+                        error="动态奖励车型设置无效").get("car","")
+        for kind,label in KINDS.items()
+    })
+
+
+def _key(title):
+    """Keep localised names. Punctuation, case and accents are not model identity."""
+    text = unicodedata.normalize("NFKD", (title or "").replace("™", "")).upper()
+    return "".join(c for c in text if c.isalnum())
+
+
+@lru_cache(maxsize=4)
+def _titles(root):
+    doc = json.loads((Path(root)/"data/generated/vehicle_catalog.json").read_bytes())
+    return {v["id"]: _key(v["title"]) for v in doc["vehicles"]}
+
+
+def vehicle_line(text):
+    return bool(re.search("[A-Z0-9]{2}", text.upper()) or re.fullmatch("[一-龥]{2,25}|[A-Za-z0-9]", text))
+
+
+def verified_model(maker, model, storage):
+    """A single letter or localised label needs a unique printed make and model pair."""
+    if re.search("[A-Z0-9]{2}", model.upper()) and model.isascii():
+        return model
+    root = getattr(storage, "bundle_root", None)
+    if not root or not _key(maker) or not _key(model):
+        return ""
+    full = _key(maker) + _key(model)
+    return model if sum(name == full for name in _titles(Path(root)).values()) == 1 else ""
+
+
+class CatalogPicker:
+    """Resolve nicknames to catalogue IDs in the UI. Compare real labels at runtime."""
+    def __init__(self, root, choices):
+        self.titles = _titles(Path(root))
+        self.choices = checked_choices(choices)
+        if any(key not in self.titles for key in self.choices.values()):
+            raise ValueError("动态奖励车型已不在车辆目录中，请重新选择")
+
+    def __call__(self, _candidates):
+        # The initial popup does not establish a complete or stationary row.
+        return None
+
+    def rank(self, model, maker="", kind="blueprint"):
+        target = self.choices.get(kind)
+        if not target:
+            return 1
+        label = _key(model)
+        if not label:
+            return 1
+        full = self.titles[target]
+        if _key(maker)+label==full or label==full:
+            return 0
+        # Trust a model without its maker only if no other vehicle has the
+        # same suffix. In particular GT must never mean a GT3 or CLK-GTR.
+        if (not maker and len(label)>=5 and full.endswith(label)
+                and sum(name.endswith(label) for name in self.titles.values())==1):
+            return 0
+        return 1

@@ -21,7 +21,7 @@ from .popup_vision import (
     pick_dynamic_reward_card, reminder_words, season_banner_art, season_hero_art, season_welcome_notice, star_notice_later,
 )
 from .screen_evidence import confidence, merged as raw_text
-from .screen_risk import CRITICAL, untrusted_risk, store_grid, filter_brand_art, vehicle_art, vehicle_risk_rows
+from .screen_risk import CRITICAL, untrusted_risk, store_grid, filter_brand_art, vehicle_art, vehicle_risk_rows, daily_loot_bg_risk_rows
 from .td_hud_reader import is_race_hud_alive
 from .track_recognizer import mp_navigation_blocked
 from .viewport import Anchor, VAnchor, layout_of_frame
@@ -888,7 +888,10 @@ class PopupObservation:
                 category=PopupCategory.PROMO_GUIDE if info else PopupCategory.REWARD_SETTLEMENT,
                 action=PopupActionKind.HANDOFF_CALLER, reason=passive, observed_text=self.observed,
             )
-        if untrusted_risk(vehicle_risk_rows(self.raw, self.frame, bgr=self.bgr), self.reliable):
+        if untrusted_risk(
+            daily_loot_bg_risk_rows(vehicle_risk_rows(self.raw, self.frame, bgr=self.bgr), self.frame, bgr=self.bgr),
+            self.reliable,
+        ):
             if CRITICAL.search(self.all_text):
                 return PopupDetection(
                     kind=CommonPopupKind.CONNECTION_ERROR, category=PopupCategory.SYSTEM_CRITICAL,

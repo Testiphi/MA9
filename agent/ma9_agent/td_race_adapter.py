@@ -40,6 +40,7 @@ from .race_controller import (
 from .race_strategy_schema import DEFAULT_ALLOWED_LIVE_STATUSES, RaceStrategyCatalog
 from .selection_runtime import frame_of
 from .huawei_overlay import candidate as huawei_candidate
+from .settlement_watch import ResultConnection
 from .td_hud_reader import TDHudFrameReading, TDHudReader, TDRouteIconDetector
 from .td_route_retry import RetryGuard, frame_for, route_retry_enabled, with_retry
 from .viewport import Anchor, VAnchor, ViewportLayout, to_height_720p
@@ -589,6 +590,7 @@ def run_td_strategy_race(
     max_gap = 0.
     receipt = None
     result_pending = False
+    server_hold = False
 
     def phase(name):
         if not phases or phases[-1][1] != name:
@@ -626,7 +628,8 @@ def run_td_strategy_race(
             if huawei_candidate(frame):
                 # Yield only after finally releases held controls. Navigation
                 # must independently verify the HMS task and both controls.
-                stop_status, stop_reason = "interrupt", "huawei_overlay"
+                stop_status = "interrupt"
+                stop_reason = ResultConnection.UNKNOWN if server_hold else "huawei_overlay"
                 last_screen = ScreenState.UNKNOWN
                 break
             reading: TDHudFrameReading = reader.read_frame(frame, elapsed, bgr=True)
@@ -686,6 +689,10 @@ def run_td_strategy_race(
                 elif verify_settlement or not race_started:
                     result_pending = True
                     screen = ScreenState.UNKNOWN
+            if server_hold:
+                # A result obscured by a server message must never revive the
+                # driving cursor, even if the HUD classifier flickers.
+                screen = ScreenState.UNKNOWN
             last_screen = screen
 
             if screen is ScreenState.RACE:
@@ -887,7 +894,9 @@ def run_td_strategy_race(
                             receipt = new
                         else:
                             receipt = None
-                        if outcome == "result_candidate":
+                        if outcome == ResultConnection.WAIT:
+                            server_hold = result_pending = True
+                        elif outcome == "result_candidate":
                             result_pending = True
                         elif outcome == "verified_result":
                             if race_started:
@@ -909,7 +918,8 @@ def run_td_strategy_race(
                 if last_progress_seen <= 0:
                     gap_limit = max(gap_limit, zero_progress_grace_s, start_timeout_s)
                 if race_started and gap >= gap_limit:
-                    stop_status, stop_reason = "unconfirmed", "hud_lost_without_result"
+                    stop_status = "interrupt" if server_hold else "unconfirmed"
+                    stop_reason = ResultConnection.UNKNOWN if server_hold else "hud_lost_without_result"
                     break
 
             if tick_interval_s > 0:

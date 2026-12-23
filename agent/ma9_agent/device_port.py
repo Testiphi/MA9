@@ -7,6 +7,7 @@ Shizuku / MaaTouch or AccessibilityService + MediaProjection) without importing 
 """
 from __future__ import annotations
 
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 import time
@@ -15,6 +16,18 @@ from typing import Any, Callable, Mapping, Protocol, runtime_checkable
 import numpy as np
 
 from .viewport import Anchor, VAnchor, ViewportLayout, capture_canvas
+
+
+page_observation = ContextVar("page_observation", default=False)
+
+
+def capture_page(capture, context):
+    """Request one new menu frame. Scope the wait budget to this call only."""
+    token = page_observation.set(True)
+    try:
+        return capture(context)
+    finally:
+        page_observation.reset(token)
 
 
 @dataclass(frozen=True, slots=True)
@@ -526,6 +539,9 @@ class CallableDevicePort:
     ) -> bool:
         if self._wait_if_paused():
             return False
+        # An Android pause can outlive the settlement that requested this tap.
+        from .settlement_watch import before_input
+        before_input()
         self.action_epoch += 1
         tx, ty = self._to_target_xy(x, y, anchor, v_anchor)
         try:
@@ -547,6 +563,8 @@ class CallableDevicePort:
     ) -> bool:
         if self._wait_if_paused():
             return False
+        from .settlement_watch import before_input
+        before_input()
         self.action_epoch += 1
         sx1, sy1 = self._to_target_xy(x1, y1, anchor, v_anchor)
         sx2, sy2 = self._to_target_xy(x2, y2, anchor, v_anchor)

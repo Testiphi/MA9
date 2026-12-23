@@ -30,6 +30,67 @@ class Control:
                     and max(abs(x-y) for x, y in zip(self.point, previous.point)) <= 6)
 
 
+class EarnedReveal:
+    """One explicit animation skip, only within a caller-confirmed race result.
+
+    Use consecutive observations from the settlement loop. The cards move,
+    but the header and prompt must be stationary. No inferred tap on the art.
+    """
+    def __init__(self):
+        self.previous = None
+        self.used = False
+
+    def observe(self, index, frame, rows, *, capture=None):
+        from .currency_guard import is_forbidden_purchase_visual
+        from .passive_screen import reward_reveal
+        from .screen_risk import risk_words
+        from .vision import stable_control
+
+        previous, self.previous = self.previous, None
+        if self.used or not reward_reveal(frame, rows) or risk_words(rows):
+            return None
+        words = Evidence.for_frame(rows, frame)
+        prompt = only(w for w in words.words if w.text == "点击任意位置跳过")
+        if (not prompt or len(words.words) != sum(bool(compact(w.get("text"))) for w in rows)
+                or words.all_text.count("跳过") != 1
+                or re.search("名人堂|选择|挑选|任选|获取|开包|解锁|消耗|付费|升级|二选|限时|前往", words.all_text)):
+            return None
+        layout = action_layout(frame)
+        x, y = prompt.point
+        # A blank transition can retain the OCR label for an instant. Require
+        # light strokes on dark background across the whole prompt, allowing
+        # the same warm white point as the other host controls.
+        footer = frame[y-16:y+16, x-112:x+112]
+        if footer.shape[:2] != (32, 224):
+            return None
+        bright = (footer.min(axis=2) >= 124) & (footer.max(axis=2) >= 160)
+        if not .045 <= bright.mean() <= .53 or any(
+                bright[:, start:start+56].mean() < .02 for start in range(0,224,56)):
+            return None
+        if (not control_allowed(frame, rows, prompt.point, pad_x=154, pad_y=40)
+                or has_blue_token_pixels(frame, (x-148, y-27, 296, 54), min_hits=2)[0]):
+            return None
+        control = Control("reward.reveal", "skip", prompt.point, layout)
+        self.previous = (index, control, frame.copy())
+        if not previous or previous[0]+1 != index or not control.stable_with(previous[1]):
+            return None
+        frames = [previous[2], self.previous[2]]
+        if capture is not None:
+            fresh = capture()
+            if action_layout(fresh) != layout or is_forbidden_purchase_visual(fresh):
+                self.previous = None
+                return None
+            frames.append(fresh)
+        for box, edge in (((484, 14, 312, 108), "top"), ((491, 636, 298, 55), "bottom"),
+                          ((1012, 614, 253, 91), "bottom")):
+            left, top, width, height = layout.roi_xywh_to_canvas(box, "center", v_anchor=edge)
+            if not stable_control(frames, (top, left, width, height)):
+                self.previous = None
+                return None
+        self.used, self.previous = True, None
+        return control.point
+
+
 def checked(frame, rows, obs, kind, point, identity=None, *, radius=(70, 26)):
     shop_grid = obs.node_id == "shop.packs" and kind in ("tab", "free")
     if not point or not control_allowed(frame, rows, point, pad_x=radius[0], pad_y=radius[1],

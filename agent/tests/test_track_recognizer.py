@@ -59,6 +59,21 @@ def _make_banner_frame(lit: bool = True, hud_alive: bool = False) -> np.ndarray:
 
 
 class TrackRecognizerTest(unittest.TestCase):
+    def test_osaka_banner_variant_requires_city_and_reviewed_alias(self):
+        from ma9_agent.mp_runtime import strategy_decision
+        title = "欢迎来到櫻花港"
+        for name in ("multiplayer", "all_261"):
+            catalog = load_race_strategies(ROOT / f"data/generated/{name}_strategies_v2.json")
+            reader = TrackRecognizer(catalog)
+            hit = reader.recognize_from_lines(["樱花港", title, "1圈"], banner_lit=True)
+            self.assertEqual((hit.city, hit.track, hit.raw_text), ("樱花港", "WELCOME TO OSAKA", title))
+            self.assertEqual(hit.method, "exact_cn_variant_with_city")
+            doc, reason = strategy_decision(catalog, hit, True, ("scouted", "verified_live"))
+            self.assertEqual((reason, doc["event_id"]), ("matched", 294))
+            for rows in ([title], ["花都疾驰", title], ["樱花港", title+"夜间"], ["樱花港", "来到櫻花港"]):
+                self.assertFalse(reader.recognize_from_lines(rows).in_strategy_catalog)
+        self.assertFalse(TrackRecognizer().recognize_from_lines(["樱花港", title]).in_strategy_catalog)
+
     def test_harbor_run_city_specific_alias(self):
         from ma9_agent.mp_runtime import strategy_decision
         for name in ("multiplayer", "all_261"):

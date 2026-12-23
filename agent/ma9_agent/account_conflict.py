@@ -5,8 +5,9 @@ from __future__ import annotations
 import re
 from typing import Any, Callable
 
+from .currency_guard import is_forbidden_purchase_visual
 from .device_port import DevicePort, StoragePaths
-from .popup_vision import find_modal_pink_close_x, is_modal_top_bar_dimmed
+from .popup_vision import concurrent_login_title, find_modal_pink_close_x, is_modal_top_bar_dimmed
 from .screen_evidence import merged
 from .screen_risk import PRICE_OR_CONFIRMATION, SPEND, spend_text, store_grid
 from .td_hud_reader import is_race_hud_alive
@@ -85,7 +86,7 @@ def account_conflict_from_ocr(words: list[dict[str, Any]]) -> dict[str, Any]:
     """Require both the conflict title and its other-device explanation."""
     reliable = [row["text"] for row in words if row.get("confidence", 0) >= .60]
     text = re.sub(r"\s+", "", "".join(reliable))
-    title = "并行存取行为" in text
+    title = concurrent_login_title(text)
     other_device = ("另一台设备登录" in text or "其他设备登录" in text)
     return {
         "status": "account_logged_in_elsewhere" if title and other_device else "not_detected",
@@ -99,7 +100,8 @@ def account_conflict_from_ocr(words: list[dict[str, Any]]) -> dict[str, Any]:
 
 def _unsafe_dialog(frame, rows):
     text = merged(rows)
-    return (SPEND.search(text) or SPEND.search(spend_text(rows, frame=frame))
+    return (is_forbidden_purchase_visual(frame, bgr=True)
+            or SPEND.search(text) or SPEND.search(spend_text(rows, frame=frame))
             or PRICE_OR_CONFIRMATION.search(text) or store_grid(rows, frame=frame)
             or any(token in text for token in _UNSAFE_CONFLICT_TOKENS))
 
@@ -148,6 +150,7 @@ def handle_account_conflict_reconnect(
     attempt: int = 1,
     max_reconnects: int = 2,
     sleep_chunk_s: float = 1.0,
+    on_stable_wallet: Callable[[tuple[int, int]], None] | None = None,
 ) -> tuple[bool, str]:
     """Execute the configured 4-mode account-conflict policy (``stop`` / ``immediate`` / ``30m`` / ``60m``).
 
@@ -176,6 +179,16 @@ def handle_account_conflict_reconnect(
         return False, "account_conflict_retry_limit"
 
     cycle = getattr(context, "basic_cycle", None)
+
+    def _online(status, balances):
+        # An automatic login observed after the wait starts a new online segment
+        # just like a confirmed login after closing the conflict dialog.
+        blue, coins = balances
+        if on_stable_wallet is not None:
+            on_stable_wallet((blue, coins))
+        state = "已在线" if status == "already_online" else "重连成功"
+        emit(f"[顶号处理] {state} · 两帧核对页面及余额（蓝币 {blue:,} · 金币 {coins:,}），恢复任务")
+        return True, status
 
     def _observe_canvas():
         canvas = port.capture()
@@ -246,8 +259,7 @@ def handle_account_conflict_reconnect(
                     or online.balances != obs3.balances or online.node_id != obs3.node_id):
                 emit("[顶号处理] 等待结束后在线画面不稳定，已安全停机")
                 return False, "post_wait_screen_changed"
-            emit("[顶号处理] 已在线 · 两帧核对余额及页面，恢复任务")
-            return True, "already_online"
+            return _online("already_online", online.balances)
         t3 = verified_conflict_close_target(c3, r3)
         if t3 is None:
             emit("[顶号处理] 等待结束后画面已非顶号弹窗，为防误触已安全停机")
@@ -322,11 +334,7 @@ def handle_account_conflict_reconnect(
             promo_frame = pending_promo_pt = None
             lobby = (obs_f.node_id, obs_f.balances)
             if previous_lobby == lobby:
-                b_blue, b_coin = obs_f.balances
-                emit(
-                    f"[顶号处理] 重连成功，已确认回到游戏界面（蓝币 {b_blue:,} · 金币 {b_coin:,}），恢复执行任务"
-                )
-                return True, "reconnected"
+                return _online("reconnected", obs_f.balances)
             previous_lobby = lobby
             continue
         previous_lobby = None

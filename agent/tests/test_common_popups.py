@@ -332,6 +332,37 @@ class DismissCommonPopupsRuntimeTest(unittest.TestCase):
             local.side_effect = [[_word("08")], [_word("09")]]
             self.assertIsNone(detect(img, labels).target)
             local.side_effect = None
+            # During the highlight the small token ribbon can fit a taller
+            # rectangle with weaker OCR. It must not authorize a close.
+            blurred = labels[:-1]+[_word("蓝币", (1042, 222, 46, 26), .878)]
+            unstable = detect(img, blurred)
+            self.assertIsNone(unstable.target)
+            self.assertEqual(unstable.action, PopupActionKind.ABORT_SAFE)
+            self.assertIn("pass_ribbon_wait", unstable.metadata)
+            for fault in ("价格", "取消", "¥", "购买", "3"):
+                bad = detect(img, blurred+[_word(fault, (990, 225, 32, 22), .02)])
+                self.assertIsNone(bad.target)
+                self.assertNotIn("pass_ribbon_wait", bad.metadata)
+            raw = classify_common_popup(blurred, frame=img, allow_settlement=True)
+            _, _, initial = pop.review_pass_sample(
+                ctx, img, blurred, raw, capture_fn=lambda _: img.copy(),
+                ocr_fn=lambda *_: labels, sleep=lambda _: None)
+            self.assertEqual(initial.target, det.target)
+            for sequence, ok in (([blurred, labels, labels], True),
+                                 ([blurred, labels, blurred], False),
+                                 ([blurred, labels+[_word("确认", (40, 60, 30, 14), .01)]], False),
+                                 ([blurred, blurred], False)):
+                fresh = iter(sequence)
+                frames = iter([img.copy() for _ in sequence]+[np.zeros_like(img)])
+                with patch("ma9_agent.common_popups.click", return_value=True) as tap:
+                    result = pop.close_verified_pass_unlock(
+                        ctx, img, det, capture_fn=lambda _: next(frames), sleep=lambda _: None,
+                        first_words=labels, ocr_fn=lambda *_: next(fresh))
+                    self.assertEqual(result is None, ok)
+                    if ok:
+                        tap.assert_called_once_with(ctx, *det.target)
+                    else:
+                        tap.assert_not_called()
             for mode in ("ok","level","price","tile","missing_first"):
                 frames = iter([wrong if mode=="tile" else img.copy(), np.zeros_like(img)])
                 second = list(labels)
@@ -349,6 +380,106 @@ class DismissCommonPopupsRuntimeTest(unittest.TestCase):
                     else:
                         self.assertTrue(reason, mode)
                         tap.assert_not_called()
+
+    def test_pass_level_only_recovers_overlapping_caption_ink_with_agreeing_digits(self):
+        from unittest.mock import patch
+        from ma9_agent import common_popups as pop
+        ctx, _ = self._make_context()
+        frame = _blank_bgr()
+        frame[132:160, 551:557] = (0, 210, 255)
+        frame[127:174, 569:587] = frame[127:174, 606:636] = 255
+
+        def level(text, *, box=(546,120,100,62), score=.76, other="15"):
+            words = [_word("级别", (481,129,89,51)), _word(text, box, score),
+                     _word("现已解锁", (634,132,162,46))]
+            with patch("ma9_agent.selection_runtime.read_ocr_region",
+                       side_effect=[[_word("15")], [_word(other)]]):
+                return pop._pass_level(ctx, frame, words)
+
+        self.assertEqual(level("J15"), 15)
+        self.assertEqual(level("」15"), 15)
+        for bad in ("¥15", "£15", "$15", "J1", "J16", "15J", "J150", "J1.5"):
+            self.assertIsNone(level(bad), bad)
+        self.assertIsNone(level("J15", other="16"))
+        self.assertIsNone(level("J15", score=.94))
+        self.assertIsNone(level("J15", box=(564,120,74,62)))
+        frame[133,552] = 255
+        self.assertIsNone(level("J15"))
+        frame[132:160, 551:557] = 0
+        self.assertIsNone(level("J15"))
+
+    def test_pass_toast_and_locked_token_need_fresh_uncovered_controls(self):
+        from unittest.mock import patch
+        from ma9_agent import common_popups as pop
+        from ma9_agent.device_port import StoragePaths
+        import cv2
+        ctx, _ = self._make_context()
+        storage = StoragePaths.desktop(ROOT)
+        raw = cv2.imdecode(np.fromfile(ROOT/"captures/多人游戏_结算_通行证升级.png",np.uint8),1)
+        frame = cv2.resize(raw,(1280,720))
+        frame[234:394,919:1082] = cv2.imdecode(
+            np.fromfile(storage.image_root/"daily_events/pass_token_card.png", np.uint8), 1)
+        frame[552:] = 0
+        rows = [_word("级别16",(474,116,176,70)), _word("现已解锁",(634,132,162,46)),
+                _word("已完成√",(213,644,128,33),.93), _word("级别16",(741,600,111,39)),
+                _word("还差146点传奇点数就能达到下",(877,591,333,31)), _word("级别",(1178,620,56,29)),
+                _word("蓝币",(1044,227,44,19))]
+        with patch("ma9_agent.vision_nodes.recognition_storage", return_value=storage):
+            self.assertEqual(pop._pass_toast_level(ctx, frame, rows), 16)
+            det = classify_common_popup(rows, frame=frame, allow_settlement=True)
+            self.assertIsNone(pop.pass_close_candidate(ctx, frame, rows, det).target)
+            self.assertEqual(det.action, PopupActionKind.ABORT_SAFE)
+            for text in ("价格","确认","取消","购买","出售","是否","登录","充值","重试","授权","£24","蓝币","8"):
+                bad = rows + [_word(text, (1003,227,31,18), .02)]
+                self.assertIsNone(pop._pass_toast_level(ctx, frame, bad), text)
+            self.assertIsNone(pop._pass_toast_level(ctx, frame, rows[:-1]+[_word("蓝币",(1044,227,44,19),.83)]))
+            frame[269:367,941:1060] = 0
+            self.assertIsNone(pop._pass_toast_level(ctx, frame, rows))
+
+    def test_pass_banner_is_discarded_before_collecting_two_fresh_controls(self):
+        import cv2
+        from unittest.mock import patch
+        from ma9_agent import common_popups as pop
+        from ma9_agent.vision_nodes import VisionNodes
+        ctx, _ = self._make_context()
+        ctx.run_recognition = VisionNodes(ROOT/"assets/resource").recognize
+        raw = cv2.imdecode(np.fromfile(ROOT/"captures/多人游戏_结算_通行证升级.png",np.uint8),1)
+        visible = cv2.resize(raw, (1280,720))
+        covered = visible.copy()
+        covered[552:] = 0
+        head = [_word("级别",(482,132,83,46)), _word("49",(554,121,92,61)),
+                _word("现已解锁",(633,131,163,51))]
+        toast = head + [_word("已完成√",(212,641,132,37)),
+                        _word("还差206点传奇点数就能达到下",(877,591,333,31)), _word("级别",(1178,620,56,29))]
+        labels = head + [_word("领取",(351,538,60,35)), _word("购买赛季通行证",(805,541,186,32))]
+        first = classify_common_popup(toast, frame=covered, allow_settlement=True)
+        self.assertEqual(first.reason, "unverified_season_pass")
+
+        def observe(sequence, expected):
+            frames = iter([img for img, _ in sequence]+[np.zeros_like(visible)])
+            words = iter([rows for _, rows in sequence])
+            io = dict(capture_fn=lambda _:next(frames), ocr_fn=lambda *_:next(words), sleep=lambda _:None)
+            with patch("ma9_agent.common_popups.click", return_value=True) as tap:
+                f, w, det = pop.review_pass_sample(ctx, covered, toast, first, **io)
+                tap.assert_not_called()
+                failure = pop.close_verified_pass_unlock(ctx, f, det, first_words=w, **io)
+                if expected:
+                    self.assertIsNone(failure)
+                    tap.assert_called_once_with(ctx, *det.target)
+                else:
+                    self.assertTrue(failure)
+                    tap.assert_not_called()
+
+        wait, ready = (covered,toast), (visible,labels)
+        observe([wait, ready, ready], True)
+        observe([wait]*8, False)
+        observe([ready, wait], False)
+        observe([(visible,[labels[0], _word("50",(554,121,92,61)), *labels[2:]])], False)
+        for risk in ("¥40", "确认", "充值", "门票", "断开连接"):
+            fault = _word(risk, (574,392,68,34), .01)
+            observe([(covered, toast+[fault])], False)
+            observe([(visible, labels+[fault])], False)
+            observe([ready, (visible, labels+[fault])], False)
 
     def test_solo_pass_closes_only_when_both_buttons_and_cross_are_unchanged(self):
         import cv2
@@ -384,6 +515,62 @@ class DismissCommonPopupsRuntimeTest(unittest.TestCase):
         no_cross = f.copy()
         no_cross[115:170,1080:1146] = 0
         self.assertTrue(close(final=no_cross))
+
+    def test_centered_pass_proves_three_frames_and_only_closes_the_header(self):
+        import cv2
+        from ma9_agent import common_popups as pop
+        from ma9_agent.device_port import AndroidContextBridge, CallableDevicePort, StoragePaths
+
+        raw = cv2.imdecode(np.fromfile(ROOT/"captures/多人游戏_结算_通行证升级.png", np.uint8), 1)
+        split = cv2.resize(raw, (1280, 720))
+        for h in (720, 802):
+            dy = (h-720)//2
+            f = np.zeros((h, 1280, 3), np.uint8)
+            f[dy:dy+720] = split
+            f[dy+510:dy+603,160:1120] = 0
+            f[dy+510:dy+603,489:791] = split[510:603,230:532]
+            labels = [_word(t, (x,y+dy,w,k)) for t,x,y,w,k in (
+                ("级别",482,132,83,46), ("49",554,121,92,61),
+                ("现已解锁",633,131,163,51), ("领取",610,538,60,35))]
+            sent = []
+            port = CallableDevicePort(capture_fn=lambda: f, ocr_fn=lambda *_: labels,
+                                     tap_fn=lambda x,y,*_: sent.append((x,y)) or True)
+            ctx = AndroidContextBridge(port, storage=StoragePaths.desktop(ROOT))
+
+            def candidate(frame, words):
+                raw = classify_common_popup(words, frame=frame, allow_settlement=True)
+                return pop.pass_close_candidate(ctx, frame, words, raw)
+
+            det = candidate(f, labels)
+            self.assertEqual(det.reason, pop.PASS_UNLOCK_CHECK)
+            self.assertEqual(det.metadata["pass_level"], 49)
+            self.assertTrue(det.metadata["pass_centered"])
+            self.assertEqual(det.target, (1120,144+dy))
+
+            def close(last=f, final=labels):
+                sent.clear()
+                frames, rows = iter((f, last, np.zeros_like(f))), iter((labels, final))
+                return pop.close_verified_pass_unlock(ctx, f, det, first_words=labels,
+                    capture_fn=lambda _: next(frames), ocr_fn=lambda *_: next(rows), sleep=lambda _: None)
+
+            self.assertIsNone(close())
+            self.assertEqual(sent, [det.target])
+            for cue in ("确认", "取消", "购买赛季通行证", "蓝币", "补油", "补票", "￥", "广告", "兑换", "售价"):
+                self.assertTrue(close(final=labels+[_word(cue,(380,342+dy,90,25),.01)]), cue)
+                self.assertEqual(sent, [])
+            for final in (labels[:-1], labels+[_word("5",(880,542+dy,20,26),.01)],
+                          [dict(w,text="50") if w["text"]=="49" else w for w in labels]):
+                self.assertTrue(close(final=final))
+                self.assertEqual(sent, [])
+            for y,x,w,k in ((121,1084,68,55),(125,480,70,48),(125,630,172,48),(532,604,70,53)):
+                missing = f.copy()
+                missing[dy+y:dy+y+k,x:x+w] = 0
+                self.assertTrue(close(missing))
+                self.assertEqual(sent, [])
+            extra = f.copy()
+            extra[dy+525:dy+590,853:994] = (0,215,250)
+            self.assertTrue(close(extra))
+            self.assertEqual(sent, [])
 
     def test_league_offer_only_allows_the_verified_white_cross(self):
         import cv2

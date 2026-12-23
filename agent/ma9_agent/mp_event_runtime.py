@@ -15,7 +15,10 @@ from .mp_control import touch_swipe
 from .viewport import action_layout, layout_of_frame, snapshot_canvas
 from .vision import changed_fraction, control_pixels
 from .mp_event_pool import Event, order_eligible
-from .mp_event_rewards import SETTLEMENT_ANCHORS, promotion_card, receipt_ready, reward_layout, settlement_button
+from .mp_event_rewards import (
+    SETTLEMENT_ANCHORS, promotion_card, ranked_trial_receipt, receipt_ready, reward_layout,
+    settlement_button, token_receipt,
+)
 from .mp_event_screen import (
     LIMITS, TRIAL_TIERS, _back_arrow, _intro_button, _same_body, _same_entry, _same_view, _tail,
     locate_entry, read_event_lobby, words_in,
@@ -243,15 +246,17 @@ class EventSession:
         self.guard.check()
         return self.car.score if self.car and text in (str(self.car.score), f"{self.car.score:,}") else None
 
-    def _promotion_pair(self, first, layout, prior):
-        """Discard a noisy crest. Keep the expected league and award across retries."""
+    def _promotion_pair(self, first, layout, prior, *, after_preview=False):
+        """Discard incomplete observations without losing the tier or amount."""
         pending = identity = None
+        storage = getattr(self.guard.context, "storage", None)
         for index in range(6):
             sample = first if not index else self.guard.read("event_promotion_verify")
             if action_layout(sample.frame) != layout:
                 raise Halt("event_reward_changed")
             weak = []
-            reward = promotion_card(sample, crest_noise=weak)
+            reward = promotion_card(sample, crest_noise=weak, images=getattr(storage, "image_root", None),
+                                    revealing=weak if after_preview else None)
             current = (reward.league, reward.amount) if reward else weak[0] if weak else None
             if identity is not None and current != identity:
                 raise Halt("event_reward_changed")
@@ -273,7 +278,7 @@ class EventSession:
             pending = reward
         raise Halt("event_reward_changed")
 
-    def promotion_reward(self, row, frame, words, det):
+    def promotion_reward(self, row, frame, words, det, *, allow_skip=True):
         """A promotion must follow a confirmed race and advance to the next trial league."""
         if (self.event is not Event.TRIAL or not row["result_confirmed"] or not row["race_finished"]
                 or row.get("event_promotion") or not self.lobby):
@@ -296,7 +301,11 @@ class EventSession:
         first = self.guard.observe(frame, words, "event_promotion")
         before = self.lobby.league
         prior = -1 if self.lobby.unranked else TRIAL_TIERS.index(before) if before in TRIAL_TIERS else None
-        verified = self._promotion_pair(first, layout, prior)
+        after_preview = ranked_trial_receipt(row)
+        if after_preview and (self.lobby.unranked or before != row["player_league"]
+                              or self.lobby.rating != row["lobby"]["rating"]):
+            raise Halt("event_reward_league_changed")
+        verified = self._promotion_pair(first, layout, prior, after_preview=after_preview)
         if not verified:
             return False
         reward, second = verified
@@ -304,15 +313,43 @@ class EventSession:
                                       _panel(second.frame, (256, 568, 155, 208), "center", "center"),
                                       _panel(second.frame, (620, 1028, 206, 65), "right", "bottom")])
         self.guard.tap(reward.target, "event_promotion_reward")
-        for delay in (2.3, .45, .45, .45):
-            self.guard.wait(delay)
-            receipt = self.guard.read("event_promotion_receipt")
-            if receipt_ready(receipt, reward.amount):
-                break
-        else:
-            raise Halt("event_reward_receipt_missing")
+        self._await_promotion_receipt(row, reward.amount, layout, allow_skip=allow_skip)
         row["event_promotion"] = dict(league=reward.league, blue_tokens=reward.amount)
         return True
+
+    def _await_promotion_receipt(self, row, amount, layout, *, allow_skip=True):
+        """The lobby can be visible for several seconds before the actual receipt."""
+        from .currency_guard import is_forbidden_purchase_visual
+        from .reward_controls import EarnedReveal
+        from .screen_risk import spend_text, store_grid
+
+        reveal = EarnedReveal()
+        deadline = time.monotonic() + 10
+        delay = .65
+        for index in range(36):
+            self.guard.wait(delay)
+            sample = self.guard.read("event_promotion_receipt")
+            frame, words = sample.frame, sample.words
+            if (time.monotonic() >= deadline or action_layout(frame) != layout
+                    or risk_words(words) not in ((), ("蓝币",))
+                    or PRICE_OR_CONFIRMATION.search(spend_text(words, frame=frame))
+                    or is_forbidden_purchase_visual(frame) or store_grid(words, frame=frame)):
+                raise Halt("event_reward_receipt_missing")
+            text = merged(words)
+            opening = "点击任意位置跳过" in text
+            delay = .065 if opening else .24
+            if not opening and "继续" not in text:
+                continue
+            ready, other = token_receipt(sample, amount, wait_for_art=opening)
+            if ready:
+                return
+            if other and allow_skip:
+                point = reveal.observe(index, frame, other,
+                                       capture=lambda: self.guard.capture("event_promotion_skip_check"))
+                if point:
+                    self.guard.tap(point, "event_promotion_skip")
+                    row["animation_skips"] = row.get("animation_skips", 0) + 1
+        raise Halt("event_reward_receipt_missing")
 
     def advance_promotion_receipt(self, row, frame, words, det):
         """Only the exact token receipt, then an optional separate coin card."""
@@ -345,11 +382,43 @@ class EventSession:
         self.guard.wait(1.2)
         return "tokens"
 
+    def _part_showcase_key(self, row, image, labels, point):
+        """Allow passive '升级' or verified red-trade-coin pills ONLY on earned free reward showcases."""
+        if not row.get("result_confirmed"):
+            return None, None
+        from .mp_event_rewards import _classic_receipt_page
+        from .screen_evidence import Evidence
+        rows = Evidence.for_frame(labels, image)
+        if "你获得了这些奖励" not in rows.all_text:
+            return None, None
+        if "升级" in rows.all_text or "交易价格" in rows.all_text:
+            from .mp_event_rewards import _promotion_proof
+            if not _promotion_proof(row) or row.get("purchase_guard"):
+                return None, None
+            det = classify_common_popup(labels, frame=image, allow_settlement=True)
+            storage = getattr(self.guard.context, "storage", None)
+            if storage is None:
+                from .device_port import StoragePaths
+                storage = StoragePaths.desktop(self.slot_root)
+            checked = _classic_receipt_page(image, labels, det, storage=storage, carousel=True)
+            if checked and checked[0] == point:
+                proof = checked[1]
+                if "升级" in rows.all_text:
+                    if isinstance(proof, str) and proof.startswith("parts:"):
+                        return "showcase", proof
+                elif isinstance(proof, tuple) and proof:
+                    return "showcase", proof
+        return None, None
+
     def ready_to_continue(self, row, frame, words, point):
-        key = settlement_button(frame, words, point)
+        # The generic price guard must reject even a passive trade caption.
+        # Prove the entire earned receipt first. Any unproved price still halts.
+        key, part_proof = self._part_showcase_key(row, frame, words, point)
+        if not key:
+            key = settlement_button(frame, words, point)
         if not key:
             return False
-        layout = reward_layout(words, frame=frame)
+        layout = (part_proof,) if part_proof else reward_layout(words, frame=frame)
         if key == row.get("event_last_continue"):
             previous = row.get("event_last_layout")
             if not previous or not layout or len(previous) == len(layout):
@@ -377,14 +446,31 @@ class EventSession:
                 return False
         if det and det.kind != CommonPopupKind.SETTLEMENT_CONTINUE:
             raise Halt("event_settlement_changed")
-        if (not det or det.target != point or settlement_button(fresh, sample.words, point) != key
-                or reward_layout(sample.words, frame=fresh) != layout):
+        if part_proof:
+            fresh_key, fresh_parts = self._part_showcase_key(row, fresh, sample.words, point)
+            fresh_layout = (fresh_parts,) if fresh_parts else ()
+        else:
+            fresh_key = settlement_button(fresh, sample.words, point)
+            fresh_layout = reward_layout(sample.words, frame=fresh)
+        if not det or det.target != point or fresh_key != key or fresh_layout != layout:
             return False
         x, y = point
         before, after = (f[y-20:y+20, x-80:x+80] for f in (frame, fresh))
         if changed_fraction(before, after) > .04:
             return False
-        self._unchanged(fresh, [(y-20, x-80, 160, 40)], settlement=key)
+        if part_proof:
+            fresh = _snapshot(fresh)
+        last = self._unchanged(fresh, [(y-20, x-80, 160, 40)], settlement=key)
+        if isinstance(part_proof, tuple):
+            from .mp_event_rewards import stable_trade_strips
+            if not stable_trade_strips((frame, fresh, last), part_proof):
+                raise Halt("event_settlement_changed")
+        elif part_proof:
+            # A new card or a purchase panel can leave the header and footer
+            # intact. Verify the entire earned page again on the final frame.
+            proof = self.guard.read("event_part_verify", frame=last)
+            if self._part_showcase_key(row, last, proof.words, point) != (key, part_proof):
+                raise Halt("event_settlement_changed")
         row.update(event_last_continue=key, event_last_layout=layout)
         return True
 
@@ -394,6 +480,17 @@ class EventSession:
             if attempt:
                 self.guard.wait(.35)
             sample = self.guard.read(stage)
+            if stage in ("event_entry", "event_hub_verify") and risk_words(sample.words):
+                from .common_popups import navigation_wait, recheck_hub
+                popup = classify_common_popup(sample.words, frame=sample.frame, allow_settlement=True)
+                if navigation_wait(sample.frame, sample.words, popup) == "recheck_price":
+                    reviewed = recheck_hub(
+                        self.guard.context, sample.frame, sample.words,
+                        capture_fn=lambda _: self.guard.capture(stage),
+                        ocr_fn=self.guard.ocr_fn, sleep=self.guard.wait)
+                    if not reviewed:
+                        raise Halt("event_entry_changed")
+                    sample = self.guard.observe(*reviewed, stage)
             require_clear(sample)
             if self.amounts and any(v is not None and v != old
                                     for v, old in zip((sample.blue, sample.coins), self.amounts)):
@@ -409,7 +506,11 @@ class EventSession:
         return self._intro(require_hub=True)[0]
 
     def _intro(self, *, allow_hub=True, require_hub=False):
-        from .mp_hub import reward_neighbor_pending, stable_neighbor_entry
+        from .button_frames import retry_delay
+        from .mp_hub import reward_neighbor_pending, stable_neighbor_entry, selected_tab_fractions
+        from .mp_hub import COUNTDOWN_RECHECK_SECONDS, adjacent_countdown
+        opened = time.monotonic()
+        advanced = False
         first = self._entry_read("event_entry")
         entry = locate_entry(first.words, self.event, frame=first.frame)
         pending = self.event == Event.TRIAL and reward_neighbor_pending(first.words, first.frame)
@@ -418,43 +519,81 @@ class EventSession:
         if entry or pending:
             if pending:
                 other = first
+                def tab_sample(image):
+                    return [round(v, 3) for v in selected_tab_fractions(image)]
+
+                samples = [tab_sample(first.frame)]
+
                 def read_neighbor():
                     nonlocal other
-                    self.guard.wait(.18)
+                    # The white tab sweep can otherwise alias the OCR cadence.
+                    self.guard.wait(retry_delay(len(samples)-1))
                     other = self._entry_read("event_hub_verify")
+                    samples.append(tab_sample(other.frame))
                     return other.frame, other.words
                 second = stable_neighbor_entry(
                     first.frame, first.words, read_neighbor,
                     lambda words, frame: locate_entry(words, self.event, frame=frame), _same_entry)
+                if not second:
+                    self._note("event_hub_verify", tab_samples=samples)
             else:
                 other = self._entry_read("event_hub_verify")
                 second = locate_entry(other.words, self.event, frame=other.frame)
                 if not _same_entry(entry, second):
-                    raise Halt("event_entry_changed")
+                    if (not second or self.event is not Event.TRIAL or not self.limit
+                            or not _same_entry(replace(entry, remaining=second.remaining), second)
+                            or not adjacent_countdown(entry.remaining, second.remaining, time.monotonic() - opened)):
+                        raise Halt("event_entry_changed")
+                    # The straddling frames cannot count as the required stable pair.
+                    other = self._entry_read("event_hub_verify")
+                    third = locate_entry(other.words, self.event, frame=other.frame)
+                    if (not _same_entry(second, third)
+                            or not _same_entry(replace(entry, remaining=second.remaining), third)
+                            or time.monotonic() - opened > COUNTDOWN_RECHECK_SECONDS):
+                        raise Halt("event_entry_changed")
+                    advanced = True
+                    second = third
+                    self._note("event_hub_verify", countdown_rechecked=True)
             if not second:
                 raise Halt("event_entry_changed")
+            entry = second
             self._unchanged(other.frame, second.panels)
             self.guard.tap(second.point, "event_hub")
             self.guard.wait(2.1)
             first = self._entry_read("event_intro")
         previous = None
-        for attempt in range(10 if self.idle_recovery else 5):
+        anchor = None
+        consecutive = 0
+        for attempt in range(10 if self.idle_recovery else 8):
             if attempt:
-                self.guard.wait(.23 if attempt < 5 else 1.)
+                self.guard.wait(retry_delay(attempt - 1) if attempt < 8 else 1.)
                 first = self._entry_read("event_intro_verify")
             lobby = read_event_lobby(first.words, first.frame, self.event)
-            if lobby and (entry and (entry.title, entry.remaining) != (lobby.title, lobby.remaining)
-                          or self.title and self.title != lobby.title):
+            if lobby and (entry and entry.title != lobby.title or self.title and self.title != lobby.title):
                 raise Halt("event_cycle_changed")
+            if entry and lobby and entry.remaining != lobby.remaining:
+                if (advanced or pending or self.event is not Event.TRIAL or not self.limit
+                        or not adjacent_countdown(entry.remaining, lobby.remaining, time.monotonic() - opened)):
+                    raise Halt("event_cycle_changed")
+                advanced = True
+                entry = replace(entry, remaining=lobby.remaining)
+                self._note("event_intro_verify", countdown_rechecked=True)
             if lobby and lobby.milestone_score is not None and _intro_button(first.frame):
                 if self.last_score is not None and lobby.milestone_score < self.last_score:
                     raise Halt("event_score_regressed")
-                if previous == lobby:
+                if anchor is None:
+                    anchor = lobby
+                if advanced and (time.monotonic() - opened > COUNTDOWN_RECHECK_SECONDS or lobby.unranked
+                                 or replace(anchor, remaining=lobby.remaining) != lobby):
+                    raise Halt("event_cycle_changed")
+                consecutive = consecutive + 1 if previous == lobby else 1
+                if consecutive >= (3 if advanced else 2):
                     self.title = lobby.title
                     return lobby, first
                 previous = lobby
             else:
                 previous = None
+                consecutive = 0
         raise Halt("event_intro_unverified")
 
     def _leave_car_list(self, *, rejected, expected_blue=None):
@@ -656,9 +795,14 @@ class EventSession:
         """Sample the marquee cheaply, then run the entire guard on the chosen frame."""
         from .mp_classic_screen import MP_DETAIL_PLAY_BTN_ROI_720P, _lime_pixel_fraction
         from .mp_detail_match import moving_nameplate, nameplate_area
-        end = time.monotonic() + 3.6
+        # One complete Supra title scroll takes about 5.45 s on MuMu.
+        # Let the final trial check observe one period including a fresh
+        # stationary pair. No additional start attempt or OCR fallback.
+        final_trial = self.event is Event.TRIAL and stage == "event_start_verify"
+        limit = 52 if final_trial else 26
+        end = time.monotonic() + (6.2 if final_trial else 3.6)
         prior = None
-        for i in range(26):
+        for i in range(limit):
             current = self.guard.capture(stage)
             layout = action_layout(current)
             if layout is None:
@@ -671,12 +815,13 @@ class EventSession:
             if not state and _lime_pixel_fraction(current[py:py+ph,px:px+pw]) >= .45:
                 x,y,r,b = nameplate_area(layout)
                 patch = current[y:b, x:r]
-                if prior is not None and prior.shape == patch.shape and changed_fraction(prior, patch) <= .02:
+                if (prior is not None and prior.shape == patch.shape
+                        and changed_fraction(prior, patch) <= (.01 if final_trial else .02)):
                     break
                 prior = patch.copy()
             else:
                 prior = None
-            if i < 25:
+            if i + 1 < limit:
                 self.guard.wait(.12)
         # Never use a motion measurement as authority for an input or skip OCR.
         sample = self._read(stage, frame=current)
@@ -809,6 +954,7 @@ class EventSession:
         direct = isinstance(self.car_slots, SlotOrder)
         trial = self.event is Event.TRIAL
         if direct:
+            row["event_slot_order"] = list(self.car_slots)
             positions = series_positions(row["event_pages"], trial)
             if not positions:
                 raise Halt("event_positions_unverified")

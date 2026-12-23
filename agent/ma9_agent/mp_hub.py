@@ -45,6 +45,82 @@ def selected_tab_fractions(frame):
     return (tab, club) if tab is not None and club is not None else (0., 1.)
 
 
+def _hub_sweep(frame):
+    """Identify the painted MP tab and purple end-card animation before OCR."""
+    from .currency_guard import is_forbidden_purchase_visual
+    from .mp_closed import _gold_button, _pulsing_closed_badge
+    layout = action_layout(frame)
+    if not layout or layout.canvas_width != 1280 or layout.canvas_height not in (720,802):
+        return None
+    # Keep this cheap outside the hub. No price, text or control is edited.
+    band = frame[-118:-109,694:835,:3]
+    if not band.size:
+        return None
+    b,g,r = band.transpose(2,0,1)
+    if ((r>220) & (g<108) & (b<172)).mean() < .32:
+        return None
+    tab, club = selected_tab_fractions(frame)
+    point = layout.point_to_canvas((925,527), "center", v_anchor="center")
+    if club >= .68 or is_forbidden_purchase_visual(frame):
+        return None
+    if tab <= .28:
+        # The selected tab can fade through cream before becoming white.
+        # Discard this frame only. Never count it as a selected tab or use
+        # its colours to reinterpret a currency glyph or authorize a tap.
+        b, g, r = frame[-90:-35,690:810,:3].transpose(2,0,1)
+        pale = (r >= 248) & (g >= 235) & (b >= 190) & (b < 220)
+        if club <= .35 and pale.mean() >= .80 and _pulsing_closed_badge(frame,point):
+            return True
+        return None
+    if _pulsing_closed_badge(frame,point,require_glint=True):
+        return True
+    if not _pulsing_closed_badge(frame,point):
+        return None
+    # Midway through its bob, the trial crest rasterizes a star as a yen
+    # sign. Wait for a different phase before reading the whole screen.
+    # Neither a price read nor a tap is ever cleared by these pixels.
+    from .screen_risk import trial_star_tops
+    if trial_star_tops(frame, 640, layout.extra_height // 2) == (6, 6):
+        return True
+    return bool(tab < .88 or club > .35 or not _gold_button(frame,point))
+
+
+def settled_hub_capture(frame, capture, wait):
+    """Wait out the timed sweep. No frame from here authorizes any input.
+
+    Read the next whole frame through the normal OCR and currency guards.
+    A different page or visible purchase panel interrupts the wait immediately.
+    """
+    from time import monotonic
+    from .vision import stable_control
+    if _hub_sweep(frame) is not True:
+        return frame
+    # The tab reflection, rank stars and reward button animate independently.
+    # Sample at different intervals and bound slow captures as well as retries.
+    deadline = monotonic() + 4.0
+    ready = None
+    for i in range(24):
+        if monotonic() >= deadline:
+            return None
+        wait((.11, .15, .12, .17)[i % 4])
+        fresh = capture()
+        sweep = _hub_sweep(fresh)
+        if sweep is None:
+            return fresh
+        if monotonic() >= deadline:
+            return None
+        if sweep:
+            ready = None
+            continue
+        if ready is not None and fresh.shape == ready.shape:
+            h = fresh.shape[0]
+            regions = ((h-118,690,147,85),(501+(h-720)//2,797,256,52))
+            if all(stable_control((ready,fresh),rect) for rect in regions):
+                return fresh
+        ready = fresh.copy()
+    return None
+
+
 def _countdown(words):
     def valid(text):
         match = _CLOCK.fullmatch(text)
@@ -53,6 +129,28 @@ def _countdown(words):
         days, hours, h, m = map(int, (v or 0 for v in match.groups()))
         return hours < 24 and m < 60 and days + hours + h + m > 0
     return only(t for t, _, _ in words if valid(t))
+
+
+COUNTDOWN_RECHECK_SECONDS = 12
+
+
+def adjacent_countdown(before: str, after: str, elapsed: float) -> bool:
+    """A single elapsed display unit is a reason to recheck, never a stable pair."""
+    if (not isinstance(before, str) or not isinstance(after, str)
+            or not 0 <= elapsed <= COUNTDOWN_RECHECK_SECONDS):
+        return False
+    old, new = _CLOCK.fullmatch(before), _CLOCK.fullmatch(after)
+    if not old or not new or (old[1] is None) != (new[1] is None):
+        return False
+
+    def units(match):
+        if match[1] is not None:
+            days, hours = int(match[1]), int(match[2])
+            return days * 24 + hours if days and hours < 24 else 0
+        hours, minutes = int(match[3]), int(match[4])
+        return hours * 60 + minutes if hours < 24 and minutes < 60 else 0
+
+    return units(old) - 1 == units(new) > 0
 
 
 def _hub_context(rows, frame=None) -> tuple[Evidence, int, int, int]:
@@ -232,6 +330,11 @@ def active_pair_before_reward(rows, frame):
     from .mp_closed import ended_right_card
     if ended_right_card(frame, rows, allow_pulse=True) != 3:
         return None
+    return _active_pair_labels(rows, frame)
+
+
+def _active_pair_labels(rows, frame):
+    """Only the two series labels. Entry also requires a verified selected tab."""
     ev, dx, dy, _ = _hub_context(rows, frame)
     body = tuple(ev.region((dx, 63+dy, 1280+dx, 568+dy), 0))
     if any(any(tag in w.text for tag in ("周末", "资格赛", "尚未开放", "擂台", "对决")) for w in body):

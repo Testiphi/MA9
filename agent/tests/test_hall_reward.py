@@ -12,6 +12,82 @@ from ma9_agent.hall_reward import reward_images
 
 
 class HallRewardTests(unittest.TestCase):
+    def test_equal_gold_cards_during_a_reveal_are_separate_slots(self):
+        from ma9_agent.hall_reward import PreviewCredits, preview_coins, hall_cards
+        from ma9_agent.mp_event_rewards import CREDIT_ART
+        from ma9_agent.vision import load_template
+        from test_mp_event_runtime import word
+        directory = Path(__file__).resolve().parents[2]/"assets/resource/image"
+        icon = load_template(directory, *CREDIT_ART)
+        h,w = icon.shape[:2]
+        for height in (720,802):
+            frame = np.zeros((height,1280,3), np.uint8)
+            cy = height//2
+            rows = [word("名人堂",220,55),word("狂野之星组",255,98),word("点击任意位置跳过",640,height-55)]
+            for cx in (74,357,640):
+                rows.extend([word("金币",cx+77,cy-136),word("28,888",cx,cy+95)])
+                x, y = cx+4-w//2, cy-26-h//2
+                frame[y:y+h,x:x+w] = icon
+            frame[y+3*h//4:y+h,x-12:x+w+12] = (252,242,78)
+            credits = PreviewCredits()
+            for n in (2,3,2):
+                value = preview_coins(frame,rows[:3+2*n],directory)
+                self.assertEqual(value,(28888,)*n)
+                credits.observe(value)
+            self.assertEqual(credits.total,86664)
+            self.assertIsNone(hall_cards(frame,rows,directory))
+            self.assertIsNone(preview_coins(frame,rows+[word("支付",550,400,.02)],directory))
+            frame[y:y+h,x:x+w] = 0
+            self.assertIsNone(preview_coins(frame,rows,directory))
+
+    def test_trade_sequence_allows_small_box_jitter_without_value_or_position_drift(self):
+        from ma9_agent.daily_loot import TradePage
+        from ma9_agent.mp_event_rewards import MilestoneCurrencies
+        def sample(x=74, value="40", coins=88000, target=(1156,658)):
+            return TradePage(((x,504,value),),target,MilestoneCurrencies(coins,(28,)))
+        first = sample()
+        self.assertTrue(sample(76).agrees(first))
+        for changed in (sample(78),sample(value="48"),sample(coins=89000),sample(target=None)):
+            self.assertFalse(changed.agrees(first))
+
+    def test_overlapping_gold_cards_preserve_repeated_prizes_without_double_counting(self):
+        from ma9_agent.hall_reward import PreviewCredits
+        credit = PreviewCredits()
+        credit.observe((48888, 28888))
+        self.assertIsNone(credit.total)
+        for row in ((48888, 28888), None, (28888, 28888), (28888, 28888), None):
+            credit.observe(row)
+        self.assertEqual(credit.cards, (48888, 28888, 28888))
+        self.assertEqual(credit.total, 106664)
+        with self.assertRaisesRegex(RuntimeError, "奖励不一致"):
+            credit.observe((12000, 5000))
+
+    def test_mixed_trade_and_hall_are_the_same_wallet_credit(self):
+        from unittest.mock import Mock
+        from ma9_agent.daily_loot import Loot, LootRunProgress
+        s = Loot.__new__(Loot)
+        s.text = "名人堂狂野之星组"
+        s.frame, s.rows, s.images = None, [], None
+        s.read, s.tap, s.record = Mock(), Mock(), Mock()
+        s.trade_bonus = dict(tokens=28, coins=88000)
+        proof = dict(tokens=28, coins=88000, target=(1156,740))
+        for wrong in (dict(proof, tokens=27), dict(proof, coins=87000)):
+            with patch("ma9_agent.hall_reward.preview_coins", return_value=None), \
+                    patch("ma9_agent.hall_reward.hall_cards", return_value=wrong):
+                with self.assertRaisesRegex(RuntimeError, "奖励不一致"):
+                    s.hall_reward()
+            s.tap.assert_not_called()
+        with patch("ma9_agent.hall_reward.preview_coins",
+                   side_effect=[(48888,28888),(28888,28888),None,None]), \
+                patch("ma9_agent.hall_reward.hall_cards", side_effect=[None,None,proof,proof]):
+            self.assertTrue(s.hall_reward())
+        s.tap.assert_called_once_with(1156,740,"名人堂免费奖励继续")
+        self.assertEqual(s.hall["coins"], 194664)
+        run = LootRunProgress(1, wallet=(100,2000), in_flight=True)
+        after = (128,200864)
+        run.confirm(after,s.race_wallet(after))
+        self.assertEqual((run.earned,run.wallet,run.settled),(4200,after,1))
+
     def test_passive_animation_never_yields_a_target_and_separates_coin_sources(self):
         from unittest.mock import Mock
         from ma9_agent.daily_loot import Loot

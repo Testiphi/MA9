@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from .selection_runtime import ocr_roi, read_ocr_region
+from .settlement_watch import captured
 from .viewport import full_frame_roi, layout_of_frame
 from .ocr_regions import FULL, TOKEN_ROI, OCR_NODES
 
@@ -32,6 +33,7 @@ class FrameReader:
         frame = self._capture(context)
         self._check()
         self.frame = frame
+        captured()
         return frame
 
     def read(self, context, frame, roi, *, only_rec=False):

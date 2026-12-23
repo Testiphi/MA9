@@ -141,6 +141,69 @@ def no_inertia_swipe(
     return ok
 
 
+def _grid_motion(frame_a: np.ndarray | None, frame_b: np.ndarray | None) -> float:
+    """Mean absolute pixel delta inside the car-grid area (cross-aspect via layout)."""
+    if frame_a is None or frame_b is None or frame_a.shape != frame_b.shape or frame_a.ndim != 3:
+        return 255.0
+    layout = layout_of_frame(frame_a)
+    x0, y0, x1, y1 = layout.bounds_ltrb_to_canvas((0, 180, 1280, 680), "stretch", v_anchor="center")
+    patch_a = frame_a[y0:y1, x0:x1]
+    patch_b = frame_b[y0:y1, x0:x1]
+    if not patch_a.size:
+        return 0.0
+    return float(np.abs(patch_a.astype(np.int16) - patch_b.astype(np.int16)).mean())
+
+
+def _wait_list_settled(
+    context: Any,
+    capture_fn: Callable[[Any], np.ndarray],
+    sleep: Callable[[float], None],
+    *,
+    appear_polls: int = 8,
+    settle_polls: int = 10,
+    motion_threshold: float = 2.5,
+) -> np.ndarray | None:
+    """Wait for the car list to reappear after detail Back and finish its auto-jump scroll.
+
+    Exiting a vehicle detail screen triggers an ~0.8-1.0s auto-centering scroll
+    after ``selected_league`` first becomes visible. Require 2 consecutive
+    stationary frames before re-reading or swiping so input never collides with
+    the game's own auto-jump.
+    """
+    prev: np.ndarray | None = None
+    prev_lg: League | None = None
+    for _ in range(appear_polls):
+        if _is_stopping(context):
+            return None
+        sleep(0.30)
+        cur = capture_fn(context)
+        lg = selected_league(cur)
+        if lg is not None:
+            prev, prev_lg = cur, lg
+            break
+    if prev is None:
+        return None
+    stable = 0
+    for _ in range(settle_polls):
+        if _is_stopping(context):
+            return None
+        sleep(0.20)
+        nxt = capture_fn(context)
+        nxt_lg = selected_league(nxt)
+        if nxt_lg is None:
+            stable = 0
+            prev, prev_lg = nxt, None
+            continue
+        if nxt_lg == prev_lg and _grid_motion(prev, nxt) < motion_threshold:
+            stable += 1
+            if stable >= 2:
+                return nxt
+        else:
+            stable = 0
+        prev, prev_lg = nxt, nxt_lg
+    return prev
+
+
 def _recover_from_blueprint_modal(
     context: Any,
     frame: np.ndarray,
@@ -362,7 +425,17 @@ def select_mp_car_smart(
     fallback_pool = {}
     floors = strat.get("_stock_ranks", {})
     observations = strat.get("_observations")
-    card_counts = dict(pages=0, complete=0, fuel_known=0)
+    card_counts = dict(
+        pages=0,
+        complete=0,
+        fuel_known=0,
+        has_oil=0,
+        no_oil=0,
+        fuel_unknown=0,
+        below_floor=0,
+        uncertain_detail=0,
+        locked_or_star_up=0,
+    )
 
     def read_cards(image, **kwargs):
         from .mp_card_screen import recheck_gold_card_rating
@@ -382,7 +455,14 @@ def select_mp_car_smart(
         for card in cards:
             if card.fully_visible:
                 card_counts["complete"] += 1
-                card_counts["fuel_known"] += int(card.fuel_status in ("HAS_OIL", "NO_OIL"))
+                if card.fuel_status == "HAS_OIL":
+                    card_counts["fuel_known"] += 1
+                    card_counts["has_oil"] += 1
+                elif card.fuel_status == "NO_OIL":
+                    card_counts["fuel_known"] += 1
+                    card_counts["no_oil"] += 1
+                else:
+                    card_counts["fuel_unknown"] += 1
 
     def observe(cards):
         count_cards(cards)
@@ -436,6 +516,7 @@ def select_mp_car_smart(
                     if fallback_target:
                         return True
                     fallback_pool[(card.rating, info["model"], league)] = None
+                card_counts["below_floor"] += 1
                 attempts.append(dict(league=league, page=page, card=card.to_dict(),
                                      strength=dict(reason="below_rank_floor", source="list"),
                                      performance=info))
@@ -505,10 +586,9 @@ def select_mp_car_smart(
                 break
             if det.blocked_by_star_up_or_unlock and not str(det.blocked_reason or "").startswith("currency_guard:"):
                 break
-            from .button_frames import label_state
-            from .mp_classic_screen import _DETAIL_PLAY_TOKENS
+            from .mp_classic_screen import detail_label_state
             if (not det.blocked_reason and det.fuel_cur and det.touchdrive_on is True
-                    and (label_state(det.play_button_text, _DETAIL_PLAY_TOKENS) == "fragment"
+                    and (detail_label_state(det_frame, det_words, det.play_button_text) == "fragment"
                          or (det.play_button_lit and not det.play_button_text))):
                 quick_recheck = wait_idx < 2
                 continue
@@ -678,7 +758,7 @@ def select_mp_car_smart(
                     selected["list_title_source"] = "english_v4"
                     return selected
                 seed = []
-                rolling_title(full_words, selected, rank_catalog, seed)
+                rolling_title(full_words, selected, rank_catalog, seed, frame=fresh)
                 if seed:
                     selected["_title_seed"] = seed
                 if clipped_make_proof(full_words, selected, rank_catalog):
@@ -690,29 +770,29 @@ def select_mp_car_smart(
             return selected
         if det.blocked_by_star_up_or_unlock:
             star_up_skips += 1
-        # Return to car list and poll until car-list league bar is settled (avoid swallowed taps)
+            card_counts["locked_or_star_up"] += 1
+        elif strength.get("reason") == "below_rank_floor":
+            card_counts["below_floor"] += 1
+        elif (
+            strength.get("reason") in ("unknown_max_rank", "rating_unverified", "fallback_identity_conflict")
+            or det.blocked_reason in ("conflicting_fuel", "fuel_unverified")
+            or (not det.playable and det.fuel_cur is None)
+        ):
+            card_counts["uncertain_detail"] += 1
+        # Return to car list and wait for post-detail auto-jump scroll to settle
+        # before re-recognizing or swiping (avoids colliding with game auto-scroll).
         if is_blueprint_modal_open(det_frame, bgr=True):
             close = layout_of_frame(det_frame).point_to_canvas(MP_BLUEPRINT_CLOSE_TAP_720P, "center", v_anchor="center")
             if not _tap(context, *close):
                 return "stopped" if _is_stopping(context) else "viewport_shifted"
-            for _ in range(6):
-                if _is_stopping(context):
-                    return "stopped"
-                sleep(0.30)
-                if selected_league(capture_fn(context)) is not None:
-                    sleep(0.20)
-                    break
+            if _wait_list_settled(context, capture_fn, sleep) is None and _is_stopping(context):
+                return "stopped"
         elif selected_league(det_frame) is None:
             back = layout_of_frame(det_frame).point_to_canvas(MP_DETAIL_BACK_TAP_720P, "left", v_anchor="top")
             if not _tap(context, *back):
                 return "stopped" if _is_stopping(context) else "viewport_shifted"
-            for _ in range(6):
-                if _is_stopping(context):
-                    return "stopped"
-                sleep(0.30)
-                if selected_league(capture_fn(context)) is not None:
-                    sleep(0.20)
-                    break
+            if _wait_list_settled(context, capture_fn, sleep) is None and _is_stopping(context):
+                return "stopped"
         return None
 
     hint = None if direct else strat.get("_position_hint")
@@ -1079,8 +1159,12 @@ def select_mp_car_smart(
             continue
         anchor = anchor_league_right_end(context, target_league, capture_fn=capture_fn, sleep=sleep)
         tracker = PageTracker(repeat_limit=2)
+        rejected_cards: set[tuple[str, int | None]] = set()
+        page = 0
+        rescans = 0
+        max_rescans = 6
 
-        for page in range(max_pages_per_league):
+        while page < max_pages_per_league:
             if _is_stopping(context):
                 return {
                     "status": "stopped",
@@ -1108,11 +1192,16 @@ def select_mp_car_smart(
 
             observe(cards)
             oil_cards = sorted(
-                (c for c in cards if eligible_card(c, target_league.label, page)),
+                (
+                    c for c in cards
+                    if eligible_card(c, target_league.label, page)
+                    and (_norm_car_key(c.vehicle_title), c.rating) not in rejected_cards
+                ),
                 key=lambda c: _fuel_rank(c, strat, target_league.label),
                 reverse=True,
             )
 
+            rescan_after_jump = False
             for card in oil_cards:
                 res = _try_card(
                     card,
@@ -1130,16 +1219,31 @@ def select_mp_car_smart(
                         "attempts": attempts,
                     }
                 if res == "viewport_shifted":
+                    rescan_after_jump = True
                     break
                 if isinstance(res, dict):
                     return {**res, **position, "owned_anchor": bool(anchor.get("via_next_tab")
                             and is_owned_filter_enabled_visual(frame))}
+                # Card was opened in detail and rejected; list has now settled after Back.
+                title_key = _norm_car_key(card.vehicle_title)
+                if title_key or card.rating is not None:
+                    rejected_cards.add((title_key, card.rating))
+                post_frame = capture_fn(context)
+                if pixel_fingerprint_2x3(post_frame, bgr=True) != page_sig:
+                    rescan_after_jump = True
+                    break
+
+            if rescan_after_jump and rescans < max_rescans:
+                # Re-recognize the post-detail auto-jumped viewport BEFORE swiping.
+                rescans += 1
+                continue
 
             stall = tracker.observe((), frame=frame, bgr=True)
             if stall in (SelectionStatus.PAGE_STALLED, SelectionStatus.PAGE_REVISITED):
                 break
             # Swipe finger left-to-right along safe gap to scan lower-rating cars toward the left
             _grid_swipe(context, sleep)
+            page += 1
 
         if fallback_target is None and strat.get("_car_slots"):
             chosen = numbered_search(target_league, prio_list)

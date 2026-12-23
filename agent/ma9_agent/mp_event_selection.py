@@ -113,6 +113,18 @@ def _fuel_evidence(rows, area, threshold, crop, read_number):
     return _numeric_field(rows, area, threshold, crop, read_number, _fuel)
 
 
+def _confirmed_empty_tank(rows, box, read_number):
+    """An unlit gauge or faint zero vetoes selection, but cannot by itself prove an empty tank."""
+    area = card_region(box, 6, 177, 97, 224)
+    values = {_fuel(text) for text, _, _ in words_in(rows, area, 0)} - {None}
+    if len(values) != 1:
+        return None
+    pair = only(values)
+    if pair[0] or not pair[1] or not any(_fuel(t) == pair for t, _, _ in words_in(rows, area, .7)):
+        return None
+    return pair if _fuel(read_number(card_roi(box, 30, 183, 45, 35)) or "") == pair else None
+
+
 def _lime(frame):
     b, g, r = np.moveaxis(frame, 2, 0)
     return float(((g >= 180) & (r >= 110) & (b <= 90)).mean())
@@ -303,7 +315,7 @@ def survey_page(sample, lobby, catalog, read_number, check, *, reread=None, read
         elif _blocked_label(labels) or card_warning(f, x, y, h):
             item["reason"] = "locked_or_upgrade"
         elif _lime(card_patch(f, box, 12, 190, 59, 22)) < .43:
-            item["reason"] = "no_fuel_indicator"
+            item.update(reason="no_fuel_indicator", fuel=_confirmed_empty_tank(rows, box, read_number))
         elif lobby.event is Event.TRIAL:
             required = tiers[x]
             if not required or lobby.league not in TRIAL_TIERS:
@@ -324,6 +336,8 @@ def survey_page(sample, lobby, catalog, read_number, check, *, reread=None, read
         fuel, conflict = _fuel_evidence(rows, card_region(box, 6, 177, 97, 224), .7,
                                         card_roi(box, 30, 183, 45, 35), read_number)
         if conflict or not fuel or not fuel[0]:
+            if not conflict and fuel and fuel[0] == 0:
+                fuel = _confirmed_empty_tank(rows, box, read_number)
             item.update(reason="conflicting_fuel" if conflict else "fuel_unverified", fuel=fuel)
             result.append((item, None))
             continue
@@ -339,6 +353,33 @@ def survey_page(sample, lobby, catalog, read_number, check, *, reread=None, read
             *fuel, tuple(rec["card"]), "规定车辆" in labels)
         result.append((item, listing))
     return result
+
+
+def _score_line(frame, box):
+    """Trim blank space for a single right-aligned rating. Never isolate the cap of a fraction."""
+    x, y, width, height = box
+    # Expand portraits shift the baseline down and slightly right. Locate
+    # whole digit strokes on the panel, independently of the expected score.
+    band = frame[y:y+height+20, x:x+width+12, :3]
+    if not band.size:
+        return box
+    mask = (band.max(axis=2) >= 142).astype(np.uint8)
+    components = cv2.connectedComponentsWithStats(mask)[2][1:]
+    digits = sorted((l, t, l+w, t+h) for l, t, w, h, area in components.tolist()
+                    if 5 <= w <= 22 and 17 <= h <= 29 and area >= 50)
+    if len(digits) != 4:
+        return box
+    left, right = digits[0][0], digits[-1][2]
+    top, bottom = min(d[1] for d in digits), max(d[3] for d in digits)
+    if (not 58 <= right-left <= 92 or not width-16 <= right <= width+7 or top < 4
+            or any(t-top > 3 or bottom-b > 3 for _,t,_,b in digits)):
+        return box
+    # A faint numerator or separator to the left must not be cropped away.
+    # Leave the original full-field OCR in charge whenever the margin is not empty.
+    if (band[top:bottom, :left-2].max() >= 106 or mask[top:bottom, right:right+4].any()
+            or any(a[2] >= b[0] or b[0]-a[2] > 15 for a,b in zip(digits, digits[1:]))):
+        return box
+    return x+left-6, y+top-5, right-left+11, bottom-top+10
 
 
 def detail_car(sample, listing, read_number, *, catalog=None, reread=None, evidence=None):
@@ -360,9 +401,17 @@ def detail_car(sample, listing, read_number, *, catalog=None, reread=None, evide
     if (detail.blocked_reason or any(_blocked_label(t) for t, _, _ in button)
             or any(t in TRIAL_TIERS for t, _, _ in button)):
         raise Halt("event_car_unavailable")
-    if detail.touchdrive_on is True:
-        evidence["plate"] = event_title_phase(sample.words, listing, f)
-    if (not detail.play_button_lit or detail.touchdrive_on is not True
+    if detail.touchdrive_on is not True:
+        return None
+    # Read the performance field once. A separately verified local value
+    # can postpone input during a marquee even when the button is pulsing.
+    score_box = layout.roi_xywh_to_canvas((843, 125, 192, 33), "right", v_anchor="top")
+    score, conflict = _numeric_field(rows, area((812, 125, 1037, 163), "right", "top"), .75,
+                                     score_box, lambda box: read_number(_score_line(f, box)), current_score)
+    if conflict:
+        raise Halt("event_score_conflict")
+    evidence["plate"] = event_title_phase(sample.words, listing, f, reviewed_score=score)
+    if (not detail.play_button_lit
             or [t for t, _, _ in button if t != "开始"]
             or [t for t, _, _ in words_in(rows, area((1000, 611, 1210, 691), "right"), .9)] != ["开始"]):
         return None
@@ -377,11 +426,6 @@ def detail_car(sample, listing, read_number, *, catalog=None, reread=None, evide
     if grades and grades != {listing.grade}:
         raise Halt("event_grade_changed")
     evidence["stage"] = "score"
-    score_box = layout.roi_xywh_to_canvas((843, 125, 192, 33), "right", v_anchor="top")
-    score, conflict = _numeric_field(rows, area((812, 125, 1037, 163), "right", "top"), .75,
-                                     score_box, read_number, current_score)
-    if conflict:
-        raise Halt("event_score_conflict")
     if not score:
         return None
     if score != listing.score or not 0 < score <= listing.maximum:

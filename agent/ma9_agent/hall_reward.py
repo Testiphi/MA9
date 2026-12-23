@@ -1,4 +1,4 @@
-"""Only the passive two-card Hall showcase. No offers or generic confirmations."""
+"""Passive Hall previews and the final two-card showcase. No offers or generic confirmations."""
 
 import re
 from pathlib import Path
@@ -28,8 +28,8 @@ def _title(rows, view):
     return text((140,25,390,75)) == "名人堂" and text((142,76,430,130)) == "狂野之星组"
 
 
-def preview_coins(frame, rows):
-    """Read the first fan of cards. Never return a target or approve the animation."""
+def preview_coins(frame, rows, images=None):
+    """Read the visible gold cards. Never return a target or approve the animation."""
     view = action_layout(frame)
     if not view or not _title(rows, view):
         return None
@@ -41,8 +41,10 @@ def preview_coins(frame, rows):
     if screen.text_in(rows, prompt, .92) != "点击任意位置跳过":
         return None
     # The animated blueprint to the right may itself display a conversion price.
-    # Only the first gold card is readable here. No trade or tap is permitted.
-    if sum(row.get("text") == "金币" for row in rows) != 1:
+    count = sum(row.get("text") == "金币" for row in rows)
+    if count > 1:
+        return _gold_row(frame, rows, view, images or reward_images(__file__), count)
+    if count != 1:
         return None
     for scale in template_scales(view.canvas_height):
         def area(l,t,r,b):
@@ -58,6 +60,81 @@ def preview_coins(frame, rows):
                 and screen.text_in(rows, area(0,427,162,487), .94) == amount):
             return int(amount.replace(",", ""))
     return None
+
+
+def _gold_row(frame, words, view, images, count):
+    """Associate moving amounts with their own labels and credit icons."""
+    from .screen_evidence import Evidence, only
+    from .vision import load_template
+    from .mp_event_rewards import CREDIT_ART
+    art = load_template(images, *CREDIT_ART)
+    if art is None:
+        return None
+    rows = Evidence.for_frame(words, frame)
+    cy = view.y_to_canvas(360, "center")
+    labels = sorted((w for w in rows.words if w.text == "金币"), key=lambda w: w.x)
+    if len(labels) != count or any(abs(b.x-a.x-283) > 6 for a,b in zip(labels, labels[1:])):
+        return None
+    amounts = []
+    for label in labels:
+        cx = label.x-77
+        value = only(rows.region((cx-70, cy+68, cx+70, cy+119), 0))
+        if (label.score < .94 or abs(label.y-cy+136) > 6 or not value or value.score < .95
+                or abs(value.y-cy-95) > 5 or abs(value.x-cx) > 5
+                or not re.fullmatch(r"[1-9][0-9]{0,2},[0-9]{3}", value.text)):
+            return None
+        # Keep at least 80% of the credit artwork even at the left edge.
+        x, y = value.point
+        h, w = art.shape[:2]
+        left, top = x-w//2-6, y-121-h//2-6
+        cut = max(0, -left)
+        region = frame[top:top+h+12, max(0,left):left+w+12]
+        if (cut > w//5 or region.shape[0] < h or region.shape[1] < w-cut
+                or not _credit_art(region, art, cut)):
+            return None
+        amounts.append(int(value.text.replace(",", "")))
+    return tuple(amounts)
+
+
+def _credit_art(region, art, cut):
+    """Passive evidence only. A cyan reveal bar can hide the base of the stack."""
+    if cv2.matchTemplate(region, art[:,cut:], cv2.TM_CCOEFF_NORMED).max() >= .94:
+        return True
+    if cut:
+        return False
+    # Never combine two partial views. Require the intact upper two thirds,
+    # with a stronger match, and a full-width scan line below them.
+    top = 2 * len(art) // 3
+    b, g, r = cv2.split(region[top:])
+    sweep = ((b > 213) & (g > 188) & (r < 146) & (b >= g)).mean(axis=1) > .95
+    return (sweep.sum() >= 5 and
+            cv2.matchTemplate(region[:top+12], art[:top], cv2.TM_CCOEFF_NORMED).max() >= .98)
+
+
+class PreviewCredits:
+    """Join successive card windows by overlap, never sum repeated observations."""
+    def __init__(self):
+        self.cards = ()
+        self.samples = 0
+        self.previous = None
+
+    def observe(self, amount):
+        # A single isolated number has no supporting neighbour.
+        repeated = amount == self.previous
+        self.previous = amount
+        if not amount or (isinstance(amount, int) and not repeated):
+            return
+        row = (amount,) if isinstance(amount, int) else amount
+        overlap = next((n for n in range(min(len(row),len(self.cards)),0,-1)
+                        if self.cards[-n:] == row[:n]), 0)
+        if self.cards and not overlap:
+            raise RuntimeError("名人堂金币奖励不一致")
+        self.cards += row[overlap:]
+        self.samples += 2 if isinstance(amount, int) else 1
+
+    @property
+    def total(self):
+        return sum(self.cards) if self.samples >= 2 else None
 
 
 def _card_labels(rows, view, scale):

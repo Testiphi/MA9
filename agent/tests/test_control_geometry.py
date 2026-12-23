@@ -291,6 +291,41 @@ class MultiControlTests(TestCase):
     def word(text, x, y, score=.99):
         return dict(text=text, confidence=score, box=[x-24,y-12,48,24])
 
+    def test_diamond_chest_needs_the_original_crest_and_both_local_features(self):
+        from ma9_agent.common_popups import classify_common_popup
+        from ma9_agent.mp_event_rewards import _classic_chest_page
+        from ma9_agent.device_port import StoragePaths
+        storage = StoragePaths.desktop(ROOT)
+        shield = cv2.imread(str(IMAGES/"navigation/loop/chest_diamond.png"))
+        for height in (720,802):
+            f = np.full((height,1280,3),40,np.uint8)
+            f[24:183,64:180] = shield
+            f[-104:-33,1018:1240] = (0,210,255)
+            rows = [self.word(t,x,y) for t,x,y in (
+                ("钻石",118,100),("联赛",117,131),("钻石联赛",294,91),("晋级奖励",292,53),
+                ("在系列赛中晋级新联赛的奖励",379,156),("领取",1129,height-68))]
+            rows += [self.word(t,x,y+(height-720)//2) for t,x,y in (
+                ("钻石",626,353),("联赛",620,387),("晋级宝箱",640,472))]
+            logo = dict(text="日",confidence=.97,box=[106,31,24,25])
+            star = dict(text="金",confidence=.14,box=[106,66,16,10])
+            def page(*marks, image=f, assets=storage):
+                labels = rows+list(marks)
+                popup = classify_common_popup(labels,frame=image,allow_settlement=True)
+                return _classic_chest_page(image,labels,popup,"钻石",storage=assets)
+            point = (1129,height-68)
+            self.assertEqual(page(logo,star),point)
+            self.assertEqual(page(dict(star,text="★",confidence=.95),logo),point)
+            self.assertIsNone(page(logo,star,assets=None))
+            self.assertIsNone(page(logo,star,star))
+            self.assertIsNone(page(logo,dict(star,confidence=.60)))
+            self.assertIsNone(page(logo,dict(star,box=[1110,615,16,10])))
+            for label in ("¥", "6", "1元", "0", "确认", "付费", "领取", "开包", "取消", "兑换"):
+                self.assertIsNone(page(logo,dict(star,text=label)),label)
+            for top,bottom in ((28,55),(62,81)):
+                bad = f.copy()
+                bad[top:bottom,100:140] = 120
+                self.assertIsNone(page(logo,star,image=bad))
+
     def test_classic_chest_requires_confirmed_result_clean_league_and_static_panel(self):
         from ma9_agent.common_popups import classify_common_popup
         from ma9_agent.mp_event_rewards import classic_chest_target

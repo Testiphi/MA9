@@ -12,6 +12,23 @@ from ma9_agent.season_reward import season_claim
 from test_mp_event_runtime import word
 
 
+def foil_reward(height):
+    import numpy as np
+    f = np.full((height, 1280, 3), 24, np.uint8)
+    dy = (height - 720) // 2
+    rows = [
+        word("恭喜!", 628, 46),
+        word("你获得了这些奖励", 639, 90),
+        word("稀有卡牌", 639, 192 + dy),
+        word("图纸", 723, 222 + dy),
+        word("x1", 711, 249 + dy),
+        word("交易价格：", 635, 503 + dy),
+        word("£20", 635, 528 + dy, .72),
+        word("点击任意位置跳过", 639, height - 56),
+    ]
+    return f, rows, dict(text="□￥", box=[401, 377 + dy, 28, 14], confidence=.25)
+
+
 def page():
     f = ui.blank()
     f[104:106, 134:1145] = (0, 160, 210)
@@ -130,3 +147,25 @@ class SeasonClaimTests(TestCase):
                                         sleep=lambda _: None)
             self.assertFalse(ok)
             self.assertEqual(ctrl.actions, [])
+
+    def test_blueprint_reveal_and_foil_glint_wait_across_720p_and_802p_with_strict_vetoes(self):
+        from ma9_agent.passive_screen import passive_screen, reveal_symbol_wait
+
+        for height in (720, 802):
+            f, rows, glint = foil_reward(height)
+            dy = (height - 720) // 2
+            # Wait-only passive reveal handles 720p & 802p, 稀有卡牌, and weak £20 under 交易价格:
+            self.assertEqual(passive_screen(f, rows), "blueprint_reveal")
+            # Unrelated £ or high-confidence £ or purchase/confirm words must still veto!
+            self.assertIsNone(passive_screen(f, rows + [word("£20", 200, 400, .72)]))
+            self.assertIsNone(passive_screen(f, rows[:-2] + [word("£20", 635, 528 + dy, .95), rows[-1]]))
+            for bad in ("确认购买", "购买", "¥6", "取消", "继续", "蓝币"):
+                self.assertIsNone(passive_screen(f, rows + [word(bad, 780, 420 + dy, .25)]))
+            # Foil-pack glint ("□￥" at conf 0.25) triggers wait-only reveal_symbol_wait and still vetoes price_near/buy.
+            with_glint = rows + [glint]
+            det = classify_common_popup(with_glint, frame=f, allow_settlement=True)
+            self.assertEqual(det.reason, "unverified_spend")
+            self.assertTrue(reveal_symbol_wait(f, with_glint, det))
+            for bad in ("6", "购买", "确认", "取消", "继续", "蓝币"):
+                bad_rows = with_glint + [dict(text=bad, box=[432, 377 + dy, 20, 18], confidence=.90)]
+                self.assertFalse(reveal_symbol_wait(f, bad_rows, classify_common_popup(bad_rows, frame=f, allow_settlement=True)))

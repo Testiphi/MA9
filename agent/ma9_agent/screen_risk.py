@@ -97,7 +97,105 @@ def price_near(rows, row, *, frame=None):
     return False
 
 
-def reward_neighbor_reference(rows, frame):
+def _tab_glint_pair(rows, canvas, layout, *, follow_up=False):
+    """Identify the same two series during a tab shine. Always discard the frame."""
+    import numpy as np
+    from .mp_closed import _right_card_layout
+    from .mp_hub import _active_pair_labels, selected_tab_fractions
+    from .screen_evidence import Evidence
+    from .vision import control_pixels
+
+    tab, neighbor = selected_tab_fractions(canvas)
+    def patch(rect):
+        x, y, w, h = layout.roi_xywh_to_canvas(rect, "center", v_anchor="bottom")
+        return control_pixels(canvas, canvas[y:y+h, x:x+w])
+
+    obscured = tab < .80
+    if .28 < tab < .80 and neighbor <= .35:
+        # The cyan sweep obscures the word 多人. Verify the selected
+        # underline and the white/cyan mixture before waiting for a clean tab.
+        b, g, r = patch((690, 630, 120, 55)).astype(np.int16).transpose(2, 0, 1)
+        cyan = (b > 232) & (g > 190) & (r > 105) & (b-r > 30) & (g-r > 20)
+        b, g, r = patch((694, 602, 141, 9)).transpose(2, 0, 1)
+        if cyan.mean() < .12 or ((r > 220) & (g < 108) & (b < 172)).mean() < .32:
+            return None
+    elif tab >= .80 and .35 < neighbor < .68:
+        white = patch((875, 630, 135, 55)).min(axis=2) >= 220
+        h = len(white)
+        centers = []
+        for strip in (white[:10], white[h//2-5:h//2+5], white[-10:]):
+            if not .09 < strip.mean() < .82:
+                return None
+            centers.append(np.nonzero(strip)[1].mean())
+        if not all(12 < b-a < 46 for a, b in zip(centers, centers[1:])):
+            return None
+    elif not (follow_up and tab >= .80 and neighbor <= .35):
+        return None
+    else:
+        # A fading underline can outlast the cyan sweep. A faint but exact
+        # label may reset the recheck, never bind it or confirm an action.
+        area = layout.bounds_ltrb_to_canvas((746,623,837,694), "center", v_anchor="bottom")
+        word = Evidence.for_frame(rows,canvas).unique(area, {"多人","多人游戏"}, .60)
+        if word and word.score < .85:
+            b, g, r = patch((694,602,141,9)).transpose(2,0,1)
+            obscured = ((r > 220) & (g < 108) & (b < 172)).mean() >= .32
+    if _right_card_layout(canvas, rows, allow_pulse=True, obscured_tab=obscured,
+                          follow_up=follow_up) != 3:
+        return None
+    return _active_pair_labels(rows, canvas)
+
+
+def _overlapping_crest_price(rows, frame, layout):
+    """Bind a split OCR warning to the trial emblem for observation only.
+
+    Never amend spend_text or the caller's rows. A printed amount, adjacent
+    price fragments and even one extra risk must keep the ordinary veto.
+    """
+    from .currency_guard import is_forbidden_purchase_visual
+    from .mp_event_screen import TRIAL_TIERS
+    from .screen_evidence import Evidence, only
+
+    risks = risk_words(rows)
+    if len(risks) != 1 or not re.fullmatch(r"\d[元円]", risks[0]):
+        return ()
+    # Both fragments must be weak, overprinted on the same physical detail.
+    # In particular a separate digit followed by 元 is never eligible.
+    unit = only(r for r in rows if compact(r.get("text")) == risks[0][-1])
+    number = only(r for r in rows if re.fullmatch(r"[A-Za-z]+\d", compact(r.get("text")))
+                  and compact(r.get("text")).endswith(risks[0][0]))
+    if not unit or not number or not 0 < confidence(unit) < .25 or not 0 < confidence(number) < .40:
+        return ()
+    ev = Evidence.for_frame(rows, frame)
+    if (any(SPEND.search(compact(r.get("text")).upper()) for r in rows)
+            or PRICE_OR_CONFIRMATION.search(ev.all_text + "|" + spend_text(rows, frame=frame))
+            or reminder_conflict(ev) or store_grid(rows, frame=frame)
+            or is_forbidden_purchase_visual(frame)):
+        return ()
+    cx = round(layout.x_to_canvas(640, "center"))
+    dy = layout.extra_height // 2
+    for r in (unit, number):
+        if (not center(r.get("box"), max_width=frame.shape[1], max_height=frame.shape[0])
+                or price_near(rows, r, frame=frame)):
+            return ()
+        x, y, w, h = r["box"]
+        if not (24 <= w <= 60 and 24 <= h <= 60 and cx-58 <= x and x+w <= cx+58
+                and 212+dy <= y and y+h <= 289+dy):
+            return ()
+    x, y, w, h = number["box"]
+    u, v, a, b = unit["box"]
+    if (not x < u or min(x+w, u+a)-u < .40*min(w,a)
+            or min(y+h, v+b)-max(v,y) < .75*min(h,b)):
+        return ()
+    rank = ev.unique((cx-52, 193+dy, cx+52, 237+dy), TRIAL_TIERS, .90)
+    if not rank or rank.height < 24 or abs(rank.x-cx) > 18:
+        return ()
+    stars = _trial_star_row(frame, cx, dy, 1 + TRIAL_TIERS.index(rank.text))
+    if not _matching_crest_stars(frame, cx, dy, stars):
+        return ()
+    return number, unit
+
+
+def reward_neighbor_reference(rows, frame, *, allow_glint=False):
     """Read-only identity of the two live series beside an ended reward.
 
     A single uncertain currency glyph may obscure the trial crest. No filtered
@@ -110,9 +208,17 @@ def reward_neighbor_reference(rows, frame):
     if canvas is None:
         return None
     marks = isolated_symbols(canvas, rows) if risk_words(rows) else ()
-    if marks and (compact(marks[0].get("text")) != "¥" or not 0 < confidence(marks[0]) < .55):
+    if marks and (compact(marks[0].get("text")) != "¥" or not 0 < confidence(marks[0]) < .8):
         return None
-    pair = active_pair_before_reward([w for w in rows if w not in marks], canvas)
+    overlap = _overlapping_crest_price(rows, canvas, layout) if not marks and risk_words(rows) else ()
+    clean = [w for w in rows if w not in marks and w not in overlap]
+    if overlap and risk_words(clean):
+        return None
+    pair = active_pair_before_reward(clean, canvas)
+    # A suspect frame can establish a binding for re-observation only.
+    # Every clean follow-up and every action still need the normal tab test.
+    if not pair and (marks or allow_glint):
+        pair = _tab_glint_pair(clean, canvas, layout, follow_up=allow_glint and not marks)
     if not pair:
         return None
     left, trial, master, _ = pair
@@ -120,20 +226,21 @@ def reward_neighbor_reference(rows, frame):
     rank = Evidence.for_frame(rows, canvas).unique(area, TRIAL_TIERS, .90)
     if not rank or rank.height < 24:
         return None
+    if marks and confidence(marks[0]) >= .55:
+        cx = round(layout.x_to_canvas(640, "center"))
+        if not _trial_stars_at(rows, canvas, marks[0], cx, layout.extra_height // 2, require_peer=True):
+            return None
     return left.text, trial.text, master.text, rank.text
 
 
 def _trial_badge_stars(rows, frame, token, hub):
-    """Check a single rookie star or the two smaller gold stars. Wait only."""
-    import cv2
+    """Only a complete trial crest may trigger a new observation."""
     from .mp_event_pool import Event
-    from .mp_event_screen import TRIAL_TIERS
     from .mp_hub import upper_entry
 
     canvas, layout = try_to_height_720p(frame)
     if canvas is None or compact(token.get("text")) != "¥" or not 0 < confidence(token) < .8:
         return False
-    mw, mh = canvas.shape[1], canvas.shape[0]
     dy_mid = layout.extra_height // 2
     if hub and hub.world and Event.TRIAL in hub.centers and upper_entry(rows, frame=canvas):
         cx = hub.centers[Event.TRIAL]
@@ -146,37 +253,108 @@ def _trial_badge_stars(rows, frame, token, hub):
             cx = round(layout.x_to_canvas(640, "center"))
         else:
             return False
+    return _trial_stars_at(rows, canvas, token, cx, dy_mid)
+
+
+def _trial_stars_at(rows, canvas, token, cx, dy_mid, *, require_peer=False):
+    """A risk on a star can only start an input-free review of this hub."""
+    from .mp_event_screen import TRIAL_TIERS
+    from .screen_evidence import Evidence
+
+    mw, mh = canvas.shape[1], canvas.shape[0]
     pt = center(token["box"], max_width=mw, max_height=mh)
-    if not pt:
-        return False
-    x, y = pt
-    single = abs(x-cx) <= 5 and confidence(token) < .55
-    if ((not single and abs(abs(x-cx)-14) > 5) or abs(y-(178 + dy_mid)) > 5
+    if (not pt or abs(pt[1]-(178 + dy_mid)) > 5
             or not all(9 <= z <= 32 for z in token["box"][2:])
             or not isolated_symbols(canvas, rows)):
         return False
     ranks = [r for r in rows if confidence(r) >= .90 and (q := center(r.get("box"), max_width=mw, max_height=mh))
              and abs(q[0]-cx) <= 18 and 206 + dy_mid <= q[1] <= 237 + dy_mid and r["box"][3] >= 24
              and compact(r["text"]) in TRIAL_TIERS]
-    if len(ranks) != 1 or (single and compact(ranks[0]["text"]) != TRIAL_TIERS[0]):
+    if len(ranks) != 1:
         return False
-    y0, y1 = 166 + dy_mid, 193 + dy_mid
-    x0, x1 = max(0, int(cx) - 36), min(mw, int(cx) + 36)
-    if y1 > mh or x1 - x0 < 72:
+    count = 1 + TRIAL_TIERS.index(compact(ranks[0]["text"]))
+    if count == 1 and confidence(token) >= .55:
         return False
+    stars = _trial_star_row(canvas, cx, dy_mid, count)
+    if not any(abs(pt[0]-x) <= 5 for x, _ in stars):
+        return False
+    if require_peer or count > 2:
+        evidence = Evidence.for_frame(rows, canvas)
+        if any(abs(pt[0]-x) > 5 and evidence.unique(
+                (x-6, 171+dy_mid, x+7, 185+dy_mid), {"★"}, .90) for x, _ in stars):
+            return True
+        # Small stars share the same animation phase and can all have weak
+        # OCR. Compare them to one another under the shield's continuous rim.
+        return _matching_crest_stars(canvas, cx, dy_mid, stars)
+    return True
+
+
+def _matching_crest_stars(canvas, cx, dy_mid, stars):
+    """Independent visual peers for a passive review. No stored samples or input."""
+    import cv2
+    import numpy as np
+
+    if len(stars) < 2 or not 68 <= cx <= canvas.shape[1] - 68:
+        return False
+    # Require a thin, connected arch above the entire row, with both
+    # shoulders lower than the centre. A flat strip or a price fails.
+    band = canvas[149+dy_mid:170+dy_mid, int(cx)-68:int(cx)+68]
+    rim = cv2.inRange(band, (75, 150, 180), (230, 255, 255)) > 0
+    thickness = rim.sum(axis=0)
+    if thickness.min() < 2 or thickness.max() > 8:
+        return False
+    top = rim.argmax(axis=0)
+    if (np.max(np.abs(np.diff(top))) > 2
+            or not all(2 <= np.median(end) - np.median(top[52:84]) <= 8
+                       for end in (top[:16], top[-16:]))):
+        return False
+    # Match the actual colour and silhouette with a one-pixel allowance
+    # for subpixel rendering. The rank, count and each star were checked above.
+    patches = [canvas[168+dy_mid:189+dy_mid, x-9:x+9] for x, _ in stars]
+    return all(cv2.matchTemplate(a, b[1:-1, 1:-1], cv2.TM_CCOEFF_NORMED).max() >= .93
+               for i, a in enumerate(patches) for b in patches[i+1:])
+
+
+def _trial_star_row(canvas, cx, dy_mid, count):
+    """Fit the entire row to its rank. An extra, missing or joined star fails."""
+    import cv2
+    if not 1 <= count <= 3:
+        return ()
+    mh, mw = canvas.shape[:2]
+    # The badge bobs between the shield's upper edge and the rank's upper
+    # stroke. Keep both strokes outside the star component measurements.
+    y0, y1 = 168 + dy_mid, 188 + dy_mid
+    x0, x1 = int(cx) - 36, int(cx) + 36
+    if y0 < 0 or y1 > mh or x0 < 0 or x1 > mw:
+        return ()
     gold = cv2.inRange(canvas[y0:y1, x0:x1], (75, 150, 180), (230, 255, 255))
     shapes = sorted(cv2.connectedComponentsWithStats(gold)[2][1:], key=lambda b: b[0])
-    positions = (35,) if single else (21, 50)
-    if len(shapes) != len(positions):
-        return False
-    for expected, (left, top, w, h, area) in zip(positions, shapes):
-        if (abs(left+w/2-expected) > 2 or abs(top+h/2-12) > 2
+    if len(shapes) != count:
+        return ()
+    # Fit one centre and one pitch to the row, instead of accumulating a
+    # fixed spacing error on the outer stars as the badge changes scale.
+    xs = [x0 + left + w/2 for left, _, w, _, _ in shapes]
+    mid = (xs[0] + xs[-1]) / 2
+    pitch = (xs[-1] - xs[0]) / (count-1) if count > 1 else 0
+    if abs(mid - (cx-1)) > 2.5 or (count > 1 and not 25 <= pitch <= 30):
+        return ()
+    stars = []
+    for index, (left, top, w, h, area) in enumerate(shapes):
+        x = xs[index]
+        if (abs(x - (xs[0] + index*pitch)) > 1.5 or abs(top+h/2-10) > 2.5
                 or not 12 <= w <= 15 or not 11 <= h <= 15 or not 70 <= area <= 108):
-            return False
+            return ()
         widths = (gold[top:top+h, left:left+w] > 0).sum(axis=1)
-        if max(widths[:2]) > 4 or max(widths[4:7]) < 12 or widths[-1] > 6:
-            return False
-    return True
+        if max(widths[:2]) > 4 or max(widths[4:7]) < 12 or widths[-1] > (w+1)//2:
+            return ()
+        stars.append((round(x), int(top) + 2))  # offsets relative to y=166 for the sweep detector
+    return tuple(stars)
+
+
+def trial_star_tops(canvas, cx, dy_mid, *, single=False):
+    """Vertical offsets for pre-OCR animation detection only."""
+    return tuple(top for _, top in _trial_star_row(canvas, cx, dy_mid, 1 if single else 2))
+
 
 
 def hub_price_recheck(rows, frame, *, paired_only=False):
@@ -188,6 +366,10 @@ def hub_price_recheck(rows, frame, *, paired_only=False):
     dy_mid = layout.extra_height // 2
     dx_mid = layout.active_left + layout.extra_width // 2
     suspects = [r for r in rows if SPEND.search(compact(r.get("text")).upper())]
+    if not suspects and not paired_only and risk_words(rows):
+        # Only a fully identified hub can enter the bounded clean-pair review.
+        return bool(_overlapping_crest_price(rows, canvas, layout)
+                    and reward_neighbor_reference(rows, canvas))
     if len(suspects) != 1:
         return False
     token = suspects[0]
@@ -431,6 +613,12 @@ def reminder_conflict(evidence):
                for w in evidence.words)
 
 
+def dialog_conflict(rows, frame):
+    """Even one weak prompt fragment blocks gallery recovery and receipt handling."""
+    from .screen_evidence import Evidence
+    return reminder_conflict(Evidence.for_frame(rows, frame))
+
+
 def isolated_symbols(frame, rows, *, limit=1):
     """Return candidates for passive observation only, never a filtered OCR list."""
     from .currency_guard import is_forbidden_purchase_visual
@@ -472,19 +660,19 @@ def review_wallet(blue, coins):
     return unchanged
 
 
-def clean_pair(probe, *, interval, attempts=8):
+def clean_pair(probe, *, interval, attempts=8, agrees=None):
     """Each probe waits, captures, and checks identity and all guards without input.
 
     Only a recognized transient can return None. Hard vetoes propagate immediately.
     The calling page supplies its own fresh evidence and any cross-frame checks.
     """
-    previous = False
+    previous = None
     for i in range(attempts):
         evidence = probe(review_delay(interval, i))
         ready = evidence is not None and evidence is not False
-        if ready and previous:
+        if ready and previous is not None and (agrees is None or agrees(previous, evidence)):
             return evidence
-        previous = ready
+        previous = evidence if ready else None
     return None
 
 
@@ -539,3 +727,67 @@ def garage_logo_rows(rows, frame):
     if any(np.count_nonzero(strokes[6:11,j:j+12]!=template)<=2 for j in (3,4,5)):
         return rest
     return rows
+
+
+def daily_loot_bg_risk_rows(rows, frame, *, bgr=True):
+    """A single dark gallery decoration may be rechecked away from every control.
+
+    The original OCR remains intact. Missing anchors, additional warnings,
+    readable strokes or a changed control always retain the full veto.
+    """
+    if frame is None or not any(re.search("[元円]", str(w.get("text", ""))) for w in rows):
+        return rows
+    canvas, layout = try_to_height_720p(frame)
+    if canvas is None or canvas.shape[:2] != frame.shape[:2]:
+        return rows
+    bgr_canvas = canvas if bgr else canvas[:, :, ::-1]
+    from .daily_event_screen import disputed_background_amount
+    mark = disputed_background_amount(bgr_canvas, rows)
+    if mark is None:
+        return rows
+    x, y, w, h = mark["box"]
+    mh, mw = bgr_canvas.shape[:2]
+    if x < int(mw * 0.60):
+        return rows
+    patch = bgr_canvas[y - 6:y + h + 6, x - 6:x + w + 6]
+    # Require genuinely dark-maroon background art (near-zero green, dark blue,
+    # dim red tint). Any white, yellow, cyan, green, or sharp UI glyph fails.
+    if (int(patch[:, :, 1].max()) >= 20 or int(patch[:, :, 0].max()) >= 60
+            or float(patch[:, :, 2].mean()) <= float(patch[:, :, 1].mean()) + 15.0):
+        return rows
+    rest = [r for r in rows if r is not mark]
+    if (risk_words(rest) or event_menu_warning(bgr_canvas, rows)
+            or dialog_conflict(rows, bgr_canvas)):
+        return rows
+    from .currency_guard import is_forbidden_purchase_visual
+    from .mp_event_screen import _back_arrow
+    from .mp_stats import parse_top_bar_currencies
+    from .popup_vision import is_modal_top_bar_dimmed
+    from .screen_evidence import Evidence
+    if (is_modal_top_bar_dimmed(bgr_canvas, bgr=True)
+            or is_forbidden_purchase_visual(bgr_canvas, bgr=True)
+            or not _back_arrow(bgr_canvas)):
+        return rows
+    ev = Evidence.for_frame(rest, bgr_canvas)
+    title_rect = layout.bounds_ltrb_to_canvas((40, 170, 500, 290), "left", v_anchor="top")
+    if (not ev.unique(title_rect, {"每日车辆战利品"}, .90)
+            or "每日车辆战利品活动规则" not in ev.all_text
+            or re.search("精选奖励|俱乐部奖励|已结束|过期|已关闭|已截止|比赛结果|比赛奖励|动态奖励", ev.all_text)):
+        return rows
+    controls = layout.bounds_ltrb_to_canvas((40,620,1240,710), "stretch", v_anchor="bottom")
+    if (ev.all_text.count("进入")+ev.all_text.count("领取") != 1
+            or not ev.unique(controls, {"进入","领取"}, .90)
+            or any(rule.search(spend_text(rest, frame=bgr_canvas))
+                   for rule in (PRICE_OR_CONFIRMATION, CRITICAL, SPEND))):
+        return rows
+    balances = parse_top_bar_currencies(rest, frame=bgr_canvas)
+    if any(balances.get(key) is None for key in ("blue_tokens", "coins")):
+        return rows
+    carousel_top = mh - 300
+    clocks = [
+        word for word in ev.region((0, carousel_top, mw, mh), .85)
+        if re.fullmatch(r"\d{2}天\d{2}小时|\d{2}小时\d{2}分", word.text)
+    ]
+    if len(clocks) < 2 or max(t.x for t in clocks)-min(t.x for t in clocks) < 120:
+        return rows
+    return rest

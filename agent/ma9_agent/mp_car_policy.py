@@ -216,30 +216,33 @@ def build_dynamic_reward_picker(
         idx = max(0, min(4, int(slot) - 1))
         return lambda candidates: min(idx, max(0, len(candidates) - 1)) if candidates else 0
     if norm == "by_car_name":
-        wanted = [_norm_car_key(c) for c in parse_custom_priority_cars(preferred_cars)]
-        wanted = [w for w in wanted if w]
-        if not wanted:
-            return None
-
-        def _pick_by_name(candidates: list[dict[str, Any]]) -> int | None:
-            if not candidates:
-                return None
-            # Pass 1: preferred car name WITHOUT red trade-coin badge (in user priority order)
-            # Pass 2: preferred car name even if red trade-coin badge
-            for require_non_red in (True, False):
-                for target in wanted:
-                    t_compact = target.replace(" ", "")
-                    for c in candidates:
-                        if require_non_red and c.get("has_red_trade_badge"):
-                            continue
-                        joined = _norm_car_key(" ".join(str(t) for t in (c.get("texts") or ())))
-                        if joined and (target in joined or t_compact in joined.replace(" ", "")):
-                            return int(c["index"])
-            # Fallback to default rule (leftmost non-red card, else leftmost)
-            return None
-
-        return _pick_by_name
+        wanted = [t for c in parse_custom_priority_cars(preferred_cars) if (t := _norm_car_key(c))]
+        if wanted:
+            return _RewardPriority(wanted)
     return None
+
+
+class _RewardPriority:
+    """Keep the old callback interface and allow priority comparison across pages."""
+    def __init__(self, wanted):
+        self.keys = tuple(t.replace(" ", "") for t in wanted)
+
+    def rank(self, model, maker="", kind="blueprint"):
+        if kind != "blueprint":
+            return len(self.keys)
+        name = _norm_car_key(model).replace(" ", "")
+        full = _norm_car_key(maker).replace(" ", "") + name
+        for rank, key in enumerate(self.keys):
+            # Short car names such as GT must not select a GT3 or a CLK-GTR.
+            if key in (name, full) or (len(key) >= 4 and key in full):
+                return rank
+        return len(self.keys)
+
+    def __call__(self, candidates):
+        matches = [(self.rank(" ".join(c.get("texts") or ())), int(c["index"]))
+                   for c in candidates if not c.get("has_red_trade_badge")]
+        best = min(matches,default=None)
+        return best[1] if best and best[0] < len(self.keys) else None
 
 
 def _coerce_league(value: League | str | None) -> League | None:

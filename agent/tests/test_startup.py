@@ -94,6 +94,38 @@ class StartupTests(TestCase):
         self.assertIn("车辆星级",self.gui.call_args_list[0].args[1])
         self.assertFalse(self.ctrl.actions)
 
+    def test_home_carousel_weak_symbol_never_authorizes_navigation(self):
+        from ma9_agent.navigation import route
+        frame = ui.blank()
+        tabs = [ui.word(label, x, 666) for label, x in
+                zip(("通行证", "赛季", "每日", "俱乐部", "单人"), (136, 371, 589, 992, 1213))]
+        mark = dict(text="￥", confidence=.32, box=[410, 344, 26, 23])
+        with patch("ma9_agent.mp_stats.parse_top_bar_currencies",
+                   return_value=dict(blue_tokens=1234, coins=234567)) as wallet:
+            self.assertEqual(route(frame, tabs+[mark], "main", None, waking=True),
+                             ("recheck_price", None))
+            for bad in (tabs[:-1]+[mark], tabs+[dict(mark, confidence=.92)],
+                        tabs+[mark, ui.word("购买", 800, 340)],
+                        tabs+[mark, ui.word("确认", 800, 340)],
+                        tabs+[mark, ui.word("40", 448, 353)],
+                        tabs+[mark, dict(mark, box=[441, 321, 21, 20])]):
+                with self.assertRaises(Halt):
+                    route(frame, bad, "main", None, waking=True)
+            self.assertFalse(self.navigate_menus([(frame, tabs+[mark])]))
+            self.assertFalse(self.ctrl.actions)
+            self.assertIn("重新识别 6 次", self.trace["message"])
+            wallet.return_value = dict(blue_tokens=None, coins=234567)
+            with self.assertRaises(Halt):
+                route(frame, tabs+[mark], "main", None, waking=True)
+
+    def test_price_labels_without_a_currency_sign_veto_menu_navigation(self):
+        from ma9_agent.navigation import route
+        f, words = ui.hub()
+        for text in ("价格", "交易价格", "售价", "兑换", "兑换40", "price"):
+            with self.subTest(text=text), self.assertRaises(Halt):
+                route(f, words+[dict(text=text, confidence=.04, box=[581, 320, 95, 22])],
+                      "main", None, waking=True)
+
     def test_duel_garage_recovers_to_lineup_before_home(self):
         from ma9_agent.navigation import route, navigation_template
         frame, _ = self.menu()

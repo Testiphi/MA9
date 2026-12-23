@@ -48,19 +48,48 @@ def _home_control_ocr_fallback(session, frame, layout, *, template_selected=Fals
         return None
 
     # Locate the Daily Events bottom tab center from live OCR.
-    daily_rect = layout.bounds_ltrb_to_canvas((360, 605, 720, 720), "center", v_anchor="bottom")
-    daily_hits = []
+    # Start right of the Season Events tab (x=435) so "赛季赛事"'s "赛事" can
+    # never be mistaken for "每日赛事".
+    daily_rect = layout.bounds_ltrb_to_canvas((435, 605, 720, 720), "center", v_anchor="bottom")
+    daily_anchors = []
+    event_hits = []
+    season_hits = []
+    mp_hits = []
     for row in rows:
         box = row.get("box")
         if not box or len(box) != 4 or row.get("confidence", 0) < 0.78:
             continue
         x, y, w, h = box
         cx, cy = x + w / 2.0, y + h / 2.0
-        if not (daily_rect[0] <= cx < daily_rect[2] and daily_rect[1] <= cy < daily_rect[3]):
+        if not (tabs_rect[0] <= cx < tabs_rect[2] and tabs_rect[1] <= cy < tabs_rect[3]):
             continue
         txt = screen.compact(row.get("text", ""))
-        if "每日" in txt or txt == "赛事":
-            daily_hits.append((cx, cy))
+        if daily_rect[0] <= cx < daily_rect[2] and daily_rect[1] <= cy < daily_rect[3]:
+            if "每日" in txt:
+                daily_anchors.append((cx, cy))
+            elif txt == "赛事":
+                event_hits.append((cx, cy))
+        if txt in ("赛季", "赛季赛事"):
+            season_hits.append((cx, cy))
+        elif txt in ("多人", "多人游戏"):
+            mp_hits.append((cx, cy))
+    daily_hits = list(daily_anchors)
+    if daily_anchors:
+        anchor_x = sum(p[0] for p in daily_anchors) / len(daily_anchors)
+        daily_hits.extend(p for p in event_hits if abs(p[0] - anchor_x) <= 65)
+    elif other_tabs >= 3 and season_hits and mp_hits:
+        # Bright glare on the active Multiplayer tab can wash out the unselected
+        # Daily Events text ("每日赛事"). When all surrounding Home bar tabs are
+        # intact, Daily Events sits midway between 赛季赛事 and 多人游戏.
+        sx = sum(p[0] for p in season_hits) / len(season_hits)
+        sy = sum(p[1] for p in season_hits) / len(season_hits)
+        mx = sum(p[0] for p in mp_hits) / len(mp_hits)
+        my = sum(p[1] for p in mp_hits) / len(mp_hits)
+        mid_x, mid_y = (sx + mx) / 2.0, (sy + my) / 2.0
+        if (cw * 0.25 <= (mx - sx) <= cw * 0.42
+                and daily_rect[0] <= mid_x < daily_rect[2]
+                and daily_rect[1] <= mid_y < daily_rect[3]):
+            daily_hits.append((mid_x, mid_y))
     if not daily_hits:
         return None
     tab_pt = (
@@ -98,6 +127,9 @@ def _home_control_ocr_fallback(session, frame, layout, *, template_selected=Fals
     patch = control_pixels(frame, frame[y0:y1, x0:x1])
     tab_white = float((patch.min(axis=2) >= 210).mean()) if patch.size else 0.0
     daily_tab_active = bool(template_selected or tab_white >= 0.30)
+    if not daily_anchors:
+        # Midpoint fallback can only switch to an unselected Daily tab, never tap a CTA.
+        return None if (daily_tab_active or explore_pt is not None) else (False, tab_pt)
     if daily_tab_active or explore_pt is not None:
         # Only accept "领取" CTA when the Daily tab itself is verified active (never Club's "领取").
         cta_pt = explore_pt or (claim_pt if daily_tab_active else None)
