@@ -4,6 +4,11 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
+// Some page transitions stop producing buffers. This changes only the deadline
+// for the same request, never the number of samples or the driving budget.
+internal const val FRAME_TIMEOUT_MS = 1500L
+internal const val PAGE_FRAME_TIMEOUT_MS = 3500L
+
 /** One waiter per capture. A late callback must never complete a newer request. */
 internal class FrameGate<T : Any> {
     class Request<T : Any>(val owner: Any) {
@@ -28,8 +33,10 @@ internal class FrameGate<T : Any> {
         return true
     }
 
-    fun await(request: Request<T>, timeoutMs: Long): T? {
+    fun await(request: Request<T>, timeoutMs: Long, stopping: () -> Boolean = { false }): T? {
         try {
+            // Cover a stop delivered just before the request was registered.
+            if (stopping()) return null
             return if (request.ready.await(timeoutMs, TimeUnit.MILLISECONDS)) request.value else null
         } finally {
             pending.compareAndSet(request, null)

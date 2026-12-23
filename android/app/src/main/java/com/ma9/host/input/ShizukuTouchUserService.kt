@@ -1,13 +1,17 @@
 package com.ma9.host.input
 
 import android.content.Context
+import android.os.Binder
 import android.os.Process
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.InputEvent
 import android.view.MotionEvent
 import androidx.annotation.Keep
+import com.ma9.host.BuildConfig
 import java.lang.reflect.Method
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
 import kotlin.math.max
 import kotlin.system.exitProcess
 
@@ -47,6 +51,51 @@ class ShizukuTouchUserService() : ITouchInjectorService.Stub() {
     override fun ping(): Boolean = injectorInstance != null && injectMethod != null
 
     override fun getUid(): Int = Process.myUid()
+
+    // Only the normally granted shell service, with an idle input stream.
+    // No command arguments or target identifiers are accepted over AIDL.
+    private val client = BoundGameClient(BuildConfig.APPLICATION_ID, SystemClock::elapsedRealtime, ::localQuery)
+
+    override fun inspectCurrentGame(): String = synchronized(lock) {
+        if (Process.myUid() != 2000 || activePointers.isNotEmpty()) ""
+        else client.inspect(Binder.getCallingUid())
+    }
+
+    override fun closeCurrentGame(): Boolean = synchronized(lock) {
+        Process.myUid() == 2000 && activePointers.isEmpty() && client.closeCurrent(Binder.getCallingUid())
+    }
+
+    override fun reopenSameGame(): Boolean = synchronized(lock) {
+        Process.myUid() == 2000 && activePointers.isEmpty() && client.reopen(Binder.getCallingUid())
+    }
+
+    private fun localQuery(args: List<String>): String? = runCatching {
+        val binary = when (args.first()) {
+            "cmd" -> "/system/bin/cmd"
+            "dumpsys" -> "/system/bin/dumpsys"
+            "am" -> "/system/bin/am"
+            else -> return null
+        }
+        val proc = ProcessBuilder(listOf(binary) + args.drop(1)).redirectErrorStream(true).start()
+        val output = FutureTask {
+            proc.inputStream.bufferedReader().use { reader ->
+                val text = StringBuilder()
+                for (line in reader.lineSequence()) {
+                    if (text.length + line.length > 2_000_000) error("Oversized platform response")
+                    text.appendLine(line)
+                }
+                text.toString()
+            }
+        }
+        try {
+            Thread(output, "ma9-client-state").apply { isDaemon = true }.start()
+            if (!proc.waitFor(2500L, TimeUnit.MILLISECONDS) || proc.exitValue() != 0) null
+            else output.get(500L, TimeUnit.MILLISECONDS)
+        } finally {
+            if (proc.isAlive) proc.destroyForcibly()
+            output.cancel(true)
+        }
+    }.getOrNull()
 
     override fun tap(x: Int, y: Int, contact: Int): Boolean {
         if (!touchDown(x, y, contact)) return false

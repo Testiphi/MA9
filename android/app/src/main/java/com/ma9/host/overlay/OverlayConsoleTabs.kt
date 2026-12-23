@@ -489,7 +489,25 @@ internal class OverlayConsoleTabs(
             "daily_loot" -> "0 票刷金币试点 · 已适配 16:10 / 20:9"
             else -> "二期竞速扩展槽位"
         }
-        host.addView(OverlayWidgets.makeSectionHeader(context, slot.title, subtitle))
+        val rewardPanel = if (slot.unlocked && slot.taskId == "multiplayer"
+            && config.raceEvent(slot.taskId) in setOf("classic", "trial")
+        ) rewardSelector.create() else null
+        val header = OverlayWidgets.makeSectionHeader(context, slot.title, subtitle)
+        if (rewardPanel == null) {
+            host.addView(header)
+        } else {
+            host.addView(LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                addView(header, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                addView(OverlayWidgets.makeButton(
+                    context = context, label = "图纸 / 车贴 ↓",
+                    bgHex = OverlayTheme.BTN_SECONDARY, pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
+                    fgHex = OverlayTheme.ACCENT_SKY, heightDp = 32f, hPadDp = 9f, textSizeSp = 11.5f,
+                    onClick = { rewardSelector.reveal(rewardPanel) },
+                ))
+            })
+        }
         host.addView(OverlayWidgets.makeDivider(context, horizontal = true))
 
         if (!slot.unlocked) {
@@ -672,6 +690,17 @@ internal class OverlayConsoleTabs(
                         },
                     ), 0)
                 }
+                if (slot.taskId == "multiplayer" && selected == "classic" && mode == "preview") {
+                    lane.addView(OverlayWidgets.makeButton(
+                        context = context, label = "仅续原局卡包（不发车）",
+                        bgHex = OverlayTheme.BTN_SECONDARY, pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
+                        fgHex = OverlayTheme.ACCENT_SKY, heightDp = 32f, hPadDp = 10f, textSizeSp = 11.5f,
+                        onClick = {
+                            actions.onRunSingleTask("multiplayer", JSONObject()
+                                .put("event", "classic").put("mode", "settle").put("rounds", 0))
+                        },
+                    ), 0)
+                }
                 if (slot.taskId == "daily_events" && selected in setOf("hunt","D","C","B","A","S") && mode == "preview") {
                     lane.addView(OverlayWidgets.makeButton(
                         context = context, label = "仅续上局结算（不发车）",
@@ -684,8 +713,9 @@ internal class OverlayConsoleTabs(
                     ), 0)
                 }
                 host.addView(lane)
-                if (slot.taskId == "multiplayer" && selected in setOf("classic", "trial")) {
+                if (rewardPanel != null) {
                     appendBasicCycle(host, mode)
+                    host.addView(rewardPanel, OverlayWidgets.vMargin(context, topDp = 8f))
                 }
             }
             "daily_loot" -> {
@@ -707,7 +737,7 @@ internal class OverlayConsoleTabs(
                     host.addView(
                         OverlayWidgets.makeSegmentedControl(
                             context,
-                            listOf("1" to "1 局", "2" to "2 局", "3" to "3 局", "5" to "5 局", "-1" to "连续"),
+                            listOf("1" to "1 局", "2" to "2 局", "3" to "3 局", "5" to "5 局", "10" to "10 局", "-1" to "连续"),
                             config.dailyLootRounds.toString(),
                         ) { key ->
                             config.dailyLootRounds = key.toIntOrNull() ?: 1
@@ -784,36 +814,75 @@ internal class OverlayConsoleTabs(
         }
     }
 
+    private val rewardSelector by lazy { RewardSelector(context, config) { actions.onConfigMutated() } }
+
     // These are direct worker commands. A saved plan, preset or restart cannot include them.
+    private var cycleScope = "all"
+
     private fun appendBasicCycle(host: LinearLayout, mode: String) {
-        val debug = com.ma9.host.BuildConfig.DEBUG
-        if (mode == "preview" && !debug) return
-        host.addView(OverlayWidgets.makeFieldLabel(context, "多人上 1 → 多人中 1 → 0 票战利品 2"))
+        val scope = cycleScope
+        val debug = com.ma9.host.BuildConfig.DEBUG && scope == "all"
+        val order = when (scope) {
+            "skip_classic" -> if (mode == "preview") "多人中 → 0 票战利品" else "多人中＋0 票战利品"
+            "skip_trial" -> "多人上 1 → 0 票战利品 2"
+            "loot_only" -> "0 票战利品 2"
+            else -> "多人上 1 → 多人中 1 → 0 票战利品 2"
+        }
+        host.addView(OverlayWidgets.makeFieldLabel(context, "轮转范围 · $order"))
+        host.addView(OverlayWidgets.makeSegmentedControl(context, listOf(
+            "all" to "全三项", "skip_classic" to "跳过多人上",
+            "skip_trial" to "跳过多人中", "loot_only" to "仅战利品",
+        ), scope) { key ->
+            cycleScope = key
+            refreshTasksUi()
+        })
+        if (scope != "all") {
+            val note = if (scope == "skip_classic" && mode == "race") {
+                "十局和两小时优先跑多人中。缺油或无合适车先跑 2 局每日，满分或掉分保护后只跑每日。指定跳项不解锁八小时。"
+            } else {
+                "手动跳过项目的两小时记录不解锁八小时轮转"
+            }
+            host.addView(OverlayWidgets.makeNote(context, note))
+        }
         val row = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END
         }
-        fun add(kind: String, label: String, dst: LinearLayout = row) {
+        fun add(kind: String, label: String, dst: LinearLayout = row, targetRaces: Int? = null) {
             dst.addView(OverlayWidgets.makeButton(
                 context = context, label = label,
                 bgHex = OverlayTheme.BTN_SECONDARY, pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
                 fgHex = OverlayTheme.ACCENT_SKY, heightDp = 32f, hPadDp = 10f, textSizeSp = 11.5f,
                 onClick = {
-                    if (config.buildParamsFor("multiplayer").optString("mode") == mode) {
-                        actions.onRunSingleTask("basic_cycle", JSONObject().put("mode", mode).put("kind", kind)
-                            .put("account_conflict_policy", config.accountConflictPolicy))
+                    if (scope == cycleScope && config.buildParamsFor("multiplayer").optString("mode") == mode) {
+                        val payload = JSONObject().put("mode", mode).put("kind", kind)
+                            .put("scope", scope)
+                            .put("account_conflict_policy", config.accountConflictPolicy)
+                        if (mode == "race") payload.put("reward_choices", config.rewardChoices())
+                        if (targetRaces != null) payload.put("target_races", targetRaces)
+                        actions.onRunSingleTask("basic_cycle", payload)
                     }
                 },
             ))
         }
         if (mode == "preview") {
-            add("preview", "三项满分预演（不发车）")
+            add("check", "三项预演（不发车）")
+            if (debug) {
+                add("preview", "三项满分预演（不发车）")
+            }
+            host.addView(row)
         } else {
-            add("once", "常规一轮")
-            add("regular", "常规 2 小时")
-            add("night", "常规 8 小时")
+            val row2 = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.END
+            }
+            add("once", "常规一轮", row)
+            add("regular", "满 10 局停", row, targetRaces = 10)
+            add("regular", "常规 2 小时", row2)
+            add("night", "常规 8 小时", row2)
+            host.addView(row)
+            host.addView(row2, OverlayWidgets.vMargin(context, topDp = 6f))
         }
-        host.addView(row)
         if (mode == "race" && debug) {
             host.addView(OverlayWidgets.makeFieldLabel(context, "仅本次可越过满分 · 掉分停该项 · 需预演"))
             add("test", "满分保护测试 2 小时（仅一次）", host)

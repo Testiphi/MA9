@@ -1,8 +1,12 @@
 package com.ma9.host.runtime
 
 import com.chaquo.python.Python
+import com.ma9.host.capture.FRAME_TIMEOUT_MS
+import com.ma9.host.capture.PAGE_FRAME_TIMEOUT_MS
 import com.ma9.host.capture.ScreenCaptureManager
 import com.ma9.host.input.InputBackend
+import com.ma9.host.input.DualInputRouter
+import com.ma9.host.input.ShizukuInputBackend
 import com.ma9.host.ocr.RapidOcrEngine
 import org.json.JSONObject
 
@@ -28,17 +32,22 @@ class PythonBridge(
 
         private var captureEpoch = -1L
 
-        fun captureFrameMeta(): IntArray {
+        fun captureFrameMeta() = takeFrame(FRAME_TIMEOUT_MS)
+        fun capturePageFrameMeta() = takeFrame(PAGE_FRAME_TIMEOUT_MS)
+
+        private fun takeFrame(timeoutMs: Long): IntArray {
+            captureEpoch = -1L
+            lastRgbaBytes = ByteArray(0)
             val epoch = EmergencyStopBus.captureEpoch()
-            val frame = captureManager.captureFrame()
-            lastRgbaBytes = frame.rgbaBytes
-            captureEpoch = epoch
+            val frame = captureManager.captureFrame(timeoutMs, EmergencyStopBus::isStopping)
             // Freeze the overlay area with the frame, before any UI transition.
             val overlay = captureManager.scaleRectToCapture(
                 overlayDisplayBoundsProvider(), cw = frame.width, ch = frame.height
             )
             val meta = intArrayOf(frame.width, frame.height, frame.rowStride,
                 captureManager.safeInsetLeft720p, captureManager.safeInsetRight720p)
+            lastRgbaBytes = frame.rgbaBytes
+            captureEpoch = epoch
             return if (overlay == null) meta else meta + overlay
         }
 
@@ -62,6 +71,19 @@ class PythonBridge(
 
         private fun mayInput() = EmergencyStopBus.inputAllowedSince(captureEpoch) &&
             captureManager.isCaptureCurrent()
+
+        private fun gamePort(): ShizukuInputBackend? {
+            if (!mayInput()) return null
+            return when (inputBackend) {
+                is DualInputRouter -> inputBackend.shizuku
+                is ShizukuInputBackend -> inputBackend
+                else -> null
+            }
+        }
+
+        fun inspectCurrentGame(): String = gamePort()?.inspectCurrentGame().orEmpty()
+        fun closeCurrentGame(): Boolean = gamePort()?.closeCurrentGame() == true
+        fun reopenSameGame(): Boolean = gamePort()?.reopenSameGame() == true
 
         fun tap(x: Int, y: Int, contact: Int): Boolean {
             if (!mayInput()) return false

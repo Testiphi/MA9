@@ -74,7 +74,7 @@ class ShizukuInputBackend(context: Context) : InputBackend {
             .daemon(false)
             .processNameSuffix("touch_injector")
             .debuggable(BuildConfig.DEBUG)
-            .version(BuildConfig.VERSION_CODE)
+            .version(BuildConfig.VERSION_CODE * 100 + 1) // Binder interface generation, not app version
     }
 
     private val connection = object : ServiceConnection {
@@ -432,6 +432,19 @@ class ShizukuInputBackend(context: Context) : InputBackend {
         }
         return ok
     }
+
+    private fun <T> withGameService(denied: T, action: (ITouchInjectorService) -> T): T {
+        if (EmergencyStopBus.isStopping() || remoteUidValue != 2000 || !isReady()) return denied
+        return runCatching {
+            if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED ||
+                Shizuku.getUid() != 2000 || EmergencyStopBus.isStopping()) denied
+            else service?.let(action) ?: denied
+        }.getOrDefault(denied)
+    }
+
+    fun inspectCurrentGame() = withGameService("") { it.inspectCurrentGame().orEmpty() }
+    fun closeCurrentGame() = withGameService(false) { it.closeCurrentGame() }
+    fun reopenSameGame() = withGameService(false) { it.reopenSameGame() }
 
     override fun tap(x: Int, y: Int, contact: Int): Boolean {
         if (EmergencyStopBus.isStopping()) return false

@@ -46,6 +46,7 @@ class FloatingOverlayController(
         fun onRunSingleTask(taskId: String, params: JSONObject)
         fun onRunQueue(items: List<OverlayConfigStore.QueuedTask>)
         fun onPauseOrResume()
+        fun finishCycleAction(): (() -> Unit)?
         fun onRestartLast()
         fun onClearLogs()
         fun onOpenMainActivity()
@@ -1097,6 +1098,23 @@ class FloatingOverlayController(
             }
 
             HostRunState.RUNNING -> {
+                callbacks.finishCycleAction()?.let { finish ->
+                    secSlot.addView(
+                        OverlayWidgets.makeButton(
+                            themedContext,
+                            label = "在途收尾",
+                            bgHex = OverlayTheme.BTN_SECONDARY,
+                            pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
+                            fgHex = OverlayTheme.TEXT_PRIMARY,
+                            hPadDp = 9f,
+                            onClick = {
+                                finish()
+                                setMode(if (prefs.dockMode == OverlayPrefs.DOCK_BALL) OverlayMode.BALL else OverlayMode.PILL)
+                            },
+                        ),
+                        OverlayWidgets.hMargin(themedContext, endDp = 6f),
+                    )
+                }
                 secSlot.addView(
                     OverlayWidgets.makeButton(
                         themedContext,
@@ -1115,7 +1133,7 @@ class FloatingOverlayController(
                 priSlot.addView(
                     OverlayWidgets.makeButton(
                         themedContext,
-                        label = "安全停止",
+                        label = "急停",
                         bgHex = OverlayTheme.STATE_STOPPED,
                         pressedHex = OverlayTheme.STATE_STOPPED_PRESSED,
                         fgHex = "#FFFFFFFF",
@@ -1146,7 +1164,7 @@ class FloatingOverlayController(
                 priSlot.addView(
                     OverlayWidgets.makeButton(
                         themedContext,
-                        label = "安全停止",
+                        label = "急停",
                         bgHex = OverlayTheme.STATE_STOPPED,
                         pressedHex = OverlayTheme.STATE_STOPPED_PRESSED,
                         fgHex = "#FFFFFFFF",
