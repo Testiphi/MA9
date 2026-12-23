@@ -2,14 +2,10 @@ package com.ma9.host.input
 
 import com.ma9.host.runtime.EmergencyStopBus
 
-/**
- * Dual-tier input router:
- *   1. Prefers ShizukuInputBackend (true 3-slot multi-touch) whenever authorized & bound.
- *   2. Seamlessly falls back to AccessibilityInputBackend (single-gesture) when Shizuku is offline.
- */
+/** Choose one backend before dispatch. A missing reply cannot prove non-delivery. */
 class DualInputRouter(
-    val shizuku: ShizukuInputBackend,
-    val accessibility: AccessibilityInputBackend,
+    val shizuku: InputBackend,
+    val accessibility: InputBackend,
 ) : InputBackend {
 
     private fun active(): InputBackend = if (shizuku.isReady()) shizuku else accessibility
@@ -22,11 +18,18 @@ class DualInputRouter(
 
     override fun isReady(): Boolean = shizuku.isReady() || accessibility.isReady()
 
-    override fun tap(x: Int, y: Int, contact: Int): Boolean {
-        if (EmergencyStopBus.isStopping()) return false
-        if (shizuku.isReady() && shizuku.tap(x, y, contact)) return true
-        return accessibility.tap(x, y, contact)
+    internal fun selectForInput(
+        capturedAt: Long = EmergencyStopBus.captureEpoch(),
+        multitouch: Boolean = false,
+    ): InputBackend? {
+        if (!EmergencyStopBus.inputStillCurrent(capturedAt)) return null
+        val backend = active() // Binder readiness can block across a pause or stop.
+        if (multitouch && backend !== shizuku) return null
+        return backend.takeIf { EmergencyStopBus.inputStillCurrent(capturedAt) }
     }
+
+    override fun tap(x: Int, y: Int, contact: Int): Boolean =
+        selectForInput()?.tap(x, y, contact) == true
 
     override fun swipe(
         x1: Int,
@@ -35,27 +38,15 @@ class DualInputRouter(
         y2: Int,
         durationMs: Int,
         contact: Int,
-    ): Boolean {
-        if (EmergencyStopBus.isStopping()) return false
-        if (shizuku.isReady() && shizuku.swipe(x1, y1, x2, y2, durationMs, contact)) return true
-        return accessibility.swipe(x1, y1, x2, y2, durationMs, contact)
-    }
+    ): Boolean = selectForInput()?.swipe(x1, y1, x2, y2, durationMs, contact) == true
 
-    override fun touchDown(x: Int, y: Int, contact: Int): Boolean {
-        if (EmergencyStopBus.isStopping()) return false
-        return if (shizuku.isReady()) shizuku.touchDown(x, y, contact) else false
-    }
+    override fun touchDown(x: Int, y: Int, contact: Int): Boolean =
+        selectForInput(multitouch = true)?.touchDown(x, y, contact) == true
 
-    override fun touchMove(x: Int, y: Int, contact: Int): Boolean {
-        if (EmergencyStopBus.isStopping()) return false
-        return if (shizuku.isReady()) shizuku.touchMove(x, y, contact) else false
-    }
+    override fun touchMove(x: Int, y: Int, contact: Int): Boolean =
+        selectForInput(multitouch = true)?.touchMove(x, y, contact) == true
 
-    override fun touchUp(contact: Int): Boolean {
-        return if (shizuku.isReady()) shizuku.touchUp(contact) else false
-    }
+    override fun touchUp(contact: Int): Boolean = shizuku.touchUp(contact)
 
-    override fun releaseAll() {
-        shizuku.releaseAll()
-    }
+    override fun releaseAll() = shizuku.releaseAll()
 }

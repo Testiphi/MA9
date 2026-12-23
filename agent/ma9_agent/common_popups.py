@@ -972,42 +972,93 @@ def confirm_popup(context: Any, det: PopupDetection, *, capture_fn, ocr_fn, slee
     return None
 
 
+def _receipt_identity(image, rows, det):
+    """Prove a single receipt page. No title or visible button grants an action by itself."""
+    from .gauntlet_guard import Halt
+    from .mp_event_rewards import rating_offer, reward_layout, settlement_button
+    from .screen_evidence import merged
+    from .screen_risk import receipt_control_veto, reward_prompt_veto, risk_words, spend_text
+
+    reason = det.reason
+    if det.metadata.get("hall_reward"):
+        # Both classifications must independently prove the same complete layout.
+        return det.metadata["hall_reward"]
+    if reason == "settlement_league_rank_change_confirm":
+        text = merged(rows) + "|" + spend_text(rows, frame=image)
+        if risk_words(rows) or "交易" in text or "价格" in text or reward_prompt_veto(rows, image, det.target):
+            return None
+        return merged(rows)
+    if reason == "settlement_congrats_free_rewards":
+        if set(risk_words(rows)) - {"蓝币"} or reward_prompt_veto(rows, image, det.target):
+            return None
+        try:
+            if settlement_button(image, rows, det.target) == "showcase":
+                return reward_layout(rows, frame=image)
+        except Halt:
+            return None
+        return None
+    decline = reason == "settlement_miss_out_skip_ad"
+    if receipt_control_veto(rows, image, decline_ad=decline):
+        return None
+    offer = rating_offer(rows, frame=image)
+    if decline:
+        try:
+            if settlement_button(image, rows, det.target) == "skip_ad":
+                return ("skip_ad", offer)
+        except Halt:
+            return None
+    elif not offer and reason in ("bottom_right_settlement_continue", "fullscreen_settlement_tap_continue"):
+        return merged(rows) or None
+    return None
+
+
 def recheck_dismissal(context, frame, words, det, *, capture_fn, ocr_fn, sleep,
                       allow_settlement=False, allow_generic_close_x=True, dynamic_reward_picker=None):
-    """Require two independently safe observations for close-X and defer controls.
-
-    The check has no tap side effect. Refill, club, game guides and rewards
-    retain their own stricter verifiers.
-    """
-    if det.action != PopupActionKind.CLICK_CLOSE_X and det.kind != CommonPopupKind.CHECK_IT_LATER_UNLOCK:
+    """Compare fresh evidence before a generic receipt, close-X or defer click."""
+    receipt = det.kind == CommonPopupKind.SETTLEMENT_CONTINUE and det.action == PopupActionKind.CLICK_TARGET
+    if (not receipt and det.action != PopupActionKind.CLICK_CLOSE_X
+            and det.kind != CommonPopupKind.CHECK_IT_LATER_UNLOCK):
         return True
     from .currency_guard import is_forbidden_purchase_visual
     from .screen_evidence import merged
-    from .screen_risk import PRICE_OR_CONFIRMATION, risk_words, store_grid
+    from .screen_risk import PRICE_OR_CONFIRMATION, risk_words, spend_text, store_grid
     from .viewport import snapshot_canvas
-    from .vision import stable_control
+    from .vision import changed_fraction, stable_control
 
-    def safe(image, rows):
-        return (image is not None and not risk_words(rows) and not PRICE_OR_CONFIRMATION.search(merged(rows))
-                and not store_grid(rows, frame=image) and not is_forbidden_purchase_visual(image)
-                and not mp_navigation_blocked(image, rows))
+    def proof(image, rows):
+        if (image is None or is_forbidden_purchase_visual(image) or store_grid(rows, frame=image)
+                or mp_navigation_blocked(image, rows)):
+            return None
+        if receipt:
+            return _receipt_identity(image, rows, det)
+        text = merged(rows) + "|" + spend_text(rows, frame=image)
+        if risk_words(rows) or "交易" in text or PRICE_OR_CONFIRMATION.search(text):
+            return None
+        return ()
 
-    if stopping(context) or not det.target or not safe(frame, words):
+    if stopping(context) or not det.target:
+        return False
+    previous = proof(frame, words)
+    if previous is None:
         return False
     first = snapshot_canvas(frame)
     if first is None:
         return False
-    sleep(.22)
+    hall = bool(det.metadata.get("hall_reward"))
+    sleep(.45 if hall else .22)
     if stopping(context):
         return False
     fresh = capture_fn(context)
     x, y = det.target
     if stopping(context) or not stable_control((first, fresh), (y-18, x-24, 48, 36)):
         return False
-    observed = ocr_fn(context, fresh, full_frame_roi(fresh))
-    if stopping(context) or not safe(fresh, observed):
+    if det.reason == "settlement_miss_out_skip_ad" and changed_fraction(
+            first[y-20:y+20, x-80:x+80], fresh[y-20:y+20, x-80:x+80]) > .04:
         return False
-    check = classify_common_popup(observed, frame=fresh, allow_settlement=allow_settlement,
+    observed = ocr_fn(context, fresh, full_frame_roi(fresh))
+    if stopping(context) or proof(fresh, observed) != previous:
+        return False
+    check = classify_common_popup(observed, frame=fresh, allow_settlement=allow_settlement and not hall,
                                   allow_generic_close_x=allow_generic_close_x,
                                   dynamic_reward_picker=dynamic_reward_picker)
     return bool(check and check.action == det.action and check.kind == det.kind
@@ -1179,7 +1230,8 @@ def dismiss_common_popups(
                                      dynamic_reward_picker=dynamic_reward_picker):
                 if stopping(context):
                     return PopupDismissOutcome(handled, False, None, "tasker_stopping", detections)
-                return PopupDismissOutcome(handled, True, det.kind.value, "popup_changed", detections)
+                reason = "hall_reward_changed" if det.metadata.get("hall_reward") else "popup_changed"
+                return PopupDismissOutcome(handled, True, det.kind.value, reason, detections)
             if det.kind == CommonPopupKind.CLUB_MILESTONE:
                 point = club_later(frame, words, det)
                 if not point:
@@ -1195,17 +1247,6 @@ def dismiss_common_popups(
                 if not checked or max(abs(x-y) for x,y in zip(point, checked)) > 3:
                     return PopupDismissOutcome(handled, True, det.kind.value, "popup_changed", detections)
                 confirmed_guides.add(det.kind)
-            if det.metadata.get("hall_reward"):
-                sleep(.45)
-                if stopping(context):
-                    return PopupDismissOutcome(handled, False, None, "tasker_stopping", detections)
-                fresh_frame = capture_fn(context)
-                fresh_words = ocr_fn(context, fresh_frame, full_frame_roi(fresh_frame))
-                fresh = classify_common_popup(fresh_words, frame=fresh_frame)
-                if stopping(context):
-                    return PopupDismissOutcome(handled, False, None, "tasker_stopping", detections)
-                if not fresh or fresh.metadata != det.metadata or fresh.target != det.target:
-                    return PopupDismissOutcome(handled, True, det.kind.value, "hall_reward_changed", detections)
             ok = click(context, *det.target)
             if not ok:
                 return PopupDismissOutcome(
@@ -1274,18 +1315,19 @@ def dismiss_common_popups(
                 if callable(getattr(context.tasker.controller, "post_touch_move", None)):
                     if not touch_swipe(context, (x1, y1), (x2, y2), 220, sleep=sleep):
                         break
-                elif hasattr(context, "run_action_direct"):
-                    from maa.pipeline import JActionType, JSwipe
-                    if stopping(context):
-                        break
-                    context.run_action_direct(
-                        JActionType.Swipe,
-                        JSwipe(begin=(x1, y1, 1, 1), end=[(x2, y2, 1, 1)], duration=[220]),
-                    )
                 else:
+                    from .settlement_watch import dispatching
                     if stopping(context):
                         break
-                    _wait_job(context.tasker.controller.post_swipe(x1, y1, x2, y2, 220))
+                    with dispatching("swipe"):
+                        if hasattr(context, "run_action_direct"):
+                            from maa.pipeline import JActionType, JSwipe
+                            context.run_action_direct(
+                                JActionType.Swipe,
+                                JSwipe(begin=(x1, y1, 1, 1), end=[(x2, y2, 1, 1)], duration=[220]),
+                            )
+                        else:
+                            _wait_job(context.tasker.controller.post_swipe(x1, y1, x2, y2, 220))
                 sleep(0.45)
                 cur_frame = capture_fn(context)
             handled += 1

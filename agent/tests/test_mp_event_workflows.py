@@ -257,7 +257,8 @@ class WorkflowTests(IsolatedMPTest):
 
     def test_only_repeat_fully_confirmed_batches(self):
         def run():
-            return run_batches(self.ctx, ROOT, None, repeat=True, max_rounds=BATCH_SIZE, allow_start_race=True)
+            return run_batches(self.ctx, self.outputs["stats_path"].parent, None,
+                               repeat=True, max_rounds=BATCH_SIZE, allow_start_race=True)
         first = successful()
         reached = dict(status="stopped_target_reached", completed_rounds=2)
         with patch("ma9_agent.mp_runtime.run_mp_repeatable_loop", side_effect=[first, reached]) as loop, \

@@ -1351,6 +1351,32 @@ def league_preview_target(context, row, frame, words, popup, *, capture_fn, ocr_
     return _stable_promotion_target(context, frame, words, popup, page, areas, capture_fn, ocr_fn, sleep)
 
 
+def promotion_step(row, words, popup):
+    """Select one verifier. A blocked control can only request another observation."""
+    from .popup_model import CommonPopupKind
+    from .screen_evidence import merged
+
+    claimed = row.get("promotion_claimed")
+    if popup.reason == "unverified_receipt_control":
+        return "wait" if claimed else None
+    title = merged(words)
+    chest = ("晋级宝箱" in title or "晋级奖励" in title
+             or (row.get("promotion_observed") and "领取" in title))
+    ordinary = popup.kind == CommonPopupKind.SETTLEMENT_CONTINUE
+    if ordinary and chest:
+        return "chest"
+    if not claimed:
+        return None
+    if popup.reason == "reward_spend_overlay":
+        if chest:
+            return "wait"
+    elif not ordinary or popup.reason != "settlement_congrats_free_rewards":
+        return None
+    if "进口零件" in title and "升级" in title:
+        return "parts"
+    return "coins" if "金币" in title and "图纸" not in title else "cards"
+
+
 def promotion_recheck(frame, words, popup, row):
     """Only delay, never authorize a touch. A purchase or other price still stops."""
     from .currency_guard import is_forbidden_purchase_visual
@@ -1372,9 +1398,9 @@ def promotion_recheck(frame, words, popup, row):
     if not row.get("promotion_claimed") or "你获得了这些奖励" not in text:
         return False
     # A timed notice occludes the coin control during the transition.
-    if (row.get("promotion_receipt") == "cards" and "满级车辆的额外图纸" in text and "红币" in text
-            and "金币" in text and not re.search(r"[¥￥$€£]|价格|蓝币", text)):
-        return True
+    if row.get("promotion_receipt") == "cards" and "金币" in text and "兑换" in text:
+        from .mp_result_screen import conversion_notice
+        return not risk_words(words) and conversion_notice(words, "金币", frame=frame)
     # A hollow T may be read as a weak pound sign. Discard the entire frame.
     if (popup.reason != "reward_spend_overlay" or tuple(risk_words(words)) != ("£",)
             or text.count("交易价格:") != 1 or text.count("价格") != 1):

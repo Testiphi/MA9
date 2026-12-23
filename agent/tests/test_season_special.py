@@ -476,6 +476,7 @@ class SeasonSpecialUnitTests(unittest.TestCase):
 
     def test_disqualified_settlement_returns_cleanly_to_hub(self) -> None:
         from ma9_agent.daily_loot import Loot
+        from ma9_agent.settlement_watch import before_input, captured
 
         l = object.__new__(Loot)
         l.receipt_frames = 5
@@ -491,9 +492,13 @@ class SeasonSpecialUnitTests(unittest.TestCase):
         l.hall_reward = lambda: False
 
         def do_tap(x, y, why):
+            before_input("tap")
             taps.append((x, y, why))
 
         def do_read():
+            # This stub replaces the reader, including its fresh-frame notification.
+            l.frame = np.zeros_like(l.frame)
+            captured()
             l.rows = []
             l.text = "条件页"
 
@@ -505,6 +510,9 @@ class SeasonSpecialUnitTests(unittest.TestCase):
         self.assertEqual(l.settle((39032, 21676808)), (39032, 21676808))
         self.assertEqual(len(taps), 1)
         self.assertEqual(taps[0][2], "result")
+        self.assertEqual(l.settlement_trace["input_attempts"], 1)
+        self.assertEqual(l.settlement_trace["captures"], 4)  # result plus three hub observations
+        self.assertEqual(l.settlement_trace["waits"]["return_candidate"], 2)
 
 
 class SeasonLiveEvidenceReplayTests(unittest.TestCase):

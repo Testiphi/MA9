@@ -73,6 +73,12 @@ def selection(event):
 
 
 class EventRuntimeTests(IsolatedMPTest):
+    def _isolated_batches(self, context, root, catalog, **kwargs):
+        # Preserve the desktop controller and real assets. Batch notification data is writable.
+        data = self.outputs["stats_path"].parent
+        with patch("ma9_agent.mp_workflows.session_roots", return_value=(root, data)):
+            return run_batches(context, root, catalog, **kwargs)
+
     def test_marquee_requires_a_fresh_complete_name_and_live_controls(self):
         f, words = details()
         partial = [dict(w, text="RORA AGIL") if w["text"] == "AURORA AGIL" else w for w in words]
@@ -777,7 +783,7 @@ class EventRuntimeTests(IsolatedMPTest):
         rec = TrackRecognizer(cat).recognize_from_lines(["沙漠高速", "长路漫漫"])
         with patch("ma9_agent.mp_runtime.recognize_mp_track_before_race", return_value=rec), \
                 patch("ma9_agent.mp_runtime._emit_mp_gui_log"):
-            out = run_batches(ctx, ROOT, cat, **self.outputs, series=series, allow_start_race=live, idle_recovery=empty_once,
+            out = self._isolated_batches(ctx, ROOT, cat, **self.outputs, series=series, allow_start_race=live, idle_recovery=empty_once,
                 repeat=scores is not None, max_rounds=BATCH_SIZE if scores is not None else 1,
                 capture_fn=capture, ocr_fn=ocr, race_runner_fn=run,
                 emit_gui_log=False, sleep=lambda _: None)
@@ -1135,7 +1141,7 @@ class EventRuntimeTests(IsolatedMPTest):
                             stats=dict(start_operations=0, matches_completed=0,
                                        milestone_score_latest=34000, blue_tokens_latest=1234))
             kw["series"].number_fn = lambda *_: None
-            out = run_batches(context, root, catalog, **(self.outputs | kw),
+            out = self._isolated_batches(context, root, catalog, **(self.outputs | kw),
                               capture_fn=runtime.frame_of, ocr_fn=runtime.ocr_roi,
                               race_runner_fn=race, emit_gui_log=False, sleep=lambda _: None)
             self.assertEqual(out["status"], "stopped_target_reached")

@@ -1816,7 +1816,7 @@ def run_chaquopy_task(
         touch_down_fn=touch_down_fn,
         touch_move_fn=touch_move_fn,
         touch_up_fn=touch_up_fn,
-        stop_fn=lambda: bool(bridge_obj.isStopping()),
+        stop_fn=lambda: getattr(cycle, "input_locked", False) is True or bool(bridge_obj.isStopping()),
         pause_wait_fn=pause_wait_fn,
         overlay_stealth_fn=overlay_stealth_fn,
         display_size_fn=display_size_fn,

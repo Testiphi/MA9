@@ -312,7 +312,9 @@ class EarnedRevealTests(TestCase):
             s.stable_hub_balance = Mock(return_value=(100,4400))
             steps = iter([reward]*int(credited)*2 + ["reveal"]*5 + ["hub"]*3)
             def advance(delay):
+                from ma9_agent.settlement_watch import captured
                 s.text = next(steps)
+                captured()  # This fake replaces the entire read, including FrameReader.capture.
                 if s.text == "reveal":
                     s.frame, s.rows = prompt, earned
                     s.text = "".join(w["text"] for w in earned)

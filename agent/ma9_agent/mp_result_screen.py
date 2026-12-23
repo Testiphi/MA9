@@ -153,19 +153,41 @@ def _conversion_transition(det, words):
     if (not det or det.kind != CommonPopupKind.FORBIDDEN_PURCHASE
             or det.reason != "unresolved_spend_overlay" or det.action != PopupActionKind.ABORT_SAFE):
         return False
-    # Include even low-confidence text. Any additional offer or unrecognized
-    # caption invalidates this narrow signature. Never supply a tap target.
+    return conversion_notice(words, "蓝币")
+
+
+def conversion_notice(words, currency, *, frame=None):
+    """Recognize a complete automatic conversion notice only for passive waiting."""
     lines = [re.sub(r"\s+", "", str(w.get("text", ""))) for w in words]
-    if not {"红币", "蓝币", "继续"}.issubset(lines):
+    if currency not in ("金币", "蓝币") or not {"红币", currency, "继续"}.issubset(lines):
         return False
+    if currency == "金币":
+        # OCR reading order may interleave the adjacent balance with a wrapped
+        # notice. Separate numeric fields from prose, without deleting unknown
+        # text. Only a weak, isolated glyph inside the earned amount strip can
+        # be artwork. The full raw risk and purchase checks have already run.
+        from .screen_evidence import Evidence, only
+        items = Evidence.for_frame(words, frame).words
+        label = only(w for w in items if w.text == "红币" and w.score >= .90)
+        gain = only(w for w in items if re.fullmatch(r"\+[1-9][0-9,]*", w.text) and w.score >= .90)
+        if not label or not gain or label.x >= gain.x or abs(label.y - gain.y) > max(label.height, gain.height):
+            return False
+        glyph = only(w for w in items if re.fullmatch("[A-Za-z]", w.text) and 0 < w.score < .5
+                     and label.x < w.x < gain.x and abs(w.y - gain.y) <= w.height
+                     and w.height > gain.height and .75 <= w.width / w.height <= 1.35)
+        if glyph and lines.count(glyph.text) == 1:
+            lines.remove(glyph.text)
+        lines = [line for line in lines if not re.fullmatch(r"[0-9,+]+", line)]
     caption = "".join(lines)
     notice = "你获得了满级车辆的额外图纸，或重复的独特奖励。多余的卡牌将被兑换为红币。"
     title = "你获得了这些奖励" if "你获得了这些奖励" in caption else "你获得了这些"
-    for label in (notice, "红币", "蓝币", "继续", title):
+    if currency == "金币":
+        caption = re.sub("恭喜[!！]", "", caption, count=1)
+    for label in (notice, "红币", currency, "继续", title):
         if label not in caption:
             return False
         caption = caption.replace(label, "", 1)
-    return bool(re.fullmatch(r"[0-9,+]*[0-9]", caption))
+    return not caption if currency == "金币" else bool(re.fullmatch(r"[0-9,+]*[0-9]", caption))
 
 
 @dataclass(frozen=True)

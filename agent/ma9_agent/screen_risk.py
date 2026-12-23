@@ -599,18 +599,65 @@ def risk_words(rows):
     return tuple(CRITICAL.findall(merged(rows)) + SPEND.findall(spend_text(rows)))
 
 
+_DIALOG = re.compile(
+    "是否|允许|拒绝|登[录陆]|[账帐][号户]|并行存取|顶号|密码|授权|同意|隐私|协议|验证码|绑定|权限|"
+    "需要更新|更新游戏|更新版本|立即更新|取消|售价|兑换|付费|订阅|续费|包月|出售|"
+    "重试|放弃|退出|LOGIN|SIGNIN|ACCOUNT|PRIVACY|AGREE|AUTHORIZE|CANCEL|PRICE|"
+    "CONCURRENT|OTHERDEVICE|DIFFERENTDEVICE|PASSWORD|PINCODE|CONSENT|TERMSOFSERVICE|"
+    "UPDATEREQUIRED|UPGRADE|SUBSCRI(?:BE|PTION)|PAYMENT|EXCHANGE|RETRY"
+)
+_CHOICES = {"回收", "赠送", "ALLOW", "DENY", "ACCEPT"}
+# This recognizes a possible caption, never a valid price exception. Input
+# verification still requires card geometry, artwork and a matching number.
+TRADE_CAPTION = re.compile("交[一-龥]?价格:")
+
+
+def _has_choice(rows):
+    return any(compact(r.get("text")).upper() in _CHOICES for r in rows)
+
+
 def reminder_conflict(evidence):
     """Preference boxes must never double as consent, login or purchase controls."""
-    # Even a fragment may veto the acknowledgement. Do not require enough
-    # information to identify the specific login, consent or update dialog.
-    if re.search("是否|登[录陆]|[账帐][号户]|并行存取|顶号|密码|授权|同意|隐私|协议|验证码|绑定|权限|"
-                 "需要更新|更新游戏|更新版本|立即更新|取消|价格|售价|兑换|付费|订阅|续费|包月|交易|出售|"
-                 "重试|放弃|退出|LOGIN|SIGNIN|ACCOUNT|PRIVACY|AGREE|AUTHORIZE|CANCEL|PRICE|"
-                 "CONCURRENT|OTHERDEVICE|DIFFERENTDEVICE|PASSWORD|PINCODE|CONSENT|TERMSOFSERVICE|"
-                 "UPDATEREQUIRED|UPGRADE|SUBSCRI(?:BE|PTION)|PAYMENT|EXCHANGE|RETRY", evidence.all_text):
+    return bool(_DIALOG.search(evidence.all_text) or "价格" in evidence.all_text
+                or "交易" in evidence.all_text or any(w.text.upper() in _CHOICES for w in evidence.words))
+
+
+def receipt_control_veto(rows, frame, *, decline_ad=False):
+    """Negative evidence for ordinary result controls. Callers also veto visual purchases."""
+    rows = list(rows)
+    aligned = spend_text(rows, frame=frame)
+    if _has_choice(rows) or store_grid(rows, frame=frame):
         return True
-    return any(w.text.upper() in {"允许","拒绝","回收","赠送","ALLOW","DENY","ACCEPT"}
-               for w in evidence.words)
+    for text in (merged(rows), aligned):
+        if (_DIALOG.search(text) or "交易" in text or CRITICAL.search(text)
+                or PRICE_OR_CONFIRMATION.search(text)):
+            return True
+        if any(not decline_ad or cue not in ("广告", "WATCHAD") for cue in SPEND.findall(text)):
+            return True
+    return False
+
+
+def reward_prompt_veto(rows, frame, target):
+    """A card or tier title cannot legitimize a second, unrelated dialog.
+
+    This only checks competing prompts. A trade caption is still subject to
+    the dedicated earned-card verifier and never grants a generic click.
+    """
+    from .screen_evidence import Evidence
+
+    rows = list(rows)
+    ev = Evidence.for_frame(rows, frame)
+    if _has_choice(rows):
+        return True
+    captions = sum(bool(TRADE_CAPTION.fullmatch(w.text)) for w in ev.words)
+    for text in (ev.all_text, spend_text(rows, frame=frame)):
+        if CRITICAL.search(text) or _DIALOG.search(text) or text.count("价格") != captions:
+            return True
+        labels = re.findall("确定|确认|CONFIRM", text)
+        if labels and (len(labels) != 1 or not any(
+                w.point == target and w.score >= .90 and w.text.upper() == labels[0] for w in ev.words)):
+            return True
+    return False
 
 
 def dialog_conflict(rows, frame):

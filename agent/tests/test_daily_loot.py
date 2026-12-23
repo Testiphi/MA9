@@ -13,6 +13,16 @@ sys.path.insert(0, str(ROOT / "agent"))
 from ma9_agent.daily_loot import Loot
 
 
+class ObservedRead(Mock):
+    """The mocked read replaces FrameReader, including its capture notification."""
+    def __call__(self, *args, **kwargs):
+        from ma9_agent.settlement_watch import captured
+
+        result = super().__call__(*args, **kwargs)
+        captured()
+        return result
+
+
 class DailyLootTests(unittest.TestCase):
     def test_package_diagnostic_keeps_round_limit_and_track_restrictions(self):
         from tools.run_daily_loot import package_override
@@ -37,7 +47,7 @@ class DailyLootTests(unittest.TestCase):
         self.s.frame = np.zeros((720, 1280, 3), np.uint8)
         self.s.tap = Mock()
         self.s.save = Mock()
-        self.s.read = Mock()
+        self.s.read = ObservedRead()
         self.s.record = Mock()
 
     def paste(self, name, x, y):

@@ -479,13 +479,16 @@ class BasicCycle:
         self.record("wallet_rebase", key=self.pending, wallet=pair, offline_seconds=offline_seconds, **fields)
         self.save("running")
 
-    def check_wallet(self, blue, coins):
+    def _checked_wallet(self, blue, coins):
         pair = _wallet(blue, coins)
-        if self.segment_start is None:
-            self.segment_start = pair
         if self.wallet is not None:
             _require(blue >= self.wallet[0] and coins >= self.wallet[1], "跨任务余额下降")
-        self.wallet = pair
+        return pair
+
+    def check_wallet(self, blue, coins):
+        self.wallet = self._checked_wallet(blue, coins)
+        if self.segment_start is None:
+            self.segment_start = self.wallet
 
     def _preview_stop_outcome(self):
         if self.emergency_reason is not None or self.suspected_start:
@@ -542,12 +545,20 @@ class BasicCycle:
             )
             self.save("running")
 
+    @property
+    def input_locked(self):
+        return self.closed or self.suspected_start or self.emergency_reason is not None
+
+    def _lock_start(self):
+        """An ambiguous handoff remains reserved. No late input or receipt can clear it."""
+        self.suspected_start = True
+        self.lifecycle = {"key": self.pending, "state": RACE_STATE_SUSPECTED_START}
+
     def emergency_stop(self, reason="emergency_stop"):
         """Immediate safety or user stop; blocks further taps and marks incomplete in-flight runs aborted."""
         self.emergency_reason = str(reason or "emergency_stop")
         if self.active_start and self.delivered:
-            self.suspected_start = True
-            self.lifecycle = {"key": self.pending, "state": RACE_STATE_SUSPECTED_START}
+            self._lock_start()
         self.record(
             "emergency_stop",
             reason=self.emergency_reason,
@@ -736,28 +747,32 @@ class BasicCycle:
 
     def send_start(self, invoke):
         """Keep the one-shot check scoped to the Start call, never to later settlement."""
-        _require(self.active_start and not self.sending and not self.preview and not self.suspected_start,
-                 "没有本次发车凭据")
+        _require(self.active_start and not self.sending and not self.preview
+                 and not self.input_locked, "没有本次发车凭据")
         _require(not self.delivered and not self.expired(), "发车操作已完成或已到期")
-        self.sending, self.delivered = True, False
+        self.sending = True
+        acknowledged = False
         try:
-            return invoke()
-        except Exception:
-            if self.delivered:
-                self.suspected_start = True
-                self.lifecycle = {"key": self.pending, "state": RACE_STATE_SUSPECTED_START}
-            raise
+            result = invoke()
+            acknowledged = bool(result)
+            _require(not acknowledged or self.delivered, "发车回执缺少交付凭据")
+            return result
         finally:
             self.sending = False
+            # A deadline or pause veto before permit_tap is different from a
+            # lost acknowledgement after the backend was allowed to act.
+            if self.delivered != acknowledged and not self.closed:
+                self._lock_start()
+                self.save("running")
 
     def permit_tap(self):
         # DevicePort may block on Pause AFTER validation. Recheck at the
         # callback which actually enters the Android input backend.
-        if self.emergency_reason is not None:
+        if self.input_locked:
             return False
         if not self.sending:
             return True
-        if self.delivered or self.expired() or not self.active_start or self.suspected_start:
+        if self.delivered or self.expired() or not self.active_start:
             return False
         if self.pending == "daily_loot":
             # A cooperative pause can span midnight after the last visual
@@ -771,7 +786,8 @@ class BasicCycle:
         return True
 
     def cancel_expired_start(self):
-        _require(self.expired() and self.active_start and not self.delivered, "无到期发车记录")
+        _require(self.expired() and self.active_start and not self.delivered
+                 and not self.suspected_start, "无到期发车记录")
         self.active_start = None
         self.reservations -= 1
         self.lifecycle = {"state": RACE_STATE_IDLE}
@@ -800,12 +816,30 @@ class BasicCycle:
             return False
         return True
 
-    def count(self, key, gain, race_coins):
-        """Sum only verified reservation-to-return deltas. Reporting never authorizes input."""
-        _require(_int(gain), "金币未确认")
+    def _credit(self, key, session, index, wallet, gain, race_coins, *, reported_start=None):
+        """Validate delivery, net income and receipt identity before changing any totals."""
         start = self.active_start
-        blue, coins = start["wallet"] if key == "daily_loot" else (start["blue"], start["coins"])
-        net = self.wallet[1] - coins
+        _require(start and self.pending == key and not self.sending and not self.input_locked,
+                 "结算缺少本项发车记录")
+        daily = key == "daily_loot"
+        try:
+            _require(self.delivered, "结算缺少发车交付凭据")
+            pair = self._checked_wallet(*wallet)
+            blue, coins = start["wallet"] if daily else (start["blue"], start["coins"])
+            net = pair[1] - coins
+            if daily:
+                _require(_int(gain) and gain <= net, "战利品收益超过实收")
+            else:
+                _require(_wallet(*reported_start) == (blue, coins) and _int(gain) and gain == net,
+                         "多人起止余额与收益不符")
+            _require(self.receipt_ledger.record_once(key, session, index, gain, source="live"),
+                     "战利品重复结算回执" if daily else "多人重复结算回执")
+        except (RuntimeError, ValueError):
+            self._lock_start()
+            self.save("running")
+            raise
+
+        self.wallet = pair
         known = _int(race_coins) and 0 < race_coins <= gain
         income = dict(coins=net, blue_tokens=self.wallet[0]-blue,
                       race_coins=race_coins if known else 0,
@@ -821,24 +855,20 @@ class BasicCycle:
         return income
 
     def settled_loot(self, wallet, settled, earned, *, session=None, race_coins=None):
-        _require(self.pending == "daily_loot" and self.active_start and
-                 self.active_start["index"] == self.reservations == settled, "战利品结算记录不符")
+        _require(not self.input_locked and not self.sending
+                 and self.pending == "daily_loot" and self.active_start
+                 and self.active_start["index"] == self.reservations == settled, "战利品结算记录不符")
         self.poll_finish()
-        self.check_wallet(*wallet)
-        gain = earned - self.loot_gain
-        _require(_int(gain) and gain <= wallet[1] - self.active_start["wallet"][1], "战利品收益超过实收")
+        gain = earned - self.loot_gain if _int(earned) else None
         ledger_session = str(session or f"{self.log.name}-lap{self.laps + 1}")
-        _require(
-            self.receipt_ledger.record_once("daily_loot", ledger_session, settled, gain, source="live"),
-            "战利品重复结算回执",
-        )
-        income = self.count(self.pending, gain, race_coins)
+        income = self._credit("daily_loot", ledger_session, settled, wallet, gain, race_coins)
         self.loot_gain = earned
         self.lifecycle = {"key": "daily_loot", "state": RACE_STATE_RETURNED, "round_index": settled}
         self.record("settled", key=self.pending, index=settled, wallet=wallet, gain=gain, income=income)
         self.save("running")
 
     def accept_mp(self, key, report, skipped):
+        _require(not self.input_locked and not self.sending, "多人结算状态不符")
         stats = report.get("stats") or {}
         _require(report.get("event") == key and report.get("mode") == ("preview" if self.preview else "race"),
                  "多人任务身份不符")
@@ -848,7 +878,7 @@ class BasicCycle:
         if skipped:
             if (self.reservations or self.active_start or report.get("start_attempted")
                     or report.get("start_sent") or stats.get("start_operations", 0) != 0):
-                self.suspected_start = True
+                self._lock_start()
                 raise RuntimeError("已尝试发车，不可按跳过处理")
             phase = report.get("phase")
             if key == "trial" and phase in EMPTY_EVENT_STATUSES:
@@ -926,9 +956,6 @@ class BasicCycle:
                  and stats.get("matches_completed") == 1 and stats.get("balance_confidence") == "sampled"
                  and stats.get("blue_tokens_spent") == 0 and report.get("start_attempted") is True,
                  "缺少多人结算凭据")
-        self.check_wallet(stats.get("blue_tokens_latest"), stats.get("coins_latest"))
-        _require(_wallet(stats.get("blue_tokens_start"), stats.get("coins_start")) == (start["blue"], start["coins"])
-                 and stats.get("coins_earned") == self.wallet[1] - start["coins"], "多人起止余额与收益不符")
         post = report.get("post_lobby") or {}
         verified = report.get("post_rating_verified") is True
         new = _standing(key, post) if verified else None
@@ -943,17 +970,16 @@ class BasicCycle:
                 or stats.get("rating_start") != start["rating"] or stats.get("rating_latest") != new["rating"]
                 or not _int(post.get("milestone_score")) or post["milestone_score"] < start["milestone"])):
             reason = "赛后分数不一致"
+        gain = stats.get("coins_earned")
+        session_id = str(report.get("session") or f"{self.log.name}-{key}-{self.laps + 1}")
+        wallet = stats.get("blue_tokens_latest"), stats.get("coins_latest")
+        before = stats.get("blue_tokens_start"), stats.get("coins_start")
+        income = self._credit(key, session_id, 1, wallet, gain, stats.get("coins_earned_settlement"),
+                              reported_start=before)
         if new:
             self.latest[key] = new
         if self.rotation_policy == "trial_milestone" and key == "trial" and not reason:
             self.last_trial_score = post["milestone_score"]
-        gain = stats.get("coins_earned")
-        session_id = str(report.get("session") or f"{self.log.name}-{key}-{self.laps + 1}")
-        _require(
-            self.receipt_ledger.record_once(key, session_id, 1, gain, source="live"),
-            "多人重复结算回执",
-        )
-        income = self.count(key, gain, stats.get("coins_earned_settlement"))
         self.lifecycle = {"key": key, "state": RACE_STATE_RETURNED, "round_index": self.counts[key]}
         self.plan_items[key] = {
             "status": "protected" if reason else "settled",
@@ -1044,6 +1070,8 @@ class BasicCycle:
     def close(self, stop_reason=None, emergency=False):
         if self.closed:
             return
+        if self.active_start and self.delivered:
+            self._lock_start()
         self.closed = True
         self.protected = False
         in_flight = bool(self.pending is not None or self.active_start is not None or self.suspected_start)

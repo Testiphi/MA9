@@ -1652,6 +1652,8 @@ class TestDailyLoop(unittest.TestCase):
 
     def test_loss_skips_only_that_car_and_never_refills_when_all_skipped(self):
         e = self.session
+        # Race receipts also update the notification digest. Keep its data off the asset root.
+        e.root = self.tmp
         e.race = DailyEvents.race.__get__(e)
         e.drive = Mock(return_value=True)
         e.bound_map = {"track": "急速之争"}

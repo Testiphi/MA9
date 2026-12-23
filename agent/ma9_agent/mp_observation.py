@@ -30,10 +30,14 @@ class FrameReader:
     def capture(self, context):
         self._check()
         self.reset()
-        frame = self._capture(context)
-        self._check()
+        try:
+            frame = self._capture(context)
+            self._check()
+        except Exception:
+            captured(valid=False)
+            raise
         self.frame = frame
-        captured()
+        captured(valid=frame is not None and bool(getattr(frame, "size", True)))
         return frame
 
     def read(self, context, frame, roi, *, only_rec=False):
