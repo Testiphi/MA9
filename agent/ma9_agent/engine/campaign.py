@@ -6,7 +6,12 @@ process continues with the same limits instead of a fresh set.
 
 The board holds conveniences. Whether another race may start is not one of
 them: that is read from the ledger before every decision, and losing the board
-changes nothing about it.
+changes nothing about it. The ledger is also the only one that counts races.
+
+What concerns the device or the account is kept apart from the jobs, in one
+record with its own file: how often the client was restarted or a sign-in was
+waited for, and until when everything has to rest. It holds for every job, for
+rehearsals and for real runs alike.
 """
 from __future__ import annotations
 
@@ -19,7 +24,7 @@ from typing import Any, Callable, Iterable, Mapping, Protocol
 from .chart import Outcome
 from .gateway import Stopped
 from .ledger import UNRESOLVED, StartLedger
-from .recovery import (DAY, HOUR, REFRESH, SHARED, Fault, FaultError, Recovery, Step, day_start, game_day,
+from .recovery import (ACCOUNT, DAY, HOUR, REFRESH, SHARED, Fault, FaultError, Recovery, Step, day_start, game_day,
                        next_game_day)
 
 
@@ -81,7 +86,7 @@ class Slot:
     parked_until: float = 0.0
     reason: str = ""
     empties: int = 0
-    rounds: int = 0          # For display. The ledger counts.
+    rounds: int = 0          # Booked races according to the ledger. Only shown here, never counted here.
     faults: int = 0
     unconfirmed: int = 0
     rechecked: str = ""      # The game day on which a missing event was looked for a second time.
@@ -95,8 +100,26 @@ class Report:
     board: Mapping[str, Any] = field(default_factory=dict)
 
 
+@dataclass
+class Rest:
+    """Nobody touches the game before this is over, whatever job is next."""
+
+    until: float = 0.0
+    longest: float = 0.0     # What was left when it began. More than that means the host clock was moved back.
+    reason: str = ""         # Removed as soon as the wait no longer says anything about the next conflict.
+
+    def left(self, now: float) -> float:
+        self.until = min(self.until, now + self.longest)
+        return self.until - now
+
+    def served(self, fault: Fault, now: float) -> bool:
+        """Is this the same conflict that was waited for? Somebody signed in since, or long ago, means no."""
+        return self.reason == fault.value and 0 <= now - self.until < HOUR
+
+
 class Campaign:
     LONGEST_PARK = 2 * DAY
+    UNREADABLE = 1800.0      # Rest when the account record is damaged. It may have said so.
 
     def __init__(self, plans: Iterable[Plan], ledger: StartLedger, clock, store: Path, *,
                  restart: Callable[[], bool], stopping: Callable[[], bool] = lambda: False, preview=False,
@@ -107,9 +130,17 @@ class Campaign:
             raise ValueError("a campaign needs uniquely named jobs")
         self.ledger, self.clock, self.store, self.preview = ledger, clock, Path(store), preview
         self.restart, self.stopping, self.journal = restart, stopping, journal
-        saved = self._load()
-        self.recovery = recovery or Recovery(**(dict(ladders=ladders) if ladders else {}), state=saved.get("recovery"))
-        self.board = {n: Slot(**saved.get("jobs", {}).get(n, {})) for n in names}
+        self.account = self.store.with_name("account.json")   # One for the installation, next to any board.
+        self._recorded: dict | None = None
+        saved, shared = self._load(), self._load_account()
+        self.rest = Rest(**shared.get("rest", {}))
+        self.recovery = recovery or Recovery(**(dict(ladders=ladders) if ladders else {}),
+                                             state={**saved.get("recovery", {}), **shared.get("recovery", {})})
+        jobs = saved.get("jobs", {})
+        self.board = {n: Slot(**jobs.get(n, {})) for n in names}
+        self._others = {n: s for n, s in jobs.items() if n not in names}   # What they may do later is still theirs.
+        for name, slot in self.board.items():
+            slot.rounds = self._booked(name)
         self.refreshed: str = saved.get("refreshed", "")   # The game day whose one restart for a missing event is used.
         self.ended: dict[str, str] = {}    # Jobs that do not run again before a person starts a new campaign.
 
@@ -128,14 +159,38 @@ class Campaign:
             self.journal("board_unreadable", error=type(exc).__name__)
             return {}
 
+    def _load_account(self) -> dict:
+        try:
+            data = json.loads(self.account.read_bytes())
+            Rest(**data["rest"])
+            Recovery(state=data["recovery"])
+            return data
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+            self.journal("account_unreadable", error=type(exc).__name__)
+            return dict(rest=dict(until=self.clock.wall() + self.UNREADABLE, longest=self.UNREADABLE,
+                                  reason="account_unreadable"))
+
     def _save(self):
         from ..mp_stats import atomic_json
 
+        saved, limits = self.clock.wall(), self.recovery.state()
+        shared = {k: v for k, v in limits.items() if k.startswith(ACCOUNT)}
         try:
-            atomic_json(self.store, dict(version=2, saved=self.clock.wall(), recovery=self.recovery.state(),
-                                         refreshed=self.refreshed, jobs={n: asdict(s) for n, s in self.board.items()}))
+            # First, and in one piece. A wait and the attempt it used up are never on the disk without each other.
+            record = dict(version=1, rest=asdict(self.rest), recovery=shared)
+            if record != self._recorded:
+                atomic_json(self.account, record)
+                self._recorded = record
+            atomic_json(self.store, dict(version=3, saved=saved, refreshed=self.refreshed,
+                                         recovery={k: v for k, v in limits.items() if k not in shared},
+                                         jobs={**self._others, **{n: asdict(s) for n, s in self.board.items()}}))
         except OSError as exc:
             raise FaultError(Fault.HOST, f"board not saved: {type(exc).__name__}") from exc
+
+    def _booked(self, name: str) -> int:
+        return self.ledger.income().get(name, (0, 0))[0]
 
     # ---- Scheduling --------------------------------------------------------------------------
 
@@ -148,13 +203,16 @@ class Campaign:
 
     def _by_hand(self) -> str:
         entry = self.ledger.current
-        return (f"start {entry.id} of {entry.job} is {entry.phase}. Look at the game. When no race is running, "
-                f"run again with --resolve-start {entry.id}")
+        withheld = " It was recorded and then not sent." if str(entry.facts.get("reason")).startswith("not_sent:") else ""
+        return (f"start {entry.id} of {entry.job} is {entry.phase}.{withheld} Look at the game. When no race is "
+                f"running, run again with --resolve-start {entry.id}")
 
     def _due(self, now: float) -> tuple[Plan | None, float]:
         """The best job that may run now, or how long until one may."""
         if self._locked():
             return None, HOUR
+        if (rest := self.rest.left(now)) > 0:
+            return None, min(rest, HOUR)     # Also for a start that is not accounted for. Watching can sign in too.
         owner = self.ledger.current.job if self.ledger.in_flight else None
         if owner:
             # Nothing else may use the game before this start is accounted for.
@@ -196,7 +254,7 @@ class Campaign:
                     if wait < 0:
                         reasons = "; ".join(f"{n}: {r}" for n, r in self.ended.items())
                         return self._report("finished", reasons or "all jobs done", session)
-                    if seconds is not None:
+                    if seconds is not None and not late():   # Later only an open start is left to wait for.
                         wait = min(wait, max(1.0, started + seconds - self.clock.monotonic()))
                     self.journal("idle", seconds=round(wait))
                     self.clock.sleep(min(wait, 600.0))
@@ -215,8 +273,15 @@ class Campaign:
     def _once(self, plan: Plan, session: dict[str, int]) -> str | None:
         name, slot = plan.job.name, self.board[plan.job.name]
         self.journal("job", name=name)
-        outcome = plan.job.run()
+        try:
+            outcome = plan.job.run()
+        finally:
+            booked = self._booked(name)      # Whatever the job reports, and however it ended.
+            session[name] += booked - slot.rounds
+            slot.rounds = booked
         now = self.clock.wall()
+        if outcome.kind == "finished":
+            self.rest.reason = ""
         self.journal("job_end", name=name, kind=outcome.kind, result=outcome.result,
                      fault=outcome.fault.value if outcome.fault else None)
         if outcome.kind == "stopped":
@@ -226,8 +291,6 @@ class Campaign:
         result, delays = outcome.result, plan.empty_delays
         slot.empties = slot.empties + 1 if result == "empty" else 0
         if result == "round":
-            slot.rounds += 1
-            session[name] += 1
             slot.unconfirmed = 0
             self.recovery.succeeded(name)
         elif result == "uncredited":
@@ -284,19 +347,25 @@ class Campaign:
     def _restart(self, name: str, slot: Slot) -> str | None:
         if self.ledger.in_flight:
             raise FaultError(Fault.HOST, "restart with an open start")  # No ladder leads here.
+        self.rest.reason = ""
+        self._save()
         return None if self.restart() else self._recover(name, slot, Fault.CLIENT, "restart_failed")
 
     def _recover(self, name: str, slot: Slot, fault: Fault, reason: str) -> str | None:
         now = self.clock.wall()
-        plan = self.recovery.plan(name, fault, now, open_start=self.ledger.in_flight)
+        plan = self.recovery.plan(name, fault, now, open_start=self.ledger.in_flight,
+                                  waited=self.rest.served(fault, now))
         slot.faults += 1
         self.journal("recover", job=name, fault=fault.value, reason=reason, step=plan.step.value,
                      attempt=plan.attempt, delay=plan.delay)
         if plan.step is Step.HALT:
             return f"{fault.value}: {reason}" + (f"; {self._by_hand()}" if self.ledger.in_flight else "")
+        parked = plan.step in (Step.PARK, Step.PARK_DAY)
+        until = next_game_day(now) if plan.step is Step.PARK_DAY else now + plan.delay
+        if parked and fault in SHARED and until > self.rest.until:
+            self.rest = Rest(until, until - now, fault.value)
         self._save()  # The budget is spent before the step, also if the step kills the process.
-        if plan.step in (Step.PARK, Step.PARK_DAY):
-            until = next_game_day(now) if plan.step is Step.PARK_DAY else now + plan.delay
+        if parked:
             for each in self.board.values() if fault in SHARED else (slot,):
                 self._park(each, max(until, each.parked_until), fault.value)
             return None
@@ -304,5 +373,11 @@ class Campaign:
         return self._restart(name, slot) if plan.step is Step.RESTART else None
 
     def _report(self, status: str, reason: str, session: dict[str, int]) -> Report:
+        if status == "halted" and self.rest.reason:
+            self.rest.reason = ""       # A person takes over, and will sign in.
+            try:
+                self._save()
+            except FaultError:
+                pass                    # Already the reason, or the next run will find out.
         self.journal("campaign_end", status=status, reason=reason, rounds=dict(session))
         return Report(status, reason, dict(session), {n: asdict(s) for n, s in self.board.items()})
