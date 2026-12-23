@@ -18,12 +18,12 @@ from ma9_agent.engine.evidence import Observation, PageCatalog, Risk
 from ma9_agent.engine.gateway import Effect, Gateway, Observer, Verdict
 from ma9_agent.engine.host import Host
 from ma9_agent.engine.ledger import StartLedger
-from ma9_agent.engine.mp_flow import Choice, ClassicJob, Drive, Selection
-from ma9_agent.engine.mp_pages import classic_pages
+from ma9_agent.engine.mp_flow import Choice, MultiplayerJob, Drive, Selection
+from ma9_agent.engine.mp_pages import multiplayer_pages
 
 ROOT = Path(__file__).resolve().parents[2]
 ROWS = json.loads((Path(__file__).parent / "fixtures/engine/ocr_rows.json").read_text("utf-8"))
-CATALOG = PageCatalog(classic_pages(ROOT))
+CATALOG = PageCatalog(multiplayer_pages(ROOT))
 _shots, _seen = {}, {}
 
 
@@ -45,7 +45,8 @@ def read(name):
 
 PAGES = {
     "主页未选中_无奖励": ("home", {}), "传奇通行证_主页选中_有奖励": ("home", {}),
-    "主页选中_白金": ("hub", dict(closed=False)), "主页选中_无奖励": ("hub", dict(closed=False)),
+    "主页选中_白金": ("hub", dict(closed=("试驾挑战", "周末对决"))),
+    "主页选中_无奖励": ("hub", dict(closed=("周末对决",))),
     "经典系列赛_首页_白金": ("lobby", dict(league="白金", rating=1319, milestone=34000)),
     "经典系列赛_首页_白银": ("lobby", dict(league="白银", rating=1124)),
     "经典系列赛_首页_黄金": ("lobby", dict(league="黄金", rating=1175)),
@@ -122,7 +123,7 @@ class Film:
         self.events = []
         journal = lambda event, **fields: self.events.append((event, fields))
         self.gateway = Gateway(observer, self.tap, self.ledger, journal=journal)
-        self.job = ClassicJob(self.gateway, self.clock, self, journal=journal)
+        self.job = MultiplayerJob(self.gateway, self.clock, self, journal=journal)
 
     def show(self, *names):
         self.later = [(self.clock.monotonic() + 3.0 * i, n) for i, n in enumerate(names)]
@@ -180,7 +181,7 @@ class ReplayTests(unittest.TestCase):
         storage = StoragePaths.android(bundle_root=ROOT, data_root=film.temp.folder)
         with mock.patch("ma9_agent.engine.host.SystemClock", lambda stopping: film.clock):
             host = Host(AndroidContextBridge(port, storage=storage), film.temp.folder / "ignored")
-        outcome = ClassicJob(host.gateway, host.clock, film, journal=host.journal).run()
+        outcome = MultiplayerJob(host.gateway, host.clock, film, journal=host.journal).run()
         self.assertEqual((outcome.kind, outcome.result), ("finished", "round"))
         self.assertEqual(film.pressed, list(Film.ROUTE))
         self.assertTrue(any(x > 1280 or y > 720 for x, y in taps))

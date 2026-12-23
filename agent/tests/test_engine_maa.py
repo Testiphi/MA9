@@ -88,7 +88,7 @@ class FrameworkTests(unittest.TestCase):
                     host = adapters.Host(context, ROOT, folder=Path(folder))
                     port = mock.Mock(choose=lambda league: choose(None, league),
                                      drive=lambda entered, joining: drive(None, entered, joining=joining))
-                    job = adapters.ClassicJob(host.gateway, host.clock, port, journal=host.journal)
+                    job = adapters.MultiplayerJob(host.gateway, host.clock, port, journal=host.journal)
                     done.append((job.run(), host.ledger))
                 except Exception as error:  # An exception inside the callback would only be printed.
                     done.append((error, None))

@@ -1,4 +1,4 @@
-"""One round of the classic multiplayer series, as a chart.
+"""One round of a multiplayer series, as a chart. Classic, trial and weekend share it.
 
     approach -> lobby -> choose -> launch -> matching -> drive -> settle
                                       |          |         |        |
@@ -7,6 +7,9 @@
 
 ``reconcile`` is where a round ends up when nobody knows whether a race is
 running, including the first moment of a new process. It only watches.
+
+The series differ in their hub card, their introduction and in how a car is
+chosen. The first two are pages, the last one is the port of the job.
 """
 from __future__ import annotations
 
@@ -18,6 +21,7 @@ from . import ledger as L
 from .chart import Budget, Chart, Engine, Fail, Finish, Go, Interrupt, Outcome, Press, State, Wait
 from .evidence import Vote
 from .gateway import Effect, Gateway
+from .mp_pages import CLASSIC
 from .recovery import Fault
 
 F = frozenset
@@ -42,7 +46,7 @@ class Selection:
     facts: Mapping[str, Any] = field(default_factory=dict)
 
 
-class ClassicPort(Protocol):
+class MultiplayerPort(Protocol):
     """The two activities that stay outside the chart. Neither may press Start."""
 
     def choose(self, league: str) -> Selection: ...
@@ -89,10 +93,12 @@ class Wallet:
 class Round:
     """The explicit working memory of one round. Everything durable is in the ledger."""
 
-    port: ClassicPort
+    port: MultiplayerPort
     goal: Goal
     wallet: Wallet
+    series: str = CLASSIC       # The name of its hub card, which its introduction repeats.
     preview: bool = False
+    shut: Vote = field(default_factory=lambda: Vote(3))
     lobby: dict = field(default_factory=dict)
     selection: Selection | None = None
     result: dict = field(default_factory=dict)
@@ -113,11 +119,20 @@ def wait(run, now):
 
 
 def at_hub(run, now):
-    return Finish("closed") if now.facts["closed"] else Press("经典系列赛", Effect.OPEN)
+    memo = run.memo
+    if memo.shut.push(memo.series in now.facts["closed"] or None):
+        return Finish("closed")
+    return Press(memo.series, Effect.OPEN)  # Held as long as the card is not legible.
+
+
+def at_introduction(run, now):
+    return Go("lobby") if now.facts["series"] == run.memo.series else Press("返回", Effect.BACK)
 
 
 def at_lobby(run, now):
     memo, facts = run.memo, now.facts
+    if facts["series"] != memo.series:
+        return Fail(Fault.LOST, "another_series")
     if memo.wallet.dropped(facts):
         return Fail(Fault.WALLET, "blue_tokens_dropped")
     if not facts["league"] or not memo.goal.readable(facts):
@@ -125,7 +140,8 @@ def at_lobby(run, now):
     memo.lobby = dict(facts)
     if memo.goal.reached(facts):
         return Finish("goal", facts)
-    return Press("选车", Effect.OPEN)
+    # The session of a rotating series compares its introduction with the car list, so it opens the list itself.
+    return Press("选车", Effect.OPEN) if now.page == "lobby" else Go("choose")
 
 
 def choose(run):
@@ -212,17 +228,18 @@ def returned(run, now):
 
 
 RESULTS = dict(standings=result("继续", Effect.CONTINUE), rewards=result("继续", Effect.CONTINUE),
-               offer=result("错失机会", Effect.DISMISS), receipt=press("继续", Effect.CONTINUE))
-MENUS = ("home", "hub", "lobby", "garage", "detail")
+               offer=result("错失机会", Effect.DISMISS), receipt=press("继续", Effect.CONTINUE),
+               promotion=press("领取", Effect.CONTINUE))
+MENUS = ("home", "hub", "lobby", "series", "garage", "detail")
 SETTLE_EFFECTS = F({Effect.CONTINUE, Effect.DISMISS})
 
 STATES = {s.name: s for s in (
-    State("approach", on=dict(RESULTS, home=press("多人", Effect.OPEN), hub=at_hub, lobby=go("lobby"),
-                              garage=press("返回", Effect.BACK), detail=press("返回", Effect.BACK),
+    State("approach", on=dict(RESULTS, home=press("多人", Effect.OPEN), hub=at_hub, lobby=at_introduction,
+                              series=at_introduction, garage=press("返回", Effect.BACK), detail=press("返回", Effect.BACK),
                               menu=press("返回", Effect.BACK)),
           waits=F({"reveal", "matching", "loading", "race"}), exits=F({"lobby"}),
           effects=F({Effect.OPEN, Effect.BACK}) | SETTLE_EFFECTS, budget=Budget(150, inputs=20)),
-    State("lobby", on=dict(lobby=at_lobby, garage=go("choose")), exits=F({"choose"}),
+    State("lobby", on=dict(lobby=at_lobby, series=at_lobby, garage=go("choose")), exits=F({"choose"}),
           effects=F({Effect.OPEN}), budget=Budget(40, inputs=3),
           exhausted=Fail(Fault.TRANSIENT, "lobby_unreadable")),
     State("choose", run=choose, exits=F({"launch"})),
@@ -237,7 +254,8 @@ STATES = {s.name: s for s in (
           effects=F({Effect.DISMISS}), budget=Budget(30), exhausted=Fail(Fault.NETWORK, "match_refused")),
     State("drive", run=drive, exits=F({"settle", "reconcile"})),
     State("settle", on=dict(RESULTS, **{p: returned for p in MENUS}),
-          waits=F({"reveal", "race", "matching", "loading"}), exits=F({"reconcile"}), effects=SETTLE_EFFECTS, budget=Budget(240, inputs=16), exhausted=Go("reconcile")),
+          waits=F({"reveal", "race", "matching", "loading"}), exits=F({"reconcile"}), effects=SETTLE_EFFECTS,
+          budget=Budget(240, inputs=16), exhausted=Go("reconcile")),
     State("reconcile", on=dict(matching=accepted("matching"), loading=accepted("drive"), race=accepted("drive"),
                                reveal=go("settle"),
                                **{p: go("settle") for p in RESULTS}, **{p: returned for p in MENUS}),
@@ -255,17 +273,17 @@ INTERRUPTS = dict(
     conflict=Interrupt(lambda run, now: Fail(Fault.SESSION, "account_in_use"), effects=F()),
 )
 
-CLASSIC = Chart("classic", "approach", STATES, INTERRUPTS, reconcile="reconcile")
+MULTIPLAYER = Chart("multiplayer", "approach", STATES, INTERRUPTS, reconcile="reconcile")
 
 
-class ClassicJob:
+class MultiplayerJob:
     """Builds a fresh round for the campaign. Only the wallet baseline outlives a round."""
 
-    def __init__(self, gateway: Gateway, clock, port: ClassicPort, goal: Goal = Goal(), *, name="classic",
-                 preview=False, journal=lambda event, **fields: None):
-        self.name, self.port, self.goal, self.preview = name, port, goal, preview
+    def __init__(self, gateway: Gateway, clock, port: MultiplayerPort, goal: Goal = Goal(), *, name="classic",
+                 series=CLASSIC, preview=False, journal=lambda event, **fields: None):
+        self.name, self.port, self.goal, self.series, self.preview = name, port, goal, series, preview
         self.wallet = Wallet()
-        self.engine = Engine(CLASSIC, gateway, clock, journal=journal)
+        self.engine = Engine(MULTIPLAYER, gateway, clock, journal=journal)
 
     def run(self) -> Outcome:
-        return self.engine.run(self.name, Round(self.port, self.goal, self.wallet, self.preview))
+        return self.engine.run(self.name, Round(self.port, self.goal, self.wallet, self.series, self.preview))

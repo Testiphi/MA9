@@ -1,4 +1,6 @@
 """Whole campaigns against a modelled game. Its server-side record is compared with the ledger."""
+from collections import Counter
+from datetime import date
 import unittest
 from unittest import mock
 
@@ -7,13 +9,13 @@ import engine_sim as sim
 from engine_sim import Game, Rates, SPECS, problems, simulate
 from ma9_agent.engine import ledger as L
 from ma9_agent.engine.daily_flow import DAILY
-from ma9_agent.engine.mp_flow import CLASSIC, Goal, Wallet
-from ma9_agent.engine.mp_pages import classic_pages
+from ma9_agent.engine.mp_flow import MULTIPLAYER, Goal, Wallet
+from ma9_agent.engine.mp_pages import multiplayer_pages
 from ma9_agent.engine.recovery import Fault
 
 # Each fault alone, far more often than it could ever happen.
 ALONE = dict(lost_tap=.25, slow=.6, popup=.4, refused=.5, lost_start=.1, no_result=.5, client_crash=.02, freeze=.02,
-             conflict=.004, blank=.2, misread=.08, glyph=.4, scare=.05, process_crash=.0008, tap_error=.08, unsure=.4)
+             conflict=.004, blank=.2, misread=.08, glyph=.4, scare=.05, process_crash=.0008, tap_error=.08, unsure=.4, dim=.6)
 
 
 def only(**rates):
@@ -22,8 +24,8 @@ def only(**rates):
 
 class ChartTests(unittest.TestCase):
     def test_both_charts_are_sound(self):
-        pages = {p.name for p in classic_pages()}
-        self.assertEqual((CLASSIC.problems(pages), DAILY.problems(pages)), ([], []))
+        pages = {p.name for p in multiplayer_pages()}
+        self.assertEqual((MULTIPLAYER.problems(pages), DAILY.problems(pages)), ([], []))
 
 
 class CampaignTests(unittest.TestCase):
@@ -53,10 +55,27 @@ class CampaignTests(unittest.TestCase):
         week = self.check(simulate(5, 8))
         self.assertEqual(week.status, "deadline:deadline")
         self.assertGreater(sum(week.rounds.values()), 500)
-        self.assertEqual(week.rounds["daily.cups"] // 9, 5)  # Five each day, also after every midnight.
-        unknown = sum(e.phase == L.UNRESOLVED for e in week.rig.ledger.entries.values())
-        self.assertLess(unknown / len(week.rig.ledger.entries), .03)
+        cups = [(sim.game_day(e.opened), e.phase) for e in week.starts.values() if e.job == "daily.cups"]
+        doubtful = {day for day, phase in cups if phase == L.UNRESOLVED}  # Such a day ends for this event.
+        full = Counter(day for day, _ in cups if day not in doubtful)
+        self.assertGreater(len(full), 5)
+        self.assertEqual(set(full.values()), {5})  # Five each day, also after every midnight.
+        unknown = sum(e.phase == L.UNRESOLVED for e in week.starts.values())
+        self.assertLess(unknown / len(week.starts), .03)
         self.assertGreater(week.crashes, 0)
+        self.assertEqual([f for e, f in week.rig.events if e == "exception"], [])
+
+    def test_series_are_played_to_their_limit_and_again_in_the_next_cycle(self):
+        """From Wednesday noon to Monday noon. The weekend opens on Saturday, the trial starts over on Monday."""
+        week = self.check(simulate(6, 5, only(dim=.05), daily=()))
+        played = {name: Counter(date.fromisoformat(sim.game_day(e.opened)).weekday() for e in week.starts.values()
+                                if e.job == name) for name in sim.LIMITS}
+        self.assertEqual(sum(played[sim.WEEKEND].values()), 50)
+        self.assertLessEqual(set(played[sim.WEEKEND]), {5, 6})
+        monday = played[sim.TRIAL].pop(0)
+        self.assertEqual(sum(played[sim.TRIAL].values()), 100)
+        self.assertGreater(monday, 10)
+        self.assertGreater(week.rounds["classic"], 100)
 
     def test_a_doubtful_start_is_never_followed_by_another_on_the_same_day(self):
         week = self.check(simulate(2, 3, only(lost_start=.05)))
@@ -69,7 +88,7 @@ class CampaignTests(unittest.TestCase):
             self.assertEqual(later, [])
 
     def test_goals_end_a_job_and_a_drop_in_blue_tokens_ends_the_campaign(self):
-        week = self.check(simulate(1, 1, Rates.none(), goal=Goal(milestone=300), daily=()))
+        week = self.check(simulate(1, 1, Rates.none(), goal=Goal(milestone=300), daily=(), series=()))
         self.assertEqual((week.status, week.rounds["classic"]), ("finished:all jobs done", 5))
 
         class Thief(Game):
@@ -78,7 +97,7 @@ class CampaignTests(unittest.TestCase):
                 super()._navigate(page, label)
 
         with mock.patch.object(sim, "Game", Thief):
-            week = simulate(1, 1, Rates.none(), daily=())
+            week = simulate(1, 1, Rates.none(), daily=(), series=())
         self.addCleanup(week.rig.close)
         self.assertEqual(week.status, "halted:wallet: blue_tokens_dropped")
         self.assertEqual(week.game.start_taps, 1)

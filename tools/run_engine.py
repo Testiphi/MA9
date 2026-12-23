@@ -3,6 +3,7 @@
 Without --live no race is started. Every job ends before its Start button.
 
     python tools/run_engine.py --address 127.0.0.1:16384
+    python tools/run_engine.py --address 127.0.0.1:16384 --series weekend trial
     python tools/run_engine.py --address 127.0.0.1:16384 --daily loot cups hunt --hours 24 --live
 """
 from __future__ import annotations
@@ -24,13 +25,17 @@ def parse(argv=None) -> argparse.Namespace:
     parser.add_argument("--adb", type=Path, default=Path(os.environ.get("MA9_ADB_PATH", "adb")))
     parser.add_argument("--address", required=True)
     parser.add_argument("--daily", nargs="*", default=[], choices=("loot", "cups", "hunt"), metavar="EVENT")
+    parser.add_argument("--series", nargs="*", default=[], choices=("trial", "weekend"), metavar="SERIES",
+                        help="trial and weekend, in the order they should be played")
+    parser.add_argument("--strong-cars-only", action="store_true",
+                        help="in a series, wait for fuel instead of using a car below 90%% of its maximum")
     parser.add_argument("--no-classic", action="store_true")
     parser.add_argument("--rating", type=int)
     parser.add_argument("--milestone", type=int)
     parser.add_argument("--hours", type=float, default=1.0)
     parser.add_argument("--live", action="store_true", help="really start races")
     args = parser.parse_args(argv)
-    if args.no_classic and not args.daily:
+    if args.no_classic and not args.daily and not args.series:
         parser.error("nothing to run")
     if not 0 < args.hours <= 24 * 14:
         parser.error("--hours must be between 0 and 336")
@@ -40,8 +45,9 @@ def parse(argv=None) -> argparse.Namespace:
 def options(args: argparse.Namespace) -> dict:
     """What the Agent receives. ``preview`` is always explicit."""
     goal = {k: v for k, v in (("rating", args.rating), ("milestone", args.milestone)) if v is not None}
-    return dict(classic=None if args.no_classic else goal, daily=list(args.daily), hours=args.hours,
-                preview=not args.live)
+    return dict(classic=None if args.no_classic else goal, daily=list(args.daily),
+                series={name: dict(allow_weak=not args.strong_cars_only) for name in args.series},
+                hours=args.hours, preview=not args.live)
 
 
 def main() -> int:

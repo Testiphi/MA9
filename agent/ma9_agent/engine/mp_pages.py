@@ -1,4 +1,4 @@
-"""Pages of the classic multiplayer series, from the hub to the settled result.
+"""Pages of the multiplayer series, from the hub to the settled result.
 
 Each reader proves one page and lists its controls. The words a page always
 prints are declared here, next to the page, so that no workflow needs its own
@@ -6,12 +6,18 @@ exception for a blue token on a receipt or an advert it is about to decline.
 """
 from __future__ import annotations
 
+from functools import partial
 from pathlib import Path
 import re
 
+from ..device_port import StoragePaths
+from ..gauntlet_guard import Sample
 from ..mp_classic_screen import read_mp_detail_status, read_mp_lobby_status, selected_league
 from ..mp_detail_match import detail_identity
-from ..mp_hub import home_neighbor_count
+from ..mp_event_pool import Event
+from ..mp_event_rewards import promotion_card
+from ..mp_event_screen import SERIES, locate_entry, read_event_lobby
+from ..mp_hub import card_unavailable, home_neighbor_count, read_hub
 from ..mp_interruptions import QUEUE_EMPTY, _explicit_control, _match_error_x, _rejection_code, empty_queue_notice
 from ..mp_result_screen import ResultObservation
 from ..mp_stats import parse_top_bar_currencies
@@ -26,6 +32,7 @@ from .evidence import Control, Observation, PageRead, PageSpec
 
 CONTINUE_AREA = (930, 600, 1264, 704)
 RIGHT_BOTTOM = dict(anchor="right", v_anchor="bottom")
+CLASSIC = "经典系列赛"
 _CLOCK = re.compile(r"(?:\d{1,2}天\d{1,2}小时|\d{1,2}小时\d{1,2}分(?:钟)?)")
 _CLOSED = re.compile("赛事结束|已结束|未开放|不可用|尚未开始|即将开始|敬请期待|领取|解锁|奖励已就绪")
 _ELSEWHERE = re.compile("异地登录|其他设备|另一台设备|并行存取|顶号|LOGGEDINELSEWHERE")
@@ -88,8 +95,24 @@ def home(obs: Observation):
     return PageRead(("cards",) if cards else (), obs.once(_wallet), controls)
 
 
+def _rotating_card(obs: Observation, event: Event):
+    """The title of an open rotating series, "closed" on positive evidence, or None when neither is certain."""
+    rows = list(obs.rows)
+    entry = locate_entry(rows, event, frame=obs.frame)
+    if entry:
+        return Control(event.value, entry.point, (160, 40))
+    seen = read_hub(rows, frame=obs.frame)
+    # The number of columns says which series exist this week. An ended one keeps its column.
+    gone = seen and (event not in seen.centers or card_unavailable(rows, seen.centers[event], frame=obs.frame))
+    return "closed" if gone else None
+
+
 def hub(obs: Observation):
-    """The classic card is the one titled World Series. Its neighbours change every week."""
+    """The classic card is the one titled World Series. Its neighbours change every week.
+
+    ``closed`` names the series that certainly cannot be entered. A series that is neither closed nor
+    among the controls was not legible on this frame.
+    """
     area = layout_of_frame(obs.frame).bounds_ltrb_to_canvas
     if obs.once(_tabs) < 3:
         return None
@@ -105,8 +128,12 @@ def hub(obs: Observation):
         return None
     closed = any(_CLOSED.search(w.text) for w in words.words
                  if abs(w.x - series.x) <= 120 and series.y - 390 <= w.y <= series.y + 110)
-    controls = {"经典系列赛": Control("经典系列赛", title.point, (160, 40))} if clock and not closed else {}
-    return PageRead((title.text, title.point[0] // 12, closed), dict(obs.once(_wallet), closed=closed), controls)
+    cards = {CLASSIC: "closed" if closed else Control(CLASSIC, title.point, (160, 40)) if clock else None}
+    cards.update({event.value: _rotating_card(obs, event) for event in Event})
+    shut = tuple(name for name, card in cards.items() if card == "closed")
+    # The neighbours stay out of the identity. Their artwork moves, and only their own job reads them.
+    return PageRead((title.text, title.point[0] // 12, closed), dict(obs.once(_wallet), closed=shut),
+                    {name: card for name, card in cards.items() if isinstance(card, Control)})
 
 
 def lobby(obs: Observation, root: Path | None = None):
@@ -115,10 +142,21 @@ def lobby(obs: Observation, root: Path | None = None):
         return None
     start = obs.button({"开始"}, (972, 608, 1190, 693), **RIGHT_BOTTOM)
     league = seen.league.label if seen.league else None
-    facts = dict(obs.once(_wallet), league=league, rating=seen.rating, milestone=seen.milestone_score,
-                 rank=seen.rank_position)
+    facts = dict(obs.once(_wallet), series=CLASSIC, league=league, rating=seen.rating,
+                 milestone=seen.milestone_score, rank=seen.rank_position)
     return PageRead((league, seen.rating, seen.milestone_score), facts,
                     {**_back(obs), **({"选车": Control("开始", start.point, start.size, navigates=True)} if start else {})})
+
+
+def series(obs: Observation):
+    """The introduction of a rotating series. Its car list is opened by the session that also reads it."""
+    for event in Event:
+        seen = read_event_lobby(obs.rows, obs.frame, event) if SERIES[event] in obs.text else None
+        if seen:
+            facts = dict(obs.once(_wallet), series=event.value, title=seen.title, league=seen.label,
+                         rating=seen.rating, milestone=seen.milestone_score, rank=seen.rank_position)
+            return PageRead((event.value, seen.title, seen.label, seen.rating, seen.milestone_score), facts, _back(obs))
+    return None
 
 
 def garage(obs: Observation):
@@ -184,12 +222,33 @@ def _continue(obs: Observation, *labels):
     return obs.button(set(labels or ("继续",)), CONTINUE_AREA, threshold=.89, **RIGHT_BOTTOM)
 
 
+_RATING = re.compile(r"(?:你的排名)?评级分[:：]\d,?\d{3}(\D?\d{1,2})?")
+_LOSS = re.compile(r"\d?[¥￥]\d{1,2}")
+
+
+def _rating_loss(obs: Observation) -> tuple:
+    """The rating change printed right after the rating. The red arrow of a loss often reads as a yen sign."""
+    area = layout_of_frame(obs.frame).bounds_ltrb_to_canvas
+    l, t, r, b = area((30, 545, 425, 605), "left", v_anchor="bottom")
+    line = [(row, compact(row.get("text")), row["box"]) for row in obs.rows if len(row.get("box") or ()) == 4]
+    line = [(row, text, box) for row, text, box in line
+            if l <= box[0] and box[0] + box[2] <= r and t <= box[1] + box[3] / 2 <= b]
+    rating = only(item for item in line if _RATING.fullmatch(item[1]))
+    if not rating:
+        return ()
+    if re.search("[¥￥]", rating[1]):
+        return (rating[0],)
+    end, middle = rating[2][0] + rating[2][2], rating[2][1] + rating[2][3] / 2
+    return tuple(row for row, text, box in line if _LOSS.fullmatch(text) and -12 <= box[0] - end <= 40
+                 and abs(box[1] + box[3] / 2 - middle) <= 12)
+
+
 def standings(obs: Observation):
     seen = obs.once(_result)
     if not seen.standings or seen.rewards or obs.once(_hud):
         return None
     button = _continue(obs)
-    return PageRead((), seen.values, {"继续": button} if button else {})
+    return PageRead((), seen.values, {"继续": button} if button else {}, explained=_rating_loss(obs))
 
 
 def solo_result(obs: Observation):
@@ -239,6 +298,18 @@ def receipt(obs: Observation):
     if not button:
         return None
     return PageRead((button.label,), {}, {"继续": button}, frozenset({"蓝币"}), _trade_strip(obs))
+
+
+def promotion(obs: Observation, root: Path | None = None):
+    """The free reward for reaching the next league of the trial series. The whole page has to be accounted for."""
+    if "晋级奖励" not in obs.text or "晋级宝箱" in obs.text or obs.frame is None:
+        return None
+    images = StoragePaths.desktop(root).image_root if root else None
+    seen = promotion_card(Sample(obs.frame, list(obs.rows), None, None), images=images)
+    if not seen:
+        return None
+    return PageRead((seen.league, seen.amount), dict(league=seen.league, blue_award=seen.amount),
+                    {"领取": Control("领取", seen.target)}, frozenset({"蓝币"}))
 
 
 def reveal(obs: Observation):
@@ -306,6 +377,8 @@ _ONLY_WORDS = {"unverified_spend", "reward_spend_overlay", "unverified_interrupt
 
 def purchase(obs: Observation):
     """A shop offer in front of the game. Nothing but its close mark is ever a control."""
+    if detect_mp_match_phase(obs.rows) != "unknown":
+        return None  # Car paint on the loading grid resembles a close mark. That page has no controls at all.
     popup = obs.once(_popup)
     if not popup or popup.kind not in _PURCHASE or popup.reason in _ONLY_WORDS:
         return None
@@ -358,6 +431,8 @@ _PAGES: tuple[PageSpec, ...] = (
 )
 
 
-def classic_pages(root: Path | None = None) -> tuple[PageSpec, ...]:
-    """``root`` holds the league shields, which settle a rating between two leagues."""
-    return _PAGES + (PageSpec("lobby", lambda obs: lobby(obs, root), covers=frozenset({"menu"})),)
+def multiplayer_pages(root: Path | None = None) -> tuple[PageSpec, ...]:
+    """``root`` holds the league shields and the reward artwork."""
+    return _PAGES + (PageSpec("lobby", partial(lobby, root=root), covers=frozenset({"menu"})),
+                     PageSpec("series", series, covers=frozenset({"lobby", "menu"})),
+                     PageSpec("promotion", partial(promotion, root=root)))

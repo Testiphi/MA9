@@ -13,7 +13,7 @@ from ma9_agent.engine.daily_flow import DailyJob
 from ma9_agent.engine.gateway import Stopped
 from ma9_agent.engine.host import ClassicHost, DailyHost, Host, _hooked, build_campaign, classify, run_campaign
 from ma9_agent.engine.mp_flow import Choice, Drive
-from ma9_agent.engine.mp_pages import classic_pages
+from ma9_agent.engine.mp_pages import multiplayer_pages
 from ma9_agent.engine.recovery import Fault
 from ma9_agent.runtime_config import RuntimeConfig
 
@@ -69,7 +69,7 @@ class Session:
 class DailyTests(unittest.TestCase):
     def round(self, script=Session.script, error=None, pages=("menu",)):
         session = type("Fake", (Session,), dict(script=script, error=error, taps=[]))
-        rig = Rig([spec(p.name) for p in classic_pages()], lambda: Screen(pages[0]))
+        rig = Rig([spec(p.name) for p in multiplayer_pages()], lambda: Screen(pages[0]))
         self.addCleanup(rig.close)
         host = SimpleNamespace(context=context(event_start_attempted=True), data_root=ROOT, folder=rig.folder,
                                stopping=lambda: rig.stop)
@@ -228,15 +228,18 @@ class ClassicTests(unittest.TestCase):
         from tools.run_engine import options, parse
 
         plain, live = (options(parse(["--address", "x", *extra])) for extra in ((), ("--live", "--daily", "loot")))
-        self.assertEqual((plain["preview"], live["preview"]), (True, False))
+        self.assertEqual((plain["preview"], live["preview"], plain["series"]), (True, False, {}))
+        chosen = options(parse(["--address", "x", "--no-classic", "--series", "weekend", "trial", "--strong-cars-only"]))
+        self.assertEqual((chosen["classic"], list(chosen["series"].items())),
+                         (None, [("weekend", dict(allow_weak=False)), ("trial", dict(allow_weak=False))]))
         for given, preview in ((dict(classic={}), True), (dict(classic={}, preview=None), True), (plain, True),
-                               (live, False)):
+                               (live, False), (chosen, True)):
             with mock.patch("ma9_agent.engine.host.build_campaign") as build:
                 with mock.patch("ma9_agent.engine.host.Host", return_value=self.host):
                     run_campaign(self.host.context, ROOT, given)
             self.assertIs(build.call_args.kwargs["preview"], preview)
         for bad in ({}, dict(classic={}, spend=1), dict(classic={}, hours=0), dict(classic={}, hours=True),
-                    dict(daily=["shop"])):
+                    dict(daily=["shop"]), dict(series=dict(duel={})), dict(series=["trial"])):
             with self.assertRaises(ValueError):
                 run_campaign(self.host.context, ROOT, bad)
 
