@@ -1,5 +1,12 @@
-"""One race through the real MaaFramework: real OCR, real controller calls, captures instead of a device."""
+"""One race through the real MaaFramework: real OCR, real controller calls, captures instead of a device.
+
+The framework is either a client or an agent server for the whole life of a process, and another test of the suite
+needs the server. This race therefore has a process of its own.
+"""
+import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -19,12 +26,24 @@ try:
     from maa.tasker import Tasker
 except ImportError:
     CustomController = None
+CHILD = "MA9_ENGINE_MAA_CHILD"
 MODEL = ROOT / "assets/resource/model/ocr/rec.onnx"
 
 
 @unittest.skipUnless(CustomController and MODEL.exists(), "needs MaaFramework and the OCR model")
 class FrameworkTests(unittest.TestCase):
     def test_one_race_with_real_recognition(self):
+        if os.environ.get(CHILD):
+            return self.replay()
+        run = subprocess.run([sys.executable, "-X", "utf8", "-m", "unittest",
+                              f"test_engine_maa.{type(self).__name__}.{self._testMethodName}"], cwd=Path(__file__).parent,
+                             env={**os.environ, CHILD: "1"}, capture_output=True, timeout=300)
+        report = run.stderr.decode("utf-8", "replace")
+        self.assertEqual(run.returncode, 0, report)
+        self.assertIn("Ran 1 test", report)
+        self.assertNotIn("skipped", report)
+
+    def replay(self):
         case, images = self, {}
 
         class Screen(CustomController):
@@ -108,8 +127,9 @@ class FrameworkTests(unittest.TestCase):
             self.assertEqual((getattr(outcome, "kind", outcome), outcome.result), ("finished", "round"))
             self.assertEqual(screen.pressed, list(Film.ROUTE)[1:])
             entry, = ledger.entries.values()
-            self.assertEqual((entry.phase, entry.facts["finish_rank"], entry.facts["coins_earned"]),
-                             (L.SETTLED, 6, 2520))
+            self.assertEqual((entry.phase, outcome.facts["finish_rank"], outcome.facts["coins_earned"]),
+                             (L.BOOKED, 6, 2520))
+            self.assertEqual((entry.facts["coins"], entry.facts["net"]), (2520, 10800))
             Tasker.set_log_dir(str(ROOT / "debug"))
 
 
