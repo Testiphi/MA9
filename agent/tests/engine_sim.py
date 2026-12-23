@@ -5,8 +5,10 @@ taps really arrived. The engine sees only screens. Every line of the ledger is
 checked against that while it is written, and both sides are compared once more
 at the end, so a mistake cannot hide behind the engine's own records.
 
-The process can die at any frame, around every tap, and before, during and
-after every single write to the ledger, the account record or the board.
+The process can die at any frame, around every tap, before, during and after
+every single write to the ledger, and before and after every one to the account
+record or the board. It has no faults of the storage and no jumps of the clock.
+Those are tested one by one, in ``test_engine_chart`` and ``test_engine_host``.
 
 A halt is the end of a run, unless a ``person`` is simulated. That one comes by
 hours later, restarts the client and releases an open start. Results with and
@@ -274,6 +276,9 @@ class Game:
             if page == "purchase" and label != "X":
                 self.blue -= 100
                 self.violations.append("spent")
+            if page == "conflict":
+                self.violations.append("answered the dialog of a conflict")
+                return True
             self.overlays.pop()
             if page == "server_error":
                 self._go((1, "lobby" if self.series == CLASSIC else "cars"))
