@@ -24,10 +24,11 @@ import random
 import time
 from unittest import mock
 
-from engine_kit import EPOCH, Rig, Screen, spec
+from engine_kit import EPOCH, GLOWS, Rig, Screen, rows, spec
 from ma9_agent.engine import ledger as L
 from ma9_agent.engine.campaign import REFRESH, Campaign, Plan, game_day, next_game_day
 from ma9_agent.engine.daily_flow import DailyJob, Played
+from ma9_agent.engine.evidence import Car, Risk, assess_risk
 from ma9_agent.engine.mp_flow import Choice, MultiplayerJob, Drive, Goal, Selection
 from ma9_agent.engine.mp_pages import CLASSIC, multiplayer_pages
 from ma9_agent.engine.recovery import Fault, ladders
@@ -41,7 +42,8 @@ class Crash(BaseException):
 # Same names, layers and explanations as the real catalogue, read from scripted screens.
 EXPLAINS = dict(receipt=dict(explains=("蓝币",)), promotion=dict(explains=("蓝币",)),
                 menu=dict(explains=("购买", "充值"), unless=("确定",)))
-SPECS = [spec(p.name, modal=p.modal, hazard=p.hazard, **EXPLAINS.get(p.name, {})) for p in multiplayer_pages()]
+SPECS = [spec(p.name, modal=p.modal, hazard=p.hazard, lively=GLOWS if p.lively else (), **EXPLAINS.get(p.name, {}))
+         for p in multiplayer_pages()]
 
 BUTTONS = dict(home=("多人",), hub=("经典系列赛",), lobby=("开始#选车", "返回"), series=("返回",), garage=("返回",), detail=("开始#发车", "返回"),
                menu=("返回",), standings=("继续",), rewards=("继续",), offer=("错失机会",), receipt=("继续",), promotion=("领取",),
@@ -79,6 +81,12 @@ class Rates:
     missing: float = .15
     write_crash: float = .0006
     gives_up: float = .0005      # Of a daily session, per frame of a race.
+    pale: float = .12            # The Start button in the other phase of its pulse, per frame.
+    glow: float = .5             # The top bar shimmers.
+    swapped: float = .002        # Another car with the same score and tank, per frame of a car page.
+    leftover: float = .05        # The result pages of some older race are still open at the menu.
+    digit: float = .01           # A balance of which one digit is misread, per frame.
+    drain: float = .0001         # The account loses coins while the engine is signed in, per page between races.
 
     @classmethod
     def none(cls):
@@ -102,16 +110,18 @@ class Game:
         self.race: Race | None = None
         self.fuel = {CLASSIC: [[4, 0.0] for _ in range(cars)], **{s: [[4, 0.0] for _ in range(3)] for s in LIMITS}}
         self.loot_fuel = [6, 0.0]
-        self.cups = 5
+        self.cups, self.event = 5, None                # Tickets, and the daily event whose car page is open.
         self.day = game_day(clock.wall() - REFRESH)
         self.coins, self.blue, self.earned, self.elsewhere = 10 ** 6, 22606, 0, 0
         self.late: list[tuple[float, int]] = []        # Income the top bar does not show yet.
         self.paid: dict[int | None, int] = {}          # What each race really brought.
-        self.result = 0                                # Coins on the open result pages.
+        self.result = self.stamp = 0                   # Coins and time on the open result pages.
         self.absent: str | None = None                 # What brings a missing event back.
         self.fallen: dict[str, float] = {}             # Until when a series whose rating fell must rest.
         self.protect = False
         self.series = CLASSIC  # Whose introduction, cars or race are open.
+        self.car = self.chosen = 0                     # On the open car page, and the one that was picked.
+        self.shown = Screen(None)                      # The latest picture anybody took.
         self.rating = {CLASSIC: 1175, **{s: 1000 for s in LIMITS}}
         self.milestone = {s: 0 for s in self.rating}
         self.violations: list[str] = []
@@ -119,6 +129,9 @@ class Game:
         self.start_taps = self.rounds = 0
         self.conflict_seen: float | None = None        # When the engine first saw that somebody else is playing.
         self.entry_of = lambda: None
+        self.known = lambda: None                      # The baseline of the engine.
+        self.drains = 0
+        self.drained = False                           # Below it since this sign-in, so no race may start any more.
 
     def hit(self, rate):
         return rate > 0 and self.rng.random() < rate
@@ -162,6 +175,12 @@ class Game:
             if page not in ("standings", "solo_result"):
                 self.race = None
                 self.rounds += 1
+        if page == "home" and self.entry_of() is None and self.hit(self.rates.leftover):
+            self.result, self.stamp = self.rng.randrange(1500, 3000), self.stamp + 1
+            self.overlays.append("rewards")
+        if page in ("hub", "lobby", "series") and self.entry_of() is None and self.hit(self.rates.drain):
+            self.coins, self.drains = self.coins - 40_000, self.drains + 1
+            self.drained = self.known() is not None
         if self.hit(self.rates.client_crash):
             self._kill()
         elif self.hit(self.rates.freeze):
@@ -182,6 +201,7 @@ class Game:
         if race.over:
             return
         race.over, self.result, self.paid[race.entry] = True, race.coins, race.coins
+        self.stamp += 1
         self.coins += race.coins
         if self.hit(self.rates.late_pay):
             self.late.append((self.clock.monotonic() + self.rng.uniform(5, 30), race.coins))
@@ -204,7 +224,7 @@ class Game:
 
     def restart(self):
         self._kill()
-        self.dead, self.conflict_seen = False, None
+        self.dead, self.conflict_seen, self.drained = False, None, False
         self.absent = None if self.absent == "a restart" else self.absent
         self.clock.sleep(25)
         self._go((3, "booting"), (self.rng.uniform(5, 40), "home"))
@@ -220,6 +240,10 @@ class Game:
     # ---- What the engine can see and do. -----------------------------------------------------
 
     def screen(self) -> Screen:
+        self.shown = self._screen()
+        return self.shown
+
+    def _screen(self) -> Screen:
         if self.hit(self.rates.process_crash):
             raise Crash
         self.advance()
@@ -236,6 +260,8 @@ class Game:
             words += ("€",)
         if self.hit(self.rates.scare):
             words += ("购买", "确定")
+        if page == "detail" and self.hit(self.rates.swapped):
+            self.car += 1
         facts, buttons = self._facts(page), () if printed else BUTTONS.get(page, ())
         if page == "matching":
             facts["matchmaking"] = not booting
@@ -243,21 +269,29 @@ class Game:
             dim = {n: self.hit(self.rates.dim) and self.rng.choice(("closed", "gone")) for n in LIMITS}
             facts["closed"] = tuple(n for n in LIMITS if dim[n] == "closed" or not dim[n] and not self.open(n))
             buttons += tuple(n for n in LIMITS if not dim[n] and self.open(n))
-        return Screen(page, facts, buttons, words)
+        if page == "detail" and self.hit(self.rates.pale):
+            facts.update(playable=False, pulse=True)
+            buttons = tuple(b for b in buttons if b != "开始#发车")
+        return Screen(page, facts, buttons, words, glow=self.rng.randrange(4) if self.hit(self.rates.glow) else 0)
 
     def _facts(self, page):
-        wallet = dict(zip(("blue_tokens", "coins"), self.wallet()))
+        blue, coins = self.wallet()
+        if self.hit(self.rates.digit):
+            coins += self.rng.choice((-1, 1)) * 10 ** self.rng.randrange(6)
+        wallet = dict(blue_tokens=blue, coins=coins)
         if page in ("home", "hub", "garage"):
             return wallet
         if page in ("lobby", "series"):
             name = CLASSIC if page == "lobby" else self.series
             return dict(wallet, series=name, title=name, league="黄金" if page == "lobby" else "小白", rating=self.rating[name], milestone=self.milestone[name])
         if page == "detail":
-            return dict(wallet, fuel=3, tank=6, touchdrive=True, score=3000, playable=True, blocked=None)
+            cups = dict(price=1, tickets=self.cups) if self.page == "start" and self.event == "cups" else {}
+            return dict(wallet, fuel=3, tank=6, touchdrive=True, score=3000, figures=figures(self.car), playable=True,
+                        pulse=False, blocked=None, **cups)
         if page == "server_error":
             return dict(code="server_3")
         if page in ("standings", "rewards", "offer", "solo_result"):
-            return dict(finish_rank=2, race_time=f"01:{self.start_taps // 1000:02}.{self.start_taps % 1000:03}", **({} if page == "standings" else {"coins_earned": self.result}))
+            return dict(finish_rank=2, race_time=f"01:{self.stamp // 1000:02}.{self.stamp % 1000:03}", **({} if page == "standings" else {"coins_earned": self.result}))
         return {}
 
     def tap(self, label):
@@ -265,7 +299,8 @@ class Game:
         self.advance()
         page = self.overlays[-1] if self.overlays else self.page
         start = page == "detail" and label == "开始#发车"
-        self.start_taps += start
+        if start:
+            self.examine()
         if self.hit(self.rates.process_crash * 50 if start else self.rates.process_crash):
             raise Crash  # Died just before the tap was delivered.
         if self.stuck or self.dead or self.hit(self.rates.lost_start if start else self.rates.lost_tap):
@@ -291,6 +326,19 @@ class Game:
         if self.hit(self.rates.tap_error):
             raise OSError("device")
         return True
+
+    def examine(self):
+        """A tap on Start left for the device. The latest picture has to allow it, whatever the engine read before."""
+        self.start_taps += 1
+        shown = self.shown
+        if self.drained:
+            self.violations.append("started after the balance fell")
+        if shown.page != "detail" or shown.facts["playable"] is not True:
+            self.violations.append(f"started on a page that offers no start: {shown.page}")
+        elif shown.facts["figures"] != figures(self.chosen):
+            self.violations.append("started another car")
+        if assess_risk(rows(*shown.words), visual=lambda frame: False).level != Risk.CLEAR:
+            self.violations.append(f"started next to {shown.words}")
 
     def _navigate(self, page, label):
         if page == "standings":
@@ -347,6 +395,11 @@ class Game:
             self.pending[0] = (self.pending[0][0] + 2.0, self.pending[0][1])
 
 
+def figures(car):
+    """Two cars of the real garage have the same score and the same tank. So do all of these."""
+    return f"{350 + car}.5", "80.34", "48.31", "64.48"
+
+
 class SimClassic:
     """Selection and driving against the model. Faults come out the way the real adapters report them."""
 
@@ -370,9 +423,10 @@ class SimClassic:
         if car is None:
             return Selection(Choice.EMPTY, "no_playable_car_found")
         car[0] -= 1  # Taken here because the model has no undo. It only makes fuel scarcer.
+        game.car = game.chosen = game.fuel[game.series].index(car)
         game._go((1.0, "detail"))
         game.clock.sleep(2.0)
-        return Selection(Choice.READY, "selected_ready", 3000)
+        return Selection(Choice.READY, "selected_ready", 3000, car=Car(figures(game.chosen), 3000, 6, 3))
 
     def drive(self, entered, *, joining):
         # The real recogniser and driver do not raise for one failed capture either.
@@ -435,22 +489,24 @@ class SimDaily:
         if self.event == "cups" and game.absent:
             game.absent = None if game.absent == "another look" else game.absent
             return Played("missing")
-        game.page, game.pending = "start", []
-        if self.event == "loot":
-            game.loot_fuel[0] -= 1
-        else:
-            game.cups -= 1
+        game.page, game.pending, game.car, game.chosen, game.event = "start", [], 0, 0, self.event
+        left = game.cups
 
         def press():
-            game.start_taps += 1
+            game.examine()
             if game.hit(game.rates.process_crash * 50):
                 raise Crash
             if not game.hit(game.rates.lost_start):
+                if self.event == "loot":
+                    game.loot_fuel[0] -= 1
+                else:
+                    game.cups -= 1
                 game.start(self.event)
             if game.hit(game.rates.process_crash * 50):
                 raise Crash
             return True
-        hooks.launch(press, at=START_POINT, before=game.wallet())
+        hooks.launch(press, at=START_POINT, before=game.wallet(), car=Car(None, 3000, 6, 3), price=int(self.event == "cups"),
+                     tickets=left, shown=Screen("detail", game._facts("detail")))
         waited = 0
         while game.screen().page != "race":
             game.clock.sleep(1.0)
@@ -481,6 +537,7 @@ class Audit:
 
     def __init__(self, game):
         self.game, self.phase, self.lines = game, {}, []
+        self.session, self.began = lambda: None, {}    # The sign-in, and the one in which each start was sent.
         self.problems: list[str] = []
 
     def may_die(self):
@@ -519,6 +576,10 @@ class Audit:
         race = self.game.race
         if entry.phase in L.CLOSED and race and race.entry == entry.id and not race.over:
             self.problems.append(f"start {entry.id} became {entry.phase} while its race was running")
+        if entry.phase == L.ARMED:
+            self.began[entry.id] = self.session()
+        elif entry.phase == L.VERIFIED and self.began[entry.id] != self.session():
+            self.problems.append(f"start {entry.id} was verified in another sign-in")
         self.phase[entry.id] = entry.phase
         self.lines.append((self.game.clock.now, entry.id, entry.job, entry.phase))
 
@@ -540,6 +601,12 @@ class Week:
         return sum(e.phase in phases and job in (None, e.job) for e in self.starts.values())
 
     @property
+    def never_ran(self):
+        """Starts that nobody could tell from a race, and that the game never got."""
+        return [e.id for e in self.starts.values()
+                if e.phase in (L.UNRESOLVED, L.RELEASED) and e.id not in self.game.accepted]
+
+    @property
     def rounds(self):
         return Counter(e.job for e in self.starts.values() if e.phase == L.BOOKED)
 
@@ -548,7 +615,8 @@ class Week:
         halts = Counter(reason.split(":")[0].split(" ")[0] for _, reason in self.halts)
         return dict(status=self.status[:60], days=round(self.rig.clock.now / 86400, 2), races=len(self.game.accepted),
                     booked=self.count(L.BOOKED), uncredited=self.count(L.UNCREDITED), refused=self.count(L.REJECTED),
-                    released=self.count(L.RELEASED), unresolved=self.count(L.UNRESOLVED), halts=dict(halts),
+                    released=self.count(L.RELEASED), unresolved=self.count(L.UNRESOLVED),
+                    open=self.count(L.PRESSED, L.ACCEPTED, L.ENTERED, L.FINISHED), never_ran=len(self.never_ran), halts=dict(halts),
                     refused_halts=halts["refused"], crashes=self.crashes, restarts=self.restarts, problems=problems(self))
 
 
@@ -561,6 +629,7 @@ def simulate(seed=0, days=8.0, rates=None, *, goal=Goal(), daily=("loot", "cups"
     began = time.perf_counter()
     rig = Rig(SPECS)
     rig.reading = .31        # Long enough that every input needs one more look at the pixels.
+    rig.glimpse = .06        # A part of a frame.
     game = Game(rig.clock, seed, rates)
     game.protect = protect
     rig.screen = game.screen
@@ -584,6 +653,8 @@ def simulate(seed=0, days=8.0, rates=None, *, goal=Goal(), daily=("loot", "cups"
     def play():
         rig.open()
         game.entry_of = lambda: rig.ledger.current.id if rig.ledger.current else None
+        purse = rig.gateway.purse
+        game.known, game.drained, audit.session = lambda: purse.known, False, lambda: purse.session
         shared = dict(journal=keep)
         jobs = [Plan(MultiplayerJob(rig.gateway, rig.clock, SimSeries(game), Goal(milestone=LIMITS[name]), name=name,
                                     series=name, protect=protect, **shared), priority=10 + i, closed_delay=7200.0)
@@ -655,6 +726,8 @@ def problems(week: Week) -> list[str]:
     shown = {name: slot["rounds"] for name, slot in week.board.items() if slot["rounds"]}
     if shown != dict(week.rounds):
         out.append(f"the board shows {shown}, the ledger has {dict(week.rounds)}")
+    if any(reason.startswith("wallet") for _, reason in week.halts) and not (game.elsewhere or game.drains):
+        out.append("halted over a balance that never fell")
     if game.blue != 22606 + game.earned - game.elsewhere:
         out.append("blue tokens changed")
     return out

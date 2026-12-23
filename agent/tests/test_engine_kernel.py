@@ -1,6 +1,8 @@
 """Page verdicts, the input gateway, the purse and the start ledger."""
 from __future__ import annotations
 
+from dataclasses import replace
+from itertools import product
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -274,6 +276,58 @@ class GatewayTests(unittest.TestCase):
                 self.assertEqual((rig.taps, entry.phase, entry.facts["reason"]), ([], L.UNRESOLVED, f"not_sent:{reason}"))
                 self.assertRaises(L.StartBlocked, rig.ledger.reserve, "t")
 
+    def test_a_failed_capture_is_no_answer_and_no_input(self):
+        """An independent review: one such failure in the last question counted as a start that may have been sent."""
+        for effect in (Effect.START_RACE, Effect.OPEN):
+            for failures in (1, 99):
+                with self.subTest(effect=effect, failures=failures):
+                    button = "进入" if effect is Effect.OPEN else "开始"
+                    rig = self.rig("page", button)
+                    rig.settle()
+                    permit, screen, left = None, rig.screen, []
+
+                    def capture():
+                        if left:
+                            left.pop()
+                            raise RuntimeError("capture_failed")
+                        return screen()
+                    rig.screen = capture
+                    if effect is Effect.START_RACE:
+                        permit, real = rig.ledger.reserve("t"), rig.ledger._write
+
+                        def write(entry):
+                            real(entry)
+                            if entry.phase == L.ARMED:
+                                rig.clock.sleep(1)
+                                left.extend([1] * failures)
+                        rig.ledger._write = write
+                    else:
+                        rig.gateway._journal = lambda event, **facts: rig.clock.sleep(1) or left.extend([1] * failures)
+                    press = lambda: rig.gateway.press(button, effect, permit)
+                    if permit and failures > 1:
+                        self.assertRaisesRegex(L.StartBlocked, "not_sent:no_picture", press)
+                        self.assertEqual((rig.taps, rig.ledger.current.phase), ([], L.UNRESOLVED))
+                    elif permit:
+                        self.assertEqual((press().verdict, len(rig.taps), permit.entry.phase), (Verdict.SENT, 1, L.PRESSED))
+                    else:
+                        self.assertEqual((press().verdict, rig.taps), (Verdict.HOLD, []))
+
+    def test_a_mistake_in_the_last_question_is_reported_and_nothing_is_sent(self):
+        rig = self.rig("page", "开始")
+        rig.settle()
+        permit = rig.ledger.reserve("t")
+        with mock.patch.object(rig.gateway, "_confirm", side_effect=[mock.Mock(), KeyError("x")]):
+            self.assertRaises(KeyError, rig.gateway.press, "开始", Effect.START_RACE, permit)
+        self.assertEqual((rig.taps, rig.open().ledger.in_flight), ([], True))
+
+    def test_a_run_that_ends_while_the_button_is_proven_records_no_start(self):
+        rig = self.rig("page", "开始")
+        rig.settle()
+        permit, real = rig.ledger.reserve("t"), rig.gateway._prove
+        rig.gateway._prove = lambda request: (real(request), setattr(permit, "expired", lambda: "run_ended"))[0]
+        self.assertRaisesRegex(L.StartWithheld, "run_ended", rig.gateway.press, "开始", Effect.START_RACE, permit)
+        self.assertEqual((rig.taps, permit.entry.phase), ([], L.RESERVED))
+
     def test_a_doubt_of_the_permit_counts_on_every_frame(self):
         for doubtful in (1, 2, 3, 4):        # Which of the four frames before the tap leaves a doubt.
             rig = self.rig("page", "开始")
@@ -328,39 +382,47 @@ class GatewayTests(unittest.TestCase):
             seen = rig.gateway.observer.glance()
             self.assertAlmostEqual(rig.clock.now - seen.at, age)
 
-    def test_a_page_that_never_rests_can_still_be_left(self):
-        """A place that changed three times, with a complete reading in between, is an animation. Not next to a Start."""
-        def busy(cells, effect):
-            rig = self.rig("page", "进入", "开始")
-            rig.reading, count = .5, []
-            rig.gateway._changed = lambda a, b: frozenset((x, 0) for x in range(cells))
-            for _ in range(8):
-                rig.settle(4)
-                permit = rig.ledger.reserve("t") if effect is Effect.START_RACE else None
-                count.append(rig.gateway.press("开始" if permit else "进入", effect, permit).verdict)
-                if permit:
-                    rig.ledger.cancel_unarmed("again")
-                if rig.taps:
-                    break
-            return len(count) if rig.taps else None
-        self.assertEqual((busy(0, Effect.OPEN), busy(60, Effect.OPEN)), (1, 4))
-        self.assertEqual((busy(0, Effect.START_RACE), busy(1, Effect.START_RACE)), (1, None))
+    TOP = (((0, 0, 1280, 20), "left", "top"),)
 
-    def test_something_new_beside_an_animation_is_not_excused(self):
-        rig = self.rig("page", "进入")
-        rig.reading = .5
-        always, new = frozenset({(5, 5)}), frozenset({(30, 20)})
-        for shown, sent in ((always, False), (always, False), (always, False), (always, True),
-                            (always | new, False), (always, False)):
-            rig.gateway._changed = lambda a, b: shown
-            rig.settle(3)
-            self.assertEqual(rig.gateway.press("进入", Effect.OPEN).dispatched, sent, shown)   # A tap starts over.
-        rig = self.rig("page", "进入")
-        rig.reading = .5
-        for shown, sent in ((always, False), (always, False), (always, False), (always | new, False), (always, True)):
-            rig.gateway._changed = lambda a, b: shown
-            rig.settle(3)
-            self.assertEqual(rig.gateway.press("进入", Effect.OPEN).dispatched, sent, shown)
+    def restless(self, glimpse, effect, *, lively=(), cells=60):
+        """A page of which some cells look different on every single picture."""
+        rig = self.rig("page", "进入", "开始")
+        rig.glimpse, rig.reading = glimpse, .5
+        rig.open()
+        rig.catalog.pages["page"] = replace(rig.catalog.pages["page"], lively=lively)
+        rig.gateway._changed = lambda a, b: frozenset((x, 0) for x in range(cells))
+        rig.settle(4)
+        start = effect is Effect.START_RACE
+        result = rig.gateway.press("开始" if start else "进入", effect, rig.ledger.reserve("t") if start else None)
+        return result.reason, len(rig.taps)
+
+    def test_a_page_that_never_rests_is_read_again_before_it_is_left(self):
+        """No animation is excused. What changed is read, and has to be as harmless as everything else."""
+        for glimpse, result in ((.05, ("", 1)), (None, ("changed_while_reading", 0)), (.5, ("keeps_changing", 0))):
+            self.assertEqual(self.restless(glimpse, Effect.OPEN), result)
+            self.assertEqual(self.restless(glimpse, Effect.START_RACE, lively=self.TOP), result)
+        # Next to a Start only the places that are known to shimmer are read. Everything else starts over.
+        self.assertEqual(self.restless(.05, Effect.START_RACE), ("changed_while_reading", 0))
+        left = (((0, 0, 1180, 20), "left", "top"),)
+        self.assertEqual(self.restless(.05, Effect.START_RACE, lively=left), ("changed_while_reading", 0))
+        self.assertEqual(self.restless(.05, Effect.START_RACE, lively=left, cells=59), ("", 1))
+
+    def test_what_is_new_in_a_changed_place_decides(self):
+        """The third review: a word that was added where the page glows went out with the tap."""
+        for effect, button in ((Effect.OPEN, "进入"), (Effect.START_RACE, "开始")):
+            for word, sent in (("金币", True), ("购买", False), ("€", False), ("确定", False)):
+                rig = self.rig("page", button)
+                rig.reading, rig.glimpse = .5, .05
+                rig.open()
+                rig.catalog.pages["page"] = replace(rig.catalog.pages["page"], lively=(((580, 280, 700, 340), "left", "top"),))
+                rig.gateway._changed = lambda a, b: frozenset(product(range(30, 34), (15,))) if a != b else frozenset()
+                rig.settle(4)
+                clean, count = self.shown, []
+                later = replace(clean, words=(word,))
+                rig.screen = lambda: count.append(1) or (later if len(count) > 1 else clean)
+                permit = rig.ledger.reserve("t") if effect is Effect.START_RACE else None
+                self.assertEqual((rig.gateway.review(button, effect, permit).dispatched, len(rig.taps)), (True, 0))
+                self.assertEqual((rig.gateway.press(button, effect, permit).dispatched, len(rig.taps)), (sent, sent), word)
 
     def test_a_device_error_after_the_tap_leaves_the_start_open(self):
         rig = self.rig("page", "开始")
@@ -517,7 +579,7 @@ class LedgerTests(unittest.TestCase):
         ledger = self.open()
         for phases, close, used in (((), lambda e: ledger.advance(L.REJECTED), 0),
                                     ((L.UNRESOLVED,), lambda e: ledger.release(e.id), 1),
-                                    ((L.PRESSED, L.ENTERED), lambda e: ledger.settle(self.receipt(e)), 2),
+                                    ((L.PRESSED, L.FINISHED), lambda e: ledger.settle(self.receipt(e, coins=None)), 2),
                                     ((L.PRESSED, L.FINISHED), lambda e: ledger.settle(self.receipt(e)), 3)):
             close(self.start(ledger, *phases))
             self.assertEqual((ledger.used("a"), ledger.used("b")), (used, 0))
@@ -548,7 +610,7 @@ class LedgerTests(unittest.TestCase):
         for reason, phases, facts, changes in (
                 ("another_session", good, {}, dict(session="t")),
                 ("another_session", good, dict(session=None), dict(session=None)),
-                ("delivery_unconfirmed", (L.FINISHED,), {}, {}), ("no_result", good[:2], {}, {}),
+                ("delivery_unconfirmed", (L.FINISHED,), {}, {}),
                 ("no_result", good, {}, dict(coins=None)), ("no_income", good, {}, dict(coins=0)),
                 ("no_income", good, {}, dict(coins=0, after=BEFORE)), ("balance_unreadable", good, {}, dict(after=None)),
                 ("balance_unreadable", good, dict(before=None), {}), ("balance_disagrees", good, {}, dict(after=(599, 7500))),
@@ -559,6 +621,23 @@ class LedgerTests(unittest.TestCase):
                 entry = ledger.settle(self.receipt(self.start(ledger, *phases, **facts), **changes))
                 self.assertEqual((entry.phase, entry.facts["reason"]), (L.UNCREDITED, reason))
                 self.assertEqual((ledger.income(), ledger.used("a"), ledger.in_flight), ({}, 1, False))
+
+    def test_no_receipt_ends_a_race(self):
+        """That a race is over and that it earned something are two questions. Only the first one closes it."""
+        for phases in ((L.PRESSED, L.ACCEPTED), (L.PRESSED, L.ENTERED)):
+            for changes in ({}, dict(session="t"), dict(coins=None), dict(after=None), dict(after=(599, 7500))):
+                with self.subTest(phases=phases, changes=changes):
+                    self.path.unlink(missing_ok=True)
+                    ledger = self.open()
+                    receipt = self.receipt(self.start(ledger, *phases), **changes)
+                    self.assertRaises(L.StartBlocked, ledger.settle, receipt)
+                    self.assertRaises(L.StartBlocked, ledger.advance, L.UNCREDITED)
+                    ledger = self.open()
+                    self.assertEqual((ledger.current.phase, ledger.income()), (phases[-1], {}))
+                    self.assertRaises(L.StartBlocked, ledger.reserve, "a")
+                    ledger.advance(L.FINISHED)
+                    self.assertIn(ledger.settle(receipt).phase, (L.BOOKED, L.UNCREDITED))
+                    self.assertFalse(ledger.in_flight)
 
     def test_a_receipt_of_another_race_cannot_close_this_one(self):
         for phases in ((L.PRESSED, L.ENTERED), (L.PRESSED, L.ENTERED, L.FINISHED)):

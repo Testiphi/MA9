@@ -16,7 +16,7 @@ from ma9_agent.engine.recovery import Fault
 # Each fault alone, far more often than it could ever happen.
 ALONE = dict(lost_tap=.25, slow=.6, popup=.4, refused=.5, lost_start=.1, no_result=.5, client_crash=.02, freeze=.02,
              conflict=.004, blank=.2, misread=.08, glyph=.4, scare=.05, process_crash=.0008, tap_error=.08, unsure=.4, dim=.6, late_pay=.5,
-             missing=1.0, write_crash=.02, gives_up=.02)
+             missing=1.0, write_crash=.02, gives_up=.02, pale=.6, glow=1.0, swapped=.02, leftover=1.0, digit=.1, drain=.05)
 
 
 def only(**rates):
@@ -46,7 +46,7 @@ class CampaignTests(unittest.TestCase):
     def test_each_fault_alone_stays_safe(self):
         """A fault that leaves a start in doubt needs a person. Every other one is handled without."""
         self.assertEqual(set(ALONE), set(vars(Rates())))
-        by_hand = {"scare", "lost_start", "client_crash", "freeze", "conflict", "process_crash"}
+        by_hand = {"scare", "drain", "lost_start", "client_crash", "freeze", "conflict", "process_crash"}
         for name, rate in ALONE.items():
             with self.subTest(name):
                 week = self.check(simulate(3, .3, only(**{name: rate}), person=2.0, retry_refused=True))
@@ -75,8 +75,8 @@ class CampaignTests(unittest.TestCase):
             total = week.summary()
             self.assertEqual((len(week.halts), total["released"], week.status.split(":")[0]), (1, 0, "halted"))
             self.assertLessEqual(total["refused_halts"], 1)
-            self.assertEqual(total["races"], total["booked"] + total["uncredited"] + total["unresolved"]
-                             + week.count(L.PRESSED, L.ACCEPTED, L.ENTERED, L.FINISHED), total)
+            self.assertEqual(total["races"] + total["never_ran"],
+                             sum(total[k] for k in ("booked", "uncredited", "unresolved", "open")), total)
 
     def test_after_a_conflict_nothing_touches_the_game_for_half_an_hour(self):
         """``simulate`` reports a violation, whatever process or job comes next."""
@@ -261,6 +261,15 @@ class AfterTheStartTests(unittest.TestCase):
         for page in ("loading", "race"):
             outcome, entry = self.finish((page, 6), ("lobby", 1), phase=L.FINISHED, drive=Drive.LOST)
             self.assertEqual((outcome.result, entry.phase), ("uncredited", L.UNCREDITED), page)
+
+    def test_the_result_page_of_an_older_race_is_no_receipt_for_the_next(self):
+        """An independent review found it: read before the start, it booked its own amount for a race without a result."""
+        week = simulate(2, .3, only(leftover=1.0, no_result=1.0), person=None, daily=("loot",), series=())
+        self.addCleanup(week.rig.close)
+        self.assertEqual(problems(week), [])
+        self.assertIn("继续", week.rig.taps)
+        self.assertEqual({e.facts.get("reason") for e in week.starts.values()}, {"no_result"})
+
     def test_a_race_without_a_receipt_is_over_after_fifteen_unbroken_seconds_in_the_menus(self):
         """Counted from the last frame that said anything else. One such frame is enough to begin again."""
         finish = lambda *shows: self.finish(*shows, phase=L.ENTERED, drive=Drive.LOST)
@@ -322,7 +331,7 @@ class GuardTests(unittest.TestCase):
         self.addCleanup(rig.close)
         rig.ledger.arm(rig.ledger.reserve("classic", session="old", before=(1, 1),
                                           **{**dict(title="t", league=league, rating=1175), **before}))
-        for phase in (L.PRESSED, L.ENTERED, L.UNCREDITED):
+        for phase in (L.PRESSED, L.ENTERED, L.FINISHED, L.UNCREDITED):
             rig.ledger.advance(phase)
         rig.clock.now += hours * 3600
         port = mock.Mock(choose=lambda league: Selection(Choice.EMPTY))

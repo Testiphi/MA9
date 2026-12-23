@@ -1,7 +1,7 @@
 """Virtual time and scripted screens for the engine tests. No device, OCR or real clock."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -44,17 +44,26 @@ class Screen:
     buttons: tuple[str, ...] = ()
     words: tuple[str, ...] = ()
     moved: int = 0      # Differs while a control is still animating.
+    glow: int = 0       # Differs while a place shimmers in which ``GLOWS`` says that it may.
+    shape = 720, 1280, 3    # Of the canvas on which ``rows`` puts the words. Not a field.
+
+
+GLOWS = (((228, 0, 316, 40), "left", "top"),)    # A place on the bar at the top, beside every word.
 
 
 def car(balance, *words, page="detail", buttons=(), **facts):
     """A car page that proves everything a start needs. ``words`` are printed where a session expects its button."""
     blue, coins = balance
-    return Screen(page, dict(dict(blue_tokens=blue, coins=coins, touchdrive=True), **facts), buttons, words)
+    return Screen(page, dict(dict(blue_tokens=blue, coins=coins, touchdrive=True, fuel=3, tank=3, score=3229,
+                                  playable=True), **facts), buttons, words)
 
 
 def differing(before, after):
     """Like the comparison of two pictures. Every other screen differs in a place of its own."""
-    return frozenset() if before == after else frozenset({(crc32(repr(after).encode()), 0)})
+    if before is not after and replace(before, glow=after.glow) == after:
+        return frozenset({(12, 0)}) if before.glow != after.glow else frozenset()
+    place = crc32(repr(after).encode())
+    return frozenset() if before == after else frozenset({(place % 64, 2 + place // 64 % 34)})      # Never where a page shimmers.
 
 
 def rows(*words):
@@ -87,6 +96,7 @@ class Rig:
         self.clock, self.screen, self.tap = VirtualClock(), screen, tap
         self.stop = False
         self.reading = 0.0   # Seconds one OCR pass takes.
+        self.glimpse = None  # Seconds the changed parts of a frame take, on a host that can read them.
         self.events = []
         self.taps = []
         self.catalog = PageCatalog(specs, visual=lambda frame: False)
@@ -95,7 +105,8 @@ class Rig:
     def open(self):
         """Also what a new process does: everything is rebuilt from disk."""
         self.ledger = StartLedger(self.folder / "starts.jsonl", self.clock.wall)
-        observer = Observer(self._capture, self._read, self.catalog, self.clock, lambda: self.stop)
+        observer = Observer(self._capture, self._read, self.catalog, self.clock, lambda: self.stop,
+                            parts=self._part if self.glimpse is not None else None)
         self.gateway = Gateway(observer, self._press, self.ledger, journal=self.journal,
                                moved=lambda a, b, box: (a.page, a.moved) != (b.page, b.moved), changed=differing)
         return self
@@ -108,6 +119,11 @@ class Rig:
     def _read(self, screen):
         self.clock.now += self.reading
         return rows(*screen.words)
+
+    def _part(self, screen, places, scale):
+        self.clock.now += self.glimpse
+        return [r for r in rows(*screen.words) if any(left < r["box"][0] + 40 < right and top < r["box"][1] + 12 < bottom
+                                                      for left, top, right, bottom in places)]
 
     def _press(self, x, y):
         # The point belongs to the frame the gateway just checked, not to whatever is shown now.

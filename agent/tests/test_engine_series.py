@@ -115,15 +115,23 @@ def paid(board, coins="24,865+"):
     return frame, changed
 
 
+def same_account(name):
+    """A captured page with the balances of the drawn boards."""
+    frame, rows = shot(name)
+    drawn = {"22,606": "1,234", "17,743,118": "22,345"}
+    return frame, [dict(r, text=next((new for old, new in drawn.items() if r["text"].startswith(old)), r["text"]))
+                   for r in rows]
+
+
 class Table:
     """Boards of one series round behind an Android port. Only expected taps move it on."""
 
     def __init__(self, case, event=Event.TRIAL, *, score=0, final=60, **options):
         self.case, self.event, self.clock, self.taps = case, event, VirtualClock(), []
-        self.boards = dict(home=shot("主页未选中_无奖励"), intro=intro(event, score, score > 0), list=selection(event),
+        self.boards = dict(home=same_account("主页未选中_无奖励"), intro=intro(event, score, score > 0), list=selection(event),
                            detail=details(), done=paid(intro(event, final, True)), promotion=cards(PROMOTION, (0, 201, 255)),
                            tokens=cards(TOKENS, 255))
-        self.boards["hub"] = shot("主页选中_无奖励") if event is Event.TRIAL else weekend_hub()
+        self.boards["hub"] = same_account("主页选中_无奖励") if event is Event.TRIAL else weekend_hub()
         arrow = self.boards["list"][0]
         arrow[:48, :58] = 255
         for x, y in ((32, 28), (42, 16), (42, 40)):
