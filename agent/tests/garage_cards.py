@@ -3,13 +3,16 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import sys
 
 import cv2
 import numpy as np
 
+ROOT = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(ROOT / "agent"), str(ROOT)]
+
 from ma9_agent import garage_label_data, garage_labels
 
-ROOT = Path(__file__).resolve().parents[2]
 CATALOG = json.loads((ROOT / "data/generated/vehicle_catalog.json").read_text("utf-8-sig"))["vehicles"]
 CARD = [440, 441, 399, 199]
 _PANEL = (CARD[0] + CARD[2] - 124, CARD[1] + 112)
@@ -102,4 +105,3 @@ def badge(grade, confidence=.96):
 
 def observed_grade(grade, **changes):
     return {**dict(value=grade, source="ocr_badge", confidence=.96), **changes}
-

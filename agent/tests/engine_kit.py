@@ -3,7 +3,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
+import sys
 from tempfile import TemporaryDirectory
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from ma9_agent.engine.evidence import Control, PageCatalog, PageRead, PageSpec
 from ma9_agent.engine.gateway import Gateway, Observer

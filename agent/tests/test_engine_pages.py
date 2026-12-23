@@ -6,14 +6,17 @@ interface wording was replaced by dots, so it contains no player names.
 import json
 from pathlib import Path
 import unittest
+from unittest import mock
 
 import cv2
 import numpy as np
 
 from engine_kit import Rig, VirtualClock
+from ma9_agent.device_port import AndroidContextBridge, CallableDevicePort, StoragePaths
 from ma9_agent.engine import ledger as L
 from ma9_agent.engine.evidence import Observation, PageCatalog, Risk
 from ma9_agent.engine.gateway import Effect, Gateway, Observer, Verdict
+from ma9_agent.engine.host import Host
 from ma9_agent.engine.ledger import StartLedger
 from ma9_agent.engine.mp_flow import Choice, ClassicJob, Drive, Selection
 from ma9_agent.engine.mp_pages import classic_pages
@@ -162,6 +165,27 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(entry.phase, L.SETTLED)
         self.assertEqual({k: entry.facts[k] for k in ("finish_rank", "coins_earned", "confirmed")},
                          dict(finish_rank=6, coins_earned=2520, confirmed=True))
+
+    def test_the_same_race_through_the_android_bridge(self):
+        """A 1920x1080 phone, taps in its own pixels, and a read-only bundle beside a private data folder."""
+        film, taps = Film(self), []
+
+        def tap(x, y, *_):
+            taps.append((x, y))
+            return film.tap(x / 1.5, y / 1.5)
+
+        port = CallableDevicePort(capture_fn=lambda: cv2.resize(film.capture(), (1920, 1080)),
+                                  ocr_fn=lambda image, roi, **_: list(shot(film.name)[1]), tap_fn=tap,
+                                  map_inputs_to_raw=True)
+        storage = StoragePaths.android(bundle_root=ROOT, data_root=film.temp.folder)
+        with mock.patch("ma9_agent.engine.host.SystemClock", lambda stopping: film.clock):
+            host = Host(AndroidContextBridge(port, storage=storage), film.temp.folder / "ignored")
+        outcome = ClassicJob(host.gateway, host.clock, film, journal=host.journal).run()
+        self.assertEqual((outcome.kind, outcome.result), ("finished", "round"))
+        self.assertEqual(film.pressed, list(Film.ROUTE))
+        self.assertTrue(any(x > 1280 or y > 720 for x, y in taps))
+        entry, = StartLedger(film.temp.folder / "debug/engine/starts.jsonl", film.clock.wall).entries.values()
+        self.assertEqual((entry.phase, entry.facts["confirmed"]), (L.SETTLED, True))
 
     def test_the_start_page_of_a_stranger_is_left_and_not_pressed(self):
         """A car page this run did not choose is only something to go back from."""
