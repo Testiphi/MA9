@@ -6,8 +6,9 @@ undeclared. Waiting, retrying, popups, unexpected pages and deadlines belong to
 the loop, so a state only contains what is specific to it.
 
 A state can only ask for a start. ``Engine._start`` is the one place that sends
-one, for a page handler and for a delegated activity alike, and it checks the
-state, the permit, the stop request, the time and the latest frames itself.
+one, for a page handler and for a delegated activity alike. It checks what the
+caller itself may do, not where the engine happens to be, and then the permit,
+the stop request, the time, the balance and the latest frames.
 """
 from __future__ import annotations
 
@@ -17,8 +18,8 @@ from typing import Any, Callable, Mapping
 from .evidence import Sighting, frozen
 from .gateway import Dispatch, Effect, Gateway, Stopped, Verdict
 from .ledger import UNRESOLVED, Balance, Entry, LedgerError, Permit, Receipt, StartBlocked, StartWithheld
-from .purse import Purse
-from .recovery import Fault, FaultError
+from .purse import Purse, balance_of
+from .recovery import Fault, FaultError, storage_failed
 
 
 # ---- Decisions. A handler returns exactly one. -----------------------------------------------
@@ -198,7 +199,7 @@ class Run:
         self.launched = self._ledger.in_flight    # A run sends at most one start, and none after an open one.
         self.start = self.race.id if self.race else None
         self.entered = 0.0
-        self.back: float | None = None            # Since when the menus are in view and the race is not.
+        self.watched = 0.0   # Seconds in which every single frame led to the handler that is asked now, without a gap.
 
     @property
     def race(self) -> Entry | None:
@@ -234,7 +235,8 @@ class Run:
     def launch(self, send: Callable[[], Any], *, at: tuple[int, int] | None = None,
                pages: frozenset[str] = frozenset(), **facts) -> Dispatch:
         """The start of an activity that owns its Start button. It hands over the tap instead of sending it."""
-        result = self._engine._start(self, facts, lambda permit: self._engine.gateway.start_at(at, pages, permit, send))
+        result = self._engine._start(self, facts, self._engine._delegated,
+                                     lambda permit: self._engine.gateway.start_at(at, pages, permit, send))
         if not result.dispatched:
             spending = result.verdict is Verdict.VETO and result.reason in self._engine.gateway.SPENDING
             raise FaultError(Fault.SPENDING if spending else Fault.TRANSIENT, f"start_not_proven:{result.reason}")
@@ -249,11 +251,14 @@ class Engine:
     STRAY_FRAMES = 3
     COOLDOWN = 1.2       # A pressed page needs time to react before it is judged again.
     BLIND = 20.0         # Seconds without any stable known page, after which the screen counts as unreadable.
+    GAP = 5.0            # Seconds between two frames after which nobody knows what happened in between.
 
     def __init__(self, chart: Chart, gateway: Gateway, clock, *, preview=False, journal=lambda event, **fields: None):
         self.chart = chart.checked(gateway.observer.catalog.pages)
         self.gateway, self.clock, self.preview, self.journal = gateway, clock, preview, journal
         self._name = chart.start
+        self._run: Run | None = None
+        self._delegated: frozenset[Effect] = frozenset()   # What the activity that is running now may send by itself.
 
     def run(self, job: str, memo=None) -> Outcome:
         ledger = self.gateway.ledger
@@ -262,7 +267,7 @@ class Engine:
         self._relocating = False
         self._deadline = self.clock.monotonic() + self.chart.seconds
         self._name = self.chart.start
-        run = Run(self, job, memo)
+        run = self._run = Run(self, job, memo)
         if ledger.in_flight:
             open_start = ledger.current
             self._name = self.chart.reconcile or self.chart.start
@@ -290,8 +295,9 @@ class Engine:
             where = [f"{f.filename.replace(chr(92), '/').rsplit('/', 1)[-1]}:{f.lineno}" for f in frames]
             self.journal("exception", error=type(exc).__name__, frames=where)
             return self._end(Outcome("failed", f"{type(exc).__name__}@{where[-1] if where else '?'}",
-                                     self._name, Fault.BUG))
+                                     self._name, Fault.HOST if storage_failed(exc) else Fault.BUG))
         finally:
+            self._run = None    # A request that arrives later has no run to belong to.
             try:
                 ledger.cancel_unarmed("run_ended")
             except LedgerError:
@@ -308,14 +314,15 @@ class Engine:
         """The run is ending, so it does not begin anything that would need more time."""
         return self._end(Outcome("finished", "withheld", self._name, facts=frozen(dict(reason=reason))))
 
-    def _start(self, run: Run, facts: Mapping[str, Any], deliver: Callable[[Permit], Dispatch]) -> Dispatch:
+    def _start(self, run: Run, facts: Mapping[str, Any], effects: frozenset[Effect],
+               deliver: Callable[[Permit], Dispatch]) -> Dispatch:
         """Send the one start of a run. Whoever asks, everything is checked here and now.
 
-        The permit is consumed and the time is checked again by the ledger, immediately before the tap.
+        ``effects`` are those of the caller: of the running activity, or of the state or popup whose handler asked.
+        The permit carries the rest to the tap: what every frame has to show, and until when it may be used.
         """
-        state = self.chart.states[self._name]
-        if self.preview or Effect.START_RACE not in state.effects:
-            raise ChartError(f"{state.name} may not start a race")
+        if self.preview or run is not self._run or Effect.START_RACE not in effects:
+            raise ChartError(f"nothing in {self._name} may start a race now")
         if run.launched:
             raise StartBlocked("one run starts at most one race")
         self.gateway.observer.check()
@@ -328,9 +335,22 @@ class Engine:
             run.permit = self.gateway.ledger.reserve(run.job, session=run.purse.session, **facts)
             run.start = run.permit.entry.id
         run.permit.facts = dict(facts)
+        run.permit.doubt = lambda seen: self._doubt(run, facts["before"], seen)
+        run.permit.expired = lambda: "run_deadline" if self.clock.monotonic() >= self._deadline else None
         result = deliver(run.permit)
         run.launched = result.dispatched
         return result
+
+    @staticmethod
+    def _doubt(run: Run, before: Balance, seen: Sighting) -> str | None:
+        """What this frame of a car page leaves unproven. A button and the word on it are not enough."""
+        if run.permit.entry.facts.get("session") != run.purse.session:
+            return "another_session"
+        if seen.facts.get("touchdrive") is not True:
+            return "touchdrive_not_on"
+        if seen.facts.get("fuel") == 0:
+            return "no_fuel"
+        return None if balance_of(seen.facts) == tuple(before) else "balance_not_confirmed"
 
     def _loop(self, run: Run, name: str) -> Outcome:
         clock, ledger = self.clock, self.gateway.ledger
@@ -372,10 +392,13 @@ class Engine:
         polls = inputs = held = 0
         self._relocating = False
         last_seen, known = None, run.entered
+        owner, since, latest = None, 0.0, 0.0
         if state.run is not None:
+            self._delegated = state.effects
             try:
                 decision = state.run(run)
             finally:
+                self._delegated = frozenset()
                 self.gateway.foreign_input()
             if isinstance(decision, (Wait, Press)):
                 raise ChartError(f"activity {state.name} must leave its state")
@@ -400,6 +423,10 @@ class Engine:
                              words=list(now.risk.words))
             if now.page is not None and streak >= 2:
                 known = self.clock.monotonic()
+            asked = state.on.get(now.page)
+            if asked is None or asked is not owner or now.obs.at - latest > self.GAP:
+                since = now.obs.at      # An unknown frame, a popup, another page or a gap. Start counting again.
+            owner, latest, run.watched = asked, now.obs.at, now.obs.at - since
             if now.page is None or now.page in state.waits:
                 continue
             interrupt = None if now.page in state.on else self.chart.interrupts.get(now.page)
@@ -427,7 +454,7 @@ class Engine:
             if interrupt is not None and self._interrupted.get(now.page, 0) >= interrupt.limit:
                 return Fail(Fault.STUCK, f"recurring:{now.page}")
             if decision.effect is Effect.START_RACE:
-                result = self._start(run, decision.facts, lambda permit: self.gateway.press(
+                result = self._start(run, decision.facts, allowed, lambda permit: self.gateway.press(
                     decision.control, Effect.START_RACE, permit))
             else:
                 result = self.gateway.press(decision.control, decision.effect)
@@ -438,7 +465,7 @@ class Engine:
                 return Fail(fault, f"{now.page}:{result.reason}")
             if result.verdict is Verdict.HOLD:
                 held += 1
-                if result.reason not in ("unstable", "changed_while_reading"):
+                if result.reason not in ("unstable", "changed_while_reading"):   # The gateway describes the change.
                     self.journal("hold", state=state.name, page=now.page, reason=result.reason)
                 continue
             if interrupt is not None:

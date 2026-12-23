@@ -204,7 +204,6 @@ REFUSAL = 5       # Identical frames of the dialog.
 def accepted(then: str | None = None):
     """The game looks for opponents. A crash later on no longer makes the start doubtful."""
     def handle(run, now):
-        run.back = None
         if not now.facts.get("matchmaking"):
             return Wait("something_is_loading")     # Also shown by a client that starts or changes pages.
         if run.race and run.race.phase in (L.ARMED, L.PRESSED):
@@ -216,7 +215,6 @@ def accepted(then: str | None = None):
 def loaded(then: str | None = None):
     """The track or the race itself is in view. No message of the server can undo this start any more."""
     def handle(run, now):
-        run.back = None
         if run.race and run.race.phase in (L.ARMED, L.PRESSED, L.ACCEPTED):
             run.saw(L.ENTERED)
         return Go(then) if then else Wait("race_loaded")
@@ -258,7 +256,6 @@ def result(control: str, effect: Effect):
 
 def busy(run, now):
     """The race is in view, so a menu seen before was not the end of it."""
-    run.back = None
     return Wait("race_running")
 
 
@@ -266,17 +263,20 @@ PAYOUT = 15.0     # Seconds the balance may lag behind the menus, and that a mis
 
 
 def returned(run, now):
-    """Back in the menus, so the race is over. That says nothing yet about its receipt."""
+    """Back in the menus, so the race is over. That says nothing yet about its receipt.
+
+    Without a receipt every frame of the whole wait has to show a menu. One that cannot be read, a popup, a gap or
+    anything of a race begins the wait again.
+    """
     memo, entry = run.memo, run.race
     balance = run.purse.read(now.facts)   # A fall is raised here, before anything is settled.
     if entry is None:
         return Finish("uncredited", dict(reason="no_open_start"))
     if not entry.certain:
         return Wait("no_evidence_of_a_race")
-    run.back = run.back or run.clock.monotonic()
     coins, before = memo.result.get("coins_earned"), entry.facts.get("before")
     arrived = None not in (balance, coins, before) and balance[1] - before[1] >= coins
-    if not arrived and run.clock.monotonic() - run.back < PAYOUT:
+    if not arrived and run.watched < PAYOUT:
         return Wait("receipt_incomplete")
     return settled(run, coins, balance, now.facts)
 
@@ -324,7 +324,7 @@ STATES = {s.name: s for s in (
     State("reconcile", on=dict(matching=accepted("matching"), loading=loaded("drive"), race=loaded("drive"),
                                reveal=go("settle"),
                                **{p: go("settle") for p in RESULTS}, **{p: returned for p in MENUS}),
-          waits=F({"menu"}), exits=F({"matching", "drive", "settle"}), budget=Budget(45),
+          waits=F({"menu"}), exits=F({"matching", "drive", "settle"}), budget=Budget(90),
           exhausted=Fail(Fault.START_UNKNOWN, "no_evidence_of_a_race"), frames=4),
 )}
 

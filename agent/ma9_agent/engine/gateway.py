@@ -6,19 +6,21 @@ no effect for spending, so a purchase cannot be asked for by name.
 
 Evidence is a run of frames that agree on the page, on the control and on every
 risk word of the whole frame. The frame before the input is read completely
-once more, so a dialog that opens beside an unchanged button still stops it.
+once more. When reading it took a while, the whole picture is compared with a
+newer capture, so a dialog that opened meanwhile stops the input wherever it is.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
+from itertools import pairwise, product
 from typing import Any, Callable, Mapping
 import re
 
 from ..screen_evidence import compact, only
 from ..screen_risk import SPEND
 from .evidence import Control, Observation, PageCatalog, Risk, Sighting, Tracker
-from .ledger import PRESSED, Permit, StartLedger
+from .ledger import PRESSED, UNRESOLVED, Permit, StartBlocked, StartLedger, StartWithheld
 from .purse import Purse
 
 
@@ -123,17 +125,39 @@ def patch_changed(before, after, box, *, limit=14.0) -> bool:
     return not a.size or cv2.absdiff(a, b).mean() > limit
 
 
+GRID = 64, 36        # Cells of 20 pixels on the 720p canvas. A short word fills one, a dialog a hundred.
+Cells = frozenset    # Of (column, row).
+
+
+def changed_cells(before, after, *, limit=12.0) -> Cells:
+    """Where the whole picture differs. A resting page of the game differs nowhere, apart from a badge or two."""
+    import cv2
+    import numpy as np
+
+    if before.shape != after.shape:
+        return Cells(product(range(GRID[0]), range(GRID[1])))
+    rows, columns = np.nonzero(cv2.resize(cv2.absdiff(before, after), GRID, interpolation=cv2.INTER_AREA)
+                               .max(axis=2) > limit)
+    return Cells(zip(columns.tolist(), rows.tolist()))
+
+
+def _grown(cells: Cells) -> Cells:
+    return Cells((x + i, y + j) for x, y in cells for i, j in product((-1, 0, 1), repeat=2))
+
+
 class Gateway:
     DANGER_FRAMES = 3    # Not pressing is always safe, so one bad frame never ends a run.
     SPENDING = frozenset({"spending_label", "hazard_page", "spending_dialog"})
-    AGED = .25           # Seconds after which a frame that was still being read needs another look at its pixels.
+    AGED = .25           # Seconds after which evidence needs another look at the pixels.
+    BADGES = 12          # Cells that may keep moving on a page with a Start. Anything larger could be a dialog.
     LOOKS = 12           # Frames an activity may use to prove its Start button.
 
     def __init__(self, observer: Observer, tap: Callable[[int, int], bool], ledger: StartLedger,
-                 *, moved=patch_changed, journal=lambda event, **fields: None):
+                 *, moved=patch_changed, changed=changed_cells, journal=lambda event, **fields: None):
         self.observer, self._tap, self.ledger = observer, tap, ledger
         self.tracker, self.purse = Tracker(), Purse()
-        self._moved, self._journal = moved, journal
+        self._moved, self._changed, self._journal = moved, changed, journal
+        self._restless: tuple[str | None, Cells] = None, Cells()   # What moved on this page before it was read again.
 
     def look(self) -> Sighting:
         sighting = self.observer.look()
@@ -143,6 +167,7 @@ class Gateway:
     def foreign_input(self):
         """Something else sent inputs. Earlier sightings no longer apply."""
         self.tracker.reset()
+        self._restless = None, Cells()
 
     def review(self, control: str, effect: Effect, permit: Permit | None = None) -> Dispatch:
         """Every precondition of an input, in one place and without side effects."""
@@ -159,7 +184,8 @@ class Gateway:
         self.foreign_input()
         result = Dispatch(Verdict.HOLD, "not_seen")
         for _ in range(self.LOOKS):
-            self.look()
+            if (seen := self.look()).page in pages:
+                self.purse.read(seen.facts)   # Raises when the account has less than the activity believes.
             result = self._deliver(lambda seen: _start_word(seen, point, pages), "start", Effect.START_RACE, permit,
                                    lambda target: send())
             if result.verdict is not Verdict.HOLD:
@@ -173,9 +199,10 @@ class Gateway:
         veto = lambda reason: Dispatch(Verdict.VETO, reason)
         if now is None or now.page is None or now.spec is None:
             return hold("no_page")
+        find = _proven(find, permit)
         target = find(now)
         if target is None:
-            return hold(f"no_control:{name}")
+            return hold(permit and permit.doubt(now) or f"no_control:{name}")
         label = target.label.strip().upper()
         starting = effect is Effect.START_RACE
         if starting != (permit is not None):
@@ -196,9 +223,10 @@ class Gateway:
                 return veto("spending_dialog")
             if risk.level > policy.risk:
                 return hold("risk:" + ",".join(risk.words))
-        count, span = self.tracker.steady(find)
+        frames = self.tracker.agreeing(find, strict=starting)
         # A tolerated word still costs one more agreeing frame than a clean page.
-        if count < policy.frames + (risk.level > Risk.CLEAR) or span < policy.span:
+        if (len(frames) < policy.frames + (risk.level > Risk.CLEAR)
+                or now.obs.at - frames[-1].obs.at < policy.span):
             return hold("unstable")
         return Dispatch(Verdict.SENT)
 
@@ -211,20 +239,69 @@ class Gateway:
         verdict = self._review(find, name, effect, permit)  # Any change started the count over and holds here.
         if not verdict.dispatched:
             return verdict
-        target = find(seen)
-        if self.observer.clock.monotonic() - seen.obs.at > self.AGED:
-            fresh = self.observer.glance()  # Reading took a while. Nothing may have moved or opened since.
-            if self._moved(seen.obs.frame, fresh.frame, target.box) or self.observer.catalog.visual(fresh.frame):
-                self.tracker.reset()
+        if seen.read.provisional:
+            return Dispatch(Verdict.HOLD, "provisional")
+        target, checked = find(seen), seen.obs.at
+        read = [s.obs.frame for s in self.tracker.agreeing(_proven(find, permit), strict=permit is not None)]
+        still = lambda: self._still(seen, target, read, effect)
+        if self._aged(checked):
+            checked = still()    # Reading took a while. Nothing may have moved or opened since.
+            if checked is None:
                 return Dispatch(Verdict.HOLD, "changed_while_reading")
         self._journal("press", page=seen.page, control=name, label=target.label, effect=effect.value)
         if permit is None:
             return self._send(lambda: send(target))
         self.ledger.arm(permit)  # Raises, and so prevents the input, unless this is durable.
+        self._confirm(permit, lambda: not self._aged(checked) or still() is not None)
         sent = self._send(lambda: send(target))
         if sent.verdict is Verdict.SENT:
             self.ledger.advance(PRESSED)
         return sent
+
+    def _aged(self, at: float) -> bool:
+        return self.observer.clock.monotonic() - at > self.AGED
+
+    def _still(self, seen: Sighting, target: Control, read: list, effect: Effect) -> float | None:
+        """Take one more picture and compare all of it with the frame that was read. None when they differ.
+
+        Only what already moved while the page was being read may move again. Next to a Start that may not be more
+        than a few badges. Other pages can have large animations, so for them a place is also excused when it changed
+        before and the page was read completely since, and nothing was wrong with it. That way no page waits forever.
+        """
+        fresh = self.observer.glance()
+        late = self._changed(seen.obs.frame, fresh.frame)
+        moving = Cells().union(*(self._changed(a, b) for a, b in pairwise(read)))
+        if effect is Effect.START_RACE:
+            moving = moving if len(moving) <= self.BADGES else Cells()
+        elif self._restless[0] == seen.page:
+            moving |= self._restless[1]
+        news = late - _grown(moving)
+        if (not news and not self._moved(seen.obs.frame, fresh.frame, target.box)
+                and not self.observer.catalog.visual(fresh.frame)):
+            return fresh.at
+        self._journal("changed", page=seen.page, effect=effect.value, cells=len(news), some=sorted(news)[:6])
+        self.tracker.reset()
+        self._restless = seen.page, moving | late
+        return None
+
+    def _confirm(self, permit: Permit, unchanged: Callable[[], bool]) -> None:
+        """Recording a start takes time as well, so everything that can forbid it is asked once more.
+
+        The entry stays open. This process knows that nothing was sent, but only a person releases a start.
+        """
+        try:
+            reason = None if unchanged() else "page_changed"
+            self.observer.check()
+            reason = reason or self.ledger.veto() or permit.expired()
+        except Stopped:
+            reason = "stopped"
+        if reason is None:
+            return
+        self.ledger.advance(UNRESOLVED, reason=f"not_sent:{reason}")
+        self._journal("not_sent", id=permit.entry.id, reason=reason)
+        if reason == "stopped":
+            raise Stopped
+        raise (StartBlocked if reason == "page_changed" else StartWithheld)(f"not_sent:{reason}")
 
     def _send(self, send: Callable[[], Any]) -> Dispatch:
         self.foreign_input()
@@ -236,6 +313,11 @@ class Gateway:
             # The device may have acted before failing to answer.
             self._journal("press_error", error=type(exc).__name__)
             return Dispatch(Verdict.UNSURE, type(exc).__name__)
+
+
+def _proven(find: Callable[[Sighting], Control | None], permit: Permit | None):
+    """With a permit a control only exists on frames that leave no doubt about its start."""
+    return find if permit is None else lambda seen: None if permit.doubt(seen) else find(seen)
 
 
 def _start_word(seen: Sighting, point: tuple[int, int], pages: frozenset[str]) -> Control | None:

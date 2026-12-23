@@ -87,11 +87,14 @@ class Entry:
 class Permit:
     """Issued once per entry. The gateway consumes it immediately before the tap."""
 
-    __slots__ = ("entry", "used", "facts")
+    __slots__ = ("entry", "used", "facts", "doubt", "expired")
 
     def __init__(self, entry: Entry):
         self.entry, self.used = entry, False
         self.facts: Mapping[str, Any] = {}   # As they are at the tap. A start that was held may be sent much later.
+        # Set by the engine: what a frame leaves unproven about this start, and why it may not be sent any more.
+        self.doubt: Callable[[Any], str | None] = lambda seen: None
+        self.expired: Callable[[], str | None] = lambda: None
 
 
 @dataclass(frozen=True)
@@ -107,10 +110,20 @@ class Receipt:
     source: str = "result"       # Or ``balance``, when only the difference of the balances is known.
 
 
+def _income(entries, total: Mapping[str, tuple[int, int]]) -> dict[str, tuple[int, int]]:
+    total = dict(total)
+    for entry in entries:
+        if entry.phase == BOOKED:
+            rounds, coins = total.get(entry.job, (0, 0))
+            total[entry.job] = rounds + 1, coins + entry.facts["coins"]
+    return total
+
+
 class StartLedger:
     def __init__(self, path: Path, wall: Callable[[], float], *, keep=2000, limit=2 * 1024 * 1024):
         self.path, self.wall, self.keep = Path(path), wall, keep
         self.entries: dict[int, Entry] = {}
+        self.carried: dict[str, tuple[int, int]] = {}        # Races and coins of entries that were dropped since.
         self.veto: Callable[[], str | None] = lambda: None   # Why no new race may begin now, if so.
         self._load()
         if self.path.exists() and self.path.stat().st_size > limit:
@@ -143,12 +156,7 @@ class StartLedger:
 
     def income(self, *, since=0.0) -> dict[str, tuple[int, int]]:
         """Counted races and coins per job. Nothing else counts them."""
-        total: dict[str, tuple[int, int]] = {}
-        for entry in self.entries.values():
-            if entry.phase == BOOKED and entry.opened >= since:
-                rounds, coins = total.get(entry.job, (0, 0))
-                total[entry.job] = rounds + 1, coins + entry.facts["coins"]
-        return total
+        return _income((e for e in self.entries.values() if e.opened >= since), {} if since else self.carried)
 
     # ---- Before the race. --------------------------------------------------------------------
 
@@ -193,10 +201,15 @@ class StartLedger:
         return entry
 
     def settle(self, receipt: Receipt) -> Entry:
-        """Close a race that is certainly over. It counts only when its whole receipt agrees."""
+        """Close a race that is certainly over. It counts only when its whole receipt agrees.
+
+        A receipt of another job or start says nothing about this race, so it cannot close it either.
+        """
         entry = self._open
         if entry is None or not entry.certain:
             raise StartBlocked("no race to settle")
+        if receipt.job != entry.job or receipt.start != entry.id:
+            raise StartBlocked(f"start {entry.id} of {entry.job} is open, not {receipt.start} of {receipt.job}")
         if objection := self._objection(entry, receipt):
             self._move(entry, UNCREDITED, reason=objection, marks=list(receipt.marks))
             return entry
@@ -208,8 +221,6 @@ class StartLedger:
 
     def _objection(self, entry: Entry, receipt: Receipt) -> str | None:
         before, after = entry.facts.get("before"), receipt.after
-        if receipt.job != entry.job or receipt.start != entry.id:
-            return "another_start"
         if not receipt.session or receipt.session != entry.facts.get("session"):
             return "another_session"
         if not entry.facts.get("delivered"):
@@ -292,10 +303,13 @@ class StartLedger:
         for number, line in enumerate(lines):
             try:
                 item: Mapping = json.loads(line)
+                if number == 0 and set(item) == {"carried"}:
+                    self.carried = {job: (int(n), int(coins)) for job, (n, coins) in item["carried"].items()}
+                    continue
                 entry = Entry(**item)
                 if type(entry.id) is not int or entry.phase not in {*NEXT, *CLOSED}:
                     raise ValueError
-            except (ValueError, TypeError) as exc:
+            except (ValueError, TypeError, AttributeError) as exc:
                 raise LedgerError(f"start ledger damaged at line {number + 1}") from exc
             self.entries[entry.id] = entry
         if torn:
@@ -311,13 +325,15 @@ class StartLedger:
         recent = dict(list(self.entries.items())[-self.keep:])
         if self._open:
             recent[self._open.id] = self._open
+        carried = _income((e for i, e in self.entries.items() if i not in recent), self.carried)
         temp = self.path.with_suffix(".tmp")
         try:
             with temp.open("wb") as stream:
+                stream.write((json.dumps(dict(carried=carried), ensure_ascii=False) + "\n").encode())
                 stream.writelines(map(self._line, recent.values()))
                 stream.flush()
                 os.fsync(stream.fileno())
             temp.replace(self.path)
         except OSError as exc:
             raise LedgerError("start ledger not compacted") from exc
-        self.entries = recent
+        self.entries, self.carried = recent, carried

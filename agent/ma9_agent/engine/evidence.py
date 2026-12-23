@@ -141,6 +141,7 @@ class PageRead:
     facts: Mapping[str, Any] = field(default_factory=dict)
     controls: Mapping[str, Control] = field(default_factory=dict)
     explained: tuple[Mapping, ...] = ()   # Single rows whose meaning the page proves by layout or pixels.
+    provisional: bool = False             # Good for confirming other frames. No input is based on this one.
 
 
 @dataclass(frozen=True)
@@ -232,21 +233,23 @@ class Tracker:
         self.last = sighting
         return self.streak
 
-    def steady(self, find: Callable[[Sighting], Control | None]) -> tuple[int, float]:
-        """How many of the latest frames, over how many seconds, agree on this control and on every risk word.
+    def agreeing(self, find: Callable[[Sighting], Control | None], *, strict=False) -> list[Sighting]:
+        """The latest frames, newest first, that agree on this control and on every risk word.
 
         A frame without the control, with another label or place, or with any other word that could
-        mean spending does not count, and neither does anything before it.
+        mean spending does not count, and neither does anything before it. ``strict`` compares the
+        words that a page explained as well.
         """
-        newest, count, since = self.last, 0, 0.0
+        newest, frames = self.last, []
         target = find(newest) if newest and self._seen else None
         for seen in reversed(self._seen if target else ()):
             each = find(seen)
-            if (each is None or each.label != target.label or (seen.risk, seen.raw) != (newest.risk, newest.raw)
+            if (each is None or each.label != target.label or seen.risk != newest.risk
+                    or (strict and seen.raw != newest.raw)
                     or max(abs(a - b) for a, b in zip(each.point, target.point)) > self.NEAR):
                 break
-            count, since = count + 1, seen.obs.at
-        return count, newest.obs.at - since if count else 0.0
+            frames.append(seen)
+        return frames
 
 
 class Vote:

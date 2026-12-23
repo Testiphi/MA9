@@ -14,6 +14,7 @@ from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import Enum
+import errno
 from typing import Any, Mapping
 
 HOUR = 3600.0
@@ -46,7 +47,7 @@ class Fault(str, Enum):
     SPENDING = "spending"            # The next input might have cost something.
     WALLET = "wallet"                # The balance really dropped.
     START_UNKNOWN = "start_unknown"  # A race may or may not have been started.
-    HOST = "host"                    # Our own storage failed, so starts cannot be recorded.
+    HOST = "host"                    # Our own storage failed, so nothing can be recorded reliably.
     BUG = "bug"                      # An exception in our code.
 
 
@@ -56,6 +57,22 @@ class FaultError(RuntimeError):
     def __init__(self, fault: Fault, reason: str):
         super().__init__(reason)
         self.fault, self.reason = fault, reason
+
+
+_LINES = {getattr(errno, name) for name in ("ENETDOWN", "ENETUNREACH", "ENETRESET", "EHOSTDOWN", "EHOSTUNREACH",
+                                            "ENOTCONN", "ENOBUFS", "ETIMEDOUT") if hasattr(errno, name)}
+
+
+def storage_failed(exc: BaseException | None) -> bool:
+    """Did our own files cause this, also behind the exception that reports it? A lost device is something else."""
+    seen: set[int] = set()
+    while exc is not None and id(exc) not in seen:
+        if (isinstance(exc, OSError) and exc.errno is not None and exc.errno not in _LINES
+                and not isinstance(exc, (ConnectionError, TimeoutError, InterruptedError))):
+            return True
+        seen.add(id(exc))
+        exc = exc.__cause__ or exc.__context__
+    return False
 
 
 class Step(str, Enum):
@@ -109,6 +126,7 @@ LADDERS: Mapping[Fault, tuple[Rung, ...]] = {
 }
 # These describe the device or the account. Changing the job does not make them go away.
 SHARED = frozenset({Fault.CLIENT, Fault.SESSION})
+ACCOUNT = "*|"   # How the budgets of these begin. Those of a job begin with its name.
 # Coming back to a menu does not undo these, and no later success may cover them.
 HARD = frozenset({Fault.WALLET, Fault.SPENDING, Fault.SESSION, Fault.HOST})
 # With a start that is not accounted for. Every look only watches, and the waits outlast any race.
@@ -143,8 +161,11 @@ class Recovery:
         self.ladders = ladders
         self._used: dict[str, deque] = {k: deque(v) for k, v in (state or {}).items()}
 
-    def plan(self, job: str, fault: Fault, now: float, *, open_start=False) -> Plan:
+    def plan(self, job: str, fault: Fault, now: float, *, open_start=False, waited=True) -> Plan:
+        """``waited`` says that the wait for this very conflict is over. Without it nobody is signed in again."""
         scope, kind, ladder = "*" if fault in SHARED else job, fault.value, self.ladders[fault]
+        if fault is Fault.SESSION and not waited and any(r.step is Step.PARK for r in ladder):
+            ladder = tuple(r for r in ladder if r.step is not Step.RESTART)
         if open_start:
             # One budget for all of them, so that changing symptoms do not add up to endless looking.
             waiting = tuple(r for r in ladder if r.step is Step.PARK) if fault is Fault.SESSION else ()

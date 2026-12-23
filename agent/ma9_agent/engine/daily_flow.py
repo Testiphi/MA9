@@ -22,7 +22,7 @@ from .mp_flow import (BUSY, INTERRUPTS, MENUS, RESULTS, SETTLE_EFFECTS, accepted
 from .recovery import HARD, Fault
 
 F = frozenset
-CAR_PAGES = F({"detail", "menu"})   # The car page of an event is one of these, depending on its Start button.
+CAR_PAGES = F({"detail"})   # The only page that proves TouchDrive, the fuel and both balances next to a Start.
 
 
 @dataclass(frozen=True)
@@ -31,7 +31,7 @@ class Played:
 
     result: str                      # round, empty, goal, closed, missing, preview or failed.
     reason: str = ""
-    fault: Fault = Fault.TRANSIENT
+    fault: Fault | None = None       # Of a failure, or of what broke after a round whose receipt is complete.
     facts: Mapping[str, Any] = field(default_factory=dict)   # A round names its ``coins_earned`` and their ``source``.
     after: Balance | None = None     # Both balances as the session verified them last.
 
@@ -69,8 +69,9 @@ def play(run):
     played = run.memo.port.play(Hooks(launch, lambda: run.saw(L.ENTERED), lambda: run.saw(L.FINISHED),
                                       run.purse.check))
     run.log("played", result=played.result, reason=played.reason)
-    if played.result == "failed" and played.fault in HARD:
-        return Fail(played.fault, played.reason)   # Coming back to a menu later does not undo any of these.
+    broken = played.fault or Fault.TRANSIENT
+    if played.result == "failed" and broken in HARD:
+        return Fail(broken, played.reason)         # Coming back to a menu later does not undo any of these.
     if played.after is not None:
         run.purse.check(played.after)              # Raises when it fell, before anything is settled.
     if run.race and run.race.phase != L.RESERVED:
@@ -78,11 +79,12 @@ def play(run):
             return Go("reconcile")
         run.saw(L.FINISHED)
         run.memo.result.update(played.facts)
-        return settled(run, played.facts.get("coins_earned"), played.after, source=played.facts.get("source", "result"))
+        done = settled(run, played.facts.get("coins_earned"), played.after, source=played.facts.get("source", "result"))
+        return Fail(played.fault, played.reason) if played.fault in HARD else done   # The round stays in the books.
     if played.result == "round":
         return Fail(Fault.BUG, "round_without_a_start")
     if played.result == "failed":
-        return Fail(played.fault, played.reason)
+        return Fail(broken, played.reason)
     return Finish(played.result, dict(played.facts, reason=played.reason))
 
 
