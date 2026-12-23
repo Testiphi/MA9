@@ -69,14 +69,16 @@ class Ma9AccessibilityService : AccessibilityService() {
     }
 
     fun performTap(x: Int, y: Int, holdMs: Long = 55L): Boolean {
-        if (EmergencyStopBus.waitIfPausedOrStopping()) return false
+        val epoch = EmergencyStopBus.captureEpoch()
+        if (epoch < 0L) return false
         val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
         val stroke = GestureDescription.StrokeDescription(path, 0L, holdMs.coerceIn(25L, 300L))
-        return dispatchBlocking(GestureDescription.Builder().addStroke(stroke).build(), holdMs + 1500L)
+        return dispatchBlocking(GestureDescription.Builder().addStroke(stroke).build(), holdMs + 1500L, epoch)
     }
 
     fun performSwipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int): Boolean {
-        if (EmergencyStopBus.waitIfPausedOrStopping()) return false
+        val epoch = EmergencyStopBus.captureEpoch()
+        if (epoch < 0L) return false
         val dur = durationMs.toLong().coerceIn(80L, 2500L)
         val path = Path().apply {
             moveTo(x1.toFloat(), y1.toFloat())
@@ -86,17 +88,21 @@ class Ma9AccessibilityService : AccessibilityService() {
         // so Unity ScrollRect release velocity drops to zero (eliminates inertial fling overshoot).
         if (dur >= 260L) {
             val dragStroke = GestureDescription.StrokeDescription(path, 0L, dur, true)
-            val dragOk = dispatchBlocking(GestureDescription.Builder().addStroke(dragStroke).build(), dur + 2000L)
+            val drag = GestureDescription.Builder().addStroke(dragStroke).build()
+            if (!dispatchBlocking(drag, dur + 2000L, epoch)) return false
+            // Finish this accepted stroke even if paused. Never start another stroke.
             val holdPath = Path().apply { moveTo(x2.toFloat(), y2.toFloat()) }
             val holdStroke = dragStroke.continueStroke(holdPath, 0L, 110L, false)
-            val holdOk = dispatchBlocking(GestureDescription.Builder().addStroke(holdStroke).build(), 1500L)
-            return dragOk && holdOk
+            val end = GestureDescription.Builder().addStroke(holdStroke).build()
+            val released = dispatchBlocking(end, 1500L, null)
+            return released && EmergencyStopBus.inputStillCurrent(epoch)
         }
         val stroke = GestureDescription.StrokeDescription(path, 0L, dur)
-        return dispatchBlocking(GestureDescription.Builder().addStroke(stroke).build(), dur + 2000L)
+        return dispatchBlocking(GestureDescription.Builder().addStroke(stroke).build(), dur + 2000L, epoch)
     }
 
-    private fun dispatchBlocking(gesture: GestureDescription, timeoutMs: Long): Boolean {
+    private fun dispatchBlocking(gesture: GestureDescription, timeoutMs: Long, epoch: Long?): Boolean {
+        if (epoch != null && !EmergencyStopBus.inputStillCurrent(epoch)) return false
         val latch = CountDownLatch(1)
         val completed = AtomicBoolean(false)
         val accepted = dispatchGesture(

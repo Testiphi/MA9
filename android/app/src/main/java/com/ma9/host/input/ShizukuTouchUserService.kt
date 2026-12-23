@@ -97,10 +97,29 @@ class ShizukuTouchUserService() : ITouchInjectorService.Stub() {
         }
     }.getOrNull()
 
-    override fun tap(x: Int, y: Int, contact: Int): Boolean {
-        if (!touchDown(x, y, contact)) return false
-        runCatching { Thread.sleep(32L) }
-        return touchUp(contact)
+    // A timed gesture can outlive releaseAll(). Only its original pointer may move or finish.
+    private inline fun gesture(
+        x: Int, y: Int, contact: Int, body: (PointerState) -> Boolean,
+    ): Boolean {
+        val held = synchronized(lock) {
+            if (contact in activePointers || !touchDown(x, y, contact)) return false
+            activePointers.getValue(contact)
+        }
+        val released: Boolean
+        val completed = try {
+            body(held)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        } finally {
+            released = synchronized(lock) { activePointers[contact] === held && touchUp(contact) }
+        }
+        return completed && released
+    }
+
+    override fun tap(x: Int, y: Int, contact: Int): Boolean = gesture(x, y, contact) {
+        Thread.sleep(32L)
+        true
     }
 
     override fun swipe(
@@ -110,32 +129,29 @@ class ShizukuTouchUserService() : ITouchInjectorService.Stub() {
         y2: Int,
         durationMs: Int,
         contact: Int,
-    ): Boolean {
-        if (!touchDown(x1, y1, contact)) return false
+    ): Boolean = gesture(x1, y1, contact) { held ->
+        fun move(x: Int, y: Int): Boolean = synchronized(lock) {
+            activePointers[contact] === held && touchMove(x, y, contact)
+        }
         val clampedMs = durationMs.coerceIn(30, 3000)
         val steps = (clampedMs / 12).coerceIn(4, 48)
         val stepMs = max(8L, clampedMs.toLong() / steps.toLong())
-        var ok = true
         for (i in 1..steps) {
-            runCatching { Thread.sleep(stepMs) }
+            Thread.sleep(stepMs)
             val t = i.toFloat() / steps.toFloat()
             val cx = (x1 + (x2 - x1) * t).toInt()
             val cy = (y1 + (y2 - y1) * t).toInt()
-            if (!touchMove(cx, cy, contact)) {
-                ok = false
-                break
-            }
+            if (!move(cx, cy)) return@gesture false
         }
         // For UI scroll drags (durationMs >= 260), pause ~100ms at the destination with two stationary
         // MOVE ticks so Unity ScrollRect zeroes release velocity (no inertial fling overshoot).
-        if (ok && clampedMs >= 260) {
-            runCatching { Thread.sleep(48L) }
-            touchMove(x2, y2, contact)
-            runCatching { Thread.sleep(52L) }
-            touchMove(x2, y2, contact)
+        if (clampedMs >= 260) {
+            Thread.sleep(48L)
+            if (!move(x2, y2)) return@gesture false
+            Thread.sleep(52L)
+            if (!move(x2, y2)) return@gesture false
         }
-        val upOk = touchUp(contact)
-        return ok && upOk
+        true
     }
 
     override fun touchDown(x: Int, y: Int, contact: Int): Boolean {
@@ -159,13 +175,15 @@ class ShizukuTouchUserService() : ITouchInjectorService.Stub() {
                 val newIdx = activePointers.size - 1
                 MotionEvent.ACTION_POINTER_DOWN or (newIdx shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
             }
-            return dispatchLocked(action, now)
+            val sent = dispatchLocked(action, now)
+            if (!sent) touchUp(contact)
+            return sent
         }
     }
 
     override fun touchMove(x: Int, y: Int, contact: Int): Boolean {
         synchronized(lock) {
-            val existing = activePointers[contact] ?: return touchDown(x, y, contact)
+            val existing = activePointers[contact] ?: return false
             existing.x = x.toFloat()
             existing.y = y.toFloat()
             return dispatchLocked(MotionEvent.ACTION_MOVE, SystemClock.uptimeMillis())
@@ -247,7 +265,7 @@ class ShizukuTouchUserService() : ITouchInjectorService.Stub() {
         return try {
             runCatching { setDisplayIdMethod?.invoke(event, 0) }
             // INJECT_INPUT_EVENT_MODE_ASYNC = 0
-            (method.invoke(mgr, event, 0) as? Boolean) ?: true
+            method.invoke(mgr, event, 0) == true
         } catch (_: Throwable) {
             false
         } finally {
