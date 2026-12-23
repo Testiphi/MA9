@@ -110,6 +110,7 @@ class BasicCycleTests(unittest.TestCase):
         before = (c.latest.get(key) or {}).get("rating", 1234)
         row, stats = sample(key, before, self.blue, self.gold, score=score)
         self.assertIsNone(c.authorize_mp(key, row, stats))
+        self.assertTrue(c.send_start(c.permit_tap))
         self.gold += gain
         stats.update(start_operations=1, matches_completed=1, blue_tokens_spent=0, balance_confidence="sampled",
                      rating_start=before, rating_latest=before + delta, rating_delta=delta,
@@ -123,6 +124,7 @@ class BasicCycleTests(unittest.TestCase):
         self.take(c, "daily_loot")
         for i in range(n):
             self.assertTrue(c.authorize_loot((500, self.gold), i))
+            self.assertTrue(c.send_start(c.permit_tap))
             self.gold += 50
             c.settled_loot((500, self.gold), i+1, 50*(i+1))
         self.receive(c, dict(mode="race", rounds_requested=2, rounds_settled=n,
@@ -242,6 +244,7 @@ class BasicCycleTests(unittest.TestCase):
         preview, row, stats = self.placement_check()
         c = self.trial_placement(preview)
         self.assertIsNone(c.authorize_mp("trial",row,stats))
+        self.assertTrue(c.send_start(c.permit_tap))
         self.assertIsNone(c.active_start["rating"])
         reported = dict(stats, start_operations=1, matches_completed=1, blue_tokens_spent=0,
                         balance_confidence="sampled", coins_earned=0, coins_latest=self.gold,
@@ -528,21 +531,26 @@ class BasicCycleTests(unittest.TestCase):
                     self.cycle("night")
 
     def test_wallet_inconsistency_does_not_create_earnings(self):
-        self.preview()
-        c = self.cycle("test")
-        self.take(c, "classic")
-        row, stats = sample("classic")
-        self.assertIsNone(c.authorize_mp("classic", row, stats))
-        stats.update(start_operations=1, matches_completed=1, blue_tokens_spent=0, balance_confidence="sampled",
-                     coins_earned=100, coins_latest=self.gold+99, blue_tokens_latest=self.blue)
+        from unittest.mock import patch
         for changes in ({}, {"coins_start": self.gold-1}, {"coins_earned": 98}):
-            with self.assertRaisesRegex(RuntimeError, "起止余额与收益不符"):
-                c.accept_mp("classic", dict(mode="race", event="classic", start_attempted=True,
-                                            stats=dict(stats, **changes)), False)
-        self.assertIsNotNone(c.active_start)
-        self.assertEqual(c.coins, 0)
-        c.close()
-        self.assertFalse(c.done)
+            with self.subTest(changes=changes), TemporaryDirectory() as tmp, patch.object(self, "data", Path(tmp)):
+                self.preview()
+                c = self.cycle("test")
+                self.take(c, "classic")
+                row, stats = sample("classic")
+                self.assertIsNone(c.authorize_mp("classic", row, stats))
+                self.assertTrue(c.send_start(c.permit_tap))
+                stats.update(start_operations=1, matches_completed=1, blue_tokens_spent=0, balance_confidence="sampled",
+                             coins_earned=100, coins_latest=self.gold+99, blue_tokens_latest=self.blue)
+                with self.assertRaisesRegex(RuntimeError, "起止余额与收益不符"):
+                    c.accept_mp("classic", dict(mode="race", event="classic", start_attempted=True,
+                                                stats=dict(stats, **changes)), False)
+                self.assertIsNotNone(c.active_start)
+                self.assertEqual(c.coins, 0)
+                self.assertEqual(c.wallet, (self.blue, self.gold))
+                self.assertTrue(c.suspected_start)
+                c.close()
+                self.assertFalse(c.done)
         c = self.cycle("regular")
         for k in ("classic", "trial"):
             self.take(c, k)
@@ -550,6 +558,7 @@ class BasicCycleTests(unittest.TestCase):
                                  stats=dict(start_operations=0)), skipped=True)
         self.take(c, "daily_loot")
         self.assertTrue(c.authorize_loot((self.blue, self.gold), 0))
+        self.assertTrue(c.send_start(c.permit_tap))
         with self.assertRaisesRegex(RuntimeError, "收益超过实收"):
             c.settled_loot((self.blue, self.gold+99), 1, 100)
         self.assertEqual(c.coins, 0)
@@ -577,6 +586,7 @@ class BasicCycleTests(unittest.TestCase):
         self.take(c, "daily_loot")
         self.t += 7199
         self.assertTrue(c.authorize_loot((500,self.gold),0))
+        self.assertTrue(c.send_start(c.permit_tap))
         self.t += 6
         c.settled_loot((500,self.gold+50),1,50)
         self.assertFalse(c.authorize_loot((500,self.gold+50),1))
@@ -832,6 +842,7 @@ class BasicCycleTests(unittest.TestCase):
         loot_job = self.take(c, "daily_loot")
         self.assertEqual(loot_job["params"]["rounds"], 1)
         self.assertTrue(c.authorize_loot((self.blue, self.gold), 0))
+        self.assertTrue(c.send_start(c.permit_tap))
         self.gold += 50
         c.settled_loot((self.blue, self.gold), 1, 50, session="loot-final-10")
         # Attempting to reserve an 11th race MUST fail cleanly
@@ -876,6 +887,7 @@ class BasicCycleTests(unittest.TestCase):
         self.take(cycle, "daily_loot")
         for i, price in enumerate((50, 999)):
             self.assertTrue(cycle.authorize_loot((self.blue, self.gold), i))
+            self.assertTrue(cycle.send_start(cycle.permit_tap))
             self.gold += 550
             self.blue += 7
             cycle.settled_loot((self.blue, self.gold), i+1, 50*(i+1), race_coins=price)
@@ -920,6 +932,7 @@ class BasicCycleTests(unittest.TestCase):
         self.race(c_fin, "trial", score=100, gain=100)
         self.take(c_fin, "daily_loot")
         self.assertTrue(c_fin.authorize_loot((self.blue, self.gold), 0))
+        self.assertTrue(c_fin.send_start(c_fin.permit_tap))
         c_fin.request_finish("user_boundary_finish")
         # Already-reserved in-flight race finishes cleanly
         self.gold += 50
@@ -1196,6 +1209,29 @@ class BasicCycleTests(unittest.TestCase):
         ctx.basic_cycle.close(emergency=True)
 
     def test_original_pack_recovery_720p_and_1280x802_veto_antireplay_and_dedup(self):
+        import os
+
+        import cv2
+        import numpy as np
+
+        # Classification and OCR are stubbed here. Exercise the actual comparison,
+        # stale-start refusal, veto and ledger at both heights in a clean checkout.
+        generated = np.full((720, 1280, 3), (20, 26, 38), dtype=np.uint8)
+        for x, color in zip((80, 340, 600), ((55, 90, 150), (93, 48, 70), (65, 120, 95))):
+            generated[204:528, x:x + 190] = color
+        with self.subTest(sample="generated"):
+            self._check_pack_recovery(generated, self.data / "generated")
+
+        # An explicitly supplied private recording adds a second pass.
+        recording = os.environ.get("MA9_TEST_CLASSIC_PACK_FRAME")
+        if recording:
+            with self.subTest(sample="recorded"):
+                self.assertTrue(Path(recording).is_file(), "missing requested 720p pack fixture")
+                frame = cv2.imdecode(np.fromfile(recording, np.uint8), cv2.IMREAD_COLOR)
+                self.assertIsNotNone(frame)
+                self._check_pack_recovery(frame, self.data / "recorded")
+
+    def _check_pack_recovery(self, frame_720p, data_root):
         import cv2
         import numpy as np
         from types import SimpleNamespace
@@ -1205,12 +1241,6 @@ class BasicCycleTests(unittest.TestCase):
         from ma9_agent.pack_recovery import inspect_pending_classic_pack, recover_original_classic_pack
 
         repo_root = Path(__file__).resolve().parents[2]
-        real_720p_path = (
-            repo_root
-            / "debug/sessions/20261221-161952-043ba474/guards/001-stopped_popup_guard-0224ed11b01a43459dbe4d358f0ac0cf.png"
-        )
-        self.assertTrue(real_720p_path.is_file(), "missing pinned 720p classic pack guard fixture")
-        frame_720p = cv2.imdecode(np.fromfile(real_720p_path, np.uint8), cv2.IMREAD_COLOR)
         self.assertEqual(frame_720p.shape[:2], (720, 1280))
         # Build a 1280x802 tall-aspect canvas wrapping the same pack sample for cross-aspect regression.
         frame_802 = np.zeros((802, 1280, 3), dtype=np.uint8)
@@ -1255,14 +1285,14 @@ class BasicCycleTests(unittest.TestCase):
             (sdir / "summary.json").write_text(json.dumps(summary, ensure_ascii=False), encoding="utf-8")
 
         # 1. Suspected start (start_attempted=True, start_sent/entered=False) MUST be refused
-        seed_session(self.data, "20261221-161952-suspected", frame_720p, suspected=True)
+        seed_session(data_root, "20261221-161952-suspected", frame_720p, suspected=True)
         with self.assertRaisesRegex(RuntimeError, "suspected_start_no_resend"):
-            inspect_pending_classic_pack(self.data, "20261221-161952-suspected", now_ts=1_700_000_100.0)
+            inspect_pending_classic_pack(data_root, "20261221-161952-suspected", now_ts=1_700_000_100.0)
 
         # 2. Successful recovery on BOTH 720p and 1280x802, plus anti-replay & dedup & price veto
         for tag, img in (("720p", frame_720p), ("802p", frame_802)):
             sid = f"20261221-161952-ok{tag}"
-            seed_session(self.data, sid, img)
+            seed_session(data_root, sid, img)
             taps = []
             clicked = False
 
@@ -1309,10 +1339,20 @@ class BasicCycleTests(unittest.TestCase):
                 patch("ma9_agent.pack_recovery.parse_top_bar_currencies", return_value=fake_cur),
                 patch("ma9_agent.pack_recovery.read_mp_lobby_status", return_value=fake_intro),
             ):
+                # Even identical OCR cannot authorize an input if the card pixels changed.
+                changed = img.copy()
+                changed[220:510, 150:670] ^= 255
+                with self.assertRaisesRegex(RuntimeError, "卡包区域与原局留证不静止一致"):
+                    recover_original_classic_pack(
+                        ctx, repo_root, data_root, sid,
+                        capture_fn=lambda _ctx: changed.copy(), ocr_fn=fake_ocr,
+                        tap_fn=fake_tap, sleep_fn=lambda _s: None, now_ts=1_700_000_120.0,
+                    )
+                self.assertEqual(taps, [])
                 proof = recover_original_classic_pack(
                     ctx,
                     repo_root,
-                    self.data,
+                    data_root,
                     sid,
                     capture_fn=cap,
                     ocr_fn=fake_ocr,
@@ -1333,7 +1373,7 @@ class BasicCycleTests(unittest.TestCase):
                 recover_original_classic_pack(
                     ctx,
                     repo_root,
-                    self.data,
+                    data_root,
                     sid,
                     capture_fn=cap,
                     ocr_fn=fake_ocr,
@@ -1345,7 +1385,7 @@ class BasicCycleTests(unittest.TestCase):
 
         # 3. Price/confirm veto -> _classic_receipt_page returns None -> ZERO taps, NO .continued marker written
         veto_sid = "20261221-161952-veto720p"
-        seed_session(self.data, veto_sid, frame_720p)
+        seed_session(data_root, veto_sid, frame_720p)
         veto_taps = []
         ctx_veto = SimpleNamespace(tasker=SimpleNamespace(stopping=False), event_start_attempted=False)
         with (
@@ -1356,7 +1396,7 @@ class BasicCycleTests(unittest.TestCase):
                 recover_original_classic_pack(
                     ctx_veto,
                     repo_root,
-                    self.data,
+                    data_root,
                     veto_sid,
                     capture_fn=lambda _c: frame_720p.copy(),
                     ocr_fn=lambda _c, _f, _r: [{"text": "确认购买", "box": [600, 400, 120, 32], "confidence": 0.99}],
@@ -1365,7 +1405,7 @@ class BasicCycleTests(unittest.TestCase):
                     now_ts=1_700_000_120.0,
                 )
         self.assertEqual(veto_taps, [])
-        self.assertFalse((self.data / f"debug/mp_pack_recovery/{veto_sid}.continued").exists())
+        self.assertFalse((data_root / f"debug/mp_pack_recovery/{veto_sid}.continued").exists())
 
         # 4. ReceiptLedger standalone deduplication invariant
         ledger = ReceiptLedger()

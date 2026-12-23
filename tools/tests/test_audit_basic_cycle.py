@@ -25,11 +25,13 @@ class CycleAuditTests(unittest.TestCase):
                 report.update(event=key, phase="stopped_target_reached", stats={"start_operations":0})
             else:
                 c.authorize_loot([200, 9000], 0)
+                self.assertTrue(c.send_start(c.permit_tap))
                 self.t += 60
                 c.settled_loot([200, 13200], 1, 4200)
                 self.t += 1800
                 c.resume_wallet([20, 1000], 1800)
                 c.authorize_loot([20, 1000], 1)
+                self.assertTrue(c.send_start(c.permit_tap))
                 self.t += 60
                 c.settled_loot([20, 5200], 2, 8400)
                 report.update(rounds_requested=2, rounds_settled=2, race_in_flight=False,
@@ -67,6 +69,7 @@ class CycleAuditTests(unittest.TestCase):
                 for i in range(2):
                     self.t+=1
                     self.assertTrue(c.authorize_loot([200,9000+i*4200],i))
+                    self.assertTrue(c.send_start(c.permit_tap))
                     c.settled_loot([200,13200+i*4200],i+1,4200*(i+1))
                     self.assertTrue(audit(c.log)["consistent"])
             else:
@@ -161,6 +164,7 @@ class CycleAuditTests(unittest.TestCase):
             row, stats = sample(key, rating=1326, blue=200, coins=9000+i*1000)
             row["lobby"]["milestone_score"] = 50
             self.assertIsNone(cycle.authorize_mp(key,row,stats))
+            self.assertTrue(cycle.send_start(cycle.permit_tap))
             stats.update(start_operations=1,matches_completed=1,blue_tokens_spent=0,
                          balance_confidence="sampled",rating_start=1326,rating_latest=1320,
                          rating_delta=-6,coins_earned=1000,blue_tokens_latest=200,coins_latest=10000+i*1000)

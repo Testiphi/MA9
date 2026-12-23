@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from .mp_hub import read_hub, upper_entry
 from .viewport import action_layout, full_frame_roi, layout_of_frame
-from .vision import changed_fraction
 from .device_port import ReceiptOverlay, capture_page, session_roots
 from .mp_classic_screen import (
     CLASSIC_RATING_THRESHOLDS, MP_INTRO_RATING_ROI_720P, MP_INTRO_BOTTOM_ROI_720P,
@@ -36,7 +35,7 @@ from .mp_event_rewards import (
     rating_offer, settlement_button, classic_chest_target,
     classic_pack_target, classic_receipt_target, next_classic_chest_league,
     league_carousel_state, league_preview_target, ranked_trial_receipt, verified_trial_payout,
-    promotion_recheck, league_preview_transition, trial_placement_window, trial_preview_wait,
+    promotion_step, promotion_recheck, league_preview_transition, trial_placement_window, trial_preview_wait,
 )
 from .huawei_overlay import candidate as huawei_candidate
 from .navigation import _home_icon, navigation_template, recover_navigation
@@ -1149,12 +1148,6 @@ def run_mp_repeatable_loop(
         log("已关闭补充弹窗，重新核对段位和余额后换车")
         return "refill_reselect"
 
-    def verified_refusal(frame, words, point):
-        try:
-            return settlement_button(frame, words, point) == "skip_ad"
-        except GuardHalt:
-            return False
-
     def settle(window):
         from .mp_dynamic_reward import panel_ocr_image, wait_panel_glint
         from .mp_event_rewards import _promotion_proof, classic_reward_ready
@@ -1330,51 +1323,45 @@ def run_mp_repeatable_loop(
             # The placement chests may arrive after the normal input deadline.
             # A bounded reveal window authorizes only the next proved tier or
             # a distinct verified receipt, never a generic popup or a skip.
-            if not series and not conversion and observation < 144 and det:
-                title = merged(words)
-                claim = ("晋级宝箱" in title or "晋级奖励" in title
-                         or (row.get("promotion_observed") and "领取" in title))
-                receipt = (row.get("promotion_claimed") and det.reason == "settlement_congrats_free_rewards")
-                waiting = row.get("promotion_claimed") and det.reason == "reward_spend_overlay"
-                if waiting or ((claim or receipt) and det.kind == CommonPopupKind.SETTLEMENT_CONTINUE):
-                    window.stage = "promotion"
-                    target, receipt_proof = None, {}
-                    if not claim:
-                        target = classic_receipt_target(context, row, frame, words, det,
-                                                        evidence=receipt_proof, pages=pages, **io)
-                    elif det.kind == CommonPopupKind.SETTLEMENT_CONTINUE:
-                        target = classic_chest_target(context, row, frame, words, det, **io)
-                    if target is None:
-                        if (row.get("promotion_rechecks", 0) < 12
-                                and promotion_recheck(frame, words, det, row)):
-                            row["promotion_rechecks"] = row.get("promotion_rechecks", 0) + 1
-                            window.hold("promotion_control")
-                            event("promotion_recheck", retry=row["promotion_rechecks"])
-                            sleep(.42)
-                            continue
-                        row.update(popup_outcome=det.to_dict(), popup_failure="promotion_unverified")
-                        return guard_stop("promotion")
-                    check()
-                    if not _tap(context, *target):
-                        return "settlement_click_failed"
-                    if claim:
-                        league = next_classic_chest_league(row)
-                        row.setdefault("promotion_claims", []).append(league)
-                        row.update(promotion_observed=True, promotion_claimed=True)
-                        event("promotion_claimed", league=league, target=target)
-                    else:
-                        kind = ("parts" if "进口零件" in title and "升级" in title else
-                                "coins" if "金币" in title and "图纸" not in title else "cards")
-                        row["promotion_receipt"] = kind
-                        row.setdefault("promotion_receipts", []).append(kind)
-                        pages.remember(frame)
-                        if "diamond_page" in receipt_proof:
-                            row.setdefault("diamond_pages", []).append(receipt_proof["diamond_page"])
-                        chest_continue = True
-                        event("promotion_receipt", page=kind, target=target, **receipt_proof)
-                    stats.record_popups_dismissed()
-                    sleep(.85)
-                    continue
+            step = (promotion_step(row, words, det)
+                    if not series and not conversion and observation < 144 and det else None)
+            if step:
+                window.stage = "promotion"
+                target, receipt_proof = None, {}
+                if step == "chest":
+                    target = classic_chest_target(context, row, frame, words, det, **io)
+                elif step in ("cards", "coins", "parts"):
+                    target = classic_receipt_target(context, row, frame, words, det,
+                                                    evidence=receipt_proof, pages=pages, **io)
+                if target is None:
+                    if (row.get("promotion_rechecks", 0) < 12
+                            and promotion_recheck(frame, words, det, row)):
+                        row["promotion_rechecks"] = row.get("promotion_rechecks", 0) + 1
+                        window.hold("promotion_control")
+                        event("promotion_recheck", retry=row["promotion_rechecks"])
+                        sleep(.42)
+                        continue
+                    row.update(popup_outcome=det.to_dict(), popup_failure="promotion_unverified")
+                    return guard_stop("promotion")
+                check()
+                if not _tap(context, *target):
+                    return "settlement_click_failed"
+                if step == "chest":
+                    league = next_classic_chest_league(row)
+                    row.setdefault("promotion_claims", []).append(league)
+                    row.update(promotion_observed=True, promotion_claimed=True)
+                    event("promotion_claimed", league=league, target=target)
+                else:
+                    row["promotion_receipt"] = step
+                    row.setdefault("promotion_receipts", []).append(step)
+                    pages.remember(frame)
+                    if "diamond_page" in receipt_proof:
+                        row.setdefault("diamond_pages", []).append(receipt_proof["diamond_page"])
+                    chest_continue = True
+                    event("promotion_receipt", page=step, target=target, **receipt_proof)
+                stats.record_popups_dismissed()
+                sleep(.85)
+                continue
             if (not series and not conversion and det and classic_reward_ready(row)
                     and not row.get("promotion_observed") and det.reason == "settlement_congrats_free_rewards"):
                 # During the passive window only this independently proved, earned
@@ -1591,34 +1578,28 @@ def run_mp_repeatable_loop(
                     elif is_checkbox_guide(det):
                         settlement_guides.add(det.kind)
                 elif det.action in (PopupActionKind.CLICK_TARGET, PopupActionKind.CLICK_CLOSE_X) and det.target:
-                    if not recheck_dismissal(context, frame, words, det, **io, allow_settlement=True,
-                                             dynamic_reward_picker=reward_picker):
-                        row["popup_failure"] = "popup_changed"
-                        return guard_stop("dismissal")
-                    if not series and det.kind == CommonPopupKind.SETTLEMENT_CONTINUE and (
-                            rating_offer(words, frame=frame) or det.reason == "settlement_miss_out_skip_ad"):
-                        offer = rating_offer(words, frame=frame)
-                        flag = "ad_declined" if offer else "multiplier_declined"
-                        if row.get(flag) or not verified_refusal(frame, words, det.target):
-                            continue
-                        first_layout = action_layout(frame)
-                        x, y = det.target
-                        refusal = frame[y-20:y+20, x-80:x+80].copy()
-                        fresh = checked_capture(context)
-                        if first_layout is None or action_layout(fresh) != first_layout:
-                            continue
-                        read = checked_ocr(context, fresh, full_frame_roi(fresh))
-                        proof = classify_common_popup(read, frame=fresh, allow_settlement=True)
-                        if (not proof or proof.kind != det.kind or proof.target != det.target
-                                or proof.reason != det.reason or rating_offer(read, frame=fresh) != offer
-                                or changed_fraction(refusal, fresh[y-20:y+20, x-80:x+80]) > .04
-                                or not verified_refusal(fresh, read, det.target)):
-                            continue
-                        row[flag] = True
                     if series and det.kind == CommonPopupKind.SETTLEMENT_CONTINUE:
+                        # The series verifier owns the fresh pair, card proof and final frame.
                         if not series.ready_to_continue(row, frame, words, det.target):
                             window.hold("continue_control")
                             continue
+                    else:
+                        refusal = None
+                        if det.kind == CommonPopupKind.SETTLEMENT_CONTINUE:
+                            if rating_offer(words, frame=frame):
+                                refusal = "ad_declined"
+                            elif det.reason == "settlement_miss_out_skip_ad":
+                                refusal = "multiplier_declined"
+                        if refusal and row.get(refusal):
+                            continue
+                        if not recheck_dismissal(context, frame, words, det, **io, allow_settlement=True,
+                                                 dynamic_reward_picker=reward_picker):
+                            if refusal:
+                                continue
+                            row["popup_failure"] = "popup_changed"
+                            return guard_stop("dismissal")
+                        if refusal:
+                            row[refusal] = True
                     if not _tap(context, *det.target):
                         return "settlement_click_failed"
                     chest_continue = bool(

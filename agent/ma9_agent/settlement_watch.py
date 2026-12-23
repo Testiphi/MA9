@@ -6,6 +6,7 @@ module can prevent an action. It cannot supply a target or grant permission.
 from __future__ import annotations
 
 from collections import Counter
+from contextlib import contextmanager
 from contextvars import ContextVar
 import re
 from time import monotonic
@@ -19,21 +20,54 @@ _active: ContextVar[SettlementWindow | None] = ContextVar("ma9_settlement", defa
 
 
 def before_input(kind=None):
-    """Nested verifiers and swipes share the deadline of the initiating race."""
+    """Every settlement path shares the same observation and deadline."""
     window = _active.get()
     if window is not None:
-        window.check()
-        if window.waiting or window.captures == window.held_capture:
-            raise SettlementTimeout("settlement observation only")
-        if kind is not None:
-            window.inputs += 1
-            window.last_input = (window.stage, kind, window.polls, window.clock())
-            window.invalidate()
+        window.check_input(kind)
 
 
-def captured():
+@contextmanager
+def dispatching(kind):
+    """Charge before posting. A failed acknowledgement cannot return the frame."""
+    window = _active.get()
+    if window is None:
+        yield
+        return
+    window.check_input(kind)
+    window.forward = (kind, window.captures, window.polls)
+    try:
+        yield
+    finally:
+        window.forward = None
+
+
+def before_delivery(kind, *, wait=None):
+    """Final check at either port. A forwarded action has already been charged."""
+    window = _active.get()
+    if window is None:
+        return wait is None or not wait()
+    origin = (kind, window.captures, window.polls)
+    if wait is not None and wait():
+        return False
+    if origin != (kind, window.captures, window.polls):
+        window.reject_input("frame_changed")
+    if window.forward is None:
+        window.check_input(kind)
+    else:
+        if window.forward != origin:
+            window.reject_input("frame_changed")
+        window.forward = None
+        window.check_input()
+    return True
+
+
+def captured(*, valid=True):
+    """Invalidate on capture failure without masking the original exception."""
     window = _active.get()
     if window is not None:
+        if not valid:
+            window.hold("capture_failed")
+            return
         window.captures += 1
         window.check()
 
@@ -74,7 +108,7 @@ class ResultConnection:
             return None
 
         from .currency_guard import is_forbidden_purchase_visual
-        from .screen_risk import CRITICAL, PRICE_OR_CONFIRMATION, risk_words, spend_text, store_grid
+        from .screen_risk import receipt_control_veto
 
         self.observations += 1
         timer = re.search(r"你的用时(\d\d)[:：]([0-5]\d)[.:：](\d{3})(?!\d)", text)
@@ -90,9 +124,7 @@ class ResultConnection:
             self.waits += 1
         if not server and not opening and not result:
             return None
-        if (risk_words(words) or CRITICAL.search(text)
-                or PRICE_OR_CONFIRMATION.search(spend_text(words, frame=frame))
-                or store_grid(words, frame=frame)
+        if (receipt_control_veto(words, frame)
                 or (frame is not None and is_forbidden_purchase_visual(frame))):
             self.reason = self.RISK
         elif self.loading >= 2:
@@ -119,7 +151,8 @@ class SettlementWindow:
         self.polls = self.captures = self.inputs = 0
         self.last_input = self.last_wait = self.waiting = None
         self._exit = None
-        self.held_capture = -1
+        self.held_capture = self.spent_capture = -1
+        self.forward = self.input_veto = None
         self.waits = Counter()
         self.connection = ResultConnection()
         self.awaiting_result = False
@@ -138,6 +171,25 @@ class SettlementWindow:
     def check(self):
         if self.clock() >= self.deadline:
             raise SettlementTimeout("settlement_timeout")
+
+    def reject_input(self, reason):
+        self.input_veto = reason
+        raise SettlementTimeout("settlement_input_veto")
+
+    def check_input(self, kind=None):
+        self.check()
+        if not self.polls or not self.captures:
+            self.reject_input("no_observation")
+        if self.waiting or self.awaiting_result or self.captures == self.held_capture:
+            self.reject_input("observation_only")
+        if kind is None:
+            return
+        if self.captures == self.spent_capture:
+            self.reject_input("frame_spent")
+        self.spent_capture = self.captures
+        self.inputs += 1
+        self.last_input = (self.stage, kind, self.polls, self.clock())
+        self.invalidate()
 
     def poll(self):
         """Start the next observation, never extend the deadline or retry caps."""
@@ -239,11 +291,13 @@ class SettlementWindow:
     def returned(self, identity, *, required):
         """Only consecutive, distinct polls on the same identified page count."""
         self.check()
-        if self.waiting or not self.polls or identity is None or self.returning:
+        if (self.waiting or self.awaiting_result or not self.polls or not self.captures
+                or identity is None or self.returning
+                or self.captures in (self.held_capture, self.spent_capture, self._last_capture)):
             return False
         self.stage = "return"
         if (self._last_poll != self.polls - 1 or self._identity != identity
-                or self.captures and self._last_capture != self.captures - 1):
+                or self._last_capture != self.captures - 1):
             self.matches = 0
         self._last_poll, self._identity = self.polls, identity
         self._last_capture = self.captures
@@ -258,6 +312,8 @@ class SettlementWindow:
                         elapsed_ms=round(1000 * (self.clock() - self.started)),
                         budget_ms=round(1000 * (self.deadline - self.started)),
                         waits=dict(self.waits), last_wait=self.last_wait, input_attempts=self.inputs)
+        if self.input_veto:
+            evidence["input_veto"] = self.input_veto
         if self.connection.observations:
             evidence["server"] = self.connection.evidence()
         if self.last_input:
@@ -344,8 +400,12 @@ def stop_label(detail):
         code = "华为浮层中断本局，未重发"
     elif code == "hud_lost_without_result":
         code = "比赛画面消失，未确认成绩"
-    elif code == "settlement_timeout":
-        code = "结算等待超时"
+    elif code in ("settlement_timeout", "settlement_input_veto"):
+        code = {"no_observation": "尚未核验结算画面",
+                "frame_spent": "已拦截同帧重复操作",
+                "frame_changed": "操作前画面已变化",
+                "observation_only": "只读等待期间已拦截操作"}.get(
+                    (receipt or {}).get("input_veto"), "结算等待超时" if code == "settlement_timeout" else "结算操作未核准")
     if code not in ("unverified", "stopped_popup_guard"):
         parts.append(code)
     return " · ".join(parts)

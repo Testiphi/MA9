@@ -363,6 +363,14 @@ class Reliability(IsolatedMPTest):
                 self.assertEqual(self.ctrl.actions[-1], ("click", 1040, 640))
                 self.assertEqual(out["completed_rounds"], int(mode == "fade"))
 
+    def test_unlocated_or_changing_reward_is_not_click_authority(self):
+        for mode in ("text_only", "amount_changed", "price_added"):
+            with self.subTest(mode=mode):
+                out = self.simulate(["ok"], reward_exit=mode)
+                self.assertEqual(out["status"], "stopped_popup_guard")
+                self.assertNotIn(("click", 1040, 640), self.ctrl.actions)
+                self.assertEqual(out["stats"]["start_operations"], 1)
+
     def test_weak_rating_price_is_read_only_until_two_clean_results(self):
         for mode in ("fade", "persistent", "price", "changed", "strong"):
             with self.subTest(mode=mode):
@@ -414,6 +422,12 @@ class Reliability(IsolatedMPTest):
                  detail_frames=None, basic_cycle=None, settlement_pages=None, **options):
         state = {"screen": INTRO, "idx": 0}
         pages = list(settlement_pages or ())
+        # A real showcase remains visible until its verified Continue. Merely
+        # reading it a second time must not advance a receipt or credit a card.
+        showcase = BLANK.copy()
+        showcase[615:666, 940:1140] = (30, 235, 182)
+        title = dict(text="你获得了这些奖励", confidence=.99, box=[490, 69, 300, 43])
+        onward = dict(text="继续", box=[980, 610, 120, 60], confidence=.99)
 
         def advance():
             pages.pop(0)
@@ -466,6 +480,7 @@ class Reliability(IsolatedMPTest):
                 return
             if state.get("chest_button"):
                 state["chest_button"] = False
+                state["screen"] = INTRO
                 if reward_exit:
                     state["since_reward"] = 0
                 self.assertEqual((x, y), (1040, 640))
@@ -560,13 +575,26 @@ class Reliability(IsolatedMPTest):
                 if match_error == "no_opponents":
                     return words("未能找到对手", "正在等待其他玩家")
                 return words("服务器错误", "无法在服务器上执行操作(3)")
+            if frame is showcase:
+                state["chest_button"] = True
+                if not reward_exit:
+                    return [title, onward]
+                if reward_exit == "text_only":
+                    return words("恭喜!", "你获得了这些奖励", "88,888", "金币", "88", "蓝币",
+                                 "升级", "最大速度", "D", "稀有卡牌", "进口零件", "x1") + [onward]
+                repeated = state.get("reward_seen")
+                state["reward_seen"] = True
+                value = "98" if repeated and reward_exit == "amount_changed" else "88"
+                cards = [dict(text=t, box=b, confidence=.99) for t, b in (
+                    ("金币", [340, 223, 52, 24]), ("88,888", [236, 442, 106, 32]),
+                    ("蓝币", [690, 223, 52, 24]), (value, [620, 442, 48, 32]))]
+                if repeated and reward_exit == "price_added":
+                    cards.append(dict(text="6元", box=[320, 348, 82, 29], confidence=.12))
+                return [title, *cards, onward]
             if frame is INTRO:
                 if state["idx"] and reward_exit:
                     cards = words("88,888", "金币", "88", "蓝币", "升级", "最大速度", "D", "稀有卡牌", "进口零件", "x1")
                     cards.append(dict(text="继续", box=[980, 610, 120, 60], confidence=.99))
-                    if "since_reward" not in state:
-                        state["chest_button"] = True
-                        return words("恭喜!", "你获得了这些奖励") + cards
                     if state["since_reward"] < 1 or reward_exit == "persistent":
                         return words("你获得了这些") + cards
                     if reward_exit == "offer":
@@ -576,10 +604,9 @@ class Reliability(IsolatedMPTest):
                     if count == 1:
                         return words("钻石", "联赛", "晋级奖励", "晋级宝箱")
                     if count == 2:
+                        state["screen"] = showcase
+                        state["post_reads"] = 3
                         return words("恭喜", "你获得了这些奖励", "点击任意位置跳过")
-                    if count == 3:
-                        state["chest_button"] = True
-                        return words("恭喜", "你获得了这些奖励") + [dict(text="继续", box=[980, 610, 120, 60], confidence=.99)]
                     if count == 4 or results[0] == "conversion_stuck":
                         notice = words("红币", "你获得了满级车辆的额外图纸，或重复的独特奖励。多余的卡牌将被兑换为红",
                                        "币。", "你获得了这些", "250", "蓝币", "8,991", "+40", "继续")
@@ -639,6 +666,8 @@ class Reliability(IsolatedMPTest):
             outcome = results[state["idx"]]
             state["idx"] += 1
             state["screen"] = BLANK if outcome == "timeout" else INTRO
+            if reward_exit:
+                state["screen"] = showcase
             if pages:
                 state["screen"] = pages[0][0]
             if late_loss:
@@ -797,6 +826,25 @@ class Reliability(IsolatedMPTest):
         self.assertTrue(row["settled"] and row["returned"])
         self.assertGreater(row["settlement_observations"], 80)
         self.assertEqual(self.ctrl.actions[-5:], [("click",1129,652)] * 3 + [("click",1153,658)] * 2)
+
+    def test_passive_conversion_must_leave_before_the_coin_receipt_can_be_used(self):
+        from mp_promotion_fixtures import label, placement, receipt
+
+        for cue in ("", "确认", "允许", "重试", "售价", "£", "6元"):
+            with self.subTest(cue=cue):
+                pages = placement()
+                image, rows, _ = receipt()
+                rows += [label("红币", 234, 595), label("你获得了满级车辆的额外图纸，或重复的独特奖励。", 425, 619),
+                         label("多余的卡牌将被兑换为红币。", 726, 619), label("+180", 1032, 596)]
+                if cue:
+                    rows.append(label(cue, 624, 430, .12))
+                pages.insert(-1, (image, rows, None))
+                out = self.simulate_placement(pages)
+                self.assertEqual(out["stats"]["start_operations"], 1)
+                self.assertEqual(out["status"], "stopped_popup_guard" if cue else "completed")
+                self.assertEqual(self.ctrl.actions.count(("click", 1153, 658)), 1 if cue else 2)
+                if not cue:
+                    self.assertEqual(out["rounds"][0]["promotion_rechecks"], 1)
 
     def test_placement_rejects_repeated_tier_price_and_unverified_receipt(self):
         from mp_promotion_fixtures import chest, label, receipt, result

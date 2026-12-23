@@ -11,7 +11,7 @@ from . import daily_event_screen as screen
 from .daily_recovery import GallerySweep, LootRecovery, MISSING, home_control
 from .mp_control import click, stopping, touch_swipe, wait_or_stop
 from .mp_observation import FrameReader, FULL
-from .settlement_watch import ResultConnection, SettlementWindow, stop_detail
+from .settlement_watch import ResultConnection, SettlementWindow, captured, stop_detail
 from .device_port import capture_page
 from .selection_runtime import frame_of, ocr_roi
 from .vision import AmbiguousTemplate
@@ -2560,6 +2560,7 @@ class Loot:
             self.run_progress.begin()
         def press():
             self.tap(*self._pt((1060, 650), "right", "bottom"), "start zero tickets")
+            return True  # Loot.tap raises if the controller does not acknowledge the tap.
 
         if rotation is None:
             press()
@@ -3074,6 +3075,8 @@ class Loot:
             # One absolute ceiling includes nested prize, pass and balance reads.
             with SettlementWindow(90) as window:
                 try:
+                    # Step zero uses the real result captured just before entering this window.
+                    captured(valid=self.frame is not None and self.frame.size > 0)
                     return self._settle_inner(before, window)
                 finally:
                     self.settlement_trace = window.snapshot()
@@ -3098,6 +3101,7 @@ class Loot:
         import re
         from .mp_stats import parse_settlement_rewards
         from .reward_controls import EarnedReveal
+        from .screen_risk import receipt_control_veto
         self.hall=None
         self.trade_bonus=None
         from .currency_guard import is_forbidden_purchase_visual
@@ -3224,6 +3228,9 @@ class Loot:
                 pos=self.match("prize_next", self._bounds((1020, 610, 1270, 714), "right", "bottom"), .93)
             # The button can still be moving on its first visible frame.
             # Start the existing 5 px retry window only after it has settled.
+            if pos:
+                require(not receipt_control_veto(self.rows, self.frame, decline_ad=key == "decline"),
+                        "unsafe settlement")
             timer = reward_time(t, self.rows, frame=self.frame) if key == "reward" else None
             if key == "reward" and pos:
                 label = self.button("继续", self._bounds((885, 605, 1225, 708), "right", "bottom"))

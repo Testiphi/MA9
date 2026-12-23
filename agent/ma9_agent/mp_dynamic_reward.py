@@ -11,7 +11,7 @@ from .currency_guard import is_forbidden_purchase_visual
 from .mp_control import click, stopping
 from .popup_model import CommonPopupKind, PopupActionKind
 from .screen_evidence import Evidence, compact, only
-from .screen_risk import CRITICAL, PRICE_OR_CONFIRMATION, SPEND, risk_words, spend_text, store_grid
+from .screen_risk import CRITICAL, PRICE_OR_CONFIRMATION, SPEND, TRADE_CAPTION, risk_words, spend_text, store_grid
 from .viewport import action_layout, full_frame_roi, layout_of_frame, snapshot_canvas, template_scales
 from .vision import load_template, stable_control
 from .mp_reward_strip import (Card, Carousel, Strip, measure_strip, quantity_proof,
@@ -148,7 +148,7 @@ def _captions(frame, rows, strip, storage, selected=None):
             return None
         marks[x] = y
         tag = only(w for w in rows.words if abs(w.x-x)<=10 and abs(w.y-y)<=4
-                   and re.fullmatch("交[一-龥]?价格:",w.text))
+                   and TRADE_CAPTION.fullmatch(w.text))
         if tag:
             tags.add(tag)
     return marks,tags
@@ -327,7 +327,7 @@ def _choice(frame, words, det, storage=None):
         if not card["has_red_trade_badge"]:
             continue
         tag = only(w for w in rows.words if abs(w.x-cx) <= 12 and abs(w.y-cy-140*scale) < 12
-                   and re.fullmatch("交[一-龥]?价格:", w.text))
+                   and TRADE_CAPTION.fullmatch(w.text))
         value = only(w for w in rows.words if tag and abs(w.x-cx) <= 13 and 9 <= w.y-tag.y <= 17
                      and re.fullmatch(r"[T□]?[1-9][0-9]{0,3}", w.text))
         if tag and value and _trade_art(frame, cx, round(tag.y), scales):

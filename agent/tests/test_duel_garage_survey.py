@@ -65,6 +65,36 @@ class Context:
 
 
 class SurveyTests(unittest.TestCase):
+    def test_survey_does_not_expose_source_cycle_or_other_capabilities(self):
+        from ma9_agent.mp_control import stopping
+
+        source = Context()
+        source.basic_cycle = SimpleNamespace(input_locked=False, desktop_dispatch=True)
+        proxy = _SurveyContext(source, self.root, 1)
+        self.assertIsNone(proxy.basic_cycle)
+        self.assertFalse(stopping(proxy))
+        for name in ("run_task", "permit_tap", "input_locked"):
+            with self.subTest(name=name), self.assertRaises(PermissionError):
+                getattr(proxy, name)
+        self.assertEqual(source.controller.calls, [])
+
+    def test_source_stop_or_lock_blocks_even_whitelisted_survey_operations(self):
+        for reason in ("stopping", "input_locked"):
+            source = Context()
+            source.basic_cycle = SimpleNamespace(input_locked=False)
+            proxy = _SurveyContext(source, self.root, 1)
+            proxy.active_class = "R"
+            source.tasker.stopping = reason == "stopping"
+            source.basic_cycle.input_locked = reason == "input_locked"
+            controller = proxy.tasker.controller
+            for fn, args in ((controller.post_screencap, ()),
+                             (controller.post_click, (CLASS_X["R"], 103)),
+                             (controller.post_swipe, PAGE_SWIPE)):
+                with self.subTest(reason=reason, op=fn.__name__), self.assertRaisesRegex(RuntimeError, "stopped"):
+                    fn(*args)
+            self.assertEqual(source.controller.calls, [])
+            self.assertEqual((proxy.capture_count, proxy.input_count), (0, 0))
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
