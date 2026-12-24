@@ -33,7 +33,9 @@ class Played:
     reason: str = ""
     fault: Fault | None = None       # Of a failure, or of what broke after a round whose receipt is complete.
     facts: Mapping[str, Any] = field(default_factory=dict)   # A round names its ``coins_earned`` and their ``source``.
-    after: Balance | None = None     # Both balances as the session verified them last.
+    # Both balances as the session verified them last. Those of a round are income, so they need as much as the engine
+    # asks of itself: three equal readings on neighbouring frames.
+    after: Balance | None = None
 
 
 @dataclass(frozen=True)
@@ -77,6 +79,8 @@ def play(run):
         run.purse.check(played.after)              # Raises when it fell, before anything is settled.
     if run.race and run.race.phase != L.RESERVED:
         if played.result != "round":
+            # What the result page said is kept. Whether the race is over and what the balance is, the chart finds out.
+            run.memo.result.update(played.facts)
             return Go("reconcile")
         run.saw(L.FINISHED)
         run.memo.result.update(played.facts)

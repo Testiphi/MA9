@@ -58,7 +58,7 @@ class Job(Protocol):
     ``closed``      the event says that it is closed
     ``missing``     an event that should be there is not
     ``guarded``     the rating fell, so this job must not go on
-    ``withheld``    the run is ending, nothing was started
+    ``withheld``    the permission ended first: the run is ending, or the day or the sign-in is another. Nothing was sent
     ``preview``     a rehearsal got as far as it may
     """
 

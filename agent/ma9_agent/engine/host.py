@@ -29,6 +29,7 @@ from .gateway import Gateway, Observer, Stopped
 from .ledger import Balance, LedgerError, StartBlocked, StartLedger
 from .mp_flow import Choice, Drive, Goal, MultiplayerJob, Selection
 from .mp_pages import multiplayer_pages
+from .purse import Purse
 from .recovery import HOUR, Fault, FaultError, ladders, storage_failed
 
 # Pages that end an unattended drive. Each has an owner in the chart, which then rejoins the race.
@@ -336,7 +337,7 @@ def _balance_before(session) -> Balance | None:
 
 def _verified_car(session) -> dict:
     """The car, the fuel and the tickets a session verified just before its start, and the frame that showed them.
-    Without them there is no start."""
+    Without them there is no start. A session knows no figures, so without that frame there is none either."""
     if ready := getattr(session, "ready", None):         # An event race.
         car, tickets, price = Car(None, ready.rating, ready.capacity, ready.fuel), ready.tickets, session.base.price
     else:                                                # The car loot costs no tickets.
@@ -352,10 +353,13 @@ def _earned(session, payout: int | None) -> dict:
     return dict(coins_earned=coins if known else payout, source="result" if known else "balance")
 
 
-def _hooked(base, hooks: Hooks):
-    """A session class whose Start button belongs to the engine."""
+def _hooked(base, hooks: Hooks, clock=time):
+    """A session class whose Start button belongs to the engine, and whose balances count like those of the engine."""
 
     class Session(base):
+        LOOKS = 5                # Times an event page is looked at again until its balances are steady.
+        _vote = _steady = None   # The balances of this look at an event page.
+        _shot = None             # When its latest frame was asked for and taken, until its balances were looked at.
         _inputs = None       # Inputs sent by the start_race call that is running.
         start_sent = False
         payout = None        # What the race added to the coins, as the session verified it.
@@ -368,13 +372,76 @@ def _hooked(base, hooks: Hooks):
             finally:
                 self._inputs = None
 
+        def read(self, *args, **options):
+            self._count(None)        # Nobody looked for balances on the frame before, so it shows none.
+            asked = clock.monotonic() + (args[0] if args else options.get("delay", 0))
+            try:
+                return super().read(*args, **options)
+            finally:
+                now, taken = clock.monotonic(), getattr(self, "captured_at", None)
+                taken = taken if taken is not None and asked <= taken <= now else now    # Reading takes a while.
+                self._shot = min(asked, taken), taken
+
+        def _count(self, pair):
+            """The balances of one frame. Looking twice at the same one proves nothing more."""
+            if self._vote and self._shot:
+                self._steady = self._vote.push(pair, *self._shot)
+            self._shot = None
+
+        def amounts(self):
+            pair = None
+            try:
+                pair = super().amounts()
+            finally:
+                self._count(pair)
+            return pair
+
+        def observe_hub(self):
+            hub = None
+            try:
+                hub = super().observe_hub()
+            finally:
+                self._count(hub and hub.balance)
+            return hub
+
+        def stable_hub_balance(self, before=None):
+            return self._thrice(lambda: super(Session, self).stable_hub_balance(before))
+
+        def stable_hub(self):
+            return self._thrice(super().stable_hub, self.observe_hub)
+
+        def _thrice(self, look, again=None):
+            """The session believes two equal readings, and an income needs three neighbouring frames that agree. So it
+            has to go on. The look at a hunt may swipe, and does so each time when the page has nothing more to show. A
+            page that stays as it was is therefore only read ``again``."""
+            self._vote, self._steady = Vote(Purse.STEADY), None
+            for _ in range(self.LOOKS):
+                found = look()
+                for _ in range(self.LOOKS):
+                    if self._steady is not None:
+                        return found
+                    self.read(.38)
+                    if again is None or again() != found:
+                        break
+            raise RuntimeError("unstable hub or balance")
+
+        def _start_over(self):
+            """An input was sent, so no picture from before it says anything now."""
+            self._vote, self._shot = self._vote and Vote(Purse.STEADY), None
+
+        def swipe(self, *args, **options):       # Only the event sessions have one.
+            self._start_over()
+            return super().swipe(*args, **options)
+
         def tap(self, x, y, why):
+            self._start_over()
             if self._inputs is None:
                 return super().tap(x, y, why)
             self._inputs += 1
             if self._inputs > 1:
                 raise ValueError("start_race sent a second input")  # Its only input is Start.
             send = super().tap
+            self.payout = self.receipt = self.receipt_coins = None      # Those of a race that was still open before.
 
             def deliver():
                 self.start_sent = True
@@ -460,7 +527,9 @@ class DailyHost:
             return replace(done, fault=fault, reason=reason[:120])
         if fault is Fault.BUG:
             raise exc
-        return Played("failed", reason[:120], fault)
+        session = self._session       # The coins were read twice on a result page, since its own start that of this race.
+        coins = getattr(session, "receipt_coins", None) if getattr(session, "start_sent", False) else None
+        return Played("failed", reason[:120], fault, dict(coins_earned=coins) if type(coins) is int else {})
 
     def _weigh(self, hooks: Hooks, reason: str, fault: Fault) -> Fault:
         """A sentence about the balance. The numbers decide what it means, and a fall is raised right here."""
@@ -480,11 +549,11 @@ class DailyHost:
         """Both balances on the page where the session stopped, if they are there."""
         from ..daily_loot import read_balances
 
-        vote = Vote(3)
+        vote = Vote(Purse.STEADY)
         try:
             for _ in range(8):
-                frame = self.host.capture()
-                if pair := vote.push(read_balances(frame, self.host.read(frame)), self.host.clock.monotonic()):
+                seen = self.host.observer.look().obs
+                if pair := vote.push(read_balances(seen.frame, seen.rows), seen.at, seen.done):
                     return pair
                 self.host.clock.sleep(.35)
         except Stopped:
@@ -512,7 +581,7 @@ class DailyHost:
                                          cars=None, car_slot=None, car_order=None, auto_navigate=True, evidence=False,
                                          require_milestones=False, restart_missing=False, run_progress=progress,
                                          start_deadline=None, skip_cooldown=True), **self.options})
-        class Session(_hooked(loot.Loot, hooks)):
+        class Session(_hooked(loot.Loot, hooks, self.host.clock)):
             returned = None      # Both balances after the race, as the session verified them.
 
             def settle(self, before, *args, **options):
@@ -551,7 +620,7 @@ class DailyHost:
             raise ValueError("the engine never buys tickets")
         complete = []       # One answer per visited event: is there nothing left to win?
 
-        class Session(_hooked(events.DailyEvents, hooks)):
+        class Session(_hooked(events.DailyEvents, hooks, self.host.clock)):
             def play_event(self):
                 going_on = super().play_event()
                 complete.append(bool(self.base.goals) and not any(g.pending for g in self.base.goals))

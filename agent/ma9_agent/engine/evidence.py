@@ -112,12 +112,12 @@ class Car(NamedTuple):
         return Car(*(now if now is not None else then for now, then in zip(self, chosen)))
 
     def doubt(self, chosen: "Car") -> str | None:
-        """Why this page does not show the chosen car. A value that one of them could not read decides nothing.
-        Fuel comes back by itself, so the same car may have more of it, but never less."""
+        """Why this page is not proven to show the chosen car. Fuel comes back by itself, so it may have more, but never
+        less. Only the figures tell two cars apart. Without them on either side, an equal score proves nothing."""
         pairs = [pair for pair in zip(self[:3], chosen[:3]) if None not in pair]
         if any(now != then for now, then in pairs) or None not in (self.fuel, chosen.fuel) and self.fuel < chosen.fuel:
             return "another_car"
-        return None if any(None not in pair for pair in zip(self[:2], chosen[:2])) else "car_unreadable"
+        return "car_unreadable" if None in (self.figures, chosen.figures) else None
 
 
 @dataclass(frozen=True)
@@ -128,6 +128,11 @@ class Observation:
     at: float
     frame: Any = None
     rows: tuple[Mapping, ...] = ()
+    done: float | None = None    # When the capture returned. The picture was taken at some moment since ``at``.
+
+    def apart(self, earlier: "Observation") -> bool:
+        """May so much time lie between the two pictures that nobody knows what happened in between?"""
+        return _apart(self.at, self.done, earlier.at)
 
     @cached_property
     def text(self) -> str:
@@ -238,6 +243,10 @@ class PageCatalog:
         return Sighting(obs, spec.name, found, spec, risk, raw)
 
 
+def _apart(at: float, done: float | None, earlier: float) -> bool:
+    return (at if done is None else done) - earlier > Tracker.GAP
+
+
 class Tracker:
     """The latest sightings of one identical page. Another page or any input starts over."""
 
@@ -257,7 +266,7 @@ class Tracker:
         last = self.last
         if sighting.page is None:
             self.reset()
-        elif last is None or last.key != sighting.key or sighting.obs.at - last.obs.at > self.GAP:
+        elif last is None or last.key != sighting.key or sighting.obs.apart(last.obs):
             self._seen.clear()
             self._seen.append(sighting)
             self.streak, self.since = 1, sighting.obs.at
@@ -296,8 +305,9 @@ class Vote:
     def __init__(self, need=2):
         self.need, self.value, self.count, self.at = need, None, 0, None
 
-    def push(self, value, at: float | None = None):
-        gap = None not in (at, self.at) and at - self.at > Tracker.GAP
+    def push(self, value, at: float | None = None, done: float | None = None):
+        """``at`` and ``done`` say when the capture of this reading began and when it returned."""
+        gap = None not in (at, self.at) and _apart(at, done, self.at)
         self.at = at
         if value is None:
             self.value, self.count = None, 0

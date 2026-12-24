@@ -38,10 +38,10 @@ class Purse:
 
     def watch(self, sighting: Sighting) -> None:
         """Every frame that was read, also one of an unknown page, of a popup or after a gap. Those start over."""
-        self._push(sighting.facts, sighting.obs.at)
+        self._push(sighting.facts, sighting.obs.at, sighting.obs.done)
 
-    def _push(self, facts: Mapping, at: float | None = None) -> None:
-        self._latest, self._steady = facts, self._vote.push(balance_of(facts), at)
+    def _push(self, facts: Mapping, at: float | None = None, done: float | None = None) -> None:
+        self._latest, self._steady = facts, self._vote.push(balance_of(facts), at, done)
 
     def read(self, facts: Mapping) -> Balance | None:
         """The balance on the page that was seen last, once it is steady. Raises when it fell."""

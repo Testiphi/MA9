@@ -19,7 +19,7 @@ from .evidence import Car, Sighting, Tracker, frozen
 from .gateway import PULSE, Dispatch, Effect, Gateway, Stopped, Verdict
 from .ledger import UNRESOLVED, Balance, Entry, LedgerError, Permit, Receipt, StartBlocked, StartWithheld
 from .purse import Purse, balance_of
-from .recovery import SYMPTOMS, Fault, FaultError, storage_failed
+from .recovery import SYMPTOMS, Fault, FaultError, game_day, storage_failed
 
 
 # ---- Decisions. A handler returns exactly one. -----------------------------------------------
@@ -201,6 +201,7 @@ class Run:
         self.car: Car | None = None               # The one that the start was asked for.
         self.launched = self._ledger.in_flight    # A run sends at most one start, and none after an open one.
         self.start = self.race.id if self.race else None
+        self.day = game_day(engine.clock.wall())  # Whatever is looked up for the start is of this day, or it is too old.
         self.entered = 0.0
         self.watched = 0.0   # Seconds in which every single frame led to the handler that is asked now, without a gap.
         self.idle_until = float("-inf")   # Until when this run knows that its start had not become a race yet.
@@ -246,14 +247,18 @@ class Run:
         """The start of an activity that owns its Start button. It hands over the tap instead of sending it.
 
         ``car`` is what the activity verified, ``shown`` the frame on which it did. The engine reads that frame
-        itself. Without either, the first frame that proves a start names the car.
+        itself. An activity that names a car has to name one that can be told from its twins. Nothing that is seen later
+        may complete it, so the activity has to choose again. Only when it claims nothing at all, the first frame that
+        proves a start names the car.
         """
-        if shown is not None:
-            seen = self._engine.gateway.observer.identify(shown)
-            read = Car.of(seen.facts)
-            if seen.page not in pages or car and read.doubt(car) == "another_car":
+        if car is not None or shown is not None:
+            seen = self._engine.gateway.observer.identify(shown) if shown is not None else None
+            read = Car.of(seen.facts) if seen else car
+            if seen and seen.page not in pages or car and read.doubt(car) == "another_car":
                 raise FaultError(Fault.TRANSIENT, "start_not_proven:chosen_car_not_confirmed")
             car = read.or_else(car) if car else read
+            if car.figures is None:
+                raise FaultError(Fault.TRANSIENT, "start_not_proven:chosen_car_not_identified")
         result = self._engine._start(self, dict(facts, car=car), self._engine._delegated,
                                      lambda permit: self._engine.gateway.start_at(at, pages, permit, send))
         if not result.dispatched:
@@ -348,7 +353,7 @@ class Engine:
         return outcome
 
     def _withheld(self, reason: str) -> Outcome:
-        """The run is ending, so it does not begin anything that would need more time."""
+        """The run is ending, or whatever is started next has to be looked up again first."""
         return self._end(Outcome("finished", "withheld", self._name, facts=frozen(dict(reason=reason))))
 
     def _start(self, run: Run, facts: Mapping[str, Any], effects: frozenset[Effect],
@@ -377,12 +382,21 @@ class Engine:
             run.start = run.permit.entry.id
         run.permit.facts, run.permit.price = dict(facts), price
         run.permit.doubt = lambda seen: self._doubt(run, facts["before"], seen)
-        run.permit.expired = lambda: "run_deadline" if self.clock.monotonic() >= self._deadline else None
+        run.permit.expired = lambda: self._expired(run)
         result = deliver(run.permit)
         run.launched = result.dispatched
         if run.launched:
             run.idle_until = self.clock.monotonic()
         return result
+
+    def _expired(self, run: Run) -> str | None:
+        """Why this permit is worth nothing any more, whatever the page shows. An event, its track and its reward belong
+        to the day on which this run began to look them up."""
+        if self.clock.monotonic() >= self._deadline:
+            return "run_deadline"
+        if run.permit.entry.facts.get("session") != run.purse.session:
+            return "another_session"
+        return "another_day" if run.day != game_day(self.clock.wall()) else None
 
     @staticmethod
     def _doubt(run: Run, before: Balance, seen: Sighting) -> str | None:
@@ -448,7 +462,7 @@ class Engine:
         polls = inputs = held = 0
         self._relocating = False
         last_seen, known = None, run.entered
-        owner, since, latest = None, 0.0, 0.0
+        owner, since, latest = None, 0.0, None
         if state.run is not None:
             self._delegated = state.effects
             try:
@@ -480,9 +494,9 @@ class Engine:
             if now.page is not None and streak >= 2:
                 known = self.clock.monotonic()
             asked = state.on.get(now.page)
-            if asked is None or asked is not owner or now.obs.at - latest > self.GAP:
+            if asked is None or asked is not owner or now.obs.apart(latest):
                 since = now.obs.at      # An unknown frame, a popup, another page or a gap. Start counting again.
-            owner, latest, run.watched = asked, now.obs.at, now.obs.at - since
+            owner, latest, run.watched = asked, now.obs, now.obs.at - since
             if now.page is None or now.page in state.waits:
                 continue
             interrupt = None if now.page in state.on else self.chart.interrupts.get(now.page)
@@ -521,7 +535,7 @@ class Engine:
                 return Fail(fault, f"{now.page}:{result.reason}")
             if result.verdict is Verdict.HOLD:
                 held += 1
-                if result.reason not in ("unstable", PULSE, "changed_while_reading", "keeps_changing"):
+                if result.reason not in ("unstable", PULSE, "changed_while_reading", "keeps_changing", "gap"):
                     self.journal("hold", state=state.name, page=now.page, reason=result.reason)
                 continue
             if interrupt is not None:

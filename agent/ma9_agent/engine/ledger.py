@@ -63,7 +63,7 @@ class StartBlocked(RuntimeError):
 
 
 class StartWithheld(StartBlocked):
-    """No new race may begin now, because the run is ending. Nothing was sent."""
+    """This start may not be sent any more: the run is ending, or its day or its sign-in is over. Nothing was sent."""
 
 
 @dataclass

@@ -188,7 +188,9 @@ def at_detail(run, now):
     balance = run.purse.read(facts)
     if facts["touchdrive"] is not True or facts["fuel"] == 0:
         return Fail(Fault.TRANSIENT, "car_not_ready")
-    car, chosen = Car.of(facts), picked.car or Car(None, picked.score, None, None)
+    car, chosen = Car.of(facts), picked.car
+    if chosen is None or chosen.figures is None:
+        return Fail(Fault.TRANSIENT, "chosen_car_not_identified")     # This page may not complete it. Choose again.
     doubt = car.doubt(chosen)
     if doubt == "another_car":
         return Fail(Fault.TRANSIENT, doubt)
