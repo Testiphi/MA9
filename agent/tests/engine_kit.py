@@ -49,6 +49,7 @@ class Screen:
 
 
 GLOWS = (((228, 0, 316, 40), "left", "top"),)    # A place on the bar at the top, beside every word.
+FIGURES = "350.5", "80.34", "48.31", "64.48"      # Of the Ferrari J50.
 
 
 def car(balance, *words, page="detail", buttons=(), **facts):
@@ -70,10 +71,19 @@ def rows(*words):
     return [dict(text=w, confidence=.99, box=[600, 300 + 40 * i, 80, 24]) for i, w in enumerate(words)]
 
 
+def printed(before, after, cells, known=(), *, faint=False):
+    """Like the search for new strokes: a word that was not there, and that no reading accounts for.
+
+    A scripted screen has no pixels, so nothing pale can hide in the difference of two."""
+    old = rows(*before.words)
+    return not faint and any(r not in old and r["box"] not in known for r in rows(*after.words))
+
+
 def spec(name, *, explains=(), unless=(), **options) -> PageSpec:
     """A page that is recognized whenever the scripted screen says so.
 
-    It can prove the rows it ``explains``, except next to a word of ``unless``.
+    It can prove the rows it ``explains``, except next to a word of ``unless``. As on a real page, a car that is found
+    ``playable`` has its figures, unless the screen says otherwise.
     """
     def read(obs):
         screen = obs.frame
@@ -82,7 +92,8 @@ def spec(name, *, explains=(), unless=(), **options) -> PageSpec:
         controls = {}
         for i, (label, key) in enumerate(b.split("#") if "#" in b else (b, b) for b in screen.buttons):
             controls[key] = Control(label, (100 + 10 * i, 100), navigates=key == "选车")
-        return PageRead(tuple(sorted(screen.facts.items())), screen.facts, controls,
+        facts = {**(dict(figures=FIGURES) if screen.facts.get("playable") else {}), **screen.facts}
+        return PageRead(tuple(sorted(facts.items())), facts, controls,
                         tuple(r for r in obs.rows if r["text"] in explains and not {*unless} & {*screen.words}))
     return PageSpec(name, read, **options)
 
@@ -108,7 +119,8 @@ class Rig:
         observer = Observer(self._capture, self._read, self.catalog, self.clock, lambda: self.stop,
                             parts=self._part if self.glimpse is not None else None)
         self.gateway = Gateway(observer, self._press, self.ledger, journal=self.journal,
-                               moved=lambda a, b, box: (a.page, a.moved) != (b.page, b.moved), changed=differing)
+                               moved=lambda a, b, box: (a.page, a.moved) != (b.page, b.moved), changed=differing,
+                               strokes=printed)
         return self
 
     def _capture(self):

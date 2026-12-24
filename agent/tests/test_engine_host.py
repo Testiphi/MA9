@@ -1,5 +1,6 @@
 """The adapters around existing selection, driving and daily sessions. No device and no MaaFramework."""
 import errno
+from dataclasses import replace
 from pathlib import Path
 import subprocess
 import sys
@@ -7,13 +8,15 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
+import numpy as np
+
 from engine_kit import Rig, Screen, VirtualClock, car, spec
 from ma9_agent import daily_events, daily_loot
 from ma9_agent.engine import ledger as L
 from ma9_agent.engine.campaign import Campaign, Plan, day_start
 from ma9_agent.engine.daily_flow import DailyJob
-from ma9_agent.engine.evidence import Car
-from ma9_agent.engine.gateway import Stopped
+from ma9_agent.engine.evidence import Car, PageCatalog, Vote
+from ma9_agent.engine.gateway import Observer, Stopped
 from ma9_agent.engine.host import ClassicHost, DailyHost, Host, _hooked, build_campaign, classify, run_campaign
 from ma9_agent.engine.mp_flow import Choice, Drive
 from ma9_agent.engine.mp_pages import multiplayer_pages
@@ -37,6 +40,7 @@ class Session:
     receipt_coins = 2500                        # On the result page.
     map_source, text, summary = "loading_ocr", "", {}
     goals = {}                                  # Of each visited cup. True when something is left to win.
+    frame = car((500, 1), "开始", fuel=None, tank=None)     # What it verified. It names no fuel, like ``ready``.
 
     def __init__(self, ctx, root, log, args=None):
         self.args, self.stage = args, ""
@@ -71,6 +75,7 @@ class Session:
                 self.record("strategy_bound")
             elif step == "finish":
                 self.drive(None)
+                self.receipt_coins = type(self).receipt_coins       # Read after the race, like all of its results.
             elif step == "hud":
                 self.summary = dict(race_started=True)
                 self.record("drive")
@@ -147,12 +152,14 @@ class DailyTests(unittest.TestCase):
         for readings, pair, pause in (([(5, 1)] * 3, (5, 1), 0), ([(5, 1), (4, 1)] * 4, None, 0), ([None] * 8, None, 0),
                                       ([None, (5, 1), None, (6, 1), (6, 1), (6, 1)], (6, 1), 0), ([(5, 1)] * 8, None, 6)):
             looks, clock = iter(readings), VirtualClock()
-            host = SimpleNamespace(capture=lambda: clock.sleep(pause) or "frame", read=lambda frame: [], clock=clock)
+            capture = mock.Mock(side_effect=lambda: clock.sleep(pause) or "frame")
+            host = SimpleNamespace(clock=clock, observer=Observer(capture, lambda frame: [], PageCatalog([], visual=lambda f: False),
+                                                                  clock, lambda: False))
             with mock.patch.object(daily_loot, "read_balances", lambda frame, rows: next(looks)):
                 self.assertEqual(DailyHost(host)._steady_balance(), pair)
-        host.capture = mock.Mock(side_effect=RuntimeError("no frame"))
+        capture.side_effect = RuntimeError("no frame")
         self.assertIsNone(DailyHost(host)._steady_balance())
-        host.capture.side_effect = Stopped
+        capture.side_effect = Stopped
         self.assertRaises(Stopped, DailyHost(host)._steady_balance)
 
     def test_a_start_needs_something_that_was_read_before_it_counts_as_entered(self):
@@ -239,6 +246,39 @@ class DailyTests(unittest.TestCase):
         self.assertEqual((outcome.fault, self.phases(rig)), (Fault.START_UNKNOWN, [L.UNRESOLVED]))
         outcome, rig, _ = self.round(("start", "enter"), RuntimeError("赛道未确认"))
         self.assertEqual((outcome.result, self.phases(rig)), ("uncredited", [L.UNCREDITED]))
+
+    def test_a_known_result_is_kept_when_the_session_cannot_settle(self):
+        """The end of the race, its result and the balance are three questions. The engine answers the last one itself."""
+        for coins, closing, result in ((200, 201, ("round", 200)), (200, 200, ("uncredited", None)), (None, 201, ("uncredited", None))):
+            page = Screen("home", dict(blue_tokens=500, coins=closing))
+            self.session = type("Fake", (Session,), dict(script=("start", "enter", "finish"), taps=[], receipt_coins=coins,
+                                                         error=RuntimeError("unstable hub or balance")))
+            rig = Rig([spec(p.name) for p in multiplayer_pages()], lambda: page if "start" in self.session.taps else CAR_PAGE)
+            self.addCleanup(rig.close)
+            port = DailyHost(SimpleNamespace(context=context(), root=ROOT, data_root=ROOT, folder=rig.folder, clock=rig.clock,
+                                             observer=rig.gateway.observer, stopping=lambda: rig.stop, journal=rig.journal), "cups")
+            self.job = DailyJob("daily.cups", rig.gateway, rig.clock, port, journal=rig.journal)
+            with mock.patch.object(DailyHost, "_steady_balance", lambda port: None):
+                outcome = self.play()
+            entry, = rig.ledger.entries.values()
+            self.assertEqual((outcome.result, entry.facts.get("coins")), result, (coins, closing, outcome))
+
+    def test_the_result_of_an_older_race_says_nothing_about_this_one(self):
+        """An independent review found it: a hunt closes a result that was left open, and only then starts its own race."""
+        for script, start in ((("start", "enter"), True), ((), False)):
+            page = Screen("home", dict(blue_tokens=500, coins=2701))
+            self.session = type("Fake", (Session,), dict(script=script, taps=[], error=RuntimeError("race uncertain")))
+            rig = Rig([spec(p.name) for p in multiplayer_pages()], lambda: page if "start" in self.session.taps else CAR_PAGE)
+            self.addCleanup(rig.close)
+            port = DailyHost(SimpleNamespace(context=context(), root=ROOT, data_root=ROOT, folder=rig.folder, clock=rig.clock,
+                                             observer=rig.gateway.observer, stopping=lambda: rig.stop, journal=rig.journal), "hunt")
+            self.job = DailyJob("daily.hunt", rig.gateway, rig.clock, port, journal=rig.journal)
+            began = rig.clock.now
+            outcome = self.play()
+            self.assertEqual(rig.ledger.income(), {}, outcome)
+            self.assertEqual([(e.phase, e.facts["reason"]) for e in rig.ledger.entries.values()],
+                             [(L.UNCREDITED, "no_result")] if start else [])
+            self.assertEqual(rig.clock.now - began > 15, start)     # Nothing but menus for all that time ended it.
 
     def test_a_hard_fault_after_the_start_is_not_covered_by_the_menu(self):
         for sentence, fault in (("账号在其他设备登录", Fault.SESSION), ("活动票扣款待核对", Fault.SPENDING)):
@@ -394,6 +434,133 @@ class RealSessionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "second input"):
             session.start_race()
         self.assertEqual(session.taps, ["start"])
+
+
+class BalanceTests(unittest.TestCase):
+    """The balance loops of the real sessions, around a stream of readings. They believe two, and an income needs three."""
+
+    A, B, MISREAD = (500, 2501), (500, 2701), (499, 2501)
+
+    def settle(self, kind, stream, *, capture=.1, reading=.3, act=None):
+        """What the session hands over, and the readings it needed. ``None`` in the stream cannot be read."""
+        clock, stream, reads = VirtualClock(), iter(stream), []
+
+        def balance(*_, **__):
+            reads.append(next(stream))
+            return reads[-1]
+        before = lambda *_: act and act(session, len(reads) + 1)     # Between a picture and the look at its balances.
+        fields = dict(ctx=context(), n=0, frame=None, record=lambda *a, **k: None, guard=before, hub=lambda: True,
+                      reader=SimpleNamespace(capture=None, read=lambda *a: clock.sleep(reading) or []))
+        base = type("Real", (kind,), {name: staticmethod(value) if callable(value) else value for name, value in fields.items()})
+        if kind is daily_events.DailyEvents:
+            for name, value in dict(hub_button=lambda s: True, ranking=lambda s: before(), hunt=False, grade="cups", args=None,
+                                    hub_issue="活动、票数、余额或进度连续两次读取不一致",
+                                    observe_hub=lambda s: before() or (pair := balance()) and daily_events.Hub("cup", 1, 3, pair, ())).items():
+                setattr(base, name, value)
+        frame = np.zeros((720, 1280, 3), np.uint8)
+        session = object.__new__(_hooked(base, SimpleNamespace(), clock))
+        timer = SimpleNamespace(monotonic=clock.monotonic)
+        numbers = lambda *a, **k: dict(zip(("blue_tokens", "coins"), balance() or (None, None)))
+        with mock.patch.object(daily_loot, "wait_or_stop", lambda ctx, delay: clock.sleep(delay)), \
+                mock.patch.object(daily_loot, "capture_page", lambda *a: clock.sleep(capture) or frame), \
+                mock.patch.object(daily_loot, "time", timer), mock.patch("ma9_agent.mp_stats.parse_top_bar_currencies", numbers):
+            session.read()
+            try:
+                return session.stable_hub_balance(), reads
+            except RuntimeError as exc:
+                return classify(str(exc)), reads
+
+    def test_a_session_reads_on_until_three_neighbouring_frames_agree(self):
+        a, b, misread = self.A, self.B, self.MISREAD
+        for kind in (daily_loot.Loot, daily_events.DailyEvents):
+            for stream, result in (([a] * 9, a), ([a, a, b, b, b, b, b], b), ([a, None, a, a, None, a, a, a, a, a], a),
+                                   ([a, a, misread, misread, misread, misread], misread)):       # A fall is handed over as one.
+                found, reads = self.settle(kind, stream)
+                self.assertEqual((found, reads[-3:]), (result, [result] * 3), (kind, stream))
+                self.assertLessEqual(len(reads), len(stream))
+
+    def test_it_never_believes_what_does_not_come_to_rest(self):
+        a, b = self.A, self.B
+        for kind in (daily_loot.Loot, daily_events.DailyEvents):
+            for stream in ([a, a, b, b] * 30, [None] * 99, [a, a, None] * 30):
+                found, reads = self.settle(kind, stream)
+                self.assertEqual(found, Fault.TRANSIENT, (kind, stream[:4]))
+                self.assertLess(len(reads), 50)
+
+    def test_frames_that_lie_too_far_apart_are_no_neighbours(self):
+        for kind in (daily_loot.Loot, daily_events.DailyEvents):
+            self.assertEqual(self.settle(kind, [self.A] * 99, capture=2.6)[0], Fault.TRANSIENT)      # From request to answer.
+            self.assertEqual(self.settle(kind, [self.A] * 99, reading=3.5)[0], self.A)       # Reading text ages no picture.
+
+    def test_an_input_between_two_readings_starts_over(self):
+        def once(send):
+            done = []
+
+            def act(session, n):
+                if n == 3 and not done:
+                    done.append(n)
+                    session.check = lambda: None
+                    with mock.patch.object(daily_loot, "click", lambda *a: True), \
+                            mock.patch.object(daily_events, "touch_swipe", lambda *a: True):
+                        send(session)
+            return act
+        tap, swipe = once(lambda s: s.tap(1, 1, "anything")), once(lambda s: s.swipe((1, 1), (9, 1)))
+        # The input comes while the third one is under way. Three have to follow it, and a swipe takes the first by itself.
+        for kind, act, readings in (
+                (daily_loot.Loot, None, 4), (daily_loot.Loot, once(lambda s: s.tap(1, 1, "anything")), 6),
+                (daily_events.DailyEvents, None, 3), (daily_events.DailyEvents, tap, 6), (daily_events.DailyEvents, swipe, 5)):
+            self.assertEqual(len(self.settle(kind, [self.A] * 9, act=act)[1]), readings, (kind, readings))
+
+    def test_a_hunt_with_nothing_to_swipe_to_is_read_and_not_swiped_again(self):
+        """An independent review found it: every new look swiped once more, and so its readings never added up."""
+        hub = daily_events.Hub(daily_events.screen.MACH, 1, 5, self.A, ())
+        for moves, change in ((True, None), (False, None), (True, 4), (False, 4)):
+            clock, swipes, page, looks = VirtualClock(), [], SimpleNamespace(moved=False), []
+
+            def observe(session):
+                looks.append(1)
+                return replace(hub, tickets=6) if change and len(looks) >= change else hub
+
+            def text(rows, area, *_):
+                return "" if page.moved else "寻车赛事包" if area[0] == 976 else "使用"
+
+            def swipe(*_):
+                swipes.append(1)
+                page.moved = moves
+                return True
+            fields = dict(ctx=context(), args=SimpleNamespace(evidence=False), hunt=True, grade="hunt", racing=True, n=0, rows=[],
+                          frame=np.zeros((720, 1280, 3), np.uint8), label="hunt", hub_issue="", text="", check=lambda s: None,
+                          record=lambda s, *a, **k: None, note=lambda s, m: None, hub_button=lambda s: True,
+                          ranking=lambda s: False, observe_hub=observe, read=lambda s, delay=0: clock.sleep(delay + .4))
+            session = object.__new__(_hooked(type("Real", (daily_events.DailyEvents,), fields), SimpleNamespace(), clock))
+            session.read()
+            with mock.patch.object(daily_events.screen, "hunt_badges", lambda *a: {"x": False}), \
+                    mock.patch.object(daily_events.screen, "text_in", text), mock.patch.object(daily_events, "touch_swipe", swipe), \
+                    mock.patch.object(daily_events.screen, "rotation", lambda *a: None):
+                found = session.stable_hub()
+            self.assertEqual((found.tickets, session._vote.count >= 3), (6 if change else 5, True), (moves, change))
+            self.assertLessEqual(len(swipes), 1 if moves or not change else 2)
+
+    def test_looking_twice_at_one_frame_proves_nothing_more(self):
+        session = object.__new__(_hooked(Session, SimpleNamespace(), VirtualClock()))
+        session._vote = Vote(3)
+        for _ in range(5):
+            session.read()
+            for _ in range(4):
+                session._count(self.A)
+        self.assertEqual((session._steady, session._vote.count), (self.A, 5))
+        session._vote, session._steady = Vote(3), None
+        for looked in (True, True, False, True, True):       # Nobody knows what the third one showed.
+            session.read()
+            if looked:
+                session._count(self.A)
+        self.assertIsNone(session._steady)
+
+    def test_the_sessions_still_have_what_the_adapter_extends(self):
+        for kind in (daily_loot.Loot, daily_events.DailyEvents):
+            for name in ("read", "amounts", "stable_hub_balance", "tap", "record", "start_race", "drive"):
+                self.assertTrue(callable(getattr(kind, name)), (kind, name))
+        self.assertTrue(callable(daily_events.DailyEvents.observe_hub) and callable(daily_events.DailyEvents.stable_hub))
 
 
 class ClassicTests(unittest.TestCase):

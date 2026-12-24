@@ -16,7 +16,8 @@ from ma9_agent.engine.recovery import Fault
 # Each fault alone, far more often than it could ever happen.
 ALONE = dict(lost_tap=.25, slow=.6, popup=.4, refused=.5, lost_start=.1, no_result=.5, client_crash=.02, freeze=.02,
              conflict=.004, blank=.2, misread=.08, glyph=.4, scare=.05, process_crash=.0008, tap_error=.08, unsure=.4, dim=.6, late_pay=.5,
-             missing=1.0, write_crash=.02, gives_up=.02, pale=.6, glow=1.0, swapped=.02, leftover=1.0, digit=.1, drain=.05)
+             missing=1.0, write_crash=.02, gives_up=.02, pale=.6, glow=1.0, swapped=.02, leftover=1.0, digit=.1, drain=.05,
+             stall=.02, unread=.4, late=1.0)
 
 
 def only(**rates):
@@ -47,6 +48,7 @@ class CampaignTests(unittest.TestCase):
         """A fault that leaves a start in doubt needs a person. Every other one is handled without."""
         self.assertEqual(set(ALONE), set(vars(Rates())))
         by_hand = {"scare", "drain", "lost_start", "client_crash", "freeze", "conflict", "process_crash"}
+        # A day has to end for "late", which the test of midnight below does.
         for name, rate in ALONE.items():
             with self.subTest(name):
                 week = self.check(simulate(3, .3, only(**{name: rate}), person=2.0, retry_refused=True))
@@ -67,6 +69,13 @@ class CampaignTests(unittest.TestCase):
         self.assertGreater(week.crashes, 10)
         self.assertGreater(week.restarts, 0)
         self.assertEqual([f for e, f in week.rig.events if e == "exception"], [])
+
+    def test_no_event_is_started_after_the_midnight_it_was_looked_up_before(self):
+        week = self.check(simulate(0, 8, only(late=1.0), daily=("loot",), series=(), classic=False, person=1.0))
+        ends = Counter(f["result"] for e, f in week.rig.events if e == "job_end")
+        self.assertGreater(ends["withheld"], 0)          # The simulation reports it when one is sent instead.
+        self.assertGreater(week.rounds["daily.loot"], 200)
+        self.assertEqual((week.status, week.halts), ("deadline:deadline", []))
 
     def test_eight_days_without_the_help_of_anybody_end_with_the_first_halt(self):
         """Every kind of fault at its usual rate, and nothing but the defaults."""

@@ -10,7 +10,7 @@ from unittest import mock
 import cv2
 import numpy as np
 
-from engine_kit import Rig, Screen, VirtualClock, car, spec
+from engine_kit import EPOCH, FIGURES, Rig, Screen, VirtualClock, car, spec
 from test_daily_events import paste, row as word
 from test_engine_pages import CATALOG, Film, J50, ROOT, read, shot
 from ma9_agent import mp_control
@@ -23,11 +23,11 @@ from ma9_agent.engine.host import Host
 from ma9_agent.engine.mp_flow import Choice, Selection
 from ma9_agent.engine.mp_pages import multiplayer_pages
 from ma9_agent.engine.purse import Purse
-from ma9_agent.engine.recovery import Fault, FaultError
+from ma9_agent.engine.recovery import Fault, FaultError, day_start
 
 MISSION_R = "车辆详情_Porsche Mission R_可开始_TouchDrive开"   # Score 3229 and five units of fuel, like the J50.
 BEFORE = (500, 10000)
-GOOD = car(BEFORE, "开始", figures=("350.5", "80.34", "48.31", "64.48"))
+GOOD = car(BEFORE, "开始", figures=FIGURES)
 CAR = Car.of(GOOD.facts)
 START = (640, 312)
 FULL = OSError(errno.ENOSPC, "No space left on device")
@@ -50,11 +50,12 @@ class CarTests(unittest.TestCase):
         one, other = (read(name).facts for name in (J50, MISSION_R))
         self.assertEqual([(f["score"], f["tank"], f["fuel"]) for f in (one, other)], [(3229, 5, 5)] * 2)
         self.assertEqual(Car.of(other).doubt(Car.of(one)), "another_car")
-        self.assertEqual(Car.of(other).doubt(Car(None, 3229, 5, 5)), None)       # All that a selection reports.
+        self.assertEqual(Car.of(other).doubt(Car(None, 3229, 5, 5)), "car_unreadable")   # All that a selection reports.
 
     def test_what_tells_two_pages_apart(self):
         seen = Car(("1",), 3229, 5, 4)
-        for chosen, doubt in ((seen, None), (Car(None, 3229, None, None), None), (Car(("1",), None, None, None), None),
+        for chosen, doubt in ((seen, None), (Car(None, 3229, None, None), "car_unreadable"), (Car(("1",), None, None, None), None),
+                              (Car(None, 3229, 5, 4), "car_unreadable"),
                               (Car(("1",), None, 5, 3), None), (Car(("1",), None, 5, 5), "another_car"),
                               (Car(("2",), 3229, 5, 4), "another_car"), (Car(None, 3230, 5, 4), "another_car"),
                               (Car(None, 3229, 6, 4), "another_car"), (Car(None, None, 5, 4), "car_unreadable")):
@@ -101,6 +102,30 @@ class CarTests(unittest.TestCase):
         film.choose = choose
         with mock.patch.object(film.ledger, "_write", write), mock.patch.object(film.gateway, "_tap", tap):
             return film.job.run(), sent, film.ledger
+
+    def test_a_choice_that_names_no_figures_starts_nothing(self):
+        """The page that is seen later may be that of a twin, so it does not complete the choice."""
+        for car in (None, Car(None, 3229, 5, 5)):
+            film = Film(self)
+            film.choose = lambda league, car=car: film.show(J50) or Selection(Choice.READY, "selected_ready", 3229, car=car)
+            outcome = film.job.run()
+            self.assertEqual((outcome.result, film.ledger.used(), film.ledger.in_flight), ("chosen_car_not_identified", 0, False))
+
+    def test_midnight_ends_the_permit_of_a_multiplayer_start_as_well(self):
+        for phase in (L.RESERVED, L.ARMED):
+            film, sent = Film(self), []
+
+            def write(entry, real=film.ledger._write):
+                real(entry)
+                if entry.phase == phase:
+                    film.clock.offset = day_start(film.clock.wall()) + 86400 - film.clock.now
+
+            def tap(x, y, real=film.gateway._tap):
+                sent.extend([film.name] * film.ledger.in_flight)
+                return real(x, y)
+            with mock.patch.object(film.ledger, "_write", write), mock.patch.object(film.gateway, "_tap", tap):
+                outcome = film.job.run()
+            self.assertEqual((outcome.result, sent, film.ledger.in_flight), ("withheld", [], phase == L.ARMED))
 
     def test_multiplayer_starts_the_car_that_was_chosen_and_no_twin(self):
         self.assertEqual(self.film()[1], [J50])
@@ -229,6 +254,49 @@ class PermitTests(unittest.TestCase):
         # Its figures come from that page, so a twin that is there later is another car.
         self.assertEqual(self.start([wrong("other_figures")], car=claim, shown=GOOD), 0)
 
+    def test_a_car_that_is_named_has_to_be_told_from_its_twins(self):
+        """The fourth review: 350.5 was not read when the car was chosen, and its twin took over the permit."""
+        claim, unread = Car(None, 3229, 3, 3), wrong("unnamed")
+        for chosen in (dict(car=claim), dict(shown=unread), dict(car=claim, shown=unread),
+                       dict(car=claim, shown=replace(GOOD, facts={**GOOD.facts, "figures": None}))):
+            for pages in ([GOOD], [wrong("other_figures")]):       # Not even its own page may complete it later.
+                self.assertEqual((self.start(pages, **chosen), self.outcome.result, self.outcome.fault, self.rig.ledger.used()),
+                                 (0, "start_not_proven:chosen_car_not_identified", Fault.TRANSIENT, 0), chosen)
+        self.assertEqual(self.start([GOOD], car=CAR, shown=unread), 1)     # The activity itself knew them.
+
+    def test_another_day_or_sign_in_ends_the_permit(self):
+        """Before the start is on record nothing happened, and the event is looked up again. After it only a person knows."""
+        midnight = day_start(EPOCH) + 86400
+
+        for change, reason in (("day", "another_day"), ("session", "another_session")):
+            for when in ("proving", "arming"):
+                rig, sent = Rig([spec(p.name) for p in multiplayer_pages()], lambda: GOOD), []
+                self.addCleanup(rig.close)
+                rig.clock.offset = midnight - 60
+
+                def turn():
+                    if change == "day":
+                        rig.clock.offset += 60
+                    else:
+                        rig.gateway.purse.reconnect()
+
+                def write(entry, real=rig.ledger._write):
+                    real(entry)
+                    if entry.phase == (L.RESERVED if when == "proving" else L.ARMED):
+                        turn()
+
+                def play(hooks):
+                    hooks.launch(lambda: sent.append(1) or True, at=START, before=BEFORE, car=CAR)
+                    return Played("failed", "done", Fault.HOST)
+                with mock.patch.object(rig.ledger, "_write", write):
+                    outcome = DailyJob("daily.loot", rig.gateway, rig.clock, SimpleNamespace(play=play)).run()
+                self.assertEqual((sent, rig.ledger.in_flight), ([], when == "arming"), (change, when, outcome))
+                if when == "arming":
+                    self.assertEqual((rig.ledger.current.phase, rig.ledger.current.facts["reason"]), (L.UNRESOLVED, "not_sent:" + reason))
+                    self.assertTrue(rig.open().ledger.in_flight)
+                elif change == "day":
+                    self.assertEqual((outcome.result, outcome.fault), ("withheld", None))
+
     def test_a_pale_button_neither_counts_nor_interrupts(self):
         pale = replace(GOOD, facts={**GOOD.facts, "playable": False, "pulse": True})
         self.assertEqual(self.start([pale], car=CAR), 0)
@@ -274,7 +342,7 @@ class Device:
         self.clock = self.rig.clock
         self.host = Host(context, ROOT, folder=temp.folder)
         self.gateway = Gateway(self.rig.gateway.observer, self.host.tap, self.rig.ledger, moved=self.rig.gateway._moved,
-                               changed=self.rig.gateway._changed)
+                               changed=self.rig.gateway._changed, strokes=self.rig.gateway._strokes)
 
     def permit(self):
         permit = self.rig.ledger.reserve("t")

@@ -105,6 +105,24 @@ class World:
 
 
 class EngineTests(unittest.TestCase):
+    def test_a_gap_starts_the_watch_over(self):
+        """Fifteen seconds of nothing but menus end a race, so nobody may count time in which he saw nothing."""
+        for held in (0, 4, 7):
+            for where in ("capture", "handler"):
+                seen, shown = [], []
+                world = World(self)
+                pause = lambda here: here == where and len(shown) == 10 and world.rig.clock.sleep(held)
+
+                def watch(run, now):
+                    seen.append(run.watched)
+                    pause("handler")
+                    return Wait()
+                world.chart.states["home"] = replace(world.chart.states["home"], on=dict(home=watch), budget=Budget(20),
+                                                     exhausted=Fail(Fault.STUCK, "watched"))
+                world.rig.screen = lambda: (shown.append(1), pause("capture")) and Screen("home")
+                self.assertEqual(world.run().result, "watched")
+                self.assertEqual(any(b < a for a, b in zip(seen, seen[1:])), held > 5, (held, where, seen))
+
     def test_a_round_from_home_to_result(self):
         world = World(self)
         outcome = world.run()

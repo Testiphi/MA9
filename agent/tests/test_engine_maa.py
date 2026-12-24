@@ -15,10 +15,10 @@ from unittest import mock
 import cv2
 import numpy as np
 
-from test_engine_pages import Film, J50, ROOT, read, shot
+from test_engine_pages import Film, J50, ROOT, pale_price, read, shot
 from ma9_agent.engine import ledger as L
-from ma9_agent.engine.evidence import Observation, Risk
-from ma9_agent.engine.gateway import changed_cells, patch_changed
+from ma9_agent.engine.evidence import Car, Observation, Risk
+from ma9_agent.engine.gateway import changed_cells, unexplained
 from ma9_agent.engine.mp_flow import Choice, Drive, Selection
 
 try:
@@ -48,18 +48,32 @@ class FrameworkTests(unittest.TestCase):
     def added_words(self, host):
         """The third review: a word that appears where a car page glows is read before the tap, on a slow device too."""
         frame, _ = shot(J50)
-        seen, box = host.identify(frame), read(J50).read.controls["发车"].box
-        for text, spots in (("BUY", ((244, 34), (1110, 640), (190, 186))), ("", ((0, 0),)), ("12", ((244, 34),))):
+        seen = host.identify(frame)
+        for text, spots in (("BUY", ((244, 34), (1110, 640), (190, 186))), ("$99", ((244, 34),)), ("", ((0, 0),)), ("12", ((244, 34),))):
             for reading in (.1, 1.0):
                 for spot in spots:
                     later = frame.copy()
                     for color, width in (((0, 0, 0), 7), ((255, 255, 255), 2)):
                         cv2.putText(later, text, spot, cv2.FONT_HERSHEY_SIMPLEX, .8, color, width)
                     host.observer.reading = reading
-                    again = host.observer.reread(seen, Observation(9, host.clock.monotonic(), later), changed_cells(frame, later),
-                                                 box if patch_changed(frame, later, box) else None)
-                    startable = again.page == "detail" and again.raw.level is Risk.CLEAR and again.key == seen.key
-                    self.assertEqual(startable, text != "BUY", (text, reading, spot, again.raw))
+                    cells = changed_cells(frame, later)
+                    again = host.observer.reread(seen, Observation(9, host.clock.monotonic(), later), cells)
+                    new = unexplained(seen, again, cells)
+                    startable = again.page == "detail" and again.raw.level is Risk.CLEAR and again.key == seen.key and not new
+                    # A harmless number is new as well. One reading is not enough for it: "$99" was read as "#99".
+                    self.assertEqual(startable, not text, (text, reading, spot, again.raw, new))
+
+    def pale_price(self, host):
+        """An independent review found it: a price painted over the crown was neither read nor noticed on a slow device."""
+        frame, _ = shot(J50)
+        seen, later, results = host.identify(frame), pale_price(frame), []
+        cells = changed_cells(frame, later)
+        for faint in (False, True):
+            host.observer.reading = 1.0
+            again = host.observer.reread(seen, Observation(9, host.clock.monotonic(), later), cells, faint=faint)
+            results.append((again.raw.level, unexplained(seen, again, cells)))
+        self.assertEqual(results[0], (Risk.CLEAR, None))
+        self.assertTrue(results[1][0] >= Risk.OFFER or results[1][1], results)
 
     def replay(self):
         case, images = self, {}
@@ -110,7 +124,7 @@ class FrameworkTests(unittest.TestCase):
 
         def choose(port, league):
             screen.show(J50)
-            return Selection(Choice.READY, "selected_ready", 3229)
+            return Selection(Choice.READY, "selected_ready", 3229, car=Car.of(read(J50).facts))
 
         def drive(port, entered, *, joining):
             entered()
@@ -124,6 +138,7 @@ class FrameworkTests(unittest.TestCase):
                 try:
                     host = adapters.Host(context, ROOT, folder=Path(folder))
                     case.added_words(host)
+                    case.pale_price(host)
                     port = mock.Mock(choose=lambda league: choose(None, league),
                                      drive=lambda entered, joining: drive(None, entered, joining=joining))
                     job = adapters.MultiplayerJob(host.gateway, host.clock, port, journal=host.journal)

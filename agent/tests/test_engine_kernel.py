@@ -410,7 +410,8 @@ class GatewayTests(unittest.TestCase):
     def test_what_is_new_in_a_changed_place_decides(self):
         """The third review: a word that was added where the page glows went out with the tap."""
         for effect, button in ((Effect.OPEN, "进入"), (Effect.START_RACE, "开始")):
-            for word, sent in (("金币", True), ("购买", False), ("€", False), ("确定", False)):
+            # One sign alone may be a misread mark. Where nothing starts, one more whole frame than usual settles that.
+            for word, sent in (("金币", True), ("购买", False), ("€", effect is Effect.OPEN), ("确定", False)):
                 rig = self.rig("page", button)
                 rig.reading, rig.glimpse = .5, .05
                 rig.open()
@@ -422,7 +423,67 @@ class GatewayTests(unittest.TestCase):
                 rig.screen = lambda: count.append(1) or (later if len(count) > 1 else clean)
                 permit = rig.ledger.reserve("t") if effect is Effect.START_RACE else None
                 self.assertEqual((rig.gateway.review(button, effect, permit).dispatched, len(rig.taps)), (True, 0))
-                self.assertEqual((rig.gateway.press(button, effect, permit).dispatched, len(rig.taps)), (sent, sent), word)
+                # Even a harmless word was never seen on a whole frame, so the evidence starts over. Then it goes on.
+                results = []
+                while not (results and results[-1]) and len(results) < 6:
+                    results.append(rig.gateway.press(button, effect, permit).dispatched)
+                    rig.settle(1)
+                self.assertEqual((results[0], results[-1], len(rig.taps)), (False, sent, sent), word)
+
+    def test_one_single_frame_has_to_vouch_for_a_newer_picture(self):
+        """The fourth review: half a word on each of two frames that were read, and the whole word on the last picture."""
+        left, right = frozenset({(1, 9), (2, 9)}), frozenset({(3, 9), (4, 9)})
+        drawn = dict(left=left, right=right, both=left | right)
+        for last, result in (("left", ("", 1)), ("right", ("", 1)), ("both", ("changed_while_reading", 0))):
+            rig = self.rig("page", "进入", facts=dict())
+            rig.reading = .5
+            rig.gateway._changed = lambda a, b: drawn[a.words[0]] ^ drawn[b.words[0]]
+            rig.catalog.pages["page"] = replace(rig.catalog.pages["page"], read=lambda obs, read=rig.catalog.pages["page"].read:
+                                                read(replace(obs, frame=replace(obs.frame, words=()))))
+            pages, count = [replace(self.shown, words=(w,)) for w in ("left", "right")], []
+            rig.screen = lambda: count.append(1) or pages[len(count) % 2]
+            rig.settle(4)
+            rig.screen = lambda: count.append(1) or (replace(self.shown, words=(last,)) if len(count) > 5 else pages[len(count) % 2])
+            self.assertEqual((rig.gateway.press("进入", Effect.OPEN).reason, len(rig.taps)), result, last)
+
+    def test_nothing_that_was_seen_before_a_pause_counts_after_it(self):
+        """The fourth review: one unchanged picture renewed evidence of any age."""
+        for pause, reason in ((4.0, ""), (6.0, "changed_while_reading")):
+            rig = self.rig("page", "进入")
+            rig.settle(4)
+            press = rig.gateway._send
+            rig.gateway._send = lambda send, ask: rig.clock.sleep(pause) or press(send, ask)
+            self.assertEqual((rig.gateway.press("进入", Effect.OPEN).reason, len(rig.taps)), (reason, int(not reason)), pause)
+            rig.gateway._send = press
+            tries = 1
+            while reason and not rig.gateway.press("进入", Effect.OPEN).dispatched:      # Proven anew, it goes out.
+                rig.settle(1)
+                tries += 1
+            self.assertEqual((len(rig.taps), tries > 1), (1, bool(reason)))
+
+    def test_a_capture_that_was_held_up_is_as_old_as_it_was_asked_for(self):
+        slow = Observation(2, 1.0, done=6.2)
+        self.assertEqual([slow.apart(Observation(1, at, done=at)) for at in (1.0, 1.3)], [True, False])
+        self.assertFalse(replace(slow, done=None).apart(Observation(1, 1.0)))
+        for held, looks in ((1.5, 1), (3.0, 2)):       # Right in front of the device the second one is not believed.
+            rig, count = self.rig("page", "进入"), []
+            rig.settle(4)
+
+            def last_moment(send, ask, real=rig.gateway._send):
+                rig.clock.sleep(1)
+                rig.screen = lambda: count.append(1) or (rig.clock.sleep(held) if len(count) == 1 else None) or self.shown
+                return real(send, ask)
+            rig.gateway._send = last_moment
+            self.assertTrue(rig.gateway.press("进入", Effect.OPEN).dispatched)
+            self.assertEqual((len(count), len(rig.taps)), (looks, 1), held)
+
+    def test_a_balance_after_a_capture_that_was_held_up_is_the_first_one_again(self):
+        facts = dict(blue_tokens=600, coins=5000)
+        for returned, steady in ((1.9, (600, 5000)), (6.4, None)):
+            purse = Purse()
+            for at, done in ((1.0, 1.0), (1.3, 1.3), (1.8, returned)):
+                purse.watch(mock.Mock(facts=facts, obs=Observation(1, at, done=done)))
+            self.assertEqual(purse.read(facts), steady)
 
     def test_a_device_error_after_the_tap_leaves_the_start_open(self):
         rig = self.rig("page", "开始")

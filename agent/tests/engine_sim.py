@@ -26,7 +26,7 @@ from unittest import mock
 
 from engine_kit import EPOCH, GLOWS, Rig, Screen, rows, spec
 from ma9_agent.engine import ledger as L
-from ma9_agent.engine.campaign import REFRESH, Campaign, Plan, game_day, next_game_day
+from ma9_agent.engine.campaign import REFRESH, Campaign, Plan, day_start, game_day, next_game_day
 from ma9_agent.engine.daily_flow import DailyJob, Played
 from ma9_agent.engine.evidence import Car, Risk, assess_risk
 from ma9_agent.engine.mp_flow import Choice, MultiplayerJob, Drive, Goal, Selection
@@ -87,6 +87,9 @@ class Rates:
     leftover: float = .05        # The result pages of some older race are still open at the menu.
     digit: float = .01           # A balance of which one digit is misread, per frame.
     drain: float = .0001         # The account loses coins while the engine is signed in, per page between races.
+    stall: float = .0004         # A picture arrives seven seconds after it was taken, per frame.
+    unread: float = .01          # The figures of a car are not read, per frame of its page.
+    late: float = .3             # A daily session of the last ten minutes of a day reaches its car just before midnight.
 
     @classmethod
     def none(cls):
@@ -122,6 +125,7 @@ class Game:
         self.series = CLASSIC  # Whose introduction, cars or race are open.
         self.car = self.chosen = 0                     # On the open car page, and the one that was picked.
         self.shown = Screen(None)                      # The latest picture anybody took.
+        self.taken, self.fresh = 0.0, 0                # When, and how many there were since nobody looked for a while.
         self.rating = {CLASSIC: 1175, **{s: 1000 for s in LIMITS}}
         self.milestone = {s: 0 for s in self.rating}
         self.violations: list[str] = []
@@ -240,7 +244,11 @@ class Game:
     # ---- What the engine can see and do. -----------------------------------------------------
 
     def screen(self) -> Screen:
-        self.shown = self._screen()
+        if self.clock.monotonic() - self.taken > 5:
+            self.fresh = 0          # Nobody knows what happened since the picture before.
+        self.shown, self.taken, self.fresh = self._screen(), self.clock.monotonic(), self.fresh + 1
+        if self.hit(self.rates.stall):
+            self.clock.sleep(7)
         return self.shown
 
     def _screen(self) -> Screen:
@@ -269,8 +277,9 @@ class Game:
             dim = {n: self.hit(self.rates.dim) and self.rng.choice(("closed", "gone")) for n in LIMITS}
             facts["closed"] = tuple(n for n in LIMITS if dim[n] == "closed" or not dim[n] and not self.open(n))
             buttons += tuple(n for n in LIMITS if not dim[n] and self.open(n))
-        if page == "detail" and self.hit(self.rates.pale):
+        if page == "detail" and facts["playable"] and self.hit(self.rates.pale):
             facts.update(playable=False, pulse=True)
+        if page == "detail" and not facts["playable"]:
             buttons = tuple(b for b in buttons if b != "开始#发车")
         return Screen(page, facts, buttons, words, glow=self.rng.randrange(4) if self.hit(self.rates.glow) else 0)
 
@@ -286,8 +295,9 @@ class Game:
             return dict(wallet, series=name, title=name, league="黄金" if page == "lobby" else "小白", rating=self.rating[name], milestone=self.milestone[name])
         if page == "detail":
             cups = dict(price=1, tickets=self.cups) if self.page == "start" and self.event == "cups" else {}
-            return dict(wallet, fuel=3, tank=6, touchdrive=True, score=3000, figures=figures(self.car), playable=True,
-                        pulse=False, blocked=None, **cups)
+            unread = self.hit(self.rates.unread)
+            return dict(wallet, fuel=3, tank=6, touchdrive=True, score=3000, figures=None if unread else figures(self.car),
+                        playable=not unread, pulse=False, blocked=None, **cups)
         if page == "server_error":
             return dict(code="server_3")
         if page in ("standings", "rewards", "offer", "solo_result"):
@@ -333,6 +343,8 @@ class Game:
         shown = self.shown
         if self.drained:
             self.violations.append("started after the balance fell")
+        if self.clock.monotonic() - self.taken > 5 or self.fresh < 3:
+            self.violations.append("started with fewer than three pictures since a gap")
         if shown.page != "detail" or shown.facts["playable"] is not True:
             self.violations.append(f"started on a page that offers no start: {shown.page}")
         elif shown.facts["figures"] != figures(self.chosen):
@@ -489,11 +501,16 @@ class SimDaily:
         if self.event == "cups" and game.absent:
             game.absent = None if game.absent == "another look" else game.absent
             return Played("missing")
+        left, day = game.cups, game_day(game.clock.wall())
+        midnight = day_start(game.clock.wall()) + 86400 - game.clock.wall()
+        if midnight < 600 and game.hit(game.rates.late):
+            game.clock.sleep(max(0.0, midnight - game.rng.uniform(.2, 4)))
         game.page, game.pending, game.car, game.chosen, game.event = "start", [], 0, 0, self.event
-        left = game.cups
 
         def press():
             game.examine()
+            if day != game_day(game.clock.wall()):
+                game.violations.append("started an event of the day before")
             if game.hit(game.rates.process_crash * 50):
                 raise Crash
             if not game.hit(game.rates.lost_start):
