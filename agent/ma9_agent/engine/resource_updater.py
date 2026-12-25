@@ -15,15 +15,16 @@ from hashlib import sha256
 import ipaddress
 import json
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path
+import re
 import shutil
 import tempfile
-import time
 from typing import Any, Callable, Mapping
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 import zipfile
+import zlib
 
 from ..ma9_log import log
 from .resource_pack import (
@@ -31,7 +32,7 @@ from .resource_pack import (
     MAX_RESOURCE_BYTES,
     _SAFE_VERSION_RE,
     _SHA256_RE,
-    build_override_pack,
+    extract_verified_pack_entries,
     install_override_pack,
     normalize_rel_path,
     override_status,
@@ -41,14 +42,28 @@ from .resource_pack import (
 
 RULE_UPDATE_CONFIG_REL = "config/rule_update.json"
 DEFAULT_RULE_MANIFEST_URL = (
-    "https://github.com/ma9-team/MA9/releases/latest/download/rule_pack_manifest.json"
+    "https://github.com/Testiphi/MA9/releases/latest/download/latest.json"
 )
-MAX_MANIFEST_FETCH_BYTES = 64 * 1024
+MAX_MANIFEST_FETCH_BYTES = 256 * 1024
 MAX_ARCHIVE_FETCH_BYTES = 32 * 1024 * 1024
 MAX_ZIP_TOTAL_UNCOMPRESSED = 48 * 1024 * 1024
 
 _ZIP_MAGIC = b"PK\x03\x04"
+_ZIP_EOCD_SIG = b"PK\x05\x06"
 _MA9P_MAGIC = b"MA9P"
+_VER_NUM_RE = re.compile(r"^[vV]?(\d+(?:\.\d+)*)")
+
+
+def _version_lt(current: str, minimum: str) -> bool:
+    """Return True if leading numeric tuple of ``current`` is strictly lower than ``minimum``."""
+    m_cur = _VER_NUM_RE.match(str(current or "").strip())
+    m_min = _VER_NUM_RE.match(str(minimum or "").strip())
+    if not m_cur or not m_min:
+        return False
+    cur = tuple(int(x) for x in m_cur.group(1).split("."))
+    req = tuple(int(x) for x in m_min.group(1).split("."))
+    width = max(len(cur), len(req))
+    return cur + (0,) * (width - len(cur)) < req + (0,) * (width - len(req))
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -159,67 +174,74 @@ def _strip_zip_common_wrapper(names: list[str]) -> str:
     raise ValueError("规则包缺少 manifest.json")
 
 
-def _convert_verified_zip_to_ma9p(zip_source: Path, out_ma9p: Path) -> None:
-    if zip_source.stat().st_size > MAX_ARCHIVE_FETCH_BYTES:
+def _collect_safe_zip_infos(zf: zipfile.ZipFile) -> dict[str, zipfile.ZipInfo]:
+    if zf.comment:
+        raise ValueError("拒绝携带 ZIP 注释的规则包")
+    file_infos: list[zipfile.ZipInfo] = []
+    for info in zf.infolist():
+        if info.flag_bits & 0x1:
+            raise ValueError("拒绝加密的 ZIP 规则包")
+        if ((info.external_attr >> 16) & 0o170000) == 0o120000:
+            raise ValueError("拒绝包含符号链接的规则包")
+        rel = info.filename.replace("\\", "/").strip("/")
+        if not rel or ":" in rel or "\x00" in rel or any(not p or p in (".", "..") for p in rel.split("/")):
+            raise ValueError(f"ZIP 包含非法路径: {info.filename}")
+        if not info.is_dir():
+            file_infos.append(info)
+    if not (1 <= len(file_infos) <= MAX_PACK_FILES + 1):
+        raise ValueError("ZIP 规则包文件数量非法")
+    total_uncompressed, by_name = 0, {}
+    for info in file_infos:
+        if not (0 < info.file_size <= MAX_RESOURCE_BYTES):
+            raise ValueError(f"规则文件大小非法: {info.filename}")
+        total_uncompressed += info.file_size
+        if total_uncompressed > MAX_ZIP_TOTAL_UNCOMPRESSED:
+            raise ValueError("ZIP 解压总大小超出安全上限")
+        rel = info.filename.replace("\\", "/").strip("/")
+        if rel in by_name:
+            raise ValueError(f"ZIP 包含重复路径: {rel}")
+        by_name[rel] = info
+    return by_name
+
+
+def extract_verified_zip_entries(zip_source: Path) -> tuple[dict[str, Any], dict[str, bytes]]:
+    """Verify a pure-data ZIP ``.ma9p``/``.zip`` archive fail-closed and return ``(manifest, payloads)``."""
+    raw_size = zip_source.stat().st_size
+    if not (22 <= raw_size <= MAX_ARCHIVE_FETCH_BYTES):
         raise ValueError("ZIP 规则包体积超出上限")
-    with zipfile.ZipFile(zip_source, "r") as zf:
-        infos = [i for i in zf.infolist() if not i.is_dir()]
-        if not (1 <= len(infos) <= MAX_PACK_FILES + 1):
-            raise ValueError("ZIP 规则包文件数量非法")
-        total_uncompressed = 0
-        clean_names: list[str] = []
-        by_name: dict[str, zipfile.ZipInfo] = {}
-        for info in infos:
-            if info.flag_bits & 0x1:
-                raise ValueError("拒绝加密的 ZIP 规则包")
-            mode_type = (info.external_attr >> 16) & 0o170000
-            if mode_type == 0o120000:
-                raise ValueError("拒绝包含符号链接的规则包")
-            if info.file_size <= 0 or info.file_size > MAX_RESOURCE_BYTES:
-                raise ValueError(f"规则文件大小非法: {info.filename}")
-            total_uncompressed += info.file_size
-            if total_uncompressed > MAX_ZIP_TOTAL_UNCOMPRESSED:
-                raise ValueError("ZIP 解压总大小超出安全上限")
-            rel = info.filename.replace("\\", "/").strip("/")
-            parts = rel.split("/")
-            if not rel or ":" in rel or any(not p or p in (".", "..") for p in parts):
-                raise ValueError(f"ZIP 包含非法路径: {info.filename}")
-            if rel in by_name:
-                raise ValueError(f"ZIP 包含重复路径: {rel}")
-            clean_names.append(rel)
-            by_name[rel] = info
-
-        prefix = _strip_zip_common_wrapper(clean_names)
-        manifest_raw = zf.read(by_name[prefix + "manifest.json"])
-        manifest = json.loads(manifest_raw.decode("utf-8"))
-        expected_files = validate_manifest_dict(manifest)
-
-        payloads: dict[str, bytes] = {}
-        for full_rel, info in by_name.items():
-            if full_rel == prefix + "manifest.json":
-                continue
-            if prefix and not full_rel.startswith(prefix):
-                raise ValueError(f"ZIP 存在目录外文件: {full_rel}")
-            sub_rel = full_rel[len(prefix):]
-            norm = normalize_rel_path(sub_rel)
-            if norm not in expected_files:
-                raise ValueError(f"ZIP 含未登记文件: {sub_rel}")
-            raw = zf.read(info)
-            spec = expected_files[norm]
-            if len(raw) != spec["size"] or sha256(raw).hexdigest() != spec["sha256"]:
-                raise ValueError(f"规则文件哈希校验失败: {norm}")
-            validate_resource_payload(norm, raw)
-            payloads[norm] = raw
-
-        if set(payloads) != set(expected_files):
-            raise ValueError("ZIP 缺少清单声明的规则文件")
-        build_override_pack(
-            payloads,
-            out_ma9p,
-            pack_version=str(manifest["pack_version"]),
-            min_engine_version=str(manifest.get("min_engine_version") or "1"),
-            created_at=str(manifest.get("created_at") or ""),
-        )
+    with zip_source.open("rb") as fh:
+        fh.seek(raw_size - 22)
+        tail = fh.read(22)
+    if tail[:4] != _ZIP_EOCD_SIG or tail[-2:] != b"\x00\x00":
+        raise ValueError("ZIP 尾部或 EOCD 校验失败")
+    try:
+        with zipfile.ZipFile(zip_source, "r") as zf:
+            by_name = _collect_safe_zip_infos(zf)
+            prefix = _strip_zip_common_wrapper(list(by_name))
+            manifest = json.loads(zf.read(by_name[prefix + "manifest.json"]).decode("utf-8"))
+            expected_files = validate_manifest_dict(manifest)
+            payloads: dict[str, bytes] = {}
+            for full_rel, info in by_name.items():
+                if full_rel == prefix + "manifest.json":
+                    continue
+                if prefix and not full_rel.startswith(prefix):
+                    raise ValueError(f"ZIP 存在目录外文件: {full_rel}")
+                sub_rel = full_rel[len(prefix):]
+                norm = normalize_rel_path(sub_rel)
+                if norm not in expected_files:
+                    raise ValueError(f"ZIP 含未登记文件: {sub_rel}")
+                raw = zf.read(info)
+                spec = expected_files[norm]
+                if len(raw) != spec["size"] or sha256(raw).hexdigest() != spec["sha256"]:
+                    raise ValueError(f"规则文件哈希校验失败: {norm}")
+                validate_resource_payload(norm, raw)
+                payloads[norm] = raw
+    except (zipfile.BadZipFile, zlib.error, EOFError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"ZIP 规则包损坏或格式非法: {type(exc).__name__}") from exc
+    if set(payloads) != set(expected_files):
+        raise ValueError("ZIP 缺少清单声明的规则文件")
+    manifest["files"] = expected_files
+    return manifest, payloads
 
 
 def _record_update_meta(root: Path, *, source: str, etag: str | None = None, etag_url: str | None = None) -> None:
@@ -237,6 +259,8 @@ def import_local_override_pack(
     data_root: str | Path,
     *,
     source_tag: str = "local",
+    expected_sha256: str | None = None,
+    app_version: str | None = None,
 ) -> dict[str, Any]:
     """Import a local ``.ma9p`` / ``.ma9pack`` / ``.zip`` pure-data rule pack atomically."""
     root = Path(data_root).resolve()
@@ -247,8 +271,11 @@ def import_local_override_pack(
             raw = bytes(pack_bytes_or_path)
             if not (4 <= len(raw) <= MAX_ARCHIVE_FETCH_BYTES):
                 raise ValueError("规则包大小超出允许范围")
-            is_zip = raw[:4] == _ZIP_MAGIC
-            src_path = stage / ("incoming.zip" if is_zip else "incoming.ma9p")
+            if expected_sha256:
+                exp = expected_sha256.strip().lower()
+                if not _SHA256_RE.fullmatch(exp) or sha256(raw).hexdigest() != exp:
+                    raise ValueError("规则包 SHA-256 校验不匹配")
+            src_path = stage / ("incoming.zip" if raw[:4] == _ZIP_MAGIC else "incoming.ma9p")
             src_path.write_bytes(raw)
         else:
             src_path = Path(pack_bytes_or_path).resolve()
@@ -256,16 +283,17 @@ def import_local_override_pack(
                 raise ValueError("未找到规则包文件")
             if src_path.stat().st_size > MAX_ARCHIVE_FETCH_BYTES:
                 raise ValueError("规则包体积超出上限")
-            with src_path.open("rb") as fh:
-                head = fh.read(4)
-            is_zip = head == _ZIP_MAGIC or PurePosixPath(src_path.name).suffix.lower() == ".zip"
+            if expected_sha256:
+                exp = expected_sha256.strip().lower()
+                if not _SHA256_RE.fullmatch(exp) or sha256(src_path.read_bytes()).hexdigest() != exp:
+                    raise ValueError("规则包 SHA-256 校验不匹配")
 
-        if is_zip:
-            converted = stage / "verified.ma9p"
-            _convert_verified_zip_to_ma9p(src_path, converted)
-            install_override_pack(converted, root)
-        else:
-            install_override_pack(src_path, root)
+        if app_version:
+            manifest, _ = extract_verified_pack_entries(src_path)
+            min_app = manifest.get("min_app_version")
+            if min_app and _version_lt(app_version, str(min_app)):
+                raise ValueError(f"当前应用版本过低，需 >= {min_app}")
+        install_override_pack(src_path, root)
 
     _record_update_meta(root, source=source_tag)
     return rule_pack_panel_status(root)
@@ -325,6 +353,7 @@ def _install_from_remote_manifest(
     timeout: float,
     etag: str | None,
     manifest_url: str,
+    app_version: str | None = None,
 ) -> dict[str, Any]:
     if doc.get("schema_version") != 1:
         raise ValueError("在线规则清单版本不受支持")
@@ -332,12 +361,23 @@ def _install_from_remote_manifest(
     pack_url = doc.get("pack_url")
     digest = doc.get("pack_sha256")
     size = doc.get("pack_size")
+    min_app = doc.get("min_app_version")
     if (not isinstance(ver, str) or not _SAFE_VERSION_RE.fullmatch(ver)
             or not isinstance(pack_url, str)
             or not isinstance(digest, str) or not _SHA256_RE.fullmatch(digest)
-            or type(size) is not int or not (4 <= size <= MAX_ARCHIVE_FETCH_BYTES)):
+            or type(size) is not int or not (4 <= size <= MAX_ARCHIVE_FETCH_BYTES)
+            or (min_app is not None and (not isinstance(min_app, str) or not _SAFE_VERSION_RE.fullmatch(min_app)))):
         raise ValueError("在线规则清单字段校验未通过")
     validate_https_rule_url(pack_url)
+    if app_version and min_app and _version_lt(app_version, min_app):
+        raise ValueError(f"当前应用版本过低，需 >= {min_app}")
+    expected_remote_files: dict[str, dict[str, Any]] | None = None
+    if "files" in doc:
+        expected_remote_files = validate_manifest_dict({
+            "schema_version": 1, "pack_version": ver,
+            "created_at": str(doc.get("created_at") or "1970-01-01T00:00:00+00:00"),
+            "min_app_version": min_app, "files": doc["files"],
+        })
     cur = override_status(root)
     if cur.get("active") and cur.get("valid") and cur.get("pack_version") == ver:
         _record_update_meta(root, source="online", etag=etag, etag_url=manifest_url)
@@ -350,13 +390,25 @@ def _install_from_remote_manifest(
     st_code, _, pack_bytes = fetcher(pack_url, etag=None, max_bytes=size, timeout=timeout)
     if st_code != 200 or len(pack_bytes) != size or sha256(pack_bytes).hexdigest() != digest:
         raise ValueError("规则包下载摘要不匹配，已拒绝安装")
-    panel = import_local_override_pack(pack_bytes, root, source_tag="online")
+    with tempfile.TemporaryDirectory(dir=root) as tmp_dir:
+        tmp_pack = Path(tmp_dir) / "remote.ma9p"
+        tmp_pack.write_bytes(pack_bytes)
+        inner_manifest, _ = extract_verified_pack_entries(tmp_pack)
+        if inner_manifest.get("pack_version") != ver:
+            raise ValueError("规则包版本号与远端清单不一致")
+        if expected_remote_files is not None and inner_manifest.get("files") != expected_remote_files:
+            raise ValueError("规则包文件清单与远端索引不一致")
+        inner_min = inner_manifest.get("min_app_version")
+        if app_version and inner_min and _version_lt(app_version, str(inner_min)):
+            raise ValueError(f"当前应用版本过低，需 >= {inner_min}")
+        install_override_pack(tmp_pack, root)
     _record_update_meta(root, source="online", etag=etag, etag_url=manifest_url)
+    panel = rule_pack_panel_status(root)
     return {
         "ok": True,
         "updated": True,
         "message_zh": f"已更新到规则包 {panel['pack_version']}（{panel['file_count']} 项）",
-        "status": rule_pack_panel_status(root),
+        "status": panel,
     }
 
 
@@ -365,6 +417,7 @@ def pull_online_override_pack(
     url: str | None = None,
     *,
     expected_sha256: str | None = None,
+    app_version: str | None = None,
     fetch_fn: Callable[..., tuple[int, str | None, bytes]] | None = None,
     timeout: float = 8.0,
 ) -> dict[str, Any]:
@@ -393,11 +446,13 @@ def pull_online_override_pack(
                 "status": rule_pack_panel_status(root),
             }
         if body[:4] in (_MA9P_MAGIC, _ZIP_MAGIC):
-            if expected_sha256:
-                exp = expected_sha256.strip().lower()
-                if not _SHA256_RE.fullmatch(exp) or sha256(body).hexdigest() != exp:
-                    raise ValueError("直链规则包校验值不匹配")
-            panel = import_local_override_pack(body, root, source_tag="online")
+            panel = import_local_override_pack(
+                body,
+                root,
+                source_tag="online",
+                expected_sha256=expected_sha256,
+                app_version=app_version,
+            )
             _record_update_meta(root, source="online", etag=new_etag, etag_url=clean_url)
             return {
                 "ok": True,
@@ -417,6 +472,7 @@ def pull_online_override_pack(
             timeout=timeout,
             etag=new_etag,
             manifest_url=clean_url,
+            app_version=app_version,
         )
     except (OSError, URLError, ValueError, KeyError, zipfile.BadZipFile) as exc:
         log("PKG", 2, "online_update_skipped", error=type(exc).__name__, reason=str(exc)[:100])
@@ -432,6 +488,7 @@ def pull_online_override_pack(
 __all__ = [
     "DEFAULT_RULE_MANIFEST_URL",
     "RULE_UPDATE_CONFIG_REL",
+    "extract_verified_zip_entries",
     "import_local_override_pack",
     "pull_online_override_pack",
     "reset_override_pack",

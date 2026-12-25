@@ -1,9 +1,13 @@
 # MA9 总控当前交接
 
 > [!WARNING]
-> **历史阶段快照声明（归档于 2026-09-29 · 05AJ/05AK 编排期）**
-> 本文件记录的是 2026-09-29 阶段的编排停点，其中关于「智能体不得连接设备」「04 多人任务暂停」「外部模型分工与倍率」等条款均为当时的阶段性编排记录，**不代表当前主线约束**。
-> 现行架构、实机验证进展与协作规范请以实际 Git 提交历史、[README.md](../../README.md)、[CONTRIBUTING.md](../../CONTRIBUTING.md)、[docs/ma9-state-machine.md](../../docs/ma9-state-machine.md) 及 `docs/` 下 2026-12 最新文档为准。
+> **历史快照说明（归档于 2026-09-29 · 05AJ/05AK 旧编排期，已停止维护）**
+> 本文件仅保留 2026-09-29 历史阶段的编排停点供审计追溯，**不代表当前主线架构、约束或协作规则**。文中关于「智能体不得连接设备」「04 多人任务暂停」「外部模型分工与倍率」「仅支持原生 1280×720」等条款均已被 2026-12 主线演进（旁路状态机引擎、安卓免 Root 独立宿主、纯数据 `.ma9p` 热更新规则包等）取代，**请勿将下文当作现行开发约束执行**。
+>
+> **现行唯一事实源（请以以下内容为准）**：
+> - 当前 Git 仓库实际提交历史与分支状态（`git log` / `git status`）；
+> - 仓库根文档：[README.md](../../README.md)、[CONTRIBUTING.md](../../CONTRIBUTING.md)；
+> - `docs/` 下最新架构与运维文档：[docs/ma9-state-machine.md](../../docs/ma9-state-machine.md)、[docs/rule-pack-release.md](../../docs/rule-pack-release.md)、[docs/track-strategy-audit.md](../../docs/track-strategy-audit.md) 及其他 2026-12 文档。
 
 最新停点：05AK-CR独立DeepSeek离线PASS已回传，0阻断/2P3；总控补齐两处报告写入取消窗口后58工具+167回归exit0。见本包closeout/report.md及state最终哈希；原三文件仍未跟踪，未合入/未实机。建议用户核对ADB路径/地址/1280x720后手动静止页2帧首跑，再做筛选序列。无活跃owner/reviewer，不重派C/C1/CR，智能体不得连接设备。此前“尚未实现”描述为历史。
 最新调度补充：允许两个及以上互不干扰的外部DeepSeek任务并行，独立复核可同模型但独立上下文；同文件/重叠范围仍单写入owner。效果差先考虑拆分，不强行并行、不恢复原生子模型。本次修复集中于同一入口，保持串行。

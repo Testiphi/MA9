@@ -28,25 +28,17 @@ from typing import Any, Mapping
 from ..ma9_log import log
 from .. import ma9_pack
 
-ALLOWED_PREFIXES: tuple[str, ...] = (
-    "data/generated/",
-    "data/sources/",
-    "resource/image/",
-)
+ALLOWED_PREFIXES: tuple[str, ...] = ("data/generated/", "data/sources/", "resource/image/")
 ALLOWED_EXTENSIONS: frozenset[str] = frozenset({".json", ".png", ".txt"})
 FORBIDDEN_EXTENSIONS: frozenset[str] = frozenset({
     ".py", ".pyc", ".pyo", ".pyd", ".so", ".dex", ".dll", ".exe",
     ".bat", ".cmd", ".ps1", ".sh", ".jar", ".apk", ".npz", ".onnx",
 })
-FORBIDDEN_PATHS: frozenset[str] = frozenset({
-    "data/generated/user_garage_catalog_overlay.json",
-})
+FORBIDDEN_PATHS: frozenset[str] = frozenset({"data/generated/user_garage_catalog_overlay.json"})
 FORBIDDEN_JSON_KEYS: frozenset[str] = frozenset({
     "__class__", "python", "exec", "eval", "subprocess", "command_line", "shell_cmd",
 })
-VALID_LOOT_OPS: frozenset[str] = frozenset({
-    "nitro", "hold", "tap_cut", "swipe_left", "swipe_right",
-})
+VALID_LOOT_OPS: frozenset[str] = frozenset({"nitro", "hold", "tap_cut", "swipe_left", "swipe_right"})
 
 MAX_RESOURCE_BYTES = 16 * 1024 * 1024
 MAX_PACK_FILES = 512
@@ -54,6 +46,8 @@ _SAFE_VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+\-]{0,63}$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _PNG_SIG = b"\x89PNG\r\n\x1a\n"
 _PNG_IEND = b"\x00\x00\x00\x00IEND\xaeB`\x82"
+_ZIP_MAGIC = b"PK\x03\x04"
+_MA9P_MAGIC = b"MA9P"
 
 
 def normalize_rel_path(rel_path: str | Path) -> str:
@@ -193,6 +187,10 @@ def validate_manifest_dict(doc: Any) -> dict[str, dict[str, Any]]:
     created = doc.get("created_at")
     if not isinstance(created, str) or not created.strip():
         raise ValueError("manifest created_at missing")
+    for opt in ("min_app_version", "min_engine_version"):
+        ov = doc.get(opt)
+        if ov is not None and (not isinstance(ov, str) or not _SAFE_VERSION_RE.fullmatch(ov)):
+            raise ValueError(f"invalid manifest {opt}: {ov!r}")
     files = doc.get("files")
     if not isinstance(files, dict) or not (0 < len(files) <= MAX_PACK_FILES):
         raise ValueError("manifest files must be a non-empty mapping within cap")
@@ -216,6 +214,7 @@ def build_override_pack(
     *,
     pack_version: str,
     min_engine_version: str = "1",
+    min_app_version: str | None = None,
     compress: bool = True,
     created_at: str | None = None,
 ) -> dict[str, Any]:
@@ -239,13 +238,15 @@ def build_override_pack(
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(raw)
             manifest_files[norm] = {"sha256": sha256(raw).hexdigest(), "size": len(raw)}
-        manifest = {
+        manifest: dict[str, Any] = {
             "schema_version": 1,
             "pack_version": pack_version,
             "min_engine_version": str(min_engine_version or "1"),
             "created_at": created_at or datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "files": manifest_files,
         }
+        if min_app_version is not None:
+            manifest["min_app_version"] = str(min_app_version)
         validate_manifest_dict(manifest)
         (stage / "manifest.json").write_text(
             json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
@@ -254,7 +255,15 @@ def build_override_pack(
     return manifest
 
 
-def _extract_verified_pack_entries(pack_file: Path) -> tuple[dict[str, Any], dict[str, bytes]]:
+def extract_verified_pack_entries(pack_file: Path) -> tuple[dict[str, Any], dict[str, bytes]]:
+    """Verify and extract manifest + pure-data payloads from a ZIP or ``MA9P`` v1 rule pack."""
+    with pack_file.open("rb") as fh:
+        head = fh.read(4)
+    if head == _ZIP_MAGIC:
+        from .resource_updater import extract_verified_zip_entries
+        return extract_verified_zip_entries(pack_file)
+    if head != _MA9P_MAGIC:
+        raise ValueError("unsupported override pack header")
     ok, errors = ma9_pack.verify_pack(pack_file)
     if not ok:
         raise ValueError(f"MA9P pack integrity failed: {'; '.join(errors[:3])}")
@@ -262,8 +271,7 @@ def _extract_verified_pack_entries(pack_file: Path) -> tuple[dict[str, Any], dic
     paths = meta.get("paths") or []
     if "manifest.json" not in paths:
         raise ValueError("override pack missing manifest.json")
-    manifest_raw = ma9_pack.read_entry(pack_file, "manifest.json")
-    manifest = json.loads(manifest_raw.decode("utf-8"))
+    manifest = json.loads(ma9_pack.read_entry(pack_file, "manifest.json").decode("utf-8"))
     expected_files = validate_manifest_dict(manifest)
     payloads: dict[str, bytes] = {}
     for entry_name in paths:
@@ -286,6 +294,9 @@ def _extract_verified_pack_entries(pack_file: Path) -> tuple[dict[str, Any], dic
         raise ValueError(f"override pack missing declared files: {missing}")
     manifest["files"] = expected_files
     return manifest, payloads
+
+
+_extract_verified_pack_entries = extract_verified_pack_entries
 
 
 def _atomic_swap_directory(staging: Path, target: Path) -> None:
@@ -348,28 +359,21 @@ def install_override_pack(
             shutil.rmtree(staging, ignore_errors=True)
 
 
+def _inactive_status(valid: bool, warnings: list[str] | None = None) -> dict[str, Any]:
+    return {
+        "active": False, "valid": valid, "pack_version": "builtin",
+        "created_at": None, "file_count": 0, "warnings": list(warnings or ()),
+    }
+
+
 def override_status(data_root: str | Path) -> dict[str, Any]:
     """Inspect ``<data_root>/overrides`` and return active rule-pack version, file count, and alerts."""
     overrides = Path(data_root).resolve() / "overrides"
     if not overrides.exists():
-        return {
-            "active": False,
-            "valid": True,
-            "pack_version": "builtin",
-            "created_at": None,
-            "file_count": 0,
-            "warnings": [],
-        }
+        return _inactive_status(True)
     warnings: list[str] = []
     if overrides.is_symlink() or not overrides.is_dir():
-        return {
-            "active": False,
-            "valid": False,
-            "pack_version": "builtin",
-            "created_at": None,
-            "file_count": 0,
-            "warnings": ["overrides_dir_invalid_or_symlink"],
-        }
+        return _inactive_status(False, ["overrides_dir_invalid_or_symlink"])
     manifest_path = overrides / "manifest.json"
     try:
         if manifest_path.is_symlink() or not manifest_path.is_file():
@@ -377,14 +381,7 @@ def override_status(data_root: str | Path) -> dict[str, Any]:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         files = validate_manifest_dict(manifest)
     except Exception as exc:
-        return {
-            "active": False,
-            "valid": False,
-            "pack_version": "builtin",
-            "created_at": None,
-            "file_count": 0,
-            "warnings": [f"manifest_invalid:{exc}"],
-        }
+        return _inactive_status(False, [f"manifest_invalid:{exc}"])
     actual_files = [
         p for p in overrides.rglob("*")
         if (p.is_file() or p.is_symlink()) and p != manifest_path
@@ -419,12 +416,9 @@ def override_status(data_root: str | Path) -> dict[str, Any]:
         warnings.append(f"missing_file:{missing}")
     ok = not warnings and valid_count == len(files)
     return {
-        "active": ok,
-        "valid": ok,
-        "pack_version": manifest["pack_version"] if ok else "builtin",
-        "declared_version": manifest["pack_version"],
-        "created_at": manifest.get("created_at"),
-        "file_count": valid_count if ok else 0,
+        "active": ok, "valid": ok, "pack_version": manifest["pack_version"] if ok else "builtin",
+        "declared_version": manifest["pack_version"], "created_at": manifest.get("created_at"),
+        "min_app_version": manifest.get("min_app_version"), "file_count": valid_count if ok else 0,
         "warnings": warnings,
     }
 
@@ -565,15 +559,8 @@ def resolve_resource(
 
 
 __all__ = [
-    "ALLOWED_EXTENSIONS",
-    "ALLOWED_PREFIXES",
-    "ResourceImageDir",
-    "ResourceResolver",
-    "build_override_pack",
-    "install_override_pack",
-    "normalize_rel_path",
-    "override_status",
-    "resolve_resource",
-    "validate_manifest_dict",
-    "validate_resource_payload",
+    "ALLOWED_EXTENSIONS", "ALLOWED_PREFIXES", "ResourceImageDir", "ResourceResolver",
+    "build_override_pack", "extract_verified_pack_entries", "install_override_pack",
+    "normalize_rel_path", "override_status", "resolve_resource",
+    "validate_manifest_dict", "validate_resource_payload",
 ]
