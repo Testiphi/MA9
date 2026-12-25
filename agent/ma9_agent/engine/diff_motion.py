@@ -459,8 +459,8 @@ def _roi_new_strokes(before_roi, after_roi, cell_mask) -> int:
     there = cv2.dilate(edges(before_roi), k7)
     ae = edges(after_roi)
     ca, cb = _chroma(before_roi).astype(np.float32), _chroma(after_roi).astype(np.float32)
-    novel = ((cb < cv2.erode(ca, k7) - 48.0) | (cb > cv2.dilate(ca, k7) + 48.0)).any(axis=-1)
-    new = ((((ae > 28) & (there < 14)) | (novel & (ae > 24))) & cell_mask).astype(np.uint8)
+    novel = ((cb < cv2.erode(ca, k7) - 115.0) | (cb > cv2.dilate(ca, k7) + 115.0)).any(axis=-1)
+    new = ((((ae > 28) & (there < 14)) | (novel & (ae > 30))) & cell_mask).astype(np.uint8)
     if int(np.count_nonzero(new)) < 24:
         return 0
     num, labels, stats, _ = cv2.connectedComponentsWithStats(cv2.dilate(new, np.ones((9, 9), np.uint8)))
