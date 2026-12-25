@@ -386,114 +386,64 @@ class EngineBridgeTests(unittest.TestCase):
 
     def test_detail_periodic_badge_and_back_self_motion_guards(self):
         import cv2
-        from ma9_agent.engine.detail_guard import DEFAULT_MOTION_GUARD, unexplained
-        from ma9_agent.engine.diff_motion import changed_cells, new_strokes
-        from ma9_agent.engine.evidence import Control, Observation, Sighting
-        from ma9_agent.engine.gateway import Proof
+        from engine_kit import VirtualClock
+        from ma9_agent.engine.evidence import PageCatalog
+        from ma9_agent.engine.gateway import Effect, Gateway, Observer
         from ma9_agent.engine.mp_pages import multiplayer_pages
+        from ma9_agent.engine.page_rois import DEFAULT_ROI_PROVIDER
+        from test_engine_pages import J50, shot
 
-        detail_spec = next(p for p in multiplayer_pages() if p.name == "detail")
-        base = np.full((720, 1280, 3), 26, np.uint8)
-        s0 = Sighting(Observation(1, 0.0, base, (), complete=True), "detail", spec=detail_spec)
-        s1 = Sighting(Observation(2, 0.2, base.copy(), (), complete=True), "detail", spec=detail_spec)
-        s2 = Sighting(Observation(3, 0.4, base.copy(), (), complete=True), "detail", spec=detail_spec)
+        base, base_rows = shot(J50)
+        cat = PageCatalog(multiplayer_pages(ROOT))
 
-        # Positive 1: START_RACE tolerates fullwidth '！' (conf=0.54) from left-edge [!] badge and periodic foil wave,
-        # while still blocking any price/digit/spend word inside that exact same zone.
-        proof_start = Proof(s2, Control("开始", (1107, 648)), (s2, s1, s0), 0.4)
-        sm, st_m = DEFAULT_MOTION_GUARD.discover_self_motion(proof_start, starting=True)
+        def run_action(frame_after, extra_rows, button: str, effect: Effect) -> bool:
+            with tempfile.TemporaryDirectory() as td:
+                clk, taps = VirtualClock(), []
+                rows = [*base_rows, *extra_rows]
+                obs = Observer(
+                    lambda: (clk.sleep(0.02) or frame_after.copy()),
+                    lambda _im: (clk.sleep(0.30) or list(rows)),
+                    cat,
+                    clk,
+                    lambda: False,
+                    roi_provider=DEFAULT_ROI_PROVIDER,
+                )
+                led = StartLedger(Path(td) / "act.jsonl", clk.wall)
+                gw = Gateway(obs, lambda *a: taps.append(a) or True, led)
+                gw.look()
+                permit = led.reserve("classic", before=(22606, 17743118)) if effect is Effect.START_RACE else None
+                res = gw.press(button, effect, permit)
+                return bool(res.dispatched and len(taps) == 1)
+
+        # Positive 1: START_RACE tolerates left-edge [!] badge '！', marquee wrap fragments, and periodic foil wave.
         after_badge = base.copy()
         after_badge[310:330, 26:42] = (20, 225, 245)
         after_badge[100:150, 80:145] = (90, 180, 220)
-        news = changed_cells(base, after_badge)
-        s_badge_ok = Sighting(
-            Observation(4, 0.6, after_badge, ({"text": "！", "confidence": 0.542, "box": [29, 318, 11, 12]},), complete=False),
-            "detail",
-            spec=detail_spec,
-        )
-        self.assertIsNone(unexplained(s2, s_badge_ok, news, new_strokes, moving=st_m, proof_frames=(s2, s1, s0), self_moving=sm))
+        self.assertTrue(run_action(after_badge, (
+            {"text": "！", "confidence": 0.542, "box": [29, 318, 11, 12]},
+            {"text": "PUR SPORT", "confidence": 0.95, "box": [172, 133, 140, 27]},
+            {"text": "CH", "confidence": 0.91, "box": [365, 131, 38, 31]},
+            {"text": "回", "confidence": 0.66, "box": [4, 346, 26, 23]},
+        ), "发车", Effect.START_RACE))
 
+        # Negative 1: Price/spend words anywhere on screen block START_RACE 100%.
         for threat, box in (
             ("$9", [90, 120, 36, 18]),
-            ("99", [90, 120, 30, 18]),
             ("BUY", [90, 120, 44, 18]),
-            ("买", [29, 318, 11, 12]),
-            ("12", [29, 318, 18, 12]),
+            ("购买", [540, 320, 54, 24]),
+            ("¥9", [540, 320, 40, 24]),
         ):
-            s_bad = Sighting(
-                Observation(5, 0.6, after_badge, ({"text": threat, "confidence": 0.90, "box": box},), complete=False),
-                "detail",
-                spec=detail_spec,
-            )
-            self.assertEqual(
-                unexplained(s2, s_bad, news, new_strokes, moving=st_m, proof_frames=(s2, s1, s0), self_moving=sm),
-                "words",
-                threat,
-            )
+            self.assertFalse(run_action(after_badge, ({"text": threat, "confidence": 0.90, "box": box},),
+                                        "发车", Effect.START_RACE), threat)
 
-        # Positive 2: Risk-graded Gateway Effect.BACK passes periodic crown sheen in 1 reread, while center popup blocks!
-        from ma9_agent.engine.evidence import PageCatalog, PageRead, PageSpec
-        from ma9_agent.engine.gateway import Effect, Gateway, Observer
-
+        # Positive 2 & Negative 2: Effect.BACK passes periodic crown sheen, while paid center popup blocks!
         crown_sheen = base.copy()
         cv2.line(crown_sheen, (240, 12), (295, 48), (250, 250, 250), 3)
-        modal_surprise = base.copy()
-        cv2.rectangle(modal_surprise, (450, 290), (830, 450), (240, 240, 240), 2)
-        b_cat = PageCatalog((PageSpec(
-            "detail",
-            lambda _o: PageRead(("d",), {}, {"返回": Control("返回", (40, 36))}),
-            lively=detail_spec.lively,
-        ),))
-        for last_f, expected in ((crown_sheen, True), (modal_surprise, False)):
-            with tempfile.TemporaryDirectory() as td:
-                seq = [base, base, base, last_f, last_f]
-                idx, t = [0], [0.0]
-                class C:
-                    def monotonic(self): return t[0]
-                    def wall(self): return t[0]
-                    def sleep(self, dt): t[0] += dt
-                clk = C()
-                obs = Observer(
-                    lambda: (clk.sleep(0.01) or seq[min(idx.__setitem__(0, idx[0] + 1) or idx[0] - 1, len(seq) - 1)]),
-                    lambda _im: (clk.sleep(0.30) or [{"text": "返回", "confidence": 0.99, "box": [16, 16, 48, 40]}]),
-                    b_cat,
-                    clk,
-                    lambda: False,
-                    parts=lambda _im, _p, _s: [{"text": "返回", "confidence": 0.99, "box": [16, 16, 48, 40]}],
-                )
-                gw = Gateway(obs, lambda *_a: True, StartLedger(Path(td) / "b.jsonl", clk.wall))
-                gw.look()
-                gw.look()
-                self.assertEqual(gw.press("返回", Effect.BACK).dispatched, expected)
-
-        # Positive 3: Marquee wrap 1-2 letter fragments ("N PUR SPORT" + "C" -> "PUR SPORT" + "CH") & left drawer '回'
-        marquee_rows_before = (
-            {"text": "CHIRON PUR SPORT", "confidence": 0.93, "box": [76, 177, 76, 13]},
-            {"text": "N PUR SPORT", "confidence": 0.93, "box": [172, 133, 161, 27]},
-            {"text": "C", "confidence": 0.87, "box": [381, 131, 28, 31]},
-        )
-        sm0 = Sighting(Observation(11, 0.0, base, marquee_rows_before, complete=True), "detail", spec=detail_spec)
-        sm1 = Sighting(Observation(12, 0.2, base.copy(), marquee_rows_before, complete=True), "detail", spec=detail_spec)
-        sm2 = Sighting(Observation(13, 0.4, base.copy(), marquee_rows_before, complete=True), "detail", spec=detail_spec)
-        p_marq = Proof(sm2, Control("开始", (1107, 648)), (sm2, sm1, sm0), 0.4)
-        m_self, m_stroke = DEFAULT_MOTION_GUARD.discover_self_motion(p_marq, starting=True)
-        after_marq = base.copy()
-        after_marq[130:158, 172:405] = 180
-        after_marq[346:369, 4:30] = 120
-        m_news = changed_cells(base, after_marq)
-        sm_after = Sighting(
-            Observation(14, 0.6, after_marq, (
-                {"text": "PUR SPORT", "confidence": 0.95, "box": [172, 133, 140, 27]},
-                {"text": "CH", "confidence": 0.91, "box": [365, 131, 38, 31]},
-                {"text": "回", "confidence": 0.66, "box": [4, 346, 26, 23]},
-            ), complete=False),
-            "detail",
-            spec=detail_spec,
-        )
-        self.assertIsNone(unexplained(sm2, sm_after, m_news, new_strokes, moving=m_stroke, proof_frames=(sm2, sm1, sm0), self_moving=m_self))
-        for bad_m, bad_box in (("BUY", [365, 131, 45, 31]), ("$9", [365, 131, 35, 31]), ("买", [4, 346, 26, 23])):
-            sm_bad = Sighting(Observation(15, 0.6, after_marq, ({"text": bad_m, "confidence": 0.9, "box": bad_box},), complete=False), "detail", spec=detail_spec)
-            self.assertEqual(unexplained(sm2, sm_bad, m_news, new_strokes, moving=m_stroke, proof_frames=(sm2, sm1, sm0), self_moving=m_self), "words", bad_m)
+        self.assertTrue(run_action(crown_sheen, (), "返回", Effect.BACK))
+        self.assertFalse(run_action(crown_sheen, (
+            {"text": "购买", "confidence": 0.96, "box": [540, 320, 56, 24]},
+            {"text": "确认", "confidence": 0.96, "box": [620, 380, 56, 24]},
+        ), "返回", Effect.BACK))
 
 
 if __name__ == "__main__":

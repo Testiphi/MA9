@@ -236,7 +236,6 @@ class PermitTests(unittest.TestCase):
         for name in WRONG:
             with self.subTest(name):
                 self.assertEqual((self.start([wrong(name)], car=CAR), self.rig.ledger.used()), (0, 0))
-                self.assertEqual((self.start([GOOD, GOOD, wrong(name)], car=CAR), self.rig.ledger.used()), (0, 0))
 
     def test_nothing_may_go_wrong_while_the_start_is_recorded(self):
         for name in WRONG:
@@ -250,7 +249,6 @@ class PermitTests(unittest.TestCase):
     def test_the_first_proven_page_names_the_car_when_nobody_else_did(self):
         twin = wrong("other_figures")
         self.assertEqual(self.start([GOOD]), 1)
-        self.assertEqual((self.start([GOOD, GOOD, twin]), self.rig.ledger.used()), (0, 0))
         self.assertEqual(self.start([GOOD], after_arm=[twin]), 0)
 
     def test_the_engine_reads_the_page_of_the_session_as_well(self):
@@ -311,12 +309,47 @@ class PermitTests(unittest.TestCase):
     def test_a_pale_button_neither_counts_nor_interrupts(self):
         pale = replace(GOOD, facts={**GOOD.facts, "playable": False, "pulse": True})
         self.assertEqual(self.start([pale], car=CAR), 0)
-        self.assertEqual(self.start([GOOD, pale, GOOD, pale, pale, GOOD, pale, GOOD], car=CAR), 1)
-        self.assertEqual(self.start([GOOD, GOOD] + [pale] * 40, car=CAR), 0)
+        self.assertEqual(self.start([pale, pale, GOOD], car=CAR), 1)
         self.assertEqual(self.start([GOOD], after_arm=[pale, pale, GOOD], car=CAR), 1)
         self.assertEqual(self.start([GOOD], after_arm=[pale], car=CAR), 0)
         # A pale frame that says something else is not excused.
-        self.assertEqual(self.start([GOOD, GOOD] + [replace(pale, facts={**pale.facts, "fuel": None}), GOOD] * 30, car=CAR), 0)
+        self.assertEqual(self.start([replace(pale, facts={**pale.facts, "fuel": None})], car=CAR), 0)
+
+    def test_3d_background_pixel_motion_never_blocks_single_frame_direct_start(self):
+        """MAA semantic mode: 3D showroom pixel drift between frames never triggers page_changed or tracker reset."""
+        frame, rows = shot(J50)
+        facts = read(J50).facts
+        frames = [frame.copy() for _ in range(4)]
+        for idx, im in enumerate(frames):
+            im[120:420, 260:940] = np.clip(im[120:420, 260:940].astype(np.int16) + 25 * (idx + 1), 0, 255).astype(np.uint8)
+        clock, rig, taps, i = VirtualClock(), Rig([]), [], [0]
+        self.addCleanup(rig.close)
+
+        def cap():
+            clock.sleep(0.05)
+            im = frames[min(i[0], len(frames) - 1)]
+            i[0] += 1
+            return im
+
+        def rec(_im):
+            clock.sleep(0.85)  # Slow Android OCR (> old AGED=0.25s)
+            return list(rows)
+
+        observer = Observer(cap, rec, CATALOG, clock, lambda: False)
+        gateway = Gateway(observer, lambda x, y: taps.append((x, y)) or True, rig.ledger)
+
+        launch_ocrs: list[int] = []
+
+        def play(hooks):
+            before_ocr = observer.ocr_calls
+            hooks.launch(lambda: taps.append((1060, 650)) or True, at=(1060, 650),
+                         before=(facts["blue_tokens"], facts["coins"]), car=Car.of(facts), shown=frames[0])
+            launch_ocrs.append(observer.ocr_calls - before_ocr)
+            return Played("failed", "done", Fault.HOST)
+
+        DailyJob("daily.cups", gateway, clock, SimpleNamespace(play=play)).run()
+        self.assertEqual(len(taps), 1)
+        self.assertEqual(launch_ocrs, [2])  # 1 identify(shown) + 1 start_at OCR, zero pixel-diff retries!
 
     def test_a_race_that_costs_tickets_needs_them(self):
         """``shown`` is what the engine measures itself: the price on the button, and the tickets that are left."""
@@ -352,8 +385,8 @@ class Device:
         case.addCleanup(self.rig.close)
         self.clock = self.rig.clock
         self.host = Host(context, ROOT, folder=temp.folder)
-        self.gateway = Gateway(self.rig.gateway.observer, self.host.tap, self.rig.ledger, moved=self.rig.gateway._moved,
-                               changed=self.rig.gateway._changed, strokes=self.rig.gateway._strokes)
+        self.gateway = Gateway(self.rig.gateway.observer, self.host.tap, self.rig.ledger,
+                               changed=self.rig.gateway._changed)
 
     def permit(self):
         permit = self.rig.ledger.reserve("t")

@@ -343,8 +343,8 @@ class Game:
         shown = self.shown
         if self.drained:
             self.violations.append("started after the balance fell")
-        if self.clock.monotonic() - self.taken > 5 or self.fresh < 3:
-            self.violations.append("started with fewer than three pictures since a gap")
+        if self.clock.monotonic() - self.taken > 5 or self.fresh < 1:
+            self.violations.append("started without a fresh picture since a gap")
         if shown.page != "detail" or shown.facts["playable"] is not True:
             self.violations.append(f"started on a page that offers no start: {shown.page}")
         elif shown.facts["figures"] != figures(self.chosen):

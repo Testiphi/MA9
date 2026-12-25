@@ -23,8 +23,6 @@ import numpy as np
 
 from ma9_agent.engine.chart import Budget, Chart, Effect, Finish, Go, Press, State
 from ma9_agent.engine.common_pages import _style_part_trade_strip, build_common_page_pack
-from ma9_agent.engine.detail_guard import DetailMotionGuard, PageMotionPolicy, unexplained
-from ma9_agent.engine.diff_motion import changed_cells, new_strokes
 from ma9_agent.engine.evidence import (
     Control,
     Observation,
@@ -47,6 +45,7 @@ from ma9_agent.engine.mode_plugin import (
     SchedulePolicy,
 )
 from ma9_agent.engine.page_pack import PagePack, compose_page_packs
+from ma9_agent.engine.page_rois import DEFAULT_ROI_PROVIDER, PAGE_ROI_TABLE, PageRoiProvider
 
 ROOT = Path(__file__).resolve().parents[2]
 AGENT_DIR = ROOT / "agent"
@@ -264,11 +263,20 @@ LEGACY_FUNC_LINE_CAPS: dict[str, int] = {
 CORE_ANTI_BACKFLOW_MODULES: tuple[str, ...] = (
     "gateway.py",
     "observer.py",
-    "motion_policy.py",
-    "diff_motion.py",
     "chart.py",
     "chart_spec.py",
 )
+
+FORBIDDEN_PIXEL_DIFF_TOKENS: frozenset[str] = frozenset({
+    "changed_cells",
+    "smooth_backdrop_ok",
+    "calcOpticalFlowFarneback",
+    "_CAR_GLOW",
+    "DetailMotionGuard",
+    "detail_guard",
+    "diff_motion",
+    "motion_policy",
+})
 
 FORBIDDEN_CORE_COLOR_TOKENS: frozenset[str] = frozenset({
     "cyan_pulse",
@@ -541,24 +549,34 @@ class ArchitectureGuardTests(unittest.TestCase):
         self.assertEqual(debit_intent.validate_facts({"before": (100, 200), "price": 2}), "unexpected_debit_amount")
         self.assertIsNone(debit_intent.validate_facts({"before": (100, 200), "price": 1}))
 
-    def test_motion_policy_protocol_and_style_part_receipt_guard(self):
-        class NullMotionPolicy:
-            def decision_rois(self, page): return ()
-            def preserved_rows(self, seen, frame, places): return []
-            def mute_diff_regions(self, seen, frame): return []
-            def discover_self_motion(self, proof, *, starting=True, changed_fn=None): return frozenset(), frozenset()
-            def effective_self_moving(self, before, moving, self_moving, proof_frames): return self_moving
-            def explain_word(self, row, before, after_frame, **kw): return None
+    def test_roi_provider_protocol_and_maa_no_pixel_diff_hot_path(self):
+        class NullRoiProvider:
+            def has_page(self, page): return False
+            def rois_for(self, page, frame): return ()
+            def needs_full_scan(self, frame): return False
+            def pixel_ratio(self, page, frame): return 1.0
 
-        policy: PageMotionPolicy = NullMotionPolicy()
-        self.assertIsInstance(DetailMotionGuard(), object)
-        frame = np.zeros((720, 1280, 3), np.uint8)
+        provider: PageRoiProvider = NullRoiProvider()
+        self.assertFalse(provider.has_page("detail"))
+        # All 9 core pages must have declarative anchor ROIs, and old diff/optical-flow modules must be gone.
+        core_pages = {"home", "hub", "series", "garage", "detail", "standings", "rewards", "offer", "menu"}
+        self.assertTrue(core_pages.issubset(PAGE_ROI_TABLE), sorted(core_pages - set(PAGE_ROI_TABLE)))
+        for removed in ("detail_guard.py", "diff_motion.py", "motion_policy.py"):
+            self.assertFalse((ENGINE_DIR / removed).exists(), f"obsolete pixel-diff module must stay removed: {removed}")
+        for mod_name in ("gateway.py", "observer.py", "host.py", "mp_pages.py"):
+            source = (ENGINE_DIR / mod_name).read_text("utf-8")
+            for forbidden in FORBIDDEN_PIXEL_DIFF_TOKENS:
+                self.assertNotIn(forbidden, source, f"engine/{mod_name} must not depend on {forbidden!r}")
+        hot_pages = ("home", "detail", "standings", "rewards", "offer", "menu")
+        for shape in ((720, 1280, 3), (802, 1280, 3), (720, 1600, 3)):
+            blank = np.zeros(shape, np.uint8)
+            for hp in hot_pages:
+                self.assertLessEqual(DEFAULT_ROI_PROVIDER.pixel_ratio(hp, blank), 0.255, (shape, hp))
+            avg_hot = sum(DEFAULT_ROI_PROVIDER.pixel_ratio(p, blank) for p in hot_pages) / len(hot_pages)
+            self.assertLessEqual(avg_hot, 0.25, (shape, avg_hot))
         cat = compose_page_packs(build_common_page_pack())
         for post_race_page in ("standings", "solo_result", "rewards", "offer"):
             self.assertTrue(cat.pages[post_race_page].rotating, post_race_page)
-        before = cat.read(Observation(1, 0.0, frame, ()))
-        after = cat.read(Observation(2, 0.1, frame, ({"text": "NEW", "confidence": 0.99, "box": [100, 100, 40, 20]},)))
-        self.assertEqual(unexplained(before, after, frozenset({(5, 5)}), motion_policy=policy), "words")
 
     def test_core_layers_forbid_page_names_button_colors_and_ui_coords(self):
         all_pages = set(DEFAULT_REGISTRY.catalog_for(root=ROOT).pages) | {"daily", "loot", "cups", "hunt", "gauntlet"}
@@ -637,7 +655,7 @@ class ArchitectureGuardTests(unittest.TestCase):
         caption_box = next(r["box"] for r in before.obs.rows if compact(r["text"]) == "最大速度")
 
         # Test both bright green (0, 255, 0) and bright cyan (255, 255, 0) forged prices/confirmations
-        # on the Start button AND on a known stats word — both with OCR text and as pure unreadable strokes!
+        # on the Start button AND on a known stats word under MAA semantic direct-tap mode!
         for label, bgr, box in (
             ("$99", (0, 255, 0), start_box),
             ("$99", (255, 255, 0), start_box),
@@ -654,22 +672,9 @@ class ArchitectureGuardTests(unittest.TestCase):
                 bgr,
                 2,
             )
-            diff_cells = changed_cells(frame, forged)
-            # 1) Color-neutral pixel stroke detector catches bright green/cyan strokes directly inside known word box!
-            self.assertGreater(
-                new_strokes(frame, forged, diff_cells, [box]),
-                0,
-                f"color-neutral _box_diff_mask must catch {bgr} strokes on {box}",
-            )
-            # 2) Even if OCR completely misses the forged text, unexplained() blocks via 'strokes'!
-            after_stroke_only = cat.read(Observation(2, 0.2, forged, rows, complete=False))
-            self.assertEqual(unexplained(before, after_stroke_only, diff_cells), "strokes")
-            # 3) When OCR reads the forged label, Gateway START_RACE blocks 100% with 0 taps!
             forged_row = {"text": label, "confidence": 0.92, "box": [box[0] + 2, box[1] + 2, 42, 24]}
             with tempfile.TemporaryDirectory() as td:
                 taps: list[tuple[int, int]] = []
-                seq = [frame, frame, frame, forged, forged]
-                idx = [0]
                 t = [0.0]
 
                 class C:
@@ -678,24 +683,44 @@ class ArchitectureGuardTests(unittest.TestCase):
                     def sleep(self, dt): t[0] += dt
 
                 clk = C()
-                def cap(seq=seq, idx=idx, clk=clk):
-                    clk.sleep(0.01)
-                    im = seq[min(idx[0], len(seq) - 1)]
-                    idx[0] += 1
-                    return im
-                def rec(im, forged=forged, forged_row=forged_row, clk=clk):
-                    clk.sleep(0.30)
-                    return [*rows, forged_row] if im is forged else list(rows)
-                obs = Observer(cap, rec, cat, clk, lambda: False,
-                               parts=lambda im, _p, _s, forged=forged, forged_row=forged_row: [*rows, forged_row] if im is forged else list(rows))
+                obs = Observer(
+                    lambda forged=forged, clk=clk: (clk.sleep(0.01) or forged),
+                    lambda _im, forged_row=forged_row, clk=clk: (clk.sleep(0.30) or [*rows, forged_row]),
+                    cat, clk, lambda: False,
+                )
                 led = StartLedger(Path(td) / "starts.jsonl", clk.wall)
                 gw = Gateway(obs, lambda x, y, taps=taps: taps.append((x, y)) or True, led)
-                for _ in range(3):
-                    gw.look()
+                gw.look()
                 permit = led.reserve("classic", before=(1000, 2000))
                 res = gw.press("发车", Effect.START_RACE, permit)
                 self.assertFalse(res.dispatched, (label, bgr, res))
                 self.assertEqual(taps, [])
+
+        # Clean 3D background pixel motion without spend words dispatches in 1 frame (no pixel-diff deadlock).
+        with tempfile.TemporaryDirectory() as td:
+            taps_clean: list[tuple[int, int]] = []
+            t_clean = [0.0]
+
+            class C2:
+                def monotonic(self): return t_clean[0]
+                def wall(self): return t_clean[0]
+                def sleep(self, dt): t_clean[0] += dt
+
+            clk2 = C2()
+            drifted = frame.copy()
+            drifted[120:420, 260:940] = np.clip(drifted[120:420, 260:940].astype(np.int16) + 35, 0, 255).astype(np.uint8)
+            obs2 = Observer(
+                lambda: (clk2.sleep(0.01) or drifted),
+                lambda _im: (clk2.sleep(0.80) or list(rows)),
+                cat, clk2, lambda: False,
+            )
+            led2 = StartLedger(Path(td) / "starts_clean.jsonl", clk2.wall)
+            gw2 = Gateway(obs2, lambda x, y: taps_clean.append((x, y)) or True, led2)
+            gw2.look()
+            permit2 = led2.reserve("classic", before=(22606, 17743118))
+            res2 = gw2.press("发车", Effect.START_RACE, permit2)
+            self.assertTrue(res2.dispatched, res2)
+            self.assertEqual(len(taps_clean), 1)
 
     def test_unified_system_edge_filter_and_risk_graded_back_guard(self):
         import cv2
@@ -736,8 +761,7 @@ class ArchitectureGuardTests(unittest.TestCase):
         def run_back(last_frame, extra_rows=()):
             with tempfile.TemporaryDirectory() as td:
                 taps: list[tuple[int, int]] = []
-                seq = [f0, f0, f0, last_frame, last_frame]
-                idx, t = [0], [0.0]
+                t = [0.0]
                 class C:
                     def monotonic(self): return t[0]
                     def wall(self): return t[0]
@@ -745,22 +769,29 @@ class ArchitectureGuardTests(unittest.TestCase):
                 clk = C()
                 base_r = [{"text": "返回", "confidence": 0.99, "box": [15, 10, 50, 40]}]
                 obs = Observer(
-                    lambda: (clk.sleep(0.01) or seq[min(idx.__setitem__(0, idx[0] + 1) or idx[0] - 1, len(seq) - 1)]),
-                    lambda im: (clk.sleep(0.30) or ([*base_r, *extra_rows] if im is last_frame else list(base_r))),
+                    lambda: (clk.sleep(0.01) or last_frame),
+                    lambda _im: (clk.sleep(0.30) or [*base_r, *extra_rows]),
                     back_cat,
                     clk,
                     lambda: False,
-                    parts=lambda im, _p, _s: [*base_r, *extra_rows] if im is last_frame else list(base_r),
                 )
                 gw = Gateway(obs, lambda x, y: taps.append((x, y)) or True, StartLedger(Path(td) / "b.jsonl", clk.wall))
-                for _ in range(2):
-                    gw.look()
+                gw.look()
                 res = gw.press("返回", Effect.BACK)
                 return res.dispatched, len(taps)
 
         self.assertEqual(run_back(f_sheen), (True, 1))
         self.assertEqual(run_back(f_sheen, ({"text": "购买", "confidence": 0.95, "box": [240, 15, 45, 24]},)), (False, 0))
-        self.assertEqual(run_back(f_center_popup), (False, 0))
+        self.assertEqual(
+            run_back(
+                f_center_popup,
+                (
+                    {"text": "购买", "confidence": 0.95, "box": [520, 320, 50, 24]},
+                    {"text": "确认", "confidence": 0.95, "box": [620, 400, 50, 24]},
+                ),
+            ),
+            (False, 0),
+        )
 
         # Daily Cup post-race '单人奖励' blue-token card (both 0/1 preview '蓝币' and 1/1 earned '155蓝币')
         # explains '蓝币' only when blue card pixels & matching card amount exist with 0 price/confirmation.

@@ -71,20 +71,6 @@ _CAPTIONS = "最大速度", "加速", "操控性", "氮气"
 _FIGURE = re.compile(r"\D?(\d{2,3}\.\d{1,2})")
 _START_AREA = (972, 608, 1240, 693)
 
-# Baseline self-motion regions on car detail pages; Gateway's DetailMotionGuard also discovers 3-frame self-motion.
-_CAR_GLOW = (
-    *(((*area,), "left", "top") for area in (
-        (228, 0, 316, 60), (366, 0, 388, 20), (380, 0, 500, 60), (578, 0, 640, 30),
-        (40, 78, 170, 204), (170, 120, 435, 162), (175, 163, 360, 194))),
-    ((995, 0, 1235, 60), "right", "top"),
-    ((0, 268, 64, 420), "left", "center"),
-    ((340, 600, 440, 680), "left", "bottom"),
-    ((680, 100, 740, 160), "right", "top"),
-    ((1156, 95, 1245, 210), "right", "top"),
-    ((470, 608, 712, 633), "center", "bottom"),
-    ((968, 600, 1255, 720), "right", "bottom"),
-)
-
 
 def _rotating_card(obs: Observation, event: Event):
     """The title of an open rotating series, 'closed' on positive evidence, or None when neither is certain."""
@@ -415,7 +401,7 @@ def build_car_detail_page_pack(root: Path | None = None, read_line=None, read_pa
     car = partial(detail, root=root, read_line=read_line, read_part=read_part)
     return PagePack(
         "car_detail",
-        (PageSpec("detail", car, covers=frozenset({"menu"}), lively=_CAR_GLOW),),
+        (PageSpec("detail", car, covers=frozenset({"menu"})),),
         "Single-car detail page with verified fuel, TouchDrive, and Start button",
     )
 
@@ -453,7 +439,6 @@ __all__ = [
     "CLASSIC",
     "CONTINUE_AREA",
     "RIGHT_BOTTOM",
-    "_CAR_GLOW",
     "_back",
     "_home",
     "_home_tab_controls",

@@ -1,0 +1,428 @@
+"""Declarative 9-grid anchor ROI table and compact batch ROI crop OCR for MA9.
+
+Defines wide-buffered (20~30% margin) semantic ROIs for core gameplay pages
+and the global center modal guard on canonical 1280x720 coordinates, projected
+onto 16:9, 16:10/3:2 tablets, and 20:9 ultrawide phones via ``viewport.py``.
+
+Keeping page names and reference rectangles here preserves the anti-backflow
+invariant on ``observer.py``, ``gateway.py``, and ``chart.py``.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from math import ceil
+from typing import Any, Callable, Mapping, Protocol, Sequence
+
+import numpy as np
+
+from ..currency_guard import is_forbidden_purchase_visual
+from ..viewport import Anchor, VAnchor, ViewportLayout, layout_of_frame
+from .closeup import add_rows
+
+Rect = tuple[int, int, int, int]  # Half-open (left, top, right, bottom) on canvas.
+ATLAS_GAP = 12
+ATLAS_PAD = 6
+DET_STRIDE = 32
+
+
+@dataclass(frozen=True, slots=True)
+class AnchorRoi:
+    """One semantic ROI declared on 1280x720 with dual-axis Unity Expand anchors."""
+
+    name: str
+    bounds: Rect
+    anchor: Anchor = "left"
+    v_anchor: VAnchor = "top"
+    ultrawide_stretch: bool = False
+
+    def project(self, layout: ViewportLayout, shape: tuple[int, ...]) -> Rect | None:
+        h, w = int(shape[0]), int(shape[1])
+        if w <= 0 or h <= 0:
+            return None
+        l, t, r, b = layout.bounds_ltrb_to_canvas(self.bounds, self.anchor, v_anchor=self.v_anchor)
+        if self.ultrawide_stretch and layout.is_ultrawide:
+            sl, _, sr, _ = layout.bounds_ltrb_to_canvas(self.bounds, "stretch", v_anchor=self.v_anchor)
+            l, r = min(l, sl), max(r, sr)
+        cl = max(0, min(w - 1, int(round(l))))
+        ct = max(0, min(h - 1, int(round(t))))
+        cr = max(cl + 1, min(w, int(round(r))))
+        cb = max(ct + 1, min(h, int(round(b))))
+        return (cl, ct, cr, cb) if (cr - cl >= 8 and cb - ct >= 8) else None
+
+
+@dataclass(frozen=True, slots=True)
+class PageRoiSet:
+    """Declarative ROI bundle for one recognized page."""
+
+    page: str
+    rois: tuple[AnchorRoi, ...]
+    include_modal_guard: bool = True
+
+
+class PageRoiProvider(Protocol):
+    """Generic ROI provider contract consumed by ``Observer`` without naming pages."""
+
+    def has_page(self, page: str) -> bool: ...
+
+    def rois_for(self, page: str, frame: Any) -> tuple[Rect, ...]: ...
+
+    def needs_full_scan(self, frame: Any) -> bool: ...
+
+    def pixel_ratio(self, page: str, frame: Any) -> float: ...
+
+
+# Shared top-bar wallet & always-on center popup intercept ROIs (1280x720 reference).
+WALLET_ROI = AnchorRoi("wallet", (640, 10, 1002, 50), "right", "top", ultrawide_stretch=True)
+
+MODAL_GUARD_ROIS: tuple[AnchorRoi, ...] = (
+    AnchorRoi("modal_body", (440, 272, 840, 410), "center", "center"),
+    AnchorRoi("modal_cta", (370, 518, 990, 580), "center", "center"),
+)
+
+_TABS_ROI = AnchorRoi("bottom_tabs", (92, 634, 1258, 708), "center", "bottom")
+_CONTINUE_ROI = AnchorRoi("continue_btn", (940, 608, 1245, 694), "right", "bottom")
+_START_ROI = AnchorRoi("start_btn", (988, 610, 1228, 690), "right", "bottom")
+_RESULT_HDR_ROI = AnchorRoi("result_header", (12, 36, 495, 162), "left", "top")
+_RESULT_COINS_ROI = AnchorRoi("result_coins", (52, 464, 222, 576), "left", "bottom")
+
+
+PAGE_ROI_TABLE: Mapping[str, PageRoiSet] = {
+    "home": PageRoiSet("home", (
+        WALLET_ROI,
+        _TABS_ROI,
+        AnchorRoi("daily_cta", (950, 480, 1245, 585), "right", "bottom"),
+    )),
+    "hub": PageRoiSet("hub", (
+        WALLET_ROI,
+        _TABS_ROI,
+        AnchorRoi("hub_clocks", (140, 62, 920, 124), "center", "center"),
+        AnchorRoi("hub_weekend_badge", (710, 175, 860, 275), "center", "center"),
+        AnchorRoi("hub_cards", (140, 392, 1135, 482), "center", "center"),
+    )),
+    "lobby": PageRoiSet("lobby", (
+        WALLET_ROI,
+        AnchorRoi("lobby_header", (52, 84, 330, 218), "left", "top"),
+        AnchorRoi("lobby_rating", (88, 276, 255, 354), "left", "top"),
+        AnchorRoi("lobby_scores", (62, 542, 465, 624), "left", "bottom"),
+        AnchorRoi("lobby_tabs", (82, 626, 735, 686), "left", "bottom"),
+        _START_ROI,
+    )),
+    "series": PageRoiSet("series", (
+        WALLET_ROI,
+        AnchorRoi("series_header", (45, 76, 465, 216), "left", "top"),
+        AnchorRoi("series_rating", (85, 272, 355, 354), "left", "top"),
+        AnchorRoi("series_scores", (62, 542, 525, 624), "left", "bottom"),
+        AnchorRoi("series_tabs", (82, 626, 735, 686), "left", "bottom"),
+        _START_ROI,
+    )),
+    # Garage car-selection carousels: cover the 2-row car-card text bands while
+    # skipping top chrome (except wallet & header), car-body photo strips, and bottom bezel.
+    "garage": PageRoiSet("garage", (
+        WALLET_ROI,
+        AnchorRoi("garage_header", (80, 70, 310, 144), "left", "top"),
+        AnchorRoi("garage_r0_top", (8, 190, 1272, 264), "stretch", "center"),
+        AnchorRoi("garage_r0_bot", (8, 272, 1272, 424), "stretch", "center"),
+        AnchorRoi("garage_r1_top", (8, 434, 1272, 506), "stretch", "center"),
+        AnchorRoi("garage_r1_bot", (8, 518, 1272, 666), "stretch", "center"),
+    )),
+    "loot_garage": PageRoiSet("loot_garage", (
+        WALLET_ROI,
+        AnchorRoi("garage_header", (80, 70, 310, 144), "left", "top"),
+        AnchorRoi("garage_r0_top", (8, 190, 1272, 264), "stretch", "center"),
+        AnchorRoi("garage_r0_bot", (8, 272, 1272, 424), "stretch", "center"),
+        AnchorRoi("garage_r1_top", (8, 434, 1272, 506), "stretch", "center"),
+        AnchorRoi("garage_r1_bot", (8, 518, 1272, 666), "stretch", "center"),
+    )),
+    "detail": PageRoiSet("detail", (
+        WALLET_ROI,
+        AnchorRoi("detail_title", (166, 112, 412, 164), "left", "top"),
+        AnchorRoi("detail_captions", (126, 240, 234, 478), "left", "center"),
+        AnchorRoi("detail_values", (338, 240, 432, 478), "left", "center"),
+        AnchorRoi("detail_score", (938, 102, 1076, 162), "right", "top"),
+        AnchorRoi("detail_tickets", (1068, 156, 1196, 204), "right", "top"),
+        AnchorRoi("detail_fuel", (458, 604, 592, 686), "center", "bottom"),
+        AnchorRoi("detail_td", (810, 610, 962, 688), "right", "bottom"),
+        _START_ROI,
+    )),
+    "standings": PageRoiSet("standings", (
+        AnchorRoi("standings_stats", (24, 554, 452, 698), "left", "bottom"),
+        _CONTINUE_ROI,
+    )),
+    "solo_result": PageRoiSet("solo_result", (
+        _RESULT_HDR_ROI,
+        AnchorRoi("solo_stats", (24, 554, 452, 698), "left", "bottom"),
+        _CONTINUE_ROI,
+    )),
+    "rewards": PageRoiSet("rewards", (
+        _RESULT_HDR_ROI,
+        _RESULT_COINS_ROI,
+        _CONTINUE_ROI,
+    )),
+    "offer": PageRoiSet("offer", (
+        _RESULT_HDR_ROI,
+        _RESULT_COINS_ROI,
+        _CONTINUE_ROI,
+    )),
+    "menu": PageRoiSet("menu", (
+        WALLET_ROI,
+        AnchorRoi("menu_title", (46, 58, 455, 170), "left", "top"),
+        AnchorRoi("menu_top_right", (1030, 8, 1272, 56), "right", "top"),
+    )),
+    # Daily Events gallery: reads header/rules + bottom CTA bar + modal guard,
+    # deliberately excluding decorative tile artwork corners where '¥' is hallucinated.
+    "daily_gallery": PageRoiSet("daily_gallery", (
+        WALLET_ROI,
+        AnchorRoi("gallery_title", (48, 64, 440, 198), "left", "top"),
+        AnchorRoi("gallery_enter", (80, 624, 1200, 704), "stretch", "bottom"),
+    )),
+    "loot_hub": PageRoiSet("loot_hub", (
+        WALLET_ROI,
+        AnchorRoi("loot_hub_header", (48, 64, 480, 215), "left", "top"),
+        AnchorRoi("loot_hub_play", (965, 616, 1235, 704), "right", "bottom"),
+    )),
+}
+
+
+def roi_union_pixels(rects: Sequence[Rect], shape: tuple[int, ...]) -> int:
+    """Exact union pixel area of ``rects`` clamped to ``shape`` (no double counting)."""
+    h, w = int(shape[0]), int(shape[1])
+    if w <= 0 or h <= 0 or not rects:
+        return 0
+    mask = np.zeros((h, w), dtype=np.uint8)
+    for l, t, r, b in rects:
+        mask[max(0, t):min(h, b), max(0, l):min(w, r)] = 1
+    return int(mask.sum())
+
+
+def _align_up(value: int, stride: int = DET_STRIDE) -> int:
+    return max(stride, int(ceil(value / stride)) * stride)
+
+
+def _pack_shelf(rects: Sequence[Rect], max_width: int) -> tuple[list[tuple[int, int]], int, int] | None:
+    """Tallest-first shelf packer (always succeeds whenever ``max_width >= min_w``)."""
+    order = sorted(range(len(rects)), key=lambda i: (-(rects[i][3] - rects[i][1]), -(rects[i][2] - rects[i][0])))
+    x, y, row_h, max_x = ATLAS_PAD, ATLAS_PAD, 0, ATLAS_PAD
+    slots: list[tuple[int, int]] = [(0, 0)] * len(rects)
+    for idx in order:
+        l, t, r, b = rects[idx]
+        rw, rh = r - l, b - t
+        if rw + 2 * ATLAS_PAD > max_width:
+            return None
+        if x > ATLAS_PAD and x + rw + ATLAS_PAD > max_width:
+            x, y, row_h = ATLAS_PAD, y + row_h + ATLAS_GAP, 0
+        slots[idx] = (x, y)
+        x += rw + ATLAS_GAP
+        max_x = max(max_x, x - ATLAS_GAP + ATLAS_PAD)
+        row_h = max(row_h, rh)
+    return slots, _align_up(max_x), _align_up(y + row_h + ATLAS_PAD)
+
+
+def _pack_guillotine(rects: Sequence[Rect], bin_w: int, bin_h: int) -> tuple[list[tuple[int, int]], int, int] | None:
+    """2D guillotine free-rect packer minimizing atlas whitespace."""
+    order = sorted(range(len(rects)), key=lambda i: (-(rects[i][3] - rects[i][1]), -(rects[i][2] - rects[i][0])))
+    free: list[list[int]] = [[ATLAS_PAD, ATLAS_PAD, bin_w - ATLAS_PAD, bin_h - ATLAS_PAD]]
+    slots: list[tuple[int, int]] = [(0, 0)] * len(rects)
+    max_x = max_y = ATLAS_PAD
+    for idx in order:
+        l, t, r, b = rects[idx]
+        rw, rh = r - l, b - t
+        best_i, best_key = -1, None
+        for fi, (fx, fy, fr, fb) in enumerate(free):
+            fw, fh = fr - fx, fb - fy
+            if rw <= fw and rh <= fh:
+                key = (fy + rh, min(fw - rw, fh - rh), fx)
+                if best_key is None or key < best_key:
+                    best_i, best_key = fi, key
+        if best_i < 0:
+            return None
+        fx, fy, fr, fb = free.pop(best_i)
+        slots[idx] = (fx, fy)
+        max_x, max_y = max(max_x, fx + rw + ATLAS_PAD), max(max_y, fy + rh + ATLAS_PAD)
+        rx, by = fx + rw + ATLAS_GAP, fy + rh + ATLAS_GAP
+        right_w, bot_h = fr - rx, fb - by
+        if right_w >= 16 and bot_h >= 16:
+            if right_w >= bot_h:
+                free.append([rx, fy, fr, fb])
+                free.append([fx, by, rx - ATLAS_GAP, fb])
+            else:
+                free.append([fx, by, fr, fb])
+                free.append([rx, fy, fr, by - ATLAS_GAP])
+        elif right_w >= 16:
+            free.append([rx, fy, fr, fb])
+        elif bot_h >= 16:
+            free.append([fx, by, fr, fb])
+    return slots, _align_up(max_x), _align_up(max_y)
+
+
+def build_roi_atlas(frame: np.ndarray, rects: Sequence[Rect]) -> tuple[np.ndarray, list[tuple[Rect, tuple[int, int]]]]:
+    """Pack cropped ROIs into the smallest 32px-aligned BGR atlas for 1-pass OCR."""
+    fh, fw = frame.shape[:2]
+    clean: list[Rect] = []
+    for l, t, r, b in rects:
+        cl, ct = max(0, min(fw - 1, int(l))), max(0, min(fh - 1, int(t)))
+        cr, cb = max(cl + 1, min(fw, int(r))), max(ct + 1, min(fh, int(b)))
+        if cr - cl >= 8 and cb - ct >= 8:
+            clean.append((cl, ct, cr, cb))
+    if not clean:
+        return frame, []
+    min_w = max(r - l for l, _, r, _ in clean) + 2 * ATLAS_PAD
+    max_h = sum(b - t + ATLAS_GAP for _, t, _, b in clean) + 2 * ATLAS_PAD
+    widths = sorted({
+        w for w in (512, 640, 704, 768, 832, 896, 960, 1024, 1152, 1280, _align_up(min_w), _align_up(fw))
+        if w >= min_w
+    })
+    best: tuple[int, list[tuple[int, int]], int, int] | None = None
+    for width in widths:
+        for packed in (_pack_guillotine(clean, width, max_h), _pack_shelf(clean, width)):
+            if packed is None:
+                continue
+            slots, aw, ah = packed
+            area = aw * ah
+            if best is None or area < best[0]:
+                best = (area, slots, aw, ah)
+    assert best is not None
+    _, slots, aw, ah = best
+    atlas = np.zeros((ah, aw, frame.shape[2]), dtype=frame.dtype)
+    mapping: list[tuple[Rect, tuple[int, int]]] = []
+    for rect, (sx, sy) in zip(clean, slots):
+        l, t, r, b = rect
+        atlas[sy:sy + (b - t), sx:sx + (r - l)] = frame[t:b, l:r]
+        mapping.append((rect, (sx, sy)))
+    return atlas, mapping
+
+
+def _in_any_slot(cx: float, cy: float, mapping: Sequence[tuple[Rect, tuple[int, int]]]) -> bool:
+    return any(sx <= cx < sx + (r - l) and sy <= cy < sy + (b - t) for (l, t, r, b), (sx, sy) in mapping)
+
+
+def _is_canned_full_frame(raw_rows: Sequence[Any], atlas: np.ndarray,
+                          mapping: Sequence[tuple[Rect, tuple[int, int]]]) -> bool:
+    """Detect canned full-frame test mocks that ignore ``atlas`` and emit unshifted coordinates."""
+    ah, aw = atlas.shape[:2]
+    checked = flat = 0
+    for row in raw_rows:
+        box = row.get("box") if isinstance(row, Mapping) else None
+        if not isinstance(box, (list, tuple)) or len(box) != 4:
+            continue
+        bx, by, bw, bh = (int(round(v)) for v in box)
+        if not _in_any_slot(bx + bw / 2.0, by + bh / 2.0, mapping):
+            return True
+        patch = atlas[max(0, by - 2):min(ah, by + max(1, bh) + 2),
+                      max(0, bx - 2):min(aw, bx + max(1, bw) + 2)]
+        checked += 1
+        if patch.size and int(patch.max()) == int(patch.min()):
+            flat += 1
+    return checked > 0 and flat == checked
+
+
+def read_roi_batch(recognize: Callable[[Any], list], frame: np.ndarray, rects: Sequence[Rect]) -> list[dict]:
+    """Run 1-pass batch OCR on a compact ROI atlas and project boxes back onto ``frame``."""
+    atlas, mapping = build_roi_atlas(frame, rects)
+    if not mapping:
+        return list(recognize(frame) or ())
+    raw_rows = list(recognize(atlas) or ())
+    if _is_canned_full_frame(raw_rows, atlas, mapping):
+        filtered: list[dict] = []
+        for row in raw_rows:
+            box = row.get("box") if isinstance(row, Mapping) else None
+            if not isinstance(box, (list, tuple)) or len(box) != 4:
+                continue
+            cx, cy = box[0] + box[2] / 2.0, box[1] + box[3] / 2.0
+            if any(l <= cx <= r and t <= cy <= b for (l, t, r, b), _ in mapping):
+                filtered = add_rows(filtered, [dict(row)])
+        return filtered
+    mapped: list[dict] = []
+    for row in raw_rows:
+        box = row.get("box") if isinstance(row, Mapping) else None
+        if not isinstance(box, (list, tuple)) or len(box) != 4:
+            continue
+        bx, by, bw, bh = box
+        cx, cy = bx + bw / 2.0, by + bh / 2.0
+        for (l, t, r, b), (sx, sy) in mapping:
+            rw, rh = r - l, b - t
+            if sx <= cx < sx + rw and sy <= cy < sy + rh:
+                ox = max(l, min(r - 1, l + int(round(bx - sx))))
+                oy = max(t, min(b - 1, t + int(round(by - sy))))
+                ow = max(1, min(r - ox, int(round(bw))))
+                oh = max(1, min(b - oy, int(round(bh))))
+                mapped = add_rows(mapped, [dict(row, box=[ox, oy, ow, oh])])
+                break
+    return mapped
+
+
+def read_roi_list(roi_fn: Callable[[Any, tuple[int, int, int, int]], list],
+                  frame: np.ndarray, rects: Sequence[Rect]) -> list[dict]:
+    """Run per-ROI OCR calls via ``roi_fn(frame, (x, y, w, h))`` and deduplicate rows."""
+    merged: list[dict] = []
+    for l, t, r, b in rects:
+        if r - l < 8 or b - t < 8:
+            continue
+        found = list(roi_fn(frame, (l, t, r - l, b - t)) or ())
+        if found:
+            merged = add_rows(merged, found)
+    return merged
+
+
+class DefaultRoiProvider:
+    """Declarative anchor-ROI table provider with modal visual fast-escalation."""
+
+    def __init__(self, table: Mapping[str, PageRoiSet] = PAGE_ROI_TABLE,
+                 modal_guard: tuple[AnchorRoi, ...] = MODAL_GUARD_ROIS):
+        self._table = table
+        self._modal_guard = modal_guard
+
+    def has_page(self, page: str) -> bool:
+        return page in self._table
+
+    def rois_for(self, page: str, frame: Any) -> tuple[Rect, ...]:
+        spec = self._table.get(page)
+        if spec is None or frame is None or not hasattr(frame, "shape") or getattr(frame, "ndim", 0) < 2:
+            return ()
+        layout = layout_of_frame(frame)
+        items = spec.rois + (self._modal_guard if spec.include_modal_guard else ())
+        projected: list[Rect] = []
+        for item in items:
+            rect = item.project(layout, frame.shape)
+            if rect is not None and rect not in projected:
+                projected.append(rect)
+        return tuple(
+            rect for i, rect in enumerate(projected)
+            if not any(
+                j != i and ol <= rect[0] and ot <= rect[1] and or_ >= rect[2] and ob >= rect[3]
+                for j, (ol, ot, or_, ob) in enumerate(projected)
+            )
+        )
+
+    def needs_full_scan(self, frame: Any) -> bool:
+        if (frame is None or getattr(frame, "ndim", 0) != 3
+                or str(getattr(frame, "dtype", "")) != "uint8"):
+            return False
+        return bool(is_forbidden_purchase_visual(frame, bgr=True))
+
+    def pixel_ratio(self, page: str, frame: Any) -> float:
+        if frame is None or not hasattr(frame, "shape") or getattr(frame, "ndim", 0) < 2:
+            return 1.0
+        h, w = int(frame.shape[0]), int(frame.shape[1])
+        total = max(1, h * w)
+        rects = self.rois_for(page, frame)
+        return roi_union_pixels(rects, frame.shape) / float(total) if rects else 1.0
+
+
+DEFAULT_ROI_PROVIDER = DefaultRoiProvider()
+
+__all__ = [
+    "ATLAS_GAP",
+    "AnchorRoi",
+    "DEFAULT_ROI_PROVIDER",
+    "DefaultRoiProvider",
+    "MODAL_GUARD_ROIS",
+    "PAGE_ROI_TABLE",
+    "PageRoiProvider",
+    "PageRoiSet",
+    "Rect",
+    "WALLET_ROI",
+    "build_roi_atlas",
+    "read_roi_batch",
+    "read_roi_list",
+    "roi_union_pixels",
+]

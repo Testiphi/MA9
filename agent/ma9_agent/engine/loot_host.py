@@ -160,6 +160,7 @@ class LootHost:
             read_line=lambda roi: self.host.read_line(self.host.shown, roi),
             switch_td_on=lambda: switch_detail_touchdrive_on(self.host),
         )
+        self.host.observer.invalidate_cache()
         picked = picker.pick(run)
         self._last_car_facts = dict(picked.facts)
         if picked.status.value != "ready":

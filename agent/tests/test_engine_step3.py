@@ -18,9 +18,9 @@ from engine_kit import EPOCH, VirtualClock
 from test_engine_pages import J50, ROOT, shot
 from ma9_agent.engine.chart import Budget, Chart, Engine, Finish, Press, State, Wait
 from ma9_agent.engine.dashboard_data import build_dashboard_snapshot
-from ma9_agent.engine.diff_motion import StaticSkipPolicy
 from ma9_agent.engine.evidence import Control, Observation, PageCatalog, PageRead, PageSpec, Risk
 from ma9_agent.engine.gateway import Effect, Gateway, Observer
+from ma9_agent.engine.page_rois import DEFAULT_ROI_PROVIDER
 from ma9_agent.engine.ledger import BOOKED, UNRESOLVED, Receipt, StartLedger
 from ma9_agent.engine.loot_pages import build_daily_loot_page_pack
 from ma9_agent.engine.mp_pages import multiplayer_pages
@@ -53,6 +53,8 @@ def _make_rendered_lobby_frame(width: int = 1280, height: int = 720) -> np.ndarr
 
 
 class ControlledStaticOcrSkipTests(unittest.TestCase):
+    """Anchor-ROI Observer hot path, modal escalation, foreign_input invalidation, and Purse safety."""
+
     def _lobby_catalog(self) -> PageCatalog:
         spec = PageSpec(
             "lobby",
@@ -65,94 +67,94 @@ class ControlledStaticOcrSkipTests(unittest.TestCase):
         )
         return PageCatalog((spec,), visual=lambda _f: False)
 
-    def test_stationary_lobby_reduces_ocr_by_80_percent_and_caps_skip_window(self):
+    def test_known_page_batch_roi_cuts_pixels_and_two_miss_recovers_full_frame(self):
         clock = VirtualClock()
-        frame = _make_rendered_lobby_frame()
-        base_rows = [
-            {"text": "世界系列赛", "confidence": 0.99, "box": [120, 180, 160, 36]},
-            {"text": "开始", "confidence": 0.99, "box": [1060, 632, 100, 36]},
+        detail_frame, detail_rows = shot(J50)
+        stand_frame, stand_rows = shot("结算_成绩")
+        stream = [
+            (detail_frame, detail_rows),
+            (detail_frame, detail_rows),
+            (detail_frame, detail_rows),
+            (stand_frame, stand_rows),
+            (stand_frame, stand_rows),
         ]
-        calls = [0]
+        idx = [0]
 
         def capture():
-            clock.sleep(0.35)
-            return frame.copy()
+            clock.sleep(0.05)
+            item = stream[min(idx[0], len(stream) - 1)]
+            idx[0] += 1
+            return item[0].copy()
 
-        def recognize(_im):
-            calls[0] += 1
-            clock.sleep(0.25)
-            return list(base_rows)
+        def full_rec(_im):
+            clock.sleep(0.45)
+            return list(stream[idx[0] - 1][1])
 
-        obs = Observer(capture, recognize, self._lobby_catalog(), clock, lambda: False)
-        seen_list = [obs.look() for _ in range(15)]
-        # Max 4 consecutive skips per real OCR read -> 15 looks = 3 real OCR calls + 12 skips (80% saved)!
-        self.assertEqual(obs.ocr_calls, 3)
-        self.assertEqual(obs.ocr_skips, 12)
-        self.assertEqual(calls[0], 3)
-        self.assertFalse(seen_list[0].obs.ocr_reused)
-        self.assertTrue(seen_list[1].obs.ocr_reused)
-        self.assertEqual(seen_list[1].obs.reused_from, seen_list[0].obs.seq)
-        # Ensure full-frame OCR duration metric was not overwritten by ~0ms skipped frames.
-        self.assertAlmostEqual(obs.reading, 0.25, places=3)
+        def batch_rec(_im, rects):
+            clock.sleep(0.10)
+            rows = stream[idx[0] - 1][1]
+            return [
+                dict(r) for r in rows
+                if any(l <= r["box"][0] + r["box"][2] / 2 <= r_ and t <= r["box"][1] + r["box"][3] / 2 <= b
+                       for l, t, r_, b in rects)
+            ]
 
-        # Exceeding max_window_s (2.2s) forces a fresh full-frame OCR even when skips < 4.
-        clock.sleep(2.5)
-        after_window = obs.look()
-        self.assertFalse(after_window.obs.ocr_reused)
-        self.assertEqual(obs.ocr_calls, 4)
+        cat = PageCatalog(multiplayer_pages(ROOT))
+        obs = Observer(capture, full_rec, cat, clock, lambda: False,
+                       batch_roi=batch_rec, roi_provider=DEFAULT_ROI_PROVIDER)
+        s1 = obs.look()
+        self.assertEqual((s1.page, obs.last_roi_mode, obs.full_ocr_calls, obs.roi_ocr_calls), ("detail", "full", 1, 0))
+        s2 = obs.look()
+        self.assertEqual((s2.page, obs.last_roi_mode, obs.full_ocr_calls, obs.roi_ocr_calls), ("detail", "roi", 1, 1))
+        self.assertLessEqual(obs.last_pixel_ratio, 0.255)
+        s3 = obs.look()
+        self.assertEqual((s3.page, obs.last_roi_mode, obs.roi_ocr_calls), ("detail", "roi", 2))
+        s4 = obs.look()  # Silent jump -> miss #1
+        self.assertEqual((s4.page, obs.full_ocr_calls), (None, 1))
+        s5 = obs.look()  # Miss #2 -> auto L2 full-frame recovery!
+        self.assertEqual((s5.page, obs.last_roi_mode, obs.full_ocr_calls), ("standings", "full", 2))
 
-    def test_faint_price_buy_badge_or_modal_dim_anywhere_100_percent_breaks_static_cache(self):
-        for width, height in ((1280, 720), (1920, 1080)):
+    def test_faint_price_buy_badge_or_modal_dim_anywhere_100_percent_escalates_l1_to_l2(self):
+        for width, height in ((1280, 720), (1280, 802)):
             base = _make_rendered_lobby_frame(width, height)
-
-            faint_99 = base.copy()
-            cv2.putText(faint_99, "$99", (width - 96, height - 38),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.42, (40, 40, 40), 1)  # +12 faint contrast!
-
-            faint_buy = base.copy()
-            cv2.putText(faint_buy, "BUY", (26, 86),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.42, (40, 40, 40), 1)  # +12 faint contrast!
-
-            faint_badge = base.copy()
-            faint_badge[14:22, width - 22:width - 14] = (58, 52, 68)     # 8x8 corner badge!
-
-            modal_dim = np.clip(base.astype(np.int16) - 4, 0, 255).astype(np.uint8)
-
+            dy = (height - 720) // 2
             cases = (
-                ("faint_$99", faint_99, {"text": "$99", "confidence": 0.91, "box": [width - 96, height - 52, 48, 22]}),
-                ("faint_BUY", faint_buy, {"text": "BUY", "confidence": 0.92, "box": [26, 68, 48, 22]}),
-                ("corner_badge", faint_badge, {"text": "购买", "confidence": 0.95, "box": [width - 60, 12, 44, 22]}),
-                ("modal_dim", modal_dim, {"text": "确认购买", "confidence": 0.96, "box": [500, 340, 96, 28]}),
+                ("center_$99", {"text": "$99", "confidence": 0.91, "box": [560, 320 + dy, 48, 22]}),
+                ("center_BUY", {"text": "BUY", "confidence": 0.92, "box": [560, 330 + dy, 48, 22]}),
+                ("center_buy_cn", {"text": "购买", "confidence": 0.95, "box": [560, 320 + dy, 48, 24]}),
+                ("modal_confirm", {"text": "确认购买", "confidence": 0.96, "box": [540, 535 + dy, 96, 28]}),
             )
-            for label, mutated_frame, injected_row in cases:
+            for label, injected_row in cases:
                 with self.subTest(res=f"{width}x{height}", hazard=label):
                     clock = VirtualClock()
-                    cur = {"frame": base}
-                    base_rows = [
-                        {"text": "世界系列赛", "confidence": 0.99, "box": [120, 180, 160, 36]},
-                        {"text": "开始", "confidence": 0.99, "box": [1060, 632, 100, 36]},
-                    ]
+                    cur = {"rows": [
+                        {"text": "世界系列赛", "confidence": 0.99, "box": [120, 140, 160, 36]},
+                        {"text": "开始", "confidence": 0.99, "box": [1060, height - 88, 100, 36]},
+                    ]}
 
-                    def cap(cur=cur, clock=clock):
-                        clock.sleep(0.25)
-                        return cur["frame"].copy()
+                    def batch_rec(_im, rects, cur=cur):
+                        return [
+                            dict(r) for r in cur["rows"]
+                            if any(l <= r["box"][0] + r["box"][2] / 2 <= r_ and t <= r["box"][1] + r["box"][3] / 2 <= b
+                                   for l, t, r_, b in rects)
+                        ]
 
-                    def rec(im, mutated_frame=mutated_frame, injected_row=injected_row, base_rows=base_rows):
-                        is_mut = not np.array_equal(im, base)
-                        return [*base_rows, injected_row] if is_mut else list(base_rows)
-
-                    obs = Observer(cap, rec, self._lobby_catalog(), clock, lambda: False)
+                    obs = Observer(
+                        lambda b=base, clock=clock: (clock.sleep(0.05) or b.copy()),
+                        lambda _im, cur=cur: list(cur["rows"]),
+                        self._lobby_catalog(), clock, lambda: False,
+                        batch_roi=batch_rec, roi_provider=DEFAULT_ROI_PROVIDER,
+                    )
                     s1 = obs.look()
+                    self.assertEqual((s1.page, obs.last_roi_mode), ("lobby", "full"))
                     s2 = obs.look()
-                    self.assertFalse(s1.obs.ocr_reused)
-                    self.assertTrue(s2.obs.ocr_reused)
-                    calls_before = obs.ocr_calls
+                    self.assertEqual((s2.page, obs.last_roi_mode), ("lobby", "roi"))
+                    calls_before = obs.full_ocr_calls
 
-                    # Inject faint anomaly on the very next frame!
-                    cur["frame"] = mutated_frame
+                    cur["rows"] = [*cur["rows"], injected_row]
                     s3 = obs.look()
-                    self.assertFalse(s3.obs.ocr_reused, f"{label} must break static cache")
-                    self.assertEqual(obs.ocr_calls, calls_before + 1)
+                    self.assertEqual(obs.last_roi_mode, "full", f"{label} must escalate L1 -> L2")
+                    self.assertEqual(obs.full_ocr_calls, calls_before + 1)
                     self.assertGreaterEqual(s3.risk.level, Risk.OFFER)
 
     def test_start_race_gateway_pre_delivery_foreign_input_and_purse_never_use_skipped_ocr(self):
@@ -164,26 +166,21 @@ class ControlledStaticOcrSkipTests(unittest.TestCase):
             obs = Observer(
                 lambda: (clock.sleep(0.22) or detail_frame.copy()),
                 lambda _im: (clock.sleep(0.10) or list(detail_rows)),
-                cat,
-                clock,
-                lambda: False,
+                cat, clock, lambda: False, roi_provider=DEFAULT_ROI_PROVIDER,
             )
             ledger = StartLedger(Path(td) / "starts.jsonl", clock.wall)
             gw = Gateway(obs, lambda x, y: taps.append((x, y)) or True, ledger)
 
-            # Detail page has Start control + playable/touchdrive facts -> 0 OCR skips EVER!
-            for _ in range(5):
+            for _ in range(3):
                 seen = gw.look()
                 self.assertFalse(seen.obs.ocr_reused)
                 gw.purse.read(seen.facts)
             self.assertEqual(obs.ocr_skips, 0)
-            self.assertEqual(obs.ocr_calls, 5)
+            self.assertEqual(obs.ocr_calls, 3)
 
             # Even if a synthetic reused Sighting were pushed, START_RACE review rejects reused frames!
             gw.tracker.reset()
-            reused_obs = Observation(99, clock.monotonic(), detail_frame, detail_rows, complete=True, ocr_reused=True)
-            reused_seen = cat.read(reused_obs)
-            for i in range(4):
+            for i in range(3):
                 clock.sleep(0.2)
                 gw.tracker.push(cat.read(Observation(100 + i, clock.monotonic(), detail_frame, detail_rows,
                                                      complete=True, ocr_reused=True)))
@@ -192,65 +189,47 @@ class ControlledStaticOcrSkipTests(unittest.TestCase):
             self.assertFalse(verdict.dispatched)
             self.assertEqual(verdict.reason, "unstable")
             ledger.cancel_unarmed("test")
-            del reused_seen
 
             # Purse 3-frame steady proof never advances vote count on ocr_reused frames.
             lobby_frame = _make_rendered_lobby_frame()
             lobby_rows = [
-                {"text": "世界系列赛", "confidence": 0.99, "box": [120, 180, 160, 36]},
+                {"text": "世界系列赛", "confidence": 0.99, "box": [120, 140, 160, 36]},
                 {"text": "开始", "confidence": 0.99, "box": [1060, 632, 100, 36]},
             ]
             obs_l = Observer(
-                lambda: (clock.sleep(0.25) or lobby_frame.copy()),
+                lambda: (clock.sleep(0.05) or lobby_frame.copy()),
                 lambda _im: list(lobby_rows),
-                self._lobby_catalog(),
-                clock,
-                lambda: False,
+                self._lobby_catalog(), clock, lambda: False, roi_provider=DEFAULT_ROI_PROVIDER,
             )
             gw_l = Gateway(obs_l, lambda x, y: taps.append((x, y)) or True, ledger)
-            # Directly calling obs_l.look() 4 times yields 1 real + 3 reused; feeding to Purse stays < STEADY (3)!
             gw_l.purse.interrupt()
-            for _ in range(4):
-                s = obs_l.look()
-                gw_l.purse.watch(s)
-            self.assertEqual(obs_l.ocr_calls, 1)
-            self.assertEqual(obs_l.ocr_skips, 3)
+            s = obs_l.look()
+            self.assertEqual(obs_l._roi_hint, "lobby")
+            for i in range(3):
+                gw_l.purse.watch(self._lobby_catalog().read(
+                    Observation(200 + i, clock.monotonic(), lobby_frame, lobby_rows, complete=True, ocr_reused=True)
+                ))
             self.assertFalse(gw_l.purse.has_steady)
             self.assertIsNone(gw_l.purse.read(s.facts))
 
-            # foreign_input() immediately invalidates Observer's static cache.
-            self.assertIsNotNone(obs_l._static_base)
+            # foreign_input() immediately clears Observer's page hint so next frame runs full L2 OCR.
             gw_l.foreign_input()
-            self.assertIsNone(obs_l._static_base)
+            self.assertIsNone(obs_l._roi_hint)
 
-            # Engine state with START_RACE forces OCR, while non-start waiting state skips OCR safely.
-            obs_e = Observer(
-                lambda: (clock.sleep(0.30) or lobby_frame.copy()),
-                lambda _im: list(lobby_rows),
-                self._lobby_catalog(),
-                clock,
-                lambda: False,
-                static_policy=StaticSkipPolicy(enabled=True, max_skips=4),
-            )
-            gw_e = Gateway(obs_e, lambda x, y: True, ledger)
+            # Engine waiting chart polls cleanly via L1 ROI without errors.
             wait_polls = [0]
 
             def wait_then_done(run, now):
                 wait_polls[0] += 1
-                if wait_polls[0] < 9:
-                    return Wait("waiting_match")
-                return Finish("done")
+                return Wait("waiting_match") if wait_polls[0] < 5 else Finish("done")
 
             chart = Chart(
                 "wait_demo",
                 "waiting",
-                states={
-                    "waiting": State("waiting", on={"lobby": wait_then_done}, budget=Budget(20, polls=30)),
-                },
+                states={"waiting": State("waiting", on={"lobby": wait_then_done}, budget=Budget(20, polls=30))},
             )
-            out = Engine(chart, gw_e, clock).run("classic")
+            out = Engine(chart, gw_l, clock).run("classic")
             self.assertEqual((out.kind, out.result), ("finished", "done"))
-            self.assertGreaterEqual(obs_e.ocr_skips, 5)
 
 
 class ResourceOverridePackTests(unittest.TestCase):

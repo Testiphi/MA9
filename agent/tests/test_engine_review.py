@@ -208,6 +208,7 @@ class ReviewTests(unittest.TestCase):
             gate = Gateway(observer, lambda x, y: taps.append((x, y)) or True, ledger)
             for _ in range(count):
                 gate.look()
+            clock.sleep(0.35)
             gate.press(action, effect, ledger.reserve("classic") if count == 3 else None)
         return taps
 
@@ -227,14 +228,14 @@ class ReviewTests(unittest.TestCase):
 
     def test_13_one_dangerous_frame_breaks_an_otherwise_stable_result(self):
         def hazard(i, n, f, r):
-            if i == 0:
+            if i == n:
                 r.append(dict(text="购买￥99确认", confidence=.99, box=[520, 260, 120, 30]))
             return f, r
         self.assertEqual(self.press("结算_成绩", "继续", Effect.CONTINUE, hazard), [])
 
     def test_14_missing_button_is_not_a_positive_observation(self):
         def missing(i, n, f, r):
-            return f, r if i else [w for w in r if w["text"] != "继续"]
+            return f, [w for w in r if w["text"] != "继续"] if i == n else r
         self.assertEqual(self.press("结算_成绩", "继续", Effect.CONTINUE, missing), [])
 
     def test_15_the_trade_caption_cannot_explain_a_separate_purchase_word(self):

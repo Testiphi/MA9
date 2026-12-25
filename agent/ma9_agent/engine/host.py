@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 import json
-import os
 from pathlib import Path
 import time
 from types import MappingProxyType, SimpleNamespace
@@ -28,9 +27,7 @@ from .classic_selection import (
     choose_classic_car,
     switch_detail_touchdrive_on,
 )
-from .closeup import read_places
 from .daily_flow import DailyJob, Hooks, Played
-from .diff_motion import StaticSkipPolicy
 from .evidence import Car, Sighting, Vote
 from .gateway import Gateway, Observer, Stopped
 from .ledger import ARMED, FINISHED, Balance, LedgerError, StartBlocked, StartLedger
@@ -38,6 +35,7 @@ from .loot_flow import LootJob
 from .loot_host import LootHost
 from .mode_plugin import DEFAULT_REGISTRY, ModeRegistry
 from .mp_flow import Choice, Drive, Goal, MultiplayerJob, Selection
+from .page_rois import DEFAULT_ROI_PROVIDER, read_roi_batch
 from .purse import Purse
 from .recovery import HOUR, Fault, FaultError, ladders, storage_failed
 from .session_hooks import _ON_BALANCE, _balance_before, _earned, _hooked, _unsure, _verified_car, classify
@@ -87,11 +85,12 @@ class Host:
         self.shown = None
         self.start_tap_wrapper = None
         self._last_client = None
-        raw_skip = os.environ.get("MA9_STATIC_OCR_SKIP", "").strip().lower()
-        skip_on = raw_skip not in ("0", "false", "no", "off")
-        self.observer = Observer(self.capture, self.read, self.catalog, self.clock, self.stopping,
-                                 parts=lambda *places: read_places(self.read, *places),
-                                 roi=self.read_part, static_policy=StaticSkipPolicy(enabled=skip_on))
+        self.observer = Observer(
+            self.capture, self.read, self.catalog, self.clock, self.stopping,
+            roi=self.read_part,
+            batch_roi=self.read_roi_batch,
+            roi_provider=DEFAULT_ROI_PROVIDER,
+        )
         self.gateway = Gateway(self.observer, self.tap, self.ledger, journal=self.journal)
 
     def stopping(self) -> bool:
@@ -113,6 +112,11 @@ class Host:
 
     def read_part(self, frame, roi) -> list[dict]:
         return self.read_area(None, frame, roi)
+
+    def read_roi_batch(self, frame, rects) -> list[dict]:
+        if self.stopping():
+            raise Stopped
+        return read_roi_batch(self.read, frame, rects)
 
     def read_line(self, frame, roi) -> list[dict]:
         return read_ocr_region(self.context, frame, roi, only_rec=True)

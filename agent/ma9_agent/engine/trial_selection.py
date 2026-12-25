@@ -73,6 +73,8 @@ def choose_trial_car(
     """Select the strongest eligible fuelled Trial car via ``CarPicker`` (zero Start taps)."""
     if failed := _open_trial_garage(host):
         return failed, {"phase": failed.reason}
+    # Clear page ROI hint so CarPicker's initial garage card scan reads full visible car rows.
+    host.observer.invalidate_cache()
 
     reread_roi = lambda roi: host.read_part(host.shown, roi)
     read_line = lambda roi: host.read_line(host.shown, roi)

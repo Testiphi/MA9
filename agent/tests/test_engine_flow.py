@@ -61,7 +61,7 @@ class CampaignTests(unittest.TestCase):
         week = self.check(simulate(5, 8, person=6.0, retry_refused=True))
         self.assertGreater(sum(week.rounds.values()), 800)
         cups = Counter(sim.game_day(e.opened) for e in week.starts.values()
-                       if e.job == "daily.cups" and e.phase not in (L.CANCELLED, L.REJECTED))
+                       if e.job == "daily.cups" and e.phase not in (L.CANCELLED, L.REJECTED, L.RELEASED))
         self.assertGreater(len(cups), 5)
         self.assertEqual(max(cups.values()), 5)      # Five tickets each day, and none is ever asked for twice.
         self.assertLess(week.count(L.RELEASED, L.UNRESOLVED) / len(week.starts), .03)
