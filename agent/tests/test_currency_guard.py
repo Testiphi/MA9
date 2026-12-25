@@ -60,6 +60,25 @@ def _synthetic_spend_modal_bgr() -> np.ndarray:
 
 
 class CurrencyGuardPixelTest(unittest.TestCase):
+    def test_trade_symbol_geometry_is_measured_at_both_canvas_heights(self):
+        from ma9_agent.currency_guard import red_trade_icon
+        import numpy as np
+        for h in (720, 802):
+            f = np.zeros((h, 1280, 3), np.uint8)
+            top = 517+(h-720)//2
+            red = (55,30,240)
+            stamp = f[top+1:top+19,621:639]
+            stamp[:] = red
+            stamp[4:6,4:15] = stamp[6:15,8:11] = 0
+            self.assertEqual(red_trade_icon(f,640,top,[1.]), 630)
+            self.assertIsNone(red_trade_icon(f,654,top,[1.]))
+            self.assertIsNone(red_trade_icon(f,640,top+4,[1.]))
+            stamp[:] = red
+            self.assertIsNone(red_trade_icon(f,640,top,[1.]))
+            stamp[:] = (220,100,20)
+            stamp[4:6,4:15] = stamp[6:15,8:11] = 0
+            self.assertIsNone(red_trade_icon(f,640,top,[1.]))
+
     def test_trade_hollow_t_requires_complete_rim_cap_and_stem(self):
         from ma9_agent.currency_guard import _hollow_trade_center
         import numpy as np

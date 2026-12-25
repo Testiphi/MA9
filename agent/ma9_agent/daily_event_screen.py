@@ -102,9 +102,15 @@ def vehicle_key(title):
 
 def identify(title, vehicles, grade=None):
     """No fuzzy matching, particularly for LE/LEGO variants and short model codes."""
-    name = vehicle_key(title)
-    matches = [v["title"] for v in vehicles if (not grade or v["class"] == grade)
-               and key(v["title"]).replace("o", "0") == name.replace("o", "0")]
+    name = vehicle_key(title).replace("o", "0")
+    matches = [
+        v["title"] for v in vehicles
+        if (not grade or v["class"] == grade)
+        and name in {
+            key(v["title"]).replace("o", "0"),
+            key(compact(v["title"])).replace("o", "0"),
+        }
+    ]
     return matches[0] if name and len(matches) == 1 else None
 
 
@@ -363,7 +369,7 @@ def solo_hub_button(frame, rows, text, title):
         return button(rows, "比赛", rect, frame=frame)
 
 
-def selected_loot(frame, text, images):
+def selected_loot(frame, text, images, *, minimum=0.):
     """The rules panel replaces featured rewards on the zero-ticket card."""
     if "每日车辆战利品" not in text or "活动规则" not in text:
         return None
@@ -371,7 +377,7 @@ def selected_loot(frame, text, images):
     tall = layout.canvas_height > 730
     dy = layout.extra_height // 2
     rect = (80, 110, 410, 210+dy) if tall else (90, 115, 380, 192+dy)
-    threshold = .86 if tall else .90
+    threshold = max(minimum, .86 if tall else .90)
     try:
         peak = template_peak(frame, images/"daily_loot", "free",
                              layout.bounds_ltrb_to_canvas(rect, "left"), unique_above=threshold)
@@ -380,6 +386,135 @@ def selected_loot(frame, text, images):
     except (OSError, ValueError, cv2.error) as exc:
         raise RuntimeError("missing template") from exc
     return peak.center if peak and peak.score >= threshold else None
+
+
+def _live_loot_clock(rows, badge):
+    """One active countdown immediately to the left of the verified zero-cost badge."""
+    from .screen_evidence import only
+    x, y = badge
+    line = list(rows.region((x-215, y-21, x+58, y+21), 0))
+    timer = only(w for w in line if w.x < x-34)
+    if not timer or timer.score < .94 or abs(timer.y-y) > 6:
+        return False
+    digits = "".join(re.findall(r"\d", "".join(w.text for w in line if w != timer)))
+    if digits not in ("", "0"):
+        return False
+    match = re.fullmatch(r"([0-9]{1,2})(小时|分)([0-5][0-9])(分|秒)", timer.text)
+    if not match:
+        return False
+    hi, unit, lo, suffix = match.groups()
+    limit = {("小时","分"): 24, ("分","秒"): 60}.get((unit, suffix), 0)
+    return int(hi) < limit and int(hi)+int(lo) > 0
+
+
+def dark_art_patch(frame, box):
+    """The disputed area must remain dark and free of sharp lettering on every read."""
+    if (not isinstance(box, (tuple, list)) or len(box) != 4
+            or any(type(n) is not int for n in box)):
+        return False
+    x, y, w, h = box
+    height, width = frame.shape[:2]
+    # Keep all ticket, wallet, carousel and action bands outside the review.
+    if (not 12 <= h <= 46 or not 10 <= w <= h * 1.5 or x < 8 or x + w + 8 > width
+            or y < height * .32 or y + h > height - 312):
+        return False
+    patch = frame[y-6:y+h+6, x-6:x+w+6]
+    gray = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY)
+    return (patch.max() < 100 and gray.max() < 40 and gray.std() < 8
+            and cv2.absdiff(gray[:-1], gray[1:]).max() < 16
+            and cv2.absdiff(gray[:, :-1], gray[:, 1:]).max() < 16)
+
+
+def disputed_background_amount(frame, rows):
+    """Only identify a reason to wait. No row from this frame can authorize input."""
+    from .screen_evidence import compact, confidence, only
+    from .screen_risk import price_near, risk_words
+    cues = risk_words(rows)
+    if len(cues) != 1 or not re.fullmatch(r"0[元円]", cues[0]):
+        return None
+    mark = only(w for w in rows if cues[0] in compact(w.get("text")))
+    if mark is None or not 0 < confidence(mark, 1.) < .45:
+        return None
+    text = compact(mark["text"])
+    # Bare prices, numeric amounts and ordinary width labels remain hard vetoes.
+    prefix = text[:-len(cues[0])]
+    if (not text.endswith(cues[0])
+            or not re.fullmatch(r"0+[\u4e00-\u9fff]+", prefix)
+            or re.search(r"免费|限时|首充|特惠|折扣|立减|礼包|首付|首月|首购|优惠|活动", prefix)
+            or not dark_art_patch(frame, mark.get("box"))
+            or price_near(rows, mark, frame=frame)):
+        return None
+    return mark
+
+
+def selected_zero_gallery(frame, words, images):
+    """Independent positive evidence to bind passive rechecks to the same zero-ticket card."""
+    from .mp_event_screen import _back_arrow
+    from .screen_evidence import Evidence
+    from .screen_risk import dialog_conflict, event_menu_warning
+    rows = Evidence.for_frame(words, frame)
+    text = rows.all_text
+    if ("每日车辆战利品活动规则" not in text or text.count("进入") != 1
+            or re.search("领取|精选奖励|俱乐部奖励|已结束|过期|已关闭|已截止", text)
+            or event_menu_warning(frame, words) or dialog_conflict(words, frame)
+            or not _back_arrow(frame)):
+        return None
+    badge = selected_loot(frame, text, images, minimum=.95)
+    if badge and _live_loot_clock(rows, badge):
+        return badge
+    return None
+
+
+def selected_claim_tile(frame, words, directory, point, badge):
+    """The selected outer tile can say 领取 when a club prize is available.
+
+    Anchor the enlarged card, button and selection bar to each other, not to
+    a slot number. Neither the adjacent tiles nor the inner reward are targets.
+    """
+    from .screen_evidence import Evidence, only
+    from .screen_risk import daily_loot_bg_risk_rows, price_near, risk_words
+    from .vision import control_pixels
+    rows = Evidence.for_frame(words, frame)
+    label = only(w for w in words if compact(w.get("text", "")) == "领取")
+    if (not label or rows.all_text.count("领取") != 1 or risk_words(daily_loot_bg_risk_rows(words, frame))
+            or price_near(words, label, frame=frame) or "每日车辆战利品活动规则" not in rows.all_text
+            or re.search("进入|俱乐部奖励|单人奖励|精选奖励|过期|已结束|已截止|已关闭", rows.all_text)
+            or not _live_loot_clock(rows, badge)):
+        return None
+    x, y = point
+    h, w = frame.shape[:2]
+    scale = h / 720
+    def rect(dx, top, bottom):
+        half = round(dx*scale)
+        return x-half, y+round(top*scale), x+half, y+round(bottom*scale)
+
+    bounds = rect(103, -54, 44)
+    other = only(rows.region(bounds, 0))
+    if (bounds[0] < 0 or bounds[2] > w or bounds[3] > h or not other
+            or other.text != "领取" or other.score < .97 or other.point != point):
+        return None
+    # Enlarged art and its cyan glow must belong to this specific button.
+    factor = round(scale * 1.125, 3)
+    art = _scaled_template(directory, "promo_loot_card", factor)
+    hit = best_template_peak(frame, rect(92, -210, -42), _template(directory, "promo_loot_card"),
+                             [(factor, art)], unique_above=.97)
+    if (not hit or hit.score < .97 or abs(hit.center[0]-x) > 6
+            or abs(hit.center[1]-y+122*scale) > 5):
+        return None
+    def coverage(box, mask):
+        l,t,r,b = box
+        pixels = control_pixels(frame, frame[t:b,l:r])
+        return mask(*cv2.split(pixels)).mean()
+
+    button = rect(85, -13, 13)
+    underline = rect(90, 30, 34)
+    if (coverage(button, lambda b,g,r: (r>225)&(g>180)&(b<136)) < .82
+            or coverage(underline, lambda b,g,r: (r>145)&(g>200)&(b<91)) < .97):
+        return None
+    bx, by = badge
+    cx, cy = hit.center
+    return ((y-14,x-60,120,29), (cy-18,cx-30,60,36), (underline[1],x-70,140,4),
+            (by-18,bx-30,60,36))
 
 
 def gallery_ticket(frame, directory):
@@ -719,7 +854,58 @@ def _ticket_icon_padding(canvas, icon, fields, row):
     return int(((g > 165) & (b < 90) & (r > 110)).sum()) >= 50
 
 
-def _verify_meter_field(canvas, icon, rows, read_line):
+def _split_denominator_confirmed(canvas, icon, fields, rows, read_line, reread):
+    """Confirm a 2..10 meter when background art splits only the white '/10' suffix."""
+    if reread is None or read_line is None:
+        return None
+    x, y = icon
+    full_x, full_y, full_w, full_h = fields[0]
+    bare_x, _, bare_w, _ = fields[1]
+    numerators = []
+    suffix = []
+    for row in rows:
+        t = compact(row["text"])
+        bx, by, w, h = row["box"]
+        if not t:
+            continue
+        if (bx + w <= full_x and abs(bx + w / 2 - x) <= 4 and abs(by + h / 2 - y) <= 5
+                and 12 <= w <= 44 and 12 <= h <= 44 and re.fullmatch("[0-9]", t)):
+            continue
+        m = re.fullmatch(r"[A今令]?(10|[2-9])", t)
+        if m and full_x - 2 <= bx <= full_x + 24 and row.get("confidence", 0) >= .90 and abs(by + h / 2 - y) <= 6:
+            numerators.append((bx, bx + w, int(m[1])))
+        else:
+            suffix.append((bx, by, w, h, t))
+    if len(numerators) != 1 or not suffix:
+        return None
+    num_l, num_r, count = numerators[0]
+    cleaned = []
+    for idx, (bx, by, w, h, t) in enumerate(sorted(suffix)):
+        # When count == 10, a second detector box '0/10' can share the trailing '0' of '10'.
+        min_x = num_r - 8
+        if idx == 0 and count == 10 and t.startswith("0/") and (num_l + num_r) / 2 - 3 <= bx <= num_r:
+            t = t[1:]
+            min_x = int((num_l + num_r) / 2) - 3
+        if bx < min_x or by < full_y - 4 or by + h > full_y + full_h + 4:
+            return None
+        if not re.fullmatch(r"[/10+\-]+", t):
+            return None
+        if "-" in t and bx + w > bare_x + bare_w + 4:
+            return None
+        cleaned.append(t.replace("-", ""))
+    joined = "".join(cleaned)
+    it = iter("/10+")
+    if not joined or not all(ch in it for ch in joined):
+        return None
+    if _numerator_conflict(canvas, icon, count):
+        return None
+    if verified_lines(read_line, fields) != (f"{count}/10+", f"{count}/10"):
+        return None
+    bare_det = [compact(r["text"]) for r in reread(fields[1]) if r.get("confidence", 0) >= .95]
+    return count if bare_det == [f"{count}/10"] else None
+
+
+def _verify_meter_field(canvas, icon, rows, read_line, reread=None):
     fields = meter_fields(canvas, icon)
     if not fields:
         return None
@@ -728,6 +914,7 @@ def _verify_meter_field(canvas, icon, rows, read_line):
     # boxes by their physical extent, never by low confidence or OCR value.
     # A number touching the actual field remains a veto at any confidence.
     parts = []
+    failed_strict = False
     for row in rows:
         t = compact(row["text"])
         bx, by, w, h = row["box"]
@@ -739,10 +926,11 @@ def _verify_meter_field(canvas, icon, rows, read_line):
                 and 12 <= w <= 44 and 12 <= h <= 44 and re.fullmatch("[0-9]", t)):
             continue
         if row.get("confidence", 0) < .90 or abs(by+h/2-y) > 6:
-            return None
+            failed_strict = True
+            break
         parts.append((bx, t))
-    if len(parts) not in (1, 2):
-        return None
+    if failed_strict or len(parts) not in (1, 2):
+        return _split_denominator_confirmed(canvas, icon, fields, rows, read_line, reread)
     parts.sort()
     if len(parts) == 2 and (parts[0][1].count("/") + parts[1][1].count("/") != 1
                             or not (parts[0][1].endswith("/") or parts[1][1].startswith("/"))
@@ -931,7 +1119,7 @@ def tickets(frame, rows, directory, detail=False, *, reread=None, read_line=None
     # complete fraction. The raw frame and all its vetoes remain unchanged.
     if match(canvas, directory, template, search, .96) != icon:
         return None
-    return _verify_meter_field(canvas, icon, local, read_line)
+    return _verify_meter_field(canvas, icon, local, read_line, reread=reread)
 
 
 def _split_meter(canvas, layout, rows, rect, tokens, detail, reread):
@@ -1191,6 +1379,16 @@ def cup_goals(frame, rows, directory, vehicles, grade, *, issues=None, reread=No
                 lines[-1].append((y, x, text))
             desc = "".join(t for line in lines for _, _, t in sorted(line, key=lambda p: p[1]))
         rule = re.fullmatch(r"使用该车辆赢得比赛[:：]?(.+)", desc)
+        if not rule and callable(reread) and re.fullmatch(r"使该车辆赢得比赛[:：]?.+", desc):
+            lx, ly, lr, lb = rect
+            local_rows = list(reread((lx + 4, ly + 4, lr - lx - 8, lb - ly - 8)))
+            if not (CRITICAL.search(text_in(local_rows, rect, 0).upper())
+                    or PRICE_OR_CONFIRMATION.search(text_in(local_rows, rect, 0).upper())
+                    or SPEND.search(text_in(local_rows, rect, 0).upper())):
+                local_desc = text_in(local_rows, rect)
+                rule = re.fullmatch(r"使用该车辆赢得比赛[:：]?(.+)", local_desc)
+                if rule:
+                    desc = local_desc
         car = identify(rule[1], vehicles, grade) if rule else None
         if not car and rule:
             car = _cup_model_from_line(canvas, rows, rect, vehicles, grade, rule[1], reread)
@@ -1416,7 +1614,7 @@ def _single_zero(canvas, badge):
 _MARGIN_DIGEST = "72dda1944b75559c9c8e4ae83a225028290becb40f3c3f8fc77169ca3e446b86"
 
 
-def _card_margin(canvas, rows, directory, words, badge, card):
+def _card_margin(canvas, rows, directory, words, badge, card, *, review=False):
     """Only separate an OCR box centred on the slanted print outside the ticket.
 
     Keep the original words for every screen-level veto. A merged OCR token,
@@ -1427,15 +1625,27 @@ def _card_margin(canvas, rows, directory, words, badge, card):
     amount, extra = sorted(words, key=lambda v: v[1])
     x, y, w, h = badge.box
     s = h/22.
-    if (not re.fullmatch(r"[A今令]?0", amount[2]) or not re.fullmatch(r"[A-Z]{4,6}", extra[2])
-            or not x <= amount[1] <= x+w*.74 or not x+w-.44*h <= extra[1] < x+w+.4*h
-            or any(abs(cy-y-h/2) > 4*s for cy, _, _ in words)):
+    if (not re.fullmatch(r"[A今令]?0", amount[2]) or not x <= amount[1] <= x+w*.74
+            or abs(amount[0]-y-h/2) > 4*s):
+        return False
+    return _printed_margin(canvas, rows, directory, extra, badge, card, review=review)
+
+
+def _printed_margin(canvas, rows, directory, extra, badge, card, *, review=False):
+    """Prove the dark print outside the badge, independently of the amount."""
+    x, y, w, h = badge.box
+    s = h/22.
+    # Only a second, independent digit + page check may resolve mixed-case
+    # print. Keep the original token and coordinates for all evidence.
+    if (not re.fullmatch(r"[A-Za-z]{4,6}" if review else r"[A-Z]{4,6}", extra[2])
+            or not x+w-.44*h <= extra[1] < x+w+.4*h or abs(extra[0]-y-h/2) > 4*s):
         return False
     from .screen_risk import PRICE_OR_CONFIRMATION, SPEND
     from .vision import load_template
 
-    if (PRICE_OR_CONFIRMATION.search(extra[2]) or SPEND.search(extra[2])
-            or re.search("COST|CASH|SALE|PAID|CNY|USD|RMB|EUR|HKD|GBP|PAY", extra[2])):
+    token = extra[2].upper()
+    if (PRICE_OR_CONFIRMATION.search(token) or SPEND.search(token)
+            or re.search("COST|CASH|SALE|PAID|CNY|USD|RMB|EUR|HKD|GBP|PAY|COIN|GOLD|GEM|SHOP|STORE", token)):
         return False
     # Anchor to the card, not to the countdown or the text box. The print
     # stays put while the ticket moves left and right with timer width.
@@ -1466,7 +1676,7 @@ def _card_margin(canvas, rows, directory, words, badge, card):
             and .6*bw <= rw <= 2*bw and 0 < rh <= bh)
 
 
-def _notification_above_zero(canvas, words, badge, card):
+def _notification_above_zero(canvas, words, badge, card, *, card_scale=None):
     """Split a separate notification from a verified [ticket]0, never split a number."""
     from .vision import notification_glyph
 
@@ -1485,6 +1695,8 @@ def _notification_above_zero(canvas, words, badge, card):
     # The shield is attached to the corner of the card. The ticket row can
     # slide left or right with the width of the neighbouring countdown.
     cx, cy = card
+    if card_scale is not None:
+        s = card_scale
     sx, sy = cx+round(73*s), cy-round(95*s)
     radius = round(18*s)
     left, top = sx-radius, sy-radius
@@ -1499,20 +1711,177 @@ def _notification_above_zero(canvas, words, badge, card):
             and abs(words[0][0] - (top+t+nh/2)) <= 5*s and abs(words[0][1]-left-l) <= 6*s)
 
 
-def loot_zero_review(frame, rows, directory, cost_text):
+def _short_loot_timer(frame, rows, card):
+    """Short mm:ss strip on a 720p card. Do not widen the general gallery search."""
+    cx, cy = card
+    top = cy - 90
+    mask = cv2.inRange(frame[top:top+31, :, :3], (0, 0, 181), (144, 104, 255))
+    strips = [(x, w) for x, y, w, h, n in cv2.connectedComponentsWithStats(mask)[2][1:]
+              if abs(x+81-cx) <= 4 and 100 <= w <= 110 and 24 <= h <= 31 and n >= 1500]
+    if len(strips) != 1:
+        return False
+    x, w = strips[0]
+    timers = region(rows, (x, top, x+w, top+31), 0)
+    return (len(timers) == 1 and abs(timers[0][1]-x) <= 8 and abs(timers[0][0]-top-15) <= 4
+            and re.fullmatch(r"[0-5]?[0-9]分[0-5][0-9]秒", timers[0][2]) is not None
+            and timers == region(rows, (x, top, x+w, top+31), .90))
+
+
+def _short_badge_review(frame, rows, directory, card, badge, icon, cost_text, *, direct=False):
+    """The amount and the printed background must be two distinct, accounted-for boxes."""
+    x, y, w, h = badge.box
+    if (badge.score < .93 or icon.score < .88 or (w, h) != (44, 22)
+            or abs(x-card[0]-24) > 3 or abs(y-card[1]+86) > 3 or not _single_zero(frame, badge)):
+        return None
+    words = region(rows, (x, y-h, x+w+h, y+h), 0)
+    if direct:
+        # A fresh unambiguous reading may replace a merged OCR token only
+        # on the same badge. The raw digit and page still need two probes.
+        if (len(words) != 2 or min(words, key=lambda word: word[1])[2] != cost_text
+                or not _ticket_pair(frame, badge)
+                or not _card_margin(frame, rows, directory, words, badge, card)):
+            return None
+        return card, badge.box
+    if len(words) != 2 or "".join(word[2] for word in words) != cost_text:
+        return None
+    amount, extra = sorted(words, key=lambda word: word[1])
+    # Short and full timers reveal the same print. Its pinned artwork and
+    # location, not a list of OCR spellings, distinguish it from a second cost.
+    if not _ticket_pair(frame, badge):
+        return None
+    if _card_margin(frame, rows, directory, words, badge, card, review=True):
+        return card, badge.box
+    if amount[2] != "40":
+        return None
+    if not _printed_margin(frame, rows, directory, extra, badge, card, review=True):
+        return None
+    # The first glyph must cover the pictogram, well left of the digit.
+    hits = [r for r in rows if compact(r.get("text")) == "40" and len(r.get("box") or ()) == 4
+            and r["box"][0] == amount[1] and r["box"][1]+r["box"][3]/2 == amount[0]]
+    if len(hits) != 1 or not 0 < hits[0].get("confidence", 1) < .80:
+        return None
+    l, t, rw, rh = hits[0]["box"]
+    if not (x+4 <= l <= x+12 and x+36 <= l+rw <= x+w+1 and abs(t-y) <= 4 and 15 <= rh <= 25):
+        return None
+    return card, badge.box
+
+
+def ticket_edge_label(text):
+    """Only route a disputed box to verification. A bare amount is never eligible."""
+    return bool(text and (text == "40江" or (
+        re.fullmatch(r"[A-Z一-龥](?:今0|40)", text) and text[0] not in _ZERO_TICKET_FORBIDDEN_CHARS)))
+
+
+def _ticket_pair(frame, badge):
+    """Two separated white components: a tilted ticket and one upright numeral."""
+    x,y,w,h = badge.box
+    ink = (frame[y:y+h,x:x+w,:3].min(axis=2) > 130).astype(np.uint8)
+    if ink.shape != (h,w):
+        return False
+    components = sorted(v for v in cv2.connectedComponentsWithStats(ink)[2][1:].tolist()
+                        if v[4] > .02*h*h)
+    if len(components) != 2:
+        return False
+    (a,b,u,v,count), (l,t,d,e,n) = components
+    if (not .20*w < a < .31*w or not .48*h <= u <= .72*h or not .53*h <= v <= .78*h
+            or not .10*h*h <= count <= .22*h*h or not .05*h <= l-a-u <= .25*h
+            or not .60*w <= l <= .68*w or not .31*h <= d <= .49*h
+            or not .54*h <= e <= .75*h or abs(b+v/2-t-e/2) > .12*h):
+        return False
+    top, bottom = np.array_split(ink[b:b+v,a:a+u], 2)
+    upper = np.nonzero(top)[1]
+    lower = np.nonzero(bottom)[1]
+    return bool(upper.size and lower.size and upper.mean()-lower.mean() > .22*u)
+
+
+def _ticket_edge(frame, rows, badge, cost_text, *, strong=False):
+    """Verify a weak OCR box on the dark right edge of the ticket.
+
+    This never strips OCR labels or establishes the amount. Callers must
+    still verify the original digit and obtain a clean full-page re-read.
+    """
+    x, y, w, h = badge.box
+    local = [row for row in rows if len(row.get("box") or ()) == 4
+             and x-h/2 <= row["box"][0]+row["box"][2]/2 <= x+w+h
+             and y-h/2 <= row["box"][1]+row["box"][3]/2 <= y+1.5*h]
+    if cost_text == "40江":
+        # The full word runs beyond the ticket into the same dark border.
+        # Reject a separate number, anything bright on that border, or any
+        # other nearby box, even a weak one. The digit still needs two crops.
+        if (len(local) != 1 or compact(local[0].get("text")) != cost_text
+                or not .4 <= local[0].get("confidence", 1) < .70 or not _single_zero(frame, badge)):
+            return False
+        ax, ay, aw, ah = local[0]["box"]
+        if not all(isinstance(v, (int, np.integer)) for v in (ax, ay, aw, ah)):
+            return False
+        overhang = ax + aw - (x + w)
+        if (not .10*w <= ax-x <= .26*w or not w <= aw <= 1.2*w
+                or not .20*h <= overhang <= .50*h or not .8*h <= ah <= 1.25*h
+                or abs(ay+ah/2-y-h/2) > .15*h):
+            return False
+        edge = frame[y:y+h, x+w:x+w+overhang, :3]
+        return edge.shape == (h, overhang, 3) and 95 <= int(edge.max()) <= 175
+    if len(local) != 2 or not _single_zero(frame, badge):
+        return False
+    amount, edge = sorted(local, key=lambda v: v["box"][0])
+    # Both OCR engines can produce a separate detection on the same dark
+    # margin. Its box and the original combined label must agree.
+    glyph = compact(edge.get("text"))
+    word = compact(amount.get("text"))
+    numeric = word == "40"
+    score = amount.get("confidence", 0)
+    if (word not in ("今0", "40") or cost_text != glyph+word or len(glyph) != 1
+            or not 0 < edge.get("confidence", 1) < {"J":.25, "T":.50}.get(glyph,.40)
+            or not (.50 <= score < .70 if numeric else .60 <= score <= 1)):
+        return False
+    # OCR sometimes assigns the icon to the amount and the dark margin to a
+    # separate glyph. Unknown glyphs or a weak word need actual ticket ink.
+    need_pair = (glyph not in ("J","T") if numeric else
+                 glyph not in ("J","江") or score < .80)
+    if need_pair and (not strong or not _ticket_pair(frame, badge)):
+        return False
+    ax, ay, aw, ah = amount["box"]
+    ex, ey, ew, eh = edge["box"]
+    if (not all(isinstance(v, (int, np.integer)) for v in (ex,ey,ew,eh))
+            or not .1*w <= ax-x <= .28*w or not .7*w <= aw <= .9*w
+            or not .75*h <= ah <= 1.1*h or abs(ay+ah/2-y-h/2) > .15*h
+            or not x+.82*w <= ex < ax+aw <= x+w
+            or not x+w < ex+ew <= x+w+.35*h or not .3*h <= ew <= .75*h
+            or not .3*h <= eh <= .65*h or abs(ey+eh/2-y-h/2) > .18*h):
+        return False
+    patch = frame[ey:ey+eh,ex:ex+ew,:3]
+    if patch.shape != (eh,ew,3) or not 95 <= int(patch.max()) <= 175:
+        return False
+    if numeric or need_pair:
+        blue, green, red = cv2.split(patch.astype(np.int16))
+        if not np.all((blue > green) & (green > red) & (blue-red >= 20)):
+            return False
+    return True
+
+
+def loot_zero_review(frame, rows, directory, cost_text, *, direct=False):
     """Locate one ticket pictogram joined to the card border. This permits re-reading only."""
     from .screen_risk import risk_words, store_grid, PRICE_OR_CONFIRMATION, spend_text
-    if (frame.shape[0] <= 730 or cost_text not in ("40正", "4")
+    h, w = frame.shape[:2]
+    if direct and (h != 720 or not re.fullmatch(r"[A今令]?0", cost_text or "")):
+        return None
+    short = h == 720 and (direct or bool(re.fullmatch(
+        r"(?:[A今令4]?0[A-Za-z]{4,6}|[A-Za-z]{4,6}[A今令4]?0)", cost_text or "")))
+    if (not (short or (h > 730 and (cost_text in ("40正", "4") or ticket_edge_label(cost_text))))
             or risk_words(rows) or store_grid(rows, frame=frame)
             or PRICE_OR_CONFIRMATION.search(spend_text(rows, frame=frame))):
         return None
-    h, w = frame.shape[:2]
     try:
         art = template_peak(frame, directory, "promo_loot_card", (60,470,w-60,h-10), unique_above=.88)
         if not art or art.score < .96:
             return None
         cx, cy = art.center
-        if not 120 <= cx <= w-130 or not any(abs(x-cx) <= 4 for x in timed_centers(frame)):
+        if not 120 <= cx <= w-130:
+            return None
+        if short:
+            if not _short_loot_timer(frame, rows, art.center):
+                return None
+        elif not any(abs(x-cx) <= 4 for x in timed_centers(frame)):
             return None
         area = (cx+22, cy-round(104*h/720), cx+round(102*h/720), cy-42)
         badge, icon = [template_peak(frame, directory, name, area, unique_above=.85)
@@ -1522,9 +1891,19 @@ def loot_zero_review(frame, rows, directory, cost_text):
     if (not badge or badge.score < .91 or not icon or icon.score < .85
             or max(abs(a-b) for a,b in zip(badge.center, icon.center)) > 2):
         return None
+    if short:
+        return _short_badge_review(frame, rows, directory, art.center, badge, icon, cost_text, direct=direct)
     x,y,bw,bh = badge.box
     if (abs(x-cx-1.95*bh)>4 or abs(y-cy+4*bh)>5 or abs(bw-2*bh)>3):
         return None
+    if ticket_edge_label(cost_text):
+        strong = badge.score >= .93 and icon.score >= .925
+        if cost_text.endswith("40") and not strong:
+            return None
+        if (art.score < .98 or badge.score < .92 or icon.score < (.91 if cost_text == "40江" else .92)
+                or not _ticket_edge(frame, rows, badge, cost_text, strong=strong)):
+            return None
+        return (cx,cy), badge.box
     # A genuine 4 or 40 in the amount column can never enter the retry.
     hits = [row for row in rows if compact(row.get("text")) == cost_text and len(row.get("box", ())) == 4
             and abs(row["box"][0]-x-.2*bh) <= 4 and abs(row["box"][1]-y) <= 5]
@@ -1536,7 +1915,7 @@ def loot_zero_review(frame, rows, directory, cost_text):
     return (cx,cy), badge.box
 
 
-def read_loot_zero(frame, box, read_line):
+def read_loot_zero(frame, box, read_line, *, split_edge=False):
     """Verify the original numeral alone, independently of the ticket and artwork."""
     from .screen_risk import risk_words
     x,y,w,h = box
@@ -1555,18 +1934,42 @@ def read_loot_zero(frame, box, read_line):
     if (not .42*rw<=c<=.76*rw or not .58*rh<=d<=.90*rh or abs(a+c/2-rw/2)>2
             or abs(b+d/2-rh/2)>2 or cv2.boundingRect(contours[ids[1]])[3]<.5*rh):
         return False
-    lines = read_line(roi)
-    return (len(lines)==1 and not risk_words(lines) and lines[0].get("text") == "0"
-            and lines[0].get("confidence",0) >= .90)
+    # Keep the full original ring with one pixel of side bearing. The
+    # pictogram must not enter the same recognition line as the amount.
+    if frame.shape[0] == 720:
+        if a < 1 or a+c >= rw or b < 1 or b+d >= rh:
+            return False
+        roi = l+a-1, t+b-1, c+2, y+h-(t+b-1)
+    def exact_zero(bounds):
+        lines = read_line(bounds)
+        return (len(lines)==1 and not risk_words(lines) and lines[0].get("text") == "0"
+                and tuple(lines[0].get("box") or ()) == bounds and lines[0].get("confidence",0) >= .90)
+    if split_edge:
+        # Keep the original digit contour. Give the ring a vertical margin,
+        # then tighten horizontally while retaining the whole visible outline.
+        return (frame.shape[0] > 730 and a >= 2 and a+c <= rw-2
+                and exact_zero((l,t-1,rw,rh+2)) and exact_zero((l+1,t-1,rw-2,rh+2)))
+    return exact_zero(roi)
 
 
-def loot_badge_ocr_frame(frame, box):
+def loot_badge_ocr_frame(frame, box, *, split_edge=False):
     """De-alias the badge for a second full-page OCR. Original pixels gate the digit."""
     x,y,w,h = box
     l,t = max(0,x-round(.87*h)),max(0,y-round(.65*h))
     r,b = x+w+round(.65*h),y+h+round(1.09*h)
     result = frame.copy()
-    result[t:b,l:r] = cv2.GaussianBlur(frame[t:b,l:r], (3,3), .6)
+    if frame.shape[0] == 720:
+        # Preserve the complete ticket, numeral and printed margin. Grayscale
+        # separates the white ring from the coloured pictogram in page OCR.
+        r = x+w+round(1.09*h)
+        gray = cv2.cvtColor(frame[t:b,l:r], cv2.COLOR_BGR2GRAY)
+        # Stretch the upper three quarters of the luminance range. Keep
+        # antialiased white edges below saturation, with one fixed mapping
+        # for both hosts. All screen-level vetoes also see the original.
+        contrast = cv2.convertScaleAbs(cv2.subtract(gray, 64), alpha=255/191)
+        result[t:b,l:r] = cv2.cvtColor(contrast, cv2.COLOR_GRAY2BGR)
+        return result
+    result[t:b,l:r] = cv2.GaussianBlur(frame[t:b,l:r], (3,3), .5 if split_edge else .6)
     return result
 
 
@@ -1609,6 +2012,19 @@ def locate_loot_tile_points(frame, rows, directory, *, diag=None):
             rect = (min(rect[0], x), min(rect[1], y-h), max(rect[2], x+w+h), max(rect[3], y+h))
         words = region(rows, rect, 0)
         separated = _notification_above_zero(canvas, words, badge, (cx, cy))
+        if (not separated and canvas_h > 730 and len(hits) == 2 and min(m.score for m in hits) >= .90
+                and len(words) in (2, 3) and words[0][2] in ("0", "!")):
+            # On a tall display the small ticket may round to a different
+            # template scale than the card. Re-anchor only the shield using
+            # the unique card artwork. Never enlarge the glyph tolerance.
+            try:
+                art = template_peak(canvas, directory, "promo_loot_card",
+                                    (60, 470, canvas_w-60, canvas_h-10), unique_above=.88)
+            except AmbiguousTemplate:
+                return False
+            if (art and art.score >= .96 and art.center == (cx, cy)
+                    and abs(art.scale-badge.scale) <= .10):
+                separated = _notification_above_zero(canvas, words, badge, (cx, cy), card_scale=art.scale)
         if separated:
             words = words[1:]
         margin = len(hits) == 2 and _card_margin(canvas, rows, directory, words, badge, (cx, cy))
@@ -1698,6 +2114,42 @@ def _trial_body(canvas, rows, directory, layout, x):
             or not 10 <= x-pos[0] <= 35 or not 96 <= pos[0] <= canvas.shape[1]-96):
         return None
     return pos[0]
+
+
+def verified_cup_shield_glyph(frame, rows, directory):
+    """Prove a weak bare '€' is the center letter/bars of an official cup shield emblem."""
+    from .screen_evidence import confidence
+    from .screen_risk import price_near
+
+    canvas, layout = try_to_height_720p(frame)
+    if canvas is None:
+        return None
+    euros = [r for r in rows if compact(r.get("text", "")) == "€"]
+    if len(euros) != 1:
+        return None
+    mark = euros[0]
+    box = mark.get("box")
+    if (not isinstance(box, (list, tuple)) or len(box) != 4
+            or not 0 <= confidence(mark, 1.) < .50
+            or price_near(rows, mark, frame=canvas)):
+        return None
+    bx, by, bw, bh = map(int, box)
+    if not (10 <= bw <= 48 and 10 <= bh <= 48):
+        return None
+    dy = int(round(layout.y_to_canvas(509, "bottom") - 509))
+    pad = round(layout.extra_height * .20)
+    top_band, bot_band = 526 + dy - pad, 637 + dy + pad
+    cx, cy = bx + bw // 2, by + bh // 2
+    if not (top_band <= cy <= bot_band and 60 <= cx <= canvas.shape[1] - 60):
+        return None
+    search = (max(0, cx - 64), max(0, top_band - 6), min(canvas.shape[1], cx + 64), min(canvas.shape[0], bot_band + 6))
+    for g in GRADES:
+        peak = template_peak(canvas, directory, "cup_" + g.lower(), search, fixed_centers=True)
+        if peak and peak.score >= .94:
+            px, py, pw, ph = peak.box
+            if bx >= px - 4 and bx + bw <= px + pw + 4 and by >= py - 4 and by + bh <= py + ph + 4:
+                return mark
+    return None
 
 
 def gallery_choices(frame, directory, kind, inspected, *, allow_slots=False, rows=()):

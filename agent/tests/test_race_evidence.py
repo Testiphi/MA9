@@ -56,7 +56,7 @@ class ConflictPort:
         self.buffer = np.full((802, 1280, 3), 44, np.uint8)
         self.change_frame = change_frame
         self.count = 0
-        self.taps, self.messages = [], []
+        self.taps, self.messages, self.wallets = [], [], []
         self.elapsed = 0
 
     def capture(self):
@@ -83,7 +83,8 @@ class ConflictPort:
         with patch.object(conflict, "verified_conflict_close_target", return_value=(100, 100)), \
                 patch("ma9_agent.nav_index.identify_screen", side_effect=observations):
             return conflict.handle_account_conflict_reconnect(
-                self, SimpleNamespace(bundle_root=None), "30m", log_fn=self.messages.append)
+                self, SimpleNamespace(bundle_root=None), "30m", log_fn=self.messages.append,
+                on_stable_wallet=self.wallets.append)
 
 
 def sight(node="home", balances=(240, 1234)):
@@ -103,6 +104,7 @@ class ConflictEvidence(TestCase):
             port = ConflictPort()
             expected = (True, "already_online") if second == sight() else (False, "post_wait_screen_changed")
             self.assertEqual(port.reconnect([sight(), second]), expected)
+            self.assertEqual(port.wallets, [(240, 1234)] if expected[0] else [])
             self.assertFalse(port.taps)
             self.assertGreaterEqual(port.elapsed, 1800)
             self.assertTrue(any("] 顶号剩29分" in s for s in port.messages))
@@ -115,6 +117,7 @@ class ConflictEvidence(TestCase):
                                  promo, promo, sight(), sight(balances=(240, 1235)), sight(balances=(240, 1235))])
         self.assertEqual(result, (True, "reconnected"))
         self.assertEqual(port.count, 11)
+        self.assertEqual(port.wallets, [(240, 1235)])
         self.assertEqual([(x, y) for x, y, _ in port.taps], [(100, 100), (150, 150)])
         self.assertGreaterEqual(port.taps[0][2], 1800)
 

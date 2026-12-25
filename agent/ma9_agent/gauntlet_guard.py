@@ -16,7 +16,7 @@ from .common_popups import CommonPopupKind, PopupCategory, classify_common_popup
 from .currency_guard import is_forbidden_purchase_visual
 from .mp_control import cancellable_sleep, click, stopping
 from .mp_stats import parse_top_bar_currencies
-from .screen_risk import CRITICAL as _CRITICAL, SPEND as _SPEND, spend_text, store_grid, price_near, vehicle_risk_rows
+from .screen_risk import CRITICAL as _CRITICAL, SPEND as _SPEND, spend_text, store_grid, price_near, vehicle_risk_rows, daily_loot_bg_risk_rows
 from .viewport import full_frame_roi, layout_of_frame, to_height_720p, try_to_height_720p
 
 
@@ -251,7 +251,7 @@ def reject_risk(sample, *, words=None, popup=None):
         raise Halt("unverified_passive_overlay")
     if popup and popup.category in (PopupCategory.CURRENCY_SAFETY, PopupCategory.INTERRUPTION):
         raise Halt("popup:" + popup.kind.value)
-    if store_grid(rows) or _SPEND.search(spend_text(lineup_words(vehicle_risk_rows(rows, sample.frame), frame=sample.frame))) or is_forbidden_purchase_visual(sample.frame):
+    if store_grid(rows) or _SPEND.search(spend_text(lineup_words(daily_loot_bg_risk_rows(vehicle_risk_rows(rows, sample.frame), sample.frame), frame=sample.frame))) or is_forbidden_purchase_visual(sample.frame):
         raise Halt("spend_or_refill_prompt")
 
 

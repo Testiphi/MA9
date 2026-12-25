@@ -16,12 +16,13 @@ from .popup_model import CommonPopupKind, PopupActionKind, PopupCategory, PopupD
 from .popup_vision import (
     DAILY_AD_CHECK, PASS_UNLOCK_CHECK, _daily_ad_text, _find_word_center,
     _in_roi, _is_concurrent_login_text, _join_roi_text, _norm_text, _pass_unlock_target,
-    _refill_proof, CloseEvidence, modal_close_evidence, is_in_race_pause_menu_visual, is_modal_top_bar_dimmed,
+    _refill_proof, CloseEvidence, club_milestone_token_rows, modal_close_evidence, is_in_race_pause_menu_visual,
+    is_modal_top_bar_dimmed,
     is_season_carousel_visual, is_syndicate_hazard_full_visual, is_yellow_promo_visual, never_show_label,
     pick_dynamic_reward_card, reminder_words, season_banner_art, season_hero_art, season_welcome_notice, star_notice_later,
 )
 from .screen_evidence import confidence, merged as raw_text
-from .screen_risk import CRITICAL, untrusted_risk, store_grid, filter_brand_art, vehicle_art, vehicle_risk_rows
+from .screen_risk import CRITICAL, untrusted_risk, store_grid, filter_brand_art, vehicle_art, vehicle_risk_rows, daily_loot_bg_risk_rows
 from .td_hud_reader import is_race_hud_alive
 from .track_recognizer import mp_navigation_blocked
 from .viewport import Anchor, VAnchor, layout_of_frame
@@ -165,8 +166,14 @@ class PopupObservation:
         )
 
     @cached_property
+    def club_milestone_tokens(self):
+        return club_milestone_token_rows(self.raw, self.frame, bgr=self.bgr)
+
+    @cached_property
     def explicit_spend(self):
-        return self.spend_action or ("蓝币" in self.text and not (self.free_reward or self.dynamic_reward))
+        return self.spend_action or ("蓝币" in self.text and not (
+            self.free_reward or self.dynamic_reward or bool(self.club_milestone_tokens)
+        ))
 
     @property
     def close_target(self):
@@ -225,8 +232,11 @@ class PopupObservation:
         body_roi = self._roi(PURCHASE_MODAL_ROIS_720P["body"], "center", "center")
         left_roi = self._roi(PURCHASE_MODAL_ROIS_720P["left_btn"], "center", "center")
         right_roi = self._roi(PURCHASE_MODAL_ROIS_720P["right_btn"], "center", "center")
-        title_txt = _join_roi_text(self.reliable, title_roi)
-        body_txt = _join_roi_text(self.reliable, body_roi)
+        card_Free = self.club_milestone_tokens
+        payment_words = ([w for w in self.reliable if not any(w is r for r in card_Free)]
+                         if card_Free else self.reliable)
+        title_txt = _join_roi_text(payment_words, title_roi)
+        body_txt = _join_roi_text(payment_words, body_roi)
         left_txt = _join_roi_text(self.reliable, left_roi)
         right_txt = _join_roi_text(self.reliable, right_roi)
         # Fallback when unit-test / flat OCR supplies words without strict ROI geometry
@@ -748,7 +758,25 @@ class PopupObservation:
                 observed_text=self.observed,
             )
 
+    def unverified_receipt(self):
+        return PopupDetection(
+            kind=CommonPopupKind.FORBIDDEN_PURCHASE, category=PopupCategory.CURRENCY_SAFETY,
+            action=PopupActionKind.ABORT_SAFE, reason="unverified_receipt_control",
+            observed_text=self.observed,
+        )
+
+    def ordinary_receipt(self, reason, target, *, decline_ad=False):
+        """Only generic Next and Decline actions use this path."""
+        from .screen_risk import receipt_control_veto
+        if self.purchase_visual or receipt_control_veto(self.raw, self.frame, decline_ad=decline_ad):
+            return self.unverified_receipt()
+        return PopupDetection(
+            kind=CommonPopupKind.SETTLEMENT_CONTINUE, category=PopupCategory.REWARD_SETTLEMENT,
+            action=PopupActionKind.CLICK_TARGET, reason=reason, target=target, observed_text=self.observed,
+        )
+
     def settlement(self, dynamic_reward_picker):
+        from .screen_risk import reward_prompt_veto
         # 22-0. Multiplayer milestone "动态奖励 / 从这组奖励中选一个" (pick one card then tap 确认)
         if (
             self.dynamic_reward
@@ -765,14 +793,16 @@ class PopupObservation:
                 roi=(450, 540, 380, 140),
                 anchor="center",
                 v_anchor="bottom",
-            ) or self._pt((640, 608), "center", "bottom")
+            )
+            if self.purchase_visual or (confirm_pt and reward_prompt_veto(self.raw, self.frame, confirm_pt)):
+                return self.unverified_receipt()
             return PopupDetection(
                 kind=CommonPopupKind.SETTLEMENT_CONTINUE,
                 category=PopupCategory.REWARD_SETTLEMENT,
                 action=PopupActionKind.CHECK_AND_CONFIRM,
                 reason="settlement_dynamic_reward_pick_one",
                 target=confirm_pt,
-                checkbox_target=chosen_pt,
+                checkbox_target=chosen_pt if confirm_pt else None,
                 observed_text=self.observed,
                 metadata={"dynamic_reward_candidates": candidates},
             )
@@ -799,7 +829,9 @@ class PopupObservation:
                 roi=(460, 460, 360, 140),
                 anchor="center",
                 v_anchor="center",
-            ) or self._pt((640, 526), "center", "center")
+            )
+            if not ok_pt or self.purchase_visual or reward_prompt_veto(self.raw, self.frame, ok_pt):
+                return self.unverified_receipt()
             return PopupDetection(
                 kind=CommonPopupKind.SETTLEMENT_CONTINUE,
                 category=PopupCategory.REWARD_SETTLEMENT,
@@ -816,14 +848,7 @@ class PopupObservation:
             v_anchor="bottom",
         )
         if miss_pt is not None and not self.explicit_spend:
-            return PopupDetection(
-                kind=CommonPopupKind.SETTLEMENT_CONTINUE,
-                category=PopupCategory.REWARD_SETTLEMENT,
-                action=PopupActionKind.CLICK_TARGET,
-                reason="settlement_miss_out_skip_ad",
-                target=miss_pt,
-                observed_text=self.observed,
-            )
+            return self.ordinary_receipt("settlement_miss_out_skip_ad", miss_pt, decline_ad=True)
         # 22b. Free reward showcase ("恭喜！你获得了这些奖励" / "名人堂 狂野之星组" + "继续")
         # Safe even when one of the awarded cards is free blue tokens ("蓝币 28").
         if self.free_reward:
@@ -834,6 +859,8 @@ class PopupObservation:
                 v_anchor="bottom",
             )
             if congrats_pt is not None:
+                if self.purchase_visual or reward_prompt_veto(self.raw, self.frame, congrats_pt):
+                    return self.unverified_receipt()
                 return PopupDetection(
                     kind=CommonPopupKind.SETTLEMENT_CONTINUE,
                     category=PopupCategory.REWARD_SETTLEMENT,
@@ -844,14 +871,8 @@ class PopupObservation:
                 )
         if is_safe_settlement_button(self.text):
             if any(k in self.text for k in ("TAP TO CONTINUE", "TAP ANYWHERE", "点击任意位置继续", "点击屏幕继续")):
-                return PopupDetection(
-                    kind=CommonPopupKind.SETTLEMENT_CONTINUE,
-                    category=PopupCategory.REWARD_SETTLEMENT,
-                    action=PopupActionKind.CLICK_TARGET,
-                    reason="fullscreen_settlement_tap_continue",
-                    target=self._pt(POPUP_COORDS_720P["settlement_tap_center"], "center", "bottom"),
-                    observed_text=self.observed,
-                )
+                center = self._pt(POPUP_COORDS_720P["settlement_tap_center"], "center", "bottom")
+                return self.ordinary_receipt("fullscreen_settlement_tap_continue", center)
             next_pt = self._find_word(
                 ("NEXT", "CONTINUE", "CLAIM", "下一步", "继续", "领取"),
                 roi=(860, 580, 420, 140),
@@ -859,14 +880,7 @@ class PopupObservation:
                 v_anchor="bottom",
             )
             if next_pt is not None:
-                return PopupDetection(
-                    kind=CommonPopupKind.SETTLEMENT_CONTINUE,
-                    category=PopupCategory.REWARD_SETTLEMENT,
-                    action=PopupActionKind.CLICK_TARGET,
-                    reason="bottom_right_settlement_continue",
-                    target=next_pt,
-                    observed_text=self.observed,
-                )
+                return self.ordinary_receipt("bottom_right_settlement_continue", next_pt)
 
     def classify(self, *, inspect_loading_overlay=False, allow_generic_close_x=True,
                  allow_settlement=False, allow_free_refill=False, allow_watch_ad=False,
@@ -888,7 +902,14 @@ class PopupObservation:
                 category=PopupCategory.PROMO_GUIDE if info else PopupCategory.REWARD_SETTLEMENT,
                 action=PopupActionKind.HANDOFF_CALLER, reason=passive, observed_text=self.observed,
             )
-        if untrusted_risk(vehicle_risk_rows(self.raw, self.frame, bgr=self.bgr), self.reliable):
+        checked_raw = daily_loot_bg_risk_rows(
+            vehicle_risk_rows(self.raw, self.frame, bgr=self.bgr), self.frame, bgr=self.bgr
+        )
+        checked_rel = self.reliable
+        if self.club_milestone_tokens:
+            checked_raw = [r for r in checked_raw if not any(r is t for t in self.club_milestone_tokens)]
+            checked_rel = [r for r in checked_rel if not any(r is t for t in self.club_milestone_tokens)]
+        if untrusted_risk(checked_raw, checked_rel):
             if CRITICAL.search(self.all_text):
                 return PopupDetection(
                     kind=CommonPopupKind.CONNECTION_ERROR, category=PopupCategory.SYSTEM_CRITICAL,

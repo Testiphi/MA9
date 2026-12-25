@@ -473,12 +473,39 @@ def infer_row_bounds(
 
 
 _CONTROLLER_LAYOUTS: WeakKeyDictionary[Any, ViewportLayout] = WeakKeyDictionary()
+_CONTROLLER_HANDLE_LAYOUTS: dict[int, ViewportLayout] = {}
+_MAX_CONTROLLER_HANDLES = 64
+
+
+def _controller_handle_key(controller: Any) -> int | None:
+    """Stable key for MaaFramework C++ controllers whose Python wrappers are transient."""
+    d = getattr(controller, "__dict__", None)
+    if isinstance(d, dict) and "_handle" in d:
+        handle = d["_handle"]
+    elif type(controller).__module__.startswith("maa."):
+        try:
+            handle = getattr(controller, "_handle", None)
+        except (AttributeError, PermissionError):
+            return None
+    else:
+        return None
+    if handle is None:
+        return None
+    val = getattr(handle, "value", handle)
+    if type(val) is int and val != 0:
+        return val
+    return None
 
 
 def record_controller_layout(controller: Any, layout: ViewportLayout) -> None:
     """Remember the latest raw->canvas ``ViewportLayout`` observed from a desktop controller."""
     if controller is None:
         return
+    hkey = _controller_handle_key(controller)
+    if hkey is not None:
+        if hkey not in _CONTROLLER_HANDLE_LAYOUTS and len(_CONTROLLER_HANDLE_LAYOUTS) >= _MAX_CONTROLLER_HANDLES:
+            _CONTROLLER_HANDLE_LAYOUTS.pop(next(iter(_CONTROLLER_HANDLE_LAYOUTS)))
+        _CONTROLLER_HANDLE_LAYOUTS[hkey] = layout
     try:
         _CONTROLLER_LAYOUTS[controller] = layout
     except TypeError:
@@ -489,6 +516,9 @@ def controller_layout(controller: Any) -> ViewportLayout | None:
     """Return the last ``ViewportLayout`` recorded for ``controller``, if any."""
     if controller is None:
         return None
+    hkey = _controller_handle_key(controller)
+    if hkey is not None and hkey in _CONTROLLER_HANDLE_LAYOUTS:
+        return _CONTROLLER_HANDLE_LAYOUTS[hkey]
     try:
         return _CONTROLLER_LAYOUTS.get(controller)
     except TypeError:

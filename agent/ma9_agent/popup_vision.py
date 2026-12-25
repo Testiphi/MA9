@@ -483,12 +483,17 @@ def is_in_race_pause_menu_visual(frame: np.ndarray, *, bgr: bool = True) -> bool
 # Pure OCR + optional visual popup classifier
 # ---------------------------------------------------------------------------
 
+def concurrent_login_title(text: str) -> bool:
+    """The OCR models can mix scripts within this fixed title."""
+    return "并行存取行为" in text.replace("並", "并").replace("為", "为")
+
+
 def _is_concurrent_login_text(merged: str) -> bool:
     if "CONCURRENT" in merged and ("ACCESS" in merged or "DETECTED" in merged):
         return True
     if ("ANOTHER DEVICE" in merged or "DIFFERENT DEVICE" in merged) and "LOG" in merged:
         return True
-    if "并行存取行为" in merged and ("另一台设备" in merged or "其他设备" in merged):
+    if concurrent_login_title(merged) and ("另一台设备" in merged or "其他设备" in merged):
         return True
     if "异地登录" in merged or "账号已在其他设备" in merged or "其他设备登录" in merged.replace(" ", ""):
         return True
@@ -506,11 +511,10 @@ def pick_dynamic_reward_card(
     bgr: bool = True,
     custom_picker: Callable[[list[dict[str, Any]]], int | None] | None = None,
 ) -> tuple[tuple[int, int], list[dict[str, Any]]]:
-    """Choose a card on the '动态奖励 / 从这组奖励中选一个' screen.
+    """Initial first-page hint for popup recognition and historical transcripts.
 
-    Default rule: leftmost card WITHOUT a red trade-coin badge ('交易价格' / pink-red pill);
-    if every card converts to trade coins, falls back to the leftmost card.
-    ``custom_picker(candidates)`` may return a 0-based card index to override selection.
+    This hint never authorizes input. The match worker measures complete cards,
+    reconciles overlapping pages and checks any maximum against the entire row.
     """
     reliable = [
         row for row in (ocr_words or ())
@@ -836,6 +840,8 @@ def daily_ad_artifacts(words, frame):
     cross = layout.roi((1053, 92, 55, 53))
     art = [layout.roi(rect) for rect in _OFFER_ART]
     seen, regions = set(), []
+    needs_emblem = False
+    boxed_cross = False
     for word in words:
         text = _norm_text(word.get("text", "")).replace(" ", "")
         if not text:
@@ -852,26 +858,44 @@ def daily_ad_artifacts(words, frame):
             return None
         if len(word.get("box") or ()) != 4:
             return None
-        if not _in_roi(word, panel) or (text in ("X", "×") and _in_roi(word, cross)):
+        if not _in_roi(word, panel):
+            continue
+        if text in ("X", "×") and _in_roi(word, cross):
+            x,y,w,h = word["box"]
+            a,b,c,d = cross
+            if (confidence(word) >= .50 and .60*c <= w <= c and .60*d <= h <= d
+                    and abs(x+w/2-a-c/2)<=4 and abs(y+h/2-b-d/2)<=4):
+                boxed_cross = True
             continue
         if not text.isascii() or confidence(word, -1) < 0:
             return None
         x, y, w, h = word["box"]
-        # The OCR detector sometimes boxes the entire car. Only a low-confidence
-        # letter shape spanning this single known motif can request a visual check.
-        # Never admit digits, prices, currency glyphs or a word near a button.
+        # OCR may box the whole car or a single stroke on its front. Both
+        # require a match of the entire vehicle and its local pixel differences
+        # on all three frames. No number, currency or button text qualifies.
         l, t, rw, rh = art[2]
-        if (text.isalpha() and len(text) <= 2 and text.upper() not in {"OK", "NO", "GO", "AD"}
-                and confidence(word) < .35
-                and l <= x < x+w <= l+rw and t <= y < y+h <= t+rh
-                and w >= .85*rw and h >= .7*rh):
+        stroke = len(text)==1 and unicodedata.category(text)=="Pd"
+        whole = (text.isalpha() and len(text)<=2 and text.upper() not in {"OK","NO","GO","AD"}
+                 and w >= .85*rw and h >= .7*rh)
+        if ((stroke or whole) and confidence(word) < .35
+                and l <= x < x+w <= l+rw and t <= y < y+h <= t+rh):
             regions.append(2)
             continue
         if len(text) != 1:
             return None
         region = next((i for i, (l, t, rw, rh) in enumerate(art[:2])
                        if l <= x < x+w <= l+rw and t <= y < y+h <= t+rh), None)
-        if region == 0 and max(w, h) <= 14 and confidence(word) < .90:
+        if region == 0 and 0 < min(w, h) <= max(w, h) <= 14 and confidence(word) < .90:
+            regions.append(region)
+        elif region == 0 and text.isalnum() and layout.scale == 1.:
+            # The stamped emblem can be a confident single glyph or appear
+            # with a larger OCR box. Require its entire box strictly inside
+            # the pinned detail, the explicit cross and every full motif.
+            left, top, _, _ = art[0]
+            if not (86 <= x-left < x+w-left <= 105 and 78 <= y-top < y+h-top <= 99
+                    and 7 <= min(w, h) <= max(w, h) <= 18):
+                return None
+            needs_emblem = True
             regions.append(region)
         elif region == 1 and confidence(word) < .20 and w >= 95 and h >= 55:
             regions.append(region)
@@ -884,6 +908,13 @@ def daily_ad_artifacts(words, frame):
     other = [r for r in words if _norm_text(r.get("text", "")).replace(" ", "") not in required]
     grouped = spend_text(other, frame=frame)
     if any(rule.search(grouped) for rule in (SPEND, PRICE_OR_CONFIRMATION, CRITICAL)):
+        return None
+    if boxed_cross:
+        # The same panel pixels yield different small detections on the
+        # artwork. Use all three pinned motifs as the stable identity on
+        # every frame. The separate cross template is still mandatory.
+        return tuple(range(len(art)))
+    if needs_emblem:
         return None
     if layout.scale != 1.:
         # Always verify the vehicle on scaled panels, even without OCR noise.
@@ -963,6 +994,14 @@ def verify_offer_art(frame, regions, storage):
         diff = cv2.absdiff(observed, expected)
         if not score >= .99 or diff.mean() > 6 or cv2.blur(diff, (5, 5)).max() > 44:
             return False
+        if i == 0 and panel.scale == 1. and regions == (0, 1, 2):
+            # The printed emblem is small relative to the whole illustration.
+            # Verify the same pixels on every frame, regardless of OCR jitter.
+            mark = np.s_[76:101, 84:107]
+            local = diff[mark]
+            if (local.mean() > 5 or local.max() > 25
+                    or not cv2.matchTemplate(observed[mark], expected[mark], cv2.TM_CCOEFF_NORMED)[0, 0] >= .95):
+                return False
     return True
 
 
@@ -1230,3 +1269,64 @@ def mechanic_controls(frame, words, *, allow_close=False):
     else:
         return None
     return (cx, cy), checked, target, action
+
+
+def club_milestone_token_rows(rows, frame, *, bgr: bool = True) -> tuple[dict, ...]:
+    """Return the single center-card '蓝币' ribbon row on a verified '你的俱乐部达成了该里程碑' modal."""
+    if frame is None or not hasattr(frame, "shape"):
+        return ()
+    from .currency_guard import is_forbidden_purchase_visual
+    from .screen_evidence import Evidence, center, compact, merged, only
+    from .screen_risk import PRICE_OR_CONFIRMATION, SPEND, risk_words, spend_text, store_grid
+
+    rows_list = [r for r in rows if isinstance(r, dict)]
+    text = merged(rows_list)
+    if "你的俱乐部达成了" not in text or "里程碑" not in text:
+        return ()
+    cues = spend_text(rows_list, frame=frame)
+    if (PRICE_OR_CONFIRMATION.search(text + "|" + cues)
+            or store_grid(rows_list, frame=frame)
+            or is_forbidden_purchase_visual(frame, bgr=bgr)):
+        return ()
+    risks = set(risk_words(rows_list)) | {m.group() for m in SPEND.finditer(cues)}
+    if risks != {"蓝币"}:
+        return ()
+    rgb, layout = to_canvas_rgb(frame, bgr=bgr)
+    scale = layout.canvas_height / 720.0
+    ev = Evidence.for_frame(rows_list, frame)
+    words = ev.words
+    later_bounds = layout.bounds_ltrb_to_canvas((275, 545, 620, 648), "center", v_anchor="bottom")
+    later = only(w for w in ev.region(later_bounds, .85) if w.text in {"稍后领取", "CLAIMLATER"})
+    if not later:
+        return ()
+    wx, wy, ww, wh = layout.roi_xywh_to_canvas((294, 554, 316, 86), "center", v_anchor="bottom")
+    wpatch = rgb[max(0, wy):min(rgb.shape[0], wy + wh), max(0, wx):min(rgb.shape[1], wx + ww)]
+    if wpatch.size == 0 or float((wpatch.min(axis=2) > 230).mean()) < .82:
+        return ()
+    card_ribbon_area = layout.bounds_ltrb_to_canvas((635, 235, 735, 290), "center", v_anchor="center")
+    ribbon = only(w for w in ev.region(card_ribbon_area, .25) if w.text == "蓝币")
+    if not ribbon or sum(1 for r in rows_list if "蓝币" in compact(r.get("text"))) != 1:
+        return ()
+    adj_y, adj_x = round(16 * scale), round(60 * scale)
+    if any(w is not ribbon and abs(w.y - ribbon.y) <= adj_y
+           and abs(w.x - ribbon.x) < (w.width + ribbon.width) / 2 + adj_x for w in words):
+        return ()
+    amount = only(
+        w for w in words
+        if w.score >= .80 and re.fullmatch(r"[1-9]\d{0,3}", w.text)
+        and -95 * scale <= w.x - ribbon.x <= 15 * scale
+        and 120 * scale <= w.y - ribbon.y <= 185 * scale
+    )
+    if not amount:
+        return ()
+    y0, y1 = max(0, round(ribbon.y + 16 * scale)), min(rgb.shape[0], round(amount.y - 18 * scale))
+    x0, x1 = max(0, round(amount.x - 55 * scale)), min(rgb.shape[1], round(amount.x + 55 * scale))
+    if y1 - y0 < 30 or x1 - x0 < 40:
+        return ()
+    r_ch, _, b_ch = rgb[y0:y1, x0:x1].transpose(2, 0, 1).astype(int)
+    if float((((b_ch - r_ch) > 35) & (b_ch > 80)).mean()) < .65:
+        return ()
+    places = {(ribbon.text, ribbon.x, ribbon.y)}
+    return tuple(r for r in rows_list
+                 if (pt := center(r.get("box"), max_width=10 ** 5, max_height=10 ** 5))
+                 and (compact(r.get("text")), *pt) in places)

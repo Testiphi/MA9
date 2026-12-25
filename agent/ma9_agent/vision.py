@@ -202,6 +202,30 @@ def match_template(image, image_root, relative, roi=None, threshold=.9, *, diges
     return hit, peak.score, peak.box if hit else None
 
 
+def _isolated_edge_rounding(frame, within, peak):
+    """One blue-channel step on the outer edge of a warm projection.
+
+    A resampled edge may overshoot its neighbours by one code value. A
+    saturated highlight, a different colour or any interior excess remains
+    counterevidence. Never alter the source pixels used for risk checks.
+    """
+    h, w = within.shape
+    if h*w - cv2.countNonZero(within) != 1:
+        return False
+    x, y = map(int, cv2.findNonZero(cv2.bitwise_not(within))[0, 0])
+    if min(x, w-1-x) >= min(h, w)//100:
+        return False
+    b, g, _ = peak
+    blue, green, red = map(int, frame[y, x])
+    if not (blue == b+1 <= 242 and blue < green < g and green < red < 255):
+        return False
+    # The bright warm edge must continue into adjacent pixels. An isolated
+    # bright dot on an unrelated dark region cannot justify a correction.
+    area = frame[max(0, y-1):y+2, max(0, x-1):x+2]
+    return cv2.countNonZero(cv2.inRange(area, (b-1, green-8, red-8),
+                                      (b, min(g, green+8), min(254, red+8)))) >= 2
+
+
 def _measured_white(frame):
     """Accept a channel ceiling only if many independent highlights agree.
 
@@ -215,7 +239,12 @@ def _measured_white(frame):
     sample = frame[4::12, 3::12]
     if int(sample[:, :, 0].max()) > 242:
         return None
-    b, g, r = peak = tuple(map(int, sample.max(axis=(0, 1))))
+    # Derive the candidate only from saturated highlights. The same edge
+    # rounding must not change the candidate when it lands on a sample.
+    bright = sample[sample[:, :, 2] == 255]
+    if not len(bright):
+        return None
+    b, g, r = peak = tuple(map(int, bright.max(axis=0)))
     if not (r == 255 and 212 <= g <= 250 and 164 <= b <= g-7):
         return None
     if any(int(v) > 10 for v in sample.min(axis=(0, 1))):
@@ -237,11 +266,23 @@ def _measured_white(frame):
         areas = [cv2.countNonZero(dense[i*dh//3:(i+1)*dh//3, j*dw//4:(j+1)*dw//4])
                  for i in range(3) for j in range(4)]
         if (not 64 <= sum(areas) <= dh*dw//4 or sum(n >= 8 for n in areas) < 3
-                or any(sum(areas[j::4]) < 8 for j in (0, 3))
+                or sum(areas[0::4]) < 8
                 or sum(sum(areas[i:i+4]) >= 8 for i in (0, 4, 8)) < 2):
             return None
-    if cv2.countNonZero(cv2.inRange(frame, (0,0,0), peak)) != frame.shape[0]*frame.shape[1]:
-        return None
+        # A narrow home glyph beside a coloured offer can fall between
+        # both grids. Confirm the deficient edge alone at 3 px and check
+        # its actual ink area so isolated samples cannot establish white.
+        if sum(areas[3::4]) < 8:
+            edge = frame[:, 3*frame.shape[1]//4:]
+            ink = cv2.inRange(edge, peak, peak)
+            if cv2.countNonZero(ink[1::3, 1::3]) < 12 or cv2.countNonZero(ink) < 108:
+                return None
+    within = cv2.inRange(frame, (0, 0, 0), peak)
+    if cv2.countNonZero(within) != within.size:
+        if (n < 64 or sum(c >= 2 for c in counts) < 4
+                or any(sum(counts[j::4]) < 2 for j in (0, 3))
+                or not _isolated_edge_rounding(frame, within, peak)):
+            return None
     return peak
 
 
@@ -258,6 +299,11 @@ def control_pixels(frame, patch):
     from .viewport import capture_white_point
     peak = capture_white_point(frame, _measured_white)
     return cv2.LUT(patch, _reference_curve(peak)) if peak is not None else patch
+
+
+def gold_reflection(b, g, r):
+    """A bright sweep on a known gold control. Only postpone observation."""
+    return bool(b.size and ((r > 224) & (g > 180) & (b > 95)).mean() > .20)
 
 
 def align_control_prefix(padded, template, prefix_width):

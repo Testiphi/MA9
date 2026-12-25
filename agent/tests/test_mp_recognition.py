@@ -205,6 +205,152 @@ class EventObservationTests(unittest.TestCase):
                 series._list_sample("cards")
         self.assertEqual(self.ctx.tasker.controller.actions, [])
 
+    def test_rookie_piston_glint_invalidates_the_pair_without_granting_a_claim(self):
+        from ma9_agent.viewport import action_layout
+        frame = np.zeros((720, 1280, 3), np.uint8)
+        frame[626:681, 1034:1232] = (0, 201, 255)
+        card = [word(*a) for a in [("菜鸟", 110, 80), ("菜鸟联赛", 310, 90), ("晋级奖励", 310, 48),
+            ("在系列赛中晋级新联赛的奖励", 381, 155), ("蓝币", 695, 270), ("25", 640, 440), ("领取", 1120, 652)]]
+        glint = card + [word("O", 128, 146, .56)]
+        pending = []
+        self.assertIsNone(promotion_card(Sample(frame, glint, None, None), crest_noise=pending))
+        self.assertEqual(pending, [("菜鸟", 25)])
+        series = EventSession(Event.TRIAL, ROOT)
+        def verify(pages):
+            series.guard = self.guard([(frame, page) for page in pages])
+            return series._promotion_pair(Sample(frame, card, None, None), action_layout(frame), 0)
+        self.assertEqual(verify([glint, card, card])[0].amount, 25)
+        for bad in (word("O", 128, 146, .9), word("O", 128, 82, .6), word("0", 128, 146, .56),
+                    word("确认", 128, 146, .1), word("¥5", 128, 146, .1)):
+            with self.assertRaises(Halt):
+                verify([glint, card, card + [bad]])
+        with self.assertRaises(Halt):
+            verify([glint] * 5)
+        self.assertEqual(self.ctx.tasker.controller.actions, [])
+
+    @staticmethod
+    def ranked_receipt():
+        return dict(start_sent=True, entered=True, race_finished=True, result_confirmed=True,
+                    result_evidence=["settlement_ocr", "result_screen"], league_preview_closed=True,
+                    lobby=dict(title="试驾挑战", unranked=False, rating=1428, league="职业"),
+                    player_league="职业", event_last_continue="skip_ad", settlement_rewards=dict(coins_earned=8400))
+
+    def test_ranked_receipt_cannot_extend_an_unrelated_or_incomplete_race(self):
+        from ma9_agent.mp_event_rewards import ranked_trial_receipt, verified_trial_payout
+
+        row = self.ranked_receipt()
+        self.assertTrue(ranked_trial_receipt(row))
+        for key in ("start_sent", "entered", "race_finished", "result_confirmed", "league_preview_closed"):
+            self.assertFalse(ranked_trial_receipt(dict(row, **{key: False})))
+        for key in ("purchase_guard", "promotion_observed", "promotion_claimed", "milestone_pack_closed",
+                    "trial_token_closed", "trial_coins"):
+            self.assertFalse(ranked_trial_receipt(dict(row, **{key: True})))
+        for bad in (dict(title="经典多人"), dict(unranked=True), dict(rating=1451), dict(rating=1149),
+                    dict(rating=True), dict(league="精英")):
+            self.assertFalse(ranked_trial_receipt(dict(row, lobby={**row["lobby"], **bad})))
+        for bad in (dict(event_last_continue="standings"), dict(player_league="精英"),
+                    dict(result_evidence=["result_screen"]), dict(event_promotion=dict(league="大师", blue_tokens=75)),
+                    dict(event_promotion=dict(league="精英", blue_tokens=True))):
+            self.assertFalse(ranked_trial_receipt({**row, **bad}))
+        row.update(event_promotion=dict(league="精英", blue_tokens=75))
+        self.assertTrue(ranked_trial_receipt(row))
+        row.update(trial_token_closed=True, event_last_continue="showcase")
+        for cards in ([], [None], [(640, "金币", "75")], [(640, "蓝币", "76")], [(640, "蓝币", "75")]*2):
+            self.assertFalse(ranked_trial_receipt(dict(row, event_last_layout=cards)))
+        row.update(event_last_layout=[(640, "蓝币", "75")])
+        self.assertTrue(ranked_trial_receipt(row))
+        hub = dict(event=Event.TRIAL, unranked=False, league="精英", rating=1452, milestone_score=3674)
+        old = dict(stage="detail", blue_tokens=155, coins=100)
+        result = dict(blue_tokens=230, coins=8500)
+        def verify(data=row, lobby=hub, before=old, a=result, b=result):
+            return verified_trial_payout(data, SimpleNamespace(**lobby), before, a, b)
+        self.assertTrue(verify())
+        row.update(trial_coins=58888)
+        self.assertFalse(verify())
+        result["coins"] += 58888
+        self.assertTrue(verify())
+        for bad in (dict(league="职业"), dict(rating=1449), dict(rating=1750), dict(unranked=True),
+                    dict(milestone_score=None), dict(event=None)):
+            self.assertFalse(verify(lobby={**hub, **bad}))
+        self.assertFalse(verify(data=dict(row, settlement_rewards={})))
+        self.assertFalse(verify(before=dict(old, stage="post_race")))
+        for k in ("coins", "blue_tokens"):
+            for v in (None, float(result[k]), result[k]-1, result[k]+1):
+                other = {**result, k:v}
+                self.assertFalse(verify(a=other))
+                self.assertFalse(verify(b=other))
+
+    def test_late_ranked_claim_needs_two_new_complete_cards_and_unchanged_identity(self):
+        import cv2
+        from ma9_agent.mp_event_rewards import TOKEN_ART
+        from ma9_agent.viewport import action_layout
+        from ma9_agent.vision import load_template
+
+        root = ROOT / "assets/resource/image"
+        token = load_template(root, *TOKEN_ART)
+        small = cv2.resize(token, None, fx=.70, fy=.70, interpolation=cv2.INTER_AREA)
+        for dy in (0, 41):
+            frame = np.zeros((720+2*dy, 1280, 3), np.uint8)
+            frame[320+dy:390+dy, 593:694] = small
+            ready = frame.copy()
+            ready[626+2*dy:681+2*dy, 1034:1232] = (0, 201, 255)
+            heading = [word(*a) for a in [("精英", 114, 80), ("精英联赛", 290, 90), ("晋级奖励", 292, 54),
+                ("在系列赛中晋级新联赛的奖励", 380, 155), ("蓝币", 695, 277+dy), ("75", 640, 441+dy)]]
+            button = word("领取", 1129, 652+2*dy)
+            weak = Sample(frame, heading, None, None)
+            self.assertIsNone(promotion_card(weak, images=root))
+            evidence = []
+            self.assertIsNone(promotion_card(weak, images=root, revealing=evidence))
+            self.assertEqual(evidence, [("精英", 75)])
+            for cue in ("蓝币", "购买", "￥6", "确认", "点券", "75", "广告", "继续"):
+                evidence = []
+                self.assertIsNone(promotion_card(replace(weak, words=heading+[word(cue,100,75,.01)]),
+                                                 images=root, revealing=evidence))
+                self.assertEqual(evidence, [])
+            series = EventSession(Event.TRIAL, ROOT)
+            self.ctx.storage = SimpleNamespace(image_root=root)
+            good = ready, heading+[button]
+            def pair(frames, after=True):
+                series.guard = self.guard(frames)
+                return series._promotion_pair(weak, action_layout(frame), 2, after_preview=after)
+            self.assertIsNone(pair([], False))
+            proof, _ = pair([good, (frame, heading), good, good])
+            self.assertEqual((proof.league, proof.amount), ("精英", 75))
+            for case in ([(frame, heading)]*5, [good, (ready, heading[:-1]+[word("74",640,441+dy),button])],
+                         [good, (ready, heading+[button, word("确定", 10, 10, .01)])]):
+                with self.assertRaises(Halt):
+                    pair(case)
+            self.assertEqual(self.ctx.tasker.controller.actions, [])
+
+    def test_small_currency_label_needs_centered_pinned_art_and_strong_amount(self):
+        import cv2
+        from ma9_agent.mp_event_rewards import TOKEN_ART
+        from ma9_agent.vision import load_template
+
+        images = ROOT / "assets/resource/image"
+        token = load_template(images, *TOKEN_ART)
+        small = cv2.resize(token, None, fx=.70, fy=.70, interpolation=cv2.INTER_AREA)
+        for dy in (0, 41):
+            frame = np.zeros((720+2*dy, 1280, 3), np.uint8)
+            frame[626+2*dy:681+2*dy, 1034:1232] = (0, 201, 255)
+            heading = [word(*a) for a in [("职业", 114, 80), ("职业联赛", 290, 90), ("晋级奖励", 292, 54),
+                ("在系列赛中晋级新联赛的奖励", 380, 155), ("领取", 1129, 652+2*dy)]]
+            def claim(label="蓝币", confidence=.90, amount=.99, extra=(), root=images):
+                words = heading + [word(label, 695, 277+dy, confidence), word("50", 640, 441+dy, amount)]
+                return promotion_card(Sample(frame, words + list(extra), None, None), images=root)
+            self.assertIsNone(claim())
+            frame[320+dy:390+dy, 593:694] = small
+            self.assertEqual(claim().amount, 50)
+            self.assertIsNone(claim(root=None))
+            self.assertIsNone(claim(label="金币"))
+            self.assertIsNone(claim(confidence=.89))
+            self.assertIsNone(claim(amount=.97))
+            for bad in ("确认", "点券", "购买", "¥9", "蓝币", "50"):
+                self.assertIsNone(claim(extra=[word(bad, 636, 447+dy, .01)]))
+            frame[320+dy:390+dy, 593:694] = 0
+            frame[320+dy:390+dy, 605:706] = small
+            self.assertIsNone(claim())
+
     def test_promotion_uses_adjacent_tier_and_same_amount_receipt(self):
         frame = np.zeros((720, 1280, 3), np.uint8)
         frame[626:681, 1034:1232] = (0, 201, 255)
@@ -233,6 +379,48 @@ class EventObservationTests(unittest.TestCase):
         with self.assertRaisesRegex(Halt, "event_reward_league_changed"):
             series.promotion_reward(row, frame, card, None)
         self.assertEqual(self.ctx.tasker.controller.actions, [("click", 1120, 652)])
+
+    def test_promotion_skips_only_a_matching_earned_receipt_never_the_intermediate_lobby(self):
+        from ma9_agent.viewport import action_layout
+        from test_mp_shared_receipts import reveal_sample
+
+        series = EventSession(Event.TRIAL, ROOT)
+        for h in (720, 802):
+            frame, prompt = reveal_sample(h)
+            layout = action_layout(frame)
+            others = [word("蓝币", 710, 240+(h-720)//2), word("50", 640, 475+(h-720)//2)]
+            opened = frame, prompt+others
+            closed = frame.copy()
+            closed[h-95:h-18, 1050:1250] = 255
+            ready = closed, prompt[:2]+others+[word("继续", 1153, h-62)]
+            lobby = frame, [word("试驾挑战", 130, 140), word("开始", 1110, h-65), word("同步中", 1200, h-91)]
+            actions = self.ctx.tasker.controller.actions
+
+            def play(*samples):
+                actions.clear()
+                series.guard = self.guard(samples)
+                row = {}
+                series._await_promotion_receipt(row, 50, layout)
+                return row.get("animation_skips", 0)
+
+            self.assertEqual(play(*[lobby]*6, (frame, prompt), opened, opened, opened, opened, ready), 1)
+            self.assertEqual(actions, [("click", 640, h-55)])
+            self.assertEqual(play(opened, opened, ready, ready), 0)
+            self.assertFalse(actions)
+            self.assertEqual(play(opened, lobby, opened, ready), 0)
+            self.assertFalse(actions)
+            for risk in ("确认", "点券", "购买", "补票", "油量不足请补油", "¥5", "选择其他", "仍要领取"):
+                try:
+                    play(opened, (frame, prompt+others+[word(risk, 583, 322, .01)]), ready, ready)
+                except Halt:
+                    pass
+                self.assertFalse(actions, risk)
+            with self.assertRaises(Halt):
+                play(opened, (frame, prompt+others[:1]+[word("51", 640, h//2+115)]), ready)
+            self.assertFalse(actions)
+            with self.assertRaises(Halt):
+                play(*[lobby]*36)
+            self.assertFalse(actions)
 
     def test_new_settlement_frame_must_prove_both_contents_and_target(self):
         frame = np.zeros((720, 1280, 3), np.uint8)

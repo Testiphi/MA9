@@ -96,7 +96,7 @@ def navigation_wait(frame, words, popup):
     return None
 
 
-def hub_reference(frame, words):
+def hub_reference(frame, words, *, allow_glint=False):
     """Bind passive reviews to one readable hub and both visible balances."""
     from .currency_guard import is_forbidden_purchase_visual
     from .mp_hub import read_hub
@@ -108,7 +108,7 @@ def hub_reference(frame, words):
     ended = season_cards(frame, words)
     text = merged(words)
     from .screen_risk import reward_neighbor_reference
-    neighbor = reward_neighbor_reference(words, frame) if not hub else None
+    neighbor = reward_neighbor_reference(words, frame, allow_glint=allow_glint) if not hub else None
     if (not (hub or ended or neighbor) or store_grid(words, frame=frame) or CRITICAL.search(text) or is_forbidden_purchase_visual(frame)
             or re.search("确认|取消|是否|确定|价格|售价|兑换|CONFIRM|CANCEL|PRICE", text)):
         return None
@@ -120,6 +120,14 @@ def hub_reference(frame, words):
     if ended:
         return "season", tuple(c.x for c in ended), "赛区IV" in text, balances
     return hub.left.text, hub.arena.text, hub.centers, hub.world, balances
+
+
+def same_hub_glint(frame, words, initial):
+    """Only postpone a pending price review. A glint never counts as a clean read."""
+    from .screen_risk import risk_words
+    return bool(initial and initial[0] == "trial_reward_neighbor" and not risk_words(words)
+                and not classify_common_popup(words, frame=frame, allow_settlement=True)
+                and hub_reference(frame, words, allow_glint=True) == initial)
 
 
 def recheck_hub(context, frame, words, *, capture_fn, ocr_fn, sleep):
@@ -137,8 +145,13 @@ def recheck_hub(context, frame, words, *, capture_fn, ocr_fn, sleep):
         if stopping(context):
             return None
         rows = ocr_fn(context, fresh, full_frame_roi(fresh))
-        if (stopping(context) or mp_navigation_blocked(fresh, rows)
-                or hub_reference(fresh, rows) != initial):
+        if stopping(context) or mp_navigation_blocked(fresh, rows):
+            return None
+        observed = hub_reference(fresh, rows)
+        if observed is None and same_hub_glint(fresh, rows, initial):
+            clean = 0
+            continue
+        if observed != initial:
             return None
         popup = classify_common_popup(rows, frame=fresh, allow_settlement=True)
         if navigation_wait(fresh, rows, popup):
@@ -322,6 +335,10 @@ def level_header(words, *, frame=None):
 
 def pass_toast(frame, words):
     """Wait for the mission banner to uncover the pass controls. No input."""
+    return bool(_pass_toast_level(None, frame, words))
+
+
+def _pass_toast_level(context, frame, words):
     from .currency_guard import is_forbidden_purchase_visual
     from .screen_evidence import Evidence
     from .screen_risk import CRITICAL, PRICE_OR_CONFIRMATION, reminder_conflict, risk_words, store_grid
@@ -337,12 +354,21 @@ def pass_toast(frame, words):
                    or (suffix and 18 <= suffix.y-w.y <= 45
                        and re.fullmatch(r"还差\d+点传奇点数就能达到下", w.text))
                    for w in rows.region(prog_bounds, .88))
-    return bool(level_header(rows, frame=frame) and not risk_words(words)
-                and not CRITICAL.search(rows.all_text) and not PRICE_OR_CONFIRMATION.search(rows.all_text)
-                and not reminder_conflict(rows) and not store_grid(words, frame=frame)
-                and not is_forbidden_purchase_visual(frame)
-                and rows.unique(done_bounds, {"已完成√", "已完成"}, .85)
-                and progress)
+    if not progress or not rows.unique(done_bounds, {"已完成√", "已完成"}, .85):
+        return None
+    # A mission toast can obscure the control row while the locked card is
+    # already present. This sample may only wait. The next unobscured frame
+    # starts a new control pair and must prove the entire page again.
+    risks = risk_words(words)
+    if risks == ("蓝币",):
+        art = _pass_token_art(context, frame, words)
+        if not art or art[0]["confidence"] < .90:
+            return None
+        risks = risk_words(art[1])
+    if (not risks and not CRITICAL.search(rows.all_text)
+            and not PRICE_OR_CONFIRMATION.search(rows.all_text) and not reminder_conflict(rows)
+            and not store_grid(words, frame=frame) and not is_forbidden_purchase_visual(frame)):
+        return _pass_level(context, frame, words)
 
 
 def close_level(io, sample):
@@ -373,6 +399,7 @@ def close_level(io, sample):
 
 def _pass_level(context, frame, words):
     """Re-read a weak or extra digit between the two verified yellow captions only."""
+    import unicodedata
     level = level_header(words, frame=frame)
     if (level and level < 100) or context is None:
         return level
@@ -384,8 +411,15 @@ def _pass_level(context, frame, words):
     if len(header) != 3:
         return None
     left, digits, right = header
+    # An OCR box can straddle the last yellow stroke and the white digits.
+    # Only the overlap may account for one weak leading glyph. The digit
+    # crop still has to contain exactly two shapes and agree in both models.
+    overlap = left.x + left.width / 2 - (digits.x - digits.width / 2)
+    joined = (digits.score < .90 and len(digits.text) == 3 and digits.text[1:].isascii()
+              and digits.text[1:].isdigit() and unicodedata.category(digits.text[0]) in {"Lu", "Pe"}
+              and digits.width / 6 <= overlap <= digits.width / 2)
     if (left.text != "级别" or right.text != "现已解锁" or min(left.score, right.score) < .90
-            or digits.score < .6 or not re.fullmatch(r"\d{2,3}", digits.text)):
+            or digits.score < .6 or not (joined or re.fullmatch(r"\d{2,3}", digits.text))):
         return None
     # The white level counter is bounded by yellow words. Count its glyphs
     # before resolving a leading stroke merged into either OCR result.
@@ -404,6 +438,15 @@ def _pass_level(context, frame, words):
     r, _, w, _ = shapes[1]
     if not 32 <= r-l <= 49 or abs(digits.x-x-(l+r+w)//2) > 7 or abs(digits.y-y-t-h//2) > 7:
         return None
+    if joined:
+        # The leading ink must belong to the yellow caption. White text
+        # before the two digits, even a small extra stroke, defeats this proof.
+        start = round(digits.x - digits.width / 2 - x)
+        if not 0 <= start < l or white[t:t+h, start:l].any():
+            return None
+        blue, green, red = cv2.split(crop[t:t+h, start:l])
+        if np.mean((red > 180) & (green > 130) & (blue < 105)) < .05:
+            return None
     roi = (x+l-8, y+t-8, r+w-l+13, h+11)
     values = []
     for model in ("", "english_v4"):
@@ -411,13 +454,14 @@ def _pass_level(context, frame, words):
         if len(lines) != 1 or lines[0].get("confidence", 0) < .95:
             return None
         values.append(compact(lines[0].get("text")))
+    observed = digits.text[1:] if joined else digits.text
     if (values[0] == values[1] and re.fullmatch(r"\d{2}", values[0])
-            and digits.text in (values[0], "1"+values[0])):
+            and observed in (values[0], "1"+values[0])):
         return int(values[0])
 
 
-def _pass_controls(frame, words, *, context=None):
-    """Return the level after checking both columns. Neither button can be clicked."""
+def _pass_controls(frame, words, *, context=None, centered=False):
+    """Prove the control row for this layout. Only the header X is actionable."""
     from .screen_evidence import Evidence, compact, only
     from .screen_risk import CRITICAL, PRICE_OR_CONFIRMATION, reminder_conflict, risk_words, store_grid
     from .viewport import action_layout
@@ -427,11 +471,27 @@ def _pass_controls(frame, words, *, context=None):
     ev = Evidence.for_frame(words, frame)
     if (sum(bool(compact(r.get("text"))) for r in words) != len(ev.words)
             or CRITICAL.search(ev.all_text) or PRICE_OR_CONFIRMATION.search(ev.all_text)
-            or reminder_conflict(ev) or risk_words(words) != ("购买",) or store_grid(words, frame=frame)
+            or reminder_conflict(ev) or risk_words(words) != (() if centered else ("购买",))
+            or store_grid(words, frame=frame)
             or any(re.search(r"\d[.]\d{1,2}(?!\d)", w.text) for w in ev.words)
-            or ev.all_text.count("购买") != 1 or ev.all_text.count("领取") != 1):
+            or ev.all_text.count("购买") != (0 if centered else 1) or ev.all_text.count("领取") != 1):
         return False
-    for x, text in ((381, "领取"), (899, "购买赛季通行证")):
+    if centered:
+        from .currency_guard import is_forbidden_purchase_visual
+        from .vision import control_pixels
+        band = layout.bounds_ltrb_to_canvas((167, 509, 1114, 606), "center", v_anchor="center")
+        if (is_forbidden_purchase_visual(frame) or len(list(ev.region(band, 0))) != 1
+                or re.search("动态奖励|门票|补充|再抽|重试|激活|账号|登录|授权|协议|同意", ev.all_text)):
+            return False
+        # A missing OCR line must never turn the two-button offer into this layout.
+        for x in (381, 640, 899):
+            l, t, r, b = layout.bounds_ltrb_to_canvas((x-120, 531, x+120, 586), "center", v_anchor="center")
+            blue, green, red = cv2.split(control_pixels(frame, frame[t:b, l:r]))
+            gold = ((red > 180) & (green > 120) & (blue < 105)).mean()
+            if (x == 640 and gold < .80) or (x != 640 and gold > .10):
+                return False
+    controls = ((640, "领取"),) if centered else ((381, "领取"), (899, "购买赛季通行证"))
+    for x, text in controls:
         area = layout.bounds_ltrb_to_canvas((x-142, 509, x+143, 606), "center", v_anchor="center")
         button = only(ev.region(area, 0))
         cx, cy = layout.point_to_canvas((x, 558), "center", v_anchor="center")
@@ -444,8 +504,56 @@ def _pass_controls(frame, words, *, context=None):
 _PASS_TOKEN_CARD = "0378f27c91b1a7dddfd0ed0b08c3b3f485bc73afa98d830a871c02fd1be744e2"
 
 
+def _pass_token_art(context, frame, words):
+    """Prove the locked reward artwork independently of any controls below it."""
+    from .screen_evidence import Evidence, compact
+    from .viewport import action_layout
+    from .vision import load_template, match_template
+    from .vision_nodes import recognition_storage
+    layout = action_layout(frame)
+    badges = [w for w in words if compact(w.get("text")) == "蓝币"]
+    if (not layout or len(badges) != 1 or badges[0].get("confidence", 0) < .80
+            or len(badges[0].get("box") or ()) != 4):
+        return None
+    badge, = badges
+    remaining = [w for w in words if w is not badge]
+    if sum(bool(compact(r.get("text"))) for r in words) != len(Evidence.for_frame(words, frame).words):
+        return None
+    storage = recognition_storage(context)
+    if storage is None:
+        return None
+    roi = layout.roi_xywh_to_canvas((875, 199, 248, 234), "center", v_anchor="center")
+    hit, _, box = match_template(frame, storage.image_root, "daily_events/pass_token_card.png",
+                                 roi, .985, unique=True, digest=_PASS_TOKEN_CARD)
+    if not hit:
+        return None
+    x, y, width, height = box
+    # The outer border shimmers. Verify the static icon and the white ribbon
+    # separately so a good icon cannot conceal an edited caption or vice versa.
+    ref = load_template(storage.image_root, "daily_events/pass_token_card.png", _PASS_TOKEN_CARD)
+    if ref is None or ref.shape != (160, 163, 3):
+        return None
+    observed = cv2.resize(frame[y:y+height, x:x+width], (163,160), interpolation=cv2.INTER_AREA)
+    for area in (np.s_[0:24,117:163], np.s_[33:143,12:143]):
+        if not cv2.matchTemplate(observed[area], ref[area], cv2.TM_CCOEFF_NORMED).item() >= .98:
+            return None
+    bx, by, bw, bh = badge["box"]
+    # Tiny white ribbon at the upper right of the illustration, not a balance
+    # or an offer. Never ignore a number next to this label, even a weak one.
+    if not (.70*width <= bx-x and bx+bw-x <= 1.07*width and .16*width <= bw <= .33*width
+            and -.08*height <= by-y and by+bh-y <= .15*height and .06*height <= bh):
+        return None
+    for word in remaining:
+        if not compact(word.get("text")):
+            continue
+        l, t, w, h = word["box"]
+        if l+w > x and l < x+width+24 and t+h > by-4 and t < by+bh+4:
+            return None
+    return badge, remaining, box
+
+
 def pass_close_candidate(context, frame, words, det):
-    """Resolve one title on a locked reward tile, strictly for the verified X.
+    """Resolve the control layout or one locked reward title, strictly for the X.
 
     Keep the full safety classification and OCR evidence for every other
     consumer. A price, amount on the same line, or any other veto survives.
@@ -457,104 +565,194 @@ def pass_close_candidate(context, frame, words, det):
     from dataclasses import replace
     from .screen_evidence import compact
     from .viewport import action_layout
-    from .vision import load_template, match_template
-    from .vision_nodes import recognition_storage
     layout = action_layout(frame)
     badges = [w for w in words if compact(w.get("text")) == "蓝币"]
-    if (not layout or len(badges) != 1 or badges[0].get("confidence", 0) < .90
-            or len(badges[0].get("box") or ()) != 4):
+    if layout and not badges:
+        level = _pass_controls(frame, words, context=context, centered=True)
+        target = find_modal_pink_close_x(frame) if level else None
+        l, t, r, b = layout.bounds_ltrb_to_canvas((1104,128,1132,156), "center", v_anchor="center")
+        if target and l <= target[0] < r and t <= target[1] < b:
+            return replace(det, target=target, reason=PASS_UNLOCK_CHECK,
+                           metadata={**det.metadata, "pass_centered": True, "pass_level": level})
         return det
-    badge, = badges
-    remaining = [w for w in words if w is not badge]
+    art = _pass_token_art(context, frame, words)
+    if not art:
+        return det
+    badge, remaining, box = art
     level = _pass_controls(frame, remaining, context=context)
     if not level:
         return det
-    storage = recognition_storage(context)
-    if storage is None:
-        return det
-    roi = layout.roi_xywh_to_canvas((875, 199, 248, 234), "center", v_anchor="center")
-    hit, _, box = match_template(frame, storage.image_root, "daily_events/pass_token_card.png",
-                                 roi, .985, unique=True, digest=_PASS_TOKEN_CARD)
-    if not hit:
-        return det
-    x, y, width, height = box
-    # The outer border shimmers. Verify the static icon and the white ribbon
-    # separately so a good icon cannot conceal an edited caption or vice versa.
-    ref = load_template(storage.image_root, "daily_events/pass_token_card.png", _PASS_TOKEN_CARD)
-    if ref is None or ref.shape != (160, 163, 3):
-        return det
-    observed = cv2.resize(frame[y:y+height, x:x+width], (163,160), interpolation=cv2.INTER_AREA)
-    for area in (np.s_[0:24,117:163], np.s_[33:143,12:143]):
-        if not cv2.matchTemplate(observed[area], ref[area], cv2.TM_CCOEFF_NORMED).item() >= .98:
-            return det
-    bx, by, bw, bh = badge["box"]
-    # Tiny white ribbon at the upper right of the illustration, not a balance
-    # or an offer. Never ignore a number next to this label, even a weak one.
-    if not (.70*width <= bx-x and bx+bw-x <= 1.07*width and .16*width <= bw <= .33*width
-            and -.065*height <= by-y and by+bh-y <= .15*height and .06*height <= bh):
-        return det
-    for word in remaining:
-        if not compact(word.get("text")):
-            continue
-        l, t, w, h = word["box"]
-        if l+w > x and l < x+width+24 and t+h > by-4 and t < by+bh+4:
-            return det
     candidate = classify_common_popup(remaining, frame=frame, allow_settlement=True)
     if not candidate or candidate.reason != PASS_UNLOCK_CHECK or not candidate.target:
         return det
+    if badge["confidence"] < .90 or badge["box"][1]-box[1] < -.065*box[3]:
+        # The animated edge can enlarge the detector rectangle. This frame
+        # stays ABORT_SAFE, has no target and can never count as a good read.
+        return replace(det, target=None, metadata={**det.metadata, "pass_ribbon_wait": (level, box)})
     return replace(det, target=candidate.target, reason=PASS_UNLOCK_CHECK,
                    metadata={**det.metadata, "pass_reward_art": box, "pass_level": level})
 
 
+def _uncover_pass(context, frame, level, capture_fn, ocr_fn, sleep):
+    """Wait only while the same mission banner covers the controls. No input."""
+    cross = find_modal_pink_close_x(frame)
+    for _ in range(8):
+        if not cross or stopping(context):
+            return
+        sleep(.45)
+        if stopping(context):
+            return
+        fresh = capture_fn(context)
+        if stopping(context) or find_modal_pink_close_x(fresh) != cross:
+            return
+        labels = ocr_fn(context, fresh, full_frame_roi(fresh))
+        current = classify_common_popup(labels, frame=fresh, allow_settlement=True)
+        if (current and current.reason == "unverified_season_pass"
+                and _pass_toast_level(context, fresh, labels) == level):
+            continue
+        current = pass_close_candidate(context, fresh, labels, current)
+        if not current or current.reason != PASS_UNLOCK_CHECK or current.target != cross:
+            return
+        observed = current.metadata.get("pass_level") or _pass_controls(fresh, labels, context=context)
+        if observed == level:
+            return fresh, labels, current
+        return
+
+
+def review_pass_sample(context, frame, words, det, *, capture_fn, ocr_fn, sleep):
+    """Discard obscured controls. Only a fresh, fully proven sample may start a pair."""
+    if (det and det.reason == "unverified_season_pass" and not stopping(context)
+            and has_recognizer(context)):
+        level = _pass_toast_level(context, frame, words)
+        if level:
+            sample = _uncover_pass(context, frame, level, capture_fn, ocr_fn, sleep)
+            return sample or (frame, words, det)
+    det = pass_close_candidate(context, frame, words, det)
+    wait = det and det.metadata.get("pass_ribbon_wait")
+    if not wait or stopping(context) or not has_recognizer(context):
+        return frame, words, det
+    from .viewport import snapshot_canvas
+    from .vision import stable_control
+    level, box = wait
+    base = snapshot_canvas(frame)
+    if base is None or not _pass_templates(context, base):
+        return frame, words, det
+    sleep(.32)
+    if stopping(context):
+        return frame, words, det
+    fresh = capture_fn(context)
+    if stopping(context):
+        return frame, words, det
+    labels = ocr_fn(context, fresh, full_frame_roi(fresh))
+    current = classify_common_popup(labels, frame=fresh, allow_settlement=True)
+    current = pass_close_candidate(context, fresh, labels, current)
+    if (current and current.reason == PASS_UNLOCK_CHECK and current.target
+            and current.metadata.get("pass_level") == level and current.metadata.get("pass_reward_art") == box
+            and stable_control((base, fresh), (box[1], box[0], box[2], box[3]))
+            and stable_control((base, fresh), (current.target[1]-22, current.target[0]-22, 44, 44))):
+        return fresh, labels, current
+    return frame, words, det
+
+
+def _pass_templates(context, image, *, centered=False):
+    # Recognition only. The four templates are prefix, suffix, free label and X.
+    if stopping(context):
+        return False
+    try:
+        if centered:
+            # Reuse the same four digest-pinned images. Only the label moves.
+            # The single-button gold background is brighter, so smooth that
+            # caption with the usual 3x3 filter at the original threshold.
+            from .vision import match_template
+            from .vision_nodes import recognition_storage, VisionNodes, projected_roi
+            storage = recognition_storage(context)
+            if not storage:
+                return False
+            vision = VisionNodes(storage.image_root.parent)
+            parts = vision.rules["nodes"]["多人结算_通行证升级关闭"]["all_of"]
+            names = ("pass_level_prefix", "pass_level_suffix", "pass_claim", "pass_level_close")
+            if len(parts) != len(names):
+                return False
+            layout = layout_of_frame(image)
+            for name, part in zip(names, parts):
+                key, = part["template"]
+                digest = vision.rules["images"][key]
+                if not digest or not key.endswith("/"+name+".png"):
+                    return False
+                roi = projected_roi(part, layout)
+                if name == "pass_claim":
+                    roi = layout.roi_xywh_to_canvas((470,505,340,110), "center", v_anchor="center")
+                if not match_template(image, storage.image_root, key, roi, max(.90, part["threshold"]),
+                                      digest=digest, unique=True, fixed_centers=True, smooth=name == "pass_claim")[0]:
+                    return False
+            return True
+        return bool(getattr(recognize(context, "多人结算_通行证升级关闭", image), "hit", False))
+    except Exception:
+        return False
+
+
 def close_verified_pass_unlock(context, frame, det, *, capture_fn, ocr_fn, sleep, first_words=None):
-    """Check all four shared templates twice via recognition only. Return failure or None."""
+    """Verify all four anchors on consecutive frames. Send at most one X."""
     if not has_recognizer(context) or det.reason != PASS_UNLOCK_CHECK or not det.target:
         return "pass_proof_missing"
 
-    def proven(image):
-        if stopping(context):
-            return False
-        # The pipeline node is an AND of level prefix, unlocked suffix, free
-        # claim label and X. Do not run its action or its next nodes.
-        try:
-            return bool(getattr(recognize(context, "多人结算_通行证升级关闭", image), "hit", False))
-        except Exception:
-            return False
+    from .viewport import snapshot_canvas
+    from .vision import stable_control
 
     art = det.metadata.get("pass_reward_art")
+    centered = bool(det.metadata.get("pass_centered"))
     if first_words is None:
         return "pass_controls_unverified"
-    if art:
+    if art or centered:
         raw = classify_common_popup(first_words, frame=frame, allow_settlement=True)
         first = pass_close_candidate(context, frame, first_words, raw)
-        if not first or first.target != det.target or first.metadata.get("pass_reward_art") != art:
+        if (not first or first.reason != PASS_UNLOCK_CHECK or first.target != det.target
+                or bool(first.metadata.get("pass_centered")) != centered or first.metadata.get("pass_reward_art") != art):
             return "pass_controls_unverified"
         level = first.metadata.get("pass_level")
     else:
         level = _pass_controls(frame, first_words, context=context)
     if not level:
         return "pass_controls_unverified"
-    if not proven(frame) or stopping(context):
+    if not _pass_templates(context, frame, centered=centered) or stopping(context):
         return "pass_templates_missing"
-    sleep(0.18)
-    if stopping(context):
-        return "tasker_stopping"
-    fresh = capture_fn(context)
-    if stopping(context):
-        return "tasker_stopping"
-    words = ocr_fn(context, fresh, full_frame_roi(fresh))
-    current = classify_common_popup(words, frame=fresh, allow_settlement=True)
-    current = pass_close_candidate(context, fresh, words, current)
-    if (not current or current.reason != PASS_UNLOCK_CHECK or not current.target
-            or current.metadata.get("pass_reward_art") != art
-            or any(abs(a - b) > 3 for a, b in zip(current.target, det.target)) or not proven(fresh)):
-        return "pass_screen_changed"
-    from .vision import stable_control
     x, y = det.target
-    current_level = current.metadata.get("pass_level") if art else _pass_controls(fresh, words, context=context)
-    if (current_level != level
-            or (art and not stable_control((frame, fresh), (art[1], art[0], art[2], art[3])))
-            or not stable_control((frame, fresh), (y-22, x-22, 44, 44))):
+    if centered:
+        cx, cy = layout_of_frame(frame).point_to_canvas((640,558), "center", v_anchor="center")
+    previous = snapshot_canvas(frame)
+    consecutive = 1
+    for sample in range(3):
+        sleep(.18 if consecutive else .32)
+        if stopping(context):
+            return "tasker_stopping"
+        fresh = capture_fn(context)
+        if stopping(context):
+            return "tasker_stopping"
+        words = ocr_fn(context, fresh, full_frame_roi(fresh))
+        current = classify_common_popup(words, frame=fresh, allow_settlement=True)
+        current = pass_close_candidate(context, fresh, words, current)
+        if (not current or previous is None or not _pass_templates(context, fresh, centered=centered)
+                or (centered and not stable_control((previous, fresh), (cy-22, cx-104, 208, 44)))
+                or (art and not stable_control((previous, fresh), (art[1], art[0], art[2], art[3])))
+                or not stable_control((previous, fresh), (y-22, x-22, 44, 44))):
+            return "pass_screen_changed"
+        if sample == 0 and art and current.metadata.get("pass_ribbon_wait") == (level, art):
+            consecutive = 0
+            previous = snapshot_canvas(fresh)
+            continue
+        if (current.reason != PASS_UNLOCK_CHECK or not current.target
+                or bool(current.metadata.get("pass_centered")) != centered
+                or current.metadata.get("pass_reward_art") != art
+                or any(abs(a-b) > 3 for a, b in zip(current.target, det.target))):
+            return "pass_screen_changed"
+        current_level = current.metadata.get("pass_level") if art or centered else _pass_controls(fresh, words, context=context)
+        if current_level != level:
+            return "pass_screen_changed"
+        consecutive += 1
+        if consecutive == (3 if centered else 2):
+            break
+        previous = snapshot_canvas(fresh)
+    else:
         return "pass_screen_changed"
     if stopping(context) or not click(context, *current.target):
         return "pass_close_failed"
@@ -562,7 +760,8 @@ def close_verified_pass_unlock(context, frame, det, *, capture_fn, ocr_fn, sleep
     if stopping(context):
         return "tasker_stopping"
     after = capture_fn(context)
-    if find_modal_pink_close_x(after) == current.target or proven(after):
+    if (find_modal_pink_close_x(after) == current.target or _pass_templates(context, after)
+            or (centered and _pass_templates(context, after, centered=True))):
         return "pass_close_unconfirmed"
     return None
 
@@ -749,6 +948,10 @@ def confirm_popup(context: Any, det: PopupDetection, *, capture_fn, ocr_fn, slee
         return None if click(context, *point) else "confirm_click_failed"
     if is_checkbox_guide(det):
         return _confirm_mechanic(context, capture_fn=capture_fn, ocr_fn=ocr_fn, sleep=sleep, kind=det.kind)
+    if det.reason == "settlement_dynamic_reward_pick_one":
+        # Only the match worker can prove entry, finish and declining the
+        # multiplier. Never act on a generic popup's positional hint.
+        return "reward_requires_settlement"
     if det.checkbox_target is not None:
         if not click(context, *det.checkbox_target):
             return "selection_click_failed"
@@ -756,42 +959,7 @@ def confirm_popup(context: Any, det: PopupDetection, *, capture_fn, ocr_fn, slee
     if stopping(context):
         return "tasker_stopping"
     target = det.target
-    if det.reason == "settlement_dynamic_reward_pick_one":
-        # Legacy popup streams can provide just a text transcript and button.
-        # A match worker always uses the full visual card proof instead.
-        from .viewport import snapshot_canvas
-        from .vision import stable_control
-        if det.checkbox_target is None:
-            return "missing_reward_choice"
-        previous = None
-        for _ in range(5):
-            if stopping(context):
-                return "tasker_stopping"
-            frame = capture_fn(context)
-            words = ocr_fn(context, frame, full_frame_roi(frame))
-            fresh = classify_common_popup(words, frame=frame, allow_settlement=True,
-                                          dynamic_reward_picker=dynamic_reward_picker)
-            if (not fresh or fresh.reason != det.reason or fresh.action != det.action
-                    or fresh.checkbox_target != det.checkbox_target):
-                return "reward_screen_changed_or_guarded"
-            confirm_roi = layout_of_frame(frame).roi_xywh_to_canvas((450,540,380,140), "center", v_anchor="bottom")
-            target = _find_word_center(words, ("确认", "CONFIRM", "CLAIM", "领取"), roi=confirm_roi, frame=frame)
-            if target:
-                x,y = target
-                rgb = _normalize_frame_720p_rgb(frame)
-                r,g,b = rgb[y-22:y+22, x-76:x+76].transpose(2,0,1)
-                if np.mean((g > 180) & (r > 110) & (b < 120)) >= .30:
-                    if (previous is not None and previous[0] == target
-                            and stable_control([previous[1], frame], (y-22,x-76,152,44))):
-                        break
-                    previous = target,snapshot_canvas(frame)
-                    sleep(.20)
-                    continue
-            previous = None
-            sleep(.20)
-        else:
-            return "reward_confirm_unlit"
-    elif det.checkbox_target is not None:
+    if det.checkbox_target is not None:
         frame = capture_fn(context)
         if stopping(context):
             return "tasker_stopping"
@@ -804,42 +972,93 @@ def confirm_popup(context: Any, det: PopupDetection, *, capture_fn, ocr_fn, slee
     return None
 
 
+def _receipt_identity(image, rows, det):
+    """Prove a single receipt page. No title or visible button grants an action by itself."""
+    from .gauntlet_guard import Halt
+    from .mp_event_rewards import rating_offer, reward_layout, settlement_button
+    from .screen_evidence import merged
+    from .screen_risk import receipt_control_veto, reward_prompt_veto, risk_words, spend_text
+
+    reason = det.reason
+    if det.metadata.get("hall_reward"):
+        # Both classifications must independently prove the same complete layout.
+        return det.metadata["hall_reward"]
+    if reason == "settlement_league_rank_change_confirm":
+        text = merged(rows) + "|" + spend_text(rows, frame=image)
+        if risk_words(rows) or "交易" in text or "价格" in text or reward_prompt_veto(rows, image, det.target):
+            return None
+        return merged(rows)
+    if reason == "settlement_congrats_free_rewards":
+        if set(risk_words(rows)) - {"蓝币"} or reward_prompt_veto(rows, image, det.target):
+            return None
+        try:
+            if settlement_button(image, rows, det.target) == "showcase":
+                return reward_layout(rows, frame=image)
+        except Halt:
+            return None
+        return None
+    decline = reason == "settlement_miss_out_skip_ad"
+    if receipt_control_veto(rows, image, decline_ad=decline):
+        return None
+    offer = rating_offer(rows, frame=image)
+    if decline:
+        try:
+            if settlement_button(image, rows, det.target) == "skip_ad":
+                return ("skip_ad", offer)
+        except Halt:
+            return None
+    elif not offer and reason in ("bottom_right_settlement_continue", "fullscreen_settlement_tap_continue"):
+        return merged(rows) or None
+    return None
+
+
 def recheck_dismissal(context, frame, words, det, *, capture_fn, ocr_fn, sleep,
                       allow_settlement=False, allow_generic_close_x=True, dynamic_reward_picker=None):
-    """Require two independently safe observations for close-X and defer controls.
-
-    The check has no tap side effect. Refill, club, game guides and rewards
-    retain their own stricter verifiers.
-    """
-    if det.action != PopupActionKind.CLICK_CLOSE_X and det.kind != CommonPopupKind.CHECK_IT_LATER_UNLOCK:
+    """Compare fresh evidence before a generic receipt, close-X or defer click."""
+    receipt = det.kind == CommonPopupKind.SETTLEMENT_CONTINUE and det.action == PopupActionKind.CLICK_TARGET
+    if (not receipt and det.action != PopupActionKind.CLICK_CLOSE_X
+            and det.kind != CommonPopupKind.CHECK_IT_LATER_UNLOCK):
         return True
     from .currency_guard import is_forbidden_purchase_visual
     from .screen_evidence import merged
-    from .screen_risk import PRICE_OR_CONFIRMATION, risk_words, store_grid
+    from .screen_risk import PRICE_OR_CONFIRMATION, risk_words, spend_text, store_grid
     from .viewport import snapshot_canvas
-    from .vision import stable_control
+    from .vision import changed_fraction, stable_control
 
-    def safe(image, rows):
-        return (image is not None and not risk_words(rows) and not PRICE_OR_CONFIRMATION.search(merged(rows))
-                and not store_grid(rows, frame=image) and not is_forbidden_purchase_visual(image)
-                and not mp_navigation_blocked(image, rows))
+    def proof(image, rows):
+        if (image is None or is_forbidden_purchase_visual(image) or store_grid(rows, frame=image)
+                or mp_navigation_blocked(image, rows)):
+            return None
+        if receipt:
+            return _receipt_identity(image, rows, det)
+        text = merged(rows) + "|" + spend_text(rows, frame=image)
+        if risk_words(rows) or "交易" in text or PRICE_OR_CONFIRMATION.search(text):
+            return None
+        return ()
 
-    if stopping(context) or not det.target or not safe(frame, words):
+    if stopping(context) or not det.target:
+        return False
+    previous = proof(frame, words)
+    if previous is None:
         return False
     first = snapshot_canvas(frame)
     if first is None:
         return False
-    sleep(.22)
+    hall = bool(det.metadata.get("hall_reward"))
+    sleep(.45 if hall else .22)
     if stopping(context):
         return False
     fresh = capture_fn(context)
     x, y = det.target
     if stopping(context) or not stable_control((first, fresh), (y-18, x-24, 48, 36)):
         return False
-    observed = ocr_fn(context, fresh, full_frame_roi(fresh))
-    if stopping(context) or not safe(fresh, observed):
+    if det.reason == "settlement_miss_out_skip_ad" and changed_fraction(
+            first[y-20:y+20, x-80:x+80], fresh[y-20:y+20, x-80:x+80]) > .04:
         return False
-    check = classify_common_popup(observed, frame=fresh, allow_settlement=allow_settlement,
+    observed = ocr_fn(context, fresh, full_frame_roi(fresh))
+    if stopping(context) or proof(fresh, observed) != previous:
+        return False
+    check = classify_common_popup(observed, frame=fresh, allow_settlement=allow_settlement and not hall,
                                   allow_generic_close_x=allow_generic_close_x,
                                   dynamic_reward_picker=dynamic_reward_picker)
     return bool(check and check.action == det.action and check.kind == det.kind
@@ -941,7 +1160,8 @@ def dismiss_common_popups(
             handled += 1
             continue
         if stop_on_spend and allow_settlement:
-            det = pass_close_candidate(context, frame, words, det)
+            frame, words, det = review_pass_sample(context, frame, words, det, capture_fn=capture_fn,
+                                                   ocr_fn=ocr_fn, sleep=sleep)
         if stop_on_spend and det.reason == PASS_UNLOCK_CHECK:
             reason = close_verified_pass_unlock(context, frame, det, capture_fn=capture_fn,
                                                 first_words=words,
@@ -1010,7 +1230,8 @@ def dismiss_common_popups(
                                      dynamic_reward_picker=dynamic_reward_picker):
                 if stopping(context):
                     return PopupDismissOutcome(handled, False, None, "tasker_stopping", detections)
-                return PopupDismissOutcome(handled, True, det.kind.value, "popup_changed", detections)
+                reason = "hall_reward_changed" if det.metadata.get("hall_reward") else "popup_changed"
+                return PopupDismissOutcome(handled, True, det.kind.value, reason, detections)
             if det.kind == CommonPopupKind.CLUB_MILESTONE:
                 point = club_later(frame, words, det)
                 if not point:
@@ -1026,17 +1247,6 @@ def dismiss_common_popups(
                 if not checked or max(abs(x-y) for x,y in zip(point, checked)) > 3:
                     return PopupDismissOutcome(handled, True, det.kind.value, "popup_changed", detections)
                 confirmed_guides.add(det.kind)
-            if det.metadata.get("hall_reward"):
-                sleep(.45)
-                if stopping(context):
-                    return PopupDismissOutcome(handled, False, None, "tasker_stopping", detections)
-                fresh_frame = capture_fn(context)
-                fresh_words = ocr_fn(context, fresh_frame, full_frame_roi(fresh_frame))
-                fresh = classify_common_popup(fresh_words, frame=fresh_frame)
-                if stopping(context):
-                    return PopupDismissOutcome(handled, False, None, "tasker_stopping", detections)
-                if not fresh or fresh.metadata != det.metadata or fresh.target != det.target:
-                    return PopupDismissOutcome(handled, True, det.kind.value, "hall_reward_changed", detections)
             ok = click(context, *det.target)
             if not ok:
                 return PopupDismissOutcome(
@@ -1105,18 +1315,19 @@ def dismiss_common_popups(
                 if callable(getattr(context.tasker.controller, "post_touch_move", None)):
                     if not touch_swipe(context, (x1, y1), (x2, y2), 220, sleep=sleep):
                         break
-                elif hasattr(context, "run_action_direct"):
-                    from maa.pipeline import JActionType, JSwipe
-                    if stopping(context):
-                        break
-                    context.run_action_direct(
-                        JActionType.Swipe,
-                        JSwipe(begin=(x1, y1, 1, 1), end=[(x2, y2, 1, 1)], duration=[220]),
-                    )
                 else:
+                    from .settlement_watch import dispatching
                     if stopping(context):
                         break
-                    _wait_job(context.tasker.controller.post_swipe(x1, y1, x2, y2, 220))
+                    with dispatching("swipe"):
+                        if hasattr(context, "run_action_direct"):
+                            from maa.pipeline import JActionType, JSwipe
+                            context.run_action_direct(
+                                JActionType.Swipe,
+                                JSwipe(begin=(x1, y1, 1, 1), end=[(x2, y2, 1, 1)], duration=[220]),
+                            )
+                        else:
+                            _wait_job(context.tasker.controller.post_swipe(x1, y1, x2, y2, 220))
                 sleep(0.45)
                 cur_frame = capture_fn(context)
             handled += 1

@@ -193,3 +193,35 @@ class TicketFieldTests(TestCase):
             for _ in range(2):
                 self.assertEqual(reader.read(port,frame,roi,only_rec=True)[0]["text"], "9/10+")
         self.assertEqual(seen,[False,True,False,True])
+
+    def test_split_white_denominator_over_busy_cup_background_requires_triple_local_proof(self):
+        frame, (x, y) = fixture()
+        # Paint two separated lime numerator strokes so _numerator_conflict allows 10
+        frame[y-11:y+11, x+29:x+35] = (0, 230, 180)
+        frame[y-11:y+11, x+45:x+59] = (0, 230, 180)
+        full, bare = screen.meter_fields(frame, (x, y))
+        rows = [
+            word("10", (x + 28, 96, 34, 21), .998),
+            word("/", (x + 56, 101, 11, 12), .087),
+            word("-", (x + 66, 103, 18, 5), .103),
+            word("0", (x + 86, 101, 20, 14), .609),
+        ]
+        line = lambda roi: [word("10/10+" if roi == full else "10/10", roi, .994)]
+        det = lambda roi: [word("10/10", roi, .999)] if roi == bare else []
+        self.assertIsNone(screen.tickets(frame, rows, IMAGES, read_line=line))
+        self.assertEqual(screen.tickets(frame, rows, IMAGES, reread=det, read_line=line), 10)
+        overlap_rows = [
+            word("10", (x + 28, 96, 34, 21), .998),
+            word("0/10", (x + 52, 96, 55, 21), .839),
+        ]
+        self.assertEqual(screen.tickets(frame, overlap_rows, IMAGES, reread=det, read_line=line), 10)
+        # Competing numerator digit, trailing dash over '+' cross, or low-counter <2 must still fail
+        self.assertIsNone(screen.tickets(frame, rows + [word("6", (x + 24, 97, 16, 20), .2)],
+                                         IMAGES, reread=det, read_line=line))
+        self.assertIsNone(screen.tickets(frame, rows[:-2] + [word("-", (bare[0] + bare[2] + 6, 103, 18, 5), .2)],
+                                         IMAGES, reread=det, read_line=line))
+        low_rows = [word("1", (x + 32, 96, 18, 21), .998), *rows[1:]]
+        low_line = lambda roi: [word("1/10+" if roi == full else "1/10", roi, .994)]
+        low_det = lambda roi: [word("1/10", roi, .999)] if roi == bare else []
+        self.assertIsNone(screen.tickets(frame, low_rows, IMAGES, reread=low_det, read_line=low_line))
+

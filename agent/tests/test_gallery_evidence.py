@@ -516,6 +516,31 @@ class DisplayCast(TestCase):
             f[h-86:h-53, 1010:1210] = peak
             self.assertFalse(_intro_button(f))
 
+    def test_narrow_right_glyph_can_miss_both_grids_but_speckles_cannot(self):
+        from ma9_agent.vision import _measured_white
+        from ma9_agent.mp_event_screen import _intro_button
+        peak = (188, 233, 255)
+        for h in (720, 802):
+            f = np.zeros((h, 1280, 3), np.uint8)
+            f[:43, :66] = peak
+            for x in (80, 312, 547):
+                f[h-88:h-51, x:x+193] = peak
+            f[h-86:h-53, 1010:1210] = (92, 231, 222)
+            f[16:61:3, 1219] = peak
+            self.assertIsNone(_measured_white(f))
+            # Three pixels wide, 45 high. Only the fine grid hits the glyph.
+            f[16:61, 1220:1223] = peak
+            f[16:61:3, 1219] = 0
+            raw = f.copy()
+            self.assertEqual(_measured_white(f), peak)
+            self.assertTrue(_intro_button(f))
+            np.testing.assert_array_equal(f, raw)
+            f[99, 1019] = (189, 220, 255)
+            self.assertIsNone(_measured_white(f))
+            f[99, 1019] = 0
+            f[h-86:h-53, 1010:1210] = peak
+            self.assertFalse(_intro_button(f))
+
     def test_one_coloured_banner_dark_screen_and_counterexamples_do_not_calibrate(self):
         from ma9_agent.vision import _measured_white
         from ma9_agent.screen_evidence import back_arrow
@@ -542,8 +567,139 @@ class DisplayCast(TestCase):
         f[:48,:58]=f[0,0]
         self.assertFalse(back_arrow(f))
 
+    def test_cast_accepts_only_a_single_step_on_a_supported_side_edge(self):
+        from ma9_agent.vision import _measured_white, control_pixels
+        from ma9_agent.screen_evidence import back_arrow
+        peak = (188, 233, 255)
+        for h in (720, 802):
+            for x, y in ((3, 484), (1276, 491)):
+                # Exercise both a point on the sampling grid and one between samples.
+                f = self.cast(1280, h, peak)
+                f[y-1:y+2, x] = (188, 224, 245)
+                f[y, x] = (189, 224, 244)
+                original = f.copy()
+                self.assertEqual(_measured_white(f), peak)
+                self.assertTrue(back_arrow(f))
+                self.assertTrue((control_pixels(f, f[:6,:9]) == 255).all())
+                np.testing.assert_array_equal(f, original)
+                for color in ((190, 224, 244), (189, 224, 255), (189, 233, 254),
+                              (189, 234, 244), (189, 125, 244), (255, 255, 255)):
+                    changed = f.copy()
+                    changed[y, x] = color
+                    self.assertIsNone(_measured_white(changed), color)
+                f[y-1, x] = (189, 224, 244)
+                self.assertIsNone(_measured_white(f))
+                f[y-1, x] = 0
+                self.assertIsNone(_measured_white(f))
+                central = self.cast(1280, h, peak)
+                central[y-1:y+2, 950] = (188, 224, 245)
+                central[y, 950] = (189, 224, 244)
+                self.assertIsNone(_measured_white(central))
+
 
 class MarginChecks(TestCase):
+    def test_short_ticket_review_discards_weak_digits_and_never_scrolls_past_a_price(self):
+        from ma9_agent import daily_loot as dl
+        game = Mock()
+        game.frame = np.zeros((720, 1280, 3), np.uint8)
+        game.rows = [label("精选奖励", (900, 220, 115, 30))]
+        game.text = "精选奖励"
+        game.n = 2
+        game._gallery_grade.return_value = "D"
+        game.current_tickets.return_value = 10
+        game.loot_card_selected.return_value = False
+        game.match.return_value = None
+        game._pack_surface_safe.return_value = True
+        ref = ((335, 570), (359, 484, 44, 22))
+        wallet = (1234, 987654)
+        strong = game.rows + [label("0", (386, 488, 10, 18), .98)]
+        weak = game.rows + [label("0", (386, 488, 10, 18), .89)]
+        def locate(_, rows, directory, *, diag):
+            original = rows is game.rows
+            diag.update(card_hit=1, zero_badge=1, cost_text="40PORT" if original else "0")
+            return [] if original else [ref[0]]
+        with patch.object(dl, "read_balances", return_value=wallet), \
+                patch.object(dl, "guard_reason", return_value=None) as risk, \
+                patch.object(dl.screen, "event_title", return_value="D"), \
+                patch.object(dl.screen, "locate_loot_tile_points", side_effect=locate), \
+                patch.object(dl.screen, "loot_zero_review", return_value=ref):
+            game._ticket_page.side_effect = [strong, weak, strong, None, strong, strong]
+            self.assertEqual(dl.Loot._recheck_loot_badge(game, ref, wallet), ref[0])
+            self.assertEqual(game.read.call_count, 6)
+            game.tap.assert_not_called()
+            game._ticket_page.side_effect = [strong, weak]*3
+            game._recheck_loot_badge.side_effect = lambda *args: dl.Loot._recheck_loot_badge(game, *args)
+            with self.assertRaisesRegex(RuntimeError, "金额未连续核实"):
+                dl.Loot.locate_loot(game)
+            game.tap.assert_not_called()
+            game._ticket_page.side_effect = [strong, strong]
+            risk.side_effect = [None, "purchase"]
+            with self.assertRaisesRegex(RuntimeError, "价格或页面"):
+                dl.Loot.locate_loot(game)
+            game.tap.assert_not_called()
+
+    def test_short_timer_requires_separate_print_and_never_accepts_a_raw_40(self):
+        from ma9_agent.daily_event_screen import loot_zero_review, read_loot_zero
+        f = np.zeros((720, 1280, 3), np.uint8)
+        f[482:509, 256:363] = (54, 0, 240)
+        paste(f, "promo_loot_card", 300, 531)
+        paste(f, "promo_loot_zero", 359, 484)
+        paste(f, "promo_loot_margin", 404, 487)
+        f[486:515, 403:424] = cv2.copyMakeBorder(f[487:514, 404:423], 1, 1, 1, 1, cv2.BORDER_REFLECT_101)
+        timer = label("58分45秒", (260, 483, 100, 23))
+        cost = label("40", (368, 484, 32, 20), .67)
+        art = label("BORT", (396, 487, 24, 13), .62)
+        rows = [timer, cost, art]
+        def review(tags, image=f):
+            diag = {}
+            self.assertFalse(locate_loot_tile_points(image, tags, IMAGES, diag=diag))
+            return loot_zero_review(image, tags, IMAGES, diag.get("cost_text"))
+        proof = ((335, 570), (359, 484, 44, 22))
+        self.assertEqual(review(rows), proof)
+        # An independent read can separate a previously merged price box.
+        # The same card, margin, ticket outline and digit must all remain.
+        direct = [timer, label("今0", (364, 481, 37, 23), .602), art]
+        self.assertEqual(loot_zero_review(f, direct, IMAGES, "今0", direct=True), proof)
+        for extra in ("1", "¥", "价格", "确认", "购买"):
+            self.assertIsNone(loot_zero_review(f, direct+[label(extra, (388, 487, 9, 12))],
+                                               IMAGES, "今0", direct=True))
+        for amount in ("40", "今1", "10", "0元", "", "¥0"):
+            self.assertIsNone(loot_zero_review(f, direct, IMAGES, amount, direct=True))
+        self.assertIsNone(loot_zero_review(f, direct[:2], IMAGES, "今0", direct=True))
+        self.assertEqual(review([timer, cost, dict(art, text="SORI")]), proof)
+        for printed in ("PORT", "SPRT", "SPORT", "boRT", "port"):
+            self.assertEqual(review([timer, cost, dict(art, text=printed)]), proof)
+        mixed = label("anRT", (397, 489, 21, 9), .539)
+        self.assertEqual(review([timer, label("今0", (368, 484, 30, 20), .71), mixed]), proof)
+        for unsafe in ("COINS", "GOLD", "GEMS", "SHOP", "STORE", "PAY", "PRICE", "SP0RT", "USD",
+                       "gOLd", "shop", "prIce", "cost", "SaLe", "cAsh", "pAid", "b0Rt"):
+            self.assertIsNone(review([timer, cost, dict(art, text=unsafe)]), unsafe)
+            self.assertIsNone(review([timer, direct[1], dict(mixed, text=unsafe)]), unsafe)
+        self.assertIsNone(loot_zero_review(f, rows, IMAGES, "SPORT40"))
+        self.assertIsNone(review([timer, cost, art, dict(art, text="PORT")]))
+        for tags in ([timer, cost], [cost, art], [timer, dict(cost, confidence=.92), art],
+                     [timer, dict(cost, box=[382, 485, 18, 19]), art],
+                     [timer, cost, dict(art, text="COST")], [timer, dict(cost, text="BORT40")],
+                     [dict(timer, text="23小时59分"), cost, art], [dict(timer, confidence=.55), cost, art],
+                     [timer, cost, dict(art, box=[410, 487, 30, 13])]):
+            self.assertIsNone(review(tags), tags)
+        for text in ("确认", "购买", "¥40", "价格", "支付", "蓝币", "0元"):
+            self.assertIsNone(review(rows+[label(text, (605, 385, 50, 20), .05)]), text)
+        for x in (270, 389, 413):
+            changed = f.copy()
+            changed[480:511, x-4:x+5] = 255
+            self.assertIsNone(review(rows, changed), x)
+        def digit(value, score, offset=0):
+            def read(roi):
+                self.assertEqual(roi, (386, 488, 10, 18))
+                return [label(value, (386+offset, 488, 10, 18), score)]
+            return read_loot_zero(f, proof[1], read)
+        self.assertTrue(digit("0", .96))
+        self.assertFalse(digit("0", .89))
+        self.assertFalse(digit("0", .99, 1))
+        for text in ("40", "4", "00", "0元", "购买", "¥0", "8"):
+            self.assertFalse(digit(text, .99))
+
     def test_icon_review_only_accepts_an_independent_zero_in_an_intact_ring(self):
         from ma9_agent.daily_event_screen import read_loot_zero, is_zero_ticket_badge_text
         image = np.zeros((802,1280,3), np.uint8)
@@ -580,6 +736,166 @@ class MarginChecks(TestCase):
         for text in ("支付","确认购买","¥20"):
             self.assertIsNone(probe("40正",extra=[label(text,(670,384,30,19))]))
 
+    def test_split_tall_ticket_needs_dark_margin_and_two_independent_labels(self):
+        from ma9_agent.daily_event_screen import is_zero_ticket_badge_text, loot_zero_review
+        from ma9_agent.vision import TemplatePeak
+        card = TemplatePeak(.985,(351,591,79,87),1.1139)
+        ticket = TemplatePeak(.94,(434,541,46,23),1.0554)
+        image = np.zeros((802,1280,3),np.uint8)
+        cv2.rectangle(image,(462,545),(470,558),(245,245,245),2)
+        image[545:556,472:485] = (148,115,85)
+        amount = label("今0",(443,543,35,20),.824)
+        edge = label("江",(472,545,13,11),.342)
+        def probe(rows, icon=ticket, cost="江今0"):
+            with patch("ma9_agent.daily_event_screen.timed_centers",return_value=[390]), \
+                 patch("ma9_agent.daily_event_screen.template_peak",side_effect=[card,ticket,icon]):
+                return loot_zero_review(image, rows, IMAGES, cost)
+        self.assertFalse(is_zero_ticket_badge_text("江今0"))
+        self.assertEqual(probe([amount,edge]), ((390,634),ticket.box))
+        native = [label("今0",(442,542,35,19),.811), label("J",(472,544,12,11),.22)]
+        self.assertFalse(is_zero_ticket_badge_text("J今0"))
+        self.assertEqual(probe(native,cost="J今0"), ((390,634),ticket.box))
+        self.assertIsNone(probe(native))
+        self.assertIsNone(probe([amount,edge],cost="J今0"))
+        for fault in (dict(confidence=.25),dict(text="1"),dict(text="¥"),dict(box=[471,548,10,9])):
+            self.assertIsNone(probe([amount,dict(native[1],**fault)],cost="J今0"))
+        self.assertIsNone(probe([dict(amount,text="J今0")],cost="J今0"))
+        self.assertIsNone(probe([amount,edge],TemplatePeak(.905,ticket.box,1.0554)))
+        self.assertIsNone(probe([dict(amount,text="江今0")]))
+        self.assertIsNone(probe([dict(amount,confidence=.79),edge]))
+        self.assertIsNone(probe([amount,dict(edge,confidence=.40)]))
+        self.assertIsNone(probe([amount,dict(edge,box=[468,545,13,11])]))
+        self.assertIsNone(probe([amount,edge,dict(edge)]))
+        for text in ("0","40","¥","1","元","令","充值","购买","确定","是否"):
+            self.assertIsNone(probe([amount,dict(edge,text=text)]))
+            self.assertIsNone(probe([amount,edge,label(text,(441,543,15,21),.02)]))
+        image[550,481] = 190
+        self.assertIsNone(probe([amount,edge]))
+
+    def test_split_ticket_page_noise_requires_a_separate_tilted_ticket(self):
+        from ma9_agent.daily_event_screen import is_zero_ticket_badge_text, loot_zero_review
+        from ma9_agent.vision import TemplatePeak
+        card = TemplatePeak(.984,(351,591,79,87),1.1139)
+        ticket = TemplatePeak(.94,(434,541,46,23),1.0554)
+        icon = TemplatePeak(.931,(435,541,46,23),1.0554)
+        image = np.zeros((802,1280,3),np.uint8)
+        cv2.rectangle(image,(464,546),(470,558),(245,245,245),2)
+        image[545:556,472:485] = (148,115,85)
+        edge = label("江",(472,545,13,11),.342)
+        def probe(row, *, badge=icon, border=edge, other=()):
+            with patch("ma9_agent.daily_event_screen.timed_centers",return_value=[390]), \
+                 patch("ma9_agent.daily_event_screen.template_peak",side_effect=[card,ticket,badge]):
+                return loot_zero_review(image,[row,border,*other],IMAGES,border["text"]+row["text"])
+        for row in (label("今0",(443,543,35,20),.669),label("40",(443,541,35,22),.612)):
+            self.assertFalse(is_zero_ticket_badge_text("江"+row["text"]))
+            image[545:560,446:460] = 0
+            self.assertIsNone(probe(row))
+            cv2.rectangle(image,(446,545),(459,558),(245,245,245),1)
+            self.assertIsNone(probe(row))
+            image[545:560,446:460] = 0
+            cv2.fillConvexPoly(image,np.array([(446,555),(454,545),(459,548),(451,558)]),
+                               (245,245,245))
+            for glyph in ("江","扛","L"):
+                noise = dict(edge,text=glyph)
+                self.assertFalse(is_zero_ticket_badge_text(glyph+row["text"]))
+                self.assertEqual(probe(row,border=noise),((390,634),ticket.box))
+            for text in ("40", "今1","0","40元","¥0","购买","确认","今0正","币","价","元"):
+                self.assertIsNone(probe(row,other=[label(text,(453,541,16,21),.01)]))
+                self.assertIsNone(probe(row,border=dict(edge,text=text)))
+            self.assertIsNone(probe(row,badge=TemplatePeak(.924,icon.box,icon.scale)))
+            self.assertIsNone(probe(row,border=dict(edge,confidence=.40)))
+            image[550,481] = (140,140,140)
+            self.assertIsNone(probe(row))
+            image[550,481] = (148,115,85)
+
+    def test_joined_badge_needs_a_single_box_crossing_a_dark_border(self):
+        from ma9_agent.daily_event_screen import is_zero_ticket_badge_text, loot_zero_review
+        from ma9_agent.vision import TemplatePeak
+        image = np.zeros((802,1280,3), np.uint8)
+        cv2.rectangle(image, (462,545), (470,558), (245,245,245), 2)
+        image[541:564,480:489] = (134,103,75)
+        card = TemplatePeak(.985, (351,591,79,87), 1.1139)
+        badge = TemplatePeak(.927, (434,541,46,23), 1.0554)
+        icon = TemplatePeak(.914, (435,541,46,23), 1.0554)
+        amount = label("40江", (441,539,48,24), .596)
+
+        def probe(row=amount, extra=(), ticket=icon, cost="40江"):
+            with patch("ma9_agent.daily_event_screen.timed_centers", return_value=[390]), \
+                    patch("ma9_agent.daily_event_screen.template_peak", side_effect=[card,badge,ticket]):
+                return loot_zero_review(image, [row,*extra], IMAGES, cost)
+
+        self.assertFalse(is_zero_ticket_badge_text("40江"))
+        self.assertEqual(probe(), ((390,634), badge.box))
+        for text in ("40", "40元", "41江", "40¥", "40江0", "江40", "今1"):
+            self.assertIsNone(probe(dict(amount, text=text), cost=text))
+        for fault in (dict(confidence=.70), dict(confidence=.01), dict(box=[454,539,48,24]),
+                      dict(box=[441,539,39,24]), dict(box=[441,539,48,12])):
+            self.assertIsNone(probe(dict(amount, **fault)))
+        for extra in ("1", "0", "¥12", "40江", "购买", "确认"):
+            self.assertIsNone(probe(extra=[label(extra, (458,541,16,22), .03)]))
+        self.assertIsNone(probe(ticket=TemplatePeak(.909,icon.box,icon.scale)))
+        image[550,482] = 180
+        self.assertIsNone(probe())
+        image[550,482] = 132
+        image[542:564,458:474] = 0
+        self.assertIsNone(probe())
+
+    def test_split_numeric_box_only_requests_review_beside_dark_blue_art(self):
+        from ma9_agent.daily_event_screen import is_zero_ticket_badge_text, loot_zero_review
+        from ma9_agent.vision import TemplatePeak
+        card = TemplatePeak(.984,(351,591,79,87),1.1139)
+        badge = TemplatePeak(.94,(434,541,46,23),1.0554)
+        icon = TemplatePeak(.931,(435,541,46,23),1.0554)
+        image = np.zeros((802,1280,3),np.uint8)
+        cv2.rectangle(image,(462,545),(470,558),(245,245,245),2)
+        image[544:556,472:485] = (148,115,85)
+        amount = label("40",(443,541,35,22),.63)
+        def probe(rows, cost, ticket=icon):
+            with patch("ma9_agent.daily_event_screen.timed_centers",return_value=[390]), \
+                    patch("ma9_agent.daily_event_screen.template_peak",side_effect=[card,badge,ticket]):
+                return loot_zero_review(image,rows,IMAGES,cost)
+        self.assertIsNone(probe([amount], "40"))
+        for glyph, score, limit in (("J",.22,.25), ("T",.49,.50)):
+            edge = label(glyph,(472,545,13,11),score)
+            combined = glyph + "40"
+            self.assertFalse(is_zero_ticket_badge_text(combined))
+            self.assertEqual(probe([amount,edge],combined), ((390,634),badge.box))
+            self.assertIsNone(probe([dict(amount,text=combined)],combined))
+            self.assertIsNone(probe([amount,edge],combined,TemplatePeak(.923,icon.box,icon.scale)))
+            for bad in (dict(confidence=.70), dict(text="4"), dict(text="0"), dict(text="40元"),
+                        dict(box=[458,541,16,20]), dict(box=[436,541,35,22])):
+                self.assertIsNone(probe([dict(amount,**bad),edge],combined))
+            for bad in (dict(confidence=limit), dict(text="¥"), dict(text="1"), dict(box=[478,545,13,11])):
+                self.assertIsNone(probe([amount,dict(edge,**bad)],combined))
+            for extra in ("0","¥5","价格","确认购买","充值"):
+                self.assertIsNone(probe([amount,edge,label(extra,(453,542,14,21),.02)],combined))
+            for rgb in ((0,0,150),(120,120,120),(210,170,130)):
+                image[550,481] = rgb
+                self.assertIsNone(probe([amount,edge],combined))
+            image[550,481] = (148,115,85)
+
+    def test_split_margin_requires_both_raw_zero_crops(self):
+        from ma9_agent.daily_event_screen import read_loot_zero
+        frame = np.zeros((802,1280,3),np.uint8)
+        cv2.rectangle(frame,(462,545),(470,558),(245,245,245),2)
+        def check(fault=None):
+            calls = []
+            def read(roi):
+                calls.append(roi)
+                row = label("0",roi,.95)
+                if fault and len(calls) == fault[0]:
+                    row.update(fault[1])
+                return [row]
+            ok = read_loot_zero(frame,(434,541,46,23),read,split_edge=True)
+            return ok,calls
+        self.assertEqual(check(),(True,[(458,541,16,22),(459,541,14,22)]))
+        for index in (1,2):
+            for change in (dict(text="40"),dict(text="1"),dict(text="0元"),dict(text="确认"),
+                           dict(confidence=.899),dict(box=(458,542,16,20))):
+                self.assertFalse(check((index,change))[0])
+        frame[550:552,460:472] = 255
+        self.assertEqual(check(),(False,[]))
+
     def test_only_independent_dark_print_can_be_separated(self):
         f = np.zeros((720,1280,3), np.uint8)
         paste(f,"promo_loot_card",323,531)
@@ -608,7 +924,244 @@ class MarginChecks(TestCase):
             self.assertFalse(locate_loot_tile_points(changed,words,IMAGES))
 
 
+class SelectedLootChecks(TestCase):
+    @staticmethod
+    def tile(h=802, x=380, clock="11小时02分"):
+        from ma9_agent.daily_event_screen import _scaled_template
+        from ma9_agent.daily_loot import Loot
+        scale = h / 720
+        y = h - round(49*scale)
+        s = Loot(None, ROOT, ROOT)
+        s.frame = f = np.full((h,1280,3), 30, np.uint8)
+        f[:50] = 125
+        paste(f, "tickets", 1065, 91)
+        paste(f, "../daily_loot/free", 256, 143)
+        art = _scaled_template(IMAGES,"promo_loot_card",round(scale*1.125,3))
+        a,b = art.shape[:2]
+        left, top = x-b//2, y-round(122*scale)-a//2
+        f[top:top+a,left:left+b] = art
+        f[y-17:y+17,x-100:x+100] = (5,205,250)
+        f[y+round(29*scale):y+round(35*scale),x-101:x+101] = (0,245,199)
+        s.rows = [label("每日车辆战利品", (90,205,270,37)),
+                  label("每日车辆战利品活动规则", (90,290,346,25)),
+                  label(clock, (90,140,152,34)), label("10/10+", (1110,94,110,27)),
+                  label("领取",(x-24,y-12,48,24))]
+        s.text = "".join(w["text"] for w in s.rows)
+        s.read, s.tap, s.record = Mock(), Mock(), Mock()
+        return s
+
+    @patch("ma9_agent.daily_loot.read_balances", return_value=(150,2200))
+    def test_claim_is_only_the_active_selected_outer_tile(self, wallet):
+        for h,x in ((720,750),(802,380)):
+            s = self.tile(h,x,"58分45秒")
+            entry = s.loot_entry()
+            self.assertEqual((entry.point[0],entry.tickets), (x,10))
+            self.assertFalse(entry.stable([s.frame]*2))
+            self.assertTrue(entry.stable([s.frame]*3))
+            for y0,x0,w,b in entry.controls:
+                changed = s.frame.copy()
+                changed[y0:y0+b,x0:x0+w] = 0
+                self.assertFalse(entry.stable([s.frame, changed, s.frame]))
+                with patch.object(s,"frame",changed):
+                    self.assertIsNone(s.loot_entry())
+            for bad in ("领取","进入","已结束","已过期","俱乐部奖励","单人奖励","10","确认","￥","购买","蓝币"):
+                with self.subTest(bad=bad), patch.object(s,"rows",s.rows+[label(bad,(x-10,h-90,40,20),.05)]):
+                    try:
+                        self.assertIsNone(s.loot_entry())
+                    except RuntimeError:
+                        pass  # An explicit safety stop is also valid.
+            s.rows[-1]["box"][0] += 225
+            self.assertIsNone(s.loot_entry())
+            s.tap.assert_not_called()
+        for clock in ("00分00秒","25小时25分","01小时74分","过期"):
+            self.assertIsNone(self.tile(clock=clock).loot_entry())
+        self.assertIsNone(self.tile(x=65).loot_entry())
+
+    @patch("ma9_agent.daily_loot.read_balances", return_value=(150,2200))
+    def test_selected_tile_waits_for_light_before_reading_three_whole_frames(self, wallet):
+        from ma9_agent.daily_loot import Loot
+        for height in (720,802):
+            s = self.tile(height)
+            entry = s.loot_entry()
+            good = s.frame.copy()
+            bright = good.copy()
+            y,x,w,h = entry.controls[0]
+            bright[y:y+h,x:x+w] = (156,242,251)
+            self.assertTrue(entry.sweeping(bright,good))
+            self.assertFalse(entry.sweeping(good,bright))
+            for box in entry.controls[2:]:
+                changed = bright.copy()
+                y,x,w,h = box
+                changed[y:y+h, x:x+w] = 0
+                self.assertFalse(entry.sweeping(changed,good))
+            with patch("ma9_agent.currency_guard.is_forbidden_purchase_visual",return_value=True):
+                self.assertFalse(entry.sweeping(bright,good))
+            s.read = Loot.read.__get__(s)
+            s.reader = Mock()
+            s.reader.capture.side_effect = [bright,good.copy(),bright,good.copy()]
+            s.reader.read.return_value = s.rows
+            s.tap.side_effect = RuntimeError("verified outer")
+            with patch("ma9_agent.daily_loot.wait_or_stop"), self.assertRaisesRegex(RuntimeError,"verified outer"):
+                s.enter()
+            self.assertEqual(s.reader.capture.call_count,4)
+            self.assertEqual(s.reader.read.call_count,2)  # Plus the original full-page observation.
+            for call in s.reader.read.call_args_list:
+                self.assertTrue(np.array_equal(call.args[1],good))
+            s.tap.assert_called_once_with(*entry.point,"enter free loot")
+
+    @patch("ma9_agent.daily_loot.read_balances", return_value=(150,2200))
+    def test_adverse_read_after_sweep_vetoes_the_entry(self, wallet):
+        from ma9_agent.daily_loot import Loot
+        s = self.tile()
+        s.read = Loot.read.__get__(s)
+        s.reader = Mock()
+        s.reader.capture.return_value = s.frame
+        s.reader.read.side_effect = [s.rows, s.rows+[label("确认购买",(581,431,160,50),.05)]]
+        with patch("ma9_agent.daily_loot.wait_or_stop"), self.assertRaises(RuntimeError):
+            s.enter()
+        s.tap.assert_not_called()
+
+    @patch("ma9_agent.daily_loot.read_balances", return_value=(150,2200))
+    def test_three_clean_outer_frames_and_exactly_one_entry(self, wallet):
+        s = self.tile()
+        entry = s.loot_entry()
+        with patch.object(s,"loot_entry",side_effect=[entry,entry,None,entry,entry,entry]):
+            with self.assertRaisesRegex(RuntimeError,"未重复进入"):
+                s.enter()
+        s.tap.assert_called_once_with(*entry.point,"enter free loot")
+        self.assertEqual(s.read.call_count, 5+1+9)
+        s.tap.reset_mock()
+        wallet.side_effect = [(150,2200), (150,2200), (149,2200)]
+        with self.assertRaisesRegex(RuntimeError, "入口余额变化"):
+            s.enter()
+        s.tap.assert_not_called()
+        wallet.side_effect = [(150,2200)]*3 + [(150,2210)]
+        with patch.object(s, "hub",return_value=True), self.assertRaisesRegex(RuntimeError,"内页余额"):
+            s.enter()
+        self.assertEqual(s.tap.call_count,1)
+
+
 class PromoCardChecks(TestCase):
+    @patch("ma9_agent.daily_loot.read_balances",return_value=(200,1500))
+    def test_flashing_card_needs_two_fresh_matches_after_the_last_gap(self, wallet):
+        g = guide(1280,802)
+        g.text = "限时充值奖励"
+        g._promo_card_point = (390,634)
+        g._promo_tickets = 10
+        pair = (390,wallet.return_value)
+        g.free_card_beside_promo = Mock(side_effect=[None,pair,None,pair,None,pair,None,pair,pair])
+        g.check_gallery = Mock()
+        g.gallery = g.loot_card_selected = Mock(return_value=True)
+        g.current_tickets = Mock(return_value=10)
+        def read(delay):
+            if g.tap.called:
+                g.text = "每日车辆战利品活动规则"
+        g.read.side_effect = read
+        g.leave_promo()
+        self.assertEqual(g.free_card_beside_promo.call_count,9)
+        self.assertGreater(len(set(r.args[0] for r in g.read.call_args_list[:-1])),1)
+        g.tap.assert_called_once_with(390,634,"切换到零票赛事卡，跳过充值活动")
+
+    def test_tall_promo_only_rechecks_disputed_zero_with_an_independent_clean_page(self):
+        from ma9_agent import daily_event_screen as screen
+        g = guide(1280,802)
+        ref = ((390,634),(434,541,46,23))
+        title = label("限时充值奖励",(85,208,249,47))
+        desc = label("充值赛事 赛事期间进行购买，领取稀有奖励。",(89,298,557,32))
+        clean = [title,desc,label("精选奖励",(1143,237,98,33)),label("今0",(444,543,34,18))]
+        rows = clean[:-1] + [label("40正",(442,540,50,23),.65)]
+        g.rows = rows
+        g.text = "".join(w["text"] for w in rows)
+        g.gallery = Mock(return_value=True)
+        g.current_tickets = Mock(return_value=10)
+        g.reader.read = Mock(return_value=clean)
+        wallet = (26939,22505325)
+        def locate(im,words,directory,*,diag):
+            diag.update(card_hit=1,zero_badge=1,cost_text=words[-1]["text"])
+            return [] if words is rows else [ref[0]]
+        with patch("ma9_agent.mp_event_screen._back_arrow",return_value=True), \
+                patch("ma9_agent.daily_loot.read_balances",return_value=wallet) as balance, \
+                patch.object(screen,"loot_zero_review",return_value=ref) as review, \
+                patch.object(screen,"read_loot_zero",return_value=True) as digit, \
+                patch.object(screen,"locate_loot_tile_points",side_effect=locate):
+            self.assertEqual(g.free_card_beside_promo(),(390,wallet))
+            self.assertEqual(g._promo_review,ref)
+            self.assertEqual(review.call_args.args[1],rows[2:])
+            digit.return_value = False
+            self.assertIsNone(g.free_card_beside_promo())
+            digit.return_value = True
+            rows[-1]["text"] = "40江"
+            self.assertEqual(g.free_card_beside_promo(),(390,wallet))
+            self.assertTrue(digit.call_args.kwargs["split_edge"])
+            for bad in ("40", "0元", "1", "40正", "40江", "今00", "今1", "¥0", "确认", "购买", "价格"):
+                g.reader.read.return_value = clean[:-1]+[dict(clean[-1],text=bad)]
+                self.assertIsNone(g.free_card_beside_promo(),bad)
+            g.reader.read.return_value = clean
+            for text in ("充值赛事立即购买", "充值赛事 赛事期间进行购买，领取稀有奖励。补油", "限时充值奖励购买"):
+                rows[1] = dict(desc, text=text)
+                self.assertIsNone(g.free_card_beside_promo(),text)
+            rows[1] = desc
+            for bad in ("40","4","今1","10","0元","购买","确认"):
+                rows[-1]["text"] = bad
+                self.assertIsNone(g.free_card_beside_promo(),bad)
+            rows[-1]["text"] = "40正"
+            balance.side_effect = [wallet,(wallet[0]-1,wallet[1])]
+            self.assertIsNone(g.free_card_beside_promo())
+            balance.side_effect = None
+            g.current_tickets.side_effect = [10,9]
+            self.assertIsNone(g.free_card_beside_promo())
+            g.tap.assert_not_called()
+
+    def test_promo_recheck_must_keep_the_same_ticket_pixels_and_remaining_count(self):
+        for change in ("amount", "tickets"):
+            g = guide(1280,802)
+            g.text = "限时充值奖励"
+            g._promo_card_point = (390,634)
+            g._promo_review = (g._promo_card_point,(434,541,46,23))
+            g._promo_tickets = 10
+            g.free_card_beside_promo = Mock(return_value=(390,(100,200)))
+            def drift(*args):
+                if change == "amount":
+                    g.frame[541:564,434:480] = 255
+                else:
+                    g._promo_tickets = 9
+            g.read.side_effect = drift
+            with self.assertRaisesRegex(RuntimeError,"票数变化|标记未静止"):
+                g.leave_promo()
+            g.tap.assert_not_called()
+
+    def test_shield_follows_unique_card_if_tall_ticket_rounds_smaller(self):
+        from ma9_agent import daily_event_screen as screen
+        original = screen.template_peak
+
+        def locate(frame, words, *, secondary=.92, artwork=.98, offset=0):
+            card_reads = 0
+
+            def peaks(f, d, name, rect, **kwargs):
+                nonlocal card_reads
+                hit = original(f, d, name, rect, **kwargs)
+                if name in ("promo_free_ticket", "promo_loot_zero") and hit:
+                    # The 802p card measured 79x87, but the ticket fit 46x23.
+                    score = secondary if name == "promo_loot_zero" else .93
+                    return type(hit)(score, (427, 540, 46, 23), 1.0554)
+                if name == "promo_loot_card" and hit and kwargs.get("unique_above") == .88:
+                    card_reads += 1
+                    x, y, w, h = hit.box
+                    return type(hit)(artwork, (x+(offset if card_reads > 1 else 0), y, w, h), hit.scale)
+                return hit
+            with patch.object(screen, "template_peak", side_effect=peaks):
+                return locate_loot_tile_points(frame, words, IMAGES)
+
+        f, rows = preview_card(1280, 802)
+        self.assertEqual(locate(f, rows), [(399, 635)])
+        for extra in (dict(secondary=.89), dict(artwork=.95), dict(offset=5)):
+            self.assertFalse(locate(f, rows, **extra), extra)
+        for missing in ("stem", "dot", "all", "ring"):
+            self.assertFalse(locate(*preview_card(1280, 802, missing=missing)), missing)
+        for text in ("40", "今1", "0元", "¥0", "0今0"):
+            self.assertFalse(locate(f, [rows[0], dict(rows[1], text=text)]), text)
+        self.assertFalse(locate(f, rows + [rows[1]]))
+
     def test_distinct_shield_above_a_genuine_free_badge(self):
         for w,h in LAYOUTS:
             with self.subTest(size=(w,h)):
@@ -724,3 +1277,54 @@ class OfferTests(TestCase):
         for extra in (label("0", (650,379,7,7), .3), label("-", (320,320,8,8), .3),
                       label("5", (581,385,24,26), .3)):
             self.assertIsNone(daily_ad_artifacts(words+[extra], f))
+
+    def test_small_confident_mark_needs_local_proof_and_full_cross(self):
+        f, rows = offer()
+        mark = label("7", (650,378,11,11), .98)
+        cross = label("X", (1060,99,41,40), .64)
+        self.assertIsNone(daily_ad_artifacts(rows+[mark], f))
+        words = rows + [cross, mark]
+        regions = daily_ad_artifacts(words, f)
+        self.assertEqual(regions, (0,1,2))
+        letter = label("S", (646,374,15,15), .39)
+        self.assertEqual(self.replay(f, words, new_words=rows+[cross, letter]), (1, [("click",1080,118)]))
+        self.assertTrue(verify_offer_art(f, regions, StoragePaths.desktop(ROOT)))
+        self.assertEqual(self.replay(f, words), (1, [("click",1080,118)]))
+        changed = f.copy()
+        changed[381:385,653:658] = 0
+        self.assertFalse(verify_offer_art(changed, regions, StoragePaths.desktop(ROOT)))
+        self.assertEqual(self.replay(f, words, changed=changed), (0, []))
+        for fault in ("£","7元","价格","确认","购买","蓝币","77","¥"):
+            other = words[:-1]+[dict(mark,text=fault)]
+            self.assertIsNone(daily_ad_artifacts(other,f))
+            self.assertEqual(self.replay(f, words, new_words=other), (0, []))
+        for box in ((558,298,12,12),(650,378,15,9),(666,308,9,9),(955,385,9,11)):
+            other = words[:-1]+[dict(mark,box=box)]
+            self.assertEqual(self.replay(f, other), (0, []))
+        for extra in ("8", "7.8", "￥", "确认", "£9"):
+            self.assertEqual(self.replay(f,words+[label(extra,(662,379,7,7),.05)]),(0,[]))
+
+    def test_offer_neutral_vehicle_stroke_only_allows_the_verified_close(self):
+        frame, words = offer()
+        nose = label("-", (778,379,94,61), .25)
+        rows = words+[label("-", (650,379,7,7), .35),nose]
+        self.assertEqual(daily_ad_artifacts(rows,frame),(0,2))
+        self.assertEqual(self.replay(frame,rows),(1,[("click",1080,118)]))
+        for fault in (dict(text="90"),dict(text="1"),dict(text="¥"),dict(text="GO"),
+                      dict(text="购买"),dict(confidence=.35),dict(box=(738,379,96,61))):
+            self.assertEqual(self.replay(frame,rows[:-1]+[dict(nose,**fault)]),(0,[]))
+        changed = frame.copy()
+        changed[393:417,794:849] = 255
+        self.assertEqual(self.replay(frame,rows,changed=changed),(0,[]))
+
+    def test_positioned_cross_requires_full_panel_when_art_detections_flicker(self):
+        f, words = offer()
+        words.append(label("X",(1058,96,44,42),.59))
+        noisy = words+[label("-",(926,411,7,7),.219),label("-",(650,379,6,7),.634)]
+        self.assertEqual(daily_ad_artifacts(noisy,f),(0,1,2))
+        self.assertEqual(self.replay(f,words,new_words=noisy),(1,[("click",1080,118)]))
+        changed = f.copy()
+        changed[380:390,650:662] = 0
+        self.assertEqual(self.replay(f,words,changed=changed),(0,[]))
+        for text in ("购买","价格","£","90","确认"):
+            self.assertEqual(self.replay(f,words,new_words=words+[label(text,(926,411,7,7),.02)]),(0,[]))

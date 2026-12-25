@@ -80,6 +80,43 @@ class ViewportAndDevicePortTests(unittest.TestCase):
                     self.assertTrue(port.tap(*point, anchor=anchor, v_anchor=v_anchor))
                     self.assertEqual(taps[-2:], [expected, expected])
 
+    def test_transient_controller_wrappers_share_handle_layout(self) -> None:
+        """MaaFramework Tasker.controller allocates a fresh wrapper per access; layout must survive GC."""
+        import ctypes
+        import gc
+        from ma9_agent.viewport import canvas_point_to_controller, controller_layout, record_controller_layout
+
+        class TransientWrapper:
+            def __init__(self, addr: int) -> None:
+                self._handle = ctypes.c_void_p(addr)
+
+        raw_tablet = np.full((720, 1150, 3), 60, np.uint8)
+        layout = ViewportLayout.from_frame(raw_tablet)
+        self.assertEqual((layout.canvas_width, layout.canvas_height), (1280, 801))
+        addr = 0x7F11223344
+        record_controller_layout(TransientWrapper(addr), layout)
+        gc.collect()
+        fresh_wrapper = TransientWrapper(addr)
+        self.assertEqual(controller_layout(fresh_wrapper), layout)
+        # Home icon at (1250, 30) on 1280x801 canvas must scale inside 1150x720 controller bounds.
+        cx, cy = canvas_point_to_controller(fresh_wrapper, 1250, 30)
+        self.assertEqual((cx, cy), (1123, 27))
+        self.assertLess(cx, 1150)
+        self.assertLess(cy, 720)
+        # Daily tab at (564, 754) on 1280x801 must scale inside 1150x720 controller bounds.
+        dx, dy = canvas_point_to_controller(fresh_wrapper, 564, 754)
+        self.assertEqual((dx, dy), (507, 678))
+        self.assertLess(dy, 720)
+
+        class StrictReadOnlyProxy:
+            def __getattr__(self, name: str):
+                raise PermissionError(f"proxy forbids controller.{name}")
+
+        proxy = StrictReadOnlyProxy()
+        record_controller_layout(proxy, layout)
+        self.assertEqual(controller_layout(proxy), layout)
+        self.assertEqual(canvas_point_to_controller(proxy, 1250, 30), (1123, 27))
+
     def test_cutout_and_pillarbox_overlap_only_once(self) -> None:
         raw = np.full((720, 1600, 3), 50, np.uint8)
         raw[:, :84] = raw[:, -50:] = 0
