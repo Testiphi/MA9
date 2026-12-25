@@ -29,7 +29,7 @@ def human_stop_advice(code: str, fault: str = "") -> tuple[str, str, str]:
     """Return ``(level_zh, reason_zh, next_step_zh)`` in plain, jargon-free Chinese."""
     raw = f"{fault}:{code}".lower().strip(":")
     if not raw or raw in ("idle", "none", "ready"):
-        return ("就绪", "安全保护待命中", "直接选车辆战利品或多人开始即可。")
+        return ("就绪", "安全保护待命中", "点「连续挂多人中（2 小时）」或战利品即可开始。")
     if any(k in raw for k in ("goal", "completed", "round_limit", "finished", "target_reached")):
         return ("完成", "本批设定目标已达成", "无需处理，可随时开启下一批。")
     if "preview" in raw or "dry_run" in raw:

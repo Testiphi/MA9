@@ -26,6 +26,8 @@ import androidx.core.content.ContextCompat
 import com.ma9.host.Ma9Application
 import com.ma9.host.R
 import com.ma9.host.input.Ma9AccessibilityService
+import com.ma9.host.overlay.FloatingOverlayController
+import com.ma9.host.overlay.OverlayCycleHelper
 import com.ma9.host.overlay.OverlayPrefs
 import com.ma9.host.overlay.OverlayTheme
 import com.ma9.host.runtime.AssetBundleExtractor
@@ -78,6 +80,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnLatencyProbe: Button
     private lateinit var btnLootDryRun: Button
     private lateinit var btnLootRaceOne: Button
+    private lateinit var btnMpTrialContinuous: Button
     private lateinit var btnMpTrialLive: Button
     private lateinit var btnMpClassicLive: Button
     private lateinit var btnPauseResume: Button
@@ -197,6 +200,7 @@ class MainActivity : AppCompatActivity() {
         btnLatencyProbe = findViewById(R.id.btnLatencyProbe)
         btnLootDryRun = findViewById(R.id.btnLootDryRun)
         btnLootRaceOne = findViewById(R.id.btnLootRaceOne)
+        btnMpTrialContinuous = findViewById(R.id.btnMpTrialContinuous)
         btnMpTrialLive = findViewById(R.id.btnMpTrialLive)
         btnMpClassicLive = findViewById(R.id.btnMpClassicLive)
         btnPauseResume = findViewById(R.id.btnPauseResume)
@@ -296,6 +300,9 @@ class MainActivity : AppCompatActivity() {
                 JSONObject().put("mode", "race").put("rounds", -1)
                     .put("account_conflict_policy", OverlayConfigStore(this).accountConflictPolicy),
             )
+        }
+        btnMpTrialContinuous.setOnClickListener {
+            launchTrialContinuousCycle()
         }
         btnMpTrialLive.setOnClickListener {
             launchTaskWithFeedback(
@@ -488,7 +495,7 @@ class MainActivity : AppCompatActivity() {
         }
         for (id in listOf(
             R.id.tvQuickSteps, R.id.tvPermissionSummary, R.id.tvShizukuOptional,
-            R.id.tvDescPreview, R.id.tvDescLoot, R.id.tvDescMp, R.id.tvRulePackStatus,
+            R.id.tvRulePackStatus,
         )) {
             findViewById<TextView>(id).setTextColor(textMut)
         }
@@ -509,9 +516,9 @@ class MainActivity : AppCompatActivity() {
         }
         for (secId in listOf(
             R.id.btnGrantOverlay, R.id.btnGrantAccessibility, R.id.btnToggleOverlayConsole,
-            R.id.btnGrantShizuku, R.id.btnLootDryRun, R.id.btnPullOnlineRules,
-            R.id.btnImportLocalRules, R.id.btnResetBuiltinRules, R.id.btnSaveRuleMirror,
-            R.id.btnRefreshDashboard, R.id.btnToggleExperimental,
+            R.id.btnGrantShizuku, R.id.btnLootDryRun, R.id.btnMpTrialLive, R.id.btnMpClassicLive,
+            R.id.btnPullOnlineRules, R.id.btnImportLocalRules, R.id.btnResetBuiltinRules,
+            R.id.btnSaveRuleMirror, R.id.btnRefreshDashboard, R.id.btnToggleExperimental,
         )) {
             findViewById<Button>(secId).apply {
                 backgroundTintList = idleTint
@@ -564,6 +571,36 @@ class MainActivity : AppCompatActivity() {
         projectionLauncher.launch(pm.createScreenCaptureIntent())
     }
 
+    private fun launchTrialContinuousCycle() {
+        val snap = Ma9ForegroundService.currentSnapshot
+        if (!snap.projectionReady) {
+            Toast.makeText(this, "请先点「3.启动悬浮窗」", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!Ma9Application.inputRouter.isReady()) {
+            Toast.makeText(this, "请先点「2.无障碍」开启无障碍服务", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (snap.state == HostRunState.RUNNING || snap.state == HostRunState.PAUSED) {
+            Toast.makeText(this, "请先点「■ 停止」结束当前任务", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (snap.state == HostRunState.STOPPING) {
+            Toast.makeText(this, "正在收尾，请稍候 1 秒", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val payload = OverlayCycleHelper.buildTrialContinuousPayload(OverlayConfigStore(this))
+        if (FloatingOverlayController.dispatchInteractiveBasicCycle(payload)) {
+            Toast.makeText(
+                this,
+                "▶ 已启动：${OverlayCycleHelper.LABEL_TRIAL_CONTINUOUS}（请切回游戏查看）",
+                Toast.LENGTH_SHORT,
+            ).show()
+        } else {
+            Toast.makeText(this, "悬浮窗初始化中，请稍候 1 秒重试", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun launchTaskWithFeedback(taskId: String, params: JSONObject) {
         val label = Ma9ForegroundService.taskLabelOf(taskId, params)
         val snap = Ma9ForegroundService.currentSnapshot
@@ -598,7 +635,7 @@ class MainActivity : AppCompatActivity() {
         val canStart = snap.state == HostRunState.IDLE || snap.state == HostRunState.STOPPED
         for (btn in listOf(
             btnScreenProbe, btnFreeRewards, btnTreasureHunt, btnLatencyProbe,
-            btnLootDryRun, btnLootRaceOne, btnMpTrialLive, btnMpClassicLive,
+            btnLootDryRun, btnLootRaceOne, btnMpTrialContinuous, btnMpTrialLive, btnMpClassicLive,
         )) {
             btn.isEnabled = canStart
         }

@@ -133,6 +133,13 @@ internal class OverlayConsoleTabs(
             }
         }
 
+        // Top-level 1-tap continuous multiplayer launcher
+        leftCol.addView(
+            OverlayCycleHelper.buildQuickContinuousBar(context, config) { payload ->
+                actions.onRunSingleTask("basic_cycle", payload)
+            },
+        )
+
         // Preset bar
         val presetBar = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -529,11 +536,11 @@ internal class OverlayConsoleTabs(
             "free_rewards" -> "只领免费项，0蓝币"
             "treasure_hunt" -> "领任务币并投满 3 次"
             "gauntlet" -> "已进组单场，不刷不买"
-            "multiplayer" -> "自动选车跑多人，掉分停"
+            "multiplayer" -> null
             "season_events" -> "仅用现有票油单场"
             "daily_events" -> "仅用现有票油单场"
-            "daily_loot" -> "自动选有油车刷金币，0蓝币"
-            else -> "待开放功能"
+            "daily_loot" -> null
+            else -> null
         }
         val rewardPanel = if (slot.unlocked && slot.taskId == "multiplayer"
             && config.raceEvent(slot.taskId) in setOf("classic", "trial")
@@ -681,13 +688,13 @@ internal class OverlayConsoleTabs(
                 val mode = config.raceMode(slot.taskId)
                 val live = when (slot.taskId) {
                     "gauntlet" -> "扣 1 券跑首场"
-                    "multiplayer" -> "现有燃油 1 局"
+                    "multiplayer" -> OverlayCycleHelper.LABEL_SINGLE_RUN_OVERLAY
                     else -> "现有票油 1 局"
                 }
                 host.addView(OverlayWidgets.makeFieldLabel(context,
                     when (slot.taskId) {
                         "gauntlet" -> "预演不扣券 · 实车需端侧车库，首场后停"
-                        "multiplayer" -> "上栏系列赛 · 中栏试驾挑战 · 右栏周末对决"
+                        "multiplayer" -> "选择多人模式"
                         else -> "选择赛事 · 切换后先预演"
                     }))
                 for (row in events.toList().chunked(5).filter { events.size > 1 }) {
@@ -721,7 +728,12 @@ internal class OverlayConsoleTabs(
                     refreshTasksUi()
                     actions.onConfigMutated()
                 })
-                val lane = makeSecondarySingleRunRow("仅跑「${slot.title}」", slot.taskId)
+                val singleRunLabel = if (slot.taskId == "multiplayer") {
+                    if (mode == "race") OverlayCycleHelper.LABEL_SINGLE_RUN_OVERLAY else "选车预演"
+                } else {
+                    "仅跑「${slot.title}」"
+                }
+                val lane = makeSecondarySingleRunRow(singleRunLabel, slot.taskId)
                 if (slot.taskId == "multiplayer" && mode == "preview" && selected in setOf("classic", "trial") &&
                     (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
                     lane.addView(OverlayWidgets.makeButton(
@@ -760,7 +772,20 @@ internal class OverlayConsoleTabs(
                 }
                 host.addView(lane)
                 if (rewardPanel != null) {
-                    appendBasicCycle(host, mode)
+                    OverlayCycleHelper.appendMultiplayerCycleSection(
+                        context = context,
+                        host = host,
+                        config = config,
+                        mode = mode,
+                        currentScope = cycleScope,
+                        onScopeChange = { key ->
+                            cycleScope = key
+                            refreshTasksUi()
+                        },
+                        onLaunchBasicCycle = { payload ->
+                            actions.onRunSingleTask("basic_cycle", payload)
+                        },
+                    )
                     host.addView(rewardPanel, OverlayWidgets.vMargin(context, topDp = 8f))
                 }
             }
@@ -847,78 +872,8 @@ internal class OverlayConsoleTabs(
 
     private val rewardSelector by lazy { RewardSelector(context, config) { actions.onConfigMutated() } }
 
-    // These are direct worker commands. A saved plan, preset or restart cannot include them.
-    private var cycleScope = "all"
-
-    private fun appendBasicCycle(host: LinearLayout, mode: String) {
-        val scope = cycleScope
-        val debug = com.ma9.host.BuildConfig.DEBUG && scope == "all"
-        val order = when (scope) {
-            "skip_classic" -> if (mode == "preview") "多人中 → 0 票战利品" else "多人中＋0 票战利品"
-            "skip_trial" -> "多人上 1 → 0 票战利品 2"
-            "loot_only" -> "0 票战利品 2"
-            else -> "多人上 1 → 多人中 1 → 0 票战利品 2"
-        }
-        host.addView(OverlayWidgets.makeFieldLabel(context, "轮转范围 · $order"))
-        host.addView(OverlayWidgets.makeSegmentedControl(context, listOf(
-            "all" to "全三项", "skip_classic" to "跳过多人上",
-            "skip_trial" to "跳过多人中", "loot_only" to "仅战利品",
-        ), scope) { key ->
-            cycleScope = key
-            refreshTasksUi()
-        })
-        if (scope != "all") {
-            val note = if (scope == "skip_classic" && mode == "race") {
-                "十局和两小时优先跑多人中。缺油或无合适车先跑 2 局每日，满分或掉分保护后只跑每日。指定跳项不解锁八小时。"
-            } else {
-                "手动跳过项目的两小时记录不解锁八小时轮转"
-            }
-            host.addView(OverlayWidgets.makeNote(context, note))
-        }
-        val row = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.END
-        }
-        fun add(kind: String, label: String, dst: LinearLayout = row, targetRaces: Int? = null) {
-            dst.addView(OverlayWidgets.makeButton(
-                context = context, label = label,
-                bgHex = OverlayTheme.BTN_SECONDARY, pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
-                fgHex = OverlayTheme.ACCENT_SKY, heightDp = 32f, hPadDp = 10f, textSizeSp = 11.5f,
-                onClick = {
-                    if (scope == cycleScope && config.buildParamsFor("multiplayer").optString("mode") == mode) {
-                        val payload = JSONObject().put("mode", mode).put("kind", kind)
-                            .put("scope", scope)
-                            .put("account_conflict_policy", config.accountConflictPolicy)
-                        if (mode == "race") payload.put("reward_choices", config.rewardChoices())
-                        if (targetRaces != null) payload.put("target_races", targetRaces)
-                        actions.onRunSingleTask("basic_cycle", payload)
-                    }
-                },
-            ))
-        }
-        if (mode == "preview") {
-            add("check", "三项预演（不发车）")
-            if (debug) {
-                add("preview", "三项满分预演（不发车）")
-            }
-            host.addView(row)
-        } else {
-            val row2 = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.END
-            }
-            add("once", "常规一轮", row)
-            add("regular", "满 10 局停", row, targetRaces = 10)
-            add("regular", "常规 2 小时", row2)
-            add("night", "常规 8 小时", row2)
-            host.addView(row)
-            host.addView(row2, OverlayWidgets.vMargin(context, topDp = 6f))
-        }
-        if (mode == "race" && debug) {
-            host.addView(OverlayWidgets.makeFieldLabel(context, "仅本次可越过满分 · 掉分停该项 · 需预演"))
-            add("test", "满分保护测试 2 小时（仅一次）", host)
-        }
-    }
+    // Direct worker cycle scope state (UI rendering delegated to OverlayCycleHelper).
+    private var cycleScope = OverlayCycleHelper.SCOPE_ALL
 
     private fun makeSecondarySingleRunRow(label: String, taskId: String): LinearLayout {
         val wrap = LinearLayout(context).apply {
@@ -1574,7 +1529,7 @@ internal class OverlayConsoleTabs(
         actRow.addView(
             OverlayWidgets.makeButton(
                 context,
-                label = "宿主主界面",
+                label = "主界面",
                 bgHex = OverlayTheme.BTN_SECONDARY,
                 pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
                 fgHex = OverlayTheme.TEXT_PRIMARY,
@@ -1721,7 +1676,7 @@ internal class OverlayConsoleTabs(
         val a11yOk = Ma9AccessibilityService.isConnected()
         val projOk = actions.isProjectionReady()
 
-        tvProjStatus?.text = if (projOk) "运行中 · ${actions.getCaptureSummary()}" else "未启动（请回宿主主界面开启）"
+        tvProjStatus?.text = if (projOk) "运行中 · ${actions.getCaptureSummary()}" else "未启动（请回主界面开启）"
         tvProjStatus?.setTextColor(OverlayTheme.color(if (projOk) OverlayTheme.STATE_RUNNING_TEXT else OverlayTheme.STATE_STOPPED_TEXT))
 
         tvShizukuStatus?.text = sz.statusLabel()
