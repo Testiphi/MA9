@@ -29,7 +29,7 @@ internal class QueueRunPolicy {
             "daily_loot", "daily_events", "season_events", "multiplayer", "gauntlet" ->
                 status in setOf("completed", "skipped")
             "webhook_test" -> status in setOf("dry_run_ok", "sent", "simulated")
-            "screen_probe", "latency_probe", "free_rewards" -> status == "completed"
+            "screen_probe", "latency_probe", "free_rewards", "engine_preview" -> status == "completed"
             else -> false
         }
         if (!known) return false

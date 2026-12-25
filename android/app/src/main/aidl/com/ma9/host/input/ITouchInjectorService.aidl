@@ -9,5 +9,8 @@ interface ITouchInjectorService {
     boolean touchMove(int x, int y, int contact) = 6;
     boolean touchUp(int contact) = 7;
     void releaseAll() = 8;
+    String inspectCurrentGame() = 9;
+    boolean closeCurrentGame() = 10;
+    boolean reopenSameGame() = 11;
     void destroy() = 16777114;
 }

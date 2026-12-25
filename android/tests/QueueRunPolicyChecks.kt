@@ -14,6 +14,8 @@ fun main() {
     check(!harvest.accept("free_rewards", "free_rewards", true, "nav_stalled", 0, null, null))
     check(!harvest.accept("free_rewards", "treasure_hunt", true, "completed", 0, null, null))
     check(harvest.accept("free_rewards", "free_rewards", true, "completed", 1, null, null))
+    check(queue("engine_preview", "preview").accept("engine_preview", "engine_preview", true, "completed", 0, null, null))
+    check(!queue("engine_preview", "preview").accept("engine_preview", "engine_preview", true, "safety_stopped", 0, null, null))
     check(harvest.reconnectUsed)
     harvest.begin("treasure_hunt", "run")
     check(harvest.accept("treasure_hunt", "treasure_hunt", true, "daily_target_completed", 0, null, null))

@@ -33,13 +33,19 @@ object EmergencyStopBus {
     private val paused = AtomicBoolean(false)
     private val stateRef = AtomicReference(HostRunState.IDLE)
     private val pauseLock = Object()
-    private val pauseEpoch = AtomicLong()
+    private val inputEpoch = AtomicLong()
 
-    fun captureEpoch(): Long = pauseEpoch.get()
+    // The frame must originate in this run and uninterrupted RUNNING interval.
+    fun captureEpoch(): Long {
+        val epoch = inputEpoch.get()
+        return if (stateRef.get() == HostRunState.RUNNING && !paused.get() && !stopping.get()) epoch else -1L
+    }
+
+    fun inputStillCurrent(capturedAt: Long): Boolean = capturedAt >= 0L && capturedAt == captureEpoch()
 
     fun inputAllowedSince(capturedAt: Long): Boolean {
-        if (waitIfPausedOrStopping()) return false
-        return capturedAt == pauseEpoch.get()
+        if (capturedAt < 0L || waitIfPausedOrStopping()) return false
+        return inputStillCurrent(capturedAt)
     }
 
     @Volatile
@@ -56,16 +62,12 @@ object EmergencyStopBus {
     fun isPaused(): Boolean = paused.get() && !stopping.get()
 
     fun resetForNewRun() {
-        lastReason = null
-        paused.set(false)
-        stopping.set(false)
-        synchronized(pauseLock) {
-            pauseLock.notifyAll()
-        }
+        reset()
         setState(HostRunState.RUNNING, null)
     }
 
     fun reset() {
+        inputEpoch.incrementAndGet()
         lastReason = null
         paused.set(false)
         stopping.set(false)
@@ -90,7 +92,7 @@ object EmergencyStopBus {
             return false
         }
         if (paused.compareAndSet(false, true)) {
-            pauseEpoch.incrementAndGet()
+            inputEpoch.incrementAndGet()
             setState(HostRunState.PAUSED, reason)
             return true
         }
@@ -100,10 +102,10 @@ object EmergencyStopBus {
     fun resume(reason: String = "user_resume"): Boolean {
         if (stopping.get()) return false
         if (paused.compareAndSet(true, false)) {
+            setState(HostRunState.RUNNING, reason)
             synchronized(pauseLock) {
                 pauseLock.notifyAll()
             }
-            setState(HostRunState.RUNNING, reason)
             return true
         }
         return false
@@ -131,8 +133,8 @@ object EmergencyStopBus {
 
     fun triggerStop(reason: String = "user_stop") {
         lastReason = reason
-        paused.set(false)
         val firstTrigger = !stopping.getAndSet(true)
+        paused.set(false)
         synchronized(pauseLock) {
             pauseLock.notifyAll()
         }

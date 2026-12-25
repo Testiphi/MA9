@@ -1,13 +1,17 @@
 package com.ma9.host.input
 
 import android.content.Context
+import android.os.Binder
 import android.os.Process
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.InputEvent
 import android.view.MotionEvent
 import androidx.annotation.Keep
+import com.ma9.host.BuildConfig
 import java.lang.reflect.Method
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
 import kotlin.math.max
 import kotlin.system.exitProcess
 
@@ -48,10 +52,74 @@ class ShizukuTouchUserService() : ITouchInjectorService.Stub() {
 
     override fun getUid(): Int = Process.myUid()
 
-    override fun tap(x: Int, y: Int, contact: Int): Boolean {
-        if (!touchDown(x, y, contact)) return false
-        runCatching { Thread.sleep(32L) }
-        return touchUp(contact)
+    // Only the normally granted shell service, with an idle input stream.
+    // No command arguments or target identifiers are accepted over AIDL.
+    private val client = BoundGameClient(BuildConfig.APPLICATION_ID, SystemClock::elapsedRealtime, ::localQuery)
+
+    override fun inspectCurrentGame(): String = synchronized(lock) {
+        if (Process.myUid() != 2000 || activePointers.isNotEmpty()) ""
+        else client.inspect(Binder.getCallingUid())
+    }
+
+    override fun closeCurrentGame(): Boolean = synchronized(lock) {
+        Process.myUid() == 2000 && activePointers.isEmpty() && client.closeCurrent(Binder.getCallingUid())
+    }
+
+    override fun reopenSameGame(): Boolean = synchronized(lock) {
+        Process.myUid() == 2000 && activePointers.isEmpty() && client.reopen(Binder.getCallingUid())
+    }
+
+    private fun localQuery(args: List<String>): String? = runCatching {
+        val binary = when (args.first()) {
+            "cmd" -> "/system/bin/cmd"
+            "dumpsys" -> "/system/bin/dumpsys"
+            "am" -> "/system/bin/am"
+            else -> return null
+        }
+        val proc = ProcessBuilder(listOf(binary) + args.drop(1)).redirectErrorStream(true).start()
+        val output = FutureTask {
+            proc.inputStream.bufferedReader().use { reader ->
+                val text = StringBuilder()
+                for (line in reader.lineSequence()) {
+                    if (text.length + line.length > 2_000_000) error("Oversized platform response")
+                    text.appendLine(line)
+                }
+                text.toString()
+            }
+        }
+        try {
+            Thread(output, "ma9-client-state").apply { isDaemon = true }.start()
+            if (!proc.waitFor(2500L, TimeUnit.MILLISECONDS) || proc.exitValue() != 0) null
+            else output.get(500L, TimeUnit.MILLISECONDS)
+        } finally {
+            if (proc.isAlive) proc.destroyForcibly()
+            output.cancel(true)
+        }
+    }.getOrNull()
+
+    // A timed gesture can outlive releaseAll(). Only its original pointer may move or finish.
+    private inline fun gesture(
+        x: Int, y: Int, contact: Int, body: (PointerState) -> Boolean,
+    ): Boolean {
+        val held = synchronized(lock) {
+            if (contact in activePointers || !touchDown(x, y, contact)) return false
+            activePointers.getValue(contact)
+        }
+        val released: Boolean
+        val completed = try {
+            body(held)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        } finally {
+            released = synchronized(lock) { activePointers[contact] === held && touchUp(contact) }
+        }
+        return completed && released
+    }
+
+    override fun tap(x: Int, y: Int, contact: Int): Boolean = gesture(x, y, contact) {
+        Thread.sleep(32L)
+        true
     }
 
     override fun swipe(
@@ -61,32 +129,29 @@ class ShizukuTouchUserService() : ITouchInjectorService.Stub() {
         y2: Int,
         durationMs: Int,
         contact: Int,
-    ): Boolean {
-        if (!touchDown(x1, y1, contact)) return false
+    ): Boolean = gesture(x1, y1, contact) { held ->
+        fun move(x: Int, y: Int): Boolean = synchronized(lock) {
+            activePointers[contact] === held && touchMove(x, y, contact)
+        }
         val clampedMs = durationMs.coerceIn(30, 3000)
         val steps = (clampedMs / 12).coerceIn(4, 48)
         val stepMs = max(8L, clampedMs.toLong() / steps.toLong())
-        var ok = true
         for (i in 1..steps) {
-            runCatching { Thread.sleep(stepMs) }
+            Thread.sleep(stepMs)
             val t = i.toFloat() / steps.toFloat()
             val cx = (x1 + (x2 - x1) * t).toInt()
             val cy = (y1 + (y2 - y1) * t).toInt()
-            if (!touchMove(cx, cy, contact)) {
-                ok = false
-                break
-            }
+            if (!move(cx, cy)) return@gesture false
         }
         // For UI scroll drags (durationMs >= 260), pause ~100ms at the destination with two stationary
         // MOVE ticks so Unity ScrollRect zeroes release velocity (no inertial fling overshoot).
-        if (ok && clampedMs >= 260) {
-            runCatching { Thread.sleep(48L) }
-            touchMove(x2, y2, contact)
-            runCatching { Thread.sleep(52L) }
-            touchMove(x2, y2, contact)
+        if (clampedMs >= 260) {
+            Thread.sleep(48L)
+            if (!move(x2, y2)) return@gesture false
+            Thread.sleep(52L)
+            if (!move(x2, y2)) return@gesture false
         }
-        val upOk = touchUp(contact)
-        return ok && upOk
+        true
     }
 
     override fun touchDown(x: Int, y: Int, contact: Int): Boolean {
@@ -110,13 +175,15 @@ class ShizukuTouchUserService() : ITouchInjectorService.Stub() {
                 val newIdx = activePointers.size - 1
                 MotionEvent.ACTION_POINTER_DOWN or (newIdx shl MotionEvent.ACTION_POINTER_INDEX_SHIFT)
             }
-            return dispatchLocked(action, now)
+            val sent = dispatchLocked(action, now)
+            if (!sent) touchUp(contact)
+            return sent
         }
     }
 
     override fun touchMove(x: Int, y: Int, contact: Int): Boolean {
         synchronized(lock) {
-            val existing = activePointers[contact] ?: return touchDown(x, y, contact)
+            val existing = activePointers[contact] ?: return false
             existing.x = x.toFloat()
             existing.y = y.toFloat()
             return dispatchLocked(MotionEvent.ACTION_MOVE, SystemClock.uptimeMillis())
@@ -198,7 +265,7 @@ class ShizukuTouchUserService() : ITouchInjectorService.Stub() {
         return try {
             runCatching { setDisplayIdMethod?.invoke(event, 0) }
             // INJECT_INPUT_EVENT_MODE_ASYNC = 0
-            (method.invoke(mgr, event, 0) as? Boolean) ?: true
+            method.invoke(mgr, event, 0) == true
         } catch (_: Throwable) {
             false
         } finally {

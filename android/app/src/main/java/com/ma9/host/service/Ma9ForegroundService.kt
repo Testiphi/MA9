@@ -116,8 +116,15 @@ class Ma9ForegroundService : Service() {
             return when (taskId) {
                 "screen_probe" -> "页面自检"
                 "latency_probe" -> "延迟与多指校准"
+                "engine_preview" -> "新引擎预演（零发车）"
                 "gauntlet" -> if (mode == "race") "擂台日常（现有券首场）" else "擂台日常（预演）"
-                "basic_cycle" -> if (mode == "race") "三项轮转" else "三项预演"
+                "basic_cycle" -> when {
+                    mode == "race" && (params?.optInt("target_races", 0) ?: 0) > 0 ->
+                        "三项轮转（满 ${params?.optInt("target_races")} 局停）"
+                    mode == "race" -> "三项轮转"
+                    params?.optString("kind") == "preview" -> "三项满分预演"
+                    else -> "三项预演"
+                }
                 "multiplayer" -> {
                     val event = when (params?.optString("event")) {
                         "classic" -> "多人上"
@@ -125,7 +132,11 @@ class Ma9ForegroundService : Service() {
                         "weekend" -> "多人右"
                         else -> "多人游戏"
                     }
-                    event + if (mode == "race") "（实车 1 局）" else "（预演）"
+                    event + when (mode) {
+                        "race" -> "（实车 1 局）"
+                        "settle" -> "（仅续卡包）"
+                        else -> "（预演）"
+                    }
                 }
                 "season_events" -> if (mode == "race") "赛季特赛（实车 1 局）" else "赛季特赛（预演）"
                 "daily_events" -> when (mode) {
@@ -216,6 +227,7 @@ class Ma9ForegroundService : Service() {
     private val worker: ExecutorService = Executors.newSingleThreadExecutor()
     private val configExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val runningFlag = AtomicBoolean(false)
+    @Volatile private var cycleFinish: AtomicBoolean? = null
 
     @Volatile
     private var activeTaskId: String? = null
@@ -273,6 +285,7 @@ class Ma9ForegroundService : Service() {
                 }
             }
             HostRunState.STOPPING -> {
+                captureManager.cancelPendingCapture()
                 runCatching { inputBackend.releaseAll() }
                 val why = reasonLabelOf(detail)
                 val msg = "正在安全停止（$why）..."
@@ -336,6 +349,17 @@ class Ma9ForegroundService : Service() {
 
                 override fun onPauseOrResume() {
                     togglePauseOrResume()
+                }
+
+                override fun finishCycleAction(): (() -> Unit)? {
+                    val signal = cycleFinish ?: return null
+                    if (signal.get()) return null
+                    return {
+                        if (cycleFinish === signal && !EmergencyStopBus.isStopping() &&
+                            signal.compareAndSet(false, true)) {
+                            broadcastLog("[轮转] 已请求在途收尾，结算当前局后停止，不再发车")
+                        }
+                    }
                 }
 
                 override fun onRestartLast() {
@@ -557,7 +581,18 @@ class Ma9ForegroundService : Service() {
         if (cycleRequest != null) {
             val kind = cycleRequest.optString("kind")
             val live = kind in setOf("once", "regular", "night", "test")
-            if (!fromOverlay || items.size != 1 || (!live && kind != "preview") ||
+            val previewKind = kind in setOf("check", "preview")
+            val scope = cycleRequest.opt("scope")
+            val scopeValid = scope == "all" || (
+                kind !in setOf("test", "preview") && scope is String &&
+                    scope in setOf("skip_classic", "skip_trial", "loot_only")
+            )
+            val hasTarget = cycleRequest.has("target_races") && !cycleRequest.isNull("target_races")
+            val rawTarget = if (hasTarget) cycleRequest.opt("target_races") else null
+            val targetValid = !hasTarget || (
+                rawTarget is Int && rawTarget in 1..100 && kind in setOf("once", "regular", "night")
+            )
+            if (!fromOverlay || items.size != 1 || (!live && !previewKind) || !targetValid || !scopeValid ||
                 (kind in setOf("test", "preview") && !com.ma9.host.BuildConfig.DEBUG) ||
                 cycleRequest.opt("mode") != (if (live) "race" else "preview")) {
                 broadcastLog("[轮转] 请从悬浮窗多人项目单独启动")
@@ -575,7 +610,11 @@ class Ma9ForegroundService : Service() {
                 broadcastLog("[宿主] 无法启动「$lbl」：请先在主界面点击「启动录屏与悬浮窗」")
                 return
             }
-            if (item.taskId in setOf("free_rewards", "treasure_hunt", "daily_loot", "daily_events", "season_events", "multiplayer", "gauntlet", "basic_cycle") &&
+            if (item.taskId == "engine_preview" && !com.ma9.host.BuildConfig.DEBUG) {
+                broadcastLog("[宿主] 无法启动「$lbl」：仅 Debug 联调包开放旁路预演")
+                return
+            }
+            if (item.taskId in setOf("free_rewards", "treasure_hunt", "daily_loot", "daily_events", "season_events", "multiplayer", "gauntlet", "basic_cycle", "engine_preview") &&
                 item.params.optString("mode") != "inspect" &&
                 !inputBackend.isReady()
             ) {
@@ -611,6 +650,9 @@ class Ma9ForegroundService : Service() {
         activeQueueIndex = 1
         activeTaskId = queueCopy[0].taskId
         activeParams = queueCopy[0].params
+        // The worker owns the journal. Never call Python from the overlay UI thread.
+        val finishSignal = if (cycleRequest?.optString("mode") == "race") AtomicBoolean(false) else null
+        cycleFinish = finishSignal
         EmergencyStopBus.resetForNewRun()
 
         val startLabel = currentActiveLabel()
@@ -627,6 +669,8 @@ class Ma9ForegroundService : Service() {
             val completedSummaries = mutableListOf<String>()
             val policy = QueueRunPolicy()
             var rotation: com.chaquo.python.PyObject? = null
+            var rotationEmergency = false
+            var rotationStopReason: String? = null
             try {
                 // Allow UI thread + SurfaceFlinger VirtualDisplay to finish collapsing expanded console
                 // before Python captures Frame 1 (prevents stale expanded-console text in Frame 1 OCR).
@@ -635,14 +679,22 @@ class Ma9ForegroundService : Service() {
                     sandbox = AssetBundleExtractor(this).ensurePrepared()
                 }
                 val tasks = if (cycleRequest == null) queueCopy.asSequence() else {
+                    val targetRaces: Int? = if (cycleRequest.has("target_races") && !cycleRequest.isNull("target_races")) {
+                        cycleRequest.optInt("target_races", 0).takeIf { it > 0 }
+                    } else null
                     val cycle = com.chaquo.python.Python.getInstance().getModule("ma9_agent.basic_cycle")
                         .callAttr("new_cycle", sandbox.dataRoot.absolutePath, cycleRequest.getString("kind"),
-                            cycleRequest.getString("account_conflict_policy"), com.ma9.host.BuildConfig.DEBUG)
+                            cycleRequest.getString("account_conflict_policy"), com.ma9.host.BuildConfig.DEBUG,
+                            targetRaces, finishSignal, cycleRequest.optJSONObject("reward_choices")?.toString(),
+                            cycleRequest.getString("scope"))
                     rotation = cycle
                     sequence {
                         while (true) {
                             if (EmergencyStopBus.waitIfPausedOrStopping()) {
-                                finalDetail = "轮转已停止"
+                                rotationEmergency = true
+                                rotationStopReason = EmergencyStopBus.lastReason ?: "user_stop"
+                                runCatching { cycle.callAttr("emergency_stop", rotationStopReason) }
+                                finalDetail = "[急停] 轮转已停止（${reasonLabelOf(rotationStopReason)}）"
                                 break
                             }
                             val next = JSONObject(cycle.callAttr("take_json").toString())
@@ -664,6 +716,9 @@ class Ma9ForegroundService : Service() {
                 }
                 for ((idx, item) in tasks.withIndex()) {
                     if (EmergencyStopBus.waitIfPausedOrStopping()) {
+                        rotationEmergency = true
+                        rotationStopReason = EmergencyStopBus.lastReason ?: "user_stop"
+                        runCatching { rotation?.callAttr("emergency_stop", rotationStopReason) }
                         finalDetail = "已停止（${reasonLabelOf(EmergencyStopBus.lastReason)}）· 点↻可重开"
                         break
                     }
@@ -682,7 +737,7 @@ class Ma9ForegroundService : Service() {
                         ocrEngine ?: RapidOcrEngine(sandbox.ocrModelDir).also { ocrEngine = it }
                     }
                     val params = JSONObject(item.params.toString())
-                    val recovering = item.taskId == "daily_events" && params.optString("mode") == "settle"
+                    val recovering = item.taskId in setOf("daily_events", "multiplayer") && params.optString("mode") == "settle"
                     val live = params.optString("mode") == "race" || recovering
                     val loot = if (live && item.taskId == "daily_loot") {
                         LootRunLedger(params.optInt("rounds", 1), overlayController::recordLootProgress)
@@ -737,6 +792,9 @@ class Ma9ForegroundService : Service() {
 
                     if (wasStopped) {
                         val stopWhy = EmergencyStopBus.lastReason
+                        rotationEmergency = true
+                        rotationStopReason = stopWhy ?: "user_stop"
+                        runCatching { rotation?.callAttr("emergency_stop", rotationStopReason) }
                         finalDetail = "已停止（${reasonLabelOf(stopWhy)}）· 点↻可重开"
                         broadcastLog("[已停止] $stepLabel · $finalDetail")
                         if (item.taskId != "webhook_test" && stopWhy?.startsWith("低电量保护(") == true) {
@@ -747,6 +805,9 @@ class Ma9ForegroundService : Service() {
                         break
                     }
                     if (!ok) {
+                        rotationEmergency = true
+                        rotationStopReason = result.optString("stop_reason").ifBlank { status }
+                        runCatching { rotation?.callAttr("emergency_stop", rotationStopReason) }
                         finalDetail = summary
                         broadcastLog("[安全停机] $stepLabel · $summary")
                         if (item.taskId != "webhook_test") runCatching {
@@ -781,6 +842,11 @@ class Ma9ForegroundService : Service() {
                 }
             } catch (exc: Exception) {
                 val msg = exc.message ?: exc.javaClass.simpleName
+                rotationEmergency = true
+                rotationStopReason = if (EmergencyStopBus.isStopping()) {
+                    EmergencyStopBus.lastReason ?: "user_stop"
+                } else msg
+                runCatching { rotation?.callAttr("emergency_stop", rotationStopReason) }
                 val stepLabel = currentActiveLabel().ifEmpty { lastTaskLabelCache }
                 finalDetail = if (EmergencyStopBus.isStopping()) {
                     "已停止（${reasonLabelOf(EmergencyStopBus.lastReason)}）· 点↻可重开"
@@ -789,12 +855,13 @@ class Ma9ForegroundService : Service() {
                 }
                 broadcastLog("[异常] $stepLabel · $finalDetail")
             } finally {
-                runCatching { rotation?.callAttr("close") }.onFailure {
+                runCatching { rotation?.callAttr("close", rotationStopReason, rotationEmergency) }.onFailure {
                     finalDetail = "轮转记录未保存，请核对战绩"
                     broadcastLog("[轮转] $finalDetail")
                 }
                 runCatching { overlayController.setCaptureStealth(false) }
                 runCatching { inputBackend.releaseAll() }
+                cycleFinish = null
                 activeTaskId = null
                 activeQueueIndex = 0
                 activeQueueTotal = 0
@@ -813,6 +880,18 @@ class Ma9ForegroundService : Service() {
     private fun competitiveReportMatches(
         task: String, params: JSONObject, report: JSONObject?, status: String,
     ): Boolean {
+        val mode = params.optString("mode")
+        if (task == "multiplayer" && mode == "settle") {
+            val session = report?.opt("session") as? String ?: return false
+            val stats = report.optJSONObject("stats") ?: return false
+            return status == "completed" && params.opt("event") == "classic" && params.opt("rounds") == 0 &&
+                report.opt("mode") == "settle" && report.opt("event") == "classic" &&
+                report.opt("starts") == 0 && report.opt("resumed_from") == session &&
+                report.opt("dedup_recorded") == true && session.isNotBlank() &&
+                stats.opt("session_id") == session && stats.opt("start_operations") == 0 &&
+                stats.opt("matches_completed") == 1 && stats.opt("balance_confidence") == "sampled" &&
+                stats.opt("blue_tokens_spent") == 0 && (stats.opt("coins_earned") as? Int ?: -1) >= 0
+        }
         if (params.opt("mode") != "race" || params.opt("rounds") != 1 || report == null ||
             report.opt("mode") != "race" || report.opt("event") != params.opt("event")) return false
         val series = params.opt("event") as? String ?: return false

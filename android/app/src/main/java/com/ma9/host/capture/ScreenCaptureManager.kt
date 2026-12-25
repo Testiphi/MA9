@@ -188,15 +188,18 @@ class ScreenCaptureManager(
         return reader
     }
 
+    fun cancelPendingCapture() = frames.cancel()
+
     /** A timeout or orientation change must not turn a cached observation into a second proof. */
-    fun captureFrame(timeoutMs: Long = 1500L): RgbaFrame {
+    fun captureFrame(timeoutMs: Long = FRAME_TIMEOUT_MS, stopping: () -> Boolean = { false }): RgbaFrame {
         val (curW, curH) = readDisplayGeometry()
         if (curW != displayWidth || curH != displayHeight || rotation() != orientation) {
             reconfigureVirtualDisplay(curW, curH)
         }
         val reader = imageReader ?: error("录屏未就绪")
         val request = frames.request(reader)
-        val frame = frames.await(request, timeoutMs) ?: error("等待录屏新帧超时，未使用旧画面")
+        val frame = frames.await(request, timeoutMs, stopping)
+            ?: error(if (stopping()) "录屏等待已停止" else "等待录屏新帧超时，未使用旧画面")
         check(reader === imageReader && frame.width == captureWidth && frame.height == captureHeight) {
             "录屏尺寸已变化，请重新确认画面"
         }

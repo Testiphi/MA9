@@ -74,7 +74,7 @@ class ShizukuInputBackend(context: Context) : InputBackend {
             .daemon(false)
             .processNameSuffix("touch_injector")
             .debuggable(BuildConfig.DEBUG)
-            .version(BuildConfig.VERSION_CODE)
+            .version(BuildConfig.VERSION_CODE * 100 + 2) // Rebind when touch service behavior changes.
     }
 
     private val connection = object : ServiceConnection {
@@ -433,8 +433,22 @@ class ShizukuInputBackend(context: Context) : InputBackend {
         return ok
     }
 
+    private fun <T> withGameService(denied: T, action: (ITouchInjectorService) -> T): T {
+        val epoch = EmergencyStopBus.captureEpoch()
+        if (epoch < 0L || remoteUidValue != 2000 || !isReady()) return denied
+        return runCatching {
+            if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED ||
+                Shizuku.getUid() != 2000 || !EmergencyStopBus.inputStillCurrent(epoch)) denied
+            else service?.let(action) ?: denied
+        }.getOrDefault(denied)
+    }
+
+    fun inspectCurrentGame() = withGameService("") { it.inspectCurrentGame().orEmpty() }
+    fun closeCurrentGame() = withGameService(false) { it.closeCurrentGame() }
+    fun reopenSameGame() = withGameService(false) { it.reopenSameGame() }
+
     override fun tap(x: Int, y: Int, contact: Int): Boolean {
-        if (EmergencyStopBus.isStopping()) return false
+        if (EmergencyStopBus.captureEpoch() < 0L) return false
         val svc = service ?: return false
         return runCatching { svc.tap(x, y, contact) }.getOrDefault(false)
     }
@@ -447,19 +461,19 @@ class ShizukuInputBackend(context: Context) : InputBackend {
         durationMs: Int,
         contact: Int,
     ): Boolean {
-        if (EmergencyStopBus.isStopping()) return false
+        if (EmergencyStopBus.captureEpoch() < 0L) return false
         val svc = service ?: return false
         return runCatching { svc.swipe(x1, y1, x2, y2, durationMs, contact) }.getOrDefault(false)
     }
 
     override fun touchDown(x: Int, y: Int, contact: Int): Boolean {
-        if (EmergencyStopBus.isStopping()) return false
+        if (EmergencyStopBus.captureEpoch() < 0L) return false
         val svc = service ?: return false
         return runCatching { svc.touchDown(x, y, contact) }.getOrDefault(false)
     }
 
     override fun touchMove(x: Int, y: Int, contact: Int): Boolean {
-        if (EmergencyStopBus.isStopping()) return false
+        if (EmergencyStopBus.captureEpoch() < 0L) return false
         val svc = service ?: return false
         return runCatching { svc.touchMove(x, y, contact) }.getOrDefault(false)
     }

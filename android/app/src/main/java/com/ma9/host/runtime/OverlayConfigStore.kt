@@ -240,6 +240,26 @@ class OverlayConfigStore(context: Context) {
         get() = prefs.getString(KEY_SELECTED_TASK, "free_rewards") ?: "free_rewards"
         set(value) = prefs.edit().putString(KEY_SELECTED_TASK, value).apply()
 
+    enum class RewardType(val key: String, val title: String) {
+        BLUEPRINT("blueprint", "图纸"), DECAL("decal", "车贴")
+    }
+
+    fun preferredReward(type: RewardType): String =
+        (prefs.all["mp_reward_${type.key}"] as? String).orEmpty()
+
+    fun setPreferredReward(type: RewardType, id: String) {
+        val key = "mp_reward_${type.key}"
+        if (id.isEmpty()) prefs.edit().remove(key).apply()
+        else if (id.matches(Regex("car_[0-9a-f]{16}"))) prefs.edit().putString(key, id).apply()
+    }
+
+    fun rewardChoices() = JSONObject().apply {
+        for (type in RewardType.values()) {
+            val id = preferredReward(type)
+            if (id.isNotEmpty()) put(type.key, id)
+        }
+    }
+
     var accountConflictPolicy: String
         get() {
             if (!prefs.contains(KEY_ACCOUNT_CONFLICT_POLICY)) return DEFAULT_CONFLICT_POLICY
@@ -302,6 +322,10 @@ class OverlayConfigStore(context: Context) {
         in RACE_OPTIONS -> JSONObject().put("mode", raceMode(taskId)).put("event", raceEvent(taskId))
             .put("rounds", 1).put("account_conflict_policy", accountConflictPolicy).put("max_conflict_reconnects", 1)
             .apply {
+                if (taskId == "multiplayer" && raceMode(taskId) == "race" && raceEvent(taskId) == "classic") {
+                    val choices = rewardChoices()
+                    if (choices.length() > 0) put("reward_choices", choices)
+                }
                 if (taskId == "season_events" && raceEvent(taskId) == "special" && specialStage > 0) {
                     put("stage", specialStage)
                 }

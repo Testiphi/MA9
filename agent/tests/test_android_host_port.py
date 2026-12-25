@@ -85,6 +85,9 @@ modules = [
     "ma9_agent.daily_routine",
     "ma9_agent.td_hud_reader",
     "ma9_agent.td_race_adapter",
+    "ma9_agent.basic_cycle",
+    "ma9_agent.cycle_policy",
+    "ma9_agent.pack_recovery",
 ]
 for mod in modules:
     importlib.import_module(mod)
@@ -99,7 +102,7 @@ print("ANDROID_ZERO_MAA_OK", len(modules))
             check=False,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
-        self.assertIn("ANDROID_ZERO_MAA_OK 44", proc.stdout)
+        self.assertIn("ANDROID_ZERO_MAA_OK 47", proc.stdout)
 
     def test_storage_paths_isolate_apk_bundle_from_android_writable_sandbox(self) -> None:
         with TemporaryDirectory() as temp_dir:

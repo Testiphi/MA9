@@ -9,6 +9,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 
 /**
  * Daily statistics & live navigation state tracker for the MA9 floating console.
@@ -75,6 +76,7 @@ internal class OverlayStatsTracker(
         private const val KEY_LAST_VIEWPORT = "overlay_stats_last_viewport"
         private const val KEY_LAST_LATENCY = "overlay_stats_last_latency"
         private const val KEY_DONE_TASKS_CSV = "overlay_stats_done_tasks_csv"
+        private const val KEY_SETTLED_RECEIPTS = "overlay_stats_settled_receipts"
 
         private val REGEX_SHOP = Regex("""商店\s*(\d+)""")
         private val REGEX_GOAL = Regex("""目标\s*(\d+)""")
@@ -95,7 +97,21 @@ internal class OverlayStatsTracker(
         loadDoneSet()
     }
 
-    private fun todayKey(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+    // Align daily counter rollover with Beijing time (UTC+8), matching Python daily_loot.game_date().
+    private fun todayKey(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+        timeZone = TimeZone.getTimeZone("GMT+8")
+    }.format(Date())
+
+    private fun alreadyRecordedReceipt(receiptKey: String): Boolean {
+        val seen = prefs.getStringSet(KEY_SETTLED_RECEIPTS, emptySet()) ?: emptySet()
+        return receiptKey in seen
+    }
+
+    private fun recordReceiptKey(edit: SharedPreferences.Editor, receiptKey: String) {
+        val next = (prefs.getStringSet(KEY_SETTLED_RECEIPTS, emptySet()) ?: emptySet()).toMutableSet()
+        next.add(receiptKey)
+        edit.putStringSet(KEY_SETTLED_RECEIPTS, next)
+    }
 
     fun ensureDateCurrent(): Boolean {
         val today = todayKey()
@@ -136,6 +152,7 @@ internal class OverlayStatsTracker(
             .putInt(KEY_RUNS_OK, 0)
             .putInt(KEY_SAFETY_STOPS, 0)
             .putString(KEY_DONE_TASKS_CSV, "")
+            .putStringSet(KEY_SETTLED_RECEIPTS, emptySet())
             .apply()
     }
 
@@ -163,7 +180,8 @@ internal class OverlayStatsTracker(
         }
         if (session.isBlank() || coins < 0 || used !in 0..2) return
         val lastKey = "${raceKey}_last_session"
-        if (prefs.getString(lastKey, null) == session) return
+        val receiptKey = "$taskId:$session"
+        if (prefs.getString(lastKey, null) == session || alreadyRecordedReceipt(receiptKey)) return
         ensureDateCurrent()
         val edit = prefs.edit()
             .putString(lastKey, session)
@@ -172,6 +190,7 @@ internal class OverlayStatsTracker(
             .putInt(ticketKey, prefs.getInt(ticketKey, 0) + used)
             .putInt(KEY_RUNS_OK, prefs.getInt(KEY_RUNS_OK, 0) + 1)
             .putString(KEY_LAST_NODE, "结算·返回赛事详情")
+        recordReceiptKey(edit, receiptKey)
         markTaskDone(taskId, edit)
         edit.apply()
     }
@@ -183,12 +202,14 @@ internal class OverlayStatsTracker(
             else -> return
         }
         val lastKey = key + "_last_session"
-        if (session.isBlank() || coins < 0 || prefs.getString(lastKey, null) == session) return
+        val receiptKey = "$task:$session"
+        if (session.isBlank() || coins < 0 || prefs.getString(lastKey, null) == session || alreadyRecordedReceipt(receiptKey)) return
         ensureDateCurrent()
         val edit = prefs.edit()
             .putString(lastKey, session)
             .putInt(key, prefs.getInt(key, 0) + 1)
             .putInt(KEY_RUNS_OK, prefs.getInt(KEY_RUNS_OK, 0) + 1)
+        recordReceiptKey(edit, receiptKey)
         if (task == "multiplayer") {
             edit.putLong(KEY_MP_COINS, prefs.getLong(KEY_MP_COINS, 0L) + coins)
                 .putString(KEY_MP_DELTA, delta?.toString().orEmpty())

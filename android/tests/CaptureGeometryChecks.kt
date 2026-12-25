@@ -43,5 +43,23 @@ fun main() {
         check(gate.await(pending, 0) == null)
         check(!gate.complete(pending, -1))
     }
-    println("OK 10 display sizes and 1000 timeout / stale owner / cancellation cycles")
+    check(FRAME_TIMEOUT_MS == 1500L)
+    check(PAGE_FRAME_TIMEOUT_MS > 2300L)
+    val transition = gate.request(current)
+    val producer = kotlin.concurrent.thread {
+        Thread.sleep(2300)
+        check(gate.complete(transition, 123))
+    }
+    check(gate.await(transition, PAGE_FRAME_TIMEOUT_MS) == 123)
+    producer.join()
+    val stopped = gate.request(current)
+    check(gate.await(stopped, PAGE_FRAME_TIMEOUT_MS) { true } == null)
+    check(!gate.complete(stopped, 124))
+    val waiting = gate.request(current)
+    val future = java.util.concurrent.FutureTask<Int?> { gate.await(waiting, PAGE_FRAME_TIMEOUT_MS) }
+    kotlin.concurrent.thread { future.run() }
+    gate.cancel()
+    check(future.get(1, java.util.concurrent.TimeUnit.SECONDS) == null)
+    check(!gate.complete(waiting, 125))
+    println("OK display geometry, 1000 ownership cycles, delayed fresh page, stop before/during wait")
 }

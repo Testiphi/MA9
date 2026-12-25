@@ -131,6 +131,37 @@ class _FakeHttpResponse:
 
 
 class AndroidMvpHostTests(unittest.TestCase):
+    def test_page_wait_applies_to_one_capture_and_never_retries_on_timeout(self) -> None:
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from ma9_agent.device_port import capture_page, page_observation
+        from ma9_agent.mp_observation import FrameReader
+
+        bridge = _FakeKotlinBridge(np.zeros((802,1280,3), np.uint8), [], safe_left=0)
+        capture = bridge.captureFrameMeta
+        bridge.captureFrameMeta = Mock(side_effect=capture)
+        bridge.capturePageFrameMeta = Mock(side_effect=[capture(), TimeoutError("no buffer")])
+        bridge.takeLastRgbaBytes = Mock(wraps=bridge.takeLastRgbaBytes)
+
+        def run(session, *args):
+            reader = FrameReader(lambda _:session.port.capture(), None, lambda:None)
+            self.assertEqual(capture_page(reader.capture, None).shape[:2], (802,1280))
+            self.assertFalse(page_observation.get())
+            with self.assertRaises(TimeoutError):
+                capture_page(reader.capture, None)
+            self.assertIsNone(reader.frame)
+            self.assertFalse(page_observation.get())
+            bridge.captureFrameMeta.assert_not_called()
+            self.assertEqual(reader.capture(None).shape[:2], (802,1280))
+            return SimpleNamespace(to_json=lambda: "{}")
+
+        with TemporaryDirectory() as tmp, patch.object(AndroidHostSession, "run_task", run):
+            run_chaquopy_task(tmp, tmp, "screen_probe", "{}", bridge)
+        self.assertEqual(bridge.capturePageFrameMeta.call_count, 2)
+        self.assertEqual(bridge.captureFrameMeta.call_count, 1)
+        self.assertEqual(bridge.takeLastRgbaBytes.call_count, 2)
+        self.assertFalse(bridge.taps or bridge.swipes)
+
     def test_wechat_simulation_exercises_both_formats_without_config_or_network(self) -> None:
         from unittest.mock import patch
         from ma9_agent.webhook_notifier import WebhookConfig
@@ -218,6 +249,9 @@ class AndroidMvpHostTests(unittest.TestCase):
             self.assertEqual(set(manifest["ocr_sha256"].keys()), {"det.onnx", "rec.onnx", "keys.txt"})
 
             bundle_root = android_main / "assets/ma9_bundle"
+            for name in ("LICENSE", "NOTICE", "LICENSES/MIT-MaaPracticeBoilerplate.txt"):
+                self.assertIn(name, manifest["notice_sha256"])
+                self.assertEqual((bundle_root / name).read_bytes(), (ROOT / name).read_bytes())
             self.assertTrue((bundle_root / "data/generated/vehicle_catalog.json").is_file())
             self.assertTrue((bundle_root / "ocr/det.onnx").is_file())
             self.assertTrue((bundle_root / "ocr/rec.onnx").is_file())
@@ -1126,6 +1160,39 @@ class AndroidMvpHostTests(unittest.TestCase):
         )
         self.assertIsNone(res_risk)
 
+        # 5b. Live 720p Multiplayer-tab glare: "赛季赛事"'s "赛事" at x=374 must NEVER
+        # be mistaken for Daily Events; midpoint between 赛季 and 多人 targets Daily (~589).
+        f_720p_mp = np.full((720, 1280, 3), 24, dtype=np.uint8)
+        f_720p_mp[640:706, 730:860] = 240  # Multiplayer tab active
+        rows_mp_glare = [
+            {"text": "通行证", "confidence": 0.99, "box": [101, 661, 96, 43]},
+            {"text": "传奇", "confidence": 0.99, "box": [142, 637, 54, 36]},
+            {"text": "赛事", "confidence": 0.99, "box": [341, 664, 67, 38]},
+            {"text": "赛季", "confidence": 0.99, "box": [353, 641, 53, 31]},
+            {"text": "游戏", "confidence": 0.99, "box": [761, 661, 71, 43]},
+            {"text": "多人", "confidence": 0.99, "box": [772, 639, 53, 33]},
+            {"text": "俱乐部", "confidence": 0.92, "box": [942, 664, 95, 38]},
+            {"text": "我的", "confidence": 0.99, "box": [981, 641, 53, 31]},
+            {"text": "模式", "confidence": 0.99, "box": [1177, 659, 73, 46]},
+            {"text": "单人", "confidence": 0.94, "box": [1190, 639, 54, 32]},
+        ]
+        res_glare = home_control(make_session(f_720p_mp, rows_mp_glare))
+        self.assertIsNotNone(res_glare)
+        self.assertFalse(res_glare[0])
+        self.assertAlmostEqual(res_glare[1][0], 589, delta=10)
+        # Without >=3 surrounding Home tabs, standalone 赛季赛事's "赛事" must return None.
+        res_partial = home_control(make_session(f_720p_mp, rows_mp_glare[2:6]))
+        self.assertIsNone(res_partial)
+        # When Daily's own 每日/赛事 ARE present alongside 赛季赛事's 赛事, do not skew left!
+        rows_both = rows_mp_glare + [
+            {"text": "每日", "confidence": 0.99, "box": [562, 641, 52, 31]},
+            {"text": "赛事", "confidence": 0.99, "box": [550, 665, 64, 36]},
+        ]
+        res_both = home_control(make_session(f_720p_mp, rows_both))
+        self.assertIsNotNone(res_both)
+        self.assertFalse(res_both[0])
+        self.assertAlmostEqual(res_both[1][0], 585, delta=5)
+
         # 6. _strip projects gallery strip down by +82px on 16:10 (1280x802)
         f_strip = np.zeros((802, 1280, 3), dtype=np.uint8)
         f_strip[614:701, 100:1180] = 180
@@ -1346,15 +1413,34 @@ class AndroidMvpHostTests(unittest.TestCase):
         self.assertIsNotNone(pt)
         self.assertAlmostEqual(pt[0], 1082, delta=2)
         self.assertAlmostEqual(pt[1], 287, delta=2)
+        for title in ("检测到並行存取行为", "检测到並行存取行為"):
+            heading = dict(conflict_rows[0], text=title)
+            self.assertEqual(verified_conflict_close_target(conflict_frame, [heading, conflict_rows[1]]), pt)
+            self.assertIsNone(verified_conflict_close_target(conflict_frame, [heading]))
+            self.assertIsNone(verified_conflict_close_target(
+                conflict_frame, [dict(heading, confidence=.59), conflict_rows[1]]))
+            self.assertIsNone(verified_conflict_close_target(
+                conflict_frame, [heading, conflict_rows[1], dict(heading, text="确认购买", confidence=.05)]))
 
-        # Any confirm/spend control on screen must immediately veto clicking [X]
-        for bad_word in ("确认", "购买", "点券"):
-            self.assertIsNone(
-                verified_conflict_close_target(
-                    conflict_frame,
-                    conflict_rows + [{"text": bad_word, "confidence": 0.95, "box": [600, 480, 80, 30]}],
+        # A confirmed conflict title cannot overrule the visual price veto.
+        # OCR deliberately sees neither purchase button in this sample.
+        from ma9_agent.currency_guard import is_forbidden_purchase_visual
+        blocked = conflict_frame.copy()
+        blocked[194:199, 180:1100] = 230
+        blocked[361:401, 145:160] = (190, 90, 30)
+        blocked[361:401, 185:1100] = (80, 50, 35)
+        blocked[551:636, 295:585] = 250
+        blocked[551:636, 695:985] = (40, 245, 200)
+        self.assertTrue(is_forbidden_purchase_visual(blocked))
+        self.assertIsNone(verified_conflict_close_target(blocked, conflict_rows))
+        for bad_word in ("确认", "购买", "点券", "¥6"):
+            for confidence in (.03, .95):
+                self.assertIsNone(
+                    verified_conflict_close_target(
+                        conflict_frame,
+                        conflict_rows + [{"text": bad_word, "confidence": confidence, "box": [600, 480, 80, 30]}],
+                    )
                 )
-            )
 
         # Must NEVER misclassify as modal.promo (modal_close_x must remain None!)
         obs_conflict = identify_screen(conflict_frame, conflict_rows)
@@ -1392,7 +1478,8 @@ class AndroidMvpHostTests(unittest.TestCase):
             )
             for mode in ("preview", "race"):
                 for event in ("D", "hunt", "condition"):
-                    result = blocked.run_task("daily_events", {"mode": mode, "event": event})
+                    result = blocked.run_task("daily_events", {"mode": mode, "event": event,
+                                                                "account_conflict_policy": "stop"})
                     self.assertEqual(result.status, "account_conflict_stopped")
                     self.assertFalse(result.ok)
                     self.assertFalse(blocked.context.event_start_attempted)
@@ -1461,7 +1548,7 @@ class AndroidMvpHostTests(unittest.TestCase):
                 res = host.run_task("free_rewards", params)
                 return res, taps, slept_total, logs
 
-            # Case A: Default / "stop" (不顶) -> ZERO taps, safe stop preserving popup
+            # Case A: Explicit "stop" (不顶) -> ZERO taps, safe stop preserving popup
             res_stop, taps_stop, _, logs_stop = run_policy_case("stop")
             self.assertFalse(res_stop.ok)
             self.assertEqual(res_stop.status, "account_conflict_stopped")
@@ -1481,6 +1568,10 @@ class AndroidMvpHostTests(unittest.TestCase):
             self.assertEqual(len(taps_30), 1)
             self.assertGreaterEqual(slept_30, 1800.0)
             self.assertTrue(any("30 分钟后尝试重连" in line for line in logs_30))
+            default, taps_default, slept_default, _ = run_policy_case(None)
+            self.assertTrue(default.ok)
+            self.assertEqual(len(taps_default), 1)
+            self.assertGreaterEqual(slept_default, 1800.0)
 
             # Case D: "60m" (60分钟) -> sleeps >= 3600s, re-verifies popup, taps [X] once, finishes task
             res_60, taps_60, slept_60, _ = run_policy_case("60m")
@@ -1556,6 +1647,28 @@ class AndroidMvpHostTests(unittest.TestCase):
         self.assertIn("默认等 30 分钟再重连", tabs_kt)
         self.assertIn('"account_conflict_policy"', store_kt)
         self.assertIn("异地登录 / 顶号处理", tabs_kt)
+
+        # 5. Kotlin contract for P0 #1 & #2: single-task 10-race loot, ordinary check preview,
+        #    10-race rotation stop, Beijing timezone rollover, and receipt deduplication.
+        service_kt = (android_java / "service/Ma9ForegroundService.kt").read_text(encoding="utf-8")
+        self.assertIn('"10" to "10 局"', tabs_kt)
+        self.assertIn('add("check", "三项预演（不发车）")', tabs_kt)
+        self.assertIn('add("regular", "满 10 局停", row, targetRaces = 10)', tabs_kt)
+        self.assertIn('private var cycleScope = "all"', tabs_kt)
+        for scope in ("skip_classic", "skip_trial", "loot_only"):
+            self.assertIn(f'"{scope}"', tabs_kt)
+            self.assertIn(f'"{scope}"', service_kt)
+        self.assertIn('scope == cycleScope', tabs_kt)
+        self.assertIn('.put("scope", scope)', tabs_kt)
+        self.assertIn('!scopeValid', service_kt)
+        self.assertIn('cycleRequest.getString("scope")', service_kt)
+        self.assertIn('val previewKind = kind in setOf("check", "preview")', service_kt)
+        self.assertIn("target_races", service_kt)
+        self.assertIn('callAttr("emergency_stop", rotationStopReason)', service_kt)
+        self.assertIn('callAttr("close", rotationStopReason, rotationEmergency)', service_kt)
+        self.assertIn('if (task == "multiplayer" && mode == "settle")', service_kt)
+        self.assertIn('TimeZone.getTimeZone("GMT+8")', codec_kt)
+        self.assertIn("KEY_SETTLED_RECEIPTS", codec_kt)
 
 
 if __name__ == "__main__":

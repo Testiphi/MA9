@@ -30,7 +30,8 @@ from .account_conflict import (
     handle_account_conflict_reconnect,
     normalize_conflict_policy,
 )
-from .device_port import AndroidContextBridge, CallableDevicePort, StoragePaths
+from .device_port import AndroidContextBridge, CallableDevicePort, StoragePaths, page_observation
+from .settlement_watch import stop_detail, stop_label
 from .free_rewards import FreeRewardsSession, finish_reward_handoff
 from .nav_index import NavExplorer, identify_screen
 from .treasure_hunt import SAFE_TREASURE_STATUSES, TreasureHuntSession, treasure_stop_reason
@@ -74,6 +75,11 @@ DEFAULT_ANDROID_FREE_REWARDS_TARGETS: tuple[str, ...] = (
 
 # Per-mode safety checks still gate every preview and start.
 PHASE2_LOCKED_TASK_IDS: tuple[str, ...] = ()
+
+# Explicit bypass rehearsal entry for the new state-machine engine (hard-locked preview=True).
+ENGINE_BYPASS_TASK_IDS: tuple[str, ...] = (
+    "engine_preview",
+)
 
 LATENCY_CALIBRATION_REL = "config/android_latency.json"
 
@@ -336,8 +342,17 @@ class AndroidHostSession:
         opts = dict(params or {})
         started = time.monotonic()
 
-        if self.desktop and (tid not in ("daily_loot", "multiplayer") or
-                opts.get("full_milestone_trial") or not getattr(self.context, "basic_cycle", None)):
+        is_classic_pack_settle = (
+            tid == "multiplayer"
+            and opts.get("event") == "classic"
+            and opts.get("mode") == "settle"
+            and opts.get("rounds") == 0
+        )
+        if self.desktop and not is_classic_pack_settle and (
+            tid not in ("daily_loot", "multiplayer")
+            or opts.get("full_milestone_trial")
+            or not getattr(self.context, "basic_cycle", None)
+        ):
             raise ValueError("桌面轮转只允许常规多人和战利品")
         if tid in PHASE2_LOCKED_TASK_IDS:
             return AndroidTaskResult(
@@ -348,7 +363,12 @@ class AndroidHostSession:
                 stop_reason="phase2_locked",
                 elapsed_s=time.monotonic() - started,
             )
-        if tid not in PHASE1_TASK_IDS and tid not in PHASE2_PREP_TASK_IDS and tid not in PHASE2_PILOT_TASK_IDS:
+        if (
+            tid not in PHASE1_TASK_IDS
+            and tid not in PHASE2_PREP_TASK_IDS
+            and tid not in PHASE2_PILOT_TASK_IDS
+            and tid not in ENGINE_BYPASS_TASK_IDS
+        ):
             return AndroidTaskResult(
                 ok=False,
                 task_id=tid,
@@ -358,16 +378,29 @@ class AndroidHostSession:
                 elapsed_s=time.monotonic() - started,
             )
 
+        return self._execute_task(tid, opts, started, opener_fn)
+
+    def run_desktop_loot_ten(self) -> AndroidTaskResult:
+        """The bounded MFA entry uses the same receipt and reconnect ledger as the overlay."""
+        if not self.desktop or getattr(self.context, "basic_cycle", None) is not None:
+            raise ValueError("单项战利品须独立运行")
+        opts = dict(mode="race", rounds=10, skip_cooldown=True,
+                    account_conflict_policy="30m", max_conflict_reconnects=1)
+        return self._execute_task("daily_loot", opts, time.monotonic(), None)
+
+    def _execute_task(self, tid, opts, started, opener_fn):
         is_business_task = tid in PHASE2_PILOT_TASK_IDS or tid in ("free_rewards", "treasure_hunt")
         self.context.event_start_attempted = False
-        conflict_policy = normalize_conflict_policy(opts.get("account_conflict_policy", "stop"))
+        conflict_policy = normalize_conflict_policy(opts.get("account_conflict_policy", "30m"))
         max_reconnects = max(1, min(5, int(opts.get("max_conflict_reconnects", 2))))
         sleep_chunk_s = float(opts.get("conflict_sleep_chunk_s", 1.0))
         reconnect_attempts = 0
+        wallet_rebases = []
         run_opts = dict(opts)
         self._loot_progress = None
 
         while True:
+            self._task_guard = None
             try:
                 if tid == "screen_probe":
                     res = self._run_screen_probe(started)
@@ -385,6 +418,8 @@ class AndroidHostSession:
                     res = self._run_free_rewards(run_opts, started)
                 elif tid == "treasure_hunt":
                     res = self._run_treasure_hunt(run_opts, started)
+                elif tid == "engine_preview":
+                    res = self._run_engine_preview(run_opts, started)
                 else:
                     res = self._run_webhook_test(run_opts, started, opener_fn=opener_fn)
 
@@ -410,6 +445,8 @@ class AndroidHostSession:
                 )
                 if is_conflict:
                     reconnect_attempts += 1
+                    disconnected = time.monotonic()
+                    confirmed_wallets = []
                     reconnected, rec_status = handle_account_conflict_reconnect(
                         self.port,
                         self.storage,
@@ -419,10 +456,13 @@ class AndroidHostSession:
                         attempt=reconnect_attempts,
                         max_reconnects=max_reconnects,
                         sleep_chunk_s=sleep_chunk_s,
+                        on_stable_wallet=confirmed_wallets.append,
                     )
                     if reconnected:
-                        if self.context.event_start_attempted or (
-                                self._loot_progress is not None and self._loot_progress.in_flight):
+                        cycle = getattr(self.context, "basic_cycle", None)
+                        if (self.context.event_start_attempted or getattr(cycle, "active_start", False)
+                                or getattr(cycle, "suspected_start", False)
+                                or self._loot_progress is not None and self._loot_progress.in_flight):
                             summary = "已重连，但上一场发车后中断，请核对票油和结算，未重复开赛"
                             res = AndroidTaskResult(False, tid, "safety_stopped", summary, summary,
                                                     time.monotonic() - started)
@@ -434,6 +474,25 @@ class AndroidHostSession:
                             res = AndroidTaskResult(True, tid, "completed", summary,
                                                     elapsed_s=time.monotonic() - started)
                             break
+                        if cycle is not None or self._loot_progress is not None:
+                            # Never replace an in-flight reservation. A new session directory
+                            # alone is not proof that the player went offline.
+                            try:
+                                if len(confirmed_wallets) != 1:
+                                    raise ValueError("必须取得唯一一组双帧确认的重连余额")
+                                wallet = confirmed_wallets[0]
+                                offline = time.monotonic() - disconnected
+                                if cycle is not None:
+                                    cycle.resume_wallet(wallet, offline)
+                                if self._loot_progress is not None:
+                                    self._loot_progress.resume_wallet(wallet, offline)
+                                wallet_rebases.append(dict(wallet=wallet, offline_seconds=offline))
+                            except (ValueError, RuntimeError, TypeError, OSError) as error:
+                                summary = f"重连余额未核准，已停止：{error}"
+                                res = AndroidTaskResult(False, tid, "safety_stopped", summary, summary,
+                                                        time.monotonic() - started)
+                                self._emit_log("[MA9] " + summary)
+                                break
                         continue
 
                     if self._stop_fn() or rec_status == "stopped":
@@ -482,9 +541,21 @@ class AndroidHostSession:
 
         if self._loot_progress is not None:
             res.report.update(self._loot_progress.report(), mode="race",
-                              budget_minutes=run_opts.get("budget_minutes", 0))
+                              budget_minutes=run_opts.get("budget_minutes", 0), conflict_policy=conflict_policy)
+            if self._loot_progress.wallet_rebases:
+                wallet_rebases = self._loot_progress.wallet_rebases
         if reconnect_attempts:
             res.report.update(conflict_policy=conflict_policy, conflict_detections=reconnect_attempts)
+        if wallet_rebases:
+            res.report["wallet_rebases"] = wallet_rebases
+        if (not res.ok and tid in ("multiplayer", "daily_loot") and not self._stop_fn()
+                and (res.status == "safety_stopped" or self._task_guard)):
+            detail = self._task_guard or stop_detail("entry", res.stop_reason)
+            res.report["guard_detail"] = detail
+            self._emit_log("[停机复核] " + stop_label(detail))
+            cycle = getattr(self.context, "basic_cycle", None)
+            if cycle is not None:
+                cycle.guard_detail = detail
         if self._save_run_report(res) is None and is_business_task and res.ok and res.status != "stopped":
             res.ok = False
             res.status = res.stop_reason = "report_write_failed"
@@ -691,6 +762,112 @@ class AndroidHostSession:
             report=profile,
         )
 
+    def _run_engine_preview(self, opts: dict[str, Any], started: float) -> AndroidTaskResult:
+        """Explicit bypass rehearsal for the new engine on Android (hard-locked ``preview=True``)."""
+        from .engine.host import run_campaign
+
+        if opts.get("preview") is False or opts.get("live") is True:
+            raise ValueError("engine_preview 仅允许零发车预演模式")
+        if opts.get("resolve_start") is not None:
+            raise ValueError("engine_preview 不允许解锁发车账本")
+        allowed_keys = {
+            "classic",
+            "daily",
+            "series",
+            "hours",
+            "preview",
+            "conflict",
+            "account_conflict_policy",
+            "retry_refused",
+            "protect_rating",
+        }
+        unknown = set(opts) - allowed_keys
+        if unknown:
+            raise ValueError(f"engine_preview 存在未知参数: {sorted(unknown)}")
+
+        hours = opts.get("hours", 0.25)
+        conflict = str(opts.get("conflict") or opts.get("account_conflict_policy") or "30m")
+        engine_opts: dict[str, Any] = {
+            "hours": hours,
+            "preview": True,
+            "conflict": conflict,
+            "retry_refused": bool(opts.get("retry_refused", True)),
+            "protect_rating": bool(opts.get("protect_rating", True)),
+        }
+        has_jobs = any(opts.get(k) is not None for k in ("classic", "daily", "series"))
+        if has_jobs:
+            if opts.get("classic") is not None:
+                engine_opts["classic"] = dict(opts["classic"])
+            if opts.get("daily") is not None:
+                engine_opts["daily"] = tuple(opts["daily"])
+            if opts.get("series") is not None:
+                raw_series = opts["series"]
+                if isinstance(raw_series, Mapping):
+                    engine_opts["series"] = {str(k): dict(v or {}) for k, v in raw_series.items()}
+                else:
+                    engine_opts["series"] = {str(k): {} for k in raw_series}
+        else:
+            engine_opts["series"] = {"trial": {}}
+            engine_opts["daily"] = ("loot",)
+
+        self._emit_log(
+            f"[引擎预演] 开始端侧零发车预演（series={list(engine_opts.get('series') or ())}, "
+            f"daily={list(engine_opts.get('daily') or ())}, conflict={conflict}, preview=True）"
+        )
+        report = run_campaign(
+            self.context,
+            self.storage.bundle_root,
+            engine_opts,
+            log=lambda line: self._emit_log(f"[引擎预演] {line}"),
+        )
+        rounds = dict(report.rounds)
+        if any(v > 0 for v in rounds.values()):
+            raise RuntimeError("引擎预演出现异常发车计数")
+        engine_dir = self.storage.data_root / "debug" / "engine"
+        payload = {
+            "preview": True,
+            "engine_status": report.status,
+            "engine_reason": report.reason,
+            "rounds": rounds,
+            "board": dict(report.board),
+            "starts_ledger_exists": (engine_dir / "starts.jsonl").exists(),
+            "journal_path": str(engine_dir / "journal.jsonl"),
+        }
+        if report.status == "stopped":
+            summary = f"引擎预演已停止（{report.reason}）"
+            self._emit_log(f"[引擎预演] {summary}")
+            return AndroidTaskResult(
+                ok=True,
+                task_id="engine_preview",
+                status="stopped",
+                summary=summary,
+                stop_reason="stopped",
+                elapsed_s=time.monotonic() - started,
+                report=payload,
+            )
+        if report.status == "halted":
+            summary = f"引擎预演保护停机：{report.reason}"
+            self._emit_log(f"[引擎预演] {summary}")
+            return AndroidTaskResult(
+                ok=False,
+                task_id="engine_preview",
+                status="safety_stopped",
+                summary=summary,
+                stop_reason=report.reason,
+                elapsed_s=time.monotonic() - started,
+                report=payload,
+            )
+        summary = f"引擎预演完成（{report.status}: {report.reason}，0 次发车）"
+        self._emit_log(f"[引擎预演] {summary}")
+        return AndroidTaskResult(
+            ok=True,
+            task_id="engine_preview",
+            status="completed",
+            summary=summary,
+            elapsed_s=time.monotonic() - started,
+            report=payload,
+        )
+
     def _run_gauntlet(self, opts: dict[str, Any], started: float) -> AndroidTaskResult:
         from .gauntlet_daily_fsm import GauntletDailyPolicy, run_gauntlet_daily_loop
         from .gauntlet_runtime_hooks import build_default_gauntlet_hooks
@@ -798,7 +975,48 @@ class AndroidHostSession:
         self._emit_log("[擂台日常] " + text)
         return AndroidTaskResult(True, tid, status, text, elapsed_s=time.monotonic()-started, report=record)
 
+    def _resume_classic_pack(self, opts: dict[str, Any], started: float) -> AndroidTaskResult:
+        from .pack_recovery import find_latest_pending_classic_pack, recover_original_classic_pack
+
+        if self._stop_fn():
+            raise RuntimeError("stop")
+        if self._probe_live_account_conflict():
+            raise AccountConflictInterruption("concurrent_login_detected")
+        mp_session = opts.get("session")
+        cycle_session = opts.get("cycle_session")
+        if not mp_session:
+            pending = find_latest_pending_classic_pack(self.storage.data_root)
+            if pending is None:
+                raise RuntimeError("没有待续收的原局多人卡包记录")
+            mp_session = pending.mp_session
+        self._emit_log(f"[多人游戏] 多人上 · 仅续原局卡包结算（{mp_session}），不发车")
+        proof = recover_original_classic_pack(
+            self.context,
+            self.storage.bundle_root,
+            self.storage.data_root,
+            str(mp_session),
+            cycle_session=str(cycle_session) if cycle_session else None,
+        )
+        coins = int(proof["coins_earned"])
+        delta = proof.get("rating_delta")
+        guard = proof.get("rating_guard_reason")
+        summary = f"多人上 · 仅续原局卡包 1 局 · 金币 +{coins} · 未再次发车"
+        if type(delta) is int:
+            summary += f" · 评级 {delta:+d}"
+        if guard:
+            summary += f" · {guard}"
+        self._emit_log("[多人游戏] " + summary)
+        return AndroidTaskResult(
+            True,
+            "multiplayer",
+            "completed",
+            summary,
+            elapsed_s=time.monotonic() - started,
+            report=proof,
+        )
+
     def _run_multiplayer(self, opts: dict[str, Any], started: float) -> AndroidTaskResult:
+        from .cycle_policy import classify_selection_outcome, forbids_resend
         from .mp_event_pool import Event
         from .mp_workflows import SeriesSettings, _series_catalog, run_batches, run_series
         from .navigation import recover_navigation
@@ -807,10 +1025,14 @@ class AndroidHostSession:
         mode, event = opts.get("mode", "preview"), opts.get("event", "classic")
         options = {"classic": ("多人上", "classic"), "trial": ("多人中", Event.TRIAL),
                    "weekend": ("多人右", Event.WEEKEND)}
+        forbidden = ("refill", "allow_weak", "refresh", "repeat", "idle_recovery",
+                     "upload_race_tape_enabled", "allow_rank_fallback")
+        if (mode == "settle" and event == "classic" and type(opts.get("rounds")) is int
+                and opts["rounds"] == 0 and not any(opts.get(k) for k in forbidden)):
+            return self._resume_classic_pack(opts, started)
         if (mode not in ("preview", "race") or not isinstance(event, str) or event not in options
                 or type(opts.get("rounds", 1)) is not int or opts.get("rounds", 1) != 1
-                or any(opts.get(k) for k in ("refill", "allow_weak", "refresh", "repeat", "idle_recovery",
-                                            "upload_race_tape_enabled", "allow_rank_fallback"))):
+                or any(opts.get(k) for k in forbidden)):
             raise ValueError("多人游戏仅允许预演或现有燃油 1 局")
         live = mode == "race"
         if live and not self.port.supports_multitouch:
@@ -842,6 +1064,7 @@ class AndroidHostSession:
         if not recover_navigation(self.context, root, goal, startup="stop", menu_only=True, report=trace):
             if self._probe_live_account_conflict():
                 raise AccountConflictInterruption("concurrent_login_detected")
+            self._task_guard = stop_detail("navigation", trace.get("reason"))
             raise RuntimeError("多人入口未确认，保留当前画面")
         report = dict(event=event, mode=mode)
         destination = trace.get("destination")
@@ -855,6 +1078,7 @@ class AndroidHostSession:
             if event == "classic":
                 result = run_batches(self.context, root, _series_catalog(self.context, root), max_rounds=1,
                                      allow_start_race=live, auto_enable_td=live, stop_rule="series_full",
+                                     reward_choices=opts.get("reward_choices") if live else None,
                                      allow_lower_league_fallback=False, allow_rank_fallback=False,
                                      max_consecutive_errors=0, upload_race_tape_enabled=False)
             else:
@@ -866,6 +1090,7 @@ class AndroidHostSession:
         status = result.get("status")
         stats, rounds = result.get("stats") or {}, result.get("rounds") or []
         row = rounds[-1] if rounds else {}
+        self._task_guard = row.get("guard_detail")
         detail = row.get("detail_check") or {}
         def standing(name):
             return {k: (row.get(name) or {}).get(k) for k in ("league", "rating", "milestone_score", "title")}
@@ -895,13 +1120,43 @@ class AndroidHostSession:
         if (cycle is not None and live and not sent and stats.get("start_operations") == 0
                 and status in ("league_unknown", "stop_metric_unknown", "event_score_unverified")):
             status = cycle.stop_event(event, "赛前段位或分数未确认")
+        verdict = classify_selection_outcome(event, status, row)
+        if verdict is not None:
+            report["availability"] = verdict.to_dict()
+        if (not sent and stats.get("start_operations") == 0 and verdict is not None
+                and verdict.stop_for_review
+                and status in ("event_no_available_car", "event_no_recommended_car",
+                               "selection_failed:no_playable_car_found")):
+            return AndroidTaskResult(
+                False,
+                tid,
+                "safety_stopped",
+                f"{label} · 未发车 · 识别不明（{verdict.detail}），已停机待复核",
+                "selection_recognition_uncertain",
+                time.monotonic() - started,
+                report=report,
+            )
         if (not sent and stats.get("start_operations") == 0 and status in (
                 "stopped_target_reached", "event_no_available_car", "event_no_recommended_car",
-                "selection_failed:no_playable_car_found", "cycle_deadline", "cycle_score_stop")):
-            reason = {"cycle_deadline": "已到发车时限", "cycle_score_stop": "触发评级保护"}.get(status, "没有可用车辆")
+                "selection_failed:no_playable_car_found", "cycle_deadline", "cycle_target_reached",
+                "cycle_finish_requested", "cycle_score_stop")):
             if status == "stopped_target_reached":
                 score = report.get("milestone")
                 reason = f"里程碑已达标（{score}）" if type(score) is int else "已达目标"
+            elif status == "cycle_target_reached":
+                reason = "已达目标局数，不再预留新局"
+            elif status == "cycle_finish_requested":
+                reason = "已请求在途收尾，不再预留新局"
+            elif status == "cycle_deadline":
+                reason = "已到发车时限"
+            elif status == "cycle_score_stop":
+                reason = "触发评级保护"
+            elif verdict is not None and verdict.kind == "confirmed_no_fuel":
+                reason = f"确定缺油（{verdict.detail}）"
+            elif verdict is not None and verdict.kind == "no_suitable_car":
+                reason = f"无合适可用车（{verdict.detail}）"
+            else:
+                reason = "没有可用车辆"
             summary, final = f"{label} · {reason}，跳过", "skipped"
         elif (not live and not sent and status == "dry_run_ready" and len(rounds) == 1
               and not row.get("start_blocker") and stats.get("start_operations") == 0
@@ -949,11 +1204,15 @@ class AndroidHostSession:
             if stats.get("milestone_score_latest") is not None:
                 summary += f" · 里程碑 {stats['milestone_score_latest']}"
         else:
-            reason = "已尝试发车，未重试" if sent else "未发车"
+            suspected = sent or forbids_resend(row)
+            if suspected:
+                report["suspected_start"] = True
+            reason = "疑似已发车，禁止重发" if suspected else "未发车"
             if (report["pre_input_blocked"] and row.get("start_sent") is False and len(rounds) == 1
                     and not context_attempted and stats["start_operations"] == 0):
                 reason = "最终校验未通过，未点开始"
             detail = {
+                "cycle_emergency_stop": "轮转触发急停，未发车",
                 "drive_capture_unverified": "截图无法满足驾驶时限",
                 "fuel_or_wallet_unverified": "油量或余额未核实",
                 "event_balance_unverified": "赛事余额未核实",
@@ -1179,6 +1438,9 @@ class AndroidHostSession:
         rounds = opts.get("rounds", 1)
         if type(rounds) is not int or not (rounds == -1 or 1 <= rounds <= 20):
             raise ValueError("战利品局数无效")
+        if mode == "select":
+            # A saved continuous race limit must not turn a preview into range(-1).
+            rounds = 1
         allow_a11y_fallback = bool(opts.get("allow_accessibility_fallback", False))
 
         if mode == "race" and not self.port.supports_multitouch and not allow_a11y_fallback:
@@ -1272,7 +1534,12 @@ class AndroidHostSession:
         if cycle is not None and mode == "race" and cycle.duration:
             deadline = time.monotonic() + cycle.remaining()
             args.start_deadline = min(args.start_deadline or deadline, deadline)
-        completed = bool(daily_loot.run(self.context, self.storage.data_root, run_log_dir, args))
+        try:
+            completed = bool(daily_loot.run(self.context, self.storage.data_root, run_log_dir, args))
+        finally:
+            self._task_guard = getattr(args, "guard_detail", None)
+        if mode == "select" and completed and not getattr(args, "loot_selection", None):
+            raise RuntimeError("战利品预演缺少选车复核回执，未发车")
         summary = (
             f"车辆战利品 · {mode_zh}完成"
             if completed
@@ -1583,7 +1850,8 @@ def run_chaquopy_task(
     """Single Chaquopy-friendly entrypoint invoked from Kotlin ``PythonBridge.kt``.
 
     Expected methods on ``bridge_obj`` (Java/Kotlin object):
-      - ``captureRgbaBytes() -> ByteArray`` (or ``captureMetadata() -> IntArray[w, h, rowStride]``)
+      - ``captureFrameMeta()`` and optional ``capturePageFrameMeta()`` return dimensions and stride
+      - ``takeLastRgbaBytes()`` supplies the bytes of that same request
       - ``ocrDetectBgr(pixels, w, h, threshold)`` returns sparse detector output
       - ``ocrLinesBgr(pixels, widths, padded, model, classes)`` returns CTC winners
       - ``tap(x: Int, y: Int, contact: Int) -> Boolean``
@@ -1601,7 +1869,10 @@ def run_chaquopy_task(
     engine = BridgeOcr(bridge_obj, Path(bundle_root) / "ocr") if hasattr(bridge_obj, "ocrDetectBgr") else None
 
     def _capture() -> np.ndarray:
-        meta = bridge_obj.captureFrameMeta()
+        get_meta = bridge_obj.captureFrameMeta
+        if page_observation.get():
+            get_meta = getattr(bridge_obj, "capturePageFrameMeta", get_meta)
+        meta = get_meta()
         exclusion = tuple(int(meta[i]) for i in range(5, 9)) if len(meta) >= 9 else None
         if len(meta) >= 5:
             session.port.update_safe_insets(int(meta[3]), int(meta[4]))
@@ -1663,7 +1934,7 @@ def run_chaquopy_task(
         touch_down_fn=touch_down_fn,
         touch_move_fn=touch_move_fn,
         touch_up_fn=touch_up_fn,
-        stop_fn=lambda: bool(bridge_obj.isStopping()),
+        stop_fn=lambda: getattr(cycle, "input_locked", False) is True or bool(bridge_obj.isStopping()),
         pause_wait_fn=pause_wait_fn,
         overlay_stealth_fn=overlay_stealth_fn,
         display_size_fn=display_size_fn,
@@ -1682,4 +1953,12 @@ def run_chaquopy_task(
         if task_id not in ("daily_loot", "multiplayer"):
             raise ValueError("非法轮转子任务")
         session.context.basic_cycle = cycle
+        if (task_id == "daily_loot" and getattr(cycle, "kind", "") == "regular"
+                and all(callable(getattr(bridge_obj, name, None)) for name in
+                        ("inspectCurrentGame", "closeCurrentGame", "reopenSameGame"))):
+            from types import SimpleNamespace
+            session.context.daily_game_port = SimpleNamespace(
+                inspect=lambda: str(bridge_obj.inspectCurrentGame()),
+                close=lambda: bool(bridge_obj.closeCurrentGame()),
+                reopen=lambda: bool(bridge_obj.reopenSameGame()))
     return session.run_task(task_id, params).to_json()
