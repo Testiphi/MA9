@@ -5,10 +5,13 @@ import time
 from typing import Any, Callable
 
 from .viewport import canvas_point_to_controller
+from .settlement_watch import before_input, dispatching
 
 
 def stopping(context: Any) -> bool:
-    return bool(getattr(getattr(context, "tasker", None), "stopping", False))
+    cycle = getattr(context, "basic_cycle", None)
+    return (getattr(cycle, "input_locked", False) is True
+            or bool(getattr(getattr(context, "tasker", None), "stopping", False)))
 
 
 def wait_or_stop(context: Any, seconds: float) -> None:
@@ -44,7 +47,13 @@ def click(context: Any, x: int, y: int) -> bool:
     if stopping(context):
         return False
     cx, cy = canvas_point_to_controller(controller, int(x), int(y))
-    job = controller.post_click(cx, cy)
+    # On Android this gate lives inside the bridge after its cooperative pause.
+    # Formal MFA posts directly to the controller, with no bridge callback.
+    cycle = getattr(context, "basic_cycle", None)
+    if getattr(cycle, "desktop_dispatch", False) is True and not cycle.permit_tap():
+        return False
+    with dispatching("tap"):
+        job = controller.post_click(cx, cy)
     if job is None:
         return False
     result = job.wait() if hasattr(job, "wait") else job
@@ -60,10 +69,13 @@ def touch_swipe(context, start, end, duration_ms, *, contact=0, end_hold_ms=0, s
         return False
     mapped_start = canvas_point_to_controller(ctrl, int(start[0]), int(start[1]))
     mapped_end = canvas_point_to_controller(ctrl, int(end[0]), int(end[1]))
-    if observer is not None:
-        observer("down", contact)
-    job = ctrl.post_touch_down(*mapped_start, contact=contact)
+    posted = False
     try:
+        with dispatching("swipe"):
+            if observer is not None:
+                observer("down", contact)
+            posted = True
+            job = ctrl.post_touch_down(*mapped_start, contact=contact)
         if not job.wait().succeeded:
             return False
         steps = max(2, int(duration_ms / 16))
@@ -78,6 +90,7 @@ def touch_swipe(context, start, end, duration_ms, *, contact=0, end_hold_ms=0, s
                 return False
             if observer is not None:
                 observer("move", contact)
+            before_input()
             if not ctrl.post_touch_move(*point, contact=contact).wait().succeeded:
                 return False
             # In a carousel, replaying overdue moves in one burst turns a
@@ -89,7 +102,12 @@ def touch_swipe(context, start, end, duration_ms, *, contact=0, end_hold_ms=0, s
                     t0 += late
         wait(end_hold_ms / 1000)
     finally:
-        if observer is not None:
-            observer("up", contact)
-        released = ctrl.post_touch_up(contact=contact).wait().succeeded
+        if posted:
+            # A synchronous bridge error can still mean the finger went down.
+            # An observer failure or expired deadline must never prevent release.
+            try:
+                if observer is not None:
+                    observer("up", contact)
+            finally:
+                released = ctrl.post_touch_up(contact=contact).wait().succeeded
     return released and not stopping(context)

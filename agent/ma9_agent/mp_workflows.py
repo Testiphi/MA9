@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import time
 
+from .cycle_policy import IDLE_DELAYS, classify_selection_outcome
 from .device_port import session_roots
 from .mp_control import stopping
 from .mp_car_policy import FULL_AND_LEAGUE, FULL_SCORE_RULES, combined_goal
@@ -14,7 +15,6 @@ from .task_options import action_object, attachment
 
 
 BATCH_SIZE = 20
-IDLE_DELAYS = (300, 900, 1800)
 EMPTY_CLASSIC = "selection_failed:no_playable_car_found"
 EMPTY_EVENT = "event_no_available_car"
 RUN_LENGTHS = {"preview": 1, "single": 1, "three": 3, "milestone": BATCH_SIZE, "continuous": BATCH_SIZE,
@@ -22,12 +22,12 @@ RUN_LENGTHS = {"preview": 1, "single": 1, "three": 3, "milestone": BATCH_SIZE, "
 
 
 def retryable_empty(status, row):
-    if status in (EMPTY_CLASSIC, EMPTY_EVENT):
-        return True
-    # A weaker car may still have fuel while a preferred vehicle is empty.
-    return status == "event_no_recommended_car" and any(
-        card.get("reason") == "fuel_unverified" and card.get("fuel") and card["fuel"][0] == 0
-        for page in row.get("event_pages", ()) for card in page)
+    """Share the exact confirmed-no-fuel vs no-suitable-car vs recognition-uncertain classifier."""
+    event = "classic" if status == EMPTY_CLASSIC else (
+        "weekend" if isinstance(row, dict) and row.get("mode") == "mp_weekend" else "trial"
+    )
+    verdict = classify_selection_outcome(event, status, row)
+    return bool(verdict and verdict.wait_eligible)
 
 
 @dataclass(frozen=True)
@@ -566,7 +566,16 @@ def run_all_milestones(context, root, *, coin_run=None, daily=False, arena=None,
                                (r.get("settled") and r.get("returned") and r.get("result_confirmed"))) for r in rows)):
                     return save("milestone_unverified")
                 if empty:
-                    _emit_mp_gui_log(context, f"[{name}] 暂无合适车辆 · {score}/{cap}，先检查其他未满项目")
+                    verdict = classify_selection_outcome(
+                        event.name.lower() if event else "classic", status, last
+                    )
+                    if verdict and verdict.stop_for_review:
+                        _emit_mp_gui_log(context, f"[{name}] 识别不明 · {verdict.detail}，停止等待人工复核")
+                        return save("selection_recognition_uncertain")
+                    if verdict and verdict.kind == "confirmed_no_fuel":
+                        _emit_mp_gui_log(context, f"[{name}] 确定缺油（{verdict.detail}）· {score}/{cap}，先检查其他未满项目")
+                    else:
+                        _emit_mp_gui_log(context, f"[{name}] 暂无合适车辆 · {score}/{cap}，先检查其他未满项目")
                     if wait_fuel and retryable_empty(status, last):
                         retry.append(event)
                 if event or (retry and waits < len(IDLE_DELAYS)):

@@ -191,6 +191,57 @@ class Reliability(IsolatedMPTest):
         ctx.tasker.stopping = True
         self.assertIsNone(verify(msg))
 
+    @staticmethod
+    def queue_notice(height=720):
+        dy = (height-720)//2
+        frame = np.zeros((height,1280,3),np.uint8)
+        frame[208+dy:512+dy,150:1130] = (90,48,17)
+        frame[208+dy:278+dy,150:1130] = (35,20,10)
+        paint_close(frame,1082,246+dy,size=64)
+        rows = [dict(text=t,confidence=.99,box=[x,y+dy,w,h]) for t,x,y,w,h in (
+            ("未找到对手",190,227,154,33),("未找到对手。请稍后重试。",496,342,272,29),
+            ("免责声明：由于游戏在此时段在线人数较低，可能需要花费更多时间才能找到对手。游戏向",173,385,932,22),
+            ("更广范围受众开放后将会大幅改善该体验。",417,422,431,26),("+",1078,230,28,29))]
+        return frame, rows
+
+    def test_low_population_rejection_needs_three_clean_frames_and_no_extra_text(self):
+        from ma9_agent.mp_interruptions import QUEUE_EMPTY, Probe, Response, recognize_interruption
+        from ma9_agent.screen_risk import risk_words
+        ctx = _FakeContext(_FakeController())
+        for h in (720,802):
+            img, rows = self.queue_notice(h)
+            def verify(last):
+                reads = iter((rows,rows,last))
+                return mp._verify_match_error(ctx,img,lambda _:img.copy(),lambda *_:next(reads),QUEUE_EMPTY)
+            self.assertEqual(risk_words(rows), ("花费",))
+            self.assertEqual(verify(rows), (1082,245 if h == 720 else 287))
+            self.assertIs(recognize_interruption(img,rows,stage="matching",probe=Probe.ERROR_LAYOUT).response,
+                          Response.VERIFY_REJECTION)
+            for stage, probe in (("race",Probe.ERROR_LAYOUT),("matching",Probe.NONE)):
+                self.assertIsNot(recognize_interruption(img,rows,stage=stage,probe=probe).response,
+                                 Response.VERIFY_REJECTION)
+            for text in ("确认","¥6","购买","蓝币","消耗","另一台设备","重试","6","确定"):
+                self.assertIsNone(verify(rows+[dict(text=text, confidence=.01,box=[575,399,64,20])]))
+            for text in ("确认","6元","购买","点券","PAY","异地登录","花费","网络异常"):
+                self.assertIsNone(verify(rows+[dict(text=text, confidence=.01,box=[24,91,64,20])]))
+            for diff in (dict(text="需要花费更多时间"),dict(confidence=.969),dict(box=[179,268,932,25])):
+                self.assertIsNone(verify(rows[:2]+[dict(rows[2],**diff)]+rows[3:]))
+            self.assertIsNone(verify(rows[1:]))
+            self.assertIsNone(verify(rows+[rows[2]]))
+            with patch("ma9_agent.currency_guard.is_forbidden_purchase_visual",return_value=True):
+                self.assertIsNone(verify(rows))
+            img[293+(h-720)//2:333+(h-720)//2,171:1103] = (122,88,55)
+            self.assertIsNone(verify(rows))
+
+    def test_low_population_rejection_stops_without_retry_even_with_unused_starts(self):
+        out = self.simulate([],target=2,match_error=mp.QUEUE_EMPTY)
+        self.assertEqual(out["status"],"match_rejected")
+        row, = out["rounds"]
+        self.assertTrue(row["rejection_frame"])
+        self.assertEqual(row["match_error"],mp.QUEUE_EMPTY)
+        self.assertEqual(out["stats"]["start_operations"],1)
+        self.assertEqual(out["completed_rounds"],0)
+
     def test_match_error_never_exceeds_requested_starts(self):
         rejected = self.simulate([], match_error="no_opponents")
         self.assertEqual(rejected["status"], "match_rejected")
@@ -312,6 +363,14 @@ class Reliability(IsolatedMPTest):
                 self.assertEqual(self.ctrl.actions[-1], ("click", 1040, 640))
                 self.assertEqual(out["completed_rounds"], int(mode == "fade"))
 
+    def test_unlocated_or_changing_reward_is_not_click_authority(self):
+        for mode in ("text_only", "amount_changed", "price_added"):
+            with self.subTest(mode=mode):
+                out = self.simulate(["ok"], reward_exit=mode)
+                self.assertEqual(out["status"], "stopped_popup_guard")
+                self.assertNotIn(("click", 1040, 640), self.ctrl.actions)
+                self.assertEqual(out["stats"]["start_operations"], 1)
+
     def test_weak_rating_price_is_read_only_until_two_clean_results(self):
         for mode in ("fade", "persistent", "price", "changed", "strong"):
             with self.subTest(mode=mode):
@@ -360,9 +419,15 @@ class Reliability(IsolatedMPTest):
                  loading=None,
                  match_error=False,
                  intro_base=1010, milestones=None, intro_league="青铜", score_frames=None,
-                 settlement_pages=None, **options):
+                 detail_frames=None, basic_cycle=None, settlement_pages=None, **options):
         state = {"screen": INTRO, "idx": 0}
         pages = list(settlement_pages or ())
+        # A real showcase remains visible until its verified Continue. Merely
+        # reading it a second time must not advance a receipt or credit a card.
+        showcase = BLANK.copy()
+        showcase[615:666, 940:1140] = (30, 235, 182)
+        title = dict(text="你获得了这些奖励", confidence=.99, box=[490, 69, 300, 43])
+        onward = dict(text="继续", box=[980, 610, 120, 60], confidence=.99)
 
         def advance():
             pages.pop(0)
@@ -379,6 +444,8 @@ class Reliability(IsolatedMPTest):
             refill_page, refill_words = refill_fixture()
         modal = BLANK.copy()
         paint_close(modal, 1082, 246, size=64)
+        if match_error == mp.QUEUE_EMPTY:
+            modal, rejection_text = self.queue_notice()
         detail = DETAIL.copy() if match_error else DETAIL
         if match_error:
             detail[18:43, 648:673] = INTRO[18:43, 648:673]
@@ -413,6 +480,7 @@ class Reliability(IsolatedMPTest):
                 return
             if state.get("chest_button"):
                 state["chest_button"] = False
+                state["screen"] = INTRO
                 if reward_exit:
                     state["since_reward"] = 0
                 self.assertEqual((x, y), (1040, 640))
@@ -440,6 +508,11 @@ class Reliability(IsolatedMPTest):
 
         ctrl = _FakeController(on_action=click)
         ctx = _FakeContext(ctrl)
+        if basic_cycle is not None:
+            from pathlib import Path
+            from ma9_agent.device_port import StoragePaths
+            ctx.basic_cycle = basic_cycle
+            ctx.storage = StoragePaths(bundle_root=ROOT, data_root=Path(self.outputs["stats_path"]).parent)
         self.ctrl = ctrl
         self.ctx = ctx
         if pages:
@@ -497,16 +570,31 @@ class Reliability(IsolatedMPTest):
             if frame is BLANK and loading:
                 return words("正在等待其他玩家", loading) + [dict(text="重试", confidence=.99, box=[600,480,80,40])]
             if frame is modal:
+                if match_error == mp.QUEUE_EMPTY:
+                    return rejection_text
                 if match_error == "no_opponents":
                     return words("未能找到对手", "正在等待其他玩家")
                 return words("服务器错误", "无法在服务器上执行操作(3)")
+            if frame is showcase:
+                state["chest_button"] = True
+                if not reward_exit:
+                    return [title, onward]
+                if reward_exit == "text_only":
+                    return words("恭喜!", "你获得了这些奖励", "88,888", "金币", "88", "蓝币",
+                                 "升级", "最大速度", "D", "稀有卡牌", "进口零件", "x1") + [onward]
+                repeated = state.get("reward_seen")
+                state["reward_seen"] = True
+                value = "98" if repeated and reward_exit == "amount_changed" else "88"
+                cards = [dict(text=t, box=b, confidence=.99) for t, b in (
+                    ("金币", [340, 223, 52, 24]), ("88,888", [236, 442, 106, 32]),
+                    ("蓝币", [690, 223, 52, 24]), (value, [620, 442, 48, 32]))]
+                if repeated and reward_exit == "price_added":
+                    cards.append(dict(text="6元", box=[320, 348, 82, 29], confidence=.12))
+                return [title, *cards, onward]
             if frame is INTRO:
                 if state["idx"] and reward_exit:
                     cards = words("88,888", "金币", "88", "蓝币", "升级", "最大速度", "D", "稀有卡牌", "进口零件", "x1")
                     cards.append(dict(text="继续", box=[980, 610, 120, 60], confidence=.99))
-                    if "since_reward" not in state:
-                        state["chest_button"] = True
-                        return words("恭喜!", "你获得了这些奖励") + cards
                     if state["since_reward"] < 1 or reward_exit == "persistent":
                         return words("你获得了这些") + cards
                     if reward_exit == "offer":
@@ -516,10 +604,9 @@ class Reliability(IsolatedMPTest):
                     if count == 1:
                         return words("钻石", "联赛", "晋级奖励", "晋级宝箱")
                     if count == 2:
+                        state["screen"] = showcase
+                        state["post_reads"] = 3
                         return words("恭喜", "你获得了这些奖励", "点击任意位置跳过")
-                    if count == 3:
-                        state["chest_button"] = True
-                        return words("恭喜", "你获得了这些奖励") + [dict(text="继续", box=[980, 610, 120, 60], confidence=.99)]
                     if count == 4 or results[0] == "conversion_stuck":
                         notice = words("红币", "你获得了满级车辆的额外图纸，或重复的独特奖励。多余的卡牌将被兑换为红",
                                        "币。", "你获得了这些", "250", "蓝币", "8,991", "+40", "继续")
@@ -566,6 +653,8 @@ class Reliability(IsolatedMPTest):
                         {"text": "开始", "box": [1080, 640, 60, 30]},
                         {"text": "3,229", "box": [950, 120, 80, 24]},
                         {"text": "Jaguar XJR-15", "box": [170, 110, 150, 22]}]
+                if detail_frames and roi == (0, 0, 1280, 720):
+                    return tokens + next(detail_frames)
                 if score_frames and roi == (0, 0, 1280, 720):
                     result[-2:-1] = next(score_frames)
                 return result
@@ -577,6 +666,8 @@ class Reliability(IsolatedMPTest):
             outcome = results[state["idx"]]
             state["idx"] += 1
             state["screen"] = BLANK if outcome == "timeout" else INTRO
+            if reward_exit:
+                state["screen"] = showcase
             if pages:
                 state["screen"] = pages[0][0]
             if late_loss:
@@ -631,7 +722,8 @@ class Reliability(IsolatedMPTest):
         with patch.object(mp, "_tap", tap), patch.object(car_selection, "_tap", tap), patch.object(mp, "recognize_mp_track_before_race", side_effect=track), \
                 patch.object(mp, "_return_via_home", side_effect=home if match_error else mp._return_via_home):
             out = mp.run_mp_repeatable_loop(ctx, ROOT, self.cat, **self.outputs, max_rounds=target,
-                        allow_start_race=True, emit_gui_log=False, capture_fn=lambda _: state["screen"],
+                        allow_start_race=options.pop("allow_start_race", True), emit_gui_log=False,
+                        capture_fn=lambda _: state["screen"],
                         ocr_fn=ocr, race_runner_fn=None if real_runner else race, sleep=sleep, **options)
         stats = out["stats"]
         self.assertEqual(out["completed_rounds"], stats["matches_completed"])
@@ -640,6 +732,27 @@ class Reliability(IsolatedMPTest):
             self.assertNotEqual(out["status"], "runtime_error", out)
         self.assertEqual(out["status"] == "completed", out["completed_rounds"] == target)
         return out
+
+    def test_cycle_preview_requires_the_first_fuel_proof_and_never_starts(self):
+        from types import SimpleNamespace
+        rotation = SimpleNamespace(preview=True, protected=False)
+        real = mp.select_mp_car_smart
+        def titled_card(*args, **kwargs):
+            chosen = real(*args, **kwargs)
+            chosen["card"]["vehicle_title"] = "JAGUAR XJR 15"
+            return chosen
+        rows = [dict(text=t, box=b) for t,b in [
+            ("4/4", [510, 650, 60, 28]), ("开始", [1080, 640, 60, 30]), ("3,229", [950, 120, 80, 24]),
+            ("JAGUAR", [170, 108, 90, 22]), ("XJR 15", [170, 135, 80, 22])]]
+        with patch.object(mp, "select_mp_car_smart", side_effect=titled_card) as select, \
+             patch.object(mp, "parse_top_bar_currencies", return_value={"blue_tokens": 31465, "coins": 9215968}):
+            result = self.simulate(["ok"], basic_cycle=rotation, allow_start_race=False, detail_frames=iter([rows]*6))
+        self.assertIs(select.call_args.kwargs["require_verified_fuel"], True)
+        self.assertEqual(result["stats"]["start_operations"], 0)
+        row = result["rounds"][0]
+        self.assertTrue(row["preview_final_verified"])
+        self.assertGreater(row["selection"]["detail"]["fuel_cur"], 0)
+        self.assertEqual(row["selection"]["detail"]["fuel_cur"], row["final_detail"]["fuel_cur"])
 
     def test_huawei_interruption_consumes_a_start_not_a_result(self):
         def restore(*args, **kwargs):
@@ -713,6 +826,25 @@ class Reliability(IsolatedMPTest):
         self.assertTrue(row["settled"] and row["returned"])
         self.assertGreater(row["settlement_observations"], 80)
         self.assertEqual(self.ctrl.actions[-5:], [("click",1129,652)] * 3 + [("click",1153,658)] * 2)
+
+    def test_passive_conversion_must_leave_before_the_coin_receipt_can_be_used(self):
+        from mp_promotion_fixtures import label, placement, receipt
+
+        for cue in ("", "确认", "允许", "重试", "售价", "£", "6元"):
+            with self.subTest(cue=cue):
+                pages = placement()
+                image, rows, _ = receipt()
+                rows += [label("红币", 234, 595), label("你获得了满级车辆的额外图纸，或重复的独特奖励。", 425, 619),
+                         label("多余的卡牌将被兑换为红币。", 726, 619), label("+180", 1032, 596)]
+                if cue:
+                    rows.append(label(cue, 624, 430, .12))
+                pages.insert(-1, (image, rows, None))
+                out = self.simulate_placement(pages)
+                self.assertEqual(out["stats"]["start_operations"], 1)
+                self.assertEqual(out["status"], "stopped_popup_guard" if cue else "completed")
+                self.assertEqual(self.ctrl.actions.count(("click", 1153, 658)), 1 if cue else 2)
+                if not cue:
+                    self.assertEqual(out["rounds"][0]["promotion_rechecks"], 1)
 
     def test_placement_rejects_repeated_tier_price_and_unverified_receipt(self):
         from mp_promotion_fixtures import chest, label, receipt, result
@@ -1059,8 +1191,10 @@ class Reliability(IsolatedMPTest):
                 ctrl.post_click = lambda *_: None
             out = dismiss_common_popups(ctx, max_rounds=1, allow_settlement=True,
                 capture_fn=lambda _: lit if mode != "dark" else BLANK, ocr_fn=ocr, sleep=sleep)
-            self.assertEqual(len(ctrl.actions), {"lit": 2, "failed": 0}.get(mode, 1), mode)
-            self.assertEqual(out.handled_count, int(mode == "lit"))
+            # A lit button or a historic transcript is no proof that this
+            # worker finished a race. The generic handler has no such receipt.
+            self.assertEqual(ctrl.actions, [], mode)
+            self.assertEqual(out.handled_count, 0, mode)
 
     def test_cancel_input_sequences(self):
         for drift, nitro, expected in [("double_tap_360", "tap_1", ["click"]),
@@ -1493,6 +1627,41 @@ class Reliability(IsolatedMPTest):
         self.assertEqual(out["status"], "stopped")
         self.assertFalse(ctrl.actions)
 
+    def test_selection_price_veto_keeps_guard_frame_without_retrying_or_starting(self):
+        refusal = dict(status="detail_popup_guard", starts_race=False,
+                       popup="forbidden_purchase", popup_reason="unverified_spend")
+        with patch.object(mp, "select_mp_car_smart", return_value=refusal) as choose, \
+             patch.object(mp, "save_guard_frame", return_value="guards/blocked.png") as save:
+            out = self.simulate([])
+        choose.assert_called_once()
+        save.assert_called_once()
+        row, = out["rounds"]
+        self.assertFalse(row["start_attempted"])
+        self.assertFalse(row["start_sent"])
+        self.assertEqual(row["guard_frame"], "guards/blocked.png")
+        self.assertEqual(row["selection"]["popup_reason"], "unverified_spend")
+        self.assertEqual(row["status"], "selection_failed:detail_popup_guard")
+
+    def test_unstable_hub_keeps_real_reason_and_original_frame_after_attempt_limit(self):
+        ctrl = _FakeController()
+        seen = []
+        def capture(_):
+            seen.append(BLANK.copy())
+            return seen[-1]
+        with patch.object(mp, "_navigate_home_to_classic_intro",
+                          return_value=(BLANK, [], mp.MPLobbyStatus(False, None, "hub_changed"))), \
+             patch.object(mp, "save_guard_frame", return_value="guards/nav.png") as save:
+            out = mp.run_mp_repeatable_loop(_FakeContext(ctrl), ROOT, self.cat, **self.outputs,
+                        emit_gui_log=False, max_consecutive_errors=0, capture_fn=capture,
+                        ocr_fn=lambda *_: [], sleep=lambda _: None)
+        self.assertEqual(out["status"], "attempts_exhausted")
+        row, = out["rounds"]
+        self.assertEqual(row["status"], "intro_navigation_failed")
+        self.assertEqual(row["intro_navigation_failure"], "hub_changed")
+        self.assertEqual(row["guard_frame"], "guards/nav.png")
+        self.assertIs(save.call_args.args[-1], seen[-1])
+        self.assertFalse(ctrl.actions)
+
     def test_no_implicit_bronze_after_failed_entry(self):
         with patch.object(mp, "_enter_car_list_from_intro", return_value=(False, BLANK)), \
              patch.object(mp, "select_mp_car_smart") as select:
@@ -1719,7 +1888,7 @@ class Reliability(IsolatedMPTest):
         work = self.outputs["stats_path"].parent
         builder.write_interface(work, builder.build_options())
         interface = json.loads((work / "interface.json").read_bytes())
-        self.assertEqual(len(interface["task"]), 18)
+        self.assertEqual(len(interface["task"]), 19)
         season = next(t for t in interface["task"] if t["entry"] == "赛季_N74入口")
         self.assertFalse(season["default_check"])
         self.assertEqual(season["option"], ["特赛模式","通用补划"])
@@ -1850,6 +2019,23 @@ class Reliability(IsolatedMPTest):
         self.assertEqual(out["rounds"][0]["initial_list_league"], "青铜")
         self.assertEqual(ctrl.actions, [("click", 40, 30), ("click", 40, 30)])
         self.assertEqual(out["stats"]["start_operations"], 0)
+
+    def test_list_back_rechecks_the_tab_and_rejects_new_risk_before_input(self):
+        for changed in ("确认", "¥6", "transition"):
+            calls = []
+            ctrl = _FakeController()
+            def capture(_):
+                calls.append(1)
+                return BLANK if len(calls) > 1 and changed == "transition" else LIST
+            def ocr(*_):
+                if len(calls) > 1 and changed != "transition":
+                    return [{"text": changed, "confidence": .05, "box": [521,425,50,28]}]
+                return []
+            out = mp.run_mp_repeatable_loop(_FakeContext(ctrl), ROOT, self.cat, **self.outputs,
+                capture_fn=capture, ocr_fn=ocr, sleep=lambda _: None, emit_gui_log=False)
+            self.assertGreaterEqual(len(calls), 2)
+            self.assertEqual(ctrl.actions, [])
+            self.assertEqual(out["stats"]["start_operations"], 0)
 
     def test_marquee_must_later_match(self):
         real = mp._verify_detail
@@ -2295,3 +2481,151 @@ class Reliability(IsolatedMPTest):
                                           frame=img,allow_settlement=True)
             self.assertEqual(det.reason==PASS_UNLOCK_CHECK, y==227)
             self.assertEqual(det.action,PopupActionKind.ABORT_SAFE)
+
+    def test_rotation_scrolling_marquee_proves_full_model_or_stops_safely(self):
+        from types import SimpleNamespace
+        title = "LAMBORGHINI REVENTON ROADSTER"
+        card_override = dict(vehicle_title=title, rating=3911, fuel_cur=4, fuel_max=4,
+                             fully_visible=True, class_label="A", priority_index=0)
+        perf_override = dict(model=title, max_rank=3983, min_rank=3585, rating=3911,
+                             ratio=round(3911 / 3983, 5), reason=None)
+
+        def mk_plate(model_text):
+            return [
+                {"text": "4/4", "box": [510, 650, 60, 28], "confidence": 0.99},
+                {"text": "开始", "box": [1080, 640, 60, 30], "confidence": 0.99},
+                {"text": "3,911", "box": [950, 120, 80, 24], "confidence": 0.99},
+                {"text": "LAMBORGHINI", "box": [220, 118, 160, 20], "confidence": 0.99},
+                {"text": model_text, "box": [255, 146, 200, 22], "confidence": 0.99},
+            ]
+
+        def fake_select(*_args, **_kwargs):
+            self.ctrl.post_click(400, 260).wait()
+            return dict(
+                status="selected_ready",
+                league="青铜",
+                card=dict(card_override),
+                performance=dict(perf_override),
+                initial_detail_title="LAMBORGHINI REVENTON ROADST",
+                detail=dict(touchdrive_on=True, fuel_cur=4, fuel_max=4),
+            )
+
+        for frames_seq, expected_status, expected_starts in (
+            (["REVENTÓN ROADST", "VENTÓN ROADSTER", "VENTÓN ROADSTER", "REVENTÓN ROADST", "VENTÓN ROADSTER"], "completed", 1),
+            (["REVENTÓN ROADST"] * 15, "vehicle_unverified", 0),
+        ):
+            frames_it = (mk_plate(text) for text in frames_seq)
+            rot = SimpleNamespace(
+                preview=False,
+                protected=False,
+                authorize_mp=lambda *_a, **_kw: None,
+                expired=lambda: False,
+                cancel_expired_start=lambda: None,
+                send_start=lambda fn: fn(),
+            )
+            with patch.object(mp, "select_mp_car_smart", side_effect=fake_select), \
+                 patch.object(mp, "max_rank_catalog", return_value=[(title, 3983, 5)]), \
+                 patch.object(mp, "parse_top_bar_currencies",
+                              return_value={"blue_tokens": 31465, "coins": 9215968}):
+                result = self.simulate(["ok"], detail_frames=frames_it, basic_cycle=rot)
+            self.assertEqual(result["status"], expected_status)
+            self.assertEqual(result["stats"]["start_operations"], expected_starts)
+
+    def test_post_detail_back_waits_for_auto_jump_and_rescans_before_swiping(self):
+        from ma9_agent.mp_car_selection import _wait_list_settled
+        from ma9_agent.mp_card_screen import MPCardVisual
+
+        # 1. _wait_list_settled waits through Back transition + auto-scroll motion until 2 still frames.
+        moving1 = _make_list_frame(League.BRONZE)
+        moving1[240:340, 200:500] = (40, 120, 220)
+        moving2 = _make_list_frame(League.BRONZE)
+        moving2[240:340, 420:720] = (200, 80, 30)
+        settled = _make_list_frame(League.BRONZE)
+        settled[240:340, 620:920] = (50, 200, 90)
+        seq = iter([DETAIL, DETAIL, moving1, moving2, settled, settled, settled])
+        sleeps = []
+        ctx = _FakeContext(_FakeController())
+        final = _wait_list_settled(ctx, lambda _: next(seq), lambda s: sleeps.append(s))
+        self.assertIs(final, settled)
+        self.assertGreaterEqual(len(sleeps), 6)
+
+        # 2. After detail rejection causes auto-jump to a new viewport containing a playable car,
+        # select_mp_car_smart MUST re-recognize and pick the newly visible car WITHOUT swiping first.
+        page_a = _make_list_frame(League.BRONZE)
+        page_a[220:360, 120:420] = (30, 60, 190)
+        page_b = _make_list_frame(League.BRONZE)
+        page_b[220:360, 520:820] = (40, 190, 90)
+        state = {"screen": page_a, "swipes": 0, "opened": []}
+
+        card_bad = MPCardVisual(
+            row=0, box=(120, 200, 450, 227), fully_visible=True,
+            fuel_status="HAS_OIL", fuel_lime_px=900, gold_max=False,
+            is_event_free_try=False, stars_lit=5, stars_total=5,
+            rating=3900, safe_target=(260, 310), vehicle_title="LAMBORGHINI SC63", priority_index=None,
+        )
+        card_good = MPCardVisual(
+            row=0, box=(520, 200, 450, 227), fully_visible=True,
+            fuel_status="HAS_OIL", fuel_lime_px=900, gold_max=False,
+            is_event_free_try=False, stars_lit=5, stars_total=5,
+            rating=3939, safe_target=(660, 310), vehicle_title="PORSCHE CARRERA GT", priority_index=None,
+        )
+        det_bad = _make_detail_frame()
+        det_good = _make_detail_frame()
+
+        def on_action(kind, x, y):
+            if kind == "click":
+                if (x, y) == card_bad.safe_target:
+                    state["opened"].append("bad")
+                    state["screen"] = det_bad
+                elif (x, y) == card_good.safe_target:
+                    state["opened"].append("good")
+                    state["screen"] = det_good
+                elif (x, y) == (40, 30):
+                    # Returning from bad detail auto-jumps the list to page_b!
+                    state["screen"] = page_b
+
+        def fake_read(frame, **_kw):
+            if frame is page_a:
+                return {"cards": [card_bad], "dividers": []}
+            return {"cards": [card_bad, card_good], "dividers": []}
+
+        def fake_ocr(_ctx, frame, _roi):
+            if frame is det_bad:
+                return [
+                    {"text": "0/4", "box": [510, 650, 60, 28], "confidence": 0.99},
+                    {"text": "开始", "box": [1080, 640, 60, 30], "confidence": 0.99},
+                    {"text": "3,900", "box": [950, 120, 80, 24], "confidence": 0.99},
+                    {"text": "LAMBORGHINI", "box": [220, 118, 150, 20], "confidence": 0.99},
+                    {"text": "SC63", "box": [220, 146, 80, 22], "confidence": 0.99},
+                ]
+            if frame is det_good:
+                return [
+                    {"text": "5/5", "box": [510, 650, 60, 28], "confidence": 0.99},
+                    {"text": "开始", "box": [1080, 640, 60, 30], "confidence": 0.99},
+                    {"text": "3,939", "box": [950, 120, 80, 24], "confidence": 0.99},
+                    {"text": "PORSCHE", "box": [220, 118, 120, 20], "confidence": 0.99},
+                    {"text": "CARRERA GT", "box": [220, 146, 150, 22], "confidence": 0.99},
+                ]
+            return []
+
+        def count_swipe(*_a, **_kw):
+            state["swipes"] += 1
+            return True
+
+        ctrl = _FakeController(on_action=on_action)
+        ctx2 = _FakeContext(ctrl)
+        catalog = [("LAMBORGHINI SC63", 4062, 5), ("PORSCHE CARRERA GT", 4010, 5)]
+        with patch.object(car_selection, "anchor_league_right_end", return_value={"anchored": True, "via_next_tab": False}), \
+             patch.object(car_selection, "_grid_swipe", side_effect=count_swipe), \
+             patch.object(car_selection, "scan_mp_viewport", side_effect=fake_read):
+            out = car_selection.select_mp_car_smart(
+                ctx2, League.BRONZE, rank_catalog=catalog, ensure_owned_filter=False,
+                selection_strategy={"zero_swipe_fast_reuse": False, "allow_lower_league_fallback": False},
+                capture_fn=lambda _: state["screen"], ocr_fn=fake_ocr, sleep=lambda _: None,
+            )
+        self.assertEqual(out["status"], "selected_ready")
+        self.assertEqual(out["performance"]["model"], "PORSCHE CARRERA GT")
+        self.assertEqual(state["opened"], ["bad", "good"])
+        self.assertEqual(state["swipes"], 0)
+
+

@@ -137,7 +137,7 @@ def _race_options(read, params):
                           allowed_statuses=list(statuses))
 
     mode = _choice(read("动态奖励").get("dynamic_reward_mode", "avoid_red_trade"),
-                   ("avoid_red_trade", "by_car_name", "leftmost", "fixed_slot"))
+                   ("avoid_red_trade", "by_car_name", "leftmost", "fixed_slot", "catalog"))
     params["dynamic_reward_mode"] = mode
     if mode == "fixed_slot":
         params["dynamic_reward_slot"] = _number(read("动态奖励卡位").get("dynamic_reward_slot"), 1, 5)
@@ -208,6 +208,9 @@ def resolve_mp_loop_params(context, raw_custom_action_param):
                   upload_race_tape_enabled=False, upload_race_tape_url="", dynamic_reward_mode="avoid_red_trade")
     if params["allow_start_race"]:
         _race_options(read, params)
+        if params["dynamic_reward_mode"] == "catalog":
+            from .mp_reward_options import interface_choices
+            params["reward_choices"] = interface_choices(context)
     else:
         params["max_rounds"] = 1
 

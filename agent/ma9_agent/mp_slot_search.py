@@ -40,6 +40,9 @@ class SlotNavigator:
         self.landing = None
         self.require_wallet = require_wallet
         self.same_wallet = review_wallet(None, None)
+        from .vision_nodes import recognition_storage
+        st = recognition_storage(context)
+        self._image_root = st.image_root if st is not None else None
 
     def check(self):
         if stopping(self.context):
@@ -76,7 +79,7 @@ class SlotNavigator:
             raw = self.ocr(self.context, fresh, full_frame_roi(fresh))
             self.check()
             reads += 1
-            rows = position_rows(frame, raw, previous, old_rows)
+            rows = position_rows(frame, raw, previous, old_rows, owned=owned, image_root=self._image_root)
             previous, old_rows = frame, raw
             if PRICE_OR_CONFIRMATION.search(merged(rows)):
                 raise SlotBlocked("position_obstructed")

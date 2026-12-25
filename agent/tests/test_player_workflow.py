@@ -82,7 +82,7 @@ class ScheduledArenaTests(unittest.TestCase):
             "通用_推送测试入口",
         )
         scripted = {task["name"] for task in self.ui["task"] if task["entry"] not in non_driving_entries}
-        self.assertEqual(len(scripted), 12)
+        self.assertEqual(len(scripted), 13)
         for task in self.ui["task"]:
             self.assertEqual(task.get("option", []).count("通用补划"), int(task["name"] in scripted))
         for preset in self.ui["preset"]:

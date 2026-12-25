@@ -7,6 +7,7 @@ Shizuku / MaaTouch or AccessibilityService + MediaProjection) without importing 
 """
 from __future__ import annotations
 
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 import time
@@ -14,7 +15,20 @@ from typing import Any, Callable, Mapping, Protocol, runtime_checkable
 
 import numpy as np
 
+from .settlement_watch import before_delivery
 from .viewport import Anchor, VAnchor, ViewportLayout, capture_canvas
+
+
+page_observation = ContextVar("page_observation", default=False)
+
+
+def capture_page(capture, context):
+    """Request one new menu frame. Scope the wait budget to this call only."""
+    token = page_observation.set(True)
+    try:
+        return capture(context)
+    finally:
+        page_observation.reset(token)
 
 
 @dataclass(frozen=True, slots=True)
@@ -252,8 +266,8 @@ class MaaDeviceAdapter:
     def stopping(self) -> bool:
         if self._stop_fn is not None and self._stop_fn():
             return True
-        tasker = getattr(self.context, "tasker", None)
-        return bool(getattr(tasker, "stopping", False))
+        from .mp_control import stopping
+        return stopping(self.context)
 
     def sleep(self, seconds: float) -> bool:
         self.action_epoch += 1
@@ -326,6 +340,7 @@ class MaaDeviceAdapter:
     ) -> bool:
         if self.stopping():
             return False
+        before_delivery("tap")
         self.action_epoch += 1
         x, y = self._to_controller_xy(x, y, anchor, v_anchor)
         ctrl = self.context.tasker.controller
@@ -347,6 +362,7 @@ class MaaDeviceAdapter:
     ) -> bool:
         if self.stopping():
             return False
+        before_delivery("swipe")
         self.action_epoch += 1
         x1, y1 = self._to_controller_xy(x1, y1, anchor, v_anchor)
         x2, y2 = self._to_controller_xy(x2, y2, anchor, v_anchor)
@@ -370,6 +386,7 @@ class MaaDeviceAdapter:
     ) -> bool:
         if self.stopping():
             return False
+        before_delivery("swipe")
         x, y = self._to_controller_xy(x, y, anchor, v_anchor)
         return bool(
             self.context.tasker.controller.post_touch_down(int(x), int(y), contact=int(contact)).wait().succeeded
@@ -393,6 +410,30 @@ class MaaDeviceAdapter:
 
     def touch_up(self, *, contact: int = 0) -> bool:
         return bool(self.context.tasker.controller.post_touch_up(contact=int(contact)).wait().succeeded)
+
+
+def _with_contact(callback, coordinate_count):
+    """Choose legacy arity before dispatch, never by retrying a real input."""
+    from inspect import signature
+
+    if callback is None:
+        return lambda *args: False
+    try:
+        params = signature(callback)
+    except (ValueError, TypeError):
+        # Native callables without introspection must implement the full API.
+        return callback
+    sample = (0,) * coordinate_count
+    try:
+        params.bind(*sample, 0)
+    except TypeError:
+        try:
+            params.bind(*sample, contact=0)
+        except TypeError:
+            params.bind(*sample)
+            return lambda *args: callback(*args[:-1])
+        return lambda *args: callback(*args[:-1], contact=args[-1])
+    return callback
 
 
 class CallableDevicePort:
@@ -419,8 +460,8 @@ class CallableDevicePort:
     ) -> None:
         self._capture_fn = capture_fn
         self._ocr_fn = ocr_fn
-        self._tap_fn = tap_fn or (lambda _x, _y, *_a: False)
-        self._swipe_fn = swipe_fn or (lambda _x1, _y1, _x2, _y2, _ms, *_a: False)
+        self._tap_fn = _with_contact(tap_fn, 2)
+        self._swipe_fn = _with_contact(swipe_fn, 5)
         self._touch_down_fn = touch_down_fn
         self._touch_move_fn = touch_move_fn
         self._touch_up_fn = touch_up_fn
@@ -524,14 +565,11 @@ class CallableDevicePort:
         anchor: Anchor | None = None,
         v_anchor: VAnchor = "top",
     ) -> bool:
-        if self._wait_if_paused():
+        if not before_delivery("tap", wait=self._wait_if_paused):
             return False
         self.action_epoch += 1
         tx, ty = self._to_target_xy(x, y, anchor, v_anchor)
-        try:
-            return bool(self._tap_fn(tx, ty, int(contact)))
-        except TypeError:
-            return bool(self._tap_fn(tx, ty))
+        return bool(self._tap_fn(tx, ty, int(contact)))
 
     def swipe(
         self,
@@ -545,15 +583,12 @@ class CallableDevicePort:
         anchor: Anchor | None = None,
         v_anchor: VAnchor = "top",
     ) -> bool:
-        if self._wait_if_paused():
+        if not before_delivery("swipe", wait=self._wait_if_paused):
             return False
         self.action_epoch += 1
         sx1, sy1 = self._to_target_xy(x1, y1, anchor, v_anchor)
         sx2, sy2 = self._to_target_xy(x2, y2, anchor, v_anchor)
-        try:
-            return bool(self._swipe_fn(sx1, sy1, sx2, sy2, int(duration_ms), int(contact)))
-        except TypeError:
-            return bool(self._swipe_fn(sx1, sy1, sx2, sy2, int(duration_ms)))
+        return bool(self._swipe_fn(sx1, sy1, sx2, sy2, int(duration_ms), int(contact)))
 
     def touch_down(
         self,
@@ -568,6 +603,7 @@ class CallableDevicePort:
             return False
         tx, ty = self._to_target_xy(x, y, anchor, v_anchor)
         slot = int(contact)
+        before_delivery("swipe")
         self._held_points[slot] = (tx, ty)
         if self._touch_down_fn is not None:
             return bool(self._touch_down_fn(tx, ty, slot))

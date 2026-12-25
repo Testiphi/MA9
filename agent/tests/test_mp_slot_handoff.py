@@ -252,6 +252,45 @@ class ClassicHandoff(unittest.TestCase):
         self.assertEqual(result["status"], "position_obstructed")
         self.assertEqual(self.control.actions, [])
 
+    def test_enable_owned_clears_persistent_inactive_elite_shield_yen_across_900p_scaling_and_blocks_fake_yen(self):
+        import cv2
+
+        tpl = cv2.imdecode(
+            __import__("numpy").fromfile(ROOT / "assets/resource/image/navigation/multiplayer/league_icons.png",
+                                         __import__("numpy").uint8),
+            1,
+        )
+        # Simulate Diamond selected with owned=False -> owned=True, and 1600x900 -> 1280x720 scaling jitter on shield
+        off_f, off_w = grid(League.DIAMOND, owned=False)
+        on_f, on_w = grid(League.DIAMOND, owned=True)
+        for f in (off_f, on_f):
+            f[90:123, 871:914] = tpl[:, 330:373]
+            # Round-trip 1280x720 -> 1600x900 -> 1280x720 like live MuMu display scaling
+            up = cv2.resize(f, (1600, 900), interpolation=cv2.INTER_LINEAR)
+            f[:] = cv2.resize(up, (1280, 720), interpolation=cv2.INTER_AREA)
+        yen = word("￥", 892, 104, .31)
+        off_yen = off_w + [yen]
+        on_yen = on_w + [yen]
+
+        # 1) Positive: enable_owned succeeds even when PP-OCRv5 emits '￥' at (892, 104) on EVERY single read!
+        self.control.actions.clear()
+        nav = SlotNavigator(self.ctx, lambda _: on_f if self.control.actions else off_f,
+                            lambda _, f, roi: list(on_yen if f is on_f else off_yen),
+                            lambda _: None, {}, 8)
+        out = nav.enable_owned(off_f)
+        self.assertIsNotNone(out)
+        self.assertEqual(self.control.actions, [("click", *MP_OWNED_TOGGLE_TAP_720P)])
+
+        # 2) Negative: painting a real 'Y'/'¥' stroke onto the shield badge MUST block without clicking!
+        self.control.actions.clear()
+        tampered = off_f.copy()
+        cv2.putText(tampered, "Y", (883, 114), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (180, 80, 255), 2)
+        cv2.line(tampered, (882, 106), (900, 106), (180, 80, 255), 2)
+        nav_bad = SlotNavigator(self.ctx, lambda _: tampered, lambda *_: list(off_yen), lambda _: None, {}, 8)
+        with self.assertRaisesRegex(SlotBlocked, "position_obstructed"):
+            nav_bad.enable_owned(tampered)
+        self.assertEqual(self.control.actions, [])
+
 
 def event_list(event, *, x=210, marker=True, tier="小白"):
     frame, rows = selection(event)

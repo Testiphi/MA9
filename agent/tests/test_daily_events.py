@@ -1652,6 +1652,8 @@ class TestDailyLoop(unittest.TestCase):
 
     def test_loss_skips_only_that_car_and_never_refills_when_all_skipped(self):
         e = self.session
+        # Race receipts also update the notification digest. Keep its data off the asset root.
+        e.root = self.tmp
         e.race = DailyEvents.race.__get__(e)
         e.drive = Mock(return_value=True)
         e.bound_map = {"track": "急速之争"}
@@ -2009,3 +2011,29 @@ class TestDailyLoop(unittest.TestCase):
         nodes["每日杯赛_补票"]["attach"]["refill"] = "true"
         with self.assertRaises(ValueError):
             daily_event_options(ctx, '{"kind":"cup","rounds":5}')
+
+    def test_identify_handles_nfkc_trademark_suffix_without_fuzzy_matching(self):
+        vehicles = s.catalog(ROOT)
+        self.assertEqual(s.identify("McLaren P1™", vehicles, "A"), "McLaren P1™")
+        self.assertEqual(s.identify("MCLARENP1TM", vehicles, "A"), "McLaren P1™")
+        self.assertIsNone(s.identify("MCLARENP1TM", vehicles, "B"))
+        self.assertIsNone(s.identify("MCLARENP1GTRTM", vehicles, "A"))
+
+    def test_verified_cup_shield_glyph_clears_only_bare_weak_euro_inside_matched_emblem(self):
+        frame = np.full((720, 1280, 3), 24, np.uint8)
+        tpl = s._template(ROOT / "assets/resource/image/daily_events", "cup_b")
+        th, tw = tpl.shape[:2]
+        frame[543:543 + th, 536:536 + tw] = tpl
+        euro = {"text": "€", "confidence": 0.24, "box": [558, 557, 26, 25]}
+        self.assertIs(s.verified_cup_shield_glyph(frame, [euro], ROOT / "assets/resource/image/daily_events"), euro)
+        # Adjacent digit, high confidence, or outside shield must never pass
+        self.assertIsNone(s.verified_cup_shield_glyph(
+            frame, [euro, {"text": "6", "confidence": 0.9, "box": [588, 557, 18, 24]}],
+            ROOT / "assets/resource/image/daily_events"))
+        self.assertIsNone(s.verified_cup_shield_glyph(
+            frame, [{**euro, "confidence": 0.85}], ROOT / "assets/resource/image/daily_events"))
+        self.assertIsNone(s.verified_cup_shield_glyph(
+            frame, [{"text": "€", "confidence": 0.24, "box": [220, 557, 26, 25]}],
+            ROOT / "assets/resource/image/daily_events"))
+
+

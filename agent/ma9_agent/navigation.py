@@ -11,7 +11,7 @@ import numpy as np
 
 from . import huawei_overlay as hms
 from .common_popups import (CommonPopupKind, PopupActionKind, navigation_wait, classify_common_popup, dismiss_common_popups,
-                            hub_reference, is_checkbox_guide, DAILY_AD_CHECK, PASS_UNLOCK_CHECK)
+                            hub_reference, same_hub_glint, is_checkbox_guide, DAILY_AD_CHECK, PASS_UNLOCK_CHECK)
 from .gauntlet_guard import DailyGuard, Halt, Sample, reject_risk
 from .mp_classic_screen import read_mp_lobby_status
 from .mp_event_pool import Event, canonical_goal
@@ -120,7 +120,19 @@ def _home_symbol_recheck(frame, words, *, waking=False):
         and bool(tabs & {"多人", "多人游戏"})
         and len(tabs & {"每日", "赛事", "俱乐部", "单人", "单人模式", "通行证", "赛季"}) >= 2
     )
-    if not ((single_tab or other_home_tab) and weak_receipt_symbol(frame, words)):
+    full_bar = home_neighbor_count(tabs) == 5
+    if not ((single_tab or other_home_tab or full_bar) and weak_receipt_symbol(frame, words)):
+        return None
+    if full_bar:
+        # Carousel artwork can cross-fade while the MP label is obscured.
+        # Verify the other five tabs and both balances. An isolated symbol
+        # on the artwork can only suspend input and discard this frame.
+        from .mp_stats import parse_top_bar_currencies
+        poster = layout.bounds_ltrb_to_canvas((80, 130, 775, 560), "left", v_anchor="center")
+        if (any(t in ("¥", "￥", "€", "$", "£") for t, _, _ in words_in(ev, poster, 0))
+                and None not in parse_top_bar_currencies(words, frame=frame).values()):
+            return "recheck_price"
+    if not (single_tab or other_home_tab):
         return None
     if waking and single_tab:
         stars_area = layout.bounds_ltrb_to_canvas((150, 78, 365, 124), "left", v_anchor="top")
@@ -333,7 +345,10 @@ def route(frame, words, goal, home, *, waking=False, skip_unlisted=False):
     if popup:
         return None
 
-    if re.search("确定|确认|取消|是否|放弃|退出挑战|CONFIRM|CANCEL|AREYOUSURE", merged(words)):
+    # Plain menu navigation also needs the shared price veto when the
+    # overlay has no recognizable purchase dialog or currency symbol.
+    text = merged(words)
+    if PRICE_OR_CONFIRMATION.search(text) or re.search("放弃|退出挑战|AREYOUSURE", text):
         raise Halt("未确认的操作提示")
     if re.search("重新开始|自动选车|对手信息|资格赛|本轮挑战|放弃挑战", merged(words)):
         raise Halt("请先处理当前对决进度")
@@ -429,6 +444,17 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
     claims = SeasonCollection() if collect_ended and not menu_only else None
     folder = getattr(getattr(context, "storage", None), "data_root", root) / "debug/navigation"
     guard = DailyGuard(context, capture, ocr, sleep, folder if native else None, checkpoint=checkpoint)
+    def navigation_frame(stage):
+        from .mp_hub import settled_hub_capture
+        # The visible hub animates even when leaving it for a different task.
+        # Only the current screen determines when to acquire the OCR frame.
+        def capture():
+            return guard.capture(stage)
+        image = settled_hub_capture(capture(), capture, guard.wait)
+        if image is None:
+            raise Halt("多人大厅高光未稳定，未操作")
+        return image
+
     offer_overlay = CaptureOverlay(context, guard.wait)
     home = navigation_template(root)
     started = monotonic()
@@ -526,8 +552,12 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
                 raise Halt("popup:unverified_spend")
         # Keep this binding through the final pre-input capture. A different
         # clean page cannot settle a suspicion about an earlier hub.
-        if price_reference and hub_reference(frame, words) != price_reference:
-            raise Halt("popup:unverified_spend")
+        if price_reference:
+            observed = hub_reference(frame, words)
+            if observed is None and same_hub_glint(frame, words, price_reference):
+                return "recheck_price", None
+            if observed != price_reference:
+                raise Halt("popup:unverified_spend")
         if huawei and join and not join.pending and (hms.candidate(frame) or hms.LABEL in merged(words)):
             if price_reference:
                 raise Halt("popup:unverified_spend")
@@ -640,7 +670,7 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
             if attempt:
                 guard.wait(review_delay(.35, price_rechecks) if price_reference else .35)
             check()
-            frame = guard.capture("navigation")
+            frame = navigation_frame("navigation")
             frame = offer_overlay.clean_panel(frame, lambda: guard.capture("offer_clean"), daily_offer_layout)
             if frame is None:
                 raise Halt("登录礼包画面变化，未操作")
@@ -778,7 +808,7 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
             if not agrees(previous) or action_layout(previous[2]) != action_layout(frame):
                 previous = key, target, frame
                 continue
-            fresh = guard.capture("navigation_verify")
+            fresh = navigation_frame("navigation_verify")
             if action_layout(fresh) != action_layout(frame):
                 previous = None
                 continue

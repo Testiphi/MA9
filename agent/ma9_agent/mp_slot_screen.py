@@ -49,28 +49,63 @@ def grid_reference(frame, rows, *, suspect=False):
     return tier, is_owned_filter_enabled_visual(frame), wallet["blue_tokens"], wallet["coins"]
 
 
-def _elite_shield(frame, rows):
+_LEAGUE_ICONS_DIGEST = "f04223a551dd6fe9c4f8e0d5e81784f23c8c7ffe06c8e99466c0c62303208293"
+_ELITE_SHIELD_SHA256 = "2b905867bd44f3e296a4e65b5734eea2326aee34b972569bdd995fefd397760d"
+
+
+def _elite_shield_pixels(frame, layout, image_root=None) -> bool:
+    """Verify the inactive 43x40 Elite shield badge at (871, 86), including rescaled 900p/1080p frames."""
+    import os
+    import sys
+    import cv2
+
+    x0, y0, w, h = layout.roi_xywh_to_canvas((871, 86, 43, 40), "center", v_anchor="top")
+    if y0 < 0 or x0 < 0 or y0 + h > frame.shape[0] or x0 + w > frame.shape[1]:
+        return False
+    if hashlib.sha256(frame[y0:y0 + h, x0:x0 + w].tobytes()).hexdigest() == _ELITE_SHIELD_SHA256:
+        return True
+    from .vision import load_template
+    from .vision_nodes import _desktop_storage
+
+    folder = image_root or _desktop_storage(os.getenv("MA9_PROJECT_ROOT"), sys.executable).image_root
+    atlas = load_template(folder, "navigation/multiplayer/league_icons.png", _LEAGUE_ICONS_DIGEST)
+    if atlas is None or atlas.shape != (33, 480, 3):
+        return False
+    tx0, ty0, tw, th = layout.roi_xywh_to_canvas((871, 90, 43, 33), "center", v_anchor="top")
+    observed = frame[ty0:ty0 + th, tx0:tx0 + tw]
+    expected = atlas[:, 330:373]
+    if observed.shape != expected.shape:
+        return False
+    ncc = float(cv2.matchTemplate(observed, expected, cv2.TM_CCOEFF_NORMED)[0, 0])
+    diff = cv2.absdiff(observed, expected)
+    return ncc >= 0.978 and float(diff.mean()) <= 4.8 and float(cv2.blur(diff, (3, 3)).max()) <= 42.0
+
+
+def _elite_shield(frame, rows, *, owned: bool = True, image_root=None):
     from .common_popups import is_modal_top_bar_dimmed
     from .currency_guard import is_forbidden_purchase_visual
 
     token = only(r for r in rows if SPEND.search(compact(r.get("text")).upper()))
-    if not token or compact(token["text"]) != "¥" or price_near(rows, token):
+    if not token or compact(token["text"]) != "¥" or price_near(rows, token, frame=frame):
         return None
-    pt = center(token.get("box"))
-    if not pt or abs(pt[0]-892) > 5 or abs(pt[1]-106) > 5 or max(token["box"][2:]) > 29:
+    layout = layout_of_frame(frame)
+    cx_ref, cy_ref = layout.point_to_canvas((892, 106), "center", v_anchor="top")
+    pt = center(token.get("box"), max_width=frame.shape[1], max_height=frame.shape[0])
+    if not pt or abs(pt[0] - cx_ref) > 5 or abs(pt[1] - cy_ref) > 5 or max(token["box"][2:]) > 29:
         return None
-    # Exact 43x40 inactive elite badge, including the entire suspected glyph
-    # and its border. An overlay, theme change, or one changed pixel vetoes it.
-    if hashlib.sha256(frame[86:126, 871:914].tobytes()).hexdigest() != (
-            "2b905867bd44f3e296a4e65b5734eea2326aee34b972569bdd995fefd397760d"):
+    # Inactive Elite shield badge, verified by exact digest or bundled league_icons sub-template.
+    if not _elite_shield_pixels(frame, layout, image_root=image_root):
         return None
     rest = [r for r in rows if r is not token]
-    evidence = Evidence.read(rest)
-    if (selected_league(frame) is None or not is_owned_filter_enabled_visual(frame)
-            or not evidence.unique((80, 60, 330, 124), {"车辆选择"}, .90)
+    evidence = Evidence.for_frame(rest, frame)
+    tier = selected_league(frame)
+    title_area = layout.bounds_ltrb_to_canvas((80, 60, 330, 124), "left", v_anchor="top")
+    bar_area = layout.bounds_ltrb_to_canvas((765, 68, 1015, 146), "center", v_anchor="top")
+    if (tier is None or tier == League.ELITE or is_owned_filter_enabled_visual(frame) != owned
+            or not evidence.unique(title_area, {"车辆选择"}, .90)
             or "选择参与此赛事的车辆" not in evidence.all_text
-            or any(re.search("[0-9]", w.text) for w in evidence.region((765, 68, 1015, 146), 0))
-            or risk_words(rest) or SPEND.search(spend_text(rest)) or store_grid(rows)
+            or any(re.search("[0-9]", w.text) for w in evidence.region(bar_area, 0))
+            or risk_words(rest) or SPEND.search(spend_text(rest, frame=frame)) or store_grid(rows, frame=frame)
             or re.search("确认|确定|取消|是否|价格|售价|兑换|CONFIRM|CANCEL|PRICE", evidence.all_text)
             or is_modal_top_bar_dimmed(frame) or is_blueprint_modal_open(frame, bgr=True)
             or is_forbidden_purchase_visual(frame)):
@@ -78,12 +113,13 @@ def _elite_shield(frame, rows):
     return rest
 
 
-def position_rows(frame, rows, previous, previous_rows):
+def position_rows(frame, rows, previous, previous_rows, *, owned: bool = True, image_root=None):
     """Only for a navigation gesture on an unchanged list. Never used on detail or at Start."""
     if previous is None or not stationary(previous, frame):
         return rows
-    shield = _elite_shield(frame, rows)
-    if shield and _elite_shield(previous, previous_rows) and selected_league(frame) == selected_league(previous):
+    shield = _elite_shield(frame, rows, owned=owned, image_root=image_root)
+    if (shield and _elite_shield(previous, previous_rows, owned=owned, image_root=image_root)
+            and selected_league(frame) == selected_league(previous)):
         return shield
     return rows
 

@@ -163,7 +163,7 @@ class WorkflowTests(IsolatedMPTest):
         labels = [preset["label"] for preset in self.ui["preset"]]
         self.assertEqual(
             labels,
-            ["一键持续运行", "自定义", "车库扫描", "N74称霸", "特殊赛事", "周末爆冲（赛季）", "条件赛事", "狂飙寻宝", "免费福利", "日常收尾", "推送测试"],
+            ["一键持续运行", "自定义", "车库扫描", "N74称霸", "特殊赛事", "周末爆冲（赛季）", "条件赛事", "狂飙寻宝", "免费福利", "日常收尾", "推送测试", "三项轮转"],
         )
         self.assertEqual(
             [t["label"] for t in self.ui["task"] if t["default_check"]],
@@ -257,7 +257,8 @@ class WorkflowTests(IsolatedMPTest):
 
     def test_only_repeat_fully_confirmed_batches(self):
         def run():
-            return run_batches(self.ctx, ROOT, None, repeat=True, max_rounds=BATCH_SIZE, allow_start_race=True)
+            return run_batches(self.ctx, self.outputs["stats_path"].parent, None,
+                               repeat=True, max_rounds=BATCH_SIZE, allow_start_race=True)
         first = successful()
         reached = dict(status="stopped_target_reached", completed_rounds=2)
         with patch("ma9_agent.mp_runtime.run_mp_repeatable_loop", side_effect=[first, reached]) as loop, \
@@ -391,8 +392,12 @@ class WorkflowTests(IsolatedMPTest):
                 settings = resolve_series(self.ctx, self.argv(event))
                 self.assertTrue(settings.live and settings.repeat)
                 self.assertEqual(settings.limit, limited)
-        row = dict(event_pages=[[dict(reason="fuel_unverified", fuel=[0, 4])]])
-        self.assertTrue(retryable_empty("event_no_recommended_car", row))
+        row = dict(event_pages=[[dict(reason="fuel_unverified", fuel=[0, 4], vehicle_id="zero",
+                                      required_league="小白")]], event_candidates=0, lobby=dict(league="职业"))
+        self.assertTrue(retryable_empty("event_no_available_car", row))
+        self.assertFalse(retryable_empty("event_no_recommended_car", row))
+        self.assertFalse(retryable_empty("event_no_available_car", {}))
+        self.assertTrue(retryable_empty("event_no_available_car", dict(row, mode="mp_weekend", lobby={})))
         self.assertFalse(retryable_empty("event_no_recommended_car", {}))
         self.assertFalse(retryable_empty("stopped_popup_guard", row))
 
@@ -418,7 +423,13 @@ class WorkflowTests(IsolatedMPTest):
                         trial["stats"].update(matches_completed=1, start_operations=1)
                         trial["rounds"][0].update(start_sent=True, returned=True, result_confirmed=True, settled=True)
                     return trial
-                return result(3000) if kw["previous"] else result(100, flow.EMPTY_EVENT)
+                if kw["previous"]:
+                    return result(3000)
+                unavailable = result(100, flow.EMPTY_EVENT)
+                unavailable["rounds"][0].update(mode="mp_weekend", event_candidates=0,
+                                                event_pages=[[dict(vehicle_id="empty", reason="fuel_unverified",
+                                                                   fuel=[0, 4])]])
+                return unavailable
             def classic(*args, **kw):
                 self.assertTrue(kw["rotate_on_empty"])
                 steps.append("classic")
@@ -484,6 +495,9 @@ class WorkflowTests(IsolatedMPTest):
                 trial = result(6000)
                 if case == "empty":
                     trial = result(816, "event_no_available_car")
+                    trial["rounds"][0].update(lobby=dict(title="test", league="职业"), event_candidates=0,
+                                              event_pages=[[dict(vehicle_id="zero", required_league="小白",
+                                                                 reason="fuel_unverified", fuel=[0, 4])]])
                 if case == "risk":
                     trial = result(816, "stopped_popup_guard")
                 if case == "unknown":

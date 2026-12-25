@@ -72,9 +72,9 @@ def league_award(frame, words):
     return button.point, (rating, rank)
 
 
-def _pulsing_closed_badge(frame, point):
+def _pulsing_closed_badge(frame, point, *, require_glint=False):
     """A highlighted reward can certify an adjacent boundary, never a click."""
-    from .vision import control_pixels
+    from .vision import control_pixels, gold_reflection
     x, y = point
     if not (128 <= x <= frame.shape[1]-128 and 26 <= y <= frame.shape[0]-26):
         return False
@@ -83,13 +83,51 @@ def _pulsing_closed_badge(frame, point):
     # warm ramp, bounded on all four sides by the purple card body.
     gold = (r >= 248) & (g >= 207) & (b < 212) & (r-g >= 5) & (g-b >= 33) & (abs(6*g-b-1290) <= 41)
     violet = (b > 72) & (r > 54) & (b-g > 42) & (r-g > 32)
-    return (gold[11:41,28:228].mean() >= .82
-            and min(violet[:2,24:-24].mean(),violet[-2:,24:-24].mean(),
-                    violet[10:42,3:8].mean(),violet[10:42,-8:-3].mean()) > .74)
+    if min(violet[:2,24:-24].mean(),violet[-2:,24:-24].mean(),
+           violet[10:42,3:8].mean(),violet[10:42,-8:-3].mean()) <= .74:
+        return False
+    inner = gold[11:41,28:228]
+    if not require_glint:
+        return inner.mean() >= .82
+    # An oblique reflection sometimes wipes out both characters of 领取.
+    # Only a read-only follow-up may discard such a frame and wait again.
+    import numpy as np
+    gleam = ((r >= 249) & (g >= 244) & (b >= 220) & (r >= g) & (g >= b))[11:41,28:228]
+    # Measure the warm ramp on both sides of the text. The two dark
+    # characters themselves have variable area as the highlight moves.
+    warm = ((r >= 248) & (g >= 207) & (r >= g) & (g >= b)
+            & (abs(6*g-b-1290) <= 41))[11:41,28:228]
+    if (warm.mean() < .85
+            or min(warm[:,:68].mean(), warm[:,-68:].mean()) < .97):
+        return False
+    # The shine can spread across both shoulders. A blank white rectangle
+    # lacks both the remaining yellow tint and the strokes in the middle.
+    band = np.s_[11:41,28:228]
+    tint = g[band] > b[band]
+    if (gold_reflection(b[band], g[band], r[band])
+            and min(tint[:,:68].mean(), tint[:,-68:].mean()) >= .97
+            and (~warm[:,68:-68]).mean() > .05):
+        return True
+    if inner.mean() < .67:
+        return False
+    centers = []
+    for strip in (gleam[:7], gleam[11:18], gleam[-7:]):
+        if not .055 < strip.mean() < .25:
+            return False
+        centers.append(np.nonzero(strip)[1].mean())
+    return all(4 < right-left < 15 for left, right in zip(centers, centers[1:]))
 
 
 def ended_right_card(frame, words, *, allow_pulse=False):
     """Read-only boundary for a final card replaced by a season reward, never a claim."""
+    tab, neighbor = selected_tab_fractions(frame)
+    if tab < .80 or neighbor > .35:
+        return None
+    return _right_card_layout(frame, words, allow_pulse=allow_pulse)
+
+
+def _right_card_layout(frame, words, *, allow_pulse, obscured_tab=False, follow_up=False):
+    """Card geometry alone. Does not verify which tab is selected."""
     from .mp_event_pool import UPPER_TITLES
     from .mp_hub import _countdown
     from .screen_evidence import words_in
@@ -98,12 +136,12 @@ def ended_right_card(frame, words, *, allow_pulse=False):
     if not action_layout(frame) or risk_words(words) or store_grid(words, frame=frame):
         return None
     rows, dx, dy, bottom = _hub_context(words, frame)
-    if ("赛事结束" not in rows.all_text or any(rows.all_text.count(t) != 1 for t in ("领取", "赛事结束", "奖励已就绪"))
+    missing = follow_up and "领取" not in rows.all_text
+    if (any(rows.all_text.count(t) != 1 for t in ("赛事结束", "奖励已就绪"))
+            or (not missing and rows.all_text.count("领取") != 1)
             or PRICE_OR_CONFIRMATION.search(rows.all_text)
-            or not rows.unique((664+dx, 612+bottom, 915+dx, 710+bottom), {"多人", "多人游戏"}, .85)):
-        return None
-    tab, neighbor = selected_tab_fractions(frame)
-    if tab < .80 or neighbor > .35:
+            or (not obscured_tab and not rows.unique(
+                (664+dx, 612+bottom, 915+dx, 710+bottom), {"多人", "多人游戏"}, .85))):
         return None
     world = rows.unique((140+dx, 430+dy, 580+dx, 480+dy), {"世界系列赛"}, .92)
     if not world:
@@ -120,9 +158,27 @@ def ended_right_card(frame, words, *, allow_pulse=False):
             or not rows.unique((x-49, 463+dy, x+50, 503+dy), {"奖励已就绪"}, .92)):
         return None
     button = rows.unique((x-18, 507+dy, x+19, 549+dy), {"领取"}, .95)
-    if (not button or not (_gold_button(frame, button.point) or
-                           (allow_pulse and _pulsing_closed_badge(frame, button.point)))
-            or any(w != button for w in rows.region((x-118, 505+dy, x+119, 550+dy), 0))
+    if missing:
+        if not _pulsing_closed_badge(frame, (x,527+dy), require_glint=True):
+            return None
+        # A diagonal shine may cover just one half of 领取. Only a pending
+        # review can discard such a frame. This is never a button target.
+        fragments = list(rows.region((x-118,505+dy,x+119,550+dy), 0))
+        if fragments:
+            if len(fragments) != 1:
+                return None
+            fragment = fragments[0]
+            offset = {"领":-10, "取":10}.get(fragment.text)
+            if (offset is None or fragment.score < .90 or abs(fragment.x-x-offset) > 4
+                    or abs(fragment.y-527-dy) > 4 or not 14 <= fragment.width <= 26
+                    or not 14 <= fragment.height <= 27):
+                return None
+            button = fragment
+    elif not button or not (_gold_button(frame, button.point)
+                            or (allow_pulse and _pulsing_closed_badge(frame, button.point))
+                            or (follow_up and _pulsing_closed_badge(frame, button.point, require_glint=True))):
+        return None
+    if (any(w != button for w in rows.region((x-118, 505+dy, x+119, 550+dy), 0))
             or any(w.text.startswith(("赛区", "对决", "擂台")) for w in rows.region(
                 (x-125, 75+dy, x+126, 493+dy), 0))):
         return None

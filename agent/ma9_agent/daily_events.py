@@ -11,7 +11,7 @@ import cv2
 
 from . import daily_event_screen as screen
 from .daily_event_tickets import Refill, allows, full_notice, parse_quote
-from .daily_loot import Loot, guard_reason, read_balances, require, solo_time
+from .daily_loot import Loot, SessionFault, game_date, guard_reason, read_balances, read_performance_figures, require, solo_time
 from .daily_recovery import GallerySweep, home_control
 from .mp_control import stopping, touch_swipe
 from .mp_event_screen import _back_arrow
@@ -36,6 +36,7 @@ class Ready:
     fuel: int
     capacity: int
     tickets: int
+    figures: tuple[str, ...] | None = None
 
 
 class HuntResources:
@@ -255,6 +256,7 @@ class DailyEvents(Loot):
 
     def swipe(self, start, end, ms=530):
         self.check()
+        self._frame_valid = False
         self.record("swipe", start=start, end=end)
         require(touch_swipe(self.ctx, start, end, ms), "滑动失败")
         self.read(1.05)
@@ -280,7 +282,7 @@ class DailyEvents(Loot):
         return all(t in self.text for t in ("排名奖励", "排行榜", "金币", "单人奖励"))
 
     def safe(self, cup=False):
-        require(not event_menu_warning(self.frame, self.rows), "活动页有价格、确认提示或商店，未操作")
+        require(not event_menu_warning(self.frame, self.rows), "活动页有价格、确认提示或商店，未操作", kind="spending")
         rows = self.rows
         if cup and self.any_hub() and self.title() in tuple(screen.GRADES):
             def read_line(roi):
@@ -315,7 +317,14 @@ class DailyEvents(Loot):
                             and not guard_reason(self.frame, reread) and "车辆选择" in "".join(w["text"] for w in reread)
                             and read_balances(self.frame, reread) == balance, "车辆列表疑似价格仍未排除")
             return
-        require(not reason, f"检测到{reason}，未操作")
+        if reason:
+            if re.search(r"登录|顶号|其他设备|另一台设备|并行存取|账号|concurrent_login|account_conflict", reason):
+                kind = "session"
+            elif re.search(r"网络|连接|断开|服务器|connection_error|server_", reason):
+                kind = "network"
+            else:
+                kind = "spending"
+            raise SessionFault(f"检测到{reason}，未操作", kind)
 
     def _wait_for_trial_shelf(self):
         """After a tile moves, require two completely clean native captures.
@@ -534,7 +543,7 @@ class DailyEvents(Loot):
                     self.record("detail_return_verified", reads=attempt+1, price=cost)
                     return True
             previous, previous_frame = cost, self.frame.copy()
-        raise RuntimeError("车辆详情按钮未稳定，未返回或发车")
+        raise SessionFault("车辆详情按钮未稳定，未返回或发车", "transient")
 
     def home_to_gallery(self, *, allow_hub=True):
         def arrived():
@@ -571,7 +580,7 @@ class DailyEvents(Loot):
         if arrived():
             return
         if not allow_hub:
-            raise RuntimeError("未能安全返回每日赛事列表")
+            raise SessionFault("未能安全返回每日赛事列表", "transient")
         if not self.button("可领取", self._bounds((390, 350, 880, 480), "center", "center")):
             from .navigation import recover_navigation
             require(recover_navigation(self.ctx, self.bundle_root, "daily"), "无法确认每日赛事入口")
@@ -590,7 +599,7 @@ class DailyEvents(Loot):
                 self.read(3 if selected else 1.1)
             else:
                 self.read(.45)
-        raise RuntimeError("未进入每日赛事列表")
+        raise SessionFault("未进入每日赛事列表", "transient")
 
     def enter_point(self):
         return self._active_enter_button() if self.wanted(self.title(True)) else None
@@ -642,7 +651,7 @@ class DailyEvents(Loot):
                 self.check()
                 return
             last = snapshot
-        raise RuntimeError("交接前未连续确认每日赛事列表、余额和活动票数")
+        raise SessionFault("交接前未连续确认每日赛事列表、余额和活动票数", "transient")
 
     def _card_meter(self):
         # No numeric ticket value leaves this path. Never applies to a return,
@@ -1049,17 +1058,54 @@ class DailyEvents(Loot):
         self.hub_issue = "活动、票数、余额或进度连续两次读取不一致"
         return Hub(self.title(), price, amount, balance, goals)
 
-    def stable_hub(self):
+    def verified_car(self):
+        """Native car identity snapshot (including four performance figures and the exact verified frame)."""
+        ready = getattr(self, "ready", None)
+        shown = getattr(self, "car_frame", None)
+        if shown is None:
+            shown = getattr(self, "frame", None)
+        return dict(
+            figures=getattr(ready, "figures", None) if ready else getattr(self, "car_figures", None),
+            rating=getattr(ready, "rating", None) if ready else None,
+            capacity=getattr(ready, "capacity", None) if ready else None,
+            fuel=getattr(ready, "fuel", None) if ready else None,
+            tickets=getattr(ready, "tickets", None) if ready else None,
+            price=getattr(getattr(self, "base", None), "price", None),
+            shown=shown,
+            day=getattr(self, "verified_day", None),
+        )
+
+    def stable_hub(self, *, steady=2, on_hub=None):
+        need = max(2, int(steady))
         previous = None
+        streak = 0
+        prev_start = None
         shifted = None
-        for attempt in range(9):
+        for attempt in range(9 if need <= 2 else 9 + (need - 2) * 2):
             if attempt:
                 self.read(.42)
             if self.hub_button() and self.ranking():
                 require(attempt < 2, "排名奖励无法切换到单人奖励")
                 self._show_solo_rewards()
             hub = self.observe_hub()
-            if hub and hub == previous:
+            start_at = getattr(self, "captured_start_at", None)
+            done_at = getattr(self, "captured_at", None)
+            if start_at is None:
+                start_at = done_at
+            if on_hub is not None:
+                on_hub(hub, start_at, done_at)
+            if getattr(self, "_frame_valid", True) is False:
+                previous, streak, prev_start = None, 0, None
+                continue
+            gap = (prev_start is not None and done_at is not None and done_at - prev_start > 5.0)
+            if hub and hub == previous and not gap:
+                streak += 1
+            elif hub:
+                previous, streak = hub, 1
+            else:
+                previous, streak = None, 0
+            prev_start = start_at if hub else None
+            if hub and streak >= 2:
                 self.event = hub.title
                 badges = screen.hunt_badges(self.frame, self.rows) if self.hunt else {}
                 if (self.hunt and not shifted and hub.title == screen.MACH and attempt < 5
@@ -1071,12 +1117,15 @@ class DailyEvents(Loot):
                     shifted = hub
                     self.swipe(self._pt((1095, 368), "center", "center"),
                                self._pt((272, 368), "center", "center"), 625)
-                    previous = None
+                    previous, streak, prev_start = None, 0, None
+                    continue
+                if streak < need:
                     continue
                 if shifted:
                     require(hub.title == shifted.title and hub.price == shifted.price
                             and hub.balance == shifted.balance and shifted.tickets <= hub.tickets <= shifted.tickets+1,
                             "查看寻车包后赛事状态变化")
+                self.verified_day = game_date().isoformat()
                 if getattr(self.args, "evidence", False):
                     self.save()
                 self.record("hub", **asdict(hub), schedule=screen.rotation(self.grade, hub.goals))
@@ -1090,13 +1139,13 @@ class DailyEvents(Loot):
                         self.note(f"可见寻车包条件已达成 {sum(badges.values())}/{len(badges)}"
                                   + (f"，未达成 {missing}" if missing else ""))
                 return hub
-            previous = hub
             if (not hub and not self.hunt and self.hub_button() and attempt in (1, 4)
                     and "蓝币" not in self.text and "最佳用时" in self.text):
                 self.safe(cup=True)
                 self.swipe(self._pt((242, 402), "center", "center"),
                            self._pt((1110, 402), "center", "center"))
-        raise RuntimeError(f"{self.label} · {self.hub_issue} · 帧 {self.n}")
+                previous, streak, prev_start = None, 0, None
+        raise SessionFault(f"{self.label} · {self.hub_issue} · 帧 {self.n}", "transient")
 
     def car_list(self):
         return self.garage_visible() and "车辆选择" in self.text
@@ -1372,10 +1421,11 @@ class DailyEvents(Loot):
                         tickets=tickets, balance_read=bool(balance), field=self.detail_issue,
                         detail=det.to_dict() if det else None)
             return None
-        require(balance == self.base.balance, "开赛前蓝币或金币与赛事页不符")
+        require(balance == self.base.balance, "开赛前蓝币或金币与赛事页不符", kind="wallet")
         require(self.base.tickets <= tickets <= self.base.tickets+1, "票数与赛事页不符")
         self.detail_issue = "车辆详情连续两次读取不一致"
-        return Ready(car, rating, det.fuel_cur, det.fuel_max, tickets), cost, unlimited
+        figures = read_performance_figures(self.frame, self.rows)
+        return Ready(car, rating, det.fuel_cur, det.fuel_max, tickets, figures=figures), cost, unlimited
 
     def verify_car(self, car):
         self.plate_proof = screen.ScrollingTitle()
@@ -1405,14 +1455,17 @@ class DailyEvents(Loot):
                     self.save()
                 self.car_detail = dict(vehicle_title=car, rating=ready.rating)
                 self.fuel_detail = dict(fuel_cur=ready.fuel, fuel_max=ready.capacity)
+                self.car_figures = ready.figures
+                self.car_frame = self.frame
+                self.verified_day = game_date().isoformat()
                 self.note(f"{car} · {ready.rating} 分 · 油 {ready.fuel}/{ready.capacity} · "
                           f"票 {ready.tickets}/10 · 单场 {self.base.price} 票")
                 return True
             prev = ready
-        raise RuntimeError(f"{self.label} · {car} · {self.detail_issue} · 帧 {self.n}")
+        raise SessionFault(f"{self.label} · {car} · {self.detail_issue} · 帧 {self.n}", "transient")
 
     def changed_refill_hub(self, before):
-        raise RuntimeError("补票前赛事或票数变化")
+        raise SessionFault("补票前赛事或票数变化", "transient")
 
     def refill_tickets(self):
         self.refill.check()
@@ -1455,7 +1508,7 @@ class DailyEvents(Loot):
                     break
             last = quote
         else:
-            raise RuntimeError("没有连续确认左侧蓝币补满选项，未扣款")
+            raise SessionFault("没有连续确认左侧蓝币补满选项，未扣款", "spending")
         if getattr(self.args, "evidence", False):
             self.save()
         self.check()
@@ -1482,7 +1535,7 @@ class DailyEvents(Loot):
                 break
             last = pos
         else:
-            raise RuntimeError("未确认满票提示和扣款，保留账本，禁止重复补票")
+            raise SessionFault("未确认满票提示和扣款，保留账本，禁止重复补票", "wallet")
         after = self.stable_hub()
         self.refill.confirm(path, before, after, quote)
         if self.hunt:
@@ -1588,8 +1641,9 @@ class DailyEvents(Loot):
         self.hub_frames += 1
         return self.hub_frames >= 3
 
-    def stable_hub_balance(self, before=None):
-        self.after = self.stable_hub()
+    def stable_hub_balance(self, before=None, *, steady=2, on_balance=None):
+        on_hub = (lambda hub, start, done: on_balance(hub and hub.balance, start, done)) if on_balance else None
+        self.after = self.stable_hub(steady=steady, on_hub=on_hub)
         return self.after.balance
 
     def recheck_receipt(self):

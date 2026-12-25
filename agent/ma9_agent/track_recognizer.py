@@ -623,6 +623,17 @@ class TrackRecognizer:
                     observed_lines=observed_lines,
                 )
 
+        # The Osaka banner can mix simplified and traditional cherry glyphs.
+        # Bind the complete title to its independent city and the catalog's
+        # reviewed alias. Keep the original OCR for the per-race evidence.
+        if resolved_city_hint == "樱花港" and comp == "欢迎来到櫻花港":
+            targets = {p for p in self._by_compact_track.get("欢迎来到樱花港", ()) if p[0] == resolved_city_hint}
+            if targets == {("樱花港", "WELCOME TO OSAKA")}:
+                return self._enrich(
+                    next(iter(targets)), method="exact_cn_variant_with_city", confidence=.98,
+                    raw_text=str(raw_text).strip(), banner_lit=banner_lit, observed_lines=observed_lines,
+                )
+
         # 4. Strip leading CN/EN region header and match tail recursively with city hint
         stripped = strip_leading_region_header(norm)
         if stripped is not None:

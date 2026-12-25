@@ -4,8 +4,7 @@ from __future__ import annotations
 
 from .mp_hub import read_hub, upper_entry
 from .viewport import action_layout, full_frame_roi, layout_of_frame
-from .vision import changed_fraction
-from .device_port import ReceiptOverlay, session_roots
+from .device_port import ReceiptOverlay, capture_page, session_roots
 from .mp_classic_screen import (
     CLASSIC_RATING_THRESHOLDS, MP_INTRO_RATING_ROI_720P, MP_INTRO_BOTTOM_ROI_720P,
     MP_DETAIL_FUEL_ROI_720P, MP_DETAIL_PLAY_BTN_ROI_720P, MP_DETAIL_TD_ON_ROI_720P,
@@ -29,13 +28,14 @@ from .mp_result_screen import (
     ResultObservation, _LOSS_MASKS, _lit_loss_symbol, _verified_loss_result, _finish_identity, _conversion_transition, rating_recheck,
 )
 from .mp_interruptions import (
-    MatchProbe, Probe, Response, confirmed_rejection, recognize_interruption,
+    MatchProbe, Probe, Response, QUEUE_EMPTY, confirmed_rejection, recognize_interruption,
     _interruption, _explicit_control, _match_error_x,
 )
 from .mp_event_rewards import (
-    rating_offer, settlement_button, reward_badge_wait, classic_chest_target,
+    rating_offer, settlement_button, classic_chest_target,
     classic_pack_target, classic_receipt_target, next_classic_chest_league,
-    promotion_recheck, classic_promotion_transition, trial_placement_window, trial_preview_wait,
+    league_carousel_state, league_preview_target, ranked_trial_receipt, verified_trial_payout,
+    promotion_step, promotion_recheck, league_preview_transition, trial_placement_window, trial_preview_wait,
 )
 from .huawei_overlay import candidate as huawei_candidate
 from .navigation import _home_icon, navigation_template, recover_navigation
@@ -51,7 +51,7 @@ import numpy as np
 from .common_popups import (
     PASS_UNLOCK_CHECK, CommonPopupKind, PopupActionKind, classify_common_popup,
     DAILY_AD_CHECK, close_verified_daily_ad, close_verified_pass_unlock, close_verified_refill, confirm_popup,
-    pass_close_candidate,
+    review_pass_sample,
     dismiss_common_popups, find_modal_pink_close_x, is_checkbox_guide, navigation_wait, recheck_dismissal, recheck_hub,
     is_modal_top_bar_dimmed, is_in_race_pause_menu_visual,
 )
@@ -63,6 +63,10 @@ from .mp_event_runtime import EventSession, stop_message
 from .training_tape import TrainingTape
 from .mp_event_screen import CLASSIC_LIMIT
 from .mp_observation import FrameReader
+from .account_conflict import AccountConflictInterruption
+from .settlement_watch import (
+    ResultConnection, ResultInterrupted, SettlementTimeout, SettlementWindow, multiplayer_stop,
+)
 from . import ocr_regions
 from .mp_stats import (
     MPSessionStats,
@@ -301,9 +305,13 @@ def _navigate_home_to_classic_intro(
             if risk_words(cur_words) or store_grid(cur_words, frame=cur_frame):
                 return cur_frame, cur_words, MPLobbyStatus(False, None, "guard")
 
+            from .button_frames import retry_delay
+            hub_attempt = 0
+
             def observe_hub():
-                nonlocal cur_frame, cur_words
-                sleep(.18)
+                nonlocal cur_frame, cur_words, hub_attempt
+                sleep(retry_delay(hub_attempt))
+                hub_attempt += 1
                 if _is_stopping(context):
                     return None
                 cur_frame = capture_fn(context)
@@ -535,6 +543,10 @@ def _verify_match_error(context, frame, capture_fn, ocr_fn, code="server_3"):
         if (_is_stopping(context) or action_layout(frame) != layout
                 or cv2.absdiff(previous, frame[t:b, l:r]).mean() >= 1):
             return None
+    if code == QUEUE_EMPTY:
+        words = ocr_fn(context, frame, full_frame_roi(frame))
+        if _is_stopping(context) or not confirmed_rejection(frame, words, code):
+            return None
     return _match_error_x(frame)
 
 
@@ -571,6 +583,7 @@ def run_mp_repeatable_loop(
     dynamic_reward_mode: str = "avoid_red_trade",
     dynamic_reward_slot: int = 1,
     dynamic_reward_cars: str | Sequence[str] | None = None,
+    reward_choices: Mapping[str, str] | None = None,
     record_race_tape: bool = True,
     upload_race_tape_enabled: bool = False,
     upload_race_tape_url: str | None = None,
@@ -665,6 +678,9 @@ def run_mp_repeatable_loop(
         dynamic_reward_slot,
         preferred_cars=dynamic_reward_cars,
     )
+    if reward_choices:
+        from .mp_reward_options import CatalogPicker
+        reward_picker = CatalogPicker(root, reward_choices)
     target_league_enum = _coerce_league(stop_target_league)
 
     stats = MPSessionStats(coin_run=coin_run)
@@ -730,13 +746,26 @@ def run_mp_repeatable_loop(
     checked_ocr = observations.read
     huawei_balance = None
 
-    def checked_capture(ctx):
+    def capture_panel(ctx):
         frame = observations.capture(ctx)
         if huawei_candidate(frame):
             raise _MPBlocked("huawei_overlay")
         return frame
 
-    io = dict(capture_fn=checked_capture, ocr_fn=checked_ocr, sleep=sleep)
+    def checked_capture(ctx):
+        from .mp_hub import settled_hub_capture
+        frame = capture_panel(ctx)
+        if rotation is not None and rounds and not rounds[-1].get("start_attempted"):
+            frame = settled_hub_capture(frame, lambda:capture_panel(ctx), sleep)
+            if frame is None:
+                rounds[-1]["hub_capture_timeout"] = True
+                raise _MPBlocked("event_entry_changed")
+        return frame
+
+    def page_capture(ctx):
+        return capture_page(checked_capture, ctx)
+
+    io = dict(capture_fn=page_capture, ocr_fn=checked_ocr, sleep=sleep)
     controls = None
     if allow_start_race and auto_enable_td and race_runner_fn is None:
         from .drive_recovery import DriveSession
@@ -788,6 +817,11 @@ def run_mp_repeatable_loop(
             if value is not None and samples[-2:] == [value, value]:
                 jump = stats.blue_tokens_latest is not None and abs(value - stats.blue_tokens_latest) >= 1000
                 if (not jump and value >= 1000) or samples[-3:] == [value] * 3:
+                    # A rolling coin counter may lag a stable token balance.
+                    # Keep the original four-frame budget, never defer a debit.
+                    if (stage == "post_race" and coin_values[-2] != coin_values[-1]
+                            and stats.blue_tokens_latest is not None and value >= stats.blue_tokens_latest):
+                        continue
                     break
         coins = coin_values[-1] if coin_values[-1] == coin_values[-2] else None
         stats.observe_currencies(coins=coins, readings=samples, stage=stage)
@@ -892,6 +926,11 @@ def run_mp_repeatable_loop(
 
         return read_mp_lobby_status(labels, frame=image, bundle_root=root, read_score=read_score)
 
+    def guard_stop(check_name):
+        """Keep the stable status for callers and the failed check for diagnosis."""
+        row["guard_check"] = check_name
+        return "stopped_popup_guard"
+
     def prepare():
         frame = checked_capture(context)
         if len(rounds) == 1 and observations.native:
@@ -926,7 +965,7 @@ def run_mp_repeatable_loop(
                         if point:
                             row["network_target"] = point
                             return "network_error"
-                    return "stopped_popup_guard"
+                    return guard_stop("entry_popups")
                 # The popup classifier just read this clean frame. Never reuse it after a tap.
                 frame = observations.clean_frame(context)
                 transitioning = transitioning or bool(pop.handled_count)
@@ -945,6 +984,24 @@ def run_mp_repeatable_loop(
         for step in range(3):
             listed = selected_league(frame)
             if listed is not None:
+                # Back shares its location with Pause. A transient tab hit
+                # during the intro wipe is not evidence of an open list.
+                from .screen_evidence import merged
+                from .screen_risk import PRICE_OR_CONFIRMATION, risk_words, store_grid
+                for sample_index in range(2):
+                    if sample_index:
+                        sleep(.30)
+                        frame = checked_capture(context)
+                    labels = checked_ocr(context, frame, full_frame_roi(frame))
+                    if mp_navigation_blocked(frame, labels):
+                        return "race_in_progress"
+                    if (risk_words(labels) or PRICE_OR_CONFIRMATION.search(merged(labels))
+                            or store_grid(labels, frame=frame)
+                            or classify_common_popup(labels, frame=frame, allow_settlement=True)):
+                        return guard_stop("entry_changed")
+                if selected_league(frame) != listed:
+                    continue
+                check()
                 row["initial_list_league"] = listed.label
                 if not _tap(context, *layout_of_frame(frame).point_to_canvas(MP_DETAIL_BACK_TAP_720P, "left")):
                     return "intro_back_failed"
@@ -966,7 +1023,7 @@ def run_mp_repeatable_loop(
                         return "race_in_progress"
                     frame, words, clear = _intro_observation(context, frame, words, **io)
                     if not clear:
-                        return "stopped_popup_guard"
+                        return guard_stop("entry_not_clear")
                     sleep(intro_delay)
                     frame = checked_capture(context)
                     words = checked_ocr(context, frame, full_frame_roi(frame))
@@ -974,7 +1031,7 @@ def run_mp_repeatable_loop(
                         return "race_in_progress"
                     frame, words, clear = _intro_observation(context, frame, words, **io)
                     if not clear:
-                        return "stopped_popup_guard"
+                        return guard_stop("entry_not_clear")
                     lobby = observed_lobby(words, frame)
                     if lobby.on_intro_screen:
                         break
@@ -990,7 +1047,7 @@ def run_mp_repeatable_loop(
                             break
                         probe = checked_ocr(context, frame, full_frame_roi(frame))
                         if classify_common_popup(probe, frame=frame, allow_settlement=True):
-                            return "stopped_popup_guard"
+                            return guard_stop("entry_interrupted")
                         if read_mp_lobby_status(probe, frame=frame).on_intro_screen:
                             break
                     else:
@@ -1000,6 +1057,7 @@ def run_mp_repeatable_loop(
                 if not lobby.on_intro_screen:
                     if selected_league(frame) is not None:
                         continue
+                    row["intro_navigation_failure"] = lobby.league_source
                     return "intro_navigation_failed"
             required = {"target_rank": lobby.rank_position, "target_rating": lobby.rating,
                         FULL_AND_LEAGUE: lobby.milestone_score,
@@ -1056,7 +1114,7 @@ def run_mp_repeatable_loop(
             if hit and not trial:
                 row["stop_reason"] = reason
                 return "stopped_target_reached"
-            entered, frame = _enter_car_list_from_intro(context, intro_frame=fresh, capture_fn=checked_capture, sleep=sleep)
+            entered, frame = _enter_car_list_from_intro(context, intro_frame=fresh, capture_fn=page_capture, sleep=sleep)
             if not entered or selected_league(frame) is None:
                 return "car_list_entry_failed"
             row["list_league"] = selected_league(frame).label
@@ -1065,13 +1123,13 @@ def run_mp_repeatable_loop(
 
     def dismiss_refill(frame, words, stage):
         if row.get("refill_close"):
-            return "stopped_popup_guard"
+            return guard_stop("refill_repeated")
         failure = close_verified_refill(context, frame, words, **io)
         check()
         row["refill_close"] = failure or "verified_x_only"
         event("refill_close", stage=stage, outcome=row["refill_close"])
         if failure:
-            return "stopped_popup_guard"
+            return guard_stop("refill_close")
         stats.record_popups_dismissed()
         if row["start_attempted"]:
             # A dismissed dialog is not evidence that the server rejected Start.
@@ -1090,19 +1148,21 @@ def run_mp_repeatable_loop(
         log("已关闭补充弹窗，重新核对段位和余额后换车")
         return "refill_reselect"
 
-    def verified_refusal(frame, words, point):
-        try:
-            return settlement_button(frame, words, point) == "skip_ad"
-        except GuardHalt:
-            return False
-
-    def settle():
+    def settle(window):
+        from .mp_dynamic_reward import panel_ocr_image, wait_panel_glint
+        from .mp_event_rewards import _promotion_proof, classic_reward_ready
+        from .mp_promotion_cards import PromotionPages
+        from .vision_nodes import recognition_storage
+        reward_storage = getattr(context, "storage", None) or recognition_storage(context)
         from .screen_evidence import merged
         nonlocal errors
-        candidate = None
+
+        prior_wallet = dict(stats.balance_snapshots[-1]) if stats.balance_snapshots else {}
+        currency_award = None
         settlement_guides = set()
         popup_attempts = 0
         chest_continue = False
+        pages = PromotionPages()
         rating_pending = rating_clean = None
         conversion = None
         for observation in range(152):
@@ -1110,35 +1170,51 @@ def run_mp_repeatable_loop(
             # Give the existing stable-return checks up to eight passive frames.
             limit = 48 if (row.get("promotion_chest") or row.get("series_reward_opening")) else 30
             # Seeing a dimmed preview never extends ordinary input authority.
-            preview_wait = row.get("promotion_preview_reads") and not row.get("promotion_claimed")
+            # The trial has no classic chest. Its normal receipt checks resume
+            # only after the preview itself passed all three frames and closed.
+            preview_wait = row.get("promotion_preview_reads") and not (
+                row.get("league_preview_closed") if series else row.get("promotion_claimed"))
             placement_wait = bool(series and not conversion and trial_placement_window(row))
-            passive = observation >= limit or bool(row.get("promotion_claimed") or preview_wait)
+            # A verified ranked preview can close at the end of the ordinary
+            # input budget. Only the adjacent tier's earned chain may follow.
+            ranked_receipt = bool(series and not conversion and ranked_trial_receipt(row))
+            passive = observation >= limit or bool(row.get("promotion_claimed") or preview_wait or ranked_receipt)
             if row.get("promotion_claimed"):
                 # Three earned chests can animate for over twenty seconds.
                 # Keep normal input deadlines. The final eight reads are passive.
-                if observation >= 144 and not candidate:
+                if observation >= 144 and not window.returning:
                     break
             elif preview_wait:
-                if observation >= 48 and not candidate:
+                if observation >= 48 and not window.returning:
                     break
-            elif placement_wait:
-                if observation >= 64 and not candidate:
+            elif placement_wait or ranked_receipt:
+                if observation >= 64 and not window.returning:
                     break
             elif passive and (observation >= limit + 8 or not row["result_confirmed"]
-                              or (not candidate and not popup_attempts)):
+                              or (not window.returning and not popup_attempts)):
                 break
             row["settlement_observations"] = observation + 1
-            sleep(0.60 if candidate else 0.32)
+            sleep(0.60 if window.returning else 0.32)
+            window.poll()
+            window.stage = "reward" if row["result_confirmed"] else "result"
             frame = checked_capture(context)
             if is_race_hud_alive(frame, bgr=True).alive:
-                candidate = None
+                window.hold("race_hud")
                 continue
-            words = checked_ocr(context, frame, full_frame_roi(frame))
+            # A weak glyph on a proven trade strip discards that entire frame.
+            # Only the next fresh view can benefit from same-page contrast.
+            image = (panel_ocr_image(frame, reward_storage)
+                     if row.get("trade_glint_reads") and not row.get("dynamic_reward_claimed") else frame)
+            words = checked_ocr(context, image, full_frame_roi(frame))
+            if window.inspect_page(frame, words):
+                rating_clean = None
+                continue
             det = classify_common_popup(words, frame=frame, allow_settlement=True,
                                         dynamic_reward_picker=reward_picker)
             if (row["result_confirmed"] and not conversion and not passive
                     and rating_recheck(row, frame, words, det)):
-                rating_pending, rating_clean, candidate = _finish_identity(words, frame=frame), None, None
+                rating_pending, rating_clean = _finish_identity(words, frame=frame), None
+                window.hold("rating_price")
                 event("rating_price_recheck", confidence=row["rating_price_confidence"][-1])
                 if len(row["rating_price_confidence"]) == 1:
                     log("评级变化疑似被读成价格，暂停操作并重新识别")
@@ -1150,131 +1226,198 @@ def run_mp_repeatable_loop(
                         or settlement_button(frame, words, det.target) != "standings"):
                     if det:
                         row["popup_outcome"] = det.to_dict()
-                    return "stopped_popup_guard"
+                    return guard_stop("rating_identity")
                 if rating_clean != det.target:
                     rating_clean = det.target
+                    window.hold("rating_pair")
                     continue
                 rating_pending = None
-            if (row["result_confirmed"] and not conversion and not passive
-                    and row.get("reward_badge_rechecks", 0) < 4 and reward_badge_wait(words, det, frame=frame)):
-                row["reward_badge_rechecks"] = row.get("reward_badge_rechecks", 0) + 1
-                event("reward_badge_recheck", retry=row["reward_badge_rechecks"])
-                candidate = None
+            if (row["result_confirmed"] and not conversion
+                    and window.wait_artwork(frame, words, det, allow_badge=not passive)):
+                reason = window.waiting
+                row[reason + "_rechecks"] = window.waits[reason]
+                event(reason + "_recheck", retry=window.waits[reason])
                 continue
+            # A free, already-earned reveal has its own explicit footer. Never
+            # turn an ad, a choice or the passive conversion notice into Skip.
+            if (not conversion and "点击任意位置跳过" in merged(words)
+                    and (not det or det.kind == CommonPopupKind.REWARD_ANIMATION)
+                    and (not passive or (row.get("promotion_claimed") and observation < 144))
+                    and _promotion_proof(row) and not row.get("purchase_guard")
+                    and (classic_reward_ready(row) or row.get("event_last_continue") == "skip_ad")):
+                target = pages.reveal.observe(observation, frame, words, capture=lambda: checked_capture(context))
+                if target:
+                    check()
+                    if not _tap(context, *target):
+                        return "settlement_click_failed"
+                    row["animation_skips"] = row.get("animation_skips", 0) + 1
+                    if series:
+                        # A verified reveal consumes the observation before
+                        # ResultObservation.read below. Keep the same bounded
+                        # opening window as a reveal allowed to play through.
+                        row["series_reward_opening"] = True
+                    event("reward_animation_skipped", target=target)
+                    continue
             if (not det and rating_offer(words, frame=frame)) or (det and det.kind == CommonPopupKind.REWARD_ANIMATION):
-                candidate = None
+                window.hold("animation")
                 continue
+            if not det and "点击任意位置跳过" in merged(words):
+                from .passive_screen import reward_reveal
+                if reward_reveal(frame, words):
+                    window.hold("reveal")
+                    continue
             if (chest_continue and row["result_confirmed"] and stats.blue_tokens_latest is not None
                     and _conversion_transition(det, words)):
                 conversion = det
                 row["conversion_wait"] = 0
                 event("promotion_conversion_wait")
-                candidate = None
+
             chest_continue = False
             if conversion:
                 # After this guard the rest of settlement is strictly read-only.
                 # A persistent prompt, new popup or missing balance cannot count.
+                window.stage = "conversion"
                 row["conversion_wait"] += 1
                 if (row["conversion_wait"] > 6 or (det and not _conversion_transition(det, words))
                         or mp_navigation_blocked(frame, words)):
                     row["popup_outcome"] = (det or conversion).to_dict()
-                    return "stopped_popup_guard"
+                    return guard_stop("conversion_transition")
                 if det or not (series.returned(frame, words) if series
                                else read_mp_lobby_status(words, frame=frame).on_intro_screen):
-                    candidate = None
+                    window.hold("conversion")
+                    continue
+            if (not conversion and det and observation < 48
+                    and (not series or ("赛季完赛奖励" in merged(words) and not placement_wait))):
+                if league_preview_transition(frame, words, det, row):
+                    row["promotion_preview_reads"] = row.get("promotion_preview_reads", 0) + 1
+                    event("promotion_preview_wait", read=row["promotion_preview_reads"])
+                    window.hold("promotion_preview")
+                    continue
+            if not passive and not conversion and det:
+                carousel = league_carousel_state(frame, words, det, row)
+                if carousel == "blocked":
+                    row.update(popup_outcome=det.to_dict(), popup_failure="league_carousel_unverified")
+                    return guard_stop("league_carousel")
+                if carousel:
+                    row["league_intro_reads"] = row.get("league_intro_reads", 0) + 1
+                    event("league_intro_wait", read=row["league_intro_reads"], phase=carousel)
+                    window.hold("league_intro")
+                    continue
+            if (not conversion and det and observation < limit
+                    and not row.get("promotion_claimed")):
+                if ("赛季完赛奖励" in merged(words) and (not series or not placement_wait)
+                        and det.reason == "settlement_congrats_free_rewards"):
+                    window.stage = "promotion"
+                    target = league_preview_target(context, row, frame, words, det, **io)
+                    if target is None:
+                        row.update(popup_outcome=det.to_dict(), popup_failure="league_preview_unverified")
+                        return guard_stop("league_preview")
+                    check()
+                    if not _tap(context, *target):
+                        return "settlement_click_failed"
+                    row["league_preview_closed"] = True
+                    event("league_preview_closed", target=target)
+                    stats.record_popups_dismissed()
+                    sleep(.85)
                     continue
             # The placement chests may arrive after the normal input deadline.
             # A bounded reveal window authorizes only the next proved tier or
             # a distinct verified receipt, never a generic popup or a skip.
-            if not series and not conversion and observation < 144 and det:
-                if observation < 48 and classic_promotion_transition(frame, words, det, row):
-                    row["promotion_preview_reads"] = row.get("promotion_preview_reads", 0) + 1
-                    event("promotion_preview_wait", read=row["promotion_preview_reads"])
-                    candidate = None
-                    continue
-                title = merged(words)
-                claim = ("晋级宝箱" in title or "晋级奖励" in title
-                         or (row.get("promotion_observed") and "领取" in title))
-                receipt = (row.get("promotion_claimed") and det.reason == "settlement_congrats_free_rewards")
-                waiting = row.get("promotion_claimed") and det.reason == "reward_spend_overlay"
-                if waiting or ((claim or receipt) and det.kind == CommonPopupKind.SETTLEMENT_CONTINUE):
-                    target = None
-                    if det.kind == CommonPopupKind.SETTLEMENT_CONTINUE:
-                        verify = classic_chest_target if claim else classic_receipt_target
-                        target = verify(context, row, frame, words, det, **io)
-                    if target is None:
-                        if (row.get("promotion_rechecks", 0) < 12
-                                and promotion_recheck(frame, words, det, row)):
-                            row["promotion_rechecks"] = row.get("promotion_rechecks", 0) + 1
-                            candidate = None
-                            event("promotion_recheck", retry=row["promotion_rechecks"])
-                            sleep(.42)
-                            continue
-                        row.update(popup_outcome=det.to_dict(), popup_failure="promotion_unverified")
-                        return "stopped_popup_guard"
-                    check()
-                    if not _tap(context, *target):
-                        return "settlement_click_failed"
-                    if claim:
-                        league = next_classic_chest_league(row)
-                        row.setdefault("promotion_claims", []).append(league)
-                        row.update(promotion_observed=True, promotion_claimed=True)
-                        event("promotion_claimed", league=league, target=target)
-                    else:
-                        kind = ("parts" if "进口零件" in title and "升级" in title else
-                                "coins" if "金币" in title and "图纸" not in title else "cards")
-                        row["promotion_receipt"] = kind
-                        row.setdefault("promotion_receipts", []).append(kind)
-                        chest_continue = True
-                        event("promotion_receipt", page=kind, target=target)
-                    stats.record_popups_dismissed()
-                    candidate = None
-                    sleep(.85)
-                    continue
-            if (not series and not conversion and det and row.get("multiplier_declined")
-                    and not row.get("promotion_observed") and det.reason == "settlement_congrats_free_rewards"
-                    and merged(words).count("交易价格") >= 3):
+            step = (promotion_step(row, words, det)
+                    if not series and not conversion and observation < 144 and det else None)
+            if step:
+                window.stage = "promotion"
+                target, receipt_proof = None, {}
+                if step == "chest":
+                    target = classic_chest_target(context, row, frame, words, det, **io)
+                elif step in ("cards", "coins", "parts"):
+                    target = classic_receipt_target(context, row, frame, words, det,
+                                                    evidence=receipt_proof, pages=pages, **io)
+                if target is None:
+                    if (row.get("promotion_rechecks", 0) < 12
+                            and promotion_recheck(frame, words, det, row)):
+                        row["promotion_rechecks"] = row.get("promotion_rechecks", 0) + 1
+                        window.hold("promotion_control")
+                        event("promotion_recheck", retry=row["promotion_rechecks"])
+                        sleep(.42)
+                        continue
+                    row.update(popup_outcome=det.to_dict(), popup_failure="promotion_unverified")
+                    return guard_stop("promotion")
+                check()
+                if not _tap(context, *target):
+                    return "settlement_click_failed"
+                if step == "chest":
+                    league = next_classic_chest_league(row)
+                    row.setdefault("promotion_claims", []).append(league)
+                    row.update(promotion_observed=True, promotion_claimed=True)
+                    event("promotion_claimed", league=league, target=target)
+                else:
+                    row["promotion_receipt"] = step
+                    row.setdefault("promotion_receipts", []).append(step)
+                    pages.remember(frame)
+                    if "diamond_page" in receipt_proof:
+                        row.setdefault("diamond_pages", []).append(receipt_proof["diamond_page"])
+                    chest_continue = True
+                    event("promotion_receipt", page=step, target=target, **receipt_proof)
+                stats.record_popups_dismissed()
+                sleep(.85)
+                continue
+            if (not series and not conversion and det and classic_reward_ready(row)
+                    and not row.get("promotion_observed") and det.reason == "settlement_congrats_free_rewards"):
                 # During the passive window only this independently proved, earned
                 # receipt may advance. No extra generic popup or retry allowance.
-                target = classic_pack_target(context, row, frame, words, det, **io)
+                receipt = {}
+                target = classic_pack_target(context, row, frame, words, det, evidence=receipt, **io)
                 if target is None:
                     row.update(popup_outcome=det.to_dict(), popup_failure="pack_unverified")
-                    return "stopped_popup_guard"
+                    return guard_stop("pack")
+                currency_award = receipt.get("currencies")
+                if currency_award:
+                    race_coins = (row.get("settlement_rewards") or {}).get("coins_earned")
+                    if (prior_wallet.get("stage") != "detail" or any(type(v) is not int or v < 0 for v in
+                            (race_coins,prior_wallet.get("blue_tokens"),prior_wallet.get("coins")))):
+                        return "event_balance_unverified"
+                    row["milestone_currencies"] = dict(coins=currency_award.coins, blue=sum(currency_award.tokens))
                 check()
                 if not _tap(context, *target):
                     return "settlement_click_failed"
                 row["milestone_pack_closed"] = True
+                chest_continue = True
                 event("milestone_pack_closed", target=target)
                 stats.record_popups_dismissed()
-                candidate = None
                 sleep(1.2)
                 continue
-            if series and not conversion and (not passive or placement_wait):
+            if series and not conversion and (not passive or placement_wait or (ranked_receipt and observation < 64)):
                 if placement_wait and not row.get("event_promotion") and trial_preview_wait(frame, words, det):
-                    candidate = None
+                    window.hold("trial_preview")
                     continue
-                if series.promotion_reward(row, frame, words, det):
+                # Keep the normal earned-animation check inside its original budget.
+                # A late ranked receipt can advance only the claim and final pages.
+                if series.promotion_reward(row, frame, words, det,
+                                           allow_skip=not ranked_receipt or observation < limit):
                     event("trial_promotion_reward", **row["event_promotion"])
-                    candidate = None
                     stats.record_popups_dismissed()
                     continue
                 if row.get("event_promotion"):
+                    window.stage = "promotion"
                     page = series.advance_promotion_receipt(row, frame, words, det)
                     if page:
                         if page != "waiting":
                             event("trial_promotion_receipt", page=page, coins=row.get("trial_coins"))
                             stats.record_popups_dismissed()
-                        candidate = None
+                        if page == "waiting":
+                            window.hold("trial_receipt")
                         continue
             if passive and det:
                 row["popup_outcome"] = det.to_dict()
-                return "stopped_popup_guard"
-            if (det and det.reason == "reward_spend_overlay" and row["race_finished"]
+                return guard_stop("passive_limit")
+            if (det and det.reason in ("unverified_spend","reward_spend_overlay") and row["race_finished"]
                     and row["result_confirmed"] and row.get("trade_glint_reads", 0) < 5):
-                from .mp_dynamic_reward import wait_trade_glint
-                if wait_trade_glint(frame, words, det):
+                if (not series and classic_reward_ready(row)
+                        and not row.get("dynamic_reward_claimed")
+                        and wait_panel_glint(frame,words,det,reward_storage)):
                     row["trade_glint_reads"] = row.get("trade_glint_reads", 0) + 1
-                    candidate = None
+                    window.hold("trade_glint")
                     event("trade_glint_wait", count=row["trade_glint_reads"])
                     continue
             if det and det.reason == "reward_spend_overlay" and row["race_finished"]:
@@ -1303,7 +1446,7 @@ def run_mp_repeatable_loop(
                     second_frame = _next_loss_frame(context, lit, capture_fn=checked_capture, sleep=sleep)
                     if second_frame is None:
                         row["popup_outcome"] = det.to_dict()
-                        return "stopped_popup_guard"
+                        return guard_stop("rating_loss")
                     second_words = checked_ocr(context, second_frame, full_frame_roi(second_frame))
                     second = _verified_loss_result(second_frame, second_words, before, repeat=True)
                     if (second and first[1:] == second[1:]
@@ -1312,7 +1455,7 @@ def run_mp_repeatable_loop(
                         last = _next_loss_frame(context, second_frame, capture_fn=checked_capture, sleep=sleep)
                         if last is None or not _verified_loss_result(last, second_words, before, repeat=True):
                             row["popup_outcome"] = det.to_dict()
-                            return "stopped_popup_guard"
+                            return guard_stop("rating_loss")
                         frame, words, det = second_frame, second_words, second[0]
                         event("rating_loss_verified", before=before, after=second[1], loss=second[2])
             if det:
@@ -1320,33 +1463,35 @@ def run_mp_repeatable_loop(
                     return "settlement_timeout"
                 popup_attempts += 1
                 event("popup", kind=det.kind.value)
-                candidate = None
+
             if det and det.kind == CommonPopupKind.REFILL_MODAL:
                 if series:
                     row["popup_outcome"] = det.to_dict()
-                    return "stopped_popup_guard"
+                    return guard_stop("refill")
                 outcome = dismiss_refill(frame, words, "settlement")
                 if outcome == "result_unknown" and row["result_confirmed"]:
                     continue
                 return outcome
             if det and det.reason == DAILY_AD_CHECK:
+                window.stage = "ad"
                 failure = close_verified_daily_ad(context, frame, first_words=words, **io)
                 event("daily_ad", outcome=failure or "verified_x_only")
                 check()
                 if failure:
                     row.update(popup_outcome=det.to_dict(), popup_failure=failure)
-                    return "stopped_popup_guard"
+                    return guard_stop("daily_ad")
                 stats.record_popups_dismissed()
                 continue
-            det = pass_close_candidate(context, frame, words, det)
+            frame, words, det = review_pass_sample(context, frame, words, det, **io)
             if det and det.reason == PASS_UNLOCK_CHECK:
+                window.stage = "pass"
                 failure = close_verified_pass_unlock(
                     context, frame, det, first_words=words, **io)
                 event("season_pass", outcome=failure or "verified_x_only", target=det.target)
                 check()
                 if failure:
                     row.update(popup_outcome=det.to_dict(), popup_failure=failure)
-                    return "stopped_popup_guard"
+                    return guard_stop("season_pass")
                 stats.record_popups_dismissed()
                 continue
             if det and det.kind == CommonPopupKind.SEASON_UPDATE_CAROUSEL:
@@ -1355,12 +1500,12 @@ def run_mp_repeatable_loop(
                 check()
                 if pop.aborted or pop.handoff_kind or pop.handled_count != 1:
                     row["popup_outcome"] = pop.to_dict()
-                    return "stopped_popup_guard"
+                    return guard_stop("season_update")
                 stats.record_popups_dismissed()
                 continue
             if det and det.kind == CommonPopupKind.IN_RACE_PAUSE_MENU:
                 # Only the active driver can resume and reacquire the HUD.
-                return "stopped_popup_guard"
+                return guard_stop("pause_menu")
             if det and (det.action in (PopupActionKind.ABORT_SAFE, PopupActionKind.HANDOFF_CALLER)
                         or det.kind in (CommonPopupKind.FORBIDDEN_PURCHASE, CommonPopupKind.REFILL_MODAL,
                                         CommonPopupKind.DISCONNECTED_RESULT)):
@@ -1371,7 +1516,7 @@ def run_mp_repeatable_loop(
                     point = _verified_interrupt_target(context, frame, words, det.kind,
                                                        capture_fn=checked_capture, ocr_fn=checked_ocr)
                     if not point:
-                        return "stopped_popup_guard"
+                        return guard_stop("network_target")
                     errors += 1
                     stats.record_restart(f"settlement:{det.kind.value}")
                     event("settlement_network", consecutive=errors)
@@ -1379,19 +1524,20 @@ def run_mp_repeatable_loop(
                         return "network_click_failed"
                     sleep(1.2)
                     continue
-                return "stopped_popup_guard"
+                return guard_stop("popup_policy")
             result = ResultObservation.read(words, frame=frame)
             if series and row["result_confirmed"] and result.opening and not det:
                 # A multi-card reveal can outlast the normal settlement budget.
-                # Never tap the animation or renew the extended limit.
+                # An unproved animation does not renew the extended limit.
                 row["series_reward_opening"] = True
-                candidate = None
+                window.hold("opening")
                 continue
             if row["result_confirmed"] and result.promotion and not row.get("promotion_observed"):
                 row["promotion_observed"] = True
                 event("promotion_observed")
             if result.rewards and not row.get("reward_animation_waited"):
                 row["reward_animation_waited"] = True
+                window.hold("reward_animation")
                 sleep(0.65)
                 continue
             if result.confirmed:
@@ -1404,59 +1550,63 @@ def run_mp_repeatable_loop(
             row["settlement_rewards"].update(result.values)
             if det:
                 if det.kind == CommonPopupKind.STAR_UP_OR_UNLOCK_CAR and (series or row.get("star_deferred")):
-                    return "stopped_popup_guard"
+                    return guard_stop("star_notice")
                 if det.kind in settlement_guides:
+                    window.hold("guide_exit")
                     continue
                 if det.action == PopupActionKind.CHECK_AND_CONFIRM:
                     if det.reason == "settlement_dynamic_reward_pick_one":
+                        window.stage = "choice"
                         from .mp_dynamic_reward import confirm_dynamic
-                        if not row["result_confirmed"] or row.get("dynamic_reward_claimed"):
-                            return "stopped_popup_guard"
-                        failure = confirm_dynamic(context, det, dynamic_reward_picker=reward_picker, **io)
+                        if (not classic_reward_ready(row) or row.get("dynamic_reward_claimed")
+                                or not reward_storage):
+                            return guard_stop("dynamic_reward")
+                        picked_card = {}
+                        failure = confirm_dynamic(context, det, dynamic_reward_picker=reward_picker,
+                                                  receipt=picked_card, storage=reward_storage, **io)
                         if not failure:
                             row["dynamic_reward_claimed"] = True
-                            event("dynamic_reward_claimed", card=det.checkbox_target)
+                            row["dynamic_card"] = picked_card
+                            event("dynamic_reward_claimed", card=picked_card["point"], selection=picked_card)
                     else:
                         failure = confirm_popup(context, det, dynamic_reward_picker=reward_picker, **io)
                     if failure:
                         row["popup_failure"] = failure
-                        return "stopped_popup_guard"
+                        return guard_stop("popup_confirm")
                     if det.kind == CommonPopupKind.STAR_UP_OR_UNLOCK_CAR:
                         row["star_deferred"] = True
                     elif is_checkbox_guide(det):
                         settlement_guides.add(det.kind)
                 elif det.action in (PopupActionKind.CLICK_TARGET, PopupActionKind.CLICK_CLOSE_X) and det.target:
-                    if not recheck_dismissal(context, frame, words, det, **io, allow_settlement=True,
-                                             dynamic_reward_picker=reward_picker):
-                        row["popup_failure"] = "popup_changed"
-                        return "stopped_popup_guard"
-                    if not series and det.kind == CommonPopupKind.SETTLEMENT_CONTINUE and (
-                            rating_offer(words, frame=frame) or det.reason == "settlement_miss_out_skip_ad"):
-                        offer = rating_offer(words, frame=frame)
-                        flag = "ad_declined" if offer else "multiplier_declined"
-                        if row.get(flag) or not verified_refusal(frame, words, det.target):
-                            continue
-                        first_layout = action_layout(frame)
-                        x, y = det.target
-                        refusal = frame[y-20:y+20, x-80:x+80].copy()
-                        fresh = checked_capture(context)
-                        if first_layout is None or action_layout(fresh) != first_layout:
-                            continue
-                        read = checked_ocr(context, fresh, full_frame_roi(fresh))
-                        proof = classify_common_popup(read, frame=fresh, allow_settlement=True)
-                        if (not proof or proof.kind != det.kind or proof.target != det.target
-                                or proof.reason != det.reason or rating_offer(read, frame=fresh) != offer
-                                or changed_fraction(refusal, fresh[y-20:y+20, x-80:x+80]) > .04
-                                or not verified_refusal(fresh, read, det.target)):
-                            continue
-                        row[flag] = True
                     if series and det.kind == CommonPopupKind.SETTLEMENT_CONTINUE:
+                        # The series verifier owns the fresh pair, card proof and final frame.
                         if not series.ready_to_continue(row, frame, words, det.target):
+                            window.hold("continue_control")
                             continue
+                    else:
+                        refusal = None
+                        if det.kind == CommonPopupKind.SETTLEMENT_CONTINUE:
+                            if rating_offer(words, frame=frame):
+                                refusal = "ad_declined"
+                            elif det.reason == "settlement_miss_out_skip_ad":
+                                refusal = "multiplier_declined"
+                        if refusal and row.get(refusal):
+                            continue
+                        if not recheck_dismissal(context, frame, words, det, **io, allow_settlement=True,
+                                                 dynamic_reward_picker=reward_picker):
+                            if refusal:
+                                continue
+                            row["popup_failure"] = "popup_changed"
+                            return guard_stop("dismissal")
+                        if refusal:
+                            row[refusal] = True
                     if not _tap(context, *det.target):
                         return "settlement_click_failed"
-                    chest_continue = (row.get("promotion_chest")
-                                      and det.kind == CommonPopupKind.SETTLEMENT_CONTINUE)
+                    chest_continue = bool(
+                        (row.get("promotion_chest")
+                         or (det.reason == "settlement_congrats_free_rewards" and "交易价格" in merged(words)))
+                        and det.kind == CommonPopupKind.SETTLEMENT_CONTINUE
+                    )
                 else:
                     return "settlement_action_unknown"
                 stats.record_popups_dismissed()
@@ -1481,22 +1631,31 @@ def run_mp_repeatable_loop(
                 listed = selected_league(frame)
                 page = "intro" if lobby.on_intro_screen else ("list" if listed is not None else None)
             if not page:
-                candidate = None
-                # Never tap to skip an animation. Wait for normal popup and
-                # return checks even when a transient lobby preceded it.
+                window.hold("unrecognized_transition")
+                # Unrecognised transitions remain passive, even if a lobby was visible.
                 if (not passive and row.get("promotion_observed") and not row.get("promotion_chest")
                         and result.opening):
                     row["promotion_chest"] = True
                     event("promotion_chest")
                 continue
+            # The lobby may reappear while the earned chest is still loading.
+            # It cannot settle the race before the first receipt arrives.
+            if ("同步中" in merged(words)
+                    or (row.get("promotion_claimed") and not row.get("promotion_receipt"))
+                    or (ranked_receipt and not row.get("event_promotion"))
+                    or (row.get("event_promotion") and not row.get("trial_token_closed"))):
+                window.hold("pending_receipt")
+                continue
             # A late milestone can cover the intro within a fraction of a second.
             # Verify again before and after the currency-only crops, including on
             # the final round when no subsequent prepare() will see the overlay.
-            if candidate != page:
-                candidate = page
+            identity = ((page, lobby.league, lobby.rating, lobby.milestone_score)
+                        if page == "intro" else (page, listed))
+            if not window.returned(identity, required=2):
                 event("return_candidate", page=page)
                 sleep(0.65)
                 continue
+            window.stage = "wallet"
             if balance("post_race", frame, words):
                 return "balance_decreased"
             if row.get("promotion_claimed"):
@@ -1508,7 +1667,7 @@ def run_mp_repeatable_loop(
                     return "event_balance_unverified"
             if conversion and stats.balance_snapshots[-1]["blue_tokens"] is None:
                 row["popup_outcome"] = conversion.to_dict()
-                return "stopped_popup_guard"
+                return guard_stop("conversion_balance")
             sleep(0.35)
             fresh = checked_capture(context)
             fresh_words = checked_ocr(context, fresh, full_frame_roi(fresh))
@@ -1516,15 +1675,17 @@ def run_mp_repeatable_loop(
                                             dynamic_reward_picker=reward_picker)
             if conversion and (overlay or mp_navigation_blocked(fresh, fresh_words)):
                 row["popup_outcome"] = (overlay or conversion).to_dict()
-                return "stopped_popup_guard"
-            overlay = pass_close_candidate(context, fresh, fresh_words, overlay)
+                return guard_stop("conversion_return")
+            # Mission banners can also arrive during the final wallet read.
+            # A verified popup invalidates the candidate and re-enters settlement.
+            _, _, overlay = review_pass_sample(context, fresh, fresh_words, overlay, **io)
             if overlay and overlay.reason in (PASS_UNLOCK_CHECK, DAILY_AD_CHECK):
-                candidate = None
+                window.hold("late_popup")
                 continue
             if overlay and (overlay.action in (PopupActionKind.ABORT_SAFE, PopupActionKind.HANDOFF_CALLER)
                             or overlay.kind in (CommonPopupKind.FORBIDDEN_PURCHASE, CommonPopupKind.REFILL_MODAL)):
                 row["popup_outcome"] = overlay.to_dict()
-                return "stopped_popup_guard"
+                return guard_stop("late_popup")
             if series:
                 latest = series.returned(fresh, fresh_words)
                 stable = bool(latest and latest == lobby and stats.balance_snapshots[-1]["blue_tokens"] is not None)
@@ -1536,10 +1697,30 @@ def run_mp_repeatable_loop(
                     stable = (stable and lobby.league is not None and lobby.milestone_score is not None
                               and (lobby.league, lobby.milestone_score)
                               == (prior_lobby.league, prior_lobby.milestone_score))
-            if overlay or not stable or is_race_hud_alive(fresh, bgr=True).alive:
+            if overlay or not stable or "同步中" in merged(fresh_words) or is_race_hud_alive(fresh, bgr=True).alive:
                 event("return_interrupted", page=page)
-                candidate = None
+                window.hold("return_interrupted")
                 continue
+            if rotation is not None and page == "intro":
+                last_wallet = stats.balance_snapshots[-1]
+                final_wallet = parse_top_bar_currencies(fresh_words, frame=fresh)
+                if any(value is None or value != last_wallet.get(k) for k, value in final_wallet.items()):
+                    window.hold("wallet_changing")
+                    event("return_balance_unstable")
+                    continue
+            if ranked_receipt:
+                if page != "intro" or not verified_trial_payout(
+                        row, lobby, prior_wallet, stats.balance_snapshots[-1],
+                        parse_top_bar_currencies(fresh_words, frame=fresh)):
+                    return "event_balance_unverified"
+                row["trial_promotion_verified"] = True
+            if currency_award:
+                if page != "intro" or not all(currency_award.matches(
+                        prior_wallet["blue_tokens"], prior_wallet["coins"], race_coins,
+                        wallet.get("blue_tokens"), wallet.get("coins"))
+                        for wallet in (stats.balance_snapshots[-1], parse_top_bar_currencies(fresh_words,frame=fresh))):
+                    return "event_balance_unverified"
+                row["milestone_currencies"]["verified"] = True
             # Require a fresh pair on the actual intro. A list return or a
             # retained stats.rating_latest never proves a post-match rating.
             prior = latest if series else prior_lobby
@@ -1556,6 +1737,7 @@ def run_mp_repeatable_loop(
                 row["post_lobby"] = lobby.to_dict()
                 if hit:
                     row["stop_reason"] = reason
+            window.check()
             row.update(returned=True, return_page=page, settled=row["result_confirmed"])
             return "completed" if row["settled"] else "result_unknown"
         return "settlement_timeout"
@@ -1570,8 +1752,9 @@ def run_mp_repeatable_loop(
         previous = None
         from .button_frames import play_pulse, label_state, retry_delay
         from .mp_classic_screen import _DETAIL_PLAY_TOKENS, detail_fuel_rows
-        from .mp_detail_match import (clipped_rating_retry, clipped_pair, rolling_title,
+        from .mp_detail_match import (clipped_rating_retry, clipped_pair, rolling_title, miniature_model,
                                       exact_make_reread, repeated_model_proof, clipped_make_proof, split_score_read)
+        from .selection_runtime import read_ocr_region
         coverage = sel.setdefault("_title_seed", [])
         glyph_pending = False
         require_pair = False
@@ -1579,7 +1762,10 @@ def run_mp_repeatable_loop(
         score_retries = 0
         recovered = None
         limit = 12 if rotation is not None else 8
-        for index in range(limit):
+        scroll_deadline = time.monotonic() + 20
+        index = -1
+        while index + 1 < limit:
+            index += 1
             frame = checked_capture(context)
             words = checked_ocr(context, frame, full_frame_roi(frame))
             det = classify_common_popup(words, frame=frame, allow_settlement=True)
@@ -1587,7 +1773,7 @@ def run_mp_repeatable_loop(
                 return dismiss_refill(frame, words, key), frame, words
             if det:
                 row["popup_outcome"] = det.to_dict()
-                return "stopped_popup_guard", frame, words
+                return guard_stop("detail_popup"), frame, words
             pulse = play_pulse(frame, layout_of_frame(frame).point_to_canvas(
                 MP_DETAIL_START_RACE_TAP_720P, "right", v_anchor="bottom"))
             supplemental = detail_fuel_rows(frame, words, lambda roi: checked_ocr(context, frame, roi),
@@ -1608,12 +1794,23 @@ def run_mp_repeatable_loop(
                 evidence["fuel_reread"] = True
             row[key] = evidence
             glyph_verified, glyph_pending = (repeated_model_proof(
-                observed, sel, ranks, evidence, previous=glyph_pending)
+                observed, sel, ranks, evidence, previous=glyph_pending, frame=None if joined else frame)
                 if failure == "vehicle_changed" else (False, False))
             if glyph_pending:
                 event("verify_model_again", stage=key)
-            if failure in ("vehicle_changed", "unsafe_detail"):
-                complete = rolling_title(observed, sel, ranks, coverage)
+            if failure in ("vehicle_changed", "unsafe_detail") or (
+                    failure is None and not evidence.get("model_and_rating_match")):
+                complete = rolling_title(observed, sel, ranks, coverage, frame=frame)
+                # Only two different, overlapping exact slices establish
+                # motion. Allow a second scroll past the Start-button sweep.
+                # A frozen partial name keeps the original timeout.
+                if rotation is not None and coverage and coverage[3] >= 2:
+                    limit = max(limit, 32)
+                    # Fast OCR can exhaust 32 samples before the name wraps.
+                    # Budget by elapsed time only while seeing the same moving
+                    # plate. Cap reads even for a stalled clock.
+                    if index+1 == limit and limit < 80 and time.monotonic() < scroll_deadline:
+                        limit += 1
                 if (failure == "vehicle_changed" and sel.get("_edge_seed")
                         and clipped_make_proof(observed, sel, ranks)):
                     evidence.update(title_match=True, repeated_edge_make=True)
@@ -1624,12 +1821,23 @@ def run_mp_repeatable_loop(
                         and exact_make_reread(observed, sel, ranks)):
                     evidence.update(title_match=True, repeated_make_match=True)
                     failure = None
-                elif complete and failure == "vehicle_changed":
-                    evidence.update(title_match=True, scrolling_frames=coverage[3])
+                elif complete and failure in (None, "vehicle_changed"):
+                    evidence.update(title_match=True, model_and_rating_match=True, scrolling_frames=coverage[3])
                     failure = None
+                elif (rotation is not None and failure is None and evidence.get("title_match")
+                      and not joined and not evidence.get("model_and_rating_match")):
+                    def title_line(roi):
+                        check()
+                        return read_ocr_region(context, frame, roi, model="english_v4", only_rec=True)
+
+                    full = miniature_model(frame, words, sel, ranks, title_line)
+                    if full:
+                        evidence.update(model_and_rating_match=True, miniature_model=full)
+                        require_pair = True
             else:
                 coverage.clear()
-            decision = resolve_detail(failure, evidence, observed, sel, ranks, previous, index)
+            decision = resolve_detail(failure, evidence, observed, sel, ranks, previous, index,
+                                      limit=limit, frame=frame)
             if (decision.failure == "rating_changed" and not evidence.get("title_match")
                     and clipped_pair(sel, evidence) and index <= 5 and score_retries < 2):
                 score_retries += 1
@@ -1735,12 +1943,12 @@ def run_mp_repeatable_loop(
             if purchase_frame is not None:
                 return "passive_only"
             if not row.get("start_sent") or verdict.popup.kind in matching_guides:
-                return "stopped_popup_guard"
+                return guard_stop("mechanic_tip")
             failure = confirm_popup(context, verdict.popup, **io)
             check()
             if failure:
                 event("mechanic_tip_blocked", reason=failure)
-                return "stopped_popup_guard"
+                return guard_stop("mechanic_tip")
             row["mechanic_tip"] = True
             matching_guides.add(verdict.popup.kind)
             event("mechanic_tip")
@@ -1755,24 +1963,33 @@ def run_mp_repeatable_loop(
             text = merged(words)
             if is_forbidden_purchase_visual(frame) or re.search(
                     r"购买|支付|充值|确认消费|确认花费|付款|BUY|PAYNOW|PURCHASE", text):
-                return "stopped_popup_guard"
+                return guard_stop("purchase")
             if verdict.response is Response.OBSERVE and not CRITICAL.search(text):
+                blocked = connection.observe(words, frame)
+                if connection.waits:
+                    row["result_connection"] = connection.evidence()
+                if blocked:
+                    return blocked
                 obs = ResultObservation.read(words, frame=frame)
                 if obs.standings and obs.values.get("race_time"):
                     return "receipt:time:" + str(obs.values["race_time"])
                 if obs.rewards and obs.confirmed:
                     return "receipt:rewards"
+            elif connection.waits:
+                if verdict.response is Response.STOP and verdict.reason in ("account_conflict", "disconnected_result"):
+                    return verdict.reason
+                return ResultConnection.UNKNOWN
         if verdict.response is Response.OBSERVE:
             if verdict.reason:
                 event(verdict.reason, **verdict.evidence)
             return None
         if verdict.response is Response.VERIFY_REJECTION:
             if purchase_frame is not None:
-                return "stopped_popup_guard"
+                return guard_stop("purchase")
             raise _MatchInterrupted(frame, verdict.reason)
         det = verdict.popup
         if not det:
-            return "stopped_popup_guard"
+            return guard_stop("interruption")
         kind = det.kind
         if kind == CommonPopupKind.FORBIDDEN_PURCHASE:
             if stage == "race":
@@ -1797,14 +2014,14 @@ def run_mp_repeatable_loop(
         if verdict.response is Response.VERIFY_REFILL:
             return dismiss_refill(frame, words, stage)
         if verdict.response is not Response.VERIFY_CONTROL:
-            return "stopped_popup_guard"
+            return guard_stop("interrupt_policy")
         if errors >= budget:
             return "network_retry_exhausted"
         point = _verified_interrupt_target(context, frame, words, kind, capture_fn=checked_capture,
                                            ocr_fn=checked_ocr)
         check()
         if not point or not _tap(context, *point):
-            return "stopped_popup_guard"
+            return guard_stop("interrupt_target")
         errors += 1
         stats.record_popups_dismissed()
         event("interruption_input", kind=kind.value, stage=stage, consecutive=errors)
@@ -1841,10 +2058,23 @@ def run_mp_repeatable_loop(
     def handle_match_error(frame, code):
         nonlocal pending_rejection
         event("popup", kind="match_error_candidate")
+        if code == QUEUE_EMPTY:
+            # The first rejection often overlaps a fuel-return animation.
+            # Do not close from it or turn this attempt into a new race.
+            if not row.get("start_sent") or row.get("entered") or row.get("track_loading"):
+                return guard_stop("matching_state")
+            sleep(.75)
+            frame = checked_capture(context)
         point = _verify_match_error(context, frame, checked_capture, checked_ocr, code)
         check()
+        if code == QUEUE_EMPTY and point:
+            row["rejection_frame"] = persist("guard_frame", save_guard_frame, session,
+                                             row["round"], code, observations.frame)
+            if not row["rejection_frame"]:
+                return guard_stop("rejection_evidence")
+            check()
         if not point or not _tap(context, *point):
-            return "stopped_popup_guard"
+            return guard_stop("rejection_close")
         row["match_error"] = code
         log("本次匹配未成功，正在核对返回页面，不补发本次请求")
         sleep(1.2)
@@ -1879,7 +2109,7 @@ def run_mp_repeatable_loop(
             current = checked_capture(context)
             words = checked_ocr(context, current, full_frame_roi(current))
             if classify_common_popup(words, frame=current, allow_settlement=True):
-                return "stopped_popup_guard"
+                return guard_stop("rejection_return")
             lobby = read_mp_lobby_status(words, frame=current, bundle_root=root)
             if (not lobby.on_intro_screen or lobby.league is None or lobby.league.label != row["player_league"]
                     or before is None or lobby.rating != before or tokens is None
@@ -1920,8 +2150,11 @@ def run_mp_repeatable_loop(
             if sel is None:
                 return "stopped_target_reached"
         else:
+            # A cycle preview must collect the same fuel evidence as a live
+            # selection. An unreadable initial tank cannot seed a later pair.
             sel = select_mp_car_smart(context, league, rank_catalog=ranks, ensure_owned_filter=ensure_owned_filter,
-                                      auto_enable_td=auto_enable_td, require_verified_fuel=allow_start_race,
+                                      auto_enable_td=auto_enable_td,
+                                      require_verified_fuel=allow_start_race or rotation is not None,
                                       selection_strategy=car_strategy, **io)
         if garage_sightings:
             try:
@@ -1947,7 +2180,7 @@ def run_mp_repeatable_loop(
             read = checked_ocr(context, fresh, full_frame_roi(fresh))
             current = classify_common_popup(read, frame=fresh, allow_settlement=True)
             if not current or current.kind != CommonPopupKind.REFILL_MODAL:
-                return "stopped_popup_guard"
+                return guard_stop("refill_changed")
             return dismiss_refill(fresh, read, "selection")
         if sel["status"] != "selected_ready":
             return "selection_failed:" + sel["status"]
@@ -1984,7 +2217,7 @@ def run_mp_repeatable_loop(
                 if not failure:
                     row["preview_final_verified"] = True
             row["start_blocker"] = failure
-            if failure and failure != "vehicle_unverified":
+            if failure and (rotation is not None or failure != "vehicle_unverified"):
                 return failure
             return "dry_run_ready"
         if failure == "vehicle_changed" and not errors and pending_rejection is None:
@@ -2114,6 +2347,8 @@ def run_mp_repeatable_loop(
         row["entered"] = bool(rs.get("race_started", (rs.get("accepted_progress") or 0) > 0))
         row["race_finished"] = row["entered"] and rs.get("status") == "finished_race"
         if row["race_finished"] and rs.get("stop_reason") == "screen:result":
+            if row.get("result_connection"):
+                event("result_connection_recovered", **row.pop("result_connection"))
             row["result_confirmed"] = True
             row["result_evidence"].append("result_screen")
             if not checkpoint("result_seen"):
@@ -2122,10 +2357,12 @@ def run_mp_repeatable_loop(
         if rs.get("status") == "stopped":
             raise _MPStop
         check()
+        if rs.get("status") == "interrupt" and rs.get("stop_reason") in ResultConnection.STOPS:
+            return rs["stop_reason"]
         if rs.get("status") == "interrupt" and rs.get("stop_reason") == "huawei_overlay":
             return "huawei_overlay"
         if not row["entered"]:
-            return "stopped_popup_guard" if purchase_frame is not None else "entry_unconfirmed"
+            return guard_stop("race_entry") if purchase_frame is not None else "entry_unconfirmed"
         if rs.get("status") == "interrupt" and rs.get("stop_reason") in (
                 "stopped_popup_guard", "network_retry_exhausted", "account_conflict",
                 "server_result_unknown", "disconnected_result", "hud_not_restored"):
@@ -2134,9 +2371,20 @@ def run_mp_repeatable_loop(
             return "race_" + str(rs.get("status") or "unknown")
         if purchase_frame is not None:
             event("deferred_purchase_stop", result_confirmed=row["result_confirmed"])
-            return "stopped_popup_guard"
+            return guard_stop("deferred_purchase")
         receipt_overlay.hide()
-        return settle()
+        # Per-page frame limits still apply. Nested verification cannot start a new clock.
+        with SettlementWindow(180) as window:
+            try:
+                return settle(window)
+            except AccountConflictInterruption:
+                return "account_conflict"
+            except ResultInterrupted as exc:
+                return str(exc)
+            except SettlementTimeout:
+                return ResultConnection.UNKNOWN if window.awaiting_result else "settlement_timeout"
+            finally:
+                row["settlement_trace"] = window.snapshot()
 
     def tape():
         card_info = row["selection"]["card"]
@@ -2242,9 +2490,13 @@ def run_mp_repeatable_loop(
             "below_rank_floor": "当前性能分未超过国服满改分的 90%",
             "entry_unconfirmed": "未能确认入赛，请检查游戏画面",
             "disconnected_result": "比赛连接已断开，请核对结果，未重新发车",
-            "server_result_unknown": "服务器报错，无法确认本局状态，请检查游戏画面",
+            "server_result_unknown": "服务器未确认本局状态，未重新发车",
+            "result_session_reset": "等待成绩时退回启动页，未重新发车",
+            "result_wait_risk": "等待成绩时检测到风险，未操作",
+            "result_identity_changed": "连接恢复前后成绩不符，未重新发车",
             "hud_not_restored": "恢复后未看到比赛画面，请核对本局状态",
             "selection_failed:card_click_failed": "选车操作未确认，请检查当前车辆详情",
+            "selection_failed:detail_popup_guard": "选车详情出现风险提示，未发车，请核对画面和余额",
             "match_rejected": "匹配失败，已返回多人上。未确认入赛，本次发车仍计入上限",
             "match_state_changed": "服务器错误后评级、余额、车辆或油量变化，请核对后再开赛",
             "progress_write_failed": "无法保存进度，已停止开赛。请检查磁盘和写入权限",
@@ -2303,6 +2555,7 @@ def run_mp_repeatable_loop(
             return finish("stopped")
         t0 = time.monotonic()
         marks = {"begin": t0}
+        connection = ResultConnection()
         row = dict(round=len(rounds) + 1, status="attempting",
                    manual_league=player_league_override.label if player_league_override is not None else None,
                    start_attempted=False, start_sent=False, entered=False, race_finished=False,
@@ -2384,7 +2637,8 @@ def run_mp_repeatable_loop(
                 retry = True
                 event("reselect_unreadable_card")
                 check()
-            elif (status == "match_rejected" and errors < budget and stats.start_operations < target
+            elif (status == "match_rejected" and row.get("match_error") != QUEUE_EMPTY
+                  and errors < budget and stats.start_operations < target
                   and len(rounds) < max_attempts):
                 errors += 1
                 retry = True
@@ -2411,12 +2665,16 @@ def run_mp_repeatable_loop(
                                    for f in traceback.extract_tb(exc.__traceback__)[-6:]]
             event("exception", error=type(exc).__name__, frames=row["error_frames"])
         # Keep the evidence from this attempt, never request a post-stop screenshot.
+        intro_failed = row.get("status") == "intro_navigation_failed"
         if (not _is_stopping(context) and observations.frame is not None
-                and ("purchase_guard" in row or "event_guard" in row or status in {
+                and ("purchase_guard" in row or "event_guard" in row or intro_failed or status in ResultConnection.STOPS or status in {
                     "stopped_popup_guard", "unsafe_detail", "vehicle_changed",
+                    "selection_failed:detail_popup_guard", "event_entry_changed",
                     "vehicle_unverified", "rating_changed", "fuel_changed", "account_conflict",
+                    "attempts_exhausted", "settlement_timeout", "selection_failed:detail_popup_guard",
+                    "selection_failed:position_obstructed",
                 })):
-            reason = "purchase_guard" if "purchase_guard" in row else status
+            reason = "purchase_guard" if "purchase_guard" in row else (row["status"] if intro_failed else status)
             row["guard_frame"] = persist("guard_frame", save_guard_frame, session,
                                          row["round"], reason,
                                          purchase_frame if purchase_frame is not None else observations.frame)
@@ -2446,6 +2704,8 @@ def run_mp_repeatable_loop(
                 stats.session_id, series.mode if series else "classic_mp", row,
                 root / "data/generated/vehicle_catalog.json")
             training_tape = None
+        if not retry and status not in ("completed", "dry_run_ready", "stopped", "stopped_target_reached"):
+            row["guard_detail"] = multiplayer_stop(row, status)
         persist("round", append_event, session / "rounds.jsonl", row)
         if allow_start_race:
             persist("stats", stats.save, live_stats_path)

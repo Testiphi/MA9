@@ -13,6 +13,16 @@ sys.path.insert(0, str(ROOT / "agent"))
 from ma9_agent.daily_loot import Loot
 
 
+class ObservedRead(Mock):
+    """The mocked read replaces FrameReader, including its capture notification."""
+    def __call__(self, *args, **kwargs):
+        from ma9_agent.settlement_watch import captured
+
+        result = super().__call__(*args, **kwargs)
+        captured()
+        return result
+
+
 class DailyLootTests(unittest.TestCase):
     def test_package_diagnostic_keeps_round_limit_and_track_restrictions(self):
         from tools.run_daily_loot import package_override
@@ -37,13 +47,93 @@ class DailyLootTests(unittest.TestCase):
         self.s.frame = np.zeros((720, 1280, 3), np.uint8)
         self.s.tap = Mock()
         self.s.save = Mock()
-        self.s.read = Mock()
+        self.s.read = ObservedRead()
         self.s.record = Mock()
 
     def paste(self, name, x, y):
         pic = cv2.imread(str(ROOT/"assets/resource/image/daily_loot"/(name+".png")))
         h,w = pic.shape[:2]
         self.s.frame[y:y+h,x:x+w] = pic
+
+    def test_loot_touchdrive_off_needs_two_off_and_two_new_on_details(self):
+        s = self.s
+        s.amounts = Mock(return_value=(120, 4000))
+        s.verified_stars = Mock(return_value=True)
+        s.zero_detail_marks = Mock(return_value=(True, True))
+        for h in (720, 802):
+            dy = h-720
+            def observe(enabled=False, fuel="8/8", danger=None):
+                s.frame = np.zeros((h, 1280, 3), np.uint8)
+                x = 820 if enabled else 892
+                s.frame[650+dy:686+dy, x:x+68] = (12, 230, 190)
+                s.frame[615+dy:690+dy, 980:1240] = (12, 230, 190)
+                fields = [("KTM", 202, 127), ("X-BOW GTX", 244, 152), ("1,738", 1003, 154),
+                          ("TOUCHDRIVE", 890, 628+dy), ("开", 854, 668+dy), ("关", 924, 668+dy),
+                          (fuel, 545, 664+dy), ("开始今", 1090, 650+dy)]
+                s.rows = [dict(text=t, box=[x-10, y-8, 20, 16], confidence=.99) for t,x,y in fields]
+                if danger:
+                    s.rows.append(dict(text=danger, box=[685, 393, 60, 22], confidence=.04))
+                s.text = "".join(r["text"] for r in s.rows)
+
+            observe()
+            s.tap.reset_mock()
+            s.read.reset_mock()
+            s.read.side_effect = lambda _: observe(enabled=s.tap.called)
+            self.assertEqual(s.verify("ktm", (120, 4000)), 8)
+            s.tap.assert_called_once_with(854, 668+dy, "开启 TouchDrive")
+            self.assertEqual(s.read.call_count, 3)
+            for label in ("确认", "价格", "购买", "¥1", "补油"):
+                observe(danger=label)
+                self.assertIsNone(s._touchdrive_off_target())
+            observe()
+            s.rows[4]["text"] = "关"
+            self.assertIsNone(s._touchdrive_off_target())
+            observe()
+            s.tap.reset_mock()
+            s.read.side_effect = lambda _: observe()
+            with self.assertRaisesRegex(RuntimeError, "unverified fuel"):
+                s.verify("ktm", (120, 4000))
+            s.tap.assert_called_once_with(854, 668+dy, "开启 TouchDrive")
+            s.tap.reset_mock()
+            s.read.side_effect = lambda _: observe(enabled=s.tap.called, fuel="7/8" if s.tap.called else "8/8")
+            with self.assertRaisesRegex(RuntimeError, "油量或余额变化"):
+                s.verify("ktm", (120, 4000))
+            s.tap.assert_called_once_with(854, 668+dy, "开启 TouchDrive")
+            observe()
+            s.tap.reset_mock()
+            s.zero_detail_marks.return_value = (True, False)
+            with self.assertRaisesRegex(RuntimeError, "unverified fuel"):
+                s.verify("ktm", (120, 4000))
+            s.tap.assert_not_called()
+            s.zero_detail_marks.return_value = (True, True)
+
+    def test_detail_glare_does_not_grant_a_start_or_discard_the_last_observation(self):
+        s = self.s
+        s.amounts = Mock(return_value=(120,4000))
+        s.verified_stars = Mock(return_value=True)
+        s.frame[650:686,820:888] = (12,230,190)
+        s.frame[615:690,980:1240] = (12,230,190)
+        fields = [("KTM",202,127), ("X-BOW GTX",244,152), ("1,738",1003,154),
+                  ("TOUCHDRIVE",890,628), ("开",854,668), ("关",924,668),
+                  ("8/8",545,664), ("开始",1090,650)]
+        s.rows = [dict(text=t, box=[x-10,y-8,20,16],confidence=.99) for t,x,y in fields]
+        s.text = "".join(r["text"] for r in s.rows)
+        def advance(_):
+            s.n += 1
+        s.read.side_effect = advance
+        s.zero_detail_marks = Mock(side_effect=lambda: (True, s.n % 2 == 0))
+        s.n = 1
+        with self.assertRaisesRegex(RuntimeError, "unverified fuel"):
+            s.verify("ktm", (120,4000))
+        diag = s.record.call_args.kwargs
+        self.assertEqual((s.n, diag["frame"], diag["reads"]), (16,16,16))
+        self.assertEqual((diag["zero_reads"],diag["complete_reads"]), (8,8))
+        self.assertTrue(diag["start_zero"])
+        s.n = 1
+        s.zero_detail_marks.side_effect = lambda: (True, s.n % 2 == 0 or s.n >= 13)
+        self.assertEqual(s.verify("ktm",(120,4000)),8)
+        self.assertEqual(s.n,13)
+        s.tap.assert_not_called()
 
     def test_card_follows_art(self):
         region = (0,440,1280,720)
@@ -306,6 +396,445 @@ class DailyLootTests(unittest.TestCase):
         scene.text = "".join(r["text"] for r in scene.rows)
         return scene
 
+    def mixed_trade(self, h=802, coins="88,000", tokens="28"):
+        s = self.s
+        dy = (h-720)//2
+        s.frame = np.zeros((h,1280,3), np.uint8)
+        self.paste("prize",525,14)
+        self.paste("prize_next",1093,h-88)
+        def word(text, x, y, w=52):
+            return dict(text=text, box=[x-w//2,y-11,w,22], confidence=.99)
+        s.rows = [word("恭喜!",630,48), word("你获得了这些奖励",640,92),
+                  word("史诗卡牌",74,192+dy), word("图纸",158,224+dy), word("x1",150,249+dy),
+                  word("交易价格：",74,504+dy), word("T48",76,528+dy),
+                  word("继续",1154,h-62)]
+        s.frame[521+dy:536+dy,53:68] = (83,0,255)
+        s.frame[523+dy:526+dy,56:66] = 0
+        s.frame[526+dy:534+dy,60:62] = 0
+        for x, title, value, icon in ((357,"金币",coins,"navigation/loop/award_credits.png"),
+                                      (640,"蓝币",tokens,"daily_events/award_token.png")):
+            art = cv2.imread(str(s.images/icon))
+            ht, wd = art.shape[:2]
+            left, top = x+4-wd//2, 334+dy-ht//2
+            s.frame[top:top+ht,left:left+wd] = art
+            s.rows.extend([word(title,x+80,224+dy), word(value,x,455+dy)])
+        s.text = "".join(w["text"] for w in s.rows)
+        return s
+
+    def scroll_mixed(self, h, dx, **kwargs):
+        s = self.mixed_trade(h, **kwargs)
+        dy = (h-720)//2
+        s.frame[158+dy:590+dy] = np.roll(s.frame[158+dy:590+dy], dx, axis=1)
+        for item in s.rows:
+            if 158+dy <= item["box"][1] <= 590+dy:
+                item["box"][0] += dx
+        return s
+
+    def test_earned_mixed_row_scrolls_as_one_unit(self):
+        for h in (720, 802):
+            for dx in (-35, -17, -9, 0):
+                s = self.scroll_mixed(h, dx)
+                s.read.reset_mock()
+                s.read.side_effect = None
+                s.trade_bonus = None
+                self.assertIsNone(s.trade_page())
+                self.assertEqual(s.trade_page(earned_currency=True).cards, ((74+dx, 504+(h-720)//2, "48"),))
+                self.assertEqual(s.review_trade_prize(earned_currency=True), (1156, h-62))
+                self.assertEqual(s.read.call_count, 2)
+                self.assertEqual(s.trade_bonus, {"coins": 88000, "tokens": 28})
+                s.tap.assert_not_called()
+
+    def test_earned_currency_reread_uses_measured_template_on_same_canvas(self):
+        for dx in (-34, 8, 75, 218):
+            s = self.scroll_mixed(802, dx)
+            original = s.rows[9]
+            self.assertEqual(original["text"], "88,000")
+            original["confidence"] = .91
+            def crop(ctx, im, roi, *, only_rec):
+                self.assertTrue(only_rec)
+                self.assertTrue(np.shares_memory(im, s.frame))
+                x,y,w,h = roi
+                self.assertEqual(x+w//2, 357+dx)
+                self.assertEqual(y+h//2, 496)
+                return [dict(text="88,000", box=roi, confidence=.99)]
+            s.reader = SimpleNamespace(read=Mock(side_effect=crop))
+            self.assertEqual(s.trade_page(earned_currency=True).target, (1156,740))
+            self.assertEqual(s.reader.read.call_count, 2)
+            self.assertEqual(original["confidence"], .91)
+            def disagreement(*args, **kwargs):
+                data = crop(*args, **kwargs)
+                data[0]["text"] = "89,000"
+                return data
+            s.reader.read.side_effect = disagreement
+            self.assertIsNone(s.trade_page(earned_currency=True))
+            s.reader.read.reset_mock()
+            s.rows.append(dict(text="确认", box=[805,71,25,20], confidence=.01))
+            s.text += "确认"
+            self.assertIsNone(s.trade_page(earned_currency=True))
+            s.reader.read.assert_not_called()
+            s.tap.assert_not_called()
+
+    def test_local_trade_proof_is_a_reference_and_never_an_input(self):
+        s = self.s
+        def screen(*, glare=True, damage=False, changed=False):
+            self.scroll_mixed(802,-33)
+            s.frame[535:555,6:76] = (64,0,255)
+            s.frame[541:545,10:60] = 255
+            s.frame[561:577,42:60] = (0,210,241)
+            if damage:
+                s.frame[564:576,26:30] = (64,0,255)
+            if glare:
+                s.rows[6].update(text="£48", box=[16,556,54,26], confidence=.74)
+                s.text = "".join(w["text"] for w in s.rows)
+            def read(ctx, frame, roi, *, only_rec):
+                x, y, w, h = roi
+                self.assertTrue(only_rec)
+                if y < 550:
+                    result = "交易价格："
+                else:
+                    self.assertTrue(x <= 20 < 35 < x+w or x >= 37)
+                    result = "£48" if changed else "48"
+                return [dict(text=result,box=roi,confidence=.996)]
+            s.reader = SimpleNamespace(read=Mock(side_effect=read))
+
+        for fault in ({"damage":True},{"changed":True}):
+            screen(**fault)
+            page = s.trade_page(earned_currency=True)
+            self.assertFalse(page and (page.target or page.cards))
+        screen()
+        observed = s.trade_page(earned_currency=True)
+        self.assertEqual(observed.cards, ((41,545,"48"),))
+        self.assertIsNone(observed.target)
+        self.assertEqual(s.reader.read.call_count, 6)
+        s.read.side_effect = lambda _: screen()
+        with self.assertRaisesRegex(RuntimeError, "尚未稳定"):
+            s.review_trade_prize(earned_currency=True)
+        self.assertFalse(getattr(s, "trade_bonus", None))
+        s.read.reset_mock()
+        sequence = iter([True,True,False])
+        s.read.side_effect = lambda _: screen(glare=next(sequence))
+        self.assertEqual(s.review_trade_prize(earned_currency=True), (1156,740))
+        self.assertEqual(s.read.call_count, 3)
+        s.trade_bonus = None
+        s.read.reset_mock()
+        screen(glare=False)
+        seq = iter([(True, True),(False,False),(True,False),(False,False)])
+        def follow(_):
+            glare, changed = next(seq)
+            screen(glare=glare, changed=changed)
+        s.read.side_effect = follow
+        self.assertEqual(s.review_trade_prize(earned_currency=True), (1156,740))
+        self.assertEqual(s.read.call_count, 4)
+        s.tap.assert_not_called()
+
+    def test_mixed_earned_row_clipping_has_a_physical_limit(self):
+        for h in (720,802):
+            self.assertIsNone(self.scroll_mixed(h,-40).trade_page(earned_currency=True))
+            s = self.scroll_mixed(h, 0)
+            s.rows[8]["confidence"] = .86
+            s.reader = SimpleNamespace(read=Mock())
+            self.assertIsNone(s.trade_page(earned_currency=True))
+            s.reader.read.assert_not_called()
+            s.tap.assert_not_called()
+
+    def test_earned_mixed_row_never_credits_slide_or_obscured_frames(self):
+        s = self.scroll_mixed(802, -10)
+        s.trade_bonus = None
+        s.read.reset_mock()
+        seq = iter([-17,-30,-33,-33,-33])
+        s.read.side_effect = lambda _: self.scroll_mixed(802, next(seq))
+        self.assertEqual(s.review_trade_prize(earned_currency=True), (1156,740))
+        self.assertEqual(s.read.call_count, 5)
+        def obscured():
+            self.scroll_mixed(802, -33)
+            s.rows[6].update(text="£48", box=[16,556,54,26], confidence=.74)
+            s.text = "".join(w["text"] for w in s.rows)
+        obscured()
+        s.trade_bonus = None
+        s.read.side_effect = lambda _: obscured()
+        self.assertIsNone(s.trade_page(earned_currency=True).target)
+        with self.assertRaisesRegex(RuntimeError, "尚未稳定"):
+            s.review_trade_prize(earned_currency=True)
+        self.assertIsNone(s.trade_bonus)
+        s.tap.assert_not_called()
+
+    def test_earned_mixed_scroll_has_no_extra_spend_or_detached_fields(self):
+        for hazard in ("¥6", "£48", "售价", "购买", "蓝币", "确认", "继续", "34", "交易价格："):
+            s = self.scroll_mixed(802,-33)
+            s.rows.append(dict(text=hazard, confidence=.03, box=[53,440,35,24]))
+            s.text += hazard
+            self.assertIsNone(s.trade_page(earned_currency=True), hazard)
+        for i in (2,3,4,5,6,7,8,9,10,11):
+            s = self.scroll_mixed(802,-33)
+            s.rows[i]["box"][0] += 33
+            self.assertIsNone(s.trade_page(earned_currency=True), i)
+        for x,y in ((20,562),(306,365),(585,381)):
+            s = self.scroll_mixed(802,-33)
+            s.frame[y:y+46,x:x+52] = 0
+            self.assertIsNone(s.trade_page(earned_currency=True), (x,y))
+        s = self.scroll_mixed(802,-33)
+        s.read.side_effect = lambda _: self.scroll_mixed(802,-33,tokens="27")
+        with self.assertRaisesRegex(RuntimeError, "金额不一致"):
+            s.review_trade_prize(earned_currency=True)
+        s.tap.assert_not_called()
+
+    def test_earned_cards_need_three_frames_and_do_not_inflate_race_coins(self):
+        from ma9_agent.daily_loot import LootRunProgress
+        for h, coins, tokens in ((720,"12,345","5"), (802,"88,000","28")):
+            scene = self.mixed_trade(h,coins,tokens)
+            scene.trade_bonus = None
+            scene.read.reset_mock()
+            self.assertIsNone(scene.trade_prize())
+            self.assertEqual(scene.review_trade_prize(earned_currency=True), (1156,h-62))
+            self.assertEqual(scene.read.call_count, 2)
+            credit = int(coins.replace(",", ""))
+            after = 123+int(tokens), 9000+4200+credit
+            self.assertEqual(scene.race_wallet(after), (123,13200))
+            run = LootRunProgress(1, wallet=(123,9000), in_flight=True)
+            for bad in ((after[0]-1, after[1]), (after[0], after[1]+20000)):
+                with self.assertRaisesRegex(RuntimeError, "余额异常"):
+                    run.confirm(bad, scene.race_wallet(bad))
+            run.confirm(after, scene.race_wallet(after))
+            self.assertEqual((run.wallet, run.earned, run.settled), (after,4200,1))
+            with self.assertRaisesRegex(RuntimeError, "重复"):
+                scene.review_trade_prize(earned_currency=True)
+            scene.tap.assert_not_called()
+
+    def test_mixed_prize_has_closed_wallet_and_trade_evidence(self):
+        for text in ("购买", "蓝币", "确认", "¥6", "售价", "继续", "交易价格：", "重试", "网络错误", "99"):
+            scene = self.mixed_trade()
+            scene.rows.append(dict(text=text, box=[390,433,43,25], confidence=.01))
+            scene.text += text
+            self.assertIsNone(scene.trade_page(earned_currency=True), text)
+        for crop in ((53,562,15,15),(305,345,96,60),(580,345,96,60),(570,615,170,65)):
+            scene = self.mixed_trade()
+            x,y,w,h = crop
+            scene.frame[y:y+h,x:x+w] = (0,255,210) if y == 615 else 0
+            self.assertIsNone(scene.trade_page(earned_currency=True), crop)
+        for i in (2,3,4,5,6,7,8,9,10,11):
+            scene = self.mixed_trade()
+            scene.rows.pop(i)
+            self.assertIsNone(scene.trade_page(earned_currency=True), i)
+        scene = self.mixed_trade()
+        scene.read.side_effect = lambda _: self.mixed_trade(tokens="29")
+        with self.assertRaisesRegex(RuntimeError, "不一致"):
+            scene.review_trade_prize(earned_currency=True)
+        scene.tap.assert_not_called()
+
+    def test_clipped_grade_is_one_small_glyph_never_an_extra_amount(self):
+        grade = dict(text="0", box=[3,436,10,15], confidence=.76)
+        for extra, expected in (([grade], True), ([grade, grade], False),
+                                ([dict(grade, text="40")], False),
+                                ([dict(grade, box=[3,432,10,24])], False),
+                                ([dict(grade, box=[146,284,10,15])], False)):
+            scene = self.mixed_trade(802, "88,000", "28")
+            scene.rows.extend(extra)
+            scene.text += "".join(w["text"] for w in extra)
+            self.assertEqual(bool(scene.trade_page(earned_currency=True)), expected, extra)
+            scene.tap.assert_not_called()
+
+    def sliding_trade(self, dy=0, dx=0):
+        s = self.s
+        s.frame = np.zeros((720+2*dy, 1280, 3), np.uint8)
+        self.paste("prize", 525, 14)
+        y = 543+dy
+        def row(text, x, cy, width):
+            return dict(text=text, box=[x, cy-13, width, 26], confidence=.98)
+        s.rows = [row("恭喜!", 570, 50, 120), row("你获得了这些奖励", 522, 99, 236),
+                  row("图纸", 67, 244+dy, 48), row("图纸", 489+dx, 245+dy, 42),
+                  row("价格：", 0, y, 54), row("交易价格：", 382+dx, y, 84),
+                  row("24", 0, y+24, 36), row("48", 400+dx, y+24, 52),
+                  row("点击任意位置跳过", 528, 665+2*dy, 224)]
+        s.text = "".join(r["text"] for r in s.rows)
+        # Two crops of the same red ribbon with visible, nonuniform lettering.
+        ribbon = np.full((20, 90, 3), (72, 3, 245), np.uint8)
+        ribbon[5:17, 2:80:6] = 238
+        ribbon[4:6, 4:76] = 225
+        s.frame[y-10:y+10, 378+dx:468+dx] = ribbon
+        s.frame[y-10:y+10, :54] = ribbon[:, 34:88]
+        icon = s.frame[y+17:y+32, 403+dx:418+dx]
+        icon[:] = (83, 0, 255)
+        icon[2:5, 3:13] = 0
+        icon[5:13, 7:9] = 0
+        return s
+
+    def test_sliding_price_requires_correlated_art_on_two_cards_and_confers_no_input(self):
+        from ma9_agent.passive_screen import trade_reveal_wait
+
+        for dy, dx in ((0,0), (41,0), (0,60), (41,-55)):
+            s = self.sliding_trade(dy, dx)
+            source = [dict(r) for r in s.rows]
+            self.assertTrue(trade_reveal_wait(s.frame, s.rows))
+            self.assertEqual(s.trade_prize(), ((), None))
+            self.assertEqual(s.rows, source)
+            s.tap.assert_not_called()
+            for cue in ("确认", "购买", "6元", "点券", "蓝币", "价格:", "售价", "交易价格:",
+                        "48", "58.00", "元", "是否", "广告", "登录", "继续", "重新连接"):
+                more = dict(text=cue, box=[92,554+dy,48,26], confidence=.01)
+                self.assertFalse(trade_reveal_wait(s.frame, s.rows+[more]), cue)
+            for i in range(len(s.rows)):
+                limited = s.rows.copy()
+                limited[i] = dict(limited[i], confidence=.01)
+                self.assertFalse(trade_reveal_wait(s.frame, limited), i)
+            self.assertFalse(trade_reveal_wait(s.frame, s.rows+[dict(text="购买")]))
+            for i in (2, 3, 4, 6, 7):
+                problem = s.rows.copy()
+                x, y, w, h = problem[i]["box"]
+                problem[i] = dict(problem[i], box=[x+29, y, w, h])
+                self.assertFalse(trade_reveal_wait(s.frame, problem), i)
+            y = 543+dy
+            for region in ((y-10,0,20,54), (y+17,403+dx,15,15), (y-10,378+dx,20,90)):
+                top, left, h, w = region
+                damaged = s.frame.copy()
+                damaged[top:top+h,left:left+w] = (72,3,245)
+                self.assertFalse(trade_reveal_wait(damaged, s.rows), region)
+            with patch("ma9_agent.passive_screen.is_forbidden_purchase_visual", return_value=True):
+                self.assertFalse(trade_reveal_wait(s.frame, s.rows))
+            with patch("ma9_agent.passive_screen.modal_close_evidence", return_value=SimpleNamespace(point=(42,36))):
+                self.assertFalse(trade_reveal_wait(s.frame, s.rows))
+        s.frame = np.zeros((720, 1280, 3), np.uint8)
+        s = self.trade_card()
+        sequence = iter((self.sliding_trade, self.trade_card, self.trade_card))
+        s.read.side_effect = lambda *_: next(sequence)()
+        self.assertTrue(s.review_trade_prize())
+        self.assertEqual(s.read.call_count, 3)
+        s.tap.assert_not_called()
+        s = self.sliding_trade()
+        s.read.side_effect = lambda *_: self.sliding_trade()
+        with self.assertRaisesRegex(RuntimeError, "尚未稳定"):
+            s.review_trade_prize(earned_currency=True)
+        s.tap.assert_not_called()
+
+    def test_dim_trade_icon_can_only_defer_a_reveal_with_its_own_ribbon(self):
+        from ma9_agent.passive_screen import trade_reveal_wait
+        from ma9_agent.currency_guard import red_trade_icon
+
+        def fading(final=False):
+            s = self.trade_card(final=final)
+            s.frame[526:546, 213:293] = (45, 4, 164)
+            stamp = s.frame[553:568, 235:250]
+            stamp[stamp[:, :, 2] == 255] = (45, 4, 164)
+            return s
+
+        s = fading()
+        self.assertIsNone(red_trade_icon(s.frame, 253, 547, (1.,)))
+        self.assertTrue(trade_reveal_wait(s.frame, s.rows))
+        self.assertEqual(s.trade_prize(), ((), None))
+        for cue in ("是否", "确认", "登录", "同意", "购买", "重试", "£20", "￥6", "售价", "12"):
+            more = dict(text=cue, box=[283, 547, 25, 20], confidence=.01)
+            self.assertFalse(trade_reveal_wait(s.frame, s.rows+[more]), cue)
+        for problem in ("caption", "color", "solid", "broken", "price", "icon", "dialog"):
+            s = fading()
+            if problem == "caption":
+                s.frame[526:546, 213:293] = 0
+            elif problem == "color":
+                s.frame[526:546, 213:293] = (60, 0, 224)
+            elif problem == "solid":
+                s.frame[553:568, 235:250] = (45, 4, 164)
+            elif problem == "broken":
+                s.frame[553:558, 242] = 0
+            elif problem == "price":
+                s.rows[6]["confidence"] = .95
+            elif problem == "icon":
+                s.frame[553:568, 235:250] = 0
+            else:
+                s.rows.append(dict(text="授权", confidence=.2, box=[360, 222, 66, 33]))
+            self.assertFalse(trade_reveal_wait(s.frame, s.rows), problem)
+        s = fading(final=True)
+        self.assertIsNone(s.trade_prize())
+        s.tap.assert_not_called()
+
+        # Duplicate-card white flash washes out both red elements while preserving
+        # red chroma and negative-T cutout, and prize_next pill fading in 1 frame
+        # before Continue OCR while Skip is still visible remains wait-only.
+        flashed = self.trade_card(final=False)
+        flashed.frame[526:546, 213:293] = (140, 110, 255)
+        stamp = flashed.frame[553:568, 235:250]
+        rim_mask = stamp[:, :, 2] == 255
+        stamp[rim_mask] = (140, 110, 255)
+        stamp[~rim_mask] = (115, 115, 115)
+        self.paste("prize_next", 1062, 619)
+        self.assertEqual(flashed.trade_prize(), ((), None))
+        for cue in ("确认", "购买", "£20", "￥6", "继续"):
+            more = dict(text=cue, box=[283, 547, 25, 20], confidence=.01)
+            self.assertFalse(trade_reveal_wait(flashed.frame, flashed.rows + [more]), cue)
+        solid_flash = flashed.frame.copy()
+        solid_flash[553:568, 235:250] = (140, 110, 255)
+        self.assertFalse(trade_reveal_wait(solid_flash, flashed.rows))
+        s.tap.assert_not_called()
+
+    def test_animated_receipt_uses_the_common_wait_only_recognizer(self):
+        s = self.trade_card(final=False)
+        s.rows[0]["confidence"] = .846
+        self.assertEqual(s.trade_prize(), ((), None))
+        for t in ("购买", "确认", "网络错误", "£30", "¥5", "继续"):
+            s.rows.append(dict(text=t, confidence=.03, box=[570,350,100,30]))
+            self.assertIsNone(s.trade_prize(), t)
+            s.rows.pop()
+        s = self.trade_card()
+        s.rows[0]["confidence"] = .846
+        self.assertIsNone(s.trade_prize())
+        s.tap.assert_not_called()
+
+    def test_moving_part_currency_still_requires_the_hollow_t_and_alignment(self):
+        for height in (720,802):
+            def part():
+                self.s.frame = np.zeros((720,1280,3),np.uint8)
+                s = self.trade_card(final=False)
+                s.rows[3]["text"] = "进口零件"
+                dy = (height-720)//2
+                if dy:
+                    raw = s.frame
+                    s.frame = np.zeros((height,1280,3),np.uint8)
+                    s.frame[:125] = raw[:125]
+                    s.frame[125+dy:720+dy] = raw[125:]
+                    for w in s.rows[2:]:
+                        w["box"][1] += 2*dy if w["text"].endswith("跳过") else dy
+                s.text = "".join(r["text"] for r in s.rows)
+                return s
+            s = part()
+            self.assertEqual(s.trade_prize(), ((),None))
+            s.frame[550:,200:270] = 0
+            self.assertIsNone(s.trade_prize())
+            s = part()
+            s.rows[6]["confidence"] = .98
+            self.assertIsNone(s.trade_prize())
+            s = part()
+            s.rows[6]["box"][0] += 24
+            self.assertIsNone(s.trade_prize())
+            s.tap.assert_not_called()
+
+    def test_obscured_trade_is_wait_only_and_resets_the_entire_streak(self):
+        for h in (720,802):
+            s = self.mixed_trade(h)
+            dy = (h-720)//2
+            def glare():
+                self.mixed_trade(h)
+                s.rows[6].update(text="£48", box=[49,517+dy,55,25], confidence=.75)
+                s.text = "".join(w["text"] for w in s.rows)
+            glare()
+            self.assertIsNone(s.trade_page(earned_currency=True).target)
+            self.assertIsNone(s.trade_prize())
+            for field in (dict(confidence=.97), dict(box=[58,517+dy,55,25]), dict(text="¥48")):
+                glare()
+                s.rows[6].update(field)
+                self.assertIsNone(s.trade_page(earned_currency=True), field)
+            glare()
+            s.frame[521+dy:536+dy,53:68] = 0
+            self.assertIsNone(s.trade_page(earned_currency=True))
+            self.mixed_trade(h)
+            s.rows.append(dict(text="2", confidence=.12, box=[40,351+dy,9,14]))
+            self.assertIsNone(s.trade_page(earned_currency=True).target)
+            s.rows[-1]["confidence"] = .92
+            self.assertIsNone(s.trade_page(earned_currency=True))
+            self.mixed_trade(h)
+            s.read.reset_mock()
+            s.trade_bonus = None
+            s.read.side_effect = lambda _: glare() if s.read.call_count == 2 else self.mixed_trade(h)
+            self.assertTrue(s.review_trade_prize(earned_currency=True))
+            self.assertEqual(s.read.call_count, 5)
+            s.tap.assert_not_called()
+
     def test_tall_trade_card_and_price_veto(self):
         for sc in (1., (802/720)**.5, 802/720):
             self.s.frame = np.zeros((720, 1280, 3), np.uint8)
@@ -323,6 +852,27 @@ class DailyLootTests(unittest.TestCase):
             scene.rows.append(dict(text="价格", box=[120,300,52,24], confidence=.99))
             scene.text += "价格"
             self.assertIsNone(scene.trade_prize())
+
+    def test_tall_trade_amount_and_icon_follow_the_verified_caption(self):
+        s = self.trade_card()
+        art = s.frame.copy()
+        s.frame = np.zeros((802, 1280, 3), np.uint8)
+        s.frame[:140] = art[:140]
+        s.frame[682:] = art[600:]
+        s.rows[-1]["box"][1] += 82
+        for row, y in zip(s.rows[2:-1], (215,284,308,582,606)):
+            row["box"][1] = y-12
+        # An odd OCR box height puts the verified caption halfway between pixels.
+        s.rows[5]["box"][1::2] = [571, 23]
+        s.frame[600:615,235:250] = art[553:568,235:250]
+        self.assertTrue(s.trade_prize())
+        for i, dy in ((5,-2), (6,-6), (6,8)):
+            s.rows[i]["box"][1] += dy
+            self.assertIsNone(s.trade_prize(), (i,dy))
+            s.rows[i]["box"][1] -= dy
+        s.frame[600:615,235:250] = 0
+        self.assertIsNone(s.trade_prize())
+        s.tap.assert_not_called()
 
     def test_finish_gap_restores_overlay_after_false_gap_and_read_failure(self):
         s = self.s
@@ -397,6 +947,46 @@ class DailyLootTests(unittest.TestCase):
             scene.review_trade_prize()
         scene.tap.assert_not_called()
 
+    def test_720_merged_up_arrow_needs_the_icon_and_two_digit_only_reads(self):
+        def card():
+            scene = self.trade_card()
+            scene.rows[6].update(text="↑20", confidence=.86)
+            scene.text = "".join(r["text"] for r in scene.rows)
+            return scene
+
+        def crop(text, score=.99, x=252):
+            return [dict(text=text, confidence=score, box=[x, 546, 32, 27])]
+
+        scene = card()
+        scene.reader = Mock()
+        scene.reader.read.side_effect = [crop("20", x=250), crop("20")]
+        proof = scene.trade_prize()
+        self.assertEqual(proof[0], ((242, "20"),))
+        calls = scene.reader.read.call_args_list
+        self.assertEqual([c.args[-1] for c in calls], [(250, 546, 32, 27), (252, 546, 32, 27)])
+        self.assertTrue(all(c.kwargs == {"only_rec": True} for c in calls))
+        for other in ([], crop("2"), crop("20", .96), crop("20", x=250), crop("20元"), crop("↑20"), crop("20")*2):
+            scene.reader.read.side_effect = [crop("20", x=250), other]
+            self.assertIsNone(scene.trade_prize())
+        for reason in ("icon", "offset", "weak", "prompt", "price", "visual"):
+            scene = card()
+            scene.reader = Mock()
+            scene.reader.read.side_effect = [crop("20", x=250), crop("20")]
+            if reason == "icon":
+                scene.frame[550:570, 230:255] = 0
+            elif reason == "offset":
+                scene.rows[6]["box"][0] += 6
+            elif reason == "weak":
+                scene.rows[6]["confidence"] = .59
+            elif reason == "visual":
+                scene.frame[590:650, 500:680] = (0, 255, 210)
+            else:
+                extra = "确认购买" if reason == "prompt" else "¥6"
+                scene.rows.append(dict(text=extra, confidence=.03, box=[680, 415, 80, 32]))
+                scene.text += extra
+            self.assertIsNone(scene.trade_prize(), reason)
+        scene.tap.assert_not_called()
+
     def test_trade_art_never_clears_a_real_price_or_dialog(self):
         for extra in ("£20", "¥5", "购买", "支付", "花费", "重新连接", "补票", "确认", "继续", "售价"):
             scene = self.trade_card()
@@ -417,6 +1007,35 @@ class DailyLootTests(unittest.TestCase):
                 scene.rows.pop(3)
             self.assertIsNone(scene.trade_prize(), change)
         scene.tap.assert_not_called()
+
+    def test_weak_crest_after_ad_decline_only_waits_on_same_receipt(self):
+        def row(text, x, y, score=.99, w=60, h=28):
+            return dict(text=text, box=[x-w//2, y-h//2, w, h], confidence=score)
+
+        s = self.s
+        s.text = "比赛结果你的用时00:34:278时间"
+        s.rows = [row("继续", 1052, 648)]
+        s.match = lambda name, *args: (1052, 648) if name in ("reward", "go", "decline") else None
+
+        def read(delay):
+            i = s.read.call_count
+            timer = "00:34:278" if i < 8 else "00:45:901"
+            s.rows = [row("比赛奖励", 340, 76), row("总金币", 137, 510),
+                      row("你的用时"+timer, 360, 126, w=237)]
+            if i < 3:
+                s.rows.append(row("继续", 1052, 648))
+            else:
+                s.rows.extend([row("名人堂每日经验上限", 1000, 140), row("观看广告", 1055, 521),
+                               row("错失机会", 1052, 648)])
+            if i >= 4:
+                s.rows.append(row("£", 988, 90, .12, 39, 39))
+            s.text = "".join(v["text"] for v in s.rows)
+
+        s.read.side_effect = read
+        with self.assertRaisesRegex(RuntimeError, "unsafe settlement"):
+            s.settle((100, 200))
+        self.assertEqual(s.settlement_trace["waits"]["reward_badge"], 4)
+        self.assertEqual([c.args[-1] for c in s.tap.call_args_list], ["result", "reward", "decline"])
 
     def test_ad_no_click_until_decline(self):
         self.s.text="比赛结果你的用时时间"
@@ -503,6 +1122,55 @@ class DailyLootTests(unittest.TestCase):
                 if not saved:
                     s.record.assert_any_call("settlement_wait", step=5, frame=s.n, seen=["result"])
 
+    def test_garage_timing_separates_header_motion_and_ocr_without_inputs_or_extra_reads(self):
+        s = self.s
+        s.tape_mode = "daily_car_loot"
+        s._garage_started = 10.
+        now = [11.4]
+        def read(delay, visual_only=False):
+            now[0] += delay
+            s.captured_at = now[0]
+            if not visual_only:
+                now[0] += .3
+        s.garage_visible = Mock(side_effect=[False, True, True, False, True, True])
+        s.read.side_effect = read
+        with patch("ma9_agent.car_slots.stationary", side_effect=[False, True, True]), \
+                patch("ma9_agent.daily_loot.time.monotonic", side_effect=lambda:now[0]):
+            s.wait_for_garage()
+        self.assertIsNone(s._garage_started)
+        self.assertEqual(s.read.call_count, 7)
+        self.assertEqual(sum(not call.kwargs.get("visual_only") for call in s.read.call_args_list), 2)
+        s.record.assert_called_once_with("garage_visible", probe=dict(
+            title_reads=4, first_title_ms=1580, moving=1, lost_title=1, ocr_ms=300, total_ms=3220))
+        s.tap.assert_not_called()
+        s.save.assert_not_called()
+
+    def test_daily_stop_distinguishes_a_confirmed_result_from_a_timer_without_response(self):
+        from ma9_agent import daily_loot
+
+        s = self.s
+        def next_frame(*_):
+            s.rows = []
+            s.text = "确认消费"
+        for label, has_timer, confirmed in (("比赛结果你的用时时间", True, True),
+                                             ("动画", True, False),
+                                             ("比赛结果你的用时时间", False, False)):
+            args = SimpleNamespace(mode="race", evidence=False)
+            s.race_time = "00:34.284" if has_timer else None
+            s.text = label
+            s.rows = [dict(text="继续", confidence=.98, box=[1000,630,100,40])]
+            s.read.side_effect = None
+            def loop(_):
+                s.read.side_effect = next_frame
+                return s.settle((100, 200))
+            s.loop = loop
+            with patch.object(daily_loot, "Loot", return_value=s), patch.object(daily_loot, "_prepare_loot"):
+                with self.assertRaisesRegex(RuntimeError, "unsafe settlement"):
+                    daily_loot.run(None, ROOT, ROOT, args)
+            self.assertEqual(args.guard_detail["race_time_seen"], has_timer)
+            self.assertEqual(args.guard_detail["result_confirmed"], confirmed)
+            self.assertNotIn("确认消费", str(args.guard_detail))
+
     def test_normal_logging_still_captures_unsafe_stop_frame(self):
         from ma9_agent import daily_loot
         s = self.s
@@ -545,6 +1213,45 @@ class DailyLootTests(unittest.TestCase):
             self.assertEqual(s.defer_star_notice.call_count, int(steps.count(notice)==2))
             s.stable_hub_balance.assert_not_called()
 
+    def test_earned_foil_between_hub_reads_requires_an_entire_new_return(self):
+        from test_season_reward import foil_reward
+
+        s = self.s
+        s.match = lambda name, *_: (1052, 648) if "比赛奖励" in s.text and name in ("reward", "go") else None
+        s.hub = lambda: s.text == "hub"
+        s.hall_reward = Mock(return_value=False)
+        s.stable_hub_balance = Mock(return_value=(100, 4400))
+        button = [dict(text="继续", confidence=.98, box=[1000, 630, 100, 40])]
+        reward = "比赛奖励你的用时00:23:030单人奖励总金币继续"
+        frame, rows, glint = foil_reward(720)
+        for risk in ("", "购买", "¥6"):
+            s.frame = frame
+            s.race_time = None
+            s.text, s.rows = "比赛结果你的用时00:23:030时间", button
+            s.tap.reset_mock()
+            s.stable_hub_balance.reset_mock()
+            foil = rows + [glint]
+            if risk:
+                foil.append(dict(text=risk, box=[432, 377, 20, 18], confidence=.99))
+            sequence = iter([(reward, button)] * 2 + [("hub", []), ("".join(w["text"] for w in foil), foil)]
+                            + [("hub", [])] * 3)
+
+            def read(_):
+                s.text, s.rows = next(sequence)
+
+            s.read.side_effect = read
+            if risk:
+                with self.assertRaises(RuntimeError):
+                    s.settle((100, 200))
+                s.stable_hub_balance.assert_not_called()
+                self.assertNotIn("reveal_symbol", s.settlement_trace["waits"])
+            else:
+                self.assertEqual(s.settle((100, 200)), (100, 4400))
+                self.assertEqual(list(sequence), [])
+                self.assertEqual(s.settlement_trace["waits"]["reveal_symbol"], 1)
+                self.assertEqual(s.settlement_trace["waits"]["return_candidate"], 3)
+            self.assertEqual([c.args[-1] for c in s.tap.call_args_list], ["result", "reward"])
+
     def test_reward_continue_retry_only_on_same_receipt(self):
         for timer, retries in [("23:030",1),("23:031",0)]:
             self.s.tap.reset_mock()
@@ -577,6 +1284,26 @@ class DailyLootTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,"settlement not confirmed"):
             self.s.settle((100,200))
         self.assertEqual(steps[1:], [(3,648,"reward"),(6,648,"reward_continue_retry")])
+
+    def test_selection_ignores_saved_race_limit_and_returns_verified_car(self):
+        s = self.s
+        s.navigate = s.guard = s.garage = Mock()
+        s.hub = Mock(return_value=True)
+        s.amounts = Mock(return_value=(26939, 22501125))
+        s.choose = Mock(return_value="ktm")
+        s.verify = Mock(return_value=8)
+        s.car_detail = dict(vehicle_title="KTM X-BOW GTX", grade="D", rating=1738)
+        s.drive = Mock()
+        s.settle = Mock()
+        for saved in (-1, 1, 10):
+            args = SimpleNamespace(mode="select", rounds=saved)
+            self.assertTrue(s.loop(args))
+            s.verify.assert_called_once_with("ktm", (26939, 22501125))
+            s.verify.reset_mock()
+            self.assertEqual(args.loot_selection,
+                             dict(car="KTM X-BOW GTX", fuel=8, tickets=0, blue=26939, coins=22501125))
+            s.drive.assert_not_called()
+            s.settle.assert_not_called()
 
     def test_stop_on_uncertain_race(self):
         self.s.navigate=self.s.guard=self.s.garage=self.s.verify=Mock()
@@ -791,6 +1518,32 @@ class DailyLootTests(unittest.TestCase):
         self.assertEqual(s.stable_hub_balance((8,20)),(8,4220))
         s.tap.assert_not_called()
 
+    def test_syncing_hub_never_commits_an_intermediate_balance(self):
+        s = self.s
+        s.guard = Mock()
+        s.hub = Mock(return_value=True)
+        s.text = "同步中"
+        pages = iter(["同步中", "同步中", "每日车辆战利品", "每日车辆战利品"])
+        s.read.side_effect = lambda *_: setattr(s, "text", next(pages))
+        s.amounts = Mock(side_effect=lambda: (8, 1000 if s.text == "同步中" else 4220))
+        self.assertEqual(s.stable_hub_balance((8, 20)), (8, 4220))
+        self.assertEqual(s.read.call_count, 4)
+        s.tap.assert_not_called()
+
+    def test_quick_receipt_includes_ocr_time_only_on_early_reads(self):
+        s = self.s
+        s._fast_receipt = True
+        with patch("ma9_agent.daily_loot.time.monotonic", return_value=1.0):
+            s.captured_at = .50
+            s.read_settlement()
+            s.read.assert_called_with(.05)
+            s.captured_at = 1.0
+            s.read_settlement()
+            s.read.assert_called_with(.15)
+            s._fast_receipt = False
+            s.read_settlement()
+            s.read.assert_called_with(.6)
+
     def test_balance_veto(self):
         s=self.s
         s.guard=Mock()
@@ -866,6 +1619,81 @@ class DailyLootTests(unittest.TestCase):
         s.reset_garage.assert_called_once()
         swipe.assert_not_called()
         self.assertEqual(s.tap.call_count,3)
+
+    @patch("ma9_agent.daily_loot.read_balances")
+    def test_fresh_rotation_can_use_only_a_verified_visible_first_choice(self, wallet):
+        s = self.s
+        s.text = "车辆选择"
+        s.slot_balance = wallet.return_value = (1234, 50000)
+        s.guard = s.check = s.wait_for_garage = Mock()
+        s.reset_garage = Mock()
+        s.garage_visible = Mock(return_value=True)
+        s.scan_cards = Mock(return_value="scan")
+        s.frame[624:657,402:501] = (0,220,180)
+        s.frame[451:460,418:494] = (30,220,250)
+        s.match = Mock(side_effect=[(792,529), (793,529)])
+        s.zero_detail_marks = Mock(side_effect=[(False,False), (True,False), (True,True)])
+        self.assertEqual(s.choose(["leaf","zl1"]), "leaf")
+        self.assertEqual(s.zero_detail_marks.call_count, 3)
+        self.assertFalse(s.read.call_args.kwargs.get("visual_only"))
+        s.tap.assert_called_once_with(593,529,"select leaf")
+        s.reset_garage.assert_not_called()
+        self.assertEqual(wallet.call_count, 2)
+        s.tap.reset_mock()
+        for matches in ([None], [(300,529)], [(792,529), None], [(792,529), (780,529)],
+                        [(792,529), (792,529)]):
+            s.garage_initialized = False
+            s.match = Mock(side_effect=matches)
+            if matches[-1] == (792,529):
+                s.frame[624:657,402:501] = 0
+            self.assertEqual(s.choose(["leaf","zl1"]), "scan")
+            s.reset_garage.assert_called_once()
+            s.reset_garage.reset_mock()
+            s.tap.assert_not_called()
+
+    @patch("ma9_agent.daily_loot.read_balances")
+    def test_visible_car_neither_bypasses_veto_nor_swallows_balance_change(self, wallet):
+        s = self.s
+        s.text = "车辆选择"
+        s.slot_balance = (1234, 50000)
+        s.guard = s.check = s.wait_for_garage = Mock()
+        s.reset_garage = Mock()
+        s.garage_visible = s.card_ready = Mock(return_value=True)
+        s.match = Mock(return_value=(792,529))
+        wallet.side_effect = [s.slot_balance, (1233, 50000)]
+        with self.assertRaisesRegex(RuntimeError, "garage_reset_unverified"):
+            s.choose(["leaf"])
+        s.rows = [dict(text="确认消费", confidence=.98, box=[430,320,150,45])]
+        with self.assertRaisesRegex(RuntimeError, "garage_reset_unverified"):
+            s.choose(["leaf"])
+        s.tap.assert_not_called()
+        s.reset_garage.assert_not_called()
+
+    def test_detail_highlight_and_slow_ocr_are_wait_signals_only(self):
+        s = self.s
+        s.garage_visible = s.card_ready = Mock(return_value=True)
+        s.guard = Mock()
+        s.match = Mock(return_value=(792,529))
+        s.zero_detail_marks = Mock(return_value=(True, True))
+        for h in (720,802):
+            s.frame = np.zeros((h,1280,3), np.uint8)
+            s.tap.reset_mock()
+            s.read.reset_mock()
+            def sample(delay, *, visual_only=False):
+                if visual_only:
+                    s.frame[h-85:h-55,1000:1120] = 255 if s.read.call_count <= 3 else 0
+            s.read.side_effect = sample
+            self.assertTrue(s._open_ready_card("leaf",(792,529),0,True))
+            self.assertEqual([bool(c.kwargs.get("visual_only")) for c in s.read.call_args_list],
+                             [False,True,True,True,False])
+            s.tap.assert_called_once_with(592,529,"select leaf")
+        with patch("ma9_agent.daily_loot.time.monotonic", return_value=1.0):
+            s.captured_at = .05
+            s.read_settlement()
+            s.read.assert_called_with(.16)
+            s.tape_mode = "daily_cup"
+            s.read_settlement()
+            s.read.assert_called_with(.6)
 
     @patch("ma9_agent.daily_loot.touch_swipe")
     def test_moving_cards_never_tapped(self,swipe):
@@ -949,6 +1777,196 @@ class DailyLootTests(unittest.TestCase):
         self.assertEqual(s.read.call_count,2)
         s.tap.assert_not_called()
 
+    def test_loading_only_accelerates_the_next_fresh_frame_and_never_counts_hud(self):
+        s = self.s
+        s.prepare_tracks()
+        s.week_hint = None
+        s.check = Mock()
+        def run(views):
+            delays = []
+            count = iter(views)
+            def capture(delay):
+                delays.append(delay)
+                title, on_hud = next(count)
+                s.frame = np.zeros((802, 1280, 3), np.uint8)
+                s.frame[0, 0, 0] = int(on_hud)
+                s.rows = [dict(text=title, confidence=.98)] if title else []
+                s.text = title
+                s.captured_at = 200 + sum(delays) + .12 * len(delays)
+            s.read.side_effect = capture
+            hud = lambda f, **_: SimpleNamespace(alive=bool(f[0, 0, 0]))
+            with patch("ma9_agent.td_hud_reader.is_race_hud_alive", side_effect=hud), \
+                    patch("ma9_agent.daily_loot.time.monotonic", return_value=200):
+                doc = s.loading_map()
+            self.assertNotIn("喧闹铁路", str(s.loading_probe))
+            self.assertNotIn("城市绿洲", str(s.loading_probe))
+            return doc, delays, s.loading_probe
+
+        label = ("喧闹铁路", False)
+        end = ("喧闹铁路", True)
+        doc, delays, probe = run([("", False), label, label])
+        self.assertEqual(doc["event_id"], 2)
+        self.assertEqual(delays, [.22, .22, .08])
+        self.assertEqual((probe["first_exact_read"], probe["last_exact_read"]), (2, 3))
+        self.assertEqual((probe["first_exact_ms"], probe["follow_ms"], probe["follow"]), (680, 200, "same"))
+        for following, status in ((end, "race_hud"), (("",False), "blank"),
+                                  (("城市绿洲",False), "different"), (("正在加载",False), "unmatched")):
+            doc, delays, probe = run([label, following, end])
+            self.assertIsNone(doc)
+            self.assertEqual(delays[:2], [.22, .08])
+            self.assertEqual(probe["follow"], status)
+            self.assertEqual(probe["exit"], "race_hud")
+            if status == "blank":
+                self.assertEqual(delays[-1], .22)
+        doc, _, probe = run([end])
+        self.assertIsNone(doc)
+        self.assertIsNone(probe["first_exact_read"])
+        self.assertIsNone(probe["follow"])
+        self.assertEqual(probe["exact"], 0)
+        s.tap.assert_not_called()
+        s.save.assert_not_called()
+
+    def test_loading_pair_capture_catches_brief_banner_under_slow_ocr(self):
+        # Simulate Y700: banner visible t=[0.12s..0.45s], OCR takes 0.44s per frame.
+        # Capturing sequential fresh frames 0.09s apart before OCR preserves two independent reads.
+        from ma9_agent.daily_loot import Loot
+        s = Loot(None, ROOT, ROOT)
+        s.prepare_tracks()
+        s.week_hint = None
+        s.check = Mock()
+        s.record = Mock()
+        s.save = Mock()
+
+        def run_timeline(banner_window, *, interrupt_at=None, hud_at=0.55, conflict_second=False):
+            clock = [100.0]
+            captured_times = []
+            ocr_calls = []
+
+            def fake_sleep(_ctx, delay):
+                clock[0] += delay
+
+            def fake_capture(_ctx):
+                t = clock[0] - 100.0
+                captured_times.append(round(t, 3))
+                frame = np.zeros((802, 1280, 3), np.uint8)
+                # Encode capture timestamp (ms) in top-left pixel for deterministic replay
+                ms = min(65000, max(0, int(round(t * 1000))))
+                frame[0, 0, 0] = ms & 0xFF
+                frame[0, 0, 1] = (ms >> 8) & 0xFF
+                frame[0, 0, 2] = 1 if t >= hud_at else 0
+                return frame
+
+            def fake_ocr(_ctx, frame, _roi):
+                ms = int(frame[0, 0, 0]) | (int(frame[0, 0, 1]) << 8)
+                t = ms / 1000.0
+                ocr_calls.append(round(t, 3))
+                clock[0] += 0.44  # Simulate slow 440ms on-device PP-OCRv5
+                if interrupt_at is not None and abs(t - interrupt_at) < 0.05:
+                    return [{"text": "确认购买", "confidence": 0.99}]
+                lo, hi = banner_window
+                if lo <= t <= hi:
+                    if conflict_second and len(ocr_calls) == 2:
+                        return [{"text": "城市绿洲", "confidence": 0.98}]
+                    return [{"text": "明珠港口", "confidence": 0.98}, {"text": "东方巴黎", "confidence": 0.99}]
+                return [{"text": "正在载入", "confidence": 0.95}]
+
+            s.reader = SimpleNamespace(capture=fake_capture, read=fake_ocr)
+            hud = lambda f, **_: SimpleNamespace(alive=bool(f[0, 0, 2]))
+            with patch("ma9_agent.daily_loot.wait_or_stop", side_effect=fake_sleep), \
+                    patch("ma9_agent.daily_loot.time.monotonic", side_effect=lambda: clock[0]), \
+                    patch("ma9_agent.td_hud_reader.is_race_hud_alive", side_effect=hud):
+                return s.loading_map(), captured_times, ocr_calls, dict(s.loading_probe)
+
+        # 1. Brief banner [0.12..0.45]: c1@0.16 + c2@0.25 both match -> exact_pair with 2 OCRs!
+        doc, caps, ocrs, probe = run_timeline((0.12, 0.45))
+        self.assertEqual(doc["track"], "东方巴黎")
+        self.assertEqual(probe["exit"], "exact_pair")
+        self.assertEqual(probe["first_exact_ms"], 160)
+        self.assertEqual(probe["follow_ms"], 90)
+        self.assertEqual(len(ocrs), 2)
+        self.assertEqual(caps, [0.16, 0.25, 0.34])
+
+        # 2. Delayed banner [0.22..0.45]: c1@0.16 unmatched, c2@0.25 + c3@0.34 match!
+        doc, caps, ocrs, probe = run_timeline((0.22, 0.45))
+        self.assertEqual(doc["track"], "东方巴黎")
+        self.assertEqual(probe["exit"], "exact_pair")
+        self.assertEqual((probe["first_exact_read"], probe["last_exact_read"]), (2, 3))
+        self.assertEqual(probe["follow_ms"], 90)
+
+        # 3. Single-frame banner [0.12..0.20]: only c1 matches, c2/c3 miss -> MUST NOT accept!
+        doc, _, _, probe = run_timeline((0.12, 0.20))
+        self.assertIsNone(doc)
+        self.assertEqual(probe["exact"], 1)
+        self.assertEqual(probe["exit"], "race_hud")
+
+        # 4. Conflicting track on second frame -> MUST NOT accept!
+        doc, _, _, probe = run_timeline((0.12, 0.45), conflict_second=True)
+        self.assertIsNone(doc)
+        self.assertEqual(probe["follow"], "different")
+
+        # 5. Purchase interruption on second buffered frame -> MUST raise immediately!
+        with self.assertRaisesRegex(RuntimeError, "loading interrupted"):
+            run_timeline((0.12, 0.45), interrupt_at=0.25)
+
+        s.save.assert_not_called()
+
+    def test_loading_burst_freezes_recycled_pixels_and_rechecks_prompts(self):
+        from ma9_agent import huawei_overlay as hms
+        from ma9_agent.daily_loot import Loot
+        shared = np.zeros((802,1280,3), np.uint8)
+        for mode in ("recycle", "hms", "guide", "stall", "too_fast", "stop"):
+            s = Loot(None, ROOT, ROOT)
+            s.prepare_tracks()
+            s.week_hint = None
+            s.tap = Mock()
+            s.record = Mock()
+            s.save = Mock()
+            s.dismiss_huawei = Mock()
+            s.race_guide = Mock()
+            ts=[100.]
+            caps=[]; reads=[]
+            def wait(ctx, seconds):
+                if mode!="too_fast":
+                    ts[0]+=seconds
+            def check():
+                if mode=="stop" and len(reads)==1:
+                    raise RuntimeError("stop")
+            def capture(ctx):
+                caps.append(ts[0])
+                shared[0,0,0]=len(caps)
+                return shared
+            def ocr(ctx, f, roi):
+                i = int(f[0,0,0])
+                reads.append(i)
+                if mode=="stall":
+                    ts[0]+=26
+                key="东方巴黎"
+                if i==1 and mode in ("hms","guide"):
+                    key=hms.LABEL if mode=="hms" else "新游戏机制"
+                elif i>=4 and mode in ("hms","guide"):
+                    key="确认购买"
+                elif i==3 and mode=="recycle":
+                    key="城市绿洲"
+                return [dict(text=key,confidence=.99)]
+            s.check=check
+            s.reader=SimpleNamespace(capture=capture,read=ocr)
+            with patch("ma9_agent.daily_loot.wait_or_stop", side_effect=wait), \
+                    patch("ma9_agent.daily_loot.time.monotonic",side_effect=lambda:ts[0]), \
+                    patch("ma9_agent.td_hud_reader.is_race_hud_alive",return_value=SimpleNamespace(alive=False)):
+                if mode in ("guide","hms","stop"):
+                    with self.assertRaisesRegex(RuntimeError, "stop" if mode=="stop" else "loading interrupted"):
+                        s.loading_map()
+                    self.assertEqual(reads,[1] if mode=="stop" else [1,4])
+                elif mode=="recycle":
+                    self.assertEqual(s.loading_map()["track"],"东方巴黎")
+                    self.assertEqual(reads,[1,2])
+                else:
+                    self.assertIsNone(s.loading_map())
+                    self.assertEqual(s.loading_probe["exit"], "timeout" if mode=="stall" else "capture_interval")
+            s.dismiss_huawei.assert_not_called()
+            s.race_guide.assert_not_called()
+            s.tap.assert_not_called()
+
     def test_loading_requires_two_consistent_exact_reads(self):
         s=self.s
         s.prepare_tracks()
@@ -962,9 +1980,13 @@ class DailyLootTests(unittest.TestCase):
                 s.text="".join(titles)
                 s.rows=[dict(text=t,confidence=.96) for t in titles]
             s.read.side_effect=read
-        frames(["城市绿洲"],["喧闹铁路","城市绿洲"],["喧闹铁路"],["RAILROAD BUSTLE"])
+        frames(["樱花城堡"],["喧闹铁路","樱花城堡"],["喧闹铁路"],["RAILROAD BUSTLE"])
         self.assertEqual(s.bind_map(None)["event_id"],2)
         self.assertEqual(s.read.call_count,4)
+        self.assertEqual(s.loading_probe["exit"], "exact_pair")
+        self.assertEqual(s.loading_probe["reads"], 4)
+        self.assertEqual(s.loading_probe["ambiguous"], 1)
+        self.assertNotIn("樱花城堡", str(s.loading_probe))
         frames(["偏僻小道"],["偏僻小道"])
         self.assertIsNone(s.bind_map(None))
         self.assertTrue(s.map_conflict)
@@ -972,9 +1994,9 @@ class DailyLootTests(unittest.TestCase):
         frames(["偏僻小道"],["偏僻小道"])
         self.assertEqual(s.bind_map(None)["track"],"偏僻小道")
         s.last_map=None
-        frames(["城市绿洲"],["城市绿洲"])
+        frames(["樱花城堡"],["樱花城堡"])
         self.assertIsNone(s.bind_map(None))
-        self.assertEqual(s.bound_map["track"],"城市绿洲")
+        self.assertEqual(s.bound_map["track"],"樱花城堡")
         self.assertFalse(s.map_conflict)
         s.read.side_effect=None
         s.rows=[]
@@ -982,6 +2004,8 @@ class DailyLootTests(unittest.TestCase):
         for n in (1,2):
             self.assertIsNone(s.bind_map(None))
             self.assertEqual(s.map_misses,n)
+            self.assertEqual(s.loading_probe["exit"], "read_limit")
+            self.assertEqual(s.loading_probe["exact"], 0)
             self.assertIsNone(s.bound_map["event_id"])
         s.tap.assert_not_called()
 
@@ -1005,6 +2029,8 @@ class DailyLootTests(unittest.TestCase):
             doc=s.bind_map(None)
             self.assertTrue(s.schedule_match)
             self.assertEqual(s.map_source,"loading_ocr_weekly")
+            self.assertEqual(s.loading_probe["exit"], "exact_then_fade")
+            self.assertEqual(s.loading_probe["weak_hint"], 1)
             self.assertEqual(doc is None,name=="高原峡谷")
         s.read.side_effect=None
         s.rows=[]
@@ -1026,14 +2052,14 @@ class DailyLootTests(unittest.TestCase):
         s.text=""
         with patch("ma9_agent.td_race_adapter.run_td_strategy_race") as drive:
             drive.return_value.status="finished_race"
-            for track in ("喧闹铁路","城市绿洲","偏僻小道"):
+            for track in ("喧闹铁路","樱花城堡","偏僻小道"):
                 s.last_map=None
                 s.rows=[dict(text=track,confidence=.98)]
                 self.assertTrue(s.drive(None))
                 call=drive.call_args
-                self.assertEqual(call.kwargs["smart_drive_fallback"],track=="城市绿洲")
+                self.assertEqual(call.kwargs["smart_drive_fallback"],track=="樱花城堡")
                 self.assertEqual(call.kwargs["manual_replay"] is not None,track=="喧闹铁路")
-                if track=="城市绿洲":
+                if track=="樱花城堡":
                     self.assertIsNone(call.args[1])
                     self.assertIsNone(s.tape.strategy)
                 else:

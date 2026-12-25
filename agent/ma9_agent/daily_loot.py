@@ -1,9 +1,10 @@
 """Daily car loot: local observations, conservative fuel-only loop."""
 import json
+import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from itertools import count
-from typing import Callable
+from typing import Callable, TYPE_CHECKING
 import time
 
 import cv2
@@ -11,9 +12,62 @@ from . import daily_event_screen as screen
 from .daily_recovery import GallerySweep, LootRecovery, MISSING, home_control
 from .mp_control import click, stopping, touch_swipe, wait_or_stop
 from .mp_observation import FrameReader, FULL
+from .settlement_watch import ResultConnection, SettlementWindow, captured, stop_detail
+from .device_port import capture_page
 from .selection_runtime import frame_of, ocr_roi
 from .vision import AmbiguousTemplate
 from .viewport import full_frame_roi, layout_of_frame, try_to_height_720p, template_scales
+
+if TYPE_CHECKING:
+    from .mp_event_rewards import MilestoneCurrencies
+
+
+@dataclass(frozen=True)
+class LootEntry:
+    point: tuple[int, int]
+    wallet: tuple[int, int]
+    tickets: int | None = None
+    controls: tuple = ()
+
+    def stable(self, frames):
+        from .vision import stable_control
+        return (len(frames) >= (3 if self.controls else 2)
+                and all(stable_control(frames, box) for box in self.controls))
+
+    def sweeping(self, frame, reference):
+        """Skip the moving white reflection before OCR, never approve a frame."""
+        from .currency_guard import is_forbidden_purchase_visual
+        from .vision import control_pixels, gold_reflection, stable_control
+        if (not self.controls or frame.shape != reference.shape
+                or is_forbidden_purchase_visual(frame)):
+            return False
+        button, _, underline, free = self.controls
+        if not all(stable_control((reference, frame), box) for box in (underline, free)):
+            return False
+        y, x, w, h = button
+        b, g, r = cv2.split(control_pixels(frame, frame[y:y+h, x:x+w, :3]))
+        # The reflected light raises blue on the gold band. A darkened page,
+        # moved tile or different ticket badge goes to the full reader now.
+        return gold_reflection(b, g, r)
+
+
+@dataclass(frozen=True)
+class TradePage:
+    cards: tuple
+    target: tuple[int, int] | None
+    currencies: "MilestoneCurrencies | None" = None
+    verified_line: bool = False
+
+    def agrees(self, first):
+        """Ignore only OCR box jitter. Compare every amount to the first frame."""
+        if self == first:
+            return True
+        return (self.currencies is not None and first is not None
+                and self.currencies == first.currencies and self.verified_line == first.verified_line
+                and (self.target == first.target or (self.verified_line and None in (self.target, first.target)))
+                and len(self.cards) == len(first.cards)
+                and all(v == v0 and max(abs(x-x0), abs(y-y0)) <= 2
+                        for (x,y,v), (x0,y0,v0) in zip(self.cards, first.cards)))
 
 
 # Monday first, local game day. The schedule corroborates OCR, never starts a route alone.
@@ -33,9 +87,47 @@ TITLES={"ktm":"KTM X BOW GTX","ds":"DS AUTOMOBILES DS E TENSE",
         "leaf":"NISSAN LEAF NISMO RC","zl1":"CHEVROLET CAMARO ZL1 50TH EDITION"}
 
 
-def require(value, reason):
+class SessionFault(RuntimeError):
+    """Typed session failure so callers need not infer fault categories from free-form text."""
+
+    def __init__(self, message: str, fault_kind: str):
+        super().__init__(message)
+        self.fault_kind = fault_kind
+
+
+def require(value, reason, *, kind=None):
     if not value:
-        raise RuntimeError(reason)
+        raise SessionFault(reason, kind) if kind else RuntimeError(reason)
+
+
+_PERF_CAPTIONS = ("最大速度", "加速", "操控性", "氮气")
+_PERF_FIGURE = re.compile(r"\D?(\d{2,3}\.\d{1,2})")
+
+
+def read_performance_figures(frame, rows) -> tuple[str, ...] | None:
+    """Read the four car performance figures beside their captions, matching the state machine's identity check."""
+    if frame is None or not rows:
+        return None
+    from .mp_detail_match import detail_identity, position_title
+    from .screen_evidence import Evidence, only
+
+    layout = layout_of_frame(frame)
+    scale = layout.canvas_height / 720
+    ev = Evidence.for_frame(rows, frame)
+    words = [w for w in ev.words if w.score >= .80]
+    if not any(w.text in _PERF_CAPTIONS for w in words):
+        name = position_title(rows)
+        score = detail_identity(rows, frame=frame)[1]
+        return (name,) if len(name) >= 4 and score else None
+    found = []
+    for caption in _PERF_CAPTIONS:
+        name = only(w for w in words if w.text == caption)
+        value = name and only(m[1] for w in words if 0 < w.x - name.x < 300 * scale and abs(w.y - name.y) < 20 * scale
+                              and (m := _PERF_FIGURE.fullmatch(w.text)))
+        if not value:
+            return None
+        found.append(value)
+    return tuple(found)
 
 
 def solo_time(text):
@@ -129,8 +221,9 @@ def guard_reason(frame, rows):
     """Shared veto for all three daily events on the gallery and its claim guide."""
     from .common_popups import classify_common_popup
     from .currency_guard import is_forbidden_purchase_visual
-    from .screen_risk import CRITICAL, SPEND, garage_logo_rows, spend_text
-    rows = garage_logo_rows(rows, frame)
+    from .screen_risk import (CRITICAL, SPEND, auto_claim_footnote_rows, daily_loot_bg_risk_rows,
+                              garage_logo_rows, spend_text)
+    rows = auto_claim_footnote_rows(daily_loot_bg_risk_rows(garage_logo_rows(rows, frame), frame), frame)
     text = spend_text(rows)
     hit = CRITICAL.search(text) or SPEND.search(text)
     if hit:
@@ -203,6 +296,24 @@ class LootRunProgress:
     started: float = field(default_factory=lambda: time.monotonic())
     coins_per_hour: int = 0
     on_settled: Callable[[str, int, int, int], None] | None = field(default=None, repr=False)
+    offline_seconds: float = 0.0
+    wallet_breaks: list = field(default_factory=list)
+    wallet_rebases: list = field(default_factory=list)
+
+    def resume_wallet(self, wallet, offline_seconds, *, refresh_day=None):
+        """A verified login changes the baseline, never the race count or deadline."""
+        require(not self.in_flight and self.remaining != 0, "上局尚未确认结算或已完成")
+        require(len(wallet) == 2 and all(type(n) is int and n >= 0 for n in wallet), "重连余额缺失")
+        require(0 <= offline_seconds <= time.monotonic() - self.started - self.offline_seconds, "重连时长异常")
+        self.wallet_breaks.append(dict(settled=self.settled, previous=self.wallet, baseline=wallet))
+        proof = dict(wallet=wallet, offline_seconds=offline_seconds)
+        if refresh_day:
+            proof.update(source="daily_refresh", day=refresh_day)
+        self.wallet_rebases.append(proof)
+        self.offline_seconds += offline_seconds
+        self.wallet = tuple(wallet)
+        if not self.settled:
+            self.before = self.wallet
 
     @property
     def remaining(self):
@@ -229,7 +340,7 @@ class LootRunProgress:
         self.settled += 1
         self.wallet = wallet
         self.in_flight = False
-        elapsed = time.monotonic() - self.started
+        elapsed = time.monotonic() - self.started - self.offline_seconds
         self.coins_per_hour = round(3600*self.earned/elapsed) if elapsed >= 1 else 0
         if self.on_settled and self.sessions:
             # One logical run survives a reconnect, even when the log directory changes.
@@ -239,6 +350,7 @@ class LootRunProgress:
         return dict(rounds_requested=self.rounds, rounds_settled=self.settled,
                     race_in_flight=self.in_flight, coins_earned=self.earned,
                     balance_before=self.before, balance_after=self.wallet, sessions=list(self.sessions),
+                    wallet_breaks=list(self.wallet_breaks), offline_seconds=self.offline_seconds,
                     coins_per_hour=self.coins_per_hour)
 
 
@@ -265,6 +377,8 @@ class Loot:
         self.garage_filter_used = False
         self.controls = None
         self.gate_wallet = None
+        self.stage = "navigation"
+        self.settlement_trace = None
 
     def check(self):
         require(not stopping(self.ctx) and not (self.log / "STOP").exists(), "stop")
@@ -342,9 +456,26 @@ class Loot:
     def _pt(self, pt, anchor="left", v_anchor="top"):
         return self.layout().point_to_canvas(pt, anchor, v_anchor=v_anchor)
 
-    def read(self, delay=0, *, visual_only=False):
+    def read(self, delay=0, *, visual_only=False, home=False, selected=None):
         wait_or_stop(self.ctx, delay)
-        frame = self.reader.capture(self.ctx)
+        def capture():
+            self.captured_start_at = time.monotonic()
+            return capture_page(self.reader.capture, self.ctx)
+        reference = self.frame.copy() if selected and selected.controls else None
+        frame = capture()
+        if reference is not None:
+            until = time.monotonic() + 1.6
+            for _ in range(10):
+                if time.monotonic() >= until or not selected.sweeping(frame, reference):
+                    break
+                wait_or_stop(self.ctx, .10)
+                frame = capture()
+        if home:
+            from .mp_hub import settled_hub_capture
+            frame = settled_hub_capture(frame, capture, lambda d: wait_or_stop(self.ctx, d))
+            require(frame is not None, "多人入口动画未稳定，未切换每日赛事")
+        self.captured_at = time.monotonic()
+        self._frame_valid = True
         canvas, _ = try_to_height_720p(frame)
         require(canvas is not None, "bad viewport")
         frame = canvas
@@ -362,6 +493,7 @@ class Loot:
 
     def tap(self, x, y, why):
         self.check()
+        self._frame_valid = False
         self.record("tap", action=why, point=[int(x), int(y)])
         require(click(self.ctx,x,y), "tap failed")
 
@@ -418,16 +550,48 @@ class Loot:
         return peak.center
 
     def check_start_budget(self, *, wait_seconds=0):
+        cycle = getattr(getattr(self, "ctx", None), "basic_cycle", None)
+        if cycle is not None and cycle.poll_finish():
+            raise LootLimitReached("已请求在途收尾")
         if getattr(self, "session_day", None) is not None:
-            require(self.session_day == game_date(), "日期已切换，请核对今日赛道")
+            today = game_date()
+            if self.session_day != today:
+                if self._can_handoff_day(cycle, today):
+                    self.record("day_boundary", previous=self.session_day.isoformat(),
+                                current=today.isoformat(), settled=self.run_progress.settled)
+                    raise LootLimitReached("日期已切换，返回轮转重新核对今日赛道")
+                raise RuntimeError("日期已切换，请核对今日赛道")
         deadline = getattr(self, "start_deadline", None)
         if deadline is not None and time.monotonic() + wait_seconds >= deadline:
             self.record("start_budget_reached", wait_seconds=wait_seconds)
             raise LootLimitReached("已到发车时限" if not wait_seconds else "回油等待将超出发车时限")
 
+    def _can_handoff_day(self, cycle, today):
+        """Finish a clean rotation item. Never reuse yesterday's map or vehicle."""
+        progress = getattr(self, "run_progress", None)
+        args = getattr(self, "args", None)
+        if (cycle is None or progress is None or not args or self.tape_mode != "daily_car_loot"
+                or args.mode != "race" or args.track != "自动识别" or not getattr(args, "auto_navigate", False)
+                or any(getattr(args, flag, False) for flag in ("manual_23028", "rail_left31", "compare_rail", "arena"))
+                or cycle.kind != "regular" or cycle.pending != "daily_loot" or cycle.expired()
+                or cycle.active_start or cycle.suspected_start or cycle.sending or progress.in_flight
+                or progress.settled != cycle.reservations or progress.rounds != cycle.pending_rounds
+                or progress.remaining <= 0 or progress.day != self.session_day
+                or today - self.session_day != timedelta(days=1)
+                or progress.settled and (not progress.wallet or progress.wallet != cycle.wallet)):
+            return False
+        # Only an actual Beijing midnight in this timer can end this item.
+        # Clock jumps, old restored dates and non-rotation tasks still stop.
+        wall, elapsed = cycle.now(), cycle.clock() - cycle.started
+        zone = timezone(timedelta(hours=8))
+        return (0 <= elapsed < cycle.duration and abs(wall-cycle.wall-elapsed) <= 5
+                and datetime.fromtimestamp(cycle.wall, zone).date() == self.session_day
+                and datetime.fromtimestamp(wall, zone).date() == today)
+
     def loop(self,args):
         self.args = args
-        day = getattr(args, "day", game_date())
+        progress = getattr(args, "run_progress", None)
+        day = getattr(args, "day", getattr(progress, "day", None) or game_date())
         self.session_day = day if args.mode == "race" else None
         self.start_deadline = getattr(args, "start_deadline", None)
         self.skip_cooldown = getattr(args, "skip_cooldown", False)
@@ -451,9 +615,11 @@ class Loot:
         # Never revive a previous race, a settings round trip or a scheduled duel.
         recovery = None
         if args.mode == "race" and not prior:
+            from .daily_refresh import midnight_recovery
             recovery = LootRecovery(restart=getattr(args, "restart_missing", False),
                                     wallet=getattr(self, "gate_wallet", None),
                                     expected_blue=getattr(args, "expected_blue", None))
+            recovery = midnight_recovery(self, recovery)
         self.navigate(recovery=recovery)
         if args.mode=="find":
             return True
@@ -464,6 +630,9 @@ class Loot:
         require(base[0] == getattr(args,"expected_blue",base[0]),"切换赛事后蓝币余额不一致")
         if self.run_progress is not None:
             self.run_progress.observe_hub(base)
+            cycle = getattr(self.ctx, "basic_cycle", None)
+            if cycle is not None and self.session_day and cycle.pending == "daily_loot":
+                cycle.verified_loot_day = self.session_day
         initial=base
         strategy=None
         if args.mode=="race":
@@ -491,7 +660,7 @@ class Loot:
                                          self.reader.read, time.sleep, self.check)
         self.record("strategy_choice",trial="rail_left31" if self.trial else comparison or "default")
         self.drained = set()
-        for n in (count() if continuous else range(args.rounds)):
+        for n in (count() if continuous else range(1 if args.mode == "select" else args.rounds)):
             self.check()
             self.check_start_budget()
             from .player_workflow import stage
@@ -513,6 +682,10 @@ class Loot:
                 base = returned
                 self.garage_initialized = False
                 stage("恢复车辆战利品", evidence="debug/daily_loot")
+            self.stage = "vehicle"
+            self.settlement_trace = None
+            self.result_connection = None
+            self.drive_failure = None
             cycle_start=time.monotonic()
             self.record("cycle_start",round=n+1)
             self.guard()
@@ -526,7 +699,7 @@ class Loot:
             self.check_start_budget()
             fuel=self.verify(car,base)
             if args.mode!="race":
-                if getattr(self.ctx, "basic_cycle", None) is not None:
+                if args.mode == "select":
                     args.loot_selection = dict(car=self.car_detail["vehicle_title"], fuel=fuel,
                                                tickets=0, blue=base[0], coins=base[1])
                 return True
@@ -536,12 +709,19 @@ class Loot:
             self.tape=None
             self.summary={}
             self.race_time=None
+            self.hall = self.trade_bonus = None
             after=None
             try:
                 self.check()
                 self.check_start_budget()
-                require(self.drive(strategy),"race uncertain")
+                self.stage = "start"
+                if not self.drive(strategy):
+                    raise SessionFault(self.drive_failure or "race uncertain", "transient")
+                self.stage = "result"
                 after=self.settle(base)
+                self.stage = "wallet"
+                if self.settlement_trace:
+                    self.record("settlement_trace", **self.settlement_trace)
                 if self.controls and self.tape is not None:
                     self.controls.settled(self.bound_map.get("track"))
                     if self.controls.report:
@@ -550,7 +730,7 @@ class Loot:
                 if self.tape is not None and not stopping(self.ctx):
                     self.store_tape(n+1, self.bound_map, before, after, cycle_start)
             base=after
-            actual=self.without_hall(base)
+            actual=self.race_wallet(base)
             initial=(initial[0],initial[1]+base[1]-actual[1])
             self.record("payout",amount=actual[1]-before[1])
             progress = self.run_progress
@@ -558,7 +738,8 @@ class Loot:
                 progress.confirm(base, actual)
                 rotation = getattr(self.ctx, "basic_cycle", None)
                 if rotation is not None:
-                    rotation.settled_loot(base, progress.settled, progress.earned)
+                    rotation.settled_loot(base, progress.settled, progress.earned, session=self.log.name,
+                                          race_coins=getattr(self, "receipt_coins", None))
                 elapsed = time.monotonic() - progress.started
                 index, gain, rate = progress.settled, progress.earned, progress.coins_per_hour
             else:
@@ -590,7 +771,7 @@ class Loot:
                 # A last tank may refill naturally. Prefer other available cars first.
                 order=[c for c in PRIORITY if c in order]+[car]
                 self.record("fuel_rotation",previous=car,order=order)
-                if continuous:
+                if continuous or self.skip_cooldown:
                     self.drained.add(car)
                 elif len(order)==1:
                     self.record("out_of_fuel")
@@ -603,6 +784,12 @@ class Loot:
     def gallery_guard(self):
         """Keep the original words and check all other vetoes independently."""
         reason = guard_reason(self.frame, self.rows)
+        if reason == "€" and self.gallery():
+            shield = screen.verified_cup_shield_glyph(self.frame, self.rows, self.directory)
+            if shield and not guard_reason(self.frame, [r for r in self.rows if r is not shield]):
+                self.record("verified_cup_shield_glyph", frame=self.n)
+                return None
+            return reason
         if reason != "蓝币":
             return reason
         caption = screen.gallery_reward_caption(
@@ -710,7 +897,7 @@ class Loot:
                 self.read(1.)
                 return
             previous = snapshot_canvas(self.frame)
-        raise RuntimeError("领取引导的疑似价格仍在，未操作")
+        raise SessionFault("领取引导的疑似价格仍在，未操作", "spending")
 
     def _extra_center_y(self):
         return max(0, (int(self.layout().canvas_height) - 720) // 2)
@@ -721,12 +908,12 @@ class Loot:
     def gallery(self):
         return screen.gallery(self.frame, self.text, self.directory)
 
-    def free_card_beside_promo(self):
-        """A promotion is never actionable. Locate only the separate zero-ticket loot card by image."""
+    def _promo_evidence(self, rows):
+        """Isolate the known passive banner. Keep every other warning and price."""
         import re
         from .mp_event_screen import _back_arrow
         from .nav_index import _detect_back_arrow
-        from .screen_risk import spend_text
+        from .screen_risk import dialog_conflict, spend_text
 
         self._last_promo_diag = ""
         if not self.gallery():
@@ -754,13 +941,14 @@ class Loot:
             r"确认|确定|取消|是否|价格|售价|兑换|元|円|[￥¥$€£]|蓝币|点券|网络|异常|断开|登录|CONFIRM|CANCEL|PRICE"
         )
         promo_copy = re.compile(
-            r"限时充值奖励|充值赛事|赛事期间进行购买|领取稀有奖励|累计充值|充值期间|充值活动"
+            r"(?:充值赛事)?赛事期间进行购买(?:[,，]?领取稀有奖励)?[。.]?|"
+            r"充值赛事|领取稀有奖励[。.]?|累计充值|充值期间|充值活动"
         )
 
         has_promo_title = bool(
             screen.match(self.frame, self.directory, "promo_title", title_rect, .88)
         )
-        rest = self.rows.copy()
+        rest = rows.copy()
         removed_title = False
         for row in list(rest):
             if not screen.region([row], banner_rect, .75):
@@ -768,38 +956,87 @@ class Loot:
             txt = screen.compact(row.get("text", ""))
             if not txt or promo_danger.search(txt):
                 continue
-            if "限时充值奖励" in txt:
+            if txt == "限时充值奖励":
                 has_promo_title = True
                 removed_title = True
                 rest.remove(row)
-            elif promo_copy.search(txt):
+            elif promo_copy.fullmatch(txt):
                 rest.remove(row)
 
         if not (has_promo_title and (removed_title or "限时充值奖励" in self.text)):
             self._last_promo_diag = "promo_banner_unverified"
             return None
         rest_risk = guard_reason(self.frame, rest)
-        if rest_risk or re.search(
+        if rest_risk or dialog_conflict(rest, self.frame) or re.search(
                 "确认|确定|取消|是否|价格|售价|兑换|CONFIRM|CANCEL|PRICE", spend_text(rest)):
             self._last_promo_diag = f"risk:{rest_risk or 'spend_text'}"
             return None
-        balance = read_balances(self.frame, self.rows)
+        balance = read_balances(self.frame, rows)
         if not balance:
             self._last_promo_diag = "balance_unreadable"
             return None
-        if self.current_tickets() is None:
+        tickets = self.current_tickets(rows=rows)
+        if tickets is None:
             t_icon = int(bool(screen.match(
                 self.frame, self.directory, "tickets", self._bounds((1030, 68, 1153, 152), "right", "top"), .85
             )))
-            t_text = screen.text_in(self.rows, self._bounds((1100, 82, 1245, 142), "right", "top"), .50)
+            t_text = screen.text_in(rows, self._bounds((1100, 82, 1245, 142), "right", "top"), .50)
             self._last_promo_diag = f"tickets_unreadable(tickets_icon={t_icon},tickets_text={t_text!r})"
             return None
-        self._promo_card_point = None
+        return rest, balance, tickets
+
+    def _ticket_page(self, box, cost):
+        """Both gallery layouts use identical digit proof before checking the whole page."""
+        from .selection_runtime import read_ocr_region
+
+        split = screen.ticket_edge_label(cost)
+        def line(roi):
+            return read_ocr_region(self.ctx, self.frame, roi, model="english_v4", only_rec=True)
+
+        if not screen.read_loot_zero(self.frame, box, line, split_edge=split):
+            return None
+        image = screen.loot_badge_ocr_frame(self.frame, box, split_edge=split)
+        return self.reader.read(self.ctx, image, full_frame_roi(self.frame))
+
+    def _promo_zero(self, rest, balance, tickets, cost):
+        """Only the separate free tile beside a promotion can request verification."""
+        if self.frame.shape[0] <= 730 or not (cost == "40正" or screen.ticket_edge_label(cost)):
+            return None
+        review = screen.loot_zero_review(self.frame, rest, self.directory, cost)
+        if not review:
+            return None
+        point, box = review
+        clean = self._ticket_page(box, cost)
+        if not clean:
+            return None
+        checked = self._promo_evidence(clean)
+        if (not checked or checked[1:] != (balance, tickets)
+                or not any("限时充值奖励" in r.get("text","") for r in clean)
+                or not any("精选奖励" in r.get("text","") for r in clean)):
+            return None
+        diag = {}
+        found = screen.locate_loot_tile_points(self.frame, clean, self.directory, diag=diag)
+        if (found != [point] or not diag.get("zero_badge") or diag.get("cost_text") not in ("0","今0","A0","山0")):
+            return None
+        return review
+
+    def free_card_beside_promo(self):
+        """A promotion is never actionable. Locate only the separate zero-ticket loot card by image."""
+        self._promo_card_point = self._promo_review = self._promo_tickets = None
+        evidence = self._promo_evidence(self.rows)
+        if not evidence:
+            return None
+        rest, balance, self._promo_tickets = evidence
         tile_diag = {}
         points = screen.locate_loot_tile_points(self.frame, self.rows, self.directory, diag=tile_diag)
         if len(points) == 1:
             self._promo_card_point = points[0]
             return points[0][0], balance
+        if not points and tile_diag.get("zero_badge") and tile_diag.get("card_hit"):
+            self._promo_review = self._promo_zero(rest, balance, self._promo_tickets, tile_diag.get("cost_text"))
+            if self._promo_review:
+                self._promo_card_point = self._promo_review[0]
+                return self._promo_card_point[0], balance
         self._last_promo_diag = (
             f"loot_tiles={len(points)}(centers={tile_diag.get('centers', 0)},"
             f"card={tile_diag.get('card_hit', 0)},cost_text={tile_diag.get('cost_text')!r},"
@@ -813,30 +1050,40 @@ class Loot:
         from .viewport import snapshot_canvas
         from .vision import stable_control
 
-        target = previous = last_image = last_point = None
-        for attempt in range(6):
-            if attempt:
-                self.read(.4)
+        target = previous = last_image = last_point = last_review = expected_tickets = None
+        for sample in self._control_checks():
             candidate = self.free_card_beside_promo()
+            review = getattr(self, "_promo_review", None)
+            tickets = getattr(self, "_promo_tickets", None)
             if candidate and target:
                 require(candidate == target, "充值活动旁的零票卡或余额变化，未操作")
+                require(tickets == expected_tickets, "充值活动旁的剩余票数变化，未操作")
+            if candidate and not target:
+                expected_tickets = tickets
             point = getattr(self, "_promo_card_point", None) if candidate else None
-            if candidate and candidate == previous:
+            if candidate and candidate == previous and review == last_review:
                 require(point and point == last_point and point[0] == candidate[0],
                         "充值活动旁的零票卡位置变化，未操作")
                 x, y = point
                 require(stable_control((last_image, self.frame), (y-26, x-26, 52, 52)),
                         "充值活动旁的零票卡未静止，未操作")
+                if review:
+                    bx, by, bw, bh = review[1]
+                    require(stable_control((last_image, self.frame), (by,bx,bw,bh)),
+                            "充值活动旁的零票标记未静止，未操作")
+                    self.record("promo_zero_review", frame=self.n, verified=True)
+                self.record("promo_tile_confirmed", reads=sample, tickets=tickets)
                 break
             target = target or candidate
             previous, last_point = candidate, point
+            last_review = review
             last_image = snapshot_canvas(self.frame) if point else None
         else:
             diag = getattr(self, "_last_promo_diag", "")
             if diag:
                 self.record("promo_skip_failed", diag=diag, frame=self.n)
             suffix = f"（{diag}）" if diag else ""
-            raise RuntimeError(f"充值活动旁未连续确认独立的零票赛事卡，未操作{suffix}")
+            raise SessionFault(f"充值活动旁未连续确认独立的零票赛事卡，未操作{suffix}", "transient")
         # Tap the exact image-matched unselected card body, never the bottom CTA strip.
         self.tap(x, y, "切换到零票赛事卡，跳过充值活动")
         for i in range(6):
@@ -844,9 +1091,10 @@ class Loot:
             if "限时充值奖励" in self.text:
                 continue
             self.check_gallery()
-            if self.gallery() and self.loot_card_selected() and read_balances(self.frame, self.rows) == target[1]:
+            if (self.gallery() and self.loot_card_selected() and read_balances(self.frame, self.rows) == target[1]
+                    and self.current_tickets() == expected_tickets):
                 return
-        raise RuntimeError("未确认离开充值活动，未继续")
+        raise SessionFault("未确认离开充值活动，未继续", "transient")
 
     def current_tickets(self, detail=False, *, rows=None):
         def read_line(roi):
@@ -964,52 +1212,195 @@ class Loot:
         self.rows = clean
         self.text = "".join(w["text"].replace(" ", "") for w in clean)
 
+    def _review_gallery_amount(self):
+        """Discard the first disputed frame. Never mix a clear read with an art proof."""
+        import re
+        from .screen_risk import clean_pair
+        from .vision import stable_control
+        if self.tape_mode != "daily_car_loot" or getattr(self, "_gallery_amount_reviewed", False):
+            return False
+
+        def disputed_box():
+            mark = screen.disputed_background_amount(self.frame, self.rows)
+            # Check for a second veto without treating any original word as safe.
+            if mark and not guard_reason(self.frame, [w for w in self.rows if w is not mark]):
+                return tuple(mark["box"])
+
+        box = disputed_box()
+        if not box:
+            return False
+
+        def identity():
+            badge = screen.selected_zero_gallery(self.frame, self.rows, self.images)
+            if not badge or not self.gallery() or not screen.dark_art_patch(self.frame, box):
+                return None
+            wallet = read_balances(self.frame, self.rows)
+            tickets = self.current_tickets()
+            point = self.button("进入", self._bounds((40, 620, 1240, 710), "stretch", "bottom"))
+            if wallet and tickets is not None and point:
+                return badge, wallet, tickets, point
+
+        before = identity()
+        if not before:
+            return False
+        self._gallery_amount_reviewed = True
+        self.record("gallery_amount_wait", frame=self.n, box=box)
+        reference = self.frame.copy()
+        (bx, by), _, _, (x, y) = before
+        regions = ((by-15, bx-25, 50, 30), (y-11, x-34, 68, 22), (box[1], box[0], *box[2:]))
+        message = "战利品入口、金额或余额复核不一致，未操作"
+
+        def probe(delay):
+            self.check_start_budget()
+            self.read(delay)
+            self.check_start_budget()
+            current = identity()
+            require(current and current[:3] == before[:3] and abs(x-current[3][0]) <= 2
+                    and abs(y-current[3][1]) <= 2
+                    and all(stable_control((reference, self.frame), area) for area in regions), message)
+            new_box = disputed_box()
+            if guard_reason(self.frame, self.rows):
+                require(new_box == box, message)
+                return None
+            if not new_box:
+                return "clear"
+            require(new_box == box, message)
+            # Verify the disputed box on the untouched canvas, separate
+            # from full-page OCR. Even a faint local price is a veto.
+            from .screen_risk import CRITICAL, PRICE_OR_CONFIRMATION, risk_words, spend_text
+            from .screen_evidence import confidence
+            left, top, width, height = box
+            local = self.reader.read(self.ctx, self.frame, (left-6, top-6, width+12, height+12))
+            require(local is not None and not risk_words(local)
+                    and not CRITICAL.search(spend_text(local, frame=self.frame))
+                    and not PRICE_OR_CONFIRMATION.search(spend_text(local, frame=self.frame))
+                    and all(0 <= confidence(w, 1.) < .45 and not re.search(r"[0-9元円]", w["text"])
+                            for w in local), message)
+            return "verified_art"
+
+        proof = clean_pair(probe, interval=.25, attempts=6, agrees=lambda a,b: a == b)
+        if not proof:
+            return False
+        self._gallery_art_box = box if proof == "verified_art" else None
+        self.record("gallery_amount_cleared", frame=self.n, reads=2, proof=proof)
+        return True
+
     def check_gallery(self):
         from .screen_risk import PRICE_OR_CONFIRMATION, spend_text, store_grid
         reason = self.gallery_guard()
         if reason == "$" and self._pack_multiplier_candidate():
             self._review_pack()
             return
+        if (not reason and self.tape_mode == "daily_car_loot" and "进入" in self.text
+                and (mark := screen.disputed_background_amount(self.frame, self.rows))):
+            if getattr(self, "_gallery_amount_reviewed", False):
+                require(getattr(self, "_gallery_art_box", None) == tuple(mark["box"]),
+                        "战利品金额复核后位置变化，未操作")
+            else:
+                require(self._review_gallery_amount(), "战利品背景金额未稳定，未操作")
+            reason = self.gallery_guard()
+        elif reason and self._review_gallery_amount():
+            reason = self.gallery_guard()
         require(not reason, f"每日赛事列表检测到{reason}，未操作")
         require(not store_grid(self.rows, frame=self.frame)
                 and not PRICE_OR_CONFIRMATION.search(spend_text(self.rows, frame=self.frame)),
                 "每日赛事列表检测到商店、价格或确认提示，未操作")
 
-    def enter(self):
-        previous = wallet = None
-        for i in range(7):
-            if i:
-                self.read(.34)
-            self.check_gallery()
-            pos = self.button("进入", self._bounds((40, 620, 1240, 710), "stretch", "bottom"))
-            balance = read_balances(self.frame, self.rows)
-            dy_c = self._extra_center_y()
-            if (not pos or not balance or not self.loot_card_selected() or not self.gallery()
-                    or screen.text_in(self.rows, self._bounds((50, 195, 792, 251 + dy_c), "left", "top"), .80) != "每日车辆战利品"):
-                previous = None
-                continue
-            require(wallet is None or wallet == balance, "战利品入口余额变化")
-            wallet = balance
-            x, y = pos
-            stripe = self.frame[y-11:y+11, x-38:x+38]
-            if (cv2.inRange(stripe,(0,206,140),(96,255,255)) > 0).mean() < .46:
-                previous = None
-                continue
-            if previous and max(abs(a-b) for a,b in zip(pos,previous)) <= 3:
-                self.tap(*pos,"enter free loot")
-                self.read(1.4)
+    def loot_entry(self):
+        """Classify the selected tile only. Never authorize an inner reward."""
+        self.check_gallery()
+        cta_rect = self._bounds((40, 620, 1240, 710), "stretch", "bottom")
+        enter_pos = self.button("进入", cta_rect)
+        claim_pos = None if enter_pos else self.button("领取", cta_rect)
+        claim = claim_pos is not None
+        pos = claim_pos if claim else enter_pos
+        title = self._bounds((50, 195, 792, 251 + self._extra_center_y()), "left", "top")
+        if not pos or screen.text_in(self.rows, title, .96 if claim else .80) != "每日车辆战利品":
+            return None
+        balance = read_balances(self.frame, self.rows)
+        badge = screen.selected_loot(self.frame, self.text, self.images, minimum=.95 if claim else 0.)
+        if not balance or not badge or not self.gallery():
+            return None
+        if claim:
+            controls = screen.selected_claim_tile(self.frame, self.rows, self.directory, pos, badge)
+            tickets = screen.tickets(self.frame, self.rows, self.directory)
+            if controls and tickets is not None:
+                return LootEntry(pos, balance, tickets, controls)
+            return None
+        x, y = pos
+        stripe = self.frame[y-11:y+11, x-38:x+38]
+        if (cv2.inRange(stripe,(0,206,140),(96,255,255)) > 0).mean() >= .46:
+            return LootEntry(pos, balance)
+
+    def _control_checks(self, initial_delay=0., *, selected=None):
+        """Vary the sampling phase. Each captured frame is evaluated exactly once."""
+        from .button_frames import retry_delay
+        deadline = time.monotonic() + 35
+        for i in range(16):
+            delay = max(.25, retry_delay(i-1)) if i else initial_delay
+            if time.monotonic() + delay >= deadline:
                 return
-            previous = pos
-        raise RuntimeError("战利品标题、零票标记或进入按钮未连续确认，未操作")
+            if delay:
+                entry = selected() if selected else None
+                if entry and entry.controls:
+                    age = max(0., time.monotonic() - getattr(self, "captured_at", time.monotonic()))
+                    self.read(max(.07, delay - age), selected=entry)
+                else:
+                    self.read(delay)
+            yield i+1
+
+    def enter(self):
+        first, frames = None, []
+        for sample in self._control_checks(selected=lambda: first):
+            entry = self.loot_entry()
+            if entry is None:
+                frames.clear()
+                continue
+            if first:
+                require(first.wallet == entry.wallet, "战利品入口余额变化")
+                require(first.tickets == entry.tickets, "战利品入口或票数变化")
+                if max(abs(a-b) for a,b in zip(entry.point, first.point)) > 3:
+                    frames.clear()
+            if not frames:
+                first = entry
+            frames = [*frames[-2:], self.frame.copy()]
+            if entry.stable(frames):
+                self.record("loot_entry_confirmed", reads=sample, frames=len(frames), tickets=entry.tickets)
+                self.tap(*entry.point, "enter free loot")
+                self.read(1.4)
+                if entry.controls:
+                    self._confirm_loot_landing(entry)
+                return
+        raise SessionFault("战利品标题、零票标记或进入按钮未连续确认，未操作", "transient")
+
+    def _confirm_loot_landing(self, entry):
+        """After the yellow outer button, only observe. Never try it again."""
+        streak = 0
+        for i in range(10):
+            if i:
+                self.read(.4)
+            self.guard()
+            if self.hub():
+                wallet = read_balances(self.frame, self.rows)
+                tickets = screen.tickets(self.frame, self.rows, self.directory)
+                if wallet and tickets is not None:
+                    require((wallet,tickets) == (entry.wallet,entry.tickets), "战利品内页余额或票数变化")
+                    streak += 1
+                    if streak == 2:
+                        self.record("loot_hub_verified", tickets=tickets)
+                        return
+                    continue
+            streak = 0
+        raise SessionFault("战利品内页未连续核实，未重复进入", "transient")
 
     def _recheck_loot_badge(self, reference, wallet):
         """Discard the disputed frame. Require two independent original digits and clean pages."""
         from .screen_risk import clean_pair
-        from .selection_runtime import read_ocr_region
         point, box = reference
         title, tickets = self._gallery_grade(), self.current_tickets()
         if title not in tuple(screen.GRADES) or tickets is None or not self._pack_surface_safe(self.rows):
             return None
+        checks = []
         def probe(delay):
             self.read(delay)
             self.check_gallery()
@@ -1018,18 +1409,20 @@ class Loot:
                     "零票复核期间列表、余额或票数变化，未操作")
             diag = {}
             current = screen.locate_loot_tile_points(self.frame,self.rows,self.directory,diag=diag)
-            if current != [point] and (current or screen.loot_zero_review(
-                    self.frame,self.rows,self.directory,diag.get("cost_text")) != reference):
-                raise RuntimeError("零票卡片、票标或金额冲突，未操作")
+            short = self.frame.shape[0] == 720
+            if current and current != [point]:
+                raise SessionFault("零票卡片位置冲突，未操作", "transient")
+            if (short or not current) and screen.loot_zero_review(
+                    self.frame, self.rows, self.directory, diag.get("cost_text"),
+                    direct=bool(current)) != reference:
+                raise SessionFault("零票卡片、票标或金额冲突，未操作", "transient")
             art = self.match("loot", self._bounds((0,440,1280,720), "stretch","bottom"), .91)
             require(not art or abs(art[0]-point[0]) <= round(12*self.frame.shape[0]/720),
                     "战利品两种图标定位冲突")
-            def read_line(roi):
-                return read_ocr_region(self.ctx,self.frame,roi,model="english_v4",only_rec=True)
-            if not screen.read_loot_zero(self.frame,box,read_line):
+            clean = self._ticket_page(box, diag.get("cost_text"))
+            if clean is None:
+                checks.append("original_digit")
                 return None
-            alternate = screen.loot_badge_ocr_frame(self.frame,box)
-            clean = self.reader.read(self.ctx,alternate,full_frame_roi(self.frame))
             require(not guard_reason(self.frame,clean) and self._pack_surface_safe(clean)
                     and read_balances(self.frame,clean) == wallet and self.current_tickets(rows=clean) == tickets
                     and screen.event_title(clean,(),True,frame=self.frame) == title
@@ -1037,18 +1430,36 @@ class Loot:
             diag = {}
             verified = screen.locate_loot_tile_points(self.frame,clean,self.directory,diag=diag)
             if verified != [point] or not diag.get("zero_badge") or "0" not in (diag.get("cost_text") or ""):
+                checks.append("page_badge")
                 return None
+            if short:
+                x, y, w, h = box
+                digit = screen.region(clean, (x+w//2, y, x+w, y+h), .90)
+                if diag["cost_text"] != "0" or len(digit) != 1 or digit[0][2] != "0":
+                    checks.append("page_digit")
+                    return None
+            checks.append("verified")
             return point
-        result = clean_pair(probe, interval=.32, attempts=4)
-        self.record("loot_zero_review", frame=self.n, verified=bool(result))
+        result = clean_pair(probe, interval=.32, attempts=6 if self.frame.shape[0] == 720 else 4)
+        self.record("loot_zero_review", frame=self.n, verified=bool(result), checks=checks)
         return result
 
     def locate_loot(self):
         """Retry stationary samples before scrolling. Never tap a stale card."""
         previous = wallet = None
-        for attempt in range(5):
+        # A flashing shield can transiently overlap both the ticket and its
+        # amount. Once we see the card, never turn an unreadable price into
+        # evidence of absence. Only a fresh pair of normal readings can act.
+        disputed = False
+        last_point = last_body = ticket_count = None
+        for attempt in range(14):
+            if attempt >= 5 and not disputed:
+                break
             if attempt:
-                self.read(.32)
+                self.read(.32 if not disputed else (.27, .41, .35)[attempt % 3])
+            if disputed:
+                self.check_start_budget()
+                require("限时充值奖励" not in self.text, "daily_loot_card_unverified")
             if "限时充值奖励" in self.text:
                 self.leave_promo()
                 return "selected"
@@ -1064,6 +1475,8 @@ class Loot:
             diag = {}
             tile_pts = screen.locate_loot_tile_points(self.frame, self.rows, self.directory, diag=diag)
             if diag.get("card_hit") and not tile_pts:
+                self._saw_loot_art = True
+                disputed |= bool(diag.get("zero_badge"))
                 self.record("loot_tile_unverified", frame=self.n, **diag)
                 if not getattr(self, "_saved_tile_miss", False):
                     self.save()
@@ -1075,7 +1488,15 @@ class Loot:
                         self.tap(*verified,"loot card")
                         self.read(1.15)
                         return "card"
-                    return "scroll"
+                    if self.frame.shape[0] == 720:
+                        # A located card with an unresolved price is not a
+                        # missing event. Do not scroll it away and retry.
+                        raise SessionFault("零票卡片金额未连续核实，未操作", "transient")
+                    raise SessionFault("daily_loot_card_unverified", "transient")
+                # Do not authorize a fallback from the same disputed frame.
+                if disputed:
+                    previous = None
+                    continue
             points = [p[0] for p in tile_pts]
             pt_by_x = {p[0]: p[1] for p in tile_pts}
             require(len(points) <= 1, "战利品卡片重复")
@@ -1086,6 +1507,7 @@ class Loot:
             art = self.match("loot", self._bounds((0, 440, 1280, 720), "stretch", "bottom"), .91)
             centers = list(screen.timed_centers(self.frame))
             if art:
+                self._saw_loot_art = True
                 # The large illustration may survive a blinking notification
                 # over the price. It can preview a tile, never authorize Enter.
                 matches = [x for x in centers if 100 <= x <= canvas_w - 110 and abs(x - art[0]) <= int(round(12 * ratio))
@@ -1094,19 +1516,36 @@ class Loot:
                            )]
                 if len(matches) == 1:
                     require(not points or abs(points[0] - matches[0]) <= int(round(10 * ratio)), "战利品两种图标定位冲突")
-                    if not points:
+                    if not points and not disputed:
                         points = matches
             if points:
                 x = points[0]
+                if disputed:
+                    count = self.current_tickets()
+                    if (not diag.get("zero_badge") or "0" not in (diag.get("cost_text") or "")
+                            or count is None):
+                        previous = None
+                        continue
+                    require(ticket_count in (None, count), "零票复核期间票数变化，未操作")
+                    ticket_count = count
+                    y = pt_by_x[x]
+                    body = self.frame[y-26:y+26, x-26:x+26]
+                    if (last_point != (x, y) or body.shape[:2] != (52, 52)
+                            or last_body is None or cv2.absdiff(body, last_body).mean() >= 2):
+                        previous = None
+                    last_point, last_body = (x, y), body.copy()
                 if previous and abs(previous - x) <= 3:
+                    if disputed:
+                        self.record("loot_tile_reacquired", frame=self.n, reads=attempt+1, tickets=ticket_count)
                     self.tap(x, pt_by_x.get(x, int(round(570 * ratio))), "loot card")
                     self.read(1.15)
                     return "card"
                 previous = x
             else:
                 previous = None
-                if attempt >= 2 and centers:
+                if attempt >= 2 and centers and not disputed:
                     return "scroll"
+        require(not disputed, "daily_loot_card_unverified")
         return "wait"
 
     def hub(self):
@@ -1121,53 +1560,104 @@ class Loot:
     def garage(self):
         pos=self.hub()
         require(pos,"not verified loot hub")
+        self._garage_started = time.monotonic()
         self.tap(*pos,"open D selection")
         self.read(1.4,visual_only=True)
 
     def guard(self):
         from .common_popups import classify_common_popup
-        from .screen_risk import garage_logo_rows
-        rows=garage_logo_rows(self.rows,self.frame)
+        from .popup_model import CommonPopupKind as Kind
+        from .screen_risk import auto_claim_footnote_rows, garage_logo_rows
+        rows=auto_claim_footnote_rows(garage_logo_rows(self.rows,self.frame),self.frame)
         if rows is not self.rows:
             self.record("garage_logo_verified",frame=self.n)
         popup=classify_common_popup(rows,frame=self.frame,allow_settlement=True)
         if popup:
             self.record("popup_block",kind=popup.kind.value,reason=popup.reason,frame=self.n)
-            raise RuntimeError("popup guard: "+popup.kind.value)
+            if popup.kind == Kind.CONCURRENT_LOGIN:
+                fault_kind = "session"
+            elif popup.kind in (Kind.CONNECTION_ERROR, Kind.SERVER_ERROR):
+                fault_kind = "network"
+            elif popup.kind in (Kind.FORBIDDEN_PURCHASE, Kind.REFILL_MODAL,
+                                Kind.SYNDICATE_HAZARD_FULL, Kind.YELLOW_PROMO_POPUP):
+                fault_kind = "spending"
+            else:
+                fault_kind = "transient"
+            raise SessionFault("popup guard: "+popup.kind.value, fault_kind)
 
-    def stable_hub_balance(self, before=None):
+    def verified_car(self):
+        """Native car identity snapshot (including four performance figures and the exact verified frame)."""
+        fuel = getattr(self, "fuel_detail", None) or {}
+        detail = getattr(self, "car_detail", None) or {}
+        shown = getattr(self, "car_frame", None)
+        if shown is None:
+            shown = getattr(self, "frame", None)
+        return dict(
+            figures=getattr(self, "car_figures", None),
+            rating=detail.get("rating"),
+            capacity=fuel.get("fuel_max"),
+            fuel=fuel.get("fuel_cur"),
+            tickets=None,
+            price=0,
+            shown=shown,
+            day=getattr(self, "verified_day", None),
+        )
+
+    def stable_hub_balance(self, before=None, *, steady=2, on_balance=None):
         """Only retry observations. Never tap again to resolve an uncertain payout."""
-        previous=None
-        for attempt in range(7):
+        need = max(2, int(steady))
+        previous = None
+        streak = 0
+        prev_start = None
+        for attempt in range(7 if need <= 2 else 7 + (need - 2) * 2):
             if attempt:
                 self.read(.38)
             if (before is not None and "交易价格" in getattr(self, "text", "") and "你获得了这些奖励" in self.text
                     and not self.hub() and self.trade_prize()):
                 raise _LateTradePrize
             self.guard()
-            if not self.hub():
-                previous=None
+            if not self.hub() or "同步中" in getattr(self, "text", ""):
+                if on_balance is not None:
+                    on_balance(None, getattr(self, "captured_start_at", None), getattr(self, "captured_at", None))
+                previous, streak, prev_start = None, 0, None
                 continue
             try:
-                current=self.amounts()
+                current = self.amounts()
             except RuntimeError as exc:
-                if str(exc)!="balance not readable":
+                if str(exc) != "balance not readable":
                     raise
-                previous=None
-                self.record("balance_unreadable",attempt=attempt+1)
+                if on_balance is not None:
+                    on_balance(None, getattr(self, "captured_start_at", None), getattr(self, "captured_at", None))
+                previous, streak, prev_start = None, 0, None
+                self.record("balance_unreadable", attempt=attempt + 1)
+                continue
+            start_at = getattr(self, "captured_start_at", None)
+            done_at = getattr(self, "captured_at", None)
+            if start_at is None:
+                start_at = done_at
+            if on_balance is not None:
+                on_balance(current, start_at, done_at)
+            if getattr(self, "_frame_valid", True) is False:
+                previous, streak, prev_start = None, 0, None
                 continue
             if before is not None:
-                actual=self.without_hall(current)
-                require(actual[0]==before[0],"blue balance changed")
-                require(0<=actual[1]-before[1]<=20000,"unverified payout")
-                if actual[1]==before[1] and attempt<5:
-                    previous=None
+                actual = self.race_wallet(current)
+                require(actual[0] == before[0], "blue balance changed", kind="wallet")
+                require(0 <= actual[1] - before[1] <= 20000, "unverified payout", kind="wallet")
+                if actual[1] == before[1] and attempt < 5:
+                    previous, streak, prev_start = None, 0, None
                     continue
-            if previous==current:
-                self.record("hub_confirmed",reads=attempt+1)
+            gap = (prev_start is not None and done_at is not None and done_at - prev_start > 5.0)
+            if current == previous and not gap:
+                streak += 1
+            else:
+                previous, streak = current, 1
+            prev_start = start_at
+            if streak >= need:
+                self.verified_day = game_date().isoformat()
+                self.record("hub_confirmed", reads=attempt + 1)
                 return current
-            previous=current
-        raise RuntimeError("unstable hub or balance")
+        raise SessionFault("unstable hub or balance", "transient")
 
     def amounts(self):
         from .mp_stats import parse_top_bar_currencies
@@ -1216,14 +1706,44 @@ class Loot:
 
     def wait_for_garage(self):
         # During loading poll only the header. Always OCR and guard fresh frames before input.
-        deadline=time.monotonic()+55
+        from .car_slots import stationary
+        started = time.monotonic()
+        deadline = started + 55
+        daily = self.tape_mode == "daily_car_loot"
+        entry = getattr(self, "_garage_started", None)
+        self._garage_started = None
+        # A title detected late and a carousel still moving under an early
+        # title need different remedies. Collect times only, no extra frames.
+        probe = dict(title_reads=0, first_title_ms=None, moving=0, lost_title=0, ocr_ms=None)
         while time.monotonic()<deadline:
+            probe["title_reads"] += 1
             if self.garage_visible():
-                self.read(.55)
+                if daily:
+                    if probe["first_title_ms"] is None and entry is not None:
+                        probe["first_title_ms"] = round(1000 * (time.monotonic() - entry))
+                    # The header is visible before the auto-scroll to the last car.
+                    before = self.frame.copy()
+                    self.read(.22, visual_only=True)
+                    if not stationary(before, self.frame):
+                        probe["moving"] += 1
+                        continue
+                self.read(.10 if daily else .55)
                 if self.garage_visible():
-                    self.record("garage_visible")
+                    if daily:
+                        now = time.monotonic()
+                        captured_at = getattr(self, "captured_at", None)
+                        if captured_at is not None:
+                            probe["ocr_ms"] = round(1000 * (now - captured_at))
+                        if entry is not None:
+                            probe["total_ms"] = round(1000 * (now - entry))
+                        self.record("garage_visible", probe=probe)
+                    else:
+                        self.record("garage_visible")
                     return
-            self.read(.36,visual_only=True)
+                probe["lost_title"] += 1
+            self.read(.18 if daily else .36,visual_only=True)
+        if daily:
+            self.record("garage_timeout", probe=probe)
         self.read()
         raise RuntimeError("not car list")
 
@@ -1253,20 +1773,24 @@ class Loot:
         else:
             self.guard()
 
+    def _checked_list(self, balance, *, after_swipe=False):
+        from .garage_reset import verify_list_risk
+        self.check()
+        require(self.garage_visible(), "garage lost after reset" if after_swipe else "garage lost")
+        self.guard_garage_list(after_swipe=after_swipe)
+        verify_list_risk(self)
+        if balance is not None:
+            require("车辆选择" in self.text and read_balances(self.frame, self.rows) == balance,
+                    "garage_reset_unverified")
+
     def reset_garage(self, *, event_balance=None):
         from .car_slots import daily_head, stationary
-        from .garage_reset import reapply_daily_filter, seek_origin, verify_list_risk
+        from .garage_reset import reapply_daily_filter, seek_origin
 
         balance = event_balance if event_balance is not None else getattr(self, "slot_balance", None)
 
         def checked(*, after_swipe=False):
-            self.check()
-            require(self.garage_visible(), "garage lost after reset" if after_swipe else "garage lost")
-            self.guard_garage_list(after_swipe=after_swipe)
-            verify_list_risk(self)
-            if balance is not None:
-                require("车辆选择" in self.text and read_balances(self.frame, self.rows) == balance,
-                        "garage_reset_unverified")
+            self._checked_list(balance, after_swipe=after_swipe)
             return self.frame.copy()
 
         def rewind(_, attempt):
@@ -1365,6 +1889,35 @@ class Loot:
         stars=detail_star_check(self.frame,dict(min_stars=slots,max_missing_stars=0))
         return stars["reason"] is None and stars["lit"]==stars["total"]==slots
 
+    def _open_ready_card(self, car, pos, swipes, direct, *, balance=None):
+        """Reacquire the same available card before opening its detail, never start here."""
+        self.read(.18)
+        if balance is not None:
+            self._checked_list(balance)
+        else:
+            self.guard()
+            if not self.garage_visible():
+                return False
+        check = self.match(car, self._car_search_bounds(), .91)
+        if not check or max(abs(a-b) for a, b in zip(check, pos)) > 4 or not self.card_ready(car, check):
+            return False
+        self.record("selection_path", car=car, swipes=swipes, direct=direct)
+        self.tap(check[0]-int(round(200 * self._car_scale(car))), check[1], "select "+car)
+        if self.tape_mode == "daily_car_loot":
+            # The blue transition between the two pages has no currency bar.
+            # These samples only time the first full read. verify() still needs
+            # two independent details including the current wallet and fuel.
+            from .button_frames import play_pulse
+            for attempt in range(13):
+                self.read(.11 if attempt else .70, visual_only=True)
+                if (all(self.zero_detail_marks())
+                        and not play_pulse(self.frame, self._pt((1060,650), "right", "bottom"))):
+                    break
+            self.read(.03)
+        else:
+            self.read(1.65)
+        return True
+
     def choose(self, order):
         self.garage_filter_used = False
         self.wait_for_garage()
@@ -1386,6 +1939,18 @@ class Loot:
                 return selected
             continuing = False
         if not continuing:
+            # The game can centre the last car even across independent rotation
+            # sessions. Only the current first choice can make a rewind redundant.
+            balance = getattr(self, "slot_balance", None)
+            first = order[0]
+            if (self.tape_mode == "daily_car_loot" and not hint and balance is not None
+                    and first not in getattr(self, "drained", ())):
+                self._checked_list(balance)
+                pos = self.match(first, self._car_search_bounds(), .91)
+                if (pos and self.card_ready(first, pos)
+                        and self._open_ready_card(first, pos, 0, True, balance=balance)):
+                    self.garage_initialized = True
+                    return first
             self.reset_garage()
             self.garage_initialized=True
         else:
@@ -1546,23 +2111,10 @@ class Loot:
                             break
                     elif rank>fallback[0]:
                         break
-                self.read(.18)
-                self.guard()
-                if not self.garage_visible():
-                    shifted=True
-                    break
-                check=self.match(car, self._car_search_bounds(), .91)
-                if not check or abs(check[0]-x)>4 or abs(check[1]-y)>4:
-                    shifted=True
-                    break
-                if not self.card_ready(car,check):
-                    shifted=True
-                    break
-                self.record("selection_path",car=car,swipes=swipes,direct=continuing and not swipes)
-                tap_dx = int(round(200 * self._car_scale(car)))
-                self.tap(check[0]-tap_dx,check[1],"select "+car)
-                self.read(1.65)
-                return car
+                if self._open_ready_card(car, pos, swipes, continuing and not swipes):
+                    return car
+                shifted = True
+                break
             if shifted:
                 continue
             # Wait only with a visible card we drained ourselves. No paid refill,
@@ -1580,7 +2132,7 @@ class Loot:
                     self.record("natural_refill",seconds=delay)
                     self.read(delay)
                     self.check()
-                    require(game_date() == self.session_day, "日期已切换，请核对今日赛道")
+                    self.check_start_budget()
                     self.guard()
                     continue
             self.check()
@@ -1624,10 +2176,37 @@ class Loot:
         return (bool(self.match("class_d", grade, .87 if tall else .90)),
                 bool(self.match("start_zero", ticket, .88 if tall else .92)))
 
+    def _touchdrive_off_target(self):
+        """Only a labelled OFF selector with an unlit ON half can be changed."""
+        from .mp_classic_screen import MP_DETAIL_TD_ON_TAP_720P, _lime_pixel_fraction
+        from .screen_risk import PRICE_OR_CONFIRMATION, risk_words, spend_text, store_grid
+        from .currency_guard import is_forbidden_purchase_visual
+
+        if (risk_words(self.rows) or store_grid(self.rows, frame=self.frame)
+                or PRICE_OR_CONFIRMATION.search(spend_text(self.rows, frame=self.frame))
+                or is_forbidden_purchase_visual(self.frame)):
+            return None
+        x, y = self._pt(MP_DETAIL_TD_ON_TAP_720P, "right", "bottom")
+        for text, cx, cy, radius in (("TOUCHDRIVE", x+36, y-40, 75), ("开", x, y, 30), ("关", x+70, y, 30)):
+            area = (cx-radius, cy-17, cx+radius, cy+17)
+            words = screen.region(self.rows, area, 0)
+            if (len(words) != 1 or words[0][2].upper() != text
+                    or screen.region(self.rows, area, .90) != words):
+                return None
+        on = self.frame[y-14:y+14, x-28:x+28]
+        off = self.frame[y-14:y+14, x+42:x+98]
+        if (on.shape != (28, 56, 3) or off.shape != on.shape
+                or _lime_pixel_fraction(off) < .60 or _lime_pixel_fraction(on) > .05
+                or (on.max(axis=2) < 110).mean() < .60):
+            return None
+        return x, y
+
     def verify(self,car,base):
         from .mp_classic_screen import read_mp_detail_status, detail_fuel_rows
         from .mp_card_screen import _norm_car_key
         from .mp_detail_match import Nameplate
+        from .viewport import snapshot_canvas
+        from .vision import stable_control
         direct = getattr(self, "positions_only", False)
         if direct:
             from .mp_car_selection import max_rank_catalog
@@ -1637,8 +2216,10 @@ class Loot:
             require(car in self.slot_hint, "目标不在自定义顺位内")
         else:
             max_rank,slots=self.catalog(car)
-        last=None
-        for i in range(9):
+        last = previous_off = switched = None
+        checks = self._control_checks()
+        observed = []
+        while sample := next(checks, None):
             self.guard()
             det=read_mp_detail_status(self.frame,self.rows,require_verified_fuel=True)
             is_tall = int(self.frame.shape[0]) > 730
@@ -1674,34 +2255,54 @@ class Loot:
             has_class_d, has_start_z = self.zero_detail_marks()
             has_stars = bool(self.verified_stars(key))
             cur_amt = self.amounts()
-            if (not plate.conflict and valid_title and has_stars and det.playable and det.touchdrive_on and det.fuel_cur
-                    and not det.blocked_reason and (det.play_button_text or "").startswith("开始")
-                    and has_class_d
-                    and has_start_z
-                    and cur_amt==base):
-                proof=(title,det.fuel_cur,det.fuel_max,plate.rating)
+            proof = (title, det.fuel_cur, det.fuel_max, plate.rating)
+            verified = (not plate.conflict and valid_title and has_stars and det.playable and det.fuel_cur
+                        and not det.blocked_reason and (det.play_button_text or "").startswith("开始")
+                        and has_class_d and has_start_z and cur_amt == base)
+            observed.append((bool(has_start_z), bool(verified and det.touchdrive_on)))
+            if switched is not None:
+                require(cur_amt == base and (not verified or switched == proof),
+                        "切换 TouchDrive 后车辆、油量或余额变化，未发车")
+            if (verified and det.touchdrive_on is False and switched is None and plate.rating
+                    and (target := self._touchdrive_off_target())):
+                x, y = target
+                last = None
+                if (previous_off and previous_off[:2] == (proof, target)
+                        and stable_control((previous_off[2], self.frame), (y-56, x-34, 140, 74))):
+                    # One ON tap, never a toggle retry. Require a new pair of
+                    # complete, unchanged ON details before returning to the caller.
+                    switched = proof
+                    self.tap(x, y, "开启 TouchDrive")
+                    checks = self._control_checks(.45)
+                    observed.clear()
+                    continue
+                previous_off = (proof, target, snapshot_canvas(self.frame))
+                continue
+            previous_off = None
+            if verified and det.touchdrive_on:
                 if last==proof:
                     self.car_detail=dict(vehicle_title=title, grade="D", rating=plate.rating)
                     if car=="ds" and plate.rating is None:
                         self.car_detail["verified_ds_detail"]=True
                     self.fuel_detail=dict(fuel_cur=det.fuel_cur, fuel_max=det.fuel_max)
-                    self.record("ready",car=title if direct else car, fuel=det.fuel_cur,
+                    self.car_figures = read_performance_figures(self.frame, self.rows)
+                    self.car_frame = self.frame
+                    self.verified_day = game_date().isoformat()
+                    self.record("ready",car=title if direct else car, fuel=det.fuel_cur, reads=sample,
                                 verified_full_stars=slots if key in FULL_STAR else None,
                                 **({"ordinal":car} if direct else {}))
                     return det.fuel_cur
                 last=proof
             else:
-                self._last_verify_diag = dict(
-                    car=car, title=title, valid_title=valid_title, conflict=plate.conflict,
-                    rating=plate.rating, stars=has_stars, playable=det.playable,
-                    td_on=det.touchdrive_on, fuel=det.fuel_cur, blocked=det.blocked_reason,
-                    btn=det.play_button_text, class_d=has_class_d, start_zero=has_start_z,
-                    bal_ok=(cur_amt == base),
-                )
                 last=None
-            self.read(.2)
-        if getattr(self.ctx, "storage", None) is not None and getattr(self, "_last_verify_diag", None):
-            self.record("verify_failed_diag", **self._last_verify_diag)
+        if observed:
+            self.record("verify_failed_diag", frame=self.n, reads=len(observed),
+                        zero_reads=sum(z for z,_ in observed), complete_reads=sum(ok for _,ok in observed),
+                        car=car, title=title, valid_title=valid_title, conflict=plate.conflict,
+                        rating=plate.rating, stars=has_stars, playable=det.playable,
+                        td_on=det.touchdrive_on, fuel=det.fuel_cur, blocked=det.blocked_reason,
+                        btn=det.play_button_text, class_d=has_class_d, start_zero=has_start_z,
+                        bal_ok=(cur_amt == base))
         self.save()
         raise RuntimeError("unverified fuel-only entry")
 
@@ -1834,40 +2435,144 @@ class Loot:
                 return None
         raise RuntimeError(failure_reason)
 
+    def _capture_loading_canvas(self, delay):
+        wait_or_stop(self.ctx, delay)
+        frame = capture_page(self.reader.capture, self.ctx)
+        captured_at = time.monotonic()
+        canvas, _ = try_to_height_720p(frame)
+        require(canvas is not None, "bad viewport")
+        # MediaProjection and native controllers can recycle the same array.
+        # Freeze each capture before asking for another one.
+        return canvas.copy(), captured_at
+
+    def _consume_loading_canvas(self, canvas, captured_at):
+        self.check()
+        self.captured_at = captured_at
+        rows = self.reader.read(self.ctx, canvas, FULL)
+        self.check()
+        self.n += 1
+        self.frame, self.rows = canvas, rows
+        self.text = "".join(r["text"].replace(" ", "") for r in rows)
+        return self.text
+
     def loading_map(self):
         """Two independent exact reads. Never infer a route from the weekday."""
         from . import huawei_overlay as hms
         from .popup_vision import never_show_label, reminder_words
         from .td_hud_reader import is_race_hud_alive
         from .track_recognizer import canonical_city_of
-        deadline=time.monotonic()+25
-        last=None
+        started = time.monotonic()
+        deadline = started + 25
+        last = first_exact_at = None
         sampled = set()
         evidence = getattr(getattr(self, "args", None), "evidence", False)
         self.loading_source="loading_ocr"
         hint=getattr(self,"week_hint",None)
+        # One aggregate per race, without storing OCR text or raw frames.
+        # This must not add a capture or carry a prior map across races.
+        probe = self.loading_probe = dict(reads=0, with_text=0, exact=0, ambiguous=0,
+                                          city_conflicts=0, guides=0, weak_hint=0, exit="read_limit",
+                                          first_exact_read=None, last_exact_read=None,
+                                          first_exact_ms=None, follow_ms=None, follow=None)
         lessons=set()
+        use_pair_capture = getattr(self.read, "__func__", None) is Loot.read
+        buffered = []
+        prior_capture = None
+
+        def guide():
+            return ("新游戏机制" in self.text or "冲破障碍" in self.text
+                    or any(never_show_label(w["text"]) for w in self.rows)
+                    or reminder_words(self.rows))
+
+        def interrupted():
+            return any(k in self.text for k in ("确认购买","确认支付","充值","断开连接","异地登录","账号异常"))
+
+        def resample():
+            # Buffered captures may inform map binding only. A prompt or HMS
+            # on a buffered frame must be present again on the live display.
+            buffered.clear()
+            if not use_pair_capture:
+                return
+            self.read(.09)
+            self.check()
+            require(time.monotonic() < deadline and not interrupted(), "loading interrupted")
+
         for _ in range(65):
             if time.monotonic() >= deadline:
+                probe["exit"] = "timeout"
                 break
             self.check()
-            self.read(.22)
-            if any(k in self.text for k in ("确认购买","确认支付","充值","断开连接","异地登录","账号异常")):
+            if use_pair_capture:
+                if not buffered:
+                    # Capture strictly sequential independent frames separated by 0.09s
+                    # BEFORE running ~430ms full-screen OCR so brief loading banners on
+                    # fast Android hardware cannot fade out during the first OCR pass.
+                    first_delay = .08 if last is not None else (.16 if probe["reads"] == 0 else .22)
+                    c1, t1 = self._capture_loading_canvas(first_delay)
+                    buffered.append((c1, t1))
+                    if (last is None and (t1 - started) < 4.5
+                            and not is_race_hud_alive(c1, bgr=True).alive):
+                        self.check()
+                        c2, t2 = self._capture_loading_canvas(.09)
+                        buffered.append((c2, t2))
+                        if (probe["reads"] == 0 and (t2 - started) < 4.5
+                                and not is_race_hud_alive(c2, bgr=True).alive):
+                            self.check()
+                            c3, t3 = self._capture_loading_canvas(.09)
+                            buffered.append((c3, t3))
+                canvas, captured_at = buffered.pop(0)
+                if time.monotonic() >= deadline:
+                    probe["exit"] = "timeout"
+                    break
+                if prior_capture is not None and captured_at-prior_capture < .070:
+                    probe["exit"] = "capture_interval"
+                    break
+                prior_capture = captured_at
+                self._consume_loading_canvas(canvas, captured_at)
+            else:
+                # A route title can fade within one normal OCR interval. Request a
+                # fresh frame sooner after a hit. Never reuse its pixels or OCR.
+                self.read(.08 if last is not None else .22)
+            probe["reads"] += 1
+            captured = getattr(self, "captured_at", None)
+            following = last is not None and probe["follow"] is None
+            if following and first_exact_at is not None and captured is not None:
+                probe["follow_ms"] = round(1000 * (captured - first_exact_at))
+            if interrupted():
+                buffered.clear()
                 raise RuntimeError("loading interrupted")
+            if time.monotonic() >= deadline:
+                probe["exit"] = "timeout"
+                break
             if is_race_hud_alive(self.frame,bgr=True).alive:
+                buffered.clear()
+                probe["exit"] = "race_hud"
+                if following:
+                    probe["follow"] = "race_hud"
                 break
             if hms.candidate(self.frame) or hms.LABEL in self.text:
-                self.dismiss_huawei()
+                resample()
+                if hms.candidate(self.frame) or hms.LABEL in self.text:
+                    self.dismiss_huawei()
                 raise RuntimeError("loading interrupted")
-            if ("新游戏机制" in self.text or "冲破障碍" in self.text
-                    or any(never_show_label(w["text"]) for w in self.rows)
-                    or reminder_words(self.rows)):
+            if guide():
+                resample()
+                if not guide():
+                    last = None
+                    continue
                 kind = self.race_guide(lessons)
+                probe["guides"] += 1
+                if following:
+                    probe["follow"] = "guide"
                 if kind is not None:
                     lessons.add(kind)
                 last=None
                 continue
             lines=self.loading_lines()
+            probe["with_text"] += bool(lines)
+            weak_hint = bool(hint and any(r["text"].replace(" ","")==hint[1]
+                                          and .65 <= r.get("confidence",0) < .8 for r in self.rows))
+            probe["weak_hint"] += weak_hint
             hits=set()
             cities={c for line in lines if (c:=canonical_city_of(line))}
             for line in lines:
@@ -1878,8 +2583,25 @@ class Loot:
             if hit.in_strategy_catalog and hit.method.startswith("exact_"):
                 hits.add((hit.city,hit.track))
             current=next(iter(hits)) if len(hits)==1 else None
+            probe["ambiguous"] += len(hits) > 1
             if current and cities and cities!={current[0]}:
+                probe["city_conflicts"] += 1
                 current=None
+            probe["exact"] += current is not None
+            if current:
+                probe["last_exact_read"] = probe["reads"]
+                if probe["first_exact_read"] is None:
+                    probe["first_exact_read"] = probe["reads"]
+                    first_exact_at = captured
+                    if captured is not None:
+                        probe["first_exact_ms"] = round(1000 * (captured - started))
+            if following:
+                if current:
+                    probe["follow"] = "same" if current == last else "different"
+                elif hits:
+                    probe["follow"] = "ambiguous" if len(hits) > 1 else "city_conflict"
+                else:
+                    probe["follow"] = "weak_hint" if weak_hint else "unmatched" if lines else "blank"
             if evidence and self.rows and "性能分" not in self.text and len(sampled) < 5:
                 # Capture distinct loading labels for local OCR replay, never the driving HUD.
                 key = tuple(sorted(r["text"] for r in self.rows if r.get("confidence", 0) >= .50))
@@ -1889,16 +2611,19 @@ class Loot:
                     self.record("loading_sample", frame=self.n, cities=sorted(cities),
                                 exact=sorted(hits), matched=current)
             if current and current==last:
+                probe["exit"] = "exact_pair"
                 return self.catalogue.get(*current,allowed_statuses=None,allow_leaf_fallback=False)
             # A strong exact read followed by a dimmer identical CN label during
             # fade-out may use both the weekly schedule and the catalog event ID.
-            if (hint and not hits and last==hint[:2] and cities in (set(),{hint[0]})
-                    and any(r["text"].replace(" ","")==hint[1] and .65 <= r.get("confidence",0) < .8
-                            for r in self.rows)):
+            if weak_hint and not hits and last==hint[:2] and cities in (set(),{hint[0]}):
                 doc=self.catalogue.get(*last,allowed_statuses=None,allow_leaf_fallback=False)
                 if doc and doc.get("event_id")==hint[2]:
                     self.loading_source="loading_ocr_weekly"
+                    probe["exit"] = "exact_then_fade"
                     return doc
+            if (use_pair_capture and probe["reads"] == 2 and current is None
+                    and last is None and len(buffered) == 1 and "性能分" in self.text):
+                buffered.clear()
             last=current
         return None
 
@@ -1917,7 +2642,7 @@ class Loot:
             self.last_map=pair
         self.record("loading_map",city=pair[0],track=pair[1],event_id=self.bound_map.get("event_id"),
                     source=self.map_source,conflict=self.map_conflict,misses=self.map_misses,
-                    schedule_match=self.schedule_match)
+                    schedule_match=self.schedule_match,probe=getattr(self, "loading_probe", None))
         if not actual or self.map_conflict or not self.usable_track(actual):
             return None
         if self.trial:
@@ -1931,11 +2656,16 @@ class Loot:
         self.check_start_budget()
         rotation = getattr(getattr(self, "ctx", None), "basic_cycle", None)
         if rotation is not None and not rotation.authorize_loot(self.run_progress.wallet, self.run_progress.settled):
+            if rotation.target_reached():
+                raise LootLimitReached("已达目标局数")
+            if rotation.finish_requested:
+                raise LootLimitReached("已请求在途收尾")
             raise LootLimitReached("已到发车时限")
         if getattr(self, "run_progress", None) is not None:
             self.run_progress.begin()
         def press():
             self.tap(*self._pt((1060, 650), "right", "bottom"), "start zero tickets")
+            return True  # Loot.tap raises if the controller does not acknowledge the tap.
 
         if rotation is None:
             press()
@@ -1946,6 +2676,7 @@ class Loot:
         from .td_race_adapter import run_td_strategy_race
         from .td_hud_reader import TDHudReader, resolve_progress_template_path
         reader=TDHudReader(resolve_progress_template_path(self.bundle_root),detect_icons=True)
+        connection = self.result_connection = ResultConnection()
         stealth_fn = getattr(self.ctx, "set_overlay_stealth", None)
         hidden = False
 
@@ -1970,10 +2701,18 @@ class Loot:
                 self.record("gap")
                 if any(k in text for k in ("登录", "断开", "购买", "充值", "网络异常")):
                     return "interrupted"
+                blocked = connection.observe(rows, frame)
+                if blocked:
+                    self.record("result_connection", state=blocked, **connection.evidence())
+                    return blocked
                 if "继续" in text and (("比赛结果" in text and "用时" in text)
                                      or ("你已" in text and "失去资格" in text)):
                     receipt = True
-                    return "receipt:daily"
+                    timer = solo_time(text)
+                    if connection.timer and not timer:
+                        receipt = False
+                        return ResultConnection.WAIT
+                    return "receipt:daily:" + timer if timer else "receipt:daily"
             finally:
                 if not receipt:
                     restore()
@@ -1985,6 +2724,7 @@ class Loot:
             strategy=self.bind_map(strategy)
         finally:
             self.after_start=False
+        self.stage = "race"
         self.check()
         replay=None if self.baseline else daily_replay(strategy,self.car_detail,self.map_source)
         reader.detect_minimap = strategy is None
@@ -2013,10 +2753,16 @@ class Loot:
                         planned=getattr(result, "planned_actions", 0), stale_hud=stale,
                         progress=result.accepted_progress,actions=result.fired_actions,
                         missed=result.missed_actions,track=result.strategy_track)
-            self.read(.6)
+            if result.status in ("interrupt", "unconfirmed", "max_duration", "start_timeout"):
+                self.drive_failure = result.stop_reason
+                if connection.waits:
+                    self.stage = "result"
+            # The HUD adapter has already seen a matching pair of receipts.
+            self.read(.14 if result.status == "finished_race" and self.tape_mode == "daily_car_loot" else .6)
             if result.status=="finished_race":
                 self.observe_time(self.text)
-            elif result.status == "interrupt" and result.stop_reason == "huawei_overlay":
+            elif (result.status == "interrupt" and result.stop_reason == "huawei_overlay"
+                  and not connection.waits):
                 self.dismiss_huawei()
             return result.status=="finished_race"
         finally:
@@ -2039,13 +2785,15 @@ class Loot:
         self.tape.settings.update(
             cycle_elapsed_s=round(time.monotonic()-started,3),
             workflow_elapsed_s=round(time.monotonic()-self.start,3),
-            coins_earned=self.without_hall(after)[1]-before[1] if settled else None,
+            coins_earned=self.race_wallet(after)[1]-before[1] if settled else None,
             map_source=getattr(self,"map_source","manual"), event_id=strategy.get("event_id"),
             schedule_match=getattr(self,"schedule_match",None),
             strategy_file_sha256=(getattr(self, "track_digest", None) or sha256(
                 getattr(self,"track_file",self.bundle_root/"data/generated/gauntlet_strategies_v2.json").read_bytes()).hexdigest()))
         if getattr(self,"hall",None):
             self.tape.settings["global_hall_reward"]=self.hall
+        if getattr(self, "trade_bonus", None):
+            self.tape.settings["trade_bonus"]=self.trade_bonus
         row=dict(round=number,tape_id=f"{self.tape_prefix}-{session}-{number}",
                  entered=summary.get("race_started") is True,race_finished=finished,
                  result_confirmed=finished,settled=settled,returned=settled,
@@ -2088,29 +2836,39 @@ class Loot:
             return wallet
         return wallet[0]-hall["tokens"],wallet[1]-hall["coins"]
 
+    def race_wallet(self, wallet):
+        """The showcase and Hall can display the same currency cards. Count them once."""
+        bonus = getattr(self, "hall", None) or getattr(self, "trade_bonus", None)
+        return (wallet[0]-bonus["tokens"], wallet[1]-bonus["coins"]) if bonus else wallet
+
     def hall_reward(self):
         if "名人堂" not in self.text or "狂野之星组" not in self.text:
             return False
-        from .hall_reward import hall_cards, preview_coins
-        last = prelude = bonus = None
+        from .hall_reward import PreviewCredits, hall_cards, preview_coins
+        credits = PreviewCredits()
+        last = None
         deadline = time.monotonic() + 32
-        for attempt in range(36):
+        for attempt in range(84):
             if time.monotonic() >= deadline:
                 break
             if attempt:
-                self.read(.36)
-            amount = preview_coins(self.frame, self.rows)
-            if amount is not None and amount == prelude:
-                require(bonus in (None, amount), "名人堂金币奖励不一致")
-                bonus = amount
-            prelude = amount
+                # Sample moving cards promptly. Keep the confirmation interval
+                # on the final actionable page, even on a slow OCR engine.
+                age = time.monotonic() - getattr(self, "captured_at", time.monotonic())
+                self.read(.36 if last else max(.04, .16 - age))
+            credits.observe(preview_coins(self.frame, self.rows, self.images))
             proof = hall_cards(self.frame, self.rows, self.images)
             if proof and proof == last:
                 require(not getattr(self,"hall",None),"重复名人堂奖励")
+                previous = getattr(self, "trade_bonus", None)
+                if previous:
+                    require(all(proof[k] == previous[k] for k in ("tokens", "coins")), "两页奖励不一致")
                 self.tap(*proof["target"],"名人堂免费奖励继续")
                 self.hall = dict(proof)
+                bonus = credits.total
                 if bonus is not None:
-                    self.hall.update(preview_coins=bonus, coins=bonus+proof["coins"], card_coins=proof["coins"])
+                    self.hall.update(preview_coins=bonus, coins=bonus+proof["coins"], card_coins=proof["coins"],
+                                     coin_cards=list(credits.cards))
                 self.record("hall_reward",**self.hall)
                 self.read(1.8)
                 return True
@@ -2153,15 +2911,26 @@ class Loot:
                               self.text.upper()))
 
     def trade_prize(self):
+        """The original-round recovery API accepts blueprint-only receipts."""
+        page = self.trade_page()
+        return (page.cards, page.target) if page else None
+
+    def trade_page(self, *, earned_currency=False):
         """Identify only the passive red T under an earned blueprint. Never a price button."""
+        if ("你获得了这些奖励" not in self.text
+                or not self.match("prize", self._bounds((470, 0, 820, 135), "center", "top"), .93)):
+            return None
+        return self._trade_contents(earned_currency=earned_currency)
+
+    def _trade_contents(self, *, earned_currency):
+        """Validate the heading text, each card and conversion amount, and the entire page."""
         import re
         import numpy as np
         from .currency_guard import is_forbidden_purchase_visual
         from .screen_evidence import center, compact, confidence
-        from .screen_risk import risk_words, store_grid
+        from .screen_risk import dialog_conflict, risk_words, store_grid
         canvas, layout = try_to_height_720p(self.frame)
         if (canvas is None or "你获得了这些奖励" not in self.text
-                or not self.match("prize", self._bounds((470, 0, 820, 135), "center", "top"), .93)
                 or store_grid(self.rows, frame=canvas) or is_forbidden_purchase_visual(canvas)
                 or self._trade_veto()):
             return None
@@ -2201,25 +2970,38 @@ class Loot:
                                ((-86, -30, 175, 64), (-62, -24, 110, 51))))
 
         mask = cv2.inRange(canvas[395 + dy_c:], (0,190,135), (110,255,255))
-        if (cv2.erode(mask, np.ones((17,58),np.uint8)).any()
-                or not heading_ok()):
+        if cv2.erode(mask, np.ones((17,58),np.uint8)).any():
             return None
         pos = self.match("prize_next", self._bounds((1020, 610, 1270, 714), "right", "bottom"), .93)
-        if not pos and "继续" not in self.text and at("点击任意位置跳过", 640 + dx_c, 665 + dy_b, 20, 10):
-            # Multiple pages can slide past automatically, including a
-            # partially rendered next card. This frame can only request a wait.
-            if (not set(risk_words(self.rows)) - {"£"}
-                    and all("£" not in r["text"] or (
-                        re.fullmatch("£[1-9][0-9]{0,3}",compact(r["text"]))
-                        and (p := center(r.get("box"), max_width=mw, max_height=mh)) and any(
-                            (card_y(525, sc) <= p[1] <= card_y(575, sc)
-                             or (mh > 730 and abs(p[1]-card_y(528, sc)) <= 6))
-                            and at("交易价格:", p[0], p[1] - 23 * sc, 12, 9) for sc in scales))
-                            for r in self.rows)):
-                return (), None
-            return None
         cx_btn, cy_btn = self._pt((1154, 658), "right", "bottom")
-        if not (pos and self.text.count("继续") == 1 and at("继续", cx_btn, cy_btn, 18, 10)):
+        if not pos or (
+            "继续" not in self.text
+            and at("点击任意位置跳过", 640 + dx_c, 665 + dy_b, 20, 10)
+        ):
+            # The common reveal detector can only ask for a fresh frame.
+            # Do not demand a final heading from a sliding card or tap Skip.
+            from .passive_screen import trade_reveal_wait
+            if (at("点击任意位置跳过", 640 + dx_c, 665 + dy_b, 20, 10)
+                    and trade_reveal_wait(canvas, self.rows)):
+                return TradePage((), None)
+            return None
+        if not (self.text.count("继续") == 1 and at("继续", cx_btn, cy_btn, 18, 10)):
+            return None
+        if earned_currency and "蓝币" in self.text:
+            from .mp_event_rewards import trade_with_currencies
+            reader = getattr(self, "reader", None)
+            read_line = (lambda roi: reader.read(self.ctx, canvas, roi, only_rec=True)) if reader else None
+            mixed = trade_with_currencies(canvas, self.rows, self.images, read_line=read_line)
+            if not mixed or not (at("你获得了这些奖励", 640+dx_c, 92, 20, 10, .90)
+                                 and at("恭喜!?", 630+dx_c, 48, 32, 12, .80)):
+                return None
+            if not heading_ok():
+                return TradePage((), None, mixed.currencies)
+            if not mixed.trade:
+                cards = (mixed.reference,) if mixed.reference else ()
+                return TradePage(cards, None, mixed.currencies, bool(cards))
+            return TradePage((mixed.trade,), pos, mixed.currencies, mixed.reference == mixed.trade)
+        if not heading_ok():
             return None
         # The red token has a dark T-shaped cutout. Both strokes, the border,
         # the trade caption and the blueprint must agree at the same position.
@@ -2245,8 +3027,15 @@ class Loot:
                 if abs(p[1] - card_y(504, scale)) > 5:
                     return None
                 heading, kind, count, amount = 192, 224, 249, 528
-            prefix = "[£TfF↑]?" if mh > 730 else "[£T]?"
-            value = at(prefix+"[1-9][0-9]{0,3}", x, card_y(amount, scale), 10, 5, .50)
+            # A hollow T can merge with its digits as ↑ on either canvas.
+            # The glyph, placement and both digit-only reads below are mandatory.
+            prefix = "[£TfF↑]?" if mh > 730 else "[£T↑]?"
+            # The amount and hollow T share a row on the card. On a tall
+            # canvas the caption can be displaced within its own 5px gate.
+            # Anchor both checks to that same verified caption instead of
+            # rounding the two independent projections in opposite directions.
+            amount_y = round(p[1] + 24 * scale) if mh > 730 else card_y(amount, scale)
+            value = at(prefix+"[1-9][0-9]{0,3}", x, amount_y, 10, 5, .50)
             if (not value or ("£" in value["text"] and confidence(value) >= .90)
                     or not at("(?:特殊|稀有|史诗)卡牌", x, card_y(heading, scale), 12, 10)
                     or not (at("图纸", x+84, card_y(kind, scale), 15, 8)
@@ -2257,7 +3046,7 @@ class Loot:
             left, top, width, height = value["box"]
             if not (10 <= height <= 35 and 12 <= width <= 90 and abs(left-x) < 55):
                 return None
-            y0 = round(p[1] + 24 * scale) - 11 if mh > 730 else 549 + dy_c
+            y0 = amount_y - 11
             icon = red_trade_icon(canvas, x, y0, scales)
             if icon is None:
                 return None
@@ -2274,12 +3063,12 @@ class Loot:
             clean.remove(label)
             clean.remove(value)
             signature.append((icon,digits))
-        if (risk_words(clean) or any("价格" in compact(r["text"]) for r in clean)
+        if (risk_words(clean) or dialog_conflict(clean, canvas) or any("价格" in compact(r["text"]) for r in clean)
                 or any((pt := center(r.get("box"), max_width=mw, max_height=mh)) and pt[1] >= 515 + dy_c and compact(r.get("text"))
                        not in ("", "继续", "点击任意位置跳过") for r in clean)
                 or len({x for x,_ in signature}) != len(signature)):
             return None
-        return tuple(sorted(signature)), pos
+        return TradePage(tuple(sorted(signature)), pos)
 
     def _confirmed_trade_amount(self, canvas, icon, y0, digits):
         """Read the digits twice, excluding the already located hollow red token."""
@@ -2291,26 +3080,70 @@ class Loot:
         actual = verified_lines(lambda roi: reader.read(self.ctx, canvas, roi, only_rec=True), fields)
         return actual == (digits, digits)
 
-    def review_trade_prize(self):
-        """Wait through card animation. Only two matching final Continue frames can pass."""
+    def review_trade_prize(self, *, earned_currency=False):
+        """Two matching final frames, three when crediting a wallet bonus."""
         from .vision import stable_control
-        previous = previous_frame = None
-        for attempt in range(12):
+        previous, frames, bound_bonus = None, [], None
+        for attempt in range(20):
             if attempt:
                 self.read(.4)
-            observed = self.trade_prize()
+            observed = self.trade_page(earned_currency=earned_currency)
             require(observed, "未确认图纸红币图标或奖励页有其他消费提示")
-            if observed[1] and observed == previous:
-                x, y = observed[1]
-                if stable_control((previous_frame, self.frame), (y-12, x-38, 76, 24)):
-                    self.record("trade_prize_confirmed", cards=len(observed[0]), reads=attempt+1)
-                    return observed[1]
-            previous = observed
-            previous_frame = self.frame.copy() if observed[1] else None
+            if observed.currencies is not None:
+                require(not bound_bonus or bound_bonus == observed.currencies, "奖励金额不一致")
+                bound_bonus = observed.currencies
+            if not observed.target and not observed.verified_line:
+                previous, frames = None, []
+                continue
+            bonus = observed.currencies
+            require(bonus == bound_bonus, "奖励金额不一致")
+            if not observed.agrees(previous):
+                previous, frames = observed, []
+            need = 3 if bonus else 2
+            frames = [*frames[1-need:], self.frame.copy()]
+            # A complete local line proof may establish stability but never a
+            # point. All three must pass the same proof, and the latest full
+            # page must independently supply an unambiguous Continue.
+            if not observed.target:
+                continue
+            x, y = observed.target
+            if len(frames) < need or not stable_control(frames, (y-12, x-38, 76, 24)):
+                continue
+            if bonus:
+                from .mp_event_rewards import stable_trade_currencies, stable_trade_strips
+                require(stable_trade_strips(frames, observed.cards), "红币标记位置不稳")
+                require(stable_trade_currencies(frames, observed.cards), "奖励金额位置不稳")
+                require(not getattr(self, "trade_bonus", None), "重复图纸奖励")
+                self.trade_bonus = dict(tokens=sum(bonus.tokens), coins=bonus.coins)
+                self.record("trade_bonus", **self.trade_bonus)
+            self.record("trade_prize_confirmed", cards=len(observed.cards), reads=attempt+1)
+            self._verified_trade = observed
+            return observed.target
         raise RuntimeError("图纸奖励尚未稳定，未点继续")
 
+    def _continue_trade(self, window, *, bonus=False):
+        """One input. The fading title artwork may change after the press."""
+        self._verified_trade = None
+        pos = self.review_trade_prize(earned_currency=True) if bonus else self.review_trade_prize()
+        self.tap(*pos, "prize")
+        receipt = self._verified_trade
+        self._verified_trade = None
+        if receipt and receipt.cards and receipt.target == pos:
+            # The exit check cannot produce a point. Independent checks of
+            # all labels, symbols, values, button and visual vetoes must
+            # still reconstruct exactly the just-acknowledged receipt.
+            window.watch_exit(lambda: receipt.agrees(self._trade_contents(earned_currency=bonus)))
+
     def read_settlement(self):
-        self.read(.6)
+        # On slow hosts OCR itself can fill the observation interval. Keep
+        # successive captures spaced, including retries and the three hub reads.
+        age = 0.
+        if self.tape_mode == "daily_car_loot" and hasattr(self, "captured_at"):
+            age = max(0., time.monotonic() - self.captured_at)
+        if getattr(self, "_fast_receipt", False):
+            self.read(max(.05, .15 - age))
+            return
+        self.read(max(.16, .6 - age))
 
     def defer_star_notice(self):
         """Dismiss a post-prize notification without entering the garage."""
@@ -2341,61 +3174,110 @@ class Loot:
         self.tap(*point, "star_later")
 
     def settle(self, before):
+        self._result_advanced = False  # Diagnostic only, valid for the current receipt.
         stealth_fn = getattr(getattr(self, "ctx", None), "set_overlay_stealth", None)
         stealth_active = bool(callable(stealth_fn) and stealth_fn(True))
         try:
             if stealth_active:
                 self.read(.08)
-            return self._settle_inner(before)
+            # One absolute ceiling includes nested prize, pass and balance reads.
+            with SettlementWindow(90) as window:
+                try:
+                    # Step zero uses the real result captured just before entering this window.
+                    captured(valid=self.frame is not None and self.frame.size > 0)
+                    return self._settle_inner(before, window)
+                finally:
+                    self.settlement_trace = window.snapshot()
         finally:
+            self._fast_receipt = False
             if stealth_active:
                 stealth_fn(False)
 
     def _dismiss_pass_after_reward(self):
         """Share the MP four-template verifier and keep both pass buttons off-limits."""
-        from .common_popups import PASS_UNLOCK_CHECK, classify_common_popup, close_verified_pass_unlock, pass_close_candidate
+        from .common_popups import PASS_UNLOCK_CHECK, classify_common_popup, close_verified_pass_unlock, review_pass_sample
         det = classify_common_popup(self.rows, frame=self.frame, allow_settlement=True)
-        det = pass_close_candidate(self.ctx, self.frame, self.rows, det)
+        io = dict(capture_fn=self.reader.capture, ocr_fn=self.reader.read, sleep=lambda d: wait_or_stop(self.ctx, d))
+        frame, words, det = review_pass_sample(self.ctx, self.frame, self.rows, det, **io)
         require(det and det.reason == PASS_UNLOCK_CHECK and det.target, "通行证升级未核准，未操作")
         self.check()
-        failure = close_verified_pass_unlock(
-            self.ctx, self.frame, det, first_words=self.rows,
-            capture_fn=self.reader.capture, ocr_fn=self.reader.read, sleep=lambda d: wait_or_stop(self.ctx, d))
+        failure = close_verified_pass_unlock(self.ctx, frame, det, first_words=words, **io)
         require(not failure, f"通行证升级关闭未核准（{failure}）")
         self.record("pass_unlock_closed", point=list(det.target), claim=False, purchase=False)
 
-    def _settle_inner(self, before):
+    def _settle_inner(self, before, window):
         import re
+        from .mp_stats import parse_settlement_rewards
+        from .reward_controls import EarnedReveal
+        from .screen_risk import receipt_control_veto
         self.hall=None
+        self.trade_bonus=None
         from .currency_guard import is_forbidden_purchase_visual
         from .popup_model import CommonPopupKind
         from .popup_vision import never_show_label, reminder_words
         seen=set()
         reward_pos=None
         pending_reward=None
+        pending_coins = self.receipt_coins = None
+        reveal = EarnedReveal()
         repeated=0
-        hub_reads=0
-        for step in range(self.receipt_frames):
+        # Poll the result, animated continue and ad decline promptly. Sixteen
+        # short intervals replace four slow ones, preserving the full wait
+        # budget. Retain the old cadence for retries and late-prize checks.
+        fast = self.tape_mode == "daily_car_loot"
+        for step in range(self.receipt_frames + (12 if fast else 0)):
             if step:
+                self._fast_receipt = fast and step <= 16 and not (repeated or window.returning)
                 self.read_settlement()
+            window.poll()
+            window.stage = "reward" if "result" in seen else "result"
+            if window.inspect_page(self.frame, self.rows):
+                pending_reward = pending_coins = None
+                repeated = 0
+                continue
+            if window.waiting_for_exit():
+                window.stage = "conversion"
+                continue
+            # Resolve a proven reveal before the timer-bound result verifier.
+            # A reveal has no race timer of its own. Discard the whole sample.
+            earned = (fast and {"result", "reward"} <= seen and "prize" not in seen
+                      and bool(getattr(self, "race_time", None)))
+            if earned and re.search(r"[￥¥$€£]", self.text):
+                from .common_popups import classify_common_popup
+                # The same XP crest appears on both multiplayer and daily
+                # rewards. Discard the whole frame, never the OCR symbol.
+                badge = ("错失机会" in self.text
+                         and reward_time(self.text, self.rows, frame=self.frame) == self.race_time)
+                popup = classify_common_popup(self.rows, frame=self.frame, allow_settlement=True)
+                if ((badge or "点击任意位置跳过" in self.text)
+                        and window.wait_artwork(self.frame, self.rows, popup, allow_badge=badge)):
+                    pending_reward, repeated = None, 0
+                    continue
             self.recheck_receipt()
             if "result" in seen and self.hall_reward():
                 pending_reward=None
                 repeated=0
                 continue
             t=self.text
+            if earned and "点击任意位置跳过" in t:
+                target = reveal.observe(step, self.frame, self.rows)
+                if target:
+                    self.tap(*target, "skip reward animation")
+                    pending_reward = None
+                    repeated = 0
+                    continue
             if ("result" in seen and "reward" in seen and "pass" not in seen
-                    and getattr(self, "race_time", None) and "级别" in t and "现已解锁" in t
-                    and "领取" in t and "购买赛季通行证" in t):
+                    and getattr(self, "race_time", None) and "级别" in t and "现已解锁" in t):
+                window.stage = "pass"
                 self._dismiss_pass_after_reward()
                 seen.add("pass")
                 pending_reward = None
-                repeated = hub_reads = 0
+                repeated = 0
                 continue
             if ("result" in seen and "prize" not in seen and "交易价格" in t
-                    and ("£" in t or (self.frame.shape[0] > 730 and "你获得了这些奖励" in t))):
-                pos = self.review_trade_prize()
-                self.tap(*pos, "prize")
+                    and ("£" in t or "你获得了这些奖励" in t)):
+                window.stage = "conversion"
+                self._continue_trade(window, bonus=earned)
                 seen.add("prize")
                 continue
             require(not re.search("购买|充值|支付|账号|补油|补票|点券|确认消费|解锁车辆|断开连接|[￥¥$€£]",t)
@@ -2409,32 +3291,32 @@ class Loot:
                 self._acknowledge_guide(CommonPopupKind.ALL_REWARDS_COMPLETED)
                 seen.add("reward_tip")
                 pending_reward = None
-                repeated = hub_reads = 0
+                repeated = 0
                 continue
             if "升星就绪" in t and "稍后查看" in t:
                 require("result" in seen and "prize" in seen and getattr(self, "race_time", None)
                         and "star_later" not in seen, "unsafe settlement")
                 self.defer_star_notice()
                 seen.add("star_later")
-                hub_reads = 0
                 continue
-            if self.hub() and "result" in seen:
+            if self.hub() and "result" in seen and "同步中" not in t:
                 pending_reward=None
                 repeated=0
                 # A one-frame hub can precede the very first card reveal, too.
                 # Wait for three frames and keep the existing two-wallet check.
-                hub_reads += 1
-                if hub_reads >= 3 or ("prize" not in seen and self.tape_mode != "daily_car_loot"):
+                if window.returned("hub", required=3 if fast or "prize" in seen else 1):
+                    window.stage = "wallet"
                     try:
-                        return self.stable_hub_balance(before)
+                        wallet = self.stable_hub_balance(before)
+                        window.check()
+                        return wallet
                     except _LateTradePrize:
                         require("prize" not in seen, "duplicate trade prize")
                         self.record("late_trade_prize", frame=self.n)
-                        self.tap(*self.review_trade_prize(), "prize")
+                        self._continue_trade(window)
                         seen.add("prize")
-                        hub_reads=0
+                        window.invalidate()
                 continue
-            hub_reads=0
             pos=None
             key=None
             if ("比赛结果" in t and "你的用时" in t and "时间" in t) or ("你已" in t and "失去资格" in t):
@@ -2454,6 +3336,9 @@ class Loot:
                 pos=self.match("prize_next", self._bounds((1020, 610, 1270, 714), "right", "bottom"), .93)
             # The button can still be moving on its first visible frame.
             # Start the existing 5 px retry window only after it has settled.
+            if pos:
+                require(not receipt_control_veto(self.rows, self.frame, decline_ad=key == "decline"),
+                        "unsafe settlement")
             timer = reward_time(t, self.rows, frame=self.frame) if key == "reward" else None
             if key == "reward" and pos:
                 label = self.button("继续", self._bounds((885, 605, 1225, 708), "right", "bottom"))
@@ -2462,10 +3347,17 @@ class Loot:
                         or re.search("确认|是否|确定|取消|重试|广告|三倍|价格|售价|兑换|CONFIRM|CANCEL|PRICE",t.upper())):
                     pending_reward=None
                     repeated=0
+                    window.hold("reward_control")
                     continue
-                if key not in seen and (not pending_reward or any(abs(a-b)>2 for a,b in zip(pos,pending_reward))):
-                    pending_reward=pos
-                    continue
+                if key not in seen:
+                    # Reporting reuses the same two full reads as Continue. No
+                    # extra OCR or input if the amount is still counting up.
+                    coins = parse_settlement_rewards(self.rows, frame=self.frame)["coins_earned"]
+                    if not pending_reward or any(abs(a-b)>2 for a,b in zip(pos,pending_reward)):
+                        pending_reward, pending_coins = pos, coins
+                        window.hold("reward_pair")
+                        continue
+                    self.receipt_coins = coins if coins == pending_coins else None
             pending_reward=None
             # A visible Continue can still be inert during the reward animation.
             if (reward_pos and key=="reward" and pos
@@ -2477,9 +3369,15 @@ class Loot:
                     reward_pos=None
             else:
                 repeated=0
+            if not pos:
+                window.hold("transition" if not key else "control_moving")
             if pos and key not in seen:
+                if key == "decline":
+                    window.stage = "ad"
                 self.tap(*pos,key)
                 seen.add(key)
+                if key == "result":
+                    self._result_advanced = True
                 if key=="reward":
                     reward_pos=pos
             elif step in (5,12,25,37):
@@ -2489,9 +3387,14 @@ class Loot:
                     self.save()
                 else:
                     self.record("settlement_wait", step=step, frame=self.n, seen=sorted(seen))
-        raise RuntimeError("settlement not confirmed")
+        if window.awaiting_result:
+            raise SessionFault(ResultConnection.UNKNOWN, "network")
+        raise SessionFault("settlement not confirmed", "transient")
 
     def navigate(self, *, recovery=None):
+        from .daily_refresh import MidnightRecovery
+        if isinstance(recovery, MidnightRecovery):
+            recovery.check_cached_entry(self)
         while True:
             exhausted = self._find_loot(recovery)
             if exhausted is None:
@@ -2521,35 +3424,77 @@ class Loot:
         self.record("multiplayer_tab_rechecked", frame=self.n)
         return True
 
-    def _find_loot(self, recovery):
-        # Home has separate explore and unclaimed-reward variants.
-        last = None
-        for turn in range(10):
-            if self.hub():
-                return
-            if "精选奖励" in self.text or "每日车辆战利品" in self.text:
-                break
+    def _daily_home_target(self, switched, wallet, recovery):
+        """Require two consecutive clean views of the same button, independently of the banner."""
+        from .currency_guard import is_forbidden_purchase_visual
+        from .screen_risk import PRICE_OR_CONFIRMATION, review_delay, risk_words, spend_text
+        from .viewport import snapshot_canvas
+        from .vision import stable_control
+
+        previous = view = None
+        # Measure the interval between captures, not from the end of OCR.
+        # Keep one bounded observation loop through the tab and button sweeps.
+        first_frame = self.n
+        deadline = time.monotonic() + 10
+        for sample in range(16):
+            if sample:
+                now = time.monotonic()
+                elapsed = now - getattr(self, "captured_at", now)
+                delay = max(.04, review_delay(.22, sample - 1) - elapsed)
+                if now + delay >= deadline:
+                    break
+                self.read(delay, home=True)
+                if time.monotonic() >= deadline:
+                    break
+            if self.hub() or "精选奖励" in self.text or "每日车辆战利品" in self.text:
+                return None
             current = home_control(self)
-            if not current:
-                last = None
-                self.read(.4)
+            if not current or (switched and not current[0]):
+                previous = view = None
                 continue
-            if not current[0] and self._recheck_multiplayer_tab():
-                last = None
+            selected, (x, y) = current
+            if not selected and self._recheck_multiplayer_tab():
+                previous = view = None
                 continue
             self.guard()
+            require(not risk_words(self.rows) and not is_forbidden_purchase_visual(self.frame)
+                    and not PRICE_OR_CONFIRMATION.search(spend_text(self.rows, frame=self.frame)),
+                    "每日赛事入口存在消费或弹窗风险")
             if recovery and recovery.attempts:
                 recovery.verify_home(self)
-            if current != last:
-                last = current
-                self.read(.28)
+            balance = read_balances(self.frame, self.rows)
+            if balance is None:
+                previous = view = None
                 continue
-            last = None
-            selected, pos = current
-            self.tap(*pos,"daily home entry")
+            require(wallet(*balance), "每日赛事入口余额变化")
+            if (previous and previous[0] == selected and view is not None
+                    and max(abs(a-b) for a, b in zip(previous[1], (x, y))) <= 3
+                    and stable_control((view, self.frame), (y-22, x-60, 120, 44))):
+                self.record("daily_home_ready", selected=selected, samples=sample+1)
+                return current
+            previous, view = current, snapshot_canvas(self.frame)
+        self.record("daily_home_unverified", switched=switched, samples=self.n-first_frame+1)
+        return None
+
+    def _open_daily_gallery(self, recovery):
+        # A late switch must still leave a full observation window for the entry.
+        # Once sent, neither of these controls can be tapped again in this pass.
+        from .screen_risk import review_wallet
+        wallet = review_wallet(None, None)
+        for switched in (False, True):
+            control = self._daily_home_target(switched, wallet, recovery)
+            if not control:
+                return
+            selected, pos = control
+            self.tap(*pos, "daily home entry")
             self.read(2.8 if selected else 1)
             if selected:
-                break
+                return
+
+    def _find_loot(self, recovery):
+        from .daily_refresh import MidnightRecovery
+        refresh = recovery if isinstance(recovery, MidnightRecovery) else None
+        self._open_daily_gallery(recovery)
         sweep = GallerySweep(1, confirmations=2)
         saw_card = False
         for turn in range(24):
@@ -2572,20 +3517,33 @@ class Loot:
                 sweep.reset_view()
                 self.read(.7)
                 continue
-            outcome = self.locate_loot()
+            state = refresh.page(self) if refresh and not saw_card else "normal"
+            if state == "reenter":
+                return sweep
+            outcome = "scroll" if state == "scroll" else self.locate_loot()
             if outcome != "scroll":
                 saw_card |= outcome in ("selected", "card")
                 sweep.reset_view()
                 continue
-            if recovery:
+            if refresh:
+                require(state == "scroll" and not saw_card, "daily_loot_card_unverified")
+            elif recovery:
                 recovery.observe(self)
             sweep.observe(self.frame)
+            if refresh:
+                refresh.swept(self, sweep)
             if sweep.edges == 2:
                 if saw_card:
                     break
+                require(not getattr(self, "_saw_loot_art", False), "daily_loot_card_unverified")
                 return sweep
+            if refresh:
+                refresh.checkpoint(self)
             self.check()
-            a,b = ((260,585),(1020,585)) if sweep.direction > 0 else ((1020,585),(260,585))
+            # A shorter drag keeps visible overlap while certifying a missing
+            # gallery. Stay inside card bodies and away from the CTA strip.
+            left, right = ((400, 585), (880, 585)) if refresh else ((260, 585), (1020, 585))
+            a,b = (left, right) if sweep.direction > 0 else (right, left)
             require(touch_swipe(self.ctx, self._pt(a, "center", "bottom"),
                                 self._pt(b, "center", "bottom"), 490), "swipe failed")
             self.read(1.35)
@@ -2648,7 +3606,7 @@ def _prepare_loot(context, session, args):
             elif hms.candidate(session.frame) or hms.LABEL in session.text:
                 options = dict(huawei=True, interrupted=True, startup="stop")
             require(recover_navigation(context, session.bundle_root, "daily", **options), "无法安全返回每日赛事")
-            session.read()
+            session.read(home=True)
         finally:
             if hidden:
                 stealth_fn(False)
@@ -2667,13 +3625,22 @@ def run(context, root, log, args):
             session.save()
             return True
         _prepare_loot(context, session, args)
+        session.stage = "entry"
         return session.loop(args)
     except LootLimitReached as exc:
         args.limit_reason = str(exc)
         session.record("queue_handoff", reason=args.limit_reason)
         return True
     except Exception as exc:
-        session.record("stopped", reason=str(exc), frame=session.n)
+        trace = getattr(session, "settlement_trace", None)
+        timed = bool(trace and getattr(session, "race_time", None))
+        args.guard_detail = stop_detail(getattr(session, "stage", "entry"), str(exc), receipt=trace,
+                                        timed=timed, result=timed and getattr(session, "_result_advanced", False))
+        connection = getattr(session, "result_connection", None)
+        if connection and connection.waits and not trace:
+            args.guard_detail.update(stage="result", race_time_seen=bool(connection.timer),
+                                     server=connection.evidence())
+        session.record("stopped", reason=str(exc), frame=session.n, guard_detail=args.guard_detail)
         if session.frame is not None and str(exc) not in ("stop", "stopped"):
             session.save()
         raise

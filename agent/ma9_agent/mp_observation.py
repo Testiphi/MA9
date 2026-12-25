@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from .selection_runtime import ocr_roi, read_ocr_region
+from .settlement_watch import captured
 from .viewport import full_frame_roi, layout_of_frame
 from .ocr_regions import FULL, TOKEN_ROI, OCR_NODES
 
@@ -29,9 +30,14 @@ class FrameReader:
     def capture(self, context):
         self._check()
         self.reset()
-        frame = self._capture(context)
-        self._check()
+        try:
+            frame = self._capture(context)
+            self._check()
+        except Exception:
+            captured(valid=False)
+            raise
         self.frame = frame
+        captured(valid=frame is not None and bool(getattr(frame, "size", True)))
         return frame
 
     def read(self, context, frame, roi, *, only_rec=False):

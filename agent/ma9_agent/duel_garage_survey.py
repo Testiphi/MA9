@@ -18,6 +18,7 @@ import cv2
 from .duel_garage_profile import CLASSES, atomic_json, load_profile, merge_class, timestamp
 from .duel_selection import duel_limits, duel_strength
 from .duel_vehicle_runtime import CLASS_X, EDGE_REPOSITION_SWIPE, scan, _stable_sample_visible
+from .mp_control import stopping
 
 
 PAGE_SWIPE = (1090, 480, 400, 480, 300)
@@ -131,6 +132,9 @@ class _Controller:
 
 
 class _SurveyContext:
+    # The survey has its own allowlist. Never delegate rotation permits to it.
+    basic_cycle = None
+
     def __init__(self, source: Any, run_dir: Path, max_pages: int,
                  allowed_classes: tuple[str, ...] = CLASSES) -> None:
         self.source, self.run_dir = source, run_dir
@@ -144,6 +148,8 @@ class _SurveyContext:
         self.inputs: list[dict[str, Any]] = []
 
     def budget(self, kind: str) -> None:
+        if stopping(self.source):
+            raise RuntimeError("stopped")
         if kind == "capture":
             self.capture_count += 1
             if self.capture_count > self.capture_limit:

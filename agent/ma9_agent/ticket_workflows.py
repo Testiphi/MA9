@@ -68,6 +68,19 @@ def run_ticket_task(context, root, argv, family):
         if message:
             stage(message, evidence=str(log.relative_to(root)))
         with exclusive(root / "debug"):
+            if (family == "daily_loot" and options.mode == "race" and options.rounds == 10
+                    and options.track == "自动识别" and not options.require_milestones and not options.restart_missing):
+                from .android_host import AndroidHostSession
+                from .mp_runtime import _emit_mp_gui_log
+                if stopping(context):
+                    return False
+                host = AndroidHostSession(root, root, desktop_context=context, stop_fn=lambda: stopping(context),
+                                          log_fn=lambda msg: _emit_mp_gui_log(context, msg))
+                result = host.run_desktop_loot_ten()
+                if not result.ok or result.status not in ("completed", "skipped"):
+                    raise RuntimeError(result.stop_reason or result.status)
+                stage(result.summary, evidence="debug/desktop_runs")
+                return True
             return not stopping(context) and run(context, root, log, options)
     except Exception as exc:
         stage(_ENTRIES[entry][1], reason=str(exc), evidence=str(log.relative_to(root)))

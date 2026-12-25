@@ -13,7 +13,7 @@ from .currency_guard import has_blue_token_pixels
 from .screen_evidence import Evidence, confidence, score_integer
 from .models import League
 from .mp_event_pool import UPPER_TITLES
-from .vehicle_screen import selected_league as _raw_selected_league
+from .vehicle_screen import LEAGUE_CENTERS, selected_league as _raw_selected_league
 from .viewport import ViewportLayout, layout_of_frame, to_height_720p, try_to_height_720p
 
 
@@ -86,6 +86,12 @@ _DETAIL_FORBIDDEN_ACTION_TOKENS: tuple[str, ...] = (
     "BLUEPRINT",
 )
 _DETAIL_PLAY_TOKENS: tuple[str, ...] = ("开始", "PLAY", "比赛", "RACE")
+
+
+def detail_label_state(frame, words, label):
+    from .button_frames import observed_label
+    roi = layout_of_frame(frame).roi_xywh_to_canvas(MP_DETAIL_PLAY_BTN_ROI_720P, "right", v_anchor="bottom")
+    return observed_label(frame, words, label, _DETAIL_PLAY_TOKENS, roi)
 
 
 def parse_league_from_text(text: str | None) -> League | None:
@@ -524,6 +530,14 @@ def mp_car_list_league(frame: np.ndarray, *, bgr: bool = True) -> League | None:
     bar = f[by : by + bh, bx : bx + bw]
     dark_bar_frac = float(np.mean((bar[:, :, 2] <= 55) & (bar[:, :, 1] <= 75) & (bar[:, :, 0] <= 110)))
     if dark_bar_frac < 0.55:
+        return None
+    # At the start of the World Series intro a large pink rectangle sweeps
+    # over the first tab while the header is still black. The tab underline
+    # must end before the area below it. Never infer a Back action from it.
+    lx, ly = layout.point_to_canvas((LEAGUE_CENTERS[int(lg)], 132), "center", v_anchor="top")
+    below = f[ly+7:ly+19, lx-18:lx+19]
+    b, g, r = below.transpose(2, 0, 1)
+    if ((r >= 190) & (g < 80) & (b >= 55)).mean() >= .50:
         return None
     px, py, pw, ph = layout.roi_xywh_to_canvas(MP_DETAIL_PLAY_BTN_ROI_720P, "right", v_anchor="bottom")
     if _lime_pixel_fraction(f[py : py + ph, px : px + pw]) >= 0.45:
