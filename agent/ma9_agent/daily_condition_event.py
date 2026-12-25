@@ -30,6 +30,10 @@ from typing import Any, Iterable
 import cv2
 
 from . import daily_event_screen as screen
+from .daily_condition_helpers import (
+    CarTimedStopLoss, apply_perfect_nitro_policy, parse_daily_counter,
+    read_header_text, record_post_race_adaptation, sort_ocr_lines,
+)
 from .daily_events import DailyEvents, Hub, HuntResources, guard_reason, read_balances, require
 from .daily_loot import Loot
 from .mp_event_screen import _back_arrow
@@ -211,17 +215,16 @@ def parse_daily_condition_cards(
     for mid, raw_counter, counter_y in merged_pills:
         if not (135 <= mid <= canvas_w - 45):
             continue
-        pair = condition_count(raw_counter, frame, directory, mid, (456+dy, 513+dy), daily=True)
+        pair = parse_daily_counter(raw_counter, frame, directory, mid, (456 + dy, 513 + dy), counter_y=counter_y)
         if pair is None:
             continue
         a, b = pair
 
         # Sort caption lines top-to-bottom first, then left-to-right within the same line!
-        words = screen.region(rows, (max(18, mid - 148), 495 + dy, min(canvas_w - 4, mid + 148), 592 + dy), 0.55)
+        words = screen.region(rows, (max(18, mid - 148), 495 + dy, min(canvas_w - 4, mid + 148), 618 + dy), 0.55)
         if not words:
             continue
-        words_sorted = sorted(words, key=lambda item: (round(item[0] / 15.0), item[1]))
-        caption = "".join(t for _, _, t in words_sorted)
+        caption = "".join(t for _, _, t in sort_ocr_lines(words))
         if not caption or caption.endswith(":"):
             continue
 
@@ -361,14 +364,12 @@ def daily_stunt_plan(
     if not plan or not targets:
         return plan
 
-    if preserve_speed and ("spin" in targets or "shockwave" in targets):
+    if preserve_speed and (targets & {"spin", "shockwave", "perfect"}):
         variant = deepcopy(plan)
         if "shockwave" in targets:
-            variant.setdefault("nitro_policy", {}).update(
-                auto_sw=True,
-                auto_perfect_blue=False,
-                sw_suppress_ranges=[],
-            )
+            variant.setdefault("nitro_policy", {}).update(auto_sw=True, auto_perfect_blue=False, sw_suppress_ranges=[])
+        else:
+            apply_perfect_nitro_policy(variant, targets)
         if "spin" in targets:
             actions = variant["actions"]
             for p in _select_spin_points(actions, ramps, max_spins=5):
@@ -381,8 +382,9 @@ def daily_stunt_plan(
         validate_track_strategy_v2(variant)
         return variant
 
-    base_targets = targets - {"spin"}
+    base_targets = targets - {"spin", "perfect"}
     variant = deepcopy(local_plan(plan, base_targets, [])) if base_targets else deepcopy(plan)
+    apply_perfect_nitro_policy(variant, targets)
     if "spin" in targets:
         actions = variant["actions"]
         for p in _select_spin_points(actions, ramps, max_spins=5):
@@ -411,6 +413,7 @@ class DailyConditionEventSession(DynamicSeasonBase):
         self.goal_meta: dict[str, dict[str, Any]] = {}
         self.exhausted_cars: set[str] = set()
         self.speed_only_cars: set[str] = set()
+        self.car_stop_loss = CarTimedStopLoss()
         super().__init__(ctx, root, log, args)
         self.base_state_dir = self.root / "debug/daily_condition"
         self.base_state_dir.mkdir(parents=True, exist_ok=True)
@@ -447,7 +450,7 @@ class DailyConditionEventSession(DynamicSeasonBase):
         del overview
         if self._car_detail_open() or self._in_car_list():
             return False
-        hdr = screen.text_in(self.rows, self._bounds((35, 112, 760, 178), "left", "top"), 0.78)
+        hdr = read_header_text(self.rows, self._bounds((35, 112, 980, 178), "left", "top"), 0.78)
         if not hdr or is_excluded_daily_title(hdr):
             return False
         if self.target_keyword and self.target_keyword not in hdr:
@@ -642,7 +645,7 @@ class DailyConditionEventSession(DynamicSeasonBase):
         if (tickets is None or screen.tickets(self.frame, verified, self.directory) != tickets
                 or screen.ticket_cost(self.frame, self.directory) is None
                 or read_balances(self.frame, verified) != balance
-                or screen.text_in(verified, self._bounds((35, 112, 760, 178), "left", "top"), .78) != title):
+                or read_header_text(verified, self._bounds((35, 112, 980, 178), "left", "top"), .78) != title):
             return False
         original = parse_daily_condition_cards(self.rows, self.frame, self.vehicles, self.directory)
         if not original[0] or parse_daily_condition_cards(verified, self.frame, self.vehicles, self.directory) != original:
@@ -787,13 +790,13 @@ class DailyConditionEventSession(DynamicSeasonBase):
     def wanted_vehicle_Pool(self, goals: dict[str, list[int]]) -> tuple[list[str], bool]:
         """Return ``(priority_cars_with_unlocked_goals, has_general_unlocked_goals)``."""
         unlocked = self.unlocked_unfinished_goals(goals)
+        stop_loss = getattr(self, "car_stop_loss", None)
         prio_cars: list[str] = []
         has_general = False
         for k in unlocked:
-            m = self.goal_meta.get(k, {})
-            car = m.get("car")
+            car = self.goal_meta.get(k, {}).get("car")
             if car:
-                if car not in self.exhausted_cars and car not in prio_cars:
+                if car not in self.exhausted_cars and not (stop_loss and stop_loss.is_blocked(car)) and car not in prio_cars:
                     prio_cars.append(car)
             else:
                 has_general = True
@@ -957,7 +960,7 @@ class DailyConditionEventSession(DynamicSeasonBase):
         require(self.gallery(), "未进入每日赛事列表")
 
         def title():
-            hdr = screen.text_in(self.rows, self._bounds((50, 185, 810, 268), "left", "top"), .78)
+            hdr = read_header_text(self.rows, self._bounds((50, 185, 980, 268), "left", "top"), .78)
             desc = screen.text_in(self.rows, self._bounds((50, 255, 810, 340), "left", "top"), .72)
             if (not hdr or is_excluded_daily_title(hdr, desc) or hdr in skip_titles
                     or (self.target_keyword and self.target_keyword not in hdr)):
@@ -1020,6 +1023,7 @@ class DailyConditionEventSession(DynamicSeasonBase):
 
             self.exhausted_cars.clear()
             self.speed_only_cars.clear()
+            self.car_stop_loss.reset()
             self.hunt_resources = HuntResources()
             self.assigned = None
             self.skip_reason = "缺油"
@@ -1062,33 +1066,23 @@ class DailyConditionEventSession(DynamicSeasonBase):
             stale = 0
             while self.remaining and self.unlocked_unfinished_goals(goals):
                 self.current_goals = goals
-                _targets, _preserve, target_ms = self._compute_active_targets(self.assigned)
+                before_meta = self.goal_meta
+                self.targets = set()
                 self.hall = None
                 if not self.play_one():
                     self.checkpoint("tickets" if self.no_tickets else "skipped", 1, goals)
                     if self.no_tickets:
                         return
                     break
-
-                # Adaptive clock check: if a timed vehicle missed its target clock with stunts active,
-                # switch that car to pure speed on subsequent runs until its timed card finishes.
+                had_stunts = bool(self.targets)
                 _, _, post_target_ms = self._compute_active_targets(self.assigned)
-                actual_ms = _time_to_ms(self.race_time)
-                if (
-                    self.assigned
-                    and post_target_ms is not None
-                    and actual_ms is not None
-                    and actual_ms > post_target_ms
-                    and self.targets
-                ):
-                    self.speed_only_cars.add(self.assigned)
-                    self.record("switch_car_to_speed_only", car=self.assigned, race_time=self.race_time)
-
                 if not self.unlimited_fuel and self.ready and self.ready.fuel <= 1:
                     self.exhausted_cars.add(self.ready.car)
-
                 newer = self.scan(goals)
                 gained = [k for k, v in newer.items() if k in goals and v[0] > goals[k][0]]
+                record_post_race_adaptation(
+                    self, had_stunts=had_stunts, actual_ms=_time_to_ms(self.race_time),
+                    post_target_ms=post_target_ms, before_goals=goals, gained=gained, before_meta=before_meta)
                 stale = 0 if gained else (stale + 1)
                 goals = newer
                 self.done = sum(a for a, _ in goals.values())

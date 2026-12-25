@@ -33,6 +33,8 @@ def parse(argv=None) -> argparse.Namespace:
     parser.add_argument("--adb", type=Path, default=Path(os.environ.get("MA9_ADB_PATH", "adb")))
     parser.add_argument("--address", required=True)
     parser.add_argument("--daily", nargs="*", default=[], choices=("loot", "cups", "hunt"), metavar="EVENT")
+    parser.add_argument("--hunt-car", default=None,
+                        help="target exact car name for --daily hunt (e.g. 'Nissan Z GT4')")
     parser.add_argument("--series", nargs="*", default=[], choices=("trial", "weekend"), metavar="SERIES",
                         help="trial and weekend, in the order they should be played")
     parser.add_argument("--strong-cars-only", action="store_true",
@@ -59,6 +61,12 @@ def parse(argv=None) -> argparse.Namespace:
         parser.error("--rating and --milestone belong to --classic")
     if not args.classic and not args.daily and not args.series:
         args.series, args.daily = ["trial"], ["loot"]
+    if args.hunt_car is not None:
+        args.hunt_car = args.hunt_car.strip()
+        if not args.hunt_car:
+            parser.error("--hunt-car cannot be empty")
+        if "hunt" not in args.daily:
+            parser.error("--hunt-car requires --daily hunt")
     if not 0 < args.hours <= 24 * 14:
         parser.error("--hours must be between 0 and 336")
     return args
@@ -67,12 +75,64 @@ def parse(argv=None) -> argparse.Namespace:
 def options(args: argparse.Namespace) -> dict:
     """What the Agent receives. ``preview`` is always explicit."""
     goal = {k: v for k, v in (("rating", args.rating), ("milestone", args.milestone)) if v is not None}
+    extra = {}
+    if args.resolve_start is not None:
+        extra["resolve_start"] = args.resolve_start
+    if getattr(args, "hunt_car", None):
+        extra["hunt_car"] = args.hunt_car
     return dict(classic=goal if args.classic else None, daily=list(args.daily),
                 series={name: dict(allow_weak=not args.strong_cars_only) for name in args.series},
                 hours=args.hours, preview=not args.live, conflict=args.conflict,
                 retry_refused=not args.stop_on_refused,
                 protect_rating=not args.allow_rating_loss,
-                **({} if args.resolve_start is None else dict(resolve_start=args.resolve_start)))
+                **extra)
+
+
+def hunt_daily_options(hunt_car: str | None) -> dict:
+    """Build ``DailyHost.options`` for an explicit ``--hunt-car`` target (always zero-refill)."""
+    car = (hunt_car or "").strip()
+    if not car:
+        return {}
+    return {"car": car, "hunt_car": car, "available_only": False}
+
+
+def attach_hunt_car(campaign, hunt_car: str | None) -> None:
+    """Inject ``DailyHost(options=...)`` for ``daily.hunt`` without altering other jobs."""
+    daily_opts = hunt_daily_options(hunt_car)
+    if not daily_opts:
+        return
+    from ma9_agent.engine.host import DailyHost
+
+    for plan in getattr(campaign, "plans", ()):
+        job = getattr(plan, "job", None)
+        port = getattr(job, "port", None)
+        if getattr(job, "name", None) == "daily.hunt" and isinstance(port, DailyHost):
+            job.port = DailyHost(port.host, port.event, options=dict(daily_opts), preview=port.preview)
+
+
+def run_engine_campaign(context, root: Path, raw_options: dict, *, log=None, folder: Path | None = None):
+    """Run ``engine.host.run_campaign`` while forwarding optional ``hunt_car`` to ``DailyHost``."""
+    from ma9_agent.engine import host as engine_host
+
+    opts = dict(raw_options)
+    hunt_car = opts.pop("hunt_car", None)
+    if hunt_car is None:
+        return engine_host.run_campaign(context, root, opts, log=log, folder=folder)
+    if not isinstance(hunt_car, str) or not hunt_car.strip() or "hunt" not in (opts.get("daily") or ()):
+        raise ValueError("invalid engine options: hunt_car")
+    target = hunt_car.strip()
+    orig_build = engine_host.build_campaign
+
+    def _build_with_hunt_car(*args, **kwargs):
+        campaign = orig_build(*args, **kwargs)
+        attach_hunt_car(campaign, target)
+        return campaign
+
+    engine_host.build_campaign = _build_with_hunt_car
+    try:
+        return engine_host.run_campaign(context, root, opts, log=log, folder=folder)
+    finally:
+        engine_host.build_campaign = orig_build
 
 
 def main() -> int:
@@ -84,7 +144,6 @@ def main() -> int:
     sys.path.insert(0, str(ROOT))
     sys.path.insert(0, str(ROOT / "agent"))
     os.environ["MA9_PROJECT_ROOT"] = str(ROOT)
-    from ma9_agent.engine.host import run_campaign
     from ma9_agent.engine.ledger import LedgerError, StartBlocked
     from ma9_agent.mp_continuation import Refused, exclusive
     from tools.desktop_device import desktop_controller, load_desktop_resource
@@ -99,8 +158,8 @@ def main() -> int:
         def run(self, context, argv):
             try:
                 with exclusive(lock_dir):
-                    report = run_campaign(context, ROOT, json.loads(argv.custom_action_param or "{}"),
-                                          log=lambda line: print(line, flush=True), folder=engine_dir)
+                    report = run_engine_campaign(context, ROOT, json.loads(argv.custom_action_param or "{}"),
+                                                 log=lambda line: print(line, flush=True), folder=engine_dir)
             except (Refused, ValueError, LedgerError, StartBlocked) as error:
                 print(f"engine_refused: {error}", flush=True)
                 return False
