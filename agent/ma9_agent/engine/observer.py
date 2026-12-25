@@ -185,9 +185,10 @@ class Observer:
         self.check()
         return self.catalog.read(Observation(0, self.clock.monotonic(), frame, rows))
 
-    def _read_decision_rois(self, page: str | None, picture, cells: Cells, ov, *, starting: bool) -> list[dict]:
+    def _read_decision_rois(self, page: str | None, picture, cells: Cells, ov, *,
+                            starting: bool, force: bool = False) -> list[dict]:
         rois = self.motion_policy.decision_rois(page) if starting else ()
-        if not rois or self._roi is None or not cells or not hasattr(picture, "dtype"):
+        if not rois or self._roi is None or (not force and not cells) or not hasattr(picture, "dtype"):
             return []
         new = []
         h_img, w_img = picture.shape[:2]
@@ -195,7 +196,9 @@ class Observer:
         for _, area, anchor, v_anchor in rois:
             rl, rt, rr, rb = place_fn(area, anchor, v_anchor=v_anchor)
             cl, ct, cr, cb = max(0, round(rl)), max(0, round(rt)), min(w_img, round(rr)), min(h_img, round(rb))
-            if cr - cl < 8 or cb - ct < 8 or not (_box_cells((cl, ct, cr, cb), picture.shape) & cells):
+            if cr - cl < 8 or cb - ct < 8:
+                continue
+            if not force and not (_box_cells((cl, ct, cr, cb), picture.shape) & cells):
                 continue
             found_roi = list(self._roi(picture, (cl, ct, cr - cl, cb - ct)) or ())
             if ov is not None:
@@ -206,6 +209,52 @@ class Observer:
                 )]
             new = add_rows(new, found_roi)
         return new
+
+    def verify_full(self, seen: Sighting, fresh: Observation, cells: Cells, *,
+                    faint_cells: Cells = Cells(), self_moving: Cells = Cells(),
+                    starting: bool = True) -> Sighting | None:
+        if faint_cells and self._parts is None:
+            return None
+        full = self.read(fresh)
+        picture, height = fresh.frame, fresh.frame.shape[0]
+        ov = _valid_overlay(fresh.frame)
+        if ov is not None:
+            l, t, r, b = ov
+            picture = picture.copy()
+            picture[t:b, l:r] = 0
+        extra = self._read_decision_rois(seen.page, picture, cells, ov, starting=starting, force=True)
+        if faint_cells and self._parts is not None and self.in_parts:
+            places = _areas(faint_cells, fresh.frame.shape, [r["box"] for r in seen.obs.rows if r.get("box")])
+            if places:
+                sm_places = tuple(_cell_place(c, fresh.frame.shape)
+                                  for c in (faint_cells & self_moving)) if self_moving else ()
+                prev = seen.obs.frame
+                if (prev_ov := _valid_overlay(prev)) is not None or ov is not None:
+                    prev = prev.copy()
+                    for mask_rect in (prev_ov, ov):
+                        if mask_rect is not None:
+                            ml, mt, mr, mb = mask_rect
+                            prev[mt:mb, ml:mr] = 0
+                mute_diff = self.motion_policy.mute_diff_regions(seen, fresh.frame)
+                diff_pic, diff_places = with_difference(prev, picture, places, mute_diff=mute_diff)
+                found = self._parts(diff_pic, diff_places, SCALES[0])
+                self.check()
+                if found is None:
+                    return None
+                if ov is not None:
+                    l, t, r, b = ov
+                    found = [row for row in found if not (
+                        row.get("box") and l <= row["box"][0] + row["box"][2] // 2 <= r
+                        and t <= row["box"][1] + row["box"][3] // 2 <= b
+                    )]
+                extra = add_rows(extra, read_difference(found, height, self_moving_places=sm_places))
+        done_at = self.clock.monotonic()
+        if not extra:
+            return replace(full, obs=replace(full.obs, ocr_done=done_at))
+        merged = tuple(add_rows(list(full.obs.rows), extra))
+        if len(merged) == len(full.obs.rows):
+            return replace(full, obs=replace(full.obs, ocr_done=done_at))
+        return self.catalog.read(replace(full.obs, rows=merged, complete=True, ocr_done=done_at))
 
     def reread(self, seen: Sighting, fresh: Observation, cells: Cells, *, faint=False,
                self_moving: Cells = frozenset(), starting: bool = True,

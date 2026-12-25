@@ -288,9 +288,36 @@ class Gateway:
 
     def _reread_changed(self, proof: Proof, request: Request, seen: Sighting, fresh: Observation, news: Cells, *,
                         moved: bool, offered: bool, starting: bool,
-                        self_moving: Cells, stroke_moving: Cells) -> tuple[Sighting | None, str | None]:
-        if offered or (starting and news - (lively_cells(seen) | self_moving)):
+                        self_moving: Cells, stroke_moving: Cells,
+                        backdrop_moving: Cells = Cells(),
+                        backdrop_bounds: tuple[int, int, int, int] | None = None) -> tuple[Sighting | None, str | None]:
+        allowed = lively_cells(seen) | self_moving
+        backdrop_news = (news & backdrop_moving) - allowed if starting else Cells()
+        if offered or (starting and news - (allowed | backdrop_news)):
             return None, None
+        if starting and backdrop_news:
+            if not self._verify_backdrop(seen, fresh, backdrop_news, backdrop_bounds):
+                return None, None
+            non_backdrop = news - backdrop_news
+            if moved:
+                x, y, w, h = proof.target.box
+                target_cells = _box_cells((x, y, x + w, y + h), fresh.frame.shape)
+                non_backdrop |= target_cells
+                news |= target_cells
+            faint_cells = (non_backdrop if (non_backdrop and self.observer.in_parts
+                                            and bool(self._strokes(seen.obs.frame, fresh.frame, non_backdrop, faint=True)))
+                           else Cells())
+            again = self.observer.verify_full(seen, fresh, news, faint_cells=faint_cells,
+                                              self_moving=self_moving, starting=True)
+            complete_proof = tuple(s for s in proof.read if s.complete)
+            new = again and unexplained(
+                seen, again, news, self._strokes, moving=stroke_moving,
+                proof_frames=complete_proof, self_moving=self_moving,
+                backdrop_moving=backdrop_news, motion_policy=self.motion_policy,
+            )
+            if new == "strokes" and again is not None and request.idle(again) and again.raw.level is Risk.CLEAR:
+                return again, None
+            return again, new
         if request.effect is Effect.BACK and not moved:
             if fast := self._reread_back(proof, request, seen, fresh, news, self_moving):
                 return fast, None
@@ -343,7 +370,9 @@ class Gateway:
                 self.tracker.reset()
                 return Dispatch(Verdict.HOLD, "gap")
             self_moving, stroke_moving = self._detail_self_motion(proof, starting=starting)
-            witness = self._witness(proof, fresh.frame, starting, self_moving if starting else Cells())
+            backdrop_moving, backdrop_bounds = self._smooth_backdrop(proof, starting=starting)
+            allowed = (self_moving | backdrop_moving) if starting else Cells()
+            witness = self._witness(proof, fresh.frame, starting, allowed)
             if witness is None:
                 self.tracker.reset()
                 return Dispatch(Verdict.HOLD, "changed_while_reading")
@@ -354,8 +383,11 @@ class Gateway:
                 if clock.monotonic() - fresh.at <= self.STALE:
                     return replace(proof, at=fresh.at)
                 continue
-            again, new = self._reread_changed(proof, request, seen, fresh, news, moved=moved, offered=offered,
-                                              starting=starting, self_moving=self_moving, stroke_moving=stroke_moving)
+            again, new = self._reread_changed(
+                proof, request, seen, fresh, news, moved=moved, offered=offered,
+                starting=starting, self_moving=self_moving, stroke_moving=stroke_moving,
+                backdrop_moving=backdrop_moving, backdrop_bounds=backdrop_bounds,
+            )
             if again is None or new:
                 self._journal("changed", page=seen.page, effect=request.effect.value, cells=len(news),
                               some=sorted(news)[:6], new=new)
@@ -394,6 +426,15 @@ class Gateway:
 
     def _detail_self_motion(self, proof: Proof, *, starting: bool = True) -> tuple[Cells, Cells]:
         return self.motion_policy.discover_self_motion(proof, starting=starting, changed_fn=self._changed)
+
+    def _smooth_backdrop(self, proof: Proof, *, starting: bool = True) -> tuple[Cells, tuple[int, int, int, int] | None]:
+        fn = getattr(self.motion_policy, "discover_smooth_backdrop", None)
+        return fn(proof, starting=starting, changed_fn=self._changed) if fn else (Cells(), None)
+
+    def _verify_backdrop(self, seen: Sighting, fresh: Observation, cells: Cells,
+                         bounds: tuple[int, int, int, int] | None) -> bool:
+        fn = getattr(self.motion_policy, "verify_smooth_backdrop", None)
+        return bool(fn and fn(seen, fresh, cells, bounds))
 
     def _detail_motion(self, proof: Proof) -> Cells:
         return self._detail_self_motion(proof)[0]

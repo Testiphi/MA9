@@ -447,3 +447,91 @@ def _merged_existing_word(row, before_rows, norm) -> bool:
         return False
     parts.sort(key=lambda o: (o["box"][0], o["box"][1]))
     return "".join(norm(o) for o in parts) == target
+
+
+def _roi_new_strokes(before_roi, after_roi, cell_mask) -> int:
+    """Largest newly printed high-contrast stroke length inside ``cell_mask`` (matching ``new_strokes``)."""
+    import cv2
+    import numpy as np
+
+    edges = lambda part: cv2.absdiff(part, cv2.GaussianBlur(part, (0, 0), 2)).max(axis=2)
+    there = cv2.dilate(edges(before_roi), np.ones((3, 3), np.uint8))
+    new = (((edges(after_roi) > 24) & (there < 12)) & cell_mask).astype(np.uint8)
+    if int(np.count_nonzero(new)) < 24:
+        return 0
+    num, labels, stats, _ = cv2.connectedComponentsWithStats(cv2.dilate(new, np.ones((9, 9), np.uint8)))
+    if num <= 1:
+        return 0
+    counts = np.bincount(labels[new > 0], minlength=num)
+    longest = 0
+    for idx in range(1, num):
+        if int(counts[idx]) >= 24:
+            longest = max(longest, max(int(stats[idx, 2]), int(stats[idx, 3])) - 8)
+    return longest
+
+
+def smooth_backdrop_ok(before, after, cells: Cells, bounds: tuple[int, int, int, int]) -> bool:
+    """Verify ``cells`` inside ``bounds`` match low-frequency smooth 3D drift with 0 strokes, dialogs, or dim veils."""
+    import cv2
+    import numpy as np
+
+    if (not cells or before is None or after is None or getattr(before, "ndim", 0) != 3
+            or getattr(after, "ndim", 0) != 3 or before.shape != after.shape
+            or str(getattr(before, "dtype", "")) != "uint8" or str(getattr(after, "dtype", "")) != "uint8"):
+        return False
+    h, w = after.shape[:2]
+    x0, y0 = max(0, int(bounds[0])), max(0, int(bounds[1]))
+    x1, y1 = min(w, int(bounds[2])), min(h, int(bounds[3]))
+    rw, rh = x1 - x0, y1 - y0
+    if rw < 32 or rh < 32:
+        return False
+    cell_mask = np.zeros((rh, rw), bool)
+    for cell in cells:
+        cl, ct, cr, cb = _cell_place(cell, after.shape)
+        rl0, rt0, rl1, rt1 = max(0, cl - x0), max(0, ct - y0), min(rw, cr - x0), min(rh, cb - y0)
+        if rl1 > rl0 and rt1 > rt0:
+            cell_mask[rt0:rt1, rl0:rl1] = True
+    if ov := _shared_overlay(before, after):
+        ol, ot, or_, ob = ov
+        ol0, ot0, ol1, ot1 = max(0, ol - x0), max(0, ot - y0), min(rw, or_ - x0), min(rh, ob - y0)
+        if ol1 > ol0 and ot1 > ot0:
+            cell_mask[ot0:ot1, ol0:ol1] = False
+    cell_px = int(np.count_nonzero(cell_mask))
+    if cell_px == 0:
+        return False
+    ra, rb = before[y0:y1, x0:x1], after[y0:y1, x0:x1]
+    sw, sh = max(16, rw // 4), max(16, rh // 4)
+    ga = cv2.cvtColor(cv2.resize(ra, (sw, sh), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+    gb = cv2.cvtColor(cv2.resize(rb, (sw, sh), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+    flow = cv2.calcOpticalFlowFarneback(gb, ga, None, 0.5, 3, 13, 3, 5, 1.1, 0)
+    flow = cv2.GaussianBlur(flow, (7, 7), 1.8)
+    max_shift = 12.0 * max(1.0, h / 720.0)
+    flow[..., 0] = np.clip(flow[..., 0] * (rw / sw), -max_shift, max_shift)
+    flow[..., 1] = np.clip(flow[..., 1] * (rh / sh), -max_shift, max_shift)
+    flow_full = cv2.resize(flow, (rw, rh), interpolation=cv2.INTER_LINEAR)
+    gy, gx = np.mgrid[0:rh, 0:rw].astype(np.float32)
+    warped = cv2.remap(
+        ra, (gx + flow_full[..., 0]).astype(np.float32), (gy + flow_full[..., 1]).astype(np.float32),
+        cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE,
+    )
+    if _roi_new_strokes(warped, rb, cell_mask) > 0:
+        return False
+    area_scale = max(1.0, (h * w) / (720.0 * 1280.0))
+    blob_cap = int(round(320 * area_scale))
+    ad = cv2.absdiff(warped, rb).max(axis=2)
+    if float(ad[cell_mask].mean()) > 12.0:
+        return False
+    hot = ((ad > 28) & cell_mask).astype(np.uint8)
+    if int(np.count_nonzero(hot)) > max(int(round(600 * area_scale)), int(0.015 * cell_px)):
+        return False
+    n1, _, s1, _ = cv2.connectedComponentsWithStats(hot)
+    if any(int(s1[i, cv2.CC_STAT_AREA]) > blob_cap for i in range(1, n1)):
+        return False
+    la = cv2.cvtColor(warped, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    lb = cv2.cvtColor(rb, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    drop = la - lb
+    if float(drop[cell_mask].mean()) > 6.0:
+        return False
+    dark = ((drop > 18.0) & cell_mask).astype(np.uint8)
+    n2, _, s2, _ = cv2.connectedComponentsWithStats(dark)
+    return not any(int(s2[i, cv2.CC_STAT_AREA]) > blob_cap for i in range(1, n2))
