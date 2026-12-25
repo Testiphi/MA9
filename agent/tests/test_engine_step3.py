@@ -32,6 +32,10 @@ from ma9_agent.engine.resource_pack import (
     override_status,
     resolve_resource,
 )
+from ma9_agent.engine.resource_updater import (
+    import_local_override_pack,
+    pull_online_override_pack,
+)
 from ma9_agent.loot_replay import daily_replay, load_loot_rules
 from ma9_agent.runtime_config import RuntimeConfig, load_resolved_strategies
 from ma9_agent.status_server import start_local
@@ -362,6 +366,116 @@ class ResourceOverridePackTests(unittest.TestCase):
             self.assertFalse(st_tampered["valid"])
             self.assertFalse(st_tampered["active"])
             self.assertTrue(any("hash_mismatch" in w for w in st_tampered["warnings"]))
+
+    def test_rule_pack_cli_end_to_end_loader_and_fail_closed_tamper_rejection(self):
+        import sys
+        import zipfile
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
+        from tools.build_rule_pack import build_rule_pack, verify_rule_pack
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1. Stage a minimal pure-data repo updating Saturday Rocky Valley (event_id=23) route.
+            staged = Path(tmp) / "repo"
+            (staged / "data/sources").mkdir(parents=True)
+            (staged / "data/generated").mkdir(parents=True)
+            rules_doc = json.loads((ROOT / "data/sources/daily_loot_rules.json").read_text("utf-8"))
+            rules_doc["routes"]["23"] = {
+                "event_id": 23,
+                "city": "高地穿梭",
+                "track": "高原峡谷",
+                "route_id": "daily_ktm_rocky_hotfix_v1",
+                "reason_prefix": "rocky",
+                "independent_drift": False,
+                "ktm_only": True,
+                "allow_ds_unrated_verified": False,
+                "requires_loading_ocr": True,
+                "actions": [{"op": "nitro", "progress": 6, "ms": 2200, "xy": [1070, 539], "anchor_ms": 2000}],
+            }
+            (staged / "data/sources/daily_loot_rules.json").write_text(
+                json.dumps(rules_doc, ensure_ascii=False), encoding="utf-8"
+            )
+            (staged / "data/sources/mp_car_selection_strategy.json").write_bytes(
+                (ROOT / "data/sources/mp_car_selection_strategy.json").read_bytes()
+            )
+            (staged / "data/generated/all_261_strategies_v2.json").write_bytes(
+                (ROOT / "data/generated/all_261_strategies_v2.json").read_bytes()
+            )
+
+            built = build_rule_pack(
+                repo_root=staged,
+                out_dir=Path(tmp) / "dist",
+                pack_version="2026.12.26-e2e1",
+                min_app_version="0.5.76",
+                files=[
+                    "data/sources/daily_loot_rules.json",
+                    "data/sources/mp_car_selection_strategy.json",
+                    "data/generated/all_261_strategies_v2.json",
+                ],
+            )
+            self.assertTrue(built["ok"])
+            pack_path = Path(built["pack_path"])
+            latest_path = Path(built["manifest_path"])
+            self.assertTrue(verify_rule_pack(pack_path, manifest_path=latest_path, sandbox_test=True)["ok"])
+
+            # 2. Direct load via resource_pack.install_override_pack (ZIP .ma9p) + runtime strategy/loot loaders.
+            data_rp = Path(tmp) / "data_rp"
+            st_rp = install_override_pack(pack_path, data_rp)
+            self.assertEqual((st_rp["active"], st_rp["valid"], st_rp["pack_version"], st_rp["file_count"]),
+                             (True, True, "2026.12.26-e2e1", 3))
+            self.assertGreaterEqual(load_resolved_strategies(ROOT, data_rp).total_tracks, 261)
+            rocky = daily_replay(
+                {"event_id": 23, "city": "高地穿梭", "track": "高原峡谷", "status": "verified_live"},
+                {"vehicle_title": "KTM X BOW GTX", "grade": "D", "rating": 1738},
+                "loading_ocr_weekly",
+                rules=load_loot_rules(ROOT, data_rp),
+            )
+            self.assertIsNotNone(rocky)
+            self.assertEqual(rocky.route, "daily_ktm_rocky_hotfix_v1")
+
+            # 3. Online pull via resource_updater.pull_online_override_pack using generated latest.json.
+            data_upd = Path(tmp) / "data_upd"
+            latest_bytes = latest_path.read_bytes()
+            pack_bytes = pack_path.read_bytes()
+            latest_doc = json.loads(latest_bytes.decode("utf-8"))
+            pulled = pull_online_override_pack(
+                data_upd,
+                url="https://mirror.example.com/latest.json",
+                app_version="0.5.76-gui",
+                fetch_fn=lambda u, **kw: (
+                    200, '"e2e1"', latest_bytes if u.endswith("latest.json") else pack_bytes
+                ),
+            )
+            self.assertTrue(pulled["ok"] and pulled["updated"], pulled)
+            self.assertEqual(pulled["status"]["pack_version"], "2026.12.26-e2e1")
+
+            # 4. 1-byte tamper & smuggled .py fail-closed across both resource_pack and resource_updater!
+            tampered = bytearray(pack_bytes)
+            tampered[len(tampered) // 2] ^= 0x01
+            v2_manifest = json.dumps({**latest_doc, "pack_version": "2026.12.26-e2e2"}).encode("utf-8")
+            bad_online = pull_online_override_pack(
+                data_upd,
+                url="https://mirror.example.com/latest2.json",
+                app_version="0.5.76-gui",
+                fetch_fn=lambda u, **kw: (
+                    200, None, v2_manifest if u.endswith(".json") else bytes(tampered)
+                ),
+            )
+            self.assertFalse(bad_online["ok"])
+
+            evil_zip = Path(tmp) / "evil.ma9p"
+            with zipfile.ZipFile(pack_path, "r") as src_zf, zipfile.ZipFile(evil_zip, "w") as dst_zf:
+                for item in src_zf.infolist():
+                    dst_zf.writestr(item.filename, src_zf.read(item))
+                dst_zf.writestr("data/sources/injected.py", b"raise SystemExit('pwn')")
+            self.assertFalse(verify_rule_pack(evil_zip)["ok"])
+            with self.assertRaises(ValueError):
+                install_override_pack(evil_zip, data_rp)
+            with self.assertRaises(ValueError):
+                import_local_override_pack(evil_zip, data_upd)
+            self.assertEqual(override_status(data_rp)["pack_version"], "2026.12.26-e2e1")
+            self.assertEqual(override_status(data_upd)["pack_version"], "2026.12.26-e2e1")
+            del latest_doc
 
 
 class DashboardDataAndServerSecurityTests(unittest.TestCase):
