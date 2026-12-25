@@ -130,6 +130,7 @@ class CarPicker:
         memory = ViewportMemory()
         swipes = 0
         at_left, at_right = saw_left, False
+        saw_right = False
         stalled_right = 0
         saw_locked = False
         saw_tail = False
@@ -152,9 +153,10 @@ class CarPicker:
             tail_now = bool(getattr(self.reader, "last_at_tail", False))
             saw_locked = saw_locked or locked_now
             saw_tail = saw_tail or tail_now
+            saw_right = saw_right or at_right
             swept_to_end = bool(
                 saw_left and (
-                    at_right or saw_locked or saw_tail
+                    saw_right or saw_locked or saw_tail
                     or (at_left and len(visible) < 4 and swipes == 0 and stalled_right >= 1)
                 )
             )

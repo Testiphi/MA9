@@ -333,6 +333,34 @@ class TrialVisionAndLayoutTests(unittest.TestCase):
         dry = CarCandidate("c", "Ferrari 599XX Evo", 4300, 4300, 0, 5, 5, 5, (700, 530), (580, 432, 454, 227), False, False)
         self.assertEqual(_best_playable((low, dry, high)), high)
 
+    def test_pink_empty_fuel_pill_resolves_as_zero_not_uncertain(self):
+        from ma9_agent.engine.car_picker.card_reader import _read_card_fuel
+        from ma9_agent.engine.evidence import Evidence
+
+        frame = np.full((720, 1280, 3), 20, dtype=np.uint8)
+        box = (160, 200, 454, 227)
+        # Paint pink empty-fuel pill (BGR ~ [84, 55, 240]) in fuel pill region (12..80, 190..214)
+        frame[200 + 190:200 + 214, 160 + 12:160 + 80] = (84, 55, 240)
+        ev = Evidence.for_frame([{"text": "--", "confidence": 0.9, "box": [190, 392, 30, 18]}], frame)
+        pair, bad = _read_card_fuel(ev, frame, box, lambda roi: "--")
+        self.assertEqual((pair, bad), ((0, 0), False))
+        # If any digit is present, pink pill must NOT swallow it as empty!
+        ev_dig = Evidence.for_frame([{"text": "7", "confidence": 0.9, "box": [190, 392, 30, 18]}], frame)
+        self.assertEqual(_read_card_fuel(ev_dig, frame, box, lambda roi: "7"), (None, True))
+
+    def test_trial_policy_latches_swept_to_end_across_left_rewind(self):
+        policy = TrialCarPolicy("菜鸟", allow_weak=True)
+        c1 = CarCandidate("bugatti_chiron_pur_sport", "Bugatti Chiron Pur Sport", 4821, 4821, 7, 7, None, 6,
+                          (200, 550), (160, 440, 454, 227), True, False, tier="小白")
+        c2 = CarCandidate("icona_vulcano_spyder", "Icona Vulcano Spyder", 4868, 4868, 0, 0, None, 6,
+                          (650, 300), (620, 200, 454, 227), False, False, tier="小白")
+        # After sweeping right and rewinding back to origin (at_left_edge=True, at_right_edge=False, swept_to_end=True)
+        summary = ScanSummary(swipes=3, at_left_edge=True, at_right_edge=False, swept_to_end=True,
+                              uncertain_count=0, candidates_seen=(c1, c2), max_swipes=8)
+        action, target, reason = policy.decide((c1, c2), summary)
+        self.assertEqual(action, PolicyAction.PICK)
+        self.assertEqual(target.vehicle_id, "bugatti_chiron_pur_sport")
+
 
 class HuaweiRestartOwnHostTests(unittest.TestCase):
     def test_restart_current_reopens_huawei_when_ma9_host_debug_is_revealed(self):

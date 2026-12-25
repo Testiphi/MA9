@@ -125,6 +125,13 @@ def _lime_ratio(patch: np.ndarray) -> float:
     return float(((g >= 175) & (r >= 105) & (b <= 115)).mean())
 
 
+def _pink_empty_ratio(patch: np.ndarray) -> float:
+    if patch.size == 0:
+        return 0.0
+    b, g, r = (patch[:, :, i].astype(np.int16) for i in range(3))
+    return float(((r >= 185) & (g <= 85) & (b <= 155) & ((r - g) >= 120)).mean())
+
+
 def is_regulated_ribbon(frame: np.ndarray, box: tuple[int, int, int, int], labels: str = "") -> bool:
     """Return True for orange ``规定车辆`` free-trial top ribbons (playable, never a warning)."""
     if "规定车辆" in labels:
@@ -205,7 +212,8 @@ def _read_card_fuel(
         inferred = obs_inferred and not (local == observed and not local_inferred)
     else:
         pair, inferred = local, local_inferred
-    lime = _lime_ratio(card_patch(frame, box, 12, 190, 68, 24))
+    pill = card_patch(frame, box, 12, 190, 68, 24)
+    lime = _lime_ratio(pill)
     if pair is not None:
         if pair[0] == 0:
             confirmed_zero = (local == pair) or (lime < 0.20)
@@ -215,6 +223,9 @@ def _read_card_fuel(
                 return None, True
             return pair, False
         return (pair, False) if lime >= 0.25 else (None, True)
+    has_digits = any(re.search(r"\d", t) for t, _, _ in parsed_words) or bool(re.search(r"\d", read_number(local_roi) or ""))
+    if not has_digits and lime < 0.05 and _pink_empty_ratio(pill) >= 0.30:
+        return (0, 0), False
     return None, True
 
 
