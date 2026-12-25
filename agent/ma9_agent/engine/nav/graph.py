@@ -2,7 +2,7 @@
 
 Replaces fragmented procedural navigation with one auditable graph of canonical UI nodes
 and three explicit zero-spend edge semantics:
-1. ``EdgeKind.DIRECT``: bottom-bar tab switches, top-bar icons, and hub mode cards (``Effect.OPEN``).
+1. ``EdgeKind.DIRECT``: bottom-bar tab switches and MP hub mode cards (``Effect.OPEN``).
 2. ``EdgeKind.HOME_ICON``: template-verified top-right house icon on true sub-pages (``Effect.BACK``).
 3. ``EdgeKind.BACK_STACK``: strict parent-child ``返回`` hierarchy (``Effect.BACK``).
 
@@ -20,6 +20,18 @@ from ..evidence import Sighting
 from ..gateway import Effect
 
 NAV_SAFE_EFFECTS: frozenset[Effect] = frozenset({Effect.OPEN, Effect.BACK})
+
+# Exact navigation controls emitted by each core PageSpec. Any NavEdge naming a control
+# absent from its source page's set is rejected statically as a phantom edge.
+PAGE_NAV_CONTROLS: Mapping[str, frozenset[str]] = {
+    "home": frozenset({"通行证", "赛季", "每日", "多人", "俱乐部", "单人"}),
+    "hub": frozenset({"通行证", "赛季", "每日", "俱乐部", "单人", "经典系列赛", "试驾挑战", "周末对决"}),
+    "lobby": frozenset({"选车", "返回"}),
+    "series": frozenset({"返回", "主页"}),
+    "garage": frozenset({"返回", "主页"}),
+    "detail": frozenset({"返回"}),
+    "menu": frozenset({"返回", "主页"}),
+}
 
 
 class EdgeKind(str, Enum):
@@ -39,6 +51,7 @@ class NavNode:
     title: str
     has_home_icon: bool = False
     is_home_tab: bool = False
+    exit_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -65,7 +78,7 @@ HOME_NODE_IDS: frozenset[str] = frozenset(node_id for node_id, _, _ in HOME_TABS
 
 
 class NavGraph:
-    """Declarative global navigation graph with Dijkstra routing and static checks."""
+    """Declarative global navigation graph with monotonic Dijkstra routing and static checks."""
 
     def __init__(
         self,
@@ -73,6 +86,7 @@ class NavGraph:
         edges: Iterable[NavEdge],
         *,
         unsolicited_roots: frozenset[str] = frozenset({"menu.subpage"}),
+        page_controls: Mapping[str, frozenset[str]] | None = PAGE_NAV_CONTROLS,
     ):
         node_map: dict[str, NavNode] = {}
         for node in nodes:
@@ -82,6 +96,7 @@ class NavGraph:
         self.nodes: Mapping[str, NavNode] = node_map
         self.edges: tuple[NavEdge, ...] = tuple(edges)
         self.unsolicited_roots = unsolicited_roots
+        self.page_controls = page_controls
         by_src: dict[str, list[NavEdge]] = {nid: [] for nid in node_map}
         for edge in self.edges:
             if edge.src in by_src:
@@ -129,6 +144,10 @@ class NavGraph:
         for item in raw:
             if item == "home.*":
                 out.update(nid for nid, n in self.nodes.items() if n.is_home_tab)
+            elif item == "home.multiplayer":
+                out.add("home.multiplayer")
+                if "mp.hub" in self.nodes:
+                    out.add("mp.hub")
             elif item == "lobby":
                 out.add("mp.classic_lobby")
             elif item == "series":
@@ -144,7 +163,7 @@ class NavGraph:
         if "home.*" in raw and seen.page == "home":
             return True
         goals = self.expand_targets(raw)
-        if seen.page == "home" and goals <= HOME_NODE_IDS and seen.facts.get("active_tab") is None:
+        if seen.page == "home" and (goals & HOME_NODE_IDS) and seen.facts.get("active_tab") is None:
             return False
         return bool(node_id and node_id in goals)
 
@@ -155,31 +174,78 @@ class NavGraph:
         *,
         available_controls: Iterable[str] | None = None,
     ) -> tuple[NavEdge, ...] | None:
-        """Compute lowest-cost zero-spend path from ``src`` to ``target``."""
+        """Compute lowest-cost monotonic zero-spend path from ``src`` to ``target``.
+
+        Enforces two structural invariants so missing live controls fail/wait cleanly
+        instead of planning subpage-bounce or sibling-tab detours:
+        1. ``BACK_STACK`` / ``HOME_ICON`` edges never follow a ``DIRECT`` edge.
+        2. At most one ``DIRECT`` hop into a Home bottom-bar tab is taken per route.
+        """
         goals = self.expand_targets(target)
         if src not in self.nodes or not goals:
             return None
         if src in goals:
             return ()
         live_controls = frozenset(available_controls) if available_controls is not None else None
-        heap: list[tuple[float, int, str, tuple[NavEdge, ...]]] = [(0.0, 0, src, ())]
-        best: dict[str, float] = {src: 0.0}
+        heap: list[tuple[float, int, str, bool, bool, tuple[NavEdge, ...]]] = [(0.0, 0, src, False, False, ())]
+        best: dict[tuple[str, bool, bool], float] = {(src, False, False): 0.0}
         tie = 0
         while heap:
-            cost, _, cur, path = heapq.heappop(heap)
+            cost, _, cur, opened, switched_tab, path = heapq.heappop(heap)
             if cur in goals:
                 return path
-            if cost > best.get(cur, float("inf")):
+            if cost > best.get((cur, opened, switched_tab), float("inf")):
                 continue
             for edge in self._adj.get(cur, ()):
+                if edge.dst == src:
+                    continue
                 if not path and live_controls is not None and edge.control not in live_controls:
                     continue
+                if opened and edge.kind in (EdgeKind.HOME_ICON, EdgeKind.BACK_STACK):
+                    continue
+                dst_is_home_tab = self.nodes[edge.dst].is_home_tab
+                if switched_tab and edge.kind is EdgeKind.DIRECT and dst_is_home_tab:
+                    continue
+                nxt_opened = opened or (edge.kind is EdgeKind.DIRECT)
+                nxt_switched = switched_tab or (edge.kind is EdgeKind.DIRECT and dst_is_home_tab)
+                nxt_state = (edge.dst, nxt_opened, nxt_switched)
                 nxt_cost = cost + edge.cost
-                if nxt_cost < best.get(edge.dst, float("inf")):
-                    best[edge.dst] = nxt_cost
+                if nxt_cost < best.get(nxt_state, float("inf")):
+                    best[nxt_state] = nxt_cost
                     tie += 1
-                    heapq.heappush(heap, (nxt_cost, tie, edge.dst, (*path, edge)))
+                    heapq.heappush(heap, (nxt_cost, tie, edge.dst, nxt_opened, nxt_switched, (*path, edge)))
         return None
+
+    def _edge_problems(self, edge: NavEdge, in_degree: dict[str, int], seen_pairs: set[tuple[str, str]]) -> list[str]:
+        if edge.src not in self.nodes:
+            return [f"edge from unknown node {edge.src!r} -> {edge.dst!r}"]
+        if edge.dst not in self.nodes:
+            return [f"edge to unknown node {edge.src!r} -> {edge.dst!r}"]
+        issues: list[str] = []
+        if edge.src != edge.dst:
+            in_degree[edge.dst] += 1
+        pair = (edge.src, edge.control)
+        if pair in seen_pairs:
+            issues.append(f"duplicate nondeterministic control edge {edge.src!r} via {edge.control!r}")
+        seen_pairs.add(pair)
+        if edge.effect not in NAV_SAFE_EFFECTS:
+            issues.append(f"edge {edge.src}->{edge.dst} carries forbidden effect {edge.effect!r}")
+        if edge.kind is EdgeKind.DIRECT and edge.effect is not Effect.OPEN:
+            issues.append(f"direct edge {edge.src}->{edge.dst} must use Effect.OPEN")
+        if edge.kind in (EdgeKind.HOME_ICON, EdgeKind.BACK_STACK) and edge.effect is not Effect.BACK:
+            issues.append(f"{edge.kind.value} edge {edge.src}->{edge.dst} must use Effect.BACK")
+        src_node = self.nodes[edge.src]
+        if edge.kind is EdgeKind.HOME_ICON and not src_node.has_home_icon:
+            issues.append(f"HOME_ICON edge declared on non-home-icon node {edge.src!r}")
+        if self.page_controls is not None and src_node.page in self.page_controls:
+            if edge.control not in self.page_controls[src_node.page]:
+                issues.append(
+                    f"edge {edge.src}->{edge.dst} uses phantom control {edge.control!r} "
+                    f"not emitted by page {src_node.page!r}"
+                )
+        if edge.cost <= 0:
+            issues.append(f"edge {edge.src}->{edge.dst} must have positive cost")
+        return issues
 
     def problems(self, registry: Any = None, pages: Iterable[str] | None = None) -> list[str]:
         """Static graph verification enforced by ``test_architecture_guard.py``."""
@@ -195,35 +261,23 @@ class NavGraph:
             if known_pages is not None and node.page not in known_pages:
                 issues.append(f"node {nid!r} references unregistered page {node.page!r}")
 
+        seen_pairs: set[tuple[str, str]] = set()
         for edge in self.edges:
-            if edge.src not in self.nodes:
-                issues.append(f"edge from unknown node {edge.src!r} -> {edge.dst!r}")
-                continue
-            if edge.dst not in self.nodes:
-                issues.append(f"edge to unknown node {edge.src!r} -> {edge.dst!r}")
-                continue
-            if edge.src != edge.dst:
-                in_degree[edge.dst] += 1
-            if edge.effect not in NAV_SAFE_EFFECTS:
-                issues.append(f"edge {edge.src}->{edge.dst} carries forbidden effect {edge.effect!r}")
-            if edge.kind is EdgeKind.DIRECT and edge.effect is not Effect.OPEN:
-                issues.append(f"direct edge {edge.src}->{edge.dst} must use Effect.OPEN")
-            if edge.kind in (EdgeKind.HOME_ICON, EdgeKind.BACK_STACK) and edge.effect is not Effect.BACK:
-                issues.append(f"{edge.kind.value} edge {edge.src}->{edge.dst} must use Effect.BACK")
-            if edge.kind is EdgeKind.HOME_ICON and not self.nodes[edge.src].has_home_icon:
-                issues.append(f"HOME_ICON edge declared on non-home-icon node {edge.src!r}")
-            if edge.cost <= 0:
-                issues.append(f"edge {edge.src}->{edge.dst} must have positive cost")
+            issues.extend(self._edge_problems(edge, in_degree, seen_pairs))
 
+        home_nodes = [nid for nid, n in self.nodes.items() if n.is_home_tab]
         for nid, deg in in_degree.items():
-            if deg == 0 and nid not in self.unsolicited_roots:
+            node = self.nodes[nid]
+            if deg == 0 and not node.exit_only and nid not in self.unsolicited_roots:
                 issues.append(f"0-in-degree dead node {nid!r}")
-        for nid in self.nodes:
             if self.plan_route(nid, "home.*") is None:
                 issues.append(f"node {nid!r} cannot return to home.*")
+            if not node.exit_only and nid not in self.unsolicited_roots:
+                for h_id in home_nodes:
+                    if self.plan_route(h_id, nid) is None:
+                        issues.append(f"navigable node {nid!r} unreachable from {h_id!r}")
 
         if registry is not None:
-            home_nodes = [nid for nid, n in self.nodes.items() if n.is_home_tab]
             for plugin in registry.plugins():
                 entry = getattr(plugin, "entry_node", None)
                 if not entry or entry not in self.nodes:
@@ -236,39 +290,37 @@ class NavGraph:
 
 
 def build_default_nav_graph() -> NavGraph:
-    """Construct the canonical MA9 global navigation graph."""
+    """Construct the canonical MA9 global navigation graph with zero phantom controls."""
     nodes: list[NavNode] = [
         *(NavNode(nid, "home", title, has_home_icon=False, is_home_tab=True) for nid, _, title in HOME_TABS),
         NavNode("mp.hub", "hub", "多人游戏·模式大厅", has_home_icon=False, is_home_tab=True),
         NavNode("mp.classic_lobby", "lobby", "多人上·世界系列赛大厅", has_home_icon=False),
         NavNode("mp.trial_lobby", "series", "多人中·试驾挑战大厅", has_home_icon=True),
         NavNode("mp.weekend_lobby", "series", "多人右·周末对决大厅", has_home_icon=True),
-        NavNode("duel.lobby", "menu", "擂台·对决大厅", has_home_icon=True),
         NavNode("car.list", "garage", "选车·车辆列表页", has_home_icon=True),
-        NavNode("car.detail", "detail", "选车·车辆详情页", has_home_icon=False),
-        NavNode("daily.gallery", "menu", "每日赛事·赛事画廊", has_home_icon=True),
-        NavNode("daily.event_hub", "menu", "每日赛事·单项详情", has_home_icon=True),
-        NavNode("season.overview", "menu", "赛季赛事·阶段总览", has_home_icon=True),
-        NavNode("season.stage", "menu", "赛季赛事·阶段条件页", has_home_icon=True),
-        NavNode("pass.rewards", "menu", "传奇通行证·奖励页", has_home_icon=True),
-        NavNode("club.hub", "menu", "我的俱乐部·详情页", has_home_icon=True),
-        NavNode("career.hub", "menu", "单人模式·生涯章节页", has_home_icon=True),
-        NavNode("garage.hub", "menu", "顶栏·全局车库列表", has_home_icon=True),
-        NavNode("shop.packs", "menu", "顶栏·商城免费包与卡包", has_home_icon=True),
-        NavNode("profile.hub", "menu", "顶栏·玩家档案", has_home_icon=True),
-        NavNode("menu.subpage", "menu", "通用带返回子页面", has_home_icon=True),
+        # Exit-only / activity-entered sub-screens: safe zero-spend exit via HOME_ICON or BACK_STACK.
+        NavNode("car.detail", "detail", "选车·车辆详情页", has_home_icon=False, exit_only=True),
+        NavNode("duel.lobby", "menu", "擂台·对决大厅", has_home_icon=True, exit_only=True),
+        NavNode("daily.gallery", "menu", "每日赛事·赛事画廊", has_home_icon=True, exit_only=True),
+        NavNode("daily.event_hub", "menu", "每日赛事·单项详情", has_home_icon=True, exit_only=True),
+        NavNode("season.overview", "menu", "赛季赛事·阶段总览", has_home_icon=True, exit_only=True),
+        NavNode("season.stage", "menu", "赛季赛事·阶段条件页", has_home_icon=True, exit_only=True),
+        NavNode("pass.rewards", "menu", "传奇通行证·奖励页", has_home_icon=True, exit_only=True),
+        NavNode("club.hub", "menu", "我的俱乐部·详情页", has_home_icon=True, exit_only=True),
+        NavNode("career.hub", "menu", "单人模式·生涯章节页", has_home_icon=True, exit_only=True),
+        NavNode("garage.hub", "menu", "顶栏·全局车库列表", has_home_icon=True, exit_only=True),
+        NavNode("shop.packs", "menu", "顶栏·商城免费包与卡包", has_home_icon=True, exit_only=True),
+        NavNode("profile.hub", "menu", "顶栏·玩家档案", has_home_icon=True, exit_only=True),
+        NavNode("menu.subpage", "menu", "通用带返回子页面", has_home_icon=True, exit_only=True),
     ]
 
     edges: list[NavEdge] = []
-    # 1. DIRECT edges: Home bottom-bar tab ring + MP hub tab switches + top-bar & mode entries
+    # 1. DIRECT edges: strictly controls actually emitted by PageSpecs (home, hub, lobby).
     for src_id, _, _ in HOME_TABS:
         for dst_id, ctrl, _ in HOME_TABS:
-            if src_id != dst_id:
+            if src_id != dst_id and dst_id != "home.multiplayer":
                 edges.append(NavEdge(src_id, dst_id, EdgeKind.DIRECT, ctrl, Effect.OPEN, cost=1.0))
         edges.append(NavEdge(src_id, "mp.hub", EdgeKind.DIRECT, "多人", Effect.OPEN, cost=1.0))
-        edges.append(NavEdge(src_id, "garage.hub", EdgeKind.DIRECT, "车库", Effect.OPEN, cost=1.2))
-        edges.append(NavEdge(src_id, "shop.packs", EdgeKind.DIRECT, "商城", Effect.OPEN, cost=1.2))
-        edges.append(NavEdge(src_id, "profile.hub", EdgeKind.DIRECT, "档案", Effect.OPEN, cost=1.2))
 
     for dst_id, ctrl, _ in HOME_TABS:
         if dst_id != "home.multiplayer":
@@ -278,28 +330,17 @@ def build_default_nav_graph() -> NavGraph:
         ("mp.hub", "mp.classic_lobby", "经典系列赛"),
         ("mp.hub", "mp.trial_lobby", "试驾挑战"),
         ("mp.hub", "mp.weekend_lobby", "周末对决"),
-        ("mp.hub", "duel.lobby", "对决"),
         ("mp.classic_lobby", "car.list", "选车"),
-        ("mp.trial_lobby", "car.list", "选车"),
-        ("mp.weekend_lobby", "car.list", "选车"),
-        ("car.list", "car.detail", "详情"),
-        ("home.daily", "daily.gallery", "每日详情"),
-        ("daily.gallery", "daily.event_hub", "赛事详情"),
-        ("home.season", "season.overview", "赛季详情"),
-        ("season.overview", "season.stage", "阶段详情"),
-        ("home.pass", "pass.rewards", "通行证奖励"),
-        ("home.club", "club.hub", "俱乐部详情"),
-        ("home.single", "career.hub", "生涯详情"),
     )
     for src, dst, ctrl in direct_entries:
         edges.append(NavEdge(src, dst, EdgeKind.DIRECT, ctrl, Effect.OPEN, cost=1.0))
 
-    # 2. HOME_ICON edges: 1-tap return to Home (lands on active Home tab / mp.hub)
+    # 2. HOME_ICON edges: 1-tap return to Home (lands on active Home tab / mp.hub).
     for node in nodes:
         if node.has_home_icon:
             edges.append(NavEdge(node.id, "mp.hub", EdgeKind.HOME_ICON, "主页", Effect.BACK, cost=0.8))
 
-    # 3. BACK_STACK edges: true parent-child UI back hierarchy (never blind links to unknown_tab)
+    # 3. BACK_STACK edges: true parent-child UI back hierarchy (never blind links to unknown_tab).
     back_parents = (
         ("car.detail", "car.list"),
         ("car.list", "mp.classic_lobby"),

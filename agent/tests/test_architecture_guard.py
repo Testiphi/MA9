@@ -267,6 +267,7 @@ CORE_ANTI_BACKFLOW_MODULES: tuple[str, ...] = (
     "motion_policy.py",
     "diff_motion.py",
     "chart.py",
+    "chart_spec.py",
 )
 
 FORBIDDEN_CORE_COLOR_TOKENS: frozenset[str] = frozenset({
@@ -825,6 +826,13 @@ class ArchitectureGuardTests(unittest.TestCase):
             entry_node="menu.subpage",
         ))
         self.assertTrue(any("unreachable from 'home.pass'" in p for p in DEFAULT_NAV_GRAPH.problems(reg)))
+
+        # 4. Phantom control edge not emitted by its source PageSpec is caught statically.
+        phantom_edge = NavGraph(
+            DEFAULT_NAV_GRAPH.nodes.values(),
+            (*DEFAULT_NAV_GRAPH.edges, NavEdge("mp.hub", "duel.lobby", EdgeKind.DIRECT, "对决", Effect.OPEN)),
+        )
+        self.assertTrue(any("phantom control '对决'" in p for p in phantom_edge.problems(DEFAULT_REGISTRY)))
 
 
 if __name__ == "__main__":

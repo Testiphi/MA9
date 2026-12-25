@@ -8,6 +8,7 @@ from __future__ import annotations
 from functools import partial
 from pathlib import Path
 import re
+from typing import Iterable
 
 from ..device_port import StoragePaths
 from ..gauntlet_guard import Sample
@@ -114,15 +115,23 @@ def _active_home_tab(frame) -> str | None:
     return scores[0][1] if (scores[0][0] >= 0.45 and scores[0][0] >= scores[1][0] + 0.18) else None
 
 
+def _home_tab_controls(obs: Observation, *, exclude: Iterable[str] = ()) -> dict[str, Control]:
+    skip = set(exclude)
+    controls: dict[str, Control] = {}
+    for ctrl_name, _, aliases, bounds, _ in _HOME_TAB_SPECS:
+        if ctrl_name in skip:
+            continue
+        hit = obs.word(aliases, bounds, anchor="center", v_anchor="bottom")
+        if hit is not None:
+            controls[ctrl_name] = Control(hit.text, hit.point, (90, 50))
+    return controls
+
+
 def home(obs: Observation):
     mp_tab = obs.word({"多人", "多人游戏", "MULTIPLAYER"}, (640, 605, 908, 720), anchor="center", v_anchor="bottom")
     if not mp_tab or obs.once(_tabs) < 3:
         return None
-    controls: dict[str, Control] = {}
-    for ctrl_name, _, aliases, bounds, _ in _HOME_TAB_SPECS:
-        hit = mp_tab if ctrl_name == "多人" else obs.word(aliases, bounds, anchor="center", v_anchor="bottom")
-        if hit is not None:
-            controls[ctrl_name] = Control(hit.text, hit.point, (90, 50))
+    controls = _home_tab_controls(obs)
     active = _active_home_tab(obs.frame)
     center_band = layout_of_frame(obs.frame).bounds_ltrb_to_canvas((60, 380, 1240, 500), "stretch", v_anchor="center")
     world_cards = any(w.text == "世界系列赛" for w in obs.evidence.region(center_band, .85))

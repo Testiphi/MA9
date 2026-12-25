@@ -1,19 +1,57 @@
 """Reusable ``NavigateTo`` state and chart builders executing over ``Gateway`` + ``Purse``.
 
 All navigation hops dispatch strictly through ``Engine`` -> ``Gateway`` with
-``OVERLAY_PAGES`` interrupts and 3-frame ``Purse`` balance verification.
+``OVERLAY_PAGES`` interrupts, 3-frame ``Purse`` balance verification, and per-visit
+same-node stall + round-trip oscillation circuit breakers.
 """
 from __future__ import annotations
 
 from typing import Any, Callable, Iterable, Mapping
 
-from ..chart import Budget, Chart, Decision, Engine, Fail, Finish, Go, Handler, Interrupt, Outcome, Press, State, Wait
+from ..chart import Budget, Chart, Decision, Engine, Fail, Finish, Handler, Interrupt, Outcome, Press, State, Wait
 from ..evidence import Sighting
 from ..gateway import Effect
 from ..recovery import Fault
 from .graph import DEFAULT_NAV_GRAPH, NAV_SAFE_EFFECTS, NavGraph
 
 F = frozenset
+
+
+class _NavTracker:
+    """Per-state-visit history of confirmed sent hops to abort stalls and A->B->A oscillations."""
+
+    def __init__(self, key: tuple[str, int]):
+        self.key = key
+        self.sent_hops: list[tuple[str, str]] = []
+        self.pending: tuple[str, str, int] | None = None
+
+    def sync_sent(self, current_inputs: int) -> None:
+        if self.pending is not None and current_inputs > self.pending[2]:
+            self.sent_hops.append((self.pending[0], self.pending[1]))
+            self.pending = None
+
+    def check_next(self, node_id: str, control: str, *, max_stalls: int) -> str | None:
+        stalls = 0
+        for h_node, h_ctrl in reversed(self.sent_hops):
+            if (h_node, h_ctrl) == (node_id, control):
+                stalls += 1
+            else:
+                break
+        if stalls >= max_stalls:
+            return f"nav_no_progress:{node_id}->{control}"
+        for idx, (h_node, _) in enumerate(self.sent_hops):
+            if h_node == node_id and any(other != node_id for other, _ in self.sent_hops[idx + 1:]):
+                return f"nav_oscillation:{node_id}->{control}"
+        return None
+
+
+def _tracker_for(run, state_name: str) -> _NavTracker:
+    key = (state_name, int(getattr(run, "state_visits", 0)))
+    existing = getattr(run, "_nav_tracker", None)
+    if existing is None or existing.key != key:
+        existing = _NavTracker(key)
+        run._nav_tracker = existing
+    return existing
 
 
 def _dismiss_purchase(run, now: Sighting) -> Decision:
@@ -58,6 +96,7 @@ def make_navigate_state(
     extra_effects: frozenset[Effect] = F(),
     budget: Budget = Budget(150, inputs=20),
     exhausted: Decision = Fail(Fault.STUCK, "nav_budget"),
+    max_same_hop_stalls: int = 3,
 ) -> State:
     """Build a declarative ``State`` routing any recognized ``NavGraph`` page toward ``target``."""
     target_fn: Handler = on_target if callable(on_target) else (lambda _run, _now: on_target)
@@ -65,6 +104,9 @@ def make_navigate_state(
     def step(run, now: Sighting) -> Decision:
         if "blue_tokens" in now.facts or "coins" in now.facts:
             run.purse.read(now.facts)
+        tracker = _tracker_for(run, name)
+        cur_inputs = int(getattr(run, "inputs", 0))
+        tracker.sync_sent(cur_inputs)
         node_id = graph.resolve_node(now, target=target)
         if graph.matches_target(node_id, now, target):
             return target_fn(run, now)
@@ -75,6 +117,9 @@ def make_navigate_state(
         if not route:
             return Wait("nav_control_unavailable")
         first = route[0]
+        if breaker := tracker.check_next(node_id, first.control, max_stalls=max_same_hop_stalls):
+            return Fail(Fault.STUCK, breaker)
+        tracker.pending = (node_id, first.control, cur_inputs)
         return Press(first.control, first.effect)
 
     graph_pages = {node.page for node in graph.nodes.values()}
@@ -101,6 +146,7 @@ def build_navigate_chart(
     graph: NavGraph = DEFAULT_NAV_GRAPH,
     pages: Iterable[str] | None = None,
     budget: Budget = Budget(90, inputs=16),
+    max_same_hop_stalls: int = 3,
 ) -> Chart:
     """Build a standalone zero-spend navigation ``Chart`` for ``target``."""
     known = set(pages) if pages is not None else None
@@ -110,6 +156,7 @@ def build_navigate_chart(
     )
     interrupts = {k: v for k, v in NAV_INTERRUPTS.items() if known is None or k in known}
     taken = "conflict" if (known is None or "conflict" in known) else None
+
     def arrive(run, now: Sighting) -> Decision:
         has_wallet = "blue_tokens" in now.facts or "coins" in now.facts
         balance = run.purse.read(now.facts) if has_wallet else None
@@ -130,6 +177,7 @@ def build_navigate_chart(
         waits=waits,
         extra_effects=F({Effect.CONTINUE, Effect.DISMISS}) if clears else F(),
         budget=budget,
+        max_same_hop_stalls=max_same_hop_stalls,
     )
     return Chart("navigate", "navigate", {"navigate": state}, interrupts, taken=taken)
 
@@ -141,11 +189,18 @@ def run_navigate_to(
     graph: NavGraph = DEFAULT_NAV_GRAPH,
     job: str = "nav",
     budget: Budget = Budget(90, inputs=16),
+    max_same_hop_stalls: int = 3,
 ) -> Outcome:
     """Navigate ``host`` to ``target`` strictly via ``Gateway`` + ``OVERLAY_PAGES`` + ``Purse``."""
     gateway = host.gateway
     known_pages = set(gateway.observer.catalog.pages)
-    chart = build_navigate_chart(target, graph=graph, pages=known_pages, budget=budget)
+    chart = build_navigate_chart(
+        target,
+        graph=graph,
+        pages=known_pages,
+        budget=budget,
+        max_same_hop_stalls=max_same_hop_stalls,
+    )
     journal: Callable[..., Any] = getattr(host, "journal", lambda event, **fields: None)
     engine = Engine(chart, gateway, host.clock, preview=True, journal=journal)
     return engine.run(job)

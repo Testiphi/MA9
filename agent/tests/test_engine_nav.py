@@ -8,25 +8,45 @@ import unittest
 import cv2
 import numpy as np
 
-from engine_kit import FIGURES, Rig, Screen, car, spec
+from engine_kit import FIGURES, Rig, Screen, VirtualClock, car, spec
+from ma9_agent.engine import ledger as L
 from ma9_agent.engine.common_pages import _home, home, menu
 from ma9_agent.engine.daily_flow import DailyJob, Played
 from ma9_agent.engine.evidence import Car, Observation, PageCatalog
-from ma9_agent.engine.gateway import Effect
+from ma9_agent.engine.gateway import Effect, Gateway, Observer
 from ma9_agent.engine.host import DailyHost
+from ma9_agent.engine.ledger import StartLedger
 from ma9_agent.engine.mode_plugin import ActionIntent, DEFAULT_REGISTRY
 from ma9_agent.engine.mp_flow import Choice, Drive, Goal, MultiplayerJob, Selection
 from ma9_agent.engine.mp_pages import CLASSIC, multiplayer_pages
 from ma9_agent.engine.nav import (
     DEFAULT_NAV_GRAPH,
+    PAGE_NAV_CONTROLS,
     EdgeKind,
+    NavEdge,
+    NavGraph,
     build_nav_page_pack,
     run_navigate_to,
 )
 from ma9_agent.engine.page_pack import compose_page_packs
 from ma9_agent.engine.recovery import Fault
+from test_engine_pages import shot
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def _make_fake_host(rig: Rig) -> SimpleNamespace:
+    return SimpleNamespace(
+        context=SimpleNamespace(tasker=SimpleNamespace(stopping=False, controller=None)),
+        root=ROOT,
+        data_root=ROOT,
+        folder=rig.folder,
+        clock=rig.clock,
+        gateway=rig.gateway,
+        observer=rig.gateway.observer,
+        stopping=lambda: rig.stop,
+        journal=rig.journal,
+    )
 
 
 class DeclarativeNavTests(unittest.TestCase):
@@ -68,6 +88,147 @@ class DeclarativeNavTests(unittest.TestCase):
             ],
         )
 
+    def test_mp_hub_exposes_bottom_tabs_and_navigates_directly_to_home_daily(self):
+        cat = PageCatalog(multiplayer_pages(ROOT))
+        hub_frame, hub_rows = shot("主页选中_无奖励")
+        seen_hub = cat.read(Observation(1, 0.0, hub_frame, hub_rows))
+        self.assertEqual(seen_hub.page, "hub")
+        self.assertTrue({"通行证", "赛季", "每日", "俱乐部", "单人"} <= set(seen_hub.read.controls))
+        self.assertNotIn("多人", seen_hub.read.controls)
+
+        route = DEFAULT_NAV_GRAPH.plan_route("mp.hub", "home.daily", available_controls=seen_hub.read.controls)
+        self.assertEqual(
+            [(e.src, e.dst, e.kind, e.control) for e in route],
+            [("mp.hub", "home.daily", EdgeKind.DIRECT, "每日")],
+        )
+
+        # Build a real Home·Daily screen matching the same wallet (22606, 17743118) with white-highlighted 每日 tab.
+        daily_frame = np.full((720, 1280, 3), 24, dtype=np.uint8)
+        daily_frame[:70] = hub_frame[:70]
+        daily_frame[630:685, 475:595] = (245, 245, 245)
+        daily_rows = tuple(r for r in hub_rows if r["box"][1] < 80 or r["box"][1] >= 600)
+        seen_daily = cat.read(Observation(2, 0.4, daily_frame, daily_rows))
+        self.assertEqual((seen_daily.page, seen_daily.facts.get("active_tab")), ("home", "home.daily"))
+
+        temp = Rig([])
+        self.addCleanup(temp.close)
+        clock = VirtualClock()
+        state = {"screen": "hub"}
+        tapped: list[str] = []
+
+        def capture():
+            clock.sleep(0.2)
+            return (hub_frame if state["screen"] == "hub" else daily_frame).copy()
+
+        def recognize(_frame):
+            return list(hub_rows if state["screen"] == "hub" else daily_rows)
+
+        def on_tap(x, y):
+            ctrl = seen_hub.read.controls["每日"]
+            lx, ty, w, h = ctrl.box
+            self.assertTrue(lx <= x <= lx + w and ty <= y <= ty + h, (x, y, ctrl.box))
+            tapped.append("每日")
+            state["screen"] = "daily"
+            return True
+
+        ledger = StartLedger(temp.folder / "starts.jsonl", clock.wall)
+        observer = Observer(capture, recognize, cat, clock, lambda: False)
+        gateway = Gateway(observer, on_tap, ledger)
+        host = SimpleNamespace(gateway=gateway, clock=clock, journal=lambda *_a, **_kw: None)
+        out = run_navigate_to(host, "home.daily", job="nav.hub_to_daily")
+        self.assertEqual((out.kind, out.result), ("finished", "arrived"))
+        self.assertEqual(out.facts["nav_node"], "home.daily")
+        self.assertEqual(out.facts["balance"], (22606, 17743118))
+        self.assertEqual(tapped, ["每日"])
+
+    def test_no_phantom_edges_and_missing_controls_wait_instead_of_subpage_or_tab_detour(self):
+        for edge in DEFAULT_NAV_GRAPH.edges:
+            src_page = DEFAULT_NAV_GRAPH.nodes[edge.src].page
+            self.assertIn(edge.control, PAGE_NAV_CONTROLS[src_page], edge)
+
+        # Missing '返回' on Classic lobby must NOT dive into '选车 -> garage -> 主页'.
+        self.assertIsNone(DEFAULT_NAV_GRAPH.plan_route("mp.classic_lobby", "home.*", available_controls={"选车"}))
+        # Missing '每日' on MP hub must NOT detour via '试驾挑战 -> series -> 主页' or sibling tab '赛季 -> 每日'.
+        self.assertIsNone(
+            DEFAULT_NAV_GRAPH.plan_route(
+                "mp.hub",
+                "home.daily",
+                available_controls={"经典系列赛", "试驾挑战", "赛季"},
+            )
+        )
+        # 'home.multiplayer' target is satisfied directly by 'mp.hub' (zero bounce).
+        self.assertEqual(DEFAULT_NAV_GRAPH.plan_route("mp.hub", "home.multiplayer"), ())
+
+    def test_navigator_oscillation_and_no_progress_circuit_breakers(self):
+        wallet = dict(blue_tokens=800, coins=50000)
+        specs = [spec(p.name, modal=p.modal, hazard=p.hazard) for p in multiplayer_pages()]
+
+        # 1a. Planner-level immunity: even if a custom graph claims series --主页--> home.daily,
+        #     plan_route refuses DIRECT (试驾挑战) followed by HOME_ICON (主页) with 0 taps sent.
+        bad_edges = [
+            *(e for e in DEFAULT_NAV_GRAPH.edges if not (e.src == "mp.trial_lobby" and e.control == "主页")),
+            NavEdge("mp.trial_lobby", "home.daily", EdgeKind.HOME_ICON, "主页", Effect.BACK, cost=0.8),
+        ]
+        detour_graph = NavGraph(DEFAULT_NAV_GRAPH.nodes.values(), bad_edges)
+        self.assertIsNone(
+            detour_graph.plan_route("mp.hub", "home.daily", available_controls={"试驾挑战"})
+        )
+
+        # 1b. Runtime oscillation breaker: when a valid monotonic route (home.season -> mp.hub -> mp.classic_lobby)
+        #     is bounced back by the client (A -> B -> A), _NavTracker aborts in 2 taps instead of 16 inputs.
+        osc_state = {"page": "season"}
+        osc_screens = {
+            "season": Screen("home", dict(wallet, active_tab="home.season"), buttons=("多人",)),
+            "hub": Screen("hub", dict(wallet, closed=()), buttons=("经典系列赛", "每日")),
+        }
+        rig_osc = Rig(specs, lambda: osc_screens[osc_state["page"]])
+        self.addCleanup(rig_osc.close)
+
+        def osc_tap(x, y):
+            label = rig_osc.taps[-1]
+            if osc_state["page"] == "season" and label == "多人":
+                osc_state["page"] = "hub"
+            elif osc_state["page"] == "hub" and label == "经典系列赛":
+                osc_state["page"] = "season"
+            return True
+
+        rig_osc.tap = osc_tap
+        out_osc = run_navigate_to(_make_fake_host(rig_osc), "mp.classic_lobby", job="nav.osc")
+        self.assertEqual(
+            (out_osc.kind, out_osc.fault, out_osc.result),
+            ("failed", Fault.STUCK, "nav_oscillation:home.season->多人"),
+        )
+        self.assertEqual(rig_osc.taps, ["多人", "经典系列赛"])
+
+        # 2. Same-node resilience + stall breaker: 1 swallowed tap retries cleanly, 3 dead taps trip nav_no_progress.
+        swallow_state = {"page": "hub", "attempts": 0}
+        stall_screens = {
+            "hub": Screen("hub", dict(wallet, closed=()), buttons=("每日",)),
+            "daily": Screen("home", dict(wallet, active_tab="home.daily"), buttons=("多人",)),
+        }
+        rig_retry = Rig(specs, lambda: stall_screens[swallow_state["page"]])
+        self.addCleanup(rig_retry.close)
+
+        def retry_tap(x, y):
+            swallow_state["attempts"] += 1
+            if swallow_state["attempts"] >= 2:
+                swallow_state["page"] = "daily"
+            return True
+
+        rig_retry.tap = retry_tap
+        out_retry = run_navigate_to(_make_fake_host(rig_retry), "home.daily", job="nav.retry_ok")
+        self.assertEqual((out_retry.kind, out_retry.result), ("finished", "arrived"))
+        self.assertEqual(rig_retry.taps, ["每日", "每日"])
+
+        rig_dead = Rig(specs, lambda: stall_screens["hub"])
+        self.addCleanup(rig_dead.close)
+        out_dead = run_navigate_to(_make_fake_host(rig_dead), "home.daily", job="nav.dead_ctrl")
+        self.assertEqual(
+            (out_dead.kind, out_dead.fault, out_dead.result),
+            ("failed", Fault.STUCK, "nav_no_progress:mp.hub->每日"),
+        )
+        self.assertEqual(rig_dead.taps, ["每日", "每日", "每日"])
+
     def test_home_icon_template_and_nav_page_pack_composition(self):
         icon = cv2.imdecode(
             np.frombuffer((ROOT / "assets/resource/image/navigation/home.png").read_bytes(), dtype=np.uint8),
@@ -93,7 +254,6 @@ class DeclarativeNavTests(unittest.TestCase):
     def test_defect1_home_non_mp_tab_with_series_poster_still_exposes_mp_tab(self):
         frame = np.full((720, 1280, 3), 24, dtype=np.uint8)
         frame[18:43, 648:673] = (240, 128, 20)
-        # Highlight Season tab (x=265..385, y=630..685) in bright white while MP tab stays dark.
         frame[630:685, 265:385] = (245, 245, 245)
         rows = (
             {"text": "500+", "confidence": 0.99, "box": [700, 18, 70, 28]},
@@ -111,7 +271,6 @@ class DeclarativeNavTests(unittest.TestCase):
         self.assertIn("多人", read_season.controls)
         self.assertIn("每日", read_season.controls)
 
-        # Conversely, when MP tab IS active and 世界系列赛 hub card is already on screen, 多人 is suppressed.
         mp_frame = np.full((720, 1280, 3), 24, dtype=np.uint8)
         mp_frame[630:685, 690:810] = (245, 245, 245)
         mp_rows = (
@@ -158,7 +317,6 @@ class DeclarativeNavTests(unittest.TestCase):
                 specs = [spec(p.name, modal=p.modal, hazard=p.hazard) for p in multiplayer_pages()]
                 rig = Rig(specs, current)
                 self.addCleanup(rig.close)
-                orig_tap = rig.tap
 
                 def on_tap(x, y):
                     label = rig.taps[-1]
@@ -194,6 +352,7 @@ class DeclarativeNavTests(unittest.TestCase):
 
         class TicketAttemptPort:
             def play(self, hooks) -> Played:
+                hooks.balance((600, 20000))
                 hooks.launch(lambda: True, at=(640, 312), before=(600, 20000), price=2, tickets=6,
                              car=Car.of(ticketed_car.facts), shown=ticketed_car)
                 return Played("round", facts={"coins_earned": 1000}, after=(600, 21000))
@@ -205,34 +364,71 @@ class DeclarativeNavTests(unittest.TestCase):
         self.assertEqual(len(rig_free.ledger.entries), 0)
         self.assertEqual(rig_free.taps, [])
 
-        # 2. Ticketed mode (daily.cups -> ActionIntent(cost_currency="event_ticket")) permits verified ticket debit
-        #    while still rejecting negative/corrupt debit amount.
-        bad_debit = DailyJob(
+        # 2. Positive pass-through: ticketed mode (daily.cups -> ActionIntent(cost_currency="event_ticket"))
+        #    permits verified positive integer ticket debit (price=2) and books the settled round.
+        rig_allowed = Rig(specs, lambda: ticketed_car)
+        self.addCleanup(rig_allowed.close)
+        allowed_taps: list[str] = []
+
+        class TicketAllowedPort:
+            def play(self, hooks) -> Played:
+                hooks.balance((600, 20000))
+                hooks.launch(
+                    lambda: allowed_taps.append("ticket_start") or True,
+                    at=(640, 312),
+                    before=(600, 20000),
+                    price=2,
+                    tickets=6,
+                    car=Car.of(ticketed_car.facts),
+                    shown=ticketed_car,
+                )
+                return Played("round", facts={"coins_earned": 1000}, after=(600, 21000))
+
+        out_allowed = DailyJob(
             "daily.cups",
-            rig_free.gateway,
-            rig_free.clock,
-            TicketAttemptPort(),
+            rig_allowed.gateway,
+            rig_allowed.clock,
+            TicketAllowedPort(),
             intent=ActionIntent("ticket_debit", cost_currency="event_ticket", cost_amount=3),
-        )
-        # Positive integer event_ticket price (2) is accepted by ActionIntent("ticket_debit", "event_ticket", 3),
-        # whereas non-int/negative price (-1) is rejected before ledger reservation!
+            journal=rig_allowed.journal,
+        ).run()
+        self.assertEqual((out_allowed.kind, out_allowed.result), ("finished", "round"), rig_allowed.events[-6:])
+        self.assertEqual(allowed_taps, ["ticket_start"])
+        self.assertEqual(len(rig_allowed.ledger.entries), 1)
+        booked_entry, = rig_allowed.ledger.entries.values()
+        self.assertEqual((booked_entry.phase, booked_entry.facts["coins"]), (L.BOOKED, 1000))
+
+        # 3. Corrupt/negative ticket price (-1) or exact-debit mismatch (duel_ticket=1 vs price=2) is vetoed before ledger reservation.
         class CorruptPricePort:
             def play(self, hooks) -> Played:
+                hooks.balance((600, 20000))
                 hooks.launch(lambda: True, at=(640, 312), before=(600, 20000), price=-1, tickets=6,
                              car=Car.of(ticketed_car.facts), shown=ticketed_car)
                 return Played("round")
 
+        rig_corrupt = Rig(specs, lambda: ticketed_car)
+        self.addCleanup(rig_corrupt.close)
         out_corrupt = DailyJob(
             "daily.cups",
-            rig_free.gateway,
-            rig_free.clock,
+            rig_corrupt.gateway,
+            rig_corrupt.clock,
             CorruptPricePort(),
             intent=ActionIntent("ticket_debit", cost_currency="event_ticket", cost_amount=1),
         ).run()
         self.assertEqual((out_corrupt.kind, out_corrupt.fault, out_corrupt.result),
                          ("failed", Fault.SPENDING, "unexpected_debit_amount"))
-        self.assertEqual(len(rig_free.ledger.entries), 0)
-        del bad_debit
+        self.assertEqual(len(rig_corrupt.ledger.entries), 0)
+
+        out_duel_mismatch = DailyJob(
+            "daily.cups",
+            rig_corrupt.gateway,
+            rig_corrupt.clock,
+            TicketAttemptPort(),
+            intent=ActionIntent("ticket_debit", cost_currency="duel_ticket", cost_amount=1),
+        ).run()
+        self.assertEqual((out_duel_mismatch.kind, out_duel_mismatch.fault, out_duel_mismatch.result),
+                         ("failed", Fault.SPENDING, "unexpected_debit_amount"))
+        self.assertEqual(len(rig_corrupt.ledger.entries), 0)
 
     def test_daily_host_leave_old_page_navigates_via_gateway_overlays_and_purse(self):
         wallet = dict(blue_tokens=900, coins=45000)
@@ -266,17 +462,7 @@ class DeclarativeNavTests(unittest.TestCase):
             return True
 
         rig.tap = on_tap
-        fake_host = SimpleNamespace(
-            context=SimpleNamespace(tasker=SimpleNamespace(stopping=False, controller=None)),
-            root=ROOT,
-            data_root=ROOT,
-            folder=rig.folder,
-            clock=rig.clock,
-            gateway=rig.gateway,
-            observer=rig.gateway.observer,
-            stopping=lambda: rig.stop,
-            journal=rig.journal,
-        )
+        fake_host = _make_fake_host(rig)
         port = DailyHost(fake_host, "cups")
         port._stale = True
         port._leave_old_page()

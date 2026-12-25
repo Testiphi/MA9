@@ -62,7 +62,10 @@ class PageTests(unittest.TestCase):
     def test_the_hub_names_open_closed_and_illegible_series(self):
         frame, rows = shot("主页选中_无奖励")
         seen = see(frame, rows)
-        self.assertEqual((set(seen.read.controls), seen.facts["closed"]), ({"经典系列赛", TRIAL}, (WEEKEND,)))
+        self.assertEqual(
+            (set(seen.read.controls), seen.facts["closed"]),
+            ({"经典系列赛", TRIAL, "通行证", "赛季", "每日", "俱乐部", "单人"}, (WEEKEND,)),
+        )
         self.assertEqual(seen.read.controls[TRIAL].point, (640, 418))
         for change in (dict(confidence=.3), dict(text="试驾")):
             blurred = [dict(r, **change) if r["text"] == TRIAL else r for r in rows]
@@ -70,7 +73,10 @@ class PageTests(unittest.TestCase):
             self.assertEqual(seen.page, "hub")
             self.assertNotIn(TRIAL, (*seen.read.controls, *seen.facts["closed"]))
         seen = see(*weekend_hub())
-        self.assertEqual((set(seen.read.controls), seen.facts["closed"]), ({"经典系列赛", TRIAL, WEEKEND}, ()))
+        self.assertEqual(
+            (set(seen.read.controls), seen.facts["closed"]),
+            ({"经典系列赛", TRIAL, WEEKEND, "赛季", "每日", "俱乐部", "单人"}, ()),
+        )
         self.assertEqual([seen.read.controls[n].point[0] for n in ("经典系列赛", TRIAL, WEEKEND)], [211, 497, 782])
 
     def test_a_promotion_is_only_claimed_when_the_whole_page_is_accounted_for(self):

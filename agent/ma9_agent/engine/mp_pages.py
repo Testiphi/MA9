@@ -29,6 +29,7 @@ from .common_pages import (
     RIGHT_BOTTOM,
     _back,
     _home,
+    _home_tab_controls,
     _icon,
     _pass_unlock_identity,
     _popup,
@@ -115,8 +116,11 @@ def hub(obs: Observation):
     cards = {CLASSIC: "closed" if closed else Control(CLASSIC, title.point, (160, 40)) if clock else None}
     cards.update({event.value: _rotating_card(obs, event) for event in Event})
     shut = tuple(name for name, card in cards.items() if card == "closed")
-    return PageRead((title.text, title.point[0] // 12, closed), dict(obs.once(_wallet), closed=shut),
-                    {name: card for name, card in cards.items() if isinstance(card, Control)})
+    controls = {
+        **_home_tab_controls(obs, exclude=("多人",)),
+        **{name: card for name, card in cards.items() if isinstance(card, Control)},
+    }
+    return PageRead((title.text, title.point[0] // 12, closed), dict(obs.once(_wallet), closed=shut), controls)
 
 
 def lobby(obs: Observation, root: Path | None = None):
@@ -318,6 +322,7 @@ __all__ = [
     "_CAR_GLOW",
     "_back",
     "_home",
+    "_home_tab_controls",
     "_icon",
     "_pass_unlock_identity",
     "_popup",
