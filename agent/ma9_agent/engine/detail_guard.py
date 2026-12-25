@@ -15,8 +15,8 @@ from ..screen_evidence import compact, confidence
 from ..viewport import layout_of_frame
 from .closeup import one_place
 from .diff_motion import (
-    GRID, Cells, _DIGIT_OR_CURRENCY, _box_cells, _crisp_step_cells, _dilate_cells,
-    _is_pure_symbol, _overlap, changed_cells, new_strokes,
+    GRID, Cells, _DIGIT_OR_CURRENCY, _box_cells, _cell_place, _crisp_step_cells, _dilate_cells,
+    _is_pure_symbol, _overlap, changed_cells, lively_cells, new_strokes, smooth_backdrop_ok,
 )
 from .evidence import Risk, Sighting, assess_risk
 from .motion_policy import PageMotionPolicy, reconcile_changed_frame
@@ -53,30 +53,65 @@ DETAIL_DECISION_ROIS: tuple[tuple[str, tuple[int, int, int, int], str, str], ...
     ("fuel", (495, 642, 595, 696), "center", "bottom"),
 )
 
-# Critical controls, decision numbers, and modal popup core on detail: NEVER auto-exempted as decorative self-motion.
-_DETAIL_PROTECTED_ZONES: tuple[tuple[tuple[int, int, int, int], str, str], ...] = (
+_DETAIL_SHARED_CORE_ZONES: tuple[tuple[tuple[int, int, int, int], str, str], ...] = (
     ((0, 0, 96, 72), "left", "top"),
     ((540, 22, 598, 58), "right", "top"),
     ((644, 10, 996, 58), "right", "top"),
-    ((830, 105, 1148, 435), "right", "top"),
-    ((75, 235, 1280, 595), "stretch", "center"),
     ((495, 636, 605, 700), "center", "bottom"),
     ((785, 636, 958, 700), "right", "bottom"),
     ((972, 602, 1250, 700), "right", "bottom"),
 )
 
+# Critical controls, decision numbers, and modal popup core on detail: NEVER auto-exempted as peripheral self-motion.
+_DETAIL_PROTECTED_ZONES: tuple[tuple[tuple[int, int, int, int], str, str], ...] = (
+    *_DETAIL_SHARED_CORE_ZONES,
+    ((830, 105, 1148, 435), "right", "top"),
+    ((75, 235, 1280, 595), "stretch", "center"),
+)
+
+# Static UI core that must stay 100% untouched whenever 3D showroom micro-motion is evaluated.
+_DETAIL_STATIC_CORE_ZONES: tuple[tuple[tuple[int, int, int, int], str, str], ...] = (
+    *_DETAIL_SHARED_CORE_ZONES,
+    ((0, 0, 1280, 66), "stretch", "top"),
+    ((750, 100, 1152, 214), "right", "top"),
+    ((68, 215, 452, 598), "left", "center"),
+    ((68, 215, 452, 598), "left", "stretch"),
+    ((68, 600, 336, 700), "left", "bottom"),
+)
+
+# Middle-right 3D car & showroom background viewport (disjoint from left stats, top wallet/rating, bottom controls).
+_DETAIL_SHOWROOM_CANDIDATES: tuple[tuple[tuple[int, int, int, int], str, str], ...] = (
+    ((456, 215, 1280, 598), "stretch", "stretch"),
+    ((566, 66, 748, 215), "stretch", "top"),
+)
+
+
+def _zones_cells(zones, frame, *, ultrawide_top: bool = True) -> Cells:
+    layout = layout_of_frame(frame)
+    place, shape = layout.bounds_ltrb_to_canvas, frame.shape
+    cells = Cells().union(*(_box_cells(place(area, anchor, v_anchor=vertical), shape)
+                            for area, anchor, vertical in zones))
+    if ultrawide_top and layout.is_ultrawide:
+        cells |= _box_cells(place((636, 10, 996, 58), "stretch", v_anchor="top"), shape)
+    return cells
+
 
 def _detail_peripheral_envelope(frame) -> Cells:
     if frame is None or not hasattr(frame, "dtype"):
         return Cells()
-    layout = layout_of_frame(frame)
-    place = layout.bounds_ltrb_to_canvas
-    shape = frame.shape
-    blocked = Cells().union(*(_box_cells(place(area, anchor, v_anchor=vertical), shape)
-                              for area, anchor, vertical in _DETAIL_PROTECTED_ZONES))
-    if layout.is_ultrawide:
-        blocked |= _box_cells(place((636, 10, 996, 58), "stretch", v_anchor="top"), shape)
-    return Cells(product(range(GRID[0]), range(GRID[1]))) - blocked
+    return Cells(product(range(GRID[0]), range(GRID[1]))) - _zones_cells(_DETAIL_PROTECTED_ZONES, frame)
+
+
+def _detail_showroom_envelope(frame, seen: Sighting) -> tuple[Cells, tuple[int, int, int, int] | None]:
+    if frame is None or not hasattr(frame, "dtype"):
+        return Cells(), None
+    blocked = _zones_cells(_DETAIL_STATIC_CORE_ZONES, frame) | (lively_cells(seen) if seen.spec else Cells())
+    zone = _zones_cells(_DETAIL_SHOWROOM_CANDIDATES, frame, ultrawide_top=False) - blocked
+    if not zone:
+        return Cells(), None
+    places = [_cell_place(c, frame.shape) for c in zone]
+    return zone, (min(p[0] for p in places), min(p[1] for p in places),
+                  max(p[2] for p in places), max(p[3] for p in places))
 
 
 def _clean_marquee_text(raw: str, *, min_letters: int = 6) -> str | None:
@@ -448,13 +483,8 @@ class DetailMotionGuard:
             return [(int(ml), int(mt), int(mr), int(mb))]
         return []
 
-    def discover_self_motion(
-        self,
-        proof: Any,
-        *,
-        starting: bool = True,
-        changed_fn: Callable[..., Cells] = changed_cells,
-    ) -> tuple[Cells, Cells]:
+    def discover_self_motion(self, proof: Any, *, starting: bool = True,
+                             changed_fn: Callable[..., Cells] = changed_cells) -> tuple[Cells, Cells]:
         if proof.seen.page != "detail":
             return Cells(), Cells()
         frames = [seen.obs for seen in proof.read if seen.complete][:4]
@@ -465,12 +495,11 @@ class DetailMotionGuard:
         if not envelope:
             return Cells(), Cells()
         place = layout_of_frame(frames[0].frame).bounds_ltrb_to_canvas
-        periodic = (_box_cells(place((60, 78, 170, 204), "left", v_anchor="top"), shape)
-                    | _box_cells(place((168, 156, 306, 204), "left", v_anchor="top"), shape)
-                    | _box_cells(place((364, 0, 392, 26), "left", v_anchor="top"), shape)
-                    | _box_cells(place((600, 0, 628, 26), "left", v_anchor="top"), shape)
-                    | _box_cells(place((0, 268, 62, 376), "left", v_anchor="center"), shape)
-                    | _box_cells(place((340, 600, 430, 690), "left", v_anchor="bottom"), shape)) & envelope
+        periodic = _zones_cells((
+            ((60, 78, 170, 204), "left", "top"), ((168, 156, 306, 204), "left", "top"),
+            ((364, 0, 392, 26), "left", "top"), ((600, 0, 628, 26), "left", "top"),
+            ((0, 268, 62, 376), "left", "center"), ((340, 600, 430, 690), "left", "bottom"),
+        ), frames[0].frame, ultrawide_top=False) & envelope
         if self.mute_diff_regions(proof.seen, frames[0].frame):
             periodic |= _box_cells(place((165, 116, 462, 166), "left", v_anchor="top"), shape) & envelope
         detect = (lambda a, b: changed_cells(a, b, limit=5.0, level=8, strokes=3)) if changed_fn is changed_cells else changed_fn
@@ -480,12 +509,9 @@ class DetailMotionGuard:
         self_moving = set(_dilate_cells(raw_changed, envelope)) | set(periodic)
         crown_cells = _box_cells(place((228, 0, 316, 60), "left", v_anchor="top"), shape)
         for widget_area, anchor, vertical in (
-            ((60, 78, 170, 204), "left", "top"),
-            ((165, 116, 462, 166), "left", "top"),
-            ((168, 156, 290, 206), "left", "top"),
-            ((472, 138, 566, 226), "left", "top"),
-            ((16, 268, 62, 346), "left", "center"),
-            ((1156, 100, 1220, 160), "right", "top"),
+            ((60, 78, 170, 204), "left", "top"), ((165, 116, 462, 166), "left", "top"),
+            ((168, 156, 290, 206), "left", "top"), ((472, 138, 566, 226), "left", "top"),
+            ((16, 268, 62, 346), "left", "center"), ((1156, 100, 1220, 160), "right", "top"),
             ((340, 600, 430, 690), "left", "bottom"),
         ):
             wcells = _box_cells(place(widget_area, anchor, v_anchor=vertical), shape) & envelope
@@ -498,22 +524,39 @@ class DetailMotionGuard:
         )
         return sm_frozen, stroke_moving
 
+    def discover_smooth_backdrop(self, proof: Any, *, starting: bool = True,
+                                 changed_fn: Callable[..., Cells] = changed_cells
+                                 ) -> tuple[Cells, tuple[int, int, int, int] | None]:
+        if not starting or proof.seen.page != "detail" or changed_fn is not changed_cells:
+            return Cells(), None
+        frames = [seen.obs for seen in proof.read if seen.complete and not seen.obs.ocr_reused][:4]
+        if (len(frames) < 3 or getattr(frames[0].frame, "ndim", 0) != 3
+                or str(getattr(frames[0].frame, "dtype", "")) != "uint8"):
+            return Cells(), None
+        zone, bounds = _detail_showroom_envelope(frames[0].frame, proof.seen)
+        if not zone or bounds is None:
+            return Cells(), None
+        proven = Cells()
+        for newer, older in zip(frames, frames[1:3]):
+            if older.frame is None or newer.frame is None or older.frame.shape != newer.frame.shape:
+                return Cells(), None
+            pair = changed_cells(older.frame, newer.frame) & zone
+            if pair and not smooth_backdrop_ok(older.frame, newer.frame, pair, bounds):
+                return Cells(), None
+            proven |= pair
+        return (zone, bounds) if proven else (Cells(), None)
+
+    def verify_smooth_backdrop(self, seen: Sighting, fresh: Any, backdrop_news: Cells,
+                               bounds: tuple[int, int, int, int] | None) -> bool:
+        return (seen.page == "detail" and bool(backdrop_news) and bounds is not None
+                and smooth_backdrop_ok(seen.obs.frame, fresh.frame, backdrop_news, bounds))
+
     def effective_self_moving(self, before: Sighting, moving: Cells, self_moving: Cells,
                               proof_frames: tuple[Sighting, ...]) -> Cells:
-        if self_moving:
-            return self_moving
-        return moving if before.page == "detail" and len(proof_frames) >= 3 else Cells()
+        return self_moving or (moving if before.page == "detail" and len(proof_frames) >= 3 else Cells())
 
-    def explain_word(
-        self,
-        row: Mapping[str, Any],
-        before: Sighting,
-        after_frame: Any,
-        *,
-        moving_places: Any,
-        self_moving_places: Any,
-        proof_frames: tuple[Sighting, ...],
-    ) -> str | None:
+    def explain_word(self, row: Mapping[str, Any], before: Sighting, after_frame: Any, *,
+                     moving_places: Any, self_moving_places: Any, proof_frames: tuple[Sighting, ...]) -> str | None:
         if (_same_ticketed_start_button(row, before, after_frame)
                 or _same_top_bar_balance(row, before.obs.rows, after_frame)
                 or _static_icon_jitter(before, after_frame, row)):
@@ -533,10 +576,11 @@ DEFAULT_MOTION_GUARD: PageMotionPolicy = DetailMotionGuard()
 
 def unexplained(before: Sighting, after: Sighting, cells: Cells, strokes=new_strokes, moving=Cells(), size=0,
                 *, allow_icon_jitter: bool = False, proof_frames: tuple[Sighting, ...] = (),
-                self_moving: Cells = Cells(), motion_policy: PageMotionPolicy = DEFAULT_MOTION_GUARD) -> str | None:
+                self_moving: Cells = Cells(), backdrop_moving: Cells = Cells(),
+                motion_policy: PageMotionPolicy = DEFAULT_MOTION_GUARD) -> str | None:
     """Reconcile changed cells via ``motion_policy`` (defaults to ``DEFAULT_MOTION_GUARD``)."""
     return reconcile_changed_frame(
         before, after, cells, strokes=strokes, moving=moving, size=size,
         allow_icon_jitter=allow_icon_jitter, proof_frames=proof_frames,
-        self_moving=self_moving, motion_policy=motion_policy,
+        self_moving=self_moving, backdrop_moving=backdrop_moving, motion_policy=motion_policy,
     )

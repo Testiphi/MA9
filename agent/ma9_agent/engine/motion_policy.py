@@ -54,6 +54,7 @@ def reconcile_changed_frame(
     allow_icon_jitter: bool = False,
     proof_frames: tuple[Sighting, ...] = (),
     self_moving: Cells = Cells(),
+    backdrop_moving: Cells = Cells(),
     motion_policy: PageMotionPolicy,
 ) -> str | None:
     """Return ``'words'`` or ``'strokes'`` when ``after`` has unaccounted changes in ``cells``."""
@@ -104,10 +105,11 @@ def reconcile_changed_frame(
             accounted += 1
     if accounted < len(words):
         return "words"
+    stroke_cells = cells - moving - backdrop_moving
     if strokes is new_strokes:
-        measured = strokes(before.obs.frame, after.obs.frame, cells - moving, known_boxes, clocks=clock_boxes)
+        measured = strokes(before.obs.frame, after.obs.frame, stroke_cells, known_boxes, clocks=clock_boxes)
     else:
-        measured = strokes(before.obs.frame, after.obs.frame, cells - moving, known_boxes)
+        measured = strokes(before.obs.frame, after.obs.frame, stroke_cells, known_boxes)
     return "strokes" if measured > size else None
 
 
