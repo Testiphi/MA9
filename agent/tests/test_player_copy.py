@@ -92,19 +92,35 @@ class PlayerInterfaceTest(unittest.TestCase):
                          ("推送测试", "通用_推送测试入口", "推送测试", ["挂机推送"]))
         self.assertEqual((cycle_task["name"], cycle_task["entry"], cycle_task["label"], cycle_task["option"]),
                          ("三项轮转", "多人_三项轮转入口", "三项轮转", ["三项轮转模式", "三项轮转顶号", "三项轮转范围", "通用补划"]))
-        cycle_preset = legacy["preset"].pop()
-        push_test_preset = legacy["preset"].pop()
-        routine_preset = legacy["preset"].pop()
-        free_preset = legacy["preset"].pop()
-        th_preset = legacy["preset"].pop()
-        dc_preset = legacy["preset"].pop()
-        rampage_preset = legacy["preset"].pop()
-        special_preset = legacy["preset"].pop()
+        self.assertEqual([p["label"] for p in legacy["preset"]], [
+            "首次预演（不发车）", "一键持续运行", "三项轮转", "自定义", "车库扫描",
+            "免费福利", "日常收尾", "特殊赛事", "周末爆冲（赛季）",
+            "条件赛事", "狂飙寻宝", "推送测试",
+        ])
+        first_preview = legacy["preset"][0]
         self.assertEqual(
-            (special_preset["label"], rampage_preset["label"], dc_preset["label"], th_preset["label"],
-             free_preset["label"], routine_preset["label"], push_test_preset["label"], cycle_preset["label"]),
-            ("特殊赛事", "周末爆冲（赛季）", "条件赛事", "狂飙寻宝", "免费福利", "日常收尾", "推送测试", "三项轮转"),
+            [(t["name"], t["enabled"]) for t in first_preview["task"]],
+            [("开始唤醒", True), ("经典多人模式（全 9 段位自动循环）", True)],
         )
+        self.assertEqual(first_preview["task"][1]["option"]["多人_运行模式"], "仅选车预演")
+        preset_by_label = {p["label"]: p for p in legacy["preset"]}
+        n74_task = by_entry["赛季_N74入口"]
+        n74_legacy_preset = {
+            "name": "N74称霸",
+            "label": "N74称霸",
+            "description": n74_task["description"],
+            "task": [{"name": n74_task["name"], "enabled": True, "option": {
+                "特赛模式": "预演（不发车）",
+                "特赛车型范围": "全部车辆（默认）",
+                "通用补划": "Yes",
+            }}],
+        }
+        legacy["preset"] = [
+            preset_by_label["一键持续运行"],
+            preset_by_label["自定义"],
+            preset_by_label["车库扫描"],
+            n74_legacy_preset,
+        ]
         for queue_preset in legacy["preset"][:2]:
             queue_preset["task"] = [
                 t for t in queue_preset["task"]

@@ -32,6 +32,12 @@ def configure_output() -> None:
 
 def main() -> None:
     configure_output()
+    if "--export-issue-report" in sys.argv[1:]:
+        from ma9_agent.issue_report import run_cli
+
+        cli_args = [a for a in sys.argv[1:] if a != "--export-issue-report"]
+        pkg_root = Path(sys.executable).resolve().parents[2]
+        raise SystemExit(run_cli(cli_args, default_root=pkg_root))
     if len(sys.argv) < 2:
         raise SystemExit("Agent socket id required")
     root = Path(sys.executable).resolve().parents[2]

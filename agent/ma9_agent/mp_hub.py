@@ -408,13 +408,17 @@ def upper_entry(rows, frame=None):
         return hub.left if not card_unavailable(rows, hub.left.x, frame=frame) else None
     x = hub.centers[Event.TRIAL]
     trial = rows.unique((x - 48, 355 + dy_mid, x + 49, 462 + dy_mid), {Event.TRIAL.value}, .90)
-    if not trial or abs(trial.y - hub.left.y) > 25:
+    trial_closed = False
+    if not trial and frame is not None:
+        from .mp_closed import closed_cards
+        trial_closed = Event.TRIAL in closed_cards(original, frame=frame)
+    if not trial_closed and (not trial or abs(trial.y - hub.left.y) > 25):
         return None
     if hub.world:
         tab_pad = 45 if dx else 0
         if not rows.unique((630 + dx - tab_pad, 605 + dy_bot, 908 + dx + tab_pad, 720 + dy_bot), {"多人", "多人游戏"}, .85):
             return None
-        if not rows.unique((x - 48, 433 + dy_mid, x + 49, 483 + dy_mid), {"大师系列赛"}, .90):
+        if not trial_closed and not rows.unique((x - 48, 433 + dy_mid, x + 49, 483 + dy_mid), {"大师系列赛"}, .90):
             return None
     left = hub.left
     if card_unavailable(rows, left.x, frame=frame):

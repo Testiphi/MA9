@@ -122,8 +122,17 @@ class RuntimeValidateAction(CustomAction):
                 return False
             if stopping(context):
                 return False
-            if not height or abs(width * 9 - height * 16) > 16 or height < 720 or frame.max() < 8:
-                _emit_mp_gui_log(context, f"收到 {width}×{height}，请检查黑屏、16:9 横屏及截图方式，至少 1280×720")
+            from ma9_agent.viewport import ViewportLayout
+
+            layout_ok = bool(height and width > height and height >= 720 and frame.max() >= 8)
+            is_standard_16_9 = bool(height and abs(width * 9 - height * 16) <= 16)
+            if layout_ok:
+                try:
+                    ViewportLayout.from_frame(frame)
+                except ValueError:
+                    layout_ok = False
+            if not layout_ok:
+                _emit_mp_gui_log(context, f"收到 {width}×{height}，请检查黑屏、横屏比例（推荐 16:9，兼容宽屏/平板）及截图方式，短边至少 720")
                 return False
             path = root / "config/mp_car_selection_strategy.json"
             source = "内置"
@@ -139,7 +148,8 @@ class RuntimeValidateAction(CustomAction):
                     _emit_mp_gui_log(context, "个人车单无法读取，请用车单编辑器检查配置或恢复备份")
                     return False
                 source = "个人"
-            _emit_mp_gui_log(context, f"截图 {width}×{height}（控制器输出），使用{source}车单。请确认简体中文，再做仅选车预演")
+            note = "控制器输出" if is_standard_16_9 else "控制器输出 · 已适配宽屏/平板画布"
+            _emit_mp_gui_log(context, f"截图 {width}×{height}（{note}），使用{source}车单。请确认简体中文，再做仅选车预演")
         print(
             json.dumps(
                 {

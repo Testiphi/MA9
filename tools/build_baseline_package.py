@@ -1946,14 +1946,42 @@ def write_interface(out: Path, options: dict, version=DEFAULT_VERSION) -> None:
             quick.update(enabled=label == "杯赛蓝币",
                          option={key: AVAILABLE_TICKETS_MODE, "通用补划": options["通用补划"]["default_case"]})
         continuous.append(quick)
-    presets = [dict(name="一键持续运行", label="一键持续运行", task=continuous,
-                    description="唤醒后先领免费福利，依次跑多人与杯赛蓝币，收尾完成寻宝与领奖，最后持续刷车辆战利品。默认不买票、不买油。"),
-               dict(name="自定义", label="自定义", task=queue,
-                    description="按顺序执行勾选项。擂台、杯赛蓝币、条件赛事和寻车默认关闭。单独预演请取消其他勾选。"),
-               by_label["车库扫描"], by_label["N74称霸"],
-               by_label["特殊赛事"], by_label["周末爆冲（赛季）"],
-               by_label["条件赛事"], by_label["狂飙寻宝"], by_label["免费福利"],
-               by_label["日常收尾"], by_label["推送测试"], by_label["三项轮转"]]
+    first_preview = [
+        deepcopy(by_label["开始唤醒"]["task"][0]),
+        deepcopy(by_label["多人上"]["task"][0]),
+    ]
+    first_preview[0]["enabled"] = True
+    first_preview[1]["enabled"] = True
+    first_preview[1]["option"]["多人_运行模式"] = "仅选车预演"
+    presets = [
+        dict(
+            name="首次预演（不发车）",
+            label="首次预演（不发车）",
+            task=first_preview,
+            description="自动检查画面连接、唤醒游戏并在多人上试选一辆车停在详情页，不开赛、不耗油、零消费。",
+        ),
+        dict(
+            name="一键持续运行",
+            label="一键持续运行",
+            task=continuous,
+            description="唤醒后先领免费福利，依次跑多人与杯赛蓝币，收尾完成寻宝与领奖，最后持续刷车辆战利品。默认不买票、不买油。",
+        ),
+        by_label["三项轮转"],
+        dict(
+            name="自定义",
+            label="自定义",
+            task=queue,
+            description="按顺序执行勾选项。擂台、杯赛蓝币、条件赛事和寻车默认关闭。单独预演请取消其他勾选。",
+        ),
+        by_label["车库扫描"],
+        by_label["免费福利"],
+        by_label["日常收尾"],
+        by_label["特殊赛事"],
+        by_label["周末爆冲（赛季）"],
+        by_label["条件赛事"],
+        by_label["狂飙寻宝"],
+        by_label["推送测试"],
+    ]
     order = [item["name"] for item in queue]
     tasks.sort(key=lambda t: order.index(t["name"]) if t["name"] in order else len(order))
     for task in tasks:
@@ -2009,7 +2037,7 @@ def write_interface(out: Path, options: dict, version=DEFAULT_VERSION) -> None:
             "name": "MA9",
             "version": version,
             "title": "MA9 · 狂野飙车助手",
-            "description": "连接模拟器后选择任务。一键持续运行会发车。试跑单项时，请到自定义只勾选目标任务，先选预演。",
+            "description": "首次连接建议直接运行顶部「首次预演（不发车）」核对选车与自动驾驶；确认无误后再用「一键持续运行」或「三项轮转」。",
             "group": [{"name": name, "default_expand": name != "工具"} for name in ("推荐", "多人", "每日赛事", "工具","赛季赛事")],
             "preset": presets,
             "controller": [{"name": "安卓端", "type": "Adb", "display_short_side": 720}],
@@ -2137,6 +2165,37 @@ def assemble(out: Path, bundle: Path, work: Path) -> None:
     from mp_car_planner import render, load_choices
     editor = render(load_choices(), read_json(out / "data/sources/mp_car_selection_strategy.json"), False)
     (out / "MA9-我的车单.html").write_text(editor, encoding="utf-8")
+    (out / "首次使用说明.md").write_text(
+        "# MA9 首次使用说明（Windows 免配置版）\n\n"
+        "1. **准备模拟器与游戏**：打开 MuMu 模拟器并开启本地 ADB 调试，游戏设为**简体中文、横屏**（推荐 16:9，自动兼容宽屏与平板比例），登录账号并停在游戏主页或多人介绍页。\n"
+        "2. **连接设备**：双击启动 `MFAAvalonia.exe`，顶部「资源」选 **默认**（多渠道共存时选对应渠道），「控制器」选 **安卓端** 并连接正在运行的模拟器。\n"
+        "3. **首次安全预演（不开赛、不耗油）**：保持顶部第 1 个标签 **「首次预演（不发车）」** 直接点开始；程序会自动唤醒游戏并在多人上试选一辆车停在详情页（若当期多人上已满 34000 分会自动跳过并提示）。也可切到 **「三项轮转」**（默认同样为「预演（不发车）」）一次核对多人上、多人中与零票战利品。\n"
+        "4. **正式挂机与自定义车单**：预演确认车型、余油和自动驾驶无误后，切到 **「一键持续运行」** 或在 **「三项轮转」** 选择「满 10 局停 / 常规 2 小时」开始实跑。需要调整各段位出车顺序时，用 Edge/Chrome 打开同目录的 `MA9-我的车单.html`。\n\n"
+        "## 零消费保护与问题反馈\n\n"
+        "- 默认**不买票、不补油、不金币刷新、不触碰付费弹窗**；遇到不明价格、账号冲突或无法确认的结算会立即安全停手，停机原因保存在 `debug/player-stop.json`。\n"
+        "- 需要反馈卡点或贡献匿名赛道识别统计时，无需安装 Python，直接双击本目录的 **`一键导出脱敏诊断包.cmd`**，将生成的 `output\\ma9-issue-report.md` 粘贴至 GitHub Issues（已自动剥离本机路径、设备号、UID、截图与余额数值）。\n",
+        encoding="utf-8",
+    )
+    (out / "一键导出脱敏诊断包.cmd").write_text(
+        "@echo off\r\n"
+        "chcp 65001 >nul\r\n"
+        "setlocal\r\n"
+        "set \"ROOT=%~dp0\"\r\n"
+        "if \"%ROOT:~-1%\"==\"\\\" set \"ROOT=%ROOT:~0,-1%\"\r\n"
+        "set \"OUT=%ROOT%\\output\\ma9-issue-report.md\"\r\n"
+        "echo 正在生成自动脱敏诊断与匿名赛道统计（不含截图、车库、路径、UID 与余额）...\r\n"
+        "\"%ROOT%\\agent\\ma9-agent\\ma9-agent.exe\" --export-issue-report --root \"%ROOT%\" --include-track-telemetry --output \"%OUT%\"\r\n"
+        "if errorlevel 1 (\r\n"
+        "  echo 导出失败，请确认包内 agent\\ma9-agent\\ma9-agent.exe 完整。\r\n"
+        "  pause\r\n"
+        "  exit /b 1\r\n"
+        ")\r\n"
+        "echo.\r\n"
+        "echo 导出完成：%OUT%\r\n"
+        "echo 请打开该文件核对后粘贴至 GitHub Issues（切勿上传原始 debug 目录或车库文件）。\r\n"
+        "pause\r\n",
+        encoding="utf-8",
+    )
     (out / "config").mkdir(parents=True, exist_ok=True)
     for name in ("config.json", "maa_option.json"):
         shutil.copy2(skel / "config" / name, out / "config" / name)
@@ -2492,6 +2551,8 @@ def main(argv=None) -> int:
         "ma9_agent.treasure_hunt",
         "--hidden-import",
         "ma9_agent.daily_condition_event",
+        "--hidden-import",
+        "ma9_agent.issue_report",
     ]
     for file in sorted((shadow / "maa").rglob("*")):
         if not file.is_file():

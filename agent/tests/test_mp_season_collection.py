@@ -134,3 +134,20 @@ class SeasonNavigation(TestCase):
         self.assertEqual(self.run_pages([(f, suspicious)]), (False, []))
         self.assertEqual(self.run_pages([(f, suspicious)]+[(f, rows)]*3+[lobby(640)]*3+[lobby()]),
                          (True, [("click", 355, 527), ("click", 640, 527)]))
+
+    def test_ended_middle_card_unblocks_classic_and_milestone_routes_without_claiming(self):
+        from ma9_agent.mp_closed import closed_cards
+        from ma9_agent.mp_event_pool import Event
+        from ma9_agent.mp_hub import upper_entry
+        from ma9_agent.mp_workflows import milestone_events
+
+        f, rows = lobby(640)
+        self.assertEqual(set(closed_cards(rows, frame=f)), {Event.TRIAL})
+        self.assertEqual(milestone_events(rows, frame=f), ())
+        left = upper_entry(rows, frame=f)
+        self.assertIsNotNone(left)
+        self.assertEqual(left.text, "经典系列赛")
+        self.assertEqual(route(f, rows, "classic", None), ("ready", "hub"))
+        self.assertEqual(route(f, rows, Event.TRIAL, None), ("ready", "event_ended"))
+        self.assertEqual(route(f, rows, Event.WEEKEND, None, skip_unlisted=True), ("ready", "event_absent"))
+        self.assertEqual(route(f, rows, "all", None), ("ready", "hub"))

@@ -186,7 +186,7 @@ def _right_card_layout(frame, words, *, allow_pulse, obscured_tab=False, follow_
     return len(centers)
 
 
-def season_cards(frame, words):
+def season_cards(frame, words, *, allow_pulse=False):
     """When season results hide both series titles, bind each claim to its own column.
 
     This is layout evidence only. Never expose an ended card as a race entry.
@@ -223,7 +223,8 @@ def season_cards(frame, words):
         if (not button or not rows.unique((x-48, 464+dy, x+49, 504+dy), {"奖励已就绪"}, .90)
                 or any(w != end and w.y < 125+dy and any(k in w.text for k in ("小时", "分", "天")) for w in local)
                 or any(w != button and 504+dy <= w.y <= 550+dy for w in local)
-                or not _gold_button(frame, button.point)):
+                or not (_gold_button(frame, button.point)
+                        or (allow_pulse and _pulsing_closed_badge(frame, button.point)))):
             return ()
         cards.append(ClosedCard(slot, x, button.point))
     if any(rows.all_text.count(label) != len(cards) for label in ("赛事结束", "奖励已就绪", "领取")):
@@ -331,6 +332,9 @@ def closed_cards(words, *, frame=None):
         ready = label({"奖励已就绪"}, 464, 504)
         button = label({"领取"}, 507, 548, 20)
         cards[slot] = ClosedCard(slot, x, button.point if ready and button else None)
+    if frame is not None:
+        for card in season_cards(frame, words, allow_pulse=True):
+            cards.setdefault(card.slot, card)
     return cards
 
 
