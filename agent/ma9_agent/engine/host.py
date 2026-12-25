@@ -86,6 +86,7 @@ class Host:
         )
         self.shown = None
         self.start_tap_wrapper = None
+        self._last_client = None
         raw_skip = os.environ.get("MA9_STATIC_OCR_SKIP", "").strip().lower()
         skip_on = raw_skip not in ("0", "false", "no", "off")
         self.observer = Observer(self.capture, self.read, self.catalog, self.clock, self.stopping,
@@ -142,8 +143,11 @@ class Host:
         try:
             done = game_client.restart_current(self.context, checkpoint=lambda: None,
                                                confirm=lambda: may_restart() and not closing.append(True))
+            if isinstance(done, str):
+                self._last_client = done
             if not done and getattr(self.context, "daily_game_port", None) is None:
-                done = game_client.wake(self.context).get("status") == "launched"
+                req = self._last_client or "自动"
+                done = (game_client.wake(self.context, req) if self._last_client else game_client.wake(self.context)).get("status") == "launched"
         finally:
             if done or closing:
                 self.gateway.purse.reconnect()
@@ -255,6 +259,12 @@ class SeriesHost(RaceHost):
         super().__post_init__()
 
     def choose(self, league: str) -> Selection:
+        if self.event is Event.TRIAL:
+            from .trial_selection import choose_trial_car
+
+            selection, err = choose_trial_car(self.host, league, allow_weak=self.allow_weak)
+            self.last_error_facts = err
+            return selection
         from ..cycle_policy import AVAIL_RECOGNITION_UNCERTAIN, EMPTY_EVENT_STATUSES, classify_selection_outcome
         from ..gauntlet_guard import Halt
         from ..mp_event_runtime import EventSession

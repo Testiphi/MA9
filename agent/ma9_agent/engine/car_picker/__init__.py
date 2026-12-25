@@ -1,18 +1,32 @@
 """Reusable 4-layer car-selection package (`types`, `policy`, `card_reader`, `scroll_driver`, `picker`)."""
 from __future__ import annotations
 
-from .card_reader import CardReader, load_picker_catalog
+from .card_reader import CardReader, is_regulated_ribbon, load_picker_catalog
 from .picker import CarPicker
 from .policy import (
     DEFAULT_LOOT_FULL_STAR,
     DEFAULT_LOOT_PRIORITY,
     DEFAULT_LOOT_TITLES,
+    TRIAL_TIER_ORDER,
     CarSelectionPolicy,
     LootCarPolicy,
+    TrialCarPolicy,
     candidate_keys,
     canonical_car_key,
 )
 from .scroll_driver import GarageScrollDriver, ViewportMemory, carousel_distance, is_loot_left_origin
+from .trial_vision import (
+    TrialCardReader,
+    TrialDivider,
+    TrialTabBar,
+    detect_trial_cards,
+    detect_trial_dividers,
+    is_trial_garage_frame,
+    is_trial_left_origin,
+    is_trial_right_tail,
+    read_trial_top_tabs,
+    trial_swipe_points,
+)
 from .types import CarCandidate, PickerResult, PickerStatus, PolicyAction, ScanSummary
 
 __all__ = [
@@ -29,10 +43,23 @@ __all__ = [
     "PickerStatus",
     "PolicyAction",
     "ScanSummary",
+    "TRIAL_TIER_ORDER",
+    "TrialCarPolicy",
+    "TrialCardReader",
+    "TrialDivider",
+    "TrialTabBar",
     "ViewportMemory",
     "candidate_keys",
     "canonical_car_key",
     "carousel_distance",
+    "detect_trial_cards",
+    "detect_trial_dividers",
     "is_loot_left_origin",
+    "is_regulated_ribbon",
+    "is_trial_garage_frame",
+    "is_trial_left_origin",
+    "is_trial_right_tail",
     "load_picker_catalog",
+    "read_trial_top_tabs",
+    "trial_swipe_points",
 ]

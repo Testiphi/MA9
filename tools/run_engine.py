@@ -93,7 +93,7 @@ def hunt_daily_options(hunt_car: str | None) -> dict:
     car = (hunt_car or "").strip()
     if not car:
         return {}
-    return {"car": car, "hunt_car": car, "available_only": False}
+    return {"car": car, "hunt_car": car, "available_only": False, "hunt_highest": True}
 
 
 def attach_hunt_car(campaign, hunt_car: str | None) -> None:

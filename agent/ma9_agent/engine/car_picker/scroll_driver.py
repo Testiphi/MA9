@@ -96,6 +96,10 @@ class ViewportMemory:
         self.resolved = {}
         self.fuelled = set()
         self.unresolved_slots = set()
+        self._by_primary: dict[str, CarCandidate] = {}
+
+    def resolved_candidates(self) -> tuple[CarCandidate, ...]:
+        return tuple(self._by_primary.values())
 
     def observe(
         self,
@@ -108,6 +112,7 @@ class ViewportMemory:
             keys = candidate_keys(cand)
             primary = next(iter(sorted(keys)), None)
             if not cand.uncertain and primary:
+                self._by_primary[primary] = cand
                 self.resolved[primary] = cand
                 eligible = (
                     bool(is_eligible(cand))
@@ -139,12 +144,16 @@ class GarageScrollDriver:
         *,
         garage_pages: frozenset[str] = frozenset({"loot_garage", "garage"}),
         origin_detector: Callable[[np.ndarray], bool] | None = is_loot_left_origin,
+        origin_sighting_detector: Callable[[Sighting], bool] | None = None,
+        swipe_planner: Callable[[np.ndarray, Literal["next", "prev"], bool], tuple[tuple[int, int], tuple[int, int], int]] | None = None,
     ):
         self.gateway = gateway
         self.clock = clock
         self.swipe_fn = swipe_fn
         self.garage_pages = garage_pages
         self.origin_detector = origin_detector
+        self.origin_sighting_detector = origin_sighting_detector
+        self.swipe_planner = swipe_planner
         self.last_settled: Sighting | None = None
 
     def _validate_sighting(self, seen: Sighting) -> None:
@@ -183,20 +192,23 @@ class GarageScrollDriver:
             prev_frame = shot.frame
         raise FaultError(Fault.TRANSIENT, "garage_not_stationary")
 
-    def at_origin(self, frame: np.ndarray) -> bool:
+    def at_origin(self, frame_or_sighting: Any) -> bool:
+        if self.origin_sighting_detector is not None and isinstance(frame_or_sighting, Sighting):
+            return bool(self.origin_sighting_detector(frame_or_sighting))
+        frame = frame_or_sighting.obs.frame if isinstance(frame_or_sighting, Sighting) else frame_or_sighting
         return bool(self.origin_detector and frame is not None and self.origin_detector(frame))
 
     def ensure_origin(self, *, max_rewinds: int = 6) -> tuple[Sighting, bool]:
         """Settle the garage and rewind left until the list origin is reached."""
         seen = self.wait_settled_garage()
-        if self.at_origin(seen.obs.frame):
+        if self.at_origin(seen):
             return seen, True
         for _ in range(max_rewinds):
             moved, at_left, _ = self.step("prev", wide=True, before=seen)
             seen = self.last_settled or self.wait_settled_garage()
-            if at_left or not moved or self.at_origin(seen.obs.frame):
+            if at_left or not moved or self.at_origin(seen):
                 return seen, True
-        return seen, self.at_origin(seen.obs.frame)
+        return seen, self.at_origin(seen)
 
     def step(
         self,
@@ -214,13 +226,16 @@ class GarageScrollDriver:
         else:
             before = self.wait_settled_garage()
         before_frame = before.obs.frame
-        layout = layout_of_frame(before_frame)
-        if direction == "next":
-            p1, p2, dur = ((1080, 345), (220, 345), 460) if wide else ((980, 345), (320, 345), 420)
+        if self.swipe_planner is not None:
+            start, end, dur = self.swipe_planner(before_frame, direction, wide)
         else:
-            p1, p2, dur = ((180, 345), (1120, 345), 320) if wide else ((300, 345), (960, 345), 380)
-        start = layout.point_to_canvas(p1, "center", v_anchor="center")
-        end = layout.point_to_canvas(p2, "center", v_anchor="center")
+            layout = layout_of_frame(before_frame)
+            if direction == "next":
+                p1, p2, dur = ((1080, 345), (220, 345), 460) if wide else ((980, 345), (320, 345), 420)
+            else:
+                p1, p2, dur = ((180, 345), (1120, 345), 320) if wide else ((300, 345), (960, 345), 380)
+            start = layout.point_to_canvas(p1, "center", v_anchor="center")
+            end = layout.point_to_canvas(p2, "center", v_anchor="center")
         ok = bool(self.swipe_fn(start, end, dur))
         # Mandatory isolation: invalidate Gateway frame streak and Purse 3-frame vote across foreign swipe.
         self.last_settled = None
@@ -231,6 +246,6 @@ class GarageScrollDriver:
         after = self.wait_settled_garage()
         dist = carousel_distance(before_frame, after.obs.frame)
         moved = dist >= 3.0
-        at_left = self.at_origin(after.obs.frame) or (direction == "prev" and not moved)
+        at_left = self.at_origin(after) or (direction == "prev" and not moved)
         at_right = direction == "next" and not moved
         return moved, at_left, at_right

@@ -48,6 +48,8 @@ class CarCandidate:
     uncertain: bool
     reason: str = ""
     slot: int | None = None
+    tier: str | None = None
+    regulated: bool = False
 
 
 @dataclass(frozen=True)
@@ -62,6 +64,9 @@ class ScanSummary:
     seen_ids: tuple[str, ...] = ()
     fuelled_seen_ids: tuple[str, ...] = ()
     max_swipes: int = 8
+    candidates_seen: tuple[CarCandidate, ...] = ()
+    locked_tier_reached: bool = False
+    active_tier: str | None = None
 
 
 @dataclass(frozen=True)

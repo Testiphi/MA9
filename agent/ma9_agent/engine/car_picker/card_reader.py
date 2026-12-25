@@ -30,7 +30,7 @@ from .policy import DEFAULT_LOOT_TITLES, canonical_car_key
 from .types import CarCandidate
 
 _BLOCKED = re.compile(r"升星|升级|解锁|锁定|未拥有|尚未获得|钥匙|购买|补充|加油|补油|门票|不可用|缺少|广告")
-_FUEL_FRACTION = re.compile(r"(\d{1,2})/(\d{1,2})")
+_FUEL_FRACTION = re.compile(r"(\d{1,2})\s*[/／|｜Il]\s*(\d{1,2})")
 _LOOT_KEYS: tuple[str, ...] = ("ktm", "leaf", "zl1", "ds")
 
 
@@ -57,12 +57,65 @@ def load_picker_catalog(root: Path) -> Mapping[str, dict[str, Any]]:
     return out
 
 
+def _parse_fuel_detail(text: str) -> tuple[tuple[int, int] | None, bool]:
+    """Return ``((cur, cap), inferred_slash)``.
+
+    Explicit slash variants (`/` `／` `|` `｜` `I` `l`) set ``inferred_slash=False``.
+    When an italic `/` is misread as `1` (3..5 digits), accept ONLY when there is a
+    unique valid ``(cur, cap)`` split satisfying ``0 <= cur <= cap <= 12`` and ``cap >= 3``.
+    """
+    raw = text.strip()
+    match = _FUEL_FRACTION.fullmatch(raw)
+    if match:
+        cur, cap = int(match.group(1)), int(match.group(2))
+        if 0 <= cur <= cap <= 12 and cap > 0:
+            return (cur, cap), False
+        return None, False
+    if raw.isdigit() and 3 <= len(raw) <= 5:
+        hits: set[tuple[int, int]] = set()
+        for idx in range(1, len(raw) - 1):
+            if raw[idx] != "1":
+                continue
+            left, right = raw[:idx], raw[idx + 1:]
+            if not (1 <= len(left) <= 2 and 1 <= len(right) <= 2):
+                continue
+            if (len(left) == 2 and left[0] == "0") or (len(right) == 2 and right[0] == "0"):
+                continue
+            cur, cap = int(left), int(right)
+            if 0 <= cur <= cap <= 12 and cap >= 3:
+                hits.add((cur, cap))
+        if len(hits) == 1:
+            return next(iter(hits)), True
+    return None, False
+
+
 def _parse_fuel(text: str) -> tuple[int, int] | None:
-    match = _FUEL_FRACTION.fullmatch(text.strip())
-    if not match:
-        return None
-    cur, cap = int(match.group(1)), int(match.group(2))
-    return (cur, cap) if 0 <= cur <= cap <= 12 and cap > 0 else None
+    return _parse_fuel_detail(text)[0]
+
+
+def _has_fuel_slash_ink(frame: np.ndarray, box: tuple[int, int, int, int]) -> bool:
+    """Verify rendered dark-on-lime fuel text contains a slanted inner `/` component."""
+    patch = card_patch(frame, box, 30, 188, 54, 28)
+    if patch.size == 0:
+        return False
+    b, g, r = patch[:, :, 0], patch[:, :, 1], patch[:, :, 2]
+    dark = ((r < 90) & (g < 110) & (b < 95)).astype(np.uint8)
+    if int(np.count_nonzero(dark)) < 15:
+        return True  # Flat synthetic pill without rendered glyph pixels relies on lime ratio.
+    _, _, stats, _ = cv2.connectedComponentsWithStats(dark)
+    comps = sorted(
+        (int(x), int(y), int(w), int(h), int(a))
+        for x, y, w, h, a in stats[1:]
+        if h >= 8 and a >= 10
+    )
+    if len(comps) < 3:
+        return False
+    for x, y, w, h, _ in comps[1:-1]:
+        ys, xs = np.where(dark[y:y + h, x:x + w] > 0)
+        top_mask, bot_mask = ys < h * 0.35, ys > h * 0.65
+        if top_mask.any() and bot_mask.any() and float(xs[top_mask].mean() - xs[bot_mask].mean()) >= 2.0:
+            return True
+    return False
 
 
 def _lime_ratio(patch: np.ndarray) -> float:
@@ -72,7 +125,20 @@ def _lime_ratio(patch: np.ndarray) -> float:
     return float(((g >= 175) & (r >= 105) & (b <= 115)).mean())
 
 
+def is_regulated_ribbon(frame: np.ndarray, box: tuple[int, int, int, int], labels: str = "") -> bool:
+    """Return True for orange ``规定车辆`` free-trial top ribbons (playable, never a warning)."""
+    if "规定车辆" in labels:
+        return True
+    patch = card_patch(frame, box, 8, 3, 183, 22)
+    if patch.size == 0:
+        return False
+    b, g, r = np.moveaxis(patch[:, :, :3], 2, 0)
+    return float(((r >= 180) & (g >= 75) & (g <= 155) & (b <= 85)).mean()) >= 0.45
+
+
 def _card_warning_ribbon(frame: np.ndarray, box: tuple[int, int, int, int]) -> bool:
+    if is_regulated_ribbon(frame, box):
+        return False
     patch = card_patch(frame, box, 8, 3, 183, 22)
     if patch.size == 0:
         return False
@@ -123,21 +189,31 @@ def _read_card_fuel(
 ) -> tuple[tuple[int, int] | None, bool]:
     """Return ``((fuel, capacity), conflict_or_uncertain)``."""
     area = card_region(box, 6, 177, 97, 224)
-    seen = {_parse_fuel(t) for t, _, _ in words_in(ev, area, 0.0)} - {None}
+    parsed_words = [(t, *_parse_fuel_detail(t)) for t, _, _ in words_in(ev, area, 0.0)]
+    seen = {pair for _, pair, _ in parsed_words if pair is not None}
     if len(seen) > 1:
         return None, True
     observed = only(seen)
+    obs_inferred = bool(observed is not None and all(inf for _, p, inf in parsed_words if p == observed))
     local_roi = card_roi(box, 30, 183, 45, 35)
-    local = _parse_fuel(read_number(local_roi) or "")
+    local, local_inferred = _parse_fuel_detail(read_number(local_roi) or "")
     if observed is not None and local is not None and observed != local:
         return None, True
-    pair = observed if (observed is not None and any(_parse_fuel(t) == observed for t, _, _ in words_in(ev, area, 0.70))) else local
+    strong_obs = observed is not None and any(_parse_fuel(t) == observed for t, _, _ in words_in(ev, area, 0.70))
+    if strong_obs and (not obs_inferred or local == observed or local is None):
+        pair = observed
+        inferred = obs_inferred and not (local == observed and not local_inferred)
+    else:
+        pair, inferred = local, local_inferred
     lime = _lime_ratio(card_patch(frame, box, 12, 190, 68, 24))
     if pair is not None:
         if pair[0] == 0:
-            # Positively confirmed empty tank requires either local agreement or unlit gauge.
             confirmed_zero = (local == pair) or (lime < 0.20)
             return (pair, False) if confirmed_zero else (None, True)
+        if inferred:
+            if lime < 0.35 or not _has_fuel_slash_ink(frame, box):
+                return None, True
+            return pair, False
         return (pair, False) if lime >= 0.25 else (None, True)
     return None, True
 
@@ -166,7 +242,14 @@ def _read_card_score(
 class CardReader:
     """Reusable local-ROI vehicle card reader for horizontal 2-row garage carousels."""
 
-    def __init__(self, root: Path, *, grade_filter: str | None = None, use_loot_templates: bool = False):
+    def __init__(
+        self,
+        root: Path,
+        *,
+        grade_filter: str | None = None,
+        use_loot_templates: bool = False,
+        tap_offset: tuple[int, int] = (180, 118),
+    ):
         self.root = Path(root)
         self.images = image_folder(self.root)
         full_cat = load_picker_catalog(self.root)
@@ -176,6 +259,7 @@ class CardReader:
         }
         self._by_norm_title = {canonical_car_key(info["title"]): info for info in self.catalog.values()}
         self.use_loot_templates = use_loot_templates
+        self.tap_offset = tap_offset
 
     def _template_hits(self, frame: np.ndarray) -> dict[str, tuple[tuple[int, int], float]]:
         if not self.use_loot_templates:
@@ -284,7 +368,7 @@ class CardReader:
         for idx, rec in enumerate(records_sorted, start=1):
             box = tuple(rec["card"])
             x, y, w, h = box
-            tap_pt = tuple(card_roi(box, 180, 118, 0, 0)[:2])
+            tap_pt = tuple(card_roi(box, self.tap_offset[0], self.tap_offset[1], 0, 0)[:2])
             slot = slot_offset + idx
             veh = rec.get("vehicle")
             matched_tmpl = next(

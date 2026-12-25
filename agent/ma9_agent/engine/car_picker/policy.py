@@ -190,3 +190,105 @@ class LootCarPolicy:
         if self.allow_any_fallback and eligible_visible:
             return PolicyAction.PICK, eligible_visible[0], "fallback_eligible"
         return self._finish_without_pick(summary)
+
+
+TRIAL_TIER_ORDER: tuple[str, ...] = ("小白", "菜鸟", "职业", "精英", "大师")
+
+
+@dataclass(frozen=True)
+class TrialCarPolicy:
+    """Pure selection policy for ``series.trial`` (multi-column & unlocked-tier bounded).
+
+    - Surveys all unlocked tiers (``<= player_league``) left-to-right until hitting a
+      locked higher-tier divider, the right list tail, or right scroll boundary.
+    - Prefers strong fuelled cars (``score * 10 > max_score * 9``); falls back to weaker
+      fuelled cars only when ``allow_weak=True``.
+    - Ranks candidates by ``(-score, -fuel, vehicle_id)`` and rewinds left when the
+      strongest eligible car was seen on an earlier viewport.
+    - Never returns ``EMPTY`` unless the unlocked range was completely swept with 0
+      uncertain cards.
+    """
+
+    player_league: str
+    allow_weak: bool = True
+
+    @property
+    def max_tier_idx(self) -> int:
+        eff = TRIAL_TIER_ORDER[0] if self.player_league == "未排名" else self.player_league
+        return TRIAL_TIER_ORDER.index(eff) if eff in TRIAL_TIER_ORDER else -1
+
+    def _within_league(self, candidate: CarCandidate) -> bool:
+        if self.max_tier_idx < 0:
+            return False
+        return candidate.tier in TRIAL_TIER_ORDER and TRIAL_TIER_ORDER.index(candidate.tier) <= self.max_tier_idx
+
+    def _is_fuelled_valid(self, candidate: CarCandidate) -> bool:
+        return (
+            not candidate.uncertain
+            and candidate.playable
+            and type(candidate.fuel) is int and candidate.fuel > 0
+            and type(candidate.score) is int and type(candidate.max_score) is int
+            and 0 < candidate.score <= candidate.max_score
+            and self._within_league(candidate)
+        )
+
+    def is_eligible(self, candidate: CarCandidate) -> bool:
+        if not self._is_fuelled_valid(candidate):
+            return False
+        if not self.allow_weak and candidate.score * 10 <= candidate.max_score * 9:
+            return False
+        return True
+
+    def _rank_pool(self, pool: Sequence[CarCandidate]) -> tuple[list[CarCandidate], bool]:
+        valid = [c for c in pool if self._is_fuelled_valid(c)]
+        strong = [c for c in valid if c.score * 10 > c.max_score * 9]
+        chosen = strong if strong else (valid if self.allow_weak else [])
+        ranked = sorted(chosen, key=lambda c: (-(c.score or 0), -(c.fuel or 0), c.vehicle_id or ""))
+        return ranked, bool(valid and not strong)
+
+    def decide(
+        self,
+        visible: Sequence[CarCandidate],
+        summary: ScanSummary,
+    ) -> tuple[PolicyAction, CarCandidate | None, str]:
+        if self.max_tier_idx < 0:
+            return PolicyAction.UNSURE, None, "league_unverified"
+        survey_done = bool(summary.swept_to_end or summary.at_right_edge or summary.locked_tier_reached)
+        if not survey_done:
+            if summary.swipes >= summary.max_swipes:
+                return PolicyAction.UNSURE, None, "max_swipes_exceeded"
+            return PolicyAction.SCROLL_NEXT, None, "trial_survey"
+
+        # Merge cumulative seen candidates with fresh visible observations.
+        by_key: dict[str, CarCandidate] = {}
+        for cand in summary.candidates_seen:
+            key = canonical_car_key(cand.vehicle_id or cand.title)
+            if key:
+                by_key[key] = cand
+        for cand in visible:
+            key = canonical_car_key(cand.vehicle_id or cand.title)
+            if key:
+                by_key[key] = cand
+
+        ranked, had_weak_only = self._rank_pool(tuple(by_key.values()))
+        if not ranked:
+            if summary.swept_to_end and summary.uncertain_count == 0:
+                reason = "event_no_recommended_car" if had_weak_only else "event_no_available_car"
+                return PolicyAction.EMPTY, None, reason
+            return PolicyAction.UNSURE, None, "event_no_available_car"
+
+        best = ranked[0]
+        best_keys = candidate_keys(best)
+        vis_match = next(
+            (c for c in visible if self.is_eligible(c) and (candidate_keys(c) & best_keys)),
+            None,
+        )
+        if vis_match is not None:
+            return PolicyAction.PICK, vis_match, "trial_best"
+        if summary.swipes >= summary.max_swipes:
+            return PolicyAction.UNSURE, None, "max_swipes_exceeded"
+        if not summary.at_left_edge:
+            return PolicyAction.SCROLL_PREV, None, f"rewind:{best.vehicle_id or best.title}"
+        if not summary.at_right_edge and not summary.locked_tier_reached:
+            return PolicyAction.SCROLL_NEXT, None, f"seek:{best.vehicle_id or best.title}"
+        return PolicyAction.UNSURE, None, "event_relocation_failed"

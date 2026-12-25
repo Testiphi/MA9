@@ -131,6 +131,8 @@ class CarPicker:
         swipes = 0
         at_left, at_right = saw_left, False
         stalled_right = 0
+        saw_locked = False
+        saw_tail = False
 
         seen: Sighting | None = seen
         for _ in range(self.max_swipes + 3):
@@ -146,16 +148,28 @@ class CarPicker:
             uncertain_cnt = memory.observe(
                 swipes, visible, is_eligible=getattr(self.policy, "is_eligible", None)
             )
-            swept_to_end = bool(saw_left and (at_right or (at_left and len(visible) < 4 and swipes == 0 and stalled_right >= 1)))
+            locked_now = bool(getattr(self.reader, "last_locked_tier_reached", False))
+            tail_now = bool(getattr(self.reader, "last_at_tail", False))
+            saw_locked = saw_locked or locked_now
+            saw_tail = saw_tail or tail_now
+            swept_to_end = bool(
+                saw_left and (
+                    at_right or saw_locked or saw_tail
+                    or (at_left and len(visible) < 4 and swipes == 0 and stalled_right >= 1)
+                )
+            )
             summary = ScanSummary(
                 swipes=swipes,
                 at_left_edge=at_left,
-                at_right_edge=at_right,
+                at_right_edge=at_right or tail_now,
                 swept_to_end=swept_to_end,
                 uncertain_count=uncertain_cnt,
                 seen_ids=tuple(memory.resolved),
                 fuelled_seen_ids=tuple(sorted(memory.fuelled)),
                 max_swipes=self.max_swipes,
+                candidates_seen=memory.resolved_candidates(),
+                locked_tier_reached=saw_locked,
+                active_tier=getattr(self.reader, "last_active_tier", None),
             )
             action, target, reason = self.policy.decide(visible, summary)
             if run is not None:

@@ -1187,7 +1187,6 @@ class DailyEvents(Loot):
     def find_car(self, goals):
         """Inspect only fueled cards. Re-read their positions after each swipe."""
         allowed = self.available(goals)
-        # Prefer an eligible vehicle on the visible page. A missing car does not block the next one.
         require(allowed, "没有未完成的指定车任务")
         last = getattr(self, "ready", None)
         try_neighbor = not self.hunt and last and last.car in allowed and last.fuel > 1
@@ -1209,9 +1208,10 @@ class DailyEvents(Loot):
         reversed_once = False
         unstable = 0
         single = False
+        if self.hunt and self.car_list() and getattr(self.args, "hunt_highest", False):
+            from .engine.car_picker.hunt_picker import pick_highest_hunt_car
+            return pick_highest_hunt_car(self)
         if last is None and self.car_list():
-            # In an event entered from a different mode, don't inherit its
-            # horizontal offset. Keep the adjacent-page shortcut for reruns.
             self.safe()
             self.garage_filter_used = False
             single = screen.single_target(self.frame, self.rows, allowed, self.vehicles)

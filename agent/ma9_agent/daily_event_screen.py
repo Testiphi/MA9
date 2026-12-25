@@ -1046,10 +1046,10 @@ def confirm_full_detail_meter(frame, rows, directory, read_line, *, previous):
         return False
     l, t, r, b = bounds
     try:
-        peak = template_peak(canvas, directory, "detail_tickets", (l, t, r, b+3), unique_above=.96)
+        peak = template_peak(canvas, directory, "detail_tickets", (l, t, r, b+3), unique_above=.94)
     except AmbiguousTemplate:
         return False
-    if (not peak or peak.score < .96 or max(abs(a-c) for a, c in zip(original, peak.center)) > 3
+    if (not peak or peak.score < .94 or max(abs(a-c) for a, c in zip(original, peak.center)) > 3
             or not _numerator_conflict(canvas, peak.center, 0)):
         return False
     return _clipped_full_meter_box(canvas, rows, peak.center, read_line, detail=True) is not None
@@ -1086,7 +1086,7 @@ def tickets(frame, rows, directory, detail=False, *, reread=None, read_line=None
         return layout.bounds_ltrb_to_canvas(rect, "right", v_anchor="top")
 
     if detail:
-        template, search = "detail_tickets", bounds((988, 146, 1110, 214))
+        template, search = "detail_tickets", bounds((988, 146, 1110, 218))
         rect = bounds((1075, 154, 1203, 207))
         guard = bounds((1035, 154, 1210, 207))
     else:

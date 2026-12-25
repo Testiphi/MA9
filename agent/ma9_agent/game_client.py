@@ -33,6 +33,11 @@ _HOST_GAMES = dict(CHANNEL_BY_PACKAGE)
 FOCUS = "dumpsys activity activities | grep -E 'topResumedActivity=|mResumedActivity[:=]' | head -n 1"
 HOME = "cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME"
 LAUNCH = "-a android.intent.action.MAIN -c android.intent.category.LAUNCHER"
+_SAFE_WAKE_HOSTS = ("com.ma9.host/", "com.ma9.host.debug/")
+
+
+def _is_safe_wake_surface(current, home):
+    return bool(current and (current == home or current.startswith(_SAFE_WAKE_HOSTS)))
 
 
 def component(package, activity):
@@ -201,7 +206,7 @@ def wake(context, requested="自动", *, inspect_only=False, checkpoint=None):
             return finish("choose_client", f"检测到多个游戏包（{'、'.join(installed)}），请在顶部「资源」选择渠道后重试。")
         name = next(iter(installed)) if requested == "自动" else requested
         home = _resolved(shell(HOME))
-        if not home or current != home or _foreground(shell(FOCUS)) != home:
+        if not home or not _is_safe_wake_surface(current, home) or not _is_safe_wake_surface(_foreground(shell(FOCUS)), home):
             return finish("not_home", "请先回到安卓桌面，当前应用未被切换")
         result["start_requested"] = True
         output = shell(f"am start {LAUNCH} -n {installed[name]}")
@@ -275,8 +280,8 @@ def restart_current(context, *, confirm, checkpoint):
         _wait_job(context.tasker.controller.post_stop_app(package), check)
         for _ in range(12):
             current = _foreground(_shell(context, FOCUS, check))
-            if current == home:
-                # wake re-resolves the exact launcher and checks home twice.
+            if _is_safe_wake_surface(current, home):
+                # wake re-resolves the exact launcher and checks home/own-host twice.
                 launched = wake(context, name, checkpoint=check)
                 if launched["status"] == "launched" and launched.get("foreground") == name:
                     return name
