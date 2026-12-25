@@ -156,7 +156,12 @@ class DailyTests(unittest.TestCase):
             capture = mock.Mock(side_effect=lambda: clock.sleep(pause) or "frame")
             host = SimpleNamespace(clock=clock, observer=Observer(capture, lambda frame: [], PageCatalog([], visual=lambda f: False),
                                                                   clock, lambda: False))
-            with mock.patch.object(daily_loot, "read_balances", lambda frame, rows: next(looks)):
+            with mock.patch(
+                "ma9_agent.engine.host.parse_top_bar_currencies",
+                lambda rows, frame=None: (
+                    dict(blue_tokens=p[0], coins=p[1]) if (p := next(looks)) else dict(blue_tokens=None, coins=None)
+                ),
+            ):
                 self.assertEqual(DailyHost(host)._steady_balance(), pair)
         capture.side_effect = RuntimeError("no frame")
         self.assertIsNone(DailyHost(host)._steady_balance())
@@ -351,44 +356,35 @@ class DailyTests(unittest.TestCase):
         outcome, rig, _ = self.round(record=record)
         self.assertEqual((outcome.fault, self.phases(rig), rig.ledger.income()),
                          (Fault.HOST, [L.BOOKED], {"daily.cups": (1, 2500)}))
+        with self.assertRaises(ValueError):
+            DailyHost(SimpleNamespace(), "loot").play(SimpleNamespace())
 
-        def loop(session, args):
+    def cup_storage_round(self, error):
+        def play(session):
             session.start_race()
             session.record("strategy_bound")
             session.drive(None)
-            session.settle((500, 1))
-            session.record("payout", amount=2500)
-            session.run_progress.confirm((500, 2501), (500, 2501))
-        outcome, rig = self.loot(loop, record)
-        self.assertEqual((outcome.fault, self.phases(rig), rig.ledger.income()),
-                         (Fault.HOST, [L.BOOKED], {"daily.loot": (1, 2500)}))
+            session.base.balance = (500, 2501)
+            session.record("race_receipt", coins=2500, time="01:20.000")
+            raise error
 
-    def loot(self, loop, record=lambda session, event, **info: None):
-        fake = type("Loot", (Session,), dict(taps=[], record=record, loop=loop, slot_balance=(500, 1),
-                                             settle=lambda session, before: (500, 2501),
-                                             race_wallet=lambda session, wallet: wallet))
+        fake = type("Events", (Session,), dict(taps=[], play=play))
         rig = Rig([spec(p.name) for p in multiplayer_pages()], lambda: Screen("menu") if "start" in fake.taps else CAR_PAGE)
         self.addCleanup(rig.close)
         port = DailyHost(SimpleNamespace(context=context(), root=ROOT, data_root=ROOT, folder=rig.folder, clock=rig.clock,
-                                         observer=rig.gateway.observer, stopping=lambda: rig.stop, journal=rig.journal))
-        with mock.patch.object(daily_loot, "Loot", fake), mock.patch.object(daily_loot, "_prepare_loot"):
-            return DailyJob("daily.loot", rig.gateway, rig.clock, port, journal=rig.journal).run(), rig
+                                         observer=rig.gateway.observer, stopping=lambda: rig.stop, journal=rig.journal), "cups")
+        with mock.patch.object(daily_events, "DailyEvents", fake):
+            return DailyJob("daily.cups", rig.gateway, rig.clock, port, journal=rig.journal).run(), rig
 
     def test_a_race_counts_when_only_its_recording_could_not_be_stored(self):
-        """An independent review found it: below 2 GiB of space every settled round of the car loot was lost."""
+        """An independent review found it: below 2 GiB of space every settled round of a session was lost."""
         for error, kind, fault in ((RuntimeError("tape unavailable: low_disk_space"), "failed", Fault.HOST),
-                                   (OSError("2770472 requested and 0 written"), "failed", Fault.HOST),   # From numpy.
+                                   (OSError("2770472 requested and 0 written"), "failed", Fault.HOST),
                                    (RuntimeError("tape unavailable: busy"), "finished", None),
                                    (OSError(errno.ENOSPC, "No space left on device"), "failed", Fault.HOST)):
-            def loop(session, args):
-                session.start_race()
-                session.record("strategy_bound")
-                session.drive(None)
-                session.settle((500, 1))
-                raise error
-            outcome, rig = self.loot(loop)
+            outcome, rig = self.cup_storage_round(error)
             self.assertEqual((outcome.kind, outcome.fault, self.phases(rig), rig.ledger.income()),
-                             (kind, fault, [L.BOOKED], {"daily.loot": (1, 2500)}), error)
+                             (kind, fault, [L.BOOKED], {"daily.cups": (1, 2500)}), error)
 
 
 class RealSessionTests(unittest.TestCase):
@@ -607,7 +603,7 @@ class BalanceTests(unittest.TestCase):
         rig = Rig([])
         self.addCleanup(rig.close)
         host = Host(context(), ROOT, folder=rig.folder)
-        dh = DailyHost(host, "loot")
+        dh = DailyHost(host, "cups")
         dh._session, dh._round = SimpleNamespace(start_sent=False), lambda: None
         hooks = SimpleNamespace(balance=lambda *a: None)
         played = dh._broke_off(hooks, daily_loot.SessionFault("custom_msg_without_keywords", "spending"))

@@ -126,9 +126,7 @@ def make_navigate_state(
     if pages is not None:
         graph_pages &= set(pages)
     handlers: dict[str, Handler] = {page: step for page in sorted(graph_pages)}
-    for page, handler in extra_on.items():
-        if pages is None or page in set(pages):
-            handlers[page] = handler
+    handlers.update(extra_on)
     return State(
         name=name,
         on=handlers,

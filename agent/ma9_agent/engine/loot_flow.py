@@ -1,0 +1,307 @@
+"""Pure state-machine chart (`LOOT_CHART`) for zero-ticket Daily Car Loot (`daily.loot`).
+
+    approach (<-> gallery_seek) -> hub -> choose -> launch -> drive -> settle
+                                                      |        |        |
+                                                      +--------+--------+-> reconcile
+
+100% independent of ``daily_loot.Loot``:
+- ``approach`` routes via ``engine/nav/`` to ``daily.loot_hub`` (selecting or sweeping
+  for the 0-ticket card in ``daily_gallery``);
+- ``choose`` runs ``CarPicker`` (zero ``Effect.START_RACE`` authority);
+- ``launch`` proves 3-frame steady ``Purse``, ``Car`` identity, and ``ActionIntent("race_start")``
+  before dispatching ``发车`` through ``Engine._start`` + ``Gateway``;
+- ``settle`` reconciles post-race solo results and 3-frame ``Purse`` income on ``loot_hub``.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Callable, Mapping, Protocol
+
+from .car_picker import PickerResult, PickerStatus
+from .chart import Budget, Chart, Engine, Fail, Finish, Go, Interrupt, Outcome, Press, Run, State, Wait
+from .evidence import Car
+from .gateway import Effect, Gateway
+from .mp_flow import (
+    BUSY,
+    INTERRUPTS,
+    MENUS,
+    RESULTS,
+    SETTLE_EFFECTS,
+     Drive,
+    accepted,
+    entered,
+    go,
+    loaded,
+    press,
+    result,
+    returned,
+)
+from .nav import make_navigate_state
+from .recovery import Fault
+
+F = frozenset
+
+
+class LootPort(Protocol):
+    """Host activities for ``LOOT_CHART``. None of these may press Start."""
+
+    def seek_gallery(self) -> bool: ...
+
+    def choose(self, run: Run) -> PickerResult: ...
+
+    def drive(self, entered: Callable[[], None], *, joining: bool) -> Drive: ...
+
+    def on_settled(self, facts: Mapping[str, Any]) -> None: ...
+
+
+@dataclass
+class LootRound:
+    """Working memory for one round of ``daily.loot``."""
+
+    port: LootPort
+    preview: bool = False
+    before_launch: Callable[..., str | None] | None = None
+    on_settled: Callable[[Mapping[str, Any]], None] | None = None
+    hub_seen: bool = False
+    gallery_sweeps: int = 0
+    selection: PickerResult | None = None
+    detail: dict[str, Any] = field(default_factory=dict)
+    result: dict[str, Any] = field(default_factory=dict)
+    driven: bool = False
+
+
+def at_daily_gallery(run: Run, now) -> Any:
+    if "blue_tokens" in now.facts or "coins" in now.facts:
+        run.purse.read(now.facts)
+    controls = now.read.controls if now.read is not None else {}
+    if "关闭引导" in controls:
+        return Press("关闭引导", Effect.DISMISS)
+    if "战利品入口" in controls:
+        return Press("战利品入口", Effect.OPEN)
+    if "战利品卡片" in controls:
+        return Press("战利品卡片", Effect.OPEN)
+    if run.streak >= 3:
+        return Go("gallery_seek")
+    return Wait("gallery_settling")
+
+
+def seek_gallery(run: Run) -> Any:
+    memo: LootRound = run.memo
+    memo.gallery_sweeps += 1
+    if memo.gallery_sweeps > 6 or not memo.port.seek_gallery():
+        return Finish("missing", dict(reason="daily_loot_unavailable"))
+    return Go("approach")
+
+
+def at_loot_hub(run: Run, now) -> Any:
+    balance = run.purse.read(now.facts)
+    if balance is None:
+        return Wait("hub_balance_unsteady")
+    if "选车" not in (now.read.controls if now.read else {}):
+        return Wait("loot_hub_button_unready")
+    run.memo.hub_seen = True
+    return Press("选车", Effect.OPEN)
+
+
+def at_hub_menu(run: Run, now) -> Any:
+    return Wait("entering_loot_garage") if run.memo.hub_seen else Press("返回", Effect.BACK)
+
+
+def choose_loot(run: Run) -> Any:
+    picked = run.memo.selection = run.memo.port.choose(run)
+    score = picked.car.score if picked.car is not None else (
+        picked.candidate.score if picked.candidate is not None else None
+    )
+    run.log("choice", choice=picked.status.value, reason=picked.reason, score=score)
+    if picked.status is PickerStatus.READY:
+        return Go("launch")
+    if picked.status is PickerStatus.EMPTY:
+        return Finish("empty", dict(picked.facts, reason=picked.reason or "no_car_with_fuel"))
+    return Fail(picked.fault, "choice:" + (picked.reason or "picker_unsure"))
+
+
+def at_loot_detail(run: Run, now) -> Any:
+    """Verify 3-frame steady wallet, free Start, TouchDrive ON, and chosen Car fingerprint."""
+    memo: LootRound = run.memo
+    facts = now.facts
+    picked = memo.selection
+    balance = run.purse.read(facts)
+    if facts.get("price"):
+        return Fail(Fault.SPENDING, "unexpected_ticket_cost")
+    if facts.get("touchdrive") is not True or not facts.get("fuel"):
+        return Fail(Fault.TRANSIENT, "car_not_ready")
+    chosen = picked.car if picked is not None else None
+    car = Car.of(facts)
+    if chosen is None or chosen.figures is None:
+        return Fail(Fault.TRANSIENT, "chosen_car_not_identified")
+    doubt = car.doubt(chosen)
+    if doubt == "another_car":
+        return Fail(Fault.TRANSIENT, doubt)
+    if not facts.get("playable"):
+        return Wait("start_not_lit")
+    if doubt:
+        return Wait(doubt)
+    if balance is None:
+        return Wait("balance_unsteady")
+    memo.detail = dict(facts)
+    sel_facts = dict(picked.facts) if picked is not None else {}
+    if memo.preview:
+        return Finish(
+            "preview",
+            dict(facts, selection=sel_facts, balance=balance, car_score=car.score),
+        )
+    if memo.before_launch is not None:
+        if veto := memo.before_launch({}, picked, facts, balance):
+            return Finish("cycle_withheld", dict(facts, phase=veto))
+    return Press(
+        "发车",
+        Effect.START_RACE,
+        then="drive",
+        facts=dict(
+            before=balance,
+            car=car.or_else(chosen),
+            score=car.score,
+            price=0,
+            vehicle_title=sel_facts.get("vehicle_title"),
+        ),
+    )
+
+
+def drive_loot(run: Run) -> Any:
+    joining = run.permit is None or run.memo.driven
+    run.memo.driven = True
+    outcome = run.memo.port.drive(lambda: entered(run), joining=joining)
+    run.log("drive", outcome=outcome.value, joining=joining)
+    return Go("settle" if outcome is Drive.FINISHED else "reconcile")
+
+
+_LOOT_RESULTS = dict(RESULTS, solo_result=result("继续", Effect.CONTINUE))
+_LOOT_RETURN_MENUS = (*MENUS, "daily_gallery", "loot_hub", "loot_garage")
+_LOOT_ALL_MENUS = (*_LOOT_RETURN_MENUS, "menu")
+
+LOOT_STATES = {
+    s.name: s
+    for s in (
+        make_navigate_state(
+            "approach",
+            "daily.loot_hub",
+            on_target=go("hub"),
+            extra_on=dict(
+                _LOOT_RESULTS,
+                daily_gallery=at_daily_gallery,
+                loot_hub=go("hub"),
+                loot_garage=go("choose"),
+            ),
+            pages=_LOOT_ALL_MENUS,
+            waits=F({"reveal", "matching", "loading", "race"}),
+            exits=F({"hub", "gallery_seek", "choose"}),
+            extra_effects=SETTLE_EFFECTS,
+            budget=Budget(150, inputs=20),
+        ),
+        State("gallery_seek", run=seek_gallery, exits=F({"approach"})),
+        State(
+            "hub",
+            on=dict(
+                loot_hub=at_loot_hub,
+                loot_garage=go("choose"),
+                detail=press("返回", Effect.BACK),
+                menu=at_hub_menu,
+            ),
+            exits=F({"choose"}),
+            effects=F({Effect.OPEN, Effect.BACK}),
+            budget=Budget(40, inputs=4),
+            exhausted=Fail(Fault.TRANSIENT, "loot_hub_unreadable"),
+        ),
+        State("choose", run=choose_loot, exits=F({"launch"})),
+        State(
+            "launch",
+            on=dict(detail=at_loot_detail),
+            exits=F({"drive"}),
+            effects=F({Effect.START_RACE}),
+            budget=Budget(25, inputs=1),
+            exhausted=Fail(Fault.TRANSIENT, "start_not_ready"),
+        ),
+        State("drive", run=drive_loot, exits=F({"settle", "reconcile"})),
+        State(
+            "settle",
+            on=dict(_LOOT_RESULTS, **BUSY, **{p: returned for p in _LOOT_RETURN_MENUS}),
+            waits=F({"reveal", "menu"}),
+            exits=F({"reconcile"}),
+            effects=SETTLE_EFFECTS,
+            budget=Budget(240, inputs=16),
+            exhausted=Go("reconcile"),
+        ),
+        State(
+            "reconcile",
+            on=dict(
+                matching=accepted(),
+                loading=loaded("drive"),
+                race=loaded("drive"),
+                reveal=go("settle"),
+                **{p: go("settle") for p in _LOOT_RESULTS},
+                **{p: returned for p in _LOOT_RETURN_MENUS},
+            ),
+            waits=F({"menu"}),
+            exits=F({"drive", "settle"}),
+            budget=Budget(120),
+            exhausted=Fail(Fault.START_UNKNOWN, "no_evidence_of_a_race"),
+            frames=4,
+        ),
+    )
+}
+
+LOOT_INTERRUPTS = dict(INTERRUPTS, server_error=Interrupt(press("X", Effect.DISMISS)))
+
+LOOT_CHART = Chart(
+    "daily_loot",
+    "approach",
+    LOOT_STATES,
+    LOOT_INTERRUPTS,
+    reconcile="reconcile",
+    taken="conflict",
+    visits=8,
+)
+
+
+class LootJob:
+    """Native transactional job for ``daily.loot``."""
+
+    def __init__(
+        self,
+        gateway: Gateway,
+        clock: Any,
+        port: LootPort,
+        *,
+        name: str = "daily.loot",
+        preview: bool = False,
+        before_launch: Callable[..., str | None] | None = None,
+        intent: Any = None,
+        journal: Callable[..., Any] = lambda event, **fields: None,
+    ):
+        from .mode_plugin import ActionIntent
+
+        self.name = name
+        self.port = port
+        self.preview = preview
+        self.before_launch = before_launch
+        eff_intent = ActionIntent("race_start") if intent is None else intent
+        self.engine = Engine(
+            LOOT_CHART,
+            gateway,
+            clock,
+            preview=preview,
+            intent=eff_intent,
+            journal=journal,
+        )
+
+    def run(self) -> Outcome:
+        on_settled = getattr(self.port, "on_settled", None)
+        return self.engine.run(
+            self.name,
+            LootRound(
+                self.port,
+                preview=self.preview,
+                before_launch=self.before_launch,
+                on_settled=on_settled,
+            ),
+        )

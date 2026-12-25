@@ -286,18 +286,18 @@ class Dispatch(unittest.TestCase):
             clock.sleep(max(0,2.68-clock.now))
         class Session(loot.Loot):
             # Handoff at the verified event page. Inherit start_race, check_start_budget, tap and check.
-            def __init__(self,c,root,folder):
+            def __init__(self,c,root,folder,args=None):
                 self.ctx,self.root,self.log,self.frame=c,root,folder,image
+                self.args=args
                 self.fuel_detail=dict(fuel_cur=5,fuel_max=5)
                 self.car_detail=dict(rating=3229,vehicle_title="Ferrari J50")
                 self.slot_balance=before
             def read(self):pass
-            def loop(self,args):
+            def play(self):
                 self.session_day=before_day
-                self.run_progress=args.run_progress
+                self.run_progress=loot.LootRunProgress(1)
                 self.run_progress.day=before_day
                 self.run_progress.observe_hub(before)
-                self.args=args
                 started.append(today())
                 self.start_race()
                 raise Stopped
@@ -311,9 +311,10 @@ class Dispatch(unittest.TestCase):
             if e.phase==L.ARMED:
                 armed.append((today(),clock.now))
                 if mode=="arm":advance()
-        job=DailyJob("daily.loot",gateway,clock,DailyHost(host,"loot"),journal=r.journal)
+        from ma9_agent.engine.mode_plugin import ActionIntent
+        job=DailyJob("daily.cups",gateway,clock,DailyHost(host,"cups"),intent=ActionIntent("race_start"),journal=r.journal)
         c=Campaign([Plan(job)],r.ledger,clock,r.folder/"board.json",restart=lambda:False,journal=r.journal)
-        with patch.object(loot,"Loot",Session),patch.object(loot,"_prepare_loot",lambda *a:None), \
+        with patch.object(daily_events,"DailyEvents",Session), \
              patch.object(loot,"game_date",today),patch.object(r.ledger,"_write",write):
             report=c.run(seconds=7)
         self.assertEqual(started,[before_day],report)
@@ -457,11 +458,13 @@ class Continuity(unittest.TestCase):
                 observer=gateway.observer,stopping=lambda:False,journal=r.journal)
         class Session(loot.Loot):
             # Leave the stock balance loop, real start, tap and adapter intact.
-            def __init__(self,c,root,folder):
+            def __init__(self,c,root,folder,args=None):
                 self.ctx,self.root,self.log,self.frame=c,root,folder,image
+                self.args=args
                 self.fuel_detail=dict(fuel_cur=5,fuel_max=5)
                 self.car_detail=dict(rating=3229,vehicle_title="Ferrari J50")
                 self.slot_balance=before
+                self.base=NS(balance=before,goals=())
                 self.text=""
             def read(self,delay=0):r.clock.sleep(delay)
             def record(self,event,**data):log.append(event)
@@ -472,26 +475,27 @@ class Continuity(unittest.TestCase):
                 reads.append(pair)
                 if pair is None:raise RuntimeError("balance not readable")
                 return pair
-            def loop(self,args):
-                self.run_progress=args.run_progress
+            def play(self):
+                self.run_progress=loot.LootRunProgress(1)
                 self.run_progress.observe_hub(before)
-                self.args=args
                 self.start_race()
                 self.record("strategy_bound")
                 self.receipt_coins=200
-                self.settle(before)
+                self.after=NS(balance=self.settle(before))
+                self.record("race_receipt",coins=200,time="00:35.000")
             def settle(self,prior):
                 # Begin where the result was seen and the hub has already reappeared.
                 return self.stable_hub_balance(prior)
-        job=DailyJob(NAME,gateway,r.clock,DailyHost(host,"loot"),journal=r.journal)
-        with patch.object(loot,'Loot',Session),patch.object(loot,"_prepare_loot",lambda *a:None):
+        from ma9_agent.engine.mode_plugin import ActionIntent
+        job=DailyJob("daily.cups",gateway,r.clock,DailyHost(host,"cups"),intent=ActionIntent("race_start"),journal=r.journal)
+        with patch.object(daily_events,'DailyEvents',Session):
             result=job.run()
         self.assertEqual(len(taps),1,(result,log))
         self.assertGreaterEqual(len(reads),2,(result,log))
         if variant=="fall":
             self.assertEqual(r.ledger.income(),{},(reads,stream[:1],result))
         else:
-            self.assertEqual(r.ledger.income(),{NAME:(1,200)},(result,log))
+            self.assertEqual(r.ledger.income(),{"daily.cups":(1,200)},(result,log))
             self.assertEqual(reads[-3:],[good]*3,(reads,result))
     def test_direct_loot_steady(self):self.normal("steady")
     def test_direct_loot_after_unreadable(self):self.normal("gap")

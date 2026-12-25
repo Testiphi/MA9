@@ -53,7 +53,6 @@ def _subpage_reader(expected_node: str, obs: Observation, *, root: Path | None =
 
 _SUBPAGE_SPECS: tuple[tuple[str, str], ...] = (
     ("daily_event", "daily.event_hub"),
-    ("daily_gallery", "daily.gallery"),
     ("season_stage", "season.stage"),
     ("season_overview", "season.overview"),
     ("duel_lobby", "duel.lobby"),

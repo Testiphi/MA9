@@ -1,0 +1,199 @@
+"""Horizontal garage scroll driver with risk veto and ``Gateway`` / ``Purse`` isolation.
+
+Responsibilities:
+- Verify clean risk and modal-free garage sightings before every swipe;
+- Swipe left/right in viewport-mapped coordinates and **always** invoke
+  ``gateway.foreign_input()`` (which resets ``Tracker`` and calls ``Purse.interrupt()``);
+- Wait for 2-frame stationary carousel settle before returning observations;
+- Detect left origin and right list boundary + deduplicate overlapping viewports.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Callable, Literal, Sequence
+
+import cv2
+import numpy as np
+
+from ...viewport import layout_of_frame, template_scales, try_to_height_720p
+from ..evidence import Risk, Sighting
+from ..gateway import Gateway
+from ..recovery import Fault, FaultError
+from .policy import candidate_keys
+from .types import CarCandidate
+
+
+def is_loot_left_origin(frame: np.ndarray) -> bool:
+    """Detect the empty blue left margin + first-column card borders on Daily Car Loot garage."""
+    canvas, layout = try_to_height_720p(frame)
+    if canvas is None:
+        return False
+    ch = int(canvas.shape[0])
+    dx = int(round(layout.x_to_canvas(49, "left") - 49))
+    for sc in template_scales(ch):
+        ok = True
+        m0, m1 = int(round(49 * sc)) + dx, int(round(89 * sc)) + dx
+        b0 = int(round((93 if sc == 1.0 else 92) * sc)) + dx
+        b1 = int(round((101 if sc == 1.0 else 102) * sc)) + dx
+        bh = int(round(195 * sc))
+        for ref_y in (210, 450):
+            y = int(round(layout.y_to_canvas(ref_y, "center"))) if sc == 1.0 else int(round(ref_y * sc))
+            band = canvas[max(0, y):min(ch, y + bh)]
+            if band.shape[0] < 160 or b1 > canvas.shape[1] or m0 < 0:
+                ok = False
+                break
+            if float((band[:, m0:m1].max(axis=2) < 105).mean()) < 0.94:
+                ok = False
+                break
+            if float((band[:, b0:b1].min(axis=2) > 130).mean(axis=0).max()) < 0.80:
+                ok = False
+                break
+        if ok:
+            return True
+    return False
+
+
+def _carousel_thumbnail(frame: np.ndarray) -> np.ndarray | None:
+    if frame is None or not hasattr(frame, "shape") or frame.ndim != 3:
+        return None
+    layout = layout_of_frame(frame)
+    fh = int(frame.shape[0])
+    y0 = max(0, int(round(layout.y_to_canvas(190, "center"))))
+    y1 = min(fh, int(round(layout.y_to_canvas(665, "center"))))
+    if y1 - y0 < 60:
+        return None
+    gray = cv2.cvtColor(frame[y0:y1], cv2.COLOR_BGR2GRAY)
+    return cv2.resize(gray, (160, 60), interpolation=cv2.INTER_AREA)
+
+
+def carousel_distance(a: np.ndarray, b: np.ndarray) -> float:
+    ta, tb = _carousel_thumbnail(a), _carousel_thumbnail(b)
+    if ta is None or tb is None:
+        return 999.0
+    return float(np.mean(cv2.absdiff(ta, tb)))
+
+
+@dataclass
+class ViewportMemory:
+    """Deduplicates cards across overlapping horizontal viewports."""
+
+    resolved: dict[str, CarCandidate]
+    fuelled: set[str]
+    unresolved_slots: set[str]
+
+    def __init__(self) -> None:
+        self.resolved = {}
+        self.fuelled = set()
+        self.unresolved_slots = set()
+
+    def observe(self, swipes: int, candidates: Sequence[CarCandidate]) -> int:
+        for idx, cand in enumerate(candidates):
+            keys = candidate_keys(cand)
+            primary = next(iter(sorted(keys)), None)
+            if not cand.uncertain and primary:
+                self.resolved[primary] = cand
+                for k in keys:
+                    self.resolved[k] = cand
+                    self.unresolved_slots.discard(f"id:{k}")
+                    if cand.playable and type(cand.fuel) is int and cand.fuel > 0:
+                        self.fuelled.add(k)
+            else:
+                tag = f"id:{primary}" if primary else f"vp:{swipes}:{idx}:{cand.box[0] // 80}"
+                if not (primary and primary in self.resolved):
+                    self.unresolved_slots.add(tag)
+        return len(self.unresolved_slots)
+
+
+class GarageScrollDriver:
+    """Safe horizontal scroll driver over ``Gateway`` with 2-frame stationary checks."""
+
+    def __init__(
+        self,
+        gateway: Gateway,
+        clock: Any,
+        swipe_fn: Callable[[tuple[int, int], tuple[int, int], int], bool],
+        *,
+        garage_pages: frozenset[str] = frozenset({"loot_garage", "garage"}),
+        origin_detector: Callable[[np.ndarray], bool] | None = is_loot_left_origin,
+    ):
+        self.gateway = gateway
+        self.clock = clock
+        self.swipe_fn = swipe_fn
+        self.garage_pages = garage_pages
+        self.origin_detector = origin_detector
+
+    def _validate_sighting(self, seen: Sighting) -> None:
+        if seen.spec is not None and (seen.spec.hazard or seen.spec.modal):
+            fault = Fault.SESSION if seen.page == "conflict" else (
+                Fault.SPENDING if seen.spec.hazard else Fault.TRANSIENT
+            )
+            raise FaultError(fault, f"garage_overlay:{seen.page}")
+        if seen.page not in self.garage_pages:
+            raise FaultError(Fault.TRANSIENT, f"garage_unexpected_page:{seen.page}")
+        if seen.risk.level >= Risk.OFFER:
+            raise FaultError(Fault.SPENDING, f"garage_spend_risk:{','.join(seen.risk.words)}")
+        if seen.risk.level >= Risk.ASK:
+            raise FaultError(Fault.TRANSIENT, f"garage_dialog_risk:{','.join(seen.risk.words)}")
+        if "blue_tokens" in seen.facts or "coins" in seen.facts:
+            self.gateway.purse.read(seen.facts)
+
+    def wait_settled_garage(self, *, max_polls: int = 24, poll_s: float = 0.22) -> Sighting:
+        """Wait for 2 consecutive stationary sightings on an unobscured garage page."""
+        prev_frame: np.ndarray | None = None
+        for attempt in range(max_polls):
+            if attempt:
+                self.clock.sleep(poll_s)
+            seen = self.gateway.look()
+            if seen.page is None:
+                prev_frame = None
+                continue
+            self._validate_sighting(seen)
+            frame = seen.obs.frame
+            if prev_frame is not None and carousel_distance(prev_frame, frame) < 2.8:
+                return seen
+            prev_frame = frame
+        raise FaultError(Fault.TRANSIENT, "garage_not_stationary")
+
+    def at_origin(self, frame: np.ndarray) -> bool:
+        return bool(self.origin_detector and frame is not None and self.origin_detector(frame))
+
+    def ensure_origin(self, *, max_rewinds: int = 6) -> tuple[Sighting, bool]:
+        """Settle the garage and rewind left until the list origin is reached."""
+        seen = self.wait_settled_garage()
+        if self.at_origin(seen.obs.frame):
+            return seen, True
+        for _ in range(max_rewinds):
+            moved, at_left, _ = self.step("prev", wide=True)
+            seen = self.wait_settled_garage()
+            if at_left or not moved or self.at_origin(seen.obs.frame):
+                return seen, True
+        return seen, self.at_origin(seen.obs.frame)
+
+    def step(
+        self,
+        direction: Literal["next", "prev"],
+        *,
+        wide: bool = False,
+    ) -> tuple[bool, bool, bool]:
+        """Execute one risk-checked horizontal swipe and isolate ``Gateway`` + ``Purse``."""
+        before = self.wait_settled_garage()
+        before_frame = before.obs.frame
+        layout = layout_of_frame(before_frame)
+        if direction == "next":
+            p1, p2, dur = ((1080, 345), (220, 345), 460) if wide else ((980, 345), (320, 345), 420)
+        else:
+            p1, p2, dur = ((180, 345), (1120, 345), 320) if wide else ((300, 345), (960, 345), 380)
+        start = layout.point_to_canvas(p1, "center", v_anchor="center")
+        end = layout.point_to_canvas(p2, "center", v_anchor="center")
+        ok = bool(self.swipe_fn(start, end, dur))
+        # Mandatory isolation: invalidate Gateway frame streak and Purse 3-frame vote across foreign swipe.
+        self.gateway.foreign_input()
+        if not ok:
+            raise FaultError(Fault.TRANSIENT, "garage_swipe_failed")
+        self.clock.sleep(0.45)
+        after = self.wait_settled_garage()
+        dist = carousel_distance(before_frame, after.obs.frame)
+        moved = dist >= 3.0
+        at_left = self.at_origin(after.obs.frame) or (direction == "prev" and not moved)
+        at_right = direction == "next" and not moved
+        return moved, at_left, at_right

@@ -12,8 +12,8 @@ from pathlib import Path
 import re
 
 from ..button_frames import play_pulse
-from ..daily_event_screen import (confirm_full_detail_meter, image_folder, match as art, ticket_cost, tickets,
-                                  verified_start_rows)
+from ..daily_event_screen import (confirm_full_detail_meter, image_folder, match as art, template_peak,
+                                  ticket_cost, tickets, verified_start_rows)
 from ..mp_classic_screen import detail_fuel_rows, read_mp_detail_status, read_mp_lobby_status, selected_league
 from ..mp_detail_match import detail_identity, position_title
 from ..mp_event_pool import Event
@@ -21,7 +21,8 @@ from ..mp_event_screen import SERIES, locate_entry, read_event_lobby
 from ..mp_hub import card_unavailable, read_hub
 from ..mp_stats import parse_top_bar_currencies
 from ..popup_recognition import classify_common_popup
-from ..screen_evidence import only
+from ..screen_evidence import compact, only
+from ..screen_risk import PRICE_OR_CONFIRMATION, SPEND
 from ..viewport import layout_of_frame
 from .closeup import add_rows
 from .common_pages import (
@@ -202,14 +203,53 @@ def _figures(obs: Observation) -> tuple[str, ...] | None:
     return tuple(found)
 
 
+def _normalize_zero_start_rows(layout, rows, zero_box: tuple[int, int, int, int]):
+    """Normalize split or merged '开始' + '[ticket] 0' rows only inside a template-verified start_zero badge."""
+    bx0, by0, bx1, by1 = layout.bounds_ltrb_to_canvas((1020, 606, 1215, 690), "right", v_anchor="bottom")
+    zx, zy, zw, zh = zero_box
+    clean: list[dict] = []
+    saw_start = False
+    for word in rows:
+        box = word.get("box") or ()
+        if len(box) != 4:
+            clean.append(word)
+            continue
+        cx, cy = box[0] + box[2] / 2.0, box[1] + box[3] / 2.0
+        text = compact(str(word.get("text", "")))
+        if bx0 < cx < bx1 and by0 < cy < by1 and text:
+            if (re.search(r"[1-9]", text) or PRICE_OR_CONFIRMATION.search(text.upper())
+                    or SPEND.search(text.upper())):
+                return None
+            if re.fullmatch(r"开始[今令又A小]?0?", text) and word.get("confidence", 0) >= .60:
+                saw_start = True
+                clean.append(dict(word, text="开始"))
+                continue
+            if re.fullmatch(r"[今令又A小]?0", text) and (zx - 10 <= cx <= zx + zw + 10 and zy - 10 <= cy <= zy + zh + 10):
+                continue
+            if re.search(r"\d", text):
+                return None
+        clean.append(word)
+    return tuple(clean) if saw_start else None
+
+
 def _start(obs: Observation, images: Path | None):
     """The printed Start, the tickets it takes, and the rows without their verified ticket number."""
+    layout = layout_of_frame(obs.frame)
     price, rows = ticket_cost(obs.frame, images / "daily_events", True) if images else None, obs.rows
     if price:
-        rows = verified_start_rows(layout_of_frame(obs.frame), obs.rows, price) or obs.rows
-    plain = obs.button({"开始", "开始比赛", "PLAY"}, _START_AREA, **RIGHT_BOTTOM)
+        rows = verified_start_rows(layout, obs.rows, price) or obs.rows
+    elif images and obs.frame is not None:
+        tall = layout.canvas_height > 730
+        z_area = layout.bounds_ltrb_to_canvas(
+            (1060, 595, 1225, 700) if tall else (1080, 606, 1210, 692), "right", v_anchor="bottom"
+        )
+        peak = template_peak(obs.frame, images / "daily_loot", "start_zero", z_area)
+        if peak is not None and peak.score >= (.88 if tall else .92):
+            rows = _normalize_zero_start_rows(layout, obs.rows, peak.box) or verified_start_rows(layout, obs.rows, 0) or obs.rows
+    clean_obs = obs if rows is obs.rows else replace(obs, rows=tuple(rows))
+    plain = clean_obs.button({"开始", "开始比赛", "PLAY"}, _START_AREA, **RIGHT_BOTTOM)
     printed = {f"开始{mark}{number}" for mark in ("", *"今令又A") for number in ("", price or "")}
-    return plain or obs.button(printed, _START_AREA, threshold=.65, **RIGHT_BOTTOM), price, rows
+    return plain or clean_obs.button(printed, _START_AREA, threshold=.65, **RIGHT_BOTTOM), price, rows
 
 
 def _pulsing(frame, start: Control | None) -> bool:

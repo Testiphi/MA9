@@ -22,6 +22,8 @@ from .chart import Chart
 from .common_pages import build_common_page_pack
 from .daily_flow import DAILY
 from .evidence import PageCatalog
+from .loot_flow import LOOT_CHART
+from .loot_pages import build_daily_loot_page_pack
 from .mp_flow import MULTIPLAYER
 from .mp_pages import build_car_detail_page_pack, build_multiplayer_page_pack
 from .page_pack import PagePack, compose_page_packs
@@ -200,6 +202,13 @@ def _daily_packs(root: Path | None, read_line, read_part) -> tuple[PagePack, ...
     return _mp_packs(root, read_line, read_part)
 
 
+def _loot_packs(root: Path | None, read_line, read_part) -> tuple[PagePack, ...]:
+    return (
+        *_mp_packs(root, read_line, read_part),
+        build_daily_loot_page_pack(root=root, read_line=read_line),
+    )
+
+
 def build_default_registry() -> ModeRegistry:
     """Create the default registry with all production state-machine modes."""
     reg = ModeRegistry()
@@ -227,9 +236,9 @@ def build_default_registry() -> ModeRegistry:
         key="daily.loot",
         title="每日车辆战利品",
         category=ModeCategory.RACE_LOOP,
-        chart=DAILY,
-        page_packs=_daily_packs,
-        entry_node="home.daily",
+        chart=LOOT_CHART,
+        page_packs=_loot_packs,
+        entry_node="daily.loot_hub",
         schedule=SchedulePolicy(priority=20, renewed_daily=True),
         intent=ActionIntent("race_start"),
     ))

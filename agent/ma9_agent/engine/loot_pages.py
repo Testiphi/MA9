@@ -1,0 +1,244 @@
+"""Declarative ``PagePack("daily_loot")`` for Daily Events gallery, Loot hub, and Loot garage.
+
+Integrates existing pixel/text risk proofs (`daily_loot_bg_risk_rows`,
+`gallery_reward_caption`, `auto_claim_footnote_rows`, `garage_logo_rows`, and
+zero-ticket badge templates) into ``PageRead.explained`` so all transitions
+execute natively through ``Gateway`` without importing ``daily_loot.py``.
+"""
+from __future__ import annotations
+
+from functools import partial
+from pathlib import Path
+import re
+
+import cv2
+
+from ..daily_event_screen import (
+    gallery,
+    gallery_reward_caption,
+    image_folder,
+    locate_loot_tile_points,
+    match as match_art,
+    region as screen_region,
+    selected_claim_tile,
+    selected_loot,
+)
+from ..mp_classic_screen import selected_league
+from ..screen_evidence import compact
+from ..screen_risk import auto_claim_footnote_rows, daily_loot_bg_risk_rows, garage_logo_rows
+from ..viewport import layout_of_frame
+from .common_pages import RIGHT_BOTTOM, _back, _home, _icon, _result, _tabs, _wallet
+from .evidence import Control, Observation, PageRead, PageSpec, Risk, assess_risk
+from .page_pack import PagePack
+
+_PROMO_COPY = re.compile(
+    r"限时充值奖励|(?:充值赛事)?赛事期间进行购买(?:[,，]?领取稀有奖励)?[。.]?|"
+    r"充值赛事|领取稀有奖励[。.]?|累计充值|充值期间|充值活动"
+)
+_PROMO_DANGER = re.compile(
+    r"确认|确定|取消|是否|价格|售价|兑换|元|円|[￥¥$€£]|蓝币|点券|网络|异常|断开|登录|CONFIRM|CANCEL|PRICE"
+)
+
+
+def _removed_rows(original: tuple[dict, ...], filtered: list[dict] | tuple[dict, ...]) -> list[dict]:
+    kept_ids = {id(r) for r in filtered}
+    return [r for r in original if id(r) not in kept_ids]
+
+
+def _promo_banner_explained(obs: Observation, images: Path, has_free_loot_tile: bool) -> list[dict]:
+    """Explain only the non-interactive left recharge-promo banner when a separate 0-ticket loot tile exists."""
+    if not has_free_loot_tile or "限时充值奖励" not in obs.text or obs.frame is None:
+        return []
+    layout = layout_of_frame(obs.frame)
+    banner_rect = (
+        round(layout.x_to_canvas(40, "left")),
+        round(layout.y_to_canvas(145, "top")),
+        round(layout.x_to_canvas(760, "left")),
+        round(layout.y_to_canvas(415, "center")),
+    )
+    title_rect = (
+        banner_rect[0],
+        banner_rect[1],
+        round(layout.x_to_canvas(460, "left")),
+        round(layout.y_to_canvas(330, "center")),
+    )
+    has_title = bool(match_art(obs.frame, images / "daily_events", "promo_title", title_rect, .88))
+    explained: list[dict] = []
+    rest: list[dict] = []
+    for row in obs.rows:
+        txt = compact(row.get("text", ""))
+        if screen_region([row], banner_rect, .75) and txt and not _PROMO_DANGER.search(txt) and _PROMO_COPY.fullmatch(txt):
+            if txt == "限时充值奖励":
+                has_title = True
+            explained.append(row)
+        else:
+            rest.append(row)
+    if not has_title or not explained:
+        return []
+    return explained if assess_risk(rest, obs.frame).level <= Risk.GLYPH else []
+
+
+def _green_enter_stripe(frame, point: tuple[int, int]) -> bool:
+    x, y = point
+    fh, fw = frame.shape[:2]
+    stripe = frame[max(0, y - 11):min(fh, y + 11), max(0, x - 38):min(fw, x + 38)]
+    if stripe.size == 0:
+        return False
+    return float((cv2.inRange(stripe, (0, 195, 130), (105, 255, 255)) > 0).mean()) >= 0.35
+
+
+def daily_gallery(obs: Observation, *, root: Path | None = None, read_line=None) -> PageRead | None:
+    """Daily Events horizontal gallery showing event cards and 0-ticket Daily Car Loot."""
+    if (obs.frame is None or obs.once(_tabs) >= 3 or "TOUCHDRIVE" in obs.text
+            or "俱乐部奖励" in obs.text or "车辆选择" in obs.text or obs.once(_result).confirmed):
+        return None
+    controls: dict[str, Control] = {**_back(obs), **_home(obs, root)}
+    images = image_folder(root) if root is not None else None
+    layout = layout_of_frame(obs.frame)
+    # Dimmed "可领取" tutorial hint over the gallery: offer safe background dismiss, never tap 领取.
+    if (images is not None and float(obs.frame[:50].mean()) < 65 and "精选奖励" in obs.text
+            and match_art(obs.frame, images / "daily_events", "claim_guide",
+                          layout.bounds_ltrb_to_canvas((350, 359, 930, 478), "center", v_anchor="center"), .95)):
+        pt = layout.point_to_canvas((410, 192), "center", v_anchor="center")
+        controls["关闭引导"] = _icon("关闭", pt, (56, 36))
+        return PageRead(("guide",), dict(obs.once(_wallet), nav_node="daily.gallery", guide=True), controls)
+
+    if not controls:
+        return None
+    if images is not None:
+        if not gallery(obs.frame, obs.text, images / "daily_events"):
+            return None
+    elif not (("每日车辆战利品" in obs.text and "活动规则" in obs.text)
+              or ("精选奖励" in obs.text and "每日赛事" in obs.text)):
+        return None
+
+    explained = _removed_rows(obs.rows, daily_loot_bg_risk_rows(list(obs.rows), obs.frame))
+    if images is not None and read_line is not None:
+        cap = gallery_reward_caption(
+            obs.frame, obs.rows, images / "daily_events", lambda roi: read_line(obs.frame, roi)
+        )
+        if cap is not None:
+            explained.append(cap)
+
+    loot_selected = False
+    if "每日车辆战利品" in obs.text and "活动规则" in obs.text:
+        badge = True if images is None else selected_loot(obs.frame, obs.text, images)
+        if badge:
+            loot_selected = True
+            enter_btn = obs.button({"进入"}, (40, 620, 1240, 710), anchor="stretch", v_anchor="bottom")
+            if enter_btn is not None and (images is None or _green_enter_stripe(obs.frame, enter_btn.point)):
+                controls["战利品入口"] = Control("进入", enter_btn.point, enter_btn.size)
+            elif images is not None:
+                claim_btn = obs.button({"领取"}, (40, 620, 1240, 710), anchor="stretch", v_anchor="bottom")
+                strict_badge = selected_loot(obs.frame, obs.text, images, minimum=.95)
+                if (claim_btn is not None and strict_badge
+                        and selected_claim_tile(obs.frame, obs.rows, images / "daily_events",
+                                                claim_btn.point, strict_badge)):
+                    controls["战利品入口"] = Control("领取", claim_btn.point, claim_btn.size)
+
+    tiles = (
+        locate_loot_tile_points(obs.frame, obs.rows, images / "daily_events")
+        if (images is not None and "战利品入口" not in controls)
+        else []
+    )
+    if len(tiles) == 1:
+        controls["战利品卡片"] = _icon("每日车辆战利品", tiles[0], (110, 90))
+    if images is not None:
+        explained.extend(_promo_banner_explained(obs, images, len(tiles) == 1))
+
+    facts = dict(
+        obs.once(_wallet),
+        nav_node="daily.gallery",
+        loot_selected=loot_selected,
+        has_loot_tile=("战利品卡片" in controls),
+    )
+    ident = ("selected" if "战利品入口" in controls else ("tile" if "战利品卡片" in controls else "browse"),)
+    return PageRead(ident, facts, controls, tuple(explained))
+
+
+def loot_hub(obs: Observation, *, root: Path | None = None) -> PageRead | None:
+    """Zero-ticket Daily Car Loot event hub with the bottom-right ``比赛`` entry button."""
+    if (obs.frame is None or obs.once(_tabs) >= 3 or "TOUCHDRIVE" in obs.text
+            or "每日车辆战利品" not in obs.text or "俱乐部奖励" not in obs.text
+            or "红币" in obs.text or "额外图纸" in obs.text or obs.once(_result).confirmed):
+        return None
+    layout = layout_of_frame(obs.frame)
+    images = image_folder(root) if root is not None else None
+    if images is not None:
+        tall = layout.canvas_height > 730
+        dy = layout.extra_height // 2
+        rect = layout.bounds_ltrb_to_canvas(
+            (130, 145, 395, 240 + dy) if tall else (140, 155, 370, 230 + dy), "left", v_anchor="top"
+        )
+        if not match_art(obs.frame, images / "daily_loot", "hub_zero", rect, .88 if tall else .94):
+            return None
+    play = obs.button({"比赛"}, (965, 620, 1230, 706), **RIGHT_BOTTOM)
+    controls: dict[str, Control] = {**_back(obs), **_home(obs, root)}
+    if play is not None:
+        controls["选车"] = Control("比赛", play.point, play.size, navigates=True)
+    if not controls:
+        return None
+    explained = tuple(_removed_rows(obs.rows, auto_claim_footnote_rows(list(obs.rows), obs.frame)))
+    return PageRead(
+        ("loot_hub", play is not None),
+        dict(obs.once(_wallet), nav_node="daily.loot_hub", ready=(play is not None)),
+        controls,
+        explained,
+    )
+
+
+def _has_trial_shields(frame) -> bool:
+    layout = layout_of_frame(frame)
+    fh, fw = frame.shape[:2]
+    if fh < 130:
+        return False
+    centers = [round(layout.x_to_canvas(x, "center")) for x in range(784, 1006, 55)]
+    if any(x < 20 or x + 20 > fw for x in centers):
+        return False
+    return all(float((frame[83:124, x - 15:x + 15, 2] > 110).mean()) > 0.06 for x in centers)
+
+
+def loot_garage(obs: Observation, *, root: Path | None = None) -> PageRead | None:
+    """Daily Car Loot 2-row horizontal vehicle selection carousel."""
+    if (obs.frame is None or obs.once(_tabs) >= 3 or "TOUCHDRIVE" in obs.text
+            or "车辆选择" not in obs.text or "周末对决" in obs.text):
+        return None
+    if selected_league(obs.frame) is not None or _has_trial_shields(obs.frame):
+        return None
+    images = image_folder(root) if root is not None else None
+    if images is not None:
+        layout = layout_of_frame(obs.frame)
+        dy = layout.extra_height // 2
+        rect = layout.bounds_ltrb_to_canvas((40, 60, 375, 185 + dy // 2), "left", v_anchor="top")
+        if not match_art(obs.frame, images / "daily_loot", "garage", rect, .90):
+            return None
+    controls = {**_back(obs), **_home(obs, root)}
+    if not controls:
+        return None
+    explained = tuple(_removed_rows(obs.rows, garage_logo_rows(list(obs.rows), obs.frame)))
+    return PageRead(("loot_garage",), dict(obs.once(_wallet), nav_node="loot.garage"), controls, explained)
+
+
+def build_daily_loot_page_pack(root: Path | None = None, read_line=None) -> PagePack:
+    """Composable ``PagePack`` for zero-ticket Daily Car Loot navigation and car selection."""
+    pages = (
+        PageSpec(
+            "daily_gallery",
+            partial(daily_gallery, root=root, read_line=read_line),
+            covers=frozenset({"menu"}),
+            rotating=True,
+        ),
+        PageSpec(
+            "loot_hub",
+            partial(loot_hub, root=root),
+            covers=frozenset({"menu"}),
+            rotating=True,
+        ),
+        PageSpec(
+            "loot_garage",
+            partial(loot_garage, root=root),
+            covers=frozenset({"menu"}),
+            rotating=True,
+        ),
+    )
+    return PagePack("daily_loot", pages, "Daily Events gallery and zero-ticket Daily Car Loot pages")

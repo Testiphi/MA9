@@ -37,8 +37,9 @@ from .cycle_bridge import (
     mp_goal_for_android,
 )
 from .daily_flow import DailyJob
-from .host import ClassicHost, DailyHost, Host, SERIES, SeriesHost
+from .host import ClassicHost, DailyHost, Host, LootHost, SERIES, SeriesHost
 from .ledger import UNRESOLVED
+from .loot_flow import LootJob
 from .mp_flow import Goal, MultiplayerJob
 from .mp_pages import CLASSIC
 from .recovery import HOUR, ladders
@@ -48,12 +49,12 @@ ENGINE_GRAY_ENV = "MA9_USE_STATE_ENGINE"
 
 DEFAULT_ENGINE_GRAY_CONFIG: dict[str, Any] = {
     "enabled": True,
-    "modes": {"multiplayer": True, "daily_loot": False, "daily_events": False},
+    "modes": {"multiplayer": True, "daily_loot": True, "daily_events": False},
 }
 
 _STATE_PHASE = {
-    "approach": "begin", "lobby": "begin", "choose": "begin", "launch": "start_attempt",
-    "matching": "start_sent", "drive": "race_entered", "settle": "finished_race",
+    "approach": "begin", "gallery_seek": "begin", "hub": "begin", "lobby": "begin", "choose": "begin",
+    "launch": "start_attempt", "matching": "start_sent", "drive": "race_entered", "settle": "finished_race",
     "reconcile": "return_candidate", "ready": "begin", "play": "race_entered", "collect": "finished_race",
 }
 
@@ -298,6 +299,9 @@ def execute_bridged_job(context, root: Path, *, mode_key: str, module_label: str
         raw_job = MultiplayerJob(host.gateway, host.clock, port, eff_goal, name=mode_key, series=ev.value,
                                  preview=preview, protect=protect_rating, before_launch=before_launch,
                                  require_post_lobby=require_post_lobby, journal=host.journal)
+    elif mode_key == "daily.loot":
+        port = LootHost(host, strategies, options=dict(daily_options or {}))
+        raw_job = LootJob(host.gateway, host.clock, port, name=mode_key, preview=preview, journal=host.journal)
     elif mode_key.startswith("daily."):
         ev_name = daily_event_arg or mode_key.split(".", 1)[1]
         port = DailyHost(host, ev_name, options=dict(daily_options or {}), preview=preview)

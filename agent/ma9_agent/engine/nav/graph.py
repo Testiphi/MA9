@@ -24,11 +24,14 @@ NAV_SAFE_EFFECTS: frozenset[Effect] = frozenset({Effect.OPEN, Effect.BACK})
 # Exact navigation controls emitted by each core PageSpec. Any NavEdge naming a control
 # absent from its source page's set is rejected statically as a phantom edge.
 PAGE_NAV_CONTROLS: Mapping[str, frozenset[str]] = {
-    "home": frozenset({"通行证", "赛季", "每日", "多人", "俱乐部", "单人"}),
+    "home": frozenset({"通行证", "赛季", "每日", "多人", "俱乐部", "单人", "探索赛事"}),
     "hub": frozenset({"通行证", "赛季", "每日", "俱乐部", "单人", "经典系列赛", "试驾挑战", "周末对决"}),
     "lobby": frozenset({"选车", "返回"}),
     "series": frozenset({"返回", "主页"}),
     "garage": frozenset({"返回", "主页"}),
+    "daily_gallery": frozenset({"返回", "主页", "战利品卡片", "战利品入口"}),
+    "loot_hub": frozenset({"返回", "主页", "选车"}),
+    "loot_garage": frozenset({"返回", "主页"}),
     "detail": frozenset({"返回"}),
     "menu": frozenset({"返回", "主页"}),
 }
@@ -298,10 +301,12 @@ def build_default_nav_graph() -> NavGraph:
         NavNode("mp.trial_lobby", "series", "多人中·试驾挑战大厅", has_home_icon=True),
         NavNode("mp.weekend_lobby", "series", "多人右·周末对决大厅", has_home_icon=True),
         NavNode("car.list", "garage", "选车·车辆列表页", has_home_icon=True),
+        NavNode("daily.gallery", "daily_gallery", "每日赛事·赛事画廊", has_home_icon=True),
+        NavNode("daily.loot_hub", "loot_hub", "每日赛事·车辆战利品入口", has_home_icon=True),
+        NavNode("loot.garage", "loot_garage", "车辆战利品·车辆列表", has_home_icon=True),
         # Exit-only / activity-entered sub-screens: safe zero-spend exit via HOME_ICON or BACK_STACK.
         NavNode("car.detail", "detail", "选车·车辆详情页", has_home_icon=False, exit_only=True),
         NavNode("duel.lobby", "menu", "擂台·对决大厅", has_home_icon=True, exit_only=True),
-        NavNode("daily.gallery", "menu", "每日赛事·赛事画廊", has_home_icon=True, exit_only=True),
         NavNode("daily.event_hub", "menu", "每日赛事·单项详情", has_home_icon=True, exit_only=True),
         NavNode("season.overview", "menu", "赛季赛事·阶段总览", has_home_icon=True, exit_only=True),
         NavNode("season.stage", "menu", "赛季赛事·阶段条件页", has_home_icon=True, exit_only=True),
@@ -331,6 +336,9 @@ def build_default_nav_graph() -> NavGraph:
         ("mp.hub", "mp.trial_lobby", "试驾挑战"),
         ("mp.hub", "mp.weekend_lobby", "周末对决"),
         ("mp.classic_lobby", "car.list", "选车"),
+        ("home.daily", "daily.gallery", "探索赛事"),
+        ("daily.gallery", "daily.loot_hub", "战利品入口"),
+        ("daily.loot_hub", "loot.garage", "选车"),
     )
     for src, dst, ctrl in direct_entries:
         edges.append(NavEdge(src, dst, EdgeKind.DIRECT, ctrl, Effect.OPEN, cost=1.0))
@@ -348,6 +356,8 @@ def build_default_nav_graph() -> NavGraph:
         ("mp.trial_lobby", "mp.hub"),
         ("mp.weekend_lobby", "mp.hub"),
         ("duel.lobby", "mp.hub"),
+        ("loot.garage", "daily.loot_hub"),
+        ("daily.loot_hub", "daily.gallery"),
         ("daily.event_hub", "daily.gallery"),
         ("daily.gallery", "home.daily"),
         ("season.stage", "season.overview"),

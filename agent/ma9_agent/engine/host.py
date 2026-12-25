@@ -32,6 +32,8 @@ from .daily_flow import DailyJob, Hooks, Played
 from .evidence import Car, Sighting, Vote
 from .gateway import Gateway, Observer, Stopped
 from .ledger import ARMED, FINISHED, Balance, LedgerError, StartBlocked, StartLedger
+from .loot_flow import LootJob
+from .loot_host import LootHost
 from .mode_plugin import DEFAULT_REGISTRY, ModeRegistry
 from .mp_flow import Choice, Drive, Goal, MultiplayerJob, Selection
 from .purse import Purse
@@ -191,8 +193,10 @@ class RaceHost:
 
     def _gap(self, frame):
         seen = self.host.identify(frame)
-        if seen.page == "standings" and seen.facts.get("race_time"):
+        if seen.page in ("standings", "solo_result") and seen.facts.get("race_time"):
             return "receipt:time:" + str(seen.facts["race_time"])
+        if seen.page == "solo_result":
+            return "receipt:solo"
         if seen.page in ("rewards", "offer"):
             return "receipt:rewards"
         return seen.page if seen.page in _DRIVE_BREAKS else None
@@ -296,12 +300,12 @@ class SeriesHost(RaceHost):
 
 @dataclass
 class DailyHost:
-    """One round of car loot, a cup or the hunt, played by its existing session."""
+    """One round of a ticketed daily cup or car hunt, played by its existing session."""
 
     MISSING = "daily_loot_unavailable"
 
     host: Host
-    event: str = "loot"
+    event: str = "cups"
     options: Mapping[str, Any] = field(default_factory=dict)
     preview: bool = False
     _day: str | None = field(default=None, init=False)
@@ -310,14 +314,15 @@ class DailyHost:
     _round: Any = field(default=None, init=False)
 
     def play(self, hooks: Hooks) -> Played:
+        if self.event == "loot":
+            raise ValueError("daily.loot runs natively via LootHost and LootJob")
         folder = self.host.folder / "daily" / f"{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns() % 10 ** 9:09d}"
         folder.mkdir(parents=True, exist_ok=True)
         self.host.context.event_start_attempted = False
-        play = self._loot if self.event == "loot" else self._event
         self._session, self._round = None, lambda: None
         try:
             self._leave_old_page()
-            return play(hooks, folder)
+            return self._event(hooks, folder)
         except (Stopped, FaultError, StartBlocked, LedgerError):
             raise
         except Exception as exc:
@@ -366,14 +371,14 @@ class DailyHost:
         return fault
 
     def _steady_balance(self) -> Balance | None:
-        from ..daily_loot import read_balances
-
         vote = Vote(Purse.STEADY)
         try:
             for _ in range(8):
                 seen = self.host.observer.look().obs
-                if pair := vote.push(read_balances(seen.frame, seen.rows), seen.at, seen.done, seen.ocr_done):
-                    return pair
+                vals = parse_top_bar_currencies(seen.rows, frame=seen.frame)
+                pair = (vals["blue_tokens"], vals["coins"]) if None not in vals.values() else None
+                if steady := vote.push(pair, seen.at, seen.done, seen.ocr_done):
+                    return steady
                 self.host.clock.sleep(.35)
         except Stopped:
             raise
@@ -392,44 +397,6 @@ class DailyHost:
             if outcome.kind != "finished":
                 raise RuntimeError("main_menu_not_reached")
         self._day, self._stale = today, False
-
-    def _loot(self, hooks, folder) -> Played:
-        from .. import daily_loot as loot
-
-        progress = loot.LootRunProgress(1)
-        args = SimpleNamespace(**{**dict(mode="select" if self.preview else "race", rounds=1, track="自动识别",
-                                         cars=None, car_slot=None, car_order=None, auto_navigate=True, evidence=False,
-                                         require_milestones=False, restart_missing=False, run_progress=progress,
-                                         start_deadline=None, skip_cooldown=True), **self.options})
-
-        class Session(_hooked(loot.Loot, hooks, self.host.clock)):
-            returned = None
-
-            def settle(self, before, *args, **options):
-                self.returned = super().settle(before, *args, **options)
-                if self.returned:
-                    self.payout = self.race_wallet(self.returned)[1] - before[1]
-                return self.returned
-
-        session = self._session = Session(self.host.context, self.host.data_root, folder)
-
-        def verified():
-            if not progress.settled and not session.returned:
-                return None
-            return Played("round", facts=dict(_earned(session, session.payout),
-                                              race_time=getattr(session, "race_time", None)),
-                          after=progress.wallet if progress.settled else session.returned)
-
-        self._round = verified
-        session.read()
-        loot._prepare_loot(self.host.context, session, args)
-        session.stage = "entry"
-        session.loop(args)
-        if day := getattr(session, "verified_day", None):
-            self._day = day
-        if self.preview:
-            return Played("preview", facts=dict(getattr(args, "loot_selection", None) or {}))
-        return self._round() or Played("empty", "no_car_with_fuel", after=progress.wallet)
 
     def _event(self, hooks, folder) -> Played:
         from .. import daily_events as events
@@ -483,7 +450,11 @@ def build_campaign(host: Host, *, classic: Mapping[str, Any] | None = None, dail
     for i, event in enumerate(daily):
         key = f"daily.{event}"
         sched = reg.get(key).schedule if key in reg.keys() else None
-        plans.append(Plan(DailyJob(key, host.gateway, host.clock, DailyHost(host, event, preview=preview), **shared),
+        if event == "loot":
+            job: Any = LootJob(host.gateway, host.clock, LootHost(host, strategies), name=key, **shared)
+        else:
+            job = DailyJob(key, host.gateway, host.clock, DailyHost(host, event, preview=preview), **shared)
+        plans.append(Plan(job,
                           priority=((sched.priority if sched else 20) + i),
                           renewed_daily=(sched.renewed_daily if sched else True)))
     if classic is not None:
@@ -543,6 +514,7 @@ __all__ = [
     "DailyHost",
     "Host",
     "Journal",
+    "LootHost",
     "RaceHost",
     "SERIES",
     "SeriesHost",

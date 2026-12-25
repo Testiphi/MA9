@@ -41,7 +41,7 @@ class EngineBridgeTests(unittest.TestCase):
             with mock.patch.dict(os.environ, {}, clear=False):
                 os.environ.pop(ENGINE_GRAY_ENV, None)
                 self.assertTrue(gray_engine_enabled(root, mode="multiplayer"))
-                self.assertFalse(gray_engine_enabled(root, mode="daily_loot"))
+                self.assertTrue(gray_engine_enabled(root, mode="daily_loot"))
                 self.assertFalse(gray_engine_enabled(root, mode="daily_events"))
 
                 cfg = root / ENGINE_GRAY_REL

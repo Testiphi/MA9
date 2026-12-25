@@ -112,7 +112,7 @@ def _active_home_tab(frame) -> str | None:
     if len(scores) < 2:
         return None
     scores.sort(reverse=True)
-    return scores[0][1] if (scores[0][0] >= 0.45 and scores[0][0] >= scores[1][0] + 0.18) else None
+    return scores[0][1] if (scores[0][0] >= 0.28 and scores[0][0] >= scores[1][0] + 0.14) else None
 
 
 def _home_tab_controls(obs: Observation, *, exclude: Iterable[str] = ()) -> dict[str, Control]:
@@ -127,7 +127,31 @@ def _home_tab_controls(obs: Observation, *, exclude: Iterable[str] = ()) -> dict
     return controls
 
 
-def home(obs: Observation):
+def _daily_explore_control(obs: Observation, root: Path | None, active: str | None) -> dict[str, Control]:
+    if obs.frame is None:
+        return {}
+    hit = obs.word({"探索赛事"}, (780, 400, 1265, 635), anchor="right", v_anchor="bottom")
+    if hit is not None:
+        return {"探索赛事": Control(hit.text, hit.point, (140, 48))}
+    if active == "home.daily":
+        claim = obs.word({"领取", "领奖", "领取奖励"}, (780, 400, 1265, 635), anchor="right", v_anchor="bottom")
+        if claim is not None:
+            return {"探索赛事": Control(claim.text, claim.point, (140, 48))}
+    if root is not None and active == "home.daily":
+        from ..daily_event_screen import image_folder, match as match_art
+
+        nav_dir = image_folder(root) / "navigation"
+        layout = layout_of_frame(obs.frame)
+        if nav_dir.is_dir():
+            for name, label in (("daily_claim", "领取"), ("daily_explore", "探索赛事")):
+                for anchor in ("center", "right"):
+                    rect = layout.bounds_ltrb_to_canvas((920, 460, 1245, 610), anchor, v_anchor="bottom")
+                    if pt := match_art(obs.frame, nav_dir, name, rect, .91):
+                        return {"探索赛事": _icon(label, pt, (140, 48))}
+    return {}
+
+
+def home(obs: Observation, root: Path | None = None):
     mp_tab = obs.word({"多人", "多人游戏", "MULTIPLAYER"}, (640, 605, 908, 720), anchor="center", v_anchor="bottom")
     if not mp_tab or obs.once(_tabs) < 3:
         return None
@@ -140,6 +164,7 @@ def home(obs: Observation):
     mp_cards_open = world_cards and active in (None, "home.multiplayer")
     if mp_cards_open:
         controls.pop("多人", None)
+    controls.update(_daily_explore_control(obs, root, active))
     ident: tuple = ("cards", active) if mp_cards_open else ((active,) if active else ())
     return PageRead(ident, dict(obs.once(_wallet), active_tab=active), controls)
 
@@ -544,7 +569,11 @@ COMMON_BASE_PAGES: tuple[PageSpec, ...] = (
 def build_common_page_pack(root: Path | None = None, read_line=None) -> PagePack:
     """Common navigation, race, settlement, free-reward, and global overlay pages."""
     base = tuple(
-        PageSpec("menu", partial(menu, root=root), rotating=True) if (root is not None and spec.name == "menu") else spec
+        PageSpec("home", partial(home, root=root), covers=frozenset({"menu"}), rotating=True)
+        if (root is not None and spec.name == "home")
+        else PageSpec("menu", partial(menu, root=root), rotating=True)
+        if (root is not None and spec.name == "menu")
+        else spec
         for spec in COMMON_BASE_PAGES
     )
     pages = base + (

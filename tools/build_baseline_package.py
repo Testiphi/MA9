@@ -2206,7 +2206,7 @@ def assemble(out: Path, bundle: Path, work: Path) -> None:
         "enabled": True,
         "modes": {
             "multiplayer": True,
-            "daily_loot": False,
+            "daily_loot": True,
             "daily_events": False,
         },
     })

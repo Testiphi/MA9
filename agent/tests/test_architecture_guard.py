@@ -834,6 +834,32 @@ class ArchitectureGuardTests(unittest.TestCase):
         )
         self.assertTrue(any("phantom control '对决'" in p for p in phantom_edge.problems(DEFAULT_REGISTRY)))
 
+    def test_car_picker_purity_and_zero_start_race_authority(self):
+        picker_dir = ENGINE_DIR / "car_picker"
+        self.assertTrue(picker_dir.is_dir())
+        forbidden_policy_imports = {
+            "cv2", "numpy", "vision", "screen_evidence", "vehicle_screen",
+            "daily_event_screen", "mp_classic_screen", "mp_detail_match",
+        }
+        policy_tree = ast.parse((picker_dir / "policy.py").read_text("utf-8"), filename="policy.py")
+        policy_imports = _imported_targets(policy_tree, ("ma9_agent", "engine", "car_picker", "policy"))
+        bad_policy = [
+            f"policy.py:{ln} imports image/OCR module {tgt!r}"
+            for ln, tgt in policy_imports
+            if set(tgt.split(".")) & forbidden_policy_imports
+        ]
+        self.assertEqual(bad_policy, [])
+
+        start_violations: list[str] = []
+        for path in sorted(picker_dir.rglob("*.py")):
+            tree = ast.parse(path.read_text("utf-8"), filename=path.name)
+            for node in ast.walk(tree):
+                if (isinstance(node, ast.Attribute) and node.attr == "START_RACE") or (
+                    isinstance(node, ast.Name) and node.id == "START_RACE"
+                ):
+                    start_violations.append(f"car_picker/{path.name}:{node.lineno} references START_RACE")
+        self.assertEqual(start_violations, [])
+
 
 if __name__ == "__main__":
     unittest.main()
