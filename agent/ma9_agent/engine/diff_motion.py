@@ -455,8 +455,10 @@ def _roi_new_strokes(before_roi, after_roi, cell_mask) -> int:
     import numpy as np
 
     edges = lambda part: cv2.absdiff(part, cv2.GaussianBlur(part, (0, 0), 2)).max(axis=2)
-    there = cv2.dilate(edges(before_roi), np.ones((3, 3), np.uint8))
-    new = (((edges(after_roi) > 24) & (there < 12)) & cell_mask).astype(np.uint8)
+    there = cv2.dilate(edges(before_roi), np.ones((5, 5), np.uint8))
+    ae = edges(after_roi)
+    chroma_jump = np.abs(_chroma(after_roi) - _chroma(before_roi)).max(axis=2) > 48
+    new = ((((ae > 26) & (there < 14)) | (chroma_jump & (ae > 24))) & cell_mask).astype(np.uint8)
     if int(np.count_nonzero(new)) < 24:
         return 0
     num, labels, stats, _ = cv2.connectedComponentsWithStats(cv2.dilate(new, np.ones((9, 9), np.uint8)))
