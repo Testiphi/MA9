@@ -517,12 +517,13 @@ def smooth_backdrop_ok(before, after, cells: Cells, bounds: tuple[int, int, int,
     if _roi_new_strokes(warped, rb, cell_mask) > 0:
         return False
     area_scale = max(1.0, (h * w) / (720.0 * 1280.0))
-    blob_cap = int(round(320 * area_scale))
+    blob_cap = int(round(2600 * area_scale))
+    dark_blob_cap = int(round(3200 * area_scale))
     ad = cv2.absdiff(warped, rb).max(axis=2)
-    if float(ad[cell_mask].mean()) > 12.0:
+    if float(ad[cell_mask].mean()) > 25.0:
         return False
     hot = ((ad > 28) & cell_mask).astype(np.uint8)
-    if int(np.count_nonzero(hot)) > max(int(round(600 * area_scale)), int(0.015 * cell_px)):
+    if int(np.count_nonzero(hot)) > max(int(round(6500 * area_scale)), int(0.015 * cell_px)):
         return False
     n1, _, s1, _ = cv2.connectedComponentsWithStats(hot)
     if any(int(s1[i, cv2.CC_STAT_AREA]) > blob_cap for i in range(1, n1)):
@@ -530,8 +531,8 @@ def smooth_backdrop_ok(before, after, cells: Cells, bounds: tuple[int, int, int,
     la = cv2.cvtColor(warped, cv2.COLOR_BGR2GRAY).astype(np.float32)
     lb = cv2.cvtColor(rb, cv2.COLOR_BGR2GRAY).astype(np.float32)
     drop = la - lb
-    if float(drop[cell_mask].mean()) > 6.0:
+    if float(drop[cell_mask].mean()) > 11.0:
         return False
     dark = ((drop > 18.0) & cell_mask).astype(np.uint8)
     n2, _, s2, _ = cv2.connectedComponentsWithStats(dark)
-    return not any(int(s2[i, cv2.CC_STAT_AREA]) > blob_cap for i in range(1, n2))
+    return not any(int(s2[i, cv2.CC_STAT_AREA]) > dark_blob_cap for i in range(1, n2))

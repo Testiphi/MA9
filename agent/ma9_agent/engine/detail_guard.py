@@ -74,14 +74,14 @@ _DETAIL_STATIC_CORE_ZONES: tuple[tuple[tuple[int, int, int, int], str, str], ...
     *_DETAIL_SHARED_CORE_ZONES,
     ((0, 0, 1280, 66), "stretch", "top"),
     ((750, 100, 1152, 214), "right", "top"),
-    ((68, 215, 452, 598), "left", "center"),
-    ((68, 215, 452, 598), "left", "stretch"),
+    ((68, 215, 439, 598), "left", "center"),
+    ((68, 215, 439, 598), "left", "stretch"),
     ((68, 600, 336, 700), "left", "bottom"),
 )
 
 # Middle-right 3D car & showroom background viewport (disjoint from left stats, top wallet/rating, bottom controls).
 _DETAIL_SHOWROOM_CANDIDATES: tuple[tuple[tuple[int, int, int, int], str, str], ...] = (
-    ((456, 215, 1280, 598), "stretch", "stretch"),
+    ((440, 215, 1280, 598), "stretch", "stretch"),
     ((566, 66, 748, 215), "stretch", "top"),
 )
 
