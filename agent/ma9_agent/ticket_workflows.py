@@ -68,6 +68,12 @@ def run_ticket_task(context, root, argv, family):
         if message:
             stage(message, evidence=str(log.relative_to(root)))
         with exclusive(root / "debug"):
+            from .engine.bridge import gray_engine_enabled, run_desktop_daily
+            if (family in ("daily_loot", "daily_events")
+                    and getattr(options, "mode", "") in ("preview", "race")
+                    and not getattr(options, "refill", False)
+                    and gray_engine_enabled(root, mode=family)):
+                return not stopping(context) and run_desktop_daily(context, root, family, options)
             if (family == "daily_loot" and options.mode == "race" and options.rounds == 10
                     and options.track == "自动识别" and not options.require_milestones and not options.restart_missing):
                 from .android_host import AndroidHostSession

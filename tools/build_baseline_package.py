@@ -2202,6 +2202,14 @@ def assemble(out: Path, bundle: Path, work: Path) -> None:
 
     write_json(out / "config/status_server.json", {"enabled": False, "port": 18391})
     write_json(out / "config/remote_config.json", {"enabled": False, "url": ""})
+    write_json(out / "config/engine_gray.json", {
+        "enabled": False,
+        "modes": {
+            "multiplayer": True,
+            "daily_loot": True,
+            "daily_events": True,
+        },
+    })
     config_path = out / "config/config.json"
     ui = read_json(config_path)
     # This distribution has no MirrorChyan registration. Keep manual updates available.
@@ -2553,6 +2561,8 @@ def main(argv=None) -> int:
         "ma9_agent.daily_condition_event",
         "--hidden-import",
         "ma9_agent.issue_report",
+        "--hidden-import",
+        "ma9_agent.engine.bridge",
     ]
     for file in sorted((shadow / "maa").rglob("*")):
         if not file.is_file():

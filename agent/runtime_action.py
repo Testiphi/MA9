@@ -1403,6 +1403,9 @@ class MPLoopRunAction(CustomAction):
             params.update(allow_start_race=True, max_rounds=plan["remaining"])
         if context.tasker.stopping:
             return False
+        from ma9_agent.engine.bridge import gray_engine_enabled, run_desktop_mp_classic
+        if not resume and not fixed and gray_engine_enabled(root, params=params, mode="multiplayer"):
+            return run_desktop_mp_classic(context, root, params, strategy=strategy)
         from ma9_agent.mp_entry import reach_multiplayer
         from ma9_agent.mp_stats import CoinRun
         coin_run = CoinRun()
@@ -1592,8 +1595,12 @@ class MPEventRunAction(CustomAction):
                 coin_run = CoinRun()
                 from ma9_agent.mp_event_pool import Event
                 from ma9_agent.startup import option
+                from ma9_agent.engine.bridge import gray_engine_enabled, run_desktop_mp_series
                 collect = (settings.event == Event.WEEKEND and settings.live
                            and option(context, "领取周末", "enabled", False))
+                if (not collect and not (settings.event == Event.WEEKEND and option(context, "周末", "enabled", False))
+                        and gray_engine_enabled(root, mode="multiplayer")):
+                    return run_desktop_mp_series(context, root, settings)
                 if settings.event == Event.WEEKEND and (collect or option(context, "周末", "enabled", False)):
                     from ma9_agent.mp_workflows import MilestoneNavigation
                     from ma9_agent.gauntlet_guard import Halt
