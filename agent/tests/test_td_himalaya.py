@@ -44,7 +44,7 @@ class HimalayaTest(unittest.TestCase):
             ("冰雪大地", 91, 95, THREE), ("洞穴热浪", 39, 43, TWO),
         ):
             doc = self.maps[name]
-            self.assertEqual(doc["status"], "scouted")
+            self.assertEqual(doc["status"], "verified_live" if name == "山崩" else "scouted")
             self.assertEqual(doc["actions"], variants[name]["actions"])
             for wait in (True, False):
                 for p in (start, end):

@@ -1,0 +1,695 @@
+{
+  "schema": "ma9.legacy_track_aliases.v1",
+  "note": "Legacy/global CN city-prefix and route translation aliases mapped to canonical MA9 Strategy v2 (city, track) keys. Reference-only mapping; contains no external route data.",
+  "city_prefix_aliases": {
+    "布宜诺斯艾利斯": "雄鹰之城",
+    "美国中西部": "西部牧场",
+    "喜马拉雅山": "神山垭口",
+    "加勒比海": "热带天堂",
+    "圣地亚哥": "海港博物馆",
+    "托斯卡纳": "旷野飙车",
+    "旧金山": "大桥海湾",
+    "苏格兰": "高地穿梭",
+    "内华达": "沙漠高速",
+    "奥克兰": "狂野赛车场",
+    "格陵兰": "冰火岛",
+    "新加坡": "狮城",
+    "芝加哥": "凌空之巅",
+    "富士山": "富士山",
+    "上海": "明珠港口",
+    "罗马": "古老斗技场",
+    "开罗": "沙漠迷雾",
+    "大阪": "樱花港",
+    "纽约": "摩登城市",
+    "巴黎": "花都疾驰",
+    "挪威": "极昼之地",
+    "印度": "季风秘境"
+  },
+  "legacy_track_aliases": [
+    {
+      "external_full_name": "罗马古罗马",
+      "legacy_leaf_alias": "古罗马",
+      "city": "古老斗技场",
+      "track": "ANCIENT ROME",
+      "en_route_name": "ANCIENT ROME"
+    },
+    {
+      "external_full_name": "罗马迂回线路",
+      "legacy_leaf_alias": "迂回线路",
+      "city": "古老斗技场",
+      "track": "迂回路线",
+      "en_route_name": "ALTERNATE ROUTE"
+    },
+    {
+      "external_full_name": "苏格兰自由线路",
+      "legacy_leaf_alias": "自由线路",
+      "city": "高地穿梭",
+      "track": "自由路线",
+      "en_route_name": "THE FREEDOM ROUTE"
+    },
+    {
+      "external_full_name": "上海人民广场狂飙",
+      "legacy_leaf_alias": "人民广场狂飙",
+      "city": "明珠港口",
+      "track": "人民广场冲刺",
+      "en_route_name": "PEOPLE'S SQUARE DASH"
+    },
+    {
+      "external_full_name": "旧金山决战大桥",
+      "legacy_leaf_alias": "决战大桥",
+      "city": "大桥海湾",
+      "track": "大桥决战",
+      "en_route_name": "BRIDGE FINALE"
+    },
+    {
+      "external_full_name": "加勒比海环道之旅",
+      "legacy_leaf_alias": "环道之旅",
+      "city": "热带天堂",
+      "track": "环岛之旅",
+      "en_route_name": "ISLAND TOUR"
+    },
+    {
+      "external_full_name": "大阪逐浪之旅",
+      "legacy_leaf_alias": "逐浪之旅",
+      "city": "樱花港",
+      "track": "NANIWA TOUR",
+      "en_route_name": "NANIWA TOUR"
+    },
+    {
+      "external_full_name": "大阪一路向北",
+      "legacy_leaf_alias": "一路向北",
+      "city": "樱花港",
+      "track": "KITA RUN",
+      "en_route_name": "KITA RUN"
+    },
+    {
+      "external_full_name": "大阪大阪欢迎你",
+      "legacy_leaf_alias": "大阪欢迎你",
+      "city": "樱花港",
+      "track": "WELCOME TO OSAKA",
+      "en_route_name": "WELCOME TO OSAKA"
+    },
+    {
+      "external_full_name": "纽约住宅区",
+      "legacy_leaf_alias": "住宅区",
+      "city": "摩登城市",
+      "track": "UPTOWN",
+      "en_route_name": "UPTOWN"
+    },
+    {
+      "external_full_name": "奥克兰弯直交错",
+      "legacy_leaf_alias": "弯直交错",
+      "city": "狂野赛车场",
+      "track": "STRAIGHTS & HAIRPINS",
+      "en_route_name": "STRAIGHTS & HAIRPINS"
+    },
+    {
+      "external_full_name": "奥克兰奥克兰赛道",
+      "legacy_leaf_alias": "奥克兰赛道",
+      "city": "狂野赛车场",
+      "track": "AUCKLAND TRACK",
+      "en_route_name": "AUCKLAND TRACK"
+    },
+    {
+      "external_full_name": "布宜诺斯艾利斯公园游览",
+      "legacy_leaf_alias": "公园游览",
+      "city": "雄鹰之城",
+      "track": "THROUGH THE PARK",
+      "en_route_name": "THROUGH THE PARK"
+    },
+    {
+      "external_full_name": "布宜诺斯艾利斯澎湃激情",
+      "legacy_leaf_alias": "澎湃激情",
+      "city": "雄鹰之城",
+      "track": "BIG PASSIONS",
+      "en_route_name": "BIG PASSIONS"
+    },
+    {
+      "external_full_name": "布宜诺斯艾利斯同城宿敌",
+      "legacy_leaf_alias": "同城宿敌",
+      "city": "雄鹰之城",
+      "track": "CROSSTOWN RIVALS",
+      "en_route_name": "CROSSTOWN RIVALS"
+    },
+    {
+      "external_full_name": "布宜诺斯艾利斯体育场跑道",
+      "legacy_leaf_alias": "体育场跑道",
+      "city": "雄鹰之城",
+      "track": "STADIUM LAP",
+      "en_route_name": "STADIUM LAP"
+    },
+    {
+      "external_full_name": "布宜诺斯艾利斯环城赛道",
+      "legacy_leaf_alias": "环城赛道",
+      "city": "雄鹰之城",
+      "track": "ROUND THE CITY",
+      "en_route_name": "ROUND THE CITY"
+    },
+    {
+      "external_full_name": "布宜诺斯艾利斯全程巡游",
+      "legacy_leaf_alias": "全程巡游",
+      "city": "雄鹰之城",
+      "track": "CITY CRUISE",
+      "en_route_name": "CITY CRUISE"
+    },
+    {
+      "external_full_name": "格陵兰冰路环线",
+      "legacy_leaf_alias": "冰路环线",
+      "city": "冰火岛",
+      "track": "ICE ROAD CIRCUIT",
+      "en_route_name": "ICE ROAD CIRCUIT"
+    },
+    {
+      "external_full_name": "格陵兰冰寒路滑",
+      "legacy_leaf_alias": "冰寒路滑",
+      "city": "冰火岛",
+      "track": "SLIPPERY WHEN ICY",
+      "en_route_name": "SLIPPERY WHEN ICY"
+    },
+    {
+      "external_full_name": "格陵兰逃离熔岩",
+      "legacy_leaf_alias": "逃离熔岩",
+      "city": "冰火岛",
+      "track": "ESCAPE THE LAVA",
+      "en_route_name": "ESCAPE THE LAVA"
+    },
+    {
+      "external_full_name": "格陵兰逃离机场",
+      "legacy_leaf_alias": "逃离机场",
+      "city": "冰火岛",
+      "track": "AIRPORT ESCAPE",
+      "en_route_name": "AIRPORT ESCAPE"
+    },
+    {
+      "external_full_name": "格陵兰系岸浮水",
+      "legacy_leaf_alias": "系岸浮水",
+      "city": "冰火岛",
+      "track": "COASTAL ICE",
+      "en_route_name": "COASTAL ICE"
+    },
+    {
+      "external_full_name": "格陵兰寒冰环道",
+      "legacy_leaf_alias": "寒冰环道",
+      "city": "冰火岛",
+      "track": "ICY LOOP",
+      "en_route_name": "ICY LOOP"
+    },
+    {
+      "external_full_name": "格陵兰沿海环道",
+      "legacy_leaf_alias": "沿海环道",
+      "city": "冰火岛",
+      "track": "COASTAL LOOP",
+      "en_route_name": "COASTAL LOOP"
+    },
+    {
+      "external_full_name": "巴黎巴黎桥",
+      "legacy_leaf_alias": "巴黎桥",
+      "city": "花都疾驰",
+      "track": "BRIDGES OF PARIS",
+      "en_route_name": "BRIDGES OF PARIS"
+    },
+    {
+      "external_full_name": "巴黎凯旋门",
+      "legacy_leaf_alias": "凯旋门",
+      "city": "花都疾驰",
+      "track": "ARC DE TRIOMPHE",
+      "en_route_name": "ARC DE TRIOMPHE"
+    },
+    {
+      "external_full_name": "巴黎神圣之心",
+      "legacy_leaf_alias": "神圣之心",
+      "city": "花都疾驰",
+      "track": "SACRED HEART",
+      "en_route_name": "SACRED HEART"
+    },
+    {
+      "external_full_name": "巴黎穿越城市",
+      "legacy_leaf_alias": "穿越城市",
+      "city": "花都疾驰",
+      "track": "THROUGH THE CITY",
+      "en_route_name": "THROUGH THE CITY"
+    },
+    {
+      "external_full_name": "巴黎阳伞赛道",
+      "legacy_leaf_alias": "阳伞赛道",
+      "city": "花都疾驰",
+      "track": "PARASOL RUN",
+      "en_route_name": "PARASOL RUN"
+    },
+    {
+      "external_full_name": "巴黎前往塞纳河",
+      "legacy_leaf_alias": "前往塞纳河",
+      "city": "花都疾驰",
+      "track": "TO THE SEINE",
+      "en_route_name": "TO THE SEINE"
+    },
+    {
+      "external_full_name": "巴黎地铁风情",
+      "legacy_leaf_alias": "地铁风情",
+      "city": "花都疾驰",
+      "track": "地铁冲刺",
+      "en_route_name": "METRO"
+    },
+    {
+      "external_full_name": "巴黎环道",
+      "legacy_leaf_alias": "环道",
+      "city": "花都疾驰",
+      "track": "PARIS CIRCLE",
+      "en_route_name": "PARIS CIRCLE"
+    },
+    {
+      "external_full_name": "巴黎大都市",
+      "legacy_leaf_alias": "大都市",
+      "city": "花都疾驰",
+      "track": "地铁冲刺",
+      "en_route_name": "METRO"
+    },
+    {
+      "external_full_name": "托斯卡纳城堡之巅",
+      "legacy_leaf_alias": "城堡之巅",
+      "city": "旷野飙车",
+      "track": "CASTLE CREST",
+      "en_route_name": "CASTLE CREST"
+    },
+    {
+      "external_full_name": "托斯卡纳山顶村落",
+      "legacy_leaf_alias": "山顶村落",
+      "city": "旷野飙车",
+      "track": "HILLTOP VILLAGE",
+      "en_route_name": "HILLTOP VILLAGE"
+    },
+    {
+      "external_full_name": "托斯卡纳小镇葡萄园",
+      "legacy_leaf_alias": "小镇葡萄园",
+      "city": "旷野飙车",
+      "track": "VINEYARD TOWNSCAPE",
+      "en_route_name": "VINEYARD TOWNSCAPE"
+    },
+    {
+      "external_full_name": "托斯卡纳越过山丘",
+      "legacy_leaf_alias": "越过山丘",
+      "city": "旷野飙车",
+      "track": "OVER THE HILLS",
+      "en_route_name": "OVER THE HILLS"
+    },
+    {
+      "external_full_name": "托斯卡纳奥德赛环线",
+      "legacy_leaf_alias": "奥德赛环线",
+      "city": "旷野飙车",
+      "track": "FULL CIRCUIT ODYSSEY",
+      "en_route_name": "FULL CIRCUIT ODYSSEY"
+    },
+    {
+      "external_full_name": "托斯卡纳完满之旅",
+      "legacy_leaf_alias": "完满之旅",
+      "city": "旷野飙车",
+      "track": "FULL JOURNEY",
+      "en_route_name": "FULL JOURNEY"
+    },
+    {
+      "external_full_name": "挪威超越界限",
+      "legacy_leaf_alias": "超越界限",
+      "city": "极昼之地",
+      "track": "BEYOND BOUNDARIES",
+      "en_route_name": "BEYOND BOUNDARIES"
+    },
+    {
+      "external_full_name": "挪威康庄大道",
+      "legacy_leaf_alias": "康庄大道",
+      "city": "极昼之地",
+      "track": "PATHWAY TO PROGRESS",
+      "en_route_name": "PATHWAY TO PROGRESS"
+    },
+    {
+      "external_full_name": "挪威闪耀疾风",
+      "legacy_leaf_alias": "闪耀疾风",
+      "city": "极昼之地",
+      "track": "SPARKLING RUSH",
+      "en_route_name": "SPARKLING RUSH"
+    },
+    {
+      "external_full_name": "挪威未来赞美诗",
+      "legacy_leaf_alias": "未来赞美诗",
+      "city": "极昼之地",
+      "track": "FUTURE HYMN",
+      "en_route_name": "FUTURE HYMN"
+    },
+    {
+      "external_full_name": "挪威碧霄奇遇",
+      "legacy_leaf_alias": "碧霄奇遇",
+      "city": "极昼之地",
+      "track": "SKYBORNE ODYSSEY",
+      "en_route_name": "SKYBORNE ODYSSEY"
+    },
+    {
+      "external_full_name": "新加坡浪花骑士",
+      "legacy_leaf_alias": "浪花骑士",
+      "city": "狮城",
+      "track": "WAVE RIDER",
+      "en_route_name": "WAVE RIDER"
+    },
+    {
+      "external_full_name": "新加坡激情之夜",
+      "legacy_leaf_alias": "激情之夜",
+      "city": "狮城",
+      "track": "NIGHTTIME THRILLS",
+      "en_route_name": "NIGHTTIME THRILLS"
+    },
+    {
+      "external_full_name": "新加坡海岸音乐会",
+      "legacy_leaf_alias": "海岸音乐会",
+      "city": "狮城",
+      "track": "CONCERT COASTLINE",
+      "en_route_name": "CONCERT COASTLINE"
+    },
+    {
+      "external_full_name": "新加坡八方地平线",
+      "legacy_leaf_alias": "八方地平线",
+      "city": "狮城",
+      "track": "OCTO HORIZON ROUTE",
+      "en_route_name": "OCTO HORIZON ROUTE"
+    },
+    {
+      "external_full_name": "新加坡海岛冒险",
+      "legacy_leaf_alias": "海岛冒险",
+      "city": "狮城",
+      "track": "ISLAND ADVENTURE",
+      "en_route_name": "ISLAND ADVENTURE"
+    },
+    {
+      "external_full_name": "新加坡山顶浩劫",
+      "legacy_leaf_alias": "山顶浩劫",
+      "city": "狮城",
+      "track": "HILLTOP HAVOC",
+      "en_route_name": "HILLTOP HAVOC"
+    },
+    {
+      "external_full_name": "新加坡节日热潮",
+      "legacy_leaf_alias": "节日热潮",
+      "city": "狮城",
+      "track": "FESTIVAL RUSH",
+      "en_route_name": "FESTIVAL RUSH"
+    },
+    {
+      "external_full_name": "新加坡水族馆冲刺",
+      "legacy_leaf_alias": "水族馆冲刺",
+      "city": "狮城",
+      "track": "AQUARIUM SPRINT",
+      "en_route_name": "AQUARIUM SPRINT"
+    },
+    {
+      "external_full_name": "芝加哥冲破天际",
+      "legacy_leaf_alias": "冲破天际",
+      "city": "凌空之巅",
+      "track": "SKYWARD BREAKER",
+      "en_route_name": "SKYWARD BREAKER"
+    },
+    {
+      "external_full_name": "芝加哥风削之巅",
+      "legacy_leaf_alias": "风削之巅",
+      "city": "凌空之巅",
+      "track": "WINDCUT HEIGHTS",
+      "en_route_name": "WINDCUT HEIGHTS"
+    },
+    {
+      "external_full_name": "芝加哥风影穿梭",
+      "legacy_leaf_alias": "风影穿梭",
+      "city": "凌空之巅",
+      "track": "WINDSHADOW WARP",
+      "en_route_name": "WINDSHADOW WARP"
+    },
+    {
+      "external_full_name": "芝加哥屋顶轮盘",
+      "legacy_leaf_alias": "屋顶轮盘",
+      "city": "凌空之巅",
+      "track": "ROOFTOP ROULETTE",
+      "en_route_name": "ROOFTOP ROULETTE"
+    },
+    {
+      "external_full_name": "芝加哥城市弯道",
+      "legacy_leaf_alias": "城市弯道",
+      "city": "凌空之巅",
+      "track": "URBAN CURVES",
+      "en_route_name": "URBAN CURVES"
+    },
+    {
+      "external_full_name": "芝加哥闪电环道",
+      "legacy_leaf_alias": "闪电环道",
+      "city": "凌空之巅",
+      "track": "LOOP LIGHTNING",
+      "en_route_name": "LOOP LIGHTNING"
+    },
+    {
+      "external_full_name": "圣地亚哥港口狂飙",
+      "legacy_leaf_alias": "港口狂飙",
+      "city": "海港博物馆",
+      "track": "SAN DIEGO HARBOR RUN",
+      "en_route_name": "SAN DIEGO HARBOR RUN"
+    },
+    {
+      "external_full_name": "圣地亚哥航母突围",
+      "legacy_leaf_alias": "航母突围",
+      "city": "海港博物馆",
+      "track": "CARRIER BREAK",
+      "en_route_name": "CARRIER BREAK"
+    },
+    {
+      "external_full_name": "圣地亚哥飞跃三角洲",
+      "legacy_leaf_alias": "飞跃三角洲",
+      "city": "海港博物馆",
+      "track": "JUMP POINT DELTA",
+      "en_route_name": "JUMP POINT DELTA"
+    },
+    {
+      "external_full_name": "圣地亚哥从太平洋到金字塔",
+      "legacy_leaf_alias": "从太平洋到金字塔",
+      "city": "海港博物馆",
+      "track": "PACIFIC TO PYRAMID",
+      "en_route_name": "PACIFIC TO PYRAMID"
+    },
+    {
+      "external_full_name": "圣地亚哥工业区极驰",
+      "legacy_leaf_alias": "工业区极驰",
+      "city": "海港博物馆",
+      "track": "INDUSTRIAL SURGE",
+      "en_route_name": "INDUSTRIAL SURGE"
+    },
+    {
+      "external_full_name": "圣地亚哥传送门狂飙",
+      "legacy_leaf_alias": "传送门狂飙",
+      "city": "海港博物馆",
+      "track": "THE PORTAL RUN",
+      "en_route_name": "THE PORTAL RUN"
+    },
+    {
+      "external_full_name": "印度低语瀑布道",
+      "legacy_leaf_alias": "低语瀑布道",
+      "city": "季风秘境",
+      "track": "WHISPERING FALLS RUN",
+      "en_route_name": "WHISPERING FALLS RUN"
+    },
+    {
+      "external_full_name": "印度香料环道",
+      "legacy_leaf_alias": "香料环道",
+      "city": "季风秘境",
+      "track": "SPICE CIRCUIT",
+      "en_route_name": "SPICE CIRCUIT"
+    },
+    {
+      "external_full_name": "印度极速茶道",
+      "legacy_leaf_alias": "极速茶道",
+      "city": "季风秘境",
+      "track": "TEA RUSH",
+      "en_route_name": "TEA RUSH"
+    },
+    {
+      "external_full_name": "印度乡村庆典赛",
+      "legacy_leaf_alias": "乡村庆典赛",
+      "city": "季风秘境",
+      "track": "VILLAGE FESTIVITY RACE",
+      "en_route_name": "VILLAGE FESTIVITY RACE"
+    },
+    {
+      "external_full_name": "印度飞跃瀑布",
+      "legacy_leaf_alias": "飞跃瀑布",
+      "city": "季风秘境",
+      "track": "瀑布飞驰",
+      "en_route_name": "FLYING THROUGH CASCADES"
+    },
+    {
+      "external_full_name": "印度泰格小径",
+      "legacy_leaf_alias": "泰格小径",
+      "city": "季风秘境",
+      "track": "TIGRA TRAIL",
+      "en_route_name": "TIGRA TRAIL"
+    },
+    {
+      "external_full_name": "印度疾速原野",
+      "legacy_leaf_alias": "疾速原野",
+      "city": "季风秘境",
+      "track": "疾风原野",
+      "en_route_name": "FIELDS OF VELOCITY"
+    },
+    {
+      "external_full_name": "开罗开罗塔终点",
+      "legacy_leaf_alias": "开罗塔终点",
+      "city": "沙漠迷雾",
+      "track": "高塔赛道",
+      "en_route_name": "CAIRO TOWER FINISH"
+    },
+    {
+      "external_full_name": "加勒比海小岛竞速",
+      "legacy_leaf_alias": "小岛竞速",
+      "city": "热带天堂",
+      "track": "环岛赛车",
+      "en_route_name": "ISLET RACE"
+    },
+    {
+      "external_full_name": "罗马穿越台伯河",
+      "legacy_leaf_alias": "穿越台伯河",
+      "city": "古老斗技场",
+      "track": "十字路口",
+      "en_route_name": "TIBER CROSS"
+    },
+    {
+      "external_full_name": "罗马跌宕罗马",
+      "legacy_leaf_alias": "跌宕罗马",
+      "city": "古老斗技场",
+      "track": "跌宕之路",
+      "en_route_name": "ROMAN TUMBLE"
+    },
+    {
+      "external_full_name": "大阪难波公园",
+      "legacy_leaf_alias": "难波公园",
+      "city": "樱花港",
+      "track": "城市绿洲",
+      "en_route_name": "NAMBA PARK"
+    },
+    {
+      "external_full_name": "奥克兰勇往直前",
+      "legacy_leaf_alias": "勇往直前",
+      "city": "狂野赛车场",
+      "track": "极速前进",
+      "en_route_name": "TOP RUN"
+    },
+    {
+      "external_full_name": "罗马罗马小道",
+      "legacy_leaf_alias": "罗马小道",
+      "city": "古老斗技场",
+      "track": "偏僻小道",
+      "en_route_name": "ROMAN BYROADS"
+    },
+    {
+      "external_full_name": "纽约闯荡华尔街",
+      "legacy_leaf_alias": "闯荡华尔街",
+      "city": "摩登城市",
+      "track": "富豪之旅",
+      "en_route_name": "WALL STREET RIDE"
+    },
+    {
+      "external_full_name": "苏格兰岩石山谷",
+      "legacy_leaf_alias": "岩石山谷",
+      "city": "高地穿梭",
+      "track": "高原峡谷",
+      "en_route_name": "ROCKY VALLEY"
+    },
+    {
+      "external_full_name": "开罗杰基拉岛",
+      "legacy_leaf_alias": "杰基拉岛",
+      "city": "沙漠迷雾",
+      "track": "岛屿幻想",
+      "en_route_name": "GEZIRA ISLAND"
+    },
+    {
+      "external_full_name": "格陵兰破冰者",
+      "legacy_leaf_alias": "破冰者",
+      "city": "冰火岛",
+      "track": "破冰船",
+      "en_route_name": "ICE BREAKERS"
+    },
+    {
+      "external_full_name": "格陵兰偏离中心",
+      "legacy_leaf_alias": "偏离中心",
+      "city": "冰火岛",
+      "track": "地心之外",
+      "en_route_name": "OUT OF THE CENTER"
+    },
+    {
+      "external_full_name": "格陵兰中心之旅",
+      "legacy_leaf_alias": "中心之旅",
+      "city": "冰火岛",
+      "track": "地心探险",
+      "en_route_name": "JOURNEY TO THE CENTER"
+    },
+    {
+      "external_full_name": "格陵兰穿越中心",
+      "legacy_leaf_alias": "穿越中心",
+      "city": "冰火岛",
+      "track": "穿越地心",
+      "en_route_name": "THROUGH THE CENTER"
+    },
+    {
+      "external_full_name": "巴黎驶向埃菲尔",
+      "legacy_leaf_alias": "驶向埃菲尔",
+      "city": "花都疾驰",
+      "track": "铁塔飞跃",
+      "en_route_name": "TO THE EIFFEL"
+    },
+    {
+      "external_full_name": "托斯卡纳河畔城堡",
+      "legacy_leaf_alias": "河畔城堡",
+      "city": "旷野飙车",
+      "track": "河滨城堡",
+      "en_route_name": "RIVERSIDE CITADEL"
+    },
+    {
+      "external_full_name": "托斯卡纳多地形小地",
+      "legacy_leaf_alias": "多地形小地",
+      "city": "旷野飙车",
+      "track": "山野小路",
+      "en_route_name": "VERSATILE TRAIL"
+    },
+    {
+      "external_full_name": "挪威急速升空",
+      "legacy_leaf_alias": "急速升空",
+      "city": "极昼之地",
+      "track": "凌云狂飙",
+      "en_route_name": "AIRBORNE SURGE"
+    },
+    {
+      "external_full_name": "新加坡游乐场狂欢",
+      "legacy_leaf_alias": "游乐场狂欢",
+      "city": "狮城",
+      "track": "乐园追逐",
+      "en_route_name": "FUNFAIR FRENZY"
+    },
+    {
+      "external_full_name": "新加坡海滨突击",
+      "legacy_leaf_alias": "海滨突击",
+      "city": "狮城",
+      "track": "海岸飞驰",
+      "en_route_name": "BEACHSIDE BLITZ"
+    },
+    {
+      "external_full_name": "芝加哥速度狩猎",
+      "legacy_leaf_alias": "速度狩猎",
+      "city": "凌空之巅",
+      "track": "速度螺旋",
+      "en_route_name": "VELOCITY HUNT"
+    },
+    {
+      "external_full_name": "芝加哥尖峰冲刺",
+      "legacy_leaf_alias": "尖峰冲刺",
+      "city": "凌空之巅",
+      "track": "疾速冲锋",
+      "en_route_name": "SPIREBOUND SURGE"
+    },
+    {
+      "external_full_name": "圣地亚哥洛杉矶超越赛",
+      "legacy_leaf_alias": "洛杉矶超越赛",
+      "city": "海港博物馆",
+      "track": "飞越城市",
+      "en_route_name": "L.A. OVERRIDE"
+    }
+  ]
+}

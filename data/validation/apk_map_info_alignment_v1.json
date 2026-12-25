@@ -1,0 +1,4217 @@
+{
+  "schema": "ma9.external_lr_route_validation.v1",
+  "note": "Read-only offline cross-check comparing MA9 swipe_left/swipe_right checkpoints against external code 21(left)/22(right) statistics (+/-2% progress window). Codes 31/33/44/360 and N/D parameters are unverified and excluded. Not a runtime dependency.",
+  "summary": {
+    "external_entries_total": 239,
+    "sentinel_excluded": 1,
+    "matched_entries": 238,
+    "unique_ma9_tracks_covered": 232,
+    "legacy_aliases_resolved": 95,
+    "scouted_tracks_with_lr_divergence": 70,
+    "v3_tape_p1_clean_candidates": [
+      "狂野赛车场/AUCKLAND TRACK",
+      "樱花港/NANIWA TOUR",
+      "旷野飙车/河滨城堡",
+      "季风秘境/TEA RUSH",
+      "旷野飙车/山野小路",
+      "雄鹰之城/FOOTBALL & POLITICS",
+      "明珠港口/申城",
+      "海港博物馆/CARRIER BREAK",
+      "极昼之地/SPARKLING RUSH",
+      "极昼之地/PATHWAY TO PROGRESS",
+      "神山垭口/山巅",
+      "雄鹰之城/NEW CITY"
+    ],
+    "verified_live_tracks_covered": 49
+  },
+  "records": [
+    {
+      "external_name": "喜马拉雅山冰封路径",
+      "match_kind": "existing_alias",
+      "city": "神山垭口",
+      "track": "冰封路径",
+      "event_id": 26,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 8,
+      "external_lr_steps": 8,
+      "lr_agree_within_2pct": 8,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "喜马拉雅山山地速降",
+      "match_kind": "existing_alias",
+      "city": "神山垭口",
+      "track": "山地速降",
+      "event_id": 227,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 8,
+      "external_lr_steps": 9,
+      "lr_agree_within_2pct": 6,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "喜马拉雅山山巅",
+      "match_kind": "existing_alias",
+      "city": "神山垭口",
+      "track": "山巅",
+      "event_id": 54,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 7,
+      "external_lr_steps": 2,
+      "lr_agree_within_2pct": 2,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "喜马拉雅山洞穴热浪",
+      "match_kind": "existing_alias",
+      "city": "神山垭口",
+      "track": "洞穴热浪",
+      "event_id": 228,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 6,
+      "external_lr_steps": 6,
+      "lr_agree_within_2pct": 3,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "喜马拉雅山坠落",
+      "match_kind": "existing_alias",
+      "city": "神山垭口",
+      "track": "坠落",
+      "event_id": 1887,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 10,
+      "external_lr_steps": 5,
+      "lr_agree_within_2pct": 4,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "喜马拉雅山悬崖峭壁",
+      "match_kind": "existing_alias",
+      "city": "神山垭口",
+      "track": "悬崖峭壁",
+      "event_id": 372,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 11,
+      "external_lr_steps": 8,
+      "lr_agree_within_2pct": 5,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "喜马拉雅山狂飙洞穴",
+      "match_kind": "existing_alias",
+      "city": "神山垭口",
+      "track": "狂飙洞穴",
+      "event_id": 85,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 5,
+      "external_lr_steps": 7,
+      "lr_agree_within_2pct": 3,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "喜马拉雅山冰雪大地",
+      "match_kind": "existing_alias",
+      "city": "神山垭口",
+      "track": "冰雪大地",
+      "event_id": 117,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 4,
+      "external_lr_steps": 5,
+      "lr_agree_within_2pct": 0,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 85,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              84,
+              "swipe_left"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "罗马圣彼得狂飙",
+      "match_kind": "existing_alias",
+      "city": "古老斗技场",
+      "track": "圣彼得狂飙",
+      "event_id": 1,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 11,
+      "external_lr_steps": 9,
+      "lr_agree_within_2pct": 3,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 34,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              35,
+              "swipe_left"
+            ]
+          ]
+        },
+        {
+          "progress_pct": 64,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              66,
+              "swipe_right"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "罗马永恒之城",
+      "match_kind": "existing_alias",
+      "city": "古老斗技场",
+      "track": "永恒之城",
+      "event_id": 10,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 9,
+      "external_lr_steps": 3,
+      "lr_agree_within_2pct": 2,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 46,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              44,
+              "swipe_right"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "罗马万神殿岔路",
+      "match_kind": "existing_alias",
+      "city": "古老斗技场",
+      "track": "PANTHEON SPLIT",
+      "event_id": 244,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 7,
+      "external_lr_steps": 6,
+      "lr_agree_within_2pct": 3,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "罗马古罗马",
+      "match_kind": "legacy_translation_alias",
+      "city": "古老斗技场",
+      "track": "ANCIENT ROME",
+      "event_id": 246,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 9,
+      "external_lr_steps": 6,
+      "lr_agree_within_2pct": 2,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 68,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              67,
+              "swipe_left"
+            ],
+            [
+              70,
+              "swipe_left"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "罗马世界大都会",
+      "match_kind": "existing_alias",
+      "city": "古老斗技场",
+      "track": "世界大都会",
+      "event_id": 31,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 10,
+      "external_lr_steps": 12,
+      "lr_agree_within_2pct": 11,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "罗马台伯河激流",
+      "match_kind": "existing_alias",
+      "city": "古老斗技场",
+      "track": "台伯河激流",
+      "event_id": 30,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 10,
+      "external_lr_steps": 11,
+      "lr_agree_within_2pct": 7,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 10,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              9,
+              "swipe_right"
+            ]
+          ]
+        },
+        {
+          "progress_pct": 11,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              9,
+              "swipe_right"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "罗马完整旅途",
+      "match_kind": "existing_alias",
+      "city": "古老斗技场",
+      "track": "完整旅途",
+      "event_id": 63,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 13,
+      "external_lr_steps": 16,
+      "lr_agree_within_2pct": 7,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 23,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              23,
+              "swipe_left"
+            ]
+          ]
+        },
+        {
+          "progress_pct": 31,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              30,
+              "swipe_left"
+            ]
+          ]
+        },
+        {
+          "progress_pct": 41,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              42,
+              "swipe_left"
+            ]
+          ]
+        },
+        {
+          "progress_pct": 53,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              51,
+              "swipe_right"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "罗马迂回线路",
+      "match_kind": "legacy_translation_alias",
+      "city": "古老斗技场",
+      "track": "迂回路线",
+      "event_id": 75,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 14,
+      "external_lr_steps": 13,
+      "lr_agree_within_2pct": 9,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 46,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              47,
+              "swipe_right"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "苏格兰洞穴",
+      "match_kind": "existing_alias",
+      "city": "高地穿梭",
+      "track": "洞穴",
+      "event_id": 2032,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 7,
+      "external_lr_steps": 4,
+      "lr_agree_within_2pct": 3,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "苏格兰风之小径",
+      "match_kind": "existing_alias",
+      "city": "高地穿梭",
+      "track": "风之小径",
+      "event_id": 44,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 8,
+      "external_lr_steps": 5,
+      "lr_agree_within_2pct": 5,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "苏格兰古代遗迹",
+      "match_kind": "existing_alias",
+      "city": "高地穿梭",
+      "track": "古代遗迹",
+      "event_id": 9,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 10,
+      "external_lr_steps": 5,
+      "lr_agree_within_2pct": 3,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 71,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              72,
+              "swipe_right"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "苏格兰荒地",
+      "match_kind": "existing_alias",
+      "city": "高地穿梭",
+      "track": "荒地",
+      "event_id": 37,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 8,
+      "external_lr_steps": 4,
+      "lr_agree_within_2pct": 4,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "苏格兰风车",
+      "match_kind": "existing_alias",
+      "city": "高地穿梭",
+      "track": "风车",
+      "event_id": 62,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 15,
+      "external_lr_steps": 9,
+      "lr_agree_within_2pct": 3,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 49,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              48,
+              "swipe_left"
+            ]
+          ]
+        },
+        {
+          "progress_pct": 56,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              57,
+              "swipe_left"
+            ]
+          ]
+        },
+        {
+          "progress_pct": 66,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              68,
+              "swipe_right"
+            ]
+          ]
+        },
+        {
+          "progress_pct": 81,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              81,
+              "swipe_left"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "苏格兰自由线路",
+      "match_kind": "legacy_translation_alias",
+      "city": "高地穿梭",
+      "track": "自由路线",
+      "event_id": 122,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 17,
+      "external_lr_steps": 8,
+      "lr_agree_within_2pct": 7,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 34,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              33,
+              "swipe_left"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "上海东方明珠",
+      "match_kind": "existing_alias",
+      "city": "明珠港口",
+      "track": "东方明珠",
+      "event_id": 779,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 10,
+      "external_lr_steps": 5,
+      "lr_agree_within_2pct": 5,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "上海浦东崛起",
+      "match_kind": "existing_alias",
+      "city": "明珠港口",
+      "track": "浦东崛起",
+      "event_id": 371,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 10,
+      "external_lr_steps": 6,
+      "lr_agree_within_2pct": 5,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "上海申城",
+      "match_kind": "existing_alias",
+      "city": "明珠港口",
+      "track": "申城",
+      "event_id": 2033,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 9,
+      "external_lr_steps": 4,
+      "lr_agree_within_2pct": 4,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "上海漫步南京路",
+      "match_kind": "existing_alias",
+      "city": "明珠港口",
+      "track": "漫步南京路",
+      "event_id": 41,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 10,
+      "external_lr_steps": 5,
+      "lr_agree_within_2pct": 4,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "上海购物狂欢",
+      "match_kind": "existing_alias",
+      "city": "明珠港口",
+      "track": "购物狂欢",
+      "event_id": 70,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 24,
+      "external_lr_steps": 10,
+      "lr_agree_within_2pct": 10,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "上海人民广场狂飙",
+      "match_kind": "legacy_translation_alias",
+      "city": "明珠港口",
+      "track": "人民广场冲刺",
+      "event_id": 77,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 18,
+      "external_lr_steps": 12,
+      "lr_agree_within_2pct": 8,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 55,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              54,
+              "swipe_left"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "开罗尖塔耸立",
+      "match_kind": "existing_alias",
+      "city": "沙漠迷雾",
+      "track": "尖塔耸立",
+      "event_id": 3,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 14,
+      "external_lr_steps": 9,
+      "lr_agree_within_2pct": 5,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 25,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              25,
+              "swipe_right"
+            ]
+          ]
+        },
+        {
+          "progress_pct": 89,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              91,
+              "swipe_right"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "开罗古老奇观",
+      "match_kind": "existing_alias",
+      "city": "沙漠迷雾",
+      "track": "古老奇观",
+      "event_id": 35,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 11,
+      "external_lr_steps": 8,
+      "lr_agree_within_2pct": 8,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "开罗尼罗河",
+      "match_kind": "existing_alias",
+      "city": "沙漠迷雾",
+      "track": "尼罗河",
+      "event_id": 34,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 11,
+      "external_lr_steps": 7,
+      "lr_agree_within_2pct": 7,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "开罗景观公路",
+      "match_kind": "existing_alias",
+      "city": "沙漠迷雾",
+      "track": "景观公路",
+      "event_id": 121,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 23,
+      "external_lr_steps": 10,
+      "lr_agree_within_2pct": 10,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "开罗法老游戏",
+      "match_kind": "existing_alias",
+      "city": "沙漠迷雾",
+      "track": "法老游戏",
+      "event_id": 53,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 19,
+      "external_lr_steps": 14,
+      "lr_agree_within_2pct": 14,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "美国中西部峡谷飞驰",
+      "match_kind": "existing_alias",
+      "city": "西部牧场",
+      "track": "峡谷飞驰",
+      "event_id": 12,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 12,
+      "external_lr_steps": 8,
+      "lr_agree_within_2pct": 7,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "美国中西部旋风弯道",
+      "match_kind": "existing_alias",
+      "city": "西部牧场",
+      "track": "旋风弯道",
+      "event_id": 38,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 11,
+      "external_lr_steps": 5,
+      "lr_agree_within_2pct": 4,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "美国中西部横贯大陆赛事",
+      "match_kind": "existing_alias",
+      "city": "西部牧场",
+      "track": "横贯大陆赛事",
+      "event_id": 2178,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 7,
+      "external_lr_steps": 5,
+      "lr_agree_within_2pct": 4,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "美国中西部淘金狂飙",
+      "match_kind": "existing_alias",
+      "city": "西部牧场",
+      "track": "淘金狂飙",
+      "event_id": 43,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 9,
+      "external_lr_steps": 5,
+      "lr_agree_within_2pct": 4,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "美国中西部印第安国度",
+      "match_kind": "existing_alias",
+      "city": "西部牧场",
+      "track": "部族领地",
+      "event_id": 66,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 21,
+      "external_lr_steps": 7,
+      "lr_agree_within_2pct": 6,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 96,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              96,
+              "swipe_right"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "美国中西部美国荒野",
+      "match_kind": "existing_alias",
+      "city": "西部牧场",
+      "track": "美国荒野",
+      "event_id": 65,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 18,
+      "external_lr_steps": 10,
+      "lr_agree_within_2pct": 6,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 19,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              17,
+              "swipe_right"
+            ]
+          ]
+        },
+        {
+          "progress_pct": 57,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              55,
+              "swipe_right"
+            ]
+          ]
+        },
+        {
+          "progress_pct": 95,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              93,
+              "swipe_right"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "美国中西部廊桥",
+      "match_kind": "existing_alias",
+      "city": "西部牧场",
+      "track": "廊桥",
+      "event_id": 248,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 15,
+      "external_lr_steps": 12,
+      "lr_agree_within_2pct": 6,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 3,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              3,
+              "swipe_right"
+            ]
+          ]
+        },
+        {
+          "progress_pct": 56,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              56,
+              "swipe_right"
+            ]
+          ]
+        },
+        {
+          "progress_pct": 59,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              60,
+              "swipe_right"
+            ]
+          ]
+        },
+        {
+          "progress_pct": 75,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              76,
+              "swipe_right"
+            ]
+          ]
+        },
+        {
+          "progress_pct": 82,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              80,
+              "swipe_left"
+            ]
+          ]
+        },
+        {
+          "progress_pct": 93,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              92,
+              "swipe_left"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "美国中西部黄金草岸",
+      "match_kind": "existing_alias",
+      "city": "西部牧场",
+      "track": "黄金草岸",
+      "event_id": 249,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 15,
+      "external_lr_steps": 8,
+      "lr_agree_within_2pct": 7,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 21,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              21,
+              "swipe_right"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "旧金山尖峰时刻",
+      "match_kind": "existing_alias",
+      "city": "大桥海湾",
+      "track": "RUSH MINUTE",
+      "event_id": 222,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 6,
+      "external_lr_steps": 7,
+      "lr_agree_within_2pct": 2,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "旧金山市中心高架桥",
+      "match_kind": "existing_alias",
+      "city": "大桥海湾",
+      "track": "市中心高架桥",
+      "event_id": 775,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 6,
+      "external_lr_steps": 10,
+      "lr_agree_within_2pct": 7,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 60,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              62,
+              "swipe_right"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "旧金山拥堵隧道",
+      "match_kind": "existing_alias",
+      "city": "大桥海湾",
+      "track": "TUNNEL JAM",
+      "event_id": 224,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 9,
+      "external_lr_steps": 11,
+      "lr_agree_within_2pct": 9,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "旧金山街道",
+      "match_kind": "existing_alias",
+      "city": "大桥海湾",
+      "track": "旧金山街道",
+      "event_id": 4,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 8,
+      "external_lr_steps": 7,
+      "lr_agree_within_2pct": 7,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "旧金山临湾城市",
+      "match_kind": "existing_alias",
+      "city": "大桥海湾",
+      "track": "临湾城市",
+      "event_id": 1889,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 6,
+      "external_lr_steps": 6,
+      "lr_agree_within_2pct": 6,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "旧金山云霄飞车",
+      "match_kind": "existing_alias",
+      "city": "大桥海湾",
+      "track": "云霄飞车",
+      "event_id": 39,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 7,
+      "external_lr_steps": 6,
+      "lr_agree_within_2pct": 6,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "旧金山决战大桥",
+      "match_kind": "legacy_translation_alias",
+      "city": "大桥海湾",
+      "track": "大桥决战",
+      "event_id": 119,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 10,
+      "external_lr_steps": 7,
+      "lr_agree_within_2pct": 4,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "旧金山大桥景观",
+      "match_kind": "existing_alias",
+      "city": "大桥海湾",
+      "track": "大桥景观",
+      "event_id": 84,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 17,
+      "external_lr_steps": 8,
+      "lr_agree_within_2pct": 8,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "加勒比海天堂度假村",
+      "match_kind": "existing_alias",
+      "city": "热带天堂",
+      "track": "天堂度假村",
+      "event_id": 233,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 11,
+      "external_lr_steps": 5,
+      "lr_agree_within_2pct": 2,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 71,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              72,
+              "swipe_left"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "加勒比海桥墩压力",
+      "match_kind": "existing_alias",
+      "city": "热带天堂",
+      "track": "桥墩压力",
+      "event_id": 232,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 9,
+      "external_lr_steps": 7,
+      "lr_agree_within_2pct": 7,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "加勒比海海滩登陆",
+      "match_kind": "existing_alias",
+      "city": "热带天堂",
+      "track": "海滩登陆",
+      "event_id": 778,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 10,
+      "external_lr_steps": 8,
+      "lr_agree_within_2pct": 8,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "加勒比海雷鸣之始",
+      "match_kind": "existing_alias",
+      "city": "热带天堂",
+      "track": "雷鸣之始",
+      "event_id": 1925,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 4,
+      "external_lr_steps": 3,
+      "lr_agree_within_2pct": 2,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "加勒比海包罗万象",
+      "match_kind": "existing_alias",
+      "city": "热带天堂",
+      "track": "包罗万象",
+      "event_id": 236,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 13,
+      "external_lr_steps": 7,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 39,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              39,
+              "swipe_right"
+            ]
+          ]
+        },
+        {
+          "progress_pct": 45,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              44,
+              "swipe_left"
+            ]
+          ]
+        },
+        {
+          "progress_pct": 88,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              87,
+              "swipe_left"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "加勒比海环道之旅",
+      "match_kind": "legacy_translation_alias",
+      "city": "热带天堂",
+      "track": "环岛之旅",
+      "event_id": 235,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 17,
+      "external_lr_steps": 6,
+      "lr_agree_within_2pct": 5,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 82,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              81,
+              "swipe_right"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "大阪崭露头角",
+      "match_kind": "existing_alias",
+      "city": "樱花港",
+      "track": "BUDDING START",
+      "event_id": 2116,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 6,
+      "external_lr_steps": 10,
+      "lr_agree_within_2pct": 6,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "大阪逐浪之旅",
+      "match_kind": "legacy_translation_alias",
+      "city": "樱花港",
+      "track": "NANIWA TOUR",
+      "event_id": 2232,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 10,
+      "external_lr_steps": 9,
+      "lr_agree_within_2pct": 8,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "大阪护城河决战",
+      "match_kind": "existing_alias",
+      "city": "樱花港",
+      "track": "MOAT FINALE",
+      "event_id": 2028,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 7,
+      "external_lr_steps": 6,
+      "lr_agree_within_2pct": 4,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 21,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              20,
+              "swipe_right"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "大阪工业革命",
+      "match_kind": "existing_alias",
+      "city": "樱花港",
+      "track": "INDUSTRIAL REVOLUTION",
+      "event_id": 2173,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 9,
+      "external_lr_steps": 6,
+      "lr_agree_within_2pct": 6,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "大阪一路向北",
+      "match_kind": "legacy_translation_alias",
+      "city": "樱花港",
+      "track": "KITA RUN",
+      "event_id": 291,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 8,
+      "external_lr_steps": 3,
+      "lr_agree_within_2pct": 3,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "大阪完美收尾",
+      "match_kind": "existing_alias",
+      "city": "樱花港",
+      "track": "REFINED FINISH",
+      "event_id": 292,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 6,
+      "external_lr_steps": 4,
+      "lr_agree_within_2pct": 4,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "大阪大阪欢迎你",
+      "match_kind": "legacy_translation_alias",
+      "city": "樱花港",
+      "track": "WELCOME TO OSAKA",
+      "event_id": 294,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 11,
+      "external_lr_steps": 5,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 9,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              10,
+              "swipe_right"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "大阪大型丘陵",
+      "match_kind": "existing_alias",
+      "city": "樱花港",
+      "track": "LARGE HILL",
+      "event_id": 2249,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 8,
+      "external_lr_steps": 9,
+      "lr_agree_within_2pct": 3,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 72,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              72,
+              "swipe_right"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "纽约不夜城",
+      "match_kind": "existing_alias",
+      "city": "摩登城市",
+      "track": "THE CITY THAT NEVER SLEEPS",
+      "event_id": 334,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 3,
+      "external_lr_steps": 7,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "纽约地铁冲浪",
+      "match_kind": "existing_alias",
+      "city": "摩登城市",
+      "track": "SUBWAY SURFING",
+      "event_id": 337,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 5,
+      "external_lr_steps": 5,
+      "lr_agree_within_2pct": 3,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "纽约极速飞跃",
+      "match_kind": "existing_alias",
+      "city": "摩登城市",
+      "track": "LEAPS & BOUNDS",
+      "event_id": 335,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 8,
+      "external_lr_steps": 4,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 48,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              46,
+              "swipe_left"
+            ]
+          ]
+        },
+        {
+          "progress_pct": 86,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              86,
+              "swipe_right"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "纽约空投",
+      "match_kind": "existing_alias",
+      "city": "摩登城市",
+      "track": "AIRDROPPED",
+      "event_id": 338,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 7,
+      "external_lr_steps": 4,
+      "lr_agree_within_2pct": 2,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "纽约住宅区",
+      "match_kind": "legacy_translation_alias",
+      "city": "摩登城市",
+      "track": "UPTOWN",
+      "event_id": 333,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 9,
+      "external_lr_steps": 10,
+      "lr_agree_within_2pct": 2,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 11,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              11,
+              "swipe_right"
+            ]
+          ]
+        },
+        {
+          "progress_pct": 60,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              59,
+              "swipe_right"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "纽约量子跃迁",
+      "match_kind": "existing_alias",
+      "city": "摩登城市",
+      "track": "QUANTUM JUMPS",
+      "event_id": 336,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 10,
+      "external_lr_steps": 5,
+      "lr_agree_within_2pct": 3,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 5,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              3,
+              "swipe_left"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "纽约撤离城市",
+      "match_kind": "existing_alias",
+      "city": "摩登城市",
+      "track": "URBAN EXODUS",
+      "event_id": 339,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 12,
+      "external_lr_steps": 2,
+      "lr_agree_within_2pct": 0,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "纽约观光游览",
+      "match_kind": "existing_alias",
+      "city": "摩登城市",
+      "track": "SIGHTSEEING",
+      "event_id": 340,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 9,
+      "external_lr_steps": 5,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 32,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              31,
+              "swipe_left"
+            ]
+          ]
+        },
+        {
+          "progress_pct": 69,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              71,
+              "swipe_right"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "开罗城市烈焰",
+      "match_kind": "existing_alias",
+      "city": "沙漠迷雾",
+      "track": "城市烈焰",
+      "event_id": 2170,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 10,
+      "external_lr_steps": 9,
+      "lr_agree_within_2pct": 7,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "内华达大坝克星",
+      "match_kind": "existing_alias",
+      "city": "沙漠高速",
+      "track": "DAM BUSTER",
+      "event_id": 781,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 8,
+      "external_lr_steps": 7,
+      "lr_agree_within_2pct": 4,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 49,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              50,
+              "swipe_right"
+            ]
+          ]
+        },
+        {
+          "progress_pct": 83,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              81,
+              "swipe_right"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "内华达沙漠生命",
+      "match_kind": "existing_alias",
+      "city": "沙漠高速",
+      "track": "DESERT LIFE",
+      "event_id": 377,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 7,
+      "external_lr_steps": 6,
+      "lr_agree_within_2pct": 3,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "内华达沙漠狂奔",
+      "match_kind": "existing_alias",
+      "city": "沙漠高速",
+      "track": "DESERT RUN",
+      "event_id": 378,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 10,
+      "external_lr_steps": 5,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 4,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              2,
+              "swipe_left"
+            ]
+          ]
+        },
+        {
+          "progress_pct": 88,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              88,
+              "swipe_right"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "内华达沙漠漂移",
+      "match_kind": "existing_alias",
+      "city": "沙漠高速",
+      "track": "DESERT DRIFT",
+      "event_id": 381,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 2,
+      "external_lr_steps": 5,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "内华达长路漫漫",
+      "match_kind": "existing_alias",
+      "city": "沙漠高速",
+      "track": "LONG RUN",
+      "event_id": 379,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 8,
+      "external_lr_steps": 5,
+      "lr_agree_within_2pct": 2,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 38,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              36,
+              "swipe_right"
+            ],
+            [
+              39,
+              "swipe_right"
+            ]
+          ]
+        },
+        {
+          "progress_pct": 86,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              85,
+              "swipe_left"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "内华达弯道争霸",
+      "match_kind": "existing_alias",
+      "city": "沙漠高速",
+      "track": "THE CURVE",
+      "event_id": 382,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 5,
+      "external_lr_steps": 7,
+      "lr_agree_within_2pct": 4,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "内华达狭路争霸",
+      "match_kind": "existing_alias",
+      "city": "沙漠高速",
+      "track": "THE NARROWS",
+      "event_id": 383,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 3,
+      "external_lr_steps": 4,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "内华达终点冲刺",
+      "match_kind": "existing_alias",
+      "city": "沙漠高速",
+      "track": "SPRINT FINISH",
+      "event_id": 384,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 9,
+      "external_lr_steps": 5,
+      "lr_agree_within_2pct": 4,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "奥克兰建造施工",
+      "match_kind": "existing_alias",
+      "city": "狂野赛车场",
+      "track": "UNDER CONSTRUCTION",
+      "event_id": 421,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 8,
+      "external_lr_steps": 5,
+      "lr_agree_within_2pct": 3,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "奥克兰工业区竞速",
+      "match_kind": "existing_alias",
+      "city": "狂野赛车场",
+      "track": "INDUSTRIAL RUN",
+      "event_id": 424,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 6,
+      "external_lr_steps": 8,
+      "lr_agree_within_2pct": 3,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "奥克兰弯直交错",
+      "match_kind": "legacy_translation_alias",
+      "city": "狂野赛车场",
+      "track": "STRAIGHTS & HAIRPINS",
+      "event_id": 2167,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 8,
+      "external_lr_steps": 8,
+      "lr_agree_within_2pct": 5,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "奥克兰奥克兰赛道",
+      "match_kind": "legacy_translation_alias",
+      "city": "狂野赛车场",
+      "track": "AUCKLAND TRACK",
+      "event_id": 420,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 6,
+      "external_lr_steps": 2,
+      "lr_agree_within_2pct": 2,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "奥克兰越界",
+      "match_kind": "existing_alias",
+      "city": "狂野赛车场",
+      "track": "OUT OF BOUNDS",
+      "event_id": 425,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 6,
+      "external_lr_steps": 5,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "奥克兰起跑排位",
+      "match_kind": "existing_alias",
+      "city": "狂野赛车场",
+      "track": "STARTING GRID",
+      "event_id": 423,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 8,
+      "external_lr_steps": 4,
+      "lr_agree_within_2pct": 0,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 2,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              4,
+              "swipe_left"
+            ]
+          ]
+        },
+        {
+          "progress_pct": 25,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              27,
+              "swipe_right"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "奥克兰反向赛道",
+      "match_kind": "existing_alias",
+      "city": "狂野赛车场",
+      "track": "REVERSE CIRCUIT",
+      "event_id": 427,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 17,
+      "external_lr_steps": 4,
+      "lr_agree_within_2pct": 4,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "奥克兰环道",
+      "match_kind": "existing_alias",
+      "city": "狂野赛车场",
+      "track": "THE CIRCUIT",
+      "event_id": 426,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 13,
+      "external_lr_steps": 2,
+      "lr_agree_within_2pct": 0,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 44,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              45,
+              "swipe_right"
+            ]
+          ]
+        },
+        {
+          "progress_pct": 90,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              89,
+              "swipe_right"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "布宜诺斯艾利斯旧城区",
+      "match_kind": "existing_alias",
+      "city": "雄鹰之城",
+      "track": "OLD CITY",
+      "event_id": 444,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 9,
+      "external_lr_steps": 6,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 60,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              58,
+              "swipe_left"
+            ]
+          ]
+        },
+        {
+          "progress_pct": 68,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              68,
+              "swipe_left"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "布宜诺斯艾利斯公园游览",
+      "match_kind": "legacy_translation_alias",
+      "city": "雄鹰之城",
+      "track": "THROUGH THE PARK",
+      "event_id": 442,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 9,
+      "external_lr_steps": 2,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "布宜诺斯艾利斯澎湃激情",
+      "match_kind": "legacy_translation_alias",
+      "city": "雄鹰之城",
+      "track": "BIG PASSIONS",
+      "event_id": 438,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 7,
+      "external_lr_steps": 5,
+      "lr_agree_within_2pct": 2,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "布宜诺斯艾利斯同城宿敌",
+      "match_kind": "legacy_translation_alias",
+      "city": "雄鹰之城",
+      "track": "CROSSTOWN RIVALS",
+      "event_id": 789,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 11,
+      "external_lr_steps": 7,
+      "lr_agree_within_2pct": 4,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 44,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              46,
+              "swipe_right"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "布宜诺斯艾利斯新城区",
+      "match_kind": "existing_alias",
+      "city": "雄鹰之城",
+      "track": "NEW CITY",
+      "event_id": 443,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 8,
+      "external_lr_steps": 4,
+      "lr_agree_within_2pct": 0,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 58,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              60,
+              "swipe_right"
+            ]
+          ]
+        },
+        {
+          "progress_pct": 81,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              83,
+              "swipe_right"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "布宜诺斯艾利斯穿越城市",
+      "match_kind": "existing_alias",
+      "city": "雄鹰之城",
+      "track": "穿越城市",
+      "event_id": 449,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 5,
+      "external_lr_steps": 2,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "布宜诺斯艾利斯港口狂飙",
+      "match_kind": "existing_alias",
+      "city": "雄鹰之城",
+      "track": "HARBOR RUN",
+      "event_id": 439,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 7,
+      "external_lr_steps": 3,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "布宜诺斯艾利斯体育场跑道",
+      "match_kind": "legacy_translation_alias",
+      "city": "雄鹰之城",
+      "track": "STADIUM LAP",
+      "event_id": 441,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 10,
+      "external_lr_steps": 1,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "布宜诺斯艾利斯紫色大道",
+      "match_kind": "existing_alias",
+      "city": "雄鹰之城",
+      "track": "PURPLE BOULEVARD",
+      "event_id": 440,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 6,
+      "external_lr_steps": 3,
+      "lr_agree_within_2pct": 2,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "布宜诺斯艾利斯足球与政治",
+      "match_kind": "existing_alias",
+      "city": "雄鹰之城",
+      "track": "FOOTBALL & POLITICS",
+      "event_id": 2174,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 8,
+      "external_lr_steps": 5,
+      "lr_agree_within_2pct": 3,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 81,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              81,
+              "swipe_right"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "布宜诺斯艾利斯环城赛道",
+      "match_kind": "legacy_translation_alias",
+      "city": "雄鹰之城",
+      "track": "ROUND THE CITY",
+      "event_id": 446,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 6,
+      "external_lr_steps": 6,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 68,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              70,
+              "swipe_left"
+            ]
+          ]
+        },
+        {
+          "progress_pct": 69,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              70,
+              "swipe_left"
+            ]
+          ]
+        },
+        {
+          "progress_pct": 87,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              86,
+              "swipe_right"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "布宜诺斯艾利斯全程巡游",
+      "match_kind": "legacy_translation_alias",
+      "city": "雄鹰之城",
+      "track": "CITY CRUISE",
+      "event_id": 447,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 8,
+      "external_lr_steps": 4,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 1,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              2,
+              "swipe_right"
+            ]
+          ]
+        },
+        {
+          "progress_pct": 55,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              54,
+              "swipe_left"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "格陵兰冰与火",
+      "match_kind": "existing_alias",
+      "city": "冰火岛",
+      "track": "FIRE & ICE",
+      "event_id": 517,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 13,
+      "external_lr_steps": 3,
+      "lr_agree_within_2pct": 2,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "格陵兰火山狂飙",
+      "match_kind": "existing_alias",
+      "city": "冰火岛",
+      "track": "VOLCANO RUN",
+      "event_id": 518,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 10,
+      "external_lr_steps": 1,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "格陵兰冰路环线",
+      "match_kind": "legacy_translation_alias",
+      "city": "冰火岛",
+      "track": "ICE ROAD CIRCUIT",
+      "event_id": 519,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 6,
+      "external_lr_steps": 4,
+      "lr_agree_within_2pct": 2,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "格陵兰冰寒路滑",
+      "match_kind": "legacy_translation_alias",
+      "city": "冰火岛",
+      "track": "SLIPPERY WHEN ICY",
+      "event_id": 520,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 4,
+      "external_lr_steps": 4,
+      "lr_agree_within_2pct": 0,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "格陵兰逃离熔岩",
+      "match_kind": "legacy_translation_alias",
+      "city": "冰火岛",
+      "track": "ESCAPE THE LAVA",
+      "event_id": 524,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 12,
+      "external_lr_steps": 6,
+      "lr_agree_within_2pct": 4,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 14,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              12,
+              "swipe_right"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "格陵兰逃离机场",
+      "match_kind": "legacy_translation_alias",
+      "city": "冰火岛",
+      "track": "AIRPORT ESCAPE",
+      "event_id": 523,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 11,
+      "external_lr_steps": 5,
+      "lr_agree_within_2pct": 2,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 66,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              67,
+              "swipe_right"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "格陵兰系岸浮水",
+      "match_kind": "legacy_translation_alias",
+      "city": "冰火岛",
+      "track": "COASTAL ICE",
+      "event_id": 522,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 9,
+      "external_lr_steps": 3,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "格陵兰寒冰环道",
+      "match_kind": "legacy_translation_alias",
+      "city": "冰火岛",
+      "track": "ICY LOOP",
+      "event_id": 521,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 7,
+      "external_lr_steps": 3,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "格陵兰沿海环道",
+      "match_kind": "legacy_translation_alias",
+      "city": "冰火岛",
+      "track": "COASTAL LOOP",
+      "event_id": 526,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 14,
+      "external_lr_steps": 6,
+      "lr_agree_within_2pct": 5,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 16,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              17,
+              "swipe_left"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "格陵兰冰山与熔岩",
+      "match_kind": "existing_alias",
+      "city": "冰火岛",
+      "track": "ICEBERGS & LAVA",
+      "event_id": 525,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 17,
+      "external_lr_steps": 4,
+      "lr_agree_within_2pct": 2,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 16,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              17,
+              "swipe_right"
+            ]
+          ]
+        },
+        {
+          "progress_pct": 76,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              76,
+              "swipe_left"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "巴黎巴黎桥",
+      "match_kind": "legacy_translation_alias",
+      "city": "花都疾驰",
+      "track": "BRIDGES OF PARIS",
+      "event_id": 600,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 8,
+      "external_lr_steps": 4,
+      "lr_agree_within_2pct": 2,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 32,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              31,
+              "swipe_left"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "巴黎凯旋门",
+      "match_kind": "legacy_translation_alias",
+      "city": "花都疾驰",
+      "track": "ARC DE TRIOMPHE",
+      "event_id": 597,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 8,
+      "external_lr_steps": 0,
+      "lr_agree_within_2pct": 0,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "巴黎神圣之心",
+      "match_kind": "legacy_translation_alias",
+      "city": "花都疾驰",
+      "track": "SACRED HEART",
+      "event_id": 2034,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 7,
+      "external_lr_steps": 2,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "巴黎穿越城市",
+      "match_kind": "legacy_translation_alias",
+      "city": "花都疾驰",
+      "track": "THROUGH THE CITY",
+      "event_id": 602,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 16,
+      "external_lr_steps": 3,
+      "lr_agree_within_2pct": 2,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "巴黎阳伞赛道",
+      "match_kind": "legacy_translation_alias",
+      "city": "花都疾驰",
+      "track": "PARASOL RUN",
+      "event_id": 601,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 9,
+      "external_lr_steps": 4,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 6,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              7,
+              "swipe_right"
+            ]
+          ]
+        },
+        {
+          "progress_pct": 51,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              52,
+              "swipe_left"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "巴黎前往塞纳河",
+      "match_kind": "legacy_translation_alias",
+      "city": "花都疾驰",
+      "track": "TO THE SEINE",
+      "event_id": 604,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 18,
+      "external_lr_steps": 5,
+      "lr_agree_within_2pct": 4,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "巴黎河畔漂移",
+      "match_kind": "existing_alias",
+      "city": "花都疾驰",
+      "track": "河畔漂移",
+      "event_id": 607,
+      "ma9_status": "verified_live",
+      "ma9_lr_steps": 1,
+      "external_lr_steps": 2,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "巴黎艺术之旅",
+      "match_kind": "existing_alias",
+      "city": "花都疾驰",
+      "track": "艺术之旅",
+      "event_id": 608,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 3,
+      "external_lr_steps": 0,
+      "lr_agree_within_2pct": 0,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "巴黎地铁风情",
+      "match_kind": "legacy_translation_alias",
+      "city": "花都疾驰",
+      "track": "地铁冲刺",
+      "event_id": 605,
+      "ma9_status": "verified_live",
+      "ma9_lr_steps": 4,
+      "external_lr_steps": 2,
+      "lr_agree_within_2pct": 0,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "巴黎环道",
+      "match_kind": "legacy_translation_alias",
+      "city": "花都疾驰",
+      "track": "PARIS CIRCLE",
+      "event_id": 603,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 18,
+      "external_lr_steps": 5,
+      "lr_agree_within_2pct": 4,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 90,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              89,
+              "swipe_right"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "巴黎大都市",
+      "match_kind": "legacy_translation_alias",
+      "city": "花都疾驰",
+      "track": "地铁冲刺",
+      "event_id": 605,
+      "ma9_status": "verified_live",
+      "ma9_lr_steps": 4,
+      "external_lr_steps": 2,
+      "lr_agree_within_2pct": 0,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "托斯卡纳城堡之巅",
+      "match_kind": "legacy_translation_alias",
+      "city": "旷野飙车",
+      "track": "CASTLE CREST",
+      "event_id": 1924,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 7,
+      "external_lr_steps": 4,
+      "lr_agree_within_2pct": 2,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 5,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              4,
+              "swipe_left"
+            ],
+            [
+              7,
+              "swipe_left"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "托斯卡纳密林高地",
+      "match_kind": "existing_alias",
+      "city": "旷野飙车",
+      "track": "FOREST HEIGHTS",
+      "event_id": 654,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 8,
+      "external_lr_steps": 1,
+      "lr_agree_within_2pct": 0,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "托斯卡纳山顶村落",
+      "match_kind": "legacy_translation_alias",
+      "city": "旷野飙车",
+      "track": "HILLTOP VILLAGE",
+      "event_id": 780,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 6,
+      "external_lr_steps": 3,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "托斯卡纳小镇葡萄园",
+      "match_kind": "legacy_translation_alias",
+      "city": "旷野飙车",
+      "track": "VINEYARD TOWNSCAPE",
+      "event_id": 653,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 8,
+      "external_lr_steps": 2,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 93,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              93,
+              "swipe_left"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "托斯纳卡永恒之径",
+      "match_kind": "existing_alias",
+      "city": "旷野飙车",
+      "track": "TIMELESS PATHWAY",
+      "event_id": 655,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 8,
+      "external_lr_steps": 2,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "托斯卡纳越过山丘",
+      "match_kind": "legacy_translation_alias",
+      "city": "旷野飙车",
+      "track": "OVER THE HILLS",
+      "event_id": 656,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 7,
+      "external_lr_steps": 2,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "托斯卡纳奥德赛环线",
+      "match_kind": "legacy_translation_alias",
+      "city": "旷野飙车",
+      "track": "FULL CIRCUIT ODYSSEY",
+      "event_id": 658,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 5,
+      "external_lr_steps": 2,
+      "lr_agree_within_2pct": 0,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 58,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              60,
+              "swipe_left"
+            ]
+          ]
+        },
+        {
+          "progress_pct": 74,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              73,
+              "swipe_right"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "托斯卡纳完满之旅",
+      "match_kind": "legacy_translation_alias",
+      "city": "旷野飙车",
+      "track": "FULL JOURNEY",
+      "event_id": 659,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 5,
+      "external_lr_steps": 4,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 27,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              25,
+              "swipe_left"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "挪威翱翔天际",
+      "match_kind": "existing_alias",
+      "city": "极昼之地",
+      "track": "SOARING HEIGHTS",
+      "event_id": 736,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 6,
+      "external_lr_steps": 2,
+      "lr_agree_within_2pct": 2,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "挪威超越界限",
+      "match_kind": "legacy_translation_alias",
+      "city": "极昼之地",
+      "track": "BEYOND BOUNDARIES",
+      "event_id": 738,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 7,
+      "external_lr_steps": 2,
+      "lr_agree_within_2pct": 0,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "挪威惊险隧道",
+      "match_kind": "existing_alias",
+      "city": "极昼之地",
+      "track": "TUNNEL THRILLS",
+      "event_id": 739,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 7,
+      "external_lr_steps": 7,
+      "lr_agree_within_2pct": 4,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "挪威康庄大道",
+      "match_kind": "legacy_translation_alias",
+      "city": "极昼之地",
+      "track": "PATHWAY TO PROGRESS",
+      "event_id": 737,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 5,
+      "external_lr_steps": 2,
+      "lr_agree_within_2pct": 0,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "挪威闪耀疾风",
+      "match_kind": "legacy_translation_alias",
+      "city": "极昼之地",
+      "track": "SPARKLING RUSH",
+      "event_id": 791,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 4,
+      "external_lr_steps": 0,
+      "lr_agree_within_2pct": 0,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "挪威未来赞美诗",
+      "match_kind": "legacy_translation_alias",
+      "city": "极昼之地",
+      "track": "FUTURE HYMN",
+      "event_id": 734,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 2,
+      "external_lr_steps": 0,
+      "lr_agree_within_2pct": 0,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "挪威碧霄奇遇",
+      "match_kind": "legacy_translation_alias",
+      "city": "极昼之地",
+      "track": "SKYBORNE ODYSSEY",
+      "event_id": 740,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 8,
+      "external_lr_steps": 3,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 61,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              60,
+              "swipe_left"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "新加坡浪花骑士",
+      "match_kind": "legacy_translation_alias",
+      "city": "狮城",
+      "track": "WAVE RIDER",
+      "event_id": 2183,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 7,
+      "external_lr_steps": 2,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "新加坡激情之夜",
+      "match_kind": "legacy_translation_alias",
+      "city": "狮城",
+      "track": "NIGHTTIME THRILLS",
+      "event_id": 1775,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 6,
+      "external_lr_steps": 1,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "新加坡海岸音乐会",
+      "match_kind": "legacy_translation_alias",
+      "city": "狮城",
+      "track": "CONCERT COASTLINE",
+      "event_id": 1776,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 10,
+      "external_lr_steps": 2,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "新加坡八方地平线",
+      "match_kind": "legacy_translation_alias",
+      "city": "狮城",
+      "track": "OCTO HORIZON ROUTE",
+      "event_id": 1777,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 7,
+      "external_lr_steps": 3,
+      "lr_agree_within_2pct": 3,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "新加坡海岛冒险",
+      "match_kind": "legacy_translation_alias",
+      "city": "狮城",
+      "track": "ISLAND ADVENTURE",
+      "event_id": 1778,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 12,
+      "external_lr_steps": 3,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 1,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              3,
+              "swipe_left"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "新加坡山顶浩劫",
+      "match_kind": "legacy_translation_alias",
+      "city": "狮城",
+      "track": "HILLTOP HAVOC",
+      "event_id": 1779,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 7,
+      "external_lr_steps": 2,
+      "lr_agree_within_2pct": 2,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "新加坡节日热潮",
+      "match_kind": "legacy_translation_alias",
+      "city": "狮城",
+      "track": "FESTIVAL RUSH",
+      "event_id": 1781,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 10,
+      "external_lr_steps": 3,
+      "lr_agree_within_2pct": 2,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "新加坡水族馆冲刺",
+      "match_kind": "legacy_translation_alias",
+      "city": "狮城",
+      "track": "AQUARIUM SPRINT",
+      "event_id": 1780,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 8,
+      "external_lr_steps": 6,
+      "lr_agree_within_2pct": 3,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 55,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              54,
+              "swipe_right"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "芝加哥冲破天际",
+      "match_kind": "legacy_translation_alias",
+      "city": "凌空之巅",
+      "track": "SKYWARD BREAKER",
+      "event_id": 2038,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 9,
+      "external_lr_steps": 1,
+      "lr_agree_within_2pct": 0,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 67,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              66,
+              "swipe_right"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "芝加哥风削之巅",
+      "match_kind": "legacy_translation_alias",
+      "city": "凌空之巅",
+      "track": "WINDCUT HEIGHTS",
+      "event_id": 1846,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 9,
+      "external_lr_steps": 1,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "芝加哥风影穿梭",
+      "match_kind": "legacy_translation_alias",
+      "city": "凌空之巅",
+      "track": "WINDSHADOW WARP",
+      "event_id": 1850,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 2,
+      "external_lr_steps": 0,
+      "lr_agree_within_2pct": 0,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "芝加哥边缘疾驰",
+      "match_kind": "existing_alias",
+      "city": "凌空之巅",
+      "track": "EDGE RUNNER",
+      "event_id": 1849,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 7,
+      "external_lr_steps": 0,
+      "lr_agree_within_2pct": 0,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "芝加哥极速眩晕",
+      "match_kind": "existing_alias",
+      "city": "凌空之巅",
+      "track": "VERTIGO",
+      "event_id": 1848,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 7,
+      "external_lr_steps": 3,
+      "lr_agree_within_2pct": 2,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "芝加哥屋顶轮盘",
+      "match_kind": "legacy_translation_alias",
+      "city": "凌空之巅",
+      "track": "ROOFTOP ROULETTE",
+      "event_id": 1847,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 7,
+      "external_lr_steps": 1,
+      "lr_agree_within_2pct": 0,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 77,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              78,
+              "swipe_right"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "芝加哥城市弯道",
+      "match_kind": "legacy_translation_alias",
+      "city": "凌空之巅",
+      "track": "URBAN CURVES",
+      "event_id": 1852,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 14,
+      "external_lr_steps": 2,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 77,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              77,
+              "swipe_right"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "芝加哥闪电环道",
+      "match_kind": "legacy_translation_alias",
+      "city": "凌空之巅",
+      "track": "LOOP LIGHTNING",
+      "event_id": 1851,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 11,
+      "external_lr_steps": 2,
+      "lr_agree_within_2pct": 2,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "圣地亚哥港口狂飙",
+      "match_kind": "legacy_translation_alias",
+      "city": "海港博物馆",
+      "track": "SAN DIEGO HARBOR RUN",
+      "event_id": null,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 8,
+      "external_lr_steps": 3,
+      "lr_agree_within_2pct": 2,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 76,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              77,
+              "swipe_right"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "圣地亚哥航母突围",
+      "match_kind": "legacy_translation_alias",
+      "city": "海港博物馆",
+      "track": "CARRIER BREAK",
+      "event_id": 2030,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 8,
+      "external_lr_steps": 2,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 80,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              81,
+              "swipe_right"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "圣地亚哥飞跃三角洲",
+      "match_kind": "legacy_translation_alias",
+      "city": "海港博物馆",
+      "track": "JUMP POINT DELTA",
+      "event_id": 2180,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 6,
+      "external_lr_steps": 5,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 62,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              64,
+              "swipe_right"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "圣地亚哥从太平洋到金字塔",
+      "match_kind": "legacy_translation_alias",
+      "city": "海港博物馆",
+      "track": "PACIFIC TO PYRAMID",
+      "event_id": 1946,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 11,
+      "external_lr_steps": 5,
+      "lr_agree_within_2pct": 5,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "圣地亚哥工业区极驰",
+      "match_kind": "legacy_translation_alias",
+      "city": "海港博物馆",
+      "track": "INDUSTRIAL SURGE",
+      "event_id": 1947,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 11,
+      "external_lr_steps": 6,
+      "lr_agree_within_2pct": 5,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 21,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              19,
+              "swipe_left"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "圣地亚哥码头漂移",
+      "match_kind": "existing_alias",
+      "city": "海港博物馆",
+      "track": "DOCKSIDE DRIFT",
+      "event_id": 1948,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 13,
+      "external_lr_steps": 7,
+      "lr_agree_within_2pct": 3,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 2,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              2,
+              "swipe_right"
+            ]
+          ]
+        },
+        {
+          "progress_pct": 27,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              25,
+              "swipe_left"
+            ]
+          ]
+        },
+        {
+          "progress_pct": 80,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              80,
+              "swipe_left"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "圣地亚哥钢铁沙漠",
+      "match_kind": "existing_alias",
+      "city": "海港博物馆",
+      "track": "SANDS & STEEL",
+      "event_id": 1950,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 8,
+      "external_lr_steps": 4,
+      "lr_agree_within_2pct": 3,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "圣地亚哥传送门狂飙",
+      "match_kind": "legacy_translation_alias",
+      "city": "海港博物馆",
+      "track": "THE PORTAL RUN",
+      "event_id": 1949,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 7,
+      "external_lr_steps": 5,
+      "lr_agree_within_2pct": 2,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 17,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              18,
+              "swipe_right"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "印度低语瀑布道",
+      "match_kind": "legacy_translation_alias",
+      "city": "季风秘境",
+      "track": "WHISPERING FALLS RUN",
+      "event_id": 2043,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 15,
+      "external_lr_steps": 8,
+      "lr_agree_within_2pct": 4,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 64,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              66,
+              "swipe_right"
+            ]
+          ]
+        },
+        {
+          "progress_pct": 82,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              83,
+              "swipe_left"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "印度香料环道",
+      "match_kind": "legacy_translation_alias",
+      "city": "季风秘境",
+      "track": "SPICE CIRCUIT",
+      "event_id": 2044,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 10,
+      "external_lr_steps": 3,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "印度极速茶道",
+      "match_kind": "legacy_translation_alias",
+      "city": "季风秘境",
+      "track": "TEA RUSH",
+      "event_id": 2045,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 9,
+      "external_lr_steps": 6,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 29,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              31,
+              "swipe_left"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "印度乡村庆典赛",
+      "match_kind": "legacy_translation_alias",
+      "city": "季风秘境",
+      "track": "VILLAGE FESTIVITY RACE",
+      "event_id": 2046,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 11,
+      "external_lr_steps": 6,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 67,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              69,
+              "swipe_right"
+            ]
+          ]
+        },
+        {
+          "progress_pct": 71,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              69,
+              "swipe_right"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "印度飞跃瀑布",
+      "match_kind": "legacy_translation_alias",
+      "city": "季风秘境",
+      "track": "瀑布飞驰",
+      "event_id": 2047,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 16,
+      "external_lr_steps": 7,
+      "lr_agree_within_2pct": 4,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 6,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              6,
+              "swipe_left"
+            ]
+          ]
+        },
+        {
+          "progress_pct": 24,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              23,
+              "swipe_right"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "印度泰格小径",
+      "match_kind": "legacy_translation_alias",
+      "city": "季风秘境",
+      "track": "TIGRA TRAIL",
+      "event_id": 2048,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 16,
+      "external_lr_steps": 5,
+      "lr_agree_within_2pct": 3,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 53,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              54,
+              "swipe_right"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "印度疾速原野",
+      "match_kind": "legacy_translation_alias",
+      "city": "季风秘境",
+      "track": "疾风原野",
+      "event_id": 2051,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 9,
+      "external_lr_steps": 6,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 3,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              5,
+              "swipe_right"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "旧金山水滨",
+      "match_kind": "existing_alias",
+      "city": "大桥海湾",
+      "track": "水滨",
+      "event_id": 67,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 5,
+      "external_lr_steps": 3,
+      "lr_agree_within_2pct": 3,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "旧金山喧闹铁路",
+      "match_kind": "existing_alias",
+      "city": "大桥海湾",
+      "track": "喧闹铁路",
+      "event_id": 2,
+      "ma9_status": "verified_live",
+      "ma9_lr_steps": 1,
+      "external_lr_steps": 0,
+      "lr_agree_within_2pct": 0,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "苏格兰魔法岛屿",
+      "match_kind": "existing_alias",
+      "city": "高地穿梭",
+      "track": "魔法岛屿",
+      "event_id": 16,
+      "ma9_status": "verified_live",
+      "ma9_lr_steps": 6,
+      "external_lr_steps": 3,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "苏格兰灯塔",
+      "match_kind": "existing_alias",
+      "city": "高地穿梭",
+      "track": "灯塔",
+      "event_id": 42,
+      "ma9_status": "verified_live",
+      "ma9_lr_steps": 4,
+      "external_lr_steps": 4,
+      "lr_agree_within_2pct": 2,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 55,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              53,
+              "swipe_left"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "上海触摸天空",
+      "match_kind": "existing_alias",
+      "city": "明珠港口",
+      "track": "触摸天空",
+      "event_id": 36,
+      "ma9_status": "verified_live",
+      "ma9_lr_steps": 4,
+      "external_lr_steps": 2,
+      "lr_agree_within_2pct": 2,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "上海未来之路",
+      "match_kind": "existing_alias",
+      "city": "明珠港口",
+      "track": "未来之路",
+      "event_id": 14,
+      "ma9_status": "verified_live",
+      "ma9_lr_steps": 4,
+      "external_lr_steps": 4,
+      "lr_agree_within_2pct": 2,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "开罗地下冲刺",
+      "match_kind": "existing_alias",
+      "city": "沙漠迷雾",
+      "track": "地下冲刺",
+      "event_id": 29,
+      "ma9_status": "verified_live",
+      "ma9_lr_steps": 6,
+      "external_lr_steps": 5,
+      "lr_agree_within_2pct": 4,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "开罗高塔赛道",
+      "match_kind": "existing_alias",
+      "city": "沙漠迷雾",
+      "track": "高塔赛道",
+      "event_id": 48,
+      "ma9_status": "verified_live",
+      "ma9_lr_steps": 5,
+      "external_lr_steps": 6,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 8,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              7,
+              "swipe_left"
+            ]
+          ]
+        },
+        {
+          "progress_pct": 80,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              81,
+              "swipe_left"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "开罗开罗塔终点",
+      "match_kind": "legacy_translation_alias",
+      "city": "沙漠迷雾",
+      "track": "高塔赛道",
+      "event_id": 48,
+      "ma9_status": "verified_live",
+      "ma9_lr_steps": 5,
+      "external_lr_steps": 6,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 8,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              7,
+              "swipe_left"
+            ]
+          ]
+        },
+        {
+          "progress_pct": 80,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              81,
+              "swipe_left"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "美国中西部曲直高速",
+      "match_kind": "existing_alias",
+      "city": "西部牧场",
+      "track": "曲直高速",
+      "event_id": 33,
+      "ma9_status": "verified_live",
+      "ma9_lr_steps": 5,
+      "external_lr_steps": 2,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "美国中西部时间旅行",
+      "match_kind": "existing_alias",
+      "city": "西部牧场",
+      "track": "时间旅行",
+      "event_id": 17,
+      "ma9_status": "verified_live",
+      "ma9_lr_steps": 4,
+      "external_lr_steps": 1,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "美国中西部铁道迷",
+      "match_kind": "existing_alias",
+      "city": "西部牧场",
+      "track": "铁道迷",
+      "event_id": 8,
+      "ma9_status": "verified_live",
+      "ma9_lr_steps": 3,
+      "external_lr_steps": 0,
+      "lr_agree_within_2pct": 0,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "罗马十字路口",
+      "match_kind": "existing_alias",
+      "city": "古老斗技场",
+      "track": "十字路口",
+      "event_id": 72,
+      "ma9_status": "verified_live",
+      "ma9_lr_steps": 8,
+      "external_lr_steps": 8,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 18,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              17,
+              "swipe_right"
+            ]
+          ]
+        },
+        {
+          "progress_pct": 24,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              22,
+              "swipe_left"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "罗马旧时风情",
+      "match_kind": "existing_alias",
+      "city": "古老斗技场",
+      "track": "旧时风情",
+      "event_id": 56,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 3,
+      "external_lr_steps": 4,
+      "lr_agree_within_2pct": 4,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "喜马拉雅山冰封地堡",
+      "match_kind": "existing_alias",
+      "city": "神山垭口",
+      "track": "冰封地堡",
+      "event_id": 11,
+      "ma9_status": "verified_live",
+      "ma9_lr_steps": 4,
+      "external_lr_steps": 3,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "喜马拉雅山山崩",
+      "match_kind": "existing_alias",
+      "city": "神山垭口",
+      "track": "山崩",
+      "event_id": 19,
+      "ma9_status": "verified_live",
+      "ma9_lr_steps": 7,
+      "external_lr_steps": 4,
+      "lr_agree_within_2pct": 2,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "加勒比海酒店大道",
+      "match_kind": "existing_alias",
+      "city": "热带天堂",
+      "track": "酒店大道",
+      "event_id": 237,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 5,
+      "external_lr_steps": 2,
+      "lr_agree_within_2pct": 2,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "加勒比海小岛竞速",
+      "match_kind": "legacy_translation_alias",
+      "city": "热带天堂",
+      "track": "环岛赛车",
+      "event_id": 238,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 6,
+      "external_lr_steps": 2,
+      "lr_agree_within_2pct": 2,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "大阪急速之争",
+      "match_kind": "existing_alias",
+      "city": "樱花港",
+      "track": "急速之争",
+      "event_id": 295,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 6,
+      "external_lr_steps": 4,
+      "lr_agree_within_2pct": 4,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "大阪樱花城堡",
+      "match_kind": "existing_alias",
+      "city": "樱花港",
+      "track": "樱花城堡",
+      "event_id": 296,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 5,
+      "external_lr_steps": 6,
+      "lr_agree_within_2pct": 6,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "大阪城市绿洲",
+      "match_kind": "existing_alias",
+      "city": "樱花港",
+      "track": "城市绿洲",
+      "event_id": 298,
+      "ma9_status": "verified_live",
+      "ma9_lr_steps": 1,
+      "external_lr_steps": 1,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "大阪明治冲击",
+      "match_kind": "existing_alias",
+      "city": "樱花港",
+      "track": "明治冲击",
+      "event_id": 297,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 4,
+      "external_lr_steps": 2,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "内华达蜿蜒之路",
+      "match_kind": "existing_alias",
+      "city": "沙漠高速",
+      "track": "蜿蜒之路",
+      "event_id": 386,
+      "ma9_status": "verified_live",
+      "ma9_lr_steps": 2,
+      "external_lr_steps": 1,
+      "lr_agree_within_2pct": 0,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "内华达发夹弯冲刺",
+      "match_kind": "existing_alias",
+      "city": "沙漠高速",
+      "track": "发夹弯冲刺",
+      "event_id": 385,
+      "ma9_status": "verified_live",
+      "ma9_lr_steps": 3,
+      "external_lr_steps": 1,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "奥克兰侧面视角",
+      "match_kind": "existing_alias",
+      "city": "狂野赛车场",
+      "track": "侧面视角",
+      "event_id": 428,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 7,
+      "external_lr_steps": 3,
+      "lr_agree_within_2pct": 3,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "纽约飞艇竞速",
+      "match_kind": "existing_alias",
+      "city": "摩登城市",
+      "track": "飞艇竞速",
+      "event_id": 341,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 3,
+      "external_lr_steps": 3,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 23,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              25,
+              "swipe_right"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "奥克兰极速前进",
+      "match_kind": "existing_alias",
+      "city": "狂野赛车场",
+      "track": "极速前进",
+      "event_id": 429,
+      "ma9_status": "verified_live",
+      "ma9_lr_steps": 4,
+      "external_lr_steps": 2,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "沙漠迷雾备用赛道",
+      "match_kind": "existing_alias",
+      "city": "沙漠迷雾",
+      "track": "BACKBURNER",
+      "event_id": 363,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 10,
+      "external_lr_steps": 8,
+      "lr_agree_within_2pct": 7,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "沙漠迷雾沙漠奇迹",
+      "match_kind": "existing_alias",
+      "city": "沙漠迷雾",
+      "track": "EGYPTIAN WONDER",
+      "event_id": 364,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 9,
+      "external_lr_steps": 8,
+      "lr_agree_within_2pct": 6,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 86,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              87,
+              "swipe_right"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "布宜诺斯艾利斯前往码头",
+      "match_kind": "existing_alias",
+      "city": "雄鹰之城",
+      "track": "前往码头",
+      "event_id": 448,
+      "ma9_status": "verified_live",
+      "ma9_lr_steps": 6,
+      "external_lr_steps": 2,
+      "lr_agree_within_2pct": 2,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "罗马穿越台伯河",
+      "match_kind": "legacy_translation_alias",
+      "city": "古老斗技场",
+      "track": "十字路口",
+      "event_id": 72,
+      "ma9_status": "verified_live",
+      "ma9_lr_steps": 8,
+      "external_lr_steps": 5,
+      "lr_agree_within_2pct": 0,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 18,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              17,
+              "swipe_right"
+            ]
+          ]
+        },
+        {
+          "progress_pct": 24,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              22,
+              "swipe_left"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "旧金山城市狂飙",
+      "match_kind": "existing_alias",
+      "city": "大桥海湾",
+      "track": "城市狂飙",
+      "event_id": 18,
+      "ma9_status": "verified_live",
+      "ma9_lr_steps": 3,
+      "external_lr_steps": 1,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "开罗国王的复兴",
+      "match_kind": "existing_alias",
+      "city": "沙漠迷雾",
+      "track": "国王的复兴",
+      "event_id": 61,
+      "ma9_status": "verified_live",
+      "ma9_lr_steps": 3,
+      "external_lr_steps": 3,
+      "lr_agree_within_2pct": 0,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "美国中西部龙卷风",
+      "match_kind": "existing_alias",
+      "city": "西部牧场",
+      "track": "龙卷风",
+      "event_id": 5,
+      "ma9_status": "verified_live",
+      "ma9_lr_steps": 5,
+      "external_lr_steps": 4,
+      "lr_agree_within_2pct": 0,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 67,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              65,
+              "swipe_left"
+            ]
+          ]
+        },
+        {
+          "progress_pct": 86,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              84,
+              "swipe_right"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "喜马拉雅山自由落体",
+      "match_kind": "existing_alias",
+      "city": "神山垭口",
+      "track": "自由落体",
+      "event_id": 25,
+      "ma9_status": "verified_live",
+      "ma9_lr_steps": 4,
+      "external_lr_steps": 1,
+      "lr_agree_within_2pct": 0,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "上海双环岛",
+      "match_kind": "existing_alias",
+      "city": "明珠港口",
+      "track": "双环岛",
+      "event_id": 15,
+      "ma9_status": "verified_live",
+      "ma9_lr_steps": 3,
+      "external_lr_steps": 2,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "加勒比海胜地冲刺",
+      "match_kind": "existing_alias",
+      "city": "热带天堂",
+      "track": "胜地冲刺",
+      "event_id": 239,
+      "ma9_status": "verified_live",
+      "ma9_lr_steps": 2,
+      "external_lr_steps": 2,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "纽约睦邻友好",
+      "match_kind": "existing_alias",
+      "city": "摩登城市",
+      "track": "睦邻友好",
+      "event_id": 342,
+      "ma9_status": "verified_live",
+      "ma9_lr_steps": 1,
+      "external_lr_steps": 1,
+      "lr_agree_within_2pct": 0,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "加勒比海地狱谷",
+      "match_kind": "existing_alias",
+      "city": "热带天堂",
+      "track": "地狱谷",
+      "event_id": 240,
+      "ma9_status": "verified_live",
+      "ma9_lr_steps": 1,
+      "external_lr_steps": 1,
+      "lr_agree_within_2pct": 0,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "纽约公园竞速",
+      "match_kind": "existing_alias",
+      "city": "摩登城市",
+      "track": "公园竞速",
+      "event_id": 343,
+      "ma9_status": "verified_live",
+      "ma9_lr_steps": 3,
+      "external_lr_steps": 3,
+      "lr_agree_within_2pct": 0,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "罗马跌宕罗马",
+      "match_kind": "legacy_translation_alias",
+      "city": "古老斗技场",
+      "track": "跌宕之路",
+      "event_id": 58,
+      "ma9_status": "verified_live",
+      "ma9_lr_steps": 3,
+      "external_lr_steps": 1,
+      "lr_agree_within_2pct": 0,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "上海东方巴黎",
+      "match_kind": "existing_alias",
+      "city": "明珠港口",
+      "track": "东方巴黎",
+      "event_id": 50,
+      "ma9_status": "verified_live",
+      "ma9_lr_steps": 2,
+      "external_lr_steps": 2,
+      "lr_agree_within_2pct": 0,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 34,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              33,
+              "swipe_left"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "苏格兰幽灵船",
+      "match_kind": "existing_alias",
+      "city": "高地穿梭",
+      "track": "幽灵船",
+      "event_id": 32,
+      "ma9_status": "verified_live",
+      "ma9_lr_steps": 7,
+      "external_lr_steps": 2,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 77,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              76,
+              "swipe_left"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "大阪难波公园",
+      "match_kind": "legacy_translation_alias",
+      "city": "樱花港",
+      "track": "城市绿洲",
+      "event_id": 298,
+      "ma9_status": "verified_live",
+      "ma9_lr_steps": 1,
+      "external_lr_steps": 1,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "内华达桥间争霸",
+      "match_kind": "existing_alias",
+      "city": "沙漠高速",
+      "track": "桥间争霸",
+      "event_id": 387,
+      "ma9_status": "verified_live",
+      "ma9_lr_steps": 2,
+      "external_lr_steps": 1,
+      "lr_agree_within_2pct": 0,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "奥克兰勇往直前",
+      "match_kind": "legacy_translation_alias",
+      "city": "狂野赛车场",
+      "track": "极速前进",
+      "event_id": 429,
+      "ma9_status": "verified_live",
+      "ma9_lr_steps": 4,
+      "external_lr_steps": 2,
+      "lr_agree_within_2pct": 0,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 3,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              3,
+              "swipe_right"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "罗马罗马小道",
+      "match_kind": "legacy_translation_alias",
+      "city": "古老斗技场",
+      "track": "偏僻小道",
+      "event_id": 24,
+      "ma9_status": "verified_live",
+      "ma9_lr_steps": 4,
+      "external_lr_steps": 1,
+      "lr_agree_within_2pct": 0,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 31,
+          "external_lr": "swipe_left",
+          "ma9_near": [
+            [
+              32,
+              "swipe_right"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "喜马拉雅山信仰之跃",
+      "match_kind": "existing_alias",
+      "city": "神山垭口",
+      "track": "信仰之跃",
+      "event_id": 45,
+      "ma9_status": "verified_live",
+      "ma9_lr_steps": 2,
+      "external_lr_steps": 0,
+      "lr_agree_within_2pct": 0,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "内华达隧道冲刺",
+      "match_kind": "existing_alias",
+      "city": "沙漠高速",
+      "track": "隧道冲刺",
+      "event_id": 388,
+      "ma9_status": "verified_live",
+      "ma9_lr_steps": 3,
+      "external_lr_steps": 0,
+      "lr_agree_within_2pct": 0,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "纽约闯荡华尔街",
+      "match_kind": "legacy_translation_alias",
+      "city": "摩登城市",
+      "track": "富豪之旅",
+      "event_id": 344,
+      "ma9_status": "verified_live",
+      "ma9_lr_steps": 2,
+      "external_lr_steps": 0,
+      "lr_agree_within_2pct": 0,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "苏格兰岩石山谷",
+      "match_kind": "legacy_translation_alias",
+      "city": "高地穿梭",
+      "track": "高原峡谷",
+      "event_id": 23,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 5,
+      "external_lr_steps": 1,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "开罗杰基拉岛",
+      "match_kind": "legacy_translation_alias",
+      "city": "沙漠迷雾",
+      "track": "岛屿幻想",
+      "event_id": 6,
+      "ma9_status": "verified_live",
+      "ma9_lr_steps": 2,
+      "external_lr_steps": 1,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "旧金山隧道",
+      "match_kind": "existing_alias",
+      "city": "大桥海湾",
+      "track": "隧道",
+      "event_id": 20,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 5,
+      "external_lr_steps": 1,
+      "lr_agree_within_2pct": 0,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "奥克兰弯道终点",
+      "match_kind": "existing_alias",
+      "city": "狂野赛车场",
+      "track": "弯道终点",
+      "event_id": 430,
+      "ma9_status": "verified_live",
+      "ma9_lr_steps": 5,
+      "external_lr_steps": 0,
+      "lr_agree_within_2pct": 0,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "格陵兰破冰者",
+      "match_kind": "legacy_translation_alias",
+      "city": "冰火岛",
+      "track": "破冰船",
+      "event_id": 529,
+      "ma9_status": "verified_live",
+      "ma9_lr_steps": 1,
+      "external_lr_steps": 0,
+      "lr_agree_within_2pct": 0,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "格陵兰偏离中心",
+      "match_kind": "legacy_translation_alias",
+      "city": "冰火岛",
+      "track": "地心之外",
+      "event_id": 530,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 4,
+      "external_lr_steps": 1,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "格陵兰中心之旅",
+      "match_kind": "legacy_translation_alias",
+      "city": "冰火岛",
+      "track": "地心探险",
+      "event_id": 527,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 4,
+      "external_lr_steps": 2,
+      "lr_agree_within_2pct": 0,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "格陵兰穿越中心",
+      "match_kind": "legacy_translation_alias",
+      "city": "冰火岛",
+      "track": "穿越地心",
+      "event_id": 528,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 7,
+      "external_lr_steps": 4,
+      "lr_agree_within_2pct": 3,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "巴黎地铁",
+      "match_kind": "existing_alias",
+      "city": "花都疾驰",
+      "track": "地铁冲刺",
+      "event_id": 605,
+      "ma9_status": "verified_live",
+      "ma9_lr_steps": 4,
+      "external_lr_steps": 2,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "巴黎驶向埃菲尔",
+      "match_kind": "legacy_translation_alias",
+      "city": "花都疾驰",
+      "track": "铁塔飞跃",
+      "event_id": 606,
+      "ma9_status": "verified_live",
+      "ma9_lr_steps": 4,
+      "external_lr_steps": 3,
+      "lr_agree_within_2pct": 2,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "托斯卡纳河畔城堡",
+      "match_kind": "legacy_translation_alias",
+      "city": "旷野飙车",
+      "track": "河滨城堡",
+      "event_id": 661,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 4,
+      "external_lr_steps": 2,
+      "lr_agree_within_2pct": 0,
+      "lr_opposite_within_2pct": [
+        {
+          "progress_pct": 24,
+          "external_lr": "swipe_right",
+          "ma9_near": [
+            [
+              22,
+              "swipe_left"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "external_name": "托斯卡纳多地形小地",
+      "match_kind": "legacy_translation_alias",
+      "city": "旷野飙车",
+      "track": "山野小路",
+      "event_id": 660,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 2,
+      "external_lr_steps": 0,
+      "lr_agree_within_2pct": 0,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "托斯卡纳世外萄园",
+      "match_kind": "existing_alias",
+      "city": "旷野飙车",
+      "track": "世外萄园",
+      "event_id": 663,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 3,
+      "external_lr_steps": 1,
+      "lr_agree_within_2pct": 0,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "托斯卡纳河岸狂飙",
+      "match_kind": "existing_alias",
+      "city": "旷野飙车",
+      "track": "河岸狂飙",
+      "event_id": 662,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 3,
+      "external_lr_steps": 1,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "挪威变幻之风",
+      "match_kind": "existing_alias",
+      "city": "极昼之地",
+      "track": "变幻之风",
+      "event_id": 743,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 4,
+      "external_lr_steps": 1,
+      "lr_agree_within_2pct": 0,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "挪威急速升空",
+      "match_kind": "legacy_translation_alias",
+      "city": "极昼之地",
+      "track": "凌云狂飙",
+      "event_id": 742,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 2,
+      "external_lr_steps": 1,
+      "lr_agree_within_2pct": 0,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "新加坡游乐场狂欢",
+      "match_kind": "legacy_translation_alias",
+      "city": "狮城",
+      "track": "乐园追逐",
+      "event_id": 1782,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 5,
+      "external_lr_steps": 1,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "新加坡海滨突击",
+      "match_kind": "legacy_translation_alias",
+      "city": "狮城",
+      "track": "海岸飞驰",
+      "event_id": 1783,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 6,
+      "external_lr_steps": 1,
+      "lr_agree_within_2pct": 1,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "芝加哥速度狩猎",
+      "match_kind": "legacy_translation_alias",
+      "city": "凌空之巅",
+      "track": "速度螺旋",
+      "event_id": 1854,
+      "ma9_status": "scouted",
+      "ma9_lr_steps": 2,
+      "external_lr_steps": 1,
+      "lr_agree_within_2pct": 0,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "芝加哥尖峰冲刺",
+      "match_kind": "legacy_translation_alias",
+      "city": "凌空之巅",
+      "track": "疾速冲锋",
+      "event_id": 1853,
+      "ma9_status": "verified_live",
+      "ma9_lr_steps": 4,
+      "external_lr_steps": 0,
+      "lr_agree_within_2pct": 0,
+      "lr_opposite_within_2pct": []
+    },
+    {
+      "external_name": "圣地亚哥洛杉矶超越赛",
+      "match_kind": "legacy_translation_alias",
+      "city": "海港博物馆",
+      "track": "飞越城市",
+      "event_id": 1951,
+      "ma9_status": "verified_live",
+      "ma9_lr_steps": 5,
+      "external_lr_steps": 0,
+      "lr_agree_within_2pct": 0,
+      "lr_opposite_within_2pct": []
+    }
+  ]
+}
