@@ -772,8 +772,8 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
                 continue
             # Only navigation controls may repeat on distinct menu pages.
             identity = (key, str(target) if key == "dismiss" else "")
-            if claims and key in ("league_claim", "showcase"):
-                identity = key, str(len(claims.collected))
+            if claims and key in ("league_claim", "rank_claim", "showcase"):
+                identity = key, f"{len(claims.collected)}:{claims.stage}"
             menu = join is not None and key in ("home", "back_menu")
             if menu:
                 y_bot = int(round(layout_of_frame(frame).y_to_canvas(610, "bottom")))
@@ -794,7 +794,8 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
                 continue
             if identity in sent:
                 raise Halt("导航页面循环")
-            if len(sent) >= 8:
+            action_cap = 14 if (claims and (claims.pending or claims.collected)) else 8
+            if len(sent) >= action_cap:
                 raise Halt("导航操作次数已达上限")
             def agrees(old):
                 return (old and old[0] == key and (old[1] == target or (
@@ -851,7 +852,7 @@ def recover_navigation(context, root, goal, *, capture=frame_of, ocr=ocr_roi, sl
                 if menu and page_id == len(menu_pages):
                     menu_pages.append(sample)
                 guard.tap(target, "navigation_"+key)
-                if key in ("season_upper", "season_trial", "league_claim"):
+                if key in ("season_upper", "season_trial", "league_claim", "rank_claim"):
                     claims.sent(key)
                 if join and join.pending and key in ("standings", "rewards", "skip_ad", "solo_result"):
                     join.pending = False

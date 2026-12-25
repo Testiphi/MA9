@@ -40,19 +40,24 @@ def _placement(rows, x, y):
     return rows.value((x-58, y-15, x+59, y+16), number, .90)
 
 
-def league_award(frame, words):
-    """Only the gold, free final-placement reward, including a resumed results page."""
+def league_award(frame, words, *, kind="league"):
+    """Only the gold, free final-placement reward (league or top-rank tier), including a resumed results page."""
     from .common_popups import classify_common_popup, CommonPopupKind
     from .gauntlet_guard import Sample, reject_risk
     from .screen_evidence import only
     from .screen_risk import PRICE_OR_CONFIRMATION, risk_words
+    titles, subtitles = (
+        ({"排名奖励"}, {"排行榜名列前茅的奖励"})
+        if kind == "rank"
+        else ({"联赛奖励"}, {"联赛最终排名的奖励"})
+    )
     view = action_layout(frame)
     if not view:
         return
     rows = Evidence.for_frame(words, frame)
     rect = view.bounds_ltrb_to_canvas
-    if (not rows.unique(rect((210, 24, 407, 78), "left"), {"联赛奖励"}, .94)
-            or not rows.unique(rect((231, 130, 460, 178), "left"), {"联赛最终排名的奖励"}, .94)
+    if (not rows.unique(rect((210, 24, 407, 78), "left"), titles, .94)
+            or not rows.unique(rect((231, 130, 460, 178), "left"), subtitles, .94)
             or not rows.unique(rect((66, 606, 170, 647), "left", v_anchor="bottom"), {"评级分"}, .93)
             or not rows.unique(rect((250, 606, 394, 647), "left", v_anchor="bottom"), {"排名"}, .93)):
         return
@@ -237,6 +242,7 @@ class SeasonCollection:
     def __init__(self):
         self.before = None
         self.pending = None
+        self.stage = ""
         self.collected = set()
         self.placement = self.award = None
 
@@ -247,8 +253,10 @@ class SeasonCollection:
         from .screen_evidence import merged
         if result[0] in ("recheck_price", "bottom_notice", "animation"):
             return result
-        if "联赛奖励" in merged(words):
-            offer = league_award(frame, words)
+        text = merged(words)
+        if "联赛奖励" in text or "排名奖励" in text:
+            claim_key = "rank_claim" if "排名奖励" in text else "league_claim"
+            offer = league_award(frame, words, kind="rank" if claim_key == "rank_claim" else "league")
             if not offer:
                 return "unknown", None
             point, receipt = offer
@@ -257,12 +265,12 @@ class SeasonCollection:
                     or (self.before and not self.pending)):
                 raise Halt("event_screen_changed")
             self.award = receipt
-            return "league_claim", point
+            return claim_key, point
         if self.award and result[0] == "showcase":
             return result
         cards = season_cards(frame, words)
         if not cards and not self.pending:
-            if self.before or "奖励已就绪" in merged(words):
+            if self.before or "奖励已就绪" in text:
                 return "unknown", None
             return result
         if not cards and result[0] not in ("ready", "tab"):
@@ -270,7 +278,7 @@ class SeasonCollection:
         reference = hub_reference(frame, words)
         if not reference:
             return "unknown", None
-        if PRICE_OR_CONFIRMATION.search(merged(words)) or risk_words(words):
+        if PRICE_OR_CONFIRMATION.search(text) or risk_words(words):
             raise Halt("popup:unverified_spend")
         require_clear(Sample(frame, words, None, None))
         if self.pending:
@@ -280,6 +288,7 @@ class SeasonCollection:
                     reference[-1][key] < value for key, value in self.before[-1].items())):
                 raise Halt("popup:unverified_spend")
             self.pending = self.before = None
+            self.stage = ""
             self.placement = self.award = None
         if not cards:
             return result
@@ -297,10 +306,12 @@ class SeasonCollection:
         return card.claim_key, card.claim
 
     def sent(self, key):
-        if key == "league_claim":
+        if key in ("league_claim", "rank_claim"):
             self.pending = self.pending or key  # resumed at the final-placement page
+            self.stage = key
             return
         self.pending = key
+        self.stage = key
         self.collected.add(key)
 
 

@@ -151,3 +151,28 @@ class SeasonNavigation(TestCase):
         self.assertEqual(route(f, rows, Event.TRIAL, None), ("ready", "event_ended"))
         self.assertEqual(route(f, rows, Event.WEEKEND, None, skip_unlisted=True), ("ready", "event_absent"))
         self.assertEqual(route(f, rows, "all", None), ("ready", "hub"))
+
+    def test_league_and_top_rank_rewards_claim_in_sequence_without_showcase_collision(self):
+        from ma9_agent.mp_closed import league_award
+
+        league_f = ui.blank()
+        league_f[616:689, 1018:1241] = (0, 216, 252)
+        league_w = [ui.word(t, x, y) for t, x, y in (
+            ("联赛奖励", 292, 53), ("精英联赛", 292, 90), ("联赛最终排名的奖励", 331, 156),
+            ("评级分", 113, 634), ("排名", 313, 634), ("1,626", 121, 662),
+            ("3,589", 357, 663), ("领取", 1129, 652))]
+        rank_f = league_f.copy()
+        rank_w = [ui.word(t, x, y) for t, x, y in (
+            ("排名奖励", 292, 54), ("前5000名", 298, 90), ("排行榜名列前茅的奖励", 341, 155),
+            ("评级分", 113, 634), ("排名", 313, 634), ("1,626", 121, 662),
+            ("3,589", 357, 663), ("领取", 1129, 652))]
+        self.assertEqual(league_award(rank_f, rank_w, kind="rank"), ((1129, 652), (1626, 3589)))
+        self.assertIsNone(league_award(rank_f, rank_w, kind="league"))
+        self.assertIsNone(league_award(rank_f, rank_w + [ui.word("购买", 600, 360, .05)], kind="rank"))
+
+        first, rows = lobby(640)
+        seq = [(first, rows)] * 3 + [(league_f, league_w)] * 3 + [(rank_f, rank_w)] * 3 + [lobby()] * 3
+        self.assertEqual(
+            self.run_pages(seq),
+            (True, [("click", 640, 527), ("click", 1129, 652), ("click", 1129, 652)]),
+        )
