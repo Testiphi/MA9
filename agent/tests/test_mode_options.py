@@ -354,6 +354,25 @@ class TicketModeTest(unittest.TestCase):
                 self.assertEqual(run.call_args.args[-1].mode, "inspect")
                 self.assertEqual(run.call_args.args[2].parent, self.root / "debug" / family)
 
+    def test_quick_tasks_get_a_folder_each_while_the_clock_stands_still(self):
+        args = SimpleNamespace(node_name="每日车辆战利品_入口", custom_action_param='{"rounds":0}')
+        with patch("ma9_agent.engine.bridge.gray_engine_enabled", return_value=False), \
+                patch("ma9_agent.daily_loot.run", return_value=True) as run, \
+                patch("ma9_agent.ticket_workflows.time.time_ns", return_value=1_766_000_000_000_000_000):
+            for _ in range(3):
+                self.assertTrue(run_ticket_task(self.ctx, self.root, args, "daily_loot"))
+        folders = [call.args[2] for call in run.call_args_list]
+        self.assertEqual(sorted((self.root / "debug/daily_loot").iterdir()), folders)      # One each, in order.
+        self.assertTrue(all(folder.name.isdigit() for folder in folders))
+
+    def test_a_file_in_place_of_the_log_folder_is_an_error_and_no_endless_search(self):
+        (self.root / "debug").mkdir()
+        (self.root / "debug/daily_loot").write_text("", encoding="utf8")
+        args = SimpleNamespace(node_name="每日车辆战利品_入口", custom_action_param='{"rounds":0}')
+        with patch("ma9_agent.daily_loot.run") as run, self.assertRaises(OSError):
+            run_ticket_task(self.ctx, self.root, args, "daily_loot")
+        run.assert_not_called()
+
     def test_season_special_and_rampage_options_enforce_bounds_and_isolation(self):
         from ma9_agent.season_special import season_event_options
 
