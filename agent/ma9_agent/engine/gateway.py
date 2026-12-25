@@ -293,11 +293,13 @@ class Gateway:
                         backdrop_bounds: tuple[int, int, int, int] | None = None) -> tuple[Sighting | None, str | None]:
         allowed = lively_cells(seen) | self_moving
         backdrop_news = (news & backdrop_moving) - allowed if starting else Cells()
-        if offered or (starting and news - (allowed | backdrop_news)):
-            return None, None
+        if offered:
+            return None, "offered"
+        if starting and (extra := news - (allowed | backdrop_news)):
+            return None, f"uncovered:{len(extra)}:{sorted(extra)[:6]}:bd={len(backdrop_moving)}"
         if starting and backdrop_news:
             if not self._verify_backdrop(seen, fresh, backdrop_news, backdrop_bounds):
-                return None, None
+                return None, f"backdrop_verify:{len(backdrop_news)}"
             non_backdrop = news - backdrop_news
             if moved:
                 x, y, w, h = proof.target.box

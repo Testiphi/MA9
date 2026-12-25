@@ -81,7 +81,7 @@ _DETAIL_STATIC_CORE_ZONES: tuple[tuple[tuple[int, int, int, int], str, str], ...
 
 # Middle-right 3D car & showroom background viewport (disjoint from left stats, top wallet/rating, bottom controls).
 _DETAIL_SHOWROOM_CANDIDATES: tuple[tuple[tuple[int, int, int, int], str, str], ...] = (
-    ((440, 215, 1280, 598), "stretch", "stretch"),
+    ((440, 66, 1280, 720), "stretch", "stretch"),
     ((566, 66, 748, 215), "stretch", "top"),
 )
 
@@ -496,9 +496,9 @@ class DetailMotionGuard:
             return Cells(), Cells()
         place = layout_of_frame(frames[0].frame).bounds_ltrb_to_canvas
         periodic = _zones_cells((
-            ((60, 78, 170, 204), "left", "top"), ((168, 156, 306, 204), "left", "top"),
-            ((364, 0, 392, 26), "left", "top"), ((600, 0, 628, 26), "left", "top"),
-            ((0, 268, 62, 376), "left", "center"), ((340, 600, 430, 690), "left", "bottom"),
+            ((40, 78, 170, 204), "left", "top"), ((168, 156, 306, 204), "left", "top"),
+            ((364, 0, 392, 26), "left", "top"), ((578, 0, 640, 30), "left", "top"),
+            ((0, 268, 64, 420), "left", "center"), ((340, 600, 430, 690), "left", "bottom"),
         ), frames[0].frame, ultrawide_top=False) & envelope
         if self.mute_diff_regions(proof.seen, frames[0].frame):
             periodic |= _box_cells(place((165, 116, 462, 166), "left", v_anchor="top"), shape) & envelope
