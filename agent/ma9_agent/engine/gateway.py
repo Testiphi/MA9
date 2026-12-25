@@ -16,15 +16,15 @@ from typing import Any, Callable, Mapping
 from ..screen_evidence import compact, only
 from ..screen_risk import SPEND
 from ..settlement_watch import SettlementWindow
-from ..viewport import layout_of_frame
-from .closeup import SCALES, add_rows, read_difference, with_difference
-from .detail_guard import DEFAULT_MOTION_GUARD, PageMotionPolicy, unexplained
+from .detail_guard import DEFAULT_MOTION_GUARD, unexplained
 from .diff_motion import (
     GRID, NOISE, Cells, _areas, _box_cells, _cell_place, _overlap, _valid_overlay,
     changed_cells, lively_cells, new_strokes, patch_changed,
 )
 from .evidence import Control, Observation, PageCatalog, Risk, Sighting, Tracker
 from .ledger import PRESSED, Permit, StartBlocked, StartLedger, StartWithheld, LedgerError
+from .motion_policy import PageMotionPolicy
+from .observer import Observer, Outdated, Stopped
 from .purse import Purse
 from .recovery import Fault, FaultError, storage_failed
 
@@ -101,139 +101,9 @@ class Proof:
     at: float
 
 
-class Outdated(RuntimeError): pass
-class Stopped(RuntimeError): pass
-
-
 def _no_picture(exc: Exception) -> bool:
     return (isinstance(exc, (RuntimeError, OSError, ValueError)) and not storage_failed(exc)
             and not isinstance(exc, (Stopped, Outdated, LedgerError, StartBlocked, FaultError)))
-
-
-class Observer:
-    """Owns capture and OCR, and numbers every frame."""
-
-    SLOW = .5
-    QUICK = .18
-
-    def __init__(self, capture: Callable[[], Any], recognize: Callable[[Any], list], catalog: PageCatalog,
-                 clock, stopping: Callable[[], bool], *, parts: Callable[[Any, list, float], list | None] | None = None,
-                 roi: Callable[[Any, tuple[int, int, int, int]], list] | None = None,
-                 motion_policy: PageMotionPolicy = DEFAULT_MOTION_GUARD):
-        self._capture, self._recognize, self._parts, self._roi = capture, recognize, parts, roi
-        self.catalog, self.clock, self.stopping = catalog, clock, stopping
-        self.motion_policy = motion_policy
-        self.seq = 0
-        self.reading = math.inf
-
-    @property
-    def in_parts(self) -> bool:
-        return self.reading > self.QUICK
-
-    def check(self):
-        if self.stopping():
-            raise Stopped
-
-    def glance(self) -> Observation:
-        self.check()
-        began = self.clock.monotonic()
-        frame = self._capture()
-        self.check()
-        self.seq += 1
-        at = self.clock.monotonic()
-        return Observation(self.seq, began if at - began > self.SLOW else at, frame, done=at)
-
-    def look(self) -> Sighting:
-        return self.read(self.glance())
-
-    def read(self, shot: Observation) -> Sighting:
-        began = self.clock.monotonic()
-        rows = tuple(self._recognize(shot.frame))
-        finished = self.clock.monotonic()
-        self.reading = finished - began
-        self.check()
-        return self.catalog.read(replace(shot, rows=rows, complete=True, ocr_done=finished))
-
-    def identify(self, frame) -> Sighting:
-        rows = tuple(self._recognize(frame))
-        self.check()
-        return self.catalog.read(Observation(0, self.clock.monotonic(), frame, rows))
-
-    def _read_decision_rois(self, page: str | None, picture, places, ov) -> list[dict]:
-        rois = self.motion_policy.decision_rois(page)
-        if not rois or self._roi is None or not places or not hasattr(picture, "dtype"):
-            return []
-        new = []
-        h_img, w_img = picture.shape[:2]
-        place_fn = layout_of_frame(picture).bounds_ltrb_to_canvas
-        for _, area, anchor, v_anchor in rois:
-            rl, rt, rr, rb = place_fn(area, anchor, v_anchor=v_anchor)
-            cl, ct, cr, cb = max(0, round(rl)), max(0, round(rt)), min(w_img, round(rr)), min(h_img, round(rb))
-            if cr - cl < 8 or cb - ct < 8 or not any(_overlap(p, (cl, ct, cr - cl, cb - ct)) for p in places):
-                continue
-            found_roi = list(self._roi(picture, (cl, ct, cr - cl, cb - ct)) or ())
-            if ov is not None:
-                ol, ot, or_, ob = ov
-                found_roi = [row for row in found_roi if not (
-                    row.get("box") and ol <= row["box"][0] + row["box"][2] // 2 <= or_
-                    and ot <= row["box"][1] + row["box"][3] // 2 <= ob
-                )]
-            new = add_rows(new, found_roi)
-        return new
-
-    def reread(self, seen: Sighting, fresh: Observation, cells: Cells, *, faint=False,
-               self_moving: Cells = frozenset()) -> Sighting | None:
-        if self._parts is None:
-            return None
-        if not self.in_parts:
-            return self.read(fresh)
-        places = _areas(cells, fresh.frame.shape, [r["box"] for r in seen.obs.rows if r.get("box")])
-        rows = [r for r in seen.obs.rows if not any(_overlap(p, r.get("box")) for p in places)]
-        picture, height = fresh.frame, fresh.frame.shape[0]
-        ov = _valid_overlay(fresh.frame)
-        if ov is not None:
-            l, t, r, b = ov
-            picture = picture.copy()
-            picture[t:b, l:r] = 0
-        new = self._read_decision_rois(seen.page, picture, places, ov)
-        sm_places = tuple(_cell_place(c, fresh.frame.shape) for c in (cells & self_moving)) if self_moving else ()
-        if faint and places:
-            prev = seen.obs.frame
-            if (prev_ov := _valid_overlay(prev)) is not None or ov is not None:
-                prev = prev.copy()
-                for mask_rect in (prev_ov, ov):
-                    if mask_rect is not None:
-                        ml, mt, mr, mb = mask_rect
-                        prev[mt:mb, ml:mr] = 0
-            mute_diff = self.motion_policy.mute_diff_regions(seen, fresh.frame)
-            picture, places = with_difference(prev, picture, places, mute_diff=mute_diff)
-        for scale in SCALES if places else ():
-            began = self.clock.monotonic()
-            found = self._parts(picture, places, scale)
-            self.check()
-            if found is None:
-                if scale == SCALES[0]:
-                    return self.read(fresh)
-                break
-            if ov is not None:
-                l, t, r, b = ov
-                found = [row for row in found if not (
-                    row.get("box") and l <= row["box"][0] + row["box"][2] // 2 <= r
-                    and t <= row["box"][1] + row["box"][3] // 2 <= b
-                )]
-            new = add_rows(new, read_difference(found, height, self_moving_places=sm_places) if faint else found)
-            now = self.clock.monotonic()
-            elapsed = now - began
-            if now + elapsed - fresh.at > self.QUICK or now + 2.0 * elapsed - (fresh.done or fresh.at) > 0.22:
-                break
-        return self.catalog.read(replace(fresh, rows=(*rows, *new), complete=False, ocr_done=self.clock.monotonic()))
-
-    def shows(self, page: str, *, looks=5) -> bool:
-        for _ in range(looks):
-            if self.look().page == page:
-                return True
-            self.clock.sleep(.3)
-        return False
 
 
 class _LastCheck(SettlementWindow):
@@ -398,20 +268,37 @@ class Gateway:
         ocr_time = max(0.0, (obs.ocr_done or cap_done) - cap_done)
         return obs.at, ocr_time
 
+    def _reread_back(self, proof: Proof, request: Request, seen: Sighting, fresh: Observation,
+                     news: Cells, self_moving: Cells) -> Sighting | None:
+        if news - (lively_cells(seen) | self_moving):
+            return None
+        again = self.observer.reread(seen, fresh, news, faint=False, self_moving=self_moving,
+                                     starting=False, single_scale=True)
+        ctrl = request.target(again) if (again is not None and again.page == seen.page and again.key == seen.key) else None
+        if (ctrl is None or not ctrl.same(proof.target) or again.risk.level > POLICIES[Effect.BACK].risk
+                or again.risk.level > seen.risk.level or not (set(again.risk.words) <= set(seen.risk.words))):
+            return None
+        return again
+
     def _reread_changed(self, proof: Proof, request: Request, seen: Sighting, fresh: Observation, news: Cells, *,
                         moved: bool, offered: bool, starting: bool,
                         self_moving: Cells, stroke_moving: Cells) -> tuple[Sighting | None, str | None]:
         if offered or (starting and news - (lively_cells(seen) | self_moving)):
             return None, None
+        if request.effect is Effect.BACK and not moved:
+            if fast := self._reread_back(proof, request, seen, fresh, news, self_moving):
+                return fast, None
         if moved:
             x, y, w, h = proof.target.box
             news |= _box_cells((x, y, x + w, y + h), fresh.frame.shape)
         faint = self.observer.in_parts and bool(self._strokes(seen.obs.frame, fresh.frame, news, faint=True))
-        again = self.observer.reread(seen, fresh, news, faint=faint, self_moving=self_moving if starting else Cells())
+        again = self.observer.reread(seen, fresh, news, faint=faint, self_moving=self_moving, starting=starting)
         complete_proof = tuple(s for s in proof.read if s.complete)
         new = again and unexplained(seen, again, news, self._strokes, moving=stroke_moving if starting else Cells(),
                                     proof_frames=complete_proof, self_moving=self_moving if starting else Cells(),
                                     motion_policy=self.motion_policy)
+        if starting and new == "strokes" and again is not None and request.idle(again) and again.raw.level is Risk.CLEAR:
+            return again, None
         if new and not starting:
             art_moving, art_size = self._art(proof)
             new = unexplained(seen, again, news, self._strokes, art_moving | stroke_moving, art_size,

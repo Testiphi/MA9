@@ -9,7 +9,7 @@ the token card of a receipt. It cannot switch off a word for the whole frame.
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import IntEnum
 from functools import cached_property
 from types import MappingProxyType
@@ -33,6 +33,30 @@ class Risk(IntEnum):
 
 _SYMBOL = re.compile(r"[¥￥$€£]|\d(?:元|円)")
 _NOUN = re.compile(r"蓝币|代币|广告|礼包|门票|WATCHAD|TOKENS?|TICKETS?")
+_KEEP_TOP_EDGE_CHARS = re.compile(r"[\dA-Za-z\u4e00-\u9fff¥￥$€£¢₩₽+#!！×✕X<>]")
+
+
+def strip_system_edge_noise(rows: Iterable[Mapping], frame: Any) -> tuple[Mapping, ...]:
+    """Filter y=0 top-bezel OS/floating-dock handle emoji hallucinations without touching any text, digit, or currency."""
+    rows_tup = tuple(rows)
+    if frame is None or not rows_tup or not hasattr(frame, "shape"):
+        return rows_tup
+    from ..viewport import layout_of_frame
+
+    scale = layout_of_frame(frame).canvas_height / 720.0
+    max_top = round(4 * scale)
+    max_bottom = round(32 * scale)
+    kept: list[Mapping] = []
+    changed = False
+    for row in rows_tup:
+        box = row.get("box") if isinstance(row, Mapping) else None
+        txt = compact(row.get("text")) if isinstance(row, Mapping) else ""
+        if (box and len(box) == 4 and box[1] <= max_top and box[1] + box[3] <= max_bottom
+                and 0.0 <= confidence(row, 1.0) < 0.55 and txt and not _KEEP_TOP_EDGE_CHARS.search(txt)):
+            changed = True
+            continue
+        kept.append(row)
+    return tuple(kept) if changed else rows_tup
 
 
 @dataclass(frozen=True)
@@ -238,6 +262,10 @@ class PageCatalog:
                 raise ValueError(f"{page.name} covers unknown pages {sorted(unknown)}")
 
     def read(self, obs: Observation) -> Sighting:
+        if obs.frame is not None and obs.rows:
+            cleaned = strip_system_edge_noise(obs.rows, obs.frame)
+            if cleaned is not obs.rows:
+                obs = replace(obs, rows=cleaned)
         hits = []
         for spec in self.pages.values():
             try:

@@ -301,6 +301,10 @@ def _clock_tick_digit(row, before_rows, after_rows) -> bool:
                 diff_pairs = [(a, b) for a, b in zip(old_nums, new_nums) if a != b]
                 if any(digits in a or digits in b for a, b in diff_pairs):
                     return True
+                if len(digits) == 1 and diff_pairs:
+                    cboxes, _ = _clock_split_boxes(after_row["box"], after_text)
+                    if any(_overlap((cb[0], cb[1], cb[0] + cb[2], cb[1] + cb[3]), row.get("box")) for cb in cboxes):
+                        return True
                 if len(digits) == 2 and any(
                     len(a) == 2 and len(b) == 2 and digits[0] in (a[0], b[0]) and digits[1] in (a[1], b[1])
                     for a, b in diff_pairs

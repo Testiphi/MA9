@@ -208,8 +208,8 @@ def _pulsing(frame, start: Control | None) -> bool:
         return start is not None
     x, y = start.point
     b, g, r = (frame[y - 15:y + 15, x - 54:x + 54, i].astype(float) for i in range(3))
-    on_the_way = (b >= 30) & (b < 225) & (g >= 240) & (abs(r - 195 - (b - 18) * 60 / 237) <= 10)
-    return bool(on_the_way.size and on_the_way.mean() >= .65)
+    on_the_way = (b >= 26) & (b < 230) & (g >= 238) & (abs(r - 195 - (b - 18) * 60 / 237) <= 12)
+    return bool(on_the_way.size and on_the_way.mean() >= .35)
 
 
 def _fuel(obs: Observation, seen, start: Control | None, images: Path | None, read_part) -> list:

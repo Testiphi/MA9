@@ -162,8 +162,9 @@ def _rows_of(obs: Observation, words) -> tuple:
 
 
 def _milestone_token_preview(obs: Observation) -> tuple:
-    if (obs.frame is None or PRICE_OR_CONFIRMATION.search(obs.text)
-            or "系列赛" not in obs.text or "总计" not in obs.text):
+    is_mp = "系列赛" in obs.text and "总计" in obs.text
+    is_solo = "比赛奖励" in obs.text and "单人奖励" in obs.text
+    if obs.frame is None or PRICE_OR_CONFIRMATION.search(obs.text) or not (is_mp or is_solo):
         return ()
     from ..currency_guard import is_forbidden_purchase_visual
     from ..screen_risk import risk_words
@@ -173,26 +174,40 @@ def _milestone_token_preview(obs: Observation) -> tuple:
     layout = layout_of_frame(obs.frame)
     scale = layout.canvas_height / 720.0
     words = obs.evidence.words
-    area = layout.bounds_ltrb_to_canvas((1080, 230, 1230, 310), "right", v_anchor="center")
-    ribbon = only(w for w in obs.evidence.region(area, .65) if w.text == "蓝币")
-    if not ribbon:
+    bounds = (1080, 230, 1230, 310) if is_mp else (760, 225, 1265, 325)
+    area = layout.bounds_ltrb_to_canvas(bounds, "right", v_anchor="center")
+    ribbons = [w for w in words if "蓝币" in w.text]
+    if not ribbons or (is_mp and len(ribbons) != 1):
         return ()
     adj_y, adj_x = round(16 * scale), round(60 * scale)
-    if any(w is not ribbon and abs(w.y - ribbon.y) <= adj_y
-           and abs(w.x - ribbon.x) < (w.width + ribbon.width) / 2 + adj_x for w in words):
-        return ()
-    amount = only(w for w in words if w.score >= .85 and re.fullmatch(r"[1-9]\d{0,3}", w.text)
-                  and -100 * scale <= w.x - ribbon.x <= 20 * scale
-                  and 155 * scale <= w.y - ribbon.y <= 230 * scale)
-    if not amount:
-        return ()
-    y0, y1 = max(0, round(ribbon.y + 18 * scale)), min(obs.frame.shape[0], round(amount.y - 20 * scale))
-    x0, x1 = max(0, round(amount.x - 65 * scale)), min(obs.frame.shape[1], round(amount.x + 65 * scale))
-    if y1 - y0 < 30 or x1 - x0 < 40:
-        return ()
-    patch = obs.frame[y0:y1, x0:x1]
-    b, r = patch[:, :, 0].astype(int), patch[:, :, 2].astype(int)
-    return _rows_of(obs, [ribbon]) if float((((b - r) > 35) & (b > 80)).mean()) >= .65 else ()
+    pattern = r"蓝币" if is_mp else r"([1-9]\d{0,3})?蓝币"
+    for ribbon in ribbons:
+        match = re.fullmatch(pattern, ribbon.text)
+        if not match or not ribbon.inside(area):
+            return ()
+        prefix = match.group(1) if not is_mp else None
+        if any(w is not ribbon and abs(w.y - ribbon.y) <= adj_y
+               and abs(w.x - ribbon.x) < (w.width + ribbon.width) / 2 + adj_x for w in words):
+            return ()
+        amount = only(
+            w for w in words
+            if w.score >= .85
+            and (w.text == prefix if prefix else bool(re.fullmatch(r"[1-9]\d{0,3}", w.text)))
+            and (abs(w.x - ribbon.x) <= 35 * scale if prefix else -100 * scale <= w.x - ribbon.x <= 20 * scale)
+            and 115 * scale <= w.y - ribbon.y <= 230 * scale
+        )
+        if not amount:
+            return ()
+        top_off = (40 if prefix else 18) * scale
+        y0, y1 = max(0, round(ribbon.y + top_off)), min(obs.frame.shape[0], round(amount.y - 18 * scale))
+        x0, x1 = max(0, round(amount.x - 46 * scale)), min(obs.frame.shape[1], round(amount.x + 46 * scale))
+        if y1 - y0 < 28 or x1 - x0 < 40:
+            return ()
+        patch = obs.frame[y0:y1, x0:x1]
+        b, r = patch[:, :, 0].astype(int), patch[:, :, 2].astype(int)
+        if float((((b - r) > 35) & (b > 80)).mean()) < .65:
+            return ()
+    return _rows_of(obs, ribbons)
 
 
 def rewards(obs: Observation):
@@ -347,7 +362,7 @@ def promotion(obs: Observation, root: Path | None = None):
     if "晋级奖励" not in obs.text or "晋级宝箱" in obs.text or obs.frame is None:
         return None
     images = _storage(root).image_root if root else None
-    seen = promotion_card(Sample(obs.frame, list(obs.rows), None, None), images=images)
+    seen = promotion_card(Sample(obs.frame, obs.rows, None, None), images=images)
     if not seen:
         return None
     return PageRead((seen.league, seen.amount), dict(league=seen.league, blue_award=seen.amount),

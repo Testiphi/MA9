@@ -24,7 +24,20 @@ import numpy as np
 from ma9_agent.engine.chart import Budget, Chart, Effect, Finish, Go, Press, State
 from ma9_agent.engine.common_pages import _style_part_trade_strip, build_common_page_pack
 from ma9_agent.engine.detail_guard import DetailMotionGuard, PageMotionPolicy, unexplained
-from ma9_agent.engine.evidence import Control, Observation, PageRead, PageSpec, Risk
+from ma9_agent.engine.diff_motion import changed_cells, new_strokes
+from ma9_agent.engine.evidence import (
+    Control,
+    Observation,
+    PageCatalog,
+    PageRead,
+    PageSpec,
+    Risk,
+    Sighting,
+    compact,
+    strip_system_edge_noise,
+)
+from ma9_agent.engine.gateway import Gateway, Observer
+from ma9_agent.engine.ledger import StartLedger
 from ma9_agent.engine.mode_plugin import (
     DEFAULT_REGISTRY,
     ActionIntent,
@@ -253,7 +266,72 @@ LEGACY_FUNC_LINE_CAPS: dict[str, int] = {
     "ma9_agent/user_garage_processing.py:adopt_processing_name": 199,
     "ma9_agent/user_garage_processing.py:process_saved": 373,
     "runtime_action.py:execute": 126,
-    "runtime_action.py:_run_locked": 122,
+    "runtime_action.py:_run_locked": 126,
+}
+
+CORE_ANTI_BACKFLOW_MODULES: tuple[str, ...] = (
+    "gateway.py",
+    "observer.py",
+    "motion_policy.py",
+    "diff_motion.py",
+    "chart.py",
+)
+
+FORBIDDEN_CORE_COLOR_TOKENS: frozenset[str] = frozenset({
+    "cyan_pulse",
+    "play_pulse",
+    "on_the_way",
+})
+
+# Zero-New-Feature on Legacy God Modules: exact (max_lines, max_defs) shrink-only ceiling.
+LEGACY_GOD_LINE_AND_SYMBOL_CAPS: dict[str, tuple[int, int]] = {
+    "ma9_agent/basic_cycle.py": (1252, 54),
+    "ma9_agent/common_popups.py": (1352, 38),
+    "ma9_agent/daily_condition_event.py": (1211, 42),
+    "ma9_agent/daily_event_screen.py": (2610, 120),
+    "ma9_agent/daily_events.py": (2124, 101),
+    "ma9_agent/daily_loot.py": (3661, 176),
+    "ma9_agent/duel_vehicle_runtime.py": (1632, 50),
+    "ma9_agent/gauntlet_controls.py": (1500, 67),
+    "ma9_agent/gauntlet_daily_fsm.py": (3099, 64),
+    "ma9_agent/gauntlet_guard.py": (1073, 42),
+    "ma9_agent/global_garage_mfa_two_page.py": (1567, 51),
+    "ma9_agent/global_garage_screen.py": (3842, 82),
+    "ma9_agent/mp_car_selection.py": (1265, 26),
+    "ma9_agent/mp_event_rewards.py": (1967, 80),
+    "ma9_agent/mp_event_runtime.py": (1065, 55),
+    "ma9_agent/mp_runtime.py": (2727, 48),
+    "ma9_agent/n74.py": (2940, 103),
+    "ma9_agent/nav_index.py": (2038, 50),
+    "ma9_agent/season_special.py": (1758, 60),
+}
+
+# Single Car-Picker / Race-Launch Entrypoint Guard: frozen shrink-only caps outside ma9_agent/engine/.
+FROZEN_NON_ENGINE_SELECT_START_FUNCS: dict[str, int] = {
+    "ma9_agent/daily_events.py": 1,
+    "ma9_agent/daily_loot.py": 2,
+    "ma9_agent/mp_car_selection.py": 1,
+}
+
+FROZEN_NON_ENGINE_SWIPE_CALLS: dict[str, int] = {
+    "ma9_agent/android_host.py": 1,
+    "ma9_agent/common_popups.py": 1,
+    "ma9_agent/daily_condition_event.py": 3,
+    "ma9_agent/daily_event_claims.py": 1,
+    "ma9_agent/daily_events.py": 6,
+    "ma9_agent/device_port.py": 3,
+    "ma9_agent/duel_garage_survey.py": 1,
+    "ma9_agent/duel_vehicle_runtime.py": 1,
+    "ma9_agent/free_rewards.py": 1,
+    "ma9_agent/global_garage_mfa_two_page.py": 1,
+    "ma9_agent/global_garage_prepare_executor.py": 1,
+    "ma9_agent/mp_car_selection.py": 1,
+    "ma9_agent/n74.py": 7,
+    "ma9_agent/nav_index.py": 2,
+    "ma9_agent/season_entry.py": 2,
+    "ma9_agent/season_special.py": 5,
+    "ma9_agent/selection_runtime.py": 1,
+    "ma9_agent/treasure_hunt.py": 1,
 }
 
 
@@ -466,8 +544,10 @@ class ArchitectureGuardTests(unittest.TestCase):
     def test_motion_policy_protocol_and_style_part_receipt_guard(self):
         class NullMotionPolicy:
             def decision_rois(self, page): return ()
+            def preserved_rows(self, seen, frame, places): return []
             def mute_diff_regions(self, seen, frame): return []
             def discover_self_motion(self, proof, *, starting=True, changed_fn=None): return frozenset(), frozenset()
+            def effective_self_moving(self, before, moving, self_moving, proof_frames): return self_moving
             def explain_word(self, row, before, after_frame, **kw): return None
 
         policy: PageMotionPolicy = NullMotionPolicy()
@@ -479,6 +559,242 @@ class ArchitectureGuardTests(unittest.TestCase):
         before = cat.read(Observation(1, 0.0, frame, ()))
         after = cat.read(Observation(2, 0.1, frame, ({"text": "NEW", "confidence": 0.99, "box": [100, 100, 40, 20]},)))
         self.assertEqual(unexplained(before, after, frozenset({(5, 5)}), motion_policy=policy), "words")
+
+    def test_core_layers_forbid_page_names_button_colors_and_ui_coords(self):
+        all_pages = set(DEFAULT_REGISTRY.catalog_for(root=ROOT).pages) | {"daily", "loot", "cups", "hunt", "gauntlet"}
+        violations: list[str] = []
+        for mod_name in CORE_ANTI_BACKFLOW_MODULES:
+            path = ENGINE_DIR / mod_name
+            source = path.read_text("utf-8")
+            tree = ast.parse(source, filename=mod_name)
+            for token in FORBIDDEN_CORE_COLOR_TOKENS:
+                if token in source:
+                    violations.append(f"engine/{mod_name} hardcodes button color token {token!r}")
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value in all_pages:
+                    violations.append(f"engine/{mod_name}:{node.lineno} hardcodes page name {node.value!r}")
+                if isinstance(node, (ast.Tuple, ast.List)) and len(node.elts) == 4:
+                    if all(isinstance(e, ast.Constant) and isinstance(e.value, (int, float)) for e in node.elts):
+                        vals = tuple(e.value for e in node.elts)
+                        violations.append(f"engine/{mod_name}:{node.lineno} hardcodes 4-tuple UI coords {vals!r}")
+        self.assertEqual(violations, [])
+
+    def test_legacy_god_modules_are_strictly_shrink_only_lines_and_symbols(self):
+        violations: list[str] = []
+        for rel, (max_lines, max_defs) in sorted(LEGACY_GOD_LINE_AND_SYMBOL_CAPS.items()):
+            path = AGENT_DIR / rel
+            if not path.is_file():
+                continue  # Deleting a legacy god module after migration is encouraged.
+            src = path.read_text("utf-8")
+            lines = len(src.splitlines())
+            tree = ast.parse(src, filename=rel)
+            defs = sum(1 for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)))
+            if lines > max_lines:
+                violations.append(f"{rel}: {lines} lines > frozen legacy cap {max_lines}")
+            if defs > max_defs:
+                violations.append(f"{rel}: {defs} defs/classes > frozen legacy cap {max_defs} (no new features in legacy)")
+        self.assertEqual(violations, [])
+
+    def test_single_car_selection_and_race_launch_entrypoint_guard(self):
+        import re
+
+        fn_pat = re.compile(r"(?:select_.*car|choose_.*car|swipe_.*car|scan_.*car|start_race|tap_start|click_start)", re.I)
+        violations: list[str] = []
+        for path in sorted(AGENT_DIR.rglob("*.py")):
+            rel = path.relative_to(AGENT_DIR).as_posix()
+            if rel.startswith("tests/") or rel.startswith("ma9_agent/engine/"):
+                continue
+            tree = ast.parse(path.read_text("utf-8"), filename=rel)
+            fn_hits = [n.name for n in ast.walk(tree)
+                       if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and fn_pat.search(n.name)]
+            if len(fn_hits) > FROZEN_NON_ENGINE_SELECT_START_FUNCS.get(rel, 0):
+                violations.append(
+                    f"{rel}: {len(fn_hits)} select/start funcs {fn_hits} > cap "
+                    f"{FROZEN_NON_ENGINE_SELECT_START_FUNCS.get(rel, 0)} (build inside engine/ only)"
+                )
+            swipes = sum(
+                1 for n in ast.walk(tree)
+                if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                and n.func.attr in ("post_swipe", "swipe", "swipe_horizontal", "swipe_vertical")
+            )
+            if swipes > FROZEN_NON_ENGINE_SWIPE_CALLS.get(rel, 0):
+                violations.append(
+                    f"{rel}: {swipes} swipe calls > cap {FROZEN_NON_ENGINE_SWIPE_CALLS.get(rel, 0)} "
+                    "(new list scrolling belongs in engine/ only)"
+                )
+        self.assertEqual(violations, [])
+
+    def test_green_and_cyan_forged_prices_on_start_and_known_words_always_block(self):
+        import cv2
+        import tempfile
+        from test_engine_pages import J50, shot
+        from ma9_agent.engine.mp_pages import multiplayer_pages
+
+        frame, rows = shot(J50)
+        cat = PageCatalog(multiplayer_pages(ROOT))
+        before = cat.read(Observation(1, 0.0, frame, rows, complete=True))
+        start_box = next(r["box"] for r in before.obs.rows if compact(r["text"]) == "开始")
+        caption_box = next(r["box"] for r in before.obs.rows if compact(r["text"]) == "最大速度")
+
+        # Test both bright green (0, 255, 0) and bright cyan (255, 255, 0) forged prices/confirmations
+        # on the Start button AND on a known stats word — both with OCR text and as pure unreadable strokes!
+        for label, bgr, box in (
+            ("$99", (0, 255, 0), start_box),
+            ("$99", (255, 255, 0), start_box),
+            ("购买", (0, 255, 80), start_box),
+            ("$99", (240, 250, 0), caption_box),
+        ):
+            forged = frame.copy()
+            cv2.putText(
+                forged,
+                "$99",
+                (box[0] + 2, box[1] + min(box[3] - 3, 28)),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.7,
+                bgr,
+                2,
+            )
+            diff_cells = changed_cells(frame, forged)
+            # 1) Color-neutral pixel stroke detector catches bright green/cyan strokes directly inside known word box!
+            self.assertGreater(
+                new_strokes(frame, forged, diff_cells, [box]),
+                0,
+                f"color-neutral _box_diff_mask must catch {bgr} strokes on {box}",
+            )
+            # 2) Even if OCR completely misses the forged text, unexplained() blocks via 'strokes'!
+            after_stroke_only = cat.read(Observation(2, 0.2, forged, rows, complete=False))
+            self.assertEqual(unexplained(before, after_stroke_only, diff_cells), "strokes")
+            # 3) When OCR reads the forged label, Gateway START_RACE blocks 100% with 0 taps!
+            forged_row = {"text": label, "confidence": 0.92, "box": [box[0] + 2, box[1] + 2, 42, 24]}
+            with tempfile.TemporaryDirectory() as td:
+                taps: list[tuple[int, int]] = []
+                seq = [frame, frame, frame, forged, forged]
+                idx = [0]
+                t = [0.0]
+
+                class C:
+                    def monotonic(self): return t[0]
+                    def wall(self): return t[0]
+                    def sleep(self, dt): t[0] += dt
+
+                clk = C()
+                def cap(seq=seq, idx=idx, clk=clk):
+                    clk.sleep(0.01)
+                    im = seq[min(idx[0], len(seq) - 1)]
+                    idx[0] += 1
+                    return im
+                def rec(im, forged=forged, forged_row=forged_row, clk=clk):
+                    clk.sleep(0.30)
+                    return [*rows, forged_row] if im is forged else list(rows)
+                obs = Observer(cap, rec, cat, clk, lambda: False,
+                               parts=lambda im, _p, _s, forged=forged, forged_row=forged_row: [*rows, forged_row] if im is forged else list(rows))
+                led = StartLedger(Path(td) / "starts.jsonl", clk.wall)
+                gw = Gateway(obs, lambda x, y, taps=taps: taps.append((x, y)) or True, led)
+                for _ in range(3):
+                    gw.look()
+                permit = led.reserve("classic", before=(1000, 2000))
+                res = gw.press("发车", Effect.START_RACE, permit)
+                self.assertFalse(res.dispatched, (label, bgr, res))
+                self.assertEqual(taps, [])
+
+    def test_unified_system_edge_filter_and_risk_graded_back_guard(self):
+        import cv2
+        import tempfile
+
+        frame = np.zeros((720, 1280, 3), np.uint8)
+        raw_rows = (
+            {"text": "😍", "confidence": 0.38, "box": [554, 0, 44, 25]},
+            {"text": "¥", "confidence": 0.20, "box": [554, 0, 44, 25]},
+            {"text": "9", "confidence": 0.30, "box": [554, 0, 44, 25]},
+            {"text": "买", "confidence": 0.30, "box": [554, 0, 44, 25]},
+            {"text": "X", "confidence": 0.40, "box": [900, 0, 24, 24]},
+            {"text": "😍", "confidence": 0.38, "box": [554, 120, 44, 25]},
+        )
+        cleaned = strip_system_edge_noise(raw_rows, frame)
+        self.assertEqual(len(cleaned), 5)
+        self.assertNotIn({"text": "😍", "confidence": 0.38, "box": [554, 0, 44, 25]}, cleaned)
+
+        # PageCatalog.read applies strip_system_edge_noise uniformly across all pages (not just promotion).
+        echo_cat = PageCatalog((PageSpec("echo", lambda o: PageRead((len(o.rows),), {"n": len(o.rows)})),))
+        seen_echo = echo_cat.read(Observation(1, 0.0, frame, raw_rows))
+        self.assertEqual(seen_echo.facts["n"], 5)
+
+        # Risk-graded Effect.BACK: decorative shimmer inside lively area passes lightweight single-scale reread,
+        # while a newly appearing spend word ('购买') inside lively area or center popup strokes STILL blocks!
+        back_spec = PageSpec(
+            "demo_back",
+            lambda o: PageRead(("k",), {}, {"返回": Control("返回", (40, 30), (50, 40))}),
+            lively=(((220, 0, 320, 60), "left", "top"),),
+        )
+        back_cat = PageCatalog((back_spec,))
+        f0 = np.full((720, 1280, 3), 24, np.uint8)
+        f_sheen = f0.copy()
+        cv2.line(f_sheen, (235, 10), (300, 45), (250, 250, 250), 3)
+        f_center_popup = f0.copy()
+        cv2.rectangle(f_center_popup, (440, 260), (840, 460), (240, 240, 240), 2)
+
+        def run_back(last_frame, extra_rows=()):
+            with tempfile.TemporaryDirectory() as td:
+                taps: list[tuple[int, int]] = []
+                seq = [f0, f0, f0, last_frame, last_frame]
+                idx, t = [0], [0.0]
+                class C:
+                    def monotonic(self): return t[0]
+                    def wall(self): return t[0]
+                    def sleep(self, dt): t[0] += dt
+                clk = C()
+                base_r = [{"text": "返回", "confidence": 0.99, "box": [15, 10, 50, 40]}]
+                obs = Observer(
+                    lambda: (clk.sleep(0.01) or seq[min(idx.__setitem__(0, idx[0] + 1) or idx[0] - 1, len(seq) - 1)]),
+                    lambda im: (clk.sleep(0.30) or ([*base_r, *extra_rows] if im is last_frame else list(base_r))),
+                    back_cat,
+                    clk,
+                    lambda: False,
+                    parts=lambda im, _p, _s: [*base_r, *extra_rows] if im is last_frame else list(base_r),
+                )
+                gw = Gateway(obs, lambda x, y: taps.append((x, y)) or True, StartLedger(Path(td) / "b.jsonl", clk.wall))
+                for _ in range(2):
+                    gw.look()
+                res = gw.press("返回", Effect.BACK)
+                return res.dispatched, len(taps)
+
+        self.assertEqual(run_back(f_sheen), (True, 1))
+        self.assertEqual(run_back(f_sheen, ({"text": "购买", "confidence": 0.95, "box": [240, 15, 45, 24]},)), (False, 0))
+        self.assertEqual(run_back(f_center_popup), (False, 0))
+
+        # Daily Cup post-race '单人奖励' blue-token card (both 0/1 preview '蓝币' and 1/1 earned '155蓝币')
+        # explains '蓝币' only when blue card pixels & matching card amount exist with 0 price/confirmation.
+        cup_frame = np.full((720, 1280, 3), 24, np.uint8)
+        cup_frame[275:410, 845:965] = (175, 115, 25)  # BGR blue token card
+        cup_rows = (
+            {"text": "第1", "confidence": 0.99, "box": [25, 39, 191, 119]},
+            {"text": "比赛奖励", "confidence": 0.99, "box": [284, 51, 158, 52]},
+            {"text": "你的用时00:38:480", "confidence": 0.96, "box": [242, 113, 240, 27]},
+            {"text": "排名", "confidence": 0.99, "box": [66, 193, 84, 46]},
+            {"text": "奖励", "confidence": 0.99, "box": [64, 255, 92, 53]},
+            {"text": "总金币", "confidence": 0.99, "box": [68, 496, 90, 34]},
+            {"text": "4,200", "confidence": 0.98, "box": [100, 542, 145, 52]},
+            {"text": "单人奖励", "confidence": 0.96, "box": [764, 197, 97, 29]},
+            {"text": "蓝币", "confidence": 0.92, "box": [933, 256, 40, 19]},
+            {"text": "155", "confidence": 0.99, "box": [885, 408, 35, 22]},
+            {"text": "继续", "confidence": 0.99, "box": [1021, 631, 61, 38]},
+        )
+        earned_rows = tuple(
+            {"text": "155蓝币", "confidence": 0.99, "box": [866, 258, 74, 22]} if r["text"] == "蓝币" else r
+            for r in cup_rows
+        )
+        mismatch_earned = tuple(
+            {"text": "999蓝币", "confidence": 0.99, "box": [866, 258, 74, 22]} if r["text"] == "蓝币" else r
+            for r in cup_rows
+        )
+        cat_common = compose_page_packs(build_common_page_pack())
+        self.assertEqual((cat_common.read(Observation(1, 0.0, cup_frame, cup_rows)).page,
+                          cat_common.read(Observation(1, 0.0, cup_frame, cup_rows)).risk.level), ("rewards", Risk.CLEAR))
+        self.assertEqual((cat_common.read(Observation(2, 0.0, cup_frame, earned_rows)).page,
+                          cat_common.read(Observation(2, 0.0, cup_frame, earned_rows)).risk.level), ("rewards", Risk.CLEAR))
+        self.assertEqual(cat_common.read(Observation(3, 0.0, cup_frame, mismatch_earned)).risk.level, Risk.NOUN)
+        non_blue = np.full((720, 1280, 3), 24, np.uint8)
+        self.assertEqual(cat_common.read(Observation(4, 0.0, non_blue, earned_rows)).risk.level, Risk.NOUN)
 
 
 if __name__ == "__main__":

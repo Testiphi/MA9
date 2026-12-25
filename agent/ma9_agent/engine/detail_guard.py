@@ -9,17 +9,17 @@ from __future__ import annotations
 from difflib import SequenceMatcher
 from itertools import combinations, product
 import re
-from typing import Any, Callable, Mapping, Protocol
+from typing import Any, Callable, Mapping
 
 from ..screen_evidence import compact, confidence
 from ..viewport import layout_of_frame
 from .closeup import one_place
 from .diff_motion import (
-    GRID, NOISE, Cells, _CLOCK, _DIGIT_OR_CURRENCY, _box_cells, _cell_place, _clock_split_boxes,
-    _clock_tick_digit, _crisp_step_cells, _dilate_cells, _is_crop_edge_jitter, _is_icon_glyph,
-    _is_pure_symbol, _merged_existing_word, _overlap, changed_cells, new_strokes,
+    GRID, Cells, _DIGIT_OR_CURRENCY, _box_cells, _crisp_step_cells, _dilate_cells,
+    _is_pure_symbol, _overlap, changed_cells, new_strokes,
 )
 from .evidence import Risk, Sighting, assess_risk
+from .motion_policy import PageMotionPolicy, reconcile_changed_frame
 
 _SPENDING_WORDS = re.compile(
     r"[¥￥$€£]|买|购|充值|充能|补充|补油|补票|加油|燃料|油|票|蓝币|代币|点券|现金|金币|价|支付|付款|消耗|花费|"
@@ -50,34 +50,20 @@ _TICKET_START_RE = re.compile(r"^开始[A今令4]?([012])?$")
 
 DETAIL_DECISION_ROIS: tuple[tuple[str, tuple[int, int, int, int], str, str], ...] = (
     ("start", (968, 602, 1248, 698), "right", "bottom"),
-    ("fuel", (458, 604, 716, 700), "center", "bottom"),
-    ("touchdrive", (780, 606, 968, 700), "right", "bottom"),
-    ("wallet", (636, 8, 998, 60), "right", "top"),
-    ("score", (840, 112, 1050, 168), "right", "top"),
+    ("fuel", (495, 642, 595, 696), "center", "bottom"),
 )
 
 # Critical controls, decision numbers, and modal popup core on detail: NEVER auto-exempted as decorative self-motion.
 _DETAIL_PROTECTED_ZONES: tuple[tuple[tuple[int, int, int, int], str, str], ...] = (
     ((0, 0, 96, 72), "left", "top"),
     ((540, 22, 598, 58), "right", "top"),
-    ((636, 10, 996, 58), "right", "top"),
+    ((644, 10, 996, 58), "right", "top"),
     ((830, 105, 1148, 435), "right", "top"),
     ((75, 235, 1280, 595), "stretch", "center"),
     ((495, 636, 605, 700), "center", "bottom"),
-    ((785, 636, 972, 700), "right", "bottom"),
+    ((785, 636, 958, 700), "right", "bottom"),
     ((972, 602, 1250, 700), "right", "bottom"),
 )
-
-
-class PageMotionPolicy(Protocol):
-    """Injectable page-level ROI & self-motion policy so Gateway stays free of page-specific special cases."""
-
-    def decision_rois(self, page: str | None) -> tuple[tuple[str, tuple[int, int, int, int], str, str], ...]: ...
-    def mute_diff_regions(self, seen: Sighting, frame: Any) -> list[tuple[int, int, int, int]]: ...
-    def discover_self_motion(self, proof: Any, *, starting: bool = True,
-                             changed_fn: Callable[..., Cells] = changed_cells) -> tuple[Cells, Cells]: ...
-    def explain_word(self, row: Mapping[str, Any], before: Sighting, after_frame: Any, *,
-                     moving_places: Any, self_moving_places: Any, proof_frames: tuple[Sighting, ...]) -> str | None: ...
 
 
 def _detail_peripheral_envelope(frame) -> Cells:
@@ -304,21 +290,25 @@ def _is_detail_badge_noise(row, before: Sighting, after_frame, moving_places) ->
     raw = compact(row.get("text"))
     box = row.get("box")
     if (before.page != "detail" or not raw or not box or len(box) != 4
-            or _DIGIT_OR_CURRENCY.search(raw) or assess_risk([row]).level is not Risk.CLEAR
+            or re.search(r"\d{2}|[¥￥$€£]", raw) or assess_risk([row]).level is not Risk.CLEAR
             or not hasattr(after_frame, "shape")):
         return False
     conf = confidence(row, 1.0)
     layout = layout_of_frame(after_frame)
     cx, cy = box[0] + box[2] / 2, box[1] + box[3] / 2
-    ml, mt, mr, mb = layout.bounds_ltrb_to_canvas((16, 298, 60, 344), "left", v_anchor="center")
-    if ml <= cx <= mr and mt <= cy <= mb:
-        return len(raw) == 1 and conf < 0.50 and bool(moving_places) and any(_overlap(p, box) for p in moving_places)
     bl, bt, br, bb = layout.bounds_ltrb_to_canvas((170, 160, 218, 196), "left", v_anchor="top")
     if bl <= cx <= br and bt <= cy <= bb:
         return (not _CJK.search(raw) and len(raw) <= 3 and raw.upper() not in _BAD_SHORT_ASCII and conf < 0.60
                 and any(old.get("box") and one_place(row, old) and confidence(old, 1.0) < 0.60
-                        and not _DIGIT_OR_CURRENCY.search(compact(old.get("text")))
+                        and not re.search(r"\d{2}|[¥￥$€£]", compact(old.get("text")))
                         for old in before.obs.rows))
+    if _DIGIT_OR_CURRENCY.search(raw):
+        return False
+    ml, mt, mr, mb = layout.bounds_ltrb_to_canvas((0, 268, 62, 376), "left", v_anchor="center")
+    if ml <= cx <= mr and mt <= cy <= mb:
+        if _is_pure_symbol(raw) or raw in _SHUTTER_GLYPHS:
+            return True
+        return len(raw) == 1 and conf < 0.50 and bool(moving_places) and any(_overlap(p, box) for p in moving_places)
     al, at, ar, ab = layout.bounds_ltrb_to_canvas((60, 78, 170, 176), "left", v_anchor="top")
     if al <= cx <= ar and at <= cy <= ab:
         if raw in {"图纸", "八", "入", "人"} and box[3] <= round(15 * (layout.canvas_height / 720.0)):
@@ -328,26 +318,35 @@ def _is_detail_badge_noise(row, before: Sighting, after_frame, moving_places) ->
 
 
 def _is_marquee_scroll(raw: str, ml: float, mt: float, mr: float, mb: float,
-                       before: Sighting, proof_frames: tuple[Sighting, ...]) -> bool:
-    clean = _clean_marquee_text(raw, min_letters=2)
+                       before: Sighting, proof_frames: tuple[Sighting, ...], layout=None) -> bool:
+    clean = _clean_marquee_text(raw, min_letters=1)
     if not clean:
         return False
+    cl, ct, cr, cb = layout.bounds_ltrb_to_canvas((60, 160, 170, 204), "left", v_anchor="top") if layout else (0, 0, 0, 0)
     has_before_title = False
     long_titles: set[str] = set()
     for frame_s in (before, *(s for s in proof_frames if s is not before)):
+        frame_parts: list[str] = []
         for old in frame_s.obs.rows:
             obox = old.get("box")
             if not obox or len(obox) != 4 or assess_risk([old]).level is not Risk.CLEAR:
                 continue
             ocx, ocy = obox[0] + obox[2] / 2, obox[1] + obox[3] / 2
+            otext = compact(old.get("text")).upper()
+            if cl <= ocx <= cr and ct <= ocy <= cb:
+                if mlong := _clean_marquee_text(otext, min_letters=6):
+                    long_titles.add(mlong)
             if not (ml <= ocx <= mr and mt <= ocy <= mb):
                 continue
-            otext = compact(old.get("text")).upper()
+            if ofrag := _clean_marquee_text(otext, min_letters=1):
+                frame_parts.append(ofrag)
             if frame_s is before and _clean_marquee_text(otext, min_letters=2):
                 has_before_title = True
             if olong := _clean_marquee_text(otext, min_letters=6):
                 long_titles.add(olong)
-    if not long_titles:
+        if joined := _clean_marquee_text("".join(frame_parts), min_letters=6):
+            long_titles.add(joined)
+    if not long_titles or not has_before_title:
         return False
     letters = "".join(ch for ch in clean if "A" <= ch <= "Z")
     long_letters = ["".join(ch for ch in t if "A" <= ch <= "Z") for t in long_titles]
@@ -411,9 +410,9 @@ def _is_car_title_scroll(row, before: Sighting, after_frame, proof_frames: tuple
         return False
     layout = layout_of_frame(after_frame)
     cx, cy = box[0] + box[2] / 2, box[1] + box[3] / 2
-    ml, mt, mr, mb = layout.bounds_ltrb_to_canvas((165, 118, 445, 166), "left", v_anchor="top")
+    ml, mt, mr, mb = layout.bounds_ltrb_to_canvas((165, 116, 462, 166), "left", v_anchor="top")
     if ml <= cx <= mr and mt <= cy <= mb:
-        return _is_marquee_scroll(raw, ml, mt, mr, mb, before, proof_frames)
+        return _is_marquee_scroll(raw, ml, mt, mr, mb, before, proof_frames, layout)
     cl, ct, cr, cb = layout.bounds_ltrb_to_canvas((60, 78, 170, 204), "left", v_anchor="top")
     if cl <= cx <= cr and ct <= cy <= cb and box[3] <= round(17 * (layout.canvas_height / 720.0)):
         return _is_mini_card_shimmer(row, raw, layout, cl, ct, cr, cb, before, proof_frames)
@@ -426,10 +425,22 @@ class DetailMotionGuard:
     def decision_rois(self, page: str | None) -> tuple[tuple[str, tuple[int, int, int, int], str, str], ...]:
         return DETAIL_DECISION_ROIS if page == "detail" else ()
 
+    def preserved_rows(self, seen: Sighting, frame: Any, places: Any) -> list[dict]:
+        score = seen.facts.get("score")
+        if seen.page != "detail" or type(score) is not int or not hasattr(frame, "shape"):
+            return []
+        formatted = f"{score:,}"
+        if any(compact(r.get("text")) in (formatted, str(score)) for r in seen.obs.rows):
+            return []
+        sbox = [round(v) for v in layout_of_frame(frame).roi_xywh_to_canvas((945, 122, 92, 34), "right", v_anchor="top")]
+        if any(_overlap(p, sbox) for p in places):
+            return []
+        return [{"text": formatted, "confidence": 1.0, "box": sbox}]
+
     def mute_diff_regions(self, seen: Sighting, frame: Any) -> list[tuple[int, int, int, int]]:
         if seen.page != "detail" or not hasattr(frame, "shape"):
             return []
-        ml, mt, mr, mb = layout_of_frame(frame).bounds_ltrb_to_canvas((165, 118, 445, 166), "left", v_anchor="top")
+        ml, mt, mr, mb = layout_of_frame(frame).bounds_ltrb_to_canvas((165, 116, 462, 166), "left", v_anchor="top")
         if any(r.get("box") and len(r["box"]) == 4
                and ml <= r["box"][0] + r["box"][2] / 2 <= mr and mt <= r["box"][1] + r["box"][3] / 2 <= mb
                and _clean_marquee_text(compact(r.get("text")).upper(), min_letters=6)
@@ -446,26 +457,33 @@ class DetailMotionGuard:
     ) -> tuple[Cells, Cells]:
         if proof.seen.page != "detail":
             return Cells(), Cells()
-        frames = [seen.obs for seen in proof.read if seen.complete][-4:]
+        frames = [seen.obs for seen in proof.read if seen.complete][:4]
         if len(frames) < (3 if starting else 2) or not hasattr(frames[0].frame, "dtype"):
             return Cells(), Cells()
         shape = frames[0].frame.shape
         envelope = _detail_peripheral_envelope(frames[0].frame)
         if not envelope:
             return Cells(), Cells()
+        place = layout_of_frame(frames[0].frame).bounds_ltrb_to_canvas
+        periodic = (_box_cells(place((60, 78, 170, 204), "left", v_anchor="top"), shape)
+                    | _box_cells(place((168, 156, 306, 204), "left", v_anchor="top"), shape)
+                    | _box_cells(place((364, 0, 392, 26), "left", v_anchor="top"), shape)
+                    | _box_cells(place((600, 0, 628, 26), "left", v_anchor="top"), shape)
+                    | _box_cells(place((0, 268, 62, 376), "left", v_anchor="center"), shape)) & envelope
+        if self.mute_diff_regions(proof.seen, frames[0].frame):
+            periodic |= _box_cells(place((165, 116, 462, 166), "left", v_anchor="top"), shape) & envelope
         detect = (lambda a, b: changed_cells(a, b, limit=5.0, level=8, strokes=3)) if changed_fn is changed_cells else changed_fn
         raw_changed = Cells().union(*(detect(a.frame, b.frame) & envelope for a, b in combinations(frames, 2)))
-        if not raw_changed:
+        if not raw_changed and not periodic:
             return Cells(), Cells()
-        self_moving = set(_dilate_cells(raw_changed, envelope))
-        place = layout_of_frame(frames[0].frame).bounds_ltrb_to_canvas
+        self_moving = set(_dilate_cells(raw_changed, envelope)) | set(periodic)
         crown_cells = _box_cells(place((228, 0, 316, 60), "left", v_anchor="top"), shape)
         for widget_area, anchor, vertical in (
             ((60, 78, 170, 204), "left", "top"),
-            ((170, 118, 440, 164), "left", "top"),
+            ((165, 116, 462, 166), "left", "top"),
             ((168, 156, 290, 206), "left", "top"),
             ((472, 138, 566, 226), "left", "top"),
-            ((18, 298, 62, 344), "left", "center"),
+            ((16, 268, 62, 346), "left", "center"),
             ((1156, 100, 1220, 160), "right", "top"),
         ):
             wcells = _box_cells(place(widget_area, anchor, v_anchor=vertical), shape) & envelope
@@ -478,6 +496,12 @@ class DetailMotionGuard:
         )
         return sm_frozen, stroke_moving
 
+    def effective_self_moving(self, before: Sighting, moving: Cells, self_moving: Cells,
+                              proof_frames: tuple[Sighting, ...]) -> Cells:
+        if self_moving:
+            return self_moving
+        return moving if before.page == "detail" and len(proof_frames) >= 3 else Cells()
+
     def explain_word(
         self,
         row: Mapping[str, Any],
@@ -489,7 +513,8 @@ class DetailMotionGuard:
         proof_frames: tuple[Sighting, ...],
     ) -> str | None:
         if (_same_ticketed_start_button(row, before, after_frame)
-                or _same_top_bar_balance(row, before.obs.rows, after_frame)):
+                or _same_top_bar_balance(row, before.obs.rows, after_frame)
+                or _static_icon_jitter(before, after_frame, row)):
             return "known"
         if (_is_store_toggle(row, before.obs.rows, after_frame)
                 or _is_car_title_scroll(row, before, after_frame, proof_frames)):
@@ -507,59 +532,9 @@ DEFAULT_MOTION_GUARD: PageMotionPolicy = DetailMotionGuard()
 def unexplained(before: Sighting, after: Sighting, cells: Cells, strokes=new_strokes, moving=Cells(), size=0,
                 *, allow_icon_jitter: bool = False, proof_frames: tuple[Sighting, ...] = (),
                 self_moving: Cells = Cells(), motion_policy: PageMotionPolicy = DEFAULT_MOTION_GUARD) -> str | None:
-    """What a newer picture shows in the places that changed, and the older frame does not account for."""
-    places = [_cell_place(cell, after.obs.frame.shape) for cell in cells]
-    moving_places = [_cell_place(cell, after.obs.frame.shape) for cell in moving] if moving else ()
-    eff_self_moving = self_moving if self_moving else (moving if before.page == "detail" and len(proof_frames) >= 3 else Cells())
-    self_moving_places = [_cell_place(cell, after.obs.frame.shape) for cell in eff_self_moving] if eff_self_moving else ()
-    words = [r for r in after.obs.rows if r.get("box") and not 0 <= confidence(r, 1.0) < NOISE
-             and any(_overlap(place, r["box"]) for place in places)]
-
-    text = lambda row: _CLOCK.sub("#", compact(row.get("text")).upper())
-    known_boxes, clock_boxes = [], []
-    accounted = 0
-    for row in words:
-        if any(text(row) == text(old) for old in before.obs.rows if old.get("box") and one_place(row, old)):
-            accounted += 1
-            raw = compact(row.get("text"))
-            if _CLOCK.search(raw):
-                cboxes, sboxes = _clock_split_boxes(row["box"], raw)
-                clock_boxes.extend(cboxes)
-                known_boxes.extend(sboxes)
-            else:
-                known_boxes.append(row["box"])
-        elif _merged_existing_word(row, before.obs.rows, text):
-            accounted += 1
-            known_boxes.append(row["box"])
-        elif (kind := motion_policy.explain_word(
-            row, before, after.obs.frame,
-            moving_places=moving_places, self_moving_places=self_moving_places, proof_frames=proof_frames,
-        )) is not None:
-            accounted += 1
-            (clock_boxes if kind == "clock" else known_boxes).append(row["box"])
-        elif _clock_tick_digit(row, before.obs.rows, words):
-            accounted += 1
-        elif _static_icon_jitter(before, after.obs.frame, row):
-            accounted += 1
-            known_boxes.append(row["box"])
-        elif _is_icon_glyph(raw := compact(row.get("text"))) and (
-            (moving_places and any(_overlap(place, row["box"]) for place in moving_places))
-            or (allow_icon_jitter and (
-                _is_pure_symbol(raw)
-                or any(old.get("box") and one_place(row, old) and _is_icon_glyph(compact(old.get("text")))
-                       for old in before.obs.rows)))
-        ):
-            accounted += 1
-        elif allow_icon_jitter and assess_risk([row]).level == Risk.CLEAR and any(
-            old.get("box") and one_place(row, old)
-            and _is_crop_edge_jitter(raw.upper(), compact(old.get("text")).upper())
-            for old in before.obs.rows
-        ):
-            accounted += 1
-    if accounted < len(words):
-        return "words"
-    if strokes is new_strokes:
-        measured = strokes(before.obs.frame, after.obs.frame, cells - moving, known_boxes, clocks=clock_boxes)
-    else:
-        measured = strokes(before.obs.frame, after.obs.frame, cells - moving, known_boxes)
-    return "strokes" if measured > size else None
+    """Reconcile changed cells via ``motion_policy`` (defaults to ``DEFAULT_MOTION_GUARD``)."""
+    return reconcile_changed_frame(
+        before, after, cells, strokes=strokes, moving=moving, size=size,
+        allow_icon_jitter=allow_icon_jitter, proof_frames=proof_frames,
+        self_moving=self_moving, motion_policy=motion_policy,
+    )
