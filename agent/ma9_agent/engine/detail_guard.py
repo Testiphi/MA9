@@ -449,7 +449,7 @@ def _is_car_title_scroll(row, before: Sighting, after_frame, proof_frames: tuple
     if ml <= cx <= mr and mt <= cy <= mb:
         return _is_marquee_scroll(raw, ml, mt, mr, mb, before, proof_frames, layout)
     cl, ct, cr, cb = layout.bounds_ltrb_to_canvas((60, 78, 170, 204), "left", v_anchor="top")
-    if cl <= cx <= cr and ct <= cy <= cb and box[3] <= round(17 * (layout.canvas_height / 720.0)):
+    if cl <= cx <= cr and ct <= cy <= cb and box[3] <= round(24 * (layout.canvas_height / 720.0)):
         return _is_mini_card_shimmer(row, raw, layout, cl, ct, cr, cb, before, proof_frames)
     return False
 
