@@ -52,6 +52,18 @@ def _resolve(context, entry, raw):
     return run, options, message
 
 
+def _new_folder(parent):
+    """A folder named after the time. The clock of Windows may stand still between two quick tasks."""
+    parent.mkdir(parents=True, exist_ok=True)
+    stamp = time.time_ns()
+    while True:
+        try:
+            (parent / str(stamp)).mkdir()
+            return parent / str(stamp)
+        except FileExistsError:
+            stamp += 1
+
+
 def run_ticket_task(context, root, argv, family):
     from .mp_continuation import exclusive
     from .player_workflow import stage
@@ -59,8 +71,7 @@ def run_ticket_task(context, root, argv, family):
     entry = getattr(argv, "node_name", None)
     if stopping(context) or entry not in _ENTRIES or _ENTRIES[entry][0] != family:
         return False
-    log = root / "debug" / family / str(time.time_ns())
-    log.mkdir(parents=True)
+    log = _new_folder(root / "debug" / family)
     try:
         run, options, message = _resolve(context, entry, argv.custom_action_param)
         if stopping(context):
