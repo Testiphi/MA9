@@ -43,7 +43,7 @@ body:
       description: |
         > **隐私与安全提示**：**请勿公开上传原始日志、完整 `config/` 目录、个人车库文件、跑图磁带或含账号信息的截图。**
 
-        可查看本机 `debug/player-stop.json`、`debug/sessions/<会话编号>/summary.json` 或相关子目录的摘要文件，**仅摘录必要片段并遮盖昵称、账号、UID、本机路径与上传地址**后粘贴在下方。
+        推荐在目录中运行 `python -X utf8 tools/export_issue_report.py` 一键生成已自动剔除路径、UID 与余额的 Markdown 诊断摘要并粘贴在下方；若手动摘录 `debug/player-stop.json` 或会话摘要，请务必遮盖昵称、账号、UID、本机路径与上传地址。
       placeholder: |
         请粘贴已脱敏的停止原因或必要日志片段（切勿附带账号、UID、本机绝对路径）
     validations:

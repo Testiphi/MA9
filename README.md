@@ -61,8 +61,9 @@
 - [多人里程碑刷满规则](docs/guide/all-milestones.md) — 跨赛事推进顺序、缺油换项与等待复查
 - [擂台与多人指南](docs/guide/gauntlet.md) — 资格赛、下防、卡擂台、进攻与停止条件
 - [分发与本地诊断](docs/ma9-packaging.md) — 本地日志、状态查询与运行配置
+- [协作与数据贡献指南](CONTRIBUTING.md) — 参与开发、一键导出脱敏诊断与匿名赛道统计
 
-如遇异常，欢迎前往 [Issues](https://github.com/Testiphi/MA9/issues) 提交版本、任务名与停止位置。日志和跑图记录默认保存在本机，**请勿公开上传原始日志、截图、账号信息、跑图磁带或车库文件。**
+如遇异常或希望贡献未识别赛道别名与跑法统计，可运行 `python -X utf8 tools/export_issue_report.py --include-track-telemetry` 一键生成自动脱敏摘要并提交至 [Issues](https://github.com/Testiphi/MA9/issues)。日志和跑图记录默认保存在本机，**请勿公开上传原始日志、未打码截图、账号信息、跑图磁带或车库文件。**
 
 ## 参与开发
 

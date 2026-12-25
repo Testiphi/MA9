@@ -1,0 +1,44 @@
+name: 赛道跑法与识别样本贡献（使用中文）
+description: 提供匿名赛道统计、未匹配赛道别名、跑法优化建议或脱敏新弹窗样本
+labels: ["enhancement"]
+body:
+  - type: checkboxes
+    id: privacy_checks
+    attributes:
+      label: 隐私与脱敏确认
+      options:
+        - label: 我确认提交的内容不包含玩家昵称、UID、俱乐部信息、本机绝对路径、完整 config/garage.json 或未脱敏原始日志
+          required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: 贡献类型
+      options:
+        - 匿名赛道完赛统计 / 未识别赛道别名（export_issue_report 导出）
+        - 赛道 TD 跑法优化 / 左右反路修正（261 策略库）
+        - 新弹窗 / 渠道广告 / 界面改版脱敏截图样本（16:9 原图打码）
+        - 车型昵称 / 满改性能分数据校对
+    validations:
+      required: true
+  - type: textarea
+    id: telemetry
+    attributes:
+      label: 脱敏统计或跑法/样本详情
+      description: |
+        可在本地运行以下命令一键生成匿名赛道统计并粘贴：
+        `python -X utf8 tools/export_issue_report.py --include-track-telemetry`
+
+        若反馈具体赛道跑法，请注明：`城市名 / 赛道名`、进度百分比（`0–100%`）及建议动作（`swipe_left` / `swipe_right` / `hold_drift` / `nitro_*`）。
+      placeholder: |
+        粘贴 tools/export_issue_report.py 输出的 Markdown，或填写赛道/样本说明
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: 游戏渠道与画面分辨率
+      placeholder: |
+        游戏渠道（官服 / 华为 / Vivo / 九游等）：
+        设备或模拟器分辨率（如 1600×900 / 1920×1080 / 平板比例）：
+    validations:
+      required: false

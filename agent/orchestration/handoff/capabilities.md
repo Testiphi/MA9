@@ -1,5 +1,9 @@
 # MA9 能力与验证范围
 
+> [!NOTE]
+> **历史基线快照说明（截至 2026-12-12）**：本表为 G26/G30 收拢期的阶段能力快照。后续双端三项轮转、安卓独立宿主、261 赛道策略认证（49 条 `verified_live`）、12-17 擂台 22/22 实机验收及新事务型状态机引擎进展，请参见 [README.zh-CN.md](../../../README.zh-CN.md)、[docs/ma9-packaging.md](../../../docs/ma9-packaging.md)、[docs/ma9-gauntlet-live-20261217.md](../../../docs/ma9-gauntlet-live-20261217.md) 与 [docs/ma9-state-machine.md](../../../docs/ma9-state-machine.md)。
+
+
 当前擂台源码的验证范围见[五槽选车](../../../docs/ma9-gauntlet-lineup-20261213.md)和[日常保护与 BO5](../../../docs/ma9-gauntlet-daily-guards-20261213.md)。日常循环在异地登录、断线、未完赛或消费不明时停止。该流程只完成离线验收。
 
 车库实测、G26 十局记录和 G30 分发清单见[后续复验](../../../docs/ma9-garage-and-orders-20261212.md)。以下为 G26 之前的历史基线。
