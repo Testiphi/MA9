@@ -61,6 +61,22 @@ class FloatingOverlayController(
 
     companion object {
         private val BUSINESS_TASK_IDS = OverlayConfigStore.BUSINESS_TASK_IDS
+
+        @Volatile
+        private var activeInstance: FloatingOverlayController? = null
+
+        /** Controlled direct-cycle trigger from MainActivity while the overlay session is active. */
+        internal fun dispatchInteractiveBasicCycle(params: JSONObject): Boolean {
+            val controller = activeInstance ?: return false
+            if (!controller.callbacks.isProjectionReady()) return false
+            val copy = JSONObject(params.toString())
+            controller.mainHandler.post {
+                if (activeInstance === controller && controller.callbacks.isProjectionReady()) {
+                    controller.callbacks.onRunSingleTask("basic_cycle", copy)
+                }
+            }
+            return true
+        }
     }
 
     private val themedContext = ContextThemeWrapper(
@@ -168,6 +184,7 @@ class FloatingOverlayController(
     }
 
     fun show() {
+        activeInstance = this
         mainHandler.post {
             if (rootFrame != null) return@post
             OverlayTheme.sync(context)
@@ -441,7 +458,9 @@ class FloatingOverlayController(
     }
 
     fun dismiss() {
+        if (activeInstance === this) activeInstance = null
         mainHandler.post {
+            if (activeInstance === this) activeInstance = null
             mainHandler.removeCallbacks(restoreDialogRunnable)
             mainHandler.removeCallbacks(elapsedTickRunnable)
             hangupGuard.stopMonitoring()

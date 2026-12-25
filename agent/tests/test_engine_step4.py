@@ -406,6 +406,32 @@ class Step4ChannelAndUpdaterTests(unittest.TestCase):
             self.assertFalse(res_spend.dispatched, (spend_word, res_spend))
             self.assertEqual(taps_spend, 0, spend_word)
 
+    def test_android_open_beta_strings_continuous_mp_labels_and_guide(self):
+        strings_xml = (ROOT / "android/app/src/main/res/values/strings.xml").read_text(encoding="utf-8")
+        self.assertIn(">MA9 助手<", strings_xml)
+        self.assertIn(">MA9 运行中<", strings_xml)
+        self.assertIn("音量下键", strings_xml)
+        for stale in ("MA9 手机收菜助手", "MA9 安卓独立宿主", "免费福利与狂飙寻宝"):
+            self.assertNotIn(stale, strings_xml)
+
+        layout_xml = (ROOT / "android/app/src/main/res/layout/activity_main.xml").read_text(encoding="utf-8")
+        self.assertIn("连续挂多人中（2 小时）", layout_xml)
+        self.assertIn("单局试跑 · 中（1 局）", layout_xml)
+        self.assertIn("单局试跑 · 上（1 局）", layout_xml)
+        for term in FORBIDDEN_UI_JARGON:
+            self.assertNotIn(term, layout_xml)
+
+        helper_kt = (
+            ROOT / "android/app/src/main/java/com/ma9/host/overlay/OverlayCycleHelper.kt"
+        ).read_text(encoding="utf-8")
+        self.assertIn("连续挂多人中（2 小时）", helper_kt)
+        self.assertIn("skip_classic", helper_kt)
+        self.assertIn('"regular"', helper_kt)
+
+        guide_md = (ROOT / "docs/open-beta-guide.md").read_text(encoding="utf-8")
+        for needle in ("共享整个屏幕", "连续挂多人中（2 小时）", "复制脱敏诊断摘要", "蓝币 0 消耗"):
+            self.assertIn(needle, guide_md)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -290,7 +290,7 @@ body.embed .embed-bar { display: flex; }
       </div>
       <div class="advice-box" id="advice-box">
         <div class="advice-head" id="advice-reason">安全保护待命中</div>
-        <div class="advice-step" id="advice-next">直接选车辆战利品或多人开始即可。</div>
+        <div class="advice-step" id="advice-next">点「连续挂多人中（2 小时）」或战利品即可开始。</div>
       </div>
     </section>
 

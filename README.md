@@ -16,7 +16,7 @@
 
 <br>
 
-[Releases 下载](https://github.com/Testiphi/MA9/releases) · [详细使用指南](README.zh-CN.md) · [擂台与多人指南](docs/guide/gauntlet.md) · [English](README.en.md)
+[Releases 下载](https://github.com/Testiphi/MA9/releases) · [安卓 Open Beta 指南](docs/open-beta-guide.md) · [详细使用指南](README.zh-CN.md) · [擂台与多人指南](docs/guide/gauntlet.md) · [English](README.en.md)
 
 </div>
 
@@ -28,6 +28,9 @@
 2. 在 MuMu 中登录游戏并完成更新，首次核对建议先停在游戏主页或多人系列赛介绍页。
 3. 启动 `MFAAvalonia.exe`，顶部资源选择**默认**（安装多个渠道时可直接选择对应渠道），控制器选择**安卓端**，连接正在运行的模拟器。
 4. 首次推荐先预演核对：打开**自定义**，只勾选**多人上**，点该行齿轮将运行方式改为**仅选车预演**后开始。程序会停在车辆详情页，方便核对车型、性能分、余油和自动驾驶状态，不开赛、不耗油，也无需提前扫描车库；确认无误后再切回实战或使用**一键持续运行**。
+
+> [!TIP]
+> **安卓真机 / 平板免 Root（Open Beta）**：无需电脑与 Root，支持全 9 渠道（含共存包）自动识别、蓝币 0 消耗核账与「连续挂多人中（2 小时）」直达入口，详见 [安卓免 Root 上手指南](docs/open-beta-guide.md)（Android 14/15 录屏授权请选择「共享整个屏幕」）。
 
 > [!IMPORTANT]
 > **开跑前提示**：**一键持续运行**与**自定义**默认会真实发车（耗油并影响评级）；**擂台**默认不勾选，勾选后默认实战，点击挑战即可能消耗对决券。历史版本差异以对应 [Release 说明](https://github.com/Testiphi/MA9/releases) 为准。
@@ -56,6 +59,7 @@
 
 ## 进阶文档与反馈
 
+- [安卓免 Root Open Beta 指南](docs/open-beta-guide.md) — 3 步授权、Android 14/15 全屏录屏提醒、全 9 渠道识别、规则热更与脱敏诊断反馈
 - [使用指南与常见问题](README.zh-CN.md) — 任务队列、每日/赛季赛事、车单、换车方式与 FAQ
 - [每日车辆战利品](README.zh-CN.md#每日车辆战利品) — 每周赛道、选车顺序与跑法说明
 - [多人里程碑刷满规则](docs/guide/all-milestones.md) — 跨赛事推进顺序、缺油换项与等待复查
