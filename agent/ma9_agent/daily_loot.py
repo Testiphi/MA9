@@ -221,9 +221,9 @@ def guard_reason(frame, rows):
     """Shared veto for all three daily events on the gallery and its claim guide."""
     from .common_popups import classify_common_popup
     from .currency_guard import is_forbidden_purchase_visual
-    from .screen_risk import (CRITICAL, SPEND, auto_claim_footnote_rows, daily_loot_bg_risk_rows,
-                              garage_logo_rows, spend_text)
-    rows = auto_claim_footnote_rows(daily_loot_bg_risk_rows(garage_logo_rows(rows, frame), frame), frame)
+    from .daily_gallery_art import filter_daily_gallery_rows
+    from .screen_risk import CRITICAL, SPEND, spend_text
+    rows = filter_daily_gallery_rows(rows, frame)
     text = spend_text(rows)
     hit = CRITICAL.search(text) or SPEND.search(text)
     if hit:
