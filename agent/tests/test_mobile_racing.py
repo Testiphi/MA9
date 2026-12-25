@@ -15,7 +15,7 @@ from ma9_agent.mp_event_runtime import EventSession, verify_anchors
 from ma9_agent.mp_event_screen import read_event_lobby, _intro_button
 from ma9_agent.mp_event_selection import Listing, detail_car
 from ma9_agent.mp_result_screen import ResultObservation, _finish_identity
-from ma9_agent.mp_runtime import run_mp_repeatable_loop, _enter_car_list_from_intro
+from ma9_agent.mp_runtime import _enter_car_list_from_intro
 from ma9_agent.mp_workflows import _series_catalog
 
 
@@ -258,6 +258,8 @@ class MobileRacingTests(IsolatedMPTest):
         self.assertEqual(toggles, [True, False]*3)
 
     def test_split_storage_no_profile_no_writes_to_bundle(self):
+        from ma9_agent.engine.bridge import execute_bridged_job
+
         base = self.outputs["stats_path"].parent
         bundle, data = base / "bundle", base / "data"
         ctx = _FakeContext(_FakeController())
@@ -271,18 +273,16 @@ class MobileRacingTests(IsolatedMPTest):
             shutil.copyfile(ROOT / "data" / rel, target)
         original = {p: p.stat().st_mtime_ns for p in bundle.rglob("*")}
         catalog = _series_catalog(ctx, data)
-        for mode in (None, Event.TRIAL, Event.WEEKEND):
-            series = EventSession(mode, bundle) if mode else None
-            if series:
-                self.assertGreater(len(series.catalog), 100)
-            report = run_mp_repeatable_loop(ctx, bundle, catalog, series=series, emit_gui_log=False)
-            self.assertEqual(report["status"], "stopped")
-            self.assertFalse(report["starts_race"])
-        self.assertEqual(len(list((data / "debug").rglob("summary.json"))), 3)
-        for invalid in (dict(max_rounds=2), dict(upload_race_tape_enabled=True),
-                        dict(stats_path=bundle / "debug/forbidden.json"), dict(idle_recovery=True)):
-            with self.assertRaises(ValueError):
-                run_mp_repeatable_loop(ctx, data, catalog, **invalid)
+        self.assertGreater(catalog.total_tracks, 200)
+        for mode_key, label, ev in (("classic", "多人上", None),
+                                    ("series.trial", Event.TRIAL.value, Event.TRIAL),
+                                    ("series.weekend", Event.WEEKEND.value, Event.WEEKEND)):
+            if ev is not None:
+                self.assertGreater(len(EventSession(ev, bundle).catalog), 100)
+            summary = execute_bridged_job(ctx, bundle, mode_key=mode_key, module_label=label, preview=True)
+            self.assertEqual(summary.status_code, "stopped")
+            self.assertEqual(summary.starts_sent, 0)
+        self.assertTrue((data / "debug/engine/journal.jsonl").is_file())
         self.assertEqual(original, {p: p.stat().st_mtime_ns for p in bundle.rglob("*")})
         self.assertEqual(ctx.tasker.controller.actions, [])
 
@@ -325,11 +325,16 @@ class MobileRacingTests(IsolatedMPTest):
 
     def test_host_requires_one_confirmed_result_and_no_spend(self):
         from ma9_agent.android_host import AndroidHostSession, PHASE2_LOCKED_TASK_IDS
+        from ma9_agent.engine.bridge import BridgeSummary
+        from ma9_agent.engine.campaign import Report
+
         data = self.outputs["stats_path"].parent
         host = AndroidHostSession(ROOT, data, supports_multitouch=True)
         no_touch = AndroidHostSession(ROOT, data)
+
         def run(owner, **opts):
             return owner._run_multiplayer(opts, time.monotonic())
+
         if "multiplayer" in PHASE2_LOCKED_TASK_IDS:
             self.assertEqual(host.run_task("multiplayer", {"mode": "race"}).status, "phase2_locked")
         for invalid in ({"mode": "continuous"}, {"refill": True}, {"allow_weak": True}, {"event": "event"},
@@ -337,70 +342,54 @@ class MobileRacingTests(IsolatedMPTest):
             with self.assertRaises(ValueError):
                 run(host, **invalid)
         self.assertEqual(run(no_touch, mode="race").status, "shizuku_required")
-        preview = dict(status="dry_run_ready", stats=dict(start_operations=0),
-                       rounds=[dict(detail_check=dict(fuel_cur=2))])
-        stats = dict(session_id="verified", coins_earned=1250, start_operations=1,
-                     matches_completed=1, balance_confidence="sampled",
-                     blue_tokens_spent=0, rating_delta=-3, milestone_score_latest=121)
-        row = dict(status="completed", start_attempted=True, start_sent=True, entered=True,
-                   race_finished=True, result_confirmed=True, settled=True, returned=True,
-                   result_evidence=["result_screen"])
-        report = dict(status="completed", completed_rounds=1, rounds=[row], stats=stats)
-        with patch("ma9_agent.navigation.recover_navigation", return_value=True) as nav, \
-             patch("ma9_agent.mp_workflows._series_catalog", return_value=object()), \
-             patch("ma9_agent.mp_workflows.run_batches") as classic, \
-             patch("ma9_agent.mp_workflows.run_series") as series:
-            for reason in ("event_absent", "event_ended"):
-                def missing(*args, **kwargs):
-                    kwargs["report"]["destination"] = reason
-                    return True
-                nav.side_effect = missing
-                stopped = run(host, mode="race", event="weekend")
-                self.assertEqual(stopped.status, "skipped")
-                self.assertEqual(stopped.report["phase"], reason)
-                classic.assert_not_called()
-                series.assert_not_called()
-            nav.side_effect = None
-            for was_sent, attempted, count in ((False, False, 0), (True, False, 0),
-                                               (False, True, 0), (False, False, 1)):
-                host.context.event_start_attempted = attempted
-                series.return_value = dict(status="event_screen_changed", stats=dict(start_operations=count),
-                                           rounds=[dict(pre_input_blocked=True, start_attempted=True,
-                                                        start_sent=was_sent)])
+        self.assertEqual(run(host, mode="preview", use_state_engine=False).stop_reason, "engine_disabled")
+
+        with patch("ma9_agent.engine.bridge.execute_bridged_job") as bridged, \
+             patch.object(host, "_probe_live_account_conflict", return_value=False):
+            bridged.return_value = BridgeSummary(
+                ok=True, status_code="mp_no_open_events", terminal="closed", booked_rounds=0,
+                booked_coins=0, starts_sent=0, report=Report("finished", "closed", {}, {}),
+            )
+            stopped = run(host, mode="race", event="weekend")
+            self.assertEqual(stopped.status, "skipped")
+            self.assertEqual(stopped.report["phase"], "event_ended")
+
+            for was_sent in (False, True):
+                bridged.return_value = BridgeSummary(
+                    ok=False, status_code="stop_runtime_error", terminal="halted", booked_rounds=0,
+                    booked_coins=0, starts_sent=int(was_sent),
+                    report=Report("halted", "event_screen_changed", {}, {}),
+                )
                 declined = run(host, event="trial", mode="race")
                 self.assertEqual(declined.status, "safety_stopped")
                 self.assertEqual(declined.report["start_sent"], was_sent)
-                self.assertEqual("未点开始" in declined.summary, not (was_sent or attempted or count))
+                self.assertEqual(bool(declined.report.get("suspected_start")), was_sent)
+
             for event in ("classic", "trial", "weekend"):
-                runner = classic if event == "classic" else series
-                runner.return_value = preview
+                bridged.return_value = BridgeSummary(
+                    ok=True, status_code="dry_run_ready", terminal="preview", booked_rounds=0,
+                    booked_coins=0, starts_sent=0, report=Report("finished", "preview", {}, {}),
+                    facts={"fuel": 2, "tank": 4, "playable": True, "touchdrive": True, "balance": (500, 10000)},
+                )
                 self.assertEqual(run(host, event=event).status, "completed")
-                self.assertTrue(nav.call_args.kwargs["menu_only"])
-                if event == "classic":
-                    self.assertFalse(runner.call_args.kwargs["allow_start_race"])
-                    self.assertFalse(runner.call_args.kwargs["allow_rank_fallback"])
-                else:
-                    self.assertFalse(runner.call_args.args[2].live)
-                runner.return_value = report
+                self.assertTrue(bridged.call_args.kwargs["preview"])
+                self.assertFalse(bridged.call_args.kwargs["allow_weak"])
+
+                bridged.return_value = BridgeSummary(
+                    ok=True, status_code="completed", terminal="round_limit", booked_rounds=1,
+                    booked_coins=1250, starts_sent=1, report=Report("finished", "goal", {}, {}),
+                    facts={
+                        "coins": 1250, "coins_earned": 1250, "before": (500, 10000), "after": (500, 11250),
+                        "lobby": {"league": "白金", "rating": 1400, "milestone": 100},
+                        "post_lobby": {"league": "白金", "rating": 1397, "milestone": 121},
+                    },
+                )
                 result = run(host, event=event, mode="race")
                 self.assertEqual(result.status, "completed")
                 self.assertIn("评级 -3", result.summary)
                 self.assertIn("里程碑 121", result.summary)
-                if event == "classic":
-                    self.assertEqual(runner.call_args.kwargs["stop_rule"], "series_full")
-                    self.assertEqual(runner.call_args.kwargs["max_rounds"], 1)
-                else:
-                    self.assertTrue(runner.call_args.args[2].live)
-                    self.assertFalse(runner.call_args.args[2].allow_weak)
-                    self.assertFalse(runner.call_args.args[2].repeat)
-                for invalid in (dict(stats=dict(stats, blue_tokens_spent=5)), dict(rounds=[row, row]),
-                                dict(stats=dict(stats, blue_tokens_spent=False)), dict(completed_rounds=True),
-                                dict(stats=dict(stats, matches_completed=True)), dict(stats=dict(stats, session_id="")),
-                                dict(stats=dict(stats, coins_earned=-1)), dict(rounds=[dict(row, start_attempted=False)]),
-                                dict(rounds=[dict(row, returned=False)]), dict(rounds=[dict(row, result_evidence=[])]),
-                                dict(stats=dict(stats, balance_confidence="unknown"))):
-                    runner.return_value = dict(report, **invalid)
-                    self.assertFalse(run(host, event=event, mode="race").ok)
+                self.assertFalse(bridged.call_args.kwargs["preview"])
+                self.assertEqual(bridged.call_args.kwargs["max_rounds"], 1)
 
     def test_ranked_duel_spend_and_start_boundaries(self):
         from ma9_agent.gauntlet_daily_fsm import (

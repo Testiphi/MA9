@@ -1,8 +1,9 @@
 """Unified gray-switch bridge (`EngineBridge`) for Desktop MFA and Android floating host.
 
-Keeps the transactional state-machine engine behind an explicit gray switch
-(default **OFF** via ``config/engine_gray.json`` / ``MA9_USE_STATE_ENGINE`` /
-``params["use_state_engine"]``) while unifying:
+Routes ``multiplayer`` (`classic`, `series.trial`, `series.weekend`) to the transactional
+state-machine engine by default while keeping ``daily_loot`` and ``daily_events`` behind
+``config/engine_gray.json`` / ``MA9_USE_STATE_ENGINE`` / ``params["use_state_engine"]``,
+unifying:
 1. GUI / floating-console Chinese progress & stop lines (`player_workflow.gui_line`);
 2. `status_server.py` (`127.0.0.1:18391`) live `mp_status.json` snapshots;
 3. `debug/player-stop.json` stop-code mapping and `Starts` ledger summaries;
@@ -26,6 +27,15 @@ from ..player_workflow import gui_line
 from ..runtime_config import RuntimeConfig
 from .campaign import Campaign, Plan, Report
 from .chart import Outcome
+from .cycle_bridge import (
+    classic_goal_from_params,
+    clear_single_run_park,
+    execute_bridged_batch,
+    format_android_mp_result,
+    make_cycle_hooks,
+    map_bridge_stop_code,
+    mp_goal_for_android,
+)
 from .daily_flow import DailyJob
 from .host import ClassicHost, DailyHost, Host, SERIES, SeriesHost
 from .ledger import UNRESOLVED
@@ -37,8 +47,8 @@ ENGINE_GRAY_REL = "config/engine_gray.json"
 ENGINE_GRAY_ENV = "MA9_USE_STATE_ENGINE"
 
 DEFAULT_ENGINE_GRAY_CONFIG: dict[str, Any] = {
-    "enabled": False,
-    "modes": {"multiplayer": True, "daily_loot": True, "daily_events": True},
+    "enabled": True,
+    "modes": {"multiplayer": True, "daily_loot": False, "daily_events": False},
 }
 
 _STATE_PHASE = {
@@ -62,7 +72,7 @@ def _coerce_bool(value: Any) -> bool | None:
 
 def gray_engine_enabled(data_root: str | Path, *, params: Mapping[str, Any] | None = None,
                         mode: str = "") -> bool:
-    """Return True only when the gray switch is explicitly enabled (default False)."""
+    """Return True when the state-machine engine is enabled for ``mode`` (multiplayer defaults ON)."""
     if isinstance(params, Mapping) and "use_state_engine" in params:
         explicit = _coerce_bool(params.get("use_state_engine"))
         if explicit is not None:
@@ -72,42 +82,17 @@ def gray_engine_enabled(data_root: str | Path, *, params: Mapping[str, Any] | No
         return env_flag
     cfg_path = Path(data_root) / ENGINE_GRAY_REL
     if not cfg_path.is_file():
-        return False
+        return bool(DEFAULT_ENGINE_GRAY_CONFIG["modes"].get(mode, False))
     try:
         doc = json.loads(cfg_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return False
+        return bool(DEFAULT_ENGINE_GRAY_CONFIG["modes"].get(mode, False))
     if not isinstance(doc, dict) or doc.get("enabled") is not True:
         return False
     modes = doc.get("modes")
     if mode and isinstance(modes, Mapping) and mode in modes:
         return modes.get(mode) is True
     return True
-
-
-def classic_goal_from_params(params: Mapping[str, Any]) -> Goal:
-    """Translate legacy ``stop_rule`` options into an engine ``Goal``."""
-    if not params.get("allow_start_race", False):
-        return Goal()
-    rule = str(params.get("stop_rule") or "none")
-    milestone = rating = None
-    leagues: set[str] = set()
-    if rule in ("series_full", "series_full_or_legend"):
-        milestone = CLASSIC_LIMIT
-        if rule == "series_full_or_legend":
-            leagues.add("传奇")
-    elif rule == "target_milestone":
-        milestone = params.get("stop_target_milestone")
-    elif rule == "target_rating":
-        rating = params.get("stop_target_rating")
-    elif rule in ("target_league", "league_or_rank", "league_and_rank"):
-        if target_league := params.get("stop_target_league"):
-            leagues.add(str(target_league))
-    return Goal(
-        milestone=milestone if type(milestone) is int else None,
-        rating=rating if type(rating) is int else None,
-        leagues=frozenset(leagues),
-    )
 
 
 def _status_path_for(debug_dir: Path, job_name: str) -> tuple[Path | None, str, int | None]:
@@ -245,7 +230,9 @@ class _BoundedJob:
         if self.max_rounds is not None and self.played_rounds >= self.max_rounds:
             self.terminal_result = "round_limit"
             return Outcome("finished", "goal", outcome.state, facts=outcome.facts)
-        if not self.wait_when_parked and outcome.result in ("empty", "closed", "goal", "guarded"):
+        if not self.wait_when_parked and outcome.result in (
+            "empty", "closed", "goal", "guarded", "league_out_of_scope", "cycle_withheld"
+        ):
             return Outcome("finished", "goal", outcome.state, facts=outcome.facts)
         return outcome
 
@@ -263,57 +250,7 @@ class BridgeSummary:
     report: Report
     facts: dict[str, Any] = field(default_factory=dict)
     engine_dir: str = "debug/engine"
-
-
-def _map_stop_code(report: Report, terminal: str, booked_rounds: int, *, preview: bool,
-                   max_rounds: int | None) -> tuple[bool, str]:
-    if report.status == "stopped":
-        return False, "stopped"
-    if report.status == "halted":
-        low = report.reason.lower()
-        if "session:" in low or "account_in_use" in low:
-            return False, "account_conflict"
-        if "spending:" in low or "wallet:" in low:
-            return False, "stop_safety_blocked"
-        if "start_unknown" in low or "is unresolved" in low or "is pressed" in low or "is entered" in low:
-            return False, "suspected_start_no_resend"
-        return False, report.reason
-    if preview:
-        if terminal == "preview":
-            return True, "dry_run_ready"
-        if terminal == "goal":
-            return True, "stopped_target_reached"
-        if terminal == "closed":
-            return True, "mp_no_open_events"
-        if terminal == "empty":
-            return False, "selection_failed:no_playable_car_found"
-        return False, report.reason or "stop_runtime_error"
-    if terminal == "round_limit" or (max_rounds is not None and booked_rounds >= max_rounds):
-        return True, "completed"
-    if terminal in ("goal", "guarded"):
-        return True, "stopped_target_reached"
-    if terminal == "closed":
-        return True, "mp_no_open_events"
-    if terminal == "empty":
-        return (booked_rounds > 0), ("completed" if booked_rounds > 0 else "selection_failed:no_playable_car_found")
-    if report.status in ("finished", "deadline") and booked_rounds > 0:
-        return True, "completed"
-    return False, report.reason or "stop_runtime_error"
-
-
-def _clear_single_run_park(store: Path, job_name: str) -> None:
-    """Clear stale empty/closed job park on explicit user click; NEVER touches starts.jsonl or account.json."""
-    if not store.is_file():
-        return
-    try:
-        doc = json.loads(store.read_text(encoding="utf-8"))
-        jobs = doc.get("jobs")
-        if isinstance(jobs, dict) and isinstance(jobs.get(job_name), dict):
-            jobs[job_name]["parked_until"] = 0.0
-            jobs[job_name]["reason"] = ""
-            atomic_json(store, doc)
-    except (OSError, ValueError):
-        pass
+    port_error: dict[str, Any] = field(default_factory=dict)
 
 
 def execute_bridged_job(context, root: Path, *, mode_key: str, module_label: str, preview: bool,
@@ -321,33 +258,50 @@ def execute_bridged_job(context, root: Path, *, mode_key: str, module_label: str
                         goal: Goal = Goal(), use_default_series_goal: bool = True, protect_rating: bool = False,
                         conflict: str = "30m", retry_refused: bool = True,
                         strategy_override: Mapping[str, Any] | None = None,
+                        selection_options: Mapping[str, Any] | None = None,
                         daily_options: Mapping[str, Any] | None = None, daily_event_arg: str | None = None,
-                        allow_weak: bool = True, emit_log: Callable[[str], None] | None = None) -> BridgeSummary:
+                        allow_weak: bool = True, cycle: Any = None, require_post_lobby: bool = False,
+                        emit_log: Callable[[str], None] | None = None) -> BridgeSummary:
     """Run one registered mode through ``Host`` + ``Campaign`` with unified telemetry."""
     bundle_root, data_root = session_roots(context, Path(root))
     mirror = _StatusMirror(data_root / "debug", module_label, emit_log=emit_log,
                            goal_text="预演（不发车）" if preview else f"目标 {max_rounds or '持续'} 局")
     host = Host(context, bundle_root, log=mirror.on_journal_line, modes=(mode_key,))
     starts_before = len(host.ledger.entries)
-    cfg = RuntimeConfig.load(bundle_root)
-    strategies = cfg.load_race_strategies("all_261")
+    if bundle_root == data_root and (bundle_root / "data/multiplayer_profile.json").is_file():
+        strategies = RuntimeConfig.load(bundle_root).load_race_strategies("all_261")
+    else:
+        from ..race_strategy_schema import load_race_strategies
+
+        strategies = load_race_strategies(bundle_root / "data/generated/all_261_strategies_v2.json")
+    before_launch = None
+    if cycle is not None and not preview and (mode_key == "classic" or mode_key.startswith("series.")):
+        ev_key = "classic" if mode_key == "classic" else mode_key.split(".", 1)[1]
+        before_launch, _ = make_cycle_hooks(cycle, host, ev_key)
+        require_post_lobby = True
+    port: Any = None
 
     if mode_key == "classic":
-        port = ClassicHost(host, strategies, strategy=strategy_override)
+        port = ClassicHost(host, strategies, strategy=strategy_override,
+                           selection_options=dict(selection_options or {}))
         raw_job = MultiplayerJob(host.gateway, host.clock, port, goal, name="classic", series=CLASSIC,
-                                 preview=preview, protect=protect_rating, journal=host.journal)
+                                 preview=preview, protect=protect_rating, before_launch=before_launch,
+                                 on_settled=port.advance_fuel, require_post_lobby=require_post_lobby,
+                                 journal=host.journal)
     elif mode_key.startswith("series."):
         series_name = mode_key.split(".", 1)[1]
         ev = SERIES[series_name]
         has_goal = bool(goal.milestone or goal.rating or goal.leagues)
         eff_goal = goal if (has_goal or not use_default_series_goal) else Goal(milestone=LIMITS[ev])
-        port = SeriesHost(host, strategies, event=ev, allow_weak=allow_weak)
+        stop_cap = bool(eff_goal.milestone or getattr(context, "mp_single_trial", None))
+        port = SeriesHost(host, strategies, event=ev, allow_weak=allow_weak, stop_at_limit=stop_cap)
         raw_job = MultiplayerJob(host.gateway, host.clock, port, eff_goal, name=mode_key, series=ev.value,
-                                 preview=preview, protect=protect_rating, journal=host.journal)
+                                 preview=preview, protect=protect_rating, before_launch=before_launch,
+                                 require_post_lobby=require_post_lobby, journal=host.journal)
     elif mode_key.startswith("daily."):
         ev_name = daily_event_arg or mode_key.split(".", 1)[1]
-        dport = DailyHost(host, ev_name, options=dict(daily_options or {}), preview=preview)
-        raw_job = DailyJob(mode_key, host.gateway, host.clock, dport, preview=preview, journal=host.journal)
+        port = DailyHost(host, ev_name, options=dict(daily_options or {}), preview=preview)
+        raw_job = DailyJob(mode_key, host.gateway, host.clock, port, preview=preview, journal=host.journal)
     else:
         raise ValueError(f"unsupported bridged mode: {mode_key}")
 
@@ -356,7 +310,7 @@ def execute_bridged_job(context, root: Path, *, mode_key: str, module_label: str
     store_name = "preview.json" if preview else ("board.json" if wait_when_parked else "bridge_board.json")
     store = host.folder / store_name
     if not preview and not wait_when_parked and not host.ledger.in_flight:
-        _clear_single_run_park(store, mode_key)
+        clear_single_run_park(store, mode_key)
     plan = Plan(bounded, priority=10, goal_is_daily=bool(wait_when_parked and mode_key != "classic"))
     campaign = Campaign(
         [plan], host.ledger, host.clock, store,
@@ -372,8 +326,8 @@ def execute_bridged_job(context, root: Path, *, mode_key: str, module_label: str
     ]
     if preview and new_starts:
         raise RuntimeError("状态机预演出现异常发车账本记录")
-    ok, code = _map_stop_code(report, bounded.terminal_result, bounded.booked_rounds,
-                              preview=preview, max_rounds=(1 if preview else max_rounds))
+    ok, code = map_bridge_stop_code(report, bounded.terminal_result, bounded.booked_rounds,
+                                    preview=preview, max_rounds=(1 if preview else max_rounds))
     return BridgeSummary(
         ok=ok,
         status_code=code,
@@ -384,6 +338,7 @@ def execute_bridged_job(context, root: Path, *, mode_key: str, module_label: str
         report=report,
         facts=dict(bounded.terminal_facts),
         engine_dir=str(host.folder.relative_to(data_root).as_posix()) if host.folder.is_relative_to(data_root) else str(host.folder),
+        port_error=dict(getattr(port, "last_error_facts", None) or {}),
     )
 
 
@@ -404,6 +359,7 @@ def run_desktop_mp_classic(context, root: Path, params: Mapping[str, Any], *,
         preview=not live, max_rounds=max_rounds, wait_when_parked=continuous,
         hours=hours, goal=classic_goal_from_params(params),
         protect_rating=False, conflict="30m", strategy_override=strategy,
+        selection_options=params,
         emit_log=lambda line: _emit_mp_gui_log(context, line),
     )
     payload = dict(
@@ -525,15 +481,26 @@ def run_android_bridged_task(session, task_id: str, opts: Mapping[str, Any], sta
     """Unified Android task runner for ``multiplayer``, ``daily_loot``, and ``daily_events``."""
     conflict = str(opts.get("account_conflict_policy") or opts.get("conflict") or "30m")
     if task_id == "multiplayer":
+        from ..basic_cycle import selection_evidence
+
         ev = str(opts.get("event", "classic"))
         live = opts.get("mode", "preview") == "race"
         mode_key = "classic" if ev == "classic" else f"series.{ev}"
         label = {"classic": "多人上", "trial": "多人中", "weekend": "多人右"}[ev]
-        goal = Goal(milestone=CLASSIC_LIMIT) if (ev == "classic" and live) else Goal()
+        cycle = getattr(session.context, "basic_cycle", None)
+        pilot = getattr(session.context, "mp_single_trial", None)
+        goal, use_def_goal = mp_goal_for_android(ev, live=live, cycle=cycle, pilot=pilot)
+        sel_opts = {"allow_lower_league_fallback": False, "allow_rank_fallback": False, "auto_enable_td": live}
         summary = execute_bridged_job(
             session.context, session.storage.bundle_root, mode_key=mode_key, module_label=label,
             preview=not live, max_rounds=1, wait_when_parked=False, hours=0.5, goal=goal,
-            conflict=conflict, allow_weak=False, emit_log=session._emit_log,
+            use_default_series_goal=use_def_goal, conflict=conflict, allow_weak=False,
+            selection_options=sel_opts, cycle=cycle, require_post_lobby=live, emit_log=session._emit_log,
+        )
+        return format_android_mp_result(
+            session, ev, label, live=live, started=started, summary=summary,
+            port_error=getattr(summary, "port_error", None) or {}, cycle=cycle, pilot=pilot,
+            evidence_fn=selection_evidence, result_cls=result_cls,
         )
     elif task_id == "daily_loot":
         mode = str(opts.get("mode", "select")).strip().lower()

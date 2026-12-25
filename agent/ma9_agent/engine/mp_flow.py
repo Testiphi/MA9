@@ -67,16 +67,27 @@ class Goal:
 
     milestone: int | None = None
     rating: int | None = None
+    rank: int | None = None
     leagues: frozenset[str] = F()
+    allowed_leagues: frozenset[str] = F()
+    combine: str = "any"
 
     def reached(self, facts: Mapping) -> bool:
-        return bool((self.milestone is not None and (facts.get("milestone") or 0) >= self.milestone)
-                    or (self.rating is not None and (facts.get("rating") or 0) >= self.rating)
-                    or facts.get("league") in self.leagues)
+        ms_hit = self.milestone is not None and (facts.get("milestone") or 0) >= self.milestone
+        rt_hit = self.rating is not None and (facts.get("rating") or 0) >= self.rating
+        rk = facts.get("rank")
+        rk_hit = self.rank is not None and type(rk) is int and 0 < rk <= self.rank
+        lg_hit = facts.get("league") in self.leagues
+        if self.combine == "milestone_and_league":
+            return bool(ms_hit and lg_hit)
+        if self.combine == "league_and_rank":
+            return bool(lg_hit and rk_hit)
+        return bool(ms_hit or rt_hit or rk_hit or lg_hit)
 
     def readable(self, facts: Mapping) -> bool:
         return ((self.milestone is None or facts.get("milestone") is not None)
-                and (self.rating is None or facts.get("rating") is not None))
+                and (self.rating is None or facts.get("rating") is not None)
+                and (self.rank is None or facts.get("rank") is not None))
 
 
 def _standing(kind: str, raw: Mapping) -> dict[str, Any] | None:
@@ -121,9 +132,13 @@ class Round:
     guard: str | None = None    # Whose rule protects the rating: classic, trial or weekend.
     series: str = CLASSIC       # The name of its hub card, which its introduction repeats.
     preview: bool = False
+    before_launch: Callable[..., str | None] | None = None
+    on_settled: Callable[[Mapping[str, Any]], None] | None = None
+    require_post_lobby: bool = False
     shut: Vote = field(default_factory=lambda: Vote(3))
     lobby: dict = field(default_factory=dict)
     selection: Selection | None = None
+    detail: dict = field(default_factory=dict)
     result: dict = field(default_factory=dict)
     driven: bool = False        # The driver had this race before, so it is already under way.
 
@@ -161,6 +176,8 @@ def at_lobby(run, now):
     run.purse.read(facts)
     if not facts["league"] or not memo.goal.readable(facts):
         return Wait("league_or_goal_unreadable")
+    if memo.goal.allowed_leagues and facts["league"] not in memo.goal.allowed_leagues:
+        return Finish("league_out_of_scope", dict(facts))
     if memo.guard:
         if facts["rating"] is None and memo.series == CLASSIC:
             return Wait("rating_unreadable")  # Only a rotating series starts without a rating.
@@ -200,7 +217,7 @@ def choose(run):
     if picked.choice is Choice.READY:
         return Go("launch")
     if picked.choice is Choice.EMPTY:
-        return Finish("empty", dict(reason=picked.reason))
+        return Finish("empty", dict(picked.facts, reason=picked.reason, lobby=dict(run.memo.lobby)))
     return Fail(picked.fault, "choice:" + picked.reason)
 
 
@@ -222,8 +239,13 @@ def at_detail(run, now):
         return Wait(doubt)
     if balance is None:
         return Wait("balance_unsteady")
+    memo.detail = dict(facts)
     if memo.preview:
-        return Finish("preview", facts)
+        return Finish("preview", dict(facts, lobby=dict(memo.lobby), selection=dict(picked.facts),
+                                      balance=balance, car_score=picked.score))
+    if memo.before_launch is not None:
+        if veto := memo.before_launch(memo.lobby, picked, facts, balance):
+            return Finish("cycle_withheld", dict(facts, phase=veto, lobby=dict(memo.lobby)))
     return Press("发车", Effect.START_RACE, then="matching", facts=dict(
         before=balance, car=car.or_else(chosen), score=picked.score,
         **{k: memo.lobby.get(k) for k in ("title", "league", "rating")}))
@@ -320,6 +342,9 @@ def returned(run, now):
     arrived = None not in (balance, coins, before) and balance[1] - before[1] >= coins
     if not arrived and run.watched < PAYOUT:
         return Wait("receipt_incomplete")
+    if (getattr(memo, "require_post_lobby", False) and now.page in ("lobby", "series")
+            and (now.facts.get("rating") is None or not now.facts.get("league")) and run.watched < PAYOUT):
+        return Wait("post_rating_unreadable")
     if entry.phase != L.FINISHED:
         run.saw(L.FINISHED, witness="menus")    # Nothing but menus for all that time ends a race. It earns nothing.
     return settled(run, coins, balance, now.facts)
@@ -327,13 +352,30 @@ def returned(run, now):
 
 def settled(run, coins, balance, facts=MappingProxyType({}), *, source="result"):
     """Close the race. Only the ledger decides whether it was a round or merely a race that is over."""
-    result = run.memo.result
+    memo, result = run.memo, run.memo.result
+    before = run.race.facts.get("before") if run.race else None
     time = "".join(filter(str.isdigit, result.get("race_time") or ""))  # Its separators are read as either mark.
     marks = (time, result.get("finish_rank")) if time else ()
     entry = run.settle(coins=coins, after=balance, marks=marks, source=source)
-    return Finish("round" if entry.phase == L.BOOKED else "uncredited",
-                  dict(result, coins=entry.facts.get("coins"), reason=entry.facts.get("reason"),
-                       guard=judge(run, facts)))
+    post = {k: facts.get(k) for k in ("series", "title", "league", "raw_league", "unranked", "rating",
+                                      "milestone", "rank") if facts.get(k) is not None}
+    sel = getattr(memo, "selection", None)
+    out_facts = dict(
+        result,
+        coins=entry.facts.get("coins"),
+        reason=entry.facts.get("reason"),
+        guard=judge(run, facts),
+        before=before,
+        after=balance,
+        lobby=dict(getattr(memo, "lobby", None) or {}),
+        post_lobby=post,
+        selection=dict(sel.facts) if sel is not None else {},
+        detail=dict(getattr(memo, "detail", None) or {}),
+    )
+    on_settled = getattr(memo, "on_settled", None)
+    if entry.phase == L.BOOKED and on_settled is not None:
+        on_settled(out_facts)
+    return Finish("round" if entry.phase == L.BOOKED else "uncredited", out_facts)
 
 
 def claim_dynamic_reward(run, now):
@@ -403,11 +445,18 @@ class MultiplayerJob:
     """Builds a fresh round for the campaign. Nothing outlives a round except in the ledger."""
 
     def __init__(self, gateway: Gateway, clock, port: MultiplayerPort, goal: Goal = Goal(), *, name="classic",
-                 series=CLASSIC, preview=False, protect=True, journal=lambda event, **fields: None):
+                 series=CLASSIC, preview=False, protect=True, before_launch=None, on_settled=None,
+                 require_post_lobby=False, journal=lambda event, **fields: None):
         self.name, self.port, self.goal, self.series, self.preview = name, port, goal, series, preview
+        self.before_launch, self.on_settled, self.require_post_lobby = before_launch, on_settled, require_post_lobby
         # A rehearsal leaves the books of real races alone.
         self.guard = _RULES.get(series, "trial") if protect and not preview else None
         self.engine = Engine(MULTIPLAYER, gateway, clock, preview=preview, journal=journal)
 
     def run(self) -> Outcome:
-        return self.engine.run(self.name, Round(self.port, self.goal, self.guard, self.series, self.preview))
+        return self.engine.run(
+            self.name,
+            Round(self.port, self.goal, self.guard, self.series, self.preview,
+                  before_launch=self.before_launch, on_settled=self.on_settled,
+                  require_post_lobby=self.require_post_lobby),
+        )

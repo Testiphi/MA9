@@ -2203,11 +2203,11 @@ def assemble(out: Path, bundle: Path, work: Path) -> None:
     write_json(out / "config/status_server.json", {"enabled": False, "port": 18391})
     write_json(out / "config/remote_config.json", {"enabled": False, "url": ""})
     write_json(out / "config/engine_gray.json", {
-        "enabled": False,
+        "enabled": True,
         "modes": {
             "multiplayer": True,
-            "daily_loot": True,
-            "daily_events": True,
+            "daily_loot": False,
+            "daily_events": False,
         },
     })
     config_path = out / "config/config.json"

@@ -163,7 +163,7 @@ class WorkflowTests(IsolatedMPTest):
         labels = [preset["label"] for preset in self.ui["preset"]]
         self.assertEqual(
             labels,
-            ["一键持续运行", "自定义", "车库扫描", "N74称霸", "特殊赛事", "周末爆冲（赛季）", "条件赛事", "狂飙寻宝", "免费福利", "日常收尾", "推送测试", "三项轮转"],
+            ["首次预演（不发车）", "一键持续运行", "三项轮转", "自定义", "车库扫描", "免费福利", "日常收尾", "特殊赛事", "周末爆冲（赛季）", "条件赛事", "狂飙寻宝", "推送测试"],
         )
         self.assertEqual(
             [t["label"] for t in self.ui["task"] if t["default_check"]],
@@ -188,6 +188,11 @@ class WorkflowTests(IsolatedMPTest):
                                  [("开始唤醒", True), ("免费福利", True), ("周末对决（多人右）", True), ("试驾挑战（多人中）", True), ("多人上", True),
                                   ("擂台", False), ("杯赛蓝币", False), ("条件赛事", False), ("寻车赛事", False), ("日常收尾", True), ("车辆战利品", True)])
                 self.assertEqual(preset["task"][2]["option"]["周末自动跳过"], "Yes")
+            elif preset["label"] == "首次预演（不发车）":
+                labels = {t["name"]: t["label"] for t in self.ui["task"]}
+                self.assertEqual([(labels[t["name"]], t["enabled"]) for t in preset["task"]],
+                                 [("开始唤醒", True), ("多人上", True)])
+                self.assertEqual(preset["task"][1]["option"]["多人_运行模式"], "仅选车预演")
             else:
                 self.assertEqual(len(preset["task"]), 1)
                 self.assertTrue(preset["task"][0]["enabled"])
@@ -261,7 +266,7 @@ class WorkflowTests(IsolatedMPTest):
                                repeat=True, max_rounds=BATCH_SIZE, allow_start_race=True)
         first = successful()
         reached = dict(status="stopped_target_reached", completed_rounds=2)
-        with patch("ma9_agent.mp_runtime.run_mp_repeatable_loop", side_effect=[first, reached]) as loop, \
+        with patch("ma9_agent.engine.bridge.execute_bridged_batch", side_effect=[first, reached]) as loop, \
                 patch("ma9_agent.mp_runtime._emit_mp_gui_log"):
             self.assertEqual(run()["workflow_completed"], BATCH_SIZE + 2)
             self.assertEqual(loop.call_count, 2)
@@ -269,14 +274,14 @@ class WorkflowTests(IsolatedMPTest):
         for key in ("entered", "start_sent", "settled", "result_confirmed", "returned", "race_finished"):
             broken = deepcopy(first)
             broken["rounds"][1][key] = False
-            with patch("ma9_agent.mp_runtime.run_mp_repeatable_loop", return_value=broken) as loop, \
+            with patch("ma9_agent.engine.bridge.execute_bridged_batch", return_value=broken) as loop, \
                     patch("ma9_agent.mp_runtime._emit_mp_gui_log"):
                 self.assertEqual(run()["status"], "batch_unverified")
                 self.assertEqual(loop.call_count, 1)
         def interrupt(*args, **kw):
             self.ctx.tasker.stopping = True
             return first
-        with patch("ma9_agent.mp_runtime.run_mp_repeatable_loop", side_effect=interrupt) as loop:
+        with patch("ma9_agent.engine.bridge.execute_bridged_batch", side_effect=interrupt) as loop:
             run()
             self.assertIsNone(run())
             self.assertEqual(loop.call_count, 1)
@@ -373,13 +378,12 @@ class WorkflowTests(IsolatedMPTest):
             self.assertEqual(nodes[entry]["custom_action"], "ma9_mp_loop_run")
             args = nodes[entry]["custom_action_param"]
             argv = SimpleNamespace(node_name=entry, custom_action_param=json.dumps(args))
-            with patch("ma9_agent.mp_entry.reach_multiplayer", return_value=True), patch("ma9_agent.mp_workflows.run_batches", return_value=None) as run, \
-                    patch("runtime_action.RuntimeConfig.load"):
+            with patch("ma9_agent.engine.bridge.run_desktop_mp_classic", return_value=False) as run:
                 MPLoopRunAction()._run_locked(self.ctx, argv)
-                kw = run.call_args.kwargs
-                self.assertEqual(kw["max_rounds"], count)
-                self.assertFalse(kw["repeat"] or kw["idle_recovery"] or kw["upload_race_tape_enabled"])
-                self.assertEqual(kw["allowed_player_leagues"], (League.SILVER, League.GOLD, League.PLATINUM))
+                params = run.call_args.args[2]
+                self.assertEqual(params["max_rounds"], count)
+                self.assertFalse(params.get("repeat_batches") or params.get("idle_recovery") or params["upload_race_tape_enabled"])
+                self.assertEqual(params["allowed_leagues"], (League.SILVER.label, League.GOLD.label, League.PLATINUM.label))
                 argv.custom_action_param = json.dumps(dict(args, max_rounds=999))
                 self.assertFalse(MPLoopRunAction()._run_locked(self.ctx, argv))
                 run.assert_called_once()

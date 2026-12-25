@@ -716,16 +716,18 @@ class BasicCycleTests(unittest.TestCase):
         self.assertRaises(ValueError,run_cycle,ctx,self.data,self.data,SimpleNamespace(mode="test"))
         ctx.basic_cycle = self.cycle("check")
         self.assertRaises(ValueError,host.run_task,"multiplayer",dict(event="classic",full_milestone_trial=True))
+        from ma9_agent.engine.bridge import BridgeSummary
+        from ma9_agent.engine.campaign import Report
         for key in ("classic","trial"):
             task = self.take(ctx.basic_cycle,key)
-            target="run_batches" if key=="classic" else "run_series"
-            _,stats=sample(key)
-            stats.update(session_id=key,milestone_score_latest=6000 if key=="trial" else 34000)
-            initial=dict(status="stopped_target_reached",rounds=[],stats=stats)
+            cap = 6000 if key=="trial" else 34000
+            full_summary = BridgeSummary(
+                ok=True, status_code="stopped_target_reached", terminal="goal", booked_rounds=0,
+                booked_coins=0, starts_sent=0, report=Report("finished", "goal", {}, {}),
+                facts={"milestone": cap},
+            )
             with patch.object(host,"_probe_live_account_conflict",return_value=False),patch(
-                    "ma9_agent.navigation.recover_navigation",return_value=True),patch(
-                    "ma9_agent.mp_workflows._series_catalog",return_value={}),patch(
-                    "ma9_agent.mp_workflows."+target,return_value=initial):
+                    "ma9_agent.engine.bridge.execute_bridged_job",return_value=full_summary):
                 report=host.run_task("multiplayer",task["params"])
             self.assertTrue(report.ok,report.summary)
             self.assertEqual(report.status,"skipped")
@@ -1173,33 +1175,25 @@ class BasicCycleTests(unittest.TestCase):
         host = AndroidHostSession(self.data, self.data, desktop_context=ctx)
         ctx.basic_cycle = self.cycle("once")
         task = self.take(ctx.basic_cycle, "classic")
-        uncertain_res = {
-            "status": "selection_failed:no_playable_car_found",
-            "completed_rounds": 0,
-            "stats": {"session_id": "s-uncertain", "start_operations": 0, "matches_completed": 0},
-            "rounds": [
-                {
-                    "start_attempted": False,
-                    "start_sent": False,
-                    "selection": {
-                        "card_counts": {
-                            "pages": 1,
-                            "complete": 2,
-                            "fuel_known": 1,
-                            "no_oil": 1,
-                            "fuel_unknown": 1,
-                            "below_floor": 0,
-                            "uncertain_detail": 0,
-                        }
-                    },
+        from ma9_agent.cycle_policy import classify_selection_outcome
+        from ma9_agent.engine.bridge import BridgeSummary
+        from ma9_agent.engine.campaign import Report
+        verdict = classify_selection_outcome("classic", "selection_failed:no_playable_car_found", {
+            "selection": {
+                "card_counts": {
+                    "pages": 1, "complete": 2, "fuel_known": 1, "no_oil": 1,
+                    "fuel_unknown": 1, "below_floor": 0, "uncertain_detail": 0,
                 }
-            ],
-        }
+            }
+        })
+        uncertain_summary = BridgeSummary(
+            ok=False, status_code="stop_runtime_error", terminal="halted", booked_rounds=0,
+            booked_coins=0, starts_sent=0, report=Report("halted", "choice:no_playable_car_found", {}, {}),
+            port_error={"phase": "selection_failed:no_playable_car_found", "availability": verdict.to_dict()},
+        )
         with (
             patch.object(host, "_probe_live_account_conflict", return_value=False),
-            patch("ma9_agent.navigation.recover_navigation", return_value=True),
-            patch("ma9_agent.mp_workflows._series_catalog", return_value={}),
-            patch("ma9_agent.mp_workflows.run_batches", return_value=uncertain_res),
+            patch("ma9_agent.engine.bridge.execute_bridged_job", return_value=uncertain_summary),
         ):
             out = host.run_task("multiplayer", task["params"])
         self.assertFalse(out.ok)

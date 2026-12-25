@@ -148,41 +148,24 @@ def complete_batch(report, expected, *, idle_recovery=False):
 
 def run_batches(context, root, catalog, *, repeat=False, coin_run=None, **kwargs):
     """Keep only one bounded batch in memory. Each batch writes an independent journal."""
-    from .mp_runtime import _emit_mp_gui_log, run_mp_repeatable_loop
+    from .engine.bridge import execute_bridged_batch, execute_bridged_job
+    from .mp_runtime import _emit_mp_gui_log
+    from .mp_stats import CoinRun
 
+    del catalog
     if repeat and (kwargs.get("allow_start_race") is not True or kwargs.get("continuation")
                    or kwargs.get("daily_binding") or kwargs.get("max_rounds") != BATCH_SIZE):
         raise ValueError("invalid continuous workflow")
-    from .mp_stats import CoinRun
     coin_run = coin_run or CoinRun()
-    _, data_root = session_roots(context, root)
+    data_root = session_roots(context, root)[1] if root is not None else None
     count = 0
     while not stopping(context):
-        # Keep the starting total immutable from the reporting batch's perspective.
-        result = run_mp_repeatable_loop(context, root, catalog, workflow_offset=count if repeat else None,
-                                        coin_run=CoinRun(coin_run.started, coin_run.earned), **kwargs)
+        result = execute_bridged_batch(execute_bridged_job, context, root, data_root=data_root,
+                                       emit_log=lambda line: _emit_mp_gui_log(context, line),
+                                       workflow_offset=count if repeat else None, **kwargs)
         earned = result.get("stats", {}).get("coins_earned")
         if type(earned) is int and earned >= 0:
             coin_run.earned += earned
-        done_now = result.get("completed_rounds")
-        if type(done_now) is int and done_now > 0:
-            try:
-                from .webhook_notifier import RoutineSessionSnapshot, notify_periodic_if_due
-
-                series_obj = kwargs.get("series")
-                ev = getattr(series_obj, "event", None)
-                field_name = (
-                    "mp_trial"
-                    if ev == Event.TRIAL
-                    else ("mp_weekend" if ev == Event.WEEKEND else "mp_classic")
-                )
-                task_name = ev.value if ev is not None else "多人上"
-                snap = RoutineSessionSnapshot.load(data_root)
-                snap.bump(task=task_name, **{field_name: done_now})
-                snap.save(data_root)
-                notify_periodic_if_due(data_root, current_task=task_name, context=context)
-            except Exception:
-                pass
         if not repeat:
             return result
         done = result.get("completed_rounds")

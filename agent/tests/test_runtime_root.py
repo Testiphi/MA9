@@ -284,7 +284,7 @@ class RuntimeRootTest(unittest.TestCase):
                 patch("runtime_action.RuntimeConfig.load") as config, patch("ma9_agent.mp_runtime._emit_mp_gui_log") as log:
             config.return_value.summary.return_value = {}
             grab = controller.post_screencap.return_value.get
-            for frame in (None, np.zeros((720, 1280)), np.ones((900, 1200))*255):
+            for frame in (None, np.zeros((720, 1280)), np.ones((1200, 900))*255):
                 grab.return_value = frame
                 self.assertFalse(action.run(ctx, argv))
             grab.return_value = np.full((720, 1280, 3), 180, dtype=np.uint8)

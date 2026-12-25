@@ -83,7 +83,6 @@ from .mp_runtime import (
     parse_league_from_text,
     read_mp_detail_status,
     read_mp_lobby_status,
-    run_mp_repeatable_loop,
     scan_mp_viewport,
     select_mp_car_smart,
 )
@@ -302,7 +301,6 @@ __all__ = [
     "record_unmatched_mp_track",
     "resolve_track_strategy_from_params",
     "run_gauntlet_daily_loop",
-    "run_mp_repeatable_loop",
     "run_td_strategy_race",
     "scan_mp_viewport",
     "select_mp_car_smart",

@@ -115,25 +115,34 @@ class TrainingTests(unittest.TestCase):
         self.assertEqual(self.replay(tape), self.replay(None))
 
     def test_mp_integration_unconfirmed_return_is_not_a_positive_label(self):
-        import test_mp_reliability as mp_test
-        fixture = mp_test.Reliability()
-        fixture.setUpClass()
-        fixture.setUp()
-        self.addCleanup(fixture.doCleanups)
-        def driver(*args, **kwargs):
-            kwargs["on_enter"]()
-            return self.replay(kwargs["training_tape"])[0]
-        with patch.object(mp_test.mp, "run_td_strategy_race", side_effect=driver):
-            report = fixture.simulate([], real_runner=True)
-        row = report["rounds"][0]
+        from ma9_agent.engine.cycle_bridge import bridged_batch_report
+
+        tape = TrainingTape(None)
+        self.replay(tape)
+        summary = SimpleNamespace(
+            ok=False,
+            status_code="settlement_timeout",
+            terminal="fault",
+            booked_rounds=0,
+            booked_coins=0,
+            starts_sent=1,
+            facts={"title": "世界系列赛", "league": "青铜"},
+        )
+        report = bridged_batch_report(summary, max_rounds=1)
+        row = dict(
+            report["rounds"][0],
+            tape_id="v2-unconfirmed",
+            selection={"card": {"vehicle_id": "test_id"}},
+        )
         self.assertEqual(report["status"], "settlement_timeout")
-        for race in read_batch(fixture.outputs["stats_path"].parent / row["local_training"]):
+        archive = self.base / tape.save(self.ctx, self.base, "session", "classic_mp", row)
+        for race in read_batch(archive):
             meta = race["meta"]
             self.assertFalse(meta["complete"])
+            self.assertFalse(meta["confirmed"])
             self.assertEqual(meta["tape_id"], row["tape_id"])
-            self.assertTrue(meta["car"]["vehicle_id"])
+            self.assertEqual(meta["car"]["vehicle_id"], "test_id")
             self.assertEqual(meta["rows"], 7)
-        self.assertNotIn("training_tapes", fixture.outputs["race_tape_path"].read_text(encoding="utf8"))
 
     @patch("ma9_agent.training_tape.BATCH_SIZE", 1)
     def test_quota_oldest_first_only_owned_v3(self):

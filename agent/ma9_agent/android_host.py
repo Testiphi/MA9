@@ -1016,10 +1016,8 @@ class AndroidHostSession:
         )
 
     def _run_multiplayer(self, opts: dict[str, Any], started: float) -> AndroidTaskResult:
-        from .cycle_policy import classify_selection_outcome, forbids_resend
+        from .engine.bridge import gray_engine_enabled, run_android_bridged_task
         from .mp_event_pool import Event
-        from .mp_workflows import SeriesSettings, _series_catalog, run_batches, run_series
-        from .navigation import recover_navigation
 
         tid = "multiplayer"
         mode, event = opts.get("mode", "preview"), opts.get("event", "classic")
@@ -1037,7 +1035,7 @@ class AndroidHostSession:
         live = mode == "race"
         if live and not self.port.supports_multitouch:
             return AndroidTaskResult(False, tid, "shizuku_required", "实车需要 Shizuku 多指授权",
-                                     "shizuku_required", time.monotonic()-started)
+                                     "shizuku_required", time.monotonic() - started)
         if self._stop_fn():
             raise RuntimeError("stop")
         if self._probe_live_account_conflict():
@@ -1058,188 +1056,34 @@ class AndroidHostSession:
                 raise ValueError("满分核验只允许预演")
             pilot = _FullScorePreview(event)
             self._emit_log(f"[{label}] 满分预演 · 不发车")
-        from .engine.bridge import gray_engine_enabled, run_android_bridged_task
-        if pilot is None and cycle is None and gray_engine_enabled(self.storage.data_root, params=opts, mode="multiplayer"):
-            return run_android_bridged_task(self, tid, opts, started, AndroidTaskResult)
-        trace = {}
-        self._emit_log(f"[多人游戏] {label} · " + ("仅用现有燃油 1 局" if live else "预演，不发车"))
-        root = self.storage.bundle_root
-        if not recover_navigation(self.context, root, goal, startup="stop", menu_only=True, report=trace):
-            if self._probe_live_account_conflict():
-                raise AccountConflictInterruption("concurrent_login_detected")
-            self._task_guard = stop_detail("navigation", trace.get("reason"))
-            raise RuntimeError("多人入口未确认，保留当前画面")
-        report = dict(event=event, mode=mode)
-        destination = trace.get("destination")
-        if destination in ("event_ended", "event_absent"):
-            report.update(phase=destination, starts=0)
-            reason = "本期已结束" if destination == "event_ended" else "本期未列出该系列赛"
-            return AndroidTaskResult(True, tid, "skipped", f"{label} · {reason}，跳过",
-                                     elapsed_s=time.monotonic()-started, report=report)
+        if not gray_engine_enabled(self.storage.data_root, params=opts, mode="multiplayer"):
+            return AndroidTaskResult(False, tid, "safety_stopped",
+                                     f"{label} · 状态机引擎已被显式关闭，旧版多人循环已下线",
+                                     "engine_disabled", time.monotonic() - started)
+        if cycle is not None:
+            from .navigation import recover_navigation
+
+            trace: dict[str, Any] = {}
+            root = self.storage.bundle_root
+            if not recover_navigation(self.context, root, goal, startup="stop", menu_only=True, report=trace):
+                if self._probe_live_account_conflict():
+                    raise AccountConflictInterruption("concurrent_login_detected")
+                self._task_guard = stop_detail("navigation", trace.get("reason"))
+                raise RuntimeError("多人入口未确认，保留当前画面")
+            destination = trace.get("destination")
+            if destination in ("event_ended", "event_absent"):
+                reason = "本期已结束" if destination == "event_ended" else "本期未列出该系列赛"
+                return AndroidTaskResult(True, tid, "skipped", f"{label} · {reason}，跳过",
+                                         elapsed_s=time.monotonic() - started,
+                                         report=dict(event=event, mode=mode, phase=destination, starts=0))
         self.context.mp_single_trial = pilot
         try:
-            if event == "classic":
-                result = run_batches(self.context, root, _series_catalog(self.context, root), max_rounds=1,
-                                     allow_start_race=live, auto_enable_td=live, stop_rule="series_full",
-                                     reward_choices=opts.get("reward_choices") if live else None,
-                                     allow_lower_league_fallback=False, allow_rank_fallback=False,
-                                     max_consecutive_errors=0, upload_race_tape_enabled=False)
-            else:
-                result = run_series(self.context, root, SeriesSettings(goal, "single" if live else "preview", False))
+            res = run_android_bridged_task(self, tid, opts, started, AndroidTaskResult)
         finally:
             self.context.mp_single_trial = None
-        if self._stop_fn() or not result or result.get("status") == "stopped":
-            raise RuntimeError("stop")
-        status = result.get("status")
-        stats, rounds = result.get("stats") or {}, result.get("rounds") or []
-        row = rounds[-1] if rounds else {}
-        self._task_guard = row.get("guard_detail")
-        detail = row.get("detail_check") or {}
-        def standing(name):
-            return {k: (row.get(name) or {}).get(k) for k in ("league", "rating", "milestone_score", "title")}
-
-        report.update(stats=stats, session=stats.get("session_id"), phase=status, result=row.get("settlement_rewards"),
-                      lobby=standing("lobby"), post_lobby=standing("post_lobby"),
-                      post_rating_verified=row.get("post_rating_verified") is True,
-                      start_attempted=row.get("start_attempted") is True,
-                      start_sent=row.get("start_sent") is True,
-                      pre_input_blocked=row.get("pre_input_blocked") is True,
-                      fuel=detail.get("fuel_cur"), capacity=detail.get("fuel_max"),
-                      league=row.get("player_league"), milestone=stats.get("milestone_score_latest"),
-                      capture_preflight=row.get("capture_preflight"),
-                      card_counts=(row.get("selection") or {}).get("card_counts"),
-                      car=((row.get("selection") or {}).get("card") or {}).get("vehicle_title"),
-                      rating_delta=stats.get("rating_delta"))
-        context_attempted = getattr(self.context, "event_start_attempted", False)
-        sent = context_attempted or any(
-            r.get("start_attempted") or r.get("start_sent") for r in rounds)
-        if status == "account_conflict" or (status not in ("completed", "dry_run_ready")
-                and self._probe_live_account_conflict()):
+        if res.status == "safety_stopped" and self._probe_live_account_conflict():
             raise AccountConflictInterruption("concurrent_login_detected")
-        if result.get("diagnostics"):
-            raise RuntimeError("多人记录保存异常，未继续")
-        if type(stats.get("start_operations")) is not int:
-            raise RuntimeError("多人发车次数未确认")
-        if (cycle is not None and live and not sent and stats.get("start_operations") == 0
-                and status in ("league_unknown", "stop_metric_unknown", "event_score_unverified")):
-            status = cycle.stop_event(event, "赛前段位或分数未确认")
-        verdict = classify_selection_outcome(event, status, row)
-        if verdict is not None:
-            report["availability"] = verdict.to_dict()
-        if (not sent and stats.get("start_operations") == 0 and verdict is not None
-                and verdict.stop_for_review
-                and status in ("event_no_available_car", "event_no_recommended_car",
-                               "selection_failed:no_playable_car_found")):
-            return AndroidTaskResult(
-                False,
-                tid,
-                "safety_stopped",
-                f"{label} · 未发车 · 识别不明（{verdict.detail}），已停机待复核",
-                "selection_recognition_uncertain",
-                time.monotonic() - started,
-                report=report,
-            )
-        if (not sent and stats.get("start_operations") == 0 and status in (
-                "stopped_target_reached", "event_no_available_car", "event_no_recommended_car",
-                "selection_failed:no_playable_car_found", "cycle_deadline", "cycle_target_reached",
-                "cycle_finish_requested", "cycle_score_stop")):
-            if status == "stopped_target_reached":
-                score = report.get("milestone")
-                reason = f"里程碑已达标（{score}）" if type(score) is int else "已达目标"
-            elif status == "cycle_target_reached":
-                reason = "已达目标局数，不再预留新局"
-            elif status == "cycle_finish_requested":
-                reason = "已请求在途收尾，不再预留新局"
-            elif status == "cycle_deadline":
-                reason = "已到发车时限"
-            elif status == "cycle_score_stop":
-                reason = "触发评级保护"
-            elif verdict is not None and verdict.kind == "confirmed_no_fuel":
-                reason = f"确定缺油（{verdict.detail}）"
-            elif verdict is not None and verdict.kind == "no_suitable_car":
-                reason = f"无合适可用车（{verdict.detail}）"
-            else:
-                reason = "没有可用车辆"
-            summary, final = f"{label} · {reason}，跳过", "skipped"
-        elif (not live and not sent and status == "dry_run_ready" and len(rounds) == 1
-              and not row.get("start_blocker") and stats.get("start_operations") == 0
-              and type((row.get("detail_check") or {}).get("fuel_cur")) is int
-              and row["detail_check"]["fuel_cur"] > 0):
-            if pilot is not None:
-                report["selection_verified"] = pilot.verify(row, stats)
-                if cycle is not None and cycle.score_preview:
-                    from .basic_cycle import selection_evidence
-                    if (row.get("preview_final_verified") is not True
-                            or report["selection_verified"] != selection_evidence(
-                                event, row, stats, expected_milestone=pilot.limit, final=True)):
-                        raise RuntimeError("三项预演前后车辆详情不一致")
-                    report["preview_final_verified"] = True
-                report["full_milestone_trial"] = True
-            elif cycle is not None and cycle.preview:
-                from .basic_cycle import selection_evidence
-                unranked = event == "trial" and (row.get("lobby") or {}).get("unranked") is True
-                report["selection_verified"] = selection_evidence(event, row, stats, unranked_preview=unranked)
-                if unranked:
-                    report["phase"] = "unranked_preview"
-            fuel = str(report["fuel"])
-            if type(report["capacity"]) is int:
-                fuel += f"/{report['capacity']}"
-            car = f" · {report['car']}" if report["car"] else ""
-            summary, final = f"{label}{car} · 油 {fuel} · 预演完成，未发车", "completed"
-            if report.get("phase") == "unranked_preview":
-                summary, final = f"{label}{car} · 油 {fuel} · 预演完成，未排名跳过实车", "skipped"
-        elif (live and sent and status in ("completed", "stopped_target_reached")
-              and all(type(n) is int for n in (result.get("completed_rounds"),
-                  stats.get("matches_completed"), stats.get("blue_tokens_spent")))
-              and len(rounds) == result.get("completed_rounds") == stats.get("start_operations")
-              == stats.get("matches_completed") == 1
-              and isinstance(report["session"], str) and report["session"].strip()
-              and type(stats.get("coins_earned")) is int and stats["coins_earned"] >= 0
-              and stats.get("blue_tokens_spent") == 0 and stats.get("balance_confidence") == "sampled"
-              and row.get("status") == "completed" and not row.get("purchase_guard")
-              and all(row.get(key) is True for key in ("start_attempted", "start_sent", "entered", "race_finished",
-                                                       "result_confirmed", "settled", "returned"))
-              and {"result_screen", "settlement_ocr"}.intersection(row.get("result_evidence") or [])):
-            delta = stats.get("rating_delta")
-            summary, final = label+" · 已核验结算 1 局", "completed"
-            if type(delta) is int:
-                summary += f" · 评级 {delta:+d}"
-            if stats.get("milestone_score_latest") is not None:
-                summary += f" · 里程碑 {stats['milestone_score_latest']}"
-        else:
-            suspected = sent or forbids_resend(row)
-            if suspected:
-                report["suspected_start"] = True
-            reason = "疑似已发车，禁止重发" if suspected else "未发车"
-            if (report["pre_input_blocked"] and row.get("start_sent") is False and len(rounds) == 1
-                    and not context_attempted and stats["start_operations"] == 0):
-                reason = "最终校验未通过，未点开始"
-            detail = {
-                "cycle_emergency_stop": "轮转触发急停，未发车",
-                "drive_capture_unverified": "截图无法满足驾驶时限",
-                "fuel_or_wallet_unverified": "油量或余额未核实",
-                "event_balance_unverified": "赛事余额未核实",
-                "event_intro_changed": "赛事介绍页已变化",
-                "event_intro_unverified": "赛事介绍页未确认",
-                "event_screen_changed": "赛事页面已变化",
-                "event_start_unstable": "车名或开始按钮仍在变化",
-                "event_reward_changed": "晋级奖励复核不一致",
-                "event_reward_receipt_missing": "缺少晋级奖励回执",
-                "stopped_popup_guard": "检测到弹窗，保留现场",
-                "event_list_limit": "未确认车池末页",
-                "event_list_stalled": "车池未翻页且未确认末页",
-                "event_list_gap": "前后两页缺少重叠车辆",
-                "event_detail_unverified": "系列赛车辆详情未核实",
-                "no_complete_cards": "未识别到完整车卡",
-                "selection_failed:no_complete_cards": "未识别到完整车卡",
-                "vehicle_unverified": "未核实车型",
-                "vehicle_changed": "选车后车型已变化",
-                "start_blocked": "发车条件未满足",
-            }.get(status, status)
-            return AndroidTaskResult(False, tid, "safety_stopped", f"{label} · {reason} · {detail}",
-                                     str(status), time.monotonic()-started, report=report)
-        self._emit_log("[多人游戏] " + summary)
-        return AndroidTaskResult(True, tid, final, summary, elapsed_s=time.monotonic()-started, report=report)
+        return res
 
     def _resume_daily_reward(self, started, event):
         from dataclasses import asdict

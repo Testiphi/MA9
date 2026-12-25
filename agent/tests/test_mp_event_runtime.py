@@ -17,9 +17,6 @@ from ma9_agent.mp_event_rewards import first_league_reward, settlement_button, v
 from ma9_agent.mp_stats import save_guard_frame
 from ma9_agent.mp_event_screen import locate_entry, read_event_lobby, LIMITS, SERIES, loading_paint
 from ma9_agent.mp_event_selection import Listing, current_score, detail_car, survey_page
-from ma9_agent.mp_workflows import BATCH_SIZE, run_batches
-from ma9_agent.runtime_config import RuntimeConfig
-from ma9_agent.track_recognizer import TrackRecognizer
 
 
 def word(t, x, y, confidence=.99):
@@ -73,12 +70,6 @@ def selection(event):
 
 
 class EventRuntimeTests(IsolatedMPTest):
-    def _isolated_batches(self, context, root, catalog, **kwargs):
-        # Preserve the desktop controller and real assets. Batch notification data is writable.
-        data = self.outputs["stats_path"].parent
-        with patch("ma9_agent.mp_workflows.session_roots", return_value=(root, data)):
-            return run_batches(context, root, catalog, **kwargs)
-
     def test_marquee_requires_a_fresh_complete_name_and_live_controls(self):
         f, words = details()
         partial = [dict(w, text="RORA AGIL") if w["text"] == "AURORA AGIL" else w for w in words]
@@ -706,202 +697,6 @@ class EventRuntimeTests(IsolatedMPTest):
         self.assertIsNone(current_score("521"))
         self.assertEqual(current_score("4,005/4,073"), 4005)
 
-    def replay(self, event, *, initial=0, final=60, cap=True, interrupt=None, live=True, scores=None,
-               reveal_frames=0, empty_once=False, cycle_preview=False, placement=None, transition_reads=32,
-               return_page=None):
-        rewards = list(placement or ())
-        fading = 0
-        state = {"page": "intro", "reads": 0}
-        boards = {"intro": intro(event, initial, initial > 0), "detail": details(),
-                  "result": return_page or intro(event, final, True)}
-        boards["list"] = selection(event)
-        if empty_once:
-            f, words = boards["list"]
-            f[:48, :58] = 255
-            for x, y in ((32, 28), (42, 16), (42, 40)):
-                f[y:y+4, x:x+4] = 0
-            for w in words:
-                if w["text"] == "4/4":
-                    w["text"] = "0/4"
-
-        def tap(_, x, y):
-            current = state["page"]
-            if current == "result" and rewards:
-                self.assertIsNot(rewards[0], placement[2])
-                rewards.pop(0)
-                return
-            if empty_once and current == "list" and (x, y) == (40, 30):
-                state["page"] = "intro"
-                boards["list"] = selection(event)
-                return
-            self.assertEqual((x, y), (554, 320) if current == "list" else (1110, 650))
-            state["page"] = {"intro":"list", "result":"list", "list":"detail", "detail":"sent"}[current]
-        ctx = _FakeContext(_FakeController(tap))
-        if cycle_preview:
-            from types import SimpleNamespace
-            from ma9_agent.device_port import StoragePaths
-            ctx.storage = StoragePaths.android(ROOT, self.outputs["stats_path"].parent)
-            ctx.basic_cycle = SimpleNamespace(preview=True, protected=False)
-        def capture(_):
-            nonlocal fading
-            if state["page"] == "result" and rewards:
-                if rewards[0] is placement[2]:
-                    fading += 1
-                    if fading > transition_reads:
-                        rewards.pop(0)
-                return rewards[0][0]
-            return boards[state["page"]][0]
-
-        def ocr(_, frame, roi):
-            nonlocal reveal_frames
-            page = state["page"]
-            if page == "result" and rewards:
-                return rewards[0][1]
-            if page == "result" and reveal_frames and roi[2] == 1280:
-                reveal_frames -= 1
-                return [word("你获得了这些奖励", 640, 90), word("点击任意位置跳过", 640, 660)]
-            if page == "detail" and roi[2] == 1280:
-                state["reads"] += 1
-                if state["reads"] == 3 and interrupt:
-                    if interrupt == "stop":
-                        ctx.tasker.stopping = True
-                    else:
-                        return boards[page][1]+[word(interrupt, 1110, 650)]
-            return boards[page][1]
-        def run(*args):
-            self.assertEqual(state["page"], "sent")
-            if scores is not None:
-                boards["result"] = intro(event, next(scores), True)
-            state["page"] = "result"
-            return dict(race_started=True, accepted_progress=100, status="finished_race", stop_reason="screen:result")
-        def digits(_, frame, roi):
-            if state["page"] == "list" and empty_once is True and roi[2:] == (45, 35):
-                return next(w["text"] for w in boards["list"][1] if "/" in w["text"])
-            return None
-        series = EventSession(event, ROOT, stop_at_limit=cap, number_fn=digits)
-        cat = RuntimeConfig.load(ROOT).load_race_strategies("all_261")
-        rec = TrackRecognizer(cat).recognize_from_lines(["沙漠高速", "长路漫漫"])
-        with patch("ma9_agent.mp_runtime.recognize_mp_track_before_race", return_value=rec), \
-                patch("ma9_agent.mp_runtime._emit_mp_gui_log"):
-            out = self._isolated_batches(ctx, ROOT, cat, **self.outputs, series=series, allow_start_race=live, idle_recovery=empty_once,
-                repeat=scores is not None, max_rounds=BATCH_SIZE if scores is not None else 1,
-                capture_fn=capture, ocr_fn=ocr, race_runner_fn=run,
-                emit_gui_log=False, sleep=lambda _: None)
-        self.assertNotEqual(out["status"], "runtime_error", out["rounds"][-1])
-        return out, ctx.tasker.controller.actions
-
-    def test_first_rating_ignores_late_faded_season_then_collects_token_and_coin_once(self):
-        def cards(words, level=255):
-            f = np.zeros((720,1280,3),np.uint8)
-            f[615:703,1020:1250] = level
-            return f, [word(*args) for args in words]
-
-        congrats = [("恭喜!",627,48), ("你获得了这些奖励",639,90), ("继续",1153,658)]
-        pages = [
-            cards([("比赛奖励",250,64),("总金币",130,570),("5,600",235,578),
-                   ("继续",1110,650)], (18,250,195)),
-            cards(congrats+[("金币",601,244),("38,888",533,472),("金币",815,244),("288,888",747,472)]),
-            cards([("小白联赛",327,68),("赛季完",310,125),("参与更多赛事竞技",250,695),("继续",1132,694)],150),
-            cards([("小白",110,80),("晋级奖励",310,48),("小白联赛",310,90),
-                   ("在系列赛中晋级新联赛的奖励",381,155),("蓝币",695,270),("15",640,440),("领取",1120,652)],
-                  (0,201,255)),
-            cards(congrats+[("蓝币",710,240),("15",640,476)]),
-            cards(congrats+[("金币",715,241),("18,888",640,476)]),
-        ]
-        footer = pages[2][0]
-        footer[666:,1016:] = 150
-        with patch("ma9_agent.mp_event_rewards._receipt_marks",return_value=True):
-            out, taps = self.replay(Event.TRIAL, final=64, placement=pages)
-        row = out["rounds"][-1]
-        self.assertEqual(out["status"], "completed", (taps, row.get("popup_outcome"), row.get("event_guard")))
-        self.assertGreater(row["settlement_observations"],30)
-        self.assertEqual(row["trial_coins"],18888)
-        self.assertTrue(row["post_rating_verified"])
-        self.assertEqual(row["event_promotion"],dict(league="小白",blue_tokens=15))
-        self.assertEqual(taps[3:],[("click",1110,650), ("click",1153,658), ("click",1120,652),
-                                   ("click",1153,658), ("click",1153,658)])
-        denied = pages[:2]+[(footer,pages[2][1]+[word("购买",620,250,.05)])]+pages[3:]
-        failed, clicks = self.replay(Event.TRIAL, final=64, placement=denied)
-        self.assertNotEqual(failed["status"],"completed")
-        self.assertEqual(len(clicks),5)
-
-    def test_verified_ranked_preview_can_end_at_the_input_limit_and_requires_matching_balances(self):
-        def page(labels, color=255):
-            f = np.full((720, 1280, 3), 40, np.uint8)
-            f[615:703,1020:1250] = color
-            return f, [word(*args) for args in labels]
-
-        preview, labels = page([("菜鸟", 115, 85), ("菜鸟联赛", 328, 68), ("赛季完赛奖励", 319, 124),
-                                ("保持该联赛级别以在赛季结束时获得超凡奖励！", 266, 653), ("继续", 1132, 654)])
-        preview[241:265, 807:838] = (90, 25, 233)
-        preview[249:257, 815:832] = 255
-        for x, price in ((532, "88,888"), (748, "388,888")):
-            preview[297:426, x-61:x+61] = (239, 143, 30)
-            preview[329:390, x-32:x+32] = (20, 197, 242)
-            labels += [word("金币", x+58, 276), word(price, x, 442)]
-        receipt = [("恭喜!", 627, 48), ("你获得了这些奖励", 639, 90), ("继续", 1153, 658)]
-        claim = page([("菜鸟",110,80),("晋级奖励",310,48),("菜鸟联赛",310,90),
-                      ("在系列赛中晋级新联赛的奖励",381,155),("蓝币",695,270),
-                      ("25",640,440),("领取",1120,652)], (0,201,255))
-        pages = [page([("比赛奖励",250,64),("总金币",130,570),("5,600",235,578),
-                       ("继续",1110,650)], (18,250,195)),
-                 page([("比赛奖励",250,64),("观看广告",1072,550),("错失机会",1110,650)]),
-                 page([],40), (preview, labels), claim,
-                 page(receipt+[("蓝币",710,240),("25",640,476)]),
-                 page(receipt+[("金币",715,241),("18,888",640,476)])]
-        def replay(items=pages, coins="46,833+", fade=25):
-            hub = intro(Event.TRIAL, 162, True)
-            for w in hub[1]:
-                w["text"] = {"1,030":"1,057", "1,234+":"1,259+", "22,345+":coins}.get(w["text"], w["text"])
-            with patch("ma9_agent.mp_event_rewards._receipt_marks", return_value=True):
-                out, actions = self.replay(Event.TRIAL, initial=90, final=162, placement=items,
-                                           transition_reads=fade, return_page=hub)
-            return out["status"], out["rounds"][-1], actions[3:]
-
-        def checked(fade, observation, allow_skip):
-            original = EventSession._await_promotion_receipt
-            def capture(session, row, *args, **kw):
-                self.assertEqual(row["settlement_observations"], observation)
-                self.assertIs(kw.get("allow_skip"), allow_skip)
-                return original(session, row, *args, **kw)
-            with patch.object(EventSession, "_await_promotion_receipt", autospec=True, side_effect=capture) as receipt:
-                result = replay(fade=fade)
-            receipt.assert_called_once()
-            return result
-
-        early, _, normal = checked(25, 30, True)
-        status, row, actions = checked(26, 31, False)
-        self.assertEqual(early, "completed")
-        self.assertEqual(normal, actions)
-        self.assertEqual(status, "completed", (actions, row.get("popup_outcome"), row.get("event_guard")))
-        self.assertGreater(row["settlement_observations"], 30)
-        self.assertTrue(row["trial_promotion_verified"])
-        self.assertTrue(row["post_rating_verified"])
-        self.assertEqual(row["trial_coins"], 18888)
-        self.assertEqual(actions, [("click",1110,650), ("click",1110,650), ("click",1132,654),
-                                   ("click",1120,652), ("click",1153,658), ("click",1153,658)])
-        status, failed, taps = replay(coins="46,832+")
-        self.assertNotEqual(status, "completed")
-        self.assertFalse(failed.get("trial_promotion_verified"))
-        self.assertEqual(taps, actions)
-        for bad in (pages[1], pages[3], (claim[0],claim[1]+[word("确认",615,385,.01)])):
-            status, failed, taps = replay(items=pages[:4]+[bad]+pages[5:])
-            self.assertNotEqual(status, "completed")
-            self.assertEqual(taps, actions[:3])
-        status, failed, taps = replay(fade=33)
-        self.assertNotEqual(status, "completed")
-        self.assertEqual(taps, actions[:2])
-
-    def test_cycle_preview_runs_last_identity_gate_without_start(self):
-        out, actions = self.replay(Event.TRIAL, initial=100, live=False, cycle_preview=True)
-        self.assertEqual(out["status"], "dry_run_ready")
-        row = out["rounds"][-1]
-        self.assertTrue(row["preview_final_verified"])
-        self.assertEqual(row["detail_check"], row["final_detail"])
-        self.assertFalse(row["start_attempted"])
-        self.assertEqual(out["stats"]["start_operations"], 0)
-        self.assertEqual(len(actions), 2)
-
     def test_motion_sampler_only_returns_a_guarded_frame(self):
         series = EventSession(Event.TRIAL, ROOT)
         ctx = _FakeContext(_FakeController())
@@ -932,144 +727,29 @@ class EventRuntimeTests(IsolatedMPTest):
         self.assertTrue(np.array_equal(sample.frame, f))
         self.assertFalse(ctx.tasker.controller.actions)
 
-    def test_empty_icon_or_single_zero_without_numeric_confirmation_never_retries(self):
-        for event in (Event.TRIAL, Event.WEEKEND):
-            out, _ = self.replay(event, initial=100, scores=iter([]), empty_once="no-number")
-            self.assertEqual(out["status"], "event_no_available_car")
-            self.assertFalse(out["rounds"][0].get("list_rechecked"))
-            self.assertEqual(out["stats"]["start_operations"], 0)
-
-    def test_wait_for_event_fuel_then_recheck_and_start_once(self):
-        for event in (Event.TRIAL, Event.WEEKEND):
-            with self.subTest(event=event):
-                out, _ = self.replay(event, initial=100, scores=iter([LIMITS[event]]), empty_once=True)
-                self.assertEqual(out["status"], "stopped_target_reached", str(out["rounds"][-1])[:500])
-                self.assertTrue(out["rounds"][0]["list_rechecked"])
-                self.assertEqual(out["stats"]["start_operations"], 1)
-
-    def test_full_before_first_start_reports_wallet_not_incomplete_sampling(self):
-        out, actions = self.replay(Event.WEEKEND, initial=3000)
-        self.assertIn("未发车，蓝币余额 1,234", out["stats"]["summary_line"])
-        self.assertNotIn("采样不全", out["stats"]["summary_line"])
-        self.assertEqual(out["status"], "stopped_target_reached")
-        self.assertEqual(out["stats"]["blue_tokens_latest"], 1234)
-        self.assertFalse(actions)
-
-    def test_first_unranked_race_through_batch_boundary_and_milestone(self):
-        goal = LIMITS[Event.TRIAL]
-        scores = iter([100 * i for i in range(1, BATCH_SIZE+1)] + [goal + 15])
-        out, actions = self.replay(Event.TRIAL, scores=scores)
-        self.assertEqual((out["status"], out["workflow_completed"], out["completed_rounds"]),
-                         ("stopped_target_reached", BATCH_SIZE + 1, 1))
-        self.assertEqual(len(actions), 3 * (BATCH_SIZE + 1))
-        row = out["rounds"][-1]
-        self.assertFalse(row["lobby"]["unranked"])
-        self.assertEqual(row["post_lobby"]["milestone_score"], goal + 15)
-        status = json.loads(self.outputs["stats_path"].with_name("mp_status.json").read_bytes())
-        self.assertEqual((status["event_name"], status["series_limit"], status["workflow_completed"],
-                          status["phase"], status["milestone_score_latest"]),
-                         ("试驾挑战", goal, 21, "stopped_target_reached", goal + 15))
-
-    def test_weekend_continuous_ignores_cap_but_never_score_regression(self):
-        goal = LIMITS[Event.WEEKEND]
-        out, actions = self.replay(Event.WEEKEND, scores=iter([goal, goal+100, 0]), cap=False)
-        self.assertEqual(out["status"], "event_score_regressed")
-        self.assertEqual((len(actions), out["workflow_completed"]), (9, 2))
-
-    def test_stops_before_input_and_after_confirmed_return(self):
-        for event in Event:
-            out, taps = self.replay(event, initial=LIMITS[event])
-            self.assertEqual((out["status"], taps), ("stopped_target_reached", []))
-            out, taps = self.replay(event, final=LIMITS[event])
-            self.assertEqual((out["status"], out["completed_rounds"], len(taps)), ("stopped_target_reached", 1, 3))
-            out, taps = self.replay(event, initial=LIMITS[event], final=LIMITS[event], cap=False)
-            self.assertEqual((out["status"], out["completed_rounds"]), ("completed", 1))
-
-    def test_verified_reveal_skip_preserves_the_opening_window_for_a_late_receipt(self):
-        from test_mp_shared_receipts import reveal_sample
-
-        def page(labels, color=255):
-            f = np.full((720, 1280, 3), 30, np.uint8)
-            f[615:703, 1020:1250] = color
-            return f, [word(*args) for args in labels]
-
-        receipt = page([("恭喜!", 628, 50), ("你获得了这些奖励", 639, 90), ("继续", 1153, 658),
-                        ("稀有卡牌", 605, 192), ("进口零件", 669, 226), ("x1", 678, 253),
-                        ("S", 522, 408), ("升级", 518, 439), ("氮气推进", 558, 464)])
-        receipt[0][390:419, 585:625] = (216, 80, 167)
-        pages = [page([("比赛奖励", 250, 64), ("总金币", 130, 570), ("继续", 1110, 650)], (18, 250, 195)),
-                 page([("比赛奖励", 250, 64), ("观看广告", 1072, 550), ("错失机会", 1110, 650)]),
-                 page([], 30), reveal_sample(720), receipt]
+    def test_verified_reveal_receipt_rejects_extra_purchase_or_upgrade_cue(self):
+        f = np.full((720, 1280, 3), 30, np.uint8)
+        f[615:703, 1020:1250] = 255
+        f[390:419, 585:625] = (216, 80, 167)
+        labels = [word(*args) for args in (
+            ("恭喜!", 628, 50), ("你获得了这些奖励", 639, 90), ("继续", 1153, 658),
+            ("稀有卡牌", 605, 192), ("进口零件", 669, 226), ("x1", 678, 253),
+            ("S", 522, 408), ("升级", 518, 439), ("氮气推进", 558, 464),
+        )]
         with patch("ma9_agent.mp_event_rewards._receipt_marks", return_value=True):
             series = EventSession(Event.TRIAL, ROOT)
             proof = dict(start_sent=True, entered=True, race_finished=True, result_confirmed=True,
                          result_evidence=["result_screen", "settlement_ocr"])
             control = _FakeController()
             for extra in ("确认购买", "99元", "升级"):
-                third = receipt[1]+[word(extra, 682, 513, .1)]
-                reads = iter([receipt[1], third])
-                series.guard = DailyGuard(_FakeContext(control), lambda _: receipt[0].copy(),
+                third = labels + [word(extra, 682, 513, .1)]
+                reads = iter([labels, third])
+                series.guard = DailyGuard(_FakeContext(control), lambda _: f.copy(),
                                           lambda *_: next(reads), lambda _: None, None)
                 with self.assertRaisesRegex(Halt, "event_settlement_changed"):
-                    series.ready_to_continue(proof, *receipt, (1153, 658))
+                    series.ready_to_continue(proof, f, labels, (1153, 658))
                 self.assertNotIn("event_last_continue", proof)
             self.assertFalse(control.actions)
-            out, taps = self.replay(Event.TRIAL, initial=100, final=199, placement=pages, transition_reads=25)
-            row = out["rounds"][-1]
-            self.assertEqual(out["status"], "completed", row.get("guard_detail"))
-            self.assertEqual(row["animation_skips"], 1)
-            self.assertTrue(row["series_reward_opening"])
-            self.assertGreater(row["settlement_observations"], 30)
-            self.assertEqual(taps[3:], [("click", 1110, 650), ("click", 1110, 650),
-                                       ("click", 640, 665), ("click", 1153, 658)])
-            unsafe = receipt[0], receipt[1]+[word("确认购买", 610, 523, .1)]
-            out, denied = self.replay(Event.TRIAL, initial=100, final=199,
-                                      placement=pages[:-1]+[unsafe], transition_reads=25)
-            self.assertNotEqual(out["status"], "completed")
-            self.assertEqual(denied, taps[:-1])
-
-    def test_long_reward_reveal_is_passive_and_bounded(self):
-        out, taps = self.replay(Event.TRIAL, reveal_frames=39)
-        self.assertEqual((out["status"], len(taps)), ("completed", 3))
-        self.assertTrue(out["rounds"][0]["series_reward_opening"])
-        trace = out["rounds"][0]["settlement_trace"]
-        self.assertGreater(trace["waits"]["opening"], 0)
-        self.assertEqual(trace["stage"], "wallet")
-        self.assertNotIn("guard_detail", out["rounds"][0])
-        out, taps = self.replay(Event.TRIAL, reveal_frames=100)
-        self.assertEqual((out["status"], len(taps)), ("settlement_timeout", 3))
-        self.assertLessEqual(out["rounds"][0]["settlement_observations"], 56)
-        row = out["rounds"][0]
-        detail = row["guard_detail"]
-        self.assertTrue(detail["result_confirmed"])
-        self.assertEqual(detail["cause"], "settlement_timeout")
-        self.assertEqual(detail["receipt"], row["settlement_trace"])
-        self.assertEqual(detail["receipt"]["polls"], row["settlement_observations"])
-        self.assertEqual(detail["receipt"]["last_wait"], "opening")
-
-    def test_login_over_a_finished_race_is_not_a_retry_or_runtime_error(self):
-        from ma9_agent.account_conflict import AccountConflictInterruption
-        from ma9_agent.settlement_watch import SettlementWindow
-
-        with patch.object(SettlementWindow, "inspect_page", side_effect=AccountConflictInterruption("account_conflict")):
-            out, taps = self.replay(Event.TRIAL)
-        self.assertEqual((out["status"], len(taps)), ("account_conflict", 3))
-        row, = out["rounds"]
-        self.assertTrue(row["start_sent"])
-        self.assertFalse(row["settled"])
-        self.assertFalse(row["returned"])
-        self.assertEqual(row["guard_detail"]["cause"], "account_conflict")
-        self.assertEqual(row["settlement_trace"]["input_attempts"], 0)
-
-    def test_interrupt_before_start_and_dry_run(self):
-        for interrupt in ("stop", "解锁车辆", "门票", "购买", "升星"):
-            out, taps = self.replay(Event.TRIAL, interrupt=interrupt)
-            self.assertEqual(len(taps), 2, out["rounds"][-1])
-            self.assertFalse(out["starts_race"])
-            if interrupt == "stop":
-                self.assertEqual(out["status"], "stopped")
-        out, taps = self.replay(Event.TRIAL, live=False)
-        self.assertEqual((out["status"], len(taps)), ("dry_run_ready", 2))
 
     def test_classic_list_and_intro_back_only_after_two_confirmed_reads(self):
         from ma9_agent.mp_workflows import MilestoneNavigation
@@ -1095,69 +775,3 @@ class EventRuntimeTests(IsolatedMPTest):
                     nav.leave(None, item)
                 self.assertFalse(ctrl.actions)
 
-    def test_back_to_back_weekend_trial_starts(self):
-        from ma9_agent import mp_workflows as flow
-        from ma9_agent import mp_runtime as runtime
-
-        hub = screen(np.zeros((720, 1280, 3), np.uint8),
-                     ("多人", 700, 658), ("经典系列赛", 210, 420), ("对决", 1065, 413),
-                     ("试驾挑战", 497, 416), ("大师系列赛", 497, 450), ("01天05小时", 497, 90),
-                     ("无敌滑流", 780, 416), ("周末对决", 786, 226), ("周末系列赛", 782, 450),
-                     ("01天05小时", 783, 90))
-        boards = {"hub": hub}
-        page = "hub"
-        current = None
-        steps = []
-        def tap(_, x, y):
-            nonlocal page, current
-            if page == "hub":
-                current = {(780, 416): Event.WEEKEND, (497, 416): Event.TRIAL}[x, y]
-                boards.update(intro=intro(current, LIMITS[current]-50, True),
-                              list=selection(current), detail=details(),
-                              result=intro(current, LIMITS[current], True))
-                frame = boards["result"][0]
-                frame[:48, :58] = 255
-                for a, b in ((32, 28), (42, 16), (42, 40)):
-                    frame[b:b+4, a:a+4] = 0
-                page = "intro"
-            else:
-                target, page = {"intro": ((1110, 650), "list"), "list": ((554, 320), "detail"),
-                                "detail": ((1110, 650), "sent"), "result": ((40, 30), "hub")}[page]
-                self.assertEqual((x, y), target)
-            steps.append((current, page))
-
-        ctx = _FakeContext(_FakeController(tap))
-        def race(*args):
-            nonlocal page
-            self.assertEqual(page, "sent")
-            page = "result"
-            return dict(race_started=True, accepted_progress=100, status="finished_race",
-                        stop_reason="screen:result")
-
-        def batches(context, root, catalog, **kw):
-            if "series" not in kw:
-                self.assertEqual(page, "hub")
-                return dict(status="stopped_target_reached", completed_rounds=0, rounds=[{}],
-                            stats=dict(start_operations=0, matches_completed=0,
-                                       milestone_score_latest=34000, blue_tokens_latest=1234))
-            kw["series"].number_fn = lambda *_: None
-            out = self._isolated_batches(context, root, catalog, **(self.outputs | kw),
-                              capture_fn=runtime.frame_of, ocr_fn=runtime.ocr_roi,
-                              race_runner_fn=race, emit_gui_log=False, sleep=lambda _: None)
-            self.assertEqual(out["status"], "stopped_target_reached")
-            self.assertEqual(out["stats"]["start_operations"], 1)
-            self.assertTrue(out["rounds"][-1]["returned"])
-            return out
-
-        cat = RuntimeConfig.load(ROOT).load_race_strategies("all_261")
-        rec = TrackRecognizer(cat).recognize_from_lines(["沙漠高速", "长路漫漫"])
-        with patch.object(runtime, "frame_of", lambda _: boards[page][0]), \
-                patch.object(runtime, "ocr_roi", lambda *_: boards[page][1]), \
-                patch.object(runtime, "recognize_mp_track_before_race", return_value=rec), \
-                patch.object(runtime, "_emit_mp_gui_log"), patch.object(flow, "run_batches", batches), \
-                patch("ma9_agent.mp_stats.atomic_json"), patch.object(DailyGuard, "wait", lambda *_: None):
-            report = flow.run_all_milestones(ctx, ROOT)
-        self.assertEqual(report["status"], "completed", report)
-        self.assertEqual([i["completed"] for i in report["events"]], [1, 1, 0])
-        self.assertEqual(steps, [(e, p) for e in (Event.WEEKEND, Event.TRIAL)
-                                 for p in ("intro", "list", "detail", "sent", "hub")])

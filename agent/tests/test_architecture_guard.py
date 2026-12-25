@@ -82,7 +82,7 @@ FORBIDDEN_LEGACY_RUNNERS_IN_CORE = frozenset({
 
 # Shrink-only legacy file line caps (no engine/ file may EVER appear here).
 LEGACY_FILE_LINE_CAPS: dict[str, int] = {
-    "ma9_agent/android_host.py": 1985,
+    "ma9_agent/android_host.py": 1825,
     "ma9_agent/basic_cycle.py": 1252,
     "ma9_agent/common_popups.py": 1352,
     "ma9_agent/currency_guard.py": 793,
@@ -113,9 +113,7 @@ LEGACY_FILE_LINE_CAPS: dict[str, int] = {
     "ma9_agent/mp_detail_match.py": 1081,
     "ma9_agent/mp_event_rewards.py": 1967,
     "ma9_agent/mp_event_runtime.py": 1065,
-    "ma9_agent/mp_runtime.py": 2727,
     "ma9_agent/mp_stats.py": 997,
-    "ma9_agent/mp_workflows.py": 611,
     "ma9_agent/n74.py": 2940,
     "ma9_agent/nav_index.py": 2038,
     "ma9_agent/navigation.py": 894,
@@ -130,7 +128,7 @@ LEGACY_FILE_LINE_CAPS: dict[str, int] = {
     "ma9_agent/track_recognizer.py": 909,
     "ma9_agent/user_garage_processing.py": 1543,
     "ma9_agent/webhook_notifier.py": 640,
-    "runtime_action.py": 1740,
+    "runtime_action.py": 1635,
 }
 
 # Shrink-only legacy function line caps (no engine/ function may EVER appear here).
@@ -141,7 +139,6 @@ LEGACY_FUNC_LINE_CAPS: dict[str, int] = {
     "ma9_agent/android_host.py:_run_latency_probe": 100,
     "ma9_agent/android_host.py:_run_engine_preview": 105,
     "ma9_agent/android_host.py:_run_gauntlet": 106,
-    "ma9_agent/android_host.py:_run_multiplayer": 228,
     "ma9_agent/android_host.py:_run_ticket_event": 115,
     "ma9_agent/android_host.py:_run_daily_loot": 156,
     "ma9_agent/basic_cycle.py:run_basic_cycle_session": 113,
@@ -231,13 +228,7 @@ LEGACY_FUNC_LINE_CAPS: dict[str, int] = {
     "ma9_agent/mp_dynamic_reward.py:confirm_dynamic": 108,
     "ma9_agent/mp_event_rewards.py:_classic_receipt_page": 106,
     "ma9_agent/mp_garage_index.py:summarize": 97,
-    "ma9_agent/mp_runtime.py:_navigate_home_to_classic_intro": 124,
-    "ma9_agent/mp_runtime.py:run_mp_repeatable_loop": 2175,
-    "ma9_agent/mp_runtime.py:prepare": 189,
-    "ma9_agent/mp_runtime.py:settle": 593,
-    "ma9_agent/mp_runtime.py:detail_check": 154,
-    "ma9_agent/mp_runtime.py:interrupt_screen": 100,
-    "ma9_agent/mp_runtime.py:play": 261,
+    "ma9_agent/mp_runtime.py:_navigate_home_to_classic_intro": 118,
     "ma9_agent/mp_workflows.py:run_all_milestones": 193,
     "ma9_agent/n74.py:local_plan": 127,
     "ma9_agent/n74.py:play": 201,
@@ -266,7 +257,6 @@ LEGACY_FUNC_LINE_CAPS: dict[str, int] = {
     "ma9_agent/user_garage_processing.py:adopt_processing_name": 199,
     "ma9_agent/user_garage_processing.py:process_saved": 373,
     "runtime_action.py:execute": 126,
-    "runtime_action.py:_run_locked": 126,
 }
 
 CORE_ANTI_BACKFLOW_MODULES: tuple[str, ...] = (
@@ -300,7 +290,6 @@ LEGACY_GOD_LINE_AND_SYMBOL_CAPS: dict[str, tuple[int, int]] = {
     "ma9_agent/mp_car_selection.py": (1265, 26),
     "ma9_agent/mp_event_rewards.py": (1967, 80),
     "ma9_agent/mp_event_runtime.py": (1065, 55),
-    "ma9_agent/mp_runtime.py": (2727, 48),
     "ma9_agent/n74.py": (2940, 103),
     "ma9_agent/nav_index.py": (2038, 50),
     "ma9_agent/season_special.py": (1758, 60),

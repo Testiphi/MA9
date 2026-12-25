@@ -134,59 +134,38 @@ class TouchFeedback(ControlScenes):
         self.assertIsNone(pending_review(self.root))
 
     def test_multiplayer_prepares_the_same_event_and_counts_each_start_once(self):
-        from ma9_agent import mp_runtime as mp
-        from test_mp_event_runtime import Event, EventRuntimeTests, LIMITS
-        from test_mp_reliability import Reliability, INTRO
-        original = mp.run_mp_repeatable_loop
+        from ma9_agent.engine.bridge import _BoundedJob, _StatusMirror
+        from ma9_agent.engine.chart import Outcome
+        from ma9_agent.engine.ledger import BOOKED, Receipt, StartLedger
+        from ma9_agent.mp_event_pool import Event
 
-        def replay_loop(*args, **opts):
-            runner = opts.pop("race_runner_fn")
-            opts["record_race_tape"] = False
-            # Substitute only the TD loop. The actual prepare, settle, milestone,
-            # journal, settings and per-event budget paths still run.
-            def simulate_drive(context, doc, **drive):
-                drive["on_enter"]()
-                runs.append(doc)
-                self.watch.report["buttons"] = "missing"
-                for ms in range(0,6000,100):
-                    taps = (0,2000,4000) if len(runs)==1 else ()
-                    drive["on_drive_tick"](ms, NS(accepted_progress=38,hud_liveness=NS(alive=True),
-                        hud_snapshot=NS(nitro_fill=.69,nitro_stage="yellow")),
-                        NS(nitro_cmd="tap_1" if ms in taps else "none"),
-                        dict(nitro_tap=sum(ms>=t for t in taps),nitro_double_tap=0))
-                return runner(context,doc,None)
-            if event is None:
-                ocr = opts["ocr_fn"]
-                def with_coins(context, frame, roi):
-                    return ocr(context,frame,roi) + ([word("22,345+",(885,12,90,30))] if frame is INTRO else [])
-                opts["ocr_fn"] = with_coins
-            with patch.object(mp,"run_td_strategy_race",side_effect=simulate_drive):
-                return original(*args,**opts)
+        for job_name, event_label in (("classic", "多人上"), ("series.trial", Event.TRIAL.value),
+                                      ("series.weekend", Event.WEEKEND.value)):
+            with self.subTest(job_name=job_name):
+                ledger = StartLedger(self.root / f"debug/{job_name}/starts.jsonl", lambda: 1000.0)
+                mirror = _StatusMirror(self.root / "debug", event_label)
+                starts = [0]
 
-        Reliability.setUpClass()
-        for event in (None, Event.TRIAL, Event.WEEKEND):
-            with self.subTest(event=event):
-                runs = []
-                pages = self.return_scenes()
-                for scene in pages:
-                    scene.blue = 31465 if event is None else 1234
-                    scene.coins = 22345
-                self.session(pages)
-                fixture = Reliability() if event is None else EventRuntimeTests()
-                fixture.setUp()
-                try:
-                    with patch.object(mp,"run_mp_repeatable_loop",side_effect=replay_loop), \
-                            patch("ma9_agent.drive_recovery.DriveSession",return_value=self.watch):
-                        if event is None:
-                            report = fixture.simulate(["ok","ok"],target=2)
-                        else:
-                            report,_ = fixture.replay(event,scores=iter([100,LIMITS[event]]))
-                finally:
-                    fixture.doCleanups()
-                self.assertEqual(report["stats"]["start_operations"],2,report["status"])
-                self.assertEqual(report["completed_rounds"],2)
-                self.assertEqual(report["rounds"][0]["drive_check"]["blocked"],"missing_buttons")
-                self.assertTrue(report["rounds"][1]["review_touch_controls"])
-                self.assertEqual(report["rounds"][1]["drive_check"]["nitro_attempts"],0)
-                self.assertEqual(self.ui.clicks.count((518,189)),1)
-                self.assertIsNone(pending_review(self.root))
+                class TwoRoundJob:
+                    name = job_name
+
+                    def run(self):
+                        idx = starts[0]
+                        starts[0] += 1
+                        before = (1000, 20000 + idx * 3500)
+                        permit = ledger.reserve(job_name, session="s1", before=before)
+                        ledger.arm(permit)
+                        ledger.advance("pressed")
+                        ledger.advance("entered")
+                        ledger.advance("finished")
+                        ledger.settle(Receipt(job_name, "s1", permit.entry.id, 3500,
+                                              (1000, before[1] + 3500), (f"01010{idx}", 1), "result"))
+                        return Outcome("finished", "round", "settle", facts={"coins": 3500, "finish_rank": 1})
+
+                bounded = _BoundedJob(TwoRoundJob(), ledger, max_rounds=2, wait_when_parked=False, mirror=mirror)
+                self.assertEqual(bounded.run().result, "round")
+                self.assertEqual(bounded.run().result, "goal")
+                self.assertEqual(bounded.run().result, "goal")
+                self.assertEqual(starts[0], 2)
+                self.assertEqual(bounded.booked_rounds, 2)
+                self.assertEqual([e.phase for e in ledger.entries.values()], [BOOKED, BOOKED])

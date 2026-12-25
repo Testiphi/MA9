@@ -29,7 +29,6 @@ from ma9_agent.mp_runtime import (
     parse_league_from_text,
     read_mp_detail_status,
     read_mp_lobby_status,
-    run_mp_repeatable_loop,
     scan_mp_viewport,
     select_mp_car_smart,
 )
@@ -336,66 +335,98 @@ class MPRuntimeTest(IsolatedMPTest):
         self.assertFalse(is_blueprint_modal_open(_make_list_frame(League.EMERALD), bgr=True))
 
     def test_runtime_config_named_strategy_shortcuts_and_mp_loop_dry_run(self) -> None:
+        from ma9_agent.engine.evidence import Car, PageCatalog
+        from ma9_agent.engine.gateway import Gateway, Observer
+        from ma9_agent.engine.ledger import StartLedger
+        from ma9_agent.engine.mp_flow import Choice, Drive, Goal, MultiplayerJob, Selection
+        from ma9_agent.engine.mp_pages import multiplayer_pages
+
         cfg = RuntimeConfig.load(ROOT)
         self.assertEqual(cfg.load_race_strategies("gauntlet").total_tracks, 83)
         self.assertEqual(cfg.load_race_strategies("multiplayer").total_tracks, 178)
         cat_all = cfg.load_race_strategies("all_261")
         self.assertEqual(cat_all.total_tracks, 261)
 
-        # Dry-run loop reads Emerald intro -> enters car list -> selects car -> stops without starting race
+        # State-engine preview reads Emerald lobby -> opens garage -> chooses car -> verifies detail -> stops with 0 starts
         state = {"screen": "intro"}
+        t = [0.0]
 
-        def on_action(kind, *args):
-            if kind == "click":
-                x, y = args
-                if state["screen"] == "intro" and (x, y) == (1110, 650):
-                    state["screen"] = "list"
-                elif state["screen"] == "list" and y >= 195:
-                    state["screen"] = "detail"
+        class Clock:
+            def monotonic(self): return t[0]
+            def wall(self): return 1000.0 + t[0]
+            def sleep(self, dt): t[0] += dt
 
-        ctrl = _FakeController(on_action=on_action)
-        ctx = _FakeContext(ctrl)
+        clock = Clock()
+        taps: list[tuple[int, int]] = []
 
-        def fake_cap(_ctx):
+        def on_tap(x: int, y: int) -> bool:
+            taps.append((x, y))
+            if state["screen"] == "intro" and x >= 972 and y >= 608:
+                state["screen"] = "list"
+            return True
+
+        intro_img = np.zeros((720, 1280, 3), dtype=np.uint8)
+        intro_img[18:43, 648:673] = (240, 128, 20)
+        detail_img = _make_detail_frame(play_lit=True, td_on=True)
+        detail_img[18:43, 648:673] = (240, 128, 20)
+        list_img = _make_list_frame(League.EMERALD, owned_on=True, with_card=True, has_oil=True)
+
+        def fake_cap():
+            clock.sleep(0.02)
             if state["screen"] == "detail":
-                return _make_detail_frame(play_lit=True, td_on=True)
+                return detail_img
             if state["screen"] == "list":
-                return _make_list_frame(League.EMERALD, owned_on=True, with_card=True, has_oil=True)
-            return np.zeros((720, 1280, 3), dtype=np.uint8)
+                return list_img
+            return intro_img
 
-        def fake_ocr(_ctx, _frame, _roi):
+        def fake_ocr(_frame):
+            clock.sleep(0.18)
             if state["screen"] == "intro":
                 return [
+                    {"text": "31,199+", "confidence": 0.99, "box": [700, 18, 95, 32]},
+                    {"text": "8,732,980+", "confidence": 0.99, "box": [860, 18, 130, 32]},
                     {"text": "翡翠", "confidence": 0.96, "box": [72, 305, 45, 25]},
                     {"text": "1,504", "confidence": 0.99, "box": [125, 290, 95, 38]},
+                    {"text": "247", "confidence": 0.99, "box": [315, 555, 70, 35]},
                     {"text": "排行榜", "confidence": 0.99, "box": [140, 635, 90, 30]},
                     {"text": "经典系列赛", "box": [70, 120, 200, 40], "confidence": 0.99},
                     {"text": "里程碑", "confidence": 0.99, "box": [370, 635, 90, 30]},
+                    {"text": "开始", "confidence": 0.99, "box": [1080, 640, 60, 30]},
                 ]
             if state["screen"] == "detail":
                 return [
-                    {"text": "LEGO Technic Bugatti Chiron Pur Sport", "box":[170,110,210,22]},
-                    {"text":"4,432", "box":[950,120,80,24]},
+                    {"text": "31,199+", "confidence": 0.99, "box": [700, 18, 95, 32]},
+                    {"text": "8,732,980+", "confidence": 0.99, "box": [860, 18, 130, 32]},
+                    {"text": "LEGO TECHNIC", "confidence": 0.99, "box": [173, 109, 150, 22]},
+                    {"text": "BUGATTI CHIRON", "confidence": 0.99, "box": [173, 133, 180, 26]},
+                    {"text": "4,432", "confidence": 0.99, "box": [950, 120, 80, 24]},
                     {"text": "4/4", "confidence": 0.99, "box": [510, 650, 60, 28]},
+                    {"text": "TOUCHDRIVE", "confidence": 0.99, "box": [860, 626, 95, 22]},
                     {"text": "开始", "confidence": 0.99, "box": [1080, 640, 60, 30]},
                 ]
-            return [{"text": "4,432", "confidence": 0.98, "box": [430, 235, 80, 25]}]
+            return []
 
-        res = run_mp_repeatable_loop(
-            ctx,
-            ROOT,
-            cat_all,
-            **self.outputs,
-            max_rounds=1,
-            allow_start_race=False,
-            capture_fn=fake_cap,
-            ocr_fn=fake_ocr,
-            sleep=lambda _s: None,
-        )
-        self.assertEqual(res["status"], "dry_run_ready")
-        self.assertFalse(res["starts_race"])
-        self.assertEqual(res["rounds"][0]["league"], "翡翠")
-        self.assertEqual(res["rounds"][0]["selection"]["card"]["rating"], 4432)
+        class Port:
+            def choose(self, league: str) -> Selection:
+                self_outer.assertEqual(league, "翡翠")
+                state["screen"] = "detail"
+                return Selection(Choice.READY, "selected_ready", 4432,
+                                 facts={"league": "翡翠"},
+                                 car=Car(("LEGO TECHNIC BUGATTI CHIRON",), 4432, 4, 4))
+
+            def drive(self, entered, *, joining: bool) -> Drive:
+                raise AssertionError("preview must never drive")
+
+        self_outer = self
+        cat = PageCatalog(multiplayer_pages(ROOT))
+        obs = Observer(fake_cap, fake_ocr, cat, clock, lambda: False)
+        ledger = StartLedger(self.outputs["stats_path"].parent / "starts.jsonl", clock.wall)
+        gw = Gateway(obs, on_tap, ledger)
+        outcome = MultiplayerJob(gw, clock, Port(), Goal(), preview=True).run()
+        self.assertEqual((outcome.kind, outcome.result), ("finished", "preview"))
+        self.assertEqual(len(ledger.entries), 0)
+        self.assertEqual(outcome.facts["lobby"]["league"], "翡翠")
+        self.assertEqual(outcome.facts["car_score"], 4432)
 
     def test_custom_priority_strategy_full_star_fallback_and_session_stats(self) -> None:
         from ma9_agent.mp_runtime import load_mp_car_selection_strategy, match_priority_car_index
@@ -617,12 +648,26 @@ class MPRuntimeTest(IsolatedMPTest):
         self.assertEqual(resolved["dynamic_reward_mode"], "fixed_slot")
         self.assertEqual(resolved["dynamic_reward_slot"], 3)
 
-        # 5. Live loop respects target auto-stop on Intro before tapping Start
-        cfg = RuntimeConfig.load(ROOT)
-        cat_all = cfg.load_race_strategies("all_261")
-        ctrl = _FakeController()
-        ctx = _FakeContext(ctrl)
+        # 5. State-engine Goal respects target auto-stop on Intro before tapping Start
+        from ma9_agent.engine.bridge import classic_goal_from_params
+        from ma9_agent.engine.evidence import PageCatalog
+        from ma9_agent.engine.gateway import Gateway, Observer
+        from ma9_agent.engine.ledger import StartLedger
+        from ma9_agent.engine.mp_flow import MultiplayerJob
+        from ma9_agent.engine.mp_pages import multiplayer_pages
+
+        t = [0.0]
+
+        class Clock:
+            def monotonic(self): return t[0]
+            def wall(self): return 1000.0 + t[0]
+            def sleep(self, dt): t[0] += dt
+
+        clock = Clock()
+        taps: list[tuple[int, int]] = []
         intro_ocr = [
+            {"text": "31,199+", "confidence": 0.99, "box": [700, 18, 95, 32]},
+            {"text": "8,732,980+", "confidence": 0.99, "box": [860, 18, 130, 32]},
             {"text": "翡翠", "confidence": 0.96, "box": [72, 305, 45, 25]},
             {"text": "1,520", "confidence": 0.99, "box": [125, 290, 95, 38]},
             {"text": "12,300", "confidence": 0.99, "box": [80, 555, 110, 35]},
@@ -631,24 +676,22 @@ class MPRuntimeTest(IsolatedMPTest):
             {"text": "经典系列赛", "box": [70, 120, 200, 40], "confidence": 0.99},
             {"text": "里程碑", "confidence": 0.99, "box": [370, 635, 90, 30]},
         ]
-        res = run_mp_repeatable_loop(
-            ctx,
-            ROOT,
-            cat_all,
-            **self.outputs,
-            max_rounds=10,
-            allow_start_race=True,
-            stop_rule="target_rating",
-            stop_target_rating=1500,
-            emit_gui_log=False,
-            capture_fn=lambda _c: np.zeros((720, 1280, 3), dtype=np.uint8),
-            ocr_fn=lambda _c, _f, _r: intro_ocr,
-            sleep=lambda _s: None,
-        )
-        self.assertEqual(res["status"], "stopped_target_reached")
-        self.assertFalse(res["starts_race"])
-        self.assertIn("1,520", res["stop_reason"])
-        self.assertEqual(ctrl.actions, [])
+        cat = PageCatalog(multiplayer_pages(ROOT))
+        obs = Observer(lambda: (clock.sleep(0.02) or np.zeros((720, 1280, 3), dtype=np.uint8)),
+                       lambda _im: (clock.sleep(0.18) or list(intro_ocr)), cat, clock, lambda: False)
+        ledger = StartLedger(self.outputs["stats_path"].parent / "goal_starts.jsonl", clock.wall)
+        gw = Gateway(obs, lambda x, y: taps.append((x, y)) or True, ledger)
+        goal = classic_goal_from_params({"allow_start_race": True, "stop_rule": "target_rating", "stop_target_rating": 1500})
+
+        class NullPort:
+            def choose(self, _lg): raise AssertionError("must stop before selection")
+            def drive(self, *_a, **_k): raise AssertionError("must stop before race")
+
+        out = MultiplayerJob(gw, clock, NullPort(), goal, protect=False).run()
+        self.assertEqual((out.kind, out.result), ("finished", "goal"))
+        self.assertEqual(out.facts["rating"], 1520)
+        self.assertEqual(taps, [])
+        self.assertEqual(len(ledger.entries), 0)
 
     def test_race_tape_v2_compact_packet_and_gzip_ratio(self) -> None:
         import gzip
@@ -838,30 +881,43 @@ class TestMPNavOwnedFilterAndStopGuards(IsolatedMPTest):
         self.assertEqual(res["status"], "no_playable_car_found")
 
     def test_start_directly_on_car_list_backs_to_intro_and_reads_real_league(self) -> None:
-        from ma9_agent.mp_runtime import MP_DETAIL_BACK_TAP_720P, MP_INTRO_START_TAP_720P
+        from ma9_agent.engine.evidence import Car, PageCatalog
+        from ma9_agent.engine.gateway import Gateway, Observer
+        from ma9_agent.engine.ledger import StartLedger
+        from ma9_agent.engine.mp_flow import Choice, Drive, Goal, MultiplayerJob, Selection
+        from ma9_agent.engine.mp_pages import multiplayer_pages
 
         bronze_list = _make_list_frame(League.BRONZE, owned_on=True, with_card=True, has_oil=True)
-        emerald_list = _make_list_frame(League.EMERALD, owned_on=True, with_card=True, has_oil=True)
+        bronze_list[:48, :58] = 255
+        for x, y in ((32, 28), (42, 16), (42, 40)):
+            bronze_list[y:y + 4, x:x + 4] = 0
         intro_frame = np.full((720, 1280, 3), (30, 30, 30), dtype=np.uint8)
+        intro_frame[18:43, 648:673] = (240, 128, 20)
         detail = _make_detail_frame(play_lit=True, td_on=True)
-        detail[92:101,295:304] = (45,200,250)
+        detail[18:43, 648:673] = (240, 128, 20)
 
-        state = {"screen": "bronze_list", "back_tapped": False}
+        state = {"screen": "bronze_list", "back_tapped": False, "chosen_league": None}
+        t = [0.0]
 
-        def on_action(kind, *args):
-            if kind == "click":
-                x, y = args
-                if (x, y) == MP_DETAIL_BACK_TAP_720P and state["screen"] == "bronze_list":
-                    state["back_tapped"] = True
-                    state["screen"] = "intro"
-                elif (x, y) == MP_INTRO_START_TAP_720P and state["screen"] == "intro":
-                    state["screen"] = "emerald_list"
-                elif y == 106:
-                    state["screen"] = "emerald_list"
-                elif 410 <= x <= 864 and 195 <= y <= 422 and state["screen"] == "emerald_list":
-                    state["screen"] = "detail"
+        class Clock:
+            def monotonic(self): return t[0]
+            def wall(self): return 1000.0 + t[0]
+            def sleep(self, dt): t[0] += dt
 
-        def capture_fn(_ctx):
+        clock = Clock()
+
+        def on_tap(x: int, y: int) -> bool:
+            if state["screen"] == "bronze_list" and x <= 65 and y <= 55:
+                state["back_tapped"] = True
+                state["screen"] = "intro"
+            elif state["screen"] == "intro" and x >= 972 and y >= 608:
+                state["screen"] = "emerald_list"
+            return True
+
+        emerald_list = _make_list_frame(League.EMERALD, owned_on=True, with_card=True, has_oil=True)
+
+        def capture():
+            clock.sleep(0.02)
             return {
                 "bronze_list": bronze_list,
                 "intro": intro_frame,
@@ -869,130 +925,167 @@ class TestMPNavOwnedFilterAndStopGuards(IsolatedMPTest):
                 "detail": detail,
             }[state["screen"]]
 
-        def ocr_fn(_ctx, img, roi):
+        def ocr(img):
+            clock.sleep(0.18)
             if img is intro_frame:
                 return [
+                    {"text": "500+", "box": [700, 18, 70, 28], "confidence": 0.99},
+                    {"text": "10,000+", "box": [860, 18, 95, 28], "confidence": 0.99},
                     {"text": "翡翠", "box": [780, 150, 90, 40], "confidence": 0.99},
                     {"text": "1,512", "box": [110, 305, 80, 30], "confidence": 0.99},
+                    {"text": "100", "box": [315, 555, 65, 30], "confidence": 0.99},
                     {"text": "排行榜", "box": [150, 640, 80, 30], "confidence": 0.99},
                     {"text": "经典系列赛", "box": [70, 120, 200, 40], "confidence": 0.99},
                     {"text": "里程碑", "box": [380, 640, 80, 30], "confidence": 0.99},
+                    {"text": "开始", "box": [1070, 635, 90, 35], "confidence": 0.99},
                 ]
             if img is detail:
                 return [
-                    {"text": "VANDA ELECTRICS DENDROBIUM", "box":[170,110,210,22]},
-                    {"text":"4,124", "box":[950,120,80,24]},
+                    {"text": "500+", "box": [700, 18, 70, 28], "confidence": 0.99},
+                    {"text": "10,000+", "box": [860, 18, 95, 28], "confidence": 0.99},
+                    {"text": "VANDA ELECTRICS", "box": [173, 109, 170, 22], "confidence": 0.99},
+                    {"text": "DENDROBIUM", "box": [173, 133, 150, 26], "confidence": 0.99},
+                    {"text": "4,124", "box": [950, 120, 80, 24], "confidence": 0.99},
                     {"text": "开始", "box": [1070, 635, 90, 35], "confidence": 0.99},
                     {"text": "4/4", "box": [540, 645, 70, 30], "confidence": 0.99},
+                    {"text": "TOUCHDRIVE", "box": [860, 626, 95, 22], "confidence": 0.99},
                 ]
             return [{"text": "VANDA ELECTRICS DENDROBIUM", "box": [690, 300, 150, 30], "confidence": 0.99}]
 
-        ctx = _FakeContext(_FakeController(on_action=on_action))
-        catalog = RuntimeConfig.load(ROOT).load_race_strategies("all_261")
-        out = run_mp_repeatable_loop(
-            ctx,
-            ROOT,
-            catalog,
-            **self.outputs,
-            max_rounds=1,
-            allow_start_race=False,
-            player_league_override=None,
-            emit_gui_log=False,
-            capture_fn=capture_fn,
-            ocr_fn=ocr_fn,
-            sleep=lambda _: None,
-        )
-        self.assertTrue(state["back_tapped"], "Starting on Car List with unknown league must probe Intro first")
-        self.assertEqual(out["status"], "dry_run_ready")
-        self.assertEqual(out["rounds"][0]["league"], "翡翠")
-        self.assertEqual(out["rounds"][0]["selection"]["league"], "翡翠")
+        class Port:
+            def choose(self, league: str) -> Selection:
+                state["chosen_league"] = league
+                state["screen"] = "detail"
+                return Selection(Choice.READY, "selected_ready", 4124, facts={"league": league},
+                                 car=Car(("VANDA ELECTRICS DENDROBIUM",), 4124, 4, 4))
+
+            def drive(self, *_a, **_k) -> Drive:
+                raise AssertionError("preview must not drive")
+
+        cat = PageCatalog(multiplayer_pages(ROOT))
+        obs = Observer(capture, ocr, cat, clock, lambda: False)
+        ledger = StartLedger(self.outputs["stats_path"].parent / "car_list_back.jsonl", clock.wall)
+        out = MultiplayerJob(Gateway(obs, on_tap, ledger), clock, Port(), Goal(), preview=True).run()
+        self.assertTrue(state["back_tapped"], "Starting on Car List in approach must back to Intro first")
+        self.assertEqual((out.kind, out.result), ("finished", "preview"))
+        self.assertEqual(state["chosen_league"], "翡翠")
 
     def test_start_from_home_and_4card_hub_stops_at_intro_before_car_list(self) -> None:
-        from ma9_agent.mp_runtime import MP_INTRO_START_TAP_720P
+        from ma9_agent.engine.evidence import Car, PageCatalog
+        from ma9_agent.engine.gateway import Gateway, Observer
+        from ma9_agent.engine.ledger import StartLedger
+        from ma9_agent.engine.mp_flow import Choice, Drive, Goal, MultiplayerJob, Selection
+        from ma9_agent.engine.mp_pages import multiplayer_pages
 
         home_frame = np.full((720, 1280, 3), (15, 15, 25), dtype=np.uint8)
         hub_frame = np.full((720, 1280, 3), (20, 25, 35), dtype=np.uint8)
         intro_frame = np.full((720, 1280, 3), (30, 30, 30), dtype=np.uint8)
         plat_list = _make_list_frame(League.PLATINUM, owned_on=True, with_card=True, has_oil=True)
         detail = _make_detail_frame(play_lit=True, td_on=True)
-        detail[92:101,295:304] = (45,200,250)
+        for frm in (home_frame, hub_frame, intro_frame, detail):
+            frm[18:43, 648:673] = (240, 128, 20)
 
         state = {"screen": "home", "visited_intro": False}
+        t = [0.0]
 
-        def on_action(kind, *args):
-            if kind == "click":
-                x, y = args
-                if state["screen"] == "home" and y >= 610:
-                    state["screen"] = "hub"
-                elif state["screen"] == "hub" and x <= 560:
-                    state["screen"] = "intro"
-                    state["visited_intro"] = True
-                elif state["screen"] == "intro" and (x, y) == MP_INTRO_START_TAP_720P:
-                    state["screen"] = "plat_list"
-                elif state["screen"] == "plat_list" and 410 <= x <= 864 and 195 <= y <= 422:
-                    state["screen"] = "detail"
+        class Clock:
+            def monotonic(self): return t[0]
+            def wall(self): return 1000.0 + t[0]
+            def sleep(self, dt): t[0] += dt
 
-        def capture_fn(_ctx):
+        clock = Clock()
+
+        def on_tap(x: int, y: int) -> bool:
+            if state["screen"] == "home" and y >= 610:
+                state["screen"] = "hub"
+            elif state["screen"] == "hub" and x <= 560:
+                state["screen"] = "intro"
+                state["visited_intro"] = True
+            elif state["screen"] == "intro" and x >= 972 and y >= 608:
+                state["screen"] = "plat_list"
+            return True
+
+        def capture():
+            clock.sleep(0.02)
             return {
-                "home": home_frame,
-                "hub": hub_frame,
-                "intro": intro_frame,
-                "plat_list": plat_list,
-                "detail": detail,
+                "home": home_frame, "hub": hub_frame, "intro": intro_frame,
+                "plat_list": plat_list, "detail": detail,
             }[state["screen"]]
 
-        def ocr_fn(_ctx, img, roi):
+        def ocr(img):
+            clock.sleep(0.18)
             if img is home_frame:
                 return [
-                    {"text": "每日赛事", "box": [450, 650, 100, 35], "confidence": 0.99},
-                    {"text": "多人游戏", "box": [730, 650, 100, 35], "confidence": 0.99},
+                    {"text": "500+", "box": [700, 18, 70, 28], "confidence": 0.99},
+                    {"text": "10,000+", "box": [860, 18, 95, 28], "confidence": 0.99},
+                    {"text": "通行证", "box": [110, 650, 90, 35], "confidence": 0.99},
+                    {"text": "每日", "box": [450, 650, 80, 35], "confidence": 0.99},
+                    {"text": "多人", "box": [730, 650, 80, 35], "confidence": 0.99},
+                    {"text": "俱乐部", "box": [950, 650, 90, 35], "confidence": 0.99},
                 ]
             if img is hub_frame:
                 return [
+                    {"text": "500+", "box": [700, 18, 70, 28], "confidence": 0.99},
+                    {"text": "10,000+", "box": [860, 18, 95, 28], "confidence": 0.99},
+                    {"text": "通行证", "box": [110, 650, 90, 35], "confidence": 0.99},
+                    {"text": "每日", "box": [450, 650, 80, 35], "confidence": 0.99},
+                    {"text": "多人", "box": [730, 650, 80, 35], "confidence": 0.99},
+                    {"text": "俱乐部", "box": [950, 650, 90, 35], "confidence": 0.99},
+                    {"text": "05天12小时", "box": [160, 75, 100, 28], "confidence": 0.99},
                     {"text": "经典系列赛", "box": [140, 410, 140, 35], "confidence": 0.99},
+                    {"text": "世界系列赛", "box": [150, 445, 120, 30], "confidence": 0.99},
                     {"text": "试驾挑战", "box": [450, 410, 120, 35], "confidence": 0.99},
                     {"text": "无敌滑流", "box": [730, 410, 120, 35], "confidence": 0.99},
                     {"text": "对决", "box": [1030, 410, 90, 35], "confidence": 0.99},
                 ]
             if img is intro_frame:
                 return [
+                    {"text": "500+", "box": [700, 18, 70, 28], "confidence": 0.99},
+                    {"text": "10,000+", "box": [860, 18, 95, 28], "confidence": 0.99},
                     {"text": "白金", "box": [780, 150, 90, 40], "confidence": 0.99},
                     {"text": "1,414", "box": [110, 305, 80, 30], "confidence": 0.99},
+                    {"text": "200", "box": [315, 555, 65, 30], "confidence": 0.99},
                     {"text": "排行榜", "box": [150, 640, 80, 30], "confidence": 0.99},
                     {"text": "经典系列赛", "box": [70, 120, 200, 40], "confidence": 0.99},
                     {"text": "里程碑", "box": [380, 640, 80, 30], "confidence": 0.99},
-                ]
-            if img is detail:
-                return [
-                    {"text": "HURACAN EVO SPYDER", "box":[170,110,210,22]},
-                    {"text":"4,108", "box":[950,120,80,24]},
                     {"text": "开始", "box": [1070, 635, 90, 35], "confidence": 0.99},
-                    {"text": "5/5", "box": [540, 645, 70, 30], "confidence": 0.99},
                 ]
-            return [{"text": "HURACAN EVO SPYDER", "box": [690, 300, 150, 30], "confidence": 0.99}]
+            return [
+                {"text": "500+", "box": [700, 18, 70, 28], "confidence": 0.99},
+                {"text": "10,000+", "box": [860, 18, 95, 28], "confidence": 0.99},
+                {"text": "LAMBORGHINI", "box": [173, 109, 150, 22], "confidence": 0.99},
+                {"text": "HURACAN EVO SPYDER", "box": [173, 133, 210, 26], "confidence": 0.99},
+                {"text": "4,108", "box": [950, 120, 80, 24], "confidence": 0.99},
+                {"text": "开始", "box": [1070, 635, 90, 35], "confidence": 0.99},
+                {"text": "5/5", "box": [540, 645, 70, 30], "confidence": 0.99},
+                {"text": "TOUCHDRIVE", "box": [860, 626, 95, 22], "confidence": 0.99},
+            ]
 
-        ctx = _FakeContext(_FakeController(on_action=on_action))
-        catalog = RuntimeConfig.load(ROOT).load_race_strategies("all_261")
-        out = run_mp_repeatable_loop(
-            ctx,
-            ROOT,
-            catalog,
-            **self.outputs,
-            max_rounds=1,
-            allow_start_race=False,
-            emit_gui_log=False,
-            capture_fn=capture_fn,
-            ocr_fn=ocr_fn,
-            sleep=lambda _: None,
-        )
+        class Port:
+            def choose(self, league: str) -> Selection:
+                state["screen"] = "detail"
+                return Selection(Choice.READY, "selected_ready", 4108, facts={"league": league},
+                                 car=Car(("LAMBORGHINI HURACAN EVO SPYDER",), 4108, 5, 5))
+
+            def drive(self, *_a, **_k) -> Drive:
+                raise AssertionError("preview must not drive")
+
+        cat = PageCatalog(multiplayer_pages(ROOT))
+        obs = Observer(capture, ocr, cat, clock, lambda: False)
+        ledger = StartLedger(self.outputs["stats_path"].parent / "home_hub_intro.jsonl", clock.wall)
+        out = MultiplayerJob(Gateway(obs, on_tap, ledger), clock, Port(), Goal(), preview=True).run()
         self.assertTrue(state["visited_intro"])
-        self.assertEqual(out["status"], "dry_run_ready")
-        self.assertEqual(out["rounds"][0]["league"], "白金")
-        self.assertEqual(out["rounds"][0]["lobby"]["rating"], 1414)
+        self.assertEqual((out.kind, out.result), ("finished", "preview"))
+        self.assertEqual(out.facts["lobby"]["league"], "白金")
+        self.assertEqual(out.facts["lobby"]["rating"], 1414)
 
     def test_instant_stop_aborts_track_recognize_popups_and_blocks_race_start(self) -> None:
         from ma9_agent.common_popups import dismiss_common_popups
-        from ma9_agent.mp_runtime import MP_DETAIL_START_RACE_TAP_720P
+        from ma9_agent.engine.evidence import Car, PageCatalog
+        from ma9_agent.engine.gateway import Gateway, Observer
+        from ma9_agent.engine.ledger import StartLedger
+        from ma9_agent.engine.mp_flow import Choice, Drive, Goal, MultiplayerJob, Selection
+        from ma9_agent.engine.mp_pages import multiplayer_pages
         from ma9_agent.track_recognizer import TrackRecognizer, recognize_mp_track_before_race
 
         # 1. Track recognition aborts on tick 0 when tasker.stopping is True
@@ -1020,53 +1113,70 @@ class TestMPNavOwnedFilterAndStopGuards(IsolatedMPTest):
         self.assertEqual(pop.stop_reason, "tasker_stopping")
 
         # 3. Stopping right as car selection finishes must NEVER click Start Race
-        plat_list = _make_list_frame(League.PLATINUM, owned_on=True, with_card=True, has_oil=True)
+        intro_frame = np.full((720, 1280, 3), (30, 30, 30), dtype=np.uint8)
+        intro_frame[18:43, 648:673] = (240, 128, 20)
         detail = _make_detail_frame(play_lit=True, td_on=True)
-        intro = np.zeros_like(detail)
-        state = {"screen": "plat_list", "started_race": False}
+        detail[18:43, 648:673] = (240, 128, 20)
+        state = {"screen": "intro", "stopping": False, "started_race": False}
+        t = [0.0]
 
-        def on_action(kind, *args):
-            if kind == "click":
-                x, y = args
-                if state["screen"] == "plat_list" and (x, y) == (40, 30):
-                    state["screen"] = "intro"
-                elif state["screen"] == "intro" and (x, y) == MP_DETAIL_START_RACE_TAP_720P:
-                    state["screen"] = "plat_list"
-                elif state["screen"] == "plat_list" and 410 <= x <= 864 and 195 <= y <= 422:
-                    state["screen"] = "detail"
-                elif state["screen"] == "detail" and (x, y) == MP_DETAIL_START_RACE_TAP_720P:
-                    state["started_race"] = True
+        class Clock:
+            def monotonic(self): return t[0]
+            def wall(self): return 1000.0 + t[0]
+            def sleep(self, dt): t[0] += dt
 
-        ctx_mid = _FakeContext(_FakeController(on_action=on_action))
+        clock = Clock()
 
-        def ocr_fn(_c, img, _r):
-            if img is intro:
-                return [{"text": text} for text in ("经典系列赛", "排行榜", "里程碑", "白金")]
-            if img is detail:
-                # User clicks Stop while verifying detail screen!
-                ctx_mid.tasker.stopping = True
+        def on_tap(x: int, y: int) -> bool:
+            if state["screen"] == "intro":
+                state["screen"] = "list"
+            elif state["screen"] == "detail" and x >= 972 and y >= 608:
+                state["started_race"] = True
+            return True
+
+        plat_list = _make_list_frame(League.PLATINUM, owned_on=True, with_card=True, has_oil=True)
+
+        def capture():
+            clock.sleep(0.02)
+            return {"intro": intro_frame, "list": plat_list, "detail": detail}[state["screen"]]
+
+        def ocr(img):
+            clock.sleep(0.18)
+            if img is intro_frame:
                 return [
+                    {"text": "500+", "box": [700, 18, 70, 28], "confidence": 0.99},
+                    {"text": "10,000+", "box": [860, 18, 95, 28], "confidence": 0.99},
+                    {"text": "白金", "box": [780, 150, 90, 40], "confidence": 0.99},
+                    {"text": "1,414", "box": [110, 305, 80, 30], "confidence": 0.99},
+                    {"text": "200", "box": [315, 555, 65, 30], "confidence": 0.99},
+                    {"text": "排行榜", "box": [150, 640, 80, 30], "confidence": 0.99},
+                    {"text": "经典系列赛", "box": [70, 120, 200, 40], "confidence": 0.99},
+                    {"text": "里程碑", "box": [380, 640, 80, 30], "confidence": 0.99},
                     {"text": "开始", "box": [1070, 635, 90, 35], "confidence": 0.99},
-                    {"text": "5/5", "box": [540, 645, 70, 30], "confidence": 0.99},
                 ]
-            return [{"text": "VANDA ELECTRICS DENDROBIUM", "box": [690, 300, 150, 30], "confidence": 0.99}]
+            state["stopping"] = True
+            return [
+                {"text": "开始", "box": [1070, 635, 90, 35], "confidence": 0.99},
+                {"text": "5/5", "box": [540, 645, 70, 30], "confidence": 0.99},
+                {"text": "TOUCHDRIVE", "box": [860, 626, 95, 22], "confidence": 0.99},
+            ]
 
-        out = run_mp_repeatable_loop(
-            ctx_mid,
-            ROOT,
-            catalog,
-            **self.outputs,
-            max_rounds=5,
-            allow_start_race=True,
-            player_league_override=League.PLATINUM,
-            emit_gui_log=False,
-            capture_fn=lambda _c: {"intro": intro, "detail": detail, "plat_list": plat_list}[state["screen"]],
-            ocr_fn=ocr_fn,
-            sleep=lambda _: None,
-        )
-        self.assertEqual(out["status"], "stopped")
-        self.assertTrue(ctx_mid.tasker.stopping)
+        class Port:
+            def choose(self, league: str) -> Selection:
+                state["screen"] = "detail"
+                return Selection(Choice.READY, "selected_ready", 4108, facts={"league": league},
+                                 car=Car(("VANDA",), 4108, 5, 5))
+
+            def drive(self, *_a, **_k) -> Drive:
+                raise AssertionError("stopped before race")
+
+        cat = PageCatalog(multiplayer_pages(ROOT))
+        obs = Observer(capture, ocr, cat, clock, lambda: state["stopping"], parts=lambda im, _p, _s: ocr(im))
+        ledger = StartLedger(self.outputs["stats_path"].parent / "stop_guard.jsonl", clock.wall)
+        out = MultiplayerJob(Gateway(obs, on_tap, ledger), clock, Port(), Goal(), preview=False).run()
+        self.assertEqual((out.kind, out.result), ("stopped", "stopped"))
         self.assertFalse(state["started_race"], "Must NEVER tap Start Race after Stop was clicked")
+        self.assertFalse(ledger.in_flight)
 
 
 if __name__ == "__main__":

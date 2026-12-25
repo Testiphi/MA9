@@ -35,12 +35,14 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class EngineBridgeTests(unittest.TestCase):
-    def test_gray_switch_defaults_off_and_honors_file_env_and_param_precedence(self):
+    def test_gray_switch_defaults_multiplayer_on_daily_off_and_honors_overrides(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             with mock.patch.dict(os.environ, {}, clear=False):
                 os.environ.pop(ENGINE_GRAY_ENV, None)
-                self.assertFalse(gray_engine_enabled(root, mode="multiplayer"))
+                self.assertTrue(gray_engine_enabled(root, mode="multiplayer"))
+                self.assertFalse(gray_engine_enabled(root, mode="daily_loot"))
+                self.assertFalse(gray_engine_enabled(root, mode="daily_events"))
 
                 cfg = root / ENGINE_GRAY_REL
                 cfg.parent.mkdir(parents=True, exist_ok=True)
@@ -51,6 +53,12 @@ class EngineBridgeTests(unittest.TestCase):
                 self.assertTrue(gray_engine_enabled(root, mode="multiplayer"))
                 self.assertFalse(gray_engine_enabled(root, mode="daily_loot"))
                 self.assertTrue(gray_engine_enabled(root, mode="daily_events"))
+
+                cfg.write_text(
+                    json.dumps({"enabled": True, "modes": {"multiplayer": False}}),
+                    encoding="utf-8",
+                )
+                self.assertFalse(gray_engine_enabled(root, mode="multiplayer"))
 
                 with mock.patch.dict(os.environ, {ENGINE_GRAY_ENV: "0"}):
                     self.assertFalse(gray_engine_enabled(root, mode="multiplayer"))
@@ -78,6 +86,128 @@ class EngineBridgeTests(unittest.TestCase):
             }).rating,
             1900,
         )
+        g_lg = classic_goal_from_params({
+            "allow_start_race": True,
+            "stop_rule": "target_league",
+            "stop_target_league": "翡翠",
+        })
+        self.assertTrue(g_lg.reached({"league": "钻石"}))
+        self.assertFalse(g_lg.reached({"league": "白金"}))
+
+        g_comb = classic_goal_from_params({
+            "allow_start_race": True,
+            "stop_rule": "series_full_and_league",
+            "stop_target_league": "翡翠",
+        })
+        self.assertFalse(g_comb.reached({"milestone": 34000, "league": "白金"}))
+        self.assertTrue(g_comb.reached({"milestone": 34000, "league": "钻石"}))
+
+        g_fixed = classic_goal_from_params({
+            "allow_start_race": True,
+            "allowed_leagues": ("白银", "黄金", "白金"),
+        })
+        self.assertEqual(g_fixed.allowed_leagues, frozenset({"白银", "黄金", "白金"}))
+
+    def test_basic_cycle_deadline_during_armed_start_cancels_ledger_cleanly(self):
+        from ma9_agent.basic_cycle import BasicCycle
+        from ma9_agent.engine.classic_selection import advance_classic_fuel
+        from ma9_agent.engine.cycle_bridge import make_cycle_hooks
+        from ma9_agent.engine.ledger import CANCELLED, StartWithheld
+        from ma9_agent.engine.mp_flow import Choice, Selection
+        from ma9_agent.mp_card_screen import MPCardVisual
+
+        for expire_during_pause in (False, True):
+            with self.subTest(expire_during_pause=expire_during_pause), tempfile.TemporaryDirectory() as tmp:
+                data_root = Path(tmp)
+                t = [100.0]
+                wall = [10000.0]
+                cycle = BasicCycle(data_root, "regular", "30m", clock=lambda: t[0], now=lambda: wall[0])
+                job = json.loads(cycle.take_json())
+                self.assertEqual(job["params"]["event"], "classic")
+
+                ledger_path = data_root / "debug/engine/starts.jsonl"
+                ledger = StartLedger(ledger_path, lambda: wall[0])
+                clicks: list[tuple[int, int]] = []
+
+                class DummyHost:
+                    def __init__(self):
+                        self.ledger = ledger
+                        self.start_tap_wrapper = None
+
+                    def tap(self, x: int, y: int) -> bool:
+                        if self.start_tap_wrapper is not None and self.ledger.in_flight and self.ledger.current.phase == "armed":
+                            return bool(self.start_tap_wrapper(lambda: self._raw_tap(x, y)))
+                        return self._raw_tap(x, y)
+
+                    def _raw_tap(self, x: int, y: int) -> bool:
+                        if expire_during_pause:
+                            # Simulate cooperative pause crossing the 2h cycle deadline right before permit_tap!
+                            t[0] += 7300.0
+                            wall[0] += 7300.0
+                        if not cycle.permit_tap():
+                            return False
+                        clicks.append((x, y))
+                        return True
+
+                dummy_host = DummyHost()
+                before_launch, _ = make_cycle_hooks(cycle, dummy_host, "classic")
+
+                card = MPCardVisual(0, (430, 195, 450, 227), True, "HAS_OIL", 1000, True, False, 5, 5,
+                                    3229, (500, 250), vehicle_title="TEST", priority_index=0)
+                picked = Selection(Choice.READY, "selected_ready", 3229, facts={
+                    "league": "白金",
+                    "max_score": 3300,
+                    "raw": {
+                        "league": "白金",
+                        "card": card.to_dict(),
+                        "performance": {"model": "TEST", "rating": 3229},
+                        "detail": {"fuel_cur": 4, "fuel_max": 5, "touchdrive_on": True},
+                    },
+                })
+                lobby_facts = {"league": "白金", "rating": 1420, "milestone": 500}
+                detail_facts = {"playable": True, "touchdrive": True, "fuel": 4, "tank": 5, "score": 3229}
+                self.assertIsNone(before_launch(lobby_facts, picked, detail_facts, (500, 10000)))
+                self.assertIsNotNone(cycle.active_start)
+
+                permit = ledger.reserve("classic", session="s1", before=(500, 10000))
+                ledger.arm(permit)
+                self.assertTrue(ledger.in_flight)
+
+                if not expire_during_pause:
+                    t[0] += 7300.0
+                    wall[0] += 7300.0
+
+                with self.assertRaises(StartWithheld):
+                    dummy_host.tap(1110, 650)
+
+                self.assertEqual(clicks, [])
+                self.assertFalse(cycle.delivered)
+                self.assertFalse(cycle.suspected_start)
+                self.assertIsNone(cycle.active_start)
+                self.assertEqual(cycle.reservations, 0)
+                self.assertFalse(ledger.in_flight)
+                self.assertEqual(ledger.entries[permit.entry.id].phase, CANCELLED)
+                self.assertIs(ledger.entries[permit.entry.id].facts.get("delivered"), False)
+
+                reloaded = StartLedger(ledger_path, lambda: wall[0])
+                self.assertFalse(reloaded.in_flight)
+                self.assertEqual(reloaded.entries[permit.entry.id].phase, CANCELLED)
+                cycle.close()
+
+        # Also verify multi-round Classic fuel-order advancement helper preserves rotate/drain semantics.
+        strat_rot = {"fuel_policy": "rotate", "leagues": {"青铜": ["first", "second"]}}
+        raw_first = {
+            "league": "青铜",
+            "card": {"priority_index": 0, "vehicle_title": "FIRST"},
+            "performance": {"model": "FIRST", "rating": 3229},
+        }
+        advance_classic_fuel(strat_rot, {
+            "selection": {"raw": raw_first},
+            "lobby": {"league": "青铜"},
+            "post_lobby": {"league": "青铜"},
+            "detail": {"fuel": 3, "tank": 4},
+        })
+        self.assertEqual(strat_rot["leagues"]["青铜"], ["second", "first"])
 
     def test_bounded_job_stops_cleanly_at_exact_max_rounds_and_updates_status_server(self):
         with tempfile.TemporaryDirectory() as tmp:

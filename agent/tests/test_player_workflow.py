@@ -47,7 +47,8 @@ class ScheduledArenaTests(unittest.TestCase):
         self.assertEqual(self.ui["option"]["提交资格赛"]["default_case"], "不提交")
         self.assertNotIn("持续运行入口", [t["entry"] for t in self.ui["task"]])
         self.assertEqual(self.nodes["多人_全部刷满入口"]["custom_action_param"]["mode"], "all_milestones")
-        continuous, custom = self.ui["preset"][:2]
+        continuous = next(p for p in self.ui["preset"] if p["label"] == "一键持续运行")
+        custom = next(p for p in self.ui["preset"] if p["label"] == "自定义")
         optional = {t["name"] for t in self.ui["task"] if t["label"] in ("擂台", "杯赛蓝币", "条件赛事", "寻车赛事")}
         self.assertEqual(len(optional), 4)
         self.assertEqual([t for t in continuous["task"] if t["name"] not in optional],
@@ -129,7 +130,8 @@ class ScheduledArenaTests(unittest.TestCase):
 
     def test_one_click_ticket_modes_do_not_inherit_custom_options(self):
         from ma9_agent.daily_event_options import daily_event_options
-        continuous, custom = self.ui["preset"][:2]
+        continuous = next(p for p in self.ui["preset"] if p["label"] == "一键持续运行")
+        custom = next(p for p in self.ui["preset"] if p["label"] == "自定义")
         for title, event, cap in (("杯赛", "cups", 25), ("寻车", "hunt", 10)):
             key = title + "模式"
             item = next(t for t in continuous["task"] if key in t.get("option", {}))
@@ -220,7 +222,8 @@ class ScheduledArenaTests(unittest.TestCase):
         from ma9_agent.gauntlet_options import resolve_gauntlet_options
         source = self.ui["option"]["擂台选车依据"]
         task = next(t for t in self.ui["task"] if t["entry"] == "对决_日常入口")
-        preset = next(t for t in self.ui["preset"][1]["task"] if t["name"] == task["name"])
+        custom = next(p for p in self.ui["preset"] if p["label"] == "自定义")
+        preset = next(t for t in custom["task"] if t["name"] == task["name"])
         self.assertEqual(preset["option"]["擂台选车依据"], "原车库（默认）")
         fixed = dict(garage_account_label="fixed", garage_scan_id="a"*32)
         self.assertEqual(resolve_gauntlet_options(self.ctx, fixed)["garage_scan_id"], "a"*32)

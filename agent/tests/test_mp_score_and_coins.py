@@ -68,12 +68,11 @@ class CoinRunTest(TestCase):
         context.tasker.stopping = False
         first = dict(status="completed",completed_rounds=BATCH_SIZE,stats=dict(coins_earned=30420))
         last = dict(status="rating_changed",completed_rounds=1,stats=dict(coins_earned=10920))
-        with patch("ma9_agent.mp_runtime.run_mp_repeatable_loop",side_effect=[first,last]) as loop, \
+        with patch("ma9_agent.engine.bridge.execute_bridged_batch",side_effect=[first,last]) as loop, \
              patch("ma9_agent.mp_workflows.complete_batch",return_value=True), \
              patch("ma9_agent.mp_runtime._emit_mp_gui_log"):
             run_batches(context,None,None,repeat=True,max_rounds=BATCH_SIZE,
                         allow_start_race=True,coin_run=scope)
-        batches = [c.kwargs["coin_run"] for c in loop.call_args_list]
-        self.assertEqual([(b.started,b.earned) for b in batches],[(10,0),(10,30420)])
+        self.assertEqual([c.kwargs["workflow_offset"] for c in loop.call_args_list],[0,BATCH_SIZE])
         self.assertEqual(scope.earned,41340)
         self.assertEqual(CoinRun().earned,0)

@@ -136,7 +136,8 @@ def series(obs: Observation):
         seen = read_event_lobby(obs.rows, obs.frame, event) if SERIES[event] in obs.text else None
         if seen:
             facts = dict(obs.once(_wallet), series=event.value, title=seen.title, league=seen.label,
-                         rating=seen.rating, milestone=seen.milestone_score, rank=seen.rank_position)
+                         raw_league=seen.league, unranked=seen.unranked, rating=seen.rating,
+                         milestone=seen.milestone_score, rank=seen.rank_position)
             return PageRead((event.value, seen.title, seen.label, seen.rating, seen.milestone_score), facts, _back(obs))
     return None
 

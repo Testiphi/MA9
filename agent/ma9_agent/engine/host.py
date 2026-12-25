@@ -21,11 +21,17 @@ from ..mp_stats import parse_top_bar_currencies
 from ..selection_runtime import frame_of, ocr_roi, read_ocr_region
 from ..viewport import full_frame_roi
 from .campaign import Campaign, Plan, SystemClock, game_day
+from .classic_selection import (
+    advance_classic_fuel,
+    build_classic_strategy_and_ranks,
+    choose_classic_car,
+    switch_detail_touchdrive_on,
+)
 from .closeup import read_places
 from .daily_flow import DailyJob, Hooks, Played
 from .evidence import Car, Sighting, Vote
 from .gateway import Gateway, Observer, Stopped
-from .ledger import FINISHED, Balance, LedgerError, StartBlocked, StartLedger
+from .ledger import ARMED, FINISHED, Balance, LedgerError, StartBlocked, StartLedger
 from .mode_plugin import DEFAULT_REGISTRY, ModeRegistry
 from .mp_flow import Choice, Drive, Goal, MultiplayerJob, Selection
 from .purse import Purse
@@ -72,6 +78,7 @@ class Host:
         self.ledger = StartLedger(self.folder / "starts.jsonl", self.clock.wall)
         self.catalog = registry.catalog_for(modes, root=self.root, read_line=self.read_line, read_part=self.read_part)
         self.shown = None
+        self.start_tap_wrapper = None
         self.observer = Observer(self.capture, self.read, self.catalog, self.clock, self.stopping,
                                  parts=lambda *places: read_places(self.read, *places),
                                  roi=self.read_part)
@@ -101,6 +108,8 @@ class Host:
         return read_ocr_region(self.context, frame, roi, only_rec=True)
 
     def tap(self, x: int, y: int) -> bool:
+        if self.start_tap_wrapper is not None and self.ledger.in_flight and self.ledger.current.phase == ARMED:
+            return bool(self.start_tap_wrapper(lambda: click(self.context, x, y)))
         return click(self.context, x, y)
 
     def identify(self, frame) -> Sighting:
@@ -194,39 +203,24 @@ class ClassicHost(RaceHost):
     """The classic series, raced with the player's own cars."""
 
     strategy: Mapping[str, Any] | None = None
+    selection_options: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
+    last_error_facts: dict[str, Any] = field(default_factory=dict, init=False)
 
     def __post_init__(self):
-        from ..mp_car_policy import build_effective_car_strategy, configure_fuel_policy, load_mp_car_selection_strategy
-        from ..mp_car_selection import max_rank_catalog, stock_ranks
-
         super().__post_init__()
-        root = self.host.root
-        base = dict(self.strategy) if self.strategy is not None else load_mp_car_selection_strategy(root)
-        self._strategy = build_effective_car_strategy(base, car_selection_mode="smart_priority")
-        configure_fuel_policy(self._strategy)
-        self._strategy.update(_car_slots={}, _slot_layouts={}, _stock_ranks=stock_ranks(root), _observations={})
-        self._ranks = max_rank_catalog(root)
+        self._strategy, self._ranks = build_classic_strategy_and_ranks(
+            self.host, self.strategy, self.selection_options
+        )
+
+    def advance_fuel(self, settled_facts: Mapping[str, Any]) -> None:
+        advance_classic_fuel(self._strategy, settled_facts)
 
     def choose(self, league: str) -> Selection:
-        from ..cycle_policy import AVAIL_RECOGNITION_UNCERTAIN, classify_selection_outcome
-        from ..models import League
-        from ..mp_car_selection import select_mp_car_smart
-
-        host = self.host
-        found = select_mp_car_smart(host.context, League.from_label(league), rank_catalog=self._ranks,
-                                    selection_strategy=self._strategy, require_verified_fuel=True,
-                                    capture_fn=host.capture, ocr_fn=host.read_area, sleep=host.clock.sleep)
-        status = str(found.get("status"))
-        if status == "stopped":
-            raise Stopped
-        if status == "selected_ready":
-            performance, detail = found.get("performance") or {}, found.get("detail") or {}
-            score = performance.get("rating")
-            claim = Car(None, score if type(score) is int else None, detail.get("fuel_max"), detail.get("fuel_cur"))
-            return host.chosen(claim, status, dict(league=found.get("league"), max_score=performance.get("max_rank")))
-        verdict = classify_selection_outcome("classic", "selection_failed:" + status, dict(selection=found))
-        empty = verdict is not None and verdict.kind != AVAIL_RECOGNITION_UNCERTAIN
-        return Selection(Choice.EMPTY, status) if empty else _unsure(status)
+        selection, err = choose_classic_car(
+            self.host, league, strategy=self._strategy, ranks=self._ranks, options=self.selection_options
+        )
+        self.last_error_facts = err
+        return selection
 
 
 @dataclass
@@ -235,10 +229,12 @@ class SeriesHost(RaceHost):
 
     event: Event = Event.TRIAL
     allow_weak: bool = True
+    stop_at_limit: bool = True
+    last_error_facts: dict[str, Any] = field(default_factory=dict, init=False)
 
     def __post_init__(self):
-        if type(self.allow_weak) is not bool:
-            raise ValueError("allow_weak must be true or false")
+        if type(self.allow_weak) is not bool or type(self.stop_at_limit) is not bool:
+            raise ValueError("allow_weak and stop_at_limit must be true or false")
         super().__post_init__()
 
     def choose(self, league: str) -> Selection:
@@ -246,7 +242,9 @@ class SeriesHost(RaceHost):
         from ..gauntlet_guard import Halt
         from ..mp_event_runtime import EventSession
 
-        session, row = EventSession(self.event, self.host.root, allow_weak=self.allow_weak), {}
+        self.last_error_facts = {}
+        session = EventSession(self.event, self.host.root, stop_at_limit=self.stop_at_limit, allow_weak=self.allow_weak)
+        row: dict[str, Any] = {}
         session.slot_root = self.host.data_root
         try:
             ready = self._prepare(session, row)
@@ -256,13 +254,24 @@ class SeriesHost(RaceHost):
                 raise Stopped from exc
             verdict = (classify_selection_outcome(self.event.name.lower(), reason, row)
                        if reason in EMPTY_EVENT_STATUSES else None)
+            info = dict(phase=reason, availability=verdict.to_dict() if verdict else None,
+                        event_pages=row.get("event_pages"), event_candidates=row.get("event_candidates"),
+                        lobby=row.get("lobby"))
+            self.last_error_facts = info
             empty = verdict is not None and verdict.kind != AVAIL_RECOGNITION_UNCERTAIN
-            return Selection(Choice.EMPTY, reason) if empty else _unsure(reason)
+            return Selection(Choice.EMPTY, reason, facts=info) if empty else replace(_unsure(reason), facts=info)
         if not ready:
             return Selection(Choice.UNSURE, "score_limit_reached")
-        car = session.car
-        return self.host.chosen(Car(None, car.score, session.listing.capacity, car.fuel), "selected_ready", dict(
-            league=session.lobby.label, max_score=car.maximum, cars=row.get("event_candidates")))
+        car, listing = session.car, session.listing
+        access = "free_try" if getattr(listing, "fixed", False) else "own"
+        lobby_to_dict = getattr(session.lobby, "to_dict", None)
+        return self.host.chosen(Car(None, car.score, listing.capacity, car.fuel), "selected_ready", dict(
+            league=session.lobby.label, max_score=car.maximum, cars=row.get("event_candidates"),
+            vehicle_id=getattr(listing, "vehicle_id", None), vehicle_title=getattr(listing, "title", None),
+            access=access, rating=car.score,
+            lobby_dict=lobby_to_dict() if callable(lobby_to_dict) else None,
+            weak_fallback=bool(row.get("weak_fallback")),
+        ))
 
     def _prepare(self, session, row) -> bool:
         from ..gauntlet_guard import Halt
@@ -282,16 +291,7 @@ class SeriesHost(RaceHost):
         return True
 
     def _switch_touchdrive_on(self) -> bool:
-        from ..mp_car_selection import ensure_touchdrive_on_detail
-        from ..mp_classic_screen import read_mp_detail_status
-
-        host = self.host
-        seen = host.identify(host.capture())
-        if seen.page != "detail" or seen.facts["touchdrive"] is not False or seen.risk.level:
-            return False
-        page = read_mp_detail_status(seen.obs.frame, seen.obs.rows, require_verified_fuel=True)
-        return ensure_touchdrive_on_detail(host.context, page, capture_fn=host.capture, ocr_fn=host.read_area,
-                                           sleep=host.clock.sleep).touchdrive_on is True
+        return switch_detail_touchdrive_on(self.host)
 
 
 @dataclass

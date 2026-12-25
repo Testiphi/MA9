@@ -1,0 +1,124 @@
+"""Classic multiplayer car-strategy assembly, slot binding, and TouchDrive detail helper.
+
+Extracted from ``host.py`` so ``ClassicHost`` and ``SeriesHost`` remain concise device
+adapters while strategy construction, fuel-order advancement, and car-list selection
+outcome classification live in one cohesive module.
+"""
+from __future__ import annotations
+
+from dataclasses import replace
+from typing import Any, Mapping
+
+from ..car_slots import LeagueOrders, interface_slots, read_slots
+from ..cycle_policy import AVAIL_RECOGNITION_UNCERTAIN, classify_selection_outcome
+from ..models import League
+from ..mp_car_policy import (
+    advance_fuel_order,
+    build_effective_car_strategy,
+    configure_fuel_policy,
+    load_mp_car_selection_strategy,
+)
+from ..mp_car_selection import ensure_touchdrive_on_detail, max_rank_catalog, stock_ranks
+from ..mp_classic_screen import read_mp_detail_status
+from .evidence import Car
+from .gateway import Stopped
+from .mp_flow import Choice, Selection
+from .session_hooks import _unsure
+
+
+def build_classic_strategy_and_ranks(host: Any, base_strategy: Mapping[str, Any] | None,
+                                     options: Mapping[str, Any]) -> tuple[dict[str, Any], list]:
+    """Assemble per-run effective car strategy, slot orders, stock ranks, and max-rank catalog."""
+    root, data_root = host.root, host.data_root
+    local_cfg = data_root / "config/mp_car_selection_strategy.json"
+    if base_strategy is not None:
+        base = dict(base_strategy)
+    else:
+        source = local_cfg if (data_root != root and local_cfg.is_file()) else root
+        base = load_mp_car_selection_strategy(source)
+    strategy = build_effective_car_strategy(
+        base,
+        car_selection_mode=str(options.get("car_selection_mode", "smart_priority")),
+        custom_priority_cars=options.get("custom_priority_cars"),
+        zero_swipe_fast_reuse=options.get("zero_swipe_fast_reuse"),
+        allow_lower_league_fallback=options.get("allow_lower_league_fallback"),
+    )
+    configure_fuel_policy(strategy, options.get("fuel_policy"))
+    if options.get("allow_rank_fallback") is not None:
+        strategy["allow_rank_fallback"] = bool(options["allow_rank_fallback"])
+    slots = interface_slots(host.context, scope="classic")
+    if slots is None:
+        slots = {lg.label: cfg for lg in League if (cfg := read_slots(data_root, "classic." + lg.label))}
+    elif slots and not isinstance(slots, LeagueOrders):
+        slots = {"current": slots}
+    strategy.update(_car_slots=slots, _slot_layouts={}, _stock_ranks=stock_ranks(root), _observations={})
+    return strategy, max_rank_catalog(root)
+
+
+def advance_classic_fuel(strategy: dict[str, Any], settled_facts: Mapping[str, Any]) -> None:
+    """Update in-memory fuel rotation / position hint after one booked classic round."""
+    raw_sel = (settled_facts.get("selection") or {}).get("raw")
+    detail = settled_facts.get("detail") or {}
+    if not isinstance(raw_sel, dict):
+        return
+    row = dict(
+        status="completed",
+        settled=True,
+        returned=True,
+        result_confirmed=True,
+        selection=raw_sel,
+        player_league=(settled_facts.get("lobby") or {}).get("league"),
+        post_lobby=settled_facts.get("post_lobby") or {},
+        final_detail=dict(fuel_cur=detail.get("fuel"), fuel_max=detail.get("tank")),
+    )
+    advance_fuel_order(strategy, row)
+
+
+def choose_classic_car(host: Any, league: str, *, strategy: dict[str, Any], ranks: list,
+                       options: Mapping[str, Any]) -> tuple[Selection, dict[str, Any]]:
+    """Run smart 9-league selection and classify ready / empty / uncertain outcomes."""
+    from ..mp_car_selection import select_mp_car_smart
+
+    found = select_mp_car_smart(
+        host.context,
+        League.from_label(league),
+        rank_catalog=ranks,
+        selection_strategy=strategy,
+        require_verified_fuel=True,
+        ensure_owned_filter=bool(options.get("ensure_owned_filter", True)),
+        auto_enable_td=bool(options.get("auto_enable_td", True)),
+        capture_fn=host.capture,
+        ocr_fn=host.read_area,
+        sleep=host.clock.sleep,
+    )
+    status = str(found.get("status"))
+    if status == "stopped":
+        raise Stopped
+    if status == "selected_ready":
+        performance, detail = found.get("performance") or {}, found.get("detail") or {}
+        score = performance.get("rating")
+        claim = Car(None, score if type(score) is int else None, detail.get("fuel_max"), detail.get("fuel_cur"))
+        sel = host.chosen(claim, status, dict(
+            league=found.get("league"),
+            max_score=performance.get("max_rank"),
+            raw=found,
+        ))
+        return sel, {}
+    phase = "selection_failed:" + status
+    verdict = classify_selection_outcome("classic", phase, dict(selection=found))
+    info = dict(phase=phase, raw=found, availability=verdict.to_dict() if verdict else None)
+    empty = verdict is not None and verdict.kind != AVAIL_RECOGNITION_UNCERTAIN
+    sel = Selection(Choice.EMPTY, status, facts=info) if empty else replace(_unsure(status), facts=info)
+    return sel, info
+
+
+def switch_detail_touchdrive_on(host: Any) -> bool:
+    """Enable TouchDrive on a clean car-detail screen when currently OFF."""
+    seen = host.identify(host.capture())
+    if seen.page != "detail" or seen.facts["touchdrive"] is not False or seen.risk.level:
+        return False
+    page = read_mp_detail_status(seen.obs.frame, seen.obs.rows, require_verified_fuel=True)
+    updated = ensure_touchdrive_on_detail(
+        host.context, page, capture_fn=host.capture, ocr_fn=host.read_area, sleep=host.clock.sleep
+    )
+    return updated.touchdrive_on is True

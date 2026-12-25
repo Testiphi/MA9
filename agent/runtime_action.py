@@ -1363,123 +1363,48 @@ class MPLoopRunAction(CustomAction):
             return False
 
     def _run_locked(self, context: Context, argv: CustomAction.RunArg) -> bool:
+        from ma9_agent.engine.bridge import gray_engine_enabled, run_desktop_mp_classic
         from ma9_agent.models import League
         from ma9_agent.mp_continuation import daily_binding, resume_plan, verify_lobby
         from ma9_agent.mp_runtime import _emit_mp_gui_log, load_mp_car_selection_strategy
-        from ma9_agent.mp_workflows import run_batches
+        from ma9_agent.player_workflow import current
+        from ma9_agent.remote_config import task_defaults
 
         root = find_project_root()
-        from ma9_agent.remote_config import task_defaults
         fixed = {"多人循环3局_入口": 3, "多人循环20局_入口": 20}.get(getattr(argv, "node_name", ""))
         if fixed:
             # These development entries must never inherit continuous play or overrides.
-            params = dict(max_rounds=fixed, allow_start_race=True, strategy_source="all_261",
-                          upload_race_tape_enabled=False)
+            expected = dict(max_rounds=fixed, allow_start_race=True, strategy_source="all_261",
+                            upload_race_tape_enabled=False)
             raw = action_object(argv.custom_action_param)
-            if (raw != params or type(raw["max_rounds"]) is not int
+            if (raw != expected or type(raw["max_rounds"]) is not int
                     or raw["allow_start_race"] is not True or raw["upload_race_tape_enabled"] is not False):
                 return False
+            params: dict[str, Any] = dict(expected, allowed_leagues=(League.SILVER.label, League.GOLD.label, League.PLATINUM.label))
         else:
             params = resolve_mp_loop_params(context, argv.custom_action_param)
             params = task_defaults(root, params, lambda: context.tasker.stopping)
         if context.tasker.stopping:
             return False
-        config = RuntimeConfig.load(root)
-        catalog = config.load_race_strategies(params.get("strategy_source") or "all_261")
-        league_param = str(params.get("player_league") or "").strip()
-        league_override = League.from_label(league_param) if league_param else None
-        allowed_raw = params.get("allowed_statuses")
-        allowed = tuple(allowed_raw) if allowed_raw is not None else ("scouted", "verified_live")
 
         strategy = load_mp_car_selection_strategy(root)
         if params.get("fuel_policy"):
             strategy["fuel_policy"] = params["fuel_policy"]
         resume = params.pop("resume_daily", False) is True
-        binding = daily_binding(context, dict(params, allow_start_race=True) if resume else params, strategy)
-        plan = None
         if resume:
+            binding = daily_binding(context, dict(params, allow_start_race=True), strategy)
             plan = resume_plan(root / "debug", binding)
             verify_lobby(context, plan, root)
             params.update(allow_start_race=True, max_rounds=plan["remaining"])
         if context.tasker.stopping:
             return False
-        from ma9_agent.engine.bridge import gray_engine_enabled, run_desktop_mp_classic
-        if not resume and not fixed and gray_engine_enabled(root, params=params, mode="multiplayer"):
-            return run_desktop_mp_classic(context, root, params, strategy=strategy)
-        from ma9_agent.mp_entry import reach_multiplayer
-        from ma9_agent.mp_stats import CoinRun
-        coin_run = CoinRun()
-        trace = {}
-        if not resume and not reach_multiplayer(context, root, "classic", report=trace,
-                                               collect_ended=bool(params.get("allow_start_race"))):
+        if not gray_engine_enabled(root, params=params, mode="multiplayer"):
+            _emit_mp_gui_log(context, "[出现异常] [多人上] 状态机引擎已被显式关闭，旧版多人循环已下线")
+            state = current.get()
+            if state is not None:
+                state["reason"] = "engine_disabled"
             return False
-        if trace.get("destination") == "event_ended":
-            _emit_mp_gui_log(context, "[正常停止] [多人上] 赛事已结束 · 保留奖励")
-            return not context.tasker.stopping
-        result = run_batches(
-            context,
-            root,
-            catalog,
-            coin_run=coin_run,
-            repeat=params.get("repeat_batches") is True,
-            allowed_player_leagues=(League.SILVER, League.GOLD, League.PLATINUM) if fixed else None,
-            idle_recovery=params.get("repeat_batches") is True and params.get("idle_recovery") is True,
-            max_rounds=max(1, _optional_int(params.get("max_rounds")) or 1),
-            daily_binding=binding, continuation=plan, track_active=True,
-            allow_start_race=params.get("allow_start_race") is True,
-            allowed_statuses=allowed,
-            use_track_strategy=bool(params.get("use_track_strategy", True)),
-            player_league_override=league_override,
-            ensure_owned_filter=bool(params.get("ensure_owned_filter", True)),
-            auto_enable_td=bool(params.get("auto_enable_td", True)),
-            wait_for_icons=bool(params.get("wait_for_icons", False)),
-            enable_aerial_guard=bool(params.get("enable_aerial_guard", True)),
-            smart_drive_fallback=bool(params.get("smart_drive_fallback", True)),
-            track_detect_timeout_s=float(params.get("track_detect_timeout_s", 55.0)),
-            max_race_duration_s=float(params.get("max_race_duration_s", 220.0)),
-            max_consecutive_errors=max(0, int(params.get("max_consecutive_errors", 3))),
-            dismiss_attempts=max(1, min(8, int(params.get("dismiss_attempts", 5)))),
-            selection_strategy=strategy,
-            car_selection_mode=str(params.get("car_selection_mode", "smart_priority")),
-            custom_priority_cars=params.get("custom_priority_cars"),
-            zero_swipe_fast_reuse=_optional_bool(params.get("zero_swipe_fast_reuse")),
-            allow_rank_fallback=_optional_bool(params.get("allow_rank_fallback")),
-            allow_lower_league_fallback=_optional_bool(params.get("allow_lower_league_fallback")),
-            stop_rule=str(params.get("stop_rule", "none")),
-            stop_target_league=params.get("stop_target_league"),
-            stop_target_rating=_optional_int(params.get("stop_target_rating")),
-            stop_target_milestone=_optional_int(params.get("stop_target_milestone")),
-            stop_target_rank=_optional_int(params.get("stop_target_rank")),
-            dynamic_reward_mode=str(params.get("dynamic_reward_mode", "avoid_red_trade")),
-            dynamic_reward_slot=max(1, min(5, _optional_int(params.get("dynamic_reward_slot")) or 1)),
-            dynamic_reward_cars=params.get("dynamic_reward_cars"),
-            reward_choices=params.get("reward_choices"),
-            record_race_tape=bool(params.get("record_race_tape", True)),
-            upload_race_tape_enabled=params.get("upload_race_tape_enabled") is True,
-            upload_race_tape_url=str(params.get("upload_race_tape_url") or "").strip() or None,
-        )
-        from ma9_agent.mp_stats import atomic_json
-
-        if result is None:
-            return False
-        public = {k: params[k] for k in ("max_rounds", "allow_start_race", "record_race_tape",
-                                         "upload_race_tape_enabled") if isinstance(params.get(k), (int, bool))}
-        report = {"event": "ma9_mp_loop_run", "resolved_params": public, **result}
-        try:
-            atomic_json(root / "debug/mp_loop_run_live.json", report)
-        except Exception as exc:
-            print(f"[MP] latest_report_failed {type(exc).__name__}", flush=True)
-        stats = result["stats"]
-        status = result["status"]
-        completed = result["completed_rounds"]
-        from ma9_agent.player_workflow import stage
-        stage("多人上选车与比赛", reason=status, evidence="debug/mp_loop_run_live.json", completed=completed)
-        print(json.dumps(dict(event="ma9_mp_loop_run", session_id=stats["session_id"],
-                              status=status, completed_rounds=completed), ensure_ascii=False), flush=True)
-        if context.tasker.stopping or completed != stats["matches_completed"]:
-            return False
-        return ((status == "completed" and completed == result["max_rounds"])
-                or status in {"dry_run_ready", "stopped_target_reached"})
+        return run_desktop_mp_classic(context, root, params, strategy=strategy)
 
 
 @AgentServer.custom_action("ma9_mp_all_milestones")
@@ -1590,20 +1515,23 @@ class MPEventRunAction(CustomAction):
             return False
         try:
             with exclusive(root / "debug"):
-                from ma9_agent.mp_entry import reach_multiplayer
-                from ma9_agent.mp_stats import CoinRun
-                coin_run = CoinRun()
-                from ma9_agent.mp_event_pool import Event
-                from ma9_agent.startup import option
                 from ma9_agent.engine.bridge import gray_engine_enabled, run_desktop_mp_series
+                from ma9_agent.mp_entry import reach_multiplayer
+                from ma9_agent.mp_event_pool import Event
+                from ma9_agent.player_workflow import current, stage
+                from ma9_agent.startup import option
+
+                if not gray_engine_enabled(root, mode="multiplayer"):
+                    _emit_mp_gui_log(context, f"[出现异常] [{settings.event.value}] 状态机引擎已被显式关闭，旧版多人循环已下线")
+                    state = current.get()
+                    if state is not None:
+                        state["reason"] = "engine_disabled"
+                    return False
                 collect = (settings.event == Event.WEEKEND and settings.live
                            and option(context, "领取周末", "enabled", False))
-                if (not collect and not (settings.event == Event.WEEKEND and option(context, "周末", "enabled", False))
-                        and gray_engine_enabled(root, mode="multiplayer")):
-                    return run_desktop_mp_series(context, root, settings)
                 if settings.event == Event.WEEKEND and (collect or option(context, "周末", "enabled", False)):
-                    from ma9_agent.mp_workflows import MilestoneNavigation
                     from ma9_agent.gauntlet_guard import Halt
+                    from ma9_agent.mp_workflows import MilestoneNavigation
                     if not reach_multiplayer(context, root, "all"):
                         return False
                     try:
@@ -1621,25 +1549,9 @@ class MPEventRunAction(CustomAction):
                             _emit_mp_gui_log(context, "[正常停止] [周末对决（多人右）] 未开放 · 已跳过")
                             return not stopping(context)
                     except Halt as exc:
-                        from ma9_agent.player_workflow import stage
                         stage("周末对决检查", reason=exc.reason)
                         return False
-                else:
-                    trace = {}
-                    if not reach_multiplayer(context, root, settings.event, report=trace, collect_ended=settings.live):
-                        return False
-                    if trace.get("destination") == "event_ended":
-                        from ma9_agent.player_workflow import gui_line
-                        _emit_mp_gui_log(context, gui_line(settings.event.value, "赛事已结束", "保留奖励",
-                                                            level="正常停止"))
-                        return not stopping(context)
-                result = run_series(context, root, settings, coin_run=coin_run)
-                if result is None:
-                    return False
-                folder = root / "debug" / ("mp_" + settings.event.name.lower())
-                atomic_json(folder / "latest.json", dict(event=settings.event.value, mode=settings.mode, **result))
-                from ma9_agent.player_workflow import stage
-                stage(settings.event.value, reason=result["status"], evidence=str((folder / "latest.json").relative_to(root)))
+                return run_desktop_mp_series(context, root, settings)
         except Refused as exc:
             from ma9_agent.player_workflow import stage
             stage("任务互斥", reason=str(exc))
@@ -1648,14 +1560,6 @@ class MPEventRunAction(CustomAction):
             from ma9_agent.player_workflow import stage
             stage("赛事记录", reason="无法读写赛事记录，请核对游戏状态和本地目录")
             return False
-        if stopping(context) or result["completed_rounds"] != result["stats"]["matches_completed"]:
-            return False
-        status = result["status"]
-        if not settings.live:
-            return status == "dry_run_ready" and not result["starts_race"]
-        return (status == "stopped_target_reached" and settings.limit
-                or (status == "completed" and not settings.repeat
-                    and result["completed_rounds"] == result["max_rounds"]))
 
 
 @AgentServer.custom_action("ma9_basic_cycle_run")
