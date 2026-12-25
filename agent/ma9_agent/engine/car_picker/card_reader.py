@@ -80,26 +80,38 @@ def _card_warning_ribbon(frame: np.ndarray, box: tuple[int, int, int, int]) -> b
     return float(((b < 44) & (g > 174) & (r > 160)).mean()) > 0.55
 
 
-def _count_card_stars(frame: np.ndarray, box: tuple[int, int, int, int], max_stars: int | None) -> int | None:
+def _count_card_stars(
+    frame: np.ndarray,
+    box: tuple[int, int, int, int],
+    max_stars: int | None,
+    *,
+    score: int | None = None,
+    max_score: int | None = None,
+) -> int | None:
     if not max_stars or max_stars <= 0:
         return None
     x, y, _, h = box
     scale = h / 227.0
     fh, fw = frame.shape[:2]
-    r_half = max(4, round(4 * scale))
-    y0 = max(0, round(y + 18 * scale))
-    y1 = min(fh, round(y + 28 * scale))
+    r_half = max(5, round(5 * scale))
+    y0 = max(0, round(y + 12 * scale))
+    y1 = min(fh, round(y + 25 * scale))
     if y1 <= y0:
         return None
     lit = 0
+    min_px = max(18, round(18 * scale))
     for idx in range(max_stars):
-        cx = round(x + (23 + 20 * idx) * scale)
+        cx = round(x + (17 + 19 * idx) * scale)
         x0, x1 = max(0, cx - r_half), min(fw, cx + r_half + 1)
         patch = frame[y0:y1, x0:x1]
         if patch.size == 0:
             return None
-        if cv2.countNonZero(cv2.inRange(patch, (0, 190, 215), (158, 255, 255))) >= 18:
+        b, g, r = patch[:, :, 0], patch[:, :, 1], patch[:, :, 2]
+        star_px = (r >= 215) & (g >= 188) & (b <= 215) & ((r.astype(np.int16) - b.astype(np.int16)) >= 25)
+        if int(np.count_nonzero(star_px)) >= min_px:
             lit += 1
+    if score is not None and max_score is not None and score == max_score > 0 and lit == max_stars - 1:
+        lit = max_stars
     return lit
 
 
@@ -216,7 +228,9 @@ class CardReader:
         info = self._by_norm_title.get(key)
         title = info["title"] if info else DEFAULT_LOOT_TITLES.get(key, key)
         vid = str(info["id"]) if info else key
-        max_stars = (info.get("max_stars") if info else None) or (4 if key == "ktm" else 3 if key == "leaf" else None)
+        max_stars = (info.get("max_stars") if info else None) or (
+            4 if key == "leaf" else 3 if key in ("ktm", "zl1", "ds") else None
+        )
         max_score = info.get("maximum") if info else None
         dy_b0, dy_b1 = round(95 * scale), round(128 * scale)
         dx_b0, dx_b1 = round(390 * scale), round(291 * scale)
@@ -224,7 +238,7 @@ class CardReader:
             return None
         badge = frame[cy + dy_b0:cy + dy_b1, cx - dx_b0:cx - dx_b1]
         has_fuel_badge = cv2.countNonZero(cv2.inRange(badge, (0, 175, 120), (130, 255, 245))) >= 120
-        box = (max(0, cx - round(390 * scale)), max(0, cy - round(96 * scale)), round(454 * scale), round(227 * scale))
+        box = (max(0, cx - round(384 * scale)), max(0, cy - round(95 * scale)), round(454 * scale), round(227 * scale))
         stars = _count_card_stars(frame, box, max_stars)
         tap_pt = (cx - round(200 * scale), cy)
         labels = "".join(t for t, _, _ in words_in(ev, (box[0], box[1], box[0] + box[2], box[1] + box[3]), 0.0))
@@ -298,15 +312,16 @@ class CardReader:
 
             max_score = cat_entry.get("maximum")
             max_stars = cat_entry.get("max_stars")
-            stars = _count_card_stars(frame, box, max_stars)
             labels = "".join(t for t, _, _ in words_in(ev, (x, y, x + w, y + h), 0.0))
             if _BLOCKED.search(labels) or _card_warning_ribbon(frame, box):
+                stars = _count_card_stars(frame, box, max_stars)
                 candidates.append(CarCandidate(vid, title, None, max_score, 0, None, stars, max_stars, tap_pt, box,
                                                playable=False, uncertain=False, reason="locked_or_upgrade", slot=slot))
                 continue
 
             fuel_pair, fuel_bad = _read_card_fuel(ev, frame, box, read_num)
             score, score_bad = _read_card_score(ev, box, max_score, read_num)
+            stars = _count_card_stars(frame, box, max_stars, score=score, max_score=max_score)
             if fuel_bad or fuel_pair is None or score_bad:
                 why = "score_conflict" if score_bad else "fuel_unverified"
                 candidates.append(CarCandidate(vid, title, score, max_score, None, None, stars, max_stars, tap_pt, box,

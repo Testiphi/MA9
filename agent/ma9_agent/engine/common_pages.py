@@ -39,6 +39,7 @@ from .overlay_pages import (
     server_error,
 )
 from .page_pack import PagePack
+from .receipt_trade import passive_trade_pairs, style_part_trade_strip as _style_part_trade_strip
 
 CONTINUE_AREA = (930, 600, 1264, 704)
 RIGHT_BOTTOM = dict(anchor="right", v_anchor="bottom")
@@ -346,65 +347,23 @@ def _token_titles(obs: Observation) -> tuple:
     return _rows_of(obs, proven)
 
 
-def _style_part_trade_strip(frame, rows, caption) -> bool:
-    """Passive body-kit / style-part card: pink brand tab + white model banner + pink caption + red T + amount."""
-    import numpy as np
-    from ..currency_guard import red_trade_icon
-    from ..viewport import action_layout, template_scales
-
-    layout = action_layout(frame)
-    if not layout or caption.score < .90:
-        return False
-    scales = template_scales(layout.canvas_height)
-    x, y = caption.point
-    if not 48 <= x <= layout.canvas_width - 48:
-        return False
-    cy = layout.y_to_canvas(360, "center")
-    scale = min(scales, key=lambda s: abs(y - cy - 144 * s))
-    if abs(y - cy - 144 * scale) > 8:
-        return False
-    value = only(w for w in rows.words if w.score >= .85 and re.fullmatch(r"[TfF↑]?[1-9][0-9]{0,3}", w.text)
-                 and abs(w.x - x) <= 16 * scale and abs(w.y - (cy + 168 * scale)) <= 8 * scale)
-    icon = red_trade_icon(frame, x, round(y + 24 * scale) - 11, scales) if value else None
-    if icon is None or (not value.text.isdigit() and abs(value.x - value.width / 2 + 10 - icon) > 9):
-        return False
-    left_edge = x - 95 * scale
-    brand = only(w for w in rows.words if w.score >= .88 and re.fullmatch(r"[A-Z0-9&.-]{2,18}", w.text)
-                 and abs((w.x - w.width / 2) - left_edge) <= 16 * scale
-                 and abs(w.y - (cy + 78 * scale)) <= 12 * scale)
-    model = only(w for w in rows.words if w.score >= .88 and re.fullmatch(r"[A-Z0-9&./-]{2,24}", w.text)
-                 and abs((w.x - w.width / 2) - left_edge) <= 16 * scale
-                 and abs(w.y - (cy + 106 * scale)) <= 12 * scale)
-    if not brand or not model:
-        return False
-    h, w_img = frame.shape[:2]
-    pink = frame[max(0, round(y - 8 * scale)):min(h, round(y + 8 * scale)),
-                 max(0, round(x - 36 * scale)):min(w_img, round(x + 36 * scale))]
-    bp = frame[max(0, round(brand.y - 8 * scale)):min(h, round(brand.y + 8 * scale)),
-               max(0, round(brand.x - brand.width / 2)):min(w_img, round(brand.x + brand.width / 2))]
-    mp = frame[max(0, round(model.y - 10 * scale)):min(h, round(model.y + 10 * scale)),
-               max(0, round(model.x - model.width / 2)):min(w_img, round(model.x + model.width / 2))]
-    if not (pink.size and bp.size and mp.size):
-        return False
-    pb, pg, pr = pink[:, :, 0].astype(np.int16), pink[:, :, 1].astype(np.int16), pink[:, :, 2].astype(np.int16)
-    bb, bg, br = bp[:, :, 0].astype(np.int16), bp[:, :, 1].astype(np.int16), bp[:, :, 2].astype(np.int16)
-    return (float(((pb < 160) & (pr > 150) & (pg < 120) & (pr - pg > 78)).mean()) >= .45
-            and float(((bb < 150) & (br > 170) & (bg < 110)).mean()) >= .30
-            and float((mp.min(axis=2) > 205).mean()) >= .35)
-
-
-def _trade_captions(obs: Observation) -> tuple:
+def _trade_captions(obs: Observation, button: Control | None = None) -> tuple:
     if obs.frame is None:
         return ()
     passive = _passive(obs)
-    return _rows_of(obs, [
+    legacy = _rows_of(obs, [
         w for w in obs.evidence.words
-        if w.text == "交易价格:"
+        if re.fullmatch(r"交易价格[:：]?", w.text)
         and (_trade_strip(obs.frame, obs.evidence, w, min_x=48)
              or (passive and "表情符号" in obs.text
                  and _trade_strip(obs.frame, obs.evidence, w, min_x=48, kind="表情符号"))
              or (passive and _style_part_trade_strip(obs.frame, obs.evidence, w)))
     ])
+    paired = passive_trade_pairs(obs, is_passive=passive, button=button)
+    if not paired:
+        return legacy
+    seen_ids = {id(r) for r in legacy}
+    return (*legacy, *(r for r in paired if id(r) not in seen_ids))
 
 
 def _mixed_cards(obs: Observation, root: Path | None, read_line):
@@ -437,13 +396,14 @@ def receipt(obs: Observation, root: Path | None = None, read_line=None):
     button = _continue(obs, "继续", "领取", "下一步")
     if not button:
         return None
-    each = *_token_titles(obs), *_trade_captions(obs)
+    each = *_token_titles(obs), *_trade_captions(obs, button=button)
     if "交易价格" in obs.text and "蓝币" in obs.text:
         if mixed := _mixed_cards(obs, root, read_line):
             amounts, rows, provisional = mixed
             return PageRead((button.label, *amounts), {}, {"继续": button}, rows, provisional)
         words = [r for r in obs.rows if re.search("交易价格|蓝币", compact(r.get("text")))]
-        if not _passive(obs) or len(words) != len(each):
+        explained_ids = {id(r) for r in each}
+        if not _passive(obs) or not all(id(w) in explained_ids for w in words):
             each = ()
     return PageRead((button.label,), {}, {"继续": button}, each)
 

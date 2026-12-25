@@ -187,15 +187,21 @@ class ScrollDriverAndPickerSafetyTests(unittest.TestCase):
 
         driver = GarageScrollDriver(gateway, clock, on_swipe, garage_pages=frozenset({"loot_garage"}),
                                     origin_detector=lambda im: im is f_left or int(im[260, 300, 0]) == 30)
-        moved, at_left, at_right = driver.step("next")
+        settled_before = driver.wait_settled_garage()
+        ocr_before_step = observer.ocr_calls
+        moved, at_left, at_right = driver.step("next", before=settled_before)
         self.assertEqual((moved, at_left, at_right), (True, False, False))
         self.assertEqual(len(swipes), 1)
-        # Because foreign_input() interrupted Purse, the 2 pre-swipe reads were discarded:
-        # only wait_settled_garage()'s 2 post-swipe stationary frames are in the vote (< 3),
-        # and a 3rd post-swipe frame is required before Purse returns a steady balance!
-        self.assertEqual(gateway.purse._vote.count, 2)
-        self.assertEqual(gateway.tracker.streak, 2)
-        third_after = gateway.look()
+        # Pixel-first glance() settles animation with 0 extra OCR, then runs exactly 1 full OCR!
+        self.assertEqual(observer.ocr_calls - ocr_before_step, 1)
+        # Because foreign_input() interrupted Purse, pre-swipe reads were discarded:
+        # only wait_settled_garage()'s 1 post-swipe verified OCR frame is in the vote (< 3),
+        # and 2 more post-swipe frames are required before Purse returns a steady balance!
+        self.assertEqual(gateway.purse._vote.count, 1)
+        self.assertEqual(gateway.tracker.streak, 1)
+        second_after = gateway.look(force_ocr=True)
+        self.assertIsNone(gateway.purse.read(second_after.facts))
+        third_after = gateway.look(force_ocr=True)
         self.assertEqual(gateway.purse.read(third_after.facts), (1000, 50000))
 
         # Inject a spend word on the garage -> step() must veto with Fault.SPENDING and 0 new swipes!
@@ -463,6 +469,72 @@ class LootNavAndFlowIntegrationTests(unittest.TestCase):
         self.assertEqual(picked_cars, ["ktm", "ktm", "leaf"])
         self.assertEqual(rig.ledger.income(), {"daily.loot": (2, 5600)})
         self.assertEqual([e.phase for e in rig.ledger.entries.values()], [L.BOOKED, L.BOOKED])
+
+    def test_ineligible_under_star_ktm_does_not_trigger_infinite_rewind(self):
+        from ma9_agent.engine.car_picker.card_reader import _count_card_stars
+        from ma9_agent.engine.car_picker.scroll_driver import ViewportMemory, is_loot_left_origin
+        from ma9_agent.vehicle_screen import detect_cards
+
+        policy = LootCarPolicy()
+        mem = ViewportMemory()
+        ktm_under = _cand("ktm", title="KTM X-Bow GTX", fuel=9, cap=9, stars=2, max_stars=3, score=1520)
+        camaro = _cand("car_camaro", title="Chevrolet Camaro LT", fuel=9, cap=9, stars=3, max_stars=3, score=1546)
+        self.assertFalse(policy.is_eligible(ktm_under))
+        mem.observe(1, (camaro, ktm_under), is_eligible=policy.is_eligible)
+        self.assertNotIn("ktm", mem.fuelled)
+
+        # Even if fuelled_seen_ids had "ktm", seeing ineligible KTM on screen must NOT trigger rewind:ktm!
+        summary = ScanSummary(
+            swipes=1,
+            at_left_edge=False,
+            at_right_edge=False,
+            swept_to_end=False,
+            uncertain_count=0,
+            seen_ids=tuple(mem.resolved),
+            fuelled_seen_ids=("ktm",),
+        )
+        action, _, reason = policy.decide((camaro, ktm_under), summary)
+        self.assertEqual((action, reason), (PolicyAction.SCROLL_NEXT, "seeking_priority"))
+
+        # Left-edge boundary strictly forbids SCROLL_PREV rewind even when a higher-priority car is in fuelled_seen_ids.
+        at_left_summary = ScanSummary(
+            swipes=2,
+            at_left_edge=True,
+            at_right_edge=False,
+            swept_to_end=False,
+            uncertain_count=0,
+            seen_ids=("ktm", "leaf"),
+            fuelled_seen_ids=("ktm",),
+        )
+        act_left, _, reason_left = policy.decide((camaro,), at_left_summary)
+        self.assertNotEqual(act_left, PolicyAction.SCROLL_PREV, reason_left)
+
+        # Gold maxed card (1280x802 16:10 geometry, h=242) with white-gold specular stars (B=195, G=242, R=255)
+        # reads 3/3 stars accurately and does NOT hallucinate a 4th star on gold background!
+        tablet = np.full((802, 1280, 3), (54, 26, 4), dtype=np.uint8)
+        for bx, by in ((84, 226), (577, 226), (84, 478), (577, 478)):
+            tablet[by:by + 242, bx:bx + 483] = (20, 152, 226)
+            tablet[by:by + 2, bx:bx + 483] = (240, 248, 252)
+            tablet[by + 240:by + 242, bx:bx + 483] = (240, 248, 252)
+            tablet[by:by + 242, bx:bx + 3] = (245, 248, 252)
+        self.assertTrue(is_loot_left_origin(tablet))
+        boxes_16_10 = detect_cards(tablet)
+        self.assertEqual(len(boxes_16_10), 4, boxes_16_10)
+
+        gold_box = boxes_16_10[0]
+        gx, gy, _, gh = gold_box
+        gsc = gh / 227.0
+        for idx in range(3):
+            cx = round(gx + (17 + 19 * idx) * gsc)
+            cy = round(gy + 18 * gsc)
+            tablet[cy - 4:cy + 5, cx - 4:cx + 5] = (195, 242, 255)  # White-gold highlight (B > 158)
+        self.assertEqual(_count_card_stars(tablet, gold_box, 3), 3)
+        self.assertEqual(_count_card_stars(tablet, gold_box, 4), 3)
+        # Unlit 3rd star -> returns 2, not 3.
+        cx2 = round(gx + (17 + 19 * 2) * gsc)
+        cy2 = round(gy + 18 * gsc)
+        tablet[cy2 - 5:cy2 + 6, cx2 - 5:cx2 + 6] = (20, 152, 226)
+        self.assertEqual(_count_card_stars(tablet, gold_box, 3), 2)
 
 
 if __name__ == "__main__":

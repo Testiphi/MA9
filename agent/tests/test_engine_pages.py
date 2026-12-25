@@ -798,6 +798,54 @@ class CloseupTests(unittest.TestCase):
         for other in (word("购买"), word("开始", 300)):
             self.assertEqual(add_rows([word("开始")], [other]), [word("开始"), other])
 
+    def test_passive_multi_card_receipt_explains_paired_pound_trade_values_and_blocks_hazards(self):
+        from ma9_agent.engine.evidence import Risk
+
+        # 1. Positive: 16:10 (1280x802) 2-card overflow blueprint receipt matching real Y700 y700_0316.png rows
+        frame = np.full((802, 1280, 3), (38, 20, 10), dtype=np.uint8)
+        # Pure white bottom-right '继续' button
+        frame[704:775, 1062:1248] = (250, 250, 250)
+        # Two pink '交易价格：' pills + two red '[T]' trade badges directly below them
+        for px in (201, 614):
+            frame[570:596, px:px + 86] = (100, 28, 232)  # Pink pill BGR
+            frame[598:618, px + 18:px + 38] = (86, 20, 224)  # Red T icon BGR
+        base_rows = (
+            {"text": "恭喜!", "confidence": 0.92, "box": [564, 22, 125, 58]},
+            {"text": "你获得了这些奖励", "confidence": 1.0, "box": [522, 80, 235, 36]},
+            {"text": "特殊卡牌", "confidence": 1.0, "box": [190, 199, 108, 33]},
+            {"text": "图纸", "confidence": 0.99, "box": [304, 274, 48, 20]},
+            {"text": "x2", "confidence": 0.90, "box": [280, 292, 74, 35]},
+            {"text": "交易价格：", "confidence": 0.997, "box": [201, 571, 85, 23]},
+            {"text": "£29", "confidence": 0.738, "box": [218, 594, 51, 24]},
+            {"text": "特殊卡牌", "confidence": 1.0, "box": [605, 199, 107, 31]},
+            {"text": "图纸", "confidence": 0.99, "box": [720, 274, 46, 20]},
+            {"text": "x2", "confidence": 0.86, "box": [694, 292, 75, 35]},
+            {"text": "交易价格：", "confidence": 0.99, "box": [614, 569, 79, 28]},
+            {"text": "£29", "confidence": 0.82, "box": [632, 594, 52, 24]},
+            {"text": "继续", "confidence": 0.999, "box": [1122, 721, 62, 36]},
+        )
+        seen_ok = CATALOG.read(Observation(1, 0.0, frame, base_rows))
+        self.assertEqual(seen_ok.page, "receipt")
+        self.assertEqual(seen_ok.risk.level, Risk.CLEAR, seen_ok.risk.words)
+        self.assertIn("继续", seen_ok.read.controls)
+
+        # 2. Negative A: Colored purchase button on screen -> must NOT explain £29 / 价格!
+        colored_btn_frame = frame.copy()
+        colored_btn_frame[704:775, 1062:1248] = (40, 225, 195)  # Lime-yellow purchase button
+        seen_colored = CATALOG.read(Observation(2, 0.2, colored_btn_frame, base_rows))
+        self.assertGreater(seen_colored.risk.level, Risk.CLEAR)
+
+        # 3. Negative B: Real money / purchase / confirm words ('购买', '确认', '¥29', '$29') -> 100% blocked!
+        for hazard_word in ("购买", "确认", "¥29", "￥29", "$29"):
+            bad_rows = (*base_rows, {"text": hazard_word, "confidence": 0.96, "box": [420, 620, 66, 26]})
+            seen_bad = CATALOG.read(Observation(3, 0.4, frame, bad_rows))
+            self.assertGreater(seen_bad.risk.level, Risk.CLEAR, hazard_word)
+
+        # 4. Negative C: Orphan '£29' without pink '交易价格:' pill above it -> 100% keeps risk!
+        orphan_rows = (*base_rows, {"text": "£29", "confidence": 0.91, "box": [940, 594, 51, 24]})
+        seen_orphan = CATALOG.read(Observation(4, 0.6, frame, orphan_rows))
+        self.assertIn("£", seen_orphan.risk.words)
+
 
 if __name__ == "__main__":
     unittest.main()

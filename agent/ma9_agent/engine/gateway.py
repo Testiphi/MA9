@@ -310,7 +310,8 @@ class Gateway:
             new = unexplained(seen, again, news, self._strokes, art_moving | stroke_moving, art_size,
                               allow_icon_jitter=True, proof_frames=complete_proof, self_moving=self_moving,
                               motion_policy=self.motion_policy)
-        if new and not starting and seen.spec.rotating:
+        if (new and not starting and request.permit is None
+                and (seen.spec.rotating or (request.effect is Effect.BACK and new == "words" and not moved and not offered))):
             full = again if (again is not None and again.complete) else self.observer.read(fresh)
             full_target = request.target(full)
             if (full.page == seen.page and full.risk.level <= POLICIES[request.effect].risk
@@ -367,8 +368,11 @@ class Gateway:
             now = clock.monotonic()
             new_ocr_at, new_ocr_time = self._ocr_budget(proof)
             new_span = now - new_ocr_at
-            ocr_end = (again.obs.ocr_done if (again.complete and again.obs.ocr_done is not None)
-                       else (fresh.at if fresh.done is None else fresh.done))
+            fresh_end = fresh.at if fresh.done is None else fresh.done
+            use_ocr_end = again.obs.ocr_done is not None and (
+                again.complete or (again.obs.ocr_done - fresh_end) < 0.48
+            )
+            ocr_end = again.obs.ocr_done if use_ocr_end else fresh_end
             if (now - fresh.at <= self.STALE and now - ocr_end <= self.AGED
                     and new_span - new_ocr_time <= Tracker.GAP and new_span <= Tracker.MAX_SPAN):
                 return replace(proof, at=ocr_end)

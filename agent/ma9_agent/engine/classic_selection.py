@@ -18,8 +18,9 @@ from ..mp_car_policy import (
     configure_fuel_policy,
     load_mp_car_selection_strategy,
 )
-from ..mp_car_selection import ensure_touchdrive_on_detail, max_rank_catalog, stock_ranks
-from ..mp_classic_screen import read_mp_detail_status
+from ..mp_car_selection import max_rank_catalog, stock_ranks
+from ..mp_classic_screen import MP_DETAIL_TD_ON_TAP_720P
+from ..viewport import layout_of_frame
 from .evidence import Car
 from .gateway import Stopped
 from .mp_flow import Choice, Selection
@@ -115,10 +116,14 @@ def choose_classic_car(host: Any, league: str, *, strategy: dict[str, Any], rank
 def switch_detail_touchdrive_on(host: Any) -> bool:
     """Enable TouchDrive on a clean car-detail screen when currently OFF."""
     seen = host.identify(host.capture())
-    if seen.page != "detail" or seen.facts["touchdrive"] is not False or seen.risk.level:
+    if seen.page != "detail" or seen.facts.get("touchdrive") is not False or seen.risk.level:
         return False
-    page = read_mp_detail_status(seen.obs.frame, seen.obs.rows, require_verified_fuel=True)
-    updated = ensure_touchdrive_on_detail(
-        host.context, page, capture_fn=host.capture, ocr_fn=host.read_area, sleep=host.clock.sleep
+    tx, ty = layout_of_frame(seen.obs.frame).point_to_canvas(
+        MP_DETAIL_TD_ON_TAP_720P, "right", v_anchor="bottom"
     )
-    return updated.touchdrive_on is True
+    if not host.tap(tx, ty):
+        return False
+    host.gateway.foreign_input()
+    host.clock.sleep(0.45)
+    after = host.identify(host.capture())
+    return after.page == "detail" and not after.risk.level and after.facts.get("touchdrive") is True

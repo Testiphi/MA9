@@ -469,7 +469,8 @@ class DetailMotionGuard:
                     | _box_cells(place((168, 156, 306, 204), "left", v_anchor="top"), shape)
                     | _box_cells(place((364, 0, 392, 26), "left", v_anchor="top"), shape)
                     | _box_cells(place((600, 0, 628, 26), "left", v_anchor="top"), shape)
-                    | _box_cells(place((0, 268, 62, 376), "left", v_anchor="center"), shape)) & envelope
+                    | _box_cells(place((0, 268, 62, 376), "left", v_anchor="center"), shape)
+                    | _box_cells(place((340, 600, 430, 690), "left", v_anchor="bottom"), shape)) & envelope
         if self.mute_diff_regions(proof.seen, frames[0].frame):
             periodic |= _box_cells(place((165, 116, 462, 166), "left", v_anchor="top"), shape) & envelope
         detect = (lambda a, b: changed_cells(a, b, limit=5.0, level=8, strokes=3)) if changed_fn is changed_cells else changed_fn
@@ -485,6 +486,7 @@ class DetailMotionGuard:
             ((472, 138, 566, 226), "left", "top"),
             ((16, 268, 62, 346), "left", "center"),
             ((1156, 100, 1220, 160), "right", "top"),
+            ((340, 600, 430, 690), "left", "bottom"),
         ):
             wcells = _box_cells(place(widget_area, anchor, v_anchor=vertical), shape) & envelope
             if raw_changed & wcells:

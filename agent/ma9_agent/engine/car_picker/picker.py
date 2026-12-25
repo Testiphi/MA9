@@ -132,16 +132,20 @@ class CarPicker:
         at_left, at_right = saw_left, False
         stalled_right = 0
 
+        seen: Sighting | None = seen
         for _ in range(self.max_swipes + 3):
-            try:
-                seen = self.scroller.wait_settled_garage()
-            except FaultError as exc:
-                return PickerResult(PickerStatus.UNSURE, exc.reason, fault=exc.fault)
+            if seen is None:
+                try:
+                    seen = self.scroller.wait_settled_garage()
+                except FaultError as exc:
+                    return PickerResult(PickerStatus.UNSURE, exc.reason, fault=exc.fault)
 
             visible = self.reader.read_visible(
                 seen.obs.frame, seen.obs.rows, reread_roi=self.reread_roi, read_line=self.read_line
             )
-            uncertain_cnt = memory.observe(swipes, visible)
+            uncertain_cnt = memory.observe(
+                swipes, visible, is_eligible=getattr(self.policy, "is_eligible", None)
+            )
             swept_to_end = bool(saw_left and (at_right or (at_left and len(visible) < 4 and swipes == 0 and stalled_right >= 1)))
             summary = ScanSummary(
                 swipes=swipes,
@@ -160,6 +164,7 @@ class CarPicker:
 
             if action is PolicyAction.PICK and target is not None:
                 if not self._reconfirm_and_tap_card(seen, target):
+                    seen = None
                     continue
                 return self._confirm_detail_landing(target, summary)
 
@@ -173,9 +178,10 @@ class CarPicker:
 
             direction = "next" if action is PolicyAction.SCROLL_NEXT else "prev"
             try:
-                moved, now_left, now_right = self.scroller.step(direction)
+                moved, now_left, now_right = self.scroller.step(direction, before=seen)
             except FaultError as exc:
                 return PickerResult(PickerStatus.UNSURE, exc.reason, summary=summary, fault=exc.fault)
+            seen = self.scroller.last_settled
             swipes += 1
             at_left = now_left
             saw_left = saw_left or at_left

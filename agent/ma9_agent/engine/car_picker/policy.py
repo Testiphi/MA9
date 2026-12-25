@@ -149,7 +149,12 @@ class LootCarPolicy:
             return PolicyAction.SCROLL_NEXT, None, "scan_next"
 
         seen_set = {canonical_car_key(s) for s in summary.seen_ids}
-        fuelled_seen = {canonical_car_key(s) for s in summary.fuelled_seen_ids}
+        ineligible_visible = {
+            k for cand in visible
+            if not cand.uncertain and not self.is_eligible(cand)
+            for k in candidate_keys(cand)
+        }
+        fuelled_seen = {canonical_car_key(s) for s in summary.fuelled_seen_ids} - ineligible_visible
         visible_by_key: dict[str, CarCandidate] = {}
         for cand in eligible_visible:
             for key in candidate_keys(cand):
@@ -165,16 +170,17 @@ class LootCarPolicy:
                 return PolicyAction.PICK, visible_by_key[target], f"priority:{target}"
 
         # Rewind left if a higher-priority car we already passed was fuelled while later ones are dry/absent.
-        for target in targets:
-            if target in fuelled_seen and target not in visible_by_key:
-                higher_unseen = any(
-                    h not in seen_set and not summary.swept_to_end
-                    for h in targets[:targets.index(target)]
-                )
-                if not higher_unseen:
-                    if summary.swipes >= summary.max_swipes:
-                        return PolicyAction.UNSURE, None, "max_swipes_exceeded"
-                    return PolicyAction.SCROLL_PREV, None, f"rewind:{target}"
+        if not summary.at_left_edge:
+            for target in targets:
+                if target in fuelled_seen and target not in visible_by_key:
+                    higher_unseen = any(
+                        h not in seen_set and not summary.swept_to_end
+                        for h in targets[:targets.index(target)]
+                    )
+                    if not higher_unseen:
+                        if summary.swipes >= summary.max_swipes:
+                            return PolicyAction.UNSURE, None, "max_swipes_exceeded"
+                        return PolicyAction.SCROLL_PREV, None, f"rewind:{target}"
 
         if not summary.swept_to_end and not summary.at_right_edge:
             if summary.swipes >= summary.max_swipes:

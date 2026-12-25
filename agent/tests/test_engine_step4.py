@@ -308,6 +308,104 @@ class Step4ChannelAndUpdaterTests(unittest.TestCase):
                 self.assertTrue(res_mp.ok, res_mp.summary)
                 self.assertNotEqual(res_mp.status, "shizuku_required")
 
+                (data / "config").mkdir(parents=True, exist_ok=True)
+                (data / "config/engine_gray.json").write_text(
+                    json.dumps({"enabled": True, "modes": {"daily_events": True, "daily_loot": True, "multiplayer": True}}),
+                    encoding="utf-8",
+                )
+                for ev in ("D", "hunt"):
+                    res_de = host_a11y.run_task(
+                        "daily_events",
+                        {"mode": "race", "event": ev, "rounds": 1},
+                    )
+                    self.assertTrue(res_de.ok, res_de.summary)
+                    self.assertNotEqual(res_de.status, "shizuku_required")
+
+            # Without continuous touch callbacks AND without Shizuku multitouch, daily_events still blocks
+            host_unready = AndroidHostSession(
+                ROOT,
+                data,
+                tap_fn=lambda x, y, c=0: True,
+                swipe_fn=lambda x1, y1, x2, y2, ms, c=0: True,
+                supports_multitouch=False,
+                input_backend_name="accessibility",
+            )
+            blocked_de = host_unready.run_task("daily_events", {"mode": "race", "event": "hunt", "rounds": 1})
+            self.assertFalse(blocked_de.ok)
+            self.assertEqual(blocked_de.status, "shizuku_required")
+
+    def test_slow_android_ocr_detail_back_passes_on_decorative_shimmer_and_blocks_on_price_or_popup(self):
+        import cv2
+        import numpy as np
+        from engine_kit import VirtualClock
+        from ma9_agent.engine.evidence import PageCatalog
+        from ma9_agent.engine.gateway import Effect, Gateway
+        from ma9_agent.engine.mp_pages import multiplayer_pages
+        from ma9_agent.engine.observer import Observer
+        from test_engine_pages import J50, shot
+
+        base_frame, base_rows = shot(J50)
+        # 1. Decorative shimmer frame: bottom-left maintenance [!] bounce (345..420, 608..680),
+        #    gold '最高' shimmer (185..345, 166..192), and soft 3D showroom wall gradient shift (820..920, 248..288)
+        shimmer_frame = base_frame.copy()
+        shimmer_frame[612:675, 348:418] = np.clip(shimmer_frame[612:675, 348:418].astype(int) + 45, 0, 255).astype(np.uint8)
+        shimmer_frame[168:190, 190:340] = np.clip(shimmer_frame[168:190, 190:340].astype(int) + 38, 0, 255).astype(np.uint8)
+        blur_patch = cv2.GaussianBlur(
+            np.clip(shimmer_frame[248:292, 820:930].astype(int) + 26, 0, 255).astype(np.uint8),
+            (15, 15), 5,
+        )
+        shimmer_frame[248:292, 820:930] = blur_patch
+
+        cat = PageCatalog(multiplayer_pages(ROOT))
+
+        def run_slow_back(final_frame, final_extra_rows=()):
+            with tempfile.TemporaryDirectory() as td:
+                clock = VirtualClock()
+                taps: list[tuple[int, int]] = []
+                f_end = final_frame.copy()
+                if final_extra_rows:
+                    f_end[318:350, 538:612] = 240  # Actual pixels of newly printed spend word on screen
+                seq = [base_frame, base_frame, base_frame, f_end, f_end]
+                idx = [0]
+
+                def cap():
+                    clock.sleep(0.02)
+                    i = min(idx[0], len(seq) - 1)
+                    idx[0] += 1
+                    return seq[i].copy()
+
+                def full_ocr(im):
+                    clock.sleep(1.05)  # Simulates 1.05s Android CPU ONNX OCR (> AGED = 0.25s)
+                    is_final = idx[0] >= 4
+                    return [*base_rows, *(final_extra_rows if is_final else ())]
+
+                def parts_ocr(_im, _places, _sc):
+                    clock.sleep(0.35)
+                    # Simulate closeup difference OCR hallucinating a harmless pseudo-word on [!] / showroom
+                    return [*base_rows, {"text": "狂飙", "confidence": 0.78, "box": [835, 255, 44, 22]}, *final_extra_rows]
+
+                obs = Observer(cap, full_ocr, cat, clock, lambda: False, parts=parts_ocr)
+                led = StartLedger(Path(td) / "back.jsonl", clock.wall)
+                gw = Gateway(obs, lambda x, y: taps.append((x, y)) or True, led)
+                gw.look(force_ocr=True)
+                gw.look(force_ocr=True)
+                res = gw.press("返回", Effect.BACK)
+                return res, len(taps), obs.ocr_calls
+
+        # Positive: 1.05s Android CPU OCR + decorative shimmer + difference pseudo-word dispatches cleanly in 1 try!
+        res_ok, taps_ok, calls_ok = run_slow_back(shimmer_frame)
+        self.assertTrue(res_ok.dispatched, res_ok)
+        self.assertEqual(taps_ok, 1)
+        self.assertLessEqual(calls_ok, 4)
+
+        # Negative: Sudden price/spend or dialog word ('$99', '购买', '¥99') on post-OCR glance frame is 100% blocked!
+        for spend_word in ("$99", "购买", "¥99"):
+            res_spend, taps_spend, _ = run_slow_back(
+                shimmer_frame, ({"text": spend_word, "confidence": 0.96, "box": [540, 320, 68, 28]},)
+            )
+            self.assertFalse(res_spend.dispatched, (spend_word, res_spend))
+            self.assertEqual(taps_spend, 0, spend_word)
+
 
 if __name__ == "__main__":
     unittest.main()

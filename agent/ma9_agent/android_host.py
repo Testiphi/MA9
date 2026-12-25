@@ -1178,8 +1178,8 @@ class AndroidHostSession:
                 or type(opts.get("rounds", 1)) is not int or opts.get("rounds", 1) != 1):
             raise ValueError(f"{group}仅允许预演或现有票油 1 局")
         race = mode == "race"
-        if race and not self.port.supports_multitouch:
-            return AndroidTaskResult(False, tid, "shizuku_required", "实车需要 Shizuku 多指授权",
+        if race and not self._can_live_drive(opts):
+            return AndroidTaskResult(False, tid, "shizuku_required", "请先开启无障碍服务或授权 Shizuku",
                                      "shizuku_required", time.monotonic() - started)
         klass, folder_name, label = {
             "special": (SpecialEventSession, "special_event", "特殊赛事"),

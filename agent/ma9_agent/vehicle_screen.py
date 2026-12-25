@@ -106,7 +106,8 @@ def _tall_card_boxes(frame, layout, partial):
                     h = (row or rows)[0][3]
                 else:
                     h = 227 if index else upper + 227 - top
-                if not 225 <= h <= ceiling + 3 or (index == 0 and abs(top+h-upper-227) > 3):
+                gutter_hi = max(3, round((fh - 720) * 0.08))
+                if not 225 <= h <= ceiling + 3 or (index == 0 and not (-3 <= top + h - upper - 227 <= gutter_hi)):
                     continue
                 if any(abs(l - box[0]) < 8 for box in row):
                     continue

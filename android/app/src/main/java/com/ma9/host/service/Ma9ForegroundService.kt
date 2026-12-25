@@ -628,11 +628,11 @@ class Ma9ForegroundService : Service() {
                 broadcastLog("[宿主] 无法启动「$lbl」：请先在权限页授权 Shizuku 或开启无障碍服务")
                 return
             }
-            if (item.taskId in setOf("daily_events", "season_events", "gauntlet") &&
+            if (item.taskId in setOf("season_events", "gauntlet") &&
                 item.params.optString("mode") == "race" &&
                 !Ma9Application.shizukuBackend.isReady()
             ) {
-                broadcastLog("[宿主] 「$lbl」实车需 Shizuku 多指加速；免 Root 可直接运行车辆战利品或多人")
+                broadcastLog("[宿主] 「$lbl」实车需 Shizuku 多指加速；免 Root 可直接运行战利品、多人或每日赛事")
                 return
             }
         }

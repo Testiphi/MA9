@@ -50,6 +50,17 @@ def is_loot_left_origin(frame: np.ndarray) -> bool:
                 break
         if ok:
             return True
+    if ch > 730:
+        m0, m1, b0, b1 = 46 + dx, 79 + dx, 80 + dx, 104 + dx
+        if m0 >= 0 and b1 <= canvas.shape[1]:
+            bands = [canvas[max(0, int(round(layout.y_to_canvas(ry, "center")))):
+                            min(ch, int(round(layout.y_to_canvas(ry, "center"))) + 195)]
+                     for ry in (210, 450)]
+            if all(b.shape[0] >= 160
+                   and float((b[:, m0:m1].max(axis=2) < 105).mean()) >= 0.94
+                   and float((b[:, b0:b1].min(axis=2) > 130).mean(axis=0).max()) >= 0.80
+                   for b in bands):
+                return True
     return False
 
 
@@ -86,17 +97,30 @@ class ViewportMemory:
         self.fuelled = set()
         self.unresolved_slots = set()
 
-    def observe(self, swipes: int, candidates: Sequence[CarCandidate]) -> int:
+    def observe(
+        self,
+        swipes: int,
+        candidates: Sequence[CarCandidate],
+        *,
+        is_eligible: Callable[[CarCandidate], bool] | None = None,
+    ) -> int:
         for idx, cand in enumerate(candidates):
             keys = candidate_keys(cand)
             primary = next(iter(sorted(keys)), None)
             if not cand.uncertain and primary:
                 self.resolved[primary] = cand
+                eligible = (
+                    bool(is_eligible(cand))
+                    if is_eligible is not None
+                    else (cand.playable and type(cand.fuel) is int and cand.fuel > 0)
+                )
                 for k in keys:
                     self.resolved[k] = cand
                     self.unresolved_slots.discard(f"id:{k}")
-                    if cand.playable and type(cand.fuel) is int and cand.fuel > 0:
+                    if eligible:
                         self.fuelled.add(k)
+                    else:
+                        self.fuelled.discard(k)
             else:
                 tag = f"id:{primary}" if primary else f"vp:{swipes}:{idx}:{cand.box[0] // 80}"
                 if not (primary and primary in self.resolved):
@@ -121,6 +145,7 @@ class GarageScrollDriver:
         self.swipe_fn = swipe_fn
         self.garage_pages = garage_pages
         self.origin_detector = origin_detector
+        self.last_settled: Sighting | None = None
 
     def _validate_sighting(self, seen: Sighting) -> None:
         if seen.spec is not None and (seen.spec.hazard or seen.spec.modal):
@@ -137,21 +162,25 @@ class GarageScrollDriver:
         if "blue_tokens" in seen.facts or "coins" in seen.facts:
             self.gateway.purse.read(seen.facts)
 
-    def wait_settled_garage(self, *, max_polls: int = 24, poll_s: float = 0.22) -> Sighting:
-        """Wait for 2 consecutive stationary sightings on an unobscured garage page."""
+    def wait_settled_garage(self, *, max_polls: int = 24, poll_s: float = 0.20) -> Sighting:
+        """Wait for pixel-stationary carousel via ``glance()``, then run 1 full risk-checked OCR."""
         prev_frame: np.ndarray | None = None
         for attempt in range(max_polls):
             if attempt:
                 self.clock.sleep(poll_s)
-            seen = self.gateway.look(force_ocr=(attempt == 0))
-            if seen.page is None:
-                prev_frame = None
+            shot = self.gateway.observer.glance()
+            if prev_frame is not None and carousel_distance(prev_frame, shot.frame) < 2.8:
+                seen = self.gateway.look(force_ocr=True)
+                if seen.page is None:
+                    prev_frame = None
+                    continue
+                self._validate_sighting(seen)
+                if carousel_distance(shot.frame, seen.obs.frame) < 2.8:
+                    self.last_settled = seen
+                    return seen
+                prev_frame = seen.obs.frame
                 continue
-            self._validate_sighting(seen)
-            frame = seen.obs.frame
-            if prev_frame is not None and carousel_distance(prev_frame, frame) < 2.8:
-                return seen
-            prev_frame = frame
+            prev_frame = shot.frame
         raise FaultError(Fault.TRANSIENT, "garage_not_stationary")
 
     def at_origin(self, frame: np.ndarray) -> bool:
@@ -163,8 +192,8 @@ class GarageScrollDriver:
         if self.at_origin(seen.obs.frame):
             return seen, True
         for _ in range(max_rewinds):
-            moved, at_left, _ = self.step("prev", wide=True)
-            seen = self.wait_settled_garage()
+            moved, at_left, _ = self.step("prev", wide=True, before=seen)
+            seen = self.last_settled or self.wait_settled_garage()
             if at_left or not moved or self.at_origin(seen.obs.frame):
                 return seen, True
         return seen, self.at_origin(seen.obs.frame)
@@ -174,9 +203,16 @@ class GarageScrollDriver:
         direction: Literal["next", "prev"],
         *,
         wide: bool = False,
+        before: Sighting | None = None,
     ) -> tuple[bool, bool, bool]:
         """Execute one risk-checked horizontal swipe and isolate ``Gateway`` + ``Purse``."""
-        before = self.wait_settled_garage()
+        if before is not None:
+            self._validate_sighting(before)
+            check_shot = self.gateway.observer.glance()
+            if carousel_distance(before.obs.frame, check_shot.frame) >= 2.8:
+                before = self.wait_settled_garage()
+        else:
+            before = self.wait_settled_garage()
         before_frame = before.obs.frame
         layout = layout_of_frame(before_frame)
         if direction == "next":
@@ -187,10 +223,11 @@ class GarageScrollDriver:
         end = layout.point_to_canvas(p2, "center", v_anchor="center")
         ok = bool(self.swipe_fn(start, end, dur))
         # Mandatory isolation: invalidate Gateway frame streak and Purse 3-frame vote across foreign swipe.
+        self.last_settled = None
         self.gateway.foreign_input()
         if not ok:
             raise FaultError(Fault.TRANSIENT, "garage_swipe_failed")
-        self.clock.sleep(0.45)
+        self.clock.sleep(0.35)
         after = self.wait_settled_garage()
         dist = carousel_distance(before_frame, after.obs.frame)
         moved = dist >= 3.0
