@@ -139,7 +139,7 @@ def empty_queue_notice(frame, words, *, settled=False):
         if not (150 <= x <= 1130 and 208 <= y <= 512):
             continue
         if (not close_seen and text in ("+", "X", "×") and 1068 <= x <= 1103
-                and 229 <= y <= 260 and max(word["box"][2:]) <= 34):
+                and 229 <= y <= 260 and max(word["box"][2:]) <= 46):
             close_seen = True
             continue
         if text not in remaining or confidence(word) < .97:
