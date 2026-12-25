@@ -84,7 +84,7 @@ FORBIDDEN_LEGACY_RUNNERS_IN_CORE = frozenset({
 
 # Shrink-only legacy file line caps (no engine/ file may EVER appear here).
 LEGACY_FILE_LINE_CAPS: dict[str, int] = {
-    "ma9_agent/android_host.py": 1810,
+    "ma9_agent/android_host.py": 1765,
     "ma9_agent/basic_cycle.py": 1252,
     "ma9_agent/common_popups.py": 1352,
     "ma9_agent/currency_guard.py": 793,

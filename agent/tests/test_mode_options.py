@@ -310,7 +310,6 @@ class TicketModeTest(unittest.TestCase):
             ("n74", "赛季_N74入口", {"plan": "preview"}, "inspect"),
             ("daily_events", "每日杯赛_入口", {"kind": "claim", "rounds": 0}, "claim"),
             ("daily_events", "每日寻车_入口", {"kind": "hunt", "rounds": 0}, "preview"),
-            ("daily_loot", "每日车辆战利品_入口", {"rounds": 0}, "preview"),
         ]:
             self.ctx.tasker.stopping = False
             args = SimpleNamespace(node_name=entry, custom_action_param=json.dumps(raw))
@@ -327,6 +326,21 @@ class TicketModeTest(unittest.TestCase):
                 with patch("ma9_agent.mp_continuation.exclusive", lock):
                     self.assertFalse(run_ticket_task(self.ctx, self.root, args, family))
                     run.assert_called_once()
+        # daily_loot defaults to the state-machine engine (bridge.run_desktop_daily) and respects lock handoff
+        self.ctx.tasker.stopping = False
+        loot_args = SimpleNamespace(node_name="每日车辆战利品_入口", custom_action_param='{"rounds": 0}')
+        with patch("ma9_agent.engine.bridge.run_desktop_daily", return_value=True) as bridged_loot:
+            self.assertFalse(run_ticket_task(self.ctx, self.root, loot_args, "wrong_family"))
+            bridged_loot.assert_not_called()
+            self.assertTrue(run_ticket_task(self.ctx, self.root, loot_args, "daily_loot"))
+            self.assertEqual(bridged_loot.call_args.args[-1].mode, "preview")
+            @contextmanager
+            def lock_loot(_):
+                self.ctx.tasker.stopping = True
+                yield
+            with patch("ma9_agent.mp_continuation.exclusive", lock_loot):
+                self.assertFalse(run_ticket_task(self.ctx, self.root, loot_args, "daily_loot"))
+                bridged_loot.assert_called_once()
         for family, entry, raw in [
             ("special_event", "赛季_特殊赛事入口", {"kind": "special", "plan": "preview"}),
             ("weekend_rampage", "赛季_周末爆冲入口", {"kind": "rampage", "rounds": 0}),

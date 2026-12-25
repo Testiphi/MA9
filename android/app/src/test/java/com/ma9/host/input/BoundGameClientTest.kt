@@ -5,7 +5,7 @@ import org.junit.Test
 
 class BoundGameClientTest {
     private val host = "com.ma9.host.debug"
-    private val game = "com.aligames.kuang.kybc.vivo"
+    private var game = "com.aligames.kuang.kybc.vivo"
     private val user = 10336
     private var foreground = "$game/.MainActivity"
     private var launcher = foreground
@@ -37,7 +37,7 @@ class BoundGameClientTest {
             a.take(3) == listOf("cmd", "package", "path") -> apk
             a.first() == "am" -> {
                 operations.add(a)
-                if (a[1] == "force-stop") "" else "Starting: Intent { cmp=$game/.MainActivity }"
+                if (a[1] == "force-stop") "" else "Starting: Intent { cmp=${a.last()} }"
             }
             else -> error("Unexpected operation")
         }
@@ -56,6 +56,36 @@ class BoundGameClientTest {
         assertEquals(listOf("am", "start", "--user", "0", "-a", "android.intent.action.MAIN",
             "-c", "android.intent.category.LAUNCHER", "-n", "$game/.MainActivity"), operations.last())
         assertEquals(2, operations.size)
+    }
+
+    @Test fun supportAllTwelveMainlandPackagesAndRejectInternational() {
+        assertEquals(12, BoundGameClient.MAINLAND_CHANNELS.size)
+        assertTrue("com.aligames.kuang.kybc.bilibilj" in BoundGameClient.MAINLAND_CHANNELS)
+        assertTrue("com.aligames.kuang.kybc.bilibili" in BoundGameClient.MAINLAND_CHANNELS)
+        assertTrue("com.aligames.kuang.kybc.tap" in BoundGameClient.MAINLAND_CHANNELS)
+        for ((pkg, spec) in BoundGameClient.MAINLAND_CHANNELS) {
+            for (fgAct in spec.foregroundActivities) {
+                operations.clear()
+                game = pkg
+                launcher = "$pkg/${spec.launcherActivity}"
+                foreground = "$pkg/$fgAct"
+                assertEquals(pkg, client.inspect(user))
+                assertTrue(client.closeCurrent(user))
+                foreground = home
+                assertTrue(client.reopen(user))
+                assertEquals("$pkg/${spec.launcherActivity}", operations.last().last())
+            }
+        }
+        for (intl in listOf(
+            "com.gameloft.android.ANMP.GloftA9HM",
+            "com.gameloft.android.ANMP.GloftA9SS",
+            "com.gameloft.android.ANMP.GloftAKAS",
+        )) {
+            game = intl
+            launcher = "$intl/.MainActivity"
+            foreground = launcher
+            assertEquals("", client.inspect(user))
+        }
     }
 
     @Test fun rejectForeignOwnerOrOtherUser() {

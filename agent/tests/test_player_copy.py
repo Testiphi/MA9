@@ -93,10 +93,21 @@ class PlayerInterfaceTest(unittest.TestCase):
         self.assertEqual((cycle_task["name"], cycle_task["entry"], cycle_task["label"], cycle_task["option"]),
                          ("三项轮转", "多人_三项轮转入口", "三项轮转", ["三项轮转模式", "三项轮转顶号", "三项轮转范围", "通用补划"]))
         self.assertEqual([p["label"] for p in legacy["preset"]], [
-            "首次预演（不发车）", "一键持续运行", "三项轮转", "自定义", "车库扫描",
+            "首次预演（不发车）", "每日车辆战利品", "多人挂机 · 上/中",
+            "一键持续运行", "三项轮转", "自定义", "车库扫描",
             "免费福利", "日常收尾", "特殊赛事", "周末爆冲（赛季）",
             "条件赛事", "狂飙寻宝", "推送测试",
         ])
+        ch_cases = legacy["option"]["游戏渠道"]["cases"]
+        self.assertEqual(
+            [c["name"] for c in ch_cases],
+            [
+                "自动", "华为", "九游", "OPPO", "TapTap", "小米",
+                "Vivo", "九游官包", "应用宝", "4399", "TapTap官包",
+                "B服官包", "B服共存",
+            ],
+        )
+        del ch_cases[6:]
         first_preview = legacy["preset"][0]
         self.assertEqual(
             [(t["name"], t["enabled"]) for t in first_preview["task"]],

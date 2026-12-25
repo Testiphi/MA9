@@ -14,13 +14,15 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * AccessibilityService providing:
- *   1. Single-touch tap & swipe injection via dispatchGesture (no root/Shizuku required for Phase 1).
- *   2. Hardware-priority Emergency Stop on physical Volume-Down key press (requires
- *      android:canRequestFilterKeyEvents="true" in accessibility_service_config.xml).
+ *   1. Non-root single-touch tap, anti-fling swipe, AND continuous single-finger hold/move/release
+ *      (via chained `continueStroke` slices) so TouchDrive brake/drift & carousels work out-of-the-box.
+ *   2. Hardware-priority Emergency Stop on physical Volume-Down key press.
  */
 class Ma9AccessibilityService : AccessibilityService() {
 
     companion object {
+        private const val HOLD_SLICE_MS = 65L
+
         @Volatile
         var instance: Ma9AccessibilityService? = null
             private set
@@ -28,10 +30,19 @@ class Ma9AccessibilityService : AccessibilityService() {
         fun isConnected(): Boolean = instance != null
     }
 
+    private val holdLock = Any()
+    private var heldContact: Int = -1
+    private var holdEpoch: Long = -1L
+    private var curX: Float = 0f
+    private var curY: Float = 0f
+    private var targetX: Float = 0f
+    private var targetY: Float = 0f
+    private var releasing: Boolean = false
+    private var releaseLatch: CountDownLatch? = null
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
-        // Explicitly assert key-event filtering flag at runtime for Android 12-15 compatibility
         runCatching {
             serviceInfo = serviceInfo?.apply {
                 flags = flags or AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
@@ -44,10 +55,12 @@ class Ma9AccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
+        releaseAllTouches()
         EmergencyStopBus.triggerStop("accessibility_interrupted")
     }
 
     override fun onDestroy() {
+        releaseAllTouches()
         if (instance === this) {
             instance = null
         }
@@ -61,6 +74,7 @@ class Ma9AccessibilityService : AccessibilityService() {
         ) {
             val state = EmergencyStopBus.currentState()
             if (state == HostRunState.RUNNING || state == HostRunState.PAUSED) {
+                releaseAllTouches()
                 EmergencyStopBus.triggerStop("hardware_volume_down")
                 return true
             }
@@ -71,6 +85,7 @@ class Ma9AccessibilityService : AccessibilityService() {
     fun performTap(x: Int, y: Int, holdMs: Long = 55L): Boolean {
         val epoch = EmergencyStopBus.captureEpoch()
         if (epoch < 0L) return false
+        releaseAllTouches()
         val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
         val stroke = GestureDescription.StrokeDescription(path, 0L, holdMs.coerceIn(25L, 300L))
         return dispatchBlocking(GestureDescription.Builder().addStroke(stroke).build(), holdMs + 1500L, epoch)
@@ -79,18 +94,16 @@ class Ma9AccessibilityService : AccessibilityService() {
     fun performSwipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int): Boolean {
         val epoch = EmergencyStopBus.captureEpoch()
         if (epoch < 0L) return false
+        releaseAllTouches()
         val dur = durationMs.toLong().coerceIn(80L, 2500L)
         val path = Path().apply {
             moveTo(x1.toFloat(), y1.toFloat())
             lineTo(x2.toFloat(), y2.toFloat())
         }
-        // For UI list/carousel drags (dur >= 260ms), hold stationary 110ms at the end via continueStroke
-        // so Unity ScrollRect release velocity drops to zero (eliminates inertial fling overshoot).
         if (dur >= 260L) {
             val dragStroke = GestureDescription.StrokeDescription(path, 0L, dur, true)
             val drag = GestureDescription.Builder().addStroke(dragStroke).build()
             if (!dispatchBlocking(drag, dur + 2000L, epoch)) return false
-            // Finish this accepted stroke even if paused. Never start another stroke.
             val holdPath = Path().apply { moveTo(x2.toFloat(), y2.toFloat()) }
             val holdStroke = dragStroke.continueStroke(holdPath, 0L, 110L, false)
             val end = GestureDescription.Builder().addStroke(holdStroke).build()
@@ -99,6 +112,158 @@ class Ma9AccessibilityService : AccessibilityService() {
         }
         val stroke = GestureDescription.StrokeDescription(path, 0L, dur)
         return dispatchBlocking(GestureDescription.Builder().addStroke(stroke).build(), dur + 2000L, epoch)
+    }
+
+    fun performTouchDown(x: Int, y: Int, contact: Int): Boolean {
+        val epoch = EmergencyStopBus.captureEpoch()
+        if (epoch < 0L || !EmergencyStopBus.inputStillCurrent(epoch)) return false
+        releaseAllTouches()
+        val fx = x.toFloat()
+        val fy = y.toFloat()
+        val startedLatch = CountDownLatch(1)
+        val doneLatch = CountDownLatch(1)
+        val acceptedFlag = AtomicBoolean(false)
+
+        val initPath = Path().apply {
+            moveTo(fx, fy)
+            lineTo(fx, fy)
+        }
+        val initStroke = GestureDescription.StrokeDescription(initPath, 0L, HOLD_SLICE_MS, true)
+        synchronized(holdLock) {
+            heldContact = contact
+            holdEpoch = epoch
+            curX = fx
+            curY = fy
+            targetX = fx
+            targetY = fy
+            releasing = false
+            releaseLatch = doneLatch
+        }
+        val ok = dispatchHoldSlice(initStroke, startedLatch, acceptedFlag, isInitial = true)
+        if (!ok) {
+            clearHoldState(doneLatch)
+            return false
+        }
+        startedLatch.await(150L, TimeUnit.MILLISECONDS)
+        return acceptedFlag.get() && EmergencyStopBus.inputStillCurrent(epoch)
+    }
+
+    fun performTouchMove(x: Int, y: Int, contact: Int): Boolean {
+        synchronized(holdLock) {
+            if (heldContact != contact || releasing || !EmergencyStopBus.inputStillCurrent(holdEpoch)) {
+                return false
+            }
+            targetX = x.toFloat()
+            targetY = y.toFloat()
+            return true
+        }
+    }
+
+    fun performTouchUp(contact: Int): Boolean {
+        val latch: CountDownLatch?
+        synchronized(holdLock) {
+            if (heldContact < 0 || (contact >= 0 && heldContact != contact)) return true
+            releasing = true
+            latch = releaseLatch
+        }
+        latch?.await(260L, TimeUnit.MILLISECONDS)
+        return true
+    }
+
+    fun releaseAllTouches() {
+        val latch: CountDownLatch?
+        synchronized(holdLock) {
+            if (heldContact < 0) return
+            releasing = true
+            latch = releaseLatch
+        }
+        latch?.await(260L, TimeUnit.MILLISECONDS)
+    }
+
+    private fun clearHoldState(latch: CountDownLatch?) {
+        synchronized(holdLock) {
+            heldContact = -1
+            holdEpoch = -1L
+            releasing = false
+            if (releaseLatch === latch) releaseLatch = null
+        }
+        latch?.countDown()
+    }
+
+    private fun dispatchHoldSlice(
+        stroke: GestureDescription.StrokeDescription,
+        startedLatch: CountDownLatch?,
+        acceptedFlag: AtomicBoolean?,
+        isInitial: Boolean,
+    ): Boolean {
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        val dispatched = dispatchGesture(
+            gesture,
+            object : GestureResultCallback() {
+                override fun onCompleted(gestureDescription: GestureDescription?) {
+                    if (isInitial) {
+                        acceptedFlag?.set(true)
+                        startedLatch?.countDown()
+                    }
+                    chainNextHoldSlice(stroke)
+                }
+
+                override fun onCancelled(gestureDescription: GestureDescription?) {
+                    if (isInitial) {
+                        acceptedFlag?.set(false)
+                        startedLatch?.countDown()
+                    }
+                    val latch = synchronized(holdLock) { releaseLatch }
+                    clearHoldState(latch)
+                }
+            },
+            null,
+        )
+        if (dispatched && isInitial) {
+            acceptedFlag?.set(true)
+            startedLatch?.countDown()
+        }
+        return dispatched
+    }
+
+    private fun chainNextHoldSlice(prevStroke: GestureDescription.StrokeDescription) {
+        val segPath: Path
+        val finishNow: Boolean
+        val latch: CountDownLatch?
+        synchronized(holdLock) {
+            latch = releaseLatch
+            if (heldContact < 0) {
+                latch?.countDown()
+                return
+            }
+            finishNow = releasing || !EmergencyStopBus.inputStillCurrent(holdEpoch)
+            segPath = Path().apply {
+                moveTo(curX, curY)
+                lineTo(targetX, targetY)
+            }
+            curX = targetX
+            curY = targetY
+        }
+        if (finishNow) {
+            val endStroke = runCatching { prevStroke.continueStroke(segPath, 0L, 20L, false) }.getOrNull()
+            if (endStroke != null) {
+                dispatchGesture(
+                    GestureDescription.Builder().addStroke(endStroke).build(),
+                    object : GestureResultCallback() {
+                        override fun onCompleted(gestureDescription: GestureDescription?) = clearHoldState(latch)
+                        override fun onCancelled(gestureDescription: GestureDescription?) = clearHoldState(latch)
+                    },
+                    null,
+                )
+            } else {
+                clearHoldState(latch)
+            }
+            return
+        }
+        val nextStroke = runCatching { prevStroke.continueStroke(segPath, 0L, HOLD_SLICE_MS, true) }.getOrNull()
+        if (nextStroke == null || !dispatchHoldSlice(nextStroke, null, null, isInitial = false)) {
+            clearHoldState(latch)
+        }
     }
 
     private fun dispatchBlocking(gesture: GestureDescription, timeoutMs: Long, epoch: Long?): Boolean {

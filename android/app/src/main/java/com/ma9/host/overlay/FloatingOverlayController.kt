@@ -170,6 +170,7 @@ class FloatingOverlayController(
     fun show() {
         mainHandler.post {
             if (rootFrame != null) return@post
+            OverlayTheme.sync(context)
             // Ensure diagnostic tools are never left checked inside the daily automation queue
             config.setTaskChecked("latency_probe", false)
             config.setTaskChecked("screen_probe", false)
@@ -419,6 +420,23 @@ class FloatingOverlayController(
             mainHandler.removeCallbacks(restoreDialogRunnable)
             rootFrame?.visibility = View.VISIBLE
             refreshEnvironmentViews()
+        }
+    }
+
+    fun refreshTheme() {
+        mainHandler.post {
+            OverlayTheme.sync(context)
+            if (rootFrame == null) return@post
+            val wasExpanded = isExpanded
+            val prevTab = activeTab
+            dismiss()
+            show()
+            mainHandler.post {
+                if (wasExpanded) {
+                    setMode(OverlayMode.EXPANDED)
+                    selectTab(prevTab)
+                }
+            }
         }
     }
 
@@ -679,6 +697,10 @@ class FloatingOverlayController(
                     val target = if (prefs.dockMode == OverlayPrefs.DOCK_BALL) OverlayMode.BALL else OverlayMode.PILL
                     setMode(target)
                 }
+            }
+
+            override fun onThemeChanged() {
+                refreshTheme()
             }
 
             override fun getCaptureSummary(): String = callbacks.getCaptureSummary()

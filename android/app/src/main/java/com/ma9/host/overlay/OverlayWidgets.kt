@@ -48,7 +48,7 @@ internal object OverlayWidgets {
             val radius = (h - pad * 2f) / 2f
 
             trackPaint.color = OverlayTheme.color(
-                if (checked) OverlayTheme.ACCENT_PRIMARY else "#FF1E293B",
+                if (checked) OverlayTheme.ACCENT_PRIMARY else OverlayTheme.BTN_SECONDARY,
             )
             strokePaint.color = OverlayTheme.color(
                 if (checked) OverlayTheme.ACCENT_SKY else OverlayTheme.BORDER_PILL,
@@ -59,7 +59,7 @@ internal object OverlayWidgets {
             val thumbR = (h / 2f) - OverlayTheme.dpF(context, 3.2f)
             val cx = if (checked) w - h / 2f else h / 2f
             val cy = h / 2f
-            thumbPaint.color = OverlayTheme.color(if (checked) "#FFFFFFFF" else "#FFCBD5E1")
+            thumbPaint.color = OverlayTheme.color(if (checked) "#FFFFFFFF" else OverlayTheme.TEXT_MUTED)
             canvas.drawCircle(cx, cy, thumbR, thumbPaint)
         }
     }
@@ -437,7 +437,7 @@ internal object OverlayWidgets {
         val boxPx = OverlayTheme.dp(context, 20f)
         layoutParams = LinearLayout.LayoutParams(boxPx, boxPx)
         background = when {
-            !enabled -> OverlayTheme.roundedBg(context, "#FF111827", 5.5f, "#FF1F2937", 1f)
+            !enabled -> OverlayTheme.roundedBg(context, OverlayTheme.BG_WELL, 5.5f, OverlayTheme.BORDER_SUBTLE, 1f)
             checked -> OverlayTheme.roundedBg(context, OverlayTheme.ACCENT_PRIMARY, 5.5f, OverlayTheme.ACCENT_SKY, 1f)
             else -> OverlayTheme.roundedBg(context, OverlayTheme.BG_WELL, 5.5f, OverlayTheme.BORDER_PILL, 1.2f)
         }

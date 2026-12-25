@@ -288,33 +288,37 @@ def _build_timeline(ledger_entries: Mapping[int, Mapping[str, Any]],
             items.append((ts, {
                 "at": _fmt_hms(ts),
                 "kind": "veto",
-                "title_zh": f"#{eid} {mode_zh} · 账本待复核 ({phase})",
-                "detail_zh": str(facts.get("reason") or "需人工确认画面状态"),
+                "title_zh": f"#{eid} {mode_zh} · 上局待确认",
+                "detail_zh": "请先确认游戏不在比赛后再处理",
             }))
 
     for row in journal_rows[-80:]:
         ev = str(row.get("event") or "")
         ts = float(row.get("at") or 0.0)
         if ev == "recover":
+            _, r_zh, _ = human_stop_advice(str(row.get("reason") or ""), str(row.get("fault") or ""))
             items.append((ts, {
                 "at": _fmt_hms(ts),
                 "kind": "recover",
-                "title_zh": f"自愈恢复 · {row.get('fault')}",
-                "detail_zh": f"动作 {row.get('step')}（原因：{str(row.get('reason') or '')[:42]}）",
+                "title_zh": "自动恢复页面",
+                "detail_zh": r_zh[:32],
             }))
         elif ev == "veto":
             items.append((ts, {
                 "at": _fmt_hms(ts),
                 "kind": "veto",
-                "title_zh": "零消费门禁拦截",
-                "detail_zh": f"页面 {row.get('page')} · {row.get('reason')}",
+                "title_zh": "拦截可疑消费画面",
+                "detail_zh": "已自动阻止点击，蓝币 0 消耗",
             }))
         elif ev == "campaign_end":
+            st = str(row.get("status") or "")
+            st_zh = "正常完成" if st == "finished" else ("手动停止" if st == "stopped" else "安全暂停")
+            _, r_zh, _ = human_stop_advice(str(row.get("reason") or st))
             items.append((ts, {
                 "at": _fmt_hms(ts),
                 "kind": "stop",
-                "title_zh": f"批次收尾 · {row.get('status')}",
-                "detail_zh": str(row.get("reason") or "正常结束")[:60],
+                "title_zh": f"本批结束 · {st_zh}",
+                "detail_zh": r_zh[:36],
             }))
 
     items.sort(key=lambda pair: pair[0], reverse=True)
@@ -423,6 +427,7 @@ def build_dashboard_snapshot(
             "active": bool(ov_status.get("active")),
             "valid": bool(ov_status.get("valid", True)),
             "pack_version": str(ov_status.get("pack_version") or "builtin"),
+            "created_at": str(ov_status.get("created_at") or ""),
             "file_count": int(ov_status.get("file_count") or 0),
             "warnings": list(ov_status.get("warnings") or ()),
         },

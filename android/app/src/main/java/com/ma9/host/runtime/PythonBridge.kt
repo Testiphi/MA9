@@ -115,7 +115,7 @@ class PythonBridge(
         }
 
         fun touchDown(x: Int, y: Int, contact: Int): Boolean {
-            val backend = frameBackend(multitouch = true) ?: return false
+            val backend = frameBackend() ?: return false
             return backend.touchDown(
                 captureManager.scaleXToDisplay(x),
                 captureManager.scaleYToDisplay(y),
@@ -124,7 +124,7 @@ class PythonBridge(
         }
 
         fun touchMove(x: Int, y: Int, contact: Int): Boolean {
-            val backend = frameBackend(multitouch = true) ?: return false
+            val backend = frameBackend() ?: return false
             return backend.touchMove(
                 captureManager.scaleXToDisplay(x),
                 captureManager.scaleYToDisplay(y),
@@ -170,6 +170,34 @@ class PythonBridge(
     }
 
     companion object {
+        private fun extModule() = Python.getInstance().getModule("ma9_agent.android_host_ext")
+
+        fun ensureLocalDashboardServer(bundleRootPath: String, dataRootPath: String, port: Int = 18391): JSONObject =
+            JSONObject(extModule().callAttr("ensure_local_dashboard_server_json", bundleRootPath, dataRootPath, port).toString())
+
+        fun syncDetectedChannels(dataRootPath: String, installedPackages: List<String>): JSONObject {
+            val arr = org.json.JSONArray(installedPackages)
+            return JSONObject(extModule().callAttr("sync_detected_channels_json", dataRootPath, arr.toString()).toString())
+        }
+
+        fun selectTargetChannel(dataRootPath: String, selectedPackage: String): JSONObject =
+            JSONObject(extModule().callAttr("select_target_channel_json", dataRootPath, selectedPackage).toString())
+
+        fun getRulePackPanel(dataRootPath: String): JSONObject =
+            JSONObject(extModule().callAttr("get_rule_pack_panel_json", dataRootPath).toString())
+
+        fun saveRuleMirrorUrl(dataRootPath: String, url: String): JSONObject =
+            JSONObject(extModule().callAttr("save_rule_mirror_url_json", dataRootPath, url).toString())
+
+        fun importLocalRulePack(dataRootPath: String, packPath: String): JSONObject =
+            JSONObject(extModule().callAttr("import_local_rule_pack_json", dataRootPath, packPath).toString())
+
+        fun pullOnlineRulePack(dataRootPath: String, url: String = ""): JSONObject =
+            JSONObject(extModule().callAttr("pull_online_rule_pack_json", dataRootPath, url).toString())
+
+        fun resetRulePack(dataRootPath: String): JSONObject =
+            JSONObject(extModule().callAttr("reset_rule_pack_json", dataRootPath).toString())
+
         fun getWebhookConfig(dataRootPath: String): JSONObject {
             val py = Python.getInstance()
             val mod = py.getModule("ma9_agent.android_host")

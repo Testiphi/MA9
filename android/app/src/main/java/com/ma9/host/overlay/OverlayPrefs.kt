@@ -15,6 +15,10 @@ internal class OverlayPrefs(context: Context) {
         const val DOCK_PILL = "pill"
         const val DOCK_BALL = "ball"
 
+        const val THEME_LIGHT = "light"
+        const val THEME_DARK = "dark"
+        const val THEME_SYSTEM = "system"
+
         const val LOG_FILTER_ALL = "all"
         const val LOG_FILTER_KEY = "key"
         const val LOG_FILTER_ALERT = "alert"
@@ -30,6 +34,8 @@ internal class OverlayPrefs(context: Context) {
         private const val KEY_LOW_BATTERY_PCT = "overlay_ui_low_battery_stop_pct"
         private const val KEY_AUTO_RESET_STATS = "overlay_ui_auto_reset_daily_stats"
         private const val KEY_SHOW_ROADMAP = "overlay_ui_show_locked_roadmap"
+        private const val KEY_SHOW_EXPERIMENTAL = "overlay_ui_show_experimental_tasks"
+        private const val KEY_THEME_MODE = "overlay_ui_theme_mode"
         private const val KEY_LOG_FILTER = "overlay_ui_log_filter"
 
         private const val KEY_CUSTOM_PILL_LAND = "overlay_ui_custom_pill_land"
@@ -78,6 +84,20 @@ internal class OverlayPrefs(context: Context) {
     var showLockedRoadmap: Boolean
         get() = prefs.getBoolean(KEY_SHOW_ROADMAP, false)
         set(value) = prefs.edit().putBoolean(KEY_SHOW_ROADMAP, value).apply()
+
+    var showExperimentalTasks: Boolean
+        get() = prefs.getBoolean(KEY_SHOW_EXPERIMENTAL, false)
+        set(value) = prefs.edit().putBoolean(KEY_SHOW_EXPERIMENTAL, value).apply()
+
+    var themeMode: String
+        get() = prefs.getString(KEY_THEME_MODE, THEME_SYSTEM) ?: THEME_SYSTEM
+        set(value) {
+            val clean = when (value) {
+                THEME_LIGHT, THEME_DARK -> value
+                else -> THEME_SYSTEM
+            }
+            prefs.edit().putString(KEY_THEME_MODE, clean).apply()
+        }
 
     var logFilter: String
         get() = prefs.getString(KEY_LOG_FILTER, LOG_FILTER_ALL) ?: LOG_FILTER_ALL

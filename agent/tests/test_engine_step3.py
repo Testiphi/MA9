@@ -451,7 +451,8 @@ class DashboardDataAndServerSecurityTests(unittest.TestCase):
             snap_locked = build_dashboard_snapshot(data_root, bundle_root=ROOT, now=now_ts + 5)
             led_diag = next(d for d in snap_locked["diagnostics"] if d["key"] == "start_ledger")
             self.assertEqual(led_diag["lamp"], "red")
-            self.assertIn("未决发车锁", led_diag["value_zh"])
+            self.assertIn("上局待确认", led_diag["value_zh"])
+            self.assertLessEqual(len(led_diag["advice_zh"]), 20)
             self.assertEqual(snap_locked["summary"]["last_stop"]["level_zh"], "出现异常")
 
 

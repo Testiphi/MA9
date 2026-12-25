@@ -1,0 +1,318 @@
+package com.ma9.host.overlay
+
+import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.text.InputType
+import android.view.Gravity
+import android.view.MotionEvent
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import com.ma9.host.BuildConfig
+import com.ma9.host.runtime.OverlayConfigStore
+import org.json.JSONObject
+
+/**
+ * Extracted `TOOLS` workspace builder so `OverlayConsoleTabs.kt` stays compact and shrink-only.
+ */
+internal class OverlayToolsHelper(
+    private val context: Context,
+    private val rawContext: Context,
+    private val config: OverlayConfigStore,
+    private val prefs: OverlayPrefs,
+    private val actions: OverlayConsoleTabs.TabActions,
+    private val onImportedRefresh: () -> Unit,
+) {
+    private var etWebhookUrl: EditText? = null
+    private var etWebhookSecret: EditText? = null
+    private var tvWebhookFeedback: TextView? = null
+    private var latencySamplesHolder: LinearLayout? = null
+    private var webhookLoaded = false
+
+    @SuppressLint("ClickableViewAccessibility")
+    fun build(): LinearLayout {
+        val scroll = ScrollView(context).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.MATCH_PARENT,
+            )
+        }
+        val inner = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(
+                OverlayTheme.dp(context, 2f),
+                OverlayTheme.dp(context, 2f),
+                OverlayTheme.dp(context, 2f),
+                OverlayTheme.dp(context, 10f),
+            )
+        }
+
+        // Card 1: Read-only probes
+        val diagCard = makeCard()
+        diagCard.addView(OverlayWidgets.makeSectionHeader(context, "画面自检与延迟测速"))
+        val diagBtns = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = OverlayWidgets.vMargin(context, topDp = 4f, bottomDp = 8f)
+        }
+        diagBtns.addView(
+            OverlayWidgets.makeButton(
+                context, label = "页面自检",
+                bgHex = OverlayTheme.BTN_SECONDARY, pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
+                fgHex = OverlayTheme.ACCENT_SKY, icon = OverlayIcon.CAMERA, heightDp = 34f,
+                strokeHex = OverlayTheme.BORDER_PILL, strokeDp = 1f,
+                onClick = { actions.onRunSingleTask("screen_probe", JSONObject()) },
+            ).apply { layoutParams = LinearLayout.LayoutParams(0, OverlayTheme.dp(context, 34f), 1f) },
+        )
+        diagBtns.addView(
+            OverlayWidgets.makeButton(
+                context, label = "延迟校准",
+                bgHex = OverlayTheme.BTN_SECONDARY, pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
+                fgHex = OverlayTheme.ACCENT_SKY, icon = OverlayIcon.TIMER, heightDp = 34f,
+                strokeHex = OverlayTheme.BORDER_PILL, strokeDp = 1f,
+                onClick = { actions.onRunSingleTask("latency_probe", JSONObject().put("samples", config.latencySamples)) },
+            ).apply {
+                layoutParams = LinearLayout.LayoutParams(0, OverlayTheme.dp(context, 34f), 1f).apply {
+                    marginStart = OverlayTheme.dp(context, 8f)
+                }
+            },
+        )
+        diagCard.addView(diagBtns)
+        if (BuildConfig.DEBUG) {
+            diagCard.addView(
+                OverlayWidgets.makeButton(
+                    context, label = "零发车预演",
+                    bgHex = OverlayTheme.BTN_SECONDARY, pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
+                    fgHex = OverlayTheme.ACCENT_SKY, icon = OverlayIcon.PLAY, heightDp = 34f,
+                    strokeHex = OverlayTheme.BORDER_PILL, strokeDp = 1f,
+                    onClick = {
+                        actions.onRunSingleTask(
+                            "engine_preview",
+                            JSONObject().put("preview", true).put("hours", 0.25)
+                                .put("conflict", config.accountConflictPolicy),
+                        )
+                    },
+                ).apply { layoutParams = OverlayWidgets.vMargin(context, bottomDp = 6f) },
+            )
+        }
+        val sampleRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        sampleRow.addView(TextView(context).apply {
+            text = "测速帧数"
+            textSize = 11f
+            setTextColor(OverlayTheme.color(OverlayTheme.TEXT_MUTED))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        val sHolder = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+        latencySamplesHolder = sHolder
+        rebuildSamples()
+        sampleRow.addView(sHolder)
+        diagCard.addView(sampleRow)
+        inner.addView(diagCard, OverlayWidgets.vMargin(context, bottomDp = 10f))
+
+        // Card 2: Webhook push
+        val pushCard = makeCard()
+        pushCard.addView(OverlayWidgets.makeSectionHeader(context, "挂机消息推送"))
+        val etUrl = makeEdit("HTTPS 推送地址（企微 / 飞书 / 钉钉 / Bark 等）", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
+        val etSec = makeEdit("可选加签密钥", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+        val tvFb = OverlayWidgets.makeNote(context, "保存或切页后自动归还游戏焦点")
+        val pushBtns = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = OverlayWidgets.vMargin(context, topDp = 6f)
+        }
+        pushBtns.addView(
+            OverlayWidgets.makeButton(
+                context, label = "保存",
+                bgHex = OverlayTheme.ACCENT_PRIMARY, pressedHex = OverlayTheme.ACCENT_PRIMARY_PRESSED,
+                fgHex = "#FFFFFFFF", icon = OverlayIcon.CHECK, heightDp = 32f,
+                onClick = {
+                    actions.onSetImeFocusable(false)
+                    tvFb.text = "保存中..."
+                    actions.onSaveWebhook(etUrl.text.toString().trim(), etSec.text.toString().trim()) { ok, msg ->
+                        tvFb.post {
+                            tvFb.text = msg
+                            tvFb.setTextColor(OverlayTheme.color(if (ok) OverlayTheme.STATE_RUNNING_TEXT else OverlayTheme.STATE_STOPPED_TEXT))
+                        }
+                    }
+                },
+            ).apply { layoutParams = LinearLayout.LayoutParams(0, OverlayTheme.dp(context, 32f), 1f) },
+        )
+        pushBtns.addView(
+            OverlayWidgets.makeButton(
+                context, label = "发测试",
+                bgHex = OverlayTheme.BTN_SECONDARY, pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
+                fgHex = OverlayTheme.STATE_RUNNING_TEXT, icon = OverlayIcon.BELL, heightDp = 32f,
+                strokeHex = OverlayTheme.BORDER_PILL, strokeDp = 1f,
+                onClick = {
+                    actions.onSetImeFocusable(false)
+                    actions.onRunSingleTask("webhook_test", JSONObject().put("dry_run", false))
+                },
+            ).apply {
+                layoutParams = LinearLayout.LayoutParams(0, OverlayTheme.dp(context, 32f), 1f).apply {
+                    marginStart = OverlayTheme.dp(context, 6f)
+                }
+            },
+        )
+        pushBtns.addView(
+            OverlayWidgets.makeButton(
+                context, label = "本地模拟",
+                bgHex = OverlayTheme.BTN_SECONDARY, pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
+                fgHex = OverlayTheme.ACCENT_SKY, heightDp = 32f, hPadDp = 8f, textSizeSp = 11f,
+                strokeHex = OverlayTheme.BORDER_SUBTLE, strokeDp = 1f,
+                onClick = {
+                    actions.onSetImeFocusable(false)
+                    actions.onRunSingleTask("webhook_test", JSONObject().put("local_simulation", true))
+                },
+            ).apply {
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, OverlayTheme.dp(context, 32f)).apply {
+                    marginStart = OverlayTheme.dp(context, 6f)
+                }
+            },
+        )
+        pushCard.addView(etUrl, OverlayWidgets.vMargin(context, topDp = 4f))
+        pushCard.addView(etSec, OverlayWidgets.vMargin(context, topDp = 6f))
+        pushCard.addView(tvFb, OverlayWidgets.vMargin(context, topDp = 4f))
+        pushCard.addView(pushBtns)
+        etWebhookUrl = etUrl
+        etWebhookSecret = etSec
+        tvWebhookFeedback = tvFb
+        inner.addView(pushCard, OverlayWidgets.vMargin(context, bottomDp = 10f))
+
+        // Card 3: Config share codec
+        val codecCard = makeCard()
+        codecCard.addView(OverlayWidgets.makeSectionHeader(context, "方案导入与导出"))
+        val etImp = makeEdit("粘贴方案 JSON 或直接点剪贴板导入", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE).apply {
+            maxLines = 3
+            minLines = 2
+            gravity = Gravity.TOP or Gravity.START
+        }
+        val tvImpFb = OverlayWidgets.makeNote(context, "自动剔除推送地址与密钥")
+        val codecBtns = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = OverlayWidgets.vMargin(context, topDp = 6f)
+        }
+        codecBtns.addView(
+            OverlayWidgets.makeButton(
+                context, label = "导出到剪贴板",
+                bgHex = OverlayTheme.BTN_SECONDARY, pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
+                fgHex = OverlayTheme.ACCENT_SKY, icon = OverlayIcon.EXPORT, heightDp = 32f,
+                strokeHex = OverlayTheme.BORDER_PILL, strokeDp = 1f,
+                onClick = {
+                    actions.onSetImeFocusable(false)
+                    val json = OverlayConfigCodec.exportJson(config, prefs)
+                    val cm = rawContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("MA9配置方案", json))
+                    tvImpFb.text = "已复制到剪贴板"
+                    tvImpFb.setTextColor(OverlayTheme.color(OverlayTheme.STATE_RUNNING_TEXT))
+                    Toast.makeText(rawContext, "配置已复制", Toast.LENGTH_SHORT).show()
+                },
+            ).apply { layoutParams = LinearLayout.LayoutParams(0, OverlayTheme.dp(context, 32f), 1f) },
+        )
+        codecBtns.addView(
+            OverlayWidgets.makeButton(
+                context, label = "从剪贴板导入",
+                bgHex = OverlayTheme.ACCENT_PRIMARY, pressedHex = OverlayTheme.ACCENT_PRIMARY_PRESSED,
+                fgHex = "#FFFFFFFF", icon = OverlayIcon.IMPORT, heightDp = 32f,
+                onClick = {
+                    val applyImport: (String) -> Unit = { source ->
+                        actions.onSetImeFocusable(false)
+                        val result = OverlayConfigCodec.importJson(source, config, prefs)
+                        tvImpFb.text = result.summary
+                        tvImpFb.setTextColor(OverlayTheme.color(if (result.ok) OverlayTheme.STATE_RUNNING_TEXT else OverlayTheme.STATE_STOPPED_TEXT))
+                        if (result.ok) {
+                            etImp.setText("")
+                            rebuildSamples()
+                            onImportedRefresh()
+                            Toast.makeText(rawContext, result.summary, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    val boxText = etImp.text.toString().trim()
+                    if (boxText.isNotEmpty()) {
+                        applyImport(boxText)
+                    } else {
+                        actions.onSetImeFocusable(true, null)
+                        etImp.postDelayed({
+                            val cm = rawContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            val clipText = runCatching {
+                                cm.primaryClip?.getItemAt(0)?.coerceToText(rawContext)?.toString().orEmpty()
+                            }.getOrDefault("")
+                            applyImport(clipText)
+                        }, 140L)
+                    }
+                },
+            ).apply {
+                layoutParams = LinearLayout.LayoutParams(0, OverlayTheme.dp(context, 32f), 1f).apply {
+                    marginStart = OverlayTheme.dp(context, 8f)
+                }
+            },
+        )
+        codecCard.addView(etImp, OverlayWidgets.vMargin(context, topDp = 4f))
+        codecCard.addView(tvImpFb, OverlayWidgets.vMargin(context, topDp = 4f))
+        codecCard.addView(codecBtns)
+        inner.addView(codecCard)
+
+        scroll.addView(inner)
+        return LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(scroll)
+        }
+    }
+
+    fun rebuildSamples() {
+        val holder = latencySamplesHolder ?: return
+        holder.removeAllViews()
+        holder.addView(
+            OverlayWidgets.makeSegmentedControl(
+                context, listOf("12" to "12 帧", "20" to "20 帧"), config.latencySamples.toString(),
+            ) { key ->
+                config.latencySamples = key.toIntOrNull() ?: 12
+                rebuildSamples()
+            },
+        )
+    }
+
+    fun ensureWebhookLoaded() {
+        if (webhookLoaded) return
+        actions.onLoadWebhook { cfg ->
+            etWebhookUrl?.post {
+                webhookLoaded = true
+                if (cfg != null) {
+                    etWebhookUrl?.setText(cfg.optString("url", ""))
+                    etWebhookSecret?.setText(cfg.optString("secret", ""))
+                    tvWebhookFeedback?.text = "已读取本地推送设置"
+                }
+            }
+        }
+    }
+
+    private fun makeCard(): LinearLayout = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        background = OverlayTheme.roundedBg(context, OverlayTheme.BG_CARD, 11f, OverlayTheme.BORDER_SUBTLE, 1f)
+        val hp = OverlayTheme.dp(context, 11f)
+        val vp = OverlayTheme.dp(context, 10f)
+        setPadding(hp, vp, hp, vp)
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun makeEdit(hintStr: String, inputTypeFlags: Int): EditText =
+        EditText(context).apply {
+            hint = hintStr
+            setHintTextColor(OverlayTheme.color(OverlayTheme.TEXT_DIM))
+            setTextColor(OverlayTheme.color(OverlayTheme.TEXT_PRIMARY))
+            textSize = 11.5f
+            inputType = inputTypeFlags
+            background = OverlayTheme.roundedBg(context, OverlayTheme.BG_WELL, 8f, OverlayTheme.BORDER_CARD, 1f)
+            val hp = OverlayTheme.dp(context, 10f)
+            val vp = OverlayTheme.dp(context, 8f)
+            setPadding(hp, vp, hp, vp)
+            setOnTouchListener { v, ev ->
+                if (ev.action == MotionEvent.ACTION_UP) actions.onSetImeFocusable(true, targetInput = v)
+                false
+            }
+        }
+}

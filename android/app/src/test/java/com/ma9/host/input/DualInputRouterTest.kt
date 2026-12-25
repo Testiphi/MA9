@@ -47,11 +47,13 @@ class DualInputRouterTest {
 
     @Test fun primaryOfflineBeforeDispatchCanUseAccessibilityOnce() {
         primary.ready = false
+        assertFalse(router.supportsMultitouch)
         assertTrue(router.tap(1, 2))
         assertTrue(router.swipe(1, 2, 3, 4, 260))
-        assertFalse(router.touchDown(1, 2, 1))
-        assertFalse(router.touchMove(1, 2, 1))
-        assertEquals(listOf("tap", "swipe"), fallback.sent)
+        assertTrue(router.touchDown(1, 2, 1))
+        assertTrue(router.touchMove(1, 2, 1))
+        assertTrue(router.touchUp(1))
+        assertEquals(listOf("tap", "swipe", "down", "move", "up"), fallback.sent)
         assertTrue(primary.sent.isEmpty())
     }
 

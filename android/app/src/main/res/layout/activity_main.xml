@@ -1,36 +1,76 @@
 <?xml version="1.0" encoding="utf-8"?>
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/rootScroll"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:padding="16dp">
+    android:padding="14dp">
 
     <LinearLayout
+        android:id="@+id/rootContent"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical">
 
-        <TextView
+        <!-- Top Bar: Brand + Light/Dark/System Switcher (no subtitle) -->
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="MA9 安卓独立宿主 · 全量悬浮控制台"
-            android:textSize="20sp"
-            android:textStyle="bold" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/tvBrandTitle"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="MA9"
+                android:textSize="21sp"
+                android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/btnThemeLight"
+                android:layout_width="wrap_content"
+                android:layout_height="34dp"
+                android:minWidth="52dp"
+                android:paddingHorizontal="10dp"
+                android:text="浅色"
+                android:textSize="12sp" />
+
+            <Button
+                android:id="@+id/btnThemeDark"
+                android:layout_width="wrap_content"
+                android:layout_height="34dp"
+                android:layout_marginStart="4dp"
+                android:minWidth="52dp"
+                android:paddingHorizontal="10dp"
+                android:text="深色"
+                android:textSize="12sp" />
+
+            <Button
+                android:id="@+id/btnThemeSystem"
+                android:layout_width="wrap_content"
+                android:layout_height="34dp"
+                android:layout_marginStart="4dp"
+                android:minWidth="68dp"
+                android:paddingHorizontal="10dp"
+                android:text="跟随系统"
+                android:textSize="12sp" />
+        </LinearLayout>
 
         <TextView
+            android:id="@+id/tvQuickSteps"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:alpha="0.8"
-            android:text="本页仅作首次授权与启停入口：启动录屏后请手动切回游戏，直接在顶部 ☰ MA9 悬浮控制台完成选任务、调参、看日志与运行（不自动跳端）"
-            android:textSize="13sp" />
+            android:text="1. 开权限  →  2. 启动悬浮窗  →  3. 回游戏点开始"
+            android:textSize="12.5sp" />
 
-        <!-- Top Live Run-State Card: always visible immediately upon returning to app -->
+        <!-- Live Run Status + Stop Controls -->
         <LinearLayout
             android:id="@+id/cardRunState"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:background="#1E293B"
+            android:layout_marginTop="10dp"
             android:orientation="vertical"
             android:padding="12dp">
 
@@ -38,8 +78,7 @@
                 android:id="@+id/tvRunStateTitle"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="● 待命（未启动录屏）"
-                android:textColor="#E2E8F0"
+                android:text="● 待命"
                 android:textSize="15sp"
                 android:textStyle="bold" />
 
@@ -47,314 +86,521 @@
                 android:id="@+id/tvRunStateDetail"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
+                android:text="开启无障碍与悬浮窗后点「启动悬浮窗」"
+                android:textSize="12sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnPauseResume"
+                    android:layout_width="0dp"
+                    android:layout_height="38dp"
+                    android:layout_weight="1"
+                    android:backgroundTint="#D97706"
+                    android:enabled="false"
+                    android:text="⏸ 暂停"
+                    android:textColor="#FFFFFF"
+                    android:textSize="12.5sp" />
+
+                <Button
+                    android:id="@+id/btnRestartLast"
+                    android:layout_width="0dp"
+                    android:layout_height="38dp"
+                    android:layout_marginStart="8dp"
+                    android:layout_weight="1"
+                    android:backgroundTint="#0D9468"
+                    android:enabled="false"
+                    android:text="↻ 重开"
+                    android:textColor="#FFFFFF"
+                    android:textSize="12.5sp" />
+
+                <Button
+                    android:id="@+id/btnEmergencyStop"
+                    android:layout_width="0dp"
+                    android:layout_height="38dp"
+                    android:layout_marginStart="8dp"
+                    android:layout_weight="1"
+                    android:backgroundTint="#DC2626"
+                    android:enabled="false"
+                    android:text="■ 停止"
+                    android:textColor="#FFFFFF"
+                    android:textSize="12.5sp" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- Card 1: Non-Root Readiness & Mainland Channel Detection -->
+        <LinearLayout
+            android:id="@+id/cardPermissions"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:orientation="vertical"
+            android:padding="12dp">
+
+            <TextView
+                android:id="@+id/tvPermHeader"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="免 Root 启动准备"
+                android:textSize="14.5sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvPermissionSummary"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
-                android:text="请先授权悬浮窗与无障碍，再点「启动录屏悬浮」"
-                android:textColor="#CBD5E1"
-                android:textSize="12sp" />
+                android:text="正在检查权限..."
+                android:textSize="12.5sp" />
+
+            <TextView
+                android:id="@+id/tvChannelSummary"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:paddingVertical="4dp"
+                android:text="游戏渠道：检测中..."
+                android:textSize="12.5sp"
+                android:textStyle="bold" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnGrantOverlay"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_weight="1"
+                    android:text="1.悬浮窗"
+                    android:textSize="12.5sp" />
+
+                <Button
+                    android:id="@+id/btnGrantAccessibility"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_marginStart="6dp"
+                    android:layout_weight="1"
+                    android:text="2.无障碍"
+                    android:textSize="12.5sp" />
+
+                <Button
+                    android:id="@+id/btnStartProjection"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_marginStart="6dp"
+                    android:layout_weight="1.35"
+                    android:backgroundTint="#0F6CBD"
+                    android:text="3.启动悬浮窗"
+                    android:textColor="#FFFFFF"
+                    android:textSize="12.5sp" />
+            </LinearLayout>
+
+            <Button
+                android:id="@+id/btnToggleOverlayConsole"
+                android:layout_width="match_parent"
+                android:layout_height="38dp"
+                android:layout_marginTop="6dp"
+                android:text="☰ 展开 / 收起悬浮面板"
+                android:textSize="12.5sp" />
+
+            <!-- Optional Shizuku Acceleration Strip -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/tvShizukuOptional"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="进阶竞速加速（可选）：未开启也可直接开跑"
+                    android:textSize="11.5sp" />
+
+                <Button
+                    android:id="@+id/btnGrantShizuku"
+                    android:layout_width="wrap_content"
+                    android:layout_height="34dp"
+                    android:text="Shizuku 加速"
+                    android:textSize="11.5sp" />
+            </LinearLayout>
         </LinearLayout>
 
-        <!-- Permission Checklist -->
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="14dp"
-            android:text="1. 权限与服务就绪检查"
-            android:textSize="15sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:id="@+id/tvPermissionSummary"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:text="正在检查权限状态..."
-            android:textSize="13sp" />
-
+        <!-- Card 2: 3 Pure-Engine Flagship Entries -->
         <LinearLayout
+            android:id="@+id/cardFlagships"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:orientation="horizontal">
+            android:layout_marginTop="10dp"
+            android:orientation="vertical"
+            android:padding="12dp">
 
-            <Button
-                android:id="@+id/btnGrantOverlay"
-                android:layout_width="0dp"
+            <TextView
+                android:id="@+id/tvFlagshipHeader"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:text="悬浮窗"
-                android:textColor="#FFFFFF" />
+                android:text="核心功能（0 蓝币消耗）"
+                android:textSize="14.5sp"
+                android:textStyle="bold" />
 
-            <Button
-                android:id="@+id/btnGrantAccessibility"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="6dp"
-                android:layout_weight="1"
-                android:text="无障碍"
-                android:textColor="#FFFFFF" />
-
-            <Button
-                android:id="@+id/btnGrantShizuku"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="6dp"
-                android:layout_weight="1"
-                android:text="Shizuku"
-                android:textColor="#FFFFFF" />
-
-            <Button
-                android:id="@+id/btnStartProjection"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="6dp"
-                android:layout_weight="1.2"
-                android:text="启动录屏"
-                android:textColor="#FFFFFF" />
-        </LinearLayout>
-
-        <Button
-            android:id="@+id/btnToggleOverlayConsole"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:backgroundTint="#1D4ED8"
-            android:text="☰ 展开 / 收起全量悬浮控制台（启动录屏后可用）"
-            android:textColor="#FFFFFF" />
-
-        <!-- Phase 1 Non-Racing Tasks -->
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:text="2. 手机一键收菜（第一阶段开放）"
-            android:textSize="15sp"
-            android:textStyle="bold" />
-
-        <CheckBox
-            android:id="@+id/cbInspectOnly"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:checked="false"
-            android:text="仅只读巡检（不执行领取或投币）" />
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="horizontal">
-
-            <CheckBox
-                android:id="@+id/cbIncludeClub"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:checked="false"
-                android:text="顺带领俱乐部（默认保留防溢出）"
-                android:textSize="12sp" />
-
-            <CheckBox
-                android:id="@+id/cbIncludePass"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:checked="false"
-                android:text="顺带领通行证（默认保留防溢出）"
-                android:textSize="12sp" />
-        </LinearLayout>
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:orientation="horizontal">
-
-            <Button
-                android:id="@+id/btnScreenProbe"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:text="页面自检"
-                android:textColor="#FFFFFF" />
-
-            <Button
-                android:id="@+id/btnFreeRewards"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="8dp"
-                android:layout_weight="1"
-                android:text="免费福利"
-                android:textColor="#FFFFFF" />
-
-            <Button
-                android:id="@+id/btnTreasureHunt"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="8dp"
-                android:layout_weight="1"
-                android:text="狂飙寻宝"
-                android:textColor="#FFFFFF" />
-        </LinearLayout>
-
-        <!-- Clear Pause / Resume / Restart / Stop Control Row -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:orientation="horizontal">
-
-            <Button
-                android:id="@+id/btnPauseResume"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:backgroundTint="#D97706"
-                android:enabled="false"
-                android:text="⏸ 暂停"
-                android:textColor="#FFFFFF" />
-
-            <Button
-                android:id="@+id/btnRestartLast"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="8dp"
-                android:layout_weight="1"
-                android:backgroundTint="#059669"
-                android:enabled="false"
-                android:text="↻ 重开上次"
-                android:textColor="#FFFFFF" />
-
-            <Button
-                android:id="@+id/btnEmergencyStop"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="8dp"
-                android:layout_weight="1"
-                android:backgroundTint="#DC2626"
-                android:enabled="false"
-                android:text="■ 停止"
-                android:textColor="#FFFFFF" />
-        </LinearLayout>
-
-        <!-- Webhook Config & Test -->
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:text="3. 挂机推送配置与测试（9 通道原生直连）"
-            android:textSize="15sp"
-            android:textStyle="bold" />
-
-        <EditText
-            android:id="@+id/etWebhookUrl"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:hint="HTTPS Webhook 地址（企微 / 飞书 / 钉钉 / Bark / Server酱 / ntfy 等）"
-            android:inputType="textUri" />
-
-        <EditText
-            android:id="@+id/etWebhookSecret"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:hint="可选签名密钥 Secret（飞书 / 钉钉加签使用）"
-            android:inputType="textPassword" />
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:orientation="horizontal">
-
-            <Button
-                android:id="@+id/btnSaveWebhook"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:text="保存推送配置" />
-
-            <Button
-                android:id="@+id/btnTestWebhook"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="8dp"
-                android:layout_weight="1"
-                android:text="发送测试消息" />
-        </LinearLayout>
-
-        <Button
-            android:id="@+id/btnMockWechat"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:text="微信本地模拟 · 无需地址，不联网" />
-
-        <!-- Stage 2 Pilot: Shizuku Multi-Touch + Latency Calibration + 0-Ticket Daily Loot -->
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:text="4. 第二阶段试点（Shizuku 多指 + 0 票车辆战利品）"
-            android:textSize="15sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:alpha="0.75"
-            android:text="建议顺序：① 延迟校准（零触控）→ ② 选车预演（不发车）→ ③ 1 局 0 票实车（需 Shizuku 多指就绪）"
-            android:textSize="12sp" />
-
-        <Button
-            android:id="@+id/btnLatencyProbe"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:text="延迟与多指校准（零触控测速）" />
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:orientation="horizontal">
-
+            <!-- Flagship 1: First Check & Zero-Start Dry Run -->
             <Button
                 android:id="@+id/btnLootDryRun"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:text="战利品预演（不发车）" />
+                android:layout_width="match_parent"
+                android:layout_height="42dp"
+                android:layout_marginTop="8dp"
+                android:text="首次体检与零发车预演"
+                android:textSize="13.5sp" />
 
+            <TextView
+                android:id="@+id/tvDescPreview"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="只检查画面与选车，不开赛"
+                android:textSize="11.5sp" />
+
+            <!-- Flagship 2: Daily Car Loot -->
             <Button
                 android:id="@+id/btnLootRaceOne"
-                android:layout_width="0dp"
+                android:layout_width="match_parent"
+                android:layout_height="42dp"
+                android:layout_marginTop="8dp"
+                android:backgroundTint="#0F6CBD"
+                android:text="每日车辆战利品"
+                android:textColor="#FFFFFF"
+                android:textSize="13.5sp" />
+
+            <TextView
+                android:id="@+id/tvDescLoot"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="8dp"
-                android:layout_weight="1"
-                android:backgroundTint="#2563EB"
-                android:text="战利品实车（1 局 0 票）" />
+                android:text="自动选有油车刷金币，0蓝币"
+                android:textSize="11.5sp" />
+
+            <!-- Flagship 3: Multiplayer Trial / Classic -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnMpTrialLive"
+                    android:layout_width="0dp"
+                    android:layout_height="42dp"
+                    android:layout_weight="1"
+                    android:backgroundTint="#0D9468"
+                    android:text="多人挂机 · 中"
+                    android:textColor="#FFFFFF"
+                    android:textSize="13sp" />
+
+                <Button
+                    android:id="@+id/btnMpClassicLive"
+                    android:layout_width="0dp"
+                    android:layout_height="42dp"
+                    android:layout_marginStart="8dp"
+                    android:layout_weight="1"
+                    android:backgroundTint="#0D9468"
+                    android:text="多人挂机 · 上"
+                    android:textColor="#FFFFFF"
+                    android:textSize="13sp" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/tvDescMp"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="自动选车跑多人，掉分自动停"
+                android:textSize="11.5sp" />
         </LinearLayout>
 
-        <!-- Live Log -->
-        <TextView
+        <!-- Card 3: Dual-Channel Pure-Data Rule Pack Hot-Update -->
+        <LinearLayout
+            android:id="@+id/cardRulePack"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:text="运行日志（最新在最前）"
-            android:textSize="14sp"
-            android:textStyle="bold" />
+            android:layout_marginTop="10dp"
+            android:orientation="vertical"
+            android:padding="12dp">
 
-        <TextView
-            android:id="@+id/tvLogOutput"
+            <TextView
+                android:id="@+id/tvRuleHeader"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="赛道规则热更新"
+                android:textSize="14.5sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvRulePackStatus"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
+                android:text="当前规则：内置默认规则"
+                android:textSize="12sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnPullOnlineRules"
+                    android:layout_width="0dp"
+                    android:layout_height="38dp"
+                    android:layout_weight="1"
+                    android:text="在线更新"
+                    android:textSize="12sp" />
+
+                <Button
+                    android:id="@+id/btnImportLocalRules"
+                    android:layout_width="0dp"
+                    android:layout_height="38dp"
+                    android:layout_marginStart="6dp"
+                    android:layout_weight="1"
+                    android:text="导入本地包"
+                    android:textSize="12sp" />
+
+                <Button
+                    android:id="@+id/btnResetBuiltinRules"
+                    android:layout_width="0dp"
+                    android:layout_height="38dp"
+                    android:layout_marginStart="6dp"
+                    android:layout_weight="0.9"
+                    android:text="恢复默认"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <EditText
+                    android:id="@+id/etRuleMirrorUrl"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:hint="可选：国内 HTTPS 规则镜像直链"
+                    android:inputType="textUri"
+                    android:textSize="12sp" />
+
+                <Button
+                    android:id="@+id/btnSaveRuleMirror"
+                    android:layout_width="wrap_content"
+                    android:layout_height="36dp"
+                    android:layout_marginStart="6dp"
+                    android:text="保存源"
+                    android:textSize="11.5sp" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- Card 4: Embedded Hardened Local Dashboard WebView -->
+        <LinearLayout
+            android:id="@+id/cardDashboardWeb"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:background="#111827"
-            android:fontFamily="monospace"
-            android:minLines="6"
-            android:padding="10dp"
-            android:text="等待初始化..."
-            android:textColor="#E5E7EB"
-            android:textSize="12sp" />
+            android:layout_marginTop="10dp"
+            android:orientation="vertical"
+            android:padding="10dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/tvWebHeader"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="战绩与环境红绿灯"
+                    android:textSize="14.5sp"
+                    android:textStyle="bold" />
+
+                <Button
+                    android:id="@+id/btnRefreshDashboard"
+                    android:layout_width="wrap_content"
+                    android:layout_height="34dp"
+                    android:text="刷新"
+                    android:textSize="11.5sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/webDashboardSlot"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:orientation="vertical" />
+        </LinearLayout>
+
+        <!-- Collapsed Fold: More / Experimental Features -->
+        <Button
+            android:id="@+id/btnToggleExperimental"
+            android:layout_width="match_parent"
+            android:layout_height="38dp"
+            android:layout_marginTop="10dp"
+            android:text="更多 / 实验功能 ▾"
+            android:textSize="12.5sp" />
+
+        <LinearLayout
+            android:id="@+id/panelExperimental"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:orientation="vertical"
+            android:padding="12dp"
+            android:visibility="gone">
+
+            <CheckBox
+                android:id="@+id/cbInspectOnly"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:checked="false"
+                android:text="仅只读查看（不点领取或投币）"
+                android:textSize="12.5sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
+
+                <CheckBox
+                    android:id="@+id/cbIncludeClub"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:checked="false"
+                    android:text="顺带领俱乐部"
+                    android:textSize="12sp" />
+
+                <CheckBox
+                    android:id="@+id/cbIncludePass"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:checked="false"
+                    android:text="顺带领通行证"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnScreenProbe"
+                    android:layout_width="0dp"
+                    android:layout_height="38dp"
+                    android:layout_weight="1"
+                    android:text="画面自检"
+                    android:textSize="12sp" />
+
+                <Button
+                    android:id="@+id/btnFreeRewards"
+                    android:layout_width="0dp"
+                    android:layout_height="38dp"
+                    android:layout_marginStart="6dp"
+                    android:layout_weight="1"
+                    android:text="免费福利"
+                    android:textSize="12sp" />
+
+                <Button
+                    android:id="@+id/btnTreasureHunt"
+                    android:layout_width="0dp"
+                    android:layout_height="38dp"
+                    android:layout_marginStart="6dp"
+                    android:layout_weight="1"
+                    android:text="狂飙寻宝"
+                    android:textSize="12sp" />
+
+                <Button
+                    android:id="@+id/btnLatencyProbe"
+                    android:layout_width="0dp"
+                    android:layout_height="38dp"
+                    android:layout_marginStart="6dp"
+                    android:layout_weight="1"
+                    android:text="延迟测速"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <EditText
+                android:id="@+id/etWebhookUrl"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:hint="HTTPS 推送地址（企微 / 飞书 / 钉钉 / Bark 等）"
+                android:inputType="textUri"
+                android:textSize="12sp" />
+
+            <EditText
+                android:id="@+id/etWebhookSecret"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:hint="可选加签密钥"
+                android:inputType="textPassword"
+                android:textSize="12sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnSaveWebhook"
+                    android:layout_width="0dp"
+                    android:layout_height="36dp"
+                    android:layout_weight="1"
+                    android:text="保存推送"
+                    android:textSize="12sp" />
+
+                <Button
+                    android:id="@+id/btnTestWebhook"
+                    android:layout_width="0dp"
+                    android:layout_height="36dp"
+                    android:layout_marginStart="6dp"
+                    android:layout_weight="1"
+                    android:text="发测试"
+                    android:textSize="12sp" />
+
+                <Button
+                    android:id="@+id/btnMockWechat"
+                    android:layout_width="0dp"
+                    android:layout_height="36dp"
+                    android:layout_marginStart="6dp"
+                    android:layout_weight="1"
+                    android:text="本地模拟"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/tvLogOutput"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:fontFamily="monospace"
+                android:minLines="4"
+                android:padding="8dp"
+                android:text="暂无日志"
+                android:textSize="11.5sp" />
+        </LinearLayout>
     </LinearLayout>
 </ScrollView>

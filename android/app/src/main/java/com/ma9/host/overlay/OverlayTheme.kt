@@ -2,6 +2,7 @@ package com.ma9.host.overlay
 
 import android.content.Context
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorFilter
@@ -18,57 +19,78 @@ import kotlin.math.min
 import kotlin.math.sin
 
 /**
- * Racing Dark Glass visual tokens and crisp DPI-independent vector icons for the MA9 floating console.
- * All icons are drawn programmatically with uniform stroke weight to avoid system emoji inconsistencies.
+ * Solid layered dual-theme (晴空浅色 Light / 静谧深灰 Dark / Follow-System) visual tokens
+ * and crisp DPI-independent vector icons for the MA9 Android host & floating console.
  */
 internal object OverlayTheme {
-    // Surfaces
-    const val BG_CONSOLE = "#F20B0F17"
-    const val BG_HEADER = "#FF0F1624"
-    const val BG_RAIL = "#FF0D131F"
-    const val BG_CARD = "#FF131B29"
-    const val BG_CARD_ELEVATED = "#FF182235"
-    const val BG_CARD_SELECTED = "#FF16253D"
-    const val BG_WELL = "#FF0A0E17"
-    const val BG_PILL = "#EB0D1320"
-    const val BG_BALL = "#E80F172A"
+    @Volatile
+    var isLight: Boolean = false
+        private set
+
+    fun resolveIsLight(context: Context, mode: String = OverlayPrefs(context).themeMode): Boolean =
+        when (mode) {
+            OverlayPrefs.THEME_LIGHT -> true
+            OverlayPrefs.THEME_DARK -> false
+            else -> {
+                val mask = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+                mask != Configuration.UI_MODE_NIGHT_YES
+            }
+        }
+
+    fun sync(context: Context): Boolean {
+        val next = resolveIsLight(context)
+        val changed = next != isLight
+        isLight = next
+        return changed
+    }
+
+    // Surfaces (solid layered surfaces, crisp 1px borders, zero neon glow)
+    val BG_CONSOLE: String get() = if (isLight) "#F7F4F6F9" else "#F514181F"
+    val BG_HEADER: String get() = if (isLight) "#FFFFFFFF" else "#FF181C22"
+    val BG_RAIL: String get() = if (isLight) "#FFEEF2F6" else "#FF14181D"
+    val BG_CARD: String get() = if (isLight) "#FFFFFFFF" else "#FF1B2028"
+    val BG_CARD_ELEVATED: String get() = if (isLight) "#FFF7F9FC" else "#FF222832"
+    val BG_CARD_SELECTED: String get() = if (isLight) "#FFE6F2FC" else "#FF1A2B3F"
+    val BG_WELL: String get() = if (isLight) "#FFEEF2F6" else "#FF111418"
+    val BG_PILL: String get() = if (isLight) "#F2FFFFFF" else "#EE161B22"
+    val BG_BALL: String get() = if (isLight) "#F0FFFFFF" else "#EC161B22"
 
     // Borders
-    const val BORDER_SUBTLE = "#FF1F2B3F"
-    const val BORDER_CARD = "#FF243249"
-    const val BORDER_PILL = "#FF364863"
-    const val BORDER_ACTIVE = "#FF38BDF8"
+    val BORDER_SUBTLE: String get() = if (isLight) "#FFDCE3EC" else "#FF2B333E"
+    val BORDER_CARD: String get() = if (isLight) "#FFC5D0DE" else "#FF333D4B"
+    val BORDER_PILL: String get() = if (isLight) "#FFB8C5D6" else "#FF3D4A5C"
+    val BORDER_ACTIVE: String get() = if (isLight) "#FF0F6CBD" else "#FF3898EC"
 
     // Typography
-    const val TEXT_PRIMARY = "#FFF8FAFC"
-    const val TEXT_SECONDARY = "#FFCBD5E1"
-    const val TEXT_MUTED = "#FF8A9AB2"
-    const val TEXT_DIM = "#FF64748B"
+    val TEXT_PRIMARY: String get() = if (isLight) "#FF111827" else "#FFEDF2F7"
+    val TEXT_SECONDARY: String get() = if (isLight) "#FF334155" else "#FFC6D0DC"
+    val TEXT_MUTED: String get() = if (isLight) "#FF64748B" else "#FF8B98A9"
+    val TEXT_DIM: String get() = if (isLight) "#FF7B8A9E" else "#FF677487"
 
-    // Accents & semantic states
-    const val ACCENT_PRIMARY = "#FF2563EB"
-    const val ACCENT_PRIMARY_PRESSED = "#FF1D4ED8"
-    const val ACCENT_SKY = "#FF38BDF8"
-    const val ACCENT_SKY_SOFT = "#FF142A45"
+    // Accents & semantic states (MA9 bay-blue & emerald)
+    val ACCENT_PRIMARY: String get() = if (isLight) "#FF0F6CBD" else "#FF1B74C4"
+    val ACCENT_PRIMARY_PRESSED: String get() = if (isLight) "#FF0C5696" else "#FF155D9E"
+    val ACCENT_SKY: String get() = if (isLight) "#FF0C5696" else "#FF5CB0F8"
+    val ACCENT_SKY_SOFT: String get() = if (isLight) "#FFE6F2FC" else "#FF172A3D"
 
-    const val STATE_RUNNING = "#FF10B981"
-    const val STATE_RUNNING_SOFT = "#FF063A2E"
-    const val STATE_RUNNING_TEXT = "#FF6EE7B7"
+    val STATE_RUNNING: String get() = if (isLight) "#FF0D9468" else "#FF10B981"
+    val STATE_RUNNING_SOFT: String get() = if (isLight) "#FFECFDF5" else "#FF102820"
+    val STATE_RUNNING_TEXT: String get() = if (isLight) "#FF065F46" else "#FF6EE7B7"
 
-    const val STATE_PAUSED = "#FFF59E0B"
-    const val STATE_PAUSED_SOFT = "#FF3F2605"
-    const val STATE_PAUSED_TEXT = "#FFFDE68A"
+    val STATE_PAUSED: String get() = if (isLight) "#FFD97706" else "#FFF59E0B"
+    val STATE_PAUSED_SOFT: String get() = if (isLight) "#FFFFFBEB" else "#FF2B2110"
+    val STATE_PAUSED_TEXT: String get() = if (isLight) "#FF92400E" else "#FFFCD34D"
 
-    const val STATE_STOPPED = "#FFEF4444"
-    const val STATE_STOPPED_PRESSED = "#FFDC2626"
-    const val STATE_STOPPED_SOFT = "#FF3F1219"
-    const val STATE_STOPPED_TEXT = "#FFFCA5A5"
+    val STATE_STOPPED: String get() = if (isLight) "#FFDC2626" else "#FFEF4444"
+    val STATE_STOPPED_PRESSED: String get() = if (isLight) "#FFB91C1C" else "#FFDC2626"
+    val STATE_STOPPED_SOFT: String get() = if (isLight) "#FFFEF2F2" else "#FF2C1519"
+    val STATE_STOPPED_TEXT: String get() = if (isLight) "#FF991B1B" else "#FFFCA5A5"
 
-    const val STATE_IDLE = "#FF94A3B8"
-    const val STATE_IDLE_SOFT = "#FF1E293B"
+    val STATE_IDLE: String get() = if (isLight) "#FF64748B" else "#FF94A3B8"
+    val STATE_IDLE_SOFT: String get() = if (isLight) "#FFEEF2F6" else "#FF1F242C"
 
-    const val BTN_SECONDARY = "#FF1E293B"
-    const val BTN_SECONDARY_PRESSED = "#FF2C3B52"
+    val BTN_SECONDARY: String get() = if (isLight) "#FFE8EEF5" else "#FF212730"
+    val BTN_SECONDARY_PRESSED: String get() = if (isLight) "#FFD7E1EC" else "#FF2C3440"
 
     fun color(hex: String): Int = Color.parseColor(hex)
 

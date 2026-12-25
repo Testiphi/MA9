@@ -309,6 +309,16 @@ class AndroidHostSession:
     def _missing_capture() -> np.ndarray:
         raise RuntimeError("capture_callback_not_bound")
 
+    def _can_live_drive(self, opts: Mapping[str, Any]) -> bool:
+        return bool(
+            self.port.supports_multitouch
+            or opts.get("allow_accessibility_fallback")
+            or (
+                getattr(self.port, "_touch_down_fn", None) is not None
+                and getattr(self.port, "_touch_up_fn", None) is not None
+            )
+        )
+
     def _emit_log(self, message: str) -> None:
         if self._log_fn is not None:
             try:
@@ -1033,8 +1043,8 @@ class AndroidHostSession:
                 or any(opts.get(k) for k in forbidden)):
             raise ValueError("多人游戏仅允许预演或现有燃油 1 局")
         live = mode == "race"
-        if live and not self.port.supports_multitouch:
-            return AndroidTaskResult(False, tid, "shizuku_required", "实车需要 Shizuku 多指授权",
+        if live and not self._can_live_drive(opts):
+            return AndroidTaskResult(False, tid, "shizuku_required", "请先开启无障碍服务或授权 Shizuku",
                                      "shizuku_required", time.monotonic() - started)
         if self._stop_fn():
             raise RuntimeError("stop")
@@ -1276,10 +1286,8 @@ class AndroidHostSession:
         if mode == "select":
             # A saved continuous race limit must not turn a preview into range(-1).
             rounds = 1
-        allow_a11y_fallback = bool(opts.get("allow_accessibility_fallback", False))
-
-        if mode == "race" and not self.port.supports_multitouch and not allow_a11y_fallback:
-            summary = "请先在主界面点击「Shizuku」完成多指授权后再开启实车驾驶"
+        if mode == "race" and not self._can_live_drive(opts):
+            summary = "请先开启无障碍服务或授权 Shizuku 后再启动实车"
             self._emit_log(f"[车辆战利品] {summary}")
             return AndroidTaskResult(
                 ok=False,
@@ -1586,68 +1594,20 @@ class AndroidHostSession:
 
 def get_webhook_config_json(data_root: str | Path) -> str:
     """Read current webhook config from Android writable sandbox as JSON for Kotlin UI."""
-    cfg = WebhookConfig.load(Path(data_root))
-    return json.dumps(
-        {
-            "enabled": cfg.enabled,
-            "provider": cfg.provider,
-            "url": cfg.url,
-            "secret": cfg.secret,
-            "interval_minutes": cfg.interval_minutes,
-            "events": list(cfg.events),
-        },
-        ensure_ascii=False,
-    )
+    from .android_host_ext import get_webhook_config_json as _impl
+    return _impl(data_root)
 
 
 def save_webhook_config_json(data_root: str | Path, payload_json: str) -> str:
     """Validate and persist webhook config strictly inside ``data_root/config/webhook.json``."""
-    raw = json.loads(payload_json) if isinstance(payload_json, str) else dict(payload_json)
-    url = str(raw.get("url", "")).strip()
-    provider = str(raw.get("provider", "auto")).strip() or "auto"
-    secret = str(raw.get("secret", "")).strip()
-    enabled = bool(raw.get("enabled", bool(url)))
-    try:
-        interval = max(0, min(720, int(raw.get("interval_minutes", 60))))
-    except (TypeError, ValueError):
-        interval = 60
-    events = raw.get("events")
-    if not isinstance(events, list) or not events:
-        events = list(DEFAULT_EVENTS)
-    doc = {
-        "enabled": enabled,
-        "provider": provider,
-        "url": url,
-        "secret": secret,
-        "interval_minutes": interval,
-        "events": [str(e) for e in events],
-    }
-    target = Path(data_root) / WEBHOOK_CONFIG_REL
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    detected = detect_provider(url, provider) if url else provider
-    return json.dumps({"ok": True, "provider": detected, "enabled": enabled}, ensure_ascii=False)
+    from .android_host_ext import save_webhook_config_json as _impl
+    return _impl(data_root, payload_json)
 
 
 def notify_safety_stop_json(data_root: str | Path, reason: str, task_label: str = "") -> str:
     """Send a best-effort safety-stop / low-battery webhook alert when webhook push is enabled."""
-    root = Path(data_root)
-    cfg = WebhookConfig.load(root)
-    if not cfg.enabled or not cfg.url:
-        return json.dumps({"ok": False, "sent": False, "reason": "disabled"}, ensure_ascii=False)
-    is_low_bat = str(reason or "").startswith("低电量保护")
-    headline = "MA9 低电量自动安全停机" if is_low_bat else "MA9 安全停机提醒"
-    extra = f"当前任务：{task_label}\n停机原因：{reason}".strip()
-    digest = format_hangup_digest(root, headline=headline) + "\n" + extra
-    ok, status = send_hangup_notification(
-        root,
-        headline,
-        digest,
-        event_kind="safety_stop",
-        config=cfg,
-        force=True,
-    )
-    return json.dumps({"ok": ok, "sent": ok, "reason": status}, ensure_ascii=False)
+    from .android_host_ext import notify_safety_stop_json as _impl
+    return _impl(data_root, reason, task_label)
 
 
 def _bridge_ocr(bridge, image, roi, *, only_rec=False, model=""):

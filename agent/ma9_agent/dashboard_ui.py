@@ -1,198 +1,249 @@
-"""Self-contained offline glassmorphic HTML/CSS/JS console for Desktop & Android WebView.
+"""Self-contained offline dual-theme (Light / Dark / System) HTML/CSS/JS console.
 
-100% offline: zero external CDNs, zero remote images/fonts, strict CSP compatible
-(``default-src 'none'; connect-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'``),
-and client-side clipboard export of desensitized diagnostic summaries without disk or network writes.
+Design constraints:
+- Solid layered surfaces + crisp 1px borders + tabular monospace numbers (zero radial neon glows,
+  zero heavy backdrop-filter stacks, zero ALL-CAPS English kickers, zero redundant subtitles).
+- Plain-Chinese visible copy: green diagnostic rows show only ``dot + name + <=8-char conclusion``;
+  yellow/red rows show 1 short fix line; technical codes stay solely inside clipboard feedback export.
+- 100% offline & strict-CSP compatible.
 """
 from __future__ import annotations
 
 DASHBOARD_HTML = """<!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>MA9 · 零消费事务状态机控制台</title>
+<title>MA9 控制台</title>
 <style>
-:root {
-  --bg-deep: #060b16;
-  --bg-card: rgba(14, 24, 43, 0.78);
-  --bg-tile: rgba(9, 17, 32, 0.66);
-  --border: rgba(148, 187, 233, 0.14);
-  --border-hi: rgba(94, 234, 212, 0.34);
-  --text: #e8f0fc;
-  --muted: #8ca2c0;
-  --accent: #38bdf8;
+:root, html[data-theme="dark"] {
+  --bg-page: #111418;
+  --bg-card: #181c22;
+  --bg-tile: #1f242c;
+  --bg-seg: #13171c;
+  --border: #2b333e;
+  --border-hi: #3a4656;
+  --text: #edf2f7;
+  --text-sub: #c6d0dc;
+  --muted: #8b98a9;
+  --accent: #2b88d8;
+  --accent-soft: #172a3d;
+  --accent-fg: #8cc8ff;
   --emerald: #10b981;
-  --emerald-bg: rgba(16, 185, 129, 0.14);
+  --emerald-bg: #102820;
+  --emerald-fg: #6ee7b7;
+  --emerald-bd: #1d4d3e;
   --amber: #f59e0b;
-  --amber-bg: rgba(245, 158, 11, 0.15);
-  --rose: #f43f5e;
-  --rose-bg: rgba(244, 63, 94, 0.16);
+  --amber-bg: #2a2010;
+  --amber-fg: #fcd34d;
+  --amber-bd: #573f16;
+  --rose: #ef4444;
+  --rose-bg: #2b1519;
+  --rose-fg: #fca5a5;
+  --rose-bd: #5c232b;
+  --gold-num: #f6c453;
   --mono: 'JetBrains Mono', 'Cascadia Mono', 'SF Mono', Consolas, ui-monospace, monospace;
   --sans: 'HarmonyOS Sans SC', 'MiSans', 'PingFang SC', 'Microsoft YaHei UI', system-ui, -apple-system, sans-serif;
+}
+html[data-theme="light"] {
+  --bg-page: #f4f6f9;
+  --bg-card: #ffffff;
+  --bg-tile: #f7f9fc;
+  --bg-seg: #eef2f6;
+  --border: #dce3ec;
+  --border-hi: #c5d0de;
+  --text: #111827;
+  --text-sub: #334155;
+  --muted: #64748b;
+  --accent: #0f6cbd;
+  --accent-soft: #e6f2fc;
+  --accent-fg: #0c5696;
+  --emerald: #0d9468;
+  --emerald-bg: #ecfdf5;
+  --emerald-fg: #065f46;
+  --emerald-bd: #a7f3d0;
+  --amber: #d97706;
+  --amber-bg: #fffbeb;
+  --amber-fg: #92400e;
+  --amber-bd: #fde68a;
+  --rose: #dc2626;
+  --rose-bg: #fef2f2;
+  --rose-fg: #991b1b;
+  --rose-bd: #fecaca;
+  --gold-num: #b45309;
 }
 * { box-sizing: border-box; }
 body {
   margin: 0;
   min-height: 100vh;
-  padding: 20px 16px 36px;
+  padding: 16px 14px 28px;
   font-family: var(--sans);
   color: var(--text);
-  background-color: var(--bg-deep);
-  background-image:
-    radial-gradient(circle at 12% 8%, rgba(16, 185, 129, 0.14), transparent 38%),
-    radial-gradient(circle at 88% 12%, rgba(56, 189, 248, 0.15), transparent 42%),
-    radial-gradient(circle at 50% 95%, rgba(99, 102, 241, 0.10), transparent 48%);
-  line-height: 1.5;
+  background: var(--bg-page);
+  line-height: 1.45;
 }
-.shell { max-width: 1140px; margin: 0 auto; }
+body.embed { padding: 8px 6px 14px; }
+body.embed .topbar { display: none; }
+.shell { max-width: 1080px; margin: 0 auto; }
+
 .topbar {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-  gap: 12px; margin-bottom: 18px; padding: 14px 18px;
-  border-radius: 16px; background: var(--bg-card); border: 1px solid var(--border);
-  backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.34);
+  gap: 10px; margin-bottom: 14px; padding: 11px 15px;
+  border-radius: 12px; background: var(--bg-card); border: 1px solid var(--border);
 }
-.brand { display: flex; align-items: center; gap: 12px; }
+.brand { display: flex; align-items: center; gap: 10px; }
 .brand-mark {
-  width: 38px; height: 38px; border-radius: 11px;
-  display: grid; place-items: center; font-weight: 800; font-family: var(--mono);
-  background: linear-gradient(135deg, rgba(16, 185, 129, 0.28), rgba(56, 189, 248, 0.28));
-  border: 1px solid var(--border-hi); color: #5eead4; letter-spacing: -0.5px;
+  width: 32px; height: 32px; border-radius: 8px;
+  display: grid; place-items: center; font-weight: 800; font-size: 13px; font-family: var(--mono);
+  background: var(--accent-soft); border: 1px solid var(--border-hi); color: var(--accent-fg);
 }
-.brand-title { font-size: 18px; font-weight: 700; letter-spacing: 0.2px; margin: 0; }
-.brand-sub { font-size: 12px; color: var(--muted); margin: 2px 0 0; }
-.top-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.brand-title { font-size: 16px; font-weight: 700; margin: 0; }
+.top-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+.theme-seg {
+  display: inline-flex; padding: 2px; border-radius: 8px;
+  background: var(--bg-seg); border: 1px solid var(--border);
+}
+.theme-btn {
+  cursor: pointer; border: 0; background: transparent; color: var(--muted);
+  font: 600 12px var(--sans); padding: 5px 10px; border-radius: 6px;
+}
+.theme-btn.active {
+  background: var(--bg-card); color: var(--text);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
 .conn-pill {
-  display: inline-flex; align-items: center; gap: 7px;
-  padding: 6px 12px; border-radius: 999px; font-size: 12px; font-weight: 600;
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 5px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
   background: var(--bg-tile); border: 1px solid var(--border); color: var(--muted);
 }
 .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
-.dot.green { background: var(--emerald); box-shadow: 0 0 10px var(--emerald); }
-.dot.yellow { background: var(--amber); box-shadow: 0 0 10px var(--amber); }
-.dot.red { background: var(--rose); box-shadow: 0 0 10px var(--rose); }
+.dot.green { background: var(--emerald); }
+.dot.yellow { background: var(--amber); }
+.dot.red { background: var(--rose); }
+
 .btn-copy {
-  cursor: pointer; border: 1px solid rgba(56, 189, 248, 0.36);
-  background: linear-gradient(135deg, rgba(56, 189, 248, 0.18), rgba(16, 185, 129, 0.14));
-  color: #e0f2fe; font: 600 13px var(--sans); padding: 8px 14px; border-radius: 10px;
-  min-height: 38px; transition: transform 0.12s ease, border-color 0.15s ease;
+  cursor: pointer; border: 1px solid var(--border-hi);
+  background: var(--accent-soft); color: var(--accent-fg);
+  font: 600 12.5px var(--sans); padding: 6px 12px; border-radius: 8px; min-height: 32px;
 }
-.btn-copy:hover { border-color: #7dd3fc; transform: translateY(-1px); }
-.btn-copy:active { transform: translateY(0); }
+.btn-copy:hover { border-color: var(--accent); }
+
+.embed-bar {
+  display: none; align-items: center; justify-content: space-between;
+  gap: 8px; margin-bottom: 10px;
+}
+body.embed .embed-bar { display: flex; }
 
 .bento {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
+  gap: 12px;
 }
 .card {
-  background: var(--bg-card); border: 1px solid var(--border); border-radius: 18px;
-  padding: 18px 20px; backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.30), inset 0 1px 0 rgba(255, 255, 255, 0.05);
-  display: flex; flex-direction: column; gap: 14px;
+  background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px;
+  padding: 15px 16px; display: flex; flex-direction: column; gap: 11px;
 }
-.card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
-.card-kicker { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.8px; color: var(--accent); }
-.card-title { font-size: 17px; font-weight: 700; margin: 2px 0 0; }
+.card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.card-title { font-size: 15.5px; font-weight: 700; margin: 0; }
 
 .shield-badge {
-  display: inline-flex; align-items: center; gap: 7px;
-  padding: 6px 13px; border-radius: 999px; font-size: 12.5px; font-weight: 700;
-  background: var(--emerald-bg); color: #6ee7b7; border: 1px solid rgba(16, 185, 129, 0.38);
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 700;
+  background: var(--emerald-bg); color: var(--emerald-fg); border: 1px solid var(--emerald-bd);
 }
 .shield-badge.warn {
-  background: var(--rose-bg); color: #fda4af; border-color: rgba(244, 63, 94, 0.45);
+  background: var(--rose-bg); color: var(--rose-fg); border-color: var(--rose-bd);
 }
 .hero-stage {
   display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap;
-  gap: 10px; padding: 14px 16px; border-radius: 14px; background: var(--bg-tile); border: 1px solid var(--border);
+  gap: 8px; padding: 11px 13px; border-radius: 10px; background: var(--bg-tile); border: 1px solid var(--border);
 }
-.stage-main { font-size: 24px; font-weight: 800; letter-spacing: 0.2px; }
-.stage-sub { font-size: 13px; color: var(--muted); font-family: var(--mono); }
-.meta-strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.stage-main { font-size: 20px; font-weight: 800; }
+.stage-mode { font-size: 12.5px; color: var(--muted); font-weight: 600; }
+.meta-strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .mini-stat {
-  padding: 10px 12px; border-radius: 12px; background: var(--bg-tile); border: 1px solid var(--border);
+  padding: 8px 10px; border-radius: 9px; background: var(--bg-tile); border: 1px solid var(--border);
 }
 .mini-stat small { display: block; font-size: 11.5px; color: var(--muted); }
 .mini-stat b {
-  display: block; margin-top: 3px; font-size: 16px; font-family: var(--mono);
+  display: block; margin-top: 2px; font-size: 15px; font-family: var(--mono);
   font-variant-numeric: tabular-nums;
 }
 .advice-box {
-  padding: 12px 14px; border-radius: 13px; background: rgba(56, 189, 248, 0.08);
-  border: 1px solid rgba(56, 189, 248, 0.22); font-size: 13px;
+  padding: 10px 12px; border-radius: 9px; background: var(--accent-soft);
+  border: 1px solid var(--border-hi); font-size: 12.5px;
 }
-.advice-box.warn { background: var(--amber-bg); border-color: rgba(245, 158, 11, 0.35); }
-.advice-box.err { background: var(--rose-bg); border-color: rgba(244, 63, 94, 0.38); }
-.advice-head { font-weight: 700; margin-bottom: 3px; color: #f0f9ff; }
-.advice-step { color: #cbd5e1; font-size: 12.5px; }
+.advice-box.warn { background: var(--amber-bg); border-color: var(--amber-bd); }
+.advice-box.err { background: var(--rose-bg); border-color: var(--rose-bd); }
+.advice-head { font-weight: 700; color: var(--text); }
+.advice-step { color: var(--text-sub); font-size: 12px; margin-top: 2px; }
 
-.kpi-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.kpi-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .kpi-tile {
-  padding: 13px 15px; border-radius: 14px; background: var(--bg-tile); border: 1px solid var(--border);
+  padding: 11px 13px; border-radius: 10px; background: var(--bg-tile); border: 1px solid var(--border);
 }
-.kpi-tile small { font-size: 12px; color: var(--muted); display: block; }
+.kpi-tile small { font-size: 11.5px; color: var(--muted); display: block; }
 .kpi-num {
   font-family: var(--mono); font-variant-numeric: tabular-nums;
-  font-size: 25px; font-weight: 800; color: #fde68a; margin-top: 4px; display: block;
+  font-size: 22px; font-weight: 800; color: var(--gold-num); margin-top: 3px; display: block;
 }
-.kpi-num.cyan { color: #7dd3fc; }
-.mode-list { display: flex; flex-direction: column; gap: 8px; }
+.kpi-num.blue { color: var(--accent); }
+.mode-list { display: flex; flex-direction: column; gap: 6px; }
 .mode-row {
-  display: grid; grid-template-columns: 96px 1fr auto; align-items: center; gap: 10px;
-  padding: 8px 12px; border-radius: 11px; background: var(--bg-tile); border: 1px solid var(--border);
-  font-size: 13px;
-}
-.mode-name { font-weight: 600; color: #dbeafe; }
-.bar-track { height: 7px; border-radius: 999px; background: rgba(148, 163, 184, 0.14); overflow: hidden; }
-.bar-fill {
-  height: 100%; border-radius: 999px;
-  background: linear-gradient(90deg, #38bdf8, #10b981); width: 0%; transition: width 0.3s ease;
-}
-.mode-val { font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: 12.5px; color: #e2e8f0; }
-
-.diag-list { display: flex; flex-direction: column; gap: 9px; }
-.diag-item {
-  padding: 10px 13px; border-radius: 12px; background: var(--bg-tile); border: 1px solid var(--border);
-  display: flex; flex-direction: column; gap: 3px;
-}
-.diag-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
-.diag-name { display: inline-flex; align-items: center; gap: 8px; font-weight: 650; font-size: 13.5px; }
-.diag-val { font-family: var(--mono); font-size: 12px; color: #bae6fd; }
-.diag-adv { font-size: 12px; color: var(--muted); padding-left: 16px; }
-
-.pack-banner {
-  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;
-  padding: 11px 14px; border-radius: 12px; background: var(--bg-tile); border: 1px solid var(--border);
-  font-size: 13px;
-}
-.pack-ver { font-family: var(--mono); font-weight: 700; color: #5eead4; }
-.timeline { display: flex; flex-direction: column; gap: 8px; max-height: 310px; overflow-y: auto; }
-.tl-row {
-  display: grid; grid-template-columns: 66px 1fr; gap: 10px; align-items: baseline;
-  padding: 9px 12px; border-radius: 11px; background: var(--bg-tile); border: 1px solid var(--border);
+  display: grid; grid-template-columns: 88px 1fr auto; align-items: center; gap: 10px;
+  padding: 7px 11px; border-radius: 8px; background: var(--bg-tile); border: 1px solid var(--border);
   font-size: 12.5px;
 }
-.tl-time { font-family: var(--mono); font-variant-numeric: tabular-nums; color: var(--muted); font-size: 12px; }
-.tl-title { font-weight: 650; color: #f1f5f9; }
-.tl-title.booked { color: #6ee7b7; }
-.tl-title.veto { color: #fda4af; }
-.tl-title.recover { color: #fcd34d; }
-.tl-detail { color: var(--muted); font-size: 12px; margin-top: 2px; }
-.footer-note {
-  margin-top: 16px; text-align: center; font-size: 12px; color: var(--muted);
+.mode-name { font-weight: 600; color: var(--text-sub); }
+.bar-track { height: 6px; border-radius: 999px; background: var(--border); overflow: hidden; }
+.bar-fill {
+  height: 100%; border-radius: 999px; background: var(--accent); width: 0%; transition: width 0.25s ease;
 }
+.mode-val { font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: 12px; color: var(--text); }
 
-@media (max-width: 860px) {
+.diag-list { display: flex; flex-direction: column; gap: 6px; }
+.diag-item {
+  padding: 8px 11px; border-radius: 8px; background: var(--bg-tile); border: 1px solid var(--border);
+  display: flex; flex-direction: column; gap: 3px;
+}
+.diag-item.warn { border-color: var(--amber-bd); background: var(--amber-bg); }
+.diag-item.err { border-color: var(--rose-bd); background: var(--rose-bg); }
+.diag-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.diag-name { display: inline-flex; align-items: center; gap: 7px; font-weight: 600; font-size: 13px; }
+.diag-val {
+  font-family: var(--mono); font-variant-numeric: tabular-nums;
+  font-size: 12px; font-weight: 600; color: var(--text-sub);
+}
+.diag-adv { font-size: 12px; color: var(--text-sub); padding-left: 15px; }
+
+.pack-banner {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px;
+  padding: 9px 12px; border-radius: 8px; background: var(--bg-tile); border: 1px solid var(--border);
+  font-size: 12.5px;
+}
+.pack-ver { font-family: var(--mono); font-weight: 700; color: var(--emerald-fg); }
+.timeline { display: flex; flex-direction: column; gap: 6px; max-height: 260px; overflow-y: auto; }
+.tl-row {
+  display: grid; grid-template-columns: 62px 1fr; gap: 8px; align-items: baseline;
+  padding: 7px 10px; border-radius: 8px; background: var(--bg-tile); border: 1px solid var(--border);
+  font-size: 12px;
+}
+.tl-time { font-family: var(--mono); font-variant-numeric: tabular-nums; color: var(--muted); font-size: 11.5px; }
+.tl-title { font-weight: 650; color: var(--text); }
+.tl-title.booked { color: var(--emerald-fg); }
+.tl-title.veto { color: var(--rose-fg); }
+.tl-title.recover { color: var(--amber-fg); }
+.tl-detail { color: var(--muted); font-size: 11.5px; margin-top: 1px; }
+
+@media (max-width: 820px) {
   .bento { grid-template-columns: 1fr; }
 }
-@media (max-width: 520px) {
-  body { padding: 12px 10px 28px; }
-  .card { padding: 14px; }
-  .meta-strip { grid-template-columns: 1fr 1fr; }
-  .kpi-num { font-size: 21px; }
-  .mode-row { grid-template-columns: 82px 1fr auto; }
+@media (max-width: 480px) {
+  body { padding: 10px 8px 20px; }
+  .card { padding: 12px; }
+  .kpi-num { font-size: 19px; }
 }
 </style>
 </head>
@@ -201,109 +252,129 @@ body {
   <header class="topbar">
     <div class="brand">
       <div class="brand-mark">M9</div>
-      <div>
-        <h1 class="brand-title">MA9 状态机控制台</h1>
-        <p class="brand-sub">本地只读回环 · 零消费硬件级门禁 · 双端共用视图</p>
-      </div>
+      <h1 class="brand-title">MA9 控制台</h1>
     </div>
     <div class="top-actions">
-      <span class="conn-pill" id="conn-pill"><span class="dot green" id="conn-dot"></span><span id="conn-text">正在同步本机快照...</span></span>
+      <div class="theme-seg" role="group" aria-label="主题切换">
+        <button type="button" class="theme-btn" data-mode="light">浅色</button>
+        <button type="button" class="theme-btn" data-mode="dark">深色</button>
+        <button type="button" class="theme-btn" data-mode="system">跟随系统</button>
+      </div>
+      <span class="conn-pill"><span class="dot green" id="conn-dot"></span><span id="conn-text">同步中</span></span>
       <button type="button" class="btn-copy" id="btn-copy">复制脱敏诊断摘要</button>
     </div>
   </header>
 
+  <div class="embed-bar">
+    <span class="conn-pill"><span class="dot green" id="emb-dot"></span><span id="emb-text">同步中</span></span>
+    <button type="button" class="btn-copy" id="btn-copy-embed">复制脱敏诊断摘要</button>
+  </div>
+
   <main class="bento">
-    <!-- Card 1: Live Posture & Blue-Token Zero-Spend Shield -->
     <section class="card" aria-labelledby="c1-title">
       <div class="card-head">
-        <div>
-          <div class="card-kicker">01 · 运行态势与安全认证</div>
-          <h2 class="card-title" id="c1-title">状态机实时门禁</h2>
-        </div>
+        <h2 class="card-title" id="c1-title">运行状态</h2>
         <div class="shield-badge" id="blue-badge">
           <span class="dot green" id="blue-dot"></span>
           <span id="blue-text">蓝币 0 消耗已核账</span>
         </div>
       </div>
       <div class="hero-stage">
-        <div>
-          <div style="font-size:12px;color:var(--muted)" id="active-mode">暂无运行任务</div>
-          <div class="stage-main" id="phase-zh">待命就绪</div>
-        </div>
-        <div class="stage-sub" id="state-code">state: idle</div>
+        <div class="stage-main" id="phase-zh">待命就绪</div>
+        <div class="stage-mode" id="active-mode">暂无运行任务</div>
       </div>
       <div class="meta-strip">
-        <div class="mini-stat"><small>本批核账局数</small><b id="batch-rounds">0</b></div>
-        <div class="mini-stat"><small>今日累计局数</small><b id="today-rounds">0</b></div>
-        <div class="mini-stat"><small>静止帧省电跳过率</small><b id="ocr-skip">0%</b></div>
+        <div class="mini-stat"><small>本批局数</small><b id="batch-rounds">0</b></div>
+        <div class="mini-stat"><small>今日局数</small><b id="today-rounds">0</b></div>
+        <div class="mini-stat"><small>省电跳帧</small><b id="ocr-skip">0%</b></div>
       </div>
       <div class="advice-box" id="advice-box">
-        <div class="advice-head" id="advice-reason">[就绪] 当前无停机告警，安全门禁待命中</div>
-        <div class="advice-step" id="advice-next">下一步：直接选择车辆战利品或多人模式开始运行即可。</div>
+        <div class="advice-head" id="advice-reason">安全保护待命中</div>
+        <div class="advice-step" id="advice-next">直接选车辆战利品或多人开始即可。</div>
       </div>
     </section>
 
-    <!-- Card 2: Today's Per-Mode Scoreboard & Coins/Hour -->
     <section class="card" aria-labelledby="c2-title">
       <div class="card-head">
-        <div>
-          <div class="card-kicker">02 · 收益账本与模式拆分</div>
-          <h2 class="card-title" id="c2-title">今日已核账战绩</h2>
-        </div>
+        <h2 class="card-title" id="c2-title">今日战绩</h2>
         <span style="font-size:12px;color:var(--muted);font-family:var(--mono)" id="game-day">--</span>
       </div>
       <div class="kpi-row">
         <div class="kpi-tile">
-          <small>今日金币净增（已核对双余额）</small>
+          <small>今日净增金币</small>
           <span class="kpi-num" id="coins-net">+0</span>
         </div>
         <div class="kpi-tile">
-          <small>折算金币时薪（活跃期）</small>
-          <span class="kpi-num cyan" id="coins-hr">0 /h</span>
+          <small>折算金币时薪</small>
+          <span class="kpi-num blue" id="coins-hr">0 /时</span>
         </div>
       </div>
       <div class="mode-list" id="mode-list"></div>
     </section>
 
-    <!-- Card 3: 7-Item Traffic-Light Environment Diagnostics -->
     <section class="card" aria-labelledby="c3-title">
       <div class="card-head">
-        <div>
-          <div class="card-kicker">03 · 环境红绿灯体检</div>
-          <h2 class="card-title" id="c3-title">一键自检与修复建议</h2>
-        </div>
-        <span style="font-size:12px;color:var(--muted)" id="diag-summary">7 项检查</span>
+        <h2 class="card-title" id="c3-title">环境体检</h2>
+        <span style="font-size:12px;color:var(--muted)" id="diag-summary">7 项正常</span>
       </div>
       <div class="diag-list" id="diag-list"></div>
     </section>
 
-    <!-- Card 4: Pure-Data Rule Pack & Recent Event Timeline -->
     <section class="card" aria-labelledby="c4-title">
       <div class="card-head">
-        <div>
-          <div class="card-kicker">04 · 纯数据热更与时间线</div>
-          <h2 class="card-title" id="c4-title">规则包版本与最近事件</h2>
-        </div>
+        <h2 class="card-title" id="c4-title">规则版本与动态</h2>
       </div>
       <div class="pack-banner">
-        <span>当前生效规则源：<span class="pack-ver" id="pack-ver">builtin</span></span>
-        <span style="font-size:12px;color:var(--muted)" id="pack-files">内置基准资源</span>
+        <span>当前规则：<span class="pack-ver" id="pack-ver">内置默认</span></span>
+        <span style="font-size:12px;color:var(--muted)" id="pack-files">免重装热更就绪</span>
       </div>
       <div class="timeline" id="timeline"></div>
     </section>
   </main>
-
-  <footer class="footer-note" id="footer-note">
-    仅绑定 127.0.0.1 本机只读接口 · 不写入任何磁盘或网络请求 · 每 3 秒自动刷新
-  </footer>
 </div>
 
 <script>
 let latestDashboard = null;
+const THEME_KEY = 'ma9_theme_mode';
+const sysLight = window.matchMedia ? window.matchMedia('(prefers-color-scheme: light)') : null;
+
+function applyThemeMode(mode, persist) {
+  const clean = ['light', 'dark', 'system'].includes(mode) ? mode : 'system';
+  if (persist) {
+    try { localStorage.setItem(THEME_KEY, clean); } catch (_) {}
+  }
+  const resolved = clean === 'system' ? ((sysLight && sysLight.matches) ? 'light' : 'dark') : clean;
+  document.documentElement.setAttribute('data-theme', resolved);
+  for (const btn of document.querySelectorAll('.theme-btn')) {
+    btn.classList.toggle('active', btn.dataset.mode === clean);
+  }
+}
+
+(function initThemeAndEmbed() {
+  const params = new URLSearchParams(window.location.search || '');
+  if (params.get('embed') === '1') {
+    document.body.classList.add('embed');
+  }
+  const urlTheme = params.get('theme');
+  let saved = 'system';
+  try { saved = localStorage.getItem(THEME_KEY) || 'system'; } catch (_) {}
+  applyThemeMode(urlTheme || saved, Boolean(urlTheme));
+  if (sysLight && sysLight.addEventListener) {
+    sysLight.addEventListener('change', () => {
+      let cur = 'system';
+      try { cur = localStorage.getItem(THEME_KEY) || 'system'; } catch (_) {}
+      if (cur === 'system') applyThemeMode('system', false);
+    });
+  }
+  for (const btn of document.querySelectorAll('.theme-btn')) {
+    btn.addEventListener('click', () => applyThemeMode(btn.dataset.mode, true));
+  }
+})();
+
+window.ma9SetTheme = function(mode) { applyThemeMode(mode, true); };
 
 function fmtInt(n) {
-  const v = Number(n || 0);
-  return v.toLocaleString('zh-CN');
+  return Number(n || 0).toLocaleString('zh-CN');
 }
 
 function renderModes(byMode) {
@@ -340,7 +411,7 @@ function renderDiagnostics(items) {
     const lamp = ['green', 'yellow', 'red'].includes(d.lamp) ? d.lamp : 'yellow';
     if (lamp === 'green') greens += 1;
     const box = document.createElement('div');
-    box.className = 'diag-item';
+    box.className = 'diag-item' + (lamp === 'red' ? ' err' : (lamp === 'yellow' ? ' warn' : ''));
     const top = document.createElement('div');
     top.className = 'diag-top';
     const name = document.createElement('span');
@@ -348,19 +419,24 @@ function renderDiagnostics(items) {
     const dot = document.createElement('span');
     dot.className = 'dot ' + lamp;
     const label = document.createElement('span');
-    label.textContent = d.label_zh || d.key;
+    label.textContent = d.label_zh || '';
     name.append(dot, label);
     const val = document.createElement('span');
     val.className = 'diag-val';
     val.textContent = d.value_zh || '';
     top.append(name, val);
-    const adv = document.createElement('div');
-    adv.className = 'diag-adv';
-    adv.textContent = d.advice_zh || '';
-    box.append(top, adv);
+    box.append(top);
+    if (lamp !== 'green' && d.advice_zh) {
+      const adv = document.createElement('div');
+      adv.className = 'diag-adv';
+      adv.textContent = d.advice_zh;
+      box.append(adv);
+    }
     host.append(box);
   }
-  document.getElementById('diag-summary').textContent = greens + ' / ' + (items || []).length + ' 项绿灯';
+  const total = (items || []).length;
+  document.getElementById('diag-summary').textContent =
+    greens === total ? (total + ' 项全部正常') : (greens + ' / ' + total + ' 项正常');
 }
 
 function renderTimeline(events) {
@@ -374,7 +450,7 @@ function renderTimeline(events) {
     t.textContent = '--:--:--';
     const body = document.createElement('div');
     body.className = 'tl-detail';
-    body.textContent = '暂无近期发车或自愈事件记录，启动任务后将实时滚动展示。';
+    body.textContent = '暂无运行记录，开始任务后实时更新。';
     empty.append(t, body);
     host.append(empty);
     return;
@@ -402,76 +478,73 @@ function renderTimeline(events) {
 function renderDashboard(d) {
   latestDashboard = d;
   const s = d.summary || {};
-  document.getElementById('active-mode').textContent = '当前模式 · ' + (s.active_mode_zh || '暂无运行任务');
+  document.getElementById('active-mode').textContent = s.active_mode_zh || '暂无运行任务';
   document.getElementById('phase-zh').textContent = s.phase_zh || '待命就绪';
-  document.getElementById('state-code').textContent = 'state: ' + (s.state_name || s.phase || 'idle');
   document.getElementById('batch-rounds').textContent = fmtInt(s.batch_rounds || 0);
   document.getElementById('today-rounds').textContent = fmtInt(s.today_rounds || 0);
 
   const ocr = d.ocr_perf || {};
   const pct = Math.round(Number(ocr.skip_ratio || 0) * 100);
-  document.getElementById('ocr-skip').textContent = pct + '% (' + fmtInt(ocr.skips || 0) + '帧)';
+  document.getElementById('ocr-skip').textContent = pct + '%';
 
-  const badge = document.getElementById('blue-badge');
-  const bDot = document.getElementById('blue-dot');
   const okBlue = s.zero_spend_verified !== false;
-  badge.className = okBlue ? 'shield-badge' : 'shield-badge warn';
-  bDot.className = okBlue ? 'dot green' : 'dot red';
+  document.getElementById('blue-badge').className = okBlue ? 'shield-badge' : 'shield-badge warn';
+  document.getElementById('blue-dot').className = okBlue ? 'dot green' : 'dot red';
   document.getElementById('blue-text').textContent = '蓝币 ' + (s.blue_badge_zh || '0 消耗已核账');
 
   const stop = s.last_stop || {};
-  const advBox = document.getElementById('advice-box');
   const lvl = stop.level_zh || '就绪';
-  advBox.className = 'advice-box' + (lvl === '出现异常' ? ' err' : (lvl === '自愈中' ? ' warn' : ''));
+  document.getElementById('advice-box').className =
+    'advice-box' + (lvl === '出现异常' ? ' err' : (lvl === '自愈中' ? ' warn' : ''));
   document.getElementById('advice-reason').textContent = '[' + lvl + '] ' + (stop.reason_zh || '');
-  document.getElementById('advice-next').textContent = '下一步：' + (stop.next_step_zh || '');
+  document.getElementById('advice-next').textContent = stop.next_step_zh || '';
 
-  document.getElementById('game-day').textContent = '游戏日 ' + (d.game_day || '--');
+  document.getElementById('game-day').textContent = d.game_day || '--';
   document.getElementById('coins-net').textContent = '+' + fmtInt(s.today_coins_net || 0);
-  document.getElementById('coins-hr').textContent = fmtInt(s.coins_per_hour || 0) + ' /h';
+  document.getElementById('coins-hr').textContent = fmtInt(s.coins_per_hour || 0) + ' /时';
   renderModes(s.by_mode);
   renderDiagnostics(d.diagnostics);
 
   const ov = d.overrides || {};
-  document.getElementById('pack-ver').textContent = ov.pack_version || 'builtin';
+  const ver = ov.pack_version || 'builtin';
+  document.getElementById('pack-ver').textContent = ver === 'builtin' ? '内置默认' : ver;
   if (!ov.valid) {
-    document.getElementById('pack-files').textContent = '校验异常，已回退内置基准';
+    document.getElementById('pack-files').textContent = '外部包异常，已回退默认';
   } else if (ov.active) {
-    document.getElementById('pack-files').textContent = '热覆盖生效 (' + fmtInt(ov.file_count || 0) + ' 个文件)';
+    document.getElementById('pack-files').textContent = '已生效 ' + fmtInt(ov.file_count || 0) + ' 项';
   } else {
-    document.getElementById('pack-files').textContent = '内置纯净基准资源';
+    document.getElementById('pack-files').textContent = '免重装热更就绪';
   }
   renderTimeline(d.timeline);
 }
 
 function buildDesensitizedSummary(d) {
-  if (!d) return 'MA9 诊断摘要：尚未获取到本机快照';
+  if (!d) return 'MA9 诊断摘要：暂无快照';
   const s = d.summary || {};
   const stop = s.last_stop || {};
   const ov = d.overrides || {};
   const ocr = d.ocr_perf || {};
   const diags = (d.diagnostics || []).map(x => {
     const icon = x.lamp === 'green' ? 'OK' : (x.lamp === 'yellow' ? 'WARN' : 'ERR');
-    return '[' + icon + '] ' + x.label_zh + ': ' + x.value_zh;
+    return '[' + icon + '] ' + x.label_zh + ': ' + x.value_zh + (x.advice_zh ? (' (' + x.advice_zh + ')') : '');
   }).join('\\n');
   return [
-    '=== MA9 脱敏诊断摘要（不含账号/会话/路径隐私） ===',
+    '=== MA9 脱敏诊断摘要 ===',
     '时间: ' + (d.generated_at || '--') + ' | 游戏日: ' + (d.game_day || '--'),
-    '阶段: ' + (s.active_mode_zh || '--') + ' / ' + (s.phase_zh || '--') + ' (' + (s.state_name || 'idle') + ')',
-    '零消费核账: 蓝币 ' + (s.blue_badge_zh || '--') + ' (变动 ' + (s.blue_tokens_delta ?? 0) + ')',
-    '今日战绩: ' + (s.today_rounds || 0) + ' 局 | 金币 +' + (s.today_coins_net || 0) + ' | 时薪 ' + (s.coins_per_hour || 0) + '/h',
-    '静止帧省电: OCR 调用 ' + (ocr.calls || 0) + ' 次 / 跳过 ' + (ocr.skips || 0) + ' 次',
-    '规则包版本: ' + (ov.pack_version || 'builtin') + ' (valid=' + Boolean(ov.valid) + ')',
-    '最近结论: [' + (stop.level_zh || '--') + '] ' + (stop.reason_zh || '--'),
-    '建议动作: ' + (stop.next_step_zh || '--'),
-    '--- 环境体检 ---',
+    '阶段: ' + (s.active_mode_zh || '--') + ' / ' + (s.phase_zh || '--') + ' [state=' + (s.state_name || 'idle') + ']',
+    '蓝币核账: ' + (s.blue_badge_zh || '--') + ' (delta=' + (s.blue_tokens_delta ?? 0) + ')',
+    '战绩: ' + (s.today_rounds || 0) + ' 局 | 金币 +' + (s.today_coins_net || 0) + ' | 时薪 ' + (s.coins_per_hour || 0) + '/h',
+    'OCR省电: calls=' + (ocr.calls || 0) + ' skips=' + (ocr.skips || 0),
+    '规则包: ' + (ov.pack_version || 'builtin') + ' (valid=' + Boolean(ov.valid) + ', files=' + (ov.file_count || 0) + ')',
+    '状态码: [' + (stop.level_zh || '--') + '] code=' + (stop.code || 'ready') + ' | ' + (stop.reason_zh || '--'),
+    '--- 体检明细 ---',
     diags
   ].join('\\n');
 }
 
-async function copyDiagnosticSummary() {
+async function copyDiagnosticSummary(ev) {
   const text = buildDesensitizedSummary(latestDashboard);
-  const btn = document.getElementById('btn-copy');
+  const btn = ev.currentTarget;
   let ok = false;
   if (navigator.clipboard && navigator.clipboard.writeText) {
     try { await navigator.clipboard.writeText(text); ok = true; } catch (_) {}
@@ -486,27 +559,31 @@ async function copyDiagnosticSummary() {
     try { ok = document.execCommand('copy'); } catch (_) {}
     area.remove();
   }
-  btn.textContent = ok ? '已复制脱敏摘要' : '复制失败，请手动全选';
-  setTimeout(() => { btn.textContent = '复制脱敏诊断摘要'; }, 2000);
+  btn.textContent = ok ? '已复制摘要' : '复制失败';
+  setTimeout(() => { btn.textContent = '复制脱敏诊断摘要'; }, 1800);
 }
 
 async function refresh() {
-  const dot = document.getElementById('conn-dot');
-  const txt = document.getElementById('conn-text');
   try {
     const resp = await fetch('/api/dashboard', { cache: 'no-store' });
     if (!resp.ok) throw new Error('HTTP ' + resp.status);
     const data = await resp.json();
     renderDashboard(data);
-    dot.className = 'dot green';
-    txt.textContent = '本机已同步 ' + (data.generated_at ? data.generated_at.slice(11) : '');
+    const stamp = '已更新 ' + (data.generated_at ? data.generated_at.slice(11) : '');
+    document.getElementById('conn-dot').className = 'dot green';
+    document.getElementById('conn-text').textContent = stamp;
+    document.getElementById('emb-dot').className = 'dot green';
+    document.getElementById('emb-text').textContent = stamp;
   } catch (_) {
-    dot.className = 'dot yellow';
-    txt.textContent = '连接断开 · 显示上次快照';
+    document.getElementById('conn-dot').className = 'dot yellow';
+    document.getElementById('conn-text').textContent = '未连接';
+    document.getElementById('emb-dot').className = 'dot yellow';
+    document.getElementById('emb-text').textContent = '未连接';
   }
 }
 
 document.getElementById('btn-copy').addEventListener('click', copyDiagnosticSummary);
+document.getElementById('btn-copy-embed').addEventListener('click', copyDiagnosticSummary);
 refresh();
 setInterval(refresh, 3000);
 </script>

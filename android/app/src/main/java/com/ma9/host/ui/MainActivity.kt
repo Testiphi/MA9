@@ -8,14 +8,16 @@ import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.media.projection.MediaProjectionManager
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.View
+import android.webkit.WebView
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -24,6 +26,8 @@ import androidx.core.content.ContextCompat
 import com.ma9.host.Ma9Application
 import com.ma9.host.R
 import com.ma9.host.input.Ma9AccessibilityService
+import com.ma9.host.overlay.OverlayPrefs
+import com.ma9.host.overlay.OverlayTheme
 import com.ma9.host.runtime.AssetBundleExtractor
 import com.ma9.host.runtime.EmergencyStopBus
 import com.ma9.host.runtime.HostRunState
@@ -35,43 +39,62 @@ import java.io.File
 import java.util.concurrent.Executors
 
 /**
- * MVP Phase 1 control console with live 5-state status banner, instant Toast feedback,
- * and synchronized Pause / Resume / Restart / Emergency Stop controls.
+ * Open-Beta dual-theme Android host main screen:
+ *   - Non-root out-of-the-box readiness (Overlay + Accessibility + MediaProjection) & 8-channel picker;
+ *   - 3 flagship pure-engine entries on the primary screen + collapsible experimental fold;
+ *   - Dual-channel pure-data rule-pack hot-updater + loopback-only LocalDashboardWebView.
  */
 class MainActivity : AppCompatActivity() {
 
+    private lateinit var rootScroll: ScrollView
     private lateinit var cardRunState: LinearLayout
+    private lateinit var cardPermissions: LinearLayout
+    private lateinit var cardFlagships: LinearLayout
+    private lateinit var cardRulePack: LinearLayout
+    private lateinit var cardDashboardWeb: LinearLayout
+    private lateinit var panelExperimental: LinearLayout
+
     private lateinit var tvRunStateTitle: TextView
     private lateinit var tvRunStateDetail: TextView
     private lateinit var tvPermissionSummary: TextView
+    private lateinit var tvChannelSummary: TextView
+    private lateinit var tvShizukuOptional: TextView
+    private lateinit var tvRulePackStatus: TextView
     private lateinit var tvLogOutput: TextView
+
     private lateinit var cbInspectOnly: CheckBox
     private lateinit var cbIncludeClub: CheckBox
     private lateinit var cbIncludePass: CheckBox
+    private lateinit var etRuleMirrorUrl: EditText
     private lateinit var etWebhookUrl: EditText
     private lateinit var etWebhookSecret: EditText
 
+    private lateinit var btnThemeLight: Button
+    private lateinit var btnThemeDark: Button
+    private lateinit var btnThemeSystem: Button
     private lateinit var btnScreenProbe: Button
     private lateinit var btnFreeRewards: Button
     private lateinit var btnTreasureHunt: Button
     private lateinit var btnLatencyProbe: Button
     private lateinit var btnLootDryRun: Button
     private lateinit var btnLootRaceOne: Button
+    private lateinit var btnMpTrialLive: Button
+    private lateinit var btnMpClassicLive: Button
     private lateinit var btnPauseResume: Button
     private lateinit var btnRestartLast: Button
     private lateinit var btnEmergencyStop: Button
+    private lateinit var btnToggleExperimental: Button
+
+    private var dashboardWebView: WebView? = null
+    private var localDashboardPort: Int = 0
+    private var latestChannelSync: JSONObject = JSONObject()
 
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private val logLines = ArrayDeque<String>()
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (!granted) {
-            appendLog("[权限] 未授予通知权限，状态栏急停按钮可能被系统折叠")
-        }
-        launchMediaProjectionPrompt()
-    }
+    ) { _ -> launchMediaProjectionPrompt() }
 
     private val projectionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -87,12 +110,32 @@ class MainActivity : AppCompatActivity() {
             } else {
                 startService(svc)
             }
-            appendLog("[权限] 已获取 MediaProjection 授权，正在启动悬浮控制台（请手动切至游戏使用，不自动跳转）...")
-            Toast.makeText(this, "悬浮控制台启动中，请手动切回游戏操作", Toast.LENGTH_LONG).show()
-        } else {
-            appendLog("[权限] 用户取消了录屏授权")
+            Toast.makeText(this, "悬浮窗已启动，请切回游戏点开始", Toast.LENGTH_LONG).show()
         }
         refreshPermissions()
+    }
+
+    private val rulePackFileLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            Toast.makeText(this, "正在校验并导入规则包...", Toast.LENGTH_SHORT).show()
+            ioExecutor.execute {
+                runCatching {
+                    AssetBundleExtractor(this).ensurePrepared()
+                    val res = HostChannelAndRulesHelper.importRulePackFromUri(this, dataRootPath(), uri)
+                    runOnUiThread {
+                        Toast.makeText(this, res.optString("message_zh", "导入结束"), Toast.LENGTH_LONG).show()
+                        renderRulePackStatus(res.optJSONObject("status"))
+                        dashboardWebView?.reload()
+                    }
+                }.onFailure { err ->
+                    runOnUiThread {
+                        Toast.makeText(this, "导入失败：${err.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
     }
 
     private val logListener: (String) -> Unit = { line ->
@@ -115,35 +158,58 @@ class MainActivity : AppCompatActivity() {
     }
 
     private val shizukuStatusListener: () -> Unit = {
-        runOnUiThread {
-            refreshPermissions()
-        }
+        runOnUiThread { refreshPermissions() }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
+        rootScroll = findViewById(R.id.rootScroll)
         cardRunState = findViewById(R.id.cardRunState)
+        cardPermissions = findViewById(R.id.cardPermissions)
+        cardFlagships = findViewById(R.id.cardFlagships)
+        cardRulePack = findViewById(R.id.cardRulePack)
+        cardDashboardWeb = findViewById(R.id.cardDashboardWeb)
+        panelExperimental = findViewById(R.id.panelExperimental)
+
         tvRunStateTitle = findViewById(R.id.tvRunStateTitle)
         tvRunStateDetail = findViewById(R.id.tvRunStateDetail)
         tvPermissionSummary = findViewById(R.id.tvPermissionSummary)
+        tvChannelSummary = findViewById(R.id.tvChannelSummary)
+        tvShizukuOptional = findViewById(R.id.tvShizukuOptional)
+        tvRulePackStatus = findViewById(R.id.tvRulePackStatus)
         tvLogOutput = findViewById(R.id.tvLogOutput)
+
         cbInspectOnly = findViewById(R.id.cbInspectOnly)
         cbIncludeClub = findViewById(R.id.cbIncludeClub)
         cbIncludePass = findViewById(R.id.cbIncludePass)
+        etRuleMirrorUrl = findViewById(R.id.etRuleMirrorUrl)
         etWebhookUrl = findViewById(R.id.etWebhookUrl)
         etWebhookSecret = findViewById(R.id.etWebhookSecret)
 
+        btnThemeLight = findViewById(R.id.btnThemeLight)
+        btnThemeDark = findViewById(R.id.btnThemeDark)
+        btnThemeSystem = findViewById(R.id.btnThemeSystem)
         btnScreenProbe = findViewById(R.id.btnScreenProbe)
         btnFreeRewards = findViewById(R.id.btnFreeRewards)
         btnTreasureHunt = findViewById(R.id.btnTreasureHunt)
         btnLatencyProbe = findViewById(R.id.btnLatencyProbe)
         btnLootDryRun = findViewById(R.id.btnLootDryRun)
         btnLootRaceOne = findViewById(R.id.btnLootRaceOne)
+        btnMpTrialLive = findViewById(R.id.btnMpTrialLive)
+        btnMpClassicLive = findViewById(R.id.btnMpClassicLive)
         btnPauseResume = findViewById(R.id.btnPauseResume)
         btnRestartLast = findViewById(R.id.btnRestartLast)
         btnEmergencyStop = findViewById(R.id.btnEmergencyStop)
+        btnToggleExperimental = findViewById(R.id.btnToggleExperimental)
+
+        val webSlot = findViewById<LinearLayout>(R.id.webDashboardSlot)
+        runCatching {
+            val wv = LocalDashboardWebView.create(this, heightDp = 420f)
+            webSlot.addView(wv)
+            dashboardWebView = wv
+        }
 
         val prefs = getSharedPreferences(Ma9Application.PREFS_NAME, MODE_PRIVATE)
         cbIncludeClub.isChecked = prefs.getBoolean(Ma9Application.KEY_INCLUDE_CLUB, false)
@@ -155,67 +221,42 @@ class MainActivity : AppCompatActivity() {
             prefs.edit().putBoolean(Ma9Application.KEY_INCLUDE_PASS, checked).apply()
         }
 
-        findViewById<Button>(R.id.btnGrantOverlay).setOnClickListener {
-            val intent = Intent(
-                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                Uri.parse("package:$packageName"),
-            )
-            startActivity(intent)
+        btnThemeLight.setOnClickListener { switchTheme(OverlayPrefs.THEME_LIGHT) }
+        btnThemeDark.setOnClickListener { switchTheme(OverlayPrefs.THEME_DARK) }
+        btnThemeSystem.setOnClickListener { switchTheme(OverlayPrefs.THEME_SYSTEM) }
+
+        tvChannelSummary.setOnClickListener {
+            HostChannelAndRulesHelper.showChannelPicker(this, latestChannelSync) { pkg ->
+                ioExecutor.execute {
+                    val updated = PythonBridge.selectTargetChannel(dataRootPath(), pkg)
+                    runOnUiThread {
+                        latestChannelSync = updated
+                        tvChannelSummary.text = HostChannelAndRulesHelper.formatChannelSummary(updated)
+                        dashboardWebView?.reload()
+                    }
+                }
+            }
         }
 
+        findViewById<Button>(R.id.btnGrantOverlay).setOnClickListener {
+            startActivity(
+                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:$packageName"))
+            )
+        }
         findViewById<Button>(R.id.btnGrantAccessibility).setOnClickListener {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }
-
-        findViewById<Button>(R.id.btnGrantShizuku).setOnClickListener {
-            val sz = Ma9Application.shizukuBackend
-            appendLog("[Shizuku] ${sz.diagnosticSummary()}")
-            when {
-                !sz.isBinderAlive() -> {
-                    Toast.makeText(this, "未检测到运行中的 Shizuku 服务，请先在 Shizuku / Scene 中启动", Toast.LENGTH_LONG).show()
-                    appendLog("[Shizuku] 未检测到运行中的 Shizuku 服务")
-                }
-                sz.isReady() -> {
-                    Toast.makeText(this, "Shizuku 多指服务已就绪（${sz.statusLabel()}）", Toast.LENGTH_SHORT).show()
-                    appendLog("[Shizuku] ${sz.statusLabel()}")
-                }
-                sz.hasPermission() -> {
-                    sz.ensureBound(force = true)
-                    Toast.makeText(this, "Shizuku 已授权，正在绑定多指服务...", Toast.LENGTH_SHORT).show()
-                    appendLog("[Shizuku] 正在绑定三槽多指 UserService...")
-                }
-                sz.shouldShowRationale() -> {
-                    Toast.makeText(this, "请在 Shizuku「已授权应用」中手动开启 MA9", Toast.LENGTH_LONG).show()
-                    if (!sz.openShizukuManagerApp()) {
-                        sz.requestPermission()
-                    }
-                }
-                else -> {
-                    if (Ma9ForegroundService.isProjectionReady) {
-                        startService(
-                            Intent(this, Ma9ForegroundService::class.java).apply {
-                                action = Ma9ForegroundService.ACTION_TEMP_HIDE_OVERLAY
-                            }
-                        )
-                    }
-                    window.decorView.postDelayed({ sz.requestPermission() }, 120L)
-                    Toast.makeText(this, "已发起 Shizuku 授权请求（长按此键可直开 Shizuku）", Toast.LENGTH_LONG).show()
-                }
-            }
-            refreshPermissions()
-        }
+        findViewById<Button>(R.id.btnGrantShizuku).setOnClickListener { handleShizukuClick() }
         findViewById<Button>(R.id.btnGrantShizuku).setOnLongClickListener {
-            val ok = Ma9Application.shizukuBackend.openShizukuManagerApp()
-            if (!ok) {
-                Toast.makeText(this, "未找到 Shizuku 管理器应用", Toast.LENGTH_SHORT).show()
+            if (!Ma9Application.shizukuBackend.openShizukuManagerApp()) {
+                Toast.makeText(this, "未安装 Shizuku", Toast.LENGTH_SHORT).show()
             }
             true
         }
 
         findViewById<Button>(R.id.btnStartProjection).setOnClickListener {
             if (!Settings.canDrawOverlays(this)) {
-                Toast.makeText(this, "请先授予悬浮窗权限", Toast.LENGTH_SHORT).show()
-                appendLog("[权限] 请先授予悬浮窗权限")
+                Toast.makeText(this, "请先点「1.悬浮窗」开启悬浮窗权限", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -230,108 +271,156 @@ class MainActivity : AppCompatActivity() {
 
         findViewById<Button>(R.id.btnToggleOverlayConsole).setOnClickListener {
             if (!Ma9ForegroundService.isProjectionReady) {
-                Toast.makeText(this, "请先点击「启动录屏」开启悬浮控制台", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "请先点「3.启动悬浮窗」", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
-            val svc = Intent(this, Ma9ForegroundService::class.java).apply {
-                action = Ma9ForegroundService.ACTION_TOGGLE_OVERLAY_CONSOLE
-            }
-            startService(svc)
-        }
-
-        btnScreenProbe.setOnClickListener {
-            launchTaskWithFeedback("screen_probe", JSONObject())
-        }
-
-        btnFreeRewards.setOnClickListener {
-            val mode = if (cbInspectOnly.isChecked) "inspect" else "claim"
-            val params = JSONObject()
-                .put("mode", mode)
-                .put("include_club", cbIncludeClub.isChecked)
-                .put("include_pass", cbIncludePass.isChecked)
-                .put("account_conflict_policy", OverlayConfigStore(this).accountConflictPolicy)
-            launchTaskWithFeedback("free_rewards", params)
-        }
-
-        btnTreasureHunt.setOnClickListener {
-            val mode = if (cbInspectOnly.isChecked) "inspect" else "run"
-            launchTaskWithFeedback(
-                "treasure_hunt",
-                JSONObject()
-                    .put("mode", mode)
-                    .put("account_conflict_policy", OverlayConfigStore(this).accountConflictPolicy),
+            startService(
+                Intent(this, Ma9ForegroundService::class.java).apply {
+                    action = Ma9ForegroundService.ACTION_TOGGLE_OVERLAY_CONSOLE
+                }
             )
         }
 
-        btnLatencyProbe.setOnClickListener {
-            launchTaskWithFeedback("latency_probe", JSONObject().put("samples", 12))
-        }
-
+        // 3 Flagship Core Buttons (Non-root Accessibility ready!)
         btnLootDryRun.setOnClickListener {
             val mode = if (cbInspectOnly.isChecked) "inspect" else "select"
             launchTaskWithFeedback(
                 "daily_loot",
-                JSONObject()
-                    .put("mode", mode)
-                    .put("rounds", 1)
+                JSONObject().put("mode", mode).put("rounds", 1)
+                    .put("account_conflict_policy", OverlayConfigStore(this).accountConflictPolicy),
+            )
+        }
+        btnLootRaceOne.setOnClickListener {
+            launchTaskWithFeedback(
+                "daily_loot",
+                JSONObject().put("mode", "race").put("rounds", -1)
+                    .put("account_conflict_policy", OverlayConfigStore(this).accountConflictPolicy),
+            )
+        }
+        btnMpTrialLive.setOnClickListener {
+            launchTaskWithFeedback(
+                "multiplayer",
+                JSONObject().put("mode", "race").put("event", "trial").put("rounds", 1)
+                    .put("account_conflict_policy", OverlayConfigStore(this).accountConflictPolicy),
+            )
+        }
+        btnMpClassicLive.setOnClickListener {
+            launchTaskWithFeedback(
+                "multiplayer",
+                JSONObject().put("mode", "race").put("event", "classic").put("rounds", 1)
                     .put("account_conflict_policy", OverlayConfigStore(this).accountConflictPolicy),
             )
         }
 
-        btnLootRaceOne.setOnClickListener {
-            if (!Ma9Application.shizukuBackend.isReady()) {
-                Toast.makeText(this, "请先点「Shizuku」完成多指授权后再开启实车驾驶", Toast.LENGTH_LONG).show()
-                appendLog("[车辆战利品] 未检测到 Shizuku 多指就绪，已阻止发车")
-                return@setOnClickListener
+        // Rule Pack Dual-Channel Hot-Update Controls
+        findViewById<Button>(R.id.btnPullOnlineRules).setOnClickListener {
+            val customUrl = etRuleMirrorUrl.text.toString().trim()
+            Toast.makeText(this, "正在检查在线规则更新...", Toast.LENGTH_SHORT).show()
+            ioExecutor.execute {
+                runCatching {
+                    AssetBundleExtractor(this).ensurePrepared()
+                    val res = PythonBridge.pullOnlineRulePack(dataRootPath(), customUrl)
+                    runOnUiThread {
+                        Toast.makeText(this, res.optString("message_zh", "检查完成"), Toast.LENGTH_LONG).show()
+                        renderRulePackStatus(res.optJSONObject("status"))
+                        dashboardWebView?.reload()
+                    }
+                }.onFailure { err ->
+                    runOnUiThread { Toast.makeText(this, "更新失败：${err.message}", Toast.LENGTH_SHORT).show() }
+                }
             }
+        }
+        findViewById<Button>(R.id.btnImportLocalRules).setOnClickListener {
+            rulePackFileLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+        }
+        findViewById<Button>(R.id.btnResetBuiltinRules).setOnClickListener {
+            ioExecutor.execute {
+                runCatching {
+                    val res = PythonBridge.resetRulePack(dataRootPath())
+                    runOnUiThread {
+                        Toast.makeText(this, res.optString("message_zh", "已恢复默认"), Toast.LENGTH_SHORT).show()
+                        renderRulePackStatus(res.optJSONObject("status"))
+                        dashboardWebView?.reload()
+                    }
+                }
+            }
+        }
+        findViewById<Button>(R.id.btnSaveRuleMirror).setOnClickListener {
+            val url = etRuleMirrorUrl.text.toString().trim()
+            ioExecutor.execute {
+                runCatching {
+                    val res = PythonBridge.saveRuleMirrorUrl(dataRootPath(), url)
+                    runOnUiThread {
+                        Toast.makeText(this, res.optString("message_zh", "已保存"), Toast.LENGTH_SHORT).show()
+                        renderRulePackStatus(res.optJSONObject("status"))
+                    }
+                }
+            }
+        }
+
+        findViewById<Button>(R.id.btnRefreshDashboard).setOnClickListener {
+            dashboardWebView?.reload()
+        }
+
+        btnToggleExperimental.setOnClickListener {
+            val expand = panelExperimental.visibility != View.VISIBLE
+            panelExperimental.visibility = if (expand) View.VISIBLE else View.GONE
+            btnToggleExperimental.text = if (expand) "收起更多 / 实验功能 ▴" else "更多 / 实验功能 ▾"
+        }
+
+        // Experimental / Secondary Tasks
+        btnScreenProbe.setOnClickListener { launchTaskWithFeedback("screen_probe", JSONObject()) }
+        btnFreeRewards.setOnClickListener {
+            val mode = if (cbInspectOnly.isChecked) "inspect" else "claim"
             launchTaskWithFeedback(
-                "daily_loot",
-                JSONObject()
-                    .put("mode", "race")
-                    .put("rounds", 1)
+                "free_rewards",
+                JSONObject().put("mode", mode)
+                    .put("include_club", cbIncludeClub.isChecked)
+                    .put("include_pass", cbIncludePass.isChecked)
                     .put("account_conflict_policy", OverlayConfigStore(this).accountConflictPolicy),
             )
+        }
+        btnTreasureHunt.setOnClickListener {
+            val mode = if (cbInspectOnly.isChecked) "inspect" else "run"
+            launchTaskWithFeedback(
+                "treasure_hunt",
+                JSONObject().put("mode", mode)
+                    .put("account_conflict_policy", OverlayConfigStore(this).accountConflictPolicy),
+            )
+        }
+        btnLatencyProbe.setOnClickListener {
+            launchTaskWithFeedback("latency_probe", JSONObject().put("samples", 12))
         }
 
         btnPauseResume.setOnClickListener {
-            val svc = Intent(this, Ma9ForegroundService::class.java).apply {
+            startService(Intent(this, Ma9ForegroundService::class.java).apply {
                 action = Ma9ForegroundService.ACTION_PAUSE_OR_RESUME
-            }
-            startService(svc)
+            })
         }
-
         btnRestartLast.setOnClickListener {
-            val snap = Ma9ForegroundService.currentSnapshot
-            val lastLbl = snap.lastTaskLabel
-            if (lastLbl.isEmpty()) {
-                Toast.makeText(this, "暂无上次任务记录", Toast.LENGTH_SHORT).show()
+            if (Ma9ForegroundService.currentSnapshot.lastTaskLabel.isEmpty()) {
+                Toast.makeText(this, "暂无上次记录", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
-            Toast.makeText(this, "↻ 已触发重新开始：$lastLbl（不自动跳转）", Toast.LENGTH_SHORT).show()
-            val svc = Intent(this, Ma9ForegroundService::class.java).apply {
+            startService(Intent(this, Ma9ForegroundService::class.java).apply {
                 action = Ma9ForegroundService.ACTION_RESTART_LAST
-            }
-            startService(svc)
+            })
         }
-
         btnEmergencyStop.setOnClickListener {
             EmergencyStopBus.triggerStop("main_activity_stop")
-            Toast.makeText(this, "已发送停止指令，正在安全收尾...", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "正在安全停止...", Toast.LENGTH_SHORT).show()
         }
 
-        findViewById<Button>(R.id.btnSaveWebhook).setOnClickListener {
-            saveWebhookSettings()
-        }
-
+        findViewById<Button>(R.id.btnSaveWebhook).setOnClickListener { saveWebhookSettings() }
         findViewById<Button>(R.id.btnMockWechat).setOnClickListener {
             launchTaskWithFeedback("webhook_test", JSONObject().put("local_simulation", true))
         }
-
         findViewById<Button>(R.id.btnTestWebhook).setOnClickListener {
             launchTaskWithFeedback("webhook_test", JSONObject().put("dry_run", false))
         }
 
-        loadWebhookSettings()
+        applyHostTheme()
+        bootstrapPythonPanels()
     }
 
     override fun onStart() {
@@ -349,14 +438,15 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         if (Ma9ForegroundService.isProjectionReady) {
-            startService(
-                Intent(this, Ma9ForegroundService::class.java).apply {
-                    action = Ma9ForegroundService.ACTION_RESTORE_OVERLAY
-                }
-            )
+            startService(Intent(this, Ma9ForegroundService::class.java).apply {
+                action = Ma9ForegroundService.ACTION_RESTORE_OVERLAY
+            })
         }
         Ma9Application.shizukuBackend.refreshOnForeground()
+        applyHostTheme()
         refreshPermissions()
+        refreshChannelsAsync()
+        dashboardWebView?.reload()
     }
 
     override fun onStop() {
@@ -366,13 +456,105 @@ class MainActivity : AppCompatActivity() {
         super.onStop()
     }
 
+    private fun switchTheme(mode: String) {
+        val op = OverlayPrefs(this)
+        op.themeMode = mode
+        applyHostTheme()
+        LocalDashboardWebView.syncTheme(dashboardWebView, op.themeMode)
+        if (Ma9ForegroundService.isProjectionReady) {
+            startService(Intent(this, Ma9ForegroundService::class.java).apply {
+                action = Ma9ForegroundService.ACTION_REFRESH_THEME
+            })
+        }
+    }
+
+    private fun applyHostTheme() {
+        OverlayTheme.sync(this)
+        val mode = OverlayPrefs(this).themeMode
+        val light = OverlayTheme.isLight
+        val pageBg = Color.parseColor(if (light) "#F4F6F9" else "#111418")
+        val textPri = OverlayTheme.color(OverlayTheme.TEXT_PRIMARY)
+        val textMut = OverlayTheme.color(OverlayTheme.TEXT_MUTED)
+
+        rootScroll.setBackgroundColor(pageBg)
+        for (card in listOf(cardPermissions, cardFlagships, cardRulePack, cardDashboardWeb, panelExperimental)) {
+            card.background = OverlayTheme.roundedBg(this, OverlayTheme.BG_CARD, 12f, OverlayTheme.BORDER_SUBTLE, 1f)
+        }
+        for (id in listOf(
+            R.id.tvBrandTitle, R.id.tvPermHeader, R.id.tvFlagshipHeader,
+            R.id.tvRuleHeader, R.id.tvWebHeader, R.id.tvChannelSummary,
+        )) {
+            findViewById<TextView>(id).setTextColor(textPri)
+        }
+        for (id in listOf(
+            R.id.tvQuickSteps, R.id.tvPermissionSummary, R.id.tvShizukuOptional,
+            R.id.tvDescPreview, R.id.tvDescLoot, R.id.tvDescMp, R.id.tvRulePackStatus,
+        )) {
+            findViewById<TextView>(id).setTextColor(textMut)
+        }
+        tvLogOutput.background = OverlayTheme.roundedBg(this, OverlayTheme.BG_WELL, 8f, OverlayTheme.BORDER_SUBTLE, 1f)
+        tvLogOutput.setTextColor(textPri)
+
+        val activeTint = ColorStateList.valueOf(OverlayTheme.color(OverlayTheme.ACCENT_PRIMARY))
+        val idleTint = ColorStateList.valueOf(OverlayTheme.color(OverlayTheme.BTN_SECONDARY))
+        val idleFg = OverlayTheme.color(OverlayTheme.TEXT_PRIMARY)
+        for ((btn, key) in listOf(
+            btnThemeLight to OverlayPrefs.THEME_LIGHT,
+            btnThemeDark to OverlayPrefs.THEME_DARK,
+            btnThemeSystem to OverlayPrefs.THEME_SYSTEM,
+        )) {
+            val active = mode == key
+            btn.backgroundTintList = if (active) activeTint else idleTint
+            btn.setTextColor(if (active) Color.WHITE else idleFg)
+        }
+        for (secId in listOf(
+            R.id.btnGrantOverlay, R.id.btnGrantAccessibility, R.id.btnToggleOverlayConsole,
+            R.id.btnGrantShizuku, R.id.btnLootDryRun, R.id.btnPullOnlineRules,
+            R.id.btnImportLocalRules, R.id.btnResetBuiltinRules, R.id.btnSaveRuleMirror,
+            R.id.btnRefreshDashboard, R.id.btnToggleExperimental,
+        )) {
+            findViewById<Button>(secId).apply {
+                backgroundTintList = idleTint
+                setTextColor(idleFg)
+            }
+        }
+        etRuleMirrorUrl.setTextColor(textPri)
+        etRuleMirrorUrl.setHintTextColor(textMut)
+        renderStatusBanner(Ma9ForegroundService.currentSnapshot)
+    }
+
+    private fun handleShizukuClick() {
+        val sz = Ma9Application.shizukuBackend
+        when {
+            !sz.isBinderAlive() ->
+                Toast.makeText(this, "未开启 Shizuku（免 Root 无障碍已可直接开跑）", Toast.LENGTH_LONG).show()
+            sz.isReady() ->
+                Toast.makeText(this, "Shizuku 多指加速已启用", Toast.LENGTH_SHORT).show()
+            sz.hasPermission() -> {
+                sz.ensureBound(force = true)
+                Toast.makeText(this, "正在连接 Shizuku 加速...", Toast.LENGTH_SHORT).show()
+            }
+            sz.shouldShowRationale() -> {
+                Toast.makeText(this, "请在 Shizuku 应用中勾选 MA9", Toast.LENGTH_LONG).show()
+                if (!sz.openShizukuManagerApp()) sz.requestPermission()
+            }
+            else -> {
+                if (Ma9ForegroundService.isProjectionReady) {
+                    startService(Intent(this, Ma9ForegroundService::class.java).apply {
+                        action = Ma9ForegroundService.ACTION_TEMP_HIDE_OVERLAY
+                    })
+                }
+                window.decorView.postDelayed({ sz.requestPermission() }, 120L)
+            }
+        }
+        refreshPermissions()
+    }
+
     private fun syncExistingLogs() {
         val existing = Ma9ForegroundService.getRecentLogs()
         if (existing.isNotEmpty()) {
             logLines.clear()
-            for (line in existing) {
-                logLines.addLast(line)
-            }
+            for (line in existing) logLines.addLast(line)
             renderLogText()
         }
     }
@@ -386,101 +568,82 @@ class MainActivity : AppCompatActivity() {
         val label = Ma9ForegroundService.taskLabelOf(taskId, params)
         val snap = Ma9ForegroundService.currentSnapshot
         if (taskId != "webhook_test" && !snap.projectionReady) {
-            Toast.makeText(this, "请先点击「启动录屏悬浮」", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "请先点「3.启动悬浮窗」", Toast.LENGTH_SHORT).show()
             return
         }
         if (taskId in setOf("free_rewards", "treasure_hunt", "daily_loot", "daily_events", "season_events", "multiplayer", "gauntlet") &&
             params.optString("mode") != "inspect" &&
             !Ma9Application.inputRouter.isReady()
         ) {
-            Toast.makeText(this, "请先授权 Shizuku 或开启无障碍服务", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "请先点「2.无障碍」开启无障碍服务", Toast.LENGTH_SHORT).show()
             return
         }
         if (snap.state == HostRunState.RUNNING || snap.state == HostRunState.PAUSED) {
-            Toast.makeText(this, "当前任务尚未停止，请先点「■ 停止」", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "请先点「■ 停止」结束当前任务", Toast.LENGTH_SHORT).show()
             return
         }
         if (snap.state == HostRunState.STOPPING) {
-            Toast.makeText(this, "正在收尾上一任务，请稍候 1 秒后再点", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "正在收尾，请稍候 1 秒", Toast.LENGTH_SHORT).show()
             return
         }
-        val hint = when {
-            params.optBoolean("local_simulation") -> "正在本地模拟微信推送，不联网"
-            taskId == "webhook_test" -> "▶ 正在发送推送测试..."
-            else -> "▶ 已启动：$label（不自动跳端，建议切回游戏并在悬浮窗内操作）"
-        }
-        Toast.makeText(this, hint, Toast.LENGTH_SHORT).show()
-        val svc = Intent(this, Ma9ForegroundService::class.java).apply {
+        Toast.makeText(this, "▶ 已启动：$label（请切回游戏查看）", Toast.LENGTH_SHORT).show()
+        startService(Intent(this, Ma9ForegroundService::class.java).apply {
             action = Ma9ForegroundService.ACTION_RUN_TASK
             putExtra(Ma9ForegroundService.EXTRA_TASK_ID, taskId)
             putExtra(Ma9ForegroundService.EXTRA_PARAMS_JSON, params.toString())
-        }
-        startService(svc)
+        })
     }
 
     private fun renderStatusBanner(snap: Ma9ForegroundService.StatusSnapshot) {
         val canStart = snap.state == HostRunState.IDLE || snap.state == HostRunState.STOPPED
-        btnScreenProbe.isEnabled = canStart
-        btnFreeRewards.isEnabled = canStart
-        btnTreasureHunt.isEnabled = canStart
-        btnLatencyProbe.isEnabled = canStart
-        btnLootDryRun.isEnabled = canStart
-        btnLootRaceOne.isEnabled = canStart
+        for (btn in listOf(
+            btnScreenProbe, btnFreeRewards, btnTreasureHunt, btnLatencyProbe,
+            btnLootDryRun, btnLootRaceOne, btnMpTrialLive, btnMpClassicLive,
+        )) {
+            btn.isEnabled = canStart
+        }
 
         val hasLast = !snap.lastTaskId.isNullOrBlank()
         btnRestartLast.isEnabled = canStart && hasLast
-        btnRestartLast.text = if (hasLast) "↻ 重开：${snap.lastTaskLabel.take(4)}" else "↻ 重开上次"
+        btnRestartLast.text = if (hasLast) "↻ ${snap.lastTaskLabel.take(4)}" else "↻ 重开"
 
-        when (snap.state) {
-            HostRunState.IDLE -> {
-                cardRunState.setBackgroundColor(Color.parseColor("#1E293B"))
-                tvRunStateTitle.text = if (snap.projectionReady) "● 待命（录屏已就绪，可启动任务）" else "● 待命（尚未启动录屏悬浮）"
-                tvRunStateTitle.setTextColor(Color.parseColor("#E2E8F0"))
-                btnPauseResume.isEnabled = false
-                btnPauseResume.text = "⏸ 暂停"
-                btnEmergencyStop.isEnabled = false
-                btnEmergencyStop.text = "■ 停止"
-            }
-            HostRunState.RUNNING -> {
-                cardRunState.setBackgroundColor(Color.parseColor("#064E3B"))
-                tvRunStateTitle.text = "● 运行中：${snap.activeTaskLabel}"
-                tvRunStateTitle.setTextColor(Color.parseColor("#6EE7B7"))
-                btnPauseResume.isEnabled = true
-                btnPauseResume.text = "⏸ 暂停"
-                btnPauseResume.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#D97706"))
-                btnEmergencyStop.isEnabled = true
-                btnEmergencyStop.text = "■ 停止"
-            }
-            HostRunState.PAUSED -> {
-                cardRunState.setBackgroundColor(Color.parseColor("#78350F"))
-                tvRunStateTitle.text = "● 已暂停：${snap.activeTaskLabel}"
-                tvRunStateTitle.setTextColor(Color.parseColor("#FDE68A"))
-                btnPauseResume.isEnabled = true
-                btnPauseResume.text = "▶ 继续"
-                btnPauseResume.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#059669"))
-                btnEmergencyStop.isEnabled = true
-                btnEmergencyStop.text = "■ 停止"
-            }
-            HostRunState.STOPPING -> {
-                cardRunState.setBackgroundColor(Color.parseColor("#7C2D12"))
-                tvRunStateTitle.text = "● 正在安全停止..."
-                tvRunStateTitle.setTextColor(Color.parseColor("#FDBA74"))
-                btnPauseResume.isEnabled = false
-                btnPauseResume.text = "⏸ 暂停"
-                btnEmergencyStop.isEnabled = false
-                btnEmergencyStop.text = "停止中..."
-            }
-            HostRunState.STOPPED -> {
-                cardRunState.setBackgroundColor(Color.parseColor("#3F1D2B"))
-                tvRunStateTitle.text = if (hasLast) "● 已停止：${snap.lastTaskLabel}（可重新开始）" else "● 已停止（可重新开始）"
-                tvRunStateTitle.setTextColor(Color.parseColor("#FCA5A5"))
-                btnPauseResume.isEnabled = false
-                btnPauseResume.text = "⏸ 暂停"
-                btnEmergencyStop.isEnabled = false
-                btnEmergencyStop.text = "■ 停止"
-            }
+        val (bgHex, fgHex, title) = when (snap.state) {
+            HostRunState.IDLE -> Triple(
+                OverlayTheme.STATE_IDLE_SOFT,
+                OverlayTheme.TEXT_PRIMARY,
+                if (snap.projectionReady) "● 待命（悬浮窗已就绪）" else "● 待命（未启动悬浮窗）",
+            )
+            HostRunState.RUNNING -> Triple(
+                OverlayTheme.STATE_RUNNING_SOFT,
+                OverlayTheme.STATE_RUNNING_TEXT,
+                "● 运行中：${snap.activeTaskLabel}",
+            )
+            HostRunState.PAUSED -> Triple(
+                OverlayTheme.STATE_PAUSED_SOFT,
+                OverlayTheme.STATE_PAUSED_TEXT,
+                "● 已暂停：${snap.activeTaskLabel}",
+            )
+            HostRunState.STOPPING -> Triple(
+                OverlayTheme.STATE_PAUSED_SOFT,
+                OverlayTheme.STATE_PAUSED_TEXT,
+                "● 正在安全停止...",
+            )
+            HostRunState.STOPPED -> Triple(
+                OverlayTheme.STATE_STOPPED_SOFT,
+                OverlayTheme.STATE_STOPPED_TEXT,
+                if (hasLast) "● 已停止：${snap.lastTaskLabel}" else "● 已停止",
+            )
         }
+        cardRunState.background = OverlayTheme.roundedBg(this, bgHex, 12f, OverlayTheme.BORDER_SUBTLE, 1f)
+        tvRunStateTitle.text = title
+        tvRunStateTitle.setTextColor(OverlayTheme.color(fgHex))
         tvRunStateDetail.text = snap.detail
+        tvRunStateDetail.setTextColor(OverlayTheme.color(OverlayTheme.TEXT_SECONDARY))
+
+        btnPauseResume.isEnabled = snap.state == HostRunState.RUNNING || snap.state == HostRunState.PAUSED
+        btnPauseResume.text = if (snap.state == HostRunState.PAUSED) "▶ 继续" else "⏸ 暂停"
+        btnEmergencyStop.isEnabled = snap.state == HostRunState.RUNNING || snap.state == HostRunState.PAUSED
+        btnEmergencyStop.text = if (snap.state == HostRunState.STOPPING) "停止中" else "■ 停止"
     }
 
     private fun refreshPermissions() {
@@ -488,32 +651,72 @@ class MainActivity : AppCompatActivity() {
         val a11yOk = Ma9AccessibilityService.isConnected()
         val projOk = Ma9ForegroundService.isProjectionReady
         val sz = Ma9Application.shizukuBackend
-        val szLabel = sz.statusLabel()
-        tvPermissionSummary.text = buildString {
-            append("悬浮窗：${if (overlayOk) "已授权" else "未授权"}  |  ")
-            append("无障碍：${if (a11yOk) "已开启" else "未开启"}\n")
-            append("Shizuku：$szLabel  |  ")
-            append("录屏：${if (projOk) "运行中" else "未启动"}")
-            if (sz.isBinderAlive() && !sz.isReady()) {
-                append("\nShizuku 诊断：${sz.diagnosticSummary()}")
-            }
+        tvPermissionSummary.text =
+            "悬浮窗：${if (overlayOk) "已开" else "未开"}  ·  " +
+                "无障碍：${if (a11yOk) "已开" else "未开"}  ·  " +
+                "悬浮台：${if (projOk) "运行中" else "未启动"}"
+        tvShizukuOptional.text = if (sz.isReady()) {
+            "进阶竞速加速（可选）：Shizuku 多指已启用"
+        } else {
+            "进阶竞速加速（可选）：未开启也可跑战利品与多人"
         }
     }
 
     private fun dataRootPath(): String = File(filesDir, "ma9_data").apply { mkdirs() }.absolutePath
 
-    private fun loadWebhookSettings() {
+    private fun refreshChannelsAsync() {
         ioExecutor.execute {
             runCatching {
-                AssetBundleExtractor(this).ensurePrepared()
-                val cfg = PythonBridge.getWebhookConfig(dataRootPath())
+                val synced = HostChannelAndRulesHelper.syncChannels(this, dataRootPath())
                 runOnUiThread {
-                    etWebhookUrl.setText(cfg.optString("url", ""))
-                    etWebhookSecret.setText(cfg.optString("secret", ""))
-                    appendLog("[宿主] 已加载本地推送配置（渠道：${cfg.optString("provider", "auto")}）")
+                    latestChannelSync = synced
+                    tvChannelSummary.text = HostChannelAndRulesHelper.formatChannelSummary(synced)
+                }
+            }
+        }
+    }
+
+    private fun renderRulePackStatus(st: JSONObject?) {
+        if (st == null) return
+        val lbl = st.optString("label_zh", "内置默认规则")
+        val cnt = st.optInt("file_count", 0)
+        val upd = st.optString("updated_at", "")
+        val mirror = st.optString("mirror_url", "")
+        val suffix = buildString {
+            if (cnt > 0) append(" · ${cnt}项")
+            if (upd.isNotEmpty()) append(" · $upd")
+        }
+        tvRulePackStatus.text = "当前规则：$lbl$suffix"
+        if (etRuleMirrorUrl.text.isNullOrEmpty() && mirror.isNotEmpty()) {
+            etRuleMirrorUrl.setText(mirror)
+        }
+    }
+
+    private fun bootstrapPythonPanels() {
+        ioExecutor.execute {
+            runCatching {
+                val sandbox = AssetBundleExtractor(this).ensurePrepared()
+                val dRoot = sandbox.dataRoot.absolutePath
+                val bRoot = sandbox.bundleRoot.absolutePath
+                val synced = HostChannelAndRulesHelper.syncChannels(this, dRoot)
+                val ruleSt = PythonBridge.getRulePackPanel(dRoot)
+                val whCfg = PythonBridge.getWebhookConfig(dRoot)
+                val srv = PythonBridge.ensureLocalDashboardServer(bRoot, dRoot, 18391)
+                val port = srv.optInt("port", 0)
+                val theme = OverlayPrefs(this).themeMode
+                runOnUiThread {
+                    latestChannelSync = synced
+                    tvChannelSummary.text = HostChannelAndRulesHelper.formatChannelSummary(synced)
+                    renderRulePackStatus(ruleSt)
+                    etWebhookUrl.setText(whCfg.optString("url", ""))
+                    etWebhookSecret.setText(whCfg.optString("secret", ""))
+                    if (port > 0) {
+                        localDashboardPort = port
+                        dashboardWebView?.let { LocalDashboardWebView.bindLoopbackPort(it, port, theme) }
+                    }
                 }
             }.onFailure { err ->
-                runOnUiThread { appendLog("[宿主] 配置读取提示：${err.message}") }
+                runOnUiThread { appendLog("[提示] 初始化提示：${err.message}") }
             }
         }
     }
@@ -528,31 +731,27 @@ class MainActivity : AppCompatActivity() {
                     .put("provider", "auto")
                     .put("url", url)
                     .put("secret", secret)
-                val res = PythonBridge.saveWebhookConfig(dataRootPath(), payload)
+                PythonBridge.saveWebhookConfig(dataRootPath(), payload)
                 runOnUiThread {
-                    Toast.makeText(this, "推送配置已保存", Toast.LENGTH_SHORT).show()
-                    appendLog("[推送] 配置已保存（渠道：${res.optString("provider", "auto")}）")
+                    Toast.makeText(this, "推送设置已保存", Toast.LENGTH_SHORT).show()
                 }
-            }.onFailure { err ->
-                runOnUiThread { appendLog("[推送] 保存失败：${err.message}") }
             }
         }
     }
 
     private fun appendLog(line: String) {
         logLines.addLast(line)
-        while (logLines.size > 50) {
-            logLines.removeFirst()
-        }
+        while (logLines.size > 50) logLines.removeFirst()
         renderLogText()
     }
 
     private fun renderLogText() {
-        // Show newest log lines on top so user sees fresh feedback without scrolling down
         tvLogOutput.text = logLines.asReversed().joinToString("\n")
     }
 
     override fun onDestroy() {
+        dashboardWebView?.destroy()
+        dashboardWebView = null
         ioExecutor.shutdownNow()
         super.onDestroy()
     }

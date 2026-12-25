@@ -1748,7 +1748,11 @@ def build_options() -> dict:
         "type": "select", "default_case": "自动",
         "cases": [{"name": channel, "pipeline_override": {
             "国服_开始唤醒": {"custom_action_param": {"channel": channel}}}}
-            for channel in ("自动", "华为", "九游", "OPPO", "TapTap", "小米", "仅检测")],
+            for channel in (
+                "自动", "华为", "九游", "OPPO", "TapTap", "小米",
+                "Vivo", "九游官包", "应用宝", "4399", "TapTap官包",
+                "B服官包", "B服共存", "仅检测",
+            )],
     }
     options["多人_运行模式"]["cases"].reverse()  # retain preview at legacy index zero
     for name, limit in ROTATING_SERIES.items():
@@ -1787,8 +1791,20 @@ def _client_resources(out: Path) -> list[dict]:
     # Keep the legacy first ID. It never identified a verified official launcher.
     # Separate overlay nodes survive an existing task's saved custom_action_param.
     resources = [{"name": "官服", "label": "默认", "path": ["./resource"]}]
-    for name, folder in (("华为", "huawei"), ("九游", "jiuyou"), ("OPPO", "oppo"),
-                         ("TapTap", "taptap"), ("小米", "xiaomi")):
+    for name, folder in (
+        ("华为", "huawei"),
+        ("九游", "jiuyou"),
+        ("OPPO", "oppo"),
+        ("TapTap", "taptap"),
+        ("小米", "xiaomi"),
+        ("Vivo", "vivo"),
+        ("九游官包", "jiuyou_aligames"),
+        ("应用宝", "tencent"),
+        ("4399", "m4399"),
+        ("TapTap官包", "taptap_official"),
+        ("B服官包", "bilibili"),
+        ("B服共存", "bilibili_coexist"),
+    ):
         overlay = f"./channels/{folder}"
         write_json(out / overlay / "pipeline/channel.json", {
             "国服_资源渠道": {"recognition": "DirectHit", "action": "DoNothing", "attach": {"channel": name}}
@@ -1954,25 +1970,40 @@ def write_interface(out: Path, options: dict, version=DEFAULT_VERSION) -> None:
     first_preview[0]["enabled"] = True
     first_preview[1]["enabled"] = True
     first_preview[1]["option"]["多人_运行模式"] = "仅选车预演"
+    loot_flagship = deepcopy(by_label["车辆战利品"])
+    loot_flagship.update(
+        name="每日车辆战利品",
+        label="每日车辆战利品",
+        description="全自动选有油车刷金币，0蓝币消耗。",
+    )
+    mp_flagship = deepcopy(by_label["三项轮转"])
+    mp_flagship["task"][0]["option"]["三项轮转模式"] = "常规 2 小时"
+    mp_flagship.update(
+        name="多人挂机 · 上/中",
+        label="多人挂机 · 上/中",
+        description="自动选车跑多人并带掉分保护，0蓝币。",
+    )
     presets = [
         dict(
             name="首次预演（不发车）",
             label="首次预演（不发车）",
             task=first_preview,
-            description="自动检查画面连接、唤醒游戏并在多人上试选一辆车停在详情页，不开赛、不耗油、零消费。",
+            description="检查画面与选车，停在详情页不开赛。",
         ),
+        loot_flagship,
+        mp_flagship,
         dict(
             name="一键持续运行",
             label="一键持续运行",
             task=continuous,
-            description="唤醒后先领免费福利，依次跑多人与杯赛蓝币，收尾完成寻宝与领奖，最后持续刷车辆战利品。默认不买票、不买油。",
+            description="依次跑福利、多人、杯赛与战利品。",
         ),
         by_label["三项轮转"],
         dict(
             name="自定义",
             label="自定义",
             task=queue,
-            description="按顺序执行勾选项。擂台、杯赛蓝币、条件赛事和寻车默认关闭。单独预演请取消其他勾选。",
+            description="按勾选顺序运行任务。",
         ),
         by_label["车库扫描"],
         by_label["免费福利"],
@@ -2038,8 +2069,8 @@ def write_interface(out: Path, options: dict, version=DEFAULT_VERSION) -> None:
             "name": "MA9",
             "version": version,
             "title": "MA9 · 狂野飙车助手",
-            "description": "首次连接建议直接运行顶部「首次预演（不发车）」核对选车与自动驾驶；确认无误后再用「一键持续运行」或「三项轮转」。",
-            "group": [{"name": name, "default_expand": name != "工具"} for name in ("推荐", "多人", "每日赛事", "工具","赛季赛事")],
+            "description": "先跑「首次预演（不发车）」检查画面与选车；日常推荐直接选「每日车辆战利品」或「多人挂机 · 上/中」。",
+            "group": [{"name": name, "default_expand": name == "推荐"} for name in ("推荐", "多人", "每日赛事", "工具","赛季赛事")],
             "preset": presets,
             "controller": [{"name": "安卓端", "type": "Adb", "display_short_side": 720}],
             "resource": _client_resources(out),

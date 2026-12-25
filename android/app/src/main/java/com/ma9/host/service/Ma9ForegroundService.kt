@@ -67,6 +67,7 @@ class Ma9ForegroundService : Service() {
         const val ACTION_TOGGLE_OVERLAY_CONSOLE = "com.ma9.host.action.TOGGLE_OVERLAY_CONSOLE"
         const val ACTION_TEMP_HIDE_OVERLAY = "com.ma9.host.action.TEMP_HIDE_OVERLAY"
         const val ACTION_RESTORE_OVERLAY = "com.ma9.host.action.RESTORE_OVERLAY"
+        const val ACTION_REFRESH_THEME = "com.ma9.host.action.REFRESH_THEME"
         const val ACTION_SHUTDOWN = "com.ma9.host.action.SHUTDOWN"
 
         const val EXTRA_RESULT_CODE = "result_code"
@@ -525,6 +526,12 @@ class Ma9ForegroundService : Service() {
                 }
             }
 
+            ACTION_REFRESH_THEME -> {
+                if (::overlayController.isInitialized) {
+                    overlayController.refreshTheme()
+                }
+            }
+
             ACTION_PAUSE_OR_RESUME -> togglePauseOrResume()
 
             ACTION_RESTART_LAST -> restartLastTask()
@@ -621,11 +628,11 @@ class Ma9ForegroundService : Service() {
                 broadcastLog("[宿主] 无法启动「$lbl」：请先在权限页授权 Shizuku 或开启无障碍服务")
                 return
             }
-            if (item.taskId in setOf("daily_loot", "daily_events", "season_events", "multiplayer", "gauntlet", "basic_cycle") &&
+            if (item.taskId in setOf("daily_events", "season_events", "gauntlet") &&
                 item.params.optString("mode") == "race" &&
                 !Ma9Application.shizukuBackend.isReady()
             ) {
-                broadcastLog("[宿主] 无法启动「$lbl」：实车驾驶需要 Shizuku 三指多点就绪，请先在权限页授权 Shizuku")
+                broadcastLog("[宿主] 「$lbl」实车需 Shizuku 多指加速；免 Root 可直接运行车辆战利品或多人")
                 return
             }
         }

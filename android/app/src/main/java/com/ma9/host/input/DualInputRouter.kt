@@ -8,6 +8,9 @@ class DualInputRouter(
     val accessibility: InputBackend,
 ) : InputBackend {
 
+    @Volatile
+    private var touchedAccessibility: Boolean = false
+
     private fun active(): InputBackend = if (shizuku.isReady()) shizuku else accessibility
 
     override val name: String
@@ -25,7 +28,7 @@ class DualInputRouter(
         if (!EmergencyStopBus.inputStillCurrent(capturedAt)) return null
         val backend = active() // Binder readiness can block across a pause or stop.
         if (multitouch && backend !== shizuku) return null
-        return backend.takeIf { EmergencyStopBus.inputStillCurrent(capturedAt) }
+        return backend.takeIf { EmergencyStopBus.inputStillCurrent(capturedAt) && it.isReady() }
     }
 
     override fun tap(x: Int, y: Int, contact: Int): Boolean =
@@ -40,13 +43,33 @@ class DualInputRouter(
         contact: Int,
     ): Boolean = selectForInput()?.swipe(x1, y1, x2, y2, durationMs, contact) == true
 
-    override fun touchDown(x: Int, y: Int, contact: Int): Boolean =
-        selectForInput(multitouch = true)?.touchDown(x, y, contact) == true
+    override fun touchDown(x: Int, y: Int, contact: Int): Boolean {
+        val backend = selectForInput() ?: return false
+        if (backend === accessibility) touchedAccessibility = true
+        return backend.touchDown(x, y, contact)
+    }
 
     override fun touchMove(x: Int, y: Int, contact: Int): Boolean =
-        selectForInput(multitouch = true)?.touchMove(x, y, contact) == true
+        selectForInput()?.touchMove(x, y, contact) == true
 
-    override fun touchUp(contact: Int): Boolean = shizuku.touchUp(contact)
+    override fun touchUp(contact: Int): Boolean {
+        if (touchedAccessibility) {
+            touchedAccessibility = false
+            return accessibility.touchUp(contact)
+        }
+        return if (shizuku.isReady()) shizuku.touchUp(contact) else accessibility.touchUp(contact)
+    }
 
-    override fun releaseAll() = shizuku.releaseAll()
+    override fun releaseAll() {
+        val hadA11y = touchedAccessibility
+        touchedAccessibility = false
+        if (hadA11y) {
+            accessibility.releaseAll()
+        }
+        if (shizuku.isReady()) {
+            shizuku.releaseAll()
+        } else if (!hadA11y) {
+            accessibility.releaseAll()
+        }
+    }
 }

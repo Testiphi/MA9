@@ -3,9 +3,9 @@ package com.ma9.host.input
 import com.ma9.host.runtime.EmergencyStopBus
 
 /**
- * Phase 1 active input backend backed by Ma9AccessibilityService.
- * Reports supportsMultitouch = false so MA9's TouchDrive actuator (Phase 2 fallback)
- * automatically uses single-gesture release-and-rehold coordination when needed.
+ * Default non-root input backend backed by Ma9AccessibilityService.
+ * Reports supportsMultitouch = false so MA9's TouchDrive actuator automatically uses
+ * single-gesture release-and-rehold coordination around concurrent nitro/route inputs.
  */
 class AccessibilityInputBackend : InputBackend {
     override val name: String = "accessibility"
@@ -28,5 +28,22 @@ class AccessibilityInputBackend : InputBackend {
     ): Boolean {
         if (EmergencyStopBus.isStopping()) return false
         return Ma9AccessibilityService.instance?.performSwipe(x1, y1, x2, y2, durationMs) ?: false
+    }
+
+    override fun touchDown(x: Int, y: Int, contact: Int): Boolean {
+        if (EmergencyStopBus.isStopping()) return false
+        return Ma9AccessibilityService.instance?.performTouchDown(x, y, contact) ?: false
+    }
+
+    override fun touchMove(x: Int, y: Int, contact: Int): Boolean {
+        if (EmergencyStopBus.isStopping()) return false
+        return Ma9AccessibilityService.instance?.performTouchMove(x, y, contact) ?: false
+    }
+
+    override fun touchUp(contact: Int): Boolean =
+        Ma9AccessibilityService.instance?.performTouchUp(contact) ?: true
+
+    override fun releaseAll() {
+        Ma9AccessibilityService.instance?.releaseAllTouches()
     }
 }
