@@ -1,14 +1,8 @@
 """The state machine: declared states, one loop, and a checker for the graph.
 
-A state maps page names to small decision functions. It lists every state it
-can leave to and every effect it can cause, and the engine refuses anything
-undeclared. Waiting, retrying, popups, unexpected pages and deadlines belong to
-the loop, so a state only contains what is specific to it.
-
-A state can only ask for a start. ``Engine._start`` is the one place that sends
-one, for a page handler and for a delegated activity alike. It checks what the
-caller itself may do, not where the engine happens to be, and then the permit,
-the stop request, the time, the balance and the latest frames.
+States map page names to pure decision functions, declaring every exit and effect.
+``Engine._start`` is the sole place that dispatches a race start, checking caller
+effects, permit, stop signal, deadline, balance, and latest frames.
 """
 from __future__ import annotations
 
@@ -208,7 +202,6 @@ class Run:
 
     @property
     def race(self) -> Entry | None:
-        """The start that is not accounted for yet. Read only."""
         return self._ledger.current
 
     @property
@@ -217,26 +210,21 @@ class Run:
 
     @property
     def elapsed(self) -> float:
-        """Seconds spent in the current state."""
         return self.clock.monotonic() - self.entered
 
     @property
     def streak(self) -> int:
-        """Consecutive frames that show this very page."""
         return self._engine.gateway.tracker.streak
 
     @property
     def arrived(self) -> float:
-        """When the first of these frames was taken."""
         return self._engine.gateway.tracker.since
 
     def saw(self, phase: str, **facts) -> None:
-        """Record what the game showed about the open start."""
         self._ledger.advance(phase, **facts)
 
     @property
     def last_race(self) -> Entry | None:
-        """The latest race of this job that is accounted for, also one of an earlier process."""
         return self._ledger.last(self.job)
 
     def remark(self, entry: Entry, **facts) -> None:
@@ -244,13 +232,7 @@ class Run:
 
     def launch(self, send: Callable[[], Any], *, at: tuple[int, int] | None = None, pages: frozenset[str] = frozenset(),
                car: Car | None = None, shown: Any = None, **facts) -> Dispatch:
-        """The start of an activity that owns its Start button. It hands over the tap instead of sending it.
-
-        ``car`` is what the activity verified, ``shown`` the frame on which it did. The engine reads that frame
-        itself. An activity that names a car has to name one that can be told from its twins. Nothing that is seen later
-        may complete it, so the activity has to choose again. Only when it claims nothing at all, the first frame that
-        proves a start names the car.
-        """
+        """Authorize a delegated activity's Start tap through Gateway and StartLedger."""
         if car is not None or shown is not None:
             seen = self._engine.gateway.observer.identify(shown) if shown is not None else None
             read = Car.of(seen.facts) if seen else car
@@ -360,11 +342,7 @@ class Engine:
 
     def _start(self, run: Run, facts: Mapping[str, Any], effects: frozenset[Effect],
                deliver: Callable[[Permit], Dispatch]) -> Dispatch:
-        """Send the one start of a run. Whoever asks, everything is checked here and now.
-
-        ``effects`` are those of the caller: of the running activity, or of the state or popup whose handler asked.
-        The permit carries the rest to the tap: what every frame has to show, and until when it may be used.
-        """
+        """Send the single start of a run after verifying caller effects, balance, and permit."""
         if self.preview or run is not self._run or Effect.START_RACE not in effects:
             raise ChartError(f"nothing in {self._name} may start a race now")
         if run.launched:
@@ -459,66 +437,107 @@ class Engine:
             else:
                 raise ChartError(f"{name} returned {decision!r}")
 
+    def _run_delegated(self, run: Run, state: State):
+        self._delegated = state.effects
+        try:
+            decision = state.run(run)
+        finally:
+            self._delegated = frozenset()
+            self.gateway.foreign_input()
+        if isinstance(decision, (Wait, Press)):
+            raise ChartError(f"activity {state.name} must leave its state")
+        return decision
+
+    def _track_unknown_freeze(self, state: State, now: Sighting, unknown_frame, frozen_since):
+        """Distinguish silent client freeze from active loading/transition animations when unknown."""
+        if now.page is not None:
+            return None, None, None
+        frame = now.obs.frame
+        if not self.gateway.ledger.in_flight and frame is not None and hasattr(frame, "shape"):
+            if unknown_frame is not None and not self.gateway._changed(unknown_frame, frame):
+                if frozen_since is not None and now.obs.at - frozen_since >= self.BLIND:
+                    self.journal("frozen", state=state.name, seconds=round(now.obs.at - frozen_since, 1))
+                    return unknown_frame, frozen_since, Fail(Fault.CLIENT, "screen_frozen")
+            else:
+                unknown_frame, frozen_since = frame, now.obs.at
+        return unknown_frame, frozen_since, None
+
+    @staticmethod
+    def _track_dismissed_hazard(now: Sighting, dismissed_hazard):
+        """Post-dismiss disappearance check per hazard popup instance (§8 #1)."""
+        if dismissed_hazard is None:
+            return None, None
+        h_key, h_attempts, h_seen = dismissed_hazard
+        if now.page is None or now.key != h_key:
+            return None, None
+        h_seen += 1
+        updated = (h_key, h_attempts, h_seen)
+        if h_seen >= 2 and h_attempts >= 2:
+            return updated, Fail(Fault.SPENDING, f"dismiss_unconfirmed:{now.page}")
+        return updated, None
+
+    def _dispatch_press(self, run: Run, state: State, now: Sighting, decision: Press, allowed: frozenset[Effect],
+                        interrupt: Interrupt | None, inputs: int, held: int, dismissed_hazard):
+        """Deliver one verified ``Press`` through ``Gateway`` (or ``_start``) and update counters."""
+        if decision.effect is Effect.START_RACE:
+            result = self._start(run, decision.facts, allowed, lambda permit: self.gateway.press(
+                decision.control, Effect.START_RACE, permit))
+        else:
+            result = self.gateway.press(decision.control, decision.effect)
+        if result.verdict is Verdict.VETO:
+            self.journal("veto", state=state.name, page=now.page, control=decision.control, reason=result.reason)
+            fault = Fault.SPENDING if result.reason in self.gateway.SPENDING else Fault.BUG
+            return Fail(fault, f"{now.page}:{result.reason}"), inputs, held, dismissed_hazard
+        if result.verdict is Verdict.HOLD:
+            held += 1
+            if result.reason not in ("unstable", PULSE, "changed_while_reading", "keeps_changing", "gap"):
+                self.journal("hold", state=state.name, page=now.page, reason=result.reason)
+            return None, inputs, held, dismissed_hazard
+        if interrupt is not None:
+            self._interrupted[now.page] = self._interrupted.get(now.page, 0) + 1
+            if decision.effect is Effect.DISMISS and now.spec is not None and now.spec.hazard:
+                prev = dismissed_hazard[1] if dismissed_hazard and dismissed_hazard[0] == now.key else 0
+                dismissed_hazard = (now.key, prev + 1, 0)
+        else:
+            inputs += 1
+        if decision.then:
+            if interrupt is not None:
+                self._check_exit(now.page, interrupt, Go(decision.then))
+            return Go(decision.then), inputs, held, dismissed_hazard
+        self.clock.sleep(self.COOLDOWN)
+        return None, inputs, held, dismissed_hazard
+
     def _stay(self, run: Run, state: State):
         """Remain in one state until something decides to leave it."""
-        polls = inputs = held = 0
         self._relocating = False
+        if state.run is not None:
+            return self._run_delegated(run, state)
+        polls = inputs = held = 0
         last_seen, known = None, run.entered
         owner, since, latest = None, 0.0, None
-        unknown_frame, frozen_since = None, None
-        dismissed_hazard: tuple[tuple, int, int] | None = None
-        if state.run is not None:
-            self._delegated = state.effects
-            try:
-                decision = state.run(run)
-            finally:
-                self._delegated = frozenset()
-                self.gateway.foreign_input()
-            if isinstance(decision, (Wait, Press)):
-                raise ChartError(f"activity {state.name} must leave its state")
-            return decision
+        unknown_frame = frozen_since = dismissed_hazard = None
         while True:
             if self.clock.monotonic() >= self._deadline:
                 return Fail(Fault.STUCK, "run_deadline")  # An open start is reconciled by the next run.
             if polls >= state.budget.polls or run.elapsed >= state.budget.seconds:
                 self.journal("exhausted", state=state.name, polls=polls, inputs=inputs, held=held)
                 blind = self.clock.monotonic() - known > min(self.BLIND, state.budget.seconds / 2)
-                if blind and isinstance(state.exhausted, Fail):
-                    return Fail(Fault.CLIENT, "screen_unreadable")  # Proves nothing about the game.
-                return state.exhausted
+                return Fail(Fault.CLIENT, "screen_unreadable") if (blind and isinstance(state.exhausted, Fail)) else state.exhausted
             if polls:
                 self.clock.sleep(state.poll)
             polls += 1
-            now = self.gateway.look()
-            streak = self.gateway.tracker.streak
+            now, streak = self.gateway.look(), self.gateway.tracker.streak
             if (now.page, now.note) != last_seen:
                 last_seen = now.page, now.note
-                self.journal("page", page=now.page, note=now.note, risk=now.risk.level.name,
-                             words=list(now.risk.words))
+                self.journal("page", page=now.page, note=now.note, risk=now.risk.level.name, words=list(now.risk.words))
             if now.page is not None and streak >= 2:
                 known = self.clock.monotonic()
-            # Distinguish silent client freeze from active loading/transition animations when unknown.
-            if now.page is None:
-                frame = now.obs.frame
-                if not self.gateway.ledger.in_flight and frame is not None and hasattr(frame, "shape"):
-                    if unknown_frame is not None and not self.gateway._changed(unknown_frame, frame):
-                        if frozen_since is not None and now.obs.at - frozen_since >= self.BLIND:
-                            self.journal("frozen", state=state.name, seconds=round(now.obs.at - frozen_since, 1))
-                            return Fail(Fault.CLIENT, "screen_frozen")
-                    else:
-                        unknown_frame, frozen_since = frame, now.obs.at
-            else:
-                unknown_frame, frozen_since = None, None
-            # Post-dismiss disappearance check per hazard popup instance (§8 #1).
-            if dismissed_hazard is not None:
-                h_key, h_attempts, h_seen = dismissed_hazard
-                if now.page is None or now.key != h_key:
-                    dismissed_hazard = None
-                else:
-                    h_seen += 1
-                    dismissed_hazard = (h_key, h_attempts, h_seen)
-                    if h_seen >= 2 and h_attempts >= 2:
-                        return Fail(Fault.SPENDING, f"dismiss_unconfirmed:{now.page}")
+            unknown_frame, frozen_since, freeze_fail = self._track_unknown_freeze(state, now, unknown_frame, frozen_since)
+            if freeze_fail is not None:
+                return freeze_fail
+            dismissed_hazard, hazard_fail = self._track_dismissed_hazard(now, dismissed_hazard)
+            if hazard_fail is not None:
+                return hazard_fail
             asked = state.on.get(now.page)
             if asked is None or asked is not owner or now.obs.apart(latest):
                 since = now.obs.at      # An unknown frame, a popup, another page or a gap. Start counting again.
@@ -549,33 +568,10 @@ class Engine:
                 continue  # Keep observing. The page may still react to the last input.
             if interrupt is not None and self._interrupted.get(now.page, 0) >= interrupt.limit:
                 return Fail(Fault.STUCK, f"recurring:{now.page}")
-            if decision.effect is Effect.START_RACE:
-                result = self._start(run, decision.facts, allowed, lambda permit: self.gateway.press(
-                    decision.control, Effect.START_RACE, permit))
-            else:
-                result = self.gateway.press(decision.control, decision.effect)
-            if result.verdict is Verdict.VETO:
-                self.journal("veto", state=state.name, page=now.page, control=decision.control,
-                             reason=result.reason)
-                fault = Fault.SPENDING if result.reason in self.gateway.SPENDING else Fault.BUG
-                return Fail(fault, f"{now.page}:{result.reason}")
-            if result.verdict is Verdict.HOLD:
-                held += 1
-                if result.reason not in ("unstable", PULSE, "changed_while_reading", "keeps_changing", "gap"):
-                    self.journal("hold", state=state.name, page=now.page, reason=result.reason)
-                continue
-            if interrupt is not None:
-                self._interrupted[now.page] = self._interrupted.get(now.page, 0) + 1
-                if decision.effect is Effect.DISMISS and now.spec is not None and now.spec.hazard:
-                    prev = dismissed_hazard[1] if dismissed_hazard and dismissed_hazard[0] == now.key else 0
-                    dismissed_hazard = (now.key, prev + 1, 0)
-            else:
-                inputs += 1
-            if decision.then:
-                if interrupt is not None:
-                    self._check_exit(now.page, interrupt, Go(decision.then))
-                return Go(decision.then)
-            self.clock.sleep(self.COOLDOWN)
+            outcome, inputs, held, dismissed_hazard = self._dispatch_press(
+                run, state, now, decision, allowed, interrupt, inputs, held, dismissed_hazard)
+            if outcome is not None:
+                return outcome
 
     def _check_exit(self, page: str, interrupt: Interrupt, decision: Go):
         if decision.state not in interrupt.exits:

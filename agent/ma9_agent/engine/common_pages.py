@@ -1,0 +1,472 @@
+"""Common pages shared across modes: home/menu, race lifecycle, and free reward settlements.
+
+Modal overlays live in ``overlay_pages.py`` (re-exported here for compatibility), while
+mode-specific lobbies and car lists live in ``mp_pages.py`` or future mode page packs.
+"""
+from __future__ import annotations
+
+from functools import partial
+from pathlib import Path
+import re
+
+from ..device_port import StoragePaths
+from ..gauntlet_guard import Sample
+from ..mp_event_rewards import _receipt_marks, _trade_strip, promotion_card, trade_with_currencies
+from ..mp_hub import home_neighbor_count
+from ..mp_result_screen import ResultObservation
+from ..mp_stats import parse_top_bar_currencies
+from ..popup_model import CommonPopupKind as Kind, PopupActionKind as Action
+from ..screen_evidence import back_arrow, center, compact, only
+from ..screen_risk import PRICE_OR_CONFIRMATION
+from ..td_hud_reader import is_race_hud_alive
+from ..track_recognizer import detect_mp_match_phase, mp_navigation_blocked
+from ..viewport import layout_of_frame
+from .evidence import Control, Observation, PageRead, PageSpec
+from .overlay_pages import (
+    OVERLAY_PAGES,
+    _icon,
+    _labelled,
+    _pass_unlock_identity,
+    _popup,
+    build_overlay_page_pack,
+    conflict,
+    connection_error,
+    league_change,
+    notice,
+    pause,
+    purchase,
+    server_error,
+)
+from .page_pack import PagePack
+
+CONTINUE_AREA = (930, 600, 1264, 704)
+RIGHT_BOTTOM = dict(anchor="right", v_anchor="bottom")
+_SHOP = re.compile("购买|充值|广告|礼包|门票|蓝币|代币|点券|支付|消耗")
+
+
+def _hud(obs: Observation) -> bool:
+    return obs.frame is not None and is_race_hud_alive(obs.frame, bgr=True).alive
+
+
+def _result(obs: Observation) -> ResultObservation:
+    return ResultObservation.read(obs.rows, frame=obs.frame)
+
+
+def _tabs(obs: Observation) -> int:
+    area = layout_of_frame(obs.frame).bounds_ltrb_to_canvas((0, 610, 1280, 720), "stretch", v_anchor="bottom")
+    return home_neighbor_count({w.text for w in obs.evidence.region(area, .8)})
+
+
+def _wallet(obs: Observation) -> dict:
+    return parse_top_bar_currencies(obs.rows, frame=obs.frame)
+
+
+def _back(obs: Observation) -> dict[str, Control]:
+    if obs.frame is None or not back_arrow(obs.frame):
+        return {}
+    point = layout_of_frame(obs.frame).point_to_canvas((40, 30), "left", v_anchor="top")
+    return {"返回": _icon("返回", point, (50, 40))}
+
+
+def _storage(root: Path) -> StoragePaths:
+    p = Path(root)
+    return StoragePaths.android(p, p) if (p / "resource/image").is_dir() else StoragePaths.desktop(p)
+
+
+def home(obs: Observation):
+    tab = obs.word({"多人", "多人游戏", "MULTIPLAYER"}, (660, 605, 908, 720), anchor="center", v_anchor="bottom")
+    if not tab or obs.once(_tabs) < 3:
+        return None
+    cards = "系列赛" in obs.text
+    controls = {} if cards else {"多人": Control(tab.text, tab.point, (90, 50))}
+    return PageRead(("cards",) if cards else (), obs.once(_wallet), controls)
+
+
+def menu(obs: Observation):
+    controls = _back(obs)
+    if not controls:
+        return None
+    plain = () if PRICE_OR_CONFIRMATION.search(obs.text) else tuple(
+        r for r in obs.rows if _SHOP.search(text := compact(r.get("text"))) and not re.search("[¥￥$€£]", text))
+    return PageRead(("menu",), {}, controls, plain)
+
+
+def _phase(obs: Observation) -> str:
+    return "unknown" if obs.frame is None else detect_mp_match_phase(obs.rows, frame=obs.frame)
+
+
+_MATCHMAKING = re.compile("寻找对手|正在匹配|其他玩家和地点|载入比赛|WAITINGFOROTHERPLAYERS|LOADINGRACE")
+
+
+def matching(obs: Observation):
+    phase = obs.once(_phase)
+    if obs.once(_hud) or phase == "track_banner_ready":
+        return None
+    named = phase in ("searching_players", "waiting_players") or bool(_MATCHMAKING.search(obs.text.upper()))
+    if not named and phase == "unknown" and not mp_navigation_blocked(obs.frame, obs.rows):
+        return None
+    return PageRead((named,), dict(matchmaking=named))
+
+
+def loading(obs: Observation):
+    return PageRead() if not obs.once(_hud) and obs.once(_phase) == "track_banner_ready" else None
+
+
+def race(obs: Observation):
+    return PageRead() if obs.once(_hud) else None
+
+
+def _continue(obs: Observation, *labels):
+    return obs.button(set(labels or ("继续",)), CONTINUE_AREA, threshold=.89, **RIGHT_BOTTOM)
+
+
+_RATING = re.compile(r"(?:你的排名)?评级分[:：]\d,?\d{3}(\D?\d{1,2})?")
+_LOSS = re.compile(r"\d?[¥￥]\d{1,2}")
+
+
+def _rating_loss(obs: Observation) -> tuple:
+    area = layout_of_frame(obs.frame).bounds_ltrb_to_canvas
+    l, t, r, b = area((30, 545, 425, 605), "left", v_anchor="bottom")
+    line = [(row, compact(row.get("text")), row["box"]) for row in obs.rows if len(row.get("box") or ()) == 4]
+    line = [(row, text, box) for row, text, box in line
+            if l <= box[0] and box[0] + box[2] <= r and t <= box[1] + box[3] / 2 <= b]
+    rating = only(item for item in line if _RATING.fullmatch(item[1]))
+    if not rating:
+        return ()
+    if re.search("[¥￥]", rating[1]):
+        return (rating[0],)
+    end, middle = rating[2][0] + rating[2][2], rating[2][1] + rating[2][3] / 2
+    return tuple(row for row, text, box in line if _LOSS.fullmatch(text) and -12 <= box[0] - end <= 40
+                 and abs(box[1] + box[3] / 2 - middle) <= 12)
+
+
+def standings(obs: Observation):
+    seen = obs.once(_result)
+    if not seen.standings or seen.rewards or obs.once(_hud):
+        return None
+    button = _continue(obs)
+    return PageRead((), seen.values, {"继续": button} if button else {}, explained=_rating_loss(obs))
+
+
+def solo_result(obs: Observation):
+    if "比赛结果" not in obs.text or "用时" not in obs.text or obs.once(_result).standings or obs.once(_hud):
+        return None
+    button = _continue(obs)
+    return PageRead((), obs.once(_result).values, {"继续": button} if button else {})
+
+
+def _rows_of(obs: Observation, words) -> tuple:
+    places = {(w.text, w.x, w.y) for w in words}
+    return tuple(r for r in obs.rows if (point := center(r.get("box"), max_width=10 ** 5, max_height=10 ** 5))
+                 and (compact(r.get("text")), *point) in places)
+
+
+def _milestone_token_preview(obs: Observation) -> tuple:
+    if (obs.frame is None or PRICE_OR_CONFIRMATION.search(obs.text)
+            or "系列赛" not in obs.text or "总计" not in obs.text):
+        return ()
+    from ..currency_guard import is_forbidden_purchase_visual
+    from ..screen_risk import risk_words
+
+    if set(risk_words(obs.rows)) != {"蓝币"} or is_forbidden_purchase_visual(obs.frame):
+        return ()
+    layout = layout_of_frame(obs.frame)
+    scale = layout.canvas_height / 720.0
+    words = obs.evidence.words
+    area = layout.bounds_ltrb_to_canvas((1080, 230, 1230, 310), "right", v_anchor="center")
+    ribbon = only(w for w in obs.evidence.region(area, .65) if w.text == "蓝币")
+    if not ribbon:
+        return ()
+    adj_y, adj_x = round(16 * scale), round(60 * scale)
+    if any(w is not ribbon and abs(w.y - ribbon.y) <= adj_y
+           and abs(w.x - ribbon.x) < (w.width + ribbon.width) / 2 + adj_x for w in words):
+        return ()
+    amount = only(w for w in words if w.score >= .85 and re.fullmatch(r"[1-9]\d{0,3}", w.text)
+                  and -100 * scale <= w.x - ribbon.x <= 20 * scale
+                  and 155 * scale <= w.y - ribbon.y <= 230 * scale)
+    if not amount:
+        return ()
+    y0, y1 = max(0, round(ribbon.y + 18 * scale)), min(obs.frame.shape[0], round(amount.y - 20 * scale))
+    x0, x1 = max(0, round(amount.x - 65 * scale)), min(obs.frame.shape[1], round(amount.x + 65 * scale))
+    if y1 - y0 < 30 or x1 - x0 < 40:
+        return ()
+    patch = obs.frame[y0:y1, x0:x1]
+    b, r = patch[:, :, 0].astype(int), patch[:, :, 2].astype(int)
+    return _rows_of(obs, [ribbon]) if float((((b - r) > 35) & (b > 80)).mean()) >= .65 else ()
+
+
+def rewards(obs: Observation):
+    seen = obs.once(_result)
+    if not seen.rewards or not seen.confirmed or offer(obs) is not None:
+        return None
+    button = _continue(obs)
+    return PageRead((seen.values.get("coins_earned"),), seen.values, {"继续": button} if button else {},
+                    explained=_milestone_token_preview(obs))
+
+
+def offer(obs: Observation):
+    refuse = _continue(obs, "错失机会")
+    if not refuse or not obs.once(_result).rewards:
+        return None
+    values = obs.once(_result).values
+    return PageRead((values.get("coins_earned"),), values, {"错失机会": refuse})
+
+
+_RECEIPT = re.compile("你获得了这些奖励|赛季完赛奖励|晋级宝箱|名人堂|恭喜")
+_NOT_PASSIVE = re.compile("确认|确定|是否|取消|重试|领取|账号|解锁|再抽|兑换|售价|放弃|CONFIRM|CANCEL|PRICE")
+
+
+def _coloured_button(frame) -> bool:
+    import cv2
+    import numpy as np
+
+    _, top = layout_of_frame(frame).point_to_canvas((640, 395), "center", v_anchor="center")
+    mask = cv2.inRange(frame[round(top):], (0, 190, 135), (110, 255, 255))
+    return bool(cv2.erode(mask, np.ones((17, 58), np.uint8)).any())
+
+
+def _passive(obs: Observation) -> bool:
+    return obs.frame is not None and not _NOT_PASSIVE.search(obs.text.upper()) and not _coloured_button(obs.frame)
+
+
+def _token_titles(obs: Observation) -> tuple:
+    words = obs.evidence.words
+    scale = layout_of_frame(obs.frame).canvas_height / 720.0
+    adj_y, adj_x, y_max = round(16 * scale), round(60 * scale), round(260 * scale)
+    proven = [t for t in words if t.text == "蓝币" and t.score >= .85
+              and not any(w is not t and abs(w.y - t.y) <= adj_y
+                          and abs(w.x - t.x) < (w.width + t.width) / 2 + adj_x for w in words)
+              and only(w for w in words if w.score >= .85 and re.fullmatch(r"[1-9]\d{0,2}", w.text)
+                       and -110 <= w.x - t.x <= 20 and 190 <= w.y - t.y <= y_max)]
+    return _rows_of(obs, proven)
+
+
+def _style_part_trade_strip(frame, rows, caption) -> bool:
+    """Passive body-kit / style-part card: pink brand tab + white model banner + pink caption + red T + amount."""
+    import numpy as np
+    from ..currency_guard import red_trade_icon
+    from ..viewport import action_layout, template_scales
+
+    layout = action_layout(frame)
+    if not layout or caption.score < .90:
+        return False
+    scales = template_scales(layout.canvas_height)
+    x, y = caption.point
+    if not 48 <= x <= layout.canvas_width - 48:
+        return False
+    cy = layout.y_to_canvas(360, "center")
+    scale = min(scales, key=lambda s: abs(y - cy - 144 * s))
+    if abs(y - cy - 144 * scale) > 8:
+        return False
+    value = only(w for w in rows.words if w.score >= .85 and re.fullmatch(r"[TfF↑]?[1-9][0-9]{0,3}", w.text)
+                 and abs(w.x - x) <= 16 * scale and abs(w.y - (cy + 168 * scale)) <= 8 * scale)
+    icon = red_trade_icon(frame, x, round(y + 24 * scale) - 11, scales) if value else None
+    if icon is None or (not value.text.isdigit() and abs(value.x - value.width / 2 + 10 - icon) > 9):
+        return False
+    left_edge = x - 95 * scale
+    brand = only(w for w in rows.words if w.score >= .88 and re.fullmatch(r"[A-Z0-9&.-]{2,18}", w.text)
+                 and abs((w.x - w.width / 2) - left_edge) <= 16 * scale
+                 and abs(w.y - (cy + 78 * scale)) <= 12 * scale)
+    model = only(w for w in rows.words if w.score >= .88 and re.fullmatch(r"[A-Z0-9&./-]{2,24}", w.text)
+                 and abs((w.x - w.width / 2) - left_edge) <= 16 * scale
+                 and abs(w.y - (cy + 106 * scale)) <= 12 * scale)
+    if not brand or not model:
+        return False
+    h, w_img = frame.shape[:2]
+    pink = frame[max(0, round(y - 8 * scale)):min(h, round(y + 8 * scale)),
+                 max(0, round(x - 36 * scale)):min(w_img, round(x + 36 * scale))]
+    bp = frame[max(0, round(brand.y - 8 * scale)):min(h, round(brand.y + 8 * scale)),
+               max(0, round(brand.x - brand.width / 2)):min(w_img, round(brand.x + brand.width / 2))]
+    mp = frame[max(0, round(model.y - 10 * scale)):min(h, round(model.y + 10 * scale)),
+               max(0, round(model.x - model.width / 2)):min(w_img, round(model.x + model.width / 2))]
+    if not (pink.size and bp.size and mp.size):
+        return False
+    pb, pg, pr = pink[:, :, 0].astype(np.int16), pink[:, :, 1].astype(np.int16), pink[:, :, 2].astype(np.int16)
+    bb, bg, br = bp[:, :, 0].astype(np.int16), bp[:, :, 1].astype(np.int16), bp[:, :, 2].astype(np.int16)
+    return (float(((pb < 160) & (pr > 150) & (pg < 120) & (pr - pg > 78)).mean()) >= .45
+            and float(((bb < 150) & (br > 170) & (bg < 110)).mean()) >= .30
+            and float((mp.min(axis=2) > 205).mean()) >= .35)
+
+
+def _trade_captions(obs: Observation) -> tuple:
+    if obs.frame is None:
+        return ()
+    passive = _passive(obs)
+    return _rows_of(obs, [
+        w for w in obs.evidence.words
+        if w.text == "交易价格:"
+        and (_trade_strip(obs.frame, obs.evidence, w, min_x=48)
+             or (passive and "表情符号" in obs.text
+                 and _trade_strip(obs.frame, obs.evidence, w, min_x=48, kind="表情符号"))
+             or (passive and _style_part_trade_strip(obs.frame, obs.evidence, w)))
+    ])
+
+
+def _mixed_cards(obs: Observation, root: Path | None, read_line):
+    if root is None or not _passive(obs):
+        return None
+    area = layout_of_frame(obs.frame).bounds_ltrb_to_canvas
+    heading = obs.evidence.unique(area((620, 82, 660, 102), "center", v_anchor="top"), {"你获得了这些奖励"}, .90)
+    greeting = obs.evidence.unique(area((598, 36, 662, 60), "center", v_anchor="top"), {"恭喜", "恭喜!"}, .80)
+    storage = _storage(root)
+    if not heading or not greeting or not _receipt_marks(obs.frame, storage):
+        return None
+    seen = trade_with_currencies(obs.frame, list(obs.rows), storage.image_root,
+                                 read_line=read_line and partial(read_line, obs.frame))
+    trade = seen and (seen.trade or seen.reference)
+    if not trade:
+        return None
+    words = obs.evidence.words
+    caption = only(w for w in words if w.text == "交易价格:")
+    value = only(w for w in words if re.fullmatch(rf"[T£]?{re.escape(trade[2])}", w.text)
+                 and abs(w.x - caption.x) <= 20 and 10 <= w.y - caption.y <= 40)
+    if not value:
+        return None
+    rows = _rows_of(obs, [caption, value, *(w for w in words if w.text == "蓝币")])
+    return (trade[2], seen.currencies.coins, seen.currencies.tokens), rows, seen.trade is None
+
+
+def receipt(obs: Observation, root: Path | None = None, read_line=None):
+    if not _RECEIPT.search(obs.text) or obs.once(_result).confirmed or obs.once(_tabs) >= 3:
+        return None
+    button = _continue(obs, "继续", "领取", "下一步")
+    if not button:
+        return None
+    each = *_token_titles(obs), *_trade_captions(obs)
+    if "交易价格" in obs.text and "蓝币" in obs.text:
+        if mixed := _mixed_cards(obs, root, read_line):
+            amounts, rows, provisional = mixed
+            return PageRead((button.label, *amounts), {}, {"继续": button}, rows, provisional)
+        words = [r for r in obs.rows if re.search("交易价格|蓝币", compact(r.get("text")))]
+        if not _passive(obs) or len(words) != len(each):
+            each = ()
+    return PageRead((button.label,), {}, {"继续": button}, each)
+
+
+def promotion(obs: Observation, root: Path | None = None):
+    if "晋级奖励" not in obs.text or "晋级宝箱" in obs.text or obs.frame is None:
+        return None
+    images = _storage(root).image_root if root else None
+    seen = promotion_card(Sample(obs.frame, list(obs.rows), None, None), images=images)
+    if not seen:
+        return None
+    return PageRead((seen.league, seen.amount), dict(league=seen.league, blue_award=seen.amount),
+                    {"领取": Control("领取", seen.target)},
+                    tuple(r for r in obs.rows if compact(r.get("text")) == "蓝币"))
+
+
+def _selected_dynamic_strip(frame, button_point):
+    import cv2
+    import numpy as np
+    from ..mp_dynamic_reward import _selected
+    from ..mp_reward_strip import Strip
+    from ..viewport import action_layout, template_scales
+
+    layout = action_layout(frame)
+    if not layout:
+        return None
+    cy = round(layout.y_to_canvas(360, "center"))
+    b, g, r = cv2.split(frame[:, :, :3])
+    mask = ((b < 120) & (g > 170) & (r > 110)).astype(np.uint8)
+    joined = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    rects = cv2.connectedComponentsWithStats(joined)[2][1:].tolist()
+    width = frame.shape[1]
+    for scale in template_scales(frame.shape[0]):
+        edges = [rc for rc in rects if abs(rc[2] - 198 * scale) <= 12 and abs(rc[3] - 253 * scale) <= 14]
+        if len(edges) != 1:
+            continue
+        sel_cx = round(edges[0][0] + edges[0][2] / 2)
+        if _selected(frame, (sel_cx, cy + round(50 * scale)), button_point, scale) is not True:
+            continue
+        pitch = 230.4 * scale
+        start = sel_cx - int((sel_cx - 81 * scale) // pitch) * pitch
+        if scale == 1.0 and abs(start - 130) <= 6:
+            xs = tuple(130 + i * 230 for i in range(5) if 81 <= 130 + i * 230 <= width - 81)
+        else:
+            xs = tuple(round(start + k * pitch) for k in range(8) if 81 * scale <= start + k * pitch <= width - 81 * scale)
+        if 3 <= len(xs) <= 6 and (idx := only(i for i, cx in enumerate(xs) if abs(cx - sel_cx) <= 10)) is not None:
+            return Strip(xs, cy, scale, width), idx
+    return None
+
+
+def _resolve_dynamic_strip(frame, button_point):
+    from ..mp_dynamic_reward import _selected
+    from ..mp_reward_strip import measure_strip
+
+    strip = measure_strip(frame)
+    if strip is None:
+        return _selected_dynamic_strip(frame, button_point)
+    if frame.shape[1] != strip.width or abs(frame.shape[0] / 2 - strip.cy) > 1:
+        return None
+    if _selected(frame, (strip.centers[0], strip.y(50)), button_point, strip.scale) is False:
+        return strip, None
+    selected = only(i for i, cx in enumerate(strip.centers)
+                    if _selected(frame, (cx, strip.y(50)), button_point, strip.scale) is True)
+    return (strip, selected) if selected is not None else None
+
+
+def dynamic_reward(obs: Observation, root: Path | None = None):
+    if obs.frame is None or root is None or "动态奖励" not in obs.text or "从这组奖励" not in obs.text:
+        return None
+    from ..mp_dynamic_reward import CHOICE, _captions, _price_free, _static_labels, _trade_number
+    from ..screen_risk import SPEND, risk_words, spend_text
+
+    rows = [r for r in obs.rows if compact(r.get("text"))]
+    if risk_words(rows) or SPEND.search(spend_text(rows, frame=obs.frame)):
+        return None
+    det = obs.once(_popup)
+    if not det or det.reason != CHOICE or det.kind != Kind.SETTLEMENT_CONTINUE or det.action != Action.CHECK_AND_CONFIRM:
+        return None
+    storage = _storage(root)
+    static = _static_labels(obs.frame, rows, storage=storage)
+    if not static:
+        return None
+    ev, button = static
+    if det.target != button.point or SPEND.search(ev.all_text):
+        return None
+    resolved = _resolve_dynamic_strip(obs.frame, button.point)
+    if not resolved:
+        return None
+    strip, selected = resolved
+    proof = _captions(obs.frame, ev, strip, storage, selected)
+    if not proof or not _price_free(ev, rows, proof[1] | {button}, obs.frame):
+        return None
+    marks, tags = proof
+    explained = _rows_of(obs, tags | {button})
+    if selected is not None:
+        ctrl = Control(button.text, button.point, (round(button.width) + 24, round(button.height) + 16))
+        return PageRead(("confirm", selected), dict(selected=selected), {"确认": ctrl}, explained)
+    free = [i for i, cx in enumerate(strip.centers) if cx not in marks]
+    pick = free[0] if free else max((_trade_number(obs.frame, ev, cx, marks[cx], strip.scale) or 0, -i, i)
+                                    for i, cx in enumerate(strip.centers))[2]
+    point = (strip.centers[pick], strip.y(50))
+    return PageRead(("pick", pick, point[0]), dict(selected=None, card=pick),
+                    {"选择": _icon("选择", point, (150, 200))}, explained)
+
+
+def reveal(obs: Observation):
+    return PageRead() if "点击任意位置跳过" in obs.text else None
+
+
+COMMON_BASE_PAGES: tuple[PageSpec, ...] = (
+    PageSpec("home", home, covers=frozenset({"menu"}), rotating=True),
+    PageSpec("menu", menu, rotating=True),
+    PageSpec("matching", matching, covers=frozenset({"menu"})),
+    PageSpec("loading", loading, covers=frozenset({"menu"})),
+    PageSpec("race", race, covers=frozenset({"menu"})),
+    PageSpec("standings", standings, rotating=True),
+    PageSpec("solo_result", solo_result, rotating=True),
+    PageSpec("rewards", rewards, covers=frozenset({"solo_result"}), rotating=True),
+    PageSpec("offer", offer, covers=frozenset({"solo_result"}), rotating=True),
+) + OVERLAY_PAGES
+
+
+def build_common_page_pack(root: Path | None = None, read_line=None) -> PagePack:
+    """Common navigation, race, settlement, free-reward, and global overlay pages."""
+    pages = COMMON_BASE_PAGES + (
+        PageSpec("receipt", partial(receipt, root=root, read_line=read_line), rotating=True),
+        PageSpec("reveal", reveal, covers=frozenset({"receipt"})),
+        PageSpec("promotion", partial(promotion, root=root)),
+        PageSpec("dynamic_reward", partial(dynamic_reward, root=root), covers=frozenset({"menu"})),
+    )
+    return PagePack("common", pages, "Shared overlays, race lifecycle, and reward settlement pages")

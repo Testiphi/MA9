@@ -79,15 +79,37 @@ class Goal:
                 and (self.rating is None or facts.get("rating") is not None))
 
 
+def _standing(kind: str, raw: Mapping) -> dict[str, Any] | None:
+    from ..models import League
+    from ..mp_event_screen import TRIAL_TIERS
+
+    tiers = [t.label for t in League] if kind == "classic" else TRIAL_TIERS
+    league, rating = raw.get("league"), raw.get("rating")
+    if league not in tiers or type(rating) is not int or rating <= 0:
+        return None
+    return {"league": league, "rating": rating, "title": raw.get("title")}
+
+
 def rating_loss(kind: str, before: Mapping, after: Mapping) -> str | None:
     """Why the series must not go on after this race. A gain never buys a later loss."""
-    if kind != "weekend":
-        from ..basic_cycle import rating_guard  # The rule of the existing rotation.
+    if kind == "weekend":
+        if before.get("title") != after.get("title"):   # The weekend series has a rating, but no leagues.
+            return "系列赛已变化"
+        return "掉分保护" if after["rating"] < before["rating"] else None
+    from ..models import League
+    from ..mp_event_screen import TRIAL_TIERS
 
-        return rating_guard(kind, before, after)
-    if before.get("title") != after.get("title"):   # The weekend series has a rating, but no leagues.
+    old, new = _standing(kind, before or {}), _standing(kind, after or {})
+    if old is None or new is None:
+        return "评级未确认"
+    if kind == "trial" and (not old["title"] or new["title"] != old["title"]):
         return "系列赛已变化"
-    return "掉分保护" if after["rating"] < before["rating"] else None
+    tiers = [t.label for t in League] if kind == "classic" else TRIAL_TIERS
+    if tiers.index(new["league"]) < tiers.index(old["league"]):
+        return "降段保护"
+    if new["rating"] < old["rating"]:
+        return "掉分保护"
+    return None
 
 
 @dataclass

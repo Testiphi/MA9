@@ -1,0 +1,222 @@
+"""Global modal overlays and channel splash pages (`PagePack("overlays")`).
+
+Separated from ``common_pages.py`` so modal interruption recognition (network/server
+errors, concurrent login, pause menu, shop/promo/pass-unlock hazard overlays, Huawei
+Game Center splash ad, and generic notices) stays modular and reusable across all modes.
+"""
+from __future__ import annotations
+
+import re
+
+from ..mp_interruptions import QUEUE_EMPTY, _explicit_control, _match_error_x, _rejection_code, empty_queue_notice
+from ..popup_model import CommonPopupKind as Kind, PopupActionKind as Action
+from ..popup_recognition import classify_common_popup
+from ..popup_vision import club_milestone_token_rows, find_modal_pink_close_x, is_modal_top_bar_dimmed, white_crosses
+from ..screen_evidence import compact, only
+from ..track_recognizer import detect_mp_match_phase
+from ..viewport import layout_of_frame, to_canvas_rgb
+from .evidence import Control, Observation, PageRead, PageSpec
+from .page_pack import PagePack
+
+_ELSEWHERE = re.compile("异地登录|其他设备|另一台设备|并行存取|顶号|LOGGEDINELSEWHERE")
+_PURCHASE = {Kind.FORBIDDEN_PURCHASE, Kind.REFILL_MODAL, Kind.SYNDICATE_HAZARD_FULL, Kind.YELLOW_PROMO_POPUP,
+             Kind.STAR_UP_OR_UNLOCK_CAR}
+_ONLY_WORDS = {"unverified_spend", "reward_spend_overlay", "unverified_interruption",
+               "forbidden_purchase_no_safe_dismiss", "unresolved_spend_overlay"}
+_NOTICES = {Kind.GAUNTLET_WELCOME_GUIDE, Kind.CHECK_IT_LATER_UNLOCK, Kind.WELCOME_CLUB, Kind.CLUB_MILESTONE,
+            Kind.PRIME_PASS_OVER, Kind.GAMEPLAY_MECHANIC_TIP, Kind.ALL_REWARDS_COMPLETED, Kind.PACK_PREVIEW_MODAL,
+            Kind.GENERIC_MODAL_CLOSE_X, Kind.EVENT_ENDED_CONVERT}
+
+
+def _popup(obs: Observation):
+    from . import mp_pages
+
+    fn = getattr(mp_pages, "classify_common_popup", classify_common_popup)
+    return fn(obs.rows, frame=obs.frame, allow_settlement=True, inspect_loading_overlay=True)
+
+
+def _icon(label: str, point, size=(44, 44)) -> Control:
+    return Control(label, (round(point[0]), round(point[1])), size)
+
+
+def _labelled(obs: Observation, point, reach=60):
+    if not point:
+        return None
+    near = only(w for w in obs.evidence.region((0, 0, 10 ** 5, 10 ** 5), .80)
+                if abs(w.x - point[0]) <= reach and abs(w.y - point[1]) <= 22)
+    return Control(near.text, near.point, (round(near.width) + 24, round(near.height) + 16)) if near else None
+
+
+def league_change(obs: Observation):
+    if not re.search("你已降级|你已升级|你已晋级|恭喜晋级", obs.text):
+        return None
+    button = obs.button({"确定"}, (520, 490, 760, 565), anchor="center", v_anchor="center")
+    return PageRead((), {}, {"确定": button} if button else {})
+
+
+def conflict(obs: Observation):
+    popup = obs.once(_popup)
+    return PageRead() if (popup and popup.kind == Kind.CONCURRENT_LOGIN) or _ELSEWHERE.search(obs.text) else None
+
+
+def connection_error(obs: Observation):
+    popup = obs.once(_popup)
+    if not popup or popup.kind != Kind.CONNECTION_ERROR or _ELSEWHERE.search(obs.text):
+        return None
+    point = _explicit_control(obs.frame, obs.rows, Kind.CONNECTION_ERROR)
+    return PageRead((), {}, {"重试": _icon("重试", point, (140, 50))} if point else {})
+
+
+def _refusal(obs: Observation):
+    if obs.frame is None or not _match_error_x(obs.frame):
+        return None
+    popup = obs.once(_popup)
+    if popup and popup.kind == Kind.SERVER_ERROR:
+        return _rejection_code(popup)
+    return QUEUE_EMPTY if empty_queue_notice(obs.frame, obs.rows, settled=True) else None
+
+
+def server_error(obs: Observation):
+    popup, code = obs.once(_popup), obs.once(_refusal)
+    if not code and not (popup and popup.kind == Kind.SERVER_ERROR):
+        return None
+    point = _match_error_x(obs.frame) if obs.frame is not None else None
+    wait = tuple(r for r in obs.rows if "花费" in compact(r.get("text")) and "时间" in compact(r.get("text")))
+    return PageRead((code,), dict(code=code), {"X": _icon("X", point)} if point else {},
+                    wait if code == QUEUE_EMPTY else ())
+
+
+def pause(obs: Observation):
+    popup = obs.once(_popup)
+    if not popup or popup.kind != Kind.IN_RACE_PAUSE_MENU:
+        return None
+    point = _explicit_control(obs.frame, obs.rows, Kind.IN_RACE_PAUSE_MENU)
+    return PageRead((), {}, {"继续比赛": _icon("继续比赛", point, (180, 50))} if point else {})
+
+
+def _modal_white_close_x(obs: Observation) -> tuple[int, int] | None:
+    """Unique geometric white diagonal cross in the top-right corner of a dimmed foreground modal (§8 #1)."""
+    if obs.frame is None or not is_modal_top_bar_dimmed(obs.frame):
+        return None
+    rgb, layout = to_canvas_rgb(obs.frame, bgr=True)
+    x0, y0, x1, y1 = (max(0, round(v))
+                      for v in layout.bounds_ltrb_to_canvas((880, 70, 1230, 270), "center", v_anchor="center"))
+    x1, y1 = min(rgb.shape[1], x1), min(rgb.shape[0], y1)
+    if x1 <= x0 or y1 <= y0:
+        return None
+    crosses = []
+    for x, y, gw, gh in white_crosses(rgb[y0:y1, x0:x1]):
+        cx, cy = x0 + x + gw // 2, y0 + y + gh // 2
+        ring = rgb[max(0, cy - gh):min(rgb.shape[0], cy + gh), max(0, cx - gw):min(rgb.shape[1], cx + gw)]
+        if ring.size and float((ring.min(axis=2) > 180).mean()) > 0.55:
+            continue
+        clash = any(abs(w.x - cx) <= max(gw, w.width / 2 + 12) and abs(w.y - cy) <= max(gh, w.height / 2 + 12)
+                    and w.text.upper() not in {"X", "×", "✕"} for w in obs.evidence.words)
+        if not clash:
+            crosses.append((cx, cy))
+    return crosses[0] if len(crosses) == 1 else None
+
+
+def _pass_unlock_toast(obs: Observation) -> bool:
+    if obs.frame is None:
+        return False
+    area = layout_of_frame(obs.frame).bounds_ltrb_to_canvas((0, 540, 1280, 720), "stretch", v_anchor="bottom")
+    bottom = "".join(w.text for w in obs.evidence.region(area, .50))
+    return "已完成" in bottom and bool(re.search(r"还差\d+点传奇点数", bottom))
+
+
+def _pass_unlock_identity(obs: Observation) -> tuple[str, int | None, bool]:
+    text = obs.text
+    kind = "supreme" if "至尊通行证" in text else "season" if "赛季通行证" in text else "other"
+    tier: int | None = None
+    if obs.frame is not None:
+        area = layout_of_frame(obs.frame).bounds_ltrb_to_canvas((440, 105, 855, 200), "center", v_anchor="center")
+        words = sorted(obs.evidence.region(area, .60), key=lambda w: w.x)
+        joined = "".join(w.text for w in words)
+        m = re.search(r"级别\D{0,2}(\d{1,3})现已解锁", joined) if len(words) == 1 else None
+        if m:
+            raw = m[1]
+        else:
+            prefix = []
+            for w in words:
+                if "现已解锁" in w.text:
+                    if "级别" in w.text:
+                        prefix.append(w.text.split("现已解锁", 1)[0])
+                    break
+                prefix.append(w.text)
+            m2 = re.search(r"级别\D{0,2}(\d{1,3})", "".join(prefix))
+            raw = m2[1] if m2 else None
+        if raw is not None:
+            val = int(raw)
+            tier = int(raw[1:]) if (len(raw) == 3 and raw.startswith("1") and val > 60) else val
+    return kind, tier, _pass_unlock_toast(obs)
+
+
+def _huawei_sdk_ad(obs: Observation) -> PageRead | None:
+    if obs.frame is None or obs.frame.shape != (720, 1280, 3):
+        return None
+    from .. import huawei_overlay
+    from ..gauntlet_guard import Halt
+
+    if not huawei_overlay.candidate(obs.frame):
+        return None
+    try:
+        ov = huawei_overlay.observe(obs.frame, obs.rows)
+    except Halt:
+        return None
+    if ov is None or not ov.close:
+        return None
+    return PageRead(("huawei_ad", ov.checked, ov.close, ov.box), dict(reason="huawei_sdk_ad", toast=False),
+                    {"X": _icon("X", ov.close)})
+
+
+def purchase(obs: Observation):
+    """A shop offer or promo overlay in front of the game. Nothing but its close mark is ever a control."""
+    if detect_mp_match_phase(obs.rows) != "unknown":
+        return None
+    popup = obs.once(_popup)
+    if not popup or popup.kind not in _PURCHASE:
+        return _huawei_sdk_ad(obs) if not popup else None
+    area = layout_of_frame(obs.frame).bounds_ltrb_to_canvas((900, 70, 1220, 270), "center", v_anchor="center")
+    mark = only(w for w in obs.evidence.region(area, .40) if w.text.upper() in {"X", "×", "✕"})
+    close_target = popup.target if popup.action == Action.CLICK_CLOSE_X else None
+    white_x = _modal_white_close_x(obs)
+    if popup.reason in _ONLY_WORDS and not (
+        popup.reason == "forbidden_purchase_no_safe_dismiss" and white_x is not None
+    ):
+        return None
+    point = find_modal_pink_close_x(obs.frame) or close_target or white_x or (mark.point if mark else None)
+    key: tuple = (popup.kind.value, popup.reason)
+    toast = False
+    if popup.reason == "season_pass_unlock_needs_verification":
+        pass_kind, tier, toast = _pass_unlock_identity(obs)
+        key = (*key, pass_kind, tier, toast)
+    return PageRead(key, dict(reason=popup.reason, toast=toast), {"X": _icon("X", point)} if point else {})
+
+
+def notice(obs: Observation):
+    """Guides and announcements. Closed by their mark, or by a button that says so."""
+    popup = obs.once(_popup)
+    if not popup or popup.kind not in _NOTICES or league_change(obs) or _ELSEWHERE.search(obs.text):
+        return None
+    control = _icon("X", popup.target) if (popup.action == Action.CLICK_CLOSE_X and popup.target) else _labelled(
+        obs, popup.target)
+    explained = club_milestone_token_rows(obs.rows, obs.frame) if popup.kind is Kind.CLUB_MILESTONE else ()
+    return PageRead((popup.kind.value, popup.reason), dict(kind=popup.kind.value),
+                    {"关闭": control} if control else {}, explained)
+
+
+OVERLAY_PAGES: tuple[PageSpec, ...] = (
+    PageSpec("league_change", league_change, modal=True),
+    PageSpec("conflict", conflict, modal=True),
+    PageSpec("connection_error", connection_error, modal=True),
+    PageSpec("server_error", server_error, modal=True),
+    PageSpec("pause", pause, modal=True),
+    PageSpec("purchase", purchase, modal=True, hazard=True),
+    PageSpec("notice", notice, modal=True, rotating=True),
+)
+
+
+def build_overlay_page_pack() -> PagePack:
+    """Global modal interruption and channel splash pages shared across all modes."""
+    return PagePack("overlays", OVERLAY_PAGES, "Global modal interruptions, hazard popups, and channel splash ads")
