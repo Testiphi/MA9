@@ -1,0 +1,839 @@
+{
+  "schema_version": 1,
+  "week": [
+    [
+      "大桥海湾",
+      "喧闹铁路",
+      2
+    ],
+    [
+      "神山垭口",
+      "信仰之跃",
+      45
+    ],
+    [
+      "明珠港口",
+      "东方巴黎",
+      50
+    ],
+    [
+      "古老斗技场",
+      "跌宕之路",
+      58
+    ],
+    [
+      "沙漠迷雾",
+      "国王的复兴",
+      61
+    ],
+    [
+      "高地穿梭",
+      "高原峡谷",
+      23
+    ],
+    [
+      "西部牧场",
+      "铁道迷",
+      8
+    ]
+  ],
+  "eligible_vehicles": [
+    "KTM X BOW GTX",
+    "NISSAN LEAF NISMO RC",
+    "CHEVROLET CAMARO ZL1 50TH EDITION",
+    "DS AUTOMOBILES DS E TENSE"
+  ],
+  "routes": {
+    "2": {
+      "event_id": 2,
+      "city": "大桥海湾",
+      "track": "喧闹铁路",
+      "route_id": "daily_ktm_rail_v1",
+      "reason_prefix": "rail",
+      "independent_drift": false,
+      "ktm_only": false,
+      "allow_ds_unrated_verified": false,
+      "requires_loading_ocr": false,
+      "actions": [
+        {
+          "op": "swipe_right",
+          "progress": 7,
+          "ms": 2647.548,
+          "xy": [
+            687,
+            346
+          ],
+          "duration_ms": 135.705,
+          "end": [
+            842,
+            324
+          ],
+          "anchor_ms": 2655
+        },
+        {
+          "op": "nitro",
+          "progress": 10,
+          "ms": 3611.687,
+          "xy": [
+            1004,
+            528
+          ]
+        },
+        {
+          "op": "nitro",
+          "progress": 13,
+          "ms": 4563.812,
+          "xy": [
+            1013,
+            518
+          ]
+        },
+        {
+          "op": "hold",
+          "progress": 30,
+          "ms": 8023.877,
+          "xy": [
+            276,
+            473
+          ],
+          "duration_ms": 1539.645,
+          "anchor_ms": 7889
+        },
+        {
+          "op": "nitro",
+          "progress": 38,
+          "ms": 9803.27,
+          "xy": [
+            1074,
+            458
+          ]
+        },
+        {
+          "op": "nitro",
+          "progress": 39,
+          "ms": 9955.243,
+          "xy": [
+            1078,
+            458
+          ]
+        },
+        {
+          "op": "nitro",
+          "progress": 40,
+          "ms": 10079.264,
+          "xy": [
+            1078,
+            458
+          ]
+        },
+        {
+          "op": "hold",
+          "progress": 41,
+          "ms": 10687.426,
+          "xy": [
+            265,
+            448
+          ],
+          "duration_ms": 1936.296
+        },
+        {
+          "op": "nitro",
+          "progress": 51,
+          "ms": 12855.307,
+          "xy": [
+            943,
+            442
+          ]
+        },
+        {
+          "op": "nitro",
+          "progress": 51,
+          "ms": 12991.752,
+          "xy": [
+            942,
+            442
+          ]
+        },
+        {
+          "op": "tap_cut",
+          "progress": 70,
+          "ms": 16875.38,
+          "xy": [
+            314,
+            438
+          ],
+          "duration_ms": 120.077,
+          "anchor_ms": 16767
+        },
+        {
+          "op": "nitro",
+          "progress": 74,
+          "ms": 17528.0,
+          "xy": [
+            1054,
+            425
+          ]
+        },
+        {
+          "op": "swipe_left",
+          "progress": 77,
+          "ms": 17979.542,
+          "xy": [
+            690,
+            325
+          ],
+          "duration_ms": 95.951,
+          "end": [
+            329,
+            270
+          ]
+        },
+        {
+          "op": "nitro",
+          "progress": 80,
+          "ms": 18583.378,
+          "xy": [
+            1021,
+            385
+          ]
+        }
+      ]
+    },
+    "45": {
+      "event_id": 45,
+      "city": "神山垭口",
+      "track": "信仰之跃",
+      "route_id": "daily_ktm_leap_v1",
+      "reason_prefix": "leap",
+      "independent_drift": false,
+      "ktm_only": false,
+      "allow_ds_unrated_verified": true,
+      "requires_loading_ocr": false,
+      "actions": [
+        {
+          "op": "nitro",
+          "progress": 9,
+          "ms": 3401.161,
+          "xy": [
+            1090,
+            538
+          ],
+          "anchor_ms": 3344
+        },
+        {
+          "op": "nitro",
+          "progress": 9,
+          "ms": 3573.043,
+          "xy": [
+            1090,
+            538
+          ]
+        },
+        {
+          "op": "swipe_right",
+          "progress": 20,
+          "ms": 5920.853,
+          "xy": [
+            701,
+            317
+          ],
+          "duration_ms": 199.928,
+          "end": [
+            970,
+            246
+          ],
+          "anchor_ms": 5903
+        },
+        {
+          "op": "tap_cut",
+          "progress": 31,
+          "ms": 8412.945,
+          "xy": [
+            278,
+            476
+          ],
+          "duration_ms": 160.13,
+          "anchor_ms": 8300
+        },
+        {
+          "op": "nitro",
+          "progress": 33,
+          "ms": 8800.832,
+          "xy": [
+            1131,
+            475
+          ]
+        },
+        {
+          "op": "nitro",
+          "progress": 37,
+          "ms": 9632.734,
+          "xy": [
+            1131,
+            474
+          ]
+        },
+        {
+          "op": "tap_cut",
+          "progress": 45,
+          "ms": 11346.323,
+          "xy": [
+            216,
+            510
+          ],
+          "duration_ms": 74.795,
+          "anchor_ms": 11196
+        },
+        {
+          "op": "nitro",
+          "progress": 47,
+          "ms": 11601.433,
+          "xy": [
+            1066,
+            469
+          ]
+        },
+        {
+          "op": "nitro",
+          "progress": 47,
+          "ms": 11732.774,
+          "xy": [
+            1068,
+            466
+          ]
+        },
+        {
+          "op": "nitro",
+          "progress": 48,
+          "ms": 11860.637,
+          "xy": [
+            1069,
+            466
+          ]
+        },
+        {
+          "op": "tap_cut",
+          "progress": 55,
+          "ms": 13464.645,
+          "xy": [
+            221,
+            529
+          ],
+          "duration_ms": 100.037,
+          "anchor_ms": 13309
+        },
+        {
+          "op": "nitro",
+          "progress": 57,
+          "ms": 13832.669,
+          "xy": [
+            1075,
+            458
+          ]
+        },
+        {
+          "op": "nitro",
+          "progress": 62,
+          "ms": 14725.076,
+          "xy": [
+            1213,
+            458
+          ]
+        }
+      ],
+      "variants": {
+        "ktm_1738": {
+          "route_id": "daily_ktm_leap_1738_jump19shift",
+          "vehicle_title": "KTM X BOW GTX",
+          "rating": 1738,
+          "requires_loading_ocr": true,
+          "actions": [
+            {
+              "op": "nitro",
+              "progress": 9,
+              "ms": 3401.161,
+              "xy": [
+                1090,
+                538
+              ],
+              "anchor_ms": 3344
+            },
+            {
+              "op": "nitro",
+              "progress": 9,
+              "ms": 3573.043,
+              "xy": [
+                1090,
+                538
+              ]
+            },
+            {
+              "op": "swipe_right",
+              "progress": 19,
+              "ms": 5920.853,
+              "xy": [
+                701,
+                317
+              ],
+              "duration_ms": 199.928,
+              "end": [
+                970,
+                246
+              ],
+              "anchor_ms": 5903
+            },
+            {
+              "op": "tap_cut",
+              "progress": 31,
+              "ms": 8812.945,
+              "xy": [
+                278,
+                476
+              ],
+              "duration_ms": 160.13,
+              "anchor_ms": 8300
+            },
+            {
+              "op": "nitro",
+              "progress": 33,
+              "ms": 9200.832,
+              "xy": [
+                1131,
+                475
+              ]
+            },
+            {
+              "op": "nitro",
+              "progress": 37,
+              "ms": 10032.734,
+              "xy": [
+                1131,
+                474
+              ]
+            },
+            {
+              "op": "tap_cut",
+              "progress": 45,
+              "ms": 11346.323,
+              "xy": [
+                216,
+                510
+              ],
+              "duration_ms": 90,
+              "anchor_ms": 11196
+            },
+            {
+              "op": "nitro",
+              "progress": 47,
+              "ms": 11601.433,
+              "xy": [
+                1066,
+                469
+              ]
+            },
+            {
+              "op": "nitro",
+              "progress": 47,
+              "ms": 11732.774,
+              "xy": [
+                1068,
+                466
+              ]
+            },
+            {
+              "op": "nitro",
+              "progress": 48,
+              "ms": 11860.637,
+              "xy": [
+                1069,
+                466
+              ]
+            },
+            {
+              "op": "tap_cut",
+              "progress": 55,
+              "ms": 13464.645,
+              "xy": [
+                221,
+                529
+              ],
+              "duration_ms": 100.037,
+              "anchor_ms": 13309
+            },
+            {
+              "op": "nitro",
+              "progress": 57,
+              "ms": 13832.669,
+              "xy": [
+                1075,
+                458
+              ]
+            },
+            {
+              "op": "nitro",
+              "progress": 62,
+              "ms": 14725.076,
+              "xy": [
+                1213,
+                458
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "50": {
+      "event_id": 50,
+      "city": "明珠港口",
+      "track": "东方巴黎",
+      "route_id": "daily_ktm_paris_v1",
+      "reason_prefix": "paris",
+      "independent_drift": true,
+      "ktm_only": true,
+      "allow_ds_unrated_verified": false,
+      "requires_loading_ocr": true,
+      "actions": [
+        {
+          "op": "nitro",
+          "progress": 2,
+          "ms": 2191,
+          "xy": [
+            1070,
+            539
+          ],
+          "anchor_ms": 1941
+        },
+        {
+          "op": "nitro",
+          "progress": 2,
+          "ms": 2391,
+          "xy": [
+            1070,
+            539
+          ]
+        },
+        {
+          "op": "hold",
+          "progress": 15,
+          "ms": 6891,
+          "xy": [
+            219,
+            540
+          ],
+          "duration_ms": 5217,
+          "anchor_ms": 6741
+        },
+        {
+          "op": "swipe_right",
+          "progress": 27,
+          "ms": 11291,
+          "xy": [
+            640,
+            334
+          ],
+          "end": [
+            899,
+            315
+          ],
+          "duration_ms": 105,
+          "anchor_ms": 11091
+        },
+        {
+          "op": "nitro",
+          "progress": 29,
+          "ms": 12241,
+          "xy": [
+            1070,
+            539
+          ]
+        },
+        {
+          "op": "nitro",
+          "progress": 30,
+          "ms": 12391,
+          "xy": [
+            1070,
+            539
+          ]
+        },
+        {
+          "op": "nitro",
+          "progress": 30,
+          "ms": 12592,
+          "xy": [
+            1070,
+            539
+          ]
+        },
+        {
+          "op": "hold",
+          "progress": 33,
+          "ms": 13499,
+          "xy": [
+            219,
+            540
+          ],
+          "duration_ms": 117,
+          "anchor_ms": 13399
+        },
+        {
+          "op": "nitro",
+          "progress": 33,
+          "ms": 13603,
+          "xy": [
+            1070,
+            539
+          ]
+        },
+        {
+          "op": "swipe_left",
+          "progress": 35,
+          "ms": 14249,
+          "xy": [
+            640,
+            334
+          ],
+          "end": [
+            381,
+            315
+          ],
+          "duration_ms": 100,
+          "anchor_ms": 14049
+        },
+        {
+          "op": "nitro",
+          "progress": 36,
+          "ms": 14399,
+          "xy": [
+            1070,
+            539
+          ]
+        },
+        {
+          "op": "hold",
+          "progress": 39,
+          "ms": 15349,
+          "xy": [
+            219,
+            540
+          ],
+          "duration_ms": 83,
+          "anchor_ms": 15299
+        },
+        {
+          "op": "nitro",
+          "progress": 39,
+          "ms": 15399,
+          "xy": [
+            1070,
+            539
+          ]
+        },
+        {
+          "op": "nitro",
+          "progress": 39,
+          "ms": 15549,
+          "xy": [
+            1070,
+            539
+          ]
+        },
+        {
+          "op": "nitro",
+          "progress": 40,
+          "ms": 15699,
+          "xy": [
+            1070,
+            539
+          ]
+        },
+        {
+          "op": "nitro",
+          "progress": 40,
+          "ms": 15799,
+          "xy": [
+            1070,
+            539
+          ]
+        },
+        {
+          "op": "nitro",
+          "progress": 41,
+          "ms": 15949,
+          "xy": [
+            1070,
+            539
+          ]
+        },
+        {
+          "op": "hold",
+          "progress": 45,
+          "ms": 16949,
+          "xy": [
+            219,
+            540
+          ],
+          "duration_ms": 167,
+          "anchor_ms": 16949
+        },
+        {
+          "op": "nitro",
+          "progress": 45,
+          "ms": 17149,
+          "xy": [
+            1070,
+            539
+          ]
+        },
+        {
+          "op": "hold",
+          "progress": 47,
+          "ms": 17549,
+          "xy": [
+            219,
+            540
+          ],
+          "duration_ms": 100
+        },
+        {
+          "op": "nitro",
+          "progress": 47,
+          "ms": 17649,
+          "xy": [
+            1070,
+            539
+          ]
+        },
+        {
+          "op": "hold",
+          "progress": 48,
+          "ms": 17949,
+          "xy": [
+            219,
+            540
+          ],
+          "duration_ms": 83
+        },
+        {
+          "op": "nitro",
+          "progress": 49,
+          "ms": 18049,
+          "xy": [
+            1070,
+            539
+          ]
+        },
+        {
+          "op": "nitro",
+          "progress": 51,
+          "ms": 18799,
+          "xy": [
+            1070,
+            539
+          ]
+        },
+        {
+          "op": "hold",
+          "progress": 56,
+          "ms": 20549,
+          "xy": [
+            219,
+            540
+          ],
+          "duration_ms": 183,
+          "anchor_ms": 20249
+        },
+        {
+          "op": "nitro",
+          "progress": 57,
+          "ms": 20699,
+          "xy": [
+            1070,
+            539
+          ]
+        },
+        {
+          "op": "nitro",
+          "progress": 57,
+          "ms": 20799,
+          "xy": [
+            1070,
+            539
+          ]
+        },
+        {
+          "op": "swipe_left",
+          "progress": 58,
+          "ms": 20949,
+          "xy": [
+            640,
+            334
+          ],
+          "end": [
+            381,
+            315
+          ],
+          "duration_ms": 110
+        },
+        {
+          "op": "hold",
+          "progress": 72,
+          "ms": 24999,
+          "xy": [
+            219,
+            540
+          ],
+          "duration_ms": 2400,
+          "anchor_ms": 24849
+        },
+        {
+          "op": "nitro",
+          "progress": 79,
+          "ms": 27599,
+          "xy": [
+            1070,
+            539
+          ]
+        },
+        {
+          "op": "nitro",
+          "progress": 80,
+          "ms": 27799,
+          "xy": [
+            1070,
+            539
+          ]
+        },
+        {
+          "op": "hold",
+          "progress": 85,
+          "ms": 29449,
+          "xy": [
+            219,
+            540
+          ],
+          "duration_ms": 183,
+          "anchor_ms": 29249
+        },
+        {
+          "op": "nitro",
+          "progress": 86,
+          "ms": 29599,
+          "xy": [
+            1070,
+            539
+          ]
+        },
+        {
+          "op": "nitro",
+          "progress": 89,
+          "ms": 30499,
+          "xy": [
+            1070,
+            539
+          ]
+        }
+      ]
+    }
+  }
+}

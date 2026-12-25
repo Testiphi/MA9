@@ -17,7 +17,7 @@ PREFIXES = {
     "common_popups": "PUP", "currency_guard": "CGD", "td_hud_reader": "TDH",
     "track_recognizer": "TRK", "vehicle_recognizer": "TRK", "vehicle_screen": "TRK",
     "global_garage_screen": "GGR", "user_garage_processing": "GGR", "user_garage_mfa": "GGR",
-    "gauntlet_daily_fsm": "GTL", "mea_strategy": "GTL", "ma9_pack": "PKG",
+    "gauntlet_daily_fsm": "GTL", "mea_strategy": "GTL", "ma9_pack": "PKG", "resource_pack": "PKG",
     "remote_config": "CFG", "status_server": "SRV",
 }
 

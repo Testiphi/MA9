@@ -181,8 +181,10 @@ class Engine:
                 pass  # Reopening the ledger cancels an unarmed entry anyway.
 
     def _end(self, outcome: Outcome) -> Outcome:
+        obs = self.gateway.observer
         self.journal("end", kind=outcome.kind, result=outcome.result, state=outcome.state,
-                     fault=outcome.fault.value if outcome.fault else None)
+                     fault=outcome.fault.value if outcome.fault else None,
+                     ocr_calls=getattr(obs, "ocr_calls", 0), ocr_skips=getattr(obs, "ocr_skips", 0))
         return outcome
 
     def _withheld(self, reason: str) -> Outcome:
@@ -381,7 +383,8 @@ class Engine:
             if polls:
                 self.clock.sleep(state.poll)
             polls += 1
-            now, streak = self.gateway.look(), self.gateway.tracker.streak
+            now = self.gateway.look(force_ocr=Effect.START_RACE in state.effects)
+            streak = self.gateway.tracker.streak
             if (now.page, now.note) != last_seen:
                 last_seen = now.page, now.note
                 self.journal("page", page=now.page, note=now.note, risk=now.risk.level.name, words=list(now.risk.words))

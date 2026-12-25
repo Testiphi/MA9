@@ -1,5 +1,8 @@
 """Daily loot human routes in 1280x720 controller coordinates."""
 from copy import deepcopy
+import json
+from pathlib import Path
+from typing import Any, Mapping
 
 from .race_controller import TDControlCommand
 
@@ -109,109 +112,206 @@ def paris_gestures():
     return gestures
 
 
-def matches(strategy, car):
-    if strategy.get("event_id") == 50:
-        return (strategy.get("city") == "明珠港口" and strategy.get("track") == "东方巴黎"
-                and strategy.get("status") == "verified_live"
-                and car.get("vehicle_title") == "KTM X BOW GTX" and car.get("grade") == "D"
-                and type(car.get("rating")) is int and car["rating"] > 0)
-    return ((strategy.get("event_id"), strategy.get("city"), strategy.get("track"))
-            in ((2,"大桥海湾","喧闹铁路"),(45,"神山垭口","信仰之跃"))
-            and strategy.get("status")=="verified_live"
-            and car.get("grade")=="D"
-            and ((type(car.get("rating")) is int and car["rating"]>0)
-                 or (strategy["event_id"]==45 and car.get("rating") is None
-                     and car.get("vehicle_title")=="DS AUTOMOBILES DS E TENSE"
-                     and car.get("verified_ds_detail") is True))
-            and car.get("vehicle_title") in ("KTM X BOW GTX","NISSAN LEAF NISMO RC",
-                                             "CHEVROLET CAMARO ZL1 50TH EDITION","DS AUTOMOBILES DS E TENSE"))
+DEFAULT_LOOT_WEEK = (
+    ("大桥海湾", "喧闹铁路", 2),
+    ("神山垭口", "信仰之跃", 45),
+    ("明珠港口", "东方巴黎", 50),
+    ("古老斗技场", "跌宕之路", 58),
+    ("沙漠迷雾", "国王的复兴", 61),
+    ("高地穿梭", "高原峡谷", 23),
+    ("西部牧场", "铁道迷", 8),
+)
+DEFAULT_ELIGIBLE_VEHICLES = (
+    "KTM X BOW GTX",
+    "NISSAN LEAF NISMO RC",
+    "CHEVROLET CAMARO ZL1 50TH EDITION",
+    "DS AUTOMOBILES DS E TENSE",
+)
 
 
-def daily_replay(strategy, car, map_source):
-    if not strategy or not matches(strategy, car):
+def default_loot_rules() -> dict[str, Any]:
+    """Built-in 7-day schedule and verified human routes when no override rule pack is active."""
+    return {
+        "schema_version": 1,
+        "week": [list(row) for row in DEFAULT_LOOT_WEEK],
+        "eligible_vehicles": list(DEFAULT_ELIGIBLE_VEHICLES),
+        "routes": {
+            "2": {
+                "event_id": 2, "city": "大桥海湾", "track": "喧闹铁路", "route_id": ROUTE,
+                "reason_prefix": "rail", "independent_drift": False, "ktm_only": False,
+                "allow_ds_unrated_verified": False, "requires_loading_ocr": False,
+                "actions": deepcopy(ACTIONS),
+            },
+            "45": {
+                "event_id": 45, "city": "神山垭口", "track": "信仰之跃", "route_id": LEAP_ROUTE,
+                "reason_prefix": "leap", "independent_drift": False, "ktm_only": False,
+                "allow_ds_unrated_verified": True, "requires_loading_ocr": False,
+                "actions": deepcopy(LEAP_SHARED_ACTIONS),
+                "variants": {
+                    "ktm_1738": {
+                        "route_id": LEAP_1738_ROUTE, "vehicle_title": "KTM X BOW GTX",
+                        "rating": 1738, "requires_loading_ocr": True,
+                        "actions": deepcopy(LEAP_1738_ACTIONS),
+                    }
+                },
+            },
+            "50": {
+                "event_id": 50, "city": "明珠港口", "track": "东方巴黎", "route_id": PARIS_ROUTE,
+                "reason_prefix": "paris", "independent_drift": True, "ktm_only": True,
+                "allow_ds_unrated_verified": False, "requires_loading_ocr": True,
+                "actions": paris_gestures(),
+            },
+        },
+    }
+
+
+def load_loot_rules(bundle_root: str | Path | None = None,
+                    data_root: str | Path | None = None) -> dict[str, Any]:
+    """Resolve ``data/sources/daily_loot_rules.json`` via ``ResourceResolver`` with builtin fallback."""
+    if bundle_root is None:
+        return default_loot_rules()
+    from .engine.resource_pack import ResourceResolver, validate_resource_payload
+    from .ma9_log import log
+
+    rel = "data/sources/daily_loot_rules.json"
+    resolver = ResourceResolver(bundle_root, data_root)
+    resolved = resolver.resolve_resource(rel)
+    if not resolved.is_file():
+        return default_loot_rules()
+    try:
+        raw = resolved.read_bytes()
+        validate_resource_payload(rel, raw)
+        return json.loads(raw.decode("utf-8"))
+    except (OSError, ValueError) as exc:
+        log("PKG", 3, "override_fallback", path=rel, reason=type(exc).__name__)
+        builtin = resolver.builtin_path(rel)
+        if builtin != resolved and builtin.is_file():
+            try:
+                raw_b = builtin.read_bytes()
+                validate_resource_payload(rel, raw_b)
+                return json.loads(raw_b.decode("utf-8"))
+            except (OSError, ValueError):
+                pass
+        return default_loot_rules()
+
+
+def _strategy_field(strategy: Any, key: str) -> Any:
+    return strategy.get(key) if isinstance(strategy, Mapping) else getattr(strategy, key, None)
+
+
+def matches(strategy, car, *, rules: Mapping[str, Any] | None = None):
+    cfg = rules or default_loot_rules()
+    ev_id = _strategy_field(strategy, "event_id")
+    route_spec = (cfg.get("routes") or {}).get(str(ev_id))
+    if not isinstance(route_spec, Mapping):
+        return False
+    if (_strategy_field(strategy, "city") != route_spec.get("city")
+            or _strategy_field(strategy, "track") != route_spec.get("track")
+            or _strategy_field(strategy, "status") != "verified_live"
+            or car.get("grade") != "D"):
+        return False
+    title = car.get("vehicle_title")
+    eligible = set(cfg.get("eligible_vehicles") or DEFAULT_ELIGIBLE_VEHICLES)
+    if route_spec.get("ktm_only"):
+        return title == "KTM X BOW GTX" and type(car.get("rating")) is int and car["rating"] > 0
+    rated = type(car.get("rating")) is int and car["rating"] > 0
+    ds_ok = (bool(route_spec.get("allow_ds_unrated_verified")) and car.get("rating") is None
+             and title == "DS AUTOMOBILES DS E TENSE" and car.get("verified_ds_detail") is True)
+    return title in eligible and (rated or ds_ok)
+
+
+def daily_replay(strategy, car, map_source, *, rules: Mapping[str, Any] | None = None):
+    cfg = rules or default_loot_rules()
+    if not strategy or not matches(strategy, car, rules=cfg):
         return None
-    dedicated = (strategy["event_id"] == 45 and car["vehicle_title"] == "KTM X BOW GTX"
-                 and car["rating"] == 1738)
-    if (dedicated or strategy["event_id"] == 50) and map_source not in ("loading_ocr", "loading_ocr_weekly"):
+    ev_id = _strategy_field(strategy, "event_id")
+    route_spec = cfg["routes"][str(ev_id)]
+    variant = None
+    for v_spec in (route_spec.get("variants") or {}).values():
+        if (isinstance(v_spec, Mapping)
+                and car.get("vehicle_title") == v_spec.get("vehicle_title")
+                and car.get("rating") == v_spec.get("rating")):
+            variant = v_spec
+            break
+    need_ocr = bool((variant or route_spec).get("requires_loading_ocr"))
+    if need_ocr and map_source not in ("loading_ocr", "loading_ocr_weekly"):
         return None
-    return LootReplay(strategy["event_id"], ktm_1738=dedicated)
+    return LootReplay(ev_id, ktm_1738=(variant is not None), rules=cfg)
 
 
 class LootReplay:
-    def __init__(self, event_id=2, *, ktm_1738=False):
-        if event_id not in (2,45,50):
+    def __init__(self, event_id=2, *, ktm_1738=False, rules: Mapping[str, Any] | None = None):
+        cfg = rules or default_loot_rules()
+        route_spec = (cfg.get("routes") or {}).get(str(event_id))
+        if not isinstance(route_spec, Mapping):
             raise ValueError("unknown loot route")
-        leap = event_id == 45
-        if ktm_1738 and not leap:
+        variants = route_spec.get("variants") or {}
+        if ktm_1738 and "ktm_1738" not in variants:
             raise ValueError("KTM 1738 route requires Leap of Faith")
-        city, track, status = {
-            2: ("大桥海湾", "喧闹铁路", ROUTE),
-            45: ("神山垭口", "信仰之跃", LEAP_ROUTE),
-            50: ("明珠港口", "东方巴黎", PARIS_ROUTE),
-        }[event_id]
-        self.route = LEAP_1738_ROUTE if ktm_1738 else status
-        if event_id == 50:
-            self.gestures = paris_gestures()
-        else:
-            self.gestures=deepcopy(LEAP_1738_ACTIONS if ktm_1738 else LEAP_SHARED_ACTIONS if leap else ACTIONS)
-        self.index=0
-        self.fired=0
-        self.offset=None
-        self.release=None
-        self.log=[]
-        self.plan=dict(city=city,track=track,event_id=event_id,status=status,
-                       actions=self.gestures,
-                       viewport=[1280,720])
+        chosen = variants["ktm_1738"] if ktm_1738 else route_spec
+        city = str(route_spec["city"])
+        track = str(route_spec["track"])
+        status = str(route_spec["route_id"])
+        self.route = str(chosen.get("route_id") or status)
+        self._independent_drift = bool(route_spec.get("independent_drift", self.route == PARIS_ROUTE))
+        self._reason_prefix = str(route_spec.get("reason_prefix") or f"loot{event_id}")
+        self.gestures = deepcopy(list(chosen["actions"]))
+        self.index = 0
+        self.fired = 0
+        self.offset = None
+        self.release = None
+        self.log = []
+        self.plan = dict(city=city, track=track, event_id=event_id, status=status,
+                         actions=self.gestures, viewport=[1280, 720])
 
-    def step(self,ms,p,valid,act):
-        cmd=TDControlCommand(source=self.plan["status"])
+    def step(self, ms, p, valid, act):
+        cmd = TDControlCommand(source=self.plan["status"])
         if self.release is not None:
-            if act.drift_held and ms<self.release and valid:
-                cmd.drift_cmd="hold"
-                # Paris uses independent brake, TD and nitro contacts.
-                if self.route != PARIS_ROUTE:
+            if act.drift_held and ms < self.release and valid:
+                cmd.drift_cmd = "hold"
+                if not self._independent_drift:
                     return cmd
             else:
-                self.release=None
-                if self.route != PARIS_ROUTE:
+                self.release = None
+                if not self._independent_drift:
                     return cmd
-        if not valid or self.index>=len(self.gestures):
+        if not valid or self.index >= len(self.gestures):
             return cmd
-        i=self.index
-        g=self.gestures[i]
-        start=g
+        i = self.index
+        g = self.gestures[i]
+        start = g
         if "anchor_ms" in g and self.offset is None:
-            anchor,reference=g["progress"],g["anchor_ms"]
-            if p<anchor:
+            anchor, reference = g["progress"], g["anchor_ms"]
+            if p < anchor:
                 return cmd
-            self.offset=ms-reference
-        if ms<start["ms"]+self.offset:
+            self.offset = ms - reference
+        if ms < start["ms"] + self.offset:
             return cmd
-        self.index+=1
-        if self.index<len(self.gestures) and "anchor_ms" in self.gestures[self.index]:
-            self.offset=None
-        if abs(p-start["progress"])>5:
-            self.log.append([i,ms,p,"skipped"])
+        self.index += 1
+        if self.index < len(self.gestures) and "anchor_ms" in self.gestures[self.index]:
+            self.offset = None
+        if abs(p - start["progress"]) > 5:
+            self.log.append([i, ms, p, "skipped"])
             return cmd
-        self.fired+=1
-        cmd.reasons=[{2:"rail",45:"leap",50:"paris"}[self.plan["event_id"]]+f"_{i+1}"]
-        self.log.append([i,ms,p,"fired"])
-        a=tuple(g["xy"])
+        self.fired += 1
+        cmd.reasons = [f"{self._reason_prefix}_{i + 1}"]
+        self.log.append([i, ms, p, "fired"])
+        a = tuple(g["xy"])
         if g["op"].startswith("swipe"):
-            cmd.route_cmd=g["op"]
-            b=tuple(g["end"])
-            act.coords[cmd.route_cmd+"_from"]=a
-            act.coords[cmd.route_cmd+"_to"]=b
-            act.swipe_duration_ms=round(g["duration_ms"])
-        elif g["op"]=="hold":
-            act.coords["brake_drift"]=a
-            cmd.drift_cmd="hold"
-            self.release=ms+g["duration_ms"]
-        elif g["op"]=="tap_cut":
-            act.coords["brake_drift"]=a
-            act.nitro_cut_hold_s=g["duration_ms"]/1000
-            cmd.drift_cmd="tap_cut"
+            cmd.route_cmd = g["op"]
+            b = tuple(g["end"])
+            act.coords[cmd.route_cmd + "_from"] = a
+            act.coords[cmd.route_cmd + "_to"] = b
+            act.swipe_duration_ms = round(g["duration_ms"])
+        elif g["op"] == "hold":
+            act.coords["brake_drift"] = a
+            cmd.drift_cmd = "hold"
+            self.release = ms + g["duration_ms"]
+        elif g["op"] == "tap_cut":
+            act.coords["brake_drift"] = a
+            act.nitro_cut_hold_s = g["duration_ms"] / 1000
+            cmd.drift_cmd = "tap_cut"
         else:
-            act.coords["nitro"]=a
-            cmd.nitro_cmd="tap_1"
+            act.coords["nitro"] = a
+            cmd.nitro_cmd = "tap_1"
         return cmd

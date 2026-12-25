@@ -305,6 +305,7 @@ SHARED_DATA_FILES = (
     "data/generated/td_progress_digits.npz",
     "data/sources/mp_car_selection_strategy.json",
     "data/sources/multiplayer_tracks.json",
+    "data/sources/daily_loot_rules.json",
 )
 
 

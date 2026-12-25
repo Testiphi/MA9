@@ -860,6 +860,30 @@ class ArchitectureGuardTests(unittest.TestCase):
                     start_violations.append(f"car_picker/{path.name}:{node.lineno} references START_RACE")
         self.assertEqual(start_violations, [])
 
+    def test_step3_resource_override_and_dashboard_security_invariants(self):
+        from ma9_agent.dashboard_ui import DASHBOARD_HTML
+        from ma9_agent.engine.resource_pack import (
+            ALLOWED_EXTENSIONS,
+            ALLOWED_PREFIXES,
+            FORBIDDEN_EXTENSIONS,
+            normalize_rel_path,
+        )
+        from ma9_agent.status_server import STRICT_CSP
+
+        self.assertEqual(ALLOWED_EXTENSIONS, frozenset({".json", ".png", ".txt"}))
+        self.assertTrue({".py", ".pyc", ".so", ".dex", ".dll", ".exe"}.issubset(FORBIDDEN_EXTENSIONS))
+        for p in ALLOWED_PREFIXES:
+            self.assertFalse(p.startswith(("config/", "agent/", "android/")))
+        for bad in ("../a.json", "agent/ma9_agent/x.py", "config/engine_gray.json", "data/sources/evil.so"):
+            with self.assertRaises(ValueError):
+                normalize_rel_path(bad)
+
+        self.assertTrue(STRICT_CSP.startswith("default-src 'none'"))
+        self.assertIn("connect-src 'self'", STRICT_CSP)
+        self.assertIn("frame-ancestors 'none'", STRICT_CSP)
+        self.assertNotIn("https://", DASHBOARD_HTML)
+        self.assertNotIn("http://", DASHBOARD_HTML)
+
 
 if __name__ == "__main__":
     unittest.main()

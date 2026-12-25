@@ -35,6 +35,7 @@ PHASE2_DATA_FILES: tuple[tuple[str, str], ...] = (
     ("sources/multiplayer_tracks.json", "sources/multiplayer_tracks.json"),
     ("sources/planner_names.json", "sources/planner_names.json"),
     ("sources/vehicle_recognition.json", "sources/vehicle_recognition.json"),
+    ("sources/daily_loot_rules.json", "sources/daily_loot_rules.json"),
 )
 
 

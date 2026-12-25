@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 import json
+import os
 from pathlib import Path
 import time
 from types import MappingProxyType, SimpleNamespace
@@ -29,6 +30,7 @@ from .classic_selection import (
 )
 from .closeup import read_places
 from .daily_flow import DailyJob, Hooks, Played
+from .diff_motion import StaticSkipPolicy
 from .evidence import Car, Sighting, Vote
 from .gateway import Gateway, Observer, Stopped
 from .ledger import ARMED, FINISHED, Balance, LedgerError, StartBlocked, StartLedger
@@ -78,12 +80,17 @@ class Host:
         self.clock = SystemClock(self.stopping)
         self.journal = Journal(self.folder / "journal.jsonl", log)
         self.ledger = StartLedger(self.folder / "starts.jsonl", self.clock.wall)
-        self.catalog = registry.catalog_for(modes, root=self.root, read_line=self.read_line, read_part=self.read_part)
+        self.catalog = registry.catalog_for(
+            modes, root=self.root, data_root=self.data_root,
+            read_line=self.read_line, read_part=self.read_part,
+        )
         self.shown = None
         self.start_tap_wrapper = None
+        raw_skip = os.environ.get("MA9_STATIC_OCR_SKIP", "").strip().lower()
+        skip_on = raw_skip not in ("0", "false", "no", "off")
         self.observer = Observer(self.capture, self.read, self.catalog, self.clock, self.stopping,
                                  parts=lambda *places: read_places(self.read, *places),
-                                 roi=self.read_part)
+                                 roi=self.read_part, static_policy=StaticSkipPolicy(enabled=skip_on))
         self.gateway = Gateway(self.observer, self.tap, self.ledger, journal=self.journal)
 
     def stopping(self) -> bool:
@@ -157,8 +164,14 @@ class RaceHost:
 
     def __post_init__(self):
         from ..track_recognizer import TrackRecognizer, load_multiplayer_extra_tracks
+        from .resource_pack import ResourceResolver
 
-        extra = load_multiplayer_extra_tracks(self.host.root / "data/sources/multiplayer_tracks.json")
+        resolver = ResourceResolver(self.host.root, self.host.data_root)
+        mp_tracks = resolver.resolve_resource("data/sources/multiplayer_tracks.json")
+        try:
+            extra = load_multiplayer_extra_tracks(mp_tracks)
+        except (OSError, ValueError):
+            extra = load_multiplayer_extra_tracks(resolver.builtin_path("data/sources/multiplayer_tracks.json"))
         self._recognizer = TrackRecognizer(self.catalog, extra_tracks=extra)
         self._overlay = ReceiptOverlay(self.host.context, self.host.clock.sleep)
 

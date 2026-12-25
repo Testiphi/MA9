@@ -75,7 +75,12 @@ class RuntimeConfig:
                                        if self.selection_strategy is not None else None),
         }
 
-    def load_race_strategies(self, source: str | Path | None = None) -> RaceStrategyCatalog:
+    def load_race_strategies(
+        self,
+        source: str | Path | None = None,
+        *,
+        data_root: str | Path | None = None,
+    ) -> RaceStrategyCatalog:
         """Load optional v2/v1 race strategies from a named bundle, path, or default Gauntlet bundle.
 
         Named shortcuts:
@@ -83,7 +88,11 @@ class RuntimeConfig:
           - ``"multiplayer"`` / ``"mp"`` -> ``data/generated/multiplayer_strategies_v2.json`` (178 tracks)
           - ``"gauntlet"`` -> ``data/generated/gauntlet_strategies_v2.json`` (83 tracks)
         """
+        from .engine.resource_pack import ResourceResolver
         from .gauntlet_certification import apply_wins
+        from .ma9_log import log
+
+        resolver = ResourceResolver(self.project_root, data_root or self.project_root)
         named = {
             "all": "data/generated/all_261_strategies_v2.json",
             "all_261": "data/generated/all_261_strategies_v2.json",
@@ -94,9 +103,17 @@ class RuntimeConfig:
         if source is not None:
             key = str(source).strip().lower()
             if key in named:
-                candidate = self.project_root / named[key]
-                if candidate.exists():
-                    return apply_wins(self.project_root, load_race_strategies(candidate))
+                rel = named[key]
+                builtin = resolver.builtin_path(rel)
+                resolved = resolver.resolve_resource(rel)
+                if resolved.exists():
+                    try:
+                        return apply_wins(self.project_root, load_race_strategies(resolved))
+                    except (OSError, ValueError) as exc:
+                        if resolved == builtin or not builtin.exists():
+                            raise
+                        log("PKG", 3, "override_fallback", path=rel, reason=type(exc).__name__)
+                        return apply_wins(self.project_root, load_race_strategies(builtin))
             p = Path(source)
             if not p.is_absolute() and (self.project_root / p).exists():
                 return load_race_strategies(self.project_root / p)
@@ -110,3 +127,24 @@ class RuntimeConfig:
             if candidate.exists():
                 return apply_wins(self.project_root, load_race_strategies(candidate))
         return RaceStrategyCatalog()
+
+
+def load_resolved_strategies(
+    bundle_root: str | Path,
+    data_root: str | Path | None = None,
+    rel_path: str = "data/generated/all_261_strategies_v2.json",
+) -> RaceStrategyCatalog:
+    """Load a strategy bundle via ``ResourceResolver`` with fail-closed fallback to ``bundle_root``."""
+    from .engine.resource_pack import ResourceResolver
+    from .ma9_log import log
+
+    resolver = ResourceResolver(bundle_root, data_root)
+    builtin = resolver.builtin_path(rel_path)
+    resolved = resolver.resolve_resource(rel_path)
+    try:
+        return load_race_strategies(resolved)
+    except (OSError, ValueError) as exc:
+        if resolved == builtin:
+            raise
+        log("PKG", 3, "override_fallback", path=rel_path, reason=type(exc).__name__)
+        return load_race_strategies(builtin)

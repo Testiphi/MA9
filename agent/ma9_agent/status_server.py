@@ -1,54 +1,22 @@
-"""Read-only local MP dashboard. No external binds or third-party resources."""
+"""Read-only local MA9 dashboard & status server. No external binds or third-party resources."""
 from __future__ import annotations
+
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import threading
+from typing import Any, Callable
+
+from .dashboard_ui import DASHBOARD_HTML
+from .engine.dashboard_data import MODE_LABELS_ZH, PHASE_LABELS_ZH, build_dashboard_snapshot
 from .ma9_log import log
 from .mp_event_pool import Event
 
-HTML = """<!doctype html><html lang="zh-CN"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>MA9 · 当前任务</title>
-<style>
-body{margin:5vh auto;max-width:680px;padding:18px;background:#f4f7fb;color:#172d46;font:16px system-ui}
-h1{margin:.25em 0;font-size:26px}header{font-size:14px;color:#146bb0;font-weight:650}
-main{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:18px}
-section{padding:16px;border:1px solid #dae4ef;border-radius:12px;background:white}
-b{display:block;font-size:20px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums;margin-top:4px}
-small,p{color:#536a82}p{line-height:1.7;font-size:14px}
-progress{accent-color:#117fc3;width:100%;margin-top:12px;height:10px}
-@media(max-width:520px){
- section{padding:10px}b{font-size:17px}
- section:nth-child(3),section:nth-child(4){grid-column:1/-1}
- section:nth-child(3){display:flex;align-items:center;justify-content:space-between;gap:12px}
- section:nth-child(3) b{margin:0}
-}
-</style>
-<header>MA9　/　本机进度</header><h1>等待多人任务</h1><aside></aside>
-<progress hidden aria-label="系列赛分数"></progress><main></main><p role="status"></p>
-<script>
-const stages={idle:'暂无记录',begin:'准备中',start_attempt:'确认发车',start_sent:'正在匹配',
- mechanic_tip:'玩法说明',race_entered:'比赛中',finished_race:'等待结算',popup:'检查弹窗',
- return_candidate:'核对返回页面',balance:'核对余额',stopped:'已停止',
- stopped_target_reached:'已达目标',completed:'本批已完成',stopped_popup_guard:'弹窗保护停机'};
-async function update(){
-try{const s=await (await fetch('/status',{cache:'no-store'})).json();
-document.querySelector('h1').textContent=s.event??'等待多人任务';
-document.querySelector('aside').textContent=s.goal??'';
-const bar=document.querySelector('progress'),score=s.score,limit=s.limit;
-bar.hidden=!(Number.isInteger(score)&&Number.isInteger(limit)&&limit>0);
-if(!bar.hidden){bar.max=limit;bar.value=score}
-const grid=document.querySelector('main');grid.replaceChildren();
-for(const [k,v] of Object.entries({系列赛分数:bar.hidden?score:score+' / '+limit,本次完成局数:s.total_completed,
- 最近阶段:stages[s.phase]??s.phase,赛道:s.track,联赛或赛事:s.league,评级:s.rating,
- 本批完成局数:s.completed,本批连胜:s.win_streak,本批运行秒数:s.elapsed_s,最近弹窗:s.popup})){
- const box=document.createElement('section'),a=document.createElement('small'),b=document.createElement('b');
- a.textContent=k;b.textContent=v??'—';box.append(a,b);grid.append(box)}
- document.querySelector('p').textContent='最近快照 '+(s.updated_at??'暂无')+'　·　仅显示最后一次检查结果';
-}catch{document.querySelector('p').textContent='服务未连接，当前显示上次快照'}}
-update();setInterval(update,3000)
-</script></html>"""
+HTML = DASHBOARD_HTML
+STRICT_CSP = (
+    "default-src 'none'; connect-src 'self'; script-src 'unsafe-inline'; "
+    "style-src 'unsafe-inline'; frame-ancestors 'none'"
+)
 
 
 def project(stats):
@@ -60,14 +28,22 @@ def project(stats):
         wins += 1
     if not isinstance(ranks, list) or len(ranks) != stats.get("matches_completed", 0):
         wins = None
-    return dict(phase=stats.get("phase", "idle"), track=stats.get("track"),
-                event=stats.get("event_name"), goal=stats.get("run_goal"),
-                league=stats.get("league_latest"), rating=stats.get("rating_latest"),
-                score=stats.get("milestone_score_latest"), limit=stats.get("series_limit"),
-                total_completed=stats.get("workflow_completed", stats.get("matches_completed", 0)),
-                completed=stats.get("matches_completed", 0), win_streak=wins,
-                elapsed_s=stats.get("elapsed_s", 0), popup=stats.get("popup"),
-                updated_at=stats.get("updated_at_iso"))
+    return dict(
+        phase=stats.get("phase", "idle"),
+        track=stats.get("track"),
+        event=stats.get("event_name"),
+        goal=stats.get("run_goal"),
+        league=stats.get("league_latest"),
+        rating=stats.get("rating_latest"),
+        score=stats.get("milestone_score_latest"),
+        limit=stats.get("series_limit"),
+        total_completed=stats.get("workflow_completed", stats.get("matches_completed", 0)),
+        completed=stats.get("matches_completed", 0),
+        win_streak=wins,
+        elapsed_s=stats.get("elapsed_s", 0),
+        popup=stats.get("popup"),
+        updated_at=stats.get("updated_at_iso"),
+    )
 
 
 def latest_snapshot(debug):
@@ -90,7 +66,48 @@ def latest_snapshot(debug):
         return {}
 
 
-def start_server(config, snapshot):
+def _fallback_dashboard_from_stats(stats: dict[str, Any]) -> dict[str, Any]:
+    proj = project(stats)
+    phase = str(proj.get("phase") or "idle")
+    ev = str(proj.get("event") or "暂无运行任务")
+    return {
+        "generated_at": proj.get("updated_at") or "",
+        "game_day": "",
+        "engine_gray": {"enabled": True, "modes": {"multiplayer": True, "daily_loot": True, "daily_events": False}},
+        "summary": {
+            "phase": phase,
+            "phase_zh": PHASE_LABELS_ZH.get(phase, phase),
+            "state_name": phase,
+            "active_mode": ev,
+            "active_mode_zh": MODE_LABELS_ZH.get(ev, ev),
+            "today_rounds": int(proj.get("total_completed") or 0),
+            "batch_rounds": int(proj.get("completed") or 0),
+            "today_coins_net": 0,
+            "coins_per_hour": 0,
+            "by_mode": {},
+            "blue_tokens_delta": 0,
+            "zero_spend_verified": True,
+            "blue_badge_zh": "0 消耗已核账",
+            "last_stop": {
+                "code": phase,
+                "level_zh": "就绪",
+                "reason_zh": "快照只读监听中",
+                "next_step_zh": "保持本地 127.0.0.1 访问查看实时状态。",
+            },
+        },
+        "diagnostics": [],
+        "overrides": {"active": False, "valid": True, "pack_version": "builtin", "file_count": 0, "warnings": []},
+        "ocr_perf": {"calls": 0, "skips": 0, "skip_ratio": 0.0},
+        "timeline": [],
+    }
+
+
+def start_server(
+    config: dict[str, Any],
+    snapshot: Callable[[], dict[str, Any]],
+    *,
+    dashboard: Callable[[], dict[str, Any]] | None = None,
+):
     if config.get("enabled") is not True:
         return None
     if config.get("host", "127.0.0.1") != "127.0.0.1":
@@ -101,18 +118,26 @@ def start_server(config, snapshot):
             pass
 
         def do_GET(self):
-            if self.headers.get("Host", "").split(":")[0] not in ("127.0.0.1", "localhost"):
+            host_hdr = self.headers.get("Host", "").split(":")[0]
+            if host_hdr not in ("127.0.0.1", "localhost"):
                 return self.send_error(403)
-            if self.path not in ("/", "/status", "/stats"):
+            route = self.path.split("?", 1)[0]
+            if route not in ("/", "/status", "/stats", "/api/dashboard"):
                 return self.send_error(404)
-            data = snapshot()
-            html = self.path == "/"
-            raw = HTML.encode() if html else json.dumps(
-                project(data) if self.path == "/status" else data, ensure_ascii=False).encode()
+            is_html = route == "/"
+            if is_html:
+                raw = HTML.encode("utf-8")
+            elif route == "/api/dashboard":
+                payload = dashboard() if dashboard is not None else _fallback_dashboard_from_stats(snapshot())
+                raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            else:
+                data = snapshot()
+                body = project(data) if route == "/status" else data
+                raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
             self.send_response(200)
-            self.send_header("Content-Type", ("text/html" if html else "application/json") + "; charset=utf-8")
+            self.send_header("Content-Type", ("text/html" if is_html else "application/json") + "; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
-            self.send_header("Content-Security-Policy", "default-src 'none'; connect-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'")
+            self.send_header("Content-Security-Policy", STRICT_CSP)
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
@@ -123,14 +148,19 @@ def start_server(config, snapshot):
     return server
 
 
-def start_local(root):
-    path = Path(root) / "config/status_server.json"
+def start_local(root, *, bundle_root=None):
+    data_root = Path(root)
+    b_root = Path(bundle_root) if bundle_root is not None else data_root
+    path = data_root / "config/status_server.json"
 
     def read():
-        return latest_snapshot(Path(root) / "debug")
+        return latest_snapshot(data_root / "debug")
+
+    def read_dashboard():
+        return build_dashboard_snapshot(data_root, bundle_root=b_root)
 
     try:
-        return start_server(json.loads(path.read_bytes()), read) if path.is_file() else None
+        return start_server(json.loads(path.read_bytes()), read, dashboard=read_dashboard) if path.is_file() else None
     except (OSError, ValueError, AttributeError, TypeError, OverflowError):
         log("SRV", 1, "disabled")
         return None

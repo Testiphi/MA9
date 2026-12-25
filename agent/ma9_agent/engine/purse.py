@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import Mapping
 import uuid
 
-from .evidence import Sighting, Vote
+from .evidence import Observation, Sighting, Vote
 from .ledger import Balance
 from .recovery import Fault, FaultError
 
@@ -32,13 +32,28 @@ class Purse:
         self.known: Balance | None = None
         self.interrupt()
 
+    @property
+    def has_steady(self) -> bool:
+        return self._steady is not None
+
     def interrupt(self) -> None:
         """Whatever was read before does not count towards a steady balance any more."""
         self._vote, self._latest, self._steady = Vote(self.STEADY), None, None
 
     def watch(self, sighting: Sighting) -> None:
         """Every frame that was read, also one of an unknown page, of a popup or after a gap. Those start over."""
-        self._push(sighting.facts, sighting.obs.at, sighting.obs.done, sighting.obs.ocr_done)
+        obs = sighting.obs
+        if obs.ocr_reused:
+            self._latest = sighting.facts
+            if self._vote.at is not None:
+                if not obs.apart(Observation(0, self._vote.at, ocr_done=self._vote.at + self._vote.ocr_time)):
+                    end = obs.at if obs.done is None else obs.done
+                    self._vote.at = obs.at
+                    self._vote.ocr_time = max(0.0, (obs.ocr_done - end) if obs.ocr_done is not None else 0.0)
+                else:
+                    self.interrupt()
+            return
+        self._push(sighting.facts, obs.at, obs.done, obs.ocr_done)
 
     def _push(self, facts: Mapping, at: float | None = None, done: float | None = None,
               ocr_done: float | None = None) -> None:

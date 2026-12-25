@@ -30,6 +30,7 @@ from ..viewport import layout_of_frame
 from .common_pages import RIGHT_BOTTOM, _back, _home, _icon, _result, _tabs, _wallet
 from .evidence import Control, Observation, PageRead, PageSpec, Risk, assess_risk
 from .page_pack import PagePack
+from .resource_pack import ResourceResolver
 
 _PROMO_COPY = re.compile(
     r"限时充值奖励|(?:充值赛事)?赛事期间进行购买(?:[,，]?领取稀有奖励)?[。.]?|"
@@ -87,13 +88,22 @@ def _green_enter_stripe(frame, point: tuple[int, int]) -> bool:
     return float((cv2.inRange(stripe, (0, 195, 130), (105, 255, 255)) > 0).mean()) >= 0.35
 
 
-def daily_gallery(obs: Observation, *, root: Path | None = None, read_line=None) -> PageRead | None:
+def _loot_images(root: Path | None, data_root: Path | None = None):
+    if root is None:
+        return None
+    if data_root is None and not (Path(root) / "overrides").exists():
+        return image_folder(root)
+    return ResourceResolver(root, data_root).image_dir()
+
+
+def daily_gallery(obs: Observation, *, root: Path | None = None, data_root: Path | None = None,
+                  read_line=None) -> PageRead | None:
     """Daily Events horizontal gallery showing event cards and 0-ticket Daily Car Loot."""
     if (obs.frame is None or obs.once(_tabs) >= 3 or "TOUCHDRIVE" in obs.text
             or "俱乐部奖励" in obs.text or "车辆选择" in obs.text or obs.once(_result).confirmed):
         return None
     controls: dict[str, Control] = {**_back(obs), **_home(obs, root)}
-    images = image_folder(root) if root is not None else None
+    images = _loot_images(root, data_root)
     layout = layout_of_frame(obs.frame)
     # Dimmed "可领取" tutorial hint over the gallery: offer safe background dismiss, never tap 领取.
     if (images is not None and float(obs.frame[:50].mean()) < 65 and "精选奖励" in obs.text
@@ -156,14 +166,14 @@ def daily_gallery(obs: Observation, *, root: Path | None = None, read_line=None)
     return PageRead(ident, facts, controls, tuple(explained))
 
 
-def loot_hub(obs: Observation, *, root: Path | None = None) -> PageRead | None:
+def loot_hub(obs: Observation, *, root: Path | None = None, data_root: Path | None = None) -> PageRead | None:
     """Zero-ticket Daily Car Loot event hub with the bottom-right ``比赛`` entry button."""
     if (obs.frame is None or obs.once(_tabs) >= 3 or "TOUCHDRIVE" in obs.text
             or "每日车辆战利品" not in obs.text or "俱乐部奖励" not in obs.text
             or "红币" in obs.text or "额外图纸" in obs.text or obs.once(_result).confirmed):
         return None
     layout = layout_of_frame(obs.frame)
-    images = image_folder(root) if root is not None else None
+    images = _loot_images(root, data_root)
     if images is not None:
         tall = layout.canvas_height > 730
         dy = layout.extra_height // 2
@@ -198,14 +208,14 @@ def _has_trial_shields(frame) -> bool:
     return all(float((frame[83:124, x - 15:x + 15, 2] > 110).mean()) > 0.06 for x in centers)
 
 
-def loot_garage(obs: Observation, *, root: Path | None = None) -> PageRead | None:
+def loot_garage(obs: Observation, *, root: Path | None = None, data_root: Path | None = None) -> PageRead | None:
     """Daily Car Loot 2-row horizontal vehicle selection carousel."""
     if (obs.frame is None or obs.once(_tabs) >= 3 or "TOUCHDRIVE" in obs.text
             or "车辆选择" not in obs.text or "周末对决" in obs.text):
         return None
     if selected_league(obs.frame) is not None or _has_trial_shields(obs.frame):
         return None
-    images = image_folder(root) if root is not None else None
+    images = _loot_images(root, data_root)
     if images is not None:
         layout = layout_of_frame(obs.frame)
         dy = layout.extra_height // 2
@@ -219,24 +229,25 @@ def loot_garage(obs: Observation, *, root: Path | None = None) -> PageRead | Non
     return PageRead(("loot_garage",), dict(obs.once(_wallet), nav_node="loot.garage"), controls, explained)
 
 
-def build_daily_loot_page_pack(root: Path | None = None, read_line=None) -> PagePack:
+def build_daily_loot_page_pack(root: Path | None = None, read_line=None, *,
+                               data_root: Path | None = None) -> PagePack:
     """Composable ``PagePack`` for zero-ticket Daily Car Loot navigation and car selection."""
     pages = (
         PageSpec(
             "daily_gallery",
-            partial(daily_gallery, root=root, read_line=read_line),
+            partial(daily_gallery, root=root, data_root=data_root, read_line=read_line),
             covers=frozenset({"menu"}),
             rotating=True,
         ),
         PageSpec(
             "loot_hub",
-            partial(loot_hub, root=root),
+            partial(loot_hub, root=root, data_root=data_root),
             covers=frozenset({"menu"}),
             rotating=True,
         ),
         PageSpec(
             "loot_garage",
-            partial(loot_garage, root=root),
+            partial(loot_garage, root=root, data_root=data_root),
             covers=frozenset({"menu"}),
             rotating=True,
         ),

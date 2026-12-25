@@ -155,6 +155,8 @@ class Observation:
     done: float | None = None      # When the capture returned. The picture was taken at some moment since ``at``.
     complete: bool = True          # False when rows were only partially reread from an earlier complete frame.
     ocr_done: float | None = None  # When full-frame OCR finished, separating own compute from external pauses.
+    ocr_reused: bool = False       # True when rows were reused via conservative static-frame pixel verification.
+    reused_from: int | None = None # Sequence number of the genuine full-frame OCR observation that was reused.
 
     def apart(self, earlier: "Observation") -> bool:
         """May so much time lie between the two pictures that nobody knows what happened in between?"""

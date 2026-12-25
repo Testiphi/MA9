@@ -55,16 +55,28 @@ class DashboardTests(unittest.TestCase):
         self.addCleanup(server.shutdown)
         client = HTTPConnection(*server.server_address, timeout=2)
         self.addCleanup(client.close)
-        for endpoint in ("/", "/stats", "/status"):
+        for endpoint in ("/", "/stats", "/status", "/api/dashboard"):
             client.request("GET", endpoint)
             response = client.getresponse()
             raw = response.read()
             self.assertEqual(response.status, 200)
+            self.assertIn("default-src 'none'", response.getheader("Content-Security-Policy") or "")
             if endpoint == "/":
                 self.assertNotIn(b"https://", raw)
+                self.assertNotIn(b"http://", raw)
+                self.assertIn("复制脱敏诊断摘要".encode("utf-8"), raw)
             elif endpoint == "/stats":
                 self.assertEqual(json.loads(raw), data)
-            else:
+            elif endpoint == "/status":
                 self.assertEqual(json.loads(raw)["win_streak"], 1)
+            else:
+                dash = json.loads(raw)
+                self.assertTrue(dash["summary"]["zero_spend_verified"])
+                self.assertEqual(dash["summary"]["batch_rounds"], 2)
+        client.request("GET", "/api/dashboard", headers={"Host": "evil.example.com"})
+        self.assertEqual(client.getresponse().status, 403)
+        client.close()
+        client = HTTPConnection(*server.server_address, timeout=2)
+        self.addCleanup(client.close)
         client.request("POST", "/stats")
         self.assertEqual(client.getresponse().status, 501)

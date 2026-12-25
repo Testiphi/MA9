@@ -25,7 +25,7 @@ from .evidence import Control, Observation, PageCatalog, Risk, Sighting, Tracker
 from .ledger import PRESSED, Permit, StartBlocked, StartLedger, StartWithheld, LedgerError
 from .motion_policy import PageMotionPolicy
 from .observer import Observer, Outdated, Stopped
-from .purse import Purse
+from .purse import Purse, balance_of
 from .recovery import Fault, FaultError, storage_failed
 
 
@@ -142,13 +142,16 @@ class Gateway:
         self.tracker, self.purse, self.motion_policy = Tracker(), Purse(), motion_policy
         self._moved, self._changed, self._strokes, self._journal = moved, changed, strokes, journal
 
-    def look(self) -> Sighting:
-        sighting = self.observer.look()
+    def look(self, *, force_ocr: bool = False) -> Sighting:
+        last = self.tracker.last
+        need_wallet = not self.purse.has_steady and last is not None and balance_of(last.facts) is not None
+        sighting = self.observer.look(force_ocr=force_ocr or self.tracker.streak < 2 or need_wallet)
         self.tracker.push(sighting)
         self.purse.watch(sighting)
         return sighting
 
     def foreign_input(self):
+        self.observer.invalidate_cache()
         self.tracker.reset()
         self.purse.interrupt()
 
@@ -164,7 +167,7 @@ class Gateway:
         request = Request("start", Effect.START_RACE, permit, lambda seen: _start_word(seen, point, pages, permit.price))
         result = Dispatch(Verdict.HOLD, "not_seen")
         for _ in range(self.LOOKS):
-            if (seen := self.look()).page in pages:
+            if (seen := self.look(force_ocr=True)).page in pages:
                 self.purse.read(seen.facts)
             result = self._deliver(request, lambda target: send())
             if result.verdict is not Verdict.HOLD:
@@ -202,8 +205,9 @@ class Gateway:
             if risk.level > policy.risk:
                 return hold("risk:" + ",".join(risk.words))
         frames = self.tracker.agreeing(request.target, strict=starting, idle=request.idle)
-        complete = [seen for seen in frames if seen.complete]
-        if (len(complete) < policy.frames + (risk.level > Risk.CLEAR)
+        complete = [seen for seen in frames if seen.complete and (not starting or not seen.obs.ocr_reused)]
+        has_real_ocr = any(not seen.obs.ocr_reused for seen in complete)
+        if (not has_real_ocr or len(complete) < policy.frames + (risk.level > Risk.CLEAR)
                 or now.obs.at - frames[-1].obs.at < policy.span):
             return hold("unstable")
         return Dispatch(Verdict.SENT)
@@ -245,7 +249,7 @@ class Gateway:
         verdict = self._review(request)
         if not verdict.dispatched:
             return verdict
-        self.look()
+        self.look(force_ocr=True)
         proof = self._proof(request)
         return proof if isinstance(proof, Dispatch) else self._current(proof, request)
 
@@ -262,7 +266,9 @@ class Gateway:
 
     @staticmethod
     def _ocr_budget(proof: Proof) -> tuple[float, float]:
-        complete = next((seen for seen in proof.read if seen.complete), None)
+        complete = next((seen for seen in proof.read if seen.complete and not seen.obs.ocr_reused), None)
+        if complete is None:
+            complete = next((seen for seen in proof.read if seen.complete), None)
         obs = complete.obs if complete is not None else proof.seen.obs
         cap_done = obs.at if obs.done is None else obs.done
         ocr_time = max(0.0, (obs.ocr_done or cap_done) - cap_done)
@@ -374,7 +380,9 @@ class Gateway:
         return Dispatch(Verdict.HOLD, "keeps_changing")
 
     def _witness(self, proof: Proof, frame, starting: bool, allowed: Cells = frozenset()) -> tuple[Sighting, Cells] | None:
-        complete = [seen for seen in proof.read if seen.complete]
+        complete = [seen for seen in proof.read if seen.complete and not seen.obs.ocr_reused]
+        if not complete:
+            complete = [seen for seen in proof.read if seen.complete]
         if not complete:
             return None
         apart = lambda pair: (len(pair[1] - (lively_cells(pair[0]) | allowed)) if starting else 0, len(pair[1]))
@@ -422,7 +430,7 @@ class Gateway:
                     if veto := self.ledger.veto() or permit.expired():
                         reason = veto
                         break
-                    self.look()
+                    self.look(force_ocr=True)
                     proof = self._prove(request)
                 except Exception as exc:
                     if not _no_picture(exc):
@@ -462,6 +470,7 @@ class Gateway:
                 raise
             return Dispatch(Verdict.UNSURE, type(exc).__name__)
         finally:
+            self.observer.invalidate_cache()
             self.tracker.reset()
 
 

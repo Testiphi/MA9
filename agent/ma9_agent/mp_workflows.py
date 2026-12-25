@@ -189,14 +189,13 @@ def run_batches(context, root, catalog, *, repeat=False, coin_run=None, **kwargs
 
 
 def _series_catalog(context, root):
-    from .runtime_config import RuntimeConfig
+    from .runtime_config import RuntimeConfig, load_resolved_strategies
 
     bundle_root, data_root = session_roots(context, root)
-    if bundle_root == data_root:
-        return RuntimeConfig.load(root).load_race_strategies("all_261")
+    if bundle_root == data_root and (bundle_root / "data/multiplayer_profile.json").is_file():
+        return RuntimeConfig.load(root).load_race_strategies("all_261", data_root=data_root)
     # The mobile bundle deliberately contains no desktop player profile.
-    from .race_strategy_schema import load_race_strategies
-    return load_race_strategies(bundle_root / "data/generated/all_261_strategies_v2.json")
+    return load_resolved_strategies(bundle_root, data_root)
 
 
 def run_series(context, root, settings, *, workflow_blue=None, previous=None, rotate=False, coin_run=None, after_race=None):

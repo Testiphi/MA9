@@ -143,7 +143,7 @@ class GarageScrollDriver:
         for attempt in range(max_polls):
             if attempt:
                 self.clock.sleep(poll_s)
-            seen = self.gateway.look()
+            seen = self.gateway.look(force_ocr=(attempt == 0))
             if seen.page is None:
                 prev_frame = None
                 continue

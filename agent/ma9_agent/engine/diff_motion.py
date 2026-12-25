@@ -5,6 +5,7 @@ Independent of specific game modes, host frameworks, and Start-button policies.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 from itertools import product
 import math
 import re
@@ -15,7 +16,108 @@ from .closeup import one_place
 from .evidence import Risk, Sighting, assess_risk
 
 GRID = 64, 36        # Cells of 20 pixels on the 720p canvas. A short word fills one, a dialog a hundred.
+STATIC_THUMB = 320, 180
+STATIC_CELLS = 128, 72
 Cells = frozenset    # Of (column, row).
+
+
+@dataclass(frozen=True)
+class StaticSkipPolicy:
+    """Conservative thresholds for reusing OCR across nearly identical resting frames."""
+
+    enabled: bool = True
+    max_skips: int = 4
+    max_shimmer_skips: int = 3
+    max_window_s: float = 2.2
+    max_mean_diff: float = 0.35
+    max_peak_diff: int = 6
+    max_cell_score: int = 8
+    pixel_noise_floor: int = 9
+    min_dynamic_range: int = 8
+    max_shimmer_cells: int = 160
+    max_expanded_shimmer: int = 340
+
+
+def _mask_shimmer_cells(arr, cells: Cells) -> None:
+    if not cells:
+        return
+    h, w = arr.shape[:2]
+    for col, row in cells:
+        x0 = (col * w) // GRID[0]
+        x1 = ((col + 1) * w + GRID[0] - 1) // GRID[0]
+        y0 = (row * h) // GRID[1]
+        y1 = ((row + 1) * h + GRID[1] - 1) // GRID[1]
+        arr[y0:y1, x0:x1] = 0
+
+
+def expand_shimmer_cells(cells: Cells, control_boxes, shape,
+                         max_raw: int, max_expanded: int) -> Cells:
+    """Dilate proven decorative shimmer cells by 1 grid neighbor while excluding all button boxes."""
+    if not cells or len(cells) > max_raw:
+        return Cells()
+    expanded = set()
+    for cx, cy in cells:
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                nx, ny = cx + dx, cy + dy
+                if 0 <= nx < GRID[0] and 0 <= ny < GRID[1]:
+                    expanded.add((nx, ny))
+    for x, y, bw, bh in control_boxes:
+        expanded -= _box_cells((x, y, x + bw, y + bh), shape)
+    return Cells(expanded) if len(expanded) <= max_expanded else Cells()
+
+
+def static_thumb(frame, policy: StaticSkipPolicy = StaticSkipPolicy()):
+    """Build a masked 320x180 fingerprint for a real uint8 BGR frame, or None for synthetic/blank frames."""
+    import cv2
+
+    if (frame is None or getattr(frame, "ndim", 0) != 3 or str(getattr(frame, "dtype", "")) != "uint8"
+            or frame.shape[0] < 64 or frame.shape[1] < 64):
+        return None
+    ov = _valid_overlay(frame)
+    src = frame
+    if ov is not None:
+        l, t, r, b = ov
+        src = frame.copy()
+        src[t:b, l:r] = 0
+    thumb = cv2.resize(src, STATIC_THUMB, interpolation=cv2.INTER_AREA)
+    if int(thumb.max()) - int(thumb.min()) < policy.min_dynamic_range:
+        return None
+    return thumb, ov
+
+
+def frames_nearly_static(base_frame, base_thumb, base_ov, fresh_frame,
+                         policy: StaticSkipPolicy = StaticSkipPolicy(),
+                         shimmer_cells: Cells = frozenset()) -> bool:
+    """Return True only when ``fresh_frame`` has zero global fade and zero local faint glyph/badge strokes."""
+    import cv2
+
+    if (base_frame is None or fresh_frame is None or getattr(fresh_frame, "ndim", 0) != 3
+            or str(getattr(fresh_frame, "dtype", "")) != "uint8" or base_frame.shape != fresh_frame.shape):
+        return False
+    if _valid_overlay(fresh_frame) != base_ov:
+        return False
+    src = fresh_frame
+    if base_ov is not None:
+        l, t, r, b = base_ov
+        src = fresh_frame.copy()
+        src[t:b, l:r] = 0
+    fresh_thumb = cv2.resize(src, STATIC_THUMB, interpolation=cv2.INTER_AREA)
+    thumb_diff = cv2.absdiff(base_thumb, fresh_thumb)
+    if shimmer_cells:
+        _mask_shimmer_cells(thumb_diff, shimmer_cells)
+    mean_diff = sum(cv2.mean(thumb_diff)[:3]) / 3.0
+    if mean_diff > policy.max_mean_diff or int(thumb_diff.max()) > policy.max_peak_diff:
+        return False
+    apart = cv2.absdiff(base_frame, fresh_frame)
+    if base_ov is not None:
+        l, t, r, b = base_ov
+        apart[t:b, l:r] = 0
+    if shimmer_cells:
+        _mask_shimmer_cells(apart, shimmer_cells)
+    _, hot = cv2.threshold(apart, policy.pixel_noise_floor, 255, cv2.THRESH_BINARY)
+    cell_score = int(cv2.resize(hot, STATIC_CELLS, interpolation=cv2.INTER_AREA).max())
+    return cell_score <= policy.max_cell_score
 NOISE = .3           # An icon is read as some letter now and then, with less confidence than any word.
 _CLOCK = re.compile(r"(?:\d{1,2}(?:天|小时|[时分秒]))+")    # How the game prints the time that is left, on every page.
 

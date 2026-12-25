@@ -12,6 +12,7 @@ clean contracts for three upcoming mode categories:
 """
 from __future__ import annotations
 
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -147,6 +148,9 @@ class ModePlugin:
         return self.chart.problems(catalog.pages)
 
 
+_ACTIVE_DATA_ROOT: ContextVar[Path | None] = ContextVar("engine_active_data_root", default=None)
+
+
 class ModeRegistry:
     """Registry of declarative ``ModePlugin`` definitions."""
 
@@ -174,19 +178,25 @@ class ModeRegistry:
         return tuple(self._plugins.values())
 
     def page_packs_for(self, keys: Iterable[str] | None = None, *, root: Path | None = None,
-                       read_line=None, read_part=None) -> tuple[PagePack, ...]:
+                       data_root: Path | None = None, read_line=None, read_part=None) -> tuple[PagePack, ...]:
         chosen = tuple(keys) if keys is not None else self.keys()
         if not chosen:
             chosen = self.keys()
         seen: dict[str, PagePack] = {}
-        for key in chosen:
-            for pack in self.get(key).page_packs(root, read_line, read_part):
-                seen.setdefault(pack.name, pack)
+        token = _ACTIVE_DATA_ROOT.set(data_root)
+        try:
+            for key in chosen:
+                for pack in self.get(key).page_packs(root, read_line, read_part):
+                    seen.setdefault(pack.name, pack)
+        finally:
+            _ACTIVE_DATA_ROOT.reset(token)
         return tuple(seen.values())
 
     def catalog_for(self, keys: Iterable[str] | None = None, *, root: Path | None = None,
-                    read_line=None, read_part=None) -> PageCatalog:
-        return compose_page_packs(*self.page_packs_for(keys, root=root, read_line=read_line, read_part=read_part))
+                    data_root: Path | None = None, read_line=None, read_part=None) -> PageCatalog:
+        return compose_page_packs(*self.page_packs_for(
+            keys, root=root, data_root=data_root, read_line=read_line, read_part=read_part
+        ))
 
 
 def _mp_packs(root: Path | None, read_line, read_part) -> tuple[PagePack, ...]:
@@ -205,7 +215,7 @@ def _daily_packs(root: Path | None, read_line, read_part) -> tuple[PagePack, ...
 def _loot_packs(root: Path | None, read_line, read_part) -> tuple[PagePack, ...]:
     return (
         *_mp_packs(root, read_line, read_part),
-        build_daily_loot_page_pack(root=root, read_line=read_line),
+        build_daily_loot_page_pack(root=root, read_line=read_line, data_root=_ACTIVE_DATA_ROOT.get()),
     )
 
 

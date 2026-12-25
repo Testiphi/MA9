@@ -4,6 +4,7 @@ Completely independent of ``daily_loot.Loot`` and ``session_hooks._hooked``.
 """
 from __future__ import annotations
 
+from datetime import date
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Callable, Mapping
@@ -13,7 +14,7 @@ import numpy as np
 
 from ..car_slots import SlotOrder, interface_slots, read_slots
 from ..device_port import ReceiptOverlay
-from ..loot_replay import daily_replay
+from ..loot_replay import daily_replay, load_loot_rules
 from ..mp_control import touch_swipe
 from ..td_hud_reader import TDHudReader, is_race_hud_alive, resolve_progress_template_path
 from ..td_race_adapter import run_td_strategy_race
@@ -33,6 +34,7 @@ from .classic_selection import switch_detail_touchdrive_on
 from .evidence import Risk
 from .gateway import Stopped
 from .mp_flow import Drive
+from .recovery import game_day
 
 if TYPE_CHECKING:
     from .host import Host
@@ -88,13 +90,25 @@ class LootHost:
         self._recognizer = TrackRecognizer(self.catalog)
         self._overlay = ReceiptOverlay(self.host.context, self.host.clock.sleep)
         self._card_reader = CardReader(self.host.root, grade_filter="D", use_loot_templates=True)
+        self._loot_rules = load_loot_rules(self.host.root, self.host.data_root)
+
+    def _scheduled_weekday_pair(self) -> tuple[str, str] | None:
+        week = self._loot_rules.get("week")
+        if not isinstance(week, list) or len(week) != 7:
+            return None
+        try:
+            idx = date.fromisoformat(game_day(self.host.clock.wall())).weekday()
+            entry = week[idx]
+            return (str(entry[0]), str(entry[1]))
+        except (ValueError, IndexError, TypeError):
+            return None
 
     def _swipe_canvas(self, start: tuple[int, int], end: tuple[int, int], duration_ms: int) -> bool:
         return bool(touch_swipe(self.host.context, start, end, duration_ms))
 
     def seek_gallery(self) -> bool:
         """Sweep the Daily Events gallery strip horizontally once while enforcing risk & Purse isolation."""
-        seen = self.host.gateway.look()
+        seen = self.host.gateway.look(force_ocr=True)
         if seen.page != "daily_gallery" or seen.risk.level > Risk.GLYPH:
             return False
         if "blue_tokens" in seen.facts or "coins" in seen.facts:
@@ -192,8 +206,10 @@ class LootHost:
             if pair and pair == last_pair and self.catalog is not None:
                 entered()
                 doc = self.catalog.get(*pair, allowed_statuses=None, allow_leaf_fallback=False)
-                self.host.journal("track", key=f"{pair[0]}:{pair[1]}", decision="loading_ocr")
-                return doc, "loading_ocr"
+                scheduled = self._scheduled_weekday_pair()
+                source = "loading_ocr_weekly" if scheduled == pair else "loading_ocr"
+                self.host.journal("track", key=f"{pair[0]}:{pair[1]}", decision=source)
+                return doc, source
             last_pair = pair
             self.host.clock.sleep(0.14 if last_pair else 0.24)
         return None, "unreadable"
@@ -214,7 +230,7 @@ class LootHost:
             "grade": "D",
             "rating": self._last_car_facts.get("score"),
         }
-        replay = daily_replay(doc, car_meta, map_source) if doc is not None else None
+        replay = daily_replay(doc, car_meta, map_source, rules=self._loot_rules) if doc is not None else None
         reader = TDHudReader(
             resolve_progress_template_path(self.host.root),
             detect_icons=True,

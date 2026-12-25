@@ -270,11 +270,11 @@ def execute_bridged_job(context, root: Path, *, mode_key: str, module_label: str
     host = Host(context, bundle_root, log=mirror.on_journal_line, modes=(mode_key,))
     starts_before = len(host.ledger.entries)
     if bundle_root == data_root and (bundle_root / "data/multiplayer_profile.json").is_file():
-        strategies = RuntimeConfig.load(bundle_root).load_race_strategies("all_261")
+        strategies = RuntimeConfig.load(bundle_root).load_race_strategies("all_261", data_root=data_root)
     else:
-        from ..race_strategy_schema import load_race_strategies
+        from ..runtime_config import load_resolved_strategies
 
-        strategies = load_race_strategies(bundle_root / "data/generated/all_261_strategies_v2.json")
+        strategies = load_resolved_strategies(bundle_root, data_root)
     before_launch = None
     if cycle is not None and not preview and (mode_key == "classic" or mode_key.startswith("series.")):
         ev_key = "classic" if mode_key == "classic" else mode_key.split(".", 1)[1]
