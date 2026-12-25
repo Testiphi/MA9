@@ -118,10 +118,12 @@ def _clean_marquee_text(raw: str, *, min_letters: int = 6) -> str | None:
     if not raw or _CURRENCY.search(raw) or _CJK.search(raw) or _MARQUEE_FORBID.search(raw):
         return None
     stripped = re.sub(r"(?:^[01](?=[A-Z])|(?<=[A-Z])[01]$)", "", raw.strip())
-    if re.search(r"\d", stripped) or _MARQUEE_FORBID.search(stripped):
-        return None
     letters = "".join(ch for ch in stripped if "A" <= ch <= "Z")
-    return stripped if len(letters) >= min_letters else None
+    if _MARQUEE_FORBID.search(stripped) or len(letters) < min_letters:
+        return None
+    if re.search(r"\d", stripped) and not (len(letters) >= 2 and sum(ch.isdigit() for ch in stripped) <= 4):
+        return None
+    return stripped
 
 
 def _is_garage_shutter_icon(row, before: Sighting, after_frame) -> bool:
@@ -402,9 +404,11 @@ def _is_mini_card_shimmer(row, raw: str, layout, cl: float, ct: float, cr: float
     box = row["box"]
     scale = layout.canvas_height / 720.0
     digits = sum(ch.isdigit() for ch in raw)
-    if digits > (1 if box[3] <= round(11 * scale) else 0) or re.search(r"\d{2}", raw):
+    raw_letters = "".join(ch for ch in raw if "A" <= ch <= "Z")
+    model_digits_ok = len(raw_letters) >= 6 and digits <= 4
+    if not model_digits_ok and (digits > (1 if box[3] <= round(11 * scale) else 0) or re.search(r"\d{2}", raw)):
         return False
-    norm_raw = raw.translate(str.maketrans("01", "OI")) if digits else raw
+    norm_raw = raw.translate(str.maketrans("01", "OI")) if (digits and not model_digits_ok) else raw
     if _MARQUEE_FORBID.search(norm_raw):
         return False
     letters = "".join(ch for ch in norm_raw if "A" <= ch <= "Z")
@@ -423,7 +427,9 @@ def _is_mini_card_shimmer(row, raw: str, layout, cl: float, ct: float, cr: float
             if (tl <= ocx <= tr and tt <= ocy <= tb) or (cl <= ocx <= cr and ct <= ocy <= cb):
                 orig_upper = str(old.get("text") or "").upper()
                 oraw = compact(orig_upper)
-                if oraw and not _DIGIT_OR_CURRENCY.search(oraw) and not _CJK.search(oraw):
+                if oraw and not _CURRENCY.search(oraw) and not _CJK.search(oraw) and (
+                    not re.search(r"\d", oraw) or len(re.findall(r"[A-Z]", oraw)) >= 6
+                ):
                     refs.append(oraw)
                     refs.extend(re.findall(r"[A-Z]{3,}", orig_upper))
     if 2 <= len(letters) <= 3 and box[3] <= round(13 * scale) and letters not in _BAD_SHORT_ASCII:
