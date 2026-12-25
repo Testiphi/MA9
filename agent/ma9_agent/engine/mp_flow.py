@@ -27,6 +27,7 @@ from .chart import Budget, Chart, Engine, Fail, Finish, Go, Interrupt, Outcome, 
 from .evidence import Car, Vote
 from .gateway import Effect, Gateway
 from .mp_pages import CLASSIC
+from .nav import make_navigate_state
 from .recovery import DAY, Fault, next_game_day
 
 F = frozenset
@@ -188,6 +189,16 @@ def at_lobby(run, now):
         return Finish("goal", facts)
     # The session of a rotating series compares its introduction with the car list, so it opens the list itself.
     return Press("选车", Effect.OPEN) if now.page == "lobby" else Go("choose")
+
+
+def at_lobby_menu(run, now):
+    """During slide-in from lobby -> garage, top-left Back appears before league shields settle."""
+    return Wait("entering_garage") if run.memo.lobby else Press("返回", Effect.BACK)
+
+
+def at_lobby_detail(run, now):
+    """If pressing Start on lobby landed straight on car detail, step back once into garage -> choose."""
+    return Press("返回", Effect.BACK)
 
 
 def judge(run, facts) -> str | None:
@@ -391,13 +402,20 @@ MENUS = ("home", "hub", "lobby", "series", "garage", "detail")
 SETTLE_EFFECTS = F({Effect.CONTINUE, Effect.DISMISS})
 
 STATES = {s.name: s for s in (
-    State("approach", on=dict(RESULTS, home=press("多人", Effect.OPEN), hub=at_hub, lobby=at_introduction,
-                              series=at_introduction, garage=press("返回", Effect.BACK), detail=press("返回", Effect.BACK),
-                              menu=press("返回", Effect.BACK)),
-          waits=F({"reveal", "matching", "loading", "race"}), exits=F({"lobby"}),
-          effects=F({Effect.OPEN, Effect.BACK}) | SETTLE_EFFECTS, budget=Budget(150, inputs=20)),
-    State("lobby", on=dict(lobby=at_lobby, series=at_lobby, garage=go("choose")), exits=F({"choose"}),
-          effects=F({Effect.OPEN}), budget=Budget(40, inputs=3),
+    make_navigate_state(
+        "approach",
+        frozenset({"lobby", "series"}),
+        on_target=at_introduction,
+        extra_on=dict(RESULTS, hub=at_hub, lobby=at_introduction, series=at_introduction),
+        pages=(*MENUS, "menu"),
+        waits=F({"reveal", "matching", "loading", "race"}),
+        exits=F({"lobby"}),
+        extra_effects=SETTLE_EFFECTS,
+        budget=Budget(150, inputs=20),
+    ),
+    State("lobby", on=dict(lobby=at_lobby, series=at_lobby, garage=go("choose"),
+                           detail=at_lobby_detail, menu=at_lobby_menu),
+          exits=F({"choose"}), effects=F({Effect.OPEN, Effect.BACK}), budget=Budget(40, inputs=4),
           exhausted=Fail(Fault.TRANSIENT, "lobby_unreadable")),
     State("choose", run=choose, exits=F({"launch"})),
     State("launch", on=dict(detail=at_detail), exits=F({"matching"}), effects=F({Effect.START_RACE}),
@@ -446,12 +464,15 @@ class MultiplayerJob:
 
     def __init__(self, gateway: Gateway, clock, port: MultiplayerPort, goal: Goal = Goal(), *, name="classic",
                  series=CLASSIC, preview=False, protect=True, before_launch=None, on_settled=None,
-                 require_post_lobby=False, journal=lambda event, **fields: None):
+                 require_post_lobby=False, intent=None, journal=lambda event, **fields: None):
+        from .mode_plugin import ActionIntent
+
         self.name, self.port, self.goal, self.series, self.preview = name, port, goal, series, preview
         self.before_launch, self.on_settled, self.require_post_lobby = before_launch, on_settled, require_post_lobby
         # A rehearsal leaves the books of real races alone.
         self.guard = _RULES.get(series, "trial") if protect and not preview else None
-        self.engine = Engine(MULTIPLAYER, gateway, clock, preview=preview, journal=journal)
+        eff_intent = ActionIntent("race_start") if intent is None else intent
+        self.engine = Engine(MULTIPLAYER, gateway, clock, preview=preview, intent=eff_intent, journal=journal)
 
     def run(self) -> Outcome:
         return self.engine.run(

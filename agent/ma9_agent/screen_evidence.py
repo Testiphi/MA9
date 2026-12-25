@@ -47,6 +47,64 @@ def back_arrow(frame):
         for x, y in ((32, 28), (42, 16), (42, 40))))
 
 
+_HOME_TEMPLATE_CACHE: dict[str, object] = {}
+
+
+def navigation_template(root):
+    """Load and cache the 46x47 top-right Home house icon template."""
+    if root is None:
+        return None
+    from pathlib import Path
+    import cv2
+    import numpy as np
+
+    base = Path(root)
+    key = str(base)
+    if key in _HOME_TEMPLATE_CACHE:
+        return _HOME_TEMPLATE_CACHE[key]
+    path = base / "resource/image/navigation/home.png"
+    if not path.is_file():
+        path = base / "assets/resource/image/navigation/home.png"
+    home = cv2.imdecode(np.frombuffer(path.read_bytes(), np.uint8), 1) if path.is_file() else None
+    tpl = home if home is not None and getattr(home, "shape", ()) == (46, 47, 3) else None
+    if tpl is not None:
+        _HOME_TEMPLATE_CACHE[key] = tpl
+    return tpl
+
+
+def home_icon(frame, template, *, discovery: bool = False) -> bool:
+    """Verify the house icon at its top-right anchor using template and measured-white checks."""
+    if frame is None or template is None:
+        return False
+    import cv2
+    from .viewport import template_scales, try_to_height_720p
+    from .vision import best_template_peak, control_pixels
+
+    canvas, layout = try_to_height_720p(frame)
+    if (canvas is None or getattr(template, "shape", ()) != (46, 47, 3)
+            or not cv2.meanStdDev(template)[1].any()):
+        return False
+    x, y = layout.point_to_canvas((1250, 30), "right", v_anchor="top")
+    left = x - (42 if discovery else 30)
+    samples = {1.0: template}
+    for scale in template_scales(canvas.shape[0], rounded=True)[1:]:
+        samples[scale] = cv2.resize(template, (round(47 * scale), round(46 * scale)),
+                                    interpolation=cv2.INTER_LINEAR)
+    peak = best_template_peak(canvas, (left, 0, x + 30, 60), template, samples.items(), fixed_centers=True)
+    if peak is None:
+        return False
+    cx, cy = peak.center
+    if discovery:
+        if peak.score < .90 or not left + 23 <= cx <= x + 6 or abs(cy - y) > 5:
+            return False
+    elif peak.score < .94 or abs(cx - x) > 2 or abs(cy - y) > 2:
+        return False
+    l, t, w, h = peak.box
+    patch = control_pixels(canvas, canvas[t:t + h, l:l + w])
+    diff = cv2.absdiff(patch, samples[peak.scale]).mean()
+    return bool(diff < (20 if discovery else 14))
+
+
 def compact(value):
     return "".join(unicodedata.normalize("NFKC", str("" if value is None else value)).split())
 

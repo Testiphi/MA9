@@ -394,6 +394,11 @@ def format_android_mp_result(session: Any, event: str, label: str, *, live: bool
     starts_file = session.storage.data_root / summary.engine_dir / "starts.jsonl"
     if summary.starts_sent > 0 or (starts_file.is_file() and UNRESOLVED in starts_file.read_text("utf-8", "ignore")):
         base["suspected_start"] = True
+    elif not err_avail:
+        guard = dict(stage="navigation", cause=reason, result_confirmed=False, race_time_seen=False)
+        base["guard_detail"] = guard
+        session._task_guard = guard
+    session._emit_log(f"[{label}] 安全停机 · {reason}")
     return result_cls(False, "multiplayer", "safety_stopped", f"{label} · 安全停机：{reason}", reason, elapsed, base)
 
 

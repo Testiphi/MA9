@@ -28,6 +28,7 @@ from .common_pages import (
     CONTINUE_AREA,
     RIGHT_BOTTOM,
     _back,
+    _home,
     _icon,
     _pass_unlock_identity,
     _popup,
@@ -127,10 +128,11 @@ def lobby(obs: Observation, root: Path | None = None):
     facts = dict(obs.once(_wallet), series=CLASSIC, league=league, rating=seen.rating,
                  milestone=seen.milestone_score, rank=seen.rank_position)
     return PageRead((league, seen.rating, seen.milestone_score), facts,
-                    {**_back(obs), **({"选车": Control("开始", start.point, start.size, navigates=True)} if start else {})})
+                    {**_back(obs),
+                     **({"选车": Control("开始", start.point, start.size, navigates=True)} if start else {})})
 
 
-def series(obs: Observation):
+def series(obs: Observation, root: Path | None = None):
     """The introduction of a rotating series. Its car list is opened by the session that also reads it."""
     for event in Event:
         seen = read_event_lobby(obs.rows, obs.frame, event) if SERIES[event] in obs.text else None
@@ -138,15 +140,17 @@ def series(obs: Observation):
             facts = dict(obs.once(_wallet), series=event.value, title=seen.title, league=seen.label,
                          raw_league=seen.league, unranked=seen.unranked, rating=seen.rating,
                          milestone=seen.milestone_score, rank=seen.rank_position)
-            return PageRead((event.value, seen.title, seen.label, seen.rating, seen.milestone_score), facts, _back(obs))
+            return PageRead((event.value, seen.title, seen.label, seen.rating, seen.milestone_score),
+                            facts, {**_back(obs), **_home(obs, root)})
     return None
 
 
-def garage(obs: Observation):
+def garage(obs: Observation, root: Path | None = None):
     league = selected_league(obs.frame) if obs.frame is not None else None
     if league is None:
         return None
-    return PageRead((league.label,), dict(obs.once(_wallet), league=league.label), _back(obs))
+    return PageRead((league.label,), dict(obs.once(_wallet), league=league.label),
+                    {**_back(obs), **_home(obs, root)})
 
 
 def _local_detail_rows(frame, read_part, area, anchor: str, v_anchor: str) -> list[dict]:
@@ -282,9 +286,9 @@ def build_multiplayer_page_pack(root: Path | None = None) -> PagePack:
     """Multiplayer hub, lobbies, and car-selection garage pages."""
     pages = (
         PageSpec("hub", hub, covers=frozenset({"home", "menu"}), rotating=True),
-        PageSpec("garage", garage, covers=frozenset({"menu"}), rotating=True),
+        PageSpec("garage", partial(garage, root=root), covers=frozenset({"menu"}), rotating=True),
         PageSpec("lobby", partial(lobby, root=root), covers=frozenset({"menu"}), rotating=True),
-        PageSpec("series", series, covers=frozenset({"lobby", "menu"}), rotating=True),
+        PageSpec("series", partial(series, root=root), covers=frozenset({"lobby", "menu"}), rotating=True),
     )
     return PagePack("multiplayer", pages, "Multiplayer hub, lobbies, and car garage")
 
@@ -313,6 +317,7 @@ __all__ = [
     "RIGHT_BOTTOM",
     "_CAR_GLOW",
     "_back",
+    "_home",
     "_icon",
     "_pass_unlock_identity",
     "_popup",

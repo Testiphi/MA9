@@ -1,0 +1,151 @@
+"""Reusable ``NavigateTo`` state and chart builders executing over ``Gateway`` + ``Purse``.
+
+All navigation hops dispatch strictly through ``Engine`` -> ``Gateway`` with
+``OVERLAY_PAGES`` interrupts and 3-frame ``Purse`` balance verification.
+"""
+from __future__ import annotations
+
+from typing import Any, Callable, Iterable, Mapping
+
+from ..chart import Budget, Chart, Decision, Engine, Fail, Finish, Go, Handler, Interrupt, Outcome, Press, State, Wait
+from ..evidence import Sighting
+from ..gateway import Effect
+from ..recovery import Fault
+from .graph import DEFAULT_NAV_GRAPH, NAV_SAFE_EFFECTS, NavGraph
+
+F = frozenset
+
+
+def _dismiss_purchase(run, now: Sighting) -> Decision:
+    return Wait("pass_toast") if now.facts.get("toast") else Press("X", Effect.DISMISS)
+
+
+def _claim_dynamic(run, now: Sighting) -> Decision:
+    return Press("确认" if now.facts.get("selected") is not None else "选择", Effect.CONTINUE)
+
+
+NAV_INTERRUPTS: Mapping[str, Interrupt] = dict(
+    notice=Interrupt(lambda r, n: Press("关闭", Effect.DISMISS), limit=6),
+    purchase=Interrupt(_dismiss_purchase, limit=6),
+    league_change=Interrupt(lambda r, n: Press("确定", Effect.DISMISS)),
+    connection_error=Interrupt(lambda r, n: Press("重试", Effect.DISMISS), limit=6),
+    server_error=Interrupt(lambda r, n: Press("X", Effect.DISMISS), limit=4),
+    pause=Interrupt(lambda r, n: Press("继续比赛", Effect.DISMISS)),
+    conflict=Interrupt(lambda r, n: Fail(Fault.SESSION, "account_in_use"), effects=F()),
+)
+
+NAV_RESULT_CLEARS: Mapping[str, Handler] = dict(
+    standings=lambda r, n: Press("继续", Effect.CONTINUE),
+    solo_result=lambda r, n: Press("继续", Effect.CONTINUE),
+    rewards=lambda r, n: Press("继续", Effect.CONTINUE),
+    offer=lambda r, n: Press("错失机会", Effect.DISMISS),
+    receipt=lambda r, n: Press("继续", Effect.CONTINUE),
+    promotion=lambda r, n: Press("领取", Effect.CONTINUE),
+    dynamic_reward=_claim_dynamic,
+)
+
+
+def make_navigate_state(
+    name: str,
+    target: str | Iterable[str],
+    *,
+    on_target: Decision | Handler,
+    graph: NavGraph = DEFAULT_NAV_GRAPH,
+    extra_on: Mapping[str, Handler] = {},
+    pages: Iterable[str] | None = None,
+    waits: frozenset[str] = F(),
+    exits: frozenset[str] = F(),
+    extra_effects: frozenset[Effect] = F(),
+    budget: Budget = Budget(150, inputs=20),
+    exhausted: Decision = Fail(Fault.STUCK, "nav_budget"),
+) -> State:
+    """Build a declarative ``State`` routing any recognized ``NavGraph`` page toward ``target``."""
+    target_fn: Handler = on_target if callable(on_target) else (lambda _run, _now: on_target)
+
+    def step(run, now: Sighting) -> Decision:
+        if "blue_tokens" in now.facts or "coins" in now.facts:
+            run.purse.read(now.facts)
+        node_id = graph.resolve_node(now, target=target)
+        if graph.matches_target(node_id, now, target):
+            return target_fn(run, now)
+        if node_id is None:
+            return Wait("unknown_nav_node")
+        controls = now.read.controls if now.read is not None else {}
+        route = graph.plan_route(node_id, target, available_controls=controls)
+        if not route:
+            return Wait("nav_control_unavailable")
+        first = route[0]
+        return Press(first.control, first.effect)
+
+    graph_pages = {node.page for node in graph.nodes.values()}
+    if pages is not None:
+        graph_pages &= set(pages)
+    handlers: dict[str, Handler] = {page: step for page in sorted(graph_pages)}
+    for page, handler in extra_on.items():
+        if pages is None or page in set(pages):
+            handlers[page] = handler
+    return State(
+        name=name,
+        on=handlers,
+        waits=waits,
+        exits=exits,
+        effects=NAV_SAFE_EFFECTS | F(extra_effects),
+        budget=budget,
+        exhausted=exhausted,
+    )
+
+
+def build_navigate_chart(
+    target: str | Iterable[str],
+    *,
+    graph: NavGraph = DEFAULT_NAV_GRAPH,
+    pages: Iterable[str] | None = None,
+    budget: Budget = Budget(90, inputs=16),
+) -> Chart:
+    """Build a standalone zero-spend navigation ``Chart`` for ``target``."""
+    known = set(pages) if pages is not None else None
+    clears = {k: v for k, v in NAV_RESULT_CLEARS.items() if known is None or k in known}
+    waits = F({"reveal", "matching", "loading", "race"} & known) if known is not None else F(
+        {"reveal", "matching", "loading", "race"}
+    )
+    interrupts = {k: v for k, v in NAV_INTERRUPTS.items() if known is None or k in known}
+    taken = "conflict" if (known is None or "conflict" in known) else None
+    def arrive(run, now: Sighting) -> Decision:
+        has_wallet = "blue_tokens" in now.facts or "coins" in now.facts
+        balance = run.purse.read(now.facts) if has_wallet else None
+        if has_wallet and balance is None:
+            return Wait("balance_unsteady")
+        return Finish(
+            "arrived",
+            dict(page=now.page, nav_node=graph.resolve_node(now, target=target), balance=balance),
+        )
+
+    state = make_navigate_state(
+        "navigate",
+        target,
+        on_target=arrive,
+        graph=graph,
+        extra_on=clears,
+        pages=known,
+        waits=waits,
+        extra_effects=F({Effect.CONTINUE, Effect.DISMISS}) if clears else F(),
+        budget=budget,
+    )
+    return Chart("navigate", "navigate", {"navigate": state}, interrupts, taken=taken)
+
+
+def run_navigate_to(
+    host: Any,
+    target: str | Iterable[str],
+    *,
+    graph: NavGraph = DEFAULT_NAV_GRAPH,
+    job: str = "nav",
+    budget: Budget = Budget(90, inputs=16),
+) -> Outcome:
+    """Navigate ``host`` to ``target`` strictly via ``Gateway`` + ``OVERLAY_PAGES`` + ``Purse``."""
+    gateway = host.gateway
+    known_pages = set(gateway.observer.catalog.pages)
+    chart = build_navigate_chart(target, graph=graph, pages=known_pages, budget=budget)
+    journal: Callable[..., Any] = getattr(host, "journal", lambda event, **fields: None)
+    engine = Engine(chart, gateway, host.clock, preview=True, journal=journal)
+    return engine.run(job)

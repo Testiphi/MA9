@@ -1040,7 +1040,7 @@ class AndroidHostSession:
             raise RuntimeError("stop")
         if self._probe_live_account_conflict():
             raise AccountConflictInterruption("concurrent_login_detected")
-        label, goal = options[event]
+        label, _ = options[event]
         cycle = getattr(self.context, "basic_cycle", None)
         pilot = None
         if cycle is not None and (cycle.score_preview or cycle.protected):
@@ -1060,22 +1060,6 @@ class AndroidHostSession:
             return AndroidTaskResult(False, tid, "safety_stopped",
                                      f"{label} · 状态机引擎已被显式关闭，旧版多人循环已下线",
                                      "engine_disabled", time.monotonic() - started)
-        if cycle is not None:
-            from .navigation import recover_navigation
-
-            trace: dict[str, Any] = {}
-            root = self.storage.bundle_root
-            if not recover_navigation(self.context, root, goal, startup="stop", menu_only=True, report=trace):
-                if self._probe_live_account_conflict():
-                    raise AccountConflictInterruption("concurrent_login_detected")
-                self._task_guard = stop_detail("navigation", trace.get("reason"))
-                raise RuntimeError("多人入口未确认，保留当前画面")
-            destination = trace.get("destination")
-            if destination in ("event_ended", "event_absent"):
-                reason = "本期已结束" if destination == "event_ended" else "本期未列出该系列赛"
-                return AndroidTaskResult(True, tid, "skipped", f"{label} · {reason}，跳过",
-                                         elapsed_s=time.monotonic() - started,
-                                         report=dict(event=event, mode=mode, phase=destination, starts=0))
         self.context.mp_single_trial = pilot
         try:
             res = run_android_bridged_task(self, tid, opts, started, AndroidTaskResult)

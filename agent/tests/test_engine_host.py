@@ -14,6 +14,7 @@ from engine_kit import Rig, Screen, VirtualClock, car, spec
 from ma9_agent import daily_events, daily_loot
 from ma9_agent.engine import ledger as L
 from ma9_agent.engine.campaign import Campaign, Plan, day_start
+from ma9_agent.engine.chart import Outcome
 from ma9_agent.engine.daily_flow import DailyJob
 from ma9_agent.engine.evidence import Car, PageCatalog, Vote
 from ma9_agent.engine.gateway import Observer, Stopped
@@ -102,7 +103,7 @@ class DailyTests(unittest.TestCase):
         self.addCleanup(rig.close)
         self.port = DailyHost(SimpleNamespace(
             context=context(event_start_attempted=True), root=ROOT, data_root=ROOT, folder=rig.folder, clock=rig.clock,
-            observer=rig.gateway.observer, stopping=lambda: rig.stop, journal=rig.journal), "cups")
+            gateway=rig.gateway, observer=rig.gateway.observer, stopping=lambda: rig.stop, journal=rig.journal), "cups")
         self.job = DailyJob("daily.cups", rig.gateway, rig.clock, self.port, journal=rig.journal)
         return self.play(), rig, self.session
 
@@ -271,7 +272,8 @@ class DailyTests(unittest.TestCase):
             rig = Rig([spec(p.name) for p in multiplayer_pages()], lambda: page if "start" in self.session.taps else CAR_PAGE)
             self.addCleanup(rig.close)
             port = DailyHost(SimpleNamespace(context=context(), root=ROOT, data_root=ROOT, folder=rig.folder, clock=rig.clock,
-                                             observer=rig.gateway.observer, stopping=lambda: rig.stop, journal=rig.journal), "hunt")
+                                             gateway=rig.gateway, observer=rig.gateway.observer,
+                                             stopping=lambda: rig.stop, journal=rig.journal), "hunt")
             self.job = DailyJob("daily.hunt", rig.gateway, rig.clock, port, journal=rig.journal)
             began = rig.clock.now
             outcome = self.play()
@@ -294,7 +296,8 @@ class DailyTests(unittest.TestCase):
 
     def test_an_old_event_page_is_left_before_it_is_read_again(self):
         _, rig, _ = self.round(())
-        with mock.patch("ma9_agent.navigation.recover_navigation", return_value=True) as leave:
+        arrived = Outcome("finished", "arrived", "navigate")
+        with mock.patch("ma9_agent.engine.nav.run_navigate_to", return_value=arrived) as leave:
             self.play()
             leave.assert_not_called()
             rig.clock.now += 86400
@@ -304,7 +307,7 @@ class DailyTests(unittest.TestCase):
             self.assertEqual(leave.call_count, 1)
             self.session.error = None
             self.play()
-            self.assertEqual((leave.call_count, leave.call_args.args[2]), (2, "main"))
+            self.assertEqual((leave.call_count, leave.call_args.args[1]), (2, "home.*"))
 
     def test_a_missing_event_is_looked_for_after_the_refresh_and_restarts_the_client_once(self):
         _, rig, _ = self.round((), RuntimeError(DailyHost.MISSING))
@@ -316,7 +319,8 @@ class DailyTests(unittest.TestCase):
         run = self.job.run
         self.job.run = lambda: visits.append(rig.clock.wall()) or run()
         midnight = day_start(rig.clock.wall()) + 86400
-        with mock.patch("ma9_agent.navigation.recover_navigation", return_value=True), \
+        arrived = Outcome("finished", "arrived", "navigate")
+        with mock.patch("ma9_agent.engine.nav.run_navigate_to", return_value=arrived), \
                 mock.patch.object(daily_events, "DailyEvents", self.session):
             campaign.run(seconds=1200)
         after = [round(t - midnight) for t in visits if t > midnight - 1]

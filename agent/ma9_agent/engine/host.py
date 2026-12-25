@@ -384,10 +384,12 @@ class DailyHost:
     def _leave_old_page(self) -> None:
         today = game_day(self.host.clock.wall())
         if self._stale or self._day not in (None, today):
-            from ..navigation import recover_navigation
+            from .nav import run_navigate_to
 
-            if not recover_navigation(self.host.context, self.host.root, "main", startup="stop", menu_only=True,
-                                      checkpoint=self.host.observer.check):
+            outcome = run_navigate_to(self.host, "home.*", job=f"daily.{self.event}.nav")
+            if outcome.kind == "stopped":
+                raise Stopped
+            if outcome.kind != "finished":
                 raise RuntimeError("main_menu_not_reached")
         self._day, self._stale = today, False
 

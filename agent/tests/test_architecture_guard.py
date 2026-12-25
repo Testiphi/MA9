@@ -60,6 +60,8 @@ FORBIDDEN_ANYWHERE_IN_ENGINE = frozenset({
     "runtime_action",
     "ma9_agent.android_host",
     "android_host",
+    "navigation",
+    "nav_index",
 })
 
 FORBIDDEN_LEGACY_RUNNERS_IN_CORE = frozenset({
@@ -82,7 +84,7 @@ FORBIDDEN_LEGACY_RUNNERS_IN_CORE = frozenset({
 
 # Shrink-only legacy file line caps (no engine/ file may EVER appear here).
 LEGACY_FILE_LINE_CAPS: dict[str, int] = {
-    "ma9_agent/android_host.py": 1825,
+    "ma9_agent/android_host.py": 1810,
     "ma9_agent/basic_cycle.py": 1252,
     "ma9_agent/common_popups.py": 1352,
     "ma9_agent/currency_guard.py": 793,
@@ -350,20 +352,28 @@ class ArchitectureGuardTests(unittest.TestCase):
     def test_engine_unidirectional_dependencies(self):
         violations: list[str] = []
         boundary_files = {"host.py", "bridge.py"}
-        for path in sorted(ENGINE_DIR.glob("*.py")):
-            tree = ast.parse(path.read_text("utf-8"), filename=path.name)
-            imports = _imported_targets(tree, ("ma9_agent", "engine", path.stem))
+        for path in sorted(ENGINE_DIR.rglob("*.py")):
+            if "__pycache__" in path.parts:
+                continue
+            rel = path.relative_to(ENGINE_DIR).as_posix()
+            pkg_parts = ("ma9_agent", "engine", *path.relative_to(ENGINE_DIR).with_suffix("").parts)
+            tree = ast.parse(path.read_text("utf-8"), filename=rel)
+            imports = _imported_targets(tree, pkg_parts)
             for lineno, target in imports:
                 parts = set(target.split("."))
                 top = target.split(".")[0]
                 if top == "maa" or (parts & FORBIDDEN_ANYWHERE_IN_ENGINE):
-                    violations.append(f"engine/{path.name}:{lineno} imports forbidden host/maa module {target!r}")
-                if path.name not in boundary_files and (parts & FORBIDDEN_LEGACY_RUNNERS_IN_CORE):
-                    violations.append(f"engine/{path.name}:{lineno} imports legacy workflow runner {target!r}")
+                    violations.append(f"engine/{rel}:{lineno} imports forbidden host/maa/legacy-nav module {target!r}")
+                if rel not in boundary_files and (parts & FORBIDDEN_LEGACY_RUNNERS_IN_CORE):
+                    violations.append(f"engine/{rel}:{lineno} imports legacy workflow runner {target!r}")
         self.assertEqual(violations, [])
 
     def test_engine_imports_cleanly_without_maa_installed(self):
-        modules = sorted(f"ma9_agent.engine.{p.stem}" for p in ENGINE_DIR.glob("*.py") if p.stem != "__init__")
+        modules = sorted(
+            ".".join(("ma9_agent", "engine", *p.relative_to(ENGINE_DIR).with_suffix("").parts)).removesuffix(".__init__")
+            for p in ENGINE_DIR.rglob("*.py")
+            if "__pycache__" not in p.parts and p.relative_to(ENGINE_DIR).as_posix() != "__init__.py"
+        )
         probe_no_maa = (
             "import builtins, importlib\n"
             "real_import = builtins.__import__\n"
@@ -784,6 +794,37 @@ class ArchitectureGuardTests(unittest.TestCase):
         self.assertEqual(cat_common.read(Observation(3, 0.0, cup_frame, mismatch_earned)).risk.level, Risk.NOUN)
         non_blue = np.full((720, 1280, 3), 24, np.uint8)
         self.assertEqual(cat_common.read(Observation(4, 0.0, non_blue, earned_rows)).risk.level, Risk.NOUN)
+
+    def test_declarative_nav_graph_and_plugin_entry_reachability(self):
+        from ma9_agent.engine.nav import DEFAULT_NAV_GRAPH, EdgeKind, NavEdge, NavGraph, NavNode
+
+        self.assertEqual(DEFAULT_NAV_GRAPH.problems(DEFAULT_REGISTRY), [])
+
+        # 1. Forbidden spending effect on navigation edge is caught statically.
+        bad_spend = NavGraph(
+            DEFAULT_NAV_GRAPH.nodes.values(),
+            (*DEFAULT_NAV_GRAPH.edges, NavEdge("car.detail", "mp.hub", EdgeKind.DIRECT, "发车", Effect.START_RACE)),
+        )
+        self.assertTrue(any("forbidden effect" in p for p in bad_spend.problems(DEFAULT_REGISTRY)))
+
+        # 2. Undeclared 0-in-degree dead node is caught statically.
+        dead_node = NavGraph(
+            (*DEFAULT_NAV_GRAPH.nodes.values(), NavNode("orphan.screen", "menu", "孤立节点", has_home_icon=True)),
+            (*DEFAULT_NAV_GRAPH.edges, NavEdge("orphan.screen", "home.multiplayer", EdgeKind.HOME_ICON, "主页", Effect.BACK)),
+        )
+        self.assertTrue(any("0-in-degree dead node 'orphan.screen'" in p for p in dead_node.problems(DEFAULT_REGISTRY)))
+
+        # 3. Unreachable ModePlugin.entry_node is caught statically.
+        reg = ModeRegistry()
+        reg.register(ModePlugin(
+            key="broken.mode",
+            title="不可达模式",
+            category=ModeCategory.RACE_LOOP,
+            chart=DEFAULT_REGISTRY.get("classic").chart,
+            page_packs=DEFAULT_REGISTRY.get("classic").page_packs,
+            entry_node="menu.subpage",
+        ))
+        self.assertTrue(any("unreachable from 'home.pass'" in p for p in DEFAULT_NAV_GRAPH.problems(reg)))
 
 
 if __name__ == "__main__":

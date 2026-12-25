@@ -16,7 +16,7 @@ from ..mp_hub import home_neighbor_count
 from ..mp_result_screen import ResultObservation
 from ..mp_stats import parse_top_bar_currencies
 from ..popup_model import CommonPopupKind as Kind, PopupActionKind as Action
-from ..screen_evidence import back_arrow, center, compact, only
+from ..screen_evidence import back_arrow, center, compact, home_icon, navigation_template, only
 from ..screen_risk import PRICE_OR_CONFIRMATION
 from ..td_hud_reader import is_race_hud_alive
 from ..track_recognizer import detect_mp_match_phase, mp_navigation_blocked
@@ -68,27 +68,83 @@ def _back(obs: Observation) -> dict[str, Control]:
     return {"返回": _icon("返回", point, (50, 40))}
 
 
+def _home(obs: Observation, root: Path | None = None) -> dict[str, Control]:
+    if obs.frame is None or root is None or not home_icon(obs.frame, navigation_template(root)):
+        return {}
+    point = layout_of_frame(obs.frame).point_to_canvas((1250, 30), "right", v_anchor="top")
+    return {"主页": _icon("主页", point, (46, 46))}
+
+
 def _storage(root: Path) -> StoragePaths:
     p = Path(root)
     return StoragePaths.android(p, p) if (p / "resource/image").is_dir() else StoragePaths.desktop(p)
 
 
-def home(obs: Observation):
-    tab = obs.word({"多人", "多人游戏", "MULTIPLAYER"}, (660, 605, 908, 720), anchor="center", v_anchor="bottom")
-    if not tab or obs.once(_tabs) < 3:
+_HOME_TAB_SPECS: tuple[tuple[str, str, set[str], tuple[int, int, int, int], tuple[int, int, int, int]], ...] = (
+    ("通行证", "home.pass", {"通行证", "传奇通行证"}, (20, 605, 225, 720), (55, 630, 120, 55)),
+    ("赛季", "home.season", {"赛季", "赛季赛事"}, (220, 605, 430, 720), (265, 630, 120, 55)),
+    ("每日", "home.daily", {"每日", "每日赛事"}, (425, 605, 650, 720), (475, 630, 120, 55)),
+    ("多人", "home.multiplayer", {"多人", "多人游戏", "MULTIPLAYER"}, (640, 605, 908, 720), (690, 630, 120, 55)),
+    ("俱乐部", "home.club", {"俱乐部", "我的俱乐部"}, (855, 605, 1075, 720), (875, 630, 135, 55)),
+    ("单人", "home.single", {"单人", "单人模式", "生涯"}, (1065, 605, 1275, 720), (1110, 630, 120, 55)),
+)
+
+
+def _active_home_tab(frame) -> str | None:
+    if frame is None or not hasattr(frame, "shape"):
         return None
-    cards = "系列赛" in obs.text
-    controls = {} if cards else {"多人": Control(tab.text, tab.point, (90, 50))}
-    return PageRead(("cards",) if cards else (), obs.once(_wallet), controls)
+    import cv2
+    from ..viewport import try_to_height_720p
+    from ..vision import control_pixels
+
+    canvas, layout = try_to_height_720p(frame)
+    if canvas is None:
+        return None
+    scores: list[tuple[float, str]] = []
+    for _, node_id, _, _, box in _HOME_TAB_SPECS:
+        x, y, w, h = layout.roi_xywh_to_canvas(box, "center", v_anchor="bottom")
+        patch = control_pixels(canvas, canvas[y:y + h, x:x + w])
+        if not patch.size:
+            continue
+        white = cv2.countNonZero(cv2.inRange(patch, (220, 220, 220), (255, 255, 255))) / float(w * h)
+        scores.append((white, node_id))
+    if len(scores) < 2:
+        return None
+    scores.sort(reverse=True)
+    return scores[0][1] if (scores[0][0] >= 0.45 and scores[0][0] >= scores[1][0] + 0.18) else None
 
 
-def menu(obs: Observation):
-    controls = _back(obs)
+def home(obs: Observation):
+    mp_tab = obs.word({"多人", "多人游戏", "MULTIPLAYER"}, (640, 605, 908, 720), anchor="center", v_anchor="bottom")
+    if not mp_tab or obs.once(_tabs) < 3:
+        return None
+    controls: dict[str, Control] = {}
+    for ctrl_name, _, aliases, bounds, _ in _HOME_TAB_SPECS:
+        hit = mp_tab if ctrl_name == "多人" else obs.word(aliases, bounds, anchor="center", v_anchor="bottom")
+        if hit is not None:
+            controls[ctrl_name] = Control(hit.text, hit.point, (90, 50))
+    active = _active_home_tab(obs.frame)
+    center_band = layout_of_frame(obs.frame).bounds_ltrb_to_canvas((60, 380, 1240, 500), "stretch", v_anchor="center")
+    world_cards = any(w.text == "世界系列赛" for w in obs.evidence.region(center_band, .85))
+    if active is None and world_cards:
+        active = "home.multiplayer"
+    mp_cards_open = world_cards and active in (None, "home.multiplayer")
+    if mp_cards_open:
+        controls.pop("多人", None)
+    ident: tuple = ("cards", active) if mp_cards_open else ((active,) if active else ())
+    return PageRead(ident, dict(obs.once(_wallet), active_tab=active), controls)
+
+
+def menu(obs: Observation, root: Path | None = None):
+    from .nav.pages import classify_menu_subpage
+
+    controls = {**_back(obs), **_home(obs, root)}
     if not controls:
         return None
+    sub = classify_menu_subpage(obs)
     plain = () if PRICE_OR_CONFIRMATION.search(obs.text) else tuple(
         r for r in obs.rows if _SHOP.search(text := compact(r.get("text"))) and not re.search("[¥￥$€£]", text))
-    return PageRead(("menu",), {}, controls, plain)
+    return PageRead(("menu", sub), dict(obs.once(_wallet), subpage=sub, nav_node=sub), controls, plain)
 
 
 def _phase(obs: Observation) -> str:
@@ -478,7 +534,11 @@ COMMON_BASE_PAGES: tuple[PageSpec, ...] = (
 
 def build_common_page_pack(root: Path | None = None, read_line=None) -> PagePack:
     """Common navigation, race, settlement, free-reward, and global overlay pages."""
-    pages = COMMON_BASE_PAGES + (
+    base = tuple(
+        PageSpec("menu", partial(menu, root=root), rotating=True) if (root is not None and spec.name == "menu") else spec
+        for spec in COMMON_BASE_PAGES
+    )
+    pages = base + (
         PageSpec("receipt", partial(receipt, root=root, read_line=read_line), rotating=True),
         PageSpec("reveal", reveal, covers=frozenset({"receipt"})),
         PageSpec("promotion", partial(promotion, root=root)),

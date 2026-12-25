@@ -274,10 +274,18 @@ class SettlementWatchTests(unittest.TestCase):
                 self.assertEqual(summary["total_settled"], 0)
 
     def test_both_host_reports_preserve_original_code_and_navigation_cause(self):
-        def fail(*args, report, **kwargs):
-            report["reason"] = "popup:unverified_price_persisted"
-            return False
+        from ma9_agent.engine.bridge import BridgeSummary
+        from ma9_agent.engine.campaign import Report
 
+        nav_fail = BridgeSummary(
+            ok=False,
+            status_code="stop_safety_blocked",
+            terminal="halted",
+            booked_rounds=0,
+            booked_coins=0,
+            starts_sent=0,
+            report=Report("halted", "popup:unverified_price_persisted", {"classic": 0}, {}),
+        )
         for desktop in (False, True):
             with self.subTest(desktop=desktop), TemporaryDirectory() as folder:
                 root = Path(folder)
@@ -288,11 +296,11 @@ class SettlementWatchTests(unittest.TestCase):
                 host = AndroidHostSession(root, root, log_fn=log.append, **opts)
                 cycle = host.context.basic_cycle = BasicCycle(root, "check", "30m")
                 job = json.loads(cycle.take_json())
-                with patch("ma9_agent.navigation.recover_navigation", side_effect=fail), patch.object(
+                with patch("ma9_agent.engine.bridge.execute_bridged_job", return_value=nav_fail), patch.object(
                         host, "_probe_live_account_conflict", return_value=False):
                     res = host.run_task(job["task_id"], job["params"])
                 self.assertFalse(res.ok)
-                self.assertEqual(res.stop_reason, "多人入口未确认，保留当前画面")
+                self.assertEqual(res.stop_reason, "popup:unverified_price_persisted")
                 detail = res.report["guard_detail"]
                 self.assertEqual(detail["stage"], "navigation")
                 self.assertEqual(detail["cause"], "popup:unverified_price_persisted")
@@ -308,4 +316,4 @@ class SettlementWatchTests(unittest.TestCase):
                 path = root / "debug" / ("desktop_runs" if desktop else "android_runs")
                 saved, = path.glob("*.json")
                 self.assertEqual(json.loads(saved.read_bytes())["report"]["guard_detail"], detail)
-                self.assertTrue(any("页面导航" in line for line in log))
+                self.assertTrue(any("安全停机" in line for line in log))

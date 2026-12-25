@@ -121,9 +121,13 @@ DAILY = Chart("daily", "ready", {s.name: s for s in (
 
 class DailyJob:
     def __init__(self, name: str, gateway: Gateway, clock, port: DailyPort, *, preview=False,
-                 journal=lambda event, **fields: None):
+                 intent=None, journal=lambda event, **fields: None):
+        from .mode_plugin import ActionIntent, DEFAULT_REGISTRY
+
         self.name, self.port = name, port
-        self.engine = Engine(DAILY, gateway, clock, preview=preview, journal=journal)
+        if intent is None:
+            intent = DEFAULT_REGISTRY.get(name).intent if name in DEFAULT_REGISTRY.keys() else ActionIntent("race_start")
+        self.engine = Engine(DAILY, gateway, clock, preview=preview, intent=intent, journal=journal)
 
     def run(self) -> Outcome:
         return self.engine.run(self.name, DailyRound(self.port))

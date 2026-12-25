@@ -124,6 +124,7 @@ class ModePlugin:
     category: ModeCategory
     chart: Chart
     page_packs: PagePackBuilder
+    entry_node: str = "mp.classic_lobby"
     schedule: SchedulePolicy = SchedulePolicy()
     intent: ActionIntent = ActionIntent()
     project_status: StatusProjector | None = None
@@ -208,6 +209,7 @@ def build_default_registry() -> ModeRegistry:
         category=ModeCategory.RACE_LOOP,
         chart=MULTIPLAYER,
         page_packs=_mp_packs,
+        entry_node="mp.trial_lobby",
         schedule=SchedulePolicy(priority=10, closed_delay=2 * HOUR),
         intent=ActionIntent("race_start"),
     ))
@@ -217,6 +219,7 @@ def build_default_registry() -> ModeRegistry:
         category=ModeCategory.RACE_LOOP,
         chart=MULTIPLAYER,
         page_packs=_mp_packs,
+        entry_node="mp.weekend_lobby",
         schedule=SchedulePolicy(priority=10, closed_delay=2 * HOUR),
         intent=ActionIntent("race_start"),
     ))
@@ -226,6 +229,7 @@ def build_default_registry() -> ModeRegistry:
         category=ModeCategory.RACE_LOOP,
         chart=DAILY,
         page_packs=_daily_packs,
+        entry_node="home.daily",
         schedule=SchedulePolicy(priority=20, renewed_daily=True),
         intent=ActionIntent("race_start"),
     ))
@@ -235,6 +239,7 @@ def build_default_registry() -> ModeRegistry:
         category=ModeCategory.DEBIT_TRANSACTION,
         chart=DAILY,
         page_packs=_daily_packs,
+        entry_node="home.daily",
         schedule=SchedulePolicy(priority=20, renewed_daily=True),
         intent=ActionIntent("ticket_debit", cost_currency="event_ticket", cost_amount=1),
     ))
@@ -244,6 +249,7 @@ def build_default_registry() -> ModeRegistry:
         category=ModeCategory.DEBIT_TRANSACTION,
         chart=DAILY,
         page_packs=_daily_packs,
+        entry_node="home.daily",
         schedule=SchedulePolicy(priority=20, renewed_daily=True),
         intent=ActionIntent("ticket_debit", cost_currency="event_ticket", cost_amount=1),
     ))
@@ -253,6 +259,7 @@ def build_default_registry() -> ModeRegistry:
         category=ModeCategory.RACE_LOOP,
         chart=MULTIPLAYER,
         page_packs=_mp_packs,
+        entry_node="mp.classic_lobby",
         schedule=SchedulePolicy(priority=50, goal_is_daily=False),
         intent=ActionIntent("race_start"),
     ))

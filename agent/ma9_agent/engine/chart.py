@@ -22,11 +22,9 @@ from .recovery import SYMPTOMS, Fault, FaultError, game_day, storage_failed
 class Wait:
     reason: str = ""
 
-
 @dataclass(frozen=True)
 class Go:
     state: str
-
 
 @dataclass(frozen=True)
 class Press:
@@ -35,12 +33,10 @@ class Press:
     then: str | None = None   # State entered once the input was dispatched.
     facts: Mapping[str, Any] = field(default_factory=dict)   # Of a start. Recorded before it is sent.
 
-
 @dataclass(frozen=True)
 class Fail:
     fault: Fault
     reason: str
-
 
 @dataclass(frozen=True)
 class Finish:
@@ -259,9 +255,11 @@ class Engine:
     BLIND = 20.0         # Seconds without any stable known page, after which the screen counts as unreadable.
     GAP = Tracker.GAP    # Seconds between two frames after which nobody knows what happened in between.
 
-    def __init__(self, chart: Chart, gateway: Gateway, clock, *, preview=False, journal=lambda event, **fields: None):
+    def __init__(self, chart: Chart, gateway: Gateway, clock, *, preview=False, intent: Any = None,
+                 journal=lambda event, **fields: None):
         self.chart = chart.checked(gateway.observer.catalog.pages)
         self.gateway, self.clock, self.preview, self.journal = gateway, clock, preview, journal
+        self.intent = intent
         self._name = chart.start
         self._run: Run | None = None
         self._delegated: frozenset[Effect] = frozenset()   # What the activity that is running now may send by itself.
@@ -350,6 +348,9 @@ class Engine:
         self.gateway.observer.check()
         if self.clock.monotonic() >= self._deadline:
             raise FaultError(Fault.STUCK, "run_deadline")   # Of this run. The campaign goes on, so it must count.
+        if self.intent is not None and (violation := self.intent.validate_facts(facts)):
+            fault = Fault.SPENDING if violation in ("unexpected_ticket_cost", "unexpected_debit_amount") else Fault.TRANSIENT
+            raise FaultError(fault, violation)
         if not facts.get("before"):
             raise FaultError(Fault.TRANSIENT, "balance_before_start_unknown")
         run.purse.check(facts["before"])
