@@ -1,0 +1,232 @@
+"""Typed failures and the one table that says what happens next.
+
+Every failure has a kind, and every kind has exactly one ladder. Limits apply
+to a sliding window rather than to the whole session. A week-long run therefore
+survives any number of isolated faults, while a burst still escalates quickly.
+
+While a start is not accounted for, the ladder of the fault does not apply. The
+client is never restarted then. It is only looked at again, and a person decides
+when that does not settle it.
+"""
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass, fields, replace
+from datetime import datetime, timedelta, timezone
+from enum import Enum
+import errno
+import math
+import re
+from typing import Any, Mapping
+
+HOUR = 3600.0
+DAY = 24 * HOUR
+CHINA = timezone(timedelta(hours=8))
+REFRESH = 300.0   # The game itself refreshes its events a few minutes after midnight.
+
+
+def game_day(wall: float) -> str:
+    """The CN game calendar, independent of the zone of the host."""
+    return datetime.fromtimestamp(wall, CHINA).date().isoformat()
+
+
+def day_start(wall: float) -> float:
+    return datetime.fromtimestamp(wall, CHINA).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+
+
+def next_game_day(wall: float) -> float:
+    return day_start(wall) + DAY + REFRESH
+
+
+class Fault(str, Enum):
+    TRANSIENT = "transient"          # Evidence never became good enough. Nothing is known to be wrong.
+    LOST = "lost"                    # A known page that this workflow cannot use.
+    STUCK = "stuck"                  # No progress within the budget.
+    NETWORK = "network"              # The connection failed, nothing started.
+    REFUSED = "refused"              # The server turned a match down and said so.
+    SESSION = "session"              # Another device took over the account.
+    CLIENT = "client"                # The game is not running or not in the foreground.
+    SPENDING = "spending"            # The next input might have cost something.
+    WALLET = "wallet"                # The balance really dropped.
+    START_UNKNOWN = "start_unknown"  # A race may or may not have been started.
+    HOST = "host"                    # Our own storage failed, so nothing can be recorded reliably.
+    BUG = "bug"                      # An exception in our code.
+
+
+class FaultError(RuntimeError):
+    """Raised by adapters that already know what kind of failure they met."""
+
+    def __init__(self, fault: Fault, reason: str):
+        super().__init__(reason)
+        self.fault, self.reason = fault, reason
+
+
+# A lost line to the device, a missing picture, a folder that is already there. None of them is a failing disk.
+_HARMLESS = {getattr(errno, name) for name in ("ENETDOWN", "ENETUNREACH", "ENETRESET", "EHOSTDOWN", "EHOSTUNREACH",
+                                               "ENOTCONN", "ENOBUFS", "ETIMEDOUT", "ENOENT", "EEXIST")
+             if hasattr(errno, name)}
+
+
+# What numpy says instead of an error number when a picture does not fit on the disk.
+_SHORT = re.compile(r"\d+ requested and \d+ written")
+
+
+def storage_failed(exc: BaseException | None) -> bool:
+    """Did a write of our own files cause this, also behind the exception that reports it?"""
+    seen: set[int] = set()
+    while exc is not None and id(exc) not in seen:
+        if isinstance(exc, OSError) and exc.errno is None and _SHORT.fullmatch(str(exc)):
+            return True
+        if (isinstance(exc, OSError) and exc.errno is not None and exc.errno not in _HARMLESS
+                and not isinstance(exc, (ConnectionError, TimeoutError, InterruptedError))):
+            return True
+        seen.add(id(exc))
+        exc = exc.__cause__ or exc.__context__
+    return False
+
+
+def typed(cls, values: Mapping[str, Any]):
+    """A saved record. A field with another kind of value than its default is damage, like one that is unknown."""
+    made = cls(**values)
+    for f in fields(cls):
+        value, kind = getattr(made, f.name), type(f.default)
+        fits = type(value) in (int, float) and math.isfinite(value) if kind is float else type(value) is kind
+        if not fits:
+            raise ValueError(f"{cls.__name__}.{f.name}")
+    return made
+
+
+class Step(str, Enum):
+    RETRY = "retry"            # Run the same job again from its first state.
+    RESTART = "restart"        # Restart the game client. Sends no input to any dialog.
+    PARK = "park"              # Leave this job alone for a while and do others.
+    PARK_DAY = "park_day"      # Leave this job alone until the next game day.
+    HALT = "halt"              # Only a person can continue safely.
+
+
+@dataclass(frozen=True)
+class Rung:
+    step: Step
+    limit: int = 1
+    window: float = HOUR
+    delays: tuple[float, ...] = (0.0,)
+
+
+HALT = (Rung(Step.HALT),)
+# What to do when another device takes the account over. Signing in again takes it back from whoever is
+# using it, so it happens once, after a wait. The second time in a day needs a person.
+CONFLICTS: Mapping[str, tuple[Rung, ...]] = {
+    "stop": HALT,
+    "immediate": (Rung(Step.RESTART, 1, DAY), *HALT),
+    "30m": (Rung(Step.PARK, 1, DAY, (1800,)), Rung(Step.RESTART, 1, DAY), *HALT),
+    "60m": (Rung(Step.PARK, 1, DAY, (3600,)), Rung(Step.RESTART, 1, DAY), *HALT),
+}
+LADDERS: Mapping[Fault, tuple[Rung, ...]] = {
+    Fault.TRANSIENT: (Rung(Step.RETRY, 3, HOUR, (3, 15, 60)), Rung(Step.RESTART, 2, 6 * HOUR),
+                      Rung(Step.PARK, 6, DAY, (1800,)), Rung(Step.PARK_DAY)),
+    Fault.LOST: (Rung(Step.RETRY, 2, HOUR, (3, 20)), Rung(Step.RESTART, 2, 6 * HOUR),
+                 Rung(Step.PARK, 4, DAY, (1800, 3600)), Rung(Step.PARK_DAY)),
+    Fault.STUCK: (Rung(Step.RETRY, 1, HOUR, (5,)), Rung(Step.RESTART, 3, 6 * HOUR),
+                  Rung(Step.PARK, 4, DAY, (1800, 3600)), Rung(Step.PARK_DAY)),
+    Fault.NETWORK: (Rung(Step.RETRY, 6, HOUR, (5, 15, 40, 90, 180, 300)), Rung(Step.RESTART, 2, 6 * HOUR),
+                    Rung(Step.PARK, 12, DAY, (900, 1800, 3600))),
+    # The parks together outlast the restart window, so a client that keeps crashing gets new attempts.
+    Fault.CLIENT: (Rung(Step.RESTART, 6, 6 * HOUR, (0, 5, 30, 120)), Rung(Step.PARK, 16, DAY, (1800,)),
+                   Rung(Step.HALT)),
+    # Refused matches default to backoff retry -> restart -> park -> halt; operators may opt into 1-strike HALT.
+    Fault.REFUSED: (Rung(Step.RETRY, 3, HOUR, (15, 45, 120)),
+                    Rung(Step.RESTART, 2, 6 * HOUR, (5, 30)),
+                    Rung(Step.PARK, 4, DAY, (1800, 3600)),
+                    Rung(Step.HALT)),
+    Fault.SESSION: CONFLICTS["30m"],
+    # Restarting the client abandons a dialog without touching it.
+    Fault.SPENDING: (Rung(Step.RESTART, 3, DAY, (2,)), Rung(Step.PARK_DAY, 3, 7 * DAY), Rung(Step.HALT)),
+    # The ledger keeps every other start locked, so there is nothing left to do without a person.
+    Fault.START_UNKNOWN: HALT,
+    Fault.BUG: (Rung(Step.RETRY, 1, HOUR, (5,)), Rung(Step.RESTART, 1, 6 * HOUR), Rung(Step.PARK_DAY, 3, 7 * DAY),
+                Rung(Step.HALT)),
+    Fault.WALLET: HALT,
+    Fault.HOST: HALT,
+}
+# These describe the device or the account. Changing the job does not make them go away.
+SHARED = frozenset({Fault.CLIENT, Fault.SESSION})
+ACCOUNT = "*|"   # How the budgets of these begin. Those of a job begin with its name.
+# Coming back to a menu does not undo these, and no later success may cover them.
+HARD = frozenset({Fault.WALLET, Fault.SPENDING, Fault.SESSION, Fault.HOST})
+# With a start that is not accounted for. Every look only watches, and the waits outlast any race.
+LOOK_AGAIN = (Rung(Step.RETRY, 5, 6 * HOUR, (10, 60, 300, 600, 1200)), *HALT)
+# When a race is already proven FINISHED on disk, allow at most one clean client restart after read-only retries.
+FINISHED_RECOVERY = (Rung(Step.RETRY, 2, HOUR, (10, 30)), Rung(Step.RESTART, 1, 6 * HOUR, (5,)), *HALT)
+_WATCHED = frozenset({Fault.TRANSIENT, Fault.LOST, Fault.STUCK, Fault.NETWORK, Fault.CLIENT, Fault.BUG})
+# What another device can also look like, and what may lead to a new sign-in.
+SYMPTOMS = _WATCHED | {Fault.SPENDING}
+
+
+def ladders(*, conflict="30m", retry_refused=True) -> Mapping[Fault, tuple[Rung, ...]]:
+    """The table with the choices a player may make. Everything else is fixed."""
+    if conflict not in CONFLICTS or type(retry_refused) is not bool:
+        raise ValueError("invalid recovery options")
+    return {**LADDERS, Fault.SESSION: CONFLICTS[conflict],
+            Fault.REFUSED: LADDERS[Fault.REFUSED] if retry_refused else HALT}
+
+
+@dataclass(frozen=True)
+class Plan:
+    step: Step
+    delay: float
+    attempt: int
+
+
+class Recovery:
+    """Chooses the lowest rung that still has budget in its window."""
+
+    def __init__(self, ladders=LADDERS, state: Mapping[str, Any] | None = None):
+        missing = [f.value for f in Fault if not ladders.get(f)]
+        if missing:
+            raise ValueError(f"no recovery for {missing}")
+        if any(len({r.step for r in ladder}) < len(ladder) for ladder in ladders.values()):
+            raise ValueError("a ladder uses one step twice")  # Budgets are kept per step.
+        self.ladders = ladders
+        self._used: dict[str, deque] = {k: deque(map(float, v)) for k, v in (state or {}).items()}
+
+    def _spent(self, scope: str, kind: str, rung: Rung, now: float) -> deque:
+        """The uses of a step that still count."""
+        used = self._used.setdefault(f"{scope}|{kind}|{rung.step.value}", deque())
+        while used and not 0 <= now - used[0] < rung.window:
+            used.popleft()  # Also drops marks from the future after a clock correction.
+        return used
+
+    def plan(self, job: str, fault: Fault, now: float, *, open_start=False, waited=True,
+             finished_start=False) -> Plan:
+        """``waited`` says that the wait for this very conflict is over. Without it nobody is signed in again.
+
+        Waiting costs nothing, so it is not limited while the one attempt to sign in was not used.
+        """
+        scope, kind, ladder = "*" if fault in SHARED else job, fault.value, self.ladders[fault]
+        if fault is Fault.SESSION and not waited and any(r.step is Step.PARK for r in ladder):
+            unused = not open_start and any(r.step is Step.RESTART and len(self._spent(scope, kind, r, now)) < r.limit
+                                            for r in ladder)
+            ladder = tuple(replace(r, limit=10 ** 6) if unused and r.step is Step.PARK else r
+                           for r in ladder if r.step is not Step.RESTART)
+        if open_start:
+            if finished_start and fault in (Fault.CLIENT, Fault.STUCK):
+                scope, kind, ladder = job, "finished_start", FINISHED_RECOVERY
+            else:
+                # One budget for all of them, so that changing symptoms do not add up to endless looking.
+                waiting = tuple(r for r in ladder if r.step is Step.PARK) if fault is Fault.SESSION else ()
+                scope, kind, ladder = ((job, "open_start", LOOK_AGAIN) if fault in _WATCHED
+                                       else (scope, kind, (*waiting, *HALT)))
+        for rung in ladder:
+            used = self._spent(scope, kind, rung, now)
+            if rung.step is Step.HALT or len(used) < rung.limit:
+                used.append(now)
+                return Plan(rung.step, rung.delays[min(len(used), len(rung.delays)) - 1], len(used))
+        return Plan(Step.HALT, 0.0, 1)
+
+    def succeeded(self, job: str) -> None:
+        """A counted round proves the simple retries worked. Rarer steps keep their own window."""
+        for key in [k for k in self._used if k.startswith(job + "|") and k.endswith("|" + Step.RETRY.value)]:
+            del self._used[key]
+
+    def state(self) -> dict[str, list[float]]:
+        return {k: list(v) for k, v in self._used.items() if v}
