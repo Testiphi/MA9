@@ -204,17 +204,30 @@ class RaceHost:
         from ..mp_runtime import strategy_decision
         from ..td_hud_reader import TDHudReader, resolve_progress_template_path
         from ..td_race_adapter import run_td_strategy_race
-        from ..track_recognizer import recognize_mp_track_before_race
+        from ..track_recognizer import (
+            detect_mp_track_from_ocr, locate_mp_banner, mp_banner_ocr_roi, recognize_mp_track_before_race,
+        )
 
         host, doc = self.host, None
         if not joining:
-            track = recognize_mp_track_before_race(host.context, self._recognizer, timeout_s=20.0,
-                                                   capture_fn=host.capture, ocr_fn=host.read_area,
-                                                   sleep=host.clock.sleep)
+            first, track = None, None
+            if host.shown is not None and (lap := locate_mp_banner(host.shown)):
+                words = host.read_area(host.context, host.shown, mp_banner_ocr_roi(host.shown, lap))
+                first = detect_mp_track_from_ocr(words, self._recognizer, frame=host.shown, bgr=True)
+                if first.matched:
+                    track = first
+            if track is None:
+                track = recognize_mp_track_before_race(host.context, self._recognizer, timeout_s=20.0,
+                                                       capture_fn=host.capture, ocr_fn=host.read_area,
+                                                       sleep=host.clock.sleep)
+                if (not getattr(track, "matched", False) and not getattr(track, "observed_lines", ())
+                        and first is not None and first.observed_lines):
+                    track = first
             if track.method == "stopped":
                 raise Stopped
             doc, decision = strategy_decision(self.catalog, track, True, self.statuses)
-            host.journal("track", key=track.canonical_key, decision=decision)
+            host.journal("track", key=track.canonical_key, decision=decision, method=track.method,
+                         raw=getattr(track, "raw_text", None), lines=list(getattr(track, "observed_lines", ()))[:4])
         reader = TDHudReader(resolve_progress_template_path(host.root), detect_icons=True, detect_minimap=True)
         try:
             done = run_td_strategy_race(
@@ -224,7 +237,9 @@ class RaceHost:
                 on_hud_gap=lambda frame: self._overlay.gap(frame, host.capture, self._gap))
         finally:
             self._overlay.restore()
-        host.journal("race", status=done.status, reason=done.stop_reason, progress=done.accepted_progress)
+        host.journal("race", status=done.status, reason=done.stop_reason, progress=done.accepted_progress,
+                     strategy=getattr(done, "strategy_track", None), fired=getattr(done, "fired_actions", 0),
+                     takeover=getattr(done, "fallback_takeover_triggered", False))
         if done.status == "stopped":
             raise Stopped
         return Drive.FINISHED if done.status == "finished_race" else Drive.LOST

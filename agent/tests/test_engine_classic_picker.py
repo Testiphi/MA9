@@ -699,6 +699,122 @@ class ClassicSelectionDedupAndItalicFuelTests(unittest.TestCase):
         self.assertEqual((bad_res.facts["page"], bad_res.facts["score"], bad_res.facts["has_figures"]),
                          ("detail", 4963, False))
 
+    def test_detail_italic_recheck_prefers_tight_roi_avoiding_fuel_can_collapse(self):
+        from ma9_agent.detail_fuel_italic import _ITALIC_RECHECK_ROI, detail_italic_fuel_rows
+        from ma9_agent.mp_classic_screen import FUEL_READ_ROI
+
+        frame, fuel_box = _make_y700_italic_fuel_frame(np.zeros((802, 1280, 3), dtype=np.uint8))
+        layout = layout_of_frame(frame)
+        tight_roi = layout.roi_xywh_to_canvas(_ITALIC_RECHECK_ROI, "center", v_anchor="bottom")
+        wide_roi = layout.roi_xywh_to_canvas(FUEL_READ_ROI, "center", v_anchor="bottom")
+        seen = SimpleNamespace(
+            blocked_reason=None, fuel_cur=None, touchdrive_on=True,
+            play_button_lit=True, play_button_text="开始",
+        )
+        rows = (
+            {"text": "01小时44分后补充", "confidence": 0.96, "box": [470, 688, 128, 26]},
+            {"text": "217", "confidence": 0.980, "box": fuel_box},
+            {"text": "开始", "confidence": 0.999, "box": [1076, 713, 64, 38]},
+        )
+
+        # 1) Wide FUEL_READ_ROI includes the yellow fuel can and collapses to '21' (0.798),
+        #    while tight _ITALIC_RECHECK_ROI cleanly reads '217' (0.974) in 1 call.
+        called: list[tuple[int, int, int, int]] = []
+
+        def fake_read_roi(roi):
+            called.append(roi)
+            if roi == tight_roi:
+                return [{"text": "217", "confidence": 0.974, "box": fuel_box}]
+            if roi == wide_roi:
+                return [{"text": "21", "confidence": 0.798, "box": fuel_box}]
+            return []
+
+        out = detail_italic_fuel_rows(frame, rows, seen, fake_read_roi)
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]["text"], "2/7")
+        self.assertEqual(called, [tight_roi])
+
+        # 2) If tight ROI misses on extreme left-shifted layout, falls back cleanly to FUEL_READ_ROI.
+        called.clear()
+
+        def fallback_read_roi(roi):
+            called.append(roi)
+            if roi == tight_roi:
+                return [{"text": "17", "confidence": 0.80, "box": fuel_box}]
+            if roi == wide_roi:
+                return [{"text": "217", "confidence": 0.96, "box": fuel_box}]
+            return []
+
+        out_fb = detail_italic_fuel_rows(frame, rows, seen, fallback_read_roi)
+        self.assertEqual(len(out_fb), 1)
+        self.assertEqual(out_fb[0]["text"], "2/7")
+        self.assertEqual(called, [tight_roi, wide_roi])
+
+        # 3) Any spending risk word in tight ROI rejects immediately without falling back.
+        called.clear()
+
+        def risky_read_roi(roi):
+            called.append(roi)
+            if roi == tight_roi:
+                return [{"text": "购买", "confidence": 0.95, "box": fuel_box}]
+            return [{"text": "217", "confidence": 0.99, "box": fuel_box}]
+
+        self.assertEqual(detail_italic_fuel_rows(frame, rows, seen, risky_read_roi), [])
+        self.assertEqual(called, [tight_roi])
+
+    def test_race_host_reads_track_strategy_from_shown_loading_banner_before_capture(self):
+        from ma9_agent.engine.host import RaceHost
+        from ma9_agent.engine.mp_flow import Drive
+        from ma9_agent.race_strategy_schema import load_race_strategies
+
+        # Synthesize a 16:10 Y700 loading frame with aligned white city/track + pink lap strips.
+        banner = np.zeros((802, 1280, 3), dtype=np.uint8)
+        banner[40:72, 123:245] = 245
+        banner[76:118, 123:295] = 245
+        banner[124:152, 123:224] = (80, 10, 234)
+        blank = np.zeros((802, 1280, 3), dtype=np.uint8)
+
+        catalog = load_race_strategies(ROOT / "data/generated/all_261_strategies_v2.json")
+        doc = catalog.get("花都疾驰", "铁塔飞跃", allowed_statuses=None, allow_leaf_fallback=False)
+        self.assertIsNotNone(doc)
+        events: list[tuple[str, dict]] = []
+        host = SimpleNamespace(
+            root=ROOT,
+            data_root=ROOT,
+            context=SimpleNamespace(),
+            clock=SimpleNamespace(sleep=lambda _s: None),
+            shown=banner,
+            capture=lambda: blank,
+            read_area=lambda _ctx, img, _roi: (
+                [{"text": "花都疾驰", "confidence": 0.99, "box": [123, 40, 122, 32]},
+                 {"text": "铁塔飞跃", "confidence": 0.99, "box": [123, 76, 172, 42]}]
+                if img is banner else []
+            ),
+            journal=lambda ev, **kw: events.append((ev, kw)),
+        )
+        race_host = RaceHost(host=host, catalog=catalog)
+        seen_docs: list = []
+
+        def fake_drive(_ctx, passed_doc, **_kw):
+            seen_docs.append(passed_doc)
+            return SimpleNamespace(
+                status="finished_race", stop_reason="screen:result", accepted_progress=99,
+                strategy_track="花都疾驰/铁塔飞跃", fired_actions=12, fallback_takeover_triggered=False,
+            )
+
+        with patch("ma9_agent.td_race_adapter.run_td_strategy_race", side_effect=fake_drive), \
+             patch("ma9_agent.track_recognizer.recognize_mp_track_before_race",
+                   side_effect=AssertionError("must not miss shown loading banner")):
+            outcome = race_host.drive(lambda: None, joining=False)
+
+        self.assertEqual(outcome, Drive.FINISHED)
+        self.assertEqual(seen_docs, [doc])
+        track_ev = next(kw for ev, kw in events if ev == "track")
+        self.assertEqual((track_ev["key"], track_ev["decision"]), ("花都疾驰/铁塔飞跃", "matched"))
+        race_ev = next(kw for ev, kw in events if ev == "race")
+        self.assertEqual((race_ev["strategy"], race_ev["fired"], race_ev["takeover"]),
+                         ("花都疾驰/铁塔飞跃", 12, False))
+
 
 if __name__ == "__main__":
     unittest.main()

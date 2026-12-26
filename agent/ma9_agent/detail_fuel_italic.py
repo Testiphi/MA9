@@ -15,6 +15,35 @@ from .screen_evidence import Evidence, compact, merged
 from .screen_risk import PRICE_OR_CONFIRMATION, risk_words
 from .viewport import layout_of_frame
 
+# Tight numeric-only crop avoiding the left yellow fuel can (x<=501) and upper pink regen caption.
+_ITALIC_RECHECK_ROI: tuple[int, int, int, int] = (502, 634, 108, 54)
+_TIMER_RE = re.compile(r"小时|分|秒|补充")
+
+
+def _recheck_italic_crop(
+    read_roi: Callable[[tuple[int, int, int, int]], list],
+    rois: Sequence[tuple[int, int, int, int]],
+    pair: tuple[int, int],
+    parse_fn: Callable[[str], tuple[tuple[int, int] | None, bool]],
+) -> bool:
+    """Confirm italic fuel on oil-can-free ``_ITALIC_RECHECK_ROI`` first, then fallback ROI."""
+    for crop_roi in rois:
+        local = list(read_roi(crop_roi) or ())
+        if risk_words(local) or PRICE_OR_CONFIRMATION.search(" ".join(str(r.get("text", "")) for r in local)):
+            return False
+        loc_nums = [
+            r for r in local
+            if re.search(r"\d", compact(r.get("text"))) and not _TIMER_RE.search(compact(r.get("text")))
+        ]
+        if len(loc_nums) != 1 or float(loc_nums[0].get("confidence", 0.0)) < 0.85:
+            continue
+        loc_pair, _ = parse_fn(compact(loc_nums[0].get("text")))
+        if loc_pair == pair:
+            return True
+        if loc_pair is not None:
+            return False
+    return False
+
 
 def detail_fuel_glyph_proof(frame, bx: int, by: int, bw: int, bh: int) -> bool:
     """Verify white numerator, non-red right-slanted `/`, white/yellow denominator, and lit can."""
@@ -87,9 +116,8 @@ def detail_italic_fuel_rows(
     roi = layout.roi_xywh_to_canvas(FUEL_READ_ROI, "center", v_anchor="bottom")
     rx, ry, rw, rh = roi
     ev = Evidence.for_frame(rows, frame)
-    _timer = re.compile(r"小时|分|秒|补充")
     hits = [w for w in ev.region((rx, ry, rx + rw + 1, ry + rh + 1), 0.0)
-            if re.search(r"\d", w.text) and not _timer.search(w.text)]
+            if re.search(r"\d", w.text) and not _TIMER_RE.search(w.text)]
     if len(hits) != 1 or hits[0].score < 0.85:
         return []
     word = hits[0]
@@ -101,15 +129,9 @@ def detail_italic_fuel_rows(
     bw, bh = round(word.width), round(word.height)
     if not detail_fuel_glyph_proof(frame, bx, by, bw, bh):
         return []
-    local = list(read_roi(roi) or ())
-    if risk_words(local) or PRICE_OR_CONFIRMATION.search(" ".join(str(r.get("text", "")) for r in local)):
-        return []
-    loc_nums = [r for r in local
-                if re.search(r"\d", compact(r.get("text"))) and not _timer.search(compact(r.get("text")))]
-    if len(loc_nums) != 1 or float(loc_nums[0].get("confidence", 0.0)) < 0.85:
-        return []
-    loc_pair, _ = _parse_fuel_detail(compact(loc_nums[0].get("text")))
-    if loc_pair != pair:
+    tight_roi = layout.roi_xywh_to_canvas(_ITALIC_RECHECK_ROI, "center", v_anchor="bottom")
+    recheck_rois = (tight_roi,) if tight_roi == roi else (tight_roi, roi)
+    if not _recheck_italic_crop(read_roi, recheck_rois, pair, _parse_fuel_detail):
         return []
     return [dict(text=f"{pair[0]}/{pair[1]}", confidence=1.0, box=[bx, by, bw, bh])]
 
