@@ -47,7 +47,14 @@ _SHOP = re.compile("购买|充值|广告|礼包|门票|蓝币|代币|点券|支�
 
 
 def _hud(obs: Observation) -> bool:
-    return obs.frame is not None and is_race_hud_alive(obs.frame, bgr=True).alive
+    if obs.frame is None:
+        return False
+    if obs.rows:
+        wallet = obs.once(_wallet)
+        if wallet.get("blue_tokens") is not None and wallet.get("coins") is not None:
+            return False
+    hud = is_race_hud_alive(obs.frame, bgr=True)
+    return bool(getattr(hud, "entry_signal", hud.alive))
 
 
 def _result(obs: Observation) -> ResultObservation:

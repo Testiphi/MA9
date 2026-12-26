@@ -62,7 +62,10 @@ def _foreground(text):
 def _bind_shell(controller):
     # The v5.13 wrapper exposes post_shell but omits both ctypes prototypes.
     # Match deps/include/MaaFramework/Instance/MaaController.h on 64-bit Windows.
-    from maa.controller import Controller, Library
+    try:
+        from maa.controller import Controller, Library
+    except ImportError:
+        return
     if not isinstance(controller, Controller):
         return
     import ctypes
@@ -222,7 +225,7 @@ def wake(context, requested="自动", *, inspect_only=False, checkpoint=None):
         return finish("not_confirmed", "未确认游戏进入前台，请检查登录或更新提示")
     except InterruptedError:
         return finish("stopped", "已停止")
-    except (RuntimeError, OSError, AttributeError, TypeError, ValueError):
+    except (RuntimeError, OSError, AttributeError, TypeError, ValueError, ImportError):
         return finish("probe_failed", "无法核对安卓客户端，请检查 ADB 连接")
 
 
@@ -291,7 +294,7 @@ def restart_current(context, *, confirm, checkpoint):
             for _ in range(4):
                 check()
                 time.sleep(.05)
-    except (OSError, AttributeError, TypeError, ValueError, RuntimeError):
+    except (OSError, AttributeError, TypeError, ValueError, RuntimeError, ImportError):
         # Preserve a task/local Stop even if it interrupted a controller job.
         checkpoint()
     return None

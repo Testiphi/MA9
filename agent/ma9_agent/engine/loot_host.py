@@ -190,7 +190,8 @@ class LootHost:
         last_pair: tuple[str, str] | None = None
         while self.host.clock.monotonic() < deadline:
             frame = self.host.capture()
-            if is_race_hud_alive(frame, bgr=True).alive:
+            hud = is_race_hud_alive(frame, bgr=True)
+            if getattr(hud, "entry_signal", hud.alive):
                 entered()
                 break
             rows = self.host.read(frame)

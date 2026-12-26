@@ -236,7 +236,7 @@ def at_detail(run, now):
     """The car page proves the start by itself. Nothing was pressed since the car was chosen."""
     memo, facts, picked = run.memo, now.facts, run.memo.selection
     balance = run.purse.read(facts)
-    if facts["touchdrive"] is not True or facts["fuel"] == 0:
+    if facts["fuel"] == 0 or (not memo.preview and facts["touchdrive"] is not True):
         return Fail(Fault.TRANSIENT, "car_not_ready")
     car, chosen = Car.of(facts), picked.car
     if chosen is None or chosen.figures is None:

@@ -47,13 +47,69 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def _copy_file(src: Path, dst: Path) -> int:
+def _same_file(src: Path, dst: Path) -> bool:
+    return (
+        dst.is_file()
+        and not dst.is_symlink()
+        and src.stat().st_size == dst.stat().st_size
+        and _sha256(src) == _sha256(dst)
+    )
+
+
+def _sync_file(src: Path, dst: Path, expected: set[Path], stats: dict[str, int]) -> int:
+    expected.add(dst.resolve())
+    size = src.stat().st_size
+    if _same_file(src, dst):
+        stats["skipped"] += 1
+        return size
     dst.parent.mkdir(parents=True, exist_ok=True)
+    if dst.is_symlink():
+        dst.unlink()
     shutil.copy2(src, dst)
-    return src.stat().st_size
+    stats["written"] += 1
+    return size
 
 
-def _stage_english_keys(src: Path, dst: Path, digest: str, *, from_submodule: bool) -> int:
+def _sync_bytes(data: bytes, dst: Path, expected: set[Path], stats: dict[str, int]) -> int:
+    expected.add(dst.resolve())
+    if dst.is_file() and not dst.is_symlink() and dst.stat().st_size == len(data) and dst.read_bytes() == data:
+        stats["skipped"] += 1
+        return len(data)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if dst.is_symlink():
+        dst.unlink()
+    dst.write_bytes(data)
+    stats["written"] += 1
+    return len(data)
+
+
+def _prune_extraneous(root: Path, expected: set[Path]) -> int:
+    if not root.exists():
+        return 0
+    removed = 0
+    entries = sorted(root.rglob("*"), key=lambda p: len(p.parts), reverse=True)
+    for path in entries:
+        if path.is_symlink() or path.is_file():
+            if path.resolve() not in expected:
+                path.unlink()
+                removed += 1
+        elif path.is_dir():
+            try:
+                next(path.iterdir())
+            except StopIteration:
+                path.rmdir()
+    return removed
+
+
+def _stage_english_keys(
+    src: Path,
+    dst: Path,
+    digest: str,
+    *,
+    from_submodule: bool,
+    expected: set[Path],
+    stats: dict[str, int],
+) -> int:
     """Reproduce the desktop vocabulary bytes from either Git checkout style."""
     data = src.read_bytes()
     # The pinned desktop file uses CRLF. Only the submodule can arrive as LF.
@@ -62,8 +118,7 @@ def _stage_english_keys(src: Path, dst: Path, digest: str, *, from_submodule: bo
         data = data.replace(b"\n", b"\r\n")
     if hashlib.sha256(data).hexdigest() != digest:
         raise ValueError("desktop English OCR asset mismatch: keys.txt")
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    return dst.write_bytes(data)
+    return _sync_bytes(data, dst, expected, stats)
 
 
 def stage_android_bundle(
@@ -72,7 +127,7 @@ def stage_android_bundle(
     *,
     full_data: bool = False,
 ) -> dict[str, Any]:
-    """Copy clean Python kernel + read-only bundle assets into ``android/app/src/main``."""
+    """Incrementally sync clean Python kernel + read-only bundle assets into ``android/app/src/main``."""
     repo = Path(repo_root).resolve()
     main_dir = Path(android_app_main).resolve()
 
@@ -89,11 +144,12 @@ def stage_android_bundle(
 
     py_dst = main_dir / "python/ma9_agent"
     bundle_dst = main_dir / "assets/ma9_bundle"
+    py_dst.mkdir(parents=True, exist_ok=True)
+    bundle_dst.mkdir(parents=True, exist_ok=True)
 
-    if py_dst.exists():
-        shutil.rmtree(py_dst)
-    if bundle_dst.exists():
-        shutil.rmtree(bundle_dst)
+    expected_py: set[Path] = set()
+    expected_bundle: set[Path] = set()
+    sync_stats = {"written": 0, "skipped": 0, "removed": 0}
 
     py_count = 0
     py_bytes = 0
@@ -101,7 +157,7 @@ def stage_android_bundle(
         if "__pycache__" in src_file.parts:
             continue
         rel = src_file.relative_to(py_src)
-        py_bytes += _copy_file(src_file, py_dst / rel)
+        py_bytes += _sync_file(src_file, py_dst / rel, expected_py, sync_stats)
         py_count += 1
 
     data_count = 0
@@ -111,7 +167,7 @@ def stage_android_bundle(
         src_file = data_src / src_rel
         if not src_file.is_file():
             raise FileNotFoundError(f"missing required data file: {src_file}")
-        data_bytes += _copy_file(src_file, bundle_dst / "data" / dst_rel)
+        data_bytes += _sync_file(src_file, bundle_dst / "data" / dst_rel, expected_bundle, sync_stats)
         data_count += 1
 
     img_count = 0
@@ -121,14 +177,16 @@ def stage_android_bundle(
             if not src_file.is_file() or src_file.suffix.lower() not in (".png", ".jpg", ".jpeg", ".webp"):
                 continue
             rel = src_file.relative_to(img_src)
-            img_bytes += _copy_file(src_file, bundle_dst / "assets/resource/image" / rel)
+            img_bytes += _sync_file(
+                src_file, bundle_dst / "assets/resource/image" / rel, expected_bundle, sync_stats
+            )
             img_count += 1
 
     ocr_hashes: dict[str, str] = {}
     ocr_bytes = 0
     for fname in REQUIRED_OCR_FILES:
         src_file = ocr_src / fname
-        ocr_bytes += _copy_file(src_file, bundle_dst / "ocr" / fname)
+        ocr_bytes += _sync_file(src_file, bundle_dst / "ocr" / fname, expected_bundle, sync_stats)
         ocr_hashes[fname] = _sha256(src_file)
 
     # The desktop garage reader shares the primary detector. Stage only its
@@ -143,7 +201,9 @@ def stage_android_bundle(
             src = (ocr_src if fname == "det.onnx" else repo / "assets/MaaCommonAssets/OCR/ppocr_v4/en_us") / fname
         dst = bundle_dst / "ocr/english_v4" / fname
         if fname == "keys.txt":
-            ocr_bytes += _stage_english_keys(src, dst, digest, from_submodule=not portable)
+            ocr_bytes += _stage_english_keys(
+                src, dst, digest, from_submodule=not portable, expected=expected_bundle, stats=sync_stats
+            )
             continue
         if _sha256(src) != digest:
             raise ValueError(f"desktop English OCR asset mismatch: {fname}")
@@ -151,13 +211,38 @@ def stage_android_bundle(
             if ocr_hashes[fname] != digest:
                 raise ValueError("English OCR detector does not match primary detector")
             continue
-        ocr_bytes += _copy_file(src, dst)
+        ocr_bytes += _sync_file(src, dst, expected_bundle, sync_stats)
     named_models = models["verified_ocr_models"](bundle_dst)
 
-    stage_vision = runpy.run_path(str(py_src / "vision_rules.py"))["stage_rules"]
-    vision = stage_vision(repo / "assets/resource", bundle_dst / "assets/resource")
-    stage_notices = runpy.run_path(str(repo / "tools/package_notices.py"))["stage"]
-    notices, notice_bytes = stage_notices(repo, bundle_dst)
+    vision_mod = runpy.run_path(str(py_src / "vision_rules.py"))
+    compiled_vision = vision_mod["compile_rules"](repo / "assets/resource")
+    vision_bytes = (
+        json.dumps(compiled_vision, sort_keys=True, ensure_ascii=False, separators=(",", ":")) + "\n"
+    ).encode("utf8")
+    _sync_bytes(
+        vision_bytes,
+        bundle_dst / "assets/resource" / vision_mod["FILENAME"],
+        expected_bundle,
+        sync_stats,
+    )
+    vision = {
+        "nodes": len(compiled_vision["nodes"]),
+        "templates": len(compiled_vision["images"]),
+        "bytes": len(vision_bytes),
+        "sha256": hashlib.sha256(vision_bytes).hexdigest(),
+    }
+
+    notices_mod = runpy.run_path(str(repo / "tools/package_notices.py"))
+    notice_files = notices_mod["contents"](repo)
+    notices: dict[str, str] = {}
+    notice_bytes = 0
+    for name, data in notice_files.items():
+        dst = bundle_dst / name
+        if dst.resolve() != dst or dst.is_symlink():
+            raise ValueError(f"redirected notice: {name}")
+        notice_bytes += _sync_bytes(data, dst, expected_bundle, sync_stats)
+        notices[name] = hashlib.sha256(data).hexdigest()
+
     manifest = {
         "notice_sha256": notices,
         "notice_bytes": notice_bytes,
@@ -176,10 +261,11 @@ def stage_android_bundle(
         "named_ocr_sha256": named_models,
         "total_bytes": py_bytes + data_bytes + img_bytes + ocr_bytes + vision["bytes"] + notice_bytes,
     }
-    (bundle_dst / "bundle_manifest.json").write_text(
-        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
+    manifest_bytes = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    _sync_bytes(manifest_bytes, bundle_dst / "bundle_manifest.json", expected_bundle, sync_stats)
+
+    sync_stats["removed"] += _prune_extraneous(py_dst, expected_py)
+    sync_stats["removed"] += _prune_extraneous(bundle_dst, expected_bundle)
     return manifest
 
 

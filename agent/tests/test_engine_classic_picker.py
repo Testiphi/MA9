@@ -362,6 +362,138 @@ class ClassicSelectionDedupAndItalicFuelTests(unittest.TestCase):
             self.assertEqual(sel.car.figures, ("378.5", "79.94", "68.08", "67.81"))
             self.assertEqual(host.observer._roi_hint, "detail")
 
+    def test_red_event_ribbon_on_garage_never_triggers_race_conflict(self):
+        from ma9_agent.engine import common_pages
+        from ma9_agent.engine.evidence import Observation
+        from ma9_agent.td_hud_reader import _MM_PLAYER_X_720P, _MM_PLAYER_Y_720P, _MM_RIM6_720P, is_race_hud_alive
+
+        # Reproduce real garage card red event ribbon sitting on minimap rim pixels without pause/pink HUD.
+        frame = np.zeros((802, 1280, 3), dtype=np.uint8)
+        for dx, dy in _MM_RIM6_720P:
+            frame[_MM_PLAYER_Y_720P + dy, _MM_PLAYER_X_720P + dx] = (45, 10, 230)
+        hud = is_race_hud_alive(frame, bgr=True)
+        self.assertTrue(hud.alive)
+        self.assertFalse(hud.entry_signal)
+        obs = Observation(1, 0.0, frame, ())
+        self.assertFalse(common_pages._hud(obs))
+        self.assertIsNone(common_pages.race(obs))
+
+        # Real active race HUD (pause bars, no top-bar wallet) still triggers common_pages.race().
+        race_frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        race_frame[53, 51] = (240, 240, 240)
+        race_frame[53, 71] = (240, 240, 240)
+        race_frame[53, 60] = (20, 20, 20)
+        race_obs = Observation(2, 0.0, race_frame, ())
+        self.assertTrue(common_pages._hud(race_obs))
+        self.assertIsNotNone(common_pages.race(race_obs))
+
+        # Top-bar wallet currencies on menu/garage also block race even if pause pixels match.
+        wallet_rows = (
+            {"text": "15,514 +", "confidence": 0.99, "box": [700, 17, 100, 24]},
+            {"text": "7,204,499+", "confidence": 0.99, "box": [861, 19, 130, 20]},
+        )
+        with patch.object(common_pages, "_wallet", return_value={"blue_tokens": 15514, "coins": 7204499}):
+            self.assertFalse(common_pages._hud(Observation(3, 0.0, race_frame, wallet_rows)))
+
+    def test_android_host_restart_without_maa_uses_daily_game_port_or_returns_false_cleanly(self):
+        import sys
+        from ma9_agent import game_client
+        from ma9_agent.engine.host import Host
+
+        with TemporaryDirectory() as tmp:
+            # 1) Without daily_game_port and without maa/post_shell: returns False without calling desktop wake.
+            ctx_no_port = SimpleNamespace(tasker=SimpleNamespace(stopping=False, controller=object()))
+            host = Host(ctx_no_port, ROOT, folder=Path(tmp))
+            with patch.dict(sys.modules, {"maa": None, "maa.controller": None}), \
+                 patch.object(game_client, "wake", side_effect=AssertionError("must not call desktop wake")):
+                self.assertFalse(host.restart())
+
+            # 2) With daily_game_port bound: restarts natively via Shizuku without importing maa.
+            calls = []
+            pkg = game_client.CLIENTS["应用宝"][0]
+            ctx_port = SimpleNamespace(
+                tasker=SimpleNamespace(stopping=False, controller=object()),
+                daily_game_port=SimpleNamespace(
+                    inspect=lambda: pkg,
+                    close=lambda: calls.append("close") or True,
+                    reopen=lambda: calls.append("reopen") or True,
+                ),
+            )
+            host_port = Host(ctx_port, ROOT, folder=Path(tmp))
+            host_port.clock.sleep = lambda _s: None
+            with patch.dict(sys.modules, {"maa": None, "maa.controller": None}), \
+                 patch("ma9_agent.mp_control.wait_or_stop"):
+                self.assertTrue(host_port.restart())
+            self.assertEqual(calls, ["close", "reopen"])
+
+    def test_mp_flow_preview_allows_touchdrive_off_while_live_requires_td_on(self):
+        from ma9_agent.engine.chart import Fail, Finish
+        from ma9_agent.engine.evidence import Car
+        from ma9_agent.engine.mp_flow import Choice, Selection, at_detail
+
+        car_obj = Car(("495.5", "85.20", "55.00", "68.00"), 5033, 9, 9)
+        base_facts = {
+            "touchdrive": False, "fuel": 9, "tank": 9, "score": 5033,
+            "figures": car_obj.figures, "playable": True,
+            "blue_tokens": 15514, "coins": 7204499,
+        }
+        now = SimpleNamespace(facts=base_facts)
+
+        def _make_run(preview: bool):
+            memo = SimpleNamespace(
+                preview=preview,
+                lobby={"league": "传奇", "rating": 2432, "milestone": 34000},
+                selection=Selection(Choice.READY, "selected_ready", 5033, {"vehicle_title": "VENOM F5"}, car=car_obj),
+                before_launch=None,
+                detail=None,
+            )
+            return SimpleNamespace(memo=memo, purse=SimpleNamespace(read=lambda _f: (15514, 7204499)))
+
+        # Preview with TD=False & fuel=9 -> Finish("preview") recording touchdrive=False faithfully.
+        res_prev = at_detail(_make_run(preview=True), now)
+        self.assertIsInstance(res_prev, Finish)
+        self.assertEqual(res_prev.result, "preview")
+        self.assertIs(res_prev.facts["touchdrive"], False)
+
+        # Preview with fuel=0 -> still Fail(car_not_ready).
+        res_empty = at_detail(_make_run(preview=True), SimpleNamespace(facts={**base_facts, "fuel": 0}))
+        self.assertIsInstance(res_empty, Fail)
+        self.assertEqual(res_empty.reason, "car_not_ready")
+
+        # Live with TD=False -> still strictly Fail(car_not_ready).
+        res_live = at_detail(_make_run(preview=False), now)
+        self.assertIsInstance(res_live, Fail)
+        self.assertEqual(res_live.reason, "car_not_ready")
+
+    def test_prepare_android_bundle_incremental_sync_preserves_mtime_and_prunes_stale(self):
+        import os
+        from tools import prepare_android_bundle as prep
+
+        with TemporaryDirectory() as tmp:
+            src_dir, dst_dir = Path(tmp) / "src", Path(tmp) / "dst"
+            src_dir.mkdir()
+            f_keep = src_dir / "keep.txt"
+            f_keep.write_text("hello", encoding="utf-8")
+            stale = dst_dir / "old" / "stale.py"
+            stale.parent.mkdir(parents=True)
+            stale.write_text("stale", encoding="utf-8")
+
+            expected: set[Path] = set()
+            stats = {"written": 0, "skipped": 0, "removed": 0}
+            prep._sync_file(f_keep, dst_dir / "keep.txt", expected, stats)
+            self.assertEqual((stats["written"], stats["skipped"]), (1, 0))
+            os.utime(dst_dir / "keep.txt", (1_700_000_000, 1_700_000_000))
+
+            # Second sync skips identical file without changing mtime, and prunes stale file + empty dir.
+            expected2: set[Path] = set()
+            stats2 = {"written": 0, "skipped": 0, "removed": 0}
+            prep._sync_file(f_keep, dst_dir / "keep.txt", expected2, stats2)
+            removed = prep._prune_extraneous(dst_dir, expected2)
+            self.assertEqual((stats2["written"], stats2["skipped"], removed), (0, 1, 1))
+            self.assertEqual(int((dst_dir / "keep.txt").stat().st_mtime), 1_700_000_000)
+            self.assertFalse(stale.exists())
+            self.assertFalse(stale.parent.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

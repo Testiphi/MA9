@@ -155,12 +155,18 @@ class Host:
         may_restart = lambda: not self.ledger.in_flight or self.ledger.current.phase == FINISHED
         if not may_restart():
             return False
+        has_port = getattr(self.context, "daily_game_port", None) is not None
+        ctrl = getattr(getattr(self.context, "tasker", None), "controller", None)
+        has_shell = callable(getattr(ctrl, "post_shell", None))
+        if not has_port and ctrl is not None and not has_shell:
+            self.journal("client_restart", done=False)
+            return False
         try:
             done = game_client.restart_current(self.context, checkpoint=lambda: None,
                                                confirm=lambda: may_restart() and not closing.append(True))
             if isinstance(done, str):
                 self._last_client = done
-            if not done and getattr(self.context, "daily_game_port", None) is None:
+            if not done and not has_port and (ctrl is None or has_shell):
                 req = self._last_client or "自动"
                 done = (game_client.wake(self.context, req) if self._last_client else game_client.wake(self.context)).get("status") == "launched"
         finally:

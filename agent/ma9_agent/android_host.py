@@ -1752,12 +1752,12 @@ def run_chaquopy_task(
         if task_id not in ("daily_loot", "multiplayer"):
             raise ValueError("非法轮转子任务")
         session.context.basic_cycle = cycle
-        if (task_id == "daily_loot" and getattr(cycle, "kind", "") == "regular"
-                and all(callable(getattr(bridge_obj, name, None)) for name in
-                        ("inspectCurrentGame", "closeCurrentGame", "reopenSameGame"))):
-            from types import SimpleNamespace
-            session.context.daily_game_port = SimpleNamespace(
-                inspect=lambda: str(bridge_obj.inspectCurrentGame()),
-                close=lambda: bool(bridge_obj.closeCurrentGame()),
-                reopen=lambda: bool(bridge_obj.reopenSameGame()))
+    if (task_id in PHASE2_PILOT_TASK_IDS
+            and all(callable(getattr(bridge_obj, name, None)) for name in
+                    ("inspectCurrentGame", "closeCurrentGame", "reopenSameGame"))):
+        from types import SimpleNamespace
+        session.context.daily_game_port = SimpleNamespace(
+            inspect=lambda: str(bridge_obj.inspectCurrentGame()),
+            close=lambda: bool(bridge_obj.closeCurrentGame()),
+            reopen=lambda: bool(bridge_obj.reopenSameGame()))
     return session.run_task(task_id, params).to_json()
