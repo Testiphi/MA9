@@ -634,6 +634,71 @@ class ClassicSelectionDedupAndItalicFuelTests(unittest.TestCase):
         self.assertEqual(len(restarts), 1)
         self.assertLess(rig.clock.monotonic() - t0, 30.0)
 
+    def test_car_picker_confirm_detail_escalates_force_full_and_reports_diagnostics(self):
+        from ma9_agent.engine.car_picker.picker import CarPicker
+        from ma9_agent.engine.car_picker.types import CarCandidate, PickerStatus, ScanSummary
+        from ma9_agent.engine.evidence import Risk
+        from ma9_agent.engine.page_rois import DEFAULT_ROI_PROVIDER
+
+        # 1) Verify detail_fuel L1 ROI starts at >= 502 (never slices yellow fuel can at x=478..501) and covers 2/7 & 10/10.
+        y700 = np.zeros((802, 1280, 3), dtype=np.uint8)
+        fuel_roi = next(r for r in DEFAULT_ROI_PROVIDER.rois_for("detail", y700) if r[1] >= 700 and r[0] < 650)
+        self.assertGreaterEqual(fuel_roi[0], 502)
+        self.assertLessEqual(fuel_roi[0], 504)
+        self.assertGreaterEqual(fuel_roi[2], 586)
+
+        # 2) Verify _confirm_detail_landing switches to force_full=True on attempt >= 3 and recovers fuel cleanly.
+        look_flags: list[tuple[bool, bool]] = []
+        tracker = SimpleNamespace(streak=0)
+
+        def fake_look(*, force_ocr=False, force_full=False):
+            look_flags.append((force_ocr, force_full))
+            tracker.streak = 2 if force_full else 1
+            return SimpleNamespace(
+                page="detail",
+                spec=SimpleNamespace(hazard=False),
+                risk=SimpleNamespace(level=Risk.CLEAR),
+                facts={
+                    "touchdrive": True,
+                    "fuel": 2 if force_full else None,
+                    "tank": 7 if force_full else None,
+                    "score": 4963,
+                    "figures": ("468.4", "78.54", "47.88", "46.91"),
+                },
+            )
+
+        gw = SimpleNamespace(look=fake_look, tracker=tracker, purse=SimpleNamespace(read=lambda _f: None))
+        picker = CarPicker(gw, SimpleNamespace(sleep=lambda _s: None), None, None, None, tap_fn=lambda *_: True)
+        cand = CarCandidate(
+            vehicle_id="venom_gt", title="VENOM GT", score=4963, max_score=4963,
+            fuel=2, capacity=7, stars=6, max_stars=6, box=(720, 200, 1080, 420),
+            point=(900, 300), playable=True, uncertain=False,
+        )
+        summary = ScanSummary(swipes=0, at_left_edge=True, at_right_edge=False, swept_to_end=False, uncertain_count=0)
+        res = picker._confirm_detail_landing(cand, summary)
+        self.assertEqual(res.status, PickerStatus.READY)
+        self.assertEqual(look_flags[:3], [(False, False)] * 3)
+        self.assertEqual(look_flags[3], (True, True))
+
+        # 3) When detail stays unconfirmed, reason & facts contain full diagnostic snapshot.
+        def bad_look(*, force_ocr=False, force_full=False):
+            tracker.streak = 1
+            return SimpleNamespace(
+                page="detail",
+                spec=SimpleNamespace(hazard=False),
+                risk=SimpleNamespace(level=Risk.CLEAR),
+                facts={"touchdrive": True, "fuel": None, "tank": None, "score": 4963, "figures": None},
+            )
+
+        gw_bad = SimpleNamespace(look=bad_look, tracker=tracker, purse=SimpleNamespace(read=lambda _f: None))
+        picker_bad = CarPicker(gw_bad, SimpleNamespace(sleep=lambda _s: None), None, None, None, tap_fn=lambda *_: True)
+        bad_res = picker_bad._confirm_detail_landing(cand, summary)
+        self.assertEqual(bad_res.status, PickerStatus.UNSURE)
+        self.assertIn("detail_not_confirmed:", bad_res.reason)
+        self.assertIn("fuel=None/None", bad_res.reason)
+        self.assertEqual((bad_res.facts["page"], bad_res.facts["score"], bad_res.facts["has_figures"]),
+                         ("detail", 4963, False))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -76,14 +76,17 @@ class CarPicker:
     def _confirm_detail_landing(self, candidate: CarCandidate, summary: ScanSummary) -> PickerResult:
         """Wait for ``detail``, switch TouchDrive ON if OFF, and verify ``Car`` identity."""
         td_switched = False
+        last_diag: dict[str, Any] = {}
         for attempt in range(22):
             self.clock.sleep(0.30 if attempt else 0.55)
-            seen = self.gateway.look()
+            seen = self.gateway.look(force_ocr=True, force_full=True) if attempt >= 3 else self.gateway.look()
             if seen.page is None:
+                last_diag = {"page": None, "streak": self.gateway.tracker.streak, "risk": seen.risk.level.name}
                 continue
             if seen.spec is not None and seen.spec.hazard:
                 return PickerResult(PickerStatus.UNSURE, f"detail_hazard:{seen.page}", fault=Fault.SPENDING)
             if seen.page != "detail":
+                last_diag = {"page": seen.page, "streak": self.gateway.tracker.streak, "risk": seen.risk.level.name}
                 continue
             if "blue_tokens" in seen.facts or "coins" in seen.facts:
                 self.gateway.purse.read(seen.facts)
@@ -100,6 +103,16 @@ class CarPicker:
                 self.gateway.foreign_input()
                 continue
             car = Car.of(seen.facts)
+            last_diag = {
+                "page": seen.page,
+                "streak": self.gateway.tracker.streak,
+                "td": seen.facts.get("touchdrive"),
+                "fuel": car.fuel,
+                "tank": car.tank,
+                "score": car.score,
+                "has_figures": car.figures is not None,
+                "risk": seen.risk.level.name,
+            }
             if (seen.facts.get("touchdrive") is True and car.figures is not None
                     and type(car.fuel) is int and car.fuel > 0 and self.gateway.tracker.streak >= 2):
                 facts = {
@@ -118,7 +131,15 @@ class CarPicker:
                     summary=summary,
                     facts=facts,
                 )
-        return PickerResult(PickerStatus.UNSURE, "detail_not_confirmed", candidate=candidate, summary=summary)
+        tag = (f"page={last_diag.get('page')},streak={last_diag.get('streak')},td={last_diag.get('td')},"
+               f"fuel={last_diag.get('fuel')}/{last_diag.get('tank')},fig={last_diag.get('has_figures')}")
+        return PickerResult(
+            PickerStatus.UNSURE,
+            f"detail_not_confirmed:{tag}",
+            candidate=candidate,
+            summary=summary,
+            facts=last_diag,
+        )
 
     def pick(self, run: Run | None = None) -> PickerResult:
         """Scan garage cards with ``policy`` and open the chosen car's ``detail`` page."""

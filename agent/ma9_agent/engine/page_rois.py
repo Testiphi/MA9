@@ -143,7 +143,7 @@ PAGE_ROI_TABLE: Mapping[str, PageRoiSet] = {
         AnchorRoi("detail_values_lo", (304, 360, 426, 476), "left", "center"),
         AnchorRoi("detail_score", (848, 102, 1050, 176), "right", "top"),
         AnchorRoi("detail_tickets", (1070, 150, 1218, 216), "right", "top"),
-        AnchorRoi("detail_fuel", (496, 634, 594, 688), "center", "bottom"),
+        AnchorRoi("detail_fuel", (502, 634, 594, 688), "center", "bottom"),
         AnchorRoi("detail_td", (814, 610, 960, 688), "right", "bottom"),
         AnchorRoi("detail_start", (1024, 614, 1196, 692), "right", "bottom"),
     )),
