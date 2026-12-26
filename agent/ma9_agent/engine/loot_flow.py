@@ -99,6 +99,8 @@ def at_loot_hub(run: Run, now) -> Any:
         return Wait("hub_balance_unsteady")
     if "选车" not in (now.read.controls if now.read else {}):
         return Wait("loot_hub_button_unready")
+    if run.inputs > 0 and run.watched < 2.2:
+        return Wait("waiting_loot_garage")
     run.memo.hub_seen = True
     return Press("选车", Effect.OPEN)
 
@@ -209,7 +211,7 @@ LOOT_STATES = {
             ),
             exits=F({"choose"}),
             effects=F({Effect.OPEN, Effect.BACK}),
-            budget=Budget(40, inputs=4),
+            budget=Budget(45, inputs=6),
             exhausted=Fail(Fault.TRANSIENT, "loot_hub_unreadable"),
         ),
         State("choose", run=choose_loot, exits=F({"launch"})),

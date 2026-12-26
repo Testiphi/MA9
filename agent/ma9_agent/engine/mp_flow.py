@@ -188,6 +188,8 @@ def at_lobby(run, now):
     if memo.goal.reached(facts):
         return Finish("goal", facts)
     # The session of a rotating series compares its introduction with the car list, so it opens the list itself.
+    if now.page == "lobby" and run.inputs > 0 and run.watched < 2.2:
+        return Wait("waiting_mp_garage")
     return Press("选车", Effect.OPEN) if now.page == "lobby" else Go("choose")
 
 
@@ -415,7 +417,7 @@ STATES = {s.name: s for s in (
     ),
     State("lobby", on=dict(lobby=at_lobby, series=at_lobby, garage=go("choose"),
                            detail=at_lobby_detail, menu=at_lobby_menu),
-          exits=F({"choose"}), effects=F({Effect.OPEN, Effect.BACK}), budget=Budget(40, inputs=4),
+          exits=F({"choose"}), effects=F({Effect.OPEN, Effect.BACK}), budget=Budget(45, inputs=6),
           exhausted=Fail(Fault.TRANSIENT, "lobby_unreadable")),
     State("choose", run=choose, exits=F({"launch"})),
     State("launch", on=dict(detail=at_detail), exits=F({"matching"}), effects=F({Effect.START_RACE}),

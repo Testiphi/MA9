@@ -510,6 +510,45 @@ class ClassicSelectionDedupAndItalicFuelTests(unittest.TestCase):
             self.assertEqual(goal.leagues, frozenset())
             self.assertFalse(goal.reached({"league": "白金", "rating": 1883, "milestone": 34000, "rank": 9391}))
 
+    def test_hub_and_lobby_budget_and_post_tap_wait_prevent_spam_taps(self):
+        from ma9_agent.engine.chart import Press, Wait
+        from ma9_agent.engine.loot_flow import LOOT_STATES, at_loot_hub
+        from ma9_agent.engine.mp_flow import CLASSIC, STATES, Goal, Round, at_lobby
+
+        self.assertEqual(LOOT_STATES["hub"].budget.inputs, 6)
+        self.assertEqual(STATES["lobby"].budget.inputs, 6)
+
+        # Loot hub: first tap immediate; second tap waits until watched >= 2.2s.
+        loot_now = SimpleNamespace(facts={}, read=SimpleNamespace(controls={"选车": object()}))
+        loot_run = SimpleNamespace(
+            purse=SimpleNamespace(read=lambda _f: (15514, 7204499)),
+            memo=SimpleNamespace(hub_seen=False),
+            inputs=0,
+            watched=0.0,
+        )
+        self.assertIsInstance(at_loot_hub(loot_run, loot_now), Press)
+        loot_run.inputs, loot_run.watched = 1, 0.8
+        self.assertIsInstance(at_loot_hub(loot_run, loot_now), Wait)
+        loot_run.watched = 2.3
+        self.assertIsInstance(at_loot_hub(loot_run, loot_now), Press)
+
+        # Classic lobby: same cooldown behavior after first tap.
+        mp_now = SimpleNamespace(
+            page="lobby",
+            facts={"series": CLASSIC, "league": "白金", "rating": 1883, "milestone": 34000, "rank": 9391},
+        )
+        mp_run = SimpleNamespace(
+            purse=SimpleNamespace(read=lambda _f: (15514, 7204499)),
+            memo=Round(port=None, goal=Goal()),
+            inputs=0,
+            watched=0.0,
+        )
+        self.assertIsInstance(at_lobby(mp_run, mp_now), Press)
+        mp_run.inputs, mp_run.watched = 1, 1.0
+        self.assertIsInstance(at_lobby(mp_run, mp_now), Wait)
+        mp_run.watched = 2.3
+        self.assertIsInstance(at_lobby(mp_run, mp_now), Press)
+
 
 if __name__ == "__main__":
     unittest.main()
