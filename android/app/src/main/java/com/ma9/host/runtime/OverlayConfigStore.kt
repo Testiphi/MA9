@@ -40,6 +40,7 @@ class OverlayConfigStore(context: Context) {
         private const val KEY_LOOT_MODE = "daily_loot_mode"
         private const val KEY_LOOT_ROUNDS = "daily_loot_rounds"
         private const val KEY_LOOT_AUTONAV = "daily_loot_auto_navigate"
+        private const val KEY_MP_CONTINUE_AFTER_MILESTONE = "mp_continue_after_milestone"
 
         private const val KEY_LATENCY_ENABLED = "queue_latency_probe_enabled"
         private const val KEY_LATENCY_SAMPLES = "latency_probe_samples"
@@ -224,6 +225,10 @@ class OverlayConfigStore(context: Context) {
         get() = prefs.getBoolean(KEY_LOOT_AUTONAV, true)
         set(value) = prefs.edit().putBoolean(KEY_LOOT_AUTONAV, value).apply()
 
+    var mpContinueAfterMilestone: Boolean
+        get() = prefs.getBoolean(KEY_MP_CONTINUE_AFTER_MILESTONE, false)
+        set(value) = prefs.edit().putBoolean(KEY_MP_CONTINUE_AFTER_MILESTONE, value).apply()
+
     var latencySamples: Int
         get() = prefs.getInt(KEY_LATENCY_SAMPLES, 12)
         set(value) = prefs.edit().putInt(KEY_LATENCY_SAMPLES, value.coerceIn(6, 40)).apply()
@@ -322,9 +327,14 @@ class OverlayConfigStore(context: Context) {
         in RACE_OPTIONS -> JSONObject().put("mode", raceMode(taskId)).put("event", raceEvent(taskId))
             .put("rounds", 1).put("account_conflict_policy", accountConflictPolicy).put("max_conflict_reconnects", 1)
             .apply {
-                if (taskId == "multiplayer" && raceMode(taskId) == "race" && raceEvent(taskId) == "classic") {
-                    val choices = rewardChoices()
-                    if (choices.length() > 0) put("reward_choices", choices)
+                if (taskId == "multiplayer" && raceMode(taskId) == "race") {
+                    if (mpContinueAfterMilestone) {
+                        put("continue_after_milestone", true)
+                    }
+                    if (raceEvent(taskId) == "classic") {
+                        val choices = rewardChoices()
+                        if (choices.length() > 0) put("reward_choices", choices)
+                    }
                 }
                 if (taskId == "season_events" && raceEvent(taskId) == "special" && specialStage > 0) {
                     put("stage", specialStage)
@@ -367,7 +377,8 @@ class OverlayConfigStore(context: Context) {
         "treasure_hunt" -> if (treasureHuntMode == "inspect") "只读巡检" else "投普通币 3/3"
         in RACE_OPTIONS -> RACE_OPTIONS.getValue(taskId).events.getValue(raceEvent(taskId)) +
             (if (taskId == "season_events" && raceEvent(taskId) == "special") " · " + stageLabel() else "") +
-            if (raceMode(taskId) == "race") " · 实车 1 局" else " · 预演"
+            (if (raceMode(taskId) == "race") " · 实车 1 局" else " · 预演") +
+            (if (taskId == "multiplayer" && raceMode(taskId) == "race" && mpContinueAfterMilestone) " · 满额续刷" else "")
         "daily_loot" -> {
             val m = when (dailyLootMode) {
                 "race" -> "0票实车"

@@ -13,7 +13,7 @@ import time
 from types import MappingProxyType, SimpleNamespace
 from typing import Any, Mapping
 
-from ..device_port import ReceiptOverlay, session_roots
+from ..device_port import ReceiptOverlay, capture_page, session_roots
 from ..mp_control import click, stopping
 from ..mp_event_pool import Event
 from ..mp_event_screen import LIMITS
@@ -83,7 +83,7 @@ class Host:
         self.start_tap_wrapper = None
         self._last_client = None
         self.observer = Observer(
-            self.capture, self.read, self.catalog, self.clock, self.stopping,
+            lambda: capture_page(self.capture, None), self.read, self.catalog, self.clock, self.stopping,
             roi=self.read_part, batch_roi=self.read_roi_batch, roi_provider=DEFAULT_ROI_PROVIDER,
         )
         self.input_guard = InputChannelGuard(

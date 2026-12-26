@@ -109,7 +109,7 @@ def no_inertia_swipe(
     """
     sleep = cancellable_sleep(context_or_controller, sleep)
     ctrl = getattr(getattr(context_or_controller, "tasker", None), "controller", None)
-    if callable(getattr(ctrl, "post_touch_move", None)):
+    if callable(getattr(ctrl, "post_touch_move", None)) and getattr(ctrl, "supports_multitouch", True):
         ok = touch_swipe(context_or_controller, (x1, y1), (x2, y2), duration_ms,
                          end_hold_ms=end_hold_ms, sleep=sleep)
         if ok:

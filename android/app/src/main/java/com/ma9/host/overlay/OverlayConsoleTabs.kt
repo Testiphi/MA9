@@ -729,6 +729,21 @@ internal class OverlayConsoleTabs(
                     refreshTasksUi()
                     actions.onConfigMutated()
                 })
+                if (slot.taskId == "multiplayer" && mode == "race") {
+                    host.addView(
+                        OverlayWidgets.makeSwitchRow(
+                            context,
+                            title = "满里程碑后继续单局发车",
+                            subtitle = null,
+                            checked = config.mpContinueAfterMilestone,
+                        ) {
+                            config.mpContinueAfterMilestone = it
+                            refreshTasksUi()
+                            actions.onConfigMutated()
+                        },
+                        OverlayWidgets.vMargin(context, topDp = 8f),
+                    )
+                }
                 val singleRunLabel = if (slot.taskId == "multiplayer") {
                     if (mode == "race") OverlayCycleHelper.LABEL_SINGLE_RUN_OVERLAY else "选车预演"
                 } else {
