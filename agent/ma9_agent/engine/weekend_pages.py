@@ -20,6 +20,7 @@ from typing import Any
 from ..mp_closed import _placement, closed_cards
 from ..mp_event_pool import Event
 from ..mp_event_screen import TRIAL_TIERS
+from ..mp_result_screen import clean_total_coins
 from ..screen_evidence import compact, only
 from ..screen_risk import PRICE_OR_CONFIRMATION, SPEND
 from ..viewport import action_layout, layout_of_frame
@@ -99,7 +100,7 @@ def _parse_triple_coins(obs: Observation) -> int | None:
     return vals[0] if len(set(vals)) == 1 else None
 
 
-def triple_offer(obs: Observation) -> PageRead | None:
+def triple_offer(obs: Observation, *, read_line=None) -> PageRead | None:
     """Post-race X3 coin-multiplier overlay (fading-in or ready with ``错失机会``)."""
     if obs.once(_hud) or obs.once(_tabs) >= 3:
         return None
@@ -123,7 +124,7 @@ def triple_offer(obs: Observation) -> PageRead | None:
         return None
     refuse = _continue(obs, "错失机会", "MISS OUT", "NO THANKS")
     triple_coins = _parse_triple_coins(obs)
-    values = dict(result_seen.values)
+    values = clean_total_coins(obs.frame, obs.rows, result_seen.values, read_line)
     ad_free = ("免费" in obs.text and "观看广告" not in obs.text)
     facts = dict(
         values,
@@ -367,7 +368,7 @@ def build_weekend_rewards_page_pack(root: Path | None = None, read_line=None) ->
     pages = (
         PageSpec(
             "triple_offer",
-            triple_offer,
+            partial(triple_offer, read_line=read_line) if read_line is not None else triple_offer,
             covers=frozenset({"rewards", "solo_result", "offer", "menu"}),
             rotating=True,
         ),

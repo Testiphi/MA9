@@ -88,12 +88,12 @@ MODAL_GUARD_ROIS: tuple[AnchorRoi, ...] = (
 )
 
 _TABS_ROI = AnchorRoi("bottom_tabs", (92, 634, 1258, 708), "center", "bottom", ultrawide_stretch=True, ultrawide_pad=(0, 28, 0, -16))
-_CONTINUE_ROI = AnchorRoi("continue_btn", (940, 608, 1245, 694), "right", "bottom")
+_CONTINUE_ROI = AnchorRoi("continue_btn", (952, 614, 1238, 690), "right", "bottom")
 _START_ROI = AnchorRoi("start_btn", (988, 610, 1228, 690), "right", "bottom")
 _RESULT_HDR_ROI = AnchorRoi("result_header", (12, 36, 495, 162), "left", "top", ultrawide_stretch=True, ultrawide_pad=(-12, 0, 10, 28))
-_RESULT_COINS_ROI = AnchorRoi("result_coins", (52, 464, 290, 610), "left", "bottom", ultrawide_stretch=True, ultrawide_pad=(0, 24, 10, 0))
-_OFFER_BANNER_ROI = AnchorRoi("offer_banner", (516, 206, 792, 272), "center", "center")
-_OFFER_AD_ROI = AnchorRoi("offer_ad_btn", (982, 496, 1164, 572), "right", "bottom")
+_RESULT_COINS_ROI = AnchorRoi("result_coins", (56, 464, 288, 606), "left", "bottom", ultrawide_stretch=True, ultrawide_pad=(4, 24, 10, 0))
+_OFFER_BANNER_ROI = AnchorRoi("offer_banner", (520, 212, 784, 266), "center", "center")
+_OFFER_AD_ROI = AnchorRoi("offer_ad_btn", (1026, 498, 1156, 548), "right", "bottom")
 
 
 PAGE_ROI_TABLE: Mapping[str, PageRoiSet] = {
