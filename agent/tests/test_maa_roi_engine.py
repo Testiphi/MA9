@@ -418,7 +418,7 @@ class MultiResolutionAnchorRoiTests(unittest.TestCase):
                 ("val_nitro", (389, 446, 80, 32)),
                 ("score_val", (1182, 127, 95, 42)),
                 ("tickets", (1381, 189, 52, 21)),
-                ("fuel_6_6", (607, 632, 81, 40)),
+                ("fuel_6_6", (628, 632, 58, 40)),
                 ("td_label", (1017, 590, 173, 38)),
                 ("td_on", (1041, 644, 39, 33)),
                 ("td_off", (1128, 643, 35, 34)),
