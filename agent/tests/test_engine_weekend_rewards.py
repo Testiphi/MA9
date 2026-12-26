@@ -417,6 +417,60 @@ class WeekendSettleFlowAndRoiTests(unittest.TestCase):
                             (page, box, rects),
                         )
 
+    def test_weekend_series_titled_classic_series_on_hub_and_lobby(self):
+        from ma9_agent.mp_event_screen import locate_entry, read_event_lobby
+
+        # 1) Hub with World Series = 幽灵系列赛 and Weekend Series = 经典系列赛 / 周末系列赛 + 周末对决 badge
+        hub_frame = np.full((720, 1280, 3), 24, np.uint8)
+        hub_rows = (
+            _centered("多人", 790, 655),
+            _centered("赛季", 360, 655),
+            _centered("每日", 560, 655),
+            _centered("俱乐部", 975, 655),
+            _centered("单人", 1190, 655),
+            _centered("幽灵系列赛", 211, 420, 140),
+            _centered("世界系列赛", 211, 456, 120),
+            _centered("04天15小时", 211, 92, 110),
+            _centered("试驾挑战", 497, 420, 120),
+            _centered("大师系列赛", 497, 456, 120),
+            _centered("04天15小时", 497, 92, 110),
+            _centered("经典系列赛", 782, 420, 140),
+            _centered("周末系列赛", 782, 456, 120),
+            _centered("周末对决", 785, 230, 110),
+            _centered("01天15小时", 782, 92, 110),
+            _centered("对决", 1067, 415, 80),
+        )
+        entry = locate_entry(list(hub_rows), Event.WEEKEND, frame=hub_frame)
+        self.assertIsNotNone(entry)
+        self.assertEqual(entry.title, "经典系列赛")
+        hub_seen = CATALOG.read(Observation(1, 0.0, hub_frame, hub_rows))
+        self.assertEqual(hub_seen.page, "hub")
+        self.assertIn(Event.WEEKEND.value, hub_seen.read.controls)
+
+        # 2) Weekend lobby titled 经典系列赛 / 周末系列赛 matches series (NOT classic lobby!)
+        lobby_frame = np.full((720, 1280, 3), 24, np.uint8)
+        lobby_frame[569:573, 79:90] = 240
+        lobby_frame[569:573, 93:104] = 240
+        lobby_rows = (
+            _row("结束倒计时:", 62, 96, 112, 22),
+            _row("01天15小时", 180, 96, 112, 22),
+            _row("经典系列赛", 56, 122, 210, 40),
+            _row("周末系列赛", 56, 174, 160, 30),
+            _row("我的评级分", 120, 300, 110, 24),
+            _row("系列赛分数", 340, 596, 110, 22),
+            _row("0", 315, 550, 28, 36),
+            _row("排行榜", 150, 646, 80, 28),
+            _row("里程碑", 390, 646, 80, 28),
+            _row("奖励", 620, 646, 60, 28),
+            _row("开始", 1085, 646, 60, 28),
+        )
+        ev_lobby = read_event_lobby(list(lobby_rows), lobby_frame, Event.WEEKEND)
+        self.assertIsNotNone(ev_lobby)
+        self.assertEqual((ev_lobby.event, ev_lobby.title, ev_lobby.milestone_score), (Event.WEEKEND, "经典系列赛", 0))
+        ser_seen = CATALOG.read(Observation(2, 0.2, lobby_frame, lobby_rows))
+        self.assertEqual(ser_seen.page, "series", ser_seen.note)
+        self.assertEqual(ser_seen.facts["series"], Event.WEEKEND.value)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -86,7 +86,7 @@ def locate_entry(rows, event: Event, frame=None) -> Entry | None:
     if event is Event.WEEKEND:
         badge = only(w for w in badges if w.text == event.value)
         if (badge is None or badge.score < .85 or abs(badge.x - series.x) > 36
-                or name in {Event.TRIAL.value, "对决", "擂台", "经典系列赛"}
+                or name in {Event.TRIAL.value, "对决", "擂台", *SERIES.values()}
                 or not re.fullmatch("[一-鿿]{2,12}", name)):
             return None
     elif name != event.value or any(w.text == Event.WEEKEND.value and abs(w.x - x) < 90 for w in badges):
@@ -206,10 +206,12 @@ def read_event_lobby(rows, frame, event: Event) -> EventLobby | None:
     series_y = (169, 255) if is_wide else (169, 211)
     title_y = (116, 205) if is_wide else (116, 169)
     header_y = (78, 145) if is_wide else (78, 119)
-    series = only(t for t, _, _ in words_in(rows, (45 + dx, series_y[0], 466 + dx, series_y[1])) if "系列赛" in t)
+    series_labels = frozenset({"世界系列赛", *SERIES.values()})
+    series = only(t for t, _, _ in words_in(rows, (45 + dx, series_y[0], 466 + dx, series_y[1])) if t in series_labels)
     title = only(t for t, _, _ in words_in(rows, (45 + dx, title_y[0], 456 + dx, title_y[1]))
-                 if re.fullmatch("[一-鿿]{2,12}", t) and "系列赛" not in t)
-    if (series != SERIES[event] or not title or title == "经典系列赛"
+                 if re.fullmatch("[一-鿿]{2,12}", t)
+                 and (t not in series_labels if event is Event.WEEKEND else "系列赛" not in t))
+    if (series != SERIES[event] or not title
             or (title == Event.TRIAL.value) != (event is Event.TRIAL)):
         return None
     header = list(words_in(rows, (50 + dx, header_y[0], 407 + dx, header_y[1])))
