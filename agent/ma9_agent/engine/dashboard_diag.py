@@ -38,6 +38,8 @@ def human_stop_advice(code: str, fault: str = "") -> tuple[str, str, str]:
         return ("正常停止", "可用油量或免费票已用完", "等待自然回油或回票，系统绝不买油补票。")
     if "closed" in raw or "missing" in raw:
         return ("正常停止", "当期赛事暂未开放", "请确认游戏内活动开放时间后再试。")
+    if any(k in raw for k in ("input_channel", "input:")):
+        return ("出现异常", "无障碍已断开，重新开启后自动继续", "请在系统设置重新开启 MA9 无障碍服务。")
     if any(k in raw for k in ("session", "conflict", "account_in_use")):
         return ("自愈中", "检测到异地登录，冷却等待中", "冷却结束自动重连，期间请勿强行抢登。")
     if any(k in raw for k in ("wallet", "dropped", "spending", "hazard", "purchase")):

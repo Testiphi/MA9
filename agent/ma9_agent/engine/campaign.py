@@ -29,23 +29,53 @@ from .recovery import (ACCOUNT, DAY, HOUR, REFRESH, SHARED, Fault, FaultError, R
 
 
 class SystemClock:
-    """Real time. Sleeping stays responsive to a stop request."""
+    """Real time. Sleeping stays responsive to stop/pause/input-suspend without burning budgets."""
 
-    def __init__(self, stopping: Callable[[], bool]):
+    def __init__(
+        self,
+        stopping: Callable[[], bool],
+        *,
+        pause_wait: Callable[[], bool] | None = None,
+        suspended_seconds: Callable[[], float] | None = None,
+        raw_monotonic: Callable[[], float] = time.monotonic,
+        raw_wall: Callable[[], float] = time.time,
+        raw_sleep: Callable[[float], None] = time.sleep,
+    ):
         self.stopping = stopping
+        self._pause_wait = pause_wait
+        self._suspended_seconds = suspended_seconds
+        self._raw_monotonic = raw_monotonic
+        self._raw_wall = raw_wall
+        self._raw_sleep = raw_sleep
+        self._local_suspended = 0.0
+        self._last_monotonic = float("-inf")
 
-    monotonic = staticmethod(time.monotonic)
-    wall = staticmethod(time.time)
+    def record_suspended(self, seconds: float) -> None:
+        if seconds > 0.0:
+            self._local_suspended += float(seconds)
+
+    def monotonic(self) -> float:
+        ext = float(self._suspended_seconds()) if self._suspended_seconds is not None else 0.0
+        val = self._raw_monotonic() - max(0.0, ext) - self._local_suspended
+        if val < self._last_monotonic:
+            return self._last_monotonic
+        self._last_monotonic = val
+        return val
+
+    def wall(self) -> float:
+        return self._raw_wall()
 
     def sleep(self, seconds: float) -> None:
-        end = time.monotonic() + seconds
+        end = self.monotonic() + max(0.0, float(seconds))
         while True:
             if self.stopping():
                 raise Stopped
-            left = end - time.monotonic()
+            if self._pause_wait is not None and self._pause_wait():
+                raise Stopped
+            left = end - self.monotonic()
             if left <= 0:
                 return
-            time.sleep(min(left, .1))
+            self._raw_sleep(min(left, .1))
 
 
 class Job(Protocol):

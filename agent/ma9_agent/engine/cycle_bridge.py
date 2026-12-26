@@ -32,6 +32,8 @@ def map_bridge_stop_code(report: Report, terminal: str, booked_rounds: int, *, p
         return False, "league_out_of_scope"
     if report.status == "halted":
         low = report.reason.lower()
+        if low.startswith("input:") or "input_channel" in low:
+            return False, "input_channel_disconnected"
         if "session:" in low or "account_in_use" in low:
             return False, "account_conflict"
         if "spending:" in low or "wallet:" in low:

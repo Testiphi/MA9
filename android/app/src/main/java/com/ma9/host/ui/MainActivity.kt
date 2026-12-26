@@ -581,7 +581,10 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "请先点「2.无障碍」开启无障碍服务", Toast.LENGTH_SHORT).show()
             return
         }
-        if (snap.state == HostRunState.RUNNING || snap.state == HostRunState.PAUSED) {
+        if (snap.state == HostRunState.RUNNING ||
+            snap.state == HostRunState.PAUSED ||
+            snap.state == HostRunState.WAITING_INPUT
+        ) {
             Toast.makeText(this, "请先点「■ 停止」结束当前任务", Toast.LENGTH_SHORT).show()
             return
         }
@@ -615,7 +618,10 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "请先点「2.无障碍」开启无障碍服务", Toast.LENGTH_SHORT).show()
             return
         }
-        if (snap.state == HostRunState.RUNNING || snap.state == HostRunState.PAUSED) {
+        if (snap.state == HostRunState.RUNNING ||
+            snap.state == HostRunState.PAUSED ||
+            snap.state == HostRunState.WAITING_INPUT
+        ) {
             Toast.makeText(this, "请先点「■ 停止」结束当前任务", Toast.LENGTH_SHORT).show()
             return
         }
@@ -660,6 +666,11 @@ class MainActivity : AppCompatActivity() {
                 OverlayTheme.STATE_PAUSED_TEXT,
                 "● 已暂停：${snap.activeTaskLabel}",
             )
+            HostRunState.WAITING_INPUT -> Triple(
+                OverlayTheme.STATE_PAUSED_SOFT,
+                OverlayTheme.STATE_PAUSED_TEXT,
+                "● 等待输入通道恢复：${snap.activeTaskLabel}",
+            )
             HostRunState.STOPPING -> Triple(
                 OverlayTheme.STATE_PAUSED_SOFT,
                 OverlayTheme.STATE_PAUSED_TEXT,
@@ -679,7 +690,9 @@ class MainActivity : AppCompatActivity() {
 
         btnPauseResume.isEnabled = snap.state == HostRunState.RUNNING || snap.state == HostRunState.PAUSED
         btnPauseResume.text = if (snap.state == HostRunState.PAUSED) "▶ 继续" else "⏸ 暂停"
-        btnEmergencyStop.isEnabled = snap.state == HostRunState.RUNNING || snap.state == HostRunState.PAUSED
+        btnEmergencyStop.isEnabled = snap.state == HostRunState.RUNNING ||
+            snap.state == HostRunState.PAUSED ||
+            snap.state == HostRunState.WAITING_INPUT
         btnEmergencyStop.text = if (snap.state == HostRunState.STOPPING) "停止中" else "■ 停止"
     }
 

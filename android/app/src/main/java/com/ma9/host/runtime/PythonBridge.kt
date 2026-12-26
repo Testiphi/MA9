@@ -18,6 +18,8 @@ class PythonBridge(
     private val captureManager: ScreenCaptureManager,
     private val ocrEngine: RapidOcrEngine?,
     private val inputBackend: InputBackend,
+    private val requiresInput: Boolean = true,
+    private val inputSuspendController: InputChannelSuspendController? = null,
     private val overlayDisplayBoundsProvider: () -> IntArray? = { null },
     private val overlayStealthSetter: (Boolean) -> Unit = {},
     private val onLootConfirmed: (String, Int, Int, Int) -> Unit = { _, _, _, _ -> },
@@ -36,19 +38,31 @@ class PythonBridge(
         fun capturePageFrameMeta() = takeFrame(PAGE_FRAME_TIMEOUT_MS)
 
         private fun takeFrame(timeoutMs: Long): IntArray {
-            captureEpoch = -1L
-            lastRgbaBytes = ByteArray(0)
-            val epoch = EmergencyStopBus.captureEpoch()
-            val frame = captureManager.captureFrame(timeoutMs, EmergencyStopBus::isStopping)
-            // Freeze the overlay area with the frame, before any UI transition.
-            val overlay = captureManager.scaleRectToCapture(
-                overlayDisplayBoundsProvider(), cw = frame.width, ch = frame.height
-            )
-            val meta = intArrayOf(frame.width, frame.height, frame.rowStride,
-                captureManager.safeInsetLeft720p, captureManager.safeInsetRight720p)
-            lastRgbaBytes = frame.rgbaBytes
-            captureEpoch = epoch
-            return if (overlay == null) meta else meta + overlay
+            while (true) {
+                if (waitIfPausedOrStopping()) error("stopped")
+                captureEpoch = -1L
+                lastRgbaBytes = ByteArray(0)
+                val epoch = EmergencyStopBus.captureEpoch()
+                val frame = try {
+                    captureManager.captureFrame(timeoutMs, EmergencyStopBus::isStopping)
+                } catch (err: IllegalStateException) {
+                    if (!EmergencyStopBus.isStopping() &&
+                        (EmergencyStopBus.isWaitingForInput() || EmergencyStopBus.isPaused())
+                    ) {
+                        continue
+                    }
+                    throw err
+                }
+                // Freeze the overlay area with the frame, before any UI transition.
+                val overlay = captureManager.scaleRectToCapture(
+                    overlayDisplayBoundsProvider(), cw = frame.width, ch = frame.height
+                )
+                val meta = intArrayOf(frame.width, frame.height, frame.rowStride,
+                    captureManager.safeInsetLeft720p, captureManager.safeInsetRight720p)
+                lastRgbaBytes = frame.rgbaBytes
+                captureEpoch = epoch
+                return if (overlay == null) meta else meta + overlay
+            }
         }
 
         fun takeLastRgbaBytes(): ByteArray = lastRgbaBytes
@@ -69,8 +83,11 @@ class PythonBridge(
             classes: Int,
         ): ByteArray = checkNotNull(ocrEngine) { "OCR 未就绪" }.linesBgr(pixels, widths, padded, model, classes)
 
-        private fun mayInput(): Boolean =
-            captureManager.isCaptureCurrent() && EmergencyStopBus.inputAllowedSince(captureEpoch)
+        private fun mayInput(): Boolean {
+            if (requiresInput && waitIfPausedOrStopping()) return false
+            if (requiresInput && !inputBackend.isReady()) return false
+            return captureManager.isCaptureCurrent() && EmergencyStopBus.inputAllowedSince(captureEpoch)
+        }
 
         private fun frameBackend(multitouch: Boolean = false): InputBackend? {
             if (!mayInput()) return null
@@ -79,7 +96,7 @@ class PythonBridge(
         }
 
         private fun gamePort(): ShizukuInputBackend? {
-            if (!mayInput()) return null
+            if (!inputBackend.isReady() || !mayInput()) return null
             return when (inputBackend) {
                 is DualInputRouter -> inputBackend.shizuku as? ShizukuInputBackend
                 is ShizukuInputBackend -> inputBackend
@@ -136,7 +153,16 @@ class PythonBridge(
 
         fun isStopping(): Boolean = EmergencyStopBus.isStopping()
 
-        fun waitIfPausedOrStopping(): Boolean = EmergencyStopBus.waitIfPausedOrStopping()
+        fun waitIfPausedOrStopping(): Boolean {
+            if (requiresInput && inputSuspendController != null) {
+                return inputSuspendController.waitIfSuspendedOrStopping()
+            }
+            return EmergencyStopBus.waitIfPausedOrStopping()
+        }
+
+        fun isInputReady(): Boolean = !requiresInput || inputBackend.isReady()
+
+        fun getSuspendedMillis(): Long = EmergencyStopBus.totalSuspendedMillis()
 
         fun onLog(message: String) = onLogMessage(message)
 

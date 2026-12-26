@@ -2,11 +2,13 @@ package com.ma9.host.overlay
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.Intent
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.text.TextUtils
 import android.view.ContextThemeWrapper
 import android.view.Gravity
@@ -55,6 +57,7 @@ class FloatingOverlayController(
         fun onSaveWebhook(url: String, secret: String, callback: (Boolean, String) -> Unit)
         fun getCaptureSummary(): String
         fun isProjectionReady(): Boolean
+        fun buildDiagnosticSummary(): String
     }
 
     private enum class OverlayMode { BALL, PILL, EXPANDED }
@@ -312,7 +315,12 @@ class FloatingOverlayController(
             this.queueIndex = queueIndex
             this.queueTotal = queueTotal
 
-            stats.onActiveTaskChanged(taskLabel, state == HostRunState.RUNNING || state == HostRunState.PAUSED)
+            stats.onActiveTaskChanged(
+                taskLabel,
+                state == HostRunState.RUNNING ||
+                    state == HostRunState.PAUSED ||
+                    state == HostRunState.WAITING_INPUT,
+            )
             hangupGuard.onRunStateChanged(state)
 
             mainHandler.removeCallbacks(elapsedTickRunnable)
@@ -727,6 +735,8 @@ class FloatingOverlayController(
             override fun isProjectionReady(): Boolean = callbacks.isProjectionReady()
 
             override fun getLogsSnapshot(): List<String> = displayLogs.toList()
+
+            override fun buildDiagnosticSummary(): String = callbacks.buildDiagnosticSummary()
         },
     )
 
@@ -1086,6 +1096,7 @@ class FloatingOverlayController(
             HostRunState.IDLE -> Triple("待命", OverlayTheme.STATE_IDLE_SOFT, OverlayTheme.STATE_IDLE)
             HostRunState.RUNNING -> Triple("运行中$qTag", OverlayTheme.STATE_RUNNING_SOFT, OverlayTheme.STATE_RUNNING_TEXT)
             HostRunState.PAUSED -> Triple("已暂停$qTag", OverlayTheme.STATE_PAUSED_SOFT, OverlayTheme.STATE_PAUSED_TEXT)
+            HostRunState.WAITING_INPUT -> Triple("等待无障碍", OverlayTheme.STATE_PAUSED_SOFT, OverlayTheme.STATE_PAUSED_TEXT)
             HostRunState.STOPPING -> Triple("停止中", OverlayTheme.STATE_PAUSED_SOFT, "#FFFDBA74")
             HostRunState.STOPPED -> Triple("已停止", OverlayTheme.STATE_STOPPED_SOFT, OverlayTheme.STATE_STOPPED_TEXT)
         }
@@ -1217,6 +1228,43 @@ class FloatingOverlayController(
                 )
             }
 
+            HostRunState.WAITING_INPUT -> {
+                secSlot.addView(
+                    OverlayWidgets.makeButton(
+                        themedContext,
+                        label = "开启无障碍",
+                        bgHex = OverlayTheme.STATE_PAUSED_SOFT,
+                        pressedHex = "#FF5C3409",
+                        fgHex = OverlayTheme.STATE_PAUSED_TEXT,
+                        icon = OverlayIcon.SETTINGS,
+                        heightDp = 34f,
+                        hPadDp = 10f,
+                        strokeHex = OverlayTheme.STATE_PAUSED,
+                        strokeDp = 1f,
+                        onClick = {
+                            setMode(OverlayMode.PILL)
+                            val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            runCatching { context.startActivity(intent) }
+                        },
+                    ),
+                )
+                priSlot.addView(
+                    OverlayWidgets.makeButton(
+                        themedContext,
+                        label = "急停",
+                        bgHex = OverlayTheme.STATE_STOPPED,
+                        pressedHex = OverlayTheme.STATE_STOPPED_PRESSED,
+                        fgHex = "#FFFFFFFF",
+                        icon = OverlayIcon.STOP,
+                        heightDp = 34f,
+                        hPadDp = 13f,
+                        onClick = { triggerStopFromOverlay() },
+                    ),
+                )
+            }
+
             HostRunState.STOPPING -> {
                 priSlot.addView(
                     OverlayWidgets.makeButton(
@@ -1244,10 +1292,12 @@ class FloatingOverlayController(
     private fun refreshEnvironmentViews() {
         val sz = Ma9Application.shizukuBackend
         val a11yOk = Ma9AccessibilityService.isConnected()
+        val degraded = Ma9Application.inputRouter.isDegradedToAccessibility
 
         val (chipText, chipBg, chipFg) = when {
+            degraded && a11yOk -> Triple("无障碍降级", OverlayTheme.STATE_PAUSED_SOFT, OverlayTheme.STATE_PAUSED_TEXT)
             sz.isReady() -> Triple("Shizuku 多指", OverlayTheme.STATE_RUNNING_SOFT, OverlayTheme.STATE_RUNNING_TEXT)
-            a11yOk -> Triple("无障碍单指", OverlayTheme.STATE_PAUSED_SOFT, OverlayTheme.STATE_PAUSED_TEXT)
+            a11yOk -> Triple("免 Root 无障碍", OverlayTheme.STATE_PAUSED_SOFT, OverlayTheme.STATE_PAUSED_TEXT)
             else -> Triple("触控未就绪", OverlayTheme.STATE_STOPPED_SOFT, OverlayTheme.STATE_STOPPED_TEXT)
         }
         headerChannelChip?.text = chipText
@@ -1275,7 +1325,7 @@ class FloatingOverlayController(
 
     private fun handleCompactPrimaryClick() {
         when (currentState) {
-            HostRunState.RUNNING, HostRunState.PAUSED -> callbacks.onPauseOrResume()
+            HostRunState.RUNNING, HostRunState.PAUSED, HostRunState.WAITING_INPUT -> callbacks.onPauseOrResume()
             HostRunState.IDLE, HostRunState.STOPPED -> {
                 if (currentState == HostRunState.STOPPED && canRestart) {
                     callbacks.onRestartLast()
@@ -1297,7 +1347,10 @@ class FloatingOverlayController(
     }
 
     private fun triggerStopFromOverlay() {
-        if (currentState == HostRunState.RUNNING || currentState == HostRunState.PAUSED) {
+        if (currentState == HostRunState.RUNNING ||
+            currentState == HostRunState.PAUSED ||
+            currentState == HostRunState.WAITING_INPUT
+        ) {
             EmergencyStopBus.triggerStop("overlay_stop_button")
         }
     }

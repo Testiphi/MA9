@@ -61,6 +61,7 @@ internal class OverlayConsoleTabs(
         fun getCaptureSummary(): String
         fun isProjectionReady(): Boolean
         fun getLogsSnapshot(): List<String>
+        fun buildDiagnosticSummary(): String
     }
 
     enum class ConsoleTab(val shortLabel: String, val icon: OverlayIcon) {
@@ -1156,6 +1157,25 @@ internal class OverlayConsoleTabs(
         }
         logCountView = countTv
 
+        val btnDiag = OverlayWidgets.makeButton(
+            context,
+            label = "诊断摘要",
+            bgHex = OverlayTheme.ACCENT_SKY_SOFT,
+            pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
+            fgHex = OverlayTheme.ACCENT_SKY,
+            icon = OverlayIcon.SHIELD,
+            heightDp = 28f,
+            hPadDp = 8f,
+            strokeHex = OverlayTheme.BORDER_ACTIVE,
+            strokeDp = 1f,
+            textSizeSp = 11f,
+            onClick = {
+                val summary = actions.buildDiagnosticSummary()
+                val cm = rawContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("MA9诊断摘要", summary))
+                Toast.makeText(rawContext, "已复制脱敏诊断摘要", Toast.LENGTH_SHORT).show()
+            },
+        )
         val btnCopy = OverlayWidgets.makeButton(
             context,
             label = "复制",
@@ -1187,8 +1207,17 @@ internal class OverlayConsoleTabs(
 
         topBar.addView(filterHolder)
         topBar.addView(countTv)
+        topBar.addView(btnClear)
+        root.addView(topBar)
+
+        val actionBar = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, OverlayTheme.dp(context, 6f))
+        }
+        actionBar.addView(btnDiag, OverlayWidgets.hMargin(context, endDp = 5f))
         // The log shortcut never opens the credentials panel or reads saved addresses.
-        topBar.addView(OverlayWidgets.makeButton(
+        actionBar.addView(OverlayWidgets.makeButton(
             context,
             label = "本地模拟",
             bgHex = OverlayTheme.BTN_SECONDARY,
@@ -1200,9 +1229,8 @@ internal class OverlayConsoleTabs(
             textSizeSp = 11f,
             onClick = { actions.onRunSingleTask("webhook_test", JSONObject().put("local_simulation", true)) },
         ), OverlayWidgets.hMargin(context, endDp = 5f))
-        topBar.addView(btnCopy, OverlayWidgets.hMargin(context, endDp = 5f))
-        topBar.addView(btnClear)
-        root.addView(topBar)
+        actionBar.addView(btnCopy)
+        root.addView(actionBar)
 
         val scroll = ScrollView(context).apply {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)

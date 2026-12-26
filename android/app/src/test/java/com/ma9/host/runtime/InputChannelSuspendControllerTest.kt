@@ -1,0 +1,191 @@
+package com.ma9.host.runtime
+
+import com.ma9.host.input.DualInputRouter
+import com.ma9.host.input.InputBackend
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+
+class InputChannelSuspendControllerTest {
+
+    private class FakeBackend(override val name: String) : InputBackend {
+        @Volatile var ready = false
+        val releases = mutableListOf<String>()
+        override val supportsMultitouch: Boolean = name == "shizuku"
+        override fun isReady(): Boolean = ready
+        override fun tap(x: Int, y: Int, contact: Int): Boolean = ready
+        override fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int, contact: Int): Boolean = ready
+        override fun touchDown(x: Int, y: Int, contact: Int): Boolean = ready
+        override fun touchMove(x: Int, y: Int, contact: Int): Boolean = ready
+        override fun touchUp(contact: Int): Boolean = true
+        override fun releaseAll() { releases.add("release") }
+    }
+
+    @Volatile private var nowMs = 10_000L
+    private val logs = mutableListOf<String>()
+    private val shizuku = FakeBackend("shizuku")
+    private val a11y = FakeBackend("accessibility")
+    private val router = DualInputRouter(
+        shizuku = shizuku,
+        accessibility = a11y,
+        clockMs = { nowMs },
+        logSink = {},
+    )
+    private lateinit var controller: InputChannelSuspendController
+
+    @Before
+    fun setUp() {
+        nowMs = 10_000L
+        logs.clear()
+        shizuku.ready = false
+        a11y.ready = true
+        EmergencyStopBus.clockMs = { nowMs }
+        EmergencyStopBus.resetForNewRun()
+        controller = InputChannelSuspendController(
+            isInputReady = { router.isReady() },
+            releaseInputs = { router.releaseAll() },
+            timeoutMs = 60_000L,
+            clockMs = { nowMs },
+            onLog = { logs.add(it) },
+        )
+        controller.beginRun(requiresInput = true)
+    }
+
+    @After
+    fun tearDown() {
+        controller.endRun()
+        EmergencyStopBus.markIdle()
+        EmergencyStopBus.clockMs = { System.nanoTime() / 1_000_000L }
+    }
+
+    @Test
+    fun disconnectTransitionsToWaitingInputWithPlainPromptAndInvalidatesCaptureEpoch() {
+        val beforeEpoch = EmergencyStopBus.captureEpoch()
+        assertTrue(beforeEpoch >= 0L)
+        assertTrue(controller.evaluateNow())
+
+        // Both Shizuku and Accessibility go offline
+        a11y.ready = false
+        assertFalse(router.isReady())
+        assertFalse(controller.evaluateNow())
+
+        assertEquals(HostRunState.WAITING_INPUT, EmergencyStopBus.currentState())
+        assertTrue(EmergencyStopBus.isWaitingForInput())
+        assertFalse(EmergencyStopBus.isStopping())
+        assertEquals(-1L, EmergencyStopBus.captureEpoch())
+        assertFalse(EmergencyStopBus.inputStillCurrent(beforeEpoch))
+        assertTrue(a11y.releases.isNotEmpty())
+        assertTrue(logs.any { it.contains(InputChannelSuspendController.CAPSULE_PROMPT_ZH) })
+    }
+
+    @Test
+    fun reconnectBeforeTimeoutAutoResumesBlockedWorkerAndTracksSuspendedMillis() {
+        val beforeEpoch = EmergencyStopBus.captureEpoch()
+        a11y.ready = false
+        assertFalse(controller.evaluateNow())
+        assertEquals(HostRunState.WAITING_INPUT, EmergencyStopBus.currentState())
+
+        val started = CountDownLatch(1)
+        val finished = CountDownLatch(1)
+        val returnedStopping = AtomicBoolean(true)
+        val worker = Thread {
+            started.countDown()
+            returnedStopping.set(controller.waitIfSuspendedOrStopping())
+            finished.countDown()
+        }
+        worker.start()
+        assertTrue(started.await(2, TimeUnit.SECONDS))
+        assertFalse(finished.await(80, TimeUnit.MILLISECONDS))
+
+        // 45 seconds pass while user re-enables Accessibility
+        nowMs += 45_000L
+        a11y.ready = true
+        controller.onChannelStateChanged()
+
+        assertTrue(finished.await(2, TimeUnit.SECONDS))
+        assertFalse(returnedStopping.get())
+        assertEquals(HostRunState.RUNNING, EmergencyStopBus.currentState())
+        assertEquals(45_000L, EmergencyStopBus.totalSuspendedMillis())
+        // Stale frame from before disconnect remains rejected; fresh capture succeeds.
+        assertFalse(EmergencyStopBus.inputAllowedSince(beforeEpoch))
+        assertTrue(EmergencyStopBus.inputAllowedSince(EmergencyStopBus.captureEpoch()))
+        assertTrue(logs.any { it.contains("已恢复") })
+    }
+
+    @Test
+    fun disconnectExceedingTimeoutTriggersSafeStopAndWakesWorker() {
+        a11y.ready = false
+        assertFalse(controller.evaluateNow())
+
+        val finished = CountDownLatch(1)
+        val returnedStopping = AtomicBoolean(false)
+        val worker = Thread {
+            returnedStopping.set(controller.waitIfSuspendedOrStopping())
+            finished.countDown()
+        }
+        worker.start()
+
+        // Just before timeout: still waiting, not stopped
+        nowMs += 59_000L
+        assertFalse(controller.evaluateNow())
+        assertEquals(HostRunState.WAITING_INPUT, EmergencyStopBus.currentState())
+        assertFalse(EmergencyStopBus.isStopping())
+
+        // Cross timeout threshold -> safe stop (never game restart)
+        nowMs += 2_000L
+        assertFalse(controller.evaluateNow())
+        assertTrue(EmergencyStopBus.isStopping())
+        assertEquals(InputChannelSuspendController.REASON_TIMEOUT, EmergencyStopBus.lastReason)
+        assertTrue(finished.await(2, TimeUnit.SECONDS))
+        assertTrue(returnedStopping.get())
+        assertTrue(logs.any { it.contains("安全停机") && it.contains("未重启游戏") })
+    }
+
+    @Test
+    fun manualUserPauseIsNeverOverriddenByChannelReconnect() {
+        assertTrue(EmergencyStopBus.pause("user_pause"))
+        assertEquals(HostRunState.PAUSED, EmergencyStopBus.currentState())
+
+        a11y.ready = false
+        controller.onChannelStateChanged()
+        assertEquals(HostRunState.PAUSED, EmergencyStopBus.currentState())
+
+        a11y.ready = true
+        controller.onChannelStateChanged()
+        assertEquals(HostRunState.PAUSED, EmergencyStopBus.currentState())
+    }
+
+    @Test
+    fun readOnlyRunDoesNotSuspendWhenInputChannelIsOffline() {
+        controller.beginRun(requiresInput = false)
+        a11y.ready = false
+        assertFalse(router.isReady())
+        assertTrue(controller.evaluateNow())
+        assertEquals(HostRunState.RUNNING, EmergencyStopBus.currentState())
+        assertFalse(controller.waitIfSuspendedOrStopping())
+    }
+
+    @Test
+    fun userStopDuringWaitingInputWakesBlockedWorkerImmediately() {
+        a11y.ready = false
+        assertFalse(controller.evaluateNow())
+
+        val finished = CountDownLatch(1)
+        val returnedStopping = AtomicBoolean(false)
+        Thread {
+            returnedStopping.set(controller.waitIfSuspendedOrStopping())
+            finished.countDown()
+        }.start()
+
+        EmergencyStopBus.triggerStop("overlay_stop_button")
+        assertTrue(finished.await(2, TimeUnit.SECONDS))
+        assertTrue(returnedStopping.get())
+        assertEquals(HostRunState.STOPPING, EmergencyStopBus.currentState())
+    }
+}

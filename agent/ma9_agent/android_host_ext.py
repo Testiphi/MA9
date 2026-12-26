@@ -9,7 +9,8 @@ import json
 import os
 from pathlib import Path
 import threading
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, Sequence
 
 from .engine.dashboard_data import build_dashboard_snapshot
 from .engine.resource_updater import (
@@ -267,3 +268,29 @@ def notify_safety_stop_json(data_root: str | Path, reason: str, task_label: str 
         force=True,
     )
     return json.dumps({"ok": ok, "sent": ok, "reason": status}, ensure_ascii=False)
+
+
+def bind_bridge_runtime_hooks(
+    session: Any,
+    bridge_obj: Any,
+    task_id: str,
+    pilot_task_ids: Sequence[str],
+) -> None:
+    """Attach optional Chaquopy bridge game-port and input-channel readiness hooks to ``session.context``."""
+    ctx = session.context
+    if callable(getattr(bridge_obj, "isInputReady", None)):
+        ctx.input_ready_fn = lambda: bool(bridge_obj.isInputReady())
+    if callable(getattr(bridge_obj, "getSuspendedMillis", None)):
+        ctx.suspended_seconds_fn = lambda: max(0.0, float(bridge_obj.getSuspendedMillis()) / 1000.0)
+    if (
+        task_id in pilot_task_ids
+        and all(
+            callable(getattr(bridge_obj, name, None))
+            for name in ("inspectCurrentGame", "closeCurrentGame", "reopenSameGame")
+        )
+    ):
+        ctx.daily_game_port = SimpleNamespace(
+            inspect=lambda: str(bridge_obj.inspectCurrentGame()),
+            close=lambda: bool(bridge_obj.closeCurrentGame()),
+            reopen=lambda: bool(bridge_obj.reopenSameGame()),
+        )

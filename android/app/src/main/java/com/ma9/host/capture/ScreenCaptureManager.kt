@@ -13,6 +13,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.util.DisplayMetrics
 import android.view.WindowManager
+import com.ma9.host.overlay.OverlayDiagnosticSummary
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -50,6 +51,7 @@ class ScreenCaptureManager(
 
     private val frames = FrameGate<RgbaFrame>()
     @Volatile private var orientation = -1
+    @Volatile private var lastCapturedFrame: RgbaFrame? = null
 
     @Suppress("DEPRECATION")
     private fun rotation() = windowManager.defaultDisplay.rotation
@@ -67,6 +69,10 @@ class ScreenCaptureManager(
 
     @Volatile
     var displayHeight: Int = 0
+        private set
+
+    @Volatile
+    var displayDpi: Int = 0
         private set
 
     @Volatile
@@ -124,6 +130,7 @@ class ScreenCaptureManager(
         val (cw, ch) = computeIsotropicCaptureSize(dw, dh)
         displayWidth = dw
         displayHeight = dh
+        displayDpi = dpi
         captureWidth = cw
         captureHeight = ch
         orientation = rotation()
@@ -203,7 +210,19 @@ class ScreenCaptureManager(
         check(reader === imageReader && frame.width == captureWidth && frame.height == captureHeight) {
             "录屏尺寸已变化，请重新确认画面"
         }
+        lastCapturedFrame = frame
         return frame
+    }
+
+    /** Read-only 3-region RGB/luminance summary of the latest captured frame (never used for OCR/input). */
+    internal fun sampleLatestFrameDiagnostics(): OverlayDiagnosticSummary.FrameSampleSummary? {
+        val snap = lastCapturedFrame ?: return null
+        return OverlayDiagnosticSummary.sampleRgbaFrame(
+            rgbaBytes = snap.rgbaBytes,
+            width = snap.width,
+            height = snap.height,
+            rowStride = snap.rowStride,
+        )
     }
 
     @Synchronized
@@ -222,6 +241,7 @@ class ScreenCaptureManager(
         updateSafeInsets(newDispW, newDispH)
 
         val (_, _, dpi) = readDisplayGeometry()
+        displayDpi = dpi
         val scaledDpi = max(120, (dpi * (newCapW.toDouble() / max(1, newDispW).toDouble())).roundToInt())
         val reader = createOnDemandReader(newCapW, newCapH, bg)
         imageReader = reader
@@ -281,6 +301,7 @@ class ScreenCaptureManager(
         val oldReader = imageReader
         imageReader = null
         projection = null
+        lastCapturedFrame = null
         frames.cancel()
         runCatching { virtualDisplay?.release() }
         virtualDisplay = null

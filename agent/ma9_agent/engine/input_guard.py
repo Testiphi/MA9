@@ -1,0 +1,149 @@
+"""Graceful input-channel disconnect suspension guard for engine hosts (zero ``maa`` imports).
+
+When all touch input channels (Shizuku & Accessibility) disconnect mid-run:
+  1. Suspends execution in place with a clear plain-Chinese prompt instead of letting failed
+     taps escalate into false ``screen_frozen`` / ``Fault.CLIENT`` game restarts;
+  2. Freezes engine monotonic budgets while suspended so state budgets never falsely expire;
+  3. Automatically resumes (invalidating cached page hints) once input reconnects;
+  4. Raises ``FaultError(Fault.INPUT, "input_channel_timeout")`` (which maps to ``Step.HALT``,
+     never ``Step.RESTART``) if still disconnected after the wait timeout.
+"""
+from __future__ import annotations
+
+import time
+from typing import Any, Callable
+
+from .campaign import SystemClock
+from .gateway import Stopped
+from .recovery import Fault, FaultError
+
+INPUT_DISCONNECTED_PROMPT = "无障碍已断开，重新开启后自动继续"
+DEFAULT_INPUT_WAIT_TIMEOUT_S = 300.0
+DEFAULT_INPUT_WAIT_POLL_S = 0.25
+
+
+def input_ready_of(context: Any) -> Callable[[], bool] | None:
+    """Resolve an optional input-channel readiness probe from ``context``, ``port``, or controller."""
+    direct = getattr(context, "input_ready_fn", None)
+    if callable(direct):
+        return direct
+    port = getattr(context, "port", None)
+    port_fn = getattr(port, "input_ready", None)
+    if callable(port_fn):
+        return port_fn
+    ctrl = getattr(getattr(context, "tasker", None), "controller", None)
+    ctrl_fn = getattr(ctrl, "is_input_ready", None)
+    if callable(ctrl_fn):
+        return ctrl_fn
+    return None
+
+
+def is_input_channel_ready(context: Any) -> bool:
+    """Return True unless the context explicitly reports an offline input channel."""
+    probe = input_ready_of(context)
+    return True if probe is None else bool(probe())
+
+
+def make_host_clock(context: Any, stopping: Callable[[], bool]) -> SystemClock:
+    """Construct a ``SystemClock`` honoring optional host pause-wait and suspended-time hooks."""
+    pause_wait = getattr(context, "pause_wait_fn", None)
+    if not callable(pause_wait):
+        pause_wait = getattr(getattr(context, "port", None), "_pause_wait_fn", None)
+    suspended_fn = getattr(context, "suspended_seconds_fn", None)
+    return SystemClock(
+        stopping,
+        pause_wait=pause_wait if callable(pause_wait) else None,
+        suspended_seconds=suspended_fn if callable(suspended_fn) else None,
+    )
+
+
+class InputChannelGuard:
+    """Cooperative suspend-on-disconnect barrier attached to ``Host``."""
+
+    def __init__(
+        self,
+        context: Any,
+        clock: Any,
+        *,
+        journal: Callable[..., Any] = lambda event, **fields: None,
+        on_resume: Callable[[], None] | None = None,
+        timeout_s: float | None = None,
+        poll_s: float | None = None,
+        wait_sleep: Callable[[float], None] = time.sleep,
+        wall_monotonic: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._context = context
+        self._clock = clock
+        self._journal = journal
+        self._on_resume = on_resume
+        self._ready_fn = input_ready_of(context)
+        ctx_timeout = getattr(context, "input_wait_timeout_s", None)
+        ctx_poll = getattr(context, "input_wait_poll_s", None)
+        self._timeout_s = max(0.0, float(
+            timeout_s if timeout_s is not None
+            else (ctx_timeout if ctx_timeout is not None else DEFAULT_INPUT_WAIT_TIMEOUT_S)
+        ))
+        self._poll_s = max(0.01, float(
+            poll_s if poll_s is not None
+            else (ctx_poll if ctx_poll is not None else DEFAULT_INPUT_WAIT_POLL_S)
+        ))
+        self._wait_sleep = wait_sleep
+        self._wall_monotonic = wall_monotonic
+
+    def is_ready(self) -> bool:
+        return True if self._ready_fn is None else bool(self._ready_fn())
+
+    def _record_suspended(self, began: float) -> float:
+        waited = max(0.0, self._wall_monotonic() - began)
+        recorder = getattr(self._clock, "record_suspended", None)
+        if callable(recorder):
+            recorder(waited)
+        return waited
+
+    def _emit_gui_log(self, line: str) -> None:
+        emitter = getattr(self._context, "emit_gui_log", None)
+        if callable(emitter):
+            try:
+                emitter(line)
+            except Exception:
+                pass
+
+    def ensure_ready(self) -> bool:
+        """Suspend in place if input channel is offline; resume on reconnect or halt on timeout."""
+        if self._ready_fn is None or self._ready_fn():
+            return True
+        if self._clock.stopping():
+            raise Stopped
+        self._journal("input_suspended", reason="input_channel_disconnected", message=INPUT_DISCONNECTED_PROMPT)
+        self._emit_gui_log(f"[输入挂起] {INPUT_DISCONNECTED_PROMPT}")
+        began = self._wall_monotonic()
+        while True:
+            if self._clock.stopping():
+                self._record_suspended(began)
+                raise Stopped
+            if self._ready_fn():
+                waited = self._record_suspended(began)
+                self._journal("input_resumed", waited_s=round(waited, 2))
+                self._emit_gui_log(f"[输入恢复] 输入通道已恢复（等待 {int(round(waited))}s），自动继续")
+                if self._on_resume is not None:
+                    self._on_resume()
+                return True
+            waited = max(0.0, self._wall_monotonic() - began)
+            if waited >= self._timeout_s:
+                self._record_suspended(began)
+                self._journal("input_suspend_timeout", waited_s=round(waited, 2))
+                self._emit_gui_log("[安全停机] 无障碍已断开超过等待时限，已安全停机（未重启游戏）")
+                raise FaultError(Fault.INPUT, "input_channel_timeout")
+            step = min(self._poll_s, max(0.01, self._timeout_s - waited))
+            self._wait_sleep(step)
+
+
+__all__ = [
+    "DEFAULT_INPUT_WAIT_POLL_S",
+    "DEFAULT_INPUT_WAIT_TIMEOUT_S",
+    "INPUT_DISCONNECTED_PROMPT",
+    "InputChannelGuard",
+    "input_ready_of",
+    "is_input_channel_ready",
+    "make_host_clock",
+]

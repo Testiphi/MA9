@@ -49,6 +49,7 @@ class Fault(str, Enum):
     SPENDING = "spending"            # The next input might have cost something.
     WALLET = "wallet"                # The balance really dropped.
     START_UNKNOWN = "start_unknown"  # A race may or may not have been started.
+    INPUT = "input"                  # Input channel disconnected; suspend-wait only, never restart client.
     HOST = "host"                    # Our own storage failed, so nothing can be recorded reliably.
     BUG = "bug"                      # An exception in our code.
 
@@ -143,6 +144,8 @@ LADDERS: Mapping[Fault, tuple[Rung, ...]] = {
     Fault.SPENDING: (Rung(Step.RESTART, 3, DAY, (2,)), Rung(Step.PARK_DAY, 3, 7 * DAY), Rung(Step.HALT)),
     # The ledger keeps every other start locked, so there is nothing left to do without a person.
     Fault.START_UNKNOWN: HALT,
+    # Input channel offline (Accessibility/Shizuku disconnected): never restart the game client.
+    Fault.INPUT: HALT,
     Fault.BUG: (Rung(Step.RETRY, 1, HOUR, (5,)), Rung(Step.RESTART, 1, 6 * HOUR), Rung(Step.PARK_DAY, 3, 7 * DAY),
                 Rung(Step.HALT)),
     Fault.WALLET: HALT,
@@ -152,7 +155,7 @@ LADDERS: Mapping[Fault, tuple[Rung, ...]] = {
 SHARED = frozenset({Fault.CLIENT, Fault.SESSION})
 ACCOUNT = "*|"   # How the budgets of these begin. Those of a job begin with its name.
 # Coming back to a menu does not undo these, and no later success may cover them.
-HARD = frozenset({Fault.WALLET, Fault.SPENDING, Fault.SESSION, Fault.HOST})
+HARD = frozenset({Fault.WALLET, Fault.SPENDING, Fault.SESSION, Fault.HOST, Fault.INPUT})
 # With a start that is not accounted for. Every look only watches, and the waits outlast any race.
 LOOK_AGAIN = (Rung(Step.RETRY, 5, 6 * HOUR, (10, 60, 300, 600, 1200)), *HALT)
 # When a race is already proven FINISHED on disk, allow at most one clean client restart after read-only retries.

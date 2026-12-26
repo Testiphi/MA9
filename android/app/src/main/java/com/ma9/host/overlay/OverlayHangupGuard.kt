@@ -55,7 +55,9 @@ internal class OverlayHangupGuard(
     }
 
     fun onRunStateChanged(state: HostRunState) {
-        val active = state == HostRunState.RUNNING || state == HostRunState.PAUSED
+        val active = state == HostRunState.RUNNING ||
+            state == HostRunState.PAUSED ||
+            state == HostRunState.WAITING_INPUT
         if (active) {
             if (!monitoring) {
                 monitoring = true
@@ -79,7 +81,10 @@ internal class OverlayHangupGuard(
         val threshold = prefs.lowBatteryStopPct
         if (threshold <= 0 || triggeredForCurrentRun) return
         val state = EmergencyStopBus.currentState()
-        if (state != HostRunState.RUNNING && state != HostRunState.PAUSED) return
+        if (state != HostRunState.RUNNING &&
+            state != HostRunState.PAUSED &&
+            state != HostRunState.WAITING_INPUT
+        ) return
 
         val snap = readBatteryStatus()
         if (snap.levelPct in 1..threshold && !snap.isCharging) {

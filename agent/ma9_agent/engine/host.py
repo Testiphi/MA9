@@ -20,16 +20,13 @@ from ..mp_event_screen import LIMITS
 from ..mp_stats import parse_top_bar_currencies
 from ..selection_runtime import frame_of, ocr_roi, read_ocr_region
 from ..viewport import full_frame_roi
-from .campaign import Campaign, Plan, SystemClock, game_day
-from .classic_selection import (
-    advance_classic_fuel,
-    build_classic_strategy_and_ranks,
-    choose_classic_car,
-    switch_detail_touchdrive_on,
-)
+from .campaign import Campaign, Plan, game_day
+from .classic_selection import (advance_classic_fuel, build_classic_strategy_and_ranks, choose_classic_car,
+                                switch_detail_touchdrive_on)
 from .daily_flow import DailyJob, Hooks, Played
 from .evidence import Car, Observation, Risk, Sighting, Vote
 from .gateway import Gateway, Observer, Stopped
+from .input_guard import InputChannelGuard, make_host_clock
 from .ledger import ARMED, FINISHED, Balance, LedgerError, StartBlocked, StartLedger
 from .loot_flow import LootJob
 from .loot_host import LootHost
@@ -62,7 +59,7 @@ class Journal:
         except OSError:
             pass
         if self.log and event in ("job", "job_end", "recover", "idle", "campaign_end", "relocated", "veto",
-                                  "uncredited", "guarded"):
+                                  "uncredited", "guarded", "input_suspended", "input_resumed", "input_suspend_timeout"):
             self.log(line)
 
 
@@ -75,7 +72,7 @@ class Host:
         self.root, self.data_root = session_roots(context, Path(root))
         self.folder = Path(folder or self.data_root / "debug/engine")
         self.registry = registry
-        self.clock = SystemClock(self.stopping)
+        self.clock = make_host_clock(context, self.stopping)
         self.journal = Journal(self.folder / "journal.jsonl", log)
         self.ledger = StartLedger(self.folder / "starts.jsonl", self.clock.wall)
         self.catalog = registry.catalog_for(
@@ -87,9 +84,10 @@ class Host:
         self._last_client = None
         self.observer = Observer(
             self.capture, self.read, self.catalog, self.clock, self.stopping,
-            roi=self.read_part,
-            batch_roi=self.read_roi_batch,
-            roi_provider=DEFAULT_ROI_PROVIDER,
+            roi=self.read_part, batch_roi=self.read_roi_batch, roi_provider=DEFAULT_ROI_PROVIDER,
+        )
+        self.input_guard = InputChannelGuard(
+            context, self.clock, journal=self.journal, on_resume=self.observer.invalidate_cache,
         )
         self.gateway = Gateway(self.observer, self.tap, self.ledger, journal=self.journal)
 
@@ -99,6 +97,7 @@ class Host:
     def capture(self, _=None):
         if self.stopping():
             raise Stopped
+        self.input_guard.ensure_ready()
         self.shown = frame_of(self.context)
         return self.shown
 
@@ -122,6 +121,7 @@ class Host:
         return read_ocr_region(self.context, frame, roi, model=model, only_rec=True)
 
     def tap(self, x: int, y: int) -> bool:
+        self.input_guard.ensure_ready()
         if self.start_tap_wrapper is not None and self.ledger.in_flight and self.ledger.current.phase == ARMED:
             return bool(self.start_tap_wrapper(lambda: click(self.context, x, y)))
         return click(self.context, x, y)
@@ -154,6 +154,9 @@ class Host:
         done, closing = False, []
         may_restart = lambda: not self.ledger.in_flight or self.ledger.current.phase == FINISHED
         if not may_restart():
+            return False
+        if not self.input_guard.is_ready():
+            self.journal("client_restart", done=False, reason="input_disconnected")
             return False
         has_port = getattr(self.context, "daily_game_port", None) is not None
         ctrl = getattr(getattr(self.context, "tasker", None), "controller", None)
@@ -233,7 +236,7 @@ class RaceHost:
             done = run_td_strategy_race(
                 host.context, doc, hud_reader=reader, enable_aerial_guard=True, smart_drive_fallback=True,
                 join_in_progress=joining, max_duration_s=self.max_race_s, start_timeout_s=75.0, on_enter=entered,
-                verify_settlement=True, capture_fn=host.capture, sleep=host.clock.sleep,
+                verify_settlement=True, capture_fn=host.capture, sleep=host.clock.sleep, monotonic=host.clock.monotonic,
                 on_hud_gap=lambda frame: self._overlay.gap(frame, host.capture, self._gap))
         finally:
             self._overlay.restore()

@@ -3,11 +3,13 @@ package com.ma9.host.input
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.GestureDescription
+import android.content.Intent
 import android.graphics.Path
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import com.ma9.host.runtime.EmergencyStopBus
 import com.ma9.host.runtime.HostRunState
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -27,7 +29,23 @@ class Ma9AccessibilityService : AccessibilityService() {
         var instance: Ma9AccessibilityService? = null
             private set
 
+        private val connectionListeners = CopyOnWriteArrayList<(Boolean) -> Unit>()
+
         fun isConnected(): Boolean = instance != null
+
+        fun addConnectionListener(listener: (Boolean) -> Unit) {
+            connectionListeners.addIfAbsent(listener)
+        }
+
+        fun removeConnectionListener(listener: (Boolean) -> Unit) {
+            connectionListeners.remove(listener)
+        }
+
+        internal fun notifyConnectionChanged(connected: Boolean) {
+            for (listener in connectionListeners) {
+                runCatching { listener(connected) }
+            }
+        }
     }
 
     private val holdLock = Any()
@@ -48,6 +66,7 @@ class Ma9AccessibilityService : AccessibilityService() {
                 flags = flags or AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
             }
         }
+        notifyConnectionChanged(true)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -56,7 +75,16 @@ class Ma9AccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() {
         releaseAllTouches()
-        EmergencyStopBus.triggerStop("accessibility_interrupted")
+        notifyConnectionChanged(isConnected())
+    }
+
+    override fun onUnbind(intent: Intent?): Boolean {
+        releaseAllTouches()
+        if (instance === this) {
+            instance = null
+        }
+        notifyConnectionChanged(false)
+        return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
@@ -64,6 +92,7 @@ class Ma9AccessibilityService : AccessibilityService() {
         if (instance === this) {
             instance = null
         }
+        notifyConnectionChanged(false)
         super.onDestroy()
     }
 
@@ -73,7 +102,10 @@ class Ma9AccessibilityService : AccessibilityService() {
             event.action == KeyEvent.ACTION_DOWN
         ) {
             val state = EmergencyStopBus.currentState()
-            if (state == HostRunState.RUNNING || state == HostRunState.PAUSED) {
+            if (state == HostRunState.RUNNING ||
+                state == HostRunState.PAUSED ||
+                state == HostRunState.WAITING_INPUT
+            ) {
                 releaseAllTouches()
                 EmergencyStopBus.triggerStop("hardware_volume_down")
                 return true

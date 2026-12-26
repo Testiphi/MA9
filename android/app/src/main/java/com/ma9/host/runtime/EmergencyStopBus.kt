@@ -9,7 +9,8 @@ import java.util.concurrent.atomic.AtomicReference
  * Explicit lifecycle states so overlay and MainActivity clearly distinguish:
  *   - IDLE: projection ready, no task running
  *   - RUNNING: task actively executing
- *   - PAUSED: task cooperatively suspended (zero capture/OCR/tap; can resume or stop)
+ *   - PAUSED: task cooperatively suspended by user (zero capture/OCR/tap; can resume or stop)
+ *   - WAITING_INPUT: input channel (Shizuku & Accessibility) disconnected; suspended in place awaiting reconnect
  *   - STOPPING: stop requested, worker thread winding down current step safely
  *   - STOPPED: worker finished after stop/completion, ready to restart immediately
  */
@@ -17,28 +18,42 @@ enum class HostRunState {
     IDLE,
     RUNNING,
     PAUSED,
+    WAITING_INPUT,
     STOPPING,
     STOPPED,
 }
 
 /**
- * Hardware-priority stop & cooperative pause bus shared by:
+ * Hardware-priority stop & cooperative pause/input-suspend bus shared by:
  *   1. Physical Volume-Down key (AccessibilityService + volume-drop observer)
  *   2. Floating overlay Pause / Resume / Stop / Restart controls
  *   3. Persistent notification Stop action & MainActivity controls
- *   4. Python CallableDevicePort.stopping() / waitIfPausedOrStopping() callbacks
+ *   4. InputChannelSuspendController (graceful suspend when all input channels disconnect)
+ *   5. Python CallableDevicePort.stopping() / waitIfPausedOrStopping() callbacks
  */
 object EmergencyStopBus {
     private val stopping = AtomicBoolean(false)
     private val paused = AtomicBoolean(false)
+    private val waitingInput = AtomicBoolean(false)
     private val stateRef = AtomicReference(HostRunState.IDLE)
     private val pauseLock = Object()
     private val inputEpoch = AtomicLong()
 
+    @Volatile
+    internal var clockMs: () -> Long = { System.nanoTime() / 1_000_000L }
+
+    private var accumulatedSuspendedMs: Long = 0L
+    private var suspendedStartMs: Long = -1L
+
     // The frame must originate in this run and uninterrupted RUNNING interval.
     fun captureEpoch(): Long {
         val epoch = inputEpoch.get()
-        return if (stateRef.get() == HostRunState.RUNNING && !paused.get() && !stopping.get()) epoch else -1L
+        return if (
+            stateRef.get() == HostRunState.RUNNING &&
+            !paused.get() &&
+            !waitingInput.get() &&
+            !stopping.get()
+        ) epoch else -1L
     }
 
     fun inputStillCurrent(capturedAt: Long): Boolean = capturedAt >= 0L && capturedAt == captureEpoch()
@@ -61,6 +76,26 @@ object EmergencyStopBus {
 
     fun isPaused(): Boolean = paused.get() && !stopping.get()
 
+    fun isWaitingForInput(): Boolean = waitingInput.get() && !stopping.get()
+
+    fun totalSuspendedMillis(): Long = synchronized(pauseLock) {
+        val live = if (suspendedStartMs >= 0L) (clockMs() - suspendedStartMs).coerceAtLeast(0L) else 0L
+        accumulatedSuspendedMs + live
+    }
+
+    private fun startSuspendClockLocked() {
+        if (suspendedStartMs < 0L) {
+            suspendedStartMs = clockMs()
+        }
+    }
+
+    private fun finishSuspendClockLocked() {
+        if (suspendedStartMs >= 0L) {
+            accumulatedSuspendedMs += (clockMs() - suspendedStartMs).coerceAtLeast(0L)
+            suspendedStartMs = -1L
+        }
+    }
+
     fun resetForNewRun() {
         reset()
         setState(HostRunState.RUNNING, null)
@@ -69,62 +104,144 @@ object EmergencyStopBus {
     fun reset() {
         inputEpoch.incrementAndGet()
         lastReason = null
-        paused.set(false)
-        stopping.set(false)
         synchronized(pauseLock) {
+            paused.set(false)
+            waitingInput.set(false)
+            stopping.set(false)
+            accumulatedSuspendedMs = 0L
+            suspendedStartMs = -1L
             pauseLock.notifyAll()
         }
     }
 
     fun markIdle() {
-        paused.set(false)
-        stopping.set(false)
+        synchronized(pauseLock) {
+            paused.set(false)
+            waitingInput.set(false)
+            stopping.set(false)
+            finishSuspendClockLocked()
+            pauseLock.notifyAll()
+        }
         setState(HostRunState.IDLE, null)
     }
 
     fun markStopped(reason: String? = null) {
-        paused.set(false)
+        synchronized(pauseLock) {
+            paused.set(false)
+            waitingInput.set(false)
+            finishSuspendClockLocked()
+            pauseLock.notifyAll()
+        }
         setState(HostRunState.STOPPED, reason)
     }
 
     fun pause(reason: String = "user_pause"): Boolean {
-        if (stopping.get() || stateRef.get() != HostRunState.RUNNING) {
-            return false
+        val transitioned = synchronized(pauseLock) {
+            if (stopping.get() || stateRef.get() != HostRunState.RUNNING) {
+                false
+            } else if (paused.compareAndSet(false, true)) {
+                inputEpoch.incrementAndGet()
+                startSuspendClockLocked()
+                true
+            } else {
+                false
+            }
         }
-        if (paused.compareAndSet(false, true)) {
-            inputEpoch.incrementAndGet()
+        if (transitioned) {
             setState(HostRunState.PAUSED, reason)
-            return true
         }
-        return false
+        return transitioned
     }
 
     fun resume(reason: String = "user_resume"): Boolean {
-        if (stopping.get()) return false
-        if (paused.compareAndSet(true, false)) {
-            setState(HostRunState.RUNNING, reason)
-            synchronized(pauseLock) {
-                pauseLock.notifyAll()
+        val nextState: HostRunState? = synchronized(pauseLock) {
+            if (stopping.get()) {
+                null
+            } else if (paused.compareAndSet(true, false)) {
+                if (waitingInput.get()) {
+                    HostRunState.WAITING_INPUT
+                } else {
+                    finishSuspendClockLocked()
+                    pauseLock.notifyAll()
+                    HostRunState.RUNNING
+                }
+            } else {
+                null
             }
+        }
+        if (nextState != null) {
+            setState(nextState, reason)
             return true
         }
         return false
     }
 
     /**
+     * Suspend execution in place when both Shizuku and Accessibility input channels are offline.
+     * Invalidates active capture epochs so pre-disconnect frames cannot dispatch input after reconnect.
+     */
+    fun suspendForInputDisconnect(reason: String = "input_channel_disconnected"): Boolean {
+        val transitioned = synchronized(pauseLock) {
+            if (stopping.get() || stateRef.get() != HostRunState.RUNNING || paused.get()) {
+                false
+            } else if (waitingInput.compareAndSet(false, true)) {
+                inputEpoch.incrementAndGet()
+                startSuspendClockLocked()
+                true
+            } else {
+                false
+            }
+        }
+        if (transitioned) {
+            setState(HostRunState.WAITING_INPUT, reason)
+        }
+        return transitioned
+    }
+
+    /**
+     * Resume automatically once an input channel reconnects. Never overrides a user-initiated PAUSED state.
+     */
+    fun resumeFromInputDisconnect(reason: String = "input_channel_recovered"): Boolean {
+        val resumedToRunning = synchronized(pauseLock) {
+            if (stopping.get()) {
+                false
+            } else if (waitingInput.compareAndSet(true, false)) {
+                if (!paused.get()) {
+                    finishSuspendClockLocked()
+                    pauseLock.notifyAll()
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        }
+        if (resumedToRunning) {
+            setState(HostRunState.RUNNING, reason)
+        }
+        return resumedToRunning
+    }
+
+    /**
      * Called by Python worker thread before capture/OCR/tap/sleep.
-     * Suspends cleanly with zero CPU while PAUSED; wakes immediately on resume() or triggerStop().
+     * Suspends cleanly with zero CPU while PAUSED or WAITING_INPUT; wakes immediately on resume() or triggerStop().
      * Returns true if stop has been requested.
      */
-    fun waitIfPausedOrStopping(): Boolean {
+    fun waitIfPausedOrStopping(): Boolean = waitIfPausedOrStopping(null)
+
+    fun waitIfPausedOrStopping(onWaitTick: (() -> Unit)?): Boolean {
         if (stopping.get()) return true
-        if (!paused.get()) return false
-        synchronized(pauseLock) {
-            while (paused.get() && !stopping.get()) {
-                try {
-                    pauseLock.wait(250L)
-                } catch (_: InterruptedException) {
-                    return true
+        while ((paused.get() || waitingInput.get()) && !stopping.get()) {
+            onWaitTick?.invoke()
+            if ((!paused.get() && !waitingInput.get()) || stopping.get()) break
+            synchronized(pauseLock) {
+                if ((paused.get() || waitingInput.get()) && !stopping.get()) {
+                    try {
+                        pauseLock.wait(200L)
+                    } catch (_: InterruptedException) {
+                        return true
+                    }
                 }
             }
         }
@@ -133,12 +250,20 @@ object EmergencyStopBus {
 
     fun triggerStop(reason: String = "user_stop") {
         lastReason = reason
-        val firstTrigger = !stopping.getAndSet(true)
-        paused.set(false)
+        val firstTrigger: Boolean
+        val prevState: HostRunState
         synchronized(pauseLock) {
+            firstTrigger = !stopping.getAndSet(true)
+            paused.set(false)
+            waitingInput.set(false)
+            finishSuspendClockLocked()
+            prevState = stateRef.get()
             pauseLock.notifyAll()
         }
-        if (stateRef.get() == HostRunState.RUNNING || stateRef.get() == HostRunState.PAUSED) {
+        if (prevState == HostRunState.RUNNING ||
+            prevState == HostRunState.PAUSED ||
+            prevState == HostRunState.WAITING_INPUT
+        ) {
             setState(HostRunState.STOPPING, reason)
         }
         if (firstTrigger) {

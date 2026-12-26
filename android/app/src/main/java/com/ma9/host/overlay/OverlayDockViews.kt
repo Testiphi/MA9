@@ -11,6 +11,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.ma9.host.runtime.HostRunState
+import com.ma9.host.runtime.InputChannelSuspendController
 
 /**
  * The two collapsed floating overlay representations:
@@ -168,11 +169,15 @@ internal class CompactPillView(
         val dotHex = when (state) {
             HostRunState.IDLE -> OverlayTheme.STATE_IDLE
             HostRunState.RUNNING -> OverlayTheme.STATE_RUNNING
-            HostRunState.PAUSED -> OverlayTheme.STATE_PAUSED
+            HostRunState.PAUSED, HostRunState.WAITING_INPUT -> OverlayTheme.STATE_PAUSED
             HostRunState.STOPPING -> "#FFFB923C"
             HostRunState.STOPPED -> OverlayTheme.STATE_STOPPED
         }
         statusDot.background = OverlayTheme.circleBg(context, dotHex)
+        statusText.maxWidth = OverlayTheme.dp(
+            context,
+            if (state == HostRunState.WAITING_INPUT) 220f else 108f,
+        )
         statusText.text = formatCompactText(state, detail, taskLabel, queueIndex, queueTotal, checkedCount)
 
         when (state) {
@@ -226,6 +231,13 @@ internal class CompactPillView(
                 primaryIcon.setImageDrawable(
                     VectorGlyphDrawable(context, OverlayIcon.PLAY, "#FFFFFFFF", sizeDp = 13f),
                 )
+                stopBtn.visibility = View.VISIBLE
+                stopBtn.isEnabled = true
+                stopBtn.alpha = 1f
+            }
+
+            HostRunState.WAITING_INPUT -> {
+                primaryBtn.visibility = View.GONE
                 stopBtn.visibility = View.VISIBLE
                 stopBtn.isEnabled = true
                 stopBtn.alpha = 1f
@@ -286,6 +298,7 @@ internal class CompactPillView(
                 }
             }
             HostRunState.PAUSED -> "暂停 · ${taskLabel.ifEmpty { cleaned.ifEmpty { "等待继续" } }}"
+            HostRunState.WAITING_INPUT -> InputChannelSuspendController.CAPSULE_PROMPT_ZH
             HostRunState.STOPPING -> "停止中..."
             HostRunState.STOPPED -> cleaned.ifEmpty { "已停止" }
         }
@@ -353,14 +366,14 @@ internal class DockBallView(
         val ringHex = when (state) {
             HostRunState.IDLE -> OverlayTheme.BORDER_PILL
             HostRunState.RUNNING -> OverlayTheme.STATE_RUNNING
-            HostRunState.PAUSED -> OverlayTheme.STATE_PAUSED
+            HostRunState.PAUSED, HostRunState.WAITING_INPUT -> OverlayTheme.STATE_PAUSED
             HostRunState.STOPPING -> "#FFFB923C"
             HostRunState.STOPPED -> OverlayTheme.STATE_STOPPED
         }
         val dotHex = when (state) {
             HostRunState.IDLE -> OverlayTheme.STATE_IDLE
             HostRunState.RUNNING -> OverlayTheme.STATE_RUNNING
-            HostRunState.PAUSED -> OverlayTheme.STATE_PAUSED
+            HostRunState.PAUSED, HostRunState.WAITING_INPUT -> OverlayTheme.STATE_PAUSED
             HostRunState.STOPPING -> "#FFFB923C"
             HostRunState.STOPPED -> OverlayTheme.STATE_STOPPED
         }
@@ -369,6 +382,7 @@ internal class DockBallView(
         labelView.text = when {
             state == HostRunState.RUNNING && queueTotal > 1 && queueIndex > 0 -> "$queueIndex/$queueTotal"
             state == HostRunState.PAUSED -> "暂停"
+            state == HostRunState.WAITING_INPUT -> "断连"
             else -> "M9"
         }
         labelView.textSize = if (labelView.text.length >= 3) 10f else 11.5f

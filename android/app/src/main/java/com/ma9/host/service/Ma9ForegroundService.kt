@@ -12,18 +12,23 @@ import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.media.AudioManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.ma9.host.Ma9Application
 import com.ma9.host.R
 import com.ma9.host.capture.ScreenCaptureManager
 import com.ma9.host.input.InputBackend
+import com.ma9.host.input.Ma9AccessibilityService
 import com.ma9.host.ocr.RapidOcrEngine
 import com.ma9.host.overlay.FloatingOverlayController
+import com.ma9.host.overlay.OverlayDiagnosticSummary
 import com.ma9.host.runtime.AssetBundleExtractor
 import com.ma9.host.runtime.EmergencyStopBus
 import com.ma9.host.runtime.HostRunState
+import com.ma9.host.runtime.InputChannelSuspendController
 import com.ma9.host.runtime.OverlayConfigStore
 import com.ma9.host.runtime.PythonBridge
 import com.ma9.host.runtime.LootRunLedger
@@ -165,6 +170,7 @@ class Ma9ForegroundService : Service() {
             "main_activity_stop" -> "主界面停止键"
             "notification_stop" -> "通知栏停止键"
             "accessibility_interrupted" -> "无障碍中断"
+            InputChannelSuspendController.REASON_TIMEOUT -> InputChannelSuspendController.TIMEOUT_STOP_ZH
             "service_shutdown", "service_destroyed" -> "服务关闭"
             null, "" -> "用户停止"
             else -> if (reason.startsWith("低电量保护(")) reason else reason
@@ -221,14 +227,29 @@ class Ma9ForegroundService : Service() {
     private lateinit var captureManager: ScreenCaptureManager
     private lateinit var overlayController: FloatingOverlayController
     private lateinit var sandbox: AssetBundleExtractor.SandboxDirs
+    private lateinit var inputSuspendController: InputChannelSuspendController
     private var ocrEngine: RapidOcrEngine? = null
     private val inputBackend: InputBackend
         get() = Ma9Application.inputRouter
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     private val worker: ExecutorService = Executors.newSingleThreadExecutor()
     private val configExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val runningFlag = AtomicBoolean(false)
     @Volatile private var cycleFinish: AtomicBoolean? = null
+    @Volatile private var lastStopReason: String = ""
+
+    private val inputWatchdogRunnable: Runnable = object : Runnable {
+        override fun run() {
+            if (!::inputSuspendController.isInitialized) return
+            if (EmergencyStopBus.currentState() == HostRunState.WAITING_INPUT) {
+                inputSuspendController.evaluateNow()
+                if (EmergencyStopBus.currentState() == HostRunState.WAITING_INPUT) {
+                    mainHandler.postDelayed(this, 1000L)
+                }
+            }
+        }
+    }
 
     @Volatile
     private var activeTaskId: String? = null
@@ -258,7 +279,10 @@ class Ma9ForegroundService : Service() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action != VOLUME_CHANGED_ACTION) return
             val state = EmergencyStopBus.currentState()
-            if (state != HostRunState.RUNNING && state != HostRunState.PAUSED) return
+            if (state != HostRunState.RUNNING &&
+                state != HostRunState.PAUSED &&
+                state != HostRunState.WAITING_INPUT
+            ) return
             val stream = intent.getIntExtra(EXTRA_VOLUME_STREAM_TYPE, -1)
             if (stream != AudioManager.STREAM_MUSIC && stream != AudioManager.STREAM_RING) return
             val newVol = intent.getIntExtra(EXTRA_VOLUME_STREAM_VALUE, -1)
@@ -273,19 +297,31 @@ class Ma9ForegroundService : Service() {
         val taskLbl = currentActiveLabel().ifEmpty { lastTaskLabelCache }
         when (newState) {
             HostRunState.PAUSED -> {
+                mainHandler.removeCallbacks(inputWatchdogRunnable)
                 runCatching { inputBackend.releaseAll() }
                 val msg = "已暂停：$taskLbl（点▶继续或■停止）"
                 publishState(HostRunState.PAUSED, msg)
                 broadcastLog("[暂停] $msg")
             }
+            HostRunState.WAITING_INPUT -> {
+                runCatching { inputBackend.releaseAll() }
+                publishState(HostRunState.WAITING_INPUT, InputChannelSuspendController.CAPSULE_PROMPT_ZH)
+                mainHandler.removeCallbacks(inputWatchdogRunnable)
+                mainHandler.postDelayed(inputWatchdogRunnable, 1000L)
+            }
             HostRunState.RUNNING -> {
+                mainHandler.removeCallbacks(inputWatchdogRunnable)
                 if (detail == "user_resume") {
                     val msg = "已恢复运行：$taskLbl"
                     publishState(HostRunState.RUNNING, msg)
                     broadcastLog("[继续] $msg")
+                } else if (detail == InputChannelSuspendController.REASON_RECOVERED) {
+                    val msg = "输入通道已恢复：$taskLbl"
+                    publishState(HostRunState.RUNNING, msg)
                 }
             }
             HostRunState.STOPPING -> {
+                mainHandler.removeCallbacks(inputWatchdogRunnable)
                 captureManager.cancelPendingCapture()
                 runCatching { inputBackend.releaseAll() }
                 val why = reasonLabelOf(detail)
@@ -294,10 +330,12 @@ class Ma9ForegroundService : Service() {
                 broadcastLog("[停止中] 收到「$why」停止指令，正在安全收尾...")
             }
             HostRunState.STOPPED -> {
+                mainHandler.removeCallbacks(inputWatchdogRunnable)
                 val msg = detail ?: "已停止（点↻重开 $lastTaskLabelCache）"
                 publishState(HostRunState.STOPPED, msg)
             }
             HostRunState.IDLE -> {
+                mainHandler.removeCallbacks(inputWatchdogRunnable)
                 val msg = detail ?: "就绪（点击 ☰ MA9 展开全量悬浮控制台）"
                 publishState(HostRunState.IDLE, msg)
             }
@@ -305,8 +343,20 @@ class Ma9ForegroundService : Service() {
     }
 
     private val shizukuStatusListener: () -> Unit = {
+        if (::inputSuspendController.isInitialized) {
+            inputSuspendController.onChannelStateChanged()
+        }
         if (::overlayController.isInitialized) {
             overlayController.restoreAfterDialog()
+            overlayController.refreshEnvironmentBadges()
+        }
+    }
+
+    private val a11yConnectionListener: (Boolean) -> Unit = { _ ->
+        if (::inputSuspendController.isInitialized) {
+            inputSuspendController.onChannelStateChanged()
+        }
+        if (::overlayController.isInitialized) {
             overlayController.refreshEnvironmentBadges()
         }
     }
@@ -328,6 +378,11 @@ class Ma9ForegroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
+        inputSuspendController = InputChannelSuspendController(
+            isInputReady = { inputBackend.isReady() },
+            releaseInputs = { runCatching { inputBackend.releaseAll() } },
+            onLog = { line -> broadcastLog(line) },
+        )
         captureManager = ScreenCaptureManager(this) {
             if (isProjectionReady) {
                 isProjectionReady = false
@@ -428,12 +483,22 @@ class Ma9ForegroundService : Service() {
                 }
 
                 override fun isProjectionReady(): Boolean = isProjectionReady
+
+                override fun buildDiagnosticSummary(): String =
+                    OverlayDiagnosticSummary.buildForAndroidHost(
+                        context = this@Ma9ForegroundService,
+                        captureManager = captureManager,
+                        dataRoot = File(dataRootPath()),
+                        lastStopReason = lastStopReason,
+                        recentLogs = getRecentLogs(),
+                    )
             },
         )
         EmergencyStopBus.addStateListener(stateBusListener)
         Ma9Application.shizukuBackend.addStatusListener(shizukuStatusListener)
         Ma9Application.shizukuBackend.addDiagListener(shizukuDiagListener)
         Ma9Application.inputRouter.addDiagListener(shizukuDiagListener)
+        Ma9AccessibilityService.addConnectionListener(a11yConnectionListener)
         addLogListener(overlayLogListener)
         registerVolumeDropFallback()
     }
@@ -550,10 +615,22 @@ class Ma9ForegroundService : Service() {
     private fun togglePauseOrResume() {
         when (EmergencyStopBus.currentState()) {
             HostRunState.RUNNING -> EmergencyStopBus.pause("user_pause")
-            HostRunState.PAUSED -> EmergencyStopBus.resume("user_resume")
+            HostRunState.PAUSED -> {
+                EmergencyStopBus.resume("user_resume")
+                inputSuspendController.evaluateNow()
+            }
+            HostRunState.WAITING_INPUT -> {
+                if (!inputSuspendController.evaluateNow()) {
+                    broadcastLog("[输入挂起] ${InputChannelSuspendController.CAPSULE_PROMPT_ZH}")
+                }
+            }
             else -> Unit
         }
     }
+
+    private fun taskRequiresInput(taskId: String, params: JSONObject): Boolean =
+        taskId !in setOf("screen_probe", "latency_probe", "webhook_test") &&
+            params.optString("mode") != "inspect"
 
     private fun restartLastTask() {
         if (lastQueue.isEmpty()) {
@@ -643,6 +720,7 @@ class Ma9ForegroundService : Service() {
             val hint = when (curState) {
                 HostRunState.STOPPING -> "上一任务正在收尾，请稍候 1 秒后再点"
                 HostRunState.PAUSED -> "当前任务已暂停，请先点「继续」或「停止」"
+                HostRunState.WAITING_INPUT -> "当前任务正在等待无障碍恢复，请重新开启无障碍或先点「停止」"
                 else -> "当前「${currentActiveLabel()}」正在运行，请先停止后再切任务"
             }
             broadcastLog("[宿主] $hint")
@@ -662,6 +740,7 @@ class Ma9ForegroundService : Service() {
         val finishSignal = if (cycleRequest?.optString("mode") == "race") AtomicBoolean(false) else null
         cycleFinish = finishSignal
         EmergencyStopBus.resetForNewRun()
+        inputSuspendController.beginRun(taskRequiresInput(queueCopy[0].taskId, queueCopy[0].params))
 
         val startLabel = currentActiveLabel()
         publishState(HostRunState.RUNNING, "运行中：$startLabel")
@@ -750,11 +829,15 @@ class Ma9ForegroundService : Service() {
                     val loot = if (live && item.taskId == "daily_loot") {
                         LootRunLedger(params.optInt("rounds", 1), overlayController::recordLootProgress)
                     } else null
+                    val requiresInput = taskRequiresInput(item.taskId, params)
+                    inputSuspendController.beginRun(requiresInput)
                     val bridge = PythonBridge(
                         sandbox = sandbox,
                         captureManager = captureManager,
                         ocrEngine = engine,
                         inputBackend = inputBackend,
+                        requiresInput = requiresInput,
+                        inputSuspendController = inputSuspendController,
                         overlayDisplayBoundsProvider = { overlayController.getOverlayBoundsInDisplay() },
                         overlayStealthSetter = { stealth -> overlayController.setCaptureStealth(stealth) },
                         onLootConfirmed = { session, rounds, coins, rate ->
@@ -800,19 +883,24 @@ class Ma9ForegroundService : Service() {
 
                     if (wasStopped) {
                         val stopWhy = EmergencyStopBus.lastReason
+                        val reasonZh = reasonLabelOf(stopWhy)
+                        lastStopReason = reasonZh
                         rotationEmergency = true
                         rotationStopReason = stopWhy ?: "user_stop"
                         runCatching { rotation?.callAttr("emergency_stop", rotationStopReason) }
-                        finalDetail = "已停止（${reasonLabelOf(stopWhy)}）· 点↻可重开"
+                        finalDetail = "已停止（$reasonZh）· 点↻可重开"
                         broadcastLog("[已停止] $stepLabel · $finalDetail")
-                        if (item.taskId != "webhook_test" && stopWhy?.startsWith("低电量保护(") == true) {
+                        val notifyReason = stopWhy?.startsWith("低电量保护(") == true ||
+                            stopWhy == InputChannelSuspendController.REASON_TIMEOUT
+                        if (item.taskId != "webhook_test" && notifyReason) {
                             runCatching {
-                                PythonBridge.notifySafetyStop(sandbox.dataRoot.absolutePath, stopWhy, stepLabel)
+                                PythonBridge.notifySafetyStop(sandbox.dataRoot.absolutePath, reasonZh, stepLabel)
                             }
                         }
                         break
                     }
                     if (!ok) {
+                        lastStopReason = summary
                         rotationEmergency = true
                         rotationStopReason = result.optString("stop_reason").ifBlank { status }
                         runCatching { rotation?.callAttr("emergency_stop", rotationStopReason) }
@@ -842,6 +930,7 @@ class Ma9ForegroundService : Service() {
                         completedSummaries.add("${taskLabelOf(item.taskId, item.params)}：$summary")
                     }
                     broadcastLog("[完成] $stepLabel · $summary")
+                    lastStopReason = ""
                     finalDetail = if (queueCopy.size > 1) {
                         "队列完成（${completedSummaries.size}/${queueCopy.size}）：$summary"
                     } else {
@@ -857,12 +946,17 @@ class Ma9ForegroundService : Service() {
                 runCatching { rotation?.callAttr("emergency_stop", rotationStopReason) }
                 val stepLabel = currentActiveLabel().ifEmpty { lastTaskLabelCache }
                 finalDetail = if (EmergencyStopBus.isStopping()) {
-                    "已停止（${reasonLabelOf(EmergencyStopBus.lastReason)}）· 点↻可重开"
+                    val reasonZh = reasonLabelOf(EmergencyStopBus.lastReason)
+                    lastStopReason = reasonZh
+                    "已停止（$reasonZh）· 点↻可重开"
                 } else {
+                    lastStopReason = "运行异常：$msg"
                     "运行异常：$msg"
                 }
                 broadcastLog("[异常] $stepLabel · $finalDetail")
             } finally {
+                inputSuspendController.endRun()
+                mainHandler.removeCallbacks(inputWatchdogRunnable)
                 runCatching { rotation?.callAttr("close", rotationStopReason, rotationEmergency) }.onFailure {
                     finalDetail = "轮转记录未保存，请核对战绩"
                     broadcastLog("[轮转] $finalDetail")
@@ -1027,6 +1121,7 @@ class Ma9ForegroundService : Service() {
         val title = when (state) {
             HostRunState.RUNNING -> "MA9 运行中 · ${currentActiveLabel()}"
             HostRunState.PAUSED -> "MA9 已暂停 · ${currentActiveLabel()}"
+            HostRunState.WAITING_INPUT -> "MA9 输入通道断开等待恢复"
             HostRunState.STOPPING -> "MA9 正在安全停止..."
             HostRunState.STOPPED -> "MA9 已停止（可重新开始）"
             HostRunState.IDLE -> getString(R.string.notif_running_title)
@@ -1043,15 +1138,22 @@ class Ma9ForegroundService : Service() {
         } else if (state == HostRunState.PAUSED) {
             builder.addAction(android.R.drawable.ic_media_play, "继续", pauseResumeIntent)
             builder.addAction(android.R.drawable.ic_delete, getString(R.string.action_stop), stopIntent)
+        } else if (state == HostRunState.WAITING_INPUT) {
+            builder.addAction(android.R.drawable.ic_delete, getString(R.string.action_stop), stopIntent)
         }
         return builder.build()
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacks(inputWatchdogRunnable)
+        if (::inputSuspendController.isInitialized) {
+            inputSuspendController.endRun()
+        }
         EmergencyStopBus.removeStateListener(stateBusListener)
         Ma9Application.shizukuBackend.removeStatusListener(shizukuStatusListener)
         Ma9Application.shizukuBackend.removeDiagListener(shizukuDiagListener)
         Ma9Application.inputRouter.removeDiagListener(shizukuDiagListener)
+        Ma9AccessibilityService.removeConnectionListener(a11yConnectionListener)
         removeLogListener(overlayLogListener)
         EmergencyStopBus.triggerStop("service_destroyed")
         if (volumeReceiverRegistered) {

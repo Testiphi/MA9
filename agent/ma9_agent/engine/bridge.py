@@ -162,6 +162,15 @@ class _StatusMirror:
             self.popup = str(row.get("reason") or "veto")
             self.phase = "stopped_popup_guard"
             self.log(f"安全门禁拦截 · {row.get('page')}:{row.get('reason')}", level="出现异常")
+        elif ev == "input_suspended":
+            self.phase = "waiting_input"
+            self.log(str(row.get("message") or "无障碍已断开，重新开启后自动继续"), level="已暂停")
+        elif ev == "input_resumed":
+            self.phase = "begin"
+            self.log("输入通道已恢复，自动继续")
+        elif ev == "input_suspend_timeout":
+            self.phase = "stopped_input_timeout"
+            self.log("无障碍已断开超时，已安全停机", level="出现异常")
         elif ev == "campaign_end":
             st = row.get("status")
             self.phase = "stopped" if st == "stopped" else ("completed" if st == "finished" else "stopped_popup_guard")

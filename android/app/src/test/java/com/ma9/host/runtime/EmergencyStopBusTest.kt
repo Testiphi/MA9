@@ -64,4 +64,28 @@ class EmergencyStopBusTest {
         assertFalse(bus.resume())
         assertFalse(bus.inputAllowedSince(bus.captureEpoch()))
     }
+
+    @Test fun inputDisconnectSuspendInvalidatesEpochAndAccumulatesSuspendedMillis() {
+        var now = 5_000L
+        bus.clockMs = { now }
+        try {
+            bus.resetForNewRun()
+            val before = bus.captureEpoch()
+            assertTrue(bus.suspendForInputDisconnect())
+            assertEquals(HostRunState.WAITING_INPUT, bus.currentState())
+            assertEquals(-1L, bus.captureEpoch())
+
+            now += 12_500L
+            assertEquals(12_500L, bus.totalSuspendedMillis())
+            assertTrue(bus.resumeFromInputDisconnect())
+            assertEquals(HostRunState.RUNNING, bus.currentState())
+            assertFalse(bus.inputAllowedSince(before))
+            assertTrue(bus.inputAllowedSince(bus.captureEpoch()))
+
+            now += 5_000L
+            assertEquals(12_500L, bus.totalSuspendedMillis())
+        } finally {
+            bus.clockMs = { System.nanoTime() / 1_000_000L }
+        }
+    }
 }

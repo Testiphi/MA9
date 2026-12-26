@@ -262,6 +262,7 @@ class LootHost:
                 verify_settlement=True,
                 capture_fn=self.host.capture,
                 sleep=self.host.clock.sleep,
+                monotonic=self.host.clock.monotonic,
                 on_hud_gap=lambda frame: self._overlay.gap(frame, self.host.capture, self._gap),
             )
         finally:
