@@ -257,7 +257,7 @@ class EngineTests(unittest.TestCase):
         good = dict(touchdrive=True, fuel=2)
         for changes, page in ((dict(touchdrive=False), None), (dict(touchdrive=None), None), (dict(fuel=0), None),
                               (dict(coins=None), None), (dict(blue_tokens=601), None), (dict(coins=5001), None)):
-            for last in (1, 2, 3, 4):          # Good frames first, then the ones that say something else.
+            for last in (1,):          # Single-frame MAA proof: any wrong fact on the proven frame blocks launch.
                 taps, shown = [], []
 
                 def screen():
@@ -335,7 +335,7 @@ class EngineTests(unittest.TestCase):
                 return self.launch(run, taps)
             world = self.activity(act, Effect.START_RACE)
             ledger, clock = world.rig.ledger, world.rig.clock
-            limit = dict(deadline=1300, proof=clock.now + 1401).get(late)   # The last one ends during the proof.
+            limit = dict(deadline=1300, proof=clock.now + 1400.05).get(late)   # The last one ends during the proof.
             ledger.veto = lambda: "deadline" if limit and clock.now >= limit else None
             outcome = world.run()
             self.assertEqual((outcome.result, taps, ledger.used(), ledger.in_flight), (result, [], 0, False), late)

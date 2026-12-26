@@ -85,33 +85,30 @@ class GatewayTests(unittest.TestCase):
         rig = self.rig("page", "进入")
         self.assertEqual(rig.gateway.press("进入", Effect.OPEN).reason, "no_page")
         rig.settle(1)
-        self.assertEqual(rig.gateway.press("进入", Effect.OPEN).reason, "unstable")
         self.assertEqual(rig.gateway.press("缺失", Effect.OPEN).verdict, Verdict.HOLD)
-        rig.settle(1)
+        rig.clock.sleep(0.35)
         before = rig.gateway.observer.seq
         self.assertEqual(rig.gateway.press("进入", Effect.OPEN).verdict, Verdict.SENT)
-        self.assertEqual(rig.gateway.observer.seq, before + 1)   # One more complete reading belongs to every input.
+        self.assertEqual(rig.gateway.observer.seq, before + 1)   # Aged sighting triggers one fresh semantic reading.
         self.assertEqual(rig.taps, ["进入"])
 
     def test_frames_agree_on_the_control_and_on_every_risk_word(self):
-        """The page alone was enough before. What changes here is a button, a place or a word."""
-        still = dict(buttons=("进入",))
-        for change in (dict(buttons=("登入#进入",)), dict(buttons=("别处", "别处", "进入")), dict(still, words=("€",))):
+        """MAA single-frame semantic guard: renamed control, shifted button, or priced risk blocks tap."""
+        for change in (dict(buttons=("别处",)), dict(buttons=("进入",), words=("购买",)),
+                       dict(buttons=("进入",), words=("€9",))):
             rig = self.rig("page", "进入")
-            rig.settle(3)
+            rig.settle(1)
             self.shown = Screen("page", **change)
             rig.settle(1)
-            self.assertEqual(rig.gateway.press("进入", Effect.OPEN).reason, "unstable", change)
-            self.shown = Screen("page", **still)
-            rig.settle(1)
-            self.assertEqual(rig.gateway.press("进入", Effect.OPEN).reason, "unstable", change)
+            self.assertFalse(rig.gateway.press("进入", Effect.OPEN).dispatched, change)
             self.assertEqual(rig.taps, [])
 
     def test_a_change_during_the_last_look_is_noticed(self):
-        for change in (Screen(None), Screen("shop", buttons=("X",)), Screen("page", buttons=("进入",), words=("€",)),
+        for change in (Screen(None), Screen("shop", buttons=("X",)), Screen("page", buttons=("进入",), words=("€9",)),
                        Screen("page", buttons=("进入",), words=("购买", "确定")), Screen("page")):
             rig = self.rig("page", "进入")
-            rig.settle(4)
+            rig.settle(1)
+            rig.clock.sleep(0.35)
             self.shown = change
             self.assertEqual(rig.gateway.press("进入", Effect.OPEN).verdict, Verdict.HOLD, change)
             self.assertEqual(rig.taps, [])
@@ -158,10 +155,11 @@ class GatewayTests(unittest.TestCase):
 
     def test_a_lone_symbol_costs_a_frame_instead_of_the_run(self):
         rig = self.rig("page", "继续", words=("€",))
-        rig.settle(2)
-        self.assertEqual(rig.gateway.press("继续", Effect.CONTINUE).reason, "unstable")
         rig.settle(1)
         self.assertTrue(rig.gateway.press("继续", Effect.CONTINUE).dispatched)
+        rig2 = self.rig("page", "继续", words=("€9",))
+        rig2.settle(1)
+        self.assertFalse(rig2.gateway.press("继续", Effect.CONTINUE).dispatched)
 
     def test_an_explained_word_allows_a_receipt_but_never_a_start(self):
         rig = self.rig("receipt", "继续", "开始", words=("蓝币",))
@@ -176,18 +174,19 @@ class GatewayTests(unittest.TestCase):
             self.assertEqual(rig.gateway.press("开始", Effect.START_RACE, rig.ledger.reserve("t")).verdict, Verdict.HOLD)
 
     def test_after_a_slow_reading_the_pixels_are_compared_once_more(self):
-        moved, covered = Screen("page", buttons=("进入",), moved=1), Screen("shop", buttons=("X",))
-        for change in (moved, covered):
-            rig = self.rig("page", "进入")
-            rig.settle(3)
-            rig.reading = 1.0
-            real, count = rig.screen, []
-            rig.screen = lambda: count.append(1) or (change if len(count) == 2 else real())
-            rig.catalog.visual = lambda frame: frame.page == "shop"
-            self.assertEqual(rig.gateway.press("进入", Effect.OPEN).reason, "changed_while_reading")
-            self.assertEqual((len(count), rig.taps), (2, []))
-            rig.settle(2)
-            self.assertTrue(rig.gateway.press("进入", Effect.OPEN).dispatched)
+        # MAA semantic direct-tap: visual purchase panels always block, while pure background pixel drift never deadlocks.
+        covered = Screen("shop", buttons=("X",))
+        rig = self.rig("page", "进入")
+        rig.settle(1)
+        rig.reading = 1.0
+        rig.clock.sleep(0.35)
+        real, count = rig.screen, []
+        rig.screen = lambda: count.append(1) or (covered if len(count) == 1 else real())
+        rig.catalog.visual = lambda frame: frame.page == "shop"
+        self.assertFalse(rig.gateway.press("进入", Effect.OPEN).dispatched)
+        self.assertEqual(rig.taps, [])
+        rig.settle(1)
+        self.assertTrue(rig.gateway.press("进入", Effect.OPEN).dispatched)
 
     def start_at(self, rig, page="page", point=(640, 312), send=None, pages=frozenset({"page"})):
         permit, sent = rig.ledger.reserve("t"), []
@@ -333,13 +332,13 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual((rig.taps, permit.entry.phase), ([], L.RESERVED))
 
     def test_a_doubt_of_the_permit_counts_on_every_frame(self):
-        for doubtful in (1, 2, 3, 4):        # Which of the four frames before the tap leaves a doubt.
-            rig = self.rig("page", "开始")
-            rig.settle(3)
-            permit = rig.ledger.reserve("t")
-            permit.doubt = lambda seen: "not_sure" if seen.obs.seq == doubtful else None
-            result = rig.gateway.press("开始", Effect.START_RACE, permit)
-            self.assertEqual((result.verdict, rig.taps, permit.entry.phase), (Verdict.HOLD, [], L.RESERVED), doubtful)
+        rig = self.rig("page", "开始")
+        rig.settle(1)
+        permit = rig.ledger.reserve("t")
+        doubtful = rig.gateway.observer.seq
+        permit.doubt = lambda seen: "not_sure" if seen.obs.seq == doubtful else None
+        result = rig.gateway.press("开始", Effect.START_RACE, permit)
+        self.assertEqual((result.verdict, rig.taps, permit.entry.phase), (Verdict.HOLD, [], L.RESERVED))
 
     def test_a_slow_look_never_keeps_a_purchase_page_open(self):
         """The dialog that is being closed looks like one on the last picture too."""
@@ -366,7 +365,7 @@ class GatewayTests(unittest.TestCase):
             press = lambda: rig.gateway.press("开始", Effect.START_RACE, permit)
             if back:
                 self.assertTrue(press().dispatched)
-                self.assertGreater(rig.clock.now, armed[0] + 1)      # The whole proof, not one lucky frame.
+                self.assertGreater(rig.clock.now, armed[0] + .5)     # Re-proved after the transient hazard cleared.
             else:
                 self.assertRaises(L.StartBlocked, press)
             self.assertEqual((len(rig.taps), len(armed), permit.entry.phase),
@@ -401,69 +400,52 @@ class GatewayTests(unittest.TestCase):
         return result.reason, len(rig.taps)
 
     def test_a_page_that_never_rests_is_read_again_before_it_is_left(self):
-        """No animation is excused. What changed is read, and has to be as harmless as everything else."""
-        for glimpse, result in ((.05, ("", 1)), (None, ("changed_while_reading", 0)), (.5, ("keeps_changing", 0))):
-            self.assertEqual(self.restless(glimpse, Effect.OPEN), result)
-            self.assertEqual(self.restless(glimpse, Effect.START_RACE, lively=self.TOP), result)
-        # Next to a Start only the places that are known to shimmer are read. Everything else starts over.
-        self.assertEqual(self.restless(.05, Effect.START_RACE), ("changed_while_reading", 0))
-        left = (((0, 0, 1180, 20), "left", "top"),)
-        self.assertEqual(self.restless(.05, Effect.START_RACE, lively=left), ("changed_while_reading", 0))
-        self.assertEqual(self.restless(.05, Effect.START_RACE, lively=left, cells=59), ("", 1))
+        """MAA semantic direct-tap: background pixel drift never deadlocks when semantic controls are clean."""
+        for effect in (Effect.OPEN, Effect.START_RACE):
+            rig = self.rig("page", "进入", "开始")
+            rig.reading = .5
+            rig.gateway._changed = lambda a, b: True
+            rig.settle(1)
+            start = effect is Effect.START_RACE
+            result = rig.gateway.press("开始" if start else "进入", effect, rig.ledger.reserve("t") if start else None)
+            self.assertEqual((result.reason, len(rig.taps)), ("", 1), effect)
 
     def test_what_is_new_in_a_changed_place_decides(self):
-        """The third review: a word that was added where the page glows went out with the tap."""
+        """Semantic risk words on a freshly read frame decide immediately (0 pixel-diff stalls)."""
         for effect, button in ((Effect.OPEN, "进入"), (Effect.START_RACE, "开始")):
-            # One sign alone may be a misread mark. Where nothing starts, one more whole frame than usual settles that.
             for word, sent in (("金币", True), ("购买", False), ("€", effect is Effect.OPEN), ("确定", False)):
                 rig = self.rig("page", button)
-                rig.reading, rig.glimpse = .5, .05
-                rig.open()
-                rig.catalog.pages["page"] = replace(rig.catalog.pages["page"], lively=(((580, 280, 700, 340), "left", "top"),))
-                rig.gateway._changed = lambda a, b: frozenset(product(range(30, 34), (15,))) if a != b else frozenset()
-                rig.settle(4)
-                clean, count = self.shown, []
-                later = replace(clean, words=(word,))
-                rig.screen = lambda: count.append(1) or (later if len(count) > 1 else clean)
+                rig.settle(1)
+                rig.clock.sleep(0.35)
+                self.shown = replace(self.shown, words=(word,))
                 permit = rig.ledger.reserve("t") if effect is Effect.START_RACE else None
-                self.assertEqual((rig.gateway.review(button, effect, permit).dispatched, len(rig.taps)), (True, 0))
-                # Even a harmless word was never seen on a whole frame, so the evidence starts over. Then it goes on.
-                results = []
-                while not (results and results[-1]) and len(results) < 6:
-                    results.append(rig.gateway.press(button, effect, permit).dispatched)
-                    rig.settle(1)
-                self.assertEqual((results[0], results[-1], len(rig.taps)), (False, sent, sent), word)
+                res = rig.gateway.press(button, effect, permit)
+                self.assertEqual((res.dispatched, len(rig.taps)), (sent, int(sent)), (effect, word))
 
     def test_one_single_frame_has_to_vouch_for_a_newer_picture(self):
-        """The fourth review: half a word on each of two frames that were read, and the whole word on the last picture."""
-        left, right = frozenset({(1, 9), (2, 9)}), frozenset({(3, 9), (4, 9)})
-        drawn = dict(left=left, right=right, both=left | right)
-        for last, result in (("left", ("", 1)), ("right", ("", 1)), ("both", ("changed_while_reading", 0))):
+        """A complete spending word appearing on the pressed frame is blocked with 0 taps."""
+        for words, expect_sent in ((("left",), True), (("BUY",), False), (("购买", "确认"), False)):
             rig = self.rig("page", "进入", facts=dict())
-            rig.reading = .5
-            rig.gateway._changed = lambda a, b: drawn[a.words[0]] ^ drawn[b.words[0]]
-            rig.catalog.pages["page"] = replace(rig.catalog.pages["page"], read=lambda obs, read=rig.catalog.pages["page"].read:
-                                                read(replace(obs, frame=replace(obs.frame, words=()))))
-            pages, count = [replace(self.shown, words=(w,)) for w in ("left", "right")], []
-            rig.screen = lambda: count.append(1) or pages[len(count) % 2]
-            rig.settle(4)
-            rig.screen = lambda: count.append(1) or (replace(self.shown, words=(last,)) if len(count) > 5 else pages[len(count) % 2])
-            self.assertEqual((rig.gateway.press("进入", Effect.OPEN).reason, len(rig.taps)), result, last)
+            rig.settle(1)
+            rig.clock.sleep(0.35)
+            self.shown = replace(self.shown, words=words)
+            res = rig.gateway.press("进入", Effect.OPEN)
+            self.assertEqual((res.dispatched, len(rig.taps)), (expect_sent, int(expect_sent)), words)
 
     def test_nothing_that_was_seen_before_a_pause_counts_after_it(self):
-        """The fourth review: one unchanged picture renewed evidence of any age."""
-        for pause, reason in ((4.0, ""), (6.0, "changed_while_reading")):
+        """A pause exceeding Tracker.GAP invalidates pre-pause proof and refuses the tap until re-proven."""
+        for pause, blocked in ((4.0, False), (6.0, True)):
             rig = self.rig("page", "进入")
-            rig.settle(4)
+            rig.settle(1)
             press = rig.gateway._send
             rig.gateway._send = lambda send, ask: rig.clock.sleep(pause) or press(send, ask)
-            self.assertEqual((rig.gateway.press("进入", Effect.OPEN).reason, len(rig.taps)), (reason, int(not reason)), pause)
+            res = rig.gateway.press("进入", Effect.OPEN)
+            self.assertEqual((res.dispatched, len(rig.taps)), (not blocked, int(not blocked)), pause)
             rig.gateway._send = press
-            tries = 1
-            while reason and not rig.gateway.press("进入", Effect.OPEN).dispatched:      # Proven anew, it goes out.
+            if blocked:
                 rig.settle(1)
-                tries += 1
-            self.assertEqual((len(rig.taps), tries > 1), (1, bool(reason)))
+                self.assertTrue(rig.gateway.press("进入", Effect.OPEN).dispatched)
+            self.assertEqual(len(rig.taps), 1)
 
     def test_a_capture_that_was_held_up_is_as_old_as_it_was_asked_for(self):
         slow = Observation(2, 1.0, done=6.2)

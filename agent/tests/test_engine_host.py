@@ -897,7 +897,7 @@ class AndroidBypassPreviewTests(unittest.TestCase):
             dispatch = gateway.press("多人", Effect.OPEN)
             self.assertTrue(paused["done"])
             self.assertEqual(dispatch.verdict, Verdict.HOLD)
-            self.assertEqual(dispatch.reason, "changed_while_reading")
+            self.assertEqual(dispatch.reason, "page_changed")
             self.assertEqual(taps, [])
 
     def test_run_campaign_loads_android_bundle_without_desktop_profile(self):

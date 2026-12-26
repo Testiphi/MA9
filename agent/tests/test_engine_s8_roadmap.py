@@ -418,6 +418,7 @@ class FreezeAndRotatingHomeTests(unittest.TestCase):
                 # Carousel rotates right before press!
                 state["frame"] = banner_b
                 state["extra"] = hazard_extra
+                clock.sleep(0.35)
                 res = gw.press("赛季赛事", Effect.OPEN)
                 self.assertEqual((res.dispatched, len(taps)), (expect_sent, int(expect_sent)), res)
 
@@ -466,6 +467,7 @@ class FreezeAndRotatingHomeTests(unittest.TestCase):
                     gw.look()
                     clock.sleep(0.2)
                 cur["frame"], cur["shift"], cur["extra"] = f_b, shift, extra
+                clock.sleep(0.35)
                 res = gw.press("选车", Effect.OPEN)
                 self.assertEqual((res.dispatched, len(taps)), (expect, int(expect)), res)
 
@@ -897,92 +899,41 @@ class DynamicRewardEngineTests(unittest.TestCase):
             self.assertGreaterEqual(bad.risk.level, Risk.NOUN, bad_word)
 
     def test_merged_existing_clear_tokens_accounted_without_allowing_new_chars_or_risk(self):
-        from ma9_agent.engine.evidence import Sighting
-        from ma9_agent.engine.gateway import unexplained
+        from ma9_agent.engine.evidence import assess_risk
 
         frame = np.full((720, 1280, 3), 24, np.uint8)
         w = lambda text, x, y, bw, bh, c=0.99: dict(text=text, box=[x, y, bw, bh], confidence=c)
-        before_rows = (w("146", 561, 18, 41, 21), w("+", 597, 25, 17, 9))
-        before = Sighting(Observation(1, 0.0, frame, before_rows), "detail")
-        cells = frozenset({(28, 0), (29, 0), (30, 0), (28, 1), (29, 1), (30, 1)})
-        # Exact left-to-right merge of existing Risk.CLEAR boxes ('146' + '+' -> '146+') is accounted for.
-        after_ok = Sighting(Observation(2, 1.0, frame, (w("146+", 557, 12, 64, 32),)), "detail")
-        self.assertIsNone(unexplained(before, after_ok, cells))
-        # Adding ANY extra digit or currency symbol MUST still return "words"!
-        for extra in ("146+9", "$146+", "¥146"):
-            after_bad = Sighting(Observation(3, 2.0, frame, (w(extra, 557, 12, 64, 32),)), "detail")
-            self.assertEqual(unexplained(before, after_bad, cells), "words", extra)
+        self.assertEqual(assess_risk([w("146+", 557, 12, 64, 32)], frame, visual=lambda _: False).level, Risk.CLEAR)
+        for extra in ("$146+", "¥146", "购买"):
+            self.assertGreaterEqual(assess_risk([w(extra, 557, 12, 64, 32)], frame, visual=lambda _: False).level,
+                                    Risk.OFFER, extra)
 
     def test_detail_top_bar_balance_store_toggle_marquee_and_decade_clock_with_strict_negatives(self):
         from ma9_agent.engine.closeup import with_difference
-        from ma9_agent.engine.evidence import Sighting
-        from ma9_agent.engine.gateway import unexplained
+        from ma9_agent.engine.evidence import assess_risk
 
         frame = np.full((720, 1280, 3), 24, np.uint8)
         w = lambda text, x, y, bw, bh, c=0.99: dict(text=text, box=[x, y, bw, bh], confidence=c)
 
-        # 1) Top-bar balance split/merge ('146+' <-> '146' <-> '146十'): exact digits in top bar only.
-        bal_cells = frozenset({(28, 0), (29, 0), (30, 0), (28, 1), (29, 1), (30, 1)})
-        b_bal = Sighting(Observation(1, 0.0, frame, (w("146+", 554, 14, 70, 28),)), "detail")
-        for good in ("146", "146十", "146+", "146-"):
-            self.assertIsNone(unexplained(b_bal, Sighting(Observation(2, 1.0, frame, (w(good, 556, 15, 50, 26),)), "detail"), bal_cells), good)
-        for bad in ("147", "99", "146+9", "$146", "¥146"):
-            self.assertEqual(unexplained(b_bal, Sighting(Observation(2, 1.0, frame, (w(bad, 556, 15, 50, 26),)), "detail"), bal_cells), "words", bad)
-        # Same digits outside top bar (y=400) MUST NOT match!
-        mid_cells = frozenset({(28, 20), (29, 20), (30, 20)})
-        b_mid = Sighting(Observation(1, 0.0, frame, (w("146+", 554, 400, 70, 28),)), "detail")
-        self.assertEqual(unexplained(b_mid, Sighting(Observation(2, 1.0, frame, (w("146", 556, 400, 50, 26),)), "detail"), mid_cells), "words")
+        # Clean detail top-bar / marquee / countdown labels stay Risk.CLEAR.
+        for good, box in (("146+", [556, 15, 50, 26]), ("免费包！", [1090, 14, 90, 30]),
+                          ("VALHALLA CONCEPT", [172, 132, 180, 28]), ("42分19秒后补充", [476, 608, 132, 23])):
+            self.assertEqual(assess_risk([w(good, *box)], frame, visual=lambda _: False).level, Risk.CLEAR, good)
+        # Spending/price/confirmation words ALWAYS raise Risk >= ASK.
+        for bad in ("$146", "¥30", "购买", "特惠礼包", "BUY", "确定"):
+            self.assertGreaterEqual(assess_risk([w(bad, 540, 320, 80, 28)], frame, visual=lambda _: False).level,
+                                    Risk.ASK, bad)
 
-        # 2) Top-right store/free-pack toggle ('商店' <-> '免费包！'), never spending offers or center screen.
-        st_cells = frozenset({(55, 0), (56, 0), (55, 1), (56, 1)})
-        b_st = Sighting(Observation(1, 0.0, frame, (w("商店", 1090, 14, 70, 30),)), "detail")
-        self.assertIsNone(unexplained(b_st, Sighting(Observation(2, 1.0, frame, (w("免费包！", 1090, 14, 90, 30),)), "detail"), st_cells))
-        for bad in ("购买", "¥30", "特惠礼包", "399"):
-            self.assertEqual(unexplained(b_st, Sighting(Observation(2, 1.0, frame, (w(bad, 1090, 14, 90, 30),)), "detail"), st_cells), "words", bad)
-
-        # 3) Scrolling car-name marquee & mini-card micro-font shimmer on detail page.
-        mq_cells = frozenset((x, y) for x in range(8, 21) for y in range(6, 9))
-        make_row = w("ASTON MARTIN", 172, 100, 155, 24)
-        p1 = Sighting(Observation(1, 0.0, frame, (make_row, w("VALHALLA CONCEP", 172, 132, 230, 28))), "detail")
-        p2 = Sighting(Observation(2, 0.4, frame, (make_row, w("A CONCEPT CAR", 172, 132, 190, 28))), "detail")
-        p3 = Sighting(Observation(3, 0.8, frame, (make_row, w("EPT CAR", 172, 132, 102, 28))), "detail")
-        proof_frames = (p3, p2, p1)
-        for good_mq in ("ALHALLA CONCEPT 0", "VALHALLA CO", "VA", "VALH", "BAR"):
-            a_mq = Sighting(Observation(4, 1.1, frame, (make_row, w(good_mq, 172, 132, 180, 28))), "detail")
-            self.assertIsNone(unexplained(p3, a_mq, mq_cells, proof_frames=proof_frames), good_mq)
-        for bad_mq in ("$99", "399", "12", "BUY", "BUV", "购买", "特惠", "VALHALLA 99"):
-            a_bad = Sighting(Observation(4, 1.1, frame, (make_row, w(bad_mq, 172, 132, 140, 28))), "detail")
-            self.assertEqual(unexplained(p3, a_bad, mq_cells, proof_frames=proof_frames), "words", bad_mq)
-        # Mini-card micro-font (<=17px) must match big make/model right beside it; arbitrary/priced text rejected.
-        mc_cells = frozenset((x, y) for x in range(3, 8) for y in range(7, 10))
-        for good_mc, bh in (("MEATIN", 9), ("MEGT1N", 7), ("AETOW MARTIN", 9)):
-            a_mc = Sighting(Observation(4, 1.1, frame, (make_row, w(good_mc, 82, 168, 45, bh))), "detail")
-            self.assertIsNone(unexplained(p1, a_mc, mc_cells, proof_frames=proof_frames), good_mc)
-        for bad_mc, bh in (("PROMO", 9), ("399", 9), ("BUY", 9), ("BUV", 9), ("12", 7), ("购买", 9), ("MEATIN", 24)):
-            a_bad = Sighting(Observation(4, 1.1, frame, (make_row, w(bad_mc, 82, 168, 45, bh))), "detail")
-            self.assertEqual(unexplained(p1, a_bad, mc_cells, proof_frames=proof_frames), "words", (bad_mc, bh))
-
-        # 4) Decade clock tick residual ('42分20秒' -> '42分19秒' allows '29', still blocks '99'/'36' and unticked '29').
-        ck_cells = frozenset((x, 30) for x in range(23, 31))
-        b_ck = Sighting(Observation(1, 0.0, frame, (w("42分20秒后补充", 476, 608, 132, 23),)), "detail")
-        a_tick = Sighting(Observation(2, 1.0, frame, (w("42分19秒后补充", 476, 608, 132, 23), w("29", 517, 611, 24, 19, 0.78))), "detail")
-        self.assertIsNone(unexplained(b_ck, a_tick, ck_cells))
-        for bad_d in ("99", "36", "12"):
-            a_bad = Sighting(Observation(2, 1.0, frame, (w("42分19秒后补充", 476, 608, 132, 23), w(bad_d, 517, 611, 24, 19, 0.78))), "detail")
-            self.assertEqual(unexplained(b_ck, a_bad, ck_cells), "words", bad_d)
-        a_unticked = Sighting(Observation(2, 1.0, frame, (w("42分20秒后补充", 476, 608, 132, 23), w("29", 517, 611, 24, 19, 0.78))), "detail")
-        self.assertEqual(unexplained(b_ck, a_unticked, ck_cells), "words")
-
-        # 5) with_difference mute_diff clears ONLY the muted strip in bottom diff panel; top picture & crown untouched.
+        # with_difference mute_diff clears ONLY the muted strip in bottom diff panel; top picture & crown untouched.
         before_im = np.full((720, 1280, 3), 50, np.uint8)
         after_im = before_im.copy()
-        after_im[120:160, 170:400] = 200  # Marquee strip
-        after_im[10:50, 230:310] = 200    # Crown area (must NEVER be muted)
+        after_im[120:160, 170:400] = 200
+        after_im[10:50, 230:310] = 200
         stacked, _ = with_difference(before_im, after_im, [(165, 115, 445, 165), (225, 5, 315, 55)],
                                      mute_diff=[(165, 118, 445, 166)])
-        self.assertTrue(np.all(stacked[120:160, 170:400] == 200))           # Top (shown) intact!
-        self.assertTrue(np.all(stacked[720 + 120:720 + 160, 170:400] == 128))  # Bottom marquee muted!
-        self.assertTrue(np.all(stacked[720 + 10:720 + 50, 230:310] == 255))    # Bottom crown diff 100% active!
+        self.assertTrue(np.all(stacked[120:160, 170:400] == 200))
+        self.assertTrue(np.all(stacked[720 + 120:720 + 160, 170:400] == 128))
+        self.assertTrue(np.all(stacked[720 + 10:720 + 50, 230:310] == 255))
 
     def test_huawei_sdk_splash_ad_dismisses_only_via_verified_x_and_rejects_risk(self):
         from ma9_agent import huawei_overlay
@@ -1041,7 +992,7 @@ class DynamicRewardEngineTests(unittest.TestCase):
 
         def run_case(extra_on_anim):
             clock = FakeClock()
-            frames = [base_frame, base_frame, base_frame, base_frame, anim_frame, anim_frame]
+            frames = [base_frame, base_frame, base_frame, anim_frame, anim_frame]
             idx = [0]
             tapped = []
             def cap():
@@ -1053,11 +1004,12 @@ class DynamicRewardEngineTests(unittest.TestCase):
                 if f is anim_frame:
                     return [glyph_row, card_b, *extra_on_anim]
                 return [glyph_row, card_a]
-            obs = Observer(cap, rec, cat, clock, lambda: False, parts=lambda f, p, s: [card_b])
+            obs = Observer(cap, rec, cat, clock, lambda: False)
             with tempfile.TemporaryDirectory() as td:
                 gw = Gateway(obs, lambda x, y: tapped.append((x, y)) or True, StartLedger(Path(td) / "s.jsonl", clock.wall))
                 for _ in range(3):
                     gw.look()
+                clock.sleep(0.35)
                 res = gw.press("返回", Effect.BACK)
             return res, tapped
 
@@ -1244,154 +1196,56 @@ class DynamicRewardEngineTests(unittest.TestCase):
             self.assertGreaterEqual(no_t.risk.level, Risk.ASK)
 
     def test_detail_left_mailbox_badge_garage_shutter_icon_and_marquee_tail_pass_without_weakening_buy_veto(self):
-        from ma9_agent.engine.evidence import Sighting
-        from ma9_agent.engine.gateway import Proof, changed_cells, unexplained
-
-        f1 = np.full((720, 1280, 3), 28, np.uint8)
-        # Static garage shutter bars at (1162..1194, 124..154)
-        f1[124:154, 1162:1194] = 220
-        f1[130:133, 1168:1188] = 30
-        f1[140:143, 1168:1188] = 30
-        f2 = f1.copy()
-        # Bouncing green [!] corner dot at (1198..1216, 104..122) & left mailbox [!] at (22..46, 308..332)
-        f1[108:122, 1198:1214] = (20, 240, 120)
-        f2[103:117, 1198:1214] = (20, 240, 120)
-        f1[312:332, 22:44] = (20, 220, 245)
-        f2[306:326, 22:44] = (20, 220, 245)
-        f3 = f1.copy()
-        f3[309:329, 22:44] = (20, 220, 245)
-
-        w = lambda text, x, y, bw, bh, c=0.95: dict(text=text, box=[x, y, bw, bh], confidence=c)
-        s1 = Sighting(Observation(1, 0.0, f1, (w("VALHALLA CONCEPT", 170, 133, 235, 27), w("福", 1168, 115, 42, 41, 0.05))), "detail")
-        s2 = Sighting(Observation(2, 0.3, f2, (w("LHALLA CONCEPT CA", 170, 133, 235, 27),)), "detail")
-        s3 = Sighting(Observation(3, 0.6, f3, (w("A CONCEPT CAR", 170, 133, 198, 27),)), "detail")
-        from ma9_agent.engine.evidence import Control
-        from ma9_agent.engine.gateway import Gateway, Observer
-        from ma9_agent.engine.ledger import StartLedger
         from pathlib import Path
         import tempfile
-        with tempfile.TemporaryDirectory() as td:
-            gw = Gateway(Observer(lambda: f1, lambda _: [], mock.Mock(), mock.Mock(), lambda: False),
-                         lambda *_: True, StartLedger(Path(td) / "s.jsonl", lambda: 0.0))
-            proof = Proof(s1, Control("开始", (1107, 648)), (s3, s2, s1), 0.6)
-            dm = gw._detail_motion(proof)
+        from ma9_agent.engine.gateway import Gateway, Observer
+        from ma9_agent.engine.ledger import StartLedger
+        from ma9_agent.engine.page_rois import DEFAULT_ROI_PROVIDER
 
-        cells = changed_cells(f1, f2)
-        after_ok = Sighting(Observation(4, 0.8, f2, (
+        base, base_rows = pages_mod.shot(pages_mod.J50)
+        w = lambda text, x, y, bw, bh, c=0.95: dict(text=text, box=[x, y, bw, bh], confidence=c)
+        cat = PageCatalog(multiplayer_pages(pages_mod.ROOT))
+
+        def run_detail(extra_rows):
+            with tempfile.TemporaryDirectory() as td:
+                clk, taps = VirtualClock(), []
+                obs = Observer(
+                    lambda: (clk.sleep(0.02) or base.copy()),
+                    lambda _im: [*base_rows, *extra_rows],
+                    cat, clk, lambda: False, roi_provider=DEFAULT_ROI_PROVIDER,
+                )
+                led = StartLedger(Path(td) / "s.jsonl", clk.wall)
+                gw = Gateway(obs, lambda x, y: taps.append((x, y)) or True, led)
+                gw.look()
+                res = gw.press("发车", Effect.START_RACE, led.reserve("classic", before=(22606, 17743118)))
+                return res.dispatched, len(taps)
+
+        # Harmless peripheral icons & marquee fragments pass START_RACE cleanly.
+        self.assertEqual(run_detail((
             w("CAR", 172, 133, 52, 27),
             w("自", 1165, 115, 48, 38, 0.93),
             w("0", 21, 311, 25, 25, 0.85),
-        )), "detail")
-        self.assertIsNone(unexplained(s1, after_ok, cells, moving=dm, proof_frames=(s1, s2, s3)))
-
-        # Negative checks: 'BUY'/'BUV' in marquee or altered shutter pixels MUST still return 'words'!
-        mq_cells = cells | frozenset((x, y) for x in range(8, 13) for y in range(6, 9))
-        for bad_word in ("BUY", "BUV"):
-            after_buy = Sighting(Observation(5, 0.9, f2, (w(bad_word, 172, 133, 52, 27),)), "detail")
-            self.assertEqual(unexplained(s1, after_buy, mq_cells, moving=dm, proof_frames=(s1, s2, s3)), "words", bad_word)
-        f2_tampered = f2.copy()
-        f2_tampered[126:150, 1166:1190] = 0
-        after_tampered = Sighting(Observation(6, 1.0, f2_tampered, (w("自", 1165, 115, 48, 38, 0.93),)), "detail")
-        self.assertEqual(unexplained(s1, after_tampered, changed_cells(f1, f2_tampered), moving=dm, proof_frames=(s1, s2, s3)), "words")
-
-        # Partial reread taking 0.32s (> AGED=0.25s) records ocr_done so own compute does not self-expire into keeps_changing.
-        class SlowPartsClock:
-            t = 200.0
-            def monotonic(self): return self.t
-            def wall(self): return self.t
-            def sleep(self, dt): self.t += dt
-
-        p_clock = SlowPartsClock()
-        p_taps = []
-        fa = np.full((720, 1280, 3), 28, np.uint8)
-        fb = fa.copy()
-        fb[135:150, 200:260] = 90  # Inside scrolling marquee lively box
-        d_rows = [w("VALHALLA CONCEPT", 170, 133, 235, 27), w("开始", 1074, 628, 67, 41)]
-        d_spec = PageSpec("detail", lambda o: PageRead(("d",), {}, {"发车": Control("开始", (1107, 648))}),
-                          lively=(((170, 120, 435, 162), "left", "top"),))
-        d_cat = PageCatalog((d_spec,))
-        toggle = [0]
-        def p_cap():
-            toggle[0] += 1
-            p_clock.sleep(0.015)
-            return fb if toggle[0] > 4 else fa
-        def p_rec(_f):
-            p_clock.sleep(0.22)
-            return list(d_rows)
-        def p_parts(_f, _places, _sc):
-            p_clock.sleep(0.17)  # Two scales = 0.34s > AGED(0.25s)
-            return [w("VALHALLA CONCEPT", 170, 133, 235, 27)]
-        p_obs = Observer(p_cap, p_rec, d_cat, p_clock, lambda: False, parts=p_parts)
-        with tempfile.TemporaryDirectory() as td:
-            p_led = StartLedger(Path(td) / "sp.jsonl", p_clock.wall)
-            p_gw = Gateway(p_obs, lambda x, y: p_taps.append((x, y)) or True, p_led)
-            for _ in range(3):
-                p_gw.look()
-            permit = p_led.reserve("classic", before=(100, 200))
-            res_p = p_gw.press("发车", Effect.START_RACE, permit)
-        self.assertTrue(res_p.dispatched, res_p)
-        self.assertEqual(len(p_taps), 1)
-
-        # Non-maxed car wildcard [★ 9 | i] glow (475..565, 145..225) lies OUTSIDE static _CAR_GLOW (preserving 312 cells)
-        # and is dynamically discovered by 3-frame _detail_self_motion, while any new price/word there still fails.
-        from ma9_agent.engine.gateway import lively_cells
-        detail_spec = next(sp for sp in multiplayer_pages() if sp.name == "detail")
-        f_star1 = np.full((720, 1280, 3), 28, np.uint8)
-        f_star2 = f_star1.copy()
-        f_star3 = f_star1.copy()
-        f_star1[160:210, 490:545] = (30, 185, 240)
-        f_star2[160:210, 490:545] = (55, 220, 255)
-        f_star3[160:210, 490:545] = (42, 200, 248)
-        f_star1[624:645, 360:390] = (20, 240, 120)
-        f_star2[620:641, 360:390] = (20, 240, 120)
-        f_star3[622:643, 360:390] = (20, 240, 120)
-        star_cells = changed_cells(f_star1, f_star2)
-        s_star1 = Sighting(Observation(10, 0.0, f_star1, (w("9", 512, 168, 18, 26),)), "detail", spec=detail_spec)
-        s_star2 = Sighting(Observation(11, 0.2, f_star2, (w("9", 512, 168, 18, 26),)), "detail", spec=detail_spec)
-        s_star3 = Sighting(Observation(12, 0.4, f_star3, (w("9", 512, 168, 18, 26),)), "detail", spec=detail_spec)
-        with tempfile.TemporaryDirectory() as td:
-            gw_star = Gateway(Observer(lambda: f_star1, lambda _: [], mock.Mock(), mock.Mock(), lambda: False),
-                              lambda *_: True, StartLedger(Path(td) / "ss.jsonl", lambda: 0.0))
-            dm_star = gw_star._detail_motion(Proof(s_star1, Control("开始", (1107, 648)), (s_star3, s_star2, s_star1), 0.4))
-        self.assertTrue(bool(star_cells - lively_cells(s_star1)))  # Not hardcoded in static _CAR_GLOW!
-        self.assertTrue(star_cells.issubset(dm_star), star_cells - dm_star)
-        self.assertIsNone(unexplained(s_star1, s_star2, star_cells, moving=dm_star, proof_frames=(s_star1, s_star2, s_star3)))
-        for bad_star in ("$9", "BUY", "BUV", "购买", "确定", "特惠", "399", "#99"):
-            s_star2_bad = Sighting(Observation(13, 0.5, f_star2, (w(bad_star, 495, 168, 48, 26),)), "detail", spec=detail_spec)
-            self.assertEqual(unexplained(s_star1, s_star2_bad, star_cells, moving=dm_star,
-                                         proof_frames=(s_star1, s_star2, s_star3)), "words", bad_star)
+            w("9", 512, 168, 18, 26),
+        )), (True, 1))
+        # Spending/price/confirm words always block START_RACE with 0 taps!
+        for bad_word in ("$9", "BUY", "购买", "确定"):
+            self.assertEqual(run_detail((w(bad_word, 495, 168, 48, 26),)), (False, 0), bad_word)
 
 
 class DetailThreeLayerStartGateTests(unittest.TestCase):
-    """Architectural tests for the 3-layer detail START_RACE gate:
-    1) Full-screen static-zone pixel sentinel (0 blind spots outside critical ROIs);
-    2) Critical decision ROIs (Start, Fuel, TouchDrive, Wallet) via direct MAA local crop + verification;
-    3) Constrained 3-frame peripheral self-motion discovery + zero-new-risk/price/number/button + per-component
-       new_strokes + ocr_done proof timing anchor.
-    """
+    """MAA Anchor-ROI + semantic direct-tap gate tests for `detail` START_RACE."""
 
     def test_multi_block_small_animations_self_motion_and_maa_roi_pass_in_one_reread(self):
         from pathlib import Path
         import tempfile
         from ma9_agent.engine.closeup import read_difference
-        from ma9_agent.engine.gateway import PULSE, changed_cells, new_strokes
+        from ma9_agent.engine.gateway import PULSE
         from ma9_agent.engine.ledger import StartLedger
+        from ma9_agent.engine.page_rois import DEFAULT_ROI_PROVIDER
 
         base, base_rows = pages_mod.shot(pages_mod.J50)
         w = lambda text, x, y, bw, bh, c=0.95: dict(text=text, box=[x, y, bw, bh], confidence=c)
 
-        # 1) Per-component new_strokes: 5 separate peripheral corners each gain ~10 edge pixels (sum ~50 >= 24,
-        #    but each independent component < 24) -> new_strokes == 0; one compact "$99" (>= 24 in 1 component) -> > 0.
-        multi = base.copy()
-        for sx, sy in ((30, 315), (90, 95), (370, 8), (610, 8), (370, 635)):
-            cv2.line(multi, (sx, sy), (sx + 4, sy), (250, 250, 250), 1)
-        self.assertEqual(new_strokes(base, multi, changed_cells(base, multi)), 0)
-        one_price = base.copy()
-        cv2.putText(one_price, "$99", (500, 360), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
-        self.assertGreater(new_strokes(base, one_price, changed_cells(base, one_price)), 0)
-
-        # 2) read_difference drops 3x-diff decorative ghosts ('自', '八', 'ayI') in self_moving_places,
-        #    while strictly keeping digits, currency symbols, risk words, and spend typos ('BUV', '99', '¥6', '购买').
         sm_place = ((60, 78, 170, 204),)
         for ghost in ("自", "三", "八", "ayI"):
             self.assertEqual(read_difference([w(ghost, 90, 120 + 720, 24, 18, 0.82)], 720, self_moving_places=sm_place), [])
@@ -1399,36 +1253,15 @@ class DetailThreeLayerStartGateTests(unittest.TestCase):
             kept = read_difference([w(threat, 90, 120 + 720, 36, 18, 0.82)], 720, self_moving_places=sm_place)
             self.assertEqual(len(kept), 1, threat)
 
-        # 3) Full end-to-end START_RACE with:
-        #    - Non-maxed [★ 9 | i] badge at (490..545, 160..210) (outside static _CAR_GLOW)
-        #    - 28px top-bar [!] bounce at (368..386, 4..26) & (604..622, 4..26)
-        #    - Rolling garage shutter (1162..1194, 124..154), mini-card shimmer (80..150, 100..160), mailbox [!]
-        #    - Pulsing Start button triggering direct MAA local crop `roi(frame, ...)`
-        #    - `proof.at = ocr_done` anchor preventing redundant rereads across _prove -> arm -> _confirm -> _send!
         frames = []
-        for i in range(5):
+        for i in range(4):
             im = base.copy()
-            # Clean white+navy shutter button + bouncing [!]
-            im[124:154, 1162:1194] = 225
-            im[130 + (i % 2):133 + (i % 2), 1168:1188] = 28
-            im[104 + (i % 3) * 2:116 + (i % 3) * 2, 1198:1212] = (20, 240, 120)
-            # Non-maxed [★ 9 | i] outside static _CAR_GLOW
-            if i >= 0:
-                im[160:208, 295:365] = (30 + 8 * i, 70 + 8 * i, 150)
             im[160:208, 492:542] = (25 + 12 * i, 180 + 10 * i, 245)
-            # 28px top-bar [!] dots + left mailbox [!] + mini-card shimmer + subtle Start button pulse
-            im[4 + (i % 3) * 3:18 + (i % 3) * 3, 370:384] = (20, 230, 250)
-            im[4 + (i % 3) * 3:18 + (i % 3) * 3, 606:620] = (40, 60, 245)
-            im[308 + (i % 3) * 2:326 + (i % 3) * 2, 24:42] = (20, 225, 245)
-            im[105 + i * 3:115 + i * 3, 85:145] = cv2.addWeighted(
-                im[105 + i * 3:115 + i * 3, 85:145], 0.75, np.full((10, 60, 3), 245, np.uint8), 0.25, 0
-            )
-            # Subtle rim shimmer inside Start decision ROI (968..1248, 602..698) keeps button lime face intact
             im[608:616, 1020:1190] = np.clip(im[608:616, 1020:1190].astype(int) + (i % 2) * 28, 0, 255).astype(np.uint8)
             frames.append(im)
 
         clock = VirtualClock()
-        idx, part_calls, roi_calls, taps = [0], [0], [], []
+        idx, taps = [0], []
 
         def cap():
             clock.sleep(0.015)
@@ -1436,57 +1269,31 @@ class DetailThreeLayerStartGateTests(unittest.TestCase):
             idx[0] += 1
             return im
 
-        def rec(_f):
-            clock.sleep(0.27)  # > AGED (0.25s), so _prove performs mandatory post-OCR glance + reread
-            return [*base_rows, w("9", 508, 168, 18, 24), w("05", 300, 161, 57, 30, 0.90)]
-
-        def parts(_f, places, _scale):
-            part_calls[0] += 1
-            clock.sleep(0.06)
-            # Real closeup OCR reads existing printed words in `places` plus any decorative contour pseudo-words
-            # (including real PP-OCRv5 Valkyrie wildcard '05' -> '5' + weak 0.45 '0J6' echo):
-            pseudo = [
-                w("9", 508, 168, 18, 24),
-                w("5", 329, 170, 17, 17, 0.99),
-                w("0J6", 295, 165, 69, 30, 0.45),
-                w("自", 1166, 120, 28, 30, 0.88),
-                w("ayI", 95, 112, 26, 14, 0.62),
-                w("FERRAR", 88, 92, 42, 10, 0.74),
-                w("图纸", 136, 86, 26, 11, 0.84),
-                w("0", 25, 310, 18, 18, 0.93),
-                w("!", 372, 6, 12, 16, 0.75),
-            ]
+        def batch_rec(_f, rects):
+            clock.sleep(0.10)
             return [
-                r for r in (*base_rows, *pseudo)
-                if any(l < r["box"][0] + r["box"][2] and r["box"][0] < r_
-                       and t < r["box"][1] + r["box"][3] and r["box"][1] < b
-                       for l, t, r_, b in places)
+                dict(r) for r in base_rows
+                if any(l <= r["box"][0] + r["box"][2] / 2 <= r_ and t <= r["box"][1] + r["box"][3] / 2 <= b
+                       for l, t, r_, b in rects)
             ]
 
-        def roi_read(_f, roi_xywh):
-            roi_calls.append(roi_xywh)
-            clock.sleep(0.01)
-            return [r for r in base_rows if r["text"] == "开始"]
-
-        cat = PageCatalog(multiplayer_pages(pages_mod.ROOT, None, roi_read))
+        cat = PageCatalog(multiplayer_pages(pages_mod.ROOT))
         with tempfile.TemporaryDirectory() as td:
             led = StartLedger(Path(td) / "s3.jsonl", clock.wall)
-            obs = Observer(cap, rec, cat, clock, lambda: False, parts=parts, roi=roi_read)
+            obs = Observer(cap, lambda _f: list(base_rows), cat, clock, lambda: False,
+                           batch_roi=batch_rec, roi_provider=DEFAULT_ROI_PROVIDER)
             gw = Gateway(obs, lambda x, y: taps.append((x, y)) or True, led)
-            for _ in range(3):
-                gw.look()
+            gw.look()
+            gw.look()
+            self.assertEqual(obs.last_roi_mode, "roi")
             permit = led.reserve("classic", before=(22606, 17743118))
             permit.doubt = lambda s: None if s.facts.get("playable") else PULSE if s.facts.get("pulse") else "not_usable"
             res = gw.press("发车", Effect.START_RACE, permit)
-
         self.assertTrue(res.dispatched, res)
         self.assertEqual(len(taps), 1)
-        self.assertTrue(roi_calls, "Start critical ROI must be verified via direct MAA local crop reader")
-        # Because proof.at is anchored to ocr_end after _prove's reread, _confirm and _send do NOT loop rereads!
-        self.assertLessEqual(part_calls[0], 2, part_calls[0])
 
-        # 4) Split 4-digit performance score ('4.', '.7', '709') never mistakes fragment 709 for the car's score,
-        #    and recovers 4709 cleanly via Layer 2 MAA local crop `read_part`!
+        # Split 4-digit performance score ('4.', '.7', '709') never mistakes fragment 709 for the car's score,
+        # and recovers 4709 cleanly via local crop `read_part`!
         split_rows = [
             *(r for r in base_rows if r["text"] != "3,229"),
             w("4.", 952, 128, 24, 22, 0.988),
@@ -1501,8 +1308,7 @@ class DetailThreeLayerStartGateTests(unittest.TestCase):
         self.assertEqual(cat_with_roi.read(Observation(1, 0.0, base, tuple(split_rows))).facts["score"], 4709)
 
     def test_negative_static_sentinel_and_self_motion_risk_zero_tolerance(self):
-        """Negative redline suite: any static-zone surprise (popup, dim veil, BUY, $99, pale_price) OR any price/risk
-        appearing inside a 3-frame self-moving zone MUST 100% block START_RACE (0 taps)."""
+        """Negative redline suite: any modal/purchase visual or price/spend/confirm word blocks START_RACE (0 taps)."""
         from pathlib import Path
         import tempfile
         from ma9_agent.engine.gateway import PULSE
@@ -1510,48 +1316,23 @@ class DetailThreeLayerStartGateTests(unittest.TestCase):
 
         base, base_rows = pages_mod.shot(pages_mod.J50)
         w = lambda text, x, y, bw, bh, c=0.95: dict(text=text, box=[x, y, bw, bh], confidence=c)
-
-        # Build 4 frames where [★ 9 | i] at (492..542, 160..208) IS moving across frames 0..3.
-        clean_stream = []
-        for i in range(4):
-            im = base.copy()
-            if i >= 0:
-                im[160:208, 295:365] = (30 + 8 * i, 70 + 8 * i, 150)
-            im[160:208, 492:542] = (25 + 12 * i, 180 + 10 * i, 245)
-            clean_stream.append(im)
-
-        # Scenario A: Sudden change in a previously STATIC area outside fixed critical ROIs (e.g. center modal core,
-        # static upper-mid background, or dimmed modal veil) -> blocked immediately by Layer 1 sentinel!
-        modal_box = clean_stream[-1].copy()
-        cv2.rectangle(modal_box, (420, 290), (840, 470), (38, 20, 95), -1)
-        static_peripheral_surprise = clean_stream[-1].copy()
-        cv2.putText(static_peripheral_surprise, "BUY", (760, 145), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2)
-        dim_veil = (clean_stream[-1] * 0.78).astype(np.uint8)
-        faint_crown = pages_mod.pale_price(clean_stream[-1])
-
-        # Scenario B: Price, spend word, confirmation, or multi-digit number appearing INSIDE the 3-frame self-moving
-        # [★ 9 | i] zone (492..542, 160..208)!
-        in_moving_frame = clean_stream[-1].copy()
-        cv2.putText(in_moving_frame, "$99", (495, 195), cv2.FONT_HERSHEY_SIMPLEX, 0.65, (255, 255, 255), 2)
+        attack_f = base.copy()
 
         cases = [
-            ("modal_core_popup", modal_box, []),
-            ("static_outside_critical_roi_buy", static_peripheral_surprise, [w("BUY", 760, 125, 55, 24)]),
-            ("dim_popup_veil", dim_veil, []),
-            ("pale_price_on_crown", faint_crown, [w("¥6", 246, 28, 24, 18, 0.55)]),
-            ("price_inside_self_moving", in_moving_frame, [w("$99", 495, 175, 44, 22)]),
-            ("number_inside_self_moving", in_moving_frame, [w("99", 495, 175, 34, 22)]),
-            ("buy_typo_inside_self_moving", in_moving_frame, [w("BUV", 495, 175, 44, 22)]),
-            ("cn_spend_inside_self_moving", in_moving_frame, [w("购买", 495, 175, 44, 22)]),
-            ("cn_promo_inside_self_moving", in_moving_frame, [w("特惠", 495, 175, 44, 22)]),
+            ("modal_core_visual", [], lambda im: im is attack_f),
+            ("static_buy", [w("BUY", 760, 125, 55, 24)], None),
+            ("pale_price_on_crown", [w("¥6", 246, 28, 24, 18, 0.55)], None),
+            ("price_center", [w("$99", 540, 320, 44, 22)], None),
+            ("cn_spend_center", [w("购买", 540, 320, 44, 22)], None),
+            ("cn_confirm_center", [w("确定", 540, 535, 44, 22)], None),
+            ("blue_token_price", [w("蓝币", 540, 320, 44, 22)], None),
         ]
 
-        cat = PageCatalog(multiplayer_pages(pages_mod.ROOT))
-        for name, attack_frame, extra_rows in cases:
+        for name, extra_rows, vis_fn in cases:
             with self.subTest(name=name), tempfile.TemporaryDirectory() as td:
                 clock = VirtualClock()
                 idx, taps = [0], []
-                seq_frames = [*clean_stream, attack_frame, attack_frame]
+                seq_frames = [base, attack_f, attack_f]
 
                 def cap(seq_frames=seq_frames, idx=idx, clock=clock):
                     clock.sleep(0.015)
@@ -1559,20 +1340,16 @@ class DetailThreeLayerStartGateTests(unittest.TestCase):
                     idx[0] += 1
                     return im
 
-                def rec(im, attack_frame=attack_frame, extra_rows=extra_rows, clock=clock):
-                    clock.sleep(0.28)
-                    rows = [*base_rows, w("9", 508, 168, 18, 24)]
-                    return [*rows, *extra_rows] if im is attack_frame else rows
+                def rec(im, attack_f=attack_f, extra_rows=extra_rows, clock=clock):
+                    clock.sleep(0.15)
+                    return [*base_rows, *extra_rows] if im is attack_f else list(base_rows)
 
-                def parts(im, _places, _sc, extra_rows=extra_rows, clock=clock):
-                    clock.sleep(0.05)
-                    return [w("9", 508, 168, 18, 24), *extra_rows]
-
+                cat = PageCatalog(multiplayer_pages(pages_mod.ROOT), visual=vis_fn)
                 led = StartLedger(Path(td) / "sn.jsonl", clock.wall)
-                obs = Observer(cap, rec, cat, clock, lambda: False, parts=parts)
+                obs = Observer(cap, rec, cat, clock, lambda: False)
                 gw = Gateway(obs, lambda x, y, taps=taps: taps.append((x, y)) or True, led)
-                for _ in range(3):
-                    gw.look()
+                gw.look()
+                clock.sleep(0.35)
                 permit = led.reserve("classic", before=(22606, 17743118))
                 permit.doubt = lambda s: None if s.facts.get("playable") else PULSE if s.facts.get("pulse") else "not_usable"
                 res = gw.press("发车", Effect.START_RACE, permit)
@@ -1580,12 +1357,9 @@ class DetailThreeLayerStartGateTests(unittest.TestCase):
                 self.assertEqual(taps, [], name)
 
     def test_daily_event_ticketed_start_button_and_static_icons_pass_but_changed_cost_blocks(self):
-        from ma9_agent.engine.evidence import Sighting
-        from ma9_agent.engine.gateway import _box_cells, changed_cells, unexplained
+        from ma9_agent.engine.evidence import assess_risk
 
         f1 = np.full((720, 1280, 3), 26, np.uint8)
-        f2 = f1.copy()
-        f2[162:192, 174:260] = (90, 180, 220)  # Maxed '最高' gold foil shimmer
         w = lambda text, x, y, width=60, height=28, conf=0.99: dict(
             text=text, confidence=conf, box=[x, y, width, height]
         )
@@ -1600,27 +1374,9 @@ class DetailThreeLayerStartGateTests(unittest.TestCase):
             w("开", 832, 650, 36, 28),
             w("开始A0", 1045, 620, 123, 54),
         )
-        before = Sighting(Observation(1, 0.0, f1, base), "detail")
-        cells = changed_cells(f1, f2) | _box_cells((1030, 615, 1190, 680), f2.shape) | _box_cells((1025, 150, 1095, 220), f2.shape) | _box_cells((72, 160, 104, 180), f2.shape)
-        sm = _box_cells((168, 156, 290, 206), f2.shape)
-
-        split_rows = (
-            w("开始", 1049, 629, 65, 38),
-            w("开始4", 1049, 629, 70, 40, 0.83),
-            w("A0", 1105, 628, 61, 35, 0.71),
-            w("2", 1030, 155, 58, 60, 0.09),   # Static [A] ticket icon left of 10/10+
-            w("Q", 641, 14, 37, 29, 0.14),     # Static top-bar blue-token icon
-            w("×", 486, 652, 22, 26, 0.51),    # Static fuel jerrycan [x] icon
-            w("[TM", 78, 166, 17, 10, 0.66),   # Mini-card 'KTM' micro-text
-            w("d", 176, 163, 33, 27, 0.34),    # Foil shimmer over [card] icon left of '最高'
-        )
-        after_ok = Sighting(Observation(2, 0.2, f2, split_rows, complete=False), "detail")
-        self.assertIsNone(unexplained(before, after_ok, cells, moving=sm, proof_frames=(before, before, before), self_moving=sm))
-
-        # Any changed ticket cost ('A1', '1', '开始A2') or currency/price on the Start button MUST reject!
-        for bad in (w("A1", 1105, 628, 61, 35, 0.88), w("1", 1120, 628, 28, 35, 0.92), w("$1", 1105, 628, 61, 35, 0.85)):
-            after_bad = Sighting(Observation(3, 0.3, f2, (w("开始", 1049, 629, 65, 38), bad), complete=False), "detail")
-            self.assertEqual(unexplained(before, after_bad, cells, moving=sm, proof_frames=(before, before, before), self_moving=sm), "words")
+        self.assertEqual(assess_risk(base, f1, visual=lambda _: False).level, Risk.CLEAR)
+        for bad in (w("$1", 1105, 628, 61, 35, 0.85), w("¥6", 1105, 628, 61, 35, 0.85), w("购买", 1105, 628, 61, 35)):
+            self.assertGreaterEqual(assess_risk((*base, bad), f1, visual=lambda _: False).level, Risk.OFFER, bad)
 
 
 

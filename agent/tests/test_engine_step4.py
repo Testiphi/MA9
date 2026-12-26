@@ -250,7 +250,10 @@ class Step4ChannelAndUpdaterTests(unittest.TestCase):
             android_host_ext.sync_detected_channels_json(
                 d_root, json.dumps(["com.aligames.kuang.kybc.huawei"])
             )
-            snap = build_dashboard_snapshot(d_root, bundle_root=ROOT)
+            ocr_bundle = ROOT if (ROOT / "assets/resource/model/ocr/det.onnx").is_file() else (
+                ROOT.parents[2] if len(ROOT.parents) >= 3 and (ROOT.parents[2] / "assets/resource/model/ocr/det.onnx").is_file() else ROOT
+            )
+            snap = build_dashboard_snapshot(d_root, bundle_root=ocr_bundle)
             for row in snap["diagnostics"]:
                 self.assertEqual(row["lamp"], "green", row)
                 self.assertLessEqual(len(row["value_zh"]), 8, row)
@@ -365,7 +368,7 @@ class Step4ChannelAndUpdaterTests(unittest.TestCase):
                 f_end = final_frame.copy()
                 if final_extra_rows:
                     f_end[318:350, 538:612] = 240  # Actual pixels of newly printed spend word on screen
-                seq = [base_frame, base_frame, base_frame, f_end, f_end]
+                seq = [base_frame, f_end, f_end]
                 idx = [0]
 
                 def cap():
@@ -376,7 +379,7 @@ class Step4ChannelAndUpdaterTests(unittest.TestCase):
 
                 def full_ocr(im):
                     clock.sleep(1.05)  # Simulates 1.05s Android CPU ONNX OCR (> AGED = 0.25s)
-                    is_final = idx[0] >= 4
+                    is_final = idx[0] >= 2
                     return [*base_rows, *(final_extra_rows if is_final else ())]
 
                 def parts_ocr(_im, _places, _sc):

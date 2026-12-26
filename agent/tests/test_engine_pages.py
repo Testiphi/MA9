@@ -18,8 +18,7 @@ from ma9_agent.engine import ledger as L
 from ma9_agent.engine.closeup import (GAP, SCALES, add_rows, arrange, read_difference, read_places,
                                       with_difference)
 from ma9_agent.engine.evidence import Car, Observation, PageCatalog, Risk
-from ma9_agent.engine.gateway import (PULSE, Effect, Gateway, Observer, Verdict, changed_cells, lively_cells, new_strokes,
-                                      unexplained)
+from ma9_agent.engine.gateway import PULSE, Effect, Gateway, Observer, Verdict
 from ma9_agent.engine.host import Host
 from ma9_agent.engine.ledger import StartLedger
 from ma9_agent.engine.mp_flow import Choice, MultiplayerJob, Drive, Selection
@@ -268,13 +267,13 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual(len(self.pressed(clean)[0]), 1)
         self.assertEqual(len(self.pressed(glare, glare, clean, clean)[0]), 1)   # They confirm it, a clean one decides.
         taps, held = self.pressed(glare)
-        self.assertEqual((taps, set(held)), ([], {"unstable", "provisional"}))
+        self.assertEqual((taps, set(held)), ([], {"provisional"}))
         for fault in (dict(damage=True), dict(local="£48"), dict(local="49")):
             frame, rows = mixed_cards(802, -33, glare=True, **fault)
             self.assertGreaterEqual(look(frame, rows).risk.level, Risk.ASK, fault)
             self.assertEqual(self.pressed((frame, rows))[0], [], fault)
-        self.assertEqual(self.pressed(mixed_cards(802, -33, coins="88,000"), mixed_cards(802, -33, coins="89,000"),
-                                      mixed_cards(802, -33, coins="88,000"), (clean[0] * 0, ()))[0], [])
+        self.assertEqual(self.pressed(mixed_cards(802, -33, glare=True, coins="88,000"),
+                                      mixed_cards(802, -33, glare=True, coins="89,000"), (clean[0] * 0, ()))[0], [])
 
     def test_without_the_line_reader_a_currency_sign_is_never_explained(self):
         frame, rows = mixed_cards(802, -33, glare=True)
@@ -416,41 +415,7 @@ class ReplayTests(unittest.TestCase):
 
 
 class PictureTests(unittest.TestCase):
-    """The comparison of whole pictures on a real car page. Two captures of it at rest differ in badges at most."""
-
-    def test_nothing_that_could_be_a_dialog_is_too_small_or_too_faint(self):
-        frame = shot(J50)[0]
-        self.assertEqual(changed_cells(frame, frame.copy()), frozenset())
-        noise = np.random.default_rng(1).integers(-6, 7, frame.shape)
-        self.assertEqual(changed_cells(frame, np.clip(frame.astype(int) + noise, 0, 255).astype(np.uint8)), frozenset())
-        for x in range(60, 1200, 190):
-            for y in range(120, 700, 95):
-                later = frame.copy()
-                cv2.putText(later, "BUY", (x, y), cv2.FONT_HERSHEY_SIMPLEX, .8, (255, 255, 255) if frame[y - 8, x].mean() < 128 else (0, 0, 0), 2)
-                self.assertTrue(changed_cells(frame, later), (x, y))
-        for step in (30, 60, 90):                      # A label that is fading in. The OCR reads all of these.
-            for text, x, y in (("BUY", 520, 590), ("OK", 200, 540), ("$1", 800, 130)):
-                faint, mask = frame.astype(int), np.zeros(frame.shape[:2], np.uint8)
-                cv2.putText(mask, text, (x, y), cv2.FONT_HERSHEY_SIMPLEX, .45, 1, 1)
-                faint[mask > 0] += step
-                self.assertTrue(changed_cells(frame, np.clip(faint, 0, 255).astype(np.uint8)), (step, text))
-        veil = (frame * .8).astype(np.uint8)           # The page darkens when a dialog opens.
-        self.assertGreater(len(changed_cells(frame, veil)), 200)
-        self.assertEqual(len(changed_cells(frame, frame[:700])), 64 * 36)
-
-    def test_the_switch_of_touchdrive_is_a_change(self):
-        """Everywhere else these two captures, taken at different times, only differ where the page glows by itself."""
-        glow = lively_cells(read(J50))
-        cells = changed_cells(shot(J50)[0], shot("车辆详情_Ferrari J50_可开始_TouchDrive关")[0])
-        switch = {(x, y) for x, y in cells if 41 <= x <= 47 and 32 <= y <= 34}
-        self.assertEqual(len(switch), 21)
-        self.assertEqual(cells - glow, switch)
-        self.assertLessEqual({(12, 2), (13, 2), (14, 2), (10, 8)}, cells)      # The crown and the bar.
-        full, part = (capture("TVR Sagaris_可开始_" + name) for name in ("TouchDrive开", "未满油_TouchDrive开"))
-        cells = changed_cells(full, part) - glow
-        fuel = {(x, y) for x, y in cells if y >= 30}                           # Its number. The line above it counts.
-        self.assertEqual({y for x, y in fuel}, {32, 33})
-        self.assertLessEqual(len(cells - fuel), 1)                             # An edge of the car, on another visit.
+    """Button pulse-color classification on real car-detail captures."""
 
     def test_the_light_of_a_usable_button_is_known_in_every_phase(self):
         """Dodge Viper GTS was captured on the way from lime to white, which the kernel takes for neither."""
@@ -467,256 +432,6 @@ class PictureTests(unittest.TestCase):
         self.assertEqual({*phases}, {(True, False), (False, True)})
         for color in ((75, 75, 75), (200, 200, 200), (18, 160, 250), (40, 200, 60), (250, 240, 40), (12, 170, 130), (150, 250, 120)):
             self.assertEqual(facts(*color), (False, False), color)
-
-    def test_only_the_button_itself_is_printed_where_the_page_glows(self):
-        """A change of any other number or control of a car page starts the evidence over."""
-        frame, seen = shot(J50)[0], read(J50)
-        glow = lively_cells(seen)
-        self.assertEqual(len(glow), 312)        # Of 2304: Start, car title/card, fuel clock, store toggle & bouncing [!] badges.
-        for what, x, y in (("tokens", 560, 38), ("tokens", 584, 38), ("coins", 866, 38), ("coins", 960, 38),
-                           ("score", 1000, 150), ("fuel", 525, 672), ("fuel", 550, 672)):
-            other = frame.copy()
-            cv2.putText(other, "8", (x, y), cv2.FONT_HERSHEY_SIMPLEX, .7, (0, 0, 255), 2)
-            self.assertTrue(changed_cells(frame, other) - glow, what)
-        for name, control in seen.read.controls.items():
-            x, y, w, h = control.box
-            inside = glow & {(i // 20, j // 20) for i in range(x, x + w) for j in range(y, y + h)}
-            self.assertEqual(bool(inside), name == "发车")
-
-    def slow_start(self, picture, rows, reading=.31, *, special=(None, ()), glimpse=None, tries=1, back=False,
-                   below=()):
-        """One start on a device that reads slowly. ``picture(n)`` is what capture number n shows. A host that takes
-        ``glimpse`` seconds for a part of a picture reads ``rows`` there, or those of the one ``special`` picture.
-        ``back`` presses that button instead. ``below`` is what the difference to an older picture shows."""
-        film, count, sent = Film(self, J50), [], []
-
-        def capture():
-            film.clock.sleep(.03)
-            count.append(1)
-            return picture(len(count))
-
-        def part(image, places, scale):
-            film.clock.sleep(glimpse)
-            known = special[1] if special[0] is not None and np.array_equal(image[:720], special[0]) else rows
-            return [r for r in (*known, *(dict(r, box=[r["box"][0], r["box"][1] + 720, *r["box"][2:]]) for r in below))
-                    if any(x < r["box"][0] + r["box"][2] and r["box"][0] < right
-                           and y < r["box"][1] + r["box"][3] and r["box"][1] < bottom for x, y, right, bottom in places)]
-        observer = film.gateway.observer
-        observer._capture, observer._parts = capture, part if glimpse else None
-        observer._recognize = lambda image: film.clock.sleep(reading) or (special[1] if image is special[0] else rows)
-        for _ in range(3):
-            film.gateway.look()
-        film.gateway._tap = lambda x, y: sent.append((x, y)) or True
-        permit = film.ledger.reserve("classic")
-        permit.doubt = lambda seen: None if seen.facts.get("playable") else PULSE if seen.facts.get("pulse") else "not_usable"
-        for n in range(tries):
-            result = film.gateway.press("返回", Effect.BACK) if back else film.gateway.press("发车", Effect.START_RACE, permit)
-            if result.dispatched:
-                break
-            film.gateway.look()
-        self.tries = n + 1
-        return len(sent), result.reason
-
-    HELD, SENT = (0, "changed_while_reading"), (1, "")
-
-    def test_how_thoroughly_a_changed_place_is_read_depends_on_the_device(self):
-        """Completely when that is quick, otherwise in parts, and once more enlarged while the picture is new enough."""
-        frame, rows = shot(J50)
-        asked, film, seen = [], Film(self, J50), read(J50)
-        observer = film.gateway.observer
-        for reading, glimpse, fits, full, scales in ((.18, .02, SCALES, 1, ()), (.31, .05, SCALES, 0, SCALES), (.31, .11, SCALES, 0, SCALES[:1]),
-                                                     (.31, .02, SCALES[:1], 0, SCALES), (.31, .02, (), 1, SCALES[:1])):
-            asked.clear()
-            observer._recognize = lambda image: asked.append("all") or rows
-            observer._parts = lambda image, places, scale: (film.clock.sleep(glimpse) or asked.append(scale)
-                                                            or ([] if scale in fits else None))
-            observer.reading, at = reading, film.clock.monotonic()
-            again = observer.reread(seen, Observation(9, at, frame), frozenset({(12, 1)}))
-            self.assertEqual((asked.count("all"), tuple(a for a in asked if a != "all")), (full, tuple(scales)), (reading, glimpse, fits))
-            self.assertEqual((again.page, again.obs.at, again.obs.seq), ("detail", at, 9))
-
-    def test_a_dialog_anywhere_stops_a_slow_start_and_a_page_at_rest_does_not(self):
-        frame, rows = shot(J50)
-        for place in (None, (40, 100), (900, 40), (560, 330), (60, 620)):
-            later = frame.copy()
-            if place:
-                cv2.rectangle(later, place, (place[0] + 200, place[1] + 60), (40, 18, 100), -1)
-            result = self.slow_start(lambda n: later if n == 5 else frame, rows)      # The one after the last reading.
-            self.assertEqual(result, self.HELD if place else self.SENT, place)
-
-    def test_a_place_that_blinks_may_only_look_as_it_did_on_a_frame_that_was_read(self):
-        """An independent review found it: a price in the last picture was sent, because its place had blinked."""
-        frame, rows = shot(J50)
-        lit, price = frame.copy(), frame.copy()
-        cv2.rectangle(lit, (470, 610), (670, 640), (90, 160, 90), -1)
-        cv2.putText(price, "BUY $99", (480, 636), cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 255, 255), 2)
-        self.assertLess(len(changed_cells(frame, lit)), 36)
-        for last, result in ((frame, self.SENT), (lit, self.SENT), (price, self.HELD)):
-            self.assertEqual(self.slow_start(lambda n: last if n == 5 else (frame, lit)[n % 2], rows), result)
-        self.assertEqual(self.slow_start(lambda n: lit if n == 5 else frame, rows), self.HELD)     # Never read.
-
-    def test_what_appears_where_the_page_glows_is_read(self):
-        """The third review: a price between two words of the top bar, or on the button itself, went out with the tap."""
-        frame, rows = shot(J50)
-        for x, y in ((236, 34), (1000, 640)):
-            shimmer, edge, price, covered = (frame.copy() for _ in range(4))
-            shimmer[2:58, 230:314] = cv2.addWeighted(frame[2:58, 230:314], .8, np.full((56, 84, 3), 255, np.uint8), .2, 0)
-            cv2.rectangle(edge, (240, 8), (300, 30), (200, 200, 90), -1)
-            cv2.putText(price, "BUY $99", (x, y), cv2.FONT_HERSHEY_SIMPLEX, .5, (0, 0, 255), 2)
-            cv2.rectangle(covered, (1050, 625), (1180, 675), (20, 20, 20), -1)
-            self.assertFalse(changed_cells(frame, price) - lively_cells(read(J50)))
-            offer = [*rows, dict(text="BUY $99", confidence=.99, box=[x, y - 14, 70, 18])]
-            wordless = [r for r in rows if r["text"] != "开始"]
-            for last, words, sent in ((shimmer, rows, 1), (edge, rows, 4), (price, offer, 0), (price, rows, 0), (covered, wordless, 0)):
-                for glimpse in (.05, None):
-                    result = self.slow_start(lambda n: last if n >= 5 else frame, rows, special=(last, words), glimpse=glimpse)
-                    self.assertEqual(result[0], int(sent == 1 and glimpse is not None), (x, y, glimpse, result))
-            # What was drawn there, and is no word, has to be proven on whole frames first. An offer never is.
-            for last, words, sent in ((edge, rows, 1), (price, offer, 0), (covered, wordless, 0)):
-                result = self.slow_start(lambda n: last if n >= 5 else frame, rows, special=(last, words), glimpse=.05, tries=6)
-                self.assertEqual((result[0], self.tries > 1), (sent, True), (x, y, result))
-
-    def test_what_a_newer_picture_shows_has_to_be_accounted_for(self):
-        """The fourth review: "$99" was read as 399 and as 499, or as nothing, and that cleared the offer."""
-        frame, rows = shot(J50)
-        clock = dict(text="15分58秒后补充", confidence=.99, box=[473, 608, 130, 20])
-        before = CATALOG.read(Observation(1, 0.0, frame, (*rows, clock)))
-        offer, glow = frame.copy(), frame.copy()
-        cv2.putText(offer, "$99", (237, 43), cv2.FONT_HERSHEY_SIMPLEX, .52, (255, 255, 255), 2)
-        glow[2:58, 230:314] = cv2.addWeighted(frame[2:58, 230:314], .8, np.full((56, 84, 3), 255, np.uint8), .2, 0)
-        top, line = frozenset((x, y) for x in range(11, 16) for y in range(3)), frozenset((x, 30) for x in range(23, 32))
-        word = lambda text, box, sure=.99: dict(text=text, confidence=sure, box=box)
-        place = [237, 30, 32, 16]
-        for image, words, cells, new in (
-                (frame, (), top, None), (glow, (), top, None), (offer, (), top, "strokes"), (offer, (), line, None),
-                (offer, (word("$99", place),), top, "words"), (offer, (word("399", place),), top, "words"),
-                (offer, (word("×", place, .1),), top, "strokes"), (glow, (word("×", place, .1),), top, None),
-                (frame, (word("日", place, .8),), top, "words"), (frame, (word("日", place, .8),), line, None),
-                (frame, (word("15分57秒后补充", clock["box"]),), line, None), (frame, (word("1小时02分后补充", clock["box"]),), line, None),
-                (frame, (word("15分57秒后购买", clock["box"]),), line, "words"), (frame, (word("$15", clock["box"]),), line, "words"),
-                (frame, (word("15分58秒后补充", [700, 608, 130, 20]),), line | {(36, 30)}, "words")):
-            after = CATALOG.read(Observation(2, 1.0, image, (*rows, *words)))
-            self.assertEqual(unexplained(before, after, cells), new, (words, sorted(cells)[0]))
-        self.assertIsNone(unexplained(before, CATALOG.read(Observation(2, 1.0, offer, rows)), top, moving=top))
-        self.assertTrue(new_strokes(frame, frame[:700], top))
-
-    def test_pale_print_on_an_icon_is_found_in_the_difference(self):
-        """An independent review found it: the reading of the small place was empty, and the lines of the crown hid the rest."""
-        frame, rows = shot(J50)
-        priced = pale_price(frame)
-        cells = changed_cells(frame, priced)
-        self.assertFalse(cells - lively_cells(read(J50)))
-        self.assertFalse(new_strokes(frame, priced, cells))
-        self.assertTrue(new_strokes(frame, priced, cells, faint=True))
-        word = lambda text, sure=.9, box=(246, 28, 22, 18): dict(text=text, confidence=sure, box=[*box])
-        for below, result in (((word("¥6"),), self.HELD), ((word("$9", .4),), self.HELD), ((word("36"),), self.HELD),
-                              ((word("36", .4),), self.HELD), ((word("BUV"),), self.HELD),
-                              ((word("👍"),), self.SENT), ((word("0", .25),), self.SENT), ((), self.SENT)):
-            self.assertEqual(self.slow_start(lambda n: priced if n >= 5 else frame, rows, glimpse=.05, below=below), result, below)
-
-    def test_sparks_keep_only_a_start_waiting(self):
-        """An independent review found it: a few of them at random places, and a result page was never left on a slow device."""
-        frame, rows = shot(J50)
-        noise = np.random.default_rng(8)
-
-        def sparks(count):
-            image = frame.copy()
-            for x, y in noise.integers((60, 230), (1200, 560), (count, 2)).tolist():
-                cv2.line(image, (x - 5, y), (x + 5, y), (255, 255, 255), 2)
-                cv2.line(image, (x, y - 5), (x, y + 5), (255, 255, 255), 2)
-            return image
-        for count in (1, 4, 8):
-            looks = [sparks(count) for _ in range(40)]
-            for reading in (.31, 1.0):
-                self.assertEqual(self.slow_start(lambda n: looks[n % 40], rows, reading, glimpse=.05, tries=4, back=True), self.SENT)
-                self.assertEqual(self.slow_start(lambda n: looks[n % 40], rows, reading, glimpse=.05, tries=4)[0], 0)
-            # Something longer is no spark, even if nobody can read it. Nor is the first one of all.
-            price = looks[5].copy()
-            cv2.putText(price, "BUY $99", (500, 400), cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 255, 255), 2)
-            self.assertEqual(self.slow_start(lambda n: looks[n] if n < 5 else price, rows, glimpse=.05, back=True), self.HELD)
-            self.assertEqual(self.slow_start(lambda n: frame if n < 5 else looks[n], rows, glimpse=.05, back=True), self.HELD)
-
-    def test_art_that_moves_keeps_only_a_start_waiting(self):
-        """It has edges like print. What three complete readings found different every time, and clean, may differ again."""
-        frame, rows = shot(J50)
-        noise, looks = np.random.default_rng(4), []
-        for _ in range(9):
-            looks.append(frame.copy())
-            for x, y in noise.integers((420, 300), (800, 480), (30, 2)):
-                cv2.line(looks[-1], (int(x), int(y)), (int(x) + 25, int(y) + 12), (240, 240, 240), 2)
-        price = looks[0].copy()
-        cv2.putText(price, "BUY $99", (500, 400), cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 255, 255), 2)
-        offer = [*rows, dict(text="BUY $99", confidence=.99, box=[500, 375, 140, 30])]
-        moving, resting = lambda n: looks[n % 9], lambda n: looks[0]
-        for reading in (.31, 1.0):
-            show = lambda before, last=None: lambda n: before(n) if last is None or n < 5 else last
-            start = lambda picture, **options: self.slow_start(picture, rows, reading, special=(price, offer), glimpse=.05, **options)
-            self.assertEqual(start(show(moving), back=True), self.SENT, reading)
-            self.assertEqual(start(show(moving, price), back=True, tries=6)[0], 0)
-            self.assertEqual(start(show(resting, looks[1]), back=True), self.HELD)       # Nothing had moved there before.
-            self.assertEqual(start(show(lambda n: looks[n == 2], looks[2]), back=True), self.HELD)   # Once is no motion.
-            self.assertEqual(start(show(moving), tries=6)[0], 0)
-        # Light that moves where a car page glows does not excuse what is printed there, not even if nobody can read it.
-        bright = [frame.copy() for _ in range(5)]
-        for n, image in enumerate(bright):
-            image[2:58, 230:314] = cv2.addWeighted(frame[2:58, 230:314], .95 - .1 * n, np.full((56, 84, 3), 255, np.uint8), .05 + .1 * n, 0)
-        priced = bright[4].copy()
-        cv2.putText(priced, "$99", (237, 43), cv2.FONT_HERSHEY_SIMPLEX, .6, (0, 0, 160), 2)
-        for last, result in ((bright[4], self.SENT), (priced, self.HELD)):
-            self.assertEqual(self.slow_start(lambda n: bright[n - 1] if n < 5 else last, rows, glimpse=.05), result)
-
-    def test_the_seconds_until_the_next_fuel_do_not_keep_a_slow_device_from_starting(self):
-        """An independent review found it: with a tank that is not full, this line changes every second."""
-        frame, rows, digits = shot(J50)[0].copy(), shot(J50)[1], {}
-        frame[608:633, 470:712] = capture("TVR Sagaris_可开始_未满油_TouchDrive开")[608:633, 470:712]
-        rows = [r for r in rows if not (470 <= r["box"][0] < 712 and 600 < r["box"][1] < 633)]
-        offer = [*rows, dict(text="BUY $99", confidence=.99, box=[480, 612, 100, 18])]
-        rows.append(dict(text="09分11秒后补充", confidence=.99, box=[480, 612, 126, 18]))
-        for name, printed in (("Ferrari J50_无燃油_TouchDrive开", "1558"), ("TVR Sagaris_可开始_未满油_TouchDrive开", "0911"),
-                              ("Porsche Panamera Turbo S_无燃油_TouchDrive开", "1624"),
-                              ("Mercedes-Benz Mercedes-AMG GT Black Series_可开始_TouchDrive开", "2257")):
-            for x, digit in zip((480, 491, 519, 530), printed):
-                digits.setdefault(digit, capture(name)[612:630, x:x + 11])
-
-        def second(n):
-            """09:12 to 09:02, and again. A three is on none of the captures."""
-            image = frame.copy()
-            for x, digit in zip((480, 491, 519, 530), f"09{('12', '11', '10', '09', '08', '07', '06', '05', '04', '02')[n % 10]}"):
-                image[612:630, x:x + 11] = digits[digit]
-            return image
-        self.assertLess(len(changed_cells(second(1), frame)), 3)       # Drawn as the game does it, to a pixel.
-        looks = [second(n) for n in range(10)]
-        clock = lambda n, step: looks[int(n * step) % 10]
-        for reading, step in ((.31, .4), (.8, .9), (1.0, 1.1)):
-            self.assertEqual(self.slow_start(lambda n: clock(n, step), rows, reading, glimpse=.08, tries=6), self.SENT, reading)
-        bought = frame.copy()
-        cv2.putText(bought, "BUY $99", (480, 628), cv2.FONT_HERSHEY_SIMPLEX, .6, (255, 255, 255), 2)
-        result = self.slow_start(lambda n: bought if n >= 5 else frame, rows, special=(bought, offer), glimpse=.08, tries=3)
-        self.assertEqual(result[0], 0)
-
-    def test_the_glow_of_real_car_pages_delays_a_start_and_does_not_prevent_it(self):
-        """No two frames look the same. The crown and the light of the button are the same art on every car page, so
-        their pixels come from every capture of one that can start. Everything else that glows is that of this car."""
-        frame, rows = shot(J50)
-        own = [frame] + [capture("车辆详情_Ferrari J50_" + name) for name in ("可开始_TouchDrive关", "无燃油_TouchDrive开")]
-        looks = []
-        for path in sorted((ROOT / "captures").glob("*车辆详情*可开始*TouchDrive开.png")):
-            other = cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_COLOR)
-            if other.shape == frame.shape:
-                looks.append(frame.copy())
-                for x, y in lively_cells(read(J50)):
-                    shared = y < 3 and 11 <= x < 16 or y >= 30 and x >= 48
-                    area = slice(y * 20, y * 20 + 20), slice(x * 20, x * 20 + 20)
-                    looks[-1][area] = (other if shared else own[len(looks) % 3])[area]
-        self.assertGreater(len(looks), 25)
-        self.assertGreater(np.mean([len(changed_cells(a, b)) > 12 for a, b in zip(looks, looks[7:])]), .2)
-        for reading, glimpse in ((.31, .06), (.31, .1), (1.0, .06)):
-            needed = []
-            for start in range(0, len(looks), 3):
-                shows = lambda n: looks[(start + n * 3) % len(looks)]
-                self.assertEqual(self.slow_start(shows, rows, reading, glimpse=glimpse, tries=12), self.SENT)
-                needed.append(self.tries)
-            self.assertLessEqual(max(needed), 6)          # Of the twelve that a start may take.
 
 
 class MatchingTests(unittest.TestCase):

@@ -331,19 +331,20 @@ class Check(unittest.TestCase):
         def capture():
             clock.sleep(.03)
             captures.append(clock.now)
-            return (later if len(captures) >= 5 else f).copy()
+            return (later if len(captures) >= 4 else f).copy()
         def ocr(frame):
             reads.append(len(captures))
             clock.sleep(.31)
-            return words if len(captures) >= 5 else rows
+            return words if len(captures) >= 4 else rows
         with tempfile.TemporaryDirectory() as folder:
             ledger = L.StartLedger(Path(folder)/"starts.jsonl", clock.wall)
             obs = Observer(capture, ocr, film.CATALOG, clock, lambda:False)
             gate = Gateway(obs, lambda x,y: sends.append((x,y)) or True, ledger)
             for _ in range(3):
                 gate.look()
+            clock.sleep(.35)
             gate.press("发车", Effect.START_RACE, ledger.reserve("classic", before=BALANCE))
-        self.assertGreaterEqual(len(captures), 5)
+        self.assertGreaterEqual(len(captures), 4)
         self.assertEqual(len(sends), int(label is None), f"captures={len(captures)}, OCR={reads}, sends={sends}")
 
     def test_12a_slow_clean_launch_control(self):
