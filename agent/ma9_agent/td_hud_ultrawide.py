@@ -256,7 +256,7 @@ def project_td_coords_ultrawide(
     projected: dict[str, tuple[int, int]],
 ) -> dict[str, tuple[int, int]]:
     """Inset 20:9 brake/drift and nitro touch targets inward onto the measured on-screen circles."""
-    if not layout.is_ultrawide:
+    if not layout.is_ultrawide or layout.safe_inset_left > 0 or layout.safe_inset_right > 0:
         return projected
     inset = round(52.0 * layout.canvas_width / 1600.0)
     out = dict(projected)

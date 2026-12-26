@@ -357,7 +357,7 @@ def _token_titles(obs: Observation) -> tuple:
     layout = layout_of_frame(obs.frame)
     scale = 1.25 if layout.is_ultrawide else layout.canvas_height / 720.0
     adj_y, adj_x, y_max = round(16 * scale), round(60 * scale), round(260 * scale)
-    x_lo, x_hi = round(-110 * scale), round(20 * scale)
+    x_lo, x_hi = (round(-110 * scale), round(20 * scale)) if layout.is_ultrawide else (-110, 20)
     proven = [t for t in words if t.text == "蓝币" and t.score >= .85
               and not any(w is not t and abs(w.y - t.y) <= adj_y
                           and abs(w.x - t.x) < (w.width + t.width) / 2 + adj_x for w in words)
