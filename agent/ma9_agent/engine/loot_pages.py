@@ -18,17 +18,20 @@ from ..daily_event_screen import (
     gallery_reward_caption,
     image_folder,
     locate_loot_tile_points,
+    loot_badge_ocr_frame,
     loot_zero_review,
     match as match_art,
     read_loot_zero,
     region as screen_region,
     selected_claim_tile,
     selected_loot,
+    template_peak,
     ticket_edge_label,
+    timed_centers,
 )
 from ..mp_classic_screen import selected_league
 from ..screen_evidence import compact
-from ..screen_risk import PRICE_OR_CONFIRMATION, SPEND, auto_claim_footnote_rows, daily_loot_bg_risk_rows, garage_logo_rows
+from ..screen_risk import PRICE_OR_CONFIRMATION, SPEND, auto_claim_footnote_rows, daily_loot_bg_risk_rows, garage_logo_rows, risk_words, spend_text, store_grid
 from ..viewport import layout_of_frame
 from .common_pages import RIGHT_BOTTOM, _back, _home, _icon, _result, _tabs, _wallet
 from .evidence import Control, Observation, PageRead, PageSpec, Risk, assess_risk
@@ -131,13 +134,64 @@ def _call_zero_line(read_line, frame, roi):
         return read_line(frame, roi)
 
 
+def _uw_loot_zero_review(
+    frame,
+    rest_rows: list[dict],
+    daily_dir: Path,
+    read_line,
+) -> tuple[int, int] | None:
+    """Ultrawide 720p zero-ticket gallery badge proof via dual template + concentric ring + dual OCR."""
+    layout = layout_of_frame(frame)
+    if not layout.is_ultrawide or frame.shape[0] > 730:
+        return None
+    if risk_words(rest_rows) or store_grid(rest_rows, frame=frame) or PRICE_OR_CONFIRMATION.search(spend_text(rest_rows, frame=frame)):
+        return None
+    fh, fw = frame.shape[:2]
+    try:
+        art = template_peak(frame, daily_dir, "promo_loot_card", (60, 440, fw - 60, fh - 10), unique_above=.88)
+        if not art or art.score < .94:
+            return None
+        cx, cy = art.center
+        if not (120 <= cx <= fw - 130) or not any(abs(x - cx) <= 6 for x in timed_centers(frame)):
+            return None
+        sc = art.scale
+        area = (cx + 22, cy - round(104 * sc), cx + round(102 * sc), cy - 42)
+        badge = template_peak(frame, daily_dir, "promo_loot_zero", area, unique_above=.80)
+        icon = template_peak(frame, daily_dir, "promo_free_ticket", area, unique_above=.80)
+    except Exception:
+        return None
+    if (not badge or badge.score < .80 or not icon or icon.score < .80
+            or max(abs(a - b) for a, b in zip(badge.center, icon.center)) > 2):
+        return None
+    bx, by, bw, bh = badge.box
+    roi = (bx + round(.52 * bw), by + round(.05 * bh), round(.35 * bw), round(.87 * bh))
+    l, t, rw, rh = roi
+    patch = frame[t:t + rh, l:l + rw, :3]
+    if patch.shape != (rh, rw, 3):
+        return None
+    mask = (patch.min(axis=2) > 135).astype("uint8")
+    contours, hierarchy = cv2.findContours(mask, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+    ids = [i for i, c in enumerate(contours) if cv2.contourArea(c) > 2]
+    if len(ids) != 2 or hierarchy[0, ids[1], 3] != ids[0]:
+        return None
+    dealiased = loot_badge_ocr_frame(frame, badge.box)
+    orig_lines = _call_zero_line(read_line, frame, roi)
+    deal_lines = _call_zero_line(read_line, dealiased, roi)
+    def _is_zero(lines, min_conf: float) -> bool:
+        return (len(lines) == 1 and not risk_words(lines) and str(lines[0].get("text", "")).strip() == "0"
+                and float(lines[0].get("confidence", 0.0)) >= min_conf)
+    if _is_zero(orig_lines, .85) and _is_zero(deal_lines, .90):
+        return (cx, cy)
+    return None
+
+
 def _resolve_loot_tile(
     obs: Observation,
     images: Path | None,
     promo_explained: list[dict],
     read_line,
 ) -> tuple[tuple[int, int] | None, dict]:
-    """Locate unselected 0-ticket Daily Car Loot card, with Y700 16:10 zero-badge review."""
+    """Locate unselected 0-ticket Daily Car Loot card, with Y700/ultrawide zero-badge review."""
     if images is None:
         return None, {}
     daily_dir = images / "daily_events"
@@ -160,6 +214,10 @@ def _resolve_loot_tile(
             ):
                 tile_diag["zero_review"] = True
                 return point, tile_diag
+        uw_pt = _uw_loot_zero_review(obs.frame, rest_rows, daily_dir, read_line)
+        if uw_pt is not None:
+            tile_diag["zero_review"] = True
+            return uw_pt, tile_diag
     return None, tile_diag
 
 
@@ -329,7 +387,8 @@ def loot_garage(obs: Observation, *, root: Path | None = None, data_root: Path |
         layout = layout_of_frame(obs.frame)
         dy = layout.extra_height // 2
         rect = _uw_left_bounds(layout, (40, 60, 460 if layout.is_ultrawide else 375, 200 if layout.is_ultrawide else 185 + dy // 2), v_anchor="top")
-        if not match_art(obs.frame, images / "daily_loot", "garage", rect, .90):
+        thr = .78 if (layout.is_ultrawide and "选择参与此赛事的车辆" in obs.text) else .90
+        if not match_art(obs.frame, images / "daily_loot", "garage", rect, thr):
             return None
     controls = {**_back(obs), **_home(obs, root)}
     if not controls:

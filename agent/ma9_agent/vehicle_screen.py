@@ -148,16 +148,21 @@ def _ultrawide_card_boxes(frame, partial):
                     continue
                 if float(frame[top, l + 20:r - 20].mean()) <= float(frame[top - 7, l + 20:r - 20].mean()) + 30.0:
                     continue
-                complete = 430 <= w <= 466 and r <= fw - 2
-                if not complete and not (partial and r >= fw - 28 and 320 <= w < 430):
+                complete = 412 <= w <= 466 and r <= fw - 2
+                if not complete and not (partial and r >= fw - 28 and 320 <= w < 412):
                     continue
-                h = (w + 1) // 2 if complete else ((row or rows)[0][3] if (row or rows) else 224)
-                if top + h + 5 >= fh or any(abs(l - box[0]) < 16 for box in row):
-                    continue
+                h_cands = ((w + 1) // 2, 218) if complete else (((row or rows)[0][3],) if (row or rows) else (218,))
                 a, b = (l + 50, r - 50) if complete else (l + 40, min(fw - 5, r - 20))
-                edge = np.subtract(frame[top + h - 2, a:b], frame[top + h + 5, a:b], dtype=np.int16)
-                if edge.size and float(np.median(np.linalg.norm(edge, axis=1))) >= 45:
-                    row.append((l, top, w, h, complete))
+                matched_h = None
+                for cand_h in h_cands:
+                    if top + cand_h + 5 >= fh:
+                        continue
+                    edge = np.subtract(frame[top + cand_h - 2, a:b], frame[top + cand_h + 5, a:b], dtype=np.int16)
+                    if edge.size and float(np.median(np.linalg.norm(edge, axis=1))) >= 45:
+                        matched_h = cand_h
+                        break
+                if matched_h is not None and not any(abs(l - box[0]) < 16 for box in row):
+                    row.append((l, top, w, matched_h, complete))
         rows.extend(sorted(row))
     sizes = [b[3] for b in rows if b[4]]
     if sizes and max(sizes) - min(sizes) > 5:

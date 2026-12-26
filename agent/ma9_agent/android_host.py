@@ -1664,20 +1664,22 @@ def run_chaquopy_task(
     params = json.loads(params_json) if params_json else {}
 
     from .ocr_pipeline import BridgeOcr
-    from .viewport import bind_capture, capture_overlay
+    from .viewport import ViewportLayout, bind_capture, capture_overlay
     engine = BridgeOcr(bridge_obj, Path(bundle_root) / "ocr") if hasattr(bridge_obj, "ocrDetectBgr") else None
 
     def _capture() -> np.ndarray:
-        get_meta = bridge_obj.captureFrameMeta
-        if page_observation.get():
-            get_meta = getattr(bridge_obj, "capturePageFrameMeta", get_meta)
-        meta = get_meta()
+        get_meta = getattr(bridge_obj, "capturePageFrameMeta", bridge_obj.captureFrameMeta) if page_observation.get() else bridge_obj.captureFrameMeta
+        try:
+            meta = get_meta()
+        except Exception as exc:
+            raise (RuntimeError(str(exc)) if "等待录屏新帧超时" in str(exc) else exc) from exc
         exclusion = tuple(int(meta[i]) for i in range(5, 9)) if len(meta) >= 9 else None
+        inset_l, inset_r = (int(meta[3]), int(meta[4])) if len(meta) >= 5 else (0, 0)
         if len(meta) >= 5:
-            session.port.update_safe_insets(int(meta[3]), int(meta[4]))
-        raw = bytes(bridge_obj.takeLastRgbaBytes())
-        frame = rgba_bytes_to_bgr(raw, int(meta[0]), int(meta[1]), int(meta[2]))
-        return bind_capture(frame, overlay=exclusion)
+            session.port.update_safe_insets(inset_l, inset_r)
+        frame = rgba_bytes_to_bgr(bytes(bridge_obj.takeLastRgbaBytes()), int(meta[0]), int(meta[1]), int(meta[2]))
+        layout = ViewportLayout.from_frame(frame, safe_inset_left=inset_l, safe_inset_right=inset_r) if (inset_l or inset_r) else None
+        return bind_capture(frame, layout=layout, overlay=exclusion)
 
     def _read_ocr(image, roi, **options):
         if engine is None:

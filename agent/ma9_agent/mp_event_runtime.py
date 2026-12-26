@@ -890,7 +890,7 @@ class EventSession:
                 _panel(frame, (107, 174, 189, 54), "left", "top"),
                 _panel(frame, (111, 943, 139, 46), "right", "top"),
                 _panel(frame, (644, 485, 110, 40), "center", "bottom"),
-                _panel(frame, (610, 816, 144, 80), "right", "bottom")],
+                _panel(frame, (600, 728, 156, 80) if layout_of_frame(frame).is_ultrawide else (610, 816, 144, 80), "right", "bottom")],
                 trial_title=self.event is Event.TRIAL)
             if fresh is not None and self._steady_start(frame, fresh):
                 return
@@ -1030,8 +1030,8 @@ class EventSession:
                 # the white series glyphs and the opaque countdown independently.
                 again = replace(again, frame=_snapshot(again.frame))
                 fresh = self._unchanged(again.frame, [
-                    _panel(again.frame, (630, 80, 670, 40), "left", "bottom"),
-                    _panel(again.frame, (95, 181, 121, 21), "left", "top")])
+                    _panel(again.frame, (630, 106, 670, 40) if layout.is_ultrawide else (630, 80, 670, 40), "left", "bottom"),
+                    _panel(again.frame, (115, 232, 121, 21) if layout.is_ultrawide else (95, 181, 121, 21), "left", "top")])
                 x, y, r, b = layout.bounds_ltrb_to_canvas((68, 169, 235, 206), "left", v_anchor="top")
                 old, new = (control_pixels(f, f[y:b, x:r]).min(axis=2) > 210 for f in (again.frame, fresh))
                 if (old != new).mean() > .05:

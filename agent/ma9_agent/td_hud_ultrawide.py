@@ -183,6 +183,7 @@ def is_race_hud_alive_ultrawide(
 
 
 _CLASSIC_UW_CENTERS: tuple[int, ...] = (704, 770, 836, 902, 968, 1035, 1101, 1167, 1233)
+_CLASSIC_UW_CUTOUT_CENTERS: tuple[int, ...] = (744, 807, 871, 934, 998, 1061, 1125, 1188, 1252)
 
 
 def has_ultrawide_league_underline(frame: np.ndarray) -> bool:
@@ -191,18 +192,19 @@ def has_ultrawide_league_underline(frame: np.ndarray) -> bool:
     if fh < 200 or fw <= 1320:
         return False
     sx = fw / 1600.0
-    for ref_x in _CLASSIC_UW_CENTERS:
-        cx = round(ref_x * sx)
-        if cx < 22 or cx + 22 >= fw:
-            continue
-        bar = frame[176:192, cx - 20 : cx + 21]
-        b, g, r = bar[:, :, 0], bar[:, :, 1], bar[:, :, 2]
-        if float(((r >= 190) & (g < 80) & (b >= 55)).mean()) >= 0.08:
-            return True
+    for centers in (_CLASSIC_UW_CENTERS, _CLASSIC_UW_CUTOUT_CENTERS):
+        for ref_x in centers:
+            cx = round(ref_x * sx)
+            if cx < 22 or cx + 22 >= fw:
+                continue
+            bar = frame[176:192, cx - 20 : cx + 21]
+            b, g, r = bar[:, :, 0], bar[:, :, 1], bar[:, :, 2]
+            if float(((r >= 190) & (g < 80) & (b >= 55)).mean()) >= 0.08:
+                return True
     return False
 
 
-def selected_league_ultrawide(frame: np.ndarray) -> Any:
+def _selected_league_ultrawide_pair(frame: np.ndarray) -> tuple[Any, tuple[int, ...]] | None:
     """Detect the active pink underline among the 9 scaled Classic league shields on 20:9 frames."""
     from .models import League
 
@@ -210,24 +212,33 @@ def selected_league_ultrawide(frame: np.ndarray) -> Any:
     if fh < 200 or fw <= 1320:
         return None
     sx = fw / 1600.0
-    # Require >=3 of the left-4 Classic shield icons so 5-tab Trial garages never false-match.
-    left_icons = sum(
-        1 for ref_x in _CLASSIC_UW_CENTERS[:4]
-        if (cx := round(ref_x * sx)) >= 16 and cx + 16 < fw
-        and float((frame[124:176, cx - 15 : cx + 15, 2] > 110).mean()) > 0.06
-    )
-    if left_icons < 3:
-        return None
-    matches: list[League] = []
-    for league, ref_x in zip(League, _CLASSIC_UW_CENTERS):
-        cx = round(ref_x * sx)
-        if cx < 22 or cx + 22 >= fw:
+    for centers in (_CLASSIC_UW_CENTERS, _CLASSIC_UW_CUTOUT_CENTERS):
+        # Require >=3 of the left-4 Classic shield icons so 5-tab Trial garages never false-match.
+        left_icons = sum(
+            1 for ref_x in centers[:4]
+            if (cx := round(ref_x * sx)) >= 16 and cx + 16 < fw
+            and float((frame[124:176, cx - 15 : cx + 15, 2] > 110).mean()) > 0.06
+        )
+        if left_icons < 3:
             continue
-        bar = frame[176:192, cx - 20 : cx + 21]
-        b, g, r = bar[:, :, 0], bar[:, :, 1], bar[:, :, 2]
-        if float(((r >= 190) & (g < 80) & (b >= 55)).mean()) >= 0.08:
-            matches.append(league)
-    return matches[0] if len(matches) == 1 else None
+        matches: list[League] = []
+        for league, ref_x in zip(League, centers):
+            cx = round(ref_x * sx)
+            if cx < 22 or cx + 22 >= fw:
+                continue
+            bar = frame[176:192, cx - 20 : cx + 21]
+            b, g, r = bar[:, :, 0], bar[:, :, 1], bar[:, :, 2]
+            if float(((r >= 190) & (g < 80) & (b >= 55)).mean()) >= 0.08:
+                matches.append(league)
+        if len(matches) == 1:
+            return matches[0], centers
+    return None
+
+
+def selected_league_ultrawide(frame: np.ndarray) -> Any:
+    """Detect the active pink underline among the 9 scaled Classic league shields on 20:9 frames."""
+    found = _selected_league_ultrawide_pair(frame)
+    return found[0] if found is not None else None
 
 
 def mp_car_list_league_ultrawide(
@@ -237,19 +248,20 @@ def mp_car_list_league_ultrawide(
     play_btn_roi: tuple[int, int, int, int],
 ) -> Any:
     """Hardened 20:9 Classic 9-league detector with dark header, sweep guard, and no Start button."""
-    lg = selected_league_ultrawide(frame_bgr)
-    if lg is None:
+    found = _selected_league_ultrawide_pair(frame_bgr)
+    if found is None:
         return None
+    lg, centers = found
     fh, fw = frame_bgr.shape[:2]
     sx = fw / 1600.0
-    bx0, bx1 = max(0, round(670 * sx)), min(fw, round(1265 * sx))
+    bx0, bx1 = max(0, round((centers[0] - 34) * sx)), min(fw, round((centers[-1] + 34) * sx))
     bar = frame_bgr[124:176, bx0:bx1]
     if bar.size == 0:
         return None
     dark_frac = float(np.mean((bar[:, :, 2] <= 55) & (bar[:, :, 1] <= 75) & (bar[:, :, 0] <= 110)))
     if dark_frac < 0.50:
         return None
-    lx = round(_CLASSIC_UW_CENTERS[int(lg)] * sx)
+    lx = round(centers[int(lg)] * sx)
     below = frame_bgr[192:206, max(0, lx - 18) : min(fw, lx + 19)]
     if below.size:
         b, g, r = below.transpose(2, 0, 1)

@@ -131,9 +131,9 @@ def reward_control(frame, rows, obs, *, allow_pack=False):
     if obs.node_id != "reward.reveal" or store_grid(rows, frame=frame):
         return None
     words = Evidence.for_frame(rows, frame)
-    if SPEND.search(spend_text(rows, frame=frame)):
-        return None
     if "点击任意位置跳过" in words.all_text:
+        if SPEND.search(spend_text(rows, frame=frame)):
+            return None
         prompt = only(w for w in words.words if w.score >= .84 and w.text == "点击任意位置跳过")
         if prompt is None:
             return None
@@ -144,10 +144,25 @@ def reward_control(frame, rows, obs, *, allow_pack=False):
     if (word is None or word.score < .84 or word.x < layout.x_to_canvas(520, "center")
             or word.y < layout.y_to_canvas(560, "center")):
         return None
+    check_rows = rows
+    if SPEND.search(spend_text(rows, frame=frame)):
+        from .engine.evidence import Control as EngControl, Observation
+        from .engine.receipt_trade import passive_trade_pairs
+
+        passive_obs = Observation(seq=0, at=0.0, frame=frame, rows=tuple(rows))
+        trade_rows = passive_trade_pairs(
+            passive_obs, is_passive=True, button=EngControl("继续", word.point, (140, 50))
+        )
+        if not trade_rows:
+            return None
+        skip_ids = {id(r) for r in trade_rows}
+        check_rows = [r for r in rows if id(r) not in skip_ids]
+        if SPEND.search(spend_text(check_rows, frame=frame)):
+            return None
     x, y = word.point
-    label = _label(frame, rows, (x-70, y-25, x+70, y+25))
+    label = _label(frame, check_rows, (x-70, y-25, x+70, y+25))
     if label == "继续" and is_safe_settlement_button(label):
-        return checked(frame, rows, obs, "continue", word.point)
+        return checked(frame, check_rows, obs, "continue", word.point)
     return None
 
 

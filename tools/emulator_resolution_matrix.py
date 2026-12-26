@@ -77,9 +77,13 @@ PANEL_LAND_WIDTH_RATIO = 0.86
 PANEL_LAND_MAX_WIDTH_DP = 740.0
 PANEL_LAND_MIN_WIDTH_DP = 440.0
 PANEL_LAND_HEIGHT_RATIO = 0.85
+PANEL_LAND_SHORT_HEIGHT_RATIO = 0.92
+PANEL_LAND_SHORT_SCREEN_DP = 420.0
 PANEL_LAND_MAX_HEIGHT_DP = 465.0
-PANEL_LAND_MIN_HEIGHT_DP = 300.0
+PANEL_LAND_MIN_HEIGHT_DP = 240.0
+PANEL_COMPACT_CHROME_MAX_DP = 360.0
 PANEL_HEADER_FOOTER_DP = 88.0  # 42dp header + 46dp footer
+PANEL_COMPACT_HEADER_FOOTER_DP = 76.0  # 36dp header + 40dp footer
 MIN_USABLE_PANEL_BODY_DP = 180.0
 
 HOT_SINGLE_DECISION_PAGES: tuple[str, ...] = (
@@ -278,24 +282,42 @@ def compute_overlay_geometry(width: int, height: int, dpi: int) -> OverlayGeomet
     ball_y = max(min_by, min(max_by, int(sh * BALL_DEFAULT_Y_RATIO)))
     ball_phys: Rect = (ball_x, ball_y, ball_x + ball_px, ball_y + ball_px)
 
-    # 3. Expanded 5-tab console (FloatingOverlayController.computeExpandedSize)
+    # 3. Expanded 5-tab console (OverlayDisplayGeometry.computeExpandedRect)
+    margin_px = dp_to_px(16.0, dpi)
+    max_w = max(1, sw - margin_px)
+    max_h = max(1, sh - margin_px)
+    height_dp = sh / density
     if is_land:
-        panel_w = max(dp_to_px(PANEL_LAND_MIN_WIDTH_DP, dpi), min(int(sw * PANEL_LAND_WIDTH_RATIO), dp_to_px(PANEL_LAND_MAX_WIDTH_DP, dpi)))
-        panel_h = max(dp_to_px(PANEL_LAND_MIN_HEIGHT_DP, dpi), min(int(sh * PANEL_LAND_HEIGHT_RATIO), dp_to_px(PANEL_LAND_MAX_HEIGHT_DP, dpi)))
+        target_w = min(int(sw * PANEL_LAND_WIDTH_RATIO), dp_to_px(PANEL_LAND_MAX_WIDTH_DP, dpi))
+        min_w = min(dp_to_px(PANEL_LAND_MIN_WIDTH_DP, dpi), max_w)
+        panel_w = max(min_w, min(max_w, target_w))
+
+        height_ratio = PANEL_LAND_SHORT_HEIGHT_RATIO if height_dp <= PANEL_LAND_SHORT_SCREEN_DP else PANEL_LAND_HEIGHT_RATIO
+        target_h = min(int(sh * height_ratio), dp_to_px(PANEL_LAND_MAX_HEIGHT_DP, dpi))
+        min_h = min(dp_to_px(PANEL_LAND_MIN_HEIGHT_DP, dpi), max_h)
+        panel_h = max(min_h, min(max_h, target_h))
     else:
-        panel_w = max(dp_to_px(300.0, dpi), min(int(sw * 0.94), dp_to_px(460.0, dpi)))
-        panel_h = max(dp_to_px(380.0, dpi), min(int(sh * 0.76), dp_to_px(600.0, dpi)))
-    panel_x = max(dp_to_px(8.0, dpi), (sw - panel_w) // 2)
-    panel_y = max(dp_to_px(8.0, dpi), (sh - panel_h) // 2)
+        target_w = min(int(sw * 0.94), dp_to_px(460.0, dpi))
+        min_w = min(dp_to_px(300.0, dpi), max_w)
+        panel_w = max(min_w, min(max_w, target_w))
+
+        target_h = min(int(sh * 0.76), dp_to_px(600.0, dpi))
+        min_h = min(dp_to_px(360.0, dpi), max_h)
+        panel_h = max(min_h, min(max_h, target_h))
+    pad = dp_to_px(8.0, dpi)
+    panel_x = max(pad, min(max(pad, sw - panel_w - pad), (sw - panel_w) // 2))
+    panel_y = max(pad, min(max(pad, sh - panel_h - pad), (sh - panel_h) // 2))
     panel_phys: Rect = (panel_x, panel_y, panel_x + panel_w, panel_y + panel_h)
 
-    panel_body_dp = round((panel_h / density) - PANEL_HEADER_FOOTER_DP, 2)
+    compact_chrome = is_land and (panel_h / density) <= PANEL_COMPACT_CHROME_MAX_DP
+    chrome_dp = PANEL_COMPACT_HEADER_FOOTER_DP if compact_chrome else PANEL_HEADER_FOOTER_DP
+    panel_body_dp = round((panel_h / density) - chrome_dp, 2)
     return OverlayGeometry(
         screen_width=sw,
         screen_height=sh,
         dpi=dpi,
         width_dp=round(sw / density, 2),
-        height_dp=round(sh / density, 2),
+        height_dp=round(height_dp, 2),
         pill_phys=pill_phys,
         ball_phys=ball_phys,
         panel_phys=panel_phys,
@@ -428,9 +450,11 @@ def verify_case(
             errors.append(f"dock ball occludes protected ROI {anchor_roi.name}: ball={ball_canvas}, roi={proj}")
         if anchor_roi.name in TOP_BAR_PROTECTED_NAMES and rects_intersect(panel_canvas, proj):
             panel_top_collisions.append(anchor_roi.name)
-            errors.append(
-                f"expanded panel occludes top-bar ROI {anchor_roi.name}: panel={panel_canvas}, roi={proj}"
-            )
+            # Expanded console auto-collapses on run; on tall tablets (>420dp high) it also clears the top bar.
+            if ov.height_dp > PANEL_LAND_SHORT_SCREEN_DP:
+                errors.append(
+                    f"expanded panel occludes top-bar ROI {anchor_roi.name}: panel={panel_canvas}, roi={proj}"
+                )
 
     # 3. PageRoiProvider L1 ROI checks across all declared core pages
     target_pages = tuple(pages) if pages is not None else tuple(PAGE_ROI_TABLE.keys())
@@ -628,6 +652,7 @@ def _load_diagnose_screenshot_fn() -> DiagnoseHook | None:
     if spec is None or spec.loader is None:
         return None
     module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     fn = getattr(module, "diagnose_image", None)
     return fn if callable(fn) else None

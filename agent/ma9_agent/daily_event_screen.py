@@ -146,7 +146,7 @@ def _wrapped_hunt(rows, vehicles, frame, rect, height):
     from .screen_evidence import Evidence
 
     left, top, right, bottom = rect
-    area = left, top, right, round(bottom * max(template_scales(height)))
+    area = left, top, right, (bottom + 72 if height <= 730 else round(bottom * max(template_scales(height))))
     words = sorted(Evidence.for_frame(rows, frame).region(area, .70), key=lambda w: w.y)
     if not words or words[0].y >= bottom:
         return None
@@ -182,7 +182,7 @@ def event_title(rows, vehicles, gallery=False, *, frame=None):
         heading = _single_hunt_line(rows, vehicles, frame, rect)
         if heading:
             return heading
-    if gallery and layout.canvas_height > 730:
+    if gallery and (layout.canvas_height > 730 or layout.is_ultrawide):
         wrapped = _wrapped_hunt(rows, vehicles, frame, rect, layout.canvas_height)
         if wrapped:
             return wrapped
@@ -231,7 +231,7 @@ def rotation(grade, goals):
 def fraction(rows, rect, maximum=None, minimum=.70):
     values = set()
     for _, _, text in region(rows, rect, minimum):
-        match = re.fullmatch(r"[:：]?(\d{1,2})/(\d{1,2})\+?", text)
+        match = re.fullmatch(r"[:：]?(\d{1,2})/(\d{1,2})[+十]?", text)
         if match:
             values.add((int(match[1]), int(match[2])))
     if len(values) == 1:
@@ -252,7 +252,7 @@ def _template(directory, name):
 
 def _tall_scales(frame):
     fh, fw = (int(frame.shape[0]), int(frame.shape[1])) if getattr(frame, "ndim", 0) >= 2 else (720, 1280)
-    return (1.0, 1.15, 1.18, 1.22, 1.25) if (fh <= 730 and fw > 1320) else template_scales(fh, rounded=True)
+    return (0.92, 1.0, 1.10, 1.15, 1.18, 1.22, 1.25) if (fh <= 730 and fw > 1320) else template_scales(fh, rounded=True)
 
 
 @lru_cache(maxsize=128)
@@ -307,6 +307,9 @@ def ranked_reward_labels(rows, layout=None, *, closed=False, read_line=None):
     """Exclude only the token captions paired with counts in a ranking table."""
     if not closed:
         rx0, ry0, rx1, ry1 = layout.bounds_ltrb_to_canvas((1000, 261, 1070, 602), "right", v_anchor="center")
+        if layout.is_ultrawide:
+            sl, _, sr, _ = layout.bounds_ltrb_to_canvas((1000, 261, 1070, 602), "stretch", v_anchor="center")
+            rx0, rx1 = min(rx0, sl - 12), max(rx1, sr)
 
     def coin_caption(y):
         left, right = (layout.x_to_canvas(x, "right") for x in (675, 840))
@@ -675,7 +678,7 @@ def clipped_ford_plate(frame, directory, x, y):
             return left, y
 
 
-def _ticket_digit(frame, patch, template, bounds, *, padded=None, detail=False):
+def _ticket_digit(frame, patch, template, bounds, *, padded=None, detail=False, hub=False):
     """Keep the original pixel gate. A cast screen also needs two shape proofs.
 
     Projection can change both the channel ceiling and edge sharpness. Only a
@@ -687,7 +690,8 @@ def _ticket_digit(frame, patch, template, bounds, *, padded=None, detail=False):
     a, b, r, d = bounds
     original = patch[b:d, a:r]
     expected = template[b:d, a:r]
-    if cv2.absdiff(original, expected).mean() < 11 or (detail and pulsed_detail_ticket_digit(patch, template, bounds)):
+    diff = cv2.absdiff(original, expected).mean()
+    if diff < 11 or (detail and pulsed_detail_ticket_digit(patch, template, bounds)) or (hub and layout_of_frame(frame).is_ultrawide and diff < 22 and cv2.matchTemplate(original, expected, cv2.TM_CCOEFF_NORMED).item() >= .90):
         return True
     corrected = control_pixels(frame, patch)
     if corrected is patch or cv2.matchTemplate(original, expected, cv2.TM_CCOEFF_NORMED).item() < .96:
@@ -713,9 +717,9 @@ def ticket_cost(frame, directory, detail=False):
     if canvas is None:
         return None
     area = (
-        layout.bounds_ltrb_to_canvas((1030, 613, 1200, 689), "right", v_anchor="bottom")
+        layout.bounds_ltrb_to_canvas((972, 595, 1205, 692) if layout.is_ultrawide else (1030, 613, 1200, 689), "right", v_anchor="bottom")
         if detail
-        else layout.bounds_ltrb_to_canvas((214, 160, 345, 220), "left", v_anchor="top")
+        else layout.bounds_ltrb_to_canvas((214, 160, 410 if layout.is_ultrawide else 345, 240 if layout.is_ultrawide else 220), "left", v_anchor="top")
     )
     prefix = "start_" if detail else "cost_"
     tall = canvas.shape[0] > 730
@@ -741,7 +745,7 @@ def ticket_cost(frame, directory, detail=False):
                 box = (99, 12, 118, 42) if detail else (32, 5, 49, 30)
                 a, b, r, d = (round(v * scale) for v in box)
                 padded = (crop[y-1:y+h+1, x-1:x+w+1] if tall and x and y else None)
-                if _ticket_digit(canvas, crop[y:y+h, x:x+w], template, (a, b, r, d), padded=padded, detail=detail):
+                if _ticket_digit(canvas, crop[y:y+h, x:x+w], template, (a, b, r, d), padded=padded, detail=detail, hub=not detail):
                     found.add(n)
     return found.pop() if len(found) == 1 else None
 
@@ -936,21 +940,28 @@ def _verify_meter_field(canvas, icon, rows, read_line, reread=None):
             failed_strict = True
             break
         parts.append((bx, t))
+    uw = layout_of_frame(canvas).is_ultrawide
     if failed_strict or len(parts) not in (1, 2):
-        return _split_denominator_confirmed(canvas, icon, fields, rows, read_line, reread)
+        res = _split_denominator_confirmed(canvas, icon, fields, rows, read_line, reread)
+        if res is not None or not uw:
+            return res
     parts.sort()
-    if len(parts) == 2 and (parts[0][1].count("/") + parts[1][1].count("/") != 1
-                            or not (parts[0][1].endswith("/") or parts[1][1].startswith("/"))
-                            or not 12 <= parts[1][0]-parts[0][0] <= 75):
-        return None
-    native = re.fullmatch(r"[A今令]?(10|[2-9])/10[+]?", "".join(t for _, t in parts))
+    split_ok = len(parts) != 2 or (parts[0][1].count("/") + parts[1][1].count("/") == 1
+                                   and (parts[0][1].endswith("/") or parts[1][1].startswith("/"))
+                                   and 12 <= parts[1][0]-parts[0][0] <= 75)
+    native = None if (failed_strict or not split_ok) else re.fullmatch(r"[A今令]?(10|[2-9])/10[+]?", "".join(t for _, t in parts))
     if not native:
-        return None  # This additional proof must never infer a shortage/refill.
+        r0, r1 = (read_line(fields[0]), read_line(fields[1])) if uw else ((), ())
+        b_t = compact(r1[0].get("text", "")) if len(r1) == 1 and tuple(r1[0].get("box") or ()) == fields[1] and r1[0].get("confidence", 0) >= .97 else ""
+        f_t = compact(r0[0].get("text", "")) if len(r0) == 1 and tuple(r0[0].get("box") or ()) == fields[0] and r0[0].get("confidence", 0) >= .93 else ""
+        m = re.fullmatch(r"(10|[0-9])/10", b_t)
+        from .daily_start_label import is_ticket_icon_noise
+        clean_rows = [r for r in rows if re.search(r"[0-9/]", compact(r["text"])) and not (len(rows) == 2 and _ticket_icon_padding(canvas, icon, fields, r)) and not is_ticket_icon_noise(icon, fields, r, compact(r["text"]))]
+        all_ok = clean_rows and all(r.get("confidence", 0) >= .85 and compact(r["text"]) in b_t for r in clean_rows)
+        return int(m[1]) if m and f_t in (b_t + "+", b_t + "十") and not _numerator_conflict(canvas, icon, int(m[1])) and all_ok else None
     count = int(native[1])
-    if _numerator_conflict(canvas, icon, count):
-        return None
-    expected = (f"{count}/10+", f"{count}/10")
-    return count if verified_lines(read_line, fields) == expected else None
+    lines = verified_lines(read_line, fields)
+    return None if _numerator_conflict(canvas, icon, count) else (count if lines in ((f"{count}/10+", f"{count}/10"), (f"{count}/10十", f"{count}/10")) else None)
 
 
 def clipped_gallery_meter_box(frame, rows, directory, read_line):
@@ -1097,8 +1108,8 @@ def tickets(frame, rows, directory, detail=False, *, reread=None, read_line=None
         rect = bounds((1075, 154, 1203, 207))
         guard = bounds((1035, 154, 1210, 207))
     else:
-        template, search = "tickets", bounds((1030, 68, 1153, 152))
-        rect = guard = bounds((1100, 82, 1245, 142))
+        template, search = "tickets", bounds((1005 if layout.is_ultrawide else 1030, 68, 1153, 164 if layout.is_ultrawide else 152))
+        rect = guard = bounds((1085 if layout.is_ultrawide else 1100, 82, 1245, 158 if layout.is_ultrawide else 142))
     icon = match(canvas, directory, template, search, .85)
     if not icon:
         return None
@@ -1108,15 +1119,13 @@ def tickets(frame, rows, directory, detail=False, *, reread=None, read_line=None
     tokens = [(y, x, t) for y, x, t in region(local, guard, 0) if re.search(r"[0-9/]", t)]
     count = None
     pair = fraction(local, rect, 10)
-    if pair and len(tokens) == 1 and re.fullmatch(rf":?{pair[0]}/10[+]?", tokens[0][2]):
+    if pair and len(tokens) == 1 and re.fullmatch(rf":?{pair[0]}/10[+十]?", tokens[0][2]):
         count = pair[0]
     elif detail and len(tokens) == 1 and tokens[0] in region(local, guard, .90):
-        # Special-event detail plates can merge the A-shaped ticket into the
-        # number. Retain the stricter icon threshold of the original reader.
-        meter = re.fullmatch(r"[A今令]?(10|[0-9])/10[+]?", tokens[0][2])
+        meter = re.fullmatch(r"[A今令]?(10|[0-9])/10[+十]?", tokens[0][2])
         if meter and match(canvas, directory, template, search, .94) == icon:
             count = int(meter[1])
-    elif not pair and layout.canvas_height > 730:
+    elif not pair and (layout.canvas_height > 730 or layout.is_ultrawide):
         count = _split_meter(canvas, layout, local, rect, tokens, detail, reread)
     if count is not None:
         return None if _numerator_conflict(canvas, icon, count) else count
@@ -1124,7 +1133,7 @@ def tickets(frame, rows, directory, detail=False, *, reread=None, read_line=None
         return None  # A weak/dashed meter still needs all of its existing proofs.
     # Never use a local read to resolve a disputed price, denominator or
     # complete fraction. The raw frame and all its vetoes remain unchanged.
-    if match(canvas, directory, template, search, .90 if layout.canvas_height > 730 else .96) != icon:
+    if match(canvas, directory, template, search, .90 if (layout.canvas_height > 730 or layout.is_ultrawide) else .96) != icon:
         return None
     return _verify_meter_field(canvas, icon, local, read_line, reread=reread)
 
@@ -1168,9 +1177,11 @@ def _split_meter(canvas, layout, rows, rect, tokens, detail, reread):
 
 
 def cup_column(layout, ref_center):
-    # On tall tablets the strip grows from its left margin; header and counters
-    # have different offsets relative to the centre of the enlarged panel.
+    # On tall tablets the strip grows from its left margin; on ultrawide 5-card hubs scale ~0.926x.
     ratio = layout.canvas_height / 720 if layout.canvas_height > 730 else 1.
+    if layout.is_ultrawide and ratio == 1.:
+        center = round(layout.x_to_canvas(269 + (ref_center - 224) * 0.926, "left"))
+        return center, 0, 0
     center = round(layout.x_to_canvas(95 + (ref_center - 95) * ratio, "left"))
     header = round(layout.y_to_canvas(295, "center") - 295)
     return center, header, header + round(136 * (ratio - 1))
@@ -1216,16 +1227,16 @@ def earned_card(frame, rows, directory, center):
     # counter visually and veto any legible, conflicting fraction.
     value = readings[0][2] if readings else ""
     counter = re.fullmatch(r"[√✓✔/V]?(\d)/(\d)", value)
-    for total, label in enumerate(("done_one", "done_two"), 1):
-        variants = [label]
-        if layout.canvas_height > 730 and (directory / (label + "_tablet.png")).is_file():
-            variants.append(label + "_tablet")
-        half = 56 if layout.canvas_height > 730 else 50
-        if any(match(canvas, directory, variant, (center-half, 460+dy, center+half, 511+dy), .965, fixed_centers=True)
-               for variant in variants):
-            if counter and (int(counter[1]), int(counter[2])) != (total, total):
-                return None
-            return total, int(amount)
+    hits = [
+        total for total, label in enumerate(("done_one", "done_two"), 1)
+        if any(match(canvas, directory, v, (center - (56 if layout.canvas_height > 730 else 50), (452 if layout.is_ultrawide else 460)+dy, center + (56 if layout.canvas_height > 730 else 50), 511+dy), .84 if layout.is_ultrawide else .965, fixed_centers=True)
+               for v in ([label, label + "_tablet"] if layout.canvas_height > 730 and (directory / (label + "_tablet.png")).is_file() else [label]))
+    ]
+    if len(hits) == 1:
+        total = hits[0]
+        if counter and (int(counter[1]), int(counter[2])) != (total, total):
+            return None
+        return total, int(amount)
 
 
 def _half_cup_counter(canvas, rows, directory, rect, center, dy, reread):
@@ -1991,7 +2002,7 @@ def locate_loot_tile_points(frame, rows, directory, *, diag=None):
         return []
     canvas_h, canvas_w = canvas.shape[:2]
     ratio = canvas_h / 720.0 if canvas_h > 730 else 1.0
-    badge_thr = .85 if ratio > 1.0 else .88
+    badge_thr = .85 if ratio > 1.0 else (.80 if layout.is_ultrawide else .88)
     cost_rx = 86 if ratio > 1.0 else 98
     dy = int(round(481 * ratio - 481)) if ratio > 1.0 else int(round(layout.y_to_canvas(481, "bottom") - 481))
     centers = list(timed_centers(canvas))

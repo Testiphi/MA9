@@ -207,7 +207,7 @@ def _figures(obs: Observation) -> tuple[str, ...] | None:
 def _normalize_zero_start_rows(layout, rows, zero_box: tuple[int, int, int, int]):
     """Normalize split or merged '开始' + '[ticket] 0' rows only inside a template-verified start_zero badge."""
     bx0, by0, bx1, by1 = layout.bounds_ltrb_to_canvas(
-        (972 if layout.is_ultrawide else 1020, 606, 1215, 690), "right", v_anchor="bottom"
+        (972 if layout.is_ultrawide else 1020, 598 if layout.is_ultrawide else 606, 1215, 690), "right", v_anchor="bottom"
     )
     zx, zy, zw, zh = zero_box
     clean: list[dict] = []
@@ -220,16 +220,16 @@ def _normalize_zero_start_rows(layout, rows, zero_box: tuple[int, int, int, int]
         cx, cy = box[0] + box[2] / 2.0, box[1] + box[3] / 2.0
         text = compact(str(word.get("text", "")))
         if bx0 < cx < bx1 and by0 < cy < by1 and text:
-            if (re.search(r"[1-9]", text) or PRICE_OR_CONFIRMATION.search(text.upper())
+            if (re.search(r"[1-9¥￥$€£元円]", text) or PRICE_OR_CONFIRMATION.search(text.upper())
                     or SPEND.search(text.upper())):
                 return None
-            if (re.fullmatch(r"开始(?:[^0-9A-Za-z\u4e00-\u9fff]|[今令又A小])?[0oO]?", text)
+            if (re.fullmatch(r"开始(?:[^0-9A-Za-z\u4e00-\u9fff]|[今令又A小全人合会食])?[0oO]?", text)
                     and word.get("confidence", 0) >= .60):
                 saw_start = True
                 clean.append(dict(word, text="开始"))
                 continue
-            if (re.fullmatch(r"[今令又A小]?[0oO]|[今令又A小]", text)
-                    and (zx - 10 <= cx <= zx + zw + 10 and zy - 10 <= cy <= zy + zh + 10)):
+            if (re.fullmatch(r"(?:[^0-9A-Za-z\u4e00-\u9fff]|[今令又A小全人合会食])?[0oO]|[今令又A小全人合会食]", text)
+                    and (zx - 12 <= cx <= zx + zw + 12 and zy - 12 <= cy <= zy + zh + 12)):
                 continue
             if re.search(r"\d", text):
                 return None

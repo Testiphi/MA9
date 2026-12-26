@@ -28,6 +28,7 @@ import kotlin.math.roundToInt
  */
 class ScreenCaptureManager(
     private val context: Context,
+    private val onPokeDisplay: (() -> Unit)? = null,
     private val onProjectionRevoked: (() -> Unit)? = null,
 ) {
 
@@ -205,9 +206,15 @@ class ScreenCaptureManager(
             safeInsetRight720p = geometry.safeInsetRight720p
         }
         val reader = imageReader ?: error("录屏未就绪")
-        val request = frames.request(reader)
-        val frame = frames.await(request, timeoutMs, stopping)
-            ?: error(if (stopping()) "录屏等待已停止" else "等待录屏新帧超时，未使用旧画面")
+        val firstTimeout = if (onPokeDisplay != null && timeoutMs > 1000L) 1000L else timeoutMs
+        val firstFrame = frames.await(frames.request(reader), firstTimeout, stopping)
+        val frame = firstFrame ?: if (onPokeDisplay != null && timeoutMs > firstTimeout && !stopping()) {
+            val retryReq = frames.request(reader)
+            runCatching { onPokeDisplay?.invoke() }
+            frames.await(retryReq, timeoutMs - firstTimeout, stopping)
+        } else {
+            null
+        } ?: error(if (stopping()) "录屏等待已停止" else "等待录屏新帧超时，未使用旧画面")
         check(reader === imageReader && frame.width == captureWidth && frame.height == captureHeight) {
             "录屏尺寸已变化，请重新确认画面"
         }

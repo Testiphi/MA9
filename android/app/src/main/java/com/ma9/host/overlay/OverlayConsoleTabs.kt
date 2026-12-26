@@ -567,6 +567,15 @@ internal class OverlayConsoleTabs(
             })
         }
         host.addView(OverlayWidgets.makeDivider(context, horizontal = true))
+        if (slot.taskId == "season_events" || slot.taskId == "gauntlet") {
+            host.addView(
+                OverlayWidgets.makeNote(
+                    context,
+                    "首版优先推荐 16:9 / 16:10 平板运行，超宽屏手机实验性适配中",
+                ),
+                OverlayWidgets.vMargin(context, topDp = 4f),
+            )
+        }
 
         if (!slot.unlocked) {
             host.addView(

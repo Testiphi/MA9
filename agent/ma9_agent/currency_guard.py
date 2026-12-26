@@ -284,16 +284,14 @@ def _norm_upper(text: str | None) -> str:
 
 
 def top_bar_currency_rois(
-    frame: np.ndarray | None = None,
-    *,
-    anchor: Anchor = "right",
-    layout: ViewportLayout | None = None,
+    frame: np.ndarray | None = None, *, anchor: Anchor = "right", layout: ViewportLayout | None = None,
 ) -> dict[str, tuple[int, int, int, int]]:
-    """Map canonical 1280x720 top-bar currency ROIs via ``right + top`` (or ``stretch + top``) anchor."""
     active = layout if layout is not None else layout_of_frame(frame)
+    pad = 28 if (anchor == "stretch" and active.is_ultrawide) else 0
     return {
-        name: active.roi_xywh_to_canvas(roi, anchor, v_anchor="top")
+        name: (x, y, min(active.canvas_width - x, w + (pad if name != "coin_text" else 0)), h)
         for name, roi in TOP_BAR_CURRENCY_ROIS_720P.items()
+        for x, y, w, h in (active.roi_xywh_to_canvas(roi, anchor, v_anchor="top"),)
     }
 
 

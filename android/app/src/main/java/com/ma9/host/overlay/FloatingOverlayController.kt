@@ -220,6 +220,21 @@ class FloatingOverlayController(
         }
     }
 
+    /**
+     * Trigger a visually imperceptible 1/255 alpha nudge on the attached overlay window so
+     * SurfaceFlinger composites a fresh live VirtualDisplay frame on static 2D game screens.
+     */
+    fun nudgeCompositor() {
+        mainHandler.post {
+            val view = rootFrame ?: return@post
+            if (!view.isAttachedToWindow || hiddenForDialog) return@post
+            val current = view.alpha
+            if (current <= 0.05f) return@post
+            view.alpha = if (current >= 0.998f) 0.994f else 1.0f
+            view.invalidate()
+        }
+    }
+
     fun show() {
         activeInstance = this
         mainHandler.post {
@@ -376,10 +391,22 @@ class FloatingOverlayController(
                 mainHandler.postDelayed(elapsedTickRunnable, 1000L)
             }
 
-            // Auto-collapse expanded console right when a run begins so OCR & touches stay unobstructed
-            if (state == HostRunState.RUNNING && prevState != HostRunState.RUNNING && isExpanded && config.autoCollapseOnRun) {
-                val target = if (prefs.dockMode == OverlayPrefs.DOCK_BALL) OverlayMode.BALL else OverlayMode.PILL
-                setMode(target)
+            // Auto-collapse expanded console right when a run begins so OCR & touches stay unobstructed;
+            // on short-landscape ultrawide phones (<= 420dp tall), dock to the edge ball so the top
+            // pill never overlaps hub countdown clocks or compact headers.
+            if (state == HostRunState.RUNNING && prevState != HostRunState.RUNNING && config.autoCollapseOnRun) {
+                val display = readDisplayBounds()
+                val shortLandscape = display.isLandscape && display.heightDp <= 420f
+                if (isExpanded || (shortLandscape && mode == OverlayMode.PILL)) {
+                    val target = if (prefs.dockMode == OverlayPrefs.DOCK_BALL || shortLandscape) {
+                        OverlayMode.BALL
+                    } else {
+                        OverlayMode.PILL
+                    }
+                    setMode(target)
+                } else {
+                    applyWindowBrightness()
+                }
             } else {
                 applyWindowBrightness()
             }

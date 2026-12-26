@@ -41,6 +41,8 @@ _TRIAL_TAB_REF_XS: tuple[int, ...] = (784, 839, 894, 949, 1004)
 _CLASSIC_LEFT_TAB_XS: tuple[int, ...] = (560, 616, 671, 727)
 _TRIAL_TAB_UW_XS: tuple[int, ...] = (968, 1035, 1101, 1167, 1233)
 _CLASSIC_LEFT_UW_XS: tuple[int, ...] = (704, 770, 836, 902)
+_TRIAL_TAB_UW_CUTOUT_XS: tuple[int, ...] = (998, 1061, 1125, 1188, 1252)
+_CLASSIC_LEFT_UW_CUTOUT_XS: tuple[int, ...] = (744, 807, 871, 934)
 
 
 @dataclass(frozen=True)
@@ -106,11 +108,15 @@ def read_trial_top_tabs(frame: np.ndarray) -> TrialTabBar:
         return hit
     if layout.is_ultrawide:
         scale_x = canvas.shape[1] / 1600.0
-        uw_centers = tuple((round(x * scale_x), 152) for x in _TRIAL_TAB_UW_XS)
-        uw_left = [round(x * scale_x) for x in _CLASSIC_LEFT_UW_XS]
-        uw_hit = _probe_trial_tabs(canvas, uw_centers, uw_left, (124, 176), (176, 192))
-        if uw_hit is not None:
-            return uw_hit
+        for tab_xs, left_cand in (
+            (_TRIAL_TAB_UW_XS, _CLASSIC_LEFT_UW_XS),
+            (_TRIAL_TAB_UW_CUTOUT_XS, _CLASSIC_LEFT_UW_CUTOUT_XS),
+        ):
+            uw_centers = tuple((round(x * scale_x), 152) for x in tab_xs)
+            uw_left = [round(x * scale_x) for x in left_cand]
+            uw_hit = _probe_trial_tabs(canvas, uw_centers, uw_left, (124, 176), (176, 192))
+            if uw_hit is not None:
+                return uw_hit
     return TrialTabBar(False, None, None, centers)
 
 

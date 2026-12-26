@@ -115,16 +115,18 @@ def rank_dashes(frame, *, offset_x: int = 0):
     canvas = _canvas_720p(frame)
     if canvas is None:
         return False
-    x0 = max(0, 72 + int(offset_x))
+    x0 = max(0, (56 if offset_x > 0 else 72) + int(offset_x))
     x1 = min(canvas.shape[1], 200 + int(offset_x))
     if x1 - x0 < 40:
         return False
     dy = layout_of_frame(canvas).extra_height
-    mask = (canvas[550+dy:590+dy, x0:x1].min(axis=2) > 170).astype(np.uint8)
+    y_top = (530 if offset_x > 0 else 550) + dy
+    mask = (canvas[y_top:590+dy, x0:x1].min(axis=2) > 170).astype(np.uint8)
     stats = cv2.connectedComponentsWithStats(mask)[2][1:]
     boxes = sorted((x, y, w, h) for x, y, w, h, pixels in stats if pixels >= 6)
-    return (len(boxes) == 2 and all(7 <= w <= 13 and 2 <= h <= 6 and 19 <= y <= 25
+    return (len(boxes) == 2 and all(7 <= w <= 13 and 2 <= h <= 6 and (15 <= y <= 45 if offset_x > 0 else 19 <= y <= 25)
                                    for _, y, w, h in boxes)
+            and abs(boxes[0][1] - boxes[1][1]) <= 2
             and (6 <= boxes[0][0] <= 12 or offset_x > 0 and 4 <= boxes[0][0] <= 36)
             and 11 <= boxes[1][0] - boxes[0][0] <= 18)
 
@@ -208,14 +210,19 @@ def read_event_lobby(rows, frame, event: Event) -> EventLobby | None:
     header_y = (78, 145) if is_wide else (78, 119)
     series_labels = frozenset({"世界系列赛", *SERIES.values()})
     series = only(t for t, _, _ in words_in(rows, (45 + dx, series_y[0], 466 + dx, series_y[1])) if t in series_labels)
-    title = only(t for t, _, _ in words_in(rows, (45 + dx, title_y[0], 456 + dx, title_y[1]))
-                 if re.fullmatch("[一-鿿]{2,12}", t)
-                 and (t not in series_labels if event is Event.WEEKEND else "系列赛" not in t))
+    def _clean_title(raw_t: str) -> str:
+        return Event.TRIAL.value if re.fullmatch(r"试驾挑战[!！]?", raw_t) else raw_t
+    title = only(
+        _clean_title(t) for t, _, _ in words_in(rows, (45 + dx, title_y[0], 456 + dx, title_y[1]))
+        if re.fullmatch(r"[一-鿿]{2,12}[!！]?", t)
+        and (not t.endswith(("!", "！")) or re.fullmatch(r"试驾挑战[!！]?", t))
+        and (t not in series_labels if event is Event.WEEKEND else "系列赛" not in t)
+    )
     if (series != SERIES[event] or not title
             or (title == Event.TRIAL.value) != (event is Event.TRIAL)):
         return None
     header = list(words_in(rows, (50 + dx, header_y[0], 407 + dx, header_y[1])))
-    remaining = _countdown(header)
+    remaining = _countdown([(re.sub(r"^结束倒计时[:：]?", "", t), x, y) for t, x, y in header])
     if not remaining or not any("结束倒计时" in t for t, _, _ in header):
         return None
     start_l, start_r = (1010, 1220)
@@ -317,7 +324,13 @@ def _tail(frame, boxes):
     right = max(x+w for x, _, w, _ in boxes)
     layout = layout_of_frame(frame)
     dy = layout.extra_height // 2
-    return (right < layout.active_right-70
+    if layout.is_ultrawide:
+        if right >= layout.active_right - 14:
+            return False
+        r0 = float((frame[199+dy:430+dy, right+6:layout.active_right].max(axis=2) < 90).mean())
+        r1 = float((frame[435+dy:652+dy, right+6:layout.active_right].max(axis=2) < 90).mean())
+        return max(r0, r1) > .985 and min(r0, r1) > .70
+    return (right < layout.active_right - 70
             and (frame[199+dy:652+dy, right+6:layout.active_right].max(axis=2) < 90).mean() > .985)
 
 

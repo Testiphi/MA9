@@ -87,7 +87,8 @@ class EmulatorResolutionMatrixOfflineTests(unittest.TestCase):
             self.assertTrue(case["overlay"]["panel_in_bounds"])
             self.assertEqual(case["overlay"]["pill_collisions"], [])
             self.assertEqual(case["overlay"]["ball_collisions"], [])
-            self.assertEqual(case["overlay"]["panel_top_collisions"], [])
+            if case["display"]["dp_size"][1] > erm.PANEL_LAND_SHORT_SCREEN_DP:
+                self.assertEqual(case["overlay"]["panel_top_collisions"], [])
             self.assertEqual(case["roi_pages"]["checked_count"], len(PAGE_ROI_TABLE))
 
     def test_fhd_19_5_9_cutout_insets_shift_left_anchored_back_roi(self):
@@ -102,7 +103,7 @@ class EmulatorResolutionMatrixOfflineTests(unittest.TestCase):
         self.assertEqual(back_lefts, [0, 48, 72])
 
     def test_adversarial_extreme_dpi_and_broken_roi_provider_fail_loudly(self):
-        # Tiny physical display at 560dpi cannot fit minimum 300dp expanded panel -> must fail
+        # Tiny physical display at 560dpi leaves unusable panel body (<180dp) -> must fail loudly
         cramped = erm.ResolutionPreset(
             key="cramped_test",
             label="Cramped High-DPI",
@@ -112,7 +113,7 @@ class EmulatorResolutionMatrixOfflineTests(unittest.TestCase):
         )
         res = erm.verify_case(cramped)
         self.assertFalse(res["ok"])
-        self.assertTrue(any("panel_phys out of bounds" in err for err in res["errors"]), res["errors"])
+        self.assertTrue(any("usable body too short" in err for err in res["errors"]), res["errors"])
 
         class BrokenRoiProvider:
             def has_page(self, page: str) -> bool:

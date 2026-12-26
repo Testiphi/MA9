@@ -75,6 +75,28 @@ def _load_vehicles(root: Path | None) -> tuple[dict[str, Any], ...]:
         return ()
 
 
+def _uw_left_rect(layout, rect: tuple[int, int, int, int], *, v_anchor: str = "top") -> tuple[int, int, int, int]:
+    l, t, r, b = layout.bounds_ltrb_to_canvas(rect, "left", v_anchor=v_anchor)
+    if layout.is_ultrawide:
+        l = min(max(0, layout.active_left + rect[0]), l)
+    return l, t, r, b
+
+
+def _non_footnote_pass_locked(obs: Observation) -> tuple[bool, list[dict]]:
+    clean = auto_claim_footnote_rows(list(obs.rows), obs.frame)
+    clean_text = "".join(screen.compact(str(r.get("text", ""))) for r in clean)
+    return bool(_PASS_LOCK_RE.search(clean_text)), clean
+
+
+def _condition_blue_reward_rows(obs: Observation) -> list[dict]:
+    if obs.frame is None or "蓝币" not in obs.text or PRICE_OR_CONFIRMATION.search(obs.text):
+        return []
+    from .weekend_pages import _verified_blue_card_rows
+
+    rows, _ = _verified_blue_card_rows(obs, min_label_score=0.20)
+    return list(rows)
+
+
 def _parse_tickets_and_cost(
     obs: Observation,
     images: Path | None,
@@ -138,7 +160,7 @@ def condition_event_hub(
             or _REFILL_OVERLAY_RE.search(obs.text)):
         return None
     layout = layout_of_frame(obs.frame)
-    hdr_rect = layout.bounds_ltrb_to_canvas((35, 112, 980, 178), "left", v_anchor="top")
+    hdr_rect = _uw_left_rect(layout, (35, 112, 980, 178), v_anchor="top")
     title = read_header_text(obs.rows, hdr_rect, 0.78)
     if not title or is_excluded_condition_title(title):
         return None
@@ -153,7 +175,7 @@ def condition_event_hub(
         return None
 
     controls: dict[str, Control] = {**_back(obs), **_home(obs, root)}
-    pass_locked = bool(_PASS_LOCK_RE.search(obs.text))
+    pass_locked, clean_rows = _non_footnote_pass_locked(obs)
     play = None if pass_locked else _play_button(obs)
     if play is not None:
         controls["选车"] = play
@@ -161,7 +183,15 @@ def condition_event_hub(
         return None
 
     tickets_left, ticket_cost = _parse_tickets_and_cost(obs, images, read_line=read_line)
-    explained = () if pass_locked else tuple(_removed_rows(obs.rows, auto_claim_footnote_rows(list(obs.rows), obs.frame)))
+    explained_list: list[dict] = []
+    if not pass_locked:
+        explained_list.extend(_removed_rows(obs.rows, clean_rows))
+        seen_ids = {id(r) for r in explained_list}
+        for row in _condition_blue_reward_rows(obs):
+            if id(row) not in seen_ids:
+                explained_list.append(row)
+                seen_ids.add(id(row))
+    explained = tuple(explained_list)
     card_sig = tuple((c.label, c.done, c.total, c.locked) for c in cards)
     facts = dict(
         obs.once(_wallet),
@@ -199,21 +229,21 @@ def daily_hunt_hub(
     car_title = screen.event_title(list(obs.rows), veh, gallery=False, frame=obs.frame) if veh else None
     if not car_title:
         layout = layout_of_frame(obs.frame)
-        hdr = read_header_text(obs.rows, layout.bounds_ltrb_to_canvas((37, 112, 978, 178), "left", v_anchor="top"), 0.75)
+        hdr = read_header_text(obs.rows, _uw_left_rect(layout, (37, 112, 978, 178), v_anchor="top"), 0.75)
         m = re.fullmatch(r"寻车赛事[:：]?(.+)", hdr)
         if not m or re.search(r"[\u3400-\u9fff]", m.group(1)):
             return None
         car_title = m.group(1).strip()
 
     badges = screen.hunt_badges(obs.frame, list(obs.rows))
-    pass_locked = bool(_PASS_LOCK_RE.search(obs.text))
+    pass_locked, clean_rows = _non_footnote_pass_locked(obs)
     controls: dict[str, Control] = {**_back(obs), **_home(obs, root)}
     play = None if pass_locked else _play_button(obs)
     if play is not None:
         controls["选车"] = play
     images = _event_images(root, data_root)
     tickets_left, ticket_cost = _parse_tickets_and_cost(obs, images, read_line=read_line)
-    explained = () if pass_locked else tuple(_removed_rows(obs.rows, auto_claim_footnote_rows(list(obs.rows), obs.frame)))
+    explained = () if pass_locked else tuple(_removed_rows(obs.rows, clean_rows))
     pending_count = sum(1 for done in badges.values() if not done) if badges else None
     badge_sig = tuple(sorted(badges.items()))
     facts = dict(
@@ -306,13 +336,13 @@ def daily_cups_hub(
             or _REFILL_OVERLAY_RE.search(obs.text)):
         return None
     layout = layout_of_frame(obs.frame)
-    hdr = read_header_text(obs.rows, layout.bounds_ltrb_to_canvas((35, 112, 980, 178), "left", v_anchor="top"), 0.78)
+    hdr = read_header_text(obs.rows, _uw_left_rect(layout, (35, 112, 980, 178), v_anchor="top"), 0.78)
     m_grade = _CUP_TITLE_RE.fullmatch(hdr)
     if not m_grade or "单人奖励" not in obs.text:
         return None
     grade = m_grade.group(1)
     ranking_tab = all(tok in obs.text for tok in ("排名奖励", "排行榜", "金币", "单人奖励"))
-    pass_locked = bool(_PASS_LOCK_RE.search(obs.text))
+    pass_locked, clean_rows = _non_footnote_pass_locked(obs)
 
     controls: dict[str, Control] = {**_back(obs), **_home(obs, root)}
     play: Control | None = None
@@ -340,7 +370,7 @@ def daily_cups_hub(
     if not pass_locked:
         explained_rows.extend(_cup_reward_explained(obs, ev_dir, ranking=ranking_tab, read_line=read_line))
         seen_ids = {id(r) for r in explained_rows}
-        for row in _removed_rows(obs.rows, auto_claim_footnote_rows(list(obs.rows), obs.frame)):
+        for row in _removed_rows(obs.rows, clean_rows):
             if id(row) not in seen_ids:
                 explained_rows.append(row)
                 seen_ids.add(id(row))
@@ -410,7 +440,7 @@ def match_gallery_daily_entry(
     if obs.frame is None or "精选奖励" not in obs.text or _PASS_LOCK_RE.search(obs.text):
         return None
     layout = layout_of_frame(obs.frame)
-    hdr = read_header_text(obs.rows, layout.bounds_ltrb_to_canvas((50, 185, 980, 268), "left", v_anchor="top"), 0.78)
+    hdr = read_header_text(obs.rows, _uw_left_rect(layout, (50, 185, 980, 268), v_anchor="top"), 0.78)
     if not hdr:
         return None
     if cup_grade is not None:

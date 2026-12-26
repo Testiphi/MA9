@@ -35,6 +35,7 @@ class AnchorRoi:
     v_anchor: VAnchor = "top"
     ultrawide_stretch: bool = False
     ultrawide_pad: tuple[int, int, int, int] = (0, 0, 0, 0)  # (left, top, right, bottom) delta on ultrawide
+    cutout_shift: float = 0.0  # horizontal shift fraction of safe_inset_left on ultrawide cutout screens
 
     def project(self, layout: ViewportLayout, shape: tuple[int, ...]) -> Rect | None:
         h, w = int(shape[0]), int(shape[1])
@@ -47,6 +48,9 @@ class AnchorRoi:
                 l, r = min(l, sl), max(r, sr)
             pl, pt, pr, pb = self.ultrawide_pad
             l, t, r, b = l - pl, t - pt, r + pr, b + pb
+            if self.cutout_shift > 0 and layout.safe_inset_left > 0:
+                shift = int(round(layout.safe_inset_left * self.cutout_shift))
+                l, r = l + shift, r + shift
         cl = max(0, min(w - 1, int(round(l))))
         ct = max(0, min(h - 1, int(round(t))))
         cr = max(cl + 1, min(w, int(round(r))))
@@ -111,17 +115,17 @@ PAGE_ROI_TABLE: Mapping[str, PageRoiSet] = {
     )),
     "lobby": PageRoiSet("lobby", (
         WALLET_ROI,
-        AnchorRoi("lobby_header", (52, 84, 330, 254), "left", "top", ultrawide_stretch=True),
-        AnchorRoi("lobby_rating", (88, 276, 255, 424), "left", "top", ultrawide_stretch=True),
-        AnchorRoi("lobby_scores", (62, 520, 465, 624), "left", "bottom", ultrawide_stretch=True),
+        AnchorRoi("lobby_header", (52, 84, 330, 254), "left", "top", ultrawide_stretch=True, ultrawide_pad=(0, 0, 32, 0)),
+        AnchorRoi("lobby_rating", (88, 276, 255, 424), "left", "top", ultrawide_stretch=True, ultrawide_pad=(0, 0, 42, 0)),
+        AnchorRoi("lobby_scores", (62, 520, 465, 624), "left", "bottom", ultrawide_stretch=True, ultrawide_pad=(0, 0, 40, 0)),
         AnchorRoi("lobby_tabs", (82, 624, 735, 686), "left", "bottom", ultrawide_stretch=True),
         _START_ROI,
     )),
     "series": PageRoiSet("series", (
         WALLET_ROI,
-        AnchorRoi("series_header", (45, 76, 465, 216), "left", "top", ultrawide_stretch=True, ultrawide_pad=(0, 0, 0, 38)),
-        AnchorRoi("series_rating", (56, 272, 355, 354), "left", "top", ultrawide_stretch=True, ultrawide_pad=(0, 0, 0, 70)),
-        AnchorRoi("series_scores", (62, 542, 525, 624), "left", "bottom", ultrawide_stretch=True, ultrawide_pad=(0, 22, 0, 0)),
+        AnchorRoi("series_header", (45, 76, 465, 216), "left", "top", ultrawide_stretch=True, ultrawide_pad=(0, 0, 32, 38)),
+        AnchorRoi("series_rating", (56, 272, 355, 354), "left", "top", ultrawide_stretch=True, ultrawide_pad=(0, 0, 42, 70)),
+        AnchorRoi("series_scores", (62, 542, 525, 624), "left", "bottom", ultrawide_stretch=True, ultrawide_pad=(0, 22, 40, 0)),
         AnchorRoi("series_tabs", (82, 626, 750, 686), "left", "bottom", ultrawide_stretch=True, ultrawide_pad=(0, 2, 0, 0)),
         _START_ROI,
     )),
@@ -138,7 +142,7 @@ PAGE_ROI_TABLE: Mapping[str, PageRoiSet] = {
     )),
     "loot_garage": PageRoiSet("loot_garage", (
         WALLET_ROI,
-        AnchorRoi("garage_header", (65, 68, 314, 174), "left", "top", ultrawide_stretch=True),
+        AnchorRoi("garage_header", (65, 68, 390, 204), "left", "top", ultrawide_stretch=True),
         AnchorRoi("garage_r0_top", (8, 180, 1272, 260), "stretch", "center"),
         AnchorRoi("garage_r0_bot", (8, 286, 1272, 428), "stretch", "center", ultrawide_pad=(0, 0, 0, 14)),
         AnchorRoi("garage_r1_top", (8, 428, 1272, 512), "stretch", "center", ultrawide_pad=(0, -14, 0, 10)),
@@ -147,10 +151,10 @@ PAGE_ROI_TABLE: Mapping[str, PageRoiSet] = {
     "detail": PageRoiSet("detail", (
         WALLET_ROI,
         AnchorRoi("detail_title", (164, 108, 412, 176), "left", "top", ultrawide_pad=(0, 0, 0, 6)),
-        AnchorRoi("detail_captions_hi", (118, 230, 230, 344), "left", "center", ultrawide_stretch=True, ultrawide_pad=(0, 0, -14, 0)),
-        AnchorRoi("detail_captions_lo", (118, 360, 230, 476), "left", "center", ultrawide_stretch=True, ultrawide_pad=(0, 0, -24, 4)),
-        AnchorRoi("detail_values_hi", (304, 230, 426, 344), "left", "center", ultrawide_stretch=True, ultrawide_pad=(0, 0, -56, 4)),
-        AnchorRoi("detail_values_lo", (304, 360, 426, 476), "left", "center", ultrawide_stretch=True, ultrawide_pad=(0, 0, -56, 4)),
+        AnchorRoi("detail_captions_hi", (118, 230, 230, 344), "left", "center", ultrawide_stretch=True, ultrawide_pad=(0, 0, -14, 0), cutout_shift=1.15),
+        AnchorRoi("detail_captions_lo", (118, 360, 230, 476), "left", "center", ultrawide_stretch=True, ultrawide_pad=(0, 0, -24, 4), cutout_shift=1.15),
+        AnchorRoi("detail_values_hi", (304, 230, 426, 344), "left", "center", ultrawide_stretch=True, ultrawide_pad=(0, 0, -56, 4), cutout_shift=0.75),
+        AnchorRoi("detail_values_lo", (304, 360, 426, 476), "left", "center", ultrawide_stretch=True, ultrawide_pad=(0, 0, -56, 4), cutout_shift=0.75),
         AnchorRoi("detail_score", (848, 102, 1050, 176), "right", "top", ultrawide_pad=(16, 0, 0, 0)),
         AnchorRoi("detail_tickets", (1070, 150, 1218, 216), "right", "top", ultrawide_pad=(52, 0, -40, 8)),
         AnchorRoi("detail_fuel", (502, 634, 594, 688), "center", "bottom", ultrawide_stretch=True, ultrawide_pad=(4, 4, -20, -6)),
@@ -196,7 +200,7 @@ PAGE_ROI_TABLE: Mapping[str, PageRoiSet] = {
     )),
     "menu": PageRoiSet("menu", (
         WALLET_ROI,
-        AnchorRoi("menu_title", (46, 58, 455, 170), "left", "top"),
+        AnchorRoi("menu_title", (46, 58, 455, 170), "left", "top", ultrawide_pad=(0, 0, 12, 34)),
         AnchorRoi("menu_top_right", (1030, 8, 1272, 56), "right", "top"),
     )),
     # Daily Events gallery: reads header/rules + right featured-rewards anchor + bottom CTA bar + modal guard,
@@ -216,34 +220,35 @@ PAGE_ROI_TABLE: Mapping[str, PageRoiSet] = {
     )),
     "condition_event_hub": PageRoiSet("condition_event_hub", (
         WALLET_ROI,
-        AnchorRoi("cond_header", (32, 108, 988, 182), "left", "top"),
+        AnchorRoi("cond_header", (32, 108, 988, 182), "left", "top", ultrawide_stretch=True),
         AnchorRoi("cond_tickets", (1015, 76, 1265, 168), "right", "top"),
         AnchorRoi("cond_cards_band", (20, 450, 1260, 622), "stretch", "center"),
         AnchorRoi("cond_play", (955, 610, 1250, 708), "right", "bottom"),
     )),
     "daily_hunt_hub": PageRoiSet("daily_hunt_hub", (
         WALLET_ROI,
-        AnchorRoi("hunt_header", (32, 108, 988, 182), "left", "top"),
+        AnchorRoi("hunt_header", (32, 108, 988, 182), "left", "top", ultrawide_stretch=True),
         AnchorRoi("hunt_tickets", (1015, 76, 1265, 168), "right", "top"),
-        AnchorRoi("hunt_solo_tab", (960, 165, 1180, 235), "right", "top"),
+        AnchorRoi("hunt_solo_tab", (960, 165, 1180, 235), "right", "top", ultrawide_stretch=True),
         AnchorRoi("hunt_cards_band", (24, 260, 920, 575), "stretch", "center"),
         AnchorRoi("hunt_play", (955, 610, 1250, 708), "right", "bottom"),
     )),
     "daily_cups_hub": PageRoiSet("daily_cups_hub", (
         WALLET_ROI,
-        AnchorRoi("cups_header", (32, 108, 420, 182), "left", "top"),
+        AnchorRoi("cups_header", (32, 108, 420, 182), "left", "top", ultrawide_stretch=True),
         AnchorRoi("cups_tickets", (1015, 76, 1265, 168), "right", "top"),
-        AnchorRoi("cups_tabs", (665, 162, 1228, 242), "right", "top"),
+        AnchorRoi("cups_tabs", (665, 162, 1228, 242), "right", "top", ultrawide_stretch=True),
         AnchorRoi("cups_cards_band", (55, 252, 1085, 608), "stretch", "center"),
-        AnchorRoi("cups_rank_footer", (50, 620, 330, 712), "left", "bottom"),
+        AnchorRoi("cups_rank_footer", (50, 620, 330, 712), "left", "bottom", ultrawide_stretch=True),
         AnchorRoi("cups_play", (955, 610, 1250, 708), "right", "bottom"),
     )),
     "daily_event_garage": PageRoiSet("daily_event_garage", (
         WALLET_ROI,
-        AnchorRoi("ev_garage_header", (65, 68, 360, 146), "left", "top"),
+        AnchorRoi("ev_garage_header", (65, 68, 420, 186), "left", "top", ultrawide_stretch=True),
+        AnchorRoi("ev_garage_tickets", (880, 68, 1265, 168), "right", "top"),
         AnchorRoi("ev_garage_r0_top", (8, 180, 1272, 260), "stretch", "center"),
-        AnchorRoi("ev_garage_r0_bot", (8, 286, 1272, 428), "stretch", "center"),
-        AnchorRoi("ev_garage_r1_top", (8, 428, 1272, 512), "stretch", "center"),
+        AnchorRoi("ev_garage_r0_bot", (8, 286, 1272, 428), "stretch", "center", ultrawide_pad=(0, 0, 0, 14)),
+        AnchorRoi("ev_garage_r1_top", (8, 428, 1272, 512), "stretch", "center", ultrawide_pad=(0, -14, 0, 10)),
         AnchorRoi("ev_garage_r1_bot", (8, 532, 1272, 684), "stretch", "center"),
     )),
 }

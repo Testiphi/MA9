@@ -53,7 +53,10 @@ def verified_start_rows(layout, rows: Sequence[Mapping[str, Any]], expected_cost
     """Remove only the verified ticket digit from a Start label matching ``expected_cost``."""
     if type(expected_cost) is not int or expected_cost not in (0, 1, 2):
         return None
-    bx0, by0, bx1, by1 = start_label_bounds(layout)
+    bx0, by0, bx1, by1 = (
+        layout.bounds_ltrb_to_canvas((972, 598, 1215, 690), "right", v_anchor="bottom")
+        if layout.is_ultrawide else start_label_bounds(layout)
+    )
     scale = float(getattr(layout, "canvas_height", 720)) / 720.0
     clean: list[dict] = []
     start_box: tuple[float, float, float, float] | None = None

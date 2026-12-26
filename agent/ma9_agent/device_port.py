@@ -475,6 +475,7 @@ class CallableDevicePort:
         self._safe_inset_right = safe_inset_right
         self._last_layout: ViewportLayout | None = None
         self._held_points: dict[int, tuple[int, int]] = {}
+        self._acc_swipes: dict[int, list[Any]] = {}
         self.action_epoch: int = 0
 
     def update_safe_insets(self, left: int, right: int) -> None:
@@ -590,49 +591,39 @@ class CallableDevicePort:
         sx2, sy2 = self._to_target_xy(x2, y2, anchor, v_anchor)
         return bool(self._swipe_fn(sx1, sy1, sx2, sy2, int(duration_ms), int(contact)))
 
-    def touch_down(
-        self,
-        x: int,
-        y: int,
-        *,
-        contact: int = 0,
-        anchor: Anchor | None = None,
-        v_anchor: VAnchor = "top",
-    ) -> bool:
+    def touch_down(self, x: int, y: int, *, contact: int = 0, anchor: Anchor | None = None, v_anchor: VAnchor = "top") -> bool:
         if self.stopping():
             return False
         tx, ty = self._to_target_xy(x, y, anchor, v_anchor)
         slot = int(contact)
         before_delivery("swipe")
         self._held_points[slot] = (tx, ty)
-        if self._touch_down_fn is not None:
-            return bool(self._touch_down_fn(tx, ty, slot))
-        return True
+        if not self._supports_multitouch:
+            self._acc_swipes[slot] = [tx, ty, tx, ty, time.monotonic()]
+            return True
+        return bool(self._touch_down_fn(tx, ty, slot)) if self._touch_down_fn is not None else True
 
-    def touch_move(
-        self,
-        x: int,
-        y: int,
-        *,
-        contact: int = 0,
-        anchor: Anchor | None = None,
-        v_anchor: VAnchor = "top",
-    ) -> bool:
+    def touch_move(self, x: int, y: int, *, contact: int = 0, anchor: Anchor | None = None, v_anchor: VAnchor = "top") -> bool:
         if self.stopping():
             return False
         tx, ty = self._to_target_xy(x, y, anchor, v_anchor)
         slot = int(contact)
         self._held_points[slot] = (tx, ty)
-        if self._touch_move_fn is not None:
-            return bool(self._touch_move_fn(tx, ty, slot))
-        return True
+        if not self._supports_multitouch and slot in self._acc_swipes:
+            self._acc_swipes[slot][2], self._acc_swipes[slot][3] = tx, ty
+            return True
+        return bool(self._touch_move_fn(tx, ty, slot)) if self._touch_move_fn is not None else True
 
     def touch_up(self, *, contact: int = 0) -> bool:
         slot = int(contact)
         self._held_points.pop(slot, None)
-        if self._touch_up_fn is not None:
-            return bool(self._touch_up_fn(slot))
-        return True
+        if not self._supports_multitouch and slot in self._acc_swipes:
+            x1, y1, x2, y2, t0 = self._acc_swipes.pop(slot)
+            if abs(x2 - x1) + abs(y2 - y1) >= 16:
+                self.action_epoch += 1
+                return bool(self._swipe_fn(x1, y1, x2, y2, max(120, min(1600, int((time.monotonic() - t0) * 1000))), slot))
+            return True
+        return bool(self._touch_up_fn(slot)) if self._touch_up_fn is not None else True
 
     def set_overlay_stealth(self, stealth: bool) -> bool:
         if self._overlay_stealth_fn is not None:

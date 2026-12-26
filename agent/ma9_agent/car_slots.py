@@ -229,9 +229,10 @@ def stationary_with_wallet(before, after):
     """Protect both rows and the currency bar up to the final pre-input capture."""
     if not stationary(before, after):
         return False
-    # The animated free pack begins at x=1007, outside both balance fields.
+    # The animated free pack begins at x=1007 (16:9) / x=1244 (20:9), outside both balance fields.
     layout = layout_of_frame(before)
-    x0, y0, x1, y1 = layout.bounds_ltrb_to_canvas((635, 8, 1003, 52), "right", v_anchor="top")
+    rect = (550, 8, 916, 52) if layout.is_ultrawide else (635, 8, 1003, 52)
+    x0, y0, x1, y1 = layout.bounds_ltrb_to_canvas(rect, "right", v_anchor="top")
     wallet = cv2.absdiff(before[y0:y1, x0:x1], after[y0:y1, x0:x1])
     return (wallet.max(axis=2) > 18).sum() <= 6
 

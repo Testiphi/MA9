@@ -256,18 +256,32 @@ def _world_and_arena(rows, arena, dx, dy_mid, dy_bot):
 
 def read_hub(rows, frame=None):
     rows, dx, dy_mid, dy_bot = _hub_context(rows, frame)
-    arena = rows.unique((735 + dx, 355 + dy_mid, 1160 + dx, 476 + dy_mid), {"对决", "擂台"}, .90)
+    arena_r = 1240 + dx if dx > 0 else 1160 + dx
+    arena = rows.unique((735 + dx, 355 + dy_mid, arena_r, 476 + dy_mid), {"对决", "擂台"}, .90)
     if arena and "赛事结束" in rows.all_text and any(
             w.text in {"赛事结束", "奖励已就绪", "领取"} for w in rows.region(
                 (arena.x-110, 64+dy_mid, arena.x+111, 564+dy_mid), 0)):
         return None
     if arena and arena.x < 850 + dx:
         return _world_and_arena(rows, arena, dx, dy_mid, dy_bot)
-    if not arena or not (centers := columns(arena.x, dx)):
+    if not arena:
+        return None
+    strip = (30 + dx if dx == 0 else 60, 355 + dy_mid, arena.x + 120 if dx > 0 else 1250 + dx, 492 + dy_mid)
+    worlds = [w for w in rows.region(strip, 0) if w.text == "世界系列赛"]
+    centers = columns(arena.x, dx)
+    if not centers and dx > 0 and len(worlds) == 1:
+        step = (arena.x - worlds[0].x) / 3.0
+        if 260 <= step <= 355 and abs(worlds[0].x - (211 + dx)) <= 70:
+            wx = round(worlds[0].x)
+            centers = {None: wx, Event.TRIAL: round(wx + step), Event.WEEKEND: round(wx + 2 * step)}
+        else:
+            step2 = (arena.x - worlds[0].x) / 2.0
+            if 260 <= step2 <= 355 and abs(worlds[0].x - (355 + dx)) <= 70:
+                wx = round(worlds[0].x)
+                centers = {None: wx, Event.TRIAL: round(wx + step2)}
+    if not centers:
         return None
     x = centers[None]
-    strip = (30 + dx, 355 + dy_mid, 1250 + dx, 492 + dy_mid)
-    worlds = [w for w in rows.region(strip, 0) if w.text == "世界系列赛"]
     if worlds:
         world = only(worlds)
         if (not world or world.score < .90 or abs(world.x - x) > 42
@@ -279,7 +293,9 @@ def read_hub(rows, frame=None):
                 or not 19 <= world.y - left.y <= 55 or abs(left.x - world.x) > 36):
             return None
         # Reject a moving carousel, a mislabeled panel or a cropped four-card screen.
-        for w in rows.region((30 + dx, 140 + dy_mid, 1250 + dx, 492 + dy_mid), 0):
+        body_l = 60 if dx > 0 else 30 + dx
+        body_r = arena.x + 120 if dx > 0 else 1250 + dx
+        for w in rows.region((body_l, 140 + dy_mid, body_r, 492 + dy_mid), 0):
             if w.text in {"大师系列赛", "试驾挑战"} and abs(w.x - centers[Event.TRIAL]) > 48:
                 return None
             if w.text in {"周末系列赛", "周末对决"} and (

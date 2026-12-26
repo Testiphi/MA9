@@ -134,7 +134,7 @@ def list_identity(sample, event, *, first):
     """Trial has five shield tabs. Weekend has a named leading divider and no league tabs."""
     rows, frame = Evidence.for_frame(sample.words, sample.frame), sample.frame
     layout = layout_of_frame(frame)
-    if not any(t == "车辆选择" for t, _, _ in words_in(rows, layout.bounds_ltrb_to_canvas((65, 65, 285, 128), "left"))):
+    if not any(t == "车辆选择" for t, _, _ in words_in(rows, layout.bounds_ltrb_to_canvas((65, 65, 310, 172) if layout.is_ultrawide else (65, 65, 285, 128), "left"))):
         raise Halt("event_list_missing")
     centers = [round(layout.x_to_canvas(x, "center")) for x in range(784, 1006, 55)]
     icons = [float((frame[83:124, x-15:x+15, 2] > 110).mean()) for x in centers]
@@ -420,9 +420,9 @@ def detail_car(sample, listing, read_number, *, catalog=None, reread=None, evide
     if not proof:
         return None
     evidence.update(title=proof, stage="touchdrive")
-    if not any(t.upper() == "TOUCHDRIVE" for t, _, _ in words_in(rows, area((780, 590, 970, 649), "right"), .78)):
+    if not any(t.upper() == "TOUCHDRIVE" for t, _, _ in words_in(rows, area((700, 590, 970, 649) if layout.is_ultrawide else (780, 590, 970, 649), "right"), .78)):
         return None
-    grades = {t for t, _, _ in words_in(rows, area((1036, 101, 1091, 164), "right", "top"), .65) if t in tuple("DCBASR")}
+    grades = {t for t, _, _ in words_in(rows, area((950, 101, 1050, 172) if layout.is_ultrawide else (1036, 101, 1091, 164), "right", "top"), .65) if t in tuple("DCBASR")}
     if grades and grades != {listing.grade}:
         raise Halt("event_grade_changed")
     evidence["stage"] = "score"

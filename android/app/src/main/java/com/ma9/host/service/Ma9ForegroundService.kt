@@ -384,15 +384,23 @@ class Ma9ForegroundService : Service() {
             releaseInputs = { runCatching { inputBackend.releaseAll() } },
             onLog = { line -> broadcastLog(line) },
         )
-        captureManager = ScreenCaptureManager(this) {
-            if (isProjectionReady) {
-                isProjectionReady = false
-                EmergencyStopBus.triggerStop("projection_revoked")
-                overlayController.dismiss()
-                publishState(HostRunState.IDLE, "系统已回收录屏权限，请重新点「启动录屏悬浮」")
-                broadcastLog("[宿主] 系统回收了录屏权限，请重新点击启动录屏悬浮")
-            }
-        }
+        captureManager = ScreenCaptureManager(
+            context = this,
+            onPokeDisplay = {
+                if (::overlayController.isInitialized) {
+                    overlayController.nudgeCompositor()
+                }
+            },
+            onProjectionRevoked = {
+                if (isProjectionReady) {
+                    isProjectionReady = false
+                    EmergencyStopBus.triggerStop("projection_revoked")
+                    overlayController.dismiss()
+                    publishState(HostRunState.IDLE, "系统已回收录屏权限，请重新点「启动录屏悬浮」")
+                    broadcastLog("[宿主] 系统回收了录屏权限，请重新点击启动录屏悬浮")
+                }
+            },
+        )
         overlayController = FloatingOverlayController(
             context = this,
             callbacks = object : FloatingOverlayController.HostCallbacks {
