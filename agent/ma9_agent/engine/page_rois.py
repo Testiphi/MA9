@@ -150,7 +150,7 @@ PAGE_ROI_TABLE: Mapping[str, PageRoiSet] = {
         AnchorRoi("detail_values_hi", (304, 230, 426, 344), "left", "center", ultrawide_stretch=True, ultrawide_pad=(0, 0, -56, 4)),
         AnchorRoi("detail_values_lo", (304, 360, 426, 476), "left", "center", ultrawide_stretch=True, ultrawide_pad=(0, 0, -56, 4)),
         AnchorRoi("detail_score", (848, 102, 1050, 176), "right", "top", ultrawide_pad=(16, 0, 0, 0)),
-        AnchorRoi("detail_tickets", (1070, 150, 1218, 216), "right", "top", ultrawide_pad=(14, 0, -28, 0)),
+        AnchorRoi("detail_tickets", (1070, 150, 1218, 216), "right", "top", ultrawide_pad=(52, 0, -40, 8)),
         AnchorRoi("detail_fuel", (502, 634, 594, 688), "center", "bottom", ultrawide_stretch=True, ultrawide_pad=(24, 4, -20, -6)),
         AnchorRoi("detail_td", (814, 610, 960, 688), "right", "bottom", ultrawide_stretch=True, ultrawide_pad=(8, 26, -8, -8)),
         AnchorRoi("detail_start", (1024, 614, 1196, 692), "right", "bottom", ultrawide_stretch=True, ultrawide_pad=(0, 16, -12, -8)),

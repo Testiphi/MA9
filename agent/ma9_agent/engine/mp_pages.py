@@ -216,11 +216,12 @@ def _normalize_zero_start_rows(layout, rows, zero_box: tuple[int, int, int, int]
             if (re.search(r"[1-9]", text) or PRICE_OR_CONFIRMATION.search(text.upper())
                     or SPEND.search(text.upper())):
                 return None
-            if re.fullmatch(r"开始[今令又A小]?0?", text) and word.get("confidence", 0) >= .60:
+            if (re.fullmatch(r"开始(?:[^0-9A-Za-z\u4e00-\u9fff]|[今令又A小])?[0oO]?", text)
+                    and word.get("confidence", 0) >= .60):
                 saw_start = True
                 clean.append(dict(word, text="开始"))
                 continue
-            if (re.fullmatch(r"[今令又A小]?0|[今令又A小]", text)
+            if (re.fullmatch(r"[今令又A小]?[0oO]|[今令又A小]", text)
                     and (zx - 10 <= cx <= zx + zw + 10 and zy - 10 <= cy <= zy + zh + 10)):
                 continue
             if re.search(r"\d", text):

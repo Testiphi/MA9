@@ -226,6 +226,22 @@ class UltrawideTdHudAndPureA11yTests(unittest.TestCase):
         f_trial[124:176, 680:930] = 30
         self.assertIsNone(mp_car_list_league(f_trial))
 
+        # 3. 20:9 daily.loot start_zero normalization handles icon glyph + 'o' inside template zero_box
+        from ma9_agent.engine.mp_pages import _normalize_zero_start_rows
+        uw_layout = ViewportLayout(1600, 720, 1600, 720, 0, 1600)
+        z_box = (1368, 605, 73, 60)
+        norm = _normalize_zero_start_rows(uw_layout, (
+            dict(text="开始😂", confidence=0.74, box=[1292, 602, 142, 63]),
+            dict(text="o", confidence=0.57, box=[1412, 621, 21, 24]),
+        ), z_box)
+        self.assertIsNotNone(norm)
+        self.assertEqual([r["text"] for r in norm], ["开始"])
+        # Paid ticket digit ('2') must still be rejected even inside zero_box
+        self.assertIsNone(_normalize_zero_start_rows(uw_layout, (
+            dict(text="开始", confidence=0.99, box=[1300, 612, 72, 42]),
+            dict(text="2", confidence=0.95, box=[1412, 621, 21, 24]),
+        ), z_box))
+
 
 if __name__ == "__main__":
     unittest.main()
