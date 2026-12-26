@@ -175,6 +175,23 @@ def is_race_hud_alive_ultrawide(
 _CLASSIC_UW_CENTERS: tuple[int, ...] = (704, 770, 836, 902, 968, 1035, 1101, 1167, 1233)
 
 
+def has_ultrawide_league_underline(frame: np.ndarray) -> bool:
+    """Return True if any 20:9 1.25x league/trial shield slot has a pink underline at y=176..192."""
+    fh, fw = frame.shape[:2]
+    if fh < 200 or fw <= 1320:
+        return False
+    sx = fw / 1600.0
+    for ref_x in _CLASSIC_UW_CENTERS:
+        cx = round(ref_x * sx)
+        if cx < 22 or cx + 22 >= fw:
+            continue
+        bar = frame[176:192, cx - 20 : cx + 21]
+        b, g, r = bar[:, :, 0], bar[:, :, 1], bar[:, :, 2]
+        if float(((r >= 190) & (g < 80) & (b >= 55)).mean()) >= 0.08:
+            return True
+    return False
+
+
 def selected_league_ultrawide(frame: np.ndarray) -> Any:
     """Detect the active pink underline among the 9 scaled Classic league shields on 20:9 frames."""
     from .models import League

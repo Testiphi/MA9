@@ -203,12 +203,24 @@ class UltrawideTdHudAndPureA11yTests(unittest.TestCase):
         self.assertIsNotNone(page)
         self.assertEqual(assess_risk(rows, f_rec, explained=page.explained).level, Risk.CLEAR)
 
-        # 2. 20:9 9-tab Classic garage vs 5-tab Trial garage mutual exclusion
+        # 2. 20:9 9-tab Classic garage vs 5-tab Trial garage mutual exclusion & header/sweep guards
         f_classic = np.full((720, 1600, 3), 30, dtype=np.uint8)
         for cx in (704, 770, 836, 902, 968, 1035, 1101, 1167, 1233):
             f_classic[138:168, cx - 10 : cx + 10] = (90, 110, 210)
         f_classic[181:186, 1147:1187] = (90, 20, 240)  # index 7 = League.MASTER
         self.assertEqual(mp_car_list_league(f_classic), League.MASTER)
+        # Pink emblem pixels at legacy 16:9 y=132 must NOT hijack 20:9 league detection
+        f_pink132 = f_classic.copy()
+        f_pink132[130:136, 715:725] = (90, 20, 240)
+        self.assertEqual(mp_car_list_league(f_pink132), League.MASTER)
+        # Bright y=124..176 header strip (even with dark y=85..123) must return None
+        f_bright_hdr = f_classic.copy()
+        f_bright_hdr[124:176, 670:1265] = (200, 200, 200)
+        self.assertIsNone(mp_car_list_league(f_bright_hdr))
+        # Pink sweep extending below underline into y=192..206 must return None
+        f_sweep = f_classic.copy()
+        f_sweep[192:206, 1149:1186] = (90, 20, 240)
+        self.assertIsNone(mp_car_list_league(f_sweep))
         # Remove left 4 shields -> becomes 5-tab Trial garage -> mp_car_list_league MUST return None
         f_trial = f_classic.copy()
         f_trial[124:176, 680:930] = 30

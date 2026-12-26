@@ -42,18 +42,17 @@ def normalize(image: np.ndarray) -> np.ndarray:
 
 def selected_league(image: np.ndarray) -> League | None:
     frame, layout = to_height_720p(image)
+    if layout.is_ultrawide:
+        from .td_hud_ultrawide import has_ultrawide_league_underline, selected_league_ultrawide
+        if has_ultrawide_league_underline(frame):
+            return selected_league_ultrawide(frame)
     matches = []
     for league, x in zip(League, LEAGUE_CENTERS):
         px, py = layout.point_to_canvas((x, 132), "center", v_anchor="top")
         blue, green, red = map(int, frame[py, px])
         if red >= 190 and green < 80 and blue >= 55:
             matches.append(league)
-    if len(matches) == 1:
-        return matches[0]
-    if not matches and layout.is_ultrawide:
-        from .td_hud_ultrawide import selected_league_ultrawide
-        return selected_league_ultrawide(frame)
-    return None
+    return matches[0] if len(matches) == 1 else None
 
 
 def car_row_tops(layout):
