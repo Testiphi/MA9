@@ -397,6 +397,41 @@ class TwoTierObserverAndDailyNoiseTests(unittest.TestCase):
         self.assertEqual((s6.page, obs.last_roi_mode, obs.full_ocr_calls), ("standings", "roi", 2))
         self.assertLessEqual(obs.last_pixel_ratio, 0.21)
 
+    def test_covered_fallback_page_never_traps_observer_in_l1_black_hole(self):
+        """A transient fallback 'menu' frame must never latch L1 ROI and hide a subsequent 'series' screen."""
+        s_frame, s_rows = intro(Event.TRIAL, 40, True)
+        s_frame = s_frame.copy()
+        s_frame[:48, :58] = 255
+        for ax, ay in ((32, 28), (42, 16), (42, 40)):
+            s_frame[ay:ay + 4, ax:ax + 4] = 0
+        # Transient frame missing bottom Start/scores: matches generic fallback 'menu', not 'series'.
+        menu_rows = tuple(r for r in s_rows if r["box"][1] < 200)
+        stream = [(s_frame, menu_rows), (s_frame, tuple(s_rows)), (s_frame, tuple(s_rows))]
+        idx = [0]
+        clock = VirtualClock()
+
+        def cap():
+            clock.sleep(0.05)
+            item = stream[min(idx[0], len(stream) - 1)]
+            idx[0] += 1
+            return item[0]
+
+        obs = Observer(
+            cap,
+            lambda _im: list(stream[idx[0] - 1][1]),
+            CATALOG, clock, lambda: False,
+            batch_roi=lambda _im, rects: _filter_rows_by_rects(stream[idx[0] - 1][1], tuple(rects)),
+            roi_provider=DEFAULT_ROI_PROVIDER,
+        )
+        s1 = obs.look()
+        self.assertEqual((s1.page, obs.last_roi_mode), ("menu", "full"))
+        # Next frame MUST run L2 full-frame (not L1 'menu' ROI!) and immediately recover 'series'.
+        s2 = obs.look()
+        self.assertEqual((s2.page, obs.last_roi_mode, obs.full_ocr_calls), ("series", "full", 2))
+        # Once on non-fallback 'series', L1 ROI engages normally.
+        s3 = obs.look()
+        self.assertEqual((s3.page, obs.last_roi_mode, obs.roi_ocr_calls), ("series", "roi", 1))
+
     def test_daily_gallery_corner_yen_noise_never_kills_open_across_resolutions(self):
         """Corner/tile-artwork '¥' on daily_gallery falls outside semantic ROIs -> 0 false kill across 16:9/16:10/20:9."""
         cat = compose_page_packs(build_common_page_pack(), build_daily_loot_page_pack())

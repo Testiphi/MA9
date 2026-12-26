@@ -67,9 +67,14 @@ class Observer:
         self._roi_hint: str | None = None
         self._roi_misses = 0
 
+    def _is_covered(self, page: str) -> bool:
+        """True when another catalog page covers ``page`` (e.g. a generic fallback like ``menu``)."""
+        return any(page in spec.covers for spec in self.catalog.pages.values())
+
     def hint_page(self, page: str | None) -> None:
-        """Set the known-page hint for the next L1 ROI pass if declared in ``roi_provider``."""
-        if page and self._roi_provider is not None and self._roi_provider.has_page(page):
+        """Set the known-page hint for the next L1 ROI pass if declared and non-fallback."""
+        if (page and self._roi_provider is not None and self._roi_provider.has_page(page)
+                and not self._is_covered(page)):
             self._roi_hint = page
             self._roi_misses = 0
         else:
