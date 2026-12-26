@@ -242,6 +242,19 @@ class UltrawideTdHudAndPureA11yTests(unittest.TestCase):
             dict(text="2", confidence=0.95, box=[1412, 621, 21, 24]),
         ), z_box))
 
+        # 4. 20:9 TD ON/OFF fallback without OCR '开'/'关' must NOT sample 1.25x Start button at x=1215..1525
+        from ma9_agent.mp_classic_screen import read_mp_detail_status
+        f_td = np.full((720, 1600, 3), 25, dtype=np.uint8)
+        f_td[636:684, 1021:1100] = (35, 245, 195)  # 20:9 TD ON lit lime
+        f_td[608:688, 1215:1525] = (35, 245, 195)  # 20:9 1.25x Start button lit lime (overlaps 16:9 off_roi=1212..1280!)
+        st_on = read_mp_detail_status(f_td, ())
+        self.assertIs(st_on.touchdrive_on, True)
+        f_td_off = np.full((720, 1600, 3), 25, dtype=np.uint8)
+        f_td_off[636:684, 1106:1185] = (35, 245, 195)  # 20:9 TD OFF lit lime
+        f_td_off[608:688, 1215:1525] = (35, 245, 195)
+        st_off = read_mp_detail_status(f_td_off, ())
+        self.assertIs(st_off.touchdrive_on, False)
+
 
 if __name__ == "__main__":
     unittest.main()

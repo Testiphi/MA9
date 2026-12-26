@@ -75,6 +75,17 @@ def resolve_detail_td_on(
         uw = ultrawide_td_rois(rows, play_x, frame.shape)
         if uw is not None:
             (tx, ty, tw, th), (ox, oy, ow, oh) = uw
+        else:
+            # 20:9 real UI renders TD ON at x=1021..1100, TD OFF at x=1106..1180,
+            # while the 1.25x Start button extends left to x=1215 (colliding with 16:9 off_roi=1212..1280).
+            sx = frame.shape[1] / 1600.0
+            utx, uox = round(1022 * sx), round(1106 * sx)
+            u_on = lime_fn(frame[640:680, utx : utx + max(1, round(74 * sx))])
+            u_off = lime_fn(frame[640:680, uox : uox + max(1, round(30 * sx))])
+            if u_on >= 0.35 and u_on > u_off + 0.15:
+                return True
+            if u_off >= 0.35 and u_off > u_on + 0.15:
+                return False
     td_on_frac = lime_fn(frame[ty : ty + th, tx : tx + tw])
     td_off_frac = lime_fn(frame[oy : oy + oh, ox : ox + ow])
     if td_on_frac >= 0.35 and td_on_frac > td_off_frac + 0.15:
