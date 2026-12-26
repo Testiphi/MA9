@@ -197,19 +197,22 @@ def read_event_lobby(rows, frame, event: Event) -> EventLobby | None:
     is_wide = bool((layout and layout.is_ultrawide) or canvas_w > 1280)
     dx = 0
     if is_wide:
-        score_lbls = [w.x for w in rows.words if w.text == "系列赛分数" and 585 + dy <= w.y <= 628 + dy]
+        score_lbls = [w.x for w in rows.words if w.text == "系列赛分数" and 570 + dy <= w.y <= 628 + dy]
         if score_lbls:
             dx = max(0, min(260, int(round(score_lbls[0] - 408))))
         elif layout is not None:
             dx = max(0, layout.active_left)
 
-    series = only(t for t, _, _ in words_in(rows, (45 + dx, 169, 466 + dx, 211)) if "系列赛" in t)
-    title = only(t for t, _, _ in words_in(rows, (45 + dx, 116, 456 + dx, 169))
+    series_y = (169, 255) if is_wide else (169, 211)
+    title_y = (116, 205) if is_wide else (116, 169)
+    header_y = (78, 145) if is_wide else (78, 119)
+    series = only(t for t, _, _ in words_in(rows, (45 + dx, series_y[0], 466 + dx, series_y[1])) if "系列赛" in t)
+    title = only(t for t, _, _ in words_in(rows, (45 + dx, title_y[0], 456 + dx, title_y[1]))
                  if re.fullmatch("[一-鿿]{2,12}", t))
     if (series != SERIES[event] or not title or title == "经典系列赛"
             or (title == Event.TRIAL.value) != (event is Event.TRIAL)):
         return None
-    header = list(words_in(rows, (50 + dx, 78, 407 + dx, 119)))
+    header = list(words_in(rows, (50 + dx, header_y[0], 407 + dx, header_y[1])))
     remaining = _countdown(header)
     if not remaining or not any("结束倒计时" in t for t, _, _ in header):
         return None
@@ -218,15 +221,21 @@ def read_event_lobby(rows, frame, event: Event) -> EventLobby | None:
         right_edge = layout.active_right if layout is not None else canvas_w
         start_l = right_edge - (1280 - 1010) - 48
         start_r = right_edge - (1280 - 1220) + 24
-    for text, left, right in (("排行榜", 80 + dx, 275 + dx), ("里程碑", 315 + dx, 500 + dx),
-                              ("奖励", 553 + dx, 742 + dx), ("开始", start_l, start_r)):
+    tab_specs = (
+        (("排行榜", 80 + dx, 300 + dx), ("里程碑", 315 + dx, 550 + dx),
+         ("奖励", 553 + dx, 825 + dx), ("开始", start_l, start_r))
+        if is_wide else
+        (("排行榜", 80 + dx, 275 + dx), ("里程碑", 315 + dx, 500 + dx),
+         ("奖励", 553 + dx, 742 + dx), ("开始", start_l, start_r))
+    )
+    for text, left, right in tab_specs:
         if [t for t, _, _ in words_in(rows, (left, 625 + dy, right, 684 + dy))] != [text]:
             return None
-    if not any(t == "系列赛分数" for t, _, _ in words_in(rows, (298 + dx, 591 + dy, 535 + dx, 621 + dy))):
+    if not any(t == "系列赛分数" for t, _, _ in words_in(rows, (298 + dx, (575 if is_wide else 591) + dy, 535 + dx, 621 + dy))):
         return None
-    score = _number(rows, (300 + dx, 543 + dy, 525 + dx, 590 + dy))
-    rank = _number(rows, (70 + dx, 543 + dy, 287 + dx, 590 + dy), low=1, high=5000000)
-    rating = _number(rows, (115 + dx, 278, 355 + dx, 330), low=100, high=9999)
+    score = _number(rows, (300 + dx, (525 if is_wide else 543) + dy, 525 + dx, 590 + dy))
+    rank = _number(rows, (70 + dx, (525 if is_wide else 543) + dy, 287 + dx, 590 + dy), low=1, high=5000000)
+    rating = _number(rows, (115 + dx, 278, 355 + dx, 415 if is_wide else 330), low=100, high=9999)
     first = bool(rank_dashes(frame, offset_x=dx))
     if first and (rank is not None or rating is not None or score not in (None, 0)):
         return None

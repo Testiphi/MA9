@@ -42,9 +42,28 @@ def back_arrow(frame):
     # A warm projection may lower all blue values. Only the visual control
     # uses a measured white point; OCR and risk inspection retain the raw frame.
     corner = control_pixels(canvas, corner)
-    return ((corner.min(axis=2) > 215).mean() > .90 and all(
+    if ((corner.min(axis=2) > 215).mean() > .90 and all(
         (corner[y:y+4, x:x+4].max(axis=2) < 100).mean() > .20
-        for x, y in ((32, 28), (42, 16), (42, 40))))
+        for x, y in ((32, 28), (42, 16), (42, 40)))):
+        return True
+    if canvas is not None and layout.is_ultrawide and canvas.shape[0] >= 60 and canvas.shape[1] >= x0 + 152:
+        import numpy as np
+
+        wide = control_pixels(canvas, canvas[:60, x0 + 21:x0 + 152])
+        if (wide.min(axis=2) > 215).mean() <= .88:
+            return False
+        dark = wide[14:54, 65:105].max(axis=2) < 100
+        ys, xs = np.where(dark)
+        if not (30 <= len(xs) <= 450):
+            return False
+        tx = int(xs.min())
+        mid_y = int(round(float(ys.mean())))
+        has_tip = bool(dark[max(0, mid_y - 4):min(40, mid_y + 5), tx:min(40, tx + 6)].any())
+        arm_x0, arm_x1 = min(39, tx + 8), min(40, tx + 20)
+        has_upper = bool(dark[max(0, mid_y - 18):max(0, mid_y - 6), arm_x0:arm_x1].any())
+        has_lower = bool(dark[min(40, mid_y + 7):min(40, mid_y + 19), arm_x0:arm_x1].any())
+        return has_tip and has_upper and has_lower
+    return False
 
 
 _HOME_TEMPLATE_CACHE: dict[str, object] = {}
@@ -72,10 +91,10 @@ def navigation_template(root):
     return tpl
 
 
-def home_icon(frame, template, *, discovery: bool = False) -> bool:
-    """Verify the house icon at its top-right anchor using template and measured-white checks."""
+def home_icon_point(frame, template, *, discovery: bool = False) -> tuple[int, int] | None:
+    """Return the verified canvas center of the top-right Home house icon, or None."""
     if frame is None or template is None:
-        return False
+        return None
     import cv2
     from .viewport import template_scales, try_to_height_720p
     from .vision import best_template_peak, control_pixels
@@ -83,26 +102,43 @@ def home_icon(frame, template, *, discovery: bool = False) -> bool:
     canvas, layout = try_to_height_720p(frame)
     if (canvas is None or getattr(template, "shape", ()) != (46, 47, 3)
             or not cv2.meanStdDev(template)[1].any()):
-        return False
+        return None
     x, y = layout.point_to_canvas((1250, 30), "right", v_anchor="top")
-    left = x - (42 if discovery else 30)
     samples = {1.0: template}
-    for scale in template_scales(canvas.shape[0], rounded=True)[1:]:
-        samples[scale] = cv2.resize(template, (round(47 * scale), round(46 * scale)),
-                                    interpolation=cv2.INTER_LINEAR)
-    peak = best_template_peak(canvas, (left, 0, x + 30, 60), template, samples.items(), fixed_centers=True)
+    extra_scales = (1.25,) if layout.is_ultrawide else ()
+    for scale in (*template_scales(canvas.shape[0], rounded=True)[1:], *extra_scales):
+        if scale not in samples:
+            samples[scale] = cv2.resize(template, (round(47 * scale), round(46 * scale)),
+                                        interpolation=cv2.INTER_LINEAR)
+    if layout.is_ultrawide:
+        left = max(0, x - 120)
+        right = min(canvas.shape[1], x + 30)
+        bottom = min(canvas.shape[0], 76)
+    else:
+        left = x - (42 if discovery else 30)
+        right = x + 30
+        bottom = 60
+    peak = best_template_peak(canvas, (left, 0, right, bottom), template, samples.items(), fixed_centers=True)
     if peak is None:
-        return False
+        return None
     cx, cy = peak.center
-    if discovery:
+    if layout.is_ultrawide:
+        if peak.score < (.90 if discovery else .94) or not x - 95 <= cx <= x + 6 or abs(cy - y) > 12:
+            return None
+    elif discovery:
         if peak.score < .90 or not left + 23 <= cx <= x + 6 or abs(cy - y) > 5:
-            return False
+            return None
     elif peak.score < .94 or abs(cx - x) > 2 or abs(cy - y) > 2:
-        return False
+        return None
     l, t, w, h = peak.box
     patch = control_pixels(canvas, canvas[t:t + h, l:l + w])
     diff = cv2.absdiff(patch, samples[peak.scale]).mean()
-    return bool(diff < (20 if discovery else 14))
+    return (round(cx), round(cy)) if diff < (20 if discovery else 14) else None
+
+
+def home_icon(frame, template, *, discovery: bool = False) -> bool:
+    """Verify the house icon at its top-right anchor using template and measured-white checks."""
+    return home_icon_point(frame, template, discovery=discovery) is not None
 
 
 def compact(value):

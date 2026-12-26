@@ -29,6 +29,75 @@ from ..viewport import full_frame_roi, layout_of_frame
 from .page_rois import DEFAULT_ROI_PROVIDER, read_roi_batch
 
 
+def ultrawide_td_rois(
+    rows: Sequence[Mapping[str, Any]],
+    play_x: int,
+    frame_shape: Sequence[int],
+) -> tuple[tuple[int, int, int, int], tuple[int, int, int, int]] | None:
+    """Anchor TouchDrive ON/OFF lime-check ROIs on OCR '开'/'关' boxes for ultrawide (20:9) frames."""
+    td_boxes: dict[str, Sequence[Any]] = {}
+    for row in rows:
+        token = str(row.get("text", "")).strip().upper()
+        box = row.get("box")
+        if (token in ("开", "ON", "关", "OFF")
+                and isinstance(box, (list, tuple)) and len(box) == 4
+                and 700 <= float(box[0]) < play_x and float(box[1]) >= 600):
+            td_boxes[token] = box
+    on_box = td_boxes.get("开") or td_boxes.get("ON")
+    off_box = td_boxes.get("关") or td_boxes.get("OFF")
+    if on_box is None or off_box is None or float(on_box[0]) >= float(off_box[0]):
+        return None
+    fh, fw = int(frame_shape[0]), int(frame_shape[1])
+
+    def _pad(box: Sequence[Any]) -> tuple[int, int, int, int]:
+        rx = max(0, int(round(float(box[0]) - 14)))
+        ry = max(0, int(round(float(box[1]) - 6)))
+        rw = max(1, min(fw - rx, int(round(float(box[2]) + 28))))
+        rh = max(1, min(fh - ry, int(round(float(box[3]) + 12))))
+        return rx, ry, rw, rh
+
+    return _pad(on_box), _pad(off_box)
+
+
+def resolve_detail_td_on(
+    frame: np.ndarray,
+    layout: Any,
+    rows: Sequence[Mapping[str, Any]],
+    play_x: int,
+    on_roi: tuple[int, int, int, int],
+    off_roi: tuple[int, int, int, int],
+    lime_fn: Callable[[np.ndarray], float],
+) -> bool | None:
+    """Detect TouchDrive ON/OFF across 16:9, ultrawide 20:9 (OCR-anchored), and tall 16:10 frames."""
+    tx, ty, tw, th = on_roi
+    ox, oy, ow, oh = off_roi
+    if layout.is_ultrawide:
+        uw = ultrawide_td_rois(rows, play_x, frame.shape)
+        if uw is not None:
+            (tx, ty, tw, th), (ox, oy, ow, oh) = uw
+    td_on_frac = lime_fn(frame[ty : ty + th, tx : tx + tw])
+    td_off_frac = lime_fn(frame[oy : oy + oh, ox : ox + ow])
+    if td_on_frac >= 0.35 and td_on_frac > td_off_frac + 0.15:
+        return True
+    if td_off_frac >= 0.35 and td_off_frac > td_on_frac + 0.15:
+        return False
+    if layout.is_tall:
+        ratio = frame.shape[0] / 720.0
+        ch_f, cw_f = frame.shape[:2]
+        for sc in (ratio ** 0.5, ratio):
+            sw, sh = int(round(68 * sc)), int(round(36 * sc))
+            sy = max(0, int(round(ch_f - (720 - 650) * sc)))
+            stx = max(0, int(round(cw_f - (1280 - 820) * sc)))
+            sox = max(0, int(round(cw_f - (1280 - 892) * sc)))
+            on_s = lime_fn(frame[sy : min(ch_f, sy + sh), stx : min(cw_f, stx + sw)])
+            off_s = lime_fn(frame[sy : min(ch_f, sy + sh), sox : min(cw_f, sox + sw)])
+            if on_s >= 0.35 and on_s > off_s + 0.15:
+                return True
+            if off_s >= 0.35 and off_s > on_s + 0.15:
+                return False
+    return None
+
+
 def is_same_list_semantic(
     frame: np.ndarray,
     expected_league: League | None,

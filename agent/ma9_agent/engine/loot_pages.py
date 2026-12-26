@@ -235,7 +235,7 @@ def loot_hub(obs: Observation, *, root: Path | None = None, data_root: Path | No
         tall = layout.canvas_height > 730
         dy = layout.extra_height // 2
         rect = layout.bounds_ltrb_to_canvas(
-            (130, 145, 395, 240 + dy) if tall else (140, 155, 370, 230 + dy), "left", v_anchor="top"
+            (130, 145, 395, 240 + dy) if tall else ((140, 155, 440, 240) if layout.is_ultrawide else (140, 155, 370, 230 + dy)), "left", v_anchor="top"
         )
         if not match_art(obs.frame, images / "daily_loot", "hub_zero", rect, .88 if tall else .94):
             return None
@@ -255,6 +255,10 @@ def loot_hub(obs: Observation, *, root: Path | None = None, data_root: Path | No
 
 
 def _has_trial_shields(frame) -> bool:
+    from .car_picker.trial_vision import read_trial_top_tabs
+
+    if read_trial_top_tabs(frame).present:
+        return True
     layout = layout_of_frame(frame)
     fh, fw = frame.shape[:2]
     if fh < 130:
@@ -276,7 +280,7 @@ def loot_garage(obs: Observation, *, root: Path | None = None, data_root: Path |
     if images is not None:
         layout = layout_of_frame(obs.frame)
         dy = layout.extra_height // 2
-        rect = layout.bounds_ltrb_to_canvas((40, 60, 375, 185 + dy // 2), "left", v_anchor="top")
+        rect = layout.bounds_ltrb_to_canvas((40, 60, 460 if layout.is_ultrawide else 375, 200 if layout.is_ultrawide else 185 + dy // 2), "left", v_anchor="top")
         if not match_art(obs.frame, images / "daily_loot", "garage", rect, .90):
             return None
     controls = {**_back(obs), **_home(obs, root)}

@@ -104,6 +104,14 @@ class LootHost:
             return None
 
     def _swipe_canvas(self, start: tuple[int, int], end: tuple[int, int], duration_ms: int) -> bool:
+        ctrl = getattr(getattr(self.host.context, "tasker", None), "controller", None)
+        if ctrl is not None and getattr(ctrl, "supports_multitouch", True) is False and hasattr(ctrl, "post_swipe"):
+            from ..viewport import canvas_point_to_controller
+
+            p1 = canvas_point_to_controller(ctrl, int(start[0]), int(start[1]))
+            p2 = canvas_point_to_controller(ctrl, int(end[0]), int(end[1]))
+            job = ctrl.post_swipe(p1[0], p1[1], p2[0], p2[1], int(duration_ms), contact=0)
+            return bool(getattr(job.wait() if hasattr(job, "wait") else job, "succeeded", False))
         return bool(touch_swipe(self.host.context, start, end, duration_ms))
 
     def seek_gallery(self) -> bool:

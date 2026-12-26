@@ -344,16 +344,16 @@ def read_mp_lobby_status(ocr_words: Iterable[Mapping[str, Any]], *, frame=None, 
                or ("典系列赛" in header and "典多人游戏" in header))
     # A rotating title alone also occurs on the right. Require the subtitle.
     evidence = Evidence.read(rows, max_width=canvas_w, max_height=canvas_h)
-    labels = {w.text for w in evidence.region((0, 62, 540 + extra_x, 225), .90)}
+    labels = {w.text for w in evidence.region((0, 62, 540 + extra_x, 255 if layout.is_ultrawide else 225), .90)}
     upper = "世界系列赛" in labels and any(title in labels for title in UPPER_TITLES)
     # The rule name can rotate. Require independent World Series, countdown,
     # tab and score anchors before accepting an unfamiliar mode.
-    rotating = (evidence.unique((45, 169, 466 + extra_x, 211), {"世界系列赛"}, .90)
-                and any("结束倒计时" in w.text for w in evidence.region((45, 76, 410 + extra_x, 118)))
+    rotating = (evidence.unique((45, 169, 466 + extra_x, 255 if layout.is_ultrawide else 211), {"世界系列赛"}, .90)
+                and any("结束倒计时" in w.text for w in evidence.region((45, 76, 410 + extra_x, 140 if layout.is_ultrawide else 118)))
                 and {"排行榜", "里程碑", "奖励"} <= {w.text for w in evidence.region((45, 615 + extra_y, 785 + extra_x, 700 + extra_y))}
                 and "系列赛分数" in merged and "我的评级分" in merged)
     other = any(w.text in {"大师系列赛", "周末系列赛", "试驾挑战", "周末对决"}
-                for w in evidence.region((0, 62, 540 + extra_x, 225), 0))
+                for w in evidence.region((0, 62, 540 + extra_x, 255 if layout.is_ultrawide else 225), 0))
     on_intro = bool(not other and intro_anchors >= 2 and (classic or upper or rotating))
 
     # Locate dynamic column anchors so full-screen safe-area shifts never confuse rank with milestone.
@@ -361,7 +361,7 @@ def read_mp_lobby_status(ocr_words: Iterable[Mapping[str, Any]], *, frame=None, 
     rank_xs: list[float] = []
     rating_xs: list[float] = []
     rating_y0 = int(round(layout.y_to_canvas(270, "center")))
-    rating_y1 = int(round(layout.y_to_canvas(375, "center")))
+    rating_y1 = int(round(layout.y_to_canvas(425 if layout.is_ultrawide else 375, "center")))
     for w in evidence.words:
         ut = w.text.upper()
         if 575 + extra_y <= w.y <= 695 + extra_y:
@@ -644,36 +644,22 @@ def read_mp_detail_status(
     lime_frac = _lime_pixel_fraction(f[py : py + ph, px : px + pw])
     play_lit = lime_frac >= 0.45
 
-    tx, ty, tw, th = layout.roi_xywh_to_canvas(MP_DETAIL_TD_ON_ROI_720P, "right", v_anchor="bottom")
-    ox, oy, ow, oh = layout.roi_xywh_to_canvas(MP_DETAIL_TD_OFF_ROI_720P, "right", v_anchor="bottom")
-    td_on_frac = _lime_pixel_fraction(f[ty : ty + th, tx : tx + tw])
-    td_off_frac = _lime_pixel_fraction(f[oy : oy + oh, ox : ox + ow])
-    if td_on_frac >= 0.35 and td_on_frac > td_off_frac + 0.15:
-        td_on: bool | None = True
-    elif td_off_frac >= 0.35 and td_off_frac > td_on_frac + 0.15:
-        td_on = False
-    else:
-        td_on = None
-    if td_on is None and layout.is_tall:
-        ratio = f.shape[0] / 720.0
-        cw_f, ch_f = f.shape[1], f.shape[0]
-        for sc in (ratio ** 0.5, ratio):
-            sw, sh = int(round(68 * sc)), int(round(36 * sc))
-            sy = max(0, int(round(ch_f - (720 - 650) * sc)))
-            stx = max(0, int(round(cw_f - (1280 - 820) * sc)))
-            sox = max(0, int(round(cw_f - (1280 - 892) * sc)))
-            on_s = _lime_pixel_fraction(f[sy : min(ch_f, sy + sh), stx : min(cw_f, stx + sw)])
-            off_s = _lime_pixel_fraction(f[sy : min(ch_f, sy + sh), sox : min(cw_f, sox + sw)])
-            if on_s >= 0.35 and on_s > off_s + 0.15:
-                td_on = True
-                break
-            if off_s >= 0.35 and off_s > on_s + 0.15:
-                td_on = False
-                break
-
     raw = tuple(ocr_words or ())
-    rows = [r for r in raw if isinstance(r, Mapping) and str(r.get("text", "")).strip()
-            and confidence(r, 1.) >= .55]
+    rows = [
+        r for r in raw
+        if isinstance(r, Mapping) and str(r.get("text", "")).strip() and confidence(r, 1.) >= .55
+    ]
+    from .engine.classic_detail_reader import resolve_detail_td_on
+
+    td_on = resolve_detail_td_on(
+        f,
+        layout,
+        rows,
+        px,
+        layout.roi_xywh_to_canvas(MP_DETAIL_TD_ON_ROI_720P, "right", v_anchor="bottom"),
+        layout.roi_xywh_to_canvas(MP_DETAIL_TD_OFF_ROI_720P, "right", v_anchor="bottom"),
+        _lime_pixel_fraction,
+    )
 
     # Separate fuel ROI rows and PLAY button ROI rows when boxes are present
     fuel_rows = []

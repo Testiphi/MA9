@@ -103,12 +103,14 @@ class Ma9AccessibilityService : AccessibilityService() {
         if (dur >= 260L) {
             val dragStroke = GestureDescription.StrokeDescription(path, 0L, dur, true)
             val drag = GestureDescription.Builder().addStroke(dragStroke).build()
-            if (!dispatchBlocking(drag, dur + 2000L, epoch)) return false
-            val holdPath = Path().apply { moveTo(x2.toFloat(), y2.toFloat()) }
-            val holdStroke = dragStroke.continueStroke(holdPath, 0L, 110L, false)
-            val end = GestureDescription.Builder().addStroke(holdStroke).build()
-            val released = dispatchBlocking(end, 1500L, null)
-            return released && EmergencyStopBus.inputStillCurrent(epoch)
+            if (dispatchBlocking(drag, dur + 2000L, epoch)) {
+                val holdPath = Path().apply { moveTo(x2.toFloat(), y2.toFloat()) }
+                val holdStroke = dragStroke.continueStroke(holdPath, 0L, 110L, false)
+                val end = GestureDescription.Builder().addStroke(holdStroke).build()
+                val released = dispatchBlocking(end, 1500L, null)
+                return released && EmergencyStopBus.inputStillCurrent(epoch)
+            }
+            if (!EmergencyStopBus.inputStillCurrent(epoch)) return false
         }
         val stroke = GestureDescription.StrokeDescription(path, 0L, dur)
         return dispatchBlocking(GestureDescription.Builder().addStroke(stroke).build(), dur + 2000L, epoch)

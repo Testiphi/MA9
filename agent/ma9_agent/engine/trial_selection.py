@@ -80,6 +80,14 @@ def choose_trial_car(
     read_line = lambda roi: host.read_line(host.shown, roi)
 
     def swipe_canvas(start: tuple[int, int], end: tuple[int, int], duration_ms: int) -> bool:
+        ctrl = getattr(getattr(host.context, "tasker", None), "controller", None)
+        if ctrl is not None and getattr(ctrl, "supports_multitouch", True) is False and hasattr(ctrl, "post_swipe"):
+            from ..viewport import canvas_point_to_controller
+
+            p1 = canvas_point_to_controller(ctrl, int(start[0]), int(start[1]))
+            p2 = canvas_point_to_controller(ctrl, int(end[0]), int(end[1]))
+            job = ctrl.post_swipe(p1[0], p1[1], p2[0], p2[1], int(duration_ms), contact=0)
+            return bool(getattr(job.wait() if hasattr(job, "wait") else job, "succeeded", False))
         return bool(touch_swipe(
             host.context, start, end, duration_ms, end_hold_ms=180, sleep=host.clock.sleep
         ))

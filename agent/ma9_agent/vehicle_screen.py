@@ -124,6 +124,43 @@ def _tall_card_boxes(frame, layout, partial):
     return rows
 
 
+def _ultrawide_card_boxes(frame, partial):
+    """Detect 2:1 car cards on ultrawide (>=19.5:9) 720p canvases where row tops shift down."""
+    fh, fw = frame.shape[:2]
+    rows: list[tuple[int, int, int, int, bool]] = []
+    for y_start, y_end in ((195, 228), (430, 466)):
+        row: list[tuple[int, int, int, int, bool]] = []
+        for top in range(y_start, min(y_end, fh - 215)):
+            if top < 7:
+                continue
+            delta = np.subtract(frame[top], frame[top - 7], dtype=np.int16)
+            mask = (np.linalg.norm(delta, axis=1) > 70).astype(np.uint8)
+            mask = cv2.morphologyEx(mask[None, :], cv2.MORPH_CLOSE, np.ones((1, 5), np.uint8))[0]
+            edges = np.diff(np.r_[0, mask, 0].astype(np.int8))
+            for l, r in zip(np.flatnonzero(edges == 1), np.flatnonzero(edges == -1)):
+                l, r = int(l), int(r)
+                w = r - l
+                if l < 2 or w < 320 or w > 470:
+                    continue
+                if float(frame[top, l + 20:r - 20].mean()) <= float(frame[top - 7, l + 20:r - 20].mean()) + 30.0:
+                    continue
+                complete = 430 <= w <= 466 and r <= fw - 2
+                if not complete and not (partial and r >= fw - 28 and 320 <= w < 430):
+                    continue
+                h = (w + 1) // 2 if complete else ((row or rows)[0][3] if (row or rows) else 224)
+                if top + h + 5 >= fh or any(abs(l - box[0]) < 16 for box in row):
+                    continue
+                a, b = (l + 50, r - 50) if complete else (l + 40, min(fw - 5, r - 20))
+                edge = np.subtract(frame[top + h - 2, a:b], frame[top + h + 5, a:b], dtype=np.int16)
+                if edge.size and float(np.median(np.linalg.norm(edge, axis=1))) >= 45:
+                    row.append((l, top, w, h, complete))
+        rows.extend(sorted(row))
+    sizes = [b[3] for b in rows if b[4]]
+    if sizes and max(sizes) - min(sizes) > 5:
+        return []
+    return rows
+
+
 def visible_card_boxes(image: np.ndarray, *, partial=False) -> list[tuple[int, int, int, int, bool]]:
     """One pass over both card edges. Only the compared scan lines need signed pixels."""
     frame, layout = to_height_720p(image)
@@ -153,6 +190,8 @@ def visible_card_boxes(image: np.ndarray, *, partial=False) -> list[tuple[int, i
             edge = np.subtract(frame[top+225, start:end], frame[top+232, start:end], dtype=np.int16)
             if edge.size and float(np.median(np.linalg.norm(edge, axis=1))) >= 45:
                 boxes.append((left, top, width, 227, full))
+    if not boxes and layout.is_ultrawide:
+        return _ultrawide_card_boxes(frame, partial)
     return boxes
 
 

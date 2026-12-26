@@ -39,6 +39,8 @@ from .types import CarCandidate
 
 _TRIAL_TAB_REF_XS: tuple[int, ...] = (784, 839, 894, 949, 1004)
 _CLASSIC_LEFT_TAB_XS: tuple[int, ...] = (560, 616, 671, 727)
+_TRIAL_TAB_UW_XS: tuple[int, ...] = (968, 1035, 1101, 1167, 1233)
+_CLASSIC_LEFT_UW_XS: tuple[int, ...] = (704, 770, 836, 902)
 
 
 @dataclass(frozen=True)
@@ -61,28 +63,29 @@ class TrialDivider:
     kind: Literal["left", "gap", "right"]
 
 
-def read_trial_top_tabs(frame: np.ndarray) -> TrialTabBar:
-    """Detect the 5 Trial tier shield tabs (excluding 9-tab Classic) and pink underline."""
-    if frame is None or getattr(frame, "ndim", 0) != 3:
-        return TrialTabBar(False, None, None, ())
-    canvas, layout = to_height_720p(frame)
+def _probe_trial_tabs(
+    canvas: np.ndarray,
+    centers: tuple[tuple[int, int], ...],
+    left_xs: Sequence[int],
+    icon_band: tuple[int, int],
+    pink_band: tuple[int, int],
+) -> TrialTabBar | None:
     fh, fw = canvas.shape[:2]
-    centers = tuple((round(layout.x_to_canvas(x, "center")), 104) for x in _TRIAL_TAB_REF_XS)
-    if any(cx - 15 < 0 or cx + 15 >= fw for cx, _ in centers) or fh < 145:
-        return TrialTabBar(False, None, None, centers)
-    icons_ok = all(float((canvas[83:124, cx - 15:cx + 15, 2] > 110).mean()) > 0.06 for cx, _ in centers)
-    if not icons_ok:
-        return TrialTabBar(False, None, None, centers)
-    left_xs = [round(layout.x_to_canvas(x, "center")) for x in _CLASSIC_LEFT_TAB_XS]
+    iy0, iy1 = icon_band
+    py0, py1 = pink_band
+    if any(cx - 15 < 0 or cx + 15 >= fw for cx, _ in centers) or fh < py1:
+        return None
+    if not all(float((canvas[iy0:iy1, cx - 15:cx + 15, 2] > 110).mean()) > 0.06 for cx, _ in centers):
+        return None
     classic_left_icons = sum(
         1 for lx in left_xs
-        if lx - 15 >= 0 and lx + 15 < fw and float((canvas[83:124, lx - 15:lx + 15, 2] > 110).mean()) > 0.06
+        if lx - 15 >= 0 and lx + 15 < fw and float((canvas[iy0:iy1, lx - 15:lx + 15, 2] > 110).mean()) > 0.06
     )
     if classic_left_icons >= 3:
-        return TrialTabBar(False, None, None, centers)
+        return None
     active: list[int] = []
     for idx, (cx, _) in enumerate(centers):
-        bar = canvas[126:142, max(0, cx - 22):min(fw, cx + 22)]
+        bar = canvas[py0:py1, max(0, cx - 22):min(fw, cx + 22)]
         b, g, r = bar[:, :, 0], bar[:, :, 1], bar[:, :, 2]
         if float(((r >= 190) & (g < 80) & (b >= 55)).mean()) >= 0.08:
             active.append(idx)
@@ -91,12 +94,33 @@ def read_trial_top_tabs(frame: np.ndarray) -> TrialTabBar:
     return TrialTabBar(True, active_idx, active_tier, centers)
 
 
+def read_trial_top_tabs(frame: np.ndarray) -> TrialTabBar:
+    """Detect the 5 Trial tier shield tabs (excluding 9-tab Classic) and pink underline."""
+    if frame is None or getattr(frame, "ndim", 0) != 3:
+        return TrialTabBar(False, None, None, ())
+    canvas, layout = to_height_720p(frame)
+    centers = tuple((round(layout.x_to_canvas(x, "center")), 104) for x in _TRIAL_TAB_REF_XS)
+    left_xs = [round(layout.x_to_canvas(x, "center")) for x in _CLASSIC_LEFT_TAB_XS]
+    hit = _probe_trial_tabs(canvas, centers, left_xs, (83, 124), (126, 142))
+    if hit is not None:
+        return hit
+    if layout.is_ultrawide:
+        scale_x = canvas.shape[1] / 1600.0
+        uw_centers = tuple((round(x * scale_x), 152) for x in _TRIAL_TAB_UW_XS)
+        uw_left = [round(x * scale_x) for x in _CLASSIC_LEFT_UW_XS]
+        uw_hit = _probe_trial_tabs(canvas, uw_centers, uw_left, (124, 176), (176, 192))
+        if uw_hit is not None:
+            return uw_hit
+    return TrialTabBar(False, None, None, centers)
+
+
 def is_trial_garage_frame(frame: np.ndarray, ev: Evidence) -> tuple[bool, str | None]:
     """Return ``(True, active_tier)`` when ``frame`` is a Trial 5-tab car selection list."""
     if frame is None or getattr(frame, "ndim", 0) != 3:
         return False, None
     layout = layout_of_frame(frame)
-    title_area = layout.bounds_ltrb_to_canvas((65, 65, 285, 128), "left")
+    title_bounds = (65, 65, 360, 178) if layout.is_ultrawide else (65, 65, 285, 128)
+    title_area = layout.bounds_ltrb_to_canvas(title_bounds, "left")
     if not any(t == "车辆选择" for t, _, _ in words_in(ev, title_area, 0.7)):
         return False, None
     weekend_area = layout.bounds_ltrb_to_canvas((0, 351, 289, 508), "left", v_anchor="center")
@@ -133,11 +157,11 @@ def _scan_720p_row(frame: np.ndarray, ref_top: int) -> list[tuple[int, int, int,
 
 
 def detect_trial_cards(frame: np.ndarray) -> list[tuple[int, int, int, int]]:
-    """Detect all complete Trial car cards across both 16:9 (with +-6px tolerance) and tall 16:10."""
+    """Detect all complete Trial car cards across 16:9 (+-6px tolerance), tall 16:10, and ultrawide 20:9."""
     if frame is None or getattr(frame, "ndim", 0) != 3:
         return []
     canvas, layout = to_height_720p(frame)
-    if canvas.shape[0] > 730:
+    if canvas.shape[0] > 730 or layout.is_ultrawide:
         return detect_cards(canvas)
     boxes = detect_cards(canvas)
     row_tops = car_row_tops(layout)

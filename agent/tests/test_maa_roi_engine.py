@@ -347,6 +347,195 @@ class MultiResolutionAnchorRoiTests(unittest.TestCase):
             for exp in sample:
                 self.assertTrue(any(max(abs(a - b) for a, b in zip(r["box"], exp)) <= 2 for r in found), (page, exp, found))
 
+    def test_cross_aspect_16_9_16_10_and_20_9_real_l1_roi_coverage_no_clipping(self):
+        """Real 2400x1080 (20:9 -> 1600x720) MuMu OCR anchors stay inside L1 ROIs without breaking 16:9/16:10 budgets."""
+        # 1. Verify hot-page pixel budgets hold across 16:9, 16:10, and 20:9.
+        for label, shape in (("16:9", (720, 1280, 3)), ("16:10", (802, 1280, 3)), ("20:9", (720, 1600, 3))):
+            frame = np.zeros(shape, dtype=np.uint8)
+            for page in ("home", "detail", "loot_hub"):
+                ratio = DEFAULT_ROI_PROVIDER.pixel_ratio(page, frame)
+                self.assertLessEqual(ratio, 0.255, f"{label} {page} ratio={ratio:.4f}")
+
+        # 2. Verify real 20:9 (1600x720) boxes from MuMu 2400x1080 captures have zero clipping across L1 ROIs.
+        canvas_20_9 = np.zeros((720, 1600, 3), dtype=np.uint8)
+        real_20_9_boxes = {
+            "home": (
+                ("wallet_blue", (855, 22, 117, 30)),
+                ("wallet_coins", (1040, 23, 158, 27)),
+                ("tab_pass_top", (229, 608, 62, 39)),
+                ("tab_pass_bot", (179, 633, 118, 49)),
+                ("tab_daily_top", (710, 610, 62, 36)),
+                ("tab_mp_top", (953, 609, 57, 36)),
+                ("tab_single_bot", (1422, 632, 79, 48)),
+                ("daily_cta", (1313, 490, 76, 42)),
+            ),
+            "hub": (
+                ("clock_left", (207, 90, 143, 34)),
+                ("clock_mid", (556, 91, 140, 30)),
+                ("clock_weekend", (904, 91, 138, 30)),
+                ("weekend_badge", (891, 190, 171, 49)),
+                ("card_ghost_title", (176, 412, 207, 49)),
+                ("card_world_series", (212, 463, 135, 34)),
+                ("card_trial", (545, 416, 163, 45)),
+                ("card_weekend", (871, 409, 207, 49)),
+                ("card_duel", (1276, 406, 89, 49)),
+                ("tab_mp_top", (951, 609, 63, 36)),
+            ),
+            "lobby": (
+                ("header_clock", (239, 112, 148, 30)),
+                ("header_title", (102, 145, 271, 60)),
+                ("header_sub", (102, 201, 207, 49)),
+                ("rating_val", (163, 346, 125, 52)),
+                ("rating_lbl", (166, 393, 105, 26)),
+                ("rank_val", (110, 527, 139, 53)),
+                ("milestone_val", (395, 527, 165, 51)),
+                ("milestone_lbl", (397, 574, 145, 34)),
+                ("tab_rewards", (780, 632, 56, 33)),
+                ("start_btn", (1346, 631, 61, 36)),
+            ),
+            "loot_hub": (
+                ("title", (112, 145, 208, 38)),
+                ("clock", (122, 190, 189, 38)),
+                ("tab_club", (986, 207, 108, 30)),
+                ("tab_solo", (1271, 205, 90, 32)),
+                ("play_btn", (1295, 619, 72, 42)),
+            ),
+            "loot_garage": (
+                ("header_title", (149, 120, 163, 48)),
+            ),
+            "daily_gallery": (
+                ("tickets", (1403, 125, 83, 32)),
+                ("auto_claim", (1320, 169, 213, 38)),
+                ("featured", (1413, 219, 119, 40)),
+                ("enter_btn", (355, 643, 58, 33)),
+            ),
+            "detail": (
+                ("title_brand", (218, 115, 151, 30)),
+                ("title_model", (217, 142, 179, 38)),
+                ("cap_speed", (175, 247, 95, 30)),
+                ("cap_handling", (174, 379, 75, 31)),
+                ("val_speed", (389, 247, 77, 32)),
+                ("val_nitro", (389, 446, 80, 32)),
+                ("score_val", (1182, 127, 95, 42)),
+                ("tickets", (1381, 189, 52, 21)),
+                ("fuel_6_6", (607, 632, 81, 40)),
+                ("td_label", (1017, 590, 173, 38)),
+                ("td_on", (1041, 644, 39, 33)),
+                ("td_off", (1128, 643, 35, 34)),
+                ("start_mp", (1330, 611, 82, 48)),
+                ("start_loot", (1294, 601, 152, 64)),
+            ),
+        }
+        for page, boxes in real_20_9_boxes.items():
+            rects = DEFAULT_ROI_PROVIDER.rois_for(page, canvas_20_9)
+            for name, (x, y, w, h) in boxes:
+                self.assertTrue(
+                    any(rl <= x and rt <= y and rr >= x + w and rb >= y + h for rl, rt, rr, rb in rects),
+                    f"20:9 {page} ROI clipped {name} box={(x, y, x + w, y + h)} rects={rects}",
+                )
+
+        # 3. Verify 20:9 hub with stretched left-most card (幽灵系列赛 / 世界系列赛 / 05天02小时) passes L1 recognition.
+        hub_rows = (
+            dict(text="42,023+", confidence=0.99, box=[855, 22, 115, 30]),
+            dict(text="28,605,114+", confidence=0.99, box=[1040, 23, 156, 27]),
+            dict(text="05天02小时", confidence=0.99, box=[207, 90, 143, 34]),
+            dict(text="幽灵系列赛", confidence=0.99, box=[176, 412, 207, 49]),
+            dict(text="世界系列赛", confidence=0.99, box=[212, 463, 135, 34]),
+            dict(text="传奇", confidence=0.99, box=[229, 608, 62, 39]),
+            dict(text="通行证", confidence=0.99, box=[179, 633, 117, 49]),
+            dict(text="赛季", confidence=0.99, box=[467, 610, 64, 39]),
+            dict(text="每日", confidence=0.99, box=[713, 609, 57, 36]),
+            dict(text="多人", confidence=0.99, box=[951, 609, 63, 36]),
+            dict(text="俱乐部", confidence=0.99, box=[1147, 635, 111, 46]),
+        )
+        hub_rects = DEFAULT_ROI_PROVIDER.rois_for("hub", canvas_20_9)
+        hub_filtered = tuple(_filter_rows_by_rects(hub_rows, hub_rects))
+        hub_seen = CATALOG.read(Observation(1, 0.0, canvas_20_9, hub_filtered))
+        self.assertEqual(hub_seen.page, "hub")
+        self.assertIn("经典系列赛", hub_seen.read.controls)
+
+    def test_20_9_primitives_back_home_trial_tabs_cards_and_td_helper(self):
+        """Verify 20:9 (1600x720) back_arrow, 1.25x home_icon, trial 5-tabs, 2:1 cards, and OCR-anchored TD."""
+        from ma9_agent.engine.car_picker.trial_vision import is_trial_garage_frame, read_trial_top_tabs
+        from ma9_agent.engine.classic_detail_reader import ultrawide_td_rois
+        from ma9_agent.mp_classic_screen import read_mp_detail_status
+        from ma9_agent.screen_evidence import Evidence, back_arrow, home_icon, home_icon_point, navigation_template
+        from ma9_agent.vehicle_screen import detect_cards
+
+        # 1. back_arrow + 1.25x home_icon on 1600x720 canvas
+        f = np.full((720, 1600, 3), 24, dtype=np.uint8)
+        f[:60, 21:153] = 248
+        for dy in range(-12, 13):
+            x_arm = 93 + abs(dy)
+            f[34 + dy : 36 + dy, x_arm : x_arm + 4] = 30
+        self.assertTrue(back_arrow(f))
+        tpl = navigation_template(ROOT)
+        self.assertIsNotNone(tpl)
+        scaled_home = cv2.resize(tpl, (round(47 * 1.25), round(46 * 1.25)), interpolation=cv2.INTER_LINEAR)
+        f[8 : 8 + scaled_home.shape[0], 1480 : 1480 + scaled_home.shape[1]] = scaled_home
+        self.assertTrue(home_icon(f, tpl))
+        pt = home_icon_point(f, tpl)
+        self.assertIsNotNone(pt)
+        self.assertLessEqual(abs(pt[0] - 1509), 2)
+        self.assertLessEqual(abs(pt[1] - 37), 2)
+
+        # 2. Trial 5-shield top tabs + pink underline + title + 2:1 20:9 cards
+        for cx in (968, 1035, 1101, 1167, 1233):
+            f[138:170, cx - 10 : cx + 10] = (90, 110, 210)
+        f[182:186, 936:1000] = (90, 20, 240)
+        bar = read_trial_top_tabs(f)
+        self.assertTrue(bar.present)
+        self.assertEqual(bar.active_tier, "小白")
+        ev = Evidence.for_frame([dict(text="车辆选择", confidence=0.99, box=[149, 120, 165, 48])], f)
+        self.assertEqual(is_trial_garage_frame(f, ev), (True, "小白"))
+
+        for top in (216, 447):
+            f[top : top + 219, 131 : 131 + 438] = 175
+            f[top : top + 3, 131 : 131 + 438] = 245
+            f[top + 216 : top + 219, 131 : 131 + 438] = 245
+        cards = detect_cards(f)
+        self.assertEqual(cards, [(131, 216, 438, 219), (131, 447, 438, 219)])
+
+        # 3. Ultrawide TD OCR anchoring ignores neon-yellow Start button bleeding into right-anchored OFF box
+        det = np.full((720, 1600, 3), 20, dtype=np.uint8)
+        det[610:670, 1210:1470] = (30, 245, 215)  # Start button overlaps right-anchored OFF box (1212..1280)
+        det[638:682, 1028:1095] = (30, 245, 215)  # Real TouchDrive ON pill lit
+        det_rows = [
+            dict(text="开", confidence=0.99, box=[1042, 645, 39, 32]),
+            dict(text="关", confidence=0.99, box=[1128, 642, 36, 36]),
+            dict(text="6/6", confidence=0.99, box=[610, 640, 70, 32]),
+            dict(text="开始", confidence=0.99, box=[1330, 622, 72, 38]),
+        ]
+        self.assertIsNotNone(ultrawide_td_rois(det_rows, 1330, det.shape))
+        st = read_mp_detail_status(det, det_rows, require_verified_fuel=True)
+        self.assertTrue(st.touchdrive_on)
+        self.assertTrue(st.playable)
+
+        # 4. Top-bar '十' suffix OCR confusion ('28,605,114十') & 20:9 split wallet / detail_score / standings / rewards ROIs
+        from ma9_agent.mp_stats import parse_top_bar_currencies
+
+        wallet_rows_20_9 = [
+            dict(text="42,023+", confidence=0.99, box=[855, 22, 117, 30]),
+            dict(text="28,605,114十", confidence=0.98, box=[1040, 23, 158, 27]),
+        ]
+        # Reject plain digit without separator/+ / 十 even inside top bar
+        wallet_bad = [dict(text="28605114", confidence=0.99, box=[1040, 23, 158, 27])]
+        parsed_ok = parse_top_bar_currencies(wallet_rows_20_9, layout=ViewportLayout(1600, 720, 1600, 720, 0, 1600))
+        self.assertEqual(parsed_ok, {"blue_tokens": 42023, "coins": 28605114})
+        parsed_bad = parse_top_bar_currencies(wallet_bad, layout=ViewportLayout(1600, 720, 1600, 720, 0, 1600))
+        self.assertIsNone(parsed_bad["coins"])
+
+        g_rects = DEFAULT_ROI_PROVIDER.rois_for("garage", det)
+        self.assertTrue(any(l <= 855 and r >= 972 and r < 1016 for l, t, r, b in g_rects if t <= 22 and b >= 52))
+        self.assertTrue(any(l >= 1030 and l <= 1040 and r >= 1211 and r < 1290 for l, t, r, b in g_rects if t <= 23 and b >= 50))
+        d_rects = DEFAULT_ROI_PROVIDER.rois_for("detail", det)
+        self.assertTrue(any(l <= 1154 and r >= 1370 and t <= 102 and b >= 176 for l, t, r, b in d_rects))
+        s_rects = DEFAULT_ROI_PROVIDER.rois_for("standings", det)
+        self.assertTrue(any(l <= 352 and r >= 557 and t <= 623 and b >= 669 for l, t, r, b in s_rects))
+        r_rects = DEFAULT_ROI_PROVIDER.rois_for("rewards", det)
+        self.assertTrue(any(l <= 320 and r >= 617 and t <= 50 and b >= 188 for l, t, r, b in r_rects))
+        self.assertTrue(any(l <= 102 and r >= 276 and t <= 444 and b >= 566 for l, t, r, b in r_rects))
+
 
 class TwoTierObserverAndDailyNoiseTests(unittest.TestCase):
     """Verify L1/L2 two-tier fallback and elimination of daily-gallery corner '¥' false kills."""

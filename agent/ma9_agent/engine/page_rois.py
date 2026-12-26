@@ -34,15 +34,19 @@ class AnchorRoi:
     anchor: Anchor = "left"
     v_anchor: VAnchor = "top"
     ultrawide_stretch: bool = False
+    ultrawide_pad: tuple[int, int, int, int] = (0, 0, 0, 0)  # (left, top, right, bottom) delta on ultrawide
 
     def project(self, layout: ViewportLayout, shape: tuple[int, ...]) -> Rect | None:
         h, w = int(shape[0]), int(shape[1])
         if w <= 0 or h <= 0:
             return None
         l, t, r, b = layout.bounds_ltrb_to_canvas(self.bounds, self.anchor, v_anchor=self.v_anchor)
-        if self.ultrawide_stretch and layout.is_ultrawide:
-            sl, _, sr, _ = layout.bounds_ltrb_to_canvas(self.bounds, "stretch", v_anchor=self.v_anchor)
-            l, r = min(l, sl), max(r, sr)
+        if layout.is_ultrawide:
+            if self.ultrawide_stretch:
+                sl, _, sr, _ = layout.bounds_ltrb_to_canvas(self.bounds, "stretch", v_anchor=self.v_anchor)
+                l, r = min(l, sl), max(r, sr)
+            pl, pt, pr, pb = self.ultrawide_pad
+            l, t, r, b = l - pl, t - pt, r + pr, b + pb
         cl = max(0, min(w - 1, int(round(l))))
         ct = max(0, min(h - 1, int(round(t))))
         cr = max(cl + 1, min(w, int(round(r))))
@@ -72,18 +76,22 @@ class PageRoiProvider(Protocol):
 
 
 # Shared top-bar wallet & always-on center popup intercept ROIs (1280x720 reference).
-WALLET_ROI = AnchorRoi("wallet", (640, 10, 1002, 50), "right", "top", ultrawide_stretch=True)
+WALLET_ROI = AnchorRoi("wallet", (640, 10, 1002, 50), "right", "top", ultrawide_stretch=True, ultrawide_pad=(0, 0, -40, 6))
+_UW_WALLET_ROIS: tuple[AnchorRoi, ...] = (
+    AnchorRoi("wallet_blue", (640, 10, 804, 56), "stretch", "top"),
+    AnchorRoi("wallet_coins", (830, 10, 1008, 56), "stretch", "top"),
+)
 
 MODAL_GUARD_ROIS: tuple[AnchorRoi, ...] = (
     AnchorRoi("modal_body", (440, 272, 840, 410), "center", "center"),
     AnchorRoi("modal_cta", (370, 518, 990, 580), "center", "center"),
 )
 
-_TABS_ROI = AnchorRoi("bottom_tabs", (92, 634, 1258, 708), "center", "bottom")
+_TABS_ROI = AnchorRoi("bottom_tabs", (92, 634, 1258, 708), "center", "bottom", ultrawide_stretch=True, ultrawide_pad=(0, 28, 0, -16))
 _CONTINUE_ROI = AnchorRoi("continue_btn", (940, 608, 1245, 694), "right", "bottom")
 _START_ROI = AnchorRoi("start_btn", (988, 610, 1228, 690), "right", "bottom")
-_RESULT_HDR_ROI = AnchorRoi("result_header", (12, 36, 495, 162), "left", "top")
-_RESULT_COINS_ROI = AnchorRoi("result_coins", (52, 464, 290, 610), "left", "bottom")
+_RESULT_HDR_ROI = AnchorRoi("result_header", (12, 36, 495, 162), "left", "top", ultrawide_stretch=True, ultrawide_pad=(-12, 0, 10, 28))
+_RESULT_COINS_ROI = AnchorRoi("result_coins", (52, 464, 290, 610), "left", "bottom", ultrawide_stretch=True, ultrawide_pad=(0, 24, 10, 0))
 
 
 PAGE_ROI_TABLE: Mapping[str, PageRoiSet] = {
@@ -95,24 +103,24 @@ PAGE_ROI_TABLE: Mapping[str, PageRoiSet] = {
     "hub": PageRoiSet("hub", (
         WALLET_ROI,
         _TABS_ROI,
-        AnchorRoi("hub_clocks", (140, 62, 920, 124), "center", "center"),
-        AnchorRoi("hub_weekend_badge", (710, 175, 860, 275), "center", "center"),
-        AnchorRoi("hub_cards", (140, 392, 1135, 482), "center", "center"),
+        AnchorRoi("hub_clocks", (140, 62, 920, 128), "center", "center", ultrawide_stretch=True),
+        AnchorRoi("hub_weekend_badge", (710, 175, 860, 275), "center", "center", ultrawide_stretch=True),
+        AnchorRoi("hub_cards", (140, 392, 1135, 502), "center", "center", ultrawide_stretch=True),
     )),
     "lobby": PageRoiSet("lobby", (
         WALLET_ROI,
-        AnchorRoi("lobby_header", (52, 84, 330, 218), "left", "top"),
-        AnchorRoi("lobby_rating", (88, 276, 255, 354), "left", "top"),
-        AnchorRoi("lobby_scores", (62, 542, 465, 624), "left", "bottom"),
-        AnchorRoi("lobby_tabs", (82, 626, 735, 686), "left", "bottom"),
+        AnchorRoi("lobby_header", (52, 84, 330, 254), "left", "top", ultrawide_stretch=True),
+        AnchorRoi("lobby_rating", (88, 276, 255, 424), "left", "top", ultrawide_stretch=True),
+        AnchorRoi("lobby_scores", (62, 520, 465, 624), "left", "bottom", ultrawide_stretch=True),
+        AnchorRoi("lobby_tabs", (82, 624, 735, 686), "left", "bottom", ultrawide_stretch=True),
         _START_ROI,
     )),
     "series": PageRoiSet("series", (
         WALLET_ROI,
-        AnchorRoi("series_header", (45, 76, 465, 216), "left", "top"),
-        AnchorRoi("series_rating", (56, 272, 355, 354), "left", "top"),
-        AnchorRoi("series_scores", (62, 542, 525, 624), "left", "bottom"),
-        AnchorRoi("series_tabs", (82, 626, 750, 686), "left", "bottom"),
+        AnchorRoi("series_header", (45, 76, 465, 254), "left", "top", ultrawide_stretch=True),
+        AnchorRoi("series_rating", (56, 272, 355, 424), "left", "top", ultrawide_stretch=True),
+        AnchorRoi("series_scores", (62, 520, 525, 624), "left", "bottom", ultrawide_stretch=True),
+        AnchorRoi("series_tabs", (82, 624, 750, 686), "left", "bottom", ultrawide_stretch=True),
         _START_ROI,
     )),
     # Garage car-selection carousels: cover the 2-row car-card text bands (including
@@ -120,40 +128,40 @@ PAGE_ROI_TABLE: Mapping[str, PageRoiSet] = {
     # while skipping car-body photo strips and outer bezel.
     "garage": PageRoiSet("garage", (
         WALLET_ROI,
-        AnchorRoi("garage_header", (65, 68, 314, 146), "left", "top"),
+        AnchorRoi("garage_header", (65, 68, 314, 174), "left", "top", ultrawide_stretch=True),
         AnchorRoi("garage_r0_top", (8, 180, 1272, 260), "stretch", "center"),
-        AnchorRoi("garage_r0_bot", (8, 286, 1272, 428), "stretch", "center"),
-        AnchorRoi("garage_r1_top", (8, 428, 1272, 512), "stretch", "center"),
+        AnchorRoi("garage_r0_bot", (8, 286, 1272, 428), "stretch", "center", ultrawide_pad=(0, 0, 0, 14)),
+        AnchorRoi("garage_r1_top", (8, 428, 1272, 512), "stretch", "center", ultrawide_pad=(0, -14, 0, 10)),
         AnchorRoi("garage_r1_bot", (8, 532, 1272, 684), "stretch", "center"),
     )),
     "loot_garage": PageRoiSet("loot_garage", (
         WALLET_ROI,
-        AnchorRoi("garage_header", (65, 68, 314, 146), "left", "top"),
+        AnchorRoi("garage_header", (65, 68, 314, 174), "left", "top", ultrawide_stretch=True),
         AnchorRoi("garage_r0_top", (8, 180, 1272, 260), "stretch", "center"),
-        AnchorRoi("garage_r0_bot", (8, 286, 1272, 428), "stretch", "center"),
-        AnchorRoi("garage_r1_top", (8, 428, 1272, 512), "stretch", "center"),
+        AnchorRoi("garage_r0_bot", (8, 286, 1272, 428), "stretch", "center", ultrawide_pad=(0, 0, 0, 14)),
+        AnchorRoi("garage_r1_top", (8, 428, 1272, 512), "stretch", "center", ultrawide_pad=(0, -14, 0, 10)),
         AnchorRoi("garage_r1_bot", (8, 532, 1272, 684), "stretch", "center"),
     )),
     "detail": PageRoiSet("detail", (
         WALLET_ROI,
-        AnchorRoi("detail_title", (164, 108, 412, 176), "left", "top"),
-        AnchorRoi("detail_captions_hi", (118, 230, 230, 344), "left", "center"),
-        AnchorRoi("detail_captions_lo", (118, 360, 230, 476), "left", "center"),
-        AnchorRoi("detail_values_hi", (304, 230, 426, 344), "left", "center"),
-        AnchorRoi("detail_values_lo", (304, 360, 426, 476), "left", "center"),
-        AnchorRoi("detail_score", (848, 102, 1050, 176), "right", "top"),
-        AnchorRoi("detail_tickets", (1070, 150, 1218, 216), "right", "top"),
-        AnchorRoi("detail_fuel", (502, 634, 594, 688), "center", "bottom"),
-        AnchorRoi("detail_td", (814, 610, 960, 688), "right", "bottom"),
-        AnchorRoi("detail_start", (1024, 614, 1196, 692), "right", "bottom"),
+        AnchorRoi("detail_title", (164, 108, 412, 176), "left", "top", ultrawide_pad=(0, 0, 0, 6)),
+        AnchorRoi("detail_captions_hi", (118, 230, 230, 344), "left", "center", ultrawide_stretch=True, ultrawide_pad=(0, 0, -14, 0)),
+        AnchorRoi("detail_captions_lo", (118, 360, 230, 476), "left", "center", ultrawide_stretch=True, ultrawide_pad=(0, 0, -24, 4)),
+        AnchorRoi("detail_values_hi", (304, 230, 426, 344), "left", "center", ultrawide_stretch=True, ultrawide_pad=(0, 0, -56, 4)),
+        AnchorRoi("detail_values_lo", (304, 360, 426, 476), "left", "center", ultrawide_stretch=True, ultrawide_pad=(0, 0, -56, 4)),
+        AnchorRoi("detail_score", (848, 102, 1050, 176), "right", "top", ultrawide_pad=(16, 0, 0, 0)),
+        AnchorRoi("detail_tickets", (1070, 150, 1218, 216), "right", "top", ultrawide_pad=(14, 0, -28, 0)),
+        AnchorRoi("detail_fuel", (502, 634, 594, 688), "center", "bottom", ultrawide_stretch=True, ultrawide_pad=(24, 4, -20, -6)),
+        AnchorRoi("detail_td", (814, 610, 960, 688), "right", "bottom", ultrawide_stretch=True, ultrawide_pad=(8, 26, -8, -8)),
+        AnchorRoi("detail_start", (1024, 614, 1196, 692), "right", "bottom", ultrawide_stretch=True, ultrawide_pad=(0, 16, -12, -8)),
     )),
     "standings": PageRoiSet("standings", (
-        AnchorRoi("standings_stats", (24, 554, 452, 698), "left", "bottom"),
+        AnchorRoi("standings_stats", (24, 554, 452, 698), "left", "bottom", ultrawide_stretch=True, ultrawide_pad=(-16, 36, 12, 0)),
         _CONTINUE_ROI,
     )),
     "solo_result": PageRoiSet("solo_result", (
         _RESULT_HDR_ROI,
-        AnchorRoi("solo_stats", (24, 554, 452, 698), "left", "bottom"),
+        AnchorRoi("solo_stats", (24, 554, 452, 698), "left", "bottom", ultrawide_stretch=True, ultrawide_pad=(-16, 0, 12, 0)),
         _CONTINUE_ROI,
     )),
     "rewards": PageRoiSet("rewards", (
@@ -175,15 +183,15 @@ PAGE_ROI_TABLE: Mapping[str, PageRoiSet] = {
     # deliberately excluding decorative tile artwork corners where '¥' is hallucinated.
     "daily_gallery": PageRoiSet("daily_gallery", (
         WALLET_ROI,
-        AnchorRoi("gallery_title", (48, 64, 670, 326), "left", "top"),
-        AnchorRoi("gallery_featured", (1040, 148, 1266, 290), "right", "center"),
+        AnchorRoi("gallery_title", (48, 64, 670, 326), "left", "top", ultrawide_stretch=True),
+        AnchorRoi("gallery_featured", (1040, 116, 1266, 290), "right", "center", ultrawide_stretch=True),
         AnchorRoi("gallery_card_tickets", (8, 454, 1272, 515), "stretch", "bottom"),
         AnchorRoi("gallery_enter", (80, 624, 1200, 704), "stretch", "bottom"),
     )),
     "loot_hub": PageRoiSet("loot_hub", (
         WALLET_ROI,
-        AnchorRoi("loot_hub_header", (48, 96, 380, 216), "left", "top"),
-        AnchorRoi("loot_hub_tabs", (760, 162, 1160, 260), "right", "top"),
+        AnchorRoi("loot_hub_header", (48, 96, 380, 232), "left", "top", ultrawide_stretch=True),
+        AnchorRoi("loot_hub_tabs", (760, 162, 1160, 260), "right", "top", ultrawide_stretch=True),
         AnchorRoi("loot_hub_play", (965, 616, 1235, 704), "right", "bottom"),
     )),
 }
@@ -338,22 +346,45 @@ def read_roi_batch(recognize: Callable[[Any], list], frame: np.ndarray, rects: S
                 filtered = add_rows(filtered, [dict(row)])
         return filtered
     mapped: list[dict] = []
+    meta: list[tuple[int, bool]] = []
     for row in raw_rows:
         box = row.get("box") if isinstance(row, Mapping) else None
         if not isinstance(box, (list, tuple)) or len(box) != 4:
             continue
         bx, by, bw, bh = box
         cx, cy = bx + bw / 2.0, by + bh / 2.0
-        for (l, t, r, b), (sx, sy) in mapping:
+        for slot_idx, ((l, t, r, b), (sx, sy)) in enumerate(mapping):
             rw, rh = r - l, b - t
             if sx <= cx < sx + rw and sy <= cy < sy + rh:
                 ox = max(l, min(r - 1, l + int(round(bx - sx))))
                 oy = max(t, min(b - 1, t + int(round(by - sy))))
                 ow = max(1, min(r - ox, int(round(bw))))
                 oh = max(1, min(b - oy, int(round(bh))))
+                clipped = (ox - l <= 4) or (r - (ox + ow) <= 4) or (oy - t <= 4) or (b - (oy + oh) <= 4)
+                prev_len = len(mapped)
                 mapped = add_rows(mapped, [dict(row, box=[ox, oy, ow, oh])])
+                if len(mapped) > prev_len:
+                    meta.append((slot_idx, clipped))
                 break
-    return mapped
+    if len(mapped) <= 1 or len(mapped) != len(meta):
+        return mapped
+    keep: list[dict] = []
+    for i, item in enumerate(mapped):
+        slot_i, clipped_i = meta[i]
+        if clipped_i:
+            ti = str(item.get("text", "")).strip()
+            xi, yi, wi, hi = item["box"]
+            area_i = max(1, wi * hi)
+            if ti and any(
+                j != i and meta[j][0] != slot_i and ti in str(other.get("text", "")).strip()
+                and len(ti) < len(str(other.get("text", "")).strip())
+                and (max(0, min(xi + wi, other["box"][0] + other["box"][2]) - max(xi, other["box"][0]))
+                     * max(0, min(yi + hi, other["box"][1] + other["box"][3]) - max(yi, other["box"][1]))) >= 0.8 * area_i
+                for j, other in enumerate(mapped)
+            ):
+                continue
+        keep.append(item)
+    return keep
 
 
 def read_roi_list(roi_fn: Callable[[Any, tuple[int, int, int, int]], list],
@@ -386,6 +417,14 @@ class DefaultRoiProvider:
             return ()
         layout = layout_of_frame(frame)
         items = spec.rois + (self._modal_guard if spec.include_modal_guard else ())
+        if layout.is_ultrawide and any(item is WALLET_ROI for item in items):
+            expanded: list[AnchorRoi] = []
+            for item in items:
+                if item is WALLET_ROI:
+                    expanded.extend(_UW_WALLET_ROIS)
+                else:
+                    expanded.append(item)
+            items = tuple(expanded)
         projected: list[Rect] = []
         for item in items:
             rect = item.project(layout, frame.shape)

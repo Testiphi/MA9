@@ -251,8 +251,8 @@ def _template(directory, name):
 
 
 def _tall_scales(frame):
-    fh = int(frame.shape[0]) if getattr(frame, "ndim", 0) >= 2 else 720
-    return template_scales(fh, rounded=True)
+    fh, fw = (int(frame.shape[0]), int(frame.shape[1])) if getattr(frame, "ndim", 0) >= 2 else (720, 1280)
+    return (1.0, 1.15, 1.18) if (fh <= 730 and fw > 1320) else template_scales(fh, rounded=True)
 
 
 @lru_cache(maxsize=128)
@@ -376,7 +376,7 @@ def selected_loot(frame, text, images, *, minimum=0.):
     layout = layout_of_frame(frame)
     tall = layout.canvas_height > 730
     dy = layout.extra_height // 2
-    rect = (80, 110, 410, 210+dy) if tall else (90, 115, 380, 192+dy)
+    rect = (80, 110, 410, 210+dy) if tall else ((90, 115, 450, 210) if layout.is_ultrawide else (90, 115, 380, 192+dy))
     threshold = max(minimum, .86 if tall else .90)
     try:
         peak = template_peak(frame, images/"daily_loot", "free",
@@ -518,7 +518,7 @@ def selected_claim_tile(frame, words, directory, point, badge):
 
 
 def gallery_ticket(frame, directory):
-    rect = layout_of_frame(frame).bounds_ltrb_to_canvas((1020, 68, 1155, 152), "right")
+    rect = layout_of_frame(frame).bounds_ltrb_to_canvas((1020, 68, 1155, 166 if layout_of_frame(frame).is_ultrawide else 152), "right")
     return match(frame, directory, "tickets", rect, .85)
 
 

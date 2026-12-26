@@ -73,14 +73,22 @@ def _wallet(obs: Observation) -> dict:
 def _back(obs: Observation) -> dict[str, Control]:
     if obs.frame is None or not back_arrow(obs.frame):
         return {}
-    point = layout_of_frame(obs.frame).point_to_canvas((40, 30), "left", v_anchor="top")
+    layout = layout_of_frame(obs.frame)
+    pt = (96, 34) if layout.is_ultrawide else (40, 30)
+    point = layout.point_to_canvas(pt, "left", v_anchor="top")
     return {"返回": _icon("返回", point, (50, 40))}
 
 
 def _home(obs: Observation, root: Path | None = None) -> dict[str, Control]:
-    if obs.frame is None or root is None or not home_icon(obs.frame, navigation_template(root)):
+    if obs.frame is None or root is None:
         return {}
-    point = layout_of_frame(obs.frame).point_to_canvas((1250, 30), "right", v_anchor="top")
+    from ..screen_evidence import home_icon_point
+
+    hit = home_icon_point(obs.frame, navigation_template(root))
+    if hit is None:
+        return {}
+    layout = layout_of_frame(obs.frame)
+    point = hit if layout.is_ultrawide else layout.point_to_canvas((1250, 30), "right", v_anchor="top")
     return {"主页": _icon("主页", point, (46, 46))}
 
 

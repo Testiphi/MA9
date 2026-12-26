@@ -116,11 +116,11 @@ def _scan_top_bar_for_anchor(
             continue
         txt = unicodedata.normalize("NFKC", str(row.get("text", ""))).replace(" ", "")
         # Accept exact 3-digit thousands grouping with either ',' or OCR-confused '.' (balances are always integers)
-        if not re.fullmatch(r"(?:\d{1,3}(?:[,.]\d{3})+|\d{1,9})\+?", txt):
+        if not re.fullmatch(r"(?:\d{1,3}(?:[,.]\d{3})+|\d{1,9})[+十]?", txt):
             continue
-        if not (txt.endswith("+") or "," in txt or "." in txt):
+        if not (txt.endswith(("+", "十")) or "," in txt or "." in txt):
             continue
-        value = int(txt.rstrip("+").replace(",", "").replace(".", ""))
+        value = int(txt.rstrip("+十").replace(",", "").replace(".", ""))
         if bx0 <= cx <= (bx0 + bw) and value <= 50_000_000:
             if frame is not None and not has_blue_token_pixels(frame, blue_icon_roi, min_hits=5)[0]:
                 continue

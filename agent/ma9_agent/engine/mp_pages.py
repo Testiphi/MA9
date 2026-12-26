@@ -68,7 +68,7 @@ CLASSIC = "经典系列赛"
 _CLOCK = re.compile(r"(?:\d{1,2}天\d{1,2}小时|\d{1,2}小时\d{1,2}分(?:钟)?)")
 _CLOSED = re.compile("赛事结束|已结束|未开放|不可用|尚未开始|即将开始|敬请期待|领取|解锁|奖励已就绪")
 _CAPTIONS = "最大速度", "加速", "操控性", "氮气"
-_FIGURE = re.compile(r"\D?(\d{2,3}\.\d{1,2})")
+_FIGURE = re.compile(r"\D?(\d{2,3}[.,]\d{1,2})")
 _START_AREA = (972, 608, 1240, 693)
 
 
@@ -189,7 +189,7 @@ def _figures(obs: Observation) -> tuple[str, ...] | None:
         return (name,) if len(name) >= 4 and _score(obs) else None
     for caption in _CAPTIONS:
         name = only(w for w in words if w.text == caption)
-        value = name and only(m[1] for w in words if 0 < w.x - name.x < 300 * scale and abs(w.y - name.y) < 20 * scale
+        value = name and only(m[1].replace(",", ".") for w in words if 0 < w.x - name.x < 300 * scale and abs(w.y - name.y) < 20 * scale
                               and (m := _FIGURE.fullmatch(w.text)))
         if not value:
             return None
@@ -199,7 +199,9 @@ def _figures(obs: Observation) -> tuple[str, ...] | None:
 
 def _normalize_zero_start_rows(layout, rows, zero_box: tuple[int, int, int, int]):
     """Normalize split or merged '开始' + '[ticket] 0' rows only inside a template-verified start_zero badge."""
-    bx0, by0, bx1, by1 = layout.bounds_ltrb_to_canvas((1020, 606, 1215, 690), "right", v_anchor="bottom")
+    bx0, by0, bx1, by1 = layout.bounds_ltrb_to_canvas(
+        (972 if layout.is_ultrawide else 1020, 606, 1215, 690), "right", v_anchor="bottom"
+    )
     zx, zy, zw, zh = zero_box
     clean: list[dict] = []
     saw_start = False
@@ -218,7 +220,8 @@ def _normalize_zero_start_rows(layout, rows, zero_box: tuple[int, int, int, int]
                 saw_start = True
                 clean.append(dict(word, text="开始"))
                 continue
-            if re.fullmatch(r"[今令又A小]?0", text) and (zx - 10 <= cx <= zx + zw + 10 and zy - 10 <= cy <= zy + zh + 10):
+            if (re.fullmatch(r"[今令又A小]?0|[今令又A小]", text)
+                    and (zx - 10 <= cx <= zx + zw + 10 and zy - 10 <= cy <= zy + zh + 10)):
                 continue
             if re.search(r"\d", text):
                 return None
@@ -235,7 +238,7 @@ def _start(obs: Observation, images: Path | None):
     elif images and obs.frame is not None:
         tall = layout.canvas_height > 730
         z_area = layout.bounds_ltrb_to_canvas(
-            (1060, 595, 1225, 700) if tall else (1080, 606, 1210, 692), "right", v_anchor="bottom"
+            (1060, 595, 1225, 700) if tall else ((1030, 595, 1210, 692) if layout.is_ultrawide else (1080, 606, 1210, 692)), "right", v_anchor="bottom"
         )
         peak = template_peak(obs.frame, images / "daily_loot", "start_zero", z_area)
         if peak is not None and peak.score >= (.88 if tall else .92):
