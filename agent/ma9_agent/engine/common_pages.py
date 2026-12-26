@@ -14,7 +14,7 @@ from ..device_port import StoragePaths
 from ..gauntlet_guard import Sample
 from ..mp_event_rewards import _receipt_marks, _trade_strip, promotion_card, trade_with_currencies
 from ..mp_hub import home_neighbor_count
-from ..mp_result_screen import ResultObservation
+from ..mp_result_screen import ResultObservation, clean_total_coins
 from ..mp_stats import parse_top_bar_currencies
 from ..popup_model import CommonPopupKind as Kind, PopupActionKind as Action
 from ..screen_evidence import back_arrow, center, compact, home_icon, navigation_template, only
@@ -308,52 +308,12 @@ def _milestone_token_preview(obs: Observation) -> tuple:
     return _rows_of(obs, ribbons)
 
 
-def _clean_total_coins(obs: Observation, values: dict, read_line) -> dict:
-    """Re-read ``总金币`` digits past yellow coin-icon bleed (e.g. ``©4,200`` OCR'd as ``14,200``)."""
-    coins = values.get("coins_earned")
-    if obs.frame is None or read_line is None or type(coins) is not int:
-        return values
-    from ..mp_stats import _parse_int_token
-
-    layout, (fh, fw) = layout_of_frame(obs.frame), obs.frame.shape[:2]
-    for r in obs.rows:
-        box = r.get("box")
-        if not isinstance(box, (list, tuple)) or len(box) != 4:
-            continue
-        bx, by, bw, bh = (int(round(v)) for v in box)
-        if not (bw >= 24 and bh >= 16 and 0 <= layout.x_from_canvas(bx + bw / 2.0, "left") <= 320
-                and 490 <= layout.y_from_canvas(by + bh / 2.0, "bottom") <= 625
-                and _parse_int_token(str(r.get("text", "")), lo=100, hi=250_000) == coins):
-            continue
-        patch = obs.frame[max(0, by):min(fh, by + bh), max(0, bx):min(fw, bx + min(bw // 3, 24))]
-        if patch.size == 0:
-            return values
-        cols = ((patch[:, :, 2] > 180) & (patch[:, :, 1] > 150) & (patch[:, :, 0] < 80)).sum(axis=0) >= 3
-        if not cols[:min(10, len(cols))].any():
-            return values
-        nx = bx + max(i for i, hit in enumerate(cols) if hit) + 2
-        nw = min(bx + bw - nx, fw - nx)
-        if nw < 16 or nx >= fw:
-            return values
-        crop = (nx, max(0, by), nw, min(bh, fh - max(0, by)))
-        try:
-            clean_rows = list(read_line(obs.frame, crop, model="english_v4") or ())
-        except TypeError:
-            clean_rows = list(read_line(obs.frame, crop) or ())
-        if len(clean_rows) == 1 and float(clean_rows[0].get("confidence", 0.0)) >= 0.85:
-            val = _parse_int_token(str(clean_rows[0].get("text", "")), lo=100, hi=250_000)
-            if val is not None:
-                return {**values, "coins_earned": val}
-        return values
-    return values
-
-
 def rewards(obs: Observation, *, read_line=None):
     seen = obs.once(_result)
     if not seen.rewards or not seen.confirmed or offer(obs) is not None:
         return None
     button = _continue(obs)
-    values = _clean_total_coins(obs, seen.values, read_line)
+    values = clean_total_coins(obs.frame, obs.rows, seen.values, read_line)
     return PageRead((values.get("coins_earned"),), values, {"继续": button} if button else {},
                     explained=_milestone_token_preview(obs))
 
@@ -362,7 +322,7 @@ def offer(obs: Observation, *, read_line=None):
     refuse = _continue(obs, "错失机会")
     if not refuse or not obs.once(_result).rewards:
         return None
-    values = _clean_total_coins(obs, obs.once(_result).values, read_line)
+    values = clean_total_coins(obs.frame, obs.rows, obs.once(_result).values, read_line)
     return PageRead((values.get("coins_earned"),), values, {"错失机会": refuse})
 
 
