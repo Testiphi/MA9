@@ -1,0 +1,4 @@
+# Mirrors android/app/build.gradle.kts Chaquopy Python 3.10 on-device runtime (zero desktop framework).
+# opencv-python-headless==4.5.5.64 is the earliest prebuilt cp36-abi3 wheel supporting Python 3.10 + NumPy 1.26.
+numpy==1.26.2
+opencv-python-headless==4.5.5.64
