@@ -32,10 +32,10 @@ from .currency_guard import is_forbidden_purchase_visual
 from .daily_loot import read_balances, receipt_surface
 from .mp_event_screen import _back_arrow
 from .vision import control_pixels
-from .navigation import _home_icon, navigation_template
+from .navigation import navigation_template
 from .ocr_regions import ink_components, verified_lines
 from .popup_vision import find_modal_pink_close_x, season_hero_art, season_welcome_notice
-from .screen_evidence import Evidence, back_arrow_point, center, compact, confidence, merged, only
+from .screen_evidence import Evidence, back_arrow_point, center, compact, confidence, home_icon as _home_icon, home_icon_point, merged, only
 from .screen_risk import CRITICAL, PRICE_OR_CONFIRMATION, SPEND, risk_words, spend_text, store_grid
 from .season_entry import is_mp_weekend_showdown, match_catalog_car
 from .td_hud_reader import is_race_hud_alive
@@ -197,16 +197,19 @@ def _separate_shop_price(frame, row, point):
     if not pt or abs(point[0]-pt[0]) <= 260 or abs(point[1]-pt[1]) <= 120:
         return False
     x, y = map(round, pt)
-    if y < 240 or x < 360 or row["box"][2] > 180:
+    scale = max(1.0, layout_of_frame(frame).active_width / 1280.0)
+    max_w = 180 if scale <= 1.02 else round(192 * scale)
+    if y < 240 or x < 360 or row["box"][2] > max_w:
         return False
-    patch = frame[y-20:y+20, x-90:x+90]
-    if patch.shape[:2] != (40, 180):
+    hw = 90 if row["box"][2] <= 180 else round(90 * scale)
+    patch = frame[y-20:y+20, x-hw:x+hw]
+    if patch.shape[:2] != (40, hw * 2):
         return False
     lime = cv2.inRange(patch, (0, 200, 135), (95, 255, 242))
     return cv2.countNonZero(lime) >= .80 * lime.size
 
 
-def control_allowed(frame, rows, point, *, pad_x=70, pad_y=26, shop_grid=False):
+def control_allowed(frame, rows, point, *, pad_x=70, pad_y=26, shop_grid=False, shop_exit=False):
     """Inspect the whole frame for warnings and all rows touching a live target for costs."""
     layout = action_layout(frame)
     if layout is None or not point:
@@ -227,12 +230,20 @@ def control_allowed(frame, rows, point, *, pad_x=70, pad_y=26, shop_grid=False):
     # Every price vetoes the page unless its own, distant paid tile is fully verified.
     money = r"[¥￥$€£]|\d(?:元|円)"
     if re.search(money, text) or re.search(money, raw):
-        if not shop_grid or not store_grid(rows, frame=frame):
+        if not (shop_grid or shop_exit) or not store_grid(rows, frame=frame):
             return False
-        marked = [row for row in rows if re.search(money, compact(row.get("text")))]
-        if (not marked or len(marked) != len(re.findall(money, text))
-                or not all(_separate_shop_price(frame, row, point) for row in marked)):
+        if (shop_exit and y <= 58
+                and (x <= layout.x_to_canvas(160, "left") or x >= layout.x_to_canvas(1120, "right"))):
+            upper = [r for r in rows if (pt := _box_center(r.get("box"), frame)) is None or pt[1] - y < 180]
+            if re.search(money, merged(upper)) or re.search(money, spend_text(upper, frame=frame)) or SPEND.search(spend_text(upper, frame=frame)):
+                return False
+        elif not shop_grid:
             return False
+        else:
+            marked = [row for row in rows if re.search(money, compact(row.get("text")))]
+            if (not marked or len(marked) != len(re.findall(money, text))
+                    or not all(_separate_shop_price(frame, row, point) for row in marked)):
+                return False
     local = []
     for row in rows:
         box = row.get("box")
@@ -1530,36 +1541,17 @@ class NavGraph:
         is_initial = obs is not None and state_id == obs.node_id
         is_home = state_id.startswith("home.")
         is_missions = state_id.startswith("missions.")
-        has_top = (
-            obs.has_top_bar
-            if is_initial
-            else (
-                is_home
-                or state_id
-                in (
-                    "shop.packs",
-                    "garage.list",
-                    "daily.gallery",
-                    "pass.rewards",
-                    "profile.hall_of_fame",
-                    "season.treasure_hunt",
+        has_top = False if state_id == "shop.packs" else (
+            obs.has_top_bar if is_initial else (
+                is_home or state_id in (
+                    "garage.list", "daily.gallery", "pass.rewards",
+                    "profile.hall_of_fame", "season.treasure_hunt",
                 )
             )
         )
-        has_home_btn = (
-            obs.has_home_icon
-            if is_initial
-            else state_id in (
-                "shop.packs",
-                "garage.list",
-                "profile.hall_of_fame",
-                "pass.rewards",
-                "daily.gallery",
-                "season.special_overview",
-                "season.special_stage",
-                "season.domination_overview",
-                "season.treasure_hunt",
-            )
+        has_home_btn = obs.has_home_icon if is_initial else state_id in (
+            "shop.packs", "garage.list", "profile.hall_of_fame", "pass.rewards", "daily.gallery",
+            "season.special_overview", "season.special_stage", "season.domination_overview", "season.treasure_hunt",
         )
         has_modal_x = (
             (obs.modal_close_x is not None)
@@ -1801,11 +1793,12 @@ class NavExplorer:
         obs = identify_screen(frame, rows, root=self.bundle_root, vehicles=self.vehicles,
                               read_line=lambda roi: self.port.ocr(frame, roi, only_rec=True))
         obs.layout = action_layout(frame)
-        if obs.has_home_icon and not _home_icon(frame, navigation_template(self.bundle_root)):
-            # Classification may use a loose match. Plan via a verified Back
-            # chevron instead of retrying a Home edge that cannot be tapped.
+        home_pt = home_icon_point(frame, navigation_template(self.bundle_root)) if obs.has_home_icon else None
+        if obs.has_home_icon and home_pt is None:
             obs.has_home_icon = False
             obs.anchors.pop("escape:home_icon", None)
+        elif home_pt is not None and obs.layout is not None and obs.layout.is_ultrawide:
+            obs.anchors["escape:home_icon"] = [home_pt[0], home_pt[1]]
         if obs.layout is not None and callable(getattr(self.port, "layout_of", None)):
             raw_layout = self.port.layout_of()
             if isinstance(raw_layout, ViewportLayout):
@@ -1884,7 +1877,7 @@ class NavExplorer:
             x, y, anchor, v_anchor = target
             pt = (x, y) if anchor is None else obs.layout.point_to_canvas((x, y), anchor, v_anchor=v_anchor)
             shop_exit = obs.node_id == "shop.packs" and live_edge.kind in ("home_icon", "back_arrow")
-            return target if control_allowed(frame, rows, pt, shop_grid=shop_exit) else None
+            return target if control_allowed(frame, rows, pt, shop_exit=shop_exit) else None
 
         frame1, rows1, obs1 = self.observe(reuse_if_unchanged=True)
         first = candidate(frame1, rows1, obs1)

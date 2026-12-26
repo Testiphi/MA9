@@ -1995,9 +1995,11 @@ class DailyLootTests(unittest.TestCase):
         self.assertEqual(s.bind_map(None)["track"],"偏僻小道")
         s.last_map=None
         frames(["樱花城堡"],["樱花城堡"])
-        self.assertIsNone(s.bind_map(None))
+        self.assertEqual(s.bind_map(None)["track"],"樱花城堡")
         self.assertEqual(s.bound_map["track"],"樱花城堡")
         self.assertFalse(s.map_conflict)
+        self.assertFalse(s.usable_track({"status": "scouted", "actions": []}))
+        self.assertFalse(s.usable_track({"status": "disabled", "actions": [{"action": "nitro_sw"}]}))
         s.read.side_effect=None
         s.rows=[]
         s.text=""
@@ -2031,7 +2033,8 @@ class DailyLootTests(unittest.TestCase):
             self.assertEqual(s.map_source,"loading_ocr_weekly")
             self.assertEqual(s.loading_probe["exit"], "exact_then_fade")
             self.assertEqual(s.loading_probe["weak_hint"], 1)
-            self.assertEqual(doc is None,name=="高原峡谷")
+            self.assertIsNotNone(doc)
+            self.assertEqual(doc["track"],name)
         s.read.side_effect=None
         s.rows=[]
         s.last_map=None
@@ -2052,19 +2055,19 @@ class DailyLootTests(unittest.TestCase):
         s.text=""
         with patch("ma9_agent.td_race_adapter.run_td_strategy_race") as drive:
             drive.return_value.status="finished_race"
-            for track in ("喧闹铁路","樱花城堡","偏僻小道"):
+            for track in ("喧闹铁路","樱花城堡","偏僻小道",None):
                 s.last_map=None
-                s.rows=[dict(text=track,confidence=.98)]
+                s.rows=[] if track is None else [dict(text=track,confidence=.98)]
                 self.assertTrue(s.drive(None))
                 call=drive.call_args
-                self.assertEqual(call.kwargs["smart_drive_fallback"],track=="樱花城堡")
+                self.assertEqual(call.kwargs["smart_drive_fallback"],track is None)
                 self.assertEqual(call.kwargs["manual_replay"] is not None,track=="喧闹铁路")
-                if track=="樱花城堡":
+                if track is None:
                     self.assertIsNone(call.args[1])
                     self.assertIsNone(s.tape.strategy)
                 else:
                     self.assertEqual(call.args[1]["track"],track)
-        self.assertEqual(s.tap.call_count,3)
+        self.assertEqual(s.tap.call_count,4)
 
     def test_ktm_route_scope(self):
         from ma9_agent.loot_replay import LootReplay, matches
@@ -2076,7 +2079,9 @@ class DailyLootTests(unittest.TestCase):
             self.assertTrue(matches(base,dict(car,vehicle_title=name)))
         for other in (dict(car,rating=None),dict(car,grade="C"),dict(car,vehicle_title="UNLISTED")):
             self.assertFalse(matches(base,other))
-        for other in (dict(base,status="scouted"),dict(base,event_id=3),dict(base,track="other")):
+        self.assertTrue(matches(dict(base,status="scouted"),car))
+        self.assertTrue(matches(dict(base,status="draft_3d_prior"),car))
+        for other in (dict(base,status="disabled"),dict(base,event_id=3),dict(base,track="other")):
             self.assertFalse(matches(other,car))
         a,b=LootReplay(),LootReplay()
         a.gestures[0]["xy"][0]=0
@@ -2108,7 +2113,8 @@ class DailyLootTests(unittest.TestCase):
         for other in (dict(car,grade="A"),dict(car,rating=True),dict(car,rating=None),
                       dict(car,vehicle_title="NISSAN LEAF NISMO RC")):
             self.assertIsNone(daily_replay(plan,other,"loading_ocr"))
-        for other in (dict(plan,status="scouted"),dict(plan,event_id=45),
+        self.assertIsNotNone(daily_replay(dict(plan,status="scouted"),car,"loading_ocr"))
+        for other in (dict(plan,status="disabled"),dict(plan,event_id=45),
                       dict(plan,city="其他"),dict(plan,track="其他")):
             self.assertIsNone(daily_replay(other,car,"loading_ocr"))
         replay.gestures[0]["xy"][0] = 0
@@ -2183,7 +2189,8 @@ class DailyLootTests(unittest.TestCase):
         for source in ("manual","unreadable",None):
             self.assertIsNone(select(source=source))
         self.assertIsNone(select(c=dict(car,grade="C")))
-        self.assertIsNone(select(d=dict(doc,status="scouted")))
+        self.assertIsNotNone(select(d=dict(doc,status="scouted")))
+        self.assertIsNone(select(d=dict(doc,status="disabled")))
         self.assertIsNone(select(d=None))
         self.assertEqual(select(d=self.s.strategy("喧闹铁路")).plan,LootReplay(2).plan)
         with self.assertRaises(ValueError):

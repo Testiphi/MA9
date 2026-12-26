@@ -207,7 +207,7 @@ def matches(strategy, car, *, rules: Mapping[str, Any] | None = None):
         return False
     if (_strategy_field(strategy, "city") != route_spec.get("city")
             or _strategy_field(strategy, "track") != route_spec.get("track")
-            or _strategy_field(strategy, "status") != "verified_live"
+            or _strategy_field(strategy, "status") not in ("verified_live", "scouted", "draft_3d_prior")
             or car.get("grade") != "D"):
         return False
     title = car.get("vehicle_title")

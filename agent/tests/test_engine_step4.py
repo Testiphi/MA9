@@ -317,7 +317,7 @@ class Step4ChannelAndUpdaterTests(unittest.TestCase):
                     json.dumps({"enabled": True, "modes": {"daily_events": True, "daily_loot": True, "multiplayer": True}}),
                     encoding="utf-8",
                 )
-                for ev in ("D", "hunt"):
+                for ev in ("D", "hunt", "condition"):
                     res_de = host_a11y.run_task(
                         "daily_events",
                         {"mode": "race", "event": ev, "rounds": 1},

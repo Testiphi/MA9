@@ -181,11 +181,14 @@ class StrategyV2SchemaAndLoaderTest(unittest.TestCase):
             self.assertEqual(cat_dir.total_tracks, 3)
             self.assertEqual(cat_dir.status_counts(), {"verified_live": 1, "scouted": 1, "draft_3d_prior": 1})
 
-            # Default status gating: only verified_live returned
+            # Default status gating: verified_live, scouted, and draft_3d_prior all enabled;
+            # explicit allowed_statuses still filters strictly.
             self.assertIsNotNone(cat_dir.get("海港博物馆", "飞越城市"))
             self.assertIsNotNone(cat_dir.get("海港博物馆", "L.A. OVERRIDE"))  # alias lookup
             self.assertIsNotNone(cat_dir.get(None, "L.A. OVERRIDE"))          # unique leaf alias fallback
-            self.assertIsNone(cat_dir.get("冰火岛", "地心之外"))         # scouted gated out by default
+            self.assertIsNotNone(cat_dir.get("冰火岛", "地心之外"))            # scouted enabled by default
+            self.assertIsNotNone(cat_dir.get("狮城", "狮城竞速"))              # draft_3d_prior enabled by default
+            self.assertIsNone(cat_dir.get("冰火岛", "地心之外", allowed_statuses=("verified_live",)))
             self.assertIsNotNone(cat_dir.get("冰火岛", "地心之外", allowed_statuses=("verified_live", "scouted")))
             self.assertIsNotNone(cat_dir.get("狮城", "狮城竞速", allowed_statuses=None))
 

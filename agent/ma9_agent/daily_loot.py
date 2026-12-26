@@ -2650,7 +2650,7 @@ class Loot:
         return actual
 
     def usable_track(self, actual):
-        return actual.get("status") == "verified_live"
+        return actual.get("status") in ("verified_live", "scouted", "draft_3d_prior") and bool(actual.get("actions"))
 
     def start_race(self):
         self.check_start_budget()

@@ -119,6 +119,7 @@ class RuntimeConfig:
                 return load_race_strategies(self.project_root / p)
             return load_race_strategies(source)
         for rel in (
+            "data/generated/all_261_strategies_v2.json",
             "data/generated/gauntlet_strategies_v2.json",
             "config/race_strategies",
             "config/gauntlet_strategies_v2.json",

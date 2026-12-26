@@ -303,6 +303,103 @@ class NavIndexAndFreeRewardsTests(unittest.TestCase):
         res = reader.read_raw(solo, bgr=True)
         self.assertEqual(res.raw_progress, 42)
 
+    def test_shop_packs_routes_via_home_icon_and_supports_20_9_free_claim_and_safe_exit(self) -> None:
+        import tempfile
+        import cv2
+        from ma9_agent.device_port import CallableDevicePort
+        from ma9_agent.nav_index import NavExplorer, ScreenObservation, control_allowed
+        from ma9_agent.reward_controls import free_pack
+
+        # 1. shop.packs must exit via escape:home_icon even when obs.has_top_bar is True
+        graph = NavGraph()
+        path_str = graph.plan_route("shop.packs", "missions.daily_goals")
+        self.assertIsNotNone(path_str)
+        self.assertEqual([e.edge_id for e in path_str], ["escape:home_icon", "top_bar:missions.daily_goals"])
+
+        obs_shop = ScreenObservation("shop.packs", has_top_bar=True, has_home_icon=True, has_back_arrow=True)
+        path_obs = graph.plan_route(obs_shop, "missions.daily_goals")
+        self.assertIsNotNone(path_obs)
+        self.assertEqual([e.edge_id for e in path_obs], ["escape:home_icon", "top_bar:missions.daily_goals"])
+
+        # 2. 20:9 (1600x720, vivo V2507A) shop frame with 1.25x Home icon & wide 228px paid tile below Home
+        f = np.full((720, 1600, 3), 26, dtype=np.uint8)
+        f[8:48, 75:1460] = 195  # Bright top bar (not dimmed)
+        # Paste 1.25x Home house icon at (1480, 8, 59, 58) -> center (1509, 37)
+        tpl = navigation_template(ROOT)
+        self.assertIsNotNone(tpl)
+        scaled_home = cv2.resize(tpl, (round(47 * 1.25), round(46 * 1.25)), interpolation=cv2.INTER_LINEAR)
+        f[8 : 8 + scaled_home.shape[0], 1480 : 1480 + scaled_home.shape[1]] = scaled_home
+        # Active left shop tab 狂飙寻宝 gold bar + gold free pack button at (760, 360)
+        f[238:262, 68:180] = (14, 190, 220)
+        fx, fy = 760, 360
+        f[fy - 23 : fy + 23, fx - 105 : fx + 105] = (15, 180, 215)
+        # Wide 20:9 paid lime-green button at (1380, 580) with OCR width=228px (> 180px) directly below Home
+        px, py = 1380, 580
+        f[py - 25 : py + 25, px - 120 : px + 120] = (18, 235, 176)
+
+        rows = [
+            _row(60, 88, 120, 24, "限时商品包"),
+            _row(60, 163, 90, 24, "卡牌包"),
+            _row(60, 238, 110, 24, "狂飙寻宝"),
+            _row(60, 338, 70, 24, "货币"),
+            _row(fx - 36, fy - 14, 72, 28, "免费"),
+            _row(px - 114, py - 16, 228, 32, "购买商品包¥68"),
+        ]
+        obs = identify_screen(f, rows, root=ROOT)
+        self.assertEqual(obs.node_id, "shop.packs")
+        self.assertTrue(obs.has_home_icon)
+
+        # Free pack claim succeeds on 20:9 even with 228px paid tile, while paid tile itself stays strictly blocked
+        picked = free_pack(f, rows, obs, "狂飙寻宝", ("卡牌包", "狂飙寻宝", "特殊赛事", "多人游戏"))
+        self.assertIsNotNone(picked)
+        self.assertEqual(picked.point, (fx, fy))
+        self.assertFalse(control_allowed(f, rows, (px, py), shop_grid=True))
+        self.assertFalse(control_allowed(f, rows, (px, py - 210), shop_grid=True))
+        self.assertFalse(control_allowed(f, rows, (fx, fy)))  # Without shop_grid=True, money still vetoes
+
+        # Verified top-bar Home / Back exits succeed on 20:9 shop.packs
+        self.assertTrue(control_allowed(f, rows, (1509, 37), shop_exit=True))
+        self.assertTrue(control_allowed(f, rows, (96, 34), shop_exit=True))
+        # Strict safety vetoes on shop_exit: y > 58, nearby spend (<180px), confirmation modal, non-shop page
+        self.assertFalse(control_allowed(f, rows, (1509, 90), shop_exit=True))
+        self.assertFalse(control_allowed(f, rows + [_row(1260, 174, 228, 32, "购买商品包¥68")], (1509, 37), shop_exit=True))
+        self.assertFalse(control_allowed(f, rows + [_row(740, 480, 90, 32, "确认")], (1509, 37), shop_exit=True))
+        self.assertFalse(control_allowed(f, rows + [_row(1460, 20, 80, 28, "购买")], (1509, 37), shop_exit=True))
+
+        # End-to-end NavExplorer.execute_edge taps the real 20:9 Home icon and transitions cleanly
+        home_frame = np.full((720, 1600, 3), 26, dtype=np.uint8)
+        home_rows = [
+            _row(95, 655, 90, 32, "传奇通行证"),
+            _row(310, 655, 90, 32, "赛季赛事"),
+            _row(520, 655, 90, 32, "每日赛事"),
+            _row(750, 655, 90, 32, "多人游戏"),
+            _row(940, 655, 90, 32, "我的俱乐部"),
+            _row(1140, 655, 90, 32, "单人模式"),
+        ]
+        stream = iter([(f, rows), (f, rows), (home_frame, home_rows), (home_frame, home_rows)])
+        cur = {"item": (home_frame, home_rows)}
+        taps: list[tuple[int, int]] = []
+
+        def cap():
+            cur["item"] = next(stream, (home_frame, home_rows))
+            return cur["item"][0]
+
+        with tempfile.TemporaryDirectory() as td:
+            port = CallableDevicePort(
+                capture_fn=cap,
+                ocr_fn=lambda *_: cur["item"][1],
+                tap_fn=lambda x, y, *_: taps.append((x, y)) or True,
+                map_inputs_to_raw=True,
+                sleep_fn=lambda _: None,
+            )
+            exp = NavExplorer(port, Path(td), bundle_root=ROOT)
+            home_edge = next(e for e in exp.graph.edges if e.edge_id == "escape:home_icon")
+            after = exp.execute_edge(home_edge)
+            self.assertEqual(len(taps), 1)
+            self.assertLessEqual(abs(taps[0][0] - 1509), 4)
+            self.assertLessEqual(abs(taps[0][1] - 37), 4)
+            self.assertTrue(after.node_id.startswith("home."))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -47,7 +47,8 @@ class Progress(unittest.TestCase):
             self.assertEqual(apply_wins(root,catalog).get(*pair)["status"],"verified_live")
             changed = config.load_race_strategies()
             changed.bundle["tracks"][pair[0]][pair[1]]["actions"].pop()
-            self.assertIsNone(apply_wins(root,changed).get(*pair))
+            self.assertIsNone(apply_wins(root,changed).get(*pair,allowed_statuses=("verified_live",)))
+            self.assertEqual(apply_wins(root,changed).get(*pair)["status"],"scouted")
 
     def test_expanded_lobby_title_is_not_a_reward_overlay(self):
         from ma9_agent.gauntlet_daily_fsm import observe_gauntlet_screen

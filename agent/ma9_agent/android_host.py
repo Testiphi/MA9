@@ -1195,7 +1195,7 @@ class AndroidHostSession:
         if self._probe_live_account_conflict():
             raise AccountConflictInterruption("concurrent_login_detected")
         from .engine.bridge import gray_engine_enabled, run_android_bridged_task
-        if not season and event in (*"DCBAS", "hunt") and gray_engine_enabled(
+        if not season and event in (*"DCBAS", "hunt", "condition") and gray_engine_enabled(
                 self.storage.data_root, params=opts, mode="daily_events"):
             return run_android_bridged_task(self, tid, opts, started, AndroidTaskResult)
         args = SimpleNamespace(event=event if klass is DailyEvents else "hunt", mode=mode, rounds=int(race),

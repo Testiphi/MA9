@@ -1154,7 +1154,11 @@ class MergedGauntletStrategiesBundleTest(unittest.TestCase):
 
     def test_merged_gauntlet_strategies_v2_covers_all_83_mea_tracks(self) -> None:
         cfg = RuntimeConfig.load(ROOT)
-        cat = cfg.load_race_strategies()
+        cat_all = cfg.load_race_strategies()
+        self.assertEqual(cat_all.source_format, "v2_bundle")
+        self.assertEqual(cat_all.total_tracks, 261)
+
+        cat = cfg.load_race_strategies("gauntlet")
         self.assertEqual(cat.source_format, "v2_bundle")
         self.assertEqual(cat.total_tracks, 83)
         counts = cat.status_counts()
