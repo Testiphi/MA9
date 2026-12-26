@@ -73,6 +73,56 @@ class VerifyRuntimeBundleTests(unittest.TestCase):
         self.assertGreater(res["total_bytes"], 100 * 1024 * 1024)
         self.assertEqual(res["framework_version"], "v5.13.0+ma9-focus-atomic")
 
+    def test_extract_repo_pins_supports_split_baseline_packager_constants(self):
+        real_pins = vrb._extract_repo_pins(ROOT)
+        manifest_path = ROOT / "deps/runtime_bundle_manifest.json"
+
+        with tempfile.TemporaryDirectory() as tmp_str:
+            fake_repo = Path(tmp_str) / "split_repo"
+            const_py = fake_repo / "tools/baseline_packager/constants.py"
+            thin_builder = fake_repo / "tools/build_baseline_package.py"
+            ocr_py = fake_repo / "agent/ma9_agent/ocr_models.py"
+            const_py.parent.mkdir(parents=True, exist_ok=True)
+            ocr_py.parent.mkdir(parents=True, exist_ok=True)
+
+            const_py.write_text(
+                f"FRAMEWORK_VERSION = {real_pins['framework_version']!r}\n"
+                f"COHORT_PINS = {real_pins['cohort_pins']!r}\n"
+                f"WITNESS_SHA = {real_pins['witness_sha']!r}\n"
+                f"COHORT_RECEIPT_SHA = {real_pins['cohort_receipt_sha']!r}\n"
+                f"TOP_FILES = {real_pins['top_files']!r}\n",
+                encoding="utf-8",
+            )
+            # Thin wrapper has zero literal pin definitions (only imports from baseline_packager.constants).
+            thin_builder.write_text(
+                "from tools.baseline_packager.constants import (\n"
+                "    COHORT_PINS, COHORT_RECEIPT_SHA, FRAMEWORK_VERSION, TOP_FILES, WITNESS_SHA,\n"
+                ")\n",
+                encoding="utf-8",
+            )
+            ocr_py.write_bytes((ROOT / "agent/ma9_agent/ocr_models.py").read_bytes())
+
+            # 1. Both constants.py and thin build_baseline_package.py present.
+            self.assertEqual(vrb._extract_repo_pins(fake_repo), real_pins)
+            res = vrb.check_manifest_contract(manifest_path=manifest_path, repo_root=fake_repo)
+            self.assertTrue(res["ok"] and res["repo_pins_verified"])
+
+            # 2. Only tools/baseline_packager/constants.py present (build_baseline_package.py absent).
+            thin_builder.unlink()
+            self.assertEqual(vrb._extract_repo_pins(fake_repo), real_pins)
+            res_only_const = vrb.check_manifest_contract(manifest_path=manifest_path, repo_root=fake_repo)
+            self.assertTrue(res_only_const["ok"] and res_only_const["repo_pins_verified"])
+
+    def test_new_runtime_bundle_tool_modules_stay_under_600_lines(self):
+        for rel in (
+            "tools/verify_runtime_bundle.py",
+            "tools/runtime_bundle_contract.py",
+            "tools/runtime_bundle_archive.py",
+            "tools/tests/test_verify_runtime_bundle.py",
+        ):
+            line_count = len((ROOT / rel).read_text(encoding="utf-8").splitlines())
+            self.assertLessEqual(line_count, 600, f"{rel} has {line_count} lines (> 600)")
+
     def test_contract_validation_rejects_pin_drift_and_malformed_entries(self):
         doc = json.loads((ROOT / "deps/runtime_bundle_manifest.json").read_text(encoding="utf-8"))
 

@@ -136,13 +136,14 @@ jobs:
         env:
           MA9_RUNTIME_BUNDLE_URL: ${{ vars.MA9_RUNTIME_BUNDLE_URL }}
         run: |
-          python tools/verify_runtime_bundle.py --check-contract --json
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($env:MA9_RUNTIME_BUNDLE_URL) {
             python tools/verify_runtime_bundle.py --fetch-url $env:MA9_RUNTIME_BUNDLE_URL --json
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } elseif (Test-Path -LiteralPath 'deps/runtime-bundle') {
             python tools/verify_runtime_bundle.py --check --json
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            python tools/verify_runtime_bundle.py --check-contract --json
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           python -m unittest tools/tests/test_verify_runtime_bundle.py -v
