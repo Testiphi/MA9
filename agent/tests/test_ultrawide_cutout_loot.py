@@ -10,7 +10,7 @@ import cv2
 import numpy as np
 
 from engine_kit import VirtualClock
-from ma9_agent.daily_event_screen import locate_loot_tile_points, selected_loot
+from ma9_agent.daily_event_screen import locate_loot_tile_points, selected_loot, timed_centers
 from ma9_agent.engine.bridge import BridgeSummary, _BoundedJob, _StatusMirror
 from ma9_agent.engine.campaign import Campaign, Plan
 from ma9_agent.engine.chart import Outcome
@@ -282,6 +282,102 @@ class SingleRunMissingSkipTests(unittest.TestCase):
             self.assertTrue(res.ok)
             self.assertEqual(res.status, "skipped")
             self.assertEqual(res.report["limit_reason"], "daily_loot_unavailable")
+
+            # Preview mode (live=False) on missing/empty/closed must return clear Chinese skip text, never 'daily.loot: goal'
+            for term, expected_phrase in (
+                ("missing", "未在当前列表找到 0 票战利品入口"),
+                ("empty", "未找到有油可用车辆"),
+                ("closed", "未开放"),
+            ):
+                p_summary = BridgeSummary(
+                    ok=True,
+                    status_code=term,
+                    terminal=term,
+                    booked_rounds=0,
+                    booked_coins=0,
+                    starts_sent=0,
+                    report=report,
+                    facts={"reason": "daily_loot_unavailable" if term == "missing" else term},
+                    engine_dir="debug/engine",
+                )
+                p_res = format_android_loot_result(
+                    fake_session, "车辆战利品", live=False, rounds=1, started=0.0, summary=p_summary, result_cls=_FakeResult
+                )
+                self.assertTrue(p_res.ok, term)
+                self.assertEqual(p_res.status, "skipped", term)
+                self.assertIn(expected_phrase, p_res.summary, term)
+                self.assertNotIn("安全停机", p_res.summary, term)
+                self.assertNotIn("daily.loot: goal", p_res.summary, term)
+
+    def test_timed_centers_20_9_handles_lifted_widened_countdown_strips(self) -> None:
+        """20:9 (1600x720) timed_centers detects lifted 1.18x/1.25x red countdown strips (y=432..514, w=108..172)."""
+        frame = _make_20_9_cutout_frame(safe_inset_left=68, with_back_at=0)
+        # Paint 3 red countdown strips: 1.0x (w=122 at y=482), 1.18x (w=144 at y=452), 1.25x (w=154 at y=438)
+        frame[482:506, 200:322] = (50, 40, 225)
+        frame[452:482, 620:764] = (50, 40, 225)
+        frame[438:470, 1080:1234] = (50, 40, 225)
+        centers = sorted(timed_centers(frame))
+        self.assertEqual(len(centers), 3, centers)
+        self.assertEqual(centers[0], 200 + 81)
+        self.assertLessEqual(abs(centers[1] - (620 + round(81 * 144 / 122.0))), 2)
+        self.assertLessEqual(abs(centers[2] - (1080 + round(81 * 154 / 122.0))), 2)
+
+    def test_cutout_20_9_notification_shield_above_zero_badge_separates_cleanly(self) -> None:
+        """20:9 (1600x720) separates yellow [!] notification shield above scaled [ticket]0 while blocking paid/forged."""
+        daily_dir = IMG_ROOT / "daily_events"
+        scale = 1.25
+        cx, cy = 660, 560
+
+        def build_frame(*, paint_notif: bool = True):
+            frame = _make_20_9_cutout_frame(safe_inset_left=68, with_back_at=0)
+            _stamp_template(frame, "daily_events/tickets.png", 1420, 110, scale=1.0)
+            # Red countdown strip aligned to card center (1.25x: w=153, start = cx - 101)
+            frame[442:472, cx - 101 : cx - 101 + 153] = (50, 40, 225)
+            _stamp_template(frame, "daily_events/promo_loot_card.png", cx, cy, scale=scale)
+            tpl_ft = cv2.imread(str(IMG_ROOT / "daily_events/promo_free_ticket.png"))
+            tpl_ft = cv2.resize(tpl_ft, (round(tpl_ft.shape[1] * scale), round(tpl_ft.shape[0] * scale)))
+            bh, bw = tpl_ft.shape[:2]
+            bx, by = cx + round(24 * scale), cy - round(86 * scale)
+            frame[by : by + bh, bx : bx + bw] = tpl_ft
+            sx, sy = cx + round(73 * scale), cy - round(95 * scale)
+            if paint_notif:
+                # Real pentagon yellow-lime notification shield with dark '!' stem + dot
+                pts_poly = np.array([
+                    (sx - round(10 * scale), sy - round(11 * scale)),
+                    (sx + round(10 * scale), sy - round(11 * scale)),
+                    (sx + round(10 * scale), sy + round(5 * scale)),
+                    (sx, sy + round(11 * scale)),
+                    (sx - round(10 * scale), sy + round(5 * scale)),
+                ], np.int32)
+                cv2.fillConvexPoly(frame, pts_poly, (0, 251, 212))
+                sw = max(2, round(3 * scale))
+                frame[sy - round(6 * scale) : sy + round(2 * scale), sx - sw // 2 : sx - sw // 2 + sw] = 10
+                frame[sy + round(4 * scale) : sy + round(7 * scale), sx - sw // 2 : sx - sw // 2 + sw] = 10
+            rows = [
+                _row(96, 86, 170, 36, "每日赛事"),
+                _row(1380, 195, 110, 30, "精选奖励"),
+                _row(sx - round(10 * scale), sy - round(11 * scale), round(20 * scale), round(22 * scale), "!"),
+                _row(bx + round(10 * scale), by + round(3 * scale), round(28 * scale), round(14 * scale), "今0"),
+                _row(855, 22, 115, 26, "17,070+"),
+                _row(1040, 22, 150, 26, "9,055,579+"),
+            ]
+            return frame, rows
+
+        frame, rows = build_frame(paint_notif=True)
+        diag: dict = {}
+        pts = locate_loot_tile_points(frame, rows, daily_dir, diag=diag)
+        self.assertEqual(len(pts), 1, (pts, diag))
+        self.assertEqual(diag.get("notification"), 1, diag)
+        self.assertEqual(diag.get("cost_text"), "今0", diag)
+
+        # Without genuine yellow [!] shield pixels, must NOT strip leading '!' -> rejected
+        no_shield_frame, no_shield_rows = build_frame(paint_notif=False)
+        self.assertEqual(locate_loot_tile_points(no_shield_frame, no_shield_rows, daily_dir), [])
+
+        # Forged paid/currency labels beneath the shield MUST still be rejected!
+        for bad_label in ("今1", "2", "¥0", "0元", "10"):
+            bad_rows = [dict(r, text=bad_label) if r["text"] == "今0" else r for r in rows]
+            self.assertEqual(locate_loot_tile_points(frame, bad_rows, daily_dir), [], bad_label)
 
 
 if __name__ == "__main__":

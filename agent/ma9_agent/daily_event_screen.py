@@ -1447,6 +1447,9 @@ def timed_centers(frame):
         w_min, w_max = int(round(105 * ratio)), int(round(140 * ratio))
         area_min = int(round(1350 * ratio * ratio))
         center_dx = int(round(81 * ratio))
+    elif layout.is_ultrawide:
+        y0, y1 = 432, min(canvas_h, 514)
+        w_min, w_max, area_min, center_dx = 108, 172, 1350, None
     else:
         y0 = int(round(layout.y_to_canvas(480, "bottom")))
         y1 = int(round(layout.y_to_canvas(511, "bottom")))
@@ -1458,7 +1461,8 @@ def timed_centers(frame):
     for start, _, width, _, area in runs:
         if not w_min <= width <= w_max or area < area_min:
             continue
-        x = int(start) + center_dx
+        dx = center_dx if center_dx is not None else int(round(81 * (width / 122.0 if width > 133 else 1.0)))
+        x = int(start) + dx
         if 60 < x < canvas_w - 60:
             yield x
 
@@ -2011,11 +2015,13 @@ def locate_loot_tile_points(frame, rows, directory, *, diag=None):
             rect = (min(rect[0], x), min(rect[1], y-h), max(rect[2], x+w+h), max(rect[3], y+h))
         words = region(rows, rect, 0)
         separated = _notification_above_zero(canvas, words, badge, (cx, cy))
-        if (not separated and canvas_h > 730 and len(hits) == 2 and min(m.score for m in hits) >= .90
-                and len(words) in (2, 3) and words[0][2] in ("0", "!")):
+        if not separated and layout.is_ultrawide and scale != 1.0:
+            separated = _notification_above_zero(canvas, words, badge, (cx, cy), card_scale=scale)
+        if (not separated and (canvas_h > 730 or layout.is_ultrawide) and len(hits) == 2
+                and min(m.score for m in hits) >= .90 and len(words) in (2, 3) and words[0][2] in ("0", "!")):
             try:
                 art = template_peak(canvas, directory, "promo_loot_card",
-                                    (60, 470, canvas_w-60, canvas_h-10), unique_above=.88)
+                                    (60, 440 if layout.is_ultrawide else 470, canvas_w-60, canvas_h-10), unique_above=.88)
             except AmbiguousTemplate:
                 return False
             if (art and art.score >= .96 and art.center == (cx, cy)
@@ -2033,11 +2039,13 @@ def locate_loot_tile_points(frame, rows, directory, *, diag=None):
         return bool(badge and is_zero_ticket_badge_text(cost_text))
 
     found = []
+    sr = 1.25 if (canvas_h <= 730 and layout.is_ultrawide) else ratio
     for x in centers:
         if not 120 <= x <= canvas_w - 130:
             continue
-        card_hit = template_peak(canvas, directory, "promo_loot_card",
-                                 (x - int(62 * ratio), int(505 * ratio), x + int(62 * ratio), int(640 * ratio)))
+        card_box = (x - int(62 * sr), 450 if (canvas_h <= 730 and layout.is_ultrawide) else int(505 * ratio),
+                    x + int(62 * sr), min(canvas_h - 10, 680 if (canvas_h <= 730 and layout.is_ultrawide) else int(640 * ratio)))
+        card_hit = template_peak(canvas, directory, "promo_loot_card", card_box)
         if not card_hit or card_hit.score < .88:
             continue
         cx, cy = card_hit.center

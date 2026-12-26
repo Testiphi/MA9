@@ -28,7 +28,7 @@ from ..daily_event_screen import (
 )
 from ..mp_classic_screen import selected_league
 from ..screen_evidence import compact
-from ..screen_risk import auto_claim_footnote_rows, daily_loot_bg_risk_rows, garage_logo_rows
+from ..screen_risk import PRICE_OR_CONFIRMATION, SPEND, auto_claim_footnote_rows, daily_loot_bg_risk_rows, garage_logo_rows
 from ..viewport import layout_of_frame
 from .common_pages import RIGHT_BOTTOM, _back, _home, _icon, _result, _tabs, _wallet
 from .evidence import Control, Observation, PageRead, PageSpec, Risk, assess_risk
@@ -234,8 +234,39 @@ def daily_gallery(obs: Observation, *, root: Path | None = None, data_root: Path
     return PageRead(ident, facts, controls, tuple(explained))
 
 
+def _safe_auto_claim_button(obs: Observation, rest_rows: list[dict]) -> Control | None:
+    """Verify bottom-right yellow ``自动领取`` CTA has zero digits/spend cues and zero blue-token pixels."""
+    if obs.frame is None:
+        return None
+    rest_text = "".join(compact(r.get("text")) for r in rest_rows).upper()
+    if PRICE_OR_CONFIRMATION.search(rest_text) or SPEND.search(rest_text):
+        return None
+    btn = obs.button({"自动领取"}, (955, 615, 1240, 708), **RIGHT_BOTTOM)
+    if btn is None:
+        return None
+    layout = layout_of_frame(obs.frame)
+    area = layout.bounds_ltrb_to_canvas((955, 615, 1240, 708), "right", v_anchor="bottom")
+    for w in obs.evidence.region(area, 0.0):
+        txt = str(w.text or "")
+        if re.search(r"\d|[¥￥$€£]", txt) or PRICE_OR_CONFIRMATION.search(txt) or SPEND.search(txt):
+            return None
+    fh, fw = obs.frame.shape[:2]
+    scale = layout.canvas_height / 720.0
+    dx, dy = max(24, round(72 * scale)), max(12, round(20 * scale))
+    cx, cy = round(btn.point[0]), round(btn.point[1])
+    patch = obs.frame[max(0, cy - dy):min(fh, cy + dy), max(0, cx - dx):min(fw, cx + dx)]
+    if patch.size == 0:
+        return None
+    b, g, r = patch[:, :, 0].astype(int), patch[:, :, 1].astype(int), patch[:, :, 2].astype(int)
+    blue_ratio = float(((b > 130) & (b - r > 40) & (b - g > 20)).mean())
+    gold_ratio = float(((b < 95) & (g > 155) & (r > 195)).mean())
+    if blue_ratio > 0.03 or gold_ratio < 0.25:
+        return None
+    return Control("自动领取", btn.point, btn.size)
+
+
 def loot_hub(obs: Observation, *, root: Path | None = None, data_root: Path | None = None) -> PageRead | None:
-    """Zero-ticket Daily Car Loot event hub with the bottom-right ``比赛`` entry button."""
+    """Zero-ticket Daily Car Loot event hub with the bottom-right ``比赛`` or yellow ``自动领取`` button."""
     if (obs.frame is None or obs.once(_tabs) >= 3 or "TOUCHDRIVE" in obs.text
             or "每日车辆战利品" not in obs.text or "俱乐部奖励" not in obs.text
             or "红币" in obs.text or "额外图纸" in obs.text or obs.once(_result).confirmed):
@@ -252,16 +283,20 @@ def loot_hub(obs: Observation, *, root: Path | None = None, data_root: Path | No
         )
         if not match_art(obs.frame, images / "daily_loot", "hub_zero", rect, .88 if tall else .94):
             return None
+    rest_rows = auto_claim_footnote_rows(list(obs.rows), obs.frame)
+    explained = tuple(_removed_rows(obs.rows, rest_rows))
     play = obs.button({"比赛"}, (965, 620, 1230, 706), **RIGHT_BOTTOM)
+    auto_claim = None if play is not None else _safe_auto_claim_button(obs, rest_rows)
     controls: dict[str, Control] = {**_back(obs), **_home(obs, root)}
     if play is not None:
         controls["选车"] = Control("比赛", play.point, play.size, navigates=True)
+    elif auto_claim is not None:
+        controls["自动领取"] = auto_claim
     if not controls:
         return None
-    explained = tuple(_removed_rows(obs.rows, auto_claim_footnote_rows(list(obs.rows), obs.frame)))
     return PageRead(
-        ("loot_hub", play is not None),
-        dict(obs.once(_wallet), nav_node="daily.loot_hub", ready=(play is not None)),
+        ("loot_hub", play is not None, auto_claim is not None),
+        dict(obs.once(_wallet), nav_node="daily.loot_hub", ready=(play is not None), auto_claim=(auto_claim is not None)),
         controls,
         explained,
     )

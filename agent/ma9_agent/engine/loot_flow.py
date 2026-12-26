@@ -97,12 +97,17 @@ def at_loot_hub(run: Run, now) -> Any:
     balance = run.purse.read(now.facts)
     if balance is None:
         return Wait("hub_balance_unsteady")
-    if "选车" not in (now.read.controls if now.read else {}):
-        return Wait("loot_hub_button_unready")
-    if run.inputs > 0 and (run.clock.monotonic() - run.last_input_at) < 2.2:
-        return Wait("waiting_loot_garage")
-    run.memo.hub_seen = True
-    return Press("选车", Effect.OPEN)
+    controls = now.read.controls if now.read else {}
+    if "选车" in controls:
+        if run.inputs > 0 and (run.clock.monotonic() - run.last_input_at) < 2.2:
+            return Wait("waiting_loot_garage")
+        run.memo.hub_seen = True
+        return Press("选车", Effect.OPEN)
+    if "自动领取" in controls:
+        if run.inputs > 0 and (run.clock.monotonic() - run.last_input_at) < 2.2:
+            return Wait("waiting_loot_auto_claim")
+        return Press("自动领取", Effect.CONTINUE)
+    return Wait("loot_hub_button_unready")
 
 
 def at_hub_menu(run: Run, now) -> Any:
@@ -206,12 +211,14 @@ LOOT_STATES = {
             on=dict(
                 loot_hub=at_loot_hub,
                 loot_garage=go("choose"),
+                receipt=press("继续", Effect.CONTINUE),
                 detail=press("返回", Effect.BACK),
                 menu=at_hub_menu,
             ),
+            waits=F({"reveal"}),
             exits=F({"choose"}),
-            effects=F({Effect.OPEN, Effect.BACK}),
-            budget=Budget(45, inputs=6),
+            effects=F({Effect.OPEN, Effect.BACK, Effect.CONTINUE}),
+            budget=Budget(60, inputs=8),
             exhausted=Fail(Fault.TRANSIENT, "loot_hub_unreadable"),
         ),
         State("choose", run=choose_loot, exits=F({"launch"})),

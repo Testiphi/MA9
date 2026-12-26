@@ -562,5 +562,169 @@ class CloseupTests(unittest.TestCase):
         self.assertIn("£", seen_orphan.risk.words)
 
 
+class CnLivePopupAndAutoClaimTests(unittest.TestCase):
+    """Tests for 12-26 loot_hub yellow 自动领取, 未找到对手 server_error, and 是否继续游玩 notice."""
+
+    def _run_gateway_press(self, catalog, frame, rows, control: str, effect: Effect):
+        clock = VirtualClock()
+        temp = Rig([])
+        self.addCleanup(temp.close)
+        ledger = StartLedger(temp.folder / "starts.jsonl", clock.wall)
+        taps = []
+        obs = Observer(lambda: (clock.sleep(0.2), frame)[1], lambda _f: list(rows), catalog, clock, lambda: False)
+        gw = Gateway(obs, lambda x, y: (taps.append((x, y)), True)[1], ledger)
+        gw.look(force_ocr=True)
+        return gw.press(control, effect), taps
+
+    def test_loot_hub_yellow_auto_claim_button_flow_and_zero_spend_guards(self):
+        from ma9_agent.engine.car_picker import PickerResult, PickerStatus
+        from ma9_agent.engine.loot_flow import LootJob
+        from ma9_agent.engine.loot_pages import loot_hub
+        from ma9_agent.engine.mode_plugin import DEFAULT_REGISTRY
+        from ma9_agent.engine.page_rois import DEFAULT_ROI_PROVIDER
+
+        frame = np.full((720, 1280, 3), 24, dtype=np.uint8)
+        frame[:48, :58] = 255
+        for x, y in ((32, 28), (42, 16), (42, 40)):
+            frame[y:y + 4, x:x + 4] = 0
+        # Paint yellow/gold bottom-right 自动领取 button
+        frame[626:696, 975:1225] = (30, 210, 245)
+        rows = (
+            {"text": "每日车辆战利品", "confidence": 0.99, "box": [68, 112, 220, 36]},
+            {"text": "俱乐部奖励", "confidence": 0.99, "box": [830, 188, 120, 30]},
+            {"text": "42,066+", "confidence": 0.99, "box": [685, 16, 110, 26]},
+            {"text": "28,640,594+", "confidence": 0.99, "box": [845, 16, 140, 26]},
+            {"text": "自动领取", "confidence": 0.99, "box": [1045, 646, 110, 32]},
+        )
+        # Verify L1 ROI covers 自动领取 box inside loot_hub_play
+        rects = DEFAULT_ROI_PROVIDER.rois_for("loot_hub", frame)
+        self.assertTrue(any(l <= 1045 and r >= 1155 and t <= 646 and b >= 678 for l, t, r, b in rects))
+
+        pr = loot_hub(Observation(1, 0.0, frame, rows), root=None)
+        self.assertIsNotNone(pr)
+        self.assertTrue(pr.facts["auto_claim"])
+        self.assertIn("自动领取", pr.controls)
+
+        # Negative guards: digits, spend words, or blue-token pixels inside button must refuse 自动领取
+        for bad_row in (
+            {"text": "50", "confidence": 0.95, "box": [1165, 648, 36, 26]},
+            {"text": "蓝币", "confidence": 0.95, "box": [985, 648, 44, 26]},
+            {"text": "购买", "confidence": 0.95, "box": [500, 360, 60, 30]},
+        ):
+            bad_pr = loot_hub(Observation(2, 0.2, frame, (*rows, bad_row)), root=None)
+            self.assertIsNotNone(bad_pr)
+            self.assertNotIn("自动领取", bad_pr.controls, bad_row)
+
+        blue_frame = frame.copy()
+        blue_frame[635:685, 990:1080] = (235, 120, 30)  # Blue-token icon pixels on button
+        blue_pr = loot_hub(Observation(3, 0.4, blue_frame, rows), root=None)
+        self.assertIsNotNone(blue_pr)
+        self.assertNotIn("自动领取", blue_pr.controls)
+
+        # End-to-end LootJob hub transition: loot_hub(自动领取) -> receipt(继续) -> loot_hub(比赛) -> choose
+        from engine_kit import Screen, spec
+
+        stage = {"step": 0}
+        taps_log = []
+
+        def current():
+            s = stage["step"]
+            if s == 0:
+                return Screen("loot_hub", dict(blue_tokens=42066, coins=28640594, auto_claim=True, ready=False),
+                              buttons=("自动领取",))
+            if s == 1:
+                return Screen("receipt", {}, buttons=("继续",))
+            if s == 2:
+                return Screen("loot_hub", dict(blue_tokens=42066, coins=28640594, auto_claim=False, ready=True),
+                              buttons=("比赛#选车",))
+            return Screen("loot_garage", dict(blue_tokens=42066, coins=28640594), buttons=("返回",))
+
+        loot_cat = DEFAULT_REGISTRY.catalog_for(("daily.loot",), root=ROOT)
+        self.assertIn("loot_hub", loot_cat.pages)
+        specs = tuple(spec(name, modal=pg.modal, hazard=pg.hazard) for name, pg in loot_cat.pages.items())
+        rig = Rig(specs, current)
+        self.addCleanup(rig.close)
+
+        def on_tap(_x, _y):
+            taps_log.append(rig.taps[-1])
+            stage["step"] += 1
+            return True
+
+        rig.tap = on_tap
+
+        class _Port:
+            def seek_gallery(self): return False
+            def choose(self, _run): return PickerResult(PickerStatus.EMPTY, reason="no_fuel_after_claim")
+            def drive(self, _entered, *, joining): raise AssertionError("should not drive")
+
+        outcome = LootJob(rig.gateway, rig.clock, _Port(), preview=True, journal=rig.journal).run()
+        self.assertEqual((outcome.kind, outcome.result), ("finished", "empty"))
+        self.assertEqual(taps_log, ["自动领取", "继续", "比赛#选车"])
+
+    def test_server_error_no_opponents_popup_dismisses_and_blocks_spend(self):
+        # 1) 20:9 (1600x720) '未找到对手' with '确定' button and benign '花费更多时间' disclaimer
+        frame_20_9 = np.full((720, 1600, 3), 24, dtype=np.uint8)
+        rows_ok = (
+            {"text": "未找到对手", "confidence": 0.99, "box": [690, 230, 180, 36]},
+            {"text": "未找到对手，请稍后重试。", "confidence": 0.99, "box": [620, 340, 320, 32]},
+            {"text": "免责声明：在线人数较低，可能需要花费更多时间才能找到对手。", "confidence": 0.98, "box": [420, 385, 720, 28]},
+            {"text": "确定", "confidence": 0.99, "box": [745, 495, 110, 40]},
+        )
+        seen = CATALOG.read(Observation(1, 0.0, frame_20_9, rows_ok))
+        self.assertEqual(seen.page, "server_error", seen.note)
+        self.assertEqual(seen.facts.get("code"), "no_opponents")
+        self.assertIn("X", seen.read.controls)
+        res, taps = self._run_gateway_press(CATALOG, frame_20_9, rows_ok, "X", Effect.DISMISS)
+        self.assertEqual(res.verdict, Verdict.SENT, res)
+        self.assertEqual(len(taps), 1)
+
+        # 2) Concurrent login ('异地登录') MUST NOT be misclassified as server_error
+        conflict_rows = (*rows_ok, {"text": "异地登录", "confidence": 0.99, "box": [680, 280, 140, 32]})
+        self.assertEqual(CATALOG.read(Observation(2, 0.2, frame_20_9, conflict_rows)).page, "conflict")
+
+        # 3) Spend/price word alongside '未找到对手' MUST be blocked!
+        for bad in ("购买", "50蓝币", "¥6"):
+            bad_rows = (*rows_ok, {"text": bad, "confidence": 0.98, "box": [620, 440, 100, 30]})
+            self.assertNotEqual(CATALOG.read(Observation(3, 0.4, frame_20_9, bad_rows)).page, "server_error", bad)
+
+    def test_notice_idle_continue_playing_popup_allows_whitelist_and_blocks_spend(self):
+        frame = np.full((720, 1280, 3), 24, dtype=np.uint8)
+        for btn_text in ("继续游戏", "继续游玩"):
+            rows = (
+                {"text": "提示", "confidence": 0.99, "box": [600, 210, 80, 32]},
+                {"text": "您已长时间挂机，是否继续游玩？", "confidence": 0.99, "box": [430, 330, 420, 34]},
+                {"text": btn_text, "confidence": 0.99, "box": [565, 495, 150, 44]},
+            )
+            seen = CATALOG.read(Observation(1, 0.0, frame, rows))
+            self.assertEqual(seen.page, "notice", (btn_text, seen.note))
+            self.assertEqual(seen.facts.get("kind"), "continue_playing")
+            self.assertEqual(seen.read.controls["关闭"].label, btn_text)
+            res, taps = self._run_gateway_press(CATALOG, frame, rows, "关闭", Effect.DISMISS)
+            self.assertEqual(res.verdict, Verdict.SENT, (btn_text, res))
+            self.assertEqual(len(taps), 1)
+
+        # Negative A: Non-whitelist button ('确定' / '立即购买') must NOT match continue_playing notice!
+        bad_btn_rows = (
+            {"text": "是否继续游玩？", "confidence": 0.99, "box": [510, 330, 240, 34]},
+            {"text": "确定", "confidence": 0.99, "box": [585, 495, 110, 44]},
+        )
+        self.assertNotEqual(CATALOG.read(Observation(2, 0.2, frame, bad_btn_rows)).page, "notice")
+
+        # Negative B: Any spend/price/currency word on screen MUST block continue_playing notice!
+        for bad_word in ("是否继续购买？", "50蓝币", "¥6", "消耗门票", "补油"):
+            bad_rows = (
+                {"text": "是否继续游玩？", "confidence": 0.99, "box": [510, 300, 240, 34]},
+                {"text": bad_word, "confidence": 0.99, "box": [510, 360, 240, 34]},
+                {"text": "继续游戏", "confidence": 0.99, "box": [565, 495, 150, 44]},
+            )
+            self.assertNotEqual(CATALOG.read(Observation(3, 0.4, frame, bad_rows)).page, "notice", bad_word)
+
+        # Negative C: Hazard purchase page still strictly refuses '继续游戏' (_HAZARD_LABEL unchanged)!
+        from ma9_agent.engine.gateway import _HAZARD_LABEL
+
+        self.assertIsNone(_HAZARD_LABEL.fullmatch("继续游戏"))
+        self.assertIsNone(_HAZARD_LABEL.fullmatch("继续游玩"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -13,12 +13,19 @@ from ..popup_model import CommonPopupKind as Kind, PopupActionKind as Action
 from ..popup_recognition import classify_common_popup
 from ..popup_vision import club_milestone_token_rows, find_modal_pink_close_x, is_modal_top_bar_dimmed, white_crosses
 from ..screen_evidence import compact, only
+from ..screen_risk import SPEND, spend_text, store_grid
 from ..track_recognizer import detect_mp_match_phase
 from ..viewport import layout_of_frame, to_canvas_rgb
-from .evidence import Control, Observation, PageRead, PageSpec
+from .evidence import Control, Observation, PageRead, PageSpec, purchase_visual
 from .page_pack import PagePack
 
 _ELSEWHERE = re.compile("异地登录|其他设备|另一台设备|并行存取|顶号|LOGGEDINELSEWHERE")
+_NO_OPPONENTS = re.compile(r"未(?:能)?找到对手|NOOPPONENTS(?:WERE)?FOUND")
+_CONTINUE_PLAY = re.compile(r"是否继续|继续游玩")
+_CONTINUE_FORBID = re.compile(
+    r"[¥￥$€£]|购买|充值|支付|付款|蓝币|代币|点券|门票|补油|补票|解锁|升级|升星|礼包|商店|商城|"
+    r"广告|观看|花费|消耗|刷新|开包|抽奖|售价|BUY|PURCHASE|PAY|SHOP|STORE|REFILL|TOKEN|TICKET|WATCHAD"
+)
 _PURCHASE = {Kind.FORBIDDEN_PURCHASE, Kind.REFILL_MODAL, Kind.SYNDICATE_HAZARD_FULL, Kind.YELLOW_PROMO_POPUP,
              Kind.STAR_UP_OR_UNLOCK_CAR}
 _ONLY_WORDS = {"unverified_spend", "reward_spend_overlay", "unverified_interruption",
@@ -76,10 +83,35 @@ def _refusal(obs: Observation):
     return QUEUE_EMPTY if empty_queue_notice(obs.frame, obs.rows, settled=True) else None
 
 
+def _no_opponents_error(obs: Observation) -> PageRead | None:
+    """Safe zero-spend recognition for CN matchmaking '未找到对手' popups across all resolutions."""
+    if _ELSEWHERE.search(obs.text) or not _NO_OPPONENTS.search(obs.text.upper()):
+        return None
+    wait_rows = tuple(
+        r for r in obs.rows
+        if "花费" in compact(r.get("text")) and "时间" in compact(r.get("text"))
+        and not re.search(r"[\d¥￥$€£]|购买|充值|蓝币|金币|代币|票|油", compact(r.get("text")))
+    )
+    rest_rows = [r for r in obs.rows if not any(r is w for w in wait_rows)]
+    if (SPEND.search(spend_text(rest_rows, frame=obs.frame)) or store_grid(rest_rows, frame=obs.frame)
+            or (obs.frame is not None and purchase_visual(obs.frame))):
+        return None
+    close_pt = (
+        (_match_error_x(obs.frame) or find_modal_pink_close_x(obs.frame) or _modal_white_close_x(obs))
+        if obs.frame is not None else None
+    )
+    ctrl = _icon("X", close_pt) if close_pt is not None else None
+    if ctrl is None:
+        btn = obs.button({"确定", "知道了", "OK"}, (360, 440, 920, 600), anchor="center", v_anchor="center")
+        if btn is not None:
+            ctrl = Control(btn.label, btn.point, btn.size)
+    return PageRead(("no_opponents",), dict(code="no_opponents"), {"X": ctrl} if ctrl else {}, wait_rows)
+
+
 def server_error(obs: Observation):
     popup, code = obs.once(_popup), obs.once(_refusal)
     if not code and not (popup and popup.kind == Kind.SERVER_ERROR):
-        return None
+        return _no_opponents_error(obs)
     point = _match_error_x(obs.frame) if obs.frame is not None else None
     wait = tuple(r for r in obs.rows if "花费" in compact(r.get("text")) and "时间" in compact(r.get("text")))
     return PageRead((code,), dict(code=code), {"X": _icon("X", point)} if point else {},
@@ -194,9 +226,27 @@ def purchase(obs: Observation):
     return PageRead(key, dict(reason=popup.reason, toast=toast), {"X": _icon("X", point)} if point else {})
 
 
+def _continue_play_notice(obs: Observation) -> PageRead | None:
+    """Safe idle check-in prompt ('是否继续游玩' / '是否继续') with zero spend words anywhere on screen."""
+    if not _CONTINUE_PLAY.search(obs.text) or _ELSEWHERE.search(obs.text) or league_change(obs):
+        return None
+    if (_CONTINUE_FORBID.search(obs.text.upper()) or SPEND.search(spend_text(obs.rows, frame=obs.frame))
+            or store_grid(obs.rows, frame=obs.frame)
+            or (obs.frame is not None and purchase_visual(obs.frame))):
+        return None
+    btn = obs.button({"继续游戏", "继续游玩"}, (320, 420, 960, 620), anchor="center", v_anchor="center", threshold=0.80)
+    if btn is None:
+        return None
+    return PageRead(("continue_playing", btn.label), dict(kind="continue_playing"),
+                    {"关闭": Control(btn.label, btn.point, btn.size)})
+
+
 def notice(obs: Observation):
     """Guides and announcements. Closed by their mark, or by a button that says so."""
     popup = obs.once(_popup)
+    if not (popup and popup.kind in _PURCHASE):
+        if cont := _continue_play_notice(obs):
+            return cont
     if not popup or popup.kind not in _NOTICES or league_change(obs) or _ELSEWHERE.search(obs.text):
         return None
     control = _icon("X", popup.target) if (popup.action == Action.CLICK_CLOSE_X and popup.target) else _labelled(

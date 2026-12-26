@@ -261,6 +261,13 @@ def format_android_loot_result(
                           "cycle_unsettled_start", elapsed, payload)
     if not live and term == "preview" and summary.starts_sent == 0 and payload.get("loot_selection"):
         return result_cls(True, "daily_loot", "completed", f"{label} · 状态机预演完成，未发车", None, elapsed, payload)
+    if not live and not has_unresolved and summary.starts_sent == 0 and term in ("missing", "empty", "closed"):
+        preview_msg = {
+            "missing": "预演未在当前列表找到 0 票战利品入口（0 发车）",
+            "empty": "预演未找到有油可用车辆（0 发车）",
+            "closed": "预演时当前战利品赛事未开放（0 发车）",
+        }[term]
+        return result_cls(True, "daily_loot", "skipped", f"{label} · {preview_msg}", None, elapsed, payload)
     if live and not has_unresolved and summary.booked_rounds > 0:
         text = f"{label} · 已核账结算 {summary.booked_rounds} 局（金币 +{summary.booked_coins}）"
         return result_cls(True, "daily_loot", "completed", text, None, elapsed, payload)

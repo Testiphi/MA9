@@ -212,7 +212,7 @@ PAGE_ROI_TABLE: Mapping[str, PageRoiSet] = {
         WALLET_ROI,
         AnchorRoi("loot_hub_header", (48, 96, 380, 232), "left", "top", ultrawide_stretch=True, ultrawide_pad=(16, 0, 0, 0)),
         AnchorRoi("loot_hub_tabs", (760, 162, 1160, 260), "right", "top", ultrawide_stretch=True),
-        AnchorRoi("loot_hub_play", (965, 616, 1235, 704), "right", "bottom"),
+        AnchorRoi("loot_hub_play", (955, 614, 1240, 708), "right", "bottom"),
     )),
     "condition_event_hub": PageRoiSet("condition_event_hub", (
         WALLET_ROI,
