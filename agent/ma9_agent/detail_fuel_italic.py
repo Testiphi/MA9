@@ -22,12 +22,16 @@ def detail_fuel_glyph_proof(frame, bx: int, by: int, bw: int, bh: int) -> bool:
     import numpy as np
 
     fh_img, fw_img = frame.shape[:2]
-    patch = frame[max(0, by - 4):min(fh_img, by + bh + 4), max(0, bx - 4):min(fw_img, bx + bw + 4)]
+    x0 = max(0, bx - 1)
+    patch = frame[max(0, by - 4):min(fh_img, by + bh + 4), x0:min(fw_img, bx + bw + 4)]
     if patch.size == 0:
         return False
     bright = (patch.max(axis=2) >= 140).astype(np.uint8)
     _, _, stats, _ = cv2.connectedComponentsWithStats(bright)
     comps = sorted((int(x), int(y), int(w), int(h)) for x, y, w, h, a in stats[1:] if h >= 10 and a >= 14)
+    # Ignore a thin left-border yellow fuel-can edge clipped into the tight OCR box (e.g. x=0, w<=5).
+    while len(comps) > 3 and comps[0][0] <= 1 and comps[0][2] <= 5:
+        comps.pop(0)
     if len(comps) < 3:
         return False
 
@@ -83,7 +87,9 @@ def detail_italic_fuel_rows(
     roi = layout.roi_xywh_to_canvas(FUEL_READ_ROI, "center", v_anchor="bottom")
     rx, ry, rw, rh = roi
     ev = Evidence.for_frame(rows, frame)
-    hits = [w for w in ev.region((rx, ry, rx + rw + 1, ry + rh + 1), 0.0) if re.search(r"\d", w.text)]
+    _timer = re.compile(r"小时|分|秒|补充")
+    hits = [w for w in ev.region((rx, ry, rx + rw + 1, ry + rh + 1), 0.0)
+            if re.search(r"\d", w.text) and not _timer.search(w.text)]
     if len(hits) != 1 or hits[0].score < 0.85:
         return []
     word = hits[0]
@@ -98,7 +104,8 @@ def detail_italic_fuel_rows(
     local = list(read_roi(roi) or ())
     if risk_words(local) or PRICE_OR_CONFIRMATION.search(" ".join(str(r.get("text", "")) for r in local)):
         return []
-    loc_nums = [r for r in local if re.search(r"\d", compact(r.get("text")))]
+    loc_nums = [r for r in local
+                if re.search(r"\d", compact(r.get("text"))) and not _timer.search(compact(r.get("text")))]
     if len(loc_nums) != 1 or float(loc_nums[0].get("confidence", 0.0)) < 0.85:
         return []
     loc_pair, _ = _parse_fuel_detail(compact(loc_nums[0].get("text")))

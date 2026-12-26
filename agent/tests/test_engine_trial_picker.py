@@ -307,6 +307,22 @@ class TrialVisionAndLayoutTests(unittest.TestCase):
         out_515 = _detail_italic_fuel_rows(obs_515, seen, None, lambda _f, _r: [{"text": "515", "box": [514, 727, 48, 30], "confidence": 0.93}])
         self.assertEqual(out_515[0]["text"], "5/5")
 
+        # Partial fuel ('2/7' -> '217') with tight left box touching yellow fuel-can edge (x=504)
+        # AND regen caption ('01小时44分后补充') above it must still verify cleanly.
+        obs_217 = Observation(
+            3, 0.0, frame,
+            (_word("01小时44分后补充", 493, 712, 151, 24, 0.99), _word("217", 505, 729, 55, 31, 0.94)),
+        )
+        out_217 = _detail_italic_fuel_rows(
+            obs_217, seen, None,
+            lambda _f, _r: [
+                {"text": "01小时44分后补充", "box": [493, 712, 151, 24], "confidence": 0.99},
+                {"text": "217", "box": [505, 729, 55, 31], "confidence": 0.92},
+            ],
+        )
+        self.assertEqual(len(out_217), 1)
+        self.assertEqual(out_217[0]["text"], "2/7")
+
         # Conflicting local crop must reject
         bad_local = lambda _f, _roi: [{"text": "6/7", "box": [514, 727, 48, 30], "confidence": 0.95}]
         self.assertEqual(_detail_italic_fuel_rows(obs, seen, None, bad_local), [])

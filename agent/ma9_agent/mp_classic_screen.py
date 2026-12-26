@@ -589,7 +589,7 @@ def detail_fuel_rows(frame, rows, read_roi, *, detail=None, pulse=False):
     x, y, w, h = _fuel_box(layout)
     area = (x, y, x+w+1, y+h+1)
     prior = [word.text for word in Evidence.for_frame(rows, frame).region(area, 0)
-             if re.search(r"\d", word.text)]
+             if re.search(r"\d", word.text) and not re.search(r"小时|分|秒|补充", word.text)]
     # A faint fraction, a zero or several readings are not missing evidence.
     if len(prior) > 1 or (prior and (not prior[0].isascii() or not prior[0].isdigit()
                                    or prior[0].startswith("0"))):
