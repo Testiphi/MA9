@@ -922,8 +922,8 @@ def _verify_meter_field(canvas, icon, rows, read_line, reread=None):
             continue
         if len(rows) == 2 and _ticket_icon_padding(canvas, icon, fields, row):
             continue
-        if (bx+w <= fields[0][0] and abs(bx+w/2-x) <= 4 and abs(by+h/2-y) <= 5
-                and 12 <= w <= 44 and 12 <= h <= 44 and re.fullmatch("[0-9]", t)):
+        from .daily_start_label import is_ticket_icon_noise
+        if is_ticket_icon_noise(icon, fields, row, t):
             continue
         if row.get("confidence", 0) < .90 or abs(by+h/2-y) > 6:
             failed_strict = True
@@ -1117,7 +1117,7 @@ def tickets(frame, rows, directory, detail=False, *, reread=None, read_line=None
         return None  # A weak/dashed meter still needs all of its existing proofs.
     # Never use a local read to resolve a disputed price, denominator or
     # complete fraction. The raw frame and all its vetoes remain unchanged.
-    if match(canvas, directory, template, search, .96) != icon:
+    if match(canvas, directory, template, search, .90 if layout.canvas_height > 730 else .96) != icon:
         return None
     return _verify_meter_field(canvas, icon, local, read_line, reread=reread)
 

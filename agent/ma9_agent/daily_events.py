@@ -1358,12 +1358,12 @@ class DailyEvents(Loot):
         return rating
 
     def _fuel_rows(self, detail):
-        from .mp_classic_screen import detail_fuel_rows
+        from .detail_fuel_italic import detail_fuel_or_italic_rows
         if self.match("full6", self._bounds((500, 630, 595, 696), "center", "bottom"), .993):
             box = self._roi((519, 647, 52, 33), "center", "bottom")
             return [dict(text="6/6", confidence=1., box=list(box))]
-        return detail_fuel_rows(self.frame, self.rows,
-                                lambda roi: self._detail_crop(roi, "油量"), detail=detail)
+        return detail_fuel_or_italic_rows(self.frame, self.rows, detail,
+                                          lambda roi: self._detail_crop(roi, "油量"))
 
     def _start_reading(self, rows):
         det = screen.start_status(self.frame, rows, self.directory, self.base.price)

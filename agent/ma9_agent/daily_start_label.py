@@ -105,4 +105,17 @@ def verified_start_rows(layout, rows: Sequence[Mapping[str, Any]], expected_cost
     return clean
 
 
-__all__ = ["start_label_bounds", "verified_start_rows"]
+def is_ticket_icon_noise(icon: tuple[int, int], fields, row: Mapping[str, Any], text: str) -> bool:
+    """True only for a single-digit OCR artifact on the ticket icon or low-conf Pass badge left of it."""
+    if not re.fullmatch(r"[0-9]", text):
+        return False
+    x, y = icon
+    bx, by, w, h = row["box"]
+    if (bx + w <= fields[0][0] and abs(bx + w / 2.0 - x) <= 4 and abs(by + h / 2.0 - y) <= 5
+            and 12 <= w <= 44 and 12 <= h <= 44):
+        return True
+    return (bx + w <= x - 18 and float(row.get("confidence", 0)) < 0.25
+            and abs(by + h / 2.0 - y) <= 10 and w <= 32 and h <= 32)
+
+
+__all__ = ["is_ticket_icon_noise", "start_label_bounds", "verified_start_rows"]
