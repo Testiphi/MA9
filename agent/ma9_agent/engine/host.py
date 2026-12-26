@@ -20,7 +20,7 @@ from ..mp_event_screen import LIMITS
 from ..mp_stats import parse_top_bar_currencies
 from ..selection_runtime import frame_of, ocr_roi, read_ocr_region
 from ..viewport import full_frame_roi
-from .campaign import Campaign, Plan, game_day
+from .campaign import Campaign, Plan, SystemClock, game_day
 from .classic_selection import (advance_classic_fuel, build_classic_strategy_and_ranks, choose_classic_car,
                                 switch_detail_touchdrive_on)
 from .daily_flow import DailyJob, Hooks, Played
@@ -72,7 +72,7 @@ class Host:
         self.root, self.data_root = session_roots(context, Path(root))
         self.folder = Path(folder or self.data_root / "debug/engine")
         self.registry = registry
-        self.clock = make_host_clock(context, self.stopping)
+        self.clock = make_host_clock(context, self.stopping, clock_cls=SystemClock)
         self.journal = Journal(self.folder / "journal.jsonl", log)
         self.ledger = StartLedger(self.folder / "starts.jsonl", self.clock.wall)
         self.catalog = registry.catalog_for(
@@ -236,7 +236,8 @@ class RaceHost:
             done = run_td_strategy_race(
                 host.context, doc, hud_reader=reader, enable_aerial_guard=True, smart_drive_fallback=True,
                 join_in_progress=joining, max_duration_s=self.max_race_s, start_timeout_s=75.0, on_enter=entered,
-                verify_settlement=True, capture_fn=host.capture, sleep=host.clock.sleep, monotonic=host.clock.monotonic,
+                verify_settlement=True, capture_fn=host.capture, sleep=host.clock.sleep,
+                monotonic=getattr(host.clock, "monotonic", time.monotonic),
                 on_hud_gap=lambda frame: self._overlay.gap(frame, host.capture, self._gap))
         finally:
             self._overlay.restore()

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from datetime import date
 from dataclasses import dataclass, field
+import time
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Callable, Mapping
 
@@ -262,7 +263,7 @@ class LootHost:
                 verify_settlement=True,
                 capture_fn=self.host.capture,
                 sleep=self.host.clock.sleep,
-                monotonic=self.host.clock.monotonic,
+                monotonic=getattr(self.host.clock, "monotonic", time.monotonic),
                 on_hud_gap=lambda frame: self._overlay.gap(frame, self.host.capture, self._gap),
             )
         finally:

@@ -44,13 +44,15 @@ def is_input_channel_ready(context: Any) -> bool:
     return True if probe is None else bool(probe())
 
 
-def make_host_clock(context: Any, stopping: Callable[[], bool]) -> SystemClock:
-    """Construct a ``SystemClock`` honoring optional host pause-wait and suspended-time hooks."""
+def make_host_clock(context: Any, stopping: Callable[[], bool], *, clock_cls: Any = SystemClock) -> Any:
+    """Construct a ``SystemClock`` honoring optional host pause-wait, suspended-time, and test mocks."""
+    if clock_cls is not SystemClock:
+        return clock_cls(stopping)
     pause_wait = getattr(context, "pause_wait_fn", None)
     if not callable(pause_wait):
         pause_wait = getattr(getattr(context, "port", None), "_pause_wait_fn", None)
     suspended_fn = getattr(context, "suspended_seconds_fn", None)
-    return SystemClock(
+    return clock_cls(
         stopping,
         pause_wait=pause_wait if callable(pause_wait) else None,
         suspended_seconds=suspended_fn if callable(suspended_fn) else None,
