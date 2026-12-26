@@ -29,6 +29,7 @@ from .mp_flow import MULTIPLAYER
 from .mp_pages import build_car_detail_page_pack, build_multiplayer_page_pack
 from .page_pack import PagePack, compose_page_packs
 from .recovery import HOUR
+from .weekend_pages import build_weekend_rewards_page_pack
 
 MINUTE = 60.0
 
@@ -204,6 +205,7 @@ def _mp_packs(root: Path | None, read_line, read_part) -> tuple[PagePack, ...]:
         build_common_page_pack(root=root, read_line=read_line),
         build_car_detail_page_pack(root=root, read_line=read_line, read_part=read_part),
         build_multiplayer_page_pack(root=root),
+        build_weekend_rewards_page_pack(root=root, read_line=read_line),
         build_daily_loot_page_pack(root=root, read_line=read_line, data_root=_ACTIVE_DATA_ROOT.get()),
     )
 

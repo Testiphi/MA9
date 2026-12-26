@@ -221,7 +221,7 @@ class LootHost:
         if seen.page in ("solo_result", "standings"):
             t = seen.facts.get("race_time")
             return f"receipt:time:{t}" if t else "receipt:solo"
-        if seen.page in ("rewards", "offer"):
+        if seen.page in ("rewards", "offer", "triple_offer"):
             return "receipt:rewards"
         return seen.page if seen.page in _DRIVE_BREAKS else None
 

@@ -84,6 +84,8 @@ _CONTINUE_ROI = AnchorRoi("continue_btn", (940, 608, 1245, 694), "right", "botto
 _START_ROI = AnchorRoi("start_btn", (988, 610, 1228, 690), "right", "bottom")
 _RESULT_HDR_ROI = AnchorRoi("result_header", (12, 36, 495, 162), "left", "top")
 _RESULT_COINS_ROI = AnchorRoi("result_coins", (52, 464, 222, 576), "left", "bottom")
+_OFFER_BANNER_ROI = AnchorRoi("offer_banner", (516, 206, 792, 272), "center", "center")
+_OFFER_AD_ROI = AnchorRoi("offer_ad_btn", (982, 496, 1164, 572), "right", "bottom")
 
 
 PAGE_ROI_TABLE: Mapping[str, PageRoiSet] = {
@@ -159,11 +161,29 @@ PAGE_ROI_TABLE: Mapping[str, PageRoiSet] = {
     "rewards": PageRoiSet("rewards", (
         _RESULT_HDR_ROI,
         _RESULT_COINS_ROI,
+        _OFFER_BANNER_ROI,
+        _OFFER_AD_ROI,
         _CONTINUE_ROI,
     )),
     "offer": PageRoiSet("offer", (
         _RESULT_HDR_ROI,
         _RESULT_COINS_ROI,
+        _OFFER_BANNER_ROI,
+        _OFFER_AD_ROI,
+        _CONTINUE_ROI,
+    )),
+    "triple_offer": PageRoiSet("triple_offer", (
+        _RESULT_HDR_ROI,
+        _RESULT_COINS_ROI,
+        _OFFER_BANNER_ROI,
+        AnchorRoi("triple_payout", (505, 474, 880, 566), "center", "center"),
+        _OFFER_AD_ROI,
+        _CONTINUE_ROI,
+    )),
+    "weekend_reward_card": PageRoiSet("weekend_reward_card", (
+        AnchorRoi("reward_card_hdr", (48, 18, 620, 200), "left", "top"),
+        AnchorRoi("reward_card_center", (460, 210, 820, 515), "center", "center"),
+        AnchorRoi("reward_card_rank", (56, 598, 412, 692), "left", "bottom"),
         _CONTINUE_ROI,
     )),
     "menu": PageRoiSet("menu", (

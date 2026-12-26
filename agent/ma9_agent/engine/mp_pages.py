@@ -107,7 +107,14 @@ def hub(obs: Observation):
         **_home_tab_controls(obs, exclude=("多人",)),
         **{name: card for name, card in cards.items() if isinstance(card, Control)},
     }
-    return PageRead((title.text, title.point[0] // 12, closed), dict(obs.once(_wallet), closed=shut), controls)
+    from .weekend_pages import detect_weekend_hub_claim
+
+    claim_info = detect_weekend_hub_claim(obs) if Event.WEEKEND.value in shut else None
+    facts = dict(obs.once(_wallet), closed=shut)
+    if claim_info is not None:
+        facts["weekend_claim_ready"] = True
+        facts["weekend_claim_point"] = claim_info["point"]
+    return PageRead((title.text, title.point[0] // 12, closed), facts, controls)
 
 
 def lobby(obs: Observation, root: Path | None = None):
@@ -344,17 +351,21 @@ def build_multiplayer_page_pack(root: Path | None = None) -> PagePack:
 
 _CANONICAL_MP_ORDER: tuple[str, ...] = (
     "home", "hub", "garage", "menu", "matching", "loading", "race", "standings", "solo_result",
-    "rewards", "offer", "league_change", "conflict", "connection_error", "server_error", "pause",
-    "purchase", "notice", "detail", "receipt", "reveal", "lobby", "series", "promotion", "dynamic_reward",
+    "rewards", "offer", "triple_offer", "league_change", "conflict", "connection_error", "server_error", "pause",
+    "purchase", "notice", "detail", "receipt", "reveal", "lobby", "series", "promotion", "weekend_reward_card",
+    "dynamic_reward",
 )
 
 
 def multiplayer_pages(root: Path | None = None, read_line=None, read_part=None) -> tuple[PageSpec, ...]:
     """Assemble the complete page tuple while preserving exact PageCatalog evaluation order."""
+    from .weekend_pages import build_weekend_rewards_page_pack
+
     merged = {spec.name: spec for spec in merge_page_specs((
         build_common_page_pack(root=root, read_line=read_line),
         build_car_detail_page_pack(root=root, read_line=read_line, read_part=read_part),
         build_multiplayer_page_pack(root=root),
+        build_weekend_rewards_page_pack(root=root, read_line=read_line),
     ))}
     ordered = [merged.pop(name) for name in _CANONICAL_MP_ORDER if name in merged]
     return tuple(ordered + list(merged.values()))

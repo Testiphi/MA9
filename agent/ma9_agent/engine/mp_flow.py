@@ -396,9 +396,30 @@ def claim_dynamic_reward(run, now):
     return Press("确认" if now.facts.get("selected") is not None else "选择", Effect.CONTINUE)
 
 
+def decline_triple_offer(run, now):
+    """Record result values on the X3 overlay; wait while fading, then dismiss via ``错失机会`` only."""
+    if run.race:
+        run.memo.result.update({k: v for k, v in now.facts.items()
+                                if k in ("coins_earned", "finish_rank", "race_time") and v is not None})
+        run.saw(L.FINISHED)
+    controls = now.read.controls if now.read is not None else {}
+    return Press("错失机会", Effect.DISMISS) if "错失机会" in controls else Wait("triple_offer_fading")
+
+
+def claim_weekend_reward_card(run, now):
+    """Claim or continue a verified free post-race Weekend/Series reward card."""
+    controls = now.read.controls if now.read is not None else {}
+    if "领取" in controls:
+        return Press("领取", Effect.CONTINUE)
+    if "继续" in controls:
+        return Press("继续", Effect.CONTINUE)
+    return Wait("reward_card_settling")
+
+
 RESULTS = dict(standings=result("继续", Effect.CONTINUE), rewards=result("继续", Effect.CONTINUE),
-               offer=result("错失机会", Effect.DISMISS), receipt=press("继续", Effect.CONTINUE),
-               promotion=press("领取", Effect.CONTINUE), dynamic_reward=claim_dynamic_reward)
+               offer=result("错失机会", Effect.DISMISS), triple_offer=decline_triple_offer,
+               receipt=press("继续", Effect.CONTINUE), promotion=press("领取", Effect.CONTINUE),
+               weekend_reward_card=claim_weekend_reward_card, dynamic_reward=claim_dynamic_reward)
 BUSY = dict(race=busy, matching=busy, loading=busy)
 MENUS = ("home", "hub", "lobby", "series", "garage", "detail")
 SETTLE_EFFECTS = F({Effect.CONTINUE, Effect.DISMISS})

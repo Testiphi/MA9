@@ -235,7 +235,7 @@ class RaceHost:
             return "receipt:time:" + str(seen.facts["race_time"])
         if seen.page == "solo_result":
             return "receipt:solo"
-        if seen.page in ("rewards", "offer"):
+        if seen.page in ("rewards", "offer", "triple_offer"):
             return "receipt:rewards"
         return seen.page if seen.page in _DRIVE_BREAKS else None
 
