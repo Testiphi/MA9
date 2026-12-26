@@ -76,3 +76,20 @@ def filter_daily_gallery_rows(rows, frame):
     rows = daily_loot_bg_risk_rows(rows, frame)
     rows = auto_claim_footnote_rows(rows, frame)
     return daily_tile_art_glyph_rows(rows, frame)
+
+
+def pulsed_detail_ticket_digit(patch, template, bounds) -> bool:
+    """Confirm a detail Start ticket numeral during the bright lime-to-white button pulse."""
+    import cv2
+
+    a, b, r, d = bounds
+    original, expected = patch[b:d, a:r], template[b:d, a:r]
+    if original.size == 0 or int(original.max()) - int(original.min()) < 24:
+        return False
+    if (cv2.matchTemplate(patch, template, cv2.TM_CCOEFF_NORMED).item() < 0.985
+            or cv2.matchTemplate(original, expected, cv2.TM_CCOEFF_NORMED).item() < 0.98):
+        return False
+    pb, pg, pr = (patch[:, :, i].astype(float) for i in range(3))
+    pulse_bg = (pb >= 18) & (pg >= 235) & (abs(pr - 195 - (pb - 18) * 60 / 237) <= 18)
+    return bool(pulse_bg.size and float(pulse_bg.mean()) >= 0.45)
+

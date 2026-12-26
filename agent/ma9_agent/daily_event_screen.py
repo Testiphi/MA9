@@ -668,19 +668,19 @@ def clipped_ford_plate(frame, directory, x, y):
             return left, y
 
 
-def _ticket_digit(frame, patch, template, bounds, *, padded=None):
+def _ticket_digit(frame, patch, template, bounds, *, padded=None, detail=False):
     """Keep the original pixel gate. A cast screen also needs two shape proofs.
 
     Projection can change both the channel ceiling and edge sharpness. Only a
     measured display cast permits a second comparison at the SAME position.
     Never search for a different numeral inside a matched ticket.
     """
+    from .daily_gallery_art import pulsed_detail_ticket_digit
     from .vision import align_control_prefix, control_pixels
-
     a, b, r, d = bounds
     original = patch[b:d, a:r]
     expected = template[b:d, a:r]
-    if cv2.absdiff(original, expected).mean() < 11:
+    if cv2.absdiff(original, expected).mean() < 11 or (detail and pulsed_detail_ticket_digit(patch, template, bounds)):
         return True
     corrected = control_pixels(frame, patch)
     if corrected is patch or cv2.matchTemplate(original, expected, cv2.TM_CCOEFF_NORMED).item() < .96:
@@ -734,7 +734,7 @@ def ticket_cost(frame, directory, detail=False):
                 box = (99, 12, 118, 42) if detail else (32, 5, 49, 30)
                 a, b, r, d = (round(v * scale) for v in box)
                 padded = (crop[y-1:y+h+1, x-1:x+w+1] if tall and x and y else None)
-                if _ticket_digit(canvas, crop[y:y+h, x:x+w], template, (a, b, r, d), padded=padded):
+                if _ticket_digit(canvas, crop[y:y+h, x:x+w], template, (a, b, r, d), padded=padded, detail=detail):
                     found.add(n)
     return found.pop() if len(found) == 1 else None
 
