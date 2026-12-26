@@ -183,14 +183,14 @@ PAGE_ROI_TABLE: Mapping[str, PageRoiSet] = {
     # deliberately excluding decorative tile artwork corners where '¥' is hallucinated.
     "daily_gallery": PageRoiSet("daily_gallery", (
         WALLET_ROI,
-        AnchorRoi("gallery_title", (48, 64, 670, 326), "left", "top", ultrawide_stretch=True),
+        AnchorRoi("gallery_title", (48, 64, 670, 326), "left", "top", ultrawide_stretch=True, ultrawide_pad=(48, 0, 0, 0)),
         AnchorRoi("gallery_featured", (1040, 116, 1266, 290), "right", "center", ultrawide_stretch=True),
-        AnchorRoi("gallery_card_tickets", (8, 454, 1272, 515), "stretch", "bottom"),
+        AnchorRoi("gallery_card_tickets", (8, 454, 1272, 515), "stretch", "bottom", ultrawide_pad=(0, 36, -96, 8)),
         AnchorRoi("gallery_enter", (80, 624, 1200, 704), "stretch", "bottom"),
     )),
     "loot_hub": PageRoiSet("loot_hub", (
         WALLET_ROI,
-        AnchorRoi("loot_hub_header", (48, 96, 380, 232), "left", "top", ultrawide_stretch=True),
+        AnchorRoi("loot_hub_header", (48, 96, 380, 232), "left", "top", ultrawide_stretch=True, ultrawide_pad=(16, 0, 0, 0)),
         AnchorRoi("loot_hub_tabs", (760, 162, 1160, 260), "right", "top", ultrawide_stretch=True),
         AnchorRoi("loot_hub_play", (965, 616, 1235, 704), "right", "bottom"),
     )),

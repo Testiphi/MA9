@@ -35,7 +35,7 @@ from .vision import control_pixels
 from .navigation import _home_icon, navigation_template
 from .ocr_regions import ink_components, verified_lines
 from .popup_vision import find_modal_pink_close_x, season_hero_art, season_welcome_notice
-from .screen_evidence import Evidence, center, compact, confidence, merged, only
+from .screen_evidence import Evidence, back_arrow_point, center, compact, confidence, merged, only
 from .screen_risk import CRITICAL, PRICE_OR_CONFIRMATION, SPEND, risk_words, spend_text, store_grid
 from .season_entry import is_mp_weekend_showdown, match_catalog_car
 from .td_hud_reader import is_race_hud_alive
@@ -436,7 +436,7 @@ def _locate_top_bar_anchors(
 
     # 5. Top-left `<` back arrow anchor when detected
     if has_back:
-        anchors["escape:back_arrow"] = [left+38, 28]
+        anchors["escape:back_arrow"] = list(back_arrow_point(canvas) or [left+96, 34]) if layout.is_ultrawide else [left+38, 28]
     return anchors
 
 

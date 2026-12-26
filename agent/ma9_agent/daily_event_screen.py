@@ -252,7 +252,7 @@ def _template(directory, name):
 
 def _tall_scales(frame):
     fh, fw = (int(frame.shape[0]), int(frame.shape[1])) if getattr(frame, "ndim", 0) >= 2 else (720, 1280)
-    return (1.0, 1.15, 1.18) if (fh <= 730 and fw > 1320) else template_scales(fh, rounded=True)
+    return (1.0, 1.15, 1.18, 1.22, 1.25) if (fh <= 730 and fw > 1320) else template_scales(fh, rounded=True)
 
 
 @lru_cache(maxsize=128)
@@ -377,10 +377,13 @@ def selected_loot(frame, text, images, *, minimum=0.):
     tall = layout.canvas_height > 730
     dy = layout.extra_height // 2
     rect = (80, 110, 410, 210+dy) if tall else ((90, 115, 450, 210) if layout.is_ultrawide else (90, 115, 380, 192+dy))
+    search_rect = layout.bounds_ltrb_to_canvas(rect, "left")
+    if layout.is_ultrawide:
+        search_rect = (min(max(0, layout.active_left + rect[0]), search_rect[0]), *search_rect[1:])
     threshold = max(minimum, .86 if tall else .90)
     try:
         peak = template_peak(frame, images/"daily_loot", "free",
-                             layout.bounds_ltrb_to_canvas(rect, "left"), unique_above=threshold)
+                             search_rect, unique_above=threshold)
     except AmbiguousTemplate as exc:
         raise RuntimeError("ambiguous card") from exc
     except (OSError, ValueError, cv2.error) as exc:
@@ -518,7 +521,11 @@ def selected_claim_tile(frame, words, directory, point, badge):
 
 
 def gallery_ticket(frame, directory):
-    rect = layout_of_frame(frame).bounds_ltrb_to_canvas((1020, 68, 1155, 166 if layout_of_frame(frame).is_ultrawide else 152), "right")
+    layout = layout_of_frame(frame)
+    rect = layout.bounds_ltrb_to_canvas(
+        (1020, 68, 1155, 166 if layout.is_ultrawide else 152), "right",
+        expand_right_for_inset=layout.safe_inset_right if layout.is_ultrawide else 0,
+    )
     return match(frame, directory, "tickets", rect, .85)
 
 
@@ -1974,12 +1981,7 @@ def loot_badge_ocr_frame(frame, box, *, split_edge=False):
 
 
 def locate_loot_tile_points(frame, rows, directory, *, diag=None):
-    """Locate unselected zero-cost Daily Car Loot cards as exact ``(cx, cy)`` points.
-
-    Uses countdown-anchored search first, then falls back to full lower-half image matching
-    with ``promo_loot_card.png`` + relative zero-ticket badge verification so neither slot
-    order nor ``center`` vs ``bottom`` vertical anchoring on 16:10/3:2/20:9 is hardcoded.
-    """
+    """Locate unselected zero-cost Daily Car Loot cards as exact ``(cx, cy)`` points."""
     canvas, layout = try_to_height_720p(frame)
     if canvas is None:
         return []
@@ -1991,11 +1993,10 @@ def locate_loot_tile_points(frame, rows, directory, *, diag=None):
     centers = list(timed_centers(canvas))
     if isinstance(diag, dict):
         diag.update(centers=len(centers), card_hit=0, cost_text=None, zero_badge=0)
-    def verified_badge(cx, cy):
-        rect = (cx + int(42 * ratio), cy - int(96 * ratio),
-                cx + int(cost_rx * ratio), cy - int(44 * ratio))
-        # Card and badge can retain their native size even on a taller canvas.
-        area = (cx + 22, cy - round(104 * ratio), cx + round(102 * ratio), cy - 42)
+
+    def verified_badge(cx, cy, *, scale=ratio):
+        rect = (cx + int(42 * scale), cy - int(96 * scale), cx + int(cost_rx * scale), cy - int(44 * scale))
+        area = (cx + 22, cy - round(104 * scale), cx + round(102 * scale), cy - 42)
         try:
             matches = [template_peak(canvas, directory, name, area, unique_above=badge_thr)
                        for name in ("promo_free_ticket", "promo_loot_zero")]
@@ -2006,17 +2007,12 @@ def locate_loot_tile_points(frame, rows, directory, *, diag=None):
             return False
         badge = max(hits, key=lambda m: m.score, default=None)
         if badge:
-            # Include all prior vetoes plus the actual ticket and shield. Rounding a
-            # scaled card offset alone can put the top OCR line one pixel outside.
             x, y, w, h = badge.box
             rect = (min(rect[0], x), min(rect[1], y-h), max(rect[2], x+w+h), max(rect[3], y+h))
         words = region(rows, rect, 0)
         separated = _notification_above_zero(canvas, words, badge, (cx, cy))
         if (not separated and canvas_h > 730 and len(hits) == 2 and min(m.score for m in hits) >= .90
                 and len(words) in (2, 3) and words[0][2] in ("0", "!")):
-            # On a tall display the small ticket may round to a different
-            # template scale than the card. Re-anchor only the shield using
-            # the unique card artwork. Never enlarge the glyph tolerance.
             try:
                 art = template_peak(canvas, directory, "promo_loot_card",
                                     (60, 470, canvas_w-60, canvas_h-10), unique_above=.88)
@@ -2040,28 +2036,27 @@ def locate_loot_tile_points(frame, rows, directory, *, diag=None):
     for x in centers:
         if not 120 <= x <= canvas_w - 130:
             continue
-        card_pt = match(canvas, directory, "promo_loot_card",
-                        (x - int(62 * ratio), int(505 * ratio), x + int(62 * ratio), int(640 * ratio)), .88)
-        if not card_pt:
+        card_hit = template_peak(canvas, directory, "promo_loot_card",
+                                 (x - int(62 * ratio), int(505 * ratio), x + int(62 * ratio), int(640 * ratio)))
+        if not card_hit or card_hit.score < .88:
             continue
-        cx, cy = card_pt
-        if not verified_badge(cx, cy):
-            continue
-        found.append((x if ratio == 1.0 else cx, 570 + dy if ratio == 1.0 else cy))
+        cx, cy = card_hit.center
+        card_scale = card_hit.scale if (canvas_h <= 730 and layout.is_ultrawide) else ratio
+        if verified_badge(cx, cy, scale=card_scale):
+            found.append((x if card_scale == 1.0 else cx, 570 + dy if card_scale == 1.0 else cy))
     if found:
         return found
 
-    # Direct image fallback across the full lower half (covers slot #1/#2/#3/... and
-    # any vertical anchoring or card scaling on 16:10 / 3:2 / 20:9).
-    strip = (60, 470, max(61, canvas_w - 60), max(471, canvas_h - 10))
-    hit = _unique_template_match(canvas, directory, "promo_loot_card", strip, .88)
-    if not hit:
+    strip = (60, 440 if layout.is_ultrawide else 470, max(61, canvas_w - 60), max(471, canvas_h - 10))
+    try:
+        card_hit = template_peak(canvas, directory, "promo_loot_card", strip, unique_above=.88)
+    except AmbiguousTemplate:
         return []
-    cx, cy = hit
-    if not 120 <= cx <= canvas_w - 130:
-        return []
-    if verified_badge(cx, cy):
-        return [(cx, cy)]
+    if card_hit and card_hit.score >= .88:
+        cx, cy = card_hit.center
+        card_scale = card_hit.scale if (canvas_h <= 730 and layout.is_ultrawide) else ratio
+        if 120 <= cx <= canvas_w - 130 and verified_badge(cx, cy, scale=card_scale):
+            return [(cx, cy)]
     return []
 
 

@@ -241,7 +241,7 @@ class _BoundedJob:
             self.terminal_result = "round_limit"
             return Outcome("finished", "goal", outcome.state, facts=outcome.facts)
         if not self.wait_when_parked and outcome.result in (
-            "empty", "closed", "goal", "guarded", "league_out_of_scope", "cycle_withheld"
+            "empty", "closed", "goal", "guarded", "league_out_of_scope", "cycle_withheld", "missing"
         ):
             return Outcome("finished", "goal", outcome.state, facts=outcome.facts)
         return outcome

@@ -4,11 +4,58 @@ import com.chaquo.python.Python
 import com.ma9.host.capture.FRAME_TIMEOUT_MS
 import com.ma9.host.capture.PAGE_FRAME_TIMEOUT_MS
 import com.ma9.host.capture.ScreenCaptureManager
-import com.ma9.host.input.InputBackend
 import com.ma9.host.input.DualInputRouter
-import com.ma9.host.input.ShizukuInputBackend
+import com.ma9.host.input.InputBackend
 import com.ma9.host.ocr.RapidOcrEngine
 import org.json.JSONObject
+
+/**
+ * Privileged game lifecycle operations exposed by ShizukuInputBackend (and test fakes).
+ */
+internal interface GameLifecyclePort {
+    fun inspectCurrentGame(): String
+    fun closeCurrentGame(): Boolean
+    fun reopenSameGame(): Boolean
+}
+
+/**
+ * Separates frame-bound game inspection/close from post-close reopen:
+ * after [closeCurrentGame] force-stops a landscape game, Android returns to a portrait
+ * launcher so [ScreenCaptureManager.isCaptureCurrent] flips false. [reopenSameGame]
+ * therefore skips the orientation-sensitive capture check while still enforcing
+ * [requiresInput], non-stopping/non-paused state, [InputBackend.isReady], and
+ * [com.ma9.host.input.BoundGameClient.reopen]'s foreground safe-surface check.
+ */
+internal class GameLifecycleGate(
+    private val requiresInput: Boolean,
+    private val inputBackend: InputBackend,
+    private val mayInput: () -> Boolean,
+    private val waitIfPausedOrStopping: () -> Boolean = EmergencyStopBus::waitIfPausedOrStopping,
+    private val isStopping: () -> Boolean = EmergencyStopBus::isStopping,
+) {
+    private fun lifecyclePort(): GameLifecyclePort? = when (inputBackend) {
+        is DualInputRouter -> inputBackend.shizuku as? GameLifecyclePort
+        is GameLifecyclePort -> inputBackend
+        else -> null
+    }
+
+    fun inspectCurrentGame(): String {
+        if (!inputBackend.isReady() || !mayInput()) return ""
+        return lifecyclePort()?.inspectCurrentGame().orEmpty()
+    }
+
+    fun closeCurrentGame(): Boolean {
+        if (!inputBackend.isReady() || !mayInput()) return false
+        return lifecyclePort()?.closeCurrentGame() == true
+    }
+
+    fun reopenSameGame(): Boolean {
+        if (!requiresInput || isStopping() || waitIfPausedOrStopping() || !inputBackend.isReady()) {
+            return false
+        }
+        return lifecyclePort()?.reopenSameGame() == true
+    }
+}
 
 /**
  * Chaquopy bridge connecting Kotlin host services to ma9_agent.android_host.
@@ -95,18 +142,17 @@ class PythonBridge(
             else inputBackend
         }
 
-        private fun gamePort(): ShizukuInputBackend? {
-            if (!inputBackend.isReady() || !mayInput()) return null
-            return when (inputBackend) {
-                is DualInputRouter -> inputBackend.shizuku as? ShizukuInputBackend
-                is ShizukuInputBackend -> inputBackend
-                else -> null
-            }
-        }
+        private val gameGate = GameLifecycleGate(
+            requiresInput = requiresInput,
+            inputBackend = inputBackend,
+            mayInput = ::mayInput,
+            waitIfPausedOrStopping = ::waitIfPausedOrStopping,
+            isStopping = ::isStopping,
+        )
 
-        fun inspectCurrentGame(): String = gamePort()?.inspectCurrentGame().orEmpty()
-        fun closeCurrentGame(): Boolean = gamePort()?.closeCurrentGame() == true
-        fun reopenSameGame(): Boolean = gamePort()?.reopenSameGame() == true
+        fun inspectCurrentGame(): String = gameGate.inspectCurrentGame()
+        fun closeCurrentGame(): Boolean = gameGate.closeCurrentGame()
+        fun reopenSameGame(): Boolean = gameGate.reopenSameGame()
 
         fun tap(x: Int, y: Int, contact: Int): Boolean {
             val backend = frameBackend() ?: return false

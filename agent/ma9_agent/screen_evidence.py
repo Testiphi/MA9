@@ -25,45 +25,72 @@ def score_integer(text: str, *, lo: int, hi: int) -> int | None:
     return value if lo <= value <= hi else None
 
 
-def back_arrow(frame):
-    """The dark chevron on the white top-left corner. Never sufficient to authorize a tap."""
+def _ultrawide_back_centroid(canvas, base_x: int) -> tuple[int, int] | None:
+    import numpy as np
+    from .vision import control_pixels
+
+    if canvas.shape[0] < 60 or base_x < 0 or canvas.shape[1] < base_x + 152:
+        return None
+    wide = control_pixels(canvas, canvas[:60, base_x + 21:base_x + 152])
+    if (wide.min(axis=2) > 215).mean() <= .88:
+        return None
+    dark = wide[14:54, 65:105].max(axis=2) < 100
+    ys, xs = np.where(dark)
+    if not (30 <= len(xs) <= 450):
+        return None
+    tx = int(xs.min())
+    mid_y = int(round(float(ys.mean())))
+    has_tip = bool(dark[max(0, mid_y - 4):min(40, mid_y + 5), tx:min(40, tx + 6)].any())
+    arm_x0, arm_x1 = min(39, tx + 8), min(40, tx + 20)
+    has_upper = bool(dark[max(0, mid_y - 18):max(0, mid_y - 6), arm_x0:arm_x1].any())
+    has_lower = bool(dark[min(40, mid_y + 7):min(40, mid_y + 19), arm_x0:arm_x1].any())
+    if not (has_tip and has_upper and has_lower):
+        return None
+    return base_x + 21 + 65 + int(round(float(xs.mean()))), 14 + mid_y
+
+
+def back_arrow_point(frame) -> tuple[int, int] | None:
+    """Return the verified canvas center of the top-left white `<` back button, or None."""
     from .viewport import try_to_height_720p
+    from .vision import control_pixels
 
     canvas, layout = try_to_height_720p(frame)
     if canvas is not None:
         x0 = max(0, min(canvas.shape[1] - 58, round(layout.x_to_canvas(0, "left"))))
-        corner = canvas[:48, x0:x0 + 58]
-    else:
-        corner = frame[:48, :58]
+        corner_xs = [x0]
+        if layout.is_ultrawide and layout.active_left != x0:
+            corner_xs.append(max(0, min(canvas.shape[1] - 58, layout.active_left)))
+        for cx0 in corner_xs:
+            corner = canvas[:48, cx0:cx0 + 58]
+            if corner.shape[0] < 48 or corner.shape[1] < 58:
+                continue
+            c = control_pixels(canvas, corner)
+            if ((c.min(axis=2) > 215).mean() > .90 and all(
+                (c[y:y+4, x:x+4].max(axis=2) < 100).mean() > .20
+                for x, y in ((32, 28), (42, 16), (42, 40)))):
+                return cx0 + 40, 30
+        if layout.is_ultrawide and canvas.shape[0] >= 60:
+            al = max(0, layout.active_left)
+            bases = [al] if al == x0 else [al, x0, *range(al + 8, x0, 8)]
+            for bx in bases:
+                pt = _ultrawide_back_centroid(canvas, bx)
+                if pt is not None:
+                    return pt
+        return None
+    corner = frame[:48, :58]
     if corner.shape[0] < 48 or corner.shape[1] < 58:
-        return False
-    from .vision import control_pixels
-
-    # A warm projection may lower all blue values. Only the visual control
-    # uses a measured white point; OCR and risk inspection retain the raw frame.
-    corner = control_pixels(canvas, corner)
-    if ((corner.min(axis=2) > 215).mean() > .90 and all(
-        (corner[y:y+4, x:x+4].max(axis=2) < 100).mean() > .20
+        return None
+    c = control_pixels(None, corner)
+    if ((c.min(axis=2) > 215).mean() > .90 and all(
+        (c[y:y+4, x:x+4].max(axis=2) < 100).mean() > .20
         for x, y in ((32, 28), (42, 16), (42, 40)))):
-        return True
-    if canvas is not None and layout.is_ultrawide and canvas.shape[0] >= 60 and canvas.shape[1] >= x0 + 152:
-        import numpy as np
+        return 40, 30
+    return None
 
-        wide = control_pixels(canvas, canvas[:60, x0 + 21:x0 + 152])
-        if (wide.min(axis=2) > 215).mean() <= .88:
-            return False
-        dark = wide[14:54, 65:105].max(axis=2) < 100
-        ys, xs = np.where(dark)
-        if not (30 <= len(xs) <= 450):
-            return False
-        tx = int(xs.min())
-        mid_y = int(round(float(ys.mean())))
-        has_tip = bool(dark[max(0, mid_y - 4):min(40, mid_y + 5), tx:min(40, tx + 6)].any())
-        arm_x0, arm_x1 = min(39, tx + 8), min(40, tx + 20)
-        has_upper = bool(dark[max(0, mid_y - 18):max(0, mid_y - 6), arm_x0:arm_x1].any())
-        has_lower = bool(dark[min(40, mid_y + 7):min(40, mid_y + 19), arm_x0:arm_x1].any())
-        return has_tip and has_upper and has_lower
-    return False
+
+def back_arrow(frame):
+    """The dark chevron on the white top-left corner. Never sufficient to authorize a tap."""
+    return back_arrow_point(frame) is not None
 
 
 _HOME_TEMPLATE_CACHE: dict[str, object] = {}

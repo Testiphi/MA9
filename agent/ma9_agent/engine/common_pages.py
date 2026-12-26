@@ -17,7 +17,7 @@ from ..mp_hub import home_neighbor_count
 from ..mp_result_screen import ResultObservation, clean_total_coins
 from ..mp_stats import parse_top_bar_currencies
 from ..popup_model import CommonPopupKind as Kind, PopupActionKind as Action
-from ..screen_evidence import back_arrow, center, compact, home_icon, navigation_template, only
+from ..screen_evidence import back_arrow, back_arrow_point, center, compact, home_icon, navigation_template, only
 from ..screen_risk import PRICE_OR_CONFIRMATION
 from ..td_hud_reader import is_race_hud_alive
 from ..track_recognizer import detect_mp_match_phase, mp_navigation_blocked
@@ -71,11 +71,11 @@ def _wallet(obs: Observation) -> dict:
 
 
 def _back(obs: Observation) -> dict[str, Control]:
-    if obs.frame is None or not back_arrow(obs.frame):
+    if obs.frame is None:
         return {}
-    layout = layout_of_frame(obs.frame)
-    pt = (96, 34) if layout.is_ultrawide else (40, 30)
-    point = layout.point_to_canvas(pt, "left", v_anchor="top")
+    point = back_arrow_point(obs.frame)
+    if point is None:
+        return {}
     return {"返回": _icon("返回", point, (50, 40))}
 
 

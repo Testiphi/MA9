@@ -11,6 +11,7 @@ import android.os.Looper
 import android.os.Process
 import com.ma9.host.BuildConfig
 import com.ma9.host.runtime.EmergencyStopBus
+import com.ma9.host.runtime.GameLifecyclePort
 import rikka.shizuku.Shizuku
 import rikka.sui.Sui
 import java.util.concurrent.CopyOnWriteArrayList
@@ -23,7 +24,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * via onBinderReceived(null, null)), surfaces exact permission/bind diagnostics, and
  * auto-binds ShizukuTouchUserService immediately upon grant or foreground resume.
  */
-class ShizukuInputBackend(context: Context) : InputBackend {
+class ShizukuInputBackend(context: Context) : InputBackend, GameLifecyclePort {
 
     companion object {
         const val REQUEST_CODE_SHIZUKU = 4109
@@ -443,9 +444,9 @@ class ShizukuInputBackend(context: Context) : InputBackend {
         }.getOrDefault(denied)
     }
 
-    fun inspectCurrentGame() = withGameService("") { it.inspectCurrentGame().orEmpty() }
-    fun closeCurrentGame() = withGameService(false) { it.closeCurrentGame() }
-    fun reopenSameGame() = withGameService(false) { it.reopenSameGame() }
+    override fun inspectCurrentGame() = withGameService("") { it.inspectCurrentGame().orEmpty() }
+    override fun closeCurrentGame() = withGameService(false) { it.closeCurrentGame() }
+    override fun reopenSameGame() = withGameService(false) { it.reopenSameGame() }
 
     override fun tap(x: Int, y: Int, contact: Int): Boolean {
         if (EmergencyStopBus.captureEpoch() < 0L) return false

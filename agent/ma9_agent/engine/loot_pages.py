@@ -49,13 +49,24 @@ def _removed_rows(original: tuple[dict, ...], filtered: list[dict] | tuple[dict,
     return [r for r in original if id(r) not in kept_ids]
 
 
+def _uw_left_bounds(layout, rect: tuple[int, int, int, int], *, v_anchor: str = "top") -> tuple[int, int, int, int]:
+    """Keep ultrawide left-anchored search left edge compatible with safe_inset_left=0..80."""
+    l, t, r, b = layout.bounds_ltrb_to_canvas(rect, "left", v_anchor=v_anchor)
+    if layout.is_ultrawide:
+        l = min(max(0, layout.active_left + rect[0]), l)
+    return l, t, r, b
+
+
 def _promo_banner_explained(obs: Observation, images: Path | None) -> list[dict]:
     """Explain non-interactive left recharge-promo banner on validated daily_gallery so seek_gallery can swipe."""
     if "限时充值奖励" not in obs.text or obs.frame is None:
         return []
     layout = layout_of_frame(obs.frame)
+    left_x = round(layout.x_to_canvas(40, "left"))
+    if layout.is_ultrawide:
+        left_x = min(max(0, layout.active_left + 40), left_x)
     banner_rect = (
-        round(layout.x_to_canvas(40, "left")),
+        left_x,
         round(layout.y_to_canvas(145, "top")),
         round(layout.x_to_canvas(760, "left")),
         round(layout.y_to_canvas(415, "center")),
@@ -234,8 +245,10 @@ def loot_hub(obs: Observation, *, root: Path | None = None, data_root: Path | No
     if images is not None:
         tall = layout.canvas_height > 730
         dy = layout.extra_height // 2
-        rect = layout.bounds_ltrb_to_canvas(
-            (130, 145, 395, 240 + dy) if tall else ((140, 155, 440, 240) if layout.is_ultrawide else (140, 155, 370, 230 + dy)), "left", v_anchor="top"
+        rect = _uw_left_bounds(
+            layout,
+            (130, 145, 395, 240 + dy) if tall else ((140, 155, 440, 240) if layout.is_ultrawide else (140, 155, 370, 230 + dy)),
+            v_anchor="top",
         )
         if not match_art(obs.frame, images / "daily_loot", "hub_zero", rect, .88 if tall else .94):
             return None
@@ -280,7 +293,7 @@ def loot_garage(obs: Observation, *, root: Path | None = None, data_root: Path |
     if images is not None:
         layout = layout_of_frame(obs.frame)
         dy = layout.extra_height // 2
-        rect = layout.bounds_ltrb_to_canvas((40, 60, 460 if layout.is_ultrawide else 375, 200 if layout.is_ultrawide else 185 + dy // 2), "left", v_anchor="top")
+        rect = _uw_left_bounds(layout, (40, 60, 460 if layout.is_ultrawide else 375, 200 if layout.is_ultrawide else 185 + dy // 2), v_anchor="top")
         if not match_art(obs.frame, images / "daily_loot", "garage", rect, .90):
             return None
     controls = {**_back(obs), **_home(obs, root)}
