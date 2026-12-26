@@ -99,7 +99,7 @@ def at_loot_hub(run: Run, now) -> Any:
         return Wait("hub_balance_unsteady")
     if "选车" not in (now.read.controls if now.read else {}):
         return Wait("loot_hub_button_unready")
-    if run.inputs > 0 and run.watched < 2.2:
+    if run.inputs > 0 and (run.clock.monotonic() - run.last_input_at) < 2.2:
         return Wait("waiting_loot_garage")
     run.memo.hub_seen = True
     return Press("选车", Effect.OPEN)

@@ -188,7 +188,7 @@ def at_lobby(run, now):
     if memo.goal.reached(facts):
         return Finish("goal", facts)
     # The session of a rotating series compares its introduction with the car list, so it opens the list itself.
-    if now.page == "lobby" and run.inputs > 0 and run.watched < 2.2:
+    if now.page == "lobby" and run.inputs > 0 and (run.clock.monotonic() - run.last_input_at) < 2.2:
         return Wait("waiting_mp_garage")
     return Press("选车", Effect.OPEN) if now.page == "lobby" else Go("choose")
 

@@ -43,6 +43,7 @@ class Run:
         self.day = game_day(engine.clock.wall())  # Whatever is looked up for the start is of this day, or it is too old.
         self.entered = 0.0
         self.inputs = 0       # Dispatched non-interrupt inputs within the current state visit.
+        self.last_input_at: float = float("-inf")
         self.state_visits = 0
         self.watched = 0.0    # Seconds in which every single frame led to the handler that is asked now, without a gap.
         self.idle_until = float("-inf")   # Until when this run knows that its start had not become a race yet.
@@ -281,6 +282,7 @@ class Engine:
                 return self._withheld(reason)
             run.entered = clock.monotonic()
             run.inputs = 0
+            run.last_input_at = float("-inf")
             run.state_visits += 1
             self.gateway.tracker.reset()
             self.journal("state", name=name, previous=previous)
@@ -369,6 +371,7 @@ class Engine:
         else:
             inputs += 1
             run.inputs = inputs
+            run.last_input_at = self.clock.monotonic()
         if decision.then:
             if interrupt is not None:
                 self._check_exit(now.page, interrupt, Go(decision.then))

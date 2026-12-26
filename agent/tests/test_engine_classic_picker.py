@@ -511,43 +511,50 @@ class ClassicSelectionDedupAndItalicFuelTests(unittest.TestCase):
             self.assertFalse(goal.reached({"league": "白金", "rating": 1883, "milestone": 34000, "rank": 9391}))
 
     def test_hub_and_lobby_budget_and_post_tap_wait_prevent_spam_taps(self):
-        from ma9_agent.engine.chart import Press, Wait
-        from ma9_agent.engine.loot_flow import LOOT_STATES, at_loot_hub
-        from ma9_agent.engine.mp_flow import CLASSIC, STATES, Goal, Round, at_lobby
+        from engine_kit import Rig, Screen, spec
+        from ma9_agent.engine.chart import Chart, Engine, Finish, State
+        from ma9_agent.engine.loot_flow import LOOT_STATES, LootRound
+        from ma9_agent.engine.mp_flow import CLASSIC, STATES, Goal, Round
 
         self.assertEqual(LOOT_STATES["hub"].budget.inputs, 6)
         self.assertEqual(STATES["lobby"].budget.inputs, 6)
 
-        # Loot hub: first tap immediate; second tap waits until watched >= 2.2s.
-        loot_now = SimpleNamespace(facts={}, read=SimpleNamespace(controls={"选车": object()}))
-        loot_run = SimpleNamespace(
-            purse=SimpleNamespace(read=lambda _f: (15514, 7204499)),
-            memo=SimpleNamespace(hub_seen=False),
-            inputs=0,
-            watched=0.0,
+        # 1) Real Engine + VirtualClock loop on LOOT_STATES["hub"]: 3 consecutive taps strictly >= 2.2s apart.
+        loot_taps: list[float] = []
+        loot_done = State("choose", run=lambda _r: Finish("ok"))
+        loot_chart = Chart("loot_hub_cooldown", "hub", {"hub": LOOT_STATES["hub"], "choose": loot_done})
+        loot_wallet = {"blue_tokens": 27969, "coins": 24135251}
+        rig1 = Rig(
+            [spec("loot_hub"), spec("loot_garage"), spec("detail"), spec("menu")],
+            lambda: Screen("loot_garage", loot_wallet) if len(loot_taps) >= 3 else Screen("loot_hub", loot_wallet, buttons=("比赛#选车",)),
         )
-        self.assertIsInstance(at_loot_hub(loot_run, loot_now), Press)
-        loot_run.inputs, loot_run.watched = 1, 0.8
-        self.assertIsInstance(at_loot_hub(loot_run, loot_now), Wait)
-        loot_run.watched = 2.3
-        self.assertIsInstance(at_loot_hub(loot_run, loot_now), Press)
+        self.addCleanup(rig1.close)
+        rig1.gateway._tap = lambda _x, _y: loot_taps.append(rig1.clock.monotonic()) or True
+        out1 = Engine(loot_chart, rig1.gateway, rig1.clock).run("daily.loot", LootRound(port=None))
+        self.assertEqual(out1.result, "ok")
+        self.assertEqual(len(loot_taps), 3)
+        self.assertGreaterEqual(loot_taps[1] - loot_taps[0], 2.2)
+        self.assertGreaterEqual(loot_taps[2] - loot_taps[1], 2.2)
 
-        # Classic lobby: same cooldown behavior after first tap.
-        mp_now = SimpleNamespace(
-            page="lobby",
-            facts={"series": CLASSIC, "league": "白金", "rating": 1883, "milestone": 34000, "rank": 9391},
+        # 2) Real Engine + VirtualClock loop on STATES["lobby"]: 3 consecutive taps strictly >= 2.2s apart.
+        mp_taps: list[float] = []
+        mp_done = State("choose", run=lambda _r: Finish("ok"))
+        mp_chart = Chart("mp_lobby_cooldown", "lobby", {"lobby": STATES["lobby"], "choose": mp_done})
+        lobby_facts = {
+            **loot_wallet, "series": CLASSIC, "league": "白金",
+            "rating": 1883, "milestone": 34000, "rank": 9391,
+        }
+        rig2 = Rig(
+            [spec("lobby"), spec("series"), spec("garage"), spec("detail"), spec("menu")],
+            lambda: Screen("garage", loot_wallet) if len(mp_taps) >= 3 else Screen("lobby", lobby_facts, buttons=("开始#选车",)),
         )
-        mp_run = SimpleNamespace(
-            purse=SimpleNamespace(read=lambda _f: (15514, 7204499)),
-            memo=Round(port=None, goal=Goal()),
-            inputs=0,
-            watched=0.0,
-        )
-        self.assertIsInstance(at_lobby(mp_run, mp_now), Press)
-        mp_run.inputs, mp_run.watched = 1, 1.0
-        self.assertIsInstance(at_lobby(mp_run, mp_now), Wait)
-        mp_run.watched = 2.3
-        self.assertIsInstance(at_lobby(mp_run, mp_now), Press)
+        self.addCleanup(rig2.close)
+        rig2.gateway._tap = lambda _x, _y: mp_taps.append(rig2.clock.monotonic()) or True
+        out2 = Engine(mp_chart, rig2.gateway, rig2.clock).run("classic", Round(port=None, goal=Goal()))
+        self.assertEqual(out2.result, "ok")
+        self.assertEqual(len(mp_taps), 3)
+        self.assertGreaterEqual(mp_taps[1] - mp_taps[0], 2.2)
+        self.assertGreaterEqual(mp_taps[2] - mp_taps[1], 2.2)
 
 
 if __name__ == "__main__":
