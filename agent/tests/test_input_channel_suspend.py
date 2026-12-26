@@ -91,6 +91,87 @@ class InputChannelSuspendTests(unittest.TestCase):
         self.assertEqual(events[0][1]["message"], INPUT_DISCONNECTED_PROMPT)
         self.assertTrue(any(INPUT_DISCONNECTED_PROMPT in ln for ln in gui_logs))
 
+    def test_no_double_subtraction_when_external_suspended_tracks_same_60s_disconnect(self) -> None:
+        """Android bridge + InputChannelGuard sharing a 60s suspend must NOT freeze clock after recovery."""
+        for label, ext_ratio in (("full_overlap", 1.0), ("partial_overlap", 0.7)):
+            with self.subTest(label=label):
+                wall = [200.0]
+                ext_suspended = [0.0]
+                ready = [False]
+
+                def fake_sleep(dt: float) -> None:
+                    wall[0] += dt
+                    if not ready[0]:
+                        ext_suspended[0] += dt * ext_ratio
+                    if wall[0] >= 260.0:
+                        ready[0] = True
+
+                ctx = SimpleNamespace(
+                    input_ready_fn=lambda: ready[0],
+                    suspended_seconds_fn=lambda: ext_suspended[0],
+                )
+                clock = SystemClock(
+                    stopping=lambda: False,
+                    suspended_seconds=ctx.suspended_seconds_fn,
+                    raw_monotonic=lambda: wall[0],
+                    raw_wall=lambda: wall[0],
+                    raw_sleep=fake_sleep,
+                )
+                guard = InputChannelGuard(
+                    ctx,
+                    clock,
+                    timeout_s=300.0,
+                    poll_s=10.0,
+                    wait_sleep=fake_sleep,
+                    wall_monotonic=lambda: wall[0],
+                )
+
+                t0 = clock.monotonic()
+                self.assertTrue(guard.ensure_ready())
+                self.assertAlmostEqual(clock.monotonic(), t0, places=6)
+
+                # Immediately after reconnect, +1.0s wall time advances monotonic() by EXACTLY +1.0s!
+                wall[0] += 1.0
+                self.assertAlmostEqual(clock.monotonic(), t0 + 1.0, places=6)
+
+                # And clock.sleep(1.0) finishes in exactly 1.0s of raw wall time (never W + 1s).
+                raw_before_sleep = wall[0]
+                clock.sleep(1.0)
+                self.assertAlmostEqual(wall[0] - raw_before_sleep, 1.0, places=6)
+
+        # Also verify the real Android path where pause_wait_fn blocks synchronously for 60s
+        # while EmergencyStopBus accumulates ext_suspended += 60s and recovers ready=True.
+        wall = [300.0]
+        ext = [0.0]
+        ready = [False]
+
+        def host_pause_wait() -> bool:
+            if not ready[0]:
+                wall[0] += 60.0
+                ext[0] += 60.0
+                ready[0] = True
+            return False
+
+        ctx = SimpleNamespace(
+            input_ready_fn=lambda: ready[0],
+            pause_wait_fn=host_pause_wait,
+            suspended_seconds_fn=lambda: ext[0],
+        )
+        clk = SystemClock(
+            stopping=lambda: False,
+            pause_wait=host_pause_wait,
+            suspended_seconds=ctx.suspended_seconds_fn,
+            raw_monotonic=lambda: wall[0],
+            raw_wall=lambda: wall[0],
+            raw_sleep=lambda dt: wall.__setitem__(0, wall[0] + dt),
+        )
+        guard = InputChannelGuard(ctx, clk, timeout_s=300.0, poll_s=1.0, wall_monotonic=lambda: wall[0])
+        t0 = clk.monotonic()
+        self.assertTrue(guard.ensure_ready())
+        self.assertAlmostEqual(clk.monotonic(), t0, places=6)
+        wall[0] += 1.0
+        self.assertAlmostEqual(clk.monotonic(), t0 + 1.0, places=6)
+
     def test_input_guard_timeout_halts_campaign_with_zero_client_restarts(self) -> None:
         wall = [500.0]
         events: list[tuple[str, dict]] = []

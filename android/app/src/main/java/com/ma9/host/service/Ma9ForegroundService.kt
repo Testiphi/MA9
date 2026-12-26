@@ -521,7 +521,7 @@ class Ma9ForegroundService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START_PROJECTION -> {
-                val notif = buildNotification(HostRunState.IDLE, "MA9 正在初始化录屏与端侧 OCR...")
+                val notif = buildNotification(HostRunState.IDLE, "MA9 正在初始化录屏与本地识别...")
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     startForeground(
                         NOTIFICATION_ID,
@@ -537,7 +537,7 @@ class Ma9ForegroundService : Service() {
                 if (resultCode != 0 && data != null) {
                     worker.execute {
                         runCatching {
-                            broadcastLog("[宿主] 正在解包资源与加载 PP-OCRv5 ONNX 模型...")
+                            broadcastLog("[宿主] 正在初始化本地识别引擎...")
                             sandbox = AssetBundleExtractor(this).ensurePrepared()
                             ocrEngine?.close()
                             ocrEngine = RapidOcrEngine(sandbox.ocrModelDir)

@@ -77,6 +77,10 @@ class InputChannelGuard:
         self._journal = journal
         self._on_resume = on_resume
         self._ready_fn = input_ready_of(context)
+        pause_wait = getattr(context, "pause_wait_fn", None)
+        if not callable(pause_wait):
+            pause_wait = getattr(getattr(context, "port", None), "_pause_wait_fn", None)
+        self._pause_wait = pause_wait if callable(pause_wait) else None
         ctx_timeout = getattr(context, "input_wait_timeout_s", None)
         ctx_poll = getattr(context, "input_wait_poll_s", None)
         self._timeout_s = max(0.0, float(
@@ -93,11 +97,17 @@ class InputChannelGuard:
     def is_ready(self) -> bool:
         return True if self._ready_fn is None else bool(self._ready_fn())
 
-    def _record_suspended(self, began: float) -> float:
+    def _external_suspended(self) -> float:
+        ext_fn = getattr(self._clock, "external_suspended", None)
+        return max(0.0, float(ext_fn())) if callable(ext_fn) else 0.0
+
+    def _record_suspended(self, began: float, ext_before: float) -> float:
         waited = max(0.0, self._wall_monotonic() - began)
+        ext_delta = max(0.0, self._external_suspended() - ext_before)
+        local_delta = max(0.0, waited - ext_delta)
         recorder = getattr(self._clock, "record_suspended", None)
-        if callable(recorder):
-            recorder(waited)
+        if callable(recorder) and local_delta > 0.0:
+            recorder(local_delta)
         return waited
 
     def _emit_gui_log(self, line: str) -> None:
@@ -117,20 +127,26 @@ class InputChannelGuard:
         self._journal("input_suspended", reason="input_channel_disconnected", message=INPUT_DISCONNECTED_PROMPT)
         self._emit_gui_log(f"[输入挂起] {INPUT_DISCONNECTED_PROMPT}")
         began = self._wall_monotonic()
+        ext_before = self._external_suspended()
         while True:
             if self._clock.stopping():
-                self._record_suspended(began)
+                self._record_suspended(began, ext_before)
                 raise Stopped
             if self._ready_fn():
-                waited = self._record_suspended(began)
+                waited = self._record_suspended(began, ext_before)
                 self._journal("input_resumed", waited_s=round(waited, 2))
                 self._emit_gui_log(f"[输入恢复] 输入通道已恢复（等待 {int(round(waited))}s），自动继续")
                 if self._on_resume is not None:
                     self._on_resume()
                 return True
+            if self._pause_wait is not None and self._pause_wait():
+                self._record_suspended(began, ext_before)
+                raise Stopped
+            if self._ready_fn():
+                continue
             waited = max(0.0, self._wall_monotonic() - began)
             if waited >= self._timeout_s:
-                self._record_suspended(began)
+                self._record_suspended(began, ext_before)
                 self._journal("input_suspend_timeout", waited_s=round(waited, 2))
                 self._emit_gui_log("[安全停机] 无障碍已断开超过等待时限，已安全停机（未重启游戏）")
                 raise FaultError(Fault.INPUT, "input_channel_timeout")

@@ -50,13 +50,17 @@ class SystemClock:
         self._local_suspended = 0.0
         self._last_monotonic = float("-inf")
 
+    def external_suspended(self) -> float:
+        if self._suspended_seconds is None:
+            return 0.0
+        return max(0.0, float(self._suspended_seconds()))
+
     def record_suspended(self, seconds: float) -> None:
         if seconds > 0.0:
             self._local_suspended += float(seconds)
 
     def monotonic(self) -> float:
-        ext = float(self._suspended_seconds()) if self._suspended_seconds is not None else 0.0
-        val = self._raw_monotonic() - max(0.0, ext) - self._local_suspended
+        val = self._raw_monotonic() - self.external_suspended() - self._local_suspended
         if val < self._last_monotonic:
             return self._last_monotonic
         self._last_monotonic = val

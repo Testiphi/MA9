@@ -5,6 +5,8 @@ import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.GestureDescription
 import android.content.Intent
 import android.graphics.Path
+import android.os.Build
+import android.view.Display
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import com.ma9.host.runtime.EmergencyStopBus
@@ -114,13 +116,20 @@ class Ma9AccessibilityService : AccessibilityService() {
         return super.onKeyEvent(event)
     }
 
+    private fun newGestureBuilder(): GestureDescription.Builder =
+        GestureDescription.Builder().apply {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                setDisplayId(Display.DEFAULT_DISPLAY)
+            }
+        }
+
     fun performTap(x: Int, y: Int, holdMs: Long = 55L): Boolean {
         val epoch = EmergencyStopBus.captureEpoch()
         if (epoch < 0L) return false
         releaseAllTouches()
         val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
         val stroke = GestureDescription.StrokeDescription(path, 0L, holdMs.coerceIn(25L, 300L))
-        return dispatchBlocking(GestureDescription.Builder().addStroke(stroke).build(), holdMs + 1500L, epoch)
+        return dispatchBlocking(newGestureBuilder().addStroke(stroke).build(), holdMs + 1500L, epoch)
     }
 
     fun performSwipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int): Boolean {
@@ -134,18 +143,18 @@ class Ma9AccessibilityService : AccessibilityService() {
         }
         if (dur >= 260L) {
             val dragStroke = GestureDescription.StrokeDescription(path, 0L, dur, true)
-            val drag = GestureDescription.Builder().addStroke(dragStroke).build()
+            val drag = newGestureBuilder().addStroke(dragStroke).build()
             if (dispatchBlocking(drag, dur + 2000L, epoch)) {
                 val holdPath = Path().apply { moveTo(x2.toFloat(), y2.toFloat()) }
                 val holdStroke = dragStroke.continueStroke(holdPath, 0L, 110L, false)
-                val end = GestureDescription.Builder().addStroke(holdStroke).build()
+                val end = newGestureBuilder().addStroke(holdStroke).build()
                 val released = dispatchBlocking(end, 1500L, null)
                 return released && EmergencyStopBus.inputStillCurrent(epoch)
             }
             if (!EmergencyStopBus.inputStillCurrent(epoch)) return false
         }
         val stroke = GestureDescription.StrokeDescription(path, 0L, dur)
-        return dispatchBlocking(GestureDescription.Builder().addStroke(stroke).build(), dur + 2000L, epoch)
+        return dispatchBlocking(newGestureBuilder().addStroke(stroke).build(), dur + 2000L, epoch)
     }
 
     fun performTouchDown(x: Int, y: Int, contact: Int): Boolean {
@@ -230,7 +239,7 @@ class Ma9AccessibilityService : AccessibilityService() {
         acceptedFlag: AtomicBoolean?,
         isInitial: Boolean,
     ): Boolean {
-        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        val gesture = newGestureBuilder().addStroke(stroke).build()
         val dispatched = dispatchGesture(
             gesture,
             object : GestureResultCallback() {
@@ -282,7 +291,7 @@ class Ma9AccessibilityService : AccessibilityService() {
             val endStroke = runCatching { prevStroke.continueStroke(segPath, 0L, 20L, false) }.getOrNull()
             if (endStroke != null) {
                 dispatchGesture(
-                    GestureDescription.Builder().addStroke(endStroke).build(),
+                    newGestureBuilder().addStroke(endStroke).build(),
                     object : GestureResultCallback() {
                         override fun onCompleted(gestureDescription: GestureDescription?) = clearHoldState(latch)
                         override fun onCancelled(gestureDescription: GestureDescription?) = clearHoldState(latch)

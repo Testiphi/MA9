@@ -1216,19 +1216,21 @@ internal class OverlayConsoleTabs(
             setPadding(0, 0, 0, OverlayTheme.dp(context, 6f))
         }
         actionBar.addView(btnDiag, OverlayWidgets.hMargin(context, endDp = 5f))
-        // The log shortcut never opens the credentials panel or reads saved addresses.
-        actionBar.addView(OverlayWidgets.makeButton(
-            context,
-            label = "本地模拟",
-            bgHex = OverlayTheme.BTN_SECONDARY,
-            pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
-            fgHex = OverlayTheme.ACCENT_SKY,
-            icon = OverlayIcon.BELL,
-            heightDp = 28f,
-            hPadDp = 7f,
-            textSizeSp = 11f,
-            onClick = { actions.onRunSingleTask("webhook_test", JSONObject().put("local_simulation", true)) },
-        ), OverlayWidgets.hMargin(context, endDp = 5f))
+        if (com.ma9.host.BuildConfig.DEBUG) {
+            // The log shortcut never opens the credentials panel or reads saved addresses.
+            actionBar.addView(OverlayWidgets.makeButton(
+                context,
+                label = "本地模拟",
+                bgHex = OverlayTheme.BTN_SECONDARY,
+                pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
+                fgHex = OverlayTheme.ACCENT_SKY,
+                icon = OverlayIcon.BELL,
+                heightDp = 28f,
+                hPadDp = 7f,
+                textSizeSp = 11f,
+                onClick = { actions.onRunSingleTask("webhook_test", JSONObject().put("local_simulation", true)) },
+            ), OverlayWidgets.hMargin(context, endDp = 5f))
+        }
         actionBar.addView(btnCopy)
         root.addView(actionBar)
 
