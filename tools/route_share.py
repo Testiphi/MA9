@@ -1,0 +1,289 @@
+#!/usr/bin/env python3
+"""Offline CLI for MA9 pure-data route share codes (`MA9R1:<base64url>`).
+
+Subcommands:
+  encode  Encode a Strategy v2 track or Daily Loot route (from JSON or bundle) to `MA9R1:...`.
+  decode  Verify and decode an `MA9R1:...` share code into canonical JSON.
+  verify  Run fail-closed integrity, SHA-256, and strict pure-data schema verification.
+  import  Verify and safely install a route share code into `<data_root>/overrides/`.
+  reset   One-click atomic removal of `<data_root>/overrides/` restoring builtin resources.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import sys
+import types
+from typing import Any, Mapping, Sequence
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+AGENT_DIR = REPO_ROOT / "agent"
+
+
+def _load_route_share():
+    """Import ``ma9_agent.engine.route_share`` cleanly even in bare Python 3.10 without maa/cv2."""
+    agent_str = str(AGENT_DIR)
+    if agent_str not in sys.path:
+        sys.path.insert(0, agent_str)
+    try:
+        from ma9_agent.engine import route_share as rs
+        return rs
+    except ModuleNotFoundError:
+        pkg = types.ModuleType("ma9_agent")
+        pkg.__path__ = [str(AGENT_DIR / "ma9_agent")]  # type: ignore[attr-defined]
+        sys.modules["ma9_agent"] = pkg
+        from ma9_agent.engine import route_share as rs
+        return rs
+
+
+rs = _load_route_share()
+
+
+def _read_code_input(code_arg: str | None, code_file: Path | None) -> str:
+    if code_arg == "-" or (code_file is not None and str(code_file) == "-"):
+        text = sys.stdin.read(rs.MAX_SHARE_CODE_CHARS + 1024)
+        if not text.strip():
+            raise ValueError("empty share code on stdin")
+        return text.strip()
+    if code_file is not None:
+        path = Path(code_file)
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"share code file missing or symlink: {path}")
+        if path.stat().st_size > rs.MAX_SHARE_CODE_CHARS + 1024:
+            raise ValueError("share code file exceeds max allowed size")
+        return path.read_text(encoding="utf-8").strip()
+    if code_arg:
+        return code_arg.strip()
+    raise ValueError("provide a share code argument or --code-file")
+
+
+def _encode_from_json_file(
+    input_path: Path,
+    *,
+    kind: str = "auto",
+    variant_key: str | None = None,
+    title: str | None = None,
+    author: str | None = None,
+    summary: str | None = None,
+    created_at: str | None = None,
+) -> dict[str, Any]:
+    path = Path(input_path)
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f"input JSON file missing or symlink: {path}")
+    if path.stat().st_size > rs.MAX_PAYLOAD_BYTES * 4:
+        raise ValueError("input JSON file exceeds max route payload size")
+    from ma9_agent.engine.route_share_schema import no_duplicate_keys, reject_json_constant
+    doc = json.loads(
+        path.read_text(encoding="utf-8"),
+        object_pairs_hook=no_duplicate_keys,
+        parse_constant=reject_json_constant,
+    )
+    if not isinstance(doc, dict):
+        raise ValueError("input JSON root must be an object")
+    if doc.get("format") == rs.SHARE_FORMAT:
+        if kind != "auto" and doc.get("kind") != kind:
+            raise ValueError(f"input kind {doc.get('kind')!r} does not match --kind {kind!r}")
+        extra_meta = {
+            k: v
+            for k, v in (("title", title), ("author", author), ("summary", summary), ("created_at", created_at))
+            if v is not None
+        }
+        if extra_meta:
+            merged_meta = dict(doc.get("meta") or {})
+            merged_meta.update(extra_meta)
+            doc = {**doc, "meta": merged_meta}
+        payload = rs.validate_route_share_payload(doc)
+    else:
+        resolved_kind = kind
+        if resolved_kind == "auto":
+            acts = doc.get("actions")
+            is_loot = (
+                variant_key is not None
+                or "route_id" in doc
+                or (isinstance(acts, list) and bool(acts) and isinstance(acts[0], dict) and "op" in acts[0])
+            )
+            resolved_kind = rs.KIND_DAILY_LOOT if is_loot else rs.KIND_STRATEGY_V2
+        if resolved_kind == rs.KIND_DAILY_LOOT:
+            payload = rs.build_loot_share_payload(
+                doc, variant_key=variant_key, title=title, author=author, summary=summary, created_at=created_at
+            )
+        elif resolved_kind == rs.KIND_STRATEGY_V2:
+            payload = rs.build_strategy_share_payload(
+                doc, title=title, author=author, summary=summary, created_at=created_at
+            )
+        else:
+            raise ValueError(f"unsupported kind: {resolved_kind!r}")
+    code = rs.encode_share_code(payload)
+    decoded = rs.decode_share_code(code)
+    return {"ok": True, "code": code, "source_path": str(path.resolve()), **decoded.summary_dict()}
+
+
+def _print_summary(data: Mapping[str, Any], *, as_json: bool, title: str) -> None:
+    if as_json:
+        print(json.dumps(data, ensure_ascii=False, indent=2))
+        return
+    print(f"=== {title} ===")
+    for key, val in data.items():
+        if isinstance(val, (dict, list)):
+            print(f"  {key}: {json.dumps(val, ensure_ascii=False)}")
+        else:
+            print(f"  {key}: {val}")
+
+
+def _add_code_args(subparser: argparse.ArgumentParser) -> None:
+    subparser.add_argument("code", nargs="?", help="MA9R1:<base64url> share code (or '-' for stdin)")
+    subparser.add_argument("--code-file", type=Path, help="Read share code from a UTF-8 text file")
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="route_share.py",
+        description="Encode, decode, verify, import, and reset MA9 pure-data route share codes (MA9R1).",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_enc = sub.add_parser("encode", help="Encode a Strategy v2 or Daily Loot route into MA9R1:<base64url>")
+    p_enc.add_argument("--input", type=Path, help="Standalone route JSON file (TrackStrategyV2, Daily Loot, or share payload)")
+    p_enc.add_argument("--kind", choices=("auto", rs.KIND_STRATEGY_V2, rs.KIND_DAILY_LOOT), default="auto")
+    p_enc.add_argument("--event-id", type=int, help="Track event_id (for bundle export)")
+    p_enc.add_argument("--city", help="Track city name (for bundle export)")
+    p_enc.add_argument("--track", help="Track name (for bundle export)")
+    p_enc.add_argument("--variant", dest="variant_key", help="Daily Loot variant key (e.g. ktm_1738)")
+    p_enc.add_argument("--strategy-source", choices=("all", "gauntlet", "multiplayer"), default="all")
+    p_enc.add_argument("--bundle-root", type=Path, default=REPO_ROOT, help="Read-only MA9 bundle root")
+    p_enc.add_argument("--data-root", type=Path, help="Optional data_root to export active override routes")
+    p_enc.add_argument("--title", help="Optional route title metadata")
+    p_enc.add_argument("--author", help="Optional author metadata")
+    p_enc.add_argument("--summary", help="Optional summary metadata")
+    p_enc.add_argument("--created-at", help="Optional fixed timestamp metadata")
+    p_enc.add_argument("--out", type=Path, help="Write encoded share code to file")
+    p_enc.add_argument("--json", action="store_true", dest="as_json", help="Print JSON summary")
+
+    p_dec = sub.add_parser("decode", help="Verify and decode an MA9R1:<base64url> share code to JSON")
+    _add_code_args(p_dec)
+    p_dec.add_argument("--payload-only", action="store_true", help="Output only the canonical payload dict")
+    p_dec.add_argument("--out", type=Path, help="Write decoded JSON to file")
+
+    p_ver = sub.add_parser("verify", help="Verify share code integrity, SHA-256, and strict pure-data schema")
+    _add_code_args(p_ver)
+    p_ver.add_argument("--expected-sha256", help="Optional expected 64-hex SHA-256 digest of canonical payload")
+    p_ver.add_argument("--expected-kind", choices=(rs.KIND_STRATEGY_V2, rs.KIND_DAILY_LOOT))
+    p_ver.add_argument("--expected-event-id", type=int)
+    p_ver.add_argument("--json", action="store_true", dest="as_json", help="Print JSON summary")
+
+    p_imp = sub.add_parser("import", help="Verify and safely write route overrides into <data_root>/overrides/")
+    _add_code_args(p_imp)
+    p_imp.add_argument("--bundle-root", type=Path, default=REPO_ROOT, help="Read-only MA9 bundle root")
+    p_imp.add_argument("--data-root", type=Path, default=REPO_ROOT, help="Writable data_root for overrides/")
+    p_imp.add_argument("--target", choices=("auto", "all", "gauntlet", "multiplayer"), default="auto")
+    p_imp.add_argument("--json", action="store_true", dest="as_json", help="Print JSON summary")
+
+    p_rst = sub.add_parser("reset", help="Atomically clear <data_root>/overrides/ and restore builtin defaults")
+    p_rst.add_argument("--data-root", type=Path, default=REPO_ROOT, help="Writable data_root containing overrides/")
+    p_rst.add_argument("--json", action="store_true", dest="as_json", help="Print JSON summary")
+    return parser
+
+
+def _cmd_encode(args: argparse.Namespace) -> int:
+    if args.input is not None:
+        res = _encode_from_json_file(
+            args.input,
+            kind=args.kind,
+            variant_key=args.variant_key,
+            title=args.title,
+            author=args.author,
+            summary=args.summary,
+            created_at=args.created_at,
+        )
+    else:
+        resolved_kind = args.kind
+        if resolved_kind == "auto":
+            resolved_kind = rs.KIND_DAILY_LOOT if args.variant_key else rs.KIND_STRATEGY_V2
+        res = rs.export_route_share(
+            args.bundle_root,
+            kind=resolved_kind,
+            data_root=args.data_root,
+            event_id=args.event_id,
+            city=args.city,
+            track=args.track,
+            variant_key=args.variant_key,
+            strategy_source=args.strategy_source,
+            title=args.title,
+            author=args.author,
+            summary=args.summary,
+            created_at=args.created_at,
+        )
+    if args.out is not None:
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(res["code"] + "\n", encoding="utf-8")
+    if args.as_json:
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    else:
+        print(res["code"])
+    return 0
+
+
+def _cmd_decode(args: argparse.Namespace) -> int:
+    code = _read_code_input(args.code, args.code_file)
+    decoded = rs.decode_share_code(code)
+    out = decoded.payload if args.payload_only else {**decoded.summary_dict(), "payload": decoded.payload}
+    rendered = json.dumps(out, ensure_ascii=False, indent=2)
+    if args.out is not None:
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(rendered + "\n", encoding="utf-8")
+    print(rendered)
+    return 0
+
+
+def _cmd_verify(args: argparse.Namespace) -> int:
+    code = _read_code_input(args.code, args.code_file)
+    res = rs.verify_share_code(code)
+    if res["ok"]:
+        if args.expected_sha256 and res["sha256"] != args.expected_sha256.strip().lower():
+            res = {"ok": False, "error": f"sha256 mismatch: got {res['sha256']}"}
+        elif args.expected_kind and res["kind"] != args.expected_kind:
+            res = {"ok": False, "error": f"kind mismatch: got {res['kind']!r}"}
+        elif args.expected_event_id is not None and res["event_id"] != args.expected_event_id:
+            res = {"ok": False, "error": f"event_id mismatch: got {res['event_id']!r}"}
+    _print_summary(res, as_json=args.as_json, title="MA9 Route Share Verify" + (" OK" if res["ok"] else " FAILED"))
+    return 0 if res["ok"] else 1
+
+
+def _cmd_import(args: argparse.Namespace) -> int:
+    code = _read_code_input(args.code, args.code_file)
+    res = rs.import_route_share(code, args.bundle_root, args.data_root, target_bundle=args.target)
+    _print_summary(res, as_json=args.as_json, title="MA9 Route Share Import OK")
+    return 0
+
+
+def _cmd_reset(args: argparse.Namespace) -> int:
+    res = rs.reset_route_overrides(args.data_root)
+    _print_summary(res, as_json=args.as_json, title="MA9 Route Overrides Reset OK")
+    return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    try:
+        handlers = {
+            "encode": _cmd_encode,
+            "decode": _cmd_decode,
+            "verify": _cmd_verify,
+            "import": _cmd_import,
+            "reset": _cmd_reset,
+        }
+        return handlers[args.command](args)
+    except Exception as exc:
+        if getattr(args, "as_json", False):
+            print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+        else:
+            print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
