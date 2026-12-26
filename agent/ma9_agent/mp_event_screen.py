@@ -208,7 +208,7 @@ def read_event_lobby(rows, frame, event: Event) -> EventLobby | None:
     header_y = (78, 145) if is_wide else (78, 119)
     series = only(t for t, _, _ in words_in(rows, (45 + dx, series_y[0], 466 + dx, series_y[1])) if "系列赛" in t)
     title = only(t for t, _, _ in words_in(rows, (45 + dx, title_y[0], 456 + dx, title_y[1]))
-                 if re.fullmatch("[一-鿿]{2,12}", t))
+                 if re.fullmatch("[一-鿿]{2,12}", t) and "系列赛" not in t)
     if (series != SERIES[event] or not title or title == "经典系列赛"
             or (title == Event.TRIAL.value) != (event is Event.TRIAL)):
         return None

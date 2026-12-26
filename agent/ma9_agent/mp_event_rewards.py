@@ -168,9 +168,9 @@ def _award_context(sample, artwork):
 
 
 def _promotion_heading(rows, area, league):
-    return (rows.unique(area((210, 22, 408, 67), "left", v_anchor="top"), {"晋级奖励"}, .92),
-            rows.unique(area((210, 70, 408, 121), "left", v_anchor="top"), {league + "联赛"}, .92),
-            rows.unique(area((201, 125, 610, 195), "left", v_anchor="top"), {"在系列赛中晋级新联赛的奖励"}, .92),
+    return (rows.unique(area((210, 22, 480, 78), "left", v_anchor="top"), {"晋级奖励"}, .92),
+            rows.unique(area((210, 64, 480, 128), "left", v_anchor="top"), {league + "联赛"}, .92),
+            rows.unique(area((201, 125, 640, 195), "left", v_anchor="top"), {"在系列赛中晋级新联赛的奖励"}, .92),
             rows.unique(area((1020, 612, 1240, 693), "right", v_anchor="bottom"), {"领取"}, .92))
 
 
@@ -1880,7 +1880,7 @@ def promotion_card(sample, *, crest_noise=None, images=None, revealing=None):
                 unclear = True
             else:
                 return None
-    x, y, right, bottom = area((1034, 626, 1232, 681), "right", v_anchor="bottom")
+    x, y, right, bottom = area((960, 610, 1185, 676) if layout.is_ultrawide else (1034, 626, 1232, 681), "right", v_anchor="bottom")
     b, g, r = cv2.split(sample.frame[y:bottom, x:right])
     if expected or not _award_context(sample, award[0]):
         return None

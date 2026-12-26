@@ -25,6 +25,7 @@ import numpy as np
 
 from .race_controller import ScreenState, StrategyV2Controller, TDControlCommand, TDHudSnapshot
 from .race_strategy_schema import MAX_PROGRESS_JUMP, progress_is_acceptable
+from .td_hud_ultrawide import crop_ultrawide_hud_720p, is_race_hud_alive_ultrawide, ultrawide_minimap_rim_hits
 
 
 def _default_progress_template(module: Path) -> Path:
@@ -99,20 +100,9 @@ def _crop_roi_720p_rgb(
         from .viewport import to_height_720p
 
         scaled, _vp = to_height_720p(arr[:, :, :3])
-        sw = scaled.shape[1]
-        if anchor == "left":
-            dx = 0
-        elif anchor == "right":
-            dx = sw - 1280
-        else:
-            dx = (sw - 1280) // 2
-        sx0 = max(0, min(sw, x0 + dx))
-        sx1 = sx0 + (x1 - x0)
-        if sx1 <= sw:
-            roi = scaled[y0:y1, sx0:sx1, :3]
-        else:
-            resized = cv2.resize(arr[:, :, :3], (1280, 720), interpolation=cv2.INTER_LINEAR)
-            roi = resized[y0:y1, x0:x1, :3]
+        roi = crop_ultrawide_hud_720p(scaled, y0, y1, x0, x1, anchor=anchor)
+        if roi is None:
+            roi = cv2.resize(arr[:, :, :3], (1280, 720), interpolation=cv2.INTER_LINEAR)[y0:y1, x0:x1, :3]
     else:
         resized = cv2.resize(arr[:, :, :3], (1280, 720), interpolation=cv2.INTER_LINEAR)
         roi = resized[y0:y1, x0:x1, :3]
@@ -698,6 +688,11 @@ def is_race_hud_alive(frame: np.ndarray, *, bgr: bool = True) -> HudLivenessRead
             rim_hits += 1
 
     alive = pause_hit or (pink_hits >= 3) or (rim_hits >= 4)
+    arr = np.asarray(frame)
+    if arr.ndim == 3 and arr.shape[0] > 0 and (arr.shape[1] / arr.shape[0]) > 1.82:
+        alive, pause_hit, pink_hits, rim_hits = is_race_hud_alive_ultrawide(
+            arr, bgr=bgr, base_pause=pause_hit, base_pink=pink_hits, base_rim=rim_hits,
+        )
     return HudLivenessReading(
         alive=alive,
         pause_hit=pause_hit,
@@ -729,6 +724,10 @@ def read_minimap_curve(frame: np.ndarray, *, bgr: bool = True) -> MinimapCurveRe
         if int(p[0]) >= 185 and int(p[1]) <= 75 and (int(p[0]) - int(p[2])) >= 75:
             rim_hits += 1
     valid = rim_hits >= 4
+    arr = np.asarray(frame)
+    if not valid and arr.ndim == 3 and arr.shape[0] > 0 and (arr.shape[1] / arr.shape[0]) > 1.82:
+        rim_hits = max(rim_hits, ultrawide_minimap_rim_hits(arr, bgr=bgr))
+        valid = rim_hits >= 4
 
     tilt_sum = 0
     for sgn, dx, dy in _MM_PAIRS10_720P:

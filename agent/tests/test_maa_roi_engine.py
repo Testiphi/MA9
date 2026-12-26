@@ -536,6 +536,22 @@ class MultiResolutionAnchorRoiTests(unittest.TestCase):
         self.assertTrue(any(l <= 320 and r >= 617 and t <= 50 and b >= 188 for l, t, r, b in r_rects))
         self.assertTrue(any(l <= 102 and r >= 276 and t <= 444 and b >= 566 for l, t, r, b in r_rects))
 
+        # 5. 20:9 rewards split-line race_time ('01:27:499' centered at x=531.5) must not be clipped by <510 cap
+        from ma9_agent.mp_stats import parse_settlement_rewards
+
+        rewards_split_20_9 = [
+            dict(text="第5", confidence=0.99, box=[49, 50, 232, 138]),
+            dict(text="比赛奖励", confidence=0.99, box=[368, 62, 196, 66]),
+            dict(text="你的用时", confidence=0.99, box=[320, 136, 128, 39]),
+            dict(text="01:27:499", confidence=0.99, box=[450, 136, 163, 39]),
+            dict(text="总金币", confidence=0.99, box=[102, 444, 174, 68]),
+            dict(text="2,400", confidence=0.99, box=[103, 518, 168, 48]),
+        ]
+        rew = parse_settlement_rewards(rewards_split_20_9, frame=det)
+        self.assertEqual(rew["finish_rank"], 5)
+        self.assertEqual(rew["race_time"], "01:27:499")
+        self.assertEqual(rew["coins_earned"], 2400)
+
 
 class TwoTierObserverAndDailyNoiseTests(unittest.TestCase):
     """Verify L1/L2 two-tier fallback and elimination of daily-gallery corner '¥' false kills."""

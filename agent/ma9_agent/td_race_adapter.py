@@ -14,13 +14,6 @@ emulator. Held touches are always released in a ``finally`` block.
 
 from __future__ import annotations
 
-from .vision_nodes import has_recognizer, recognize
-
-from .ma9_log import log as event_log
-
-from .mp_control import cancellable_sleep, stopping, touch_swipe
-from .training_tape import TrainingTape
-
 from copy import copy
 from dataclasses import dataclass, field
 import hashlib
@@ -30,6 +23,9 @@ from typing import Any, Callable, Mapping
 
 import numpy as np
 
+from .huawei_overlay import candidate as huawei_candidate
+from .ma9_log import log as event_log
+from .mp_control import cancellable_sleep, stopping, touch_swipe
 from .race_controller import (
     ActionKind,
     ScreenState,
@@ -39,10 +35,12 @@ from .race_controller import (
 )
 from .race_strategy_schema import DEFAULT_ALLOWED_LIVE_STATUSES, RaceStrategyCatalog
 from .selection_runtime import frame_of
-from .huawei_overlay import candidate as huawei_candidate
 from .settlement_watch import ResultConnection
 from .td_hud_reader import TDHudFrameReading, TDHudReader, TDRouteIconDetector
+from .td_hud_ultrawide import project_td_coords_ultrawide, record_single_touch_exception
 from .td_route_retry import RetryGuard, frame_for, route_retry_enabled, with_retry
+from .training_tape import TrainingTape
+from .vision_nodes import has_recognizer, recognize
 from .viewport import Anchor, VAnchor, ViewportLayout, to_height_720p
 
 CONTACT_BRAKE = 1
@@ -70,7 +68,7 @@ def project_td_coords(
     for key, pt in base_coords.items():
         h_anchor, v_anchor = TD_TOUCH_ANCHORS.get(key, ("center", "center"))
         projected[key] = layout.point_to_canvas(pt, h_anchor, v_anchor=v_anchor)
-    return projected
+    return project_td_coords_ultrawide(layout, projected) if layout.is_ultrawide else projected
 
 DEFAULT_SWIPE_DURATION_MS = 140
 DEFAULT_DOUBLE_TAP_GAP_S = 0.06
@@ -156,17 +154,11 @@ class MaaTDTouchActuator:
         self.coords = dict(coords)
         self.drift_held: bool = False
         self.last_swipe_ok = False
-        self.touch_counts: dict[str, int] = {
-            "drift_down": 0,
-            "drift_up": 0,
-            "double_tap_360": 0,
-            "tap_cut": 0,
-            "nitro_tap": 0,
-            "nitro_double_tap": 0,
-            "route_swipe_left": 0,
-            "route_swipe_right": 0,
-            "route_tap": 0,
-        }
+        self._a11y_exceptions: list[list[Any]] = []
+        self.touch_counts: dict[str, int] = dict.fromkeys((
+            "drift_down", "drift_up", "double_tap_360", "tap_cut",
+            "nitro_tap", "nitro_double_tap", "route_swipe_left", "route_swipe_right", "route_tap",
+        ), 0)
 
     @property
     def controller(self):
@@ -253,9 +245,7 @@ class MaaTDTouchActuator:
         _wait_job(self._submit("up", contact, self.controller.post_touch_up, contact=contact))
 
     def _swipe(self, x1: int, y1: int, x2: int, y2: int, *, contact: int) -> bool:
-        # Only the input backend can acknowledge submission. The game may still
-        # ignore it. Keep the original counters and failure handling unchanged.
-        if self._movable:
+        if self._movable and (self.supports_multitouch or not callable(getattr(self.controller, "post_swipe", None))):
             if not touch_swipe(self._context, (x1, y1), (x2, y2), self.swipe_duration_ms,
                                contact=contact, sleep=self._sleep, observer=self._observer):
                 self._check_active()
@@ -294,13 +284,16 @@ class MaaTDTouchActuator:
         self._release_drift_if_held()
 
     def apply(self, cmd: TDControlCommand) -> None:
-        """Apply one tick's ``TDControlCommand`` across dedicated contact slots."""
         self.last_swipe_ok = False
         try:
             self._check_active()
             self._apply(cmd)
         except _InputCancelled:
             self.release_all()
+        except Exception as exc:
+            if self.supports_multitouch or stopping(self._context):
+                raise
+            record_single_touch_exception(self, exc)
 
     def _apply(self, cmd: TDControlCommand) -> None:
         if cmd.interrupt is not None:
@@ -326,11 +319,14 @@ class MaaTDTouchActuator:
             self.touch_counts["double_tap_360"] += 1
         elif cmd.drift_cmd == "tap_cut":
             self._release_drift_if_held()
-            self._touch_down(bx, by, contact=CONTACT_BRAKE)
-            try:
-                self._sleep(self.nitro_cut_hold_s)
-            finally:
-                self._touch_up(contact=CONTACT_BRAKE)
+            if not self.supports_multitouch:
+                self._click(bx, by, contact=CONTACT_BRAKE)
+            else:
+                self._touch_down(bx, by, contact=CONTACT_BRAKE)
+                try:
+                    self._sleep(self.nitro_cut_hold_s)
+                finally:
+                    self._touch_up(contact=CONTACT_BRAKE)
             self.touch_counts["tap_cut"] += 1
 
         # Single-gesture fallback (e.g. Android AccessibilityService without Shizuku/MaaTouch):
@@ -967,7 +963,7 @@ def run_td_strategy_race(
         control_events=control_events,
         takeover_detail=takeover_detail,
         drift_candidates=controller.drift_candidates,
-        action_exceptions=controller.trace.exceptions,
+        action_exceptions=list(controller.trace.exceptions) + list(getattr(actuator, "_a11y_exceptions", ())),
         action_exceptions_dropped=controller.trace.dropped,
     )
 

@@ -173,7 +173,7 @@ def parse_settlement_rewards(
         box = r.get("box")
         if isinstance(box, (list, tuple)) and len(box) == 4:
             x, y, w, h = map(float, box)
-            if 0 <= layout.x_from_canvas(x + w / 2, "left") < 510 and (
+            if 0 <= layout.x_from_canvas(x + w / 2, "left") < (640 if layout.is_ultrawide else 510) and (
                     layout.y_from_canvas(y + h / 2, "bottom") > 590 or
                     (y + h / 2 < 170 and ("比赛奖励" in merged or "总金币" in merged))):
                 own.append(str(r["text"]))
