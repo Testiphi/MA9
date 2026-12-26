@@ -46,9 +46,9 @@ def _removed_rows(original: tuple[dict, ...], filtered: list[dict] | tuple[dict,
     return [r for r in original if id(r) not in kept_ids]
 
 
-def _promo_banner_explained(obs: Observation, images: Path, has_free_loot_tile: bool) -> list[dict]:
-    """Explain only the non-interactive left recharge-promo banner when a separate 0-ticket loot tile exists."""
-    if not has_free_loot_tile or "限时充值奖励" not in obs.text or obs.frame is None:
+def _promo_banner_explained(obs: Observation, images: Path | None) -> list[dict]:
+    """Explain non-interactive left recharge-promo banner on validated daily_gallery so seek_gallery can swipe."""
+    if "限时充值奖励" not in obs.text or obs.frame is None:
         return []
     layout = layout_of_frame(obs.frame)
     banner_rect = (
@@ -63,7 +63,7 @@ def _promo_banner_explained(obs: Observation, images: Path, has_free_loot_tile: 
         round(layout.x_to_canvas(460, "left")),
         round(layout.y_to_canvas(330, "center")),
     )
-    has_title = bool(match_art(obs.frame, images / "daily_events", "promo_title", title_rect, .88))
+    has_title = bool(images is not None and match_art(obs.frame, images / "daily_events", "promo_title", title_rect, .88))
     explained: list[dict] = []
     rest: list[dict] = []
     for row in obs.rows:
@@ -77,6 +77,20 @@ def _promo_banner_explained(obs: Observation, images: Path, has_free_loot_tile: 
     if not has_title or not explained:
         return []
     return explained if assess_risk(rest, obs.frame).level <= Risk.GLYPH else []
+
+
+def _is_dimmed_claim_guide(obs: Observation, images: Path | None, layout) -> bool:
+    if obs.frame is None or float(obs.frame[:50].mean()) >= 65 or "精选奖励" not in obs.text:
+        return False
+    if images is not None and match_art(
+        obs.frame, images / "daily_events", "claim_guide",
+        layout.bounds_ltrb_to_canvas((350, 359, 930, 478), "center", v_anchor="center"), .95,
+    ):
+        return True
+    return (
+        obs.word({"可领取"}, (350, 340, 930, 490), anchor="center", v_anchor="center", threshold=.85) is not None
+        and assess_risk(obs.rows, obs.frame).level <= Risk.GLYPH
+    )
 
 
 def _green_enter_stripe(frame, point: tuple[int, int]) -> bool:
@@ -106,9 +120,7 @@ def daily_gallery(obs: Observation, *, root: Path | None = None, data_root: Path
     images = _loot_images(root, data_root)
     layout = layout_of_frame(obs.frame)
     # Dimmed "可领取" tutorial hint over the gallery: offer safe background dismiss, never tap 领取.
-    if (images is not None and float(obs.frame[:50].mean()) < 65 and "精选奖励" in obs.text
-            and match_art(obs.frame, images / "daily_events", "claim_guide",
-                          layout.bounds_ltrb_to_canvas((350, 359, 930, 478), "center", v_anchor="center"), .95)):
+    if _is_dimmed_claim_guide(obs, images, layout):
         pt = layout.point_to_canvas((410, 192), "center", v_anchor="center")
         controls["关闭引导"] = _icon("关闭", pt, (56, 36))
         return PageRead(("guide",), dict(obs.once(_wallet), nav_node="daily.gallery", guide=True), controls)
@@ -153,8 +165,7 @@ def daily_gallery(obs: Observation, *, root: Path | None = None, data_root: Path
     )
     if len(tiles) == 1:
         controls["战利品卡片"] = _icon("每日车辆战利品", tiles[0], (110, 90))
-    if images is not None:
-        explained.extend(_promo_banner_explained(obs, images, len(tiles) == 1))
+    explained.extend(_promo_banner_explained(obs, images))
 
     facts = dict(
         obs.once(_wallet),

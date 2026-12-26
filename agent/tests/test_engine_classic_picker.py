@@ -556,6 +556,84 @@ class ClassicSelectionDedupAndItalicFuelTests(unittest.TestCase):
         self.assertGreaterEqual(mp_taps[1] - mp_taps[0], 2.2)
         self.assertGreaterEqual(mp_taps[2] - mp_taps[1], 2.2)
 
+    def test_promo_banner_exempted_without_visible_loot_tile_and_blocks_danger(self):
+        from ma9_agent.engine.evidence import Observation, Risk, assess_risk
+        from ma9_agent.engine.loot_pages import daily_gallery
+
+        frame = np.full((802, 1280, 3), 120, dtype=np.uint8)
+        frame[:48, :58] = 255
+        for ax, ay in ((32, 28), (42, 16), (42, 40)):
+            frame[ay:ay + 4, ax:ax + 4] = 0
+        base_rows = (
+            {"text": "每日赛事", "confidence": 0.99, "box": [70, 80, 120, 32]},
+            {"text": "精选奖励", "confidence": 0.99, "box": [1144, 240, 93, 27]},
+            {"text": "限时充值奖励", "confidence": 0.99, "box": [86, 212, 244, 42]},
+            {"text": "充值赛事 赛事期间进行购买，领取稀有奖励。", "confidence": 0.99, "box": [92, 298, 540, 32]},
+            {"text": "进入", "confidence": 0.99, "box": [146, 718, 60, 32]},
+        )
+        # Without any visible 0-ticket loot tile (root=None -> tiles=[]), promo copy is exempted so seek_gallery can swipe.
+        read = daily_gallery(Observation(1, 0.0, frame, base_rows), root=None)
+        self.assertIsNotNone(read)
+        self.assertNotIn("战利品入口", read.controls)
+        self.assertNotIn("战利品卡片", read.controls)
+        kept = [r for r in base_rows if r not in read.explained]
+        self.assertLessEqual(assess_risk(kept, frame).level, Risk.GLYPH)
+
+        # Any price / confirmation danger word inside the page must NOT be exempted.
+        danger_rows = (*base_rows, {"text": "确认购买¥30", "confidence": 0.99, "box": [520, 340, 160, 32]})
+        bad_read = daily_gallery(Observation(2, 0.0, frame, danger_rows), root=None)
+        self.assertIsNotNone(bad_read)
+        self.assertEqual(bad_read.explained, ())
+        self.assertGreaterEqual(assess_risk(danger_rows, frame).level, Risk.OFFER)
+
+    def test_dimmed_claim_guide_recognized_via_ocr_fallback_and_blocks_risk(self):
+        from ma9_agent.engine.evidence import Observation
+        from ma9_agent.engine.loot_pages import daily_gallery
+
+        for shape in ((720, 1280, 3), (720, 1600, 3)):
+            h, w, _ = shape
+            frame = np.full(shape, 32, dtype=np.uint8)  # Dimmed top bar mean < 65, no template image pasted.
+            dx = (w - 1280) // 2
+            rows = (
+                {"text": "精选奖励", "confidence": 0.99, "box": [w - 140, 217, 93, 27]},
+                {"text": "可领取", "confidence": 0.96, "box": [dx + 590, 400, 100, 34]},
+                {"text": "领取", "confidence": 0.99, "box": [dx + 600, 650, 72, 34]},
+            )
+            read = daily_gallery(Observation(1, 0.0, frame, rows), root=None)
+            self.assertIsNotNone(read, shape)
+            self.assertTrue(read.facts.get("guide"))
+            self.assertIn("关闭引导", read.controls)
+            self.assertNotIn("战利品入口", read.controls)
+
+            # Spending risk word blocks OCR fallback so paid modals are never misclassified as tutorial guide.
+            risky = (*rows, {"text": "购买", "confidence": 0.98, "box": [dx + 560, 310, 64, 28]})
+            self.assertIsNone(daily_gallery(Observation(2, 0.0, frame, risky), root=None))
+
+    def test_campaign_restart_unavailable_halts_immediately_without_sleep(self):
+        from engine_kit import Rig, spec
+        from ma9_agent.engine.campaign import Campaign, Plan
+        from ma9_agent.engine.chart import Outcome
+        from ma9_agent.engine.recovery import Fault
+
+        rig = Rig([spec("home")])
+        self.addCleanup(rig.close)
+        restarts = []
+        t0 = rig.clock.monotonic()
+        job = SimpleNamespace(
+            name="daily.loot",
+            run=lambda: Outcome("failed", "screen_unreadable", "approach", Fault.CLIENT),
+        )
+        camp = Campaign(
+            [Plan(job)], rig.ledger, rig.clock, rig.folder / "board.json",
+            restart=lambda: restarts.append(rig.clock.monotonic()) or False,
+            journal=rig.journal,
+        )
+        report = camp.run(seconds=3600)
+        self.assertEqual(report.status, "halted")
+        self.assertEqual(report.reason, "client: restart_unavailable")
+        self.assertEqual(len(restarts), 1)
+        self.assertLess(rig.clock.monotonic() - t0, 30.0)
+
 
 if __name__ == "__main__":
     unittest.main()

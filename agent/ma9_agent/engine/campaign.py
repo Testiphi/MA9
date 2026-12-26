@@ -355,7 +355,11 @@ class Campaign:
             raise FaultError(Fault.HOST, "restart with an open start")  # No ladder leads here.
         self.rest.reason = ""
         self._save()
-        return None if self.restart() else self._recover(name, slot, Fault.CLIENT, "restart_failed")
+        if self.restart():
+            return None
+        self.journal("recover", job=name, fault=Fault.CLIENT.value, reason="restart_unavailable",
+                     step=Step.HALT.value, attempt=1, delay=0)
+        return "client: restart_unavailable" + (f"; {self._by_hand()}" if self.ledger.in_flight else "")
 
     def _recover(self, name: str, slot: Slot, fault: Fault, reason: str) -> str | None:
         now = self.clock.wall()

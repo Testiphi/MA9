@@ -137,4 +137,13 @@ class BoundGameClientTest {
         assertFalse(client.reopen(user))
         assertTrue(operations.all { it[1] == "force-stop" })
     }
+
+    @Test fun reopenAllowedFromOwnHostPackage() {
+        assertEquals(game, client.inspect(user))
+        assertTrue(client.closeCurrent(user))
+        foreground = "$host/com.ma9.host.ui.MainActivity"
+        assertTrue(client.reopen(user))
+        assertEquals(2, operations.size)
+        assertEquals("start", operations.last()[1])
+    }
 }

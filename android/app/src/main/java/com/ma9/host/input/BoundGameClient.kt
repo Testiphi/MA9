@@ -176,8 +176,10 @@ internal class BoundGameClient(
         stopped = null
         val pkg = ticket.game.pkg
         val spec = supported[pkg] ?: return false
+        val fg = foreground()
+        val safeSurface = fg != null && (fg == ticket.game.home || fg.substringBefore('/') == hostPackage)
         if (owner != ticket.owner || !ownerAllowed(owner) || identity(pkg) != ticket.game ||
-            foreground() != ticket.game.home || clock() > ticket.until) return false
+            !safeSurface || clock() > ticket.until) return false
         val out = query(listOf("am", "start", "--user", "0") + main + listOf("-n", spec.launchTargetArg))
             ?: return false
         return out.trim().startsWith("Starting: Intent") && !out.contains("Error") && !out.contains("Warning")
