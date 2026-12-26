@@ -166,7 +166,17 @@ def is_race_hud_alive_ultrawide(
     rgb = scaled[:, :, ::-1].astype(np.int16) if bgr else scaled.astype(np.int16)
 
     pause_hit = bool(base_pause) or _scan_uw_pause_bars(rgb, sx)
-    pink_hits = max(int(base_pink), _scan_uw_pink_badge(rgb, sx))
+    if not pause_hit and rgb.shape[0] > 53 and rgb.shape[1] > 71:
+        min_bar = int(min(rgb[53, 51].min(), rgb[53, 71].min()))
+        pause_hit = min_bar >= 205 and int(rgb[53, 60].max()) <= (min_bar - 40)
+    unscaled_pink = 0
+    dx = rgb.shape[1] - 1280
+    if dx > 0 and rgb.shape[0] > 127:
+        for px, py in ((1071, 98), (1071, 127), (1255, 98), (1255, 127)):
+            r, g, b = int(rgb[py, px + dx, 0]), int(rgb[py, px + dx, 1]), int(rgb[py, px + dx, 2])
+            if r >= 190 and g <= 65 and 50 <= b <= 150:
+                unscaled_pink += 1
+    pink_hits = max(int(base_pink), _scan_uw_pink_badge(rgb, sx), unscaled_pink)
     rim_hits = max(int(base_rim), ultrawide_minimap_rim_hits(scaled, bgr=bgr))
     alive = pause_hit or (pink_hits >= 3) or (rim_hits >= 4)
     return alive, pause_hit, pink_hits, rim_hits

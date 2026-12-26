@@ -1880,8 +1880,8 @@ def promotion_card(sample, *, crest_noise=None, images=None, revealing=None):
                 unclear = True
             else:
                 return None
-    x, y, right, bottom = area((960, 610, 1185, 676) if layout.is_ultrawide else (1034, 626, 1232, 681), "right", v_anchor="bottom")
-    b, g, r = cv2.split(sample.frame[y:bottom, x:right])
+    boxes = ((1034, 626, 1232, 681), (960, 610, 1185, 676)) if layout.is_ultrawide else ((1034, 626, 1232, 681),)
+    gold = any(((g > 162) & (r > 191) & (b < 67)).mean() >= .83 for r0 in boxes for x, y, r1, b1 in (area(r0, "right", v_anchor="bottom"),) for b, g, r in (cv2.split(sample.frame[y:b1, x:r1]),))
     if expected or not _award_context(sample, award[0]):
         return None
     if not claim:
@@ -1891,7 +1891,7 @@ def promotion_card(sample, *, crest_noise=None, images=None, revealing=None):
                 and _compact_token_art(sample.frame, images, *award)):
             revealing.append((badge.text, int(award[1].text)))
         return None
-    if ((g > 162) & (r > 191) & (b < 67)).mean() < .83:
+    if not gold:
         return None
     if unclear:
         if crest_noise is not None:
