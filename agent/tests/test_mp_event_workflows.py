@@ -87,10 +87,11 @@ class WorkflowTests(IsolatedMPTest):
             task = next(t for t in self.ui["task"] if t["name"] == event.value)
             self.assertTrue(task["default_check"])
         self.nodes["多人_配置_段位锁定"] = {"attach": {"player_league": "传奇"}}
+        continuous = next(p for p in self.ui["preset"] if p["name"] == "一键持续运行")
         for name, cap in [("经典多人", CLASSIC_LIMIT), *((e.value, LIMITS[e]) for e in Event)]:
             label = {"经典多人": "多人上", "试驾挑战": "试驾挑战（多人中）", "周末对决": "周末对决（多人右）"}[name]
             t = next(t for t in self.ui["task"] if t["label"] == label)
-            selected = next(item for item in self.ui["preset"][1]["task"] if item["name"] == t["name"])
+            selected = next(item for item in continuous["task"] if item["name"] == t["name"])
             self.assertTrue(selected["enabled"])
             self.assertEqual(t["label"], label)
             for key, val in selected["option"].items():
@@ -133,7 +134,8 @@ class WorkflowTests(IsolatedMPTest):
         self.assertIs(self.classic()["allow_rank_fallback"],False)
 
     def test_custom_upper_limit(self):
-        classic_item = next(t for t in self.ui["preset"][1]["task"] if t["name"].startswith("经典多人"))
+        continuous = next(p for p in self.ui["preset"] if p["name"] == "一键持续运行")
+        classic_item = next(t for t in continuous["task"] if t["name"].startswith("经典多人"))
         for key, val in classic_item["option"].items():
             self.set_option(key, val)
         self.set_option("多人_达标停止", "目标段位")
@@ -143,7 +145,8 @@ class WorkflowTests(IsolatedMPTest):
                          ("target_league", "宗师", BATCH_SIZE))
 
     def test_upper_combined_goal_reuses_league_and_ignores_stale_branch_values(self):
-        classic_item = next(t for t in self.ui["preset"][1]["task"] if t["name"].startswith("经典多人"))
+        continuous = next(p for p in self.ui["preset"] if p["name"] == "一键持续运行")
+        classic_item = next(t for t in continuous["task"] if t["name"].startswith("经典多人"))
         for key, val in classic_item["option"].items():
             self.set_option(key, val)
         self.set_option("多人_达标停止", "满分且达到目标段位")
@@ -163,7 +166,7 @@ class WorkflowTests(IsolatedMPTest):
         labels = [preset["label"] for preset in self.ui["preset"]]
         self.assertEqual(
             labels,
-            ["首次预演（不发车）", "一键持续运行", "三项轮转", "自定义", "车库扫描", "免费福利", "日常收尾", "特殊赛事", "周末爆冲（赛季）", "条件赛事", "狂飙寻宝", "推送测试"],
+            ["首次预演（不发车）", "每日车辆战利品", "多人挂机 · 上/中", "一键持续运行", "三项轮转", "自定义", "车库扫描", "免费福利", "日常收尾", "特殊赛事", "周末爆冲（赛季）", "条件赛事", "狂飙寻宝", "推送测试"],
         )
         self.assertEqual(
             [t["label"] for t in self.ui["task"] if t["default_check"]],

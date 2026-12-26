@@ -1651,15 +1651,21 @@ class AndroidMvpHostTests(unittest.TestCase):
         # 5. Kotlin contract for P0 #1 & #2: single-task 10-race loot, ordinary check preview,
         #    10-race rotation stop, Beijing timezone rollover, and receipt deduplication.
         service_kt = (android_java / "service/Ma9ForegroundService.kt").read_text(encoding="utf-8")
+        cycle_helper_kt = (android_java / "overlay/OverlayCycleHelper.kt").read_text(encoding="utf-8")
         self.assertIn('"10" to "10 局"', tabs_kt)
-        self.assertIn('add("check", "三项预演（不发车）")', tabs_kt)
-        self.assertIn('add("regular", "满 10 局停", row, targetRaces = 10)', tabs_kt)
-        self.assertIn('private var cycleScope = "all"', tabs_kt)
-        for scope in ("skip_classic", "skip_trial", "loot_only"):
-            self.assertIn(f'"{scope}"', tabs_kt)
+        self.assertIn('addCycleBtn("check", "三项预演")', cycle_helper_kt)
+        self.assertIn('addCycleBtn("regular", "满 10 局停", row, targetRaces = 10)', cycle_helper_kt)
+        self.assertIn('private var cycleScope = OverlayCycleHelper.SCOPE_ALL', tabs_kt)
+        self.assertIn('const val SCOPE_ALL = "all"', cycle_helper_kt)
+        for scope_const, scope in (
+            ("SCOPE_SKIP_CLASSIC", "skip_classic"),
+            ("SCOPE_SKIP_TRIAL", "skip_trial"),
+            ("SCOPE_LOOT_ONLY", "loot_only"),
+        ):
+            self.assertIn(f'const val {scope_const} = "{scope}"', cycle_helper_kt)
             self.assertIn(f'"{scope}"', service_kt)
-        self.assertIn('scope == cycleScope', tabs_kt)
-        self.assertIn('.put("scope", scope)', tabs_kt)
+        self.assertIn("OverlayCycleHelper.appendMultiplayerCycleSection(", tabs_kt)
+        self.assertIn('put("scope", spec.scope)', cycle_helper_kt)
         self.assertIn('!scopeValid', service_kt)
         self.assertIn('cycleRequest.getString("scope")', service_kt)
         self.assertIn('val previewKind = kind in setOf("check", "preview")', service_kt)

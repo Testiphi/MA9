@@ -72,7 +72,8 @@ class MobileEnduranceTests(TestCase):
 
     def run_loot(self, rounds=1, **params):
         return self.session.run_task("daily_loot", dict(
-            mode="race", rounds=rounds, account_conflict_policy="immediate", **params))
+            mode="race", rounds=rounds, account_conflict_policy="immediate",
+            use_state_engine=False, **params))
 
     def test_two_hours_bounded_by_monotonic_time(self):
         result = self.run_loot(-1, budget_minutes=120)
@@ -134,7 +135,8 @@ class MobileEnduranceTests(TestCase):
         self.reconnect.side_effect = offline
         with patch.object(Loot, "read", side_effect=AccountConflictInterruption("concurrent_login")) as read:
             result = self.session.run_task("daily_loot", dict(mode="race", rounds=2,
-                account_conflict_policy="30m", budget_minutes=15, skip_cooldown=True))
+                account_conflict_policy="30m", budget_minutes=15, skip_cooldown=True,
+                use_state_engine=False))
         self.reconnect.assert_called_once()
         read.assert_called_once()
         self.assertTrue(result.ok)

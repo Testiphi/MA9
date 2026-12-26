@@ -243,7 +243,7 @@ class SettlementWatchTests(unittest.TestCase):
                                           ocr_fn=Mock(), tap_fn=Mock())
                 cycle = host.context.basic_cycle = BasicCycle(root, "regular", "30m", scope="loot_only")
                 job = json.loads(cycle.take_json())
-                params = dict(job["params"], allow_accessibility_fallback=True)
+                params = dict(job["params"], allow_accessibility_fallback=True, use_state_engine=False)
                 outcome = (connected, "reconnected" if connected else "cycle_deadline")
                 with patch.object(daily_loot, "_prepare_loot"), patch.object(Loot, "read"), patch.object(
                         Loot, "record"), patch.object(

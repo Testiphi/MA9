@@ -107,8 +107,8 @@ def _stage_english_keys(
     digest: str,
     *,
     from_submodule: bool,
-    expected: set[Path],
-    stats: dict[str, int],
+    expected: set[Path] | None = None,
+    stats: dict[str, int] | None = None,
 ) -> int:
     """Reproduce the desktop vocabulary bytes from either Git checkout style."""
     data = src.read_bytes()
@@ -118,6 +118,10 @@ def _stage_english_keys(
         data = data.replace(b"\n", b"\r\n")
     if hashlib.sha256(data).hexdigest() != digest:
         raise ValueError("desktop English OCR asset mismatch: keys.txt")
+    if expected is None:
+        expected = set()
+    if stats is None:
+        stats = {"written": 0, "skipped": 0}
     return _sync_bytes(data, dst, expected, stats)
 
 
