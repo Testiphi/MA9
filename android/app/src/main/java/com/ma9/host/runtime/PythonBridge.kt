@@ -270,6 +270,17 @@ class PythonBridge(
         fun resetRulePack(dataRootPath: String): JSONObject =
             JSONObject(extModule().callAttr("reset_rule_pack_json", dataRootPath).toString())
 
+        fun getRouteShareStatus(dataRootPath: String): JSONObject =
+            JSONObject(extModule().callAttr("get_route_share_status_json", dataRootPath).toString())
+
+        fun importRouteShareCode(bundleRootPath: String, dataRootPath: String, code: String): JSONObject =
+            JSONObject(
+                extModule().callAttr("import_route_share_code_json", bundleRootPath, dataRootPath, code).toString(),
+            )
+
+        fun resetRouteShare(dataRootPath: String): JSONObject =
+            JSONObject(extModule().callAttr("reset_route_share_json", dataRootPath).toString())
+
         fun getWebhookConfig(dataRootPath: String): JSONObject {
             val py = Python.getInstance()
             val mod = py.getModule("ma9_agent.android_host")

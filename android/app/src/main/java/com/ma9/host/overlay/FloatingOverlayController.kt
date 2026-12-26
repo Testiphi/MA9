@@ -55,6 +55,9 @@ class FloatingOverlayController(
         fun onShutdownService()
         fun onLoadWebhook(callback: (JSONObject?) -> Unit)
         fun onSaveWebhook(url: String, secret: String, callback: (Boolean, String) -> Unit)
+        fun onLoadRouteShareStatus(callback: (JSONObject?) -> Unit) {}
+        fun onImportRouteShareCode(code: String, callback: (Boolean, String, JSONObject?) -> Unit) {}
+        fun onResetRouteShare(callback: (Boolean, String, JSONObject?) -> Unit) {}
         fun getCaptureSummary(): String
         fun isProjectionReady(): Boolean
         fun buildDiagnosticSummary(): String
@@ -675,6 +678,15 @@ class FloatingOverlayController(
 
             override fun onSaveWebhook(url: String, secret: String, callback: (Boolean, String) -> Unit) =
                 callbacks.onSaveWebhook(url, secret, callback)
+
+            override fun onLoadRouteShareStatus(callback: (JSONObject?) -> Unit) =
+                callbacks.onLoadRouteShareStatus(callback)
+
+            override fun onImportRouteShareCode(code: String, callback: (Boolean, String, JSONObject?) -> Unit) =
+                callbacks.onImportRouteShareCode(code, callback)
+
+            override fun onResetRouteShare(callback: (Boolean, String, JSONObject?) -> Unit) =
+                callbacks.onResetRouteShare(callback)
 
             override fun onOpenMainActivity() {
                 setExpanded(false)

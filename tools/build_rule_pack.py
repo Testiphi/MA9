@@ -52,8 +52,8 @@ def _load_engine_modules():
 
 resource_pack, resource_updater = _load_engine_modules()
 
-DEFAULT_BASE_URL = "https://github.com/Testiphi/MA9/releases/latest/download"
-DEFAULT_MIN_APP_VERSION = "0.5.76"
+DEFAULT_BASE_URL = "https://racepick.cn/ma9-rules"
+DEFAULT_MIN_APP_VERSION = "0.1.0"
 DEFAULT_MIN_ENGINE_VERSION = "1"
 _ZIP_FIXED_DT = (2026, 1, 1, 0, 0, 0)
 _GRADLE_VER_RE = re.compile(r'versionName\s*=\s*"([0-9]+(?:\.[0-9]+)*)')

@@ -25,6 +25,7 @@ from ma9_agent.engine.dashboard_data import build_dashboard_snapshot
 from ma9_agent.engine.ledger import UNRESOLVED, StartLedger
 from ma9_agent.engine.resource_pack import build_override_pack, override_status
 from ma9_agent.engine.resource_updater import (
+    DEFAULT_RULE_MANIFEST_URL,
     import_local_override_pack,
     pull_online_override_pack,
     reset_override_pack,
@@ -434,6 +435,30 @@ class Step4ChannelAndUpdaterTests(unittest.TestCase):
         guide_md = (ROOT / "docs/open-beta-guide.md").read_text(encoding="utf-8")
         for needle in ("共享整个屏幕", "连续挂多人中（2 小时）", "复制脱敏诊断摘要", "蓝币 0 消耗"):
             self.assertIn(needle, guide_md)
+
+        # Default online rule hot-update source points to racepick.cn
+        self.assertEqual(DEFAULT_RULE_MANIFEST_URL, "https://racepick.cn/ma9-rules/latest.json")
+
+        # Release UI copy & debug gating checks
+        fg_kt = (
+            ROOT / "android/app/src/main/java/com/ma9/host/service/Ma9ForegroundService.kt"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn("PP-OCRv5", fg_kt)
+        self.assertNotIn("MediaProjection 录屏授权", fg_kt)
+
+        tabs_kt = (
+            ROOT / "android/app/src/main/java/com/ma9/host/overlay/OverlayConsoleTabs.kt"
+        ).read_text(encoding="utf-8")
+        idx_sim = tabs_kt.index('label = "本地模拟"')
+        self.assertIn("BuildConfig.DEBUG", tabs_kt[max(0, idx_sim - 260):idx_sim])
+
+        tools_kt = (
+            ROOT / "android/app/src/main/java/com/ma9/host/overlay/OverlayToolsHelper.kt"
+        ).read_text(encoding="utf-8")
+        self.assertIn("剪贴板导入路线码（MA9R1）", tools_kt)
+        self.assertIn("还原默认路线", tools_kt)
+        idx_tools_sim = tools_kt.index('label = "本地模拟"')
+        self.assertIn("BuildConfig.DEBUG", tools_kt[max(0, idx_tools_sim - 180):idx_tools_sim])
 
 
 if __name__ == "__main__":

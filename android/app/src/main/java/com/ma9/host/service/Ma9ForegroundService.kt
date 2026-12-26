@@ -389,7 +389,7 @@ class Ma9ForegroundService : Service() {
                 EmergencyStopBus.triggerStop("projection_revoked")
                 overlayController.dismiss()
                 publishState(HostRunState.IDLE, "系统已回收录屏权限，请重新点「启动录屏悬浮」")
-                broadcastLog("[宿主] 系统回收了 MediaProjection 录屏授权，请重新启动录屏悬浮")
+                broadcastLog("[宿主] 系统回收了录屏权限，请重新点击启动录屏悬浮")
             }
         }
         overlayController = FloatingOverlayController(
@@ -470,6 +470,65 @@ class Ma9ForegroundService : Service() {
                             val msg = "保存失败：${err.message}"
                             broadcastLog("[推送] $msg")
                             callback(false, msg)
+                        }
+                    }
+                }
+
+                override fun onLoadRouteShareStatus(callback: (JSONObject?) -> Unit) {
+                    configExecutor.execute {
+                        val st = runCatching {
+                            if (!::sandbox.isInitialized) {
+                                sandbox = AssetBundleExtractor(this@Ma9ForegroundService).ensurePrepared()
+                            }
+                            PythonBridge.getRouteShareStatus(dataRootPath())
+                        }.getOrNull()
+                        callback(st)
+                    }
+                }
+
+                override fun onImportRouteShareCode(
+                    code: String,
+                    callback: (Boolean, String, JSONObject?) -> Unit,
+                ) {
+                    configExecutor.execute {
+                        runCatching {
+                            if (!::sandbox.isInitialized) {
+                                sandbox = AssetBundleExtractor(this@Ma9ForegroundService).ensurePrepared()
+                            }
+                            PythonBridge.importRouteShareCode(
+                                sandbox.bundleRoot.absolutePath,
+                                dataRootPath(),
+                                code,
+                            )
+                        }.onSuccess { res ->
+                            val ok = res.optBoolean("ok", false)
+                            val msg = res.optString("message_zh", if (ok) "已导入路线" else "导入失败")
+                            broadcastLog("[路线] $msg")
+                            callback(ok, msg, res.optJSONObject("status"))
+                        }.onFailure {
+                            val msg = "导入路线失败，请稍后重试"
+                            broadcastLog("[路线] $msg")
+                            callback(false, msg, null)
+                        }
+                    }
+                }
+
+                override fun onResetRouteShare(callback: (Boolean, String, JSONObject?) -> Unit) {
+                    configExecutor.execute {
+                        runCatching {
+                            if (!::sandbox.isInitialized) {
+                                sandbox = AssetBundleExtractor(this@Ma9ForegroundService).ensurePrepared()
+                            }
+                            PythonBridge.resetRouteShare(dataRootPath())
+                        }.onSuccess { res ->
+                            val ok = res.optBoolean("ok", false)
+                            val msg = res.optString("message_zh", "已还原内置默认路线")
+                            broadcastLog("[路线] $msg")
+                            callback(ok, msg, res.optJSONObject("status"))
+                        }.onFailure {
+                            val msg = "还原默认路线失败，请稍后重试"
+                            broadcastLog("[路线] $msg")
+                            callback(false, msg, null)
                         }
                     }
                 }

@@ -600,5 +600,64 @@ class RouteShareCliTests(unittest.TestCase):
             self.assertEqual(p_evil.returncode, 1)
 
 
+class AndroidHostExtRouteShareTests(unittest.TestCase):
+    """Test Android Chaquopy JSON endpoints for MA9R1 clipboard import, status, and reset."""
+
+    def test_host_ext_import_status_errors_and_reset(self):
+        from ma9_agent import android_host_ext
+
+        forbidden = ("SHA-256", "base64", "zlib", "schema", "JSON", "fail-closed", "strategy_v2", "daily_loot")
+        with tempfile.TemporaryDirectory() as tmp:
+            d_root = Path(tmp) / "data"
+            d_root.mkdir()
+
+            st0 = json.loads(android_host_ext.get_route_share_status_json(d_root))
+            self.assertTrue(st0["ok"])
+            self.assertFalse(st0["active"])
+            self.assertEqual((st0["strategy_tracks"], st0["loot_routes"]), (0, 0))
+            self.assertIn("内置默认路线", st0["status_zh"])
+
+            # Empty input rejected cleanly with plain Chinese hint
+            empty_res = json.loads(android_host_ext.import_route_share_code_json(ROOT, d_root, "   "))
+            self.assertFalse(empty_res["ok"])
+            self.assertIn("MA9R1:", empty_res["message_zh"])
+            for term in forbidden:
+                self.assertNotIn(term, empty_res["message_zh"])
+
+            # Import Strategy v2 + Daily Loot share codes
+            s_code = rs.encode_share_code(_sample_strategy_payload())
+            l_code = rs.encode_share_code(_sample_loot_payload())
+
+            res_s = json.loads(android_host_ext.import_route_share_code_json(ROOT, d_root, s_code))
+            self.assertTrue(res_s["ok"], res_s)
+            self.assertIn("冰火岛", res_s["message_zh"])
+            self.assertEqual(res_s["status"]["strategy_tracks"], 1)
+            self.assertEqual(res_s["status"]["loot_routes"], 0)
+            self.assertIn("覆写赛道 1 条", res_s["status"]["status_zh"])
+
+            res_l = json.loads(android_host_ext.import_route_share_code_json(ROOT, d_root, l_code))
+            self.assertTrue(res_l["ok"], res_l)
+            self.assertIn("战利品路线", res_l["message_zh"])
+            self.assertEqual((res_l["status"]["strategy_tracks"], res_l["status"]["loot_routes"]), (1, 1))
+            self.assertIn("覆写赛道 1 条 · 战利品路线 1 条", res_l["status"]["status_zh"])
+            for term in forbidden:
+                self.assertNotIn(term, res_l["message_zh"] + res_l["status"]["status_zh"])
+
+            # Tampered code fails closed with friendly message and preserves overrides
+            tampered = s_code[:-1] + ("A" if s_code[-1] != "A" else "B")
+            res_bad = json.loads(android_host_ext.import_route_share_code_json(ROOT, d_root, tampered))
+            self.assertFalse(res_bad["ok"])
+            self.assertEqual((res_bad["status"]["strategy_tracks"], res_bad["status"]["loot_routes"]), (1, 1))
+            for term in forbidden:
+                self.assertNotIn(term, res_bad["message_zh"])
+
+            # Reset restores builtin default
+            res_rst = json.loads(android_host_ext.reset_route_share_json(d_root))
+            self.assertTrue(res_rst["ok"])
+            self.assertFalse(res_rst["status"]["active"])
+            self.assertEqual((res_rst["status"]["strategy_tracks"], res_rst["status"]["loot_routes"]), (0, 0))
+            self.assertIn("内置默认路线", res_rst["status"]["status_zh"])
+
+
 if __name__ == "__main__":
     unittest.main()

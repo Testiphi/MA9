@@ -20,6 +20,13 @@ from .engine.resource_updater import (
     rule_pack_panel_status,
     save_rule_update_url,
 )
+from .engine.route_share import (
+    KIND_DAILY_LOOT,
+    KIND_STRATEGY_V2,
+    import_route_share,
+    reset_route_overrides,
+    route_override_status,
+)
 from .game_client import CHANNEL_BY_PACKAGE, CLIENTS
 from .status_server import latest_snapshot, start_server
 from .webhook_notifier import (
@@ -203,6 +210,127 @@ def reset_rule_pack_json(data_root: str | Path) -> str:
     st = reset_override_pack(data_root)
     return json.dumps(
         {"ok": True, "message_zh": "已恢复内置默认规则", "status": st},
+        ensure_ascii=False,
+    )
+
+
+def _summarize_route_share_status(data_root: Path) -> dict[str, Any]:
+    st = route_override_status(data_root)
+    ov = st["override"]
+    routes = st["imported_routes"]
+    active = bool(ov.get("active"))
+    valid = bool(ov.get("valid", True))
+    file_count = int(ov.get("file_count") or 0)
+    pack_version = str(ov.get("pack_version") or "builtin")
+    strategy_tracks = sum(1 for r in routes if r.get("kind") == KIND_STRATEGY_V2)
+    loot_routes = sum(1 for r in routes if r.get("kind") == KIND_DAILY_LOOT)
+    recent_tracks = [
+        f"{r.get('city', '')} · {r.get('track', '')}".strip(" ·")
+        for r in routes[-3:]
+        if r.get("city") or r.get("track")
+    ]
+    if not valid:
+        status_zh = "路线文件校验异常，已回退内置默认路线"
+    elif strategy_tracks > 0 or loot_routes > 0:
+        parts: list[str] = []
+        if strategy_tracks > 0:
+            parts.append(f"覆写赛道 {strategy_tracks} 条")
+        if loot_routes > 0:
+            parts.append(f"战利品路线 {loot_routes} 条")
+        status_zh = "已生效：" + " · ".join(parts)
+    elif active:
+        status_zh = f"已启用外置规则包（{pack_version}，{file_count} 项），暂无单独导入路线"
+    else:
+        status_zh = "当前使用内置默认路线（未覆写赛道 / 战利品）"
+    return {
+        "active": active,
+        "valid": valid,
+        "pack_version": pack_version,
+        "file_count": file_count,
+        "strategy_tracks": strategy_tracks,
+        "loot_routes": loot_routes,
+        "total_routes": len(routes),
+        "recent_tracks": recent_tracks,
+        "status_zh": status_zh,
+    }
+
+
+def _friendly_route_error_zh(exc: Exception) -> str:
+    low = str(exc or "").lower()
+    if "empty" in low or "prefix" in low:
+        return "未识别到有效路线码，请确认以 MA9R1: 开头"
+    if "exceeds" in low or "max length" in low:
+        return "路线码内容超长，已拒绝导入"
+    if any(k in low for k in ("checksum", "corrupted", "base64", "trailing", "framing", "header", "size")):
+        return "路线码不完整或已损坏，请重新完整复制"
+    if "variant" in low:
+        return "该战利品分支缺少基础路线，无法单独导入"
+    if "existing overrides invalid" in low:
+        return "当前外置规则状态异常，请先点「还原默认路线」"
+    return "路线码校验未通过，已保持原路线不变"
+
+
+def get_route_share_status_json(data_root: str | Path) -> str:
+    root = Path(data_root).resolve()
+    return json.dumps({"ok": True, **_summarize_route_share_status(root)}, ensure_ascii=False)
+
+
+def import_route_share_code_json(
+    bundle_root: str | Path,
+    data_root: str | Path,
+    code: str,
+) -> str:
+    b_root = Path(bundle_root).resolve()
+    d_root = Path(data_root).resolve()
+    raw = str(code or "").strip()
+    if not raw:
+        return json.dumps(
+            {
+                "ok": False,
+                "message_zh": "剪贴板为空，请先复制 MA9R1: 开头的路线码",
+                "status": _summarize_route_share_status(d_root),
+            },
+            ensure_ascii=False,
+        )
+    try:
+        res = import_route_share(raw, b_root, d_root)
+        kind_label = "战利品路线" if res.get("kind") == KIND_DAILY_LOOT else "赛道策略"
+        track_label = f"{res.get('city', '')} · {res.get('track', '')}".strip(" ·")
+        msg = f"已导入{kind_label}：{track_label}（{int(res.get('action_count') or 0)} 步）"
+        return json.dumps(
+            {
+                "ok": True,
+                "message_zh": msg,
+                "imported": {
+                    "kind": res.get("kind"),
+                    "city": res.get("city"),
+                    "track": res.get("track"),
+                    "action_count": res.get("action_count"),
+                },
+                "status": _summarize_route_share_status(d_root),
+            },
+            ensure_ascii=False,
+        )
+    except Exception as exc:
+        return json.dumps(
+            {
+                "ok": False,
+                "message_zh": _friendly_route_error_zh(exc),
+                "status": _summarize_route_share_status(d_root),
+            },
+            ensure_ascii=False,
+        )
+
+
+def reset_route_share_json(data_root: str | Path) -> str:
+    d_root = Path(data_root).resolve()
+    reset_route_overrides(d_root)
+    return json.dumps(
+        {
+            "ok": True,
+            "message_zh": "已还原内置默认路线",
+            "status": _summarize_route_share_status(d_root),
+        },
         ensure_ascii=False,
     )
 

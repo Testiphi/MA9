@@ -80,7 +80,7 @@ class BuildRulePackEndToEndTests(unittest.TestCase):
             self.assertEqual(latest["min_app_version"], brp.detect_min_app_version(ROOT))
             self.assertEqual(latest["file_count"], len(latest["files"]))
             self.assertEqual(latest["notes"], "Season refresh test")
-            self.assertTrue(latest["pack_url"].startswith("https://"))
+            self.assertTrue(latest["pack_url"].startswith("https://racepick.cn/ma9-rules/"))
 
             # Verify both resource_pack.py and resource_updater.py load the built .ma9p cleanly.
             data_rp = Path(tmp) / "data_rp"
@@ -96,7 +96,7 @@ class BuildRulePackEndToEndTests(unittest.TestCase):
                 pack_path,
                 data_local,
                 expected_sha256=res1["pack_sha256"],
-                app_version="0.5.76-gui",
+                app_version="0.1.0-beta",
             )
             self.assertTrue(st_local["active"] and st_local["valid"])
             self.assertEqual(st_local["pack_version"], "2026.12.26-r1")
@@ -118,7 +118,7 @@ class BuildRulePackEndToEndTests(unittest.TestCase):
             pulled = pull_online_override_pack(
                 data_online,
                 url="https://mirror.example.com/ma9/latest.json",
-                app_version="0.5.76-gui",
+                app_version="0.1.0-beta",
                 fetch_fn=fake_fetch,
             )
             self.assertTrue(pulled["ok"] and pulled["updated"], pulled)
@@ -128,7 +128,7 @@ class BuildRulePackEndToEndTests(unittest.TestCase):
             cached = pull_online_override_pack(
                 data_online,
                 url="https://mirror.example.com/ma9/latest.json",
-                app_version="0.5.76-gui",
+                app_version="0.1.0-beta",
                 fetch_fn=fake_fetch,
             )
             self.assertTrue(cached["ok"] and not cached["updated"])
@@ -138,13 +138,13 @@ class BuildRulePackEndToEndTests(unittest.TestCase):
             rejected_ver = pull_online_override_pack(
                 data_old_app,
                 url="https://mirror.example.com/ma9/latest.json",
-                app_version="0.5.75-gui",
+                app_version="0.0.9-beta",
                 fetch_fn=fake_fetch,
             )
             self.assertFalse(rejected_ver["ok"])
             self.assertFalse(override_status(data_old_app)["active"])
             with self.assertRaises(ValueError):
-                import_local_override_pack(pack_path, data_old_app, app_version="0.5.75")
+                import_local_override_pack(pack_path, data_old_app, app_version="0.0.9")
 
     def test_ma9p_binary_format_build_verify_and_install(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -20,6 +20,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import com.ma9.host.BuildConfig
 import com.ma9.host.Ma9Application
 import com.ma9.host.input.Ma9AccessibilityService
 import com.ma9.host.runtime.OverlayConfigStore
@@ -47,6 +48,9 @@ internal class OverlayConsoleTabs(
         fun onClearLogs()
         fun onLoadWebhook(callback: (JSONObject?) -> Unit)
         fun onSaveWebhook(url: String, secret: String, callback: (Boolean, String) -> Unit)
+        fun onLoadRouteShareStatus(callback: (JSONObject?) -> Unit) {}
+        fun onImportRouteShareCode(code: String, callback: (Boolean, String, JSONObject?) -> Unit) {}
+        fun onResetRouteShare(callback: (Boolean, String, JSONObject?) -> Unit) {}
         fun onOpenMainActivity()
         fun onShutdownService()
         fun onRequestShizukuAuth()
@@ -751,7 +755,7 @@ internal class OverlayConsoleTabs(
                 }
                 val lane = makeSecondarySingleRunRow(singleRunLabel, slot.taskId)
                 if (slot.taskId == "multiplayer" && mode == "preview" && selected in setOf("classic", "trial") &&
-                    (context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+                    BuildConfig.DEBUG) {
                     lane.addView(OverlayWidgets.makeButton(
                         context = context, label = "满分预演（不发车）",
                         bgHex = OverlayTheme.BTN_SECONDARY, pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
@@ -1231,7 +1235,7 @@ internal class OverlayConsoleTabs(
             setPadding(0, 0, 0, OverlayTheme.dp(context, 6f))
         }
         actionBar.addView(btnDiag, OverlayWidgets.hMargin(context, endDp = 5f))
-        if (com.ma9.host.BuildConfig.DEBUG) {
+        if (BuildConfig.DEBUG) {
             // The log shortcut never opens the credentials panel or reads saved addresses.
             actionBar.addView(OverlayWidgets.makeButton(
                 context,

@@ -17,6 +17,45 @@ import com.ma9.host.runtime.OverlayConfigStore
 import org.json.JSONObject
 
 /**
+ * Pure JVM helper for MA9R1 clipboard extraction and plain-Chinese status copy (zero jargon).
+ */
+internal object OverlayRouteShareUi {
+    private val TOKEN_REGEX = Regex("""MA9R1:[A-Za-z0-9_-]+""")
+
+    fun extractCodeInput(boxText: String, clipText: String): String {
+        val raw = boxText.trim().ifEmpty { clipText.trim() }
+        if (raw.isEmpty() || raw.startsWith("MA9R1:")) return raw
+        val token = TOKEN_REGEX.find(raw)?.value
+        return token ?: raw
+    }
+
+    fun formatStatusLine(
+        active: Boolean,
+        valid: Boolean,
+        strategyTracks: Int,
+        lootRoutes: Int,
+        fileCount: Int,
+        packVersion: String,
+        statusZh: String = "",
+    ): String {
+        if (statusZh.isNotBlank()) return statusZh
+        if (!valid) return "路线文件校验异常，已回退内置默认路线"
+        if (strategyTracks > 0 || lootRoutes > 0) {
+            val parts = buildList {
+                if (strategyTracks > 0) add("覆写赛道 $strategyTracks 条")
+                if (lootRoutes > 0) add("战利品路线 $lootRoutes 条")
+            }
+            return "已生效：${parts.joinToString(" · ")}"
+        }
+        if (active) {
+            val ver = packVersion.ifBlank { "自定义" }
+            return "已启用外置规则包（$ver，$fileCount 项），暂无单独导入路线"
+        }
+        return "当前使用内置默认路线（未覆写赛道 / 战利品）"
+    }
+}
+
+/**
  * Extracted `TOOLS` workspace builder so `OverlayConsoleTabs.kt` stays compact and shrink-only.
  */
 internal class OverlayToolsHelper(
@@ -30,6 +69,9 @@ internal class OverlayToolsHelper(
     private var etWebhookUrl: EditText? = null
     private var etWebhookSecret: EditText? = null
     private var tvWebhookFeedback: TextView? = null
+    private var etRouteShareCode: EditText? = null
+    private var tvRouteShareStatus: TextView? = null
+    private var tvRouteShareFeedback: TextView? = null
     private var latencySamplesHolder: LinearLayout? = null
     private var webhookLoaded = false
 
@@ -158,22 +200,24 @@ internal class OverlayToolsHelper(
                 }
             },
         )
-        pushBtns.addView(
-            OverlayWidgets.makeButton(
-                context, label = "本地模拟",
-                bgHex = OverlayTheme.BTN_SECONDARY, pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
-                fgHex = OverlayTheme.ACCENT_SKY, heightDp = 32f, hPadDp = 8f, textSizeSp = 11f,
-                strokeHex = OverlayTheme.BORDER_SUBTLE, strokeDp = 1f,
-                onClick = {
-                    actions.onSetImeFocusable(false)
-                    actions.onRunSingleTask("webhook_test", JSONObject().put("local_simulation", true))
+        if (BuildConfig.DEBUG) {
+            pushBtns.addView(
+                OverlayWidgets.makeButton(
+                    context, label = "本地模拟",
+                    bgHex = OverlayTheme.BTN_SECONDARY, pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
+                    fgHex = OverlayTheme.ACCENT_SKY, heightDp = 32f, hPadDp = 8f, textSizeSp = 11f,
+                    strokeHex = OverlayTheme.BORDER_SUBTLE, strokeDp = 1f,
+                    onClick = {
+                        actions.onSetImeFocusable(false)
+                        actions.onRunSingleTask("webhook_test", JSONObject().put("local_simulation", true))
+                    },
+                ).apply {
+                    layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, OverlayTheme.dp(context, 32f)).apply {
+                        marginStart = OverlayTheme.dp(context, 6f)
+                    }
                 },
-            ).apply {
-                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, OverlayTheme.dp(context, 32f)).apply {
-                    marginStart = OverlayTheme.dp(context, 6f)
-                }
-            },
-        )
+            )
+        }
         pushCard.addView(etUrl, OverlayWidgets.vMargin(context, topDp = 4f))
         pushCard.addView(etSec, OverlayWidgets.vMargin(context, topDp = 6f))
         pushCard.addView(tvFb, OverlayWidgets.vMargin(context, topDp = 4f))
@@ -183,10 +227,111 @@ internal class OverlayToolsHelper(
         tvWebhookFeedback = tvFb
         inner.addView(pushCard, OverlayWidgets.vMargin(context, bottomDp = 10f))
 
-        // Card 3: Config share codec
+        // Card 3: Route share code (MA9R1) import & reset
+        val routeCard = makeCard()
+        routeCard.addView(OverlayWidgets.makeSectionHeader(context, "路线分享码（MA9R1）"))
+        val tvRouteStatus = TextView(context).apply {
+            text = "正在读取当前路线状态..."
+            textSize = 11f
+            setTextColor(OverlayTheme.color(OverlayTheme.ACCENT_SKY))
+            background = OverlayTheme.roundedBg(context, OverlayTheme.BG_WELL, 8f, OverlayTheme.BORDER_SUBTLE, 1f)
+            setPadding(
+                OverlayTheme.dp(context, 9f),
+                OverlayTheme.dp(context, 6f),
+                OverlayTheme.dp(context, 9f),
+                OverlayTheme.dp(context, 6f),
+            )
+        }
+        val etRoute = makeEdit("粘贴 MA9R1: 路线码，或直接点下方剪贴板导入", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE).apply {
+            maxLines = 2
+            minLines = 1
+            gravity = Gravity.TOP or Gravity.START
+        }
+        val tvRouteFb = OverlayWidgets.makeNote(context, "支持赛道策略与每日战利品路线，随时可还原内置默认")
+        val routeBtns = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = OverlayWidgets.vMargin(context, topDp = 6f)
+        }
+        routeBtns.addView(
+            OverlayWidgets.makeButton(
+                context, label = "剪贴板导入路线码（MA9R1）",
+                bgHex = OverlayTheme.ACCENT_PRIMARY, pressedHex = OverlayTheme.ACCENT_PRIMARY_PRESSED,
+                fgHex = "#FFFFFFFF", icon = OverlayIcon.IMPORT, heightDp = 32f, hPadDp = 8f, textSizeSp = 11f,
+                onClick = {
+                    val runImport: (String) -> Unit = { clipText ->
+                        actions.onSetImeFocusable(false)
+                        val code = OverlayRouteShareUi.extractCodeInput(etRoute.text.toString(), clipText)
+                        tvRouteFb.text = "正在校验并导入路线码..."
+                        tvRouteFb.setTextColor(OverlayTheme.color(OverlayTheme.TEXT_MUTED))
+                        actions.onImportRouteShareCode(code) { ok, msg, st ->
+                            tvRouteFb.post {
+                                tvRouteFb.text = msg
+                                tvRouteFb.setTextColor(OverlayTheme.color(if (ok) OverlayTheme.STATE_RUNNING_TEXT else OverlayTheme.STATE_STOPPED_TEXT))
+                                if (st != null) renderRouteStatus(st)
+                                if (ok) {
+                                    etRoute.setText("")
+                                    Toast.makeText(rawContext, msg, Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                    }
+                    val boxText = etRoute.text.toString().trim()
+                    if (boxText.isNotEmpty()) {
+                        runImport("")
+                    } else {
+                        actions.onSetImeFocusable(true, null)
+                        etRoute.postDelayed({
+                            val cm = rawContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            val clipText = runCatching {
+                                cm.primaryClip?.getItemAt(0)?.coerceToText(rawContext)?.toString().orEmpty()
+                            }.getOrDefault("")
+                            runImport(clipText)
+                        }, 140L)
+                    }
+                },
+            ).apply { layoutParams = LinearLayout.LayoutParams(0, OverlayTheme.dp(context, 32f), 1.55f) },
+        )
+        routeBtns.addView(
+            OverlayWidgets.makeButton(
+                context, label = "还原默认路线",
+                bgHex = OverlayTheme.BTN_SECONDARY, pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
+                fgHex = OverlayTheme.TEXT_SECONDARY, icon = OverlayIcon.RESTART, heightDp = 32f, hPadDp = 8f, textSizeSp = 11f,
+                strokeHex = OverlayTheme.BORDER_PILL, strokeDp = 1f,
+                onClick = {
+                    actions.onSetImeFocusable(false)
+                    tvRouteFb.text = "正在还原内置默认路线..."
+                    tvRouteFb.setTextColor(OverlayTheme.color(OverlayTheme.TEXT_MUTED))
+                    actions.onResetRouteShare { ok, msg, st ->
+                        tvRouteFb.post {
+                            tvRouteFb.text = msg
+                            tvRouteFb.setTextColor(OverlayTheme.color(if (ok) OverlayTheme.STATE_RUNNING_TEXT else OverlayTheme.STATE_STOPPED_TEXT))
+                            if (st != null) renderRouteStatus(st)
+                            if (ok) {
+                                etRoute.setText("")
+                                Toast.makeText(rawContext, msg, Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                },
+            ).apply {
+                layoutParams = LinearLayout.LayoutParams(0, OverlayTheme.dp(context, 32f), 1f).apply {
+                    marginStart = OverlayTheme.dp(context, 6f)
+                }
+            },
+        )
+        routeCard.addView(tvRouteStatus, OverlayWidgets.vMargin(context, topDp = 4f))
+        routeCard.addView(etRoute, OverlayWidgets.vMargin(context, topDp = 6f))
+        routeCard.addView(tvRouteFb, OverlayWidgets.vMargin(context, topDp = 4f))
+        routeCard.addView(routeBtns)
+        etRouteShareCode = etRoute
+        tvRouteShareStatus = tvRouteStatus
+        tvRouteShareFeedback = tvRouteFb
+        inner.addView(routeCard, OverlayWidgets.vMargin(context, bottomDp = 10f))
+
+        // Card 4: Config share codec
         val codecCard = makeCard()
         codecCard.addView(OverlayWidgets.makeSectionHeader(context, "方案导入与导出"))
-        val etImp = makeEdit("粘贴方案 JSON 或直接点剪贴板导入", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE).apply {
+        val etImp = makeEdit("粘贴配置码或直接点剪贴板导入", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE).apply {
             maxLines = 3
             minLines = 2
             gravity = Gravity.TOP or Gravity.START
@@ -277,6 +422,7 @@ internal class OverlayToolsHelper(
     }
 
     fun ensureWebhookLoaded() {
+        refreshRouteShareStatus()
         if (webhookLoaded) return
         actions.onLoadWebhook { cfg ->
             etWebhookUrl?.post {
@@ -288,6 +434,42 @@ internal class OverlayToolsHelper(
                 }
             }
         }
+    }
+
+    fun refreshRouteShareStatus() {
+        actions.onLoadRouteShareStatus { st ->
+            tvRouteShareStatus?.post {
+                if (st != null) {
+                    renderRouteStatus(st)
+                } else {
+                    tvRouteShareStatus?.text = "当前使用内置默认路线（未覆写赛道 / 战利品）"
+                }
+            }
+        }
+    }
+
+    private fun renderRouteStatus(st: JSONObject) {
+        val text = OverlayRouteShareUi.formatStatusLine(
+            active = st.optBoolean("active", false),
+            valid = st.optBoolean("valid", true),
+            strategyTracks = st.optInt("strategy_tracks", 0),
+            lootRoutes = st.optInt("loot_routes", 0),
+            fileCount = st.optInt("file_count", 0),
+            packVersion = st.optString("pack_version", "builtin"),
+            statusZh = st.optString("status_zh", ""),
+        )
+        val valid = st.optBoolean("valid", true)
+        val hasRoutes = st.optInt("strategy_tracks", 0) > 0 || st.optInt("loot_routes", 0) > 0
+        tvRouteShareStatus?.text = text
+        tvRouteShareStatus?.setTextColor(
+            OverlayTheme.color(
+                when {
+                    !valid -> OverlayTheme.STATE_STOPPED_TEXT
+                    hasRoutes -> OverlayTheme.STATE_RUNNING_TEXT
+                    else -> OverlayTheme.ACCENT_SKY
+                },
+            ),
+        )
     }
 
     private fun makeCard(): LinearLayout = LinearLayout(context).apply {

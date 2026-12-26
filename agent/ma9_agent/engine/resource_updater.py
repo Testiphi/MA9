@@ -41,9 +41,7 @@ from .resource_pack import (
 )
 
 RULE_UPDATE_CONFIG_REL = "config/rule_update.json"
-DEFAULT_RULE_MANIFEST_URL = (
-    "https://github.com/Testiphi/MA9/releases/latest/download/latest.json"
-)
+DEFAULT_RULE_MANIFEST_URL = "https://racepick.cn/ma9-rules/latest.json"
 MAX_MANIFEST_FETCH_BYTES = 256 * 1024
 MAX_ARCHIVE_FETCH_BYTES = 32 * 1024 * 1024
 MAX_ZIP_TOTAL_UNCOMPRESSED = 48 * 1024 * 1024
