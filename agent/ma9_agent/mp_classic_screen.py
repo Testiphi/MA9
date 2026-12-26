@@ -530,6 +530,9 @@ def mp_car_list_league(frame: np.ndarray, *, bgr: bool = True) -> League | None:
     bar = f[by : by + bh, bx : bx + bw]
     dark_bar_frac = float(np.mean((bar[:, :, 2] <= 55) & (bar[:, :, 1] <= 75) & (bar[:, :, 0] <= 110)))
     if dark_bar_frac < 0.55:
+        if layout.is_ultrawide:
+            from .td_hud_ultrawide import mp_car_list_league_ultrawide
+            return mp_car_list_league_ultrawide(f, layout, _lime_pixel_fraction, MP_DETAIL_PLAY_BTN_ROI_720P)
         return None
     # At the start of the World Series intro a large pink rectangle sweeps
     # over the first tab while the header is still black. The tab underline

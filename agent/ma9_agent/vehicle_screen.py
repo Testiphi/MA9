@@ -48,7 +48,12 @@ def selected_league(image: np.ndarray) -> League | None:
         blue, green, red = map(int, frame[py, px])
         if red >= 190 and green < 80 and blue >= 55:
             matches.append(league)
-    return matches[0] if len(matches) == 1 else None
+    if len(matches) == 1:
+        return matches[0]
+    if not matches and layout.is_ultrawide:
+        from .td_hud_ultrawide import selected_league_ultrawide
+        return selected_league_ultrawide(frame)
+    return None
 
 
 def car_row_tops(layout):

@@ -205,10 +205,10 @@ class TDProgressReader:
         # Pure neutral-white foreground emphasis (suppresses bright sky/neon backgrounds)
         fg = np.clip(cmin - 0.55 * sat, 0.0, 255.0)
 
-        # 1. Locate '%' anchor horizontally across x=32..64 (1-digit, 2-digit, and 100%)
+        # 1. Locate '%' anchor horizontally across x=32..64 (wider band on ultrawide cutout insets)
         y0_nom = self.y_lo
         best_xp, best_yp, best_psc = -1, y0_nom, -1.0
-        for xp in range(32, 65):
+        for xp in range(32, max(65, fg.shape[1] - self.w_pct + 1)):
             if xp + self.w_pct > fg.shape[1]:
                 break
             vec, contrast = _norm_vec(fg[y0_nom : y0_nom + self.h_tpl, xp : xp + self.w_pct])

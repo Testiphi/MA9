@@ -40,9 +40,15 @@ def crop_ultrawide_hud_720p(
         ly0 = max(0, round(y0 * sc) - (4 if y0 <= 35 else 0))
     elif anchor == "left":
         if x0 >= 150 and y1 <= 100:
-            # Top-left progress counter ("路程 XX%"): 1.20x + 28px safe inset -> [65:103, 230:333]
-            lx0 = round(x0 * sc + 28.0 * sx)
-            ly0 = round(y0 * sc)
+            # Wide horizontal progress band covering 0..75px cutout insets across 19:9..21:9.
+            lx0 = max(0, round(185.0 * sx))
+            lx1 = min(sw, round(385.0 * sx))
+            ly0 = max(0, min(sh - h_src, round(y0 * sc)))
+            crop = scaled[ly0 : ly0 + h_src, lx0:lx1, :3]
+            if crop.shape[0] < 2 or crop.shape[1] < 2:
+                return None
+            out_w = max(tw, round(crop.shape[1] / sc))
+            return cv2.resize(crop, (out_w, th), interpolation=cv2.INTER_AREA)
         elif y0 >= 150 and x0 <= 60:
             # Left minimap crop: 1.20x + 40px safe inset -> [198:300, 94:316]
             lx0 = round(x0 * sc + 40.0 * sx)
@@ -63,21 +69,86 @@ def crop_ultrawide_hud_720p(
 
 
 def ultrawide_minimap_rim_hits(frame: np.ndarray, *, bgr: bool = True) -> int:
-    """Count red player-arrow rim strength (0..6) in the 20:9 left minimap band."""
+    """Count red-rimmed yellow player-arrow strength (0..6) across the 19:9..21:9 minimap band."""
     arr = np.asarray(frame)
     if arr.ndim != 3 or arr.shape[2] < 3 or arr.shape[0] <= 0 or arr.shape[1] / arr.shape[0] <= 1.82:
         return 0
     scaled, _ = to_height_720p(arr[:, :, :3])
     sh, sw = scaled.shape[:2]
     sx = sw / 1600.0
-    x0, x1 = max(0, round(180 * sx)), min(sw, round(228 * sx))
-    y0, y1 = max(0, 266), min(sh, 306)
+    x0, x1 = max(0, round(70 * sx)), min(sw, round(280 * sx))
+    y0, y1 = max(0, 220), min(sh, 330)
     patch = scaled[y0:y1, x0:x1]
     if patch.size == 0:
         return 0
     rgb = patch[:, :, ::-1].astype(np.int16) if bgr else patch.astype(np.int16)
-    red_cnt = int(((rgb[:, :, 0] >= 185) & (rgb[:, :, 1] <= 75) & ((rgb[:, :, 0] - rgb[:, :, 2]) >= 75)).sum())
-    return min(6, red_cnt // 12)
+    red_mask = ((rgb[:, :, 0] >= 185) & (rgb[:, :, 1] <= 75) & ((rgb[:, :, 0] - rgb[:, :, 2]) >= 75)).astype(np.uint8)
+    yellow_mask = (rgb[:, :, 0] >= 190) & (rgb[:, :, 1] >= 135) & (rgb[:, :, 2] <= 80)
+    _, _, stats, _ = cv2.connectedComponentsWithStats(red_mask)
+    best_cnt = 0
+    for lx, ly, cw, ch, area in stats[1:]:
+        if 24 <= cw <= 70 and 14 <= ch <= 55 and area >= 90 and (area / max(1, cw * ch)) <= 0.55:
+            if int(yellow_mask[ly : ly + ch, lx : lx + cw].sum()) >= 120 and area > best_cnt:
+                best_cnt = int(area)
+    return min(6, best_cnt // 12)
+
+
+def _scan_uw_pause_bars(rgb: np.ndarray, sx: float) -> bool:
+    """Scan top-left y=34..84, x=16..200 for twin vertical white pause bars + dark center gap."""
+    sh, sw = rgb.shape[:2]
+    x0, x1 = max(0, round(16 * sx)), min(sw, round(200 * sx))
+    if sh < 84 or x1 - x0 < 30:
+        return False
+    band = rgb[34:84, x0:x1]
+    white_col = (band.min(axis=2) >= 205).mean(axis=0)
+    runs: list[tuple[int, int]] = []
+    in_run, start = False, 0
+    for i, frac in enumerate(white_col):
+        if frac >= 0.45 and not in_run:
+            in_run, start = True, i
+        elif frac < 0.45 and in_run:
+            in_run = False
+            if 4 <= i - start <= 22:
+                runs.append((start, i))
+    if in_run and 4 <= len(white_col) - start <= 22:
+        runs.append((start, len(white_col)))
+    for i in range(len(runs) - 1):
+        l1, r1 = runs[i]
+        l2, r2 = runs[i + 1]
+        gap_w = l2 - r1
+        if 3 <= gap_w <= 18 and abs((r1 - l1) - (r2 - l2)) <= 6:
+            row_white = (
+                (band[:, l1:r1].min(axis=2).mean(axis=1) >= 200.0)
+                & (band[:, l2:r2].min(axis=2).mean(axis=1) >= 200.0)
+            )
+            if int(row_white.sum()) < 22:
+                continue
+            sub = band[row_white]
+            min_bar = min(float(sub[:, l1:r1].mean(axis=(0, 1)).min()),
+                          float(sub[:, l2:r2].mean(axis=(0, 1)).min()))
+            max_gap = float(sub[:, r1:l2].mean(axis=(0, 1)).max())
+            if min_bar >= 205.0 and max_gap <= (min_bar - 40.0):
+                return True
+    return False
+
+
+def _scan_uw_pink_badge(rgb: np.ndarray, sx: float) -> int:
+    """Scan top-right y=85..175, x=sw-380..sw-16 for the pink speed/time badge pixel cluster."""
+    sh, sw = rgb.shape[:2]
+    x0, x1 = max(0, sw - round(380 * sx)), max(1, sw - round(16 * sx))
+    if sh < 175 or x1 - x0 < 160:
+        return 0
+    band = rgb[85:175, x0:x1]
+    pink = ((band[:, :, 0] >= 190) & (band[:, :, 1] <= 65)
+            & (band[:, :, 2] >= 50) & (band[:, :, 2] <= 150)).astype(np.uint8)
+    closed = cv2.morphologyEx(pink, cv2.MORPH_CLOSE, np.ones((5, 11), np.uint8))
+    _, _, stats, _ = cv2.connectedComponentsWithStats(closed)
+    for lx, ly, cw, ch, _ in stats[1:]:
+        if cw >= 175 and 30 <= ch <= 58:
+            raw_pink = int(pink[ly : ly + ch, lx : lx + cw].sum())
+            if raw_pink >= 3600 and (raw_pink / max(1, cw * ch)) >= 0.45:
+                return 4 if raw_pink >= 4200 else 3
+    return 0
 
 
 def is_race_hud_alive_ultrawide(
@@ -88,40 +159,79 @@ def is_race_hud_alive_ultrawide(
     base_pink: int = 0,
     base_rim: int = 0,
 ) -> tuple[bool, bool, int, int]:
-    """Detect 20:9 pause bars, top-right pink speed badge, and minimap red arrow rim."""
+    """Detect ultrawide (19:9..21:9) pause bars, top-right pink speed badge, and minimap arrow."""
     arr = np.asarray(frame)
     scaled, _ = to_height_720p(arr[:, :, :3])
-    sh, sw = scaled.shape[:2]
-    sx = sw / 1600.0
+    sx = scaled.shape[1] / 1600.0
     rgb = scaled[:, :, ::-1].astype(np.int16) if bgr else scaled.astype(np.int16)
 
-    # Cue 1: Top-left pause '||' two bright white vertical bars with darker center gap
-    pause_hit = bool(base_pause)
-    if not pause_hit and sh >= 75 and sw >= round(135 * sx):
-        y0, y1 = 45, 70
-        l_bar = rgb[y0:y1, round(97 * sx) : round(105 * sx)]
-        gap = rgb[y0:y1, round(109 * sx) : round(113 * sx)]
-        r_bar = rgb[y0:y1, round(118 * sx) : round(126 * sx)]
-        if l_bar.size and gap.size and r_bar.size:
-            min_bar = min(float(l_bar.mean(axis=(0, 1)).min()), float(r_bar.mean(axis=(0, 1)).min()))
-            max_gap = float(gap.mean(axis=(0, 1)).max())
-            pause_hit = min_bar >= 205.0 and max_gap <= (min_bar - 40.0)
-
-    # Cue 2: Top-right pink speed/time badge (measured 1310..1533, y=113..155 on 1600x720)
-    pink_hits = int(base_pink)
-    if sh >= 155 and sw >= 400:
-        uw_pink = 0
-        for dx_r, py in ((282, 118), (282, 148), (74, 118), (74, 148)):
-            px = max(0, min(sw - 1, sw - round(dx_r * sx)))
-            r, g, b = int(rgb[py, px, 0]), int(rgb[py, px, 1]), int(rgb[py, px, 2])
-            if r >= 190 and g <= 65 and 50 <= b <= 150:
-                uw_pink += 1
-        pink_hits = max(pink_hits, uw_pink)
-
-    # Cue 3: Left minimap player-arrow red rim
+    pause_hit = bool(base_pause) or _scan_uw_pause_bars(rgb, sx)
+    pink_hits = max(int(base_pink), _scan_uw_pink_badge(rgb, sx))
     rim_hits = max(int(base_rim), ultrawide_minimap_rim_hits(scaled, bgr=bgr))
     alive = pause_hit or (pink_hits >= 3) or (rim_hits >= 4)
     return alive, pause_hit, pink_hits, rim_hits
+
+
+_CLASSIC_UW_CENTERS: tuple[int, ...] = (704, 770, 836, 902, 968, 1035, 1101, 1167, 1233)
+
+
+def selected_league_ultrawide(frame: np.ndarray) -> Any:
+    """Detect the active pink underline among the 9 scaled Classic league shields on 20:9 frames."""
+    from .models import League
+
+    fh, fw = frame.shape[:2]
+    if fh < 200 or fw <= 1320:
+        return None
+    sx = fw / 1600.0
+    # Require >=3 of the left-4 Classic shield icons so 5-tab Trial garages never false-match.
+    left_icons = sum(
+        1 for ref_x in _CLASSIC_UW_CENTERS[:4]
+        if (cx := round(ref_x * sx)) >= 16 and cx + 16 < fw
+        and float((frame[124:176, cx - 15 : cx + 15, 2] > 110).mean()) > 0.06
+    )
+    if left_icons < 3:
+        return None
+    matches: list[League] = []
+    for league, ref_x in zip(League, _CLASSIC_UW_CENTERS):
+        cx = round(ref_x * sx)
+        if cx < 22 or cx + 22 >= fw:
+            continue
+        bar = frame[176:192, cx - 20 : cx + 21]
+        b, g, r = bar[:, :, 0], bar[:, :, 1], bar[:, :, 2]
+        if float(((r >= 190) & (g < 80) & (b >= 55)).mean()) >= 0.08:
+            matches.append(league)
+    return matches[0] if len(matches) == 1 else None
+
+
+def mp_car_list_league_ultrawide(
+    frame_bgr: np.ndarray,
+    layout: ViewportLayout,
+    lime_fn: Any,
+    play_btn_roi: tuple[int, int, int, int],
+) -> Any:
+    """Hardened 20:9 Classic 9-league detector with dark header, sweep guard, and no Start button."""
+    lg = selected_league_ultrawide(frame_bgr)
+    if lg is None:
+        return None
+    fh, fw = frame_bgr.shape[:2]
+    sx = fw / 1600.0
+    bx0, bx1 = max(0, round(670 * sx)), min(fw, round(1265 * sx))
+    bar = frame_bgr[124:176, bx0:bx1]
+    if bar.size == 0:
+        return None
+    dark_frac = float(np.mean((bar[:, :, 2] <= 55) & (bar[:, :, 1] <= 75) & (bar[:, :, 0] <= 110)))
+    if dark_frac < 0.50:
+        return None
+    lx = round(_CLASSIC_UW_CENTERS[int(lg)] * sx)
+    below = frame_bgr[192:206, max(0, lx - 18) : min(fw, lx + 19)]
+    if below.size:
+        b, g, r = below.transpose(2, 0, 1)
+        if float(((r >= 190) & (g < 80) & (b >= 55)).mean()) >= 0.50:
+            return None
+    px, py, pw, ph = layout.roi_xywh_to_canvas(play_btn_roi, "right", v_anchor="bottom")
+    if lime_fn(frame_bgr[py : py + ph, px : px + pw]) >= 0.45:
+        return None
+    return lg
 
 
 def project_td_coords_ultrawide(
