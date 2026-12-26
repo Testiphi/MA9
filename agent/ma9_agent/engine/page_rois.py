@@ -117,10 +117,10 @@ PAGE_ROI_TABLE: Mapping[str, PageRoiSet] = {
     )),
     "series": PageRoiSet("series", (
         WALLET_ROI,
-        AnchorRoi("series_header", (45, 76, 465, 254), "left", "top", ultrawide_stretch=True),
-        AnchorRoi("series_rating", (56, 272, 355, 424), "left", "top", ultrawide_stretch=True),
-        AnchorRoi("series_scores", (62, 520, 525, 624), "left", "bottom", ultrawide_stretch=True),
-        AnchorRoi("series_tabs", (82, 624, 750, 686), "left", "bottom", ultrawide_stretch=True),
+        AnchorRoi("series_header", (45, 76, 465, 216), "left", "top", ultrawide_stretch=True, ultrawide_pad=(0, 0, 0, 38)),
+        AnchorRoi("series_rating", (56, 272, 355, 354), "left", "top", ultrawide_stretch=True, ultrawide_pad=(0, 0, 0, 70)),
+        AnchorRoi("series_scores", (62, 542, 525, 624), "left", "bottom", ultrawide_stretch=True, ultrawide_pad=(0, 22, 0, 0)),
+        AnchorRoi("series_tabs", (82, 626, 750, 686), "left", "bottom", ultrawide_stretch=True, ultrawide_pad=(0, 2, 0, 0)),
         _START_ROI,
     )),
     # Garage car-selection carousels: cover the 2-row car-card text bands (including
