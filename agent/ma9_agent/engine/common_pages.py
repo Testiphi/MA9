@@ -44,6 +44,7 @@ from .receipt_trade import passive_trade_pairs, style_part_trade_strip as _style
 CONTINUE_AREA = (930, 600, 1264, 704)
 RIGHT_BOTTOM = dict(anchor="right", v_anchor="bottom")
 _SHOP = re.compile("购买|充值|广告|礼包|门票|蓝币|代币|点券|支付|消耗")
+_OFFER_FADE = re.compile(r"立刻获得三倍|获得三倍|三倍金币|3倍金币|观看广告|减少你的评级分损失")
 
 
 def _hud(obs: Observation) -> bool:
@@ -319,7 +320,7 @@ def _milestone_token_preview(obs: Observation) -> tuple:
 
 def rewards(obs: Observation, *, read_line=None):
     seen = obs.once(_result)
-    if not seen.rewards or not seen.confirmed or offer(obs) is not None:
+    if not seen.rewards or not seen.confirmed or offer(obs) is not None or _OFFER_FADE.search(obs.text):
         return None
     button = _continue(obs)
     values = clean_total_coins(obs.frame, obs.rows, seen.values, read_line)
@@ -433,7 +434,9 @@ def promotion(obs: Observation, root: Path | None = None):
     images = _storage(root).image_root if root else None
     seen = promotion_card(Sample(obs.frame, obs.rows, None, None), images=images)
     if not seen:
-        return None
+        from .weekend_pages import tablet_promotion_card
+
+        return tablet_promotion_card(obs)
     return PageRead((seen.league, seen.amount), dict(league=seen.league, blue_award=seen.amount),
                     {"领取": Control("领取", seen.target)},
                     tuple(r for r in obs.rows if compact(r.get("text")) == "蓝币"))
