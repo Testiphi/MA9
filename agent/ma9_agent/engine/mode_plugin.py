@@ -21,6 +21,8 @@ from typing import Any, Callable, Iterable, Mapping
 
 from .chart import Chart
 from .common_pages import build_common_page_pack
+from .daily_event_flow import CONDITION_EVENT_CHART, HUNT_EVENT_CHART
+from .daily_event_pages import build_daily_events_page_pack
 from .daily_flow import DAILY
 from .evidence import PageCatalog
 from .loot_flow import LOOT_CHART
@@ -219,6 +221,13 @@ def _loot_packs(root: Path | None, read_line, read_part) -> tuple[PagePack, ...]
     return _mp_packs(root, read_line, read_part)
 
 
+def _daily_event_packs(root: Path | None, read_line, read_part) -> tuple[PagePack, ...]:
+    return (
+        *_mp_packs(root, read_line, read_part),
+        build_daily_events_page_pack(root=root, read_line=read_line, data_root=_ACTIVE_DATA_ROOT.get()),
+    )
+
+
 def build_default_registry() -> ModeRegistry:
     """Create the default registry with all production state-machine modes."""
     reg = ModeRegistry()
@@ -270,6 +279,26 @@ def build_default_registry() -> ModeRegistry:
         page_packs=_daily_packs,
         entry_node="home.daily",
         schedule=SchedulePolicy(priority=20, renewed_daily=True),
+        intent=ActionIntent("ticket_debit", cost_currency="event_ticket", cost_amount=1),
+    ))
+    reg.register(ModePlugin(
+        key="daily.condition",
+        title="每日条件赛事（声明式）",
+        category=ModeCategory.DEBIT_TRANSACTION,
+        chart=CONDITION_EVENT_CHART,
+        page_packs=_daily_event_packs,
+        entry_node="daily.gallery",
+        schedule=SchedulePolicy(priority=22, renewed_daily=True),
+        intent=ActionIntent("ticket_debit", cost_currency="event_ticket", cost_amount=1),
+    ))
+    reg.register(ModePlugin(
+        key="daily.hunt_native",
+        title="每日寻车赛事（声明式）",
+        category=ModeCategory.DEBIT_TRANSACTION,
+        chart=HUNT_EVENT_CHART,
+        page_packs=_daily_event_packs,
+        entry_node="daily.gallery",
+        schedule=SchedulePolicy(priority=23, renewed_daily=True),
         intent=ActionIntent("ticket_debit", cost_currency="event_ticket", cost_amount=1),
     ))
     reg.register(ModePlugin(
