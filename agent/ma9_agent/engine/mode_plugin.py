@@ -204,19 +204,17 @@ def _mp_packs(root: Path | None, read_line, read_part) -> tuple[PagePack, ...]:
         build_common_page_pack(root=root, read_line=read_line),
         build_car_detail_page_pack(root=root, read_line=read_line, read_part=read_part),
         build_multiplayer_page_pack(root=root),
+        build_daily_loot_page_pack(root=root, read_line=read_line, data_root=_ACTIVE_DATA_ROOT.get()),
     )
 
 
 def _daily_packs(root: Path | None, read_line, read_part) -> tuple[PagePack, ...]:
-    # DAILY states observe multiplayer menus as safe return/idle menu pages before/after a daily session.
+    # DAILY states observe multiplayer and daily-loot menus as safe return/idle pages before/after a session.
     return _mp_packs(root, read_line, read_part)
 
 
 def _loot_packs(root: Path | None, read_line, read_part) -> tuple[PagePack, ...]:
-    return (
-        *_mp_packs(root, read_line, read_part),
-        build_daily_loot_page_pack(root=root, read_line=read_line, data_root=_ACTIVE_DATA_ROOT.get()),
-    )
+    return _mp_packs(root, read_line, read_part)
 
 
 def build_default_registry() -> ModeRegistry:

@@ -504,7 +504,12 @@ def build_campaign(host: Host, *, classic: Mapping[str, Any] | None = None, dail
     if classic is not None:
         options = dict(classic)
         sched = reg.get("classic").schedule if "classic" in reg.keys() else None
-        goal = Goal(options.pop("milestone", None), options.pop("rating", None), frozenset(options.pop("leagues", ())))
+        goal = Goal(
+            milestone=options.pop("milestone", None),
+            rating=options.pop("rating", None),
+            rank=options.pop("rank", None),
+            leagues=frozenset(options.pop("leagues", ())),
+        )
         port = ClassicHost(host, strategies, **options)
         plans.append(Plan(MultiplayerJob(host.gateway, host.clock, port, goal, protect=protect_rating, **shared),
                           priority=(sched.priority if sched else 50),

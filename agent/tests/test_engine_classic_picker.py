@@ -494,6 +494,22 @@ class ClassicSelectionDedupAndItalicFuelTests(unittest.TestCase):
             self.assertFalse(stale.exists())
             self.assertFalse(stale.parent.exists())
 
+    def test_build_campaign_classic_goal_uses_keyword_rank_and_mp_packs_include_daily_loot(self):
+        from ma9_agent.engine.host import Host, build_campaign
+        from ma9_agent.engine.mode_plugin import DEFAULT_REGISTRY
+
+        cat = DEFAULT_REGISTRY.catalog_for(("classic",))
+        self.assertTrue({"daily_gallery", "loot_hub", "loot_garage"}.issubset(cat.pages))
+
+        with TemporaryDirectory() as tmp:
+            ctx = SimpleNamespace(tasker=SimpleNamespace(stopping=False, controller=None))
+            host = Host(ctx, ROOT, folder=Path(tmp), modes=("classic",))
+            camp = build_campaign(host, classic={}, preview=True)
+            goal = camp.plans[0].job.goal
+            self.assertIsNone(goal.rank)
+            self.assertEqual(goal.leagues, frozenset())
+            self.assertFalse(goal.reached({"league": "白金", "rating": 1883, "milestone": 34000, "rank": 9391}))
+
 
 if __name__ == "__main__":
     unittest.main()
