@@ -3,6 +3,7 @@ package com.ma9.host.capture
 import android.content.Context
 import android.content.Intent
 import android.graphics.PixelFormat
+import android.graphics.Point
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.ImageReader
@@ -12,6 +13,9 @@ import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.util.DisplayMetrics
+import android.view.Display
+import android.view.DisplayCutout
+import android.view.Surface
 import android.view.WindowManager
 import com.ma9.host.overlay.OverlayDiagnosticSummary
 import kotlin.math.max
@@ -23,7 +27,10 @@ import kotlin.math.roundToInt
  *      (e.g. 3040x1904 16:10 tablet -> 1280x802, cutting frame bytes by 5.6x with zero distortion).
  *   2. Zero background VSync ByteArray copy storm: idle frames are released without copying;
  *      only frames explicitly requested by [captureFrame] are copied into managed memory.
- *   3. Maps canvas touch coordinates back to full physical display coordinates via
+ *   3. Reads live primary physical display geometry and rotation directly from
+ *      `DisplayManager.getDisplay(Display.DEFAULT_DISPLAY)` reconciled via [DisplayGeometryResolver],
+ *      preventing stale non-UI `Service` `WindowMetrics` lag on Android 12-15 OEM ROMs and cloud phones.
+ *   4. Maps canvas touch coordinates back to full physical display coordinates via
  *      [scaleXToDisplay] / [scaleYToDisplay], and reports DisplayCutout safe insets.
  */
 class ScreenCaptureManager(
@@ -39,10 +46,12 @@ class ScreenCaptureManager(
         val timestampNs: Long,
     )
 
+    private val displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val projectionManager =
         context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
 
+    @Volatile private var defaultDisplayWindowManager: WindowManager? = null
     @Volatile private var projection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     @Volatile private var imageReader: ImageReader? = null
@@ -53,14 +62,15 @@ class ScreenCaptureManager(
     @Volatile private var orientation = -1
     @Volatile private var lastCapturedFrame: RgbaFrame? = null
 
-    @Suppress("DEPRECATION")
-    private fun rotation() = windowManager.defaultDisplay.rotation
-
     fun isCaptureCurrent(): Boolean {
         if (!isActive()) return false
-        if (rotation() != orientation) return false
-        val (w, h) = readDisplayGeometry()
-        return w == displayWidth && h == displayHeight
+        val current = readResolvedGeometry()
+        return !DisplayGeometryResolver.needsReconfigure(
+            currentDisplayWidth = displayWidth,
+            currentDisplayHeight = displayHeight,
+            currentRotation = orientation,
+            next = current,
+        )
     }
 
     @Volatile
@@ -126,15 +136,9 @@ class ScreenCaptureManager(
     @Synchronized
     fun start(resultCode: Int, data: Intent) {
         stop()
-        val (dw, dh, dpi) = readDisplayGeometry()
-        val (cw, ch) = computeIsotropicCaptureSize(dw, dh)
-        displayWidth = dw
-        displayHeight = dh
-        displayDpi = dpi
-        captureWidth = cw
-        captureHeight = ch
-        orientation = rotation()
-        updateSafeInsets(dw, dh)
+        val geometry = readResolvedGeometry()
+        val (cw, ch) = computeIsotropicCaptureSize(geometry.displayWidth, geometry.displayHeight)
+        applyGeometry(geometry, cw, ch)
 
         val thread = HandlerThread("ma9-capture").apply { start() }
         handlerThread = thread
@@ -155,7 +159,10 @@ class ScreenCaptureManager(
 
         val reader = createOnDemandReader(cw, ch, bgHandler)
         imageReader = reader
-        val scaledDpi = max(120, (dpi * (cw.toDouble() / max(1, dw).toDouble())).roundToInt())
+        val scaledDpi = max(
+            120,
+            (geometry.displayDpi * (cw.toDouble() / max(1, geometry.displayWidth).toDouble())).roundToInt(),
+        )
 
         virtualDisplay = mediaProjection.createVirtualDisplay(
             "MA9Capture",
@@ -199,9 +206,12 @@ class ScreenCaptureManager(
 
     /** A timeout or orientation change must not turn a cached observation into a second proof. */
     fun captureFrame(timeoutMs: Long = FRAME_TIMEOUT_MS, stopping: () -> Boolean = { false }): RgbaFrame {
-        val (curW, curH) = readDisplayGeometry()
-        if (curW != displayWidth || curH != displayHeight || rotation() != orientation) {
-            reconfigureVirtualDisplay(curW, curH)
+        val geometry = readResolvedGeometry()
+        if (DisplayGeometryResolver.needsReconfigure(displayWidth, displayHeight, orientation, geometry)) {
+            reconfigureVirtualDisplay(geometry)
+        } else {
+            safeInsetLeft720p = geometry.safeInsetLeft720p
+            safeInsetRight720p = geometry.safeInsetRight720p
         }
         val reader = imageReader ?: error("录屏未就绪")
         val request = frames.request(reader)
@@ -226,23 +236,19 @@ class ScreenCaptureManager(
     }
 
     @Synchronized
-    private fun reconfigureVirtualDisplay(newDispW: Int, newDispH: Int) {
+    private fun reconfigureVirtualDisplay(geometry: DisplayGeometryResolver.ResolvedDisplayGeometry) {
         val mp = projection ?: return
         val bg = handler ?: return
         frames.cancel()
         val oldReader = imageReader
 
-        val (newCapW, newCapH) = computeIsotropicCaptureSize(newDispW, newDispH)
-        displayWidth = newDispW
-        displayHeight = newDispH
-        captureWidth = newCapW
-        captureHeight = newCapH
-        orientation = rotation()
-        updateSafeInsets(newDispW, newDispH)
+        val (newCapW, newCapH) = computeIsotropicCaptureSize(geometry.displayWidth, geometry.displayHeight)
+        applyGeometry(geometry, newCapW, newCapH)
 
-        val (_, _, dpi) = readDisplayGeometry()
-        displayDpi = dpi
-        val scaledDpi = max(120, (dpi * (newCapW.toDouble() / max(1, newDispW).toDouble())).roundToInt())
+        val scaledDpi = max(
+            120,
+            (geometry.displayDpi * (newCapW.toDouble() / max(1, geometry.displayWidth).toDouble())).roundToInt(),
+        )
         val reader = createOnDemandReader(newCapW, newCapH, bg)
         imageReader = reader
 
@@ -266,34 +272,115 @@ class ScreenCaptureManager(
         runCatching { oldReader?.close() }
     }
 
+    private fun applyGeometry(
+        geometry: DisplayGeometryResolver.ResolvedDisplayGeometry,
+        capW: Int,
+        capH: Int,
+    ) {
+        displayWidth = geometry.displayWidth
+        displayHeight = geometry.displayHeight
+        displayDpi = geometry.displayDpi
+        captureWidth = capW
+        captureHeight = capH
+        orientation = geometry.rotation
+        safeInsetLeft720p = geometry.safeInsetLeft720p
+        safeInsetRight720p = geometry.safeInsetRight720p
+    }
+
     private fun computeIsotropicCaptureSize(dispW: Int, dispH: Int) =
         CaptureGeometry.surfaceSize(dispW, dispH)
 
-    private fun readDisplayGeometry(): Triple<Int, Int, Int> {
-        val dpi = context.resources.displayMetrics.densityDpi
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val bounds = windowManager.currentWindowMetrics.bounds
-            Triple(bounds.width(), bounds.height(), dpi)
+    private fun resolvePrimaryDisplay(): Display? =
+        displayManager.getDisplay(Display.DEFAULT_DISPLAY)
+            ?: @Suppress("DEPRECATION") runCatching { windowManager.defaultDisplay }.getOrNull()
+
+    private fun resolveWindowManagerForDisplay(display: Display?): WindowManager {
+        defaultDisplayWindowManager?.let { return it }
+        val resolved = if (display != null) {
+            when {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> runCatching {
+                    context.createWindowContext(
+                        display,
+                        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                        null,
+                    ).getSystemService(WindowManager::class.java)
+                }.getOrNull()
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> runCatching {
+                    context.createDisplayContext(display)
+                        .createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null)
+                        .getSystemService(WindowManager::class.java)
+                }.getOrNull()
+                else -> null
+            }
         } else {
-            val metrics = DisplayMetrics()
-            @Suppress("DEPRECATION")
-            windowManager.defaultDisplay.getRealMetrics(metrics)
-            Triple(metrics.widthPixels, metrics.heightPixels, dpi)
-        }
+            null
+        } ?: windowManager
+        defaultDisplayWindowManager = resolved
+        return resolved
     }
 
-    private fun updateSafeInsets(rawW: Int, rawH: Int) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && rawH > 0) {
-            val cutout = windowManager.currentWindowMetrics.windowInsets.displayCutout
-            if (cutout != null && rawW > rawH) {
-                safeInsetLeft720p = CaptureGeometry.edgeInset(cutout.safeInsetLeft, rawW, captureWidth, captureHeight)
-                safeInsetRight720p = CaptureGeometry.edgeInset(cutout.safeInsetRight, rawW, captureWidth, captureHeight)
-                return
+    private fun readDefaultDisplaySnapshot(): DisplayGeometryResolver.RawDisplaySnapshot {
+        val display = resolvePrimaryDisplay()
+        val liveRotation = display?.rotation ?: Surface.ROTATION_0
+        val mode = display?.mode
+        val modeW = mode?.physicalWidth ?: 0
+        val modeH = mode?.physicalHeight ?: 0
+
+        val realSize = Point()
+        val realMetrics = DisplayMetrics()
+        if (display != null) {
+            @Suppress("DEPRECATION")
+            runCatching { display.getRealSize(realSize) }
+            @Suppress("DEPRECATION")
+            runCatching { display.getRealMetrics(realMetrics) }
+        }
+        val dpi = if (realMetrics.densityDpi > 0) {
+            realMetrics.densityDpi
+        } else {
+            context.resources.displayMetrics.densityDpi
+        }
+
+        var maxBoundsW = 0
+        var maxBoundsH = 0
+        var metricsCutout: DisplayCutout? = null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching {
+                val maxMetrics = resolveWindowManagerForDisplay(display).maximumWindowMetrics
+                maxBoundsW = maxMetrics.bounds.width()
+                maxBoundsH = maxMetrics.bounds.height()
+                metricsCutout = maxMetrics.windowInsets.displayCutout
             }
         }
-        safeInsetLeft720p = 0
-        safeInsetRight720p = 0
+
+        val liveCutout: DisplayCutout? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching { display?.cutout }.getOrNull() ?: metricsCutout
+        } else {
+            metricsCutout
+        }
+        val rawCutout = liveCutout?.let {
+            DisplayGeometryResolver.RawCutoutInsets(
+                left = it.safeInsetLeft,
+                top = it.safeInsetTop,
+                right = it.safeInsetRight,
+                bottom = it.safeInsetBottom,
+            )
+        }
+
+        return DisplayGeometryResolver.RawDisplaySnapshot(
+            rotation = liveRotation,
+            modeWidth = modeW,
+            modeHeight = modeH,
+            realWidth = realSize.x,
+            realHeight = realSize.y,
+            maxBoundsWidth = maxBoundsW,
+            maxBoundsHeight = maxBoundsH,
+            densityDpi = dpi,
+            cutout = rawCutout,
+        )
     }
+
+    private fun readResolvedGeometry(): DisplayGeometryResolver.ResolvedDisplayGeometry =
+        DisplayGeometryResolver.resolve(readDefaultDisplaySnapshot())
 
     @Synchronized
     fun stop() {
@@ -301,6 +388,7 @@ class ScreenCaptureManager(
         val oldReader = imageReader
         imageReader = null
         projection = null
+        defaultDisplayWindowManager = null
         lastCapturedFrame = null
         frames.cancel()
         runCatching { virtualDisplay?.release() }
