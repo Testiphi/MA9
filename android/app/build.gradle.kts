@@ -12,9 +12,22 @@ val localProps = Properties().apply {
         file.inputStream().use { load(it) }
     }
 }
-val configuredBuildPython = (project.findProperty("ma9.buildPython") as String?)
-    ?: localProps.getProperty("ma9.buildPython")
-    ?: System.getenv("MA9_BUILD_PYTHON")
+fun resolveLocalOrEnv(propKey: String, envKey: String): String? =
+    (project.findProperty(propKey) as String?)?.trim()?.takeIf { it.isNotEmpty() }
+        ?: localProps.getProperty(propKey)?.trim()?.takeIf { it.isNotEmpty() }
+        ?: System.getenv(envKey)?.trim()?.takeIf { it.isNotEmpty() }
+
+val configuredBuildPython = resolveLocalOrEnv("ma9.buildPython", "MA9_BUILD_PYTHON")
+
+// Release signing credentials are supplied exclusively via local.properties / Gradle properties / env vars.
+val releaseStoreFile = resolveLocalOrEnv("ma9.release.storeFile", "MA9_RELEASE_STORE_FILE")
+val releaseStorePassword = resolveLocalOrEnv("ma9.release.storePassword", "MA9_RELEASE_STORE_PASSWORD")
+val releaseKeyAlias = resolveLocalOrEnv("ma9.release.keyAlias", "MA9_RELEASE_KEY_ALIAS")
+val releaseKeyPassword = resolveLocalOrEnv("ma9.release.keyPassword", "MA9_RELEASE_KEY_PASSWORD")
+val hasReleaseSigning = !releaseStoreFile.isNullOrBlank() &&
+    !releaseStorePassword.isNullOrBlank() &&
+    !releaseKeyAlias.isNullOrBlank() &&
+    !releaseKeyPassword.isNullOrBlank()
 
 android {
     namespace = "com.ma9.host"
@@ -33,8 +46,24 @@ android {
         }
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = rootProject.file(releaseStoreFile!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+                enableV1Signing = true
+                enableV2Signing = true
+            }
+        }
+    }
+
     buildTypes {
         release {
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

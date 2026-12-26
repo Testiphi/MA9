@@ -147,7 +147,7 @@ internal class OverlayConsoleTabs(
             setPadding(0, 0, 0, OverlayTheme.dp(context, 6f))
         }
         presetBar.addView(
-            makePresetChip("一键收菜") {
+            makePresetChip("一键日常") {
                 config.applyPreset("harvest")
                 ensureValidSelectedTask()
                 refreshTasksUi()
@@ -155,7 +155,7 @@ internal class OverlayConsoleTabs(
             },
         )
         presetBar.addView(
-            makePresetChip("收菜+战利品") {
+            makePresetChip("日常+战利品") {
                 config.applyPreset("all_unlocked")
                 ensureValidSelectedTask()
                 refreshTasksUi()

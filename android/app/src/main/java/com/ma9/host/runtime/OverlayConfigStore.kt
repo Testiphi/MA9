@@ -70,8 +70,8 @@ class OverlayConfigStore(context: Context) {
         val BUSINESS_TASK_IDS = setOf("free_rewards", "treasure_hunt", "daily_loot") + RACE_OPTIONS.keys
 
         val ALL_TASK_SLOTS: List<TaskSlot> = listOf(
-            TaskSlot("free_rewards", "免费福利", "收菜", unlocked = true),
-            TaskSlot("treasure_hunt", "狂飙寻宝", "收菜", unlocked = true),
+            TaskSlot("free_rewards", "免费福利", "日常", unlocked = true),
+            TaskSlot("treasure_hunt", "狂飙寻宝", "日常", unlocked = true),
             TaskSlot("daily_loot", "车辆战利品", "0票试点", unlocked = true),
             TaskSlot("latency_probe", "延迟与多指校准", "工具", unlocked = true),
             TaskSlot("screen_probe", "页面自检", "工具", unlocked = true),

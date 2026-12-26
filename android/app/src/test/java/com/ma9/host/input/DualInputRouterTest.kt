@@ -23,12 +23,26 @@ class DualInputRouterTest {
         override fun releaseAll() { record("release") }
     }
 
+    private var nowMs = 1_000L
+    private val logs = mutableListOf<String>()
     private val primary = Fake("primary")
     private val fallback = Fake("fallback")
-    private val router = DualInputRouter(primary, fallback)
+    private val router = DualInputRouter(
+        shizuku = primary,
+        accessibility = fallback,
+        failureThreshold = 2,
+        cooldownMs = 30_000L,
+        clockMs = { nowMs },
+        logSink = { logs.add(it) },
+    )
     private val bus = EmergencyStopBus
 
-    @Before fun start() = bus.resetForNewRun()
+    @Before fun start() {
+        nowMs = 1_000L
+        logs.clear()
+        bus.resetForNewRun()
+    }
+
     @After fun finish() = bus.markIdle()
 
     @Test fun failedTapAcknowledgementDoesNotResend() {
@@ -102,5 +116,208 @@ class DualInputRouterTest {
         assertTrue(router.swipe(1, 2, 3, 4, 260))
         assertEquals(listOf("tap", "swipe"), primary.sent)
         assertTrue(fallback.sent.isEmpty())
+    }
+
+    @Test fun consecutiveTapAndSwipeFailuresTripCircuitBreakerToAccessibilityAndLog() {
+        primary.accepted = false
+        assertFalse(router.tap(10, 20))
+        assertFalse(router.isDegradedToAccessibility)
+        assertEquals(1, router.consecutiveFailureCount)
+        assertTrue(logs.isEmpty())
+
+        assertFalse(router.swipe(10, 20, 30, 40, 260))
+        assertTrue(router.isDegradedToAccessibility)
+        assertEquals("fallback", router.name)
+        assertFalse(router.supportsMultitouch)
+        assertEquals(listOf("tap", "swipe"), primary.sent)
+        assertTrue(fallback.sent.isEmpty()) // Never double-sends the failing dispatch itself.
+        assertEquals(1, logs.size)
+        assertTrue(logs.single().contains("降级"))
+
+        // During cooldown, subsequent inputs go directly to accessibility without calling primary.
+        nowMs += 5_000L
+        assertTrue(router.tap(11, 22))
+        assertTrue(router.swipe(11, 22, 33, 44, 260))
+        assertEquals(listOf("tap", "swipe"), primary.sent)
+        assertEquals(listOf("tap", "swipe"), fallback.sent)
+    }
+
+    @Test fun successBetweenFailuresResetsConsecutiveStreak() {
+        primary.accepted = false
+        assertFalse(router.tap(1, 2))
+        assertEquals(1, router.consecutiveFailureCount)
+
+        primary.accepted = true
+        assertTrue(router.swipe(1, 2, 3, 4, 260))
+        assertEquals(0, router.consecutiveFailureCount)
+        assertFalse(router.isDegradedToAccessibility)
+
+        primary.accepted = false
+        assertFalse(router.tap(1, 2))
+        assertEquals(1, router.consecutiveFailureCount)
+        assertFalse(router.isDegradedToAccessibility)
+        assertTrue(logs.isEmpty())
+    }
+
+    @Test fun doesNotDegradeWhenAccessibilityIsNotReady() {
+        primary.accepted = false
+        fallback.ready = false
+        assertFalse(router.tap(1, 2))
+        assertFalse(router.swipe(1, 2, 3, 4, 260))
+        assertFalse(router.isDegradedToAccessibility)
+        assertTrue(logs.isEmpty())
+        assertTrue(fallback.sent.isEmpty())
+
+        // Once accessibility becomes ready, the next primary failure trips the circuit breaker.
+        fallback.ready = true
+        assertFalse(router.tap(1, 2))
+        assertTrue(router.isDegradedToAccessibility)
+        assertEquals(1, logs.size)
+        assertTrue(router.tap(5, 6))
+        assertEquals(listOf("tap"), fallback.sent)
+    }
+
+    @Test fun cooldownExpiryProbesShizukuAndRecoversOnSuccess() {
+        primary.accepted = false
+        assertFalse(router.tap(1, 2))
+        assertFalse(router.tap(1, 2))
+        assertTrue(router.isDegradedToAccessibility)
+
+        // Before cooldown expires, stays on accessibility even if primary recovers.
+        primary.accepted = true
+        nowMs += 29_999L
+        assertTrue(router.tap(3, 4))
+        assertEquals(listOf("tap", "tap"), primary.sent)
+        assertEquals(listOf("tap"), fallback.sent)
+        assertTrue(router.isDegradedToAccessibility)
+
+        // At cooldown expiry, half-open probes primary and restores primary on success.
+        nowMs += 1L
+        assertTrue(router.swipe(1, 2, 3, 4, 260))
+        assertFalse(router.isDegradedToAccessibility)
+        assertEquals("primary", router.name)
+        assertTrue(router.supportsMultitouch)
+        assertEquals(listOf("tap", "tap", "swipe"), primary.sent)
+        assertEquals(2, logs.size)
+        assertTrue(logs.last().contains("恢复"))
+
+        // Subsequent inputs stay on primary.
+        assertTrue(router.tap(5, 6))
+        assertEquals(listOf("tap", "tap", "swipe", "tap"), primary.sent)
+        assertEquals(listOf("tap"), fallback.sent)
+    }
+
+    @Test fun failedRecoveryProbeAfterCooldownReopensCircuit() {
+        primary.accepted = false
+        assertFalse(router.tap(1, 2))
+        assertFalse(router.tap(1, 2))
+        assertTrue(router.isDegradedToAccessibility)
+
+        // Cooldown expires while primary still rejects taps -> single failed probe extends cooldown.
+        nowMs += 30_000L
+        assertFalse(router.tap(3, 4))
+        assertTrue(router.isDegradedToAccessibility)
+        assertEquals(listOf("tap", "tap", "tap"), primary.sent)
+        assertEquals(2, logs.size)
+        assertTrue(logs.last().contains("探活失败"))
+
+        // Next call during extended cooldown routes directly to accessibility.
+        nowMs += 10_000L
+        assertTrue(router.tap(5, 6))
+        assertEquals(listOf("tap", "tap", "tap"), primary.sent)
+        assertEquals(listOf("tap"), fallback.sent)
+    }
+
+    @Test fun offlinePrimaryAtCooldownExpiryExtendsCooldownWithoutFailingAction() {
+        primary.accepted = false
+        assertFalse(router.tap(1, 2))
+        assertFalse(router.tap(1, 2))
+        assertTrue(router.isDegradedToAccessibility)
+
+        primary.ready = false
+        nowMs += 30_000L
+        assertTrue(router.tap(3, 4))
+        assertTrue(router.isDegradedToAccessibility)
+        assertEquals(listOf("tap"), fallback.sent)
+        assertEquals(listOf("tap", "tap"), primary.sent)
+        assertEquals(2, logs.size)
+        assertTrue(logs.last().contains("未就绪"))
+
+        // Cooldown was extended by another 30s; even if primary comes back 10s later, wait for next window.
+        primary.ready = true
+        primary.accepted = true
+        nowMs += 10_000L
+        assertTrue(router.tap(5, 6))
+        assertEquals(listOf("tap", "tap"), fallback.sent)
+        assertTrue(router.isDegradedToAccessibility)
+
+        // After the extended cooldown expires, probe succeeds and restores primary.
+        nowMs += 20_000L
+        assertTrue(router.tap(7, 8))
+        assertFalse(router.isDegradedToAccessibility)
+        assertEquals(listOf("tap", "tap", "tap"), primary.sent)
+    }
+
+    @Test fun pythonBridgeSelectForInputPathParticipatesInCircuitBreakerAndRecovery() {
+        primary.accepted = false
+        val diagEvents = mutableListOf<String>()
+        router.addDiagListener { diagEvents.add(it) }
+
+        val epoch = bus.captureEpoch()
+        assertFalse(router.selectForInput(epoch)?.tap(1, 2) == true)
+        assertFalse(router.selectForInput(epoch)?.swipe(1, 2, 3, 4, 260) == true)
+        assertTrue(router.isDegradedToAccessibility)
+        assertEquals(1, diagEvents.size)
+
+        // selectForInput now routes to accessibility, and multitouch requests are rejected while degraded.
+        assertNull(router.selectForInput(epoch, multitouch = true))
+        assertTrue(router.selectForInput(epoch)?.tap(9, 9) == true)
+        assertEquals(listOf("tap"), fallback.sent)
+
+        // Active accessibility touch hold is not hijacked mid-gesture even if cooldown expires.
+        assertTrue(router.selectForInput(epoch)?.touchDown(10, 10, 0) == true)
+        nowMs += 30_000L
+        primary.accepted = true
+        assertTrue(router.selectForInput(epoch)?.touchMove(12, 12, 0) == true)
+        assertTrue(router.touchUp(0))
+        assertEquals(listOf("tap", "down", "move", "up"), fallback.sent)
+
+        // Once released, next selectForInput probes primary and recovers.
+        assertTrue(router.selectForInput(epoch)?.tap(20, 20) == true)
+        assertFalse(router.isDegradedToAccessibility)
+        assertEquals(2, diagEvents.size)
+        assertTrue(diagEvents.last().contains("恢复"))
+    }
+
+    @Test fun halfOpenProbeDoesNotTriggerOnTouchDownOrTouchMoveAndStaysOnAccessibility() {
+        primary.accepted = false
+        assertFalse(router.tap(1, 2))
+        assertFalse(router.tap(1, 2))
+        assertTrue(router.isDegradedToAccessibility)
+
+        // Cooldown expires and primary is ready & accepting, but caller initiates touchDown/touchMove
+        // (e.g. TouchDrive drift hold). Half-open probe must NOT fire on touchDown/touchMove.
+        nowMs += 30_000L
+        primary.accepted = true
+        val epoch = bus.captureEpoch()
+        assertTrue(router.touchDown(100, 200, 0))
+        assertTrue(router.touchMove(110, 200, 0))
+        assertTrue(router.selectForInput(epoch)?.touchMove(120, 200, 0) == true)
+        // Even a tap while touch hold is active must stay on accessibility and not probe primary.
+        assertTrue(router.tap(300, 400))
+        assertTrue(router.isDegradedToAccessibility)
+        assertEquals(listOf("tap", "tap"), primary.sent)
+        assertEquals(listOf("down", "move", "move", "tap"), fallback.sent)
+
+        // Release hold; only now (no active touch) does an idle tap/swipe probe primary and recover.
+        assertTrue(router.touchUp(0))
+        assertEquals(listOf("down", "move", "move", "tap", "up"), fallback.sent)
+        assertTrue(router.isDegradedToAccessibility)
+
+        assertTrue(router.swipe(10, 20, 30, 40, 260))
+        assertFalse(router.isDegradedToAccessibility)
+        assertEquals(listOf("tap", "tap", "swipe"), primary.sent)
+        assertEquals(2, logs.size)
+        assertTrue(logs.last().contains("恢复"))
     }
 }

@@ -433,6 +433,7 @@ class Ma9ForegroundService : Service() {
         EmergencyStopBus.addStateListener(stateBusListener)
         Ma9Application.shizukuBackend.addStatusListener(shizukuStatusListener)
         Ma9Application.shizukuBackend.addDiagListener(shizukuDiagListener)
+        Ma9Application.inputRouter.addDiagListener(shizukuDiagListener)
         addLogListener(overlayLogListener)
         registerVolumeDropFallback()
     }
@@ -1050,6 +1051,7 @@ class Ma9ForegroundService : Service() {
         EmergencyStopBus.removeStateListener(stateBusListener)
         Ma9Application.shizukuBackend.removeStatusListener(shizukuStatusListener)
         Ma9Application.shizukuBackend.removeDiagListener(shizukuDiagListener)
+        Ma9Application.inputRouter.removeDiagListener(shizukuDiagListener)
         removeLogListener(overlayLogListener)
         EmergencyStopBus.triggerStop("service_destroyed")
         if (volumeReceiverRegistered) {
