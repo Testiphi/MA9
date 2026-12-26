@@ -261,7 +261,7 @@ LOOT_CHART = Chart(
     LOOT_INTERRUPTS,
     reconcile="reconcile",
     taken="conflict",
-    visits=8,
+    visits=16,
 )
 
 

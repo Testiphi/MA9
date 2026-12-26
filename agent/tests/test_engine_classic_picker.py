@@ -815,6 +815,90 @@ class ClassicSelectionDedupAndItalicFuelTests(unittest.TestCase):
         self.assertEqual((race_ev["strategy"], race_ev["fired"], race_ev["takeover"]),
                          ("花都疾驰/铁塔飞跃", 12, False))
 
+    def test_y700_daily_gallery_promo_zero_review_and_visits_cap(self):
+        from ma9_agent.engine.evidence import Observation
+        from ma9_agent.engine.loot_flow import LOOT_CHART
+        from ma9_agent.engine import loot_pages
+        from ma9_agent.engine.loot_pages import daily_gallery
+
+        # 1) LOOT_CHART visits must exceed gallery_sweeps limit (10) so sweeps end cleanly as missing.
+        self.assertGreaterEqual(LOOT_CHART.visits, 14)
+
+        frame = np.full((802, 1280, 3), 120, dtype=np.uint8)
+        frame[10:42, 14:46] = 250  # bright top bar & back icon area
+        base_rows = (
+            {"text": "116,909+", "confidence": 0.98, "box": [688, 17, 112, 23]},
+            {"text": "908,413+", "confidence": 0.98, "box": [889, 14, 104, 25]},
+            {"text": "限时充值奖励", "confidence": 0.99, "box": [86, 200, 220, 44]},
+            {"text": "充值赛事 赛事期间进行购买，领取稀有奖励。", "confidence": 0.98, "box": [86, 286, 520, 32]},
+            {"text": "精选奖励", "confidence": 0.99, "box": [1144, 258, 93, 27]},
+        )
+
+        # 2) Both Y700 16:10 disputed labels ("40江" & "40正") beside the promo banner pass via
+        #    promo-deducted rest_rows -> loot_zero_review -> read_loot_zero(english_v4).
+        for cost_text, expect_split in (("40江", True), ("40正", False)):
+            with self.subTest(cost_text=cost_text):
+                review_calls: list[tuple] = []
+                line_models: list[str] = []
+
+                def fake_locate(_f, _r, _d, *, diag=None):
+                    if isinstance(diag, dict):
+                        diag.update(centers=6, card_hit=1, zero_badge=1, cost_text=cost_text)
+                    return []
+
+                def fake_review(_f, rest_rows, _d, cost):
+                    review_calls.append((list(rest_rows), cost))
+                    # Promo rows must already be stripped before loot_zero_review runs.
+                    self.assertFalse(any("购买" in str(r.get("text", "")) or "充值" in str(r.get("text", ""))
+                                         for r in rest_rows))
+                    return (420, 660), (470, 540, 54, 28)
+
+                def fake_read_zero(_f, box, line_cb, *, split_edge=False):
+                    self.assertEqual(box, (470, 540, 54, 28))
+                    self.assertEqual(split_edge, expect_split)
+                    res = line_cb((498, 541, 19, 24))
+                    return len(res) == 1 and res[0]["text"] == "0"
+
+                def fake_read_line(_f, roi, *, model=""):
+                    line_models.append(model)
+                    return [{"text": "0", "confidence": 0.99, "box": list(roi)}]
+
+                rows = (*base_rows, {"text": cost_text, "confidence": 0.72, "box": [472, 540, 54, 28]})
+                with patch.object(loot_pages, "gallery", return_value=(1050, 120)), \
+                     patch.object(loot_pages, "_back", return_value={"返回": loot_pages._icon("返回", (36, 30))}), \
+                     patch.object(loot_pages, "gallery_reward_caption", return_value=None), \
+                     patch.object(loot_pages, "locate_loot_tile_points", side_effect=fake_locate), \
+                     patch.object(loot_pages, "loot_zero_review", side_effect=fake_review), \
+                     patch.object(loot_pages, "read_loot_zero", side_effect=fake_read_zero):
+                    read = daily_gallery(Observation(1, 0.0, frame, rows), root=ROOT, read_line=fake_read_line)
+
+                self.assertIsNotNone(read)
+                self.assertIn("战利品卡片", read.controls)
+                self.assertEqual(read.controls["战利品卡片"].point, (420, 660))
+                self.assertEqual(line_models, ["english_v4"])
+                self.assertEqual(read.facts["tile_diag"]["cost_text"], cost_text)
+                self.assertTrue(read.facts["tile_diag"]["zero_review"])
+
+        # 3) Forged non-zero ticket costs ("42", "1") are strictly rejected even with promo banner present.
+        for bad_cost in ("42", "1"):
+            with self.subTest(bad_cost=bad_cost):
+                def fake_locate_bad(_f, _r, _d, *, diag=None):
+                    if isinstance(diag, dict):
+                        diag.update(centers=6, card_hit=1, zero_badge=1, cost_text=bad_cost)
+                    return []
+
+                rows = (*base_rows, {"text": bad_cost, "confidence": 0.95, "box": [472, 540, 54, 28]})
+                with patch.object(loot_pages, "gallery", return_value=(1050, 120)), \
+                     patch.object(loot_pages, "_back", return_value={"返回": loot_pages._icon("返回", (36, 30))}), \
+                     patch.object(loot_pages, "gallery_reward_caption", return_value=None), \
+                     patch.object(loot_pages, "locate_loot_tile_points", side_effect=fake_locate_bad):
+                    read = daily_gallery(
+                        Observation(2, 0.0, frame, rows), root=ROOT,
+                        read_line=lambda _f, _r, **_: [{"text": "0", "confidence": 0.99, "box": list(_r)}],
+                    )
+                self.assertIsNotNone(read)
+                self.assertNotIn("战利品卡片", read.controls)
+
 
 if __name__ == "__main__":
     unittest.main()

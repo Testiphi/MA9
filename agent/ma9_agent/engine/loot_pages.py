@@ -18,10 +18,13 @@ from ..daily_event_screen import (
     gallery_reward_caption,
     image_folder,
     locate_loot_tile_points,
+    loot_zero_review,
     match as match_art,
+    read_loot_zero,
     region as screen_region,
     selected_claim_tile,
     selected_loot,
+    ticket_edge_label,
 )
 from ..mp_classic_screen import selected_league
 from ..screen_evidence import compact
@@ -110,6 +113,45 @@ def _loot_images(root: Path | None, data_root: Path | None = None):
     return ResourceResolver(root, data_root).image_dir()
 
 
+def _call_zero_line(read_line, frame, roi):
+    try:
+        return read_line(frame, roi, model="english_v4")
+    except TypeError:
+        return read_line(frame, roi)
+
+
+def _resolve_loot_tile(
+    obs: Observation,
+    images: Path | None,
+    promo_explained: list[dict],
+    read_line,
+) -> tuple[tuple[int, int] | None, dict]:
+    """Locate unselected 0-ticket Daily Car Loot card, with Y700 16:10 zero-badge review."""
+    if images is None:
+        return None, {}
+    daily_dir = images / "daily_events"
+    tile_diag: dict = {}
+    tiles = locate_loot_tile_points(obs.frame, obs.rows, daily_dir, diag=tile_diag)
+    if len(tiles) == 1:
+        return tiles[0], tile_diag
+    if not tiles and tile_diag.get("card_hit") and tile_diag.get("zero_badge") and read_line is not None:
+        cost_text = tile_diag.get("cost_text")
+        skip_ids = {id(r) for r in promo_explained}
+        rest_rows = [r for r in obs.rows if id(r) not in skip_ids]
+        review = loot_zero_review(obs.frame, rest_rows, daily_dir, cost_text)
+        if review is not None:
+            point, box = review
+            if read_loot_zero(
+                obs.frame,
+                box,
+                lambda roi: _call_zero_line(read_line, obs.frame, roi),
+                split_edge=ticket_edge_label(cost_text),
+            ):
+                tile_diag["zero_review"] = True
+                return point, tile_diag
+    return None, tile_diag
+
+
 def daily_gallery(obs: Observation, *, root: Path | None = None, data_root: Path | None = None,
                   read_line=None) -> PageRead | None:
     """Daily Events horizontal gallery showing event cards and 0-ticket Daily Car Loot."""
@@ -158,14 +200,14 @@ def daily_gallery(obs: Observation, *, root: Path | None = None, data_root: Path
                                                 claim_btn.point, strict_badge)):
                     controls["战利品入口"] = Control("领取", claim_btn.point, claim_btn.size)
 
-    tiles = (
-        locate_loot_tile_points(obs.frame, obs.rows, images / "daily_events")
-        if (images is not None and "战利品入口" not in controls)
-        else []
-    )
-    if len(tiles) == 1:
-        controls["战利品卡片"] = _icon("每日车辆战利品", tiles[0], (110, 90))
-    explained.extend(_promo_banner_explained(obs, images))
+    promo_explained = _promo_banner_explained(obs, images)
+    explained.extend(promo_explained)
+
+    tile_diag: dict = {}
+    if images is not None and "战利品入口" not in controls:
+        tile_pt, tile_diag = _resolve_loot_tile(obs, images, promo_explained, read_line)
+        if tile_pt is not None:
+            controls["战利品卡片"] = _icon("每日车辆战利品", tile_pt, (110, 90))
 
     facts = dict(
         obs.once(_wallet),
@@ -173,6 +215,10 @@ def daily_gallery(obs: Observation, *, root: Path | None = None, data_root: Path
         loot_selected=loot_selected,
         has_loot_tile=("战利品卡片" in controls),
     )
+    if tile_diag:
+        facts["tile_diag"] = {
+            k: tile_diag.get(k) for k in ("card_hit", "zero_badge", "cost_text", "zero_review") if k in tile_diag
+        }
     ident = ("selected" if "战利品入口" in controls else ("tile" if "战利品卡片" in controls else "browse"),)
     return PageRead(ident, facts, controls, tuple(explained))
 

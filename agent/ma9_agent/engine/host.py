@@ -118,8 +118,8 @@ class Host:
             raise Stopped
         return read_roi_batch(self.read, frame, rects)
 
-    def read_line(self, frame, roi) -> list[dict]:
-        return read_ocr_region(self.context, frame, roi, only_rec=True)
+    def read_line(self, frame, roi, *, model: str = "") -> list[dict]:
+        return read_ocr_region(self.context, frame, roi, model=model, only_rec=True)
 
     def tap(self, x: int, y: int) -> bool:
         if self.start_tap_wrapper is not None and self.ledger.in_flight and self.ledger.current.phase == ARMED:
