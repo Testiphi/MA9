@@ -1,0 +1,567 @@
+"""Unified pure-engine host for ``daily.hunt``, ``daily.condition``, and ``daily.cups``.
+
+Mirrors ``loot_host.py`` with zero ``maa`` imports and zero dependencies on legacy
+``daily_*.py`` runners:
+- ``seek_gallery``: gallery matching, safe tile-body preview, and horizontal strip sweep;
+- ``choose``: ``CarPicker`` + ``DailyEventCarPolicy`` + ``GarageScrollDriver`` (never taps Start);
+- ``drive``: track recognition + mode-adapted ``run_td_strategy_race`` with ``ReceiptOverlay``;
+- ``reconcile_ticket_round`` / ``on_settled``: single-round ticket debit & wallet reconciliation.
+"""
+from __future__ import annotations
+
+from copy import deepcopy
+from dataclasses import dataclass, field
+from pathlib import Path
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any, Callable, Mapping
+
+import cv2
+import numpy as np
+
+from .. import daily_event_screen as screen
+from ..device_port import ReceiptOverlay
+from ..mp_control import touch_swipe
+from ..race_strategy_schema import validate_track_strategy_v2
+from ..td_hud_reader import TDHudReader, is_race_hud_alive, resolve_progress_template_path
+from ..td_race_adapter import run_td_strategy_race
+from ..track_recognizer import TrackRecognizer, canonical_city_of
+from ..viewport import layout_of_frame
+from .car_picker import (
+    CarPicker,
+    CardReader,
+    DailyEventCarPolicy,
+    GarageScrollDriver,
+    PickerResult,
+    canonical_car_key,
+)
+from .chart import Run
+from .classic_selection import switch_detail_touchdrive_on
+from .daily_condition_parser import CarTimedStopLoss, ConditionPlan, apply_perfect_nitro_policy
+from .daily_event_flow import ConditionEventJob, CupsEventJob, HuntEventJob
+from .daily_event_pages import match_gallery_daily_entry
+from .evidence import Control, Risk
+from .gateway import Stopped
+from .mp_flow import Drive
+from .resource_pack import ResourceResolver
+
+if TYPE_CHECKING:
+    from .host import Host
+
+_DRIVE_BREAKS = frozenset({"pause", "connection_error", "server_error", "conflict"})
+_CUP_GRADES = frozenset(screen.GRADES)
+_EVENT_GARAGE_PAGES = frozenset({"daily_event_garage", "loot_garage"})
+
+
+@dataclass(frozen=True)
+class TicketReconciliation:
+    """Auditable single-round ticket debit and non-decreasing wallet reconciliation record."""
+
+    mode: str
+    ok: bool
+    reason: str
+    tickets_before: int | None
+    tickets_after: int | None
+    ticket_cost: int | None
+    tickets_spent_net: int | None
+    blue_before: int | None
+    blue_after: int | None
+    blue_delta: int | None
+    coins_before: int | None
+    coins_after: int | None
+    coins_delta: int | None
+    cup_win: bool | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return dict(
+            mode=self.mode, ok=self.ok, reason=self.reason, tickets_before=self.tickets_before,
+            tickets_after=self.tickets_after, ticket_cost=self.ticket_cost,
+            tickets_spent_net=self.tickets_spent_net, blue_delta=self.blue_delta,
+            coins_delta=self.coins_delta, cup_win=self.cup_win,
+        )
+
+
+def _wallet_pair(raw: Any) -> tuple[int, int] | None:
+    if isinstance(raw, (tuple, list)) and len(raw) == 2 and all(type(v) is int for v in raw):
+        return int(raw[0]), int(raw[1])
+    return None
+
+
+def reconcile_ticket_round(mode: str, out_facts: Mapping[str, Any]) -> TicketReconciliation:
+    """Verify single-round ticket debit and non-decreasing wallet balances from settled facts."""
+    before = _wallet_pair(out_facts.get("before"))
+    after = _wallet_pair(out_facts.get("after"))
+    b0, c0 = before if before is not None else (None, None)
+    b1, c1 = after if after is not None else (None, None)
+    b_delta = (b1 - b0) if (b0 is not None and b1 is not None) else None
+    c_delta = (c1 - c0) if (c0 is not None and c1 is not None) else None
+
+    detail = out_facts.get("detail") if isinstance(out_facts.get("detail"), Mapping) else {}
+    t0 = out_facts.get("tickets_before")
+    if type(t0) is not int:
+        t0 = detail.get("tickets") if type(detail.get("tickets")) is int else None
+    t1 = out_facts.get("tickets_after") if type(out_facts.get("tickets_after")) is int else None
+    cost = out_facts.get("ticket_cost")
+    if type(cost) is not int:
+        cost = detail.get("price") if type(detail.get("price")) is int else None
+    cup_win = out_facts.get("cup_win") if isinstance(out_facts.get("cup_win"), bool) else None
+    net = (t0 - t1) if (t0 is not None and t1 is not None) else None
+
+    ok, reason = True, "ticket_reconciled"
+    allowed_costs = (1,) if mode == "daily.cups" else (1, 2)
+    if b_delta is not None and b_delta < 0:
+        ok, reason = False, "blue_tokens_dropped"
+    elif c_delta is not None and c_delta < 0:
+        ok, reason = False, "coins_dropped"
+    elif cost not in allowed_costs:
+        ok, reason = False, "unexpected_ticket_cost"
+    elif t0 is not None and t1 is not None:
+        lo, hi = max(0, t0 - cost), min(10, t0 - cost + 1)
+        if t1 < lo:
+            ok, reason = False, "extra_tickets_debited"
+        elif t1 > hi:
+            ok, reason = False, "unexpected_ticket_increase"
+    else:
+        reason = "wallet_reconciled_tickets_unobserved"
+
+    return TicketReconciliation(
+        mode=mode, ok=ok, reason=reason,
+        tickets_before=t0, tickets_after=t1, ticket_cost=cost, tickets_spent_net=net,
+        blue_before=b0, blue_after=b1, blue_delta=b_delta,
+        coins_before=c0, coins_after=c1, coins_delta=c_delta, cup_win=cup_win,
+    )
+
+
+def _gallery_strip(frame: np.ndarray | None) -> np.ndarray | None:
+    if frame is None or not hasattr(frame, "shape") or frame.ndim != 3:
+        return None
+    layout = layout_of_frame(frame)
+    x0, y0, x1, y1 = layout.bounds_ltrb_to_canvas((100, 532, 1180, 619), "stretch", v_anchor="bottom")
+    patch = frame[max(0, y0):min(frame.shape[0], y1), max(0, x0):min(frame.shape[1], x1)]
+    return patch.copy() if patch.size else None
+
+
+def _select_spin_points(actions: list[dict[str, Any]], *, max_spins: int = 5) -> list[int]:
+    busy: list[tuple[int, int]] = []
+    for act in actions:
+        p0 = int(act.get("progress_gte", 0))
+        p1 = int(act.get("until_progress_gte", p0 + 3))
+        busy.append((max(0, p0 - 2), min(100, p1 + 2)))
+    picks: list[int] = []
+    for p in (18, 34, 50, 66, 82, 26, 42, 58, 74, 88):
+        if len(picks) >= max_spins:
+            break
+        if any(lo <= p <= hi for lo, hi in busy):
+            continue
+        if any(abs(p - prev) < 10 for prev in picks):
+            continue
+        picks.append(p)
+    return sorted(picks)
+
+
+def adapt_condition_strategy(doc: Mapping[str, Any] | None, plan: ConditionPlan | None) -> Any:
+    """Adapt a track strategy purely inside ``engine/`` for condition stunts & speed targets."""
+    if not doc or plan is None or not plan.stunt_targets:
+        return doc
+    targets = set(plan.stunt_targets)
+    if not (targets & {"spin", "shockwave", "perfect"}):
+        return doc
+    variant = deepcopy(dict(doc))
+    if "shockwave" in targets:
+        variant.setdefault("nitro_policy", {}).update(auto_sw=True, auto_perfect_blue=False, sw_suppress_ranges=[])
+    else:
+        apply_perfect_nitro_policy(variant, targets)
+    if "spin" in targets:
+        actions = list(variant.get("actions") or ())
+        for p in _select_spin_points(actions, max_spins=5):
+            actions.append({
+                "id": f"dc_spin_{p}",
+                "action": "double_tap_360",
+                "progress_gte": p,
+                "not_after": min(98, p + (2 if plan.preserve_speed else 1)),
+            })
+        actions.sort(key=lambda a: a["progress_gte"])
+        variant["actions"] = actions
+    if variant == doc:
+        return doc
+    validate_track_strategy_v2(variant)
+    return variant
+
+
+def adapt_hunt_strategy(doc: Mapping[str, Any] | None, car_title: str | None, rating: int | None) -> Any:
+    """Pure engine adaptation for the trial Mach-E1400 drift timeout without touching shared maps."""
+    if (not doc or car_title != screen.MACH or rating != 3097
+            or (doc.get("city"), doc.get("track"), doc.get("event_id")) != ("西部牧场", "曲直高速", 33)):
+        return doc
+    variant = deepcopy(dict(doc))
+    targets = {"curve_drift_sw": (51, 62), "late_drift_sw": (77, 88)}
+    for act in variant.get("actions") or ():
+        name = act.get("id")
+        if (name in targets and act.get("action") == "hold_drift"
+                and (act.get("progress_gte"), act.get("until_progress_gte")) == targets[name]):
+            act["max_duration_ms"] = 5800
+            del targets[name]
+    if targets:
+        return doc
+    validate_track_strategy_v2(variant)
+    return variant
+
+
+def resolve_daily_event_route(event: str, *, family: str = "daily_events") -> tuple[str, str, str]:
+    """Normalize a desktop/Android daily event selector into ``(mode_key, label, ev_arg)``."""
+    raw = str(event or "").strip()
+    low = raw.lower()
+    if family == "daily_condition" or low == "condition":
+        return "daily.condition", "条件赛事", "condition"
+    if low == "hunt":
+        return "daily.hunt", "寻车赛事", "hunt"
+    if low == "cups":
+        return "daily.cups", "杯赛蓝币", "cups"
+    up = raw.upper()
+    if up in _CUP_GRADES:
+        return "daily.cups", f"{up}级杯", up
+    raise ValueError(f"unsupported daily event route: family={family!r}, event={event!r}")
+
+
+@dataclass
+class DailyEventHost:
+    """Unified pure engine host for ``daily.cups``, ``daily.hunt``, and ``daily.condition``."""
+
+    host: "Host"
+    catalog: Any
+    mode_key: str = "daily.cups"
+    event_arg: str | None = None
+    options: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
+    preview: bool = False
+    max_race_s: float = 195.0
+    on_progress: Callable[..., Any] | None = None
+    stop_loss: CarTimedStopLoss = field(default_factory=CarTimedStopLoss)
+    speed_only_cars: set[str] = field(default_factory=set)
+    skipped_cup_cars: set[str] = field(default_factory=set)
+    completed_cup_grades: set[str] = field(default_factory=set)
+    reconciliations: list[TicketReconciliation] = field(default_factory=list, init=False)
+    _drained: set[str] = field(default_factory=set, init=False)
+    _inspected_tiles: list[np.ndarray] = field(default_factory=list, init=False)
+    _sweep_dir: int = field(default=-1, init=False)
+    _sweep_edges: int = field(default=0, init=False)
+    _last_car_facts: dict[str, Any] = field(default_factory=dict, init=False)
+    last_error_facts: dict[str, Any] = field(default_factory=dict, init=False)
+
+    def __post_init__(self) -> None:
+        if self.options.get("refill"):
+            raise ValueError("state engine daily events never buy or refill tickets")
+        self._recognizer = TrackRecognizer(self.catalog)
+        self._overlay = ReceiptOverlay(self.host.context, self.host.clock.sleep)
+        self._vehicles = self._load_vehicles()
+        self._ev_dir = self._resolve_event_image_dir()
+        self._sweep_dir = 1 if self.mode_key in ("daily.hunt", "daily.hunt_native") else -1
+
+    def _load_vehicles(self) -> tuple[dict[str, Any], ...]:
+        try:
+            return screen.catalog(self.host.root)
+        except (OSError, ValueError):
+            return ()
+
+    def _resolve_event_image_dir(self) -> Path | None:
+        if self.host.data_root == self.host.root and not (self.host.root / "overrides").exists():
+            base = screen.image_folder(self.host.root)
+        else:
+            base = ResourceResolver(self.host.root, self.host.data_root).image_dir()
+        ev = base / "daily_events"
+        return ev if ev.is_dir() else None
+
+    @property
+    def cup_grade(self) -> str | None:
+        if self.mode_key != "daily.cups":
+            return None
+        raw = str(self.event_arg or self.options.get("grade") or "cups").strip()
+        if raw.lower() == "cups":
+            return "cups"
+        up = raw.upper()
+        if up not in _CUP_GRADES:
+            raise ValueError(f"invalid cup grade: {raw!r}")
+        return up
+
+    @property
+    def hunt_car(self) -> str | None:
+        if self.mode_key not in ("daily.hunt", "daily.hunt_native"):
+            return None
+        raw = self.options.get("hunt_car") or self.options.get("car")
+        return str(raw).strip() if isinstance(raw, str) and raw.strip() else None
+
+    @property
+    def condition_keyword(self) -> str | None:
+        if self.mode_key != "daily.condition":
+            return None
+        raw = self.options.get("event_keyword") or self.options.get("keyword")
+        return str(raw).strip() if isinstance(raw, str) and raw.strip() else None
+
+    def _swipe_canvas(self, start: tuple[int, int], end: tuple[int, int], duration_ms: int) -> bool:
+        return bool(touch_swipe(self.host.context, start, end, duration_ms))
+
+    def _match_gallery_entry(self, obs: Any) -> Control | None:
+        if self.mode_key == "daily.cups":
+            return match_gallery_daily_entry(
+                obs, cup_grade=self.cup_grade or "cups",
+                exclude_grades=frozenset(self.completed_cup_grades), vehicles=self._vehicles,
+            )
+        if self.mode_key in ("daily.hunt", "daily.hunt_native"):
+            return match_gallery_daily_entry(
+                obs, car_name=self.hunt_car, hunt_any=(self.hunt_car is None), vehicles=self._vehicles,
+            )
+        return match_gallery_daily_entry(obs, keyword=self.condition_keyword, vehicles=self._vehicles)
+
+    def _tap_confirmed_gallery_entry(self, ctrl: Control) -> bool:
+        if ctrl.label != "进入":
+            return False
+        self.host.clock.sleep(0.25)
+        fresh = self.host.gateway.look(force_ocr=True)
+        if fresh.page != "daily_gallery" or fresh.risk.level > Risk.GLYPH:
+            return False
+        again = self._match_gallery_entry(fresh.obs)
+        if again is None or not ctrl.same(again):
+            return False
+        ok = bool(self.host.tap(*again.point))
+        self.host.gateway.foreign_input()
+        if ok:
+            self.host.clock.sleep(1.5)
+        return ok
+
+    def _preview_unvisited_tile(self, seen: Any) -> bool:
+        if self._ev_dir is None or seen.obs.frame is None:
+            return False
+        kind = (
+            "condition" if self.mode_key == "daily.condition"
+            else "hunt" if self.mode_key in ("daily.hunt", "daily.hunt_native")
+            else (self.cup_grade or "cups")
+        )
+        choice = next(
+            screen.gallery_choices(
+                seen.obs.frame, self._ev_dir, kind, self._inspected_tiles,
+                allow_slots=(self._sweep_edges > 0), rows=list(seen.obs.rows),
+            ),
+            None,
+        )
+        if choice is None:
+            return False
+        tile_x, _art, tile_img = choice
+        self._inspected_tiles.append(tile_img.copy())
+        card_y = int(round(layout_of_frame(seen.obs.frame).y_to_canvas(575, "bottom")))
+        ok = bool(self.host.tap(int(tile_x), card_y))
+        self.host.gateway.foreign_input()
+        if ok:
+            self.host.clock.sleep(1.1)
+        return ok
+
+    def seek_gallery(self) -> bool:
+        """Locate and enter the target daily event card without touching claim/purchase CTAs."""
+        seen = self.host.gateway.look(force_ocr=True)
+        if seen.page != "daily_gallery" or seen.risk.level > Risk.GLYPH:
+            return False
+        if "blue_tokens" in seen.facts or "coins" in seen.facts:
+            self.host.gateway.purse.read(seen.facts)
+        if ctrl := self._match_gallery_entry(seen.obs):
+            return self._tap_confirmed_gallery_entry(ctrl)
+        if self._preview_unvisited_tile(seen):
+            return True
+        before_strip = _gallery_strip(seen.obs.frame)
+        layout = layout_of_frame(seen.obs.frame)
+        left = layout.point_to_canvas((280, 585), "center", v_anchor="bottom")
+        right = layout.point_to_canvas((1000, 585), "center", v_anchor="bottom")
+        p1, p2 = (right, left) if self._sweep_dir > 0 else (left, right)
+        ok = self._swipe_canvas(p1, p2, 520)
+        self.host.gateway.foreign_input()
+        if not ok:
+            return False
+        self.host.clock.sleep(1.05)
+        after = self.host.gateway.look()
+        after_strip = _gallery_strip(after.obs.frame) if after.obs.frame is not None else None
+        if before_strip is not None and after_strip is not None and before_strip.shape == after_strip.shape:
+            if float(cv2.absdiff(before_strip, after_strip).mean()) < 2.2:
+                self._sweep_dir *= -1
+                self._sweep_edges += 1
+                if self._sweep_edges >= 2:
+                    self._sweep_edges = 0
+                    return False
+        return True
+
+    def _build_picker_policy_and_reader(
+        self, *args: Any, **kwargs: Any
+    ) -> tuple[DailyEventCarPolicy, CardReader]:
+        drained = frozenset(self._drained)
+        if self.mode_key == "daily.cups":
+            grade = str(args[0]) if args else (self.cup_grade or "D")
+            pending_cars = tuple(args[1]) if len(args) > 1 else tuple(kwargs.get("pending_cars") or ())
+            policy = DailyEventCarPolicy(
+                priority_cars=pending_cars, drained_ids=drained,
+                allow_any_fallback=False, prefer_highest_score=False, strict_priority_order=False,
+            )
+            reader = CardReader(self.host.root, grade_filter=grade if grade in _CUP_GRADES else None)
+            return policy, reader
+        if self.mode_key == "daily.condition":
+            plan = args[0] if args else kwargs.get("plan")
+            priority = tuple(getattr(plan, "priority_cars", ()) or ())
+            has_general = bool(
+                getattr(plan, "stunt_targets", ())
+                or not priority
+                or getattr(plan, "pending_unlocked", 0) > len(priority)
+            )
+            policy = DailyEventCarPolicy(
+                priority_cars=priority, drained_ids=drained,
+                allow_any_fallback=has_general, prefer_highest_score=True, strict_priority_order=True,
+            )
+            return policy, CardReader(self.host.root)
+        pref_raw = self.options.get("cars")
+        pref = tuple(str(c) for c in pref_raw) if isinstance(pref_raw, (list, tuple)) else ()
+        policy = DailyEventCarPolicy(
+            priority_cars=pref, drained_ids=drained,
+            allow_any_fallback=True, prefer_highest_score=True, strict_priority_order=True,
+        )
+        return policy, CardReader(self.host.root)
+
+    def choose(self, run: Run, *args: Any, **kwargs: Any) -> PickerResult:
+        """Select an eligible daily event car via ``CarPicker`` without ever pressing Start."""
+        self.last_error_facts = {}
+        policy, reader = self._build_picker_policy_and_reader(*args, **kwargs)
+        scroller = GarageScrollDriver(
+            self.host.gateway, self.host.clock, self._swipe_canvas, garage_pages=_EVENT_GARAGE_PAGES,
+        )
+        picker = CarPicker(
+            self.host.gateway, self.host.clock, reader, scroller, policy, tap_fn=self.host.tap,
+            reread_roi=lambda roi: self.host.read_part(self.host.shown, roi),
+            read_line=lambda roi: self.host.read_line(self.host.shown, roi),
+            switch_td_on=lambda: switch_detail_touchdrive_on(self.host), max_swipes=24,
+        )
+        self.host.observer.invalidate_cache()
+        picked = picker.pick(run)
+        self._last_car_facts = dict(picked.facts)
+        if picked.status.value != "ready":
+            self.last_error_facts = {"phase": picked.reason, **dict(picked.facts)}
+        return picked
+
+    def _bind_loading_strategy(
+        self, entered: Callable[[], None], *, grade: str | None = None
+    ) -> tuple[Any, str]:
+        deadline = self.host.clock.monotonic() + 20.0
+        last_pair: tuple[str, str] | None = None
+        while self.host.clock.monotonic() < deadline:
+            frame = self.host.capture()
+            hud = is_race_hud_alive(frame, bgr=True)
+            if getattr(hud, "entry_signal", hud.alive):
+                entered()
+                break
+            rows = self.host.read(frame)
+            lines = [str(r["text"]).replace("櫻", "樱") for r in rows if r.get("confidence", 0.0) >= 0.80]
+            if (grade in _CUP_GRADES and self._ev_dir is not None
+                    and any(screen.compact(ln) == "城市穿梭" for ln in lines)):
+                if city := screen.cup_loading_city(frame, rows, self._ev_dir, grade):
+                    lines.append(city)
+            hits: set[tuple[str, str]] = set()
+            cities = {c for ln in lines if (c := canonical_city_of(ln))}
+            for seq in (*([ln] for ln in lines), lines):
+                hit = self._recognizer.recognize_from_lines(seq)
+                if hit.in_strategy_catalog and str(hit.method).startswith("exact_"):
+                    hits.add((hit.city, hit.track))
+            pair = next(iter(hits)) if len(hits) == 1 else None
+            if pair and cities and cities != {pair[0]}:
+                pair = None
+            if pair and pair == last_pair and self.catalog is not None:
+                entered()
+                doc = self.catalog.get(*pair, allowed_statuses=("verified_live", "scouted"), allow_leaf_fallback=False)
+                self.host.journal("track", key=f"{pair[0]}:{pair[1]}", decision="loading_ocr")
+                return doc, "loading_ocr"
+            last_pair = pair
+            self.host.clock.sleep(0.14 if last_pair else 0.24)
+        return None, "unreadable"
+
+    def _gap(self, frame: np.ndarray) -> str | None:
+        seen = self.host.identify(frame)
+        if seen.page in ("solo_result", "standings"):
+            t = seen.facts.get("race_time")
+            return f"receipt:time:{t}" if t else "receipt:solo"
+        if seen.page in ("rewards", "offer", "triple_offer", "receipt"):
+            return "receipt:rewards"
+        return seen.page if seen.page in _DRIVE_BREAKS else None
+
+    def drive(self, entered: Callable[[], None], *, joining: bool, **kwargs: Any) -> Drive:
+        grade = kwargs.get("grade")
+        plan = kwargs.get("plan")
+        car_title = kwargs.get("car_title") or self._last_car_facts.get("vehicle_title")
+        rating = self._last_car_facts.get("score")
+        doc, _source = (None, "joining") if joining else self._bind_loading_strategy(entered, grade=grade)
+        if doc is not None and self.mode_key == "daily.condition":
+            doc = adapt_condition_strategy(doc, plan)
+        elif doc is not None and self.mode_key in ("daily.hunt", "daily.hunt_native"):
+            doc = adapt_hunt_strategy(doc, str(car_title or ""), rating if type(rating) is int else None)
+        reader = TDHudReader(resolve_progress_template_path(self.host.root), detect_icons=True,
+                             detect_minimap=(doc is None))
+        try:
+            done = run_td_strategy_race(
+                self.host.context, doc, hud_reader=reader, smart_drive_fallback=(doc is None),
+                join_in_progress=joining, tick_interval_s=0.05, max_duration_s=self.max_race_s,
+                start_timeout_s=85.0, on_enter=entered, verify_settlement=True,
+                capture_fn=self.host.capture, sleep=self.host.clock.sleep,
+                on_hud_gap=lambda frame: self._overlay.gap(frame, self.host.capture, self._gap),
+            )
+        finally:
+            self._overlay.restore()
+        self.host.journal("race", status=done.status, reason=done.stop_reason, progress=done.accepted_progress)
+        if done.status == "stopped":
+            raise Stopped
+        return Drive.FINISHED if done.status == "finished_race" else Drive.LOST
+
+    def on_settled(self, out_facts: Mapping[str, Any]) -> TicketReconciliation:
+        """Record single-round ticket reconciliation, fuel drain, and cup win/loss state."""
+        rec = reconcile_ticket_round(self.mode_key, out_facts)
+        self.reconciliations.append(rec)
+        self.host.journal("ticket_reconcile", **rec.to_dict())
+        detail = out_facts.get("detail") or {}
+        sel = out_facts.get("selection") or self._last_car_facts
+        title = str(sel.get("vehicle_title") or sel.get("vehicle_id") or "").strip()
+        car_key = canonical_car_key(title)
+        if car_key:
+            fuel_before = detail.get("fuel")
+            if fuel_before == 1:
+                self._drained.add(car_key)
+            elif type(fuel_before) is int and fuel_before > 1:
+                self._drained.discard(car_key)
+        if self.mode_key == "daily.cups" and rec.cup_win is False and title:
+            self.skipped_cup_cars.add(title)
+        if callable(self.on_progress):
+            self.on_progress(rec, out_facts)
+        return rec
+
+
+def build_bridged_daily_event_job(
+    host: "Host", strategies: Any, *, mode_key: str,
+    daily_options: Mapping[str, Any] | None, daily_event_arg: str | None, preview: bool,
+) -> tuple[DailyEventHost, Any, dict[str, Any]]:
+    """Construct pure ``DailyEventHost`` + declarative daily event Job for ``bridge.py``."""
+    opts = dict(daily_options or {})
+    if opts.get("refill"):
+        raise ValueError("state engine daily events never buy or refill tickets")
+    port = DailyEventHost(host, strategies, mode_key=mode_key, event_arg=daily_event_arg, options=opts, preview=preview)
+    if mode_key == "daily.cups":
+        job: Any = CupsEventJob(
+            host.gateway, host.clock, port, name="daily.cups", preview=preview, target_grade=port.cup_grade,
+            skipped_cars=port.skipped_cup_cars, on_settled=port.on_settled, journal=host.journal,
+        )
+    elif mode_key in ("daily.hunt", "daily.hunt_native"):
+        job = HuntEventJob(
+            host.gateway, host.clock, port, name=mode_key, preview=preview, target_car=port.hunt_car,
+            on_settled=port.on_settled, journal=host.journal,
+        )
+    elif mode_key == "daily.condition":
+        job = ConditionEventJob(
+            host.gateway, host.clock, port, name="daily.condition", preview=preview,
+            target_keyword=port.condition_keyword, stop_loss=port.stop_loss,
+            speed_only_cars=port.speed_only_cars, on_settled=port.on_settled, journal=host.journal,
+        )
+    else:
+        raise ValueError(f"unsupported native daily event mode: {mode_key!r}")
+    return port, job, {"mode": mode_key, "reconciliations": port.reconciliations}
+
+
+__all__ = [
+    "DailyEventHost", "TicketReconciliation", "adapt_condition_strategy", "adapt_hunt_strategy",
+    "build_bridged_daily_event_job", "reconcile_ticket_round", "resolve_daily_event_route",
+]

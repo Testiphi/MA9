@@ -36,6 +36,7 @@ from .cycle_bridge import (
     map_bridge_stop_code,
     mp_goal_for_android,
 )
+from .daily_event_host import build_bridged_daily_event_job, resolve_daily_event_route
 from .daily_flow import DailyJob
 from .host import ClassicHost, DailyHost, Host, SERIES, SeriesHost
 from .ledger import UNRESOLVED
@@ -232,7 +233,7 @@ class _BoundedJob:
             self.terminal_result = "round_limit"
             return Outcome("finished", "goal", outcome.state, facts=outcome.facts)
         if not self.wait_when_parked and outcome.result in (
-            "empty", "closed", "goal", "guarded", "league_out_of_scope", "cycle_withheld"
+            "empty", "closed", "missing", "goal", "guarded", "league_out_of_scope", "cycle_withheld"
         ):
             return Outcome("finished", "goal", outcome.state, facts=outcome.facts)
         return outcome
@@ -300,6 +301,11 @@ def _build_mode_job(
         port, raw_job, loot_meta = build_bridged_loot_job(
             host, strategies, daily_options=daily_options, preview=preview,
             cycle=cycle, on_progress=on_loot_progress,
+        )
+    elif mode_key in ("daily.cups", "daily.hunt", "daily.hunt_native", "daily.condition"):
+        port, raw_job, loot_meta = build_bridged_daily_event_job(
+            host, strategies, mode_key=mode_key, daily_options=daily_options,
+            daily_event_arg=daily_event_arg, preview=preview,
         )
     elif mode_key.startswith("daily."):
         ev_name = daily_event_arg or mode_key.split(".", 1)[1]
@@ -483,14 +489,15 @@ def run_desktop_daily(context, root: Path, family: str, options) -> bool:
         mode_key, label, ev_arg = "daily.loot", "车辆战利品", "loot"
         d_opts = {"track": getattr(options, "track", "自动识别") or "自动识别"}
     else:
-        ev = str(getattr(options, "event", "cups"))
-        mode_key = "daily.hunt" if ev == "hunt" else "daily.cups"
-        label = "寻车赛事" if ev == "hunt" else "杯赛蓝币"
-        ev_arg = ev
+        if getattr(options, "refill", False):
+            raise ValueError("state engine daily events never buy or refill tickets")
+        ev = str(getattr(options, "event", "condition" if family == "daily_condition" else "cups"))
+        mode_key, label, ev_arg = resolve_daily_event_route(ev, family=family)
         d_opts = {
             "claim_old": bool(getattr(options, "claim_old", False)),
             "retry_close": bool(getattr(options, "retry_close", False)),
             "car": getattr(options, "hunt_car", None),
+            "event_keyword": getattr(options, "event_keyword", None),
         }
     summary = execute_bridged_job(
         context, root, mode_key=mode_key, module_label=label,
@@ -501,7 +508,7 @@ def run_desktop_daily(context, root: Path, family: str, options) -> bool:
     )
     stage(label, reason=summary.status_code, evidence=f"{summary.engine_dir}/journal.jsonl",
           completed=summary.booked_rounds)
-    if summary.ok or (live and summary.terminal in ("empty", "goal")):
+    if summary.ok or (live and summary.terminal in ("empty", "goal", "closed", "missing")):
         reported_stop.set(summary.status_code)
         return not bool(context.tasker.stopping)
     state = current.get()
@@ -541,17 +548,20 @@ def run_android_bridged_task(session, task_id: str, opts: Mapping[str, Any], sta
     elif task_id == "daily_loot":
         return run_android_loot_task(session, opts, started, conflict, execute_bridged_job, result_cls)
     else:
-        ev = str(opts.get("event", "D"))
+        if opts.get("refill"):
+            raise ValueError("state engine daily events never buy or refill tickets")
+        ev = str(opts.get("event", "condition" if task_id == "daily_condition" else "D"))
         live = opts.get("mode", "preview") == "race"
-        mode_key = "daily.hunt" if ev == "hunt" else "daily.cups"
-        label = "寻车" if ev == "hunt" else f"{ev}级杯"
+        mode_key, label, ev_arg = resolve_daily_event_route(ev, family=task_id)
+        d_opts = {k: opts[k] for k in ("car", "hunt_car", "event_keyword", "keyword") if opts.get(k)}
         summary = execute_bridged_job(
             session.context, session.storage.bundle_root, mode_key=mode_key, module_label=label,
             preview=not live, max_rounds=1, wait_when_parked=False, hours=0.5,
-            conflict=conflict, daily_event_arg=ev, emit_log=session._emit_log,
+            conflict=conflict, daily_options=d_opts, daily_event_arg=ev_arg, emit_log=session._emit_log,
         )
 
     elapsed = time.monotonic() - started
+    recs = [r.to_dict() for r in (summary.loot_meta.get("reconciliations") or ()) if hasattr(r, "to_dict")]
     payload = {
         "engine": "state_machine",
         "status_code": summary.status_code,
@@ -560,10 +570,13 @@ def run_android_bridged_task(session, task_id: str, opts: Mapping[str, Any], sta
         "coins_earned": summary.booked_coins,
         "starts_sent": summary.starts_sent,
         "facts": summary.facts,
+        **({"ticket_reconciliations": recs} if recs else {}),
     }
     if summary.report.status == "stopped":
         return result_cls(True, task_id, "stopped", f"{label} · 已按指令安全停止", "stopped", elapsed, payload)
-    if summary.terminal in ("empty", "closed") or (summary.terminal == "goal" and summary.booked_rounds == 0 and live):
+    if summary.terminal in ("empty", "closed", "missing") or (
+        summary.terminal == "goal" and summary.booked_rounds == 0 and live
+    ):
         text = f"{label} · 无可用车辆/票油或已满目标，跳过（0 发车）"
         return result_cls(True, task_id, "skipped", text, None, elapsed, payload)
     if summary.ok:

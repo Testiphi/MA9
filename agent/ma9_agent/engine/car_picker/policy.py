@@ -292,3 +292,165 @@ class TrialCarPolicy:
         if not summary.at_right_edge and not summary.locked_tier_reached:
             return PolicyAction.SCROLL_NEXT, None, f"seek:{best.vehicle_id or best.title}"
         return PolicyAction.UNSURE, None, "event_relocation_failed"
+
+
+@dataclass(frozen=True)
+class DailyEventCarPolicy:
+    """Pure selection policy for Daily Cups, Daily Car Hunt, and Daily Condition Events.
+
+    - ``priority_cars``: ordered target titles/IDs (e.g. pending cup goal cars or
+      unlocked ``car_timed`` condition cars). Drained cars move to the tail.
+    - ``strict_priority_order``: when ``False`` (Cups), any visible eligible target is
+      picked immediately; when ``True`` (Condition), waits/rewinds for higher priority.
+    - ``allow_any_fallback``: ``False`` for Cups (never race a non-goal car); ``True``
+      for Car Hunt and general Condition goals.
+    - ``prefer_highest_score``: sweeps to select the strongest fuelled car in general pool.
+    - Strictly enforces ``EMPTY`` only when ``swept_to_end and uncertain_count == 0``.
+    """
+
+    priority_cars: tuple[str, ...] = ()
+    drained_ids: frozenset[str] = frozenset()
+    allow_any_fallback: bool = True
+    prefer_highest_score: bool = True
+    strict_priority_order: bool = True
+
+    def _ordered_targets(self) -> tuple[str, ...]:
+        drained = {canonical_car_key(k) for k in self.drained_ids}
+        norm = [canonical_car_key(k) for k in self.priority_cars if canonical_car_key(k)]
+        fresh = [k for k in norm if k not in drained]
+        tail = [k for k in norm if k in drained]
+        return tuple(dict.fromkeys((*fresh, *tail)))
+
+    def is_eligible(self, candidate: CarCandidate) -> bool:
+        if candidate.uncertain or not candidate.playable:
+            return False
+        if type(candidate.fuel) is not int or candidate.fuel <= 0:
+            return False
+        if not self.allow_any_fallback and self.priority_cars:
+            targets = {canonical_car_key(k) for k in self.priority_cars if canonical_car_key(k)}
+            return bool(candidate_keys(candidate) & targets)
+        return True
+
+    def _finish_without_pick(self, summary: ScanSummary) -> tuple[PolicyAction, None, str]:
+        if summary.swept_to_end and summary.uncertain_count == 0:
+            return PolicyAction.EMPTY, None, "no_car_with_fuel"
+        reason = "uncertain_cards_seen" if summary.uncertain_count > 0 else "scan_not_at_end"
+        return PolicyAction.UNSURE, None, reason
+
+    def _decide_priority(
+        self,
+        visible: Sequence[CarCandidate],
+        eligible_visible: Sequence[CarCandidate],
+        summary: ScanSummary,
+        targets: tuple[str, ...],
+    ) -> tuple[PolicyAction, CarCandidate | None, str] | None:
+        visible_by_key: dict[str, CarCandidate] = {}
+        for cand in eligible_visible:
+            for key in candidate_keys(cand):
+                visible_by_key.setdefault(key, cand)
+
+        if not self.strict_priority_order:
+            for target in targets:
+                if target in visible_by_key:
+                    return PolicyAction.PICK, visible_by_key[target], f"target:{target}"
+            if not summary.swept_to_end and not summary.at_right_edge:
+                if summary.swipes >= summary.max_swipes:
+                    return PolicyAction.UNSURE, None, "max_swipes_exceeded"
+                return PolicyAction.SCROLL_NEXT, None, "seeking_target"
+            return None if self.allow_any_fallback else self._finish_without_pick(summary)
+
+        seen_set = {canonical_car_key(s) for s in summary.seen_ids}
+        ineligible_visible = {
+            k for cand in visible
+            if not cand.uncertain and not self.is_eligible(cand)
+            for k in candidate_keys(cand)
+        }
+        fuelled_seen = {canonical_car_key(s) for s in summary.fuelled_seen_ids} - ineligible_visible
+
+        for idx, target in enumerate(targets):
+            higher = targets[:idx]
+            unresolved = [
+                h for h in higher
+                if (h in fuelled_seen) or (h not in seen_set and not summary.swept_to_end)
+            ]
+            if target in visible_by_key and not unresolved:
+                return PolicyAction.PICK, visible_by_key[target], f"priority:{target}"
+
+        if not summary.at_left_edge:
+            for target in targets:
+                if target in fuelled_seen and target not in visible_by_key:
+                    higher_unseen = any(
+                        h not in seen_set and not summary.swept_to_end
+                        for h in targets[:targets.index(target)]
+                    )
+                    if not higher_unseen:
+                        if summary.swipes >= summary.max_swipes:
+                            return PolicyAction.UNSURE, None, "max_swipes_exceeded"
+                        return PolicyAction.SCROLL_PREV, None, f"rewind:{target}"
+
+        if not summary.swept_to_end and not summary.at_right_edge:
+            if summary.swipes >= summary.max_swipes:
+                return PolicyAction.UNSURE, None, "max_swipes_exceeded"
+            return PolicyAction.SCROLL_NEXT, None, "seeking_priority"
+        return None if self.allow_any_fallback else self._finish_without_pick(summary)
+
+    def _decide_general(
+        self,
+        visible: Sequence[CarCandidate],
+        eligible_visible: Sequence[CarCandidate],
+        summary: ScanSummary,
+    ) -> tuple[PolicyAction, CarCandidate | None, str]:
+        if not self.prefer_highest_score:
+            if eligible_visible:
+                return PolicyAction.PICK, eligible_visible[0], "first_eligible"
+            if not summary.swept_to_end and not summary.at_right_edge:
+                if summary.swipes >= summary.max_swipes:
+                    return PolicyAction.UNSURE, None, "max_swipes_exceeded"
+                return PolicyAction.SCROLL_NEXT, None, "scan_next"
+            return self._finish_without_pick(summary)
+
+        if not (summary.swept_to_end or summary.at_right_edge):
+            if summary.swipes >= summary.max_swipes:
+                return PolicyAction.UNSURE, None, "max_swipes_exceeded"
+            return PolicyAction.SCROLL_NEXT, None, "survey_highest"
+
+        by_key: dict[str, CarCandidate] = {}
+        for cand in (*summary.candidates_seen, *visible):
+            key = canonical_car_key(cand.vehicle_id or cand.title)
+            if key:
+                by_key[key] = cand
+        drained = {canonical_car_key(k) for k in self.drained_ids}
+        pool = [c for c in by_key.values() if self.is_eligible(c)]
+        if not pool:
+            return self._finish_without_pick(summary)
+        pool.sort(key=lambda c: (
+            int(bool(candidate_keys(c) & drained)),
+            -(c.score or 0),
+            -(c.fuel or 0),
+            c.vehicle_id or c.title or "",
+        ))
+        best = pool[0]
+        best_keys = candidate_keys(best)
+        vis_match = next((c for c in eligible_visible if candidate_keys(c) & best_keys), None)
+        if vis_match is not None:
+            return PolicyAction.PICK, vis_match, "highest_score"
+        if summary.swipes >= summary.max_swipes:
+            return PolicyAction.UNSURE, None, "max_swipes_exceeded"
+        if not summary.at_left_edge:
+            return PolicyAction.SCROLL_PREV, None, f"rewind:{best.vehicle_id or best.title}"
+        if not summary.at_right_edge:
+            return PolicyAction.SCROLL_NEXT, None, f"seek:{best.vehicle_id or best.title}"
+        return PolicyAction.UNSURE, None, "relocation_failed"
+
+    def decide(
+        self,
+        visible: Sequence[CarCandidate],
+        summary: ScanSummary,
+    ) -> tuple[PolicyAction, CarCandidate | None, str]:
+        eligible_visible = [c for c in visible if self.is_eligible(c)]
+        targets = self._ordered_targets()
+        if targets:
+            verdict = self._decide_priority(visible, eligible_visible, summary, targets)
+            if verdict is not None:
+                return verdict
+        return self._decide_general(visible, eligible_visible, summary)

@@ -220,6 +220,15 @@ PAGE_ROI_TABLE: Mapping[str, PageRoiSet] = {
         AnchorRoi("hunt_cards_band", (24, 260, 920, 575), "stretch", "center"),
         AnchorRoi("hunt_play", (955, 610, 1250, 708), "right", "bottom"),
     )),
+    "daily_cups_hub": PageRoiSet("daily_cups_hub", (
+        WALLET_ROI,
+        AnchorRoi("cups_header", (32, 108, 420, 182), "left", "top"),
+        AnchorRoi("cups_tickets", (1015, 76, 1265, 168), "right", "top"),
+        AnchorRoi("cups_tabs", (665, 162, 1228, 242), "right", "top"),
+        AnchorRoi("cups_cards_band", (55, 252, 1085, 608), "stretch", "center"),
+        AnchorRoi("cups_rank_footer", (50, 620, 330, 712), "left", "bottom"),
+        AnchorRoi("cups_play", (955, 610, 1250, 708), "right", "bottom"),
+    )),
     "daily_event_garage": PageRoiSet("daily_event_garage", (
         WALLET_ROI,
         AnchorRoi("ev_garage_header", (65, 68, 360, 146), "left", "top"),

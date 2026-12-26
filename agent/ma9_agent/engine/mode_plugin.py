@@ -21,7 +21,7 @@ from typing import Any, Callable, Iterable, Mapping
 
 from .chart import Chart
 from .common_pages import build_common_page_pack
-from .daily_event_flow import CONDITION_EVENT_CHART, HUNT_EVENT_CHART
+from .daily_event_flow import CONDITION_EVENT_CHART, CUPS_EVENT_CHART, HUNT_EVENT_CHART
 from .daily_event_pages import build_daily_events_page_pack
 from .daily_flow import DAILY
 from .evidence import PageCatalog
@@ -224,7 +224,9 @@ def _loot_packs(root: Path | None, read_line, read_part) -> tuple[PagePack, ...]
 def _daily_event_packs(root: Path | None, read_line, read_part) -> tuple[PagePack, ...]:
     return (
         *_mp_packs(root, read_line, read_part),
-        build_daily_events_page_pack(root=root, read_line=read_line, data_root=_ACTIVE_DATA_ROOT.get()),
+        build_daily_events_page_pack(
+            root=root, read_line=read_line, read_part=read_part, data_root=_ACTIVE_DATA_ROOT.get()
+        ),
     )
 
 
@@ -265,9 +267,9 @@ def build_default_registry() -> ModeRegistry:
         key="daily.cups",
         title="每日杯赛",
         category=ModeCategory.DEBIT_TRANSACTION,
-        chart=DAILY,
-        page_packs=_daily_packs,
-        entry_node="home.daily",
+        chart=CUPS_EVENT_CHART,
+        page_packs=_daily_event_packs,
+        entry_node="daily.gallery",
         schedule=SchedulePolicy(priority=20, renewed_daily=True),
         intent=ActionIntent("ticket_debit", cost_currency="event_ticket", cost_amount=1),
     ))
@@ -275,9 +277,9 @@ def build_default_registry() -> ModeRegistry:
         key="daily.hunt",
         title="每日寻车赛事",
         category=ModeCategory.DEBIT_TRANSACTION,
-        chart=DAILY,
-        page_packs=_daily_packs,
-        entry_node="home.daily",
+        chart=HUNT_EVENT_CHART,
+        page_packs=_daily_event_packs,
+        entry_node="daily.gallery",
         schedule=SchedulePolicy(priority=20, renewed_daily=True),
         intent=ActionIntent("ticket_debit", cost_currency="event_ticket", cost_amount=1),
     ))
