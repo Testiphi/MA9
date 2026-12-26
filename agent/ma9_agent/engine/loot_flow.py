@@ -88,7 +88,7 @@ def at_daily_gallery(run: Run, now) -> Any:
 def seek_gallery(run: Run) -> Any:
     memo: LootRound = run.memo
     memo.gallery_sweeps += 1
-    if memo.gallery_sweeps > 6 or not memo.port.seek_gallery():
+    if memo.gallery_sweeps > 10 or not memo.port.seek_gallery():
         return Finish("missing", dict(reason="daily_loot_unavailable"))
     return Go("approach")
 

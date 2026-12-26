@@ -81,7 +81,7 @@ class LootHost:
     options: Mapping[str, Any] = field(default_factory=lambda: MappingProxyType({}))
     max_race_s: float = 195.0
     _drained: set[str] = field(default_factory=set, init=False)
-    _sweep_dir: int = field(default=1, init=False)
+    _sweep_dir: int = field(default=-1, init=False)
     _sweep_edges: int = field(default=0, init=False)
     _last_car_facts: dict[str, Any] = field(default_factory=dict, init=False)
     last_error_facts: dict[str, Any] = field(default_factory=dict, init=False)

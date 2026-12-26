@@ -100,6 +100,7 @@ def make_navigate_state(
 ) -> State:
     """Build a declarative ``State`` routing any recognized ``NavGraph`` page toward ``target``."""
     target_fn: Handler = on_target if callable(on_target) else (lambda _run, _now: on_target)
+    allowed_effects = NAV_SAFE_EFFECTS | F(extra_effects)
 
     def step(run, now: Sighting) -> Decision:
         if "blue_tokens" in now.facts or "coins" in now.facts:
@@ -107,12 +108,14 @@ def make_navigate_state(
         tracker = _tracker_for(run, name)
         cur_inputs = int(getattr(run, "inputs", 0))
         tracker.sync_sent(cur_inputs)
+        controls = now.read.controls if now.read is not None else {}
+        if "关闭引导" in controls and Effect.DISMISS in allowed_effects:
+            return Press("关闭引导", Effect.DISMISS)
         node_id = graph.resolve_node(now, target=target)
         if graph.matches_target(node_id, now, target):
             return target_fn(run, now)
         if node_id is None:
             return Wait("unknown_nav_node")
-        controls = now.read.controls if now.read is not None else {}
         route = graph.plan_route(node_id, target, available_controls=controls)
         if not route:
             return Wait("nav_control_unavailable")

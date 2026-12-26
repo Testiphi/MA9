@@ -175,7 +175,7 @@ PAGE_ROI_TABLE: Mapping[str, PageRoiSet] = {
     # deliberately excluding decorative tile artwork corners where '¥' is hallucinated.
     "daily_gallery": PageRoiSet("daily_gallery", (
         WALLET_ROI,
-        AnchorRoi("gallery_title", (48, 64, 440, 250), "left", "top"),
+        AnchorRoi("gallery_title", (48, 64, 480, 326), "left", "top"),
         AnchorRoi("gallery_featured", (1040, 148, 1266, 290), "right", "center"),
         AnchorRoi("gallery_enter", (80, 624, 1200, 704), "stretch", "bottom"),
     )),

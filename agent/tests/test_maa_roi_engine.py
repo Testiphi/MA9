@@ -485,12 +485,14 @@ class TwoTierObserverAndDailyNoiseTests(unittest.TestCase):
             frame = np.zeros(shape, dtype=np.uint8)
             layout = layout_of_frame(frame)
             feat = _project_box([1144, 217, 93, 27], layout, "right", "center")
+            rules = _project_box([85, 272, 340, 32], layout, "left", "top")
             g_rects = DEFAULT_ROI_PROVIDER.rois_for("daily_gallery", frame)
-            self.assertTrue(
-                any(l <= feat[0] and t <= feat[1] and r >= feat[0] + feat[2] and b >= feat[1] + feat[3]
-                    for l, t, r, b in g_rects),
-                (label, feat, g_rects),
-            )
+            for box in (feat, rules):
+                self.assertTrue(
+                    any(l <= box[0] and t <= box[1] and r >= box[0] + box[2] and b >= box[1] + box[3]
+                        for l, t, r, b in g_rects),
+                    (label, box, g_rects),
+                )
             club = _project_box([800, 191, 89, 23], layout, "right", "top")
             h_rects = DEFAULT_ROI_PROVIDER.rois_for("loot_hub", frame)
             self.assertTrue(

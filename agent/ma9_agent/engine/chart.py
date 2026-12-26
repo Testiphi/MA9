@@ -100,6 +100,18 @@ class Run:
         return self._ledger.settle(Receipt(self.job, self.purse.session, self.start, coins, after, marks, source))
 
 
+def _state_handler(state: State, now: Sighting):
+    if now.page in state.on:
+        return state.on[now.page]
+    # A non-modal plugin page (e.g. daily_gallery covering generic menu) may appear in a shared
+    # multi-mode catalog; delegate to its unique covered handler when unambiguous.
+    if now.spec is not None and not now.spec.modal and not now.spec.hazard:
+        covered = [state.on[p] for p in now.spec.covers if p in state.on]
+        if len(covered) == 1:
+            return covered[0]
+    return None
+
+
 class Engine:
     STRAY_FRAMES = 3
     COOLDOWN = 1.2       # A pressed page needs time to react before it is judged again.
@@ -396,15 +408,15 @@ class Engine:
             dismissed_hazard, hazard_fail = self._track_dismissed_hazard(now, dismissed_hazard)
             if hazard_fail is not None:
                 return hazard_fail
-            asked = state.on.get(now.page)
+            asked = _state_handler(state, now)
             if asked is None or asked is not owner or now.obs.apart(latest):
                 since = now.obs.at      # An unknown frame, a popup, another page or a gap. Start counting again.
             owner, latest, run.watched = asked, now.obs, now.obs.at - since
             if now.page is None or now.page in state.waits:
                 continue
-            interrupt = None if now.page in state.on else self.chart.interrupts.get(now.page)
-            if now.page in state.on:
-                handler, allowed, frames = state.on[now.page], state.effects, state.frames
+            interrupt = None if asked is not None else self.chart.interrupts.get(now.page)
+            if asked is not None:
+                handler, allowed, frames = asked, state.effects, state.frames
             elif interrupt is not None:
                 handler, allowed, frames = interrupt.handle, interrupt.effects, interrupt.frames
             elif streak < self.STRAY_FRAMES:
