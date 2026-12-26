@@ -2561,7 +2561,8 @@ def start_status(frame, rows, directory, expected_cost):
 
 
 def _start_label_bounds(layout):
-    return layout.bounds_ltrb_to_canvas((1030, 609, 1195, 686), "right", v_anchor="bottom")
+    from .daily_start_label import start_label_bounds
+    return start_label_bounds(layout)
 
 
 def obscured_single_ticket_label(layout, rows, expected_cost):
@@ -2587,24 +2588,5 @@ def obscured_single_ticket_label(layout, rows, expected_cost):
 
 def verified_start_rows(layout, rows, expected_cost):
     """Only remove the digit from a confirmed start label matching the measured ticket price."""
-    from .screen_risk import PRICE_OR_CONFIRMATION, SPEND
-
-    if type(expected_cost) is not int or expected_cost not in (0, 1, 2):
-        return None
-    bx0, by0, bx1, by1 = _start_label_bounds(layout)
-    clean = []
-    start = False
-    for word in rows:
-        x, y, w, h = word["box"]
-        text = compact(word["text"])
-        if bx0 < x+w/2 < bx1 and by0 < y+h/2 < by1:
-            if re.fullmatch(r"开始[今令又A]?[012]?", text) and word.get("confidence", 0) >= .65:
-                if re.search(r"\d", text) and not text.endswith(str(expected_cost)):
-                    return None
-                start = True
-                word = dict(word, text="开始")
-            elif (re.search(r"\d", text) or PRICE_OR_CONFIRMATION.search(text.upper())
-                  or SPEND.search(text.upper())):
-                return None
-        clean.append(word)
-    return clean if start else None
+    from .daily_start_label import verified_start_rows as _verified_start_rows
+    return _verified_start_rows(layout, rows, expected_cost)

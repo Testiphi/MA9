@@ -116,9 +116,10 @@ class Observer:
         self.check()
         seen = self.catalog.read(replace(shot, rows=rows, complete=True, ocr_done=finished))
         if seen.page is not None:
-            if seen.risk.level >= Risk.OFFER or (seen.spec is not None and seen.spec.modal and not seen.read.controls):
+            if (seen.risk.level >= Risk.OFFER or seen.raw.level >= Risk.OFFER
+                    or (seen.spec is not None and seen.spec.modal and not seen.read.controls)):
                 return None  # Immediate L2 safety escalation for purchase/modal verification.
-            self.hint_page(seen.page)
+            self.hint_page(seen.page if seen.raw.level < Risk.NOUN else None)
             return seen
         if assess_risk(rows, shot.frame).level >= Risk.OFFER:
             return None  # Immediate L2 safety escalation on unframed offer/price text.
@@ -141,7 +142,7 @@ class Observer:
         self.last_pixel_ratio = 1.0
         self.check()
         seen = self.catalog.read(replace(shot, rows=rows, complete=True, ocr_done=finished))
-        self.hint_page(seen.page)
+        self.hint_page(seen.page if seen.raw.level < Risk.NOUN else None)
         return seen
 
     def look(self, *, force_ocr: bool = False, force_full: bool = False) -> Sighting:
@@ -158,7 +159,7 @@ class Observer:
         self.last_pixel_ratio = 1.0
         self.check()
         seen = self.catalog.read(Observation(0, began, frame, rows, done=began, ocr_done=finished))
-        self.hint_page(seen.page)
+        self.hint_page(seen.page if seen.raw.level < Risk.NOUN else None)
         return seen
 
     def shows(self, page: str, *, looks: int = 5) -> bool:

@@ -250,6 +250,100 @@ class MultiResolutionAnchorRoiTests(unittest.TestCase):
             rects = DEFAULT_ROI_PROVIDER.rois_for(page, canvas_20_9)
             self.assertTrue(all(0 <= l < r <= 1600 and 0 <= t < b <= 720 for l, t, r, b in rects), page)
 
+    def test_y700_16_10_real_detail_and_garage_zero_clipping_and_pixel_budget(self):
+        """Real Y700 16:10 (1280x802) detail & garage OCR geometry has 0 clipping and detail pixel_ratio <= 0.255."""
+        y700 = np.zeros((802, 1280, 3), dtype=np.uint8)
+        self.assertLessEqual(DEFAULT_ROI_PROVIDER.pixel_ratio("detail", y700), 0.255)
+        self.assertLessEqual(DEFAULT_ROI_PROVIDER.pixel_ratio("detail", np.zeros((720, 1280, 3), dtype=np.uint8)), 0.255)
+
+        # Real Y700 1280x802 Hunt + Trial detail boxes (7/7, 8/8, 开始今2, 开始, 10/10+, TouchDrive, 最大速度, 2,990/3,178).
+        detail_boxes = (
+            ("wallet_blue", (688, 17, 112, 23)),
+            ("wallet_coins", (889, 14, 104, 25)),
+            ("title_nissan", (172, 117, 88, 23)),
+            ("title_zgt4", (170, 140, 86, 33)),
+            ("title_venom", (173, 143, 135, 28)),
+            ("title_tushek", (172, 142, 148, 31)),
+            ("cap_speed", (122, 276, 104, 30)),
+            ("cap_accel", (121, 341, 56, 34)),
+            ("cap_handling", (120, 405, 82, 37)),
+            ("cap_nitro", (122, 478, 55, 30)),
+            ("val_speed", (338, 275, 79, 29)),
+            ("val_accel_arrow", (306, 341, 112, 31)),
+            ("val_handling", (332, 409, 86, 29)),
+            ("val_nitro", (337, 476, 80, 28)),
+            ("score_label", (977, 115, 60, 28)),
+            ("score_hunt", (854, 134, 191, 39)),
+            ("score_trial", (956, 137, 89, 32)),
+            ("tickets_10_10", (1098, 179, 112, 31)),
+            ("fuel_7_7", (514, 727, 48, 30)),
+            ("fuel_8_8", (512, 729, 53, 31)),
+            ("td_label", (818, 695, 140, 28)),
+            ("td_on", (837, 736, 33, 29)),
+            ("td_off", (910, 737, 28, 28)),
+            ("start_hunt_merged", (1046, 703, 123, 53)),
+            ("start_hunt_split_l", (1048, 708, 106, 42)),
+            ("start_hunt_split_r", (1137, 715, 23, 26)),
+            ("start_trial", (1074, 710, 67, 40)),
+        )
+        detail_rects = DEFAULT_ROI_PROVIDER.rois_for("detail", y700)
+        for name, (x, y, w, h) in detail_boxes:
+            self.assertTrue(
+                any(rl <= x and rt <= y and rr >= x + w and rb >= y + h for rl, rt, rr, rb in detail_rects),
+                f"Y700 detail ROI clipped {name} box={(x, y, x + w, y + h)} rects={detail_rects}",
+            )
+
+        # Real Y700 1280x802 Trial + Hunt garage boxes (header, top/bottom 规定车辆, bottom 7/7 & 8/8 & 9/9, left/right shields).
+        garage_boxes = (
+            ("wallet_blue", (688, 17, 112, 23)),
+            ("wallet_coins", (890, 17, 103, 22)),
+            ("header_title", (98, 79, 134, 36)),
+            ("header_sub", (97, 115, 208, 27)),
+            ("r0_regulated", (276, 227, 81, 28)),
+            ("r0_score", (714, 260, 79, 33)),
+            ("r0_class", (545, 338, 17, 17)),
+            ("r0_model", (537, 379, 113, 20)),
+            ("r0_fuel_7_7", (217, 418, 73, 33)),
+            ("r0_max", (624, 425, 57, 36)),
+            ("shield_left_xiaobai", (120, 433, 44, 29)),
+            ("shield_mid_cainiao", (625, 440, 33, 15)),
+            ("shield_right_cainiao", (1209, 436, 43, 26)),
+            ("r1_regulated", (277, 475, 79, 24)),
+            ("r1_score_hunt", (693, 513, 160, 32)),
+            ("r1_class", (545, 582, 17, 20)),
+            ("r1_model_chiron", (542, 629, 110, 13)),
+            ("r1_model_zgt4", (1013, 631, 56, 23)),
+            ("r1_fuel_7_7", (217, 665, 73, 33)),
+            ("r1_fuel_9_9", (189, 675, 73, 33)),
+            ("r1_fuel_8_8", (682, 677, 71, 29)),
+            ("r1_max", (606, 683, 59, 36)),
+        )
+        for page in ("garage", "loot_garage"):
+            garage_rects = DEFAULT_ROI_PROVIDER.rois_for(page, y700)
+            for name, (x, y, w, h) in garage_boxes:
+                self.assertTrue(
+                    any(rl <= x and rt <= y and rr >= x + w and rb >= y + h for rl, rt, rr, rb in garage_rects),
+                    f"Y700 {page} ROI clipped {name} box={(x, y, x + w, y + h)} rects={garage_rects}",
+                )
+
+        # Compact batch-atlas roundtrip preserves exact Y700 detail & bottom-garage coordinates via OpenCV blobs.
+        def blob_ocr(img: np.ndarray) -> list[dict]:
+            _, _, stats, _ = cv2.connectedComponentsWithStats((img.max(axis=2) > 128).astype(np.uint8))
+            return [dict(text=f"T{i}", confidence=0.99, box=[int(x), int(y), int(w), int(h)])
+                    for i, (x, y, w, h, _a) in enumerate(stats[1:].tolist())]
+
+        for page, sample in (
+            ("detail", ((514, 727, 48, 30), (1048, 708, 106, 42), (1098, 179, 112, 31), (122, 276, 104, 30), (854, 134, 191, 39))),
+            ("garage", ((217, 665, 73, 33), (120, 433, 44, 29), (1209, 436, 43, 26), (276, 227, 81, 28))),
+        ):
+            canvas = np.zeros((802, 1280, 3), dtype=np.uint8)
+            for x, y, w, h in sample:
+                canvas[y:y + h, x:x + w] = 255
+            found = read_roi_batch(blob_ocr, canvas, DEFAULT_ROI_PROVIDER.rois_for(page, canvas))
+            self.assertEqual(len(found), len(sample), (page, found))
+            for exp in sample:
+                self.assertTrue(any(max(abs(a - b) for a, b in zip(r["box"], exp)) <= 2 for r in found), (page, exp, found))
+
 
 class TwoTierObserverAndDailyNoiseTests(unittest.TestCase):
     """Verify L1/L2 two-tier fallback and elimination of daily-gallery corner '¥' false kills."""
