@@ -49,7 +49,7 @@ def _ultrawide_back_centroid(canvas, base_x: int) -> tuple[int, int] | None:
     return base_x + 21 + 65 + int(round(float(xs.mean()))), 14 + mid_y
 
 
-def back_arrow_point(frame) -> tuple[int, int] | None:
+def back_arrow_point(frame, *, with_kind: bool = False):
     """Return the verified canvas center of the top-left white `<` back button, or None."""
     from .viewport import try_to_height_720p
     from .vision import control_pixels
@@ -68,14 +68,15 @@ def back_arrow_point(frame) -> tuple[int, int] | None:
             if ((c.min(axis=2) > 215).mean() > .90 and all(
                 (c[y:y+4, x:x+4].max(axis=2) < 100).mean() > .20
                 for x, y in ((32, 28), (42, 16), (42, 40)))):
-                return cx0 + 40, 30
+                pt = (cx0 + 40, 30)
+                return ("narrow", pt) if with_kind else pt
         if layout.is_ultrawide and canvas.shape[0] >= 60:
             al = max(0, layout.active_left)
             bases = [al] if al == x0 else [al, x0, *range(al + 8, x0, 8)]
             for bx in bases:
                 pt = _ultrawide_back_centroid(canvas, bx)
                 if pt is not None:
-                    return pt
+                    return ("wide", pt) if with_kind else pt
         return None
     corner = frame[:48, :58]
     if corner.shape[0] < 48 or corner.shape[1] < 58:
@@ -84,7 +85,7 @@ def back_arrow_point(frame) -> tuple[int, int] | None:
     if ((c.min(axis=2) > 215).mean() > .90 and all(
         (c[y:y+4, x:x+4].max(axis=2) < 100).mean() > .20
         for x, y in ((32, 28), (42, 16), (42, 40)))):
-        return 40, 30
+        return ("narrow", (40, 30)) if with_kind else (40, 30)
     return None
 
 

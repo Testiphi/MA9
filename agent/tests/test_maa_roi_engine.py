@@ -663,7 +663,7 @@ class TwoTierObserverAndDailyNoiseTests(unittest.TestCase):
                     {"text": "22,606+", "confidence": 0.98, "box": blue_box},
                     {"text": "17,743,118+", "confidence": 0.99, "box": coin_box},
                     {"text": "¥", "confidence": 0.22, "box": corner_yen_box},
-                    {"text": "￥99", "confidence": 0.21, "box": _project_box([1160, 440, 48, 24], layout, "right", "center")},
+                    {"text": "￥99", "confidence": 0.21, "box": _project_box([1160, 550, 48, 24], layout, "right", "bottom")},
                 )
                 with tempfile.TemporaryDirectory() as td:
                     clock, taps = VirtualClock(), []

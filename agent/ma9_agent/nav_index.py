@@ -436,7 +436,7 @@ def _locate_top_bar_anchors(
 
     # 5. Top-left `<` back arrow anchor when detected
     if has_back:
-        anchors["escape:back_arrow"] = [left+38, 28] if (not layout.is_ultrawide or (bp := back_arrow_point(canvas)) in (None, (left+40, 30))) else [bp[0], bp[1]]
+        anchors["escape:back_arrow"] = [left+38, 28] if (not layout.is_ultrawide or ((bk := back_arrow_point(canvas, with_kind=True)) is not None and bk[0] == "narrow")) else (list(bk[1]) if bk else [left+96, 34])
     return anchors
 
 

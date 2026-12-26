@@ -185,7 +185,7 @@ PAGE_ROI_TABLE: Mapping[str, PageRoiSet] = {
         WALLET_ROI,
         AnchorRoi("gallery_title", (48, 64, 670, 326), "left", "top", ultrawide_stretch=True, ultrawide_pad=(48, 0, 0, 0)),
         AnchorRoi("gallery_featured", (1040, 116, 1266, 290), "right", "center", ultrawide_stretch=True),
-        AnchorRoi("gallery_card_tickets", (8, 454, 1272, 515), "stretch", "bottom", ultrawide_pad=(0, 36, -96, 8)),
+        AnchorRoi("gallery_card_tickets", (8, 454, 1272, 515), "stretch", "bottom", ultrawide_pad=(-52, 36, -44, 8)),
         AnchorRoi("gallery_enter", (80, 624, 1200, 704), "stretch", "bottom"),
     )),
     "loot_hub": PageRoiSet("loot_hub", (
