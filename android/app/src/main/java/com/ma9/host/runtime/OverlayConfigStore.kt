@@ -10,7 +10,12 @@ import org.json.JSONObject
  * Shared persistent configuration for the MA9 Floating Console, task queue,
  * and per-task options (inspired by MA9 desktop's checkable queue + option pane).
  */
-class OverlayConfigStore(context: Context) {
+class OverlayConfigStore internal constructor(
+    private val prefs: SharedPreferences,
+) {
+    constructor(context: Context) : this(
+        context.applicationContext.getSharedPreferences(Ma9Application.PREFS_NAME, Context.MODE_PRIVATE),
+    )
 
     data class QueuedTask(
         val taskId: String,
@@ -68,11 +73,34 @@ class OverlayConfigStore(context: Context) {
                 "classic" to "多人上", "trial" to "多人中", "weekend" to "多人右")),
         )
 
-        val BUSINESS_TASK_IDS = setOf("free_rewards", "treasure_hunt", "daily_loot") + RACE_OPTIONS.keys
+        const val DEFAULT_FREE_INCLUDE_DAILY = false
+        val RETIRED_TASK_IDS = setOf("treasure_hunt")
+
+        fun isTaskRetired(taskId: String): Boolean = taskId in RETIRED_TASK_IDS
+
+        fun resolveFreeRewardTargets(
+            includeShop: Boolean,
+            includeDaily: Boolean,
+            includeClub: Boolean,
+            includePass: Boolean,
+        ): List<String> = buildList {
+            if (includeShop) add("shop")
+            if (includeDaily) add("daily_goals")
+            if (includeClub) add("club")
+            if (includePass) add("pass")
+            if (isEmpty()) add("shop")
+        }
+
+        fun presetCheckedTaskIds(preset: String): Set<String> = when (preset) {
+            "harvest" -> setOf("free_rewards")
+            "all_unlocked" -> setOf("free_rewards", "daily_loot")
+            else -> emptySet()
+        }
+
+        val BUSINESS_TASK_IDS = setOf("free_rewards", "daily_loot") + RACE_OPTIONS.keys
 
         val ALL_TASK_SLOTS: List<TaskSlot> = listOf(
             TaskSlot("free_rewards", "免费福利", "日常", unlocked = true),
-            TaskSlot("treasure_hunt", "狂飙寻宝", "日常", unlocked = true),
             TaskSlot("daily_loot", "车辆战利品", "0票试点", unlocked = true),
             TaskSlot("latency_probe", "延迟与多指校准", "工具", unlocked = true),
             TaskSlot("screen_probe", "页面自检", "工具", unlocked = true),
@@ -109,12 +137,9 @@ class OverlayConfigStore(context: Context) {
         }
     }
 
-    private val prefs: SharedPreferences =
-        context.applicationContext.getSharedPreferences(Ma9Application.PREFS_NAME, Context.MODE_PRIVATE)
-
     fun isTaskChecked(taskId: String): Boolean = when (taskId) {
         "free_rewards" -> prefs.getBoolean(KEY_FREE_ENABLED, true)
-        "treasure_hunt" -> prefs.getBoolean(KEY_HUNT_ENABLED, true)
+        "treasure_hunt" -> false
         in RACE_OPTIONS -> prefs.getBoolean("queue_$taskId", false)
         "daily_loot" -> prefs.getBoolean(KEY_LOOT_ENABLED, false)
         "latency_probe" -> prefs.getBoolean(KEY_LATENCY_ENABLED, false)
@@ -123,9 +148,12 @@ class OverlayConfigStore(context: Context) {
     }
 
     fun setTaskChecked(taskId: String, checked: Boolean) {
+        if (taskId == "treasure_hunt") {
+            prefs.edit().putBoolean(KEY_HUNT_ENABLED, false).apply()
+            return
+        }
         val key = when (taskId) {
             "free_rewards" -> KEY_FREE_ENABLED
-            "treasure_hunt" -> KEY_HUNT_ENABLED
             in RACE_OPTIONS -> "queue_$taskId"
             "daily_loot" -> KEY_LOOT_ENABLED
             "latency_probe" -> KEY_LATENCY_ENABLED
@@ -144,7 +172,7 @@ class OverlayConfigStore(context: Context) {
         set(value) = prefs.edit().putBoolean(KEY_FREE_SHOP, value).apply()
 
     var freeIncludeDaily: Boolean
-        get() = prefs.getBoolean(KEY_FREE_DAILY, true)
+        get() = prefs.getBoolean(KEY_FREE_DAILY, DEFAULT_FREE_INCLUDE_DAILY)
         set(value) = prefs.edit().putBoolean(KEY_FREE_DAILY, value).apply()
 
     var freeIncludeClub: Boolean
@@ -242,8 +270,12 @@ class OverlayConfigStore(context: Context) {
         set(value) = prefs.edit().putFloat(KEY_PANEL_ALPHA, value.coerceIn(0.70f, 1.0f)).apply()
 
     var selectedTaskId: String
-        get() = prefs.getString(KEY_SELECTED_TASK, "free_rewards") ?: "free_rewards"
-        set(value) = prefs.edit().putString(KEY_SELECTED_TASK, value).apply()
+        get() = (prefs.getString(KEY_SELECTED_TASK, "free_rewards") ?: "free_rewards")
+            .takeIf { !isTaskRetired(it) } ?: "free_rewards"
+        set(value) = prefs.edit().putString(
+            KEY_SELECTED_TASK,
+            if (isTaskRetired(value)) "free_rewards" else value,
+        ).apply()
 
     enum class RewardType(val key: String, val title: String) {
         BLUEPRINT("blueprint", "图纸"), DECAL("decal", "车贴")
@@ -283,19 +315,20 @@ class OverlayConfigStore(context: Context) {
         when (preset) {
             "harvest" -> {
                 setTaskChecked("free_rewards", true)
-                setTaskChecked("treasure_hunt", true)
+                setTaskChecked("treasure_hunt", false)
                 setTaskChecked("daily_loot", false)
                 setTaskChecked("latency_probe", false)
                 setTaskChecked("screen_probe", false)
             }
             "all_unlocked" -> {
                 setTaskChecked("free_rewards", true)
-                setTaskChecked("treasure_hunt", true)
+                setTaskChecked("treasure_hunt", false)
                 setTaskChecked("daily_loot", true)
                 setTaskChecked("latency_probe", false)
                 setTaskChecked("screen_probe", false)
             }
             "clear" -> {
+                setTaskChecked("treasure_hunt", false)
                 for (slot in ALL_TASK_SLOTS) {
                     if (slot.unlocked) setTaskChecked(slot.taskId, false)
                 }
@@ -306,13 +339,13 @@ class OverlayConfigStore(context: Context) {
     fun buildParamsFor(taskId: String): JSONObject = when (taskId) {
         "free_rewards" -> {
             val targets = JSONArray()
-            if (freeIncludeShop) targets.put("shop")
-            if (freeIncludeDaily) targets.put("daily_goals")
-            if (freeIncludeClub) targets.put("club")
-            if (freeIncludePass) targets.put("pass")
-            if (targets.length() == 0) {
-                targets.put("shop")
-                targets.put("daily_goals")
+            for (target in resolveFreeRewardTargets(
+                includeShop = freeIncludeShop,
+                includeDaily = freeIncludeDaily,
+                includeClub = freeIncludeClub,
+                includePass = freeIncludePass,
+            )) {
+                targets.put(target)
             }
             JSONObject()
                 .put("mode", freeRewardsMode)
@@ -371,7 +404,7 @@ class OverlayConfigStore(context: Context) {
             if (freeIncludeDaily) parts.add("目标")
             if (freeIncludeClub) parts.add("俱乐部")
             if (freeIncludePass) parts.add("通行证")
-            val scope = if (parts.isEmpty()) "商店+目标" else parts.joinToString("+")
+            val scope = if (parts.isEmpty()) "商店" else parts.joinToString("+")
             "$modeText · $scope"
         }
         "treasure_hunt" -> if (treasureHuntMode == "inspect") "只读巡检" else "投普通币 3/3"

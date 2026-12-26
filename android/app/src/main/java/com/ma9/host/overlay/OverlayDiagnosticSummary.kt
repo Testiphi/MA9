@@ -364,16 +364,18 @@ internal object OverlayDiagnosticSummary {
     }
 
     fun buildForAndroidHost(
-        context: Context,
+        @Suppress("UNUSED_PARAMETER") context: Context,
         captureManager: ScreenCaptureManager,
         dataRoot: File,
         lastStopReason: String,
         recentLogs: List<String>,
     ): String {
-        val dm = context.resources.displayMetrics
-        val dw = if (captureManager.displayWidth > 0) captureManager.displayWidth else dm.widthPixels
-        val dh = if (captureManager.displayHeight > 0) captureManager.displayHeight else dm.heightPixels
-        val dpi = if (captureManager.displayDpi > 0) captureManager.displayDpi else dm.densityDpi
+        val live = captureManager.readLiveDisplayGeometry()
+        val dw = if (live.displayWidth > 0) live.displayWidth else captureManager.displayWidth
+        val dh = if (live.displayHeight > 0) live.displayHeight else captureManager.displayHeight
+        val dpi = if (live.displayDpi > 0) live.displayDpi else captureManager.displayDpi
+        val capW = if (captureManager.isCaptureCurrent()) captureManager.captureWidth else live.captureWidth
+        val capH = if (captureManager.isCaptureCurrent()) captureManager.captureHeight else live.captureHeight
         val router = Ma9Application.inputRouter
         val inputLabel = resolveInputChannelLabel(
             shizukuReady = Ma9Application.shizukuBackend.isReady(),
@@ -393,8 +395,8 @@ internal object OverlayDiagnosticSummary {
                 displayWidth = dw,
                 displayHeight = dh,
                 displayDpi = dpi,
-                captureWidth = captureManager.captureWidth,
-                captureHeight = captureManager.captureHeight,
+                captureWidth = capW,
+                captureHeight = capH,
                 inputChannelLabel = inputLabel,
                 gamePackage = pkg,
                 gameChannelLabel = chLabel,

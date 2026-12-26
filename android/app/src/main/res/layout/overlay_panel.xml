@@ -127,6 +127,7 @@
             android:paddingEnd="8dp"
             android:text="狂飙寻宝"
             android:textColor="#FFFFFF"
-            android:textSize="11sp" />
+            android:textSize="11sp"
+            android:visibility="gone" />
     </LinearLayout>
 </LinearLayout>

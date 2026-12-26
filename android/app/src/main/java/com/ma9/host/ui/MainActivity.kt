@@ -197,6 +197,8 @@ class MainActivity : AppCompatActivity() {
         btnScreenProbe = findViewById(R.id.btnScreenProbe)
         btnFreeRewards = findViewById(R.id.btnFreeRewards)
         btnTreasureHunt = findViewById(R.id.btnTreasureHunt)
+        btnTreasureHunt.visibility = View.GONE
+        btnTreasureHunt.isEnabled = false
         btnLatencyProbe = findViewById(R.id.btnLatencyProbe)
         btnLootDryRun = findViewById(R.id.btnLootDryRun)
         btnLootRaceOne = findViewById(R.id.btnLootRaceOne)
@@ -378,22 +380,13 @@ class MainActivity : AppCompatActivity() {
         // Experimental / Secondary Tasks
         btnScreenProbe.setOnClickListener { launchTaskWithFeedback("screen_probe", JSONObject()) }
         btnFreeRewards.setOnClickListener {
+            val cfg = OverlayConfigStore(this)
             val mode = if (cbInspectOnly.isChecked) "inspect" else "claim"
-            launchTaskWithFeedback(
-                "free_rewards",
-                JSONObject().put("mode", mode)
-                    .put("include_club", cbIncludeClub.isChecked)
-                    .put("include_pass", cbIncludePass.isChecked)
-                    .put("account_conflict_policy", OverlayConfigStore(this).accountConflictPolicy),
-            )
-        }
-        btnTreasureHunt.setOnClickListener {
-            val mode = if (cbInspectOnly.isChecked) "inspect" else "run"
-            launchTaskWithFeedback(
-                "treasure_hunt",
-                JSONObject().put("mode", mode)
-                    .put("account_conflict_policy", OverlayConfigStore(this).accountConflictPolicy),
-            )
+            val params = cfg.buildParamsFor("free_rewards")
+                .put("mode", mode)
+                .put("include_club", cbIncludeClub.isChecked)
+                .put("include_pass", cbIncludePass.isChecked)
+            launchTaskWithFeedback("free_rewards", params)
         }
         btnLatencyProbe.setOnClickListener {
             launchTaskWithFeedback("latency_probe", JSONObject().put("samples", 12))
@@ -640,7 +633,7 @@ class MainActivity : AppCompatActivity() {
     private fun renderStatusBanner(snap: Ma9ForegroundService.StatusSnapshot) {
         val canStart = snap.state == HostRunState.IDLE || snap.state == HostRunState.STOPPED
         for (btn in listOf(
-            btnScreenProbe, btnFreeRewards, btnTreasureHunt, btnLatencyProbe,
+            btnScreenProbe, btnFreeRewards, btnLatencyProbe,
             btnLootDryRun, btnLootRaceOne, btnMpTrialContinuous, btnMpTrialLive, btnMpClassicLive,
         )) {
             btn.isEnabled = canStart

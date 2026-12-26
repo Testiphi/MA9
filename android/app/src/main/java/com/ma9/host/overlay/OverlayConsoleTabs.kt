@@ -66,6 +66,7 @@ internal class OverlayConsoleTabs(
         fun isProjectionReady(): Boolean
         fun getLogsSnapshot(): List<String>
         fun buildDiagnosticSummary(): String
+        fun onExportDiagnosticBundle(callback: (Boolean, String) -> Unit) {}
     }
 
     enum class ConsoleTab(val shortLabel: String, val icon: OverlayIcon) {
@@ -539,7 +540,6 @@ internal class OverlayConsoleTabs(
 
         val subtitle = when (slot.taskId) {
             "free_rewards" -> "只领免费项，0蓝币"
-            "treasure_hunt" -> "领任务币并投满 3 次"
             "gauntlet" -> "已进组单场，不刷不买"
             "multiplayer" -> null
             "season_events" -> "仅用现有票油单场"
@@ -605,7 +605,7 @@ internal class OverlayConsoleTabs(
                     },
                 )
 
-                host.addView(OverlayWidgets.makeFieldLabel(context, "领取范围（默认保留俱乐部/通行证防溢出）"))
+                host.addView(OverlayWidgets.makeFieldLabel(context, "领取范围（默认仅领商店免费包，其余可按需开启）"))
                 host.addView(
                     OverlayWidgets.makeSwitchRow(
                         context,
@@ -623,7 +623,7 @@ internal class OverlayConsoleTabs(
                     OverlayWidgets.makeSwitchRow(
                         context,
                         title = "每日目标",
-                        subtitle = "多设备切换 2 帧稳定态确认防误点",
+                        subtitle = "默认关闭，需要时可手动开启（2 帧稳定态确认防误点）",
                         checked = config.freeIncludeDaily,
                     ) {
                         config.freeIncludeDaily = it
@@ -658,33 +658,6 @@ internal class OverlayConsoleTabs(
                     },
                 )
                 host.addView(makeSecondarySingleRunRow("仅跑「免费福利」", "free_rewards"))
-            }
-
-            "treasure_hunt" -> {
-                host.addView(OverlayWidgets.makeFieldLabel(context, "执行模式"))
-                host.addView(
-                    OverlayWidgets.makeSegmentedControl(
-                        context,
-                        listOf("run" to "自动投普通币至 3/3", "inspect" to "仅只读巡检"),
-                        config.treasureHuntMode,
-                    ) { key ->
-                        config.treasureHuntMode = key
-                        refreshTasksUi()
-                        actions.onConfigMutated()
-                    },
-                )
-                host.addView(
-                    OverlayWidgets.makeBanner(
-                        context,
-                        OverlayIcon.SHIELD,
-                        "先收任务随机币 → 投普通币直至当日 3/3 达标 → 回领 3/3 奖励；全程禁用蓝币跳过与购买入口。",
-                        OverlayTheme.BG_WELL,
-                        OverlayTheme.TEXT_SECONDARY,
-                        OverlayTheme.BORDER_SUBTLE,
-                    ),
-                    OverlayWidgets.vMargin(context, topDp = 10f),
-                )
-                host.addView(makeSecondarySingleRunRow("仅跑「狂飙寻宝」", "treasure_hunt"))
             }
 
             in OverlayConfigStore.RACE_OPTIONS -> {
@@ -1008,16 +981,6 @@ internal class OverlayConsoleTabs(
         row1.addView(
             OverlayWidgets.makeMetricCard(
                 context,
-                label = "狂飙寻宝投币",
-                value = "${snap.treasureTosses}",
-                subLabel = "当日普通随机币累计",
-                accentHex = OverlayTheme.ACCENT_SKY,
-            ),
-            metricLp(startDp = 6f),
-        )
-        row1.addView(
-            OverlayWidgets.makeMetricCard(
-                context,
                 label = "战利品完赛",
                 value = "${snap.lootRaces} 局",
                 subLabel = if (snap.lootCoinsPerHour > 0) "约 ${snap.lootCoinsPerHour}/时" else "暂无实车记录",
@@ -1178,7 +1141,7 @@ internal class OverlayConsoleTabs(
 
         val btnDiag = OverlayWidgets.makeButton(
             context,
-            label = "诊断摘要",
+            label = "复制诊断摘要",
             bgHex = OverlayTheme.ACCENT_SKY_SOFT,
             pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
             fgHex = OverlayTheme.ACCENT_SKY,
@@ -1193,6 +1156,25 @@ internal class OverlayConsoleTabs(
                 val cm = rawContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                 cm.setPrimaryClip(ClipData.newPlainText("MA9诊断摘要", summary))
                 Toast.makeText(rawContext, "已复制脱敏诊断摘要", Toast.LENGTH_SHORT).show()
+            },
+        )
+        val btnExportBundle = OverlayWidgets.makeButton(
+            context,
+            label = "导出诊断包(.zip)",
+            bgHex = OverlayTheme.BTN_SECONDARY,
+            pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
+            fgHex = OverlayTheme.STATE_RUNNING_TEXT,
+            icon = OverlayIcon.EXPORT,
+            heightDp = 28f,
+            hPadDp = 8f,
+            strokeHex = OverlayTheme.BORDER_PILL,
+            strokeDp = 1f,
+            textSizeSp = 11f,
+            onClick = {
+                Toast.makeText(rawContext, "正在本地打包脱敏诊断包...", Toast.LENGTH_SHORT).show()
+                actions.onExportDiagnosticBundle { _, msg ->
+                    Toast.makeText(rawContext, msg, Toast.LENGTH_LONG).show()
+                }
             },
         )
         val btnCopy = OverlayWidgets.makeButton(
@@ -1235,6 +1217,7 @@ internal class OverlayConsoleTabs(
             setPadding(0, 0, 0, OverlayTheme.dp(context, 6f))
         }
         actionBar.addView(btnDiag, OverlayWidgets.hMargin(context, endDp = 5f))
+        actionBar.addView(btnExportBundle, OverlayWidgets.hMargin(context, endDp = 5f))
         if (BuildConfig.DEBUG) {
             // The log shortcut never opens the credentials panel or reads saved addresses.
             actionBar.addView(OverlayWidgets.makeButton(
@@ -1251,7 +1234,12 @@ internal class OverlayConsoleTabs(
             ), OverlayWidgets.hMargin(context, endDp = 5f))
         }
         actionBar.addView(btnCopy)
-        root.addView(actionBar)
+        val actionScroll = android.widget.HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            isFillViewport = true
+            addView(actionBar)
+        }
+        root.addView(actionScroll)
 
         val scroll = ScrollView(context).apply {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)

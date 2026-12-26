@@ -23,6 +23,7 @@ import com.ma9.host.capture.ScreenCaptureManager
 import com.ma9.host.input.InputBackend
 import com.ma9.host.input.Ma9AccessibilityService
 import com.ma9.host.ocr.RapidOcrEngine
+import com.ma9.host.overlay.DiagnosticBundleExporter
 import com.ma9.host.overlay.FloatingOverlayController
 import com.ma9.host.overlay.OverlayDiagnosticSummary
 import com.ma9.host.runtime.AssetBundleExtractor
@@ -551,6 +552,44 @@ class Ma9ForegroundService : Service() {
                         lastStopReason = lastStopReason,
                         recentLogs = getRecentLogs(),
                     )
+
+                override fun onExportDiagnosticBundle(callback: (Boolean, String) -> Unit) {
+                    configExecutor.execute {
+                        runCatching {
+                            DiagnosticBundleExporter.createLocalBundle(
+                                context = this@Ma9ForegroundService,
+                                captureManager = captureManager,
+                                dataRoot = File(dataRootPath()),
+                                lastStopReason = lastStopReason,
+                                recentLogs = getRecentLogs(),
+                                allowLiveFallbackCapture = isProjectionReady && !isTaskRunning,
+                            )
+                        }.onSuccess { bundle ->
+                            val shotLabel = if (bundle.hasScreenshot) {
+                                "含原图 PNG (${bundle.frameWidth}×${bundle.frameHeight})"
+                            } else {
+                                "无最新截屏帧"
+                            }
+                            broadcastLog("[诊断] 已本地打包 ${bundle.file.name}（${bundle.sizeBytes / 1024}KB，$shotLabel）")
+                            mainHandler.post {
+                                val launched = DiagnosticBundleExporter.launchShareChooser(
+                                    this@Ma9ForegroundService,
+                                    bundle,
+                                )
+                                val msg = if (launched) {
+                                    "已生成本地诊断包（$shotLabel），请选择保存或分享方式"
+                                } else {
+                                    "已生成本地诊断包 ${bundle.file.name}（系统未找到可分享应用）"
+                                }
+                                callback(launched, msg)
+                            }
+                        }.onFailure { err ->
+                            val msg = "打包诊断包失败：${err.message ?: err.javaClass.simpleName}"
+                            broadcastLog("[诊断] $msg")
+                            mainHandler.post { callback(false, msg) }
+                        }
+                    }
+                }
             },
         )
         EmergencyStopBus.addStateListener(stateBusListener)

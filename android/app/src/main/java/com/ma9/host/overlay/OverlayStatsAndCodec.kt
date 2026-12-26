@@ -482,7 +482,6 @@ internal object OverlayConfigCodec {
 
         val queue = JSONObject()
         queue.put("free_rewards", config.isTaskChecked("free_rewards"))
-        queue.put("treasure_hunt", config.isTaskChecked("treasure_hunt"))
         queue.put("daily_loot", config.isTaskChecked("daily_loot"))
         for (slot in OverlayConfigStore.ALL_TASK_SLOTS) {
             val id = slot.taskId
@@ -501,10 +500,6 @@ internal object OverlayConfigCodec {
         free.put("club", config.freeIncludeClub)
         free.put("pass", config.freeIncludePass)
         root.put("free_rewards", free)
-
-        val hunt = JSONObject()
-        hunt.put("mode", config.treasureHuntMode)
-        root.put("treasure_hunt", hunt)
 
         val loot = JSONObject()
         loot.put("mode", config.dailyLootMode)
@@ -546,9 +541,6 @@ internal object OverlayConfigCodec {
         obj.optJSONObject("queue")?.let { q ->
             applyBool(diffs, "队列·免费福利", config.isTaskChecked("free_rewards"), q, "free_rewards") {
                 config.setTaskChecked("free_rewards", it)
-            }
-            applyBool(diffs, "队列·狂飙寻宝", config.isTaskChecked("treasure_hunt"), q, "treasure_hunt") {
-                config.setTaskChecked("treasure_hunt", it)
             }
             applyBool(diffs, "队列·车辆战利品", config.isTaskChecked("daily_loot"), q, "daily_loot") {
                 config.setTaskChecked("daily_loot", it)
@@ -601,16 +593,6 @@ internal object OverlayConfigCodec {
             applyBool(diffs, "免费福利·每日目标", config.freeIncludeDaily, fr, "daily") { config.freeIncludeDaily = it }
             applyBool(diffs, "免费福利·俱乐部", config.freeIncludeClub, fr, "club") { config.freeIncludeClub = it }
             applyBool(diffs, "免费福利·通行证", config.freeIncludePass, fr, "pass") { config.freeIncludePass = it }
-        }
-
-        obj.optJSONObject("treasure_hunt")?.let { th ->
-            if (th.has("mode")) {
-                val next = if (th.optString("mode") == "inspect") "inspect" else "run"
-                if (next != config.treasureHuntMode) {
-                    diffs.add("狂飙寻宝模式：${modeLabel(config.treasureHuntMode)} → ${modeLabel(next)}")
-                    config.treasureHuntMode = next
-                }
-            }
         }
 
         obj.optJSONObject("daily_loot")?.let { dl ->

@@ -5,12 +5,14 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.PixelFormat
 import android.graphics.Typeface
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.text.TextUtils
 import android.view.ContextThemeWrapper
+import android.view.Display
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -19,10 +21,12 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import com.ma9.host.BuildConfig
 import com.ma9.host.Ma9Application
+import com.ma9.host.capture.PrimaryDisplayReader
 import com.ma9.host.input.Ma9AccessibilityService
 import com.ma9.host.runtime.EmergencyStopBus
 import com.ma9.host.runtime.HostRunState
@@ -61,6 +65,7 @@ class FloatingOverlayController(
         fun getCaptureSummary(): String
         fun isProjectionReady(): Boolean
         fun buildDiagnosticSummary(): String
+        fun onExportDiagnosticBundle(callback: (Boolean, String) -> Unit) {}
     }
 
     private enum class OverlayMode { BALL, PILL, EXPANDED }
@@ -90,6 +95,8 @@ class FloatingOverlayController(
         androidx.appcompat.R.style.Theme_AppCompat_NoActionBar,
     )
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    private val displayManager = context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+    private val primaryDisplayReader = PrimaryDisplayReader(context)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val config = OverlayConfigStore(context)
     private val prefs = OverlayPrefs(context)
@@ -102,6 +109,7 @@ class FloatingOverlayController(
         }
     }
 
+    @Volatile
     private var rootFrame: FrameLayout? = null
     private var layoutParams: WindowManager.LayoutParams? = null
     private var compactPill: CompactPillView? = null
@@ -127,12 +135,34 @@ class FloatingOverlayController(
     private val tabRoots = mutableMapOf<OverlayConsoleTabs.ConsoleTab, View>()
 
     // Runtime UI state
+    @Volatile
     private var mode: OverlayMode = OverlayMode.PILL
     private var activeTab: OverlayConsoleTabs.ConsoleTab = OverlayConsoleTabs.ConsoleTab.TASKS
     private var isFocusableForIme: Boolean = false
+    @Volatile
     private var hiddenForDialog: Boolean = false
+    @Volatile
     private var captureStealth: Boolean = false
     private var builtForLandscape: Boolean = true
+    private var builtForCompactChrome: Boolean = false
+    private var lastExpandedWidth: Int = 0
+    private var lastExpandedHeight: Int = 0
+    private var lastDisplayWidth: Int = 0
+    private var lastDisplayHeight: Int = 0
+    private var lastDisplayRotation: Int = -1
+    private var displayListenerRegistered: Boolean = false
+
+    private val displaySettleRunnable = Runnable { syncDisplayGeometryIfChanged() }
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) = Unit
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId != Display.DEFAULT_DISPLAY) return
+            syncDisplayGeometryIfChanged()
+            mainHandler.removeCallbacks(displaySettleRunnable)
+            mainHandler.postDelayed(displaySettleRunnable, 180L)
+        }
+    }
 
     private var currentState: HostRunState = HostRunState.IDLE
     private var currentDetail: String = "就绪（点击 MA9 展开控制台）"
@@ -170,11 +200,12 @@ class FloatingOverlayController(
     fun getOverlayBoundsInDisplay(): IntArray? {
         if (hiddenForDialog || (captureStealth && !isExpanded)) return null
         val view = rootFrame ?: return null
-        val lp = layoutParams ?: return null
+        if (!view.isAttachedToWindow) return null
         val w = view.width
         val h = view.height
         if (w <= 0 || h <= 0) return null
-        return intArrayOf(lp.x, lp.y, w, h)
+        val loc = IntArray(2).also { view.getLocationOnScreen(it) }
+        return intArrayOf(loc[0], loc[1], w, h)
     }
 
     /**
@@ -198,13 +229,19 @@ class FloatingOverlayController(
             config.setTaskChecked("latency_probe", false)
             config.setTaskChecked("screen_probe", false)
 
-            val dm = context.resources.displayMetrics
-            builtForLandscape = dm.widthPixels >= dm.heightPixels
-            resolveInitialPillPosition()
+            val display = readDisplayBounds()
+            lastDisplayWidth = display.widthPx
+            lastDisplayHeight = display.heightPx
+            lastDisplayRotation = display.rotation
 
-            val (pw, ph) = computeExpandedSize()
-            panelX = ((dm.widthPixels - pw) / 2).coerceAtLeast(dp(8f))
-            panelY = ((dm.heightPixels - ph) / 2).coerceAtLeast(dp(8f))
+            val expandedRect = OverlayDisplayGeometry.computeExpandedRect(display)
+            builtForLandscape = expandedRect.isLandscape
+            builtForCompactChrome = expandedRect.compactChrome
+            lastExpandedWidth = expandedRect.width
+            lastExpandedHeight = expandedRect.height
+            panelX = expandedRect.x
+            panelY = expandedRect.y
+            resolveInitialPillPosition(display)
 
             val root = FrameLayout(themedContext)
             val pill = CompactPillView(
@@ -221,7 +258,7 @@ class FloatingOverlayController(
             )
             val tabs = createTabsController()
             consoleTabs = tabs
-            val expanded = buildExpandedConsole(tabs, builtForLandscape)
+            val expanded = buildExpandedConsole(tabs, expandedRect.isLandscape, expandedRect.compactChrome)
             expanded.alpha = config.panelAlpha
 
             root.addView(
@@ -238,7 +275,7 @@ class FloatingOverlayController(
                     FrameLayout.LayoutParams.WRAP_CONTENT,
                 ),
             )
-            root.addView(expanded, FrameLayout.LayoutParams(pw, ph))
+            root.addView(expanded, FrameLayout.LayoutParams(expandedRect.width, expandedRect.height))
 
             val startMode = if (prefs.dockMode == OverlayPrefs.DOCK_BALL) OverlayMode.BALL else OverlayMode.PILL
             mode = startMode
@@ -246,7 +283,11 @@ class FloatingOverlayController(
             ball.root.visibility = if (startMode == OverlayMode.BALL) View.VISIBLE else View.GONE
             expanded.visibility = View.GONE
 
-            val (initX, initY) = if (startMode == OverlayMode.BALL) computeBallPosition() else (pillX to pillY)
+            val (initX, initY) = if (startMode == OverlayMode.BALL) {
+                computeBallPosition(display)
+            } else {
+                pillX to pillY
+            }
             val lp = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.WRAP_CONTENT,
@@ -271,6 +312,10 @@ class FloatingOverlayController(
             dockBall = ball
             expandedContainer = expanded
             isFocusableForIme = false
+            if (!displayListenerRegistered) {
+                runCatching { displayManager.registerDisplayListener(displayListener, mainHandler) }
+                displayListenerRegistered = true
+            }
 
             // Hydrate existing service logs
             displayLogs.clear()
@@ -474,6 +519,12 @@ class FloatingOverlayController(
             if (activeInstance === this) activeInstance = null
             mainHandler.removeCallbacks(restoreDialogRunnable)
             mainHandler.removeCallbacks(elapsedTickRunnable)
+            mainHandler.removeCallbacks(displaySettleRunnable)
+            if (displayListenerRegistered) {
+                runCatching { displayManager.unregisterDisplayListener(displayListener) }
+                displayListenerRegistered = false
+            }
+            primaryDisplayReader.resetCachedWindowManager()
             hangupGuard.stopMonitoring()
             val view = rootFrame ?: return@post
             hiddenForDialog = false
@@ -497,8 +548,76 @@ class FloatingOverlayController(
     }
 
     // -------------------------------------------------------------------------
-    // 3-State Transitions & Safe Dock Geometry
+    // 3-State Transitions & Live Primary-Display Geometry
     // -------------------------------------------------------------------------
+    private fun readDisplayBounds(): OverlayDisplayGeometry.DisplayBounds =
+        OverlayDisplayGeometry.fromResolved(primaryDisplayReader.readResolvedGeometryOrFallback())
+
+    private fun syncDisplayGeometryIfChanged() {
+        val root = rootFrame ?: return
+        val lp = layoutParams ?: return
+        val display = readDisplayBounds()
+        if (display.widthPx == lastDisplayWidth &&
+            display.heightPx == lastDisplayHeight &&
+            display.rotation == lastDisplayRotation
+        ) {
+            return
+        }
+        lastDisplayWidth = display.widthPx
+        lastDisplayHeight = display.heightPx
+        lastDisplayRotation = display.rotation
+
+        when (mode) {
+            OverlayMode.PILL -> {
+                resolveInitialPillPosition(display)
+                val pillW = compactPill?.root?.width?.takeIf { it > 0 } ?: display.dp(260f)
+                val pillH = compactPill?.root?.height?.takeIf { it > 0 } ?: display.dp(36f)
+                val clamped = clampToScreen(pillX, pillY, pillW, pillH, display)
+                pillX = clamped.first
+                pillY = clamped.second
+                lp.width = WindowManager.LayoutParams.WRAP_CONTENT
+                lp.height = WindowManager.LayoutParams.WRAP_CONTENT
+                lp.x = pillX
+                lp.y = pillY
+                runCatching { windowManager.updateViewLayout(root, lp) }
+            }
+
+            OverlayMode.BALL -> {
+                val ballSize = dockBall?.root?.width?.takeIf { it > 0 } ?: display.dp(40f)
+                val (bx, by) = computeBallPosition(display, ballSize)
+                val clamped = clampToScreen(bx, by, ballSize, ballSize, display)
+                lp.width = WindowManager.LayoutParams.WRAP_CONTENT
+                lp.height = WindowManager.LayoutParams.WRAP_CONTENT
+                lp.x = clamped.first
+                lp.y = clamped.second
+                runCatching { windowManager.updateViewLayout(root, lp) }
+            }
+
+            OverlayMode.EXPANDED -> {
+                setImeFocusable(false)
+                val rect = OverlayDisplayGeometry.computeExpandedRect(display)
+                panelX = rect.x
+                panelY = rect.y
+                val needsRebuild = rect.isLandscape != builtForLandscape ||
+                    rect.compactChrome != builtForCompactChrome ||
+                    rect.width != lastExpandedWidth ||
+                    rect.height != lastExpandedHeight
+                if (needsRebuild) {
+                    rebuildExpandedForGeometry(root, rect, visible = true)
+                } else {
+                    expandedContainer?.layoutParams = FrameLayout.LayoutParams(rect.width, rect.height)
+                }
+                lp.width = rect.width
+                lp.height = rect.height
+                lp.x = panelX
+                lp.y = panelY
+                runCatching { windowManager.updateViewLayout(root, lp) }
+                refreshActiveTab()
+                renderAllStates()
+            }
+        }
+    }
+
     private fun setMode(nextMode: OverlayMode) {
         val root = rootFrame ?: return
         val lp = layoutParams ?: return
@@ -506,17 +625,35 @@ class FloatingOverlayController(
         val ball = dockBall ?: return
         val expanded = expandedContainer ?: return
 
-        val dm = context.resources.displayMetrics
-        val nowLandscape = dm.widthPixels >= dm.heightPixels
-        if (nextMode == OverlayMode.EXPANDED && nowLandscape != builtForLandscape) {
-            rebuildExpandedForOrientation(root, nowLandscape)
+        val display = readDisplayBounds()
+        lastDisplayWidth = display.widthPx
+        lastDisplayHeight = display.heightPx
+        lastDisplayRotation = display.rotation
+
+        val expandedRect = OverlayDisplayGeometry.computeExpandedRect(display)
+        if (nextMode == OverlayMode.EXPANDED && (
+                expandedRect.isLandscape != builtForLandscape ||
+                    expandedRect.compactChrome != builtForCompactChrome ||
+                    expandedRect.width != lastExpandedWidth ||
+                    expandedRect.height != lastExpandedHeight
+                )
+        ) {
+            rebuildExpandedForGeometry(root, expandedRect, visible = (nextMode == mode))
         }
         val activeExpanded = expandedContainer ?: expanded
 
         if (nextMode == mode) {
             if (nextMode == OverlayMode.EXPANDED) {
+                panelX = expandedRect.x
+                panelY = expandedRect.y
+                activeExpanded.layoutParams = FrameLayout.LayoutParams(expandedRect.width, expandedRect.height)
+                lp.width = expandedRect.width
+                lp.height = expandedRect.height
+                lp.x = panelX
+                lp.y = panelY
+                runCatching { windowManager.updateViewLayout(root, lp) }
                 refreshActiveTab()
-                refreshEnvironmentViews()
+                renderAllStates()
             }
             applyWindowBrightness()
             return
@@ -536,16 +673,15 @@ class FloatingOverlayController(
 
         when (nextMode) {
             OverlayMode.EXPANDED -> {
-                val (pw, ph) = computeExpandedSize()
-                panelX = ((dm.widthPixels - pw) / 2).coerceAtLeast(dp(8f))
-                panelY = ((dm.heightPixels - ph) / 2).coerceAtLeast(dp(8f))
-                activeExpanded.layoutParams = FrameLayout.LayoutParams(pw, ph)
+                panelX = expandedRect.x
+                panelY = expandedRect.y
+                activeExpanded.layoutParams = FrameLayout.LayoutParams(expandedRect.width, expandedRect.height)
                 activeExpanded.alpha = config.panelAlpha
                 pill.root.visibility = View.GONE
                 ball.root.visibility = View.GONE
                 activeExpanded.visibility = View.VISIBLE
-                lp.width = pw
-                lp.height = ph
+                lp.width = expandedRect.width
+                lp.height = expandedRect.height
                 lp.x = panelX
                 lp.y = panelY
                 refreshActiveTab()
@@ -557,8 +693,10 @@ class FloatingOverlayController(
                 ball.root.visibility = View.GONE
                 pill.root.visibility = View.VISIBLE
                 applyCollapsedAlpha()
-                resolveInitialPillPosition()
-                val clamped = clampToScreen(pillX, pillY, dp(260f), dp(36f))
+                resolveInitialPillPosition(display)
+                val pillW = pill.root.width.takeIf { it > 0 } ?: display.dp(260f)
+                val pillH = pill.root.height.takeIf { it > 0 } ?: display.dp(36f)
+                val clamped = clampToScreen(pillX, pillY, pillW, pillH, display)
                 pillX = clamped.first
                 pillY = clamped.second
                 lp.width = WindowManager.LayoutParams.WRAP_CONTENT
@@ -572,7 +710,8 @@ class FloatingOverlayController(
                 pill.root.visibility = View.GONE
                 ball.root.visibility = View.VISIBLE
                 applyCollapsedAlpha()
-                val (bx, by) = computeBallPosition()
+                val ballSize = ball.root.width.takeIf { it > 0 } ?: display.dp(40f)
+                val (bx, by) = computeBallPosition(display, ballSize)
                 lp.width = WindowManager.LayoutParams.WRAP_CONTENT
                 lp.height = WindowManager.LayoutParams.WRAP_CONTENT
                 lp.x = bx
@@ -585,15 +724,21 @@ class FloatingOverlayController(
         renderAllStates()
     }
 
-    private fun rebuildExpandedForOrientation(root: FrameLayout, landscape: Boolean) {
-        builtForLandscape = landscape
+    private fun rebuildExpandedForGeometry(
+        root: FrameLayout,
+        rect: OverlayDisplayGeometry.PanelRect,
+        visible: Boolean,
+    ) {
+        builtForLandscape = rect.isLandscape
+        builtForCompactChrome = rect.compactChrome
+        lastExpandedWidth = rect.width
+        lastExpandedHeight = rect.height
         expandedContainer?.let { root.removeView(it) }
         val tabs = consoleTabs ?: createTabsController().also { consoleTabs = it }
-        val (pw, ph) = computeExpandedSize()
-        val fresh = buildExpandedConsole(tabs, landscape)
+        val fresh = buildExpandedConsole(tabs, rect.isLandscape, rect.compactChrome)
         fresh.alpha = config.panelAlpha
-        fresh.visibility = View.GONE
-        root.addView(fresh, FrameLayout.LayoutParams(pw, ph))
+        fresh.visibility = if (visible) View.VISIBLE else View.GONE
+        root.addView(fresh, FrameLayout.LayoutParams(rect.width, rect.height))
         expandedContainer = fresh
     }
 
@@ -613,49 +758,34 @@ class FloatingOverlayController(
         }
     }
 
-    private fun resolveInitialPillPosition() {
-        val dm = context.resources.displayMetrics
-        val sw = dm.widthPixels
-        val sh = dm.heightPixels
-        val isLand = sw >= sh
-        val saved = prefs.getSavedPillPosition(isLand)
-        if (saved != null) {
-            val clamped = clampToScreen(saved.first, saved.second, dp(240f), dp(36f))
-            pillX = clamped.first
-            pillY = clamped.second
-            return
-        }
-        val longSide = maxOf(sw, sh)
-        val shortSide = minOf(sw, sh)
-        // Verified zero-collision upper-left-center gap (x≈307..665, y≈64..97 on 1280×802):
-        // clear of top currency bar, nitro bar, progress counter, shop sidebar, and right ticket counter.
-        val yRatio = if (longSide.toFloat() / maxOf(1, shortSide).toFloat() >= 1.75f) 0.086f else 0.080f
-        pillX = if (isLand) {
-            (longSide * 0.24f).toInt().coerceAtLeast(dp(12f))
-        } else {
-            dp(12f)
-        }
-        pillY = (shortSide * yRatio).toInt().coerceAtLeast(dp(36f))
+    private fun resolveInitialPillPosition(display: OverlayDisplayGeometry.DisplayBounds = readDisplayBounds()) {
+        val saved = prefs.getSavedPillPosition(display.isLandscape)
+        val pillW = compactPill?.root?.width?.takeIf { it > 0 } ?: display.dp(240f)
+        val pillH = compactPill?.root?.height?.takeIf { it > 0 } ?: display.dp(36f)
+        val resolved = OverlayDisplayGeometry.resolvePillPosition(display, saved, pillW, pillH)
+        pillX = resolved.first
+        pillY = resolved.second
     }
 
-    private fun computeBallPosition(): Pair<Int, Int> {
-        val dm = context.resources.displayMetrics
-        val sw = dm.widthPixels
-        val sh = dm.heightPixels
-        val ballPx = dp(40f)
-        val margin = dp(6f)
-        val bx = if (prefs.ballOnRightEdge) (sw - ballPx - margin).coerceAtLeast(margin) else margin
-        val by = (sh * prefs.ballYRatio).toInt().coerceIn(dp(44f), (sh - ballPx - dp(24f)).coerceAtLeast(dp(44f)))
-        return bx to by
-    }
+    private fun computeBallPosition(
+        display: OverlayDisplayGeometry.DisplayBounds = readDisplayBounds(),
+        ballPx: Int = display.dp(40f),
+    ): Pair<Int, Int> =
+        OverlayDisplayGeometry.computeBallPosition(
+            display = display,
+            onRightEdge = prefs.ballOnRightEdge,
+            yRatio = prefs.ballYRatio,
+            ballSizePx = ballPx,
+        )
 
-    private fun clampToScreen(x: Int, y: Int, viewW: Int, viewH: Int): Pair<Int, Int> {
-        val dm = context.resources.displayMetrics
-        val pad = dp(4f)
-        val maxX = (dm.widthPixels - viewW.coerceAtLeast(dp(40f)) - pad).coerceAtLeast(pad)
-        val maxY = (dm.heightPixels - viewH.coerceAtLeast(dp(34f)) - pad).coerceAtLeast(pad)
-        return x.coerceIn(pad, maxX) to y.coerceIn(pad, maxY)
-    }
+    private fun clampToScreen(
+        x: Int,
+        y: Int,
+        viewW: Int,
+        viewH: Int,
+        display: OverlayDisplayGeometry.DisplayBounds = readDisplayBounds(),
+    ): Pair<Int, Int> =
+        OverlayDisplayGeometry.clampToScreen(display, x, y, viewW, viewH)
 
     // -------------------------------------------------------------------------
     // Expanded Console Chrome (Header + Responsive 5-Tab Rail + Unified Footer)
@@ -749,11 +879,20 @@ class FloatingOverlayController(
             override fun getLogsSnapshot(): List<String> = displayLogs.toList()
 
             override fun buildDiagnosticSummary(): String = callbacks.buildDiagnosticSummary()
+
+            override fun onExportDiagnosticBundle(callback: (Boolean, String) -> Unit) {
+                setExpanded(false)
+                callbacks.onExportDiagnosticBundle(callback)
+            }
         },
     )
 
     @SuppressLint("ClickableViewAccessibility")
-    private fun buildExpandedConsole(tabs: OverlayConsoleTabs, landscape: Boolean): LinearLayout {
+    private fun buildExpandedConsole(
+        tabs: OverlayConsoleTabs,
+        landscape: Boolean,
+        compactChrome: Boolean = false,
+    ): LinearLayout {
         val outer = LinearLayout(themedContext).apply {
             orientation = LinearLayout.VERTICAL
             background = OverlayTheme.roundedBg(
@@ -765,13 +904,14 @@ class FloatingOverlayController(
             )
         }
 
-        // 1. Sleek draggable Header Bar (42dp)
+        // 1. Sleek draggable Header Bar (compact 36dp on 360dp short landscape, 42dp standard)
+        val headerPadV = if (compactChrome) dp(4f) else dp(6f)
         val header = LinearLayout(themedContext).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(42f)
+            minimumHeight = dp(if (compactChrome) 36f else 42f)
             background = OverlayTheme.roundedTopBg(themedContext, OverlayTheme.BG_HEADER, 14f)
-            setPadding(dp(12f), dp(6f), dp(10f), dp(6f))
+            setPadding(dp(12f), headerPadV, dp(10f), headerPadV)
             setOnTouchListener(createPanelDragListener())
         }
 
@@ -804,13 +944,14 @@ class FloatingOverlayController(
         ).apply {
             setOnClickListener { selectTab(OverlayConsoleTabs.ConsoleTab.SETTINGS) }
         }
+        val headerBtnSize = if (compactChrome) 26f else 28f
         val btnToBall = OverlayWidgets.makeIconButton(
             themedContext,
             icon = OverlayIcon.TO_BALL,
             tintHex = OverlayTheme.TEXT_MUTED,
             bgHex = OverlayTheme.BTN_SECONDARY,
             pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
-            sizeDp = 28f,
+            sizeDp = headerBtnSize,
             iconSizeDp = 14f,
             onClick = { setMode(OverlayMode.BALL) },
         )
@@ -820,7 +961,7 @@ class FloatingOverlayController(
             tintHex = OverlayTheme.TEXT_PRIMARY,
             bgHex = OverlayTheme.BTN_SECONDARY,
             pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
-            sizeDp = 28f,
+            sizeDp = headerBtnSize,
             iconSizeDp = 14f,
             onClick = { setExpanded(false) },
         )
@@ -848,14 +989,18 @@ class FloatingOverlayController(
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
         }
 
-        val navBar = buildNavBar(landscape)
+        val navBar = buildNavBar(landscape, compactChrome)
         val host = FrameLayout(themedContext).apply {
             layoutParams = if (landscape) {
                 LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
             } else {
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
             }
-            setPadding(dp(9f), dp(8f), dp(9f), dp(6f))
+            if (compactChrome) {
+                setPadding(dp(8f), dp(6f), dp(8f), dp(4f))
+            } else {
+                setPadding(dp(9f), dp(8f), dp(9f), dp(6f))
+            }
         }
 
         val tasksView = tabs.buildTasksTab(landscape)
@@ -887,12 +1032,13 @@ class FloatingOverlayController(
 
         // 3. Unified Persistent Footer Bar: clickable live log ticker + single primary CTA
         outer.addView(OverlayWidgets.makeDivider(themedContext, horizontal = true))
+        val footerPadV = if (compactChrome) dp(4f) else dp(6f)
         val footer = LinearLayout(themedContext).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(46f)
+            minimumHeight = dp(if (compactChrome) 40f else 46f)
             background = OverlayTheme.roundedBottomBg(themedContext, OverlayTheme.BG_HEADER, 14f)
-            setPadding(dp(10f), dp(6f), dp(10f), dp(6f))
+            setPadding(dp(10f), footerPadV, dp(10f), footerPadV)
         }
 
         val tickerBox = LinearLayout(themedContext).apply {
@@ -943,18 +1089,25 @@ class FloatingOverlayController(
         footer.addView(tickerBox)
         footer.addView(secSlot, OverlayWidgets.hMargin(themedContext, endDp = 6f))
         footer.addView(priSlot)
-        outer.addView(footer)
+        outer.addView(
+            footer,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ),
+        )
 
         selectTab(activeTab)
         return outer
     }
 
-    private fun buildNavBar(landscape: Boolean): LinearLayout {
+    private fun buildNavBar(landscape: Boolean, compactChrome: Boolean = false): LinearLayout {
         val bar = LinearLayout(themedContext).apply {
             orientation = if (landscape) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
             setBackgroundColor(OverlayTheme.color(OverlayTheme.BG_RAIL))
             if (landscape) {
-                setPadding(dp(4f), dp(6f), dp(4f), dp(6f))
+                val vp = if (compactChrome) dp(4f) else dp(6f)
+                setPadding(dp(4f), vp, dp(4f), vp)
                 layoutParams = LinearLayout.LayoutParams(dp(58f), LinearLayout.LayoutParams.MATCH_PARENT)
             } else {
                 setPadding(dp(6f), dp(4f), dp(6f), dp(4f))
@@ -964,6 +1117,28 @@ class FloatingOverlayController(
                 )
             }
         }
+
+        // In landscape, wrap the 5 tab buttons in a vertical ScrollView so 360dp short landscape
+        // phones (or large system font scale) never clip any tab or push out the footer bar.
+        val tabHost: LinearLayout = if (landscape) {
+            val inner = LinearLayout(themedContext).apply {
+                orientation = LinearLayout.VERTICAL
+            }
+            val railScroll = ScrollView(themedContext).apply {
+                isVerticalScrollBarEnabled = false
+                overScrollMode = View.OVER_SCROLL_NEVER
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
+            }
+            railScroll.addView(inner)
+            bar.addView(railScroll)
+            inner
+        } else {
+            bar
+        }
+
+        val itemPadV = if (landscape && compactChrome) dp(4f) else dp(6f)
+        val itemBottomMargin = if (compactChrome) dp(2f) else dp(4f)
+        val iconSizeDp = if (landscape && compactChrome) 15f else 16f
 
         for (tab in OverlayConsoleTabs.ConsoleTab.values()) {
             val item = LinearLayout(themedContext).apply {
@@ -976,7 +1151,7 @@ class FloatingOverlayController(
             var indicator: View? = null
             if (landscape) {
                 indicator = View(themedContext).apply {
-                    layoutParams = LinearLayout.LayoutParams(dp(3f), dp(22f)).apply {
+                    layoutParams = LinearLayout.LayoutParams(dp(3f), dp(if (compactChrome) 18f else 22f)).apply {
                         marginEnd = dp(3f)
                     }
                     background = OverlayTheme.roundedBg(themedContext, OverlayTheme.ACCENT_SKY, 2f)
@@ -988,7 +1163,7 @@ class FloatingOverlayController(
             val contentCol = LinearLayout(themedContext).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
-                setPadding(dp(4f), dp(6f), dp(4f), dp(6f))
+                setPadding(dp(4f), itemPadV, dp(4f), itemPadV)
                 layoutParams = if (landscape) {
                     LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 } else {
@@ -999,7 +1174,7 @@ class FloatingOverlayController(
                 themedContext,
                 tab.icon,
                 OverlayTheme.TEXT_MUTED,
-                sizeDp = 16f,
+                sizeDp = iconSizeDp,
                 strokeDp = 1.7f,
             )
             val labelView = TextView(themedContext).apply {
@@ -1007,7 +1182,7 @@ class FloatingOverlayController(
                 textSize = 10f
                 setTextColor(OverlayTheme.color(OverlayTheme.TEXT_MUTED))
                 gravity = Gravity.CENTER
-                setPadding(0, dp(3f), 0, 0)
+                setPadding(0, dp(if (compactChrome) 2f else 3f), 0, 0)
                 maxLines = 1
             }
             contentCol.addView(iconView)
@@ -1016,26 +1191,25 @@ class FloatingOverlayController(
 
             val lp = if (landscape) {
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = dp(4f)
+                    bottomMargin = itemBottomMargin
                 }
             } else {
                 LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                     marginEnd = dp(3f)
                 }
             }
-            bar.addView(item, lp)
+            tabHost.addView(item, lp)
             navTabViews[tab] = NavTabHolder(item, indicator, iconView, labelView)
         }
 
         if (landscape) {
-            bar.addView(View(themedContext).apply { layoutParams = LinearLayout.LayoutParams(1, 0, 1f) })
             bar.addView(
                 TextView(themedContext).apply {
                     text = "音量下\n急停"
                     textSize = 9f
                     gravity = Gravity.CENTER
                     setTextColor(OverlayTheme.color(OverlayTheme.TEXT_DIM))
-                    setPadding(dp(2f), dp(4f), dp(2f), dp(2f))
+                    setPadding(dp(2f), dp(2f), dp(2f), dp(2f))
                 },
                 LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT),
             )
@@ -1059,7 +1233,7 @@ class FloatingOverlayController(
                     themedContext,
                     t.icon,
                     if (active) OverlayTheme.ACCENT_SKY else OverlayTheme.TEXT_MUTED,
-                    sizeDp = 16f,
+                    sizeDp = if (builtForLandscape && builtForCompactChrome) 15f else 16f,
                     strokeDp = if (active) 1.9f else 1.65f,
                 ),
             )
@@ -1123,6 +1297,7 @@ class FloatingOverlayController(
     private fun renderFooterControls(checkedCount: Int) {
         val secSlot = footerSecondarySlot ?: return
         val priSlot = footerPrimarySlot ?: return
+        val btnH = if (builtForCompactChrome) 30f else 34f
         secSlot.removeAllViews()
         priSlot.removeAllViews()
 
@@ -1137,7 +1312,7 @@ class FloatingOverlayController(
                             pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
                             fgHex = OverlayTheme.TEXT_SECONDARY,
                             icon = OverlayIcon.RESTART,
-                            heightDp = 34f,
+                            heightDp = btnH,
                             hPadDp = 10f,
                             strokeHex = OverlayTheme.BORDER_SUBTLE,
                             strokeDp = 1f,
@@ -1154,7 +1329,7 @@ class FloatingOverlayController(
                         pressedHex = OverlayTheme.ACCENT_PRIMARY_PRESSED,
                         fgHex = "#FFFFFFFF",
                         icon = OverlayIcon.PLAY,
-                        heightDp = 34f,
+                        heightDp = btnH,
                         hPadDp = 14f,
                         onClick = { launchCheckedQueue() },
                     ),
@@ -1170,6 +1345,7 @@ class FloatingOverlayController(
                             bgHex = OverlayTheme.BTN_SECONDARY,
                             pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
                             fgHex = OverlayTheme.TEXT_PRIMARY,
+                            heightDp = btnH,
                             hPadDp = 9f,
                             onClick = {
                                 finish()
@@ -1187,7 +1363,7 @@ class FloatingOverlayController(
                         pressedHex = "#FF5C3409",
                         fgHex = OverlayTheme.STATE_PAUSED_TEXT,
                         icon = OverlayIcon.PAUSE,
-                        heightDp = 34f,
+                        heightDp = btnH,
                         hPadDp = 11f,
                         strokeHex = OverlayTheme.STATE_PAUSED,
                         strokeDp = 1f,
@@ -1202,7 +1378,7 @@ class FloatingOverlayController(
                         pressedHex = OverlayTheme.STATE_STOPPED_PRESSED,
                         fgHex = "#FFFFFFFF",
                         icon = OverlayIcon.STOP,
-                        heightDp = 34f,
+                        heightDp = btnH,
                         hPadDp = 13f,
                         onClick = { triggerStopFromOverlay() },
                     ),
@@ -1218,7 +1394,7 @@ class FloatingOverlayController(
                         pressedHex = "#FF0A4E3E",
                         fgHex = OverlayTheme.STATE_RUNNING_TEXT,
                         icon = OverlayIcon.PLAY,
-                        heightDp = 34f,
+                        heightDp = btnH,
                         hPadDp = 11f,
                         strokeHex = OverlayTheme.STATE_RUNNING,
                         strokeDp = 1f,
@@ -1233,7 +1409,7 @@ class FloatingOverlayController(
                         pressedHex = OverlayTheme.STATE_STOPPED_PRESSED,
                         fgHex = "#FFFFFFFF",
                         icon = OverlayIcon.STOP,
-                        heightDp = 34f,
+                        heightDp = btnH,
                         hPadDp = 13f,
                         onClick = { triggerStopFromOverlay() },
                     ),
@@ -1249,7 +1425,7 @@ class FloatingOverlayController(
                         pressedHex = "#FF5C3409",
                         fgHex = OverlayTheme.STATE_PAUSED_TEXT,
                         icon = OverlayIcon.SETTINGS,
-                        heightDp = 34f,
+                        heightDp = btnH,
                         hPadDp = 10f,
                         strokeHex = OverlayTheme.STATE_PAUSED,
                         strokeDp = 1f,
@@ -1270,7 +1446,7 @@ class FloatingOverlayController(
                         pressedHex = OverlayTheme.STATE_STOPPED_PRESSED,
                         fgHex = "#FFFFFFFF",
                         icon = OverlayIcon.STOP,
-                        heightDp = 34f,
+                        heightDp = btnH,
                         hPadDp = 13f,
                         onClick = { triggerStopFromOverlay() },
                     ),
@@ -1285,7 +1461,7 @@ class FloatingOverlayController(
                         bgHex = OverlayTheme.STATE_IDLE_SOFT,
                         pressedHex = OverlayTheme.STATE_IDLE_SOFT,
                         fgHex = OverlayTheme.TEXT_MUTED,
-                        heightDp = 34f,
+                        heightDp = btnH,
                         hPadDp = 12f,
                         onClick = {},
                     ).apply { isEnabled = false },
@@ -1423,20 +1599,8 @@ class FloatingOverlayController(
         }
     }
 
-    private fun computeExpandedSize(): Pair<Int, Int> {
-        val dm = context.resources.displayMetrics
-        val sw = dm.widthPixels
-        val sh = dm.heightPixels
-        return if (sw >= sh) {
-            val w = minOf((sw * 0.86f).toInt(), dp(740f)).coerceAtLeast(dp(440f))
-            val h = minOf((sh * 0.85f).toInt(), dp(465f)).coerceAtLeast(dp(300f))
-            w to h
-        } else {
-            val w = minOf((sw * 0.94f).toInt(), dp(460f)).coerceAtLeast(dp(300f))
-            val h = minOf((sh * 0.76f).toInt(), dp(600f)).coerceAtLeast(dp(380f))
-            w to h
-        }
-    }
+    private fun computeExpandedSize(): Pair<Int, Int> =
+        OverlayDisplayGeometry.computeExpandedSize(readDisplayBounds())
 
     @SuppressLint("ClickableViewAccessibility")
     private fun createPillDragListener(): View.OnTouchListener {
@@ -1473,8 +1637,8 @@ class FloatingOverlayController(
                 }
                 MotionEvent.ACTION_UP -> {
                     if (dragged) {
-                        val dm = context.resources.displayMetrics
-                        prefs.savePillPosition(dm.widthPixels >= dm.heightPixels, lp.x, lp.y)
+                        val display = readDisplayBounds()
+                        prefs.savePillPosition(display.isLandscape, lp.x, lp.y)
                     }
                     true
                 }
@@ -1494,7 +1658,6 @@ class FloatingOverlayController(
         return View.OnTouchListener { _, event ->
             val lp = layoutParams ?: return@OnTouchListener false
             val root = rootFrame ?: return@OnTouchListener false
-            val dm = context.resources.displayMetrics
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downX = event.rawX
@@ -1521,17 +1684,19 @@ class FloatingOverlayController(
                         // Single tap expands dock ball to compact status pill
                         setMode(OverlayMode.PILL)
                     } else {
-                        // Magnetic snap to nearer left or right screen edge & persist
-                        val ballW = root.width.coerceAtLeast(dp(40f))
-                        val centerX = lp.x + ballW / 2
-                        val snapRight = centerX >= dm.widthPixels / 2
-                        val margin = dp(6f)
-                        lp.x = if (snapRight) (dm.widthPixels - ballW - margin).coerceAtLeast(margin) else margin
-                        val clamped = clampToScreen(lp.x, lp.y, ballW, root.height)
-                        lp.x = clamped.first
-                        lp.y = clamped.second
-                        prefs.ballOnRightEdge = snapRight
-                        prefs.ballYRatio = (lp.y.toFloat() / maxOf(1, dm.heightPixels).toFloat()).coerceIn(0.10f, 0.84f)
+                        // Magnetic snap to nearer left or right physical screen edge & persist
+                        val display = readDisplayBounds()
+                        val (cx, cy, snapMeta) = OverlayDisplayGeometry.snapBallOnRelease(
+                            display = display,
+                            currentX = lp.x,
+                            currentY = lp.y,
+                            ballW = root.width,
+                            ballH = root.height,
+                        )
+                        lp.x = cx
+                        lp.y = cy
+                        prefs.ballOnRightEdge = snapMeta.first
+                        prefs.ballYRatio = snapMeta.second
                         runCatching { windowManager.updateViewLayout(root, lp) }
                     }
                     true

@@ -155,6 +155,48 @@ internal class OverlayToolsHelper(
         rebuildSamples()
         sampleRow.addView(sHolder)
         diagCard.addView(sampleRow)
+
+        val bundleBtns = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = OverlayWidgets.vMargin(context, topDp = 8f)
+        }
+        bundleBtns.addView(
+            OverlayWidgets.makeButton(
+                context, label = "复制诊断摘要",
+                bgHex = OverlayTheme.ACCENT_SKY_SOFT, pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
+                fgHex = OverlayTheme.ACCENT_SKY, icon = OverlayIcon.SHIELD, heightDp = 32f, hPadDp = 8f, textSizeSp = 11f,
+                strokeHex = OverlayTheme.BORDER_ACTIVE, strokeDp = 1f,
+                onClick = {
+                    val summary = actions.buildDiagnosticSummary()
+                    val cm = rawContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("MA9诊断摘要", summary))
+                    Toast.makeText(rawContext, "已复制脱敏诊断摘要", Toast.LENGTH_SHORT).show()
+                },
+            ).apply { layoutParams = LinearLayout.LayoutParams(0, OverlayTheme.dp(context, 32f), 1f) },
+        )
+        bundleBtns.addView(
+            OverlayWidgets.makeButton(
+                context, label = "导出诊断包 (.zip)",
+                bgHex = OverlayTheme.BTN_SECONDARY, pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
+                fgHex = OverlayTheme.STATE_RUNNING_TEXT, icon = OverlayIcon.EXPORT, heightDp = 32f, hPadDp = 8f, textSizeSp = 11f,
+                strokeHex = OverlayTheme.BORDER_PILL, strokeDp = 1f,
+                onClick = {
+                    Toast.makeText(rawContext, "正在本地打包脱敏诊断包...", Toast.LENGTH_SHORT).show()
+                    actions.onExportDiagnosticBundle { _, msg ->
+                        Toast.makeText(rawContext, msg, Toast.LENGTH_LONG).show()
+                    }
+                },
+            ).apply {
+                layoutParams = LinearLayout.LayoutParams(0, OverlayTheme.dp(context, 32f), 1.15f).apply {
+                    marginStart = OverlayTheme.dp(context, 8f)
+                }
+            },
+        )
+        diagCard.addView(bundleBtns)
+        diagCard.addView(
+            OverlayWidgets.makeNote(context, "本地生成含摘要、脱敏日志与原图截屏 PNG 的 .zip，绝不自动联网上传"),
+            OverlayWidgets.vMargin(context, topDp = 4f),
+        )
         inner.addView(diagCard, OverlayWidgets.vMargin(context, bottomDp = 10f))
 
         // Card 2: Webhook push

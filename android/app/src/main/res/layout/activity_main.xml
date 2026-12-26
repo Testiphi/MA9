@@ -513,7 +513,8 @@
                     android:layout_marginStart="6dp"
                     android:layout_weight="1"
                     android:text="狂飙寻宝"
-                    android:textSize="12sp" />
+                    android:textSize="12sp"
+                    android:visibility="gone" />
 
                 <Button
                     android:id="@+id/btnLatencyProbe"
