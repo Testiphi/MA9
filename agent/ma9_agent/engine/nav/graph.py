@@ -34,6 +34,7 @@ PAGE_NAV_CONTROLS: Mapping[str, frozenset[str]] = {
     "loot_garage": frozenset({"返回", "主页"}),
     "condition_event_hub": frozenset({"返回", "主页", "选车"}),
     "daily_hunt_hub": frozenset({"返回", "主页", "选车"}),
+    "daily_cups_hub": frozenset({"返回", "主页", "选车", "单人奖励"}),
     "daily_event_garage": frozenset({"返回", "主页"}),
     "detail": frozenset({"返回"}),
     "menu": frozenset({"返回", "主页"}),
@@ -310,6 +311,7 @@ def build_default_nav_graph() -> NavGraph:
         # Exit-only / activity-entered sub-screens: safe zero-spend exit via HOME_ICON or BACK_STACK.
         NavNode("daily.condition_hub", "condition_event_hub", "每日赛事·条件赛事入口", has_home_icon=True, exit_only=True),
         NavNode("daily.hunt_hub", "daily_hunt_hub", "每日赛事·寻车赛事入口", has_home_icon=True, exit_only=True),
+        NavNode("daily.cups_hub", "daily_cups_hub", "每日赛事·杯赛入口", has_home_icon=True, exit_only=True),
         NavNode("daily.event_garage", "daily_event_garage", "每日赛事·事件选车列表", has_home_icon=True, exit_only=True),
         NavNode("car.detail", "detail", "选车·车辆详情页", has_home_icon=False, exit_only=True),
         NavNode("duel.lobby", "menu", "擂台·对决大厅", has_home_icon=True, exit_only=True),
@@ -366,6 +368,7 @@ def build_default_nav_graph() -> NavGraph:
         ("daily.loot_hub", "daily.gallery"),
         ("daily.condition_hub", "daily.gallery"),
         ("daily.hunt_hub", "daily.gallery"),
+        ("daily.cups_hub", "daily.gallery"),
         ("daily.event_garage", "daily.gallery"),
         ("daily.event_hub", "daily.gallery"),
         ("daily.gallery", "home.daily"),

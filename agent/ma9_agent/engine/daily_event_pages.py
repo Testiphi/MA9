@@ -1,4 +1,4 @@
-"""Declarative ``PagePack("daily_events")`` for PS Dragon Condition Events & Daily Car Hunt.
+"""Declarative ``PagePack("daily_events")`` for Condition Events, Daily Car Hunt & Class Cups.
 
 Pure engine page readers with zero legacy runner imports:
 1. ``condition_event_hub``: Long-title (``x<=980``) Daily Condition Event hub (e.g.
@@ -7,7 +7,10 @@ Pure engine page readers with zero legacy runner imports:
 2. ``daily_hunt_hub``: Daily Car Hunt hub (e.g. ``寻车赛事：Nissan Z GT4``) parsing
    ``hunt_badges``, ticket cost, and strictly blocking Pass-gated ``购买赛季通行证`` hubs
    (zero ``选车`` control, never explaining ``购买``).
-3. ``daily_event_garage``: Event car-selection carousel distinct from MP and Loot garages.
+3. ``daily_cups_hub``: Daily Class Cup hub (``D/C/B/A/S级杯``) with template-verified
+   blue-token reward caption explanations, 3-car win goal parsing, ranking-tab switch,
+   and strict 1-ticket / zero-refill safety.
+4. ``daily_event_garage``: Event car-selection carousel distinct from MP and Loot garages.
 """
 from __future__ import annotations
 
@@ -18,8 +21,8 @@ from typing import Any
 
 from .. import daily_event_screen as screen
 from ..mp_classic_screen import selected_league
-from ..screen_risk import auto_claim_footnote_rows, garage_logo_rows
-from ..viewport import layout_of_frame
+from ..screen_risk import PRICE_OR_CONFIRMATION, auto_claim_footnote_rows, garage_logo_rows
+from ..viewport import layout_of_frame, try_to_height_720p
 from .common_pages import RIGHT_BOTTOM, _back, _home, _result, _tabs, _wallet
 from .daily_condition_parser import (
     ConditionCard,
@@ -32,7 +35,22 @@ from .page_pack import PagePack
 from .resource_pack import ResourceResolver
 
 _PASS_LOCK_RE = re.compile(r"购买(?:赛季|至尊|传奇)?通行证|解锁通行证")
-_EVENT_GARAGE_MARKERS = ("寻车赛事", "试驾赛事", "惊艳亮相", "条件赛", "每日条件", "单人奖励", "赛事门票")
+_REFILL_OVERLAY_RE = re.compile(r"补充票券|补满票券|购买票券|补充活动票")
+_CUP_TITLE_RE = re.compile(r"([DCBAS])级杯")
+_EVENT_GARAGE_MARKERS = (
+    "寻车赛事",
+    "试驾赛事",
+    "惊艳亮相",
+    "条件赛",
+    "每日条件",
+    "单人奖励",
+    "赛事门票",
+    "D级杯",
+    "C级杯",
+    "B级杯",
+    "A级杯",
+    "S级杯",
+)
 
 
 def _removed_rows(original: tuple[dict, ...], filtered: list[dict] | tuple[dict, ...]) -> list[dict]:
@@ -116,7 +134,8 @@ def condition_event_hub(
     """Declarative reader for Daily Condition Event hubs (e.g. PS Dragon dual-condition cards)."""
     if (obs.frame is None or obs.once(_tabs) >= 3 or "TOUCHDRIVE" in obs.text
             or "车辆选择" in obs.text or "每日车辆战利品" in obs.text or "寻车赛事" in obs.text
-            or "精选奖励" in obs.text or obs.once(_result).confirmed):
+            or "精选奖励" in obs.text or obs.once(_result).confirmed
+            or _REFILL_OVERLAY_RE.search(obs.text)):
         return None
     layout = layout_of_frame(obs.frame)
     hdr_rect = layout.bounds_ltrb_to_canvas((35, 112, 980, 178), "left", v_anchor="top")
@@ -172,7 +191,7 @@ def daily_hunt_hub(
     """Declarative reader for Daily Car Hunt hubs (including Pass Hunt ``Nissan Z GT4``)."""
     if (obs.frame is None or obs.once(_tabs) >= 3 or "TOUCHDRIVE" in obs.text
             or "车辆选择" in obs.text or "精选奖励" in obs.text or "活动规则" in obs.text
-            or obs.once(_result).confirmed):
+            or obs.once(_result).confirmed or _REFILL_OVERLAY_RE.search(obs.text)):
         return None
     if "寻车赛事" not in obs.text:
         return None
@@ -217,18 +236,158 @@ def daily_hunt_hub(
     )
 
 
+def _cup_reward_explained(
+    obs: Observation,
+    ev_dir: Path | None,
+    *,
+    ranking: bool,
+    read_line: Any = None,
+) -> list[dict]:
+    """Explain only template-verified blue-token reward captions on a Daily Cup hub."""
+    if obs.frame is None or ev_dir is None or not ev_dir.is_dir() or PRICE_OR_CONFIRMATION.search(obs.text):
+        return []
+    canvas, layout = try_to_height_720p(obs.frame)
+    if canvas is None:
+        return []
+    row_list = list(obs.rows)
+    if ranking:
+        line_fn = (lambda roi: read_line(obs.frame, roi)) if read_line is not None else None
+        return _removed_rows(obs.rows, screen.ranked_reward_labels(row_list, layout, read_line=line_fn))
+    dy = int(round(layout.y_to_canvas(295, "center") - 295))
+    columns = []
+    for ref_center in (224, 523, 822):
+        center, _, body_dy = screen.cup_column(layout, ref_center)
+        earned = screen.earned_card(canvas, row_list, ev_dir, center)
+        has_token = False if earned else bool(
+            screen.match(canvas, ev_dir, "token", (center - 78, 277 + body_dy, center + 78, 430 + body_dy), 0.91)
+        )
+        columns.append((center, earned, has_token))
+    explained: list[dict] = []
+    for row in obs.rows:
+        caption = screen.compact(str(row.get("text", "")))
+        box = row.get("box")
+        if "蓝币" not in caption or not box or len(box) != 4:
+            continue
+        x, y, w, h = box
+        cx, cy = x + w / 2.0, y + h / 2.0
+        for center, earned, has_token in columns:
+            if earned and (
+                (caption == f"{earned[1]}蓝币" and abs(cx - center) < 18 and 266 + dy < cy < 298 + dy)
+                or (caption == "蓝币" and abs(cx - center - 42) < 12 and 300 + dy < cy < 322 + dy)
+            ):
+                explained.append(row)
+                break
+            if (
+                has_token
+                and caption == "蓝币"
+                and abs(cx - center - 52) < 22
+                and 265 + dy <= cy < 295 + dy
+                and w <= 55
+                and h < 25
+            ):
+                explained.append(row)
+                break
+    return explained
+
+
+def daily_cups_hub(
+    obs: Observation,
+    *,
+    root: Path | None = None,
+    data_root: Path | None = None,
+    read_line: Any = None,
+    read_part: Any = None,
+    vehicles: tuple[dict[str, Any], ...] = (),
+) -> PageRead | None:
+    """Declarative reader for Daily Class Cup hubs (``D/C/B/A/S级杯``)."""
+    if (obs.frame is None or obs.once(_tabs) >= 3 or "TOUCHDRIVE" in obs.text
+            or "车辆选择" in obs.text or "每日车辆战利品" in obs.text or "寻车赛事" in obs.text
+            or "精选奖励" in obs.text or obs.once(_result).confirmed
+            or _REFILL_OVERLAY_RE.search(obs.text)):
+        return None
+    layout = layout_of_frame(obs.frame)
+    hdr = read_header_text(obs.rows, layout.bounds_ltrb_to_canvas((35, 112, 980, 178), "left", v_anchor="top"), 0.78)
+    m_grade = _CUP_TITLE_RE.fullmatch(hdr)
+    if not m_grade or "单人奖励" not in obs.text:
+        return None
+    grade = m_grade.group(1)
+    ranking_tab = all(tok in obs.text for tok in ("排名奖励", "排行榜", "金币", "单人奖励"))
+    pass_locked = bool(_PASS_LOCK_RE.search(obs.text))
+
+    controls: dict[str, Control] = {**_back(obs), **_home(obs, root)}
+    play: Control | None = None
+    if ranking_tab:
+        solo_tab = obs.button({"单人奖励"}, (670, 170, 947, 239), anchor="right", v_anchor="top", threshold=0.80)
+        if solo_tab is not None:
+            controls["单人奖励"] = Control("单人奖励", solo_tab.point, solo_tab.size)
+    elif not pass_locked:
+        play = _play_button(obs)
+        if play is not None:
+            controls["选车"] = play
+    if not controls:
+        return None
+
+    images = _event_images(root, data_root)
+    ev_dir = (images / "daily_events") if images is not None else None
+    veh = vehicles or _load_vehicles(root)
+    goals: tuple[screen.Goal, ...] = ()
+    if not ranking_tab and ev_dir is not None and ev_dir.is_dir() and veh:
+        part_fn = (lambda roi: read_part(obs.frame, roi)) if read_part is not None else None
+        goals = screen.cup_goals(obs.frame, list(obs.rows), ev_dir, veh, grade, reread=part_fn)
+
+    tickets_left, ticket_cost = _parse_tickets_and_cost(obs, images, read_line=read_line)
+    explained_rows: list[dict] = []
+    if not pass_locked:
+        explained_rows.extend(_cup_reward_explained(obs, ev_dir, ranking=ranking_tab, read_line=read_line))
+        seen_ids = {id(r) for r in explained_rows}
+        for row in _removed_rows(obs.rows, auto_claim_footnote_rows(list(obs.rows), obs.frame)):
+            if id(row) not in seen_ids:
+                explained_rows.append(row)
+                seen_ids.add(id(row))
+
+    pending_cars = tuple(g.car for g in goals if g.pending)
+    goal_sig = tuple((g.car, g.done, g.total, g.tokens) for g in goals)
+    facts = dict(
+        obs.once(_wallet),
+        nav_node="daily.cups_hub",
+        event_kind="cups",
+        grade=grade,
+        title=f"{grade}级杯",
+        ranking_tab=ranking_tab,
+        goals=goals,
+        pending_cars=pending_cars,
+        pending_count=len(pending_cars) if goals else None,
+        rotation_track=screen.rotation(grade, goals) if goals else None,
+        tickets=tickets_left,
+        ticket_cost=ticket_cost,
+        pass_locked=pass_locked,
+        ready=(not ranking_tab and play is not None and not pass_locked),
+    )
+    return PageRead(
+        ("cups_hub", grade, ranking_tab, goal_sig, tickets_left, ticket_cost, play is not None),
+        facts,
+        controls,
+        tuple(explained_rows),
+    )
+
+
 def daily_event_garage(
     obs: Observation,
     *,
     root: Path | None = None,
 ) -> PageRead | None:
-    """Vehicle selection carousel for Daily Condition Events and Daily Car Hunt."""
+    """Vehicle selection carousel for Daily Condition Events, Daily Car Hunt, and Class Cups."""
     if (obs.frame is None or obs.once(_tabs) >= 3 or "TOUCHDRIVE" in obs.text
             or "车辆选择" not in obs.text or "每日车辆战利品" in obs.text or "周末对决" in obs.text):
         return None
     if selected_league(obs.frame) is not None or _has_trial_shields(obs.frame):
         return None
-    if not any(marker in obs.text for marker in _EVENT_GARAGE_MARKERS):
+    has_marker = any(marker in obs.text for marker in _EVENT_GARAGE_MARKERS)
+    if not has_marker and "选择参与此赛事的车辆" in obs.text:
+        layout = layout_of_frame(obs.frame)
+        t_rect = layout.bounds_ltrb_to_canvas((880, 68, 1265, 168), "right", v_anchor="top")
+        has_marker = screen.fraction(list(obs.rows), t_rect, maximum=10, minimum=0.70) is not None
+    if not has_marker:
         return None
     controls = {**_back(obs), **_home(obs, root)}
     if not controls:
@@ -242,20 +401,39 @@ def match_gallery_daily_entry(
     *,
     keyword: str | None = None,
     car_name: str | None = None,
+    hunt_any: bool = False,
+    cup_grade: str | None = None,
+    exclude_grades: frozenset[str] = frozenset(),
     vehicles: tuple[dict[str, Any], ...] = (),
 ) -> Control | None:
-    """Match the bottom ``进入`` button on ``daily_gallery`` for a target condition/hunt event."""
-    if obs.frame is None or "精选奖励" not in obs.text:
+    """Match the bottom ``进入`` button on ``daily_gallery`` for a target condition/hunt/cup event."""
+    if obs.frame is None or "精选奖励" not in obs.text or _PASS_LOCK_RE.search(obs.text):
         return None
     layout = layout_of_frame(obs.frame)
     hdr = read_header_text(obs.rows, layout.bounds_ltrb_to_canvas((50, 185, 980, 268), "left", v_anchor="top"), 0.78)
     if not hdr:
         return None
-    if car_name is not None:
+    if cup_grade is not None:
+        m_cup = _CUP_TITLE_RE.fullmatch(hdr)
+        if not m_cup:
+            return None
+        found_grade = m_cup.group(1)
+        if cup_grade == "cups":
+            if found_grade in exclude_grades:
+                return None
+        elif found_grade != cup_grade.upper():
+            return None
+    elif car_name is not None or hunt_any:
         found_car = screen.event_title(list(obs.rows), vehicles, gallery=True, frame=obs.frame) if vehicles else None
+        if found_car in tuple(screen.GRADES):
+            found_car = None
         if not found_car and "寻车赛事" in hdr:
-            found_car = hdr.split(":", 1)[-1].split("：", 1)[-1]
-        if not found_car or screen.key(found_car) != screen.key(car_name):
+            candidate = hdr.split(":", 1)[-1].split("：", 1)[-1]
+            if candidate and not re.search(r"[\u3400-\u9fff]", candidate):
+                found_car = candidate
+        if not found_car:
+            return None
+        if car_name is not None and screen.key(found_car) != screen.key(car_name):
             return None
     elif keyword is not None:
         if screen.compact(keyword) not in hdr:
@@ -270,10 +448,11 @@ def build_daily_events_page_pack(
     root: Path | None = None,
     read_line: Any = None,
     *,
+    read_part: Any = None,
     data_root: Path | None = None,
     covers_loot: bool = True,
 ) -> PagePack:
-    """Composable ``PagePack`` for PS Dragon Daily Condition Events & Daily Car Hunt."""
+    """Composable ``PagePack`` for Daily Condition Events, Daily Car Hunt & Class Cups."""
     veh = _load_vehicles(root)
     garage_covers = frozenset({"menu", "loot_garage"}) if covers_loot else frozenset({"menu"})
     pages = (
@@ -290,6 +469,19 @@ def build_daily_events_page_pack(
             rotating=True,
         ),
         PageSpec(
+            "daily_cups_hub",
+            partial(
+                daily_cups_hub,
+                root=root,
+                data_root=data_root,
+                read_line=read_line,
+                read_part=read_part,
+                vehicles=veh,
+            ),
+            covers=frozenset({"menu"}),
+            rotating=True,
+        ),
+        PageSpec(
             "daily_event_garage",
             partial(daily_event_garage, root=root),
             covers=garage_covers,
@@ -299,13 +491,14 @@ def build_daily_events_page_pack(
     return PagePack(
         "daily_events",
         pages,
-        "Declarative PS Dragon dual-condition event and Daily Car Hunt hubs & garage",
+        "Declarative Daily Condition, Car Hunt, and D/C/B/A/S Class Cup hubs & garage",
     )
 
 
 __all__ = [
     "build_daily_events_page_pack",
     "condition_event_hub",
+    "daily_cups_hub",
     "daily_event_garage",
     "daily_hunt_hub",
     "match_gallery_daily_entry",
