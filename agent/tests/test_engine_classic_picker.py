@@ -1,0 +1,367 @@
+"""Unit tests for Android basic_cycle daily_loot pure engine routing & Classic selection dedup."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+
+from test_mp_runtime import _FakeContext, _FakeController, _make_detail_frame, _make_list_frame
+from ma9_agent import mp_car_selection as car_selection
+from ma9_agent.android_host import AndroidHostSession, AndroidTaskResult
+from ma9_agent.basic_cycle import BasicCycle
+from ma9_agent.engine.bridge import BridgeSummary, run_android_bridged_task
+from ma9_agent.engine.campaign import Report
+from ma9_agent.engine.classic_selection import choose_classic_car
+from ma9_agent.engine.common_pages import offer, rewards
+from ma9_agent.engine.evidence import Car, Observation, Risk
+from ma9_agent.engine.host import Host
+from ma9_agent.engine.ledger import StartLedger
+from ma9_agent.engine.loot_cycle_bridge import format_android_loot_result, make_loot_cycle_hooks
+from ma9_agent.models import League
+from ma9_agent.mp_card_screen import MPCardVisual
+
+from ma9_agent.mp_classic_screen import MP_DETAIL_PLAY_BTN_ROI_720P, MP_DETAIL_TD_ON_ROI_720P
+from ma9_agent.viewport import layout_of_frame
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def _make_y700_italic_fuel_frame(base: np.ndarray) -> tuple[np.ndarray, list[int]]:
+    """Paint a realistic Y700 16:10 7/7 italic-slash fuel glyph + lit yellow fuel can."""
+    f = base.copy()
+    if f.shape[:2] != (802, 1280):
+        f = np.zeros((802, 1280, 3), dtype=np.uint8)
+    layout = layout_of_frame(f)
+    px, py, pw, ph = layout.roi_xywh_to_canvas(MP_DETAIL_PLAY_BTN_ROI_720P, "right", v_anchor="bottom")
+    f[py:py + ph, px:px + pw] = (20, 240, 175)
+    tx, ty, tw, th = layout.roi_xywh_to_canvas(MP_DETAIL_TD_ON_ROI_720P, "right", v_anchor="bottom")
+    f[ty:ty + th, tx:tx + tw] = (20, 240, 175)
+    f[16:40, 648:672] = (235, 130, 20)  # top-bar blue token icon
+    bx, by = 513, 732
+    f[by - 2:by + 26, bx - 38:bx - 10] = (30, 200, 235)  # lit yellow fuel can
+    # White numerator '7'
+    f[by + 2:by + 6, bx + 2:bx + 12] = (240, 245, 250)
+    f[by + 6:by + 22, bx + 8:bx + 12] = (240, 245, 250)
+    # Right-slanted yellow '/' (top_x - bot_x >= 4px)
+    for dy in range(22):
+        sx = bx + 28 - int(round(dy * 0.45))
+        f[by + 2 + dy, sx:sx + 3] = (40, 210, 245)
+    # Yellow denominator '7'
+    f[by + 2:by + 6, bx + 34:bx + 44] = (40, 210, 245)
+    f[by + 6:by + 22, bx + 40:bx + 44] = (40, 210, 245)
+    return f, [bx, by, 47, 25]
+
+
+class AndroidBasicCycleLootEngineTests(unittest.TestCase):
+    def test_basic_cycle_daily_loot_routes_to_new_engine_and_settles_two_rounds(self):
+        with TemporaryDirectory() as tmp:
+            data_root = Path(tmp)
+            for rel in (
+                "data/generated/vehicle_catalog.json",
+                "data/generated/td_progress_digits.npz",
+                "data/generated/all_261_strategies_v2.json",
+                "data/sources/cn_max_rank_catalog.csv",
+            ):
+                p = data_root / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.touch()
+
+            t = [100.0]
+            wall = [50000.0]
+            cycle = BasicCycle(
+                data_root, "regular", "30m", scope="loot_only",
+                clock=lambda: t[0], now=lambda: wall[0],
+            )
+            task = json.loads(cycle.take_json())
+            self.assertEqual(task["task_id"], "daily_loot")
+            self.assertEqual(task["params"]["rounds"], 2)
+
+            host_session = AndroidHostSession(
+                data_root, data_root, capture_fn=lambda: None, ocr_fn=lambda *_: [],
+                tap_fn=lambda *_: True, swipe_fn=lambda *_: True,
+                touch_down_fn=lambda *_: True, touch_up_fn=lambda *_: True,
+                supports_multitouch=True, input_backend_name="shizuku_multitouch",
+            )
+            host_session.context.basic_cycle = cycle
+
+            ledger = StartLedger(data_root / "debug/engine/starts.jsonl", lambda: wall[0])
+            dummy_host = SimpleNamespace(ledger=ledger, start_tap_wrapper=None)
+            progress_events: list[tuple] = []
+
+            def fake_execute(context, root, **kwargs):
+                self.assertEqual(kwargs["mode_key"], "daily.loot")
+                self.assertIs(kwargs["cycle"], cycle)
+                self.assertEqual(kwargs["max_rounds"], 2)
+                sid = "eng-loot-test-001"
+                before_launch, on_settled, meta = make_loot_cycle_hooks(
+                    cycle, dummy_host, session_id=sid,
+                    on_progress=lambda *a: progress_events.append(a),
+                )
+                coins = 23891707
+                for idx in range(2):
+                    self.assertIsNone(before_launch({}, None, {}, (27941, coins)))
+                    self.assertTrue(dummy_host.start_tap_wrapper(cycle.permit_tap))
+                    coins_after = coins + 4200
+                    on_settled({
+                        "before": (27941, coins),
+                        "after": (27941, coins_after),
+                        "coins": 4200,
+                        "coins_earned": 4200,
+                        "selection": {"vehicle_title": "KTM X-BOW GTX"},
+                    })
+                    coins = coins_after
+                return BridgeSummary(
+                    ok=True, status_code="completed", terminal="round_limit",
+                    booked_rounds=2, booked_coins=8400, starts_sent=2,
+                    report=Report("finished", "goal", {"daily.loot": 2}, 10.0),
+                    facts={"after": (27941, coins)}, engine_dir="debug/engine",
+                    loot_meta=meta,
+                )
+
+            with patch("ma9_agent.daily_loot.run", side_effect=AssertionError("legacy daily_loot must not run")), \
+                 patch("ma9_agent.engine.bridge.execute_bridged_job", side_effect=fake_execute):
+                res = host_session.run_task("daily_loot", task["params"])
+
+            self.assertTrue(res.ok, res.summary)
+            self.assertEqual(res.status, "completed")
+            self.assertEqual(res.report["engine"], "state_machine")
+            self.assertEqual(res.report["rounds_settled"], 2)
+            self.assertEqual(res.report["coins_earned"], 8400)
+            self.assertEqual(res.report["balance_after"], [27941, 23900107])
+            self.assertFalse(res.report["race_in_flight"])
+            cycle.accept_json(res.to_json())
+            self.assertEqual(cycle.counts["daily_loot"], 2)
+            self.assertEqual(cycle.coins, 8400)
+            self.assertEqual(cycle.wallet, (27941, 23900107))
+            self.assertEqual(len(progress_events), 2)
+            cycle.close()
+
+    def test_117_rewards_and_triple_free_offer_pass_in_one_frame(self):
+        frame = np.zeros((802, 1280, 3), dtype=np.uint8)
+        rows_117 = (
+            {"text": "第1", "confidence": 0.999, "box": [37, 45, 178, 113]},
+            {"text": "比赛奖励", "confidence": 0.999, "box": [286, 54, 159, 51]},
+            {"text": "00.00.000", "confidence": 0.524, "box": [351, 115, 134, 13]},
+            {"text": "排名", "confidence": 0.998, "box": [70, 201, 108, 60]},
+            {"text": "奖励", "confidence": 0.999, "box": [71, 285, 110, 60]},
+            {"text": "4,200", "confidence": 0.992, "box": [105, 377, 101, 40]},
+            {"text": "总金币", "confidence": 0.997, "box": [71, 572, 103, 41]},
+            {"text": "继续", "confidence": 0.9999, "box": [1026, 718, 56, 32]},
+        )
+        pr_rew = rewards(Observation(1, 1.0, frame, rows_117))
+        self.assertIsNotNone(pr_rew)
+        self.assertIn("继续", pr_rew.controls)
+
+        rows_offer = (
+            {"text": "第1", "confidence": 0.999, "box": [37, 45, 178, 113]},
+            {"text": "比赛奖励", "confidence": 0.999, "box": [286, 54, 159, 51]},
+            {"text": "你的用时", "confidence": 0.99, "box": [240, 112, 100, 28]},
+            {"text": "00:28:083", "confidence": 0.99, "box": [350, 112, 135, 28]},
+            {"text": "4,200", "confidence": 0.992, "box": [105, 377, 101, 40]},
+            {"text": "立刻获得三倍", "confidence": 0.99, "box": [500, 220, 240, 45]},
+            {"text": "免费", "confidence": 0.99, "box": [1000, 560, 80, 40]},
+            {"text": "错失机会", "confidence": 0.99, "box": [980, 715, 140, 40]},
+        )
+        pr_off = offer(Observation(2, 2.0, frame, rows_offer))
+        self.assertIsNotNone(pr_off)
+        self.assertIn("错失机会", pr_off.controls)
+        self.assertIsNone(rewards(Observation(2, 2.0, frame, rows_offer)))
+
+
+class ClassicSelectionDedupAndItalicFuelTests(unittest.TestCase):
+    def test_rejected_car_zero_duplicate_click_across_fast_reuse_and_main_loop(self):
+        list_frame = _make_list_frame(League.PLATINUM)
+        det_bad = _make_detail_frame(play_lit=True, td_on=True)
+        det_good = _make_detail_frame(play_lit=True, td_on=True)
+        card_bad = MPCardVisual(
+            0, (120, 195, 450, 227), True, "HAS_OIL", 1000, True, False, 6, 6,
+            4456, (250, 300), vehicle_title="PAGANI IMOLA",
+        )
+        card_good = MPCardVisual(
+            1, (620, 195, 450, 227), True, "HAS_OIL", 1000, True, False, 6, 6,
+            4407, (750, 300), vehicle_title="MCLAREN SENNA",
+        )
+        state = {"screen": list_frame, "clicks": []}
+
+        def on_action(kind, *args):
+            if kind != "click":
+                return
+            x, y = args
+            state["clicks"].append((x, y))
+            if (x, y) == (250, 300):
+                state["screen"] = det_bad
+            elif (x, y) == (750, 300):
+                state["screen"] = det_good
+            elif (x, y) == (40, 30):
+                state["screen"] = list_frame
+
+        ctrl = _FakeController(on_action=on_action)
+        ctx = _FakeContext(ctrl)
+
+        def fake_ocr(_ctx, frame, _roi):
+            if frame is det_bad:
+                return [
+                    {"text": "0/7", "confidence": 0.99, "box": [510, 650, 60, 28]},
+                    {"text": "开始", "confidence": 0.99, "box": [1080, 640, 60, 30]},
+                ]
+            if frame is det_good:
+                return [
+                    {"text": "7/7", "confidence": 0.99, "box": [510, 650, 60, 28]},
+                    {"text": "开始", "confidence": 0.99, "box": [1080, 640, 60, 30]},
+                    {"text": "MCLAREN", "confidence": 0.99, "box": [172, 120, 90, 22]},
+                    {"text": "SENNA", "confidence": 0.99, "box": [172, 144, 90, 28]},
+                    {"text": "4,407", "confidence": 0.99, "box": [950, 120, 80, 24]},
+                ]
+            return []
+
+        # Fast-reuse sees only card_bad; main loop sees both card_bad & card_good.
+        scans = [
+            {"cards": [card_bad], "dividers": []},
+            {"cards": [card_bad, card_good], "dividers": []},
+        ]
+        with patch.object(car_selection, "scan_mp_viewport", side_effect=lambda *a, **kw: scans.pop(0) if scans else {"cards": [card_bad, card_good], "dividers": []}), \
+             patch.object(car_selection, "anchor_league_right_end", return_value={"anchored": True, "via_next_tab": False}), \
+             patch.object(car_selection, "_grid_swipe", return_value=True):
+            out = car_selection.select_mp_car_smart(
+                ctx, League.PLATINUM,
+                rank_catalog=[("PAGANI IMOLA", 4564, 6), ("MCLAREN SENNA", 4407, 6)],
+                ensure_owned_filter=False, require_verified_fuel=True,
+                selection_strategy={"zero_swipe_fast_reuse": True, "allow_lower_league_fallback": False},
+                capture_fn=lambda _: state["screen"], ocr_fn=fake_ocr, sleep=lambda _: None,
+            )
+        self.assertEqual(out["status"], "selected_ready")
+        self.assertEqual(out["performance"]["model"], "MCLAREN SENNA")
+        self.assertEqual(state["clicks"].count((250, 300)), 1)
+        self.assertEqual(state["clicks"].count((750, 300)), 1)
+
+    def test_3d_pixel_jitter_never_triggers_viewport_shifted_rescan(self):
+        list_frame = _make_list_frame(League.PLATINUM)
+        det_good = _make_detail_frame(play_lit=True, td_on=True)
+        card_good = MPCardVisual(
+            0, (420, 195, 450, 227), True, "HAS_OIL", 1000, True, False, 6, 6,
+            4407, (550, 300), vehicle_title="MCLAREN SENNA",
+        )
+        state = {"detail": False, "scans": 0}
+        ctrl = _FakeController(on_action=lambda *_: state.update(detail=True))
+        ctx = _FakeContext(ctrl)
+
+        def jitter_capture(_):
+            if state["detail"]:
+                return det_good
+            f = list_frame.copy()
+            # Mutate car-body region every single capture to simulate 3D animation shimmer
+            f[260:380, 500:700] = np.random.default_rng(state["scans"] + 7).integers(20, 220, (120, 200, 3), dtype=np.uint8)
+            return f
+
+        def scan_once(*a, **kw):
+            state["scans"] += 1
+            return {"cards": [card_good], "dividers": []}
+
+        def fake_ocr(_ctx, frame, _roi):
+            if frame is det_good:
+                return [
+                    {"text": "7/7", "confidence": 0.99, "box": [510, 650, 60, 28]},
+                    {"text": "开始", "confidence": 0.99, "box": [1080, 640, 60, 30]},
+                    {"text": "MCLAREN", "confidence": 0.99, "box": [172, 120, 90, 22]},
+                    {"text": "SENNA", "confidence": 0.99, "box": [172, 144, 90, 28]},
+                    {"text": "4,407", "confidence": 0.99, "box": [950, 120, 80, 24]},
+                ]
+            return []
+
+        with patch.object(car_selection, "scan_mp_viewport", side_effect=scan_once), \
+             patch.object(car_selection, "anchor_league_right_end", return_value={"anchored": True, "via_next_tab": False}):
+            out = car_selection.select_mp_car_smart(
+                ctx, League.PLATINUM,
+                rank_catalog=[("MCLAREN SENNA", 4407, 6)],
+                ensure_owned_filter=False, require_verified_fuel=True,
+                selection_strategy={"zero_swipe_fast_reuse": False, "allow_lower_league_fallback": False},
+                capture_fn=jitter_capture, ocr_fn=fake_ocr, sleep=lambda _: None,
+            )
+        self.assertEqual(out["status"], "selected_ready")
+        self.assertEqual(state["scans"], 1)
+
+    def test_y700_717_italic_fuel_and_roi_batch_confirm_in_one_pass_and_reuse_in_chosen(self):
+        list_frame = _make_list_frame(League.PLATINUM)
+        det_frame, fuel_box = _make_y700_italic_fuel_frame(np.zeros((802, 1280, 3), dtype=np.uint8))
+        card = MPCardVisual(
+            0, (420, 195, 450, 227), True, "HAS_OIL", 1000, True, False, 6, 6,
+            4456, (550, 300), vehicle_title="PAGANI IMOLA",
+        )
+        detail_roi_rows = [
+            {"text": "27,941 +", "confidence": 0.97, "box": [700, 17, 100, 24]},
+            {"text": "23,916,907+", "confidence": 0.97, "box": [861, 19, 130, 20]},
+            {"text": "PAGANI", "confidence": 0.99, "box": [173, 120, 87, 21]},
+            {"text": "IMOLA", "confidence": 0.99, "box": [171, 144, 91, 29]},
+            {"text": "4,456/4,564", "confidence": 0.998, "box": [858, 140, 183, 28]},
+            {"text": "最大速度", "confidence": 1.0, "box": [123, 275, 101, 29]},
+            {"text": "378.5", "confidence": 0.999, "box": [342, 276, 77, 29]},
+            {"text": "加速", "confidence": 1.0, "box": [124, 345, 53, 27]},
+            {"text": "79.94", "confidence": 0.999, "box": [333, 344, 85, 28]},
+            {"text": "操控性", "confidence": 1.0, "box": [123, 410, 79, 32]},
+            {"text": "68.08", "confidence": 0.992, "box": [341, 411, 77, 29]},
+            {"text": "氮气", "confidence": 1.0, "box": [123, 478, 56, 31]},
+            {"text": "67.81", "confidence": 0.998, "box": [340, 479, 74, 29]},
+            {"text": "717", "confidence": 0.92, "box": fuel_box},
+            {"text": "TOUCHDRIVE", "confidence": 0.997, "box": [824, 700, 131, 21]},
+            {"text": "开", "confidence": 1.0, "box": [840, 739, 29, 29]},
+            {"text": "开始", "confidence": 0.999, "box": [1076, 713, 64, 38]},
+        ]
+        state = {"detail": False, "batch_calls": 0, "full_calls": 0, "local_fuel_calls": 0}
+        ctrl = _FakeController(on_action=lambda *_: state.update(detail=True))
+        ctx = _FakeContext(ctrl)
+
+        def fake_batch(frame, rects):
+            state["batch_calls"] += 1
+            return list(detail_roi_rows)
+
+        def fake_ocr(_ctx, frame, roi):
+            if frame is det_frame:
+                if roi == (0, 0, frame.shape[1], frame.shape[0]):
+                    state["full_calls"] += 1
+                else:
+                    state["local_fuel_calls"] += 1
+                return [{"text": "717", "confidence": 0.92, "box": fuel_box}]
+            return []
+
+        sink: dict = {}
+        with patch.object(car_selection, "scan_mp_viewport", return_value={"cards": [card], "dividers": []}), \
+             patch.object(car_selection, "anchor_league_right_end", return_value={"anchored": True, "via_next_tab": False}):
+            out = car_selection.select_mp_car_smart(
+                ctx, League.PLATINUM,
+                rank_catalog=[("PAGANI IMOLA", 4564, 6)],
+                ensure_owned_filter=False, require_verified_fuel=True,
+                selection_strategy={"zero_swipe_fast_reuse": True, "allow_lower_league_fallback": False},
+                capture_fn=lambda _: det_frame if state["detail"] else list_frame,
+                ocr_fn=fake_ocr, sleep=lambda _: None,
+                detail_sink=sink, read_detail_batch=fake_batch,
+            )
+        self.assertEqual(out["status"], "selected_ready")
+        self.assertEqual(out["detail"]["fuel_cur"], 7)
+        self.assertEqual(out["detail"]["fuel_max"], 7)
+        self.assertEqual(state["batch_calls"], 1)
+        self.assertEqual(state["full_calls"], 0)
+        self.assertLessEqual(state["local_fuel_calls"], 2)
+        self.assertIs(sink["frame"], det_frame)
+
+        # Verify Host.chosen() reuses verified detail rows with 0 extra OCR calls & latches detail L1 ROI.
+        with TemporaryDirectory() as tmp:
+            host = Host(ctx, ROOT, folder=Path(tmp))
+            host.shown = det_frame
+            host.read_part = lambda _f, _r: []
+            host.identify = lambda _f: (_ for _ in ()).throw(AssertionError("host.chosen must reuse verified detail!"))
+            claim = Car(None, 4456, 7, 7)
+            sel = host.chosen(claim, "selected_ready", {"league": "白金"}, verified=(sink["frame"], sink["rows"]))
+            self.assertEqual(sel.choice.value, "ready")
+            self.assertEqual(sel.car.score, 4456)
+            self.assertEqual(sel.car.fuel, 7)
+            self.assertEqual(sel.car.figures, ("378.5", "79.94", "68.08", "67.81"))
+            self.assertEqual(host.observer._roi_hint, "detail")
+
+
+if __name__ == "__main__":
+    unittest.main()

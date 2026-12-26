@@ -744,7 +744,7 @@ class BasicCycleTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.touch()
         host = AndroidHostSession(self.data, self.data, capture_fn=lambda: None, ocr_fn=lambda *_: [])
-        opts = dict(mode="select", rounds=-1)
+        opts = dict(mode="select", rounds=-1, use_state_engine=False)
         with patch("ma9_agent.daily_loot.run", return_value=True), patch.object(
                 host, "_probe_live_account_conflict", return_value=False):
             failed = host.run_task("daily_loot", opts)
@@ -790,7 +790,7 @@ class BasicCycleTests(unittest.TestCase):
             return True
 
         for interrupted in (False, True):
-            with patch("ma9_agent.daily_loot.run", side_effect=simulate) as run, patch(
+            with patch.dict("os.environ", {"MA9_USE_STATE_ENGINE": "0"}), patch("ma9_agent.daily_loot.run", side_effect=simulate) as run, patch(
                     "ma9_agent.android_host.handle_account_conflict_reconnect", return_value=(True, "online")
                     ) as reconnect, patch("ma9_agent.mp_runtime._emit_mp_gui_log"):
                 self.assertEqual(run_ticket_task(ctx, self.data, argv, "daily_loot"), not interrupted)

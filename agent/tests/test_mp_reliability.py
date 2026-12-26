@@ -1053,39 +1053,38 @@ class Reliability(IsolatedMPTest):
                     self.assertNotIn((340,320), calls)
 
     def test_ordered_viewport_resample_never_replays_a_click(self):
-        for mode in ("stable", "different", "moving", "stop", "failed_click"):
+        for mode in ("jitter_stable", "league_changed", "stop", "failed_click"):
             with self.subTest(mode=mode):
                 state = dict(reads=0, detail=False)
                 def viewport(*args, **kwargs):
                     state["reads"] += 1
-                    x = 500 if state["reads"] == 1 else 350
                     title = "JAGUAR XJR-15"
-                    if mode == "different" and x == 350:
-                        title += " SPECIAL"
-                    if mode == "stop" and x == 350:
+                    if mode == "stop":
                         ctx.tasker.stopping = True
-                    return {"cards": [mp.MPCardVisual(0, (x,195,450,227), True, "HAS_OIL", 1000, True,
-                            False, 5, 5, 3229, (x,250), vehicle_title=title, priority_index=0)], "dividers": []}
+                    return {"cards": [mp.MPCardVisual(0, (500,195,450,227), True, "HAS_OIL", 1000, True,
+                            False, 5, 5, 3229, (500,250), vehicle_title=title, priority_index=0)], "dividers": []}
                 def click(*_):
                     state["detail"] = True
                 ctrl = _FakeController(on_action=click)
                 ctx = _FakeContext(ctrl)
-                signatures = [(i,) for i in range(12)] if mode == "moving" else [(0,), (1,)] + [(2,)]*10
+                list_frames = iter([LIST, LIST, _make_list_frame(League.SILVER)]) if mode == "league_changed" else None
+                def cap(_):
+                    if state["detail"]:
+                        return DETAIL
+                    return next(list_frames, _make_list_frame(League.SILVER)) if list_frames else LIST
                 with patch.object(car_selection, "scan_mp_viewport", side_effect=viewport), \
-                     patch.object(car_selection, "pixel_fingerprint_2x3", side_effect=signatures), \
-                     patch.object(car_selection, "_same_ordered_card", return_value=mode != "moving"), \
+                     patch.object(car_selection, "pixel_fingerprint_2x3", side_effect=[(i,) for i in range(12)]), \
                      patch.object(car_selection, "anchor_league_right_end", return_value={"via_next_tab": True}), \
                      patch.object(car_selection, "_tap", wraps=mp._tap) as tap:
                     if mode == "failed_click":
                         tap.return_value = False
                     out = mp.select_mp_car_smart(ctx, League.BRONZE, max_pages_per_league=1,
                         selection_strategy={"cross_page_priority": True, "leagues": {"青铜": ["JAGUAR"]}},
-                        capture_fn=lambda _: DETAIL if state["detail"] else LIST,
-                        ocr_fn=lambda *_: words("开始"), sleep=lambda _: None)
-                self.assertLessEqual(state["reads"], 3)
-                if mode == "stable":
+                        capture_fn=cap, ocr_fn=lambda *_: words("开始"), sleep=lambda _: None)
+                self.assertEqual(state["reads"], 1)
+                if mode == "jitter_stable":
                     self.assertEqual(out["status"], "selected_ready")
-                    self.assertEqual(ctrl.actions, [("click", 350, 250)])
+                    self.assertEqual(ctrl.actions, [("click", 500, 250)])
                 else:
                     self.assertFalse(ctrl.actions)
                     self.assertEqual(tap.call_count, int(mode == "failed_click"))
@@ -1128,20 +1127,25 @@ class Reliability(IsolatedMPTest):
                     self.assertEqual(out["performance"]["rating"],3676)
 
     def test_rejected_ordered_detail_discards_coordinates(self):
-        state = {"detail": False, "sweep": 0}
+        state = {"detail": False, "reads": 0, "anchors": 0, "opened": 0}
         def click(_, x, y):
-            state["detail"] = y == 250
+            if y == 250:
+                state["opened"] += 1
+                state["detail"] = True
+            else:
+                state["detail"] = False
         def anchor(*args, **kwargs):
-            state["sweep"] += 1
+            state["anchors"] += 1
             return {"via_next_tab": True}
         def viewport(*args, **kwargs):
+            state["reads"] += 1
             return {"cards": [mp.MPCardVisual(0, (x,195,450,227), True, "HAS_OIL", 1000, True,
                         False, 5, 5, 3229, (x,250), priority_index=i)
-                      for i,x in enumerate((210, 360 if state["sweep"] == 1 else 510))], "dividers": []}
+                      for i,x in enumerate((210, 360 if state["reads"] == 1 else 510))], "dividers": []}
         ctrl = _FakeController(on_action=click)
         ctx = _FakeContext(ctrl)
         def identity(*_, frame=None):
-            return [(120, 180, "TEST")], 3600 if state["sweep"] == 1 else 3601
+            return [(120, 180, "TEST")], 3600 if state["opened"] == 1 else 3601
         with patch.object(car_selection, "scan_mp_viewport", side_effect=viewport), \
              patch.object(car_selection, "anchor_league_right_end", side_effect=anchor), \
              patch.object(car_selection, "detail_identity", side_effect=identity):
@@ -1152,6 +1156,7 @@ class Reliability(IsolatedMPTest):
                 ocr_fn=lambda *_: words("开始"), sleep=lambda _: None)
         self.assertEqual(out["status"], "selected_ready")
         self.assertEqual(out["ordered_search"][0]["rejected_index"], 0)
+        self.assertEqual(state["anchors"], 1)
         self.assertEqual([x for _,x,y in ctrl.actions if y == 250], [210,510])
 
     def test_ordered_anchor_requires_seen_neighbor_before_back_swipe(self):

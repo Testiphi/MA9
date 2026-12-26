@@ -275,6 +275,7 @@ class LootJob:
         name: str = "daily.loot",
         preview: bool = False,
         before_launch: Callable[..., str | None] | None = None,
+        on_settled: Callable[[Mapping[str, Any]], None] | None = None,
         intent: Any = None,
         journal: Callable[..., Any] = lambda event, **fields: None,
     ):
@@ -284,6 +285,7 @@ class LootJob:
         self.port = port
         self.preview = preview
         self.before_launch = before_launch
+        self.on_settled = on_settled
         eff_intent = ActionIntent("race_start") if intent is None else intent
         self.engine = Engine(
             LOOT_CHART,
@@ -295,13 +297,22 @@ class LootJob:
         )
 
     def run(self) -> Outcome:
-        on_settled = getattr(self.port, "on_settled", None)
+        port_settled = getattr(self.port, "on_settled", None)
+        extra_settled = self.on_settled
+
+        def _combined_settled(facts: Mapping[str, Any]) -> None:
+            if callable(port_settled):
+                port_settled(facts)
+            if callable(extra_settled):
+                extra_settled(facts)
+
+        cb = _combined_settled if (callable(port_settled) or callable(extra_settled)) else None
         return self.engine.run(
             self.name,
             LootRound(
                 self.port,
                 preview=self.preview,
                 before_launch=self.before_launch,
-                on_settled=on_settled,
+                on_settled=cb,
             ),
         )

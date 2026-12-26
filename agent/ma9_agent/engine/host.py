@@ -28,7 +28,7 @@ from .classic_selection import (
     switch_detail_touchdrive_on,
 )
 from .daily_flow import DailyJob, Hooks, Played
-from .evidence import Car, Sighting, Vote
+from .evidence import Car, Observation, Risk, Sighting, Vote
 from .gateway import Gateway, Observer, Stopped
 from .ledger import ARMED, FINISHED, Balance, LedgerError, StartBlocked, StartLedger
 from .loot_flow import LootJob
@@ -129,8 +129,19 @@ class Host:
     def identify(self, frame) -> Sighting:
         return self.observer.identify(frame)
 
-    def chosen(self, claim: Car, reason: str, facts: Mapping[str, Any]) -> Selection:
-        seen = self.identify(self.shown)
+    def chosen(self, claim: Car, reason: str, facts: Mapping[str, Any],
+               *, verified: tuple[Any, Any] | None = None) -> Selection:
+        seen = None
+        if verified is not None and verified[0] is not None and verified[1]:
+            now = self.clock.monotonic()
+            obs = Observation(0, now, verified[0], tuple(verified[1]), done=now, ocr_done=now)
+            candidate = self.catalog.read(obs)
+            if candidate.page == "detail" and Car.of(candidate.facts).figures is not None:
+                seen = candidate
+                if seen.raw.level < Risk.NOUN:
+                    self.observer.hint_page("detail")
+        if seen is None:
+            seen = self.identify(self.shown)
         car = Car.of(seen.facts)
         if seen.page != "detail" or car.figures is None or car.doubt(claim) == "another_car":
             return Selection(Choice.UNSURE, "chosen_car_not_confirmed")

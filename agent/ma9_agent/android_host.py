@@ -1328,7 +1328,7 @@ class AndroidHostSession:
                 report={"mode": mode, "missing_assets": missing},
             )
         from .engine.bridge import gray_engine_enabled, run_android_bridged_task
-        if (mode in ("select", "race") and getattr(self.context, "basic_cycle", None) is None
+        if (mode in ("select", "race")
                 and gray_engine_enabled(self.storage.data_root, params=opts, mode="daily_loot")):
             return run_android_bridged_task(self, "daily_loot", opts, started, AndroidTaskResult)
 

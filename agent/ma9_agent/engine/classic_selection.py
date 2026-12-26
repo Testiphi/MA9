@@ -80,6 +80,7 @@ def choose_classic_car(host: Any, league: str, *, strategy: dict[str, Any], rank
     """Run smart 9-league selection and classify ready / empty / uncertain outcomes."""
     from ..mp_car_selection import select_mp_car_smart
 
+    detail_sink: dict[str, Any] = {}
     found = select_mp_car_smart(
         host.context,
         League.from_label(league),
@@ -91,6 +92,8 @@ def choose_classic_car(host: Any, league: str, *, strategy: dict[str, Any], rank
         capture_fn=host.capture,
         ocr_fn=host.read_area,
         sleep=host.clock.sleep,
+        detail_sink=detail_sink,
+        read_detail_batch=host.read_roi_batch,
     )
     status = str(found.get("status"))
     if status == "stopped":
@@ -99,11 +102,12 @@ def choose_classic_car(host: Any, league: str, *, strategy: dict[str, Any], rank
         performance, detail = found.get("performance") or {}, found.get("detail") or {}
         score = performance.get("rating")
         claim = Car(None, score if type(score) is int else None, detail.get("fuel_max"), detail.get("fuel_cur"))
+        verified = (detail_sink.get("frame"), detail_sink.get("rows")) if detail_sink.get("rows") else None
         sel = host.chosen(claim, status, dict(
             league=found.get("league"),
             max_score=performance.get("max_rank"),
             raw=found,
-        ))
+        ), verified=verified)
         return sel, {}
     phase = "selection_failed:" + status
     verdict = classify_selection_outcome("classic", phase, dict(selection=found))

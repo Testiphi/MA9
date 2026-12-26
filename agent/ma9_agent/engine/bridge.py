@@ -37,9 +37,9 @@ from .cycle_bridge import (
     mp_goal_for_android,
 )
 from .daily_flow import DailyJob
-from .host import ClassicHost, DailyHost, Host, LootHost, SERIES, SeriesHost
+from .host import ClassicHost, DailyHost, Host, SERIES, SeriesHost
 from .ledger import UNRESOLVED
-from .loot_flow import LootJob
+from .loot_cycle_bridge import build_bridged_loot_job, run_android_loot_task
 from .mp_flow import Goal, MultiplayerJob
 from .mp_pages import CLASSIC
 from .recovery import HOUR, ladders
@@ -252,6 +252,62 @@ class BridgeSummary:
     facts: dict[str, Any] = field(default_factory=dict)
     engine_dir: str = "debug/engine"
     port_error: dict[str, Any] = field(default_factory=dict)
+    loot_meta: dict[str, Any] = field(default_factory=dict)
+
+
+def _build_mode_job(
+    context: Any,
+    host: Host,
+    strategies: Any,
+    *,
+    mode_key: str,
+    preview: bool,
+    goal: Goal,
+    use_default_series_goal: bool,
+    protect_rating: bool,
+    strategy_override: Mapping[str, Any] | None,
+    selection_options: Mapping[str, Any] | None,
+    daily_options: Mapping[str, Any] | None,
+    daily_event_arg: str | None,
+    allow_weak: bool,
+    cycle: Any,
+    require_post_lobby: bool,
+    on_loot_progress: Callable[..., Any] | None,
+) -> tuple[Any, Any, dict[str, Any]]:
+    before_launch = None
+    loot_meta: dict[str, Any] = {}
+    if cycle is not None and not preview and (mode_key == "classic" or mode_key.startswith("series.")):
+        ev_key = "classic" if mode_key == "classic" else mode_key.split(".", 1)[1]
+        before_launch, _ = make_cycle_hooks(cycle, host, ev_key)
+        require_post_lobby = True
+    if mode_key == "classic":
+        port: Any = ClassicHost(host, strategies, strategy=strategy_override,
+                                selection_options=dict(selection_options or {}))
+        raw_job: Any = MultiplayerJob(host.gateway, host.clock, port, goal, name="classic", series=CLASSIC,
+                                      preview=preview, protect=protect_rating, before_launch=before_launch,
+                                      on_settled=port.advance_fuel, require_post_lobby=require_post_lobby,
+                                      journal=host.journal)
+    elif mode_key.startswith("series."):
+        ev = SERIES[mode_key.split(".", 1)[1]]
+        has_goal = bool(goal.milestone or goal.rating or goal.leagues)
+        eff_goal = goal if (has_goal or not use_default_series_goal) else Goal(milestone=LIMITS[ev])
+        stop_cap = bool(eff_goal.milestone or getattr(context, "mp_single_trial", None))
+        port = SeriesHost(host, strategies, event=ev, allow_weak=allow_weak, stop_at_limit=stop_cap)
+        raw_job = MultiplayerJob(host.gateway, host.clock, port, eff_goal, name=mode_key, series=ev.value,
+                                 preview=preview, protect=protect_rating, before_launch=before_launch,
+                                 require_post_lobby=require_post_lobby, journal=host.journal)
+    elif mode_key == "daily.loot":
+        port, raw_job, loot_meta = build_bridged_loot_job(
+            host, strategies, daily_options=daily_options, preview=preview,
+            cycle=cycle, on_progress=on_loot_progress,
+        )
+    elif mode_key.startswith("daily."):
+        ev_name = daily_event_arg or mode_key.split(".", 1)[1]
+        port = DailyHost(host, ev_name, options=dict(daily_options or {}), preview=preview)
+        raw_job = DailyJob(mode_key, host.gateway, host.clock, port, preview=preview, journal=host.journal)
+    else:
+        raise ValueError(f"unsupported bridged mode: {mode_key}")
+    return port, raw_job, loot_meta
 
 
 def execute_bridged_job(context, root: Path, *, mode_key: str, module_label: str, preview: bool,
@@ -262,6 +318,7 @@ def execute_bridged_job(context, root: Path, *, mode_key: str, module_label: str
                         selection_options: Mapping[str, Any] | None = None,
                         daily_options: Mapping[str, Any] | None = None, daily_event_arg: str | None = None,
                         allow_weak: bool = True, cycle: Any = None, require_post_lobby: bool = False,
+                        on_loot_progress: Callable[..., Any] | None = None,
                         emit_log: Callable[[str], None] | None = None) -> BridgeSummary:
     """Run one registered mode through ``Host`` + ``Campaign`` with unified telemetry."""
     bundle_root, data_root = session_roots(context, Path(root))
@@ -275,39 +332,13 @@ def execute_bridged_job(context, root: Path, *, mode_key: str, module_label: str
         from ..runtime_config import load_resolved_strategies
 
         strategies = load_resolved_strategies(bundle_root, data_root)
-    before_launch = None
-    if cycle is not None and not preview and (mode_key == "classic" or mode_key.startswith("series.")):
-        ev_key = "classic" if mode_key == "classic" else mode_key.split(".", 1)[1]
-        before_launch, _ = make_cycle_hooks(cycle, host, ev_key)
-        require_post_lobby = True
-    port: Any = None
-
-    if mode_key == "classic":
-        port = ClassicHost(host, strategies, strategy=strategy_override,
-                           selection_options=dict(selection_options or {}))
-        raw_job = MultiplayerJob(host.gateway, host.clock, port, goal, name="classic", series=CLASSIC,
-                                 preview=preview, protect=protect_rating, before_launch=before_launch,
-                                 on_settled=port.advance_fuel, require_post_lobby=require_post_lobby,
-                                 journal=host.journal)
-    elif mode_key.startswith("series."):
-        series_name = mode_key.split(".", 1)[1]
-        ev = SERIES[series_name]
-        has_goal = bool(goal.milestone or goal.rating or goal.leagues)
-        eff_goal = goal if (has_goal or not use_default_series_goal) else Goal(milestone=LIMITS[ev])
-        stop_cap = bool(eff_goal.milestone or getattr(context, "mp_single_trial", None))
-        port = SeriesHost(host, strategies, event=ev, allow_weak=allow_weak, stop_at_limit=stop_cap)
-        raw_job = MultiplayerJob(host.gateway, host.clock, port, eff_goal, name=mode_key, series=ev.value,
-                                 preview=preview, protect=protect_rating, before_launch=before_launch,
-                                 require_post_lobby=require_post_lobby, journal=host.journal)
-    elif mode_key == "daily.loot":
-        port = LootHost(host, strategies, options=dict(daily_options or {}))
-        raw_job = LootJob(host.gateway, host.clock, port, name=mode_key, preview=preview, journal=host.journal)
-    elif mode_key.startswith("daily."):
-        ev_name = daily_event_arg or mode_key.split(".", 1)[1]
-        port = DailyHost(host, ev_name, options=dict(daily_options or {}), preview=preview)
-        raw_job = DailyJob(mode_key, host.gateway, host.clock, port, preview=preview, journal=host.journal)
-    else:
-        raise ValueError(f"unsupported bridged mode: {mode_key}")
+    port, raw_job, loot_meta = _build_mode_job(
+        context, host, strategies, mode_key=mode_key, preview=preview, goal=goal,
+        use_default_series_goal=use_default_series_goal, protect_rating=protect_rating,
+        strategy_override=strategy_override, selection_options=selection_options,
+        daily_options=daily_options, daily_event_arg=daily_event_arg, allow_weak=allow_weak,
+        cycle=cycle, require_post_lobby=require_post_lobby, on_loot_progress=on_loot_progress,
+    )
 
     bounded = _BoundedJob(raw_job, host.ledger, max_rounds=(1 if preview else max_rounds),
                           wait_when_parked=wait_when_parked, mirror=mirror)
@@ -343,6 +374,7 @@ def execute_bridged_job(context, root: Path, *, mode_key: str, module_label: str
         facts=dict(bounded.terminal_facts),
         engine_dir=str(host.folder.relative_to(data_root).as_posix()) if host.folder.is_relative_to(data_root) else str(host.folder),
         port_error=dict(getattr(port, "last_error_facts", None) or {}),
+        loot_meta=loot_meta,
     )
 
 
@@ -507,18 +539,7 @@ def run_android_bridged_task(session, task_id: str, opts: Mapping[str, Any], sta
             evidence_fn=selection_evidence, result_cls=result_cls,
         )
     elif task_id == "daily_loot":
-        mode = str(opts.get("mode", "select")).strip().lower()
-        live = mode == "race"
-        rounds = int(opts.get("rounds", 1))
-        max_rounds = (None if rounds == -1 else rounds) if live else 1
-        label = "车辆战利品"
-        summary = execute_bridged_job(
-            session.context, session.storage.bundle_root, mode_key="daily.loot", module_label=label,
-            preview=not live, max_rounds=max_rounds, wait_when_parked=False,
-            hours=2.0 if max_rounds is None else max(0.5, max_rounds * 0.25),
-            conflict=conflict, daily_options={"track": str(opts.get("track", "自动识别") or "自动识别")},
-            daily_event_arg="loot", emit_log=session._emit_log,
-        )
+        return run_android_loot_task(session, opts, started, conflict, execute_bridged_job, result_cls)
     else:
         ev = str(opts.get("event", "D"))
         live = opts.get("mode", "preview") == "race"

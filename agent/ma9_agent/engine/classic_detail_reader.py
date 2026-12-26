@@ -1,0 +1,292 @@
+"""Shared semantic guard, session-wide rejection keys, and 1-pass ROI detail reader for Classic.
+
+Extracted out of ``mp_car_selection.py`` so legacy car selection stays strictly shrink-only
+while sharing ``engine/page_rois.py`` (`detail` anchor ROI bundle) and ``detail_fuel_italic.py``
+(Y700 16:10 italic-slash ``7/7`` -> ``717`` verification) with zero ``maa`` imports.
+"""
+from __future__ import annotations
+
+from typing import Any, Callable, Mapping, Sequence
+
+import numpy as np
+
+from .. import ocr_regions
+from ..button_frames import play_pulse
+from ..common_popups import is_modal_top_bar_dimmed
+from ..detail_fuel_italic import detail_fuel_or_italic_rows
+from ..models import League
+from ..mp_card_screen import _norm_car_key, is_blueprint_modal_open
+from ..mp_classic_screen import (
+    MPDetailStatus,
+    MP_DETAIL_PLAY_BTN_ROI_720P,
+    detail_label_state,
+    read_mp_detail_status,
+    selected_league,
+)
+from ..mp_detail_match import detail_identity, detail_score_field, performance_gate, position_title
+from ..popup_recognition import classify_common_popup
+from ..viewport import full_frame_roi, layout_of_frame
+from .page_rois import DEFAULT_ROI_PROVIDER, read_roi_batch
+
+
+def is_same_list_semantic(
+    frame: np.ndarray,
+    expected_league: League | None,
+    *,
+    is_dimmed_fn: Callable[[np.ndarray], bool] = is_modal_top_bar_dimmed,
+) -> bool:
+    """Lightweight semantic list confirmation immune to 3D card animation jitter."""
+    if expected_league is not None and selected_league(frame) != expected_league:
+        return False
+    if is_blueprint_modal_open(frame, bgr=True):
+        return False
+    if frame is not None and getattr(frame, "ndim", 0) == 3 and frame.shape[0] >= 50 and frame.shape[1] >= 260:
+        strip = frame[:50, -260:-130]
+        if int((strip.max(axis=(0, 1)) - strip.min(axis=(0, 1))).max()) > 15 and is_dimmed_fn(frame):
+            return False
+    return True
+
+
+def is_rejected_card(card: Any, rejected_keys: set[tuple[str, int | None]]) -> bool:
+    """Return True when ``card`` matches any vehicle already rejected during this session."""
+    if not rejected_keys:
+        return False
+    title_key = _norm_car_key(getattr(card, "vehicle_title", None))
+    if not title_key:
+        return False
+    return (title_key, getattr(card, "rating", None)) in rejected_keys
+
+
+def record_rejected_card(
+    card: Any,
+    rejected_keys: set[tuple[str, int | None]],
+    *,
+    initial_title: str | None = None,
+) -> None:
+    """Persist rejected vehicle keys across fast-reuse, ordered search, and main sweeps."""
+    rating = getattr(card, "rating", None)
+    for raw in (getattr(card, "vehicle_title", None), initial_title):
+        key = _norm_car_key(raw)
+        if key:
+            rejected_keys.add((key, rating))
+
+
+def is_play_button_pulsing(frame: np.ndarray, det: MPDetailStatus) -> bool:
+    """Return True when the Start button is at or passing through its bright white-lime pulse."""
+    if frame is None or not hasattr(frame, "shape"):
+        return False
+    px, py, pw, ph = layout_of_frame(frame).roi_xywh_to_canvas(
+        MP_DETAIL_PLAY_BTN_ROI_720P, "right", v_anchor="bottom"
+    )
+    cx, cy = px + pw // 2, py + ph // 2
+    if play_pulse(frame, (cx, cy)):
+        return True
+    patch = frame[max(0, cy - 15):min(frame.shape[0], cy + 15), max(0, cx - 54):min(frame.shape[1], cx + 54)]
+    if patch.size == 0:
+        return False
+    b, g, r = (patch[:, :, i].astype(float) for i in range(3))
+    on_the_way = (b >= 26) & (b < 230) & (g >= 238) & (np.abs(r - 195 - (b - 18) * 60 / 237) <= 12)
+    return bool(det.play_button_text and on_the_way.size and float(on_the_way.mean()) >= 0.35)
+
+
+def read_detail_roi_words(
+    context: Any,
+    frame: np.ndarray,
+    ocr_fn: Callable[..., list],
+    *,
+    read_batch: Callable[[np.ndarray, Sequence[tuple[int, int, int, int]]], list[dict]] | None = None,
+) -> list[dict]:
+    """Read title, stats, score, fuel, TouchDrive, Start, wallet, and modal guard in 1 ROI pass."""
+    if read_batch is not None:
+        rects = DEFAULT_ROI_PROVIDER.rois_for("detail", frame)
+        if rects:
+            return list(read_batch(frame, rects) or ())
+    return list(ocr_fn(context, frame, ocr_regions.on_frame(frame, ocr_regions.DETAIL)) or ())
+
+
+def poll_classic_detail(
+    context: Any,
+    initial_frame: np.ndarray,
+    *,
+    capture_fn: Callable[[Any], np.ndarray],
+    ocr_fn: Callable[..., list],
+    sleep: Callable[[float], None],
+    require_verified_fuel: bool,
+    is_stopping: Callable[[Any], bool],
+    read_batch: Callable[[np.ndarray, Sequence[tuple[int, int, int, int]]], list[dict]] | None = None,
+) -> tuple[np.ndarray, list[dict], MPDetailStatus, bool]:
+    """Poll 3D car-detail fade-in with 1-pass ROI bundle + shared italic-slash fuel fallback."""
+    det_frame = initial_frame
+    det_words: list[dict] = []
+    det = MPDetailStatus(False, None, False, None, None, None, None, False)
+    quick_recheck = False
+    for wait_idx in range(7):
+        if is_stopping(context):
+            return det_frame, det_words, det, True
+        sleep(0.40 if wait_idx == 0 else (0.14 if quick_recheck else 0.30))
+        quick_recheck = False
+        det_frame = capture_fn(context)
+        if is_blueprint_modal_open(det_frame, bgr=True):
+            break
+        if selected_league(det_frame) is not None and wait_idx < 3:
+            continue
+        det_words = read_detail_roi_words(context, det_frame, ocr_fn, read_batch=read_batch)
+        det = read_mp_detail_status(
+            det_frame, det_words, bgr=True, require_verified_fuel=require_verified_fuel,
+        )
+        pulse = (not det.play_button_lit) and is_play_button_pulsing(det_frame, det)
+        if det.fuel_cur is None and not det.blocked_reason:
+            fuel = detail_fuel_or_italic_rows(
+                det_frame, det_words, det, lambda roi: ocr_fn(context, det_frame, roi), pulse=pulse,
+            )
+            if fuel:
+                det_words = [*det_words, *fuel]
+                det = read_mp_detail_status(det_frame, det_words, require_verified_fuel=True)
+        if det.playable:
+            break
+        if det.blocked_by_star_up_or_unlock and not str(det.blocked_reason or "").startswith("currency_guard:"):
+            break
+        if (not det.blocked_reason and det.fuel_cur and det.touchdrive_on is True
+                and (pulse or detail_label_state(det_frame, det_words, det.play_button_text) == "fragment"
+                     or (det.play_button_lit and not det.play_button_text))):
+            quick_recheck = wait_idx < 3
+            continue
+        if wait_idx >= 3 and (
+            det.blocked_by_star_up_or_unlock
+            or (det.fuel_cur is not None and det.fuel_cur == 0)
+            or (det.play_button_lit and det.touchdrive_on is not None)
+        ):
+            break
+    return det_frame, det_words, det, False
+
+
+def _score_gate_for_words(
+    frame: np.ndarray,
+    words: Sequence[Mapping[str, Any]],
+    card: Any,
+    rank_catalog: Any,
+    slot_model: str | None,
+    detail_identity_fn: Callable[..., Any] = detail_identity,
+) -> tuple[str, int | None, dict[str, Any]]:
+    names, rank = detail_identity_fn(words, frame=frame)
+    title = position_title(words) if slot_model else " ".join(t for _, _, t in sorted(names))
+    initial_title = _norm_car_key(title)
+    perf = performance_gate(rank_catalog, title, rank)
+    return initial_title, rank, perf
+
+
+def _is_cap_only_score(
+    frame: np.ndarray,
+    words: Sequence[Mapping[str, Any]],
+    card: Any,
+    slot_model: str | None,
+    initial_title: str,
+    rank: int | None,
+    performance: Mapping[str, Any],
+) -> bool:
+    return bool(
+        not slot_model and card.rating and rank and card.rating < rank
+        and not performance["reason"] and rank == performance.get("max_rank")
+        and initial_title == performance["model"]
+        and detail_score_field(frame, words) == (rank,)
+    )
+
+
+def _popup_guard_payload(card: Any, overlay: Any, attempts: list[dict[str, Any]]) -> dict[str, Any]:
+    return dict(
+        status="detail_popup_guard", starts_race=False, attempts=attempts,
+        card=card.to_dict(), popup=overlay.kind.value, popup_reason=overlay.reason,
+    )
+
+
+def _resolve_unknown_max(
+    card: Any,
+    slot_model: str | None,
+    rank_catalog: Any,
+    rank: int | None,
+    performance: dict[str, Any],
+) -> dict[str, Any]:
+    if not slot_model and performance["reason"] == "unknown_max_rank" and rank and card.rating == rank:
+        return performance_gate(rank_catalog, card.vehicle_title, rank)
+    return performance
+
+
+def verify_classic_detail_identity(
+    context: Any,
+    card: Any,
+    det_frame: np.ndarray,
+    det_words: list[dict],
+    *,
+    rank_catalog: Any,
+    slot_model: str | None,
+    league_label: str,
+    capture_fn: Callable[[Any], np.ndarray],
+    ocr_fn: Callable[..., list],
+    sleep: Callable[[float], None],
+    is_stopping: Callable[[Any], bool],
+    attempts: list[dict[str, Any]],
+    detail_identity_fn: Callable[..., Any] = detail_identity,
+    read_batch: Callable[[np.ndarray, Sequence[tuple[int, int, int, int]]], list[dict]] | None = None,
+) -> tuple[np.ndarray, list[dict], str | None, int | None, dict[str, Any] | None, dict[str, Any] | str | None]:
+    """Verify car title, rating, and popups reusing ``det_words`` before any fallback OCR."""
+    fresh, full_words = det_frame, det_words
+    initial_title: str | None = None
+    rank: int | None = None
+    performance: dict[str, Any] | None = None
+    pending_cap: tuple[str, int] | None = None
+    start_idx = 0
+    use_full = read_batch is None
+
+    if not slot_model:
+        if overlay := classify_common_popup(full_words, frame=fresh, allow_settlement=True):
+            return fresh, full_words, None, None, None, _popup_guard_payload(card, overlay, attempts)
+        initial_title, rank, performance = _score_gate_for_words(
+            fresh, full_words, card, rank_catalog, slot_model, detail_identity_fn,
+        )
+        cap_only = _is_cap_only_score(fresh, full_words, card, slot_model, initial_title, rank, performance)
+        performance = _resolve_unknown_max(card, slot_model, rank_catalog, rank, performance)
+        if rank is not None and not cap_only and performance["reason"] not in ("unknown_max_rank", "rating_unverified"):
+            return fresh, full_words, initial_title, rank, performance, None
+        if cap_only and rank is not None:
+            pending_cap = (initial_title, rank)
+            start_idx = 1
+            sleep(0.2)
+        elif rank is None and not initial_title:
+            use_full = True
+
+    for rank_read in range(start_idx, 3):
+        if is_stopping(context):
+            return fresh, full_words, initial_title, rank, performance, "stopped"
+        fresh = capture_fn(context)
+        full_words = (
+            list(ocr_fn(context, fresh, full_frame_roi(fresh)) or ())
+            if use_full else read_detail_roi_words(context, fresh, ocr_fn, read_batch=read_batch)
+        )
+        if overlay := classify_common_popup(full_words, frame=fresh, allow_settlement=True):
+            return fresh, full_words, initial_title, rank, performance, _popup_guard_payload(card, overlay, attempts)
+        initial_title, rank, performance = _score_gate_for_words(
+            fresh, full_words, card, rank_catalog, slot_model, detail_identity_fn,
+        )
+        if rank_read == 0 and _is_cap_only_score(fresh, full_words, card, slot_model, initial_title, rank, performance):
+            pending_cap = (initial_title, rank)
+            sleep(0.2)
+            continue
+        if pending_cap:
+            if (initial_title != pending_cap[0] or rank != card.rating
+                    or detail_score_field(fresh, full_words) != (card.rating, pending_cap[1])
+                    or performance.get("model") != initial_title):
+                return fresh, full_words, initial_title, rank, performance, dict(
+                    status="position_detail_changed", starts_race=False, attempts=attempts,
+                    card=card.to_dict(), league=league_label,
+                )
+            if rank_read < 2:
+                sleep(0.16)
+                continue
+            performance["cap_rechecked"] = True
+        performance = _resolve_unknown_max(card, slot_model, rank_catalog, rank, performance)
+        if performance["reason"] not in ("unknown_max_rank", "rating_unverified"):
+            break
+        use_full = True
+        if rank_read < 2:
+            sleep(0.12 if rank and rank >= 1000 and rank == card.rating else 0.2)
+    return fresh, full_words, initial_title, rank, performance, None
