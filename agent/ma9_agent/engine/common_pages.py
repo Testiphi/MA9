@@ -255,7 +255,8 @@ def standings(obs: Observation):
 
 
 def solo_result(obs: Observation):
-    if "比赛结果" not in obs.text or "用时" not in obs.text or obs.once(_result).standings or obs.once(_hud):
+    has_hdr = "比赛结果" in obs.text or ("你的用时" in obs.text and "车名" in obs.text and "隐藏" in obs.text)
+    if not has_hdr or "用时" not in obs.text or obs.once(_result).standings or obs.once(_hud):
         return None
     button = _continue(obs)
     return PageRead((), obs.once(_result).values, {"继续": button} if button else {})

@@ -255,6 +255,19 @@ class UltrawideTdHudAndPureA11yTests(unittest.TestCase):
         st_off = read_mp_detail_status(f_td_off, ())
         self.assertIs(st_off.touchdrive_on, False)
 
+        # 5. solo_result remains recognizable even when the floating pill occludes '比赛结果'
+        from ma9_agent.engine.common_pages import solo_result
+        f_solo = np.full((720, 1600, 3), 25, dtype=np.uint8)
+        solo_rows = (
+            dict(text="你的用时 00:27:833", confidence=0.98, box=[290, 140, 310, 36]),
+            dict(text="车名", confidence=0.99, box=[680, 200, 60, 24]),
+            dict(text="隐藏", confidence=0.99, box=[260, 610, 80, 38]),
+            dict(text="继续", confidence=0.99, box=[1275, 615, 78, 42]),
+        )
+        sr = solo_result(Observation(1, 0.0, f_solo, solo_rows))
+        self.assertIsNotNone(sr)
+        self.assertIn("继续", sr.controls)
+
 
 if __name__ == "__main__":
     unittest.main()

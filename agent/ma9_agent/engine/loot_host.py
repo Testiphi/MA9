@@ -266,7 +266,10 @@ class LootHost:
             )
         finally:
             self._overlay.restore()
-        self.host.journal("race", status=done.status, reason=done.stop_reason, progress=done.accepted_progress)
+        self.host.journal(
+            "race", status=done.status, reason=done.stop_reason, progress=done.accepted_progress,
+            fired=getattr(done, "fired_actions", 0), takeover=getattr(done, "fallback_takeover_triggered", False),
+        )
         if done.status == "stopped":
             raise Stopped
         return Drive.FINISHED if done.status == "finished_race" else Drive.LOST
