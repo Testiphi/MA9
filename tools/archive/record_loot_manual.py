@@ -3,7 +3,7 @@ from pathlib import Path
 import sys,time,threading,subprocess,json,re
 from maa.controller import AdbController
 from maa.tasker import Tasker
-root=Path(__file__).resolve().parents[1]
+root=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(root/"agent"))
 from ma9_agent.td_hud_reader import TDHudReader, resolve_progress_template_path
 from ma9_agent.training_tape import TrainingTape

@@ -3,11 +3,13 @@ import hashlib
 import json
 import re
 from pathlib import Path
+import sys
 from PIL import Image
-from import_vehicle_data import key
-from check_daily_navigation import hit, read_image
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+from import_vehicle_data import key  # noqa: E402
+from check_daily_navigation import hit, read_image  # noqa: E402
 
 
 def main():

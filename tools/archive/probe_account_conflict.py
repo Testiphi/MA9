@@ -10,12 +10,11 @@ from pathlib import Path
 from maa.resource import Resource
 from maa.tasker import Tasker
 
-from probe_duel_vehicle_selection import SavedImageController
-from probe_vehicle_fields import read_image, recognize_roi
-
-
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "agent"))
+from probe_duel_vehicle_selection import SavedImageController  # noqa: E402
+from probe_vehicle_fields import read_image, recognize_roi  # noqa: E402
 from ma9_agent.account_conflict import account_conflict_from_ocr  # noqa: E402
 from ma9_agent.duel_vehicle_screen import normalize  # noqa: E402
 
