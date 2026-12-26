@@ -449,8 +449,8 @@ class TwoTierObserverAndDailyNoiseTests(unittest.TestCase):
                 rule_box = _project_box([80, 148, 120, 30], layout, "left", "top")
                 blue_box = _project_box([700, 18, 92, 24], layout, "right", "top")
                 coin_box = _project_box([870, 18, 118, 24], layout, "right", "top")
-                # Corner tile-artwork hallucinated '¥' (sits in card art at x=190, y=470 — outside header/CTA/modal!).
-                corner_yen_box = _project_box([190, 470, 26, 26], layout, "left", "center")
+                # Corner tile-artwork hallucinated '¥' (sits in card art at x=190, y=550 — below ticket strip, above CTA!).
+                corner_yen_box = _project_box([190, 550, 26, 26], layout, "left", "bottom")
                 full_rows = (
                     {"text": "每日车辆战利品", "confidence": 0.99, "box": title_box},
                     {"text": "活动规则", "confidence": 0.99, "box": rule_box},

@@ -72,6 +72,8 @@ def make_loot_cycle_hooks(
             return "cycle_target_reached"
         if cycle.expired():
             return "cycle_deadline"
+        if getattr(cycle, "active_start", None) is not None or getattr(cycle, "suspected_start", False):
+            return "cycle_unsettled_start"
         if not cycle.authorize_loot(tuple(balance), state["settled"]):
             return "cycle_deadline"
         if state["first_wallet"] is None:
@@ -253,6 +255,10 @@ def format_android_loot_result(
     if limit_reason == "cycle_emergency_stop":
         return result_cls(False, "daily_loot", "safety_stopped", f"{label} · 轮转触发急停，未发车",
                           "cycle_emergency_stop", elapsed, payload)
+    if limit_reason == "cycle_unsettled_start":
+        payload["suspected_start"] = True
+        return result_cls(False, "daily_loot", "safety_stopped", f"{label} · 前局发车未核账闭环，安全停机",
+                          "cycle_unsettled_start", elapsed, payload)
     if not live and term == "preview" and summary.starts_sent == 0 and payload.get("loot_selection"):
         return result_cls(True, "daily_loot", "completed", f"{label} · 状态机预演完成，未发车", None, elapsed, payload)
     if live and not has_unresolved and summary.booked_rounds > 0:

@@ -899,6 +899,131 @@ class ClassicSelectionDedupAndItalicFuelTests(unittest.TestCase):
                 self.assertIsNotNone(read)
                 self.assertNotIn("战利品卡片", read.controls)
 
+    def test_rewards_trims_yellow_coin_icon_bleed_and_offer_preserves_rewards_coins(self):
+        from ma9_agent.engine.evidence import Observation
+        from ma9_agent.engine.mp_flow import RESULTS
+        from ma9_agent.engine.page_rois import DEFAULT_ROI_PROVIDER
+
+        # 1) _RESULT_COINS_ROI covers Y700 16:10 total coins (75..285, 620..682) with 0 clipping and ratio <= 0.255.
+        frame = np.zeros((802, 1280, 3), dtype=np.uint8)
+        self.assertLessEqual(DEFAULT_ROI_PROVIDER.pixel_ratio("rewards", frame), 0.255)
+        self.assertLessEqual(DEFAULT_ROI_PROVIDER.pixel_ratio("rewards", np.zeros((720, 1280, 3), dtype=np.uint8)), 0.255)
+        coins_roi = next(r for r in DEFAULT_ROI_PROVIDER.rois_for("rewards", frame) if r[0] < 100 and r[1] > 400)
+        self.assertLessEqual(coins_roi[0], 75)
+        self.assertGreaterEqual(coins_roi[2], 285)
+        self.assertGreaterEqual(coins_roi[3], 685)
+
+        # 2) Paint yellow coin icon at x=75..108 bleeding into OCR box [105, 622, 140, 55] ("14,200").
+        frame[630:664, 75:109] = (30, 195, 245)
+        rows = (
+            {"text": "第1", "confidence": 0.999, "box": [37, 45, 178, 113]},
+            {"text": "比赛奖励", "confidence": 0.999, "box": [286, 54, 159, 51]},
+            {"text": "总金币", "confidence": 0.997, "box": [71, 572, 103, 41]},
+            {"text": "14,200", "confidence": 0.88, "box": [105, 622, 140, 55]},
+            {"text": "继续", "confidence": 0.999, "box": [1026, 718, 56, 32]},
+        )
+        line_calls: list[tuple[tuple, str]] = []
+
+        def fake_line(_f, roi, *, model=""):
+            line_calls.append((roi, model))
+            return [{"text": "4,200", "confidence": 0.9993, "box": list(roi)}]
+
+        pr = rewards(Observation(1, 1.0, frame, rows), read_line=fake_line)
+        self.assertIsNotNone(pr)
+        self.assertEqual(pr.facts["coins_earned"], 4200)
+        self.assertEqual(len(line_calls), 1)
+        self.assertGreaterEqual(line_calls[0][0][0], 110)
+        self.assertEqual(line_calls[0][1], "english_v4")
+
+        # 3) Declining triple-offer must not overwrite coins_earned already captured on rewards.
+        memo = SimpleNamespace(result={"coins_earned": 4200})
+        run = SimpleNamespace(race=object(), memo=memo, saw=lambda *_: None)
+        RESULTS["offer"](run, SimpleNamespace(facts={"coins_earned": 12600, "finish_rank": 1}))
+        self.assertEqual(memo.result["coins_earned"], 4200)
+        self.assertEqual(memo.result["finish_rank"], 1)
+
+    def test_loot_cycle_bridge_vetoes_launch_when_previous_start_uncredited(self):
+        from ma9_agent.engine.cycle_bridge import format_android_mp_result, make_cycle_hooks
+
+        with TemporaryDirectory() as tmp:
+            ledger = StartLedger(Path(tmp) / "starts.jsonl", lambda: 100.0)
+            dummy_host = SimpleNamespace(ledger=ledger, start_tap_wrapper=None)
+            cycle = SimpleNamespace(
+                emergency_reason=None,
+                active_start={"wallet": (116909, 910813), "index": 1},
+                suspected_start=False,
+                expired=lambda: False,
+                authorize_loot=lambda *_: (_ for _ in ()).throw(AssertionError("must not authorize over active_start")),
+                authorize_mp=lambda *_: (_ for _ in ()).throw(AssertionError("must not authorize_mp over active_start")),
+            )
+            before_launch, _, meta = make_loot_cycle_hooks(cycle, dummy_host, session_id="s-1")
+            self.assertEqual(before_launch({}, None, {}, (116909, 915013)), "cycle_unsettled_start")
+            mp_before, _ = make_cycle_hooks(cycle, dummy_host, "trial")
+            self.assertEqual(mp_before({}, SimpleNamespace(facts={}), {}, (116909, 915013)), "cycle_unsettled_start")
+
+            # Formatting cycle_unsettled_start must safety-stop (ok=False), NEVER clean-skip.
+            sess = SimpleNamespace(storage=SimpleNamespace(data_root=Path(tmp)), _emit_log=lambda *_: None)
+            summary = BridgeSummary(
+                ok=False, status_code="cycle_withheld", terminal="cycle_withheld",
+                booked_rounds=0, booked_coins=0, starts_sent=0,
+                report=Report("finished", "cycle_withheld", {}, 1.0),
+                facts={"phase": "cycle_unsettled_start"}, engine_dir="debug/engine", loot_meta=meta,
+            )
+            res_loot = format_android_loot_result(
+                sess, "车辆战利品", live=True, rounds=2, started=0.0,
+                summary=summary, result_cls=AndroidTaskResult,
+            )
+            self.assertFalse(res_loot.ok)
+            self.assertEqual((res_loot.status, res_loot.stop_reason), ("safety_stopped", "cycle_unsettled_start"))
+            self.assertTrue(res_loot.report.get("suspected_start"))
+
+            res_mp = format_android_mp_result(
+                sess, "trial", "多人中", live=True, started=0.0, summary=summary,
+                port_error={}, cycle=cycle, pilot=None, evidence_fn=lambda *_: {}, result_cls=AndroidTaskResult,
+            )
+            self.assertFalse(res_mp.ok)
+            self.assertEqual((res_mp.status, res_mp.stop_reason), ("safety_stopped", "cycle_unsettled_start"))
+            self.assertTrue(res_mp.report.get("suspected_start"))
+
+    def test_daily_gallery_ticket_band_and_observer_series_no_menu_pingpong(self):
+        from ma9_agent.engine.common_pages import build_common_page_pack
+        from ma9_agent.engine.gateway import Observer
+        from ma9_agent.engine.mp_pages import build_multiplayer_page_pack
+        from ma9_agent.engine.page_pack import compose_page_packs
+        from ma9_agent.engine.page_rois import DEFAULT_ROI_PROVIDER
+        from ma9_agent.mp_event_pool import Event
+        from engine_kit import VirtualClock
+        from test_mp_event_runtime import intro
+
+        # 1) daily_gallery L1 ROI covers Y700 16:10 ticket bar (y=534..597) and series ROI widens rating/tabs.
+        y700 = np.zeros((802, 1280, 3), dtype=np.uint8)
+        g_rects = DEFAULT_ROI_PROVIDER.rois_for("daily_gallery", y700)
+        self.assertTrue(any(l <= 20 and r >= 1260 and t <= 537 and b >= 567 for l, t, r, b in g_rects), g_rects)
+        s_rects = DEFAULT_ROI_PROVIDER.rois_for("series", y700)
+        self.assertTrue(any(l <= 56 and t <= 272 and b >= 354 for l, t, r, b in s_rects), s_rects)
+        self.assertTrue(any(r >= 750 and b >= 760 for l, t, r, b in s_rects), s_rects)
+        self.assertLessEqual(DEFAULT_ROI_PROVIDER.pixel_ratio("series", np.zeros((720, 1280, 3), dtype=np.uint8)), 0.32)
+
+        # 2) Hinted concrete page 'series' degrading to covered fallback 'menu' on L1 must immediately escalate to L2.
+        s_frame, s_rows = intro(Event.TRIAL, 40, True)
+        s_frame = s_frame.copy()
+        s_frame[:48, :58] = 255  # top-left back arrow so menu fallback matches when series title drops
+        for ax, ay in ((32, 28), (42, 16), (42, 40)):
+            s_frame[ay:ay + 4, ax:ax + 4] = 0
+        cat = compose_page_packs(build_common_page_pack(), build_multiplayer_page_pack())
+        clock = VirtualClock()
+        obs = Observer(
+            lambda: s_frame,
+            lambda _f: list(s_rows),  # L2 full-frame sees real 'series'
+            cat, clock, lambda: False,
+            # L1 ROI simulates missing series title so only generic 'menu' matches on L1.
+            roi=lambda _f, _roi: [{"text": "116,909+", "confidence": 0.99, "box": [700, 18, 92, 24]}],
+            roi_provider=DEFAULT_ROI_PROVIDER,
+        )
+        obs.hint_page("series")
+        seen = obs.look()
+        self.assertEqual((seen.page, obs.last_roi_mode, obs.full_ocr_calls), ("series", "full", 1))
+
 
 if __name__ == "__main__":
     unittest.main()

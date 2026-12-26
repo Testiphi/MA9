@@ -83,7 +83,7 @@ _TABS_ROI = AnchorRoi("bottom_tabs", (92, 634, 1258, 708), "center", "bottom")
 _CONTINUE_ROI = AnchorRoi("continue_btn", (940, 608, 1245, 694), "right", "bottom")
 _START_ROI = AnchorRoi("start_btn", (988, 610, 1228, 690), "right", "bottom")
 _RESULT_HDR_ROI = AnchorRoi("result_header", (12, 36, 495, 162), "left", "top")
-_RESULT_COINS_ROI = AnchorRoi("result_coins", (52, 464, 222, 576), "left", "bottom")
+_RESULT_COINS_ROI = AnchorRoi("result_coins", (52, 464, 290, 610), "left", "bottom")
 
 
 PAGE_ROI_TABLE: Mapping[str, PageRoiSet] = {
@@ -110,9 +110,9 @@ PAGE_ROI_TABLE: Mapping[str, PageRoiSet] = {
     "series": PageRoiSet("series", (
         WALLET_ROI,
         AnchorRoi("series_header", (45, 76, 465, 216), "left", "top"),
-        AnchorRoi("series_rating", (85, 272, 355, 354), "left", "top"),
+        AnchorRoi("series_rating", (56, 272, 355, 354), "left", "top"),
         AnchorRoi("series_scores", (62, 542, 525, 624), "left", "bottom"),
-        AnchorRoi("series_tabs", (82, 626, 735, 686), "left", "bottom"),
+        AnchorRoi("series_tabs", (82, 626, 750, 686), "left", "bottom"),
         _START_ROI,
     )),
     # Garage car-selection carousels: cover the 2-row car-card text bands (including
@@ -177,6 +177,7 @@ PAGE_ROI_TABLE: Mapping[str, PageRoiSet] = {
         WALLET_ROI,
         AnchorRoi("gallery_title", (48, 64, 670, 326), "left", "top"),
         AnchorRoi("gallery_featured", (1040, 148, 1266, 290), "right", "center"),
+        AnchorRoi("gallery_card_tickets", (8, 454, 1272, 515), "stretch", "bottom"),
         AnchorRoi("gallery_enter", (80, 624, 1200, 704), "stretch", "bottom"),
     )),
     "loot_hub": PageRoiSet("loot_hub", (

@@ -124,6 +124,7 @@ class LootHost:
             return False
         self.host.clock.sleep(1.05)
         after = self.host.gateway.look()
+        self.host.observer.invalidate_cache()
         after_strip = _gallery_strip(after.obs.frame) if after.obs.frame is not None else None
         if before_strip is not None and after_strip is not None and before_strip.shape == after_strip.shape:
             if float(cv2.absdiff(before_strip, after_strip).mean()) < 2.2:

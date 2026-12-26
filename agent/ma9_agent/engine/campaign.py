@@ -302,7 +302,9 @@ class Campaign:
         elif result == "uncredited":
             # One lost result page is noise. Several in a row mean we no longer see results.
             slot.unconfirmed += 1
-            self.journal("uncredited", job=name, reason=outcome.facts.get("reason"))
+            self.journal("uncredited", job=name, reason=outcome.facts.get("reason"),
+                         claimed=outcome.facts.get("coins_earned"),
+                         before=outcome.facts.get("before"), after=outcome.facts.get("after"))
             if slot.unconfirmed >= 3:
                 slot.unconfirmed = 0
                 return self._recover(name, slot, Fault.CLIENT, "results_unconfirmed")

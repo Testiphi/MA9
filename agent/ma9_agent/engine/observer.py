@@ -122,8 +122,9 @@ class Observer:
         seen = self.catalog.read(replace(shot, rows=rows, complete=True, ocr_done=finished))
         if seen.page is not None:
             if (seen.risk.level >= Risk.OFFER or seen.raw.level >= Risk.OFFER
-                    or (seen.spec is not None and seen.spec.modal and not seen.read.controls)):
-                return None  # Immediate L2 safety escalation for purchase/modal verification.
+                    or (seen.spec is not None and seen.spec.modal and not seen.read.controls)
+                    or (not self._is_covered(hint) and self._is_covered(seen.page))):
+                return None  # Immediate L2 safety/fidelity escalation on risk, modal, or covered fallback.
             self.hint_page(seen.page if seen.raw.level < Risk.NOUN else None)
             return seen
         if assess_risk(rows, shot.frame).level >= Risk.OFFER:

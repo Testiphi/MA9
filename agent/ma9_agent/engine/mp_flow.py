@@ -320,12 +320,14 @@ def drive(run):
     return Go("settle" if outcome is Drive.FINISHED else "reconcile")
 
 
-def result(control: str, effect: Effect):
+def result(control: str, effect: Effect, *, overwrite_coins: bool = True):
     """A result page belongs to the open start, because no second one can exist. Without one it is left over from
     an older race, and what it says must not become the receipt of the next."""
     def handle(run, now):
         if run.race:
-            run.memo.result.update({k: v for k, v in now.facts.items() if v is not None})
+            for k, v in now.facts.items():
+                if v is not None and (overwrite_coins or k != "coins_earned" or "coins_earned" not in run.memo.result):
+                    run.memo.result[k] = v
             run.saw(L.FINISHED)
         return Press(control, effect)
     return handle
@@ -397,7 +399,7 @@ def claim_dynamic_reward(run, now):
 
 
 RESULTS = dict(standings=result("继续", Effect.CONTINUE), rewards=result("继续", Effect.CONTINUE),
-               offer=result("错失机会", Effect.DISMISS), receipt=press("继续", Effect.CONTINUE),
+               offer=result("错失机会", Effect.DISMISS, overwrite_coins=False), receipt=press("继续", Effect.CONTINUE),
                promotion=press("领取", Effect.CONTINUE), dynamic_reward=claim_dynamic_reward)
 BUSY = dict(race=busy, matching=busy, loading=busy)
 MENUS = ("home", "hub", "lobby", "series", "garage", "detail")

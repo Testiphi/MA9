@@ -213,6 +213,8 @@ def make_cycle_hooks(cycle: Any, host: Any, event: str) -> tuple[Callable[..., s
 
     def before_launch(lobby: Mapping[str, Any], picked: Selection, detail_facts: Mapping[str, Any],
                       balance: tuple[int, int]) -> str | None:
+        if getattr(cycle, "active_start", None) is not None or getattr(cycle, "suspected_start", False):
+            return "cycle_unsettled_start"
         row, stats = _evidence_row_and_stats(event, lobby, picked.facts, detail_facts, balance)
         return cycle.authorize_mp(event, row, stats)
 
@@ -374,7 +376,10 @@ def format_android_mp_result(session: Any, event: str, label: str, *, live: bool
                           f"{label} · 未发车 · 识别不明（{detail}），已停机待复核",
                           "selection_recognition_uncertain", elapsed, base)
 
-    is_cycle_hold = term == "cycle_withheld" or (term == "withheld" and "cycle_" in str(facts.get("reason")))
+    is_unsettled = term == "cycle_withheld" and str(facts.get("phase") or "") == "cycle_unsettled_start"
+    is_cycle_hold = (not is_unsettled) and (
+        term == "cycle_withheld" or (term == "withheld" and "cycle_" in str(facts.get("reason")))
+    )
     if summary.starts_sent == 0 and (is_cycle_hold or term in ("empty", "closed", "goal")):
         return _format_mp_skip(event, label, sid, term, facts, err_avail, elapsed, base, result_cls)
     if not live and term == "preview" and summary.starts_sent == 0:
@@ -390,9 +395,10 @@ def format_android_mp_result(session: Any, event: str, label: str, *, live: bool
             return result_cls(True, "multiplayer", "skipped", f"{label} · 赛前段位或分数未确认，跳过",
                               None, elapsed, base)
 
-    reason = summary.report.reason or summary.status_code
+    reason = "cycle_unsettled_start" if is_unsettled else (summary.report.reason or summary.status_code)
     starts_file = session.storage.data_root / summary.engine_dir / "starts.jsonl"
-    if summary.starts_sent > 0 or (starts_file.is_file() and UNRESOLVED in starts_file.read_text("utf-8", "ignore")):
+    if (is_unsettled or summary.starts_sent > 0
+            or (starts_file.is_file() and UNRESOLVED in starts_file.read_text("utf-8", "ignore"))):
         base["suspected_start"] = True
     elif not err_avail:
         guard = dict(stage="navigation", cause=reason, result_confirmed=False, race_time_seen=False)
