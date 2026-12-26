@@ -205,6 +205,29 @@ PAGE_ROI_TABLE: Mapping[str, PageRoiSet] = {
         AnchorRoi("loot_hub_tabs", (760, 162, 1160, 260), "right", "top"),
         AnchorRoi("loot_hub_play", (965, 616, 1235, 704), "right", "bottom"),
     )),
+    "condition_event_hub": PageRoiSet("condition_event_hub", (
+        WALLET_ROI,
+        AnchorRoi("cond_header", (32, 108, 988, 182), "left", "top"),
+        AnchorRoi("cond_tickets", (1015, 76, 1265, 168), "right", "top"),
+        AnchorRoi("cond_cards_band", (20, 450, 1260, 622), "stretch", "center"),
+        AnchorRoi("cond_play", (955, 610, 1250, 708), "right", "bottom"),
+    )),
+    "daily_hunt_hub": PageRoiSet("daily_hunt_hub", (
+        WALLET_ROI,
+        AnchorRoi("hunt_header", (32, 108, 988, 182), "left", "top"),
+        AnchorRoi("hunt_tickets", (1015, 76, 1265, 168), "right", "top"),
+        AnchorRoi("hunt_solo_tab", (960, 165, 1180, 235), "right", "top"),
+        AnchorRoi("hunt_cards_band", (24, 260, 920, 575), "stretch", "center"),
+        AnchorRoi("hunt_play", (955, 610, 1250, 708), "right", "bottom"),
+    )),
+    "daily_event_garage": PageRoiSet("daily_event_garage", (
+        WALLET_ROI,
+        AnchorRoi("ev_garage_header", (65, 68, 360, 146), "left", "top"),
+        AnchorRoi("ev_garage_r0_top", (8, 180, 1272, 260), "stretch", "center"),
+        AnchorRoi("ev_garage_r0_bot", (8, 286, 1272, 428), "stretch", "center"),
+        AnchorRoi("ev_garage_r1_top", (8, 428, 1272, 512), "stretch", "center"),
+        AnchorRoi("ev_garage_r1_bot", (8, 532, 1272, 684), "stretch", "center"),
+    )),
 }
 
 

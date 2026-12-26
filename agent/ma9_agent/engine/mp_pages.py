@@ -324,8 +324,16 @@ def detail(obs: Observation, *, root: Path | None = None, read_line=None, read_p
                  score=score, figures=figures, price=price, tickets=ticket_cnt, playable=playable,
                  blocked=seen.blocked_reason, pulse=bool(usable and not playable and _pulsing(obs.frame, start)))
     offered = playable and not price and start.label in ("开始", "开始比赛", "PLAY")
-    return PageRead((seen.fuel_cur, seen.fuel_max, seen.touchdrive_on, score, figures, price), facts,
-                    {**_back(obs), **({"发车": start} if offered else {})})
+    ticket_offered = (
+        playable and price in (1, 2) and type(ticket_cnt) is int and ticket_cnt >= price
+        and start.label in ("开始", "开始比赛", "PLAY")
+    )
+    controls = {**_back(obs)}
+    if offered:
+        controls["发车"] = start
+    elif ticket_offered:
+        controls["票券发车"] = start
+    return PageRead((seen.fuel_cur, seen.fuel_max, seen.touchdrive_on, score, figures, price), facts, controls)
 
 
 def build_car_detail_page_pack(root: Path | None = None, read_line=None, read_part=None) -> PagePack:
