@@ -479,6 +479,27 @@ class TwoTierObserverAndDailyNoiseTests(unittest.TestCase):
                     self.assertTrue(res.dispatched, res)
                     self.assertEqual(len(taps), 1)
 
+    def test_daily_gallery_featured_and_loot_hub_club_tabs_stay_inside_l1_rois(self):
+        """Real 16:9/16:10/20:9 daily_gallery '精选奖励' and loot_hub '俱乐部奖励' must never drop off L1 ROI."""
+        for label, shape in (("16:9", (720, 1280, 3)), ("16:10", (802, 1280, 3)), ("20:9", (720, 1600, 3))):
+            frame = np.zeros(shape, dtype=np.uint8)
+            layout = layout_of_frame(frame)
+            feat = _project_box([1144, 217, 93, 27], layout, "right", "center")
+            g_rects = DEFAULT_ROI_PROVIDER.rois_for("daily_gallery", frame)
+            self.assertTrue(
+                any(l <= feat[0] and t <= feat[1] and r >= feat[0] + feat[2] and b >= feat[1] + feat[3]
+                    for l, t, r, b in g_rects),
+                (label, feat, g_rects),
+            )
+            club = _project_box([800, 191, 89, 23], layout, "right", "top")
+            h_rects = DEFAULT_ROI_PROVIDER.rois_for("loot_hub", frame)
+            self.assertTrue(
+                any(l <= club[0] and t <= club[1] and r >= club[0] + club[2] and b >= club[1] + club[3]
+                    for l, t, r, b in h_rects),
+                (label, club, h_rects),
+            )
+            self.assertLessEqual(DEFAULT_ROI_PROVIDER.pixel_ratio("loot_hub", frame), 0.255, label)
+
 
 class ModalAndSemanticDirectTapSafetyTests(unittest.TestCase):
     """Verify 100% paid-popup / blue-token / _SPENDING_LABEL interception & 0-blocking 3D direct-tap."""

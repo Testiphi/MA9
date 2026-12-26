@@ -171,16 +171,18 @@ PAGE_ROI_TABLE: Mapping[str, PageRoiSet] = {
         AnchorRoi("menu_title", (46, 58, 455, 170), "left", "top"),
         AnchorRoi("menu_top_right", (1030, 8, 1272, 56), "right", "top"),
     )),
-    # Daily Events gallery: reads header/rules + bottom CTA bar + modal guard,
+    # Daily Events gallery: reads header/rules + right featured-rewards anchor + bottom CTA bar + modal guard,
     # deliberately excluding decorative tile artwork corners where '¥' is hallucinated.
     "daily_gallery": PageRoiSet("daily_gallery", (
         WALLET_ROI,
-        AnchorRoi("gallery_title", (48, 64, 440, 198), "left", "top"),
+        AnchorRoi("gallery_title", (48, 64, 440, 250), "left", "top"),
+        AnchorRoi("gallery_featured", (1040, 148, 1266, 290), "right", "center"),
         AnchorRoi("gallery_enter", (80, 624, 1200, 704), "stretch", "bottom"),
     )),
     "loot_hub": PageRoiSet("loot_hub", (
         WALLET_ROI,
-        AnchorRoi("loot_hub_header", (48, 64, 480, 215), "left", "top"),
+        AnchorRoi("loot_hub_header", (48, 96, 380, 216), "left", "top"),
+        AnchorRoi("loot_hub_tabs", (760, 162, 1160, 260), "right", "top"),
         AnchorRoi("loot_hub_play", (965, 616, 1235, 704), "right", "bottom"),
     )),
 }

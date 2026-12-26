@@ -128,7 +128,7 @@ def at_loot_detail(run: Run, now) -> Any:
     balance = run.purse.read(facts)
     if facts.get("price"):
         return Fail(Fault.SPENDING, "unexpected_ticket_cost")
-    if facts.get("touchdrive") is not True or not facts.get("fuel"):
+    if not facts.get("fuel") or (not memo.preview and facts.get("touchdrive") is not True):
         return Fail(Fault.TRANSIENT, "car_not_ready")
     chosen = picked.car if picked is not None else None
     car = Car.of(facts)
