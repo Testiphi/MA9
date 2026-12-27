@@ -189,7 +189,8 @@ class CarPicker:
                 or not seen.complete or seen.obs.ocr_reused or seen.obs.reused_from is not None
                 or seen.read.provisional or not seen.spec or seen.spec.hazard or seen.spec.modal):
             return None
-        visible = self.reader.read_visible(seen.obs.frame, seen.obs.rows)
+        visible = self.reader.read_visible(seen.obs.frame, seen.obs.rows, priority_only=True,
+                                           read_line=self.read_line or self.reread_roi)
         memory = ViewportMemory()
         count = memory.observe(0, visible, is_eligible=self.policy.is_eligible)
         snapshot = ScanSummary(0, False, False, False, count, tuple(memory.resolved), tuple(memory.fuelled),

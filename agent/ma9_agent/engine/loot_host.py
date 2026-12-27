@@ -211,7 +211,7 @@ class LootHost:
         if seen.page in ("solo_result", "standings"):
             t = seen.facts.get("race_time")
             return f"receipt:time:{t}" if t else "receipt:solo"
-        if seen.page in ("rewards", "offer", "triple_offer"):
+        if seen.page in ("rewards", "offer", "triple_offer", "receipt"):
             return "receipt:rewards"
         return seen.page if seen.page in _DRIVE_BREAKS else None
 
@@ -259,7 +259,7 @@ class LootHost:
                 doc,
                 hud_reader=reader,
                 manual_replay=replay,
-                smart_drive_fallback=doc is None,
+                smart_drive_fallback=True,
                 join_in_progress=joining,
                 tick_interval_s=(0.02 if replay else 0.05),
                 max_duration_s=self.max_race_s,

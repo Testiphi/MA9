@@ -33,6 +33,26 @@ def _rows_matching_words(obs: Observation, words) -> tuple:
     )
 
 
+def receipt_pixels(frame, patch):
+    # A warm display can lower even pure white beneath the nominal blue threshold.
+    # Require matching highlights on the earned cards, away from both the button
+    # and the overlay. A coloured button cannot calibrate itself.
+    import numpy as np
+
+    if patch.size and int(patch[:, :, 0].max()) < 205:
+        h = frame.shape[0]
+        cards = frame[h//4:2*h//3:3, ::3, :3]
+        white_point = np.percentile(cards, 99.5, axis=(0, 1))
+        blue, green, red = white_point
+        if not (110 <= blue <= green+4 and green <= red+4 and 145 <= red <= 249
+                and blue >= .62*red and green >= .78*red):
+            return patch
+        if not all((half >= white_point-6).all(axis=2).sum() >= 20 for half in np.array_split(cards, 2, axis=1)):
+            return patch
+        patch = np.clip(patch * (255. / white_point), 0, 255).astype(np.uint8)
+    return patch
+
+
 def _is_white_continue_button(frame, button: Control | None) -> bool:
     if frame is None or button is None or button.label != "继续":
         return False
@@ -41,24 +61,9 @@ def _is_white_continue_button(frame, button: Control | None) -> bool:
     bx, by = button.point
     x0, x1 = max(0, round(bx - 48 * scale)), min(w_img, round(bx + 48 * scale))
     y0, y1 = max(0, round(by - 15 * scale)), min(h, round(by + 15 * scale))
-    patch = frame[y0:y1, x0:x1]
+    patch = receipt_pixels(frame, frame[y0:y1, x0:x1])
     if patch.size == 0:
         return False
-    # A warm display can lower even pure white beneath the nominal blue threshold.
-    # Require matching highlights on the earned cards, away from both the button
-    # and the overlay. A coloured button cannot calibrate itself.
-    import numpy as np
-
-    if int(patch[:, :, 0].max()) < 205:
-        cards = frame[h//4:2*h//3:3, ::3, :3]
-        white_point = np.percentile(cards, 99.5, axis=(0, 1))
-        blue, green, red = white_point
-        if not (110 <= blue <= green+4 and green <= red+4 and 145 <= red <= 249
-                and blue >= .62*red and green >= .78*red):
-            return False
-        if not all((half >= white_point-6).all(axis=2).sum() >= 20 for half in np.array_split(cards, 2, axis=1)):
-            return False
-        patch = np.clip(patch * (255. / white_point), 0, 255).astype(np.uint8)
     b, g, r = patch[:, :, 0].astype(int), patch[:, :, 1].astype(int), patch[:, :, 2].astype(int)
     white = (b >= 205) & (g >= 205) & (r >= 205)
     dark_ink = (b <= 115) & (g <= 115) & (r <= 115) & (abs(r - b) <= 35)

@@ -770,7 +770,7 @@ def run_td_strategy_race(
                                           tick=ticks, progress_accepted_now=False)
                     cmd.source = "guard:stale_hud"
                     cmd.reasons = ["guard:stale_hud"]
-                elif manual_replay is not None:
+                elif manual_replay is not None and not controller.smart_drive_takeover_active:
                     cmd = manual_replay.step(race_t_ms, cur_p, pixel_hud_alive and has_live_progress, actuator)
                 else:
                     cmd = controller.step(

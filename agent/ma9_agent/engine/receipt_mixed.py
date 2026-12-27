@@ -12,7 +12,8 @@ from ..mp_event_rewards import CREDIT_ART, TOKEN_ART, MilestoneCurrencies, Trade
 from ..screen_evidence import compact, confidence, only
 from ..screen_risk import reward_prompt_veto, risk_words, store_grid
 from ..viewport import action_layout, capture_overlay, layout_of_frame
-from .receipt_trade import _FORBID_REAL_MONEY_RE, _has_pink_trade_pill, _is_white_continue_button
+from .menu_evidence import button_risk
+from .receipt_trade import _FORBID_REAL_MONEY_RE, _has_pink_trade_pill, _is_white_continue_button, receipt_pixels
 
 
 def blueprint_row(obs):
@@ -28,7 +29,7 @@ def blueprint_row(obs):
 
 
 def needs_bundle(obs):
-    """A missing risk label must not turn a damaged bundle into a plain receipt."""
+    """Choose a payout reader independently of the bottom action."""
     if obs.once(blueprint_row) or "交易价格" in obs.text and not re.search(r"蓝币|金币|\d,\d{3}", obs.text):
         return False  # Blueprint multipliers and trade values are not a currency bundle.
     if obs.has("交易价格", "蓝币") and layout_of_frame(obs.frame).is_ultrawide:
@@ -52,26 +53,28 @@ def _action_strip(frame, button, scale):
     # both margins beside the text, independently of the surrounding artwork.
     w, h = round(74*scale), round(27*scale)
     a, b = round(42*scale), round(20*scale)
-    plate = frame[y-h:y+h, x-w:x+w]
+    plate = receipt_pixels(frame, frame[y-h:y+h, x-w:x+w])
+    if plate.shape[:2] != (2*h, 2*w):
+        return False
     white = cv2.inRange(plate, (196, 196, 196), (255, 255, 255))
     white[h-b:h+b, w-a:w+a] = 255
     if (not white.size or cv2.countNonZero(white) < .94*white.size
             or any(cv2.countNonZero(edge) < .87*edge.size for edge in (white[:, :w-a], white[:, w+a:]))):
         return False
-    foot = frame[y-86:min(y+76, frame.shape[0])]
-    if cv2.countNonZero(cv2.inRange(foot, (0, 168, 0), (100, 255, 255))) >= 28:
+    face = frame[y-h:y+h, max(0, x-round(98*scale)):x+round(98*scale)]
+    if cv2.countNonZero(cv2.inRange(face, (0, 135, 0), (100, 255, 255))) >= 28:
         return False
-    empty = frame[y-48:y+62, :x-round(108*scale)]
-    lit = cv2.bitwise_not(cv2.inRange(empty, (0, 0, 0), (160, 160, 160)))
-    if any(w >= 7 and h >= 7 and n >= 32 for _, _, w, h, n in cv2.connectedComponentsWithStats(lit)[2][1:]):
+    # Detect button-sized alternatives on the same baseline. A reflection,
+    # clipped card or diagonal trim elsewhere on the footer is not an action.
+    pad = round(48*scale)
+    foot = frame[y-pad:y+pad, :max(0, x-round(108*scale))]
+    if not foot.size:
         return False
-    bright = cv2.inRange(foot, (120, 170, 95), (255, 255, 255))
-    blocks = cv2.connectedComponentsWithStats(bright)[2][1:]
-    actions = [(int(l), int(w)) for l, _, w, h, n in blocks if w >= 50 and h >= 20 and n >= .38 * w * h]
-    if len(actions) != 1:
-        return False
-    left, width = actions[0]
-    return 70 <= x-left <= 136 and 70 <= left+width-x <= 176
+    lit = cv2.inRange(foot.max(axis=2), 122, 255)
+    blocks = cv2.connectedComponentsWithStats(lit)[2][1:].tolist()
+    return not any(ww >= 90*scale and hh >= 27*scale and 1.6*hh <= ww <= 7*hh
+                   and abs(top+hh/2-pad) <= 22*scale and n >= .57*ww*hh
+                   for _, top, ww, hh, n in blocks)
 
 
 def single_continue(obs, button) -> bool:
@@ -85,7 +88,7 @@ def single_continue(obs, button) -> bool:
             or re.search(r"[+✚]|下一步|跳过|返回|关闭|刷新|SALE|USD|EUR|CNY|JPY|GOLD|CREDIT", obs.text)
             or _FORBID_REAL_MONEY_RE.search(obs.text) or reward_prompt_veto(obs.rows, frame, button.point)
             or store_grid(obs.rows, frame=frame)
-            or is_forbidden_purchase_visual(frame)):
+            or is_forbidden_purchase_visual(frame) or button_risk(obs, button.point, size=button.size)):
         return False
     x, y = button.point
     if any(w.text != "继续" and w.y >= y - 48 for w in words):
@@ -95,10 +98,17 @@ def single_continue(obs, button) -> bool:
                     or any(overlay[0] <= w.x <= overlay[2] and overlay[1] <= w.y <= overlay[3]
                            for w in words if w.text != "M9")):
         return False
-    scale = layout.active_width/1280
+    return _action_strip(frame, button, max(layout.active_width/1280, layout.canvas_height/720))
+
+
+def amounts_clear(obs):
+    """Ambiguous card amounts prevent crediting them, never leaving the screen."""
+    layout = layout_of_frame(obs.frame)
+    scale = layout.active_width / 1280
+    words = obs.evidence.words
     amounts = (w for w in words if w.y > layout.canvas_height/2+60
                and re.fullmatch(r"[T£]?[1-9]\d*(?:,\d{3})?", w.text))
-    return _action_strip(frame, button, scale) and all(_clear_amount(frame, w, scale) for w in amounts)
+    return all(_clear_amount(obs.frame, w, scale) for w in amounts)
 
 
 def _peak(frame, art, anchor, scales, minimum, *, smooth=False):

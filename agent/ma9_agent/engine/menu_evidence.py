@@ -162,7 +162,9 @@ def navigation_risk(seen, target):
         return seen.risk
     if button_risk(obs, target.point, size=target.size):
         return RiskReport(Risk.DIALOG, ("unsafe_control",))
-    if any(s in seen.risk.words for s in ("£", "¥", "￥", "$", "€")) and seen.risk.level >= Risk.OFFER:
+    # The red trade token on an earned blueprint often reads as £. The button
+    # check above still rejects it locally, and START_RACE always uses raw risk.
+    if any(s in seen.risk.words for s in ("¥", "￥", "$", "€")) and seen.risk.level >= Risk.OFFER:
         return seen.risk
     return RiskReport(Risk.CLEAR, ())
 

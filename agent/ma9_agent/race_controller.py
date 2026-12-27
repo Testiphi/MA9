@@ -1197,8 +1197,8 @@ class StrategyV2Controller:
         any_drift_active = self.drift_active or self._smart_drift_active
         if (not starting_serial_drift and self._serial_drift is None and self._exit_only is None and not any_drift_active
                 and cmd.nitro_cmd == "none" and (cur_progress >= 1 or t_s >= 1.80)):
-            sw_blocked = progress_in_ranges(cur_progress, self.policy.sw_suppress_ranges)
-            blue_blocked = progress_in_ranges(cur_progress, self.policy.blue_suppress_ranges)
+            sw_blocked = not smart_mode and progress_in_ranges(cur_progress, self.policy.sw_suppress_ranges)
+            blue_blocked = not smart_mode and progress_in_ranges(cur_progress, self.policy.blue_suppress_ranges)
             if (
                 self.policy.auto_sw
                 and hud_state.sw_ready

@@ -260,20 +260,26 @@ class CatalogTests(unittest.TestCase):
             held.append(result.reason)
         return taps, held
 
-    def test_the_mixed_row_is_acknowledged_once_and_never_on_a_disproved_currency_sign(self):
+    def test_the_mixed_row_is_acknowledged_once_without_credit_for_unconfirmed_trade_art(self):
         clean, glare = mixed_cards(802, -33), mixed_cards(802, -33, glare=True)
         seen = look(*glare)
-        self.assertEqual((seen.risk.level, seen.raw.level, seen.read.provisional), (Risk.CLEAR, Risk.DIALOG, True))
+        self.assertEqual((seen.risk.level, seen.raw.level, seen.read.provisional), (Risk.DIALOG, Risk.DIALOG, False))
+        self.assertFalse(seen.facts)
         self.assertEqual(len(self.pressed(clean)[0]), 1)
-        self.assertEqual(len(self.pressed(glare, glare, clean, clean)[0]), 1)   # They confirm it, a clean one decides.
+        self.assertEqual(len(self.pressed(glare, glare, clean, clean)[0]), 1)
         taps, held = self.pressed(glare)
-        self.assertEqual((taps, set(held)), ([], {"provisional"}))
+        self.assertEqual((taps, held), ([(1154, 740)], []))
         for fault in (dict(damage=True), dict(local="£48"), dict(local="49")):
             frame, rows = mixed_cards(802, -33, glare=True, **fault)
             self.assertGreaterEqual(look(frame, rows).risk.level, Risk.ASK, fault)
-            self.assertEqual(self.pressed((frame, rows))[0], [], fault)
+            self.assertFalse(look(frame, rows).facts, fault)
+            self.assertEqual(self.pressed((frame, rows))[0], [(1154, 740)], fault)
         self.assertEqual(self.pressed(mixed_cards(802, -33, glare=True, coins="88,000"),
-                                      mixed_cards(802, -33, glare=True, coins="89,000"), (clean[0] * 0, ()))[0], [])
+                                      mixed_cards(802, -33, glare=True, coins="89,000"), (clean[0] * 0, ()))[0], [(1154, 740)])
+        for symbol in ("¥", "￥", "$", "€", "£"):
+            frame, rows = glare
+            dirty = (*rows, drawn.label(symbol + "6", 1105, 739))
+            self.assertEqual(self.pressed((frame, dirty))[0], [], symbol)
 
     def test_without_the_line_reader_a_currency_sign_is_never_explained(self):
         frame, rows = mixed_cards(802, -33, glare=True)

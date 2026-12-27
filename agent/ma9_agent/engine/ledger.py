@@ -312,12 +312,16 @@ class StartLedger:
         self._move(entry, RELEASED, by_hand=True, reason=reason, was=entry.phase)
         return entry
 
-    def archive_interruption(self, entry: Entry, *, page: str) -> Entry:
-        """Append an uncredited exit for the exact previously loaded start. Preserve its cost."""
+    def check_inherited(self, entry: Entry) -> None:
+        """Check ownership before both the first recovery action and the final journal write."""
         if (entry is not self._open or entry.id != max(self.entries, default=0)
                 or entry.phase not in (ARMED, PRESSED, ACCEPTED, ENTERED, FINISHED, UNRESOLVED)
                 or entry.id != getattr(self, "_inherited_id", None)):
             raise StartBlocked("not a previous session's interrupted start")
+
+    def archive_interruption(self, entry: Entry, *, page: str) -> Entry:
+        """Append an uncredited exit for the exact previously loaded start. Preserve its cost."""
+        self.check_inherited(entry)
         self._allow()
         self._move(entry, UNCREDITED, by_hand=True, was=entry.phase, reason="user_session_reentered",
                    return_page=page, credited=False)

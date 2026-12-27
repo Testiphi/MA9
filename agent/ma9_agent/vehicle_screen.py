@@ -130,40 +130,55 @@ def _tall_card_boxes(frame, layout, partial):
     return rows
 
 
-def _ultrawide_card_boxes(frame, partial):
-    """Detect 2:1 car cards on ultrawide (>=19.5:9) 720p canvases where row tops shift down."""
+def _ultrawide_card_boxes(frame, partial, *, paired_layout=None):
+    """Search shifted rows. Only a verified loot grid can use the lower-contrast four-edge test."""
     fh, fw = frame.shape[:2]
+    windows = ((195, 228), (430, 466))
+    max_width, contrast = 466, 70
+    if paired_layout:
+        upper, lower = car_row_tops(paired_layout)
+        max_width = max(466, round(454 * max(template_scales(fh))) + 6)
+        windows = ((upper-(max_width-454)//2-3, upper+33), (lower-3, lower+34))
+        contrast = 34
     rows: list[tuple[int, int, int, int, bool]] = []
-    for y_start, y_end in ((195, 228), (430, 466)):
+    for y_start, y_end in windows:
         row: list[tuple[int, int, int, int, bool]] = []
         for top in range(y_start, min(y_end, fh - 215)):
             if top < 7:
                 continue
             delta = np.subtract(frame[top], frame[top - 7], dtype=np.int16)
-            mask = (np.linalg.norm(delta, axis=1) > 70).astype(np.uint8)
+            mask = (np.linalg.norm(delta, axis=1) > contrast).astype(np.uint8)
             mask = cv2.morphologyEx(mask[None, :], cv2.MORPH_CLOSE, np.ones((1, 5), np.uint8))[0]
             edges = np.diff(np.r_[0, mask, 0].astype(np.int8))
             for l, r in zip(np.flatnonzero(edges == 1), np.flatnonzero(edges == -1)):
                 l, r = int(l), int(r)
                 w = r - l
-                if l < 2 or w < 320 or w > 470:
+                if l < 2 or w < 320 or w > max_width + 4 or any(abs(l - b[0]) < 16 for b in row):
                     continue
-                if float(frame[top, l + 20:r - 20].mean()) <= float(frame[top - 7, l + 20:r - 20].mean()) + 30.0:
+                # The falling edge of the upper card must not become the next row's top.
+                if delta[l + 20:r - 20].mean() <= (6 if paired_layout else 30):
                     continue
-                complete = 412 <= w <= 466 and r <= fw - 2
+                complete = 412 <= w <= max_width and r <= fw - 2
                 if not complete and not (partial and r >= fw - 28 and 320 <= w < 412):
                     continue
                 h_cands = ((w + 1) // 2, 218) if complete else (((row or rows)[0][3],) if (row or rows) else (218,))
+                if paired_layout:
+                    nominal = (w + 1)//2
+                    h_cands = sorted(range(nominal-3, nominal+round(nominal*.05)+1), key=lambda h: abs(h-nominal))
                 a, b = (l + 50, r - 50) if complete else (l + 40, min(fw - 5, r - 20))
                 matched_h = None
                 for cand_h in h_cands:
                     if top + cand_h + 5 >= fh:
                         continue
                     edge = np.subtract(frame[top + cand_h - 2, a:b], frame[top + cand_h + 5, a:b], dtype=np.int16)
-                    if edge.size and float(np.median(np.linalg.norm(edge, axis=1))) >= 45:
-                        matched_h = cand_h
-                        break
-                if matched_h is not None and not any(abs(l - box[0]) < 16 for box in row):
+                    if paired_layout:
+                        if not _clear_card_edges(frame, (l, top, w, cand_h)):
+                            continue
+                    elif not edge.size or float(np.median(np.linalg.norm(edge, axis=1))) < 45:
+                        continue
+                    matched_h = cand_h
+                    break
+                if matched_h is not None:
                     row.append((l, top, w, matched_h, complete))
         rows.extend(sorted(row))
     sizes = [b[3] for b in rows if b[4]]
@@ -214,7 +229,7 @@ def _clear_card_edges(frame, box):
     """A measured full card must have four visible edges and an unobscured body."""
     x, y, w, h = box
     fh, fw = frame.shape[:2]
-    if min(x, y, fw - x - w, fh - y - h) < 4 or abs(w - 2*h) > 2:
+    if min(x, y, fw - x - w, fh - y - h) < 4 or abs(w - 2*h) > .055*w:
         return False
     overlay = capture_overlay(frame)
     if overlay:
@@ -226,7 +241,7 @@ def _clear_card_edges(frame, box):
              (frame[y+h-3, cols], frame[y+h+3, cols]),
              (frame[rows, x+2], frame[rows, x-3]),
              (frame[rows, x+w-3], frame[rows, x+w+3]))
-    if any((cv2.absdiff(inner, outer).max(axis=1) > 45).mean() < .94 for inner, outer in edges):
+    if any((cv2.absdiff(inner, outer).max(axis=1) > 26).mean() < .94 for inner, outer in edges):
         return False
     body = card_patch(frame, box, 146, 91, 68, 54)
     return bool(body.size and cv2.meanStdDev(body)[1].max() > 12)
@@ -236,7 +251,8 @@ def _paired_loot_boxes(frame, ocr):
     """Recover complete columns only. A clipped or unpaired row cannot name a slot."""
     from .screen_evidence import Evidence
 
-    boxes = [b[:4] for b in _ultrawide_card_boxes(frame, partial=False) if b[4]]
+    _, layout = to_height_720p(frame)
+    boxes = [b[:4] for b in _ultrawide_card_boxes(frame, partial=False, paired_layout=layout) if b[4]]
     if not boxes or len(boxes) % 2:
         return []
     n = len(boxes) // 2
@@ -245,8 +261,6 @@ def _paired_loot_boxes(frame, ocr):
         if any(abs(upper[i] - lower[i]) > 3 for i in (0, 2, 3)):
             return []
         if not .02 * upper[3] <= lower[1] - upper[1] - upper[3] <= .10 * upper[3]:
-            return []
-        if not all(_clear_card_edges(frame, box) for box in (upper, lower)):
             return []
         if not any(ev.value(card_region(box, 10, 28, 201, 86), current_score, .70)
                    for box in (upper, lower)):
@@ -438,7 +452,7 @@ def read_card_records(image, ocr, catalog, retry_ocr=None, *, boxes=None, paired
     result = []
     if boxes is None:
         boxes = detect_cards(frame)
-    if not boxes and paired_loot and layout.is_standard_16_9 and league is None:
+    if not boxes and paired_loot and league is None:
         boxes = _paired_loot_boxes(frame, ocr)
     for x, y, width, height in boxes:
         box = x, y, width, height

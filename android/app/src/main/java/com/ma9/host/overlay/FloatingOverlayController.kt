@@ -256,7 +256,7 @@ class FloatingOverlayController(
             lastExpandedHeight = expandedRect.height
             panelX = expandedRect.x
             panelY = expandedRect.y
-            resolveInitialPillPosition(display)
+            val pillFits = resolveInitialPillPosition(display)
 
             val root = FrameLayout(themedContext)
             val pill = CompactPillView(
@@ -292,7 +292,9 @@ class FloatingOverlayController(
             )
             root.addView(expanded, FrameLayout.LayoutParams(expandedRect.width, expandedRect.height))
 
-            val startMode = if (prefs.dockMode == OverlayPrefs.DOCK_BALL) OverlayMode.BALL else OverlayMode.PILL
+            val startMode = if (!pillFits || prefs.dockMode == OverlayPrefs.DOCK_BALL) OverlayMode.BALL else OverlayMode.PILL
+            // The queue label and run controls can change the measured width after first layout.
+            pill.root.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> keepTitleClear() }
             mode = startMode
             pill.root.visibility = if (startMode == OverlayMode.PILL) View.VISIBLE else View.GONE
             ball.root.visibility = if (startMode == OverlayMode.BALL) View.VISIBLE else View.GONE
@@ -410,6 +412,7 @@ class FloatingOverlayController(
                 applyWindowBrightness()
             }
             renderAllStates()
+            keepTitleClear()
         }
     }
 
@@ -589,12 +592,7 @@ class FloatingOverlayController(
 
         when (mode) {
             OverlayMode.PILL -> {
-                resolveInitialPillPosition(display)
-                val pillW = compactPill?.root?.width?.takeIf { it > 0 } ?: display.dp(260f)
-                val pillH = compactPill?.root?.height?.takeIf { it > 0 } ?: display.dp(36f)
-                val clamped = clampToScreen(pillX, pillY, pillW, pillH, display)
-                pillX = clamped.first
-                pillY = clamped.second
+                if (!resolveInitialPillPosition(display)) return setMode(OverlayMode.BALL)
                 lp.width = WindowManager.LayoutParams.WRAP_CONTENT
                 lp.height = WindowManager.LayoutParams.WRAP_CONTENT
                 lp.x = pillX
@@ -713,12 +711,7 @@ class FloatingOverlayController(
                 ball.root.visibility = View.GONE
                 pill.root.visibility = View.VISIBLE
                 applyCollapsedAlpha()
-                resolveInitialPillPosition(display)
-                val pillW = pill.root.width.takeIf { it > 0 } ?: display.dp(260f)
-                val pillH = pill.root.height.takeIf { it > 0 } ?: display.dp(36f)
-                val clamped = clampToScreen(pillX, pillY, pillW, pillH, display)
-                pillX = clamped.first
-                pillY = clamped.second
+                if (!resolveInitialPillPosition(display)) return setMode(OverlayMode.BALL)
                 lp.width = WindowManager.LayoutParams.WRAP_CONTENT
                 lp.height = WindowManager.LayoutParams.WRAP_CONTENT
                 lp.x = pillX
@@ -778,13 +771,32 @@ class FloatingOverlayController(
         }
     }
 
-    private fun resolveInitialPillPosition(display: OverlayDisplayGeometry.DisplayBounds = readDisplayBounds()) {
+    private fun resolveInitialPillPosition(display: OverlayDisplayGeometry.DisplayBounds = readDisplayBounds()): Boolean {
         val saved = prefs.getSavedPillPosition(display.isLandscape)
-        val pillW = compactPill?.root?.width?.takeIf { it > 0 } ?: display.dp(240f)
+        val pillW = compactPill?.root?.width?.takeIf { it > 0 } ?: display.dp(260f)
         val pillH = compactPill?.root?.height?.takeIf { it > 0 } ?: display.dp(36f)
-        val resolved = OverlayDisplayGeometry.resolvePillPosition(display, saved, pillW, pillH)
+        val (x, y) = OverlayDisplayGeometry.resolvePillPosition(display, saved, pillW, pillH)
+        val resolved = OverlayDisplayGeometry.pillForState(display, currentState, x, y, pillW, pillH) ?: return false
         pillX = resolved.first
         pillY = resolved.second
+        return true
+    }
+
+    private fun keepTitleClear() {
+        if (mode != OverlayMode.PILL) return
+        val lp = layoutParams ?: return
+        val root = rootFrame ?: return
+        val pill = compactPill?.root ?: return
+        if (pill.width <= 0 || pill.height <= 0) return
+        val (x, y) = OverlayDisplayGeometry.pillForState(
+            readDisplayBounds(), currentState, lp.x, lp.y, pill.width, pill.height,
+        ) ?: return setMode(OverlayMode.BALL)
+        if (lp.x == x && lp.y == y) return
+        pillX = x
+        pillY = y
+        lp.x = x
+        lp.y = y
+        runCatching { windowManager.updateViewLayout(root, lp) }
     }
 
     private fun computeBallPosition(
@@ -1656,7 +1668,13 @@ class FloatingOverlayController(
                     val dy = (event.rawY - downY).toInt()
                     if (abs(dx) > 5 || abs(dy) > 5) {
                         dragged = true
-                        val clamped = clampToScreen(startX + dx, startY + dy, root.width, root.height)
+                        val clamped = OverlayDisplayGeometry.pillForState(
+                            readDisplayBounds(), currentState, startX + dx, startY + dy, root.width, root.height,
+                        ) ?: run {
+                            dragged = false
+                            setMode(OverlayMode.BALL)
+                            return@OnTouchListener true
+                        }
                         lp.x = clamped.first
                         lp.y = clamped.second
                         pillX = lp.x

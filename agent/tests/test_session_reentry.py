@@ -12,6 +12,7 @@ from ma9_agent.engine import ledger as L
 from ma9_agent.engine.evidence import Control, PageCatalog, PageRead, PageSpec
 from ma9_agent.engine.gateway import Gateway, Observer
 from ma9_agent.engine.host import Host
+from ma9_agent.engine.mode_plugin import DEFAULT_REGISTRY
 from ma9_agent.engine.reentry import resume_at_menu
 
 
@@ -102,19 +103,65 @@ class ReentryTests(TestCase):
         self.interrupted()
         original = self.path.read_bytes()
         for pages in (("race",), ("loading",), ("menu", "race"), ("matching",), ("purchase",),
-                      ("unknown",), ("detail",), ("pause",)):
+                      ("unknown",), ("detail", "loading"), ("pause",)):
             with self.subTest(pages=pages), self.assertRaises(L.StartBlocked):
                 resume_at_menu(self.host(*pages))
-        with self.assertRaises(L.StartBlocked):
-            resume_at_menu(self.host("rewards"), manual=True)
         with patch("ma9_agent.engine.reentry.pending_event_refill", return_value=True), self.assertRaises(L.StartBlocked):
             resume_at_menu(self.host("home"))
         self.assertEqual(self.path.read_bytes(), original)
         self.assertFalse(self.taps)
 
-    def test_manual_tool_only_releases_the_inherited_start_at_a_menu(self):
-        self.interrupted(L.UNRESOLVED)
-        host = self.host("home")
-        self.assertTrue(resume_at_menu(host, manual=True))
+    def test_tool_and_automatic_detail_archive_without_pressing_start_or_claim(self):
+        for page, manual in (("home", True), ("unknown", True), ("profile", True), ("detail", True),
+                             ("rewards", True), ("detail", False)):
+            with self.subTest(page=page, manual=manual):
+                self.path = self.data / f"{page}-{manual}.jsonl"
+                self.interrupted(L.UNRESOLVED)
+                host = self.host(page)
+                if page == "profile":
+                    host.observer._recognize = lambda _: [dict(text="账号登录", box=[82, 91, 152, 30], confidence=.99)]
+                self.assertTrue(resume_at_menu(host, manual=manual))
+                self.assertEqual(host.observer.full_ocr_calls, 2)
+                self.assertFalse(self.taps)
+                entry = host.ledger.entries[1]
+                self.assertEqual((entry.phase, entry.facts["return_page"]), (L.UNCREDITED, page))
+                self.assertFalse(entry.facts["credited"])
+
+    def test_tool_refuses_active_frames_pending_refill_and_the_current_session(self):
+        current = self.interrupted(L.ENTERED)
+        original = self.path.read_bytes()
+        for name in ("race", "matching", "loading", "pause"):
+            with self.subTest(name=name), self.assertRaises(L.StartBlocked):
+                resume_at_menu(self.host("unknown", name), manual=True)
+        for protection in ("pending", "started", "current", "hud", "movement"):
+            host = self.host("unknown")
+            if protection == "started":
+                host.context.event_start_attempted = True
+            if protection == "current":
+                host.ledger = current
+            if protection == "movement":
+                host.observer._capture = lambda: np.full((720, 1280, 3), 30+160*(host.observer.seq%2), np.uint8)
+            with self.subTest(protection=protection), self.assertRaises(L.StartBlocked), \
+                    patch("ma9_agent.engine.reentry.pending_event_refill", return_value=protection == "pending"), \
+                    patch("ma9_agent.engine.reentry._hud", return_value=protection == "hud"):
+                resume_at_menu(host, manual=True)
+        self.assertEqual(self.path.read_bytes(), original)
         self.assertFalse(self.taps)
-        self.assertEqual(host.ledger.entries[1].phase, L.UNCREDITED)
+
+    def test_cross_mode_reentry_reads_cup_page_then_restores_loot_catalog(self):
+        from test_engine_daily_cups_and_host import _cup_hub_frame, screen, ROOT
+
+        self.interrupted(L.ENTERED)
+        _, c1, c2, c3 = screen.ROTATIONS[0][0]
+        goals = (screen.Goal(c1, 0, 1, 155), screen.Goal(c2, 0, 2, 75), screen.Goal(c3, 1, 1, 60))
+        frame, rows = _cup_hub_frame(screen.GRADES[0], goals, tickets="7/10+")
+        host = self.host("unknown")
+        host.root, host.registry = ROOT, DEFAULT_REGISTRY
+        host.read_line = host.read_part = None
+        host.observer._capture, host.observer._recognize = lambda: frame.copy(), lambda _: rows
+        original = host.observer.catalog = DEFAULT_REGISTRY.catalog_for(("daily.loot",), root=ROOT)
+        self.assertNotIn("daily_cups_hub", original.pages)
+        self.assertTrue(resume_at_menu(host))
+        self.assertEqual(host.ledger.entries[1].facts["return_page"], "daily_cups_hub")
+        self.assertIs(host.observer.catalog, original)
+        self.assertFalse(self.taps)

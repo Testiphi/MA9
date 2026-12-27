@@ -130,13 +130,18 @@ class MixedReceiptTests(unittest.TestCase):
                 target = next(w.point for w in obs.evidence.words if w.text == "继续")
                 self.assertEqual(seen.read.controls["继续"].point, target)
 
-    def test_missing_words_never_downgrade_to_plain_or_individual_cards(self):
+    def test_missing_words_never_grant_partial_credit_but_can_leave_the_receipt(self):
         for lost in [(w.text,) for w in self.obs.evidence.words] + [
             ("交易价格:", "蓝币"), ("金币", "42,500"), ("交易价格:", "蓝币", "金币")
         ]:
             with self.subTest(lost=lost):
                 rows = tuple(row for row in self.obs.rows if compact(row["text"]) not in lost)
-                self.assert_blocked(replace(self.obs, rows=rows), self.lines)
+                page = receipt(replace(self.obs, rows=rows), ROOT, self.lines)
+                if "继续" in lost:
+                    self.assertIsNone(page)
+                else:
+                    self.assertFalse(page.facts)
+                    self.assertEqual(set(page.controls), {"继续"})
 
     def test_against_purchases_confirmation_extras_and_reordered_cards(self):
         for text in ("+", "＋", "购买", "确认", "补油", "蓝币", "价格", "充值", "兑换", "50", "广告",
@@ -184,7 +189,7 @@ class MixedReceiptTests(unittest.TestCase):
                 marked = painted(self.obs, x, y, 4, 28, (0, 235, 190))
                 self.assert_blocked(painted(marked, x, y, 28, 4, (0, 235, 190)), self.lines)
 
-    def test_classic_bundle_does_not_fall_back_if_art_or_action_fails(self):
+    def test_classic_bundle_checks_card_art_for_payout_and_button_art_for_input(self):
         for h, dx in ((720, 0), (802, -33)):
             f, rows = mixed_cards(h, dx)
             obs = Observation(1, 0., f, rows)
@@ -202,7 +207,8 @@ class MixedReceiptTests(unittest.TestCase):
                 self.assert_blocked(painted(marked, cx, cy, 28, 4, (0, 235, 190)), classic_lines)
         f, rows = mixed_cards(802, -33, glare=True)
         page = receipt(Observation(1, 0., f, rows), ROOT, classic_lines)
-        self.assertTrue(page.provisional)
+        self.assertFalse(page.provisional)
+        self.assertEqual(set(page.controls), {"继续"})
         self.assertEqual(page.facts, {})
 
 

@@ -40,7 +40,7 @@ from .overlay_pages import (
     server_error,
 )
 from .page_pack import PagePack
-from .receipt_mixed import blueprint_row, needs_bundle, single_continue, wide_trade_bundle
+from .receipt_mixed import amounts_clear, blueprint_row, needs_bundle, single_continue, wide_trade_bundle
 from .receipt_trade import passive_trade_pairs, style_part_trade_strip as _style_part_trade_strip
 
 CONTINUE_AREA = (930, 600, 1264, 704)
@@ -390,7 +390,7 @@ def _trade_captions(obs: Observation, button: Control | None = None) -> tuple:
 
 
 def _mixed_cards(obs: Observation, root: Path | None, read_line, button):
-    if root is None:
+    if root is None or not amounts_clear(obs):
         return None
     layout = layout_of_frame(obs.frame)
     area = layout.bounds_ltrb_to_canvas
@@ -409,6 +409,8 @@ def _mixed_cards(obs: Observation, root: Path | None, read_line, button):
         return None
     words = obs.evidence.words
     caption = only(w for w in words if w.text == "交易价格:")
+    if not caption:
+        return None
     value = only(w for w in words if re.fullmatch(rf"[T£]?{re.escape(trade[2])}", w.text)
                  and abs(w.x - caption.x) <= 20 and 10 <= w.y - caption.y <= 40)
     if not value:
@@ -428,12 +430,15 @@ def receipt(obs: Observation, root: Path | None = None, read_line=None):
     if paired or full:
         if not _passive(obs) or not single_continue(obs, button):
             return PageRead((button.label,))
-        if full and (mixed := _mixed_cards(obs, root, read_line, button)):
-            amounts, rows, provisional = mixed
-            facts = {} if provisional else dict(passive_coins=amounts[1], passive_blue=sum(amounts[2]))
-            return PageRead((button.label, *amounts), facts, {"继续": button}, rows, provisional)
-        if full:  # An incomplete bundle cannot fall back to weaker, independent single-card proofs.
-            return PageRead((button.label,))
+        if full:
+            # A clean continuation never certifies a payout. Keep unexplained
+            # rows in the raw risk report and let the wallet verify the balance.
+            mixed = _mixed_cards(obs, root, read_line, button)
+            if not mixed or mixed[2]:
+                return PageRead((button.label,), controls={"继续": button})
+            amounts, rows, _ = mixed
+            facts = dict(passive_coins=amounts[1], passive_blue=sum(amounts[2]))
+            return PageRead((button.label, *amounts), facts, {"继续": button}, rows)
     each = *_token_titles(obs), *_trade_captions(obs, button=button)
     if paired:
         words = [r for r in obs.rows if re.search("交易价格|蓝币", compact(r.get("text")))]

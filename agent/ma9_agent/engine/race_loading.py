@@ -105,7 +105,7 @@ def read_loading_track(
         pair, disputed = _loading_observation(frame, rows, recognizer, grade, ev_dir, loot=loot)
         conflict |= disputed
         if pair and not disputed:
-            high, ambiguous = _loading_observation(frame, rows, recognizer, grade, ev_dir, loot=loot, minimum=.94)
+            high, ambiguous = _loading_observation(frame, rows, recognizer, grade, ev_dir, loot=loot, minimum=.86)
             if high == pair and not ambiguous:
                 entered()
                 return finish(pair)

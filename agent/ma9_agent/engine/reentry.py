@@ -4,20 +4,24 @@ from __future__ import annotations
 import re
 import time
 
+import cv2
+
 from ..event_refill_budget import pending_event_refill
 from ..screen_risk import CRITICAL
-from .evidence import Risk
+from .common_pages import _hud
+from .evidence import Risk, purchase_visual
 from .gateway import Effect, Verdict
 from .ledger import StartBlocked
 
 _MENUS = frozenset({
     "home", "daily_gallery", "loot_hub", "loot_garage", "daily_event_garage", "daily_cups_hub",
     "daily_hunt_hub", "condition_event_hub", "hub", "mp_hub", "garage", "menu", "lobby", "series",
-    "season_overview", "season_stage", "garage_hub", "profile_hub", "career_hub", "club_hub",
+    "season_overview", "season_stage", "garage_hub", "profile_hub", "career_hub", "club_hub", "detail",
 })
 _ACTIVE = frozenset({"race", "matching", "loading", "pause"})
 _RESULT = frozenset({"solo_result", "standings", "rewards", "receipt", "dynamic_reward", "weekend_reward_card"})
 _BLOCK = re.compile("是否|确认购买|确定购买|确认支付|确认充值|取消|输入密码|登录|重试|重新连接|账号|验证码")
+_PLAYING = re.compile(r"正在匹配|正在搜寻对手|等待其他玩家|载入中|正在载入|正在加载|加载中|继续比赛|MATCHMAKING|LOADING")
 
 
 def _menu(seen):
@@ -26,6 +30,8 @@ def _menu(seen):
             or seen.read.provisional or seen.facts.get("guide") or seen.raw.level >= Risk.DIALOG
             or _BLOCK.search(seen.obs.text) or CRITICAL.search(seen.obs.text)):
         return False
+    if seen.page == "detail":
+        return not purchase_visual(seen.obs.frame) and "返回" in seen.read.controls
     if seen.page == "menu":
         if re.search(r"开始|TOUCHDRIVE|获得了这些奖励|继续|正在匹配|载入|比赛结果|比赛奖励", seen.obs.text):
             return False
@@ -46,6 +52,7 @@ def _action(seen):
 
 def _guard(host, entry):
     host.observer.check()
+    host.ledger.check_inherited(entry)
     if (host.ledger.current is not entry or getattr(host.context, "event_start_attempted", False)
             or pending_event_refill(host.data_root)):
         raise StartBlocked("仍有发车或补票操作待确认，未更改记录")
@@ -63,6 +70,36 @@ def resume_at_menu(host, *, emit_log=None, manual=False):
     _guard(host, entry)
     if emit_log:
         emit_log("[上局核对] 正在检查游戏画面，不会重发上局")
+    # A new job can start on a different mode's page. Reuse the same capture,
+    # gateway and ledger, then return the observer to its original page pack.
+    original = host.observer.catalog
+    try:
+        if registry := getattr(host, "registry", None):
+            host.observer.catalog = registry.catalog_for(None, root=host.root, data_root=host.data_root,
+                                                         read_line=host.read_line, read_part=host.read_part)
+        return _recover(host, entry, emit_log, manual)
+    finally:
+        host.observer.catalog = original
+        host.gateway.foreign_input()
+
+
+def _still(previous, seen):
+    if (not previous or previous.page != seen.page or seen.obs.seq <= previous.obs.seq
+            or seen.obs.at <= previous.obs.at or seen.obs.apart(previous.obs)):
+        return False
+    if seen.page in _MENUS and seen.page != "detail":
+        return True
+    if previous.key != seen.key or previous.obs.frame.shape != seen.obs.frame.shape:
+        return False
+    # A stopped detail screen can animate the car. Compare its fixed controls.
+    a, b = (cv2.resize(s.obs.frame, (80, 45), interpolation=cv2.INTER_AREA) for s in (previous, seen))
+    delta = cv2.absdiff(a, b).max(axis=2)
+    if seen.page == "detail":
+        return float((delta[:9] > 18).mean()) < .10 and float((delta[-9:] > 18).mean()) < .10
+    return float((delta > 18).mean()) < .08
+
+
+def _recover(host, entry, emit_log, manual):
     deadline = host.clock.monotonic() + 48
     previous = last_sent = None
     unknown = sends = repeats = 0
@@ -72,22 +109,24 @@ def resume_at_menu(host, *, emit_log=None, manual=False):
         _guard(host, entry)
         seen = host.gateway.look(force_ocr=True, force_full=True)
         obs = seen.obs
-        if not obs.complete or obs.ocr_reused or obs.reused_from is not None:
+        if not obs.complete or obs.ocr_reused or obs.reused_from is not None or obs.frame is None:
             previous = None
             continue
-        if seen.page in _ACTIVE:
+        if (seen.page in _ACTIVE or _ACTIVE.intersection(seen.note.removeprefix("conflict:").split(","))
+                or _PLAYING.search(obs.text.upper()) or obs.once(_hud)):
             raise StartBlocked("上局仍在比赛或加载，请先结束比赛并回到游戏菜单")
-        if _menu(seen):
-            if (previous and previous.page == seen.page and obs.seq > previous.obs.seq
-                    and obs.at > previous.obs.at and not obs.apart(previous.obs)):
+        if seen.note.startswith("reader_error:"):
+            break
+        if manual or _menu(seen):
+            if _still(previous, seen):
                 _guard(host, entry)
-                host.ledger.archive_interruption(entry, page=seen.page)
-                host.journal("uncredited", job=entry.job, reason="user_session_reentered", page=seen.page)
-                host.journal("stage_result", stage="transition", page=seen.page, cause="return_verified",
+                page = seen.page or "unknown"
+                host.ledger.archive_interruption(entry, page=page)
+                host.journal("uncredited", job=entry.job, reason="user_session_reentered", page=page)
+                host.journal("stage_result", stage="transition", page=page, cause="return_verified",
                              attempts=attempt+1, confirmed=True)
-                host.gateway.foreign_input()
                 if emit_log:
-                    emit_log("[上局核对] 已回到菜单，上局已归档，不计局数和收益")
+                    emit_log("[上局核对] 上局已归档，不计局数和收益")
                 return True
             previous = seen
             host.clock.sleep(.15)
@@ -95,8 +134,6 @@ def resume_at_menu(host, *, emit_log=None, manual=False):
         previous = None
         if seen.spec and seen.spec.hazard or CRITICAL.search(obs.text) or _BLOCK.search(obs.text):
             break
-        if manual:
-            raise StartBlocked("请先结束比赛和结算，回到游戏主页后再清除中断锁")
         if (action := _action(seen)) and sends < 8:
             signature = (seen.key, action[0])
             if signature == last_sent:

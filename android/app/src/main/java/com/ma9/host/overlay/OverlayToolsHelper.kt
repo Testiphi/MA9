@@ -133,7 +133,7 @@ internal class OverlayToolsHelper(
             ),
         )
         diagCard.addView(TextView(context).apply {
-            text = "先回到游戏主页。仅归档中断的上一局，不计收益，也不会发车。"
+            text = "请先结束比赛，停在稳定画面。只归档中断的上一局，不计收益，不点击游戏。"
             setTextColor(android.graphics.Color.parseColor(OverlayTheme.TEXT_SECONDARY))
             textSize = 11f
             layoutParams = OverlayWidgets.vMargin(context, topDp = 5f, bottomDp = 8f)

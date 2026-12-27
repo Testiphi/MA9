@@ -35,7 +35,7 @@ class LootRouteTests(unittest.TestCase):
         port.route_info = {}
         return port
 
-    def test_all_seven_real_documents_reach_controller_without_generic_driver(self):
+    def test_all_seven_real_documents_reach_controller_with_stall_recovery_armed(self):
         port = self.port()
         self.assertTrue(port.preflight_routes())
         self.assertEqual(len(port._routes), 7)
@@ -48,7 +48,7 @@ class LootRouteTests(unittest.TestCase):
                     port._bind_loading_strategy = Mock(return_value=(doc, "loading_ocr"))
                     self.assertIs(port.drive(Mock(), joining=False), Drive.FINISHED)
                     self.assertIs(driver.call_args.args[1], doc)
-                    self.assertFalse(driver.call_args.kwargs["smart_drive_fallback"])
+                    self.assertTrue(driver.call_args.kwargs["smart_drive_fallback"])
                     self.assertEqual(port.route_info["event_id"], event_id)
                     self.assertGreater(port.route_info["actions"], 0)
                     self.assertEqual(port.route_info["kind"], "replay" if event_id in {2, 45, 50} else "strategy")
@@ -142,6 +142,61 @@ class LootRouteTests(unittest.TestCase):
                 self.assertTrue(driver.call_args.kwargs["verify_settlement"])
                 self.assertEqual(driver.call_args.kwargs["join_in_progress"], joining)
             self.assertEqual(driver.call_count, 2)
+
+    def test_weekday_replay_and_strategy_yield_to_live_hud_after_a_progress_stall(self):
+        from engine_kit import VirtualClock
+        from ma9_agent.race_controller import TDHudSnapshot
+        from ma9_agent.td_hud_reader import HudLivenessReading, NitroBarReading, ProgressReadResult, TDHudFrameReading
+        from test_td_robustness import FakeMultiTouchController, FakeStalledHudReader
+
+        for event, kind in ((2, "replay"), (8, "strategy")):
+            with self.subTest(event=event):
+                port = self.port()
+                ctrl, clock = FakeMultiTouchController(), VirtualClock()
+                port.host.context = SimpleNamespace(tasker=SimpleNamespace(controller=ctrl, stopping=False))
+                port.host.clock = clock
+                port._recognizer = Mock()
+                port._scheduled_weekday_pair = lambda: next(k for k, d in port._routes.items() if d["event_id"] == event)
+                port.host.identify = Mock(return_value=SimpleNamespace(page="receipt"))
+                port._overlay.gap.side_effect = lambda frame, capture, probe: probe(frame)
+                image = np.zeros((720, 1280, 3), np.uint8)
+                def capture(_context):
+                    clock.sleep(1.)
+                    return image
+                port.host.capture = capture
+                readings = []
+                # 5% is inside event 2's normal 0-12% nitro ban. Once stalled, this
+                # stale position must not suppress visual fallback for the entire race.
+                for i in range(17):
+                    alive, p = i < 15, 5 if i == 0 else None
+                    readings.append(TDHudFrameReading(
+                        progress_for_controller=p, accepted_progress=5, progress_accepted_now=p is not None,
+                        progress_result=ProgressReadResult(p, .95, .95, .95, 0., 48),
+                        nitro=NitroBarReading(.8, False, "partial", False), icons=[], selected_icon_idx=-1,
+                        hud_snapshot=TDHudSnapshot(nitro_fill=.8, nitro_stage="partial", hud_alive=alive),
+                        hud_liveness=HudLivenessReading(alive=alive, pause_hit=alive,
+                                                        pink_hits=5 if alive else 0, minimap_rim_hits=0),
+                    ))
+                with patch("ma9_agent.engine.loot_host.read_loading_track", return_value=None), \
+                        patch("ma9_agent.engine.loot_host.TDHudReader", return_value=FakeStalledHudReader(readings)), \
+                        patch.object(port, "_record_drive", wraps=port._record_drive) as recorded:
+                    self.assertIs(port.drive(Mock(), joining=False), Drive.FINISHED)
+                self.assertEqual(port.route_info["decision"], "scheduled_weekday")
+                self.assertEqual(port.route_info["kind"], kind)
+                self.assertTrue(port.route_info["takeover"])
+                self.assertGreater(port.route_info["touch_counts"].get("nitro_tap", 0), 0)
+                events = recorded.call_args.args[0].control_events
+                takeover = next(i for i, e in enumerate(events) if e[2] == "TK")
+                self.assertTrue(any(e[2] == "N1" and e[4] == "F" for e in events[takeover+1:]), events)
+                self.assertEqual(port.route_info["input_failures"], 0)
+                self.assertEqual(port.host.identify.call_count, 2)
+                self.assertTrue(port.preflight_routes())
+
+    def test_standalone_receipt_is_a_settlement_candidate_on_both_paths(self):
+        from ma9_agent.engine.host import RaceHost
+        host = SimpleNamespace(identify=lambda _: SimpleNamespace(page="receipt"))
+        for cls in (RaceHost, LootHost):
+            self.assertEqual(cls._gap(SimpleNamespace(host=host), None), "receipt:rewards")
 
 
 class CounterTests(unittest.TestCase):

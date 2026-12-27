@@ -1,6 +1,7 @@
 package com.ma9.host.overlay
 
 import com.ma9.host.capture.DisplayGeometryResolver
+import com.ma9.host.runtime.HostRunState
 import kotlin.math.max
 import kotlin.math.min
 
@@ -141,12 +142,33 @@ internal object OverlayDisplayGeometry {
         // Bound the entire default pill, including its stop button, to the left of reward headings.
         val yRatio = if (longSide.toFloat() / max(1, shortSide).toFloat() >= 1.75f) 0.086f else 0.080f
         val rawX = if (display.isLandscape) {
-            max(display.dp(12f), min((sw * .19f).toInt(), (sw * .39f).toInt() - estimatedPillW))
+            max(display.dp(12f), min((sw * .19f).toInt(), (sw * .35f).toInt() - estimatedPillW))
         } else {
             display.dp(12f)
         }
         val rawY = max((shortSide * yRatio).toInt(), display.dp(36f))
         return clampToScreen(display, rawX, rawY, estimatedPillW, estimatedPillH)
+    }
+
+    /** Apply to saved and live positions. Null selects the edge ball for this run only. */
+    fun pillForState(
+        display: DisplayBounds,
+        state: HostRunState,
+        x: Int,
+        y: Int,
+        width: Int,
+        height: Int,
+    ): Pair<Int, Int>? {
+        val position = clampToScreen(display, x, y, width, height)
+        if (!display.isLandscape || (state != HostRunState.RUNNING && state != HostRunState.PAUSED &&
+                state != HostRunState.WAITING_INPUT)) return position
+        val left = (display.widthPx * .35f).toInt()
+        val (px, py) = position
+        if (py >= display.heightPx * .18f || px >= display.widthPx * .68f || px + width <= left) {
+            return position
+        }
+        val safeX = left - width
+        return if (safeX >= display.dp(4f)) safeX to py else null
     }
 
     // Pre-upgrade resets wrote this exact right-edge position into the same key as drags.

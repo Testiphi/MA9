@@ -80,6 +80,17 @@ class RaceLoadingTests(TestCase):
         self.assertEqual(self.read_track(replay), RAIL)
         self.assertEqual((replay.captures, replay.full_calls, replay.entered), (2, 0, 1))
 
+    def test_one_exact_weak_phone_line_is_enough_unless_a_second_map_disagrees(self):
+        for score in (.86, .89, .93):
+            with self.subTest(score=score):
+                replay = _Replay([[row("铁道迷", confidence=score)]])
+                self.assertEqual(self.read_track(replay, loot=True), RAIL)
+                self.assertEqual((replay.captures, replay.full_calls, replay.entered), (1, 0, 1))
+        replay = _Replay([[row("铁道迷", confidence=.90), row("曲直高速", confidence=.81, y=359)],
+                          [row("铁道迷", confidence=.86)]])
+        self.assertEqual(self.read_track(replay, loot=True), RAIL)
+        self.assertEqual((replay.captures, replay.full_calls, replay.entered), (2, 0, 1))
+
     def test_weak_text_and_conflicting_city_are_not_allowed_to_select_a_route(self):
         exact = [row("铁道迷")]
         low = [row("铁道迷", confidence=.85)]

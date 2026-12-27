@@ -1,12 +1,14 @@
 """The shifted card grid can recover an empty loot scan, never a new page."""
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 
-from ma9_agent.engine.car_picker import CardReader, LootCarPolicy, PolicyAction, ScanSummary
+from ma9_agent.engine.car_picker import CardReader, CarPicker, LootCarPolicy, PolicyAction, ScanSummary
+from ma9_agent.engine.evidence import Observation
+from ma9_agent.engine.mode_plugin import DEFAULT_REGISTRY
 from ma9_agent.vehicle_screen import card_roi, detect_cards, read_page
-from ma9_agent.viewport import bind_capture, layout_of_frame
+from ma9_agent.viewport import bind_capture, capture_canvas, layout_of_frame
 from test_ultrawide_cutout_loot import ROOT, _row, _stamp_template
 
 
@@ -52,6 +54,59 @@ class LootPairedCardsTests(unittest.TestCase):
             with self.subTest(opts=opts):
                 frame, rows = _garage(**opts)
                 self.assertEqual(self.reader.read_visible(frame, rows), ())
+
+    def test_low_contrast_columns_use_the_measured_rows_on_phone_and_tablet(self):
+        for width, height, upper, lower, h in ((1600, 720, 216, 454, 218), (1280, 802, 226, 477, 242)):
+            with self.subTest(size=(width, height)):
+                frame, _ = capture_canvas(np.full((height, width, 3), (54, 26, 4), np.uint8),
+                                          safe_inset_left=64 if width == 1600 else 0)
+                rows = [_row(108, 80, 140, 34, "车辆选择"), _row(109, 130, 220, 32, "选择参与此赛事的车辆")]
+                for y in (upper, lower):
+                    box = (300, y, 2*h, h)
+                    frame[y:y+h, 300:300+2*h] = (56, 61, 33)
+                    frame[y+h//2:y+h//2+23, 455:511] = 145
+                    x0, y0, w0, h0 = card_roi(box, 8, 182, 89, 37)
+                    frame[y0:y0+h0, x0:x0+w0] = (20, 220, 180)
+                    rows.extend((_row(*card_roi(box, 24, 34, 69, 31), "1,738"),
+                                 _row(*card_roi(box, 30, 183, 45, 35), "6/6"),
+                                 _row(*card_roi(box, 309, 133, 125, 20), "KTM X-Bow GTX")))
+                self.assertEqual(detect_cards(frame), [])
+                self.assertEqual(read_page(frame, rows, list(self.reader.catalog.values())), [])
+                found = self.reader.read_visible(frame, rows)
+                self.assertEqual([c.box for c in found], [(300, y, 2*h, h) for y in (upper, lower)])
+                self.assertTrue(all(c.playable and c.fuel == 6 and c.score == 1738 for c in found))
+                self.assertFalse(self.reader.read_visible(frame, rows + [_row(510, 306, 130, 46, "确认购买")]))
+
+    def test_arrival_frame_repairs_only_the_priority_score_before_any_swipe(self):
+        frame, rows = _garage()
+        rows = [dict(r, text="KTM X-Bow GTX") if r["text"].startswith("Mitsubishi") else r for r in rows
+                if r["text"] != "1381" and not r["text"].startswith("BMW")]
+        box = (96, 195, 465, 233)
+        for i in range(3):
+            x, y, w, h = card_roi(box, 12+19*i, 13, 11, 11)
+            frame[y:y+h, x:x+w] = (20, 230, 245)
+        score_area = card_roi(box, 24, 34, 69, 31)
+        read_line = Mock(return_value=[_row(*score_area, "1,738")])
+        retry = Mock(side_effect=AssertionError("unexpected secondary card or name retry"))
+        seen = DEFAULT_REGISTRY.catalog_for(("daily.loot",), root=ROOT).read(Observation(1, .1, frame, tuple(rows)))
+        self.assertEqual(seen.page, "loot_garage")
+        gateway = Mock()
+        gateway.tracker.last = seen
+        picker = CarPicker(gateway, Mock(), self.reader, Mock(), LootCarPolicy(), tap_fn=Mock(),
+                           read_line=read_line, reread_roi=retry)
+        with patch.object(picker, "_reconfirm_and_tap_card", return_value=True) as confirm, \
+                patch.object(picker, "_confirm_detail_landing", return_value="ready"):
+            self.assertEqual(picker._visible_priority(None), "ready")
+        self.assertEqual(confirm.call_args.args[1].score, 1738)
+        read_line.assert_called_once_with(score_area)
+        retry.assert_not_called()
+        read_line.reset_mock()
+        fast = self.reader.read_visible(frame, rows, read_line=read_line, reread_roi=retry)
+        self.assertTrue(LootCarPolicy().preferred(fast[0]))
+        read_line.assert_called_once_with(score_area)
+        retry.assert_not_called()
+        impossible = self.reader.read_visible(frame, rows, read_line=lambda _: [_row(*score_area, "2,500")])
+        self.assertFalse(LootCarPolicy().is_eligible(impossible[0]))
 
     def test_occlusion_and_blank_panels_fail_closed(self):
         for kind in ("overlay", "missing_edge", "flat_body", "no_score"):

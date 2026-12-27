@@ -440,7 +440,7 @@ class DailyEventHost:
                              detect_minimap=(doc is None))
         try:
             done = run_td_strategy_race(
-                self.host.context, doc, hud_reader=reader, smart_drive_fallback=(doc is None),
+                self.host.context, doc, hud_reader=reader, smart_drive_fallback=True,
                 join_in_progress=joining, tick_interval_s=0.05, max_duration_s=self.max_race_s,
                 start_timeout_s=85.0, on_enter=entered, verify_settlement=True,
                 capture_fn=self.host.capture, sleep=self.host.clock.sleep,

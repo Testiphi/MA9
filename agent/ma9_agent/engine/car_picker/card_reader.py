@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import csv
 from dataclasses import replace
+from functools import lru_cache
 from pathlib import Path
 import re
 from typing import Any, Callable, Mapping
@@ -287,10 +288,10 @@ def _clear_loot_garage(frame, rows, root) -> bool:
     from ..evidence import Observation, Risk, assess_risk
     from ..loot_pages import loot_garage
 
-    if not layout_of_frame(frame).is_standard_16_9 or risk_words(rows):
+    if risk_words(rows):
         return False
     obs = Observation(0, 0., frame, tuple(rows))
-    if not obs.word("车辆选择", (40, 60, 375, 185)) or assess_risk(rows, frame).level != Risk.CLEAR:
+    if not obs.word("车辆选择", (20, 45, 570, 208), anchor="stretch") or assess_risk(rows, frame).level != Risk.CLEAR:
         return False
     return loot_garage(obs, root=root) is not None
 
@@ -354,6 +355,7 @@ class CardReader:
         if reader is None:
             return lambda _roi: ""
 
+        @lru_cache(maxsize=32)  # One frame only, including a failed priority-score retry.
         def read_num(roi: tuple[int, int, int, int]) -> str:
             rows = reader(roi) or ()
             return "".join(str(r.get("text", "")).strip() for r in rows)
@@ -406,6 +408,7 @@ class CardReader:
         reread_roi: Callable[[tuple[int, int, int, int]], list[dict]] | None = None,
         read_line: Callable[[tuple[int, int, int, int]], list[dict]] | None = None,
         slot_offset: int = 0,
+        priority_only: bool = False,
     ) -> tuple[CarCandidate, ...]:
         """Inspect all complete vehicle cards in ``frame`` and return ordered ``CarCandidate`` items."""
         if frame is None or not hasattr(frame, "shape"):
@@ -430,15 +433,33 @@ class CardReader:
             fast = self._candidates(frame, ev, first, tmpl_hits, lambda roi: "", slot_offset)
             if not reread_roi and not read_line:
                 return fast
-            if any(c.playable and not c.uncertain and canonical_car_key(c.title) in _LOOT_KEYS
-                   and _explicit_fuel(ev, c.box, (c.fuel, c.capacity)) for c in fast):
-                # Do not promote an ambiguous reading when a different card was verified.
-                return tuple(c if not c.playable or _explicit_fuel(ev, c.box, (c.fuel, c.capacity))
-                             else _pending_fuel(c) for c in fast)
-            if not any(c.uncertain or c.playable and (c.score is None or
+            if ready := self._ready_priority(frame, ev, fast, read_num):
+                return ready
+            if priority_only or not any(c.uncertain or c.playable and (c.score is None or
                        not _explicit_fuel(ev, c.box, (c.fuel, c.capacity))) for c in fast):
                 return fast
         return self._candidates(frame, ev, records(reread_roi), tmpl_hits, read_num, slot_offset)
+
+    @staticmethod
+    def _ready_priority(frame, ev, candidates, read_num):
+        """Repair a missing rank on an otherwise complete priority card before any name retries."""
+        cards = list(candidates)
+        for i, c in enumerate(cards):
+            if (not c.playable or c.uncertain or canonical_car_key(c.title) not in _LOOT_KEYS
+                    or not _explicit_fuel(ev, c.box, (c.fuel, c.capacity))):
+                continue
+            if c.score is None:
+                score, conflict = _read_card_score(ev, c.box, c.max_score, read_num)
+                if conflict:
+                    cards[i] = replace(c, playable=False, uncertain=True, reason="score_conflict")
+                    continue
+                if score is None:
+                    continue
+                stars = _count_card_stars(frame, c.box, c.max_stars, score=score, max_score=c.max_score)
+                cards[i] = replace(c, score=score, stars=stars)
+            return tuple(v if not v.playable or _explicit_fuel(ev, v.box, (v.fuel, v.capacity))
+                         else _pending_fuel(v) for v in cards)
+        return ()
 
     def _candidates(self, frame, ev, records, tmpl_hits, read_num, slot_offset):
         used_tmpls: set[str] = set()

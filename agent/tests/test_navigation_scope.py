@@ -42,6 +42,37 @@ class NavigationScopeTests(TestCase):
     def read(self, *rows, image=None):
         return self.catalog.read(Observation(1, .2, self.frame if image is None else image, (*self.rows, *rows)))
 
+    def test_one_converted_blueprint_with_credits_needs_no_currency_bundle_to_continue(self):
+        from test_engine_mixed_receipt import wide_cards
+        from test_engine_pages import mixed_cards
+        from ma9_agent.screen_evidence import compact
+
+        wide, _ = wide_cards(money=("20", "5,000", "13"))
+        tablet, tablet_rows = mixed_cards(802, -33, coins="5,000", glare=True)
+        for frame, original in ((wide.frame, wide.rows), (tablet, tablet_rows)):
+            with self.subTest(size=frame.shape):
+                rows = []
+                for row in original:
+                    value = compact(row["text"])
+                    if value in ("蓝币", "28", "13"):
+                        continue
+                    rows.append(dict(row, text={"你获得了这些奖励": "获得了这些奖励", "20": "£20",
+                                                "£48": "£20"}.get(value, row["text"])))
+                x, y, w, h = next(r["box"] for r in rows if r["text"] == "继续")
+                frame[y:y+13, 200:219] = 235  # unrelated reflection at the bottom
+                frame[y+h:y+h+12, 267:291] = (95, 28, 210)
+                def inspect(*extra):
+                    return self.catalog.read(Observation(1, .2, frame, (*rows, *extra)))
+                seen = inspect()
+                self.assertEqual(seen.page, "receipt", seen.note)
+                self.assertEqual(set(seen.read.controls), {"继续"})
+                self.assertEqual(seen.facts, {})
+                self.assertEqual(review(seen), Verdict.SENT)
+                for price in ("£20", "20", "购买", "蓝币"):
+                    self.assertNotEqual(review(inspect(word(price, x-40, y, 40))), Verdict.SENT)
+                for mark in ("确认购买", "充值", "¥6", "￥20", "$3", "€9"):
+                    self.assertNotEqual(review(inspect(word(mark, 667, 345, 80))), Verdict.SENT)
+
     def test_unexplained_reward_text_cannot_block_a_clean_button_or_permit_a_start(self):
         f = self.frame.copy()
         f[580:605] = (45, 23, 9)

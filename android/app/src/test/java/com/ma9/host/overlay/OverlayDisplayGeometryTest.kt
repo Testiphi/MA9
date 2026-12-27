@@ -1,12 +1,40 @@
 package com.ma9.host.overlay
 
 import com.ma9.host.capture.DisplayGeometryResolver
+import com.ma9.host.runtime.HostRunState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OverlayDisplayGeometryTest {
+
+    @Test
+    fun storedPillAvoidsTopCenterWhenRunningPausedOrWaitingEvenWithoutAnExpandedPanel() {
+        for ((w, h, dpi) in listOf(Triple(2800, 1260, 560), Triple(3040, 1904, 440),
+                Triple(1600, 720, 320), Triple(1280, 802, 240))) {
+            val display = OverlayDisplayGeometry.DisplayBounds(w, h, dpi)
+            val pw = display.dp(224f)
+            val ph = display.dp(36f)
+            val saved = w / 4 to h / 11
+            val (x, y) = OverlayDisplayGeometry.resolvePillPosition(display, saved, pw, ph)
+            fun place(s: HostRunState, l: Int = x, t: Int = y, width: Int = pw) =
+                OverlayDisplayGeometry.pillForState(display, s, l, t, width, ph)
+            assertEquals(saved, place(HostRunState.IDLE))
+            assertEquals(saved, place(HostRunState.STOPPED))
+            for (state in listOf(HostRunState.RUNNING, HostRunState.PAUSED, HostRunState.WAITING_INPUT)) {
+                val shifted = requireNotNull(place(state))
+                assertTrue(shifted.first >= display.dp(4f) && shifted.first + pw <= w * .35f)
+                assertEquals(y, shifted.second)
+                assertEquals(shifted, place(state, shifted.first))
+                assertEquals(x to h / 4, place(state, t = h / 4))
+                assertEquals(w * 7 / 10 to y, place(state, l = w * 7 / 10, width = w / 5))
+                assertEquals(null, place(state, width = w * 36 / 100))
+            }
+        }
+        val portrait = OverlayDisplayGeometry.DisplayBounds(1260, 2800, 560)
+        assertEquals(320 to 160, OverlayDisplayGeometry.pillForState(portrait, HostRunState.RUNNING, 320, 160, 760, 120))
+    }
 
     @Test
     fun vivoV2507APortraitToLandscapeAt560DpiAvoidsTruncationAndHalfScreenWall() {
