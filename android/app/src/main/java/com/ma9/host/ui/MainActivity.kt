@@ -2,12 +2,14 @@ package com.ma9.host.ui
 
 import android.Manifest
 import android.app.Activity
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.media.projection.MediaProjectionManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -23,6 +25,7 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import com.ma9.host.Ma9Application
 import com.ma9.host.R
 import com.ma9.host.input.Ma9AccessibilityService
@@ -53,6 +56,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var cardPermissions: LinearLayout
     private lateinit var cardFlagships: LinearLayout
     private lateinit var cardRulePack: LinearLayout
+    private lateinit var cardAppUpdate: LinearLayout
+    private lateinit var tvAppUpdateStatus: TextView
+    private lateinit var btnAppUpdate: Button
     private lateinit var cardDashboardWeb: LinearLayout
     private lateinit var panelExperimental: LinearLayout
 
@@ -93,6 +99,20 @@ class MainActivity : AppCompatActivity() {
     private var latestChannelSync: JSONObject = JSONObject()
 
     private val ioExecutor = Executors.newSingleThreadExecutor()
+    private val updateExecutor = Executors.newSingleThreadExecutor()
+    private val appUpdates by lazy { AppUpdateClient(this) }
+    private var appRelease: AppUpdateClient.Release? = null
+
+    private val appInstallPermission = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) {
+        val release = appRelease
+        if (release != null && packageManager.canRequestPackageInstalls()) {
+            startAppDownload(release)
+        } else {
+            appUpdateStatus("允许安装后可继续更新")
+        }
+    }
     private val logLines = ArrayDeque<String>()
 
     private val notificationPermissionLauncher = registerForActivityResult(
@@ -173,6 +193,13 @@ class MainActivity : AppCompatActivity() {
         cardPermissions = findViewById(R.id.cardPermissions)
         cardFlagships = findViewById(R.id.cardFlagships)
         cardRulePack = findViewById(R.id.cardRulePack)
+        cardAppUpdate = findViewById(R.id.cardAppUpdate)
+        tvAppUpdateStatus = findViewById(R.id.tvAppUpdateStatus)
+        btnAppUpdate = findViewById(R.id.btnAppUpdate)
+        btnAppUpdate.setOnClickListener {
+            val release = appRelease
+            if (release == null) checkAppUpdate() else requestAppInstall(release)
+        }
         cardDashboardWeb = findViewById(R.id.cardDashboardWeb)
         panelExperimental = findViewById(R.id.panelExperimental)
 
@@ -322,7 +349,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         // Rule Pack Dual-Channel Hot-Update Controls
-        findViewById<Button>(R.id.btnPullOnlineRules).setOnClickListener {
+        findViewById<Button>(R.id.btnPullOnlineRules).setOnClickListener { button ->
+            button.isEnabled = false
             val customUrl = etRuleMirrorUrl.text.toString().trim()
             Toast.makeText(this, "正在检查在线规则更新...", Toast.LENGTH_SHORT).show()
             ioExecutor.execute {
@@ -330,12 +358,16 @@ class MainActivity : AppCompatActivity() {
                     AssetBundleExtractor(this).ensurePrepared()
                     val res = PythonBridge.pullOnlineRulePack(dataRootPath(), customUrl)
                     runOnUiThread {
+                        button.isEnabled = true
                         Toast.makeText(this, res.optString("message_zh", "检查完成"), Toast.LENGTH_LONG).show()
                         renderRulePackStatus(res.optJSONObject("status"))
                         dashboardWebView?.reload()
                     }
-                }.onFailure { err ->
-                    runOnUiThread { Toast.makeText(this, "更新失败：${err.message}", Toast.LENGTH_SHORT).show() }
+                }.onFailure {
+                    runOnUiThread {
+                        button.isEnabled = true
+                        Toast.makeText(this, "规则更新失败，可继续使用现有规则", Toast.LENGTH_SHORT).show()
+                    }
                 }
             }
         }
@@ -393,6 +425,10 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnPauseResume.setOnClickListener {
+            if (EmergencyStopBus.isWaitingForInput() && !Ma9AccessibilityService.isConnected()) {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                return@setOnClickListener
+            }
             startService(Intent(this, Ma9ForegroundService::class.java).apply {
                 action = Ma9ForegroundService.ACTION_PAUSE_OR_RESUME
             })
@@ -421,6 +457,90 @@ class MainActivity : AppCompatActivity() {
 
         applyHostTheme()
         bootstrapPythonPanels()
+        checkAppUpdate()
+    }
+
+    private fun appUpdateStatus(message: String, busy: Boolean = false) {
+        tvAppUpdateStatus.text = "当前版本 ${appUpdates.installedVersionName} · $message"
+        btnAppUpdate.text = if (appRelease == null) "检查更新" else "下载并安装"
+        btnAppUpdate.isEnabled = !busy
+    }
+
+    private fun checkAppUpdate() {
+        if (com.ma9.host.BuildConfig.DEBUG) {
+            appUpdateStatus("开发版", busy = true)
+            return
+        }
+        appUpdateStatus("正在检查", busy = true)
+        updateExecutor.execute {
+            val result = runCatching { appUpdates.check() }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                appRelease = result.getOrNull()
+                val release = appRelease
+                val message = when {
+                    release != null -> "发现新版本 ${release.versionName}"
+                    result.isSuccess -> "已是最新版"
+                    else -> "暂时无法检查更新"
+                }
+                appUpdateStatus(message)
+            }
+        }
+    }
+
+    private fun requestAppInstall(release: AppUpdateClient.Release) {
+        if (Ma9ForegroundService.isTaskRunning) {
+            appUpdateStatus("请先停止当前任务再安装")
+            return
+        }
+        if (packageManager.canRequestPackageInstalls()) {
+            startAppDownload(release)
+        } else {
+            val permission = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))
+            runCatching {
+                appUpdateStatus("请在系统设置允许 MA9 安装更新", busy = true)
+                appInstallPermission.launch(permission)
+            }.onFailure { appUpdateStatus("系统安装设置暂不可用") }
+        }
+    }
+
+    private fun startAppDownload(release: AppUpdateClient.Release) {
+        appUpdateStatus("正在下载并验证更新", busy = true)
+        updateExecutor.execute {
+            val result = runCatching { appUpdates.download(release) }
+            runOnUiThread {
+                val archive = result.getOrNull()
+                if (isDestroyed || isFinishing) {
+                    archive?.delete()
+                    return@runOnUiThread
+                }
+                if (archive == null) {
+                    appUpdateStatus("下载或验证失败，可重试")
+                } else if (Ma9ForegroundService.isTaskRunning) {
+                    archive.delete()
+                    appUpdateStatus("请先停止当前任务再安装")
+                } else {
+                    showSystemInstaller(archive)
+                }
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun showSystemInstaller(archive: File) {
+        runCatching {
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", archive)
+            val install = Intent(Intent.ACTION_INSTALL_PACKAGE, uri)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            val handler = packageManager.resolveActivity(install, PackageManager.MATCH_SYSTEM_ONLY)
+                ?.activityInfo ?: error("system installer unavailable")
+            install.component = ComponentName(handler.packageName, handler.name)
+            startActivity(install)
+            appUpdateStatus("请在系统界面确认安装")
+        }.onFailure {
+            archive.delete()
+            appUpdateStatus("系统安装界面无法打开")
+        }
     }
 
     override fun onStart() {
@@ -477,18 +597,18 @@ class MainActivity : AppCompatActivity() {
         val textMut = OverlayTheme.color(OverlayTheme.TEXT_MUTED)
 
         rootScroll.setBackgroundColor(pageBg)
-        for (card in listOf(cardPermissions, cardFlagships, cardRulePack, cardDashboardWeb, panelExperimental)) {
+        for (card in listOf(cardPermissions, cardFlagships, cardRulePack, cardAppUpdate, cardDashboardWeb, panelExperimental)) {
             card.background = OverlayTheme.roundedBg(this, OverlayTheme.BG_CARD, 12f, OverlayTheme.BORDER_SUBTLE, 1f)
         }
         for (id in listOf(
             R.id.tvBrandTitle, R.id.tvPermHeader, R.id.tvFlagshipHeader,
-            R.id.tvRuleHeader, R.id.tvWebHeader, R.id.tvChannelSummary,
+            R.id.tvRuleHeader, R.id.tvAppUpdateHeader, R.id.tvWebHeader, R.id.tvChannelSummary,
         )) {
             findViewById<TextView>(id).setTextColor(textPri)
         }
         for (id in listOf(
             R.id.tvQuickSteps, R.id.tvPermissionSummary, R.id.tvShizukuOptional,
-            R.id.tvRulePackStatus,
+            R.id.tvRulePackStatus, R.id.tvAppUpdateStatus,
         )) {
             findViewById<TextView>(id).setTextColor(textMut)
         }
@@ -510,7 +630,7 @@ class MainActivity : AppCompatActivity() {
         for (secId in listOf(
             R.id.btnGrantOverlay, R.id.btnGrantAccessibility, R.id.btnToggleOverlayConsole,
             R.id.btnGrantShizuku, R.id.btnLootDryRun, R.id.btnMpTrialLive, R.id.btnMpClassicLive,
-            R.id.btnPullOnlineRules, R.id.btnImportLocalRules, R.id.btnResetBuiltinRules,
+            R.id.btnAppUpdate, R.id.btnPullOnlineRules, R.id.btnImportLocalRules, R.id.btnResetBuiltinRules,
             R.id.btnSaveRuleMirror, R.id.btnRefreshDashboard, R.id.btnToggleExperimental,
         )) {
             findViewById<Button>(secId).apply {
@@ -662,7 +782,7 @@ class MainActivity : AppCompatActivity() {
             HostRunState.WAITING_INPUT -> Triple(
                 OverlayTheme.STATE_PAUSED_SOFT,
                 OverlayTheme.STATE_PAUSED_TEXT,
-                "● 等待输入通道恢复：${snap.activeTaskLabel}",
+                "● 已挂起：${snap.activeTaskLabel}",
             )
             HostRunState.STOPPING -> Triple(
                 OverlayTheme.STATE_PAUSED_SOFT,
@@ -681,8 +801,14 @@ class MainActivity : AppCompatActivity() {
         tvRunStateDetail.text = snap.detail
         tvRunStateDetail.setTextColor(OverlayTheme.color(OverlayTheme.TEXT_SECONDARY))
 
-        btnPauseResume.isEnabled = snap.state == HostRunState.RUNNING || snap.state == HostRunState.PAUSED
-        btnPauseResume.text = if (snap.state == HostRunState.PAUSED) "▶ 继续" else "⏸ 暂停"
+        btnPauseResume.isEnabled = snap.state in setOf(
+            HostRunState.RUNNING, HostRunState.PAUSED, HostRunState.WAITING_INPUT,
+        )
+        btnPauseResume.text = when (snap.state) {
+            HostRunState.WAITING_INPUT -> if (Ma9AccessibilityService.isConnected()) "▶ 继续" else "无障碍设置"
+            HostRunState.PAUSED -> "▶ 继续"
+            else -> "⏸ 暂停"
+        }
         btnEmergencyStop.isEnabled = snap.state == HostRunState.RUNNING ||
             snap.state == HostRunState.PAUSED ||
             snap.state == HostRunState.WAITING_INPUT
@@ -796,6 +922,7 @@ class MainActivity : AppCompatActivity() {
         dashboardWebView?.destroy()
         dashboardWebView = null
         ioExecutor.shutdownNow()
+        updateExecutor.shutdownNow()
         super.onDestroy()
     }
 }

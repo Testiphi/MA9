@@ -26,6 +26,7 @@ from ..mp_stats import atomic_json
 from ..player_workflow import gui_line
 from ..runtime_config import RuntimeConfig
 from .campaign import Campaign, Plan, Report
+from .input_guard import INPUT_DISCONNECTED_PROMPT
 from .chart import Outcome
 from .cycle_bridge import (
     classic_goal_from_params,
@@ -168,10 +169,10 @@ class _StatusMirror:
             self.log(f"安全门禁拦截 · {row.get('page')}:{row.get('reason')}", level="出现异常")
         elif ev == "input_suspended":
             self.phase = "waiting_input"
-            self.log(str(row.get("message") or "无障碍已断开，重新开启后自动继续"), level="已暂停")
+            self.log(str(row.get("message") or INPUT_DISCONNECTED_PROMPT), level="已暂停")
         elif ev == "input_resumed":
             self.phase = "begin"
-            self.log("输入通道已恢复，自动继续")
+            self.log("输入通道已恢复")
         elif ev == "input_suspend_timeout":
             self.phase = "stopped_input_timeout"
             self.log("无障碍已断开超时，已安全停机", level="出现异常")

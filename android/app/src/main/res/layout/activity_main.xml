@@ -309,6 +309,38 @@
             </LinearLayout>
         </LinearLayout>
 
+        <LinearLayout
+            android:id="@+id/cardAppUpdate"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:orientation="vertical"
+            android:padding="12dp">
+
+            <TextView
+                android:id="@+id/tvAppUpdateHeader"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="应用更新"
+                android:textSize="14.5sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvAppUpdateStatus"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
+                android:textSize="12sp" />
+
+            <Button
+                android:id="@+id/btnAppUpdate"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:layout_marginTop="6dp"
+                android:text="检查更新"
+                android:textSize="12sp" />
+        </LinearLayout>
+
         <!-- Card 3: Dual-Channel Pure-Data Rule Pack Hot-Update -->
         <LinearLayout
             android:id="@+id/cardRulePack"
@@ -345,7 +377,7 @@
                     android:layout_width="0dp"
                     android:layout_height="38dp"
                     android:layout_weight="1"
-                    android:text="在线更新"
+                    android:text="更新规则"
                     android:textSize="12sp" />
 
                 <Button

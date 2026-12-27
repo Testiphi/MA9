@@ -32,7 +32,10 @@ internal class GameLifecycleGate(
     private val mayInput: () -> Boolean,
     private val waitIfPausedOrStopping: () -> Boolean = EmergencyStopBus::waitIfPausedOrStopping,
     private val isStopping: () -> Boolean = EmergencyStopBus::isStopping,
+    private val frameEpoch: () -> Long = EmergencyStopBus::captureEpoch,
 ) {
+    private var closedAtEpoch = -1L
+
     private fun lifecyclePort(): GameLifecyclePort? = when (inputBackend) {
         is DualInputRouter -> inputBackend.shizuku as? GameLifecyclePort
         is GameLifecyclePort -> inputBackend
@@ -45,12 +48,19 @@ internal class GameLifecycleGate(
     }
 
     fun closeCurrentGame(): Boolean {
-        if (!inputBackend.isReady() || !mayInput()) return false
-        return lifecyclePort()?.closeCurrentGame() == true
+        val epoch = frameEpoch()
+        if (!inputBackend.isReady() || !mayInput() || !EmergencyStopBus.inputStillCurrent(epoch)) return false
+        if (lifecyclePort()?.closeCurrentGame() != true) return false
+        closedAtEpoch = epoch
+        return EmergencyStopBus.inputStillCurrent(epoch)
     }
 
     fun reopenSameGame(): Boolean {
-        if (!requiresInput || isStopping() || waitIfPausedOrStopping() || !inputBackend.isReady()) {
+        val epoch = closedAtEpoch
+        closedAtEpoch = -1L
+        if (!requiresInput || isStopping() || epoch < 0 || waitIfPausedOrStopping() ||
+            !EmergencyStopBus.inputStillCurrent(epoch) || !inputBackend.isReady()
+        ) {
             return false
         }
         return lifecyclePort()?.reopenSameGame() == true
@@ -91,15 +101,14 @@ class PythonBridge(
                 lastRgbaBytes = ByteArray(0)
                 val epoch = EmergencyStopBus.captureEpoch()
                 val frame = try {
-                    captureManager.captureFrame(timeoutMs, EmergencyStopBus::isStopping)
+                    captureManager.captureFrame(timeoutMs) { !EmergencyStopBus.inputStillCurrent(epoch) }
                 } catch (err: IllegalStateException) {
-                    if (!EmergencyStopBus.isStopping() &&
-                        (EmergencyStopBus.isWaitingForInput() || EmergencyStopBus.isPaused())
-                    ) {
+                    if (!EmergencyStopBus.isStopping() && !EmergencyStopBus.inputStillCurrent(epoch)) {
                         continue
                     }
                     throw err
                 }
+                if (!EmergencyStopBus.inputStillCurrent(epoch)) continue
                 // Freeze the overlay area with the frame, before any UI transition.
                 val overlay = captureManager.scaleRectToCapture(
                     overlayDisplayBoundsProvider(), cw = frame.width, ch = frame.height
@@ -148,6 +157,7 @@ class PythonBridge(
             mayInput = ::mayInput,
             waitIfPausedOrStopping = ::waitIfPausedOrStopping,
             isStopping = ::isStopping,
+            frameEpoch = { captureEpoch },
         )
 
         fun inspectCurrentGame(): String = gameGate.inspectCurrentGame()
@@ -206,7 +216,9 @@ class PythonBridge(
             return EmergencyStopBus.waitIfPausedOrStopping()
         }
 
-        fun isInputReady(): Boolean = !requiresInput || inputBackend.isReady()
+        fun isInputReady(): Boolean = !requiresInput ||
+            (inputBackend.isReady() && inputSuspendController?.isCurrentlyReady() != false &&
+                EmergencyStopBus.captureEpoch() >= 0L)
 
         fun getSuspendedMillis(): Long = EmergencyStopBus.totalSuspendedMillis()
 

@@ -1309,7 +1309,11 @@ class FloatingOverlayController(
             HostRunState.IDLE -> Triple("待命", OverlayTheme.STATE_IDLE_SOFT, OverlayTheme.STATE_IDLE)
             HostRunState.RUNNING -> Triple("运行中$qTag", OverlayTheme.STATE_RUNNING_SOFT, OverlayTheme.STATE_RUNNING_TEXT)
             HostRunState.PAUSED -> Triple("已暂停$qTag", OverlayTheme.STATE_PAUSED_SOFT, OverlayTheme.STATE_PAUSED_TEXT)
-            HostRunState.WAITING_INPUT -> Triple("等待无障碍", OverlayTheme.STATE_PAUSED_SOFT, OverlayTheme.STATE_PAUSED_TEXT)
+            HostRunState.WAITING_INPUT -> Triple(
+                if (Ma9AccessibilityService.isConnected()) "待继续" else "无障碍已断开",
+                OverlayTheme.STATE_PAUSED_SOFT,
+                OverlayTheme.STATE_PAUSED_TEXT,
+            )
             HostRunState.STOPPING -> Triple("停止中", OverlayTheme.STATE_PAUSED_SOFT, "#FFFDBA74")
             HostRunState.STOPPED -> Triple("已停止", OverlayTheme.STATE_STOPPED_SOFT, OverlayTheme.STATE_STOPPED_TEXT)
         }
@@ -1444,25 +1448,20 @@ class FloatingOverlayController(
             }
 
             HostRunState.WAITING_INPUT -> {
+                val connected = Ma9AccessibilityService.isConnected()
                 secSlot.addView(
                     OverlayWidgets.makeButton(
                         themedContext,
-                        label = "开启无障碍",
+                        label = if (connected) "继续" else "打开无障碍设置",
                         bgHex = OverlayTheme.STATE_PAUSED_SOFT,
                         pressedHex = "#FF5C3409",
                         fgHex = OverlayTheme.STATE_PAUSED_TEXT,
-                        icon = OverlayIcon.SETTINGS,
+                        icon = if (connected) OverlayIcon.PLAY else OverlayIcon.SETTINGS,
                         heightDp = btnH,
                         hPadDp = 10f,
                         strokeHex = OverlayTheme.STATE_PAUSED,
                         strokeDp = 1f,
-                        onClick = {
-                            setMode(OverlayMode.PILL)
-                            val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            }
-                            runCatching { context.startActivity(intent) }
-                        },
+                        onClick = ::handleSuspendedInputClick,
                     ),
                 )
                 priSlot.addView(
@@ -1538,9 +1537,20 @@ class FloatingOverlayController(
         callbacks.onRunQueue(queue)
     }
 
+    private fun handleSuspendedInputClick() {
+        if (Ma9AccessibilityService.isConnected()) {
+            callbacks.onPauseOrResume()
+        } else {
+            setMode(OverlayMode.PILL)
+            val settings = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            runCatching { context.startActivity(settings) }
+        }
+    }
+
     private fun handleCompactPrimaryClick() {
         when (currentState) {
-            HostRunState.RUNNING, HostRunState.PAUSED, HostRunState.WAITING_INPUT -> callbacks.onPauseOrResume()
+            HostRunState.RUNNING, HostRunState.PAUSED -> callbacks.onPauseOrResume()
+            HostRunState.WAITING_INPUT -> handleSuspendedInputClick()
             HostRunState.IDLE, HostRunState.STOPPED -> {
                 if (currentState == HostRunState.STOPPED && canRestart) {
                     callbacks.onRestartLast()

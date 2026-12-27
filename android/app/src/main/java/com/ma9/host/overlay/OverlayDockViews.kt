@@ -10,6 +10,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.ma9.host.input.Ma9AccessibilityService
 import com.ma9.host.runtime.HostRunState
 import com.ma9.host.runtime.InputChannelSuspendController
 
@@ -185,6 +186,7 @@ internal class CompactPillView(
                 primaryBtn.visibility = View.VISIBLE
                 primaryBtn.isEnabled = true
                 val showRestart = state == HostRunState.STOPPED && canRestart
+                primaryBtn.contentDescription = if (showRestart) "重开" else "开始"
                 primaryBtn.background = OverlayTheme.pressableBg(
                     context,
                     if (showRestart) OverlayTheme.ACCENT_PRIMARY else OverlayTheme.STATE_RUNNING,
@@ -205,6 +207,7 @@ internal class CompactPillView(
             HostRunState.RUNNING -> {
                 primaryBtn.visibility = View.VISIBLE
                 primaryBtn.isEnabled = true
+                primaryBtn.contentDescription = "暂停"
                 primaryBtn.background = OverlayTheme.pressableBg(
                     context,
                     OverlayTheme.STATE_PAUSED,
@@ -222,6 +225,7 @@ internal class CompactPillView(
             HostRunState.PAUSED -> {
                 primaryBtn.visibility = View.VISIBLE
                 primaryBtn.isEnabled = true
+                primaryBtn.contentDescription = "继续"
                 primaryBtn.background = OverlayTheme.pressableBg(
                     context,
                     OverlayTheme.STATE_RUNNING,
@@ -237,7 +241,19 @@ internal class CompactPillView(
             }
 
             HostRunState.WAITING_INPUT -> {
-                primaryBtn.visibility = View.GONE
+                val connected = Ma9AccessibilityService.isConnected()
+                primaryBtn.visibility = View.VISIBLE
+                primaryBtn.isEnabled = true
+                primaryBtn.contentDescription = if (connected) "继续" else "打开无障碍设置"
+                primaryBtn.background = OverlayTheme.pressableBg(
+                    context, OverlayTheme.STATE_PAUSED_SOFT, OverlayTheme.STATE_PAUSED, 12.5f,
+                )
+                primaryIcon.setImageDrawable(VectorGlyphDrawable(
+                    context,
+                    if (connected) OverlayIcon.PLAY else OverlayIcon.SETTINGS,
+                    OverlayTheme.STATE_PAUSED_TEXT,
+                    sizeDp = 13f,
+                ))
                 stopBtn.visibility = View.VISIBLE
                 stopBtn.isEnabled = true
                 stopBtn.alpha = 1f
@@ -298,7 +314,7 @@ internal class CompactPillView(
                 }
             }
             HostRunState.PAUSED -> "暂停 · ${taskLabel.ifEmpty { cleaned.ifEmpty { "等待继续" } }}"
-            HostRunState.WAITING_INPUT -> InputChannelSuspendController.CAPSULE_PROMPT_ZH
+            HostRunState.WAITING_INPUT -> cleaned.ifEmpty { InputChannelSuspendController.CAPSULE_PROMPT_ZH }
             HostRunState.STOPPING -> "停止中..."
             HostRunState.STOPPED -> cleaned.ifEmpty { "已停止" }
         }
@@ -382,7 +398,7 @@ internal class DockBallView(
         labelView.text = when {
             state == HostRunState.RUNNING && queueTotal > 1 && queueIndex > 0 -> "$queueIndex/$queueTotal"
             state == HostRunState.PAUSED -> "暂停"
-            state == HostRunState.WAITING_INPUT -> "断连"
+            state == HostRunState.WAITING_INPUT -> if (Ma9AccessibilityService.isConnected()) "待续" else "断连"
             else -> "M9"
         }
         labelView.textSize = if (labelView.text.length >= 3) 10f else 11.5f

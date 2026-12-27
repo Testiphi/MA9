@@ -18,6 +18,8 @@ fun resolveLocalOrEnv(propKey: String, envKey: String): String? =
         ?: System.getenv(envKey)?.trim()?.takeIf { it.isNotEmpty() }
 
 val configuredBuildPython = resolveLocalOrEnv("ma9.buildPython", "MA9_BUILD_PYTHON")
+// Enable the shrinker for local release verification before promoting it to the device-tested release path.
+val shrinkRelease = providers.gradleProperty("ma9.shrinkRelease").orNull == "true"
 
 // Release signing credentials are supplied exclusively via local.properties / Gradle properties / env vars.
 val releaseStoreFile = resolveLocalOrEnv("ma9.release.storeFile", "MA9_RELEASE_STORE_FILE")
@@ -64,7 +66,8 @@ android {
             if (hasReleaseSigning) {
                 signingConfig = signingConfigs.getByName("release")
             }
-            isMinifyEnabled = false
+            isMinifyEnabled = shrinkRelease
+            isShrinkResources = shrinkRelease
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -91,10 +94,13 @@ android {
         aidl = true
     }
 
-    androidResources {
-        // Keep ONNX models & PNG templates uncompressed for fast extraction/mmap
-        noCompress += listOf("onnx", "txt")
+    packaging {
+        jniLibs {
+            // Compress the download; Android extracts the native libraries during installation.
+            useLegacyPackaging = true
+        }
     }
+    // Model assets can be deflated: AssetBundleExtractor already copies them to private files.
 }
 
 chaquopy {
