@@ -18,7 +18,8 @@ def _near(a, b):
 
 def _same_offer(a, b):
     # An ad changing colour on the right is not a change to the left offer.
-    return (a is not None and b is not None and a.left == b.left and a.price == b.price
+    return (a is not None and b is not None and a.right_point is None and b.right_point is None
+            and a.left == b.left and a.price == b.price
             and a.tickets == b.tickets and a.free_full_remaining == b.free_full_remaining
             and _near(a.close_point, b.close_point) and _near(a.left_point, b.left_point))
 
@@ -67,7 +68,19 @@ class _Screen:
     def panel(self, frame, rows):
         from .event_ticket_panel import read_ticket_panel
 
-        return read_ticket_panel(frame, rows, lambda roi: self.read_line(frame, roi), images=self.images)
+        panel = read_ticket_panel(frame, rows, lambda roi: self.read_line(frame, roi), images=self.images)
+        if panel is None:
+            return None
+        left = max(self.layout.active_left, self.layout.safe_inset_left)
+        right = min(self.layout.active_right, self.layout.canvas_width - self.layout.safe_inset_right)
+        mid, height = (left+right)/2, self.layout.canvas_height
+        if (panel.right_point is not None or not panel.close_point or
+                not mid < panel.close_point[0] < right or not 0 < panel.close_point[1] < height/2):
+            raise TicketRefillError("补票面板按钮位置不明确，未操作")
+        if panel.left_point is not None and not (
+                left < panel.left_point[0] < mid and height/2 < panel.left_point[1] < height):
+            raise TicketRefillError("未确认左侧补满按钮")
+        return panel
 
     def open(self, before):
         from .event_ticket_entry import find_ticket_plus

@@ -36,6 +36,7 @@ import com.ma9.host.runtime.PythonBridge
 import com.ma9.host.runtime.LootRunLedger
 import com.ma9.host.runtime.QueueResultProof
 import com.ma9.host.runtime.QueueRunPolicy
+import com.ma9.host.runtime.TicketRefillPolicy
 import com.ma9.host.ui.MainActivity
 import org.json.JSONObject
 import java.io.File
@@ -248,6 +249,7 @@ class Ma9ForegroundService : Service() {
     private val worker: ExecutorService = Executors.newSingleThreadExecutor()
     private val configExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val runningFlag = AtomicBoolean(false)
+    private val refillConfirmation by lazy { TicketRefillConfirmation(this) }
     @Volatile private var cycleFinish: AtomicBoolean? = null
     @Volatile private var lastStopReason: String = ""
 
@@ -334,6 +336,7 @@ class Ma9ForegroundService : Service() {
                 }
             }
             HostRunState.STOPPING -> {
+                mainHandler.post { refillConfirmation.cancel() }
                 mainHandler.removeCallbacks(inputWatchdogRunnable)
                 captureManager.cancelPendingCapture()
                 runCatching { inputBackend.releaseAll() }
@@ -408,6 +411,7 @@ class Ma9ForegroundService : Service() {
                 }
             },
             onProjectionRevoked = {
+                    mainHandler.post { refillConfirmation.cancel() }
                 if (isProjectionReady) {
                     isProjectionReady = false
                     EmergencyStopBus.triggerStop("projection_revoked")
@@ -425,7 +429,7 @@ class Ma9ForegroundService : Service() {
                 }
 
                 override fun onRunQueue(items: List<OverlayConfigStore.QueuedTask>) {
-                    enqueueQueue(items)
+                    enqueueQueue(items, fromTaskPicker = true)
                 }
 
                 override fun onPauseOrResume() {
@@ -717,7 +721,10 @@ class Ma9ForegroundService : Service() {
 
             ACTION_RESTART_LAST -> restartLastTask()
 
-            ACTION_EMERGENCY_STOP -> EmergencyStopBus.triggerStop("notification_stop")
+            ACTION_EMERGENCY_STOP -> {
+                refillConfirmation.cancel()
+                EmergencyStopBus.triggerStop("notification_stop")
+            }
 
             ACTION_SHUTDOWN -> {
                 EmergencyStopBus.triggerStop("service_shutdown")
@@ -772,7 +779,13 @@ class Ma9ForegroundService : Service() {
         return "队列（${items.size}项）"
     }
 
-    private fun enqueueQueue(items: List<OverlayConfigStore.QueuedTask>, fromOverlay: Boolean = false) {
+    private fun enqueueQueue(
+        items: List<OverlayConfigStore.QueuedTask>,
+        fromOverlay: Boolean = false,
+        fromTaskPicker: Boolean = fromOverlay,
+        confirmed: List<TicketRefillPolicy.Request>? = null,
+    ) {
+        if (refillConfirmation.showing) return
         val cycleRequest = items.firstOrNull { it.taskId == "basic_cycle" }?.params
         if (cycleRequest != null) {
             val kind = cycleRequest.optString("kind")
@@ -829,6 +842,25 @@ class Ma9ForegroundService : Service() {
             }
         }
 
+        val grants = runCatching {
+            TicketRefillPolicy.requests(items, fromTaskPicker, OverlayConfigStore(this)::ticketRefillLimit)
+        }.getOrElse {
+            broadcastLog("[补票] 设置与本次任务不符，请在对应赛事重新选择")
+            return
+        }
+        if (confirmed != null && confirmed != grants) return
+        if (grants.any { it.paid } && confirmed == null) {
+            if (runningFlag.get()) {
+                broadcastLog("[补票] 上一任务正在运行，请先停止")
+                return
+            }
+            val snapshot = items.map { OverlayConfigStore.QueuedTask(it.taskId, JSONObject(it.params.toString())) }
+            val shown = refillConfirmation.ask(grants) {
+                enqueueQueue(snapshot, fromOverlay, fromTaskPicker, confirmed = grants)
+            }
+            if (!shown) broadcastLog("[补票] 无法显示蓝币授权，任务未启动")
+            return
+        }
         if (!runningFlag.compareAndSet(false, true)) {
             val curState = EmergencyStopBus.currentState()
             val hint = when (curState) {
@@ -843,7 +875,7 @@ class Ma9ForegroundService : Service() {
 
         val queueCopy = items.map { OverlayConfigStore.QueuedTask(it.taskId, JSONObject(it.params.toString())) }
         isTaskRunning = true
-        lastQueue = if (cycleRequest == null && !qualifier) queueCopy else emptyList()
+        lastQueue = if (cycleRequest == null && !qualifier && grants.isEmpty()) queueCopy else emptyList()
         lastTaskId = if (queueCopy.size == 1) queueCopy[0].taskId else "queue"
         lastTaskLabelCache = queueSummaryLabel(queueCopy)
         activeQueueTotal = queueCopy.size
@@ -981,6 +1013,7 @@ class Ma9ForegroundService : Service() {
                     val status = result.optString("status")
                     val proof = when {
                         result.opt("task_id") != item.taskId -> false
+                        !TicketRefillPolicy.resultMatches(item.taskId, params, report) -> false
                         loot != null -> loot.matchesFinal(report)
                         report?.opt("race_in_flight") == true || report?.opt("suspected_start") == true -> false
                         item.taskId == "daily_loot" && params.opt("mode") == "select" ->
@@ -1102,7 +1135,7 @@ class Ma9ForegroundService : Service() {
                 activeTaskId = null
                 activeQueueIndex = 0
                 activeQueueTotal = 0
-                if (!policy.canReplay || cycleRequest != null) {
+                if (!policy.canReplay || cycleRequest != null || grants.isNotEmpty()) {
                     lastQueue = emptyList()
                     lastTaskId = null
                     finalDetail = finalDetail.removeSuffix("· 点↻可重开").trimEnd() + " · 请从任务页重新选择"
@@ -1241,6 +1274,7 @@ class Ma9ForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        refillConfirmation.cancel()
         mainHandler.removeCallbacks(inputWatchdogRunnable)
         if (::inputSuspendController.isInitialized) {
             inputSuspendController.endRun()

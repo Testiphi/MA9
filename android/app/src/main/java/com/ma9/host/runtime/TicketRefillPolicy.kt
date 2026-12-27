@@ -1,0 +1,55 @@
+package com.ma9.host.runtime
+
+import org.json.JSONObject
+
+/** An event preference is not a blanket permission for another task, queue or launch. */
+internal object TicketRefillPolicy {
+    data class Request(val task: String, val event: String, val limit: Int) {
+        val paid: Boolean get() = limit != 0
+        val display: String get() {
+            val name = OverlayConfigStore.RACE_OPTIONS.getValue(task).events.getValue(event)
+            return when (limit) {
+                0 -> "$name · 仅免费补满"
+                -1 -> "$name · 蓝币补满不限次，不设总额上限"
+                else -> "$name · 最多 $limit 次，最多 ${limit * 50} 蓝币"
+            }
+        }
+    }
+
+    fun request(task: String, params: JSONObject): Request? {
+        if (!params.has("ticket_refill")) return null
+        val grant = params.optJSONObject("ticket_refill") ?: error("补票设置无效")
+        val event = params.opt("event") as? String ?: error("赛事未指定")
+        val limit = grant.opt("limit") as? Int ?: error("补票次数无效")
+        require(OverlayConfigStore.supportsTicketRefill(task, event) && params.opt("mode") == "race" &&
+            grant.length() == 3 && grant.opt("event") == event && !params.has("refill") &&
+            (params.opt("rounds") as? Int) in setOf(-1, 1, 5) && limit in -1..99 &&
+            grant.opt("mode") == if (limit == 0) "free" else "blue") { "补票设置与本次赛事不符" }
+        return Request(task, event, limit)
+    }
+
+    fun requests(
+        items: List<OverlayConfigStore.QueuedTask>,
+        fromTaskPicker: Boolean,
+        selected: (String, String) -> Int?,
+    ): List<Request> {
+        val values = items.mapNotNull { request(it.taskId, it.params) }
+        require(values.isEmpty() || fromTaskPicker) { "请在悬浮窗的对应赛事中设置补票" }
+        require(values.map { it.task to it.event }.distinct().size == values.size) { "同一赛事不能重复授权" }
+        require(values.all { selected(it.task, it.event) == it.limit }) { "赛事或额度已变化，请重新选择" }
+        return values
+    }
+
+    fun resultMatches(task: String, params: JSONObject, report: JSONObject?): Boolean {
+        val grant = runCatching { request(task, params) }.getOrElse { return false }
+        if (grant == null) return report?.has("ticket_refill") != true
+        val record = report?.optJSONObject("ticket_refill") ?: return false
+        val paid = record.opt("paid_used") as? Int ?: return false
+        val free = record.opt("free_used") as? Int ?: return false
+        val debit = record.opt("blue_spent") as? Int ?: return false
+        return record.opt("event") == grant.event && record.opt("limit") == grant.limit &&
+            record.opt("mode") == (if (grant.paid) "blue" else "free") &&
+            record.opt("pending") == false && paid >= 0 && free >= 0 && debit >= 0 &&
+            (grant.limit == -1 || paid <= grant.limit) && debit.toLong() <= 50L * paid
+    }
+}
