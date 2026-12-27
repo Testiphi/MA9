@@ -45,6 +45,12 @@ from .webhook_notifier import (
     send_hangup_notification,
 )
 
+def _task_conflict_policy(opts):
+    if opts.get("event") in ("defense_prepare", "defense_hold", "rank_rewards") or opts.get("mode") == "settle":
+        return "stop"
+    return normalize_conflict_policy(opts.get("account_conflict_policy", "30m"))
+
+
 # Phase 1 MVP unlocked non-racing tasks
 PHASE1_TASK_IDS: tuple[str, ...] = (
     "screen_probe",
@@ -401,7 +407,7 @@ class AndroidHostSession:
     def _execute_task(self, tid, opts, started, opener_fn):
         is_business_task = tid in PHASE2_PILOT_TASK_IDS or tid in ("free_rewards", "treasure_hunt")
         self.context.event_start_attempted = False
-        conflict_policy = normalize_conflict_policy(opts.get("account_conflict_policy", "30m"))
+        conflict_policy = _task_conflict_policy(opts)
         max_reconnects = max(1, min(5, int(opts.get("max_conflict_reconnects", 2))))
         sleep_chunk_s = float(opts.get("conflict_sleep_chunk_s", 1.0))
         reconnect_attempts = 0
@@ -1076,6 +1082,11 @@ class AndroidHostSession:
             ticket_refill_for(opts, tid, event, self.storage.data_root)
         if (not season and event in ("hunt", *"DCBAS") and mode == "settle"
                 and type(opts.get("rounds")) is int and opts["rounds"] == 0):
+            if event == "hunt" and not self.desktop and getattr(self.context, "basic_cycle", None) is None:
+                from .engine.hunt_return import resume_finished_hunt
+
+                if recovered := resume_finished_hunt(self, started, AndroidTaskResult):
+                    return recovered
             return self._resume_daily_reward(started, event)
         limit = android_round_limit(opts)
         choices = ("special", "rampage") if season else (*"DCBAS", "hunt", "hunt_rank", "condition")

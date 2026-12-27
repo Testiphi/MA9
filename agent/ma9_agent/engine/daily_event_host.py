@@ -239,6 +239,7 @@ class DailyEventHost:
     _sweep: GallerySweep = field(default_factory=GallerySweep, init=False)
     _last_car_facts: dict[str, Any] = field(default_factory=dict, init=False)
     last_error_facts: dict[str, Any] = field(default_factory=dict, init=False)
+    route_info: dict[str, Any] = field(default_factory=dict, init=False)
 
     def __post_init__(self) -> None:
         self.hunt_session = (HuntSession(self.event_arg == "hunt_rank")
@@ -451,7 +452,8 @@ class DailyEventHost:
             )
         finally:
             self._overlay.restore()
-        self.host.journal("race", status=done.status, reason=done.stop_reason, **drive_evidence(done))
+        self.route_info = drive_evidence(done)
+        self.host.journal("race", status=done.status, reason=done.stop_reason, **self.route_info)
         if done.status == "stopped":
             raise Stopped
         return Drive.FINISHED if done.status == "finished_race" else Drive.LOST

@@ -284,6 +284,8 @@ def _at_ticketed_detail(run: Run, now: Any) -> Any:
         return Fail(Fault.SPENDING, "hunt_ticket_cost_changed")
     if type(tickets) is not int:
         return Wait("ticket_meter_unreadable")
+    if type(memo.tickets_before) is int and not memo.tickets_before <= tickets <= min(10, memo.tickets_before+1):
+        return Wait("ticket_meter_conflict")
     if tickets < price:
         return Finish("empty", dict(reason="insufficient_tickets", tickets=tickets, price=price))
     if not facts.get("fuel") or (not memo.preview and facts.get("touchdrive") is not True):

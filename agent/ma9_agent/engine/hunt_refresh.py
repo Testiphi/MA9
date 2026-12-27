@@ -95,7 +95,7 @@ def remember_hunt_board(port: DailyEventHost, title: str, cards: tuple[HuntObjec
     if not _same_task(port, title) or port.hunt_session.cards is not cards:
         return False
     try:
-        _save(port, title, cards, action_layout(port.host.shown))
+        _save(port, title, cards, action_layout(getattr(port.host, "shown", None)))
     except _Incomplete:
         return False
     return True

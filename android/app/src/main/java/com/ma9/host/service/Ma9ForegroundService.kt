@@ -162,10 +162,12 @@ class Ma9ForegroundService : Service() {
                     val name = when (params?.opt("event")) {
                         "hunt_rank" -> "寻车排名"
                         "hunt" -> "寻车条件"
+                        "rank_rewards" -> "已结算排名奖励"
                         else -> "每日赛事"
                     }
                     name + when (mode) {
                         "race" -> "（$budget）"
+                        "claim" -> "（仅领取）"
                         "settle" -> "（仅续结算）"
                         else -> "（预演）"
                     }
@@ -822,6 +824,12 @@ class Ma9ForegroundService : Service() {
             return
         }
         val qualifier = items.any { it.taskId == "gauntlet" && it.params.opt("event") == "qualifier" }
+        val rankClaim = items.any { it.params.opt("event") == "rank_rewards" }
+        if (rankClaim && (!fromOverlay || items.size != 1 ||
+                !QueueResultProof.isRankRewardsRequest(items[0].taskId, items[0].params))) {
+            broadcastLog("[领奖] 请从每日赛事单独启动领取，不能附带发车或补票")
+            return
+        }
         if (qualifier && (!fromOverlay || items.size != 1 || items[0].params.opt("mode") != "race" ||
                     items[0].params.opt("rounds") != 1)) {
             broadcastLog("[擂台] 请从任务页单独启动资格赛，结束后停在结果页")
@@ -884,8 +892,8 @@ class Ma9ForegroundService : Service() {
 
         val queueCopy = items.map { OverlayConfigStore.QueuedTask(it.taskId, JSONObject(it.params.toString())) }
         isTaskRunning = true
-        lastQueue = if (cycleRequest == null && !qualifier && grants.isEmpty()) queueCopy else emptyList()
-        lastTaskId = if (queueCopy.size == 1) queueCopy[0].taskId else "queue"
+        lastQueue = if (cycleRequest == null && !qualifier && !rankClaim && grants.isEmpty()) queueCopy else emptyList()
+        lastTaskId = if (rankClaim) null else if (queueCopy.size == 1) queueCopy[0].taskId else "queue"
         lastTaskLabelCache = queueSummaryLabel(queueCopy)
         activeQueueTotal = queueCopy.size
         activeQueueIndex = 1
@@ -986,6 +994,9 @@ class Ma9ForegroundService : Service() {
                         ocrEngine ?: RapidOcrEngine(sandbox.ocrModelDir).also { ocrEngine = it }
                     }
                     val params = JSONObject(item.params.toString())
+                    if (params.opt("event") == "rank_rewards") {
+                        check(rankClaim && rotation == null && QueueResultProof.isRankRewardsRequest(item.taskId, params))
+                    }
                     // The Android loot flow must never opt into generic driving through a stale gray flag.
                     if (item.taskId == "daily_loot") params.put("use_state_engine", true)
                     val recovering = item.taskId in setOf("daily_events", "multiplayer") && params.optString("mode") == "settle"
@@ -1087,7 +1098,9 @@ class Ma9ForegroundService : Service() {
                     if (status == "completed" && loot != null) overlayController.recordLootComplete()
                     if (status == "completed" && live &&
                         item.taskId in setOf("daily_events", "season_events") && report != null) {
-                        if (recovering) {
+                        if (recovering && report.opt("terminal") == "finished_without_income") {
+                            broadcastLog("[寻车] 只结束原局，未新增比赛或收入")
+                        } else if (recovering) {
                             overlayController.recordTicketResult(item.taskId, report)
                         } else {
                             QueueResultProof.ticketStats(item.taskId, report).forEach {
@@ -1149,7 +1162,7 @@ class Ma9ForegroundService : Service() {
                 activeTaskId = null
                 activeQueueIndex = 0
                 activeQueueTotal = 0
-                if (!policy.canReplay || cycleRequest != null || grants.isNotEmpty()) {
+                if (!policy.canReplay || cycleRequest != null || rankClaim || grants.isNotEmpty()) {
                     lastQueue = emptyList()
                     lastTaskId = null
                     finalDetail = finalDetail.removeSuffix("· 点↻可重开").trimEnd() + " · 请从任务页重新选择"
@@ -1190,6 +1203,13 @@ class Ma9ForegroundService : Service() {
             params.opt("event") !in setOf("hunt", "D", "C", "B", "A", "S") ||
             report.opt("mode") != "settle" || report.opt("event") != params.opt("event") ||
             status != "completed" || session.isBlank() || report.opt("resumed_from") != session) return false
+        if (report.opt("terminal") == "finished_without_income") {
+            return params.opt("event") == "hunt" && report.opt("phase") == "uncredited" &&
+                report.opt("credited") == false && report.opt("starts_sent") == 0 &&
+                report.opt("rounds_settled") == 0 && report.opt("race_in_flight") == false &&
+                !report.has("settlement") && !report.has("ticket_refill") &&
+                (report.opt("start_id") as? Int ?: 0) > 0
+        }
         val receipts = report.optJSONArray("receipts") ?: return false
         val row = receipts.optJSONObject(0) ?: return false
         val settlement = report.optJSONObject("settlement") ?: return false

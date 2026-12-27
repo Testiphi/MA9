@@ -9,6 +9,7 @@ from .chart import Fail, Finish, Go, Outcome, Press, Wait
 from .daily_event_refill import prepare_if_allowed
 from .gateway import Effect
 from .hunt_efficiency import HuntEfficiency
+from .hunt_refresh import refresh_hunt_board, remember_hunt_board
 from .hunt_sweep import read_hunt_board
 from .recovery import Fault
 
@@ -23,6 +24,7 @@ class HuntSession:
     plan: Any = None
     leader: bool = False
     entered: bool = False
+    refreshable: bool = False
     last_shortfall: str = ""
     stopped: str = ""
     report: dict = field(default_factory=dict)
@@ -48,6 +50,8 @@ class HuntSession:
         cards, complete = read_hunt_board(port, self.title)
         self.cards = cards
         self.plan = self.efficiency.plan(cards, complete=complete)
+        self.refreshable = bool(complete and not self.plan.stop and getattr(port, "preview", True) is False
+                                and remember_hunt_board(port, self.title, self.cards))
         port.host.journal("hunt_board", complete=complete, priority=len(self.plan.priority_cars),
                           targets=len(cards), reason=self.plan.reason)
         if not complete or self.plan.stop:
@@ -70,7 +74,8 @@ class HuntSession:
         if not rec.ok or not self.title or not self.cards or not self.plan:
             self.stop("hunt_unknown", "本局条件缺少可靠记录，已停止用票")
             return
-        cards, complete = read_hunt_board(port, self.title)
+        cards, complete = (refresh_hunt_board(port, self.title, self.cards)
+                           if self.refreshable else read_hunt_board(port, self.title))
         car = (facts.get("selection") or {}).get("vehicle_title") or ""
         score = (facts.get("detail") or {}).get("score")
         result = self.efficiency.record(self.cards, cards, car=car, score=score, actual_ms=actual_ms,

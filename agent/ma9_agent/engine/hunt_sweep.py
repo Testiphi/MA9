@@ -208,11 +208,11 @@ class _Sweep:
             last, previous = seen, view
         raise _Incomplete("unstable_strip")
 
-    def drag(self, seen, view, direction):
+    def drag(self, seen, view, direction, *, planner=_plan):
         host = self.port.host
         if self.drags >= _MAX_DRAGS:
             raise _Incomplete("scan_limit")
-        start, end = _plan(seen, view, self.layout, direction)
+        start, end = planner(seen, view, self.layout, direction)
         host.observer.check()
         obs = seen.obs
         done = obs.done if obs.done is not None else obs.at
