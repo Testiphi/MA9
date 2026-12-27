@@ -207,7 +207,7 @@ class SeasonControlTests(TestCase):
             session = Mock(root=ROOT, bundle_root=ROOT, images=IMAGES, frame=first, rows=rows)
             session.read.side_effect = lambda *_: setattr(session, "frame", second)
             with patch.object(module, "guard_reason", return_value=None), \
-                    patch.object(module, "read_balances", return_value=(5,20)), \
+                    patch.object(entry, "read_balances", return_value=(5,20)), \
                     patch.object(module, "route", return_value=("ready","main_tabs")), \
                     patch.object(module, "season_tab_selected", return_value=False):
                 with self.assertRaisesRegex(RuntimeError,"画面尺寸变化"):
@@ -217,7 +217,7 @@ class SeasonControlTests(TestCase):
             session.frame = first
             session.read.side_effect = None
             with patch.object(module, "guard_reason", return_value=None), \
-                    patch.object(module, "read_balances", return_value=(5,20)), \
+                    patch.object(entry, "read_balances", return_value=(5,20)), \
                     patch.object(module, "route", return_value=("ready","main_tabs")), \
                     patch.object(module, "season_tab_selected", side_effect=[False,None]*13):
                 with self.assertRaisesRegex(RuntimeError,"赛季赛事"):

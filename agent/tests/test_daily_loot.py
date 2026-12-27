@@ -591,9 +591,12 @@ class DailyLootTests(unittest.TestCase):
             after = 123+int(tokens), 9000+4200+credit
             self.assertEqual(scene.race_wallet(after), (123,13200))
             run = LootRunProgress(1, wallet=(123,9000), in_flight=True)
-            for bad in ((after[0]-1, after[1]), (after[0], after[1]+20000)):
-                with self.assertRaisesRegex(RuntimeError, "余额异常"):
-                    run.confirm(bad, scene.race_wallet(bad))
+            for sample, expected in (((after[0]-1, after[1]), 4200), ((after[0], after[1]+20000), 0)):
+                replay = LootRunProgress(1, wallet=(123,9000), in_flight=True)
+                replay.confirm(sample, scene.race_wallet(sample))
+                self.assertEqual((replay.in_flight, replay.earned, replay.settled), (False, expected, 1))
+                with self.assertRaisesRegex(RuntimeError, "缺少发车记录"):
+                    replay.confirm(sample, scene.race_wallet(sample))
             run.confirm(after, scene.race_wallet(after))
             self.assertEqual((run.wallet, run.earned, run.settled), (after,4200,1))
             with self.assertRaisesRegex(RuntimeError, "重复"):
