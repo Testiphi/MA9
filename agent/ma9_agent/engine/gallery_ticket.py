@@ -1,0 +1,154 @@
+"""Review a disputed card ticket for a horizontal gallery swipe only."""
+from __future__ import annotations
+
+import re
+
+from ..daily_event_screen import gallery_ticket, image_folder, timed_centers
+from ..screen_evidence import compact, confidence, only
+from ..screen_risk import dialog_conflict, event_menu_warning, price_near
+from ..viewport import action_layout, capture_overlay
+from ..vision import load_template
+from .evidence import Risk, assess_risk
+from .purse import balance_of
+
+_TIME = re.compile(r"\d{1,2}(?:天\d{1,2}小时|小时\d{1,2}分|分\d{1,2}秒)")
+_PRICE = re.compile(r"[$¥￥£€]([012])")
+
+
+def _timer(frame, rows, box):
+    """Find the red clock strip immediately to the left of the disputed badge."""
+    import cv2
+
+    x, y, w, h = box
+    if not 12 <= h <= 44 or not 12 <= w <= 64 or x+w > frame.shape[1] or y+h > frame.shape[0]:
+        return None
+    left, top = max(0, x - 9*h), max(0, y - h)
+    patch = frame[top:y+2*h, left:x+w]
+    if not patch.size:
+        return None
+    blue, green, red = cv2.split(patch)
+    mask = ((red > 180) & (blue < 145) & (green < 105)).astype("uint8")
+    bands = cv2.connectedComponentsWithStats(mask)[2][1:]
+    centers = sorted(timed_centers(frame))
+    if len(centers) < 3:
+        return None
+    good = []
+    for a, b, width, height, area in bands.tolist():
+        a, b = a+left, b+top
+        if (not 3.65*height <= width <= 5*height or not .61*width*height <= area <= .94*width*height
+                or not .48*height <= h <= height or not .78*height <= w <= 1.38*height
+                or not -2 <= x-a-width <= .35*height or abs(y+h/2-b-height/2) > .2*height
+                or not any(abs(c-a-width*.66) <= .5*height for c in centers)):
+            continue
+        words = [r for r in rows if len(r.get("box") or ()) == 4 and
+                 a < r["box"][0]+r["box"][2]/2 < a+width and b < r["box"][1]+r["box"][3]/2 < b+height]
+        word = only(words)
+        if word and confidence(word) >= .9 and _TIME.fullmatch(compact(word["text"])):
+            good.append((a, b, width, height))
+    return only(good)
+
+
+def _icon(frame, directory, clock):
+    """Use only the white ticket pictogram from the existing free-ticket art, never its numeral."""
+    import cv2
+
+    art = load_template(directory, "daily_events/promo_free_ticket.png", None)
+    if art is None:
+        return None
+    glyph = art[:, 6:26]
+    a, b, w, h = clock
+    x = a+w
+    band = frame[b:b+h, x:x+h]
+    if band.shape[:2] != (h, h):
+        return None
+    peaks = []
+    for scale in (1., h/30., h/28., w/136., w/122.):
+        sample = cv2.resize(glyph, None, fx=scale, fy=scale)
+        sh, sw = sample.shape[:2]
+        if sh > h or sw > h:
+            continue
+        _, score, _, (u, v) = cv2.minMaxLoc(cv2.matchTemplate(band, sample, cv2.TM_CCOEFF_NORMED))
+        if score >= .91 and u <= h*.27 and abs(v+sh/2-h/2) <= h*.14:
+            peaks.append((score, x+u, b+v, sw, sh))
+    if not peaks:
+        return None
+    _, x, y, w, h = max(peaks)
+    return x, y, w, h
+
+
+def _line(frame, read, roi, expected):
+    row = only(read(frame, roi) or ())
+    return bool(row and confidence(row) >= .94 and tuple(row.get("box") or ()) == roi
+                and compact(row.get("text")) == expected)
+
+
+def _inspect(host, seen, previous=None):
+    if (seen.page != "daily_gallery" or seen.facts.get("nav_node") != "daily.gallery"
+            or not seen.obs.complete or seen.obs.ocr_reused or not balance_of(seen.facts)
+            or not callable(getattr(host, "read_line", None)) or not getattr(host, "root", None)):
+        return None
+    frame, rows = seen.obs.frame, seen.obs.rows
+    layout = action_layout(frame)
+    directory = image_folder(host.root)
+    if (not layout or "精选奖励" not in seen.obs.text or event_menu_warning(frame, rows)
+            or dialog_conflict(rows, frame) or re.search(r"费用|再抽|续费|订阅|付费|售价|包月|USD|EUR|CNY", seen.obs.text)
+            or not gallery_ticket(frame, directory / "daily_events")):
+        return None
+    clean = previous is not None and seen.risk.level == Risk.CLEAR
+    if clean:
+        row = only(r for r in rows if len(r.get("box") or ()) == 4
+                   and abs(r["box"][0]-previous[2]) <= 5 and abs(r["box"][1]-previous[3]) <= 5
+                   and re.fullmatch(r"[今令又A][012]", compact(r.get("text"))))
+    else:
+        row = only(r for r in rows if _PRICE.fullmatch(compact(r.get("text"))))
+    if (not row or (not clean and not 0 < confidence(row) < .85) or price_near(rows, row, frame=frame)
+            or assess_risk(rows, frame, explained=() if clean else (row,)).level != Risk.CLEAR):
+        return None
+    box = tuple(row.get("box") or ())
+    if len(box) != 4 or not all(type(v) is int and v >= 0 for v in box):
+        return None
+    x, y, w, h = box
+    clock = _timer(frame, rows, box)
+    icon = clock and _icon(frame, directory, clock)
+    if not icon:
+        return None
+    a, b, width, height = clock
+    ix, iy, iw, ih = icon
+    if abs(ix-x) > iw*.3 or abs(iy-y) > ih*.3 or not .35*iw <= x+w-ix-iw <= .95*iw:
+        return None
+    if any(r is not row and len(r.get("box") or ()) == 4 and
+           a+width < r["box"][0]+r["box"][2]/2 <= x+w+height*.5 and
+           b <= r["box"][1]+r["box"][3]/2 <= b+height for r in rows):
+        return None
+    overlay = capture_overlay(frame)
+    if overlay and overlay[0] < x+w and overlay[2] > a and overlay[1] < b+height and overlay[3] > b:
+        return None
+    digit = compact(row["text"])[-1]
+    digit_box = ix+round(iw*.9), iy, round(iw*.75), ih
+    if (digit_box[0]+digit_box[2] > layout.canvas_width or
+            not _line(frame, host.read_line, digit_box, digit)):
+        return None
+    return (balance_of(seen.facts), digit, ix, iy, tuple(sorted(timed_centers(frame))))
+
+
+def reviewed_scroll(host, seen):
+    """A disputed frame can initiate a review. It cannot provide a control or authorize a swipe."""
+    if (seen.page != "daily_gallery" or seen.risk.level != Risk.OFFER
+            or len(seen.risk.words) != 1 or seen.risk.words[0] not in ("$", "¥", "￥", "£", "€")):
+        return None
+    first = _inspect(host, seen)
+    if first is None:
+        return None
+    for _ in range(2):
+        host.clock.sleep(.24)
+        fresh = host.gateway.look(force_ocr=True, force_full=True)
+        if fresh.obs.seq <= seen.obs.seq or fresh.key != seen.key:
+            return None
+        current = _inspect(host, fresh, first)
+        if current is None or first[:2] != current[:2] or len(first[4]) != len(current[4]):
+            return None
+        if any(abs(a-b) > 3 for a, b in zip((*first[2:4], *first[4]), (*current[2:4], *current[4]))):
+            return None
+        host.gateway.purse.read(fresh.facts)
+        seen = fresh
+    return seen

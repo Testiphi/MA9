@@ -8,6 +8,7 @@ from ..viewport import layout_of_frame
 from .canvas_gestures import swipe_canvas
 from ..daily_event_screen import clipped_day_strip
 from .evidence import Risk, assess_risk
+from .gallery_ticket import reviewed_scroll
 
 
 def can_scroll_gallery(seen, read_line) -> bool:
@@ -52,11 +53,16 @@ class GallerySweep:
 
     def scroll(self, host, seen, duration_ms: int) -> bool:
         self.blocked = ""
-        if not can_scroll_gallery(seen, getattr(host, "read_line", None)):
+        clear = can_scroll_gallery(seen, getattr(host, "read_line", None))
+        reviewed = None if clear else reviewed_scroll(host, seen)
+        if not clear and reviewed is None:
             self.blocked = "gallery_risk" if seen.risk.level > Risk.GLYPH else "gallery_uncertain"
             host.journal("gallery_blocked", page=seen.page, risk=seen.risk.level.name,
                          regions=_price_regions(seen), reason=self.blocked)
             return False
+        if reviewed is not None:
+            seen = reviewed
+            host.journal("gallery_ticket_review", confirmed=True)
         before = _gallery_strip(seen.obs.frame)
         layout = layout_of_frame(seen.obs.frame)
         left = layout.point_to_canvas((280, 585), "center", v_anchor="bottom")
