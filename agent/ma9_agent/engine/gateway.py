@@ -12,7 +12,7 @@ frame deadlocks on 3D showroom pages.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 import math
 import re
@@ -72,6 +72,7 @@ class Verdict(str, Enum):
 class Dispatch:
     verdict: Verdict
     reason: str = ""
+    confirmed_facts: Mapping[str, Any] | None = field(default=None, repr=False, compare=False)
 
     @property
     def dispatched(self) -> bool:
@@ -269,6 +270,8 @@ class Gateway:
             self.ledger.advance(PRESSED)
         self._journal("dispatch", page=proof.seen.page, control=request.name, verdict=sent.verdict.value,
                       seq=proof.seen.obs.seq, capture_age=round(self.observer.clock.monotonic() - proof.seen.obs.at, 2))
+        if sent.verdict is Verdict.SENT:
+            return Dispatch(sent.verdict, sent.reason, proof.seen.facts)
         return sent
 
     def _prove(self, request: Request) -> Proof | Dispatch:

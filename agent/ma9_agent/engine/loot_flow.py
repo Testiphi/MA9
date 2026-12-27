@@ -68,6 +68,18 @@ class LootRound:
     detail: dict[str, Any] = field(default_factory=dict)
     result: dict[str, Any] = field(default_factory=dict)
     driven: bool = False
+    _awards: set[tuple[int, int]] = field(default_factory=set)
+
+    @property
+    def passive_awards(self) -> tuple[int, int]:
+        return sum(row[0] for row in self._awards), sum(row[1] for row in self._awards)
+
+    def record_award(self, facts: Mapping[str, Any]) -> None:
+        blue, coins = facts.get("passive_blue"), facts.get("passive_coins")
+        if type(blue) is int and type(coins) is int and blue >= 0 and coins >= 0:
+            # A lingering receipt may acknowledge the same button twice. Never count it twice.
+            self._awards.add((blue, coins))
+            self.result["passive_awards"] = list(self.passive_awards)
 
 
 def at_daily_gallery(run: Run, now) -> Any:
@@ -196,7 +208,12 @@ def drive_loot(run: Run) -> Any:
     return Go("settle" if outcome is Drive.FINISHED else "reconcile")
 
 
-_LOOT_RESULTS = dict(RESULTS, solo_result=result("继续", Effect.CONTINUE))
+def loot_receipt(run: Run, now) -> Press:
+    """Only an acknowledged continuation on the final verified frame can explain wallet growth."""
+    return Press("继续", Effect.CONTINUE, on_sent=run.memo.record_award if run.race else None)
+
+
+_LOOT_RESULTS = dict(RESULTS, solo_result=result("继续", Effect.CONTINUE), receipt=loot_receipt)
 _LOOT_RETURN_MENUS = (*MENUS, "daily_gallery", "loot_hub", "loot_garage")
 _LOOT_ALL_MENUS = (*_LOOT_RETURN_MENUS, "menu")
 

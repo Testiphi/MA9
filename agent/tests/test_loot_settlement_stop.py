@@ -26,6 +26,9 @@ class LootSettlementStopTests(unittest.TestCase):
         self.number = 0
         self.fail_at = None
         self.wallet = (500, 10000)
+        self.receipt = dict(passive_blue=28, passive_coins=88000)
+        self.reward_ack = True
+        self.reward_delta = (28, 88000)
         self.callbacks = []
         self.session = NS(context=NS(), storage=NS(bundle_root=self.rig.folder, data_root=self.rig.folder),
                           _emit_log=lambda _: None, _loot_progress_fn=lambda *args: self.callbacks.append(args))
@@ -47,6 +50,8 @@ class LootSettlementStopTests(unittest.TestCase):
             return car(self.wallet, buttons=("开始#发车",), price=0, zero_ticket_verified=True)
         if self.page == "rewards":
             return Screen(self.page, dict(coins_earned=4200, race_time=f"00:31.00{self.number}"), ("继续",))
+        if self.page == "receipt":
+            return Screen(self.page, self.receipt, ("继续",))
         return Screen(self.page)
 
     def tap(self, x, y):
@@ -55,11 +60,14 @@ class LootSettlementStopTests(unittest.TestCase):
         elif self.page == "detail":
             self.number += 1
             self.page = "race"
-        elif self.page == "rewards":
-            extra = self.number == 1
-            self.wallet = (self.wallet[0] + (28 if extra else 0),
-                           self.wallet[1] + 4200 + (88000 if extra else 0))
+        elif self.page == "rewards" and self.number == 1 and self.receipt is not None:
+            self.page = "receipt"
+        elif self.page in ("rewards", "receipt"):
+            received = self.page == "receipt"
+            blue, coins = self.reward_delta if self.number == 1 else (0, 0)
+            self.wallet = (self.wallet[0] + blue, self.wallet[1] + 4200 + coins)
             self.page = "loot_hub"
+            return self.reward_ack if received else True
         return True
 
     def choose(self, run):
@@ -78,7 +86,7 @@ class LootSettlementStopTests(unittest.TestCase):
     def test_first_uncredited_stops_before_second_visit_to_garage(self):
         self.fail_at = 1
         result = self.run_task(2)
-        self.assertEqual(self.rig.taps, ["比赛#选车", "开始#发车", "继续"])
+        self.assertEqual(self.rig.taps, ["比赛#选车", "开始#发车", "继续", "继续"])
         self.assertEqual((result.ok, result.status, result.stop_reason),
                          (False, "safety_stopped", "balance_unreadable"))
         self.assertEqual(result.report["terminal"], "uncredited")
@@ -123,6 +131,39 @@ class LootSettlementStopTests(unittest.TestCase):
         journal = [(row["session"], row["rounds_settled"], row["coins_earned"], row["coins_per_hour"])
                    for event, row in self.rig.events if event == "loot_progress"]
         self.assertEqual(journal, self.callbacks)
+        self.assertEqual(self.rig.ledger.entries[1].facts["passive_awards"], [28, 88000])
+        self.assertEqual(self.rig.ledger.entries[2].facts["passive_awards"], [0, 0])
+
+    def assert_rejected_reward(self):
+        result = self.run_task(2)
+        self.assertFalse(result.ok)
+        self.assertEqual(result.stop_reason, "reward_disagrees")
+        self.assertEqual(self.number, 1)
+        self.assertEqual(self.callbacks, [])
+        self.assertFalse(self.rig.ledger.in_flight)
+
+    def test_net_gain_cannot_hide_missing_token(self):
+        self.reward_delta = 27, 88000
+        self.assert_rejected_reward()
+
+    def test_extra_unexplained_tokens_are_not_booked(self):
+        self.receipt = None
+        self.assert_rejected_reward()
+
+    def test_missing_part_of_coin_pack_is_not_booked(self):
+        self.reward_delta = 28, 87999
+        self.assert_rejected_reward()
+
+    def test_unconfirmed_tap_cannot_authorize_wallet_increase(self):
+        self.reward_ack = False
+        self.assert_rejected_reward()
+
+    def test_additional_coins_never_inflate_the_race_result(self):
+        self.reward_delta = 28, 165776
+        result = self.run_task(1)
+        self.assertTrue(result.ok)
+        self.assertEqual(result.report["coins_earned"], 4200)
+        self.assertEqual(self.rig.ledger.entries[1].facts["net"], 169976)
 
     def assert_snapshot(self, result):
         report = result.report

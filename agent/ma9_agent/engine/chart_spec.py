@@ -36,6 +36,7 @@ class Press:
     effect: Effect
     then: str | None = None   # State entered once the input was dispatched.
     facts: Mapping[str, Any] = field(default_factory=dict)   # Of a start. Recorded before it is sent.
+    on_sent: Callable[[Mapping[str, Any]], None] | None = None
 
 
 @dataclass(frozen=True)
