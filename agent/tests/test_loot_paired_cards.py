@@ -1,5 +1,6 @@
 """The shifted card grid can recover an empty loot scan, never a new page."""
 import unittest
+from dataclasses import replace
 from unittest.mock import Mock, patch
 
 import numpy as np
@@ -141,6 +142,42 @@ class LootPairedCardsTests(unittest.TestCase):
         fresh, _ = scroller.ensure_origin(arrival=arrival)
         self.assertIsNot(fresh, arrival)
         self.assertEqual(observer.full_ocr_calls, 2)
+
+    def test_recheck_searches_for_duplicates_but_confines_other_models_to_the_target(self):
+        from ma9_agent.engine.car_picker import card_reader as cr
+
+        frame, _ = capture_canvas(np.full((720, 1600, 3), (54, 26, 4), np.uint8), safe_inset_left=78)
+        grid = [(x, y, 430, 218) for y in (216, 454) for x in (182, 623, 1064)]
+        box = grid[4]
+        frame[644:670, 635:710] = (20, 224, 196)
+        _stamp_template(frame, "daily_loot/ktm.png", 979, 540, .92)
+        rows = [_row(*card_roi(box, 24, 34, 69, 31), "1,738"),
+                _row(*card_roi(box, 30, 183, 45, 35), "6/6"),
+                _row(*card_roi(box, 309, 133, 125, 20), "KTM X-Bow GTX")]
+        with patch.object(cr, "detect_cards", return_value=grid), \
+                patch.object(cr, "template_peak", wraps=cr.template_peak) as matches:
+            cards = self.reader.read_visible(frame, rows)
+            chosen = next(c for c in cards if c.box == box)
+            self.assertTrue(chosen.playable)
+            self.assertEqual(matches.call_count, 24)
+            matches.reset_mock()
+            self.assertEqual(self.reader.read_visible(frame.copy(), rows, recheck=chosen), (chosen,))
+            self.assertEqual(matches.call_count, 9)
+            self.assertEqual(sum(c.args[2] == "ktm" for c in matches.call_args_list), 6)
+            # The new camera frame must identify the same car. Its old identity
+            # is only a search hint, never an excuse to ignore a changed card.
+            changed = frame.copy()
+            _stamp_template(changed, "daily_loot/leaf.png", 979, 540, .92)
+            self.assertEqual(self.reader.read_visible(changed, rows, recheck=chosen), ())
+            duplicate = frame.copy()
+            _stamp_template(duplicate, "daily_loot/ktm.png", 538, 540, .92)
+            self.assertEqual(self.reader.read_visible(duplicate, rows, recheck=chosen), ())
+            locked = [*rows, _row(700, 542, 110, 36, "尚未解锁")]
+            self.assertFalse(any(c.playable for c in self.reader.read_visible(frame, locked, recheck=chosen)))
+            matches.reset_mock()
+            shifted = replace(chosen, box=(box[0]+1, *box[1:]))
+            self.assertEqual(self.reader.read_visible(frame, rows, recheck=shifted), cards)
+            self.assertEqual(matches.call_count, 24)
 
     def test_chart_reset_does_not_rewind_past_ktm_or_skip_the_fresh_recheck(self):
         from engine_kit import VirtualClock

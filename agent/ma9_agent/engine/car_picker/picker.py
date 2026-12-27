@@ -62,8 +62,9 @@ class CarPicker:
         if (fresh.page not in self.scroller.garage_pages or navigation_blocked(fresh)
                 or carousel_distance(before.obs.frame, fresh.obs.frame) >= 3.0):
             return False
+        scope = {"recheck": candidate} if isinstance(self.policy, LootCarPolicy) else {}
         rechecked = self.reader.read_visible(
-            fresh.obs.frame, fresh.obs.rows, reread_roi=self.reread_roi, read_line=self.read_line
+            fresh.obs.frame, fresh.obs.rows, reread_roi=self.reread_roi, read_line=self.read_line, **scope
         )
         target_keys = candidate_keys(candidate)
         matches = getattr(self.policy, "matches_recheck", None)

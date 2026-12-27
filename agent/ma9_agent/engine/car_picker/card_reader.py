@@ -28,6 +28,7 @@ from ...vehicle_screen import (
     read_card_records,
 )
 from ...viewport import layout_of_frame, template_scales
+from ...vision import AmbiguousTemplate
 from .policy import DEFAULT_LOOT_TITLES, canonical_car_key
 from .types import CarCandidate
 
@@ -318,7 +319,7 @@ class CardReader:
         self.use_loot_templates = use_loot_templates
         self.tap_offset = tap_offset
 
-    def _template_hits(self, frame: np.ndarray, boxes=()) -> dict[str, tuple[tuple[int, int], float]]:
+    def _template_hits(self, frame: np.ndarray, boxes=(), *, focus=None) -> dict[str, tuple[tuple[int, int], float]] | None:
         if not self.use_loot_templates:
             return {}
         loot_dir = self.images / "daily_loot"
@@ -335,10 +336,20 @@ class CardReader:
         if not regions or len(regions) < 2:
             regions = [bounds]
         for key in _LOOT_KEYS:
+            # Still search the entire grid for the target, including duplicates.
+            # Other models can contradict a recheck only inside the intended card.
+            areas = regions if focus is None or key == focus[0] else (regions[focus[1]],)
             try:
                 peaks = (template_peak(frame, loot_dir, key, area, fixed_centers=True, unique_above=.90)
-                         for area in regions)
-                peak = only(p for p in peaks if p and p.score >= .90)
+                         for area in areas)
+                winners = [p for p in peaks if p and p.score >= .90]
+                if focus is not None and len(winners) > 1:
+                    return None
+                peak = only(winners)
+            except AmbiguousTemplate:
+                if focus is not None:
+                    return None
+                peak = None
             except Exception:
                 peak = None
             if peak is not None and peak.score >= 0.90:
@@ -409,8 +420,9 @@ class CardReader:
         read_line: Callable[[tuple[int, int, int, int]], list[dict]] | None = None,
         slot_offset: int = 0,
         priority_only: bool = False,
+        recheck: CarCandidate | None = None,
     ) -> tuple[CarCandidate, ...]:
-        """Inspect all complete vehicle cards in ``frame`` and return ordered ``CarCandidate`` items."""
+        """Read the grid, or just the same card if the new frame independently locates its box."""
         if frame is None or not hasattr(frame, "shape"):
             return ()
         if self.use_loot_templates:
@@ -419,7 +431,22 @@ class CardReader:
         row_list = list(rows)
         ev = Evidence.for_frame(row_list, frame)
         boxes = detect_cards(frame)
-        tmpl_hits = self._template_hits(frame, boxes)
+        focus = None
+        if self.use_loot_templates and recheck is not None and len(boxes) >= 2:
+            key = canonical_car_key(recheck.title)
+            if key in _LOOT_KEYS and boxes.count(recheck.box) == 1:
+                focus = key, boxes.index(recheck.box)
+        tmpl_hits = self._template_hits(frame, boxes, focus=focus)
+        if tmpl_hits is None:
+            return ()
+        if focus is not None:
+            target, index = focus
+            x, y, w, h = boxes[index]
+            if any(k != target or not (x <= px < x+w and y <= py < y+h)
+                   for k, ((px, py), _) in tmpl_hits.items()):
+                return ()
+            slot_offset += sum((bx // 40, by) < (x // 40, y) for bx, by, _, _ in boxes)
+            boxes = [boxes[index]]
         paired = self.use_loot_templates and not boxes and not tmpl_hits and _clear_loot_garage(frame, row_list, self.root)
         def records(retry):
             return read_card_records(frame, row_list, list(self.catalog.values()), retry, boxes=boxes,
