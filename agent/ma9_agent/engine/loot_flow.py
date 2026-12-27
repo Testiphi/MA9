@@ -62,7 +62,7 @@ class LootRound:
     preview: bool = False
     before_launch: Callable[..., str | None] | None = None
     on_settled: Callable[[Mapping[str, Any]], None] | None = None
-    hub_seen: bool = False
+    garage_request_input: int | None = None  # Input count before the first attempt to open the garage.
     gallery_sweeps: int = 0
     selection: PickerResult | None = None
     detail: dict[str, Any] = field(default_factory=dict)
@@ -101,9 +101,15 @@ def at_loot_hub(run: Run, now) -> Any:
     # A slow recognizer may finish long after a pre-transition capture.
     captured_at = getattr(getattr(now, "obs", None), "at", run.clock.monotonic())
     if "选车" in controls:
-        if run.inputs > 0 and (captured_at - run.last_input_at) < 2.2:
+        # A HOLD leaves inputs unchanged. SENT and UNSURE can both open the garage
+        # while OCR is still reading the old hub, so only retry on a later stable hub.
+        previous = run.memo.garage_request_input
+        retry = previous is not None and run.inputs > previous
+        elapsed = captured_at - run.last_input_at
+        if run.inputs and (elapsed < 2.2 or (retry and (elapsed < 10.0 or run.streak < 3))):
             return Wait("waiting_loot_garage")
-        run.memo.hub_seen = True
+        if previous is None:
+            run.memo.garage_request_input = run.inputs
         return Press("选车", Effect.OPEN)
     if "自动领取" in controls:
         if run.inputs > 0 and (captured_at - run.last_input_at) < 2.2:
@@ -113,7 +119,7 @@ def at_loot_hub(run: Run, now) -> Any:
 
 
 def at_hub_menu(run: Run, now) -> Any:
-    return Wait("entering_loot_garage") if run.memo.hub_seen else Press("返回", Effect.BACK)
+    return Wait("entering_loot_garage") if run.memo.garage_request_input is not None else Press("返回", Effect.BACK)
 
 
 def choose_loot(run: Run) -> Any:
