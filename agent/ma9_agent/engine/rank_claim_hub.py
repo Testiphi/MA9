@@ -18,7 +18,7 @@ from .common_pages import _wallet
 from .evidence import Observation, Risk, assess_risk
 from .loot_wallet import page_wallet
 from .purse import balance_of
-from .rank_claim_rewards import highlighted_band, passive_labels
+from .rank_claim_rewards import RankPrize, highlighted_band, ranked_prize
 
 
 @dataclass(frozen=True)
@@ -32,6 +32,7 @@ class RankClaimHub:
     tickets: int
     explained: tuple[Mapping, ...]
     kind: str
+    prize: RankPrize
 
 
 _CUP = re.compile(r"[DCBAS]级杯")
@@ -225,8 +226,8 @@ def read_rank_claim_hub(obs: Observation, *, directory: Path, expected_title: st
         valid, point = _action(obs, layout, directory, band.claimed)
         if not valid:
             return None
-        explained = passive_labels(obs, layout, band, identity[0])
-        if not explained or not _clear(obs, explained):
+        prize = ranked_prize(obs, layout, band, identity[0])
+        if not prize or not _clear(obs, prize[1]):
             return None
         tickets = screen.tickets(
             obs.frame, obs.rows, directory, read_line=(lambda roi: read_line(obs.frame, roi)) if read_line else None,
@@ -237,4 +238,4 @@ def read_rank_claim_hub(obs: Observation, *, directory: Path, expected_title: st
     wallet = balance_of(page_wallet(obs, obs.once(_wallet), read_line))
     if wallet is None or type(tickets) is not int or not 0 <= tickets <= 10:
         return None
-    return RankClaimHub(identity[1], *standing, band.claimed, point, wallet, tickets, explained, identity[0])
+    return RankClaimHub(identity[1], *standing, band.claimed, point, wallet, tickets, prize[1], identity[0], prize[0])

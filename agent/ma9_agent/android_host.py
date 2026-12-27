@@ -370,6 +370,12 @@ class AndroidHostSession:
             or not getattr(self.context, "basic_cycle", None)
         ):
             raise ValueError("桌面轮转只允许常规多人和战利品")
+        if opts.get("event") == "rank_rewards" or tid == "daily_events" and opts.get("mode") == "claim":
+            from .engine.rank_claim_task import rank_claim_request
+
+            if not rank_claim_request(tid, opts):
+                return AndroidTaskResult(False, tid, "safety_stopped", "排名领奖参数无效",
+                                         "rank_claim_invalid_request", time.monotonic()-started)
         if tid in PHASE2_LOCKED_TASK_IDS:
             return AndroidTaskResult(
                 ok=False,
@@ -1074,6 +1080,10 @@ class AndroidHostSession:
         season = tid == "season_events"
         mode = opts.get("mode", "preview")
         event = opts.get("event", "special" if season else "D")
+        if not season and (mode == "claim" or event == "rank_rewards"):
+            from .engine.rank_claim_task import run_rank_claim
+
+            return run_rank_claim(self, opts, started, AndroidTaskResult)
         forbidden = ("refill", "claim_old", "retry_close", "wait_recovery", "auto", "backfill",
                      "wait_minutes", "refresh", "allow_weak", "idle_recovery")
         if any(opts.get(key) for key in forbidden):

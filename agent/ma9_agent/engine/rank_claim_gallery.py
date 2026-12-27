@@ -43,10 +43,11 @@ def _covered(frame, area):
                 and overlay[1] < area[3] and overlay[3] > area[1])
 
 
-def _clean_gallery(obs, layout, directory, read_line):
-    if (not obs.complete or obs.ocr_reused or not back_arrow_point(obs.frame)
+def _clean_gallery(obs, layout, directory, read_line, *, browsing=False):
+    if (not obs.complete or obs.ocr_reused or obs.reused_from is not None or not back_arrow_point(obs.frame)
             or not obs.word("精选奖励", (978, 138, 1265, 295), anchor="right", v_anchor="center")
-            or re.search("可领取|补充票券|解锁|俱乐部奖励|单人奖励|车辆选择|每日车辆战利品|TOUCHDRIVE", obs.text)):
+            or not browsing and "每日车辆战利品" in obs.text
+            or re.search("可领取|补充票券|解锁|俱乐部奖励|单人奖励|车辆选择|TOUCHDRIVE", obs.text)):
         return None
     if directory is not None:
         if not screen.gallery(obs.frame, obs.text, directory):
@@ -181,8 +182,23 @@ def _preview(obs, marker, scale):
     return Control("查看卡片", (x, cy), (2*half, 2*half), navigates=True)
 
 
+def gold_claim_surface(frame):
+    """A visible gold footer is unresolved if OCR failed to provide a candidate."""
+    layout = layout_of_frame(frame)
+    h, w = frame.shape[:2]
+    scale = h / 720
+    l, r = max(layout.active_left, layout.safe_inset_left), min(layout.active_right, w-layout.safe_inset_right)
+    patch = frame[h-round(70*scale):h-round(24*scale), l:r]
+    if not patch.size:
+        return False
+    gold = cv2.inRange(control_pixels(frame, patch), (0, 184, 231), (136, 255, 255))
+    return any(width >= 110*scale and height >= 14*scale and width >= 2.7*height
+               and size >= .72*width*height for _, _, width, height, size
+               in cv2.connectedComponentsWithStats(gold)[2][1:])
+
+
 def read_rank_claim_gallery(obs: Observation, *, root: Path | None = None, vehicles=(),
-                            read_line=None, read_part=None) -> RankClaimGallery | None:
+                            read_line=None, read_part=None, leftmost=False) -> RankClaimGallery | None:
     """Prefer the game's current selection. Only preview other gold cards by their body."""
     frame = obs.frame
     if (frame is None or getattr(frame, "ndim", 0) != 3 or frame.shape[2] != 3
@@ -200,12 +216,20 @@ def read_rank_claim_gallery(obs: Observation, *, root: Path | None = None, vehic
     scale = layout.canvas_height / 720
     directory = screen.image_folder(Path(root)) / "daily_events" if root is not None else None
     try:
-        explained = _clean_gallery(obs, layout, directory, read_line)
+        explained = _clean_gallery(obs, layout, directory, read_line, browsing=leftmost)
         if explained is None:
             return None
         markers = [m for row in rows if (m := _marker(obs, row, layout, scale))]
         timed = tuple(screen.timed_centers(frame))
         selected = [m for m in markers if m.selected]
+        if leftmost and markers:
+            first = min(markers, key=lambda m: m.point[0])
+            if any(center(row["box"], max_width=layout.canvas_width,
+                          max_height=layout.canvas_height)[0] < first.point[0]-2 for row in rows):
+                return None
+            if not first.selected:
+                body = _preview(obs, first, scale) if _untimed(obs, first, scale, timed) else None
+                return RankClaimGallery(preview=body, explained=explained) if body else None
         if selected:
             current = only(selected)
             if not current or not _untimed(obs, current, scale, timed):

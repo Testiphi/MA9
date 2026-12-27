@@ -21,6 +21,13 @@ class RankBand:
     clipped: bool
 
 
+@dataclass(frozen=True)
+class RankPrize:
+    tokens: int
+    coins: int
+    pack: str | None
+
+
 def highlighted_band(obs: Observation, layout: ViewportLayout) -> RankBand | None:
     """The player's tier has one red (ready) or green (claimed) vertical field."""
     left, top, right, _ = layout.bounds_ltrb_to_canvas((88, 242, 210, 620), "left")
@@ -114,6 +121,7 @@ def _columns(obs, layout, band, kind, anchor):
         amount = _paired_amount(obs, label)
         if amount is None:
             return None
+        pack = _pack(obs, layout, anchor, amount.y) if kind == "hunt_rank" else None
         if selected:
             if slot in highlighted:
                 return None
@@ -124,23 +132,27 @@ def _columns(obs, layout, band, kind, anchor):
                     return None
             elif not -31 <= amount.y - band.center <= 3:
                 return None
-            highlighted[slot] = label.text
+            highlighted[slot] = label.text, int(amount.text.rstrip("枚").replace(",", "")), pack and pack.text
         if label.text == "蓝币":
             if (not selected or kind == "hunt_rank") and not _tier(obs, layout, amount.y):
                 return None
-            if kind == "hunt_rank" and (slot != 1 or not _pack(obs, layout, anchor, amount.y)):
+            if kind == "hunt_rank" and (slot != 1 or not pack):
                 return None
             explained.append(row)
+    amounts = {label: value for label, value, _ in highlighted.values()}
     if kind == "hunt_rank":
-        valid = highlighted == {1: "蓝币"}
-    else:
-        valid = (set(highlighted.values()) == {"金币", "蓝币"}
-                 or highlighted == {0: "蓝币"} and _empty_last_slot(obs, layout, anchor, band.center))
-    return tuple(explained) if valid else None
+        award = highlighted.get(1)
+        if set(highlighted) == {1} and award[0] == "蓝币" and award[2]:
+            return RankPrize(award[1], 0, award[2]), tuple(explained)
+    elif (set(amounts) == {"金币", "蓝币"}
+          or set(highlighted) == {0} and set(amounts) == {"蓝币"}
+          and _empty_last_slot(obs, layout, anchor, band.center)):
+        return RankPrize(amounts["蓝币"], amounts.get("金币", 0), None), tuple(explained)
+    return None
 
 
-def passive_labels(obs: Observation, layout: ViewportLayout, band: RankBand, kind: str):
-    """Return only the original, corroborated token caption objects, never the entire table."""
+def ranked_prize(obs: Observation, layout: ViewportLayout, band: RankBand, kind: str):
+    """Read the selected prize and retain only the corroborated token captions."""
     if len(obs.rows) != len(obs.evidence.words):
         return None
     for anchor in (("right", "stretch") if layout.is_ultrawide else ("right",)):
@@ -148,3 +160,8 @@ def passive_labels(obs: Observation, layout: ViewportLayout, band: RankBand, kin
         if result:
             return result
     return None
+
+
+def passive_labels(obs: Observation, layout: ViewportLayout, band: RankBand, kind: str):
+    prize = ranked_prize(obs, layout, band, kind)
+    return prize[1] if prize else None
