@@ -82,16 +82,49 @@ def _line(frame, read, roi, expected):
                 and compact(row.get("text")) == expected)
 
 
+def _clear_lane(obs, layout):
+    """A disputed amount may not excuse a prompt, button or overlay on the swipe path."""
+    import cv2
+
+    x0, y = layout.point_to_canvas((280, 585), "center", v_anchor="bottom")
+    x1, _ = layout.point_to_canvas((1000, 585), "center", v_anchor="bottom")
+    l, t, r, b = x0 - 26, y - 26, x1 + 26, y + 26
+    overlay = capture_overlay(obs.frame)
+    if overlay and overlay[0] < r and overlay[2] > l and overlay[1] < b and overlay[3] > t:
+        return False
+    for word in obs.evidence.words:
+        if (l-word.width/2 <= word.x <= r+word.width/2 and t-word.height/2 <= word.y <= b+word.height/2
+                and re.search(r"进入|确认|领取|继续|开始|比赛|关闭|返回|跳过|解锁|[+＋]|BUY|CLAIM|PLAY", word.text.upper())):
+            return False
+    band = obs.frame[t:b, l:r]
+    if not band.size:
+        return False
+    green = cv2.inRange(band, (0, 182, 125), (112, 255, 255))
+    return not cv2.erode(green, cv2.getStructuringElement(cv2.MORPH_RECT, (50, 14))).any()
+
+
+def _stable_gallery(older, newer):
+    if (newer.obs.seq <= older.obs.seq or newer.obs.at <= older.obs.at or newer.obs.apart(older.obs)
+            or newer.key != older.key or action_layout(newer.obs.frame) != action_layout(older.obs.frame)):
+        return False
+    old = older.read.controls
+    fresh = newer.read.controls
+    return (set(old) == set(fresh) and bool(set(old) & {"返回", "主页"})
+            and all(old[k].same(fresh[k]) for k in old))
+
+
 def _inspect(host, seen, previous=None):
     if (seen.page != "daily_gallery" or seen.facts.get("nav_node") != "daily.gallery"
             or seen.obs.frame is None or not getattr(seen.obs, "complete", False)
             or getattr(seen.obs, "ocr_reused", True) or not balance_of(seen.facts)
+            or seen.obs.reused_from is not None
             or not callable(getattr(host, "read_line", None)) or not getattr(host, "root", None)):
         return None
     frame, rows = seen.obs.frame, seen.obs.rows
     layout = action_layout(frame)
     directory = image_folder(host.root)
-    if (not layout or "精选奖励" not in seen.obs.text or event_menu_warning(frame, rows)
+    if (not layout or not _clear_lane(seen.obs, layout) or "精选奖励" not in seen.obs.text
+            or event_menu_warning(frame, rows)
             or dialog_conflict(rows, frame) or re.search(r"费用|再抽|续费|订阅|付费|售价|包月|USD|EUR|CNY", seen.obs.text)
             or not gallery_ticket(frame, directory / "daily_events")):
         return None
@@ -143,7 +176,7 @@ def reviewed_scroll(host, seen):
     for _ in range(2):
         host.clock.sleep(.24)
         fresh = host.gateway.look(force_ocr=True, force_full=True)
-        if fresh.obs.seq <= seen.obs.seq or fresh.key != seen.key:
+        if not _stable_gallery(seen, fresh):
             return None
         current = _inspect(host, fresh, first)
         if current is None or first[:2] != current[:2] or len(first[4]) != len(current[4]):
