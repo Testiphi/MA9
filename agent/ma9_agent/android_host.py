@@ -26,7 +26,7 @@ import numpy as np
 from .account_conflict import (
     AccountConflictInterruption,
     account_conflict_from_ocr,
-    conflict_policy_label_zh,
+    conflict_stop_message,
     handle_account_conflict_reconnect,
     normalize_conflict_policy,
 )
@@ -438,7 +438,7 @@ class AndroidHostSession:
         is_business_task = tid in PHASE2_PILOT_TASK_IDS or tid in ("free_rewards", "treasure_hunt")
         self.context.event_start_attempted = False
         conflict_policy = _task_conflict_policy(opts)
-        max_reconnects = max(1, min(5, int(opts.get("max_conflict_reconnects", 2))))
+        max_reconnects = 1 if conflict_policy == "immediate" else max(1, min(5, int(opts.get("max_conflict_reconnects", 2))))
         sleep_chunk_s = float(opts.get("conflict_sleep_chunk_s", 1.0))
         reconnect_attempts = 0
         wallet_rebases = []
@@ -450,10 +450,10 @@ class AndroidHostSession:
             try:
                 res = self._one_task(tid, run_opts, started, opener_fn)
 
-                # Also check if a soft-stopped navigation stall was actually caused by an account-conflict modal
+                # Native charts return a stopped report. Only a live two-part conflict can authorize a reconnect.
                 if (
                     is_business_task
-                    and res.status in ("nav_stalled", "step_limit_stopped", "partial", "board_unreachable")
+                    and res.status in ("nav_stalled", "step_limit_stopped", "partial", "board_unreachable", "safety_stopped")
                     and not self._stop_fn()
                     and self._probe_live_account_conflict()
                 ):
@@ -528,11 +528,7 @@ class AndroidHostSession:
                         )
                         break
 
-                    pol_zh = conflict_policy_label_zh(conflict_policy)
-                    if rec_status == "account_conflict_stopped":
-                        summary = f"检测到账号在另一台设备登录（顶号处理：{pol_zh}），已保留现场安全停机"
-                    else:
-                        summary = f"顶号处理（{pol_zh}）未完成重连（{rec_status}），已安全停机"
+                    summary = conflict_stop_message(conflict_policy, rec_status)
                     self._emit_log(f"[MA9] 安全停机：{summary}")
                     res = AndroidTaskResult(
                         ok=False,
@@ -593,10 +589,8 @@ class AndroidHostSession:
     def _is_conflict_reason_or_live_frame(self, reason: str) -> bool:
         low = reason.lower()
         if any(k in low for k in ("concurrent_login", "account_conflict", "并行存取", "另一台设备登录", "其他设备登录")):
-            return True
-        if any(
-            k in low
-            for k in (
+            return self._probe_live_account_conflict()
+        if any(k in low for k in (
                 "daily_recovery_unverified",
                 "race uncertain",
                 "critical_popup",

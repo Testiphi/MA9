@@ -1610,7 +1610,7 @@ class AndroidMvpHostTests(unittest.TestCase):
             self.assertEqual(res_cap.status, "re_kicked_during_reconnect")
             self.assertEqual(len(taps_cap), 1)
 
-            # Case G: Anti-ping-pong cap across repeated lobby re-entries -> caps at max_conflict_reconnects=2
+            # An inflated caller limit cannot turn a second kick into a second takeover.
             online_frames_left = 0
             ping_pong_taps: list[tuple[int, int]] = []
 
@@ -1646,7 +1646,8 @@ class AndroidMvpHostTests(unittest.TestCase):
             )
             self.assertFalse(res_pp.ok)
             self.assertEqual(res_pp.status, "account_conflict_retry_limit")
-            self.assertEqual(len(ping_pong_taps), 2)
+            self.assertEqual(len(ping_pong_taps), 1)
+            self.assertEqual(res_pp.report["conflict_detections"], 2)
 
         # 4. Kotlin overlay / store / codec contract for 4-mode 顶号处理
         android_java = ROOT / "android/app/src/main/java/com/ma9/host"

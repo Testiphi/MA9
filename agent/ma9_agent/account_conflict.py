@@ -87,7 +87,7 @@ def account_conflict_from_ocr(words: list[dict[str, Any]]) -> dict[str, Any]:
     reliable = [row["text"] for row in words if row.get("confidence", 0) >= .60]
     text = re.sub(r"\s+", "", "".join(reliable))
     title = concurrent_login_title(text)
-    other_device = ("另一台设备登录" in text or "其他设备登录" in text)
+    other_device = bool(re.search(r"(?:另一台|其他)设备(?:上)?登录", text))
     return {
         "status": "account_logged_in_elsewhere" if title and other_device else "not_detected",
         "detected": title and other_device,
@@ -148,6 +148,14 @@ def _online_menu(obs, frame, rows):
             and not is_race_hud_alive(frame, bgr=True).alive)
 
 
+def conflict_stop_message(policy: str, status: str) -> str:
+    if status in ("account_conflict_retry_limit", "re_kicked_during_reconnect"):
+        return "再次检测到账号在其他设备登录，已停止，本轮不再重连"
+    if status == "account_conflict_stopped":
+        return "检测到账号在另一台设备登录，已保留现场并停止"
+    return f"顶号处理（{conflict_policy_label_zh(policy)}）未能确认重连，已安全停止"
+
+
 def handle_account_conflict_reconnect(
     port: DevicePort,
     storage: StoragePaths,
@@ -175,6 +183,8 @@ def handle_account_conflict_reconnect(
 
     emit = log_fn or (lambda _msg: None)
     norm = normalize_conflict_policy(policy)
+    if norm == "immediate":
+        max_reconnects = min(max_reconnects, 1)
     label_zh = conflict_policy_label_zh(norm)
     wait_min = conflict_policy_wait_minutes(norm)
 

@@ -3,13 +3,34 @@ package com.ma9.host.runtime
 import org.json.JSONObject
 
 /** Per-worker state. A new queue must be explicitly started after an uncertain live start. */
-internal class QueueRunPolicy {
+internal class QueueRunPolicy(private val window: ConflictWindow = processWindow) {
+    /** Only verified concurrent logins consume a retry. Queue changes never reset the ten-minute window. */
+    internal class ConflictWindow(private val now: () -> Long = { System.nanoTime() / 1_000_000 }) {
+        private var usedAt: Long? = null
+        fun blocked() = usedAt?.let { now() - it in 0L until 600_000L } == true
+        fun use() { usedAt = now() }
+    }
+
+    private companion object {
+        val processWindow = ConflictWindow()
+    }
+
+    private var immediate = false
     var canReplay = true
         private set
     var reconnectUsed = false
         private set
     private var ticketRaceStarted = false
     private var activeLoot = false
+
+    fun configureConflict(params: JSONObject) {
+        immediate = false
+        if (!params.has("account_conflict_policy")) return
+        params.put("max_conflict_reconnects", 1)
+        val requested = params.optString("account_conflict_policy") == "immediate"
+        if (reconnectUsed || requested && window.blocked()) params.put("account_conflict_policy", "stop")
+        else immediate = requested
+    }
 
     fun begin(task: String, mode: String) {
         activeLoot = false
@@ -22,7 +43,12 @@ internal class QueueRunPolicy {
         task: String, returnedTask: Any?, ok: Any?, status: Any?,
         conflicts: Int, raceInFlight: Any?, settled: Any?,
     ): Boolean {
-        if (conflicts > 0) reconnectUsed = true
+        if (conflicts > 0) {
+            val repeated = reconnectUsed || conflicts > 1
+            if (immediate) window.use()
+            reconnectUsed = true
+            if (repeated) return false
+        }
         if (task != returnedTask) return false
         if (ok != true) return false
         val known = when (task) {

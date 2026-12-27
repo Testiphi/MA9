@@ -1048,10 +1048,7 @@ class Ma9ForegroundService : Service(), MaskedDiagnosticExport {
                             broadcastLog(line)
                         },
                     )
-                    if (params.has("account_conflict_policy")) {
-                        params.put("max_conflict_reconnects", 1)
-                        if (policy.reconnectUsed) params.put("account_conflict_policy", "stop")
-                    }
+                    policy.configureConflict(params)
                     policy.begin(item.taskId, if (recovering) "race" else params.optString("mode"))
                     val result = bridge.runTask(item.taskId, params, rotation)
                     val report = result.optJSONObject("report")
