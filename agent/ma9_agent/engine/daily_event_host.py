@@ -33,6 +33,7 @@ from .car_picker import (CarPicker, CardReader, DailyEventCarPolicy, GarageScrol
 from .chart import Run
 from .classic_selection import switch_detail_touchdrive_on
 from .daily_condition_parser import CarTimedStopLoss, ConditionPlan, apply_perfect_nitro_policy
+from .dashboard_diag import human_stop_advice
 from .daily_event_flow import ConditionEventJob, CupsEventJob, HuntEventJob
 from .daily_event_pages import match_gallery_daily_entry
 from .evidence import Control, Risk
@@ -540,7 +541,6 @@ def run_android_daily_event_task(
     session: Any, task_id: str, opts: Mapping[str, Any], started: float, conflict: str,
     execute_fn: Callable[..., Any], result_cls: Any,
 ) -> Any:
-    """Run Android ``daily_events`` / ``daily_condition`` via pure engine and format result."""
     if opts.get("refill"):
         raise ValueError("state engine daily events never buy or refill tickets")
     limit = android_round_limit(opts)
@@ -590,8 +590,8 @@ def run_android_daily_event_task(
     starts_file = session.storage.data_root / summary.engine_dir / "starts.jsonl"
     if starts_file.is_file() and UNRESOLVED in starts_file.read_text("utf-8", "ignore"):
         payload["suspected_start"] = True
-    return result_cls(False, task_id, "safety_stopped", f"{label} · 安全停机：{reason}", reason, elapsed, payload)
-
+    return result_cls(False, task_id, "safety_stopped",
+                      f"{label} · {human_stop_advice(summary.status_code, reason)[1]}", reason, elapsed, payload)
 
 __all__ = [
     "DailyEventHost", "TicketReconciliation", "adapt_condition_strategy", "adapt_hunt_strategy",

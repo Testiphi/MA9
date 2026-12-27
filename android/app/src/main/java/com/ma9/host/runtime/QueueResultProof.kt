@@ -29,6 +29,11 @@ internal object QueueResultProof {
             return rows == null || rows.length() == 0
         }
         if (settled <= 0) return false
+        if (task in setOf("multiplayer", "daily_events")) {
+            val terminal = report.opt("terminal")
+            if (terminal !in setOf("round_limit", "empty", "closed", "goal") ||
+                terminal == "round_limit" && settled != limit) return false
+        }
         return when (task) {
             "multiplayer" -> multiplayer(report, settled)
             "daily_events" -> daily(params, report, settled)

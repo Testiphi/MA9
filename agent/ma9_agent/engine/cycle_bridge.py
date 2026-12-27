@@ -19,6 +19,7 @@ from ..mp_event_pool import Event
 from ..mp_event_screen import CLASSIC_LIMIT, LIMITS
 from ..mp_stats import atomic_json
 from .campaign import Report
+from .dashboard_diag import human_stop_advice
 from .ledger import ARMED, StartWithheld, UNRESOLVED
 from .mp_flow import Goal, Selection
 
@@ -290,7 +291,8 @@ def _format_mp_skip(event: str, label: str, sid: str, term: str, facts: Mapping[
             return result_cls(False, "multiplayer", "safety_stopped", f"{label} · 轮转触发急停，未发车",
                               phase, elapsed, base)
         base.update(phase=phase, stats=dict(session_id=sid, start_operations=0, matches_completed=0))
-        return result_cls(True, "multiplayer", "skipped", f"{label} · {phase}，跳过", None, elapsed, base)
+        message = "已按请求收尾，未开始下一局" if phase == "cycle_finish_requested" else "跳过本轮发车"
+        return result_cls(True, "multiplayer", "skipped", f"{label} · {message}", None, elapsed, base)
     phase = ("event_ended" if term == "closed"
              else "stopped_target_reached" if term == "goal"
              else str(facts.get("phase") or ("selection_failed:no_playable_car_found"
@@ -384,9 +386,8 @@ def format_android_mp_result(session: Any, event: str, label: str, *, live: bool
     if summary.starts_sent == 0 and isinstance(err_avail, dict) and err_avail.get("stop_for_review"):
         base.update(phase=facts.get("phase") or port_error.get("phase"), availability=err_avail,
                     stats=dict(session_id=sid, start_operations=0, matches_completed=0))
-        detail = err_avail.get("detail") or "recognition_uncertain"
         return result_cls(False, "multiplayer", "safety_stopped",
-                          f"{label} · 未发车 · 识别不明（{detail}），已停机待复核",
+                          f"{label} · 车辆或油量未确认，没有发车，已暂停核对",
                           "selection_recognition_uncertain", elapsed, base)
 
     is_unsettled = term == "cycle_withheld" and str(facts.get("phase") or "") == "cycle_unsettled_start"
@@ -421,8 +422,9 @@ def format_android_mp_result(session: Any, event: str, label: str, *, live: bool
         guard = dict(stage="navigation", cause=reason, result_confirmed=False, race_time_seen=False)
         base["guard_detail"] = guard
         session._task_guard = guard
-    session._emit_log(f"[{label}] 安全停机 · {reason}")
-    return result_cls(False, "multiplayer", "safety_stopped", f"{label} · 安全停机：{reason}", reason, elapsed, base)
+    _, message, _ = human_stop_advice(summary.status_code, reason)
+    session._emit_log(f"[{label}] {message}")
+    return result_cls(False, "multiplayer", "safety_stopped", f"{label} · {message}", reason, elapsed, base)
 
 
 def bridged_batch_report(summary: Any, *, max_rounds: int, series_event: Event | None = None,

@@ -23,7 +23,7 @@ from ..device_port import session_roots
 from ..mp_event_pool import Event
 from ..mp_event_screen import CLASSIC_LIMIT, LIMITS
 from ..mp_stats import atomic_json
-from ..player_workflow import gui_line
+from ..player_workflow import gui_line, stop_message
 from ..race_limits import android_round_limit
 from ..runtime_config import RuntimeConfig
 from .campaign import Campaign, Plan, Report
@@ -149,7 +149,7 @@ class _StatusMirror:
                 self.finish_ranks.append(facts["finish_rank"])
             coins = facts.get("coins") if facts.get("coins") is not None else facts.get("coins_earned")
             coin_note = f"，金币 +{coins}" if type(coins) is int else ""
-            self.log(f"第 {self.completed} 局已核账入库{coin_note}")
+            self.log(f"第 {self.completed} 局已结算{coin_note}")
         self._flush()
 
     def on_journal_line(self, raw_line: str) -> None:
@@ -162,11 +162,16 @@ class _StatusMirror:
             self.job_name = str(row.get("name") or self.job_name)
             self.phase = "begin"
         elif ev == "recover":
-            self.log(f"自愈恢复 · {row.get('fault')}:{row.get('reason')} -> {row.get('step')}")
+            _, message = stop_message(row.get("reason"))
+            action = {"retry": "再次确认画面", "restart": "重新打开游戏", "park": "等待后重查",
+                      "park_day": "本次跳过", "halt": "已停止"}.get(row.get("step"))
+            if action:
+                self.log(f"{message} · {action}")
         elif ev == "veto":
             self.popup = str(row.get("reason") or "veto")
             self.phase = "stopped_popup_guard"
-            self.log(f"安全门禁拦截 · {row.get('page')}:{row.get('reason')}", level="出现异常")
+            _, message = stop_message(self.popup, default="操作条件未确认，已暂停点击")
+            self.log(message, level="出现异常")
         elif ev == "input_suspended":
             self.phase = "waiting_input"
             self.log(str(row.get("message") or "无障碍已断开，重新开启后自动继续"), level="已暂停")
@@ -238,8 +243,8 @@ class _BoundedJob:
             return Outcome("finished", "goal", "done", facts=dict(self.terminal_facts))
         outcome = self.inner.run()
         self.history.append(outcome)
-        self.mirror.on_outcome(outcome)
         if outcome.kind != "finished":
+            self.mirror.on_outcome(outcome)
             return outcome
         self.terminal_result = outcome.result
         self.terminal_facts = dict(outcome.facts or {})
@@ -250,6 +255,7 @@ class _BoundedJob:
                 post = outcome.facts.get("post_lobby") or {}
                 if not post.get("league") or type(post.get("rating")) is not int:
                     raise FaultError(Fault.TRANSIENT, "赛后评级未确认，已停机")
+        self.mirror.on_outcome(outcome)
         if self.max_rounds is not None and self.played_rounds >= self.max_rounds:
             self.terminal_result = "round_limit"
             return Outcome("finished", "goal", outcome.state, facts=outcome.facts)

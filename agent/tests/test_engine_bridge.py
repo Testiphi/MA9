@@ -283,6 +283,41 @@ class EngineBridgeTests(unittest.TestCase):
             self.assertEqual(b_cup.terminal_result, "round_limit")
             self.assertEqual(b_cup.played_rounds, 1)
 
+    def test_continuous_trial_stops_before_any_second_start_if_receipt_or_rating_is_missing(self):
+        from engine_kit import VirtualClock
+        from ma9_agent.engine.campaign import Campaign, Plan
+        from ma9_agent.engine.ledger import Receipt
+
+        for result in ("uncredited", "round"):
+            with self.subTest(result=result), tempfile.TemporaryDirectory() as tmp:
+                clock = VirtualClock()
+                folder = Path(tmp)
+                ledger = StartLedger(folder / "starts.jsonl", clock.wall)
+                restart = mock.Mock()
+                before = (200, 5000)
+                after = (200, 8500) if result == "round" else None
+                lines = []
+
+                class Trial:
+                    name = "series.trial"
+
+                    def run(self):
+                        permit = ledger.reserve(self.name, session="trial", before=before)
+                        ledger.arm(permit)
+                        ledger.advance("entered")
+                        ledger.advance("finished")
+                        ledger.settle(Receipt(self.name, "trial", permit.entry.id, 3500, after, ("012345",)))
+                        return Outcome("finished", result, "settle", facts={})
+
+                job = _BoundedJob(Trial(), ledger, max_rounds=None, wait_when_parked=False, strict_rounds=True,
+                                  mirror=_StatusMirror(folder, "多人中", emit_log=lines.append))
+                campaign = Campaign([Plan(job)], ledger, clock, folder / "board.json", restart=restart)
+                report = campaign.run(seconds=120)
+                self.assertEqual(report.status, "halted")
+                self.assertEqual(ledger.used("series.trial"), 1)
+                restart.assert_not_called()
+                self.assertFalse(any("第 1 局已结算" in line for line in lines))
+
     def test_desktop_adapters_write_reports_and_propagate_failure_reasons(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
