@@ -7,24 +7,33 @@ import time
 from types import SimpleNamespace
 
 from .daily_loot import Loot
+from .engine.input_guard import is_input_channel_ready
 from .engine.ledger import ARMED, BOOKED, ENTERED, FINISHED, Receipt, StartLedger
+from .mp_control import wait_or_stop
 from .navigation import recover_navigation
+from .n74 import pending
+from .n74_cards import available_goals
 from .race_limits import android_round_limit
 from .season_entry import is_mp_weekend_showdown
 from .season_special import SpecialEventSession, WeekendRampageSession
 
 
 class _SeasonTransactions:
-    def __init__(self, *args, ledger, verify, **kwargs):
+    def __init__(self, *args, ledger, verify, ticket_refill=None, **kwargs):
         super().__init__(*args, **kwargs)
         self.ledger = ledger
         self.verify_receipt = verify
         self.rounds = []
         self._pending_rows = []
+        self.ticket_refill = ticket_refill
+        self.ticket_reviewed = False
 
     def note(self, message):
-        if message.startswith("核对") and self.args.rounds == sys.maxsize:
-            message = "将使用现有活动票和燃油"
+        if message.startswith("核对"):
+            if self.ticket_refill is not None:
+                message = "仅在活动票不足时按本赛事设置补票，不补油"
+            elif self.args.rounds == sys.maxsize:
+                message = "将使用现有活动票和燃油"
         super().note(message)
 
     def authorize_start(self):
@@ -51,9 +60,108 @@ class _SeasonTransactions:
         if event in ("authorized_start", "receipt"):
             self._pending_rows.append(dict(event=event, **info))
 
+    def _ticket_check(self):
+        self.check()
+        if (not self.racing or self.args.mode != "race" or self.refill.enabled or not self.no_tickets
+                or self.remaining <= 0 or self.remaining != self.args.rounds - len(self.rounds)
+                or self.ledger.current is not None or self.ledger.veto() or self._pending_rows
+                or not self.rounds and getattr(self.ctx, "event_start_attempted", False)
+                or not is_input_channel_ready(self.ctx) or getattr(self.ctx, "basic_cycle", None) is not None):
+            raise RuntimeError("赛季补票前置检查未通过")
+
+    def _ticket_capture(self):
+        self._ticket_check()
+        self.read()
+        return self.frame, self.rows
+
+    def _ticket_home(self, tickets, balance):
+        from .event_refill import TicketHome
+
+        return TicketHome(identity=(self.args.kind, self.level, self.featured_car),
+                          cost=self.stage_price, tickets=tickets, balance=balance)
+
+    def _ticket_identify(self, frame, rows):
+        # Never substitute a fresh capture for the image the controller is checking.
+        if (frame is not self.frame or tuple(rows) != tuple(self.rows) or not self.hub()
+                or self.stage() != self.level or not self.wanted(self.base.title)):
+            return None
+        balance = self.check_page(expected=self.level)
+        tickets = self.current_tickets()
+        if balance is None or type(tickets) is not int or not 0 <= tickets <= 10:
+            return None
+        return self._ticket_home(tickets, balance)
+
+    def _can_refill(self):
+        ready, base = self.ready, self.base
+        if (not self.no_tickets or not ready or not base or type(self.level) is not int
+                or {"special": "SE", "rampage": "WR"}.get(self.args.kind) != self.event_code
+                or not self.valid_stage(self.level) or not self.featured_car or not self.wanted(base.title)
+                or self.args.stage not in (None, self.level) or ready.car != self.assigned
+                or type(base.price) is not int or base.price not in (1, 2)
+                or type(self.stage_price) is not int or self.stage_price != base.price
+                or type(base.tickets) is not int or not 0 <= base.tickets < base.price
+                or type(ready.tickets) is not int or not base.tickets <= ready.tickets <= base.tickets + 1
+                or not (self.unlimited_fuel is True or type(ready.fuel) is int and type(ready.capacity) is int
+                        and 0 < ready.fuel <= ready.capacity <= 12)
+                or not self.current_goals or self.percent == 100):
+            return False
+        goals = available_goals(self.current_goals, self.required_stars, self.car_stars, verified_only=True)
+        return bool(pending(goals) or "shockwave" in self.targets and any(a < b for a, b in goals.values()))
+
+    def _resume_with_tickets(self):
+        """Only resume from the same stage, with a fresh wallet and a new full vehicle inspection."""
+        if self.ticket_refill is None or not self._can_refill():
+            return False
+        from .event_refill import TicketRefillError
+
+        self._ticket_check()
+        original = self._ticket_home(self.base.tickets, self.base.balance)
+        self.read(.2)
+        current = self.snapshot()
+        if (current.title != self.base.title or current.price != self.base.price
+                or current.balance != self.base.balance or type(current.tickets) is not int
+                or not self.ready.tickets <= current.tickets <= self.base.tickets + 1
+                or self._ticket_home(self.base.tickets, self.base.balance) != original):
+            raise TicketRefillError("补票前赛事、余票或余额变化")
+        if current.tickets < current.price:
+            self.ticket_reviewed = True
+            before = self._ticket_home(current.tickets, current.balance)
+            after = self.ticket_refill.refill(
+                before, capture=self._ticket_capture, identify=self._ticket_identify,
+                read_line=lambda frame, roi: self.reader.read(self.ctx, frame, roi, only_rec=True),
+                tap=self.ctx.port.tap, check=self._ticket_check, images=self.images,
+                sleep=lambda seconds: wait_or_stop(self.ctx, seconds),
+            )
+            if after is None:
+                return False
+            self._ticket_check()
+            verified = self.ticket_refill.consume_transition(before, after)
+            if verified is not True and (after.balance != before.balance or after.tickets != before.tickets + 1):
+                raise TicketRefillError("未确认补票回执，已停止")
+            self.read(.2)
+            current = self.snapshot()
+            if (after.identity != before.identity or current.title != self.base.title
+                    or not self.wanted(current.title) or current.price != before.cost
+                    or type(current.tickets) is not int or not current.price <= current.tickets <= 10
+                    or current.balance[1] < before.balance[1]
+                    or self._ticket_home(current.tickets, current.balance) != after):
+                raise TicketRefillError("补票后阶段、票数或余额未确认")
+            if verified is True:
+                self.hunt_resources.reset_tickets()
+                self.hunt_resources.observe_tickets(current.tickets)
+        self.base = self.returned_ticket = current
+        self.no_tickets = False
+        self.ready = None
+        return True
+
     def play_one(self):
+        if self.refill.enabled:
+            raise RuntimeError("旧版补票参数不适用于赛季赛事")
         self._pending_rows = []
-        if not super().play_one():
+        played = super().play_one()
+        if not played and self.no_tickets and self._resume_with_tickets():
+            played = super().play_one()
+        if not played:
             if self.ledger.in_flight:
                 raise RuntimeError("发车后还有一局未核对")
             return False
@@ -103,6 +211,8 @@ def _season_skip(session) -> str | None:
 
 
 def run_android_season(host, opts, started, result_cls, verify_receipt):
+    if opts.get("refill"):
+        raise ValueError("旧版补票参数不适用于赛季赛事")
     mode, event = opts.get("mode", "preview"), opts.get("event", "special")
     live, limit = mode == "race", android_round_limit(opts)
     stage = opts.get("stage") if event == "special" else None
@@ -120,9 +230,16 @@ def run_android_season(host, opts, started, result_cls, verify_receipt):
     ledger = StartLedger(Path(host.storage.data_root) / "debug/engine/starts.jsonl", time.time)
     if ledger.in_flight:
         raise RuntimeError("有一局尚未核对结算，未进入赛季赛事")
+    initial_starts = ledger.used("season." + event)
     log = host.storage.debug_dir / folder / datetime.now().strftime("android-%Y%m%d-%H%M%S-%f")
     log.mkdir(parents=True)
-    session = klass(host.context, host.storage.data_root, log, args, ledger=ledger, verify=verify_receipt)
+    ref = None
+    if live:
+        from .event_refill import TicketRefillError, ticket_refill_for
+
+        ref = ticket_refill_for(opts, "season_events", event, host.storage.data_root)
+    session = klass(host.context, host.storage.data_root, log, args, ledger=ledger,
+                    verify=verify_receipt, ticket_refill=ref)
     try:
         Loot.read(session)
         if is_mp_weekend_showdown(session.rows, frame=session.frame):
@@ -133,6 +250,16 @@ def run_android_season(host, opts, started, result_cls, verify_receipt):
         session.play()
     except Exception as exc:
         session.record("stopped", reason=str(exc), frame=session.n)
+        # A reconnect must not mint a new refill allowance after an uncertain delivery.
+        if ref is not None and (session.ticket_reviewed or isinstance(exc, TicketRefillError)) and not host._stop_fn():
+            report = dict(mode=mode, event=event, session=session.log.name, rounds=session.rounds,
+                          race_in_flight=ledger.in_flight, rounds_settled=len(session.rounds),
+                          starts_sent=ledger.used("season." + event) - initial_starts,
+                          coins_earned=sum(row["settlement"]["coins"] for row in session.rounds),
+                          ticket_refill=ref.report())
+            note = str(exc) if isinstance(exc, TicketRefillError) else "补票后续流程未完成，请核对票券和余额"
+            return result_cls(False, "season_events", "safety_stopped", f"{label} · {note}",
+                              "season_refill_unconfirmed", time.monotonic() - started, report)
         if session.n and not host._stop_fn():
             session.save()
         raise
@@ -145,6 +272,8 @@ def _format_season(session, event, label, live, started, result_cls):
         raise RuntimeError("还有赛季场次尚未核对结算")
     report = dict(mode="race" if live else "preview", event=event, session=session.log.name,
                   race_in_flight=False, starts_sent=count, rounds_settled=count, rounds=session.rounds)
+    if session.ticket_refill is not None:
+        report["ticket_refill"] = session.ticket_refill.report()
     coins = sum(row["settlement"]["coins"] for row in session.rounds)
     if count:
         summary, status = f"{label} · 已核对 {count} 局，金币 +{coins}", "completed"
