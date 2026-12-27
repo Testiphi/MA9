@@ -9,7 +9,7 @@ invariant on ``observer.py``, ``gateway.py``, and ``chart.py``.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import ceil
 from typing import Any, Callable, Mapping, Protocol, Sequence
 
@@ -85,6 +85,17 @@ _UW_WALLET_ROIS: tuple[AnchorRoi, ...] = (
     AnchorRoi("wallet_blue", (640, 10, 804, 56), "stretch", "top"),
     AnchorRoi("wallet_coins", (830, 10, 1008, 56), "stretch", "top"),
 )
+
+
+def _wallet_slots(layout: ViewportLayout, shape: tuple[int, ...]) -> tuple[Rect, ...]:
+    """The currency bar flexes inside the safe span, unlike the bottom action buttons."""
+    left = max(layout.active_left, layout.safe_inset_left)
+    right = min(layout.active_right, layout.canvas_width - layout.safe_inset_right)
+    if left >= right:
+        return ()
+    safe = replace(layout, active_left=left, active_right=right)
+    return tuple(rect for slot in _UW_WALLET_ROIS if (rect := slot.project(safe, shape)))
+
 
 MODAL_GUARD_ROIS: tuple[AnchorRoi, ...] = (
     AnchorRoi("modal_body", (440, 272, 840, 410), "center", "center"),
@@ -474,16 +485,13 @@ class DefaultRoiProvider:
             return ()
         layout = layout_of_frame(frame)
         items = spec.rois + (self._modal_guard if spec.include_modal_guard else ())
-        if layout.is_ultrawide and any(item is WALLET_ROI for item in items):
-            expanded: list[AnchorRoi] = []
-            for item in items:
-                if item is WALLET_ROI:
-                    expanded.extend(_UW_WALLET_ROIS)
-                else:
-                    expanded.append(item)
-            items = tuple(expanded)
         projected: list[Rect] = []
         for item in items:
+            if item is WALLET_ROI and layout.is_ultrawide:
+                for slot in _wallet_slots(layout, frame.shape):
+                    if slot not in projected:
+                        projected.append(slot)
+                continue
             rect = item.project(layout, frame.shape)
             if rect is not None and rect not in projected:
                 projected.append(rect)
