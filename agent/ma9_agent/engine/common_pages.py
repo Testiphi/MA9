@@ -39,6 +39,7 @@ from .overlay_pages import (
     server_error,
 )
 from .page_pack import PagePack
+from .receipt_mixed import needs_bundle, single_continue, wide_trade_bundle
 from .receipt_trade import passive_trade_pairs, style_part_trade_strip as _style_part_trade_strip
 
 CONTINUE_AREA = (930, 600, 1264, 704)
@@ -386,17 +387,21 @@ def _trade_captions(obs: Observation, button: Control | None = None) -> tuple:
     return (*legacy, *(r for r in paired if id(r) not in seen_ids))
 
 
-def _mixed_cards(obs: Observation, root: Path | None, read_line):
-    if root is None or not _passive(obs):
+def _mixed_cards(obs: Observation, root: Path | None, read_line, button):
+    if root is None:
         return None
-    area = layout_of_frame(obs.frame).bounds_ltrb_to_canvas
+    layout = layout_of_frame(obs.frame)
+    area = layout.bounds_ltrb_to_canvas
     heading = obs.evidence.unique(area((620, 82, 660, 102), "center", v_anchor="top"), {"你获得了这些奖励"}, .90)
     greeting = obs.evidence.unique(area((598, 36, 662, 60), "center", v_anchor="top"), {"恭喜", "恭喜!"}, .80)
     storage = _storage(root)
-    if not heading or not greeting or not _receipt_marks(obs.frame, storage):
+    if layout.is_ultrawide:
+        seen = wide_trade_bundle(obs, storage.image_root, button, read_line)
+    elif heading and greeting and _receipt_marks(obs.frame, storage):
+        seen = trade_with_currencies(obs.frame, list(obs.rows), storage.image_root,
+                                     read_line=read_line and partial(read_line, obs.frame))
+    else:
         return None
-    seen = trade_with_currencies(obs.frame, list(obs.rows), storage.image_root,
-                                 read_line=read_line and partial(read_line, obs.frame))
     trade = seen and (seen.trade or seen.reference)
     if not trade:
         return None
@@ -416,14 +421,22 @@ def receipt(obs: Observation, root: Path | None = None, read_line=None):
     button = _continue(obs, "继续", "领取", "下一步")
     if not button:
         return None
-    each = *_token_titles(obs), *_trade_captions(obs, button=button)
-    if "交易价格" in obs.text and "蓝币" in obs.text:
-        if mixed := _mixed_cards(obs, root, read_line):
+    paired = obs.has("交易价格", "蓝币")
+    full = needs_bundle(obs)
+    if paired or full:
+        if not _passive(obs) or not single_continue(obs, button):
+            return PageRead((button.label,))
+        if full and (mixed := _mixed_cards(obs, root, read_line, button)):
             amounts, rows, provisional = mixed
-            return PageRead((button.label, *amounts), {}, {"继续": button}, rows, provisional)
+            facts = {} if provisional else dict(passive_coins=amounts[1], passive_blue=sum(amounts[2]))
+            return PageRead((button.label, *amounts), facts, {"继续": button}, rows, provisional)
+        if full:  # An incomplete bundle cannot fall back to weaker, independent single-card proofs.
+            return PageRead((button.label,))
+    each = *_token_titles(obs), *_trade_captions(obs, button=button)
+    if paired:
         words = [r for r in obs.rows if re.search("交易价格|蓝币", compact(r.get("text")))]
         explained_ids = {id(r) for r in each}
-        if not _passive(obs) or not all(id(w) in explained_ids for w in words):
+        if not all(id(w) in explained_ids for w in words):
             each = ()
     return PageRead((button.label,), {}, {"继续": button}, each)
 
