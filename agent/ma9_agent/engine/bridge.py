@@ -28,11 +28,7 @@ from .cycle_bridge import (
     classic_goal_from_params, clear_single_run_park, execute_bridged_batch,
     format_android_mp_result, make_cycle_hooks, map_bridge_stop_code, mp_goal_for_android,
 )
-from .daily_event_host import (
-    build_bridged_daily_event_job,
-    resolve_daily_event_route,
-    run_android_daily_event_task,
-)
+from .daily_event_host import build_bridged_daily_event_job, resolve_daily_event_route, run_android_daily_event_task
 from .daily_flow import DailyJob
 from .host import ClassicHost, DailyHost, Host, SERIES, SeriesHost
 from .loot_cycle_bridge import build_bridged_loot_job, journal_loot_result, run_android_loot_task
@@ -357,10 +353,13 @@ def execute_bridged_job(context, root: Path, *, mode_key: str, module_label: str
     bundle_root, data_root = session_roots(context, Path(root))
     mirror = _StatusMirror(data_root / "debug", module_label, emit_log=emit_log,
                            goal_text="预演（不发车）" if preview else f"目标 {max_rounds or '持续'} 局")
-    host = Host(context, bundle_root, log=mirror.on_journal_line, modes=(mode_key,))
+    host = Host(context, bundle_root, log=mirror.on_journal_line, modes=(mode_key,), preview=preview)
     starts_before = max(host.ledger.entries, default=0)
-    if strict_rounds and host.ledger.in_flight:
-        raise RuntimeError("有一局尚未核对结算，未开始新任务")
+    if not preview and host.ledger.in_flight and getattr(host, "local_android", False):
+        from .reentry import resume_at_menu
+        resume_at_menu(host, emit_log=emit_log)
+    if not preview and strict_rounds and host.ledger.in_flight:
+        raise RuntimeError("上局还未结束，请回到游戏菜单后重试")
     if bundle_root == data_root and (bundle_root / "data/multiplayer_profile.json").is_file():
         strategies = RuntimeConfig.load(bundle_root).load_race_strategies("all_261", data_root=data_root)
     else:

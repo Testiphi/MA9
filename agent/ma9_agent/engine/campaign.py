@@ -163,7 +163,8 @@ class Campaign:
         names = [p.job.name for p in self.plans]
         if not names or len(set(names)) != len(names):
             raise ValueError("a campaign needs uniquely named jobs")
-        self.ledger, self.clock, self.store, self.preview = ledger, clock, Path(store), preview
+        self.ledger = StartLedger(None, clock.wall) if preview else ledger
+        self.clock, self.store, self.preview = clock, Path(store), preview
         self.restart, self.stopping, self.journal = restart, stopping, journal
         self.retry_navigation = retry_navigation
         self.account = self.store.with_name("account.json")   # One for the installation, next to any board.

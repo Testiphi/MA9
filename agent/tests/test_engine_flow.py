@@ -197,7 +197,7 @@ class CampaignTests(unittest.TestCase):
                 real_settle(ledger, type(receipt)(**{**vars(receipt), "coins": receipt.coins and receipt.coins - 1}))))),
             ("restarted with an open start", dict(client_crash=.02),
              mock.patch.multiple("ma9_agent.engine.campaign.Campaign", _restart=lambda self, name, slot: self.restart() and None,
-                                 _recover=lambda self, name, slot, fault, reason: self._restart(name, slot))),
+                                  _recover=lambda self, name, slot, fault, reason, **kw: self._restart(name, slot))),
         )
         for text, rates, change in broken:
             with self.subTest(text), change:

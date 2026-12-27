@@ -119,7 +119,8 @@ internal object DiagnosticEngineJournal {
         "input_unconfirmed", "route_mismatch", "route_incomplete",
     )
     private val receiptReasons = setOf("another_session", "delivery_unconfirmed", "no_result", "no_income",
-        "balance_unreadable", "balance_disagrees", "reward_input_unconfirmed", "duplicate", "no_open_start")
+        "balance_unreadable", "balance_disagrees", "reward_input_unconfirmed", "duplicate", "no_open_start",
+        "user_session_reentered")
     private val versionPattern = Regex("""v?\d{1,4}(\.\d{1,4}){1,4}(-(alpha|beta|rc)([.-]\d{1,4})?)?(-debug)?""")
 
     private fun project(field: (String) -> Any?): String? {

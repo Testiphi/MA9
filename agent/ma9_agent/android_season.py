@@ -227,9 +227,13 @@ def run_android_season(host, opts, started, result_cls, verify_receipt):
         kind=event, refill=False, refill_limit=0, auto=False, backfill=False, wait_minutes=0,
         stage=stage, car=None, event_keyword=None, stop_file=None, evidence=False,
     )
-    ledger = StartLedger(Path(host.storage.data_root) / "debug/engine/starts.jsonl", time.time)
-    if ledger.in_flight:
-        raise RuntimeError("有一局尚未核对结算，未进入赛季赛事")
+    ledger = StartLedger(Path(host.storage.data_root) / "debug/engine/starts.jsonl" if live else None, time.time)
+    if live and ledger.in_flight:
+        from .engine.host import Host
+        from .engine.reentry import resume_at_menu
+        observer = Host(host.context, host.storage.bundle_root)
+        resume_at_menu(observer, emit_log=host._emit_log)
+        ledger = observer.ledger
     initial_starts = ledger.used("season." + event)
     log = host.storage.debug_dir / folder / datetime.now().strftime("android-%Y%m%d-%H%M%S-%f")
     log.mkdir(parents=True)

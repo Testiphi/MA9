@@ -68,7 +68,8 @@ class Host:
     """Capture, OCR and taps of one context, with one ledger per installation."""
 
     def __init__(self, context, root: Path, *, folder: Path | None = None, log=None,
-                 registry: ModeRegistry = DEFAULT_REGISTRY, modes: tuple[str, ...] | None = None):
+                 registry: ModeRegistry = DEFAULT_REGISTRY, modes: tuple[str, ...] | None = None,
+                 preview: bool = False):
         self.context = context
         self.local_android = local_android(context)
         self.root, self.data_root = session_roots(context, Path(root))
@@ -76,7 +77,7 @@ class Host:
         self.registry = registry
         self.clock = make_host_clock(context, self.stopping, clock_cls=SystemClock)
         self.journal = Journal(self.folder / "journal.jsonl", log)
-        self.ledger = StartLedger(self.folder / "starts.jsonl", self.clock.wall)
+        self.ledger = StartLedger(None if preview else self.folder / "starts.jsonl", self.clock.wall)
         self.catalog = registry.catalog_for(
             modes, root=self.root, data_root=self.data_root,
             read_line=self.read_line, read_part=self.read_part,
@@ -571,30 +572,24 @@ def run_campaign(context, root: Path, options: Mapping[str, Any], *, log=None, f
     if (set(daily) - {"loot", "cups", "hunt"} or set(series) - set(SERIES)
             or (options.get("classic") is None and not daily and not series)):
         raise ValueError("invalid engine options: jobs")
-    host = Host(context, root, folder=folder, log=log, modes=_selected_mode_keys(options, daily, series))
+    preview = options.get("preview", True) is not False
+    if preview and resolve is not None:
+        raise ValueError("preview cannot change a race ledger")
+    host = Host(context, root, folder=folder, log=log, modes=_selected_mode_keys(options, daily, series),
+                preview=preview)
     if resolve is not None:
         released = host.ledger.release(resolve)
         host.journal("start_released", id=released.id, job=released.job, was=released.facts["was"])
+    if not preview and host.ledger.in_flight and host.local_android:
+        from .reentry import resume_at_menu
+        resume_at_menu(host)
     strategies = _series_catalog(context, host.root)
     campaign = build_campaign(host, classic=options.get("classic"), daily=daily, series=series, strategies=strategies,
-                              preview=options.get("preview", True) is not False, protect_rating=protect, **recovery)
+                              preview=preview, protect_rating=protect, **recovery)
     return campaign.run(seconds=hours * HOUR)
 
 
 __all__ = [
-    "ClassicHost",
-    "DailyHost",
-    "Host",
-    "Journal",
-    "LootHost",
-    "RaceHost",
-    "SERIES",
-    "SeriesHost",
-    "_earned",
-    "_hooked",
-    "_unsure",
-    "_verified_car",
-    "build_campaign",
-    "classify",
-    "run_campaign",
+    "ClassicHost", "DailyHost", "Host", "Journal", "LootHost", "RaceHost", "SERIES", "SeriesHost",
+    "_earned", "_hooked", "_unsure", "_verified_car", "build_campaign", "classify", "run_campaign",
 ]

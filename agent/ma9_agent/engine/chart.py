@@ -25,7 +25,7 @@ from .chart_spec import (
 )
 from .evidence import Car, Sighting, Tracker, frozen
 from .gateway import PULSE, Dispatch, Effect, Gateway, Stopped, Verdict
-from .ledger import UNRESOLVED, Balance, Entry, LedgerError, Permit, Receipt, StartBlocked, StartWithheld
+from .ledger import UNRESOLVED, Balance, Entry, LedgerError, Permit, Receipt, StartBlocked, StartLedger, StartWithheld
 from .purse import Purse, balance_of
 from .recovery import SYMPTOMS, Fault, FaultError, game_day, storage_failed
 from .solo_finish import SoloFinish
@@ -48,7 +48,7 @@ class Run:
     """What handlers and activities may use: evidence and requests, never the device or the ledger itself."""
 
     def __init__(self, engine: "Engine", job: str, memo: Any):
-        self._engine, self._ledger = engine, engine.gateway.ledger
+        self._engine, self._ledger = engine, engine.ledger
         self.job, self.memo, self.clock, self.log = job, memo, engine.clock, engine.journal
         self.permit: Permit | None = None
         self.car: Car | None = None               # The one that the start was asked for.
@@ -141,6 +141,7 @@ class Engine:
                  journal=lambda event, **fields: None):
         self.chart = chart.checked(gateway.observer.catalog.pages)
         self.gateway, self.clock, self.preview, self.journal = gateway, clock, preview, journal
+        self.ledger = StartLedger(None, clock.wall) if preview else gateway.ledger
         self.intent = intent
         self._name = chart.start
         self._run: Run | None = None
@@ -168,7 +169,7 @@ class Engine:
         return outcome
 
     def _round(self, job: str, memo) -> Outcome:
-        ledger = self.gateway.ledger
+        ledger = self.ledger
         self._interrupted: dict[str, int] = {}
         self._relocated = 0
         self._relocating = False
@@ -292,7 +293,7 @@ class Engine:
         return None
 
     def _loop(self, run: Run, name: str) -> Outcome:
-        clock, ledger = self.clock, self.gateway.ledger
+        clock, ledger = self.clock, self.ledger
         previous, visits = None, {}
         while True:
             self._name = name
@@ -345,7 +346,7 @@ class Engine:
         if now.page is not None:
             return None, None, None
         frame = now.obs.frame
-        if not self.gateway.ledger.in_flight and frame is not None and hasattr(frame, "shape"):
+        if not self.ledger.in_flight and frame is not None and hasattr(frame, "shape"):
             if unknown_frame is not None and not self.gateway._changed(unknown_frame, frame):
                 if frozen_since is not None and now.obs.at - frozen_since >= self.BLIND:
                     self.journal("frozen", state=state.name, seconds=round(now.obs.at - frozen_since, 1))
@@ -480,7 +481,7 @@ class Engine:
     def _relocate(self, run: Run, now: Sighting):
         """A known page this state did not expect. Start over from where the game actually is."""
         self.journal("relocated", state=self._name, page=now.page)
-        if self.gateway.ledger.in_flight:
+        if self.ledger.in_flight:
             if self._name == self.chart.reconcile:
                 return self.chart.states[self._name].exhausted
             self._relocating = True
@@ -490,7 +491,7 @@ class Engine:
             return Fail(Fault.LOST, f"after_race:{now.page}")
         if self._relocated > self.chart.relocations or self._name == self.chart.start:
             return Fail(Fault.LOST, f"unexpected:{now.page}")
-        self.gateway.ledger.cancel_unarmed("relocated")
+        self.ledger.cancel_unarmed("relocated")
         run.permit = run.car = None
         self._relocating = True
         return Go(self.chart.start)

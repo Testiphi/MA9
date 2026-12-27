@@ -129,6 +129,7 @@ class Ma9ForegroundService : Service() {
             }
             return when (taskId) {
                 "screen_probe" -> "页面自检"
+                "clear_interrupted" -> "清除中断锁"
                 "latency_probe" -> "延迟与多指校准"
                 "engine_preview" -> "新引擎预演（零发车）"
                 "gauntlet" -> when {
@@ -737,7 +738,7 @@ class Ma9ForegroundService : Service() {
     }
 
     private fun taskRequiresInput(taskId: String, params: JSONObject): Boolean =
-        taskId !in setOf("screen_probe", "latency_probe", "webhook_test") &&
+        taskId !in setOf("screen_probe", "clear_interrupted", "latency_probe", "webhook_test") &&
             params.optString("mode") != "inspect"
 
     private fun restartLastTask() {
@@ -806,6 +807,11 @@ class Ma9ForegroundService : Service() {
         }
         if (items.isEmpty()) {
             broadcastLog("[宿主] 未勾选任何可执行任务，请在任务列表至少勾选一项")
+            return
+        }
+        val recoverInterrupted = items.any { it.taskId == "clear_interrupted" }
+        if (recoverInterrupted && (!fromOverlay || items.size != 1 || items[0].params.length() != 0)) {
+            broadcastLog("[上局核对] 请从悬浮窗工具页单独启动")
             return
         }
         val qualifier = items.any { it.taskId == "gauntlet" && it.params.opt("event") == "qualifier" }
@@ -894,7 +900,8 @@ class Ma9ForegroundService : Service() {
 
         val queueCopy = items.map { OverlayConfigStore.QueuedTask(it.taskId, JSONObject(it.params.toString())) }
         isTaskRunning = true
-        lastQueue = if (defense == null && cycleRequest == null && !qualifier && !rankClaim && grants.isEmpty()) queueCopy else emptyList()
+        lastQueue = if (defense == null && cycleRequest == null && !qualifier && !rankClaim &&
+            !recoverInterrupted && grants.isEmpty()) queueCopy else emptyList()
         lastTaskId = if (defense != null || rankClaim) null else if (queueCopy.size == 1) queueCopy[0].taskId else "queue"
         lastTaskLabelCache = queueSummaryLabel(queueCopy)
         activeQueueTotal = queueCopy.size

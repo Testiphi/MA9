@@ -62,6 +62,7 @@ PHASE1_TASK_IDS: tuple[str, ...] = (
 # Phase 2 preparation & calibration tasks (zero-spend, zero-touch latency & Shizuku readiness probes)
 PHASE2_PREP_TASK_IDS: tuple[str, ...] = (
     "latency_probe",
+    "clear_interrupted",
 )
 
 # Only device pilots listed here are routable. Live racing also requires multi-touch.
@@ -410,6 +411,32 @@ class AndroidHostSession:
                     account_conflict_policy="30m", max_conflict_reconnects=1)
         return self._execute_task("daily_loot", opts, time.monotonic(), None)
 
+    def _one_task(self, tid, opts, started, opener_fn):
+        if tid == "screen_probe":
+            return self._run_screen_probe(started)
+        if tid == "clear_interrupted":
+            from .engine.reentry import clear_interrupted
+            return clear_interrupted(self, started, AndroidTaskResult)
+        if tid == "latency_probe":
+            return self._run_latency_probe(opts, started)
+        if tid == "daily_loot":
+            return self._run_daily_loot(opts, started)
+        if tid == "gauntlet":
+            return self._run_gauntlet(opts, started)
+        if tid == "multiplayer":
+            return self._run_multiplayer(opts, started)
+        if tid in ("daily_events", "season_events"):
+            return self._run_ticket_event(tid, opts, started)
+        if tid == "free_rewards":
+            return self._run_free_rewards(opts, started)
+        if tid == "treasure_hunt":
+            return self._run_treasure_hunt(opts, started)
+        if tid == "engine_preview":
+            return self._run_engine_preview(opts, started)
+        if tid == "webhook_test":
+            return self._run_webhook_test(opts, started, opener_fn=opener_fn)
+        raise ValueError("未知任务")
+
     def _execute_task(self, tid, opts, started, opener_fn):
         is_business_task = tid in PHASE2_PILOT_TASK_IDS or tid in ("free_rewards", "treasure_hunt")
         self.context.event_start_attempted = False
@@ -424,26 +451,7 @@ class AndroidHostSession:
         while True:
             self._task_guard = None
             try:
-                if tid == "screen_probe":
-                    res = self._run_screen_probe(started)
-                elif tid == "latency_probe":
-                    res = self._run_latency_probe(run_opts, started)
-                elif tid == "daily_loot":
-                    res = self._run_daily_loot(run_opts, started)
-                elif tid == "gauntlet":
-                    res = self._run_gauntlet(run_opts, started)
-                elif tid == "multiplayer":
-                    res = self._run_multiplayer(run_opts, started)
-                elif tid in ("daily_events", "season_events"):
-                    res = self._run_ticket_event(tid, run_opts, started)
-                elif tid == "free_rewards":
-                    res = self._run_free_rewards(run_opts, started)
-                elif tid == "treasure_hunt":
-                    res = self._run_treasure_hunt(run_opts, started)
-                elif tid == "engine_preview":
-                    res = self._run_engine_preview(run_opts, started)
-                else:
-                    res = self._run_webhook_test(run_opts, started, opener_fn=opener_fn)
+                res = self._one_task(tid, run_opts, started, opener_fn)
 
                 # Also check if a soft-stopped navigation stall was actually caused by an account-conflict modal
                 if (
@@ -852,7 +860,7 @@ class AndroidHostSession:
             "engine_reason": report.reason,
             "rounds": rounds,
             "board": dict(report.board),
-            "starts_ledger_exists": (engine_dir / "starts.jsonl").exists(),
+            "starts_ledger_exists": False,  # The preview owns a fileless ledger.
             "journal_path": str(engine_dir / "journal.jsonl"),
         }
         if report.status == "stopped":

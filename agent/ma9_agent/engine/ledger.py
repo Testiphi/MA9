@@ -20,9 +20,9 @@ Four questions are answered one by one, each with its own line on the disk:
 - Did its income arrive? ``verified`` after every part of the receipt agreed, then ``booked``.
   A race that ended without such a receipt is ``uncredited``. It was used, but it does not count.
 
-``unresolved`` means nobody knows. It stays open, so this file alone keeps the
-lock: a new process, day, job or a lost progress file cannot remove it. Only a
-person who looked at the game can, with ``release``.
+An interrupted transaction stays open across process changes. A newly requested
+session may archive it without income after the game visibly returns to a menu.
+A preview has no file and no authority to start or settle.
 """
 from __future__ import annotations
 
@@ -47,7 +47,7 @@ NEXT = {
     ENTERED: {FINISHED},
     FINISHED: {VERIFIED, UNCREDITED},
     VERIFIED: {BOOKED},
-    UNRESOLVED: set(),          # Nothing the program sees later may answer for a person.
+    UNRESOLVED: set(),          # Only the dedicated re-entry path or a person can close it.
 }
 CLOSED = frozenset({BOOKED, UNCREDITED, CANCELLED, REJECTED, RELEASED})
 # An unknown outcome is spent. Only a refusal that was actually read is not.
@@ -131,12 +131,15 @@ def _income(entries, total: Mapping[str, tuple[int, int]]) -> dict[str, tuple[in
 
 
 class StartLedger:
-    def __init__(self, path: Path, wall: Callable[[], float], *, keep=2000, limit=2 * 1024 * 1024):
-        self.path, self.wall, self.keep = Path(path), wall, keep
+    def __init__(self, path: Path | None, wall: Callable[[], float], *, keep=2000, limit=2 * 1024 * 1024):
+        self.path, self.wall, self.keep = Path(path) if path is not None else None, wall, keep
         self.entries: dict[int, Entry] = {}
         self.carried: dict[str, tuple[int, int]] = {}        # Races and coins of entries that were dropped since.
         self.carried_unknown: dict[str, int] = {}
         self.veto: Callable[[], str | None] = lambda: None   # Why no new race may begin now, if so.
+        if self.path is None:
+            self._open = None
+            return
         self._load()
         if self.path.exists() and self.path.stat().st_size > limit:
             self._compact()
@@ -178,6 +181,8 @@ class StartLedger:
     # ---- Before the race. --------------------------------------------------------------------
 
     def _allow(self):
+        if self.path is None:
+            raise StartWithheld("preview_has_no_start_authority")
         if reason := self.veto():
             raise StartWithheld(reason)
 
@@ -307,6 +312,17 @@ class StartLedger:
         self._move(entry, RELEASED, by_hand=True, reason=reason, was=entry.phase)
         return entry
 
+    def archive_interruption(self, entry: Entry, *, page: str) -> Entry:
+        """Append an uncredited exit for the exact previously loaded start. Preserve its cost."""
+        if (entry is not self._open or entry.id != max(self.entries, default=0)
+                or entry.phase not in (ARMED, PRESSED, ACCEPTED, ENTERED, FINISHED, UNRESOLVED)
+                or entry.id != getattr(self, "_inherited_id", None)):
+            raise StartBlocked("not a previous session's interrupted start")
+        self._allow()
+        self._move(entry, UNCREDITED, by_hand=True, was=entry.phase, reason="user_session_reentered",
+                   return_page=page, credited=False)
+        return entry
+
     def _move(self, entry: Entry, phase: str, *, by_hand=False, **facts):
         if phase not in NEXT[entry.phase] and not by_hand:
             raise StartBlocked(f"illegal start transition {entry.phase} -> {phase}")
@@ -384,6 +400,7 @@ class StartLedger:
         if len(still_open) > 1:
             raise LedgerError("start ledger has several open starts")
         self._open = still_open[0] if still_open else None
+        self._inherited_id = self._open.id if self._open is not None else None
 
     def _compact(self):
         recent = dict(list(self.entries.items())[-self.keep:])

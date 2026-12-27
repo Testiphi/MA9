@@ -123,6 +123,21 @@ internal class OverlayToolsHelper(
             },
         )
         diagCard.addView(diagBtns)
+        diagCard.addView(
+            OverlayWidgets.makeButton(
+                context, label = "清除中断锁",
+                bgHex = OverlayTheme.BTN_SECONDARY, pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
+                fgHex = OverlayTheme.ACCENT_SKY, heightDp = 34f,
+                strokeHex = OverlayTheme.BORDER_PILL, strokeDp = 1f,
+                onClick = { actions.onRunSingleTask("clear_interrupted", JSONObject()) },
+            ),
+        )
+        diagCard.addView(TextView(context).apply {
+            text = "先回到游戏主页。仅归档中断的上一局，不计收益，也不会发车。"
+            setTextColor(android.graphics.Color.parseColor(OverlayTheme.TEXT_SECONDARY))
+            textSize = 11f
+            layoutParams = OverlayWidgets.vMargin(context, topDp = 5f, bottomDp = 8f)
+        })
         if (BuildConfig.DEBUG) {
             diagCard.addView(
                 OverlayWidgets.makeButton(

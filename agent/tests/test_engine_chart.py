@@ -189,7 +189,8 @@ class EngineTests(unittest.TestCase):
                 world.rig.ledger.arm(world.rig.ledger.reserve("demo"))
                 world.rig.ledger.advance(phase)
                 world.page = "result"
-                self.assertEqual(world.run(job, preview=preview).fault, Fault.START_UNKNOWN)
+                # A preview sees the unexpected result page, not the live job's pending ledger.
+                self.assertEqual(world.run(job, preview=preview).fault, Fault.LOST if preview else Fault.START_UNKNOWN)
                 self.assertEqual((world.rig.taps, world.phases), ([], [phase]))
 
     def test_a_refused_match_closes_the_start_through_the_declared_exit(self):
@@ -708,8 +709,12 @@ class CampaignTests(unittest.TestCase):
             entry, job = self.open_start("gone", phase), self.job(done())
             self.assertEqual((self.campaign(job).run(seconds=DAY).status, job.runs), ("halted", []))
             self.rig.ledger.release(entry.id)
-        self.open_start("a")       # A rehearsal cannot account for it either.
-        self.assertEqual((self.campaign(job, preview=True).run(seconds=DAY).status, job.runs), ("halted", []))
+        original = self.open_start("a")
+        job = self.job(done("preview"))
+        self.assertEqual(self.campaign(job, preview=True).run(seconds=DAY).status, "finished")
+        self.assertEqual(len(job.runs), 1)
+        self.assertIs(self.rig.ledger.current, original)
+        self.assertTrue(self.rig.ledger.in_flight)
 
     def test_an_open_start_is_looked_at_a_few_times_and_never_restarted(self):
         self.open_start("a", L.ENTERED)

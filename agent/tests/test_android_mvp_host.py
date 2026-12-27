@@ -474,7 +474,7 @@ class AndroidMvpHostTests(unittest.TestCase):
         self.assertIn("shizuku.isReady()", router)
 
         self.assertEqual(PHASE1_TASK_IDS, ("screen_probe", "free_rewards", "treasure_hunt", "webhook_test"))
-        self.assertEqual(PHASE2_PREP_TASK_IDS, ("latency_probe",))
+        self.assertEqual(PHASE2_PREP_TASK_IDS, ("latency_probe", "clear_interrupted"))
         self.assertEqual(PHASE2_PILOT_TASK_IDS,
                          ("daily_loot", "daily_events", "season_events", "multiplayer", "gauntlet"))
         self.assertEqual(PHASE2_LOCKED_TASK_IDS, ())
@@ -1287,7 +1287,8 @@ class AndroidMvpHostTests(unittest.TestCase):
             p.read_text(encoding="utf-8")
             for p in sorted((ROOT / "android/app/src/main/java/com/ma9/host/overlay").glob("*.kt"))
         )
-        self.assertIn("longSide * 0.24f", overlay_pkg)
+        self.assertIn("(sw * .39f).toInt() - estimatedPillW", overlay_pkg)
+        self.assertNotIn("longSide * 0.24f", overlay_pkg)
         self.assertTrue("maxWidth = dp(112)" in overlay_pkg or "maxWidth = OverlayTheme.dp(context, 108f)" in overlay_pkg)
         self.assertIn("fun setCaptureStealth", overlay_pkg)
         self.assertNotIn("longSide * 0.54f", overlay_pkg)
