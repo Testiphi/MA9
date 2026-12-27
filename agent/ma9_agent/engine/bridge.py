@@ -410,6 +410,9 @@ def execute_bridged_job(context, root: Path, *, mode_key: str, module_label: str
                                     preview=preview, max_rounds=(1 if preview else max_rounds))
     if mode_key == "daily.loot":
         journal_loot_result(host, report.status, bounded, len(new_starts), loot_meta)
+    else:
+        host.journal("round_report", mode=mode_key, status=report.status, result=bounded.terminal_result,
+                     starts_sent=len(new_starts), rounds_settled=bounded.booked_rounds, race_in_flight=host.ledger.in_flight)
     return BridgeSummary(
         ok=ok,
         status_code=code,
@@ -560,8 +563,6 @@ def run_desktop_daily(context, root: Path, family: str, options) -> bool:
         state["reason"] = summary.status_code
     return False
 
-
-# ---- Formal Android Floating-Console Entrypoint Adapters -------------------------------------
 
 def run_android_bridged_task(session, task_id: str, opts: Mapping[str, Any], started: float,
                              result_cls) -> Any:

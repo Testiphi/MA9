@@ -137,6 +137,12 @@ class DiagnosticBundlePackagerTest {
                 "end" to mapOf("event" to "loot_report", "result" to "missing", "unknown_coin_rounds" to 1),
                 "picked" to mapOf("event" to "choice", "choice" to "ready", "model" to "private", "fuel" to 2, "capacity" to 6),
                 "invalid" to mapOf("event" to "choice", "choice" to "ready", "fuel" to 3, "capacity" to 2),
+                "debit" to mapOf("event" to "ticket_reconcile", "mode" to "daily.hunt", "ok" to true,
+                    "ticket_cost" to 2, "tickets_spent_net" to 1, "blue_delta" to 123456),
+                "board" to mapOf("event" to "hunt_board", "complete" to true, "targets" to 5, "title" to "private"),
+                "goals" to mapOf("event" to "hunt_progress", "met" to 2, "total" to 3, "car" to "private",
+                    "blueprint_progress" to true, "gap_ms" to -2),
+                "summary" to mapOf("event" to "round_report", "starts_sent" to 3, "race_in_flight" to false),
             )
             File(engine, "journal.jsonl").writeText(inputs.keys.joinToString("\n", postfix = "\n"))
             val report = DiagnosticEngineJournal.collect(dir, canvas) { line -> inputs.getValue(line)::get }
@@ -147,6 +153,9 @@ class DiagnosticBundlePackagerTest {
             for (secret in listOf("1728000001", "private", "NaN", "123456")) assertFalse(report.contains(secret))
             assertTrue(report.contains("\"fuel\":2,\"capacity\":6"))
             assertFalse(report.contains("\"fuel\":3"))
+            for (proof in listOf("\"ticket_cost\":2", "\"blue_dropped\":false", "\"targets\":5",
+                "\"blueprint_progress\":true", "\"met\":2", "\"starts_sent\":3")) assertTrue(report.contains(proof))
+            assertFalse(report.contains("gap_ms"))
         } finally {
             dir.deleteRecursively()
         }

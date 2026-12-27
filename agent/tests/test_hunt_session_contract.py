@@ -35,6 +35,35 @@ def context(ranked=False):
 
 
 class HuntSessionTests(unittest.TestCase):
+    def test_gallery_veto_stops_without_recovery_or_ticket_authority(self):
+        from ma9_agent.engine.daily_event_flow import _seek_gallery
+        from ma9_agent.engine.recovery import Fault
+        for phase in ("gallery_risk", "gallery_input_unconfirmed"):
+            run, _, port, _ = context()
+            port.last_error_facts = {"phase": phase}
+            port.seek_gallery = Mock(return_value=False)
+            self.assertEqual(_seek_gallery(run), Fail(Fault.HOST, phase))
+            port.choose.assert_not_called()
+            self.assertIsNone(port.ticket_refiller)
+
+    def test_hunt_exit_explains_a_weak_garage_and_only_flags_a_current_start(self):
+        from ma9_agent.engine.bridge import BridgeSummary
+        from ma9_agent.engine.campaign import Report
+        summary = BridgeSummary(True, "completed", "empty", 0, 0, 0,
+                                Report("finished", "goal", {}, {}), facts={"reason": "hunt_stop_loss"},
+                                loot_meta={"hunt": {"hunt_advice": "建议升级，预计满足 1/4 项车包条件"}})
+        def result():
+            return run_android_daily_event_task(NS(context=NS(), storage=NS(bundle_root="."), _emit_log=Mock()),
+                                               "daily_events", dict(event="hunt", mode="race", rounds=1),
+                                               0., "stop", Mock(return_value=summary), lambda *args: args)
+        self.assertIn("建议升级", result()[3])
+        summary.report = Report("halted", "host: gallery_risk", {}, {})
+        self.assertIn("疑似价格", result()[3])
+        self.assertNotIn("suspected_start", result()[-1])
+        summary.race_in_flight = True
+        self.assertTrue(result()[-1]["suspected_start"])
+        self.assertNotIn("疑似价格", result()[3])
+
     def test_same_gallery_position_cannot_switch_hunts(self):
         entry = HuntEntry("进入", (640, 680), title="Miura", ranked=False)
         self.assertTrue(entry.same(HuntEntry("进入", (642, 680), title="Miura", ranked=False)))

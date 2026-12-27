@@ -27,16 +27,18 @@ internal object DiagnosticEngineJournal {
         "input_suspended", "input_resumed", "input_suspend_timeout", "campaign_end", "client_restart",
         "dispatch", "loot_start_check", "loot_return_wallet", "loot_progress", "loot_booked", "loot_report",
         "gallery_swipe", "gallery_blocked", "gallery_ticket_review", "exception", "picker_step", "choice",
+        "round_report", "hunt_board", "hunt_progress", "fuel_fast_forward",
     )
     private val states = setOf(
         "approach", "gallery_seek", "hub", "lobby", "choose", "launch", "matching", "drive",
         "settle", "reconcile", "refused", "ready", "play", "collect", "recover", "inspect",
-        "observe", "return", "done", "entry_wait",
+        "observe", "return", "done", "entry_wait", "hunt_scan",
     )
     private val modes = setOf(
         "classic", "weekend", "trial", "daily_loot", "daily_events", "season_events",
         "daily.cups", "daily.hunt", "daily.condition", "loot", "free_rewards",
-        "multiplayer", "gauntlet", "preview", "race", "daily.loot",
+        "multiplayer", "gauntlet", "preview", "race", "daily.loot", "daily.hunt_native",
+        "series.trial", "series.weekend",
     )
     private val statuses = setOf(
         "completed", "finished", "finished_race", "verified", "booked", "uncredited",
@@ -47,7 +49,7 @@ internal object DiagnosticEngineJournal {
         "round", "round_limit", "goal", "halted", "preview", "missing", "closed", "withheld", "cycle_withheld",
         "loot_hub_unreadable", "loot_entry_unconfirmed", "gallery_risk", "gallery_uncertain",
         "gallery_input_unconfirmed", "screen_frozen", "screen_unreadable", "run_deadline",
-        "loot_detail_unconfirmed", "start_not_ready", "daily_event_unavailable",
+        "loot_detail_unconfirmed", "start_not_ready", "daily_event_unavailable", "refueled", "skip",
     )
     private val methods = setOf(
         "ocr", "loading_ocr", "loading_ocr_weekly", "roi_ocr", "full_ocr", "template", "visual",
@@ -79,6 +81,7 @@ internal object DiagnosticEngineJournal {
         "cause" to setOf("frame_timeout", "projection_unavailable", "geometry_changed", "capture_busy",
             "ocr_unavailable", "capture_unbound", "unclassified"),
         "choice" to setOf("ready", "unsure", "empty"),
+        "risk_band" to setOf("header", "description", "tile_timer", "tile_body", "multiple", "unlocated"),
         "action" to setOf("pick", "scroll_next", "scroll_prev", "empty", "unsure"),
         "decision" to methods,
         "method" to methods,
@@ -88,7 +91,7 @@ internal object DiagnosticEngineJournal {
         "source" to setOf("result", "balance", "visual", "ocr"),
         "verdict" to setOf("sent", "unsure", "hold", "veto"),
         "control" to setOf("选车", "发车", "错失机会", "继续", "返回", "战利品卡片", "战利品入口", "自动领取",
-            "关闭引导", "探索赛事"),
+            "关闭引导", "探索赛事", "票券发车", "赛事入口"),
     )
     private val knownFlags = setOf("settled", "verified", "delivered", "done", "takeover",
         "zero_ticket", "race_in_flight", "rechecked", "reused", "playable", "ready", "blue_read", "coins_read",
@@ -121,7 +124,7 @@ internal object DiagnosticEngineJournal {
             val value = field(key) as? Boolean ?: continue
             fields += "\"$key\":$value"
         }
-        if (kind in setOf("job", "loot_report", "exception", "no_picture", "gallery_blocked", "campaign_end")) {
+        if (kind in setOf("job", "loot_report", "round_report", "exception", "no_picture", "gallery_blocked", "campaign_end")) {
             // Match a tester’s reported time without exporting the date, session or full timestamp.
             val at = (field("at") as? Number)?.toDouble()
             if (at != null && at.isFinite() && at in 1_500_000_000.0..4_102_444_800.0) {
@@ -165,6 +168,27 @@ internal object DiagnosticEngineJournal {
         if (kind == "loot_return_wallet" || kind == "loot_start_check") {
             addCounter(fields, "samples", field("samples"), 0..1000)
             for (key in listOf("capture_ms", "ocr_ms", "watched_ms")) addCounter(fields, key, field(key), 0..300_000)
+        }
+        if (kind == "round_report") {
+            for (key in listOf("rounds_settled", "starts_sent")) addCounter(fields, key, field(key), 0..10_000)
+        }
+        if (kind in setOf("ticket_reconcile", "hunt_board", "hunt_progress")) {
+            val flags = when (kind) {
+                "ticket_reconcile" -> listOf("ok", "cup_win")
+                "hunt_board" -> listOf("complete")
+                else -> listOf("blueprint_progress", "top")
+            }
+            for (key in flags) (field(key) as? Boolean)?.let { fields += "\"$key\":$it" }
+            if (kind == "ticket_reconcile") {
+                addCounter(fields, "ticket_cost", field("ticket_cost"), 1..2)
+                addCounter(fields, "tickets_spent_net", field("tickets_spent_net"), 0..2)
+                val delta = field("blue_delta")
+                if (delta is Int || delta is Long) fields += "\"blue_dropped\":${(delta as Number).toLong() < 0}"
+            } else {
+                val names = if (kind == "hunt_board") listOf("priority", "targets") else listOf("met", "total")
+                for (key in names) addCounter(fields, key, field(key), 0..100)
+                if (kind == "hunt_progress") addCounter(fields, "gap_ms", field("gap_ms"), 0..300_000)
+            }
         }
         if (kind == "loot_progress" || kind == "loot_report") {
             addCounter(fields, "unknown_coin_rounds", field("unknown_coin_rounds"), 0..10_000)

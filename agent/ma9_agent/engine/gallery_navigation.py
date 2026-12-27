@@ -45,6 +45,29 @@ def _price_regions(seen) -> list[dict]:
     return regions[:6]
 
 
+def _risk_band(seen) -> str:
+    """Coarse placement of matched cues only. No text, amounts, or coordinates leave the device."""
+    frame = seen.obs.frame
+    if frame is None or not hasattr(frame, "shape") or not seen.risk.words:
+        return "unlocated"
+    layout = layout_of_frame(frame)
+    bands = set()
+    for row in seen.obs.rows:
+        box = row.get("box") or ()
+        if len(box) != 4 or not any(word and word in str(row.get("text", "")) for word in seen.risk.words):
+            continue
+        y = box[1] + box[3] / 2
+        if y < layout.y_to_canvas(140, "top"):
+            bands.add("header")
+        elif y < layout.y_to_canvas(455, "bottom"):
+            bands.add("description")
+        elif y < layout.y_to_canvas(525, "bottom"):
+            bands.add("tile_timer")
+        else:
+            bands.add("tile_body")
+    return next(iter(bands)) if len(bands) == 1 else ("multiple" if bands else "unlocated")
+
+
 @dataclass
 class GallerySweep:
     direction: int = -1
@@ -58,7 +81,7 @@ class GallerySweep:
         if not clear and reviewed is None:
             self.blocked = "gallery_risk" if seen.risk.level > Risk.GLYPH else "gallery_uncertain"
             host.journal("gallery_blocked", page=seen.page, risk=seen.risk.level.name,
-                         regions=_price_regions(seen), reason=self.blocked)
+                         regions=_price_regions(seen), risk_band=_risk_band(seen), reason=self.blocked)
             return False
         if reviewed is not None:
             seen = reviewed

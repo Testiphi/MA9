@@ -1,12 +1,4 @@
-"""Unified pure-engine host for ``daily.hunt``, ``daily.condition``, and ``daily.cups``.
-
-Mirrors ``loot_host.py`` with zero ``maa`` imports and zero dependencies on legacy
-``daily_*.py`` runners:
-- ``seek_gallery``: gallery matching, safe tile-body preview, and horizontal strip sweep;
-- ``choose``: ``CarPicker`` + ``DailyEventCarPolicy`` + ``GarageScrollDriver`` (never taps Start);
-- ``drive``: track recognition + mode-adapted ``run_td_strategy_race`` with ``ReceiptOverlay``;
-- ``reconcile_ticket_round`` / ``on_settled``: single-round ticket debit & wallet reconciliation.
-"""
+"""Navigate, choose, drive and reconcile ticketed hunts, condition events and cups."""
 from __future__ import annotations
 
 from copy import deepcopy
@@ -43,7 +35,6 @@ from .hunt_session import HuntSession
 from .evidence import Control, Risk
 from .gateway import Stopped
 from .fuel_fast_forward import handle_fuel_fast_forward
-from .ledger import UNRESOLVED
 from .mp_flow import Drive
 from .resource_pack import ResourceResolver
 
@@ -351,6 +342,7 @@ class DailyEventHost:
 
     def seek_gallery(self) -> bool:
         """Locate and enter the target daily event card without touching claim/purchase CTAs."""
+        self.last_error_facts = {}
         seen = self.host.gateway.look(force_ocr=True)
         if seen.page != "daily_gallery":
             return False
@@ -361,7 +353,10 @@ class DailyEventHost:
                 return self._tap_confirmed_gallery_entry(ctrl)
             if self._preview_unvisited_tile(seen):
                 return True
-        return self._sweep.scroll(self.host, seen, 520)
+        moved = self._sweep.scroll(self.host, seen, 520)
+        if self._sweep.blocked:
+            self.last_error_facts = dict(phase=self._sweep.blocked)
+        return moved
 
     def _build_picker_policy_and_reader(self, *args: Any, **kwargs: Any) -> tuple[DailyEventCarPolicy, CardReader]:
         drained = frozenset(self._drained)
@@ -566,6 +561,7 @@ def run_android_daily_event_task(
                   or ("已达目标" if term == "goal" else "赛事未开放" if term == "closed"
                   else "活动票不足" if summary.facts.get("reason") == "insufficient_tickets"
                   else "没有可用车辆或燃油"))
+        reason = payload.get("hunt_advice") or reason
         return result_cls(True, task_id, "skipped", f"{label} · {reason}，跳过", None, elapsed, payload)
     if clean and not live and term == "preview" and summary.starts_sent == 0:
         return result_cls(True, task_id, "completed", f"{label} · 预演完成，未发车", None, elapsed, payload)
@@ -578,15 +574,18 @@ def run_android_daily_event_task(
         if ev_arg == "hunt_rank":
             note = "已跑 1 局，" + ("已登记成绩" if payload.get("ranking_recorded") else "排名待核实，不再重跑")
         elif payload.get("hunt_advice"):
-            note = f"已完成 {summary.booked_rounds} 局，已止损"
+            note += f"。{payload['hunt_advice']}"
         return result_cls(True, task_id, "completed", f"{label} · {note}", None, elapsed, payload)
     reason = summary.report.reason or summary.status_code
-    starts_file = session.storage.data_root / summary.engine_dir / "starts.jsonl"
-    if starts_file.is_file() and UNRESOLVED in starts_file.read_text("utf-8", "ignore"):
+    if summary.race_in_flight or summary.starts_sent > summary.booked_rounds:
         payload["suspected_start"] = True
     advice = human_stop_advice(summary.status_code, reason)[1]
     if payload.get("ticket_refill", {}).get("pending"):
         advice = "上次补票结果待核对，请先检查活动票和蓝币"
+    elif not payload.get("suspected_start") and "gallery_risk" in reason:
+        advice = "赛事列表出现疑似价格或确认提示，已停止滑动"
+    elif not payload.get("suspected_start") and "gallery_input_unconfirmed" in reason:
+        advice = "赛事列表滑动未送达，请检查触控权限"
     elif "refill_detail_unconfirmed" in reason:
         advice = "选车后未能确认车辆、票价或票数，未补票"
     elif "refill_" in reason:

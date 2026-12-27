@@ -58,6 +58,14 @@ class LootContractTests(unittest.TestCase):
         self.assertFalse(sweep.scroll(host, seen, 480))
         self.assertEqual(sweep.blocked, "gallery_risk")
         self.assertNotIn("$19", str(host.journal.call_args))
+        from ma9_agent.engine.gallery_navigation import _risk_band
+        self.assertEqual(_risk_band(seen), "unlocated")
+        for h, w in ((720, 1280), (720, 1600), (802, 1280)):
+            seen.obs.frame = np.zeros((h, w, 3), np.uint8)
+            row["box"][1] = h - 241
+            self.assertEqual(_risk_band(seen), "tile_timer")
+            row["box"][1] = 91
+            self.assertEqual(_risk_band(seen), "header")
         with tempfile.TemporaryDirectory() as folder:
             session = NS(storage=NS(data_root=Path(folder)))
             summary = NS(loot_meta={}, booked_rounds=0, booked_coins=0, terminal="halted", status_code="halted",
