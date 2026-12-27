@@ -94,13 +94,16 @@ def _clear_lane(obs, layout):
         return False
     for word in obs.evidence.words:
         if (l-word.width/2 <= word.x <= r+word.width/2 and t-word.height/2 <= word.y <= b+word.height/2
-                and re.search(r"进入|确认|领取|继续|开始|比赛|关闭|返回|跳过|解锁|[+＋]|BUY|CLAIM|PLAY", word.text.upper())):
+                and (word.height >= 16 or re.search(r"进入|确认|领取|继续|开始|比赛|关闭|返回|跳过|解锁|[+＋]|BUY|CLAIM|PLAY",
+                                                    word.text.upper()))):
             return False
     band = obs.frame[t:b, l:r]
     if not band.size:
         return False
     green = cv2.inRange(band, (0, 182, 125), (112, 255, 255))
-    return not cv2.erode(green, cv2.getStructuringElement(cv2.MORPH_RECT, (50, 14))).any()
+    white = cv2.inRange(band, (200, 200, 200), (255, 255, 255))
+    control = cv2.bitwise_or(green, white)
+    return not cv2.erode(control, cv2.getStructuringElement(cv2.MORPH_RECT, (50, 14))).any()
 
 
 def _stable_gallery(older, newer):
@@ -125,7 +128,7 @@ def _inspect(host, seen, previous=None):
     directory = image_folder(host.root)
     if (not layout or not _clear_lane(seen.obs, layout) or "精选奖励" not in seen.obs.text
             or event_menu_warning(frame, rows)
-            or dialog_conflict(rows, frame) or re.search(r"费用|再抽|续费|订阅|付费|售价|包月|USD|EUR|CNY", seen.obs.text)
+            or dialog_conflict(rows, frame) or re.search(r"费用|再抽|续费|订阅|付费|售价|包月|USD|EUR|CNY|继续|关闭", seen.obs.text)
             or not gallery_ticket(frame, directory / "daily_events")):
         return None
     clean = previous is not None and seen.risk.level == Risk.CLEAR

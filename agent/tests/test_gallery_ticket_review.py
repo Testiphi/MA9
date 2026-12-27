@@ -95,9 +95,14 @@ class GalleryTicketReviewTests(unittest.TestCase):
         end = replace(obs, seq=3, at=2.)
         button = end.frame.copy()
         button[630:700, 234:499] = (19, 240, 182)
+        white_button = end.frame.copy()
+        white_button[626:698, 378:598] = 255
         overlay = bind_capture(end.frame.copy(), overlay=(242, 630, 338, 690))
         for changed in (replace(end, at=80.), replace(end, at=.5), replace(end, reused_from=2),
                         replace(end, frame=button), replace(end, frame=overlay),
+                        replace(end, frame=white_button),
+                        replace(end, rows=end.rows+(row("→", (275, 650, 30, 20)),)),
+                        replace(end, rows=end.rows+(row("套餐", (700, 650, 30, 20)),)),
                         replace(end, rows=end.rows+(row("进入", (272, 650, 30, 20)),)),
                         replace(end, rows=end.rows+(row("+", (272, 650, 30, 20)),))):
             self.assertIsNone(reviewed_scroll(host(middle, changed), seen(obs)))
