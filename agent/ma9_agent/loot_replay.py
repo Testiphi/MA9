@@ -296,22 +296,24 @@ class LootReplay:
         self.fired += 1
         cmd.reasons = [f"{self._reason_prefix}_{i + 1}"]
         self.log.append([i, ms, p, "fired"])
+        # The actuator projects this canonical layer exactly once, immediately before dispatch.
+        coords = getattr(act, "reference_coords", act.coords)
         a = tuple(g["xy"])
         if g["op"].startswith("swipe"):
             cmd.route_cmd = g["op"]
             b = tuple(g["end"])
-            act.coords[cmd.route_cmd + "_from"] = a
-            act.coords[cmd.route_cmd + "_to"] = b
+            coords[cmd.route_cmd + "_from"] = a
+            coords[cmd.route_cmd + "_to"] = b
             act.swipe_duration_ms = round(g["duration_ms"])
         elif g["op"] == "hold":
-            act.coords["brake_drift"] = a
+            coords["brake_drift"] = a
             cmd.drift_cmd = "hold"
             self.release = ms + g["duration_ms"]
         elif g["op"] == "tap_cut":
-            act.coords["brake_drift"] = a
+            coords["brake_drift"] = a
             act.nitro_cut_hold_s = g["duration_ms"] / 1000
             cmd.drift_cmd = "tap_cut"
         else:
-            act.coords["nitro"] = a
+            coords["nitro"] = a
             cmd.nitro_cmd = "tap_1"
         return cmd

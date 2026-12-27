@@ -184,6 +184,10 @@ class MainActivity : AppCompatActivity() {
         runOnUiThread { refreshPermissions() }
     }
 
+    private val accessibilityListener: (Boolean) -> Unit = {
+        runOnUiThread { refreshPermissions() }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
@@ -548,6 +552,7 @@ class MainActivity : AppCompatActivity() {
         syncExistingLogs()
         Ma9ForegroundService.addLogListener(logListener)
         Ma9ForegroundService.addStatusListener(statusListener)
+        Ma9AccessibilityService.addConnectionListener(accessibilityListener)
         Ma9Application.shizukuBackend.addStatusListener(shizukuStatusListener)
         if (Ma9Application.shizukuBackend.hasPermission()) {
             Ma9Application.shizukuBackend.ensureBound()
@@ -572,6 +577,7 @@ class MainActivity : AppCompatActivity() {
     override fun onStop() {
         Ma9ForegroundService.removeLogListener(logListener)
         Ma9ForegroundService.removeStatusListener(statusListener)
+        Ma9AccessibilityService.removeConnectionListener(accessibilityListener)
         Ma9Application.shizukuBackend.removeStatusListener(shizukuStatusListener)
         super.onStop()
     }

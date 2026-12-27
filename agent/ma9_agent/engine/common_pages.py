@@ -357,7 +357,7 @@ def _passive(obs: Observation) -> bool:
 def _token_titles(obs: Observation) -> tuple:
     words = obs.evidence.words
     layout = layout_of_frame(obs.frame)
-    scale = 1.25 if layout.is_ultrawide else layout.canvas_height / 720.0
+    scale = layout.active_width / 1280.0 if layout.is_ultrawide else layout.canvas_height / 720.0
     adj_y, adj_x, y_max = round(16 * scale), round(60 * scale), round(260 * scale)
     x_lo, x_hi = (round(-110 * scale), round(20 * scale)) if layout.is_ultrawide else (-110, 20)
     proven = [t for t in words if t.text == "蓝币" and t.score >= .85

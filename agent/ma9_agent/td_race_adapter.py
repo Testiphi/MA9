@@ -149,9 +149,9 @@ class MaaTDTouchActuator:
         self.swipe_duration_ms = int(swipe_duration_ms)
         self.double_tap_gap_s = float(double_tap_gap_s)
         self.nitro_cut_hold_s = float(nitro_cut_hold_s)
-        self._base_coords = dict(coords)
+        self.reference_coords = dict(coords)
         self._custom_coords = coords is not TD_TOUCH_COORDS_720P and dict(coords) != dict(TD_TOUCH_COORDS_720P)
-        self.coords = dict(coords)
+        self.coords = self.reference_coords
         self.drift_held: bool = False
         self.last_swipe_ok = False
         self._a11y_exceptions: list[list[Any]] = []
@@ -186,7 +186,7 @@ class MaaTDTouchActuator:
                 layout = self._context.layout_of(frame_or_layout)
             else:
                 _canvas, layout = to_height_720p(frame_or_layout)
-        self.coords = project_td_coords(layout, self._base_coords)
+        self.coords = project_td_coords(layout, self.reference_coords)
 
     def _check_active(self) -> None:
         if stopping(self._context):
@@ -330,9 +330,7 @@ class MaaTDTouchActuator:
                     self._touch_up(contact=CONTACT_BRAKE)
             self.touch_counts["tap_cut"] += 1
 
-        # Single-gesture fallback (e.g. Android AccessibilityService without Shizuku/MaaTouch):
-        # dispatchGesture cancels any active held stroke when a second gesture starts. Briefly
-        # release brake around concurrent nitro/route gestures and re-engage if drift stays held.
+        # Single-touch dispatch cancels active holds. Release the brake around other gestures.
         concurrent_extra = cmd.nitro_cmd != "none" or (
             cmd.route_cmd in ("swipe_left", "swipe_right")
             or (cmd.route_cmd == "tap" and cmd.route_target is not None)

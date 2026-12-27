@@ -12,7 +12,7 @@ from pathlib import Path
 import re
 
 from ..button_frames import play_pulse
-from ..daily_event_screen import (confirm_full_detail_meter, image_folder, match as art, template_peak,
+from ..daily_event_screen import (confirm_full_detail_meter, image_folder, match as art,
                                   ticket_cost, tickets, verified_start_rows)
 from ..mp_classic_screen import detail_fuel_rows, read_mp_detail_status, read_mp_lobby_status, selected_league
 from ..mp_detail_match import detail_identity, position_title
@@ -238,6 +238,33 @@ def _normalize_zero_start_rows(layout, rows, zero_box: tuple[int, int, int, int]
     return tuple(clean) if saw_start else None
 
 
+def _zero_badge(frame, images: Path, layout):
+    """Fit the ticket at the safe-area and panel scales. Never infer a zero from an absent price."""
+    from ..daily_event_screen import _scaled_template
+    from ..viewport import REF_WIDTH, template_scales
+    from ..vision import AmbiguousTemplate, best_template_peak
+
+    directory = images / "daily_loot"
+    left = max(layout.active_left, layout.safe_inset_left)
+    right = min(layout.active_right, layout.canvas_width - layout.safe_inset_right)
+    safe = (right - left) / REF_WIDTH
+    outer = layout.active_width / REF_WIDTH
+    scales = template_scales(layout.canvas_height, rounded=True)
+    if layout.is_ultrawide:
+        scales = tuple(dict.fromkeys((1., safe, outer, (safe + outer) / 2, outer ** .5)))
+    area = layout.bounds_ltrb_to_canvas((1020, 590, 1225, 700), "right", v_anchor="bottom")
+    threshold = .88 if layout.is_tall else .92
+    base = _scaled_template(directory, "start_zero", 1.)
+    if base is None:
+        return None
+    samples = ((s, _scaled_template(directory, "start_zero", s)) for s in scales if .85 <= s <= 1.5)
+    try:
+        peak = best_template_peak(frame, area, base, samples, unique_above=threshold, include_edge=True)
+    except AmbiguousTemplate:
+        return None
+    return peak if peak is not None and peak.score >= threshold else None
+
+
 def _zero_digit(frame, images: Path, peak) -> bool:
     """Check the digit at the scale and offset of the badge. Its ticket icon alone is ambiguous."""
     import cv2
@@ -262,12 +289,8 @@ def _start(obs: Observation, images: Path | None):
     if price:
         rows = verified_start_rows(layout, obs.rows, price) or obs.rows
     elif images and obs.frame is not None:
-        tall = layout.canvas_height > 730
-        z_area = layout.bounds_ltrb_to_canvas(
-            (1060, 595, 1225, 700) if tall else ((1030, 595, 1210, 692) if layout.is_ultrawide else (1080, 606, 1210, 692)), "right", v_anchor="bottom"
-        )
-        peak = template_peak(obs.frame, images / "daily_loot", "start_zero", z_area)
-        if peak is not None and peak.score >= (.88 if tall else .92):
+        peak = _zero_badge(obs.frame, images, layout)
+        if peak is not None:
             normalized = _normalize_zero_start_rows(layout, obs.rows, peak.box)
             zero_verified = normalized is not None and _zero_digit(obs.frame, images, peak)
             rows = normalized or verified_start_rows(layout, obs.rows, 0) or obs.rows

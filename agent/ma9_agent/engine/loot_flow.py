@@ -158,6 +158,11 @@ def at_loot_detail(run: Run, now) -> Any:
     facts = now.facts
     picked = memo.selection
     balance = run.purse.read(facts)
+    if isinstance(run, Run):
+        run.log("loot_start_check", zero_ticket=facts.get("zero_ticket_verified") is True,
+                playable=facts.get("playable") is True, ready=balance is not None,
+                blue_read=type(facts.get("blue_tokens")) is int, coins_read=type(facts.get("coins")) is int,
+                samples=run.purse.samples, rechecked=bool(facts.get("wallet_rechecked")))
     if facts.get("price"):
         return Fail(Fault.SPENDING, "unexpected_ticket_cost")
     if facts.get("zero_ticket_verified") is not True:
