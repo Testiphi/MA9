@@ -1,0 +1,151 @@
+"""Loot recognition across viewport shapes under combined streaming and display degradation."""
+
+import unittest
+
+import cv2
+import numpy as np
+
+from ma9_agent.daily_event_screen import image_folder
+from ma9_agent.engine.evidence import Observation
+from ma9_agent.engine.gateway import Effect, Gateway, Verdict
+from ma9_agent.engine.mode_plugin import DEFAULT_REGISTRY
+from ma9_agent.engine.mp_pages import _start
+from ma9_agent.viewport import bind_capture, capture_canvas, capture_overlay, layout_of_frame
+from test_ultrawide_cutout_loot import ROOT, _row, _stamp_template
+
+
+VIEWPORTS = ((1280, 720, 0), (1280, 800, 0), (1600, 720, 80))
+
+
+def degrade_frame(frame):
+    """Simulate 70% stream resolution and a dim, warm, more saturated display."""
+    height, width = frame.shape[:2]
+    reduced = cv2.resize(frame, (round(width * .7), round(height * .7)), interpolation=cv2.INTER_AREA)
+    enlarged = cv2.resize(reduced, (width, height), interpolation=cv2.INTER_LINEAR)
+    warm = enlarged.astype(np.float32) * np.array((.90, 1.02, 1.07), dtype=np.float32)
+    luminance = cv2.cvtColor(warm, cv2.COLOR_BGR2GRAY)[..., None]
+    saturated = luminance + 1.2 * (warm - luminance)
+    dim = np.clip(saturated * .75, 0, 255).astype(np.uint8)
+    return bind_capture(dim, layout=layout_of_frame(frame), overlay=capture_overlay(frame))
+
+
+def _fixture(viewport, page, *, paid=False):
+    width, height, inset = viewport
+    frame = np.full((height, width, 3), (50, 49, 48), dtype=np.uint8)
+    frame[:54] = (129, 130, 132)
+    frame[:48, inset:inset + 58] = 248
+    for x, y in ((32, 28), (42, 16), (42, 40)):
+        frame[y - 2:y + 6, inset + x - 2:inset + x + 6] = 17
+    _stamp_template(frame, "navigation/home.png", width - 30, 30)
+    if inset:
+        frame[:, :inset] = 0
+    frame, layout = capture_canvas(frame, safe_inset_left=inset)
+    scale = (width - inset) / 1280 if inset else height / 720
+    center_x = width // 2
+    rows = []
+    if page in ("browse", "selected"):
+        _stamp_template(frame, "daily_events/tickets.png", width - 174, 109)
+    if page == "browse":
+        card_y = height - (160 if inset else 150)
+        _stamp_template(frame, "daily_events/promo_loot_card.png", center_x, card_y, scale)
+        rows.extend((_row(width - 161, 180 + layout.extra_height // 2, 108, 30, "精选奖励"),
+                     _row(center_x - 73, height - 245, 110, 24, "12小时23分"),
+                     _row(center_x + 147, height - 244, 118, 23, "11小时58分")))
+        target = (center_x, card_y)
+    elif page == "selected":
+        rows.extend((_row(inset + 105, 207, 285, 48, "每日车辆战利品"),
+                     _row(inset + 105, 270 + layout.extra_height // 2, 110, 30, "活动规则")))
+        target = (inset + 340, height - 61)
+        x, y = target
+        frame[y - 22:y + 22, x - 85:x + 85] = (33, 240, 166)
+        rows.append(_row(x - 31, y - 16, 62, 32, "进入"))
+    else:
+        rows.extend((_row(inset + 96, 110, 221, 42, "每日车辆战利品"),
+                     _row(width - 490, 183, 110, 35, "俱乐部奖励"),
+                     _row(width - 360, 183, 120, 35, "单人奖励"),
+                     _row(width - 193, height - 77, 83, 33, "比赛")))
+        badge = (inset + 225, 191)
+        if paid:
+            x, y = badge
+            cv2.putText(frame, "1", (x + 10, y + 10), cv2.FONT_HERSHEY_SIMPLEX, 1.1, (244, 244, 244), 3)
+            rows.append(_row(x + 3, y - 14, 37, 30, "今1"))
+        else:
+            _stamp_template(frame, "daily_loot/hub_zero.png", *badge, scale=scale)
+        target = (width - 151, height - 61)
+    return frame, rows, target
+
+
+class LootDegradedGalleryTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.catalog = DEFAULT_REGISTRY.catalog_for(("daily.loot",), root=ROOT)
+
+    def see(self, frame, rows):
+        return self.catalog.read(Observation(1, 0., frame, tuple(rows)))
+
+    def review_open(self, seen, control):
+        gateway = Gateway(None, self.fail, None)
+        gateway.tracker.push(seen)
+        return gateway.review(control, Effect.OPEN).verdict
+
+    def test_free_navigation_keeps_the_correct_target_after_combined_degradation(self):
+        for viewport in VIEWPORTS:
+            for variant in ("browse", "selected", "hub"):
+                for transform in (np.asarray, degrade_frame):
+                    with self.subTest(viewport=viewport, page=variant, transform=transform.__name__):
+                        frame, rows, target = _fixture(viewport, variant)
+                        page, control = {
+                            "browse": ("daily_gallery", "战利品卡片"),
+                            "selected": ("daily_gallery", "战利品入口"),
+                            "hub": ("loot_hub", "选车"),
+                        }[variant]
+                        seen = self.see(transform(frame), rows)
+                        self.assertEqual(seen.page, page, seen.note)
+                        self.assertIn(control, seen.read.controls)
+                        x, y = seen.read.controls[control].point
+                        self.assertLessEqual(abs(x - target[0]), 5)
+                        self.assertLessEqual(abs(y - target[1]), 5)
+                        self.assertNotIn("发车", seen.read.controls)
+                        self.assertEqual(self.review_open(seen, control), Verdict.SENT)
+
+    def test_price_and_nonzero_hub_ticket_cannot_open_garage(self):
+        for viewport in VIEWPORTS:
+            for paid in (False, True):
+                with self.subTest(viewport=viewport, nonzero_ticket=paid):
+                    frame, rows, _ = _fixture(viewport, "hub", paid=paid)
+                    if not paid:
+                        rows.append(_row(viewport[0] - 220, viewport[1] - 102, 71, 24, "¥10"))
+                    seen = self.see(degrade_frame(frame), rows)
+                    self.assertNotIn("发车", seen.read.controls)
+                    self.assertNotEqual(self.review_open(seen, "选车"), Verdict.SENT)
+                    if paid:
+                        self.assertNotIn("选车", seen.read.controls)
+
+    def test_unrelated_price_blocks_gallery_controls_after_degradation(self):
+        for viewport in VIEWPORTS:
+            for variant, control in (("browse", "战利品卡片"), ("selected", "战利品入口")):
+                with self.subTest(viewport=viewport, page=variant):
+                    frame, rows, _ = _fixture(viewport, variant)
+                    rows.append(_row(viewport[0] // 2, 330, 92, 29, "售价¥10"))
+                    self.assertNotEqual(self.review_open(self.see(degrade_frame(frame), rows), control), Verdict.SENT)
+
+    def test_nonzero_detail_digit_cannot_become_a_zero_under_blur_or_ocr_loss(self):
+        images = image_folder(ROOT)
+        for width, height, inset in VIEWPORTS:
+            scale = (width - inset) / 1280 if inset else height / 720
+            x, y = width - round(154 * scale), height - round(72 * scale)
+            for name, amount in (("start_one", 1), ("start_two", 2)):
+                with self.subTest(viewport=(width, height, inset), amount=amount):
+                    frame = np.full((height, width, 3), 48, dtype=np.uint8)
+                    frame[:, :inset] = 0
+                    frame, _ = capture_canvas(frame, safe_inset_left=inset)
+                    badge = cv2.imdecode(np.fromfile(images / "daily_events" / (name + ".png"),
+                                                     np.uint8), cv2.IMREAD_COLOR)
+                    badge = cv2.resize(badge, (round(badge.shape[1] * scale), round(badge.shape[0] * scale)))
+                    h, w = badge.shape[:2]
+                    left, top = x - round(92 * scale), y - h // 2
+                    frame[top:top + h, left:left + w] = badge
+                    for text in ("开始", f"开始今{amount}"):
+                        rows = (_row(x - round(84 * scale), y - 19, 60, 38, text),)
+                        _, _, _, zero_verified = _start(Observation(1, 0., degrade_frame(frame), rows), images)
+                        self.assertFalse(zero_verified)
