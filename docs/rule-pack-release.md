@@ -15,7 +15,29 @@
 
 ---
 
-## 二、开发者 1 条命令打包并发布 GitHub Release
+## 二、开发者预演与发布
+
+### 发布到规则站点
+
+在仓库根目录运行下列命令。默认仅在本机比较、打包并模拟安装，无需网络或部署密钥。
+
+```powershell
+python -B tools/publish_rule_pack.py
+```
+
+默认依次查找 `dist/ma9-rules-deploy/latest.json` 和 `dist/rule-pack/latest.json`，也可用 `--baseline` 指定已有包、清单或目录。清单旁放同版包，便能对比赛道动作、路线和实测标记。只有清单时只能比较文件摘要。没有基线时按首次构建展示。每次预演在 `dist/rule-releases/` 新建独立目录，内含 `diff.json`、带图片的规则包和 `latest.json`。
+
+确认差异后，需要实际发布时单独执行下列命令。默认版本根据 UTC 日期和时间生成，可用 `--version` 指定新版本。
+
+```powershell
+python -B tools/publish_rule_pack.py --deploy
+```
+
+首次使用前应配置 OpenSSH 已验证的主机记录和本机密钥。可通过 `--key`、`--destination user@host:/绝对目录/` 和 `--base-url` 指定另一套发布目标。远端目录需已存在，支持同目录硬链接、`flock` 与 `sha256sum`。密钥由 SSH 客户端读取，切勿放进规则包。
+
+发布时会取回线上清单和对应规则包复核。无文件变化时不上传。上传暂存文件后，远端在锁内复核原清单和两份新文件的摘要，保留旧版本包，最后用同一文件系统内的重命名切换清单。若连接在最后一步断开，应先核对线上清单再决定是否重试。
+
+### 也可以单独构建并发布到 GitHub Release
 
 在仓库根目录（PowerShell 5.1）执行：
 
@@ -67,7 +89,7 @@ gh release create "rules-2026.12.26-r1" `
   --notes "纯数据规则更新（零可执行代码），客户端内直接点击「在线更新」即可生效。"
 ```
 
-发布后，客户端默认拉取地址 `https://github.com/Testiphi/MA9/releases/latest/download/latest.json` 即可自动发现新版本。若国内网络直连 GitHub 不稳定，可将上述两个文件同步至自建 HTTPS 静态托管/CDN，并把 `--base-url` 指向该 HTTPS 目录后发布给用户。
+客户端默认拉取 `https://racepick.cn/ma9-rules/latest.json`。如使用 GitHub Release，请在构建时指定对应的 HTTPS 下载前缀，并在客户端选择匹配的清单地址。
 
 ---
 
