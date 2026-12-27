@@ -14,7 +14,7 @@ import cv2
 import numpy as np
 
 from ma9_agent.daily_event_screen import image_folder
-from ma9_agent.engine.car_picker import CardReader, LootCarPolicy, canonical_car_key
+from ma9_agent.engine.car_picker import CarPicker, CardReader, LootCarPolicy, PickerStatus, canonical_car_key
 from ma9_agent.engine.car_picker.types import PolicyAction, ScanSummary
 from ma9_agent.engine.chart import Press
 from ma9_agent.engine.evidence import Car, Observation, Risk
@@ -146,6 +146,17 @@ class RecordedLootChain(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             ledger = StartLedger(Path(d)/"starts.jsonl", lambda: 0.)
             gate = Gateway(None, self.fail, ledger)
+            def landing(**kwargs):
+                self.assertTrue(kwargs["force_full"])
+                gate.tracker.push(first)
+                return first
+            picker = CarPicker(gate, SimpleNamespace(sleep=lambda _: None), None, None, policy, tap_fn=self.fail)
+            with patch.object(gate, "look", side_effect=landing) as read:
+                picked = picker._confirm_detail_landing(chosen, ScanSummary(0, True, False, False, 0))
+            self.assertIs(picked.status, PickerStatus.READY)
+            self.assertEqual(read.call_count, 1)
+            self.assertFalse(ledger.entries)
+            gate.tracker.reset()
             for seen in (garage, first, last):
                 gate.tracker.push(seen)
                 gate.purse.watch(seen)

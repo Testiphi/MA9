@@ -82,6 +82,13 @@ class CarPicker:
         self.gateway.foreign_input()
         return ok
 
+    def _can_hand_off(self, seen: Sighting, candidate: CarCandidate, car: Car) -> bool:
+        """A verified match can proceed to the launch chart, which obtains independent start evidence."""
+        return (isinstance(self.policy, LootCarPolicy) and seen.complete and not seen.obs.ocr_reused
+                and not seen.read.provisional and seen.raw.level == Risk.CLEAR
+                and seen.facts.get("zero_ticket_verified") is True and seen.facts.get("playable") is True
+                and "发车" in seen.read.controls and car.score is not None and car.score == candidate.score)
+
     def _confirm_detail_landing(self, candidate: CarCandidate, summary: ScanSummary) -> PickerResult:
         """Wait for ``detail``, switch TouchDrive ON if OFF, and verify ``Car`` identity."""
         td_switched = False
@@ -132,9 +139,11 @@ class CarPicker:
                 "risk": seen.risk.level.name,
             }
             if (seen.facts.get("touchdrive") is True and (car.figures is not None or seen.facts.get("playable") is True)
-                    and type(car.fuel) is int and car.fuel > 0 and self.gateway.tracker.streak >= 2):
+                    and type(car.fuel) is int and car.fuel > 0):
                 detail_facts = getattr(self.policy, "detail_facts", None)
                 extra = detail_facts(candidate, car) if detail_facts is not None else {}
+                if self.gateway.tracker.streak < 2 and (extra is None or not self._can_hand_off(seen, candidate, car)):
+                    continue
                 if extra is None:
                     return PickerResult(PickerStatus.UNSURE, "detail_identity_mismatch", candidate=candidate,
                                         summary=summary)

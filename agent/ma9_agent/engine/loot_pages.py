@@ -143,9 +143,9 @@ def _covered_claim_guide(obs: Observation, directory: Path, layout) -> bool:
     return bool(hit and hit.score >= .95 and max(abs(a-b) for a, b in zip(hit.center, hint.point)) <= 12)
 
 
-def _is_dimmed_claim_guide(obs: Observation, images: Path | None, layout) -> bool:
+def _is_dimmed_claim_guide(obs: Observation, images: Path | None, layout, explained=()) -> bool:
     if (obs.frame is None or float(obs.frame[:50].mean()) >= 65
-            or assess_risk(obs.rows, obs.frame).level > Risk.GLYPH):
+            or assess_risk(obs.rows, obs.frame, explained=explained).level > Risk.GLYPH):
         return False
     if "精选奖励" not in obs.text:
         return bool(images is not None and layout.is_ultrawide
@@ -155,7 +155,9 @@ def _is_dimmed_claim_guide(obs: Observation, images: Path | None, layout) -> boo
         layout.bounds_ltrb_to_canvas((350, 359, 930, 478), "center", v_anchor="center"), .95,
     ):
         return True
-    return obs.word("可领取", (350, 340, 930, 490), anchor="center", v_anchor="center", threshold=.85) is not None
+    hint = obs.word("可领取", (350, 340, 930, 490), anchor="center", v_anchor="center", threshold=.80)
+    return bool(hint and (hint.score >= .85 or obs.word(
+        "领取", (556, 634, 724, 699), anchor="center", v_anchor="bottom", threshold=.95)))
 
 
 def _loot_images(root: Path | None, data_root: Path | None = None):
@@ -294,18 +296,20 @@ def daily_gallery(obs: Observation, *, root: Path | None = None, data_root: Path
     controls: dict[str, Control] = {**_back(obs), **_home(obs, root)}
     images = _loot_images(root, data_root)
     layout = layout_of_frame(obs.frame)
+    title = loot_heading(obs)
+    slots = carousel_slots(obs)
+    semantic = gallery_context(obs, title, slots)
+    caption = passive_reward_row(obs, slots, read_line) if semantic and not title else None
+    background = (caption,) if caption else ()
     # Dimmed "可领取" tutorial hint over the gallery: offer safe background dismiss, never tap 领取.
-    if _is_dimmed_claim_guide(obs, images, layout):
+    if _is_dimmed_claim_guide(obs, images, layout, background):
         pt = layout.point_to_canvas((410, 192), "center", v_anchor="center")
         target = (pt[0]-28, pt[1]-18, pt[0]+28, pt[1]+18)
         if not _overlap(capture_overlay(obs.frame), target):
             controls["关闭引导"] = _icon("关闭", pt, (56, 36))
         return PageRead(("guide",), dict(page_wallet(obs, obs.once(_wallet), read_line),
-                                         nav_node="daily.gallery", guide=True), controls)
+                                         nav_node="daily.gallery", guide=True), controls, background)
 
-    title = loot_heading(obs)
-    slots = carousel_slots(obs)
-    semantic = gallery_context(obs, title, slots)
     if not semantic:
         if not controls:
             return None
@@ -315,7 +319,7 @@ def daily_gallery(obs: Observation, *, root: Path | None = None, data_root: Path
             return None
 
     explained = _removed_rows(obs.rows, daily_loot_bg_risk_rows(list(obs.rows), obs.frame))
-    if semantic and not title and (caption := passive_reward_row(obs, slots, read_line)):
+    if caption:
         explained.append(caption)
     elif images is not None and read_line is not None:
         cap = gallery_reward_caption(

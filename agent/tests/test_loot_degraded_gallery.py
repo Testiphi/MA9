@@ -88,6 +88,22 @@ class LootDegradedGalleryTests(unittest.TestCase):
         gateway.tracker.push(seen)
         return gateway.review(control, Effect.OPEN).verdict
 
+    def test_tablet_guide_over_reward_paragraph_only_dismisses_the_background(self):
+        from ma9_agent.engine.gallery_navigation import can_scroll_gallery
+        frame, rows, _ = _fixture((1280, 800, 0), "browse")
+        frame[:54] = 34
+        rows.extend([_row(134, 539, 128, 25, "03天20小时"), _row(340, 541, 126, 22, "03天20小时"),
+                     _row(88, 347, 546, 32, "规则：使用在寻车赛事中收集的车辆比赛，参加挑战赢取丰厚奖励！"),
+                     _row(85, 411, 515, 35, "奖励：豪华车辆零件包、大量金币和蓝币。"),
+                     _row(612, 457, 57, 14, "可领取", .819), _row(615, 733, 50, 26, "领取")])
+        seen = self.see(frame, rows)
+        self.assertEqual(set(seen.read.controls), {"关闭引导"})
+        self.assertLess(seen.read.controls["关闭引导"].point[1], 340)
+        self.assertFalse(can_scroll_gallery(seen, None))
+        for label in ("确认购买", "¥68", "补油", "蓝币"):
+            risky = self.see(frame, [*rows, _row(520, 317, 120, 30, label)])
+            self.assertNotIn("关闭引导", risky.read.controls)
+
     def test_rule_paragraph_uses_its_own_alignment_across_insets_and_line_wraps(self):
         from ma9_agent.engine.evidence import Risk
         from ma9_agent.engine.gallery_navigation import can_scroll_gallery
