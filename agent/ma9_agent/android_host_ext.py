@@ -204,9 +204,10 @@ def import_local_rule_pack_json(
 
 
 def pull_online_rule_pack_json(
-    data_root: str | Path, url: str = "", app_version: str | None = None
+    data_root: str | Path, url: str = "", app_version: str | None = None,
+    bundle_root: str | Path | None = None,
 ) -> str:
-    res = pull_online_override_pack(data_root, url=url or None, app_version=app_version)
+    res = pull_online_override_pack(data_root, url=url or None, bundle_root=bundle_root, app_version=app_version)
     return json.dumps(res, ensure_ascii=False)
 
 

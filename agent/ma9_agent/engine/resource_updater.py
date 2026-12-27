@@ -30,6 +30,7 @@ from ..ma9_log import log
 from .resource_pack import (
     MAX_PACK_FILES,
     MAX_RESOURCE_BYTES,
+    ResourceResolver,
     _SAFE_VERSION_RE,
     _SHA256_RE,
     extract_verified_pack_entries,
@@ -343,6 +344,35 @@ def _default_https_fetch(
         raise
 
 
+def _matches_builtin_rules(bundle_root: Path, files: Mapping[str, dict[str, Any]]) -> bool:
+    """Compare validated manifest entries with the files bundled by the application."""
+    resolver = ResourceResolver(bundle_root)
+    try:
+        for norm, spec in files.items():
+            path = resolver.builtin_path(norm).resolve()
+            if not path.is_relative_to(resolver.bundle_root) or not path.is_file():
+                return False
+            if path.stat().st_size != spec["size"]:
+                return False
+            with path.open("rb") as fh:
+                raw = fh.read(spec["size"] + 1)
+            if len(raw) != spec["size"] or sha256(raw).hexdigest() != spec["sha256"]:
+                return False
+            validate_resource_payload(norm, raw)
+    except (OSError, RuntimeError, ValueError):
+        return False
+    return True
+
+
+def _builtin_current_result(root: Path) -> dict[str, Any]:
+    return {
+        "ok": True,
+        "updated": False,
+        "message_zh": "当前内置规则已是最新",
+        "status": rule_pack_panel_status(root),
+    }
+
+
 def _install_from_remote_manifest(
     doc: Mapping[str, Any],
     root: Path,
@@ -351,6 +381,7 @@ def _install_from_remote_manifest(
     timeout: float,
     etag: str | None,
     manifest_url: str,
+    bundle_root: Path | None = None,
     app_version: str | None = None,
 ) -> dict[str, Any]:
     if doc.get("schema_version") != 1:
@@ -376,6 +407,8 @@ def _install_from_remote_manifest(
             "created_at": str(doc.get("created_at") or "1970-01-01T00:00:00+00:00"),
             "min_app_version": min_app, "files": doc["files"],
         })
+        if bundle_root is not None and _matches_builtin_rules(bundle_root, expected_remote_files):
+            return _builtin_current_result(root)
     cur = override_status(root)
     if cur.get("active") and cur.get("valid") and cur.get("pack_version") == ver:
         _record_update_meta(root, source="online", etag=etag, etag_url=manifest_url)
@@ -399,6 +432,9 @@ def _install_from_remote_manifest(
         inner_min = inner_manifest.get("min_app_version")
         if app_version and inner_min and _version_lt(app_version, str(inner_min)):
             raise ValueError(f"当前应用版本过低，需 >= {inner_min}")
+        if (bundle_root is not None and expected_remote_files is None
+                and _matches_builtin_rules(bundle_root, inner_manifest["files"])):
+            return _builtin_current_result(root)
         install_override_pack(tmp_pack, root)
     _record_update_meta(root, source="online", etag=etag, etag_url=manifest_url)
     panel = rule_pack_panel_status(root)
@@ -415,6 +451,7 @@ def pull_online_override_pack(
     url: str | None = None,
     *,
     expected_sha256: str | None = None,
+    bundle_root: str | Path | None = None,
     app_version: str | None = None,
     fetch_fn: Callable[..., tuple[int, str | None, bytes]] | None = None,
     timeout: float = 8.0,
@@ -470,6 +507,7 @@ def pull_online_override_pack(
             timeout=timeout,
             etag=new_etag,
             manifest_url=clean_url,
+            bundle_root=Path(bundle_root) if bundle_root is not None else None,
             app_version=app_version,
         )
     except (OSError, URLError, ValueError, KeyError, zipfile.BadZipFile) as exc:

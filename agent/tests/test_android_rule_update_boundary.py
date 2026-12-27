@@ -16,6 +16,7 @@ from ma9_agent.loot_replay import default_loot_rules, load_loot_rules
 
 LOOT = "data/sources/daily_loot_rules.json"
 CARS = "data/sources/mp_car_selection_strategy.json"
+PACK_URL = "https://racepick.cn/ma9-rules/fixture.ma9p"
 
 
 class AndroidRuleUpdateBoundaryTest(unittest.TestCase):
@@ -54,10 +55,9 @@ class AndroidRuleUpdateBoundaryTest(unittest.TestCase):
         self.assertEqual(load_loot_rules(self.bundle, self.data), self.default)
 
     def test_online_index_rejects_old_app_before_fetching_archive(self):
-        apk_host_rules = "https://racepick.cn/ma9-rules/future.ma9p"
         archive = self.archive.read_bytes()
         index = json.dumps({
-            "schema_version": 1, "pack_version": "2", "pack_url": apk_host_rules,
+            "schema_version": 1, "pack_version": "2", "pack_url": PACK_URL,
             "pack_sha256": sha256(archive).hexdigest(), "pack_size": len(archive), "min_app_version": "0.2.0",
         }).encode()
 
@@ -65,13 +65,85 @@ class AndroidRuleUpdateBoundaryTest(unittest.TestCase):
             return (200, None, index if url == DEFAULT_RULE_MANIFEST_URL else archive)
 
         with patch("ma9_agent.engine.resource_updater._default_https_fetch", side_effect=fetch) as fake:
-            rejected = json.loads(pull_online_rule_pack_json(self.data, "", "0.1.0-beta"))
+            rejected = json.loads(pull_online_rule_pack_json(self.data, "", "0.1.0-beta", self.bundle))
             self.assertFalse(rejected["ok"])
             self.assertEqual(fake.call_count, 1)
-            accepted = json.loads(pull_online_rule_pack_json(self.data, "", "0.2.0-beta"))
+            accepted = json.loads(pull_online_rule_pack_json(self.data, "", "0.2.0-beta", self.bundle))
             self.assertTrue(accepted["ok"])
             self.assertEqual(fake.call_count, 3)
         self.assertEqual(load_loot_rules(self.bundle, self.data), self.new)
+
+    def _online_fixture(self, files):
+        pack = self.root / "fixture.ma9p"
+        manifest = build_override_pack(files, pack, pack_version="1", min_app_version="0.1.0")
+        archive = pack.read_bytes()
+        return {**manifest, "pack_url": PACK_URL, "pack_sha256": sha256(archive).hexdigest(),
+                "pack_size": len(archive)}, archive
+
+    def _pull_fixture(self, manifest, archive):
+        index = json.dumps(manifest).encode()
+
+        def fetch(url, **_):
+            return 200, None, index if url == DEFAULT_RULE_MANIFEST_URL else archive
+
+        with patch("ma9_agent.engine.resource_updater._default_https_fetch", side_effect=fetch) as fake:
+            result = json.loads(pull_online_rule_pack_json(self.data, "", "0.2.0-beta", self.bundle))
+        return result, [call.args[0] for call in fake.call_args_list]
+
+    def test_matching_online_rules_skip_download_and_keep_local_overrides(self):
+        manifest, archive = self._online_fixture({LOOT: self.bundle / LOOT, CARS: self.bundle / CARS})
+        res, urls = self._pull_fixture(manifest, archive)
+        self.assertTrue(res["ok"])
+        self.assertFalse(res["updated"])
+        self.assertEqual(res["message_zh"], "当前内置规则已是最新")
+        self.assertEqual(urls, [DEFAULT_RULE_MANIFEST_URL])
+        self.assertFalse((self.data / "overrides").exists())
+        self.assertFalse((self.data / "config/rule_update.json").exists())
+
+        installed = json.loads(import_local_rule_pack_json(self.data, str(self.archive)))
+        self.assertTrue(installed["ok"])
+        res, urls = self._pull_fixture(manifest, archive)
+        self.assertTrue(res["ok"])
+        self.assertFalse(res["updated"])
+        self.assertEqual(urls, [DEFAULT_RULE_MANIFEST_URL])
+        self.assertEqual(res["status"], installed["status"])
+        self.assertEqual(load_loot_rules(self.bundle, self.data), self.new)
+
+    def test_older_online_baseline_with_changed_hash_still_installs(self):
+        builtin_cars = (self.bundle / CARS).read_bytes()
+        custom_cars = builtin_cars.replace(b"E1400", b"E1500")
+        self.assertEqual(len(custom_cars), len(builtin_cars))
+        manifest, archive = self._online_fixture({LOOT: self.bundle / LOOT, CARS: custom_cars})
+        res, urls = self._pull_fixture(manifest, archive)
+        self.assertTrue(res["ok"] and res["updated"])
+        self.assertEqual(urls, [DEFAULT_RULE_MANIFEST_URL, PACK_URL])
+        self.assertEqual((self.data / "overrides" / CARS).read_bytes(), custom_cars)
+
+    def test_legacy_index_uses_verified_archive_to_compare_with_builtins(self):
+        manifest, archive = self._online_fixture({LOOT: self.bundle / LOOT})
+        del manifest["files"]
+        bad_archive = bytes([archive[0] ^ 1]) + archive[1:]
+        rejected, urls = self._pull_fixture(manifest, bad_archive)
+        self.assertFalse(rejected["ok"])
+        self.assertEqual(urls, [DEFAULT_RULE_MANIFEST_URL, PACK_URL])
+        self.assertFalse((self.data / "overrides").exists())
+
+        res, urls = self._pull_fixture(manifest, archive)
+        self.assertTrue(res["ok"])
+        self.assertFalse(res["updated"])
+        self.assertEqual(res["message_zh"], "当前内置规则已是最新")
+        self.assertEqual(urls, [DEFAULT_RULE_MANIFEST_URL, PACK_URL])
+        self.assertFalse((self.data / "overrides").exists())
+
+    def test_matching_builtins_do_not_bypass_index_validation(self):
+        manifest, archive = self._online_fixture({LOOT: self.bundle / LOOT})
+        for invalid in ({"min_app_version": "9.0"}, {"pack_url": "http://example.com/rules.ma9p"},
+                        {"files": {"data/sources/../bad.json": manifest["files"][LOOT]}}):
+            with self.subTest(invalid=invalid):
+                res, urls = self._pull_fixture({**manifest, **invalid}, archive)
+                self.assertFalse(res["ok"])
+                self.assertEqual(urls, [DEFAULT_RULE_MANIFEST_URL])
+                self.assertFalse((self.data / "overrides").exists())
 
     def test_classic_uses_valid_rule_override_below_explicit_and_user_strategy(self):
         host = SimpleNamespace(root=self.bundle, data_root=self.data, context=SimpleNamespace())
