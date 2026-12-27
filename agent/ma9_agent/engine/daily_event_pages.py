@@ -154,7 +154,7 @@ def condition_event_hub(
         return None
     layout = layout_of_frame(obs.frame)
     hdr_rect = _uw_left_rect(layout, (35, 112, 980, 178), v_anchor="top")
-    title = condition_header(read_header_text(obs.rows, hdr_rect, 0.78))
+    title = condition_header(read_header_text(obs.rows, hdr_rect, 0.78, left_aligned=True))
     if not title or is_excluded_condition_title(title):
         return None
     images = _event_images(root, data_root)
@@ -228,7 +228,8 @@ def daily_hunt_hub(
     car_title = rank.car_title if rank else read_hunt_title(obs.frame, obs.rows, veh, read_part=read_part)
     if not car_title:
         layout = layout_of_frame(obs.frame)
-        hdr = read_header_text(obs.rows, _uw_left_rect(layout, (37, 112, 978, 178), v_anchor="top"), 0.75)
+        hdr = read_header_text(obs.rows, _uw_left_rect(layout, (37, 112, 978, 178), v_anchor="top"),
+                               0.75, left_aligned=True)
         m = re.fullmatch(r"寻车赛事[:：]?(.+)", hdr)
         if not m or re.search(r"[\u3400-\u9fff]", m.group(1)):
             return None
@@ -339,7 +340,8 @@ def daily_cups_hub(
             or _REFILL_OVERLAY_RE.search(obs.text)):
         return None
     layout = layout_of_frame(obs.frame)
-    hdr = read_header_text(obs.rows, _uw_left_rect(layout, (35, 112, 980, 178), v_anchor="top"), 0.78)
+    hdr = read_header_text(obs.rows, _uw_left_rect(layout, (35, 112, 980, 178), v_anchor="top"),
+                           0.78, left_aligned=True)
     m_grade = _CUP_TITLE_RE.fullmatch(hdr)
     if not m_grade or "单人奖励" not in obs.text:
         return None

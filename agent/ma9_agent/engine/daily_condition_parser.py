@@ -111,9 +111,16 @@ def read_header_text(
     rows: Iterable[Mapping[str, Any]],
     rect: tuple[float, float, float, float],
     minimum: float = 0.78,
+    *, left_aligned: bool = False,
 ) -> str:
     """Read a single- or multi-box event title left-to-right without vertical jitter inversion."""
     words = screen.region(list(rows), rect, minimum)
+    if left_aligned:
+        # A tight OCR crop may include the bottom of the refill timer as a
+        # separate right-only line. Keep split suffixes on the title baseline.
+        midpoint = (rect[0] + rect[2]) / 2
+        anchors = [y for y, x, _ in words if x < midpoint]
+        words = [word for word in words if any(abs(word[0] - y) <= 14 for y in anchors)]
     if not words:
         return ""
     return "".join(text for _, _, text in sort_ocr_lines(words, line_tol=14.0))

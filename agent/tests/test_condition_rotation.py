@@ -85,6 +85,25 @@ class Carousel:
 
 
 class RotationTests(unittest.TestCase):
+    def test_clipped_refill_line_cannot_replace_or_change_a_left_aligned_title(self):
+        from ma9_agent.engine.daily_condition_parser import read_header_text
+
+        def word(name, box):
+            return dict(text=name, box=box, confidence=.96)
+
+        def title(*rows):
+            return event_title(read_header_text(rows, (35, 112, 980, 178), left_aligned=True))
+
+        timer = [word("补允", (829, 108, 40, 15)), word("C02分2", (904, 108, 78, 17))]
+        lead = word("LEGO TECHNIC BUGATI CHIRON PUR SPORT:", (53, 139, 610, 33))
+        self.assertEqual(title(*timer), "")
+        self.assertEqual(title(*timer, lead), "")
+        for suffix, expected in (("试驾赛事", TRIAL), ("惊艳亮相", DEBUT)):
+            end = word(suffix, (663, 136, 112, 32))
+            self.assertEqual(title(*timer, end, lead), expected)
+            self.assertEqual(title(*timer, end), "")
+            self.assertEqual(title(*timer, lead, end, word("排名赛", (787, 140, 91, 32))), "")
+
     def case(self, keyword=""):
         # The virtual rig supplies semantic screens. The recorded test uses the full modal detector.
         modal = patch("ma9_agent.engine.condition_rotation.navigation_blocked", return_value=False)
@@ -241,7 +260,13 @@ class RecordedPairTests(unittest.TestCase):
         run = NS(memo=memo, log=Mock(), purse=Mock(), inputs=0)
         self.assertEqual(at_condition_hub(run, first).state, "condition_scan")
         self.assertEqual(inspect_condition_board(run).state, "hub")
-        self.assertEqual(at_condition_hub(run, second).control, "选车")
+        # The next observation after a complete sweep is L1, not another full-frame read.
+        from ma9_agent.engine.page_rois import DEFAULT_ROI_PROVIDER, read_roi_list
+        frame = second.obs.frame
+        rects = DEFAULT_ROI_PROVIDER.rois_for(second.page, frame)
+        reread = catalog.read(Observation(3, .8, frame, tuple(read_roi_list(ocr, frame, rects))))
+        self.assertEqual(reread.facts.get("title"), second.facts["title"])
+        self.assertEqual(at_condition_hub(run, reread).control, "选车")
         self.assertEqual([c.done for c in memo.surveyed if c.actionable], [4])
         self.assertEqual(memo.plan.priority_cars, ("LEGO Technic Bugatti Chiron Pur Sport",))
         port._swipe_canvas.assert_called_once()
