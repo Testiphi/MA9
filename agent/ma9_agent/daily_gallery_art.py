@@ -96,6 +96,11 @@ def pulsed_detail_ticket_digit(patch, template, bounds) -> bool:
 
 
 
+def ticket_start_bounds(layout):
+    bounds = (972, 595, 1205, 692) if layout.is_ultrawide else (1030, 613, 1200, 689)
+    return layout.bounds_ltrb_to_canvas(bounds, "right", v_anchor="bottom")
+
+
 def ticket_start_scales(frame, layout, detail, uniform):
     """Measure additional X/Y scales from the anchored Start button surface."""
     if not (detail and layout.is_ultrawide and (layout.safe_inset_left or layout.safe_inset_right)):
@@ -120,3 +125,73 @@ def ticket_start_scales(frame, layout, detail, uniform):
     # Use the 720p Start button interior as the glyph scale reference.
     # Only geometry changes: the full template and its digit must still pass.
     return uniform + ((int(width) / 255, int(height) / 79),)
+
+
+def zero_ticket_cost(frame, rows: list[dict], directory: Path) -> bool:
+    """Verify a lit lime ``开始 [ticket] 0`` button (e.g. Special Event Stage 1 free trial)."""
+    import cv2
+
+    from . import daily_event_screen as screen
+    from .viewport import try_to_height_720p
+
+    canvas, layout = try_to_height_720p(frame)
+    if canvas is None:
+        return False
+    if screen.ticket_cost(canvas, directory, detail=True) is not None:
+        return False
+    btn_text = screen.text_in(rows, layout.bounds_ltrb_to_canvas((1030, 609, 1205, 688), "right", v_anchor="bottom"), 0.45)
+    if re.search(r"[1-9]", btn_text):
+        return False
+    rx0, ry0, rx1, ry1 = ticket_start_bounds(layout)
+    roi = canvas[ry0:ry1, rx0:rx1]
+    matches = []
+    uniform = screen._tall_scales(canvas)
+    candidates = ticket_start_scales(canvas, layout, True, uniform)
+    # A measured surface fixes the magnification independently of the numeral.
+    for scale in candidates[len(uniform):] or uniform:
+        sample = screen._scaled_template(directory, "start_one", scale)
+        if sample is None:
+            return False
+        sx, sy = scale if isinstance(scale, tuple) else (scale, scale)
+        prefix = sample[:, :round(96 * sx)]
+        if roi.shape[0] < prefix.shape[0] or roi.shape[1] < prefix.shape[1]:
+            continue
+        _, score, _, (u, v) = cv2.minMaxLoc(cv2.matchTemplate(roi, prefix, cv2.TM_CCOEFF_NORMED))
+        if score >= 0.965:
+            matches.append((sx, sy, rx0 + u, ry0 + v))
+    if len(matches) != 1:
+        return False
+    sx, sy, x, y = matches[0]
+    # Sample the digit at exactly the scale of the verified start prefix.
+    # No partial crops. The PC masks and digit topology remain in 720p space.
+    l, t, r, b = (round(value * axis) for value, axis in zip((99, 12, 120, 42), (sx, sy, sx, sy)))
+    if (sx, sy) != (1.0, 1.0) and (x + r > rx1 or y + b > ry1):
+        return False
+    digit = canvas[y+t:y+b, x+l:x+r]
+    if digit.shape != (b-t, r-l, 3):
+        return False
+    if (sx, sy) != (1.0, 1.0):
+        digit = cv2.resize(digit, (21, 30), interpolation=cv2.INTER_AREA)
+    lime_bg = (digit[:, :, 1] > 195) & (digit[:, :, 2] > 145) & (digit[:, :, 0] < 95)
+    if float(lime_bg.mean()) < 0.45:
+        return False
+    dark = ((digit[:, :, 1] < 130) & (digit[:, :, 2] < 130)).astype("uint8")
+    dark_px = int(dark.sum())
+    if not (95 <= dark_px <= 245):
+        return False
+    rx, ry, rw, rh = cv2.boundingRect(dark)
+    if not (10 <= rw <= 20 and 17 <= rh <= 28):
+        return False
+    contours, hierarchy = cv2.findContours(dark, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+    if hierarchy is None:
+        return False
+    outer = 0
+    holes = 0
+    for idx, node in enumerate(hierarchy[0]):
+        area = cv2.contourArea(contours[idx])
+        if node[3] == -1:
+            if area >= 25:
+                outer += 1
+        elif area >= 9:
+            holes += 1
+    return outer == 1 and holes == 1

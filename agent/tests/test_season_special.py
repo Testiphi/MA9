@@ -302,6 +302,33 @@ class SeasonSpecialUnitTests(unittest.TestCase):
         self.assertEqual(entered, "Nissan Skyline GT-R R34")
         self.assertEqual(len(reads), 1)
 
+    def test_ticket_detail_keeps_zero_distinct_from_paid_or_missing_digits_on_cutout(self) -> None:
+        from ma9_agent.viewport import capture_canvas
+
+        zero_glyph = screen._template(DAILY_DIR.parent / "daily_loot", "start_zero")
+        zero = screen._template(DAILY_DIR, "start_one").copy()
+        zero[:, 99:] = zero[0, 99]
+        zero[1:52, 98:119] = zero_glyph[:, 41:62]
+        for width, height, inset in ((1280, 802, 0), (1600, 720, 78)):
+            for price, tile in enumerate((zero, screen._template(DAILY_DIR, "start_one"),
+                                           screen._template(DAILY_DIR, "start_two"))):
+                with self.subTest(size=(width, height), price=price):
+                    canvas, _ = capture_canvas(np.full((height, width, 3), 31, np.uint8),
+                                               safe_inset_left=inset)
+                    if inset:
+                        canvas[586:681, 1234:1529] = [18, 251, 195]
+                        tile = cv2.resize(tile, (146, 64), interpolation=cv2.INTER_LINEAR)
+                        x, y = 1310, 601
+                    else:
+                        x, y = 1047, height - 98
+                    h, w = tile.shape[:2]
+                    canvas[y:y+h, x:x+w] = tile
+                    rows = [_row(x+10, y+8, w-15, h-18, "开始今" + str(price))]
+                    self.assertEqual(detail_ticket_cost(canvas, rows, DAILY_DIR), price)
+                    self.assertFalse(zero_ticket_cost(canvas, [_row(x+10, y+8, w-15, h-18, "开始今2")], DAILY_DIR))
+                    canvas[y:y+h, x+round(99*w/126):x+w] = canvas[y, x]
+                    self.assertIsNone(detail_ticket_cost(canvas, rows, DAILY_DIR))
+
     def test_weekend_rampage_explicitly_distinguished_from_mp_weekend_showdown(self) -> None:
         mp_showdown_rows = [
             _row(880, 210, 140, 32, "周末对决"),
