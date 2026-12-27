@@ -61,6 +61,7 @@ from .common_pages import (
     solo_result,
     standings,
 )
+from .detail_ticket_meter import confirm_detail_count
 from .evidence import Control, Observation, PageRead, PageSpec, Risk, assess_risk
 from .loot_wallet import page_wallet
 from .page_pack import PagePack, merge_page_specs
@@ -335,7 +336,9 @@ def _tickets(obs: Observation, images: Path, read_line, read_part) -> int | None
     where = obs.frame, obs.rows, images / "daily_events"
     line, part = (read and partial(read, obs.frame) for read in (read_line, read_part))
     left = tickets(*where, True, reread=part, read_line=line)
-    return 10 if left is None and confirm_full_detail_meter(*where, line, previous=10) else left
+    if left is None and confirm_full_detail_meter(*where, line, previous=10):
+        left = 10
+    return confirm_detail_count(obs, images, left, read_line)
 
 
 def _is_duel_defense(obs: Observation) -> bool:
@@ -364,7 +367,10 @@ def detail(obs: Observation, *, root: Path | None = None, read_line=None, read_p
     score, figures = _score(obs, read_part), _figures(obs)
     usable = figures is not None and start is not None and not seen.blocked_reason and bool(seen.fuel_cur)
     playable = bool(usable and seen.playable)
-    ticket_cnt = _tickets(obs, images, read_line, read_part) if price else None
+    provisional = bool(price and read_line is None and read_part is None)
+    ticket_cnt = _tickets(obs, images, read_line, read_part) if price and not provisional else None
+    # A catalog without readers can describe a printed button but cannot supply a launch or refill count.
+    printed = tickets(obs.frame, obs.rows, images / "daily_events", True) if provisional else ticket_cnt
     wallet = dict(obs.once(_wallet))
     if (not read_line and not layout_of_frame(obs.frame).is_ultrawide and read_part and usable and None in wallet.values()
             and (more_wallet := _local_detail_rows(obs.frame, read_part, (636, 8, 998, 60), "right", "top"))):
@@ -376,7 +382,8 @@ def detail(obs: Observation, *, root: Path | None = None, read_line=None, read_p
                  blocked=seen.blocked_reason, pulse=bool(usable and not playable and _pulsing(obs.frame, start)))
     offered = playable and not price and start.label in ("开始", "开始比赛", "PLAY")
     ticket_offered = (
-        playable and price in (1, 2) and type(ticket_cnt) is int and ticket_cnt >= price
+        playable and price in (1, 2) and type(printed) is int and printed >= price
+        and (not provisional or printed >= 2)
         and start.label in ("开始", "开始比赛", "PLAY")
     )
     controls = {**_back(obs)}
@@ -384,7 +391,8 @@ def detail(obs: Observation, *, root: Path | None = None, read_line=None, read_p
         controls["发车"] = start
     elif ticket_offered:
         controls["票券发车"] = start
-    return PageRead((seen.fuel_cur, seen.fuel_max, seen.touchdrive_on, score, figures, price), facts, controls)
+    return PageRead((seen.fuel_cur, seen.fuel_max, seen.touchdrive_on, score, figures, price),
+                    facts, controls, provisional=provisional)
 
 
 def build_car_detail_page_pack(root: Path | None = None, read_line=None, read_part=None) -> PagePack:
