@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 
-from .screen_evidence import Evidence, center, compact, confidence
+from .screen_evidence import Evidence, center, compact, confidence, only
 from .screen_risk import (
     CRITICAL,
     PRICE_OR_CONFIRMATION,
@@ -17,7 +17,7 @@ from .screen_risk import (
     risk_words,
     spend_text,
 )
-from .viewport import layout_of_frame
+from .viewport import capture_overlay, layout_of_frame
 
 _LONE_GLYPH = frozenset({"¥", "￥", "$", "€", "£"})
 _CLOCK_RE = re.compile(r"\d{2}天\d{2}小时|\d{2}小时\d{2}分")
@@ -195,3 +195,69 @@ def zero_ticket_cost(frame, rows: list[dict], directory: Path) -> bool:
         elif area >= 9:
             holes += 1
     return outer == 1 and holes == 1
+
+
+def _gallery_line(rows, first, minimum):
+    """Join only touching fragments to the right of the anchor on its baseline."""
+    x, y, w, h = first["box"]
+    right, top, bottom = x+w, y, y+h
+    parts = [first]
+    for row in sorted((r for r in rows if len(r.get("box") or ()) == 4), key=lambda r: r["box"][0]):
+        a, b, width, height = row["box"]
+        if row is first or a <= x or abs(b+height/2-y-h/2) > .4*min(h, height):
+            continue
+        if not -.8*h <= a-right <= h or not .5*h <= height <= 1.6*h or confidence(row) < minimum:
+            continue
+        parts.append(row)
+        right, top, bottom = max(right, a+width), min(top, b), max(bottom, b+height)
+    return "".join(compact(r["text"]) for r in parts), (x, top, right-x, bottom-top), parts
+
+
+def gallery_reward_caption(frame, rows, directory, read_line):
+    """Verify one noninteractive reward sentence. This never identifies a playable event."""
+    from .daily_event_screen import gallery_ticket, region
+    from .ocr_regions import verified_lines
+
+    if not callable(read_line) or not any("币" in str(r.get("text", "")) for r in rows):
+        return None
+    if event_menu_warning(frame, rows) or dialog_conflict(rows, frame):
+        return None
+    layout = layout_of_frame(frame)
+    left = layout.x_to_canvas(85, "left")
+    first = only(r for r in rows if len(r.get("box") or ()) == 4 and abs(r["box"][0]-left) <= 22
+                 and compact(r.get("text", "")).startswith("奖励") and confidence(r) >= .97)
+    if not first:
+        return None
+    value, (x, y, w, h), parts = _gallery_line(rows, first, .97)
+    if not re.fullmatch("奖励:豪华车辆零件包、大量金币和蓝币[。.]?", value):
+        return None
+    # Leave every other original OCR row visible to the caller and the raw start guard.
+    row = next(r for r in reversed(parts) if "币" in r["text"])
+    if risk_words(r for r in rows if r is not row):
+        return None
+    x0, y0, x1, y1 = layout.bounds_ltrb_to_canvas((50, 342, 808, 445), "left", v_anchor="center")
+    cover = capture_overlay(frame)
+    if (not (x0 <= x and x+w <= x1 and y0 <= y+h/2 <= y1)
+            or cover and cover[0] < x+w and cover[2] > x and cover[1] < y+h and cover[3] > y
+            or not 21 <= h <= 42 or not 390 <= w <= 620 or not 12 <= w/h <= 24):
+        return None
+
+    def above(pattern, low, high):
+        return sum(bool(re.fullmatch(pattern, _gallery_line(rows, r, .85)[0]))
+                   for r in rows if confidence(r) >= .85 and len(r.get("box") or ()) == 4
+                   and abs(r["box"][0]-x) <= 18 and low*h <= y-r["box"][1] <= high*h) == 1
+
+    featured = layout.bounds_ltrb_to_canvas((984, 152, 1262, 252), "right", v_anchor="center")
+    # The auto-claim status is immediately above this heading on some layouts.
+    labels = [text for _, _, text in region(rows, featured, .9)]
+    if (not above(r"巅峰赛事:[A-Za-z0-9 .()'\-]+", 4.3, 8.3)
+            or not above("寻车竞赛", 2.2, 4.0)
+            or not above(r"规则:使用在寻车赛事中收集的车辆比赛,.*", 1.4, 2.8)
+            or labels.count("精选奖励") != 1 or not gallery_ticket(frame, directory)):
+        return None
+
+    fields = [(x, y, w, h), (x+1, y+1, w-2, h-2)]
+    readings = verified_lines(read_line, fields)
+    if not readings or any(compact(t).rstrip("。.") != value.rstrip("。.") for t in readings):
+        return None
+    return row

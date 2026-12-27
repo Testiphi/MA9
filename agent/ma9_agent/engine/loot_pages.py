@@ -50,7 +50,7 @@ from ..viewport import capture_overlay, layout_of_frame
 from .common_pages import RIGHT_BOTTOM, _back, _home, _icon, _result, _tabs, _wallet
 from .evidence import Control, Observation, PageRead, PageSpec, Risk, assess_risk
 from .loot_wallet import page_wallet
-from .gallery_semantics import carousel_slots, enter_control, gallery_context, loot_heading
+from .gallery_semantics import carousel_slots, enter_control, gallery_context, loot_heading, safe_card_body
 from .loot_menu_proofs import passive_pass_note, ticket_pictogram
 from ..vision import AmbiguousTemplate
 from .page_pack import PagePack
@@ -279,11 +279,7 @@ def _art_preview(obs, images):
     if not art or art.score < .88:
         return None
     cx, cy = art.center
-    if not (layout.active_left+90 <= cx <= layout.active_right-90 and h-235 <= cy <= h-98):
-        return None
-    if _overlap(capture_overlay(frame), (cx-55, cy-45, cx+55, cy+45)):
-        return None
-    return cx, cy
+    return (cx, cy) if safe_card_body(obs, (cx, cy)) else None
 
 
 def daily_gallery(obs: Observation, *, root: Path | None = None, data_root: Path | None = None,

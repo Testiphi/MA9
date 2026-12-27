@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
+from ..screen_risk import dialog_conflict, event_menu_warning
 from ..viewport import layout_of_frame
 from .canvas_gestures import swipe_canvas
 from ..daily_event_screen import clipped_day_strip
@@ -13,6 +14,9 @@ from .gallery_ticket import reviewed_scroll
 
 def can_scroll_gallery(seen, read_line) -> bool:
     if seen.page != "daily_gallery" or seen.facts.get("guide"):
+        return False
+    if (seen.obs.frame is None or event_menu_warning(seen.obs.frame, seen.obs.rows)
+            or dialog_conflict(seen.obs.rows, seen.obs.frame)):
         return False
     if seen.risk.level <= Risk.GLYPH:
         return True

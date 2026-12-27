@@ -562,45 +562,8 @@ def dimmed_guide_token(frame, rows, directory):
 
 
 def gallery_reward_caption(frame, rows, directory, read_line):
-    """Verify one noninteractive reward sentence. This never identifies a playable event."""
-    from .screen_evidence import confidence
-    from .screen_risk import PRICE_OR_CONFIRMATION, spend_text, store_grid
-
-    clues = [row for row in rows if "蓝币" in compact(row.get("text", ""))]
-    if len(clues) != 1 or not callable(read_line):
-        return None
-    row = clues[0]
-    value = compact(row["text"])
-    if (confidence(row) < .97 or not re.fullmatch("奖励:豪华车辆零件包、大量金币和蓝币[。.]?", value)
-            or len(row.get("box") or ()) != 4 or store_grid(rows, frame=frame)
-            or PRICE_OR_CONFIRMATION.search(spend_text(rows, frame=frame))):
-        return None
-
-    layout = layout_of_frame(frame)
-    x, y, w, h = row["box"]
-    left = layout.x_to_canvas(85, "left")
-    x0, y0, x1, y1 = layout.bounds_ltrb_to_canvas((50, 342, 808, 445), "left", v_anchor="center")
-    if (not (x0 <= x and x+w <= x1 and y0 <= y+h/2 <= y1 and abs(x-left) <= 22)
-            or not 21 <= h <= 42 or not 390 <= w <= 620 or not 12 <= w/h <= 24):
-        return None
-    # Relative line spacing is taken from this card, not a device-specific y.
-    def above(pattern, low, high):
-        return sum(bool(re.fullmatch(pattern, compact(r["text"])))
-                   for r in rows if confidence(r) >= .85 and len(r.get("box") or ()) == 4
-                   and abs(r["box"][0]-x) <= 18 and low*h <= y-r["box"][1] <= high*h) == 1
-
-    featured = layout.bounds_ltrb_to_canvas((984, 152, 1262, 252), "right", v_anchor="center")
-    if (not above(r"巅峰赛事:[A-Za-z0-9 .()'\-]+", 4.3, 8.3)
-            or not above("寻车竞赛", 2.2, 4.0)
-            or not above(r"规则:使用在寻车赛事中收集的车辆比赛,.*", 1.4, 2.8)
-            or text_in(rows, featured, .9) != "精选奖励" or not gallery_ticket(frame, directory)):
-        return None
-
-    fields = [(x, y, w, h), (x+1, y+1, w-2, h-2)]
-    readings = verified_lines(read_line, fields)
-    if not readings or any(compact(t).rstrip("。.") != value.rstrip("。.") for t in readings):
-        return None
-    return row
+    from .daily_gallery_art import gallery_reward_caption as verify
+    return verify(frame, rows, directory, read_line)
 
 
 def gallery(frame, text, directory):

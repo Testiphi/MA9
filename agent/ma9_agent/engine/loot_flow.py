@@ -65,6 +65,7 @@ class LootRound:
     on_settled: Callable[[Mapping[str, Any]], None] | None = None
     garage_request_input: int | None = None  # Input count before the first attempt to open the garage.
     gallery_sweeps: int = 0
+    gallery_since: float | None = None
     preview_requested: bool = False
     inspected: list = field(default_factory=list)
     preview_uncertain: bool = False
@@ -92,6 +93,13 @@ class LootRound:
 
 
 def at_daily_gallery(run: Run, now) -> Any:
+    # Returning from a swipe opens a new chart budget. Bound the whole search as well.
+    if isinstance(run.memo, LootRound) and hasattr(run, "clock"):
+        at = run.clock.monotonic()
+        if run.memo.gallery_since is None:
+            run.memo.gallery_since = at
+        elif at - run.memo.gallery_since > 210:
+            return Fail(Fault.HOST, "loot_selection_unconfirmed")
     if "blue_tokens" in now.facts or "coins" in now.facts:
         run.purse.read(now.facts)
     controls = now.read.controls if now.read is not None else {}

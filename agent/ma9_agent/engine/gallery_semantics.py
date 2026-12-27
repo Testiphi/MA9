@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import re
 
+import cv2
+
+from ..daily_event_screen import timed_centers
 from ..screen_evidence import compact, only
 from ..viewport import action_layout, capture_overlay
 from .evidence import Control
@@ -35,8 +38,44 @@ def loot_heading(obs):
     return False
 
 
+def _visual_clocks(frame, layout):
+    """Recover missing OCR on a row of repeated red timers, each with white clock ink."""
+    centers = sorted(timed_centers(frame))
+    if len(centers) < 3:
+        return ()
+    scale = layout.canvas_height / 720
+    y = round(layout.canvas_height - 225 * scale)
+    result = []
+    for x in centers:
+        if not any(145*scale <= abs(other-x) <= 225*scale for other in centers):
+            continue
+        patch = frame[y-round(12*scale):y+round(12*scale), x-round(80*scale):x-round(49*scale)]
+        if not patch.size:
+            continue
+        white = cv2.inRange(patch, (170, 175, 180), (255, 255, 255))
+        red = cv2.inRange(patch, (0, 0, 170), (150, 120, 255))
+        if .04 <= cv2.countNonZero(white)/white.size <= .37 and cv2.countNonZero(red)/red.size > .38:
+            result.append(x)
+    return result if len(result) >= 3 else ()
+
+
+def safe_card_body(obs, point):
+    layout = action_layout(obs.frame)
+    if not layout:
+        return False
+    x, y = point
+    margin = round(90 * layout.canvas_height/720)
+    if (not layout.x_to_canvas(margin, "left") <= x <= layout.x_to_canvas(1280-margin, "right")
+            or not layout.canvas_height-235 <= y <= layout.canvas_height-98
+            or _covered(obs.frame, x, y, 55, 45)):
+        return False
+    return not any(_CTA.search(w.text) and abs(w.x-x) <= 80+w.width/2 and
+                   (abs(w.y-y) <= 40+w.height/2 or w.y >= layout.canvas_height-96)
+                   for w in obs.evidence.words)
+
+
 def carousel_slots(obs):
-    """Locate complete unselected card bodies from countdown rows, without reading their cost."""
+    """Locate complete unselected card bodies, without reading their ticket amounts."""
     frame = obs.frame
     layout = action_layout(frame)
     if not layout:
@@ -46,21 +85,22 @@ def carousel_slots(obs):
     clocks = [w for w in obs.evidence.region(band, .8) if 13 <= w.height <= 50
               and 64 <= w.width <= 200 and _CLOCK.fullmatch(compact(w.text))]
     # An elevated countdown belongs to the active card. Only the aligned row may be previewed.
-    slots = []
+    visual = _visual_clocks(frame, layout)
+    candidates = list(visual)
     for clock in sorted(clocks, key=lambda w: w.x):
         if not any(115 <= abs(other.x-clock.x) <= 340 and abs(other.y-clock.y) <= 12 for other in clocks):
             continue
         x = round(clock.x + clock.width*.15)
-        y = round(layout.y_to_canvas(575, "bottom"))
-        if (not layout.active_left+90 <= x <= layout.active_right-90 or y >= h-95
-                or not 60 <= y-clock.y <= 165 or _covered(frame, x, y, 55, 42)
-                or any(abs(x-old[0]) < 100 for old in slots)):
-            continue
-        if any(_CTA.search(w.text) and abs(w.x-x) <= 75+w.width/2 and abs(w.y-y) <= 35+w.height/2
-               for w in obs.evidence.words):
-            continue
-        slots.append((x, y))
-    return tuple(slots)
+        if 60 <= h-145-clock.y <= 165 and not any(abs(x-old) < 100 for old in candidates):
+            candidates.append(x)
+    slots = [(x, h-145) for x in sorted(candidates) if safe_card_body(obs, (x, h-145))]
+
+    def blue_area(point):
+        # Prioritize a blue body when its artwork was unreadable. Color grants no authority.
+        x, y = point
+        crop = cv2.cvtColor(frame[y-34:y+34, x-50:x+50], cv2.COLOR_BGR2HSV)
+        return cv2.countNonZero(cv2.inRange(crop, (92, 75, 55), (126, 255, 255)))
+    return tuple(sorted(slots, key=blue_area, reverse=True))
 
 
 def gallery_context(obs, title, slots):
@@ -90,8 +130,8 @@ def enter_control(obs):
 
 def next_preview(run, seen):
     """Recheck the live card at dispatch. Remember only local thumbnails within this search."""
-    import cv2
-
+    if len(run.memo.inspected) >= 32:
+        return None
     for name, target in seen.read.controls.items():
         if not name.startswith("预览赛事卡"):
             continue
@@ -100,10 +140,16 @@ def next_preview(run, seen):
         if crop.shape[:2] != (68, 100):
             continue
         tile = cv2.resize(crop, (24, 16), interpolation=cv2.INTER_AREA)
-        if any(float(cv2.absdiff(tile, old).mean()) < 12 for old in run.memo.inspected):
+        if any(_same_tile(tile, old) for old in run.memo.inspected):
             continue
         def remember(_facts, sent, tile=tile):
             run.memo.inspected.append(tile)
             run.memo.preview_uncertain = not sent
         return name, remember
     return None
+
+
+def _same_tile(tile, old):
+    # OCR centroids can shift a few pixels when the same card moves across the display.
+    return any(float(cv2.absdiff(tile[1:-1, 2:-2], old[1:15, x:x+20]).mean()) < 12
+               for x in (2, 1, 3, 0, 4))
