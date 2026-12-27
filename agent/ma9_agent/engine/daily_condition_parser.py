@@ -394,7 +394,17 @@ def apply_perfect_nitro_policy(variant: dict[str, Any], targets: Iterable[str]) 
     target_set = set(targets)
     if "perfect" not in target_set or "shockwave" in target_set:
         return False
-    variant.setdefault("nitro_policy", {}).update(auto_perfect_blue=True, blue_suppress_ranges=[])
+    # Auto shockwave takes precedence over blue in the controller. A timed
+    # orange boost after each drift also consumes the charge before the blue
+    # window. Schedule the existing two-stage blue command on this race only.
+    variant.setdefault("nitro_policy", {}).update(auto_sw=False, auto_perfect_blue=True, blue_suppress_ranges=[])
+    for command in variant.get("actions", ()):
+        if command.get("action") in ("nitro_yellow", "nitro_orange", "nitro_sw"):
+            command["action"] = "nitro_blue"
+            command.pop("require_sw", None)
+        for field in ("exit_nitro", "post_nitro"):
+            if command.get(field) in ("orange", "yellow", "sw"):
+                command[field] = "blue"
     return True
 
 

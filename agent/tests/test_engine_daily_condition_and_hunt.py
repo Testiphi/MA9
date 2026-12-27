@@ -129,7 +129,7 @@ class PsDragonConditionParserTests(unittest.TestCase):
         # Perfect nitro policy & stop-loss adaptation
         variant: dict = {"actions": [{"progress_gte": 10, "action": "tap_nitro"}]}
         self.assertTrue(apply_perfect_nitro_policy(variant, {"perfect"}))
-        self.assertEqual(variant["nitro_policy"], {"auto_perfect_blue": True, "blue_suppress_ranges": []})
+        self.assertEqual(variant["nitro_policy"], {"auto_sw": False, "auto_perfect_blue": True, "blue_suppress_ranges": []})
         self.assertFalse(apply_perfect_nitro_policy(dict(variant), {"perfect", "shockwave"}))
 
         stop_loss = CarTimedStopLoss(max_misses=2)

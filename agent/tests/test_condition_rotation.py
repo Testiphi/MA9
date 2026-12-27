@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace as NS
 import unittest
@@ -106,7 +107,6 @@ class RotationTests(unittest.TestCase):
         self.assertFalse(c.rig.ledger.in_flight)
 
     def test_selection_waits_for_a_fresh_stable_price_after_a_pulse(self):
-        from dataclasses import replace
         c = self.case()
         original = c.screen
         count = 0
@@ -181,6 +181,29 @@ class RotationTests(unittest.TestCase):
         exhausted.facts["reason"] = "all_matching_cars_drained"
         self.assertFalse(rotation.record(memo, exhausted))
         self.assertEqual(rotation.exhausted, {DEBUT})
+
+    def test_perfect_goal_gets_blue_opportunities_without_changing_shared_routes_or_steering(self):
+        import json
+        from copy import deepcopy
+        from ma9_agent.engine.daily_condition_parser import adapt_condition_strategy, plan_condition_round
+
+        data = Path(__file__).resolve().parents[2]/"data/generated/all_261_strategies_v2.json"
+        catalog = json.loads(data.read_text(encoding="utf8"))["tracks"]
+        doc = next(d for city in catalog.values() for d in city.values() if d.get("event_id") == 424)
+        original = deepcopy(doc)
+        before = ConditionCard("完美氮气:5", 0, 20, "perfect")
+        adjusted = adapt_condition_strategy(doc, plan_condition_round((before,)))
+        self.assertEqual(doc, original)
+        self.assertFalse(adjusted["nitro_policy"]["auto_sw"])
+        self.assertGreaterEqual(sum(a["action"] == "nitro_blue" for a in adjusted["actions"]), 5)
+        for a, b in zip(doc["actions"], adjusted["actions"], strict=True):
+            self.assertEqual(a["progress_gte"], b["progress_gte"])
+            if a["action"].startswith("swipe"):
+                self.assertEqual(a, b)
+            if a.get("exit_nitro") == "orange":
+                self.assertEqual(b["exit_nitro"], "blue")
+        self.assertIs(adapt_condition_strategy(doc, plan_condition_round((replace(before, done=20),))), doc)
+        self.assertIs(adapt_condition_strategy(doc, plan_condition_round((replace(before, locked=True),))), doc)
 
 
 @unittest.skipUnless(os.environ.get("MA9_PS_SAMPLES"), "Local event replay requires private inputs")
