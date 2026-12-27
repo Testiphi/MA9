@@ -8,6 +8,7 @@ import time
 from .engine.ledger import LedgerError, StartBlocked
 from .gauntlet_daily_fsm import GauntletDailyPolicy, GauntletScreenState, observe_gauntlet_screen
 from .gauntlet_guard import DailyGuard, Halt
+from .gauntlet_mobile_defense import DEFENSE_EVENTS, MobileDefenseRun, defense_options
 from .gauntlet_mobile_garage import bounded_lineup, garage_page, read_current_garage
 from .gauntlet_mobile_ledger import MobileGauntletLedger, PriorGauntletStart
 from .gauntlet_mobile_ranked import MobileRankedRun
@@ -33,6 +34,8 @@ _TERMINAL_MENU = {
 
 def options(opts):
     event = opts.get("event", "ranked")
+    if event in DEFENSE_EVENTS:
+        return defense_options(opts)
     mode = opts.get("mode", "preview")
     rounds = opts.get("rounds", 1)
     raw_limit = opts.get("run_limit", str(rounds))
@@ -147,11 +150,82 @@ def _ranked_outcome(record, summary):
     return False, "safety_stopped", "未能核验擂台当前画面，已安全停止。"
 
 
+def _defense(host, opts, started):
+    """One manual action. Do not let a conflict re-enter the host's reconnect loop."""
+    from .account_conflict import AccountConflictInterruption
+    from .android_host import AndroidTaskResult
+    from .mp_workflows import _series_catalog
+
+    log = host.storage.debug_dir / "gauntlet" / datetime.now().strftime("android-%Y%m%d-%H%M%S-%f")
+    event = opts["event"]
+    label = "提前准备防守" if event == "defense_prepare" else "定时进组"
+    races, ledger = TDRaceHookState(), None
+    record = dict(event=event, mode="race", session=log.name, phase="stop_safety_blocked",
+                  reason="defense_unverified", screen=None, races=races.summaries,
+                  qualification_times_ms=[], submitted=False, attempted=False, hold_screen=False,
+                  prepared_defense=False, reused_defense=False, pending_challenge=False, refreshes=0,
+                  ticket_debits=[], completed_challenges=0, blue_before=None, blue_after=None,
+                  coins_before=None, coins_after=None)
+    ok, status, text = False, "safety_stopped", "未确认防守状态，已停止，请在游戏内核对。"
+    try:
+        defense_options(opts)
+        if event == "defense_hold":
+            record["hold_clock"] = opts["hold_clock"]
+        if getattr(host.context, "basic_cycle", None) is not None or getattr(host, "desktop", False):
+            raise Halt("擂台防守只能由手机端单独启动")
+        if host._stop_fn():
+            raise Halt("tasker_stopping", "stopped")
+        if host._probe_live_account_conflict():
+            raise Halt("账号登录状态已变化，已取消本次操作")
+        from .gauntlet_mobile_hold import MobileDefenseHold
+
+        log.mkdir(parents=True)
+        bundle, data = host.storage.bundle_root, host.storage.data_root
+        ledger = MobileGauntletLedger(data / "config", log, 1, kind="qualification")
+        strategy = json.loads((bundle / "data/generated/duel_mea_strategy.json").read_bytes())
+        hold = MobileDefenseHold(host, opts, strategy, log / "guards")
+        runner = _runner(bundle, _series_catalog(host.context, bundle), log, races)
+        host._emit_log(f"[{label}] 正在核对擂台排名和已有防守成绩。")
+        ok, status, text = MobileDefenseRun(host, strategy, ledger, runner, hold, record, log / "guards").execute()
+    except Halt as exc:
+        record.update(phase=exc.status, reason=exc.reason)
+        if isinstance(exc, PriorGauntletStart):
+            record["pending_challenge"] = True
+        if any("一" <= ch <= "龥" for ch in exc.reason):
+            text = exc.reason
+    except AccountConflictInterruption:
+        record["reason"] = "account_changed"
+        text = "账号登录状态已变化，已取消本次操作。"
+    except Exception as exc:
+        # Never replay a one-time confirmation, even on a lost foreground or I/O error.
+        record["reason"] = type(exc).__name__
+    _report_ledger(record, ledger, races)
+    if not ok:
+        record.update(blue_after=None, coins_after=None)
+        if record["attempted"] and not record["submitted"]:
+            text = "已尝试进组，结果未确认，请在游戏内核对，未自动重试。"
+    if host._stop_fn() or record["phase"] == "stopped":
+        ok, status, text = True, "stopped", "已停止擂台，保留当前进度。"
+        record.update(phase="stopped", reason="stopped")
+    if log.is_dir():
+        try:
+            with (log / "events.jsonl").open("x", encoding="utf-8") as out:
+                out.write(json.dumps(dict(record, event="summary", request=event), ensure_ascii=False) + "\n")
+        except (OSError, TypeError, ValueError):
+            ok, status, text = False, "safety_stopped", "未能保存防守记录，请先核对游戏进度。"
+            record.update(phase="stop_safety_blocked", reason="defense_log_failed")
+    host._emit_log(f"[{label}] {text}")
+    return AndroidTaskResult(ok, "gauntlet", status, text, "stopped" if status == "stopped" else
+                             None if ok else record["reason"], time.monotonic()-started, report=record)
+
+
 def run_android_gauntlet(host, opts, started):
     from .account_conflict import AccountConflictInterruption
     from .android_host import AndroidTaskResult
     from .mp_workflows import _series_catalog
 
+    if opts.get("event") in DEFENSE_EVENTS:
+        return _defense(host, opts, started)
     event, mode, limit = options(opts)
     qualifier = event == "qualifier"
     live = mode == "race"

@@ -54,12 +54,12 @@ def qualification_scoreboard(sample):
     return tuple(clock for _, clock in clocks)
 
 
-def hold_results(io, sample, classify, *, expected=None, balance=None):
-    times = qualification_scoreboard(sample)
+def hold_results(io, sample, classify, *, expected=None, balance=None, scoreboard=qualification_scoreboard):
+    times = scoreboard(sample)
     seen_wallet = wallet(sample)
     io.wait(.35)
     fresh = io.read("qualification_hold_recheck")
-    if (classify(fresh).screen is not Screen.QUALIFICATION_RESULTS or qualification_scoreboard(fresh) != times
+    if (classify(fresh).screen is not Screen.QUALIFICATION_RESULTS or scoreboard(fresh) != times
             or wallet(fresh) != seen_wallet or (balance is not None and seen_wallet != balance)
             or (expected is not None and times[:len(expected)] != tuple(expected))):
         raise Halt("资格赛结果与已核验成绩或余额不一致")
@@ -67,8 +67,22 @@ def hold_results(io, sample, classify, *, expected=None, balance=None):
     return fresh, times
 
 
+def _open_final_board(io, sample, obs, classify, verify_wallet):
+    if (obs.screen is not Screen.BO5_RACE_RESULT or obs.bo5_race_index != 5
+            or obs.bo5_race_kind != "qualification"):
+        raise Halt("未确认资格赛最后一局")
+    point = verified_race_target(io, sample, obs, classify, labels=("继续", "CONTINUE"),
+                                 verify_sample=verify_wallet)
+    io.tap(point, "未能打开资格赛结果页")
+    io.wait(1)
+    sample = io.read("qualification_final_scoreboard")
+    if classify(sample).screen is not Screen.QUALIFICATION_RESULTS:
+        raise Halt("未确认资格赛结果页，已保留当前画面")
+    return sample
+
+
 def run_qualification(context, strategy, hook, ledger, evidence_dir, *, capture=frame_of, ocr=ocr_roi,
-                      sleep=time.sleep):
+                      sleep=time.sleep, scoreboard=qualification_scoreboard, verify_setup=None, before_start=None):
     io = DailyGuard(context, capture, ocr, sleep, evidence_dir)
     io.mobile_td = True
 
@@ -78,7 +92,7 @@ def run_qualification(context, strategy, hook, ledger, evidence_dir, *, capture=
     sample = io.read("qualification_initial")
     obs = classify(sample)
     if obs.screen is Screen.QUALIFICATION_RESULTS:
-        verified, times = hold_results(io, sample, classify)
+        verified, times = hold_results(io, sample, classify, scoreboard=scoreboard)
         ledger.check_wallet(verified, same=True)
         return times
     if obs.screen is not Screen.QUALIFICATION_SETUP:
@@ -92,6 +106,8 @@ def run_qualification(context, strategy, hook, ledger, evidence_dir, *, capture=
         verify_visible_wallet(current, balance, same=True)
 
     def start_sample(current):
+        if verify_setup is not None:
+            verify_setup(current)
         if (wallet(current) != balance or qualification_td(current) is None
                 or qualifier_board(classify(current), current.words, frame=current.frame) != board):
             raise Halt("资格赛开始前未确认原阵容、余额或智能驾驶")
@@ -106,6 +122,8 @@ def run_qualification(context, strategy, hook, ledger, evidence_dir, *, capture=
                                                      result_slot=slot-1 if slot > 1 else None))
         point = verified_race_target(io, sample, obs, classify, labels=labels,
                                      verify_sample=start_sample if slot == 1 else verify_wallet)
+        if before_start is not None:
+            before_start(slot)
         if slot == 1:
             ledger.reserve(sample)
             context.event_start_attempted = True
@@ -121,7 +139,8 @@ def run_qualification(context, strategy, hook, ledger, evidence_dir, *, capture=
             result_page = classify(current)
             (check_result or (lambda page: verify_bo5_result(page, decision)))(result_page)
             if slot == 5 and result_page.screen is Screen.QUALIFICATION_RESULTS:
-                current, times = hold_results(io, current, classify, expected=board["times"], balance=balance)
+                current, times = hold_results(io, current, classify, expected=board["times"], balance=balance,
+                                              scoreboard=scoreboard)
                 result = dict(index=5, track=board["tracks"][4], own=times[4], kind="qualification", day=day)
             else:
                 result = record_result(board, result_page, current.words, day, frame=current.frame)
@@ -144,16 +163,8 @@ def run_qualification(context, strategy, hook, ledger, evidence_dir, *, capture=
         sample, obs = receipt, classify(receipt)
 
     if obs.screen is not Screen.QUALIFICATION_RESULTS:
-        if (obs.screen is not Screen.BO5_RACE_RESULT or obs.bo5_race_index != 5
-                or obs.bo5_race_kind != "qualification"):
-            raise Halt("未确认资格赛最后一局")
-        point = verified_race_target(io, sample, obs, classify, labels=("继续", "CONTINUE"),
-                                     verify_sample=verify_wallet)
-        io.tap(point, "未能打开资格赛结果页")
-        io.wait(1)
-        sample = io.read("qualification_final_scoreboard")
-        if classify(sample).screen is not Screen.QUALIFICATION_RESULTS:
-            raise Halt("未确认资格赛结果页，已保留当前画面")
-        sample, times = hold_results(io, sample, classify, expected=board["times"], balance=balance)
+        sample = _open_final_board(io, sample, obs, classify, verify_wallet)
+        sample, times = hold_results(io, sample, classify, expected=board["times"], balance=balance,
+                                     scoreboard=scoreboard)
     ledger.close(sample, Screen.QUALIFICATION_RESULTS.value, preserve_qualification=True)
     return times
