@@ -98,13 +98,15 @@ def at_loot_hub(run: Run, now) -> Any:
     if balance is None:
         return Wait("hub_balance_unsteady")
     controls = now.read.controls if now.read else {}
+    # A slow recognizer may finish long after a pre-transition capture.
+    captured_at = getattr(getattr(now, "obs", None), "at", run.clock.monotonic())
     if "选车" in controls:
-        if run.inputs > 0 and (run.clock.monotonic() - run.last_input_at) < 2.2:
+        if run.inputs > 0 and (captured_at - run.last_input_at) < 2.2:
             return Wait("waiting_loot_garage")
         run.memo.hub_seen = True
         return Press("选车", Effect.OPEN)
     if "自动领取" in controls:
-        if run.inputs > 0 and (run.clock.monotonic() - run.last_input_at) < 2.2:
+        if run.inputs > 0 and (captured_at - run.last_input_at) < 2.2:
             return Wait("waiting_loot_auto_claim")
         return Press("自动领取", Effect.CONTINUE)
     return Wait("loot_hub_button_unready")

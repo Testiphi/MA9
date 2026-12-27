@@ -33,6 +33,7 @@ from .car_picker import (
 from .chart import Run
 from .classic_selection import switch_detail_touchdrive_on
 from .evidence import Risk
+from .gallery_timer import can_scroll_gallery
 from .gateway import Stopped
 from .mp_flow import Drive
 from .recovery import game_day
@@ -118,7 +119,8 @@ class LootHost:
     def seek_gallery(self) -> bool:
         """Sweep the Daily Events gallery strip horizontally once while enforcing risk & Purse isolation."""
         seen = self.host.gateway.look(force_ocr=True)
-        if seen.page != "daily_gallery" or seen.risk.level > Risk.GLYPH:
+        if not can_scroll_gallery(seen, self.host.read_line):
+            self.host.journal("loot_seek_blocked", page=seen.page, risk=seen.risk.level.name)
             return False
         if "blue_tokens" in seen.facts or "coins" in seen.facts:
             self.host.gateway.purse.read(seen.facts)
@@ -128,6 +130,7 @@ class LootHost:
         right = layout.point_to_canvas((1000, 585), "center", v_anchor="bottom")
         p1, p2 = (right, left) if self._sweep_dir > 0 else (left, right)
         ok = self._swipe_canvas(p1, p2, 480)
+        self.host.journal("loot_seek", start=p1, end=p2, sent=ok, timer_check=seen.risk.level > Risk.GLYPH)
         self.host.gateway.foreign_input()
         if not ok:
             return False

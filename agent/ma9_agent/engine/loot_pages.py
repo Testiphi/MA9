@@ -324,7 +324,36 @@ def _safe_auto_claim_button(obs: Observation, rest_rows: list[dict]) -> Control 
     return Control("自动领取", btn.point, btn.size)
 
 
-def loot_hub(obs: Observation, *, root: Path | None = None, data_root: Path | None = None) -> PageRead | None:
+def _hub_footnote(rows, frame, read_line):
+    """Only re-read a disputed passive caption. Never require it for subscribers."""
+    filtered = auto_claim_footnote_rows(rows, frame)
+    if len(filtered) != len(rows) or read_line is None:
+        return filtered
+    if not any(compact(r.get("text")).startswith("在活动期间购买至尊通行证") for r in rows):
+        return rows
+    from ..ocr_regions import verified_lines
+
+    layout = layout_of_frame(frame)
+    # The subtitle follows the personal-best panel, whose width changes after a race.
+    sub = [r.get("box") for r in rows if "车辆匹配" in compact(r.get("text"))]
+    if len(sub) != 1 or not sub[0] or len(sub[0]) != 4:
+        return rows
+    x, y, w, h = map(int, sub[0])
+    if not (130 <= w <= 280 and 14 <= h <= 42 and 0 <= x <= layout.canvas_width - w
+            and layout.canvas_height - 108 < y < layout.canvas_height - h):
+        return rows
+    rois = [(x + 1, y + round(h * .2), w - 2, round(h * .61)),
+            (x, y + round(h * .1), w, round(h * .75))]
+    lines = verified_lines(lambda roi: read_line(frame, roi), rois)
+    if not lines or not all(line.rstrip("。.") == "与你车辆匹配的所有条件" for line in lines):
+        return rows
+    # Preserve every original word, including possible extra prices and controls.
+    proof = dict(text=lines[0], confidence=.97, box=rois[0])
+    return [r for r in auto_claim_footnote_rows([*rows, proof], frame) if r is not proof]
+
+
+def loot_hub(obs: Observation, *, root: Path | None = None, data_root: Path | None = None,
+             read_line=None) -> PageRead | None:
     """Zero-ticket Daily Car Loot event hub with the bottom-right ``比赛`` or yellow ``自动领取`` button."""
     if (obs.frame is None or obs.once(_tabs) >= 3 or "TOUCHDRIVE" in obs.text
             or "每日车辆战利品" not in obs.text or "俱乐部奖励" not in obs.text
@@ -342,7 +371,7 @@ def loot_hub(obs: Observation, *, root: Path | None = None, data_root: Path | No
         )
         if not match_art(obs.frame, images / "daily_loot", "hub_zero", rect, .88 if tall else .94):
             return None
-    rest_rows = auto_claim_footnote_rows(list(obs.rows), obs.frame)
+    rest_rows = _hub_footnote(list(obs.rows), obs.frame, read_line)
     explained = tuple(_removed_rows(obs.rows, rest_rows))
     play = obs.button({"比赛"}, (965, 620, 1230, 706), **RIGHT_BOTTOM)
     auto_claim = None if play is not None else _safe_auto_claim_button(obs, rest_rows)
@@ -410,7 +439,7 @@ def build_daily_loot_page_pack(root: Path | None = None, read_line=None, *,
         ),
         PageSpec(
             "loot_hub",
-            partial(loot_hub, root=root, data_root=data_root),
+            partial(loot_hub, root=root, data_root=data_root, read_line=read_line),
             covers=frozenset({"menu"}),
             rotating=True,
         ),
