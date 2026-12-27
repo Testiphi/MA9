@@ -367,8 +367,6 @@ internal object OverlayDiagnosticSummary {
         @Suppress("UNUSED_PARAMETER") context: Context,
         captureManager: ScreenCaptureManager,
         dataRoot: File,
-        lastStopReason: String,
-        recentLogs: List<String>,
     ): String {
         val live = captureManager.readLiveDisplayGeometry()
         val dw = if (live.displayWidth > 0) live.displayWidth else captureManager.displayWidth
@@ -382,28 +380,15 @@ internal object OverlayDiagnosticSummary {
             accessibilityReady = Ma9AccessibilityService.isConnected(),
             degradedToAccessibility = router.isDegradedToAccessibility,
         )
-        val (pkg, chLabel) = readSelectedGameChannel(dataRoot)
-        val stopReason = lastStopReason.trim().ifEmpty { readLastPlayerStopReason(dataRoot) }
-        return formatSummaryCard(
-            DiagnosticInput(
-                versionName = BuildConfig.VERSION_NAME,
-                versionCode = BuildConfig.VERSION_CODE,
-                manufacturer = Build.MANUFACTURER.orEmpty(),
-                model = Build.MODEL.orEmpty(),
-                androidRelease = Build.VERSION.RELEASE.orEmpty(),
-                sdkInt = Build.VERSION.SDK_INT,
-                displayWidth = dw,
-                displayHeight = dh,
-                displayDpi = dpi,
-                captureWidth = capW,
-                captureHeight = capH,
-                inputChannelLabel = inputLabel,
-                gamePackage = pkg,
-                gameChannelLabel = chLabel,
-                frameSample = captureManager.sampleLatestFrameDiagnostics(),
-                lastStopReason = stopReason,
-                recentLogs = recentLogs,
-            ),
-        )
+        val channel = BoundGameClient.MAINLAND_CHANNELS[readSelectedGameChannel(dataRoot).first]?.labelZh
+        val (width, height) = normalizedCanvasSize(capW, capH)
+        // Both clipboard and file export omit device names, free-form logs, OCR, and account data.
+        return buildString {
+            appendLine("【MA9 诊断摘要】")
+            appendLine("版本 ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · Android API ${Build.VERSION.SDK_INT}")
+            appendLine("屏幕 ${dw}×${dh} / ${dpi}dpi · 识别画布 ${width}×${height}")
+            appendLine("输入通道 $inputLabel")
+            append("游戏渠道 ${channel ?: "未指定"}")
+        }
     }
 }

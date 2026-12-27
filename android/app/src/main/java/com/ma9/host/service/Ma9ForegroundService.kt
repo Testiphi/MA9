@@ -573,8 +573,6 @@ class Ma9ForegroundService : Service() {
                         context = this@Ma9ForegroundService,
                         captureManager = captureManager,
                         dataRoot = File(dataRootPath()),
-                        lastStopReason = lastStopReason,
-                        recentLogs = getRecentLogs(),
                     )
 
                 override fun onExportDiagnosticBundle(callback: (Boolean, String) -> Unit) {
@@ -584,28 +582,23 @@ class Ma9ForegroundService : Service() {
                                 context = this@Ma9ForegroundService,
                                 captureManager = captureManager,
                                 dataRoot = File(dataRootPath()),
-                                lastStopReason = lastStopReason,
-                                recentLogs = getRecentLogs(),
-                                allowLiveFallbackCapture = isProjectionReady && !isTaskRunning,
                             )
                         }.onSuccess { bundle ->
-                            val shotLabel = if (bundle.hasScreenshot) {
-                                "含原图 PNG (${bundle.frameWidth}×${bundle.frameHeight})"
-                            } else {
-                                "无最新截屏帧"
-                            }
-                            broadcastLog("[诊断] 已本地打包 ${bundle.file.name}（${bundle.sizeBytes / 1024}KB，$shotLabel）")
+                            val saved = DiagnosticBundleExporter.saveToDownloads(this@Ma9ForegroundService, bundle)
+                            broadcastLog("[诊断] 已本地打包 ${bundle.file.name}（${bundle.sizeBytes / 1024}KB，不含截图）")
                             mainHandler.post {
-                                val launched = DiagnosticBundleExporter.launchShareChooser(
+                                val launched = !saved && DiagnosticBundleExporter.launchShareChooser(
                                     this@Ma9ForegroundService,
                                     bundle,
                                 )
-                                val msg = if (launched) {
-                                    "已生成本地诊断包（$shotLabel），请选择保存或分享方式"
+                                val msg = if (saved) {
+                                    "已保存到 下载/MA9/${bundle.file.name}"
+                                } else if (launched) {
+                                    "已生成不含截图的诊断包，请选择保存方式"
                                 } else {
                                     "已生成本地诊断包 ${bundle.file.name}（系统未找到可分享应用）"
                                 }
-                                callback(launched, msg)
+                                callback(saved || launched, msg)
                             }
                         }.onFailure { err ->
                             val msg = "打包诊断包失败：${err.message ?: err.javaClass.simpleName}"
@@ -951,6 +944,8 @@ class Ma9ForegroundService : Service() {
                         ocrEngine ?: RapidOcrEngine(sandbox.ocrModelDir).also { ocrEngine = it }
                     }
                     val params = JSONObject(item.params.toString())
+                    // The Android loot flow must never opt into generic driving through a stale gray flag.
+                    if (item.taskId == "daily_loot") params.put("use_state_engine", true)
                     val recovering = item.taskId in setOf("daily_events", "multiplayer") && params.optString("mode") == "settle"
                     val live = params.optString("mode") == "race" || recovering
                     val loot = if (live && item.taskId == "daily_loot") {
@@ -988,6 +983,10 @@ class Ma9ForegroundService : Service() {
                         result.opt("task_id") != item.taskId -> false
                         loot != null -> loot.matchesFinal(report)
                         report?.opt("race_in_flight") == true || report?.opt("suspected_start") == true -> false
+                        item.taskId == "daily_loot" && params.opt("mode") == "select" ->
+                            report?.opt("engine") == "state_machine" && report.opt("mode") == "select" &&
+                                report.opt("starts_sent") == 0 && report.opt("rounds_settled") == 0 &&
+                                report.opt("race_in_flight") == false
                         recovering && item.taskId == "daily_events" -> ticketReportMatches(params, report, status)
                         recovering && item.taskId == "multiplayer" ->
                             competitiveReportMatches(item.taskId, params, report, status)

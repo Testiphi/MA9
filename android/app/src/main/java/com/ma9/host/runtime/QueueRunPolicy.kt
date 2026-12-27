@@ -79,9 +79,7 @@ internal class LootRunLedger(
                 report.opt("coins_per_hour") != rate || report.opt("terminal") == "uncredited") return false
             return true
         }
-        // Older runners use their first log directory as the session and may span reconnects.
-        if (report.has("engine") || report.has("starts_sent") || report.has("session")) return false
-        return observe(id, report.opt("rounds_settled"), report.opt("coins_earned"), report.opt("coins_per_hour"))
+        return false
     }
 
     fun observe(id: Any?, settled: Any?, earned: Any?, perHour: Any?): Boolean {

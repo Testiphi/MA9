@@ -1,17 +1,18 @@
 package com.ma9.host.overlay
 
 import android.content.ClipData
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
-import android.graphics.Bitmap
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import androidx.core.content.FileProvider
 import com.ma9.host.BuildConfig
 import com.ma9.host.capture.ScreenCaptureManager
 import java.io.BufferedOutputStream
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
-import java.nio.ByteBuffer
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -85,6 +86,26 @@ internal object DiagnosticBundlePackager {
             .map { OverlayDiagnosticSummary.sanitizeDiagnosticText(it) }
             .toList()
 
+    private val shareableLines = listOf(
+        Regex("""【MA9 诊断摘要】"""),
+        Regex("""版本 \d{1,4}\.\d{1,4}\.\d{1,4}(?:-(?:alpha|beta|rc))?(?:-debug)? \(\d{1,7}\) · Android API \d{1,3}"""),
+        Regex("""屏幕 \d{1,5}×\d{1,5} / \d{1,4}dpi · 识别画布 \d{1,5}×\d{1,5}"""),
+        Regex("""输入通道 (?:免 Root 无障碍(?:（主通道降级）)?|Shizuku 多指|未连接)"""),
+        Regex("""游戏渠道 (?:华为|九游|OPPO|TapTap|小米|未指定)"""),
+    )
+
+    /** The only app export path. No raw frame, wallet, stop message or service log is an input. */
+    fun writeShareableZip(output: File, summary: String, dataRoot: File, canvas: DiagnosticEngineJournal.Canvas) =
+        writeDiagnosticZip(
+            outputFile = output,
+            summaryText = summary.lineSequence().filter { line -> shareableLines.any { it.matches(line) } }
+                .distinct().take(5).joinToString("\n"),
+            rawLogs = listOf("近期任务记录见 engine_journal.jsonl。已省略原始日志和截图。"),
+            pngBytes = null,
+            engineDataRoot = dataRoot,
+            engineCanvas = canvas,
+        )
+
     fun writeDiagnosticZip(
         outputFile: File,
         summaryText: String,
@@ -117,7 +138,7 @@ internal object DiagnosticBundlePackager {
                 writeEntry(
                     zos,
                     ENTRY_FRAME_NOTE,
-                    "暂无最新截屏帧（请先开启录屏并执行一次页面自检或任务后再导出）".toByteArray(Charsets.UTF_8),
+                    "为保护隐私，诊断包不包含截图。".toByteArray(Charsets.UTF_8),
                 )
             }
         }
@@ -162,58 +183,22 @@ internal object DiagnosticBundlePackager {
 }
 
 /**
- * Android host bridge encoding [ScreenCaptureManager.RgbaFrame] into original-size PNG
- * and sharing the local `.zip` bundle via [FileProvider] (`ACTION_SEND`, zero network upload).
+ * Export only known diagnostics. The system chooser is a fallback for devices without Downloads.
  */
 internal object DiagnosticBundleExporter {
 
     private const val CACHE_SUBDIR = "diagnostics"
 
-    fun encodeFrameToPng(frame: ScreenCaptureManager.RgbaFrame?): ByteArray? {
-        if (frame == null) return null
-        val tight = DiagnosticBundlePackager.packOpaqueTightRgba(
-            rgbaBytes = frame.rgbaBytes,
-            width = frame.width,
-            height = frame.height,
-            rowStride = frame.rowStride,
-        ) ?: return null
-
-        val bitmap = Bitmap.createBitmap(frame.width, frame.height, Bitmap.Config.ARGB_8888)
-        return try {
-            bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(tight))
-            val out = ByteArrayOutputStream(256 * 1024)
-            if (bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) out.toByteArray() else null
-        } finally {
-            bitmap.recycle()
-        }
-    }
-
     fun createLocalBundle(
         context: Context,
         captureManager: ScreenCaptureManager,
         dataRoot: File,
-        lastStopReason: String,
-        recentLogs: List<String>,
-        allowLiveFallbackCapture: Boolean = false,
     ): DiagnosticBundlePackager.BundleResult {
-        var frame = captureManager.latestCapturedFrameSnapshot()
-        if (frame == null && allowLiveFallbackCapture && captureManager.isActive()) {
-            // Brief settle pause so collapsing the overlay panel completes before fallback grab
-            runCatching { Thread.sleep(180L) }
-            frame = runCatching { captureManager.captureFrame(timeoutMs = 1200L) }.getOrNull()
-        }
-        val summary = OverlayDiagnosticSummary.buildForAndroidHost(
-            context = context,
-            captureManager = captureManager,
-            dataRoot = dataRoot,
-            lastStopReason = lastStopReason,
-            recentLogs = recentLogs,
-        )
-        val pngBytes = runCatching { encodeFrameToPng(frame) }.getOrNull()
-        val captureWidth = frame?.width ?: captureManager.captureWidth
-        val captureHeight = frame?.height ?: captureManager.captureHeight
+        val summary = OverlayDiagnosticSummary.buildForAndroidHost(context, captureManager, dataRoot)
+        val captureWidth = captureManager.captureWidth
+        val captureHeight = captureManager.captureHeight
         val (canvasWidth, canvasHeight) = OverlayDiagnosticSummary.normalizedCanvasSize(captureWidth, captureHeight)
-        val matchingGeometry = captureWidth == captureManager.captureWidth && captureHeight == captureManager.captureHeight
+        val matchingGeometry = captureManager.isCaptureCurrent()
         val engineCanvas = DiagnosticEngineJournal.Canvas(
             width = canvasWidth,
             height = canvasHeight,
@@ -225,36 +210,46 @@ internal object DiagnosticBundleExporter {
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
         val outDir = File(context.cacheDir, CACHE_SUBDIR).apply { mkdirs() }
         val outFile = File(outDir, "${DiagnosticBundlePackager.FILE_PREFIX}$stamp${DiagnosticBundlePackager.FILE_SUFFIX}")
-        return DiagnosticBundlePackager.writeDiagnosticZip(
-            outputFile = outFile,
-            summaryText = summary,
-            rawLogs = recentLogs,
-            pngBytes = pngBytes,
-            frameWidth = frame?.width ?: 0,
-            frameHeight = frame?.height ?: 0,
-            engineDataRoot = dataRoot,
-            engineCanvas = engineCanvas,
-        )
+        return DiagnosticBundlePackager.writeShareableZip(outFile, summary, dataRoot, engineCanvas)
+    }
+
+    fun saveToDownloads(context: Context, result: DiagnosticBundlePackager.BundleResult): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || result.hasScreenshot) return false
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, result.file.name)
+            put(MediaStore.MediaColumns.MIME_TYPE, "application/zip")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/MA9")
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val uri = runCatching { resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) }
+            .getOrNull() ?: return false
+        return runCatching {
+            checkNotNull(resolver.openOutputStream(uri)).use { dest ->
+                result.file.inputStream().use { src -> check(src.copyTo(dest) == result.sizeBytes) }
+            }
+            values.clear()
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+            check(resolver.update(uri, values, null, null) > 0)
+            true
+        }.getOrElse {
+            runCatching { resolver.delete(uri, null, null) }
+            false
+        }
     }
 
     fun launchShareChooser(
         context: Context,
         result: DiagnosticBundlePackager.BundleResult,
     ): Boolean {
+        if (result.hasScreenshot) return false
         val authority = "${context.packageName}.fileprovider"
         val uri = FileProvider.getUriForFile(context, authority, result.file)
         val shareIntent = Intent(Intent.ACTION_SEND).apply {
             type = "application/zip"
             putExtra(Intent.EXTRA_STREAM, uri)
             putExtra(Intent.EXTRA_SUBJECT, "MA9 本地诊断包 (${result.file.name})")
-            putExtra(
-                Intent.EXTRA_TEXT,
-                if (result.hasScreenshot) {
-                    "MA9 本地脱敏诊断包（含摘要、日志与原尺寸截屏 PNG，零联网上传）"
-                } else {
-                    "MA9 本地脱敏诊断包（含摘要与日志，零联网上传）"
-                },
-            )
+            putExtra(Intent.EXTRA_TEXT, "MA9 本地诊断包，含设备环境和任务记录，不含截图。")
             clipData = ClipData.newUri(context.contentResolver, result.file.name, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }

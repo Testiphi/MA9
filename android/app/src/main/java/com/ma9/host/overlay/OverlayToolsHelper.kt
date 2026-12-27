@@ -194,7 +194,7 @@ internal class OverlayToolsHelper(
         )
         diagCard.addView(bundleBtns)
         diagCard.addView(
-            OverlayWidgets.makeNote(context, "本地生成含摘要、脱敏日志与原图截屏 PNG 的 .zip，绝不自动联网上传"),
+            OverlayWidgets.makeNote(context, "诊断包只含运行环境和任务记录，不含截图。优先保存到下载文件夹的 MA9 目录。"),
             OverlayWidgets.vMargin(context, topDp = 4f),
         )
         inner.addView(diagCard, OverlayWidgets.vMargin(context, bottomDp = 10f))

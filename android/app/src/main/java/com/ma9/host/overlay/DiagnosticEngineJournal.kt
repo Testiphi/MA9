@@ -25,6 +25,7 @@ internal object DiagnosticEngineJournal {
         "not_sent", "track", "race", "route_bound", "route_unavailable", "ticket_reconcile", "end", "uncredited", "guarded",
         "recover", "frozen", "exhausted", "account_in_use", "no_picture", "board_unreadable",
         "input_suspended", "input_resumed", "input_suspend_timeout", "campaign_end", "client_restart",
+        "dispatch", "loot_return_wallet", "loot_progress", "loot_booked", "loot_report",
     )
     private val states = setOf(
         "approach", "gallery_seek", "hub", "lobby", "choose", "launch", "matching", "drive",
@@ -34,7 +35,7 @@ internal object DiagnosticEngineJournal {
     private val modes = setOf(
         "classic", "weekend", "trial", "daily_loot", "daily_events", "season_events",
         "daily.cups", "daily.hunt", "daily.condition", "loot", "free_rewards",
-        "multiplayer", "gauntlet", "preview", "race",
+        "multiplayer", "gauntlet", "preview", "race", "daily.loot",
     )
     private val statuses = setOf(
         "completed", "finished", "finished_race", "verified", "booked", "uncredited",
@@ -42,9 +43,10 @@ internal object DiagnosticEngineJournal {
         "timed_out", "timeout", "start_timeout", "max_duration", "unconfirmed", "interrupt", "interrupted", "partial", "safe_stop",
         "safety_stopped", "detected", "done", "success", "refused", "rejected",
         "exhausted", "empty", "limit", "transient", "unavailable", "uncertain", "unknown",
+        "round", "round_limit", "goal", "halted", "preview",
     )
     private val methods = setOf(
-        "ocr", "loading_ocr", "roi_ocr", "full_ocr", "template", "visual",
+        "ocr", "loading_ocr", "loading_ocr_weekly", "roi_ocr", "full_ocr", "template", "visual",
         "loading", "candidates", "exact", "cached", "strategy", "smart_drive",
         "manual_replay", "replay", "generic_td", "fallback", "known_track", "fallback_track",
     )
@@ -56,6 +58,7 @@ internal object DiagnosticEngineJournal {
             "race", "standings", "solo_result", "result", "rewards", "offer", "reveal", "unknown",
             "daily_gallery", "daily_event_garage", "daily_cups_hub", "daily_hunt_hub", "daily_condition_hub",
             "loot_garage", "loot_hub", "account_conflict", "connection_error", "server_error", "pause",
+            "receipt", "triple_offer",
         ),
         "risk" to setOf("CLEAR", "GLYPH", "ASK", "NOUN", "OFFER", "DIALOG"),
         "job" to modes,
@@ -73,8 +76,11 @@ internal object DiagnosticEngineJournal {
         "ocr_mode" to methods,
         "route" to methods,
         "source" to setOf("result", "balance", "visual", "ocr"),
+        "verdict" to setOf("sent", "unsure", "hold", "veto"),
+        "control" to setOf("选车", "发车", "错失机会", "继续", "返回", "战利品卡片", "战利品入口", "自动领取"),
     )
-    private val knownFlags = setOf("settled", "verified", "delivered", "done", "takeover")
+    private val knownFlags = setOf("settled", "verified", "delivered", "done", "takeover",
+        "zero_ticket", "race_in_flight", "rechecked", "reused")
     private val raceReasons = setOf(
         "screen:result", "screen:standings", "screen:pause", "screen:rewards", "screen:rank_change",
         "screen:connection_error", "screen:server_error", "screen:account_conflict", "screen:offer",
@@ -84,7 +90,10 @@ internal object DiagnosticEngineJournal {
     )
     private val routeReasons = setOf(
         "route_missing", "track_unrecognized", "joining", "no_progress", "no_actions",
+        "input_unconfirmed", "route_mismatch", "route_incomplete",
     )
+    private val receiptReasons = setOf("another_session", "delivery_unconfirmed", "no_result", "no_income",
+        "balance_unreadable", "balance_disagrees", "reward_disagrees", "duplicate", "no_open_start")
     private val versionPattern = Regex("""v?\d{1,4}(\.\d{1,4}){1,4}(-(alpha|beta|rc)([.-]\d{1,4})?)?(-debug)?""")
 
     private fun project(field: (String) -> Any?): String? {
@@ -100,14 +109,37 @@ internal object DiagnosticEngineJournal {
             val value = field(key) as? Boolean ?: continue
             fields += "\"$key\":$value"
         }
-        if (kind == "race" || kind == "route_unavailable") {
+        if (kind in setOf("race", "route_unavailable", "uncredited")) {
             val reason = field("reason") as? String
-            val choices = if (kind == "race") raceReasons else routeReasons
+            val choices = when (kind) {
+                "race" -> raceReasons
+                "uncredited" -> receiptReasons
+                else -> routeReasons
+            }
             if (reason != null && reason in choices) fields += "\"reason\":\"$reason\""
         }
         if (kind == "race") {
             addCounter(fields, "progress", field("progress"), 0..100)
             addCounter(fields, "fired", field("fired"), 0..25_000)
+            for (key in listOf("planned", "missed", "input_failures")) addCounter(fields, key, field(key), 0..25_000)
+            val counts = field("touch_counts") as? JSONObject
+            for (key in listOf("route_swipe_left", "route_swipe_right", "route_swipe_failed", "drift_down",
+                "drift_up", "release_failed", "nitro_tap", "nitro_double_tap")) {
+                addCounter(fields, key, counts?.opt(key), 0..25_000)
+            }
+        }
+        if (kind == "loot_return_wallet") {
+            addCounter(fields, "samples", field("samples"), 0..1000)
+            for (key in listOf("capture_ms", "ocr_ms", "watched_ms")) addCounter(fields, key, field(key), 0..300_000)
+        }
+        if (kind == "loot_progress" || kind == "loot_report") {
+            for (key in listOf("rounds_settled", "starts_sent")) addCounter(fields, key, field(key), 0..10_000)
+            for (key in listOf("coins_earned", "coins_per_hour")) addCounter(fields, key, field(key), 0..10_000_000)
+        }
+        if (kind == "loot_booked") {
+            for (key in listOf("blue_delta", "passive_blue")) addCounter(fields, key, field(key), 0..10_000)
+            addCounter(fields, "race_coins", field("race_coins"), 0..20_000)
+            for (key in listOf("passive_coins", "coin_delta")) addCounter(fields, key, field(key), 0..5_000_000)
         }
         if (kind == "route_bound") {
             val routeKind = field("kind") as? String
@@ -170,7 +202,11 @@ internal object DiagnosticEngineJournal {
             readTail(file).lineSequence()
                 .filter { it.isNotBlank() && it.length <= MAX_LINE_CHARS }
                 .mapNotNull { line -> runCatching { project(decode(line)) }.getOrNull() }
-                .toList().takeLast(MAX_EVENTS)
+                .fold(mutableListOf<String>()) { rows, line ->
+                    val repeated = line.startsWith("{\"event\":\"hold\"") || line.startsWith("{\"event\":\"page\"")
+                    if (!repeated || rows.lastOrNull() != line) rows.add(line)
+                    rows
+                }.takeLast(MAX_EVENTS)
         }.getOrDefault(emptyList())
 
     private fun readTail(file: File): String = RandomAccessFile(file, "r").use { input ->

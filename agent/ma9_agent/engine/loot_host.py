@@ -150,6 +150,13 @@ class LootHost:
 
     def on_settled(self, out_facts: Mapping[str, Any]) -> None:
         detail = out_facts.get("detail") or {}
+        before, after = out_facts.get("before"), out_facts.get("after")
+        if before is not None and after is not None:
+            award = out_facts.get("passive_awards") or (0, 0)
+            self.host.journal("loot_booked", settlement="booked", race_coins=out_facts.get("coins"),
+                              zero_ticket=detail.get("zero_ticket_verified") is True,
+                              blue_delta=after[0] - before[0], passive_blue=award[0],
+                              passive_coins=award[1], coin_delta=after[1] - before[1])
         sel = out_facts.get("selection") or self._last_car_facts
         car_key = canonical_car_key(str(sel.get("vehicle_title") or sel.get("vehicle_id") or ""))
         if not car_key:

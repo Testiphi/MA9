@@ -409,6 +409,11 @@ def execute_bridged_job(context, root: Path, *, mode_key: str, module_label: str
         raise RuntimeError("状态机预演出现异常发车账本记录")
     ok, code = map_bridge_stop_code(report, bounded.terminal_result, bounded.booked_rounds,
                                     preview=preview, max_rounds=(1 if preview else max_rounds))
+    if mode_key == "daily.loot":
+        host.journal("loot_report", status=report.status, result=bounded.terminal_result,
+                     starts_sent=len(new_starts), rounds_settled=bounded.booked_rounds,
+                     coins_earned=bounded.booked_coins, coins_per_hour=loot_meta.get("coins_per_hour", 0),
+                     race_in_flight=host.ledger.in_flight)
     return BridgeSummary(
         ok=ok,
         status_code=code,
