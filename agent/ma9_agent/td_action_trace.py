@@ -1,5 +1,24 @@
-"""Sparse strategy exceptions. This observer has no device or scheduling authority."""
+"""Executable strategy identity and exceptions. No device or scheduling authority."""
 from __future__ import annotations
+
+import hashlib
+import json
+from typing import Any, Mapping
+
+
+def compute_strategy_fingerprint(strategy_doc: Mapping[str, Any] | None) -> str | None:
+    """Compute a stable 12-hex SHA-256 fingerprint of a track strategy's executable logic."""
+    if not strategy_doc:
+        return None
+    payload = {
+        "city": strategy_doc.get("city"),
+        "track": strategy_doc.get("track"),
+        "status": strategy_doc.get("status"),
+        "nitro_policy": strategy_doc.get("nitro_policy"),
+        "actions": strategy_doc.get("actions", []),
+    }
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:12]
 
 
 class ActionTrace:

@@ -2,6 +2,7 @@
 """Offline CLI for MA9 pure-data route share codes (`MA9R1:<base64url>`).
 
 Subcommands:
+  extract List completed v3 training races or extract one recorded route without images or personal fields.
   encode  Encode a Strategy v2 track or Daily Loot route (from JSON or bundle) to `MA9R1:...`.
   decode  Verify and decode an `MA9R1:...` share code into canonical JSON.
   verify  Run fail-closed integrity, SHA-256, and strict pure-data schema verification.
@@ -15,6 +16,7 @@ import json
 from pathlib import Path
 import sys
 import types
+import zipfile
 from typing import Any, Mapping, Sequence
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -143,6 +145,14 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
+    p_tape = sub.add_parser("extract", help="List or extract routes from an offline MA9 v3 training batch")
+    p_tape.add_argument("--tape", type=Path, required=True, help="Local v3 batch ZIP")
+    select = p_tape.add_mutually_exclusive_group(required=True)
+    select.add_argument("--list", action="store_true", help="Print an anonymous JSON index without codes")
+    select.add_argument("--race", type=int, help="Race number from the index, starting at 1")
+    p_tape.add_argument("--out", type=Path, help="Create a new code file for one selected race")
+    p_tape.add_argument("--json", action="store_true", dest="as_json", help="Print a JSON result")
+
     p_enc = sub.add_parser("encode", help="Encode a Strategy v2 or Daily Loot route into MA9R1:<base64url>")
     p_enc.add_argument("--input", type=Path, help="Standalone route JSON file (TrackStrategyV2, Daily Loot, or share payload)")
     p_enc.add_argument("--kind", choices=("auto", rs.KIND_STRATEGY_V2, rs.KIND_DAILY_LOOT), default="auto")
@@ -183,6 +193,32 @@ def _build_parser() -> argparse.ArgumentParser:
     p_rst.add_argument("--data-root", type=Path, default=REPO_ROOT, help="Writable data_root containing overrides/")
     p_rst.add_argument("--json", action="store_true", dest="as_json", help="Print JSON summary")
     return parser
+
+
+def _cmd_extract(args: argparse.Namespace) -> int:
+    if __package__:
+        from .tape_routes import Rejected, tape_routes
+    else:
+        from tape_routes import Rejected, tape_routes
+
+    if args.list and args.out:
+        raise ValueError("--out requires --race")
+    try:
+        result = tape_routes(args.tape, REPO_ROOT, args.race)
+    except Rejected:
+        raise
+    except (OSError, ValueError, RuntimeError, EOFError, KeyError, zipfile.BadZipFile) as exc:
+        raise ValueError("unreadable_batch") from exc
+    if args.out:
+        try:
+            with args.out.open("x", encoding="utf-8") as stream:
+                stream.write(result["code"] + "\n")
+        except FileExistsError as exc:
+            raise ValueError("output_exists") from exc
+        except OSError as exc:
+            raise ValueError("output_not_writable") from exc
+    print(json.dumps(result, ensure_ascii=False, indent=2) if args.list or args.as_json else result["code"])
+    return 0
 
 
 def _cmd_encode(args: argparse.Namespace) -> int:
@@ -270,6 +306,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         handlers = {
+            "extract": _cmd_extract,
             "encode": _cmd_encode,
             "decode": _cmd_decode,
             "verify": _cmd_verify,

@@ -16,8 +16,6 @@ from __future__ import annotations
 
 from copy import copy
 from dataclasses import dataclass, field
-import hashlib
-import json
 import time
 from typing import Any, Callable, Mapping
 
@@ -36,6 +34,7 @@ from .race_controller import (
 from .race_strategy_schema import DEFAULT_ALLOWED_LIVE_STATUSES, RaceStrategyCatalog
 from .selection_runtime import frame_of
 from .settlement_watch import ResultConnection
+from .td_action_trace import compute_strategy_fingerprint
 from .td_hud_reader import TDHudFrameReading, TDHudReader, TDRouteIconDetector
 from .td_hud_ultrawide import project_td_coords_ultrawide, record_single_touch_exception
 from .td_route_retry import RetryGuard, frame_for, route_retry_enabled, with_retry
@@ -397,21 +396,6 @@ _NITRO_STAGE_CODES: dict[str, str] = {
     "blue_perfect": "B",
     "purple_sw": "W",
 }
-
-
-def compute_strategy_fingerprint(strategy_doc: Mapping[str, Any] | None) -> str | None:
-    """Compute a stable 12-hex SHA-256 fingerprint of a track strategy's executable logic."""
-    if not strategy_doc:
-        return None
-    payload = {
-        "city": strategy_doc.get("city"),
-        "track": strategy_doc.get("track"),
-        "status": strategy_doc.get("status"),
-        "nitro_policy": strategy_doc.get("nitro_policy"),
-        "actions": strategy_doc.get("actions", []),
-    }
-    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    return hashlib.sha256(raw).hexdigest()[:12]
 
 
 @dataclass
