@@ -78,11 +78,11 @@ def passive_pass_note(obs, wallet, read_line):
             or not obs.word("俱乐部奖励", (570, 140, 1250, 265), anchor="right")
             or not obs.word({"最佳用时纪录", "最佳用时记录"}, (20, 582, 310, 688), v_anchor="bottom")):
         return None
-    note = only(r for r in rows if compact(r.get("text")).startswith("在活动期间购买至尊通行证"))
+    note = only(r for r in rows if compact(r.get("text")).startswith("在活动期间购买"))
     tail = only(r for r in rows if compact(r.get("text")) == "即可自动领取")
     sub = only(r for r in rows if "匹配的所有条件" in compact(r.get("text")))
     if (not all(r and confidence(r) >= .90 and len(r.get("box") or ()) == 4 for r in (note, tail, sub))
-            or not re.fullmatch("在活动期间购买至尊通行证,[民目]?", compact(note["text"]))
+            or not re.fullmatch("在活动期间购买(?:至尊(?:通(?:行证?)?)?)?,?[民目]?", compact(note["text"]))
             or assess_risk(rows, frame, explained=(note,)).level != Risk.CLEAR):
         return None
     x, y, w, h = note["box"]
@@ -90,9 +90,17 @@ def passive_pass_note(obs, wallet, read_line):
     i, j, m, n = sub["box"]
     if (not layout.active_left+150 < x < a < a+u < layout.active_left+layout.active_width*.62
             or not layout.canvas_height-110 < b < j < layout.canvas_height-12
-            or abs(b-y) > 8 or not 14 <= v <= 36 or abs(a-x-w) > v or abs(i-x) > v
+            or abs(b-y) > 8 or not 14 <= v <= 36 or abs(a-x-w) > 5*v or abs(i-x) > 1.5*v
             or not 120 <= m <= 280 or not 14 <= n <= 42 or _covered(frame, x, min(y,b), a+u, j+n)):
         return None
+    if any(r is not note and len(r.get("box") or ()) == 4 and
+           x < r["box"][0] < a and abs(r["box"][1]-y) < .5*h and
+           not re.fullmatch(r"[至尊通行证,]+", compact(r.get("text"))) for r in rows):
+        return None
+    # A clipped first character on the second line is recovered only by reading the full panel.
+    if i > x:
+        m += i-x
+        i = x
     top = verified_lines(lambda roi: read_line(frame, roi), [(x,b,a+u-x,v), (x,b+1,a+u-x,v-2)])
     bottom = verified_lines(lambda roi: read_line(frame, roi), [
         (i+1, j+round(n*.16), m-2, round(n*.68)), (i, j+round(n*.1), m, round(n*.75))])

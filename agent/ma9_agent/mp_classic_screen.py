@@ -557,10 +557,8 @@ selected_league = mp_car_list_league
 def _lime_pixel_fraction(patch_bgr: np.ndarray) -> float:
     if patch_bgr.size == 0:
         return 0.0
-    b = patch_bgr[:, :, 0]
-    g = patch_bgr[:, :, 1]
-    r = patch_bgr[:, :, 2]
-    mask = (g >= 180) & (r >= 110) & (b <= 95) & (g.astype(np.int16) - b.astype(np.int16) >= 95)
+    b, g, r = np.moveaxis(patch_bgr[:, :, :3].astype(np.int16), 2, 0)
+    mask = (g >= 128) & (r*2 >= g) & (r <= g+8) & (b*2 <= g) & (g-b >= 80)
     return float(np.mean(mask))
 
 

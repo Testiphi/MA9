@@ -179,8 +179,8 @@ def _count_card_stars(
         patch = frame[y0:y1, x0:x1]
         if patch.size == 0:
             return None
-        b, g, r = patch[:, :, 0], patch[:, :, 1], patch[:, :, 2]
-        star_px = (r >= 215) & (g >= 188) & (b <= 215) & ((r.astype(np.int16) - b.astype(np.int16)) >= 25)
+        b, g, r = np.moveaxis(patch[:, :, :3].astype(np.int16), 2, 0)
+        star_px = (r >= 142) & (g >= 125) & (r-b >= 25) & (g-b >= 12) & (g*4 >= 3*r)
         if int(np.count_nonzero(star_px)) >= min_px:
             lit += 1
     if score is not None and max_score is not None and score == max_score > 0 and lit == max_stars - 1:
@@ -203,7 +203,8 @@ def _read_card_fuel(
     observed = only(seen)
     obs_inferred = bool(observed is not None and all(inf for _, p, inf in parsed_words if p == observed))
     local_roi = card_roi(box, 30, 183, 45, 35)
-    local, local_inferred = _parse_fuel_detail(read_number(local_roi) or "")
+    local_text = read_number(local_roi) or ""
+    local, local_inferred = _parse_fuel_detail(local_text)
     if observed is not None and local is not None and observed != local:
         return None, True
     strong_obs = observed is not None and any(_parse_fuel(t) == observed for t, _, _ in words_in(ev, area, 0.70))
@@ -214,6 +215,14 @@ def _read_card_fuel(
         pair, inferred = local, local_inferred
     pill = card_patch(frame, box, 12, 190, 68, 24)
     lime = _lime_ratio(pill)
+    if pill.size and pair is not None and pair[0] > 0:
+        b, g, r = np.moveaxis(pill[:, :, :3].astype(np.int16), 2, 0)
+        if ((r-g > 65) & (r > 2*g) & (r > 115)).mean() >= .25:
+            return None, True
+        explicit = any(re.fullmatch(r"\d{1,2}[/／]\d{1,2}", t) and _parse_fuel(t) == pair
+                       for t, _, _ in words_in(ev, area, .90))
+        if explicit and not inferred:
+            lime = float(((g > b+15) & (2*b < g) & (g+8 >= r) & (2*r >= g) & (g > 75)).mean())
     if pair is not None:
         if pair[0] == 0:
             confirmed_zero = (local == pair) or (lime < 0.20)
@@ -223,7 +232,7 @@ def _read_card_fuel(
                 return None, True
             return pair, False
         return (pair, False) if lime >= 0.25 else (None, True)
-    has_digits = any(re.search(r"\d", t) for t, _, _ in parsed_words) or bool(re.search(r"\d", read_number(local_roi) or ""))
+    has_digits = any(re.search(r"\d", t) for t, _, _ in parsed_words) or bool(re.search(r"\d", local_text))
     if not has_digits and lime < 0.05 and _pink_empty_ratio(pill) >= 0.30:
         return (0, 0), False
     return None, True
@@ -378,6 +387,9 @@ class CardReader:
         """Inspect all complete vehicle cards in ``frame`` and return ordered ``CarCandidate`` items."""
         if frame is None or not hasattr(frame, "shape"):
             return ()
+        if self.use_loot_templates:
+            from ..menu_evidence import menu_pixels
+            frame = menu_pixels(frame)
         row_list = list(rows)
         ev = Evidence.for_frame(row_list, frame)
         read_num = self._number_reader(frame, reread_roi, read_line)

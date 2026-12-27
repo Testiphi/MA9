@@ -123,6 +123,9 @@ def at_daily_gallery(run: Run, now) -> Any:
         return Press("战利品卡片", Effect.OPEN, on_dispatch=selected)
     if run.inputs and run.clock.monotonic() - run.last_input_at < 1.5:
         return Wait("gallery_settling")
+    # First scan for unique artwork. Inspect other bodies on the return pass only.
+    if getattr(getattr(run.memo, "port", None), "searching_art", False) is True and run.memo.gallery_sweeps < 5:
+        return Go("gallery_seek") if run.streak >= 2 else Wait("gallery_settling")
     if preview := next_preview(run, now):
         name, remember = preview
         return Press(name, Effect.OPEN, on_dispatch=remember)

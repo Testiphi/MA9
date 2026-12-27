@@ -74,6 +74,12 @@ def _crop_roi_720p_rgb(
     if arr.ndim != 3 or arr.shape[2] < 3:
         raise ValueError(f"Expected HxWx3 image frame, got shape={arr.shape}")
     h, w = arr.shape[:2]
+    if h > 0 and w/h > REF_ASPECT+.03:
+        layout = layout_of_frame(frame)
+        if layout.active_width == 1280 and layout.canvas_height == 720:
+            normalized, _ = to_height_720p(frame)
+            arr = normalized[:, layout.active_left:layout.active_right, :3]
+            h, w = arr.shape[:2]
     if (w, h) == (1280, 720):
         roi = arr[y0:y1, x0:x1, :3]
     elif (w, h) == (1920, 1080):

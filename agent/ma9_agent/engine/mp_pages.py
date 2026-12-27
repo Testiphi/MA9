@@ -25,6 +25,7 @@ from ..screen_evidence import compact, only
 from ..screen_risk import PRICE_OR_CONFIRMATION, SPEND
 from ..viewport import layout_of_frame
 from .closeup import add_rows
+from .menu_evidence import menu_observation
 from .common_pages import (
     CONTINUE_AREA,
     RIGHT_BOTTOM,
@@ -279,11 +280,58 @@ def _zero_digit(frame, images: Path, peak) -> bool:
     expected = template[:, left:]
     if digit.shape != expected.shape or not digit.size:
         return False
-    return bool(cv2.matchTemplate(digit, expected, cv2.TM_CCOEFF_NORMED).item() >= .89
-                and cv2.absdiff(digit, expected).mean() <= 15)
+    gray = cv2.cvtColor(digit, cv2.COLOR_BGR2GRAY)
+    model = cv2.cvtColor(expected, cv2.COLOR_BGR2GRAY)
+    # A zero has one enclosed counter. Bright sweeps and missing ink must wait for a new frame.
+    if gray.std() < 26 or cv2.matchTemplate(gray, model, cv2.TM_CCOEFF_NORMED).item() < .89:
+        return False
+    _, ink = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)
+    contours, links = cv2.findContours(ink, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+    holes = [c for i, c in enumerate(contours) if links[0, i, 3] >= 0 and cv2.contourArea(c) > ink.size*.035]
+    return len(holes) == 1 and cv2.matchTemplate(digit, expected, cv2.TM_CCOEFF_NORMED).item() >= .89
 
 
-def _start(obs: Observation, images: Path | None):
+def _zero_fields(frame, peak, read_line):
+    """Independently read the label and ticket digit, using the measured badge scale."""
+    from ..screen_evidence import confidence
+    x, y, w, h = peak.box
+    label = (x-round(.94*w), y+round(.12*h), round(.94*w), round(.72*h))
+    number = (x+round(.66*w), y+round(.20*h), round(.32*w), round(.51*h))
+    if not read_line:
+        # A reader-less catalog describes clean reference images for offline probes only.
+        return True
+    word = only(read_line(frame, label) or ())
+    if not word or confidence(word) < .90 or compact(word.get("text")) != "开始":
+        return False
+    try:
+        digit = only(read_line(frame, number, model="english_v4") or ())
+    except TypeError:
+        digit = only(read_line(frame, number) or ())
+    return bool(digit and compact(digit.get("text")) == "0" and confidence(digit) >= .85
+                and tuple(digit.get("box") or ()) == number and tuple(word.get("box") or ()) == label)
+
+
+def _zero_safe(obs, peak):
+    from ..currency_guard import has_blue_token_pixels
+    from ..screen_risk import dialog_conflict
+    from ..viewport import capture_overlay
+    from .evidence import Risk, assess_risk
+
+    if assess_risk(obs.rows, obs.frame).level != Risk.CLEAR or dialog_conflict(obs.rows, obs.frame):
+        return False
+    x, y, w, h = peak.box
+    left, top = x-round(1.8*w), y-round(.25*h)
+    right, bottom = x+round(1.85*w), y+round(1.25*h)
+    if (box := capture_overlay(obs.frame)) and box[0] < right and box[2] > left and box[1] < bottom and box[3] > top:
+        return False
+    if any(re.search(r"[1-9¥￥$€£]|广告|支付|消耗|购买|蓝币", word.text)
+           for word in obs.evidence.region((left, top, right, bottom), 0)):
+        return False
+    return not has_blue_token_pixels(obs.frame, (left, top, right-left, bottom-top),
+                                     step_x=3, step_y=3, min_hits=5)[0]
+
+
+def _start(obs: Observation, images: Path | None, read_line=None):
     """The printed Start, the tickets it takes, and the rows without their verified ticket number."""
     layout = layout_of_frame(obs.frame)
     zero_verified = False
@@ -294,7 +342,8 @@ def _start(obs: Observation, images: Path | None):
         peak = _zero_badge(obs.frame, images, layout)
         if peak is not None:
             normalized = _normalize_zero_start_rows(layout, obs.rows, peak.box)
-            zero_verified = normalized is not None and _zero_digit(obs.frame, images, peak)
+            zero_verified = bool(normalized is not None and _zero_digit(obs.frame, images, peak)
+                                 and _zero_safe(obs, peak) and _zero_fields(obs.frame, peak, read_line))
             rows = normalized or verified_start_rows(layout, obs.rows, 0) or obs.rows
     clean_obs = obs if rows is obs.rows else replace(obs, rows=tuple(rows))
     plain = clean_obs.button({"开始", "开始比赛", "PLAY"}, _START_AREA, **RIGHT_BOTTOM)
@@ -352,9 +401,14 @@ def detail(obs: Observation, *, root: Path | None = None, read_line=None, read_p
     if obs.frame is None or "TOUCHDRIVE" not in obs.text or obs.once(_result).confirmed or _is_duel_defense(obs):
         return None
     images = image_folder(root) if root else None
-    start, price, rows, zero_verified = _start(obs, images)
+    original = obs
+    obs = obs.once(menu_observation)
+    if original is not obs and images and ticket_cost(original.frame, images / "daily_events", True):
+        obs = original
+    start, price, rows, zero_verified = _start(obs, images, read_line)
     if start is None and read_part and (more_start := _local_detail_rows(obs.frame, read_part, _START_AREA, "right", "bottom")):
-        start, price, rows, zero_verified = _start(replace(obs, rows=tuple(add_rows(list(obs.rows), more_start))), images)
+        start, price, rows, zero_verified = _start(
+            replace(obs, rows=tuple(add_rows(list(obs.rows), more_start))), images, read_line)
     seen = read_mp_detail_status(obs.frame, rows, require_verified_fuel=True)
     if seen.touchdrive_on is None and read_part and not seen.blocked_reason:
         if more_td := _local_detail_rows(obs.frame, read_part, (780, 606, 968, 700), "right", "bottom"):

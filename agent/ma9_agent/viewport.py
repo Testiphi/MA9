@@ -52,29 +52,37 @@ def detect_pillarbox_span(frame: np.ndarray, *, max_luma: int = 10) -> tuple[int
     ratio = w / h
     if ratio <= REF_ASPECT + 0.03:
         return 0, w
-    max_bar = int(round((w - h * REF_ASPECT) * 0.65))
+    excess = w - h * REF_ASPECT
+    # A single cutout may account for all the extra width on a nearly 16:9 display.
+    max_bar = round(min(excess + 1, max(excess * .65, 140 * h / REF_HEIGHT)))
     if max_bar <= 2:
         return 0, w
-    # Ignore the top and bottom margins and inspect just the two edge strips.
-    y0, y1 = int(h * 0.10), max(int(h * 0.10) + 1, int(h * 0.90))
     edge_width = max_bar + 1
-    left = _pillarbox_width(frame[y0:y1, :edge_width, :3], max_luma)
-    right = _pillarbox_width(frame[y0:y1, -edge_width:, :3], max_luma, from_right=True)
+    left = _pillarbox_width(frame[:, :edge_width, :3], max_luma)
+    right = _pillarbox_width(frame[:, -edge_width:, :3], max_luma, from_right=True)
     if left is None or right is None or (w - left - right) / h < REF_ASPECT - 0.04:
         return 0, w
     return left, w - right
 
 
 def _pillarbox_width(edge: np.ndarray, max_luma: int, *, from_right: bool = False) -> int | None:
-    outer_column = -1 if from_right else 0
-    if edge[edge.shape[0] // 2, outer_column].max() > max_luma:
+    """Test the 88th percentile by counting above-threshold pixels, without sorting columns."""
+    height = edge.shape[0]
+    required = ceil(height * .12)
+    if np.count_nonzero(np.any(edge[:, -1 if from_right else 0] > max_luma, axis=1)) >= required:
         return 0
-    visible = edge.max(axis=0).max(axis=1) > max_luma
+    # A short game-assistant handle can cross the middle of either black bar.
+    lit = cv2.inRange(edge, (0, 0, 0), (max_luma,) * 3) == 0
     if from_right:
-        visible = visible[::-1]
+        lit = lit[:, ::-1]
+    visible = np.count_nonzero(lit, axis=0) >= required
     first = int(visible.argmax())
-    # argmax returns zero for an entirely dark strip. The width is unknown.
-    return first if visible[first] else None
+    if not visible[first]:
+        return None
+    # A full-width line continuing into the scene is not a local capsule.
+    if first and np.any(lit[:, :first+1].all(axis=1)):
+        return 0
+    return first
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,7 +128,7 @@ class ViewportLayout:
 
     @property
     def is_ultrawide(self) -> bool:
-        return (self.raw_width / max(1, self.raw_height)) > REF_ASPECT + 0.03
+        return (self.active_width / max(1, self.canvas_height)) > REF_ASPECT + 0.03
 
     @property
     def is_tall_tablet(self) -> bool:

@@ -111,9 +111,13 @@ class LootHost:
     def _swipe_canvas(self, start: tuple[int, int], end: tuple[int, int], duration_ms: int) -> bool:
         return swipe_canvas(self.host, start, end, duration_ms)
 
+    @property
+    def searching_art(self) -> bool:
+        return self._sweep.edges == 0
+
     def seek_gallery(self) -> bool:
         """Sweep the Daily Events gallery strip horizontally once while enforcing risk & Purse isolation."""
-        seen = self.host.gateway.look(force_ocr=True)
+        seen = self.host.gateway.look(force_ocr=True, force_full=True)
         if seen.page == "daily_gallery" and ("blue_tokens" in seen.facts or "coins" in seen.facts):
             self.host.gateway.purse.read(seen.facts)
         moved = self._sweep.scroll(self.host, seen, 480)

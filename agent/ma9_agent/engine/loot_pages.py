@@ -52,6 +52,7 @@ from .evidence import Control, Observation, PageRead, PageSpec, Risk, assess_ris
 from .loot_wallet import page_wallet
 from .gallery_semantics import carousel_slots, enter_control, gallery_context, loot_heading, safe_card_body
 from .loot_menu_proofs import passive_pass_note, ticket_pictogram
+from .menu_evidence import button_risk, hub_ticket_conflict, menu_observation
 from ..vision import AmbiguousTemplate
 from .page_pack import PagePack
 from .resource_pack import ResourceResolver
@@ -288,6 +289,8 @@ def daily_gallery(obs: Observation, *, root: Path | None = None, data_root: Path
     if (obs.frame is None or obs.once(_tabs) >= 3 or "TOUCHDRIVE" in obs.text
             or "俱乐部奖励" in obs.text or "车辆选择" in obs.text or obs.once(_result).confirmed):
         return None
+    if "精选奖励" in obs.text or "每日车辆战利品" in obs.text:
+        obs = obs.once(menu_observation)
     controls: dict[str, Control] = {**_back(obs), **_home(obs, root)}
     images = _loot_images(root, data_root)
     layout = layout_of_frame(obs.frame)
@@ -423,12 +426,21 @@ def loot_hub(obs: Observation, *, root: Path | None = None, data_root: Path | No
              read_line=None) -> PageRead | None:
     """Zero-ticket Daily Car Loot event hub with the bottom-right ``比赛`` or yellow ``自动领取`` button."""
     if (obs.frame is None or obs.once(_tabs) >= 3 or "TOUCHDRIVE" in obs.text
-            or "每日车辆战利品" not in obs.text or "俱乐部奖励" not in obs.text
+            or "每日车辆战利品" not in obs.text or not ("俱乐部奖励" in obs.text or "单人奖励" in obs.text)
             or "红币" in obs.text or "额外图纸" in obs.text or obs.once(_result).confirmed):
         return None
+    obs = obs.once(menu_observation)
     layout = layout_of_frame(obs.frame)
     images = _loot_images(root, data_root)
-    if images is not None:
+    play = obs.button({"比赛"}, (965, 620, 1230, 706), **RIGHT_BOTTOM)
+    heading = obs.word("每日车辆战利品", (20, 55, 680, 212), anchor="stretch")
+    tab = any(obs.word(name, (520, 122, 1275, 282), anchor="right") for name in ("单人奖励", "俱乐部奖励"))
+    semantic = bool(play and heading and tab)
+    unsafe = hub_ticket_conflict(obs, images) or (play and button_risk(obs, play.point))
+    if unsafe:
+        return PageRead(("unconfirmed_cost",), dict(nav_node="daily.loot_hub", cost_unconfirmed=True),
+                        prefer_full_ocr=True)
+    if not semantic and images is not None:
         tall = layout.canvas_height > 730
         dy = layout.extra_height // 2
         rect = _uw_left_bounds(
@@ -443,13 +455,12 @@ def loot_hub(obs: Observation, *, root: Path | None = None, data_root: Path | No
             return None
     rest_rows = _hub_footnote(list(obs.rows), obs.frame, read_line)
     explained = tuple(_removed_rows(obs.rows, rest_rows))
-    play = obs.button({"比赛"}, (965, 620, 1230, 706), **RIGHT_BOTTOM)
-    if play and images is not None and not explained and "购买至尊通行证" in obs.text:
+    if play and images is not None and not explained and "购买" in obs.text:
         if note := passive_pass_note(obs, obs.once(_wallet), read_line):
             explained = (note,)
     auto_claim = None if play is not None else _safe_auto_claim_button(obs, rest_rows)
     controls: dict[str, Control] = {**_back(obs), **_home(obs, root)}
-    if play is not None:
+    if play is not None and assess_risk(obs.rows, obs.frame, explained=explained).level <= Risk.GLYPH:
         controls["选车"] = Control("比赛", play.point, play.size, navigates=True)
     elif auto_claim is not None:
         controls["自动领取"] = auto_claim
@@ -489,8 +500,18 @@ def loot_garage(obs: Observation, *, root: Path | None = None, data_root: Path |
         return None
     if selected_league(obs.frame) is not None or _has_trial_shields(obs.frame):
         return None
+    raw = obs
+    obs = obs.once(menu_observation)
+    if raw is not obs and (selected_league(obs.frame) is not None or _has_trial_shields(obs.frame)):
+        return None
+    if event_menu_warning(obs.frame, obs.rows) or dialog_conflict(obs.rows, obs.frame):
+        return None
+    title = obs.word("车辆选择", (20, 45, 570, 208), anchor="stretch")
+    subtitle = obs.word({"选择参与此赛事的车辆", "选择参与此赛事的车辆。", "选择参与此赛事的车辆."},
+                        (20, 85, 650, 255), anchor="stretch")
+    semantic = bool(title and subtitle and title.y < subtitle.y and abs(title.x-subtitle.x) < 155)
     images = _loot_images(root, data_root)
-    if images is not None:
+    if not semantic and images is not None:
         layout = layout_of_frame(obs.frame)
         dy = layout.extra_height // 2
         rect = _uw_left_bounds(layout, (40, 60, 460 if layout.is_ultrawide else 375, 200 if layout.is_ultrawide else 185 + dy // 2), v_anchor="top")
@@ -498,7 +519,7 @@ def loot_garage(obs: Observation, *, root: Path | None = None, data_root: Path |
         if not match_art(obs.frame, images / "daily_loot", "garage", rect, thr):
             return None
     controls = {**_back(obs), **_home(obs, root)}
-    if not controls:
+    if not controls and not semantic:
         return None
     explained = tuple(_removed_rows(obs.rows, garage_logo_rows(list(obs.rows), obs.frame)))
     return PageRead(("loot_garage",), dict(page_wallet(obs, obs.once(_wallet), read_line), nav_node="loot.garage"),

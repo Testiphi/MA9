@@ -25,6 +25,27 @@ def score_integer(text: str, *, lo: int, hi: int) -> int | None:
     return value if lo <= value <= hi else None
 
 
+def _arrow_ink(patch, coverage):
+    """Find a dark chevron against its own pale surround, even under a warm display filter."""
+    import cv2
+    import numpy as np
+
+    if patch.shape[0] < 48 or patch.shape[1] < 58 or not patch.size:
+        return None
+    gray = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY)
+    light = float(np.median(gray))
+    if (light < 140 or float(np.median(patch[:, :, 0])) < .62*light
+            or (gray >= .83*light).mean() < coverage):
+        return None
+    return gray < .55*light
+
+
+def _narrow_arrow(patch):
+    ink = _arrow_ink(patch, .90)
+    return ink is not None and all(ink[y:y+4, x:x+4].mean() > .20
+                                   for x, y in ((32, 28), (42, 16), (42, 40)))
+
+
 def _ultrawide_back_centroid(canvas, base_x: int) -> tuple[int, int] | None:
     import numpy as np
     from .vision import control_pixels
@@ -32,9 +53,10 @@ def _ultrawide_back_centroid(canvas, base_x: int) -> tuple[int, int] | None:
     if canvas.shape[0] < 60 or base_x < 0 or canvas.shape[1] < base_x + 152:
         return None
     wide = control_pixels(canvas, canvas[:60, base_x + 21:base_x + 152])
-    if (wide.min(axis=2) > 215).mean() <= .88:
+    ink = _arrow_ink(wide, .88)
+    if ink is None:
         return None
-    dark = wide[14:54, 65:105].max(axis=2) < 100
+    dark = ink[14:54, 65:105]
     ys, xs = np.where(dark)
     if not (30 <= len(xs) <= 450):
         return None
@@ -65,9 +87,7 @@ def back_arrow_point(frame, *, with_kind: bool = False):
             if corner.shape[0] < 48 or corner.shape[1] < 58:
                 continue
             c = control_pixels(canvas, corner)
-            if ((c.min(axis=2) > 215).mean() > .90 and all(
-                (c[y:y+4, x:x+4].max(axis=2) < 100).mean() > .20
-                for x, y in ((32, 28), (42, 16), (42, 40)))):
+            if _narrow_arrow(c):
                 pt = (cx0 + 40, 30)
                 return ("narrow", pt) if with_kind else pt
         if layout.is_ultrawide and canvas.shape[0] >= 60:
@@ -82,9 +102,7 @@ def back_arrow_point(frame, *, with_kind: bool = False):
     if corner.shape[0] < 48 or corner.shape[1] < 58:
         return None
     c = control_pixels(None, corner)
-    if ((c.min(axis=2) > 215).mean() > .90 and all(
-        (c[y:y+4, x:x+4].max(axis=2) < 100).mean() > .20
-        for x, y in ((32, 28), (42, 16), (42, 40)))):
+    if _narrow_arrow(c):
         return ("narrow", (40, 30)) if with_kind else (40, 30)
     return None
 
@@ -143,9 +161,9 @@ def home_icon_point(frame, template, *, discovery: bool = False) -> tuple[int, i
         right = min(canvas.shape[1], x + 30)
         bottom = min(canvas.shape[0], 76)
     else:
-        left = x - (42 if discovery else 30)
-        right = x + 30
-        bottom = 60
+        left = x - (42 if discovery else 36)
+        right = x + 34
+        bottom = 66
     peak = best_template_peak(canvas, (left, 0, right, bottom), template, samples.items(), fixed_centers=True)
     if peak is None:
         return None
@@ -156,12 +174,24 @@ def home_icon_point(frame, template, *, discovery: bool = False) -> tuple[int, i
     elif discovery:
         if peak.score < .90 or not left + 23 <= cx <= x + 6 or abs(cy - y) > 5:
             return None
-    elif peak.score < .94 or abs(cx - x) > 2 or abs(cy - y) > 2:
-        return None
+    else:
+        if peak.score < .94 or abs(cx-x) > 8 or abs(cy-y) > 7:
+            return None
+        if abs(cx-x) + abs(cy-y) > 5 and not back_arrow_point(canvas):
+            return None
     l, t, w, h = peak.box
     patch = control_pixels(canvas, canvas[t:t + h, l:l + w])
-    diff = cv2.absdiff(patch, samples[peak.scale]).mean()
-    return (round(cx), round(cy)) if diff < (20 if discovery else 14) else None
+    model = cv2.cvtColor(samples[peak.scale], cv2.COLOR_BGR2GRAY)
+    gray = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY)
+    foreground, surround = gray[model > 190], gray[model < 80]
+    if (not foreground.size or not surround.size or foreground.mean() < 128
+            or foreground.mean() - surround.mean() < .55*foreground.mean()):
+        return None
+    if patch[:, :, 0].max() < 210 and not back_arrow_point(canvas):
+        return None
+    if cv2.matchTemplate(gray, model, cv2.TM_CCOEFF_NORMED).item() < (.89 if discovery else .93):
+        return None
+    return round(cx), round(cy)
 
 
 def home_icon(frame, template, *, discovery: bool = False) -> bool:

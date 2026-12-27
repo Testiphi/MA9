@@ -142,6 +142,29 @@ class ViewportAndDevicePortTests(unittest.TestCase):
                 self.assertEqual(layout.point_to_canvas((1279, 0), "right"), (1599 - max(right, inset_right), 0))
                 self.assertEqual(layout.point_to_canvas((640, 0), "center"), (800 + (left - right) // 2, 0))
 
+    def test_asymmetric_pillars_ignore_short_system_handles_but_not_vertical_content(self):
+        for content, left, right in ((1280, 88, 0), (1280, 0, 140), (1280, 140, 0),
+                                     (1320, 140, 140), (1430, 30, 140), (1280, 88, 88)):
+            with self.subTest(width=content, left=left, right=right):
+                raw = np.full((720, left + content + right, 3), 81, np.uint8)
+                raw[:, :left] = raw[:, left+content:] = 0
+                if left:
+                    raw[338:383, :4] = 150
+                if right:
+                    raw[330:390, -5:-1] = 180
+                canvas, layout = capture_canvas(raw, safe_inset_left=min(56, left), safe_inset_right=min(72, right))
+                self.assertEqual((layout.active_left, layout.active_right), (left, left + content))
+                self.assertEqual(layout.is_ultrawide, content/720 > 16/9+.03)
+                self.assertEqual(layout.point_to_canvas((100, 300), "left"), (left+100, 300))
+                self.assertEqual(layout.point_to_canvas((1180, 300), "right"), (left+content-100, 300))
+                self.assertEqual(layout_of_frame(canvas), layout)
+        raw = np.full((720, 1368, 3), 64, np.uint8)
+        raw[:, :88] = 0
+        raw[358:362, :45] = 150
+        self.assertEqual(detect_pillarbox_span(raw), (88, 1368))
+        raw[100:187, :4] = 90
+        self.assertEqual(detect_pillarbox_span(raw), (0, 1368))
+
     def test_dark_edges_without_a_confirmed_boundary_do_not_contract(self) -> None:
         raw = np.full((720, 1600, 3), 40, np.uint8)
         raw[:, :240] = 0  # Beyond the maximum plausible single-side bar for this aspect.
