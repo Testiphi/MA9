@@ -78,6 +78,7 @@ class PythonBridge(
     private val ocrEngine: RapidOcrEngine?,
     private val inputBackend: InputBackend,
     private val requiresInput: Boolean = true,
+    private val requireMultitouch: Boolean = false,
     private val inputSuspendController: InputChannelSuspendController? = null,
     private val overlayDisplayBoundsProvider: () -> IntArray? = { null },
     private val overlayStealthSetter: (Boolean) -> Unit = {},
@@ -153,7 +154,8 @@ class PythonBridge(
 
         private fun frameBackend(multitouch: Boolean = false): InputBackend? {
             if (!mayInput()) return null
-            return if (inputBackend is DualInputRouter) inputBackend.selectForInput(captureEpoch, multitouch)
+            return if (inputBackend is DualInputRouter) inputBackend.selectForInput(captureEpoch, multitouch || requireMultitouch)
+            else if (requireMultitouch && !inputBackend.supportsMultitouch) null
             else inputBackend
         }
 
@@ -228,6 +230,7 @@ class PythonBridge(
 
         fun isInputReady(): Boolean = !requiresInput ||
             (inputBackend.isReady() && inputSuspendController?.isCurrentlyReady() != false &&
+                (!requireMultitouch || inputBackend.supportsMultitouch) &&
                 EmergencyStopBus.captureEpoch() >= 0L)
 
         fun getSuspendedMillis(): Long = EmergencyStopBus.totalSuspendedMillis()

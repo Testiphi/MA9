@@ -26,7 +26,8 @@ TRACKS = (("花都疾驰", "铁塔飞跃"), ("热带天堂", "地狱谷"), ("季
 STRATEGY = {"tracks": [dict(big=big, small=small) for big, small in TRACKS]}
 TIMES = tuple(20123 + 1000*i for i in range(5))
 PREPARE = dict(event="defense_prepare", mode="race", rounds=1)
-HOLD = dict(event="defense_hold", mode="race", rounds=1, hold_clock="23:44:00", hold_confirmed=True)
+HOLD = dict(event="defense_hold", mode="race", rounds=1, hold_clock="23:44:00", hold_confirmed=True,
+            hold_due="2026-12-27T23:44:00+08:00")
 
 
 def _scene_sample(scene):
@@ -110,7 +111,9 @@ class DefensePageTests(unittest.TestCase):
                 with self.subTest(change=change), self.assertRaises(ValueError):
                     android.options(dict(opts, **change))
         for change in (dict(hold_clock="23:42:59"), dict(hold_confirmed=1), dict(hold_clock="23:45:00"),
-                       dict(hold_confirmed=False), dict(hold_clock=None), dict(hold_confirmed=None)):
+                       dict(hold_confirmed=False), dict(hold_clock=None), dict(hold_confirmed=None),
+                       dict(hold_due=None), dict(hold_due="2026-12-26T23:44:00+08:00"),
+                       dict(hold_due="2026-12-27T23:44:00+09:00"), dict(hold_due="2026-12-27T23:44:01+08:00")):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 android.options(dict(HOLD, **change))
         for change in (dict(hold_confirmed=False), dict(hold_clock="23:44:00")):

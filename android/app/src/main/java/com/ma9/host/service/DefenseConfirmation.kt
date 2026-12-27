@@ -14,6 +14,7 @@ import android.view.WindowManager
 import com.ma9.host.overlay.OverlayTheme
 import com.ma9.host.runtime.GauntletDefensePolicy
 import java.time.Instant
+import java.time.OffsetDateTime
 
 /** Grants one manual Sunday submission only during the foreground service's immediate callback. */
 internal class DefenseConfirmation(private val context: Context) {
@@ -39,7 +40,7 @@ internal class DefenseConfirmation(private val context: Context) {
             context.getSystemService(PowerManager::class.java)?.isInteractive == true &&
             context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == false
 
-    fun ask(request: GauntletDefensePolicy.Request, approved: () -> Unit): Boolean {
+    fun ask(request: GauntletDefensePolicy.Request, approved: (OffsetDateTime) -> Unit): Boolean {
         val now = Instant.now()
         if (!request.hold || showing || Looper.myLooper() != Looper.getMainLooper() ||
             request.issue(now) != null || !ready()) return false
@@ -58,11 +59,13 @@ internal class DefenseConfirmation(private val context: Context) {
                 )
                 .setNegativeButton("取消", null)
                 .setPositiveButton("允许本次进组") { selected, _ ->
-                    if (selected !== dialog) return@setPositiveButton
+                    val currentDialog = dialog ?: return@setPositiveButton
+                    if (selected !== currentDialog) return@setPositiveButton
+                    val focused = currentDialog.window?.decorView?.hasWindowFocus() == true
                     cancel()
                     val current = Instant.now()
-                    if (SystemClock.elapsedRealtime() < deadline && ready() &&
-                        request.issue(current) == null && request.due(current) == due) gate.confirm(request, approved)
+                    if (focused && SystemClock.elapsedRealtime() < deadline && ready() &&
+                        request.issue(current) == null && request.due(current) == due) gate.confirm(request) { approved(due) }
                 }
                 .create()
             candidate.setOnDismissListener { if (dialog === candidate) cancel() }

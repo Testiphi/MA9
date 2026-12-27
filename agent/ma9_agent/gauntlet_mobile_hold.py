@@ -14,7 +14,8 @@ from .gauntlet_budget import Budget
 from .gauntlet_controls import nearby, verified_race_target
 from .gauntlet_daily_fsm import GauntletScreenState as Screen, observe_gauntlet_screen
 from .gauntlet_guard import DailyGuard, Halt, compact, merged
-from .gauntlet_hold import MAX_LATENESS, REVIEW_LEAD, SundayWindow, _receipt, validate_clock
+from .gauntlet_hold import MAX_LATENESS, REVIEW_LEAD, SundayWindow, _receipt
+from .gauntlet_mobile_defense import confirmed_hold_due, defense_options
 from .gauntlet_mobile_ledger import wallet
 from .screen_risk import CRITICAL, PRICE_OR_CONFIRMATION
 from .selection_runtime import frame_of, ocr_roi
@@ -27,25 +28,6 @@ _BAD_RESULT = "防守成绩、赛期或账号状态未确认，已保留当前�
 _PENDING = "本期已有进组操作记录，请在游戏内核对，未重复提交"
 _CHANNEL = "游戏已不在前台或渠道未确认，已停止防守任务"
 _UNCONFIRMED = "未能确认进组结果，请在游戏内核对，勿重复提交"
-_PREPARE_KEYS = frozenset({"event", "mode", "rounds"})
-_HOLD_KEYS = _PREPARE_KEYS | {"hold_confirmed", "hold_clock"}
-
-
-def _request(opts):
-    event, rounds = opts.get("event"), opts.get("rounds")
-    if (event not in (_PREPARE, _HOLD) or opts.get("mode") != "race"
-            or type(rounds) is not int or rounds != 1
-            or not opts.keys() <= (_HOLD_KEYS if event == _HOLD else _PREPARE_KEYS)):
-        raise Halt("仅限单次防守任务，不允许补券、刷新或其他提交选项")
-    if event == _PREPARE:
-        # Only a calendar boundary for saving scores. This branch never schedules a tap.
-        return event, "23:44:59"
-    if opts.get("hold_confirmed") is not True:
-        raise Halt("请在本次启动时确认账号、成绩和进组时间")
-    try:
-        return event, validate_clock(opts.get("hold_clock"))
-    except ValueError as exc:
-        raise Halt("请选择北京时间周日 23:43:00 至 23:44:59 的进组时刻") from exc
 
 
 def _scores(values):
@@ -161,9 +143,16 @@ class MobileDefenseHold:
     def __init__(self, host, opts, strategy, guards_dir, *, clock=None, monotonic=None,
                  capture=frame_of, ocr=ocr_roi, sleep=time.sleep):
         self.host, self.opts, self.strategy = host, opts, strategy
-        self.event, self.clock = _request(opts)
+        try:
+            self.event, _, _ = defense_options(opts)
+        except ValueError as exc:
+            raise Halt("请从悬浮窗单独启动防守，并在本次进组前确认时间和日期") from exc
+        self._approved_options = dict(opts)
+        self.clock = opts["hold_clock"] if self.event == _HOLD else "23:44:59"
         self.window = SundayWindow(self.clock, clock=clock, monotonic=monotonic)
         self._due, self._cutoff = self.window.due, self.window.cutoff
+        if self.event == _HOLD and self._due != confirmed_hold_due(opts):
+            raise Halt("已确认的进组日期与本周不符，请重新确认")
         self._folder = Path(host.storage.data_root) / "config" / "gauntlet-hold" / self.window.key
         self._client = self._saved = self._suspended = None
         self._finished = self._checked = self._launch_checked = False
@@ -177,7 +166,8 @@ class MobileDefenseHold:
         if getattr(getattr(self.host, "port", None), "supports_multitouch", None) is not True:
             raise Halt("请先确认 Shizuku 多指输入已就绪")
         if (getattr(ctx, "basic_cycle", None) is not None or getattr(self.host, "desktop", False)
-                or _request(self.opts) != (self.event, self.clock)
+                or self.opts != self._approved_options or type(self.opts.get("rounds")) is not int
+                or self.event == _HOLD and self.opts.get("hold_confirmed") is not True
                 or (self.window.key, self.window.value, self.window.due, self.window.cutoff)
                 != (self._folder.name, self.clock, self._due, self._cutoff)):
             raise Halt(_BAD_RESULT)

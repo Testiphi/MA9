@@ -29,6 +29,7 @@ import com.ma9.host.overlay.FloatingOverlayController
 import com.ma9.host.overlay.OverlayDiagnosticSummary
 import com.ma9.host.runtime.AssetBundleExtractor
 import com.ma9.host.runtime.EmergencyStopBus
+import com.ma9.host.runtime.GauntletDefensePolicy
 import com.ma9.host.runtime.HostRunState
 import com.ma9.host.runtime.InputChannelSuspendController
 import com.ma9.host.runtime.OverlayConfigStore
@@ -41,6 +42,8 @@ import com.ma9.host.ui.MainActivity
 import org.json.JSONObject
 import java.io.File
 import java.text.SimpleDateFormat
+import java.time.Instant
+import java.time.OffsetDateTime
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
@@ -133,6 +136,8 @@ class Ma9ForegroundService : Service() {
                 "latency_probe" -> "延迟与多指校准"
                 "engine_preview" -> "新引擎预演（零发车）"
                 "gauntlet" -> when {
+                    params?.opt("event") == GauntletDefensePolicy.PREPARE -> "擂台提前跑防守"
+                    params?.opt("event") == GauntletDefensePolicy.HOLD -> "卡擂台"
                     params?.optString("event") == "qualifier" -> "擂台资格赛"
                     mode == "race" -> "擂台（${params?.optInt("rounds", 1)} 券）"
                     else -> "擂台（预演）"
@@ -259,6 +264,7 @@ class Ma9ForegroundService : Service() {
     private val configExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val runningFlag = AtomicBoolean(false)
     private val refillConfirmation by lazy { TicketRefillConfirmation(this) }
+    private val defenseConfirmation by lazy { DefenseConfirmation(this) }
     private val huntAdvice by lazy { HuntAdvice(this) }
     @Volatile private var cycleFinish: AtomicBoolean? = null
     @Volatile private var lastStopReason: String = ""
@@ -280,6 +286,9 @@ class Ma9ForegroundService : Service() {
 
     @Volatile
     private var activeParams: JSONObject = JSONObject()
+
+    private fun defenseActive(): Boolean = activeTaskId == "gauntlet" &&
+        GauntletDefensePolicy.isDefense(activeParams.opt("event"))
 
     @Volatile
     private var activeQueueIndex: Int = 0
@@ -346,7 +355,10 @@ class Ma9ForegroundService : Service() {
                 }
             }
             HostRunState.STOPPING -> {
-                mainHandler.post { refillConfirmation.cancel() }
+                mainHandler.post {
+                    refillConfirmation.cancel()
+                    defenseConfirmation.cancel()
+                }
                 mainHandler.removeCallbacks(inputWatchdogRunnable)
                 captureManager.cancelPendingCapture()
                 runCatching { inputBackend.releaseAll() }
@@ -369,6 +381,9 @@ class Ma9ForegroundService : Service() {
     }
 
     private val shizukuStatusListener: () -> Unit = {
+        if (defenseActive() && !inputBackend.supportsMultitouch) {
+            EmergencyStopBus.triggerStop("擂台 Shizuku 多指输入已中断")
+        }
         if (::inputSuspendController.isInitialized) {
             inputSuspendController.onChannelStateChanged()
         }
@@ -378,7 +393,10 @@ class Ma9ForegroundService : Service() {
         }
     }
 
-    private val a11yConnectionListener: (Boolean) -> Unit = {
+    private val a11yConnectionListener: (Boolean) -> Unit = { connected ->
+        if (!connected && defenseActive()) {
+            EmergencyStopBus.triggerStop("擂台无障碍输入已中断")
+        }
         if (::inputSuspendController.isInitialized) {
             val wasWaiting = EmergencyStopBus.isWaitingForInput()
             inputSuspendController.onChannelStateChanged()
@@ -421,7 +439,10 @@ class Ma9ForegroundService : Service() {
                 }
             },
             onProjectionRevoked = {
-                    mainHandler.post { refillConfirmation.cancel() }
+                mainHandler.post {
+                    refillConfirmation.cancel()
+                    defenseConfirmation.cancel()
+                }
                 if (isProjectionReady) {
                     isProjectionReady = false
                     EmergencyStopBus.triggerStop("projection_revoked")
@@ -710,6 +731,7 @@ class Ma9ForegroundService : Service() {
             }
 
             ACTION_TEMP_HIDE_OVERLAY -> {
+                defenseConfirmation.cancel()
                 if (::overlayController.isInitialized) {
                     overlayController.temporarilyHideForDialog()
                 }
@@ -733,6 +755,7 @@ class Ma9ForegroundService : Service() {
 
             ACTION_EMERGENCY_STOP -> {
                 refillConfirmation.cancel()
+                defenseConfirmation.cancel()
                 EmergencyStopBus.triggerStop("notification_stop")
             }
 
@@ -745,6 +768,10 @@ class Ma9ForegroundService : Service() {
     }
 
     private fun togglePauseOrResume() {
+        if (defenseActive() && EmergencyStopBus.currentState() == HostRunState.RUNNING) {
+            EmergencyStopBus.triggerStop("擂台已停止，请核对进度后重新启动")
+            return
+        }
         when (EmergencyStopBus.currentState()) {
             HostRunState.RUNNING -> EmergencyStopBus.pause("user_pause")
             HostRunState.PAUSED -> {
@@ -794,9 +821,14 @@ class Ma9ForegroundService : Service() {
         fromOverlay: Boolean = false,
         fromTaskPicker: Boolean = fromOverlay,
         confirmed: List<TicketRefillPolicy.Request>? = null,
+        confirmedDue: OffsetDateTime? = null,
     ) {
-        if (refillConfirmation.showing) return
+        if (refillConfirmation.showing || defenseConfirmation.showing) return
         huntAdvice.cancel()
+        val defense = runCatching { GauntletDefensePolicy.request(items, fromOverlay) }.getOrElse {
+            broadcastLog("[擂台] 请在北京时间周末从悬浮窗单独启动防守，卡擂台需重新确认")
+            return
+        }
         val cycleRequest = items.firstOrNull { it.taskId == "basic_cycle" }?.params
         if (cycleRequest != null) {
             val kind = cycleRequest.optString("kind")
@@ -866,6 +898,24 @@ class Ma9ForegroundService : Service() {
             return
         }
         if (confirmed != null && confirmed != grants) return
+        if (defense != null && !inputBackend.supportsMultitouch) {
+            broadcastLog("[擂台] Shizuku 多指输入尚未就绪")
+            return
+        }
+        if (defense?.hold == true) {
+            if (confirmedDue == null) {
+                if (runningFlag.get()) {
+                    broadcastLog("[擂台] 上一任务正在运行，请先停止")
+                    return
+                }
+                if (!defenseConfirmation.ask(defense) { due ->
+                        enqueueQueue(listOf(OverlayConfigStore.QueuedTask("gauntlet", defense.params())),
+                            fromOverlay = true, confirmedDue = due)
+                    }) broadcastLog("[擂台] 无法在前台确认进组，任务未启动")
+                return
+            }
+            if (!defenseConfirmation.consume(defense) || defense.due(Instant.now()) != confirmedDue) return
+        } else if (confirmedDue != null) return
         if (grants.any { it.paid } && confirmed == null) {
             if (runningFlag.get()) {
                 broadcastLog("[补票] 上一任务正在运行，请先停止")
@@ -892,8 +942,8 @@ class Ma9ForegroundService : Service() {
 
         val queueCopy = items.map { OverlayConfigStore.QueuedTask(it.taskId, JSONObject(it.params.toString())) }
         isTaskRunning = true
-        lastQueue = if (cycleRequest == null && !qualifier && !rankClaim && grants.isEmpty()) queueCopy else emptyList()
-        lastTaskId = if (rankClaim) null else if (queueCopy.size == 1) queueCopy[0].taskId else "queue"
+        lastQueue = if (defense == null && cycleRequest == null && !qualifier && !rankClaim && grants.isEmpty()) queueCopy else emptyList()
+        lastTaskId = if (defense != null || rankClaim) null else if (queueCopy.size == 1) queueCopy[0].taskId else "queue"
         lastTaskLabelCache = queueSummaryLabel(queueCopy)
         activeQueueTotal = queueCopy.size
         activeQueueIndex = 1
@@ -993,7 +1043,15 @@ class Ma9ForegroundService : Service() {
                     } else {
                         ocrEngine ?: RapidOcrEngine(sandbox.ocrModelDir).also { ocrEngine = it }
                     }
-                    val params = JSONObject(item.params.toString())
+                    val defenseStep = item.taskId == "gauntlet" && GauntletDefensePolicy.isDefense(item.params.opt("event"))
+                    val params = if (defenseStep) {
+                        val request = checkNotNull(defense)
+                        check(rotation == null && idx == 0 && request.event == item.params.opt("event"))
+                        val now = Instant.now()
+                        request.issue(now)?.let { error(it) }
+                        check(request.due(now) == confirmedDue) { "进组日期已变化，请重新核对后启动" }
+                        request.workerParams(confirmedDue)
+                    } else JSONObject(item.params.toString())
                     if (params.opt("event") == "rank_rewards") {
                         check(rankClaim && rotation == null && QueueResultProof.isRankRewardsRequest(item.taskId, params))
                     }
@@ -1010,6 +1068,7 @@ class Ma9ForegroundService : Service() {
                         ocrEngine = engine,
                         inputBackend = inputBackend,
                         requiresInput = requiresInput,
+                        requireMultitouch = defenseStep,
                         inputSuspendController = inputSuspendController,
                         overlayDisplayBoundsProvider = { overlayController.getOverlayBoundsInDisplay() },
                         overlayStealthSetter = { stealth -> overlayController.setCaptureStealth(stealth) },
@@ -1035,6 +1094,7 @@ class Ma9ForegroundService : Service() {
                     val proof = when {
                         result.opt("task_id") != item.taskId -> false
                         !TicketRefillPolicy.resultMatches(item.taskId, params, report) -> false
+                        defenseStep -> GauntletDefensePolicy.resultMatches(params, report, status)
                         loot != null -> loot.matchesFinal(report)
                         report?.opt("race_in_flight") == true || report?.opt("suspected_start") == true -> false
                         item.taskId == "daily_loot" && params.opt("mode") == "select" ->
@@ -1053,9 +1113,11 @@ class Ma9ForegroundService : Service() {
                         report?.optInt("conflict_detections", 0) ?: 0,
                         report?.opt("race_in_flight"), report?.opt("rounds_settled"),
                     )
-                    val summary = if (!ok && result.opt("ok") != false) {
-                        "任务返回信息不完整或状态异常，停止后续任务"
-                    } else result.optString("summary", status)
+                    val summary = when {
+                        !ok && result.opt("ok") != false && defenseStep -> "防守结果未通过核对，请在游戏内查看，未自动重试"
+                        !ok && result.opt("ok") != false -> "任务返回信息不完整或状态异常，停止后续任务"
+                        else -> result.optString("summary", status)
+                    }
                     val wasStopped = EmergencyStopBus.isStopping() || status == "stopped"
                     if (ok && proof && !wasStopped && item.taskId == "daily_events" &&
                         params.opt("event") == "hunt" && params.opt("mode") == "race") {
@@ -1112,7 +1174,7 @@ class Ma9ForegroundService : Service() {
                         item.taskId in setOf("multiplayer", "gauntlet") && report != null) {
                         when {
                             recovering -> overlayController.recordCompetitiveResult(item.taskId, report)
-                            !qualifier -> QueueResultProof.competitiveStats(item.taskId, report).forEach {
+                            !qualifier && !defenseStep -> QueueResultProof.competitiveStats(item.taskId, report).forEach {
                                 overlayController.recordCompetitiveResult(item.taskId, it)
                             }
                         }
@@ -1162,7 +1224,7 @@ class Ma9ForegroundService : Service() {
                 activeTaskId = null
                 activeQueueIndex = 0
                 activeQueueTotal = 0
-                if (!policy.canReplay || cycleRequest != null || rankClaim || grants.isNotEmpty()) {
+                if (!policy.canReplay || defense != null || cycleRequest != null || rankClaim || grants.isNotEmpty()) {
                     lastQueue = emptyList()
                     lastTaskId = null
                     finalDetail = finalDetail.removeSuffix("· 点↻可重开").trimEnd() + " · 请从任务页重新选择"
@@ -1172,7 +1234,7 @@ class Ma9ForegroundService : Service() {
                 runningFlag.set(false)
                 huntMessage?.let { message ->
                     mainHandler.post {
-                        if (!runningFlag.get() && !refillConfirmation.showing) huntAdvice.show(message)
+                        if (!runningFlag.get() && !refillConfirmation.showing && !defenseConfirmation.showing) huntAdvice.show(message)
                     }
                 }
             }
@@ -1315,6 +1377,7 @@ class Ma9ForegroundService : Service() {
     override fun onDestroy() {
         huntAdvice.close()
         refillConfirmation.cancel()
+        defenseConfirmation.cancel()
         mainHandler.removeCallbacks(inputWatchdogRunnable)
         if (::inputSuspendController.isInitialized) {
             inputSuspendController.endRun()

@@ -20,15 +20,27 @@ from .viewport import action_layout, capture_overlay
 DEFENSE_EVENTS = ("defense_prepare", "defense_hold")
 
 
+def confirmed_hold_due(opts):
+    clock = validate_clock(opts.get("hold_clock"))
+    reported = opts.get("hold_due")
+    if not isinstance(reported, str) or len(reported) != 25:
+        raise ValueError("本次定时进组需要确认北京时间和日期")
+    due = datetime.fromisoformat(reported)
+    if (due.weekday() != 6 or due.tzinfo != BEIJING
+            or due.strftime("%H:%M:%S") != clock or due.isoformat(timespec="seconds") != reported):
+        raise ValueError("本次定时进组的北京时间或日期不符")
+    return due
+
+
 def defense_options(opts):
     """No inherited queue, ticket, retry, submission or implicit time permissions."""
     event = opts.get("event")
     keys = {"event", "mode", "rounds"}
     if event == "defense_hold":
-        keys.update(("hold_clock", "hold_confirmed"))
+        keys.update(("hold_clock", "hold_confirmed", "hold_due"))
         if opts.get("hold_confirmed") is not True:
             raise ValueError("本次定时进组需要单独确认")
-        validate_clock(opts.get("hold_clock"))
+        confirmed_hold_due(opts)
     if (event not in DEFENSE_EVENTS or set(opts) != keys or opts.get("mode") != "race"
             or type(opts.get("rounds")) is not int or opts["rounds"] != 1):
         raise ValueError("擂台防守只能手动单独运行一次")

@@ -19,9 +19,7 @@ class GauntletDefensePolicyTest {
     private val prepare = Request(Policy.PREPARE)
     private val hold = Request(Policy.HOLD, "23:44:00")
 
-    private fun params(request: Request) = request.params().also {
-        if (request.hold) it.put("hold_confirmed", true)
-    }
+    private fun params(request: Request) = request.workerParams(request.due(saturday))
 
     private fun report(request: Request, reused: Boolean = false, skipped: Boolean = false): JSONObject {
         val prepared = !skipped && !reused
@@ -78,7 +76,7 @@ class GauntletDefensePolicyTest {
                 "mode" to "preview", "rounds" to 2, "rounds" to -1, "rounds" to "1", "rounds" to 1.0,
                 "hold_confirmed" to true, "hold_confirmed" to false, "hold_confirmed" to JSONObject.NULL,
                 "allow_submit_qualification" to true, "refresh" to true, "run_limit" to "1",
-                "account_conflict_policy" to "30m", "ticket_refill" to JSONObject(),
+                "account_conflict_policy" to "30m", "ticket_refill" to JSONObject(), "hold_due" to "2026-12-27T23:44:00+08:00",
             )) refused(QueuedTask("gauntlet", req.params().put(key, value)))
         }
         refused(QueuedTask("gauntlet", prepare.params().put("hold_clock", "23:44:00")))
@@ -198,6 +196,7 @@ class GauntletDefensePolicyTest {
             "screen" to "ranked_lobby", "hold_due" to "2026-12-27T23:44:00+08:00",
         )) assertFalse(key, accepted(prepare, report(prepare).put(key, value)))
         assertFalse(Policy.resultMatches(hold.params(), report(hold), "completed", after))
+        assertFalse(Policy.resultMatches(params(hold).apply { remove("hold_due") }, report(hold), "completed", after))
         assertFalse(Policy.resultMatches(params(prepare).put("hold_confirmed", true), report(prepare), "completed", after))
         for (bad in listOf("true", 1, false)) {
             assertFalse(Policy.resultMatches(params(hold).put("hold_confirmed", bad), report(hold), "completed", after))
@@ -231,5 +230,10 @@ class GauntletDefensePolicyTest {
         assertFalse(accepted(hold, report(hold).put("hold_due", "2026-12-27T23:44:01+08:00")))
         assertFalse(accepted(hold, report(hold).put("hold_due", "2026-12-26T23:44:00+08:00")
             .put("attempted_at", "2026-12-26T23:44:00.123456+08:00")))
+        val nextWeek = report(hold).put("hold_due", "2027-01-03T23:44:00+08:00")
+            .put("attempted_at", "2027-01-03T23:44:00.123456+08:00")
+        assertFalse(Policy.resultMatches(params(hold), nextWeek, "completed", after.plusSeconds(7 * 86_400L)))
+        assertTrue(Policy.resultMatches(hold.workerParams(hold.due(saturday.plusSeconds(7 * 86_400L))),
+            nextWeek, "completed", after.plusSeconds(7 * 86_400L)))
     }
 }

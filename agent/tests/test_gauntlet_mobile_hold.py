@@ -23,7 +23,8 @@ SUNDAY = datetime(2026, 12, 27, 23, 43, 37, tzinfo=BEIJING)
 TIMES = (20123, 21123, 22123, 23123, 24123)
 CLIENT, OTHER = tuple(CHANNEL_BY_PACKAGE)[:2]
 PREPARE = dict(event="defense_prepare", mode="race", rounds=1)
-HOLD = dict(event="defense_hold", mode="race", rounds=1, hold_clock="23:43:37", hold_confirmed=True)
+HOLD = dict(event="defense_hold", mode="race", rounds=1, hold_clock="23:43:37", hold_confirmed=True,
+            hold_due=SUNDAY.isoformat())
 
 
 class Phone:
@@ -198,18 +199,23 @@ class MobileHoldTests(unittest.TestCase):
         original = Phone(root, opts=PREPARE)
         original.run()
         before = (original.week / "held.json").read_bytes()
-        next_week = Phone(root, at=SUNDAY+timedelta(days=7, seconds=-30))
+        next_due = SUNDAY + timedelta(days=7)
+        next_at = next_due - timedelta(seconds=30)
+        with self.assertRaisesRegex(Halt, "与本周不符"):
+            Phone(root, at=next_at)
+        new_approval = dict(HOLD, hold_due=next_due.isoformat())
+        next_week = Phone(root, at=next_at, opts=new_approval)
         self.assertIsNone(next_week.hold.preflight())
         new = original.week.parent / "20270103"
         new.mkdir()
         (new / "held.json").write_bytes(before)
         with self.assertRaises(Halt):
-            Phone(root, at=next_week.wall).hold.preflight()
+            Phone(root, at=next_week.wall, opts=new_approval).hold.preflight()
         self.assertFalse(original.taps or next_week.taps)
 
     def test_only_weekend_and_safe_new_series_lead(self):
         for day in (2, 3, 4, 5, 6, -1):
-            phone = Phone(self.root(), at=SUNDAY-timedelta(days=day))
+            phone = Phone(self.root(), at=SUNDAY-timedelta(days=day), opts=PREPARE)
             with self.assertRaises(Halt):
                 phone.hold.preflight()
         for seconds, allowed in ((901, True), (900, True), (899, False), (10, False)):
@@ -227,7 +233,8 @@ class MobileHoldTests(unittest.TestCase):
                                              (43, 37, 4.64, True), (43, 37, 4.641, False), (43, 37, 6, False)):
             due = SUNDAY.replace(minute=minute, second=sec)
             at = (due + timedelta(seconds=offset)).astimezone(timezone(timedelta(hours=9)))
-            phone = Phone(self.root(), opts=dict(HOLD, hold_clock=due.strftime("%H:%M:%S")), at=at)
+            phone = Phone(self.root(), opts=dict(HOLD, hold_clock=due.strftime("%H:%M:%S"),
+                                                hold_due=due.isoformat()), at=at)
             with self.subTest(minute=minute, sec=sec, offset=offset):
                 if expected:
                     phone.run()

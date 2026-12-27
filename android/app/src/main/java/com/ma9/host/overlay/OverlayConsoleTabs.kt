@@ -742,19 +742,8 @@ internal class OverlayConsoleTabs(
                         onClick = { actions.onRunSingleTask("daily_events", config.dailySettlementParams(selected)) },
                     ), 0)
                 }
-                if (slot.taskId == "gauntlet") {
-                    host.addView(OverlayWidgets.makeButton(
-                        context = context, label = "资格赛 · 留在结果页",
-                        bgHex = OverlayTheme.BTN_SECONDARY, pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
-                        fgHex = OverlayTheme.ACCENT_SKY, heightDp = 32f, hPadDp = 10f, textSizeSp = 11.5f,
-                        onClick = {
-                            val qualifier = config.buildParamsFor("gauntlet").apply { remove("run_limit") }
-                            actions.onRunSingleTask("gauntlet", qualifier.put("event", "qualifier")
-                                .put("mode", "race").put("rounds", 1))
-                        },
-                    ))
-                }
                 host.addView(lane)
+                if (slot.taskId == "gauntlet") addGauntletDefenseControls(host, actions)
                 if (rewardPanel != null) {
                     OverlayCycleHelper.appendMultiplayerCycleSection(
                         context = context,

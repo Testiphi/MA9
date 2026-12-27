@@ -41,6 +41,16 @@ internal object GauntletDefensePolicy {
         fun params(): JSONObject = JSONObject().put("event", event).put("mode", "race").put("rounds", 1)
             .also { if (hold) it.put("hold_clock", holdClock) }
 
+        fun workerParams(confirmedDue: OffsetDateTime?): JSONObject = params().also {
+            require(hold == (confirmedDue != null))
+            if (confirmedDue != null) {
+                require(confirmedDue.offset == beijing && confirmedDue.dayOfWeek == DayOfWeek.SUNDAY &&
+                    confirmedDue.toLocalTime() == LocalTime.parse(holdClock))
+                it.put("hold_confirmed", true)
+                it.put("hold_due", "${confirmedDue.toLocalDate()}T${holdClock}+08:00")
+            }
+        }
+
         fun due(now: Instant): OffsetDateTime? {
             val clock = holdClock ?: return null
             val sunday = now.atOffset(beijing).toLocalDate().with(TemporalAdjusters.nextOrSame(DayOfWeek.SUNDAY))
@@ -48,9 +58,11 @@ internal object GauntletDefensePolicy {
         }
 
         fun issue(now: Instant): String? {
-            val day = now.atOffset(beijing).dayOfWeek
+            val local = now.atOffset(beijing)
+            val day = local.dayOfWeek
             if (day != DayOfWeek.SATURDAY && day != DayOfWeek.SUNDAY) return "请在北京时间周六或周日启动防守"
             if (hold && !now.isBefore(checkNotNull(due(now)).toInstant())) return "所选进组时间已过，请重新选择"
+            if (!hold && day == DayOfWeek.SUNDAY && !local.toLocalTime().isBefore(holdEnd)) return "本周防守时间已过"
             return null
         }
     }
@@ -64,7 +76,7 @@ internal object GauntletDefensePolicy {
         if (items.none { item ->
                 val p = item.params
                 (p.opt("event") as? String)?.startsWith("defense_") == true ||
-                    p.has("hold_clock") || p.has("hold_confirmed")
+                    p.has("hold_clock") || p.has("hold_confirmed") || p.has("hold_due")
             }) return null
         require(fromOverlay && items.size == 1 && items[0].taskId == "gauntlet")
         val request = checkNotNull(parse(items[0].params, worker = false))
@@ -78,8 +90,12 @@ internal object GauntletDefensePolicy {
             PREPARE -> if (params.length() == 3) Request(PREPARE) else null
             HOLD -> {
                 val time = params.opt("hold_clock") as? String ?: return null
-                if (!clockFormat.matches(time) || params.length() != (if (worker) 5 else 4) ||
-                    (worker && params.opt("hold_confirmed") != true)) return null
+                if (!clockFormat.matches(time) || params.length() != (if (worker) 6 else 4)) return null
+                if (worker) {
+                    val due = timestamp(params, "hold_due") ?: return null
+                    if (params.opt("hold_confirmed") != true || due.dayOfWeek != DayOfWeek.SUNDAY ||
+                        params.opt("hold_due") != "${due.toLocalDate()}T${time}+08:00") return null
+                }
                 Request(HOLD, time)
             }
             else -> null
@@ -158,7 +174,8 @@ internal object GauntletDefensePolicy {
         return report.opt("attempted") == true && report.opt("submitted") == true &&
             report.opt("hold_screen") == false && report.opt("phase") == "stop_daily_done" &&
             report.opt("reason") == "ranked_lobby_observed" && report.opt("screen") == "ranked_lobby" &&
-            report.opt("receipt") == "ranked_lobby" && validWindow(request, report, checkedAt)
+            report.opt("receipt") == "ranked_lobby" && report.opt("hold_due") == params.opt("hold_due") &&
+            validWindow(request, report, checkedAt)
     }
 
     private fun walletSafe(report: JSONObject): Boolean {
