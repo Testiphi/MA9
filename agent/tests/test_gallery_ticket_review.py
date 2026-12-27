@@ -86,7 +86,7 @@ class GalleryTicketReviewTests(unittest.TestCase):
                                    port.tap, None)
             initial = port.gateway.look()
             self.assertEqual(initial.risk.level, Risk.OFFER)
-            self.assertTrue(can_scroll_gallery(initial, port.read_line))
+            self.assertFalse(can_scroll_gallery(initial, port.read_line))  # Dimmed background needs review.
             outcome = preview_loot_from_trial(port, initial, [])
             if not outcome:
                 port.tap.assert_not_called()
@@ -119,7 +119,7 @@ class GalleryTicketReviewTests(unittest.TestCase):
             result = check(b)
             self.assertIsNotNone(result)
             self.assertEqual(result.risk.level, Risk.OFFER)
-            self.assertTrue(can_scroll_gallery(result, line))
+            self.assertFalse(can_scroll_gallery(result, line))
             self.assertIsNone(check(b, reader=lambda f, box: [row("购买准备", box)]))
             self.assertIsNone(check(replace(b, at=99.)))
             self.assertIsNone(check(replace(b, ocr_reused=True)))

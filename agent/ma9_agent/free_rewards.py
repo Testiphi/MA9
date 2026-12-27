@@ -10,7 +10,7 @@ Safely inspects and claims:
 4. Legend Pass free-tier rewards via bottom-right gold-yellow ``全部领取`` (strictly ignoring
    left ``获取`` and mid-row ``购买级别``).
 
-Every tap requires two-frame stationary confirmation and non-decreasing ``(blue_tokens, coins)``.
+Taps require a stationary control on two frames. Top-bar balances are display samples only.
 """
 from __future__ import annotations
 
@@ -115,7 +115,7 @@ def settle_rewards(explorer, expected, *, source, archive, treasure=False, allow
             previous = None
             if handoff and obs.node_id not in ("reward.reveal", "unknown"):
                 return obs
-            if on_target and not busy and not banner and (treasure or obs.balances is not None):
+            if on_target and not busy and not banner:
                 min_wait = (7 if on_board else 4) if treasure else 3
                 if left_origin or step >= min_wait:
                     return obs

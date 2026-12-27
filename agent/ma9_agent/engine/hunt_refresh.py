@@ -115,17 +115,12 @@ def _check_receipt(port, title, previous, board):
         raise _Incomplete("missing_round")
     entry, rec = host.ledger.entries[latest], port.reconciliations[-1]
     facts = entry.facts
-    before, after = (rec.blue_before, rec.coins_before), (rec.blue_after, rec.coins_after)
     if (entry.phase != BOOKED or entry.job != port.mode_key or entry.id != latest
             or facts.get("session") != board.session or facts.get("event_identity") != title
             or facts.get("delivered") is not True or rec.ok is not True or rec.mode != port.mode_key
             or type(rec.ticket_cost) is not int or rec.ticket_cost not in (1, 2) or facts.get("price") != rec.ticket_cost
-            or type(rec.tickets_before) is not int or facts.get("tickets") != rec.tickets_before
-            or any(type(n) is not int or n < 0 for n in (*before, *after))
-            or tuple(facts.get("before") or ()) != before or tuple(facts.get("after") or ()) != after
-            or after != host.gateway.purse.known):
+            or type(rec.tickets_before) is not int or facts.get("tickets") != rec.tickets_before):
         raise _Incomplete("receipt_disagrees")
-    return after
 
 
 def _wide_plan(seen, view, layout, direction):
@@ -159,10 +154,10 @@ def _wide_plan(seen, view, layout, direction):
 
 
 class _Refresh(_Sweep):
-    """Every frame still goes through the full hunt hub, wallet and motion checks."""
+    """Fresh hunt hub and motion checks do not depend on the optional wallet OCR."""
 
-    def __init__(self, port, board, after):
-        super().__init__(port, board.title, layout=board.layout, balance=after, last_seq=port.host.observer.seq)
+    def __init__(self, port, board):
+        super().__init__(port, board.title, layout=board.layout, last_seq=port.host.observer.seq)
         self.board = board
         self.fresh = {}
 
@@ -232,8 +227,8 @@ def refresh_hunt_board(port: DailyEventHost, title: str,
     port._hunt_refresh_board = None
     host, task = port.host, None
     try:
-        after = _check_receipt(port, title, previous_cards, board)
-        task = _Refresh(port, board, after)
+        _check_receipt(port, title, previous_cards, board)
+        task = _Refresh(port, board)
         cards = task.read()
         _save(port, title, cards, task.layout)
         host.journal("hunt_refresh", complete=True, cards=len(cards), drags=task.drags)

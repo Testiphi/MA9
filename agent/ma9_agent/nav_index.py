@@ -10,7 +10,7 @@ Provides:
    recording open rotating events (Season sidebar cards, Daily gallery cards, Shop free-pack
    yellow-badge tabs, Club status) and verified transition latencies without personal data.
 4. Bounded, zero-spend guided/random game explorer (``NavExplorer``) that walks the UI
-   safely with two-frame stationary confirmation and strict balance non-decrease checks.
+   safely with two-frame stationary confirmation and local purchase checks.
 """
 from __future__ import annotations
 
@@ -194,7 +194,7 @@ def _separate_shop_price(frame, row, point):
     if confidence(row) < .90 or not re.fullmatch(r"购买商品包[¥￥][0-9]+(?:[.][0-9]{2})?", label):
         return False
     pt = _box_center(row.get("box"), frame)
-    if not pt or abs(point[0]-pt[0]) <= 260 or abs(point[1]-pt[1]) <= 120:
+    if not pt or abs(point[0]-pt[0]) <= 260:
         return False
     x, y = map(round, pt)
     scale = max(1.0, layout_of_frame(frame).active_width / 1280.0)
@@ -223,8 +223,15 @@ def control_allowed(frame, rows, point, *, pad_x=70, pad_y=26, shop_grid=False, 
         return False
     raw = spend_text(rows, frame=frame)
     text = merged(rows)
-    if (CRITICAL.search(raw) or CRITICAL.search(text) or PRICE_OR_CONFIRMATION.search(raw)
-            or PRICE_OR_CONFIRMATION.search(text) or is_forbidden_purchase_visual(frame)):
+    if CRITICAL.search(raw) or CRITICAL.search(text) or is_forbidden_purchase_visual(frame):
+        return False
+    if shop_grid or shop_exit:
+        from .engine.evidence import Observation
+        from .engine.menu_evidence import button_risk, navigation_modal
+        obs = Observation(0, 0., frame, tuple(rows))
+        if (button_risk(obs, point) if shop_grid else navigation_modal(obs)):
+            return False
+    elif PRICE_OR_CONFIRMATION.search(raw) or PRICE_OR_CONFIRMATION.search(text):
         return False
     # On a store grid the free reward and the paid offer are separate controls.
     # Every price vetoes the page unless its own, distant paid tile is fully verified.
@@ -1808,18 +1815,7 @@ class NavExplorer:
 
             self.store.record_observation(obs)
             raise AccountConflictInterruption("concurrent_login_detected")
-        if obs.balances is not None:
-            if self.floor_balances is None:
-                self.floor_balances = obs.balances
-            else:
-                if obs.balances[0] < self.floor_balances[0] or obs.balances[1] < self.floor_balances[1]:
-                    raise RuntimeError(
-                        f"nav_balance_decreased: {self.floor_balances} -> {obs.balances}"
-                    )
-                self.floor_balances = (
-                    max(self.floor_balances[0], obs.balances[0]),
-                    max(self.floor_balances[1], obs.balances[1]),
-                )
+        self.floor_balances = obs.balances
         self.store.record_observation(obs)
         cur_port_epoch = getattr(self.port, "action_epoch", None)
         if cur_port_epoch is not None:

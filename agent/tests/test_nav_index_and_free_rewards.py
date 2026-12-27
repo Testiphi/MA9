@@ -144,13 +144,25 @@ class NavIndexAndFreeRewardsTests(unittest.TestCase):
             self.assertAlmostEqual(mfree[0], 624, delta=12)
             self.assertAlmostEqual(mfree[1], 646, delta=12)
 
-    def test_nav_explorer_vetoes_balance_decrease_and_persists_index(self) -> None:
+    def test_settle_leaves_a_stable_shop_without_waiting_for_missing_balances(self):
+        from unittest.mock import Mock
+        from ma9_agent.free_rewards import settle_rewards
+        from ma9_agent.nav_index import ScreenObservation
+        obs = ScreenObservation("shop.packs", balances=None)
+        explorer = Mock(port=object())
+        explorer.stop_check.return_value = False
+        explorer.observe.return_value = (np.full((720, 1280, 3), 65, np.uint8), [], obs)
+        self.assertIs(settle_rewards(explorer, "shop.packs", source="shop", archive=None), obs)
+        self.assertEqual(explorer.observe.call_count, 4)
+        explorer.tap_canvas.assert_not_called()
+
+    def test_nav_explorer_displays_current_balance_without_a_high_water_mark(self) -> None:
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "data/generated").mkdir(parents=True)
             (root / "data/generated/vehicle_catalog.json").write_text('{"vehicles":[]}', encoding="utf-8")
 
-            frames_balances = [(39060, 22062648), (39055, 22062648)]
+            frames_balances = [(42094, 22062648), (48094, 22062648), (42094, 2206264), (42094, 22062648)]
             idx = 0
 
             def cap():
@@ -174,9 +186,10 @@ class NavIndexAndFreeRewardsTests(unittest.TestCase):
 
             port = CallableDevicePort(capture_fn=cap, ocr_fn=lambda img, _roi: ocr(img), sleep_fn=lambda _: None)
             explorer = NavExplorer(port, root)
-            explorer.observe()
-            with self.assertRaisesRegex(RuntimeError, "nav_balance_decreased"):
-                explorer.observe()
+            for expected in frames_balances:
+                observation = explorer.observe()[2]
+                self.assertEqual(explorer.floor_balances, expected)
+                self.assertEqual(observation.balances, expected)
 
             store = NavIndexStore(root)
             store.record_transition("home.multiplayer", "switch_tab:home.club", "home.club", 1200)
@@ -353,6 +366,13 @@ class NavIndexAndFreeRewardsTests(unittest.TestCase):
         picked = free_pack(f, rows, obs, "狂飙寻宝", ("卡牌包", "狂飙寻宝", "特殊赛事", "多人游戏"))
         self.assertIsNotNone(picked)
         self.assertEqual(picked.point, (fx, fy))
+        side = f.copy()
+        side[fy-25:fy+25, px-120:px+120] = (18, 235, 176)
+        same_row = rows[:-1] + [_row(px-114, fy-16, 228, 32, "购买商品包¥68"),
+                               _row(334, 180, 110, 28, "兑换"), _row(435, 100, 90, 24, "广告")]
+        self.assertEqual(free_pack(side, same_row, obs, "狂飙寻宝", ("狂飙寻宝",)).point, (fx, fy))
+        self.assertFalse(control_allowed(side, same_row, (px, fy), shop_grid=True))
+        self.assertFalse(control_allowed(side, same_row+[_row(fx, fy, 33, 16, "兑换")], (fx, fy), shop_grid=True))
         self.assertFalse(control_allowed(f, rows, (px, py), shop_grid=True))
         self.assertFalse(control_allowed(f, rows, (px, py - 210), shop_grid=True))
         self.assertFalse(control_allowed(f, rows, (fx, fy)))  # Without shop_grid=True, money still vetoes

@@ -1,10 +1,10 @@
-"""Recheck only a clipped countdown for a scroll. Keep the original risk for taps."""
+"""Check the actual swipe lane and dialog geometry. A swipe never grants a tap."""
 from dataclasses import dataclass
 
 import cv2
 import numpy as np
 
-from ..screen_risk import dialog_conflict, event_menu_warning
+from ..screen_risk import CRITICAL, dialog_conflict, event_menu_warning
 from ..viewport import layout_of_frame
 from .canvas_gestures import swipe_canvas
 from ..daily_event_screen import clipped_day_strip
@@ -15,27 +15,25 @@ from .gallery_ticket import reviewed_scroll
 def can_scroll_gallery(seen, read_line) -> bool:
     if seen.page != "daily_gallery" or seen.facts.get("guide"):
         return False
-    if (seen.obs.frame is None or event_menu_warning(seen.obs.frame, seen.obs.rows)
-            or dialog_conflict(seen.obs.rows, seen.obs.frame)):
-        return False
-    if seen.risk.level <= Risk.GLYPH:
-        return True
-    # A carousel swipe neither selects an item nor accepts a purchase.
-    # Keep dialog, overlay and input-lane checks independent of descriptive copy.
-    if (seen.facts.get("nav_node") == "daily.gallery" and seen.risk.level <= Risk.OFFER
-            and set(seen.risk.words) <= {"蓝币", "购买"}):
-        from .gallery_semantics import carousel_slots
-        from .menu_evidence import navigation_modal
-        from ..viewport import capture_overlay
+    from ..popup_vision import is_modal_top_bar_dimmed
+    from ..viewport import action_layout, capture_overlay
+    from .evidence import purchase_visual
+    from .menu_evidence import _two_buttons
 
-        frame = seen.obs.frame
-        layout = layout_of_frame(frame)
-        cover = capture_overlay(frame)
-        x0, y = layout.point_to_canvas((280, 585), "center", v_anchor="bottom")
-        x1, _ = layout.point_to_canvas((1000, 585), "center", v_anchor="bottom")
-        if (len(carousel_slots(seen.obs)) >= 2 and not seen.obs.once(navigation_modal)
-                and not (cover and cover[0] < x1+26 and cover[2] > x0-26 and cover[1] < y+26 and cover[3] > y-26)):
-            return True
+    frame = seen.obs.frame
+    layout = action_layout(frame) if frame is not None else None
+    if (not layout or purchase_visual(frame) or _two_buttons(frame, layout) or CRITICAL.search(seen.obs.text)
+            or getattr(getattr(seen, "spec", None), "modal", False) or getattr(getattr(seen, "spec", None), "hazard", False)):
+        return False
+    cover = capture_overlay(frame)
+    x0, y = layout.point_to_canvas((280, 585), "center", v_anchor="bottom")
+    x1, _ = layout.point_to_canvas((1000, 585), "center", v_anchor="bottom")
+    if cover and cover[0] < x1+26 and cover[2] > x0-26 and cover[1] < y+26 and cover[3] > y-26:
+        return False
+    if seen.risk.level <= Risk.OFFER and not is_modal_top_bar_dimmed(frame, bgr=True):
+        return True
+    if event_menu_warning(frame, seen.obs.rows) or dialog_conflict(seen.obs.rows, frame):
+        return False
     if (seen.risk.level != Risk.OFFER or seen.facts.get("nav_node") != "daily.gallery"
             or not callable(read_line) or seen.obs.frame is None):
         return False

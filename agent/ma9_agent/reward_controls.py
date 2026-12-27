@@ -121,7 +121,8 @@ def reward_control(frame, rows, obs, *, allow_pack=False):
         point = obs.discovered.get("modal_free_point")
         title = obs.discovered.get("pack_title")
         label = _label(frame, rows, rect, min_hits=3)
-        if point and label == "免费" and is_strictly_safe_free_label(label):
+        if (point and label == "免费" and is_strictly_safe_free_label(label)
+                and not any("购买商品包" in compact(r.get("text")) for r in rows)):
             return checked(frame, rows, obs, "pack", point, title, radius=(160, 50))
         # No guessed X. A cooldown or priced preview may only be dismissed at a visible X.
         return checked(frame, rows, obs, "close", obs.modal_close_x, title)

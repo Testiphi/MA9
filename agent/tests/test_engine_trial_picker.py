@@ -142,6 +142,8 @@ class TrialPolicyPureTests(unittest.TestCase):
         self.assertTrue(_trial_availability("未排名", result, [(dry,), (dry,)]).wait_eligible)
         self.assertTrue(_trial_availability("未知", result, [(dry,), (dry,)]).stop_for_review)
         result.summary = replace(scan, swept_to_end=False)
+        self.assertTrue(_trial_availability("小白", result, [(dry,), (dry,)]).switch_item_eligible)
+        result.summary = replace(result.summary, at_right_edge=False)
         self.assertTrue(_trial_availability("小白", result, [(dry,), (dry,)]).stop_for_review)
 
     def _cand(self, vid: str, score: int, max_score: int, tier: str, fuel: int = 4, *,

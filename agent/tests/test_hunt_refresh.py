@@ -142,6 +142,15 @@ class HuntRefreshTests(TestCase):
         self.assertEqual([card.done for card in cards], [0, 0, 0])
         self.assertEqual(rig.swipes, [])
 
+    def test_refresh_keeps_race_identity_when_the_wallet_or_ticket_total_is_missing(self):
+        rig = self.rig()
+        rig.reconciliations[-1] = replace(rig.reconciliations[-1], blue_after=None, coins_before=None,
+                                          coins_after=14, tickets_after=None, reason="wallet_unobserved")
+        rig.purse.check((10, 50))
+        cards, complete = rig.refresh()
+        self.assertTrue(complete, rig.events)
+        self.assertEqual(len(cards), len(rig.goals))
+
     def test_dynamic_unknown_or_mixed_event_invalidates_the_entire_read(self):
         for index, changes in ((0, dict(done=None)), (0, dict(total=7)), (0, dict(car="Different")),
                                (0, dict(kind="unknown")), (3, dict(target_ms=37001)), (6, dict(met=None)),

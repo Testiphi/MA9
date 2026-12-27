@@ -111,6 +111,53 @@ class NavigationScopeTests(TestCase):
             self.assertFalse(atlas[y+80-t:y+90-t, x+750-l:x+780-l].any())
         np.testing.assert_array_equal(frame, original)
 
+    def test_bright_banner_text_is_local_but_purchase_and_credential_dialogs_are_not(self):
+        from ma9_agent.engine.menu_evidence import button_risk, navigation_modal
+        bright = self.frame.copy()
+        bright[:58] = 240
+        for label in ("广告", "兑换", "登录", "重试", "观看广告可领取额外奖励"):
+            far = word(label, 280, 322, 200)
+            near = word(label, 1380, 625, 110)
+            obs = Observation(4, 1., bright, (far,))
+            self.assertFalse(navigation_modal(obs), label)
+            self.assertFalse(button_risk(obs, (1442, 644)), label)
+            self.assertTrue(button_risk(replace(obs, rows=(near,)), (1442, 644)), label)
+            self.assertTrue(navigation_modal(replace(obs, frame=self.frame)), label)
+        for label in ("确认购买", "购买商品包", "支付", "异地登录", "重新登录", "是否充值"):
+            self.assertTrue(navigation_modal(Observation(4, 1., bright, (word(label, 666, 333),))), label)
+
+    def test_flat_shop_grid_retains_paid_neighbors_and_checks_only_the_free_face(self):
+        from ma9_agent.engine.menu_evidence import button_risk, navigation_modal
+        frame = self.frame.copy()
+        frame[:60] = 236
+        frame[421:487, 586:829] = (15, 180, 220)
+        tabs = tuple(word(t, 45, 125+70*i, 125) for i, t in enumerate(("卡牌包", "传奇商店", "货币")))
+        rows = (*tabs, word("免费", 674, 438, 64), word("购买商品包¥68", 1120, 438, 188))
+        grid = Observation(5, .3, frame, rows)
+        self.assertFalse(navigation_modal(grid))
+        self.assertFalse(button_risk(grid, (706, 453)))
+        self.assertTrue(button_risk(grid, (1214, 453)))
+        for label in ("购买商品包", "确认付款", "此包内可能包含的物品"):
+            self.assertTrue(navigation_modal(replace(grid, rows=(*rows, word(label, 673, 143, 160)))), label)
+        for label in ("6", "¥", "蓝币", "立即购买", "支付"):
+            self.assertTrue(button_risk(replace(grid, rows=(*rows, word(label, 733, 440))), (706, 453)))
+
+    def test_bright_gallery_swipe_ignores_background_offers_but_not_an_overlay_on_the_lane(self):
+        from ma9_agent.engine.gallery_navigation import can_scroll_gallery
+        from ma9_agent.engine.evidence import PageRead, Sighting, assess_risk
+        for label in ("礼包", "商城", "解锁", "代币", "购买", "广告", "兑换", "登录", "重试"):
+            frame = self.frame.copy()
+            frame[:60] = 237
+            obs = Observation(1, .1, frame, (word(label, 470, 262),))
+            seen = Sighting(obs, "daily_gallery", PageRead(facts={"nav_node": "daily.gallery"}),
+                            risk=assess_risk(obs.rows, frame))
+            self.assertTrue(can_scroll_gallery(seen, None), label)
+            covered = bind_capture(frame.copy(), overlay=(650, 556, 820, 612))
+            self.assertFalse(can_scroll_gallery(replace(seen, obs=replace(obs, frame=covered)), None))
+            frame[477:555, 341:665] = 246
+            frame[477:555, 886:1210] = (20, 239, 188)
+            self.assertFalse(can_scroll_gallery(seen, None))
+
     def test_partial_wallet_gets_exactly_one_full_read_of_the_same_capture(self):
         def page(obs):
             return PageRead((), {"ready": True, "coins": 1200, "blue_tokens": 5 if obs.rows else None},

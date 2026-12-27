@@ -30,15 +30,15 @@ class ContinueAfterMilestoneTests(unittest.TestCase):
     def test_default_still_enforces_milestone_cap_on_live_multiplayer(self):
         self.assertEqual(
             mp_goal_for_android("classic", live=True, cycle=None, pilot=None),
-            (Goal(milestone=CLASSIC_LIMIT), False),
+            (Goal(milestone=CLASSIC_LIMIT, optional_milestone=True), False),
         )
         self.assertEqual(
             mp_goal_for_android("trial", live=True, cycle=None, pilot=None),
-            (Goal(milestone=LIMITS[Event.TRIAL]), True),
+            (Goal(milestone=LIMITS[Event.TRIAL], optional_milestone=True), True),
         )
         self.assertEqual(
             mp_goal_for_android("weekend", live=True, cycle=None, pilot=None),
-            (Goal(milestone=LIMITS[Event.WEEKEND]), True),
+            (Goal(milestone=LIMITS[Event.WEEKEND], optional_milestone=True), True),
         )
 
     def test_opt_in_disables_milestone_cap_for_single_run_only(self):
@@ -52,11 +52,11 @@ class ContinueAfterMilestoneTests(unittest.TestCase):
         ordinary_cycle = SimpleNamespace(protected=False, preview=False)
         self.assertEqual(
             mp_goal_for_android("classic", live=True, cycle=ordinary_cycle, pilot=None, continue_after_milestone=True),
-            (Goal(milestone=CLASSIC_LIMIT), False),
+            (Goal(milestone=CLASSIC_LIMIT, optional_milestone=True), False),
         )
         self.assertEqual(
             mp_goal_for_android("trial", live=True, cycle=ordinary_cycle, pilot=None, continue_after_milestone=True),
-            (Goal(milestone=LIMITS[Event.TRIAL]), True),
+            (Goal(milestone=LIMITS[Event.TRIAL], optional_milestone=True), True),
         )
 
     def test_run_android_bridged_task_forwards_strict_opt_in_flag(self):
@@ -103,7 +103,7 @@ class ContinueAfterMilestoneTests(unittest.TestCase):
         self.assertEqual(captured, [
             (Goal(), False),
             (Goal(), False),
-            (Goal(milestone=CLASSIC_LIMIT), False),
+            (Goal(milestone=CLASSIC_LIMIT, optional_milestone=True), False),
         ])
 
     def test_no_inertia_swipe_uses_post_swipe_on_single_touch_accessibility_controller(self):

@@ -64,6 +64,7 @@ _PROMPT = re.compile(
 )
 _BARE_ACTION = re.compile(r"购买|充值|价格[:]?|开通|补充|解锁|升星|刷新")
 _TEXT_NAV = frozenset({"进入", "比赛", "继续", "下一步", "选择", "CONTINUE", "NEXT", "ENTER"})
+_BANNER = re.compile("广告|兑换|登录|重试")
 
 
 def _two_buttons(frame, layout):
@@ -85,16 +86,21 @@ def _two_buttons(frame, layout):
 
 
 def navigation_modal(obs):
-    """Veto actual decisions and unlocated risks without treating printed reward names as prompts."""
+    """Use dialog geometry for ambiguous copy. Payments and account conflicts stay explicit."""
     layout = action_layout(obs.frame)
-    if not layout or purchase_visual(obs.frame) or store_grid(obs.rows, frame=obs.frame):
+    if not layout or purchase_visual(obs.frame) or _two_buttons(obs.frame, layout):
         return True
     text = obs.text.upper() + "|" + spend_text(obs.rows, frame=obs.frame)
-    if _PROMPT.search(text) or CRITICAL.search(text) or _two_buttons(obs.frame, layout):
+    grid = store_grid(obs.rows, frame=obs.frame)
+    dim = is_modal_top_bar_dimmed(obs.frame, bgr=True)
+    if (CRITICAL.search(text) or "此包内可能包含的物品" in text or "掉落几率" in text
+            or "购买商品包" in text and (not grid or dim)
+            or _PROMPT.search(text if dim else _BANNER.sub("", text))):
         return True
     for row in obs.rows:
         text = compact(row.get("text")).upper()
-        if _BARE_ACTION.fullmatch(text) or re.search(r"[¥￥$€]\s*\d|\d\s*[¥￥$€]", text):
+        if text == "购买商品包" or (not grid and (
+                _BARE_ACTION.fullmatch(text) or re.search(r"[¥￥$€]\s*\d|\d\s*[¥￥$€]", text))):
             return True
         if len(row.get("box") or ()) != 4 and (SPEND.search(text) or "价格" in text):
             return True
@@ -121,7 +127,7 @@ def button_risk(obs, point, *, size=None):
         if abs(word.x-x) > dx + word.width/2 or abs(word.y-y) > dy + word.height/2:
             continue
         text = compact(word.text).upper()
-        if SPEND.search(text) or re.search(r"\d|广告|领取|解锁|升星|价格|支付|订阅|费用|付费|[+＋]", text):
+        if SPEND.search(text) or _PROMPT.search(text) or re.search(r"\d|元|领取|解锁|升星|价格|订阅|费用|付费|[+＋]", text):
             return True
     # Text vetoes span the surrounding region. Measure icon pixels inside the
     # physical face so the adjacent blue card artwork is not read as a token.
@@ -154,8 +160,12 @@ def navigation_risk(seen, target):
     """Scope only a positively located, non-spending text action. Never used for a race start."""
     obs = seen.obs
     label = compact(target.label).upper()
-    if (label not in _TEXT_NAV or seen.spec.modal or seen.spec.hazard or seen.read.provisional
-            or not action_layout(obs.frame) or "purchase_panel" in seen.raw.words):
+    shop = seen.page == "shop.packs" or seen.facts.get("nav_node") == "shop.packs"
+    if (seen.page == "shop.pack_detail" or seen.facts.get("nav_node") == "shop.pack_detail"):
+        return RiskReport(Risk.DIALOG, ("purchase_panel",))
+    if ((label not in _TEXT_NAV and not (shop and label in {"免费", "卡牌包", "限时商品包", "多人游戏", "特殊赛事"}))
+            or seen.spec.modal or seen.spec.hazard or seen.read.provisional
+            or not action_layout(obs.frame) or "purchase_panel" in seen.raw.words and not shop):
         return seen.risk
     if not any(w.text.upper() == label and w.score >= .8 and
                max(abs(a-b) for a, b in zip(w.point, target.point)) <= 12 for w in obs.evidence.words):
@@ -164,7 +174,7 @@ def navigation_risk(seen, target):
         return RiskReport(Risk.DIALOG, ("unsafe_control",))
     # The red trade token on an earned blueprint often reads as £. The button
     # check above still rejects it locally, and START_RACE always uses raw risk.
-    if any(s in seen.risk.words for s in ("¥", "￥", "$", "€")) and seen.risk.level >= Risk.OFFER:
+    if not shop and any(s in seen.risk.words for s in ("¥", "￥", "$", "€")) and seen.risk.level >= Risk.OFFER:
         return seen.risk
     return RiskReport(Risk.CLEAR, ())
 
