@@ -58,10 +58,12 @@ class CarPicker:
             fresh.obs.frame, fresh.obs.rows, reread_roi=self.reread_roi, read_line=self.read_line
         )
         target_keys = candidate_keys(candidate)
+        matches = getattr(self.policy, "matches_recheck", None)
         same = next(
             (
                 c for c in rechecked
                 if not c.uncertain and c.playable
+                and (matches is None or matches(candidate, c))
                 and ((target_keys and (candidate_keys(c) & target_keys))
                      or max(abs(c.point[0] - candidate.point[0]), abs(c.point[1] - candidate.point[1])) <= 12)
             ),
@@ -115,7 +117,13 @@ class CarPicker:
             }
             if (seen.facts.get("touchdrive") is True and car.figures is not None
                     and type(car.fuel) is int and car.fuel > 0 and self.gateway.tracker.streak >= 2):
+                detail_facts = getattr(self.policy, "detail_facts", None)
+                extra = detail_facts(candidate, car) if detail_facts is not None else {}
+                if extra is None:
+                    return PickerResult(PickerStatus.UNSURE, "detail_identity_mismatch", candidate=candidate,
+                                        summary=summary)
                 facts = {
+                    **extra,
                     "vehicle_id": candidate.vehicle_id,
                     "vehicle_title": candidate.title,
                     "score": car.score or candidate.score,
