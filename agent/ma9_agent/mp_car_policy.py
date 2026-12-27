@@ -7,6 +7,7 @@ import re
 from typing import Any, Callable, Mapping, Sequence
 
 from .mp_classic_screen import parse_league_from_text
+from .mp_car_exclusions import normalized_exclusions
 from .mp_card_screen import _norm_car_key, match_priority_car_index
 from .models import League
 from .mp_event_screen import CLASSIC_LIMIT
@@ -32,6 +33,7 @@ def load_mp_car_selection_strategy(path_or_root: str | Path | None = None) -> di
         "allow_lower_league_fallback": True,
         "zero_swipe_fast_reuse": True,
         "leagues": {},
+        "disabled_by_league": {},
         "name_aliases": {},
     }
     if path_or_root is None:
@@ -80,6 +82,8 @@ def build_effective_car_strategy(
 ) -> dict[str, Any]:
     """Build runtime car-selection strategy dict from base config + GUI overrides."""
     eff = dict(base_strategy)
+    if "disabled_by_league" in eff:
+        eff["disabled_by_league"] = normalized_exclusions(eff["disabled_by_league"])
     base_leagues = eff.get("leagues") if isinstance(eff.get("leagues"), Mapping) else {}
     mode = str(car_selection_mode or "smart_priority").strip().lower()
     if mode == "ordered_list":
