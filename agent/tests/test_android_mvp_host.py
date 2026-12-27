@@ -387,7 +387,11 @@ class AndroidMvpHostTests(unittest.TestCase):
         svc_kt = (
             android_root / "app/src/main/java/com/ma9/host/service/Ma9ForegroundService.kt"
         ).read_text(encoding="utf-8")
-        self.assertIn("VOLUME_CHANGED_ACTION", svc_kt)
+        # Sound changes outside the accessibility service must not stop a Shizuku-only job.
+        self.assertNotIn("VOLUME_CHANGED_ACTION", svc_kt)
+        self.assertNotIn("volumeDropReceiver", svc_kt)
+        self.assertIn("ACTION_EMERGENCY_STOP", svc_kt)
+        self.assertIn('EmergencyStopBus.triggerStop("notification_stop")', svc_kt)
         self.assertIn("ACTION_PAUSE_OR_RESUME", svc_kt)
         self.assertIn("ACTION_RESTART_LAST", svc_kt)
 

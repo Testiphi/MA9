@@ -94,7 +94,7 @@ class LootRound:
 
 def at_daily_gallery(run: Run, now) -> Any:
     # Returning from a swipe opens a new chart budget. Bound the whole search as well.
-    if isinstance(run.memo, LootRound) and hasattr(run, "clock"):
+    if isinstance(getattr(run, "memo", None), LootRound) and hasattr(run, "clock"):
         at = run.clock.monotonic()
         if run.memo.gallery_since is None:
             run.memo.gallery_since = at

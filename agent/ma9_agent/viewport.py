@@ -62,6 +62,14 @@ def detect_pillarbox_span(frame: np.ndarray, *, max_luma: int = 10) -> tuple[int
     right = _pillarbox_width(frame[:, -edge_width:, :3], max_luma, from_right=True)
     if left is None or right is None or (w - left - right) / h < REF_ASPECT - 0.04:
         return 0, w
+    if left + right > round(excess):
+        # Dark modal art can continue into a real bar. Only restore an exact black
+        # boundary when the two independent transitions agree on a full 16:9 surface.
+        active = np.any(frame[:, :, :3] != 0, axis=(0, 2))
+        l, r = int(active.argmax()), int(active[::-1].argmax())
+        if abs(l + r - excess) > 1:
+            return 0, w
+        left, right = l, r
     return left, w - right
 
 

@@ -34,7 +34,9 @@ def _arrow_ink(patch, coverage):
         return None
     gray = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY)
     light = float(np.median(gray))
-    if (light < 140 or float(np.median(patch[:, :, 0])) < .62*light
+    b, g, r = (float(np.median(patch[:, :, i])) for i in range(3))
+    # A clipped channel needs the independent whole-screen proof in control_pixels.
+    if (light < 140 or b < .62*light or b > r+16 or g > r+16 or (r == 255 and r-b > 30)
             or (gray >= .83*light).mean() < coverage):
         return None
     return gray < .55*light
