@@ -9,7 +9,7 @@ import numpy as np
 from .. import daily_event_screen as screen
 from ..td_hud_reader import is_race_hud_alive
 from ..track_recognizer import TrackRecognizer, canonical_city_of
-from ..viewport import layout_of_frame
+from ..viewport import bind_capture, capture_overlay, layout_of_frame
 from .closeup import add_rows
 
 # The event card covers the left side. The loading title and its context sit
@@ -23,6 +23,14 @@ def loading_text_roi(frame: np.ndarray) -> tuple[int, int, int, int]:
     return layout.roi_xywh_to_canvas(_LOADING_COPY, "center", v_anchor="top")
 
 
+def _retry_banner(frame: np.ndarray, roi: tuple[int, int, int, int]) -> np.ndarray:
+    """Change detector scale while retaining the origin for OCR boxes and overlay exclusion."""
+    x, y, w, h = roi
+    banner = np.zeros_like(frame[:y+h, :x+w])
+    banner[y:, x:] = frame[y:y+h, x:x+w]
+    return bind_capture(banner, overlay=capture_overlay(frame))
+
+
 def _loading_observation(
     frame: np.ndarray,
     rows: list[dict],
@@ -31,8 +39,15 @@ def _loading_observation(
     ev_dir: Path | None,
 ) -> tuple[tuple[str, str] | None, bool]:
     """Return one exact catalog match and an independent conflict flag."""
-    ordered = sorted(rows, key=lambda row: (row["box"][1], row["box"][0]))
-    lines = [str(row["text"]).replace("櫻", "樱") for row in ordered if row.get("confidence", 0.0) >= .80]
+    left, top, width, height = loading_text_roi(frame)
+    lines = []
+    for row in sorted(rows, key=lambda row: (row["box"][1], row["box"][0])):
+        if not .80 <= row.get("confidence", 0.0) <= 1.0:
+            continue
+        x, y, w, h = row["box"]
+        if not (left <= x + w / 2 < left + width and top <= y + h / 2 < top + height):
+            return None, True
+        lines.append(str(row["text"]).replace("櫻", "樱"))
     cities = {city for line in lines if (city := canonical_city_of(line))}
     sequences = [(line,) for line in lines]
     sequences.extend((f"{left} {right}",) for left, right in zip(lines, lines[1:]))
@@ -69,8 +84,8 @@ def read_loading_track(
 ) -> tuple[str, str] | None:
     """Return a catalog identity only after two consecutive matching captures.
 
-    A weak crop allows a full-frame read of that capture. Conflicting evidence
-    rejects it. This helper chooses neither a strategy nor a recovery action.
+    A weak crop gets one local re-read at a different scale on the same capture.
+    Conflicting evidence rejects the capture. A retry never counts as a second vote.
     """
     deadline = host.clock.monotonic() + 20.0
     previous = None
@@ -80,10 +95,11 @@ def read_loading_track(
         if getattr(hud, "entry_signal", hud.alive):
             entered()
             return None
-        rows = host.read_part(frame, loading_text_roi(frame))
+        roi = loading_text_roi(frame)
+        rows = host.read_part(frame, roi)
         pair, conflict = _loading_observation(frame, rows, recognizer, grade, ev_dir)
         if pair is None and not conflict:
-            rows = add_rows(rows, host.read(frame))
+            rows = add_rows(rows, host.read(_retry_banner(frame, roi)))
             pair, _ = _loading_observation(frame, rows, recognizer, grade, ev_dir)
         if pair is not None and pair == previous:
             entered()
