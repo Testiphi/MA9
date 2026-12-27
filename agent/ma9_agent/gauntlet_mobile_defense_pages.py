@@ -50,11 +50,17 @@ def defense_scoreboard(sample):
     if "重新开始" not in text:
         return qualification_scoreboard(sample)
     left = _roi(sample, (45, 610, 300, 105), "left", "bottom")
-    point = _one(sample, "重新开始1", left, isolated=True)
+    labels = [r for r in sample.words if compact(r.get("text")) and inside(center(r, frame=sample.frame), left)]
+    labels.sort(key=lambda r: center(r, frame=sample.frame)[0])
+    if [compact(r["text"]) for r in labels] not in (["重新开始1"], ["重新开始"], ["重新开始", "1"]):
+        raise Halt("资格赛重开提示位置异常")
+    point = _one(sample, compact(labels[0]["text"]), left)
+    if len(labels) == 2 and abs(point[1] - center(labels[1], frame=sample.frame)[1]) > 20:
+        raise Halt("资格赛重开提示位置异常")
     if (not _white_button(sample, point, left) or text.count("重新开始") != 1
             or finish[0] - point[0] < sample.frame.shape[1] * .5):
         raise Halt("资格赛重开提示位置异常")
-    rows = [r for r in sample.words if compact(r.get("text")) != "重新开始1"]
+    rows = [r for r in sample.words if r not in labels]
     return qualification_scoreboard(replace(sample, words=rows))
 
 

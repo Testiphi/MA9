@@ -15,7 +15,7 @@ _ERROR = re.compile(r"无法在服务器上执行操作(?:[(（]\d{1,5}[)）\]])
 _OVER = re.compile(r"赛季已结束|你未能获得赛季资格")
 _SYNC = re.compile(r"正在与服务器同步|同步中|正在同步|正在连接服务器|请稍候")
 _ACCOUNT = re.compile(r"并行存取|异地登录|其他设备|另一台设备|登录|切换[账帐]号|切换区服|验证码")
-_DANGER = re.compile(r"放弃|重开|重新挑战|确认|重新开始(?!1)|花费|消耗|扣除|补充|价格|售价|支付|是否|取消|解锁|充[值钱]|订阅")
+_DANGER = re.compile(r"放弃|重开|重新挑战|确认|重新开始|花费|消耗|扣除|补充|价格|售价|支付|是否|取消|解锁|充[值钱]|订阅")
 EXPIRED = "qualification_season_ended"
 
 
@@ -118,7 +118,12 @@ def response(sample):
         return "ended", None
     if not (_ERROR.search(text) or _SYNC.search(text)):
         return None, None
-    if (SPEND.search(spend_text(rows, frame=frame)) or _DANGER.search(text)
+    # A dimmed retry quote on the board can be split into two boxes behind the error.
+    # Only disregard the exact left-hand caption. Keep every price and the whole modal.
+    left = layout.roi_xywh_to_canvas((45, 610, 300, 105), "left", v_anchor="bottom")
+    prompts = merged([r for r in rows if compact(r.get("text")) not in ("重新开始", "重新开始1")
+                      or not inside(center(r, frame=frame), left)])
+    if (SPEND.search(spend_text(rows, frame=frame)) or _DANGER.search(prompts)
             or store_grid(rows, frame=frame) or is_forbidden_purchase_visual(frame, bgr=True)):
         raise Halt("spend_or_refill_prompt")
     # Sync can last tens of seconds during the Sunday rush. Never tap through it.

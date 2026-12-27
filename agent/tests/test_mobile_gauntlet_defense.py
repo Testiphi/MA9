@@ -123,6 +123,12 @@ class DefensePageTests(unittest.TestCase):
     def test_retry_button_is_never_an_action_or_legacy_exception(self):
         sample = _scene_sample(_result_with_retry())
         self.assertEqual(defense_scoreboard(sample), TIMES)
+        plain = [dict(r, text="重新开始") if "重新开始" in r["text"] else r for r in sample.words]
+        self.assertEqual(defense_scoreboard(replace(sample, words=plain)), TIMES)
+        self.assertEqual(defense_scoreboard(replace(sample, words=[*plain, word("1", (266, 648, 20, 30))])), TIMES)
+        for quote in ("2", "￥1", "购买", "确认"):
+            with self.subTest(quote=quote), self.assertRaises(Halt):
+                defense_scoreboard(replace(sample, words=[*plain, word(quote, (266, 648, 30, 30))]))
         with self.assertRaises(Halt):
             qualification_scoreboard(sample)
         for bad in (_scene_sample(_result_with_retry(white=False)),

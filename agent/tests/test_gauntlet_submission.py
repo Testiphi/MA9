@@ -88,6 +88,18 @@ class ScheduledSubmissionTests(TestCase):
             self.assertIsNone(event_seconds(sample, Screen.QUALIFICATION_INTRO))
         self.assertIsNone(event_seconds(countdown("0秒"), Screen.QUALIFICATION_RESULTS))
 
+    def test_restart_label_is_passive_only_in_the_lower_left(self):
+        scene = modal()
+        for row in scene.rows:
+            if row["text"] == "重新开始1":
+                row["text"] = "重新开始"
+        self.assertEqual(response(observation(scene))[0], "error")
+        scene.rows.append(word("1", (266, 648, 26, 34)))
+        self.assertEqual(response(observation(scene))[0], "error")
+        for label in ("重新开始", "重新开始1"):
+            with self.subTest(label=label), self.assertRaises(Halt):
+                response(observation(modal(extra=[word(label, (499, 340, 186, 40))])))
+
     def test_wall_offset_and_late_ocr_do_not_shift_the_three_leads(self):
         for lead in (90, 75, 60):
             for error in (-60, 60):
