@@ -46,7 +46,8 @@ internal class OverlayPrefs(context: Context) {
         private const val KEY_PILL_Y_PORT = "overlay_ui_pill_y_port"
 
         private const val KEY_BALL_SIDE_RIGHT = "overlay_ui_ball_side_right"
-        private const val KEY_BALL_Y_RATIO = "overlay_ui_ball_y_ratio"
+        private const val KEY_LEGACY_BALL_Y_RATIO = "overlay_ui_ball_y_ratio"
+        private const val KEY_CUSTOM_BALL_Y_RATIO = "overlay_ui_custom_ball_y_ratio"
     }
 
     private val taskConfig = OverlayConfigStore(context)
@@ -109,13 +110,29 @@ internal class OverlayPrefs(context: Context) {
             prefs.edit().putString(KEY_LOG_FILTER, clean).apply()
         }
 
-    var ballOnRightEdge: Boolean
+    val ballOnRightEdge: Boolean
         get() = prefs.getBoolean(KEY_BALL_SIDE_RIGHT, true)
-        set(value) = prefs.edit().putBoolean(KEY_BALL_SIDE_RIGHT, value).apply()
 
-    var ballYRatio: Float
-        get() = prefs.getFloat(KEY_BALL_Y_RATIO, 0.24f).coerceIn(0.10f, 0.84f)
-        set(value) = prefs.edit().putFloat(KEY_BALL_Y_RATIO, value.coerceIn(0.10f, 0.84f)).apply()
+    val ballYRatio: Float?
+        get() {
+            val portraitRatio = OverlayDisplayGeometry.PORTRAIT_BALL_Y_RATIO
+            val ratio = if (prefs.contains(KEY_CUSTOM_BALL_Y_RATIO)) {
+                prefs.getFloat(KEY_CUSTOM_BALL_Y_RATIO, portraitRatio)
+            } else {
+                OverlayDisplayGeometry.legacySavedBallYRatio(
+                    ballOnRightEdge,
+                    prefs.getFloat(KEY_LEGACY_BALL_Y_RATIO, portraitRatio),
+                )
+            }
+            return ratio?.coerceIn(0.10f, 0.84f)
+        }
+
+    fun saveBallPosition(onRightEdge: Boolean, yRatio: Float) {
+        prefs.edit()
+            .putBoolean(KEY_BALL_SIDE_RIGHT, onRightEdge)
+            .putFloat(KEY_CUSTOM_BALL_Y_RATIO, yRatio.coerceIn(0.10f, 0.84f))
+            .apply()
+    }
 
     fun getSavedPillPosition(isLandscape: Boolean): Pair<Int, Int>? {
         val hasKey = if (isLandscape) KEY_CUSTOM_PILL_LAND else KEY_CUSTOM_PILL_PORT
@@ -144,8 +161,9 @@ internal class OverlayPrefs(context: Context) {
             .remove(KEY_CUSTOM_PILL_PORT)
             .remove(KEY_PILL_X_PORT)
             .remove(KEY_PILL_Y_PORT)
-            .putBoolean(KEY_BALL_SIDE_RIGHT, true)
-            .putFloat(KEY_BALL_Y_RATIO, 0.24f)
+            .remove(KEY_BALL_SIDE_RIGHT)
+            .remove(KEY_LEGACY_BALL_Y_RATIO)
+            .remove(KEY_CUSTOM_BALL_Y_RATIO)
             .apply()
     }
 }

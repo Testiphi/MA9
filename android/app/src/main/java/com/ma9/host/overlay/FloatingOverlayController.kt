@@ -166,7 +166,6 @@ class FloatingOverlayController(
 
     private var currentState: HostRunState = HostRunState.IDLE
     private var currentDetail: String = "就绪（点击 MA9 展开控制台）"
-    private var currentTaskLabel: String = ""
     private var canRestart: Boolean = false
     private var queueIndex: Int = 0
     private var queueTotal: Int = 0
@@ -373,7 +372,6 @@ class FloatingOverlayController(
             val prevState = currentState
             currentState = state
             if (detail != null) currentDetail = detail
-            currentTaskLabel = taskLabel
             this.canRestart = canRestart
             this.queueIndex = queueIndex
             this.queueTotal = queueTotal
@@ -417,14 +415,6 @@ class FloatingOverlayController(
     fun updateStatusLine(message: String) {
         mainHandler.post {
             currentDetail = message
-            compactPill?.updateDetailOnly(
-                state = currentState,
-                detail = message,
-                taskLabel = currentTaskLabel,
-                queueIndex = queueIndex,
-                queueTotal = queueTotal,
-                checkedCount = buildBusinessQueue().size,
-            )
             updateFooterTicker(message)
         }
     }
@@ -1297,8 +1287,6 @@ class FloatingOverlayController(
 
         compactPill?.render(
             state = currentState,
-            detail = currentDetail,
-            taskLabel = currentTaskLabel,
             canRestart = canRestart,
             queueIndex = queueIndex,
             queueTotal = queueTotal,
@@ -1733,8 +1721,7 @@ class FloatingOverlayController(
                         )
                         lp.x = cx
                         lp.y = cy
-                        prefs.ballOnRightEdge = snapMeta.first
-                        prefs.ballYRatio = snapMeta.second
+                        prefs.saveBallPosition(snapMeta.first, snapMeta.second)
                         runCatching { windowManager.updateViewLayout(root, lp) }
                     }
                     true

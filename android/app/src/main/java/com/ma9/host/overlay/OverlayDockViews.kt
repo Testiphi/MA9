@@ -14,10 +14,33 @@ import com.ma9.host.input.Ma9AccessibilityService
 import com.ma9.host.runtime.HostRunState
 import com.ma9.host.runtime.InputChannelSuspendController
 
+// Any engine detail can become live game OCR input. Keep the collapsed view on fixed labels.
+internal fun compactStatusText(
+    state: HostRunState,
+    inputConnected: Boolean,
+    queueIndex: Int,
+    queueTotal: Int,
+    checkedCount: Int,
+): String {
+    val progress = if (queueTotal > 1 && queueIndex > 0) " $queueIndex/$queueTotal" else ""
+    return when (state) {
+        HostRunState.IDLE -> if (checkedCount > 0) "待命 · 已选${checkedCount}项" else "待命"
+        HostRunState.RUNNING -> "运行中$progress"
+        HostRunState.PAUSED -> "已暂停$progress"
+        HostRunState.WAITING_INPUT -> if (inputConnected) {
+            InputChannelSuspendController.CAPSULE_READY_ZH
+        } else {
+            InputChannelSuspendController.CAPSULE_PROMPT_ZH
+        }
+        HostRunState.STOPPING -> "停止中"
+        HostRunState.STOPPED -> "已停止"
+    }
+}
+
 /**
  * The two collapsed floating overlay representations:
  *   1. [CompactPillView]: Scoreboard/currency-safe compact pill with strict max width,
- *      crisp vector icons, deduplicated live status text, and 1-tap minimize-to-ball.
+ *      vector icons, fixed status labels, and 1-tap minimize-to-ball.
  *   2. [DockBallView]: Minimal 40dp edge-snapping circular orb with semantic status ring.
  */
 internal class CompactPillView(
@@ -160,8 +183,6 @@ internal class CompactPillView(
 
     fun render(
         state: HostRunState,
-        detail: String,
-        taskLabel: String,
         canRestart: Boolean,
         queueIndex: Int,
         queueTotal: Int,
@@ -179,7 +200,8 @@ internal class CompactPillView(
             context,
             if (state == HostRunState.WAITING_INPUT) 220f else 108f,
         )
-        statusText.text = formatCompactText(state, detail, taskLabel, queueIndex, queueTotal, checkedCount)
+        val inputConnected = state == HostRunState.WAITING_INPUT && Ma9AccessibilityService.isConnected()
+        statusText.text = compactStatusText(state, inputConnected, queueIndex, queueTotal, checkedCount)
 
         when (state) {
             HostRunState.IDLE, HostRunState.STOPPED -> {
@@ -241,16 +263,15 @@ internal class CompactPillView(
             }
 
             HostRunState.WAITING_INPUT -> {
-                val connected = Ma9AccessibilityService.isConnected()
                 primaryBtn.visibility = View.VISIBLE
                 primaryBtn.isEnabled = true
-                primaryBtn.contentDescription = if (connected) "继续" else "打开无障碍设置"
+                primaryBtn.contentDescription = if (inputConnected) "继续" else "打开无障碍设置"
                 primaryBtn.background = OverlayTheme.pressableBg(
                     context, OverlayTheme.STATE_PAUSED_SOFT, OverlayTheme.STATE_PAUSED, 12.5f,
                 )
                 primaryIcon.setImageDrawable(VectorGlyphDrawable(
                     context,
-                    if (connected) OverlayIcon.PLAY else OverlayIcon.SETTINGS,
+                    if (inputConnected) OverlayIcon.PLAY else OverlayIcon.SETTINGS,
                     OverlayTheme.STATE_PAUSED_TEXT,
                     sizeDp = 13f,
                 ))
@@ -265,58 +286,6 @@ internal class CompactPillView(
                 stopBtn.isEnabled = false
                 stopBtn.alpha = 0.45f
             }
-        }
-    }
-
-    fun updateDetailOnly(
-        state: HostRunState,
-        detail: String,
-        taskLabel: String,
-        queueIndex: Int,
-        queueTotal: Int,
-        checkedCount: Int,
-    ) {
-        statusText.text = formatCompactText(state, detail, taskLabel, queueIndex, queueTotal, checkedCount)
-    }
-
-    private fun formatCompactText(
-        state: HostRunState,
-        detail: String,
-        taskLabel: String,
-        queueIndex: Int,
-        queueTotal: Int,
-        checkedCount: Int,
-    ): String {
-        val qPrefix = if (queueTotal > 1 && queueIndex > 0) "$queueIndex/$queueTotal " else ""
-        val cleaned = detail
-            .replace(Regex("""^\[\d{2}:\d{2}:\d{2}]\s*"""), "")
-            .replace(Regex("""^运行中[：:]\s*"""), "")
-            .replace(Regex("""^已暂停[：:]\s*"""), "")
-            .replace(Regex("""^已完成[：:]\s*"""), "")
-            .replace(Regex("""^\[[^\]]+]\s*"""), "")
-            .trim()
-        return when (state) {
-            HostRunState.IDLE -> {
-                if (cleaned.isNotEmpty() && !cleaned.startsWith("就绪") && !cleaned.startsWith("等待")) {
-                    cleaned
-                } else if (checkedCount > 0) {
-                    "待命 · 已选${checkedCount}项"
-                } else {
-                    "待命"
-                }
-            }
-            HostRunState.RUNNING -> {
-                val core = cleaned.ifEmpty { taskLabel.ifEmpty { "运行中" } }
-                when {
-                    core.startsWith("顶号剩") -> core.substringBefore(" · ")
-                    core.startsWith("[") -> core
-                    else -> "$qPrefix$core"
-                }
-            }
-            HostRunState.PAUSED -> "暂停 · ${taskLabel.ifEmpty { cleaned.ifEmpty { "等待继续" } }}"
-            HostRunState.WAITING_INPUT -> cleaned.ifEmpty { InputChannelSuspendController.CAPSULE_PROMPT_ZH }
-            HostRunState.STOPPING -> "停止中..."
-            HostRunState.STOPPED -> cleaned.ifEmpty { "已停止" }
         }
     }
 }

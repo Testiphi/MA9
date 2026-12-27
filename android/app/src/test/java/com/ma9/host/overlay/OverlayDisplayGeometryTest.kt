@@ -137,6 +137,39 @@ class OverlayDisplayGeometryTest {
     }
 
     @Test
+    fun defaultLandscapeBallAvoidsTheUpperRightRewardArea() {
+        val displays = listOf(
+            OverlayDisplayGeometry.DisplayBounds(2800, 1260, 560),
+            OverlayDisplayGeometry.DisplayBounds(1600, 900, 240),
+            OverlayDisplayGeometry.DisplayBounds(1600, 1000, 240),
+        )
+
+        for (display in displays) {
+            val fresh = OverlayDisplayGeometry.computeBallPosition(display, onRightEdge = true)
+            val legacy = OverlayDisplayGeometry.computeBallPosition(
+                display,
+                onRightEdge = true,
+                yRatio = OverlayDisplayGeometry.legacySavedBallYRatio(onRightEdge = true, yRatio = 0.24f),
+            )
+
+            assertEquals(display.widthPx - display.dp(40f) - display.dp(6f), fresh.first)
+            assertEquals((display.heightPx * 0.48f).toInt(), fresh.second)
+            assertEquals(fresh, legacy)
+        }
+    }
+
+    @Test
+    fun portraitDefaultAndDeliberatelySavedBallPositionsRetainTheirHeight() {
+        val portrait = OverlayDisplayGeometry.DisplayBounds(1260, 2800, 560)
+        val landscape = OverlayDisplayGeometry.DisplayBounds(2800, 1260, 560)
+
+        assertEquals(672, OverlayDisplayGeometry.computeBallPosition(portrait, true).second)
+        assertEquals(0.24f, OverlayDisplayGeometry.legacySavedBallYRatio(false, 0.24f))
+        assertEquals(0.50f, OverlayDisplayGeometry.legacySavedBallYRatio(true, 0.50f))
+        assertEquals(302, OverlayDisplayGeometry.computeBallPosition(landscape, true, yRatio = 0.24f).second)
+    }
+
+    @Test
     fun expandedSizeNeverExceedsViewportMinus16DpAcrossDiverseFormFactors() {
         val cases = listOf(
             // vivo V2507A landscape & portrait

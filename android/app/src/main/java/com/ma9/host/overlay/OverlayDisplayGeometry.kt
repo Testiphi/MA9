@@ -14,6 +14,9 @@ import kotlin.math.min
  */
 internal object OverlayDisplayGeometry {
 
+    const val PORTRAIT_BALL_Y_RATIO = 0.24f
+    private const val LANDSCAPE_BALL_Y_RATIO = 0.48f
+
     data class DisplayBounds(
         val widthPx: Int,
         val heightPx: Int,
@@ -146,10 +149,14 @@ internal object OverlayDisplayGeometry {
         return clampToScreen(display, rawX, rawY, estimatedPillW, estimatedPillH)
     }
 
+    // Pre-upgrade resets wrote this exact right-edge position into the same key as drags.
+    fun legacySavedBallYRatio(onRightEdge: Boolean, yRatio: Float): Float? =
+        yRatio.takeUnless { onRightEdge && it == PORTRAIT_BALL_Y_RATIO }
+
     fun computeBallPosition(
         display: DisplayBounds,
         onRightEdge: Boolean,
-        yRatio: Float,
+        yRatio: Float? = null,
         ballSizePx: Int = display.dp(40f),
     ): Pair<Int, Int> {
         val sw = display.widthPx
@@ -158,7 +165,8 @@ internal object OverlayDisplayGeometry {
         val bx = if (onRightEdge) max(margin, sw - ballSizePx - margin) else margin
         val minY = display.dp(44f)
         val maxY = max(minY, sh - ballSizePx - display.dp(24f))
-        val by = (sh * yRatio).toInt().coerceIn(minY, maxY)
+        val defaultRatio = if (display.isLandscape) LANDSCAPE_BALL_Y_RATIO else PORTRAIT_BALL_Y_RATIO
+        val by = (sh * (yRatio ?: defaultRatio)).toInt().coerceIn(minY, maxY)
         return bx to by
     }
 
