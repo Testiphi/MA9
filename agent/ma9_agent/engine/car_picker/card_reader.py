@@ -31,7 +31,7 @@ from .types import CarCandidate
 
 _BLOCKED = re.compile(r"升星|升级|解锁|锁定|未拥有|尚未获得|钥匙|购买|补充|加油|补油|门票|不可用|缺少|广告")
 _FUEL_FRACTION = re.compile(r"(\d{1,2})\s*[/／|｜Il]\s*(\d{1,2})")
-_LOOT_KEYS: tuple[str, ...] = ("ktm", "leaf", "zl1", "ds")
+_LOOT_KEYS: tuple[str, ...] = ("ktm", "leaf", "ds", "zl1")
 
 
 def load_picker_catalog(root: Path) -> Mapping[str, dict[str, Any]]:
@@ -236,7 +236,13 @@ def _read_card_score(
     read_number: Callable[[tuple[int, int, int, int]], str],
 ) -> tuple[int | None, bool]:
     area = card_region(box, 10, 28, 201, 86)
+    # A stock car can show a three-digit current score beside a four-digit cap.
+    # Never let a detached right-hand cap become the performance of the car.
+    low = {int(m[1]) for w in ev.region(area, .8)
+           if (m := re.fullmatch(r"(\d{1,3})[/／]\d[,.]?\d{3}", w.text))}
     vals = {current_score(w.text) for w in ev.region(area, 0.0)} - {None}
+    if low:
+        return (only(low), False) if len(low) == 1 and not vals else (None, True)
     if len(vals) > 1:
         return None, True
     observed = only(vals)
@@ -329,6 +335,7 @@ class CardReader:
         key: str,
         center: tuple[int, int],
         scale: float,
+        read_num: Callable[[tuple[int, int, int, int]], str],
     ) -> CarCandidate | None:
         cx, cy = center
         fh, fw = frame.shape[:2]
@@ -354,17 +361,19 @@ class CardReader:
         if _BLOCKED.search(labels) or _card_warning_ribbon(frame, box):
             return CarCandidate(vid, title, None, max_score, 0, None, stars, max_stars, tap_pt, box,
                                 playable=False, uncertain=False, reason="locked_or_upgrade")
+        score, conflict = _read_card_score(ev, box, max_score, read_num)
         if has_fuel_badge:
-            return CarCandidate(vid, title, max_score, max_score, 1, None, stars, max_stars, tap_pt, box,
-                                playable=True, uncertain=False, reason="template_ready")
+            return CarCandidate(vid, title, score, max_score, 1, None, stars, max_stars, tap_pt, box,
+                                playable=not conflict, uncertain=conflict,
+                                reason="score_conflict" if conflict else "template_ready")
         # Without green fuel badge, verify explicit 0/cap before calling it empty vs uncertain.
         fuel_area = card_region(box, 6, 177, 110, 226)
         parsed = {_parse_fuel(t) for t, _, _ in words_in(ev, fuel_area, 0.70)} - {None}
         only_fuel = only(parsed)
         if only_fuel is not None and only_fuel[0] == 0:
-            return CarCandidate(vid, title, max_score, max_score, 0, only_fuel[1], stars, max_stars, tap_pt, box,
+            return CarCandidate(vid, title, score, max_score, 0, only_fuel[1], stars, max_stars, tap_pt, box,
                                 playable=False, uncertain=False, reason="no_fuel")
-        return CarCandidate(vid, title, max_score, max_score, None, None, stars, max_stars, tap_pt, box,
+        return CarCandidate(vid, title, score, max_score, None, None, stars, max_stars, tap_pt, box,
                             playable=False, uncertain=True, reason="fuel_unverified")
 
     def read_visible(
@@ -449,6 +458,8 @@ class CardReader:
         # Include template-anchored D-class loot cards even when dark/blue border contrast hid detect_cards.
         for key, (center, scale) in tmpl_hits.items():
             if key not in used_tmpls:
-                if extra := self._read_template_only_card(frame, ev, key, center, scale):
+                if extra := self._read_template_only_card(frame, ev, key, center, scale, read_num):
                     candidates.append(extra)
+        if self.use_loot_templates:
+            candidates.sort(key=lambda c: (c.box[0] // 40, c.box[1]))
         return tuple(candidates)

@@ -310,7 +310,7 @@ def _finalize_loot_result(summary, payload, meta, label, live, elapsed, result_c
     if not live and not has_unresolved and summary.starts_sent == 0 and term in ("missing", "empty", "closed"):
         preview_msg = {
             "missing": "预演未在当前列表找到 0 票战利品入口（0 发车）",
-            "empty": "预演未找到有油可用车辆（0 发车）",
+            "empty": "预演未找到有油可用车辆，需满星且性能分超过上限 90%（0 发车）",
             "closed": "预演时当前战利品赛事未开放（0 发车）",
         }[term]
         return result_cls(True, "daily_loot", "skipped", f"{label} · {preview_msg}", None, elapsed, payload)
@@ -355,7 +355,7 @@ def _finalize_loot_result(summary, payload, meta, label, live, elapsed, result_c
     if live and not has_unresolved and summary.booked_rounds == 0 and is_clean_skip:
         message = {
             "missing": "未找到 0 票战利品入口",
-            "empty": "已检查车库，未找到符合条件且有油的车辆",
+            "empty": "车库中未找到有油、满星且性能分超过上限 90% 的车辆",
             "closed": "当前战利品赛事未开放",
             "goal": "本轮目标已达成",
         }.get(term, "已到本轮停止条件")

@@ -15,8 +15,8 @@ import unicodedata
 
 from .types import CarCandidate, PolicyAction, ScanSummary
 
-DEFAULT_LOOT_PRIORITY: tuple[str, ...] = ("ktm", "leaf", "zl1", "ds")
-DEFAULT_LOOT_FULL_STAR: frozenset[str] = frozenset({"ktm", "leaf"})
+DEFAULT_LOOT_PRIORITY: tuple[str, ...] = ("ktm", "leaf", "ds", "zl1")
+DEFAULT_LOOT_FULL_STAR: frozenset[str] = frozenset(DEFAULT_LOOT_PRIORITY)
 DEFAULT_LOOT_TITLES: Mapping[str, str] = {
     "ktm": "KTM X-Bow GTX",
     "leaf": "Nissan Leaf Nismo RC",
@@ -38,6 +38,7 @@ _LOOT_ALIASES: Mapping[str, str] = {
     _alnum_key("KTM X-Bow GTX"): "ktm",
     _alnum_key("KTM X BOW GTX"): "ktm",
     "leaf": "leaf",
+    "rc": "leaf",
     _alnum_key("Nissan Leaf Nismo RC"): "leaf",
     "zl1": "zl1",
     _alnum_key("Chevrolet Camaro ZL1 50th Edition"): "zl1",
@@ -74,14 +75,13 @@ class LootCarPolicy:
 
     - Respects ``slot_order`` when explicit 1-based positions are configured, otherwise
       orders by ``priority_ids`` (pushing ``drained_ids`` behind fresh priority cars).
-    - Requires verified ``fuel > 0``, ``playable=True``, ``uncertain=False``, and full
-      stars on ``full_star_ids`` (`ktm`, `leaf`).
+    - All cars, including fallback and explicit slots, need fuel, full stars and
+      current performance strictly above 90% of the catalog maximum.
     - Returns ``PolicyAction.EMPTY`` **only** when ``summary.swept_to_end`` is ``True``
       and ``summary.uncertain_count == 0``.
     """
 
     priority_ids: tuple[str, ...] = DEFAULT_LOOT_PRIORITY
-    full_star_ids: frozenset[str] = DEFAULT_LOOT_FULL_STAR
     slot_order: tuple[int, ...] = ()
     drained_ids: frozenset[str] = frozenset()
     allow_any_fallback: bool = True
@@ -91,14 +91,19 @@ class LootCarPolicy:
             return False
         if type(candidate.fuel) is not int or candidate.fuel <= 0:
             return False
-        keys = candidate_keys(candidate)
-        req_full = {canonical_car_key(k) for k in self.full_star_ids}
-        if keys & req_full:
-            if type(candidate.stars) is not int or type(candidate.max_stars) is not int:
-                return False
-            if candidate.stars < candidate.max_stars:
-                return False
-        return True
+        numbers = (candidate.stars, candidate.max_stars, candidate.score, candidate.max_score)
+        return (all(type(value) is int and value > 0 for value in numbers)
+                and candidate.stars == candidate.max_stars
+                and 9 * candidate.max_score < 10 * candidate.score <= 10 * candidate.max_score)
+
+    def matches_recheck(self, target: CarCandidate, fresh: CarCandidate) -> bool:
+        return (self.is_eligible(fresh) and bool(candidate_keys(target) & candidate_keys(fresh))
+                and fresh.score == target.score and fresh.max_score == target.max_score)
+
+    def detail_facts(self, candidate, car):
+        if not self.is_eligible(candidate) or (car.score is not None and car.score != candidate.score):
+            return None
+        return {"full_stars": True, "max_score": candidate.max_score}
 
     def _finish_without_pick(self, summary: ScanSummary) -> tuple[PolicyAction, None, str]:
         if summary.swept_to_end and summary.uncertain_count == 0:
@@ -184,13 +189,28 @@ class LootCarPolicy:
                             return PolicyAction.UNSURE, None, "max_swipes_exceeded"
                         return PolicyAction.SCROLL_PREV, None, f"rewind:{target}"
 
-        if not summary.swept_to_end and not summary.at_right_edge:
+        if not summary.swept_to_end and not summary.at_right_edge and not set(targets) <= seen_set:
             if summary.swipes >= summary.max_swipes:
                 return PolicyAction.UNSURE, None, "max_swipes_exceeded"
             return PolicyAction.SCROLL_NEXT, None, "seeking_priority"
 
-        if self.allow_any_fallback and eligible_visible:
-            return PolicyAction.PICK, eligible_visible[0], "fallback_eligible"
+        if self.allow_any_fallback:
+            # ViewportMemory preserves first encounter order and refreshes facts on overlap.
+            # Never tap a remembered coordinate: rewind, find the same car and re-read it.
+            for first in (*summary.candidates_seen, *eligible_visible):
+                if not self.is_eligible(first):
+                    continue
+                keys = candidate_keys(first)
+                if keys & ineligible_visible:
+                    continue
+                match = next((c for c in eligible_visible if keys & candidate_keys(c)), None)
+                if match is not None:
+                    return PolicyAction.PICK, match, "fallback_eligible"
+                if not summary.at_left_edge and summary.swipes < summary.max_swipes:
+                    return PolicyAction.SCROLL_PREV, None, "rewind_fallback"
+                return PolicyAction.UNSURE, None, "fallback_not_reconfirmed"
+            if not summary.swept_to_end and not summary.at_right_edge and summary.swipes < summary.max_swipes:
+                return PolicyAction.SCROLL_NEXT, None, "seek_fallback"
         return self._finish_without_pick(summary)
 
 

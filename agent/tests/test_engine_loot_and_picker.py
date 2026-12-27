@@ -1,6 +1,7 @@
 """Unit and integration tests for Step 2: ``engine/car_picker/``, ``loot_pages``, and ``LOOT_CHART``."""
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -74,7 +75,7 @@ class PureLootCarPolicyTests(unittest.TestCase):
     """100% pure function policy tests (zero cv2 / OCR / image dependencies)."""
 
     def test_priority_order_seeks_higher_priority_then_rewinds_to_fuelled_fallback(self):
-        policy = LootCarPolicy()  # ("ktm", "leaf", "zl1", "ds")
+        policy = LootCarPolicy()
         leaf = _cand("leaf", stars=3, max_stars=3, score=1318)
         ktm_dry = _cand("ktm", fuel=0, stars=4, max_stars=4, playable=False)
         ktm_ready = _cand("ktm", fuel=4, stars=4, max_stars=4, playable=True)
@@ -108,7 +109,7 @@ class PureLootCarPolicyTests(unittest.TestCase):
         ktm_under_star = _cand("ktm", stars=3, max_stars=4)
         self.assertFalse(policy.is_eligible(ktm_under_star))
         zl1_two_star = _cand("zl1", stars=2, max_stars=3)
-        self.assertTrue(policy.is_eligible(zl1_two_star))
+        self.assertFalse(policy.is_eligible(zl1_two_star))
 
         # Drained KTM moves behind Leaf/ZL1/DS so Leaf is picked immediately on swipe 0!
         leaf = _cand("leaf", stars=3, max_stars=3)
@@ -121,7 +122,41 @@ class PureLootCarPolicyTests(unittest.TestCase):
         c1 = _cand("ds", stars=3, max_stars=3, slot=1)
         c3 = _cand("zl1", stars=2, max_stars=3, slot=3)
         act_s, target_s, _ = slot_policy.decide((c1, c3), s0)
-        self.assertEqual((act_s, target_s), (PolicyAction.PICK, c3))
+        self.assertEqual((act_s, target_s), (PolicyAction.PICK, c1))
+
+    def test_all_loot_cars_require_full_stars_and_strictly_over_ninety_percent(self):
+        policy = LootCarPolicy()
+        for key in ("ktm", "leaf", "ds", "zl1", "lancer"):
+            car = replace(_cand(key, score=1801), max_score=2000)
+            self.assertTrue(policy.is_eligible(car))
+            for changes in (dict(score=1800), dict(score=2001), dict(score=None), dict(max_score=None),
+                            dict(fuel=0), dict(stars=3), dict(max_stars=None), dict(uncertain=True)):
+                bad = replace(car, **changes)
+                self.assertFalse(policy.is_eligible(bad))
+                self.assertFalse(policy.matches_recheck(car, bad))
+            self.assertIsNone(policy.detail_facts(car, SimpleNamespace(score=1800)))
+
+    def test_low_rank_leaf_and_ktm_yield_to_ds_then_zl1_then_first_eligible_across_pages(self):
+        policy = LootCarPolicy()
+        memory = ViewportMemory()
+        first = _cand("lancer", score=1381)
+        ktm = replace(_cand("ktm", score=1401), max_score=1738)
+        leaf = replace(_cand("leaf", score=311), max_score=2101)
+        ds, zl1 = _cand("ds", score=1976), _cand("zl1", score=1971)
+
+        def read(swipes, cards, left=False):
+            pending = memory.observe(swipes, cards, is_eligible=policy.is_eligible)
+            scan = ScanSummary(swipes, left, False, False, pending, tuple(memory.resolved),
+                               tuple(memory.fuelled), candidates_seen=memory.resolved_candidates())
+            return policy.decide(cards, scan)
+
+        self.assertEqual(read(0, (first, ktm), True)[0], PolicyAction.SCROLL_NEXT)
+        self.assertEqual(read(1, (zl1, ds))[0], PolicyAction.SCROLL_NEXT)
+        self.assertEqual(read(2, (zl1, ds, leaf))[1], ds)
+        dry = replace(ds, fuel=0)
+        self.assertEqual(read(2, (zl1, dry, leaf))[1], zl1)
+        self.assertEqual(read(2, (replace(zl1, fuel=0), dry, leaf, _cand("later")))[0], PolicyAction.SCROLL_PREV)
+        self.assertEqual(read(3, (first, ktm), True)[1], first)
 
     def test_strict_empty_invariant_forbids_empty_on_uncertain_or_unended_scan(self):
         policy = LootCarPolicy()

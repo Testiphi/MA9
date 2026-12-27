@@ -88,3 +88,5 @@ class LootPairedCardsTests(unittest.TestCase):
         with patch("ma9_agent.vehicle_screen._paired_loot_boxes", side_effect=AssertionError("unexpected retry")):
             cards = self.reader.read_visible(frame, rows[:1])
         self.assertEqual([(c.title, c.reason) for c in cards], [("KTM X-Bow GTX", "template_ready")])
+        self.assertIsNone(cards[0].score)
+        self.assertFalse(LootCarPolicy().is_eligible(cards[0]))
