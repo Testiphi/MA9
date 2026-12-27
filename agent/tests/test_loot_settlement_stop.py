@@ -158,6 +158,11 @@ class LootSettlementStopTests(unittest.TestCase):
         self.reward_ack = False
         self.assert_rejected_reward()
 
+    def test_unconfirmed_tap_and_no_award_cannot_hide_a_missing_pack(self):
+        self.reward_ack = False
+        self.reward_delta = 0, 0
+        self.assert_rejected_reward()
+
     def test_additional_coins_never_inflate_the_race_result(self):
         self.reward_delta = 28, 165776
         result = self.run_task(1)

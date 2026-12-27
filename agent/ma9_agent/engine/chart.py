@@ -99,7 +99,8 @@ class Run:
     def settle(self, *, coins: int | None, after: Balance | None, marks: tuple = (), source="result") -> Entry:
         """The race is over. Whether it counts is decided by its receipt, not by having come back."""
         return self._ledger.settle(Receipt(self.job, self.purse.session, self.start, coins, after, marks, source,
-                                           getattr(self.memo, "passive_awards", None)))
+                                           getattr(self.memo, "passive_awards", None),
+                                           getattr(self.memo, "awards_uncertain", False)))
 
 
 def _state_handler(state: State, now: Sighting):
@@ -366,8 +367,8 @@ class Engine:
             if result.reason not in ("unstable", PULSE, "changed_while_reading", "keeps_changing", "gap"):
                 self.journal("hold", state=state.name, page=now.page, reason=result.reason)
             return None, inputs, held, dismissed_hazard
-        if decision.on_sent is not None and result.verdict is Verdict.SENT and result.confirmed_facts is not None:
-            decision.on_sent(result.confirmed_facts)
+        if decision.on_dispatch is not None and result.checked_facts is not None:
+            decision.on_dispatch(result.checked_facts, result.verdict is Verdict.SENT)
         if interrupt is not None:
             self._interrupted[now.page] = self._interrupted.get(now.page, 0) + 1
             if decision.effect is Effect.DISMISS and now.spec is not None and now.spec.hazard:

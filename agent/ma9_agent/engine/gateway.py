@@ -72,7 +72,7 @@ class Verdict(str, Enum):
 class Dispatch:
     verdict: Verdict
     reason: str = ""
-    confirmed_facts: Mapping[str, Any] | None = field(default=None, repr=False, compare=False)
+    checked_facts: Mapping[str, Any] | None = field(default=None, repr=False, compare=False)
 
     @property
     def dispatched(self) -> bool:
@@ -270,7 +270,7 @@ class Gateway:
             self.ledger.advance(PRESSED)
         self._journal("dispatch", page=proof.seen.page, control=request.name, verdict=sent.verdict.value,
                       seq=proof.seen.obs.seq, capture_age=round(self.observer.clock.monotonic() - proof.seen.obs.at, 2))
-        if sent.verdict is Verdict.SENT:
+        if sent.dispatched:
             return Dispatch(sent.verdict, sent.reason, proof.seen.facts)
         return sent
 

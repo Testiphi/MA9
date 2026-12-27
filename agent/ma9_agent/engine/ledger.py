@@ -111,6 +111,7 @@ class Receipt:
     marks: tuple = ()            # Rank and time. The next race of the job never repeats them.
     source: str = "result"       # Or ``balance``, when only the difference of the balances is known.
     passive_awards: Balance | None = None  # When supplied, the job requires every blue token to be explained.
+    awards_uncertain: bool = False
 
 
 def awards_match(before: Balance, after: Balance, coins: int, awards: Balance | None) -> bool:
@@ -260,7 +261,7 @@ class StartLedger:
             return "no_income"      # Zero balance delta without verified result marks/token gain proves nothing.
         if after[0] < before[0] or after[1] - before[1] < receipt.coins:
             return "balance_disagrees"
-        if not awards_match(before, after, receipt.coins, receipt.passive_awards):
+        if receipt.awards_uncertain or not awards_match(before, after, receipt.coins, receipt.passive_awards):
             return "reward_disagrees"
         previous = self.last(entry.job)
         if receipt.marks and previous and previous.facts.get("marks") == list(receipt.marks):

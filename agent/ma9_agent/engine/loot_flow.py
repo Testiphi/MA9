@@ -69,16 +69,21 @@ class LootRound:
     result: dict[str, Any] = field(default_factory=dict)
     driven: bool = False
     _awards: set[tuple[int, int]] = field(default_factory=set)
+    _unconfirmed: set[tuple[int, int]] = field(default_factory=set)
+
+    @property
+    def awards_uncertain(self) -> bool:
+        return bool(self._unconfirmed - self._awards)
 
     @property
     def passive_awards(self) -> tuple[int, int]:
         return sum(row[0] for row in self._awards), sum(row[1] for row in self._awards)
 
-    def record_award(self, facts: Mapping[str, Any]) -> None:
+    def record_award(self, facts: Mapping[str, Any], sent: bool) -> None:
         blue, coins = facts.get("passive_blue"), facts.get("passive_coins")
         if type(blue) is int and type(coins) is int and blue >= 0 and coins >= 0:
             # A lingering receipt may acknowledge the same button twice. Never count it twice.
-            self._awards.add((blue, coins))
+            (self._awards if sent else self._unconfirmed).add((blue, coins))
             self.result["passive_awards"] = list(self.passive_awards)
 
 
@@ -210,7 +215,7 @@ def drive_loot(run: Run) -> Any:
 
 def loot_receipt(run: Run, now) -> Press:
     """Only an acknowledged continuation on the final verified frame can explain wallet growth."""
-    return Press("继续", Effect.CONTINUE, on_sent=run.memo.record_award if run.race else None)
+    return Press("继续", Effect.CONTINUE, on_dispatch=run.memo.record_award if run.race else None)
 
 
 _LOOT_RESULTS = dict(RESULTS, solo_result=result("继续", Effect.CONTINUE), receipt=loot_receipt)
