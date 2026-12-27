@@ -13,6 +13,8 @@ import java.util.zip.ZipFile
 
 class DiagnosticBundlePackagerTest {
 
+    private val canvas = DiagnosticEngineJournal.Canvas(1600, 720, 48, 20, "0.1.0-beta-debug", 102)
+
     @Test
     fun packOpaqueTightRgbaStripsRowPaddingAndForcesOpaqueAlpha() {
         val width = 3
@@ -72,6 +74,8 @@ class DiagnosticBundlePackagerTest {
                 pngBytes = fakePng,
                 frameWidth = 1600,
                 frameHeight = 720,
+                engineDataRoot = dir,
+                engineCanvas = canvas,
             )
 
             assertTrue(result.file.isFile)
@@ -93,6 +97,8 @@ class DiagnosticBundlePackagerTest {
                 val summary = zf.getInputStream(summaryEntry).readBytes().toString(Charsets.UTF_8)
                 val logs = zf.getInputStream(logsEntry).readBytes().toString(Charsets.UTF_8)
                 val png = zf.getInputStream(pngEntry).readBytes()
+                val journal = zf.getInputStream(zf.getEntry(DiagnosticBundlePackager.ENTRY_ENGINE_JOURNAL))
+                    .readBytes().toString(Charsets.UTF_8)
 
                 assertTrue(summary.contains("2800×1260 / 560dpi"))
                 assertFalse(summary.contains("42,066"))
@@ -106,7 +112,94 @@ class DiagnosticBundlePackagerTest {
                 assertTrue(logs.contains("[已隐藏余额]"))
                 assertTrue(logs.contains("[已隐藏密钥]"))
                 assertArrayEquals(fakePng, png)
+                assertTrue(journal.contains("\"canvas_width\":1600"))
+                assertTrue(journal.contains("\"safe_inset_left_720p\":48"))
+                assertTrue(journal.contains("\"safe_inset_right_720p\":20"))
+                assertTrue(journal.contains("\"app_version\":\"0.1.0-beta-debug\""))
             }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun engineJournalSkipsMalformedUnknownAndSensitiveContent() {
+        val dir = Files.createTempDirectory("ma9-engine-journal-test").toFile()
+        try {
+            val engine = File(dir, "debug/engine").apply { mkdirs() }
+            File(engine, "journal.old.jsonl").writeText("old\n")
+            File(engine, "journal.jsonl").writeText("invalid\nunknown\npage\ntrack\nrace\nroute\nmissing\nsettlement\npartial")
+            File(engine, "starts.jsonl").writeText("ledgerSecret\n")
+            val inputs = mapOf(
+                "old" to mapOf("event" to "job", "name" to "classic", "session" to "private-session"),
+                "unknown" to mapOf("event" to "private-event-name", "risk" to "CLEAR"),
+                "page" to mapOf(
+                    "event" to "page", "page" to "detail", "risk" to "OFFER",
+                    "words" to listOf("raw-ocr-private-name"), "note" to "/data/user/0/private-path",
+                    "mode" to "account-name", "time" to 1987654321, "coins" to 987654321,
+                    "reason" to "serial=PRIVATE1234 secret=private-key",
+                ),
+                "track" to mapOf(
+                    "event" to "track", "method" to "ocr", "decision" to "loading_ocr",
+                    "route" to listOf("raw-private-nested-value"), "result" to "bad-uid",
+                ),
+                "race" to mapOf("event" to "race", "status" to "unconfirmed", "reason" to "hud_lost_without_result",
+                    "progress" to 0, "fired" to 0, "takeover" to false, "event_id" to 987654321),
+                "route" to mapOf("event" to "route_bound", "kind" to "replay", "event_id" to 421,
+                    "actions" to 19, "reason" to "private-reason"),
+                "missing" to mapOf("event" to "route_unavailable", "reason" to "route_missing",
+                    "event_id" to 987654321, "actions" to "19"),
+                "settlement" to mapOf("event" to "ticket_reconcile", "status" to "verified", "settled" to true),
+                "partial" to mapOf("event" to "account_in_use"),
+            )
+            val report = DiagnosticEngineJournal.collect(dir, canvas) { line -> inputs.getValue(line)::get }
+            val events = report.lineSequence().filterNot { it.isBlank() }.drop(1).toList()
+            assertEquals(
+                listOf(
+                    """{"event":"job","name":"classic"}""",
+                    """{"event":"page","page":"detail","risk":"OFFER"}""",
+                    """{"event":"track","decision":"loading_ocr","method":"ocr"}""",
+                    """{"event":"race","status":"unconfirmed","takeover":false,"reason":"hud_lost_without_result","progress":0,"fired":0}""",
+                    """{"event":"route_bound","kind":"replay","event_id":421,"actions":19}""",
+                    """{"event":"route_unavailable","reason":"route_missing"}""",
+                    """{"event":"ticket_reconcile","status":"verified","settled":true}""",
+                ),
+                events,
+            )
+            for (sensitive in listOf("private", "SECRET", "SERIAL", "987654321", "ledgerSecret", "account_in_use")) {
+                assertFalse(sensitive, report.contains(sensitive, ignoreCase = true))
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun engineJournalKeepsNewestRowsWithinInputAndOutputCaps() {
+        val dir = Files.createTempDirectory("ma9-engine-journal-cap").toFile()
+        try {
+            val engine = File(dir, "debug/engine").apply { mkdirs() }
+            File(engine, "journal.jsonl").writeText("availableAtBeginning\n" + "x".repeat(70_000) +
+                "\n" + "race\n".repeat(160) + "last\n")
+            val parsed = mutableListOf<String>()
+            val report = DiagnosticEngineJournal.collect(dir, canvas.copy(safeLeft = -9, versionName = "wrong@email")) { line ->
+                parsed += line
+                val fields = if (line == "last") {
+                    mapOf("event" to "state", "name" to "settle", "previous" to "drive")
+                } else {
+                    mapOf("event" to "race", "state" to "drive", "previous" to "matching", "mode" to "classic",
+                        "page" to "race", "risk" to "DIALOG", "status" to "interrupted", "recognition" to "loading_ocr",
+                        "method" to "manual_replay", "decision" to "fallback_track", "settlement" to "unresolved",
+                        "route" to "smart_drive", "takeover" to true)
+                }
+                fields::get
+            }
+            assertFalse("availableAtBeginning" in parsed)
+            assertTrue(report.toByteArray(Charsets.UTF_8).size <= DiagnosticEngineJournal.MAX_OUTPUT_BYTES)
+            assertTrue(report.lineSequence().count { it.isNotBlank() } <= DiagnosticEngineJournal.MAX_EVENTS + 1)
+            assertTrue(report.trimEnd().endsWith("""{"event":"state","previous":"drive","name":"settle"}"""))
+            assertFalse(report.contains("wrong@email"))
+            assertFalse(report.contains("safe_inset_left_720p"))
         } finally {
             dir.deleteRecursively()
         }

@@ -1,0 +1,193 @@
+package com.ma9.host.overlay
+
+import org.json.JSONObject
+import java.io.File
+import java.io.RandomAccessFile
+
+/** Projects the recent local engine journal into a bounded list of known diagnostic facts. */
+internal object DiagnosticEngineJournal {
+    const val MAX_EVENTS = 80
+    const val MAX_OUTPUT_BYTES = 16 * 1024
+    private const val MAX_TAIL_BYTES = 64 * 1024
+    private const val MAX_LINE_CHARS = 4096
+
+    data class Canvas(
+        val width: Int,
+        val height: Int,
+        val safeLeft: Int,
+        val safeRight: Int,
+        val versionName: String,
+        val versionCode: Int,
+    )
+
+    private val eventNames = setOf(
+        "job", "job_end", "state", "page", "relocated", "press", "veto", "hold", "gap",
+        "not_sent", "track", "race", "route_bound", "route_unavailable", "ticket_reconcile", "end", "uncredited", "guarded",
+        "recover", "frozen", "exhausted", "account_in_use", "no_picture", "board_unreadable",
+        "input_suspended", "input_resumed", "input_suspend_timeout", "campaign_end", "client_restart",
+    )
+    private val states = setOf(
+        "approach", "gallery_seek", "hub", "lobby", "choose", "launch", "matching", "drive",
+        "settle", "reconcile", "refused", "ready", "play", "collect", "recover", "inspect",
+        "observe", "return", "done",
+    )
+    private val modes = setOf(
+        "classic", "weekend", "trial", "daily_loot", "daily_events", "season_events",
+        "daily.cups", "daily.hunt", "daily.condition", "loot", "free_rewards",
+        "multiplayer", "gauntlet", "preview", "race",
+    )
+    private val statuses = setOf(
+        "completed", "finished", "finished_race", "verified", "booked", "uncredited",
+        "unresolved", "pending", "failed", "stopped", "skipped", "fault", "lost",
+        "timed_out", "timeout", "start_timeout", "max_duration", "unconfirmed", "interrupt", "interrupted", "partial", "safe_stop",
+        "safety_stopped", "detected", "done", "success", "refused", "rejected",
+        "exhausted", "empty", "limit", "transient", "unavailable", "uncertain", "unknown",
+    )
+    private val methods = setOf(
+        "ocr", "loading_ocr", "roi_ocr", "full_ocr", "template", "visual",
+        "loading", "candidates", "exact", "cached", "strategy", "smart_drive",
+        "manual_replay", "replay", "generic_td", "fallback", "known_track", "fallback_track",
+    )
+    private val knownValues = mapOf(
+        "state" to states,
+        "previous" to states,
+        "page" to setOf(
+            "home", "menu", "hub", "lobby", "series", "garage", "detail", "loading", "matching",
+            "race", "standings", "solo_result", "result", "rewards", "offer", "reveal", "unknown",
+            "daily_gallery", "daily_event_garage", "daily_cups_hub", "daily_hunt_hub", "daily_condition_hub",
+            "loot_garage", "loot_hub", "account_conflict", "connection_error", "server_error", "pause",
+        ),
+        "risk" to setOf("CLEAR", "GLYPH", "ASK", "NOUN", "OFFER", "DIALOG"),
+        "job" to modes,
+        "mode" to modes,
+        "name" to (states + modes),
+        "status" to statuses,
+        "kind" to statuses,
+        "result" to statuses,
+        "settlement" to statuses,
+        "effect" to setOf("open", "back", "dismiss", "receive", "claim", "start_race", "select", "continue"),
+        "fault" to setOf("client", "input", "spending", "transient", "network", "server", "conflict", "storage"),
+        "decision" to methods,
+        "method" to methods,
+        "recognition" to methods,
+        "ocr_mode" to methods,
+        "route" to methods,
+        "source" to setOf("result", "balance", "visual", "ocr"),
+    )
+    private val knownFlags = setOf("settled", "verified", "delivered", "done", "takeover")
+    private val raceReasons = setOf(
+        "screen:result", "screen:standings", "screen:pause", "screen:rewards", "screen:rank_change",
+        "screen:connection_error", "screen:server_error", "screen:account_conflict", "screen:offer",
+        "max_duration_exceeded", "tasker_stopping", "race_hud_not_detected", "huawei_overlay",
+        "hud_not_restored", "result_before_entry", "hud_lost_without_result", "hud_absent_after_race",
+        "server_connection_unknown", "input_channel_disconnected", "account_conflict",
+    )
+    private val routeReasons = setOf(
+        "route_missing", "track_unrecognized", "joining", "no_progress", "no_actions",
+    )
+    private val versionPattern = Regex("""v?\d{1,4}(\.\d{1,4}){1,4}(-(alpha|beta|rc)([.-]\d{1,4})?)?(-debug)?""")
+
+    private fun project(field: (String) -> Any?): String? {
+        val kind = field("event") as? String ?: return null
+        if (kind !in eventNames) return null
+        val fields = mutableListOf("\"event\":\"$kind\"")
+        for ((key, vocabulary) in knownValues) {
+            if (kind == "route_bound" && key == "kind") continue
+            val value = field(key) as? String ?: continue
+            if (value in vocabulary) fields += "\"$key\":\"$value\""
+        }
+        for (key in knownFlags) {
+            val value = field(key) as? Boolean ?: continue
+            fields += "\"$key\":$value"
+        }
+        if (kind == "race" || kind == "route_unavailable") {
+            val reason = field("reason") as? String
+            val choices = if (kind == "race") raceReasons else routeReasons
+            if (reason != null && reason in choices) fields += "\"reason\":\"$reason\""
+        }
+        if (kind == "race") {
+            addCounter(fields, "progress", field("progress"), 0..100)
+            addCounter(fields, "fired", field("fired"), 0..25_000)
+        }
+        if (kind == "route_bound") {
+            val routeKind = field("kind") as? String
+            if (routeKind == "replay" || routeKind == "strategy") fields += "\"kind\":\"$routeKind\""
+            addCounter(fields, "event_id", field("event_id"), 1..1_000_000_000)
+            addCounter(fields, "actions", field("actions"), 0..25_000)
+        }
+        return fields.joinToString(",", "{", "}")
+    }
+
+    private fun addCounter(fields: MutableList<String>, key: String, raw: Any?, range: IntRange) {
+        val value = when (raw) {
+            is Int -> raw.toLong()
+            is Long -> raw
+            else -> return
+        }
+        if (value >= range.first && value <= range.last) fields += "\"$key\":$value"
+    }
+
+    private fun canvasLine(canvas: Canvas): String {
+        val fields = mutableListOf("\"event\":\"bundle_context\"", "\"schema_version\":1")
+        if (canvas.width in 1..8192 && canvas.height in 1..8192) {
+            fields += "\"canvas_width\":${canvas.width}"
+            fields += "\"canvas_height\":${canvas.height}"
+            if (canvas.safeLeft in 0 until canvas.width && canvas.safeRight in 0 until (canvas.width - canvas.safeLeft)) {
+                fields += "\"safe_inset_left_720p\":${canvas.safeLeft}"
+                fields += "\"safe_inset_right_720p\":${canvas.safeRight}"
+            }
+        }
+        if (versionPattern.matches(canvas.versionName)) fields += "\"app_version\":\"${canvas.versionName}\""
+        if (canvas.versionCode in 1..10_000_000) fields += "\"app_version_code\":${canvas.versionCode}"
+        return fields.joinToString(",", "{", "}")
+    }
+
+    fun collect(
+        dataRoot: File,
+        canvas: Canvas,
+        decode: (String) -> ((String) -> Any?) = ::decodeJson,
+    ): String {
+        val current = File(dataRoot, "debug/engine/journal.jsonl")
+        val rotated = File(dataRoot, "debug/engine/journal.old.jsonl")
+        val recent = readProjected(dataRoot, current, decode)
+        val previous = if (recent.size < MAX_EVENTS) readProjected(dataRoot, rotated, decode) else emptyList()
+        val header = canvasLine(canvas)
+        var bytes = header.toByteArray(Charsets.UTF_8).size + 1
+        val retained = mutableListOf<String>()
+        for (line in (previous + recent).asReversed().take(MAX_EVENTS)) {
+            val additional = line.toByteArray(Charsets.UTF_8).size + 1
+            if (bytes + additional > MAX_OUTPUT_BYTES) break
+            retained += line
+            bytes += additional
+        }
+        return (listOf(header) + retained.asReversed()).joinToString("\n", postfix = "\n")
+    }
+
+    private fun readProjected(dataRoot: File, file: File, decode: (String) -> ((String) -> Any?)): List<String> =
+        runCatching {
+            val expected = File(dataRoot.canonicalFile, "debug/engine/${file.name}")
+            if (file.canonicalFile != expected || !file.isFile) return@runCatching emptyList()
+            readTail(file).lineSequence()
+                .filter { it.isNotBlank() && it.length <= MAX_LINE_CHARS }
+                .mapNotNull { line -> runCatching { project(decode(line)) }.getOrNull() }
+                .toList().takeLast(MAX_EVENTS)
+        }.getOrDefault(emptyList())
+
+    private fun readTail(file: File): String = RandomAccessFile(file, "r").use { input ->
+        val end = input.length()
+        val start = (end - MAX_TAIL_BYTES).coerceAtLeast(0L)
+        input.seek(start)
+        val bytes = ByteArray((end - start).toInt())
+        input.readFully(bytes)
+        val preceding = if (start > 0) bytes.indexOf(10.toByte()) + 1 else 0
+        val lastNewline = bytes.lastIndexOf(10.toByte())
+        if (lastNewline < preceding || (start > 0 && preceding == 0)) "" else {
+            bytes.decodeToString(preceding, lastNewline + 1)
+        }
+    }
+
+    private fun decodeJson(line: String): (String) -> Any? {
+        val value = JSONObject(line)
+        return { key -> value.opt(key) }
+    }
+}
