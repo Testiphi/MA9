@@ -203,6 +203,14 @@ class Gateway:
         self.purse.watch(sighting)
         if self._diagnostics:
             self._observe_stages(sighting)
+            if force_ocr and sighting.facts.get("price") is not None:
+                f = sighting.facts
+                starts = [c for c in sighting.read.controls.values() if not c.navigates and _START_LABEL.fullmatch(c.label)]
+                self._journal("stage_result", stage="control", page=sighting.page,
+                              effect=Effect.START_RACE.value, confirmed=len(starts) == 1,
+                              verified=type(f.get("price")) is int, playable=f.get("playable") is True,
+                              td_on=f.get("touchdrive") is True, fuel_read=type(f.get("fuel")) is int,
+                              elapsed_ms=round((self.observer.clock.monotonic()-sighting.obs.at)*1000))
         return sighting
 
     def foreign_input(self) -> None:

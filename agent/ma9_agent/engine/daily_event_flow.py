@@ -291,6 +291,8 @@ def _at_ticketed_detail(run: Run, now: Any) -> Any:
     if memo.refill_attempted and (veto := post_refill_guard(run, now)):
         return veto
     price, tickets = facts.get("price"), facts.get("tickets")
+    if isinstance(memo, ConditionRound) and (price is None or facts.get("fuel") is None):
+        return Wait("condition_start_transient")
     allowed_prices = (1,) if isinstance(memo, CupsRound) else (1, 2)
     if type(price) is not int or price not in allowed_prices:
         return Fail(Fault.SPENDING, "unexpected_ticket_cost")

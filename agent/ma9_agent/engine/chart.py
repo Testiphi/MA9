@@ -294,7 +294,7 @@ class Engine:
         if run.permit.facts.get("zero_ticket_verified") is True and facts.get("zero_ticket_verified") is not True:
             return "zero_ticket_unconfirmed"
         if price and run.permit.facts.get("ticket_button_verified") is True:
-            if type(facts.get("price")) is not int or "票券发车" not in seen.read.controls:
+            if type(facts.get("price")) is not int:
                 return "ticket_button_unconfirmed"
         elif price and (facts.get("tickets") not in (tickets, tickets + 1) or tickets < price):
             return "tickets_not_confirmed"

@@ -151,6 +151,9 @@ internal object DiagnosticEngineJournal {
         if (kind == "picker_step") {
             for (key in listOf("visible", "uncertain", "swipes")) addCounter(fields, key, field(key), 0..1000)
         }
+        if (kind == "exhausted") {
+            for (key in listOf("polls", "inputs", "held")) addCounter(fields, key, field(key), 0..2000)
+        }
         if (kind == "stage_result") {
             for (key in listOf("capture_ms", "ocr_ms", "elapsed_ms")) addCounter(fields, key, field(key), 0..300_000)
             for (key in listOf("canvas_width", "canvas_height", "content_left", "content_right",

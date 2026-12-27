@@ -442,7 +442,13 @@ def detail(obs: Observation, *, root: Path | None = None, read_line=None, read_p
     usable = start is not None and not seen.blocked_reason and bool(seen.fuel_cur)
     playable = bool(usable and seen.playable)
     provisional = bool(price and read_line is None and read_part is None)
-    ticket_cnt = _tickets(obs, images, read_line, read_part) if price and not provisional else None
+    prescribed = "规定车辆" in obs.text
+    ticket_cnt = None
+    if price and not provisional:
+        # A prescribed trial never opens the ticket shop. Avoid two local model
+        # calls for an optional counter on every launch frame.
+        ticket_cnt = (tickets(obs.frame, obs.rows, images / "daily_events", True) if prescribed
+                      else _tickets(obs, images, read_line, read_part))
     wallet = dict(obs.once(_wallet))
     if (not read_line and not layout_of_frame(obs.frame).is_ultrawide and read_part and usable and None in wallet.values()
             and (more_wallet := _local_detail_rows(obs.frame, read_part, (636, 8, 998, 60), "right", "top"))):
@@ -464,9 +470,12 @@ def detail(obs: Observation, *, root: Path | None = None, read_line=None, read_p
         controls["票券发车"] = start
     # The standard detail ROIs omit the prescribed-vehicle banner. Keep its proof
     # and the start price in the same complete observation through hand-off.
-    return PageRead((seen.fuel_cur, seen.fuel_max, seen.touchdrive_on, score, figures, price),
-                    facts, controls, provisional=provisional,
-                    prefer_full_ocr=bool(zero_verified or "规定车辆" in obs.text))
+    # The tracker establishes screen stability. The selected car is compared
+    # separately by Car.doubt in both the chart and the final permit check.
+    core = (seen.fuel_cur, seen.fuel_max, seen.touchdrive_on)
+    identity = (*core, "event", price) if price in (1, 2) else (*core, score, figures, price)
+    return PageRead(identity, facts, controls, provisional=provisional,
+                    prefer_full_ocr=bool(zero_verified or prescribed))
 
 
 def build_car_detail_page_pack(root: Path | None = None, read_line=None, read_part=None) -> PagePack:

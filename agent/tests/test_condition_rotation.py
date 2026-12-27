@@ -105,6 +105,31 @@ class RotationTests(unittest.TestCase):
         self.assertEqual(c.rig.ledger.income()["daily.condition"][0], 2)
         self.assertFalse(c.rig.ledger.in_flight)
 
+    def test_selection_waits_for_a_fresh_stable_price_after_a_pulse(self):
+        from dataclasses import replace
+        c = self.case()
+        original = c.screen
+        count = 0
+
+        def pulsing():
+            nonlocal count
+            frame = original()
+            if frame.page != "detail":
+                return frame
+            count += 1
+            # First two frames establish the prescribed car. Then the price blinks
+            # and the optional score drops out of the following observation.
+            if count == 3:
+                return replace(frame, facts=dict(frame.facts, price=None), buttons=("返回",))
+            if count == 4:
+                return replace(frame, facts=dict(frame.facts, score=None))
+            return frame
+
+        c.rig.screen = pulsing
+        self.assertEqual(c.job.run().result, "round", c.rig.events[-5:])
+        self.assertGreaterEqual(count, 5)
+        self.assertEqual(c.starts, [TRIAL])
+
     def test_completed_and_empty_skip_to_the_other_and_never_duplicate(self):
         c = self.case()
         c.done.add(TRIAL)
@@ -190,6 +215,12 @@ class RecordedPairTests(unittest.TestCase):
                     self.assertIn("规定车辆", first.obs.text)
                     self.assertIn("规定车辆", seen.obs.text)
                     self.assertEqual(reader.full_ocr_calls, 2)
+                    with patch("ma9_agent.engine.mp_pages._score", return_value=None), \
+                            patch("ma9_agent.engine.mp_pages._figures", return_value=None):
+                        optional = reader.look()
+                    self.assertEqual(first.key, optional.key)
+                    self.assertIn("票券发车", optional.read.controls)
+                    self.assertIsNone(optional.facts.get("score"))
                     memo = NS(hub_seen=True, event_identity=TRIAL, port=port)
                     result = direct_condition_car(NS(memo=memo, log=lambda *a, **kw: None), seen)
                     self.assertEqual(result.state, "launch")
