@@ -75,8 +75,8 @@ class LootCarPolicy:
 
     - Respects ``slot_order`` when explicit 1-based positions are configured, otherwise
       orders by ``priority_ids`` (pushing ``drained_ids`` behind fresh priority cars).
-    - All cars, including fallback and explicit slots, need fuel, full stars and
-      current performance strictly above 90% of the catalog maximum.
+    - Full stars and over 90% performance are ranking preferences. A confirmed
+      playable car with fuel remains eligible regardless of upgrade progress.
     - Returns ``PolicyAction.EMPTY`` **only** when ``summary.swept_to_end`` is ``True``
       and ``summary.uncertain_count == 0``.
     """
@@ -87,25 +87,26 @@ class LootCarPolicy:
     allow_any_fallback: bool = True
 
     def is_eligible(self, candidate: CarCandidate) -> bool:
-        if candidate.uncertain or not candidate.playable:
-            return False
-        if type(candidate.fuel) is not int or candidate.fuel <= 0:
-            return False
+        return (candidate.playable and not candidate.uncertain
+                and type(candidate.fuel) is int and candidate.fuel > 0)
+
+    def preferred(self, candidate: CarCandidate) -> bool:
         numbers = (candidate.stars, candidate.max_stars, candidate.score, candidate.max_score)
-        return (all(type(value) is int and value > 0 for value in numbers)
+        return (self.is_eligible(candidate) and all(type(value) is int and value > 0 for value in numbers)
                 and candidate.stars == candidate.max_stars
                 and 9 * candidate.max_score < 10 * candidate.score <= 10 * candidate.max_score)
 
     def matches_recheck(self, target: CarCandidate, fresh: CarCandidate) -> bool:
-        return (self.is_eligible(fresh) and bool(candidate_keys(target) & candidate_keys(fresh))
+        return (self.is_eligible(target) and self.is_eligible(fresh) and bool(candidate_keys(target) & candidate_keys(fresh))
                 and target.capacity == fresh.capacity and target.fuel <= fresh.fuel
-                and fresh.score == target.score and fresh.max_score == target.max_score)
+                and (None in (fresh.score, target.score) or fresh.score == target.score))
 
     def detail_facts(self, candidate, car):
-        if (not self.is_eligible(candidate) or (car.score is not None and car.score != candidate.score)
-                or type(car.fuel) is not int or car.fuel < candidate.fuel or car.tank != candidate.capacity):
+        if (not self.is_eligible(candidate) or (None not in (car.score, candidate.score) and car.score != candidate.score)
+                or type(car.fuel) is not int or car.fuel < candidate.fuel
+                or candidate.capacity is not None and car.tank != candidate.capacity):
             return None
-        return {"full_stars": True, "max_score": candidate.max_score}
+        return {"preferred": self.preferred(candidate), "max_score": candidate.max_score}
 
     def _finish_without_pick(self, summary: ScanSummary) -> tuple[PolicyAction, None, str]:
         if summary.swept_to_end and summary.uncertain_count == 0:
@@ -121,7 +122,8 @@ class LootCarPolicy:
         summary: ScanSummary,
     ) -> tuple[PolicyAction, CarCandidate | None, str]:
         by_slot = {c.slot: c for c in visible if c.slot is not None}
-        for target_slot in self.slot_order:
+        slots = [s for s in self.slot_order if s in by_slot]
+        for target_slot in sorted(slots, key=lambda s: not self.preferred(by_slot[s])):
             cand = by_slot.get(target_slot)
             if cand is not None and self.is_eligible(cand):
                 return PolicyAction.PICK, cand, f"slot_{target_slot}_ready"
@@ -151,7 +153,7 @@ class LootCarPolicy:
                                         | {canonical_car_key(key) for key in summary.fuelled_seen_ids})
         if not targets:
             if eligible_visible:
-                return PolicyAction.PICK, eligible_visible[0], "first_eligible"
+                return PolicyAction.PICK, max(eligible_visible, key=self.preferred), "first_eligible"
             if summary.swept_to_end or summary.at_right_edge:
                 return self._finish_without_pick(summary)
             if summary.swipes >= summary.max_swipes:
@@ -164,9 +166,13 @@ class LootCarPolicy:
             if not cand.uncertain and not self.is_eligible(cand)
             for k in candidate_keys(cand)
         }
-        fuelled_seen = {canonical_car_key(s) for s in summary.fuelled_seen_ids} - ineligible_visible
+        nonpreferred = {k for c in (*summary.candidates_seen, *visible) if not self.preferred(c)
+                        for k in candidate_keys(c)}
+        fuelled_seen = {canonical_car_key(s) for s in summary.fuelled_seen_ids} - nonpreferred
         visible_by_key: dict[str, CarCandidate] = {}
         for cand in eligible_visible:
+            if not self.preferred(cand):
+                continue
             for key in candidate_keys(cand):
                 visible_by_key.setdefault(key, cand)
 
@@ -189,18 +195,18 @@ class LootCarPolicy:
                     )
                     if not higher_unseen:
                         if summary.swipes >= summary.max_swipes:
-                            return PolicyAction.UNSURE, None, "max_swipes_exceeded"
+                            break
                         return PolicyAction.SCROLL_PREV, None, f"rewind:{target}"
 
-        if not summary.swept_to_end and not summary.at_right_edge and not set(targets) <= seen_set:
-            if summary.swipes >= summary.max_swipes:
-                return PolicyAction.UNSURE, None, "max_swipes_exceeded"
+        if (not summary.swept_to_end and not summary.at_right_edge and not set(targets) <= seen_set
+                and summary.swipes < summary.max_swipes):
             return PolicyAction.SCROLL_NEXT, None, "seeking_priority"
 
         if self.allow_any_fallback:
             # ViewportMemory preserves first encounter order and refreshes facts on overlap.
             # Never tap a remembered coordinate: rewind, find the same car and re-read it.
-            for first in (*summary.candidates_seen, *eligible_visible):
+            pool = (*summary.candidates_seen, *eligible_visible)
+            for first in sorted(pool, key=lambda c: not self.preferred(c)):
                 if not self.is_eligible(first):
                     continue
                 keys = candidate_keys(first)
@@ -211,7 +217,8 @@ class LootCarPolicy:
                     return PolicyAction.PICK, match, "fallback_eligible"
                 if not summary.at_left_edge and summary.swipes < summary.max_swipes:
                     return PolicyAction.SCROLL_PREV, None, "rewind_fallback"
-                return PolicyAction.UNSURE, None, "fallback_not_reconfirmed"
+                # If rewinding is exhausted, only a freshly visible alternative may be picked.
+                continue
             if not summary.swept_to_end and not summary.at_right_edge and summary.swipes < summary.max_swipes:
                 return PolicyAction.SCROLL_NEXT, None, "seek_fallback"
         return self._finish_without_pick(summary)

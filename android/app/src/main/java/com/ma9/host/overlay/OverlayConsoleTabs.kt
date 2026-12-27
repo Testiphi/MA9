@@ -771,7 +771,7 @@ internal class OverlayConsoleTabs(
                 }
             }
             "daily_loot" -> {
-                host.addView(OverlayWidgets.makeFieldLabel(context, "优先 KTM → LEAF RC → DS → ZL1，再按车库顺序。只选有油、满星且性能分超过上限 90% 的车。"))
+                host.addView(OverlayWidgets.makeFieldLabel(context, "优先满星且性能分超过上限 90% 的车，按 KTM → LEAF RC → DS → ZL1 选车。没有时，可用其他有油车辆。"))
                 host.addView(OverlayWidgets.makeFieldLabel(context, "运行档位"))
                 host.addView(
                     OverlayWidgets.makeSegmentedControl(

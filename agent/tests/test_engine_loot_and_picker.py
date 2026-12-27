@@ -107,9 +107,11 @@ class PureLootCarPolicyTests(unittest.TestCase):
     def test_full_star_requirement_drained_rotation_and_slot_order(self):
         policy = LootCarPolicy(drained_ids=frozenset({"ktm"}))
         ktm_under_star = _cand("ktm", stars=3, max_stars=4)
-        self.assertFalse(policy.is_eligible(ktm_under_star))
+        self.assertTrue(policy.is_eligible(ktm_under_star))
+        self.assertFalse(policy.preferred(ktm_under_star))
         zl1_two_star = _cand("zl1", stars=2, max_stars=3)
-        self.assertFalse(policy.is_eligible(zl1_two_star))
+        self.assertTrue(policy.is_eligible(zl1_two_star))
+        self.assertFalse(policy.preferred(zl1_two_star))
 
         # Drained KTM moves behind Leaf/ZL1/DS so Leaf is picked immediately on swipe 0!
         leaf = _cand("leaf", stars=3, max_stars=3)
@@ -127,13 +129,22 @@ class PureLootCarPolicyTests(unittest.TestCase):
         act_s, target_s, _ = slot_policy.decide((c1, c3), s0)
         self.assertEqual((act_s, target_s), (PolicyAction.PICK, c1))
 
-    def test_all_loot_cars_require_full_stars_and_strictly_over_ninety_percent(self):
+    def test_new_players_can_use_fuelled_cars_and_upgrades_only_affect_order(self):
         policy = LootCarPolicy()
         for key in ("ktm", "leaf", "ds", "zl1", "lancer"):
             car = replace(_cand(key, score=1801), max_score=2000)
             self.assertTrue(policy.is_eligible(car))
-            for changes in (dict(score=1800), dict(score=2001), dict(score=None), dict(max_score=None),
-                            dict(fuel=0), dict(stars=3), dict(max_stars=None), dict(uncertain=True)):
+            self.assertTrue(policy.preferred(car))
+            for changes in (dict(score=1800), dict(score=311), dict(score=None), dict(max_score=None),
+                            dict(stars=1), dict(max_stars=None), dict(stars=None)):
+                starter = replace(car, **changes)
+                self.assertTrue(policy.is_eligible(starter))
+                self.assertFalse(policy.preferred(starter))
+                end = ScanSummary(1, True, True, True, 0, seen_ids=(key,), candidates_seen=(starter,))
+                self.assertEqual(policy.decide((starter,), end)[:2], (PolicyAction.PICK, starter))
+                self.assertTrue(policy.matches_recheck(starter, starter))
+                self.assertIsNotNone(policy.detail_facts(starter, Car(None, starter.score, 6, 6)))
+            for changes in (dict(fuel=0), dict(fuel=None), dict(playable=False), dict(uncertain=True)):
                 bad = replace(car, **changes)
                 self.assertFalse(policy.is_eligible(bad))
                 self.assertFalse(policy.matches_recheck(car, bad))
@@ -548,7 +559,7 @@ class LootNavAndFlowIntegrationTests(unittest.TestCase):
         self.assertEqual(rig.ledger.income(), {"daily.loot": (2, 5600)})
         self.assertEqual([e.phase for e in rig.ledger.entries.values()], [L.BOOKED, L.BOOKED])
 
-    def test_ineligible_under_star_ktm_does_not_trigger_infinite_rewind(self):
+    def test_fallback_under_star_ktm_does_not_trigger_infinite_rewind(self):
         from ma9_agent.engine.car_picker.card_reader import _count_card_stars
         from ma9_agent.engine.car_picker.scroll_driver import ViewportMemory, is_loot_left_origin
         from ma9_agent.vehicle_screen import detect_cards
@@ -557,11 +568,12 @@ class LootNavAndFlowIntegrationTests(unittest.TestCase):
         mem = ViewportMemory()
         ktm_under = _cand("ktm", title="KTM X-Bow GTX", fuel=9, cap=9, stars=2, max_stars=3, score=1520)
         camaro = _cand("car_camaro", title="Chevrolet Camaro LT", fuel=9, cap=9, stars=3, max_stars=3, score=1546)
-        self.assertFalse(policy.is_eligible(ktm_under))
+        self.assertTrue(policy.is_eligible(ktm_under))
+        self.assertFalse(policy.preferred(ktm_under))
         mem.observe(1, (camaro, ktm_under), is_eligible=policy.is_eligible)
-        self.assertNotIn("ktm", mem.fuelled)
+        self.assertIn("ktm", mem.fuelled)
 
-        # Even if fuelled_seen_ids had "ktm", seeing ineligible KTM on screen must NOT trigger rewind:ktm!
+        # A fuelled starter KTM remains a fallback while the preferred survey continues.
         summary = ScanSummary(
             swipes=1,
             at_left_edge=False,
