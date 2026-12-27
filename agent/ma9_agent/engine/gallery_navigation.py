@@ -6,7 +6,7 @@ import numpy as np
 
 from ..screen_risk import CRITICAL, dialog_conflict, event_menu_warning
 from ..viewport import layout_of_frame
-from .canvas_gestures import swipe_canvas
+from .canvas_gestures import correction, horizontal_shift, settled_frame, swipe_canvas
 from ..daily_event_screen import clipped_day_strip
 from .evidence import Risk, assess_risk
 from .gallery_ticket import reviewed_scroll
@@ -109,14 +109,29 @@ class GallerySweep:
         left = layout.point_to_canvas((280, 585), "center", v_anchor="bottom")
         right = layout.point_to_canvas((1000, 585), "center", v_anchor="bottom")
         p1, p2 = (right, left) if self.direction > 0 else (left, right)
-        ok = swipe_canvas(host, p1, p2, duration_ms)
-        host.journal("gallery_swipe", start=p1, end=p2, sent=ok, timer_check=seen.risk.level > Risk.GLYPH)
-        host.gateway.foreign_input()
-        if not ok:
-            self.blocked = "gallery_input_unconfirmed"
-            return False
-        host.clock.sleep(1.05)
-        after = _gallery_strip(host.gateway.look().obs.frame)
+        for turn in range(2):
+            ok = swipe_canvas(host, p1, p2, duration_ms)
+            host.journal("gallery_swipe", start=p1, end=p2, sent=ok, timer_check=seen.risk.level > Risk.GLYPH)
+            host.gateway.foreign_input()
+            if not ok:
+                self.blocked = "gallery_input_unconfirmed"
+                return False
+            frame = settled_frame(host.observer, host.clock, _gallery_strip, threshold=2.2)
+            if frame is None:
+                return True  # No settled screen to authorize a correction or declare an edge.
+            after = _gallery_strip(frame)
+            shift = horizontal_shift(before, after, p1[0] - p2[0])
+            trim = correction(frame, p1, p2, shift)
+            if turn or not trim:
+                break
+            check = host.gateway.look(force_full=True)
+            if (not check.complete or check.obs.ocr_reused or check.read.provisional
+                    or not can_scroll_gallery(check, getattr(host, "read_line", None))):
+                return True
+            current = _gallery_strip(check.obs.frame)
+            if current is None or current.shape != after.shape or cv2.absdiff(current, after).mean() >= 2.2:
+                return True
+            p1, p2, duration_ms = trim
         host.observer.invalidate_cache()
         if before is not None and after is not None and before.shape == after.shape:
             if float(cv2.absdiff(before, after).mean()) < 2.2:

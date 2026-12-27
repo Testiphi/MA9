@@ -283,6 +283,7 @@ class RecordedPairTests(unittest.TestCase):
         self.assertEqual(first.facts["pending_unlocked"], 0)
         gate = Mock()
         gate.look.side_effect = [first, second]
+        gate.observer.glance.return_value = second.obs
         host = NS(gateway=gate, clock=VirtualClock())
         rot = ConditionRotation(set(), set(), "惊艳亮相")
         port = NS(host=host, condition_rotation=rot, _swipe_canvas=Mock(return_value=True))

@@ -16,6 +16,7 @@ import cv2
 import numpy as np
 
 from ...viewport import layout_of_frame, template_scales, try_to_height_720p
+from ..canvas_gestures import correction, horizontal_shift, settled_frame
 from ..evidence import Sighting
 from ..menu_evidence import navigation_blocked
 from ..gateway import Gateway
@@ -65,7 +66,7 @@ def is_loot_left_origin(frame: np.ndarray) -> bool:
     return False
 
 
-def _carousel_thumbnail(frame: np.ndarray) -> np.ndarray | None:
+def _car_rows(frame: np.ndarray) -> np.ndarray | None:
     if frame is None or not hasattr(frame, "shape") or frame.ndim != 3:
         return None
     layout = layout_of_frame(frame)
@@ -74,7 +75,14 @@ def _carousel_thumbnail(frame: np.ndarray) -> np.ndarray | None:
     y1 = min(fh, int(round(layout.y_to_canvas(665, "center"))))
     if y1 - y0 < 60:
         return None
-    gray = cv2.cvtColor(frame[y0:y1], cv2.COLOR_BGR2GRAY)
+    return frame[y0:y1]
+
+
+def _carousel_thumbnail(frame: np.ndarray) -> np.ndarray | None:
+    rows = _car_rows(frame)
+    if rows is None:
+        return None
+    gray = cv2.cvtColor(rows, cv2.COLOR_BGR2GRAY)
     return cv2.resize(gray, (160, 60), interpolation=cv2.INTER_AREA)
 
 
@@ -170,25 +178,21 @@ class GarageScrollDriver:
         if "blue_tokens" in seen.facts or "coins" in seen.facts:
             self.gateway.purse.read(seen.facts)
 
-    def wait_settled_garage(self, *, max_polls: int = 24, poll_s: float = 0.20) -> Sighting:
-        """Wait for pixel-stationary carousel via ``glance()``, then run 1 full risk-checked OCR."""
-        prev_frame: np.ndarray | None = None
-        for attempt in range(max_polls):
-            if attempt:
-                self.clock.sleep(poll_s)
-            shot = self.gateway.observer.glance()
-            if prev_frame is not None and carousel_distance(prev_frame, shot.frame) < 2.8:
-                seen = self.gateway.look(force_ocr=True)
-                if seen.page is None:
-                    prev_frame = None
-                    continue
-                self._validate_sighting(seen)
-                if carousel_distance(shot.frame, seen.obs.frame) < 2.8:
-                    self.last_settled = seen
-                    return seen
-                prev_frame = seen.obs.frame
+    def wait_settled_garage(self, *, max_polls: int = 24, poll_s: float = 0.16) -> Sighting:
+        """Spend at most 2.2 s on motion, then validate a fresh observation before any input."""
+        deadline = self.clock.monotonic() + 2.2
+        for _ in range(2):
+            frame = settled_frame(self.gateway.observer, self.clock, _carousel_thumbnail,
+                                  limit=deadline-self.clock.monotonic(), polls=max_polls, interval=poll_s)
+            if frame is None:
+                break
+            seen = self.gateway.look(force_ocr=True)
+            if seen.page is None:
                 continue
-            prev_frame = shot.frame
+            self._validate_sighting(seen)
+            if carousel_distance(frame, seen.obs.frame) < 2.8:
+                self.last_settled = seen
+                return seen
         raise FaultError(Fault.TRANSIENT, "garage_not_stationary")
 
     def at_origin(self, frame_or_sighting: Any) -> bool:
@@ -245,16 +249,23 @@ class GarageScrollDriver:
                 p1, p2, dur = ((180, 345), (1120, 345), 320) if wide else ((300, 345), (960, 345), 380)
             start = layout.point_to_canvas(p1, "center", v_anchor="center")
             end = layout.point_to_canvas(p2, "center", v_anchor="center")
+        after = self._drag(start, end, dur)
+        actual = horizontal_shift(_car_rows(before_frame), _car_rows(after.obs.frame), start[0]-end[0])
+        trim = correction(after.obs.frame, start, end, actual)
+        if (trim and before.page == after.page and after.complete and not after.obs.ocr_reused
+                and not after.read.provisional and not (direction == "prev" and self.at_origin(after))):
+            fresh = self.gateway.observer.glance().frame
+            if (fresh.shape == after.obs.frame.shape and carousel_distance(after.obs.frame, fresh) < 2.8
+                    and correction(fresh, start, end, actual)):
+                after = self._drag(*trim)
+        moved = carousel_distance(before_frame, after.obs.frame) >= 3.0
+        at_left = self.at_origin(after) or (direction == "prev" and not moved)
+        return moved, at_left, direction == "next" and not moved
+
+    def _drag(self, start, end, dur):
         ok = bool(self.swipe_fn(start, end, dur))
-        # Mandatory isolation: invalidate Gateway frame streak and Purse 3-frame vote across foreign swipe.
         self.last_settled = None
         self.gateway.foreign_input()
         if not ok:
             raise FaultError(Fault.TRANSIENT, "garage_swipe_failed")
-        self.clock.sleep(0.35)
-        after = self.wait_settled_garage()
-        dist = carousel_distance(before_frame, after.obs.frame)
-        moved = dist >= 3.0
-        at_left = self.at_origin(after) or (direction == "prev" and not moved)
-        at_right = direction == "next" and not moved
-        return moved, at_left, at_right
+        return self.wait_settled_garage()

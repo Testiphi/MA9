@@ -187,15 +187,21 @@ def displacement(before, after, *, wide=False):
     """Measure a leftward, overlapping drag. Two independent patches must agree."""
     if not _is_canonical_expand_canvas(before) or after.shape != before.shape:
         return None
+    return matched_shift(overlap_patches(before, wide=wide), after, 974 if wide else 625)
+
+
+def matched_shift(patches, after, limit):
+    """A repeated texture or two rows that disagree cannot authorize a correction."""
     shifts = []
-    for y, start, end, patch in overlap_patches(before, wide=wide):
-        scores = cv2.matchTemplate(after[y : y + 103, : min(after.shape[1], end + 20)], patch, cv2.TM_CCOEFF_NORMED)
+    for y, start, end, patch in patches:
+        lane = after[y:y + patch.shape[0], :min(after.shape[1], end + 20)]
+        scores = cv2.matchTemplate(lane, patch, cv2.TM_CCOEFF_NORMED)
         _, peak, _, (x, _) = cv2.minMaxLoc(scores)
         scores[:, max(0, x - 28) : x + 29] = -1
         if peak < 0.94 or peak - scores.max() < 0.025:
             return None
         shifts.append(start - x)
-    if len(shifts) != 2 or abs(shifts[0] - shifts[1]) > 2 or not 0 <= min(shifts) <= max(shifts) <= (974 if wide else 625):
+    if len(shifts) != 2 or abs(shifts[0] - shifts[1]) > 2 or not 0 <= min(shifts) <= max(shifts) <= limit:
         return None
     return round(sum(shifts) / 2)
 

@@ -10,6 +10,7 @@ from .. import daily_event_screen as screen
 from ..screen_evidence import compact
 from ..viewport import capture_overlay, layout_of_frame
 from .car_picker import PickerResult, PickerStatus
+from .canvas_gestures import settled_frame
 from .chart import Fail, Finish, Go, Press, Wait
 from .daily_condition_parser import CarTimedStopLoss, condition_header, is_excluded_condition_title, read_header_text
 from .daily_event_pages import match_gallery_daily_entry
@@ -236,6 +237,12 @@ class ConditionRotation:
         return Finish("closed", {"reason": "condition_not_found"})
 
 
+def _board_strip(frame):
+    layout = layout_of_frame(frame)
+    a, b, c, d = layout.bounds_ltrb_to_canvas((86, 302, 1194, 587), "stretch", v_anchor="center")
+    return cv2.resize(frame[b:d, a:c], (192, 48), interpolation=cv2.INTER_AREA)
+
+
 def _board_view(seen, identity):
     """A sweep can read only the middle of the unchanged rewards panel."""
     if (seen.page != "condition_event_hub" or event_title(seen.facts.get("title")) != identity
@@ -249,9 +256,7 @@ def _board_view(seen, identity):
     if ((box := capture_overlay(frame)) and box[0] < right[0]+30 and box[2] > left[0]-30
             and box[1] < left[1]+32 and box[3] > left[1]-32):
         return None
-    a, b, c, d = layout.bounds_ltrb_to_canvas((86, 302, 1194, 587), "stretch", v_anchor="center")
-    strip = cv2.resize(frame[b:d, a:c], (192, 48), interpolation=cv2.INTER_AREA)
-    return left, right, strip
+    return left, right, _board_strip(frame)
 
 
 def inspect_condition_board(run):
@@ -279,7 +284,8 @@ def inspect_condition_board(run):
             host.gateway.foreign_input()
             if not ok:
                 return Fail(Fault.INPUT, "condition_swipe_failed")
-            host.clock.sleep(.8)
+            if settled_frame(host.gateway.observer, host.clock, _board_strip) is None:
+                return Go("hub")
             seen = host.gateway.look(force_full=True)
             after = _board_view(seen, identity)
             if after is None:

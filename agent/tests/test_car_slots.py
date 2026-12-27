@@ -18,7 +18,9 @@ from ma9_agent.daily_loot import Loot
 
 class SlotTests(unittest.TestCase):
     def setUp(self):
-        self.root = Path(self.enterContext(TemporaryDirectory()))
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
         self.file = self.root / "config/car-slots.json"
         self.file.parent.mkdir()
         self.frame = np.zeros((720, 1280, 3), dtype=np.uint8)
