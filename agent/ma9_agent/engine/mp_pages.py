@@ -62,6 +62,7 @@ from .common_pages import (
     standings,
 )
 from .evidence import Control, Observation, PageRead, PageSpec, Risk, assess_risk
+from .loot_wallet import verified_wallet
 from .page_pack import PagePack, merge_page_specs
 
 CLASSIC = "经典系列赛"
@@ -365,7 +366,10 @@ def detail(obs: Observation, *, root: Path | None = None, read_line=None, read_p
     playable = bool(usable and seen.playable)
     ticket_cnt = _tickets(obs, images, read_line, read_part) if price else None
     wallet = dict(obs.once(_wallet))
-    if (read_part and usable and (wallet.get("blue_tokens") is None or wallet.get("coins") is None)
+    if layout_of_frame(obs.frame).is_ultrawide:
+        # A right-anchored partial read can start inside a stretched token amount and return only its suffix.
+        wallet = verified_wallet(obs, wallet, read_line)
+    elif (read_part and usable and (wallet.get("blue_tokens") is None or wallet.get("coins") is None)
             and (more_wallet := _local_detail_rows(obs.frame, read_part, (636, 8, 998, 60), "right", "top"))):
         wallet = parse_top_bar_currencies(add_rows(list(obs.rows), more_wallet), frame=obs.frame)
     facts = dict(wallet, fuel=seen.fuel_cur, tank=seen.fuel_max, touchdrive=seen.touchdrive_on,
