@@ -12,6 +12,7 @@ from typing import Any, Mapping
 from ..car_slots import LeagueOrders, interface_slots, read_slots
 from ..cycle_policy import AVAIL_RECOGNITION_UNCERTAIN, classify_selection_outcome
 from ..models import League
+from ..mp_car_exclusions import CarExclusions
 from ..mp_car_policy import (
     advance_fuel_order,
     build_effective_car_strategy,
@@ -100,6 +101,15 @@ def choose_classic_car(host: Any, league: str, *, strategy: dict[str, Any], rank
         raise Stopped
     if status == "selected_ready":
         performance, detail = found.get("performance") or {}, found.get("detail") or {}
+        exclusions = CarExclusions(strategy, league, ranks)
+        target = found.get("league") or league
+        if exclusions.excludes(target, found.get("initial_detail_title"), performance.get("model")):
+            status = "car_disabled"
+        elif exclusions.active(target) and not performance.get("model"):
+            status = "disabled_identity_unverified"
+        if status != "selected_ready":
+            found = dict(found, status=status)
+    if status == "selected_ready":
         score = performance.get("rating")
         claim = Car(None, score if type(score) is int else None, detail.get("fuel_max"), detail.get("fuel_cur"))
         verified = (detail_sink.get("frame"), detail_sink.get("rows")) if detail_sink.get("rows") else None

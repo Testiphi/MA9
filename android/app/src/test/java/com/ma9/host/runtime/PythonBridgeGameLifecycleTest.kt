@@ -87,6 +87,17 @@ class PythonBridgeGameLifecycleTest {
     }
 
     @Test
+    fun disconnectInvalidatesPendingReopenEvenAfterUserContinues() {
+        val shizuku = FakeShizukuPort()
+        val gate = GameLifecycleGate(requiresInput = true, inputBackend = shizuku, mayInput = { true })
+        assertTrue(gate.closeCurrentGame())
+        assertTrue(EmergencyStopBus.suspendForInputDisconnect())
+        assertTrue(EmergencyStopBus.resumeFromInputDisconnect())
+        assertFalse(gate.reopenSameGame())
+        assertEquals(0, shizuku.reopenCalls)
+    }
+
+    @Test
     fun reopenSameGameStillEnforcesRequiresInputStoppingAndReadyGuards() {
         val shizuku = FakeShizukuPort()
         val router = DualInputRouter(shizuku = shizuku, accessibility = FakeAccessibility())

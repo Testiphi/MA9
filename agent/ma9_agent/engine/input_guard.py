@@ -1,10 +1,10 @@
 """Graceful input-channel disconnect suspension guard for engine hosts (zero ``maa`` imports).
 
-When all touch input channels (Shizuku & Accessibility) disconnect mid-run:
+When the host reports that input is unavailable mid-run:
   1. Suspends execution in place with a clear plain-Chinese prompt instead of letting failed
      taps escalate into false ``screen_frozen`` / ``Fault.CLIENT`` game restarts;
   2. Freezes engine monotonic budgets while suspended so state budgets never falsely expire;
-  3. Automatically resumes (invalidating cached page hints) once input reconnects;
+  3. Invalidates cached page hints when the host allows execution to continue;
   4. Raises ``FaultError(Fault.INPUT, "input_channel_timeout")`` (which maps to ``Step.HALT``,
      never ``Step.RESTART``) if still disconnected after the wait timeout.
 """
@@ -17,7 +17,7 @@ from .campaign import SystemClock
 from .gateway import Stopped
 from .recovery import Fault, FaultError
 
-INPUT_DISCONNECTED_PROMPT = "无障碍已断开，重新开启后自动继续"
+INPUT_DISCONNECTED_PROMPT = "无障碍已断开，请重新开启"
 DEFAULT_INPUT_WAIT_TIMEOUT_S = 300.0
 DEFAULT_INPUT_WAIT_POLL_S = 0.25
 
@@ -95,6 +95,7 @@ class InputChannelGuard:
         ))
         self._wait_sleep = wait_sleep
         self._wall_monotonic = wall_monotonic
+        self._last_external_suspended = self._external_suspended()
 
     def is_ready(self) -> bool:
         return True if self._ready_fn is None else bool(self._ready_fn())
@@ -102,6 +103,13 @@ class InputChannelGuard:
     def _external_suspended(self) -> float:
         ext_fn = getattr(self._clock, "external_suspended", None)
         return max(0.0, float(ext_fn())) if callable(ext_fn) else 0.0
+
+    def _invalidate_after_suspend(self, *, observed_wait: bool = False) -> None:
+        now = self._external_suspended()
+        waited = observed_wait or now > self._last_external_suspended
+        self._last_external_suspended = now
+        if waited and self._on_resume is not None:
+            self._on_resume()
 
     def _record_suspended(self, began: float, ext_before: float) -> float:
         waited = max(0.0, self._wall_monotonic() - began)
@@ -121,8 +129,9 @@ class InputChannelGuard:
                 pass
 
     def ensure_ready(self) -> bool:
-        """Suspend in place if input channel is offline; resume on reconnect or halt on timeout."""
+        """Wait for the host to authorize input and invalidate pre-suspend page hints."""
         if self._ready_fn is None or self._ready_fn():
+            self._invalidate_after_suspend()
             return True
         if self._clock.stopping():
             raise Stopped
@@ -137,9 +146,8 @@ class InputChannelGuard:
             if self._ready_fn():
                 waited = self._record_suspended(began, ext_before)
                 self._journal("input_resumed", waited_s=round(waited, 2))
-                self._emit_gui_log(f"[输入恢复] 输入通道已恢复（等待 {int(round(waited))}s），自动继续")
-                if self._on_resume is not None:
-                    self._on_resume()
+                self._emit_gui_log(f"[输入恢复] 输入通道已恢复（等待 {int(round(waited))}s）")
+                self._invalidate_after_suspend(observed_wait=True)
                 return True
             if self._pause_wait is not None and self._pause_wait():
                 self._record_suspended(began, ext_before)

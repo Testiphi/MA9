@@ -91,6 +91,20 @@ class InputChannelSuspendTests(unittest.TestCase):
         self.assertEqual(events[0][1]["message"], INPUT_DISCONNECTED_PROMPT)
         self.assertTrue(any(INPUT_DISCONNECTED_PROMPT in ln for ln in gui_logs))
 
+    def test_host_pause_that_ends_before_the_guard_still_invalidates_page_hints(self) -> None:
+        external = [0.0]
+        callbacks = []
+        context = SimpleNamespace(input_ready_fn=lambda: True)
+        clock = SystemClock(stopping=lambda: False, suspended_seconds=lambda: external[0])
+        guard = InputChannelGuard(context, clock, on_resume=lambda: callbacks.append(True))
+        self.assertTrue(guard.ensure_ready())
+        self.assertEqual(callbacks, [])
+
+        external[0] = 30.0
+        self.assertTrue(guard.ensure_ready())
+        self.assertTrue(guard.ensure_ready())
+        self.assertEqual(callbacks, [True])
+
     def test_no_double_subtraction_when_external_suspended_tracks_same_60s_disconnect(self) -> None:
         """Android bridge + InputChannelGuard sharing a 60s suspend must NOT freeze clock after recovery."""
         for label, ext_ratio in (("full_overlap", 1.0), ("partial_overlap", 0.7)):

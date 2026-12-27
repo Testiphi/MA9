@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from ..ocr_models import verified_ocr_models
+from .input_guard import INPUT_DISCONNECTED_PROMPT
 from .ledger import UNRESOLVED
 
 
@@ -39,7 +40,7 @@ def human_stop_advice(code: str, fault: str = "") -> tuple[str, str, str]:
     if "closed" in raw or "missing" in raw:
         return ("正常停止", "当期赛事暂未开放", "请确认游戏内活动开放时间后再试。")
     if any(k in raw for k in ("input_channel", "input:")):
-        return ("出现异常", "无障碍已断开，重新开启后自动继续", "请在系统设置重新开启 MA9 无障碍服务。")
+        return ("出现异常", INPUT_DISCONNECTED_PROMPT, "请在系统设置重新开启 MA9 无障碍服务。")
     if any(k in raw for k in ("session", "conflict", "account_in_use")):
         return ("自愈中", "检测到异地登录，冷却等待中", "冷却结束自动重连，期间请勿强行抢登。")
     if any(k in raw for k in ("wallet", "dropped", "spending", "hazard", "purchase")):

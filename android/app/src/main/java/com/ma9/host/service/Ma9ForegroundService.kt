@@ -15,6 +15,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.ma9.host.Ma9Application
@@ -315,8 +316,8 @@ class Ma9ForegroundService : Service() {
                 broadcastLog("[暂停] $msg")
             }
             HostRunState.WAITING_INPUT -> {
-                runCatching { inputBackend.releaseAll() }
-                publishState(HostRunState.WAITING_INPUT, InputChannelSuspendController.CAPSULE_PROMPT_ZH)
+                captureManager.cancelPendingCapture()
+                publishState(HostRunState.WAITING_INPUT, inputSuspendController.waitingPrompt())
                 mainHandler.removeCallbacks(inputWatchdogRunnable)
                 mainHandler.postDelayed(inputWatchdogRunnable, 1000L)
             }
@@ -327,8 +328,9 @@ class Ma9ForegroundService : Service() {
                     publishState(HostRunState.RUNNING, msg)
                     broadcastLog("[继续] $msg")
                 } else if (detail == InputChannelSuspendController.REASON_RECOVERED) {
-                    val msg = "输入通道已恢复：$taskLbl"
+                    val msg = "已继续，正在重新确认游戏画面：$taskLbl"
                     publishState(HostRunState.RUNNING, msg)
+                    broadcastLog("[继续] $msg")
                 }
             }
             HostRunState.STOPPING -> {
@@ -363,9 +365,13 @@ class Ma9ForegroundService : Service() {
         }
     }
 
-    private val a11yConnectionListener: (Boolean) -> Unit = { _ ->
+    private val a11yConnectionListener: (Boolean) -> Unit = {
         if (::inputSuspendController.isInitialized) {
+            val wasWaiting = EmergencyStopBus.isWaitingForInput()
             inputSuspendController.onChannelStateChanged()
+            if (wasWaiting && EmergencyStopBus.isWaitingForInput()) {
+                publishState(HostRunState.WAITING_INPUT, inputSuspendController.waitingPrompt())
+            }
         }
         if (::overlayController.isInitialized) {
             overlayController.refreshEnvironmentBadges()
@@ -390,7 +396,7 @@ class Ma9ForegroundService : Service() {
         super.onCreate()
         createNotificationChannel()
         inputSuspendController = InputChannelSuspendController(
-            isInputReady = { inputBackend.isReady() },
+            isInputReady = Ma9AccessibilityService::isConnected,
             releaseInputs = { runCatching { inputBackend.releaseAll() } },
             onLog = { line -> broadcastLog(line) },
         )
@@ -732,14 +738,10 @@ class Ma9ForegroundService : Service() {
         when (EmergencyStopBus.currentState()) {
             HostRunState.RUNNING -> EmergencyStopBus.pause("user_pause")
             HostRunState.PAUSED -> {
-                EmergencyStopBus.resume("user_resume")
-                inputSuspendController.evaluateNow()
+                if (inputSuspendController.activeRunRequiresInput) inputSuspendController.resumeByUser()
+                else EmergencyStopBus.resume("user_resume")
             }
-            HostRunState.WAITING_INPUT -> {
-                if (!inputSuspendController.evaluateNow()) {
-                    broadcastLog("[输入挂起] ${InputChannelSuspendController.CAPSULE_PROMPT_ZH}")
-                }
-            }
+            HostRunState.WAITING_INPUT -> inputSuspendController.resumeByUser()
             else -> Unit
         }
     }
@@ -821,11 +823,8 @@ class Ma9ForegroundService : Service() {
                 broadcastLog("[宿主] 无法启动「$lbl」：仅 Debug 联调包开放旁路预演")
                 return
             }
-            if (item.taskId in setOf("free_rewards", "treasure_hunt", "daily_loot", "daily_events", "season_events", "multiplayer", "gauntlet", "basic_cycle", "engine_preview") &&
-                item.params.optString("mode") != "inspect" &&
-                !inputBackend.isReady()
-            ) {
-                broadcastLog("[宿主] 无法启动「$lbl」：请先在权限页授权 Shizuku 或开启无障碍服务")
+            if (taskRequiresInput(item.taskId, item.params) && !Ma9AccessibilityService.isConnected()) {
+                broadcastLog("[宿主] 无法启动「$lbl」：请先在系统设置开启 MA9 无障碍服务")
                 return
             }
             if (item.taskId in setOf("season_events", "gauntlet") &&
@@ -865,7 +864,9 @@ class Ma9ForegroundService : Service() {
         inputSuspendController.beginRun(taskRequiresInput(queueCopy[0].taskId, queueCopy[0].params))
 
         val startLabel = currentActiveLabel()
-        publishState(HostRunState.RUNNING, "运行中：$startLabel")
+        if (inputSuspendController.evaluateNow()) {
+            publishState(HostRunState.RUNNING, "运行中：$startLabel")
+        }
         if (queueCopy.size > 1) {
             val names = queueCopy.joinToString(" → ") { taskLabelOf(it.taskId, it.params) }
             broadcastLog("[队列] ▶ 开始顺序执行 ${queueCopy.size} 项任务：$names")
@@ -924,7 +925,9 @@ class Ma9ForegroundService : Service() {
                     }
                 }
                 for ((idx, item) in tasks.withIndex()) {
-                    if (EmergencyStopBus.waitIfPausedOrStopping()) {
+                    val requiresInput = taskRequiresInput(item.taskId, item.params)
+                    inputSuspendController.beginRun(requiresInput)
+                    if (inputSuspendController.waitIfSuspendedOrStopping()) {
                         rotationEmergency = true
                         rotationStopReason = EmergencyStopBus.lastReason ?: "user_stop"
                         runCatching { rotation?.callAttr("emergency_stop", rotationStopReason) }
@@ -935,7 +938,9 @@ class Ma9ForegroundService : Service() {
                     activeTaskId = item.taskId
                     activeParams = item.params
                     val stepLabel = currentActiveLabel()
-                    publishState(HostRunState.RUNNING, "运行中：$stepLabel")
+                    if (EmergencyStopBus.currentState() == HostRunState.RUNNING) {
+                        publishState(HostRunState.RUNNING, "运行中：$stepLabel")
+                    }
                     if (queueCopy.size > 1) {
                         broadcastLog("[队列 ${idx + 1}/${queueCopy.size}] 开始「${taskLabelOf(item.taskId, item.params)}」")
                     }
@@ -951,8 +956,6 @@ class Ma9ForegroundService : Service() {
                     val loot = if (live && item.taskId == "daily_loot") {
                         LootRunLedger(params.optInt("rounds", 1), overlayController::recordLootProgress)
                     } else null
-                    val requiresInput = taskRequiresInput(item.taskId, params)
-                    inputSuspendController.beginRun(requiresInput)
                     val bridge = PythonBridge(
                         sandbox = sandbox,
                         captureManager = captureManager,
@@ -1210,7 +1213,7 @@ class Ma9ForegroundService : Service() {
         val title = when (state) {
             HostRunState.RUNNING -> "MA9 运行中 · ${currentActiveLabel()}"
             HostRunState.PAUSED -> "MA9 已暂停 · ${currentActiveLabel()}"
-            HostRunState.WAITING_INPUT -> "MA9 输入通道断开等待恢复"
+            HostRunState.WAITING_INPUT -> "MA9 已挂起"
             HostRunState.STOPPING -> "MA9 正在安全停止..."
             HostRunState.STOPPED -> "MA9 已停止（可重新开始）"
             HostRunState.IDLE -> getString(R.string.notif_running_title)
@@ -1228,6 +1231,14 @@ class Ma9ForegroundService : Service() {
             builder.addAction(android.R.drawable.ic_media_play, "继续", pauseResumeIntent)
             builder.addAction(android.R.drawable.ic_delete, getString(R.string.action_stop), stopIntent)
         } else if (state == HostRunState.WAITING_INPUT) {
+            if (Ma9AccessibilityService.isConnected()) {
+                builder.addAction(android.R.drawable.ic_media_play, "继续", pauseResumeIntent)
+            } else {
+                val settings = PendingIntent.getActivity(
+                    this, 3, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS), PendingIntent.FLAG_IMMUTABLE,
+                )
+                builder.addAction(android.R.drawable.ic_menu_preferences, "打开无障碍设置", settings)
+            }
             builder.addAction(android.R.drawable.ic_delete, getString(R.string.action_stop), stopIntent)
         }
         return builder.build()

@@ -1,13 +1,9 @@
 package com.ma9.host.runtime
 
 /**
- * Coordinates graceful in-place suspension when all touch input channels
- * (`DualInputRouter.isReady() == false`, i.e., neither Shizuku nor Accessibility is connected)
- * drop mid-run:
- *   - Transitions [EmergencyStopBus] to [HostRunState.WAITING_INPUT] with a clear plain-Chinese prompt
- *     instead of letting failed taps escalate into `client_restart` game restarts;
- *   - Automatically resumes as soon as an input channel reconnects before [timeoutMs];
- *   - Triggers a safe stop ([REASON_TIMEOUT]) if still disconnected after [timeoutMs].
+ * Suspends the current task when its required input channel disconnects.
+ * Reconnection makes Continue available. A connection that stays offline for [timeoutMs]
+ * requests a safe stop.
  */
 class InputChannelSuspendController(
     private val isInputReady: () -> Boolean,
@@ -21,7 +17,8 @@ class InputChannelSuspendController(
         const val REASON_DISCONNECTED = "input_channel_disconnected"
         const val REASON_RECOVERED = "input_channel_recovered"
         const val REASON_TIMEOUT = "input_channel_timeout"
-        const val CAPSULE_PROMPT_ZH = "无障碍已断开，重新开启后自动继续"
+        const val CAPSULE_PROMPT_ZH = "无障碍已断开，请打开设置重新开启"
+        const val CAPSULE_READY_ZH = "无障碍已恢复，请回到游戏后点「继续」"
         const val TIMEOUT_STOP_ZH = "无障碍断开超时，已安全停机"
     }
 
@@ -40,7 +37,7 @@ class InputChannelSuspendController(
     fun beginRun(requiresInput: Boolean) {
         synchronized(lock) {
             activeRunRequiresInput = requiresInput
-            disconnectedSinceMs = Long.MIN_VALUE
+            if (!EmergencyStopBus.isWaitingForInput()) disconnectedSinceMs = Long.MIN_VALUE
         }
     }
 
@@ -53,41 +50,49 @@ class InputChannelSuspendController(
 
     fun isCurrentlyReady(): Boolean = runCatching { isInputReady() }.getOrDefault(false)
 
+    fun waitingPrompt(): String =
+        if (isCurrentlyReady()) CAPSULE_READY_ZH else CAPSULE_PROMPT_ZH
+
+    fun resumeByUser(): Boolean {
+        if (!isCurrentlyReady()) {
+            evaluateNow()
+            return false
+        }
+        val resumed = when (EmergencyStopBus.currentState()) {
+            HostRunState.WAITING_INPUT -> EmergencyStopBus.resumeFromInputDisconnect(REASON_RECOVERED)
+            HostRunState.PAUSED -> EmergencyStopBus.resume("user_resume")
+            else -> false
+        }
+        if (resumed && !isCurrentlyReady()) return evaluateNow()
+        return resumed
+    }
+
     /**
      * Evaluate current input readiness against active run state.
      * Returns true when execution may proceed, false when suspended or stopping.
      */
     fun evaluateNow(): Boolean {
-        if (!activeRunRequiresInput) return !EmergencyStopBus.isStopping()
+        if (!activeRunRequiresInput && !EmergencyStopBus.isWaitingForInput()) {
+            return !EmergencyStopBus.isStopping()
+        }
         if (EmergencyStopBus.isStopping()) return false
 
         val ready = isCurrentlyReady()
         if (ready) {
-            if (EmergencyStopBus.isWaitingForInput()) {
-                val waitedSec = synchronized(lock) {
-                    val since = disconnectedSinceMs
-                    disconnectedSinceMs = Long.MIN_VALUE
-                    if (since != Long.MIN_VALUE) ((clockMs() - since).coerceAtLeast(0L) / 1000L) else 0L
-                }
-                if (EmergencyStopBus.resumeFromInputDisconnect(REASON_RECOVERED)) {
-                    onLog("[输入恢复] 输入通道已恢复（等待 ${waitedSec}s），自动继续当前任务")
-                }
-            } else {
-                synchronized(lock) { disconnectedSinceMs = Long.MIN_VALUE }
-            }
-            return true
+            synchronized(lock) { disconnectedSinceMs = Long.MIN_VALUE }
+            return !EmergencyStopBus.isWaitingForInput()
         }
 
         when (EmergencyStopBus.currentState()) {
-            HostRunState.RUNNING -> {
-                runCatching { releaseInputs() }
+            HostRunState.RUNNING, HostRunState.PAUSED -> {
                 synchronized(lock) {
                     if (disconnectedSinceMs == Long.MIN_VALUE) {
                         disconnectedSinceMs = clockMs()
                     }
                 }
                 if (EmergencyStopBus.suspendForInputDisconnect(REASON_DISCONNECTED)) {
-                    onLog("[输入挂起] $CAPSULE_PROMPT_ZH（超时 ${timeoutMs / 1000L}s 后安全停机，不重启游戏）")
+                    runCatching { releaseInputs() }
+                    onLog("[输入挂起] $CAPSULE_PROMPT_ZH（超时 ${timeoutMs / 1000L}s 后安全停机）")
                 }
                 return false
             }
@@ -113,9 +118,7 @@ class InputChannelSuspendController(
 
     /** Called by Accessibility / Shizuku lifecycle listeners on any channel connect or disconnect. */
     fun onChannelStateChanged() {
-        if (activeRunRequiresInput) {
-            evaluateNow()
-        }
+        evaluateNow()
     }
 
     /**
@@ -124,13 +127,7 @@ class InputChannelSuspendController(
      */
     fun waitIfSuspendedOrStopping(): Boolean {
         if (EmergencyStopBus.isStopping()) return true
-        if (activeRunRequiresInput) {
-            evaluateNow()
-        }
-        return EmergencyStopBus.waitIfPausedOrStopping {
-            if (activeRunRequiresInput) {
-                evaluateNow()
-            }
-        }
+        evaluateNow()
+        return EmergencyStopBus.waitIfPausedOrStopping { evaluateNow() }
     }
 }

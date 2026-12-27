@@ -48,7 +48,7 @@ class InputChannelSuspendControllerTest {
         EmergencyStopBus.clockMs = { nowMs }
         EmergencyStopBus.resetForNewRun()
         controller = InputChannelSuspendController(
-            isInputReady = { router.isReady() },
+            isInputReady = { a11y.isReady() },
             releaseInputs = { router.releaseAll() },
             timeoutMs = 60_000L,
             clockMs = { nowMs },
@@ -70,9 +70,10 @@ class InputChannelSuspendControllerTest {
         assertTrue(beforeEpoch >= 0L)
         assertTrue(controller.evaluateNow())
 
-        // Both Shizuku and Accessibility go offline
+        // Shizuku stays connected, but the required Accessibility service disconnects.
+        shizuku.ready = true
         a11y.ready = false
-        assertFalse(router.isReady())
+        assertTrue(router.isReady())
         assertFalse(controller.evaluateNow())
 
         assertEquals(HostRunState.WAITING_INPUT, EmergencyStopBus.currentState())
@@ -80,12 +81,12 @@ class InputChannelSuspendControllerTest {
         assertFalse(EmergencyStopBus.isStopping())
         assertEquals(-1L, EmergencyStopBus.captureEpoch())
         assertFalse(EmergencyStopBus.inputStillCurrent(beforeEpoch))
-        assertTrue(a11y.releases.isNotEmpty())
+        assertTrue(shizuku.releases.isNotEmpty())
         assertTrue(logs.any { it.contains(InputChannelSuspendController.CAPSULE_PROMPT_ZH) })
     }
 
     @Test
-    fun reconnectBeforeTimeoutAutoResumesBlockedWorkerAndTracksSuspendedMillis() {
+    fun reconnectAwaitsUserContinueAndInvalidatesOldFrame() {
         val beforeEpoch = EmergencyStopBus.captureEpoch()
         a11y.ready = false
         assertFalse(controller.evaluateNow())
@@ -107,6 +108,10 @@ class InputChannelSuspendControllerTest {
         nowMs += 45_000L
         a11y.ready = true
         controller.onChannelStateChanged()
+        assertFalse(finished.await(80, TimeUnit.MILLISECONDS))
+        assertEquals(HostRunState.WAITING_INPUT, EmergencyStopBus.currentState())
+        assertEquals(InputChannelSuspendController.CAPSULE_READY_ZH, controller.waitingPrompt())
+        assertTrue(controller.resumeByUser())
 
         assertTrue(finished.await(2, TimeUnit.SECONDS))
         assertFalse(returnedStopping.get())
@@ -115,7 +120,7 @@ class InputChannelSuspendControllerTest {
         // Stale frame from before disconnect remains rejected; fresh capture succeeds.
         assertFalse(EmergencyStopBus.inputAllowedSince(beforeEpoch))
         assertTrue(EmergencyStopBus.inputAllowedSince(EmergencyStopBus.captureEpoch()))
-        assertTrue(logs.any { it.contains("已恢复") })
+        assertTrue(logs.any { it.contains("输入挂起") })
     }
 
     @Test
@@ -154,11 +159,12 @@ class InputChannelSuspendControllerTest {
 
         a11y.ready = false
         controller.onChannelStateChanged()
-        assertEquals(HostRunState.PAUSED, EmergencyStopBus.currentState())
+        assertEquals(HostRunState.WAITING_INPUT, EmergencyStopBus.currentState())
+        assertFalse(controller.resumeByUser())
 
         a11y.ready = true
         controller.onChannelStateChanged()
-        assertEquals(HostRunState.PAUSED, EmergencyStopBus.currentState())
+        assertEquals(HostRunState.WAITING_INPUT, EmergencyStopBus.currentState())
     }
 
     @Test
