@@ -5,12 +5,12 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+import sys
 
-from probe_vehicle_fields import match_catalog
-from vehicle_scan_merge import merge_vehicle_records
-
-
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+from probe_vehicle_fields import match_catalog  # noqa: E402
+from vehicle_scan_merge import merge_vehicle_records  # noqa: E402
 
 
 def main() -> None:

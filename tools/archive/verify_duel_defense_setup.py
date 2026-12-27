@@ -15,7 +15,8 @@ from maa.resource import Resource
 from maa.tasker import Tasker
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "agent"))
 
 from ma9_agent.duel_map_screen import read_five_tracks  # noqa: E402

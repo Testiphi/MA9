@@ -19,14 +19,10 @@ from maa.controller import AdbController
 from maa.resource import Resource
 from maa.tasker import Tasker
 
-if __package__:
-    from .desktop_device import load_desktop_resource
-else:
-    from desktop_device import load_desktop_resource
-
-
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "agent"))
+from desktop_device import load_desktop_resource  # noqa: E402
 
 from ma9_agent.duel_selection import plan_live_weak_defense  # noqa: E402
 
