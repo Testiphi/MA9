@@ -27,6 +27,7 @@ from .race_controller import ScreenState, StrategyV2Controller, TDControlCommand
 from .race_strategy_schema import MAX_PROGRESS_JUMP, progress_is_acceptable
 from .td_progress_anchor import _norm_vec, fixed_anchor, wide_anchor
 from .td_hud_ultrawide import crop_ultrawide_hud_720p, is_race_hud_alive_ultrawide, ultrawide_minimap_rim_hits
+from .viewport import REF_ASPECT, layout_of_frame, to_height_720p
 
 
 def _default_progress_template(module: Path) -> Path:
@@ -77,11 +78,8 @@ def _crop_roi_720p_rgb(
         roi = arr[y0:y1, x0:x1, :3]
     elif (w, h) == (1920, 1080):
         roi = arr[_Y_IDX_1080[y0:y1]][:, _X_IDX_1080[x0:x1], :3]
-    elif h > 0 and (w / h) < 1.72:
-        # < 16:9 tall tablet (e.g. 16:10 1280x802, 3:2 1280x882): Unity Expand keeps width=1280 1:1
-        # unstretched glyphs; shift vertically by v_anchor instead of squashing to 720!
-        from .viewport import to_height_720p
-
+    elif h > 0 and (w / h) < REF_ASPECT:
+        # The viewport owns the near-16:9 tolerance. Never squash a taller Expand canvas.
         scaled, _vp = to_height_720p(arr[:, :, :3])
         sh, sw = scaled.shape[:2]
         if v_anchor == "bottom":
@@ -98,8 +96,6 @@ def _crop_roi_720p_rgb(
             resized = cv2.resize(arr[:, :, :3], (1280, 720), interpolation=cv2.INTER_LINEAR)
             roi = resized[y0:y1, x0:x1, :3]
     elif anchor != "stretch" and h > 0 and (w / h) > 1.82:
-        from .viewport import to_height_720p
-
         scaled, _vp = to_height_720p(arr[:, :, :3])
         roi = crop_ultrawide_hud_720p(scaled, y0, y1, x0, x1, anchor=anchor)
         if roi is None:
@@ -185,7 +181,8 @@ class TDProgressReader:
 
     def _read_roi_band(self, frame: np.ndarray, y0: int, y1: int, *, bgr: bool) -> ProgressReadResult:
         params = self.y_lo, self.h_tpl, self.w_pct, self._pct_vec
-        if frame.shape[1] > 1.82 * frame.shape[0]:
+        layout = layout_of_frame(frame)
+        if layout.is_ultrawide or layout.safe_inset_left:
             fg, best_xp, best_yp, best_psc = wide_anchor(frame, y0, *params)
         else:
             roi = _crop_roi_720p_rgb(
