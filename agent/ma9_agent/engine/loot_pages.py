@@ -140,13 +140,14 @@ def _uw_loot_zero_review(
     daily_dir: Path,
     read_line,
 ) -> tuple[int, int] | None:
-    """Ultrawide 720p zero-ticket gallery badge proof via dual template + concentric ring + dual OCR."""
+    """720p (16:9 & ultrawide) zero-ticket gallery badge proof via dual template + concentric ring + dual OCR."""
     layout = layout_of_frame(frame)
-    if not layout.is_ultrawide or frame.shape[0] > 730:
+    if frame.shape[0] > 730:
         return None
     if risk_words(rest_rows) or store_grid(rest_rows, frame=frame) or PRICE_OR_CONFIRMATION.search(spend_text(rest_rows, frame=frame)):
         return None
     fh, fw = frame.shape[:2]
+    b_thr = .80 if layout.is_ultrawide else .90
     try:
         art = template_peak(frame, daily_dir, "promo_loot_card", (60, 440, fw - 60, fh - 10), unique_above=.88)
         if not art or art.score < .94:
@@ -156,11 +157,11 @@ def _uw_loot_zero_review(
             return None
         sc = art.scale
         area = (cx + 22, cy - round(104 * sc), cx + round(102 * sc), cy - 42)
-        badge = template_peak(frame, daily_dir, "promo_loot_zero", area, unique_above=.80)
-        icon = template_peak(frame, daily_dir, "promo_free_ticket", area, unique_above=.80)
+        badge = template_peak(frame, daily_dir, "promo_loot_zero", area, unique_above=b_thr)
+        icon = template_peak(frame, daily_dir, "promo_free_ticket", area, unique_above=b_thr)
     except Exception:
         return None
-    if (not badge or badge.score < .80 or not icon or icon.score < .80
+    if (not badge or badge.score < b_thr or not icon or icon.score < b_thr
             or max(abs(a - b) for a, b in zip(badge.center, icon.center)) > 2):
         return None
     bx, by, bw, bh = badge.box
