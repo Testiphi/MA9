@@ -93,3 +93,30 @@ def pulsed_detail_ticket_digit(patch, template, bounds) -> bool:
     pulse_bg = (pb >= 18) & (pg >= 235) & (abs(pr - 195 - (pb - 18) * 60 / 237) <= 18)
     return bool(pulse_bg.size and float(pulse_bg.mean()) >= 0.45)
 
+
+
+
+def ticket_start_scales(frame, layout, detail, uniform):
+    """Measure additional X/Y scales from the anchored Start button surface."""
+    if not (detail and layout.is_ultrawide and (layout.safe_inset_left or layout.safe_inset_right)):
+        return uniform
+
+    import cv2
+
+    left, top, right, bottom = layout.bounds_ltrb_to_canvas((860, 564, 1255, 704), "right", v_anchor="bottom")
+    patch = frame[top:bottom, left:right]
+    if not patch.size:
+        return uniform
+    lime = cv2.inRange(patch, (0, 235, 175), (180, 255, 250))
+    _, _, components, _ = cv2.connectedComponentsWithStats(lime)
+    buttons = [
+        (width, height) for x, y, width, height, area in components[1:]
+        if (245 <= width <= 340 and 78 <= height <= 115 and area >= width * height * .80
+            and x > 0 and y > 0 and 20 <= right - left - x - width <= 85 and y + height < bottom - top)
+    ]
+    if len(buttons) != 1:
+        return uniform
+    width, height = buttons[0]
+    # Use the 720p Start button interior as the glyph scale reference.
+    # Only geometry changes: the full template and its digit must still pass.
+    return uniform + ((int(width) / 255, int(height) / 79),)
