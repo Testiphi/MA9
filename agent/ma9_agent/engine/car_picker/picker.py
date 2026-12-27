@@ -88,7 +88,8 @@ class CarPicker:
         last_diag: dict[str, Any] = {}
         for attempt in range(22):
             self.clock.sleep(0.30 if attempt else 0.55)
-            seen = self.gateway.look(force_ocr=True, force_full=True) if attempt >= 3 else self.gateway.look()
+            full = attempt >= 3 or getattr(self.policy, "full_detail_read", False)
+            seen = self.gateway.look(force_ocr=True, force_full=True) if full else self.gateway.look()
             if self.fuel_popup is not None:
                 action = self.fuel_popup(candidate, seen)
                 if action == "refueled":

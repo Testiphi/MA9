@@ -145,14 +145,19 @@ class EventPageTests(unittest.TestCase):
     """The car page of an event that takes tickets: a real capture with the real art of its button and its meter."""
 
     def page(self, price=1, printed=None, left="8/10+"):
+        from test_detail_ticket_meter import _meter, _reader
+        count = 0 if left == "0/10" else 8
+        meter, full, bare = _meter(count)
+        reader = _reader(count, full)
+        self.ticket_catalog = PageCatalog(multiplayer_pages(
+            ROOT, lambda image, roi: reader(image, roi) if 1050 <= roi[0] < 1185 and 145 <= roi[1] < 214 else []))
         frame, rows = shot(J50)
         frame = frame.copy()
-        frame[146:214, 985:1212] = 60, 30, 20       # There are stars here on the page of a series.
+        frame[146:214, 985:1212] = meter.frame[146:214, 985:1212]
         paste(frame, "start_" + ("one", "two")[price - 1], 1047, 622)
-        paste(frame, "detail_tickets", 1030, 160)
         rows = [dict(r, text=printed or f"开始今{price}") if r["text"] == "开始" else r for r in rows
                 if not (985 < r["box"][0] < 1212 and 140 < r["box"][1] < 214)]
-        return frame, [*rows, word(left, 1130, 180)]
+        return frame, [*rows, dict(meter.rows[1], text=left)]
 
     def see(self, frame, rows, catalog=CATALOG):
         return catalog.read(Observation(1, 0.0, frame, tuple(rows)))
@@ -162,7 +167,7 @@ class EventPageTests(unittest.TestCase):
                                (dict(printed="开始1"), (1, 8, True)), (dict(printed="开始今2"), (1, 8, False)),
                                (dict(price=2, printed="开始今1"), (2, 8, False)), (dict(printed="开始今!"), (1, 8, False)),
                                (dict(left="0/10"), (1, 0, True)), (dict(left="8/1"), (1, None, True))):
-            seen = self.see(*self.page(**options))
+            seen = self.see(*self.page(**options), catalog=self.ticket_catalog)
             self.assertEqual((seen.page, tuple(seen.facts[k] for k in ("price", "tickets", "playable"))), ("detail", facts), options)
             self.assertNotIn("发车", seen.read.controls)      # No workflow can press what costs tickets by its name.
         self.assertEqual([read(J50).facts[k] for k in ("price", "tickets", "playable")], [None, None, True])
@@ -173,7 +178,7 @@ class EventPageTests(unittest.TestCase):
             frame, rows = self.page(**options)
             clock, rig, taps = VirtualClock(), Rig([]), []
             self.addCleanup(rig.close)
-            observer = Observer(lambda: clock.sleep(.2) or frame, lambda image: rows, CATALOG, clock, lambda: False)
+            observer = Observer(lambda: clock.sleep(.2) or frame, lambda image: rows, self.ticket_catalog, clock, lambda: False)
             gateway = Gateway(observer, None, rig.ledger)
             facts = read(J50).facts
 

@@ -82,6 +82,7 @@ class LootCarPolicy:
     """
 
     priority_ids: tuple[str, ...] = DEFAULT_LOOT_PRIORITY
+    full_detail_read = True
     slot_order: tuple[int, ...] = ()
     drained_ids: frozenset[str] = frozenset()
     allow_any_fallback: bool = True

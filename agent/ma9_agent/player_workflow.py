@@ -105,6 +105,9 @@ STOP_MESSAGES = {
     "loot_hub_unreadable": ("出现异常", "无法识别战利品详情或选车入口"),
     "loot_entry_unconfirmed": ("出现异常", "点击进入后未识别到战利品详情"),
     "loot_detail_unconfirmed": ("出现异常", "车辆详情未读全，请检查性能、油量和辅助驾驶开关"),
+    "loot_ticket_not_free": ("出现异常", "未能核实本场为 0 票，已停在赛事详情页"),
+    "loot_selection_unconfirmed": ("出现异常", "战利品卡片已定位，未能核实活动标题或入口"),
+    "loot_car_mismatch": ("出现异常", "两次读取的车辆数据不一致，已保留车辆详情页"),
     "start_not_ready": ("出现异常", "发车条件未核实，请检查车况、余额和票价"),
     "daily_event_unavailable": ("出现异常", "未能从赛事列表进入目标赛事"),
 }

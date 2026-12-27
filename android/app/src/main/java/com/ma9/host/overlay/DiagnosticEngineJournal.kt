@@ -28,7 +28,7 @@ internal object DiagnosticEngineJournal {
         "input_suspended", "input_resumed", "input_suspend_timeout", "campaign_end", "client_restart",
         "dispatch", "loot_start_check", "loot_return_wallet", "loot_progress", "loot_booked", "loot_report",
         "gallery_swipe", "gallery_blocked", "gallery_ticket_review", "gallery_intro_review", "exception", "picker_step", "choice",
-        "round_report", "hunt_board", "hunt_progress", "fuel_fast_forward",
+        "round_report", "hunt_board", "hunt_progress", "fuel_fast_forward", "loot_car_mismatch",
     )
     private val states = setOf(
         "approach", "gallery_seek", "hub", "lobby", "choose", "launch", "matching", "drive",
@@ -51,6 +51,8 @@ internal object DiagnosticEngineJournal {
         "loot_hub_unreadable", "loot_entry_unconfirmed", "gallery_risk", "gallery_uncertain",
         "gallery_input_unconfirmed", "screen_frozen", "screen_unreadable", "run_deadline",
         "loot_detail_unconfirmed", "start_not_ready", "daily_event_unavailable", "refueled", "skip",
+        "loot_ticket_not_free", "loot_selection_unconfirmed", "loot_car_mismatch", "car_not_ready",
+        "chosen_car_not_identified", "another_car",
     )
     private val methods = setOf(
         "ocr", "loading_ocr", "loading_ocr_weekly", "roi_ocr", "full_ocr", "template", "visual",
@@ -82,6 +84,7 @@ internal object DiagnosticEngineJournal {
         "cause" to setOf("frame_timeout", "projection_unavailable", "geometry_changed", "capture_busy",
             "ocr_unavailable", "capture_unbound", "unclassified"),
         "choice" to setOf("ready", "unsure", "empty"),
+        "field" to setOf("figures", "score", "tank", "fuel"),
         "risk_band" to setOf("header", "description", "tile_timer", "tile_body", "multiple", "unlocated"),
         "action" to setOf("pick", "scroll_next", "scroll_prev", "empty", "unsure"),
         "decision" to methods,

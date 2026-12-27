@@ -172,7 +172,8 @@ def choose_loot(run: Run) -> Any:
         return Go("launch")
     if picked.status is PickerStatus.EMPTY:
         return Finish("empty", dict(picked.facts, reason=picked.reason or "no_car_with_fuel"))
-    if picked.fault is Fault.TRANSIENT and picked.reason.startswith("detail_not_confirmed:page=detail,"):
+    if picked.fault is Fault.TRANSIENT and (picked.reason.startswith("detail_not_confirmed:page=detail,")
+                                            or picked.reason == "detail_identity_mismatch"):
         return Fail(Fault.HOST, "loot_detail_unconfirmed")
     return Fail(picked.fault, "choice:" + (picked.reason or "picker_unsure"))
 
@@ -195,14 +196,19 @@ def at_loot_detail(run: Run, now) -> Any:
     if facts.get("zero_ticket_verified") is not True:
         return Wait("zero_ticket_unconfirmed")
     if not facts.get("fuel") or (not memo.preview and facts.get("touchdrive") is not True):
-        return Fail(Fault.TRANSIENT, "car_not_ready")
+        return Fail(Fault.HOST, "car_not_ready")
     chosen = picked.car if picked is not None else None
     car = Car.of(facts)
     if chosen is None or chosen.figures is None:
-        return Fail(Fault.TRANSIENT, "chosen_car_not_identified")
+        return Fail(Fault.HOST, "chosen_car_not_identified")
     doubt = car.doubt(chosen)
     if doubt == "another_car":
-        return Fail(Fault.TRANSIENT, doubt)
+        # Never go back to the garage and re-select a car on a contradictory fingerprint.
+        mismatch = next((key for key in ("figures", "score", "tank")
+                         if None not in (getattr(chosen, key), getattr(car, key))
+                         and getattr(chosen, key) != getattr(car, key)), "fuel")
+        run.log("loot_car_mismatch", field=mismatch)
+        return Fail(Fault.HOST, "loot_car_mismatch")
     if not facts.get("playable"):
         return Wait("start_not_lit")
     if doubt:

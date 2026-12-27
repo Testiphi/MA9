@@ -18,6 +18,22 @@ from ma9_agent.engine.daily_event_host import DailyEventHost
 
 
 class LootContractTests(unittest.TestCase):
+    def test_changed_fingerprint_never_relaunches_the_game_or_starts_a_race(self):
+        from unittest.mock import Mock
+        from ma9_agent.engine.evidence import Car
+        from ma9_agent.engine.loot_flow import at_loot_detail
+        from ma9_agent.engine.recovery import Fault
+
+        chosen = Car(("270.1", "76.07", "81.27", "72.30"), 1976, 6, 6)
+        for field, new_value in (("figures", ("70.1", "76.07", "81.27", "72.30")),
+                                 ("score", 1970), ("tank", 7), ("fuel", 5)):
+            facts = dict(chosen._replace(**{field: new_value})._asdict(), playable=True,
+                         zero_ticket_verified=True, touchdrive=True)
+            run = NS(memo=NS(selection=NS(car=chosen), preview=False), purse=Mock(), log=Mock())
+            decision = at_loot_detail(run, NS(facts=facts))
+            self.assertEqual((decision.fault, decision.reason), (Fault.HOST, "loot_car_mismatch"))
+            run.log.assert_called_once_with("loot_car_mismatch", field=field)
+
     def result(self, meta, n, coins, *, sent=None, status="finished", terminal=None):
         with tempfile.TemporaryDirectory() as tmp:
             session = NS(storage=NS(data_root=Path(tmp)))

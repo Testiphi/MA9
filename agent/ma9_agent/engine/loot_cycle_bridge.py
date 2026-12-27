@@ -291,10 +291,16 @@ def _finalize_loot_result(summary, payload, meta, label, live, elapsed, result_c
         return result_cls(True, "daily_loot", "stopped", f"{label} · 已按指令安全停止", "stopped", elapsed, payload)
     reason = (getattr(summary, "port_error", None) or {}).get("phase")
     if not has_unresolved and summary.report.status in ("failed", "halted"):
-        for code in ("loot_ticket_not_free", "loot_selection_unconfirmed"):
+        for code in ("loot_ticket_not_free", "loot_selection_unconfirmed", "loot_car_mismatch", "car_not_ready",
+                     "chosen_car_not_identified", "loot_detail_unconfirmed", "start_not_ready"):
             if code in str(summary.report.reason):
                 reason = code
     page_error = {
+        "loot_car_mismatch": "两次读取的车辆数据不一致，已停在详情页，未重复选车",
+        "car_not_ready": "请检查剩余油量和智能驾驶开关，已停止发车",
+        "chosen_car_not_identified": "未能识别所选车辆，已保留详情页",
+        "loot_detail_unconfirmed": "车辆详情未核实，已停止重复选车",
+        "start_not_ready": "发车条件未核实，已停止重复选车",
         "loot_ticket_not_free": "未能核实本场为 0 票，已停在赛事详情页",
         "loot_selection_unconfirmed": "已定位战利品卡片，但标题或入口未核实，已停止滑动",
         "gallery_risk": "赛事列表出现疑似价格或确认提示，已停止滑动",
@@ -346,9 +352,7 @@ def _finalize_loot_result(summary, payload, meta, label, live, elapsed, result_c
         payload["suspected_start"] = has_unresolved or summary.starts_sent > summary.booked_rounds
         message = "本轮未能完整核对，已停止"
         if not payload["suspected_start"]:
-            if "start_not_ready" in str(reason) or "loot_detail_unconfirmed" in str(reason):
-                message = "车辆详情或发车条件未核实，已停止重复选车"
-            elif "loot_hub_unreadable" in str(reason) or "loot_entry_unconfirmed" in str(reason):
+            if "loot_hub_unreadable" in str(reason) or "loot_entry_unconfirmed" in str(reason):
                 message = "未能识别战利品详情或选车入口，已停止"
         return result_cls(False, "daily_loot", "safety_stopped", f"{label} · {message}",
                           reason, elapsed, payload)

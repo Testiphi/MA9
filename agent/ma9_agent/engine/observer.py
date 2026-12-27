@@ -158,6 +158,8 @@ class Observer:
         self.last_pixel_ratio = 1.0
         self.check()
         seen = self.catalog.read(replace(shot, rows=rows, complete=True, ocr_done=finished))
+        if seen.read.prefer_full_ocr:
+            self._full_only = seen.page
         self.hint_page(seen.page if seen.raw.level < Risk.NOUN else None)
         return seen
 
