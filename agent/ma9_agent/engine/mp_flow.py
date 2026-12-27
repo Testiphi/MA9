@@ -371,8 +371,6 @@ def returned(run, now):
         balance = _loot_return_balance(run, now, balance)
     coins, before = memo.result.get("coins_earned"), entry.facts.get("before")
     arrived = None not in (balance, coins, before) and balance[1] - before[1] >= coins
-    if arrived:
-        arrived = L.awards_match(before, balance, coins, getattr(memo, "passive_awards", None))
     if not arrived and run.watched < PAYOUT:
         return Wait("receipt_incomplete")
     if (getattr(memo, "require_post_lobby", False) and now.page in ("lobby", "series")

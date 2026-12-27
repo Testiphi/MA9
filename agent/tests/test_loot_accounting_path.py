@@ -124,16 +124,16 @@ class LootAccountingPathTests(unittest.TestCase):
         self.assertEqual((payload["session"], payload["rounds_settled"], payload["coins_earned"],
                           payload["coins_per_hour"]), script.progress[0])
 
-    def test_net_increase_can_hide_an_incomplete_reward(self):
+    def test_optional_pack_differences_do_not_block_or_inflate_verified_races(self):
         # A reward of 28 tokens and 25,000 coins is separate from the 400 race coins.
         for tokens, coins in ((932, 41400), (905, 41400), (933, 41399)):
             with self.subTest(tokens=tokens, coins=coins):
                 script = self.script((tokens, coins), (tokens, coins + 400),
                                      first_award=dict(passive_blue=28, passive_coins=25000))
                 result = script.execute()
-                self.assertEqual((script.launches, script.progress), (1, []))
-                self.assertFalse(result[0])
-                self.assertNotIn(ledger.BOOKED, [e.phase for e in script.rig.ledger.entries.values()])
+                self.assertTrue(result[0])
+                self.assertEqual([p[1:3] for p in script.progress], [(1, 400), (2, 800)])
+                self.assertEqual([e.phase for e in script.rig.ledger.entries.values()], [ledger.BOOKED] * 2)
 
     def test_uncertain_continue_cannot_erase_a_visible_award_obligation(self):
         # The page changed despite an unconfirmed gesture. Only race coins arrived.
@@ -150,7 +150,7 @@ class LootAccountingPathTests(unittest.TestCase):
         self.assertFalse(result[0])
         self.assertNotIn(ledger.BOOKED, [e.phase for e in script.rig.ledger.entries.values()])
 
-    def test_stable_race_only_wallet_waits_for_the_reward_pack(self):
+    def test_stable_race_only_wallet_does_not_wait_for_an_optional_reward_pack(self):
         script = self.script((933, 41400), (933, 41800), first_award=dict(passive_blue=28, passive_coins=25000))
         polls = 0
 
@@ -165,7 +165,8 @@ class LootAccountingPathTests(unittest.TestCase):
         script.rig.screen = delayed
         result = script.execute()
         self.assertTrue(result[0])
-        self.assertEqual(script.rig.ledger.entries[1].facts["after"], [933, 41400])
+        self.assertLess(polls, 10)
+        self.assertEqual(script.rig.ledger.entries[1].facts["after"], [905, 16400])
         self.assertEqual([p[1:3] for p in script.progress], [(1, 400), (2, 800)])
 
     def test_either_balance_falling_keeps_start_locked_in_final_report(self):

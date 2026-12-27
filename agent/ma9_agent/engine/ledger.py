@@ -110,16 +110,8 @@ class Receipt:
     after: Balance | None        # Both balances, read steadily after the return.
     marks: tuple = ()            # Rank and time. The next race of the job never repeats them.
     source: str = "result"       # Or ``balance``, when only the difference of the balances is known.
-    passive_awards: Balance | None = None  # When supplied, the job requires every blue token to be explained.
+    passive_awards: Balance | None = None  # Informational card amounts, never substituted for race earnings.
     awards_uncertain: bool = False
-
-
-def awards_match(before: Balance, after: Balance, coins: int, awards: Balance | None) -> bool:
-    """An extra pack can add more coins, but cannot conceal a missing token or part of the race reward."""
-    if awards is None:
-        return True
-    return (len(awards) == 2 and all(type(v) is int and v >= 0 for v in awards)
-            and after[0] - before[0] == awards[0] and after[1] - before[1] >= coins + awards[1])
 
 
 def _income(entries, total: Mapping[str, tuple[int, int]]) -> dict[str, tuple[int, int]]:
@@ -261,8 +253,8 @@ class StartLedger:
             return "no_income"      # Zero balance delta without verified result marks/token gain proves nothing.
         if after[0] < before[0] or after[1] - before[1] < receipt.coins:
             return "balance_disagrees"
-        if receipt.awards_uncertain or not awards_match(before, after, receipt.coins, receipt.passive_awards):
-            return "reward_disagrees"
+        if receipt.awards_uncertain:
+            return "reward_input_unconfirmed"
         previous = self.last(entry.job)
         if receipt.marks and previous and previous.facts.get("marks") == list(receipt.marks):
             return "duplicate"      # The pages of the race before. An older race may well have the same time.

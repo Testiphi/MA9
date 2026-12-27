@@ -45,7 +45,7 @@ from .daily_event_host import (
 )
 from .daily_flow import DailyJob
 from .host import ClassicHost, DailyHost, Host, SERIES, SeriesHost
-from .loot_cycle_bridge import build_bridged_loot_job, run_android_loot_task
+from .loot_cycle_bridge import build_bridged_loot_job, journal_loot_result, run_android_loot_task
 from .mp_flow import Goal, MultiplayerJob
 from .mp_pages import CLASSIC
 from .recovery import HOUR, Fault, FaultError, ladders
@@ -410,10 +410,7 @@ def execute_bridged_job(context, root: Path, *, mode_key: str, module_label: str
     ok, code = map_bridge_stop_code(report, bounded.terminal_result, bounded.booked_rounds,
                                     preview=preview, max_rounds=(1 if preview else max_rounds))
     if mode_key == "daily.loot":
-        host.journal("loot_report", status=report.status, result=bounded.terminal_result,
-                     starts_sent=len(new_starts), rounds_settled=bounded.booked_rounds,
-                     coins_earned=bounded.booked_coins, coins_per_hour=loot_meta.get("coins_per_hour", 0),
-                     race_in_flight=host.ledger.in_flight)
+        journal_loot_result(host, report.status, bounded, len(new_starts), loot_meta)
     return BridgeSummary(
         ok=ok,
         status_code=code,

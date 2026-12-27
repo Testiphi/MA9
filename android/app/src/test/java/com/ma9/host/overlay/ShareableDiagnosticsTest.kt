@@ -20,7 +20,7 @@ class ShareableDiagnosticsTest {
             ) + List(100) { """{"event":"hold","page":"receipt","reason":"nickSecret"}""" } + listOf(
                 """{"event":"loot_booked","settlement":"booked","zero_ticket":true,"blue_delta":0,"after":[112233,998877]}""",
                 """{"event":"loot_progress","session":"private-session","rounds_settled":1,"coins_earned":4200}""",
-                """{"event":"uncredited","reason":"reward_disagrees"}""",
+                """{"event":"uncredited","reason":"balance_unreadable"}""",
                 injected,
             )
             File(root, "debug/engine/journal.jsonl").writeText(lines.joinToString("\n", postfix = "\n"))
@@ -38,7 +38,7 @@ class ShareableDiagnosticsTest {
                 for (unsafe in listOf("before", "after", "112233", "998877", "private-session", "nickSecret", "nickname"))
                     assertFalse(unsafe, unsafe in body)
                 for (word in listOf("0.2.0-beta", "游戏渠道 华为", "route_bound", "route_swipe_right", "loot_booked",
-                    "reward_disagrees", "rounds_settled", "coins_earned", "input_failures")) assertTrue(word, word in body)
+                    "balance_unreadable", "rounds_settled", "coins_earned", "input_failures")) assertTrue(word, word in body)
             }
         } finally {
             root.deleteRecursively()

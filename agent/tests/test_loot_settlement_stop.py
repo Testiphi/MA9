@@ -137,22 +137,30 @@ class LootSettlementStopTests(unittest.TestCase):
     def assert_rejected_reward(self):
         result = self.run_task(2)
         self.assertFalse(result.ok)
-        self.assertEqual(result.stop_reason, "reward_disagrees")
+        self.assertEqual(result.stop_reason, "reward_input_unconfirmed")
         self.assertEqual(self.number, 1)
         self.assertEqual(self.callbacks, [])
         self.assertFalse(self.rig.ledger.in_flight)
 
-    def test_net_gain_cannot_hide_missing_token(self):
+    def assert_only_race_coins(self):
+        result = self.run_task(2)
+        self.assertTrue(result.ok)
+        self.assertEqual(self.number, 2)
+        self.assertEqual([entry[1:3] for entry in self.callbacks], [(1, 4200), (2, 8400)])
+        self.assertEqual(result.report["coins_earned"], 8400)
+        self.assertEqual(self.rig.ledger.entries[1].facts["net"], 4200 + self.reward_delta[1])
+
+    def test_displayed_pack_amount_is_informational(self):
         self.reward_delta = 27, 88000
-        self.assert_rejected_reward()
+        self.assert_only_race_coins()
 
-    def test_extra_unexplained_tokens_are_not_booked(self):
+    def test_extra_tokens_are_not_race_coins(self):
         self.receipt = None
-        self.assert_rejected_reward()
+        self.assert_only_race_coins()
 
-    def test_missing_part_of_coin_pack_is_not_booked(self):
+    def test_coin_pack_difference_does_not_block_verified_race(self):
         self.reward_delta = 28, 87999
-        self.assert_rejected_reward()
+        self.assert_only_race_coins()
 
     def test_unconfirmed_tap_cannot_authorize_wallet_increase(self):
         self.reward_ack = False

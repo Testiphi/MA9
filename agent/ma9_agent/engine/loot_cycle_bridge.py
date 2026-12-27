@@ -192,6 +192,13 @@ def _loot_selection_receipt(facts: Mapping[str, Any]) -> dict[str, Any] | None:
     }
 
 
+def journal_loot_result(host, status: str, job, starts: int, meta: Mapping[str, Any]) -> None:
+    terminal = "uncredited" if meta.get("uncredited") else job.terminal_result or status
+    host.journal("loot_report", status=status, result=terminal, starts_sent=starts,
+                 rounds_settled=job.booked_rounds, coins_earned=job.booked_coins,
+                 coins_per_hour=meta.get("coins_per_hour", 0), race_in_flight=host.ledger.in_flight)
+
+
 def format_android_loot_result(
     session: Any,
     label: str,
