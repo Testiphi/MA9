@@ -96,7 +96,7 @@ def at_daily_gallery(run: Run, now) -> Any:
     if "战利品入口" in controls:
         # An acknowledged entry can arrive at the end of a slow gallery scan.
         # Start a fresh hub observation budget only for the actual Enter action.
-        destination = "hub" if controls["战利品入口"].label == "进入" else None
+        destination = "entry_wait" if controls["战利品入口"].label == "进入" else None
         return Press("战利品入口", Effect.OPEN, then=destination)
     if "战利品卡片" in controls:
         return Press("战利品卡片", Effect.OPEN)
@@ -254,23 +254,27 @@ LOOT_STATES = {
             ),
             pages=_LOOT_ALL_MENUS,
             waits=F({"reveal", "matching", "loading", "race"}),
-            exits=F({"hub", "gallery_seek", "choose"}),
+            exits=F({"hub", "gallery_seek", "choose", "entry_wait"}),
             extra_effects=SETTLE_EFFECTS,
             budget=Budget(150, inputs=20),
         ),
         State("gallery_seek", run=seek_gallery, exits=F({"approach"})),
         State(
+            "entry_wait", on=dict(loot_hub=go("hub"), daily_gallery=_await_loot_hub),
+            waits=F({"menu", "reveal"}), exits=F({"hub", "approach"}),
+            budget=Budget(45), exhausted=Fail(Fault.HOST, "loot_entry_unconfirmed"),
+        ),
+        State(
             "hub",
             on=dict(
                 loot_hub=at_loot_hub,
-                daily_gallery=_await_loot_hub,
                 loot_garage=go("choose"),
                 receipt=press("继续", Effect.CONTINUE),
                 detail=press("返回", Effect.BACK),
                 menu=at_hub_menu,
             ),
             waits=F({"reveal"}),
-            exits=F({"choose", "approach"}),
+            exits=F({"choose"}),
             effects=F({Effect.OPEN, Effect.BACK, Effect.CONTINUE}),
             budget=Budget(60, inputs=8),
             exhausted=Fail(Fault.TRANSIENT, "loot_hub_unreadable"),
