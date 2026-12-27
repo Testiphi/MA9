@@ -3,6 +3,8 @@ package com.ma9.host.ui
 import android.Manifest
 import android.app.Activity
 import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -14,6 +16,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.util.TypedValue
 import android.view.View
 import android.webkit.WebView
 import android.widget.Button
@@ -44,6 +47,7 @@ import com.ma9.host.runtime.PythonBridge
 import com.ma9.host.service.Ma9ForegroundService
 import org.json.JSONObject
 import java.io.File
+import java.net.URI
 import java.util.concurrent.Executors
 
 /**
@@ -62,6 +66,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var cardAppUpdate: LinearLayout
     private lateinit var tvAppUpdateStatus: TextView
     private lateinit var btnAppUpdate: Button
+    private lateinit var btnAppUpdatePage: Button
+    private lateinit var btnAppUpdateGroup: Button
     private lateinit var cardDashboardWeb: LinearLayout
     private lateinit var panelExperimental: LinearLayout
 
@@ -110,7 +116,7 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.StartActivityForResult(),
     ) {
         val release = appRelease
-        if (release != null && packageManager.canRequestPackageInstalls()) {
+        if (release != null && release.apk != null && packageManager.canRequestPackageInstalls()) {
             startAppDownload(release)
         } else {
             appUpdateStatus("允许安装后可继续更新")
@@ -203,10 +209,7 @@ class MainActivity : AppCompatActivity() {
         cardAppUpdate = findViewById(R.id.cardAppUpdate)
         tvAppUpdateStatus = findViewById(R.id.tvAppUpdateStatus)
         btnAppUpdate = findViewById(R.id.btnAppUpdate)
-        btnAppUpdate.setOnClickListener {
-            val release = appRelease
-            if (release == null) checkAppUpdate() else requestAppInstall(release)
-        }
+        bindAppUpdateActions()
         cardDashboardWeb = findViewById(R.id.cardDashboardWeb)
         panelExperimental = findViewById(R.id.panelExperimental)
 
@@ -471,12 +474,65 @@ class MainActivity : AppCompatActivity() {
         checkAppUpdate()
     }
 
+    private fun bindAppUpdateActions() {
+        btnAppUpdate.setOnClickListener {
+            val release = appRelease
+            when {
+                release == null -> checkAppUpdate()
+                release.apk != null -> requestAppInstall(release)
+                release.page != null -> openAppUpdatePage(release.page)
+                release.groupNumber != null -> copyAppUpdateGroup(release.groupNumber)
+            }
+        }
+        btnAppUpdatePage = addAppUpdateButton("打开下载页面") {
+            appRelease?.page?.let(::openAppUpdatePage)
+        }
+        btnAppUpdateGroup = addAppUpdateButton("复制群号") {
+            appRelease?.groupNumber?.let(::copyAppUpdateGroup)
+        }
+    }
+
+    private fun addAppUpdateButton(label: String, action: () -> Unit): Button =
+        Button(this).apply {
+            text = label
+            setTextSize(TypedValue.COMPLEX_UNIT_PX, btnAppUpdate.textSize)
+            visibility = View.GONE
+            setOnClickListener { action() }
+            cardAppUpdate.addView(this, LinearLayout.LayoutParams(btnAppUpdate.layoutParams as LinearLayout.LayoutParams))
+        }
+
+    private fun openAppUpdatePage(page: URI) {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(page.toString()).normalizeScheme())
+            .addCategory(Intent.CATEGORY_BROWSABLE)
+        runCatching { startActivity(intent) }
+            .onFailure { appUpdateStatus("暂时无法打开下载页面") }
+    }
+
+    private fun copyAppUpdateGroup(group: String) {
+        runCatching {
+            val clipboard = checkNotNull(getSystemService(ClipboardManager::class.java))
+            clipboard.setPrimaryClip(ClipData.newPlainText("MA9 更新群号", group))
+        }.onSuccess { appUpdateStatus("已复制群号") }
+            .onFailure { appUpdateStatus("暂时无法复制群号") }
+    }
+
     private fun appUpdateStatus(message: String, busy: Boolean = false) {
         val revision = com.ma9.host.BuildConfig.SOURCE_REVISION
         val suffix = if (revision.isEmpty()) "" else " · $revision"
         tvAppUpdateStatus.text = "当前版本 ${appUpdates.installedVersionName}$suffix · $message"
-        btnAppUpdate.text = if (appRelease == null) "检查更新" else "下载并安装"
-        btnAppUpdate.isEnabled = !busy
+        val release = appRelease
+        btnAppUpdate.text = when {
+            release?.apk != null -> "下载并安装"
+            release?.page != null -> "打开下载页面"
+            release?.groupNumber != null -> "复制群号"
+            else -> "检查更新"
+        }
+        btnAppUpdatePage.visibility = if (release?.apk != null && release.page != null) View.VISIBLE else View.GONE
+        btnAppUpdateGroup.visibility =
+            if (release?.groupNumber != null && (release.apk != null || release.page != null)) View.VISIBLE else View.GONE
+        for (button in listOf(btnAppUpdate, btnAppUpdatePage, btnAppUpdateGroup)) {
+            button.isEnabled = !busy
+        }
     }
 
     private fun checkAppUpdate() {
@@ -488,15 +544,10 @@ class MainActivity : AppCompatActivity() {
         updateExecutor.execute {
             val result = runCatching { appUpdates.check() }
             runOnUiThread {
-                if (isDestroyed) return@runOnUiThread
+                if (isDestroyed || isFinishing) return@runOnUiThread
                 appRelease = result.getOrNull()
                 val release = appRelease
-                val message = when {
-                    release != null -> "发现新版本 ${release.versionName}"
-                    result.isSuccess -> "已是最新版"
-                    else -> "暂时无法检查更新"
-                }
-                appUpdateStatus(message)
+                appUpdateStatus(if (release == null) "当前已是最新公测版" else "发现新版本 ${release.versionName}")
             }
         }
     }
@@ -653,6 +704,10 @@ class MainActivity : AppCompatActivity() {
                 backgroundTintList = idleTint
                 setTextColor(idleFg)
             }
+        }
+        for (button in listOf(btnAppUpdatePage, btnAppUpdateGroup)) {
+            button.backgroundTintList = idleTint
+            button.setTextColor(idleFg)
         }
         etRuleMirrorUrl.setTextColor(textPri)
         etRuleMirrorUrl.setHintTextColor(textMut)

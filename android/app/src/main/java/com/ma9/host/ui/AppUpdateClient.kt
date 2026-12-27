@@ -19,16 +19,76 @@ internal class AppUpdateClient(context: Context) {
         private const val maxApkBytes = 250 * 1024 * 1024L
         private const val retentionMs = 24 * 60 * 60 * 1000L
 
-        internal fun isReleaseName(value: String): Boolean =
-            value.matches(Regex("[0-9][0-9A-Za-z.+_-]{0,39}"))
+        private const val maxApkRedirects = 5
+        private val releaseName = Regex("[0-9][0-9A-Za-z.+_-]{0,39}")
+        private val groupNumber = Regex("[1-9][0-9]{4,14}")
+        private val sha256 = Regex("[0-9a-f]{64}")
 
-        internal fun isApkUri(endpoint: URI, uri: URI): Boolean =
-            uri.scheme == "https" && uri.host == endpoint.host && uri.port == endpoint.port &&
-                uri.rawUserInfo == null && uri.rawQuery == null && uri.rawFragment == null &&
-                uri.rawPath.matches(Regex("/ma9-rules/[0-9A-Za-z][0-9A-Za-z._-]*[.]apk"))
+        internal fun isHttpsUri(uri: URI): Boolean =
+            uri.scheme.equals("https", ignoreCase = true) && uri.host != null &&
+                uri.rawUserInfo == null && (uri.port == -1 || uri.port in 1..65535)
+
+        internal fun apkRedirect(current: URI, location: String?, redirectsLeft: Int): URI {
+            require(redirectsLeft > 0 && !location.isNullOrBlank())
+            val reference = URI(location)
+            require(reference.rawFragment == null)
+            // URI.resolve treats a query-only reference as a new path in the parent's directory.
+            val target = if (location.startsWith("?")) {
+                URI("${current.scheme}://${current.rawAuthority}${current.rawPath}$location")
+            } else {
+                current.resolve(reference)
+            }
+            require(isHttpsUri(target) && target != current)
+            return target
+        }
+
+        internal fun parseRelease(manifest: JSONObject, packageName: String, installedVersion: Long): Release? {
+            require(manifest.opt("schema_version") == 1)
+            require(manifest.opt("package_name") == packageName)
+            val version = positiveInteger(manifest.opt("version_code"))
+            val name = requireNotNull(optionalString(manifest, "version_name"))
+            require(releaseName.matches(name))
+            if (version <= installedVersion) return null
+
+            val page = optionalString(manifest, "page_url")?.let { URI(it).also { uri -> require(isHttpsUri(uri)) } }
+            val group = optionalString(manifest, "group_number")?.also { require(groupNumber.matches(it)) }
+            val apk = optionalString(manifest, "apk_url")?.let {
+                val uri = URI(it)
+                require(isHttpsUri(uri) && uri.rawFragment == null)
+                val length = positiveInteger(manifest.opt("apk_bytes"))
+                val hash = requireNotNull(optionalString(manifest, "sha256"))
+                require(length <= maxApkBytes && sha256.matches(hash))
+                Apk(uri, length, hash)
+            }
+            require(page != null || group != null || apk != null)
+            return Release(version, name, page, group, apk)
+        }
+
+        private fun optionalString(manifest: JSONObject, key: String): String? {
+            if (!manifest.has(key)) return null
+            return requireNotNull(manifest.opt(key) as? String) { "expected string: $key" }
+        }
+
+        private fun positiveInteger(value: Any?): Long {
+            val number = when (value) {
+                is Int -> value.toLong()
+                is Long -> value
+                else -> throw IllegalArgumentException("expected integer")
+            }
+            require(number > 0)
+            return number
+        }
     }
 
-    data class Release(val versionCode: Long, val versionName: String, val uri: URI, val bytes: Long, val sha256: String)
+    data class Apk(val uri: URI, val bytes: Long, val sha256: String)
+
+    data class Release(
+        val versionCode: Long,
+        val versionName: String,
+        val page: URI?,
+        val groupNumber: String?,
+        val apk: Apk?,
+    )
 
     private val app = context.applicationContext
     private val packages = app.packageManager
@@ -53,19 +113,11 @@ internal class AppUpdateClient(context: Context) {
             require(parsed is JSONObject && json.nextClean() == 0.toChar())
             parsed
         }
-        require(manifest.opt("schema_version") == 1)
-        require(manifest.opt("package_name") == info.packageName)
-        val version = positiveInteger(manifest.opt("version_code"))
-        val name = manifest.get("version_name") as? String ?: error("invalid version name")
-        val length = positiveInteger(manifest.opt("apk_bytes"))
-        val sha = manifest.get("sha256") as? String ?: error("invalid digest")
-        val uri = URI(manifest.get("apk_url") as? String ?: error("invalid URL"))
-        require(isReleaseName(name) && length <= maxApkBytes && sha.matches(Regex("[0-9a-f]{64}")))
-        require(isApkUri(manifestUri, uri))
-        return if (version > versionCode(info)) Release(version, name, uri, length, sha) else null
+        return parseRelease(manifest, info.packageName, versionCode(info))
     }
 
     fun download(release: Release): File {
+        val apk = requireNotNull(release.apk)
         val dir = File(app.cacheDir, "app-update")
         check(dir.isDirectory || dir.mkdirs())
         // These files may still be in use by the system installer after MainActivity has closed.
@@ -74,17 +126,17 @@ internal class AppUpdateClient(context: Context) {
         val archive = File.createTempFile("update-", ".apk", dir)
         try {
             val hash = MessageDigest.getInstance("SHA-256")
-            val length = get(release.uri, release.bytes) { body, advertised ->
-                require(advertised < 0 || advertised == release.bytes)
+            val length = get(apk.uri, apk.bytes, maxApkRedirects) { body, advertised ->
+                require(advertised < 0 || advertised == apk.bytes)
                 archive.outputStream().buffered().use { output ->
-                    copyBounded(body, release.bytes) { buffer, count ->
+                    copyBounded(body, apk.bytes) { buffer, count ->
                         hash.update(buffer, 0, count)
                         output.write(buffer, 0, count)
                     }
                 }
             }
-            require(length == release.bytes)
-            require(hex(hash.digest()) == release.sha256)
+            require(length == apk.bytes)
+            require(hex(hash.digest()) == apk.sha256)
             val candidate = packages.getPackageArchiveInfo(archive.absolutePath, signatureFlag)
                 ?: error("invalid Android package")
             val current = installed
@@ -100,21 +152,40 @@ internal class AppUpdateClient(context: Context) {
         }
     }
 
-    private fun <T> get(uri: URI, maxBytes: Long, read: (InputStream, Long) -> T): T {
-        val connection = uri.toURL().openConnection() as HttpsURLConnection
-        try {
-            connection.instanceFollowRedirects = false
-            connection.connectTimeout = 8_000
-            connection.readTimeout = 12_000
-            connection.setRequestProperty("Accept-Encoding", "identity")
-            require(connection.responseCode == HttpsURLConnection.HTTP_OK)
-            val encoding = connection.contentEncoding
-            require(encoding == null || encoding.equals("identity", ignoreCase = true))
-            val length = connection.contentLengthLong
-            require(length < 0 || length in 1..maxBytes)
-            return connection.inputStream.use { read(it, length) }
-        } finally {
-            connection.disconnect()
+    private fun <T> get(
+        uri: URI,
+        maxBytes: Long,
+        maxRedirects: Int = 0,
+        read: (InputStream, Long) -> T,
+    ): T {
+        var target = uri
+        var redirectsLeft = maxRedirects
+        while (true) {
+            if (Thread.currentThread().isInterrupted) throw InterruptedException()
+            require(isHttpsUri(target))
+            val connection = target.toURL().openConnection() as HttpsURLConnection
+            try {
+                connection.instanceFollowRedirects = false
+                connection.connectTimeout = 8_000
+                connection.readTimeout = 12_000
+                connection.setRequestProperty("Accept-Encoding", "identity")
+                when (connection.responseCode) {
+                    HttpsURLConnection.HTTP_MOVED_TEMP -> {
+                        target = apkRedirect(target, connection.getHeaderField("Location"), redirectsLeft)
+                        redirectsLeft--
+                    }
+                    HttpsURLConnection.HTTP_OK -> {
+                        val encoding = connection.contentEncoding
+                        require(encoding == null || encoding.equals("identity", ignoreCase = true))
+                        val length = connection.contentLengthLong
+                        require(length < 0 || length in 1..maxBytes)
+                        return connection.inputStream.use { read(it, length) }
+                    }
+                    else -> error("update request failed")
+                }
+            } finally {
+                connection.disconnect()
+            }
         }
     }
 
@@ -129,16 +200,6 @@ internal class AppUpdateClient(context: Context) {
             require(total <= maxBytes)
             write(buffer, read)
         }
-    }
-
-    private fun positiveInteger(value: Any?): Long {
-        val number = when (value) {
-            is Int -> value.toLong()
-            is Long -> value
-            else -> error("expected integer")
-        }
-        require(number > 0)
-        return number
     }
 
     @Suppress("DEPRECATION")

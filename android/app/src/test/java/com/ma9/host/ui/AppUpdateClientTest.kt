@@ -1,26 +1,110 @@
 package com.ma9.host.ui
 
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.URI
 
 class AppUpdateClientTest {
+    private val packageName = "com.ma9.host"
+    private val apkUrl = "https://downloads.example:8443/object?signature=signed%2Bvalue"
+    private val pageUrl = "https://github.com/example/project/releases#latest"
+    private val sha = "a".repeat(64)
+
+    private fun manifest() = JSONObject()
+        .put("schema_version", 1)
+        .put("package_name", packageName)
+        .put("version_code", 103)
+        .put("version_name", "0.2.0-beta")
+
+    private fun directManifest() = manifest()
+        .put("apk_url", apkUrl)
+        .put("apk_bytes", 1024)
+        .put("sha256", sha)
+
     @Test
-    fun onlyDirectHttpsReleaseApkOnOfficialOriginIsAccepted() {
-        val base = URI("https://racepick.cn/ma9-rules/app_latest.json")
-        assertTrue(AppUpdateClient.isApkUri(base, URI("https://racepick.cn/ma9-rules/ma9-103.apk")))
+    fun externalHttpsUrlsAcceptQueriesAndRejectUnsafeAuthorities() {
+        assertTrue(AppUpdateClient.isHttpsUri(URI(apkUrl)))
+        assertTrue(AppUpdateClient.isHttpsUri(URI(pageUrl)))
+        assertTrue(AppUpdateClient.isHttpsUri(URI("HTTPS://download.example/")))
         for (candidate in listOf(
-            "http://racepick.cn/ma9-rules/ma9-103.apk",
-            "https://mirror.example/ma9-rules/ma9-103.apk",
-            "https://racepick.cn:9000/ma9-rules/ma9-103.apk",
-            "https://other@racepick.cn/ma9-rules/ma9-103.apk",
-            "https://racepick.cn/ma9-rules/ma9-103.apk?redirect=true",
-            "https://racepick.cn/ma9-rules/ma9-103.apk#download",
-            "https://racepick.cn/ma9-rules/%2E%2E/ma9-103.apk",
-            "https://racepick.cn/ma9-rules/ma9-103.zip",
+            "http://download.example/ma9.apk",
+            "javascript:alert(1)",
+            "//download.example/ma9.apk",
+            "https:/missing-host.apk",
+            "https://other@download.example/ma9.apk",
+            "https://download.example:0/ma9.apk",
+            "https://download.example:65536/ma9.apk",
         )) {
-            assertFalse(candidate, AppUpdateClient.isApkUri(base, URI(candidate)))
+            assertFalse(candidate, AppUpdateClient.isHttpsUri(URI(candidate)))
         }
+    }
+
+    @Test
+    fun handlesPageAndGroupWithoutADirectDownload() {
+        val external = AppUpdateClient.parseRelease(
+            manifest().put("page_url", pageUrl), packageName, 102,
+        )!!
+        assertEquals(URI(pageUrl), external.page)
+        assertNull(external.apk)
+        val group = AppUpdateClient.parseRelease(
+            manifest().put("group_number", "123456"), packageName, 102,
+        )!!
+        assertEquals("123456", group.groupNumber)
+        assertNull(group.apk)
+        assertNull(AppUpdateClient.parseRelease(manifest(), packageName, 103))
+    }
+
+    @Test
+    fun requiresCompleteIntegrityFieldsForDirectDownloads() {
+        val release = AppUpdateClient.parseRelease(
+            directManifest().put("page_url", pageUrl).put("group_number", "123456"), packageName, 102,
+        )!!
+        assertEquals(AppUpdateClient.Apk(URI(apkUrl), 1024, sha), release.apk)
+        assertNotNull(release.page)
+        assertEquals("123456", release.groupNumber)
+        for (broken in listOf(
+            manifest(),
+            manifest().put("group_number", 123456),
+            manifest().put("page_url", "http://example.com"),
+            manifest().put("apk_url", apkUrl).put("apk_bytes", 1024),
+            directManifest().put("apk_url", "$apkUrl#section"),
+            directManifest().put("apk_bytes", "1024"),
+            directManifest().put("apk_bytes", 250 * 1024 * 1024 + 1),
+            directManifest().put("sha256", "invalid"),
+            directManifest().put("package_name", "com.ma9.host.debug"),
+        )) {
+            assertThrows(IllegalArgumentException::class.java) {
+                AppUpdateClient.parseRelease(broken, packageName, 102)
+            }
+        }
+    }
+
+    @Test
+    fun redirectsAllowHttpsCrossOriginAndRelativeLocationsWithALimit() {
+        val origin = URI("https://github.com/example/releases/ma9.apk")
+        assertEquals(URI(apkUrl), AppUpdateClient.apkRedirect(origin, apkUrl, 5))
+        assertEquals(
+            URI("https://github.com/example/releases/ma9.apk?token=next"),
+            AppUpdateClient.apkRedirect(origin, "?token=next", 4),
+        )
+        assertEquals(
+            URI("https://github.com/example/assets/ma9.apk"),
+            AppUpdateClient.apkRedirect(origin, "../assets/ma9.apk", 4),
+        )
+        assertEquals(
+            URI("https://cdn.example/object"),
+            AppUpdateClient.apkRedirect(origin, "//cdn.example/object", 1),
+        )
+        for (location in listOf(null, "", "http://cdn.example/object", "https://user@cdn.example/object",
+            "#fragment", origin.toString())) {
+            assertThrows(IllegalArgumentException::class.java) { AppUpdateClient.apkRedirect(origin, location, 5) }
+        }
+        assertThrows(IllegalArgumentException::class.java) { AppUpdateClient.apkRedirect(origin, apkUrl, 0) }
     }
 }
