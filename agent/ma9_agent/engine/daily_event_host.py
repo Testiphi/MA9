@@ -236,6 +236,13 @@ class DailyEventHost:
     def __post_init__(self) -> None:
         if self.options.get("refill"):
             raise ValueError("state engine daily events never buy or refill tickets")
+        self.ticket_refiller = None if self.preview else self.options.get("ticket_refiller")
+        if self.ticket_refiller is not None:
+            from ..event_refill import EventRefiller
+
+            if (not isinstance(self.ticket_refiller, EventRefiller)
+                    or self.ticket_refiller.scope[:2] != ("daily_events", self.event_arg)):
+                raise ValueError("补票授权与当前每日赛事不符")
         self._recognizer = TrackRecognizer(self.catalog)
         self._overlay = ReceiptOverlay(self.host.context, self.host.clock.sleep)
         self._vehicles = self._load_vehicles()
@@ -489,6 +496,13 @@ def run_android_daily_event_task(
     live = opts.get("mode", "preview") == "race"
     mode_key, label, ev_arg = resolve_daily_event_route(ev, family=task_id)
     d_opts = {k: opts[k] for k in ("car", "hunt_car", "event_keyword", "keyword") if opts.get(k)}
+    refiller = None
+    if live and "ticket_refill" in opts:
+        from ..event_refill import ticket_refill_for
+
+        refiller = ticket_refill_for(opts, task_id, ev, session.storage.data_root)
+        if refiller is not None:
+            d_opts["ticket_refiller"] = refiller
     summary = execute_fn(
         session.context, session.storage.bundle_root, mode_key=mode_key, module_label=label,
         preview=not live, max_rounds=limit, wait_when_parked=False,
@@ -510,6 +524,8 @@ def run_android_daily_event_task(
         "starts_sent": summary.starts_sent, "facts": summary.facts,
         **({"ticket_reconciliations": recs} if recs else {}),
     }
+    if refiller is not None:
+        payload["ticket_refill"] = refiller.report()
     if summary.report.status == "stopped":
         return result_cls(True, task_id, "stopped", f"{label} · 已按指令安全停止", "stopped", elapsed, payload)
     term = summary.terminal
@@ -531,8 +547,14 @@ def run_android_daily_event_task(
     starts_file = session.storage.data_root / summary.engine_dir / "starts.jsonl"
     if starts_file.is_file() and UNRESOLVED in starts_file.read_text("utf-8", "ignore"):
         payload["suspected_start"] = True
-    return result_cls(False, task_id, "safety_stopped",
-                      f"{label} · {human_stop_advice(summary.status_code, reason)[1]}", reason, elapsed, payload)
+    advice = human_stop_advice(summary.status_code, reason)[1]
+    if payload.get("ticket_refill", {}).get("pending"):
+        advice = "上次补票结果待核对，请先检查活动票和蓝币"
+    elif "refill_detail_unconfirmed" in reason:
+        advice = "选车后未能确认车辆、票价或票数，未补票"
+    elif "refill_" in reason:
+        advice = "补票状态未确认，已停止发车，请检查活动票和蓝币"
+    return result_cls(False, task_id, "safety_stopped", f"{label} · {advice}", reason, elapsed, payload)
 
 __all__ = [
     "DailyEventHost", "TicketReconciliation", "adapt_condition_strategy", "adapt_hunt_strategy",

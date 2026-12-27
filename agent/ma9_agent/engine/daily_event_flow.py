@@ -9,9 +9,9 @@
 Safety invariants:
 - ``ActionIntent("ticket_debit", cost_currency="event_ticket", cost_amount=1)`` verifies
   that blue tokens & gold coins never drop and only authorized event tickets (1 for cups,
-  1..2 for hunt/condition) are spent; never refills/buys tickets.
+  1..2 for hunt/condition) are spent on a start. An optional refill happens before launch.
 - Pass-locked Car Hunt hubs (``购买赛季通行证``) immediately finish ``closed`` with 0 taps.
-- Insufficient tickets (``tickets < ticket_cost``) immediately finish ``empty`` (never buys/refills).
+- Insufficient tickets immediately finish ``empty`` unless a live, event-specific refiller is present.
 - ``launch`` uses ``票券发车`` (never overlapping free multiplayer ``发车``) and routes
   exclusively through ``Engine._start`` + ``Gateway`` + ``StartLedger``.
 """
@@ -25,6 +25,7 @@ from .chart import Budget, Chart, Engine, Fail, Finish, Go, Interrupt, Outcome, 
 from .daily_condition_parser import (
     CarTimedStopLoss, ConditionCard, ConditionPlan, clock_to_ms, plan_condition_round, record_condition_adaptation,
 )
+from .daily_event_refill import RefillRequest, check_detail, perform_refill, post_refill_guard, prepare_if_allowed
 from .evidence import Car
 from .gateway import Effect, Gateway
 from .mp_flow import (
@@ -78,6 +79,9 @@ class _DailyRoundBase:
     result: dict[str, Any] = field(default_factory=dict)
     driven: bool = False
     adapted: bool = False
+    refill_request: RefillRequest | None = None
+    refill_attempted: bool = False
+    refill_home: Any = None
 
 
 @dataclass
@@ -135,6 +139,7 @@ def _seek_gallery(run: Run) -> Any:
 
 def at_condition_hub(run: Run, now: Any) -> Any:
     memo: ConditionRound = run.memo
+    memo.refill_request = None
     facts = now.facts
     if facts.get("pass_locked"):
         return Finish("closed", dict(reason="pass_required", title=facts.get("title")))
@@ -150,7 +155,10 @@ def at_condition_hub(run: Run, now: Any) -> Any:
         return Finish("goal", dict(title=facts.get("title"), pending_locked=plan.pending_locked))
     cost, tickets = facts.get("ticket_cost"), facts.get("tickets")
     if type(tickets) is int and (tickets == 0 or type(cost) is int and tickets < cost):
-        return Finish("empty", dict(reason="insufficient_tickets", tickets=tickets, ticket_cost=cost))
+        eligible = plan.pending_unlocked > 0 and (bool(plan.priority_cars)
+                    or any(c.actionable and not c.car for c in cards))
+        if not eligible or not prepare_if_allowed(run, now, "condition", memo.event_identity):
+            return Finish("empty", dict(reason="insufficient_tickets", tickets=tickets, ticket_cost=cost))
     memo.ticket_cost = cost or memo.ticket_cost
     memo.tickets_before = tickets if type(tickets) is int else memo.tickets_before
     if "选车" not in (now.read.controls if now.read else {}):
@@ -163,6 +171,7 @@ def at_condition_hub(run: Run, now: Any) -> Any:
 
 def at_hunt_hub(run: Run, now: Any) -> Any:
     memo: HuntRound = run.memo
+    memo.refill_request = None
     facts = now.facts
     if facts.get("pass_locked"):
         return Finish("closed", dict(reason="pass_required", car_title=facts.get("car_title")))
@@ -176,7 +185,9 @@ def at_hunt_hub(run: Run, now: Any) -> Any:
         return Finish("goal", dict(reason="hunt_packs_completed", car_title=car_title))
     cost, tickets = facts.get("ticket_cost"), facts.get("tickets")
     if type(tickets) is int and (tickets == 0 or type(cost) is int and tickets < cost):
-        return Finish("empty", dict(reason="insufficient_tickets", tickets=tickets, ticket_cost=cost))
+        pending = facts.get("pending_count")
+        if type(pending) is not int or pending <= 0 or not prepare_if_allowed(run, now, "hunt", car_title):
+            return Finish("empty", dict(reason="insufficient_tickets", tickets=tickets, ticket_cost=cost))
     memo.ticket_cost = cost or memo.ticket_cost
     memo.tickets_before = tickets if type(tickets) is int else memo.tickets_before
     memo.event_identity = memo.car_title = car_title
@@ -189,8 +200,9 @@ def at_hunt_hub(run: Run, now: Any) -> Any:
 
 
 def at_cups_hub(run: Run, now: Any) -> Any:
-    """Inspect a D/C/B/A/S Class Cup hub, enforcing 1-ticket cap & zero-refill safety."""
+    """Inspect a D/C/B/A/S Class Cup hub, enforcing the one-ticket cap and pending goals."""
     memo: CupsRound = run.memo
+    memo.refill_request = None
     facts = now.facts
     controls = now.read.controls if now.read else {}
     grade = facts.get("grade")
@@ -206,12 +218,13 @@ def at_cups_hub(run: Run, now: Any) -> Any:
     if cost is not None and cost != 1:
         return Fail(Fault.SPENDING, "unexpected_cup_ticket_cost")
     tickets = facts.get("tickets")
-    if type(tickets) is int and tickets < 1:
-        return Finish("empty", dict(reason="insufficient_tickets", grade=grade, tickets=tickets, ticket_cost=1))
     goals = tuple(facts.get("goals") or ())
+    pending = tuple(g.car for g in goals if g.pending and g.car not in memo.skipped_cars)
+    if type(tickets) is int and tickets < 1:
+        if not pending or memo.target_grade != grade or not prepare_if_allowed(run, now, grade, grade):
+            return Finish("empty", dict(reason="insufficient_tickets", grade=grade, tickets=tickets, ticket_cost=1))
     if not goals:
         return Wait("cups_goals_unreadable")
-    pending = tuple(g.car for g in goals if g.pending and g.car not in memo.skipped_cars)
     if not pending:
         if not any(g.pending for g in goals):
             return Finish("goal", dict(reason="cup_goals_completed", grade=grade))
@@ -257,7 +270,7 @@ def _handle_picker_outcome(run: Run, picked: PickerResult) -> Any:
     )
     run.log("choice", choice=picked.status.value, reason=picked.reason, score=score)
     if picked.status is PickerStatus.READY:
-        return Go("launch")
+        return Go("refill_check" if run.memo.refill_request else "launch")
     if picked.status is PickerStatus.EMPTY:
         return Finish("empty", dict(picked.facts, reason=picked.reason or "no_car_with_fuel"))
     return Fail(picked.fault, "choice:" + (picked.reason or "picker_unsure"))
@@ -270,6 +283,8 @@ def _at_ticketed_detail(run: Run, now: Any) -> Any:
         return Fail(Fault.LOST, "event_identity_unconfirmed")
     picked = memo.selection
     balance = run.purse.read(facts)
+    if memo.refill_attempted and (veto := post_refill_guard(run, now)):
+        return veto
     price, tickets = facts.get("price"), facts.get("tickets")
     allowed_prices = (1,) if isinstance(memo, CupsRound) else (1, 2)
     if type(price) is not int or price not in allowed_prices:
@@ -454,7 +469,10 @@ def _build_daily_event_chart(
             exits=F({"choose"}), effects=F({Effect.OPEN, Effect.BACK}),
             budget=Budget(45, inputs=6), exhausted=Fail(Fault.TRANSIENT, f"{hub_page}_unreadable"),
         ),
-        State("choose", run=choose_fn, exits=F({"launch"})),
+        State("choose", run=choose_fn, exits=F({"launch", "refill_check"})),
+        State("refill_check", on={"detail": check_detail}, frames=3, exits=F({"refill", "launch"}),
+              budget=Budget(25), exhausted=Fail(Fault.HOST, "refill_detail_unconfirmed")),
+        State("refill", run=perform_refill, exits=F({"launch"}), budget=Budget(120)),
         State(
             "launch", on=dict(detail=_at_ticketed_detail), exits=F({"drive"}),
             effects=F({Effect.START_RACE}), budget=Budget(25, inputs=1),
@@ -540,7 +558,7 @@ class HuntEventJob:
 
 
 class CupsEventJob:
-    """Declarative transactional job for D/C/B/A/S Class Cups (strict 1-ticket, zero refill)."""
+    """Declarative transactional job for D/C/B/A/S Class Cups, one ticket per start."""
 
     def __init__(self, gateway: Gateway, clock: Any, port: CupsEventPort, *, name: str = "daily.cups",
                  preview: bool = False, target_grade: str | None = None, skipped_cars: set[str] | None = None,
