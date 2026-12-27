@@ -247,6 +247,21 @@ def _clear_card_edges(frame, box):
     return bool(body.size and cv2.meanStdDev(body)[1].max() > 12)
 
 
+def event_card_boxes(frame, ocr):
+    """An event garage can end with a single upper card. Require four edges and a local name."""
+    from .screen_evidence import Evidence
+
+    canvas, layout = to_height_720p(frame)
+    words = Evidence.for_frame(ocr, canvas)
+    if "车辆选择" not in words.all_text or "选择参与此赛事的车辆" not in words.all_text:
+        return []
+    if selected_league(canvas) is not None:
+        return []
+    boxes = _ultrawide_card_boxes(canvas, partial=False, paired_layout=layout)
+    return [box[:4] for box in boxes if box[4] and
+            any(w.text for w in words.region(card_region(box[:4], 300, 120, 445, 176), .55))]
+
+
 def _paired_loot_boxes(frame, ocr):
     """Recover complete columns only. A clipped or unpaired row cannot name a slot."""
     from .screen_evidence import Evidence

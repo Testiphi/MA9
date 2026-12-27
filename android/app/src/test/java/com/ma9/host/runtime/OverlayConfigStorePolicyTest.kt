@@ -193,6 +193,30 @@ class OverlayConfigStorePolicyTest {
     }
 
     @Test
+    fun conditionEventsRotateByDefaultAndNeverCarryARefillOrFilterToAnotherMode() {
+        val prefs = InMemorySharedPreferences()
+        val store = OverlayConfigStore(prefs)
+        val id = "daily_events"
+        store.pickLive(id, "condition")
+        assertEquals(-1, store.raceRounds(id))
+        assertFalse(store.buildParamsFor(id).has("event_keyword"))
+        store.selectTicketRefill(id, "condition", 3)
+        for (selection in listOf("试驾赛事", "惊艳亮相")) {
+            store.conditionTarget = selection
+            val params = OverlayConfigStore(prefs).buildParamsFor(id)
+            assertEquals(selection, params.getString("event_keyword"))
+            assertFalse(params.has("ticket_refill"))
+        }
+        store.pickLive(id, "hunt")
+        assertFalse(store.buildParamsFor(id).has("event_keyword"))
+        store.conditionTarget = ""
+        store.pickLive(id, "condition")
+        store.selectRaceRounds(id, 5)
+        assertEquals(5, store.buildParamsFor(id).getInt("rounds"))
+        assertFalse(store.buildParamsFor(id).has("event_keyword"))
+    }
+
+    @Test
     fun ticketRefillsDefaultOffAndNeverReadLegacySettings() {
         val prefs = InMemorySharedPreferences(mapOf(
             "refill" to true, "refill_limit" to -1, "ticket_refill" to "blue",
@@ -214,11 +238,11 @@ class OverlayConfigStorePolicyTest {
     }
 
     @Test
-    fun nineEventsKeepIndependentLimitsAndOnlyEmitOnTheLiveSelection() {
+    fun refillCapableEventsKeepIndependentLimitsAndOnlyEmitOnTheLiveSelection() {
         val prefs = InMemorySharedPreferences()
         val store = OverlayConfigStore(prefs)
         val byTask = mapOf(
-            "daily_events" to mapOf("D" to 1, "C" to 2, "B" to 3, "A" to 4, "S" to 99, "hunt" to 0, "condition" to -1),
+            "daily_events" to mapOf("D" to 1, "C" to 2, "B" to 3, "A" to 4, "S" to 99, "hunt" to 0),
             "season_events" to mapOf("special" to 7, "rampage" to 8),
         )
         for ((task, events) in byTask) for ((event, limit) in events) {

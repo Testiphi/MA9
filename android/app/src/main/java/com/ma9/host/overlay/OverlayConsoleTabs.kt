@@ -651,22 +651,9 @@ internal class OverlayConsoleTabs(
                         actions.onConfigMutated()
                     })
                 }
-                if (slot.taskId == "season_events" && selected == "special") {
-                    val position = config.specialStage
-                    host.addView(OverlayWidgets.makeFieldLabel(context, "目标阶段 · 更改后先预演"))
-                    host.addView(OverlayWidgets.makeSegmentedControl(context, listOf(
-                        "resume" to "按断点", "prev" to "−", "pin" to (if (position > 0) config.stageLabel() else "指定 1"),
-                        "next" to "＋",
-                    ), if (position > 0) "pin" else "resume") { key ->
-                        config.specialStage = when (key) {
-                            "resume" -> 0
-                            "prev" -> (position - 1).coerceAtLeast(0)
-                            "next" -> (position + 1).coerceAtMost(25)
-                            else -> position.coerceAtLeast(1)
-                        }
-                        refreshTasksUi()
-                        actions.onConfigMutated()
-                    })
+                addRaceTargetControls(host, config, slot.taskId, selected) {
+                    refreshTasksUi()
+                    actions.onConfigMutated()
                 }
                 host.addView(OverlayWidgets.makeFieldLabel(context, "运行档位"))
                 host.addView(OverlayWidgets.makeSegmentedControl(context,

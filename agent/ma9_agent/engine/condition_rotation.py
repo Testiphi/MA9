@@ -1,0 +1,249 @@
+"""Condition races share the carousel but never a ticket authority or a completed flag."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import re
+
+import cv2
+
+from .. import daily_event_screen as screen
+from ..screen_evidence import compact
+from ..viewport import layout_of_frame
+from .car_picker import PickerResult, PickerStatus
+from .chart import Fail, Finish, Go, Press, Wait
+from .daily_condition_parser import CarTimedStopLoss, is_excluded_condition_title, read_header_text
+from .daily_event_pages import match_gallery_daily_entry
+from .evidence import Car, Control
+from .gallery_semantics import safe_card_body
+from .gateway import Effect
+from .menu_evidence import button_risk, navigation_blocked
+from .classic_selection import switch_detail_touchdrive_on
+from .recovery import Fault
+
+_PS = "LEGOTECHNICBUGATTICHIRONPURSPORT:"
+TRIAL, DEBUT = _PS + "试驾赛事", _PS + "惊艳亮相"
+_PAIR = frozenset((TRIAL, DEBUT))
+_CAR = "LEGO Technic Bugatti Chiron Pur Sport"
+
+
+def event_title(text: str) -> str:
+    """Fold whitespace and punctuation without truncating distinct event suffixes."""
+    title = compact(text or "").upper().replace("：", ":")
+    if is_excluded_condition_title(title) or re.search("巅峰赛|寻车|暴动|排名赛|专属排名", title):
+        return ""
+    if title.startswith("LEGOTECHNICBUGATTI"):
+        for suffix in ("试驾赛事", "惊艳亮相"):
+            if title.endswith(suffix) and "CHIRONPURSPORT" in title:
+                return _PS + suffix
+        return ""  # A common prefix is never a launch identity.
+    return title
+
+
+def _gallery_title(obs):
+    bounds = layout_of_frame(obs.frame).bounds_ltrb_to_canvas((38, 174, 1020, 280), "left", v_anchor="top")
+    return read_header_text(obs.rows, bounds, .75).upper()
+
+
+def _selectable(seen, control):
+    return (seen.page == "daily_gallery" and seen.complete and not seen.obs.ocr_reused
+            and not seen.facts.get("guide") and not navigation_blocked(seen)
+            and not button_risk(seen.obs, control.point, size=control.size))
+
+
+@dataclass
+class ConditionRotation:
+    """One task's carousel and per-event adaptation. The active event may still have work."""
+    completed: set[str]
+    exhausted: set[str]
+    keyword: str = ""
+    played: set[str] = field(default_factory=set)
+    report: dict = field(default_factory=dict)
+    checked_sibling: bool = False
+    plans: dict = field(default_factory=dict)
+    parked: str = ""
+    pending: str = ""
+    scanned: bool = False
+    prefer_neighbour: bool = False
+
+    def accepts(self, identity: str) -> bool:
+        return bool(identity and identity != self.parked and identity not in self.completed | self.exhausted
+                    and (not self.keyword or self.keyword in identity))
+
+    def visit(self, memo, now):
+        if not now.facts.get("title"):
+            return Wait("condition_title_unreadable")
+        identity = event_title(now.facts.get("title"))
+        if not identity or not self.accepts(identity) or self.pending and self.pending != identity:
+            self.pending = ""
+            self.prefer_neighbour = True
+            return Press("返回", Effect.BACK, then="approach")
+        self.pending = ""
+        if identity not in self.plans:
+            self.plans[identity] = (memo.stop_loss, memo.speed_only_cars) if not self.plans else (CarTimedStopLoss(), set())
+        memo.stop_loss, memo.speed_only_cars = self.plans[identity]
+        memo.event_identity = identity
+        return None
+
+    def record(self, memo, outcome):
+        """Only an observed goal or an empty garage retires a card. Never retire it for a global ticket shortage."""
+        identity = memo.event_identity
+        if not identity or outcome.kind != "finished":
+            return False
+        reason = outcome.facts.get("reason")
+        if outcome.result == "round":
+            self.played.add(identity)
+            if (not self.keyword and not self.checked_sibling and identity in _PAIR and not self.parked
+                    and _PAIR - (self.played | self.completed | self.exhausted)):
+                self.checked_sibling = True
+                self.parked = identity
+                self.prefer_neighbour = True
+            elif identity != self.parked:
+                self.parked = ""
+            return False
+        if outcome.result not in ("empty", "goal", "closed") or reason in ("insufficient_tickets", "refill_unavailable"):
+            return False
+        (self.completed if outcome.result == "goal" else self.exhausted).add(identity)
+        self.parked = ""
+        self.prefer_neighbour = True
+        return not self.keyword and (identity in _PAIR or self.scanned)
+
+    def advance(self, memo, outcome, journal):
+        more = self.record(memo, outcome)
+        self.report.update(completed_condition_events=sorted(self.completed),
+                           exhausted_condition_events=sorted(self.exhausted),
+                           played_condition_events=sorted(self.played))
+        if memo.event_identity:
+            journal("condition_card", target=self.tag(memo.event_identity), result=outcome.result,
+                    style="stunt" if memo.plan and memo.plan.stunt_targets else "speed")
+        if more:
+            memo.port._inspected_tiles.clear()
+            memo.port._sweep.edges = 0
+        return more
+
+    @staticmethod
+    def tag(identity):
+        return {TRIAL: "ps_trial", DEBUT: "ps_debut"}.get(identity, "condition")
+
+    def _enter(self, obs):
+        raw = _gallery_title(obs)
+        title = event_title(raw)
+        if title:
+            if (not self.accepts(title) or not self.keyword and title not in _PAIR
+                    and not re.search("试驾赛事|惊艳亮相|条件赛|庆典|狂欢|派对", title)):
+                return None
+        elif self.prefer_neighbour or not (raw.startswith("LEGOTECHNICBUGATTI") and "巅峰" not in obs.text
+                  and "排名" not in obs.text and not is_excluded_condition_title(raw)):
+            return None
+        ctrl = match_gallery_daily_entry(obs)
+        if ctrl:
+            return ctrl, title
+        return None
+
+    def _preview(self, port, obs):
+        if port._ev_dir is None:
+            return None
+        frame = obs.frame
+        layout = layout_of_frame(frame)
+        y = round(layout.y_to_canvas(575, "bottom"))
+        entry = obs.button({"进入"}, (25, 622, 1255, 710), anchor="stretch", v_anchor="bottom")
+        current = entry.point[0] if entry else None
+        timers = [(w.x, w.y, w.text) for w in obs.evidence.words
+                  if w.score >= .80 and re.fullmatch(r"\d{1,2}天\d{1,2}小时", w.text)]
+        title_clocks = {text for _, py, text in timers if py < y - 250}
+        choices = []
+        for x, trial, tile in screen.gallery_choices(frame, port._ev_dir, "condition", port._inspected_tiles,
+                                                     allow_slots=port._sweep.edges > 0, rows=obs.rows):
+            if current and abs(x-current) < 100 or not safe_card_body(obs, (x, y)):
+                continue
+            if button_risk(obs, (x, y), size=(86, 56)):
+                continue
+            # Prefer an adjacent trial after returning from a sibling. A slot never authorizes entry.
+            same_clock = any(abs(px-x) < 56 and 44 <= y-py <= 131 and text in title_clocks
+                             for px, py, text in timers)
+            near = abs(current-x) if current and self.prefer_neighbour else 0
+            choices.append(((not trial, not same_clock, near, x), x, tile))
+        if not choices:
+            return None
+        _, x, tile = min(choices, key=lambda v: v[0])
+        return Control("预览", (int(x), y), (86, 56), navigates=True), tile
+
+    def _next(self, port, seen):
+        if seen.page != "daily_gallery" or navigation_blocked(seen) or seen.facts.get("guide"):
+            return None
+        if active := self._enter(seen.obs):
+            control, title = active
+            if _selectable(seen, control):
+                return control, title, None
+        if tile := self._preview(port, seen.obs):
+            control, art = tile
+            if _selectable(seen, control):
+                return control, "", art
+        return None
+
+    def seek(self, port, seen):
+        host = port.host
+        self.scanned = True
+        if move := self._next(port, seen):
+            control, title, image = move
+            host.clock.sleep(.18)
+            fresh = host.gateway.look(force_full=True)
+            check = self._next(port, fresh)
+            if not check or not control.same(check[0]) or check[1] != title:
+                return True  # Observe the new position again before any input.
+            if image is not None and (check[2] is None or image.shape != check[2].shape
+                                      or cv2.absdiff(image, check[2]).mean() >= 12):
+                return True
+            ok = bool(host.tap(*check[0].point))
+            host.gateway.foreign_input()
+            if not ok:
+                port.last_error_facts = {"phase": "gallery_input_unconfirmed"}
+                return False
+            if image is not None:
+                port._inspected_tiles.append(image.copy())
+                self.prefer_neighbour = False
+            else:
+                self.pending = title
+                self.prefer_neighbour = False
+            host.journal("condition_gallery", action="preview" if image is not None else "enter")
+            host.clock.sleep(1.1)
+            return True
+        moved = port._sweep.scroll(host, seen, 520)
+        if port._sweep.blocked:
+            port.last_error_facts = {"phase": port._sweep.blocked}
+        return moved
+
+    def exhausted_search(self, port):
+        if self.parked:
+            self.parked = ""
+            port._inspected_tiles.clear()
+            port._sweep.edges = 0
+            return Go("approach")
+        if self.completed or self.exhausted:
+            return Finish("empty" if self.exhausted else "goal",
+                          {"completed_events": len(self.completed), "exhausted_events": len(self.exhausted)})
+        return Finish("closed", {"reason": "condition_not_found"})
+
+
+def direct_condition_car(run, now):
+    """The trial skips the garage. Only the prescribed Chiron may bypass the picker."""
+    memo = run.memo
+    if not memo.hub_seen or memo.event_identity != TRIAL:
+        return Press("返回", Effect.BACK, then="approach")
+    if "规定车辆" not in now.obs.text or navigation_blocked(now):
+        return Wait("condition_detail_obscured")
+    car = Car.of(now.facts)
+    if car.fuel == 0:
+        return Finish("empty", {"reason": "no_car_with_fuel"})
+    if now.facts.get("touchdrive") is False:
+        if not switch_detail_touchdrive_on(memo.port.host):
+            return Fail(Fault.TRANSIENT, "touchdrive_unconfirmed")
+        return Wait("touchdrive_changed")
+    if now.facts.get("playable") is not True or "票券发车" not in now.read.controls:
+        return Wait("waiting_for_prescribed_car")
+    if type(car.fuel) is not int or car.fuel <= 0:
+        return Wait("condition_fuel_unreadable")
+    facts = {"vehicle_title": _CAR, "score": car.score, "fuel": car.fuel, "tank": car.tank}
+    memo.selection = PickerResult(PickerStatus.READY, "prescribed", car=car, facts=facts)
+    memo.port._last_car_facts = facts
+    run.log("choice", choice="ready", reason="prescribed", score=car.score, fuel=car.fuel)
+    return Go("launch")

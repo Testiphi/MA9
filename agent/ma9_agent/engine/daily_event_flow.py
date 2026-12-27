@@ -15,6 +15,7 @@ from typing import Any, Callable, Mapping, Protocol
 
 from .car_picker import PickerResult, PickerStatus
 from .chart import Budget, Chart, Engine, Fail, Finish, Go, Interrupt, Outcome, Press, Run, State, Wait
+from .condition_rotation import direct_condition_car
 from .daily_condition_parser import (
     CarTimedStopLoss, ConditionCard, ConditionPlan, clock_to_ms, plan_condition_round, record_condition_adaptation,
 )
@@ -123,6 +124,8 @@ def _at_gallery(run: Run, now: Any) -> Any:
         return Press("关闭引导", Effect.DISMISS)
     if "赛事入口" in controls:
         return Press("赛事入口", Effect.OPEN)
+    if isinstance(run.memo, ConditionRound) and run.streak >= 2:
+        return Go("gallery_seek")
     if run.streak >= 3:
         return Go("gallery_seek")
     return Wait("gallery_settling")
@@ -131,10 +134,14 @@ def _at_gallery(run: Run, now: Any) -> Any:
 def _seek_gallery(run: Run) -> Any:
     memo = run.memo
     memo.gallery_sweeps += 1
-    if memo.gallery_sweeps > 10 or not memo.port.seek_gallery():
+    rotation = getattr(memo.port, "condition_rotation", None)
+    if memo.gallery_sweeps > (20 if rotation else 10) or not memo.port.seek_gallery():
         blocked = (getattr(memo.port, "last_error_facts", None) or {}).get("phase")
         if blocked in ("gallery_risk", "gallery_input_unconfirmed"):
             return Fail(Fault.HOST, blocked)
+        if rotation:
+            memo.gallery_sweeps = 0
+            return rotation.exhausted_search(memo.port)
         return Fail(Fault.LOST, "daily_event_unavailable")
     return Go("approach")
 
@@ -143,15 +150,19 @@ def at_condition_hub(run: Run, now: Any) -> Any:
     memo: ConditionRound = run.memo
     memo.refill_request = None
     facts = now.facts
+    rotation = getattr(memo.port, "condition_rotation", None)
+    if rotation and (leave := rotation.visit(memo, now)):
+        return leave
     if facts.get("pass_locked"):
         return Finish("closed", dict(reason="pass_required", title=facts.get("title")))
-    if memo.target_keyword and memo.target_keyword not in str(facts.get("title") or ""):
-        return Press("返回", Effect.BACK)
+    if not rotation and memo.target_keyword and memo.target_keyword not in str(facts.get("title") or ""):
+        return Press("返回", Effect.BACK, then="approach")
     run.purse.monitor(facts)
     cards: tuple[ConditionCard, ...] = tuple(facts.get("cards") or ())
     plan = plan_condition_round(cards, stop_loss=memo.stop_loss, speed_only_cars=memo.speed_only_cars)
     memo.before_cards, memo.plan = cards, plan
-    memo.event_identity = facts.get("title")
+    if not rotation:
+        memo.event_identity = facts.get("title")
     if plan.all_done:
         return Finish("goal", dict(title=facts.get("title"), pending_locked=plan.pending_locked))
     cost, tickets = facts.get("ticket_cost"), facts.get("tickets")
@@ -415,6 +426,8 @@ _EVENT_RETURN_MENUS = (
     "daily_cups_hub", "daily_event_garage", "loot_garage",
 )
 _EVENT_ALL_MENUS = (*_EVENT_RETURN_MENUS, "menu")
+
+
 def _event_purchase(run, now):
     if now.facts.get("reason") != "event_tickets_empty":
         return dismiss_purchase(run, now)
@@ -435,6 +448,8 @@ def _build_daily_event_chart(
     choose_fn: Callable[..., Any], drive_fn: Callable[..., Any], return_handler: Callable[..., Any],
 ) -> Chart:
     hunt = hub_page == "daily_hunt_hub"
+    condition = hub_page == "condition_event_hub"
+    detail = direct_condition_car if condition else _direct_hunt_detail if hunt else press("返回", Effect.BACK)
     states = {s.name: s for s in (
         make_navigate_state(
             "approach", "daily.gallery", on_target=_at_gallery,
@@ -450,8 +465,9 @@ def _build_daily_event_chart(
         State(
             "hub",
             on={hub_page: hub_handler, "daily_event_garage": go("choose"), "loot_garage": go("choose"),
-                "detail": _direct_hunt_detail if hunt else press("返回", Effect.BACK), "menu": _at_hub_menu},
-            exits=F({"choose", "hunt_scan", "launch", "refill_check"} if hunt else {"choose"}),
+                "detail": detail, "menu": _at_hub_menu},
+            exits=F({"choose", "hunt_scan", "launch", "refill_check"} if hunt else
+                    {"choose", "launch", "approach"} if condition else {"choose"}),
             effects=F({Effect.OPEN, Effect.BACK}),
             budget=Budget(85 if hunt else 45, inputs=6), exhausted=Fail(Fault.TRANSIENT, f"{hub_page}_unreadable"),
         ),
@@ -480,7 +496,8 @@ def _build_daily_event_chart(
     )}
     if hunt:
         states["hunt_scan"] = State("hunt_scan", run=scan_hunt, exits=F({"hub"}), budget=Budget(150))
-    return Chart(name, "approach", states, _EVENT_INTERRUPTS, reconcile="reconcile", taken="conflict", visits=8)
+    return Chart(name, "approach", states, _EVENT_INTERRUPTS, reconcile="reconcile", taken="conflict",
+                 visits=44 if condition else 8)
 
 
 CONDITION_EVENT_CHART = _build_daily_event_chart(
@@ -522,10 +539,15 @@ class ConditionEventJob:
         self.engine = _make_ticket_engine(CONDITION_EVENT_CHART, gateway, clock, preview=preview, journal=journal)
 
     def run(self) -> Outcome:
-        return self.engine.run(self.name, ConditionRound(
-            self.port, preview=self.preview, on_settled=self.on_settled, target_keyword=self.target_keyword,
-            stop_loss=self.stop_loss, speed_only_cars=self.speed_only_cars,
-        ))
+        rotation = getattr(self.port, "condition_rotation", None)
+        for _ in range(16):
+            memo = ConditionRound(self.port, preview=self.preview, on_settled=self.on_settled,
+                                  target_keyword=self.target_keyword, stop_loss=self.stop_loss,
+                                  speed_only_cars=self.speed_only_cars)
+            outcome = self.engine.run(self.name, memo)
+            if not rotation or not rotation.advance(memo, outcome, self.engine.journal):
+                break
+        return outcome
 
 
 class HuntEventJob:

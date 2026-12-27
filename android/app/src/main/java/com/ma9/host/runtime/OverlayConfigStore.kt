@@ -69,6 +69,7 @@ class OverlayConfigStore internal constructor(
         val DAILY_EVENTS = linkedMapOf("D" to "D杯", "C" to "C杯", "B" to "B杯", "A" to "A杯",
             "S" to "S杯", "hunt" to "寻车条件", "hunt_rank" to "寻车排名", "condition" to "条件赛")
         private val HUNT_RANK_OPTIONS = mapOf("1" to "保底 1 局")
+        val CONDITION_TARGETS = linkedMapOf("" to "全部", "试驾赛事" to "试驾赛事", "惊艳亮相" to "惊艳亮相")
 
         internal fun validHuntRank(taskId: String, params: JSONObject): Boolean =
             params.opt("event") != "hunt_rank" || (taskId == "daily_events" &&
@@ -76,7 +77,7 @@ class OverlayConfigStore internal constructor(
 
         // Never infer refill eligibility from the existence of a RaceOptions entry.
         internal fun supportsTicketRefill(taskId: String, event: String): Boolean = when (taskId) {
-            "daily_events" -> event in DAILY_EVENTS
+            "daily_events" -> event in DAILY_EVENTS && event != "condition"
             "season_events" -> event in SEASON_EVENTS
             else -> false
         }
@@ -209,6 +210,13 @@ class OverlayConfigStore internal constructor(
         get() = prefs.getString(KEY_HUNT_MODE, "run") ?: "run"
         set(value) = prefs.edit().putString(KEY_HUNT_MODE, if (value == "inspect") "inspect" else "run").apply()
 
+    var conditionTarget: String
+        get() = prefs.getString("condition_target", "")?.takeIf { it in CONDITION_TARGETS }.orEmpty()
+        set(value) {
+            require(value in CONDITION_TARGETS)
+            prefs.edit().putString("condition_target", value).apply()
+        }
+
     fun raceEvent(taskId: String): String {
         val choice = RACE_OPTIONS.getValue(taskId)
         return prefs.getString(choice.key, null)?.takeIf { it in choice.events } ?: choice.events.keys.first()
@@ -226,7 +234,7 @@ class OverlayConfigStore internal constructor(
                 update.putBoolean("queue_$taskId", false).putString("daily_before_ranking", previous)
             } else if (taskId != "daily_events" || previous != "hunt_rank" ||
                 prefs.all["daily_before_ranking"] != value) {
-                update.putInt(choice.key + "_rounds", 1)
+                update.putInt(choice.key + "_rounds", if (taskId == "daily_events" && value == "condition") -1 else 1)
             }
         }
         if (taskId == "multiplayer") update.putBoolean(KEY_MP_ALL_SERIES, false)
@@ -491,6 +499,9 @@ class OverlayConfigStore internal constructor(
             .put("rounds", if (raceMode(taskId) == "race") raceRounds(taskId) else 1)
             .put("account_conflict_policy", accountConflictPolicy).put("max_conflict_reconnects", 1)
             .apply {
+                if (taskId == "daily_events" && opt("event") == "condition" && conditionTarget.isNotEmpty()) {
+                    put("event_keyword", conditionTarget)
+                }
                 if (taskId == "gauntlet" && raceMode(taskId) == "race") {
                     put("run_limit", raceRounds(taskId).toString())
                 }
@@ -560,6 +571,8 @@ class OverlayConfigStore internal constructor(
         in RACE_OPTIONS -> (if (taskId == "multiplayer" && multiplayerAllSeries) "上、中、右"
             else RACE_OPTIONS.getValue(taskId).events.getValue(raceEvent(taskId))) +
             ticketBadge(taskId) +
+            (if (taskId == "daily_events" && raceEvent(taskId) == "condition")
+                " · " + CONDITION_TARGETS.getValue(conditionTarget) else "") +
             (if (taskId == "season_events" && raceEvent(taskId) == "special") " · " + stageLabel() else "") +
             (if (raceMode(taskId) == "race") {
                 val options = roundOptions(taskId)

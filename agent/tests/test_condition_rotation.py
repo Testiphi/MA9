@@ -1,0 +1,184 @@
+"""Full event identities, two different selection paths, and no manufactured race evidence."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from types import SimpleNamespace as NS
+import unittest
+from unittest.mock import patch
+
+from engine_kit import Rig, Screen, car, spec
+from ma9_agent.engine.car_picker import CardReader, PickerResult, PickerStatus
+from ma9_agent.engine.condition_rotation import ConditionRotation, DEBUT, TRIAL, event_title
+from ma9_agent.engine.daily_condition_parser import ConditionCard
+from ma9_agent.engine.daily_event_flow import ConditionEventJob
+from ma9_agent.engine.evidence import Car, Observation
+from ma9_agent.engine.gallery_navigation import GallerySweep
+from ma9_agent.engine.mode_plugin import DEFAULT_REGISTRY
+from ma9_agent.engine.mp_flow import Drive
+
+
+class Carousel:
+    def __init__(self, keyword=""):
+        self.condition_rotation = ConditionRotation(set(), set(), keyword)
+        self._sweep, self._inspected_tiles = GallerySweep(), []
+        self.title = TRIAL
+        self.page = "condition_event_hub"
+        self.done, self.empty = set(), set()
+        self.entered, self.starts, self.plans = [], [], []
+        pages = DEFAULT_REGISTRY.catalog_for(("daily.condition",)).pages.values()
+        self.rig = Rig([spec(p.name, modal=p.modal, hazard=p.hazard) for p in pages], self.screen, self.tap)
+        self.job = ConditionEventJob(self.rig.gateway, self.rig.clock, self, target_keyword=keyword or None,
+                                     journal=self.rig.journal)
+
+    def screen(self):
+        if self.page == "condition_event_hub":
+            card = (ConditionCard("打破比赛用时纪录:01:14", int(self.title in self.done), 1, "timed")
+                    if self.title == TRIAL else ConditionCard("完美氮气:5", int(self.title in self.done), 1, "perfect"))
+            return Screen(self.page, dict(title=self.title, cards=(card,), ticket_cost=2, tickets=None),
+                          buttons=("比赛#选车", "返回"))
+        if self.page == "detail":
+            return car((None, None), "规定车辆" if self.title == TRIAL else "车辆性能",
+                       buttons=("开始#票券发车", "返回"), price=2, tickets=None, score=3921, fuel=4, tank=4)
+        if self.page == "solo_result":
+            return Screen(self.page, buttons=("继续",))
+        return Screen(self.page, buttons=("返回",))
+
+    def tap(self, x, _):
+        if self.page == "condition_event_hub":
+            if x != 100:
+                self.page = "daily_gallery"
+            else:
+                self.page = "detail" if self.title == TRIAL else "daily_event_garage"
+        elif self.page == "daily_event_garage":
+            self.page = "condition_event_hub"
+        elif self.page == "detail":
+            if x == 100:
+                self.starts.append(self.title)
+                self.page = "race"
+            else:
+                self.page = "condition_event_hub"
+        elif self.page == "solo_result":
+            self.page = "condition_event_hub"
+        return True
+
+    def seek_gallery(self):
+        for title in (TRIAL, DEBUT):
+            if self.condition_rotation.accepts(title):
+                self.title, self.page = title, "condition_event_hub"
+                self.entered.append(title)
+                return True
+        return False
+
+    def choose(self, run, plan):
+        if self.title in self.empty:
+            return PickerResult(PickerStatus.EMPTY, "no_car_with_fuel")
+        self.page = "detail"
+        return PickerResult(PickerStatus.READY, car=Car(None, 3921, 4, 4), facts={"vehicle_title": "LEGO"})
+
+    def drive(self, entered, *, joining, plan):
+        entered()
+        self.plans.append(plan)
+        self.page = "solo_result"
+        return Drive.FINISHED
+
+
+class RotationTests(unittest.TestCase):
+    def case(self, keyword=""):
+        # The virtual rig supplies semantic screens. The recorded test uses the full modal detector.
+        modal = patch("ma9_agent.engine.condition_rotation.navigation_blocked", return_value=False)
+        modal.start()
+        self.addCleanup(modal.stop)
+        c = Carousel(keyword)
+        self.addCleanup(c.rig.close)
+        return c
+
+    def test_trial_and_debut_get_separate_rounds_and_separate_plans(self):
+        c = self.case()
+        for _ in range(2):
+            result = c.job.run()
+            self.assertEqual(result.result, "round", (result, c.rig.events[-6:]))
+        self.assertEqual(c.starts, [TRIAL, DEBUT])
+        self.assertFalse(c.condition_rotation.completed)
+        self.assertTrue(c.plans[0].preserve_speed)
+        self.assertIn("perfect", c.plans[1].stunt_targets)
+        self.assertEqual(c.rig.ledger.income()["daily.condition"][0], 2)
+        self.assertFalse(c.rig.ledger.in_flight)
+
+    def test_completed_and_empty_skip_to_the_other_and_never_duplicate(self):
+        c = self.case()
+        c.done.add(TRIAL)
+        c.empty.add(DEBUT)
+        out = c.job.run()
+        self.assertEqual(out.result, "empty", (out, c.rig.events[-6:]))
+        self.assertEqual(c.condition_rotation.completed, {TRIAL})
+        self.assertEqual(c.condition_rotation.exhausted, {DEBUT})
+        self.assertEqual(c.entered, [DEBUT])
+        self.assertFalse(c.starts)
+        self.assertFalse(c.rig.ledger.entries)
+
+    def test_filter_suppresses_the_other_card_and_ends_on_its_own_goal(self):
+        c = self.case("惊艳亮相")
+        self.assertEqual(c.job.run().result, "round")
+        c.done.add(DEBUT)
+        self.assertEqual(c.job.run().result, "goal")
+        self.assertEqual(c.starts, [DEBUT])
+        self.assertEqual(c.entered, [DEBUT])
+        self.assertNotIn(TRIAL, c.condition_rotation.completed)
+
+    def test_shared_prefix_is_not_a_title_and_never_authorizes_the_ranked_event(self):
+        base = TRIAL.split(":")[0]
+        self.assertEqual(event_title(base), "")
+        self.assertEqual(event_title(base + ":巅峰赛"), "")
+        self.assertEqual(event_title("LEGO TECHNIC BUGATTI CHIRON PUR SPORT： 试驾赛事"), TRIAL)
+        self.assertNotEqual(TRIAL, DEBUT)
+        rot = ConditionRotation({TRIAL}, set())
+        self.assertFalse(rot.record(NS(event_identity=DEBUT), NS(kind="finished", result="empty",
+                                                                 facts={"reason": "insufficient_tickets"})))
+        self.assertNotIn(DEBUT, rot.exhausted)
+
+
+@unittest.skipUnless(os.environ.get("MA9_PS_SAMPLES"), "Local event replay requires private inputs")
+class RecordedPairTests(unittest.TestCase):
+    def test_current_gallery_both_hubs_and_the_prescribed_and_selected_car(self):
+        import cv2
+        import numpy as np
+        from ma9_agent.daily_event_screen import image_folder
+        from tools.replay_android_ocr import AndroidReplayOcr
+
+        root = Path(__file__).resolve().parents[2]
+        ocr = AndroidReplayOcr(root / "android/app/src/main/assets/ma9_bundle/ocr")
+        catalog = DEFAULT_REGISTRY.catalog_for(("daily.condition",), root=root, read_part=ocr,
+                                               read_line=lambda f, r, **kw: ocr(f, r, only_rec=True, **kw))
+        rotation = ConditionRotation(set(), set())
+        port = NS(_ev_dir=image_folder(root)/"daily_events", _inspected_tiles=[], _sweep=GallerySweep())
+        for name, expected in (("lego-3tiles", None), ("ps-rear-card", TRIAL), ("ps-debut-card", DEBUT),
+                               ("ps-trial-hub", TRIAL), ("ps-debut-hub", DEBUT), ("ps-debut-grid-end", None),
+                               ("ps-trial-select", None), ("ps-debut-detail", None)):
+            src = Path(os.environ["MA9_PS_SAMPLES"])/(name+".png")
+            f = cv2.resize(cv2.imdecode(np.fromfile(src, np.uint8), 1), (1280, 720))
+            obs = Observation(1, .1, f, tuple(ocr(f)))
+            seen = catalog.read(obs)
+            if "card" in name or name == "lego-3tiles":
+                choice = rotation._next(port, seen)
+                self.assertIsNotNone(choice, name)
+                self.assertEqual(choice[0].label, "进入" if expected else "预览")
+                self.assertEqual(choice[1], expected or "")
+            elif "hub" in name:
+                self.assertEqual(seen.page, "condition_event_hub")
+                self.assertEqual(event_title(seen.facts["title"]), expected)
+                self.assertIn("选车", seen.read.controls)
+            elif "grid" in name:
+                reader = CardReader(root, event_grid=True)
+                cars = reader.read_visible(f, obs.rows)
+                self.assertTrue(any(c.playable and "Chiron Pur Sport" in (c.title or "") for c in cars))
+            else:
+                self.assertEqual(seen.page, "detail")
+                self.assertEqual(seen.facts["price"], 2)
+                self.assertIn("票券发车", seen.read.controls)
+                if name == "ps-trial-select":
+                    from ma9_agent.engine.condition_rotation import direct_condition_car
+                    memo = NS(hub_seen=True, event_identity=TRIAL, port=port)
+                    result = direct_condition_car(NS(memo=memo, log=lambda *a, **kw: None), seen)
+                    self.assertEqual(result.state, "launch")
+                    self.assertEqual(memo.selection.car.fuel, 4)

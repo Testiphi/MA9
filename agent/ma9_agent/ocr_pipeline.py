@@ -66,7 +66,13 @@ def detect_regions(points, scores, size, original, *, threshold=COMPONENT_THRESH
         raise InvalidOcr("OCR 检测输出无效")
     mask = np.zeros(h*w, np.uint8)
     mask[points] = 1
-    count, labels, stats, _ = cv2.connectedComponentsWithStats(mask.reshape(h, w), connectivity=4)
+    # OpenCV 4.5.5's default four-way labeller can fail on short, sparse score
+    # crops. SAUF keeps four-way adjacency and emits labels in row-major order.
+    image = mask.reshape(h, w)
+    if hasattr(cv2, "connectedComponentsWithStatsWithAlgorithm"):
+        count, labels, stats, _ = cv2.connectedComponentsWithStatsWithAlgorithm(image, 4, cv2.CV_32S, cv2.CCL_WU)
+    else:
+        count, labels, stats, _ = cv2.connectedComponentsWithStats(image, connectivity=4)
     sums = np.bincount(labels.reshape(-1)[points], scores, minlength=count)
     sx, sy = np.float32(width / w), np.float32(height / h)
     for i in range(1, count):

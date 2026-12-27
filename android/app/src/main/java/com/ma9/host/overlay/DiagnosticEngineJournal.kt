@@ -31,6 +31,7 @@ internal object DiagnosticEngineJournal {
         "dispatch", "loot_start_check", "loot_return_wallet", "loot_progress", "loot_booked", "loot_report",
         "gallery_swipe", "gallery_blocked", "gallery_ticket_review", "gallery_intro_review", "exception", "picker_step", "choice",
         "round_report", "hunt_board", "hunt_progress", "fuel_fast_forward", "loot_car_mismatch",
+        "condition_card", "condition_gallery",
     )
     private val states = setOf(
         "approach", "gallery_seek", "hub", "lobby", "choose", "launch", "matching", "drive",
@@ -67,7 +68,7 @@ internal object DiagnosticEngineJournal {
         "page" to setOf(
             "home", "menu", "hub", "lobby", "series", "garage", "detail", "loading", "matching",
             "race", "standings", "solo_result", "result", "rewards", "offer", "reveal", "unknown",
-            "daily_gallery", "daily_event_garage", "daily_cups_hub", "daily_hunt_hub", "daily_condition_hub",
+            "daily_gallery", "daily_event_garage", "daily_cups_hub", "daily_hunt_hub", "condition_event_hub",
             "loot_garage", "loot_hub", "account_conflict", "connection_error", "server_error", "pause",
             "receipt", "triple_offer",
         ),
@@ -95,7 +96,9 @@ internal object DiagnosticEngineJournal {
         "choice" to setOf("ready", "unsure", "empty"),
         "field" to setOf("figures", "score", "tank", "fuel"),
         "risk_band" to setOf("header", "description", "tile_timer", "tile_body", "multiple", "unlocated"),
-        "action" to setOf("pick", "scroll_next", "scroll_prev", "empty", "unsure"),
+        "action" to setOf("pick", "scroll_next", "scroll_prev", "empty", "unsure", "enter", "preview"),
+        "target" to setOf("ps_trial", "ps_debut", "condition"),
+        "style" to setOf("stunt", "speed"),
         "decision" to methods,
         "method" to methods,
         "recognition" to methods,

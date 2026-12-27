@@ -15,6 +15,7 @@ legacy ``daily_*.py`` runners:
 """
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -22,6 +23,7 @@ import re
 from typing import Any, Iterable, Mapping
 
 from .. import daily_event_screen as screen
+from ..race_strategy_schema import validate_track_strategy_v2
 from ..n74_cards import badge, condition_count
 from ..screen_risk import PRICE_OR_CONFIRMATION, SPEND
 from ..viewport import layout_of_frame
@@ -322,6 +324,49 @@ def parse_daily_condition_cards(
         locked = bool(frame is not None and pair[0] == 0 and pill_color != "blue")
         cards[label] = ConditionCard(label, pair[0], pair[1], kind, locked, car, clock, mid, counter_y, pill_color)
     return tuple(cards.values())
+
+
+def _select_spin_points(actions: list[dict[str, Any]], *, max_spins: int = 5) -> list[int]:
+    busy: list[tuple[int, int]] = []
+    for act in actions:
+        p0 = int(act.get("progress_gte", 0))
+        p1 = int(act.get("until_progress_gte", p0 + 3))
+        busy.append((max(0, p0 - 2), min(100, p1 + 2)))
+    picks: list[int] = []
+    for p in (18, 34, 50, 66, 82, 26, 42, 58, 74, 88):
+        if len(picks) >= max_spins:
+            break
+        if any(lo <= p <= hi for lo, hi in busy):
+            continue
+        if any(abs(p - prev) < 10 for prev in picks):
+            continue
+        picks.append(p)
+    return sorted(picks)
+
+
+def adapt_condition_strategy(doc: Mapping[str, Any] | None, plan: ConditionPlan | None) -> Any:
+    """Adapt a track strategy purely inside ``engine/`` for condition stunts & speed targets."""
+    if not doc or plan is None or not plan.stunt_targets:
+        return doc
+    targets = set(plan.stunt_targets)
+    if not (targets & {"spin", "shockwave", "perfect"}):
+        return doc
+    variant = deepcopy(dict(doc))
+    if "shockwave" in targets:
+        variant.setdefault("nitro_policy", {}).update(auto_sw=True, auto_perfect_blue=False, sw_suppress_ranges=[])
+    else:
+        apply_perfect_nitro_policy(variant, targets)
+    if "spin" in targets:
+        actions = list(variant.get("actions") or ())
+        for p in _select_spin_points(actions, max_spins=5):
+            actions.append({"id": f"dc_spin_{p}", "action": "double_tap_360", "progress_gte": p,
+                            "not_after": min(98, p + (2 if plan.preserve_speed else 1))})
+        actions.sort(key=lambda a: a["progress_gte"])
+        variant["actions"] = actions
+    if variant == doc:
+        return doc
+    validate_track_strategy_v2(variant)
+    return variant
 
 
 def apply_perfect_nitro_policy(variant: dict[str, Any], targets: Iterable[str]) -> bool:

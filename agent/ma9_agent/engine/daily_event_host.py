@@ -26,7 +26,8 @@ from .car_picker import (CarPicker, CardReader, DailyEventCarPolicy, GarageScrol
                          PickerResult, canonical_car_key)
 from .chart import Run
 from .classic_selection import switch_detail_touchdrive_on
-from .daily_condition_parser import CarTimedStopLoss, ConditionPlan, apply_perfect_nitro_policy
+from .daily_condition_parser import CarTimedStopLoss, adapt_condition_strategy
+from .condition_rotation import ConditionRotation
 from .dashboard_diag import human_stop_advice
 from .drive_evidence import drive_evidence, record_event_route
 from .daily_event_flow import ConditionEventJob, CupsEventJob, HuntEventJob, _parse_race_time_ms
@@ -119,49 +120,6 @@ def reconcile_ticket_round(mode: str, out_facts: Mapping[str, Any]) -> TicketRec
     )
 
 
-def _select_spin_points(actions: list[dict[str, Any]], *, max_spins: int = 5) -> list[int]:
-    busy: list[tuple[int, int]] = []
-    for act in actions:
-        p0 = int(act.get("progress_gte", 0))
-        p1 = int(act.get("until_progress_gte", p0 + 3))
-        busy.append((max(0, p0 - 2), min(100, p1 + 2)))
-    picks: list[int] = []
-    for p in (18, 34, 50, 66, 82, 26, 42, 58, 74, 88):
-        if len(picks) >= max_spins:
-            break
-        if any(lo <= p <= hi for lo, hi in busy):
-            continue
-        if any(abs(p - prev) < 10 for prev in picks):
-            continue
-        picks.append(p)
-    return sorted(picks)
-
-
-def adapt_condition_strategy(doc: Mapping[str, Any] | None, plan: ConditionPlan | None) -> Any:
-    """Adapt a track strategy purely inside ``engine/`` for condition stunts & speed targets."""
-    if not doc or plan is None or not plan.stunt_targets:
-        return doc
-    targets = set(plan.stunt_targets)
-    if not (targets & {"spin", "shockwave", "perfect"}):
-        return doc
-    variant = deepcopy(dict(doc))
-    if "shockwave" in targets:
-        variant.setdefault("nitro_policy", {}).update(auto_sw=True, auto_perfect_blue=False, sw_suppress_ranges=[])
-    else:
-        apply_perfect_nitro_policy(variant, targets)
-    if "spin" in targets:
-        actions = list(variant.get("actions") or ())
-        for p in _select_spin_points(actions, max_spins=5):
-            actions.append({"id": f"dc_spin_{p}", "action": "double_tap_360", "progress_gte": p,
-                            "not_after": min(98, p + (2 if plan.preserve_speed else 1))})
-        actions.sort(key=lambda a: a["progress_gte"])
-        variant["actions"] = actions
-    if variant == doc:
-        return doc
-    validate_track_strategy_v2(variant)
-    return variant
-
-
 def adapt_hunt_strategy(doc: Mapping[str, Any] | None, car_title: str | None, rating: int | None) -> Any:
     """Pure engine adaptation for the trial Mach-E1400 drift timeout without touching shared maps."""
     if (not doc or car_title != screen.MACH or rating != 3097
@@ -215,6 +173,8 @@ class DailyEventHost:
     speed_only_cars: set[str] = field(default_factory=set)
     skipped_cup_cars: set[str] = field(default_factory=set)
     completed_cup_grades: set[str] = field(default_factory=set)
+    completed_condition_events: set[str] = field(default_factory=set)
+    exhausted_condition_events: set[str] = field(default_factory=set)
     reconciliations: list[TicketReconciliation] = field(default_factory=list, init=False)
     _drained: set[str] = field(default_factory=set, init=False)
     _fuel_skipped: set[str] = field(default_factory=set, init=False)
@@ -225,6 +185,9 @@ class DailyEventHost:
     route_info: dict[str, Any] = field(default_factory=dict, init=False)
 
     def __post_init__(self) -> None:
+        self.condition_rotation = (ConditionRotation(self.completed_condition_events, self.exhausted_condition_events,
+                                                     screen.compact(self.condition_keyword or "").upper())
+                                   if self.mode_key == "daily.condition" else None)
         self.hunt_session = (HuntSession(self.event_arg == "hunt_rank")
                              if self.mode_key in ("daily.hunt", "daily.hunt_native") else None)
         if self.options.get("refill"):
@@ -337,6 +300,8 @@ class DailyEventHost:
         seen = self.host.gateway.look(force_ocr=True)
         if seen.page != "daily_gallery":
             return False
+        if self.condition_rotation:
+            return self.condition_rotation.seek(self, seen)
         if seen.risk.level <= Risk.GLYPH:
             if "blue_tokens" in seen.facts or "coins" in seen.facts:
                 self.host.gateway.purse.read(seen.facts)
@@ -366,7 +331,7 @@ class DailyEventHost:
                                or getattr(plan, "pending_unlocked", 0) > len(priority))
             policy = DailyEventCarPolicy(priority_cars=priority, drained_ids=drained,
                                          allow_any_fallback=has_general, prefer_highest_score=True, strict_priority_order=True)
-            return policy, CardReader(self.host.root)
+            return policy, CardReader(self.host.root, event_grid=True)
         if self.hunt_session and self.hunt_session.plan:
             return hunt_policy(self.hunt_session.plan, drained), CardReader(self.host.root)
         pref_raw = self.options.get("cars")
@@ -494,6 +459,8 @@ def build_bridged_daily_event_job(
     else:
         raise ValueError(f"unsupported native daily event mode: {mode_key!r}")
     meta = {"mode": mode_key, "reconciliations": port.reconciliations}
+    if port.condition_rotation:
+        meta["condition_rotation"] = port.condition_rotation.report
     if port.hunt_session:
         meta["hunt"] = port.hunt_session.report
     return port, job, meta
@@ -543,6 +510,8 @@ def run_android_daily_event_task(
     }
     if ev_arg in ("hunt", "hunt_rank"):
         payload.update(summary.loot_meta.get("hunt") or {})
+    if ev_arg == "condition":
+        payload.update(summary.loot_meta.get("condition_rotation") or {})
     if refiller is not None:
         payload["ticket_refill"] = refiller.report()
     if summary.report.status == "stopped":

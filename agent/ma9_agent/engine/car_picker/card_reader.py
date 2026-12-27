@@ -25,6 +25,7 @@ from ...vehicle_screen import (
     card_roi,
     current_score,
     detect_cards,
+    event_card_boxes,
     read_card_records,
 )
 from ...viewport import layout_of_frame, template_scales
@@ -306,6 +307,7 @@ class CardReader:
         *,
         grade_filter: str | None = None,
         use_loot_templates: bool = False,
+        event_grid: bool = False,
         tap_offset: tuple[int, int] = (180, 118),
     ):
         self.root = Path(root)
@@ -317,6 +319,7 @@ class CardReader:
         }
         self._by_norm_title = {canonical_car_key(info["title"]): info for info in self.catalog.values()}
         self.use_loot_templates = use_loot_templates
+        self.event_grid = event_grid
         self.tap_offset = tap_offset
 
     def _template_hits(self, frame: np.ndarray, boxes=(), *, focus=None) -> dict[str, tuple[tuple[int, int], float]] | None:
@@ -431,6 +434,8 @@ class CardReader:
         row_list = list(rows)
         ev = Evidence.for_frame(row_list, frame)
         boxes = detect_cards(frame)
+        if self.event_grid and not boxes:
+            boxes = event_card_boxes(frame, row_list)
         focus = None
         if self.use_loot_templates and recheck is not None and len(boxes) >= 2:
             key = canonical_car_key(recheck.title)
