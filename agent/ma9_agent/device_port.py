@@ -598,10 +598,14 @@ class CallableDevicePort:
         slot = int(contact)
         before_delivery("swipe")
         self._held_points[slot] = (tx, ty)
-        if not self._supports_multitouch:
-            self._acc_swipes[slot] = [tx, ty, tx, ty, time.monotonic()]
-            return True
-        return bool(self._touch_down_fn(tx, ty, slot)) if self._touch_down_fn is not None else True
+        if self._touch_down_fn is not None:
+            if self._touch_down_fn(tx, ty, slot):
+                return True
+            if not self._supports_multitouch:
+                self._acc_swipes[slot] = [tx, ty, tx, ty, time.monotonic()]
+                return True
+            return False
+        return True
 
     def touch_move(self, x: int, y: int, *, contact: int = 0, anchor: Anchor | None = None, v_anchor: VAnchor = "top") -> bool:
         if self.stopping():
@@ -609,7 +613,7 @@ class CallableDevicePort:
         tx, ty = self._to_target_xy(x, y, anchor, v_anchor)
         slot = int(contact)
         self._held_points[slot] = (tx, ty)
-        if not self._supports_multitouch and slot in self._acc_swipes:
+        if slot in self._acc_swipes:
             self._acc_swipes[slot][2], self._acc_swipes[slot][3] = tx, ty
             return True
         return bool(self._touch_move_fn(tx, ty, slot)) if self._touch_move_fn is not None else True
@@ -617,7 +621,7 @@ class CallableDevicePort:
     def touch_up(self, *, contact: int = 0) -> bool:
         slot = int(contact)
         self._held_points.pop(slot, None)
-        if not self._supports_multitouch and slot in self._acc_swipes:
+        if slot in self._acc_swipes:
             x1, y1, x2, y2, t0 = self._acc_swipes.pop(slot)
             if abs(x2 - x1) + abs(y2 - y1) >= 16:
                 self.action_epoch += 1
