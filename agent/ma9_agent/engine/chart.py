@@ -250,8 +250,8 @@ class Engine:
         if not verified_cost(facts) and (not before or None in before):
             raise FaultError(Fault.TRANSIENT, "balance_before_start_unknown")
         run.purse.check(before)
-        tickets, price = facts.get("tickets"), facts.get("price")
-        if price and (tickets is None or tickets < price):
+        price = facts.get("price")
+        if price and not verified_cost(facts):
             raise FaultError(Fault.TRANSIENT, "tickets_missing")
         run.car = facts.get("car")
         if run.permit is None:
@@ -293,8 +293,11 @@ class Engine:
             return "another_price"
         if run.permit.facts.get("zero_ticket_verified") is True and facts.get("zero_ticket_verified") is not True:
             return "zero_ticket_unconfirmed"
-        if price and (facts.get("tickets") not in (tickets, tickets + 1) or tickets < price):
-            return "tickets_not_confirmed"          # One may have come back by itself.
+        if price and run.permit.facts.get("ticket_button_verified") is True:
+            if type(facts.get("price")) is not int or "票券发车" not in seen.read.controls:
+                return "ticket_button_unconfirmed"
+        elif price and (facts.get("tickets") not in (tickets, tickets + 1) or tickets < price):
+            return "tickets_not_confirmed"
         if facts.get("playable") is not True:
             return PULSE if facts.get("pulse") is True else "start_not_usable"
         run.car = run.car or car

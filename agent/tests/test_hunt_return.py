@@ -88,9 +88,17 @@ class ReturnTests(unittest.TestCase):
                 self.assertTrue(h.ledger.in_flight)
                 h.tap.assert_not_called()
 
-    def test_earlier_hub_conflicts_with_low_detail_count(self):
+    def test_optional_meter_never_changes_a_verified_ticket_button(self):
+        from ma9_agent.engine.evidence import Car
+        from ma9_agent.engine.gateway import Effect
+
         memo = HuntRound(NS(), hub_seen=True, event_identity="Objective", tickets_before=8)
+        memo.selection = NS(car=Car(None, 3100, 4, 3), facts={})
         run = NS(memo=memo, purse=Mock())
-        for meter in (3, 0, 10):
-            observed = NS(facts=dict(tickets=meter, price=2))
-            self.assertEqual(_at_ticketed_detail(run, observed).reason, "ticket_meter_conflict")
+        for meter in (None, 3, 0, 10):
+            facts = dict(tickets=meter, price=2, touchdrive=True, playable=True, score=3100, tank=4, fuel=3)
+            observed = NS(facts=facts, read=NS(controls={"票券发车": object()}))
+            decision = _at_ticketed_detail(run, observed)
+            self.assertEqual((decision.effect, decision.facts["price"]), (Effect.START_RACE, 2))
+            facts["price"] = 3
+            self.assertEqual(_at_ticketed_detail(run, observed).reason, "unexpected_ticket_cost")

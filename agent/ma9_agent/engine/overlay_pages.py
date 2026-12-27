@@ -231,10 +231,38 @@ def _offer_cross(obs, mark):
     return PageRead(("pack_ad", heading.text, cross), {"reason": "pack_ad"}, {"X": _icon("X", cross)})
 
 
+def _ticket_prompt(obs):
+    """A ticket panel can only be closed. Ignore both refill options and the meter."""
+    from ..currency_guard import has_blue_token_pixels
+
+    if obs.frame is None or not is_modal_top_bar_dimmed(obs.frame, bgr=True):
+        return None
+    layout = action_layout(obs.frame)
+    if not layout:
+        return None
+    header = layout.bounds_ltrb_to_canvas((350, 90, 900, 255), "center", v_anchor="center")
+    title = only(w for w in obs.evidence.region(header, .82) if w.text == "补充票券")
+    cross = find_modal_pink_close_x(obs.frame, bgr=True)
+    if not title or not cross:
+        return None
+    x, y = cross
+    size = (x-title.x)/568
+    box = capture_overlay(obs.frame)
+    if (not .82 <= size <= 1.45 or abs(y-title.y) > 22*size
+            or box and box[0] < x+30 and box[2] > x-30 and box[1] < y+30 and box[3] > y-30
+            or has_blue_token_pixels(obs.frame, (x-23, y-23, 46, 46))[0]
+            or any(w.text.upper() not in ("X", "×", "✕") for w in
+                   obs.evidence.region((x-30, y-30, x+30, y+30), 0))):
+        return None
+    return PageRead(("event_tickets_empty",), {"reason": "event_tickets_empty"}, {"X": _icon("X", cross)})
+
+
 def purchase(obs: Observation):
     """A shop offer or promo overlay in front of the game. Nothing but its close mark is ever a control."""
     if detect_mp_match_phase(obs.rows) != "unknown":
         return None
+    if "补充票券" in obs.text and not _ELSEWHERE.search(obs.text):
+        return _ticket_prompt(obs) or PageRead(("ticket_prompt_unconfirmed",))
     popup = obs.once(_popup)
     if not popup or popup.kind not in _PURCHASE:
         return _huawei_sdk_ad(obs) if not popup else None
@@ -274,6 +302,8 @@ def _continue_play_notice(obs: Observation) -> PageRead | None:
 
 def notice(obs: Observation):
     """Guides and announcements. Closed by their mark, or by a button that says so."""
+    if "补充票券" in obs.text:
+        return None
     popup = obs.once(_popup)
     if not (popup and popup.kind in _PURCHASE):
         if cont := _continue_play_notice(obs):

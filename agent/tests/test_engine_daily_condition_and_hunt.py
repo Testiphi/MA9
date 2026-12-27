@@ -282,14 +282,37 @@ class DeclarativeDailyPagePackTests(unittest.TestCase):
         for price, printed, left, expect_ticket_ctrl in (
             (1, "开始今1", "8/10+", True),
             (2, "开始今2", "8/10+", True),
-            (2, "开始今2", "1/10+", False),   # tickets < price
-            (1, "开始今1", "0/10", False),    # 0 tickets
+            (2, "开始今2", "1/10+", True),   # the visible price, not the optional inventory
+            (1, "开始今1", "0/10", True),
+            (2, "开始今2", "?", True),
             (1, "开始今2", "8/10+", False),   # printed digit != template price
         ):
             seen = self.catalog.read(Observation(2, 0.2, *ticket_frame(price, printed, left)))
             self.assertEqual(seen.page, "detail", (price, printed, left))
             self.assertNotIn("发车", seen.read.controls, (price, printed, left))
             self.assertEqual("票券发车" in seen.read.controls, expect_ticket_ctrl, (price, printed, left))
+        for mark in ("¥6", "9", "蓝币", "充值", "支付", "3元"):
+            f, rows = ticket_frame(2, "开始今2", "?")
+            page = self.catalog.read(Observation(3, .4, f, (*rows, word(mark, 1218, 636))))
+            self.assertNotIn("票券发车", page.read.controls if page.read else {}, mark)
+        f, rows = ticket_frame(2, "开始今2", "?")
+        f[642:666, 985:1009] = (245, 160, 8)
+        seen = self.catalog.read(Observation(4, .6, f, rows))
+        self.assertNotIn("票券发车", seen.read.controls if seen.read else {})
+
+    def test_an_involuntary_refill_prompt_exposes_only_the_close_cross(self):
+        from test_event_ticket_panel import panel
+
+        for size in ((1280, 720, 0), (1600, 720, 78), (1280, 800, 0)):
+            frame, rows, _ = panel(*size)
+            seen = self.catalog.read(Observation(3, .4, frame, tuple(rows)))
+            self.assertEqual(seen.page, "purchase")
+            self.assertEqual(seen.facts["reason"], "event_tickets_empty")
+            self.assertEqual(set(seen.read.controls), {"X"})
+            x, y = seen.read.controls["X"].point
+            frame[y-31:y+31, x-31:x+31] = 14
+            covered = self.catalog.read(Observation(4, .6, frame, tuple(rows)))
+            self.assertFalse(covered.read.controls if covered.read else {})
 
 
 class DeclarativeDailyChartsIntegrationTests(unittest.TestCase):
@@ -325,6 +348,8 @@ class DeclarativeDailyChartsIntegrationTests(unittest.TestCase):
             b, c = state["wallet"]
             w = dict(blue_tokens=b, coins=c)
             p = state["page"]
+            if p == "no_tickets":
+                return Screen("purchase", dict(reason="event_tickets_empty"), buttons=("X",))
             if p == "condition_event_hub":
                 return Screen(
                     "condition_event_hub",
@@ -359,8 +384,13 @@ class DeclarativeDailyChartsIntegrationTests(unittest.TestCase):
             if p == "condition_event_hub":
                 state["page"] = "daily_event_garage"
             elif p == "detail":
-                state["tickets"] -= 1
-                state["page"] = "racing"
+                if state["tickets"] == 0:
+                    state["page"] = "no_tickets"
+                else:
+                    state["tickets"] = None
+                    state["page"] = "racing"
+            elif p == "no_tickets":
+                state["page"] = "condition_event_hub"
             elif p == "solo_result":
                 state["page"] = "rewards"
             elif p == "rewards":
@@ -387,6 +417,9 @@ class DeclarativeDailyChartsIntegrationTests(unittest.TestCase):
                 )
 
             def drive(self, entered, *, joining: bool, plan) -> Drive:
+                if state["page"] == "no_tickets":
+                    from ma9_agent.engine.race_loading import TicketPrompt
+                    raise TicketPrompt
                 entered()
                 state["page"] = "solo_result"
                 return Drive.FINISHED
@@ -409,10 +442,17 @@ class DeclarativeDailyChartsIntegrationTests(unittest.TestCase):
         self.assertEqual(rig.ledger.income(), {"daily.condition": (1, 3500)})
         self.assertIn(ps_car, speed_only)
 
-        # 3) Insufficient tickets -> Finish('empty') with 0 new starts
+        # 3) A missing meter cannot suppress a valid start or the next result.
+        self.assertIsNone(state["tickets"])
+        next_round = ConditionEventJob(rig.gateway, rig.clock, Port(), journal=rig.journal).run()
+        self.assertEqual((next_round.kind, next_round.result), ("finished", "round"))
+        # Only the game's explicit refusal closes an attempted start as rejected.
         state["tickets"] = 0
         empty = ConditionEventJob(rig.gateway, rig.clock, Port(), preview=False, journal=rig.journal).run()
         self.assertEqual((empty.kind, empty.result, empty.facts["reason"]), ("finished", "empty", "insufficient_tickets"))
+        self.assertEqual(state["page"], "condition_event_hub")
+        self.assertFalse(rig.ledger.in_flight)
+        self.assertEqual(rig.ledger.income()["daily.condition"][0], 2)
 
         # 4) All unlocked cards complete (only red locked card pending) -> Finish('goal') with 0 starts!
         state["tickets"] = 10

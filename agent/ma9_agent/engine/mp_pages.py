@@ -331,13 +331,33 @@ def _zero_safe(obs, peak):
                                      step_x=3, step_y=3, min_hits=5)[0]
 
 
+def _ticket_face_safe(obs, layout, normalized):
+    """Only the measured ticket digit may disappear from the label. Check the whole start face."""
+    from ..currency_guard import has_blue_token_pixels
+    from ..viewport import capture_overlay
+    from .menu_evidence import navigation_modal
+
+    if not normalized or obs.once(navigation_modal):
+        return False
+    x, y, r, b = layout.bounds_ltrb_to_canvas(_START_AREA, "right", v_anchor="bottom")
+    cover = capture_overlay(obs.frame)
+    if cover and cover[0] < r and cover[2] > x and cover[1] < b and cover[3] > y:
+        return False
+    if any(re.search(r"\d|[¥￥$€£]|元|支付|购买|蓝币|充值|广告|消费|补充", w.text)
+           for w in replace(obs, rows=tuple(normalized)).evidence.region((x, y, r, b), 0)):
+        return False
+    return not has_blue_token_pixels(obs.frame, (x, y, r-x, b-y), step_x=2, step_y=2, min_hits=5)[0]
+
+
 def _start(obs: Observation, images: Path | None, read_line=None):
     """The printed Start, the tickets it takes, and the rows without their verified ticket number."""
     layout = layout_of_frame(obs.frame)
     zero_verified = False
     price, rows = ticket_cost(obs.frame, images / "daily_events", True) if images else None, obs.rows
     if price:
-        rows = verified_start_rows(layout, obs.rows, price) or obs.rows
+        rows = verified_start_rows(layout, obs.rows, price)
+        if not _ticket_face_safe(obs, layout, rows):
+            return None, price, obs.rows, False
     elif images and obs.frame is not None:
         peak = _zero_badge(obs.frame, images, layout)
         if peak is not None:
@@ -423,8 +443,6 @@ def detail(obs: Observation, *, root: Path | None = None, read_line=None, read_p
     playable = bool(usable and seen.playable)
     provisional = bool(price and read_line is None and read_part is None)
     ticket_cnt = _tickets(obs, images, read_line, read_part) if price and not provisional else None
-    # A catalog without readers can describe a printed button but cannot supply a launch or refill count.
-    printed = tickets(obs.frame, obs.rows, images / "daily_events", True) if provisional else ticket_cnt
     wallet = dict(obs.once(_wallet))
     if (not read_line and not layout_of_frame(obs.frame).is_ultrawide and read_part and usable and None in wallet.values()
             and (more_wallet := _local_detail_rows(obs.frame, read_part, (636, 8, 998, 60), "right", "top"))):
@@ -436,8 +454,7 @@ def detail(obs: Observation, *, root: Path | None = None, read_line=None, read_p
                  blocked=seen.blocked_reason, pulse=bool(usable and not playable and _pulsing(obs.frame, start)))
     offered = playable and not price and start.label in ("开始", "开始比赛", "PLAY")
     ticket_offered = (
-        playable and price in (1, 2) and type(printed) is int and printed >= price
-        and (not provisional or printed >= 2)
+        playable and price in (1, 2)
         and start.label in ("开始", "开始比赛", "PLAY")
     )
     controls = {**_back(obs)}

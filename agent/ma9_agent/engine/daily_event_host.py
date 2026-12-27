@@ -82,7 +82,7 @@ def _wallet_pair(raw: Any) -> tuple[int, int] | None:
 
 
 def reconcile_ticket_round(mode: str, out_facts: Mapping[str, Any]) -> TicketReconciliation:
-    """Verify single-round ticket debit and non-decreasing wallet balances from settled facts."""
+    """Keep optional meter deltas for statistics. Only the start button establishes the cost."""
     before = _wallet_pair(out_facts.get("before"))
     after = _wallet_pair(out_facts.get("after"))
     b0, c0 = before if before is not None else (None, None)

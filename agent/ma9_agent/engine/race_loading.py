@@ -18,6 +18,10 @@ _LOOT_TITLE = (375, 211, 568, 202)
 _CUP_GRADES = frozenset(screen.GRADES)
 
 
+class TicketPrompt(Exception):
+    """A possible refill prompt must go through the chart's full modal confirmation."""
+
+
 def loading_text_roi(frame: np.ndarray, *, loot=False) -> tuple[int, int, int, int]:
     layout = layout_of_frame(frame)
     return layout.roi_xywh_to_canvas(_LOOT_TITLE if loot else _LOADING_COPY, "center", v_anchor="top")
@@ -102,6 +106,10 @@ def read_loading_track(
         roi = loading_text_roi(frame, loot=loot)
         rows = host.read_part(frame, roi)
         attempts += 1
+        if not loot and "补充票券" in "".join(screen.compact(r.get("text", "")) for r in rows):
+            return_to_chart = getattr(host, "identify", None)
+            if return_to_chart and return_to_chart(frame).facts.get("reason") == "event_tickets_empty":
+                raise TicketPrompt
         pair, disputed = _loading_observation(frame, rows, recognizer, grade, ev_dir, loot=loot)
         conflict |= disputed
         if pair and not disputed:

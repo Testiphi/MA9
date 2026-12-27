@@ -31,7 +31,8 @@ def verified_cost(facts: Mapping) -> bool:
         return False
     if price == 0:
         return facts.get("zero_ticket_verified") is True or facts.get("free_play_verified") is True
-    return price in (1, 2) and type(tickets) is int and price <= tickets <= 10
+    return price in (1, 2) and (facts.get("ticket_button_verified") is True
+                                or type(tickets) is int and price <= tickets <= 10)
 
 
 class Purse:

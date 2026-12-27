@@ -79,9 +79,10 @@ class ActionIntent:
         price = facts.get("price") or 0
         if self.cost_currency is None and price:
             return "unexpected_ticket_cost"
-        if self.cost_amount and price not in (0, self.cost_amount):
-            if not (self.cost_currency == "event_ticket" and isinstance(price, int) and price > 0):
-                return "unexpected_debit_amount"
+        if price and self.cost_currency == "event_ticket" and (type(price) is not int or price not in (1, 2)):
+            return "unexpected_debit_amount"
+        if self.cost_currency != "event_ticket" and self.cost_amount and price not in (0, self.cost_amount):
+            return "unexpected_debit_amount"
         return None
 
 

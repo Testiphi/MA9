@@ -60,6 +60,8 @@ class Scenario:
                                       (100, 100), (50, 50, 100, 100), True, False)
 
     def screen(self):
+        if self.page == "ticket_panel":
+            return Screen("purchase", {"reason": "event_tickets_empty"}, buttons=("X",))
         if self.page == self.hub:
             common = dict(blue_tokens=self.balance[0], coins=self.balance[1], tickets=self.tickets,
                           ticket_cost=self.cost, pass_locked=False)
@@ -84,8 +86,11 @@ class Scenario:
         return Screen(self.page)
 
     def tap(self, x, y):
-        if self.page == self.hub:
-            self.page = "daily_event_garage"
+        if self.page == "ticket_panel":
+            self.page = self.hub
+        elif self.page == self.hub:
+            # The optional top-bar number cannot end the next round on its own.
+            self.page = "ticket_panel" if self.result == "unsettled" and self.launches else "daily_event_garage"
         elif self.page == "detail":
             self.sample_counts.append(self.post_refill_captures)
             self.tickets -= self.cost
@@ -354,6 +359,7 @@ class DailyTicketRefillTests(unittest.TestCase):
         self.assertEqual(result.report["rounds_settled"], 1)
         self.assertFalse(result.report["race_in_flight"])
         self.assertEqual(len(s.rig.ledger.entries), 1)
+        self.assertEqual(s.page, s.hub)
         s.rig.restart.assert_not_called()
 
     def test_refill_failure_or_mismatched_postcondition_never_restores_authority(self):

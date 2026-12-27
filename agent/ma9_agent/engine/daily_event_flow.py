@@ -6,14 +6,7 @@
                                                       |        |        |
                                                       +--------+--------+-> reconcile
 
-Safety invariants:
-- ``ActionIntent("ticket_debit", cost_currency="event_ticket", cost_amount=1)`` verifies
-  that blue tokens & gold coins never drop and only authorized event tickets (1 for cups,
-  1..2 for hunt/condition) are spent on a start. An optional refill happens before launch.
-- Pass-locked Car Hunt hubs (``购买赛季通行证``) immediately finish ``closed`` with 0 taps.
-- Insufficient tickets immediately finish ``empty`` unless a live, event-specific refiller is present.
-- ``launch`` uses ``票券发车`` (never overlapping free multiplayer ``发车``) and routes
-  exclusively through ``Engine._start`` + ``Gateway`` + ``StartLedger``.
+Only a verified ticket button can start a race. The inventory meter is telemetry.
 """
 from __future__ import annotations
 
@@ -28,15 +21,17 @@ from .daily_condition_parser import (
 from .daily_event_refill import RefillRequest, check_detail, perform_refill, post_refill_guard, prepare_if_allowed
 from .evidence import Car
 from .gateway import Effect, Gateway
+from .ledger import ARMED, PRESSED, REJECTED
 from .hunt_rank_detail import HuntRankDetail
 from .hunt_session import hunt_hub as at_hunt_hub, scan_hunt
 from .mp_flow import (
     BUSY, INTERRUPTS, MENUS, RESULTS, SETTLE_EFFECTS,
-    Drive, accepted, entered, go, loaded, press, reselect, result, returned,
+    Drive, accepted, dismiss_purchase, entered, go, loaded, press, reselect, result, returned,
 )
 from .nav import make_navigate_state
 from .recovery import Fault
-from .solo_finish import RETURN_MENUS
+from .race_loading import TicketPrompt
+from .solo_finish import record_ticket_return
 
 F = frozenset
 
@@ -160,11 +155,15 @@ def at_condition_hub(run: Run, now: Any) -> Any:
     if plan.all_done:
         return Finish("goal", dict(title=facts.get("title"), pending_locked=plan.pending_locked))
     cost, tickets = facts.get("ticket_cost"), facts.get("tickets")
-    if type(tickets) is int and (tickets == 0 or type(cost) is int and tickets < cost):
-        eligible = plan.pending_unlocked > 0 and (bool(plan.priority_cars)
-                    or any(c.actionable and not c.car for c in cards))
-        if not eligible or not prepare_if_allowed(run, now, "condition", memo.event_identity):
-            return Finish("empty", dict(reason="insufficient_tickets", tickets=tickets, ticket_cost=cost))
+    if not memo.event_identity or not cards:
+        return Wait("condition_cards_unreadable")
+    # Only an existing explicit free-refill request can consult the meter for that action.
+    # The normal ticket start below never infers its availability from the header.
+    ref = getattr(memo.port, "ticket_refiller", None)
+    if (ref is not None and ref.scope[3] == "free" and type(tickets) is int
+            and (tickets == 0 or type(cost) is int and tickets < cost)):
+        if not prepare_if_allowed(run, now, "condition", memo.event_identity):
+            return Finish("empty", dict(reason="refill_unavailable"))
     memo.ticket_cost = cost or memo.ticket_cost
     memo.tickets_before = tickets if type(tickets) is int else memo.tickets_before
     if "选车" not in (now.read.controls if now.read else {}):
@@ -270,7 +269,7 @@ def _handle_picker_outcome(run: Run, picked: PickerResult) -> Any:
 
 
 def _at_ticketed_detail(run: Run, now: Any) -> Any:
-    """Verify ticket cost and inventory, TouchDrive, fuel and the selected car."""
+    """Verify the actual ticket price, TouchDrive, fuel and the selected car."""
     memo, facts = run.memo, now.facts
     if not memo.hub_seen or not memo.event_identity:
         return Fail(Fault.LOST, "event_identity_unconfirmed")
@@ -286,12 +285,6 @@ def _at_ticketed_detail(run: Run, now: Any) -> Any:
         return Fail(Fault.SPENDING, "unexpected_ticket_cost")
     if isinstance(memo, HuntRound) and getattr(memo.port, "hunt_session", None) and price != memo.ticket_cost:
         return Fail(Fault.SPENDING, "hunt_ticket_cost_changed")
-    if type(tickets) is not int:
-        return Wait("ticket_meter_unreadable")
-    if type(memo.tickets_before) is int and not memo.tickets_before <= tickets <= min(10, memo.tickets_before+1):
-        return Wait("ticket_meter_conflict")
-    if tickets < price:
-        return Finish("empty", dict(reason="insufficient_tickets", tickets=tickets, price=price))
     if not facts.get("fuel") or (not memo.preview and facts.get("touchdrive") is not True):
         return Fail(Fault.TRANSIENT, "car_not_ready")
     chosen = picked.car if picked is not None else None
@@ -313,7 +306,7 @@ def _at_ticketed_detail(run: Run, now: Any) -> Any:
         "票券发车", Effect.START_RACE, then="drive",
         facts=dict(
             before=balance, car=car.or_else(chosen), score=car.score, price=price, tickets=tickets,
-            vehicle_title=sel_facts.get("vehicle_title"), event_identity=memo.event_identity,
+            vehicle_title=sel_facts.get("vehicle_title"), event_identity=memo.event_identity, ticket_button_verified=True,
         ),
     )
 
@@ -321,7 +314,10 @@ def _at_ticketed_detail(run: Run, now: Any) -> Any:
 def _run_drive(run: Run, call_drive: Callable[[Callable[[], None], bool], Drive]) -> Any:
     joining = run.permit is None or run.memo.driven
     run.memo.driven = True
-    outcome = call_drive(lambda: entered(run), joining)
+    try:
+        outcome = call_drive(lambda: entered(run), joining)
+    except TicketPrompt:
+        return Go("reconcile")
     run.log("drive", outcome=outcome.value, joining=joining)
     return Go("settle" if outcome is Drive.FINISHED else "reconcile")
 
@@ -355,41 +351,9 @@ def _parse_race_time_ms(raw: Any) -> int | None:
     return clock_to_ms(text)
 
 
-def _check_ticket_reconcile(run: Run, now: Any) -> Any | None:
-    """Verify post-race ticket delta on a returned daily hub (allows at most +1 natural regen)."""
-    entry = run.race
-    if entry is None or not entry.certain:
-        return None
-    t0, price = entry.facts.get("tickets"), entry.facts.get("price")
-    if type(t0) is int and type(price) is int:
-        run.memo.result["tickets_before"], run.memo.result["ticket_cost"] = t0, price
-    target = ("daily_cups_hub", "grade") if isinstance(run.memo, CupsRound) else (
-        ("daily_hunt_hub", "car_title") if isinstance(run.memo, HuntRound) else ("condition_event_hub", "title")
-    )
-    identity = entry.facts.get("event_identity") or run.memo.event_identity
-    if now.page != target[0] and now.page in RETURN_MENUS:
-        return None
-    if now.page != target[0] or not identity or now.facts.get(target[1]) not in (None, identity):
-        return Wait("waiting_return_to_event")
-    after_t = now.facts.get("tickets")
-    if type(after_t) is not int:
-        return None
-    run.memo.result["tickets_after"] = after_t
-    if type(t0) is int and type(price) is int:
-        lo, hi = max(0, t0 - price), min(10, t0 - price + 1)
-        if not (lo <= after_t <= hi):
-            if run.watched < 4.0:
-                return Wait("tickets_settling")
-            run.memo.result["ticket_reconciled"] = False
-            return None
-        run.memo.result["tickets_spent_net"] = t0 - after_t
-        run.memo.result["ticket_reconciled"] = True
-    return None
-
-
 def _returned_condition(run: Run, now: Any) -> Any:
-    if check := _check_ticket_reconcile(run, now):
-        return check
+    if not record_ticket_return(run, now):
+        return Wait("waiting_return_to_event")
     memo: ConditionRound = run.memo
     if (not memo.adapted and now.page == "condition_event_hub"
             and memo.before_cards and memo.selection is not None):
@@ -416,8 +380,8 @@ def _returned_condition(run: Run, now: Any) -> Any:
 
 
 def _returned_hunt(run: Run, now: Any) -> Any:
-    if check := _check_ticket_reconcile(run, now):
-        return check
+    if not record_ticket_return(run, now):
+        return Wait("waiting_return_to_event")
     state = getattr(run.memo.port, "hunt_session", None)
     if state and run.race and run.race.certain and now.page == "daily_hunt_hub":
         if now.facts.get("event_kind") != state.event:
@@ -428,8 +392,8 @@ def _returned_hunt(run: Run, now: Any) -> Any:
 
 
 def _returned_cups(run: Run, now: Any) -> Any:
-    if check := _check_ticket_reconcile(run, now):
-        return check
+    if not record_ticket_return(run, now):
+        return Wait("waiting_return_to_event")
     memo: CupsRound = run.memo
     if now.page == "daily_cups_hub":
         memo.result["cup_grade"] = memo.grade or now.facts.get("grade")
@@ -451,7 +415,19 @@ _EVENT_RETURN_MENUS = (
     "daily_cups_hub", "daily_event_garage", "loot_garage",
 )
 _EVENT_ALL_MENUS = (*_EVENT_RETURN_MENUS, "menu")
-_EVENT_INTERRUPTS = dict(INTERRUPTS, server_error=Interrupt(press("X", Effect.DISMISS)))
+def _event_purchase(run, now):
+    if now.facts.get("reason") != "event_tickets_empty":
+        return dismiss_purchase(run, now)
+    entry = run.race
+    if entry is not None:
+        if entry.phase not in (ARMED, PRESSED) or not run.permit or entry.id != run.start:
+            return Press("X", Effect.DISMISS)
+        run.saw(REJECTED, code="insufficient_tickets")
+    return Press("X", Effect.DISMISS, then="tickets_empty")
+
+
+_EVENT_INTERRUPTS = dict(INTERRUPTS, server_error=Interrupt(press("X", Effect.DISMISS)),
+                         purchase=Interrupt(_event_purchase, exits=F({"tickets_empty"}), limit=6))
 
 
 def _build_daily_event_chart(
@@ -470,6 +446,7 @@ def _build_daily_event_chart(
             budget=Budget(150, inputs=20),
         ),
         State("gallery_seek", run=_seek_gallery, exits=F({"approach"})),
+        State("tickets_empty", run=lambda run: Finish("empty", {"reason": "insufficient_tickets"})),
         State(
             "hub",
             on={hub_page: hub_handler, "daily_event_garage": go("choose"), "loot_garage": go("choose"),

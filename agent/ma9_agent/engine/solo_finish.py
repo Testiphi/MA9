@@ -22,6 +22,28 @@ RETURN_MENUS = frozenset({"home", "daily_gallery", "hub", "mp_hub", "lobby", "se
                           "daily_cups_hub", "daily_hunt_hub", "condition_event_hub"})
 
 
+def record_ticket_return(run, now) -> bool:
+    """Reuse the receipt's hub identity. Optional counters never delay a safe return."""
+    entry = run.race
+    if entry is None or not entry.certain:
+        return True
+    hub, key = _HUBS[entry.job]
+    before, cost = entry.facts.get("tickets"), entry.facts.get("price")
+    result = run.memo.result
+    result.update(tickets_before=before, ticket_cost=cost)
+    if now.page != hub:
+        return now.page in RETURN_MENUS
+    identity = entry.facts.get("event_identity") or run.memo.event_identity
+    if not identity or now.facts.get(key) not in (None, identity):
+        return False
+    after = now.facts.get("tickets")
+    if type(after) is int:
+        result["tickets_after"] = after
+        if type(before) is int and type(cost) is int:
+            result.update(tickets_spent_net=before-after, ticket_reconciled=cost-1 <= before-after <= cost)
+    return True
+
+
 def native_solo(run) -> bool:
     # Older delegated daily sessions may reuse a job name. They have no native drive state.
     return getattr(run, "job", None) in _HUBS and hasattr(run.memo, "driven")
@@ -97,10 +119,8 @@ class SoloFinish:
             if type(cost) is not int or cost != 0 or entry.facts.get("zero_ticket_verified") is not True:
                 return "zero_ticket_unconfirmed"
         else:
-            left = entry.facts.get("tickets")
             if self.identity and self.identity != entry.facts.get("event_identity"):
                 return "another_event"
-            if (type(cost) is not int or cost not in ((1,) if entry.job == "daily.cups" else (1, 2))
-                    or type(left) is not int or not cost <= left <= 10):
+            if type(cost) is not int or cost not in ((1,) if entry.job == "daily.cups" else (1, 2)):
                 return "ticket_reconcile_mismatch"
         return None
