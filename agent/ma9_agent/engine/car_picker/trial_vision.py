@@ -14,6 +14,7 @@ from typing import Any, Callable, Literal, Sequence
 import cv2
 import numpy as np
 
+from ...garage_ticket_timer import without_ticket_refill_timer
 from ...mp_event_screen import TRIAL_TIERS
 from ...screen_evidence import Evidence, only, words_in
 from ...screen_risk import risk_words
@@ -101,6 +102,7 @@ def read_trial_top_tabs(frame: np.ndarray) -> TrialTabBar:
     if frame is None or getattr(frame, "ndim", 0) != 3:
         return TrialTabBar(False, None, None, ())
     canvas, layout = to_height_720p(frame)
+    canvas = without_ticket_refill_timer(canvas, layout)
     centers = tuple((round(layout.x_to_canvas(x, "center")), 104) for x in _TRIAL_TAB_REF_XS)
     left_xs = [round(layout.x_to_canvas(x, "center")) for x in _CLASSIC_LEFT_TAB_XS]
     hit = _probe_trial_tabs(canvas, centers, left_xs, (83, 124), (126, 142))

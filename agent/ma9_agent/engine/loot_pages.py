@@ -29,6 +29,7 @@ from ..daily_event_screen import (
     ticket_edge_label,
     timed_centers,
 )
+from ..garage_ticket_timer import without_ticket_refill_timer
 from ..mp_classic_screen import selected_league
 from ..screen_evidence import compact
 from ..screen_risk import PRICE_OR_CONFIRMATION, SPEND, auto_claim_footnote_rows, daily_loot_bg_risk_rows, garage_logo_rows, risk_words, spend_text, store_grid
@@ -410,7 +411,8 @@ def _has_trial_shields(frame) -> bool:
     centers = [round(layout.x_to_canvas(x, "center")) for x in range(784, 1006, 55)]
     if any(x < 20 or x + 20 > fw for x in centers):
         return False
-    return all(float((frame[83:124, x - 15:x + 15, 2] > 110).mean()) > 0.06 for x in centers)
+    shield_view = without_ticket_refill_timer(frame, layout)
+    return all(float((shield_view[83:124, x - 15:x + 15, 2] > 110).mean()) > 0.06 for x in centers)
 
 
 def loot_garage(obs: Observation, *, root: Path | None = None, data_root: Path | None = None,

@@ -10,6 +10,7 @@ import cv2
 import numpy as np
 
 from .currency_guard import has_blue_token_pixels
+from .garage_ticket_timer import without_ticket_refill_timer
 from .screen_evidence import Evidence, confidence, score_integer
 from .models import League
 from .mp_event_pool import UPPER_TITLES
@@ -526,7 +527,8 @@ def mp_car_list_league(frame: np.ndarray, *, bgr: bool = True) -> League | None:
     if layout.is_ultrawide:
         from .td_hud_ultrawide import has_ultrawide_league_underline, mp_car_list_league_ultrawide
         if has_ultrawide_league_underline(f):
-            return mp_car_list_league_ultrawide(f, layout, _lime_pixel_fraction, MP_DETAIL_PLAY_BTN_ROI_720P)
+            shield_view = without_ticket_refill_timer(f, layout)
+            return mp_car_list_league_ultrawide(shield_view, layout, _lime_pixel_fraction, MP_DETAIL_PLAY_BTN_ROI_720P)
     lg = _raw_selected_league(f)
     if lg is None:
         return None

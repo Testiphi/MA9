@@ -10,6 +10,7 @@ from typing import Any, Callable
 import cv2
 import numpy as np
 
+from .garage_ticket_timer import without_ticket_refill_timer
 from .models import League, Rect
 from .viewport import capture_overlay, template_scales, to_height_720p
 
@@ -42,6 +43,7 @@ def normalize(image: np.ndarray) -> np.ndarray:
 
 def selected_league(image: np.ndarray) -> League | None:
     frame, layout = to_height_720p(image)
+    frame = without_ticket_refill_timer(frame, layout)
     if layout.is_ultrawide:
         from .td_hud_ultrawide import has_ultrawide_league_underline, selected_league_ultrawide
         if has_ultrawide_league_underline(frame):

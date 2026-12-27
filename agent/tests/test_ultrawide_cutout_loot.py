@@ -13,13 +13,17 @@ from engine_kit import VirtualClock
 from ma9_agent.daily_event_screen import locate_loot_tile_points, selected_loot, timed_centers
 from ma9_agent.engine.bridge import BridgeSummary, _BoundedJob, _StatusMirror
 from ma9_agent.engine.campaign import Campaign, Plan
+from ma9_agent.engine.car_picker.trial_vision import read_trial_top_tabs
 from ma9_agent.engine.chart import Outcome
 from ma9_agent.engine.common_pages import _back
 from ma9_agent.engine.evidence import Observation
 from ma9_agent.engine.ledger import StartLedger
 from ma9_agent.engine.loot_cycle_bridge import format_android_loot_result
 from ma9_agent.engine.loot_pages import daily_gallery, loot_garage, loot_hub
+from ma9_agent.engine.mode_plugin import DEFAULT_REGISTRY
 from ma9_agent.engine.page_rois import DEFAULT_ROI_PROVIDER
+from ma9_agent.models import League
+from ma9_agent.mp_classic_screen import selected_league
 from ma9_agent.nav_index import _locate_top_bar_anchors, identify_screen
 from ma9_agent.screen_evidence import back_arrow, back_arrow_point
 from ma9_agent.viewport import ViewportLayout, bind_capture
@@ -75,6 +79,19 @@ def _obs(frame: np.ndarray, rows: list[dict]) -> Observation:
     return Observation(1, 1.0, frame, tuple(rows))
 
 
+def _paint_refill_countdown(frame: np.ndarray, text: str, *, clock: bool = True) -> None:
+    left, right = (1037, 1188) if len(text) > 3 else (1105, 1188)
+    frame[118:148, left:right] = (95, 0, 248)
+    if clock:
+        cv2.circle(frame, (left + 16, 134), 9, (252, 252, 252), 2)
+        cv2.line(frame, (left + 13, 122), (left + 19, 122), (252, 252, 252), 2)
+        cv2.line(frame, (left + 16, 129), (left + 19, 134), (252, 252, 252), 2)
+    cv2.putText(frame, text, (left + 33, 140), cv2.FONT_HERSHEY_SIMPLEX, .8, (252, 252, 252), 2)
+    # Refill label and ticket/pass crest occupy the outer Trial shield probes.
+    cv2.putText(frame, "REFILL", (945, 140), cv2.FONT_HERSHEY_SIMPLEX, .6, (236, 236, 236), 2)
+    cv2.fillConvexPoly(frame, np.array([(1236, 112), (1277, 112), (1263, 140), (1236, 152)]), (20, 150, 210))
+
+
 def _filter_l1(page: str, frame: np.ndarray, rows: list[dict]) -> list[dict]:
     rects = DEFAULT_ROI_PROVIDER.rois_for(page, frame)
     kept: list[dict] = []
@@ -87,6 +104,47 @@ def _filter_l1(page: str, frame: np.ndarray, rows: list[dict]) -> list[dict]:
 
 
 class UltrawideCutoutLootAndShopTests(unittest.TestCase):
+    def test_loot_garage_distinguishes_refill_countdown_from_both_multiplayer_bars(self) -> None:
+        catalog = DEFAULT_REGISTRY.catalog_for(("daily.loot",), root=ROOT)
+        for text in ("3s", "09m56s"):
+            with self.subTest(countdown=text):
+                frame = _make_20_9_cutout_frame(safe_inset_left=78)
+                _stamp_template(frame, "daily_loot/garage.png", 265, 138, scale=1.18)
+                _paint_refill_countdown(frame, text)
+                # The batched garage OCR does not read the timer.
+                rows = [_row(219, 120, 157, 48, "车辆选择"), _row(217, 162, 243, 39, "选择参与此赛事的车辆。")]
+                self.assertIsNone(selected_league(frame))
+                self.assertFalse(read_trial_top_tabs(frame).present)
+                seen = catalog.read(_obs(frame, rows))
+                self.assertEqual(seen.page, "loot_garage", seen.note)
+                self.assertIn("返回", seen.read.controls)
+                self.assertEqual(tuple(frame[119, 1180]), (95, 0, 248))
+
+    def test_loot_garage_still_rejects_visible_multiplayer_shields_with_countdown(self) -> None:
+        right_shields = (998, 1061, 1125, 1188, 1252)
+        left_shields = (744, 807, 871, 934)
+        for extra_shields, expected_league in (((), None), (left_shields, list(League)[6])):
+            with self.subTest(classic=bool(extra_shields)):
+                frame = _make_20_9_cutout_frame(safe_inset_left=78)
+                _stamp_template(frame, "daily_loot/garage.png", 265, 138, scale=1.18)
+                _paint_refill_countdown(frame, "09m56s")
+                for cx in extra_shields + right_shields:
+                    points = np.array([(cx-10, 150), (cx+10, 150), (cx+8, 163), (cx, 170), (cx-8, 163)])
+                    cv2.fillConvexPoly(frame, points, (35, 115, 210))
+                frame[178:188, 1110:1140] = (95, 0, 248)
+                self.assertEqual(read_trial_top_tabs(frame).present, not extra_shields)
+                self.assertEqual(selected_league(frame), expected_league)
+                rows = [_row(219, 120, 157, 48, "车辆选择"), _row(217, 162, 243, 39, "选择参与此赛事的车辆。")]
+                self.assertIsNone(loot_garage(_obs(frame, rows), root=ROOT))
+
+    def test_ambiguous_pink_bar_without_stopwatch_does_not_clear_multiplayer_guard(self) -> None:
+        frame = _make_20_9_cutout_frame(safe_inset_left=78)
+        _stamp_template(frame, "daily_loot/garage.png", 265, 138, scale=1.18)
+        _paint_refill_countdown(frame, "09m56s", clock=False)
+        rows = [_row(219, 120, 157, 48, "车辆选择"), _row(217, 162, 243, 39, "选择参与此赛事的车辆。")]
+        self.assertTrue(read_trial_top_tabs(frame).present)
+        self.assertIsNone(loot_garage(_obs(frame, rows), root=ROOT))
+
     def test_cutout_20_9_selected_daily_gallery_loot_hub_and_garage_no_double_shift(self) -> None:
         """1600x720 + safe_inset_left=68 keeps gallery title, free/hub/garage art, and `<` back intact."""
         frame = _make_20_9_cutout_frame(safe_inset_left=68, with_back_at=0)
