@@ -265,6 +265,10 @@ class HuntSweepTests(TestCase):
         self.assertFalse(rig.purse.has_steady)
 
     def test_scan_is_bounded_and_a_late_hazard_aborts_at_once(self):
+        final = HuntRig(values=range(15))
+        cards, complete = final.run()
+        self.assertTrue(complete)
+        self.assertEqual((len(cards), len(final.swipes), final.offset), (15, 2*sweep._MAX_STEPS, 0))
         rig = HuntRig(values=range(80))
         self.assertEqual(rig.run(), ((), False))
         self.assertLessEqual(len(rig.swipes), sweep._MAX_STEPS)

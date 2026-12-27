@@ -227,9 +227,12 @@ class _Sweep:
 
     def traverse(self, seen, view, direction):
         cards = list(view.cards[::direction])
-        for _ in range(_MAX_STEPS):
-            if view.right_edge if direction == 1 else view.left_edge:
+        for step in range(_MAX_STEPS + 1):
+            at_edge = view.right_edge if direction == 1 else view.left_edge
+            if at_edge:
                 return seen, view, tuple(cards)
+            if step == _MAX_STEPS:
+                break
             previous = view
             seen, view = self.drag(seen, view, direction)
             overlap = _overlap(previous, view, direction, self.layout)
