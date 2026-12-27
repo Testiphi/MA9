@@ -35,6 +35,7 @@ from .mode_plugin import DEFAULT_REGISTRY, ModeRegistry
 from .mp_flow import Choice, Drive, Goal, MultiplayerJob, Selection
 from .page_rois import DEFAULT_ROI_PROVIDER, read_roi_batch
 from .purse import Purse
+from .telemetry_channel import Trace
 from .recovery import HOUR, Fault, FaultError, ladders, storage_failed
 from .session_hooks import _ON_BALANCE, _balance_before, _earned, _hooked, _unsure, _verified_car, classify
 
@@ -48,8 +49,10 @@ class Journal:
 
     def __init__(self, path: Path, log=None):
         self.path, self.log = Path(path), log
+        self.trace = Trace()
 
     def __call__(self, event: str, **fields):
+        self.trace.note(event, fields)
         line = json.dumps(dict(at=round(time.time(), 2), event=event, **fields), ensure_ascii=False, default=str)
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -236,6 +239,7 @@ class RaceHost:
                 raise Stopped
             doc, decision = strategy_decision(self.catalog, track, True, self.statuses)
             host.journal("track", key=track.canonical_key, decision=decision, method=track.method,
+                         event_id=doc.get("event_id") if isinstance(doc, Mapping) else None,
                          raw=getattr(track, "raw_text", None), lines=list(getattr(track, "observed_lines", ()))[:4])
         reader = TDHudReader(resolve_progress_template_path(host.root), detect_icons=True, detect_minimap=True)
         try:

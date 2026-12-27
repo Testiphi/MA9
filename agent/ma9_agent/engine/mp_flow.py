@@ -469,6 +469,9 @@ def settled(run, coins, balance, facts=MappingProxyType({}), *, source="result",
                 raise FaultError(Fault.HOST, "solo_settlement_callback_failed") from exc
         else:
             on_settled(out_facts)
+    if entry.phase == L.BOOKED and (host := getattr(getattr(memo, "port", None), "host", None)):
+        from .telemetry_channel import settled
+        settled(host, entry.job, out_facts)
     return Finish("round" if entry.phase == L.BOOKED else "uncredited", out_facts)
 
 

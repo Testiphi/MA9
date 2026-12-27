@@ -340,6 +340,12 @@ def reset_route_share_json(data_root: str | Path) -> str:
     )
 
 
+def experience_mode(data_root: str | Path, requested: str = "") -> str:
+    """Read or atomically change the local consent file. The UI never supplies a URL."""
+    from .engine.telemetry_channel import configure, settings
+    return (configure(data_root, requested) if requested else settings(data_root))["mode"]
+
+
 def get_webhook_config_json(data_root: str | Path) -> str:
     cfg = WebhookConfig.load(Path(data_root))
     return json.dumps(

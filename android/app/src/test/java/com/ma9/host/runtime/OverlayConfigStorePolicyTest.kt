@@ -7,6 +7,25 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OverlayConfigStorePolicyTest {
+    @Test
+    fun experienceModeRequiresExplicitLocalOptInAndUsesTheSavedChoice() {
+        val prefs = InMemorySharedPreferences()
+        val store = OverlayConfigStore(prefs)
+        var saved = "off"
+        fun exchange(key: String): String {
+            if (key.isNotEmpty()) saved = key
+            return saved
+        }
+        assertEquals("off", store.experienceMode(null, ::exchange))
+        for (mode in listOf("abnormal", "both", "off")) {
+            assertEquals(mode, store.experienceMode(mode, ::exchange))
+            assertEquals(mode, OverlayConfigStore(prefs).experienceMode(null, ::exchange))
+        }
+        assertEquals("off", store.experienceMode("unknown", ::exchange))
+        assertEquals("off", store.experienceMode(null) { "invalid" })
+        assertEquals("off", store.experienceMode("both") { "off" })
+        assertTrue(prefs.all.isEmpty())
+    }
 
     internal class InMemorySharedPreferences(
         initial: Map<String, Any?> = emptyMap(),

@@ -33,6 +33,7 @@ class OverlayConfigStore internal constructor(
     data class RaceOptions(val key: String, val events: Map<String, String>)
 
     companion object {
+        val EXPERIENCE_MODES = listOf("off" to "关闭", "abnormal" to "仅异常诊断", "both" to "异常与跑法")
         private const val KEY_FREE_ENABLED = "queue_free_rewards_enabled"
         private const val KEY_FREE_MODE = "free_rewards_mode"
         private const val KEY_FREE_SHOP = "free_rewards_include_shop"
@@ -396,6 +397,13 @@ class OverlayConfigStore internal constructor(
             val id = preferredReward(type)
             if (id.isNotEmpty()) put(type.key, id)
         }
+    }
+
+    /** One source of consent in the sandbox. Never copy this choice into shared presets. */
+    internal fun experienceMode(request: String?, exchange: (String) -> String): String {
+        fun safe(key: String) = EXPERIENCE_MODES.firstOrNull { it.first == key }?.first ?: "off"
+        val saved = exchange(request?.let { safe(it) } ?: "")
+        return safe(saved)
     }
 
     var accountConflictPolicy: String

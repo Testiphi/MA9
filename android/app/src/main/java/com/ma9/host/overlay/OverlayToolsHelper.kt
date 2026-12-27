@@ -14,6 +14,7 @@ import android.widget.TextView
 import android.widget.Toast
 import com.ma9.host.BuildConfig
 import com.ma9.host.runtime.OverlayConfigStore
+import com.ma9.host.runtime.PythonBridge
 import org.json.JSONObject
 
 /**
@@ -74,6 +75,7 @@ internal class OverlayToolsHelper(
     private var tvRouteShareFeedback: TextView? = null
     private var latencySamplesHolder: LinearLayout? = null
     private var webhookLoaded = false
+    private var experienceHolder: LinearLayout? = null
 
     @SuppressLint("ClickableViewAccessibility")
     fun build(): LinearLayout {
@@ -213,6 +215,12 @@ internal class OverlayToolsHelper(
             OverlayWidgets.vMargin(context, topDp = 4f),
         )
         inner.addView(diagCard, OverlayWidgets.vMargin(context, bottomDp = 10f))
+        val feedback = makeCard()
+        feedback.addView(OverlayWidgets.makeSectionHeader(context, "匿名体验改进（预留）"))
+        feedback.addView(OverlayWidgets.makeNote(context,
+            "可匿名发送卡点诊断或赛道完赛表现，不含账号、余额和截图。服务未启用时自动跳过。"))
+        experienceHolder = LinearLayout(context).also { feedback.addView(it) }
+        inner.addView(feedback, OverlayWidgets.vMargin(context, bottomDp = 10f))
 
         // Card 2: Webhook push
         val pushCard = makeCard()
@@ -482,7 +490,26 @@ internal class OverlayToolsHelper(
         )
     }
 
+    private fun refreshExperience(request: String? = null) {
+        val holder = experienceHolder ?: return
+        val root = java.io.File(rawContext.filesDir, "ma9_data").absolutePath
+        PythonBridge.experienceMode(config, root, request) { selected ->
+            holder.post {
+                if (holder !== experienceHolder) return@post
+                if (selected == null) {
+                    Toast.makeText(context, "暂时无法更新设置，请稍后再试", Toast.LENGTH_SHORT).show()
+                    return@post
+                }
+                holder.removeAllViews()
+                holder.addView(OverlayWidgets.makeSegmentedControl(
+                    context, OverlayConfigStore.EXPERIENCE_MODES, selected,
+                ) { refreshExperience(it) })
+            }
+        }
+    }
+
     fun ensureWebhookLoaded() {
+        refreshExperience()
         refreshRouteShareStatus()
         if (webhookLoaded) return
         actions.onLoadWebhook { cfg ->

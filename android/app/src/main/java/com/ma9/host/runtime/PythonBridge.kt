@@ -233,6 +233,16 @@ class PythonBridge(
 
     companion object {
         private fun extModule() = Python.getInstance().getModule("ma9_agent.android_host_ext")
+        private val configIo by lazy { java.util.concurrent.Executors.newSingleThreadExecutor() }
+
+        fun experienceMode(config: OverlayConfigStore, root: String, mode: String?, done: (String?) -> Unit) {
+            configIo.execute {
+                val result = runCatching {
+                    config.experienceMode(mode) { extModule().callAttr("experience_mode", root, it).toString() }
+                }
+                done(result.getOrNull())
+            }
+        }
 
         fun ensureLocalDashboardServer(bundleRootPath: String, dataRootPath: String, port: Int = 18391): JSONObject =
             JSONObject(extModule().callAttr("ensure_local_dashboard_server_json", bundleRootPath, dataRootPath, port).toString())

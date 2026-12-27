@@ -35,6 +35,7 @@ from .loot_cycle_bridge import build_bridged_loot_job, journal_loot_result, run_
 from .mp_flow import Goal, MultiplayerJob
 from .mp_pages import CLASSIC
 from .recovery import HOUR, Fault, FaultError, ladders
+from .telemetry_channel import stopped as report_stop
 
 ENGINE_GRAY_REL = "config/engine_gray.json"
 ENGINE_GRAY_ENV = "MA9_USE_STATE_ENGINE"
@@ -381,8 +382,7 @@ def execute_bridged_job(context, root: Path, *, mode_key: str, module_label: str
         host.start_tap_wrapper = send_once
     bounded = _BoundedJob(raw_job, host.ledger, max_rounds=(1 if preview else max_rounds),
                           wait_when_parked=wait_when_parked, mirror=mirror, strict_rounds=strict_rounds)
-    store_name = "preview.json" if preview else ("board.json" if wait_when_parked else "bridge_board.json")
-    store = host.folder / store_name
+    store = host.folder / ("preview.json" if preview else ("board.json" if wait_when_parked else "bridge_board.json"))
     if not preview and not wait_when_parked and not host.ledger.in_flight:
         clear_single_run_park(store, mode_key)
     plan = Plan(bounded, priority=10, goal_is_daily=bool(wait_when_parked and mode_key != "classic"))
@@ -404,6 +404,8 @@ def execute_bridged_job(context, root: Path, *, mode_key: str, module_label: str
         raise RuntimeError("状态机预演出现异常发车账本记录")
     ok, code = map_bridge_stop_code(report, bounded.terminal_result, bounded.played_rounds,
                                     preview=preview, max_rounds=(1 if preview else max_rounds))
+    if not ok and report.status == "halted":
+        report_stop(host, mode_key, report)
     if mode_key == "daily.loot":
         journal_loot_result(host, report.status, bounded, len(new_starts), loot_meta)
     else:
