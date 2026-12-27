@@ -75,6 +75,8 @@ internal class OverlayConsoleTabs(
 
     companion object {
         private val QUEUE_TASK_IDS = OverlayConfigStore.BUSINESS_TASK_IDS
+
+        fun rankRewardsParams() = JSONObject().put("event", "rank_rewards").put("mode", "claim").put("rounds", 0)
     }
 
     // Tab 1 refs
@@ -737,9 +739,7 @@ internal class OverlayConsoleTabs(
                         context = context, label = "仅续上局结算（不发车）",
                         bgHex = OverlayTheme.BTN_SECONDARY, pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
                         fgHex = OverlayTheme.ACCENT_SKY, heightDp = 32f, hPadDp = 10f, textSizeSp = 11.5f,
-                        onClick = {
-                            actions.onRunSingleTask("daily_events", config.dailySettlementParams(selected))
-                        },
+                        onClick = { actions.onRunSingleTask("daily_events", config.dailySettlementParams(selected)) },
                     ), 0)
                 }
                 if (slot.taskId == "gauntlet") {
@@ -755,6 +755,17 @@ internal class OverlayConsoleTabs(
                     ))
                 }
                 host.addView(lane)
+                if (slot.taskId == "daily_events") {
+                    host.addView(OverlayWidgets.makeNote(context,
+                        "请从每日赛事列表启动。只领已结束的杯赛和寻车排名赛奖励，不发车、不补票。"),
+                        OverlayWidgets.vMargin(context, topDp = 8f))
+                    host.addView(OverlayWidgets.makeButton(
+                        context = context, label = "领取已结算排名奖励",
+                        bgHex = OverlayTheme.BTN_SECONDARY, pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
+                        fgHex = OverlayTheme.ACCENT_SKY,
+                        onClick = { actions.onRunSingleTask("daily_events", rankRewardsParams()) },
+                    ))
+                }
                 if (rewardPanel != null) {
                     OverlayCycleHelper.appendMultiplayerCycleSection(
                         context = context,
@@ -859,29 +870,17 @@ internal class OverlayConsoleTabs(
     // Direct worker cycle scope state (UI rendering delegated to OverlayCycleHelper).
     private var cycleScope = OverlayCycleHelper.SCOPE_ALL
 
-    private fun makeSecondarySingleRunRow(label: String, taskId: String): LinearLayout {
-        val wrap = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.END
-            setPadding(0, OverlayTheme.dp(context, 12f), 0, 0)
-        }
-        wrap.addView(
-            OverlayWidgets.makeButton(
-                context = context,
-                label = label,
-                bgHex = OverlayTheme.BTN_SECONDARY,
-                pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
-                fgHex = OverlayTheme.ACCENT_SKY,
-                icon = OverlayIcon.PLAY,
-                heightDp = 32f,
-                hPadDp = 12f,
-                strokeHex = OverlayTheme.BORDER_PILL,
-                strokeDp = 1f,
-                textSizeSp = 11.5f,
-                onClick = { actions.onRunSingleTask(taskId, config.buildParamsFor(taskId)) },
-            ),
-        )
-        return wrap
+    private fun makeSecondarySingleRunRow(label: String, taskId: String) = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.END
+        setPadding(0, OverlayTheme.dp(context, 12f), 0, 0)
+        addView(OverlayWidgets.makeButton(
+            context = context, label = label,
+            bgHex = OverlayTheme.BTN_SECONDARY, pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
+            fgHex = OverlayTheme.ACCENT_SKY, icon = OverlayIcon.PLAY, heightDp = 32f, hPadDp = 12f,
+            strokeHex = OverlayTheme.BORDER_PILL, strokeDp = 1f, textSizeSp = 11.5f,
+            onClick = { actions.onRunSingleTask(taskId, config.buildParamsFor(taskId)) },
+        ))
     }
 
     // =========================================================================

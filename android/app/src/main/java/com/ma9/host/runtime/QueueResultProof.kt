@@ -7,11 +7,18 @@ internal object QueueResultProof {
         "stop_no_tickets", "stop_daily_done", "stop_saved_tickets", "stop_event_ended", "stop_unranked",
     )
 
+    fun isRankRewardsRequest(task: String, params: JSONObject): Boolean =
+        task == "daily_events" && params.length() == 3 && params.opt("event") == "rank_rewards" &&
+            params.opt("mode") == "claim" && params.opt("rounds") == 0
+
     fun matches(task: String, params: JSONObject, report: JSONObject?, status: String): Boolean {
         if (!OverlayConfigStore.validHuntRank(task, params)) return false
         if (report == null || (report.opt("session") as? String).isNullOrBlank() ||
             report.opt("event") != params.opt("event") || report.opt("mode") != params.opt("mode") ||
             status !in setOf("completed", "skipped")) return false
+        if (params.opt("event") == "rank_rewards" || params.opt("mode") == "claim") {
+            return isRankRewardsRequest(task, params) && rankRewards(report, status)
+        }
         if (task == "gauntlet") return gauntlet(params, report, status)
         if (report.opt("race_in_flight") != false) return false
         val mode = params.opt("mode")
@@ -41,6 +48,16 @@ internal object QueueResultProof {
             "season_events" -> season(report, settled)
             else -> false
         }
+    }
+
+    private fun rankRewards(report: JSONObject, status: String): Boolean {
+        val claimed = report.opt("claimed") as? Int ?: return false
+        if (report.opt("starts_sent") != 0 || report.opt("rounds_settled") != 0 ||
+            report.opt("race_in_flight") != false || report.has("ticket_refill") || report.has("refill") ||
+            (report.has("suspected_start") && report.opt("suspected_start") != false) ||
+            (report.has("ticket_reconciliations") && report.optJSONArray("ticket_reconciliations")?.length() != 0)
+        ) return false
+        return if (status == "completed") claimed in 1..12 else claimed == 0
     }
 
     private fun multiplayer(report: JSONObject, settled: Int): Boolean {
