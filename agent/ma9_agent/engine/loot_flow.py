@@ -20,7 +20,7 @@ from typing import Any, Callable, Mapping, Protocol
 from .car_picker import PickerResult, PickerStatus
 from .chart import Budget, Chart, Engine, Fail, Finish, Go, Interrupt, Outcome, Press, Run, State, Wait
 from .evidence import Car
-from .gateway import Effect, Gateway
+from .gateway import Effect, Gateway, Stopped
 from .mp_flow import (
     BUSY,
     INTERRUPTS,
@@ -37,7 +37,7 @@ from .mp_flow import (
     returned,
 )
 from .nav import make_navigate_state
-from .recovery import Fault
+from .recovery import Fault, FaultError
 
 F = frozenset
 
@@ -303,6 +303,7 @@ class LootJob:
         self.preview = preview
         self.before_launch = before_launch
         self.on_settled = on_settled
+        self.uncredited: dict[str, Any] = {}
         eff_intent = ActionIntent("race_start") if intent is None else intent
         self.engine = Engine(
             LOOT_CHART,
@@ -318,10 +319,16 @@ class LootJob:
         extra_settled = self.on_settled
 
         def _combined_settled(facts: Mapping[str, Any]) -> None:
-            if callable(port_settled):
-                port_settled(facts)
-            if callable(extra_settled):
-                extra_settled(facts)
+            # The ledger has already booked this start. Retrying the job would start a new race.
+            try:
+                if callable(port_settled):
+                    port_settled(facts)
+                if callable(extra_settled):
+                    extra_settled(facts)
+            except Stopped:
+                raise
+            except Exception as exc:
+                raise FaultError(Fault.HOST, "loot_settlement_callback_failed") from exc
 
         cb = _combined_settled if (callable(port_settled) or callable(extra_settled)) else None
         result = self.engine.run(
@@ -333,6 +340,12 @@ class LootJob:
                 on_settled=cb,
             ),
         )
+        # An uncredited start is closed on disk, but must never authorize an automatic replacement.
+        if result.kind == "finished" and result.result == "uncredited":
+            self.uncredited.update(result.facts, phase="uncredited")
+            self.engine.journal("uncredited", job=self.name, reason=result.facts.get("reason"),
+                                claimed=result.facts.get("coins_earned"))
+            return Outcome("failed", "uncredited", result.state, Fault.WALLET, facts=result.facts)
         # Account for a completed race, but never continue on a missing or inactive route.
         error = getattr(self.port, "route_info", {}).get("error")
         if error and result.kind == "finished":

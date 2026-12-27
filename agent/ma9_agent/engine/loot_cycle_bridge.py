@@ -10,7 +10,8 @@ from typing import Any, Callable, Mapping
 from uuid import uuid4
 
 from .cycle_bridge import _cancel_expired_cycle_reservation
-from .ledger import StartWithheld, UNRESOLVED
+from .ledger import StartWithheld
+from .recovery import Fault, FaultError
 
 
 def _pair_list(raw: Any) -> list[int] | None:
@@ -54,15 +55,7 @@ def make_loot_cycle_hooks(
     on_progress: Callable[..., Any] | None = None,
 ) -> tuple[Callable[..., str | None], Callable[[Mapping[str, Any]], None], dict[str, Any]]:
     """Bind ``BasicCycle`` authorize/send/settle callbacks to ``LootJob`` + ``StartLedger``."""
-    state: dict[str, Any] = {
-        "session_id": session_id,
-        "started": time.monotonic(),
-        "coins_per_hour": 0,
-        "settled": 0,
-        "earned": 0,
-        "first_wallet": None,
-        "last_wallet": None,
-    }
+    on_settled, state = make_loot_progress_hook(session_id=session_id, on_progress=on_progress, cycle=cycle)
     prev_veto = host.ledger.veto
 
     def ledger_veto() -> str | None:
@@ -103,33 +96,6 @@ def make_loot_cycle_hooks(
             raise StartWithheld(f"not_sent:{why}")
         return sent
 
-    def on_settled(out_facts: Mapping[str, Any]) -> None:
-        after = _pair_list(out_facts.get("after"))
-        before = _pair_list(out_facts.get("before"))
-        if state["first_wallet"] is None and before is not None:
-            state["first_wallet"] = list(before)
-        if after is not None:
-            state["last_wallet"] = list(after)
-        raw_coins = out_facts.get("coins")
-        if type(raw_coins) is int:
-            gain = raw_coins
-        elif after is not None and before is not None:
-            gain = max(0, after[1] - before[1])
-        else:
-            gain = 0
-        state["settled"] += 1
-        state["earned"] += gain
-        race_coins = out_facts.get("coins_earned")
-        if after is not None:
-            cycle.settled_loot(
-                tuple(after),
-                state["settled"],
-                state["earned"],
-                session=session_id,
-                race_coins=race_coins if type(race_coins) is int else None,
-            )
-        _report_progress(state, on_progress)
-
     host.ledger.veto = ledger_veto
     host.start_tap_wrapper = wrap_start_tap
     return before_launch, on_settled, state
@@ -139,8 +105,9 @@ def make_loot_progress_hook(
     *,
     session_id: str,
     on_progress: Callable[..., Any] | None = None,
+    cycle: Any = None,
 ) -> tuple[Callable[[Mapping[str, Any]], None], dict[str, Any]]:
-    """Track wallet delta and forward per-round settled progress for standalone loot runs."""
+    """Forward only the booked race coins, even when the wallet also received a reward pack."""
     state: dict[str, Any] = {
         "session_id": session_id,
         "started": time.monotonic(),
@@ -154,16 +121,19 @@ def make_loot_progress_hook(
     def on_settled(out_facts: Mapping[str, Any]) -> None:
         after = _pair_list(out_facts.get("after"))
         before = _pair_list(out_facts.get("before"))
-        if state["first_wallet"] is None and before is not None:
-            state["first_wallet"] = list(before)
-        if after is not None:
-            state["last_wallet"] = list(after)
-        raw_coins = out_facts.get("coins")
-        gain = raw_coins if type(raw_coins) is int else (
-            max(0, after[1] - before[1]) if (after is not None and before is not None) else 0
-        )
+        gain = out_facts.get("coins")
+        if (before is None or after is None or type(gain) is not int
+                or after[0] < before[0] or not 0 <= gain <= after[1] - before[1]):
+            raise FaultError(Fault.WALLET, "loot_receipt_inconsistent")
+        if state["first_wallet"] is None:
+            state["first_wallet"] = before
+        state["last_wallet"] = after
         state["settled"] += 1
         state["earned"] += gain
+        if cycle is not None:
+            race_coins = out_facts.get("coins_earned")
+            cycle.settled_loot(tuple(after), state["settled"], state["earned"], session=session_id,
+                               race_coins=race_coins if type(race_coins) is int else None)
         _report_progress(state, on_progress)
 
     return on_settled, state
@@ -183,19 +153,28 @@ def build_bridged_loot_job(
     from .loot_host import LootHost
 
     loot_sid = f"eng-loot-{int(time.time() * 1000)}-{uuid4().hex[:6]}"
+
+    def confirmed(sid, rounds, coins, rate):
+        if callable(on_progress):
+            on_progress(sid, rounds, coins, rate)
+            host.journal("loot_progress", session=sid, rounds_settled=rounds, coins_earned=coins,
+                         coins_per_hour=rate)
+
     before_launch = None
     if cycle is not None and not preview:
         before_launch, on_settled, meta = make_loot_cycle_hooks(
-            cycle, host, session_id=loot_sid, on_progress=on_progress,
+            cycle, host, session_id=loot_sid, on_progress=confirmed,
         )
     else:
-        on_settled, meta = make_loot_progress_hook(session_id=loot_sid, on_progress=on_progress)
+        on_settled, meta = make_loot_progress_hook(session_id=loot_sid, on_progress=confirmed)
     port = LootHost(host, strategies, options=dict(daily_options or {}))
     meta["last_route"] = port.route_info
     job = LootJob(
         host.gateway, host.clock, port, name="daily.loot", preview=preview,
         before_launch=before_launch, on_settled=on_settled, journal=host.journal,
     )
+    # The bounded job retains the previous successful result when a newer round fails.
+    meta["uncredited"] = job.uncredited
     return port, job, meta
 
 
@@ -229,10 +208,17 @@ def format_android_loot_result(
     sid = str(meta.get("session_id") or f"eng-loot-{int(time.time() * 1000)}-{uuid4().hex[:6]}")
     facts = dict(summary.facts or {})
     term = str(summary.terminal or "")
-    starts_file = session.storage.data_root / summary.engine_dir / "starts.jsonl"
-    has_unresolved = bool(starts_file.is_file() and UNRESOLVED in starts_file.read_text("utf-8", "ignore"))
+    # The ledger projects the latest phase per id. An old unresolved line may already be closed.
+    has_unresolved = bool(getattr(summary, "race_in_flight", False))
+    if meta.get("uncredited"):
+        term, facts = "uncredited", dict(meta["uncredited"])
     bal_before = meta.get("first_wallet") or _pair_list(facts.get("before"))
-    bal_after = meta.get("last_wallet") or _wallet_from_facts(facts)
+    if live and (term == "uncredited" or summary.starts_sent > summary.booked_rounds):
+        bal_after = _pair_list(facts.get("after")) if term == "uncredited" else None
+    elif live and summary.starts_sent:
+        bal_after = meta.get("last_wallet") or _pair_list(facts.get("after"))
+    else:
+        bal_after = meta.get("last_wallet") or _wallet_from_facts(facts)
     limit_reason: str | None = None
     if term == "cycle_withheld":
         limit_reason = str(facts.get("phase") or "cycle_deadline")
@@ -301,7 +287,12 @@ def _finalize_loot_result(summary, payload, meta, label, live, elapsed, result_c
         }.get(route_error, "无法确认本局路线，已停止连跑")
         return result_cls(False, "daily_loot", "safety_stopped", f"{label} · {message}",
                           route_error, elapsed, payload)
-    if live and (summary.report.status == "failed" or summary.starts_sent > summary.booked_rounds
+    if live and term == "uncredited":
+        payload["suspected_start"] = True
+        message = f"本局结算未核清，已停止连跑。已确认 {summary.booked_rounds} 局，金币 +{summary.booked_coins}"
+        return result_cls(False, "daily_loot", "safety_stopped", f"{label} · {message}",
+                          facts.get("reason") or term, elapsed, payload)
+    if live and (summary.report.status in ("failed", "halted") or summary.starts_sent != summary.booked_rounds
                  or meta.get("settled", summary.booked_rounds) != summary.booked_rounds
                  or meta.get("earned", summary.booked_coins) != summary.booked_coins):
         reason = summary.report.reason or summary.status_code
@@ -343,7 +334,7 @@ def run_android_loot_task(
         hours = min(hours, max(0.05, float(cycle.remaining()) / 3600.0))
     summary = execute_fn(
         session.context, session.storage.bundle_root, mode_key="daily.loot", module_label=label,
-        preview=not live, max_rounds=max_rounds, wait_when_parked=False, hours=hours,
+        preview=not live, max_rounds=max_rounds, wait_when_parked=False, hours=hours, strict_rounds=live,
         conflict=conflict, daily_options={"track": str(opts.get("track", "自动识别") or "自动识别")},
         daily_event_arg="loot", cycle=cycle,
         on_loot_progress=getattr(session, "_loot_progress_fn", None),
