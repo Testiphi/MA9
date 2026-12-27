@@ -182,9 +182,11 @@ def save_rule_mirror_url_json(data_root: str | Path, url: str) -> str:
         )
 
 
-def import_local_rule_pack_json(data_root: str | Path, pack_path: str) -> str:
+def import_local_rule_pack_json(
+    data_root: str | Path, pack_path: str, app_version: str | None = None
+) -> str:
     try:
-        st = import_local_override_pack(Path(pack_path), data_root, source_tag="local")
+        st = import_local_override_pack(Path(pack_path), data_root, source_tag="local", app_version=app_version)
         return json.dumps(
             {
                 "ok": True,
@@ -201,8 +203,10 @@ def import_local_rule_pack_json(data_root: str | Path, pack_path: str) -> str:
         )
 
 
-def pull_online_rule_pack_json(data_root: str | Path, url: str = "") -> str:
-    res = pull_online_override_pack(data_root, url=url or None)
+def pull_online_rule_pack_json(
+    data_root: str | Path, url: str = "", app_version: str | None = None
+) -> str:
+    res = pull_online_override_pack(data_root, url=url or None, app_version=app_version)
     return json.dumps(res, ensure_ascii=False)
 
 

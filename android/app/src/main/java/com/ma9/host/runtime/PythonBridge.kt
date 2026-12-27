@@ -1,6 +1,7 @@
 package com.ma9.host.runtime
 
 import com.chaquo.python.Python
+import com.ma9.host.BuildConfig
 import com.ma9.host.capture.FRAME_TIMEOUT_MS
 import com.ma9.host.capture.PAGE_FRAME_TIMEOUT_MS
 import com.ma9.host.capture.ScreenCaptureManager
@@ -274,10 +275,14 @@ class PythonBridge(
             JSONObject(extModule().callAttr("save_rule_mirror_url_json", dataRootPath, url).toString())
 
         fun importLocalRulePack(dataRootPath: String, packPath: String): JSONObject =
-            JSONObject(extModule().callAttr("import_local_rule_pack_json", dataRootPath, packPath).toString())
+            JSONObject(
+                extModule().callAttr("import_local_rule_pack_json", dataRootPath, packPath, BuildConfig.VERSION_NAME).toString(),
+            )
 
         fun pullOnlineRulePack(dataRootPath: String, url: String = ""): JSONObject =
-            JSONObject(extModule().callAttr("pull_online_rule_pack_json", dataRootPath, url).toString())
+            JSONObject(
+                extModule().callAttr("pull_online_rule_pack_json", dataRootPath, url, BuildConfig.VERSION_NAME).toString(),
+            )
 
         fun resetRulePack(dataRootPath: String): JSONObject =
             JSONObject(extModule().callAttr("reset_rule_pack_json", dataRootPath).toString())

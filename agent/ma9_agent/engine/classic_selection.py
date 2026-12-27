@@ -25,6 +25,7 @@ from ..viewport import layout_of_frame
 from .evidence import Car
 from .gateway import Stopped
 from .mp_flow import Choice, Selection
+from .resource_pack import ResourceResolver
 from .session_hooks import _unsure
 
 
@@ -32,11 +33,13 @@ def build_classic_strategy_and_ranks(host: Any, base_strategy: Mapping[str, Any]
                                      options: Mapping[str, Any]) -> tuple[dict[str, Any], list]:
     """Assemble per-run effective car strategy, slot orders, stock ranks, and max-rank catalog."""
     root, data_root = host.root, host.data_root
-    local_cfg = data_root / "config/mp_car_selection_strategy.json"
+    local_rel = "config/mp_car_selection_strategy.json"
     if base_strategy is not None:
         base = dict(base_strategy)
     else:
-        source = local_cfg if (data_root != root and local_cfg.is_file()) else root
+        source = next((path / local_rel for path in (data_root, root) if (path / local_rel).is_file()), None)
+        if source is None:
+            source = ResourceResolver(root, data_root).resolve_resource("data/sources/mp_car_selection_strategy.json")
         base = load_mp_car_selection_strategy(source)
     strategy = build_effective_car_strategy(
         base,
