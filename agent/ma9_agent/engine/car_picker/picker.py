@@ -38,6 +38,7 @@ class CarPicker:
         fuel_popup: Callable[[CarCandidate, Sighting], str | None] | None = None,
         fuel_skipped: set[str] | None = None,
         max_swipes: int = 8,
+        on_page: Callable[[tuple[CarCandidate, ...]], None] | None = None,
     ):
         self.gateway = gateway
         self.clock = clock
@@ -51,6 +52,7 @@ class CarPicker:
         self.fuel_popup = fuel_popup
         self.fuel_skipped = set() if fuel_skipped is None else fuel_skipped
         self.max_swipes = max_swipes
+        self.on_page = on_page
 
     def _reconfirm_and_tap_card(self, before: Sighting, candidate: CarCandidate) -> bool:
         """Re-observe one fresh stationary garage frame before tapping the card body."""
@@ -186,12 +188,8 @@ class CarPicker:
         memory = ViewportMemory()
         swipes = 0
         at_left, at_right = saw_left, False
-        saw_right = False
+        saw_right = saw_locked = saw_tail = False
         stalled_right = 0
-        saw_locked = False
-        saw_tail = False
-
-        seen: Sighting | None = seen
         for _ in range(self.max_swipes + 3):
             if seen is None:
                 try:
@@ -205,6 +203,8 @@ class CarPicker:
             if self.fuel_skipped:
                 visible = [replace(c, playable=False, reason="fuel_temporarily_skipped")
                            if self.fuel_skipped.intersection(candidate_keys(c)) else c for c in visible]
+            if self.on_page is not None:
+                self.on_page(tuple(visible))
             uncertain_cnt = memory.observe(
                 swipes, visible, is_eligible=getattr(self.policy, "is_eligible", None)
             )

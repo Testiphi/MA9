@@ -271,6 +271,20 @@ class TrialCarPolicy:
         ranked = sorted(chosen, key=lambda c: (-(c.score or 0), -(c.fuel or 0), c.vehicle_id or ""))
         return ranked, bool(valid and not strong)
 
+    def matches_recheck(self, target: CarCandidate, fresh: CarCandidate) -> bool:
+        """A different car occupying the same point is never a confirmed trial choice."""
+        return (self.is_eligible(target) and self.is_eligible(fresh) and bool(target.vehicle_id)
+                and fresh.vehicle_id == target.vehicle_id and fresh.tier == target.tier
+                and fresh.regulated == target.regulated and fresh.score == target.score
+                and fresh.max_score == target.max_score and fresh.capacity == target.capacity
+                and fresh.fuel >= target.fuel)
+
+    def detail_facts(self, candidate, car):
+        if (not self.is_eligible(candidate) or type(car.score) is not int or car.score != candidate.score
+                or type(car.fuel) is not int or car.fuel < candidate.fuel or car.tank != candidate.capacity):
+            return None
+        return {"tier": candidate.tier, "regulated": candidate.regulated}
+
     def decide(
         self,
         visible: Sequence[CarCandidate],

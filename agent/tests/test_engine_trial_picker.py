@@ -95,6 +95,55 @@ def _paint_trial_frame(
 
 
 class TrialPolicyPureTests(unittest.TestCase):
+    def test_recheck_rejects_same_position_replacement_and_changed_detail(self):
+        from dataclasses import replace
+        from ma9_agent.engine.evidence import Car
+        policy = TrialCarPolicy("菜鸟", allow_weak=False)
+        chosen = self._cand("A", 3800, 4000, "小白", fuel=3)
+        self.assertTrue(policy.matches_recheck(chosen, replace(chosen, fuel=4)))
+        for change in (dict(vehicle_id="B"), dict(tier="职业"), dict(fuel=2), dict(score=3500),
+                       dict(regulated=False), dict(uncertain=True)):
+            self.assertFalse(policy.matches_recheck(chosen, replace(chosen, **change)))
+        for score, tank, fuel in ((None, 4, 3), (3500, 4, 3), (3800, 6, 3), (3800, 4, 2)):
+            self.assertIsNone(policy.detail_facts(chosen, Car(None, score, tank, fuel)))
+        self.assertIsNotNone(policy.detail_facts(chosen, Car(None, 3800, 4, 3)))
+
+    def test_real_survey_proofs_are_required_before_switching_to_loot(self):
+        from dataclasses import replace
+        from ma9_agent.basic_cycle import confirmed_trial_selection_skip
+        from ma9_agent.engine.bridge import BridgeSummary
+        from ma9_agent.engine.campaign import Report
+        from ma9_agent.engine.cycle_bridge import format_android_mp_result
+        from ma9_agent.engine.trial_selection import _trial_availability
+
+        dry = replace(self._cand("A", 3800, 4000, "小白", fuel=0, playable=False), reason="no_fuel")
+        weak = replace(self._cand("B", 3600, 4000, "小白"), reason="ready")
+        full = replace(weak, score=4000)
+        scan = ScanSummary(1, False, True, True, 0, candidates_seen=(dry,))
+        result = SimpleNamespace(summary=scan, reason="event_no_available_car")
+        for pages, reason, wait in (([(dry,), (dry,)], "event_no_available_car", True),
+                                    ([(dry,), (weak,)], "event_no_recommended_car", False)):
+            result.reason = reason
+            verdict = _trial_availability("小白", result, pages)
+            self.assertEqual((verdict.wait_eligible, verdict.switch_item_eligible, verdict.stop_for_review),
+                             (wait, True, False))
+            summary = BridgeSummary(True, "skipped", "empty", 0, 0, 0, Report("finished", "", {}, {}),
+                                    facts=dict(lobby={"milestone": 82}, phase=reason, availability=verdict.to_dict()))
+            outcome = format_android_mp_result(SimpleNamespace(), "trial", "多人中", live=True, started=0.,
+                                               summary=summary, port_error={}, cycle=None, pilot=None,
+                                               evidence_fn=None, result_cls=lambda *args: args)
+            self.assertEqual(outcome[2], "skipped")
+            self.assertTrue(confirmed_trial_selection_skip(outcome[-1]))
+            self.assertEqual(outcome[-1]["milestone"], 82)
+        result.reason = "event_no_available_car"
+        for pages in ([], [(dry,)], [(dry,), ()], [(dry,), (full,)], [(dry,), (replace(dry, capacity=0),)],
+                      [(dry,), (replace(dry, uncertain=True),)], [(dry,), (replace(dry, score=3900),)]):
+            self.assertTrue(_trial_availability("小白", result, pages).stop_for_review)
+        self.assertTrue(_trial_availability("未排名", result, [(dry,), (dry,)]).wait_eligible)
+        self.assertTrue(_trial_availability("未知", result, [(dry,), (dry,)]).stop_for_review)
+        result.summary = replace(scan, swept_to_end=False)
+        self.assertTrue(_trial_availability("小白", result, [(dry,), (dry,)]).stop_for_review)
+
     def _cand(self, vid: str, score: int, max_score: int, tier: str, fuel: int = 4, *,
               playable: bool = True, uncertain: bool = False, regulated: bool = True) -> CarCandidate:
         return CarCandidate(

@@ -20,7 +20,7 @@ from ..mp_event_screen import CLASSIC_LIMIT, LIMITS
 from ..mp_stats import atomic_json
 from .campaign import Report
 from .dashboard_diag import human_stop_advice
-from .ledger import ARMED, StartWithheld, UNRESOLVED
+from .ledger import ARMED, StartWithheld
 from .mp_flow import Goal, Selection
 
 
@@ -298,6 +298,8 @@ def _format_mp_skip(event: str, label: str, sid: str, term: str, facts: Mapping[
              else str(facts.get("phase") or ("selection_failed:no_playable_car_found"
                                              if event == "classic" else "event_no_available_car")))
     ms = facts.get("milestone")
+    if ms is None and term == "empty":
+        ms = (facts.get("lobby") or {}).get("milestone")
     base.update(
         phase=phase, milestone=ms, availability=err_avail,
         stats=dict(session_id=sid, start_operations=0, matches_completed=0,
@@ -405,7 +407,7 @@ def format_android_mp_result(session: Any, event: str, label: str, *, live: bool
             and len(summary.settled_facts or (facts,)) == summary.booked_rounds):
         return _format_mp_settled(label, sid, summary, facts, elapsed, base, result_cls)
 
-    if cycle is not None and live and summary.starts_sent == 0:
+    if cycle is not None and live and summary.starts_sent == 0 and not summary.race_in_flight and not is_unsettled:
         low = (summary.report.reason or "").lower()
         if any(k in low for k in ("lobby_unreadable", "rating_unreadable", "league_or_goal_unreadable")):
             phase = cycle.stop_event(event, "赛前段位或分数未确认")
@@ -414,9 +416,7 @@ def format_android_mp_result(session: Any, event: str, label: str, *, live: bool
                               None, elapsed, base)
 
     reason = "cycle_unsettled_start" if is_unsettled else (summary.report.reason or summary.status_code)
-    starts_file = session.storage.data_root / summary.engine_dir / "starts.jsonl"
-    if (is_unsettled or summary.starts_sent > 0
-            or (starts_file.is_file() and UNRESOLVED in starts_file.read_text("utf-8", "ignore"))):
+    if is_unsettled or summary.starts_sent > 0 or summary.race_in_flight:
         base["suspected_start"] = True
     elif not err_avail:
         guard = dict(stage="navigation", cause=reason, result_confirmed=False, race_time_seen=False)

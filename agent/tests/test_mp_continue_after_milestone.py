@@ -14,6 +14,19 @@ from ma9_agent.mp_event_screen import CLASSIC_LIMIT, LIMITS
 
 
 class ContinueAfterMilestoneTests(unittest.TestCase):
+    def test_fresh_process_cannot_convert_an_open_race_into_a_lobby_skip(self):
+        from ma9_agent.engine.bridge import BridgeSummary
+        from ma9_agent.engine.campaign import Report
+        from ma9_agent.engine.cycle_bridge import format_android_mp_result
+        summary = BridgeSummary(False, "halted", "failed", 0, 0, 0, Report("halted", "lobby_unreadable", {}, {}),
+                                race_in_flight=True)
+        session = SimpleNamespace(_emit_log=lambda _: None)
+        result = format_android_mp_result(session, "trial", "多人中", live=True, started=0., summary=summary,
+                                          port_error={}, cycle=object(), pilot=None, evidence_fn=None,
+                                          result_cls=lambda *args: args)
+        self.assertEqual(result[2], "safety_stopped")
+        self.assertTrue(result[-1]["suspected_start"])
+
     def test_default_still_enforces_milestone_cap_on_live_multiplayer(self):
         self.assertEqual(
             mp_goal_for_android("classic", live=True, cycle=None, pilot=None),

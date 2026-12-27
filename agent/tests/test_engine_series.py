@@ -271,6 +271,10 @@ class RoundTests(unittest.TestCase):
         table.numbers = "0/4"
         outcome = table.run()
         self.assertEqual((outcome.result, outcome.facts["reason"]), ("empty", "event_no_available_car"))
+        verdict = outcome.facts["availability"]
+        self.assertTrue(verdict["switch_item_eligible"] and verdict["wait_eligible"])
+        self.assertEqual(verdict["counts"]["confirmed_zero_fuel"], 1)
+        self.assertEqual(outcome.facts["lobby"]["league"], "未排名")
         table.page, table.numbers = "intro", None  # The second reading of the tank is missing.
         outcome = table.run()
         self.assertEqual((outcome.fault, outcome.result), (Fault.TRANSIENT, "choice:event_no_available_car"))

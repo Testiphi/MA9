@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 from .canvas_gestures import swipe_canvas
+from ..cycle_policy import classify_selection_outcome
 from ..mp_event_pool import Event
 from ..viewport import layout_of_frame
 from .car_picker import (
@@ -25,6 +26,37 @@ from .classic_selection import switch_detail_touchdrive_on
 from .evidence import Risk
 from .mp_flow import Choice, Selection
 from .recovery import Fault
+
+
+def _trial_availability(league, result, pages):
+    """Pass every viewport to the shared validator, including contradictory overlaps."""
+    cards, fueled = [], set()
+    for page in pages:
+        rows = []
+        for card in page:
+            reason = card.reason
+            if card.uncertain:
+                reason = "unverified"
+            elif reason == "ready" and card.playable:
+                reason = None
+                fueled.add(card.vehicle_id)
+            elif reason == "no_fuel" and card.fuel == 0 and not card.playable:
+                reason = "no_fuel_indicator"
+            rows.append(dict(vehicle_id=card.vehicle_id, reason=reason, required_league=card.tier,
+                             score=card.score, maximum=card.max_score, fixed=card.regulated,
+                             fuel=(card.fuel, card.capacity)))
+        cards.append(rows)
+    summary = result.summary
+    if not summary or not summary.swept_to_end or summary.uncertain_count or len(pages) < summary.swipes + 1:
+        cards = []
+    # The unranked introduction grants the novice pool only. Preserve the real lobby
+    # in the report and require a novice divider before evaluating that access scope.
+    if league == "未排名" and any(c.tier == "小白" for page in pages for c in page):
+        league = "小白"
+    return classify_selection_outcome("trial", result.reason, dict(
+        lobby={"league": league},
+        event_pages=cards, event_candidates=len(fueled),
+    ))
 
 
 def _open_trial_garage(host: Any) -> Selection | None:
@@ -95,6 +127,7 @@ def choose_trial_car(
         swipe_planner=trial_swipe_points,
     )
     policy = TrialCarPolicy(player_league=league, allow_weak=allow_weak)
+    pages = []
     picker = CarPicker(
         host.gateway,
         host.clock,
@@ -106,6 +139,7 @@ def choose_trial_car(
         read_line=read_line,
         switch_td_on=lambda: switch_detail_touchdrive_on(host),
         max_swipes=14,
+        on_page=pages.append,
     )
     res = picker.pick()
     if res.status is PickerStatus.READY and res.car is not None and res.candidate is not None:
@@ -130,5 +164,9 @@ def choose_trial_car(
 
     info = {"phase": res.reason, **dict(res.facts)}
     if res.status is PickerStatus.EMPTY:
+        verdict = _trial_availability(league, res, pages)
+        info["availability"] = verdict.to_dict() if verdict else None
+        if not verdict or verdict.stop_for_review or not verdict.switch_item_eligible:
+            return Selection(Choice.UNSURE, "trial_survey_unverified", fault=Fault.HOST, facts=info), info
         return Selection(Choice.EMPTY, res.reason or "event_no_available_car", facts=info), info
     return Selection(Choice.UNSURE, res.reason or "trial_picker_unsure", fault=res.fault, facts=info), info
