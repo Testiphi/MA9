@@ -83,6 +83,11 @@ jobs:
           python -m pip install -r agent/requirements-android-py310.txt
           python -c "import sys, numpy, cv2; assert sys.version_info[:2] == (3, 10); assert numpy.__version__ == '1.26.2'; print(sys.version, 'numpy=' + numpy.__version__, 'cv2=' + cv2.__version__)"
 
+      - name: Prepare pinned OCR assets for dashboard diagnostics
+        run: |
+          git submodule update --init --depth 1 -- assets/MaaCommonAssets
+          python -B tools/configure.py
+
       - name: Test zero-maa Android Python 3.10 core suite
         run: |
           ENGINE_TESTS=$(python -c "from pathlib import Path; print(' '.join(sorted(p.stem for p in Path('agent/tests').glob('test_engine_*.py'))))")
