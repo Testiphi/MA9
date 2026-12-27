@@ -1,0 +1,313 @@
+"""The picker may use one confirmed free fuel unit and no other fast-forward purchase."""
+from dataclasses import dataclass, replace
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace as NS
+from unittest import TestCase
+from unittest.mock import Mock, patch
+
+import numpy as np
+
+from ma9_agent.engine.car_picker import CarCandidate
+from ma9_agent.engine.chart import Run
+from ma9_agent.engine.evidence import Observation, PageRead, PageSpec, Risk, RiskReport, Sighting
+from ma9_agent.engine.fuel_fast_forward import handle_fuel_fast_forward
+from ma9_agent.engine.gateway import Gateway, Stopped
+from ma9_agent.engine.ledger import StartLedger
+from ma9_agent.engine.recovery import Fault, FaultError
+from ma9_agent.mp_classic_screen import _fuel_box
+from ma9_agent.viewport import action_layout, bind_capture, snapshot_canvas
+
+
+ROOT = Path(__file__).resolve().parents[2]
+TITLE = "LEGO Technic Bugatti Chiron Pur Sport"
+WALLET = (15698, 12615259)
+
+
+@dataclass(frozen=True)
+class _Offer:
+    right: str
+    close_point: tuple[int, int]
+    right_point: tuple[int, int] | None
+    remaining: int | None = None
+
+
+def _word(text, x, y, w=70, h=18):
+    return dict(text=text, confidence=.98, box=[int(x-w/2), int(y-h/2), w, h])
+
+
+class _Fixture:
+    """Only the optical panel decoder and the input/capture devices are substituted."""
+    def __init__(self, path, size=(1280, 802)):
+        width, height = size
+        self.now, self.seq, self.touches = 20., 0, []
+        self.clock = NS(monotonic=lambda: self.now, sleep=self.sleep, wall=lambda: 1788000000.)
+        self.frame = np.zeros((height, width, 3), dtype=np.uint8)
+        self.layout = action_layout(self.frame)
+        self.right = (width//2+190, height//2+130)
+        self.close = (width//2+400, height//2-175)
+        self.free = _Offer("free", self.close, self.right, remaining=41)
+        self.ad = _Offer("ad", self.close, None)
+        self.candidate = CarCandidate("id", TITLE, 4595, 4764, 1, 4, 6, 6, (120, 230),
+                                      (52, 110, 222, 232), True, False, "ready")
+        self.ledger = StartLedger(path / "ledger.jsonl", self.clock.wall)
+        self.gateway = Gateway(self, self.tap, self.ledger)
+        self.gateway.purse.check(WALLET)
+        self.port = NS(host=self, preview=False)
+        self.run = Run(NS(clock=self.clock, gateway=self.gateway, journal=Mock()),
+                       "daily.loot", NS(port=self.port, preview=False))
+        self.host = self
+        self.observer = self
+        self.input_guard = NS(is_ready=Mock(return_value=True))
+        self.root = ROOT
+        self.read_line = Mock(return_value=[])
+        self.read_part = Mock(return_value=[_word("1/4", 98, 38)])
+        self.check = Mock()
+        self.invalidate_cache = Mock()
+        self.offers = []
+        self.observations = []
+        self.delivery = True
+        self.after_look = None
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+    def tap(self, x, y):
+        self.touches.append((x, y))
+        return self.delivery
+
+    def plate(self, fuel=1, *, make="LEGO TECHNIC", model="ugatti Chiron Pur S", score=4595):
+        x, y, w, h = _fuel_box(self.layout)
+        out = [_word(make, self.layout.x_to_canvas(235, "left"), 119),
+               _word(model, self.layout.x_to_canvas(289, "left"), 147),
+               _word(f"{score:,}/4,764", self.layout.x_to_canvas(948, "right"), 144)]
+        if fuel is not None:
+            out.append(_word(f"{fuel}/4", x+w/2, y+h/2))
+        return out
+
+    def modal(self, offer=None, *, more=(), page="purchase", frame=None, **plate):
+        offer = self.free if offer is None else offer
+        label = "免费" if offer.right == "free" else "观看广告"
+        rows = [*self.plate(**plate), _word("快进!", 638, 225), _word("购买1燃油", 809, 450),
+                _word(label, *self.right), *more]
+        self.offers.append(offer)
+        self.observations.append((page, rows, {}, frame, Risk.DIALOG))
+
+    def detail(self, fuel=2, n=3, *, make="LEGO TECHNIC", risk=Risk.CLEAR, **overrides):
+        facts = dict(fuel=fuel, tank=4, score=4595, figures=("445.1", "78.2", "54.5", "39.7"),
+                     touchdrive=True, blocked=None, blue_tokens=WALLET[0], coins=WALLET[1])
+        facts.update(overrides)
+        self.observations.extend([("detail", self.plate(fuel, make=make), facts, None, risk)]*n)
+
+    def look(self, *, force_ocr=True, force_full=True):
+        assert force_ocr and force_full
+        index = min(self.seq, len(self.observations)-1)
+        page, rows, facts, frame, risk = self.observations[index]
+        self.seq += 1
+        obs = Observation(self.seq, self.now, snapshot_canvas(self.frame) if frame is None else frame,
+                          tuple(rows), done=self.now, ocr_done=self.now)
+        spec = PageSpec(page, lambda _: None, modal=page == "purchase", hazard=page == "purchase")
+        sight = Sighting(obs, page, PageRead((page,), dict(facts)), spec, RiskReport(risk), RiskReport(risk))
+        if self.after_look:
+            return self.after_look(self.seq, sight)
+        return sight
+
+    def handle(self):
+        def read(frame, rows, read_line, *, images):
+            assert images == ROOT / "assets/resource/image"
+            assert callable(read_line)
+            return self.offers[self.seq-1]
+
+        module = NS(FuelFastForward=_Offer, read_fuel_fast_forward=read)
+        with patch.dict(sys.modules, {"ma9_agent.fuel_fast_forward": module}):
+            seen = self.gateway.look(force_ocr=True, force_full=True)
+            return handle_fuel_fast_forward(self.host, self.run, self.candidate, seen)
+
+
+class FuelFastForwardFlowTests(TestCase):
+    def fixture(self, *args):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        return _Fixture(Path(folder.name), *args)
+
+    def test_free_one_on_phone_and_tablet_needs_a_fresh_receipt(self):
+        for size in ((1280, 720), (1600, 720), (1280, 802), (1280, 880)):
+            with self.subTest(size=size):
+                f = self.fixture(size)
+                f.modal()
+                f.modal()
+                f.detail(1, n=1)
+                f.detail()
+                self.assertEqual(f.handle(), "refueled")
+                self.assertEqual(f.touches, [f.right])
+                self.assertGreaterEqual(f.seq, 5)
+                self.assertEqual(f.run.purse.known, WALLET)
+                self.assertEqual(f.ledger.used(), 0)
+                self.assertEqual(f.gateway.tracker.last.page, "detail")
+                f.invalidate_cache.assert_called_once()
+
+    def test_ad_white_or_dim_and_exhausted_quota_only_close_then_skip(self):
+        for right in ("ad", "ad_disabled", "exhausted"):
+            with self.subTest(right=right):
+                f = self.fixture()
+                for _ in range(2):
+                    f.modal(replace(f.ad, right=right), fuel=None)
+                f.detail(1)
+                self.assertEqual(f.handle(), "skip")
+                self.assertEqual(f.touches, [f.close])
+                self.assertEqual(f.read_part.call_count, 2)
+                self.assertTrue(all(call.args[0].size < f.frame.size/5 for call in f.read_part.call_args_list))
+                self.assertEqual(f.ledger.used(), 0)
+
+    def test_cutout_geometry_and_right_free_action_do_not_depend_on_which_edge_is_inset(self):
+        for left, right in ((78, 0), (0, 78)):
+            with self.subTest(insets=(left, right)):
+                f = self.fixture((1600, 720))
+                f.layout = replace(f.layout, safe_inset_left=left, safe_inset_right=right)
+                f.frame = bind_capture(f.frame, layout=f.layout)
+                f.modal()
+                f.modal()
+                f.detail()
+                self.assertEqual(f.handle(), "refueled")
+                self.assertEqual(f.touches, [f.right])
+
+    def test_only_a_unique_edition_and_the_actual_meter_can_bind_a_template_card(self):
+        f = self.fixture()
+        f.candidate = replace(f.candidate, score=4764, capacity=None, reason="template_ready")
+        for _ in range(2):
+            f.modal(f.ad, page=None)
+        f.detail(1)
+        self.assertEqual(f.handle(), "skip")
+        self.assertEqual(f.touches, [f.close])
+
+    def test_a_missing_or_conflicting_balance_does_not_authorize_input(self):
+        for case in ("missing", "changed"):
+            with self.subTest(case=case):
+                f = self.fixture()
+                f.modal()
+                f.modal()
+                if case == "missing":
+                    f.run.purse.reconnect()
+                else:
+                    f.observations[1][2].update(blue_tokens=WALLET[0]-1, coins=WALLET[1])
+                with self.assertRaises(FaultError):
+                    f.handle()
+                self.assertEqual(f.touches, [])
+
+    def test_misread_ticket_object_is_not_a_fuel_receipt(self):
+        f = self.fixture()
+        f.modal()
+        f.offers[0] = NS(right="free", right_point=f.right, close_point=f.close, remaining=1)
+        self.assertIsNone(f.handle())
+        self.assertEqual(f.touches, [])
+
+    def test_preview_another_dialog_or_a_ticket_panel_cannot_authorize_a_fuel_button(self):
+        for case in ("preview", "host_preview", "tickets", "pass", "connection", "new_page"):
+            with self.subTest(case=case):
+                f = self.fixture()
+                f.run.memo.preview = case == "preview"
+                f.port.preview = case == "host_preview"
+                hint = {"tickets": "补充票券", "pass": "购买传奇通行证", "connection": "其他设备登录"}
+                f.modal(more=[_word(hint.get(case, ""), 640, 204)],
+                        page="server_error" if case == "new_page" else "purchase")
+                self.assertIsNone(f.handle())
+                self.assertEqual(f.touches, [])
+
+    def test_conflicting_offer_or_buttons_never_have_a_click_target(self):
+        for case in ("changed", "left", "below_panel", "cross", "shift", "ad_as_free", "ad_point", "exhausted",
+                     "quota", "unknown", "occluded", "stale", "reused", "partial", "scale"):
+            with self.subTest(case=case):
+                f = self.fixture()
+                panel = {
+                    "left": replace(f.free, right_point=(450, 530)),
+                    "below_panel": replace(f.free, right_point=(870, 730)),
+                    "cross": replace(f.free, close_point=(420, 210)),
+                    "ad_point": replace(f.ad, right_point=f.right),
+                    "exhausted": replace(f.free, remaining=0),
+                    "unknown": replace(f.ad, right="unknown"),
+                }.get(case, f.free)
+                second = {"changed": f.ad, "shift": replace(f.free, right_point=(842, 540)),
+                          "quota": replace(f.free, remaining=40)}.get(case, panel)
+                f.modal(panel)
+                frame = None
+                if case == "occluded":
+                    frame = bind_capture(f.frame.copy(), layout=f.layout, overlay=(815, 525, 850, 555))
+                if case == "scale":
+                    frame = np.zeros((720, 1600, 3), np.uint8)
+                f.modal(second, more=[_word("观看广告", *f.right)] if case == "ad_as_free" else [], frame=frame)
+                if case in ("stale", "reused", "partial"):
+                    changes = {"stale": dict(seq=1), "reused": dict(ocr_reused=True), "partial": dict(complete=False)}
+                    f.after_look = lambda n, s: replace(s, obs=replace(s.obs, **changes[case])) if n == 2 else s
+                with self.assertRaises(FaultError):
+                    f.handle()
+                self.assertEqual(f.touches, [])
+
+    def test_selected_vehicle_and_the_visible_meter_must_match_twice(self):
+        for override in (dict(make="Bugatti"), dict(model="Chiron Super Sport"), dict(score=4594),
+                         dict(fuel=0), dict(fuel=4), dict(more=[_word("3/4", 610, 752)])):
+            with self.subTest(override=override):
+                f = self.fixture()
+                f.modal()
+                f.modal(**override)
+                with self.assertRaises(FaultError):
+                    f.handle()
+                self.assertEqual(f.touches, [])
+
+    def test_a_late_start_stop_channel_or_session_change_cancels_even_the_close(self):
+        for case in ("start", "veto", "session", "stop", "preview", "channel", "timeout"):
+            with self.subTest(case=case):
+                f = self.fixture()
+                f.modal(f.ad)
+                f.modal(f.ad)
+
+                def changed(n, seen):
+                    if n == 2:
+                        if case == "start":
+                            f.ledger.reserve("another.job")
+                        elif case == "veto":
+                            f.ledger.veto = lambda: "day_changed"
+                        elif case == "session":
+                            f.run.purse.reconnect()
+                        elif case == "stop":
+                            f.check.side_effect = Stopped
+                        elif case == "preview":
+                            f.run.memo.preview = True
+                        elif case == "channel":
+                            f.input_guard.is_ready.return_value = False
+                        elif case == "timeout":
+                            f.sleep(31)
+                    return seen
+
+                f.after_look = changed
+                with self.assertRaises((Stopped, FaultError)):
+                    f.handle()
+                self.assertEqual(f.touches, [])
+
+    def test_changed_vehicle_wallet_or_wrong_increment_cannot_release_picker(self):
+        for override in (dict(score=4596), dict(tank=6), dict(fuel=1), dict(fuel=3),
+                         dict(blue_tokens=15467), dict(coins=None), dict(make="Bugatti"),
+                         dict(blocked="spend_prompt"), dict(risk=Risk.OFFER), dict(figures=None),
+                         dict(touchdrive=None)):
+            with self.subTest(override=override):
+                f = self.fixture()
+                f.modal()
+                f.modal()
+                f.detail(**override)
+                with self.assertRaises(FaultError) as caught:
+                    f.handle()
+                self.assertIn(caught.exception.fault, (Fault.HOST, Fault.WALLET))
+                self.assertEqual(f.touches, [f.right])
+                self.assertEqual(f.ledger.used(), 0)
+
+    def test_uncertain_delivery_cannot_be_replayed_in_the_same_selection(self):
+        f = self.fixture()
+        for _ in range(4):
+            f.modal()
+        f.delivery = False
+        for _ in range(2):
+            with self.assertRaises(FaultError) as caught:
+                f.handle()
+            self.assertEqual(caught.exception.fault, Fault.HOST)
+        self.assertEqual(f.touches, [f.right])
+        self.assertEqual(f.ledger.used(), 0)
