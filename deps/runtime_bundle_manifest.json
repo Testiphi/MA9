@@ -1,0 +1,1336 @@
+{
+  "schema_version": 1,
+  "bundle_name": "ma9-win-x64-runtime-bundle",
+  "default_bundle_dir": "deps/runtime-bundle",
+  "description": "Contract lockfile for deps/runtime-bundle (pinned MaaFramework v5.13.0+ma9-focus-atomic native cohort, host_witness_1600 plugin, MFAAvalonia skeleton, PP-OCRv5 + english_v4 models, and ma9-selection GUI). Binaries are never committed to Git.",
+  "framework_version": "v5.13.0+ma9-focus-atomic",
+  "file_count": 265,
+  "total_bytes": 253925539,
+  "files": {
+    "mfa-skeleton/LICENSE": {
+      "size": 35184,
+      "sha256": "6f1e622c82a380075843bb084a7ec3b1f1d12a4a02526d75e78b0924a860aa75",
+      "purpose": "MFAAvalonia upstream open-source license file"
+    },
+    "mfa-skeleton/MFAAvalonia.deps.json": {
+      "size": 69585,
+      "sha256": "1f24a921abf748a597b40c34b06e7e0d30128e34f5b10a0367dba99efd56b9ef",
+      "purpose": ".NET dependency graph manifest for MFAAvalonia"
+    },
+    "mfa-skeleton/MFAAvalonia.dll": {
+      "size": 240128,
+      "sha256": "f0b017a3486298025aad8896de9d9e72c7036aaa3ac3981fa3ad74ddae095b97",
+      "purpose": "MFAAvalonia desktop GUI primary managed entry assembly"
+    },
+    "mfa-skeleton/MFAAvalonia.exe": {
+      "size": 277504,
+      "sha256": "cbc526325341177499d64df5158684b0e1af9af98a2fdc99a9fd6e97e2b35e3e",
+      "purpose": "MFAAvalonia desktop GUI launcher executable (win-x64)"
+    },
+    "mfa-skeleton/MFAAvalonia.runtimeconfig.json": {
+      "size": 627,
+      "sha256": "6eedd998abea020588677615e0f7ff7ddcdcd1e94297bd53a7da249ee2aa24f7",
+      "purpose": ".NET runtime configuration for MFAAvalonia"
+    },
+    "mfa-skeleton/NOTICE": {
+      "size": 576,
+      "sha256": "83684b6d2d023cd7e58c4258d13af604613fe636d272af7c562fda74cffd828f",
+      "purpose": "MFAAvalonia upstream third-party attribution notice"
+    },
+    "mfa-skeleton/appsettings.json": {
+      "size": 832,
+      "sha256": "dc59ad2883a44b386284d4ded04789a6f9d1baee95796f64888c97848cd2d88e",
+      "purpose": "MFAAvalonia default application settings template"
+    },
+    "mfa-skeleton/config/config.json": {
+      "size": 1784,
+      "sha256": "a6a15b22c68c85c40f09e5f61103a69093938ea778e4ae896e40637281b187a0",
+      "purpose": "MFAAvalonia baseline UI card layout and client configuration template"
+    },
+    "mfa-skeleton/config/maa_option.json": {
+      "size": 127,
+      "sha256": "88f9b80afd6be786b4dc0520c711e3bedae2f526c20f36d8d834090db0e57cb7",
+      "purpose": "MaaFramework runtime option defaults for MFAAvalonia"
+    },
+    "mfa-skeleton/libloader.dll": {
+      "size": 7680,
+      "sha256": "02a948bfbd745a45abdffceda4c2d66dc3f8ebe1511b8757c05364f6f194b459",
+      "purpose": "MFAAvalonia native library loader bootstrap DLL (win-x64)"
+    },
+    "mfa-skeleton/libs/Avalonia.Base.dll": {
+      "size": 2127360,
+      "sha256": "b906ae8fa88548736879c73530eb8cac06189d64ba5ab632831ccc8e4c20774b",
+      "purpose": "MFAAvalonia Avalonia UI & rendering dependency assembly (Avalonia.Base.dll)"
+    },
+    "mfa-skeleton/libs/Avalonia.Controls.ColorPicker.dll": {
+      "size": 481280,
+      "sha256": "07c5fd0c160acab5d5a29b18d441d8f6e8f45c13de37fdb65c9df0df720f0c71",
+      "purpose": "MFAAvalonia Avalonia UI & rendering dependency assembly (Avalonia.Controls.ColorPicker.dll)"
+    },
+    "mfa-skeleton/libs/Avalonia.Controls.DataGrid.dll": {
+      "size": 368128,
+      "sha256": "74ac8d974862d32a7d2f4c0eb0abda2acf0172ab505dae3ab620ed90d84766b9",
+      "purpose": "MFAAvalonia Avalonia UI & rendering dependency assembly (Avalonia.Controls.DataGrid.dll)"
+    },
+    "mfa-skeleton/libs/Avalonia.Controls.ItemsRepeater.dll": {
+      "size": 123904,
+      "sha256": "79eebad40e3b9b0cf056f39faf592def17b4d522207741002e8bf1509f9efccb",
+      "purpose": "MFAAvalonia Avalonia UI & rendering dependency assembly (Avalonia.Controls.ItemsRepeater.dll)"
+    },
+    "mfa-skeleton/libs/Avalonia.Controls.dll": {
+      "size": 1083392,
+      "sha256": "748dcbdf46bf38ad956bf9592a450cc70642e8c79c8456522d63b61a5cb31023",
+      "purpose": "MFAAvalonia Avalonia UI & rendering dependency assembly (Avalonia.Controls.dll)"
+    },
+    "mfa-skeleton/libs/Avalonia.DesignerSupport.dll": {
+      "size": 209920,
+      "sha256": "d63990183b8fcd133b3eb0c865c7359b1d9911fc9354a96311ad5edaa71319c8",
+      "purpose": "MFAAvalonia Avalonia UI & rendering dependency assembly (Avalonia.DesignerSupport.dll)"
+    },
+    "mfa-skeleton/libs/Avalonia.Desktop.dll": {
+      "size": 15360,
+      "sha256": "b34ea1d7999225bb8c0f0d3e20dbafe98b87a6cb3b8c2f16ea769c727c357178",
+      "purpose": "MFAAvalonia Avalonia UI & rendering dependency assembly (Avalonia.Desktop.dll)"
+    },
+    "mfa-skeleton/libs/Avalonia.Dialogs.dll": {
+      "size": 244736,
+      "sha256": "bba0e1a3f8f11b073f88b6e7c3c5352b14231d228d6fc30f981ef0fd965cb775",
+      "purpose": "MFAAvalonia Avalonia UI & rendering dependency assembly (Avalonia.Dialogs.dll)"
+    },
+    "mfa-skeleton/libs/Avalonia.Fonts.Inter.dll": {
+      "size": 1892864,
+      "sha256": "527921e4ff0954c062a1a7414c384ebf10d3c0fe7a75534400c31f9273733c90",
+      "purpose": "MFAAvalonia Avalonia UI & rendering dependency assembly (Avalonia.Fonts.Inter.dll)"
+    },
+    "mfa-skeleton/libs/Avalonia.FreeDesktop.dll": {
+      "size": 201216,
+      "sha256": "0caaaede49b37ff7f72de9b5970a774159882bfefefc32f5993490fc4e8bffba",
+      "purpose": "MFAAvalonia Avalonia UI & rendering dependency assembly (Avalonia.FreeDesktop.dll)"
+    },
+    "mfa-skeleton/libs/Avalonia.Markup.Xaml.dll": {
+      "size": 88064,
+      "sha256": "22e032ba56822671e3f12585482a1e74ae522c15e1c65858e977219b66873fa5",
+      "purpose": "MFAAvalonia Avalonia UI & rendering dependency assembly (Avalonia.Markup.Xaml.dll)"
+    },
+    "mfa-skeleton/libs/Avalonia.Markup.dll": {
+      "size": 65536,
+      "sha256": "82088593212c560afee1afefcb41de24996b981a4e73a692f643369c495c1396",
+      "purpose": "MFAAvalonia Avalonia UI & rendering dependency assembly (Avalonia.Markup.dll)"
+    },
+    "mfa-skeleton/libs/Avalonia.Metal.dll": {
+      "size": 15360,
+      "sha256": "529ef21f4e8b908cc5a4144c520e81b46962cf68e30b7f6eb16522b64ef1f3f9",
+      "purpose": "MFAAvalonia Avalonia UI & rendering dependency assembly (Avalonia.Metal.dll)"
+    },
+    "mfa-skeleton/libs/Avalonia.MicroCom.dll": {
+      "size": 15872,
+      "sha256": "55249f1735039b245b23b721ea27452fbc57b303e9f5d9285befd5a468761f77",
+      "purpose": "MFAAvalonia Avalonia UI & rendering dependency assembly (Avalonia.MicroCom.dll)"
+    },
+    "mfa-skeleton/libs/Avalonia.Native.dll": {
+      "size": 334848,
+      "sha256": "8e622a513d4f18eb7d769f01ddab3c52dc3966dbc078c5b425ef2d50238bc3bf",
+      "purpose": "MFAAvalonia Avalonia UI & rendering dependency assembly (Avalonia.Native.dll)"
+    },
+    "mfa-skeleton/libs/Avalonia.OpenGL.dll": {
+      "size": 115712,
+      "sha256": "c266352f6b7bade07778e9996c6a65597ce25cf18dff45b153af24961fd557b6",
+      "purpose": "MFAAvalonia Avalonia UI & rendering dependency assembly (Avalonia.OpenGL.dll)"
+    },
+    "mfa-skeleton/libs/Avalonia.Remote.Protocol.dll": {
+      "size": 70656,
+      "sha256": "0f6f908a5dec5730d441f1e398e42ca9920ec5eac76991be326c65f16d992ca4",
+      "purpose": "MFAAvalonia Avalonia UI & rendering dependency assembly (Avalonia.Remote.Protocol.dll)"
+    },
+    "mfa-skeleton/libs/Avalonia.Skia.dll": {
+      "size": 132608,
+      "sha256": "cccf0c0f33e0491e21cf6e9cb4ea96f3894eeee9c7dc5b44e6b1570c6818c38b",
+      "purpose": "MFAAvalonia Avalonia UI & rendering dependency assembly (Avalonia.Skia.dll)"
+    },
+    "mfa-skeleton/libs/Avalonia.Themes.Fluent.dll": {
+      "size": 587264,
+      "sha256": "677564c21c4c18ec506a8442945f9339c065753b7fa5473dd3caf99a42eea82b",
+      "purpose": "MFAAvalonia Avalonia UI & rendering dependency assembly (Avalonia.Themes.Fluent.dll)"
+    },
+    "mfa-skeleton/libs/Avalonia.Themes.Simple.dll": {
+      "size": 300032,
+      "sha256": "8f96aa62c779b23759c7afe65770e38b792398377aaff8a7a8fbafa0d4fe8b7f",
+      "purpose": "MFAAvalonia Avalonia UI & rendering dependency assembly (Avalonia.Themes.Simple.dll)"
+    },
+    "mfa-skeleton/libs/Avalonia.Vulkan.dll": {
+      "size": 190464,
+      "sha256": "f11e85a3483ac675be7fb5bb6e5306267b9203afc9c4a0f7b22f891eaa54b540",
+      "purpose": "MFAAvalonia Avalonia UI & rendering dependency assembly (Avalonia.Vulkan.dll)"
+    },
+    "mfa-skeleton/libs/Avalonia.Win32.Automation.dll": {
+      "size": 116224,
+      "sha256": "409b03e8a105265d7dc4e52fbae0d66866e1b0b2fd1589fb6115e66fd17c66e2",
+      "purpose": "MFAAvalonia Avalonia UI & rendering dependency assembly (Avalonia.Win32.Automation.dll)"
+    },
+    "mfa-skeleton/libs/Avalonia.Win32.dll": {
+      "size": 924672,
+      "sha256": "0d3de34be28775fad932dfa5fa73e420629650ba5720f3e9af1cab0720d5bd6f",
+      "purpose": "MFAAvalonia Avalonia UI & rendering dependency assembly (Avalonia.Win32.dll)"
+    },
+    "mfa-skeleton/libs/Avalonia.X11.dll": {
+      "size": 362496,
+      "sha256": "af872711582a75979bb87a44c0c8819fe85d2162533a096607fe5b00edaa5326",
+      "purpose": "MFAAvalonia Avalonia UI & rendering dependency assembly (Avalonia.X11.dll)"
+    },
+    "mfa-skeleton/libs/Avalonia.Xaml.Interactions.dll": {
+      "size": 75776,
+      "sha256": "95742c660b924b969f5e484caf38c13d8978bcbb22b5d31099fd8318a290d5bc",
+      "purpose": "MFAAvalonia Avalonia UI & rendering dependency assembly (Avalonia.Xaml.Interactions.dll)"
+    },
+    "mfa-skeleton/libs/Avalonia.Xaml.Interactivity.dll": {
+      "size": 55296,
+      "sha256": "6e1afb2fbba7b5705817d2ae17bd7e063a0fa8685cc9627e6497768fe60f2366",
+      "purpose": "MFAAvalonia Avalonia UI & rendering dependency assembly (Avalonia.Xaml.Interactivity.dll)"
+    },
+    "mfa-skeleton/libs/Avalonia.dll": {
+      "size": 4096,
+      "sha256": "a700b2b18995cc55ab2750228af5416c2c91b87763a66acaa496f64c92dcd995",
+      "purpose": "MFAAvalonia Avalonia UI & rendering dependency assembly (Avalonia.dll)"
+    },
+    "mfa-skeleton/libs/AvaloniaEdit.TextMate.dll": {
+      "size": 23552,
+      "sha256": "a81b02fb14c6188f5048f67db56186f83066d9bb033e7f9887fdfa73821acade",
+      "purpose": "MFAAvalonia Avalonia UI & rendering dependency assembly (AvaloniaEdit.TextMate.dll)"
+    },
+    "mfa-skeleton/libs/AvaloniaEdit.dll": {
+      "size": 678912,
+      "sha256": "9bbc445afcc1a23b980aa431df0eeb0cc88df6ed0385a079042a072dec766d69",
+      "purpose": "MFAAvalonia Avalonia UI & rendering dependency assembly (AvaloniaEdit.dll)"
+    },
+    "mfa-skeleton/libs/AvaloniaExtensions.Axaml.dll": {
+      "size": 10240,
+      "sha256": "3847e2efc927c86cf246296b616bc14b5807121b6ab1d38f37c10b49fa8bef7e",
+      "purpose": "MFAAvalonia Avalonia UI & rendering dependency assembly (AvaloniaExtensions.Axaml.dll)"
+    },
+    "mfa-skeleton/libs/BouncyCastle.Cryptography.dll": {
+      "size": 4924576,
+      "sha256": "e16a55b3d96ef717733ed680e43c7dc1df4b73fd7e1f1ee5f2c1bd850ea52517",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (BouncyCastle.Cryptography.dll)"
+    },
+    "mfa-skeleton/libs/CalcBindingAva.dll": {
+      "size": 34304,
+      "sha256": "5cb1a4380f7ce6e19eb4dd131c7cfd1d6de4d4b6132d3f89e40fee6903a30ab4",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (CalcBindingAva.dll)"
+    },
+    "mfa-skeleton/libs/ColorDocument.Avalonia.dll": {
+      "size": 44032,
+      "sha256": "a17e1f76b270eadeec4e1077e26d693a7e6bce12a89bc442b4ea6f98b06ec648",
+      "purpose": "MFAAvalonia Avalonia UI & rendering dependency assembly (ColorDocument.Avalonia.dll)"
+    },
+    "mfa-skeleton/libs/ColorTextBlock.Avalonia.dll": {
+      "size": 75264,
+      "sha256": "4053db926f2593c2a3541be58fba72dd72ded92e280d9163a2aaa0627ca0bfb5",
+      "purpose": "MFAAvalonia Avalonia UI & rendering dependency assembly (ColorTextBlock.Avalonia.dll)"
+    },
+    "mfa-skeleton/libs/CommunityToolkit.Mvvm.dll": {
+      "size": 120616,
+      "sha256": "7d7eb5c066cfe883b439b1200bf5dcb387b1e5319dd2edbdaa9e23adfe416452",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (CommunityToolkit.Mvvm.dll)"
+    },
+    "mfa-skeleton/libs/CrossPlatformProtectedData.dll": {
+      "size": 6144,
+      "sha256": "fb3cbbe8c92da6b48fb21a8a4e9726f530ae66740a437b7fecfbe9810f4b7972",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (CrossPlatformProtectedData.dll)"
+    },
+    "mfa-skeleton/libs/DefaultlLoggerFactory.dll": {
+      "size": 5120,
+      "sha256": "0d870966d39c5396206ef38b248f2029ab2a9e4a6ca8828a896fcad781d32de3",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (DefaultlLoggerFactory.dll)"
+    },
+    "mfa-skeleton/libs/DynamicExpresso.Core.dll": {
+      "size": 91136,
+      "sha256": "045c178a96d927117ee642bc38cbb0833e6ae6418a32b058cceb6cb930d32ffb",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (DynamicExpresso.Core.dll)"
+    },
+    "mfa-skeleton/libs/ElipticCurveX509Certificates.dll": {
+      "size": 9728,
+      "sha256": "f1001576f4b31aa7d32833d26353fbbc3b19e829ac13bf6525e2a5d676a67382",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (ElipticCurveX509Certificates.dll)"
+    },
+    "mfa-skeleton/libs/ExCSS.dll": {
+      "size": 347136,
+      "sha256": "6b166e638181eba3150f0d10379d1cc8362af6dfd518e9e9e194aa9a746293c2",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (ExCSS.dll)"
+    },
+    "mfa-skeleton/libs/FluentAvalonia.dll": {
+      "size": 4026880,
+      "sha256": "d54c79c90f9bac44266a3c768f9cce308afb2f67be0a2f30b471fb38179c7900",
+      "purpose": "MFAAvalonia Avalonia UI & rendering dependency assembly (FluentAvalonia.dll)"
+    },
+    "mfa-skeleton/libs/FluentIcons.Avalonia.Fluent.dll": {
+      "size": 25600,
+      "sha256": "55c9b6adae1a9118f87539530ac04dd4bdcfe1d5f1590ecad6ff93b7684c0649",
+      "purpose": "MFAAvalonia Avalonia UI & rendering dependency assembly (FluentIcons.Avalonia.Fluent.dll)"
+    },
+    "mfa-skeleton/libs/FluentIcons.Common.dll": {
+      "size": 128512,
+      "sha256": "c2be31bda8dcea3ddbedc19197c8e915aa8e74980f08a8c101db8d5648c05c53",
+      "purpose": "MFAAvalonia Avalonia UI & rendering dependency assembly (FluentIcons.Common.dll)"
+    },
+    "mfa-skeleton/libs/FluentIcons.Resources.Avalonia.dll": {
+      "size": 7710208,
+      "sha256": "cc5f9fbe3abd61fb202c2cb241a703b4078dcc48cbbd9ec3dbc57be4c8f0b506",
+      "purpose": "MFAAvalonia Avalonia UI & rendering dependency assembly (FluentIcons.Resources.Avalonia.dll)"
+    },
+    "mfa-skeleton/libs/HarfBuzzSharp.dll": {
+      "size": 122440,
+      "sha256": "951fdc1c6db0bad84ae9329297dec0fcd38e1105ee477479ec66b8900e2f3bb5",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (HarfBuzzSharp.dll)"
+    },
+    "mfa-skeleton/libs/HtmlAgilityPack.dll": {
+      "size": 171008,
+      "sha256": "11b70c5ca1cbddb094e63730ddb288913dc05fbbe438fbce260ff997e82f0712",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (HtmlAgilityPack.dll)"
+    },
+    "mfa-skeleton/libs/KeyGenerator.dll": {
+      "size": 5632,
+      "sha256": "4798cde12835717ab0e83cd9b244ac84fc5135ca1f6e86ef76f7a79b2b179528",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (KeyGenerator.dll)"
+    },
+    "mfa-skeleton/libs/KeyProvider.dll": {
+      "size": 6144,
+      "sha256": "e9d538730cebe86759cad557fb3152e1aa7571bfaed33cd6d62606baa84eb9b7",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (KeyProvider.dll)"
+    },
+    "mfa-skeleton/libs/Lang.Avalonia.dll": {
+      "size": 15360,
+      "sha256": "683c9ffb57f2104b1caebf8bf80bcc055d832545acc92c54c99a4ea3a2d5bcb4",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (Lang.Avalonia.dll)"
+    },
+    "mfa-skeleton/libs/MFAAvalonia.Core.dll": {
+      "size": 3312640,
+      "sha256": "377f232f303fd77f4cecf95d396e5af5ae1a61e88feff6e769e38a6162c11adf",
+      "purpose": "MFAAvalonia core task queue and controller orchestration assembly"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/LICENSE": {
+      "size": 35184,
+      "sha256": "6f1e622c82a380075843bb084a7ec3b1f1d12a4a02526d75e78b0924a860aa75",
+      "purpose": "MaaAgentBinary Android touch/screencap helper license"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/README.md": {
+      "size": 357,
+      "sha256": "31c342c74176138330146037d42b273c88cd7738db5dc40e02f76360c44fec38",
+      "purpose": "MaaAgentBinary Android device helper documentation"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/maatouch/universal/maatouch": {
+      "size": 13775,
+      "sha256": "4ea8590cd0349ce900f39ab16ef3751dad2356286b465b4293f80f9858c995d0",
+      "purpose": "MaaAgentBinary universal Android maatouch input helper binary"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/arm64-v8a/bin/minicap": {
+      "size": 580128,
+      "sha256": "f6d232f4c4c19b72023e5f3401d43ab4333da109172ee2ee7ba7e5af99f7b155",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (arm64-v8a: minicap)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/arm64-v8a/bin/minicap-nopie": {
+      "size": 580128,
+      "sha256": "f6d232f4c4c19b72023e5f3401d43ab4333da109172ee2ee7ba7e5af99f7b155",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (arm64-v8a: minicap-nopie)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/arm64-v8a/lib/android-21/minicap.so": {
+      "size": 22000,
+      "sha256": "815a8b88bf76b054622b7893f853f07c4334fbbbba340209f0169cd92e802083",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (arm64-v8a: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/arm64-v8a/lib/android-22/minicap.so": {
+      "size": 22000,
+      "sha256": "efd5fa7ac0d1d8d5717d2744052c35ebe930b26d109dcf0f74796d2e9a42ae2b",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (arm64-v8a: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/arm64-v8a/lib/android-23/minicap.so": {
+      "size": 22328,
+      "sha256": "c001a401559e2d134744c949ba5faa07f2c640327afb60ca72db3b57eb4981a1",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (arm64-v8a: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/arm64-v8a/lib/android-24/minicap.so": {
+      "size": 22576,
+      "sha256": "6efcd6020f4554d7b380ce887afd50eb59b2a09c1b67308816f4e2a84c6b4ba5",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (arm64-v8a: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/arm64-v8a/lib/android-25/minicap.so": {
+      "size": 22576,
+      "sha256": "10778d37d862f0e9d93df629e4cfcf62eab91e76c7f7b4c8248c3719f99a5a66",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (arm64-v8a: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/arm64-v8a/lib/android-26/minicap.so": {
+      "size": 23592,
+      "sha256": "be6f5157a3e961fa70ca466f59496505891eb3280b5f49879d260044c5fdab26",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (arm64-v8a: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/arm64-v8a/lib/android-27/minicap.so": {
+      "size": 23592,
+      "sha256": "0c1063eb4a8a8ac3483ae8ded1c467d6ab8fb93eca87f1c4c070047abec01c8c",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (arm64-v8a: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/arm64-v8a/lib/android-28/minicap.so": {
+      "size": 68736,
+      "sha256": "5ef26da9329875537753b49ba576687061f5e6742d9b980a0852aff2d96f7442",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (arm64-v8a: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/arm64-v8a/lib/android-29/minicap": {
+      "size": 616664,
+      "sha256": "3805ff7b200418ead401cdc9945f6ea05e07554c8e4f64609e00811ebaf20d4e",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (arm64-v8a: minicap)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/arm64-v8a/lib/android-29/minicap-nopie": {
+      "size": 616664,
+      "sha256": "c5ef2ecafd6ee707f6cf690f1d50795ef2bdda35deda6ea100e716294662d2fe",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (arm64-v8a: minicap-nopie)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/arm64-v8a/lib/android-29/minicap.so": {
+      "size": 29080,
+      "sha256": "b2d197324a41ebcb3b67eb26bfa2517332dc35e90cd41dd24e055cd0701939a1",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (arm64-v8a: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/arm64-v8a/lib/android-30/minicap.so": {
+      "size": 25128,
+      "sha256": "74e70ed2f85e33ae8743a996d98fe9edb246a8f518d74c2661ff711c489ab209",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (arm64-v8a: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/arm64-v8a/lib/android-31/minicap.so": {
+      "size": 24488,
+      "sha256": "1b178ef3a3087e48bb00ecca3aa4f0d38d3c1c03706e2fc923f8ba8635491f73",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (arm64-v8a: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/armeabi-v7a/bin/minicap": {
+      "size": 366484,
+      "sha256": "ba66b06e25dfca547a69b06bd0bb5ce6eff47e68aec370e1c074ed953da716f9",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (armeabi-v7a: minicap)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/armeabi-v7a/bin/minicap-nopie": {
+      "size": 354196,
+      "sha256": "353f790f7bfb3f409967b371d635e6cabd478812c69ede2ef1deeb44cd83b104",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (armeabi-v7a: minicap-nopie)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/armeabi-v7a/lib/android-10/minicap.so": {
+      "size": 9688,
+      "sha256": "76bb604051c4a27c3d4bcac1f7e6321d2a0f5aba30ce6d4d593abdff3a85a4cf",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (armeabi-v7a: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/armeabi-v7a/lib/android-14/minicap.so": {
+      "size": 5700,
+      "sha256": "c8206c8f20d2ce4efa877557ca38dc3f3ecdce25649f265caca542444440a76a",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (armeabi-v7a: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/armeabi-v7a/lib/android-15/minicap.so": {
+      "size": 5700,
+      "sha256": "32032eb871f3a0a766eaea02c5533908305f6c4f12f0a0aeaf69a5d3c8492dcc",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (armeabi-v7a: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/armeabi-v7a/lib/android-16/minicap.so": {
+      "size": 9420,
+      "sha256": "f4d2e8631500143d5877c64064b40e088841c5f8b45bc11b7120032205d9ce37",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (armeabi-v7a: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/armeabi-v7a/lib/android-17/minicap.so": {
+      "size": 13472,
+      "sha256": "3577d1f8d5af3db53090a3ecea1fc4652b7d0024f047d4fded1d4f3d6fa41880",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (armeabi-v7a: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/armeabi-v7a/lib/android-18/minicap.so": {
+      "size": 13492,
+      "sha256": "9dcee5843286035c661125eb501c40fbbc0f99974c17b69bfcd842723c065019",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (armeabi-v7a: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/armeabi-v7a/lib/android-19/minicap.so": {
+      "size": 13488,
+      "sha256": "1a264316cc3c624011231309f2bac4210ba5d560d0009a1f82792743bab0210d",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (armeabi-v7a: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/armeabi-v7a/lib/android-21/minicap.so": {
+      "size": 13492,
+      "sha256": "ace3667d35dc1cb2e54d433199cba1969356832e750871f55466c54832c057b0",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (armeabi-v7a: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/armeabi-v7a/lib/android-22/minicap.so": {
+      "size": 13492,
+      "sha256": "1134bc4b6a0d42ea34b3d8c467dcf5c1c9ed643fb7c2640159a066b67733ec71",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (armeabi-v7a: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/armeabi-v7a/lib/android-23/minicap.so": {
+      "size": 22128,
+      "sha256": "11ef3af63c39a46326f17d8314a955a058a49300e5313ef6274f9f833c6b29fc",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (armeabi-v7a: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/armeabi-v7a/lib/android-24/minicap.so": {
+      "size": 22100,
+      "sha256": "33fdf0f8ab6b9bb335eb4ab0b8c7cf51ec74f52a5b7e545f9c3efd9cb352f544",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (armeabi-v7a: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/armeabi-v7a/lib/android-25/minicap.so": {
+      "size": 22100,
+      "sha256": "6750f946c4f61d2785f5655e8a6d8c0d1bf6c198dbb462c973e71a0b6990a4f6",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (armeabi-v7a: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/armeabi-v7a/lib/android-26/minicap.so": {
+      "size": 24760,
+      "sha256": "c096c6a1fb134a1fa3f807f185e0a39095b609ebcccb050f9e2986c85aedda9b",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (armeabi-v7a: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/armeabi-v7a/lib/android-27/minicap.so": {
+      "size": 24784,
+      "sha256": "8cd1783af6c89de6e143779dfef1274eafc8f290d8089f3d969cb9c4416680c7",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (armeabi-v7a: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/armeabi-v7a/lib/android-28/minicap.so": {
+      "size": 28900,
+      "sha256": "d607fbf9eb55460fbf1c5bf351ccbcbcadbbbe2a41e059bc8483c65b4e1ef421",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (armeabi-v7a: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/armeabi-v7a/lib/android-29/minicap": {
+      "size": 301084,
+      "sha256": "3f7b512a6873d4e7d92eea4f94f48812842c0c6b9b9fbd18a4af5c87b387575a",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (armeabi-v7a: minicap)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/armeabi-v7a/lib/android-29/minicap-nopie": {
+      "size": 370424,
+      "sha256": "ea6f6d131a776bc7f3e46431a0a65724ff3177812b6a623a409e4ea9ffe62027",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (armeabi-v7a: minicap-nopie)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/armeabi-v7a/lib/android-29/minicap.so": {
+      "size": 28880,
+      "sha256": "bd5f07e3cd87ea8e5d14ef5bbac79789e1b04bb8d1bb6b210b465297b5e60b49",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (armeabi-v7a: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/armeabi-v7a/lib/android-30/minicap.so": {
+      "size": 21868,
+      "sha256": "8ff349ef817eab581a259b5b2ab8416883a54423231db6bbed14bcd6fb8ccb59",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (armeabi-v7a: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/armeabi-v7a/lib/android-31/minicap.so": {
+      "size": 20956,
+      "sha256": "80bcbfc3b796a245ddd6faf33fe4d7311b81ebcda0154b87150acf319291a78e",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (armeabi-v7a: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/armeabi-v7a/lib/android-9/minicap.so": {
+      "size": 9688,
+      "sha256": "76bb604051c4a27c3d4bcac1f7e6321d2a0f5aba30ce6d4d593abdff3a85a4cf",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (armeabi-v7a: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/x86/bin/minicap": {
+      "size": 989164,
+      "sha256": "3fe645fb3108c1481a9bdba4389442c54c504a2df91075f4c78275beeede97e6",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (x86: minicap)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/x86/bin/minicap-nopie": {
+      "size": 980972,
+      "sha256": "1e10a1d1f7efdd0b8fb1896acfb59885ee6c4b9f541b718640461d1d74b7dd28",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (x86: minicap-nopie)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/x86/lib/android-14/minicap.so": {
+      "size": 11385,
+      "sha256": "03d3fa6bd33bbca958110afaa3a95c19eabe3656ce694103291493a78b0ba98d",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (x86: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/x86/lib/android-15/minicap.so": {
+      "size": 11385,
+      "sha256": "74ea6f6ad4f0517bd2e99e5d3f6bdb9fa7585c128665b70d58f7132801b11d55",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (x86: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/x86/lib/android-16/minicap.so": {
+      "size": 11929,
+      "sha256": "0130adf2d0ac58b017c2a5e01e3695829dfc681a302466ee88cb316ed1e875f7",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (x86: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/x86/lib/android-17/minicap.so": {
+      "size": 23907,
+      "sha256": "59d46c1c1b016f020b1493600961a3cd457b8c6fe64d20263c0c42f8a1b4ffad",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (x86: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/x86/lib/android-18/minicap.so": {
+      "size": 23491,
+      "sha256": "ea464a9a1d0cc75fe913a37f56353544c41f5cf9f27cf48c2a04d00f7b1782dd",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (x86: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/x86/lib/android-19/minicap.so": {
+      "size": 23725,
+      "sha256": "9cbbf64c486f6b717b1f8ae49086fdcbc2f321284fceb32758fbf95cb0b39c1a",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (x86: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/x86/lib/android-21/minicap.so": {
+      "size": 21676,
+      "sha256": "1ab295fa1c874d69d0670860f3191aaec10bdad7024c613727c4b794b3e28217",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (x86: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/x86/lib/android-22/minicap.so": {
+      "size": 21676,
+      "sha256": "a2a69c292d26c4bf3b5279b97b83d8a8ffc7a8e6c86f6afa2bc3c5e5996bc162",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (x86: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/x86/lib/android-23/minicap.so": {
+      "size": 21932,
+      "sha256": "86372e928fbb05f6e0df8a8384164e2b9856479d896d379e2dc67cda0547f431",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (x86: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/x86/lib/android-24/minicap.so": {
+      "size": 21944,
+      "sha256": "9faca668d0e69b072269668304ab557fb8a1095b3bfaac1d5c73dcad2a55a209",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (x86: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/x86/lib/android-25/minicap.so": {
+      "size": 21944,
+      "sha256": "1893fbd12a04e218068bb8f7e069e10968cf9ef5a58f7bb0b8a819c39e963f43",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (x86: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/x86/lib/android-26/minicap.so": {
+      "size": 22588,
+      "sha256": "de2d8c8d063c866cb6ba6c285882953161fe406b538f7cc1a430954c42d5afd2",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (x86: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/x86/lib/android-27/minicap.so": {
+      "size": 22564,
+      "sha256": "90e1bc247ffea828df91b4fcc0b6d20c48a7fd3eeb590571cfa3b86a1995b76c",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (x86: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/x86/lib/android-28/minicap.so": {
+      "size": 23032,
+      "sha256": "eea693226226ba31e9b3016c0060eeff1292ca1e621dc9c7298227897c14fe84",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (x86: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/x86/lib/android-29/minicap": {
+      "size": 1046356,
+      "sha256": "f6214745db51dd65ee4993b54a4704cb501e86c30de4f66d49a70c11ddd8bb05",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (x86: minicap)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/x86/lib/android-29/minicap-nopie": {
+      "size": 1046356,
+      "sha256": "f6214745db51dd65ee4993b54a4704cb501e86c30de4f66d49a70c11ddd8bb05",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (x86: minicap-nopie)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/x86/lib/android-29/minicap.so": {
+      "size": 5156,
+      "sha256": "af39932d79d05f126f1d6589666ae4963c9c6eb4c68a2987d8ae1188178089c6",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (x86: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/x86/lib/android-31/minicap.so": {
+      "size": 20532,
+      "sha256": "72791092fac549d3769ece3ee1733a4cfc5bffea068ceb51671a576678d55bb7",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (x86: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/x86_64/bin/minicap": {
+      "size": 936816,
+      "sha256": "a09870eda263522f43302bb970e58118f3af7efd301152eee616a9835c94ee44",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (x86_64: minicap)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/x86_64/bin/minicap-nopie": {
+      "size": 936816,
+      "sha256": "a09870eda263522f43302bb970e58118f3af7efd301152eee616a9835c94ee44",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (x86_64: minicap-nopie)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/x86_64/lib/android-21/minicap.so": {
+      "size": 26328,
+      "sha256": "f7b3e8c47a6f1751a368c56767944126a15eb706d317d966d0ba945f8a5f6652",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (x86_64: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/x86_64/lib/android-22/minicap.so": {
+      "size": 26328,
+      "sha256": "703affff63d8ae37f9f9a7408f9852dfd1421eb6afd9cadf0cfce3b53bb6d730",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (x86_64: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/x86_64/lib/android-23/minicap.so": {
+      "size": 26688,
+      "sha256": "112c18ba1facbfb0b660b2aa5221affe02cc1a252cbe4bd14faf71db1fd4f562",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (x86_64: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/x86_64/lib/android-24/minicap.so": {
+      "size": 26672,
+      "sha256": "7ee489b11d971627e3915cefc3c271da96f6f28fe38fe6de23b2c9b29d71e364",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (x86_64: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/x86_64/lib/android-25/minicap.so": {
+      "size": 26672,
+      "sha256": "d5b060c2b34b09e22110373e93a3bfb3a8e403c5aa2b83acb4d777e13e45f669",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (x86_64: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/x86_64/lib/android-26/minicap.so": {
+      "size": 27280,
+      "sha256": "b850be0ff864194ffc041fe02998c9f64026a993f99550d491b1fe47808f1dbf",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (x86_64: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/x86_64/lib/android-27/minicap.so": {
+      "size": 27280,
+      "sha256": "cfea54444ec7e65b4d0031ee967d693802414b28a016a2982bb3384af4ddbdb6",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (x86_64: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/x86_64/lib/android-28/minicap.so": {
+      "size": 27776,
+      "sha256": "e8384446f58048b73ba83ad3995688680b12e250c352a2445797ad30e1a44561",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (x86_64: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/x86_64/lib/android-29/minicap": {
+      "size": 1006208,
+      "sha256": "8856a2e4fc6ce5d1d1784afa768da62ab5fc00446895d9fa8e2908603c381152",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (x86_64: minicap)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/x86_64/lib/android-29/minicap-nopie": {
+      "size": 1006208,
+      "sha256": "8856a2e4fc6ce5d1d1784afa768da62ab5fc00446895d9fa8e2908603c381152",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (x86_64: minicap-nopie)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/x86_64/lib/android-29/minicap.so": {
+      "size": 5632,
+      "sha256": "439a5d52b47a4dbb4923431c86ea972659b9ad6c562b9dfda754649d69565820",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (x86_64: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minicap/x86_64/lib/android-31/minicap.so": {
+      "size": 20136,
+      "sha256": "87cb134ab5ec9176733517ea94f31930faca4c200026902e99404d328b0f82a1",
+      "purpose": "MaaAgentBinary Android minicap screen-capture helper (x86_64: minicap.so)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minitouch/arm64-v8a/minitouch": {
+      "size": 34736,
+      "sha256": "a92b6ee71c7f795745e199153b91a5a8115becfc9fe107b1dc043f9ace6ee5bd",
+      "purpose": "MaaAgentBinary Android minitouch touch-injection helper (arm64-v8a)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minitouch/armeabi-v7a/minitouch": {
+      "size": 34320,
+      "sha256": "34ddf634524fec1c5c94a9ef5edbbdaed057bec2cebf6b1d392fe7895411c84e",
+      "purpose": "MaaAgentBinary Android minitouch touch-injection helper (armeabi-v7a)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minitouch/armeabi/minitouch": {
+      "size": 34316,
+      "sha256": "d26b8be354a2bafed3b1f0a0baa2393f78f3474ed1ac9c8fca13cb6c20680a3d",
+      "purpose": "MaaAgentBinary Android minitouch touch-injection helper (armeabi)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minitouch/x86/minitouch": {
+      "size": 34260,
+      "sha256": "a97aa601a4b11147ca543563e827c2e69c60136ee55c8dfa4ecd420b025ca508",
+      "purpose": "MaaAgentBinary Android minitouch touch-injection helper (x86)"
+    },
+    "mfa-skeleton/libs/MaaAgentBinary/minitouch/x86_64/minitouch": {
+      "size": 39016,
+      "sha256": "31aa8eb22f78f3ee4ce47ac7315847009f0e8eefa0f694c6a96d9bcced219013",
+      "purpose": "MaaAgentBinary Android minitouch touch-injection helper (x86_64)"
+    },
+    "mfa-skeleton/libs/MaaFramework.Binding.Native.dll": {
+      "size": 182784,
+      "sha256": "d27d90ab975ef522f247ec676bdb10fe701ba89bd799cb22e7972a67d3d3fd61",
+      "purpose": "MaaFramework .NET native interop binding assembly"
+    },
+    "mfa-skeleton/libs/MaaFramework.Binding.dll": {
+      "size": 84480,
+      "sha256": "5d8053dc9eae383cb98037148f1564602009d8bbb0084ed6dbd233d0fb199a90",
+      "purpose": "MaaFramework .NET managed C# binding assembly"
+    },
+    "mfa-skeleton/libs/MailKit.dll": {
+      "size": 955392,
+      "sha256": "5cfca7d14ba20c21d8c3300e2a4a5788bbd3b93e3321c79b765cb31c4a8f571a",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (MailKit.dll)"
+    },
+    "mfa-skeleton/libs/Markdown.Avalonia.Full.dll": {
+      "size": 11776,
+      "sha256": "46df6c3469055e26232a70d45dbad9cef74596e62a31efa979cd7f409f75fb77",
+      "purpose": "MFAAvalonia Avalonia UI & rendering dependency assembly (Markdown.Avalonia.Full.dll)"
+    },
+    "mfa-skeleton/libs/Markdown.Avalonia.Html.dll": {
+      "size": 95232,
+      "sha256": "ccffcb929234eb24f6384aa33120618a9ea8076e4fded30cbdd3e9b77a35dfd3",
+      "purpose": "MFAAvalonia Avalonia UI & rendering dependency assembly (Markdown.Avalonia.Html.dll)"
+    },
+    "mfa-skeleton/libs/Markdown.Avalonia.Svg.dll": {
+      "size": 10752,
+      "sha256": "93db6a09ef7745009d25a699384c99c1cfabe5505ef56e53912b7388e223c00f",
+      "purpose": "MFAAvalonia Avalonia UI & rendering dependency assembly (Markdown.Avalonia.Svg.dll)"
+    },
+    "mfa-skeleton/libs/Markdown.Avalonia.SyntaxHigh.dll": {
+      "size": 52736,
+      "sha256": "353f068987ce092c506c72722f870a60c86b02ddb906b3f67f475e5661e19c73",
+      "purpose": "MFAAvalonia Avalonia UI & rendering dependency assembly (Markdown.Avalonia.SyntaxHigh.dll)"
+    },
+    "mfa-skeleton/libs/Markdown.Avalonia.dll": {
+      "size": 230912,
+      "sha256": "ca23eba1f6ca50f9e0770bcd0663d4ef1d6e9964395be5ddc4fc060e396f45c1",
+      "purpose": "MFAAvalonia Avalonia UI & rendering dependency assembly (Markdown.Avalonia.dll)"
+    },
+    "mfa-skeleton/libs/MemoryPinning.dll": {
+      "size": 5632,
+      "sha256": "bdf9cd33df5b838ca0eb6f0bff0e217ac95c25bca93406e7df7b7ab08b425b96",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (MemoryPinning.dll)"
+    },
+    "mfa-skeleton/libs/MicroCom.Runtime.dll": {
+      "size": 14336,
+      "sha256": "59839e18e46b06ab23b633944ae3c3b552a300c5da389da870dfa980bcef93c1",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (MicroCom.Runtime.dll)"
+    },
+    "mfa-skeleton/libs/Microsoft.AspNetCore.Cryptography.Internal.dll": {
+      "size": 41848,
+      "sha256": "55317cb65f946e31cb1c6de0e2576ec9348b1065f6c70125eb5e9d9f0ede3407",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (Microsoft.AspNetCore.Cryptography.Internal.dll)"
+    },
+    "mfa-skeleton/libs/Microsoft.AspNetCore.DataProtection.dll": {
+      "size": 165752,
+      "sha256": "31a894d117a6dca62baf4c0b7f099b8f6a48c5b026847dbee722dfedcc54b7c0",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (Microsoft.AspNetCore.DataProtection.dll)"
+    },
+    "mfa-skeleton/libs/Microsoft.CodeAnalysis.CSharp.dll": {
+      "size": 6839608,
+      "sha256": "36f5ac8da30a6107f53a2ca6509b61e284c08eb59aa1b22956d4e200e4514aa5",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (Microsoft.CodeAnalysis.CSharp.dll)"
+    },
+    "mfa-skeleton/libs/Microsoft.CodeAnalysis.dll": {
+      "size": 3059000,
+      "sha256": "10f489db67b8ac7489e58d392166c928302ba5698506dd652311da5d89f0a0f8",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (Microsoft.CodeAnalysis.dll)"
+    },
+    "mfa-skeleton/libs/Microsoft.Extensions.Configuration.Abstractions.dll": {
+      "size": 28936,
+      "sha256": "924112a8232c3c7f93a15ae7174439022eabe0f8ae6989f43a85cee758791aa3",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (Microsoft.Extensions.Configuration.Abstractions.dll)"
+    },
+    "mfa-skeleton/libs/Microsoft.Extensions.Configuration.FileExtensions.dll": {
+      "size": 28944,
+      "sha256": "13b090249d2c3555b2dead718fcc3b9161325bbdedf423928722f416888db837",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (Microsoft.Extensions.Configuration.FileExtensions.dll)"
+    },
+    "mfa-skeleton/libs/Microsoft.Extensions.Configuration.Json.dll": {
+      "size": 28432,
+      "sha256": "ab0907413cbfe54ddca9ad44bfeae0052e40834649b3f69b51bb8c38337ebcb0",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (Microsoft.Extensions.Configuration.Json.dll)"
+    },
+    "mfa-skeleton/libs/Microsoft.Extensions.Configuration.dll": {
+      "size": 45328,
+      "sha256": "d88dd7a26058c8f6fa9e6a970fb86e3510144eb66d19010acce08ea9a218edb9",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (Microsoft.Extensions.Configuration.dll)"
+    },
+    "mfa-skeleton/libs/Microsoft.Extensions.DependencyInjection.Abstractions.dll": {
+      "size": 66360,
+      "sha256": "278e44ff99650cfc2b9062f7eb08f7b952871b19a2462047c65a0984e52a759a",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (Microsoft.Extensions.DependencyInjection.Abstractions.dll)"
+    },
+    "mfa-skeleton/libs/Microsoft.Extensions.DependencyInjection.dll": {
+      "size": 96008,
+      "sha256": "068e92316da6c34203bddfed7121735f874ed86446654e0986aa6bee95ab85d3",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (Microsoft.Extensions.DependencyInjection.dll)"
+    },
+    "mfa-skeleton/libs/Microsoft.Extensions.FileProviders.Abstractions.dll": {
+      "size": 23816,
+      "sha256": "d2163d5b68f93c4af625643a479850114e9df345b734e04b78120e8ba5944671",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (Microsoft.Extensions.FileProviders.Abstractions.dll)"
+    },
+    "mfa-skeleton/libs/Microsoft.Extensions.FileProviders.Physical.dll": {
+      "size": 45832,
+      "sha256": "a79190eaac7cbcfc2744385b111ea2dc2bff4bda411ab9ad7f515b764a79e651",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (Microsoft.Extensions.FileProviders.Physical.dll)"
+    },
+    "mfa-skeleton/libs/Microsoft.Extensions.FileSystemGlobbing.dll": {
+      "size": 48400,
+      "sha256": "08a9588a977b9de1f95e7c40804e6d0b3ea07ae0ff8ef6c503301a108fbb778a",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (Microsoft.Extensions.FileSystemGlobbing.dll)"
+    },
+    "mfa-skeleton/libs/Microsoft.Extensions.Logging.Abstractions.dll": {
+      "size": 67336,
+      "sha256": "34b41688a7eaf30f579669353391dc36183a2d4e0a1e06ac7f4c693671c6e72b",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (Microsoft.Extensions.Logging.Abstractions.dll)"
+    },
+    "mfa-skeleton/libs/Microsoft.Extensions.Primitives.dll": {
+      "size": 45368,
+      "sha256": "3a11081a4d453ae68b7a0a8cbfcd3d8b71dac58d7826b8610a6c1112b164a063",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (Microsoft.Extensions.Primitives.dll)"
+    },
+    "mfa-skeleton/libs/Microsoft.WindowsAPICodePack.Core.dll": {
+      "size": 103936,
+      "sha256": "3523b5e6dde9ac1ad591fa04df38ea2f74bd42ed6239c0f2574e9977a855ecd9",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (Microsoft.WindowsAPICodePack.Core.dll)"
+    },
+    "mfa-skeleton/libs/Microsoft.WindowsAPICodePack.ExtendedLinguisticServices.dll": {
+      "size": 28160,
+      "sha256": "c4120befb172f74705802e77bc5659206e3dbefafa01e42bbadbceaa531a9a50",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (Microsoft.WindowsAPICodePack.ExtendedLinguisticServices.dll)"
+    },
+    "mfa-skeleton/libs/Microsoft.WindowsAPICodePack.Sensors.dll": {
+      "size": 47616,
+      "sha256": "2dafe3d5d0dea7c29c698631fcc99f6d6e0a7b924f8f40ad250a9ec80602692b",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (Microsoft.WindowsAPICodePack.Sensors.dll)"
+    },
+    "mfa-skeleton/libs/Microsoft.WindowsAPICodePack.Shell.dll": {
+      "size": 573952,
+      "sha256": "5b4dcfcb286db866b8477c4cea5c1698468034f66d3ada0ad594acc65422ab3d",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (Microsoft.WindowsAPICodePack.Shell.dll)"
+    },
+    "mfa-skeleton/libs/Microsoft.WindowsAPICodePack.ShellExtensions.dll": {
+      "size": 36864,
+      "sha256": "5480044db5672fca98a31fe203748791979f42befb1b8f48a1cc18247e7abd86",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (Microsoft.WindowsAPICodePack.ShellExtensions.dll)"
+    },
+    "mfa-skeleton/libs/Microsoft.WindowsAPICodePack.dll": {
+      "size": 6144,
+      "sha256": "c6aa4b7879fad7edf3e384ffc224c76c50cf926d10795690f16ce885750aac63",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (Microsoft.WindowsAPICodePack.dll)"
+    },
+    "mfa-skeleton/libs/MimeKit.dll": {
+      "size": 1277952,
+      "sha256": "4c4648e8f3d17378f1177c6e8ec7d9c8fff2e2768dad80b6c156f7468a226eac",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (MimeKit.dll)"
+    },
+    "mfa-skeleton/libs/NETCore.Encrypt.dll": {
+      "size": 31744,
+      "sha256": "1901ccde84637e481253260420ce8e0b9a1b5ee1a514657cc7df504dd1517222",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (NETCore.Encrypt.dll)"
+    },
+    "mfa-skeleton/libs/NativeFunctionLoader.dll": {
+      "size": 6144,
+      "sha256": "ca800b92e0817ab5ad3bfe0d8d5a2e25feb65d3d6ae553b72d24e6b629e38f22",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (NativeFunctionLoader.dll)"
+    },
+    "mfa-skeleton/libs/Newtonsoft.Json.dll": {
+      "size": 723368,
+      "sha256": "a28c251dfe36d881e9e2462e171441b8b0ec156fe3f452602c9149b1b9efe05b",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (Newtonsoft.Json.dll)"
+    },
+    "mfa-skeleton/libs/Onigwrap.dll": {
+      "size": 12800,
+      "sha256": "f3092f7da629ac64af33a58d4124d72007e9adc959c0eb3fc91e97b49000a92b",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (Onigwrap.dll)"
+    },
+    "mfa-skeleton/libs/SecureArray.dll": {
+      "size": 8704,
+      "sha256": "758c7e34fc3e8d8546823daa6489776e04168ef25305a25cecc77d53b2f51a7f",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (SecureArray.dll)"
+    },
+    "mfa-skeleton/libs/Semver.dll": {
+      "size": 72704,
+      "sha256": "a99edcb96efce3d6ff019c667e132d81d879f5a92bc9337591e0b7309d7f493f",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (Semver.dll)"
+    },
+    "mfa-skeleton/libs/Serilog.Sinks.Console.dll": {
+      "size": 38400,
+      "sha256": "dc88002ddd9f5fd0ffec9a6568ef89954671f60f2c9161593ee78932538c1e3e",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (Serilog.Sinks.Console.dll)"
+    },
+    "mfa-skeleton/libs/Serilog.Sinks.File.dll": {
+      "size": 36864,
+      "sha256": "4f4282671c2ac68284b4dc99f7a76eac9cbd4e659978cef642cff9e6c01b676d",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (Serilog.Sinks.File.dll)"
+    },
+    "mfa-skeleton/libs/Serilog.dll": {
+      "size": 161792,
+      "sha256": "3a0879e17ab4a8f137ccaf44c247e7cd1569663099c9fe3010ad6aca1735b5af",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (Serilog.dll)"
+    },
+    "mfa-skeleton/libs/SharpCompress.dll": {
+      "size": 1022976,
+      "sha256": "2bd639901df915706c5e48d5c3c0bd1fbfde6e0111a1c694e2bc480eb213ca6f",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (SharpCompress.dll)"
+    },
+    "mfa-skeleton/libs/SharpDX.DXGI.dll": {
+      "size": 147968,
+      "sha256": "18c4ec89bc0deecfc91bcb7ea1f29a2690e9288003c366ea02703374b4b6d732",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (SharpDX.DXGI.dll)"
+    },
+    "mfa-skeleton/libs/SharpDX.Direct3D12.dll": {
+      "size": 172544,
+      "sha256": "230714ff0642b37ff9b575d060f6774e430131d305b91ac8eef78681d0162a25",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (SharpDX.Direct3D12.dll)"
+    },
+    "mfa-skeleton/libs/SharpDX.dll": {
+      "size": 275968,
+      "sha256": "518d45a5aaec84cb37e83ee2cf58c503ab6a25febb8c48b53316340c967e84bd",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (SharpDX.dll)"
+    },
+    "mfa-skeleton/libs/SharpHook.dll": {
+      "size": 86528,
+      "sha256": "5d1ab4e320a21612ec4c9d2fab7d3a943d46570323a6573d4f55f47da657dd34",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (SharpHook.dll)"
+    },
+    "mfa-skeleton/libs/ShimSkiaSharp.dll": {
+      "size": 189952,
+      "sha256": "25f55f94cffc272631a80c0c7c51de5128d4997bba3980df7ccce19650edb682",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (ShimSkiaSharp.dll)"
+    },
+    "mfa-skeleton/libs/SkiaSharp.dll": {
+      "size": 490016,
+      "sha256": "3df1b742b4b2cdbe2b29b676123be4ab75b4078751c27fc171d3de9d49767be4",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (SkiaSharp.dll)"
+    },
+    "mfa-skeleton/libs/SoundFlow.dll": {
+      "size": 968192,
+      "sha256": "1b4845525b63b53eb107c0d269aaef1f44068a7f5af0c4162a84fb8326b69e13",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (SoundFlow.dll)"
+    },
+    "mfa-skeleton/libs/SukiUI.dll": {
+      "size": 43655680,
+      "sha256": "efa5c39dc37e9d88bae045077ff1e0cc6f3dcefc9a6cda7839645efa64155d29",
+      "purpose": "MFAAvalonia Avalonia UI & rendering dependency assembly (SukiUI.dll)"
+    },
+    "mfa-skeleton/libs/Svg.Controls.Skia.Avalonia.dll": {
+      "size": 47104,
+      "sha256": "26160cf4ad2cf784ce3ef7baf65bbfb8874ddad85e4b43411f6c40c139bd1482",
+      "purpose": "MFAAvalonia Avalonia UI & rendering dependency assembly (Svg.Controls.Skia.Avalonia.dll)"
+    },
+    "mfa-skeleton/libs/Svg.Custom.dll": {
+      "size": 737792,
+      "sha256": "08cd96e24863f231fe8e55d71e05dec246bef9063a7a4263d732b87335eace46",
+      "purpose": "MFAAvalonia Avalonia UI & rendering dependency assembly (Svg.Custom.dll)"
+    },
+    "mfa-skeleton/libs/Svg.Model.dll": {
+      "size": 169472,
+      "sha256": "c910a0f2e52ea3bce213a91883843bdf55c752dbdce18e236e96d1313ffa4782",
+      "purpose": "MFAAvalonia Avalonia UI & rendering dependency assembly (Svg.Model.dll)"
+    },
+    "mfa-skeleton/libs/Svg.Skia.dll": {
+      "size": 92672,
+      "sha256": "76e4e88325ffb565d1eaf9315003257c212939a21a7b367ed41ee2bc315176f0",
+      "purpose": "MFAAvalonia Avalonia UI & rendering dependency assembly (Svg.Skia.dll)"
+    },
+    "mfa-skeleton/libs/System.CodeDom.dll": {
+      "size": 185104,
+      "sha256": "68c917e53531c6a76e99e89d1bffe62056d9a135f078f26be07f4e3288589773",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (System.CodeDom.dll)"
+    },
+    "mfa-skeleton/libs/System.Linq.Dynamic.Core.dll": {
+      "size": 243712,
+      "sha256": "aa56b166785361acb63eb2d0bb836c81a10005437dd319bd4458ddcb5a8f4399",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (System.Linq.Dynamic.Core.dll)"
+    },
+    "mfa-skeleton/libs/System.Management.dll": {
+      "size": 314632,
+      "sha256": "9282fc156602b206e0d46a64b8acb465776dfb67ad1694a2df7237d9eece120a",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (System.Management.dll)"
+    },
+    "mfa-skeleton/libs/System.Security.Cryptography.Pkcs.dll": {
+      "size": 319784,
+      "sha256": "d8e4b733fbaec1fe0e808fd6391479f190b170df03e309c5f07dc85445447d22",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (System.Security.Cryptography.Pkcs.dll)"
+    },
+    "mfa-skeleton/libs/System.Security.Cryptography.ProtectedData.dll": {
+      "size": 40208,
+      "sha256": "7ccc461b061d8e45acf41219809c8773028274037906180c77495571a305734b",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (System.Security.Cryptography.ProtectedData.dll)"
+    },
+    "mfa-skeleton/libs/TextMateSharp.Grammars.dll": {
+      "size": 6735360,
+      "sha256": "65b777ccd645f20f0b87055f0cb1ecc53f70e0d7f1d56be2b527d3b1e6020e8c",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (TextMateSharp.Grammars.dll)"
+    },
+    "mfa-skeleton/libs/TextMateSharp.dll": {
+      "size": 142848,
+      "sha256": "68f7b16493e2ddce7fb268bc717b3375960977eeb58d940d9fcecb851af619c8",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (TextMateSharp.dll)"
+    },
+    "mfa-skeleton/libs/Tmds.DBus.Protocol.dll": {
+      "size": 200704,
+      "sha256": "111fddda3d7f523e41d8fe55380fa60ce4fa09ef0984972e97030790d18aa7d6",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (Tmds.DBus.Protocol.dll)"
+    },
+    "mfa-skeleton/libs/ZstdSharp.dll": {
+      "size": 396288,
+      "sha256": "213733a14b58ec1e0e19be2831fecf0299e8c6391b25413828b78e615106b669",
+      "purpose": "MFAAvalonia managed .NET runtime dependency assembly (ZstdSharp.dll)"
+    },
+    "mfa-skeleton/libs/av_libglesv2.dll": {
+      "size": 5426176,
+      "sha256": "9b203e40323b49dad29546a52b8b67d200bba8ff4cab9709a79cede23ba847d4",
+      "purpose": "MFAAvalonia native graphics/audio/input support library (av_libglesv2.dll)"
+    },
+    "mfa-skeleton/libs/libHarfBuzzSharp.dll": {
+      "size": 1804872,
+      "sha256": "eb76238c9e8e41d44b5a5b18167c4c5b39ca5db4277af5dbe92d730f0fc14a7d",
+      "purpose": "MFAAvalonia native graphics/audio/input support library (libHarfBuzzSharp.dll)"
+    },
+    "mfa-skeleton/libs/libSkiaSharp.dll": {
+      "size": 11391008,
+      "sha256": "de22ab3e7b83644614efb55da18ef0965c3976ba4df99017f1025fbdb1893ff1",
+      "purpose": "MFAAvalonia native graphics/audio/input support library (libSkiaSharp.dll)"
+    },
+    "mfa-skeleton/libs/libonigwrap.dll": {
+      "size": 540672,
+      "sha256": "b36910e767a4310e2bee38307b3a95bb53da7d5e001c79bcca82ef1a6dbf77db",
+      "purpose": "MFAAvalonia native graphics/audio/input support library (libonigwrap.dll)"
+    },
+    "mfa-skeleton/libs/locales/cs/Microsoft.CodeAnalysis.CSharp.resources.dll": {
+      "size": 444168,
+      "sha256": "1b7a95334e0457ed334646cb62e1287b88e908e50a5ccdce60891613fff7295c",
+      "purpose": "MFAAvalonia localized satellite resource assembly (cs: Microsoft.CodeAnalysis.CSharp.resources.dll)"
+    },
+    "mfa-skeleton/libs/locales/cs/Microsoft.CodeAnalysis.resources.dll": {
+      "size": 40200,
+      "sha256": "b6f9770c7c83160b27d96e41486da99ed43deb71bbfb8d15bd70f25dc452c1ab",
+      "purpose": "MFAAvalonia localized satellite resource assembly (cs: Microsoft.CodeAnalysis.resources.dll)"
+    },
+    "mfa-skeleton/libs/locales/de/Microsoft.CodeAnalysis.CSharp.resources.dll": {
+      "size": 474376,
+      "sha256": "74ee2d88897be211e89ad4cd11a145a973bd4af0e74877b5a64f8d227e0ba409",
+      "purpose": "MFAAvalonia localized satellite resource assembly (de: Microsoft.CodeAnalysis.CSharp.resources.dll)"
+    },
+    "mfa-skeleton/libs/locales/de/Microsoft.CodeAnalysis.resources.dll": {
+      "size": 41736,
+      "sha256": "cd62a1bfe99811c971bec1328a548dbc5f24e3bc9cd27f9715373c1e52abf32f",
+      "purpose": "MFAAvalonia localized satellite resource assembly (de: Microsoft.CodeAnalysis.resources.dll)"
+    },
+    "mfa-skeleton/libs/locales/en-US/MFAAvalonia.Core.resources.dll": {
+      "size": 60416,
+      "sha256": "53047584c03321f29ff93c682128104f8304176a068b2a5fdd0982ee18e69150",
+      "purpose": "MFAAvalonia localized satellite resource assembly (en-US: MFAAvalonia.Core.resources.dll)"
+    },
+    "mfa-skeleton/libs/locales/es/Microsoft.CodeAnalysis.CSharp.resources.dll": {
+      "size": 463120,
+      "sha256": "719bc0f799e12704498649267e473166f91015b629f4116474091f8ee9253e4d",
+      "purpose": "MFAAvalonia localized satellite resource assembly (es: Microsoft.CodeAnalysis.CSharp.resources.dll)"
+    },
+    "mfa-skeleton/libs/locales/es/Microsoft.CodeAnalysis.resources.dll": {
+      "size": 41272,
+      "sha256": "4c741b47fa2becf2f1283e96ec6f76d958f1defc2868d93c2c011cafcbc9f9f4",
+      "purpose": "MFAAvalonia localized satellite resource assembly (es: Microsoft.CodeAnalysis.resources.dll)"
+    },
+    "mfa-skeleton/libs/locales/fr/Microsoft.CodeAnalysis.CSharp.resources.dll": {
+      "size": 475920,
+      "sha256": "463e22ba0fdfee0025d6fb00314a0a7cf8a47d6b6689d88e0429686025a8f53c",
+      "purpose": "MFAAvalonia localized satellite resource assembly (fr: Microsoft.CodeAnalysis.CSharp.resources.dll)"
+    },
+    "mfa-skeleton/libs/locales/fr/Microsoft.CodeAnalysis.resources.dll": {
+      "size": 41736,
+      "sha256": "80f5a07838b046388fda788223279c1c6638eccf9610fe80a598bb17f3b20f22",
+      "purpose": "MFAAvalonia localized satellite resource assembly (fr: Microsoft.CodeAnalysis.resources.dll)"
+    },
+    "mfa-skeleton/libs/locales/it/Microsoft.CodeAnalysis.CSharp.resources.dll": {
+      "size": 469768,
+      "sha256": "a853f3e433c9892150c47ad5bbedd46d3acb755bbc20ed58796b9e3e75aa9250",
+      "purpose": "MFAAvalonia localized satellite resource assembly (it: Microsoft.CodeAnalysis.CSharp.resources.dll)"
+    },
+    "mfa-skeleton/libs/locales/it/Microsoft.CodeAnalysis.resources.dll": {
+      "size": 41784,
+      "sha256": "321a24f5ac605314380585f4991db0d99bcac59ec976be896a589fe842fef7a0",
+      "purpose": "MFAAvalonia localized satellite resource assembly (it: Microsoft.CodeAnalysis.resources.dll)"
+    },
+    "mfa-skeleton/libs/locales/ja-JP/MFAAvalonia.Core.resources.dll": {
+      "size": 69632,
+      "sha256": "8d9c46f5602cb4f628f5621ddfdc542550108e5d95c6ea764b51c90f9dacaf3a",
+      "purpose": "MFAAvalonia localized satellite resource assembly (ja-JP: MFAAvalonia.Core.resources.dll)"
+    },
+    "mfa-skeleton/libs/locales/ja/Microsoft.CodeAnalysis.CSharp.resources.dll": {
+      "size": 515848,
+      "sha256": "4d2baad888d7da2f20d528d27f6b56286961a6caa294a3d3927f834a3459f71d",
+      "purpose": "MFAAvalonia localized satellite resource assembly (ja: Microsoft.CodeAnalysis.CSharp.resources.dll)"
+    },
+    "mfa-skeleton/libs/locales/ja/Microsoft.CodeAnalysis.resources.dll": {
+      "size": 44304,
+      "sha256": "f66432a517a834ca169317c170d32a610094c3ebc0c2b1f59d0087b33e2d36ad",
+      "purpose": "MFAAvalonia localized satellite resource assembly (ja: Microsoft.CodeAnalysis.resources.dll)"
+    },
+    "mfa-skeleton/libs/locales/ko/Microsoft.CodeAnalysis.CSharp.resources.dll": {
+      "size": 475920,
+      "sha256": "6a2e477c2a8604157f2c9f8e3756a98ab07995c0e6fcfe22f2e7bf6679f30389",
+      "purpose": "MFAAvalonia localized satellite resource assembly (ko: Microsoft.CodeAnalysis.CSharp.resources.dll)"
+    },
+    "mfa-skeleton/libs/locales/ko/Microsoft.CodeAnalysis.resources.dll": {
+      "size": 41744,
+      "sha256": "1033d3d5d10557f7070430be5643dc89620d84cbeac2112cfb8c4a1d1580845f",
+      "purpose": "MFAAvalonia localized satellite resource assembly (ko: Microsoft.CodeAnalysis.resources.dll)"
+    },
+    "mfa-skeleton/libs/locales/pl/Microsoft.CodeAnalysis.CSharp.resources.dll": {
+      "size": 476432,
+      "sha256": "39b5e1471817790a31ec4038639188f7b89fd6713ea19c88472bdcf4fa56f795",
+      "purpose": "MFAAvalonia localized satellite resource assembly (pl: Microsoft.CodeAnalysis.CSharp.resources.dll)"
+    },
+    "mfa-skeleton/libs/locales/pl/Microsoft.CodeAnalysis.resources.dll": {
+      "size": 41736,
+      "sha256": "f8779e45b1f699fe722898b1865377bedaf5a433c1aab6298af5b3edf067e88f",
+      "purpose": "MFAAvalonia localized satellite resource assembly (pl: Microsoft.CodeAnalysis.resources.dll)"
+    },
+    "mfa-skeleton/libs/locales/pt-BR/Microsoft.CodeAnalysis.CSharp.resources.dll": {
+      "size": 456456,
+      "sha256": "0188246fa239eadad25885093f21c20df4a775f794fc34468430729974a8c1ec",
+      "purpose": "MFAAvalonia localized satellite resource assembly (pt-BR: Microsoft.CodeAnalysis.CSharp.resources.dll)"
+    },
+    "mfa-skeleton/libs/locales/pt-BR/Microsoft.CodeAnalysis.resources.dll": {
+      "size": 40720,
+      "sha256": "8ffdb0eff7c2de635a38f0093da5e95f52ca905ec2080cab4efac42585dd0143",
+      "purpose": "MFAAvalonia localized satellite resource assembly (pt-BR: Microsoft.CodeAnalysis.resources.dll)"
+    },
+    "mfa-skeleton/libs/locales/ru/Microsoft.CodeAnalysis.CSharp.resources.dll": {
+      "size": 617744,
+      "sha256": "d0b7b57bb90a4aed649f10c30fcdae5c9efb8280447287a76a3d64eb0db13e41",
+      "purpose": "MFAAvalonia localized satellite resource assembly (ru: Microsoft.CodeAnalysis.CSharp.resources.dll)"
+    },
+    "mfa-skeleton/libs/locales/ru/Microsoft.CodeAnalysis.resources.dll": {
+      "size": 49464,
+      "sha256": "5153d18368224e120d2415262c49302100bb76ef7aff8aa686300d4225766c67",
+      "purpose": "MFAAvalonia localized satellite resource assembly (ru: Microsoft.CodeAnalysis.resources.dll)"
+    },
+    "mfa-skeleton/libs/locales/tr/Microsoft.CodeAnalysis.CSharp.resources.dll": {
+      "size": 452360,
+      "sha256": "09ff456d47d79b6f1a7ee5512662a490afdaa05c60eb8190a7dcd76ae050dc0e",
+      "purpose": "MFAAvalonia localized satellite resource assembly (tr: Microsoft.CodeAnalysis.CSharp.resources.dll)"
+    },
+    "mfa-skeleton/libs/locales/tr/Microsoft.CodeAnalysis.resources.dll": {
+      "size": 40240,
+      "sha256": "5fde98451be8b9d11efa9aa0783c64dcfba6c552f405d03b82a575ceff631027",
+      "purpose": "MFAAvalonia localized satellite resource assembly (tr: Microsoft.CodeAnalysis.resources.dll)"
+    },
+    "mfa-skeleton/libs/locales/zh-Hans/AvaloniaEdit.resources.dll": {
+      "size": 5632,
+      "sha256": "9b975b7261e926dad5bfd23b937be76ba9681598be843d7d3c2e97b880473043",
+      "purpose": "MFAAvalonia localized satellite resource assembly (zh-Hans: AvaloniaEdit.resources.dll)"
+    },
+    "mfa-skeleton/libs/locales/zh-Hans/Microsoft.CodeAnalysis.CSharp.resources.dll": {
+      "size": 405776,
+      "sha256": "fe526a7cdfb9a06e2c679a67bc07f1f4f4f1afcb4ac2d176f38ea2fc4b11bfbe",
+      "purpose": "MFAAvalonia localized satellite resource assembly (zh-Hans: Microsoft.CodeAnalysis.CSharp.resources.dll)"
+    },
+    "mfa-skeleton/libs/locales/zh-Hans/Microsoft.CodeAnalysis.resources.dll": {
+      "size": 37640,
+      "sha256": "2b8460e62d86c91cce2182c31b59dc3cef9cf8ac7face19ae0592516c3227897",
+      "purpose": "MFAAvalonia localized satellite resource assembly (zh-Hans: Microsoft.CodeAnalysis.resources.dll)"
+    },
+    "mfa-skeleton/libs/locales/zh-Hant/MFAAvalonia.Core.resources.dll": {
+      "size": 58368,
+      "sha256": "0ce6d22c441b31e16a8582aefb8be1cf2d7d449f36daf6eaca798bea07f0e63a",
+      "purpose": "MFAAvalonia localized satellite resource assembly (zh-Hant: MFAAvalonia.Core.resources.dll)"
+    },
+    "mfa-skeleton/libs/locales/zh-Hant/Microsoft.CodeAnalysis.CSharp.resources.dll": {
+      "size": 405304,
+      "sha256": "515e77ddebd633c7f79dfae31c8d5b343ed278832119357bdc3228c726c3e48d",
+      "purpose": "MFAAvalonia localized satellite resource assembly (zh-Hant: Microsoft.CodeAnalysis.CSharp.resources.dll)"
+    },
+    "mfa-skeleton/libs/locales/zh-Hant/Microsoft.CodeAnalysis.resources.dll": {
+      "size": 38152,
+      "sha256": "e1b882a624fc2fef8fc63a2dd0a61e19543f6c2974b0ae5f1a8e580c0a490aed",
+      "purpose": "MFAAvalonia localized satellite resource assembly (zh-Hant: Microsoft.CodeAnalysis.resources.dll)"
+    },
+    "mfa-skeleton/libs/miniaudio.dll": {
+      "size": 700416,
+      "sha256": "f318745fbef5e52f95acb509998cdcc09109ad182d2c7e3b857688d5536ea327",
+      "purpose": "MFAAvalonia native graphics/audio/input support library (miniaudio.dll)"
+    },
+    "mfa-skeleton/libs/uiohook.dll": {
+      "size": 693248,
+      "sha256": "454a259ea6d015fd5282d07e2053090fec2372ad5ff122e64f8609bd1cfb6bd7",
+      "purpose": "MFAAvalonia native graphics/audio/input support library (uiohook.dll)"
+    },
+    "mfa-skeleton/ma9-selection.exe": {
+      "size": 12576946,
+      "sha256": "999f9d346b6f75cd20c62871f942a7eced478f934f6b04cc611a00f33340271c",
+      "purpose": "Standalone MA9 vehicle selection strategy GUI editor executable (win-x64)"
+    },
+    "mfa-skeleton/resource/model/ocr/det.onnx": {
+      "size": 4748769,
+      "sha256": "8c3b7ee97913a7942b8565669dc9acbe8846fbbaf4b63e1d7fdb339005574a33",
+      "purpose": "Primary PP-OCRv5 text detection ONNX model shared by zh_cn and english_v4"
+    },
+    "mfa-skeleton/resource/model/ocr/english_v4/det.onnx": {
+      "size": 4748769,
+      "sha256": "8c3b7ee97913a7942b8565669dc9acbe8846fbbaf4b63e1d7fdb339005574a33",
+      "purpose": "Pinned PP-OCRv4 English vehicle/HUD text detection ONNX model"
+    },
+    "mfa-skeleton/resource/model/ocr/english_v4/keys.txt": {
+      "size": 285,
+      "sha256": "f27a6aa993c9cb67a588e7ea9aea90bb96b8e51dec6ce98bd7e76c104c1829fe",
+      "purpose": "Pinned PP-OCRv4 English character vocabulary dictionary (CRLF normalized)"
+    },
+    "mfa-skeleton/resource/model/ocr/english_v4/rec.onnx": {
+      "size": 7656612,
+      "sha256": "af88197ae6ab9f391e59f3f26ad8a6851c1cbbebb91d37834fb7bc21f779a8d7",
+      "purpose": "Pinned PP-OCRv4 English vehicle/HUD text recognition ONNX model"
+    },
+    "mfa-skeleton/resource/model/ocr/keys.txt": {
+      "size": 92395,
+      "sha256": "1ea29636956177e400af712d9782e7693f3fb25f98617bed10479d2965a836fd",
+      "purpose": "Primary PP-OCRv5 character vocabulary dictionary"
+    },
+    "mfa-skeleton/resource/model/ocr/rec.onnx": {
+      "size": 16517247,
+      "sha256": "31fb844ce3a4aaf13e4bea62ae35f43bd9a509966061980c30db9b248c542a6b",
+      "purpose": "Primary PP-OCRv5 Chinese/multilingual text recognition ONNX model"
+    },
+    "mfa-skeleton/runtimes/win-x64/native/DirectML.dll": {
+      "size": 18527776,
+      "sha256": "9c9e6d822561c6c41b90e6994b3e8857cf1d66dbfb1e0c4c799c7c89b4e92da1",
+      "purpose": "DirectML GPU-accelerated inference runtime DLL (win-x64)"
+    },
+    "mfa-skeleton/runtimes/win-x64/native/MaaCustomControlUnit.dll": {
+      "size": 315392,
+      "sha256": "6a6782309c342fb998538d8b3887b1207ab7059cf68574fb481be08a1ab79b87",
+      "purpose": "MaaFramework custom controller unit native DLL (win-x64)"
+    },
+    "mfa-skeleton/runtimes/win-x64/native/MaaGamepadControlUnit.dll": {
+      "size": 350208,
+      "sha256": "11d1fa7d94741044576478742b8283738a7d09f0ce4a731e441256228e70e35a",
+      "purpose": "MaaFramework virtual gamepad controller unit native DLL (win-x64)"
+    },
+    "mfa-skeleton/runtimes/win-x64/native/MaaRecordControlUnit.dll": {
+      "size": 341504,
+      "sha256": "68e3c62b53098afc19fc66c42465796450201d8aac95926388b7f3313be9f31d",
+      "purpose": "MaaFramework session recording controller unit native DLL (win-x64)"
+    },
+    "mfa-skeleton/runtimes/win-x64/native/MaaReplayControlUnit.dll": {
+      "size": 401920,
+      "sha256": "bd7c409536fa3496292b6f4c81fb089082302ef3a23c5efc97a9181313adfbac",
+      "purpose": "MaaFramework session replay controller unit native DLL (win-x64)"
+    },
+    "mfa-skeleton/runtimes/win-x64/native/MaaWin32ControlUnit.dll": {
+      "size": 740352,
+      "sha256": "2a558467cb39b1ae10417449dffe2a039092555ff47a33f17672050ecd7bc2da",
+      "purpose": "MaaFramework Win32 window controller unit native DLL (win-x64)"
+    },
+    "mfa-skeleton/runtimes/win-x64/native/ViGEmClient.dll": {
+      "size": 130048,
+      "sha256": "2bf0cb1d809039573c922737d298a1653d4dbc61408060ff45a9bcfde82e97d2",
+      "purpose": "ViGEm virtual gamepad bus client native DLL (win-x64)"
+    },
+    "mfa-skeleton/runtimes/win-x64/native/fastdeploy_ppocr_maa.dll": {
+      "size": 1169920,
+      "sha256": "dc05e0c6ddd97252c3ffe74a578297d128dd864de605ade2c21af05d4f827397",
+      "purpose": "MaaFramework FastDeploy PP-OCR inference wrapper DLL (win-x64)"
+    },
+    "mfa-skeleton/runtimes/win-x64/native/onnxruntime_maa.dll": {
+      "size": 18998272,
+      "sha256": "57194b62a8c03e180ce311bbe9b2be4824b7bc95cf72a951602bb8cfa925b7f3",
+      "purpose": "MaaFramework ONNX Runtime inference engine DLL (win-x64)"
+    },
+    "mfa-skeleton/runtimes/win-x64/native/opencv_world4_maa.dll": {
+      "size": 13624320,
+      "sha256": "9912a1f359b3a94e30d738aa5ed02cdfa3d805405f88432c26bea34b16cf6f8e",
+      "purpose": "MaaFramework OpenCV 4 computer vision runtime DLL (win-x64)"
+    },
+    "native-cohort/MaaAdbControlUnit.dll": {
+      "size": 785920,
+      "sha256": "9cfd07c645d09c43067298e0372814dbca4b1410432cab6e140ab5d5cbc2a158",
+      "purpose": "Pinned MaaFramework ADB controller unit native DLL (win-x64)"
+    },
+    "native-cohort/MaaAgentClient.dll": {
+      "size": 1211392,
+      "sha256": "ef4276599f1972080f958308200b5cc541c1f6cc5932baba3013912b83c4d307",
+      "purpose": "Pinned MaaFramework IPC Agent client native DLL (win-x64)"
+    },
+    "native-cohort/MaaAgentServer.dll": {
+      "size": 1361920,
+      "sha256": "bb942283569cbc1e2b5c0fafac1125b3fdf1c9cc3a7ae698c1dd8cb88d381936",
+      "purpose": "Pinned MaaFramework IPC Agent server native DLL (win-x64)"
+    },
+    "native-cohort/MaaFramework.dll": {
+      "size": 2541056,
+      "sha256": "600c5383aeb7e9e42a1aa13a3fa6f79bfeace786a515daa9461725538cfa42a8",
+      "purpose": "Pinned MaaFramework v5.13.0+ma9-focus-atomic core engine DLL (win-x64)"
+    },
+    "native-cohort/MaaToolkit.dll": {
+      "size": 552960,
+      "sha256": "b753db4bf408571a9ece741f6bb9cf31351aa36a29d590d88c1cc6316be443cd",
+      "purpose": "Pinned MaaFramework toolkit native DLL (win-x64)"
+    },
+    "native-cohort/MaaUtils.dll": {
+      "size": 634880,
+      "sha256": "a6aa9889cdf384d6fb33d562d2e3cc5c2330cbb89eeb800586933c49ab88771f",
+      "purpose": "Pinned MaaFramework shared utilities native DLL (win-x64)"
+    },
+    "native-cohort/fullreceipt.json": {
+      "size": 11875,
+      "sha256": "64fc6a1a3418dfd61b28a29d38f1bf58eb434db4c89416bf966be276f176dbbc",
+      "purpose": "MaaFramework v5.13.0+ma9-focus-atomic build provenance and static PE audit receipt"
+    },
+    "native-cohort/host_witness.dll": {
+      "size": 254976,
+      "sha256": "2ec18377f79c61d92e668ed4f112df2edeff490437d042d98114694c260dc7df",
+      "purpose": "Legacy 1280px MA9 host frame-witness plugin DLL retained alongside host_witness_1600.dll"
+    },
+    "native-cohort/host_witness_1600.dll": {
+      "size": 254976,
+      "sha256": "8f114c29585d4966ead4e3f74cb155779dc77007d0f52c64bf8e76c00e103b90",
+      "purpose": "Pinned MA9 host frame-witness plugin DLL (1600x900/1920x1080 support, staged as plugins/host_witness.dll)"
+    }
+  }
+}

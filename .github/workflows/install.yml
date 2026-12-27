@@ -19,6 +19,7 @@ on:
       - "**"
     paths:
       - ".github/workflows/install.yml"
+      - "deps/runtime_bundle_manifest.json"
       - "assets/**"
       - "agent/**"
       - "tools/**"
@@ -29,6 +30,7 @@ on:
       - "**"
     paths:
       - ".github/workflows/install.yml"
+      - "deps/runtime_bundle_manifest.json"
       - "assets/**"
       - "agent/**"
       - "tools/**"
@@ -125,7 +127,31 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install --upgrade pip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pip install -r agent/requirements-dev.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify runtime bundle manifest contract and rule pack
+        shell: pwsh
+        env:
+          MA9_RUNTIME_BUNDLE_URL: ${{ vars.MA9_RUNTIME_BUNDLE_URL }}
+        run: |
+          if ($env:MA9_RUNTIME_BUNDLE_URL) {
+            python tools/verify_runtime_bundle.py --fetch-url $env:MA9_RUNTIME_BUNDLE_URL --json
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } elseif (Test-Path -LiteralPath 'deps/runtime-bundle') {
+            python tools/verify_runtime_bundle.py --check --json
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            python tools/verify_runtime_bundle.py --check-contract --json
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          python -m unittest tools/tests/test_verify_runtime_bundle.py -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/build_rule_pack.py build --version "2026.01.01-ci1" --out-dir build/ci-rule-pack --pack-out build/ci-rule-pack/ma9-rules-ci.ma9p --manifest-out build/ci-rule-pack/latest.json --json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/build_rule_pack.py verify build/ci-rule-pack/ma9-rules-ci.ma9p --manifest build/ci-rule-pack/latest.json --sandbox-test --json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build standalone Agent
         shell: pwsh
@@ -195,16 +221,3 @@ jobs:
           body: ${{ needs.changelog.outputs.release_body }}
           draft: false
           prerelease: ${{ needs.meta.outputs.is_prerelease == 'true' }}
-
-        # Mirror酱为第三方分发服务，新项目默认关闭
-        # 若有需要请联系 Mirror酱 开通，直接自行开启是无法使用的
-        # https://mirrorchyan.com/
-      - name: Trigger MirrorChyanUploading
-        if: false
-        # if: ${{ github.repository_owner == 'MaaXYZ' }}
-        shell: bash
-        run: |
-          gh workflow run --repo $GITHUB_REPOSITORY mirrorchyan_release.yml -f tag=${{ needs.meta.outputs.tag }}
-          gh workflow run --repo $GITHUB_REPOSITORY mirrorchyan_release_note.yml -f tag=${{ needs.meta.outputs.tag }}
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
