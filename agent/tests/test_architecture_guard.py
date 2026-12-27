@@ -14,10 +14,13 @@ Enforces Phase 1 structural invariants across ``agent/``:
 from __future__ import annotations
 
 import ast
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -49,7 +52,45 @@ from ma9_agent.engine.page_rois import DEFAULT_ROI_PROVIDER, PAGE_ROI_TABLE, Pag
 
 ROOT = Path(__file__).resolve().parents[2]
 AGENT_DIR = ROOT / "agent"
-ENGINE_DIR = AGENT_DIR / "ma9_agent" / "engine"
+MA9_PACKAGE_DIR = AGENT_DIR / "ma9_agent"
+ENGINE_DIR = MA9_PACKAGE_DIR / "engine"
+DEFAULT_WIN_PY310 = Path(r"E:\Software\AndroidBuild\python310\python.exe")
+
+FORBIDDEN_PY311_PLUS_MODULES: frozenset[str] = frozenset({
+    "annotationlib",
+    "tomllib",
+    "wsgiref.types",
+})
+
+FORBIDDEN_PY311_PLUS_STDLIB_ATTRS: dict[str, frozenset[str]] = {
+    "asyncio": frozenset({"Runner", "TaskGroup", "timeout", "timeout_at"}),
+    "contextlib": frozenset({"chdir"}),
+    "datetime": frozenset({"UTC"}),
+    "enum": frozenset({"EnumCheck", "ReprEnum", "StrEnum", "global_enum", "member", "nonmember", "verify"}),
+    "inspect": frozenset({"BufferFlags", "markcoroutinefunction"}),
+    "itertools": frozenset({"batched"}),
+    "math": frozenset({"cbrt", "exp2", "fma", "sumprod"}),
+    "typing": frozenset({
+        "LiteralString",
+        "Never",
+        "NoDefault",
+        "NotRequired",
+        "ReadOnly",
+        "Required",
+        "Self",
+        "TypeAliasType",
+        "TypeIs",
+        "TypeVarTuple",
+        "Unpack",
+        "assert_never",
+        "assert_type",
+        "clear_overloads",
+        "dataclass_transform",
+        "get_overloads",
+        "override",
+        "reveal_type",
+    }),
+}
 
 MAX_FILE_LINES = 600
 MAX_FUNC_LINES = 90
@@ -335,6 +376,78 @@ FROZEN_NON_ENGINE_SWIPE_CALLS: dict[str, int] = {
 }
 
 
+def _resolve_py310_executable(
+    *,
+    env: dict[str, str] | None = None,
+    win_default: Path = DEFAULT_WIN_PY310,
+    which_fn=shutil.which,
+    cur_version: tuple[int, int] | None = None,
+    cur_executable: str | None = None,
+) -> Path | None:
+    environ = os.environ if env is None else env
+    explicit = environ.get("MA9_PY310_EXE", "").strip()
+    if explicit:
+        candidate = Path(explicit)
+        if candidate.is_file():
+            return candidate
+        resolved = which_fn(explicit)
+        if resolved:
+            return Path(resolved)
+        raise FileNotFoundError(f"MA9_PY310_EXE points to missing interpreter: {explicit!r}")
+    if win_default.is_file():
+        return win_default
+    found = which_fn("python3.10")
+    if found:
+        return Path(found)
+    ver = sys.version_info[:2] if cur_version is None else cur_version
+    exe = sys.executable if cur_executable is None else cur_executable
+    if ver == (3, 10) and exe:
+        return Path(exe)
+    return None
+
+
+def _scan_py311_plus_violations(source: str, rel: str) -> list[str]:
+    tree = ast.parse(source, filename=rel)
+    violations: list[str] = []
+    mod_aliases: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name in FORBIDDEN_PY311_PLUS_MODULES or alias.name.split(".")[0] == "tomllib":
+                    violations.append(f"{rel}:{node.lineno} imports Python 3.11+ module {alias.name!r}")
+                if alias.asname:
+                    mod_aliases[alias.asname] = alias.name
+                elif "." not in alias.name:
+                    mod_aliases[alias.name] = alias.name
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            mod = node.module
+            if mod in FORBIDDEN_PY311_PLUS_MODULES or mod.split(".")[0] == "tomllib":
+                violations.append(f"{rel}:{node.lineno} imports from Python 3.11+ module {mod!r}")
+            forbidden_syms = FORBIDDEN_PY311_PLUS_STDLIB_ATTRS.get(mod)
+            if forbidden_syms:
+                for alias in node.names:
+                    if alias.name in forbidden_syms:
+                        violations.append(f"{rel}:{node.lineno} imports Python 3.11+ symbol '{mod}.{alias.name}'")
+
+    try_star_cls = getattr(ast, "TryStar", None)
+    type_alias_cls = getattr(ast, "TypeAlias", None)
+    tpl_str_cls = getattr(ast, "TemplateStr", None)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            target_mod = mod_aliases.get(node.value.id)
+            if target_mod in FORBIDDEN_PY311_PLUS_STDLIB_ATTRS and node.attr in FORBIDDEN_PY311_PLUS_STDLIB_ATTRS[target_mod]:
+                violations.append(f"{rel}:{node.lineno} accesses Python 3.11+ attribute '{target_mod}.{node.attr}'")
+        if try_star_cls is not None and isinstance(node, try_star_cls):
+            violations.append(f"{rel}:{node.lineno} uses Python 3.11+ except* (TryStar) syntax")
+        if type_alias_cls is not None and isinstance(node, type_alias_cls):
+            violations.append(f"{rel}:{node.lineno} uses Python 3.12+ 'type X = ...' syntax")
+        if tpl_str_cls is not None and isinstance(node, tpl_str_cls):
+            violations.append(f"{rel}:{node.lineno} uses Python 3.14+ t-string syntax")
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and getattr(node, "type_params", None):
+            violations.append(f"{rel}:{node.lineno} uses Python 3.12+ PEP 695 generic type parameter syntax on {node.name!r}")
+    return violations
+
+
 def _imported_targets(tree: ast.AST, pkg_parts: tuple[str, ...]) -> list[tuple[int, str]]:
     found: list[tuple[int, str]] = []
     for node in ast.walk(tree):
@@ -405,10 +518,23 @@ class ArchitectureGuardTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, f"{sys.executable} failed:\n{proc.stderr}\n{proc.stdout}")
         self.assertIn("NO_MAA_OK", proc.stdout)
 
-        py310 = Path(r"E:\Software\AndroidBuild\python310\python.exe")
-        if py310.is_file():
+        require_py310 = os.environ.get("MA9_REQUIRE_PY310", "").strip().lower() in {"1", "true", "yes"}
+        try:
+            py310 = _resolve_py310_executable()
+        except FileNotFoundError as exc:
+            self.fail(str(exc))
+            return
+        if py310 is None:
+            if require_py310:
+                self.fail(
+                    "MA9_REQUIRE_PY310=1 requires a Python 3.10 interpreter, but none was found "
+                    "(checked MA9_PY310_EXE, E:\\Software\\AndroidBuild\\python310\\python.exe, "
+                    "shutil.which('python3.10'), and sys.version_info[:2] == (3, 10))."
+                )
+        else:
             probe_py310 = (
                 "import builtins, importlib, pathlib, sys, types\n"
+                "assert sys.version_info[:2] == (3, 10), f'Expected Python 3.10, got {sys.version}'\n"
                 "real_import = builtins.__import__\n"
                 "def guard(name, *a, **kw):\n"
                 "    if name == 'maa' or name.startswith('maa.'):\n"
@@ -417,7 +543,8 @@ class ArchitectureGuardTests(unittest.TestCase):
                 "builtins.__import__ = guard\n"
                 "root = pathlib.Path('.').resolve()\n"
                 "for p in sorted((root / 'ma9_agent').rglob('*.py')):\n"
-                "    compile(p.read_bytes(), str(p), 'exec', dont_inherit=True)\n"
+                "    if '__pycache__' not in p.parts:\n"
+                "        compile(p.read_bytes(), str(p), 'exec', dont_inherit=True)\n"
                 "for third_party in ('cv2', 'numpy'):\n"
                 "    try:\n"
                 "        __import__(third_party)\n"
@@ -440,8 +567,113 @@ class ArchitectureGuardTests(unittest.TestCase):
                 text=True,
                 timeout=30,
             )
-            self.assertEqual(p310.returncode, 0, f"Python 3.10 check failed:\n{p310.stderr}\n{p310.stdout}")
+            self.assertEqual(p310.returncode, 0, f"Python 3.10 check ({py310}) failed:\n{p310.stderr}\n{p310.stdout}")
             self.assertIn("PY310_OK", p310.stdout)
+
+    def test_ma9_agent_forbids_py311_plus_stdlib_and_syntax_and_enforces_py310_gate(self):
+        violations: list[str] = []
+        for path in sorted(MA9_PACKAGE_DIR.rglob("*.py")):
+            if "__pycache__" in path.parts:
+                continue
+            rel = path.relative_to(AGENT_DIR).as_posix()
+            violations.extend(_scan_py311_plus_violations(path.read_text("utf-8"), rel))
+        self.assertEqual(violations, [])
+
+        # Verify AST scanner catches Python 3.11+ imports, aliased attribute accesses, and syntax.
+        samples = (
+            ("import tomllib\n", "tomllib"),
+            ("from enum import StrEnum\n", "enum.StrEnum"),
+            ("import enum as _e\nclass K(_e.StrEnum):\n    A = 'a'\n", "enum.StrEnum"),
+            ("from typing import Self, Never\n", "typing.Self"),
+            ("from datetime import UTC\n", "datetime.UTC"),
+            ("import datetime as dt\nNOW = dt.UTC\n", "datetime.UTC"),
+        )
+        for snippet, expected_token in samples:
+            found = _scan_py311_plus_violations(snippet, "synthetic.py")
+            self.assertTrue(any(expected_token in item for item in found), (snippet, found))
+        if sys.version_info >= (3, 11):
+            found_star = _scan_py311_plus_violations("try:\n    pass\nexcept* ValueError:\n    pass\n", "star.py")
+            self.assertTrue(any("TryStar" in item for item in found_star), found_star)
+
+        # Verify Python 3.10 discovery priority & MA9_REQUIRE_PY310=1 hard-fail contract.
+        missing = ROOT / "__nonexistent_py310__.exe"
+        self.assertEqual(
+            _resolve_py310_executable(
+                env={"MA9_PY310_EXE": __file__},
+                win_default=missing,
+                which_fn=lambda _name: "/usr/bin/python3.10",
+                cur_version=(3, 10),
+                cur_executable="/opt/py310",
+            ),
+            Path(__file__),
+        )
+        self.assertEqual(
+            _resolve_py310_executable(
+                env={},
+                win_default=Path(__file__),
+                which_fn=lambda _name: "/usr/bin/python3.10",
+                cur_version=(3, 10),
+                cur_executable="/opt/py310",
+            ),
+            Path(__file__),
+        )
+        self.assertEqual(
+            _resolve_py310_executable(
+                env={},
+                win_default=missing,
+                which_fn=lambda name: "/usr/bin/python3.10" if name == "python3.10" else None,
+                cur_version=(3, 12),
+                cur_executable="/usr/bin/python3.12",
+            ),
+            Path("/usr/bin/python3.10"),
+        )
+        self.assertEqual(
+            _resolve_py310_executable(
+                env={},
+                win_default=missing,
+                which_fn=lambda _name: None,
+                cur_version=(3, 10),
+                cur_executable="/opt/hostedtoolcache/Python/3.10.15/x64/bin/python",
+            ),
+            Path("/opt/hostedtoolcache/Python/3.10.15/x64/bin/python"),
+        )
+        self.assertIsNone(
+            _resolve_py310_executable(
+                env={},
+                win_default=missing,
+                which_fn=lambda _name: None,
+                cur_version=(3, 12),
+                cur_executable="/usr/bin/python3.12",
+            )
+        )
+        with (
+            mock.patch.dict(os.environ, {"MA9_REQUIRE_PY310": "1"}, clear=False),
+            mock.patch.object(sys.modules[__name__], "_resolve_py310_executable", return_value=None),
+            self.assertRaisesRegex(AssertionError, "MA9_REQUIRE_PY310=1"),
+        ):
+            self.test_engine_imports_cleanly_without_maa_installed()
+
+        # Verify Android Python 3.10 requirements mirror stays aligned with Chaquopy & check.yml.
+        req_py310 = AGENT_DIR / "requirements-android-py310.txt"
+        self.assertTrue(req_py310.is_file(), "agent/requirements-android-py310.txt must exist")
+        req_lines = [
+            ln.strip()
+            for ln in req_py310.read_text("utf-8").splitlines()
+            if ln.strip() and not ln.strip().startswith("#")
+        ]
+        self.assertIn("numpy==1.26.2", req_lines)
+        self.assertIn("opencv-python-headless==4.5.5.64", req_lines)
+        self.assertFalse(any("maa" in ln.lower() for ln in req_lines), req_lines)
+
+        gradle_src = (ROOT / "android" / "app" / "build.gradle.kts").read_text("utf-8")
+        self.assertIn('version = "3.10"', gradle_src)
+        self.assertIn('install("numpy==1.26.2")', gradle_src)
+
+        workflow_src = (ROOT / ".github" / "workflows" / "check.yml").read_text("utf-8")
+        self.assertIn("android-py310:", workflow_src)
+        self.assertIn('MA9_REQUIRE_PY310: "1"', workflow_src)
+        self.assertIn("agent/requirements-android-py310.txt", workflow_src)
+        self.assertIn("test_numpy_nep50_compat", workflow_src)
 
     def test_allowlists_never_exempt_engine_modules(self):
         self.assertEqual([k for k in LEGACY_FILE_LINE_CAPS if "engine/" in k], [])
