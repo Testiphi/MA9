@@ -17,6 +17,7 @@ from ma9_agent.engine.gateway import Gateway, Stopped
 from ma9_agent.engine.ledger import StartLedger
 from ma9_agent.engine.recovery import Fault, FaultError
 from ma9_agent.mp_classic_screen import _fuel_box
+from ma9_agent.settlement_watch import before_delivery
 from ma9_agent.viewport import action_layout, bind_capture, snapshot_canvas
 
 
@@ -311,3 +312,42 @@ class FuelFastForwardFlowTests(TestCase):
             self.assertEqual(caught.exception.fault, Fault.HOST)
         self.assertEqual(f.touches, [f.right])
         self.assertEqual(f.ledger.used(), 0)
+
+    def test_delivery_after_pause_must_still_match_the_original_proof(self):
+        for case in ("pause", "during_read", "capture", "start", "channel", "session", "normal"):
+            with self.subTest(case=case):
+                f = self.fixture()
+                f.modal()
+                f.modal()
+                f.detail()
+                real_time = [1.]
+                record = f.tap
+
+                def clock_after_read(seq, seen):
+                    if seq == 2 and case == "during_read":
+                        real_time[0] += 5.
+                    return seen
+
+                def pause():
+                    if case == "pause":
+                        real_time[0] += 5.  # The run clock excludes suspended time.
+                    elif case == "capture":
+                        f.seq += 1
+                    elif case == "start":
+                        f.ledger.reserve("interrupted")
+                    elif case == "channel":
+                        f.input_guard.is_ready.return_value = False
+                    elif case == "session":
+                        f.run.purse.reconnect()
+                    return False
+
+                f.after_look = clock_after_read
+                f.tap = lambda x, y: before_delivery("tap", wait=pause) and record(x, y)
+                with patch("time.monotonic", new=lambda: real_time[0]):
+                    if case == "normal":
+                        self.assertEqual(f.handle(), "refueled")
+                        self.assertEqual(f.touches, [f.right])
+                    else:
+                        with self.assertRaises(FaultError):
+                            f.handle()
+                        self.assertEqual(f.touches, [])

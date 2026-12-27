@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import re
+import time
 from typing import TYPE_CHECKING, Literal
 
 import cv2
@@ -17,7 +18,7 @@ from ..mp_detail_match import Nameplate
 from ..viewport import action_layout, capture_overlay
 from .car_picker import CarCandidate
 from .evidence import Car, Risk, Sighting
-from .gateway import Stopped
+from .gateway import Stopped, Verdict
 from .purse import balance_of
 from .recovery import Fault, FaultError, game_day
 
@@ -212,23 +213,35 @@ class _Visit:
     def handle(self, seen, panel):
         self.fresh(seen)
         before = _vehicle(self.host, self.candidate, seen, self.layout)
+        live_start, wall_start = self.run.clock.monotonic(), time.monotonic()
         current = self.next(seen.obs, .28)
+        observed = time.monotonic()
         second = _panel(self.host, current)
         point = _target(panel, second, self.layout, current.obs.frame)
         if _vehicle(self.host, self.candidate, current, self.layout) != before:
             raise FaultError(Fault.HOST, "燃油快进复核时车辆或油量变化")
-        self.fresh(current, seen.obs)
         free = second.right == "free"
         if free:
             # Run lives for one selection and race. Mark before dispatch, even on a lost acknowledgement.
             if getattr(self.run, "_fuel_fast_forward_used", False):
                 raise FaultError(Fault.HOST, "本次已尝试免费补油，不重复操作")
             self.run._fuel_fast_forward_used = True
+
+        def validate():
+            self.fresh(current, seen.obs)
+            # The engine clock may exclude a pause while the host holds this input.
+            now = time.monotonic()
+            suspended = (now - wall_start) - (self.run.clock.monotonic() - live_start)
+            if suspended > self.host.gateway.FRESH or now - observed > self.host.gateway.STALE:
+                raise FaultError(Fault.HOST, "燃油快进画面已过期，未操作")
+
         try:
-            if not self.host.tap(*point):
-                raise FaultError(Fault.HOST, "燃油快进操作未确认，不重复操作")
+            # The same final gate runs again at the port, after any pause or channel wait.
+            sent = self.host.gateway._send(lambda: self.host.tap(*point), validate)
         finally:
-            self.host.gateway.foreign_input()
+            self.run.purse.interrupt()
+        if sent.verdict is not Verdict.SENT:
+            raise FaultError(Fault.HOST, "燃油快进操作未确认，不重复操作")
         self.confirm(current.obs, before, free=free)
         self.check()
         result = "refueled" if free else "skip"
