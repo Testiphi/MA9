@@ -11,7 +11,7 @@ import cv2
 import numpy as np
 
 from .models import League, Rect
-from .viewport import template_scales, to_height_720p
+from .viewport import capture_overlay, template_scales, to_height_720p
 
 
 LEAGUE_CENTERS = (560, 616, 671, 727, 782, 837, 893, 948, 1003)
@@ -208,6 +208,53 @@ def detect_cards(image: np.ndarray) -> list[tuple[int, int, int, int]]:
     return [box[:4] for box in visible_card_boxes(image)]
 
 
+def _clear_card_edges(frame, box):
+    """A measured full card must have four visible edges and an unobscured body."""
+    x, y, w, h = box
+    fh, fw = frame.shape[:2]
+    if min(x, y, fw - x - w, fh - y - h) < 4 or abs(w - 2*h) > 2:
+        return False
+    overlay = capture_overlay(frame)
+    if overlay:
+        l, t, r, b = overlay
+        if l < x+w and r > x and t < y+h and b > y:
+            return False
+    cols, rows = slice(x+6, x+w-6), slice(y+5, y+h-5)
+    edges = ((frame[y+2, cols], frame[y-4, cols]),
+             (frame[y+h-3, cols], frame[y+h+3, cols]),
+             (frame[rows, x+2], frame[rows, x-3]),
+             (frame[rows, x+w-3], frame[rows, x+w+3]))
+    if any((cv2.absdiff(inner, outer).max(axis=1) > 45).mean() < .94 for inner, outer in edges):
+        return False
+    body = card_patch(frame, box, 146, 91, 68, 54)
+    return bool(body.size and cv2.meanStdDev(body)[1].max() > 12)
+
+
+def _paired_loot_boxes(frame, ocr):
+    """Recover complete columns only. A clipped or unpaired row cannot name a slot."""
+    from .screen_evidence import Evidence
+
+    boxes = [b[:4] for b in _ultrawide_card_boxes(frame, partial=False) if b[4]]
+    if not boxes or len(boxes) % 2:
+        return []
+    n = len(boxes) // 2
+    ev = Evidence.for_frame(ocr, frame)
+    for upper, lower in zip(boxes[:n], boxes[n:]):
+        if any(abs(upper[i] - lower[i]) > 3 for i in (0, 2, 3)):
+            return []
+        if not .02 * upper[3] <= lower[1] - upper[1] - upper[3] <= .10 * upper[3]:
+            return []
+        if not all(_clear_card_edges(frame, box) for box in (upper, lower)):
+            return []
+        if not any(ev.value(card_region(box, 10, 28, 201, 86), current_score, .70)
+                   for box in (upper, lower)):
+            return []
+    for row in (boxes[:n], boxes[n:]):
+        if any(abs(b[1] - row[0][1]) > 3 for b in row):
+            return []
+    return boxes
+
+
 CAR_BRAND_ALIAS_GROUPS: tuple[tuple[str, ...], ...] = (
     ("scuderiacameronglickenhaus", "glickenhaus", "scg"),
     ("dsautomobiles", "ds"),
@@ -376,12 +423,16 @@ def parse_fuel(items: list[dict[str, Any]]) -> int | None:
 
 def read_page(image: np.ndarray, ocr: list[dict[str, Any]],
               catalog: list[dict[str, Any]],
-              retry_ocr: Callable[[tuple[int, int, int, int]], list[dict[str, Any]]] | None = None
+              retry_ocr: Callable[[tuple[int, int, int, int]], list[dict[str, Any]]] | None = None,
+              *, paired_loot: bool = False,
               ) -> list[dict[str, Any]]:
-    frame, _ = to_height_720p(image)
+    frame, layout = to_height_720p(image)
     league = selected_league(frame)
     result = []
-    for x, y, width, height in detect_cards(frame):
+    boxes = detect_cards(frame)
+    if not boxes and paired_loot and layout.is_standard_16_9 and league is None:
+        boxes = _paired_loot_boxes(frame, ocr)
+    for x, y, width, height in boxes:
         box = x, y, width, height
         name_roi = card_roi(box, 305, 122, 135, 52)
         fuel_roi = card_roi(box, 8, 177, 90, 48)

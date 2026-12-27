@@ -250,6 +250,20 @@ def _read_card_score(
     return score, False
 
 
+def _clear_loot_garage(frame, rows, root) -> bool:
+    """The alternate grid search is only for a verified Daily Car Loot list."""
+    from ...screen_risk import risk_words
+    from ..evidence import Observation, Risk, assess_risk
+    from ..loot_pages import loot_garage
+
+    if not layout_of_frame(frame).is_standard_16_9 or risk_words(rows):
+        return False
+    obs = Observation(0, 0., frame, tuple(rows))
+    if not obs.word("车辆选择", (40, 60, 375, 185)) or assess_risk(rows, frame).level != Risk.CLEAR:
+        return False
+    return loot_garage(obs, root=root) is not None
+
+
 class CardReader:
     """Reusable local-ROI vehicle card reader for horizontal 2-row garage carousels."""
 
@@ -371,7 +385,9 @@ class CardReader:
         tmpl_hits = self._template_hits(frame)
         used_tmpls: set[str] = set()
         boxes = detect_cards(frame)
-        records = read_page(frame, row_list, list(self.catalog.values()), retry_ocr=reread_roi) if boxes else []
+        paired = self.use_loot_templates and not boxes and not tmpl_hits and _clear_loot_garage(frame, row_list, self.root)
+        records = (read_page(frame, row_list, list(self.catalog.values()), retry_ocr=reread_roi, paired_loot=paired)
+                   if boxes or paired else [])
 
         # Order column-major (left-to-right, top-to-bottom) matching Asphalt 9 1-based slot numbering.
         records_sorted = sorted(records, key=lambda rec: (rec["card"][0] // 40, rec["card"][1]))
