@@ -1,0 +1,64 @@
+"""Recheck only a clipped countdown for a scroll. Keep the original risk for taps."""
+from dataclasses import dataclass
+
+import cv2
+import numpy as np
+
+from ..viewport import layout_of_frame
+from .canvas_gestures import swipe_canvas
+from ..daily_event_screen import clipped_day_strip
+from .evidence import Risk, assess_risk
+
+
+def can_scroll_gallery(seen, read_line) -> bool:
+    if seen.page != "daily_gallery":
+        return False
+    if seen.risk.level <= Risk.GLYPH:
+        return True
+    if (seen.risk.level != Risk.OFFER or seen.facts.get("nav_node") != "daily.gallery"
+            or not callable(read_line) or seen.obs.frame is None):
+        return False
+    frame, rows = seen.obs.frame, seen.obs.rows
+    proof = clipped_day_strip(frame, rows, read_line, scroll_only=True)
+    return bool(proof and assess_risk(rows, frame, explained=(proof[0],)).level <= Risk.GLYPH)
+
+
+def _gallery_strip(frame: np.ndarray) -> np.ndarray | None:
+    if frame is None or not hasattr(frame, "shape") or frame.ndim != 3:
+        return None
+    layout = layout_of_frame(frame)
+    x0, y0, x1, y1 = layout.bounds_ltrb_to_canvas((100, 532, 1180, 619), "stretch", v_anchor="bottom")
+    patch = frame[max(0, y0):min(frame.shape[0], y1), max(0, x0):min(frame.shape[1], x1)]
+    return patch.copy() if patch.size else None
+
+
+@dataclass
+class GallerySweep:
+    direction: int = -1
+    edges: int = 0
+
+    def scroll(self, host, seen, duration_ms: int) -> bool:
+        if not can_scroll_gallery(seen, getattr(host, "read_line", None)):
+            host.journal("gallery_blocked", page=seen.page, risk=seen.risk.level.name)
+            return False
+        before = _gallery_strip(seen.obs.frame)
+        layout = layout_of_frame(seen.obs.frame)
+        left = layout.point_to_canvas((280, 585), "center", v_anchor="bottom")
+        right = layout.point_to_canvas((1000, 585), "center", v_anchor="bottom")
+        p1, p2 = (right, left) if self.direction > 0 else (left, right)
+        ok = swipe_canvas(host, p1, p2, duration_ms)
+        host.journal("gallery_swipe", start=p1, end=p2, sent=ok, timer_check=seen.risk.level > Risk.GLYPH)
+        host.gateway.foreign_input()
+        if not ok:
+            return False
+        host.clock.sleep(1.05)
+        after = _gallery_strip(host.gateway.look().obs.frame)
+        host.observer.invalidate_cache()
+        if before is not None and after is not None and before.shape == after.shape:
+            if float(cv2.absdiff(before, after).mean()) < 2.2:
+                self.direction *= -1
+                self.edges += 1
+                if self.edges >= 2:
+                    self.edges = 0
+                    return False
+        return True

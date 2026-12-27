@@ -159,6 +159,9 @@ def at_loot_detail(run: Run, now) -> Any:
             "preview",
             dict(facts, selection=sel_facts, balance=balance, car_score=car.score),
         )
+    check_routes = getattr(memo.port, "preflight_routes", None)
+    if check_routes is not None and not check_routes():
+        return Fail(Fault.HOST, "route_missing")
     if memo.before_launch is not None:
         if veto := memo.before_launch({}, picked, facts, balance):
             return Finish("cycle_withheld", dict(facts, phase=veto))
@@ -318,7 +321,7 @@ class LootJob:
                 extra_settled(facts)
 
         cb = _combined_settled if (callable(port_settled) or callable(extra_settled)) else None
-        return self.engine.run(
+        result = self.engine.run(
             self.name,
             LootRound(
                 self.port,
@@ -327,3 +330,8 @@ class LootJob:
                 on_settled=cb,
             ),
         )
+        # Account for a completed race, but never continue on a missing or inactive route.
+        error = getattr(self.port, "route_info", {}).get("error")
+        if error and result.kind == "finished":
+            return Outcome("failed", error, result.state, Fault.HOST, facts=result.facts)
+        return result

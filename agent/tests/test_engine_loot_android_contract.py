@@ -9,7 +9,7 @@ import numpy as np
 
 from ma9_agent.device_port import AndroidContextBridge, CallableDevicePort
 from ma9_agent.engine.evidence import Risk, RiskReport
-from ma9_agent.engine.gallery_timer import can_scroll_gallery
+from ma9_agent.engine.gallery_navigation import can_scroll_gallery
 from ma9_agent.engine.loot_cycle_bridge import (
     make_loot_progress_hook, make_loot_cycle_hooks, format_android_loot_result,
 )
@@ -81,7 +81,7 @@ class LootContractTests(unittest.TestCase):
                   risk=RiskReport(Risk.OFFER, ("4元",)), obs=NS(frame=frame, rows=rows))
         read = lambda *args: []
         self.assertFalse(can_scroll_gallery(seen, read))
-        with patch("ma9_agent.engine.gallery_timer.clipped_day_strip",
+        with patch("ma9_agent.engine.gallery_navigation.clipped_day_strip",
                    return_value=(clipped, (1220, 481, 60, 29), "12天06小时")):
             self.assertTrue(can_scroll_gallery(seen, read))
             self.assertEqual(seen.risk.level, Risk.OFFER)
