@@ -135,6 +135,39 @@ class LootAccountingPathTests(unittest.TestCase):
                 self.assertFalse(result[0])
                 self.assertNotIn(ledger.BOOKED, [e.phase for e in script.rig.ledger.entries.values()])
 
+    def test_uncertain_continue_cannot_erase_a_visible_award_obligation(self):
+        # The page changed despite an unconfirmed gesture. Only race coins arrived.
+        script = self.script((905, 16400), (905, 16800), first_award=dict(passive_blue=28, passive_coins=25000))
+
+        def uncertain(*args):
+            receipt = script.page == "receipt"
+            sent = script.tap(*args)
+            return False if receipt else sent
+
+        script.rig.tap = uncertain
+        result = script.execute()
+        self.assertEqual((script.launches, script.progress), (1, []))
+        self.assertFalse(result[0])
+        self.assertNotIn(ledger.BOOKED, [e.phase for e in script.rig.ledger.entries.values()])
+
+    def test_stable_race_only_wallet_waits_for_the_reward_pack(self):
+        script = self.script((933, 41400), (933, 41800), first_award=dict(passive_blue=28, passive_coins=25000))
+        polls = 0
+
+        def delayed():
+            nonlocal polls
+            if script.page == "loot_hub" and script.launches == 1 and polls < 10:
+                polls += 1
+                facts = dict(blue_tokens=905, coins=16400, nav_node="daily.loot_hub")
+                return Screen("loot_hub", facts, buttons=("比赛#选车", "返回"))
+            return script.screen()
+
+        script.rig.screen = delayed
+        result = script.execute()
+        self.assertTrue(result[0])
+        self.assertEqual(script.rig.ledger.entries[1].facts["after"], [933, 41400])
+        self.assertEqual([p[1:3] for p in script.progress], [(1, 400), (2, 800)])
+
     def test_either_balance_falling_keeps_start_locked_in_final_report(self):
         for wallet in ((904, 16400), (905, 15999)):
             with self.subTest(wallet=wallet):
