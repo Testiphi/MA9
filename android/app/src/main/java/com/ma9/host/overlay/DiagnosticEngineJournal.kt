@@ -6,8 +6,8 @@ import java.io.RandomAccessFile
 
 /** Projects the recent local engine journal into a bounded list of known diagnostic facts. */
 internal object DiagnosticEngineJournal {
-    const val MAX_EVENTS = 80
-    const val MAX_OUTPUT_BYTES = 16 * 1024
+    const val MAX_EVENTS = 560
+    const val MAX_OUTPUT_BYTES = 96 * 1024
     private const val MAX_TAIL_BYTES = 64 * 1024
     private const val MAX_LINE_CHARS = 4096
 
@@ -22,7 +22,7 @@ internal object DiagnosticEngineJournal {
     )
 
     private val eventNames = setOf(
-        "job", "job_end", "state", "page", "relocated", "press", "veto", "hold", "gap",
+        "job", "job_end", "state", "page", "relocated", "press", "veto", "hold", "gap", "stage_result",
         "not_sent", "track", "race", "route_bound", "route_unavailable", "ticket_reconcile", "end", "uncredited", "guarded",
         "recover", "frozen", "exhausted", "account_in_use", "no_picture", "board_unreadable",
         "input_suspended", "input_resumed", "input_suspend_timeout", "campaign_end", "client_restart",
@@ -80,9 +80,16 @@ internal object DiagnosticEngineJournal {
         "effect" to setOf("open", "back", "dismiss", "receive", "claim", "start_race", "select", "continue"),
         "fault" to setOf("client", "input", "spending", "transient", "network", "server", "conflict", "storage",
             "lost", "stuck", "refused", "session", "wallet", "start_unknown", "host", "bug"),
-        "stage" to setOf("run", "account_recheck", "start_recheck"),
+        "stage" to setOf("run", "account_recheck", "start_recheck", "capture", "viewport", "page",
+            "control", "business", "input", "transition"),
         "cause" to setOf("frame_timeout", "projection_unavailable", "geometry_changed", "capture_busy",
-            "ocr_unavailable", "capture_unbound", "unclassified"),
+            "ocr_unavailable", "capture_unbound", "unclassified", "trial_context", "trial_surface",
+            "timer_anchors", "trial_rows", "trial_copy", "trial_geometry", "trial_heading", "trial_alignment",
+            "trial_reread", "trial_changed", "trial_no_body", "wallet_unreadable", "map_conflict",
+            "map_missing", "map_single", "early_hud", "canvas_changed", "no_change", "unknown_page",
+            "ambiguous_page", "risk_blocked", "no_control", "car_conflict", "fuel_unreadable", "ticket_uncertain",
+            "capture_stride", "capture_format", "capture_size", "capture_blank", "capture_stale", "capture_buffer",
+            "suspended", "manual_stop", "pending_start", "return_verified", "result_pending", "result_unverified"),
         "choice" to setOf("ready", "unsure", "empty"),
         "field" to setOf("figures", "score", "tank", "fuel"),
         "risk_band" to setOf("header", "description", "tile_timer", "tile_body", "multiple", "unlocated"),
@@ -95,7 +102,7 @@ internal object DiagnosticEngineJournal {
         "source" to setOf("result", "balance", "visual", "ocr"),
         "verdict" to setOf("sent", "unsure", "hold", "veto"),
         "control" to setOf("选车", "发车", "错失机会", "继续", "返回", "战利品卡片", "战利品入口", "自动领取",
-            "关闭引导", "探索赛事", "票券发车", "赛事入口"),
+            "关闭引导", "探索赛事", "票券发车", "赛事入口", "卡片预览", "预览赛事卡"),
     )
     private val knownFlags = setOf("settled", "verified", "delivered", "done", "takeover",
         "zero_ticket", "race_in_flight", "rechecked", "reused", "playable", "ready", "blue_read", "coins_read",
@@ -137,6 +144,11 @@ internal object DiagnosticEngineJournal {
         }
         if (kind == "picker_step") {
             for (key in listOf("visible", "uncertain", "swipes")) addCounter(fields, key, field(key), 0..1000)
+        }
+        if (kind == "stage_result") {
+            for (key in listOf("capture_ms", "ocr_ms", "elapsed_ms")) addCounter(fields, key, field(key), 0..300_000)
+            for (key in listOf("canvas_width", "canvas_height", "content_left", "content_right",
+                "safe_left", "safe_right", "attempts", "samples")) addCounter(fields, key, field(key), 0..8192)
         }
         if (kind == "choice" && field("choice") == "ready") {
             val fuel = field("fuel") as? Int

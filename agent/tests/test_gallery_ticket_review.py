@@ -66,7 +66,7 @@ class GalleryTicketReviewTests(unittest.TestCase):
         rows = (base.rows[0], row("试驾赛事", (366, 216, 176, 43)), first, last,
                 base.rows[2], row("03天08小时", (398, 483, 114, 26)),
                 row("TECHNIC", (444, 562, 84, 18)), row("进入", (666, 643, 58, 31)))
-        def attempt(more=(), *, change=False):
+        def attempt(more=(), *, change=False, split=False):
             port = host()
             port.read_line = lambda f, roi: [r for r in (first, last) if tuple(r["box"]) == roi]
             port.clock, port.stopping = VirtualClock(), lambda: False
@@ -74,7 +74,10 @@ class GalleryTicketReviewTests(unittest.TestCase):
             port.journal = Mock()
             port.catalog = PageCatalog((PageSpec("daily_gallery", lambda _: PageRead(
                 ("browse",), dict(nav_node="daily.gallery", blue_tokens=30, coins=4000))),))
-            port.read = Mock(side_effect=(rows, rows, (*rows, *more)))
+            final = list(rows)
+            if split:
+                final[1] = row("：试驾赛事", (348, 216, 194, 43))
+            port.read = Mock(side_effect=(rows, rows, (*final, *more)))
             changed = base.frame.copy()
             if change:
                 changed[537:614, 231:342] = (10, 43, 226)
@@ -91,6 +94,7 @@ class GalleryTicketReviewTests(unittest.TestCase):
                 port.tap.assert_called_once_with(286, 575)
             return outcome
         self.assertTrue(attempt())
+        self.assertTrue(attempt(split=True))
         self.assertFalse(attempt(change=True))
         for word in ("确认", "取消", "立即购买", "充值", "广告", "¥1", "关闭", "继续"):
             self.assertFalse(attempt((row(word, (240, 550, 94, 31), .05),)), word)

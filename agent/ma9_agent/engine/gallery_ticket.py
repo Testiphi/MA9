@@ -180,28 +180,34 @@ def _trial_intro_proof(host, seen, *, body_x=None):
     """Prove the exact noninteractive copy and inspect the entire proposed gesture area."""
     obs = seen.obs
     frame, rows = obs.frame, obs.rows
+    def reject(cause):
+        if callable(getattr(host, "journal", None)):
+            host.journal("stage_result", stage="control", page="daily_gallery", method="full_ocr",
+                         cause=cause, confirmed=False)
+        return None
+
     if (seen.page != "daily_gallery" or seen.facts.get("nav_node") != "daily.gallery"
             or seen.facts.get("guide") or seen.risk.level != Risk.OFFER
             or sorted(seen.risk.words) != ["蓝币", "购买"] or not balance_of(seen.facts)
             or not obs.complete or obs.ocr_reused or obs.reused_from is not None or frame is None
             or not callable(getattr(host, "read_line", None)) or not getattr(host, "root", None)):
-        return None
+        return reject("wallet_unreadable" if not balance_of(seen.facts) else "trial_context")
     layout = action_layout(frame)
     if (not layout or not _clear_lane(obs, layout, body_x=body_x) or event_menu_warning(frame, rows)
             or dialog_conflict(rows, frame) or not gallery_ticket(frame, image_folder(host.root) / "daily_events")
             or re.search(r"费用|再抽|续费|订阅|付费|售价|包月|USD|EUR|CNY|继续|关闭|广告|[¥￥$£€]", obs.text)):
-        return None
+        return reject("trial_surface")
     centers = tuple(sorted(timed_centers(frame)))
     if len(centers) < 3:
-        return None
+        return reject("timer_anchors")
     clues = [r for r in rows if re.search("蓝币|购买", compact(r.get("text")))]
     if len(clues) != 2 or any(len(r.get("box") or ()) != 4 or confidence(r) < .97 for r in clues):
-        return None
+        return reject("trial_rows")
     clues.sort(key=lambda r: r["box"][1])
     texts = [compact(r.get("text")) for r in clues]
     if ("".join(texts) not in (_TRIAL_INTRO, _TRIAL_INTRO+"。", _TRIAL_INTRO+".")
             or assess_risk(rows, frame, explained=clues).level != Risk.CLEAR):
-        return None
+        return reject("trial_copy")
     x, y, w, h = clues[0]["box"]
     a, b, width, height = clues[1]["box"]
     left = layout.x_to_canvas(84, "left")
@@ -209,26 +215,28 @@ def _trial_intro_proof(host, seen, *, body_x=None):
             or not .65*h <= b-y <= 1.45*h or abs(a-x) > 12 or abs(x-left) > 30
             or not 14*h <= w <= 28*h or not 3*h <= width <= 14*h
             or not layout.y_to_canvas(220, "center") <= y < b+height <= layout.y_to_canvas(420, "center")):
-        return None
+        return reject("trial_geometry")
     title = only(r for r in rows if compact(r.get("text")).endswith("试驾赛事")
                  and confidence(r) >= .9 and len(r.get("box") or ()) == 4)
     featured = only(r for r in rows if compact(r.get("text")) == "精选奖励"
                     and confidence(r) >= .9 and len(r.get("box") or ()) == 4)
     if not title or not featured:
-        return None
+        return reject("trial_heading")
     tx, ty, tw, th = title["box"]
     fx, fy, fw, fh = featured["box"]
     if (not x-24 <= tx < tx+tw <= x+w+30 or not .9*h <= y-ty <= 3*h
             or not 20 <= th <= 60 or fx <= x+w or abs(fy-ty) > 3*h or not 16 <= fh <= 52):
-        return None
+        return reject("trial_alignment")
     overlay = capture_overlay(frame)
     for r, text in zip(clues, texts):
         l, t, rw, rh = roi = tuple(r["box"])
         if (not 0 <= l < l+rw <= frame.shape[1] or not 0 <= t < t+rh <= frame.shape[0]
                 or overlay and l < overlay[2] and l+rw > overlay[0] and t < overlay[3] and t+rh > overlay[1]
                 or not _line(frame, host.read_line, roi, text)):
-            return None
-    return balance_of(seen.facts), tuple(texts), (x, y, a, b, tx, ty, fx, fy, *centers)
+            return reject("trial_reread")
+    # The title is a suffix. A preceding Latin word may join or split off on a new
+    # capture. Its right edge still locates the same final glyph independently.
+    return balance_of(seen.facts), tuple(texts), (x, y, a, b, tx+tw, ty, fx, fy, *centers)
 
 
 def _review_trial_intro(host, seen):

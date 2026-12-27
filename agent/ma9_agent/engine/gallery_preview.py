@@ -90,6 +90,8 @@ def _loot_proof(host, seen, visited):
         intro = _trial_intro_proof(host, seen, body_x=x)
         if intro:
             return (x, y), tile.copy(), timer.text, intro
+    host.journal("stage_result", stage="control", page="daily_gallery", method="visual",
+                 cause="trial_no_body", confirmed=False)
     return None
 
 
@@ -127,6 +129,8 @@ def _preview(host, initial, visited, inspect):
                 or any(abs(a-b) > 4 for a, b in zip(proof[2], intro[2]))
                 or max(abs(a-b) for a, b in zip(point, pt)) > 3
                 or art.shape != tile.shape or cv2.absdiff(art, tile).mean() >= 6):
+            host.journal("stage_result", stage="control", page="daily_gallery",
+                         cause="trial_changed", confirmed=False)
             return None
         explained = tuple(r for r in obs.rows if "蓝币" in r.get("text", "") or "购买" in r.get("text", ""))
         if len(explained) != 2:

@@ -228,6 +228,31 @@ class DiagnosticBundlePackagerTest {
     }
 
     @Test
+    fun stageReportKeepsOnlyKnownEvidenceAndRejectsPrivateValues() {
+        val dir = Files.createTempDirectory("ma9-stage").toFile()
+        try {
+            val engine = File(dir, "debug/engine").apply { mkdirs() }
+            File(engine, "journal.jsonl").writeText("page\ncontrol\n")
+            val report = DiagnosticEngineJournal.collect(dir, canvas) { line ->
+                val fields = mapOf(
+                    "event" to "stage_result", "stage" to line, "page" to "daily_gallery",
+                    "cause" to if (line == "page") "private-user" else "trial_changed",
+                    "confirmed" to false, "elapsed_ms" to 78, "samples" to -10, "attempts" to 9000,
+                    "words" to "private-user", "blue_tokens" to 999999, "payload" to "private-user",
+                )
+                fields::get
+            }
+            assertTrue(report.contains("trial_changed"))
+            assertTrue(report.contains("\"elapsed_ms\":78"))
+            for (word in listOf("private-user", "999999", "samples", "attempts", "payload", "words")) {
+                assertFalse(report.contains(word))
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun engineJournalKeepsNewestRowsWithinInputAndOutputCaps() {
         val dir = Files.createTempDirectory("ma9-engine-journal-cap").toFile()
         try {
