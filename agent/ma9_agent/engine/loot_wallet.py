@@ -11,6 +11,7 @@ from ..ocr_regions import verified_lines
 from ..screen_risk import SPEND
 from ..viewport import capture_overlay, layout_of_frame
 from .evidence import Observation, Risk, assess_risk
+from .wallet_digits import verify_digits
 
 
 def _amounts(obs, roi):
@@ -77,6 +78,24 @@ def hub_wallet(obs: Observation, wallet: dict, read_line, *, visible: bool) -> d
     if not visible:  # Includes a trade-coin notice still covering the bottom of the hub.
         return dict(blue_tokens=None, coins=None)
     return verified_wallet(obs, wallet, read_line)
+
+
+def _wallet_proofs(_obs):
+    return {}
+
+
+def page_wallet(obs: Observation, wallet: dict, read_line=None, *, visible=True) -> dict:
+    """One accounting read per observation, shared by overlapping menu and page readers."""
+    if not visible:
+        return dict(blue_tokens=None, coins=None)
+    proofs = obs.once(_wallet_proofs)
+    key = (read_line, wallet.get("blue_tokens"), wallet.get("coins"))
+    if key not in proofs:
+        checked = verified_wallet(obs, wallet, read_line)
+        if any(checked.get(k) is not None for k in ("blue_tokens", "coins")):
+            checked = verify_digits(obs, checked, read_line)
+        proofs[key] = checked
+    return dict(proofs[key])
 
 
 def verified_wallet(obs: Observation, wallet: dict, read_line) -> dict:

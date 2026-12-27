@@ -23,6 +23,7 @@ from ..td_hud_reader import is_race_hud_alive
 from ..track_recognizer import detect_mp_match_phase, mp_navigation_blocked
 from ..viewport import layout_of_frame
 from .evidence import Control, Observation, PageRead, PageSpec
+from .loot_wallet import page_wallet
 from .overlay_pages import (
     OVERLAY_PAGES,
     _icon,
@@ -169,7 +170,7 @@ def _daily_explore_control(obs: Observation, root: Path | None, active: str | No
     return {}
 
 
-def home(obs: Observation, root: Path | None = None):
+def home(obs: Observation, root: Path | None = None, *, read_line=None):
     mp_tab = obs.word({"多人", "多人游戏", "MULTIPLAYER"}, (640, 605, 908, 720), anchor="center", v_anchor="bottom")
     if not mp_tab or obs.once(_tabs) < 3:
         return None
@@ -184,10 +185,10 @@ def home(obs: Observation, root: Path | None = None):
         controls.pop("多人", None)
     controls.update(_daily_explore_control(obs, root, active))
     ident: tuple = ("cards", active) if mp_cards_open else ((active,) if active else ())
-    return PageRead(ident, dict(obs.once(_wallet), active_tab=active), controls)
+    return PageRead(ident, dict(page_wallet(obs, obs.once(_wallet), read_line), active_tab=active), controls)
 
 
-def menu(obs: Observation, root: Path | None = None):
+def menu(obs: Observation, root: Path | None = None, *, read_line=None):
     from .nav.pages import classify_menu_subpage
 
     controls = {**_back(obs), **_home(obs, root)}
@@ -196,7 +197,8 @@ def menu(obs: Observation, root: Path | None = None):
     sub = classify_menu_subpage(obs)
     plain = () if PRICE_OR_CONFIRMATION.search(obs.text) else tuple(
         r for r in obs.rows if _SHOP.search(text := compact(r.get("text"))) and not re.search("[¥￥$€£]", text))
-    return PageRead(("menu", sub), dict(obs.once(_wallet), subpage=sub, nav_node=sub), controls, plain)
+    return PageRead(("menu", sub), dict(page_wallet(obs, obs.once(_wallet), read_line),
+                                        subpage=sub, nav_node=sub), controls, plain)
 
 
 def _phase(obs: Observation) -> str:
@@ -564,10 +566,10 @@ COMMON_BASE_PAGES: tuple[PageSpec, ...] = (
 def build_common_page_pack(root: Path | None = None, read_line=None) -> PagePack:
     """Common navigation, race, settlement, free-reward, and global overlay pages."""
     base = tuple(
-        PageSpec("home", partial(home, root=root), covers=frozenset({"menu"}), rotating=True)
-        if (root is not None and spec.name == "home")
-        else PageSpec("menu", partial(menu, root=root), rotating=True)
-        if (root is not None and spec.name == "menu")
+        PageSpec("home", partial(home, root=root, read_line=read_line), covers=frozenset({"menu"}), rotating=True)
+        if (spec.name == "home" and (root is not None or read_line is not None))
+        else PageSpec("menu", partial(menu, root=root, read_line=read_line), rotating=True)
+        if (spec.name == "menu" and (root is not None or read_line is not None))
         else PageSpec("rewards", partial(rewards, read_line=read_line), covers=frozenset({"solo_result"}), rotating=True)
         if (read_line is not None and spec.name == "rewards")
         else PageSpec("offer", partial(offer, read_line=read_line), covers=frozenset({"solo_result"}), rotating=True)

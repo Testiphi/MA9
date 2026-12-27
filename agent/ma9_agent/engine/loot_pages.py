@@ -35,7 +35,7 @@ from ..screen_risk import PRICE_OR_CONFIRMATION, SPEND, auto_claim_footnote_rows
 from ..viewport import layout_of_frame
 from .common_pages import RIGHT_BOTTOM, _back, _home, _icon, _result, _tabs, _wallet
 from .evidence import Control, Observation, PageRead, PageSpec, Risk, assess_risk
-from .loot_wallet import hub_wallet
+from .loot_wallet import page_wallet
 from .page_pack import PagePack
 from .resource_pack import ResourceResolver
 
@@ -241,7 +241,8 @@ def daily_gallery(obs: Observation, *, root: Path | None = None, data_root: Path
     if _is_dimmed_claim_guide(obs, images, layout):
         pt = layout.point_to_canvas((410, 192), "center", v_anchor="center")
         controls["关闭引导"] = _icon("关闭", pt, (56, 36))
-        return PageRead(("guide",), dict(obs.once(_wallet), nav_node="daily.gallery", guide=True), controls)
+        return PageRead(("guide",), dict(page_wallet(obs, obs.once(_wallet), read_line),
+                                         nav_node="daily.gallery", guide=True), controls)
 
     if not controls:
         return None
@@ -286,7 +287,7 @@ def daily_gallery(obs: Observation, *, root: Path | None = None, data_root: Path
             controls["战利品卡片"] = _icon("每日车辆战利品", tile_pt, (110, 90))
 
     facts = dict(
-        obs.once(_wallet),
+        page_wallet(obs, obs.once(_wallet), read_line),
         nav_node="daily.gallery",
         loot_selected=loot_selected,
         has_loot_tile=("战利品卡片" in controls),
@@ -390,7 +391,7 @@ def loot_hub(obs: Observation, *, root: Path | None = None, data_root: Path | No
         return None
     return PageRead(
         ("loot_hub", play is not None, auto_claim is not None),
-        dict(hub_wallet(obs, obs.once(_wallet), read_line, visible=play is not None or auto_claim is not None),
+        dict(page_wallet(obs, obs.once(_wallet), read_line, visible=play is not None or auto_claim is not None),
              nav_node="daily.loot_hub", ready=(play is not None), auto_claim=(auto_claim is not None)),
         controls,
         explained,
@@ -412,7 +413,8 @@ def _has_trial_shields(frame) -> bool:
     return all(float((frame[83:124, x - 15:x + 15, 2] > 110).mean()) > 0.06 for x in centers)
 
 
-def loot_garage(obs: Observation, *, root: Path | None = None, data_root: Path | None = None) -> PageRead | None:
+def loot_garage(obs: Observation, *, root: Path | None = None, data_root: Path | None = None,
+                read_line=None) -> PageRead | None:
     """Daily Car Loot 2-row horizontal vehicle selection carousel."""
     if (obs.frame is None or obs.once(_tabs) >= 3 or "TOUCHDRIVE" in obs.text
             or "车辆选择" not in obs.text or "周末对决" in obs.text):
@@ -431,7 +433,8 @@ def loot_garage(obs: Observation, *, root: Path | None = None, data_root: Path |
     if not controls:
         return None
     explained = tuple(_removed_rows(obs.rows, garage_logo_rows(list(obs.rows), obs.frame)))
-    return PageRead(("loot_garage",), dict(obs.once(_wallet), nav_node="loot.garage"), controls, explained)
+    return PageRead(("loot_garage",), dict(page_wallet(obs, obs.once(_wallet), read_line), nav_node="loot.garage"),
+                    controls, explained)
 
 
 def build_daily_loot_page_pack(root: Path | None = None, read_line=None, *,
@@ -452,7 +455,7 @@ def build_daily_loot_page_pack(root: Path | None = None, read_line=None, *,
         ),
         PageSpec(
             "loot_garage",
-            partial(loot_garage, root=root, data_root=data_root),
+            partial(loot_garage, root=root, data_root=data_root, read_line=read_line),
             covers=frozenset({"menu"}),
             rotating=True,
         ),
