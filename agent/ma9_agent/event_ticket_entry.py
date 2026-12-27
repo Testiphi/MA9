@@ -130,6 +130,11 @@ def _fraction_crop(frame, icon, plus, tickets):
     if not (numerator[0]+numerator[2] < slash[0] < one[0] < zero[0]
             and one[2] < .8*zero[2] and one[0]+one[2] < zero[0]):
         return None
+    # A one-digit meter contracts between the ticket and slash. A dark
+    # occluder hiding either half of "10" leaves a whole extra digit slot.
+    middle = numerator[0] + numerator[2]/2
+    if middle > 2*zero[2] or slash[0]-middle > 1.5*zero[2]:
+        return None
 
     def glyph(mask, box):
         x, y, w, h, _ = box
@@ -144,7 +149,7 @@ def _fraction_crop(frame, icon, plus, tickets):
     y = top + min(box[1] for box in (numerator, *suffix))
     end = left + zero[0] + zero[2]
     base = top + max(box[1]+box[3] for box in (numerator, *suffix))
-    if not 2 <= px-end <= ph or not 0 <= x-left <= 1.8*ph:
+    if not 2 <= px-end <= ph:
         return None
     return x, y, end-x, base-y
 

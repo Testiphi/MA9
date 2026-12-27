@@ -86,6 +86,18 @@ class TicketEntryTests(TestCase):
         rows[1]["text"] = "0/10+"
         self.assertIsNone(probe(frame, rows))
 
+    def test_fully_occluded_digit_of_a_full_meter_does_not_become_a_low_meter(self):
+        for detail in (False, True):
+            for count, start, stop in ((0, 94, 112), (1, 112, 132)):
+                with self.subTest(detail=detail, count=count):
+                    frame, rows, (cx, cy) = fixture(10, detail=detail)
+                    # No OS overlay metadata. The cover has exactly the black bar's colour.
+                    frame[cy-16:cy+15, cx-193+start:cx-193+stop] = 0
+                    rows[1]["text"] = f"{count}/10+"
+                    local = Mock(side_effect=lambda _, roi: [word(f"{count}/10", roi)])
+                    self.assertIsNone(probe(frame, rows, count, read_line=local))
+                    local.assert_not_called()
+
     def test_only_same_frame_strong_fraction_can_restore_an_omitted_l1_meter(self):
         frame, rows, point = fixture(0)
         labels = rows[:1] + rows[2:]
