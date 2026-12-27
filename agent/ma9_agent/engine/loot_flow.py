@@ -17,7 +17,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Protocol
 
-from .car_picker import PickerResult, PickerStatus
+from .car_picker import PickerResult, PickerStatus, canonical_car_key
 from .chart import Budget, Chart, Engine, Fail, Finish, Go, Interrupt, Outcome, Press, Run, State, Wait
 from .evidence import Car
 from .gateway import Effect, Gateway, Stopped
@@ -156,7 +156,10 @@ def choose_loot(run: Run) -> Any:
     score = picked.car.score if picked.car is not None else (
         picked.candidate.score if picked.candidate is not None else None
     )
-    run.log("choice", choice=picked.status.value, reason=picked.reason, score=score)
+    model = canonical_car_key(picked.facts.get("vehicle_title") or picked.facts.get("vehicle_id"))
+    run.log("choice", choice=picked.status.value, reason=picked.reason, score=score,
+            model=model if model in ("ktm", "leaf", "ds", "zl1") else "other",
+            fuel=picked.car.fuel if picked.car else None, capacity=picked.car.tank if picked.car else None)
     if picked.status is PickerStatus.READY:
         return Go("launch")
     if picked.status is PickerStatus.EMPTY:

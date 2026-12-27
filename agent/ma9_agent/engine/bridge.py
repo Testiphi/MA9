@@ -162,6 +162,11 @@ class _StatusMirror:
         if ev == "job":
             self.job_name = str(row.get("name") or self.job_name)
             self.phase = "begin"
+        elif ev == "choice" and self.job_name == "daily.loot" and row.get("choice") == "ready":
+            fuel, cap = row.get("fuel"), row.get("capacity")
+            if type(fuel) is int and type(cap) is int and 0 < fuel <= cap <= 12:
+                name = {"ktm": "KTM", "leaf": "LEAF RC", "ds": "DS", "zl1": "ZL1"}.get(row.get("model"), "车辆")
+                self.log(f"已选 {name}，油量 {fuel}/{cap}，正在核对发车条件")
         elif ev == "recover":
             _, message = stop_message(row.get("reason"))
             action = {"retry": "再次确认画面", "restart": "重新打开游戏", "park": "等待后重查",

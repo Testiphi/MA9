@@ -116,6 +116,9 @@ class PureLootCarPolicyTests(unittest.TestCase):
         s0 = ScanSummary(0, True, False, False, 0, seen_ids=("leaf",), fuelled_seen_ids=("leaf",))
         act, target, reason = policy.decide((leaf,), s0)
         self.assertEqual((act, target, reason), (PolicyAction.PICK, leaf, "priority:leaf"))
+        # Once a fresh scan proves natural recovery, the earlier empty tank is no longer decisive.
+        restored = _cand("ktm", fuel=1)
+        self.assertEqual(policy.decide((leaf, restored), s0)[1], restored)
 
         # Explicit slot_order picks the first eligible requested slot.
         slot_policy = LootCarPolicy(slot_order=(3, 1))
@@ -157,6 +160,24 @@ class PureLootCarPolicyTests(unittest.TestCase):
         self.assertEqual(read(2, (zl1, dry, leaf))[1], zl1)
         self.assertEqual(read(2, (replace(zl1, fuel=0), dry, leaf, _cand("later")))[0], PolicyAction.SCROLL_PREV)
         self.assertEqual(read(3, (first, ktm), True)[1], first)
+
+    def test_fuel_rotation_rechecks_each_round_without_predicting_refill_times(self):
+        policy = LootCarPolicy(drained_ids=frozenset({"ktm", "leaf"}))
+        keys = ("ktm", "leaf", "ds", "zl1", "lancer")
+        for fuel, expected in (((0, 0, 1, 2, 3), "ds"), ((0, 0, 0, 2, 3), "zl1"),
+                               ((0, 0, 0, 0, 3), "lancer"), ((0, 1, 1, 2, 3), "leaf"),
+                               ((1, 1, 1, 2, 3), "ktm"), ((0, 0, 0, 0, 0), None)):
+            cards = tuple(_cand(k, fuel=n, playable=n > 0) for k, n in zip(keys, fuel))
+            summary = ScanSummary(0, True, True, True, 0, keys, candidates_seen=cards)
+            action, picked, _ = policy.decide(cards, summary)
+            self.assertEqual(picked and picked.vehicle_id, expected)
+            self.assertEqual(action, PolicyAction.PICK if expected else PolicyAction.EMPTY)
+        car = _cand("ds", fuel=2)
+        self.assertFalse(policy.matches_recheck(car, replace(car, fuel=1)))
+        self.assertTrue(policy.matches_recheck(car, replace(car, fuel=3)))
+        self.assertIsNone(policy.detail_facts(car, Car(None, car.score, 6, 1)))
+        self.assertIsNone(policy.detail_facts(car, Car(None, car.score, 7, 2)))
+        self.assertIsNotNone(policy.detail_facts(car, Car(None, car.score, 6, 3)))
 
     def test_strict_empty_invariant_forbids_empty_on_uncertain_or_unended_scan(self):
         policy = LootCarPolicy()

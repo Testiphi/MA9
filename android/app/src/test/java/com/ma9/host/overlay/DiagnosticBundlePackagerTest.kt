@@ -135,6 +135,8 @@ class DiagnosticBundlePackagerTest {
                 "scan" to mapOf("event" to "picker_step", "visible" to 0, "uncertain" to 123456,
                     "action" to "unsure", "reason" to "garage_cards_unreadable", "swept" to true),
                 "end" to mapOf("event" to "loot_report", "result" to "missing", "unknown_coin_rounds" to 1),
+                "picked" to mapOf("event" to "choice", "choice" to "ready", "model" to "private", "fuel" to 2, "capacity" to 6),
+                "invalid" to mapOf("event" to "choice", "choice" to "ready", "fuel" to 3, "capacity" to 2),
             )
             File(engine, "journal.jsonl").writeText(inputs.keys.joinToString("\n", postfix = "\n"))
             val report = DiagnosticEngineJournal.collect(dir, canvas) { line -> inputs.getValue(line)::get }
@@ -143,6 +145,8 @@ class DiagnosticBundlePackagerTest {
                 assertTrue(report.contains(expected))
             }
             for (secret in listOf("1728000001", "private", "NaN", "123456")) assertFalse(report.contains(secret))
+            assertTrue(report.contains("\"fuel\":2,\"capacity\":6"))
+            assertFalse(report.contains("\"fuel\":3"))
         } finally {
             dir.deleteRecursively()
         }

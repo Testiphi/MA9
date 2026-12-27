@@ -157,6 +157,8 @@ class LootHost:
         return picked
 
     def on_settled(self, out_facts: Mapping[str, Any]) -> None:
+        # The skipped ad applies only to this selection. A new round can see naturally restored fuel.
+        self._fuel_skipped.clear()
         detail = out_facts.get("detail") or {}
         before, after = out_facts.get("before"), out_facts.get("after")
         if before is not None and after is not None:

@@ -131,6 +131,14 @@ internal object DiagnosticEngineJournal {
         if (kind == "picker_step") {
             for (key in listOf("visible", "uncertain", "swipes")) addCounter(fields, key, field(key), 0..1000)
         }
+        if (kind == "choice" && field("choice") == "ready") {
+            val fuel = field("fuel") as? Int
+            val capacity = field("capacity") as? Int
+            if (capacity != null && capacity in 1..12 && fuel != null && fuel in 1..capacity) {
+                fields += "\"fuel\":$fuel"
+                fields += "\"capacity\":$capacity"
+            }
+        }
         if (kind in setOf("race", "route_unavailable", "uncredited", "choice", "picker_step", "client_restart", "gallery_blocked")) {
             val reason = field("reason") as? String
             val choices = when (kind) {

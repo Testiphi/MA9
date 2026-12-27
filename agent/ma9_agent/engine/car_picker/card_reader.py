@@ -348,12 +348,8 @@ class CardReader:
             4 if key == "leaf" else 3 if key in ("ktm", "zl1", "ds") else None
         )
         max_score = info.get("maximum") if info else None
-        dy_b0, dy_b1 = round(95 * scale), round(128 * scale)
-        dx_b0, dx_b1 = round(390 * scale), round(291 * scale)
-        if cy + dy_b1 > fh or cx - dx_b1 > fw or cx - dx_b0 < 0:
+        if cy + round(128 * scale) > fh or cx > fw or cx - round(390 * scale) < 0:
             return None
-        badge = frame[cy + dy_b0:cy + dy_b1, cx - dx_b0:cx - dx_b1]
-        has_fuel_badge = cv2.countNonZero(cv2.inRange(badge, (0, 175, 120), (130, 255, 245))) >= 120
         box = (max(0, cx - round(384 * scale)), max(0, cy - round(95 * scale)), round(454 * scale), round(227 * scale))
         stars = _count_card_stars(frame, box, max_stars)
         tap_pt = (cx - round(200 * scale), cy)
@@ -362,19 +358,13 @@ class CardReader:
             return CarCandidate(vid, title, None, max_score, 0, None, stars, max_stars, tap_pt, box,
                                 playable=False, uncertain=False, reason="locked_or_upgrade")
         score, conflict = _read_card_score(ev, box, max_score, read_num)
-        if has_fuel_badge:
-            return CarCandidate(vid, title, score, max_score, 1, None, stars, max_stars, tap_pt, box,
-                                playable=not conflict, uncertain=conflict,
-                                reason="score_conflict" if conflict else "template_ready")
-        # Without green fuel badge, verify explicit 0/cap before calling it empty vs uncertain.
-        fuel_area = card_region(box, 6, 177, 110, 226)
-        parsed = {_parse_fuel(t) for t, _, _ in words_in(ev, fuel_area, 0.70)} - {None}
-        only_fuel = only(parsed)
-        if only_fuel is not None and only_fuel[0] == 0:
-            return CarCandidate(vid, title, score, max_score, 0, only_fuel[1], stars, max_stars, tap_pt, box,
-                                playable=False, uncertain=False, reason="no_fuel")
-        return CarCandidate(vid, title, score, max_score, None, None, stars, max_stars, tap_pt, box,
-                            playable=False, uncertain=True, reason="fuel_unverified")
+        pair, fuel_bad = _read_card_fuel(ev, frame, box, read_num)
+        if conflict or fuel_bad or pair is None:
+            return CarCandidate(vid, title, score, max_score, None, None, stars, max_stars, tap_pt, box,
+                                playable=False, uncertain=True, reason="score_conflict" if conflict else "fuel_unverified")
+        fuel, cap = pair
+        return CarCandidate(vid, title, score, max_score, fuel, cap, stars, max_stars, tap_pt, box,
+                            playable=fuel > 0, uncertain=False, reason="ready" if fuel else "no_fuel")
 
     def read_visible(
         self,

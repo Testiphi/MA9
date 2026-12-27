@@ -58,7 +58,7 @@ class Journal:
                 stream.write(line + "\n")
         except OSError:
             pass
-        if self.log and event in ("job", "job_end", "recover", "idle", "campaign_end", "relocated", "veto",
+        if self.log and event in ("job", "job_end", "recover", "idle", "campaign_end", "relocated", "veto", "choice",
                                   "uncredited", "guarded", "input_suspended", "input_resumed", "input_suspend_timeout"):
             self.log(line)
 

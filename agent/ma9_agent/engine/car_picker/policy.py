@@ -98,10 +98,12 @@ class LootCarPolicy:
 
     def matches_recheck(self, target: CarCandidate, fresh: CarCandidate) -> bool:
         return (self.is_eligible(fresh) and bool(candidate_keys(target) & candidate_keys(fresh))
+                and target.capacity == fresh.capacity and target.fuel <= fresh.fuel
                 and fresh.score == target.score and fresh.max_score == target.max_score)
 
     def detail_facts(self, candidate, car):
-        if not self.is_eligible(candidate) or (car.score is not None and car.score != candidate.score):
+        if (not self.is_eligible(candidate) or (car.score is not None and car.score != candidate.score)
+                or type(car.fuel) is not int or car.fuel < candidate.fuel or car.tank != candidate.capacity):
             return None
         return {"full_stars": True, "max_score": candidate.max_score}
 
@@ -129,8 +131,8 @@ class LootCarPolicy:
             return PolicyAction.UNSURE, None, "max_swipes_exceeded"
         return PolicyAction.SCROLL_NEXT, None, "seek_slot"
 
-    def _ordered_targets(self) -> tuple[str, ...]:
-        drained = {canonical_car_key(k) for k in self.drained_ids}
+    def _ordered_targets(self, refuelled: set[str]) -> tuple[str, ...]:
+        drained = {canonical_car_key(k) for k in self.drained_ids} - refuelled
         norm = [canonical_car_key(k) for k in self.priority_ids if canonical_car_key(k)]
         fresh = [k for k in norm if k not in drained]
         tail = [k for k in norm if k in drained]
@@ -145,7 +147,8 @@ class LootCarPolicy:
             return self._decide_by_slots(visible, summary)
 
         eligible_visible = [c for c in visible if self.is_eligible(c)]
-        targets = self._ordered_targets()
+        targets = self._ordered_targets({key for car in eligible_visible for key in candidate_keys(car)}
+                                        | {canonical_car_key(key) for key in summary.fuelled_seen_ids})
         if not targets:
             if eligible_visible:
                 return PolicyAction.PICK, eligible_visible[0], "first_eligible"
