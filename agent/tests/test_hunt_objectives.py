@@ -60,6 +60,68 @@ class Strip:
 
 
 class HuntObjectiveTests(unittest.TestCase):
+    @staticmethod
+    def fraction_reader(*values):
+        results = iter(values)
+
+        def read(frame, roi):
+            text = next(results)
+            if not text:
+                return []
+            return [dict(text=text, box=list(roi), confidence=.998)]
+
+        return Mock(side_effect=read)
+
+    def test_blueprint_progress_requires_the_printed_fraction_through_completion(self):
+        for done in range(9):
+            with self.subTest(done=done):
+                strip = Strip()
+                text = f"{done}/8"
+                tone = "blue" if done == 0 else "complete" if done == 8 else "green"
+                raw = ("0" if tone == "green" else "V" if done == 8 else "") + text
+                strip.add("使用DODGE VIPER ACR打破34秒纪录", counter=raw, tone=tone)
+                if tone == "green":
+                    strip.rows[-2]["confidence"] = .79
+                line = self.fraction_reader(text, text)
+                card = strip.read(read_line=line).cards[0]
+                self.assertEqual((card.done, card.total, card.met), (done, 8, done == 8))
+                if tone == "green":
+                    boxes = {call.args[1] for call in line.call_args_list}
+                    self.assertEqual(len(boxes), 2)
+                    for x, y, w, h in boxes:
+                        self.assertGreater(x, card.box[0] + .45 * card.box[2])
+                        self.assertLess(x + w, card.box[0] + .61 * card.box[2])
+                else:
+                    line.assert_not_called()
+
+    def test_green_repeat_arrow_is_not_a_digit_or_an_earned_pack(self):
+        for width, height, inset in ((1280, 720, 0), (1600, 720, 78), (1280, 800, 0), (1280, 960, 0)):
+            with self.subTest(width=width, height=height):
+                s = Strip(width, height, inset)
+                s.add("使用FERRARI ROMA打破00:31.750纪录", counter="53/8", tone="green")
+                s.add("打破比赛用时纪录：35秒", "寻车赛事包", None, "green")
+                reader = self.fraction_reader("3/8", "3/8")
+                progress, pack = s.read(read_line=reader).cards
+                self.assertEqual((progress.done, progress.total, progress.met), (3, 8, False))
+                self.assertEqual((pack.done, pack.total, pack.met), (None, None, True))
+                self.assertEqual(reader.call_count, 2)
+
+    def test_green_unreadable_or_contradictory_counts_are_not_inferred(self):
+        for raw, first, second in (
+            ("01/8", "0/7", "0/7"), ("01/8", "1/8", "1/7"), ("01/8", "2/8", "2/8"),
+            ("0/7", "1/8", "1/8"), ("1/7", "1/8", "1/8"), ("01/8", "01/8", "01/8"),
+            ("1/8", "8/8", "8/8"), ("8/8", "8/8", "8/8"), ("9/8", "9/8", "9/8"),
+            ("21/50", "1/50", "1/50"), ("1/8", "", "1/8"), ("1/8", "1/8", "费用1/8"),
+        ):
+            with self.subTest(raw=raw, readings=(first, second)):
+                strip = Strip()
+                strip.add("使用FERRARI ROMA打破00:31.750纪录", counter=raw, tone="green")
+                card = strip.read(read_line=self.fraction_reader(first, second)).cards[0]
+                self.assertEqual((card.done, card.total, card.met), (None, None, None))
+        strip = Strip()
+        strip.add("完成比赛", counter="01/8", tone="green")
+        self.assertIsNone(strip.read().cards[0].done)
+
     def test_multiple_vehicles_two_line_thresholds_and_independent_progress(self):
         s = Strip()
         s.add("使用FERRARI R0MA打破00:31.750|纪录", counter=":0/8")

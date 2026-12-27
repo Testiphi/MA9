@@ -5,6 +5,7 @@ from dataclasses import dataclass, replace
 import re
 
 from .. import daily_event_screen as screen
+from ..ocr_regions import verified_lines
 from ..screen_risk import PRICE_OR_CONFIRMATION, SPEND, auto_claim_footnote_rows
 from ..viewport import action_layout
 from .daily_condition_parser import clock_to_ms, normalize_clock, parse_daily_counter, read_header_text
@@ -179,8 +180,55 @@ def _reward(frame, rows, panel, read_part):
     return found.pop() if len(found) == 1 else "unknown"
 
 
+def _green_counter(frame, rows, panel: Panel, read_line):
+    """The last run earned a finite reward, but the card has not inverted to complete.
+
+    Keep the rotating arrow out of both number crops. Its OCR glyph can look
+    like an extra leading digit. Only a matching visible fraction can prove it.
+    """
+    field = panel.rect(.34, .617, .66, .757)
+    printed = set()
+    for _, _, text in screen.region(list(rows), field, 0):
+        if SPEND.search(text.upper()) or PRICE_OR_CONFIRMATION.search(text):
+            return None
+        if re.search(r"[0-9/]", text):
+            if not _COUNTER.fullmatch(text):
+                return None
+            printed.add(text)
+    if not callable(read_line):
+        strong = screen.region(list(rows), field, .97)
+        if len(strong) != 1:
+            return None
+        value = strong[0][2]
+    else:
+        crops = []
+        for bounds in ((.454, .654, .601, .738), (.458, .662, .600, .730)):
+            x, y, r, b = panel.rect(*bounds)
+            crops.append((x, y, r - x, b - y))
+        readings = verified_lines(lambda roi: read_line(frame, roi), crops)
+        if not readings or readings[0] != readings[1]:
+            return None
+        value = readings[0]
+    if not re.fullmatch(r"[1-9]\d{0,2}/[1-9]\d{0,2}", value):
+        return None
+    done, total = map(int, value.split("/"))
+    if done >= total:
+        return None
+    for text in printed:
+        if text == value:
+            continue
+        if text[0] not in ":/02356" or text[1:] != value:
+            return None
+        # An ordinary, valid but different numerator may not be shortened.
+        if text[0] in "2356" and int(text.split("/")[0]) <= total:
+            return None
+    return done, total
+
+
 def _counter(frame, rows, panel, tone, read_line, read_part):
     """Only a supported fraction on a matching physical badge can update finite progress."""
+    if tone == "green":
+        return _green_counter(frame, rows, panel, read_line)
     if tone not in ("complete", "blue", "red"):
         return None
     rect = panel.rect(.34, .617, .66, .757)
