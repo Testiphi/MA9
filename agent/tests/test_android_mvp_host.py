@@ -1287,7 +1287,11 @@ class AndroidMvpHostTests(unittest.TestCase):
             p.read_text(encoding="utf-8")
             for p in sorted((ROOT / "android/app/src/main/java/com/ma9/host/overlay").glob("*.kt"))
         )
-        self.assertIn("(sw * .39f).toInt() - estimatedPillW", overlay_pkg)
+        # Geometry tests exercise actual widths and saved positions. The host
+        # must also enforce the exclusion on state change and live re-layout.
+        self.assertIn("OverlayDisplayGeometry.pillForState(", overlay_pkg)
+        self.assertIn("addOnLayoutChangeListener", overlay_pkg)
+        self.assertIn("keepTitleClear()", overlay_pkg)
         self.assertNotIn("longSide * 0.24f", overlay_pkg)
         self.assertTrue("maxWidth = dp(112)" in overlay_pkg or "maxWidth = OverlayTheme.dp(context, 108f)" in overlay_pkg)
         self.assertIn("fun setCaptureStealth", overlay_pkg)
