@@ -1,13 +1,7 @@
-"""Unified gray-switch bridge (`EngineBridge`) for Desktop MFA and Android floating host.
+"""Desktop and Android adapters for bounded multiplayer, loot and daily event runs.
 
-Routes multiplayer, daily loot and free daily events to the transactional
-state-machine engine by default, with explicit overrides through
-``config/engine_gray.json`` / ``MA9_USE_STATE_ENGINE`` / ``params["use_state_engine"]``,
-unifying:
-1. GUI / floating-console Chinese progress & stop lines (`player_workflow.gui_line`);
-2. `status_server.py` (`127.0.0.1:18391`) live `mp_status.json` snapshots;
-3. `debug/player-stop.json` stop-code mapping and `Starts` ledger summaries;
-4. Bounded-round player invocations without touching `campaign.py` or `chart.py`.
+Mirror progress, stop reasons and ledger summaries to the UI and status server.
+Override engine routing with config/engine_gray.json, MA9_USE_STATE_ENGINE or use_state_engine.
 """
 from __future__ import annotations
 
