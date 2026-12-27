@@ -356,6 +356,7 @@ class LootRunProgress:
 
 class Loot:
     label = "战利品"
+    stage = "navigation"  # Season overrides this diagnostic label with a stage reader.
     tape_mode = "daily_car_loot"
     tape_prefix = "loot"
     receipt_frames = 38
@@ -377,7 +378,6 @@ class Loot:
         self.garage_filter_used = False
         self.controls = None
         self.gate_wallet = None
-        self.stage = "navigation"
         self.settlement_trace = None
 
     def check(self):
@@ -2679,7 +2679,6 @@ class Loot:
         connection = self.result_connection = ResultConnection()
         stealth_fn = getattr(self.ctx, "set_overlay_stealth", None)
         hidden = False
-
         def restore():
             nonlocal hidden
             if hidden:
@@ -2724,7 +2723,8 @@ class Loot:
             strategy=self.bind_map(strategy)
         finally:
             self.after_start=False
-        self.stage = "race"
+        if not callable(self.stage):
+            self.stage = "race"
         self.check()
         replay=None if self.baseline else daily_replay(strategy,self.car_detail,self.map_source)
         reader.detect_minimap = strategy is None
@@ -2755,7 +2755,7 @@ class Loot:
                         missed=result.missed_actions,track=result.strategy_track)
             if result.status in ("interrupt", "unconfirmed", "max_duration", "start_timeout"):
                 self.drive_failure = result.stop_reason
-                if connection.waits:
+                if connection.waits and not callable(self.stage):
                     self.stage = "result"
             # The HUD adapter has already seen a matching pair of receipts.
             self.read(.14 if result.status == "finished_race" and self.tape_mode == "daily_car_loot" else .6)
