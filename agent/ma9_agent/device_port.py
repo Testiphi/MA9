@@ -626,7 +626,7 @@ class CallableDevicePort:
             if abs(x2 - x1) + abs(y2 - y1) >= 16:
                 self.action_epoch += 1
                 return bool(self._swipe_fn(x1, y1, x2, y2, max(120, min(1600, int((time.monotonic() - t0) * 1000))), slot))
-            return True
+            return False  # The down was refused and no synthetic swipe was dispatched.
         return bool(self._touch_up_fn(slot)) if self._touch_up_fn is not None else True
 
     def set_overlay_stealth(self, stealth: bool) -> bool:

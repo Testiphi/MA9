@@ -158,6 +158,7 @@ class MaaTDTouchActuator:
         self.touch_counts: dict[str, int] = dict.fromkeys((
             "drift_down", "drift_up", "double_tap_360", "tap_cut",
             "nitro_tap", "nitro_double_tap", "route_swipe_left", "route_swipe_right", "route_tap",
+            "route_swipe_failed", "release_failed",
         ), 0)
 
     @property
@@ -233,16 +234,16 @@ class MaaTDTouchActuator:
             self._touch_up(contact=contact)
             raise RuntimeError("td_touch_down_failed")
 
-    def _touch_up(self, *, contact: int) -> None:
+    def _touch_up(self, *, contact: int) -> bool:
         if self._use_direct:
             from maa.pipeline import JActionType, JTouchUp
 
-            self._submit("up", contact, self._context.run_action_direct,
+            result = self._submit("up", contact, self._context.run_action_direct,
                 JActionType.TouchUp,
                 JTouchUp(contact=int(contact)),
             )
-            return
-        _wait_job(self._submit("up", contact, self.controller.post_touch_up, contact=contact))
+            return getattr(result, "success", False) is True
+        return _wait_job(self._submit("up", contact, self.controller.post_touch_up, contact=contact))
 
     def _swipe(self, x1: int, y1: int, x2: int, y2: int, *, contact: int) -> bool:
         if self._movable and (self.supports_multitouch or not callable(getattr(self.controller, "post_swipe", None))):
@@ -275,9 +276,9 @@ class MaaTDTouchActuator:
 
     def _release_drift_if_held(self) -> None:
         if self.drift_held:
-            self._touch_up(contact=CONTACT_BRAKE)
+            released = self._touch_up(contact=CONTACT_BRAKE)
             self.drift_held = False
-            self.touch_counts["drift_up"] += 1
+            self.touch_counts["drift_up" if released else "release_failed"] += 1
 
     def release_all(self) -> None:
         """Guarantee no multi-touch contact remains pressed."""
@@ -356,12 +357,12 @@ class MaaTDTouchActuator:
             x1, y1 = self.coords["swipe_left_from"]
             x2, y2 = self.coords["swipe_left_to"]
             self.last_swipe_ok = self._swipe(x1, y1, x2, y2, contact=CONTACT_ROUTE)
-            self.touch_counts["route_swipe_left"] += 1
+            self.touch_counts["route_swipe_left" if self.last_swipe_ok else "route_swipe_failed"] += 1
         elif cmd.route_cmd == "swipe_right":
             x1, y1 = self.coords["swipe_right_from"]
             x2, y2 = self.coords["swipe_right_to"]
             self.last_swipe_ok = self._swipe(x1, y1, x2, y2, contact=CONTACT_ROUTE)
-            self.touch_counts["route_swipe_right"] += 1
+            self.touch_counts["route_swipe_right" if self.last_swipe_ok else "route_swipe_failed"] += 1
         elif cmd.route_cmd == "tap" and cmd.route_target is not None:
             tx, ty = cmd.route_target
             self._click(int(tx), int(ty), contact=CONTACT_ROUTE)

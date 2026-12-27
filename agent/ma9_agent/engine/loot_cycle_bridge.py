@@ -284,6 +284,9 @@ def _finalize_loot_result(summary, payload, meta, label, live, elapsed, result_c
             "joining": "本局已在进行，已停止连跑",
             "no_progress": "未读到比赛进度，已停止连跑",
             "no_actions": "本局路线没有执行，已停止连跑",
+            "input_unconfirmed": "本局有操作未送达，已停止连跑",
+            "route_incomplete": "本局选路操作不完整，已停止连跑",
+            "route_mismatch": "本局执行的路线与赛道不符，已停止连跑",
         }.get(route_error, "无法确认本局路线，已停止连跑")
         return result_cls(False, "daily_loot", "safety_stopped", f"{label} · {message}",
                           route_error, elapsed, payload)

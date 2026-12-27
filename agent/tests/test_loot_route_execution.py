@@ -13,6 +13,7 @@ from ma9_agent.engine.mp_flow import Drive
 from ma9_agent.loot_replay import load_loot_rules
 from ma9_agent.runtime_config import load_resolved_strategies
 from ma9_agent.td_hud_reader import TDProgressReader
+from ma9_agent.td_race_adapter import compute_strategy_fingerprint
 from test_td_hud_reader import _render_progress_frame
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -58,6 +59,50 @@ class LootRouteTests(unittest.TestCase):
             self.assertIs(port.drive(Mock(), joining=False), Drive.FINISHED)
             self.assertEqual(port.route_info["error"], "no_progress")
             self.assertFalse(port.preflight_routes())
+
+    def test_route_proof_requires_acknowledged_inputs_and_expected_strategy(self):
+        port = self.port()
+        doc = port._routes["西部牧场", "铁道迷"]
+        fingerprint = compute_strategy_fingerprint(doc)
+        counts = dict(route_swipe_left=1, route_swipe_right=2, nitro_tap=5)
+        base = dict(status="finished_race", stop_reason="screen:result", accepted_progress=99,
+                    fired_actions=10, planned_actions=10, missed_actions=0, fallback_takeover_triggered=False,
+                    strategy_sha256_12=fingerprint, touch_counts=counts, action_exceptions=[])
+        for expected, changes in (
+            (None, {}),
+            ("route_mismatch", dict(strategy_sha256_12="other")),
+            ("route_mismatch", dict(fallback_takeover_triggered=True)),
+            ("input_unconfirmed", dict(touch_counts={})),
+            ("input_unconfirmed", dict(touch_counts=dict(counts, release_failed=1))),
+            ("input_unconfirmed", dict(touch_counts=dict(counts, route_swipe_failed=1))),
+            ("input_unconfirmed", dict(action_exceptions=[[0, "a11y_input_error", "td_click_failed"]])),
+            ("route_incomplete", dict(touch_counts=dict(counts, route_swipe_right=1))),
+        ):
+            with self.subTest(changes=changes):
+                port.route_info = {"strategy_sha256_12": fingerprint}
+                done = SimpleNamespace(**{**base, **changes})
+                self.assertEqual(port._record_drive(done, doc["actions"]), expected)
+                self.assertEqual(port.route_info["fired"], 10)
+                self.assertEqual(port.route_info["touch_counts"], done.touch_counts)
+
+    def test_rejected_accessibility_swipe_or_deferred_stationary_hold_is_not_success(self):
+        from ma9_agent.device_port import AndroidContextBridge, CallableDevicePort
+        from ma9_agent.race_controller import TDControlCommand
+        from ma9_agent.td_race_adapter import MaaTDTouchActuator
+
+        port = CallableDevicePort(capture_fn=lambda: np.zeros((720, 1280, 3), np.uint8), ocr_fn=lambda *_: [],
+                                  touch_down_fn=lambda *_: False, touch_up_fn=lambda *_: False,
+                                  swipe_fn=lambda *_: False, supports_multitouch=False)
+        context = AndroidContextBridge(port)
+        actuator = MaaTDTouchActuator(context.tasker.controller, context=context, sleep=lambda _: None)
+        actuator.apply(TDControlCommand(drift_cmd="hold"))
+        actuator.apply(TDControlCommand(drift_cmd="release"))
+        actuator.apply(TDControlCommand(route_cmd="swipe_right"))
+        self.assertFalse(actuator.last_swipe_ok)
+        self.assertEqual(actuator.touch_counts["route_swipe_right"], 0)
+        self.assertEqual(actuator.touch_counts["route_swipe_failed"], 1)
+        self.assertEqual(actuator.touch_counts["drift_up"], 0)
+        self.assertEqual(actuator.touch_counts["release_failed"], 1)
 
     def test_missing_duplicate_wrong_event_and_empty_route_block_starts(self):
         week = self.rules["week"]

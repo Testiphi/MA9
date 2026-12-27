@@ -18,7 +18,7 @@ from ..loot_replay import load_loot_rules
 from .canvas_gestures import swipe_canvas
 from .gallery_navigation import GallerySweep
 from ..td_hud_reader import TDHudReader, is_race_hud_alive, resolve_progress_template_path
-from ..td_race_adapter import run_td_strategy_race
+from ..td_race_adapter import compute_strategy_fingerprint, run_td_strategy_race
 from ..track_recognizer import TrackRecognizer
 from .race_loading import read_loading_track
 from .car_picker import (
@@ -192,6 +192,31 @@ class LootHost:
             self._overlay.restore()
         return Drive.LOST
 
+    def _record_drive(self, done, actions) -> str | None:
+        """Keep controller progress separate from acknowledged gestures on the active input channel."""
+        counts = dict(getattr(done, "touch_counts", {}))
+        failures = sum(1 for item in getattr(done, "action_exceptions", ())
+                       if len(item) > 1 and item[1] == "a11y_input_error")
+        failures += counts.get("route_swipe_failed", 0) + counts.get("release_failed", 0)
+        evidence = dict(progress=done.accepted_progress, fired=done.fired_actions,
+                        planned=getattr(done, "planned_actions", 0), missed=getattr(done, "missed_actions", 0),
+                        strategy_sha256_12=getattr(done, "strategy_sha256_12", None), touch_counts=counts,
+                        input_failures=failures, takeover=done.fallback_takeover_triggered)
+        expected = self.route_info.get("strategy_sha256_12")
+        self.route_info.update(evidence)
+        self.host.journal("race", status=done.status, reason=done.stop_reason, **evidence)
+        if not done.accepted_progress or not done.fired_actions:
+            return "no_progress" if not done.accepted_progress else "no_actions"
+        if done.fallback_takeover_triggered or not expected or evidence["strategy_sha256_12"] != expected:
+            return "route_mismatch"
+        if failures or not any(counts.values()):
+            return "input_unconfirmed"
+        for direction in ("swipe_left", "swipe_right"):
+            needed = sum(1 for action in actions if action.get("op", action.get("action")) == direction)
+            if counts.get("route_" + direction, 0) < needed:
+                return "route_incomplete"
+        return None
+
     def drive(self, entered: Callable[[], None], *, joining: bool) -> Drive:
         doc, source = (None, "joining") if joining else self._bind_loading_strategy(entered)
         if doc is None:
@@ -201,6 +226,8 @@ class LootHost:
         replay = route.replay
         self.route_info.clear()
         self.route_info.update(route.evidence())
+        plan = replay.plan if replay is not None else doc
+        self.route_info["strategy_sha256_12"] = compute_strategy_fingerprint(plan)
         self.host.journal("route_bound", **self.route_info)
         reader = TDHudReader(
             resolve_progress_template_path(self.host.root),
@@ -227,16 +254,11 @@ class LootHost:
             )
         finally:
             self._overlay.restore()
-        self.route_info.update(progress=done.accepted_progress, fired=done.fired_actions,
-                               takeover=done.fallback_takeover_triggered)
-        self.host.journal(
-            "race", status=done.status, reason=done.stop_reason, progress=done.accepted_progress,
-            fired=done.fired_actions, takeover=done.fallback_takeover_triggered,
-        )
+        error = self._record_drive(done, plan["actions"])
         if done.status == "stopped":
             raise Stopped
+        if error:
+            self._route_failure(error)
         if done.status != "finished_race":
             return Drive.LOST
-        if not done.accepted_progress or not done.fired_actions:
-            self._route_failure("no_progress" if not done.accepted_progress else "no_actions")
         return Drive.FINISHED
