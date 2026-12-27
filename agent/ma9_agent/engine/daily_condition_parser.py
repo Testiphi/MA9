@@ -42,6 +42,13 @@ _OCR_BRAND_FIXES: tuple[tuple[str, str], ...] = (
 _STUNT_KINDS = frozenset({"shockwave", "spin", "drift", "perfect"})
 
 
+def condition_header(text: str) -> str:
+    """Drop a neighbouring refill timer label, never the event suffix."""
+    raw = re.sub(r"^补充[:：]?", "", screen.compact(text or ""))
+    return re.sub(r"^LEGOTECHNICBUGAT{1,2}ICHIRONPURSPORT[:：]?", "LEGOTECHNICBUGATTICHIRONPURSPORT:",
+                  raw, flags=re.IGNORECASE)
+
+
 @dataclass(frozen=True)
 class ConditionCard:
     """One parsed condition card on a Daily Condition Event hub."""
@@ -81,6 +88,7 @@ class ConditionPlan:
     pending_unlocked: int
     pending_locked: int
     target_clock_by_car: Mapping[str, int]
+    general_pending: bool = False
 
 
 def sort_ocr_lines(
@@ -233,6 +241,14 @@ def clock_to_ms(clock_str: str | None) -> int | None:
     return (int(m.group(1)) * 60 + int(m.group(2))) * 1000 + int(m.group(3) or 0)
 
 
+def parse_race_time_ms(raw: Any) -> int | None:
+    text = str(raw or "").strip()
+    parts = text.split(":")
+    if len(parts) == 3 and len(parts[2]) == 3 and all(p.isdigit() for p in parts):
+        text = f"{int(parts[0]):02d}:{parts[1]}.{parts[2]}"
+    return clock_to_ms(text)
+
+
 def _classify_caption(
     caption: str,
     veh_tuple: tuple[Mapping[str, Any], ...],
@@ -291,7 +307,7 @@ def parse_daily_condition_cards(
         cx, cy = x + w / 2.0, y + h / 2.0
         if 80 <= cx <= canvas_w - 30 and 456 + dy <= cy <= 509 + dy:
             txt = screen.compact(str(r.get("text", "")))
-            if txt:
+            if txt and (re.search(r"\d|[/／]", txt) or txt in ("√", "✓", "✔")):
                 pill_tokens.append((cx, float(x), txt, cy))
     pill_tokens.sort(key=lambda item: item[1])
 
@@ -310,7 +326,11 @@ def parse_daily_condition_cards(
         pair = parse_daily_counter(raw_counter, frame, directory, mid, (456 + dy, 513 + dy), counter_y=counter_y)
         if pair is None:
             continue
-        words = screen.region(row_list, (max(18, mid - 148), 495 + dy, min(canvas_w - 4, mid + 148), 618 + dy), 0.55)
+        # On taller panels a nominal caption ROI includes the counter itself.
+        # Measure the caption below its own pill and keep the next column out.
+        half = min(166, round(148 * layout.canvas_height / 720))
+        words = screen.region(row_list, (max(18, mid - half), max(495 + dy, round(counter_y+15)),
+                                         min(canvas_w - 4, mid + half), 618 + dy), 0.55)
         if not words:
             continue
         caption = "".join(t for _, _, t in sort_ocr_lines(words))
@@ -468,6 +488,7 @@ def plan_condition_round(
         pending_unlocked=len(pending_unlocked),
         pending_locked=len(pending_locked),
         target_clock_by_car=target_clock_by_car,
+        general_pending=any(not card.car for card in pending_unlocked),
     )
 
 

@@ -28,6 +28,7 @@ from .common_pages import RIGHT_BOTTOM, _back, _home, _result, _tabs, _wallet
 from .loot_wallet import page_wallet
 from .daily_condition_parser import (
     ConditionCard,
+    condition_header,
     is_excluded_condition_title,
     parse_daily_condition_cards,
     read_header_text,
@@ -153,7 +154,7 @@ def condition_event_hub(
         return None
     layout = layout_of_frame(obs.frame)
     hdr_rect = _uw_left_rect(layout, (35, 112, 980, 178), v_anchor="top")
-    title = read_header_text(obs.rows, hdr_rect, 0.78)
+    title = condition_header(read_header_text(obs.rows, hdr_rect, 0.78))
     if not title or is_excluded_condition_title(title):
         return None
     images = _event_images(root, data_root)

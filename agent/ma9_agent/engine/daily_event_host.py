@@ -330,8 +330,7 @@ class DailyEventHost:
         if self.mode_key == "daily.condition":
             plan = args[0] if args else kwargs.get("plan")
             priority = tuple(getattr(plan, "priority_cars", ()) or ())
-            has_general = bool(getattr(plan, "stunt_targets", ()) or not priority
-                               or getattr(plan, "pending_unlocked", 0) > len(priority))
+            has_general = bool(getattr(plan, "general_pending", False) or getattr(plan, "stunt_targets", ()))
             policy = DailyEventCarPolicy(priority_cars=priority, drained_ids=drained,
                                          allow_any_fallback=has_general, prefer_highest_score=True, strict_priority_order=True)
             return policy, CardReader(self.host.root, event_grid=True)

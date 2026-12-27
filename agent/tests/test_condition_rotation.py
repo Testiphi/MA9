@@ -162,9 +162,74 @@ class RotationTests(unittest.TestCase):
                                                                  facts={"reason": "insufficient_tickets"})))
         self.assertNotIn(DEBUT, rot.exhausted)
 
+    def test_empty_lego_card_does_not_retire_the_regular_car_on_a_later_panel(self):
+        from ma9_agent.engine.daily_condition_parser import plan_condition_round
+
+        lego = "LEGO Technic Bugatti Chiron Pur Sport"
+        regular = "Bugatti Chiron Pur Sport"
+        cards = [ConditionCard("目标"+str(i), 0, 1, "car_timed", False, title, "01:10")
+                 for i, title in enumerate((lego, lego, regular))]
+        rotation = ConditionRotation(set(), set(), "惊艳亮相")
+        memo = NS(event_identity=DEBUT, board_visible=True, plan=plan_condition_round(cards[:2]))
+        self.assertFalse(memo.plan.general_pending)
+        exhausted = NS(kind="finished", result="empty", facts={"reason": "no_car_with_fuel"})
+        self.assertTrue(rotation.record(memo, exhausted))
+        self.assertNotIn(DEBUT, rotation.exhausted)
+        active = plan_condition_round(rotation.available(DEBUT, cards))
+        self.assertEqual(active.priority_cars, (regular,))
+        self.assertEqual(rotation.available(TRIAL, cards), tuple(cards))
+        exhausted.facts["reason"] = "all_matching_cars_drained"
+        self.assertFalse(rotation.record(memo, exhausted))
+        self.assertEqual(rotation.exhausted, {DEBUT})
+
 
 @unittest.skipUnless(os.environ.get("MA9_PS_SAMPLES"), "Local event replay requires private inputs")
 class RecordedPairTests(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get("MA9_PS_TABLET"), "private tablet card strip")
+    def test_completed_viewport_scrolls_to_the_clipped_4_of_5_without_touching_locked_goals(self):
+        import cv2
+        import numpy as np
+        from unittest.mock import Mock
+        from engine_kit import VirtualClock
+        from ma9_agent.engine.condition_rotation import inspect_condition_board
+        from ma9_agent.engine.daily_event_flow import ConditionRound, at_condition_hub
+        from ma9_agent.viewport import capture_canvas
+        from tools.replay_android_ocr import AndroidReplayOcr
+
+        root = Path(__file__).resolve().parents[2]
+        ocr = AndroidReplayOcr(root / "android/app/src/main/assets/ma9_bundle/ocr")
+        catalog = DEFAULT_REGISTRY.catalog_for(("daily.condition",), root=root)
+
+        def read(name):
+            path = Path(os.environ["MA9_PS_TABLET"])/(name+".png")
+            src = cv2.imdecode(np.fromfile(path, np.uint8), 1)
+            frame, _ = capture_canvas(cv2.resize(src, (1280, 802)))
+            return catalog.read(Observation(1, .2, frame, tuple(ocr(frame))))
+
+        first, second = read("y3-visible"), read("y3-scrolled")
+        self.assertEqual(first.facts["title"], second.facts["title"])
+        self.assertEqual(first.facts["pending_unlocked"], 0)
+        gate = Mock()
+        gate.look.side_effect = [first, second]
+        host = NS(gateway=gate, clock=VirtualClock())
+        rot = ConditionRotation(set(), set(), "惊艳亮相")
+        port = NS(host=host, condition_rotation=rot, _swipe_canvas=Mock(return_value=True))
+        memo = ConditionRound(port)
+        run = NS(memo=memo, log=Mock(), purse=Mock(), inputs=0)
+        self.assertEqual(at_condition_hub(run, first).state, "condition_scan")
+        self.assertEqual(inspect_condition_board(run).state, "hub")
+        self.assertEqual(at_condition_hub(run, second).control, "选车")
+        self.assertEqual([c.done for c in memo.surveyed if c.actionable], [4])
+        self.assertEqual(memo.plan.priority_cars, ("LEGO Technic Bugatti Chiron Pur Sport",))
+        port._swipe_canvas.assert_called_once()
+        gate.press.assert_not_called()
+        self.assertFalse(rot.completed)
+        late = read("y3-row9")
+        self.assertEqual([(c.done, c.total, c.locked) for c in late.facts["cards"] if c.pending],
+                         [(3, 5, False), (0, 1, True)])
+        self.assertEqual([c.car for c in late.facts["cards"] if c.actionable], ["Bugatti Chiron Pur Sport"])
+        self.assertNotIn("Bugatti Chiron Pur Sport", memo.plan.priority_cars)
+
     @unittest.skipUnless(os.environ.get("MA9_PS_LIVE"), "local post-race carousel and loading frames")
     def test_post_trial_card_recheck_and_loading_after_long_title(self):
         import cv2

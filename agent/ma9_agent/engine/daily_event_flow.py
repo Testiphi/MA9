@@ -15,9 +15,10 @@ from typing import Any, Callable, Mapping, Protocol
 
 from .car_picker import PickerResult, PickerStatus
 from .chart import Budget, Chart, Engine, Fail, Finish, Go, Interrupt, Outcome, Press, Run, State, Wait
-from .condition_rotation import direct_condition_car
+from .condition_rotation import direct_condition_car, inspect_condition_board
 from .daily_condition_parser import (
-    CarTimedStopLoss, ConditionCard, ConditionPlan, clock_to_ms, plan_condition_round, record_condition_adaptation,
+    CarTimedStopLoss, ConditionCard, ConditionPlan, parse_race_time_ms as _parse_race_time_ms,
+    plan_condition_round, record_condition_adaptation,
 )
 from .daily_event_refill import RefillRequest, check_detail, perform_refill, post_refill_guard, prepare_if_allowed
 from .evidence import Car
@@ -91,6 +92,8 @@ class ConditionRound(_DailyRoundBase):
     stop_loss: CarTimedStopLoss = field(default_factory=CarTimedStopLoss)
     speed_only_cars: set[str] = field(default_factory=set)
     before_cards: tuple[ConditionCard, ...] = ()
+    surveyed: tuple[ConditionCard, ...] | None = None
+    board_visible: bool = False
     plan: ConditionPlan | None = None
 
 
@@ -158,7 +161,12 @@ def at_condition_hub(run: Run, now: Any) -> Any:
     if not rotation and memo.target_keyword and memo.target_keyword not in str(facts.get("title") or ""):
         return Press("返回", Effect.BACK, then="approach")
     run.purse.monitor(facts)
-    cards: tuple[ConditionCard, ...] = tuple(facts.get("cards") or ())
+    cards: tuple[ConditionCard, ...] = memo.surveyed or tuple(facts.get("cards") or ())
+    if rotation and facts.get("event_kind") == "condition":
+        memo.board_visible = True
+        cards = rotation.available(memo.event_identity, cards)
+        if memo.surveyed is None and not memo.hub_seen and not any(c.actionable for c in cards):
+            return Go("condition_scan")
     plan = plan_condition_round(cards, stop_loss=memo.stop_loss, speed_only_cars=memo.speed_only_cars)
     memo.before_cards, memo.plan = cards, plan
     if not rotation:
@@ -354,16 +362,6 @@ def _drive_cups(run: Run) -> Any:
     return _run_drive(run, lambda cb, j: memo.port.drive(cb, joining=j, grade=grade, rotation_track=memo.rotation_track))
 
 
-def _parse_race_time_ms(raw: Any) -> int | None:
-    text = str(raw or "").strip()
-    if not text:
-        return None
-    parts = text.split(":")
-    if len(parts) == 3 and len(parts[2]) == 3 and all(p.isdigit() for p in parts):
-        text = f"{int(parts[0]):02d}:{parts[1]}.{parts[2]}"
-    return clock_to_ms(text)
-
-
 def _returned_condition(run: Run, now: Any) -> Any:
     if not record_ticket_return(run, now):
         return Wait("waiting_return_to_event")
@@ -469,7 +467,7 @@ def _build_daily_event_chart(
             on={hub_page: hub_handler, "daily_event_garage": go("choose"), "loot_garage": go("choose"),
                 "detail": detail, "menu": _at_hub_menu},
             exits=F({"choose", "hunt_scan", "launch", "refill_check"} if hunt else
-                    {"choose", "launch", "approach"} if condition else {"choose"}),
+                    {"choose", "launch", "approach", "condition_scan"} if condition else {"choose"}),
             effects=F({Effect.OPEN, Effect.BACK}),
             budget=Budget(85 if hunt else 45, inputs=6), exhausted=Fail(Fault.TRANSIENT, f"{hub_page}_unreadable"),
         ),
@@ -498,6 +496,8 @@ def _build_daily_event_chart(
     )}
     if hunt:
         states["hunt_scan"] = State("hunt_scan", run=scan_hunt, exits=F({"hub"}), budget=Budget(150))
+    if condition:
+        states["condition_scan"] = State("condition_scan", run=inspect_condition_board, exits=F({"hub"}))
     return Chart(name, "approach", states, _EVENT_INTERRUPTS, reconcile="reconcile", taken="conflict",
                  visits=44 if condition else 8)
 

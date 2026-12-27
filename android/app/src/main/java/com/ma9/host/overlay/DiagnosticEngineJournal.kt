@@ -36,7 +36,7 @@ internal object DiagnosticEngineJournal {
     private val states = setOf(
         "approach", "gallery_seek", "hub", "lobby", "choose", "launch", "matching", "drive",
         "settle", "reconcile", "refused", "ready", "play", "collect", "recover", "inspect",
-        "observe", "return", "done", "entry_wait", "hunt_scan",
+        "observe", "return", "done", "entry_wait", "hunt_scan", "condition_scan", "tickets_empty",
     )
     private val modes = setOf(
         "classic", "weekend", "trial", "daily_loot", "daily_events", "season_events",

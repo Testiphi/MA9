@@ -8,10 +8,10 @@ import cv2
 
 from .. import daily_event_screen as screen
 from ..screen_evidence import compact
-from ..viewport import layout_of_frame
+from ..viewport import capture_overlay, layout_of_frame
 from .car_picker import PickerResult, PickerStatus
 from .chart import Fail, Finish, Go, Press, Wait
-from .daily_condition_parser import CarTimedStopLoss, is_excluded_condition_title, read_header_text
+from .daily_condition_parser import CarTimedStopLoss, condition_header, is_excluded_condition_title, read_header_text
 from .daily_event_pages import match_gallery_daily_entry
 from .evidence import Car, Control
 from .gallery_semantics import safe_card_body
@@ -28,7 +28,7 @@ _CAR = "LEGO Technic Bugatti Chiron Pur Sport"
 
 def event_title(text: str) -> str:
     """Fold whitespace and punctuation without truncating distinct event suffixes."""
-    title = compact(text or "").upper().replace("：", ":")
+    title = condition_header(text).upper().replace("：", ":")
     if is_excluded_condition_title(title) or re.search("巅峰赛|寻车|暴动|排名赛|专属排名", title):
         return ""
     if title.startswith("LEGOTECHNICBUGATTI"):
@@ -60,6 +60,7 @@ class ConditionRotation:
     report: dict = field(default_factory=dict)
     checked_sibling: bool = False
     plans: dict = field(default_factory=dict)
+    depleted: dict[str, set[str]] = field(default_factory=dict)
     parked: str = ""
     pending: str = ""
     scanned: bool = False
@@ -73,8 +74,10 @@ class ConditionRotation:
         if not now.facts.get("title"):
             return Wait("condition_title_unreadable")
         identity = event_title(now.facts.get("title"))
-        if not identity or not self.accepts(identity) or self.pending and self.pending != identity:
+        if (not identity or not self.accepts(identity) or self.pending and self.pending != identity
+                or memo.surveyed and memo.event_identity != identity):
             self.pending = ""
+            memo.surveyed = None
             self.prefer_neighbour = True
             return Press("返回", Effect.BACK, then="approach")
         self.pending = ""
@@ -102,10 +105,19 @@ class ConditionRotation:
             return False
         if outcome.result not in ("empty", "goal", "closed") or reason in ("insufficient_tickets", "refill_unavailable"):
             return False
+        if (outcome.result == "empty" and memo.plan and memo.plan.priority_cars and not memo.plan.general_pending
+                and reason == "no_car_with_fuel" and getattr(memo, "board_visible", False)):
+            # One visible car may be drained while a different car has goals beyond the viewport.
+            self.depleted.setdefault(identity, set()).update(memo.plan.priority_cars)
+            return True
         (self.completed if outcome.result == "goal" else self.exhausted).add(identity)
         self.parked = ""
         self.prefer_neighbour = True
         return not self.keyword and (identity in _PAIR or self.scanned)
+
+    def available(self, identity, cards):
+        skipped = self.depleted.get(identity, set())
+        return tuple(c for c in cards if not c.car or c.car not in skipped)
 
     def advance(self, memo, outcome, journal):
         more = self.record(memo, outcome)
@@ -222,6 +234,67 @@ class ConditionRotation:
             return Finish("empty" if self.exhausted else "goal",
                           {"completed_events": len(self.completed), "exhausted_events": len(self.exhausted)})
         return Finish("closed", {"reason": "condition_not_found"})
+
+
+def _board_view(seen, identity):
+    """A sweep can read only the middle of the unchanged rewards panel."""
+    if (seen.page != "condition_event_hub" or event_title(seen.facts.get("title")) != identity
+            or not seen.complete or seen.obs.ocr_reused or navigation_blocked(seen)
+            or seen.facts.get("pass_locked") or "选车" not in seen.read.controls):
+        return None
+    frame = seen.obs.frame
+    layout = layout_of_frame(frame)
+    left = layout.point_to_canvas((315, 374), "center", v_anchor="center")
+    right = layout.point_to_canvas((863, 374), "center", v_anchor="center")
+    if ((box := capture_overlay(frame)) and box[0] < right[0]+30 and box[2] > left[0]-30
+            and box[1] < left[1]+32 and box[3] > left[1]-32):
+        return None
+    a, b, c, d = layout.bounds_ltrb_to_canvas((86, 302, 1194, 587), "stretch", v_anchor="center")
+    strip = cv2.resize(frame[b:d, a:c], (192, 48), interpolation=cv2.INTER_AREA)
+    return left, right, strip
+
+
+def inspect_condition_board(run):
+    """A completed viewport is not a completed event. Stop scanning on the first usable goal."""
+    memo, cards = run.memo, {}
+    port, identity = memo.port, memo.event_identity
+    host = port.host
+    seen = host.gateway.look(force_full=True)
+    for direction in (1, -1):
+        stationary = 0
+        for _ in range(18):
+            view = _board_view(seen, identity)
+            if view is None:
+                return Go("hub")  # Re-enter the regular modal and account handlers.
+            for card in port.condition_rotation.available(identity, seen.facts.get("cards", ())):
+                cards[card.label] = card
+            if any(c.actionable for c in cards.values()):
+                memo.surveyed = tuple(cards.values())
+                return Go("hub")
+            if stationary >= 2:
+                break
+            left, right, before = view
+            start, end = (right, left) if direction > 0 else (left, right)
+            ok = port._swipe_canvas(start, end, 535)
+            host.gateway.foreign_input()
+            if not ok:
+                return Fail(Fault.INPUT, "condition_swipe_failed")
+            host.clock.sleep(.8)
+            seen = host.gateway.look(force_full=True)
+            after = _board_view(seen, identity)
+            if after is None:
+                return Go("hub")
+            moved = cv2.absdiff(before, after[2]).mean() >= 3.
+            stationary = 0 if moved else stationary+1
+            run.log("condition_gallery", action="scroll_next" if direction > 0 else "scroll_prev", sent=True)
+        else:
+            return Fail(Fault.TRANSIENT, "condition_scroll_unsettled")
+    if port.condition_rotation.depleted.get(identity):
+        return Finish("empty", {"reason": "all_matching_cars_drained"})
+    if not cards:
+        return Fail(Fault.TRANSIENT, "condition_cards_unreadable")
+    memo.surveyed = tuple(cards.values())
+    return Go("hub")
 
 
 def direct_condition_car(run, now):
