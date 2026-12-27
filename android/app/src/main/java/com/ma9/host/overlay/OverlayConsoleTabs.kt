@@ -743,6 +743,14 @@ internal class OverlayConsoleTabs(
                     ), 0)
                 }
                 host.addView(lane)
+                if (slot.taskId == "daily_events" && mode == "preview") {
+                    host.addView(OverlayWidgets.makeButton(
+                        context = context, label = "仅领取已结束的排名奖励（不发车）",
+                        bgHex = OverlayTheme.BTN_SECONDARY, pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
+                        fgHex = OverlayTheme.ACCENT_SKY, heightDp = 34f, hPadDp = 8f, textSizeSp = 11.5f,
+                        onClick = { actions.onRunSingleTask("daily_events", rankRewardsParams()) },
+                    ).apply { filterTouchesWhenObscured = true }, OverlayWidgets.vMargin(context, topDp = 4f))
+                }
                 if (slot.taskId == "gauntlet") addGauntletDefenseControls(host, actions)
                 if (rewardPanel != null) {
                     OverlayCycleHelper.appendMultiplayerCycleSection(
