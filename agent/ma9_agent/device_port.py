@@ -16,7 +16,7 @@ from typing import Any, Callable, Mapping, Protocol, runtime_checkable
 import numpy as np
 
 from .settlement_watch import before_delivery
-from .viewport import Anchor, VAnchor, ViewportLayout, capture_canvas, captured_layout, input_point
+from .viewport import REF_HEIGHT, REF_WIDTH, Anchor, VAnchor, ViewportLayout, capture_canvas, captured_layout, input_point
 
 
 page_observation = ContextVar("page_observation", default=False)
@@ -505,7 +505,8 @@ class CallableDevicePort:
             self._capture_failed = False
             return canvas
         finally:
-            if self._capture_failed or (previous is not None and previous != self._last_layout):
+            # A deferred swipe belongs to its original capture, even when the resized surface is identical.
+            if self._capture_failed or self._acc_swipes or (previous is not None and previous != self._last_layout):
                 self._interrupted.update(self._held_points)
                 self._held_points.clear()
                 self._acc_swipes.clear()
@@ -540,9 +541,14 @@ class CallableDevicePort:
     def _valid_target(self, x, y, anchor, vertical):
         if self._capture_failed:
             return False
-        if anchor is not None or vertical != "top" or self._last_layout is None:
-            return True
-        return 0 <= x < self._last_layout.canvas_width and 0 <= y < self._last_layout.canvas_height
+        layout = self._last_layout
+        if anchor is not None or vertical != "top":
+            if not (0 <= x < REF_WIDTH and 0 <= y < REF_HEIGHT):
+                return False
+            if layout is not None:
+                x = round(layout.x_to_canvas(x, anchor or "left"))
+                y = round(layout.y_to_canvas(y, vertical))
+        return layout is None or (0 <= x < layout.canvas_width and 0 <= y < layout.canvas_height)
 
     def tap(
         self,

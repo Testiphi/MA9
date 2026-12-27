@@ -37,6 +37,8 @@ class CaptureChangeTests(TestCase):
         self.frame = np.full((900, 1600, 3), 32, np.uint8)
         self.port.capture()
         self.assertFalse(self.port.tap(1440, 410))
+        self.assertFalse(self.port.tap(1440, 410, anchor="left"))
+        self.assertFalse(self.port.tap(700, 721, v_anchor="bottom"))
         self.assertFalse(self.port.swipe(400, 300, 1390, 300))
         self.assertTrue(self.port.tap(640, 360))
         self.assertEqual(self.sent[0][:2], (800, 450))
@@ -55,3 +57,12 @@ class CaptureChangeTests(TestCase):
         self.assertTrue(self.port.touch_move(500, 320, contact=3))
         self.assertTrue(self.port.touch_up(contact=3))
         self.assertEqual(self.sent[0][:4], (800, 320, 500, 320))
+
+    def test_pending_swipe_cannot_survive_recapture_even_if_surface_size_matches(self):
+        self.port.capture()
+        self.assertTrue(self.port.touch_down(1440, 620, contact=1))
+        self.assertTrue(self.port.touch_move(740, 320, contact=1))
+        self.port.capture()
+        self.assertFalse(self.port.touch_up(contact=1))
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.releases, [1])
