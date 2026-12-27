@@ -66,7 +66,12 @@ class OverlayConfigStore internal constructor(
 
         val SEASON_EVENTS = linkedMapOf("special" to "特殊赛事", "rampage" to "周末爆冲")
         val DAILY_EVENTS = linkedMapOf("D" to "D杯", "C" to "C杯", "B" to "B杯", "A" to "A杯",
-            "S" to "S杯", "hunt" to "寻车", "condition" to "条件赛")
+            "S" to "S杯", "hunt" to "寻车条件", "hunt_rank" to "寻车排名", "condition" to "条件赛")
+        private val HUNT_RANK_OPTIONS = mapOf("1" to "保底 1 局")
+
+        internal fun validHuntRank(taskId: String, params: JSONObject): Boolean =
+            params.opt("event") != "hunt_rank" || (taskId == "daily_events" &&
+                params.opt("mode") in setOf("preview", "race") && params.opt("rounds") == 1 && !params.has("refill"))
 
         // Never infer refill eligibility from the existence of a RaceOptions entry.
         internal fun supportsTicketRefill(taskId: String, event: String): Boolean = when (taskId) {
@@ -212,9 +217,16 @@ class OverlayConfigStore internal constructor(
         val choice = RACE_OPTIONS.getValue(taskId)
         require(value in choice.events)
         val update = prefs.edit().putString(choice.key, value)
-        if (raceEvent(taskId) != value || taskId == "multiplayer" && multiplayerAllSeries) {
+        val previous = raceEvent(taskId)
+        if (previous != value || taskId == "multiplayer" && multiplayerAllSeries) {
             update.putString(choice.key + "_mode", "preview")
-            update.putInt(choice.key + "_rounds", 1)
+            if (taskId == "daily_events" && value == "hunt_rank") {
+                // Ranking is opt-in. Leave the previous event's round limit untouched.
+                update.putBoolean("queue_$taskId", false).putString("daily_before_ranking", previous)
+            } else if (taskId != "daily_events" || previous != "hunt_rank" ||
+                prefs.all["daily_before_ranking"] != value) {
+                update.putInt(choice.key + "_rounds", 1)
+            }
         }
         if (taskId == "multiplayer") update.putBoolean(KEY_MP_ALL_SERIES, false)
         update.apply()
@@ -230,15 +242,22 @@ class OverlayConfigStore internal constructor(
     val multiplayerAllSeries: Boolean
         get() = prefs.getBoolean(KEY_MP_ALL_SERIES, false)
 
+    internal fun roundOptions(taskId: String): Map<String, String> = when {
+        taskId == "daily_events" && raceEvent(taskId) == "hunt_rank" -> HUNT_RANK_OPTIONS
+        taskId == "gauntlet" -> GAUNTLET_OPTIONS
+        else -> ROUND_OPTIONS
+    }
+
     fun raceRounds(taskId: String): Int {
         val key = RACE_OPTIONS.getValue(taskId).key + "_rounds"
-        val choices = if (taskId == "gauntlet") GAUNTLET_OPTIONS else ROUND_OPTIONS
+        val choices = roundOptions(taskId)
         return (prefs.all[key] as? Int)?.takeIf { it.toString() in choices } ?: 1
     }
 
     fun selectRaceRounds(taskId: String, rounds: Int) {
-        val options = if (taskId == "gauntlet") GAUNTLET_OPTIONS else ROUND_OPTIONS
+        val options = roundOptions(taskId)
         require(rounds.toString() in options)
+        if (taskId == "daily_events" && raceEvent(taskId) == "hunt_rank") return
         prefs.edit().putInt(RACE_OPTIONS.getValue(taskId).key + "_rounds", rounds).apply()
     }
 
@@ -283,7 +302,7 @@ class OverlayConfigStore internal constructor(
 
     /** Build from scratch so a stale detail view cannot copy a race's refill options into recovery. */
     internal fun dailySettlementParams(event: String): JSONObject {
-        require(event in DAILY_EVENTS && event != "condition")
+        require(event in setOf("hunt", "D", "C", "B", "A", "S"))
         return JSONObject().put("event", event).put("mode", "settle").put("rounds", 0)
             .put("account_conflict_policy", accountConflictPolicy).put("max_conflict_reconnects", 1)
     }
@@ -535,7 +554,7 @@ class OverlayConfigStore internal constructor(
             ticketBadge(taskId) +
             (if (taskId == "season_events" && raceEvent(taskId) == "special") " · " + stageLabel() else "") +
             (if (raceMode(taskId) == "race") {
-                val options = if (taskId == "gauntlet") GAUNTLET_OPTIONS else ROUND_OPTIONS
+                val options = roundOptions(taskId)
                 " · " + options.getValue(raceRounds(taskId).toString())
             } else " · 预演") +
             (if (taskId == "multiplayer" && raceMode(taskId) == "race" && mpContinueAfterMilestone) " · 满额续刷" else "")

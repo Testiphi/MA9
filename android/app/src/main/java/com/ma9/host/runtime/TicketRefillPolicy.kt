@@ -17,6 +17,7 @@ internal object TicketRefillPolicy {
     }
 
     fun request(task: String, params: JSONObject): Request? {
+        require(OverlayConfigStore.validHuntRank(task, params)) { "寻车排名只允许 1 局" }
         if (!params.has("ticket_refill")) return null
         val grant = params.optJSONObject("ticket_refill") ?: error("补票设置无效")
         val event = params.opt("event") as? String ?: error("赛事未指定")
@@ -33,6 +34,7 @@ internal object TicketRefillPolicy {
         fromTaskPicker: Boolean,
         selected: (String, String) -> Int?,
     ): List<Request> {
+        require(items.count { it.params.opt("event") == "hunt_rank" } <= 1) { "寻车排名不能重复入队" }
         val values = items.mapNotNull { request(it.taskId, it.params) }
         require(values.isEmpty() || fromTaskPicker) { "请在悬浮窗的对应赛事中设置补票" }
         require(values.map { it.task to it.event }.distinct().size == values.size) { "同一赛事不能重复授权" }

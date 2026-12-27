@@ -502,9 +502,11 @@ internal class OverlayConsoleTabs(
         val subtitle = when (slot.taskId) {
             "free_rewards" -> "只领免费项，0蓝币"
             "gauntlet" -> "使用现有挑战券"
-            "multiplayer" -> null
-            "season_events", "daily_events" -> "只用现有燃油，各赛事单独设置补票"
-            "daily_loot" -> null
+            "season_events", "daily_events" -> when (config.raceEvent(slot.taskId)) {
+                "hunt" -> "建议从目标赛事详情页或奖励页启动。优先拿图纸，再刷无限包。需通行证时跳过。"
+                "hunt_rank" -> "建议从目标赛事详情页或奖励页启动。已有成绩或需通行证时跳过，否则只跑 1 局保底。"
+                else -> "只用现有燃油，各赛事单独设置补票"
+            }
             else -> null
         }
         val rewardPanel = if (slot.unlocked && slot.taskId == "multiplayer"
@@ -633,10 +635,7 @@ internal class OverlayConsoleTabs(
                 val events = OverlayConfigStore.RACE_OPTIONS.getValue(slot.taskId).events
                 val selected = config.raceEvent(slot.taskId)
                 val mode = config.raceMode(slot.taskId)
-                val live = when (slot.taskId) {
-                    "gauntlet" -> "已进组进攻"
-                    else -> "实车比赛"
-                }
+                val live = if (slot.taskId == "gauntlet") "已进组进攻" else "实车比赛"
                 host.addView(OverlayWidgets.makeFieldLabel(context,
                     when (slot.taskId) {
                         "gauntlet" -> "已进组 · 每张券一轮"
@@ -675,8 +674,7 @@ internal class OverlayConsoleTabs(
                     actions.onConfigMutated()
                 })
                 if (mode == "race") {
-                    val limits = if (slot.taskId == "gauntlet") OverlayConfigStore.GAUNTLET_OPTIONS
-                        else OverlayConfigStore.ROUND_OPTIONS
+                    val limits = config.roundOptions(slot.taskId)
                     host.addView(OverlayWidgets.makeSegmentedControl(
                         context, limits.toList(), config.raceRounds(slot.taskId).toString(),
                     ) { key ->
@@ -703,10 +701,10 @@ internal class OverlayConsoleTabs(
                         OverlayWidgets.vMargin(context, topDp = 8f),
                     )
                 }
-                val singleRunLabel = if (slot.taskId == "multiplayer") {
-                    if (mode == "race") "仅运行当前系列" else "选车预演"
-                } else {
-                    "仅跑「${slot.title}」"
+                val singleRunLabel = when {
+                    slot.taskId == "multiplayer" -> if (mode == "race") "仅运行当前系列" else "选车预演"
+                    selected in setOf("hunt", "hunt_rank") -> (if (mode == "race") "仅跑" else "预演") + events.getValue(selected)
+                    else -> "仅跑「${slot.title}」"
                 }
                 val lane = makeSecondarySingleRunRow(singleRunLabel, slot.taskId)
                 if (slot.taskId == "multiplayer" && mode == "preview" && selected in setOf("classic", "trial") &&

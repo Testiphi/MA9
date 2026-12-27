@@ -8,6 +8,7 @@ internal object QueueResultProof {
     )
 
     fun matches(task: String, params: JSONObject, report: JSONObject?, status: String): Boolean {
+        if (!OverlayConfigStore.validHuntRank(task, params)) return false
         if (report == null || (report.opt("session") as? String).isNullOrBlank() ||
             report.opt("event") != params.opt("event") || report.opt("mode") != params.opt("mode") ||
             status !in setOf("completed", "skipped")) return false
@@ -65,14 +66,18 @@ internal object QueueResultProof {
         val rounds = objectRows(report, "ticket_reconciliations") ?: return false
         if (rounds.size != settled) return false
         var coins = 0L
-        val maxCost = if (params.opt("event") in setOf("hunt", "condition")) 2 else 1
+        val costs = when (params.opt("event")) {
+            "hunt_rank" -> 2..2
+            "hunt", "condition" -> 1..2
+            else -> 1..1
+        }
         for (row in rounds) {
             val before = row.opt("tickets_before") as? Int ?: return false
             val after = row.opt("tickets_after") as? Int ?: return false
             val cost = row.opt("ticket_cost") as? Int ?: return false
             val income = row.opt("coins") as? Int ?: return false
             val coinDelta = row.opt("coins_delta") as? Int ?: return false
-            if (row.opt("ok") != true || cost !in 1..maxCost ||
+            if (row.opt("ok") != true || cost !in costs ||
                 !validDebit(before, after, cost) || income !in 0..coinDelta ||
                 (row.opt("blue_delta") as? Int ?: -1) < 0) return false
             coins += income

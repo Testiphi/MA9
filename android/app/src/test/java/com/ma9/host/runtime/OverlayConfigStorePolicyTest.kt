@@ -8,7 +8,7 @@ import org.junit.Test
 
 class OverlayConfigStorePolicyTest {
 
-    private class InMemorySharedPreferences(
+    internal class InMemorySharedPreferences(
         initial: Map<String, Any?> = emptyMap(),
     ) : SharedPreferences {
         private val data = initial.toMutableMap()
