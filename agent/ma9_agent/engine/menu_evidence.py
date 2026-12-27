@@ -60,7 +60,7 @@ def menu_observation(obs: Observation) -> Observation:
 _PROMPT = re.compile(
     r"确认|确定|取消|是否|支付|付款|充值确认|立即购买|花费|消耗|补票|买票|补油|加油|补充油量|"
     r"观看广告|看广告|广告|兑换|售价|订阅|付费|授权|验证码|重试|登录|"
-    r"CONFIRM|CANCEL|PURCHASE|BUY|REFILL|PAYNOW|WATCHAD|USD|CNY|EUR|\d[元円]"
+    r"CONFIRM|CANCEL|PURCHASE|BUY|REFILL|PAYNOW|WATCHAD|USD|CNY|EUR"
 )
 _BARE_ACTION = re.compile(r"购买|充值|价格[:]?|开通|补充|解锁|升星|刷新")
 _TEXT_NAV = frozenset({"进入", "比赛", "继续", "下一步", "选择", "CONTINUE", "NEXT", "ENTER"})
@@ -90,12 +90,15 @@ def navigation_modal(obs):
     layout = action_layout(obs.frame)
     if not layout or purchase_visual(obs.frame) or _two_buttons(obs.frame, layout):
         return True
-    text = obs.text.upper() + "|" + spend_text(obs.rows, frame=obs.frame)
+    # OCR order can place a rank from one car next to a stray 元 on a different card.
+    # A currency suffix has to belong to the same line or to an unlocated risk fragment.
+    lines = spend_text(obs.rows, frame=obs.frame)
+    text = obs.text.upper() + "|" + lines
     grid = store_grid(obs.rows, frame=obs.frame)
     dim = is_modal_top_bar_dimmed(obs.frame, bgr=True)
     if (CRITICAL.search(text) or "此包内可能包含的物品" in text or "掉落几率" in text
             or "购买商品包" in text and (not grid or dim)
-            or _PROMPT.search(text if dim else _BANNER.sub("", text))):
+            or re.search(r"\d[元円]", lines) or _PROMPT.search(text if dim else _BANNER.sub("", text))):
         return True
     for row in obs.rows:
         text = compact(row.get("text")).upper()
