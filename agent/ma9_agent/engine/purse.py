@@ -89,3 +89,16 @@ class Purse:
             if now < before:
                 raise FaultError(Fault.WALLET, f"{name}_dropped")
         self.known = balance
+
+    def accept_refill(self, before, after, service) -> None:
+        """Consume a single verified event receipt before the next independent wallet vote."""
+        from ..event_refill import EventRefiller
+
+        if (not isinstance(service, EventRefiller) or tuple(before.balance) != self.known
+                or before.identity != after.identity or after.cost != before.cost
+                or before.tickets >= before.cost or after.tickets < after.cost
+                or after.balance[1] < before.balance[1] or not 0 < before.balance[0] - after.balance[0] <= 50
+                or not service.consume_transition(before, after)):
+            raise FaultError(Fault.WALLET, "refill_unconfirmed")
+        self.interrupt()
+        self.known = tuple(after.balance)
