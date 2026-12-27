@@ -7,6 +7,7 @@ import numpy as np
 
 from .gauntlet_guard import Halt, merged, require_clear
 from .td_hud_reader import is_race_hud_alive
+from .viewport import layout_of_frame
 
 
 def drive_label(root):
@@ -23,11 +24,8 @@ def drive_label(root):
     return None
 
 
-def drive_mode(frame, label):
-    """Read the CN 开/关 strokes only next to the HUD label, never by colour alone."""
-    if label is None or getattr(frame, "shape", None) != (720, 1280, 3):
-        return None
-    b, g, r = cv2.split(frame[101:128, 201:229])
+def _mode_strokes(patch):
+    b, g, r = cv2.split(patch)
     red = (r > 145) & (g < 88) & (b < 90)
     lime = (g > 160) & (r > 112) & (b < 110)
     off = (65 <= red.sum() <= 195 and lime.sum() < 12
@@ -37,15 +35,63 @@ def drive_mode(frame, label):
     on = (80 <= lime.sum() <= 225 and red.sum() < 12
           and lime[4:7, 7:24].sum() >= 12 and lime[12:15, 5:23].sum() >= 18
           and lime[16:24, 15:19].sum() >= 7)
-    if not (on or off):
+    return "on" if on else "off" if off else None
+
+
+def drive_mode(frame, label):
+    """Read the CN 开/关 strokes only next to the HUD label, never by colour alone."""
+    control = drive_control(frame, label)
+    return control[0] if control else None
+
+
+def drive_control(frame, label):
+    if label is None or getattr(frame, "ndim", 0) != 3 or frame.shape[2] != 3:
+        return None
+    height, width = frame.shape[:2]
+    layout = layout_of_frame(frame)
+    if layout.is_standard_16_9:
+        mode = _mode_strokes(frame[101:128, 201:229])
+        if not mode:
+            return None
+        score = cv2.matchTemplate(frame[97:129, 33:186], label, cv2.TM_CCOEFF_NORMED)
+        control = (mode, (213, 114)) if float(score.max()) >= .80 else None
+    elif height >= 720 and width >= 1280:
+        control = _expanded_drive_control(frame, label, layout)
+    else:
+        return None
+    if control is None:
         return None
     hud = is_race_hud_alive(frame)
     if not hud.pause_hit or hud.pink_hits < 3 or hud.minimap_rim_hits < 4:
         return None
-    score = cv2.matchTemplate(frame[97:129, 33:186], label, cv2.TM_CCOEFF_NORMED)
-    if not float(score.max()) >= .80:
+    return control
+
+
+def _expanded_drive_control(frame, label, layout):
+    left = max(layout.active_left, layout.safe_inset_left)
+    search = frame[84:163, left:left+280]
+    found = []
+    for scale in ((1., 1.12, 1.20, 1.26) if layout.is_ultrawide else (1.,)):
+        template = cv2.resize(label, None, fx=scale, fy=scale, interpolation=cv2.INTER_LINEAR)
+        if any(txt > roi for txt, roi in zip(template.shape, search.shape)):
+            continue
+        score = cv2.matchTemplate(search, template, cv2.TM_CCOEFF_NORMED)
+        _, quality, _, (x, y) = cv2.minMaxLoc(score)
+        if quality < .82:
+            continue
+        x, y = left + x + round(166*scale), 84 + y + round(2*scale)
+        patch = frame[y:y+round(27*scale), x:x+round(28*scale)]
+        if patch.size == 0:
+            continue
+        mode = _mode_strokes(cv2.resize(patch, (28, 27), interpolation=cv2.INTER_AREA))
+        if mode:
+            found.append((quality, mode, (x + round(12*scale), y + round(13*scale))))
+    if not found:
         return None
-    return "off" if off else "on"
+    _, state, point = max(found)
+    if any(mode != state or max(abs(a-b) for a,b in zip(other, point)) > 8 for _, mode, other in found):
+        return None
+    return state, point
 
 
 def _contrast(gray):
@@ -141,10 +187,13 @@ class AttackDriveCheck:
         if not is_race_hud_alive(frame).entry_signal:
             return frame
         self.live_frames += 1
-        mode = drive_mode(frame, self.label)
-        if mode is None:
+        control = drive_control(frame, self.label)
+        if control is None:
             self.done = self.live_frames >= 12
+            if self.done and getattr(self.monitor.io, "mobile_td", None) is True:
+                raise Halt("比赛内未确认智能驾驶状态")
             return frame
+        mode, point = control
         self.done = True
         self.report["mode"] = mode
         if mode == "on":
@@ -152,9 +201,11 @@ class AttackDriveCheck:
         io = self.monitor.io
         io.wait(.10)
         fresh = self.monitor.capture(context)
-        state = drive_mode(fresh, self.label)
-        if state != "off":
-            self.report["mode"] = state or "unknown"
+        control = drive_control(fresh, self.label)
+        if control is None or control[0] != "off" or max(abs(a-b) for a,b in zip(control[1], point)) > 6:
+            self.report["mode"] = control[0] if control else "unknown"
+            if self.report["mode"] == "unknown" and getattr(io, "mobile_td", None) is True:
+                raise Halt("比赛内智能驾驶按钮未连续确认")
             return fresh
         sample = io.read("touchdrive_off_verify", frame=fresh)
         require_clear(sample, allow_close_x=False)
@@ -164,7 +215,7 @@ class AttackDriveCheck:
                  "错失机会", "CONFIRM", "CANCEL", "PAUSED", "RESUMERACE", "GAMEMENU", "RETRY", "CLAIMNOW"))):
             raise Halt("touchdrive_overlay")
         self.monitor.check()
-        io.tap((213, 114), "touchdrive_enable_failed")
+        io.tap(control[1], "touchdrive_enable_failed")
         self.report["toggled"] = True
         for delay in (.18, .12, .12):
             io.wait(delay)
@@ -172,6 +223,8 @@ class AttackDriveCheck:
             self.report["mode"] = drive_mode(after, self.label) or "unknown"
             if self.report["mode"] == "on":
                 break
+        if self.report["mode"] != "on" and getattr(io, "mobile_td", None) is True:
+            raise Halt("比赛内智能驾驶未成功开启")
         return after
 
 

@@ -320,8 +320,8 @@ def route(frame, words, goal, home, *, waking=False, skip_unlisted=False):
         if page.screen not in (GauntletScreenState.UNKNOWN, GauntletScreenState.POPUP_INTERRUPT):
             return "ready", page.screen.value  # Only the duel FSM owns an existing series.
     if goal == "garage" and not popup:
-        from .global_garage_screen import classify_page, PAGE_GARAGE_LIST
-        if classify_page(frame)["page"] == PAGE_GARAGE_LIST:
+        from .gauntlet_mobile_garage import garage_page
+        if garage_page(frame, words):
             return "ready", "garage_list"  # Original owned-filter guard must verify independently.
     reject_risk(Sample(frame, words, None, None), popup=popup)
     if popup and popup.kind == CommonPopupKind.CLUB_MILESTONE:
