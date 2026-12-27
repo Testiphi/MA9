@@ -404,6 +404,24 @@ def layout_of_frame(frame: np.ndarray | None) -> ViewportLayout:
         return ViewportLayout.from_frame(None)
 
 
+def captured_layout(frame: np.ndarray, left: int, right: int) -> ViewportLayout:
+    """Use the geometry frozen with a capture, including after a change of orientation."""
+    bound = _capture_info(frame)
+    if bound is not None and bound.layout is not None:
+        return bound.layout
+    return ViewportLayout.from_frame(frame, safe_inset_left=left, safe_inset_right=right)
+
+
+def input_point(layout: ViewportLayout, x: int, y: int, anchor: Anchor | None, vertical: VAnchor,
+                *, to_raw: bool) -> tuple[int, int]:
+    """Resolve an optional reference anchor once, then invert the resize used by the port."""
+    if anchor is not None or vertical != "top":
+        x, y = layout.point_to_canvas((x, y), anchor or "left", v_anchor=vertical)
+    if to_raw and (layout.raw_width, layout.raw_height) != (layout.canvas_width, layout.canvas_height):
+        return layout.canvas_point_to_raw((x, y))
+    return int(x), int(y)
+
+
 def action_layout(frame: np.ndarray | None) -> ViewportLayout | None:
     """Geometry of a normalized BGR observation. Never authorize a fallback layout."""
     if (not isinstance(frame, np.ndarray) or frame.ndim != 3 or frame.shape[2] != 3

@@ -7,6 +7,19 @@ import org.junit.Test
 
 class DisplayGeometryResolverTest {
 
+    @Test fun frameIdentityIncludesCutoutDensityAndOrientationAndRejectsOldEdges() {
+        val frame = DisplayGeometryResolver.ResolvedDisplayGeometry(2800, 1260, 560, 1, 1600, 720, 78, 0)
+        assertTrue(frame.containsInput(1599, 719))
+        assertFalse(frame.containsInput(1600, 360))
+        assertFalse(frame.containsInput(200, -1))
+        assertFalse(frame.copy(captureWidth = 1280).containsInput(1440, 410))
+        assertFalse(frame.copy(displayWidth = 1260, displayHeight = 2800).containsInput(100, 100))
+        assertFalse(frame == frame.copy(displayDpi = 480))
+        assertFalse(frame == frame.copy(safeInsetLeft720p = 0))
+        assertFalse(frame == frame.copy(safeInsetRight720p = 78))
+        assertFalse(frame == frame.copy(rotation = 3))
+    }
+
     @Test
     fun portraitToLandscapeToPortraitRoundTripHasZeroLagEvenWithStaleServiceBounds() {
         // Real 20:9 portrait-natural phone: physical mode 1260x2800, 108px top punch-hole camera.

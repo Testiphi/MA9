@@ -16,7 +16,7 @@ from typing import Any, Callable, Mapping, Protocol, runtime_checkable
 import numpy as np
 
 from .settlement_watch import before_delivery
-from .viewport import Anchor, VAnchor, ViewportLayout, capture_canvas
+from .viewport import Anchor, VAnchor, ViewportLayout, capture_canvas, captured_layout, input_point
 
 
 page_observation = ContextVar("page_observation", default=False)
@@ -288,11 +288,7 @@ class MaaDeviceAdapter:
 
     def layout_of(self, frame: np.ndarray | None = None) -> ViewportLayout:
         if frame is not None:
-            return ViewportLayout.from_frame(
-                frame,
-                safe_inset_left=self._safe_inset_left,
-                safe_inset_right=self._safe_inset_right,
-            )
+            return captured_layout(frame, self._safe_inset_left, self._safe_inset_right)
         return self._last_layout or ViewportLayout.from_frame(None)
 
     def ocr(
@@ -315,19 +311,7 @@ class MaaDeviceAdapter:
         anchor: Anchor | None,
         v_anchor: VAnchor = "top",
     ) -> tuple[int, int]:
-        layout = self.layout_of()
-        raw_matches_canvas = (layout.raw_width, layout.raw_height) == (
-            layout.canvas_width,
-            layout.canvas_height,
-        )
-        if anchor is not None or v_anchor != "top":
-            eff_anchor: Anchor = anchor or "left"
-            if raw_matches_canvas:
-                return layout.point_to_canvas((x, y), eff_anchor, v_anchor=v_anchor)
-            return layout.point_to_raw((x, y), eff_anchor, v_anchor=v_anchor)
-        if not raw_matches_canvas:
-            return layout.canvas_point_to_raw((x, y))
-        return int(x), int(y)
+        return input_point(self.layout_of(), x, y, anchor, v_anchor, to_raw=True)
 
     def tap(
         self,
@@ -476,6 +460,8 @@ class CallableDevicePort:
         self._last_layout: ViewportLayout | None = None
         self._held_points: dict[int, tuple[int, int]] = {}
         self._acc_swipes: dict[int, list[Any]] = {}
+        self._interrupted: set[int] = set()
+        self._capture_failed = False
         self.action_epoch: int = 0
 
     def update_safe_insets(self, left: int, right: int) -> None:
@@ -508,20 +494,25 @@ class CallableDevicePort:
         return not self._wait_if_paused()
 
     def capture(self) -> np.ndarray:
-        if self._wait_if_paused():
-            raise RuntimeError("stopped")
-        raw = self._capture_fn()
-        canvas, self._last_layout = capture_canvas(
-            raw, safe_inset_left=self._safe_inset_left, safe_inset_right=self._safe_inset_right)
-        return canvas
+        previous, self._last_layout = self._last_layout, None
+        self._capture_failed = True
+        try:
+            if self._wait_if_paused():
+                raise RuntimeError("stopped")
+            raw = self._capture_fn()
+            canvas, self._last_layout = capture_canvas(
+                raw, safe_inset_left=self._safe_inset_left, safe_inset_right=self._safe_inset_right)
+            self._capture_failed = False
+            return canvas
+        finally:
+            if self._capture_failed or (previous is not None and previous != self._last_layout):
+                self._interrupted.update(self._held_points)
+                self._held_points.clear()
+                self._acc_swipes.clear()
 
     def layout_of(self, frame: np.ndarray | None = None) -> ViewportLayout:
         if frame is not None:
-            return ViewportLayout.from_frame(
-                frame,
-                safe_inset_left=self._safe_inset_left,
-                safe_inset_right=self._safe_inset_right,
-            )
+            return captured_layout(frame, self._safe_inset_left, self._safe_inset_right)
         return self._last_layout or ViewportLayout.from_frame(None)
 
     def ocr(
@@ -544,18 +535,14 @@ class CallableDevicePort:
         return ocr_rows(rows)
 
     def _to_target_xy(self, x: int, y: int, anchor: Anchor | None, v_anchor: VAnchor = "top") -> tuple[int, int]:
-        layout = self.layout_of()
-        if anchor is not None or v_anchor != "top":
-            eff_anchor: Anchor = anchor or "left"
-            if self._map_inputs_to_raw:
-                return layout.point_to_raw((x, y), eff_anchor, v_anchor=v_anchor)
-            return layout.point_to_canvas((x, y), eff_anchor, v_anchor=v_anchor)
-        if self._map_inputs_to_raw and (layout.raw_width, layout.raw_height) != (
-            layout.canvas_width,
-            layout.canvas_height,
-        ):
-            return layout.canvas_point_to_raw((x, y))
-        return int(x), int(y)
+        return input_point(self.layout_of(), x, y, anchor, v_anchor, to_raw=self._map_inputs_to_raw)
+
+    def _valid_target(self, x, y, anchor, vertical):
+        if self._capture_failed:
+            return False
+        if anchor is not None or vertical != "top" or self._last_layout is None:
+            return True
+        return 0 <= x < self._last_layout.canvas_width and 0 <= y < self._last_layout.canvas_height
 
     def tap(
         self,
@@ -566,7 +553,7 @@ class CallableDevicePort:
         anchor: Anchor | None = None,
         v_anchor: VAnchor = "top",
     ) -> bool:
-        if not before_delivery("tap", wait=self._wait_if_paused):
+        if not self._valid_target(x, y, anchor, v_anchor) or not before_delivery("tap", wait=self._wait_if_paused):
             return False
         self.action_epoch += 1
         tx, ty = self._to_target_xy(x, y, anchor, v_anchor)
@@ -584,7 +571,8 @@ class CallableDevicePort:
         anchor: Anchor | None = None,
         v_anchor: VAnchor = "top",
     ) -> bool:
-        if not before_delivery("swipe", wait=self._wait_if_paused):
+        if (not self._valid_target(x1, y1, anchor, v_anchor) or not self._valid_target(x2, y2, anchor, v_anchor)
+                or not before_delivery("swipe", wait=self._wait_if_paused)):
             return False
         self.action_epoch += 1
         sx1, sy1 = self._to_target_xy(x1, y1, anchor, v_anchor)
@@ -592,11 +580,12 @@ class CallableDevicePort:
         return bool(self._swipe_fn(sx1, sy1, sx2, sy2, int(duration_ms), int(contact)))
 
     def touch_down(self, x: int, y: int, *, contact: int = 0, anchor: Anchor | None = None, v_anchor: VAnchor = "top") -> bool:
-        if self.stopping():
+        if not self._valid_target(x, y, anchor, v_anchor) or self.stopping():
             return False
         tx, ty = self._to_target_xy(x, y, anchor, v_anchor)
         slot = int(contact)
         before_delivery("swipe")
+        self._interrupted.discard(slot)
         self._held_points[slot] = (tx, ty)
         if self._touch_down_fn is not None:
             if self._touch_down_fn(tx, ty, slot):
@@ -608,7 +597,7 @@ class CallableDevicePort:
         return True
 
     def touch_move(self, x: int, y: int, *, contact: int = 0, anchor: Anchor | None = None, v_anchor: VAnchor = "top") -> bool:
-        if self.stopping():
+        if not self._valid_target(x, y, anchor, v_anchor) or int(contact) in self._interrupted or self.stopping():
             return False
         tx, ty = self._to_target_xy(x, y, anchor, v_anchor)
         slot = int(contact)
@@ -621,6 +610,11 @@ class CallableDevicePort:
     def touch_up(self, *, contact: int = 0) -> bool:
         slot = int(contact)
         self._held_points.pop(slot, None)
+        if slot in self._interrupted:
+            self._interrupted.discard(slot)
+            if self._touch_up_fn is not None:
+                self._touch_up_fn(slot)
+            return False
         if slot in self._acc_swipes:
             x1, y1, x2, y2, t0 = self._acc_swipes.pop(slot)
             if abs(x2 - x1) + abs(y2 - y1) >= 16:

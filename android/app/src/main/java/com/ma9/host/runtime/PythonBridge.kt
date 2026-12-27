@@ -3,6 +3,7 @@ package com.ma9.host.runtime
 import com.chaquo.python.Python
 import com.ma9.host.BuildConfig
 import com.ma9.host.capture.FRAME_TIMEOUT_MS
+import com.ma9.host.capture.DisplayGeometryResolver
 import com.ma9.host.capture.PAGE_FRAME_TIMEOUT_MS
 import com.ma9.host.capture.ScreenCaptureManager
 import com.ma9.host.input.DualInputRouter
@@ -91,6 +92,7 @@ class PythonBridge(
         private var lastRgbaBytes: ByteArray = ByteArray(0)
 
         private var captureEpoch = -1L
+        private var inputGeometry: DisplayGeometryResolver.ResolvedDisplayGeometry? = null
 
         fun captureFrameMeta() = takeFrame(FRAME_TIMEOUT_MS)
         fun capturePageFrameMeta() = takeFrame(PAGE_FRAME_TIMEOUT_MS)
@@ -99,6 +101,7 @@ class PythonBridge(
             while (true) {
                 if (waitIfPausedOrStopping()) error("stopped")
                 captureEpoch = -1L
+                inputGeometry = null
                 lastRgbaBytes = ByteArray(0)
                 val epoch = EmergencyStopBus.captureEpoch()
                 val frame = try {
@@ -117,6 +120,7 @@ class PythonBridge(
                 val meta = intArrayOf(frame.width, frame.height, frame.rowStride,
                     captureManager.safeInsetLeft720p, captureManager.safeInsetRight720p)
                 lastRgbaBytes = frame.rgbaBytes
+                inputGeometry = captureManager.frameGeometry
                 captureEpoch = epoch
                 return if (overlay == null) meta else meta + overlay
             }
@@ -143,7 +147,8 @@ class PythonBridge(
         private fun mayInput(): Boolean {
             if (requiresInput && waitIfPausedOrStopping()) return false
             if (requiresInput && !inputBackend.isReady()) return false
-            return captureManager.isCaptureCurrent() && EmergencyStopBus.inputAllowedSince(captureEpoch)
+            return inputGeometry != null && inputGeometry == captureManager.frameGeometry &&
+                captureManager.isCaptureCurrent() && EmergencyStopBus.inputAllowedSince(captureEpoch)
         }
 
         private fun frameBackend(multitouch: Boolean = false): InputBackend? {
@@ -166,6 +171,7 @@ class PythonBridge(
         fun reopenSameGame(): Boolean = gameGate.reopenSameGame()
 
         fun tap(x: Int, y: Int, contact: Int): Boolean {
+            if (inputGeometry?.containsInput(x, y) != true) return false
             val backend = frameBackend() ?: return false
             val dx = captureManager.scaleXToDisplay(x)
             val dy = captureManager.scaleYToDisplay(y)
@@ -180,6 +186,7 @@ class PythonBridge(
             durationMs: Int,
             contact: Int,
         ): Boolean {
+            if (inputGeometry?.containsInput(x1, y1) != true || inputGeometry?.containsInput(x2, y2) != true) return false
             val backend = frameBackend() ?: return false
             val dx1 = captureManager.scaleXToDisplay(x1)
             val dy1 = captureManager.scaleYToDisplay(y1)
@@ -189,6 +196,7 @@ class PythonBridge(
         }
 
         fun touchDown(x: Int, y: Int, contact: Int): Boolean {
+            if (inputGeometry?.containsInput(x, y) != true) return false
             val backend = frameBackend() ?: return false
             return backend.touchDown(
                 captureManager.scaleXToDisplay(x),
@@ -198,6 +206,7 @@ class PythonBridge(
         }
 
         fun touchMove(x: Int, y: Int, contact: Int): Boolean {
+            if (inputGeometry?.containsInput(x, y) != true) return false
             val backend = frameBackend() ?: return false
             return backend.touchMove(
                 captureManager.scaleXToDisplay(x),

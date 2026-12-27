@@ -50,7 +50,12 @@ internal object DisplayGeometryResolver {
         val captureHeight: Int,
         val safeInsetLeft720p: Int,
         val safeInsetRight720p: Int,
-    )
+    ) {
+        /** Reject coordinates from another frame before any conversion can clamp them to the edge. */
+        fun containsInput(x: Int, y: Int): Boolean =
+            displayWidth > displayHeight && captureWidth > captureHeight &&
+                x in 0 until captureWidth && y in 0 until captureHeight
+    }
 
     fun resolve(snapshot: RawDisplaySnapshot): ResolvedDisplayGeometry {
         val normRotation = ((snapshot.rotation % 4) + 4) % 4

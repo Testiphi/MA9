@@ -51,18 +51,13 @@ class ScreenCaptureManager(
     private var handler: Handler? = null
 
     private val frames = FrameGate<RgbaFrame>()
-    @Volatile private var orientation = -1
+    @Volatile internal var frameGeometry: DisplayGeometryResolver.ResolvedDisplayGeometry? = null
+        private set
     @Volatile private var lastCapturedFrame: RgbaFrame? = null
 
     fun isCaptureCurrent(): Boolean {
         if (!isActive()) return false
-        val current = readResolvedGeometry()
-        return !DisplayGeometryResolver.needsReconfigure(
-            currentDisplayWidth = displayWidth,
-            currentDisplayHeight = displayHeight,
-            currentRotation = orientation,
-            next = current,
-        )
+        return frameGeometry == readResolvedGeometry()
     }
 
     @Volatile
@@ -199,11 +194,8 @@ class ScreenCaptureManager(
     /** A timeout or orientation change must not turn a cached observation into a second proof. */
     fun captureFrame(timeoutMs: Long = FRAME_TIMEOUT_MS, stopping: () -> Boolean = { false }): RgbaFrame {
         val geometry = readResolvedGeometry()
-        if (DisplayGeometryResolver.needsReconfigure(displayWidth, displayHeight, orientation, geometry)) {
+        if (frameGeometry != geometry) {
             reconfigureVirtualDisplay(geometry)
-        } else {
-            safeInsetLeft720p = geometry.safeInsetLeft720p
-            safeInsetRight720p = geometry.safeInsetRight720p
         }
         val reader = imageReader ?: error("录屏未就绪")
         val firstTimeout = if (onPokeDisplay != null && timeoutMs > 1000L) 1000L else timeoutMs
@@ -215,7 +207,8 @@ class ScreenCaptureManager(
         } else {
             null
         } ?: error(if (stopping()) "录屏等待已停止" else "等待录屏新帧超时，未使用旧画面")
-        check(reader === imageReader && frame.width == captureWidth && frame.height == captureHeight) {
+        check(reader === imageReader && frame.width == captureWidth && frame.height == captureHeight &&
+            geometry == frameGeometry && geometry == readResolvedGeometry()) {
             "录屏尺寸已变化，请重新确认画面"
         }
         lastCapturedFrame = frame
@@ -287,9 +280,9 @@ class ScreenCaptureManager(
         displayDpi = geometry.displayDpi
         captureWidth = capW
         captureHeight = capH
-        orientation = geometry.rotation
         safeInsetLeft720p = geometry.safeInsetLeft720p
         safeInsetRight720p = geometry.safeInsetRight720p
+        frameGeometry = geometry
     }
 
     private fun computeIsotropicCaptureSize(dispW: Int, dispH: Int) =
@@ -304,6 +297,7 @@ class ScreenCaptureManager(
         val oldReader = imageReader
         imageReader = null
         projection = null
+        frameGeometry = null
         primaryDisplayReader.resetCachedWindowManager()
         lastCapturedFrame = null
         frames.cancel()
