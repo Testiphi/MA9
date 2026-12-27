@@ -172,13 +172,13 @@ internal class OverlayStatsTracker(
     }
 
     // Only the accepted structured result counts. Console messages can be duplicated or shortened.
-    fun recordTicketResult(taskId: String, session: String, coins: Int, used: Int) {
+    fun recordTicketResult(taskId: String, session: String, coins: Int?, used: Int) {
         val (raceKey, coinKey, ticketKey) = when (taskId) {
             "daily_events" -> Triple(KEY_DAILY_RACES, KEY_DAILY_COINS, KEY_DAILY_TICKETS)
             "season_events" -> Triple(KEY_SEASON_RACES, KEY_SEASON_COINS, KEY_SEASON_TICKETS)
             else -> return
         }
-        if (session.isBlank() || coins < 0 || used !in 0..2) return
+        if (session.isBlank() || (coins != null && coins < 0) || used !in 0..2) return
         val lastKey = "${raceKey}_last_session"
         val receiptKey = "$taskId:$session"
         if (prefs.getString(lastKey, null) == session || alreadyRecordedReceipt(receiptKey)) return
@@ -186,7 +186,7 @@ internal class OverlayStatsTracker(
         val edit = prefs.edit()
             .putString(lastKey, session)
             .putInt(raceKey, prefs.getInt(raceKey, 0) + 1)
-            .putLong(coinKey, prefs.getLong(coinKey, 0L) + coins)
+            .apply { if (coins != null) putLong(coinKey, prefs.getLong(coinKey, 0L) + coins) }
             .putInt(ticketKey, prefs.getInt(ticketKey, 0) + used)
             .putInt(KEY_RUNS_OK, prefs.getInt(KEY_RUNS_OK, 0) + 1)
             .putString(KEY_LAST_NODE, "结算·返回赛事详情")

@@ -454,7 +454,8 @@ class FloatingOverlayController(
     fun recordTicketResult(taskId: String, report: JSONObject) {
         val settlement = report.optJSONObject("settlement") ?: return
         val session = report.opt("session") as? String ?: return
-        val coins = settlement.opt("coins") as? Int ?: return
+        val coins = if (taskId == "daily_events" && settlement.opt("coins_known") == false &&
+            settlement.has("coins") && settlement.isNull("coins")) null else settlement.opt("coins") as? Int ?: return
         val used = settlement.opt("tickets_used") as? Int ?: return
         mainHandler.post {
             stats.recordTicketResult(taskId, session, coins, used)

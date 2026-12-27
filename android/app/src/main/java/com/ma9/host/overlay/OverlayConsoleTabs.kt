@@ -755,17 +755,6 @@ internal class OverlayConsoleTabs(
                     ))
                 }
                 host.addView(lane)
-                if (slot.taskId == "daily_events") {
-                    host.addView(OverlayWidgets.makeNote(context,
-                        "请从每日赛事列表启动。只领已结束的杯赛和寻车排名赛奖励，不发车、不补票。"),
-                        OverlayWidgets.vMargin(context, topDp = 8f))
-                    host.addView(OverlayWidgets.makeButton(
-                        context = context, label = "领取已结算排名奖励",
-                        bgHex = OverlayTheme.BTN_SECONDARY, pressedHex = OverlayTheme.BTN_SECONDARY_PRESSED,
-                        fgHex = OverlayTheme.ACCENT_SKY,
-                        onClick = { actions.onRunSingleTask("daily_events", rankRewardsParams()) },
-                    ))
-                }
                 if (rewardPanel != null) {
                     OverlayCycleHelper.appendMultiplayerCycleSection(
                         context = context,

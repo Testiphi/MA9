@@ -548,7 +548,7 @@ def run_desktop_daily(context, root: Path, family: str, options) -> bool:
         context, root, mode_key=mode_key, module_label=label,
         preview=not live, max_rounds=max_rounds, wait_when_parked=False,
         hours=6.0 if max_rounds is None else max(1.0, max_rounds * 0.35),
-        daily_options=d_opts, daily_event_arg=ev_arg,
+        daily_options=d_opts, daily_event_arg=ev_arg, strict_rounds=True,
         emit_log=lambda line: _emit_mp_gui_log(context, line),
     )
     stage(label, reason=summary.status_code, evidence=f"{summary.engine_dir}/journal.jsonl",

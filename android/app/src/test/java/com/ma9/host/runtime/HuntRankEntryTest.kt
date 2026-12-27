@@ -109,6 +109,27 @@ class HuntRankEntryTest {
         assertFalse(allowed(wrong))
     }
 
+    @Test fun soloCanFinishWithAnUnknownCoinAmountAndNoWalletDebit() {
+        val row = JSONObject().put("tickets_before", 9).put("tickets_after", 7).put("ticket_cost", 2)
+            .put("coins", JSONObject.NULL).put("coins_delta", 0).put("blue_delta", 0).put("ok", true)
+            .put("coins_known", false).put("solo_finish", true)
+        val report = JSONObject().put("event", "hunt_rank").put("mode", "race").put("session", "sample")
+            .put("starts_sent", 1).put("rounds_settled", 1).put("race_in_flight", false)
+            .put("coins_earned", 0).put("terminal", "round_limit").put("unknown_coin_rounds", 1)
+            .put("coins_known", false).put("ticket_reconciliations", JSONArray().put(row))
+        fun matches() = QueueResultProof.matches(task, rank().params, report, "completed")
+        assertTrue(matches())
+        row.put("solo_finish", false)
+        assertFalse(matches())
+        row.put("solo_finish", true).put("blue_delta", -1)
+        assertFalse(matches())
+        row.put("blue_delta", 0).put("coins", 0)
+        assertFalse(matches())
+        row.put("coins", JSONObject.NULL)
+        report.put("unknown_coin_rounds", 0)
+        assertFalse(matches())
+    }
+
     @Test fun rankAcceptsExactlyOneTwoTicketReceiptOrAZeroStartSkip() {
         val row = JSONObject().put("tickets_before", 9).put("tickets_after", 7).put("ticket_cost", 2)
             .put("coins", 1200).put("coins_delta", 1200).put("blue_delta", 0).put("ok", true)

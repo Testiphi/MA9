@@ -83,6 +83,7 @@ internal object QueueResultProof {
         val rounds = objectRows(report, "ticket_reconciliations") ?: return false
         if (rounds.size != settled) return false
         var coins = 0L
+        var unknown = 0
         val costs = when (params.opt("event")) {
             "hunt_rank" -> 2..2
             "hunt", "condition" -> 1..2
@@ -92,12 +93,21 @@ internal object QueueResultProof {
             val before = row.opt("tickets_before") as? Int ?: return false
             val after = row.opt("tickets_after") as? Int ?: return false
             val cost = row.opt("ticket_cost") as? Int ?: return false
-            val income = row.opt("coins") as? Int ?: return false
             val coinDelta = row.opt("coins_delta") as? Int ?: return false
             if (row.opt("ok") != true || cost !in costs ||
-                !validDebit(before, after, cost) || income !in 0..coinDelta ||
+                !validDebit(before, after, cost) || coinDelta < 0 ||
                 (row.opt("blue_delta") as? Int ?: -1) < 0) return false
-            coins += income
+            if (row.opt("coins_known") == false) {
+                if (row.opt("solo_finish") != true || !row.has("coins") || !row.isNull("coins")) return false
+                unknown++
+            } else {
+                val amount = row.opt("coins") as? Int ?: return false
+                if (amount !in 0..coinDelta) return false
+                coins += amount
+            }
+        }
+        if (unknown > 0 || report.has("unknown_coin_rounds") || report.has("coins_known")) {
+            if (report.opt("unknown_coin_rounds") != unknown || report.opt("coins_known") != (unknown == 0)) return false
         }
         return coins == (report.opt("coins_earned") as? Int)?.toLong()
     }
@@ -176,6 +186,7 @@ internal object QueueResultProof {
         return objectRows(report, key).orEmpty().mapIndexed { index, row ->
             val settlement = if (task == "daily_events") {
                 JSONObject().put("coins", row.opt("coins")).put("tickets_used", row.opt("ticket_cost"))
+                    .put("coins_known", row.opt("coins_known") != false)
             } else row.getJSONObject("settlement")
             JSONObject().put("session", report.getString("session") + ":" + (index + 1))
                 .put("settlement", settlement)

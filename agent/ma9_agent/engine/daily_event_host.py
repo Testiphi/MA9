@@ -538,16 +538,16 @@ def run_android_daily_event_task(
     )
     elapsed = time.monotonic() - started
     recs = [r.to_dict() for r in (summary.loot_meta.get("reconciliations") or ()) if hasattr(r, "to_dict")]
-    if len(recs) == 1:
-        recs[0]["coins"] = summary.booked_coins
-    else:
-        for rec, facts in zip(recs, summary.settled_facts):
-            rec["coins"] = facts.get("coins")
+    for rec, facts in zip(recs, summary.settled_facts):
+        rec.update(coins=facts.get("coins"), coins_known=facts.get("coins_known") is True,
+                   solo_finish=facts.get("solo_finish") is True)
+    unknown = sum(r.get("coins_known") is False for r in recs)
     payload = {
         "engine": "state_machine", "status_code": summary.status_code, "terminal": summary.terminal,
         "event": ev, "mode": "race" if live else "preview", "session": summary.session,
         "race_in_flight": summary.race_in_flight,
         "rounds_settled": summary.booked_rounds, "coins_earned": summary.booked_coins,
+        "unknown_coin_rounds": unknown, "coins_known": unknown == 0,
         "starts_sent": summary.starts_sent, "facts": summary.facts,
         **({"ticket_reconciliations": recs} if recs else {}),
     }
@@ -572,7 +572,9 @@ def run_android_daily_event_task(
     if (clean and live and term in ("round_limit", "empty", "closed", "goal")
             and summary.starts_sent == summary.booked_rounds == len(recs) > 0
             and all(row["ok"] is True for row in recs)):
-        note = f"已完成 {summary.booked_rounds} 局，金币 +{summary.booked_coins}"
+        note = f"已完成 {summary.booked_rounds} 局"
+        if unknown:
+            note += f"，{unknown} 局金币数未确认"
         if ev_arg == "hunt_rank":
             note = "已跑 1 局，" + ("已登记成绩" if payload.get("ranking_recorded") else "排名待核实，不再重跑")
         elif payload.get("hunt_advice"):

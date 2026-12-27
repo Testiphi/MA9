@@ -102,8 +102,8 @@ class LootAccountingPathTests(unittest.TestCase):
         self.assertIs(type(payload["coins_per_hour"]), int)
         self.assertEqual(payload["balance_after"], [933, 41800])
 
-    def test_no_navigation_or_start_after_unreadable_or_short_first_settlement(self):
-        for after in ((None, None), (905, None), (905, 16399)):
+    def test_no_navigation_or_start_after_unreadable_first_settlement(self):
+        for after in ((None, None), (905, None)):
             with self.subTest(after=after):
                 script = self.script(after, (905, 16800))
                 result = script.execute()
@@ -115,7 +115,7 @@ class LootAccountingPathTests(unittest.TestCase):
                     self.assertIsNone(result[-1]["balance_after"])
 
     def test_unconfirmed_second_race_preserves_first_callback_and_never_attempts_third(self):
-        script = self.script((905, 16400), (905, 16799), (905, 17200))
+        script = self.script((905, 16400), (905, None), (905, 17200))
         result = script.execute()
         self.assertEqual((script.launches, len(script.progress)), (2, 1))
         self.assertEqual([e.phase for e in script.rig.ledger.entries.values()], [ledger.BOOKED, ledger.UNCREDITED])
@@ -123,6 +123,23 @@ class LootAccountingPathTests(unittest.TestCase):
         payload = result[-1]
         self.assertEqual((payload["session"], payload["rounds_settled"], payload["coins_earned"],
                           payload["coins_per_hour"]), script.progress[0])
+
+    def test_one_coin_discrepancy_counts_the_finish_without_inventing_income(self):
+        for after, index in ((((905, 16399), (905, 16800)), 1),
+                             (((905, 16400), (905, 16799), (905, 17200)), 2)):
+            with self.subTest(round=index):
+                script = self.script(*after)
+                result = script.execute()
+                self.assertTrue(result[0], result)
+                self.assertEqual(script.launches, len(after))
+                row = script.rig.ledger.entries[index]
+                self.assertEqual(row.phase, ledger.BOOKED)
+                self.assertIs(row.facts["solo_finish"], True)
+                self.assertIsNone(row.facts["coins"])
+                self.assertIs(result[-1]["coins_known"], False)
+                self.assertEqual(result[-1]["unknown_coin_rounds"], 1)
+                self.assertEqual(result[-1]["coins_earned"], 400*(len(after)-1))
+                self.assertEqual(script.progress[-1][1:3], (len(after), 400*(len(after)-1)))
 
     def test_optional_pack_differences_do_not_block_or_inflate_verified_races(self):
         # A reward of 28 tokens and 25,000 coins is separate from the 400 race coins.
