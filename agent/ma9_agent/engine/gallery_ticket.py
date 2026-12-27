@@ -82,13 +82,18 @@ def _line(frame, read, roi, expected):
                 and compact(row.get("text")) == expected)
 
 
-def _clear_lane(obs, layout):
+def _clear_lane(obs, layout, *, body_x=None):
     """A disputed amount may not excuse a prompt, button or overlay on the swipe path."""
     import cv2
 
     x0, y = layout.point_to_canvas((280, 585), "center", v_anchor="bottom")
     x1, _ = layout.point_to_canvas((1000, 585), "center", v_anchor="bottom")
     l, t, r, b = x0 - 26, y - 26, x1 + 26, y + 26
+    if body_x is not None:
+        y = round(layout.y_to_canvas(575, "bottom"))
+        l, t, r, b = body_x - 42, y - 33, body_x + 42, y + 33
+        if l < 0 or t < 0 or r > obs.frame.shape[1] or b > obs.frame.shape[0]:
+            return False
     overlay = capture_overlay(obs.frame)
     if overlay and overlay[0] < r and overlay[2] > l and overlay[1] < b and overlay[3] > t:
         return False
@@ -171,8 +176,8 @@ def _inspect(host, seen, previous=None):
 _TRIAL_INTRO = "试驾免费试驾指定豪车,并收集蓝币,为其即将上架的限时卡包做好购买准备"
 
 
-def _trial_intro_proof(host, seen):
-    """An informational sentence, never a reason to expose a tap or remove a risk word."""
+def _trial_intro_proof(host, seen, *, body_x=None):
+    """Prove the exact noninteractive copy and inspect the entire proposed gesture area."""
     obs = seen.obs
     frame, rows = obs.frame, obs.rows
     if (seen.page != "daily_gallery" or seen.facts.get("nav_node") != "daily.gallery"
@@ -182,7 +187,7 @@ def _trial_intro_proof(host, seen):
             or not callable(getattr(host, "read_line", None)) or not getattr(host, "root", None)):
         return None
     layout = action_layout(frame)
-    if (not layout or not _clear_lane(obs, layout) or event_menu_warning(frame, rows)
+    if (not layout or not _clear_lane(obs, layout, body_x=body_x) or event_menu_warning(frame, rows)
             or dialog_conflict(rows, frame) or not gallery_ticket(frame, image_folder(host.root) / "daily_events")
             or re.search(r"费用|再抽|续费|订阅|付费|售价|包月|USD|EUR|CNY|继续|关闭|广告|[¥￥$£€]", obs.text)):
         return None

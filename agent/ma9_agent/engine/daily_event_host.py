@@ -15,6 +15,7 @@ from ..device_port import ReceiptOverlay
 from ..race_limits import android_round_limit
 from .canvas_gestures import swipe_canvas
 from .gallery_navigation import GallerySweep
+from .gallery_preview import preview_from_trial
 from ..race_strategy_schema import validate_track_strategy_v2
 from ..td_hud_reader import TDHudReader, resolve_progress_template_path
 from ..td_race_adapter import run_td_strategy_race
@@ -341,7 +342,6 @@ class DailyEventHost:
         return ok
 
     def seek_gallery(self) -> bool:
-        """Locate and enter the target daily event card without touching claim/purchase CTAs."""
         self.last_error_facts = {}
         seen = self.host.gateway.look(force_ocr=True)
         if seen.page != "daily_gallery":
@@ -353,6 +353,8 @@ class DailyEventHost:
                 return self._tap_confirmed_gallery_entry(ctrl)
             if self._preview_unvisited_tile(seen):
                 return True
+        if preview_from_trial(self, seen):
+            return True
         moved = self._sweep.scroll(self.host, seen, 520)
         if self._sweep.blocked:
             self.last_error_facts = dict(phase=self._sweep.blocked)
@@ -454,7 +456,6 @@ class DailyEventHost:
         return Drive.FINISHED if done.status == "finished_race" else Drive.LOST
 
     def on_settled(self, out_facts: Mapping[str, Any]) -> TicketReconciliation:
-        """Record single-round ticket reconciliation, fuel drain, and cup win/loss state."""
         rec = reconcile_ticket_round(self.mode_key, out_facts)
         self.reconciliations.append(rec)
         self.host.journal("ticket_reconcile", **rec.to_dict())

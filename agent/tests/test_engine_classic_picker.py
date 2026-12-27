@@ -870,14 +870,18 @@ class ClassicSelectionDedupAndItalicFuelTests(unittest.TestCase):
                      patch.object(loot_pages, "locate_loot_tile_points", side_effect=fake_locate), \
                      patch.object(loot_pages, "loot_zero_review", side_effect=fake_review), \
                      patch.object(loot_pages, "read_loot_zero", side_effect=fake_read_zero):
-                    read = daily_gallery(Observation(1, 0.0, frame, rows), root=ROOT, read_line=fake_read_line)
+                    obs = Observation(1, 0.0, frame, rows)
+                    read = daily_gallery(obs, root=ROOT, read_line=fake_read_line)
+                    self.assertNotIn("战利品卡片", read.controls)  # No artwork on this flat frame.
+                    self.assertFalse(line_models)
+                    point, diag = loot_pages._resolve_loot_tile(obs, ROOT / "assets/resource/image",
+                                                               list(read.explained), fake_read_line)
 
                 self.assertIsNotNone(read)
-                self.assertIn("战利品卡片", read.controls)
-                self.assertEqual(read.controls["战利品卡片"].point, (420, 660))
+                self.assertEqual(point, (420, 660))
                 self.assertEqual(line_models, ["english_v4"])
-                self.assertEqual(read.facts["tile_diag"]["cost_text"], cost_text)
-                self.assertTrue(read.facts["tile_diag"]["zero_review"])
+                self.assertEqual(diag["cost_text"], cost_text)
+                self.assertTrue(diag["zero_review"])
 
         # 3) Forged non-zero ticket costs ("42", "1") are strictly rejected even with promo banner present.
         for bad_cost in ("42", "1"):

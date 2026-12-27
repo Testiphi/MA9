@@ -36,7 +36,7 @@ class LootContractTests(unittest.TestCase):
 
     def test_zero_start_reasons_and_unreadable_car_list_are_distinct(self):
         from ma9_agent.engine.car_picker import LootCarPolicy, ScanSummary, PolicyAction
-        for terminal, fragment in (("missing", "入口"), ("empty", "车库"), ("goal", "目标"),
+        for terminal, fragment in (("missing", "战利品卡片"), ("empty", "车库"), ("goal", "目标"),
                                    ("closed", "未开放"), ("cycle_withheld", "停止条件")):
             result = self.result({}, 0, 0, terminal=terminal)
             self.assertEqual(result[2], "skipped")

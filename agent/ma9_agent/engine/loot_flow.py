@@ -64,6 +64,7 @@ class LootRound:
     on_settled: Callable[[Mapping[str, Any]], None] | None = None
     garage_request_input: int | None = None  # Input count before the first attempt to open the garage.
     gallery_sweeps: int = 0
+    preview_requested: bool = False
     selection: PickerResult | None = None
     detail: dict[str, Any] = field(default_factory=dict)
     result: dict[str, Any] = field(default_factory=dict)
@@ -98,7 +99,12 @@ def at_daily_gallery(run: Run, now) -> Any:
         # Start a fresh hub observation budget only for the actual Enter action.
         destination = "entry_wait" if controls["战利品入口"].label == "进入" else None
         return Press("战利品入口", Effect.OPEN, then=destination)
+    if getattr(run.memo, "preview_requested", False) or now.facts.get("loot_selected"):
+        if run.watched >= 9 and run.streak >= 3:
+            return Fail(Fault.HOST, "loot_selection_unconfirmed")
+        return Wait("waiting_for_loot_title")
     if "战利品卡片" in controls:
+        run.memo.preview_requested = True
         return Press("战利品卡片", Effect.OPEN)
     if run.streak >= 3:
         return Go("gallery_seek")
@@ -117,6 +123,8 @@ def seek_gallery(run: Run) -> Any:
 
 
 def at_loot_hub(run: Run, now) -> Any:
+    if now.facts.get("cost_unconfirmed"):
+        return Fail(Fault.HOST, "loot_ticket_not_free") if run.streak >= 3 else Wait("verify_loot_cost")
     balance = run.purse.read(now.facts)
     if balance is None:
         return Wait("hub_balance_unsteady")

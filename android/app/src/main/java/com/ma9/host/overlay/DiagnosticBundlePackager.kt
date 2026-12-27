@@ -88,6 +88,7 @@ internal object DiagnosticBundlePackager {
 
     private val shareableLines = listOf(
         Regex("""【MA9 诊断摘要】"""),
+        Regex("""构建编号 [0-9a-f]{7,12}"""),
         Regex("""版本 \d{1,4}\.\d{1,4}\.\d{1,4}(?:-(?:alpha|beta|rc))?(?:-debug)? \(\d{1,7}\) · Android API \d{1,3}"""),
         Regex("""屏幕 \d{1,5}×\d{1,5} / \d{1,4}dpi · 识别画布 \d{1,5}×\d{1,5}"""),
         Regex("""输入通道 (?:免 Root 无障碍(?:（主通道降级）)?|Shizuku 多指|未连接)"""),
@@ -99,7 +100,7 @@ internal object DiagnosticBundlePackager {
         writeDiagnosticZip(
             outputFile = output,
             summaryText = summary.lineSequence().filter { line -> shareableLines.any { it.matches(line) } }
-                .distinct().take(5).joinToString("\n"),
+                .distinct().take(6).joinToString("\n"),
             rawLogs = listOf("近期任务记录见 engine_journal.jsonl。已省略原始日志和截图。"),
             pngBytes = null,
             engineDataRoot = dataRoot,
