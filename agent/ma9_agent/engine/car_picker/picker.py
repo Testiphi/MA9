@@ -165,10 +165,10 @@ class CarPicker:
             facts=last_diag,
         )
 
-    def pick(self, run: Run | None = None) -> PickerResult:
+    def pick(self, run: Run | None = None, *, arrival: Sighting | None = None) -> PickerResult:
         """Scan garage cards with ``policy`` and open the chosen car's ``detail`` page."""
-        for _ in range(self.max_swipes + 1):
-            found = self._scan(run)
+        for attempt in range(self.max_swipes + 1):
+            found = self._scan(run, arrival if not attempt else None)
             if found.reason != "fuel_temporarily_skipped" or found.candidate is None:
                 return found
             keys = candidate_keys(found.candidate)
@@ -180,11 +180,11 @@ class CarPicker:
             self.clock.sleep(.8)
         return PickerResult(PickerStatus.UNSURE, "fuel_skip_budget", fault=Fault.HOST)
 
-    def _visible_priority(self, run):
+    def _visible_priority(self, run, arrival=None):
         """Use the arrival frame for discovery. A fresh frame must still authorize the tap."""
         if not isinstance(self.policy, LootCarPolicy) or self.policy.slot_order or self.fuel_skipped:
             return None
-        seen = getattr(getattr(self.gateway, "tracker", None), "last", None)
+        seen = arrival or getattr(getattr(self.gateway, "tracker", None), "last", None)
         if seen is None:
             # Chart transitions deliberately reset the tracker. Inspect the first
             # stationary view before rewinding past the currently selected car.
@@ -209,9 +209,9 @@ class CarPicker:
                     uncertain=count, swept=False)
         return self._confirm_detail_landing(target, snapshot)
 
-    def _scan(self, run: Run | None) -> PickerResult:
+    def _scan(self, run: Run | None, arrival: Sighting | None = None) -> PickerResult:
         try:
-            if early := self._visible_priority(run):
+            if early := self._visible_priority(run, arrival):
                 return early
             seen, saw_left = self.scroller.ensure_origin()
         except FaultError as exc:

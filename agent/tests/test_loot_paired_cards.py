@@ -145,6 +145,21 @@ class LootPairedCardsTests(unittest.TestCase):
         self.assertEqual(observer.full_ocr_calls, 2)
         tap.assert_called_once()
         swipe.assert_not_called()
+        # The chart may retain the arrival for discovery, but after the reset
+        # it may never reuse it as the independent tap check.
+        arrival = gateway.look(force_full=True)
+        gateway.tracker.reset()
+        tap.reset_mock()
+        before = observer.full_ocr_calls
+        with patch.object(picker, "_confirm_detail_landing", return_value="detail"):
+            self.assertEqual(picker._scan(None, arrival), "detail")
+        self.assertEqual(observer.full_ocr_calls, before + 1)
+        tap.assert_called_once()
+        swipe.assert_not_called()
+        tap.reset_mock()
+        observer._recognize = lambda _: [*rows, _row(580, 555, 140, 39, "确认购买")]
+        self.assertIsNone(picker._visible_priority(None, arrival))
+        tap.assert_not_called()
 
     def test_occlusion_and_blank_panels_fail_closed(self):
         for kind in ("overlay", "missing_edge", "flat_body", "no_score"):

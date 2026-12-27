@@ -315,7 +315,7 @@ def daily_gallery(obs: Observation, *, root: Path | None = None, data_root: Path
             return None
 
     explained = _removed_rows(obs.rows, daily_loot_bg_risk_rows(list(obs.rows), obs.frame))
-    if semantic and not title and (caption := passive_reward_row(obs, slots)):
+    if semantic and not title and (caption := passive_reward_row(obs, slots, read_line)):
         explained.append(caption)
     elif images is not None and read_line is not None:
         cap = gallery_reward_caption(

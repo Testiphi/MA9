@@ -66,6 +66,7 @@ class SoloFinish:
     identity: str | None
     tickets: int | None
     ticket_reconciled: bool
+    observed_finish: bool = False
 
     @classmethod
     def at_return(cls, run, now, safe: bool) -> SoloFinish:
@@ -81,7 +82,24 @@ class SoloFinish:
         timer = None if result.get("finish_conflict") else result.get("race_time")
         return cls(result.get("finish_page"), timer, now.page, acknowledged, safe and now.page == hub,
                    now.facts.get(identity) if identity else None, now.facts.get("tickets"),
-                   result.get("ticket_reconciled") is True)
+                   result.get("ticket_reconciled") is True,
+                   run.memo.driven and route.get("observed_finish") is True)
+
+    def distinct_loot_payout(self, entry: Entry, previous: Entry, receipt: Receipt) -> bool:
+        """Deterministic TouchDrive laps can finish in the same millisecond.
+
+        Only disambiguate after a separately witnessed live lap and an exact
+        new payout. An unchanged wallet, a pack or a repeated screen is insufficient.
+        """
+        if (entry.job != "daily.loot" or not self.observed_finish or not receipt.coins
+                or receipt.coins > 20_000 or any(receipt.passive_awards or ())):
+            return False
+        before, after = entry.facts["before"], receipt.after
+        prior = previous.facts.get("before")
+        if not isinstance(prior, (list, tuple)) or len(prior) != 2 or type(prior[1]) is not int:
+            return False
+        return (before[1] > prior[1] and before[0] == after[0]
+                and after[1] - before[1] == receipt.coins)
 
     def objection(self, entry: Entry, receipt: Receipt) -> str | None:
         if entry.job not in _HUBS or receipt.source != "result":

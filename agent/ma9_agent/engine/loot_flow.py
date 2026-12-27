@@ -19,7 +19,7 @@ from typing import Any, Callable, Mapping, Protocol
 
 from .car_picker import PickerResult, PickerStatus, canonical_car_key
 from .chart import Budget, Chart, Engine, Fail, Finish, Go, Interrupt, Outcome, Press, Run, State, Wait
-from .evidence import Car
+from .evidence import Car, Sighting
 from .gallery_semantics import next_preview
 from .gateway import Effect, Gateway, Stopped
 from .mp_flow import (
@@ -64,6 +64,7 @@ class LootRound:
     before_launch: Callable[..., str | None] | None = None
     on_settled: Callable[[Mapping[str, Any]], None] | None = None
     garage_request_input: int | None = None  # Input count before the first attempt to open the garage.
+    garage_arrival: Sighting | None = None  # Discovery only. The picker must recheck before tapping.
     gallery_sweeps: int = 0
     gallery_since: float | None = None
     preview_requested: bool = False
@@ -184,9 +185,17 @@ def _await_loot_hub(run: Run, now) -> Any:
     return Go("approach")
 
 
+def arrived_at_garage(run: Run, now: Sighting) -> Go:
+    run.memo.garage_arrival = now
+    return Go("choose")
+
+
 def choose_loot(run: Run) -> Any:
     began = run.clock.monotonic() if isinstance(run, Run) else None
-    picked = run.memo.selection = run.memo.port.choose(run)
+    try:
+        picked = run.memo.selection = run.memo.port.choose(run)
+    finally:
+        run.memo.garage_arrival = None
     score = picked.car.score if picked.car is not None else (
         picked.candidate.score if picked.candidate is not None else None
     )
@@ -325,7 +334,7 @@ LOOT_STATES = {
                 _LOOT_RESULTS,
                 daily_gallery=at_daily_gallery,
                 loot_hub=go("hub"),
-                loot_garage=go("choose"),
+                loot_garage=arrived_at_garage,
             ),
             pages=_LOOT_ALL_MENUS,
             waits=F({"reveal", "matching", "loading", "race"}),
@@ -343,7 +352,7 @@ LOOT_STATES = {
             "hub",
             on=dict(
                 loot_hub=at_loot_hub,
-                loot_garage=go("choose"),
+                loot_garage=arrived_at_garage,
                 receipt=press("继续", Effect.CONTINUE),
                 detail=press("返回", Effect.BACK),
                 menu=at_hub_menu,

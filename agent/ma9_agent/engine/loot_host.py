@@ -165,7 +165,7 @@ class LootHost:
             switch_td_on=lambda: switch_detail_touchdrive_on(self.host),
         )
         self.host.observer.invalidate_cache()
-        picked = picker.pick(run)
+        picked = picker.pick(run, arrival=run.memo.garage_arrival)
         self._last_car_facts = dict(picked.facts)
         if picked.status.value != "ready":
             self.last_error_facts = {"phase": picked.reason, **dict(picked.facts)}
@@ -221,6 +221,11 @@ class LootHost:
         failures, counts = evidence["input_failures"], evidence["touch_counts"]
         expected = self.route_info.get("strategy_sha256_12")
         self.route_info.update(evidence)
+        self.route_info["observed_finish"] = (
+            done.status == "finished_race" and done.stop_reason == "screen:result"
+            and (getattr(done, "lifecycle", None) or {}).get("confirmed_s") is not None
+            and getattr(done, "hud_liveness_hits", 0) >= 2 and (evidence["progress"] or 0) >= 90 and not failures
+        )
         self.host.journal("race", status=done.status, reason=done.stop_reason, **evidence)
         if failures:
             return "input_unconfirmed"

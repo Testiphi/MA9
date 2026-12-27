@@ -114,7 +114,7 @@ def gallery_context(obs, title, slots):
                 or obs.word("每日赛事", (20, 60, 650, 285), anchor="stretch", threshold=.85))
 
 
-def passive_reward_row(obs, slots):
+def passive_reward_row(obs, slots, read_line=None):
     """A reward noun in the rule paragraph cannot price a separate carousel card."""
     from .menu_evidence import navigation_modal
 
@@ -141,7 +141,16 @@ def passive_reward_row(obs, slots):
     words = obs.evidence.words
     rule = only(t for t in words if t.text.startswith("规则:") and t.score >= .85
                 and abs(t.x-t.width/2-x) <= h and 0 < y+h/2-t.y <= 4*max(t.height, h))
-    return only(r for r in parts if "蓝币" in compact(r["text"])) if rule else None
+    if not rule:
+        return None
+    if read_line:
+        # Keep every contrary price cue from the joined line, without making
+        # tokenization or punctuation differences veto a noninteractive noun.
+        local = "".join(compact(r.get("text")) for r in read_line(obs.frame, (x, y, w, h)) or ())
+        if (re.search(r"\d|[+＋]|付费|开通|扣除|需要|领取|使用", local)
+                or SPEND.search(local.replace("蓝币", "")) or PRICE_OR_CONFIRMATION.search(local)):
+            return None
+    return only(r for r in parts if "蓝币" in compact(r["text"]))
 
 
 def enter_control(obs):

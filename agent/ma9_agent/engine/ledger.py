@@ -110,7 +110,7 @@ class Receipt:
     start: int | None            # The entry the caller believes it is accounting for.
     coins: int | None            # Earned according to the result pages.
     after: Balance | None        # Both balances, read steadily after the return.
-    marks: tuple = ()            # Rank and time. The next race of the job never repeats them.
+    marks: tuple = ()            # Rank and time. A repeated mark needs independent evidence.
     source: str = "result"       # Or ``balance``, when only the difference of the balances is known.
     passive_awards: Balance | None = None  # Informational card amounts, never substituted for race earnings.
     awards_uncertain: bool = False
@@ -273,7 +273,8 @@ class StartLedger:
             if objection := receipt.solo.objection(entry, receipt):
                 return objection
             previous = self.last(entry.job)
-            if previous and (previous.facts.get("marks") or [])[:1] == list(receipt.marks[:1]):
+            if (previous and (previous.facts.get("marks") or [])[:1] == list(receipt.marks[:1])
+                    and not receipt.solo.distinct_loot_payout(entry, previous, receipt)):
                 return "duplicate"
             return None
         if receipt.coins is None:

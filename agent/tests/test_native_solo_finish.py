@@ -168,6 +168,25 @@ class NativeLootTests(unittest.TestCase):
         self.assertEqual([p[1:3] for p in script.progress], [(1, 0)])
         self.assertEqual(result[-1]["unknown_coin_rounds"], 1)
 
+    def test_live_loot_laps_with_identical_milliseconds_require_distinct_exact_wallet_gains(self):
+        for live, final, earned, expected in (
+            (True, (905, 24400), 4200, 2),
+            (False, (905, 24400), 4200, 1),
+            (True, (905, 20200), 4200, 1),
+            (True, (905, 24400), None, 1),
+            (True, (905, 24401), 4200, 1),
+            (True, (904, 24400), 4200, 1),
+        ):
+            with self.subTest(live=live, after=final, coins=earned):
+                script = self.script([(905, 20200), final],
+                                     [dict(race_time="00:31:467", coins_earned=4200),
+                                      dict(race_time="00:31.467", coins_earned=earned)],
+                                     route={"observed_finish": live})
+                result = script.execute()
+                self.assertEqual((script.launches, len(script.progress)), (2, expected))
+                self.assertEqual(result[0], expected == 2)
+                self.assertEqual(script.rig.ledger.income()["daily.loot"], (expected, 4200*expected))
+
     def test_either_currency_drop_still_halts_with_no_credit(self):
         for wallet in ((904, 16000), (905, 15999)):
             with self.subTest(wallet=wallet):
