@@ -5,10 +5,12 @@ import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.GestureDescription
 import android.content.Intent
 import android.graphics.Path
+import android.graphics.Point
 import android.os.Build
 import android.os.Looper
 import android.view.Display
 import android.view.KeyEvent
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import com.ma9.host.runtime.EmergencyStopBus
 import com.ma9.host.runtime.HostRunState
@@ -138,25 +140,19 @@ class Ma9AccessibilityService : AccessibilityService() {
         return dispatchBlocking(newGestureBuilder().addStroke(stroke).build(), holdMs + 1500L, epoch)
     }
 
+    @Suppress("DEPRECATION")
     fun performSwipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int): Boolean {
         val epoch = EmergencyStopBus.captureEpoch()
         if (epoch < 0L) return false
         releaseAllTouches()
         val dur = durationMs.toLong().coerceIn(80L, 2500L)
+        val bounds = Point()
+        getSystemService(WindowManager::class.java).defaultDisplay.getRealSize(bounds)
+        val points = SwipeGeometry.points(bounds.x, bounds.y, x1, y1, x2, y2, dur)
+        if (points.isEmpty()) return false
         val path = Path().apply {
-            moveTo(x1.toFloat(), y1.toFloat())
-            lineTo(x2.toFloat(), y2.toFloat())
-        }
-        if (dur >= 260L) {
-            val dragStroke = GestureDescription.StrokeDescription(path, 0L, dur, true)
-            val drag = newGestureBuilder().addStroke(dragStroke).build()
-            // A lost acknowledgement can follow a delivered drag. Only send its release continuation.
-            if (!dispatchBlocking(drag, dur + 2000L, epoch)) return false
-            val holdPath = Path().apply { moveTo(x2.toFloat(), y2.toFloat()) }
-            val holdStroke = dragStroke.continueStroke(holdPath, 0L, 110L, false)
-            val end = newGestureBuilder().addStroke(holdStroke).build()
-            val released = dispatchBlocking(end, 1500L, null)
-            return released && EmergencyStopBus.inputStillCurrent(epoch)
+            moveTo(points[0], points[1])
+            for (i in 2 until points.size step 2) lineTo(points[i], points[i + 1])
         }
         val stroke = GestureDescription.StrokeDescription(path, 0L, dur)
         return dispatchBlocking(newGestureBuilder().addStroke(stroke).build(), dur + 2000L, epoch)
