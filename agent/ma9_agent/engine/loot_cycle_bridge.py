@@ -283,12 +283,7 @@ def _confirmed_rounds(payload):
     return f"已核账结算 {rounds} 局（金币 +{coins}）"
 
 
-def _finalize_loot_result(summary, payload, meta, label, live, elapsed, result_cls):
-    """Preserve settlement totals on every exit, including a missing route or unreadable progress."""
-    term, facts = payload["terminal"], payload["facts"]
-    has_unresolved, limit_reason = payload["race_in_flight"], payload["limit_reason"]
-    if summary.report.status == "stopped":
-        return result_cls(True, "daily_loot", "stopped", f"{label} · 已按指令安全停止", "stopped", elapsed, payload)
+def _page_exit(summary, has_unresolved):
     reason = (getattr(summary, "port_error", None) or {}).get("phase")
     if not has_unresolved and summary.report.status in ("failed", "halted"):
         for code in ("loot_ticket_not_free", "loot_selection_unconfirmed", "loot_car_mismatch", "car_not_ready",
@@ -305,9 +300,19 @@ def _finalize_loot_result(summary, payload, meta, label, live, elapsed, result_c
         "loot_selection_unconfirmed": "已定位战利品卡片，但标题或入口未核实，已停止滑动",
         "gallery_risk": "赛事列表出现疑似价格或确认提示，已停止滑动",
         "gallery_uncertain": "未能确认赛事列表，已停止滑动",
-        "gallery_input_unconfirmed": "赛事列表滑动未送达，请检查无障碍服务",
+        "gallery_input_unconfirmed": "赛事列表滑动未送达，请检查触控权限",
         "garage_cards_unreadable": "已进入选车页，但未能读到车辆卡片，请检查画面遮挡",
     }.get(reason)
+    return reason, page_error
+
+
+def _finalize_loot_result(summary, payload, meta, label, live, elapsed, result_cls):
+    """Preserve settlement totals on every exit, including a missing route or unreadable progress."""
+    term, facts = payload["terminal"], payload["facts"]
+    has_unresolved, limit_reason = payload["race_in_flight"], payload["limit_reason"]
+    if summary.report.status == "stopped":
+        return result_cls(True, "daily_loot", "stopped", f"{label} · 已按指令安全停止", "stopped", elapsed, payload)
+    reason, page_error = _page_exit(summary, has_unresolved)
     if page_error and not has_unresolved:
         return result_cls(False, "daily_loot", "safety_stopped", f"{label} · {page_error}", reason, elapsed, payload)
     if limit_reason == "cycle_emergency_stop":

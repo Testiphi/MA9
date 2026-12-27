@@ -143,6 +143,34 @@ def _review(obs, roi, words, raw, read_line, *, coins):
     return parse_top_bar_currencies(rows, frame=obs.frame)["coins" if coins else "blue_tokens"]
 
 
+def _dimmed_field(obs, roi, word, raw, read_line, *, coins):
+    """Use a local white reference only to locate the digits. Both reads use original pixels."""
+    import numpy as np
+
+    if (type(raw) is not int or word.score < .90 or not read_line or not obs.complete
+            or obs.ocr_reused or obs.reused_from is not None
+            or not re.fullmatch(r"[0-9]{1,3}(?:[.,][0-9]{3})*[+十]?", word.text)
+            or "".join(c for c in word.text if c.isdigit()) != str(raw)):
+        return None
+    x, y, w, h = roi
+    top = obs.frame[:y+h, :, :3]
+    sample = top[:, max(0, x-h):x+w]
+    if not sample.size:
+        return None
+    peak = np.percentile(sample, 99.5, axis=(0, 1))
+    if peak.min() < 115 or peak.max() > 228:
+        return None
+    calibrated = np.clip(top.astype(np.float32) * (255.0 / peak), 0, 255).astype(np.uint8)
+    line = _line(calibrated, roi, coins=coins)
+    if (not line or line.count != len(str(raw)) or word.x-word.width/2 > line.left
+            or word.x+word.width/2 < line.right or line.left <= line.icon_end or line.right >= line.plus[0]):
+        return None
+    values = verified_lines(lambda area: read_line(obs.frame, area), line.crops())
+    if values and values[0] == values[1] and _agrees(values[0], word, line):
+        return raw
+    return None
+
+
 def verify_digits(obs, wallet, read_line):
     """Verify each field in this observation only. A missing value remains unknown without its own evidence."""
     if obs.frame is None or not hasattr(obs.frame, "shape") or getattr(obs.frame, "ndim", 0) != 3:
@@ -163,6 +191,10 @@ def verify_digits(obs, wallet, read_line):
                 return dict(blue_tokens=None, coins=None)
         raw = wallet.get(key)
         value = _review(obs, roi, words, raw, read_line, coins=key == "coins")
+        if value is None and len(words) == 1 and assess_risk(obs.rows, obs.frame).level == Risk.CLEAR:
+            value = _dimmed_field(obs, roi, words[0], raw, read_line, coins=key == "coins")
+            if value is not None:
+                result["wallet_rechecked"] = True
         if value is not None and (value != raw or len(words) > 1):
             result["wallet_rechecked"] = True
         result[key] = value

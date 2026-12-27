@@ -20,6 +20,7 @@ from typing import Any, Callable, Mapping, Protocol
 from .car_picker import PickerResult, PickerStatus, canonical_car_key
 from .chart import Budget, Chart, Engine, Fail, Finish, Go, Interrupt, Outcome, Press, Run, State, Wait
 from .evidence import Car
+from .gallery_semantics import next_preview
 from .gateway import Effect, Gateway, Stopped
 from .mp_flow import (
     BUSY,
@@ -65,6 +66,8 @@ class LootRound:
     garage_request_input: int | None = None  # Input count before the first attempt to open the garage.
     gallery_sweeps: int = 0
     preview_requested: bool = False
+    inspected: list = field(default_factory=list)
+    preview_uncertain: bool = False
     selection: PickerResult | None = None
     detail: dict[str, Any] = field(default_factory=dict)
     result: dict[str, Any] = field(default_factory=dict)
@@ -94,6 +97,8 @@ def at_daily_gallery(run: Run, now) -> Any:
     controls = now.read.controls if now.read is not None else {}
     if "关闭引导" in controls:
         return Press("关闭引导", Effect.DISMISS)
+    if getattr(getattr(run, "memo", None), "preview_uncertain", False):
+        return Fail(Fault.HOST, "loot_selection_unconfirmed")
     if "战利品入口" in controls:
         # An acknowledged entry can arrive at the end of a slow gallery scan.
         # Start a fresh hub observation budget only for the actual Enter action.
@@ -104,8 +109,15 @@ def at_daily_gallery(run: Run, now) -> Any:
             return Fail(Fault.HOST, "loot_selection_unconfirmed")
         return Wait("waiting_for_loot_title")
     if "战利品卡片" in controls:
-        run.memo.preview_requested = True
-        return Press("战利品卡片", Effect.OPEN)
+        def selected(_facts, sent):
+            run.memo.preview_requested = True
+            run.memo.preview_uncertain = not sent
+        return Press("战利品卡片", Effect.OPEN, on_dispatch=selected)
+    if run.inputs and run.clock.monotonic() - run.last_input_at < 1.5:
+        return Wait("gallery_settling")
+    if preview := next_preview(run, now):
+        name, remember = preview
+        return Press(name, Effect.OPEN, on_dispatch=remember)
     if run.streak >= 3:
         return Go("gallery_seek")
     return Wait("gallery_settling")

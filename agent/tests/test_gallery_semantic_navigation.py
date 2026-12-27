@@ -1,0 +1,62 @@
+"""Navigate on OCR while preserving purchase and ticket checks."""
+from types import SimpleNamespace as NS
+import unittest
+from unittest.mock import Mock, patch
+
+import numpy as np
+
+from ma9_agent.engine.chart import Go, Press
+from ma9_agent.engine.evidence import Observation
+from ma9_agent.engine.loot_flow import LootRound, at_daily_gallery
+from ma9_agent.engine.loot_pages import daily_gallery
+from ma9_agent.viewport import bind_capture
+from test_ultrawide_cutout_loot import ROOT, _row
+
+
+class SemanticNavigationTests(unittest.TestCase):
+    def test_title_and_enter_survive_lost_color_and_missing_ticket_pixels(self):
+        for w, h, left in ((1280, 720, 0), (1280, 800, 0), (1600, 720, 80)):
+            frame = np.full((h, w, 3), 57, np.uint8)
+            frame[:, :left] = 0
+            rows = (_row(left+83, 191, 248, 42, "每日车辆战利品"), _row(335, h-71, 56, 28, "进入"))
+            read = daily_gallery(Observation(1, 0., frame, rows), root=ROOT)
+            self.assertEqual(set(read.controls), {"战利品入口"})
+            self.assertEqual(read.controls["战利品入口"].point, (363, h-57))
+            for suspect in ("限时充值奖励", "确认", "购买", "¥19", "价格", "蓝币"):
+                bad = daily_gallery(Observation(2, .3, frame, rows+(_row(350, 260, 120, 28, suspect),)), root=ROOT)
+                self.assertFalse(bad and "战利品入口" in bad.controls)
+            occluded = bind_capture(frame.copy(), overlay=(320, h-84, 440, h-30))
+            hidden = daily_gallery(Observation(3, .6, occluded, rows), root=ROOT)
+            self.assertFalse(hidden and "战利品入口" in hidden.controls)
+
+    def test_confirmed_slot_bodies_once_each_before_sweep(self):
+        frame = np.full((720, 1280, 3), 73, np.uint8)
+        rows = [_row(1100, 195, 112, 30, "精选奖励"), _row(48, 211, 117, 37, "其他赛事"),
+                _row(105, 640, 70, 34, "进入")]
+        for i, x in enumerate((300, 500, 700)):
+            rows.append(_row(x, 480, 116, 26, "02天01小时"))
+            frame[525:614, x:x+150] = (45, 62+65*i, 120)
+        obs = Observation(1, 0., frame, tuple(rows))
+        with patch("ma9_agent.engine.loot_pages._art_preview", return_value=None):
+            read = daily_gallery(obs, root=ROOT)
+            self.assertNotIn("战利品入口", read.controls)
+            run = NS(memo=LootRound(None), inputs=0, streak=3, purse=Mock())
+            seen = NS(obs=obs, facts=read.facts, read=read)
+            visited = []
+            for _ in range(3):
+                press = at_daily_gallery(run, seen)
+                self.assertIsInstance(press, Press)
+                self.assertNotIn(press.control, visited)
+                self.assertTrue(press.control.startswith("预览赛事卡"))
+                self.assertLess(read.controls[press.control].point[1], 620)
+                visited.append(press.control)
+                press.on_dispatch({}, True)
+            self.assertEqual(at_daily_gallery(run, seen), Go("gallery_seek"))
+            for cue in ("确认购买", "充值", "$5"):
+                blocked = daily_gallery(Observation(2, 1., frame, tuple(rows+[_row(300, 290, 93, 35, cue)])), root=ROOT)
+                self.assertFalse(blocked and any(k.startswith("预览赛事卡") for k in blocked.controls))
+
+    def test_no_gallery_and_no_card_when_only_a_countdown_is_visible(self):
+        frame = np.full((720, 1280, 3), 95, np.uint8)
+        rows = tuple(_row(x, 482, 116, 26, "02天01小时") for x in (300, 500, 700))
+        self.assertIsNone(daily_gallery(Observation(1, 0., frame, rows), root=ROOT))

@@ -7,6 +7,7 @@ execute natively through ``Gateway`` without importing ``daily_loot.py``.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 import re
@@ -49,6 +50,8 @@ from ..viewport import capture_overlay, layout_of_frame
 from .common_pages import RIGHT_BOTTOM, _back, _home, _icon, _result, _tabs, _wallet
 from .evidence import Control, Observation, PageRead, PageSpec, Risk, assess_risk
 from .loot_wallet import page_wallet
+from .gallery_semantics import carousel_slots, enter_control, gallery_context, loot_heading
+from .loot_menu_proofs import passive_pass_note, ticket_pictogram
 from ..vision import AmbiguousTemplate
 from .page_pack import PagePack
 from .resource_pack import ResourceResolver
@@ -152,15 +155,6 @@ def _is_dimmed_claim_guide(obs: Observation, images: Path | None, layout) -> boo
     ):
         return True
     return obs.word("可领取", (350, 340, 930, 490), anchor="center", v_anchor="center", threshold=.85) is not None
-
-
-def _green_enter_stripe(frame, point: tuple[int, int]) -> bool:
-    x, y = point
-    fh, fw = frame.shape[:2]
-    stripe = frame[max(0, y - 11):min(fh, y + 11), max(0, x - 38):min(fw, x + 38)]
-    if stripe.size == 0:
-        return False
-    return float((cv2.inRange(stripe, (0, 195, 130), (105, 255, 255)) > 0).mean()) >= 0.35
 
 
 def _loot_images(root: Path | None, data_root: Path | None = None):
@@ -279,10 +273,10 @@ def _art_preview(obs, images):
     area = (40, round(layout.y_to_canvas(470 if not layout.is_ultrawide else 435, "bottom")),
             w-40, round(layout.y_to_canvas(654, "bottom")))
     try:
-        art = template_peak(frame, images / "daily_events", "promo_loot_card", area, unique_above=.88)
+        art = template_peak(frame, images / "daily_events", "promo_loot_card", area, smooth=True, unique_above=.88)
     except AmbiguousTemplate:
         return None
-    if not art or art.score < .94:
+    if not art or art.score < .88:
         return None
     cx, cy = art.center
     if not (layout.active_left+90 <= cx <= layout.active_right-90 and h-235 <= cy <= h-98):
@@ -290,13 +284,6 @@ def _art_preview(obs, images):
     if _overlap(capture_overlay(frame), (cx-55, cy-45, cx+55, cy+45)):
         return None
     return cx, cy
-
-
-def _selected_title(obs):
-    """An event heading and its rules must agree. A mention in body copy is not a selected card."""
-    if "活动规则" not in obs.text or "精选奖励" in obs.text or "限时充值奖励" in obs.text:
-        return False
-    return obs.word("每日车辆战利品", (30, 60, 730, 295), anchor="stretch", threshold=.85) is not None
 
 
 def daily_gallery(obs: Observation, *, root: Path | None = None, data_root: Path | None = None,
@@ -317,19 +304,16 @@ def daily_gallery(obs: Observation, *, root: Path | None = None, data_root: Path
         return PageRead(("guide",), dict(page_wallet(obs, obs.once(_wallet), read_line),
                                          nav_node="daily.gallery", guide=True), controls)
 
-    if not controls:
-        return None
-    title = _selected_title(obs)
-    if images is not None:
-        if title:
-            if float(obs.frame[:50, layout.active_left:layout.active_right].mean()) <= 85 or not gallery_ticket(
-                    obs.frame, images / "daily_events"):
-                return None
-        elif not gallery(obs.frame, obs.text, images / "daily_events"):
+    title = loot_heading(obs)
+    slots = carousel_slots(obs)
+    semantic = gallery_context(obs, title, slots)
+    if not semantic:
+        if not controls:
             return None
-    elif not (("每日车辆战利品" in obs.text and "活动规则" in obs.text)
-              or ("精选奖励" in obs.text and "每日赛事" in obs.text)):
-        return None
+        if images is not None and not gallery(obs.frame, obs.text, images / "daily_events"):
+            return None
+        if images is None and not ("精选奖励" in obs.text and "每日赛事" in obs.text):
+            return None
 
     explained = _removed_rows(obs.rows, daily_loot_bg_risk_rows(list(obs.rows), obs.frame))
     if images is not None and read_line is not None:
@@ -339,42 +323,43 @@ def daily_gallery(obs: Observation, *, root: Path | None = None, data_root: Path
         if cap is not None:
             explained.append(cap)
 
-    loot_selected = False
-    if title:
-        if not event_menu_warning(obs.frame, obs.rows) and not dialog_conflict(obs.rows, obs.frame):
-            loot_selected = True
-            enter_btn = obs.button({"进入"}, (40, 620, 1240, 710), anchor="stretch", v_anchor="bottom")
-            if enter_btn is not None and (images is None or _green_enter_stripe(obs.frame, enter_btn.point)):
-                controls["战利品入口"] = Control("进入", enter_btn.point, enter_btn.size)
-            elif images is not None:
-                claim_btn = obs.button({"领取"}, (40, 620, 1240, 710), anchor="stretch", v_anchor="bottom")
-                strict_badge = selected_loot(obs.frame, obs.text, images, minimum=.95)
-                if (claim_btn is not None and strict_badge
-                        and selected_claim_tile(obs.frame, obs.rows, images / "daily_events",
-                                                claim_btn.point, strict_badge)):
-                    controls["战利品入口"] = Control("领取", claim_btn.point, claim_btn.size)
-
-    promo_explained = _promo_banner_explained(obs, images)
-    explained.extend(promo_explained)
-
+    if not title:
+        explained.extend(_promo_banner_explained(obs, images))
+    tile_pt = _art_preview(obs, images) if images and not title and "每日车辆战利品" not in obs.text else None
+    if tile_pt and "$0" in obs.text:
+        if pictogram := ticket_pictogram(obs, images / "daily_events", tile_pt):
+            explained.append(pictogram)
+    safe = (not event_menu_warning(obs.frame, obs.rows) and not dialog_conflict(obs.rows, obs.frame)
+            and assess_risk(obs.rows, obs.frame, explained=explained).level <= Risk.GLYPH)
     tile_diag: dict = {}
-    if images is not None and not title and "每日车辆战利品" not in obs.text:
-        tile_pt = _art_preview(obs, images)
-        if tile_pt is not None and assess_risk(obs.rows, obs.frame, explained=explained).level <= Risk.GLYPH:
+    if title and safe:
+        if enter_btn := enter_control(obs):
+            controls["战利品入口"] = enter_btn
+        elif images is not None and "领取" in obs.text:
+            claim_btn = obs.button({"领取"}, (40, 620, 1240, 710), anchor="stretch", v_anchor="bottom")
+            badge = selected_loot(obs.frame, obs.text, images, minimum=.95)
+            if claim_btn and badge and selected_claim_tile(obs.frame, obs.rows, images / "daily_events",
+                                                          claim_btn.point, badge):
+                controls["战利品入口"] = Control("领取", claim_btn.point, claim_btn.size)
+    elif safe and not title and images is not None and "每日车辆战利品" not in obs.text:
+        if tile_pt is not None:
             tile_diag["card_hit"] = 1
             controls["战利品卡片"] = _icon("每日车辆战利品", tile_pt, (110, 90))
+        elif semantic:
+            for i, point in enumerate(slots):
+                controls[f"预览赛事卡{i}"] = Control("预览赛事卡", point, (90, 62), navigates=True)
 
     facts = dict(
         page_wallet(obs, obs.once(_wallet), read_line),
         nav_node="daily.gallery",
-        loot_selected=loot_selected,
+        loot_selected=title,
         has_loot_tile=("战利品卡片" in controls),
     )
     if tile_diag:
         facts["tile_diag"] = {
             k: tile_diag.get(k) for k in ("card_hit", "zero_badge", "cost_text", "zero_review") if k in tile_diag
         }
-    ident = ("selected" if "战利品入口" in controls else ("tile" if "战利品卡片" in controls else "browse"),)
+    ident = ("selected" if title else ("tile" if "战利品卡片" in controls else "browse"),)
     return PageRead((*ident, controls["战利品卡片"].point) if "战利品卡片" in controls else ident,
                     facts, controls, tuple(explained))
 
@@ -463,6 +448,9 @@ def loot_hub(obs: Observation, *, root: Path | None = None, data_root: Path | No
     rest_rows = _hub_footnote(list(obs.rows), obs.frame, read_line)
     explained = tuple(_removed_rows(obs.rows, rest_rows))
     play = obs.button({"比赛"}, (965, 620, 1230, 706), **RIGHT_BOTTOM)
+    if play and images is not None and not explained and "购买至尊通行证" in obs.text:
+        if note := passive_pass_note(obs, obs.once(_wallet), read_line):
+            explained = (note,)
     auto_claim = None if play is not None else _safe_auto_claim_button(obs, rest_rows)
     controls: dict[str, Control] = {**_back(obs), **_home(obs, root)}
     if play is not None:
@@ -471,9 +459,10 @@ def loot_hub(obs: Observation, *, root: Path | None = None, data_root: Path | No
         controls["自动领取"] = auto_claim
     if not controls:
         return None
+    wallet_obs = replace(obs, rows=tuple(r for r in obs.rows if not any(r is e for e in explained))) if explained else obs
     return PageRead(
         ("loot_hub", play is not None, auto_claim is not None),
-        dict(page_wallet(obs, obs.once(_wallet), read_line, visible=play is not None or auto_claim is not None),
+        dict(page_wallet(wallet_obs, obs.once(_wallet), read_line, visible=play is not None or auto_claim is not None),
              nav_node="daily.loot_hub", ready=(play is not None), auto_claim=(auto_claim is not None)),
         controls,
         explained,
