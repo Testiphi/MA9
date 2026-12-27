@@ -558,7 +558,7 @@ def _lime_pixel_fraction(patch_bgr: np.ndarray) -> float:
     if patch_bgr.size == 0:
         return 0.0
     b, g, r = np.moveaxis(patch_bgr[:, :, :3].astype(np.int16), 2, 0)
-    mask = (g >= 128) & (r*2 >= g) & (r <= g+8) & (b*2 <= g) & (g-b >= 80)
+    mask = (g >= 180) & (r >= 110) & (b <= 95) & (g-b >= 95) & (r <= g+8)
     return float(np.mean(mask))
 
 
@@ -643,6 +643,10 @@ def read_mp_detail_status(
     f, layout = to_height_720p(frame)
     if not bgr:
         f = f[:, :, ::-1]
+    # Only independent highlights in the active viewport can establish display gain.
+    # A dimmed button on an otherwise bright page is deliberately left untouched.
+    from .engine.menu_evidence import menu_pixels
+    f = menu_pixels(f)
 
     px, py, pw, ph = layout.roi_xywh_to_canvas(MP_DETAIL_PLAY_BTN_ROI_720P, "right", v_anchor="bottom")
     lime_frac = _lime_pixel_fraction(f[py : py + ph, px : px + pw])

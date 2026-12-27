@@ -138,10 +138,10 @@ internal object OverlayDisplayGeometry {
         val sh = display.heightPx
         val longSide = max(sw, sh)
         val shortSide = min(sw, sh)
-        // Verified zero-collision upper-left-center gap clear of currency bar, nitro bar, and right ticket counter.
+        // Bound the entire default pill, including its stop button, to the left of reward headings.
         val yRatio = if (longSide.toFloat() / max(1, shortSide).toFloat() >= 1.75f) 0.086f else 0.080f
         val rawX = if (display.isLandscape) {
-            max((longSide * 0.24f).toInt(), display.dp(12f))
+            max(display.dp(12f), min((sw * .19f).toInt(), (sw * .39f).toInt() - estimatedPillW))
         } else {
             display.dp(12f)
         }

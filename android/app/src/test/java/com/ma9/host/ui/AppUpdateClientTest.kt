@@ -86,6 +86,23 @@ class AppUpdateClientTest {
     }
 
     @Test
+    fun getRedirectsIncludeModernCdnResponsesAndKeepTheHttpsHopBudget() {
+        val origin = URI("https://example.org/releases/start")
+        val expected = setOf(301, 302, 303, 307, 308)
+        for (status in 200..399) {
+            assertEquals(status in expected, AppUpdateClient.isGetRedirect(status))
+        }
+        for (status in expected) {
+            assertTrue(AppUpdateClient.isGetRedirect(status))
+            assertEquals(URI(apkUrl), AppUpdateClient.apkRedirect(origin, apkUrl, 1))
+            assertThrows(IllegalArgumentException::class.java) { AppUpdateClient.apkRedirect(origin, apkUrl, 0) }
+            assertThrows(IllegalArgumentException::class.java) {
+                AppUpdateClient.apkRedirect(origin, "http://example.org/build.apk", 5)
+            }
+        }
+    }
+
+    @Test
     fun redirectsAllowHttpsCrossOriginAndRelativeLocationsWithALimit() {
         val origin = URI("https://github.com/example/releases/ma9.apk")
         assertEquals(URI(apkUrl), AppUpdateClient.apkRedirect(origin, apkUrl, 5))

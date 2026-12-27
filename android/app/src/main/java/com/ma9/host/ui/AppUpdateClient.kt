@@ -20,6 +20,10 @@ internal class AppUpdateClient(context: Context) {
         private const val retentionMs = 24 * 60 * 60 * 1000L
 
         private const val maxApkRedirects = 5
+        internal fun isGetRedirect(status: Int): Boolean = when (status) {
+            301, 302, 303, 307, 308 -> true
+            else -> false
+        }
         private val releaseName = Regex("[0-9][0-9A-Za-z.+_-]{0,39}")
         private val groupNumber = Regex("[1-9][0-9]{4,14}")
         private val sha256 = Regex("[0-9a-f]{64}")
@@ -169,12 +173,13 @@ internal class AppUpdateClient(context: Context) {
                 connection.connectTimeout = 8_000
                 connection.readTimeout = 12_000
                 connection.setRequestProperty("Accept-Encoding", "identity")
-                when (connection.responseCode) {
-                    HttpsURLConnection.HTTP_MOVED_TEMP -> {
+                val status = connection.responseCode
+                when {
+                    isGetRedirect(status) -> {
                         target = apkRedirect(target, connection.getHeaderField("Location"), redirectsLeft)
                         redirectsLeft--
                     }
-                    HttpsURLConnection.HTTP_OK -> {
+                    status == HttpsURLConnection.HTTP_OK -> {
                         val encoding = connection.contentEncoding
                         require(encoding == null || encoding.equals("identity", ignoreCase = true))
                         val length = connection.contentLengthLong

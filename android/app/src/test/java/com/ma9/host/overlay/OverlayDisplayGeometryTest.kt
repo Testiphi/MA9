@@ -90,6 +90,21 @@ class OverlayDisplayGeometryTest {
     }
 
     @Test
+    fun defaultPillLeavesTheRewardTitleClearAndPreservesManualPlacement() {
+        for ((w, h, dpi) in listOf(Triple(1600, 900, 240), Triple(2800, 1260, 560), Triple(3040, 1904, 440))) {
+            val display = OverlayDisplayGeometry.DisplayBounds(w, h, dpi)
+            for (dp in listOf(160f, 200f, 240f)) {
+                val width = display.dp(dp)
+                val p = OverlayDisplayGeometry.resolvePillPosition(display, null, width)
+                assertTrue(p.first >= display.dp(12f))
+                assertTrue(p.first + width <= w * .4f)
+                val moved = w / 2 to h / 2
+                assertEquals(moved, OverlayDisplayGeometry.resolvePillPosition(display, moved, width))
+            }
+        }
+    }
+
+    @Test
     fun dockBallAndPillRepositionCleanlyAcrossPortraitLandscapeTransitions() {
         val landscape = OverlayDisplayGeometry.DisplayBounds(
             widthPx = 2800,
